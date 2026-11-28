@@ -1,6 +1,7 @@
 //! The `cbor` codec of data sections (§12.3). [`decode`] reads any valid encoding, indefinite
-//! lengths included, counting depth and runs of tags against `max_depth` and refusing a declared
-//! length the remaining bytes cannot hold before it allocates; [`encode`] writes the shortest forms
+//! lengths included, counting the arrays and maps and, apart, the tags along each path from the
+//! root against `max_depth`, and refusing a declared length the remaining bytes cannot hold before
+//! it allocates; [`encode`] writes the shortest forms
 //! through the header layer's [`Sink`], after [`check`] has refused the reserved simple values.
 
 use bytes::BufMut;
@@ -15,7 +16,7 @@ const MAX_PREALLOCATED: u64 = 1024;
 
 pub(super) fn decode(data: &[u8], max_depth: usize) -> Result<Value, DecodeError> {
   let mut decoder = Decoder::new(data);
-  let value = item(&mut decoder, 0, max_depth)?;
+  let value = item(&mut decoder, Path::default(), max_depth)?;
   if decoder.position() < data.len() {
     return Err(DecodeError::TrailingBytes);
   }
@@ -28,16 +29,24 @@ pub(super) fn encode(value: &Value, out: &mut impl BufMut) -> Result<(), EncodeE
   Ok(())
 }
 
-fn nested(parent: usize, max_depth: usize) -> Result<usize, DecodeError> {
-  let depth = parent + 1;
+/// Where an item sits: inside `depth` arrays and maps and `tags` tags, counted from the root.
+/// Each is at most `max_depth`, so the decoder recurses at most `2 × max_depth` deep.
+#[derive(Debug, Clone, Copy, Default)]
+struct Path {
+  depth: usize,
+  tags: usize,
+}
+
+fn nested(parent: Path, max_depth: usize) -> Result<Path, DecodeError> {
+  let depth = parent.depth + 1;
   if depth > max_depth {
     Err(DecodeError::TooDeep)
   } else {
-    Ok(depth)
+    Ok(Path { depth, ..parent })
   }
 }
 
-fn item(decoder: &mut Decoder<'_>, parent: usize, max_depth: usize) -> Result<Value, DecodeError> {
+fn item(decoder: &mut Decoder<'_>, parent: Path, max_depth: usize) -> Result<Value, DecodeError> {
   let malformed = |_| DecodeError::Malformed;
   match decoder.datatype().map_err(malformed)? {
     Type::U8 | Type::U16 | Type::U32 | Type::U64 | Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Int => {
@@ -92,24 +101,32 @@ fn item(decoder: &mut Decoder<'_>, parent: usize, max_depth: usize) -> Result<Va
       }
       Ok(Value::Map(entries))
     }
-    Type::Tag => tagged(decoder, parent, max_depth, 0),
+    Type::Tag => tagged(decoder, parent, max_depth),
     Type::Break | Type::Unknown(_) => Err(DecodeError::Malformed),
   }
 }
 
-/// A tagged item whose tag is next in `decoder`, the `run`th of the tags directly around one item. The
-/// tags add no depth, and a run holds at most `max_depth` of them.
-fn tagged(decoder: &mut Decoder<'_>, parent: usize, max_depth: usize, run: usize) -> Result<Value, DecodeError> {
-  if run == max_depth {
-    return Err(DecodeError::TooDeep);
-  }
+/// The run of tags next in `decoder` around the item after them. The run is read in a loop, so
+/// it takes no stack frame per tag; each tag counts against `max_depth` along the path, with the
+/// tags above it.
+fn tagged(decoder: &mut Decoder<'_>, parent: Path, max_depth: usize) -> Result<Value, DecodeError> {
   let malformed = |_| DecodeError::Malformed;
-  let tag = decoder.tag().map_err(malformed)?.as_u64();
-  let content = match decoder.datatype().map_err(malformed)? {
-    Type::Tag => tagged(decoder, parent, max_depth, run + 1)?,
-    _ => item(decoder, parent, max_depth)?,
-  };
-  Ok(Value::Tag(tag, Box::new(content)))
+  let mut path = parent;
+  let mut run = Vec::new();
+  while decoder.datatype().map_err(malformed)? == Type::Tag {
+    if path.tags == max_depth {
+      return Err(DecodeError::TooDeep);
+    }
+    path.tags += 1;
+    run.push(decoder.tag().map_err(malformed)?.as_u64());
+  }
+  let content = item(decoder, path, max_depth)?;
+  Ok(
+    run
+      .into_iter()
+      .rev()
+      .fold(content, |content, tag| Value::Tag(tag, Box::new(content))),
+  )
 }
 
 fn simple(decoder: &mut Decoder<'_>) -> Result<Value, DecodeError> {

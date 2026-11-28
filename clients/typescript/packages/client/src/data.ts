@@ -523,8 +523,8 @@ class CborEncoder {
   }
 }
 
-function checkTagRun(run: number, maxDepth: number): void {
-  if (run > maxDepth) throw encodeFailure("too_deep", `a run of ${run} tags is more than ${maxDepth}`);
+function checkTagRun(tags: number, maxDepth: number): void {
+  if (tags > maxDepth) throw encodeFailure("too_deep", `a path of ${tags} tags is more than ${maxDepth}`);
 }
 
 /**
@@ -537,25 +537,30 @@ function itemOf(value: unknown): CborItem {
   return value;
 }
 
-function checkItemDepth(value: unknown, depth: number, maxDepth: number, run = 0): void {
+/**
+ * Checks `value`, inside `depth` arrays and maps and `tags` tags, against the rules a receiver
+ * decodes with: arrays and maps at most `maxDepth` deep, and at most `maxDepth` tags on the path
+ * from the root to any item.
+ */
+function checkItemDepth(value: unknown, depth: number, maxDepth: number, tags = 0): void {
   const item = itemOf(value);
   switch (item.kind) {
     case "array": {
       const inner = checkDepth(depth, maxDepth);
-      for (const element of item.items) checkItemDepth(element, inner, maxDepth);
+      for (const element of item.items) checkItemDepth(element, inner, maxDepth, tags);
       return;
     }
     case "map": {
       const inner = checkDepth(depth, maxDepth);
       for (const [key, value] of item.entries) {
-        checkItemDepth(key, inner, maxDepth);
-        checkItemDepth(value, inner, maxDepth);
+        checkItemDepth(key, inner, maxDepth, tags);
+        checkItemDepth(value, inner, maxDepth, tags);
       }
       return;
     }
     case "tag":
-      checkTagRun(run + 1, maxDepth);
-      return checkItemDepth(item.item, depth, maxDepth, run + 1);
+      checkTagRun(tags + 1, maxDepth);
+      return checkItemDepth(item.item, depth, maxDepth, tags + 1);
     default:
       return;
   }

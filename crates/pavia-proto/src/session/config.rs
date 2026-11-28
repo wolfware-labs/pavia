@@ -54,11 +54,12 @@ pub struct Config {
   /// §4.1) arrives, whatever this allows.
   pub max_header: usize,
   /// How deep arrays and maps may nest in a header or a data section from the client, one limit
-  /// for both (§5.4.1, §12.3, §16). Default 16, which is also the floor, as for
-  /// [`max_header`](Self::max_header), and at most [`Config::DEPTH_CEILING`], 127: the decoders
-  /// recurse once per level, and 127 levels of the deepest of them fit a 2 MiB thread stack, the
-  /// default of a Rust thread and of a tokio worker. What the server sends stays within the
-  /// default.
+  /// for both (§5.4.1, §12.3, §16), and how many tags a `cbor` data section may hold on the path
+  /// from its root to any item ([`DataLimits`]). Default 16, which is also
+  /// the floor, as for [`max_header`](Self::max_header), and at most [`Config::DEPTH_CEILING`], 127:
+  /// the decoders recurse once per level and once per tag on a path, and 127 of each fit a 2 MiB
+  /// thread stack, the default of a Rust thread and of a tokio worker. What the server sends stays
+  /// within the default.
   pub max_depth: usize,
   /// The ERROR `msg` sent for an unexpected handler failure, whose own text may hold SQL, paths
   /// or hostnames (§8.4, §14). Default `"internal error"`, at most
@@ -111,8 +112,9 @@ impl Config {
   /// (§5.4.1).
   pub const MAX_INTERNAL_ERROR_MESSAGE: usize = 1024;
 
-  /// The highest [`max_depth`](Self::max_depth) a server may configure: deeper input would
-  /// recurse past what a 2 MiB thread stack holds. It is also the deepest `json` data section the
+  /// The highest [`max_depth`](Self::max_depth) a server may configure: a data section at this
+  /// limit, 127 arrays and maps and 127 tags along one path, decodes and drops within a 2 MiB
+  /// thread stack, and deeper input would recurse past it. It is also the deepest `json` data section the
   /// `json` decoder reads at all: serde_json's own recursion limit refuses a 128th level, which
   /// the decoder reports as malformed input, not as
   /// [`DecodeError::TooDeep`](crate::data::DecodeError::TooDeep).

@@ -20,8 +20,8 @@ mod json;
 pub struct DataLimits {
   /// How deep a value may nest (§12.3, the same limit as headers in §5.4.1). The outermost array
   /// or map has depth 1 and every one inside it adds one; other items, tags included, add nothing.
-  /// A run of tags directly around one item holds at most this many tags, so it cannot recurse
-  /// without bound either.
+  /// Tags are counted apart: the path from the root to any item holds at most this many tags, in
+  /// one run or spread between arrays and maps, so a decoder recurses at most twice this deep.
   pub max_depth: usize,
 }
 
@@ -42,25 +42,25 @@ impl DataLimits {
   }
 
   /// Whether a decoder with these limits accepts `value`: it nests at most `max_depth` deep and no
-  /// run of tags in it holds more than `max_depth` tags, the rules [`decode`] applies. An encoder
+  /// path from its root holds more than `max_depth` tags, the rules [`decode`] applies. An encoder
   /// checks this to refuse a value that every receiver would refuse.
   #[must_use]
   pub fn admits(&self, value: &Value) -> bool {
     self.admits_under(value, 0, 0)
   }
 
-  /// [`admits`](Self::admits) for `value` inside `parent` arrays and maps and directly inside `run`
-  /// tags. It stops at the first level past the limit, so it recurses no deeper than a decoder.
-  fn admits_under(&self, value: &Value, parent: usize, run: usize) -> bool {
+  /// [`admits`](Self::admits) for `value` inside `parent` arrays and maps and `tags` tags. It
+  /// stops at the first level past the limit, so it recurses no deeper than a decoder.
+  fn admits_under(&self, value: &Value, parent: usize, tags: usize) -> bool {
     match value {
-      Value::Array(items) => parent < self.max_depth && items.iter().all(|item| self.admits_under(item, parent + 1, 0)),
+      Value::Array(items) => parent < self.max_depth && items.iter().all(|item| self.admits_under(item, parent + 1, tags)),
       Value::Map(entries) => {
         parent < self.max_depth
           && entries
             .iter()
-            .all(|(key, item)| self.admits_under(key, parent + 1, 0) && self.admits_under(item, parent + 1, 0))
+            .all(|(key, item)| self.admits_under(key, parent + 1, tags) && self.admits_under(item, parent + 1, tags))
       }
-      Value::Tag(_, content) => run < self.max_depth && self.admits_under(content, parent, run + 1),
+      Value::Tag(_, content) => tags < self.max_depth && self.admits_under(content, parent, tags + 1),
       _ => true,
     }
   }

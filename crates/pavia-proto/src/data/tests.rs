@@ -263,20 +263,81 @@ fn takes_the_depth_limit_from_the_caller() {
 fn decodes_data_nested_to_the_depth_ceiling_on_a_two_mib_stack() {
   let depth = crate::session::Config::DEPTH_CEILING;
   let limits = DataLimits { max_depth: depth };
+  let mut worst = Vec::new();
+  for _ in 0..depth {
+    worst.extend([0xc1, 0x81]);
+  }
+  worst.push(0x00);
+  let mut tag_runs = Vec::new();
+  for _ in 0..depth {
+    tag_runs.extend(std::iter::repeat_n(0xc1, depth));
+    tag_runs.push(0x81);
+  }
+  tag_runs.push(0x00);
   let decoded = std::thread::Builder::new()
     .stack_size(2 << 20)
     .spawn(move || {
+      let deepest = super::decode(&worst, Codec::Cbor, &limits);
+      let admitted = deepest.as_ref().is_ok_and(|value| limits.admits(value));
+      drop(deepest);
       [
         super::decode(&nested_cbor(depth), Codec::Cbor, &limits).is_ok(),
         super::decode(nested_json(depth).as_bytes(), Codec::Json, &limits).is_ok(),
         super::decode(&nested_cbor(depth + 1), Codec::Cbor, &limits) == Err(DecodeError::TooDeep),
         super::decode(nested_json(depth + 1).as_bytes(), Codec::Json, &limits).is_err(),
+        admitted,
+        super::decode(&tag_runs, Codec::Cbor, &limits) == Err(DecodeError::TooDeep),
       ]
     })
     .unwrap()
     .join()
     .unwrap();
-  assert_eq!(decoded, [true; 4]);
+  assert_eq!(decoded, [true; 6]);
+}
+
+fn tagged(tags: usize, item: Value) -> Value {
+  (0..tags).fold(item, |item, _| Value::Tag(1, Box::new(item)))
+}
+
+#[test]
+fn counts_the_tags_along_a_path_against_the_depth_limit() {
+  let encoded = |value: &Value| {
+    let mut out = Vec::new();
+    encode(value, Codec::Cbor, &mut out).unwrap();
+    out
+  };
+  let cases = [
+    (tagged(MAX_DEPTH, Value::Unsigned(0)), true),
+    (tagged(MAX_DEPTH + 1, Value::Unsigned(0)), false),
+    (tagged(8, Value::Array(vec![tagged(8, Value::Unsigned(0))])), true),
+    (tagged(8, Value::Array(vec![tagged(9, Value::Unsigned(0))])), false),
+    (
+      Value::Array(vec![tagged(MAX_DEPTH, Value::Null), tagged(MAX_DEPTH, Value::Null)]),
+      true,
+    ),
+    (
+      Value::Map(vec![(
+        tagged(4, text("k")),
+        tagged(12, Value::Array(vec![tagged(1, Value::Null)])),
+      )]),
+      true,
+    ),
+    (
+      tagged(
+        4,
+        Value::Map(vec![(text("k"), tagged(12, Value::Array(vec![tagged(1, Value::Null)])))]),
+      ),
+      false,
+    ),
+  ];
+  for (index, (value, accepted)) in cases.into_iter().enumerate() {
+    let decoded = decode(&encoded(&value), Codec::Cbor);
+    assert_eq!(decoded.is_ok(), accepted, "case {index}");
+    if !accepted {
+      assert_eq!(decoded, Err(DecodeError::TooDeep), "case {index}");
+    }
+    assert_eq!(DataLimits::default().admits(&value), accepted, "case {index}");
+  }
 }
 
 #[test]

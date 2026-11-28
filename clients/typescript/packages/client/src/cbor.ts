@@ -352,8 +352,8 @@ export function decodeHeader(bytes: Uint8Array, limits: HeaderLimits = DEFAULT_H
  * Decodes one CBOR item that fills `bytes`, as a data section (spec 12.3) is read before its type
  * is applied: tags are allowed and add no depth, indefinite lengths are read, map keys are kept as
  * given, twice included, for the typed layer to judge, and byte strings are copied out of `bytes`.
- * A top-level array or map has depth 1, and a run of tags directly around one item holds at most
- * `maxDepth` tags, as `pavia-proto` reads them.
+ * A top-level array or map has depth 1, and the path from the root to any item holds at most
+ * `maxDepth` tags, in one run or spread between arrays and maps, as `pavia-proto` reads them.
  *
  * @throws the error `fail` returns for the first rule that fails, with the same reasons as
  * {@link decodeHeader} but `not_a_map`, `too_large`, `tag`, `indefinite_length` and `duplicate_key`.
@@ -398,20 +398,20 @@ class Reader {
     return depth + 1;
   }
 
-  map(depth: number): CborMap {
+  map(depth: number, tags = 0): CborMap {
     const length = this.head();
     const seen = this.data ? undefined : new KeySet();
     const entries: (readonly [CborItem, CborItem])[] = [];
     for (let i = 0n; i < length; i++) {
       const start = this.pos;
-      const key = this.value(depth);
+      const key = this.value(depth, tags);
       if (seen !== undefined && !seen.add(key, this.bytes, start, this.pos)) throw this.fail("duplicate_key");
-      entries.push([key, this.value(depth)]);
+      entries.push([key, this.value(depth, tags)]);
     }
     return entries;
   }
 
-  private indefinite(major: number, depth: number): CborItem {
+  private indefinite(major: number, depth: number, tags: number): CborItem {
     this.pos++;
     switch (major) {
       case BYTES: {
@@ -431,15 +431,15 @@ class Reader {
       case ARRAY: {
         const inner = this.deeper(depth);
         const items: CborItem[] = [];
-        while (!this.atBreak()) items.push(this.value(inner));
+        while (!this.atBreak()) items.push(this.value(inner, tags));
         return { kind: "array", items };
       }
       default: {
         const inner = this.deeper(depth);
         const entries: (readonly [CborItem, CborItem])[] = [];
         while (!this.atBreak()) {
-          const key = this.value(inner);
-          entries.push([key, this.value(inner)]);
+          const key = this.value(inner, tags);
+          entries.push([key, this.value(inner, tags)]);
         }
         return { kind: "map", entries };
       }
@@ -460,21 +460,26 @@ class Reader {
     return true;
   }
 
-  value(depth: number, run = 0): CborItem {
+  /**
+   * The item at the reader's position, inside `depth` arrays and maps and `tags` tags counted from
+   * the root. Each is at most `maxDepth`, so tags spread along a path cannot recurse past twice
+   * the limit.
+   */
+  value(depth: number, tags = 0): CborItem {
     const first = this.bytes[this.pos];
     if (first === undefined) throw this.fail("malformed");
     const major = first >> 5;
     const info = first & 0x1f;
     if (info === 31 && major >= BYTES && major <= MAP) {
       if (!this.data) throw this.fail("indefinite_length");
-      return this.indefinite(major, depth);
+      return this.indefinite(major, depth, tags);
     }
     if (info >= 28) throw this.fail("malformed");
     if (major === TAG) {
       if (!this.data) throw this.fail("tag");
-      if (run === this.maxDepth) throw this.fail("too_deep");
+      if (tags === this.maxDepth) throw this.fail("too_deep");
       const tag = this.head();
-      return { kind: "tag", tag, item: this.value(depth, run + 1) };
+      return { kind: "tag", tag, item: this.value(depth, tags + 1) };
     }
     switch (major) {
       case UNSIGNED:
@@ -494,11 +499,11 @@ class Reader {
         const inner = this.deeper(depth);
         const length = this.head();
         const items: CborItem[] = [];
-        for (let i = 0n; i < length; i++) items.push(this.value(inner));
+        for (let i = 0n; i < length; i++) items.push(this.value(inner, tags));
         return { kind: "array", items };
       }
       case MAP:
-        return { kind: "map", entries: this.map(this.deeper(depth)) };
+        return { kind: "map", entries: this.map(this.deeper(depth), tags) };
       default:
         return this.simple(info);
     }
