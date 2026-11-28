@@ -847,6 +847,7 @@ dependencies = [
  "anyhow",
  "bytes",
  "ciborium",
+ "codspeed-criterion-compat",
  "dhat",
  "futures-util",
  "getrandom",

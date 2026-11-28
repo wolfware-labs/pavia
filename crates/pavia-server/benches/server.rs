@@ -1,0 +1,352 @@
+//! Benchmarks of the public API: building a method registry of 20 server and 20 client methods
+//! (§8.1), looking up a declared client method, exporting its manifest (§12.2), and one session
+//! served over an in-memory pipe, set up once per benchmark, answering a client CALL (§8.2),
+//! making a server call to a declared client method that the client answers with RESULT or
+//! ERROR (§8.8, §8.4), and notifying the client from a handler (§9.1).
+
+use std::hint::black_box;
+use std::sync::Arc;
+
+use criterion::{Criterion, criterion_group, criterion_main};
+use futures_util::{SinkExt, StreamExt};
+use pavia_proto::data::Value;
+use pavia_proto::session::Config as SessionConfig;
+use pavia_server::auth::{AllowAll, Permissive};
+use pavia_server::manifest;
+use pavia_server::methods::{Handler, HandlerContext, MethodEntry, MethodName, MethodRegistry};
+use pavia_server::session;
+use pavia_server::sessions::{CallOptions, Registry};
+use pavia_server::websocket::{Config, Endpoint, SUBPROTOCOL, Transport};
+use tokio::io::DuplexStream;
+use tokio::runtime::{Builder, Runtime};
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
+use tokio_tungstenite::tungstenite::http::header::SEC_WEBSOCKET_PROTOCOL;
+use tokio_tungstenite::{WebSocketStream, client_async};
+
+/// How many methods each side of the benchmarked registry has.
+const METHODS: usize = 20;
+
+const CALL: u8 = 0x10;
+const RESULT: u8 = 0x13;
+const ERROR: u8 = 0x14;
+const NOTIFY: u8 = 0x20;
+const PING: u8 = 0x04;
+const PONG: u8 = 0x05;
+
+fn names(side: &str) -> Vec<String> {
+  (0..METHODS).map(|index| format!("{side}/method{index:02}")).collect()
+}
+
+fn registry(server: &[String], client: &[String], handler: &Handler) -> MethodRegistry<Handler> {
+  let mut methods = MethodRegistry::new();
+  for name in server {
+    let entry = MethodEntry::call(handler.clone()).param::<String>("text").returns::<String>();
+    methods
+      .register_server_method(name, entry)
+      .expect("the name is new and valid");
+  }
+  for name in client {
+    let entry = MethodEntry::notify(()).param::<String>("text");
+    methods
+      .register_client_method(name, entry)
+      .expect("the name is new and valid");
+  }
+  methods
+}
+
+fn echo() -> Handler {
+  Handler::new(1, |mut arguments| async move { arguments.remove(0) })
+}
+
+fn methods_register(c: &mut Criterion) {
+  let (server, client, handler) = (names("server"), names("client"), echo());
+  let built = registry(&server, &client, &handler);
+  assert_eq!(
+    (built.server_methods().count(), built.client_methods().count()),
+    (METHODS, METHODS)
+  );
+  c.bench_function("methods/register", |b| {
+    b.iter(|| registry(black_box(&server), black_box(&client), &handler));
+  });
+}
+
+fn methods_client_method(c: &mut Criterion) {
+  let (server, client) = (names("server"), names("client"));
+  let methods = registry(&server, &client, &echo());
+  let name = client[METHODS / 2].as_str();
+  assert!(methods.client_method(name).is_some(), "{name} is declared");
+  c.bench_function("methods/client_method", |b| {
+    b.iter(|| methods.client_method(black_box(name)).is_some());
+  });
+}
+
+fn manifest_render(c: &mut Criterion) {
+  let methods = registry(&names("server"), &names("client"), &echo());
+  let rendered = manifest::render("bench", &methods).expect("the manifest renders");
+  assert!(rendered.contains("\"client_methods\""), "{rendered}");
+  c.bench_function("manifest/render", |b| {
+    b.iter(|| manifest::render("bench", black_box(&methods)).expect("the manifest renders"));
+  });
+}
+
+fn varint(out: &mut Vec<u8>, value: u64) {
+  let (length, prefix) = match value {
+    0..64 => (1, 0x00),
+    64..16_384 => (2, 0x40),
+    16_384..1_073_741_824 => (4, 0x80),
+    _ => (8, 0xc0),
+  };
+  let bytes = value.to_be_bytes();
+  let mut head = bytes[8 - length..].to_vec();
+  head[0] |= prefix;
+  out.extend(head);
+}
+
+fn read_varint(bytes: &mut &[u8]) -> u64 {
+  let length = 1 << (bytes[0] >> 6);
+  let value = bytes[..length].iter().fold(0, |value, &byte| (value << 8) | u64::from(byte)) & (u64::MAX >> (66 - 8 * length));
+  *bytes = &bytes[length..];
+  value
+}
+
+/// One frame (§5.1): stream, type, no flags, then the payload of a header and a data section.
+fn frame(stream: u64, frame_type: u8, header: &[u8], data: &[u8]) -> Vec<u8> {
+  let mut payload = Vec::new();
+  varint(&mut payload, header.len() as u64);
+  payload.extend(header);
+  payload.extend(data);
+  let mut frame = Vec::new();
+  varint(&mut frame, stream);
+  frame.extend([frame_type, 0x00]);
+  varint(&mut frame, payload.len() as u64);
+  frame.extend(payload);
+  frame
+}
+
+/// The stream, type and data section of a frame the server sent.
+fn parsed(message: &[u8]) -> (u64, u8, Vec<u8>) {
+  let mut rest = message;
+  let stream = read_varint(&mut rest);
+  let frame_type = rest[0];
+  rest = &rest[2..];
+  let _payload = read_varint(&mut rest);
+  let header = usize::try_from(read_varint(&mut rest)).expect("a small header");
+  (stream, frame_type, rest[header..].to_vec())
+}
+
+/// HELLO for CBOR, version 1, granting `server-calls` with `max_calls` 16 (§7.1, §6.5).
+fn hello() -> Vec<u8> {
+  let mut header = vec![0xa4, 0x0e, 0x81, 0x01, 0x10, 0x81, 0x64];
+  header.extend(b"cbor");
+  header.extend([0x12, 0x81, 0x6c]);
+  header.extend(b"server-calls");
+  header.extend([0x15, 0xa1, 0x18, 0x30, 0x10]);
+  frame(0, 0x01, &header, &[])
+}
+
+/// CALL of the unary method `method` with the CBOR arguments `data` (§8.2).
+fn call(stream: u64, method: &str, data: &[u8]) -> Vec<u8> {
+  let mut header = vec![0xa2, 0x02, 0x60 + u8::try_from(method.len()).expect("a short name")];
+  header.extend(method.as_bytes());
+  header.extend([0x05, 0x00]);
+  frame(stream, CALL, &header, data)
+}
+
+/// The client of a loopback session: it numbers its calls, answers PINGs and server calls.
+struct Client {
+  socket: WebSocketStream<DuplexStream>,
+  stream: u64,
+}
+
+impl Client {
+  async fn send(&mut self, frame: Vec<u8>) {
+    self.socket.send(Message::binary(frame)).await.expect("the pipe is open");
+  }
+
+  async fn next(&mut self) -> (u64, u8, Vec<u8>) {
+    loop {
+      let Some(Ok(Message::Binary(message))) = self.socket.next().await else {
+        panic!("the session ended");
+      };
+      let (stream, frame_type, data) = parsed(&message);
+      if frame_type == PING {
+        self.send(frame(0, PONG, &[], &data)).await;
+        continue;
+      }
+      return (stream, frame_type, data);
+    }
+  }
+
+  /// Calls `method` with `data` and returns the frames the server sent until the call's answer,
+  /// answering each server call with `answer`.
+  async fn call(&mut self, method: &str, data: &[u8], answer: Option<&Answer>) -> Vec<(u64, u8, Vec<u8>)> {
+    self.stream += 2;
+    let stream = self.stream;
+    self.send(call(stream, method, data)).await;
+    let mut received = Vec::new();
+    loop {
+      let (from, frame_type, data) = self.next().await;
+      if frame_type == CALL {
+        let answer = answer.expect("a server call this benchmark answers");
+        self.send(frame(from, answer.frame_type, &answer.header, &answer.data)).await;
+      }
+      let done = from == stream;
+      received.push((from, frame_type, data));
+      if done {
+        return received;
+      }
+    }
+  }
+}
+
+/// How the client answers a server call.
+struct Answer {
+  frame_type: u8,
+  header: Vec<u8>,
+  data: Vec<u8>,
+}
+
+fn declared_methods() -> Arc<MethodRegistry<Handler>> {
+  let confirm = MethodName::parse("ui/confirm").expect("a valid name");
+  let progress = MethodName::parse("ui/progress").expect("a valid name");
+  let mut methods = MethodRegistry::new();
+  methods
+    .register_server_method("bench/echo", MethodEntry::call(echo()).param::<String>("text"))
+    .expect("a new name");
+  let confirming = Handler::with_context(0, move |context: HandlerContext, _| {
+    let confirm = confirm.clone();
+    async move {
+      Ok(match context.call(&confirm, Vec::new(), CallOptions::default()).await {
+        Ok(answer) => answer,
+        Err(error) => Value::Unsigned(error.code().into()),
+      })
+    }
+  });
+  methods
+    .register_server_method("bench/confirm", MethodEntry::call(confirming))
+    .expect("a new name");
+  let notifying = Handler::with_context(0, move |context: HandlerContext, _| {
+    let progress = progress.clone();
+    async move {
+      let queued = context.notify(&progress, vec![Value::Unsigned(50)]).await;
+      Ok(Value::Bool(queued.expect("the arguments encode")))
+    }
+  });
+  methods
+    .register_server_method("bench/notify", MethodEntry::call(notifying))
+    .expect("a new name");
+  methods
+    .register_client_method("ui/confirm", MethodEntry::call(()).returns::<bool>())
+    .expect("a new name");
+  methods
+    .register_client_method("ui/progress", MethodEntry::notify(()).param::<u64>("percent"))
+    .expect("a new name");
+  Arc::new(methods)
+}
+
+/// A current-thread runtime and a client whose session is welcomed and served on it.
+fn loopback() -> (Runtime, Client) {
+  let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
+  let methods = declared_methods();
+  let registry = Registry::new();
+  let config = SessionConfig::default().validate().expect("the default config is valid");
+  let endpoint = Endpoint::new(Config::new("/rt", &config), move |transport: Transport| {
+    let (methods, registry) = (Arc::clone(&methods), registry.clone());
+    async move {
+      session::run(transport, &registry, &methods, &Permissive, &Arc::new(AllowAll)).await;
+    }
+  });
+  let client = runtime.block_on(async move {
+    let (client, server) = tokio::io::duplex(1 << 16);
+    tokio::spawn(async move { endpoint.serve_connection(server, None).await });
+    let mut request = "ws://localhost/rt".into_client_request().expect("a valid URL");
+    request
+      .headers_mut()
+      .insert(SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static(SUBPROTOCOL));
+    let (socket, _) = client_async(request, client).await.expect("the upgrade succeeds");
+    let mut client = Client { socket, stream: 0 };
+    client.send(hello()).await;
+    let (stream, frame_type, _) = client.next().await;
+    assert_eq!((stream, frame_type), (0, 0x02), "WELCOME");
+    client
+  });
+  (runtime, client)
+}
+
+/// `["hello"]` in CBOR.
+const HELLO_ARGUMENT: &[u8] = &[0x81, 0x65, b'h', b'e', b'l', b'l', b'o'];
+
+fn session_loopback_call(c: &mut Criterion) {
+  let (runtime, mut client) = loopback();
+  let received = runtime.block_on(client.call("bench/echo", HELLO_ARGUMENT, None));
+  let [(_, RESULT, data)] = received.as_slice() else {
+    panic!("{received:?}");
+  };
+  assert_eq!(data, &HELLO_ARGUMENT[1..]);
+  c.bench_function("session/loopback/call", |b| {
+    b.iter(|| runtime.block_on(client.call("bench/echo", black_box(HELLO_ARGUMENT), None)));
+  });
+}
+
+fn server_call_bench(c: &mut Criterion, name: &str, answer: &Answer, expected: &[u8]) {
+  let (runtime, mut client) = loopback();
+  let received = runtime.block_on(client.call("bench/confirm", &[0x80], Some(answer)));
+  let [(1, CALL, arguments), (2, RESULT, data)] = received.as_slice() else {
+    panic!("{received:?}");
+  };
+  assert_eq!((arguments.as_slice(), data.as_slice()), (&[0x80][..], expected));
+  c.bench_function(name, |b| {
+    b.iter(|| runtime.block_on(client.call("bench/confirm", black_box(&[0x80]), Some(answer))));
+  });
+}
+
+fn session_loopback_server_call(c: &mut Criterion) {
+  let result = Answer {
+    frame_type: RESULT,
+    header: Vec::new(),
+    data: vec![0xf5],
+  };
+  server_call_bench(c, "session/loopback/server_call", &result, &[0xf5]);
+  let error = Answer {
+    frame_type: ERROR,
+    header: vec![0xa2, 0x06, 0x0c, 0x07, 0x62, b'n', b'o'],
+    data: Vec::new(),
+  };
+  server_call_bench(c, "session/loopback/server_call_error", &error, &[0x0c]);
+}
+
+/// Calls `bench/notify` and returns its NOTIFY and its RESULT, by stream: nothing orders the two
+/// (§8.9), so the NOTIFY may come after the RESULT.
+async fn notify_round(client: &mut Client) -> Vec<(u64, u8, Vec<u8>)> {
+  let mut received = client.call("bench/notify", black_box(&[0x80]), None).await;
+  if received.len() < 2 {
+    received.push(client.next().await);
+  }
+  received.sort_by_key(|(stream, ..)| *stream);
+  received
+}
+
+fn session_loopback_notify(c: &mut Criterion) {
+  let (runtime, mut client) = loopback();
+  let received = runtime.block_on(notify_round(&mut client));
+  let [(0, NOTIFY, notified), (2, RESULT, queued)] = received.as_slice() else {
+    panic!("{received:?}");
+  };
+  assert_eq!((notified.as_slice(), queued.as_slice()), (&[0x81, 0x18, 50][..], &[0xf5][..]));
+  c.bench_function("session/loopback/notify", |b| {
+    b.iter(|| runtime.block_on(notify_round(&mut client)));
+  });
+}
+
+criterion_group!(
+  benches,
+  methods_register,
+  methods_client_method,
+  manifest_render,
+  session_loopback_call,
+  session_loopback_server_call,
+  session_loopback_notify
+);
+criterion_main!(benches);
