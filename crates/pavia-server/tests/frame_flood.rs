@@ -3,9 +3,10 @@
 //! The test replaces the global allocator with a counting one, so it runs as a test binary of its
 //! own.
 
+mod support;
+
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Duration;
 
 use pavia_proto::frame::Limits;
 use pavia_proto::session::Config as SessionConfig;
@@ -16,6 +17,8 @@ use pavia_server::sessions::Registry;
 use pavia_server::websocket::{Config, Endpoint, Transport};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+
+use support::EXPECT_WITHIN;
 
 #[global_allocator]
 static ALLOC: dhat::Alloc = dhat::Alloc;
@@ -96,7 +99,7 @@ async fn flood(address: SocketAddr, writes: &[(&[u8], usize)], code: u16) {
   }
   for stream in &mut streams {
     let mut rest = Vec::new();
-    let read = tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut rest)).await;
+    let read = tokio::time::timeout(EXPECT_WITHIN, stream.read_to_end(&mut rest)).await;
     assert!(read.is_ok(), "the server kept waiting for {code}");
     let [high, low] = code.to_be_bytes();
     let closed = rest.windows(4).any(|window| window[0] == 0x88 && window[2..] == [high, low]);

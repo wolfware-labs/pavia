@@ -269,17 +269,10 @@ fn split_payload(frame_type: u8, flags: u8, mut payload: Bytes) -> Result<Frame,
 #[cfg(test)]
 mod tests {
   use super::*;
+  use pavia_vectors::hex;
   use proptest::prelude::*;
 
   const MAX_FRAME: u64 = 65_536;
-
-  fn hex_bytes(hex: &str) -> Vec<u8> {
-    let digits: Vec<u8> = hex.bytes().filter(|byte| !byte.is_ascii_whitespace()).collect();
-    digits
-      .chunks(2)
-      .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
-      .collect()
-  }
 
   fn frame(frame_type: u8, flags: u8, header: &[u8], data: &[u8]) -> Frame {
     Frame {
@@ -409,7 +402,7 @@ mod tests {
   #[test]
   fn rejects_a_header_length_past_the_end_of_the_payload() {
     let mut decoder = FrameDecoder::new(MAX_FRAME);
-    decoder.feed(&hex_bytes("04 00 03 05 a0 00")).unwrap();
+    decoder.feed(&hex("04 00 03 05 a0 00")).unwrap();
     assert!(matches!(decoder.next_frame(), Err(ProtocolError::MalformedHeader)));
   }
 
@@ -509,7 +502,7 @@ mod tests {
           continue;
         }
         let id = case["id"].as_str().unwrap();
-        let bytes = hex_bytes(case["hex"].as_str().unwrap());
+        let bytes = hex(case["hex"].as_str().unwrap());
         for chunk_length in [bytes.len(), 1, 3] {
           let mut decoder = FrameDecoder::new(MAX_FRAME);
           let mut frames = Vec::new();

@@ -131,6 +131,7 @@ pub fn decode(content: &[u8], max: u64) -> Result<DecodeValue, DecodeError> {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use pavia_vectors::hex;
   use proptest::prelude::*;
   use std::assert_matches;
   use std::ops::Sub;
@@ -346,21 +347,13 @@ mod tests {
     encode(value, &mut out).map(|()| out)
   }
 
-  fn hex_bytes(text: &str) -> Vec<u8> {
-    let digits: Vec<u8> = text.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
-    digits
-      .chunks(2)
-      .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
-      .collect()
-  }
-
   #[test]
   fn matches_the_shared_vectors() {
     let doc: serde_json::Value = serde_json::from_str(include_str!("../../../../vectors/varints/boundaries.json")).unwrap();
     for case in doc["cases"].as_array().unwrap() {
       let id = case["id"].as_str().unwrap();
       let number = |key: &str| case[key].as_str().map(|text| text.parse::<u64>().unwrap());
-      let bytes = case["hex"].as_str().map(hex_bytes);
+      let bytes = case["hex"].as_str().map(hex);
       let max = number("max").unwrap_or(u64::MAX);
       match (bytes, number("value"), case["error"].as_str()) {
         (Some(bytes), Some(expected), None) => {

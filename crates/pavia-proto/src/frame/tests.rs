@@ -1,4 +1,5 @@
 use bytes::{Bytes, BytesMut};
+use pavia_vectors::hex;
 use proptest::prelude::*;
 
 use super::*;
@@ -32,14 +33,6 @@ fn field_error(raw: &RawFrame) -> FieldError {
   }
 }
 
-fn hex_bytes(hex: &str) -> Vec<u8> {
-  let digits: Vec<u8> = hex.bytes().filter(|byte| !byte.is_ascii_whitespace()).collect();
-  digits
-    .chunks(2)
-    .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
-    .collect()
-}
-
 fn decode_wire(bytes: &[u8]) -> Frame {
   let mut decoder = FrameDecoder::new(65_536);
   decoder.feed(bytes).unwrap();
@@ -52,7 +45,7 @@ fn u(n: u64) -> Value<'static> {
 
 #[test]
 fn decodes_the_minimal_hello_vector() {
-  let bytes = hex_bytes("01 00 14 13 a3 0e 81 01 10 81 64 63 62 6f 72 12 81 65 63 61 6c 6c 73");
+  let bytes = hex("01 00 14 13 a3 0e 81 01 10 81 64 63 62 6f 72 12 81 65 63 61 6c 6c 73");
   let Frame::Hello(hello) = decode_wire(&bytes) else {
     panic!("not a HELLO");
   };
@@ -64,7 +57,7 @@ fn decodes_the_minimal_hello_vector() {
 
 #[test]
 fn writes_the_minimal_hello_vector_back() {
-  let bytes = hex_bytes("01 00 14 13 a3 0e 81 01 10 81 64 63 62 6f 72 12 81 65 63 61 6c 6c 73");
+  let bytes = hex("01 00 14 13 a3 0e 81 01 10 81 64 63 62 6f 72 12 81 65 63 61 6c 6c 73");
   let mut out = Vec::new();
   decode_wire(&bytes).encode(&mut out).unwrap();
   assert_eq!(out, bytes);
@@ -73,7 +66,7 @@ fn writes_the_minimal_hello_vector_back() {
 #[test]
 fn decodes_the_unary_call_vector() {
   let bytes =
-    hex_bytes("10 00 22 12 a3 02 69 63 68 61 74 2f 73 65 6e 64 04 19 13 88 05 00 82 67 67 65 6e 65 72 61 6c 65 68 65 6c 6c 6f");
+    hex("10 00 22 12 a3 02 69 63 68 61 74 2f 73 65 6e 64 04 19 13 88 05 00 82 67 67 65 6e 65 72 61 6c 65 68 65 6c 6c 6f");
   let Frame::Call(call) = decode_wire(&bytes) else {
     panic!("not a CALL");
   };
@@ -883,10 +876,7 @@ fn sorts_metadata_names_by_length_then_bytes() {
     .map(|name| (MetaName::try_from(name).unwrap(), MetaValue::Text(String::new())))
     .collect();
   let header = raw_frame(&encoded(&Frame::End(End { meta: Some(meta) }))).header;
-  assert_eq!(
-    header.as_ref(),
-    hex_bytes("a1 03 a3 61 61 60 61 62 60 62 61 62 60").as_slice()
-  );
+  assert_eq!(header.as_ref(), hex("a1 03 a3 61 61 60 61 62 60 62 61 62 60").as_slice());
 }
 
 #[test]
@@ -902,7 +892,7 @@ fn matches_the_webtransport_frame_vectors() {
         continue;
       }
       let id = case["id"].as_str().unwrap();
-      let bytes = hex_bytes(case["hex"].as_str().unwrap());
+      let bytes = hex(case["hex"].as_str().unwrap());
       let mut decoder = FrameDecoder::new(65_536);
       if let Err(error) = decoder.feed(&bytes) {
         panic!("{id}: {error}");
@@ -934,7 +924,7 @@ fn matches_the_webtransport_frame_vectors() {
             let Frame::Ping { data: heartbeat } = &frame else {
               panic!("{id}: data_hex on a frame other than PING");
             };
-            assert_eq!(heartbeat.as_bytes().as_ref(), hex_bytes(data).as_slice(), "{id}");
+            assert_eq!(heartbeat.as_bytes().as_ref(), hex(data).as_slice(), "{id}");
           }
           let mut out = Vec::new();
           frame.encode(&mut out).unwrap();

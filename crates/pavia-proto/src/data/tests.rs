@@ -1,3 +1,4 @@
+use pavia_vectors::hex;
 use proptest::prelude::*;
 
 use super::{Codec, DecodeError, DecodeLimits, EncodeError, Value, check, encode};
@@ -8,13 +9,6 @@ const MAX_DEPTH: usize = 16;
 
 fn decode(data: &[u8], codec: Codec) -> Result<Value, DecodeError> {
   super::decode(data, codec, &DecodeLimits::default())
-}
-
-fn hex(text: &str) -> Vec<u8> {
-  text
-    .split_whitespace()
-    .map(|byte| u8::from_str_radix(byte, 16).unwrap())
-    .collect()
 }
 
 fn text(value: impl Into<String>) -> Value {

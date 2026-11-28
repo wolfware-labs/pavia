@@ -1161,19 +1161,14 @@ fn refuses_a_hello_behind_a_malformed_first_frame() {
 
 #[test]
 fn sends_the_default_welcome_vector() {
-  let doc: serde_json::Value = serde_json::from_str(include_str!("../../../../vectors/frames/handshake.json")).unwrap();
+  let doc = pavia_vectors::load(&pavia_vectors::vectors_dir().join("frames/handshake.json"));
   let case = doc["cases"]
     .as_array()
     .unwrap()
     .iter()
     .find(|case| case["id"] == "welcome-defaults-ws")
     .unwrap();
-  let expected: Vec<u8> = case["hex"]
-    .as_str()
-    .unwrap()
-    .split_whitespace()
-    .map(|byte| u8::from_str_radix(byte, 16).unwrap())
-    .collect();
+  let expected = pavia_vectors::hex(case["hex"].as_str().unwrap());
   let mut session = greeted();
   session.feed(authenticated(None));
   assert_eq!(
@@ -1517,14 +1512,7 @@ fn hands_a_call_with_an_unknown_shape_to_the_driver_and_accepts_its_error() {
   session.feed(Input::Message(message(&[(2, call(7))])));
   let outputs = drain(&mut session);
   assert!(matches!(outputs.as_slice(), [Output::Call { stream: 2, call }] if call.shape == 7));
-  session.feed(Input::Command(Command::Error {
-    stream: 2,
-    code: StatusCode::InvalidArgument,
-    msg: "shape does not match the method".into(),
-    nx: true,
-    meta: None,
-    detail: Bytes::new(),
-  }));
+  session.feed(shape_refused(2));
   assert!(matches!(sent_frames(&mut session).as_slice(), [(2, Frame::Error(error))] if error.code == 3));
   assert_eq!(session.open_calls(), 0);
 }
@@ -1671,6 +1659,17 @@ fn error_command(stream: u64, code: StatusCode) -> Input {
   })
 }
 
+fn shape_refused(stream: u64) -> Input {
+  Input::Command(Command::Error {
+    stream,
+    code: StatusCode::InvalidArgument,
+    msg: "shape does not match the method".into(),
+    nx: true,
+    meta: None,
+    detail: Bytes::new(),
+  })
+}
+
 #[test]
 fn never_sends_an_error_with_the_ok_code() {
   let (mut session, _) = welcomed(None);
@@ -1678,24 +1677,6 @@ fn never_sends_an_error_with_the_ok_code() {
   session.feed(error_command(2, StatusCode::Ok));
   let sent = sent_frames(&mut session);
   assert!(matches!(sent.as_slice(), [(2, Frame::Error(error))] if error.code == u64::from(StatusCode::Internal)));
-}
-
-#[test]
-fn keeps_the_session_when_items_follow_a_call_with_an_unknown_shape() {
-  let (mut session, _) = welcomed(None);
-  session.feed(Input::Message(message(&[(2, call(7)), (2, item_frame())])));
-  assert!(matches!(drain(&mut session).as_slice(), [Output::Call { stream: 2, .. }]));
-  session.feed(Input::Command(Command::Error {
-    stream: 2,
-    code: StatusCode::InvalidArgument,
-    msg: "shape does not match the method".into(),
-    nx: true,
-    meta: None,
-    detail: Bytes::new(),
-  }));
-  assert!(matches!(sent_frames(&mut session).as_slice(), [(2, Frame::Error(error))] if error.code == 3));
-  assert!(!session.is_ended());
-  assert_eq!(session.open_calls(), 0);
 }
 
 #[test]
@@ -1825,8 +1806,12 @@ fn frees_a_streaming_call_at_its_error_and_ignores_the_frames_behind_it() {
   session.feed(Input::Message(message(&[(2, call(7)), (2, item_frame())])));
   assert!(matches!(drain(&mut session).as_slice(), [Output::Call { stream: 2, .. }]));
   assert_eq!(session.open_calls(), 1);
-  session.feed(error_command(2, StatusCode::InvalidArgument));
-  assert!(matches!(sent_frames(&mut session).as_slice(), [(2, Frame::Error(_))]));
+  session.feed(shape_refused(2));
+  let sent = sent_frames(&mut session);
+  let [(2, Frame::Error(error))] = sent.as_slice() else {
+    panic!("{sent:?}");
+  };
+  assert_eq!((error.code, error.nx), (u64::from(StatusCode::InvalidArgument), Some(true)));
   assert_eq!(session.open_calls(), 0);
   session.feed(Input::Message(message(&[
     (2, item_frame()),

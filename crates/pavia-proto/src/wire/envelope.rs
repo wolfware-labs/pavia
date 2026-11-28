@@ -135,15 +135,8 @@ pub fn encode_messages(frames: &[WsFrame], peer_max_frame: Option<u64>) -> Resul
 #[cfg(test)]
 mod tests {
   use super::*;
+  use pavia_vectors::hex;
   use proptest::prelude::*;
-
-  fn hex_bytes(hex: &str) -> Bytes {
-    let digits: Vec<u8> = hex.bytes().filter(|byte| !byte.is_ascii_whitespace()).collect();
-    digits
-      .chunks(2)
-      .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
-      .collect()
-  }
 
   fn ws_frame(stream_id: u64, frame_type: u8, header: &[u8], data: &[u8]) -> WsFrame {
     WsFrame {
@@ -159,20 +152,20 @@ mod tests {
 
   #[test]
   fn decodes_a_single_frame_message() {
-    let frames = decode_message(hex_bytes("00 04 00 01 00"), MAX_FRAME_FLOOR).unwrap();
+    let frames = decode_message(Bytes::from(hex("00 04 00 01 00")), MAX_FRAME_FLOOR).unwrap();
     assert_eq!(frames, [ws_frame(0, 0x04, &[], &[])]);
   }
 
   #[test]
   fn decodes_frames_of_different_streams_in_order() {
-    let frames = decode_message(hex_bytes("00 04 00 01 00 02 15 00 01 00"), MAX_FRAME_FLOOR).unwrap();
+    let frames = decode_message(Bytes::from(hex("00 04 00 01 00 02 15 00 01 00")), MAX_FRAME_FLOOR).unwrap();
     assert_eq!(frames, [ws_frame(0, 0x04, &[], &[]), ws_frame(2, 0x15, &[], &[])]);
   }
 
   #[test]
   fn rejects_a_trailing_partial_ws_frame() {
     for trailing in ["04", "02 15", "02 15 00 02 00"] {
-      let message = hex_bytes(&format!("00 04 00 01 00 {trailing}"));
+      let message = Bytes::from(hex(&format!("00 04 00 01 00 {trailing}")));
       assert!(
         matches!(decode_message(message, MAX_FRAME_FLOOR), Err(ProtocolError::LeftoverBytes)),
         "trailing {trailing}"
@@ -214,7 +207,7 @@ mod tests {
 
   #[test]
   fn checks_each_frame_against_max_frame() {
-    let message = hex_bytes("00 10 00 40 65");
+    let message = Bytes::from(hex("00 10 00 40 65"));
     assert!(matches!(decode_message(message, 100), Err(ProtocolError::FrameTooLarge)));
   }
 
@@ -222,7 +215,7 @@ mod tests {
   fn batches_frames_of_different_streams_into_one_message() {
     let frames = [ws_frame(0, 0x04, &[], &[]), ws_frame(2, 0x15, &[], &[])];
     let messages = encode_messages(&frames, None).unwrap();
-    assert_eq!(messages, [hex_bytes("00 04 00 01 00 02 15 00 01 00")]);
+    assert_eq!(messages, [Bytes::from(hex("00 04 00 01 00 02 15 00 01 00"))]);
   }
 
   #[test]
@@ -274,7 +267,7 @@ mod tests {
           continue;
         }
         let id = case["id"].as_str().unwrap();
-        let bytes = hex_bytes(case["hex"].as_str().unwrap());
+        let bytes = Bytes::from(hex(case["hex"].as_str().unwrap()));
         let decoded = decode_message(bytes.clone(), MAX_FRAME_FLOOR);
         let Some(expected) = case["frames"].as_array().filter(|_| case["error"].is_null()) else {
           assert!(decoded.is_err(), "{id}: {decoded:?}");

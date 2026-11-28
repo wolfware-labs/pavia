@@ -38,7 +38,7 @@ use super::{Calls, Disclosure, Failed, Lane, Outgoing, Refusal, RunningCall, aut
 use crate::auth::{AllowAll, AuthFailure, Authenticator, Authorizer, Permissive, Principal, RequestContext};
 use crate::methods::{Handler, HandlerContext, HandlerError, MethodEntry, MethodName, MethodRegistry, StatusError};
 use crate::sessions::{CallError, CallOptions, Calling, Claim, Handle, Registry};
-use crate::test_support::{EXPECT_WITHIN, confirm, floor_frame, has_ws_close, send, serve_on_loopback};
+use crate::test_support::{EXPECT_WITHIN, confirm, floor_frame, has_ws_close, send, serve_on_loopback, upgraded};
 use crate::websocket::{Config, Endpoint, SUBPROTOCOL, Transport};
 
 type Socket = WebSocketStream<TcpStream>;
@@ -397,23 +397,7 @@ fn varint(bytes: &mut &[u8]) -> u64 {
 #[tokio::test]
 async fn closes_a_slow_hello_with_handshake_timeout() {
   let (address, ending) = listen(short_timeout()).await;
-  let mut stream = TcpStream::connect(address).await.unwrap();
-  let request = concat!(
-    "GET /rt HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n",
-    "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n",
-    "Sec-WebSocket-Protocol: pavia.1\r\n\r\n",
-  );
-  stream.write_all(request.as_bytes()).await.unwrap();
-  let head = tokio::time::timeout(EXPECT_WITHIN, async {
-    let mut received = Vec::new();
-    while !received.ends_with(b"\r\n\r\n") {
-      received.push(stream.read_u8().await.unwrap());
-    }
-    received
-  })
-  .await
-  .expect("the server never answered the upgrade");
-  assert!(head.starts_with(b"HTTP/1.1 101"), "{}", String::from_utf8_lossy(&head));
+  let mut stream = upgraded(address).await;
   let masked_hello_start = [0x82, 0x90, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01];
   for byte in masked_hello_start {
     if stream.write_all(&[byte]).await.is_err() {

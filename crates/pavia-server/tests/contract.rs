@@ -2,6 +2,7 @@
 //! scripts against a real session.
 
 mod runner;
+mod support;
 
 use std::sync::Arc;
 

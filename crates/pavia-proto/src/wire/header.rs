@@ -101,14 +101,7 @@ pub enum Value<'a> {
 #[cfg(test)]
 mod tests {
   use super::*;
-
-  fn hex_bytes(text: &str) -> Vec<u8> {
-    let digits: Vec<u8> = text.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
-    digits
-      .chunks(2)
-      .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
-      .collect()
-  }
+  use pavia_vectors::hex;
 
   fn error_name(error: &DecodeError) -> &'static str {
     match error {
@@ -132,7 +125,7 @@ mod tests {
       let doc: serde_json::Value = serde_json::from_str(file).unwrap();
       for case in doc["cases"].as_array().unwrap() {
         let id = case["id"].as_str().unwrap();
-        let bytes = hex_bytes(case["hex"].as_str().unwrap());
+        let bytes = hex(case["hex"].as_str().unwrap());
         let defaults = DecodeLimits::default();
         let limit = |key: &str, default: usize| case[key].as_u64().map_or(default, |n| n as usize);
         let limits = DecodeLimits {
