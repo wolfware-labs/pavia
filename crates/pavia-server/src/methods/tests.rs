@@ -279,6 +279,23 @@ async fn returns_false_and_queues_nothing_for_an_undeclared_method_kind_or_argum
 }
 
 #[test]
+fn checks_the_shape_of_a_server_call_before_its_argument_count() {
+  let mut methods = MethodRegistry::<()>::new();
+  methods
+    .register_client_method(
+      "ui/feed",
+      MethodEntry::call(()).with_shape(Shape::ServerStream).param::<String>("room"),
+    )
+    .unwrap();
+  assert_eq!(
+    Undeclared::check_call(methods.client_declarations(), "ui/feed", 0),
+    Err(Undeclared::NotUnary {
+      shape: Shape::ServerStream
+    })
+  );
+}
+
+#[test]
 fn refuses_a_server_call_to_a_client_method_of_any_streaming_shape() {
   let mut methods = MethodRegistry::<()>::new();
   for (name, shape) in [

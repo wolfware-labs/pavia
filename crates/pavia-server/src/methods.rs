@@ -482,8 +482,8 @@ pub(crate) enum Undeclared {
   /// A notification to a method declared as a call.
   #[error("the client method takes CALL, not NOTIFY")]
   NotANotification,
-  /// A call to a method declared with a streaming shape: a server call is always sent unary
-  /// (§8.8), and streaming server calls are not implemented.
+  /// A call to a method declared with a streaming shape: this server sends server calls unary
+  /// only, since streaming server calls are not implemented.
   #[error("the client method is a {} call; server calls are unary only", manifest_shape(*shape).name())]
   NotUnary {
     /// The shape the method is declared with.
