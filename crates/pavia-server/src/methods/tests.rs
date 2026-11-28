@@ -95,12 +95,14 @@ fn refuses_a_duplicate_on_the_same_side_and_keeps_the_first() {
     Err(RegisterError::Duplicate(MethodName::parse("chat/send").unwrap()))
   );
   assert_eq!(registry.server_method("chat/send").unwrap().handler, 1);
-  registry.register_client_method("ui/alert", MethodEntry::call(3)).unwrap();
+  registry
+    .register_client_method("ui/alert", MethodEntry::call(()).docs("first"))
+    .unwrap();
   assert!(matches!(
-    registry.register_client_method("ui/alert", MethodEntry::call(4)),
+    registry.register_client_method("ui/alert", MethodEntry::notify(())),
     Err(RegisterError::Duplicate(_))
   ));
-  assert_eq!(registry.client_method("ui/alert").unwrap().handler, 3);
+  assert_eq!(registry.client_method("ui/alert"), Some(&MethodEntry::call(()).docs("first")));
 }
 
 #[test]
@@ -116,10 +118,10 @@ fn tells_names_apart_by_case() {
 #[test]
 fn keeps_server_and_client_methods_apart() {
   let mut registry = MethodRegistry::new();
-  registry.register_client_method("ui/alert", MethodEntry::call(1)).unwrap();
+  registry.register_client_method("ui/alert", MethodEntry::notify(())).unwrap();
   assert!(registry.server_method("ui/alert").is_none());
   registry.register_server_method("ui/alert", MethodEntry::call(2)).unwrap();
-  assert_eq!(registry.client_method("ui/alert").unwrap().handler, 1);
+  assert_eq!(registry.client_method("ui/alert").unwrap().kind, Kind::Notify);
   assert_eq!(registry.server_method("ui/alert").unwrap().handler, 2);
 }
 
@@ -165,7 +167,7 @@ fn lists_the_methods_of_each_side() {
   registry
     .register_server_method("chat/typing", MethodEntry::notify(2))
     .unwrap();
-  registry.register_client_method("ui/alert", MethodEntry::call(3)).unwrap();
+  registry.register_client_method("ui/alert", MethodEntry::notify(())).unwrap();
   let mut server: Vec<_> = registry
     .server_methods()
     .map(|(name, method)| (name.as_str(), method.handler))
@@ -174,9 +176,9 @@ fn lists_the_methods_of_each_side() {
   assert_eq!(server, [("chat/send", 1), ("chat/typing", 2)]);
   let client: Vec<_> = registry
     .client_methods()
-    .map(|(name, method)| (name.as_str(), method.handler))
+    .map(|(name, method)| (name.as_str(), method.kind))
     .collect();
-  assert_eq!(client, [("ui/alert", 3)]);
+  assert_eq!(client, [("ui/alert", Kind::Notify)]);
 }
 
 #[test]

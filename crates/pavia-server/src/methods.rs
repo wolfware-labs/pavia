@@ -34,7 +34,7 @@ use pavia_proto::data::{self, Codec, DataLimits, EncodeError, Value};
 use pavia_proto::error::ErrorStatus;
 use pavia_proto::frame::Meta;
 use pavia_proto::session::Command;
-use pavia_proto::stream::{Shape, Side};
+use pavia_proto::stream::Shape;
 use thiserror::Error;
 
 use crate::sessions::{CallError, CallOptions, Handle};
@@ -134,11 +134,14 @@ pub enum Kind {
 }
 
 /// One registered method: its handler, the facts about it the session reads, and its signature, the
-/// contract types the manifest lists for it (§12.2).
+/// contract types the manifest lists for it (§12.2). A client method, which the client runs, is a
+/// declaration without a handler, a `MethodEntry<()>`
+/// ([`register_client_method`](MethodRegistry::register_client_method)).
 ///
 /// A signature is declared with [`param`](Self::param), [`returns`](Self::returns),
 /// [`yields`](Self::yields), [`accepts`](Self::accepts) and [`error`](Self::error);
-/// [`manifest::render`](crate::manifest::render) checks it against the kind, the shape and the handler.
+/// [`manifest::render`](crate::manifest::render) checks it against the kind, the shape and, for a server
+/// method, the handler.
 /// The handler still takes and returns dynamic values; typed handlers, which decode them with
 /// `pavia-codec`, arrive with the service macros (#218).
 ///
@@ -558,11 +561,13 @@ pub enum RegisterError {
   Duplicate(MethodName),
 }
 
-/// The methods of both sides, built once when the application starts and then only read.
+/// The methods of both sides, built once when the application starts and then only read. A server
+/// method carries the handler `H` that runs it; a client method is only declared, since the client
+/// runs it (§8.8).
 #[derive(Debug, Clone)]
 pub struct MethodRegistry<H> {
   server: HashMap<MethodName, MethodEntry<H>>,
-  client: HashMap<MethodName, MethodEntry<H>>,
+  client: HashMap<MethodName, MethodEntry<()>>,
 }
 
 impl<H> Default for MethodRegistry<H> {
@@ -588,17 +593,28 @@ impl<H> MethodRegistry<H> {
   /// [`RegisterError`] for a name that breaks §8.1 or that the server side already has; the
   /// registered method stays as it was.
   pub fn register_server_method(&mut self, name: &str, method: MethodEntry<H>) -> Result<(), RegisterError> {
-    self.register(Side::Server, name, method)
+    register(&mut self.server, name, method)
   }
 
-  /// Registers `method` as a client method, which the server calls (§8.8).
+  /// Declares `method` as a client method, which the server calls or notifies and the client runs
+  /// (§8.8), so it has no handler: `MethodEntry::call(())` or `MethodEntry::notify(())`.
+  ///
+  /// ```
+  /// use pavia_server::methods::{Handler, MethodEntry, MethodRegistry};
+  ///
+  /// let mut methods = MethodRegistry::<Handler>::new();
+  /// methods
+  ///   .register_client_method("ui/confirm", MethodEntry::call(()).param::<String>("prompt").returns::<bool>())
+  ///   .unwrap();
+  /// assert!(methods.client_method("ui/confirm").is_some());
+  /// ```
   ///
   /// # Errors
   ///
   /// [`RegisterError`] for a name that breaks §8.1 or that the client side already has; the
   /// registered method stays as it was.
-  pub fn register_client_method(&mut self, name: &str, method: MethodEntry<H>) -> Result<(), RegisterError> {
-    self.register(Side::Client, name, method)
+  pub fn register_client_method(&mut self, name: &str, method: MethodEntry<()>) -> Result<(), RegisterError> {
+    register(&mut self.client, name, method)
   }
 
   /// The server method `name`, which a CALL or NOTIFY from the client resolves to.
@@ -613,7 +629,7 @@ impl<H> MethodRegistry<H> {
 
   /// The client method `name`, which a CALL or NOTIFY from the server resolves to.
   #[must_use]
-  pub fn client_method(&self, name: &str) -> Option<&MethodEntry<H>> {
+  pub fn client_method(&self, name: &str) -> Option<&MethodEntry<()>> {
     self.client.get(name)
   }
 
@@ -623,22 +639,19 @@ impl<H> MethodRegistry<H> {
   }
 
   /// Every client method, in no particular order.
-  pub fn client_methods(&self) -> impl Iterator<Item = (&MethodName, &MethodEntry<H>)> {
+  pub fn client_methods(&self) -> impl Iterator<Item = (&MethodName, &MethodEntry<()>)> {
     self.client.iter()
   }
+}
 
-  fn register(&mut self, side: Side, name: &str, method: MethodEntry<H>) -> Result<(), RegisterError> {
-    let name = MethodName::parse(name)?;
-    let table = match side {
-      Side::Server => &mut self.server,
-      Side::Client => &mut self.client,
-    };
-    match table.entry(name) {
-      Entry::Occupied(entry) => Err(RegisterError::Duplicate(entry.key().clone())),
-      Entry::Vacant(entry) => {
-        entry.insert(method);
-        Ok(())
-      }
+/// Adds `method` to `table` as `name`, unless the name breaks §8.1 or `table` already has it.
+fn register<E>(table: &mut HashMap<MethodName, E>, name: &str, method: E) -> Result<(), RegisterError> {
+  let name = MethodName::parse(name)?;
+  match table.entry(name) {
+    Entry::Occupied(entry) => Err(RegisterError::Duplicate(entry.key().clone())),
+    Entry::Vacant(entry) => {
+      entry.insert(method);
+      Ok(())
     }
   }
 }
