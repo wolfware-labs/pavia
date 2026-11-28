@@ -152,10 +152,12 @@ impl Handle {
   /// # Errors
   ///
   /// The client's ERROR, as given. Locally, with [`nx`](CallError::nx) set since nothing was
-  /// sent: NOT_FOUND once the session has ended, FAILED_PRECONDITION without `server-calls`,
+  /// sent: NOT_FOUND once the session has ended, UNIMPLEMENTED for a method the session's method
+  /// registry does not declare as a client method, FAILED_PRECONDITION without `server-calls`,
   /// RESOURCE_EXHAUSTED at the client's `max_calls` or for a CALL above its `max_frame`, and
-  /// INVALID_ARGUMENT for arguments the session codec cannot encode or that nest deeper than the
-  /// client decodes (§12.3), or a deadline too far away to count down to. Without `nx`: UNAVAILABLE
+  /// INVALID_ARGUMENT for another number of arguments than the method's declared params, for
+  /// arguments the session codec cannot encode or that nest deeper than the client decodes
+  /// (§12.3), or a deadline too far away to count down to. Without `nx`: UNAVAILABLE
   /// when the session ends before the answer, DEADLINE_EXCEEDED, and INTERNAL for a RESULT or an
   /// ERROR detail that does not decode (§8.10). DEADLINE_EXCEEDED sets `nx` when the deadline
   /// passed before the session task took the call up, so no CALL was sent.

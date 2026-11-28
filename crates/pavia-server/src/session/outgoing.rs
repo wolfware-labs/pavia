@@ -10,7 +10,7 @@ use pavia_proto::session::{Answer, Session};
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
-use crate::methods::encode;
+use crate::methods::{Handler, MethodRegistry, Undeclared, encode};
 use crate::sessions::{CallError, Calling};
 
 type Reply = oneshot::Sender<Result<Value, CallError>>;
@@ -22,7 +22,7 @@ pub(super) struct Outgoing {
 }
 
 impl Outgoing {
-  pub(super) fn open(&mut self, session: &mut Session, calling: Calling, codec: Codec) {
+  pub(super) fn open(&mut self, session: &mut Session, calling: Calling, codec: Codec, methods: &MethodRegistry<Handler>) {
     let Calling {
       token,
       method,
@@ -31,6 +31,14 @@ impl Outgoing {
       claim,
       reply,
     } = calling;
+    if let Err(undeclared) = Undeclared::check(methods.client_declarations(), method.as_str(), arguments.len()) {
+      let code = match undeclared {
+        Undeclared::Method => StatusCode::Unimplemented,
+        Undeclared::Count { .. } => StatusCode::InvalidArgument,
+      };
+      let _ = reply.send(Err(CallError::new(code, undeclared.to_string(), true, None)));
+      return;
+    }
     let Ok(data) = encode(&Value::Array(arguments), codec) else {
       let refusal = CallError::new(
         StatusCode::InvalidArgument,

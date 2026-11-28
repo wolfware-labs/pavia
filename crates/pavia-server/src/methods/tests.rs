@@ -1,5 +1,7 @@
 use pavia_proto::stream::Shape;
 
+use std::sync::Arc;
+
 use bytes::Bytes;
 use pavia_proto::data::{Codec, Value};
 use pavia_proto::error::ErrorStatus;
@@ -9,7 +11,7 @@ use tokio::sync::mpsc;
 
 use super::{
   Handler, HandlerContext, HandlerError, InvalidMethodName, Kind, MethodEntry, MethodName, MethodRegistry, RegisterError,
-  StatusError,
+  StatusError, Undeclared,
 };
 use crate::sessions::Handle;
 
@@ -215,8 +217,13 @@ fn takes_an_anyhow_error_as_unexpected_with_its_chain() {
 }
 
 fn context(codec: Codec) -> (HandlerContext, mpsc::Receiver<Command>) {
+  let mut methods = MethodRegistry::<()>::new();
+  methods
+    .register_client_method("ui/progress", MethodEntry::notify(()).param::<u64>("percent"))
+    .unwrap();
   let (handle, inbox) = Handle::channel();
-  (HandlerContext::new(handle, codec), inbox.commands)
+  let client = Arc::clone(methods.client_declarations());
+  (HandlerContext::new(handle, codec, client), inbox.commands)
 }
 
 fn progress() -> MethodName {
@@ -225,14 +232,9 @@ fn progress() -> MethodName {
 
 #[tokio::test]
 async fn queues_a_notification_with_its_arguments_in_the_session_codec() {
-  for (codec, data) in [(Codec::Cbor, &[0x82, 0x18, 50, 0x01][..]), (Codec::Json, b"[50,1]")] {
+  for (codec, data) in [(Codec::Cbor, &[0x81, 0x18, 50][..]), (Codec::Json, b"[50]")] {
     let (context, mut commands) = context(codec);
-    assert!(
-      context
-        .notify(&progress(), vec![Value::Unsigned(50), Value::Unsigned(1)])
-        .await
-        .unwrap()
-    );
+    assert!(context.notify(&progress(), vec![Value::Unsigned(50)]).await.unwrap());
     assert_eq!(
       commands.try_recv().unwrap(),
       Command::Notify {
@@ -252,6 +254,40 @@ async fn returns_false_and_sends_nothing_once_the_session_has_ended() {
     Ok(Value::Bool(delivered.unwrap()))
   });
   assert!(matches!(handler.run(context, Vec::new()).await, Ok(Value::Bool(false))));
+}
+
+#[tokio::test]
+async fn returns_false_and_queues_nothing_for_an_undeclared_method_or_argument_count() {
+  let (context, mut commands) = context(Codec::Cbor);
+  let missing = MethodName::parse("ui/missing").unwrap();
+  assert_eq!(context.notify(&missing, vec![Value::Unsigned(50)]).await, Ok(false));
+  assert_eq!(context.notify(&progress(), Vec::new()).await, Ok(false));
+  assert_eq!(
+    context
+      .notify(&progress(), vec![Value::Unsigned(50), Value::Unsigned(1)])
+      .await,
+    Ok(false)
+  );
+  assert!(commands.try_recv().is_err());
+}
+
+#[test]
+fn checks_a_call_against_the_declared_name_and_param_count() {
+  let mut methods = MethodRegistry::<()>::new();
+  methods
+    .register_client_method("ui/ask", MethodEntry::call(()).param::<String>("prompt"))
+    .unwrap();
+  let client = methods.client_declarations();
+  assert_eq!(Undeclared::check(client, "ui/ask", 1), Ok(()));
+  assert_eq!(Undeclared::check(client, "ui/Ask", 1), Err(Undeclared::Method));
+  assert_eq!(
+    Undeclared::check(client, "ui/ask", 2),
+    Err(Undeclared::Count { declared: 1, given: 2 })
+  );
+  assert_eq!(
+    Undeclared::Count { declared: 1, given: 2 }.to_string(),
+    "expected 1 arguments, got 2"
+  );
 }
 
 #[tokio::test]

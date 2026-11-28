@@ -69,7 +69,10 @@ type Authenticating<'a> = Pin<Box<dyn Future<Output = Result<Principal, AuthFail
 /// handler sent it, with nothing ordering it against the call's answer (§8.9, §9.1). The
 /// application calls a method of the client through the session's [`Handle`], or a handler through
 /// its context: the call goes out on the next odd stream and waits for the client's answer, and a
-/// call still waiting when the session ends fails with UNAVAILABLE (§8.8).
+/// call still waiting when the session ends fails with UNAVAILABLE (§8.8). A call or notification
+/// to a client method `methods` does not declare, or with another number of arguments than its
+/// declared params, is refused before anything is sent: the call fails with UNIMPLEMENTED or
+/// INVALID_ARGUMENT and `nx`, and the notification is dropped with a warning.
 /// Handlers still running when the session ends are dropped with it, and from that moment the
 /// session's [`Handle`] refuses commands, even while its last frames are still being written. A
 /// CANCEL from the client on a call not answered yet drops that call's handler, and once it is
@@ -156,7 +159,7 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
       Some(command) = inbox.commands.recv() => Some(Input::Command(command)),
       Some(calling) = inbox.calls.recv() => {
         let codec = codec(&session);
-        calls.outgoing.open(&mut session, calling, codec);
+        calls.outgoing.open(&mut session, calling, codec, calls.methods);
         None
       }
       Some(token) = inbox.abandoned.recv() => {
@@ -369,7 +372,11 @@ fn idempotency_key_length(call: &Call) -> Option<usize> {
 
 impl<Z: Authorizer + 'static> Calls<'_, Z> {
   fn context(&self, session: &Session) -> HandlerContext {
-    HandlerContext::new(self.handle.clone(), codec(session))
+    HandlerContext::new(
+      self.handle.clone(),
+      codec(session),
+      Arc::clone(self.methods.client_declarations()),
+    )
   }
 
   fn dispatch(&mut self, stream: u64, call: &Call, session: &Session) -> Option<Command> {

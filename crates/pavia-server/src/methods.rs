@@ -400,11 +400,12 @@ impl fmt::Debug for Handler {
 pub struct HandlerContext {
   session: Handle,
   codec: Codec,
+  client: Arc<ClientMethods>,
 }
 
 impl HandlerContext {
-  pub(crate) const fn new(session: Handle, codec: Codec) -> Self {
-    Self { session, codec }
+  pub(crate) const fn new(session: Handle, codec: Codec, client: Arc<ClientMethods>) -> Self {
+    Self { session, codec, client }
   }
 
   pub(crate) const fn codec(&self) -> Codec {
@@ -421,15 +422,23 @@ impl HandlerContext {
   /// Returns `true` once the notification is queued for the session, and `false`, sending
   /// nothing, once the session has ended, including while its last frames are still being
   /// written: a send to an ended session is a no-op (§13.1). A notification queued just before the
-  /// session ends is dropped with it.
+  /// session ends is dropped with it. It also returns `false`, sending nothing and logging a
+  /// warning, for a `method` the server does not declare as a client method
+  /// ([`MethodRegistry::register_client_method`]) and for a number of `arguments` other than its
+  /// declared params: the manifest lists only the declared methods, so the client has no handler for
+  /// anything else. That check comes first, before the arguments are encoded.
   ///
   /// # Errors
   ///
   /// [`EncodeError`] when the session codec cannot encode `arguments`, and
   /// [`EncodeError::TooDeep`] when they nest deeper than the client decodes (§12.3), whether or
   /// not the session has ended: the arguments are the handler's mistake, so they are checked
-  /// first. Nothing is sent.
+  /// before the notification is queued. Nothing is sent.
   pub async fn notify(&self, method: &MethodName, arguments: Vec<Value>) -> Result<bool, EncodeError> {
+    if let Err(undeclared) = Undeclared::check(&self.client, method.as_str(), arguments.len()) {
+      tracing::warn!(method = method.as_str(), reason = %undeclared, "notification to the client refused");
+      return Ok(false);
+    }
     let data = encode(&Value::Array(arguments), self.codec)?;
     let notify = Command::Notify {
       method: method.as_str().to_owned(),
@@ -446,6 +455,36 @@ impl HandlerContext {
   /// The errors of [`Handle::call`].
   pub async fn call(&self, method: &MethodName, arguments: Vec<Value>, options: CallOptions) -> Result<Value, CallError> {
     self.session.call(method, arguments, options).await
+  }
+}
+
+/// Why a server call or notification is refused before anything is sent (§8.8, §9.1): the server
+/// declares no client method of that name, or one with another number of params.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub(crate) enum Undeclared {
+  /// No client method of that name is declared.
+  #[error("the client declares no method of this name")]
+  Method,
+  /// The method is declared with `declared` params and was given `given` arguments.
+  #[error("expected {declared} arguments, got {given}")]
+  Count {
+    /// Params the declaration lists.
+    declared: usize,
+    /// Arguments the call or notification carries.
+    given: usize,
+  },
+}
+
+impl Undeclared {
+  /// Checks a call or notification of `method` with `given` arguments against the client
+  /// declarations `client`.
+  pub(crate) fn check(client: &ClientMethods, method: &str, given: usize) -> Result<(), Self> {
+    let declared = client.get(method).ok_or(Self::Method)?.signature.params.len();
+    if declared == given {
+      Ok(())
+    } else {
+      Err(Self::Count { declared, given })
+    }
   }
 }
 
@@ -561,20 +600,24 @@ pub enum RegisterError {
   Duplicate(MethodName),
 }
 
+/// The client methods a server declares, by name, shared by every session that calls or notifies
+/// them.
+pub(crate) type ClientMethods = HashMap<MethodName, MethodEntry<()>>;
+
 /// The methods of both sides, built once when the application starts and then only read. A server
 /// method carries the handler `H` that runs it; a client method is only declared, since the client
 /// runs it (§8.8).
 #[derive(Debug, Clone)]
 pub struct MethodRegistry<H> {
   server: HashMap<MethodName, MethodEntry<H>>,
-  client: HashMap<MethodName, MethodEntry<()>>,
+  client: Arc<ClientMethods>,
 }
 
 impl<H> Default for MethodRegistry<H> {
   fn default() -> Self {
     Self {
       server: HashMap::new(),
-      client: HashMap::new(),
+      client: Arc::default(),
     }
   }
 }
@@ -614,7 +657,7 @@ impl<H> MethodRegistry<H> {
   /// [`RegisterError`] for a name that breaks §8.1 or that the client side already has; the
   /// registered method stays as it was.
   pub fn register_client_method(&mut self, name: &str, method: MethodEntry<()>) -> Result<(), RegisterError> {
-    register(&mut self.client, name, method)
+    register(Arc::make_mut(&mut self.client), name, method)
   }
 
   /// The server method `name`, which a CALL or NOTIFY from the client resolves to.
@@ -631,6 +674,11 @@ impl<H> MethodRegistry<H> {
   #[must_use]
   pub fn client_method(&self, name: &str) -> Option<&MethodEntry<()>> {
     self.client.get(name)
+  }
+
+  /// The client declarations, shared with the handlers that call or notify them.
+  pub(crate) const fn client_declarations(&self) -> &Arc<ClientMethods> {
+    &self.client
   }
 
   /// Every server method, in no particular order.
