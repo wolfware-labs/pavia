@@ -85,7 +85,7 @@ use crate::registry::{CloseCode, StatusCode};
 use crate::session_id::SessionId;
 use crate::stream::call::{CallState, Step};
 use crate::stream::ids::{self, Admitted, StreamIds};
-use crate::stream::{Role, Shape, Side};
+use crate::stream::{CONTROL, Role, Shape, Side};
 use crate::wire::envelope;
 use crate::wire::header::DecodeLimits;
 use crate::wire::varint;
@@ -93,8 +93,6 @@ use crate::wire::varint;
 mod config;
 
 pub use config::{Config, ConfigError, ValidConfig};
-
-const CONTROL_STREAM: u64 = 0;
 
 /// What the driver tells the session.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -601,7 +599,7 @@ impl Session {
     };
     for ws_frame in frames {
       if ws_frame.frame.frame_type == u8::from(FrameType::Call)
-        && ws_frame.stream_id != CONTROL_STREAM
+        && ws_frame.stream_id != CONTROL
         && matches!(self.state, State::Established { .. })
         && self.calls_full()
       {
@@ -626,7 +624,7 @@ impl Session {
           continue;
         }
       };
-      let on_control = ws_frame.stream_id == CONTROL_STREAM;
+      let on_control = ws_frame.stream_id == CONTROL;
       match (&self.state, frame) {
         (State::AwaitHello { deadline }, Frame::Hello(mut hello)) if on_control => {
           if hello.versions.is_empty() || hello.codecs.is_empty() {
@@ -922,7 +920,7 @@ impl Session {
   }
 
   fn transmit(&mut self, frame: &Frame) {
-    self.transmit_on(CONTROL_STREAM, frame);
+    self.transmit_on(CONTROL, frame);
   }
 
   fn transmit_on(&mut self, stream: u64, frame: &Frame) {

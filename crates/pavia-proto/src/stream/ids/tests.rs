@@ -1,10 +1,11 @@
-use super::{Admitted, MAX_STREAM_ID, StreamIds, opens_stream};
+use super::{Admitted, StreamIds, opens_stream};
 use crate::error::ProtocolError;
 use crate::frame::FrameType;
 use crate::stream::Side;
 
 const OPENING: bool = true;
 const FOLLOWING: bool = false;
+const MAX_STREAM_ID: u64 = (1 << 62) - 1;
 
 fn server() -> StreamIds {
   StreamIds::new(Side::Server)

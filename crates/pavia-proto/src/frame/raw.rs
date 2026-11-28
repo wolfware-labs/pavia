@@ -109,7 +109,6 @@ impl Frame {
 
   /// The rules `from_raw` enforces that the field types alone do not.
   fn check(&self) -> Result<(), EncodeError> {
-    let below_floor = |value: Option<u64>| value.is_some_and(|value| value < Limits::FLOOR);
     match self {
       Self::Extension(extension) if extension.frame_type < 0x80 => Err(EncodeError::NotAnExtensionType(extension.frame_type)),
       Self::Hello(Hello {
@@ -160,7 +159,7 @@ fn welcome_limits(f: &Fields<'_, '_>) -> Result<ServerLimits, Bad> {
 }
 
 fn check_floor(value: Option<u64>) -> Result<(), Bad> {
-  if value.is_some_and(|value| value < Limits::FLOOR) {
+  if below_floor(value) {
     Err(Bad {
       key: key::LIMITS,
       problem: Problem::OutOfRange,
@@ -168,6 +167,10 @@ fn check_floor(value: Option<u64>) -> Result<(), Bad> {
   } else {
     Ok(())
   }
+}
+
+fn below_floor(value: Option<u64>) -> bool {
+  value.is_some_and(|value| value < Limits::FLOOR)
 }
 
 fn sequencing(fields: &Fields<'_, '_>) -> Result<Sequencing, Bad> {

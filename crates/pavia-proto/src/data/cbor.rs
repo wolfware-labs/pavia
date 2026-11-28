@@ -3,11 +3,8 @@ use minicbor::Decoder;
 use minicbor::data::Type;
 
 use super::{DecodeError, EncodeError, Value};
-use crate::wire::header::{Out, Sink};
+use crate::wire::header::{NEGATIVE, Out, SIMPLE, Sink, TAG};
 
-const NEGATIVE: u8 = 1;
-const TAG: u8 = 6;
-const SIMPLE: u8 = 7;
 const BREAK: u8 = 0xff;
 const MAX_PREALLOCATED: u64 = 1024;
 
@@ -160,8 +157,8 @@ pub(super) fn check(value: &Value) -> Result<(), EncodeError> {
 
 fn write(value: &Value, sink: &mut impl Sink) {
   match value {
-    Value::Null => sink.put(&[0xf6]),
-    Value::Undefined => sink.put(&[0xf7]),
+    Value::Null => sink.null(),
+    Value::Undefined => sink.undefined(),
     Value::Bool(b) => sink.bool(*b),
     Value::Unsigned(n) => sink.uint(*n),
     Value::Negative(n) => sink.head(NEGATIVE, *n),

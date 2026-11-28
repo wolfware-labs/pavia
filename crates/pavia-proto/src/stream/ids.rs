@@ -3,11 +3,10 @@
 
 use std::collections::HashSet;
 
-use super::Side;
+use super::{CONTROL, Side};
 use crate::error::ProtocolError;
 use crate::frame::FrameType;
-
-const MAX_STREAM_ID: u64 = (1 << 62) - 1;
+use crate::wire::varint;
 
 /// Whether `frame_type` opens a stream: CALL opens a call stream, LANE_OPEN a lane stream (§6.1).
 #[must_use]
@@ -59,7 +58,7 @@ impl StreamIds {
     let highest = self.highest_mut(local);
     let next = match *highest {
       0 => first_id(local),
-      id => id.checked_add(2).filter(|next| *next <= MAX_STREAM_ID)?,
+      id => id.checked_add(2).filter(|next| *next <= varint::MAX)?,
     };
     *highest = next;
     self.open.insert(next);
@@ -76,7 +75,7 @@ impl StreamIds {
   /// - [`ProtocolError::FrameOnClosedStream`] for any other frame at or below that ID on a stream
   ///   that is not open (closed or skipped). The receiver ignores it.
   pub fn receive(&mut self, stream_id: u64, opening: bool) -> Result<Admitted, ProtocolError> {
-    if stream_id == 0 {
+    if stream_id == CONTROL {
       return Ok(Admitted::Control);
     }
     let initiator = initiator(stream_id);
@@ -108,7 +107,7 @@ impl StreamIds {
     expect(dead_code, reason = "only tests read it; the session asks its open calls instead")
   )]
   pub fn is_open(&self, stream_id: u64) -> bool {
-    stream_id == 0 || self.open.contains(&stream_id)
+    stream_id == CONTROL || self.open.contains(&stream_id)
   }
 
   fn highest_mut(&mut self, initiator: Side) -> &mut u64 {

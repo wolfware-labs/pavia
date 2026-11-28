@@ -54,6 +54,7 @@ mod encode;
 mod write;
 
 pub use self::write::{Measure, Out, Sink};
+pub(crate) use self::write::{NEGATIVE, SIMPLE, TAG};
 #[cfg_attr(
   not(fuzzing),
   expect(unused_imports, reason = "the typed frame model uses the module paths directly")

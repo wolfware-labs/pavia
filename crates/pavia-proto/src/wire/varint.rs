@@ -17,6 +17,9 @@
 use bytes::BufMut;
 use thiserror::Error;
 
+/// The largest value a varint holds, 2^62 − 1 (§5.1).
+pub(crate) const MAX: u64 = (1 << 62) - 1;
+
 /// What [`decode`] found at the start of its input.
 #[derive(Debug)]
 pub enum DecodeValue {
@@ -59,12 +62,15 @@ pub enum DecodeError {
 /// Returns [`EncodeError::OutOfRange`] if `content` is above 2^62 − 1. Nothing is written to `out`
 /// in that case.
 pub fn encode(content: u64, out: &mut impl BufMut) -> Result<(), EncodeError> {
-  let (first_byte, length) = match content {
-    n if n <= 0x3F => (0x00u8, 1usize),
-    n if n <= 0x3FFF => (0x40u8, 2usize),
-    n if n <= 0x3FFF_FFFF => (0x80u8, 4usize),
-    n if n <= 0x3FFF_FFFF_FFFF_FFFF => (0xC0u8, 8usize),
-    _ => return Err(EncodeError::OutOfRange),
+  if content > MAX {
+    return Err(EncodeError::OutOfRange);
+  }
+  let length = encoded_length(content);
+  let first_byte = match length {
+    1 => 0x00,
+    2 => 0x40,
+    4 => 0x80,
+    _ => 0xC0,
   };
 
   let content_bytes = content.to_be_bytes();
@@ -73,6 +79,17 @@ pub fn encode(content: u64, out: &mut impl BufMut) -> Result<(), EncodeError> {
   out.put_slice(&encoded[1..]);
 
   Ok(())
+}
+
+/// How many bytes the shortest varint for `value` takes: 1, 2, 4 or 8 (§5.1). A value above
+/// [`MAX`] fits no varint and counts as 8.
+pub(crate) const fn encoded_length(value: u64) -> usize {
+  match value {
+    0..=0x3F => 1,
+    0x40..=0x3FFF => 2,
+    0x4000..=0x3FFF_FFFF => 4,
+    _ => 8,
+  }
 }
 
 /// Reads one varint from the start of `content`.
@@ -369,6 +386,27 @@ mod tests {
   }
 
   const MAX_VARINT: u64 = (1 << 62) - 1;
+
+  #[test]
+  fn holds_at_most_2_pow_62_minus_1() {
+    assert_eq!(MAX, 0x3FFF_FFFF_FFFF_FFFF);
+  }
+
+  #[test]
+  fn counts_the_shortest_length_at_each_boundary() {
+    let cases = [
+      (63, 1),
+      (64, 2),
+      (16_383, 2),
+      (16_384, 4),
+      ((1 << 30) - 1, 4),
+      (1 << 30, 8),
+      (MAX_VARINT, 8),
+    ];
+    for (value, length) in cases {
+      assert_eq!(encoded_length(value), length, "{value}");
+    }
+  }
 
   fn shortest_length(value: u64) -> usize {
     match value {

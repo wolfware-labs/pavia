@@ -3,10 +3,7 @@ use bytes::BufMut;
 use std::cmp::Ordering;
 use thiserror::Error;
 
-use super::write::{ARRAY, BYTES, MAP, Out, Sink, TEXT, UNSIGNED};
-
-const NEGATIVE: u8 = 1;
-const SIMPLE: u8 = 7;
+use super::write::{ARRAY, BYTES, MAP, NEGATIVE, Out, SIMPLE, Sink, TEXT, UNSIGNED};
 
 /// Error returned by [`encode`].
 #[derive(Debug, Error)]
@@ -33,64 +30,49 @@ pub enum EncodeError {
 /// [`EncodeError::ReservedSimpleValue`] for a simple value from 24 to 31. `buffer` may already hold
 /// part of the header when an error is returned.
 pub fn encode(header: &[(Value<'_>, Value<'_>)], buffer: &mut impl BufMut) -> Result<(), EncodeError> {
-  write_map(header, buffer)
+  write_map(header, &mut Out(buffer))
 }
 
-fn write_value(value: &Value<'_>, buffer: &mut impl BufMut) -> Result<(), EncodeError> {
+fn write_value(value: &Value<'_>, sink: &mut impl Sink) -> Result<(), EncodeError> {
   match *value {
-    Value::Unsigned(n) => write_head(UNSIGNED, n, buffer),
-    Value::Negative(n) => write_head(NEGATIVE, n, buffer),
-    Value::Bytes(bytes) => {
-      write_head(BYTES, bytes.len() as u64, buffer);
-      buffer.put_slice(bytes);
-    }
-    Value::Text(text) => {
-      write_head(TEXT, text.len() as u64, buffer);
-      buffer.put_slice(text.as_bytes());
-    }
-    Value::Array(ref items) => write_array(items, buffer)?,
-    Value::Map(ref entries) => write_map(entries, buffer)?,
-    Value::Bool(false) => buffer.put_u8(0xf4),
-    Value::Bool(true) => buffer.put_u8(0xf5),
-    Value::Null => buffer.put_u8(0xf6),
-    Value::Undefined => buffer.put_u8(0xf7),
+    Value::Unsigned(n) => sink.uint(n),
+    Value::Negative(n) => sink.head(NEGATIVE, n),
+    Value::Bytes(bytes) => sink.bytes(bytes),
+    Value::Text(text) => sink.text(text),
+    Value::Array(ref items) => write_array(items, sink)?,
+    Value::Map(ref entries) => write_map(entries, sink)?,
+    Value::Bool(b) => sink.bool(b),
+    Value::Null => sink.null(),
+    Value::Undefined => sink.undefined(),
     Value::Simple(n @ 24..32) => return Err(EncodeError::ReservedSimpleValue(n)),
-    Value::Simple(n) => write_head(SIMPLE, u64::from(n), buffer),
-    Value::Float(x) => write_float(x, buffer),
+    Value::Simple(n) => sink.head(SIMPLE, u64::from(n)),
+    Value::Float(x) => sink.float(x),
   }
 
   Ok(())
 }
 
-fn write_head(major_type: u8, argument: u64, buffer: &mut impl BufMut) {
-  Out(buffer).head(major_type, argument);
-}
-
-fn write_float(x: f64, buffer: &mut impl BufMut) {
-  Out(buffer).float(x);
-}
-
-fn write_array(items: &[Value<'_>], buffer: &mut impl BufMut) -> Result<(), EncodeError> {
-  write_head(ARRAY, items.len() as u64, buffer);
+fn write_array(items: &[Value<'_>], sink: &mut impl Sink) -> Result<(), EncodeError> {
+  sink.array(items.len() as u64);
   for item in items {
-    write_value(item, buffer)?;
+    write_value(item, sink)?;
   }
   Ok(())
 }
 
-fn write_map(entries: &[(Value<'_>, Value<'_>)], buffer: &mut impl BufMut) -> Result<(), EncodeError> {
+fn write_map(entries: &[(Value<'_>, Value<'_>)], sink: &mut impl Sink) -> Result<(), EncodeError> {
   let mut sorted: Vec<_> = entries.iter().collect();
   sorted.sort_unstable_by(|(a, _), (b, _)| cmp_encoded(a, b));
 
-  write_head(MAP, entries.len() as u64, buffer);
+  sink.map(entries.len() as u64);
 
   let mut previous = None;
   for (key, value) in sorted {
     if previous.is_some_and(|previous| cmp_encoded(previous, key) == Ordering::Equal) {
       return Err(EncodeError::DuplicateKey);
     }
-    write_value(key, buffer)?;
-    write_value(value, buffer)?;
+    write_value(key, sink)?;
+    write_value(value, sink)?;
     previous = Some(key);
   }
   Ok(())
@@ -120,7 +102,7 @@ fn major_type(value: &Value<'_>) -> u8 {
 
 fn encoded_for_ordering(value: &Value<'_>) -> Vec<u8> {
   let mut bytes = Vec::new();
-  if write_value(value, &mut bytes).is_err() {
+  if write_value(value, &mut Out(&mut bytes)).is_err() {
     bytes.clear();
   }
   bytes
@@ -245,7 +227,7 @@ mod tests {
   fn rejects_reserved_simple_values() {
     for n in 24..32 {
       let mut buffer = Vec::new();
-      let result = write_value(&Value::Simple(n), &mut buffer);
+      let result = write_value(&Value::Simple(n), &mut Out(&mut buffer));
       assert_matches!(result, Err(EncodeError::ReservedSimpleValue(value)) if value == n);
     }
   }
@@ -261,7 +243,7 @@ mod tests {
   proptest! {
     #[test]
     fn orders_keys_like_their_encoded_bytes(a in any_value(), b in any_value()) {
-      prop_assume!(write_value(&a, &mut Vec::new()).is_ok() && write_value(&b, &mut Vec::new()).is_ok());
+      prop_assume!(write_value(&a, &mut Out(&mut Vec::new())).is_ok() && write_value(&b, &mut Out(&mut Vec::new())).is_ok());
       prop_assert_eq!(cmp_encoded(&a, &b), written(&a).cmp(&written(&b)));
     }
   }
@@ -298,7 +280,7 @@ mod tests {
 
   fn written(value: &Value<'_>) -> Vec<u8> {
     let mut buffer = Vec::new();
-    write_value(value, &mut buffer).unwrap();
+    write_value(value, &mut Out(&mut buffer)).unwrap();
     buffer
   }
 

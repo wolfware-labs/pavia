@@ -16,6 +16,9 @@ pub(crate) mod call;
 
 pub use call::Shape;
 
+/// Stream 0, the control stream (§6.1).
+pub(crate) const CONTROL: u64 = 0;
+
 /// The transport a session runs on (§4.2, §4.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Binding {

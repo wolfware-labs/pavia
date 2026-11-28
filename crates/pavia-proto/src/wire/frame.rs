@@ -11,9 +11,6 @@ use bytes::{Buf, BufMut, Bytes, BytesMut};
 use super::varint::{self, DecodeValue};
 use crate::error::ProtocolError;
 
-/// The largest value a varint holds, 2^62 − 1 (§5.1).
-const MAX_VARINT: u64 = (1 << 62) - 1;
-
 /// One frame. The header is raw CBOR bytes; parsing it is the header layer's job.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Frame {
@@ -97,21 +94,11 @@ pub fn put_prefix(
 pub(crate) fn payload_length(header_length: usize, data_length: usize) -> Result<u64, EncodeError> {
   let header_length = u64::try_from(header_length).map_err(|_| EncodeError::PayloadTooLarge)?;
   let data_length = u64::try_from(data_length).map_err(|_| EncodeError::PayloadTooLarge)?;
-  varint_length(header_length)
+  (varint::encoded_length(header_length) as u64)
     .checked_add(header_length)
     .and_then(|length| length.checked_add(data_length))
-    .filter(|length| *length <= MAX_VARINT)
+    .filter(|length| *length <= varint::MAX)
     .ok_or(EncodeError::PayloadTooLarge)
-}
-
-/// How many bytes the shortest varint for `value` takes (§5.1).
-fn varint_length(value: u64) -> u64 {
-  match value {
-    0..=0x3F => 1,
-    0x40..=0x3FFF => 2,
-    0x4000..=0x3FFF_FFFF => 4,
-    _ => 8,
-  }
 }
 
 /// Cuts a byte stream into frames, one chunk at a time (§5.3).

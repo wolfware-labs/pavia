@@ -344,6 +344,12 @@ fn hello_with_limits(limits: Vec<(Value<'static>, Value<'static>)>) -> RawFrame 
 }
 
 #[test]
+fn sets_the_limit_floor_at_64_kib_in_both_layers() {
+  assert_eq!(Limits::FLOOR, 65_536);
+  assert_eq!(crate::wire::envelope::MAX_FRAME_FLOOR, 65_536);
+}
+
+#[test]
 fn accepts_hello_limits_at_the_floor() {
   let limits = vec![(u(key::MAX_FRAME), u(Limits::FLOOR)), (u(key::WINDOW), u(Limits::FLOOR))];
   assert!(matches!(typed(&hello_with_limits(limits)), Ok(Frame::Hello(_))));
