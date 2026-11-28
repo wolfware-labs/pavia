@@ -53,7 +53,8 @@ const UUID_TAG: u64 = 37;
 /// ([`Problem::TooDeep`]): every receiver would refuse it, so it is refused here, before anything is
 /// written.
 ///
-/// The depth is checked twice. Before the walk, `value` may be one level past `limits`, so a value
+/// The depth is checked twice. Before the walk, `value` may be one level past `limits`, but never
+/// past [`pavia_proto::data::DEPTH_CEILING`], so a value
 /// nested much deeper never reaches the walk and its recursion stays bounded; such a value is
 /// refused with `TooDeep` even when an item inside it has the wrong type. The walk never makes an
 /// item deeper, and in `json` it writes a `timestamp` or `uuid` tag as text, which can take the value
