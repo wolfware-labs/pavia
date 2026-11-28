@@ -12,6 +12,7 @@ import {
   type Field,
   type Types,
 } from "../src/index.js";
+import { decodeCborItem } from "../src/cbor.js";
 import { dataError, encodeError, files, protocolError, value as itemOf } from "./support.js";
 
 interface CodecCase {
@@ -450,6 +451,16 @@ describe("typed codec", () => {
     const bytes = decodeData("bytes", TYPES, input, "cbor") as Uint8Array;
     input[1] = 9;
     expect([...bytes]).toEqual([1, 2]);
+  });
+
+  it("checks and caps the depth limit of a raw cbor item as the other decoders do", () => {
+    const fail = (reason: string): Error => new Error(reason);
+    const nested = (depth: number): Uint8Array => hexToBytes(`${"81 ".repeat(depth - 1)}80`);
+    for (const bad of [Number.NaN, -1, 1.5, Number.POSITIVE_INFINITY]) {
+      expect(() => decodeCborItem(nested(1), bad, fail), String(bad)).toThrow(RangeError);
+    }
+    expect(() => decodeCborItem(nested(127), 1_000_000, fail)).not.toThrow();
+    expect(() => decodeCborItem(nested(128), 1_000_000, fail)).toThrow("too_deep");
   });
 
   it("caps a larger maxDepth at the ceiling of 127", () => {

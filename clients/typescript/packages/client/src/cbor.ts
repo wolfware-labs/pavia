@@ -374,16 +374,18 @@ export function decodeHeader(bytes: Uint8Array, limits: HeaderLimits = DEFAULT_H
  * given, twice included, for the typed layer to judge, and byte strings are copied out of `bytes`.
  * A top-level array or map has depth 1, and the path from the root to any item holds at most
  * `maxDepth` tags, in one run or spread between arrays and maps, as `pavia-proto` reads them.
+ * A `maxDepth` above {@link DEPTH_CEILING} counts as the ceiling.
  *
  * @throws the error `fail` returns for the first rule that fails, with the same reasons as
  * {@link decodeHeader} but `not_a_map`, `too_large`, `tag`, `indefinite_length` and `duplicate_key`.
+ * @throws RangeError when `maxDepth` is not a non-negative integer.
  */
 export function decodeCborItem(
   bytes: Uint8Array,
   maxDepth: number,
   fail: (reason: HeaderErrorReason) => Error,
 ): CborItem {
-  const reader = new Reader(bytes, Math.min(maxDepth, DEPTH_CEILING), true, fail);
+  const reader = new Reader(bytes, depthLimit(maxDepth), true, fail);
   const item = reader.value(0);
   if (reader.pos < bytes.length) throw fail("trailing_bytes");
   return item;
