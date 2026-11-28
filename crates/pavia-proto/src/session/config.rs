@@ -55,7 +55,10 @@ pub struct Config {
   pub max_header: usize,
   /// How deep arrays and maps may nest in a header or a data section from the client, one limit
   /// for both (§5.4.1, §12.3, §16). Default 16, which is also the floor, as for
-  /// [`max_header`](Self::max_header). What the server sends stays within the default.
+  /// [`max_header`](Self::max_header), and at most [`Config::DEPTH_CEILING`], 127: the decoders
+  /// recurse once per level, and 127 levels of the deepest of them fit a 2 MiB thread stack, the
+  /// default of a Rust thread and of a tokio worker. What the server sends stays within the
+  /// default.
   pub max_depth: usize,
   /// The ERROR `msg` sent for an unexpected handler failure, whose own text may hold SQL, paths
   /// or hostnames (§8.4, §14). Default `"internal error"`, at most
@@ -108,11 +111,16 @@ impl Config {
   /// (§5.4.1).
   pub const MAX_INTERNAL_ERROR_MESSAGE: usize = 1024;
 
+  /// The highest [`max_depth`](Self::max_depth) a server may configure: deeper input would
+  /// recurse past what a 2 MiB thread stack holds.
+  pub const DEPTH_CEILING: usize = 127;
+
   /// Checks every setting: every duration from 1 ms to [`Self::MAX_DURATION`], `idle_timeout`
   /// longer than `heartbeat` in whole milliseconds, no zero limit, no empty version or codec list,
   /// an `internal_error_message` of 1 to [`Self::MAX_INTERNAL_ERROR_MESSAGE`] bytes (§8.4),
   /// `max_frame` and `window` at or above the 64 KiB floor (§4.1, §16), and `max_header` and
-  /// `max_depth` at or above their defaults (§5.4.1, §16).
+  /// `max_depth` at or above their defaults (§5.4.1, §16), and `max_depth` at most
+  /// [`Self::DEPTH_CEILING`].
   ///
   /// ```
   /// use pavia_proto::session::{Config, ConfigError};
@@ -162,6 +170,12 @@ impl Config {
     ];
     if let Some(&(setting, _, floor)) = raised.iter().find(|(_, value, floor)| value < floor) {
       return Err(ConfigError::BelowDefault { setting, floor });
+    }
+    if self.max_depth > Self::DEPTH_CEILING {
+      return Err(ConfigError::AboveCeiling {
+        setting: "max_depth",
+        ceiling: Self::DEPTH_CEILING,
+      });
     }
     if self.versions.is_empty() {
       return Err(ConfigError::Empty("versions"));
@@ -266,6 +280,15 @@ pub enum ConfigError {
     setting: &'static str,
     /// Its default, the lowest value allowed.
     floor: usize,
+  },
+  /// `max_depth` above [`Config::DEPTH_CEILING`], deeper than the decoders can recurse on a
+  /// 2 MiB thread stack.
+  #[error("{setting} must be at most {ceiling}")]
+  AboveCeiling {
+    /// The setting.
+    setting: &'static str,
+    /// The highest value allowed.
+    ceiling: usize,
   },
   /// No protocol version, no codec, or an empty `internal_error_message`.
   #[error("{0} must not be empty")]

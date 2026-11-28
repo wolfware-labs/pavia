@@ -1142,6 +1142,23 @@ fn validates_the_config() {
 }
 
 #[test]
+fn caps_the_depth_limit_at_its_ceiling() {
+  assert_eq!(Config::DEPTH_CEILING, 127);
+  let mut config = Config {
+    max_depth: Config::DEPTH_CEILING,
+    ..Config::default()
+  };
+  assert_eq!(config.clone().validate().err(), None);
+  config.max_depth = Config::DEPTH_CEILING + 1;
+  let refused = ConfigError::AboveCeiling {
+    setting: "max_depth",
+    ceiling: Config::DEPTH_CEILING,
+  };
+  assert_eq!(config.validate().err(), Some(refused));
+  assert_eq!(refused.to_string(), "max_depth must be at most 127");
+}
+
+#[test]
 fn floors_the_header_and_depth_limits_at_the_protocol_defaults() {
   let defaults = Config::default();
   assert_eq!((defaults.max_header, defaults.max_depth), (16 * 1024, 16));

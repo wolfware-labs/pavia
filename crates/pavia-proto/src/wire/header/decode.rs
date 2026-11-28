@@ -502,6 +502,25 @@ mod tests {
   }
 
   #[test]
+  fn decodes_a_header_nested_to_the_depth_ceiling_on_a_two_mib_stack() {
+    let depth = crate::session::Config::DEPTH_CEILING;
+    let limits = HeaderLimits {
+      max_depth: depth,
+      ..HeaderLimits::default()
+    };
+    let decoded = std::thread::Builder::new()
+      .stack_size(2 << 20)
+      .spawn(move || {
+        [header_with_depth(depth), header_with_depth_under_unknown_key(depth)]
+          .map(|content| matches!(decode(&content, &limits), Ok(Some(_))))
+      })
+      .unwrap()
+      .join()
+      .unwrap();
+    assert_eq!(decoded, [true, true]);
+  }
+
+  #[test]
   fn rejects_empty_map_with_zero_depth_limit() {
     let limits = HeaderLimits {
       max_depth: 0,

@@ -260,6 +260,26 @@ fn takes_the_depth_limit_from_the_caller() {
 }
 
 #[test]
+fn decodes_data_nested_to_the_depth_ceiling_on_a_two_mib_stack() {
+  let depth = crate::session::Config::DEPTH_CEILING;
+  let limits = DataLimits { max_depth: depth };
+  let decoded = std::thread::Builder::new()
+    .stack_size(2 << 20)
+    .spawn(move || {
+      [
+        super::decode(&nested_cbor(depth), Codec::Cbor, &limits).is_ok(),
+        super::decode(nested_json(depth).as_bytes(), Codec::Json, &limits).is_ok(),
+        super::decode(&nested_cbor(depth + 1), Codec::Cbor, &limits) == Err(DecodeError::TooDeep),
+        super::decode(nested_json(depth + 1).as_bytes(), Codec::Json, &limits).is_err(),
+      ]
+    })
+    .unwrap()
+    .join()
+    .unwrap();
+  assert_eq!(decoded, [true; 4]);
+}
+
+#[test]
 fn assumes_the_protocol_default_depth_for_the_peer() {
   assert_eq!(DataLimits::peer(), DataLimits { max_depth: MAX_DEPTH });
 }
