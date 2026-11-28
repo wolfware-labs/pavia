@@ -112,7 +112,10 @@ impl Config {
   pub const MAX_INTERNAL_ERROR_MESSAGE: usize = 1024;
 
   /// The highest [`max_depth`](Self::max_depth) a server may configure: deeper input would
-  /// recurse past what a 2 MiB thread stack holds.
+  /// recurse past what a 2 MiB thread stack holds. It is also the deepest `json` data section the
+  /// `json` decoder reads at all: serde_json's own recursion limit refuses a 128th level, which
+  /// the decoder reports as malformed input, not as
+  /// [`DecodeError::TooDeep`](crate::data::DecodeError::TooDeep).
   pub const DEPTH_CEILING: usize = 127;
 
   /// Checks every setting: every duration from 1 ms to [`Self::MAX_DURATION`], `idle_timeout`
