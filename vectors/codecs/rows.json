@@ -697,6 +697,18 @@
       "cbor": "81 81 81 81 81 81 81 81 81 81 81 81 81 81 81 81 c1 00"
     },
     {
+      "id": "any-16-tags-on-a-path-decodes",
+      "spec": [
+        "12.3",
+        "5.4.1"
+      ],
+      "note": "any holding 8 tags around a list that holds 8 tags around 0: 16 tags on the path, the depth limit (16) allows it.",
+      "type": "any",
+      "direction": "decode",
+      "value": "1(1(1(1(1(1(1(1([1(1(1(1(1(1(1(1(0))))))))]))))))))",
+      "cbor": "c1 c1 c1 c1 c1 c1 c1 c1 81 c1 c1 c1 c1 c1 c1 c1 c1 00"
+    },
+    {
       "id": "option-timestamp-field",
       "spec": [
         "12.1",

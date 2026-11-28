@@ -166,8 +166,8 @@ pub enum Problem {
   /// to it before any item of the value is read.
   #[error("type {0:?} is not defined")]
   UnknownType(String),
-  /// A value to encode that nests deeper than the receiver's depth limit, or holds a longer run of
-  /// tags than it takes (§12.3, §5.4.1, [`DataLimits::admits`]).
+  /// A value to encode that nests deeper than the receiver's depth limit, or holds more tags on a
+  /// path from its root than that limit (§12.3, §5.4.1, [`DataLimits::admits`]).
   #[error("value nests deeper than the depth limit")]
   TooDeep,
 }

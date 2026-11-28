@@ -1,6 +1,6 @@
 # Pavia Wire Protocol Specification
 
-**Version:** 1 (draft 0.10; see the Changelog at the end)
+**Version:** 1 (draft 0.11; see the Changelog at the end)
 **Status:** Working draft. Nothing here is frozen until the 1.0 milestone.
 
 ---
@@ -215,7 +215,7 @@ A WebSocket binary message is a sequence of one or more `WsFrame`s. Leftover byt
 - The header is a CBOR map with **unsigned integer keys** from the key registry (§5.7), except where a field is defined as a nested map with text keys.
 - Senders MUST use CBOR core deterministic encoding (RFC 8949 §4.2.1): definite lengths, shortest integer forms, sorted keys. This makes golden test vectors byte-exact.
 - Receivers MUST reject indefinite-length items in headers, MUST enforce a maximum header size (default 16 KiB) and nesting depth (default 16), and MUST ignore unknown keys.
-- Depth counts nested arrays and maps; the outermost item has depth 1; tags do not add depth. The same counting applies to data sections (§12.3).
+- Depth counts nested arrays and maps; the outermost item has depth 1; tags do not add depth. The same counting applies to data sections (§12.3), which also bound the tags along each path separately.
 - A header whose HeaderLength exceeds the remaining payload, that is not exactly one CBOR map, or that contains duplicate keys, indefinite-length items or tags, or that exceeds the size or depth limit, is a PROTOCOL_ERROR.
 - Receivers SHOULD accept non-deterministic but otherwise valid encodings.
 
@@ -929,7 +929,7 @@ Field rules:
 - **Encoding order:** encoders MUST produce one encoding per value, so test vectors are byte-exact and equal values encode to equal bytes. `cbor`: definite lengths and the shortest form of every integer and length (RFC 8949 §4.2.1, except key order); struct fields in the declaration order of the manifest (§12.2); `map` keys sorted by the bytewise order of their encodings (RFC 8949 §4.2.1). `json`: no insignificant whitespace; strings and numbers serialized as RFC 8785 §3.2.2 specifies; struct members in declaration order; `map` members sorted by the bytewise order of their UTF-8 keys. Values of type `any` are passed through as received. Decoders MUST accept struct fields and map keys in any order and any valid encoding.
 - Field and variant names on the wire are **exactly** the manifest names. Generators MAY expose idiomatic names in the target language but MUST map them back.
 - Decoders MUST ignore unknown struct fields (forward compatibility). Unknown variants of a closed enum are a decode error; open enums map them to the catch-all (§12.1).
-- JSON decoders MUST reject NaN/Infinity, duplicate object keys, and invalid UTF-8. CBOR decoders MUST accept only the tags the contract type declares (1 for `timestamp`, 37 for `uuid`); other tags inside typed values are a decode error, while `any` values pass tags through untouched. Data sections are subject to the same depth limit as headers (default 16) and to `max_frame`.
+- JSON decoders MUST reject NaN/Infinity, duplicate object keys, and invalid UTF-8. CBOR decoders MUST accept only the tags the contract type declares (1 for `timestamp`, 37 for `uuid`); other tags inside typed values are a decode error, while `any` values pass tags through untouched. Data sections are subject to the same depth limit as headers (default 16) and to `max_frame`. Tags count separately from that nesting: the path from the root of a data section to any item holds at most as many tags as the depth limit, in one run or spread between arrays and maps, and a decoder MUST refuse a data section past it as one nested too deep.
 
 ### 12.4 Code generation requirements (TypeScript reference client)
 A conforming generator MUST produce:
@@ -1132,7 +1132,7 @@ Used by ERROR, REQUEST_ERROR and AUTH_RESULT. Values and meanings follow gRPC st
 | Idle timeout `idle` | 45 s | §7.4 |
 | `max_frame` | 1 MiB (minimum 64 KiB, binds both peers) | §5, §7.1, §7.2, §4.1 |
 | Header size limit | 16 KiB | §5.4.1 |
-| Header nesting depth | 16 | §5.4.1 |
+| Header and data-section nesting depth; tags on a data-section path | 16 | §5.4.1, §12.3 |
 | Manifest size | 4 MiB (fixed protocol value) | §12.2 |
 | Manifest type depth | 32 (fixed protocol value) | §12.2 |
 | Manifest name length | 255 bytes (fixed protocol value) | §12.2 |
@@ -1249,6 +1249,9 @@ S→C  sid=0  PUBLICATION {9: "room:general", 11: 45, 12: 5}  data: {...}   ← 
 ---
 
 ## Changelog
+
+### draft 0.11
+- Tags in a data section count along each path from the root against the depth limit, separately from array and map nesting, and a data section past it is refused as one nested too deep (§5.4.1, §12.3, §16).
 
 ### draft 0.10
 - Manifest limits: at most 4 MiB of UTF-8 text, types at most 32 deep, depth counted form by form, and names at most 255 bytes; exporters do not write past them and readers refuse past them; abuse scripts cover the session limits of §16, manifest vectors the manifest limits (§12.2, §14, §16, §17.2).

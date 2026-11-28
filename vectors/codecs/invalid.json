@@ -647,6 +647,20 @@
       "cbor": "81 81 81 81 81 81 81 81 81 81 81 81 81 81 81 81 81 01"
     },
     {
+      "id": "any-17-tags-on-a-path-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "any holding 8 tags around a list that holds 9 tags around 0: 17 tags on one path, past the depth limit, although no run holds more than 9.",
+      "type": "any",
+      "direction": "decode",
+      "error": {
+        "codec": "cbor",
+        "reason": "too deep"
+      },
+      "cbor": "c1 c1 c1 c1 c1 c1 c1 c1 81 c1 c1 c1 c1 c1 c1 c1 c1 c1 00"
+    },
+    {
       "id": "depth-17-json",
       "spec": [
         "12.3"

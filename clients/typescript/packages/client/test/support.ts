@@ -51,6 +51,8 @@ export function value(d: Diag): CborItem {
       return { kind: "array", items: d.items.map(value) };
     case "map":
       return { kind: "map", entries: d.entries.map(([k, v]) => [value(k), value(v)] as const) };
+    case "tag":
+      return { kind: "tag", tag: d.tag, item: value(d.value) };
     default:
       throw new Error(`no header value for diagnostic ${d.kind}`);
   }
