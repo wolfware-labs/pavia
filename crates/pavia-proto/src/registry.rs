@@ -133,6 +133,24 @@ pub enum UnknownCode {
 }
 
 impl CloseCode {
+  /// Every registered code, in registry order.
+  pub const ALL: [Self; 14] = [
+    Self::Normal,
+    Self::ProtocolError,
+    Self::UnsupportedVersion,
+    Self::Unauthenticated,
+    Self::Forbidden,
+    Self::IdleTimeout,
+    Self::SlowConsumer,
+    Self::GoingAway,
+    Self::Internal,
+    Self::FrameTooLarge,
+    Self::LimitExceeded,
+    Self::ResumeFailed,
+    Self::HandshakeTimeout,
+    Self::ContractMismatch,
+  ];
+
   /// Maps a received number to a code, never failing: an unknown number becomes
   /// [`CloseCode::Internal`], so codes added by later drafts do not break older receivers (§15).
   pub fn from_u16_lossy(value: u16) -> Self {
@@ -163,27 +181,35 @@ impl TryFrom<u16> for CloseCode {
   type Error = UnknownCode;
 
   fn try_from(value: u16) -> Result<Self, Self::Error> {
-    match value {
-      0 => Ok(Self::Normal),
-      1 => Ok(Self::ProtocolError),
-      2 => Ok(Self::UnsupportedVersion),
-      3 => Ok(Self::Unauthenticated),
-      4 => Ok(Self::Forbidden),
-      5 => Ok(Self::IdleTimeout),
-      6 => Ok(Self::SlowConsumer),
-      7 => Ok(Self::GoingAway),
-      8 => Ok(Self::Internal),
-      9 => Ok(Self::FrameTooLarge),
-      10 => Ok(Self::LimitExceeded),
-      11 => Ok(Self::ResumeFailed),
-      12 => Ok(Self::HandshakeTimeout),
-      13 => Ok(Self::ContractMismatch),
-      _ => Err(UnknownCode::Close(value)),
-    }
+    Self::ALL
+      .into_iter()
+      .find(|code| u16::from(*code) == value)
+      .ok_or(UnknownCode::Close(value))
   }
 }
 
 impl StatusCode {
+  /// Every registered code, in registry order.
+  pub const ALL: [Self; 17] = [
+    Self::Ok,
+    Self::Cancelled,
+    Self::Unknown,
+    Self::InvalidArgument,
+    Self::DeadlineExceeded,
+    Self::NotFound,
+    Self::AlreadyExists,
+    Self::PermissionDenied,
+    Self::ResourceExhausted,
+    Self::FailedPrecondition,
+    Self::Aborted,
+    Self::OutOfRange,
+    Self::Unimplemented,
+    Self::Internal,
+    Self::Unavailable,
+    Self::DataLoss,
+    Self::Unauthenticated,
+  ];
+
   /// Maps a received number to a code, never failing: an unknown number becomes
   /// [`StatusCode::Unknown`], so codes added by later drafts do not break older receivers (§15).
   pub fn from_u16_lossy(value: u16) -> Self {
@@ -214,30 +240,22 @@ impl TryFrom<u16> for StatusCode {
   type Error = UnknownCode;
 
   fn try_from(value: u16) -> Result<Self, Self::Error> {
-    match value {
-      0 => Ok(Self::Ok),
-      1 => Ok(Self::Cancelled),
-      2 => Ok(Self::Unknown),
-      3 => Ok(Self::InvalidArgument),
-      4 => Ok(Self::DeadlineExceeded),
-      5 => Ok(Self::NotFound),
-      6 => Ok(Self::AlreadyExists),
-      7 => Ok(Self::PermissionDenied),
-      8 => Ok(Self::ResourceExhausted),
-      9 => Ok(Self::FailedPrecondition),
-      10 => Ok(Self::Aborted),
-      11 => Ok(Self::OutOfRange),
-      12 => Ok(Self::Unimplemented),
-      13 => Ok(Self::Internal),
-      14 => Ok(Self::Unavailable),
-      15 => Ok(Self::DataLoss),
-      16 => Ok(Self::Unauthenticated),
-      _ => Err(UnknownCode::Status(value)),
-    }
+    Self::ALL
+      .into_iter()
+      .find(|code| u16::from(*code) == value)
+      .ok_or(UnknownCode::Status(value))
   }
 }
 
 impl UnsubscribeReason {
+  /// Every registered reason, in registry order.
+  pub const ALL: [Self; 4] = [
+    Self::Normal,
+    Self::PermissionRevoked,
+    Self::ResubscribeRequired,
+    Self::ChannelClosed,
+  ];
+
   /// Maps a received number to a code, never failing: an unknown number becomes
   /// [`UnsubscribeReason::ResubscribeRequired`], so codes added by later drafts do not break older receivers (§15).
   pub fn from_u16_lossy(value: u16) -> Self {
@@ -255,14 +273,16 @@ impl TryFrom<u16> for UnsubscribeReason {
   type Error = UnknownCode;
 
   fn try_from(value: u16) -> Result<Self, Self::Error> {
-    match value {
-      0 => Ok(Self::Normal),
-      1 => Ok(Self::PermissionRevoked),
-      2 => Ok(Self::ResubscribeRequired),
-      3 => Ok(Self::ChannelClosed),
-      _ => Err(UnknownCode::UnsubscribeReason(value)),
-    }
+    Self::ALL
+      .into_iter()
+      .find(|reason| u16::from(*reason) == value)
+      .ok_or(UnknownCode::UnsubscribeReason(value))
   }
+}
+
+impl PresenceKind {
+  /// Every registered kind, in registry order.
+  pub const ALL: [Self; 4] = [Self::Snapshot, Self::Join, Self::Leave, Self::Update];
 }
 
 impl From<PresenceKind> for u16 {
@@ -275,13 +295,10 @@ impl TryFrom<u16> for PresenceKind {
   type Error = UnknownCode;
 
   fn try_from(value: u16) -> Result<Self, Self::Error> {
-    match value {
-      0 => Ok(Self::Snapshot),
-      1 => Ok(Self::Join),
-      2 => Ok(Self::Leave),
-      3 => Ok(Self::Update),
-      _ => Err(UnknownCode::PresenceKind(value)),
-    }
+    Self::ALL
+      .into_iter()
+      .find(|kind| u16::from(*kind) == value)
+      .ok_or(UnknownCode::PresenceKind(value))
   }
 }
 
@@ -383,6 +400,34 @@ mod tests {
     for &(number, value) in table {
       assert_eq!(u16::try_from(u64::from(value)), Ok(number), "{value:?} should be {number}");
     }
+  }
+
+  fn assert_lists_in_registry_order<T>(all: &[T], table: &[(u16, T)])
+  where
+    T: Copy + Debug + PartialEq,
+  {
+    let registered: Vec<T> = table.iter().map(|&(_, value)| value).collect();
+    assert_eq!(all, registered.as_slice());
+  }
+
+  #[test]
+  fn lists_every_close_code_in_registry_order() {
+    assert_lists_in_registry_order(&CloseCode::ALL, &CLOSE_CODES);
+  }
+
+  #[test]
+  fn lists_every_status_code_in_registry_order() {
+    assert_lists_in_registry_order(&StatusCode::ALL, &STATUS_CODES);
+  }
+
+  #[test]
+  fn lists_every_unsubscribe_reason_in_registry_order() {
+    assert_lists_in_registry_order(&UnsubscribeReason::ALL, &UNSUBSCRIBE_REASONS);
+  }
+
+  #[test]
+  fn lists_every_presence_kind_in_registry_order() {
+    assert_lists_in_registry_order(&PresenceKind::ALL, &PRESENCE_KINDS);
   }
 
   #[test]

@@ -19,23 +19,6 @@ use crate::wire::envelope::{self, MAX_FRAME_FLOOR};
 use crate::wire::header::DecodeLimits;
 use crate::wire::varint;
 
-const CODES: [CloseCode; 14] = [
-  CloseCode::Normal,
-  CloseCode::ProtocolError,
-  CloseCode::UnsupportedVersion,
-  CloseCode::Unauthenticated,
-  CloseCode::Forbidden,
-  CloseCode::IdleTimeout,
-  CloseCode::SlowConsumer,
-  CloseCode::GoingAway,
-  CloseCode::Internal,
-  CloseCode::FrameTooLarge,
-  CloseCode::LimitExceeded,
-  CloseCode::ResumeFailed,
-  CloseCode::HandshakeTimeout,
-  CloseCode::ContractMismatch,
-];
-
 trait Feed {
   fn feed(&mut self, input: Input);
 }
@@ -107,7 +90,7 @@ fn frames(message: &Bytes) -> Vec<(u64, Frame)> {
 
 #[test]
 fn closes_with_every_code() {
-  for code in CODES {
+  for code in CloseCode::ALL {
     let mut session = server();
     session.feed(Input::Command(Command::Close {
       code,
@@ -138,7 +121,7 @@ fn closes_with_every_code() {
 
 #[test]
 fn mirrors_every_code_the_peer_closes_with() {
-  for code in CODES {
+  for code in CloseCode::ALL {
     let mut session = greeted();
     session.feed(Input::Message(message(&[(0, close(u64::from(code), None))])));
     assert_eq!(drain(&mut session), mirrored_close(code));

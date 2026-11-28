@@ -1,6 +1,7 @@
 //! Benchmarks of the public API: the data-section codecs (§5.5) on a 100-item value, a server session
 //! handling the minimal WebSocket HELLO vector (§7.1), answering it with WELCOME (§7.2), and answering
-//! the unary CALL vector with RESULT (§8.2, §8.4), and session-ID parsing.
+//! the unary CALL vector with RESULT (§8.2, §8.4), ending on the peer's CLOSE (§7.7, §15.1), and
+//! session-ID parsing.
 
 use std::hint::black_box;
 use std::time::Instant;
@@ -8,6 +9,7 @@ use std::time::Instant;
 use bytes::Bytes;
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use pavia_proto::data::{self, Codec, DecodeLimits, Value};
+use pavia_proto::registry::CloseCode;
 use pavia_proto::session::{Command, Config, Input, Output, Session, ValidConfig};
 use pavia_proto::session_id::SessionId;
 
@@ -40,6 +42,13 @@ fn drain(session: &mut Session) {
 fn greeted(config: &ValidConfig, hello: &Bytes, now: Instant) -> Session {
   let mut session = Session::server(config, now);
   session.handle_input(Input::Message(hello.clone()), now);
+  drain(&mut session);
+  session
+}
+
+fn established(config: &ValidConfig, hello: &Bytes, now: Instant) -> Session {
+  let mut session = greeted(config, hello, now);
+  session.handle_input(authenticated(), now);
   drain(&mut session);
   session
 }
@@ -130,12 +139,7 @@ fn session_call(c: &mut Criterion) {
   let now = Instant::now();
   c.bench_function("session/call", |b| {
     b.iter_batched(
-      || {
-        let mut session = greeted(&config, &hello, now);
-        session.handle_input(authenticated(), now);
-        drain(&mut session);
-        session
-      },
+      || established(&config, &hello, now),
       |mut session| {
         session.handle_input(Input::Message(black_box(call.clone())), now);
         let mut stream = None;
@@ -162,6 +166,55 @@ fn session_call(c: &mut Criterion) {
   });
 }
 
+fn close_message(config: &ValidConfig, hello: &Bytes, now: Instant) -> Bytes {
+  let mut session = established(config, hello, now);
+  session.handle_input(
+    Input::Command(Command::Close {
+      code: CloseCode::Normal,
+      msg: None,
+    }),
+    now,
+  );
+  std::iter::from_fn(|| session.poll_output())
+    .find_map(|output| match output {
+      Output::Transmit(message) => Some(message),
+      _ => None,
+    })
+    .expect("closing sends a CLOSE message")
+}
+
+fn session_close(c: &mut Criterion) {
+  let config = Config::default().validate().expect("the default config is valid");
+  let hello = hello_ws();
+  let now = Instant::now();
+  let close = close_message(&config, &hello, now);
+  let mut session = established(&config, &hello, now);
+  session.handle_input(Input::Message(close.clone()), now);
+  let outputs: Vec<Output> = std::iter::from_fn(|| session.poll_output()).collect();
+  assert!(
+    outputs.iter().any(|output| matches!(
+      output,
+      Output::CloseTransport {
+        code: CloseCode::Normal,
+        ..
+      }
+    )),
+    "{outputs:?}"
+  );
+  assert!(session.is_ended(), "the peer's CLOSE ends the session");
+  c.bench_function("session/close", |b| {
+    b.iter_batched(
+      || established(&config, &hello, now),
+      |mut session| {
+        session.handle_input(Input::Message(black_box(close.clone())), now);
+        drain(&mut session);
+        session
+      },
+      BatchSize::SmallInput,
+    );
+  });
+}
+
 fn session_ids(c: &mut Criterion) {
   let id = SessionId::from_random([0x5a; 16]).to_string();
   c.bench_function("session_id/parse", |b| {
@@ -175,6 +228,7 @@ criterion_group!(
   session_hello,
   session_welcome,
   session_call,
+  session_close,
   session_ids
 );
 criterion_main!(benches);

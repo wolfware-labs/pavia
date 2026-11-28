@@ -43,23 +43,6 @@ use crate::websocket::{Config, Endpoint, SUBPROTOCOL, Transport};
 
 type Socket = WebSocketStream<TcpStream>;
 
-const CODES: [CloseCode; 14] = [
-  CloseCode::Normal,
-  CloseCode::ProtocolError,
-  CloseCode::UnsupportedVersion,
-  CloseCode::Unauthenticated,
-  CloseCode::Forbidden,
-  CloseCode::IdleTimeout,
-  CloseCode::SlowConsumer,
-  CloseCode::GoingAway,
-  CloseCode::Internal,
-  CloseCode::FrameTooLarge,
-  CloseCode::LimitExceeded,
-  CloseCode::ResumeFailed,
-  CloseCode::HandshakeTimeout,
-  CloseCode::ContractMismatch,
-];
-
 async fn listen(config: SessionConfig) -> (SocketAddr, oneshot::Receiver<Ending>) {
   listen_with(Registry::new(), config, Arc::new(Permissive)).await
 }
@@ -230,7 +213,7 @@ async fn commanded(command: Command) -> (Socket, oneshot::Receiver<Ending>) {
 
 #[tokio::test]
 async fn sends_close_then_closes_with_every_code() {
-  for code in CODES {
+  for code in CloseCode::ALL {
     let (mut socket, ending) = commanded(Command::Close { code, msg: None }).await;
     let (binary, ws_code, _) = closed(&mut socket).await;
     assert_eq!(binary, [close_frame(u16::from(code) as u8)], "{code:?}");

@@ -135,7 +135,23 @@ impl Frame {
       | Self::Presence(Presence { data, .. })
       | Self::Datagram(Datagram { data, .. })
       | Self::Extension(Extension { data, .. }) => data,
-      _ => &[],
+      Self::Hello(_)
+      | Self::Welcome(_)
+      | Self::Reject(_)
+      | Self::Goaway(_)
+      | Self::Close(_)
+      | Self::AuthRefresh(_)
+      | Self::AuthResult(_)
+      | Self::Ack { .. }
+      | Self::AuthExpiring(_)
+      | Self::RequestError(_)
+      | Self::End(_)
+      | Self::Cancel(_)
+      | Self::Credit(_)
+      | Self::LaneOpen(_)
+      | Self::Unsubscribe(_)
+      | Self::Unsubscribed(_)
+      | Self::DgramBind(_) => &[],
     }
   }
 }
