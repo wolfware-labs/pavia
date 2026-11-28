@@ -66,10 +66,10 @@ impl Outgoing {
     Some(stream)
   }
 
-  pub(super) fn answered(&mut self, stream: u64, answer: Answer, codec: Codec) {
+  pub(super) fn answered(&mut self, stream: u64, answer: Answer, codec: Codec, limits: &DataLimits) {
     if let Some((token, reply)) = self.waiting.remove(&stream) {
       self.streams.remove(&token);
-      let _ = reply.send(decoded(answer, codec));
+      let _ = reply.send(decoded(answer, codec, limits));
     }
   }
 
@@ -79,9 +79,9 @@ impl Outgoing {
   }
 }
 
-fn decoded(answer: Answer, codec: Codec) -> Result<Value, CallError> {
+fn decoded(answer: Answer, codec: Codec, limits: &DataLimits) -> Result<Value, CallError> {
   let decode = |data: &[u8], section: &str| {
-    data::decode(data, codec, &DataLimits::default()).map_err(|_| {
+    data::decode(data, codec, limits).map_err(|_| {
       CallError::new(
         StatusCode::Internal,
         format!("the client's {section} does not decode"),

@@ -435,7 +435,7 @@ impl Session {
       local: Side::Server,
       now,
       config: config.clone(),
-      limits: HeaderLimits::default(),
+      limits: config.header_limits(),
       calls: Calls {
         ids: StreamIds::new(Side::Server),
         open: HashMap::new(),

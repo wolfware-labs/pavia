@@ -12,7 +12,7 @@ use ciborium::Value;
 use futures_util::{FutureExt, SinkExt, StreamExt};
 use hyper::header::{self, HeaderValue};
 use pavia_proto::contract::Fingerprint;
-use pavia_proto::data::{Codec, Value as Arg};
+use pavia_proto::data::{Codec, DataLimits, Value as Arg};
 use pavia_proto::error::ErrorStatus;
 use pavia_proto::frame::{Auth, Call, Meta, MetaName, MetaValue};
 use pavia_proto::registry::{CloseCode, StatusCode};
@@ -1532,7 +1532,7 @@ fn unary_call(method: &str, data: &'static [u8], meta: Option<Meta>) -> Call {
 
 fn refusal(call: &Call, idempotency: bool) -> Option<Refusal> {
   let (methods, _) = chat();
-  validate_call(call, &methods, Codec::Cbor, idempotency).err()
+  validate_call(call, &methods, Codec::Cbor, &DataLimits::default(), idempotency).err()
 }
 
 #[test]
@@ -1742,7 +1742,7 @@ fn refuses_a_matching_streaming_method_until_streams_are_served() {
   let mut call = unary_call("chat/history", &[0x80], None);
   call.shape = 1;
   assert_eq!(
-    validate_call(&call, &methods, Codec::Cbor, false).err(),
+    validate_call(&call, &methods, Codec::Cbor, &DataLimits::default(), false).err(),
     Some(Refusal::new(StatusCode::Unimplemented, "streaming calls are not served yet"))
   );
 }
@@ -2110,6 +2110,7 @@ async fn cancelled_after_it_finished(outcome: Result<Arg, Failed>) -> Command {
       generic: "internal error".to_owned(),
       disclose: false,
     },
+    limits: DataLimits::default(),
     running: JoinSet::new(),
     streams: HashMap::new(),
     tasks: HashMap::new(),
@@ -2782,7 +2783,12 @@ async fn forgets_a_server_call_once_it_is_answered_or_abandoned() {
     meta: None,
     data: Bytes::from_static(&[0xf5]),
   };
-  outgoing.answered(1, pavia_proto::session::Answer::Result(result), Codec::Cbor);
+  outgoing.answered(
+    1,
+    pavia_proto::session::Answer::Result(result),
+    Codec::Cbor,
+    &DataLimits::default(),
+  );
   assert_eq!(outgoing.sizes(), (0, 0));
   assert_eq!(answer.await.unwrap(), Ok(Arg::Bool(true)));
   let (calling, _answer) = queued_call(8, None);
@@ -2975,4 +2981,85 @@ async fn logs_mismatches_at_counts_that_are_powers_of_two() {
     assert!(text.contains(count), "{text}");
   }
   assert!(!text.contains("mismatches=3") && !text.contains("mismatches=5"), "{text}");
+}
+
+fn nested_arrays(depth: usize) -> Vec<u8> {
+  let mut data = vec![0x81; depth];
+  data.push(0xf6);
+  data
+}
+
+fn nested(depth: u64) -> Arg {
+  (0..depth).fold(Arg::Null, |item, _| Arg::Array(vec![item]))
+}
+
+fn nesting() -> (Arc<MethodRegistry<Handler>>, Arc<AtomicUsize>) {
+  let runs = Arc::new(AtomicUsize::new(0));
+  let mut methods = MethodRegistry::new();
+  let counting = || {
+    let counted = Arc::clone(&runs);
+    Handler::new(1, move |_| {
+      counted.fetch_add(1, Ordering::SeqCst);
+      async { Arg::Null }
+    })
+  };
+  methods
+    .register_server_method("test/nested", MethodEntry::call(counting()))
+    .unwrap();
+  methods
+    .register_server_method("test/noted", MethodEntry::notify(counting()))
+    .unwrap();
+  methods
+    .register_server_method(
+      "test/nesting",
+      MethodEntry::call(Handler::new(1, |arguments: Vec<Arg>| async move {
+        let [Arg::Unsigned(depth)] = arguments.as_slice() else {
+          return Arg::Null;
+        };
+        nested(*depth)
+      })),
+    )
+    .unwrap();
+  methods
+    .register_server_method("chat/ping", MethodEntry::call(Handler::new(0, |_| async { Arg::Null })))
+    .unwrap();
+  (Arc::new(methods), runs)
+}
+
+fn deeper() -> SessionConfig {
+  let mut config = SessionConfig::default();
+  config.max_depth = 20;
+  config
+}
+
+#[tokio::test]
+async fn takes_call_arguments_as_deep_as_the_configured_max_depth() {
+  let (methods, runs) = nesting();
+  let mut raised = serving_with(Arc::clone(&methods), deeper()).await;
+  send(&mut raised, call_frame(2, "test/nested", &nested_arrays(18))).await;
+  let answer = next_answer(&mut raised).await;
+  assert_eq!((answer.stream, answer.frame_type), (2, 0x13));
+  assert_eq!(runs.load(Ordering::SeqCst), 1);
+  let mut socket = serving(methods).await;
+  send(&mut socket, call_frame(2, "test/nested", &nested_arrays(18))).await;
+  assert_refused(&next_answer(&mut socket).await, 2, 3);
+  assert_eq!(runs.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn takes_notification_arguments_as_deep_as_the_configured_max_depth() {
+  let (log, _logging) = capture_log();
+  let (methods, runs) = nesting();
+  let (mut raised, _) = serving_as(Arc::clone(&methods), deeper(), Arc::new(AllowAll)).await;
+  send(&mut raised, notification_frame("test/noted", &nested_arrays(18))).await;
+  pinged(&mut raised, 2).await;
+  eventually(|| runs.load(Ordering::SeqCst) == 1, "the notification handler to run").await;
+  assert_eq!(lines_naming(&log, "test/noted"), 0, "{}", log.text());
+  let (mut socket, session) = serving_notified(methods).await;
+  send(&mut socket, notification_frame("test/noted", &nested_arrays(18))).await;
+  pinged(&mut socket, 2).await;
+  assert_eq!(lines_naming(&log, "test/noted"), 1, "{}", log.text());
+  assert!(log.text().contains("arguments do not decode"), "{}", log.text());
+  assert!(log.text().contains(session.as_str()), "{}", log.text());
+  assert_eq!(runs.load(Ordering::SeqCst), 1);
 }

@@ -11,6 +11,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use pavia_proto::data::DataLimits;
 use pavia_proto::frame::Notify;
 use pavia_proto::registry::StatusCode;
 use pavia_proto::session_id::SessionId;
@@ -44,6 +45,7 @@ impl Lane {
     notify: &Notify,
     methods: &MethodRegistry<Handler>,
     context: HandlerContext,
+    limits: &DataLimits,
     authorizer: &Arc<Z>,
     principal: &Arc<Principal>,
   ) {
@@ -55,7 +57,7 @@ impl Lane {
       tracing::warn!(session, method = notify.method, "notification to an unknown method dropped");
       return;
     };
-    let arguments = match arguments(&notify.data, context.codec(), &method.handler) {
+    let arguments = match arguments(&notify.data, context.codec(), limits, &method.handler) {
       Ok(arguments) => arguments,
       Err(refusal) => {
         tracing::warn!(

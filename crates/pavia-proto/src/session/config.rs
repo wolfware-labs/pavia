@@ -6,10 +6,11 @@ use std::time::Duration;
 use thiserror::Error;
 
 use crate::contract::{ContractPolicy, Fingerprint};
-use crate::data::Codec;
+use crate::data::{Codec, DataLimits};
 use crate::frame::{Limits, ServerLimits};
 
 use crate::wire::envelope;
+use crate::wire::header::HeaderLimits;
 
 /// The `max_frame` a peer that advertises none accepts, and this server's default (§16).
 pub(super) const DEFAULT_MAX_FRAME: u64 = 1 << 20;
@@ -46,6 +47,14 @@ pub struct Config {
   /// WELCOME `window`: the initial per-stream WebSocket credit, in bytes, at least 64 KiB
   /// (§4.1). Default 256 KiB. It may be smaller than `max_frame` (§6.4).
   pub window: u64,
+  /// The longest header this server reads from the client, in bytes (§5.4.1, §16). Default
+  /// 16 KiB, which is also the floor: a server may raise it, never lower it, since a client
+  /// assumes every peer takes the default. What the server sends stays within the default.
+  pub max_header: usize,
+  /// How deep arrays and maps may nest in a header or a data section from the client, one limit
+  /// for both (§5.4.1, §12.3, §16). Default 16, which is also the floor, as for
+  /// [`max_header`](Self::max_header). What the server sends stays within the default.
+  pub max_depth: usize,
   /// The ERROR `msg` sent for an unexpected handler failure, whose own text may hold SQL, paths
   /// or hostnames (§8.4, §14). Default `"internal error"`, at most
   /// [`Config::MAX_INTERNAL_ERROR_MESSAGE`] bytes.
@@ -64,6 +73,7 @@ pub struct Config {
 
 impl Default for Config {
   fn default() -> Self {
+    let header = HeaderLimits::default();
     Self {
       handshake_timeout: Duration::from_secs(10),
       versions: vec![1],
@@ -75,6 +85,8 @@ impl Default for Config {
       max_subs: 256,
       max_dgram: 1_100,
       window: 256 << 10,
+      max_header: header.max_size,
+      max_depth: header.max_depth,
       internal_error_message: "internal error".to_owned(),
       disclose_internal_errors: false,
       contract: None,
@@ -97,7 +109,8 @@ impl Config {
   /// Checks every setting: every duration from 1 ms to [`Self::MAX_DURATION`], `idle_timeout`
   /// longer than `heartbeat` in whole milliseconds, no zero limit, no empty version or codec list,
   /// an `internal_error_message` of 1 to [`Self::MAX_INTERNAL_ERROR_MESSAGE`] bytes (§8.4),
-  /// and `max_frame` and `window` at or above the 64 KiB floor (§4.1, §16).
+  /// `max_frame` and `window` at or above the 64 KiB floor (§4.1, §16), and `max_header` and
+  /// `max_depth` at or above their defaults (§5.4.1, §16).
   ///
   /// ```
   /// use pavia_proto::session::{Config, ConfigError};
@@ -140,6 +153,14 @@ impl Config {
     if let Some((name, _)) = floored.iter().find(|(_, bytes)| *bytes < Limits::FLOOR) {
       return Err(ConfigError::BelowFloor(name));
     }
+    let defaults = Self::default();
+    let raised = [
+      ("max_header", self.max_header, defaults.max_header),
+      ("max_depth", self.max_depth, defaults.max_depth),
+    ];
+    if let Some(&(setting, _, floor)) = raised.iter().find(|(_, value, floor)| value < floor) {
+      return Err(ConfigError::BelowDefault { setting, floor });
+    }
     if self.versions.is_empty() {
       return Err(ConfigError::Empty("versions"));
     }
@@ -181,6 +202,21 @@ impl ValidConfig {
     self.0.disclose_internal_errors
   }
 
+  /// The limits this session decodes the client's data sections with: `max_depth`.
+  #[must_use]
+  pub const fn data_limits(&self) -> DataLimits {
+    DataLimits {
+      max_depth: self.0.max_depth,
+    }
+  }
+
+  pub(super) const fn header_limits(&self) -> HeaderLimits {
+    HeaderLimits {
+      max_size: self.0.max_header,
+      max_depth: self.0.max_depth,
+    }
+  }
+
   pub(super) fn limits(&self) -> ServerLimits {
     ServerLimits {
       max_calls: self.0.max_calls,
@@ -220,6 +256,15 @@ pub enum ConfigError {
   /// `max_frame` or `window` below the 64 KiB floor, [`Limits::FLOOR`] (§4.1).
   #[error("{0} must be at least {floor} bytes", floor = Limits::FLOOR)]
   BelowFloor(&'static str),
+  /// `max_header` or `max_depth` below its protocol default, which every client assumes a peer
+  /// takes (§5.4.1, §16).
+  #[error("{setting} must be at least {floor}, the protocol default")]
+  BelowDefault {
+    /// The setting.
+    setting: &'static str,
+    /// Its default, the lowest value allowed.
+    floor: usize,
+  },
   /// No protocol version, no codec, or an empty `internal_error_message`.
   #[error("{0} must not be empty")]
   Empty(&'static str),

@@ -52,10 +52,11 @@ type Authenticating<'a> = Pin<Box<dyn Future<Output = Result<Principal, AuthFail
 /// Before the handler runs, the callee checks of §8.2 run in order and the first that fails
 /// answers ERROR with `nx`: more than `max_calls` calls open (RESOURCE_EXHAUSTED, checked by the
 /// session), an unknown method (UNIMPLEMENTED), a NOTIFY method or a shape other than the method's
-/// (INVALID_ARGUMENT), arguments that are not an array in the session codec, a wrong argument
-/// count or, with capability `idempotency`, a `pavia-idempotency-key` above 128 bytes
-/// (INVALID_ARGUMENT), and last `authorizer`, on the call's task (UNAUTHENTICATED for an anonymous
-/// session, PERMISSION_DENIED otherwise). A streaming method is answered UNIMPLEMENTED until
+/// (INVALID_ARGUMENT), arguments that are not an array in the session codec within the
+/// configured `max_depth`, a wrong argument count or, with capability `idempotency`, a
+/// `pavia-idempotency-key` above 128 bytes (INVALID_ARGUMENT), and last `authorizer`, on the
+/// call's task (UNAUTHENTICATED for an anonymous session, PERMISSION_DENIED otherwise). A
+/// streaming method is answered UNIMPLEMENTED until
 /// streams arrive in M5. A handler's [`StatusError`](crate::methods::StatusError) is answered as
 /// given, with its `meta`, and with its detail when the method declares an error type; otherwise the
 /// detail is dropped and logged, and ERROR carries an empty data section (§8.4). Any other failure
@@ -120,6 +121,7 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
       generic: transport.session().internal_error_message().to_owned(),
       disclose: transport.session().disclose_internal_errors(),
     },
+    limits: transport.session().data_limits(),
     running: JoinSet::new(),
     streams: HashMap::new(),
     tasks: HashMap::new(),
@@ -231,6 +233,7 @@ struct Calls<'a, Z> {
   authorizer: Arc<Z>,
   principal: Arc<Principal>,
   disclosure: Disclosure,
+  limits: DataLimits,
   running: JoinSet<Result<Value, Failed>>,
   streams: HashMap<task::Id, RunningCall>,
   tasks: HashMap<u64, AbortHandle>,
@@ -316,6 +319,7 @@ fn validate_call<'m>(
   call: &Call,
   methods: &'m MethodRegistry<Handler>,
   codec: Codec,
+  limits: &DataLimits,
   idempotency: bool,
 ) -> Result<(&'m MethodName, &'m MethodEntry<Handler>, Vec<Value>), Refusal> {
   let Some((name, method)) = methods.server_entry(&call.method) else {
@@ -330,15 +334,15 @@ fn validate_call<'m>(
   if shape != Shape::Unary {
     return Err(Refusal::new(StatusCode::Unimplemented, "streaming calls are not served yet"));
   }
-  let arguments = arguments(&call.data, codec, &method.handler)?;
+  let arguments = arguments(&call.data, codec, limits, &method.handler)?;
   if idempotency && idempotency_key_length(call).is_some_and(|length| length > MAX_IDEMPOTENCY_KEY) {
     return Err(Refusal::new(StatusCode::InvalidArgument, "idempotency key above 128 bytes"));
   }
   Ok((name, method, arguments))
 }
 
-fn arguments(data: &Bytes, codec: Codec, handler: &Handler) -> Result<Vec<Value>, Refusal> {
-  let arguments = match data::decode(data, codec, &DataLimits::default()) {
+fn arguments(data: &Bytes, codec: Codec, limits: &DataLimits, handler: &Handler) -> Result<Vec<Value>, Refusal> {
+  let arguments = match data::decode(data, codec, limits) {
     Ok(Value::Array(arguments)) => arguments,
     Ok(_) => return Err(Refusal::new(StatusCode::InvalidArgument, "arguments are not an array")),
     Err(_) => return Err(Refusal::new(StatusCode::InvalidArgument, "arguments do not decode")),
@@ -371,7 +375,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     let idempotency = session
       .negotiated()
       .is_some_and(|negotiated| negotiated.caps.contains(Capability::Idempotency));
-    let (name, entry, arguments) = match validate_call(call, self.methods, codec(session), idempotency) {
+    let (name, entry, arguments) = match validate_call(call, self.methods, codec(session), &self.limits, idempotency) {
       Ok(approved) => approved,
       Err(refusal) => return Some(refusal.answering(stream)),
     };
@@ -509,9 +513,14 @@ async fn carry_out<Z: Authorizer + 'static>(
       }
       Output::Notify { notify } => {
         let context = calls.context(session);
-        calls
-          .lane
-          .receive(&notify, calls.methods, context, &calls.authorizer, &calls.principal);
+        calls.lane.receive(
+          &notify,
+          calls.methods,
+          context,
+          &calls.limits,
+          &calls.authorizer,
+          &calls.principal,
+        );
       }
       Output::ContractMismatch { client, server } => {
         let mismatches = membership.registry.count_contract_mismatch();
@@ -541,7 +550,7 @@ async fn carry_out<Z: Authorizer + 'static>(
         }
       }
       Output::Cancelled { stream } => calls.cancel(stream),
-      Output::Answered { stream, answer } => calls.outgoing.answered(stream, answer, codec(session)),
+      Output::Answered { stream, answer } => calls.outgoing.answered(stream, answer, codec(session), &calls.limits),
       Output::Ended(ending) => return Step::Ended(ending),
       _ => {}
     }
