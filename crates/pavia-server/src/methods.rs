@@ -401,11 +401,17 @@ pub struct HandlerContext {
   session: Handle,
   codec: Codec,
   client: Arc<ClientMethods>,
+  id: Option<Arc<str>>,
 }
 
 impl HandlerContext {
-  pub(crate) const fn new(session: Handle, codec: Codec, client: Arc<ClientMethods>) -> Self {
-    Self { session, codec, client }
+  pub(crate) const fn new(session: Handle, codec: Codec, client: Arc<ClientMethods>, id: Option<Arc<str>>) -> Self {
+    Self {
+      session,
+      codec,
+      client,
+      id,
+    }
   }
 
   pub(crate) const fn codec(&self) -> Codec {
@@ -423,12 +429,13 @@ impl HandlerContext {
   /// nothing, once the session has ended, including while its last frames are still being
   /// written: a send to an ended session is a no-op (§13.1). A notification queued just before the
   /// session ends is dropped with it. It also returns `false`, sending nothing and logging a
-  /// warning, for a `method` the server does not declare as a client `notify` method
+  /// warning with the session ID, for a `method` the server does not declare as a client `notify` method
   /// ([`MethodRegistry::register_client_method`]), one declared as a `call` among them, and for a
   /// number of `arguments` other than its declared params: the manifest lists only the declared
   /// methods, so the client has no handler for anything else. That check comes first, before the
-  /// arguments are encoded. The session checks every notification it is sent the same way, and
-  /// drops a bad one with a warning ([`Handle::send`]).
+  /// arguments are encoded. A notification that passes is queued as checked, so the session sends
+  /// it without decoding it again; a [`Command::Notify`] sent through [`Handle::send`] is checked
+  /// by the session instead.
   ///
   /// # Errors
   ///
@@ -438,7 +445,12 @@ impl HandlerContext {
   /// before the notification is queued. Nothing is sent.
   pub async fn notify(&self, method: &MethodName, arguments: Vec<Value>) -> Result<bool, EncodeError> {
     if let Err(undeclared) = Undeclared::check_notify(&self.client, method.as_str(), arguments.len()) {
-      tracing::warn!(method = method.as_str(), reason = %undeclared, "notification to the client refused");
+      tracing::warn!(
+        session = self.id.as_deref(),
+        method = method.as_str(),
+        reason = %undeclared,
+        "notification to the client refused"
+      );
       return Ok(false);
     }
     let data = encode(&Value::Array(arguments), self.codec)?;
@@ -446,7 +458,7 @@ impl HandlerContext {
       method: method.as_str().to_owned(),
       data,
     };
-    Ok(self.session.send(notify).await.is_ok())
+    Ok(self.session.send_checked(notify).await.is_ok())
   }
 
   /// Calls the client method `method` of the session that called this handler and returns its

@@ -37,7 +37,7 @@ const QUEUE: usize = 32;
 /// and [`call`](Self::call) calls a method of its client.
 #[derive(Debug, Clone)]
 pub struct Handle {
-  commands: mpsc::Sender<Command>,
+  commands: mpsc::Sender<Queued>,
   calls: mpsc::Sender<Calling>,
   abandoned: mpsc::UnboundedSender<u64>,
   tokens: Arc<AtomicU64>,
@@ -46,7 +46,7 @@ pub struct Handle {
 /// The receiving side of a [`Handle`], read by the session's task.
 #[derive(Debug)]
 pub(crate) struct Inbox {
-  pub(crate) commands: mpsc::Receiver<Command>,
+  pub(crate) commands: mpsc::Receiver<Queued>,
   pub(crate) calls: mpsc::Receiver<Calling>,
   pub(crate) abandoned: mpsc::UnboundedReceiver<u64>,
 }
@@ -67,6 +67,25 @@ impl Inbox {
   pub(crate) fn refuse_queued_calls(&mut self) {
     while let Ok(calling) = self.calls.try_recv() {
       let _ = calling.reply.send(Err(CallError::ended()));
+    }
+  }
+}
+
+/// A command on its way to the session's task, as sent through [`Handle::send`], or a NOTIFY
+/// [`HandlerContext::notify`](crate::methods::HandlerContext::notify) has already checked against
+/// the client declarations, which the session passes on without checking it again.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Queued {
+  /// A command as the application sent it.
+  Raw(Command),
+  /// A NOTIFY whose method, kind and argument count are already checked.
+  Checked(Command),
+}
+
+impl Queued {
+  fn into_command(self) -> Command {
+    match self {
+      Self::Raw(command) | Self::Checked(command) => command,
     }
   }
 }
@@ -136,13 +155,27 @@ impl Handle {
   /// a client `notify` method, or whose data is not an array of that method's declared params in
   /// the session codec, within the client's limits, and logs it as a warning; nothing is sent
   /// (§9.1). [`HandlerContext::notify`](crate::methods::HandlerContext::notify) makes the same
-  /// check before it queues and says so.
+  /// check before it queues and says so; the session does not check its notifications again.
   ///
   /// # Errors
   ///
   /// Gives the command back when the session has ended.
   pub async fn send(&self, command: Command) -> Result<(), SendError<Command>> {
-    self.commands.send(command).await
+    self.queue(Queued::Raw(command)).await
+  }
+
+  /// Sends a NOTIFY already checked against the client declarations, which the session does not
+  /// check again.
+  pub(crate) async fn send_checked(&self, notify: Command) -> Result<(), SendError<Command>> {
+    self.queue(Queued::Checked(notify)).await
+  }
+
+  async fn queue(&self, queued: Queued) -> Result<(), SendError<Command>> {
+    self
+      .commands
+      .send(queued)
+      .await
+      .map_err(|SendError(queued)| SendError(queued.into_command()))
   }
 
   /// Calls the client method `method` of this session with `arguments`, encoded as one array in

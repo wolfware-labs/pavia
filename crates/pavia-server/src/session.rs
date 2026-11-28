@@ -31,7 +31,7 @@ use crate::methods::{
   ClientMethods, Handler, HandlerContext, HandlerError, Kind, MethodEntry, MethodName, MethodRegistry, Undeclared, encode,
 };
 use crate::session_id;
-use crate::sessions::{Handle, Inbox, Registration, Registry};
+use crate::sessions::{Handle, Inbox, Queued, Registration, Registry};
 use crate::websocket::{Received, Transport, TransportError};
 
 mod lane;
@@ -161,7 +161,7 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
         })
       },
       received = transport.recv() => Some(received_input(received)),
-      Some(command) = inbox.commands.recv() => calls.admitted(command, codec(&session)).map(Input::Command),
+      Some(queued) = inbox.commands.recv() => calls.admitted(queued, codec(&session)).map(Input::Command),
       Some(calling) = inbox.calls.recv() => {
         let codec = codec(&session);
         calls.outgoing.open(&mut session, calling, codec, calls.methods);
@@ -390,10 +390,14 @@ fn refused_notification(client: &ClientMethods, method: &str, data: &[u8], codec
 }
 
 impl<Z: Authorizer + 'static> Calls<'_, Z> {
-  /// `command`, unless it is a NOTIFY the client declarations refuse: that one is logged and
+  /// The command, unless it is a raw NOTIFY the client declarations refuse: that one is logged and
   /// dropped, as [`HandlerContext::notify`] refuses it, so a [`Command::Notify`] sent through the
-  /// session's [`Handle`] is checked too.
-  fn admitted(&self, command: Command, codec: Codec) -> Option<Command> {
+  /// session's [`Handle`] is checked too. A NOTIFY the context already checked passes as it is.
+  fn admitted(&self, queued: Queued, codec: Codec) -> Option<Command> {
+    let command = match queued {
+      Queued::Checked(command) => return Some(command),
+      Queued::Raw(command) => command,
+    };
     if let Command::Notify { method, data } = &command
       && let Some(reason) = refused_notification(self.methods.client_declarations(), method, data, codec)
     {
@@ -409,6 +413,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
       self.handle.clone(),
       codec(session),
       Arc::clone(self.methods.client_declarations()),
+      self.lane.id(),
     )
   }
 
@@ -549,7 +554,7 @@ async fn carry_out<Z: Authorizer + 'static>(
       }
       Output::Authenticate { auth } => step = Step::Authenticate(auth),
       Output::Established { session } => {
-        calls.lane.established(session.clone());
+        calls.lane.established(&session);
         membership.welcoming = Some(session);
       }
       Output::Notify { notify } => {

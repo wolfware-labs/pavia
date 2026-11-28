@@ -13,7 +13,7 @@ use super::{
   Handler, HandlerContext, HandlerError, InvalidMethodName, Kind, MethodEntry, MethodName, MethodRegistry, RegisterError,
   StatusError, Undeclared,
 };
-use crate::sessions::Handle;
+use crate::sessions::{Handle, Queued};
 
 #[test]
 fn accepts_names_that_follow_the_rule() {
@@ -216,7 +216,7 @@ fn takes_an_anyhow_error_as_unexpected_with_its_chain() {
   assert_eq!(boxed.source().map(ToString::to_string).as_deref(), Some("connection reset"));
 }
 
-fn context(codec: Codec) -> (HandlerContext, mpsc::Receiver<Command>) {
+fn context(codec: Codec) -> (HandlerContext, mpsc::Receiver<Queued>) {
   let mut methods = MethodRegistry::<()>::new();
   methods
     .register_client_method("ui/progress", MethodEntry::notify(()).param::<u64>("percent"))
@@ -226,7 +226,7 @@ fn context(codec: Codec) -> (HandlerContext, mpsc::Receiver<Command>) {
     .unwrap();
   let (handle, inbox) = Handle::channel();
   let client = Arc::clone(methods.client_declarations());
-  (HandlerContext::new(handle, codec, client), inbox.commands)
+  (HandlerContext::new(handle, codec, client, None), inbox.commands)
 }
 
 fn progress() -> MethodName {
@@ -240,10 +240,10 @@ async fn queues_a_notification_with_its_arguments_in_the_session_codec() {
     assert!(context.notify(&progress(), vec![Value::Unsigned(50)]).await.unwrap());
     assert_eq!(
       commands.try_recv().unwrap(),
-      Command::Notify {
+      Queued::Checked(Command::Notify {
         method: "ui/progress".to_owned(),
         data: Bytes::copy_from_slice(data),
-      }
+      })
     );
   }
 }

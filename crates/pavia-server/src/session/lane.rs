@@ -25,19 +25,24 @@ type Notifying = Pin<Box<dyn Future<Output = Result<(), Failed>> + Send>>;
 
 #[derive(Default)]
 pub(super) struct Lane {
-  session: Option<SessionId>,
+  session: Option<Arc<str>>,
   waiting: VecDeque<(MethodName, Notifying)>,
   running: JoinSet<Result<(), Failed>>,
   current: Option<MethodName>,
 }
 
 impl Lane {
-  pub(super) fn established(&mut self, session: SessionId) {
-    self.session = Some(session);
+  pub(super) fn established(&mut self, session: &SessionId) {
+    self.session = Some(session.as_str().into());
   }
 
   pub(super) fn session(&self) -> Option<&str> {
-    self.session.as_ref().map(SessionId::as_str)
+    self.session.as_deref()
+  }
+
+  /// The session ID once the session is established, shared with each handler's context.
+  pub(super) fn id(&self) -> Option<Arc<str>> {
+    self.session.clone()
   }
 
   pub(super) fn receive<Z: Authorizer + 'static>(

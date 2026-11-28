@@ -37,7 +37,7 @@ use tracing::subscriber::NoSubscriber;
 use super::{Calls, Disclosure, Failed, Lane, Outgoing, Refusal, RunningCall, authenticated, run, validate_call};
 use crate::auth::{AllowAll, AuthFailure, Authenticator, Authorizer, Permissive, Principal, RequestContext};
 use crate::methods::{Handler, HandlerContext, HandlerError, MethodEntry, MethodName, MethodRegistry, StatusError};
-use crate::sessions::{CallError, CallOptions, Calling, Claim, Handle, Registry};
+use crate::sessions::{CallError, CallOptions, Calling, Claim, Handle, Queued, Registry};
 use crate::test_support::{EXPECT_WITHIN, confirm, floor_frame, has_ws_close, send, serve_on_loopback, upgraded};
 use crate::websocket::{Config, Endpoint, SUBPROTOCOL, Transport};
 
@@ -2781,7 +2781,7 @@ async fn drops_handler_notifications_the_client_does_not_declare_and_goes_on() {
   methods
     .register_server_method("doc/save", MethodEntry::call(handler))
     .unwrap();
-  let mut socket = serving(Arc::new(methods)).await;
+  let (mut socket, session) = serving_notified(Arc::new(methods)).await;
   send(&mut socket, call_frame(2, "doc/save", &[0x80])).await;
   let mut sent = [next_answer(&mut socket).await, next_answer(&mut socket).await];
   sent.sort_by_key(|answer| answer.stream);
@@ -2796,6 +2796,43 @@ async fn drops_handler_notifications_the_client_does_not_declare_and_goes_on() {
   assert_eq!(lines_naming(&log, "ui/missing"), 1, "{text}");
   assert!(text.contains("takes CALL, not NOTIFY"), "{text}");
   assert!(text.contains("expected 1 arguments, got 0"), "{text}");
+  assert_eq!(lines_naming(&log, "notification to the client refused"), 3, "{text}");
+  assert_every_line_names(&log, &session);
+}
+
+#[test]
+fn passes_a_checked_notification_on_and_checks_a_raw_one() {
+  let methods = declared();
+  let calls = Calls {
+    methods: &methods,
+    authorizer: Arc::new(AllowAll),
+    principal: Arc::new(Principal::anonymous()),
+    disclosure: Disclosure {
+      generic: "internal error".to_owned(),
+      disclose: false,
+    },
+    limits: DataLimits::default(),
+    running: JoinSet::new(),
+    streams: HashMap::new(),
+    tasks: HashMap::new(),
+    lane: Lane::default(),
+    outgoing: Outgoing::default(),
+    handle: Handle::channel().0,
+  };
+  let undecodable = || Command::Notify {
+    method: "ui/progress".to_owned(),
+    data: Bytes::from_static(&[0xff]),
+  };
+  assert_eq!(
+    calls.admitted(Queued::Checked(undecodable()), Codec::Cbor),
+    Some(undecodable())
+  );
+  assert_eq!(calls.admitted(Queued::Raw(undecodable()), Codec::Cbor), None);
+  let close = Command::Close {
+    code: CloseCode::Normal,
+    msg: None,
+  };
+  assert_eq!(calls.admitted(Queued::Raw(close.clone()), Codec::Cbor), Some(close));
 }
 
 #[tokio::test]
