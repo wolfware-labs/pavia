@@ -259,6 +259,11 @@ fn takes_the_depth_limit_from_the_caller() {
   assert_eq!(DataLimits::default().max_depth, MAX_DEPTH);
 }
 
+#[test]
+fn assumes_the_protocol_default_depth_for_the_peer() {
+  assert_eq!(DataLimits::peer(), DataLimits { max_depth: MAX_DEPTH });
+}
+
 fn nested_values() -> Vec<Value> {
   let mut values = Vec::new();
   for depth in 0..=4 {

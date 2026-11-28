@@ -12,7 +12,7 @@ use ciborium::Value;
 use futures_util::{FutureExt, SinkExt, StreamExt};
 use hyper::header::{self, HeaderValue};
 use pavia_proto::contract::Fingerprint;
-use pavia_proto::data::{Codec, DataLimits, Value as Arg};
+use pavia_proto::data::{Codec, DataLimits, EncodeError, Value as Arg};
 use pavia_proto::error::ErrorStatus;
 use pavia_proto::frame::{Auth, Call, Meta, MetaName, MetaValue};
 use pavia_proto::registry::{CloseCode, StatusCode};
@@ -3062,4 +3062,60 @@ async fn takes_notification_arguments_as_deep_as_the_configured_max_depth() {
   assert!(log.text().contains("arguments do not decode"), "{}", log.text());
   assert!(log.text().contains(session.as_str()), "{}", log.text());
   assert_eq!(runs.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn answers_internal_instead_of_a_result_the_client_cannot_decode() {
+  let (methods, _) = nesting();
+  let mut socket = serving_with(methods, deeper()).await;
+  send(&mut socket, call_frame(2, "test/nesting", &[0x81, 0x10])).await;
+  let answer = next_answer(&mut socket).await;
+  assert_eq!((answer.stream, answer.frame_type), (2, 0x13));
+  assert_eq!(answer.data, nested_arrays(16));
+  send(&mut socket, call_frame(4, "test/nesting", &[0x81, 0x11])).await;
+  assert_error(&next_answer(&mut socket).await, 4, 13);
+}
+
+#[tokio::test]
+async fn refuses_to_notify_with_arguments_the_client_cannot_decode() {
+  let progress = MethodName::parse("ui/progress").unwrap();
+  let handler = Handler::with_context(0, move |context: HandlerContext, _| {
+    let progress = progress.clone();
+    async move {
+      assert_eq!(context.notify(&progress, vec![nested(16)]).await, Err(EncodeError::TooDeep));
+      assert!(context.notify(&progress, vec![nested(15)]).await.unwrap());
+      Ok(Arg::Null)
+    }
+  });
+  let mut methods = MethodRegistry::new();
+  methods
+    .register_server_method("doc/save", MethodEntry::call(handler))
+    .unwrap();
+  let mut socket = serving(Arc::new(methods)).await;
+  send(&mut socket, call_frame(2, "doc/save", &[0x80])).await;
+  let mut sent = [next_answer(&mut socket).await, next_answer(&mut socket).await];
+  sent.sort_by_key(|answer| answer.stream);
+  let [notified, answer] = sent;
+  assert_eq!((notified.stream, notified.frame_type), (0, 0x20));
+  assert_eq!(notified.data, nested_arrays(16));
+  assert_eq!((answer.stream, answer.frame_type), (2, 0x13));
+}
+
+#[tokio::test]
+async fn refuses_a_server_call_with_arguments_the_client_cannot_decode() {
+  let mut session = established_for_calls();
+  let mut outgoing = Outgoing::default();
+  let (mut calling, answer) = queued_call(0, None);
+  calling.arguments = vec![nested(16)];
+  outgoing.open(&mut session, calling, Codec::Cbor);
+  assert_eq!(session.poll_output(), None);
+  let error = answer.await.unwrap().unwrap_err();
+  assert_eq!((error.code(), error.nx()), (StatusCode::InvalidArgument, true));
+  let (mut calling, _answer) = queued_call(1, None);
+  calling.arguments = vec![nested(15)];
+  outgoing.open(&mut session, calling, Codec::Cbor);
+  assert!(matches!(
+    session.poll_output(),
+    Some(pavia_proto::session::Output::Transmit(_))
+  ));
 }

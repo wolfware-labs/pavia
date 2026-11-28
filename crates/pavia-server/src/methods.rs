@@ -30,7 +30,7 @@ use std::sync::Arc;
 use bytes::{Bytes, BytesMut};
 use pavia_contract::schema::Type;
 use pavia_contract::{Contract, TypeTable};
-use pavia_proto::data::{self, Codec, EncodeError, Value};
+use pavia_proto::data::{self, Codec, DataLimits, EncodeError, Value};
 use pavia_proto::error::ErrorStatus;
 use pavia_proto::frame::Meta;
 use pavia_proto::session::Command;
@@ -422,9 +422,10 @@ impl HandlerContext {
   ///
   /// # Errors
   ///
-  /// [`EncodeError`] when the session codec cannot encode `arguments`, whether or not the session
-  /// has ended: the arguments are the handler's mistake, so they are checked first. Nothing is
-  /// sent.
+  /// [`EncodeError`] when the session codec cannot encode `arguments`, and
+  /// [`EncodeError::TooDeep`] when they nest deeper than the client decodes (§12.3), whether or
+  /// not the session has ended: the arguments are the handler's mistake, so they are checked
+  /// first. Nothing is sent.
   pub async fn notify(&self, method: &MethodName, arguments: Vec<Value>) -> Result<bool, EncodeError> {
     let data = encode(&Value::Array(arguments), self.codec)?;
     let notify = Command::Notify {
@@ -445,7 +446,12 @@ impl HandlerContext {
   }
 }
 
+/// Encodes `value` in `codec` as a data section for the client, refusing a value nested deeper
+/// than the client's limits, [`DataLimits::peer`], which it would refuse (§12.3).
 pub(crate) fn encode(value: &Value, codec: Codec) -> Result<Bytes, EncodeError> {
+  if !DataLimits::peer().admits(value) {
+    return Err(EncodeError::TooDeep);
+  }
   let mut encoded = BytesMut::new();
   data::encode(value, codec, &mut encoded)?;
   Ok(encoded.freeze())

@@ -33,6 +33,14 @@ impl Default for DataLimits {
 }
 
 impl DataLimits {
+  /// The limits a peer decodes data sections with. HELLO and WELCOME carry no depth limit, so
+  /// every peer is assumed to take the protocol default (§5.4.1, §16), and a value sent to it is
+  /// checked against these.
+  #[must_use]
+  pub fn peer() -> Self {
+    Self::default()
+  }
+
   /// Whether a decoder with these limits accepts `value`: it nests at most `max_depth` deep and no
   /// run of tags in it holds more than `max_depth` tags, the rules [`decode`] applies. An encoder
   /// checks this to refuse a value that every receiver would refuse.
@@ -154,6 +162,10 @@ pub enum EncodeError {
   /// text or repeat, NaN or infinities.
   #[error("value has no json form")]
   NotJson,
+  /// The value nests deeper than the peer's limits admit, [`DataLimits::peer`] (§12.3), so the
+  /// peer would refuse it.
+  #[error("value nests deeper than the peer accepts")]
+  TooDeep,
 }
 
 /// Decodes one data section in `codec`, within `limits`.
