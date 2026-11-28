@@ -38,7 +38,7 @@ pavia-vectors          test support: checks the files under vectors/           n
 Rules:
 
 - `pavia-proto`, `pavia-contract` and `pavia-codec` carry `#![forbid(unsafe_code)]`.
-- CI asserts the graph: `cargo tree -p pavia-proto -e normal` contains no `tokio`, `hyper`, `axum` or `quinn`; `cargo tree -p pavia-contract` contains no `pavia-proto`; `cargo tree -p pavia-codec -e normal` contains no `tokio`, `hyper`, `axum` or `quinn`; `cargo tree -p pavia-client` contains no `pavia-server`.
+- CI asserts the graph with `scripts/check-deps.sh`, on each crate's normal dependency tree (`cargo tree -p <crate> -e normal`): `pavia-proto` holds no `tokio`, `hyper`, `axum`, `quinn` or `h3`; `pavia-contract` no `pavia-proto`, `tokio`, `hyper`, `axum` or `quinn`; `pavia-codec` no `tokio`, `hyper`, `axum` or `quinn`; `pavia-webtransport` no `pavia-proto`; `pavia-codegen` no `pavia-proto`, `pavia-server` or `tokio`; `pavia-server` no `axum`; `pavia-client` no `pavia-server` or `axum`; `pavia-cli` no `pavia-server`, `pavia-axum` or `axum`; `pavia-contract-derive` no other workspace crate. A crate the script names that is not in the workspace fails the check, and `scripts/test-check-deps.sh` shows on a throwaway workspace that a forbidden edge of each kind fails it.
 - One workspace version; all crates release together.
 - `pavia-server` depends on `pavia-proto` and `pavia-contract`, and on `pavia-codec` once its handlers take typed values (#218); the typed layer sits on top of the untyped session, never inside it.
 - `pavia-codec` holds the typed codecs (#66): a contract type from `pavia-contract` drives the untyped data-section codec of `pavia-proto`. It is its own crate so `pavia-contract`, and with it codegen and the CLI, stays free of `pavia-proto`.

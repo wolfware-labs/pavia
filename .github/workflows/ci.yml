@@ -42,6 +42,8 @@ jobs:
           RUSTDOCFLAGS: -D warnings
       - name: Crate dependency rules
         run: scripts/check-deps.sh
+      - name: Crate dependency rules self-test
+        run: scripts/test-check-deps.sh
 
   coverage:
     name: coverage
