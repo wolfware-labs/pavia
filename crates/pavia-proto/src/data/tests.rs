@@ -300,6 +300,37 @@ fn tagged(tags: usize, item: Value) -> Value {
 }
 
 #[test]
+fn refuses_to_encode_past_the_ceiling_and_leaks_the_hand_built_values_it_refuses() {
+  let arrays = |depth: usize| (0..depth).fold(Value::Null, |item, _| Value::Array(vec![item]));
+  let checked = std::thread::Builder::new()
+    .stack_size(2 << 20)
+    .spawn(move || {
+      let encodes = |value: &Value, codec: Codec| encode(value, codec, &mut Vec::new());
+      let deepest = arrays(DEPTH_CEILING);
+      let tags = tagged(DEPTH_CEILING, Value::Unsigned(0));
+      let past = arrays(DEPTH_CEILING + 1);
+      let chain = tagged(10_000, Value::Unsigned(0));
+      let results = [
+        encodes(&deepest, Codec::Cbor).is_ok(),
+        encodes(&deepest, Codec::Json).is_ok(),
+        encodes(&tags, Codec::Cbor).is_ok(),
+        encodes(&past, Codec::Cbor) == Err(EncodeError::TooDeep),
+        encodes(&past, Codec::Json) == Err(EncodeError::TooDeep),
+        encodes(&chain, Codec::Cbor) == Err(EncodeError::TooDeep),
+        check(&chain, Codec::Cbor) == Err(EncodeError::TooDeep),
+        check(&past, Codec::Json) == Err(EncodeError::TooDeep),
+      ];
+      std::mem::forget(past);
+      std::mem::forget(chain);
+      results
+    })
+    .unwrap()
+    .join()
+    .unwrap();
+  assert_eq!(checked, [true; 8]);
+}
+
+#[test]
 fn caps_a_larger_max_depth_at_the_ceiling() {
   let limits = DataLimits { max_depth: 1_000_000 };
   let mut chain = vec![0xc1; 10_000];

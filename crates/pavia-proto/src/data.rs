@@ -170,7 +170,8 @@ pub enum EncodeError {
   #[error("value has no json form")]
   NotJson,
   /// The value nests deeper than the peer's limits admit, [`DataLimits::peer`] (§12.3), so the
-  /// peer would refuse it.
+  /// peer would refuse it, or, from [`encode`] and [`check`], deeper than [`DEPTH_CEILING`] in
+  /// arrays and maps or in tags on a path, which no decoder reads.
   #[error("value nests deeper than the peer accepts")]
   TooDeep,
 }
@@ -194,23 +195,42 @@ pub fn decode(data: &[u8], codec: Codec, limits: &DataLimits) -> Result<Value, D
 ///
 /// The errors of [`encode`].
 pub fn check(value: &Value, codec: Codec) -> Result<(), EncodeError> {
+  within_ceiling(value)?;
   match codec {
     Codec::Cbor => cbor::check(value),
     Codec::Json => json::check(value),
   }
 }
 
-/// Encodes `value` as a data section in `codec`.
+/// Encodes `value` as a data section in `codec`. A value nested deeper than [`DEPTH_CEILING`], in
+/// arrays and maps or in tags on a path, is refused before it is walked, so encoding never recurses
+/// past that bound; a caller that sends to a peer checks the peer's tighter limits too
+/// ([`DataLimits::peer`]).
 ///
 /// # Errors
 ///
-/// Returns [`EncodeError::ReservedSimpleValue`] for a simple value from 20 to 31, and
+/// Returns [`EncodeError::TooDeep`] for a value past [`DEPTH_CEILING`],
+/// [`EncodeError::ReservedSimpleValue`] for a simple value from 20 to 31, and
 /// [`EncodeError::NotJson`] for a `json` value with no JSON form. Nothing is written to `out` in
-/// either case.
+/// any case.
 pub fn encode(value: &Value, codec: Codec, out: &mut impl BufMut) -> Result<(), EncodeError> {
+  within_ceiling(value)?;
   match codec {
     Codec::Cbor => cbor::encode(value, out),
     Codec::Json => json::encode(value, out),
+  }
+}
+
+/// Refuses a value that no decoder reads: past [`DEPTH_CEILING`] in arrays and maps or in tags on a
+/// path. [`DataLimits::admits`] stops at the first level past it, so this never recurses deeper.
+fn within_ceiling(value: &Value) -> Result<(), EncodeError> {
+  let ceiling = DataLimits {
+    max_depth: DEPTH_CEILING,
+  };
+  if ceiling.admits(value) {
+    Ok(())
+  } else {
+    Err(EncodeError::TooDeep)
   }
 }
 
