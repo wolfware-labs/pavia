@@ -612,7 +612,7 @@ describe("typed codec", () => {
     expect(encodeError(() => encodeData("any", TYPES, undefined, "cbor")).kind).toBe("invalid_value");
   });
 
-  it("refuses a typed tag where the limit admits no tag run", () => {
+  it("refuses a typed tag where the limit admits no tag", () => {
     for (const [type, value] of [
       ["timestamp", new Date(0)],
       ["uuid", UUID],
