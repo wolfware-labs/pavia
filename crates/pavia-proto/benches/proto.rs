@@ -3,7 +3,7 @@
 //! WebSocket HELLO vector (§7.1), answering it with WELCOME (§7.2), and answering the unary CALL
 //! vector with RESULT (§8.2, §8.4), taking a CALL tracked as a client stream with its ITEMs and END
 //! (§6.3, §8.3), refusing a CALL beyond `max_calls` (§6.5), ending on the peer's CLOSE (§7.7,
-//! §15.1), and session-ID parsing.
+//! §15.1), session-ID parsing, and validating a session configuration (§16).
 
 use std::hint::black_box;
 use std::time::Instant;
@@ -324,6 +324,19 @@ fn session_ids(c: &mut Criterion) {
   });
 }
 
+fn config_validate(c: &mut Criterion) {
+  let mut config = Config::default();
+  config.max_depth = Config::DEPTH_CEILING;
+  assert!(config.clone().validate().is_ok(), "the ceiling is a valid max_depth");
+  c.bench_function("config/validate", |b| {
+    b.iter_batched(
+      || config.clone(),
+      |config| black_box(config).validate(),
+      BatchSize::SmallInput,
+    );
+  });
+}
+
 criterion_group!(
   benches,
   data_codecs,
@@ -334,6 +347,7 @@ criterion_group!(
   session_call_stream,
   session_call_refused,
   session_close,
-  session_ids
+  session_ids,
+  config_validate
 );
 criterion_main!(benches);

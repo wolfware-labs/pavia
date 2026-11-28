@@ -4,9 +4,14 @@
 //! making a server call to a declared client method that the client answers with RESULT or
 //! ERROR (§8.8, §8.4), and notifying the client from a handler, whose context checks it against
 //! the client declarations and queues it as checked, so the session sends it as it is, or by a
-//! NOTIFY command sent through the session's handle, which the session checks itself (§9.1).
+//! NOTIFY command sent through the session's handle, which the session checks itself (§9.1), a
+//! client NOTIFY to a server notify method, run on the control lane (§9.2), and connecting: the
+//! upgrade, HELLO, WELCOME and the session's registration, which is where `session::run` takes
+//! its data limits and the control lane its session ID (§7.1, §7.2, §13.4).
 
+use std::future::Future;
 use std::hint::black_box;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -23,6 +28,7 @@ use pavia_server::sessions::{CallOptions, Handle, Registry};
 use pavia_server::websocket::{Config, Endpoint, SUBPROTOCOL, Transport};
 use tokio::io::DuplexStream;
 use tokio::runtime::{Builder, Runtime};
+use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
@@ -232,7 +238,10 @@ struct Answer {
   data: Vec<u8>,
 }
 
-fn declared_methods() -> Arc<MethodRegistry<Handler>> {
+/// The benchmarks' methods, and the receiver of a unit each time a client NOTIFY of `bench/tick`
+/// has run.
+fn declared_methods() -> (Arc<MethodRegistry<Handler>>, mpsc::UnboundedReceiver<()>) {
+  let (ticked, ticks) = mpsc::unbounded_channel();
   let confirm = MethodName::parse("ui/confirm").expect("a valid name");
   let progress = MethodName::parse("ui/progress").expect("a valid name");
   let mut methods = MethodRegistry::new();
@@ -261,64 +270,91 @@ fn declared_methods() -> Arc<MethodRegistry<Handler>> {
   methods
     .register_server_method("bench/notify", MethodEntry::call(notifying))
     .expect("a new name");
+  let tick = Handler::new(0, move |_| {
+    let _ = ticked.send(());
+    async { Value::Null }
+  });
+  methods
+    .register_server_method("bench/tick", MethodEntry::notify(tick))
+    .expect("a new name");
   methods
     .register_client_method("ui/confirm", MethodEntry::call(()).returns::<bool>())
     .expect("a new name");
   methods
     .register_client_method("ui/progress", MethodEntry::notify(()).param::<u64>("percent"))
     .expect("a new name");
-  Arc::new(methods)
+  (Arc::new(methods), ticks)
 }
 
 /// A current-thread runtime and a client whose session is welcomed and served on it.
-fn loopback() -> (Runtime, Client) {
-  let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
-  let methods = declared_methods();
-  let registry = Registry::new();
-  let sessions = registry.clone();
+type Serving = Pin<Box<dyn Future<Output = ()> + Send>>;
+
+/// An endpoint that runs each session with `methods`, registered in `registry`.
+fn endpoint(
+  methods: Arc<MethodRegistry<Handler>>,
+  registry: Registry,
+) -> Endpoint<impl Fn(Transport) -> Serving + Clone + Send + Sync + 'static> {
   let config = SessionConfig::default().validate().expect("the default config is valid");
-  let endpoint = Endpoint::new(Config::new("/rt", &config), move |transport: Transport| {
+  Endpoint::new(Config::new("/rt", &config), move |transport: Transport| -> Serving {
     let (methods, registry) = (Arc::clone(&methods), registry.clone());
-    async move {
+    Box::pin(async move {
       session::run(transport, &registry, &methods, &Permissive, &Arc::new(AllowAll)).await;
+    })
+  })
+}
+
+/// A client whose session `endpoint` serves over a new in-memory pipe, once it is welcomed and
+/// registered in `sessions`.
+async fn connect<H, F>(endpoint: &Endpoint<H>, sessions: &Registry) -> Client
+where
+  H: Fn(Transport) -> F + Clone + Send + Sync + 'static,
+  F: Future<Output = ()> + Send + 'static,
+{
+  let (client, server) = tokio::io::duplex(1 << 16);
+  let endpoint = endpoint.clone();
+  tokio::spawn(async move { endpoint.serve_connection(server, None).await });
+  let mut request = "ws://localhost/rt".into_client_request().expect("a valid URL");
+  request
+    .headers_mut()
+    .insert(SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static(SUBPROTOCOL));
+  let (mut socket, _) = client_async(request, client).await.expect("the upgrade succeeds");
+  socket.send(Message::binary(hello())).await.expect("the pipe is open");
+  let Some(Ok(Message::Binary(welcome))) = socket.next().await else {
+    panic!("no WELCOME");
+  };
+  let id = welcome_session(&welcome);
+  let mut handle = sessions.get(&id);
+  for _ in 0..1_000 {
+    if handle.is_some() {
+      break;
     }
-  });
-  let client = runtime.block_on(async move {
-    let (client, server) = tokio::io::duplex(1 << 16);
-    tokio::spawn(async move { endpoint.serve_connection(server, None).await });
-    let mut request = "ws://localhost/rt".into_client_request().expect("a valid URL");
-    request
-      .headers_mut()
-      .insert(SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static(SUBPROTOCOL));
-    let (mut socket, _) = client_async(request, client).await.expect("the upgrade succeeds");
-    socket.send(Message::binary(hello())).await.expect("the pipe is open");
-    let Some(Ok(Message::Binary(welcome))) = socket.next().await else {
-      panic!("no WELCOME");
-    };
-    let id = welcome_session(&welcome);
-    let mut handle = sessions.get(&id);
-    for _ in 0..1_000 {
-      if handle.is_some() {
-        break;
-      }
-      tokio::task::yield_now().await;
-      handle = sessions.get(&id);
-    }
-    let handle = handle.expect("the session registers after its WELCOME");
-    Client {
-      socket,
-      stream: 0,
-      handle,
-    }
-  });
-  (runtime, client)
+    tokio::task::yield_now().await;
+    handle = sessions.get(&id);
+  }
+  let handle = handle.expect("the session registers after its WELCOME");
+  Client {
+    socket,
+    stream: 0,
+    handle,
+  }
+}
+
+/// A current-thread runtime, a client whose session is welcomed and served on it, and the
+/// receiver of the `bench/tick` notifications that ran.
+fn loopback() -> (Runtime, Client, mpsc::UnboundedReceiver<()>) {
+  let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
+  let (methods, ticks) = declared_methods();
+  let registry = Registry::new();
+  let endpoint = endpoint(methods, registry.clone());
+  let client = runtime.block_on(connect(&endpoint, &registry));
+  (runtime, client, ticks)
 }
 
 /// `["hello"]` in CBOR.
 const HELLO_ARGUMENT: &[u8] = &[0x81, 0x65, b'h', b'e', b'l', b'l', b'o'];
 
 fn session_loopback_call(c: &mut Criterion) {
-  let (runtime, mut client) = loopback();
+  let (runtime, mut client, _ticks) = loopback();
   let received = runtime.block_on(client.call("bench/echo", HELLO_ARGUMENT, None));
   let [(_, RESULT, data)] = received.as_slice() else {
     panic!("{received:?}");
@@ -330,7 +366,7 @@ fn session_loopback_call(c: &mut Criterion) {
 }
 
 fn server_call_bench(c: &mut Criterion, name: &str, answer: &Answer, expected: &[u8]) {
-  let (runtime, mut client) = loopback();
+  let (runtime, mut client, _ticks) = loopback();
   let received = runtime.block_on(client.call("bench/confirm", &[0x80], Some(answer)));
   let [(1, CALL, arguments), (2, RESULT, data)] = received.as_slice() else {
     panic!("{received:?}");
@@ -368,7 +404,7 @@ async fn notify_round(client: &mut Client) -> Vec<(u64, u8, Vec<u8>)> {
 }
 
 fn session_loopback_notify(c: &mut Criterion) {
-  let (runtime, mut client) = loopback();
+  let (runtime, mut client, _ticks) = loopback();
   let received = runtime.block_on(notify_round(&mut client));
   let [(0, NOTIFY, notified), (2, RESULT, queued)] = received.as_slice() else {
     panic!("{received:?}");
@@ -393,11 +429,46 @@ async fn raw_notify_round(client: &mut Client) -> (u64, u8, Vec<u8>) {
 }
 
 fn session_loopback_raw_notify(c: &mut Criterion) {
-  let (runtime, mut client) = loopback();
+  let (runtime, mut client, _ticks) = loopback();
   let (stream, frame_type, data) = runtime.block_on(raw_notify_round(&mut client));
   assert_eq!((stream, frame_type, data.as_slice()), (0, NOTIFY, PROGRESS));
   c.bench_function("session/loopback/raw_notify", |b| {
     b.iter(|| runtime.block_on(raw_notify_round(&mut client)));
+  });
+}
+
+/// NOTIFY of `method` from the client, on the control stream (§9.1).
+fn client_notification(method: &str, data: &[u8]) -> Vec<u8> {
+  let mut header = vec![0xa1, 0x02, 0x60 + u8::try_from(method.len()).expect("a short name")];
+  header.extend(method.as_bytes());
+  frame(0, NOTIFY, &header, data)
+}
+
+/// Sends a NOTIFY of `bench/tick` and waits until its handler has run.
+async fn client_notify_round(client: &mut Client, ticks: &mut mpsc::UnboundedReceiver<()>) {
+  client.send(client_notification("bench/tick", black_box(&[0x80]))).await;
+  ticks.recv().await.expect("the notification handler runs");
+}
+
+fn session_loopback_client_notify(c: &mut Criterion) {
+  let (runtime, mut client, mut ticks) = loopback();
+  runtime.block_on(client_notify_round(&mut client, &mut ticks));
+  assert!(ticks.try_recv().is_err(), "one NOTIFY runs its handler once");
+  c.bench_function("session/loopback/client_notify", |b| {
+    b.iter(|| runtime.block_on(client_notify_round(&mut client, &mut ticks)));
+  });
+}
+
+fn session_loopback_connect(c: &mut Criterion) {
+  let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
+  let (methods, _ticks) = declared_methods();
+  let registry = Registry::new();
+  let endpoint = endpoint(methods, registry.clone());
+  let client = runtime.block_on(connect(&endpoint, &registry));
+  assert_eq!(registry.len(), 1, "the session is registered");
+  drop(client);
+  c.bench_function("session/loopback/connect", |b| {
+    b.iter(|| runtime.block_on(connect(&endpoint, &registry)));
   });
 }
 
@@ -409,6 +480,8 @@ criterion_group!(
   session_loopback_call,
   session_loopback_server_call,
   session_loopback_notify,
-  session_loopback_raw_notify
+  session_loopback_raw_notify,
+  session_loopback_client_notify,
+  session_loopback_connect
 );
 criterion_main!(benches);
