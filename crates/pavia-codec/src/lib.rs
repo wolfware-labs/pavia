@@ -54,11 +54,11 @@ const UUID_TAG: u64 = 37;
 /// written.
 ///
 /// The depth is checked twice. Before the walk, `value` may be one level past `limits`, but never
-/// past [`pavia_proto::data::DEPTH_CEILING`], so a value
-/// nested much deeper never reaches the walk and its recursion stays bounded; such a value is
-/// refused with `TooDeep` even when an item inside it has the wrong type. The walk never makes an
-/// item deeper, and in `json` it writes a `timestamp` or `uuid` tag as text, which can take the value
-/// back within `limits`: the encoded value is checked against `limits` exactly.
+/// past [`pavia_proto::data::DEPTH_CEILING`], so a value nested much deeper never reaches the walk
+/// and its recursion stays bounded; such a value is refused with `TooDeep` even when an item inside
+/// it has the wrong type. The walk never makes an item deeper, and in `json` it writes a
+/// `timestamp` or `uuid` tag as text, which can take the value back within `limits`: the encoded
+/// value is checked against `limits` exactly.
 pub fn encode(ty: &Type, types: &Types, value: &Value, codec: Codec, limits: &DataLimits) -> Result<Vec<u8>, TypedError> {
   let slack = DataLimits {
     max_depth: limits.max_depth.saturating_add(1),
