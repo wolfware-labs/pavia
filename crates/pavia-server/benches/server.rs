@@ -2,7 +2,8 @@
 //! (§8.1), looking up a declared client method, exporting its manifest (§12.2), and one session
 //! served over an in-memory pipe, set up once per benchmark, answering a client CALL (§8.2),
 //! making a server call to a declared client method that the client answers with RESULT or
-//! ERROR (§8.8, §8.4), and notifying the client from a handler (§9.1).
+//! ERROR (§8.8, §8.4), and notifying the client from a handler, which its context and then the
+//! session check against the client declarations (§9.1).
 
 use std::hint::black_box;
 use std::sync::Arc;

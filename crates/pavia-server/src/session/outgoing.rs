@@ -31,9 +31,9 @@ impl Outgoing {
       claim,
       reply,
     } = calling;
-    if let Err(undeclared) = Undeclared::check(methods.client_declarations(), method.as_str(), arguments.len()) {
+    if let Err(undeclared) = Undeclared::check_call(methods.client_declarations(), method.as_str(), arguments.len()) {
       let code = match undeclared {
-        Undeclared::Method => StatusCode::Unimplemented,
+        Undeclared::Method | Undeclared::NotACall | Undeclared::NotANotification => StatusCode::Unimplemented,
         Undeclared::Count { .. } => StatusCode::InvalidArgument,
       };
       let _ = reply.send(Err(CallError::new(code, undeclared.to_string(), true, None)));

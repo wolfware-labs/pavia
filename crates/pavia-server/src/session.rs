@@ -27,7 +27,9 @@ use tokio::task::{self, AbortHandle, JoinError, JoinSet};
 use tokio::time::{Instant, sleep_until};
 
 use crate::auth::{AuthFailure, Authenticator, Authorizer, Principal};
-use crate::methods::{Handler, HandlerContext, HandlerError, Kind, MethodEntry, MethodName, MethodRegistry, encode};
+use crate::methods::{
+  ClientMethods, Handler, HandlerContext, HandlerError, Kind, MethodEntry, MethodName, MethodRegistry, Undeclared, encode,
+};
 use crate::session_id;
 use crate::sessions::{Handle, Inbox, Registration, Registry};
 use crate::websocket::{Received, Transport, TransportError};
@@ -70,9 +72,12 @@ type Authenticating<'a> = Pin<Box<dyn Future<Output = Result<Principal, AuthFail
 /// application calls a method of the client through the session's [`Handle`], or a handler through
 /// its context: the call goes out on the next odd stream and waits for the client's answer, and a
 /// call still waiting when the session ends fails with UNAVAILABLE (§8.8). A call or notification
-/// to a client method `methods` does not declare, or with another number of arguments than its
-/// declared params, is refused before anything is sent: the call fails with UNIMPLEMENTED or
-/// INVALID_ARGUMENT and `nx`, and the notification is dropped with a warning.
+/// to a client method `methods` does not declare as a method of that kind, or with another number
+/// of arguments than its declared params, is refused before anything is sent: the call fails with
+/// UNIMPLEMENTED or INVALID_ARGUMENT and `nx`, and the notification is dropped with a warning
+/// with the session ID, the method and the reason. That holds for a
+/// [`Command::Notify`] sent through the [`Handle`] too, and for one whose data is not an array in
+/// the session codec within the client's limits.
 /// Handlers still running when the session ends are dropped with it, and from that moment the
 /// session's [`Handle`] refuses commands, even while its last frames are still being written. A
 /// CANCEL from the client on a call not answered yet drops that call's handler, and once it is
@@ -156,7 +161,7 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
         })
       },
       received = transport.recv() => Some(received_input(received)),
-      Some(command) = inbox.commands.recv() => Some(Input::Command(command)),
+      Some(command) = inbox.commands.recv() => calls.admitted(command, codec(&session)).map(Input::Command),
       Some(calling) = inbox.calls.recv() => {
         let codec = codec(&session);
         calls.outgoing.open(&mut session, calling, codec, calls.methods);
@@ -370,7 +375,35 @@ fn idempotency_key_length(call: &Call) -> Option<usize> {
   })
 }
 
+/// Why a NOTIFY for the client with `data` in `codec` is refused, if it is: its method is not a
+/// declared client `notify` method, or its data is not an array, within the client's limits, of
+/// that method's declared params.
+fn refused_notification(client: &ClientMethods, method: &str, data: &[u8], codec: Codec) -> Option<String> {
+  let given = match data::decode(data, codec, &DataLimits::peer()) {
+    Ok(Value::Array(arguments)) => arguments.len(),
+    Ok(_) => return Some("arguments are not an array".to_owned()),
+    Err(_) => return Some("arguments do not decode".to_owned()),
+  };
+  Undeclared::check_notify(client, method, given)
+    .err()
+    .map(|undeclared| undeclared.to_string())
+}
+
 impl<Z: Authorizer + 'static> Calls<'_, Z> {
+  /// `command`, unless it is a NOTIFY the client declarations refuse: that one is logged and
+  /// dropped, as [`HandlerContext::notify`] refuses it, so a [`Command::Notify`] sent through the
+  /// session's [`Handle`] is checked too.
+  fn admitted(&self, command: Command, codec: Codec) -> Option<Command> {
+    if let Command::Notify { method, data } = &command
+      && let Some(reason) = refused_notification(self.methods.client_declarations(), method, data, codec)
+    {
+      let session = self.lane.session();
+      tracing::warn!(session, method, reason, "notification to the client dropped");
+      return None;
+    }
+    Some(command)
+  }
+
   fn context(&self, session: &Session) -> HandlerContext {
     HandlerContext::new(
       self.handle.clone(),

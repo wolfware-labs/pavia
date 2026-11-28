@@ -2729,8 +2729,11 @@ async fn refuses_a_server_call_to_an_undeclared_client_method_without_sending_it
   let registry = Registry::new();
   let (mut socket, id) = calling(&registry, hello_for_server_calls(4)).await;
   let missing = MethodName::parse("ui/missing").unwrap();
-  let error = refused_locally(&registry, &id, &missing, Vec::new()).await;
-  assert_eq!((error.code(), error.nx()), (StatusCode::Unimplemented, true));
+  let progress = MethodName::parse("ui/progress").unwrap();
+  for (method, arguments) in [(missing, Vec::new()), (progress, vec![Arg::Unsigned(1)])] {
+    let error = refused_locally(&registry, &id, &method, arguments).await;
+    assert_eq!((error.code(), error.nx()), (StatusCode::Unimplemented, true), "{method}");
+  }
   nothing_sent(&mut socket).await;
   let call = call_in_background(&registry, &id, CallOptions::default());
   next_server_call(&mut socket, 1).await;
@@ -2759,8 +2762,10 @@ async fn drops_handler_notifications_the_client_does_not_declare_and_goes_on() {
     let missing = MethodName::parse("ui/missing").unwrap();
     let progress = MethodName::parse("ui/progress").unwrap();
     let mut queued = Vec::new();
+    let confirm = confirm();
     for (method, arguments) in [
       (&missing, vec![Arg::Unsigned(1)]),
+      (&confirm, Vec::new()),
       (&progress, Vec::new()),
       (&progress, vec![Arg::Unsigned(100)]),
     ] {
@@ -2781,11 +2786,53 @@ async fn drops_handler_notifications_the_client_does_not_declare_and_goes_on() {
   assert_eq!(notified.header[&2], Value::Text("ui/progress".to_owned()));
   assert_eq!(notified.data, [0x81, 0x18, 100]);
   assert_eq!((answer.stream, answer.frame_type), (2, 0x13));
-  assert_eq!(answer.data, [0x83, 0xf4, 0xf4, 0xf5]);
+  assert_eq!(answer.data, [0x84, 0xf4, 0xf4, 0xf4, 0xf5]);
   nothing_sent(&mut socket).await;
   let text = log.text();
   assert_eq!(lines_naming(&log, "ui/missing"), 1, "{text}");
+  assert!(text.contains("takes CALL, not NOTIFY"), "{text}");
   assert!(text.contains("expected 1 arguments, got 0"), "{text}");
+}
+
+#[tokio::test]
+async fn drops_and_logs_a_notify_command_the_client_does_not_declare() {
+  let (log, _logging) = capture_log();
+  let registry = Registry::new();
+  let (mut socket, id) = calling(&registry, hello_frame()).await;
+  eventually(|| registry.get(&id).is_some(), "the session to be registered").await;
+  let handle = registry.get(&id).unwrap();
+  for (method, data) in [
+    ("ui/missing", &[0x81, 0x01][..]),
+    ("ui/confirm", &[0x80][..]),
+    ("ui/progress", &[0x80][..]),
+    ("ui/progress", &[0xff][..]),
+    ("ui/progress", &[0x07][..]),
+    ("ui/progress", &[0x81, 0x18, 70][..]),
+  ] {
+    let notify = Command::Notify {
+      method: method.to_owned(),
+      data: Bytes::copy_from_slice(data),
+    };
+    handle.send(notify).await.unwrap();
+  }
+  let notified = next_answer(&mut socket).await;
+  assert_eq!((notified.stream, notified.frame_type), (0, 0x20));
+  assert_eq!(notified.header[&2], Value::Text("ui/progress".to_owned()));
+  assert_eq!(notified.data, [0x81, 0x18, 70]);
+  nothing_sent(&mut socket).await;
+  let text = log.text();
+  assert_eq!(lines_naming(&log, "ui/missing"), 1, "{text}");
+  assert_eq!(lines_naming(&log, "ui/confirm"), 1, "{text}");
+  assert_eq!(lines_naming(&log, "notification to the client dropped"), 5, "{text}");
+  for reason in [
+    "takes CALL, not NOTIFY",
+    "expected 1 arguments, got 0",
+    "arguments do not decode",
+    "arguments are not an array",
+  ] {
+    assert!(text.contains(reason), "{reason}: {text}");
+  }
+  assert_every_line_names(&log, &id);
 }
 
 #[tokio::test]

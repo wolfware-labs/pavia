@@ -221,6 +221,9 @@ fn context(codec: Codec) -> (HandlerContext, mpsc::Receiver<Command>) {
   methods
     .register_client_method("ui/progress", MethodEntry::notify(()).param::<u64>("percent"))
     .unwrap();
+  methods
+    .register_client_method("ui/confirm", MethodEntry::call(()).returns::<bool>())
+    .unwrap();
   let (handle, inbox) = Handle::channel();
   let client = Arc::clone(methods.client_declarations());
   (HandlerContext::new(handle, codec, client), inbox.commands)
@@ -257,10 +260,12 @@ async fn returns_false_and_sends_nothing_once_the_session_has_ended() {
 }
 
 #[tokio::test]
-async fn returns_false_and_queues_nothing_for_an_undeclared_method_or_argument_count() {
+async fn returns_false_and_queues_nothing_for_an_undeclared_method_kind_or_argument_count() {
   let (context, mut commands) = context(Codec::Cbor);
   let missing = MethodName::parse("ui/missing").unwrap();
   assert_eq!(context.notify(&missing, vec![Value::Unsigned(50)]).await, Ok(false));
+  let confirm = MethodName::parse("ui/confirm").unwrap();
+  assert_eq!(context.notify(&confirm, Vec::new()).await, Ok(false));
   assert_eq!(context.notify(&progress(), Vec::new()).await, Ok(false));
   assert_eq!(
     context
@@ -272,21 +277,40 @@ async fn returns_false_and_queues_nothing_for_an_undeclared_method_or_argument_c
 }
 
 #[test]
-fn checks_a_call_against_the_declared_name_and_param_count() {
+fn checks_a_call_or_notification_against_the_declared_name_kind_and_param_count() {
   let mut methods = MethodRegistry::<()>::new();
   methods
     .register_client_method("ui/ask", MethodEntry::call(()).param::<String>("prompt"))
     .unwrap();
+  methods
+    .register_client_method("ui/show", MethodEntry::notify(()).param::<String>("text"))
+    .unwrap();
   let client = methods.client_declarations();
-  assert_eq!(Undeclared::check(client, "ui/ask", 1), Ok(()));
-  assert_eq!(Undeclared::check(client, "ui/Ask", 1), Err(Undeclared::Method));
+  assert_eq!(Undeclared::check_call(client, "ui/ask", 1), Ok(()));
+  assert_eq!(Undeclared::check_notify(client, "ui/show", 1), Ok(()));
+  assert_eq!(Undeclared::check_call(client, "ui/Ask", 1), Err(Undeclared::Method));
+  assert_eq!(Undeclared::check_notify(client, "ui/Show", 1), Err(Undeclared::Method));
+  assert_eq!(Undeclared::check_call(client, "ui/show", 1), Err(Undeclared::NotACall));
   assert_eq!(
-    Undeclared::check(client, "ui/ask", 2),
+    Undeclared::check_notify(client, "ui/ask", 1),
+    Err(Undeclared::NotANotification)
+  );
+  assert_eq!(
+    Undeclared::check_call(client, "ui/ask", 2),
     Err(Undeclared::Count { declared: 1, given: 2 })
+  );
+  assert_eq!(
+    Undeclared::check_notify(client, "ui/show", 0),
+    Err(Undeclared::Count { declared: 1, given: 0 })
   );
   assert_eq!(
     Undeclared::Count { declared: 1, given: 2 }.to_string(),
     "expected 1 arguments, got 2"
+  );
+  assert_eq!(Undeclared::NotACall.to_string(), "the client method takes NOTIFY, not CALL");
+  assert_eq!(
+    Undeclared::NotANotification.to_string(),
+    "the client method takes CALL, not NOTIFY"
   );
 }
 

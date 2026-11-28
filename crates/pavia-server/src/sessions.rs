@@ -132,6 +132,12 @@ impl Handle {
 
   /// Sends `command` to the session, waiting while its command queue is full.
   ///
+  /// The session drops a [`Command::Notify`] whose method its method registry does not declare as
+  /// a client `notify` method, or whose data is not an array of that method's declared params in
+  /// the session codec, within the client's limits, and logs it as a warning; nothing is sent
+  /// (§9.1). [`HandlerContext::notify`](crate::methods::HandlerContext::notify) makes the same
+  /// check before it queues and says so.
+  ///
   /// # Errors
   ///
   /// Gives the command back when the session has ended.

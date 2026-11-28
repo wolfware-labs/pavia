@@ -423,10 +423,12 @@ impl HandlerContext {
   /// nothing, once the session has ended, including while its last frames are still being
   /// written: a send to an ended session is a no-op (§13.1). A notification queued just before the
   /// session ends is dropped with it. It also returns `false`, sending nothing and logging a
-  /// warning, for a `method` the server does not declare as a client method
-  /// ([`MethodRegistry::register_client_method`]) and for a number of `arguments` other than its
-  /// declared params: the manifest lists only the declared methods, so the client has no handler for
-  /// anything else. That check comes first, before the arguments are encoded.
+  /// warning, for a `method` the server does not declare as a client `notify` method
+  /// ([`MethodRegistry::register_client_method`]), one declared as a `call` among them, and for a
+  /// number of `arguments` other than its declared params: the manifest lists only the declared
+  /// methods, so the client has no handler for anything else. That check comes first, before the
+  /// arguments are encoded. The session checks every notification it is sent the same way, and
+  /// drops a bad one with a warning ([`Handle::send`]).
   ///
   /// # Errors
   ///
@@ -435,7 +437,7 @@ impl HandlerContext {
   /// not the session has ended: the arguments are the handler's mistake, so they are checked
   /// before the notification is queued. Nothing is sent.
   pub async fn notify(&self, method: &MethodName, arguments: Vec<Value>) -> Result<bool, EncodeError> {
-    if let Err(undeclared) = Undeclared::check(&self.client, method.as_str(), arguments.len()) {
+    if let Err(undeclared) = Undeclared::check_notify(&self.client, method.as_str(), arguments.len()) {
       tracing::warn!(method = method.as_str(), reason = %undeclared, "notification to the client refused");
       return Ok(false);
     }
@@ -459,12 +461,19 @@ impl HandlerContext {
 }
 
 /// Why a server call or notification is refused before anything is sent (§8.8, §9.1): the server
-/// declares no client method of that name, or one with another number of params.
+/// declares no client method of that name, one of the other kind, or one with another number of
+/// params.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub(crate) enum Undeclared {
   /// No client method of that name is declared.
   #[error("the client declares no method of this name")]
   Method,
+  /// A call to a method declared as a notification.
+  #[error("the client method takes NOTIFY, not CALL")]
+  NotACall,
+  /// A notification to a method declared as a call.
+  #[error("the client method takes CALL, not NOTIFY")]
+  NotANotification,
   /// The method is declared with `declared` params and was given `given` arguments.
   #[error("expected {declared} arguments, got {given}")]
   Count {
@@ -476,10 +485,28 @@ pub(crate) enum Undeclared {
 }
 
 impl Undeclared {
-  /// Checks a call or notification of `method` with `given` arguments against the client
-  /// declarations `client`.
-  pub(crate) fn check(client: &ClientMethods, method: &str, given: usize) -> Result<(), Self> {
-    let declared = client.get(method).ok_or(Self::Method)?.signature.params.len();
+  /// Checks a server call of `method` with `given` arguments against the client declarations
+  /// `client`.
+  pub(crate) fn check_call(client: &ClientMethods, method: &str, given: usize) -> Result<(), Self> {
+    let entry = client.get(method).ok_or(Self::Method)?;
+    match entry.kind {
+      Kind::Call { .. } => Self::count(entry, given),
+      Kind::Notify => Err(Self::NotACall),
+    }
+  }
+
+  /// Checks a notification of `method` with `given` arguments against the client declarations
+  /// `client`.
+  pub(crate) fn check_notify(client: &ClientMethods, method: &str, given: usize) -> Result<(), Self> {
+    let entry = client.get(method).ok_or(Self::Method)?;
+    match entry.kind {
+      Kind::Notify => Self::count(entry, given),
+      Kind::Call { .. } => Err(Self::NotANotification),
+    }
+  }
+
+  fn count(entry: &MethodEntry<()>, given: usize) -> Result<(), Self> {
+    let declared = entry.signature.params.len();
     if declared == given {
       Ok(())
     } else {
