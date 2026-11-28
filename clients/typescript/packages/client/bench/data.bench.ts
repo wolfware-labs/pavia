@@ -1,3 +1,11 @@
+/**
+ * Benchmarks of the data codec's tag-path rule (spec 12.3), run with `pnpm run bench`.
+ *
+ * They run from source under Vite's module runner, which turns every call between the library's
+ * modules into an export getter call, so the timings include that overhead (the warning about it is
+ * turned off in `vitest.config.mjs`). Use them to compare one branch with another on the same
+ * machine, not as absolute timings.
+ */
 import { test } from "vitest";
 import { type CborItem, decodeData, encodeData, type Types } from "../src/index.js";
 

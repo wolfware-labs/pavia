@@ -5,4 +5,7 @@ export default defineProject({
   resolve: {
     alias: { "@pavia/client": fileURLToPath(new URL("./src/index.ts", import.meta.url)) },
   },
+  test: {
+    benchmark: { suppressExportGetterWarnings: true },
+  },
 });
