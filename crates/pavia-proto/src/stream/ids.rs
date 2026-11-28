@@ -65,7 +65,8 @@ impl StreamIds {
     Some(next)
   }
 
-  /// Checks an incoming frame on `stream_id`. `opening` is whether it is CALL or LANE_OPEN.
+  /// Checks an incoming frame of `frame_type` on `stream_id`. CALL and LANE_OPEN open a stream
+  /// ([`opens_stream`]); every other type is a frame on a stream already open.
   ///
   /// # Errors
   ///
@@ -74,10 +75,11 @@ impl StreamIds {
   ///   opened ID, or any other frame above the initiator's highest opened ID.
   /// - [`ProtocolError::FrameOnClosedStream`] for any other frame at or below that ID on a stream
   ///   that is not open (closed or skipped). The receiver ignores it.
-  pub fn receive(&mut self, stream_id: u64, opening: bool) -> Result<Admitted, ProtocolError> {
+  pub fn receive(&mut self, stream_id: u64, frame_type: FrameType) -> Result<Admitted, ProtocolError> {
     if stream_id == CONTROL {
       return Ok(Admitted::Control);
     }
+    let opening = opens_stream(frame_type);
     let initiator = initiator(stream_id);
     if opening && initiator == self.local {
       return Err(ProtocolError::StreamIdWrongParity);

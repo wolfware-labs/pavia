@@ -29,26 +29,29 @@ pub(super) fn decode(data: &[u8], max_depth: usize) -> Result<Value, DecodeError
 
 pub(super) fn encode(value: &Value, out: &mut impl BufMut) -> Result<(), EncodeError> {
   check(value)?;
-  write(value, &mut Out(out))
+  write(value, &mut JsonOut(out))
 }
 
 pub(super) fn check(value: &Value) -> Result<(), EncodeError> {
   write(value, &mut Discard)
 }
 
-trait Text {
+/// Where the JSON writer puts its text: a buffer when encoding, nowhere when only checking.
+trait JsonSink {
   fn put(&mut self, bytes: &[u8]);
 }
 
+/// A [`JsonSink`] that drops everything, for [`check`].
 struct Discard;
 
-impl Text for Discard {
+impl JsonSink for Discard {
   fn put(&mut self, _: &[u8]) {}
 }
 
-struct Out<'b, B: BufMut>(&'b mut B);
+/// A [`JsonSink`] that appends to a buffer, for [`encode`].
+struct JsonOut<'b, B: BufMut>(&'b mut B);
 
-impl<B: BufMut> Text for Out<'_, B> {
+impl<B: BufMut> JsonSink for JsonOut<'_, B> {
   fn put(&mut self, bytes: &[u8]) {
     self.0.put_slice(bytes);
   }
@@ -146,7 +149,7 @@ impl<'de> Visitor<'de> for JsonVisitor {
   }
 }
 
-fn write(value: &Value, out: &mut impl Text) -> Result<(), EncodeError> {
+fn write(value: &Value, out: &mut impl JsonSink) -> Result<(), EncodeError> {
   match value {
     Value::Null => out.put(b"null"),
     Value::Bool(b) => out.put(if *b { b"true" } else { b"false" }),
@@ -192,14 +195,14 @@ fn write(value: &Value, out: &mut impl Text) -> Result<(), EncodeError> {
 
 /// Writes `text` as RFC 8785 does, which is how serde_json escapes a string: `"`, `\\` and the control
 /// characters, with `\b \f \n \r \t` and lowercase `\u00xx` for the others.
-fn write_string(text: &str, out: &mut impl Text) {
-  serde_json::to_writer(TextWriter(out), text).expect("a Text takes every write");
+fn write_string(text: &str, out: &mut impl JsonSink) {
+  serde_json::to_writer(TextWriter(out), text).expect("a JsonSink takes every write");
 }
 
-/// A [`Text`] as an [`io::Write`](std::io::Write), for serde_json's string writer.
-struct TextWriter<'t, T: Text>(&'t mut T);
+/// A [`JsonSink`] as an [`io::Write`](std::io::Write), for serde_json's string writer.
+struct TextWriter<'t, T: JsonSink>(&'t mut T);
 
-impl<T: Text> std::io::Write for TextWriter<'_, T> {
+impl<T: JsonSink> std::io::Write for TextWriter<'_, T> {
   fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
     self.0.put(bytes);
     Ok(bytes.len())

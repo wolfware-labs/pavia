@@ -785,7 +785,7 @@ impl Session {
     let Some(frame_type) = frame.frame_type() else {
       return;
     };
-    match (self.calls.ids.receive(stream, ids::opens_stream(frame_type)), frame) {
+    match (self.calls.ids.receive(stream, frame_type), frame) {
       (Err(error), _) => self.fail(&error),
       (Ok(Admitted::Opened), Frame::Call(call)) => self.open_call(stream, call),
       (Ok(_), frame) => {
@@ -839,7 +839,7 @@ impl Session {
   }
 
   fn refuse_beyond_max_calls(&mut self, stream: u64) {
-    match self.calls.ids.receive(stream, true) {
+    match self.calls.ids.receive(stream, FrameType::Call) {
       Err(error) => self.fail(&error),
       Ok(_) => {
         self

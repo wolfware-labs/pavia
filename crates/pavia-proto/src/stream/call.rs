@@ -85,6 +85,12 @@ enum Response {
   Error,
 }
 
+#[derive(Debug, Clone, Copy)]
+enum RequestFrame {
+  Item,
+  End,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Request {
   Open,
@@ -158,8 +164,8 @@ impl CallState {
     match (sender, frame_type) {
       (Role::Callee, T::Credit) if self.cancelled_as_caller() => Ok(Step::Ignored),
       (_, T::Credit) => Ok(Step::Accepted),
-      (Role::Caller, T::Item) => self.request_frame(false),
-      (Role::Caller, T::End) => self.request_frame(true),
+      (Role::Caller, T::Item) => self.request_frame(RequestFrame::Item),
+      (Role::Caller, T::End) => self.request_frame(RequestFrame::End),
       (Role::Caller, T::Cancel) => Ok(self.cancel()),
       (Role::Callee, T::Item) => self.response_frame(Response::Item),
       (Role::Callee, T::End) => self.response_frame(Response::End),
@@ -223,10 +229,10 @@ impl CallState {
     }
   }
 
-  fn request_frame(&mut self, end: bool) -> Result<Step, ProtocolError> {
+  fn request_frame(&mut self, frame: RequestFrame) -> Result<Step, ProtocolError> {
     match self.request {
       Request::Open => {
-        if end {
+        if matches!(frame, RequestFrame::End) {
           self.request = Request::Ended;
         }
         Ok(Step::Accepted)
