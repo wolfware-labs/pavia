@@ -1,4 +1,5 @@
-//! Benchmarks of the public API: the data-section codecs (§5.5) on a 100-item value and the depth
+//! Benchmarks of the public API: the data-section codecs (§5.5) on a 100-item value, `cbor`
+//! decoding of 100 items each under tag runs split around an array (§12.3), and the depth
 //! check a server runs on it before sending it (§12.3), a server session handling the minimal
 //! WebSocket HELLO vector (§7.1), answering it with WELCOME (§7.2), and answering the unary CALL
 //! vector with RESULT (§8.2, §8.4), taking a CALL tracked as a client stream with its ITEMs and END
@@ -90,6 +91,28 @@ fn data_codecs(c: &mut Criterion) {
       b.iter(|| data::decode(black_box(&encoded), codec, &limits).expect("the bytes decode"));
     });
   }
+}
+
+/// 100 items, each 8 tags around an array that holds 8 tags around an integer: 16 tags on every
+/// path, the default limit.
+fn tag_runs() -> Value {
+  let tagged = |tags: usize, item: Value| (0..tags).fold(item, |item, _| Value::Tag(1, Box::new(item)));
+  Value::Array(
+    (0..100)
+      .map(|index| tagged(8, Value::Array(vec![tagged(8, Value::Unsigned(index))])))
+      .collect(),
+  )
+}
+
+fn data_decode_tags(c: &mut Criterion) {
+  let value = tag_runs();
+  let limits = ValidConfig::default().data_limits();
+  let mut encoded = Vec::new();
+  data::encode(&value, Codec::Cbor, &mut encoded).expect("the value encodes");
+  assert_eq!(data::decode(&encoded, Codec::Cbor, &limits).as_ref(), Ok(&value));
+  c.bench_function("data/decode/cbor_tags", |b| {
+    b.iter(|| data::decode(black_box(&encoded), Codec::Cbor, &limits).expect("the bytes decode"));
+  });
 }
 
 fn data_admits(c: &mut Criterion) {
@@ -340,6 +363,7 @@ fn config_validate(c: &mut Criterion) {
 criterion_group!(
   benches,
   data_codecs,
+  data_decode_tags,
   data_admits,
   session_hello,
   session_welcome,
