@@ -201,7 +201,8 @@ impl Handle {
   ///
   /// The client's ERROR, as given. Locally, with [`nx`](CallError::nx) set since nothing was
   /// sent: NOT_FOUND once the session has ended, UNIMPLEMENTED for a method the session's method
-  /// registry does not declare as a client method, FAILED_PRECONDITION without `server-calls`,
+  /// registry does not declare as a client method or declares with a streaming shape (a server call
+  /// is sent unary, and streaming server calls are not implemented), FAILED_PRECONDITION without `server-calls`,
   /// RESOURCE_EXHAUSTED at the client's `max_calls` or for a CALL above its `max_frame`, and
   /// INVALID_ARGUMENT for a method declared as a notification (§8.2 check 3), for another number
   /// of arguments than the method's declared params, for arguments the session codec cannot

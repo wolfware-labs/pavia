@@ -481,6 +481,13 @@ pub(crate) enum Undeclared {
   /// A notification to a method declared as a call.
   #[error("the client method takes CALL, not NOTIFY")]
   NotANotification,
+  /// A call to a method declared with a streaming shape: a server call is always sent unary
+  /// (§8.8), and streaming server calls are not implemented.
+  #[error("the client method is a {} call; server calls are unary only", shape_name(*shape))]
+  NotUnary {
+    /// The shape the method is declared with.
+    shape: Shape,
+  },
   /// The method is declared with `declared` params and was given `given` arguments.
   #[error("expected {declared} arguments, got {given}")]
   Count {
@@ -497,7 +504,8 @@ impl Undeclared {
   pub(crate) fn check_call(client: &ClientMethods, method: &str, given: usize) -> Result<(), Self> {
     let entry = client.get(method).ok_or(Self::Method)?;
     match entry.kind {
-      Kind::Call { .. } => Self::count(entry, given),
+      Kind::Call { shape: Shape::Unary, .. } => Self::count(entry, given),
+      Kind::Call { shape, .. } => Err(Self::NotUnary { shape }),
       Kind::Notify => Err(Self::NotACall),
     }
   }
@@ -519,6 +527,16 @@ impl Undeclared {
     } else {
       Err(Self::Count { declared, given })
     }
+  }
+}
+
+/// The name of `shape` in the manifest (§12.2).
+const fn shape_name(shape: Shape) -> &'static str {
+  match shape {
+    Shape::Unary => "unary",
+    Shape::ServerStream => "server_stream",
+    Shape::ClientStream => "client_stream",
+    Shape::Bidirectional => "bidi",
   }
 }
 

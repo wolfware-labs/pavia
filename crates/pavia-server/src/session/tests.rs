@@ -2759,6 +2759,40 @@ async fn refuses_a_server_call_to_a_client_notify_method_with_invalid_argument_w
   nothing_sent(&mut socket).await;
 }
 
+#[tokio::test]
+async fn refuses_a_server_call_to_a_streaming_client_method_without_sending_it() {
+  let mut methods = declared();
+  for (name, shape) in [
+    ("ui/feed", Shape::ServerStream),
+    ("ui/upload", Shape::ClientStream),
+    ("ui/chat", Shape::Bidirectional),
+  ] {
+    methods
+      .register_client_method(name, MethodEntry::call(()).with_shape(shape))
+      .unwrap();
+  }
+  let registry = Registry::new();
+  let (mut socket, id) = calling_from(registry.clone(), Arc::new(methods), hello_for_server_calls(4)).await;
+  for (name, shape) in [
+    ("ui/feed", "server_stream"),
+    ("ui/upload", "client_stream"),
+    ("ui/chat", "bidi"),
+  ] {
+    let method = MethodName::parse(name).unwrap();
+    let error = refused_locally(&registry, &id, &method, Vec::new()).await;
+    assert_eq!(
+      (error.code(), error.nx(), error.msg()),
+      (
+        StatusCode::Unimplemented,
+        true,
+        format!("the client method is a {shape} call; server calls are unary only").as_str()
+      ),
+      "{name}"
+    );
+  }
+  nothing_sent(&mut socket).await;
+}
+
 fn hello_with_a_nested_unknown_key(depth: usize) -> Vec<u8> {
   let mut header = hello_header(3, b"cbor");
   header.extend([0x19, 0x13, 0x88]);

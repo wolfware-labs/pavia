@@ -279,6 +279,41 @@ async fn returns_false_and_queues_nothing_for_an_undeclared_method_kind_or_argum
 }
 
 #[test]
+fn refuses_a_server_call_to_a_client_method_of_any_streaming_shape() {
+  let mut methods = MethodRegistry::<()>::new();
+  for (name, shape) in [
+    ("ui/unary", Shape::Unary),
+    ("ui/feed", Shape::ServerStream),
+    ("ui/upload", Shape::ClientStream),
+    ("ui/chat", Shape::Bidirectional),
+  ] {
+    methods
+      .register_client_method(name, MethodEntry::call(()).with_shape(shape))
+      .unwrap();
+  }
+  let client = methods.client_declarations();
+  assert_eq!(Undeclared::check_call(client, "ui/unary", 0), Ok(()));
+  for (name, shape) in [
+    ("ui/feed", Shape::ServerStream),
+    ("ui/upload", Shape::ClientStream),
+    ("ui/chat", Shape::Bidirectional),
+  ] {
+    assert_eq!(
+      Undeclared::check_call(client, name, 0),
+      Err(Undeclared::NotUnary { shape }),
+      "{name}"
+    );
+  }
+  assert_eq!(
+    Undeclared::NotUnary {
+      shape: Shape::Bidirectional
+    }
+    .to_string(),
+    "the client method is a bidi call; server calls are unary only"
+  );
+}
+
+#[test]
 fn checks_a_call_or_notification_against_the_declared_name_kind_and_param_count() {
   let mut methods = MethodRegistry::<()>::new();
   methods

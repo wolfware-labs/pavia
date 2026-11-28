@@ -33,7 +33,7 @@ impl Outgoing {
     } = calling;
     if let Err(undeclared) = Undeclared::check_call(methods.client_declarations(), method.as_str(), arguments.len()) {
       let code = match undeclared {
-        Undeclared::Method => StatusCode::Unimplemented,
+        Undeclared::Method | Undeclared::NotUnary { .. } => StatusCode::Unimplemented,
         Undeclared::NotACall | Undeclared::NotANotification | Undeclared::Count { .. } => StatusCode::InvalidArgument,
       };
       let _ = reply.send(Err(CallError::new(code, undeclared.to_string(), true, None)));
