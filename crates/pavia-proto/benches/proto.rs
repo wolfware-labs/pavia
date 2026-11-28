@@ -1,8 +1,9 @@
-//! Benchmarks of the public API: the data-section codecs (§5.5) on a 100-item value, a server session
-//! handling the minimal WebSocket HELLO vector (§7.1), answering it with WELCOME (§7.2), and answering
-//! the unary CALL vector with RESULT (§8.2, §8.4), taking a CALL tracked as a client stream with its
-//! ITEMs and END (§6.3, §8.3), refusing a CALL beyond `max_calls` (§6.5), ending on the peer's CLOSE
-//! (§7.7, §15.1), and session-ID parsing.
+//! Benchmarks of the public API: the data-section codecs (§5.5) on a 100-item value and the depth
+//! check a server runs on it before sending it (§12.3), a server session handling the minimal
+//! WebSocket HELLO vector (§7.1), answering it with WELCOME (§7.2), and answering the unary CALL
+//! vector with RESULT (§8.2, §8.4), taking a CALL tracked as a client stream with its ITEMs and END
+//! (§6.3, §8.3), refusing a CALL beyond `max_calls` (§6.5), ending on the peer's CLOSE (§7.7,
+//! §15.1), and session-ID parsing.
 
 use std::hint::black_box;
 use std::time::Instant;
@@ -74,7 +75,7 @@ fn orders() -> Value {
 
 fn data_codecs(c: &mut Criterion) {
   let value = orders();
-  let limits = DataLimits::default();
+  let limits = ValidConfig::default().data_limits();
   for codec in [Codec::Cbor, Codec::Json] {
     let mut encoded = Vec::new();
     data::encode(&value, codec, &mut encoded).expect("the value encodes");
@@ -89,6 +90,13 @@ fn data_codecs(c: &mut Criterion) {
       b.iter(|| data::decode(black_box(&encoded), codec, &limits).expect("the bytes decode"));
     });
   }
+}
+
+fn data_admits(c: &mut Criterion) {
+  let value = orders();
+  let limits = DataLimits::peer();
+  assert!(limits.admits(&value), "the value is within the peer's limits");
+  c.bench_function("data/admits", |b| b.iter(|| limits.admits(black_box(&value))));
 }
 
 fn session_hello(c: &mut Criterion) {
@@ -319,6 +327,7 @@ fn session_ids(c: &mut Criterion) {
 criterion_group!(
   benches,
   data_codecs,
+  data_admits,
   session_hello,
   session_welcome,
   session_call,
