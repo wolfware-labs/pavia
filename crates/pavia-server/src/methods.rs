@@ -36,6 +36,7 @@ use pavia_proto::frame::Meta;
 use pavia_proto::stream::Shape;
 use thiserror::Error;
 
+use crate::manifest::manifest_shape;
 use crate::sessions::{CallError, CallOptions, Handle};
 
 /// A method name that follows the rule of §8.1: `"<service>/<method>"`, each segment
@@ -483,7 +484,7 @@ pub(crate) enum Undeclared {
   NotANotification,
   /// A call to a method declared with a streaming shape: a server call is always sent unary
   /// (§8.8), and streaming server calls are not implemented.
-  #[error("the client method is a {} call; server calls are unary only", shape_name(*shape))]
+  #[error("the client method is a {} call; server calls are unary only", manifest_shape(*shape).name())]
   NotUnary {
     /// The shape the method is declared with.
     shape: Shape,
@@ -527,16 +528,6 @@ impl Undeclared {
     } else {
       Err(Self::Count { declared, given })
     }
-  }
-}
-
-/// The name of `shape` in the manifest (§12.2).
-const fn shape_name(shape: Shape) -> &'static str {
-  match shape {
-    Shape::Unary => "unary",
-    Shape::ServerStream => "server_stream",
-    Shape::ClientStream => "client_stream",
-    Shape::Bidirectional => "bidi",
   }
 }
 

@@ -199,18 +199,18 @@ impl Handle {
   ///
   /// # Errors
   ///
-  /// The client's ERROR, as given. Locally, with [`nx`](CallError::nx) set since nothing was
-  /// sent: NOT_FOUND once the session has ended, UNIMPLEMENTED for a method the session's method
-  /// registry does not declare as a client method or declares with a streaming shape (a server call
-  /// is sent unary, and streaming server calls are not implemented), FAILED_PRECONDITION without `server-calls`,
-  /// RESOURCE_EXHAUSTED at the client's `max_calls` or for a CALL above its `max_frame`, and
-  /// INVALID_ARGUMENT for a method declared as a notification (§8.2 check 3), for another number
-  /// of arguments than the method's declared params, for arguments the session codec cannot
-  /// encode or that nest deeper than the client decodes (§12.3), or for a deadline too far away to
-  /// count down to. Without `nx`: UNAVAILABLE
-  /// when the session ends before the answer, DEADLINE_EXCEEDED, and INTERNAL for a RESULT or an
-  /// ERROR detail that does not decode (§8.10). DEADLINE_EXCEEDED sets `nx` when the deadline
-  /// passed before the session task took the call up, so no CALL was sent.
+  /// The client's ERROR, as given. Locally, with [`nx`](CallError::nx) set since nothing was sent:
+  /// NOT_FOUND once the session has ended, UNIMPLEMENTED for a method the session's method registry
+  /// does not declare as a client method or declares with a streaming shape (a server call is sent
+  /// unary, and streaming server calls are not implemented), FAILED_PRECONDITION without
+  /// `server-calls`, RESOURCE_EXHAUSTED at the client's `max_calls` or for a CALL above its
+  /// `max_frame`, and INVALID_ARGUMENT for a method declared as a notification (§8.2 check 3), for
+  /// another number of arguments than the method's declared params, for arguments the session codec
+  /// cannot encode or that nest deeper than the client decodes (§12.3), or for a deadline too far
+  /// away to count down to. Without `nx`: UNAVAILABLE when the session ends before the answer,
+  /// DEADLINE_EXCEEDED, and INTERNAL for a RESULT or an ERROR detail that does not decode (§8.10).
+  /// DEADLINE_EXCEEDED sets `nx` when the deadline passed before the session task took the call up,
+  /// so no CALL was sent.
   pub async fn call(&self, method: &MethodName, arguments: Vec<Value>, options: CallOptions) -> Result<Value, CallError> {
     let deadline = match options.deadline {
       Some(deadline) => Some(Instant::now().checked_add(deadline).ok_or_else(CallError::deadline_too_far)?),

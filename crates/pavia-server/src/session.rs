@@ -75,7 +75,8 @@ type Authenticating<'a> = Pin<Box<dyn Future<Output = Result<Principal, AuthFail
 /// to a client method `methods` does not declare as a method of that kind, or with another number
 /// of arguments than its declared params, is refused before anything is sent: the call fails with
 /// `nx`, UNIMPLEMENTED for an undeclared name and INVALID_ARGUMENT for a method declared as a
-/// notification or a wrong count, as a callee answers them (§8.2), and the notification is dropped
+/// notification or a wrong count, as a callee answers them (§8.2), and UNIMPLEMENTED for a method
+/// declared with a streaming shape, since server calls go out unary; the notification is dropped
 /// with a warning with the session ID, the method and the reason. That holds for a
 /// [`Command::Notify`] sent through the [`Handle`] too, and for one whose data is not an array in
 /// the session codec within the client's limits.

@@ -262,6 +262,17 @@ fn method<H>(
   Some(method)
 }
 
+/// The manifest's form of `shape` (§8.1, §12.2), whose [`name`](contract::Shape::name) the manifest
+/// and the server's messages use.
+pub(crate) const fn manifest_shape(shape: Shape) -> contract::Shape {
+  match shape {
+    Shape::Unary => contract::Shape::Unary,
+    Shape::ServerStream => contract::Shape::ServerStream,
+    Shape::ClientStream => contract::Shape::ClientStream,
+    Shape::Bidirectional => contract::Shape::Bidi,
+  }
+}
+
 fn call(
   shape: Shape,
   idempotent: bool,
@@ -269,13 +280,13 @@ fn call(
   table: &mut TypeTable,
   found: &mut Vec<Problem>,
 ) -> Option<Call> {
-  let (manifest_shape, carried): (contract::Shape, &[&str]) = match shape {
-    Shape::Unary => (contract::Shape::Unary, &["returns", "error"]),
-    Shape::ServerStream => (contract::Shape::ServerStream, &["yields", "error"]),
-    Shape::ClientStream => (contract::Shape::ClientStream, &["accepts", "returns", "error"]),
-    Shape::Bidirectional => (contract::Shape::Bidi, &["accepts", "yields", "error"]),
+  let carried: &[&str] = match shape {
+    Shape::Unary => &["returns", "error"],
+    Shape::ServerStream => &["yields", "error"],
+    Shape::ClientStream => &["accepts", "returns", "error"],
+    Shape::Bidirectional => &["accepts", "yields", "error"],
   };
-  let name = manifest_shape.name();
+  let name = manifest_shape(shape).name();
   unused(&format!("{name} call"), signature, carried, found);
   let mut needed = |key: &'static str, ty: Option<ContractType>| {
     if ty.is_none() {
