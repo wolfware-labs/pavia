@@ -3,20 +3,23 @@
 //! served over an in-memory pipe, set up once per benchmark, answering a client CALL (§8.2),
 //! making a server call to a declared client method that the client answers with RESULT or
 //! ERROR (§8.8, §8.4), and notifying the client from a handler, whose context checks it against
-//! the client declarations and queues it as checked, so the session sends it as it is (§9.1).
+//! the client declarations and queues it as checked, so the session sends it as it is, or by a
+//! NOTIFY command sent through the session's handle, which the session checks itself (§9.1).
 
 use std::hint::black_box;
 use std::sync::Arc;
 
+use bytes::Bytes;
 use criterion::{Criterion, criterion_group, criterion_main};
 use futures_util::{SinkExt, StreamExt};
 use pavia_proto::data::Value;
-use pavia_proto::session::Config as SessionConfig;
+use pavia_proto::session::{Command, Config as SessionConfig};
+use pavia_proto::session_id::SessionId;
 use pavia_server::auth::{AllowAll, Permissive};
 use pavia_server::manifest;
 use pavia_server::methods::{Handler, HandlerContext, MethodEntry, MethodName, MethodRegistry};
 use pavia_server::session;
-use pavia_server::sessions::{CallOptions, Registry};
+use pavia_server::sessions::{CallOptions, Handle, Registry};
 use pavia_server::websocket::{Config, Endpoint, SUBPROTOCOL, Transport};
 use tokio::io::DuplexStream;
 use tokio::runtime::{Builder, Runtime};
@@ -126,15 +129,34 @@ fn frame(stream: u64, frame_type: u8, header: &[u8], data: &[u8]) -> Vec<u8> {
   frame
 }
 
-/// The stream, type and data section of a frame the server sent.
-fn parsed(message: &[u8]) -> (u64, u8, Vec<u8>) {
+/// The stream, type, header and data section of a frame the server sent.
+fn split(message: &[u8]) -> (u64, u8, &[u8], &[u8]) {
   let mut rest = message;
   let stream = read_varint(&mut rest);
   let frame_type = rest[0];
   rest = &rest[2..];
   let _payload = read_varint(&mut rest);
   let header = usize::try_from(read_varint(&mut rest)).expect("a small header");
-  (stream, frame_type, rest[header..].to_vec())
+  (stream, frame_type, &rest[..header], &rest[header..])
+}
+
+/// The stream, type and data section of a frame the server sent.
+fn parsed(message: &[u8]) -> (u64, u8, Vec<u8>) {
+  let (stream, frame_type, _, data) = split(message);
+  (stream, frame_type, data.to_vec())
+}
+
+/// The session ID of a WELCOME message: header key 19 (§7.2).
+fn welcome_session(message: &[u8]) -> SessionId {
+  let (stream, frame_type, header, _) = split(message);
+  assert_eq!((stream, frame_type), (0, 0x02), "WELCOME");
+  let header: ciborium::Value = ciborium::from_reader(header).expect("a CBOR header");
+  let id = header
+    .as_map()
+    .and_then(|entries| entries.iter().find(|(key, _)| key.as_integer() == Some(19.into())))
+    .and_then(|(_, value)| value.as_text())
+    .expect("WELCOME carries the session ID");
+  SessionId::parse(id).expect("a valid session ID")
 }
 
 /// HELLO for CBOR, version 1, granting `server-calls` with `max_calls` 16 (§7.1, §6.5).
@@ -159,6 +181,7 @@ fn call(stream: u64, method: &str, data: &[u8]) -> Vec<u8> {
 struct Client {
   socket: WebSocketStream<DuplexStream>,
   stream: u64,
+  handle: Handle,
 }
 
 impl Client {
@@ -252,6 +275,7 @@ fn loopback() -> (Runtime, Client) {
   let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
   let methods = declared_methods();
   let registry = Registry::new();
+  let sessions = registry.clone();
   let config = SessionConfig::default().validate().expect("the default config is valid");
   let endpoint = Endpoint::new(Config::new("/rt", &config), move |transport: Transport| {
     let (methods, registry) = (Arc::clone(&methods), registry.clone());
@@ -266,12 +290,26 @@ fn loopback() -> (Runtime, Client) {
     request
       .headers_mut()
       .insert(SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static(SUBPROTOCOL));
-    let (socket, _) = client_async(request, client).await.expect("the upgrade succeeds");
-    let mut client = Client { socket, stream: 0 };
-    client.send(hello()).await;
-    let (stream, frame_type, _) = client.next().await;
-    assert_eq!((stream, frame_type), (0, 0x02), "WELCOME");
-    client
+    let (mut socket, _) = client_async(request, client).await.expect("the upgrade succeeds");
+    socket.send(Message::binary(hello())).await.expect("the pipe is open");
+    let Some(Ok(Message::Binary(welcome))) = socket.next().await else {
+      panic!("no WELCOME");
+    };
+    let id = welcome_session(&welcome);
+    let mut handle = sessions.get(&id);
+    for _ in 0..1_000 {
+      if handle.is_some() {
+        break;
+      }
+      tokio::task::yield_now().await;
+      handle = sessions.get(&id);
+    }
+    let handle = handle.expect("the session registers after its WELCOME");
+    Client {
+      socket,
+      stream: 0,
+      handle,
+    }
   });
   (runtime, client)
 }
@@ -341,6 +379,28 @@ fn session_loopback_notify(c: &mut Criterion) {
   });
 }
 
+/// `[70]` in CBOR, the arguments of `ui/progress`.
+const PROGRESS: &[u8] = &[0x81, 0x18, 70];
+
+/// Sends a NOTIFY of `ui/progress` through the session's handle and returns what the client gets.
+async fn raw_notify_round(client: &mut Client) -> (u64, u8, Vec<u8>) {
+  let notify = Command::Notify {
+    method: "ui/progress".to_owned(),
+    data: Bytes::from_static(black_box(PROGRESS)),
+  };
+  client.handle.send(notify).await.expect("the session runs");
+  client.next().await
+}
+
+fn session_loopback_raw_notify(c: &mut Criterion) {
+  let (runtime, mut client) = loopback();
+  let (stream, frame_type, data) = runtime.block_on(raw_notify_round(&mut client));
+  assert_eq!((stream, frame_type, data.as_slice()), (0, NOTIFY, PROGRESS));
+  c.bench_function("session/loopback/raw_notify", |b| {
+    b.iter(|| runtime.block_on(raw_notify_round(&mut client)));
+  });
+}
+
 criterion_group!(
   benches,
   methods_register,
@@ -348,6 +408,7 @@ criterion_group!(
   manifest_render,
   session_loopback_call,
   session_loopback_server_call,
-  session_loopback_notify
+  session_loopback_notify,
+  session_loopback_raw_notify
 );
 criterion_main!(benches);

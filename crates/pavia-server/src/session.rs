@@ -395,8 +395,8 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
   /// session's [`Handle`] is checked too. A NOTIFY the context already checked passes as it is.
   fn admitted(&self, queued: Queued, codec: Codec) -> Option<Command> {
     let command = match queued {
-      Queued::Checked(command) => return Some(command),
       Queued::Raw(command) => command,
+      checked @ Queued::CheckedNotify { .. } => return Some(checked.into_command()),
     };
     if let Command::Notify { method, data } = &command
       && let Some(reason) = refused_notification(self.methods.client_declarations(), method, data, codec)

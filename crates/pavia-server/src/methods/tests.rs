@@ -6,7 +6,6 @@ use bytes::Bytes;
 use pavia_proto::data::{Codec, Value};
 use pavia_proto::error::ErrorStatus;
 use pavia_proto::registry::StatusCode;
-use pavia_proto::session::Command;
 use tokio::sync::mpsc;
 
 use super::{
@@ -240,10 +239,10 @@ async fn queues_a_notification_with_its_arguments_in_the_session_codec() {
     assert!(context.notify(&progress(), vec![Value::Unsigned(50)]).await.unwrap());
     assert_eq!(
       commands.try_recv().unwrap(),
-      Queued::Checked(Command::Notify {
+      Queued::CheckedNotify {
         method: "ui/progress".to_owned(),
         data: Bytes::copy_from_slice(data),
-      })
+      }
     );
   }
 }

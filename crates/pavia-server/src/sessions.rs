@@ -18,6 +18,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use bytes::Bytes;
 use pavia_proto::data::Value;
 use pavia_proto::session::Command;
 use pavia_proto::session_id::SessionId;
@@ -78,14 +79,22 @@ impl Inbox {
 pub(crate) enum Queued {
   /// A command as the application sent it.
   Raw(Command),
-  /// A NOTIFY whose method, kind and argument count are already checked.
-  Checked(Command),
+  /// A NOTIFY of the client method `method` with the data section `data`, whose method, kind and
+  /// argument count are already checked.
+  CheckedNotify {
+    /// The client method.
+    method: String,
+    /// The arguments, encoded as one array in the session codec.
+    data: Bytes,
+  },
 }
 
 impl Queued {
-  fn into_command(self) -> Command {
+  /// The command the session acts on.
+  pub(crate) fn into_command(self) -> Command {
     match self {
-      Self::Raw(command) | Self::Checked(command) => command,
+      Self::Raw(command) => command,
+      Self::CheckedNotify { method, data } => Command::Notify { method, data },
     }
   }
 }
@@ -164,10 +173,10 @@ impl Handle {
     self.queue(Queued::Raw(command)).await
   }
 
-  /// Sends a NOTIFY already checked against the client declarations, which the session does not
-  /// check again.
-  pub(crate) async fn send_checked(&self, notify: Command) -> Result<(), SendError<Command>> {
-    self.queue(Queued::Checked(notify)).await
+  /// Sends a NOTIFY of `method` with `data`, already checked against the client declarations,
+  /// which the session does not check again.
+  pub(crate) async fn send_checked(&self, method: String, data: Bytes) -> Result<(), SendError<Command>> {
+    self.queue(Queued::CheckedNotify { method, data }).await
   }
 
   async fn queue(&self, queued: Queued) -> Result<(), SendError<Command>> {

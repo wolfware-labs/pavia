@@ -2823,10 +2823,11 @@ fn passes_a_checked_notification_on_and_checks_a_raw_one() {
     method: "ui/progress".to_owned(),
     data: Bytes::from_static(&[0xff]),
   };
-  assert_eq!(
-    calls.admitted(Queued::Checked(undecodable()), Codec::Cbor),
-    Some(undecodable())
-  );
+  let checked = Queued::CheckedNotify {
+    method: "ui/progress".to_owned(),
+    data: Bytes::from_static(&[0xff]),
+  };
+  assert_eq!(calls.admitted(checked, Codec::Cbor), Some(undecodable()));
   assert_eq!(calls.admitted(Queued::Raw(undecodable()), Codec::Cbor), None);
   let close = Command::Close {
     code: CloseCode::Normal,

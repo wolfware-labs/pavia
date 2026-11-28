@@ -33,7 +33,6 @@ use pavia_contract::{Contract, TypeTable};
 use pavia_proto::data::{self, Codec, DataLimits, EncodeError, Value};
 use pavia_proto::error::ErrorStatus;
 use pavia_proto::frame::Meta;
-use pavia_proto::session::Command;
 use pavia_proto::stream::Shape;
 use thiserror::Error;
 
@@ -434,8 +433,8 @@ impl HandlerContext {
   /// number of `arguments` other than its declared params: the manifest lists only the declared
   /// methods, so the client has no handler for anything else. That check comes first, before the
   /// arguments are encoded. A notification that passes is queued as checked, so the session sends
-  /// it without decoding it again; a [`Command::Notify`] sent through [`Handle::send`] is checked
-  /// by the session instead.
+  /// it without decoding it again; a [`Command::Notify`](pavia_proto::session::Command::Notify)
+  /// sent through [`Handle::send`] is checked by the session instead.
   ///
   /// # Errors
   ///
@@ -454,11 +453,7 @@ impl HandlerContext {
       return Ok(false);
     }
     let data = encode(&Value::Array(arguments), self.codec)?;
-    let notify = Command::Notify {
-      method: method.as_str().to_owned(),
-      data,
-    };
-    Ok(self.session.send_checked(notify).await.is_ok())
+    Ok(self.session.send_checked(method.as_str().to_owned(), data).await.is_ok())
   }
 
   /// Calls the client method `method` of the session that called this handler and returns its
