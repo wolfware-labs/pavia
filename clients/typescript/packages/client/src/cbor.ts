@@ -67,8 +67,28 @@ export function hasCborItemShape(value: unknown): value is CborItem {
 export interface HeaderLimits {
   /** The largest header in bytes, inclusive. Default 16384. */
   readonly maxSize: number;
-  /** The deepest nesting of arrays and maps; the header map itself has depth 1. Default 16. */
+  /**
+   * The deepest nesting of arrays and maps; the header map itself has depth 1. Default 16. A value
+   * above 127 counts as 127, the deepest the decoder reads, so no limit lets input overflow the
+   * stack.
+   */
   readonly maxDepth: number;
+}
+
+/**
+ * The deepest nesting, and the most tags on a path, that the codecs take whatever a limit asks for,
+ * as `pavia-proto` caps them.
+ */
+export const DEPTH_CEILING = 127;
+
+/**
+ * `maxDepth` capped at {@link DEPTH_CEILING}, the depth the codecs apply.
+ *
+ * @throws RangeError when `maxDepth` is not a non-negative integer.
+ */
+export function depthLimit(maxDepth: number): number {
+  checkLimit("maxDepth", maxDepth);
+  return Math.min(maxDepth, DEPTH_CEILING);
 }
 
 /** The defaults of spec 5.4.1: 16 KiB and depth 16. */
@@ -335,14 +355,14 @@ export function toHalf(x: number): number {
  */
 export function decodeHeader(bytes: Uint8Array, limits: HeaderLimits = DEFAULT_HEADER_LIMITS): CborMap | undefined {
   checkLimit("maxSize", limits.maxSize);
-  checkLimit("maxDepth", limits.maxDepth);
+  const maxDepth = depthLimit(limits.maxDepth);
   if (bytes.length === 0) return undefined;
   if (bytes.length > limits.maxSize) throw refuse("too_large");
   const first = bytes[0] as number;
   if (first === 0xbf) throw refuse("indefinite_length");
   if (first >= 0x38 && first <= 0x3b && bytes.length < 2) throw refuse("malformed");
   if (first < 0xa0 || first > 0xbb) throw refuse("not_a_map");
-  const reader = new Reader(bytes, limits.maxDepth, false, refuse);
+  const reader = new Reader(bytes, maxDepth, false, refuse);
   const map = reader.map(reader.deeper(0));
   if (reader.pos < bytes.length) throw refuse("trailing_bytes");
   return map;
@@ -363,7 +383,7 @@ export function decodeCborItem(
   maxDepth: number,
   fail: (reason: HeaderErrorReason) => Error,
 ): CborItem {
-  const reader = new Reader(bytes, maxDepth, true, fail);
+  const reader = new Reader(bytes, Math.min(maxDepth, DEPTH_CEILING), true, fail);
   const item = reader.value(0);
   if (reader.pos < bytes.length) throw fail("trailing_bytes");
   return item;

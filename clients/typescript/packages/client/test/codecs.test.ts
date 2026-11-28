@@ -452,6 +452,22 @@ describe("typed codec", () => {
     expect([...bytes]).toEqual([1, 2]);
   });
 
+  it("caps a larger maxDepth at the ceiling of 127", () => {
+    const limits = { maxDepth: 1_000_000 };
+    const nested = (depth: number): Uint8Array => hexToBytes(`${"81 ".repeat(depth - 1)}80`);
+    expect(() => decodeData("any", TYPES, nested(127), "cbor", limits)).not.toThrow();
+    expect(dataError(() => decodeData("any", TYPES, nested(128), "cbor", limits)).reason).toBe("too_deep");
+    const deepJson = TEXT.encode(`${"[".repeat(128)}${"]".repeat(128)}`);
+    expect(dataError(() => decodeData("any", TYPES, deepJson, "json", limits)).reason).toBe("too_deep");
+    const chain = hexToBytes(`${"c5 ".repeat(100_000)}00`);
+    expect(dataError(() => decodeData("any", TYPES, chain, "cbor", limits)).reason).toBe("too_deep");
+    let tagged: CborItem = { kind: "uint", value: 0n };
+    for (let i = 0; i < 128; i++) tagged = { kind: "tag", tag: 5n, item: tagged };
+    expect(encodeError(() => encodeData("any", TYPES, tagged, "cbor", limits)).kind).toBe("too_deep");
+    const header = hexToBytes(`a1 01 ${"81 ".repeat(126)}80`);
+    expect(protocolError(() => decodeHeader(header, { maxSize: 16_384, maxDepth: 1_000_000 })).reason).toBe("too_deep");
+  });
+
   it("counts the tags along a path against the depth limit", () => {
     const tags = (n: number): string => "c5 ".repeat(n);
     const decodes = (hex: string): boolean => {

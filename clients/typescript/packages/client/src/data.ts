@@ -4,8 +4,8 @@ import {
   BYTES,
   type CborItem,
   checkArgument,
-  checkLimit,
   decodeCborItem,
+  depthLimit,
   hasCborItemShape,
   hasF32Form,
   MAP,
@@ -43,7 +43,11 @@ export type Codec = "cbor" | "json";
 
 /** The limits applied to a data section (spec 12.3). */
 export interface DataLimits {
-  /** The deepest nesting of arrays and maps; a top-level array or map has depth 1. Default 16. */
+  /**
+   * The deepest nesting of arrays and maps; a top-level array or map has depth 1. Default 16. It
+   * also bounds the tags on the path from the root to any item. A value above 127 counts as 127,
+   * the deepest the codecs read and write, so no limit lets input overflow the stack.
+   */
   readonly maxDepth: number;
 }
 
@@ -88,15 +92,15 @@ export function encodeData(
   codec: Codec,
   limits: DataLimits = DEFAULT_DATA_LIMITS,
 ): Uint8Array {
-  checkLimit("maxDepth", limits.maxDepth);
+  const maxDepth = depthLimit(limits.maxDepth);
   try {
     if (codec === "cbor") {
       const out = new ByteWriter();
-      new CborEncoder(types, limits.maxDepth).write(out, type, value, 0);
+      new CborEncoder(types, maxDepth).write(out, type, value, 0);
       return out.finish();
     }
     const out = new JsonText();
-    new JsonEncoder(types, limits.maxDepth).write(out, type, value, 0);
+    new JsonEncoder(types, maxDepth).write(out, type, value, 0);
     return utf8Of(out.text);
   } catch (error) {
     if (error instanceof UnknownType) throw new EncodeError("unknown_type", error.message, error.path);
@@ -121,13 +125,13 @@ export function decodeData(
   codec: Codec,
   limits: DataLimits = DEFAULT_DATA_LIMITS,
 ): unknown {
-  checkLimit("maxDepth", limits.maxDepth);
+  const maxDepth = depthLimit(limits.maxDepth);
   try {
     if (codec === "cbor") {
-      const item = decodeCborItem(bytes, limits.maxDepth, cborRefusal);
+      const item = decodeCborItem(bytes, maxDepth, cborRefusal);
       return new CborDecoder(types).read(type, item);
     }
-    const json = parseJson(bytes, limits.maxDepth, jsonRefusal);
+    const json = parseJson(bytes, maxDepth, jsonRefusal);
     return new JsonDecoder(types).read(type, json);
   } catch (error) {
     if (error instanceof UnknownType) throw new DataError(codec, "unknown_type", error.message, error.path);
