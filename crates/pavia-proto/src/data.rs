@@ -15,6 +15,16 @@ use thiserror::Error;
 mod cbor;
 mod json;
 
+/// The deepest nesting, and the most tags on a path, that the decoders of this crate take, whatever
+/// a [`DataLimits`] or a header limit asks for: 127 arrays and maps and 127 tags along one path
+/// decode and drop within a 2 MiB thread stack, and deeper input would recurse past it.
+pub const DEPTH_CEILING: usize = 127;
+
+/// `max_depth` capped at [`DEPTH_CEILING`], the depth a decoder applies.
+pub(crate) const fn capped(max_depth: usize) -> usize {
+  if max_depth > DEPTH_CEILING { DEPTH_CEILING } else { max_depth }
+}
+
 /// Limits a data-section decoder enforces on input from the peer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DataLimits {
@@ -22,6 +32,9 @@ pub struct DataLimits {
   /// or map has depth 1 and every one inside it adds one; other items, tags included, add nothing.
   /// Tags are counted apart: the path from the root to any item holds at most this many tags, in
   /// one run or spread between arrays and maps, so a decoder recurses at most twice this deep.
+  /// A value above [`DEPTH_CEILING`] counts as the ceiling: [`decode`] and
+  /// [`admits`](Self::admits) apply at most 127, so no limit makes the decoder recurse past what
+  /// a 2 MiB stack holds.
   pub max_depth: usize,
 }
 
@@ -52,15 +65,16 @@ impl DataLimits {
   /// [`admits`](Self::admits) for `value` inside `parent` arrays and maps and `tags` tags. It
   /// stops at the first level past the limit, so it recurses no deeper than a decoder.
   fn admits_under(&self, value: &Value, parent: usize, tags: usize) -> bool {
+    let max_depth = capped(self.max_depth);
     match value {
-      Value::Array(items) => parent < self.max_depth && items.iter().all(|item| self.admits_under(item, parent + 1, tags)),
+      Value::Array(items) => parent < max_depth && items.iter().all(|item| self.admits_under(item, parent + 1, tags)),
       Value::Map(entries) => {
-        parent < self.max_depth
+        parent < max_depth
           && entries
             .iter()
             .all(|(key, item)| self.admits_under(key, parent + 1, tags) && self.admits_under(item, parent + 1, tags))
       }
-      Value::Tag(_, content) => tags < self.max_depth && self.admits_under(content, parent, tags + 1),
+      Value::Tag(_, content) => tags < max_depth && self.admits_under(content, parent, tags + 1),
       _ => true,
     }
   }
@@ -176,8 +190,8 @@ pub enum EncodeError {
 /// or `json` that breaks the rules of §12.3.
 pub fn decode(data: &[u8], codec: Codec, limits: &DataLimits) -> Result<Value, DecodeError> {
   match codec {
-    Codec::Cbor => cbor::decode(data, limits.max_depth),
-    Codec::Json => json::decode(data, limits.max_depth),
+    Codec::Cbor => cbor::decode(data, capped(limits.max_depth)),
+    Codec::Json => json::decode(data, capped(limits.max_depth)),
   }
 }
 

@@ -118,7 +118,7 @@ impl Config {
   /// section the `json` decoder reads at all: serde_json's own recursion limit refuses a 128th
   /// level, which the decoder reports as malformed input, not as
   /// [`DecodeError::TooDeep`](crate::data::DecodeError::TooDeep).
-  pub const DEPTH_CEILING: usize = 127;
+  pub const DEPTH_CEILING: usize = crate::data::DEPTH_CEILING;
 
   /// Checks every setting: every duration from 1 ms to [`Self::MAX_DURATION`], `idle_timeout`
   /// longer than `heartbeat` in whole milliseconds, no zero limit, no empty version or codec list,

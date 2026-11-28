@@ -54,7 +54,9 @@ pub struct HeaderLimits {
   /// The longest header accepted, in bytes.
   pub max_size: usize,
   /// How deep arrays and maps may nest. The header map has depth 1 and every array or map inside
-  /// it adds one; other items add nothing.
+  /// it adds one; other items add nothing. A value above
+  /// [`DEPTH_CEILING`](crate::data::DEPTH_CEILING) counts as the ceiling, 127, so no limit makes
+  /// the decoder recurse past what a 2 MiB stack holds.
   pub max_depth: usize,
 }
 
@@ -101,8 +103,9 @@ pub fn decode<'a>(header: &'a [u8], limits: &HeaderLimits) -> Result<Option<Vec<
   let mut decoder = Decoder::new(header);
   match decoder.datatype().map_err(|_| DecodeError::Malformed)? {
     Type::Map => {
-      let depth = next_depth(0, limits.max_depth)?;
-      let header_map = walk_map(&mut decoder, depth, limits.max_depth)?;
+      let max_depth = crate::data::capped(limits.max_depth);
+      let depth = next_depth(0, max_depth)?;
+      let header_map = walk_map(&mut decoder, depth, max_depth)?;
       if decoder.position() < header.len() {
         Err(DecodeError::TrailingBytes)
       } else {
@@ -518,6 +521,17 @@ mod tests {
       .join()
       .unwrap();
     assert_eq!(decoded, [true, true]);
+  }
+
+  #[test]
+  fn caps_a_larger_depth_limit_at_the_ceiling() {
+    let limits = HeaderLimits {
+      max_depth: 1_000_000,
+      ..HeaderLimits::default()
+    };
+    let ceiling = crate::data::DEPTH_CEILING;
+    assert_matches!(decode(&header_with_depth(ceiling), &limits), Ok(Some(_)));
+    assert_matches!(decode(&header_with_depth(ceiling + 1), &limits), Err(DecodeError::TooDeep));
   }
 
   #[test]

@@ -1,7 +1,7 @@
 use pavia_vectors::hex;
 use proptest::prelude::*;
 
-use super::{Codec, DataLimits, DecodeError, EncodeError, Value, check, encode};
+use super::{Codec, DEPTH_CEILING, DataLimits, DecodeError, EncodeError, Value, check, encode};
 use crate::error::{DataSection, ErrorStatus, Outcome, ProtocolError};
 use crate::registry::StatusCode;
 
@@ -297,6 +297,30 @@ fn decodes_data_nested_to_the_depth_ceiling_on_a_two_mib_stack() {
 
 fn tagged(tags: usize, item: Value) -> Value {
   (0..tags).fold(item, |item, _| Value::Tag(1, Box::new(item)))
+}
+
+#[test]
+fn caps_a_larger_max_depth_at_the_ceiling() {
+  let limits = DataLimits { max_depth: 1_000_000 };
+  let mut chain = vec![0xc1; 10_000];
+  chain.push(0x00);
+  let checked = std::thread::Builder::new()
+    .stack_size(2 << 20)
+    .spawn(move || {
+      [
+        super::decode(&nested_cbor(DEPTH_CEILING), Codec::Cbor, &limits).is_ok(),
+        super::decode(&nested_cbor(DEPTH_CEILING + 1), Codec::Cbor, &limits) == Err(DecodeError::TooDeep),
+        super::decode(nested_json(DEPTH_CEILING + 1).as_bytes(), Codec::Json, &limits).is_err(),
+        super::decode(&chain, Codec::Cbor, &limits) == Err(DecodeError::TooDeep),
+        limits.admits(&tagged(DEPTH_CEILING, Value::Null)),
+        !limits.admits(&tagged(DEPTH_CEILING + 1, Value::Null)),
+      ]
+    })
+    .unwrap()
+    .join()
+    .unwrap();
+  assert_eq!(checked, [true; 6]);
+  assert_eq!(DEPTH_CEILING, crate::session::Config::DEPTH_CEILING);
 }
 
 #[test]
