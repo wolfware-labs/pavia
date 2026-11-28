@@ -562,6 +562,31 @@ fn reports_a_wrong_item_first_unless_the_value_is_far_too_deep() {
 }
 
 #[test]
+fn reports_the_first_problem_in_walk_order_within_the_one_level_slack() {
+  let any = primitive(Primitive::Any);
+  let limits = DataLimits::default();
+  let nested = |depth: usize| (0..depth).fold(Value::Null, |item, _| Value::Array(vec![item]));
+  let reserved = Value::Simple(25);
+  for (value, expected) in [
+    (
+      Value::Array(vec![reserved.clone(), nested(limits.max_depth)]),
+      Problem::Encode(EncodeError::ReservedSimpleValue),
+    ),
+    (
+      Value::Array(vec![nested(limits.max_depth), reserved.clone()]),
+      Problem::TooDeep,
+    ),
+    (
+      Value::Array(vec![reserved.clone(), nested(limits.max_depth + 1)]),
+      Problem::TooDeep,
+    ),
+  ] {
+    let error = encode(&any, &types(), &value, Codec::Cbor, &limits).unwrap_err();
+    assert_eq!((error.at(), error.problem()), ("$", &expected), "{value:?}");
+  }
+}
+
+#[test]
 fn reads_the_text_forms_only_in_json() {
   for (ty, input) in [
     (Primitive::Bytes, [0x62, b'A', b'A']),

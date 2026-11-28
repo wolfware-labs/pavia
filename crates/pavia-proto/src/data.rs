@@ -211,8 +211,9 @@ pub fn check(value: &Value, codec: Codec) -> Result<(), EncodeError> {
 ///
 /// Returns [`EncodeError::TooDeep`] for a value past [`DEPTH_CEILING`],
 /// [`EncodeError::ReservedSimpleValue`] for a simple value from 20 to 31, and
-/// [`EncodeError::NotJson`] for a `json` value with no JSON form. Nothing is written to `out` in
-/// any case.
+/// [`EncodeError::NotJson`] for a `json` value with no JSON form. The errors come in walk order: a
+/// value past the ceiling that has a form problem met earlier in the walk gets that error instead
+/// of `TooDeep`. It is refused either way, and nothing is written to `out` in any case.
 pub fn encode(value: &Value, codec: Codec, out: &mut impl BufMut) -> Result<(), EncodeError> {
   encode_within(
     value,
