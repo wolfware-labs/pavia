@@ -1,3 +1,7 @@
+//! Encoding a header section held as [`Value`]s, in core deterministic encoding (§5.4.1).
+//!
+//! Typed frames write their headers through [`Sink`] instead, field by field in key order.
+
 use super::Value;
 use bytes::BufMut;
 use std::cmp::Ordering;

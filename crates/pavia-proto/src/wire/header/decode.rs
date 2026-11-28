@@ -1,36 +1,65 @@
+//! Decoding a header section: exactly one CBOR map, checked against the rules of §5.4.1.
+//!
+//! [`decode`] checks the size before it parses and the depth while it descends, so a header from
+//! the peer cannot make it recurse or allocate past its [`DecodeLimits`]. Text and byte strings in
+//! the result borrow from the input.
+
 use super::Value;
 use minicbor::Decoder;
 use minicbor::data::Type;
 use std::collections::HashSet;
 use thiserror::Error;
 
+/// A header section that breaks the rules of §5.4.1. Each one makes the frame malformed, a
+/// PROTOCOL_ERROR.
 #[derive(Debug, Error)]
 pub enum DecodeError {
+  /// The header is longer than [`DecodeLimits::max_size`]. It is checked before any parsing.
   #[error("header is {actual_size} bytes, limit is {max_size}")]
-  TooLarge { actual_size: usize, max_size: usize },
+  TooLarge {
+    /// The header's length in bytes.
+    actual_size: usize,
+    /// The limit it is over, in bytes.
+    max_size: usize,
+  },
+  /// Arrays and maps nest deeper than [`DecodeLimits::max_depth`], in a key or a value.
   #[error("header is nested deeper than the depth limit")]
   TooDeep,
+  /// The header's outermost item is not a map.
   #[error("header is not a CBOR map")]
   NotAMap,
+  /// A string, array or map of indefinite length, the outermost map included.
   #[error("header contains an indefinite-length item")]
   IndefiniteLength,
+  /// The bytes are not well-formed CBOR (RFC 8949 §3), such as a truncated item, reserved
+  /// additional information, or `f8` followed by a byte below 32.
   #[error("header is not well-formed CBOR")]
   Malformed,
+  /// One map, the header or one inside it, has the same key twice. Integer, text and byte string
+  /// keys compare by value, whatever width encodes them; other keys compare by their encoded
+  /// bytes.
   #[error("header has a duplicate key")]
   DuplicateKey,
+  /// A CBOR tag (major type 6), anywhere in the header.
   #[error("header contains a CBOR tag")]
   Tag,
+  /// Bytes follow the map.
   #[error("header has bytes after the map")]
   TrailingBytes,
 }
 
+/// Limits the header decoder enforces on input from the peer (§5.4.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DecodeLimits {
+  /// The longest header accepted, in bytes.
   pub max_size: usize,
+  /// How deep arrays and maps may nest. The header map has depth 1 and every array or map inside
+  /// it adds one; other items add nothing.
   pub max_depth: usize,
 }
 
 impl Default for DecodeLimits {
+  /// 16 KiB (16,384 bytes) and a depth of 16, the protocol defaults (§16).
   fn default() -> Self {
     Self {
       max_size: 1024 * 16,
@@ -48,6 +77,16 @@ enum Key<'a> {
   Raw(&'a [u8]),
 }
 
+/// Decodes the header section `header` within `limits`.
+///
+/// An empty section, HeaderLength 0, is a frame without a header and returns `None`. Anything
+/// else must be exactly one map. Its entries come back in the order received, unknown keys
+/// included: the caller ignores the keys it does not read (§5.4.1).
+///
+/// # Errors
+///
+/// Returns a [`DecodeError`] for a header that is not exactly one CBOR map within `limits`, or
+/// that holds an indefinite length, a tag or a duplicate key.
 pub fn decode<'a>(header: &'a [u8], limits: &DecodeLimits) -> Result<Option<Vec<(Value<'a>, Value<'a>)>>, DecodeError> {
   if header.is_empty() {
     return Ok(None);

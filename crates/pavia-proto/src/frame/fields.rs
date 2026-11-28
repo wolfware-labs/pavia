@@ -24,7 +24,9 @@ pub enum Problem {
 /// A field problem at `key`, before the frame type and `rid` are attached.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Bad {
+  /// The header key of the field.
   pub key: u64,
+  /// What is wrong with it.
   pub problem: Problem,
 }
 
@@ -35,7 +37,8 @@ pub struct Fields<'h, 'a> {
 }
 
 impl<'h, 'a> Fields<'h, 'a> {
-  /// `None` when a key is not an unsigned integer, which only `meta` allows (§5.4.1).
+  /// The fields of a decoded header map, or `None` when a key is not an unsigned integer, which
+  /// only the text-keyed map of `meta` allows (§5.4.1).
   pub fn new(entries: &'h [(Value<'a>, Value<'a>)]) -> Option<Self> {
     entries
       .iter()
@@ -50,6 +53,11 @@ impl<'h, 'a> Fields<'h, 'a> {
       .find_map(|(entry_key, value)| matches!(entry_key, Value::Unsigned(n) if *n == key).then_some(value))
   }
 
+  /// The field at `key` read with `read`, or `None` when the map does not carry it.
+  ///
+  /// # Errors
+  ///
+  /// [`Problem::WrongType`] at `key` when the field is present and `read` refuses it.
   pub fn optional<T>(&self, key: u64, read: impl Fn(&Value<'a>) -> Option<T>) -> Result<Option<T>, Bad> {
     self
       .get(key)
@@ -62,6 +70,12 @@ impl<'h, 'a> Fields<'h, 'a> {
       .transpose()
   }
 
+  /// The field at `key` read with `read`.
+  ///
+  /// # Errors
+  ///
+  /// [`Problem::Missing`] at `key` when the map does not carry it, and [`Problem::WrongType`] when
+  /// `read` refuses it.
   pub fn required<T>(&self, key: u64, read: impl Fn(&Value<'a>) -> Option<T>) -> Result<T, Bad> {
     self.optional(key, read)?.ok_or(Bad {
       key,
@@ -70,6 +84,7 @@ impl<'h, 'a> Fields<'h, 'a> {
   }
 }
 
+/// An unsigned integer.
 pub fn uint(value: &Value<'_>) -> Option<u64> {
   match value {
     Value::Unsigned(n) => Some(*n),
@@ -77,6 +92,7 @@ pub fn uint(value: &Value<'_>) -> Option<u64> {
   }
 }
 
+/// A text string, copied.
 pub fn text(value: &Value<'_>) -> Option<String> {
   match value {
     Value::Text(text) => Some((*text).to_owned()),
@@ -84,6 +100,7 @@ pub fn text(value: &Value<'_>) -> Option<String> {
   }
 }
 
+/// `false` or `true`.
 pub fn boolean(value: &Value<'_>) -> Option<bool> {
   match value {
     Value::Bool(b) => Some(*b),
@@ -91,6 +108,7 @@ pub fn boolean(value: &Value<'_>) -> Option<bool> {
   }
 }
 
+/// A [`Token`]: a byte or text string, copied.
 pub fn token(value: &Value<'_>) -> Option<Token> {
   match value {
     Value::Bytes(bytes) => Some(Token::Bytes(Bytes::copy_from_slice(bytes))),
@@ -99,6 +117,7 @@ pub fn token(value: &Value<'_>) -> Option<Token> {
   }
 }
 
+/// A contract fingerprint: a byte string of exactly 32 bytes, the SHA-256 of §12.5.
 pub fn fingerprint(value: &Value<'_>) -> Option<[u8; 32]> {
   match value {
     Value::Bytes(bytes) => (*bytes).try_into().ok(),
@@ -113,10 +132,12 @@ fn array<T>(value: &Value<'_>, read: impl Fn(&Value<'_>) -> Option<T>) -> Option
   }
 }
 
+/// An array of unsigned integers; `None` when any item is not one.
 pub fn uint_array(value: &Value<'_>) -> Option<Vec<u64>> {
   array(value, uint)
 }
 
+/// An array of text strings; `None` when any item is not one.
 pub fn text_array(value: &Value<'_>) -> Option<Vec<String>> {
   array(value, text)
 }
@@ -128,6 +149,8 @@ fn map<'h, 'a>(value: &'h Value<'a>) -> Option<&'h [(Value<'a>, Value<'a>)]> {
   }
 }
 
+/// An [`AckMap`], lane to highest contiguous sequence number (§7.8); `None` when a lane or a
+/// sequence number is not an unsigned integer.
 pub fn ack_map(value: &Value<'_>) -> Option<AckMap> {
   map(value)?
     .iter()
@@ -135,6 +158,8 @@ pub fn ack_map(value: &Value<'_>) -> Option<AckMap> {
     .collect()
 }
 
+/// A [`Meta`] map (§8.7): names in the grammar of [`MetaName`], each with a text or byte string
+/// value. `None` for any other name or value.
 pub fn meta(value: &Value<'_>) -> Option<Meta> {
   map(value)?
     .iter()
@@ -152,6 +177,7 @@ pub fn meta(value: &Value<'_>) -> Option<Meta> {
     .collect()
 }
 
+/// The [`Limits`] map of HELLO (§7.1); every entry is optional.
 pub fn limits(value: &Value<'_>) -> Option<Limits> {
   let fields = Fields::new(map(value)?)?;
   Some(Limits {
@@ -163,6 +189,7 @@ pub fn limits(value: &Value<'_>) -> Option<Limits> {
   })
 }
 
+/// The [`ServerLimits`] map of WELCOME (§7.2); only `window` is optional.
 pub fn server_limits(value: &Value<'_>) -> Option<ServerLimits> {
   let fields = Fields::new(map(value)?)?;
   Some(ServerLimits {
@@ -174,6 +201,7 @@ pub fn server_limits(value: &Value<'_>) -> Option<ServerLimits> {
   })
 }
 
+/// An [`Auth`] map (§7.5): `scheme` and `token`, both required.
 pub fn auth(value: &Value<'_>) -> Option<Auth> {
   let fields = Fields::new(map(value)?)?;
   Some(Auth {
@@ -182,6 +210,7 @@ pub fn auth(value: &Value<'_>) -> Option<Auth> {
   })
 }
 
+/// A [`Resume`] map (§7.8): `token`, `session` and `ack` required, `lost` optional.
 pub fn resume(value: &Value<'_>) -> Option<Resume> {
   let fields = Fields::new(map(value)?)?;
   Some(Resume {
@@ -192,6 +221,7 @@ pub fn resume(value: &Value<'_>) -> Option<Resume> {
   })
 }
 
+/// A [`ClientInfo`] map of HELLO: `name` and `version`, both optional.
 pub fn client(value: &Value<'_>) -> Option<ClientInfo> {
   let fields = Fields::new(map(value)?)?;
   Some(ClientInfo {
@@ -200,6 +230,7 @@ pub fn client(value: &Value<'_>) -> Option<ClientInfo> {
   })
 }
 
+/// A [`Since`] map of SUBSCRIBE (§10.5): `epoch` and `offset`, both required.
 pub fn since(value: &Value<'_>) -> Option<Since> {
   let fields = Fields::new(map(value)?)?;
   Some(Since {
@@ -210,12 +241,14 @@ pub fn since(value: &Value<'_>) -> Option<Since> {
 
 /// A field value that writes itself as one CBOR item.
 pub trait Encode {
+  /// Writes the value to `sink`.
   fn encode(&self, sink: &mut impl Sink);
 }
 
 /// A map whose entries are written in ascending key order, which for unsigned keys is the
 /// deterministic order of §5.4.1.
 pub trait MapBody {
+  /// Puts every entry into `entries`, in ascending key order.
   fn entries<S: Sink>(&self, entries: &mut Entries<'_, S>);
 }
 
@@ -227,6 +260,8 @@ pub struct Entries<'s, S: Sink> {
 }
 
 impl<S: Sink> Entries<'_, S> {
+  /// Puts the entry `key`, `value`. Keys come in ascending order; a debug build panics on one out
+  /// of order.
   pub fn put<T: Encode + ?Sized>(&mut self, key: u64, value: &T) {
     debug_assert!(self.last.is_none_or(|last| last < key), "key {key} out of order");
     self.last = Some(key);
@@ -237,6 +272,7 @@ impl<S: Sink> Entries<'_, S> {
     }
   }
 
+  /// Puts the entry `key`, `value` when there is a value, and nothing otherwise.
   pub fn put_some<T: Encode + ?Sized>(&mut self, key: u64, value: Option<&T>) {
     if let Some(value) = value {
       self.put(key, value);
