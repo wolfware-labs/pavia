@@ -49,7 +49,9 @@ pub struct Config {
   pub window: u64,
   /// The longest header this server reads from the client, in bytes (§5.4.1, §16). Default
   /// 16 KiB, which is also the floor: a server may raise it, never lower it, since a client
-  /// assumes every peer takes the default. What the server sends stays within the default.
+  /// assumes every peer takes the default. What the server sends stays within the default. A
+  /// header travels inside a frame, so no header longer than `max_frame` (64 KiB before WELCOME,
+  /// §4.1) arrives, whatever this allows.
   pub max_header: usize,
   /// How deep arrays and maps may nest in a header or a data section from the client, one limit
   /// for both (§5.4.1, §12.3, §16). Default 16, which is also the floor, as for

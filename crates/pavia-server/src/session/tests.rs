@@ -2686,6 +2686,10 @@ async fn refuses_server_calls_locally_with_nx_when_nothing_can_be_sent() {
     .await
     .unwrap_err();
   assert_eq!((odd.code(), odd.nx()), (StatusCode::InvalidArgument, true));
+  assert_eq!(
+    odd.msg(),
+    "arguments not sent: simple value 20 to 31 has another form or none"
+  );
   nothing_sent(&mut socket).await;
   let unknown = SessionId::parse("AAAAAAAAAAAAAAAAAAAAAA").unwrap();
   let error = registry
@@ -3256,6 +3260,7 @@ async fn refuses_a_server_call_with_arguments_the_client_cannot_decode() {
   assert_eq!(session.poll_output(), None);
   let error = answer.await.unwrap().unwrap_err();
   assert_eq!((error.code(), error.nx()), (StatusCode::InvalidArgument, true));
+  assert_eq!(error.msg(), "arguments not sent: value nests deeper than the peer accepts");
   let (mut calling, _answer) = queued_call(1, None);
   calling.method = ask();
   calling.arguments = vec![nested(15), Arg::Null];

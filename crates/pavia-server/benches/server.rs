@@ -1,5 +1,5 @@
 //! Benchmarks of the public API: building a method registry of 20 server and 20 client methods
-//! (§8.1), looking up a declared client method, exporting its manifest (§12.2), and one session
+//! (§8.1), looking up a declared client method, rendering its manifest (§12.2), and one session
 //! served over an in-memory pipe, set up once per benchmark, answering a client CALL (§8.2),
 //! making a server call to a declared client method that the client answers with RESULT or
 //! ERROR (§8.8, §8.4), and notifying the client from a handler, which its context and then the
@@ -87,7 +87,7 @@ fn manifest_render(c: &mut Criterion) {
   let methods = registry(&names("server"), &names("client"), &echo());
   let rendered = manifest::render("bench", &methods).expect("the manifest renders");
   assert!(rendered.contains("\"client_methods\""), "{rendered}");
-  c.bench_function("manifest/render", |b| {
+  c.bench_function("methods/manifest", |b| {
     b.iter(|| manifest::render("bench", black_box(&methods)).expect("the manifest renders"));
   });
 }

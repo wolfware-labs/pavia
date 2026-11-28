@@ -1,3 +1,7 @@
+//! The `json` codec of data sections (§12.3). [`decode`] reads through serde_json with a seed
+//! that counts depth and refuses duplicate object keys; [`encode`] writes compact RFC 8785 text,
+//! after [`check`] has run the same writer with no output to find a value that has no `json` form.
+
 use std::collections::HashSet;
 use std::fmt;
 
@@ -196,13 +200,13 @@ fn write(value: &Value, out: &mut impl JsonSink) -> Result<(), EncodeError> {
 /// Writes `text` as RFC 8785 does, which is how serde_json escapes a string: `"`, `\\` and the control
 /// characters, with `\b \f \n \r \t` and lowercase `\u00xx` for the others.
 fn write_string(text: &str, out: &mut impl JsonSink) {
-  serde_json::to_writer(TextWriter(out), text).expect("a JsonSink takes every write");
+  serde_json::to_writer(JsonWriter(out), text).expect("a JsonSink takes every write");
 }
 
 /// A [`JsonSink`] as an [`io::Write`](std::io::Write), for serde_json's string writer.
-struct TextWriter<'t, T: JsonSink>(&'t mut T);
+struct JsonWriter<'t, T: JsonSink>(&'t mut T);
 
-impl<T: JsonSink> std::io::Write for TextWriter<'_, T> {
+impl<T: JsonSink> std::io::Write for JsonWriter<'_, T> {
   fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
     self.0.put(bytes);
     Ok(bytes.len())
@@ -219,7 +223,7 @@ mod tests {
 
   use std::io::Write as _;
 
-  use super::{Discard, JsonVisitor, Seed, TextWriter, Value};
+  use super::{Discard, JsonVisitor, JsonWriter, Seed, Value};
 
   const SEED: Seed = Seed {
     parent: 0,
@@ -242,6 +246,6 @@ mod tests {
       serde_json::Error::invalid_type(serde::de::Unexpected::Bytes(b"a"), &JsonVisitor(SEED)).to_string()
     );
     assert!(error.to_string().contains("a JSON value"));
-    assert!(TextWriter(&mut Discard).flush().is_ok());
+    assert!(JsonWriter(&mut Discard).flush().is_ok());
   }
 }

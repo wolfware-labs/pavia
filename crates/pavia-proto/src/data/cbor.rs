@@ -1,3 +1,8 @@
+//! The `cbor` codec of data sections (§12.3). [`decode`] reads any valid encoding, indefinite
+//! lengths included, counting depth and runs of tags against `max_depth` and refusing a declared
+//! length the remaining bytes cannot hold before it allocates; [`encode`] writes the shortest forms
+//! through the header layer's [`Sink`], after [`check`] has refused the reserved simple values.
+
 use bytes::BufMut;
 use minicbor::Decoder;
 use minicbor::data::Type;

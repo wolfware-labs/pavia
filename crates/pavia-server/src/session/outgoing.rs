@@ -39,15 +39,18 @@ impl Outgoing {
       let _ = reply.send(Err(CallError::new(code, undeclared.to_string(), true, None)));
       return;
     }
-    let Ok(data) = encode(&Value::Array(arguments), codec) else {
-      let refusal = CallError::new(
-        StatusCode::InvalidArgument,
-        "arguments the session codec cannot encode",
-        true,
-        None,
-      );
-      let _ = reply.send(Err(refusal));
-      return;
+    let data = match encode(&Value::Array(arguments), codec) {
+      Ok(data) => data,
+      Err(error) => {
+        let refusal = CallError::new(
+          StatusCode::InvalidArgument,
+          format!("arguments not sent: {error}"),
+          true,
+          None,
+        );
+        let _ = reply.send(Err(refusal));
+        return;
+      }
     };
     let left = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
     if left.is_some_and(|left| left < Duration::from_millis(1)) {
