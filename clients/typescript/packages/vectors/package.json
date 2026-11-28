@@ -7,7 +7,8 @@
   "type": "module",
   "exports": {
     "./cbor": "./src/cbor.ts",
-    "./diag": "./src/diag.ts"
+    "./diag": "./src/diag.ts",
+    "./files": "./src/files.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit",

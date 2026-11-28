@@ -1,6 +1,5 @@
-import { readdirSync, readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 import { type Diag, hexToBytes, parse } from "@pavia/vectors/diag";
+import { files } from "@pavia/vectors/files";
 import { expect } from "vitest";
 import {
   type CborItem,
@@ -18,8 +17,6 @@ import {
   type Welcome,
 } from "../src/index.js";
 
-const VECTORS = fileURLToPath(new URL("../../../../../vectors/", import.meta.url));
-
 export type Json = Record<string, unknown>;
 
 export interface Case {
@@ -27,12 +24,7 @@ export interface Case {
   readonly c: Json;
 }
 
-export function files(kind: string): { readonly file: string; readonly doc: Json }[] {
-  return readdirSync(VECTORS + kind)
-    .filter((f) => f.endsWith(".json"))
-    .sort()
-    .map((file) => ({ file, doc: JSON.parse(readFileSync(`${VECTORS}${kind}/${file}`, "utf8")) as Json }));
-}
+export { files };
 
 export function cases(kind: string): Case[] {
   const out: Case[] = [];

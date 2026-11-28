@@ -1,11 +1,8 @@
-import { readdirSync, readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { decode, encode, same } from "../src/cbor.js";
 import { type Diag, hexToBytes, parse, patternCount, refs } from "../src/diag.js";
+import { files } from "../src/files.js";
 import { render } from "../src/json.js";
-
-const VECTORS = fileURLToPath(new URL("../../../../../vectors/", import.meta.url));
 
 type Json = Record<string, unknown>;
 type Case = { ctx: string; c: Json; types: Record<string, string | Json>; client: boolean };
@@ -13,8 +10,7 @@ type Case = { ctx: string; c: Json; types: Record<string, string | Json>; client
 function cases(kind: string): Case[] {
   const seen = new Set<string>();
   const out: Case[] = [];
-  for (const file of readdirSync(VECTORS + kind).filter((f) => f.endsWith(".json")).sort()) {
-    const doc = JSON.parse(readFileSync(VECTORS + kind + "/" + file, "utf8")) as Json;
+  for (const { file, doc } of files(kind)) {
     expect(doc.group, `${kind}/${file}: group`).toBe(file.replace(/\.json$/, ""));
     for (const c of doc.cases as Json[]) {
       const id = c.id as string;
