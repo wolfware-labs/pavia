@@ -17,7 +17,7 @@ mod json;
 
 /// Limits a data-section decoder enforces on input from the peer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DecodeLimits {
+pub struct DataLimits {
   /// How deep a value may nest (§12.3, the same limit as headers in §5.4.1). The outermost array
   /// or map has depth 1 and every one inside it adds one; other items, tags included, add nothing.
   /// A run of tags directly around one item holds at most this many tags, so it cannot recurse
@@ -25,14 +25,14 @@ pub struct DecodeLimits {
   pub max_depth: usize,
 }
 
-impl Default for DecodeLimits {
+impl Default for DataLimits {
   /// A depth of 16, the protocol default.
   fn default() -> Self {
     Self { max_depth: 16 }
   }
 }
 
-impl DecodeLimits {
+impl DataLimits {
   /// Whether a decoder with these limits accepts `value`: it nests at most `max_depth` deep and no
   /// run of tags in it holds more than `max_depth` tags, the rules [`decode`] applies. An encoder
   /// checks this to refuse a value that every receiver would refuse.
@@ -132,7 +132,7 @@ pub enum DecodeError {
   /// Bytes follow the single item.
   #[error("bytes after the data section's value")]
   TrailingBytes,
-  /// The value nests deeper than [`DecodeLimits::max_depth`].
+  /// The value nests deeper than [`DataLimits::max_depth`].
   #[error("data section nests deeper than the depth limit")]
   TooDeep,
   /// A `json` data section that is not valid UTF-8 (§12.3).
@@ -162,7 +162,7 @@ pub enum EncodeError {
 ///
 /// Returns a [`DecodeError`] for input that is not exactly one value of `codec` within `limits`,
 /// or `json` that breaks the rules of §12.3.
-pub fn decode(data: &[u8], codec: Codec, limits: &DecodeLimits) -> Result<Value, DecodeError> {
+pub fn decode(data: &[u8], codec: Codec, limits: &DataLimits) -> Result<Value, DecodeError> {
   match codec {
     Codec::Cbor => cbor::decode(data, limits.max_depth),
     Codec::Json => json::decode(data, limits.max_depth),

@@ -87,7 +87,7 @@ use crate::stream::call::{CallState, Step};
 use crate::stream::ids::{self, Admitted, StreamIds};
 use crate::stream::{CONTROL, Role, Shape, Side};
 use crate::wire::envelope;
-use crate::wire::header::DecodeLimits;
+use crate::wire::header::HeaderLimits;
 use crate::wire::varint;
 
 mod config;
@@ -419,7 +419,7 @@ pub struct Session {
   local: Side,
   now: Instant,
   config: ValidConfig,
-  limits: DecodeLimits,
+  limits: HeaderLimits,
   calls: Calls,
   state: State,
   outputs: VecDeque<Output>,
@@ -435,7 +435,7 @@ impl Session {
       local: Side::Server,
       now,
       config: config.clone(),
-      limits: DecodeLimits::default(),
+      limits: HeaderLimits::default(),
       calls: Calls {
         ids: StreamIds::new(Side::Server),
         open: HashMap::new(),
@@ -949,7 +949,7 @@ impl Session {
 /// The client's header limit: HELLO does not carry one, so it is the §5.4.1 default, whatever
 /// limit this session reads headers with.
 fn peer_max_header() -> usize {
-  DecodeLimits::default().max_size
+  HeaderLimits::default().max_size
 }
 
 fn call_error(code: StatusCode, msg: String, nx: bool) -> CallError {

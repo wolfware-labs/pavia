@@ -16,7 +16,7 @@ use crate::registry::{CloseCode, StatusCode};
 use crate::session_id::SessionId;
 use crate::stream::Side;
 use crate::wire::envelope::{self, MAX_FRAME_FLOOR};
-use crate::wire::header::DecodeLimits;
+use crate::wire::header::HeaderLimits;
 use crate::wire::varint;
 
 trait Feed {
@@ -82,7 +82,7 @@ fn frames(message: &Bytes) -> Vec<(u64, Frame)> {
     .map(|ws_frame| {
       (
         ws_frame.stream_id,
-        Frame::from_raw(&ws_frame.frame, &DecodeLimits::default()).unwrap(),
+        Frame::from_raw(&ws_frame.frame, &HeaderLimits::default()).unwrap(),
       )
     })
     .collect()

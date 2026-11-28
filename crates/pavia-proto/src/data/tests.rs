@@ -1,14 +1,14 @@
 use pavia_vectors::hex;
 use proptest::prelude::*;
 
-use super::{Codec, DecodeError, DecodeLimits, EncodeError, Value, check, encode};
+use super::{Codec, DataLimits, DecodeError, EncodeError, Value, check, encode};
 use crate::error::{DataSection, ErrorStatus, Outcome, ProtocolError};
 use crate::registry::StatusCode;
 
 const MAX_DEPTH: usize = 16;
 
 fn decode(data: &[u8], codec: Codec) -> Result<Value, DecodeError> {
-  super::decode(data, codec, &DecodeLimits::default())
+  super::decode(data, codec, &DataLimits::default())
 }
 
 fn text(value: impl Into<String>) -> Value {
@@ -245,7 +245,7 @@ fn limits_nesting_depth_in_both_codecs() {
 
 #[test]
 fn takes_the_depth_limit_from_the_caller() {
-  let limits = DecodeLimits { max_depth: 2 };
+  let limits = DataLimits { max_depth: 2 };
   assert!(super::decode(&nested_cbor(2), Codec::Cbor, &limits).is_ok());
   assert_eq!(
     super::decode(&nested_cbor(3), Codec::Cbor, &limits),
@@ -256,7 +256,7 @@ fn takes_the_depth_limit_from_the_caller() {
     super::decode(nested_json(3).as_bytes(), Codec::Json, &limits),
     Err(DecodeError::TooDeep)
   );
-  assert_eq!(DecodeLimits::default().max_depth, MAX_DEPTH);
+  assert_eq!(DataLimits::default().max_depth, MAX_DEPTH);
 }
 
 fn nested_values() -> Vec<Value> {
@@ -275,7 +275,7 @@ fn nested_values() -> Vec<Value> {
 #[test]
 fn admits_exactly_what_the_decoders_accept() {
   for max_depth in 0..=3 {
-    let limits = DecodeLimits { max_depth };
+    let limits = DataLimits { max_depth };
     for value in nested_values() {
       for codec in [Codec::Cbor, Codec::Json] {
         let mut out = Vec::new();

@@ -1,10 +1,10 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use pavia_proto::wire::header::{DecodeLimits, EncodeError, decode, encode};
+use pavia_proto::wire::header::{HeaderLimits, EncodeError, decode, encode};
 
 fuzz_target!(|data: &[u8]| {
-  let limits = DecodeLimits::default();
+  let limits = HeaderLimits::default();
   let Ok(Some(header)) = decode(data, &limits) else {
     return;
   };

@@ -7,7 +7,7 @@ use crate::error::{Outcome, ProtocolError};
 use crate::registry::CloseCode;
 use crate::wire::frame::Frame as RawFrame;
 use crate::wire::frame::{FrameDecoder, take_frame};
-use crate::wire::header::{self, DecodeLimits, Value};
+use crate::wire::header::{self, HeaderLimits, Value};
 
 fn raw(frame_type: u8, entries: &[(Value<'_>, Value<'_>)], data: &[u8]) -> RawFrame {
   let mut header = Vec::new();
@@ -23,7 +23,7 @@ fn raw(frame_type: u8, entries: &[(Value<'_>, Value<'_>)], data: &[u8]) -> RawFr
 }
 
 fn typed(raw: &RawFrame) -> Result<Frame, FrameError> {
-  Frame::from_raw(raw, &DecodeLimits::default())
+  Frame::from_raw(raw, &HeaderLimits::default())
 }
 
 fn field_error(raw: &RawFrame) -> FieldError {
@@ -951,7 +951,7 @@ proptest! {
   fn writes_the_same_header_bytes_as_the_deterministic_encoder(frame in any_frame()) {
     prop_assume!(!matches!(frame, Frame::Extension(_)));
     let header = raw_frame(&encoded(&frame)).header;
-    if let Some(entries) = header::decode(&header, &DecodeLimits::default()).unwrap() {
+    if let Some(entries) = header::decode(&header, &HeaderLimits::default()).unwrap() {
       let mut reference = Vec::new();
       header::encode(&entries, &mut reference).unwrap();
       prop_assert_eq!(header.as_ref(), reference.as_slice());

@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use pavia_proto::data::{self, Codec, DecodeLimits, Value};
+use pavia_proto::data::{self, Codec, DataLimits, Value};
 use pavia_proto::registry::StatusCode;
 use pavia_proto::session::{Answer, Session};
 use tokio::sync::oneshot;
@@ -81,7 +81,7 @@ impl Outgoing {
 
 fn decoded(answer: Answer, codec: Codec) -> Result<Value, CallError> {
   let decode = |data: &[u8], section: &str| {
-    data::decode(data, codec, &DecodeLimits::default()).map_err(|_| {
+    data::decode(data, codec, &DataLimits::default()).map_err(|_| {
       CallError::new(
         StatusCode::Internal,
         format!("the client's {section} does not decode"),

@@ -115,7 +115,7 @@ fn encoded_for_ordering(value: &Value<'_>) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
   use super::*;
-  use crate::wire::header::{DecodeLimits, decode};
+  use crate::wire::header::{HeaderLimits, decode};
   use proptest::prelude::*;
   use std::assert_matches;
 
@@ -257,7 +257,7 @@ mod tests {
     fn round_trips_any_header(header in proptest::collection::vec((any_value(), any_value()), 0..6)) {
       let mut first = Vec::new();
       prop_assume!(encode(&header, &mut first).is_ok());
-      let decoded = decode(&first, &DecodeLimits::default()).unwrap().unwrap();
+      let decoded = decode(&first, &HeaderLimits::default()).unwrap().unwrap();
       prop_assert_eq!(encoded(&decoded), first);
     }
   }

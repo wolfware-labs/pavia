@@ -60,7 +60,7 @@ pub(crate) use self::write::{NEGATIVE, SIMPLE, TAG};
   expect(unused_imports, reason = "the typed frame model uses the module paths directly")
 )]
 pub use self::{
-  decode::{DecodeError, DecodeLimits, decode},
+  decode::{DecodeError, HeaderLimits, decode},
   encode::{EncodeError, encode},
 };
 
@@ -126,9 +126,9 @@ mod tests {
       for case in doc["cases"].as_array().unwrap() {
         let id = case["id"].as_str().unwrap();
         let bytes = hex(case["hex"].as_str().unwrap());
-        let defaults = DecodeLimits::default();
+        let defaults = HeaderLimits::default();
         let limit = |key: &str, default: usize| case[key].as_u64().map_or(default, |n| n as usize);
-        let limits = DecodeLimits {
+        let limits = HeaderLimits {
           max_size: limit("max_size", defaults.max_size),
           max_depth: limit("max_depth", defaults.max_depth),
         };

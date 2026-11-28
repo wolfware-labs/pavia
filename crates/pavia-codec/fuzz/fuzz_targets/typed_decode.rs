@@ -3,7 +3,7 @@
 use libfuzzer_sys::fuzz_target;
 use pavia_codec::{decode, encode};
 use pavia_contract::schema::{Definition, Enum, Field, Primitive, Struct, Type, Types, Variant};
-use pavia_proto::data::{Codec, DecodeLimits};
+use pavia_proto::data::{Codec, DataLimits};
 
 fn schema() -> (Type, Types) {
   let mut fields: Vec<Field> = Primitive::ALL
@@ -36,11 +36,11 @@ fuzz_target!(|data: &[u8]| {
   };
   let codec = if selector % 2 == 0 { Codec::Cbor } else { Codec::Json };
   let (ty, types) = schema();
-  let limits = DecodeLimits::default();
+  let limits = DataLimits::default();
   let Ok(value) = decode(&ty, &types, data, codec, &limits) else {
     return;
   };
-  let first = encode(&ty, &types, &value, codec, &DecodeLimits::default()).expect("a decoded value encodes");
+  let first = encode(&ty, &types, &value, codec, &DataLimits::default()).expect("a decoded value encodes");
   let again = decode(&ty, &types, &first, codec, &limits).expect("encoder output decodes");
-  assert_eq!(encode(&ty, &types, &again, codec, &DecodeLimits::default()).expect("re-encoding succeeds"), first);
+  assert_eq!(encode(&ty, &types, &again, codec, &DataLimits::default()).expect("re-encoding succeeds"), first);
 });

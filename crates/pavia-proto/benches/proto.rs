@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use bytes::Bytes;
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
-use pavia_proto::data::{self, Codec, DecodeLimits, Value};
+use pavia_proto::data::{self, Codec, DataLimits, Value};
 use pavia_proto::registry::CloseCode;
 use pavia_proto::session::{Command, Config, Input, Output, Session, ValidConfig};
 use pavia_proto::session_id::SessionId;
@@ -74,7 +74,7 @@ fn orders() -> Value {
 
 fn data_codecs(c: &mut Criterion) {
   let value = orders();
-  let limits = DecodeLimits::default();
+  let limits = DataLimits::default();
   for codec in [Codec::Cbor, Codec::Json] {
     let mut encoded = Vec::new();
     data::encode(&value, codec, &mut encoded).expect("the value encodes");

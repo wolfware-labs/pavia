@@ -17,7 +17,7 @@ use std::sync::Arc;
 use bytes::Bytes;
 use futures_util::FutureExt;
 use pavia_proto::caps::Capability;
-use pavia_proto::data::{self, Codec, DecodeLimits, Value};
+use pavia_proto::data::{self, Codec, DataLimits, Value};
 use pavia_proto::frame::{Auth, Call, MetaValue};
 use pavia_proto::registry::{CloseCode, StatusCode};
 use pavia_proto::session::{Command, Config as SessionConfig, Ending, Input, Output, Session};
@@ -338,7 +338,7 @@ fn validate_call<'m>(
 }
 
 fn arguments(data: &Bytes, codec: Codec, handler: &Handler) -> Result<Vec<Value>, Refusal> {
-  let arguments = match data::decode(data, codec, &DecodeLimits::default()) {
+  let arguments = match data::decode(data, codec, &DataLimits::default()) {
     Ok(Value::Array(arguments)) => arguments,
     Ok(_) => return Err(Refusal::new(StatusCode::InvalidArgument, "arguments are not an array")),
     Err(_) => return Err(Refusal::new(StatusCode::InvalidArgument, "arguments do not decode")),

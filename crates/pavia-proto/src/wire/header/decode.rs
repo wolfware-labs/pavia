@@ -1,7 +1,7 @@
 //! Decoding a header section: exactly one CBOR map, checked against the rules of §5.4.1.
 //!
 //! [`decode`] checks the size before it parses and the depth while it descends, so a header from
-//! the peer cannot make it recurse or allocate past its [`DecodeLimits`]. Text and byte strings in
+//! the peer cannot make it recurse or allocate past its [`HeaderLimits`]. Text and byte strings in
 //! the result borrow from the input.
 
 use super::Value;
@@ -14,7 +14,7 @@ use thiserror::Error;
 /// PROTOCOL_ERROR.
 #[derive(Debug, Error)]
 pub enum DecodeError {
-  /// The header is longer than [`DecodeLimits::max_size`]. It is checked before any parsing.
+  /// The header is longer than [`HeaderLimits::max_size`]. It is checked before any parsing.
   #[error("header is {actual_size} bytes, limit is {max_size}")]
   TooLarge {
     /// The header's length in bytes.
@@ -22,7 +22,7 @@ pub enum DecodeError {
     /// The limit it is over, in bytes.
     max_size: usize,
   },
-  /// Arrays and maps nest deeper than [`DecodeLimits::max_depth`], in a key or a value.
+  /// Arrays and maps nest deeper than [`HeaderLimits::max_depth`], in a key or a value.
   #[error("header is nested deeper than the depth limit")]
   TooDeep,
   /// The header's outermost item is not a map.
@@ -50,7 +50,7 @@ pub enum DecodeError {
 
 /// Limits the header decoder enforces on input from the peer (§5.4.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DecodeLimits {
+pub struct HeaderLimits {
   /// The longest header accepted, in bytes.
   pub max_size: usize,
   /// How deep arrays and maps may nest. The header map has depth 1 and every array or map inside
@@ -58,7 +58,7 @@ pub struct DecodeLimits {
   pub max_depth: usize,
 }
 
-impl Default for DecodeLimits {
+impl Default for HeaderLimits {
   /// 16 KiB (16,384 bytes) and a depth of 16, the protocol defaults (§16).
   fn default() -> Self {
     Self {
@@ -87,7 +87,7 @@ enum Key<'a> {
 ///
 /// Returns a [`DecodeError`] for a header that is not exactly one CBOR map within `limits`, or
 /// that holds an indefinite length, a tag or a duplicate key.
-pub fn decode<'a>(header: &'a [u8], limits: &DecodeLimits) -> Result<Option<Vec<(Value<'a>, Value<'a>)>>, DecodeError> {
+pub fn decode<'a>(header: &'a [u8], limits: &HeaderLimits) -> Result<Option<Vec<(Value<'a>, Value<'a>)>>, DecodeError> {
   if header.is_empty() {
     return Ok(None);
   }
@@ -268,20 +268,20 @@ mod tests {
 
   #[test]
   fn accepts_empty_map() {
-    let result = decode(&[0xA0], &DecodeLimits::default());
+    let result = decode(&[0xA0], &HeaderLimits::default());
     assert_matches!(result, Ok(Some(_)));
   }
 
   #[test]
   fn accepts_empty_header() {
-    let result = decode(&[], &DecodeLimits::default());
+    let result = decode(&[], &HeaderLimits::default());
     assert_matches!(result, Ok(None));
   }
 
   #[test]
   fn decodes_header_into_values() {
     let content = [0xa2, 0x05, 0x00, 0x02, 0x62, 0x68, 0x69];
-    let result = decode(&content, &DecodeLimits::default()).unwrap();
+    let result = decode(&content, &HeaderLimits::default()).unwrap();
     assert_eq!(
       result,
       Some(vec![
@@ -297,7 +297,7 @@ mod tests {
       0xa1, 0x19, 0x13, 0x88, 0x8b, 0x18, 0x0e, 0x20, 0x41, 0x61, 0x61, 0x61, 0x81, 0x00, 0xa1, 0x00, 0x00, 0xf5, 0xf6, 0xf7,
       0xf8, 0x20, 0xf9, 0x3e, 0x00,
     ];
-    let result = decode(&content, &DecodeLimits::default()).unwrap();
+    let result = decode(&content, &HeaderLimits::default()).unwrap();
     assert_eq!(
       result,
       Some(vec![(
@@ -325,7 +325,7 @@ mod tests {
       0xa2, 0x00, 0x1b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01, 0x3b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
       0xff,
     ];
-    let result = decode(&content, &DecodeLimits::default()).unwrap();
+    let result = decode(&content, &HeaderLimits::default()).unwrap();
     assert_eq!(
       result,
       Some(vec![
@@ -338,7 +338,7 @@ mod tests {
   #[test]
   fn borrows_text_from_input() {
     let content = [0xa1, 0x00, 0x62, 0x68, 0x69];
-    let Ok(Some(entries)) = decode(&content, &DecodeLimits::default()) else {
+    let Ok(Some(entries)) = decode(&content, &HeaderLimits::default()) else {
       panic!("expected a map");
     };
     let Value::Text(text) = entries[0].1 else {
@@ -349,7 +349,7 @@ mod tests {
 
   #[test]
   fn rejects_duplicate_negative_key() {
-    let result = decode(&[0xa2, 0x20, 0x00, 0x38, 0x00, 0x00], &DecodeLimits::default());
+    let result = decode(&[0xa2, 0x20, 0x00, 0x38, 0x00, 0x00], &HeaderLimits::default());
     assert_matches!(result, Err(DecodeError::DuplicateKey));
   }
 
@@ -357,75 +357,75 @@ mod tests {
   fn rejects_huge_declared_length_without_allocating_it() {
     let result = decode(
       &[0xa1, 0x00, 0x9b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff],
-      &DecodeLimits::default(),
+      &HeaderLimits::default(),
     );
     assert_matches!(result, Err(DecodeError::Malformed));
   }
 
   #[test]
   fn rejects_array_at_top_level() {
-    let result = decode(&[0x80], &DecodeLimits::default());
+    let result = decode(&[0x80], &HeaderLimits::default());
     assert_matches!(result, Err(DecodeError::NotAMap));
   }
 
   #[test]
   fn rejects_trailing_byte_after_map() {
-    let result = decode(&[0xa0, 0x00], &DecodeLimits::default());
+    let result = decode(&[0xa0, 0x00], &HeaderLimits::default());
     assert_matches!(result, Err(DecodeError::TrailingBytes));
   }
 
   #[test]
   fn rejects_truncated_map() {
-    let result = decode(&[0xa2, 0x01, 0x00], &DecodeLimits::default());
+    let result = decode(&[0xa2, 0x01, 0x00], &HeaderLimits::default());
     assert_matches!(result, Err(DecodeError::Malformed));
   }
 
   #[test]
   fn rejects_indefinite_map() {
-    let result = decode(&[0xbf, 0xff], &DecodeLimits::default());
+    let result = decode(&[0xbf, 0xff], &HeaderLimits::default());
     assert_matches!(result, Err(DecodeError::IndefiniteLength));
   }
 
   #[test]
   fn rejects_indefinite_array_inside_value() {
-    let result = decode(&[0xa1, 0x01, 0x9f, 0xff], &DecodeLimits::default());
+    let result = decode(&[0xa1, 0x01, 0x9f, 0xff], &HeaderLimits::default());
     assert_matches!(result, Err(DecodeError::IndefiniteLength));
   }
 
   #[test]
   fn rejects_indefinite_text_inside_value() {
-    let result = decode(&[0xa1, 0x01, 0x7f, 0xff], &DecodeLimits::default());
+    let result = decode(&[0xa1, 0x01, 0x7f, 0xff], &HeaderLimits::default());
     assert_matches!(result, Err(DecodeError::IndefiniteLength));
   }
 
   #[test]
   fn rejects_indefinite_item_under_unknown_key() {
     let content = header_with_unknown_key_value(&[0x9f, 0xff]);
-    let result = decode(&content, &DecodeLimits::default());
+    let result = decode(&content, &HeaderLimits::default());
     assert_matches!(result, Err(DecodeError::IndefiniteLength));
   }
 
   #[test]
   fn rejects_tag_inside_value() {
-    let result = decode(&[0xa1, 0x01, 0xc1, 0x00], &DecodeLimits::default());
+    let result = decode(&[0xa1, 0x01, 0xc1, 0x00], &HeaderLimits::default());
     assert_matches!(result, Err(DecodeError::Tag));
   }
 
   #[test]
   fn rejects_tag_as_key() {
-    let result = decode(&[0xa1, 0xc1, 0x00, 0x00], &DecodeLimits::default());
+    let result = decode(&[0xa1, 0xc1, 0x00, 0x00], &HeaderLimits::default());
     assert_matches!(result, Err(DecodeError::Tag));
   }
 
   #[test]
   fn accepts_two_distinct_keys() {
-    let result = decode(&[0xa2, 0x01, 0x00, 0x02, 0x00], &DecodeLimits::default());
+    let result = decode(&[0xa2, 0x01, 0x00, 0x02, 0x00], &HeaderLimits::default());
     assert_matches!(result, Ok(Some(_)));
   }
 
   #[test]
   fn rejects_duplicate_key() {
-    let result = decode(&[0xa2, 0x01, 0x00, 0x01, 0x00], &DecodeLimits::default());
+    let result = decode(&[0xa2, 0x01, 0x00, 0x01, 0x00], &HeaderLimits::default());
     assert_matches!(result, Err(DecodeError::DuplicateKey));
   }
 
@@ -433,88 +433,88 @@ mod tests {
   fn rejects_duplicate_unknown_key() {
     let result = decode(
       &[0xa2, 0x19, 0x13, 0x88, 0x00, 0x19, 0x13, 0x88, 0x00],
-      &DecodeLimits::default(),
+      &HeaderLimits::default(),
     );
     assert_matches!(result, Err(DecodeError::DuplicateKey));
   }
 
   #[test]
   fn rejects_duplicate_key_with_non_shortest_encoding() {
-    let result = decode(&[0xa2, 0x0e, 0x00, 0x18, 0x0e, 0x00], &DecodeLimits::default());
+    let result = decode(&[0xa2, 0x0e, 0x00, 0x18, 0x0e, 0x00], &HeaderLimits::default());
     assert_matches!(result, Err(DecodeError::DuplicateKey));
   }
 
   #[test]
   fn rejects_duplicate_key_in_nested_map() {
-    let result = decode(&[0xa1, 0x01, 0xa2, 0x01, 0x00, 0x01, 0x00], &DecodeLimits::default());
+    let result = decode(&[0xa1, 0x01, 0xa2, 0x01, 0x00, 0x01, 0x00], &HeaderLimits::default());
     assert_matches!(result, Err(DecodeError::DuplicateKey));
   }
 
   #[test]
   fn rejects_duplicate_text_key() {
-    let result = decode(&[0xa2, 0x61, 0x61, 0x00, 0x61, 0x61, 0x00], &DecodeLimits::default());
+    let result = decode(&[0xa2, 0x61, 0x61, 0x00, 0x61, 0x61, 0x00], &HeaderLimits::default());
     assert_matches!(result, Err(DecodeError::DuplicateKey));
   }
 
   #[test]
   fn rejects_duplicate_raw_key() {
-    let result = decode(&[0xa2, 0xf5, 0x00, 0xf5, 0x00], &DecodeLimits::default());
+    let result = decode(&[0xa2, 0xf5, 0x00, 0xf5, 0x00], &HeaderLimits::default());
     assert_matches!(result, Err(DecodeError::DuplicateKey));
   }
 
   #[test]
   fn accepts_same_key_in_parent_and_nested_map() {
-    let result = decode(&[0xa1, 0x01, 0xa1, 0x01, 0x00], &DecodeLimits::default());
+    let result = decode(&[0xa1, 0x01, 0xa1, 0x01, 0x00], &HeaderLimits::default());
     assert_matches!(result, Ok(Some(_)));
   }
 
   #[test]
   fn accepts_text_and_bytes_keys_with_same_content() {
-    let result = decode(&[0xa2, 0x61, 0x61, 0x00, 0x41, 0x61, 0x00], &DecodeLimits::default());
+    let result = decode(&[0xa2, 0x61, 0x61, 0x00, 0x41, 0x61, 0x00], &HeaderLimits::default());
     assert_matches!(result, Ok(Some(_)));
   }
 
   #[test]
   fn accepts_positive_and_negative_keys_with_same_magnitude() {
-    let result = decode(&[0xa2, 0x01, 0x00, 0x20, 0x00], &DecodeLimits::default());
+    let result = decode(&[0xa2, 0x01, 0x00, 0x20, 0x00], &HeaderLimits::default());
     assert_matches!(result, Ok(Some(_)));
   }
 
   #[test]
   fn accepts_depth_16() {
     let content = header_with_depth(16);
-    let result = decode(&content, &DecodeLimits::default());
+    let result = decode(&content, &HeaderLimits::default());
     assert_matches!(result, Ok(Some(_)));
   }
 
   #[test]
   fn rejects_depth_17() {
     let content = header_with_depth(17);
-    let result = decode(&content, &DecodeLimits::default());
+    let result = decode(&content, &HeaderLimits::default());
     assert_matches!(result, Err(DecodeError::TooDeep));
   }
 
   #[test]
   fn rejects_depth_17_under_unknown_key() {
     let content = header_with_depth_under_unknown_key(17);
-    let result = decode(&content, &DecodeLimits::default());
+    let result = decode(&content, &HeaderLimits::default());
     assert_matches!(result, Err(DecodeError::TooDeep));
   }
 
   #[test]
   fn rejects_empty_map_with_zero_depth_limit() {
-    let limits = DecodeLimits {
+    let limits = HeaderLimits {
       max_depth: 0,
-      ..DecodeLimits::default()
+      ..HeaderLimits::default()
     };
     assert_matches!(decode(&[0xa0], &limits), Err(DecodeError::TooDeep));
   }
 
   #[test]
   fn rejects_depth_above_custom_limit() {
-    let limits = DecodeLimits {
+    let limits = HeaderLimits {
       max_depth: 3,
-      ..DecodeLimits::default()
+      ..HeaderLimits::default()
     };
     let content = header_with_depth(3);
     assert_matches!(decode(&content, &limits), Ok(Some(_)));
@@ -524,9 +524,9 @@ mod tests {
 
   #[test]
   fn does_not_add_depth_across_siblings() {
-    let limits = DecodeLimits {
+    let limits = HeaderLimits {
       max_depth: 3,
-      ..DecodeLimits::default()
+      ..HeaderLimits::default()
     };
     let result = decode(&[0xa1, 0x01, 0x83, 0x80, 0x80, 0x80], &limits);
     assert_matches!(result, Ok(Some(_)));
@@ -537,21 +537,21 @@ mod tests {
     let mut bytes = vec![0xa1];
     bytes.extend(std::iter::repeat_n(0x81, 15));
     bytes.extend([0x80, 0x00]);
-    let result = decode(&bytes, &DecodeLimits::default());
+    let result = decode(&bytes, &HeaderLimits::default());
     assert_matches!(result, Err(DecodeError::TooDeep));
   }
 
   #[test]
   fn accepts_header_at_size_limit() {
     let content = header_of_size(16384);
-    let result = decode(&content, &DecodeLimits::default());
+    let result = decode(&content, &HeaderLimits::default());
     assert_matches!(result, Ok(Some(_)));
   }
 
   #[test]
   fn rejects_header_above_size_limit() {
     let content = header_of_size(16385);
-    let result = decode(&content, &DecodeLimits::default());
+    let result = decode(&content, &HeaderLimits::default());
     assert_matches!(
       result,
       Err(DecodeError::TooLarge {
@@ -563,73 +563,73 @@ mod tests {
 
   #[test]
   fn checks_size_before_parsing() {
-    let result = decode(&[0xff; 16385], &DecodeLimits::default());
+    let result = decode(&[0xff; 16385], &HeaderLimits::default());
     assert_matches!(result, Err(DecodeError::TooLarge { .. }));
   }
 
   #[test]
   fn ignores_unknown_key() {
-    let result = decode(&[0xa2, 0x19, 0x13, 0x88, 0x01, 0x02, 0x61, 0x78], &DecodeLimits::default());
+    let result = decode(&[0xa2, 0x19, 0x13, 0x88, 0x01, 0x02, 0x61, 0x78], &HeaderLimits::default());
     assert_matches!(result, Ok(Some(_)));
   }
 
   #[test]
   fn accepts_keys_out_of_order() {
-    let result = decode(&[0xa2, 0x02, 0x00, 0x01, 0x00], &DecodeLimits::default());
+    let result = decode(&[0xa2, 0x02, 0x00, 0x01, 0x00], &HeaderLimits::default());
     assert_matches!(result, Ok(Some(_)));
   }
 
   #[test]
   fn accepts_non_shortest_key() {
-    let result = decode(&[0xa2, 0x18, 0x0e, 0x00, 0x02, 0x00], &DecodeLimits::default());
+    let result = decode(&[0xa2, 0x18, 0x0e, 0x00, 0x02, 0x00], &HeaderLimits::default());
     assert_matches!(result, Ok(Some(_)));
   }
 
   #[test]
   fn accepts_half_float_value() {
     let content = header_with_unknown_key_value(&[0xf9, 0x3c, 0x00]);
-    let result = decode(&content, &DecodeLimits::default());
+    let result = decode(&content, &HeaderLimits::default());
     assert_matches!(result, Ok(Some(_)));
   }
 
   #[test]
   fn accepts_one_byte_simple_value() {
     let content = header_with_unknown_key_value(&[0xe0]);
-    let result = decode(&content, &DecodeLimits::default());
+    let result = decode(&content, &HeaderLimits::default());
     assert_matches!(result, Ok(Some(_)));
   }
 
   #[test]
   fn accepts_two_byte_simple_value() {
     let content = header_with_unknown_key_value(&[0xf8, 0x20]);
-    let result = decode(&content, &DecodeLimits::default());
+    let result = decode(&content, &HeaderLimits::default());
     assert_matches!(result, Ok(Some(_)));
   }
 
   #[test]
   fn accepts_simple_value_followed_by_another_entry() {
-    let result = decode(&[0xa2, 0x19, 0x13, 0x88, 0xe0, 0x01, 0x00], &DecodeLimits::default());
+    let result = decode(&[0xa2, 0x19, 0x13, 0x88, 0xe0, 0x01, 0x00], &HeaderLimits::default());
     assert_matches!(result, Ok(Some(_)));
   }
 
   #[test]
   fn rejects_simple_value_with_invalid_two_byte_encoding() {
     let content = header_with_unknown_key_value(&[0xf8, 0x10]);
-    let result = decode(&content, &DecodeLimits::default());
+    let result = decode(&content, &HeaderLimits::default());
     assert_matches!(result, Err(DecodeError::Malformed));
   }
 
   #[test]
   fn rejects_truncated_two_byte_simple_value() {
     let content = header_with_unknown_key_value(&[0xf8]);
-    let result = decode(&content, &DecodeLimits::default());
+    let result = decode(&content, &HeaderLimits::default());
     assert_matches!(result, Err(DecodeError::Malformed));
   }
 
   #[test]
   fn rejects_reserved_additional_info() {
     let content = header_with_unknown_key_value(&[0x1c]);
-    let result = decode(&content, &DecodeLimits::default());
+    let result = decode(&content, &HeaderLimits::default());
     assert_matches!(result, Err(DecodeError::Malformed));
   }
 }

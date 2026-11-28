@@ -5,7 +5,7 @@ use bytes::{BufMut, Bytes};
 use super::fields::{self, Bad, Entries, Fields, MapBody, Problem, encode_map, entry_count};
 use super::*;
 use crate::wire::frame::{Frame as RawFrame, payload_length, put_prefix};
-use crate::wire::header::{self, DecodeLimits, Measure, Out, Sink};
+use crate::wire::header::{self, HeaderLimits, Measure, Out, Sink};
 
 impl Frame {
   /// Builds a typed frame from a raw one. Unknown header keys are ignored (§5.4.1) and so are the
@@ -22,7 +22,7 @@ impl Frame {
   ///
   /// Every error converts into the
   /// [`ProtocolError`](crate::error::ProtocolError) the session acts on.
-  pub(crate) fn from_raw(raw: &RawFrame, limits: &DecodeLimits) -> Result<Self, FrameError> {
+  pub(crate) fn from_raw(raw: &RawFrame, limits: &HeaderLimits) -> Result<Self, FrameError> {
     let Ok(frame_type) = FrameType::try_from(raw.frame_type) else {
       return if raw.frame_type >= 0x80 {
         Ok(Self::Extension(Extension {
