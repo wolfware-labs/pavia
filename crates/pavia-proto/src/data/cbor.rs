@@ -23,8 +23,8 @@ pub(super) fn decode(data: &[u8], max_depth: usize) -> Result<Value, DecodeError
   Ok(value)
 }
 
-pub(super) fn encode(value: &Value, out: &mut impl BufMut) -> Result<(), EncodeError> {
-  check(value)?;
+pub(super) fn encode(value: &Value, max_depth: usize, out: &mut impl BufMut) -> Result<(), EncodeError> {
+  check(value, max_depth)?;
   write(value, &mut Out(out));
   Ok(())
 }
@@ -164,15 +164,36 @@ fn capacity_for(decoder: &Decoder<'_>, length: Option<u64>, bytes_per_item: u64)
   Ok(usize::try_from(length.min(MAX_PREALLOCATED)).unwrap_or(0))
 }
 
-pub(super) fn check(value: &Value) -> Result<(), EncodeError> {
+/// Refuses a reserved simple value, and a value past `max_depth` in arrays and maps or in tags on a
+/// path, as [`decode`] counts them, in one walk that stops at the first level past the limit.
+pub(super) fn check(value: &Value, max_depth: usize) -> Result<(), EncodeError> {
+  check_at(value, Path::default(), max_depth)
+}
+
+fn check_at(value: &Value, path: Path, max_depth: usize) -> Result<(), EncodeError> {
+  let too_deep = |_| EncodeError::TooDeep;
   match value {
     Value::Simple(20..=31) => Err(EncodeError::ReservedSimpleValue),
-    Value::Array(items) => items.iter().try_for_each(check),
-    Value::Map(entries) => entries.iter().try_for_each(|(key, value)| {
-      check(key)?;
-      check(value)
-    }),
-    Value::Tag(_, item) => check(item),
+    Value::Array(items) => {
+      let inner = nested(path, max_depth).map_err(too_deep)?;
+      items.iter().try_for_each(|item| check_at(item, inner, max_depth))
+    }
+    Value::Map(entries) => {
+      let inner = nested(path, max_depth).map_err(too_deep)?;
+      entries.iter().try_for_each(|(key, value)| {
+        check_at(key, inner, max_depth)?;
+        check_at(value, inner, max_depth)
+      })
+    }
+    Value::Tag(_, item) if path.tags < max_depth => check_at(
+      item,
+      Path {
+        tags: path.tags + 1,
+        ..path
+      },
+      max_depth,
+    ),
+    Value::Tag(..) => Err(EncodeError::TooDeep),
     _ => Ok(()),
   }
 }

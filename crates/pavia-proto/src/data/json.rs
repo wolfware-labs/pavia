@@ -8,7 +8,7 @@ use std::fmt;
 use bytes::BufMut;
 use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 
-use super::{DecodeError, EncodeError, Value};
+use super::{DataLimits, DecodeError, EncodeError, Value};
 
 const DUPLICATE_KEY: &str = "duplicate object key";
 const TOO_DEEP: &str = "nested deeper than the depth limit";
@@ -31,13 +31,15 @@ pub(super) fn decode(data: &[u8], max_depth: usize) -> Result<Value, DecodeError
   Ok(value)
 }
 
-pub(super) fn encode(value: &Value, out: &mut impl BufMut) -> Result<(), EncodeError> {
-  check(value)?;
-  write(value, &mut JsonOut(out))
+pub(super) fn encode(value: &Value, max_depth: usize, out: &mut impl BufMut) -> Result<(), EncodeError> {
+  check(value, max_depth)?;
+  write(value, &mut JsonOut(out), 0, max_depth)
 }
 
-pub(super) fn check(value: &Value) -> Result<(), EncodeError> {
-  write(value, &mut Discard)
+/// Refuses a value with no JSON form, or nested past `max_depth` in arrays and objects, in one
+/// walk that writes nothing and stops at the first level past the limit.
+pub(super) fn check(value: &Value, max_depth: usize) -> Result<(), EncodeError> {
+  write(value, &mut Discard, 0, max_depth)
 }
 
 /// Where the JSON writer puts its text: a buffer when encoding, nowhere when only checking.
@@ -153,7 +155,11 @@ impl<'de> Visitor<'de> for JsonVisitor {
   }
 }
 
-fn write(value: &Value, out: &mut impl JsonSink) -> Result<(), EncodeError> {
+/// Writes `value`, inside `parent` arrays and objects, refusing one nested past `max_depth`.
+fn write(value: &Value, out: &mut impl JsonSink, parent: usize, max_depth: usize) -> Result<(), EncodeError> {
+  if matches!(value, Value::Array(_) | Value::Map(_)) && parent >= max_depth {
+    return Err(EncodeError::TooDeep);
+  }
   match value {
     Value::Null => out.put(b"null"),
     Value::Bool(b) => out.put(if *b { b"true" } else { b"false" }),
@@ -167,7 +173,7 @@ fn write(value: &Value, out: &mut impl JsonSink) -> Result<(), EncodeError> {
         if index > 0 {
           out.put(b",");
         }
-        write(item, out)?;
+        write(item, out, parent + 1, max_depth)?;
       }
       out.put(b"]");
     }
@@ -186,11 +192,19 @@ fn write(value: &Value, out: &mut impl JsonSink) -> Result<(), EncodeError> {
         }
         write_string(key, out);
         out.put(b":");
-        write(value, out)?;
+        write(value, out, parent + 1, max_depth)?;
       }
       out.put(b"}");
     }
-    Value::Float(_) | Value::Undefined | Value::Bytes(_) | Value::Tag(..) | Value::Simple(_) => {
+    Value::Tag(..) => {
+      let limits = DataLimits { max_depth };
+      return Err(if limits.admits_under(value, parent, 0) {
+        EncodeError::NotJson
+      } else {
+        EncodeError::TooDeep
+      });
+    }
+    Value::Float(_) | Value::Undefined | Value::Bytes(_) | Value::Simple(_) => {
       return Err(EncodeError::NotJson);
     }
   }
