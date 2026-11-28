@@ -203,7 +203,8 @@ impl Handle {
   /// sent: NOT_FOUND once the session has ended, UNIMPLEMENTED for a method the session's method
   /// registry does not declare as a client method, FAILED_PRECONDITION without `server-calls`,
   /// RESOURCE_EXHAUSTED at the client's `max_calls` or for a CALL above its `max_frame`, and
-  /// INVALID_ARGUMENT for another number of arguments than the method's declared params, for
+  /// INVALID_ARGUMENT for a method declared as a notification (§8.2 check 3) or another number of
+  /// arguments than the method's declared params, for
   /// arguments the session codec cannot encode or that nest deeper than the client decodes
   /// (§12.3), or a deadline too far away to count down to. Without `nx`: UNAVAILABLE
   /// when the session ends before the answer, DEADLINE_EXCEEDED, and INTERNAL for a RESULT or an

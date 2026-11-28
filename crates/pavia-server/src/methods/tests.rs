@@ -3,7 +3,7 @@ use pavia_proto::stream::Shape;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use pavia_proto::data::{Codec, Value};
+use pavia_proto::data::{Codec, EncodeError, Value};
 use pavia_proto::error::ErrorStatus;
 use pavia_proto::registry::StatusCode;
 use tokio::sync::mpsc;
@@ -263,6 +263,9 @@ async fn returns_false_and_queues_nothing_for_an_undeclared_method_kind_or_argum
   let (context, mut commands) = context(Codec::Cbor);
   let missing = MethodName::parse("ui/missing").unwrap();
   assert_eq!(context.notify(&missing, vec![Value::Unsigned(50)]).await, Ok(false));
+  let too_deep = (0..16).fold(Value::Null, |item, _| Value::Array(vec![item]));
+  assert_eq!(context.notify(&missing, vec![too_deep.clone()]).await, Ok(false));
+  assert_eq!(context.notify(&progress(), vec![too_deep]).await, Err(EncodeError::TooDeep));
   let confirm = MethodName::parse("ui/confirm").unwrap();
   assert_eq!(context.notify(&confirm, Vec::new()).await, Ok(false));
   assert_eq!(context.notify(&progress(), Vec::new()).await, Ok(false));

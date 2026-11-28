@@ -74,8 +74,9 @@ type Authenticating<'a> = Pin<Box<dyn Future<Output = Result<Principal, AuthFail
 /// call still waiting when the session ends fails with UNAVAILABLE (§8.8). A call or notification
 /// to a client method `methods` does not declare as a method of that kind, or with another number
 /// of arguments than its declared params, is refused before anything is sent: the call fails with
-/// UNIMPLEMENTED or INVALID_ARGUMENT and `nx`, and the notification is dropped with a warning
-/// with the session ID, the method and the reason. That holds for a
+/// `nx`, UNIMPLEMENTED for an undeclared name and INVALID_ARGUMENT for a method declared as a
+/// notification or a wrong count, as a callee answers them (§8.2), and the notification is dropped
+/// with a warning with the session ID, the method and the reason. That holds for a
 /// [`Command::Notify`] sent through the [`Handle`] too, and for one whose data is not an array in
 /// the session codec within the client's limits.
 /// Handlers still running when the session ends are dropped with it, and from that moment the

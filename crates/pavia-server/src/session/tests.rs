@@ -2733,16 +2733,81 @@ async fn refuses_a_server_call_to_an_undeclared_client_method_without_sending_it
   let registry = Registry::new();
   let (mut socket, id) = calling(&registry, hello_for_server_calls(4)).await;
   let missing = MethodName::parse("ui/missing").unwrap();
-  let progress = MethodName::parse("ui/progress").unwrap();
-  for (method, arguments) in [(missing, Vec::new()), (progress, vec![Arg::Unsigned(1)])] {
-    let error = refused_locally(&registry, &id, &method, arguments).await;
-    assert_eq!((error.code(), error.nx()), (StatusCode::Unimplemented, true), "{method}");
+  for arguments in [Vec::new(), vec![Arg::Simple(25)]] {
+    let error = refused_locally(&registry, &id, &missing, arguments).await;
+    assert_eq!((error.code(), error.nx()), (StatusCode::Unimplemented, true));
   }
   nothing_sent(&mut socket).await;
   let call = call_in_background(&registry, &id, CallOptions::default());
   next_server_call(&mut socket, 1).await;
   send(&mut socket, method_frame(1, 0x13, &[], &[0xf5])).await;
   assert_eq!(call.await.unwrap(), Ok(Arg::Bool(true)));
+}
+
+#[tokio::test]
+async fn refuses_a_server_call_to_a_client_notify_method_with_invalid_argument_without_sending_it() {
+  let registry = Registry::new();
+  let (mut socket, id) = calling(&registry, hello_for_server_calls(4)).await;
+  let progress = MethodName::parse("ui/progress").unwrap();
+  for arguments in [vec![Arg::Unsigned(1)], Vec::new()] {
+    let error = refused_locally(&registry, &id, &progress, arguments).await;
+    assert_eq!(
+      (error.code(), error.nx(), error.msg()),
+      (StatusCode::InvalidArgument, true, "the client method takes NOTIFY, not CALL")
+    );
+  }
+  nothing_sent(&mut socket).await;
+}
+
+fn hello_with_a_nested_unknown_key(depth: usize) -> Vec<u8> {
+  let mut header = hello_header(3, b"cbor");
+  header.extend([0x19, 0x13, 0x88]);
+  header.extend(std::iter::repeat_n(0x81, depth - 2));
+  header.push(0x80);
+  raw_frame(0x01, &header)
+}
+
+#[tokio::test]
+async fn takes_a_hello_header_as_deep_as_the_configured_max_depth() {
+  let (mut socket, _ending) = connect_with(deeper()).await;
+  send(&mut socket, hello_with_a_nested_unknown_key(18)).await;
+  welcome_id(&next_welcome(&mut socket).await);
+  let (mut socket, ending) = connect_with(SessionConfig::default()).await;
+  send(&mut socket, hello_with_a_nested_unknown_key(18)).await;
+  closed_by_server(&mut socket, ending, CloseCode::ProtocolError).await;
+}
+
+#[tokio::test]
+async fn hands_back_client_answers_as_deep_as_the_configured_max_depth() {
+  for (config, raised) in [(deeper(), true), (SessionConfig::default(), false)] {
+    let registry = Registry::new();
+    let hello = hello_for_server_calls(4);
+    let (mut socket, welcome) = welcoming(registry.clone(), Arc::new(declared()), config, hello).await;
+    let id = welcome_id(&welcome);
+    let call = call_in_background(&registry, &id, CallOptions::default());
+    next_server_call(&mut socket, 1).await;
+    send(&mut socket, method_frame(1, 0x13, &[], &nested_arrays(18))).await;
+    let result = call.await.unwrap();
+    let call = call_in_background(&registry, &id, CallOptions::default());
+    next_server_call(&mut socket, 3).await;
+    let header = [0xa2, 0x06, 0x0c, 0x07, 0x62, b'n', b'o'];
+    send(&mut socket, method_frame(3, 0x14, &header, &nested_arrays(18))).await;
+    let error = call.await.unwrap().unwrap_err();
+    if raised {
+      assert_eq!(result, Ok(nested(18)));
+      assert_eq!((error.code(), error.detail()), (StatusCode::Unimplemented, Some(&nested(18))));
+    } else {
+      let failed = result.unwrap_err();
+      assert_eq!(
+        (failed.code(), failed.msg(), failed.nx()),
+        (StatusCode::Internal, "the client's RESULT does not decode", false)
+      );
+      assert_eq!(
+        (error.code(), error.msg(), error.detail()),
+        (StatusCode::Internal, "the client's ERROR detail does not decode", None)
+      );
+    }
+  }
 }
 
 #[tokio::test]
