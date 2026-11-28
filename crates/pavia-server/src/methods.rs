@@ -534,11 +534,8 @@ impl Undeclared {
 /// Encodes `value` in `codec` as a data section for the client, refusing a value nested deeper
 /// than the client's limits, [`DataLimits::peer`], which it would refuse (§12.3).
 pub(crate) fn encode(value: &Value, codec: Codec) -> Result<Bytes, EncodeError> {
-  if !DataLimits::peer().admits(value) {
-    return Err(EncodeError::TooDeep);
-  }
   let mut encoded = BytesMut::new();
-  data::encode(value, codec, &mut encoded)?;
+  data::encode_within(value, codec, &DataLimits::peer(), &mut encoded)?;
   Ok(encoded.freeze())
 }
 

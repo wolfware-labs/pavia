@@ -195,7 +195,12 @@ pub fn decode(data: &[u8], codec: Codec, limits: &DataLimits) -> Result<Value, D
 ///
 /// The errors of [`encode`].
 pub fn check(value: &Value, codec: Codec) -> Result<(), EncodeError> {
-  within_ceiling(value)?;
+  within(
+    value,
+    &DataLimits {
+      max_depth: DEPTH_CEILING,
+    },
+  )?;
   match codec {
     Codec::Cbor => cbor::check(value),
     Codec::Json => json::check(value),
@@ -204,8 +209,8 @@ pub fn check(value: &Value, codec: Codec) -> Result<(), EncodeError> {
 
 /// Encodes `value` as a data section in `codec`. A value nested deeper than [`DEPTH_CEILING`], in
 /// arrays and maps or in tags on a path, is refused before it is walked, so encoding never recurses
-/// past that bound; a caller that sends to a peer checks the peer's tighter limits too
-/// ([`DataLimits::peer`]).
+/// past that bound. A caller that sends to a peer uses [`encode_within`] with the peer's limits
+/// ([`DataLimits::peer`]) instead, which checks the tighter bound in the same walk.
 ///
 /// # Errors
 ///
@@ -214,20 +219,38 @@ pub fn check(value: &Value, codec: Codec) -> Result<(), EncodeError> {
 /// [`EncodeError::NotJson`] for a `json` value with no JSON form. Nothing is written to `out` in
 /// any case.
 pub fn encode(value: &Value, codec: Codec, out: &mut impl BufMut) -> Result<(), EncodeError> {
-  within_ceiling(value)?;
+  encode_within(
+    value,
+    codec,
+    &DataLimits {
+      max_depth: DEPTH_CEILING,
+    },
+    out,
+  )
+}
+
+/// Encodes `value` as a data section in `codec` for a receiver that decodes with `limits`, refusing
+/// a value those limits do not admit ([`DataLimits::admits`], which never applies more than
+/// [`DEPTH_CEILING`]) before it is walked. One depth check covers both the receiver's limits and
+/// the ceiling.
+///
+/// # Errors
+///
+/// Returns [`EncodeError::TooDeep`] for a value `limits` do not admit, and the other errors of
+/// [`encode`]. Nothing is written to `out` in any case.
+pub fn encode_within(value: &Value, codec: Codec, limits: &DataLimits, out: &mut impl BufMut) -> Result<(), EncodeError> {
+  within(value, limits)?;
   match codec {
     Codec::Cbor => cbor::encode(value, out),
     Codec::Json => json::encode(value, out),
   }
 }
 
-/// Refuses a value that no decoder reads: past [`DEPTH_CEILING`] in arrays and maps or in tags on a
-/// path. [`DataLimits::admits`] stops at the first level past it, so this never recurses deeper.
-fn within_ceiling(value: &Value) -> Result<(), EncodeError> {
-  let ceiling = DataLimits {
-    max_depth: DEPTH_CEILING,
-  };
-  if ceiling.admits(value) {
+/// Refuses a value a decoder with `limits` would not read: past them, and never past
+/// [`DEPTH_CEILING`], in arrays and maps or in tags on a path. [`DataLimits::admits`] stops at the
+/// first level past them, so this never recurses deeper.
+fn within(value: &Value, limits: &DataLimits) -> Result<(), EncodeError> {
+  if limits.admits(value) {
     Ok(())
   } else {
     Err(EncodeError::TooDeep)

@@ -331,6 +331,32 @@ fn refuses_to_encode_past_the_ceiling_and_leaks_the_hand_built_values_it_refuses
 }
 
 #[test]
+fn encodes_within_the_receiver_limits_in_one_check() {
+  let arrays = |depth: usize| (0..depth).fold(Value::Null, |item, _| Value::Array(vec![item]));
+  let peer = DataLimits::peer();
+  for codec in [Codec::Cbor, Codec::Json] {
+    let mut within = Vec::new();
+    super::encode_within(&arrays(MAX_DEPTH), codec, &peer, &mut within).unwrap();
+    let mut plain = Vec::new();
+    encode(&arrays(MAX_DEPTH), codec, &mut plain).unwrap();
+    assert_eq!(within, plain, "{codec:?}");
+    let mut out = Vec::new();
+    assert_eq!(
+      super::encode_within(&arrays(MAX_DEPTH + 1), codec, &peer, &mut out),
+      Err(EncodeError::TooDeep),
+      "{codec:?}"
+    );
+    assert!(out.is_empty(), "{codec:?}");
+    let unbounded = DataLimits { max_depth: usize::MAX };
+    assert_eq!(
+      super::encode_within(&tagged(DEPTH_CEILING + 1, Value::Null), codec, &unbounded, &mut out),
+      Err(EncodeError::TooDeep),
+      "{codec:?}"
+    );
+  }
+}
+
+#[test]
 fn caps_a_larger_max_depth_at_the_ceiling() {
   let limits = DataLimits { max_depth: 1_000_000 };
   let mut chain = vec![0xc1; 10_000];

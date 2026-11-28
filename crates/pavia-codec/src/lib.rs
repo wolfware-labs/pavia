@@ -67,11 +67,13 @@ pub fn encode(ty: &Type, types: &Types, value: &Value, codec: Codec, limits: &Da
     return Err(TypedError::new(Problem::TooDeep));
   }
   let wire = Walk { types, codec }.wire_of(ty, value)?;
-  if !limits.admits(&wire) {
-    return Err(TypedError::new(Problem::TooDeep));
-  }
   let mut out = Vec::new();
-  data::encode(&wire, codec, &mut out).map_err(|error| TypedError::new(Problem::Encode(error)))?;
+  data::encode_within(&wire, codec, limits, &mut out).map_err(|error| {
+    TypedError::new(match error {
+      data::EncodeError::TooDeep => Problem::TooDeep,
+      error => Problem::Encode(error),
+    })
+  })?;
   Ok(out)
 }
 
