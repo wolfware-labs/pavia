@@ -59,9 +59,10 @@ const UUID_TAG: u64 = 37;
 /// it has the wrong type. A value within that one-level slack reaches the walk and the codec's
 /// check, which report the first problem in walk order: in `cbor` at the default limit 16, an `any`
 /// value `[simple(25), <16 nested arrays>]` gives `Problem::Encode(ReservedSimpleValue)`, while
-/// `[<16 nested arrays>, simple(25)]` gives `TooDeep`, as does any value two or more levels past. The walk never makes an item deeper, and in `json` it writes a
-/// `timestamp` or `uuid` tag as text, which can take the value back within `limits`: the encoded
-/// value is checked against `limits` exactly.
+/// `[<16 nested arrays>, simple(25)]` gives `TooDeep`, as does any value two or more levels past.
+/// The walk never makes an item deeper, and in `json` it writes a `timestamp` or `uuid` tag as
+/// text, which can take the value back within `limits`: the encoded value is checked against
+/// `limits` exactly.
 pub fn encode(ty: &Type, types: &Types, value: &Value, codec: Codec, limits: &DataLimits) -> Result<Vec<u8>, TypedError> {
   let slack = DataLimits {
     max_depth: limits.max_depth.saturating_add(1),
