@@ -15,15 +15,8 @@ use thiserror::Error;
 mod cbor;
 mod json;
 
-/// The deepest nesting, and the most tags on a path, that the decoders of this crate take, whatever
-/// a [`DataLimits`] or a header limit asks for: 127 arrays and maps and 127 tags along one path
-/// decode and drop within a 2 MiB thread stack, and deeper input would recurse past it.
-pub const DEPTH_CEILING: usize = 127;
-
-/// `max_depth` capped at [`DEPTH_CEILING`], the depth a decoder applies.
-pub(crate) const fn capped(max_depth: usize) -> usize {
-  if max_depth > DEPTH_CEILING { DEPTH_CEILING } else { max_depth }
-}
+pub use crate::wire::header::DEPTH_CEILING;
+use crate::wire::header::capped;
 
 /// Limits a data-section decoder enforces on input from the peer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

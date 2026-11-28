@@ -53,6 +53,8 @@ mod decode;
 mod encode;
 mod write;
 
+pub use self::decode::DEPTH_CEILING;
+pub(crate) use self::decode::capped;
 pub use self::write::{Measure, Out, Sink};
 pub(crate) use self::write::{NEGATIVE, SIMPLE, TAG};
 #[cfg_attr(

@@ -48,15 +48,26 @@ pub enum DecodeError {
   TrailingBytes,
 }
 
+/// The deepest nesting, and the most tags on a path, that the decoders of this crate take, whatever
+/// a header limit or a [`DataLimits`](crate::data::DataLimits) asks for: 127 arrays and maps
+/// and 127 tags along one path decode and drop within a 2 MiB thread stack, and deeper input would
+/// recurse past it. It lives in the wire layer, the lowest one that reads nested input, so the
+/// header decoder and the data codecs above it share it.
+pub const DEPTH_CEILING: usize = 127;
+
+/// `max_depth` capped at [`DEPTH_CEILING`], the depth a decoder applies.
+pub(crate) const fn capped(max_depth: usize) -> usize {
+  if max_depth > DEPTH_CEILING { DEPTH_CEILING } else { max_depth }
+}
+
 /// Limits the header decoder enforces on input from the peer (§5.4.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HeaderLimits {
   /// The longest header accepted, in bytes.
   pub max_size: usize,
   /// How deep arrays and maps may nest. The header map has depth 1 and every array or map inside
-  /// it adds one; other items add nothing. A value above
-  /// [`DEPTH_CEILING`](crate::data::DEPTH_CEILING) counts as the ceiling, 127, so no limit makes
-  /// the decoder recurse past what a 2 MiB stack holds.
+  /// it adds one; other items add nothing. A value above [`DEPTH_CEILING`] counts as the ceiling,
+  /// 127, so no limit makes the decoder recurse past what a 2 MiB stack holds.
   pub max_depth: usize,
 }
 
@@ -103,7 +114,7 @@ pub fn decode<'a>(header: &'a [u8], limits: &HeaderLimits) -> Result<Option<Vec<
   let mut decoder = Decoder::new(header);
   match decoder.datatype().map_err(|_| DecodeError::Malformed)? {
     Type::Map => {
-      let max_depth = crate::data::capped(limits.max_depth);
+      let max_depth = capped(limits.max_depth);
       let depth = next_depth(0, max_depth)?;
       let header_map = walk_map(&mut decoder, depth, max_depth)?;
       if decoder.position() < header.len() {
@@ -506,7 +517,7 @@ mod tests {
 
   #[test]
   fn decodes_a_header_nested_to_the_depth_ceiling_on_a_two_mib_stack() {
-    let depth = crate::session::Config::DEPTH_CEILING;
+    let depth = DEPTH_CEILING;
     let limits = HeaderLimits {
       max_depth: depth,
       ..HeaderLimits::default()
@@ -529,9 +540,11 @@ mod tests {
       max_depth: 1_000_000,
       ..HeaderLimits::default()
     };
-    let ceiling = crate::data::DEPTH_CEILING;
-    assert_matches!(decode(&header_with_depth(ceiling), &limits), Ok(Some(_)));
-    assert_matches!(decode(&header_with_depth(ceiling + 1), &limits), Err(DecodeError::TooDeep));
+    assert_matches!(decode(&header_with_depth(DEPTH_CEILING), &limits), Ok(Some(_)));
+    assert_matches!(
+      decode(&header_with_depth(DEPTH_CEILING + 1), &limits),
+      Err(DecodeError::TooDeep)
+    );
   }
 
   #[test]
