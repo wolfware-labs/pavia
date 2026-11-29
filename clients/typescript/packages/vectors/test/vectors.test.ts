@@ -296,6 +296,9 @@ describe("header vectors", () => {
   }
 });
 
+const CLIENT_ONLY = ["handlers", "disclose_internal_errors", "notify_queue"] as const;
+const METHOD_PATH = /^[A-Za-z_][A-Za-z0-9_]*\/[A-Za-z_][A-Za-z0-9_]*$/;
+
 describe("scripts", () => {
   it("include client scripts", () => {
     expect(cases("scripts").some((x) => x.client)).toBe(true);
@@ -307,8 +310,25 @@ describe("scripts", () => {
       const steps = c.steps as Json[];
       const hello = steps[0]?.send as Json | undefined;
       if (client) expect(hello?.type, `${ctx}: the first step is a send of HELLO`).toBe(1);
+      for (const key of CLIENT_ONLY) {
+        if (!client) expect(c[key], `${ctx}: ${key} belongs to client scripts`).toBeUndefined();
+      }
+      for (const [method, handler] of Object.entries((c.handlers ?? {}) as Record<string, Json>)) {
+        expect(method, `${ctx}: handler ${method} is a service/method path`).toMatch(METHOD_PATH);
+        if (typeof handler.returns === "string") {
+          expect(patternCount(parse(handler.returns)), `${ctx}: ${method} returns is concrete`).toBe(0);
+        }
+      }
+      const called = new Set<number>();
       steps.forEach((step, i) => {
         const [verb, body] = Object.entries(step)[0] as [string, Json];
+        const stream = body.stream as number;
+        if (client && verb === "expect" && body.type === 16 && stream % 2 === 1) called.add(stream);
+        if (client && verb === "send" && stream % 2 === 1) {
+          const answer = (body.type === 19 || body.type === 20) && called.has(stream);
+          const rule = `a send on server stream ${stream} answers a CALL expected before it`;
+          expect(answer, `${ctx} step ${i}: ${rule}`).toBe(true);
+        }
         if (verb !== "send" && verb !== "expect") return;
         const where = `${ctx} step ${i}`;
         if (client) expect(body.capture, `${where}: a client script captures nothing`).toBeUndefined();

@@ -208,10 +208,36 @@ fn scripts_parse_and_captures_resolve() {
         "{ctx}: the first step is a send of HELLO"
       );
     }
+    for key in ["handlers", "disclose_internal_errors", "notify_queue"] {
+      if concrete != "expect" {
+        assert!(case.get(key).is_none(), "{ctx}: {key} belongs to client scripts");
+      }
+    }
+    if let Some(handlers) = case.get("handlers").and_then(Json::as_object) {
+      for (method, handler) in handlers {
+        assert!(is_method_path(method), "{ctx}: handler {method} is a service/method path");
+        if let Some(text) = handler.get("returns").and_then(Json::as_str) {
+          let d = diag::parse(text).unwrap_or_else(|e| panic!("{ctx}: {method} returns: {e}"));
+          assert_eq!(count_patterns(&d), 0, "{ctx}: {method} returns is concrete");
+        }
+      }
+    }
+    let mut called: HashSet<u64> = HashSet::new();
     for (i, step) in steps.iter().enumerate() {
       let (verb, body) = step.as_object().and_then(|o| o.iter().next()).expect("one verb");
       if verb != "send" && verb != "expect" {
         continue;
+      }
+      let stream = body["stream"].as_u64().expect("stream");
+      if concrete == "expect" && verb == "expect" && body["type"] == 16 && stream % 2 == 1 {
+        called.insert(stream);
+      }
+      if concrete == "expect" && verb == "send" && stream % 2 == 1 {
+        let answer = (body["type"] == 19 || body["type"] == 20) && called.contains(&stream);
+        assert!(
+          answer,
+          "{ctx} step {i}: a send on server stream {stream} answers a CALL expected before it"
+        );
       }
       if concrete == "expect" {
         assert!(
@@ -253,6 +279,16 @@ fn scripts_parse_and_captures_resolve() {
       );
     }
   }
+}
+
+fn is_method_path(path: &str) -> bool {
+  let name = |part: &str| {
+    let mut chars = part.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+  };
+  path
+    .split_once('/')
+    .is_some_and(|(service, method)| name(service) && name(method))
 }
 
 #[test]

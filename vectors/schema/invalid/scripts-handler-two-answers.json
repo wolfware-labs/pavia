@@ -1,0 +1,19 @@
+{
+  "$schema": "../scripts.schema.json",
+  "group": "broken",
+  "runner": "client",
+  "note": "Deliberately invalid fixture: a call handler either returns, throws or hangs, never two of them. CI checks that schema validation rejects it.",
+  "cases": [
+    {
+      "id": "handler-two-answers",
+      "spec": ["8.8"],
+      "note": "returns and hangs together",
+      "binding": "ws",
+      "codec": "cbor",
+      "handlers": {"chat/confirm": {"kind": "call", "params": [], "returns": "true", "hangs": true}},
+      "steps": [
+        {"send": {"stream": 0, "type": 1, "name": "HELLO", "header": "{14: [1], ...}", "data": null}}
+      ]
+    }
+  ]
+}

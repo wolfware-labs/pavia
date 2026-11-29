@@ -7,11 +7,13 @@ import {
   type Codec,
   type Connection,
   type ConnectOptions,
+  type ContractType,
   connect,
   DEFAULT_MAX_FRAME,
   decodeMessage,
   encodeMessages,
   FrameType,
+  Handlers,
   Key,
   type RawFrame,
   SUBPROTOCOL,
@@ -20,7 +22,7 @@ import {
 } from "../src/index.js";
 import { arrayBufferOf, files, type Json, value } from "./support.js";
 
-const { HELLO, PING, PONG, CLOSE, CALL, CANCEL } = FrameType;
+const { HELLO, PING, PONG, CLOSE, CALL, CANCEL, RESULT, ERROR } = FrameType;
 const HEARTBEATS = new Set<number>([PING, PONG]);
 const SEND_WITHIN = 5000;
 const ABNORMAL_CLOSURE = 1006;
@@ -46,12 +48,21 @@ export type CallOutcome =
   | { readonly ok: true; readonly value: unknown; readonly trailers: unknown }
   | { readonly ok: false; readonly error: unknown };
 
+/** Something a script's handler did, at a time on the runner's clock. */
+export interface HandlerEvent {
+  readonly method: string;
+  readonly event: "start" | "settle" | "abort";
+  readonly at: number;
+}
+
 /** What a script run leaves for checks the wire cannot express. */
 export interface Run {
   readonly connection: Connection | undefined;
   readonly warnings: readonly string[];
   /** Each call a `send` of CALL made, by its stream, settled or still pending. */
   readonly calls: ReadonlyMap<number, Promise<CallOutcome>>;
+  /** What the case's handlers did, in order. */
+  readonly handled: readonly HandlerEvent[];
 }
 
 interface Started {
@@ -104,12 +115,17 @@ export async function runClientScript(c: Json, hooks: RunHooks = {}): Promise<Ru
   if (hello?.verb !== "send" || hello.frame.type !== HELLO) {
     throw new Error(`${id}: the first step is not a send of HELLO`);
   }
+  refuseUnansweredSends(steps, id);
+  const handled: HandlerEvent[] = [];
+  const handlers = handlersOf(c["handlers"] as Json | undefined, handled, id);
   const server = new ScriptServer();
   const warnings: string[] = [];
   let connection: Connection | undefined;
   let failure: Error | undefined;
   const options: ConnectOptions = {
     ...helloOptions(hello.frame.header),
+    ...(handlers === undefined ? {} : { handlers }),
+    ...queueOptions(c),
     WebSocket: server.constructorFor(),
     now: () => Date.now(),
     warn: (message) => warnings.push(message),
@@ -137,7 +153,76 @@ export async function runClientScript(c: Json, hooks: RunHooks = {}): Promise<Ru
     throw new Error(`${id}: connect() failed and no step expects it: ${failure.message}`);
   }
   const calls = new Map([...script.calls].map(([stream, started]) => [stream, started.outcome]));
-  return { connection, warnings, calls };
+  return { connection, warnings, calls, handled };
+}
+
+/** A script's `send` on a server stream is the client's RESULT or ERROR to an earlier server CALL. */
+function refuseUnansweredSends(steps: readonly Step[], id: string): void {
+  const called = new Set<number>();
+  for (const [index, step] of steps.entries()) {
+    if (step.verb !== "send" && step.verb !== "expect") continue;
+    const { stream, type } = step.frame;
+    if (step.verb === "expect" && type === CALL && stream % 2 === 1) called.add(stream);
+    if (step.verb !== "send" || stream % 2 === 0) continue;
+    if ((type !== RESULT && type !== ERROR) || !called.has(stream)) {
+      throw new Error(`${id}: step ${index + 1}: a send on server stream ${stream} answers a CALL expected before it`);
+    }
+  }
+}
+
+type ScriptOptions = "discloseInternalErrors" | "maxPendingNotifications" | "maxPendingNotifyBytes";
+
+function queueOptions(c: Json): Pick<ConnectOptions, ScriptOptions> {
+  const queue = (c["notify_queue"] as Json | undefined) ?? {};
+  const count = queue["max_notifications"] as number | undefined;
+  const bytes = queue["max_bytes"] as number | undefined;
+  return {
+    ...(c["disclose_internal_errors"] === true ? { discloseInternalErrors: true } : {}),
+    ...(count === undefined ? {} : { maxPendingNotifications: count }),
+    ...(bytes === undefined ? {} : { maxPendingNotifyBytes: bytes }),
+  };
+}
+
+/**
+ * The case's `handlers` as a registry, each method taking its `params` and returning `any`, and
+ * recording when it starts, settles and sees its signal abort.
+ */
+function handlersOf(table: Json | undefined, handled: HandlerEvent[], id: string): Handlers | undefined {
+  if (table === undefined) return undefined;
+  const handlers = new Handlers();
+  for (const [method, body] of Object.entries(table) as [string, Json][]) {
+    const params = body["params"] as ContractType[];
+    const record = (event: HandlerEvent["event"]) => handled.push({ method, event, at: Date.now() });
+    const settled = <T>(promise: Promise<T>) => promise.finally(() => record("settle"));
+    if (body["kind"] === "notify") {
+      const ms = body["settles_after_ms"] as number | undefined;
+      handlers.notify({ method, params, types: {} }, () => {
+        record("start");
+        if (body["hangs"] === true) return new Promise<void>(() => {});
+        return settled(new Promise<void>((resolve) => setTimeout(resolve, ms ?? 0)));
+      });
+      continue;
+    }
+    const text = body["returns"];
+    const returns = typeof text === "string" ? scriptDiag(text, `${id}: ${method} returns`) : undefined;
+    handlers.call({ method, params, returns: "any", error: "any", types: {} }, (_, { signal }) => {
+      record("start");
+      signal.addEventListener("abort", () => record("abort"), { once: true });
+      if (typeof body["throws"] === "string") {
+        record("settle");
+        throw new Error(body["throws"]);
+      }
+      if (returns !== undefined) return settled(Promise.resolve(value(returns)));
+      return settled(new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason))));
+    });
+  }
+  return handlers;
+}
+
+function scriptDiag(text: string, where: string): Diag {
+  const d = parse(text);
+  if (patternCount(d) !== 0) throw new Error(`${where} is concrete: no *, ... or $name`);
+  return d;
 }
 
 type Problem = string | undefined;
@@ -273,7 +358,7 @@ function askToClose(frame: FrameSpec, connection: Connection | undefined): strin
   return undefined;
 }
 
-function helloOptions(header: Diag | undefined): Pick<ConnectOptions, "codecs" | "caps" | "contract"> {
+function helloOptions(header: Diag | undefined): Pick<ConnectOptions, "codecs" | "caps" | "contract" | "limits"> {
   const texts = (d: Diag | undefined) =>
     d?.kind === "array" && d.items.every((item) => item.kind === "text")
       ? d.items.map((item) => (item as { value: string }).value)
@@ -281,7 +366,9 @@ function helloOptions(header: Diag | undefined): Pick<ConnectOptions, "codecs" |
   const codecs = texts(entry(header, Key.CODECS));
   const caps = texts(entry(header, Key.CAPS));
   const contract = entry(header, Key.CONTRACT);
+  const maxCalls = entry(entry(header, Key.LIMITS), Key.MAX_CALLS);
   return {
+    ...(maxCalls?.kind === "uint" ? { limits: { maxCalls: maxCalls.value } } : {}),
     ...(codecs === undefined ? {} : { codecs: codecs as Codec[] }),
     ...(caps === undefined ? {} : { caps }),
     ...(contract?.kind === "bytes" ? { contract: contract.value } : {}),
