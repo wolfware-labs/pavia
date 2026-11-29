@@ -129,7 +129,7 @@ interface Queued {
  */
 type Lane = "idle" | "scheduled" | "running";
 
-type Outcome ={ readonly ok: true; readonly value: unknown } | { readonly ok: false; readonly error: unknown };
+type Outcome = { readonly ok: true; readonly value: unknown } | { readonly ok: false; readonly error: unknown };
 
 /**
  * The client as callee (spec 8.8): the server calls on odd streams and the notifications on

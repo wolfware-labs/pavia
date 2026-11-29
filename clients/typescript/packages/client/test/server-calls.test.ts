@@ -186,6 +186,15 @@ describe("server calls over a connection", () => {
     expect([closes.mock.calls.length, answers(ws, 1), ws.closedWith?.code]).toEqual([1, [], 4000]);
   });
 
+  it("send CLOSE and no refusal when a later frame of the same message breaks the protocol", async () => {
+    const { connection, ws } = await establishedQuietly(GRANTED, { handlers: app().handlers });
+    const missing = { ...confirmCall("yes"), method: "chat/missing" };
+    const sent = ws.sentOn.length;
+    ws.onmessage?.({ data: concat([message(missing, 1), message({ type: "END" }, 5)]).buffer });
+    expect(connection.closedWith).toMatchObject({ code: CloseCode.PROTOCOL_ERROR, by: "local" });
+    expect(ws.sentOn.slice(sent).map(({ frame }) => frame.type)).toEqual(["CLOSE"]);
+  });
+
   it("refuse 5000 CALLs of one message with one ERROR each, in stream order, and stay open", async () => {
     const { connection, ws } = await establishedQuietly(GRANTED, { handlers: app().handlers });
     const missing = { ...confirmCall("yes"), method: "chat/missing" };

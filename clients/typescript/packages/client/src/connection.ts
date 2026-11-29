@@ -180,7 +180,10 @@ export class Connection extends EventTarget {
     return this.mismatch;
   }
 
-  /** How the session ended, once it has. */
+  /**
+   * How the session ended, once it has. A {@link close} made from a `frame` listener shows here once
+   * that listener has returned, just before the `close` event.
+   */
   get closedWith(): Ending | undefined {
     return this.ending;
   }
