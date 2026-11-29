@@ -383,6 +383,8 @@ describe("scripts", () => {
         const [verb, body] = Object.entries(step)[0] as [string, Json];
         if (verb !== "send" && verb !== "expect") return;
         const where = `${ctx} step ${i}`;
+        const named = Number.isSafeInteger(body.stream) && (body.stream as number) >= 0;
+        expect(named, `${where}: ${verb} names its stream`).toBe(true);
         if (client) expect(body.capture, `${where}: a client script captures nothing`).toBeUndefined();
         const call = client && verb === "send" && body.type === 16;
         for (const key of ["header", "data"] as const) {

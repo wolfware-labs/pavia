@@ -20,8 +20,11 @@ export interface NotifyContext {
 
 /**
  * Answers a server call: the arguments decoded in contract order, and the value to return, or a
- * promise of it. A thrown {@link StatusError} is sent as given; anything else thrown is INTERNAL,
- * logged with the method and the error class.
+ * promise of it. A thrown {@link StatusError} is sent with its message, metadata and detail (in
+ * the method's error type), never with `nx`, and with INTERNAL in place of a code an ERROR may not
+ * carry. One whose detail has no error type or does not encode, or whose metadata does not
+ * encode, and anything else thrown, is the generic INTERNAL, logged with the method and the error
+ * class.
  */
 export type CallHandler = (args: readonly unknown[], context: CallContext) => unknown;
 

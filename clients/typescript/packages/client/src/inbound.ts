@@ -123,7 +123,13 @@ interface Queued {
   readonly size: number;
 }
 
-type Outcome = { readonly ok: true; readonly value: unknown } | { readonly ok: false; readonly error: unknown };
+/**
+ * The notification lane: no handler due, the next one's start deferred, or a handler started and
+ * not settled.
+ */
+type Lane = "idle" | "scheduled" | "running";
+
+type Outcome ={ readonly ok: true; readonly value: unknown } | { readonly ok: false; readonly error: unknown };
 
 /**
  * The client as callee (spec 8.8): the server calls on odd streams and the notifications on
@@ -135,8 +141,8 @@ type Outcome = { readonly ok: true; readonly value: unknown } | { readonly ok: f
  * no time on receipt (spec 8.6), is answered DEADLINE_EXCEEDED and its handler never starts. Each
  * of these is sent with `nx`. A CANCEL or the CALL's deadline aborts the handler's signal, and
  * CANCELLED or DEADLINE_EXCEEDED is answered once the handler has settled; until the answer the
- * call holds its `max_calls` slot. A call answered
- * INTERNAL on the handler's behalf is logged with the method and the error class, never the text.
+ * call holds its `max_calls` slot. A call answered INTERNAL on the handler's behalf is logged
+ * with the method and the error class, never the text.
  * Every ERROR message is cut to 1024 UTF-8 bytes, and one with a lone surrogate, which has no
  * UTF-8 form, is sent empty, so text a refusal echoes or a handler throws never costs the code.
  *
@@ -151,8 +157,7 @@ export class Inbound {
   private highest = 0;
   private readonly queue = new Fifo<Queued>();
   private queuedBytes = 0;
-  private busy = false;
-  private handling = false;
+  private lane: Lane = "idle";
   private closed = false;
 
   constructor(
@@ -215,7 +220,7 @@ export class Inbound {
     }
     const size = NOTIFY_ENTRY_BYTES + frame.method.length + frame.data.length + metaBytes(frame.meta);
     const { maxPendingNotifications, maxPendingNotifyBytes } = this.options;
-    const crowded = this.handling && this.queue.length >= maxPendingNotifications;
+    const crowded = this.lane === "running" && this.queue.length >= maxPendingNotifications;
     if (crowded || this.queuedBytes + size > maxPendingNotifyBytes) {
       return "limit_exceeded";
     }
@@ -350,22 +355,21 @@ export class Inbound {
   }
 
   private pump(): void {
-    if (this.busy || this.queue.length === 0) return;
-    this.busy = true;
+    if (this.lane !== "idle" || this.queue.length === 0) return;
+    this.lane = "scheduled";
     this.host.defer(() => this.runNext());
   }
 
   private runNext(): void {
     const next = this.queue.shift();
     if (next === undefined) {
-      this.busy = false;
+      this.lane = "idle";
       return;
     }
     this.queuedBytes -= next.size;
     const { signature, run } = next.method;
     const done = () => {
-      this.busy = false;
-      this.handling = false;
+      this.lane = "idle";
       this.pump();
     };
     const failed = (error: unknown) => {
@@ -378,7 +382,7 @@ export class Inbound {
     } catch (error) {
       return failed(error);
     }
-    this.handling = true;
+    this.lane = "running";
     new Promise((resolve) => resolve(run(args, { meta: next.meta }))).then(done, failed);
   }
 
