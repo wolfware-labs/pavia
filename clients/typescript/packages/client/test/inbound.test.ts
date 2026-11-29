@@ -398,23 +398,44 @@ describe("inbound notifications", () => {
     expect(log).toEqual(["start one", "settle one", "start two"]);
   });
 
-  it("refuses a NOTIFY past the queue's count or byte bound, holding at most that many bytes", async () => {
+  it("refuses a NOTIFY past the count bound only while a handler runs", async () => {
     const never = new Promise<void>(() => {});
     const handlers = new Handlers().notify(NOTICE, () => never);
     const byCount = harness(handlers, { maxPendingNotifications: 2 });
-    const results = ["a", "b", "c", "d"].map((text) => byCount.inbound.notify(notify("chat/system_notice", [text])));
-    expect(results).toEqual(["handled", "handled", "limit_exceeded", "limit_exceeded"]);
+    const send = (text: string) => byCount.inbound.notify(notify("chat/system_notice", [text]));
+    expect(["a", "b", "c"].map(send)).toEqual(["handled", "handled", "handled"]);
     await flush();
-    expect(byCount.inbound.notify(notify("chat/system_notice", ["c"]))).toBe("handled");
+    expect(["d", "e"].map(send)).toEqual(["limit_exceeded", "limit_exceeded"]);
 
+    const fresh = harness(handlers, { maxPendingNotifications: 2 });
+    fresh.inbound.notify(notify("chat/system_notice", ["a"]));
+    await flush();
+    const results = ["b", "c", "d"].map((text) => fresh.inbound.notify(notify("chat/system_notice", [text])));
+    expect(results).toEqual(["handled", "handled", "limit_exceeded"]);
+  });
+
+  it("does not count the notifications a burst queues before any handler started", async () => {
+    let runs = 0;
+    const { inbound } = harness(new Handlers().notify(NOTICE, () => void runs++), { maxPendingNotifications: 2 });
+    const results = Array.from({ length: 5 }, () => inbound.notify(notify("chat/system_notice", ["x"])));
+    expect(results).toEqual(Array.from({ length: 5 }, () => "handled"));
+    await flush();
+    await flush();
+    expect([runs, inbound.pendingNotifyBytes]).toEqual([5, 0]);
+  });
+
+  it("refuses a NOTIFY past the byte bound, holding at most that many bytes", () => {
+    const handlers = new Handlers().notify(NOTICE, () => new Promise<void>(() => {}));
     const frame = notify("chat/system_notice", ["x".repeat(100)]);
     const size = frame.method.length + frame.data.length;
-    const byBytes = harness(handlers, { maxPendingNotifyBytes: 2 * size + 1 });
+    const byBytes = harness(handlers, { maxPendingNotifyBytes: 2 * size });
+    const results: string[] = [];
     const sizes: number[] = [];
     for (let i = 0; i < 3; i++) {
-      byBytes.inbound.notify(frame);
+      results.push(byBytes.inbound.notify(frame));
       sizes.push(byBytes.inbound.pendingNotifyBytes);
     }
+    expect(results).toEqual(["handled", "handled", "limit_exceeded"]);
     expect(sizes).toEqual([size, 2 * size, 2 * size]);
   });
 

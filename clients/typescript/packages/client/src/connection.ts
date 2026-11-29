@@ -91,8 +91,9 @@ export function connect(url: string | URL, options: ConnectOptions = {}): Promis
  * {@link Connection.call}'s calls, server calls and notifications to the `handlers` of
  * {@link connect}'s options, and the other frames of the control stream are dispatched as `frame`
  * events. A handler starts no earlier than the held events have been dispatched. When more
- * notifications wait for their handlers than `maxPendingNotifications` or
- * `maxPendingNotifyBytes` allow, the session closes with LIMIT_EXCEEDED.
+ * notifications wait than `maxPendingNotifyBytes` allows, or than `maxPendingNotifications`
+ * allows behind a handler that has started and not settled, the session closes with
+ * LIMIT_EXCEEDED.
  */
 export class Connection extends EventTarget {
   private timer: ReturnType<typeof setTimeout> | undefined;

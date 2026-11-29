@@ -27,8 +27,10 @@ export interface ClientMethodOptions {
    */
   readonly discloseInternalErrors?: boolean | undefined;
   /**
-   * How many notifications may wait while an earlier handler runs. One more closes the session
-   * with LIMIT_EXCEEDED. Default {@link DEFAULT_MAX_PENDING_NOTIFICATIONS}.
+   * How many notifications may wait behind a handler that has started and not settled. One more
+   * closes the session with LIMIT_EXCEEDED. Notifications that arrive while no handler runs, such
+   * as a burst in one message, are bounded by `maxPendingNotifyBytes` alone. Default
+   * {@link DEFAULT_MAX_PENDING_NOTIFICATIONS}.
    */
   readonly maxPendingNotifications?: number | undefined;
   /**
@@ -123,8 +125,9 @@ type Outcome = { readonly ok: true; readonly value: unknown } | { readonly ok: f
  * handler has settled; until the answer the call holds its `max_calls` slot.
  *
  * Notifications on a lane run one at a time in arrival order, the next after the previous
- * handler's promise settled (spec 9.2). They wait as raw bytes, bounded in count and bytes, and
- * decode when their handler starts. Failures are logged with the method and the error class,
+ * handler's promise settled (spec 9.2). They wait as raw bytes and decode when their handler
+ * starts. The bytes waiting are bounded at all times; the count only while a handler has started
+ * and not settled, so a burst a fast handler drains is not refused for its length. Failures are logged with the method and the error class,
  * never the arguments, and nothing is sent (spec 9.1).
  */
 export class Inbound {
@@ -133,6 +136,7 @@ export class Inbound {
   private readonly queue: Queued[] = [];
   private queuedBytes = 0;
   private busy = false;
+  private handling = false;
   private closed = false;
 
   constructor(
@@ -195,7 +199,8 @@ export class Inbound {
     }
     const size = frame.method.length + frame.data.length;
     const { maxPendingNotifications, maxPendingNotifyBytes } = this.options;
-    if (this.queue.length >= maxPendingNotifications || this.queuedBytes + size > maxPendingNotifyBytes) {
+    const crowded = this.handling && this.queue.length >= maxPendingNotifications;
+    if (crowded || this.queuedBytes + size > maxPendingNotifyBytes) {
       return "limit_exceeded";
     }
     this.queue.push({ method, meta: frame.meta, data: frame.data.slice(), size });
@@ -331,6 +336,7 @@ export class Inbound {
     const { signature, run } = next.method;
     const done = () => {
       this.busy = false;
+      this.handling = false;
       this.pump();
     };
     const failed = (error: unknown) => {
@@ -343,6 +349,7 @@ export class Inbound {
     } catch (error) {
       return failed(error);
     }
+    this.handling = true;
     new Promise((resolve) => resolve(run(args, { meta: next.meta }))).then(done, failed);
   }
 

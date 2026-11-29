@@ -170,6 +170,15 @@ describe("server calls over a connection", () => {
     expect(ws.closedWith?.code).toBe(4000 + CloseCode.LIMIT_EXCEEDED);
   });
 
+  it("run a burst of 1001 NOTIFYs in one message with a fast handler and stay open", async () => {
+    const { log, handlers } = app();
+    const { connection, ws } = await establishedQuietly({}, { handlers });
+    const burst = Array.from({ length: 1001 }, (_, i) => message(notice(`n${i}`)));
+    ws.onmessage?.({ data: concat(burst).buffer });
+    await vi.advanceTimersByTimeAsync(0);
+    expect([log.length, log.at(-1), connection.closedWith]).toEqual([1001, "notice n1000", undefined]);
+  });
+
   it("refuse queue bounds below max_frame before opening a socket", () => {
     expect(() => connect("wss://example.test/rt", options({ maxPendingNotifyBytes: 1000 }))).toThrow(RangeError);
     expect(FakeSocket.count).toBe(0);
