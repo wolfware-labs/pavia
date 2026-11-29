@@ -11,9 +11,6 @@ use bytes::{Buf, BufMut, Bytes, BytesMut};
 use super::varint::{self, DecodeValue};
 use crate::error::ProtocolError;
 
-/// The largest value a varint holds, 2^62 − 1 (§5.1).
-const MAX_VARINT: u64 = (1 << 62) - 1;
-
 /// One frame. The header is raw CBOR bytes; parsing it is the header layer's job.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Frame {
@@ -97,21 +94,11 @@ pub fn put_prefix(
 pub(crate) fn payload_length(header_length: usize, data_length: usize) -> Result<u64, EncodeError> {
   let header_length = u64::try_from(header_length).map_err(|_| EncodeError::PayloadTooLarge)?;
   let data_length = u64::try_from(data_length).map_err(|_| EncodeError::PayloadTooLarge)?;
-  varint_length(header_length)
+  (varint::encoded_length(header_length) as u64)
     .checked_add(header_length)
     .and_then(|length| length.checked_add(data_length))
-    .filter(|length| *length <= MAX_VARINT)
+    .filter(|length| *length <= varint::MAX)
     .ok_or(EncodeError::PayloadTooLarge)
-}
-
-/// How many bytes the shortest varint for `value` takes (§5.1).
-fn varint_length(value: u64) -> u64 {
-  match value {
-    0..=0x3F => 1,
-    0x40..=0x3FFF => 2,
-    0x4000..=0x3FFF_FFFF => 4,
-    _ => 8,
-  }
 }
 
 /// Cuts a byte stream into frames, one chunk at a time (§5.3).
@@ -282,17 +269,10 @@ fn split_payload(frame_type: u8, flags: u8, mut payload: Bytes) -> Result<Frame,
 #[cfg(test)]
 mod tests {
   use super::*;
+  use pavia_vectors::hex;
   use proptest::prelude::*;
 
   const MAX_FRAME: u64 = 65_536;
-
-  fn hex_bytes(hex: &str) -> Vec<u8> {
-    let digits: Vec<u8> = hex.bytes().filter(|byte| !byte.is_ascii_whitespace()).collect();
-    digits
-      .chunks(2)
-      .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
-      .collect()
-  }
 
   fn frame(frame_type: u8, flags: u8, header: &[u8], data: &[u8]) -> Frame {
     Frame {
@@ -422,7 +402,7 @@ mod tests {
   #[test]
   fn rejects_a_header_length_past_the_end_of_the_payload() {
     let mut decoder = FrameDecoder::new(MAX_FRAME);
-    decoder.feed(&hex_bytes("04 00 03 05 a0 00")).unwrap();
+    decoder.feed(&hex("04 00 03 05 a0 00")).unwrap();
     assert!(matches!(decoder.next_frame(), Err(ProtocolError::MalformedHeader)));
   }
 
@@ -522,7 +502,7 @@ mod tests {
           continue;
         }
         let id = case["id"].as_str().unwrap();
-        let bytes = hex_bytes(case["hex"].as_str().unwrap());
+        let bytes = hex(case["hex"].as_str().unwrap());
         for chunk_length in [bytes.len(), 1, 3] {
           let mut decoder = FrameDecoder::new(MAX_FRAME);
           let mut frames = Vec::new();

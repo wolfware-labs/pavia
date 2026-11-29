@@ -1,0 +1,66 @@
+//! Benchmarks of the public API: encoding a typed struct that holds an `any` value and a list of
+//! timestamps in both data-section codecs (§12.3), through the depth check before writing and, in
+//! `json`, the check that the `any` value has a JSON form, and decoding it from `cbor`.
+
+use std::hint::black_box;
+
+use criterion::{Criterion, criterion_group, criterion_main};
+use pavia_codec::{decode, encode};
+use pavia_contract::schema::{Definition, Field, Primitive, Struct, Type, Types};
+use pavia_proto::data::{Codec, DataLimits, Value};
+
+/// How many timestamps the event holds.
+const TIMES: u64 = 20;
+
+fn types() -> Types {
+  Types::from([(
+    "Event".into(),
+    Definition::Struct(Struct::new(vec![
+      Field::new("payload", Type::from(Primitive::Any)),
+      Field::new("times", Type::List(Box::new(Type::from(Primitive::Timestamp)))),
+    ])),
+  )])
+}
+
+fn text(text: &str) -> Value {
+  Value::Text(text.into())
+}
+
+/// An `Event`: an `any` payload of a small map with a nested list, and 20 whole-second timestamps.
+fn event() -> Value {
+  let payload = Value::Map(vec![
+    (text("kind"), text("ping")),
+    (text("seq"), Value::Unsigned(42)),
+    (
+      text("hops"),
+      Value::Array(vec![text("a"), text("b"), Value::Bool(true), Value::Null]),
+    ),
+  ]);
+  let times = (0..TIMES)
+    .map(|index| Value::Tag(1, Box::new(Value::Unsigned(1_758_499_200 + index))))
+    .collect();
+  Value::Map(vec![(text("payload"), payload), (text("times"), Value::Array(times))])
+}
+
+fn codec_encode(c: &mut Criterion) {
+  let (ty, types, value, limits) = (Type::Ref("Event".into()), types(), event(), DataLimits::default());
+  for codec in [Codec::Cbor, Codec::Json] {
+    let encoded = encode(&ty, &types, &value, codec, &limits).expect("the event encodes");
+    assert_eq!(decode(&ty, &types, &encoded, codec, &limits), Ok(value.clone()), "{codec:?}");
+    c.bench_function(&format!("codec/encode/{}", codec.name()), |b| {
+      b.iter(|| encode(&ty, &types, black_box(&value), codec, &limits).expect("the event encodes"));
+    });
+  }
+}
+
+fn codec_decode(c: &mut Criterion) {
+  let (ty, types, value, limits) = (Type::Ref("Event".into()), types(), event(), DataLimits::default());
+  let encoded = encode(&ty, &types, &value, Codec::Cbor, &limits).expect("the event encodes");
+  assert_eq!(decode(&ty, &types, &encoded, Codec::Cbor, &limits), Ok(value));
+  c.bench_function("codec/decode/cbor", |b| {
+    b.iter(|| decode(&ty, &types, black_box(&encoded), Codec::Cbor, &limits).expect("the event decodes"));
+  });
+}
+
+criterion_group!(benches, codec_encode, codec_decode);
+criterion_main!(benches);

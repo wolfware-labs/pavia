@@ -6,14 +6,14 @@ use pavia_proto::session::Command;
 use pavia_proto::session_id::SessionId;
 use tokio::sync::mpsc;
 
-use super::{CallOptions, Handle, QUEUE, Registry};
+use super::{CallOptions, Handle, QUEUE, Queued, Registry};
 use crate::test_support::{EXPECT_WITHIN, confirm};
 
 fn id(text: &str) -> SessionId {
   SessionId::parse(text).unwrap()
 }
 
-fn handle() -> (Handle, mpsc::Receiver<Command>) {
+fn handle() -> (Handle, mpsc::Receiver<Queued>) {
   let (handle, inbox) = Handle::channel();
   (handle, inbox.commands)
 }
@@ -32,7 +32,7 @@ async fn reaches_a_registered_session_until_its_registration_drops() {
   assert!(!registry.is_empty());
   registry.get(&id("s_a")).unwrap().send(CLOSE).await.unwrap();
   let received = tokio::time::timeout(EXPECT_WITHIN, commands.recv()).await;
-  assert_eq!(received, Ok(Some(CLOSE)));
+  assert_eq!(received, Ok(Some(Queued::Raw(CLOSE))));
   assert!(registry.get(&id("s_b")).is_none());
   drop(registration);
   assert!(registry.is_empty());

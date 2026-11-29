@@ -1,10 +1,14 @@
+//! The `json` codec of data sections (§12.3). [`decode`] reads through serde_json with a seed
+//! that counts depth and refuses duplicate object keys; [`encode`] writes compact RFC 8785 text,
+//! after [`check`] has run the same writer with no output to find a value that has no `json` form.
+
 use std::collections::HashSet;
 use std::fmt;
 
 use bytes::BufMut;
 use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 
-use super::{DecodeError, EncodeError, Value};
+use super::{DataLimits, DecodeError, EncodeError, Value};
 
 const DUPLICATE_KEY: &str = "duplicate object key";
 const TOO_DEEP: &str = "nested deeper than the depth limit";
@@ -27,28 +31,33 @@ pub(super) fn decode(data: &[u8], max_depth: usize) -> Result<Value, DecodeError
   Ok(value)
 }
 
-pub(super) fn encode(value: &Value, out: &mut impl BufMut) -> Result<(), EncodeError> {
-  check(value)?;
-  write(value, &mut Out(out))
+pub(super) fn encode(value: &Value, max_depth: usize, out: &mut impl BufMut) -> Result<(), EncodeError> {
+  check(value, max_depth)?;
+  write(value, &mut JsonOut(out), 0, max_depth)
 }
 
-pub(super) fn check(value: &Value) -> Result<(), EncodeError> {
-  write(value, &mut Discard)
+/// Refuses a value with no JSON form, or nested past `max_depth` in arrays and objects, in one
+/// walk that writes nothing and stops at the first level past the limit.
+pub(super) fn check(value: &Value, max_depth: usize) -> Result<(), EncodeError> {
+  write(value, &mut Discard, 0, max_depth)
 }
 
-trait Text {
+/// Where the JSON writer puts its text: a buffer when encoding, nowhere when only checking.
+trait JsonSink {
   fn put(&mut self, bytes: &[u8]);
 }
 
+/// A [`JsonSink`] that drops everything, for [`check`].
 struct Discard;
 
-impl Text for Discard {
+impl JsonSink for Discard {
   fn put(&mut self, _: &[u8]) {}
 }
 
-struct Out<'b, B: BufMut>(&'b mut B);
+/// A [`JsonSink`] that appends to a buffer, for [`encode`].
+struct JsonOut<'b, B: BufMut>(&'b mut B);
 
-impl<B: BufMut> Text for Out<'_, B> {
+impl<B: BufMut> JsonSink for JsonOut<'_, B> {
   fn put(&mut self, bytes: &[u8]) {
     self.0.put_slice(bytes);
   }
@@ -146,7 +155,14 @@ impl<'de> Visitor<'de> for JsonVisitor {
   }
 }
 
-fn write(value: &Value, out: &mut impl Text) -> Result<(), EncodeError> {
+/// Writes `value`, inside `parent` arrays and objects, refusing one nested past `max_depth`. Errors
+/// come in walk order, except at a tag: it has no JSON form, but when the subtree it opens breaks
+/// the limits ([`DataLimits::admits`] on that subtree, tags counted from it) the error is
+/// [`EncodeError::TooDeep`], as `encode_within` reports for a tag chain past them in either codec.
+fn write(value: &Value, out: &mut impl JsonSink, parent: usize, max_depth: usize) -> Result<(), EncodeError> {
+  if matches!(value, Value::Array(_) | Value::Map(_)) && parent >= max_depth {
+    return Err(EncodeError::TooDeep);
+  }
   match value {
     Value::Null => out.put(b"null"),
     Value::Bool(b) => out.put(if *b { b"true" } else { b"false" }),
@@ -160,7 +176,7 @@ fn write(value: &Value, out: &mut impl Text) -> Result<(), EncodeError> {
         if index > 0 {
           out.put(b",");
         }
-        write(item, out)?;
+        write(item, out, parent + 1, max_depth)?;
       }
       out.put(b"]");
     }
@@ -179,11 +195,19 @@ fn write(value: &Value, out: &mut impl Text) -> Result<(), EncodeError> {
         }
         write_string(key, out);
         out.put(b":");
-        write(value, out)?;
+        write(value, out, parent + 1, max_depth)?;
       }
       out.put(b"}");
     }
-    Value::Float(_) | Value::Undefined | Value::Bytes(_) | Value::Tag(..) | Value::Simple(_) => {
+    Value::Tag(..) => {
+      let limits = DataLimits { max_depth };
+      return Err(if limits.admits_under(value, parent, 0) {
+        EncodeError::NotJson
+      } else {
+        EncodeError::TooDeep
+      });
+    }
+    Value::Float(_) | Value::Undefined | Value::Bytes(_) | Value::Simple(_) => {
       return Err(EncodeError::NotJson);
     }
   }
@@ -192,14 +216,14 @@ fn write(value: &Value, out: &mut impl Text) -> Result<(), EncodeError> {
 
 /// Writes `text` as RFC 8785 does, which is how serde_json escapes a string: `"`, `\\` and the control
 /// characters, with `\b \f \n \r \t` and lowercase `\u00xx` for the others.
-fn write_string(text: &str, out: &mut impl Text) {
-  serde_json::to_writer(TextWriter(out), text).expect("a Text takes every write");
+fn write_string(text: &str, out: &mut impl JsonSink) {
+  serde_json::to_writer(JsonWriter(out), text).expect("a JsonSink takes every write");
 }
 
-/// A [`Text`] as an [`io::Write`](std::io::Write), for serde_json's string writer.
-struct TextWriter<'t, T: Text>(&'t mut T);
+/// A [`JsonSink`] as an [`io::Write`](std::io::Write), for serde_json's string writer.
+struct JsonWriter<'t, T: JsonSink>(&'t mut T);
 
-impl<T: Text> std::io::Write for TextWriter<'_, T> {
+impl<T: JsonSink> std::io::Write for JsonWriter<'_, T> {
   fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
     self.0.put(bytes);
     Ok(bytes.len())
@@ -216,7 +240,7 @@ mod tests {
 
   use std::io::Write as _;
 
-  use super::{Discard, JsonVisitor, Seed, TextWriter, Value};
+  use super::{Discard, JsonVisitor, JsonWriter, Seed, Value};
 
   const SEED: Seed = Seed {
     parent: 0,
@@ -239,6 +263,6 @@ mod tests {
       serde_json::Error::invalid_type(serde::de::Unexpected::Bytes(b"a"), &JsonVisitor(SEED)).to_string()
     );
     assert!(error.to_string().contains("a JSON value"));
-    assert!(TextWriter(&mut Discard).flush().is_ok());
+    assert!(JsonWriter(&mut Discard).flush().is_ok());
   }
 }

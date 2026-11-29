@@ -74,17 +74,17 @@ fn server_methods() -> Vec<(&'static str, MethodEntry<Handler>)> {
   ]
 }
 
-fn client_methods() -> Vec<(&'static str, MethodEntry<Handler>)> {
+fn client_methods() -> Vec<(&'static str, MethodEntry<()>)> {
   vec![
     (
       "chat/confirm",
-      MethodEntry::call(handler(1)).param::<String>("prompt").returns::<bool>(),
+      MethodEntry::call(()).param::<String>("prompt").returns::<bool>(),
     ),
-    ("chat/systemNotice", MethodEntry::notify(handler(1)).param::<String>("text")),
+    ("chat/systemNotice", MethodEntry::notify(()).param::<String>("text")),
   ]
 }
 
-fn registry(server: Vec<(&str, MethodEntry<Handler>)>, client: Vec<(&str, MethodEntry<Handler>)>) -> MethodRegistry<Handler> {
+fn registry(server: Vec<(&str, MethodEntry<Handler>)>, client: Vec<(&str, MethodEntry<()>)>) -> MethodRegistry<Handler> {
   let mut methods = MethodRegistry::new();
   for (name, method) in server {
     methods.register_server_method(name, method).unwrap();

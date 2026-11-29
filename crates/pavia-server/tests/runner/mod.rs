@@ -30,12 +30,12 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::{WebSocketStream, client_async};
 
+use crate::support::EXPECT_WITHIN;
 use pattern::Captures;
 use wire::Frame;
 
 const PING: u8 = 0x04;
 const PONG: u8 = 0x05;
-const EXPECT_WITHIN: Duration = Duration::from_secs(5);
 const MAX_DATA_DEPTH: usize = 16;
 const CLOSE_CODES: [&str; 14] = [
   "NORMAL",

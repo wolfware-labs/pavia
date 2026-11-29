@@ -1,3 +1,4 @@
+import type { Codec } from "./data.js";
 import type { Meta } from "./frames.js";
 
 /** Session close codes (spec 15.1). On WebSocket the close frame carries `4000 + code`. */
@@ -331,7 +332,7 @@ export class DataError extends Error {
   override readonly name = "DataError";
 
   constructor(
-    readonly codec: "cbor" | "json",
+    readonly codec: Codec,
     readonly reason: DataErrorReason,
     readonly detail?: string,
     readonly path: string = "$",

@@ -3,11 +3,10 @@
 
 use std::collections::HashSet;
 
-use super::Side;
+use super::{CONTROL, Side};
 use crate::error::ProtocolError;
 use crate::frame::FrameType;
-
-const MAX_STREAM_ID: u64 = (1 << 62) - 1;
+use crate::wire::varint;
 
 /// Whether `frame_type` opens a stream: CALL opens a call stream, LANE_OPEN a lane stream (§6.1).
 #[must_use]
@@ -59,14 +58,15 @@ impl StreamIds {
     let highest = self.highest_mut(local);
     let next = match *highest {
       0 => first_id(local),
-      id => id.checked_add(2).filter(|next| *next <= MAX_STREAM_ID)?,
+      id => id.checked_add(2).filter(|next| *next <= varint::MAX)?,
     };
     *highest = next;
     self.open.insert(next);
     Some(next)
   }
 
-  /// Checks an incoming frame on `stream_id`. `opening` is whether it is CALL or LANE_OPEN.
+  /// Checks an incoming frame of `frame_type` on `stream_id`. CALL and LANE_OPEN open a stream
+  /// ([`opens_stream`]); every other type is a frame on a stream already open.
   ///
   /// # Errors
   ///
@@ -75,10 +75,11 @@ impl StreamIds {
   ///   opened ID, or any other frame above the initiator's highest opened ID.
   /// - [`ProtocolError::FrameOnClosedStream`] for any other frame at or below that ID on a stream
   ///   that is not open (closed or skipped). The receiver ignores it.
-  pub fn receive(&mut self, stream_id: u64, opening: bool) -> Result<Admitted, ProtocolError> {
-    if stream_id == 0 {
+  pub fn receive(&mut self, stream_id: u64, frame_type: FrameType) -> Result<Admitted, ProtocolError> {
+    if stream_id == CONTROL {
       return Ok(Admitted::Control);
     }
+    let opening = opens_stream(frame_type);
     let initiator = initiator(stream_id);
     if opening && initiator == self.local {
       return Err(ProtocolError::StreamIdWrongParity);
@@ -108,7 +109,7 @@ impl StreamIds {
     expect(dead_code, reason = "only tests read it; the session asks its open calls instead")
   )]
   pub fn is_open(&self, stream_id: u64) -> bool {
-    stream_id == 0 || self.open.contains(&stream_id)
+    stream_id == CONTROL || self.open.contains(&stream_id)
   }
 
   fn highest_mut(&mut self, initiator: Side) -> &mut u64 {

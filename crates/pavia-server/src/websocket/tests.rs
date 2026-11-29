@@ -18,7 +18,7 @@ use tokio_tungstenite::tungstenite::{self, Message};
 use tokio_tungstenite::{WebSocketStream, client_async};
 
 use super::{Config, Endpoint, Received, SUBPROTOCOL, Transport, is_key};
-use crate::test_support::{EXPECT_WITHIN, floor_frame, has_ws_close, send, serve_on_loopback};
+use crate::test_support::{EXPECT_WITHIN, floor_frame, has_ws_close, send, serve_on_loopback, upgrade_raw, upgraded};
 
 const PATH: &str = "/rt";
 
@@ -317,17 +317,7 @@ async fn ends_when_the_peer_closes() {
 #[tokio::test]
 async fn reports_a_broken_frame_as_an_error() {
   let received = first_recv(async |address| {
-    let mut stream = TcpStream::connect(address).await.unwrap();
-    let response = head(
-      &mut stream,
-      concat!(
-        "GET /rt HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n",
-        "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n",
-        "Sec-WebSocket-Protocol: pavia.1\r\n\r\n",
-      ),
-    )
-    .await;
-    assert!(response.starts_with("HTTP/1.1 101 "), "{response}");
+    let mut stream = upgraded(address).await;
     stream.write_all(&[0x82, 0x01, 0x00]).await.unwrap();
   })
   .await;
@@ -361,16 +351,7 @@ async fn records_when_the_connection_was_accepted() {
   let mut stream = TcpStream::connect(serve_on_loopback(endpoint).await).await.unwrap();
   tokio::time::sleep(Duration::from_millis(100)).await;
   let upgraded = tokio::time::Instant::now();
-  let response = head(
-    &mut stream,
-    concat!(
-      "GET /rt HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n",
-      "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n",
-      "Sec-WebSocket-Protocol: pavia.1\r\n\r\n",
-    ),
-  )
-  .await;
-  assert!(response.starts_with("HTTP/1.1 101 "), "{response}");
+  upgrade_raw(&mut stream).await;
   let accepted = receiver.recv().await.unwrap();
   assert!(upgraded - accepted >= Duration::from_millis(90));
 }

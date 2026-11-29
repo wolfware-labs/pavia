@@ -12,7 +12,7 @@ use ciborium::Value;
 use futures_util::{FutureExt, SinkExt, StreamExt};
 use hyper::header::{self, HeaderValue};
 use pavia_proto::contract::Fingerprint;
-use pavia_proto::data::{Codec, Value as Arg};
+use pavia_proto::data::{Codec, DataLimits, EncodeError, Value as Arg};
 use pavia_proto::error::ErrorStatus;
 use pavia_proto::frame::{Auth, Call, Meta, MetaName, MetaValue};
 use pavia_proto::registry::{CloseCode, StatusCode};
@@ -37,28 +37,11 @@ use tracing::subscriber::NoSubscriber;
 use super::{Calls, Disclosure, Failed, Lane, Outgoing, Refusal, RunningCall, authenticated, run, validate_call};
 use crate::auth::{AllowAll, AuthFailure, Authenticator, Authorizer, Permissive, Principal, RequestContext};
 use crate::methods::{Handler, HandlerContext, HandlerError, MethodEntry, MethodName, MethodRegistry, StatusError};
-use crate::sessions::{CallError, CallOptions, Calling, Claim, Handle, Registry};
-use crate::test_support::{EXPECT_WITHIN, confirm, floor_frame, has_ws_close, send, serve_on_loopback};
+use crate::sessions::{CallError, CallOptions, Calling, Claim, Handle, Queued, Registry};
+use crate::test_support::{EXPECT_WITHIN, confirm, floor_frame, has_ws_close, send, serve_on_loopback, upgraded};
 use crate::websocket::{Config, Endpoint, SUBPROTOCOL, Transport};
 
 type Socket = WebSocketStream<TcpStream>;
-
-const CODES: [CloseCode; 14] = [
-  CloseCode::Normal,
-  CloseCode::ProtocolError,
-  CloseCode::UnsupportedVersion,
-  CloseCode::Unauthenticated,
-  CloseCode::Forbidden,
-  CloseCode::IdleTimeout,
-  CloseCode::SlowConsumer,
-  CloseCode::GoingAway,
-  CloseCode::Internal,
-  CloseCode::FrameTooLarge,
-  CloseCode::LimitExceeded,
-  CloseCode::ResumeFailed,
-  CloseCode::HandshakeTimeout,
-  CloseCode::ContractMismatch,
-];
 
 async fn listen(config: SessionConfig) -> (SocketAddr, oneshot::Receiver<Ending>) {
   listen_with(Registry::new(), config, Arc::new(Permissive)).await
@@ -230,7 +213,7 @@ async fn commanded(command: Command) -> (Socket, oneshot::Receiver<Ending>) {
 
 #[tokio::test]
 async fn sends_close_then_closes_with_every_code() {
-  for code in CODES {
+  for code in CloseCode::ALL {
     let (mut socket, ending) = commanded(Command::Close { code, msg: None }).await;
     let (binary, ws_code, _) = closed(&mut socket).await;
     assert_eq!(binary, [close_frame(u16::from(code) as u8)], "{code:?}");
@@ -414,23 +397,7 @@ fn varint(bytes: &mut &[u8]) -> u64 {
 #[tokio::test]
 async fn closes_a_slow_hello_with_handshake_timeout() {
   let (address, ending) = listen(short_timeout()).await;
-  let mut stream = TcpStream::connect(address).await.unwrap();
-  let request = concat!(
-    "GET /rt HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n",
-    "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n",
-    "Sec-WebSocket-Protocol: pavia.1\r\n\r\n",
-  );
-  stream.write_all(request.as_bytes()).await.unwrap();
-  let head = tokio::time::timeout(EXPECT_WITHIN, async {
-    let mut received = Vec::new();
-    while !received.ends_with(b"\r\n\r\n") {
-      received.push(stream.read_u8().await.unwrap());
-    }
-    received
-  })
-  .await
-  .expect("the server never answered the upgrade");
-  assert!(head.starts_with(b"HTTP/1.1 101"), "{}", String::from_utf8_lossy(&head));
+  let mut stream = upgraded(address).await;
   let masked_hello_start = [0x82, 0x90, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01];
   for byte in masked_hello_start {
     if stream.write_all(&[byte]).await.is_err() {
@@ -1565,7 +1532,7 @@ fn unary_call(method: &str, data: &'static [u8], meta: Option<Meta>) -> Call {
 
 fn refusal(call: &Call, idempotency: bool) -> Option<Refusal> {
   let (methods, _) = chat();
-  validate_call(call, &methods, Codec::Cbor, idempotency).err()
+  validate_call(call, &methods, Codec::Cbor, &DataLimits::default(), idempotency).err()
 }
 
 #[test]
@@ -1775,7 +1742,7 @@ fn refuses_a_matching_streaming_method_until_streams_are_served() {
   let mut call = unary_call("chat/history", &[0x80], None);
   call.shape = 1;
   assert_eq!(
-    validate_call(&call, &methods, Codec::Cbor, false).err(),
+    validate_call(&call, &methods, Codec::Cbor, &DataLimits::default(), false).err(),
     Some(Refusal::new(StatusCode::Unimplemented, "streaming calls are not served yet"))
   );
 }
@@ -2143,6 +2110,7 @@ async fn cancelled_after_it_finished(outcome: Result<Arg, Failed>) -> Command {
       generic: "internal error".to_owned(),
       disclose: false,
     },
+    limits: DataLimits::default(),
     running: JoinSet::new(),
     streams: HashMap::new(),
     tasks: HashMap::new(),
@@ -2387,7 +2355,7 @@ fn saving() -> Arc<MethodRegistry<Handler>> {
       Ok(Arg::Null)
     }
   });
-  let mut methods = MethodRegistry::new();
+  let mut methods = declared();
   methods
     .register_server_method("doc/save", MethodEntry::call(save.clone()))
     .unwrap();
@@ -2446,7 +2414,7 @@ async fn sends_the_notifications_of_a_notification_handler() {
 async fn logs_and_drops_a_handler_notification_above_the_client_max_frame() {
   let (log, _logging) = capture_log();
   let progress = MethodName::parse("ui/progress").unwrap();
-  let mut methods = MethodRegistry::new();
+  let mut methods = declared();
   let handler = Handler::with_context(0, move |context: HandlerContext, _| {
     let progress = progress.clone();
     async move {
@@ -2475,13 +2443,13 @@ async fn returns_false_to_a_notification_sent_after_the_session_ended() {
   let (sent, delivered) = oneshot::channel();
   let detached = Arc::new(Mutex::new(Some((waiting, sent))));
   let progress = MethodName::parse("ui/progress").unwrap();
-  let mut methods = MethodRegistry::new();
+  let mut methods = declared();
   let handler = Handler::with_context(0, move |context: HandlerContext, _| {
     let (waiting, sent) = detached.lock().unwrap().take().unwrap();
     let progress = progress.clone();
     tokio::spawn(async move {
       waiting.await.unwrap();
-      let _ = sent.send(context.notify(&progress, Vec::new()).await);
+      let _ = sent.send(context.notify(&progress, vec![Arg::Unsigned(100)]).await);
     });
     async { Ok(Arg::Null) }
   });
@@ -2518,8 +2486,34 @@ fn hello_for_server_calls_in(codec: &[u8; 4], max_calls: u8) -> Vec<u8> {
   raw_frame(0x01, &header)
 }
 
+/// The client methods the tests call and notify: `ui/confirm` with no parameters, `ui/ask` with two,
+/// and the notification `ui/progress` with one.
+fn declared() -> MethodRegistry<Handler> {
+  let mut methods = MethodRegistry::new();
+  methods
+    .register_client_method("ui/confirm", MethodEntry::call(()).returns::<bool>())
+    .unwrap();
+  methods
+    .register_client_method(
+      "ui/ask",
+      MethodEntry::call(())
+        .param::<String>("prompt")
+        .param::<u8>("tries")
+        .returns::<bool>(),
+    )
+    .unwrap();
+  methods
+    .register_client_method("ui/progress", MethodEntry::notify(()).param::<u64>("percent"))
+    .unwrap();
+  methods
+}
+
+fn ask() -> MethodName {
+  MethodName::parse("ui/ask").unwrap()
+}
+
 async fn calling(registry: &Registry, hello: Vec<u8>) -> (Socket, SessionId) {
-  calling_from(registry.clone(), Arc::new(MethodRegistry::new()), hello).await
+  calling_from(registry.clone(), Arc::new(declared()), hello).await
 }
 
 async fn calling_from(registry: Registry, methods: Arc<MethodRegistry<Handler>>, hello: Vec<u8>) -> (Socket, SessionId) {
@@ -2688,10 +2682,14 @@ async fn refuses_server_calls_locally_with_nx_when_nothing_can_be_sent() {
   assert_eq!((error.code(), error.nx()), (StatusCode::FailedPrecondition, true));
   let handle = registry.get(&id).unwrap();
   let odd = handle
-    .call(&confirm(), vec![Arg::Simple(25)], CallOptions::default())
+    .call(&ask(), vec![Arg::Simple(25), Arg::Unsigned(1)], CallOptions::default())
     .await
     .unwrap_err();
   assert_eq!((odd.code(), odd.nx()), (StatusCode::InvalidArgument, true));
+  assert_eq!(
+    odd.msg(),
+    "arguments not sent: simple value 20 to 31 has another form or none"
+  );
   nothing_sent(&mut socket).await;
   let unknown = SessionId::parse("AAAAAAAAAAAAAAAAAAAAAA").unwrap();
   let error = registry
@@ -2707,7 +2705,7 @@ async fn refuses_server_calls_locally_with_nx_when_nothing_can_be_sent() {
 
 #[tokio::test]
 async fn lets_a_handler_call_back_the_client_that_called_it() {
-  let mut methods = MethodRegistry::new();
+  let mut methods = declared();
   let save = Handler::with_context(0, |context: HandlerContext, _| async move {
     context
       .call(&confirm(), Vec::new(), CallOptions::default())
@@ -2721,6 +2719,261 @@ async fn lets_a_handler_call_back_the_client_that_called_it() {
   send(&mut socket, method_frame(1, 0x13, &[], &[0xf5])).await;
   let answer = next_answer(&mut socket).await;
   assert_eq!((answer.stream, answer.frame_type, answer.data), (2, 0x13, vec![0xf5]));
+}
+
+async fn refused_locally(registry: &Registry, id: &SessionId, method: &MethodName, arguments: Vec<Arg>) -> CallError {
+  tokio::time::timeout(EXPECT_WITHIN, registry.call(id, method, arguments, CallOptions::default()))
+    .await
+    .expect("a local refusal, with no answer to wait for")
+    .unwrap_err()
+}
+
+#[tokio::test]
+async fn refuses_a_server_call_to_an_undeclared_client_method_without_sending_it() {
+  let registry = Registry::new();
+  let (mut socket, id) = calling(&registry, hello_for_server_calls(4)).await;
+  let missing = MethodName::parse("ui/missing").unwrap();
+  for arguments in [Vec::new(), vec![Arg::Simple(25)]] {
+    let error = refused_locally(&registry, &id, &missing, arguments).await;
+    assert_eq!((error.code(), error.nx()), (StatusCode::Unimplemented, true));
+  }
+  nothing_sent(&mut socket).await;
+  let call = call_in_background(&registry, &id, CallOptions::default());
+  next_server_call(&mut socket, 1).await;
+  send(&mut socket, method_frame(1, 0x13, &[], &[0xf5])).await;
+  assert_eq!(call.await.unwrap(), Ok(Arg::Bool(true)));
+}
+
+#[tokio::test]
+async fn refuses_a_server_call_to_a_client_notify_method_with_invalid_argument_without_sending_it() {
+  let registry = Registry::new();
+  let (mut socket, id) = calling(&registry, hello_for_server_calls(4)).await;
+  let progress = MethodName::parse("ui/progress").unwrap();
+  for arguments in [vec![Arg::Unsigned(1)], Vec::new()] {
+    let error = refused_locally(&registry, &id, &progress, arguments).await;
+    assert_eq!(
+      (error.code(), error.nx(), error.msg()),
+      (StatusCode::InvalidArgument, true, "the client method takes NOTIFY, not CALL")
+    );
+  }
+  nothing_sent(&mut socket).await;
+}
+
+#[tokio::test]
+async fn refuses_a_server_call_to_a_streaming_client_method_without_sending_it() {
+  let mut methods = declared();
+  for (name, shape) in [
+    ("ui/feed", Shape::ServerStream),
+    ("ui/upload", Shape::ClientStream),
+    ("ui/chat", Shape::Bidirectional),
+  ] {
+    methods
+      .register_client_method(name, MethodEntry::call(()).with_shape(shape))
+      .unwrap();
+  }
+  let registry = Registry::new();
+  let (mut socket, id) = calling_from(registry.clone(), Arc::new(methods), hello_for_server_calls(4)).await;
+  for (name, shape) in [
+    ("ui/feed", "server_stream"),
+    ("ui/upload", "client_stream"),
+    ("ui/chat", "bidi"),
+  ] {
+    let method = MethodName::parse(name).unwrap();
+    let error = refused_locally(&registry, &id, &method, Vec::new()).await;
+    assert_eq!(
+      (error.code(), error.nx(), error.msg()),
+      (
+        StatusCode::Unimplemented,
+        true,
+        format!("the client method is a {shape} call; server calls are unary only").as_str()
+      ),
+      "{name}"
+    );
+  }
+  nothing_sent(&mut socket).await;
+}
+
+fn hello_with_a_nested_unknown_key(depth: usize) -> Vec<u8> {
+  let mut header = hello_header(3, b"cbor");
+  header.extend([0x19, 0x13, 0x88]);
+  header.extend(std::iter::repeat_n(0x81, depth - 2));
+  header.push(0x80);
+  raw_frame(0x01, &header)
+}
+
+#[tokio::test]
+async fn takes_a_hello_header_as_deep_as_the_configured_max_depth() {
+  let (mut socket, _ending) = connect_with(deeper()).await;
+  send(&mut socket, hello_with_a_nested_unknown_key(18)).await;
+  welcome_id(&next_welcome(&mut socket).await);
+  let (mut socket, ending) = connect_with(SessionConfig::default()).await;
+  send(&mut socket, hello_with_a_nested_unknown_key(18)).await;
+  closed_by_server(&mut socket, ending, CloseCode::ProtocolError).await;
+}
+
+#[tokio::test]
+async fn hands_back_client_answers_as_deep_as_the_configured_max_depth() {
+  for (config, raised) in [(deeper(), true), (SessionConfig::default(), false)] {
+    let registry = Registry::new();
+    let hello = hello_for_server_calls(4);
+    let (mut socket, welcome) = welcoming(registry.clone(), Arc::new(declared()), config, hello).await;
+    let id = welcome_id(&welcome);
+    let call = call_in_background(&registry, &id, CallOptions::default());
+    next_server_call(&mut socket, 1).await;
+    send(&mut socket, method_frame(1, 0x13, &[], &nested_arrays(18))).await;
+    let result = call.await.unwrap();
+    let call = call_in_background(&registry, &id, CallOptions::default());
+    next_server_call(&mut socket, 3).await;
+    let header = [0xa2, 0x06, 0x0c, 0x07, 0x62, b'n', b'o'];
+    send(&mut socket, method_frame(3, 0x14, &header, &nested_arrays(18))).await;
+    let error = call.await.unwrap().unwrap_err();
+    if raised {
+      assert_eq!(result, Ok(nested(18)));
+      assert_eq!((error.code(), error.detail()), (StatusCode::Unimplemented, Some(&nested(18))));
+    } else {
+      let failed = result.unwrap_err();
+      assert_eq!(
+        (failed.code(), failed.msg(), failed.nx()),
+        (StatusCode::Internal, "the client's RESULT does not decode", false)
+      );
+      assert_eq!(
+        (error.code(), error.msg(), error.detail()),
+        (StatusCode::Internal, "the client's ERROR detail does not decode", None)
+      );
+    }
+  }
+}
+
+#[tokio::test]
+async fn refuses_a_server_call_with_another_argument_count_than_declared_without_sending_it() {
+  let registry = Registry::new();
+  let (mut socket, id) = calling(&registry, hello_for_server_calls(4)).await;
+  for (method, arguments) in [(confirm(), vec![Arg::Null]), (ask(), vec![Arg::Text("save?".to_owned())])] {
+    let given = arguments.len();
+    let error = refused_locally(&registry, &id, &method, arguments).await;
+    assert_eq!((error.code(), error.nx()), (StatusCode::InvalidArgument, true), "{method}");
+    let declared = if method == confirm() { 0 } else { 2 };
+    assert_eq!(error.msg(), format!("expected {declared} arguments, got {given}"), "{method}");
+  }
+  nothing_sent(&mut socket).await;
+}
+
+#[tokio::test]
+async fn drops_handler_notifications_the_client_does_not_declare_and_goes_on() {
+  let (log, _logging) = capture_log();
+  let handler = Handler::with_context(0, |context: HandlerContext, _| async move {
+    let missing = MethodName::parse("ui/missing").unwrap();
+    let progress = MethodName::parse("ui/progress").unwrap();
+    let mut queued = Vec::new();
+    let confirm = confirm();
+    for (method, arguments) in [
+      (&missing, vec![Arg::Unsigned(1)]),
+      (&confirm, Vec::new()),
+      (&progress, Vec::new()),
+      (&progress, vec![Arg::Unsigned(100)]),
+    ] {
+      queued.push(Arg::Bool(context.notify(method, arguments).await.unwrap()));
+    }
+    Ok(Arg::Array(queued))
+  });
+  let mut methods = declared();
+  methods
+    .register_server_method("doc/save", MethodEntry::call(handler))
+    .unwrap();
+  let (mut socket, session) = serving_notified(Arc::new(methods)).await;
+  send(&mut socket, call_frame(2, "doc/save", &[0x80])).await;
+  let mut sent = [next_answer(&mut socket).await, next_answer(&mut socket).await];
+  sent.sort_by_key(|answer| answer.stream);
+  let [notified, answer] = sent;
+  assert_eq!((notified.stream, notified.frame_type), (0, 0x20));
+  assert_eq!(notified.header[&2], Value::Text("ui/progress".to_owned()));
+  assert_eq!(notified.data, [0x81, 0x18, 100]);
+  assert_eq!((answer.stream, answer.frame_type), (2, 0x13));
+  assert_eq!(answer.data, [0x84, 0xf4, 0xf4, 0xf4, 0xf5]);
+  nothing_sent(&mut socket).await;
+  let text = log.text();
+  assert_eq!(lines_naming(&log, "ui/missing"), 1, "{text}");
+  assert!(text.contains("takes CALL, not NOTIFY"), "{text}");
+  assert!(text.contains("expected 1 arguments, got 0"), "{text}");
+  assert_eq!(lines_naming(&log, "notification to the client refused"), 3, "{text}");
+  assert_every_line_names(&log, &session);
+}
+
+#[test]
+fn passes_a_checked_notification_on_and_checks_a_raw_one() {
+  let methods = declared();
+  let calls = Calls {
+    methods: &methods,
+    authorizer: Arc::new(AllowAll),
+    principal: Arc::new(Principal::anonymous()),
+    disclosure: Disclosure {
+      generic: "internal error".to_owned(),
+      disclose: false,
+    },
+    limits: DataLimits::default(),
+    running: JoinSet::new(),
+    streams: HashMap::new(),
+    tasks: HashMap::new(),
+    lane: Lane::default(),
+    outgoing: Outgoing::default(),
+    handle: Handle::channel().0,
+  };
+  let undecodable = || Command::Notify {
+    method: "ui/progress".to_owned(),
+    data: Bytes::from_static(&[0xff]),
+  };
+  let checked = Queued::CheckedNotify {
+    method: "ui/progress".to_owned(),
+    data: Bytes::from_static(&[0xff]),
+  };
+  assert_eq!(calls.admitted(checked, Codec::Cbor), Some(undecodable()));
+  assert_eq!(calls.admitted(Queued::Raw(undecodable()), Codec::Cbor), None);
+  let close = Command::Close {
+    code: CloseCode::Normal,
+    msg: None,
+  };
+  assert_eq!(calls.admitted(Queued::Raw(close.clone()), Codec::Cbor), Some(close));
+}
+
+#[tokio::test]
+async fn drops_and_logs_a_notify_command_the_client_does_not_declare() {
+  let (log, _logging) = capture_log();
+  let registry = Registry::new();
+  let (mut socket, id) = calling(&registry, hello_frame()).await;
+  eventually(|| registry.get(&id).is_some(), "the session to be registered").await;
+  let handle = registry.get(&id).unwrap();
+  for (method, data) in [
+    ("ui/missing", &[0x81, 0x01][..]),
+    ("ui/confirm", &[0x80][..]),
+    ("ui/progress", &[0x80][..]),
+    ("ui/progress", &[0xff][..]),
+    ("ui/progress", &[0x07][..]),
+    ("ui/progress", &[0x81, 0x18, 70][..]),
+  ] {
+    let notify = Command::Notify {
+      method: method.to_owned(),
+      data: Bytes::copy_from_slice(data),
+    };
+    handle.send(notify).await.unwrap();
+  }
+  let notified = next_answer(&mut socket).await;
+  assert_eq!((notified.stream, notified.frame_type), (0, 0x20));
+  assert_eq!(notified.header[&2], Value::Text("ui/progress".to_owned()));
+  assert_eq!(notified.data, [0x81, 0x18, 70]);
+  nothing_sent(&mut socket).await;
+  let text = log.text();
+  assert_eq!(lines_naming(&log, "ui/missing"), 1, "{text}");
+  assert_eq!(lines_naming(&log, "ui/confirm"), 1, "{text}");
+  assert_eq!(lines_naming(&log, "notification to the client dropped"), 5, "{text}");
+  for reason in [
+    "takes CALL, not NOTIFY",
+    "expected 1 arguments, got 0",
+    "arguments do not decode",
+    "arguments are not an array",
+  ] {
+    assert!(text.contains(reason), "{reason}: {text}");
+  }
+  assert_every_line_names(&log, &id);
 }
 
 #[tokio::test]
@@ -2779,7 +3032,7 @@ fn never_sends_a_call_whose_caller_has_already_gone() {
   let (calling, _answer) = queued_call(0, None);
   assert!(calling.claim.abandon());
   let mut outgoing = Outgoing::default();
-  outgoing.open(&mut session, calling, Codec::Cbor);
+  outgoing.open(&mut session, calling, Codec::Cbor, &declared());
   assert_eq!(session.poll_output(), None);
   assert_eq!(session.open_calls(), 0);
 }
@@ -2791,14 +3044,14 @@ async fn sends_the_time_left_and_refuses_a_call_with_under_a_millisecond_left() 
   let now = tokio::time::Instant::now();
   for (token, left) in [(0, 100), (1, 1)] {
     let (calling, _answer) = queued_call(token, Some(now + Duration::from_millis(left)));
-    outgoing.open(&mut session, calling, Codec::Cbor);
+    outgoing.open(&mut session, calling, Codec::Cbor, &declared());
     let Some(pavia_proto::session::Output::Transmit(message)) = session.poll_output() else {
       panic!("no CALL with {left} ms left");
     };
     assert_eq!(answer_in(&message).header[&4], Value::from(left));
   }
   let (calling, answer) = queued_call(2, Some(now + Duration::from_micros(999)));
-  outgoing.open(&mut session, calling, Codec::Cbor);
+  outgoing.open(&mut session, calling, Codec::Cbor, &declared());
   assert_eq!(session.poll_output(), None);
   let error = answer.await.unwrap().unwrap_err();
   assert_eq!((error.code(), error.nx()), (StatusCode::DeadlineExceeded, true));
@@ -2809,17 +3062,22 @@ async fn forgets_a_server_call_once_it_is_answered_or_abandoned() {
   let mut session = established_for_calls();
   let mut outgoing = Outgoing::default();
   let (calling, answer) = queued_call(7, None);
-  outgoing.open(&mut session, calling, Codec::Cbor);
+  outgoing.open(&mut session, calling, Codec::Cbor, &declared());
   assert_eq!(outgoing.sizes(), (1, 1));
   let result = pavia_proto::frame::CallResult {
     meta: None,
     data: Bytes::from_static(&[0xf5]),
   };
-  outgoing.answered(1, pavia_proto::session::Answer::Result(result), Codec::Cbor);
+  outgoing.answered(
+    1,
+    pavia_proto::session::Answer::Result(result),
+    Codec::Cbor,
+    &DataLimits::default(),
+  );
   assert_eq!(outgoing.sizes(), (0, 0));
   assert_eq!(answer.await.unwrap(), Ok(Arg::Bool(true)));
   let (calling, _answer) = queued_call(8, None);
-  outgoing.open(&mut session, calling, Codec::Cbor);
+  outgoing.open(&mut session, calling, Codec::Cbor, &declared());
   assert_eq!(outgoing.abandon(8), Some(3));
   assert_eq!(outgoing.sizes(), (0, 0));
   assert_eq!(outgoing.abandon(8), None);
@@ -2905,13 +3163,13 @@ async fn makes_server_calls_in_json_when_the_session_negotiated_it() {
   let registry = Registry::new();
   let mut config = SessionConfig::default();
   config.codecs = vec![Codec::Json];
-  let methods = Arc::new(MethodRegistry::new());
+  let methods = Arc::new(declared());
   let hello = hello_for_server_calls_in(b"json", 4);
   let (mut socket, welcome) = welcoming(registry.clone(), methods, config, hello).await;
   let id = welcome_id(&welcome);
   let (calls, id_again) = (registry.clone(), id.clone());
   let arguments = vec![Arg::Text("save?".to_owned()), Arg::Unsigned(2)];
-  let call = tokio::spawn(async move { calls.call(&id_again, &confirm(), arguments, CallOptions::default()).await });
+  let call = tokio::spawn(async move { calls.call(&id_again, &ask(), arguments, CallOptions::default()).await });
   let sent = next_answer(&mut socket).await;
   assert_eq!(
     (sent.stream, sent.frame_type, sent.data),
@@ -3008,4 +3266,144 @@ async fn logs_mismatches_at_counts_that_are_powers_of_two() {
     assert!(text.contains(count), "{text}");
   }
   assert!(!text.contains("mismatches=3") && !text.contains("mismatches=5"), "{text}");
+}
+
+fn nested_arrays(depth: usize) -> Vec<u8> {
+  let mut data = vec![0x81; depth];
+  data.push(0xf6);
+  data
+}
+
+fn nested(depth: u64) -> Arg {
+  (0..depth).fold(Arg::Null, |item, _| Arg::Array(vec![item]))
+}
+
+fn nesting() -> (Arc<MethodRegistry<Handler>>, Arc<AtomicUsize>) {
+  let runs = Arc::new(AtomicUsize::new(0));
+  let mut methods = MethodRegistry::new();
+  let counting = || {
+    let counted = Arc::clone(&runs);
+    Handler::new(1, move |_| {
+      counted.fetch_add(1, Ordering::SeqCst);
+      async { Arg::Null }
+    })
+  };
+  methods
+    .register_server_method("test/nested", MethodEntry::call(counting()))
+    .unwrap();
+  methods
+    .register_server_method("test/noted", MethodEntry::notify(counting()))
+    .unwrap();
+  methods
+    .register_server_method(
+      "test/nesting",
+      MethodEntry::call(Handler::new(1, |arguments: Vec<Arg>| async move {
+        let [Arg::Unsigned(depth)] = arguments.as_slice() else {
+          return Arg::Null;
+        };
+        nested(*depth)
+      })),
+    )
+    .unwrap();
+  methods
+    .register_server_method("chat/ping", MethodEntry::call(Handler::new(0, |_| async { Arg::Null })))
+    .unwrap();
+  (Arc::new(methods), runs)
+}
+
+fn deeper() -> SessionConfig {
+  let mut config = SessionConfig::default();
+  config.max_depth = 20;
+  config
+}
+
+#[tokio::test]
+async fn takes_call_arguments_as_deep_as_the_configured_max_depth() {
+  let (methods, runs) = nesting();
+  let mut raised = serving_with(Arc::clone(&methods), deeper()).await;
+  send(&mut raised, call_frame(2, "test/nested", &nested_arrays(18))).await;
+  let answer = next_answer(&mut raised).await;
+  assert_eq!((answer.stream, answer.frame_type), (2, 0x13));
+  assert_eq!(runs.load(Ordering::SeqCst), 1);
+  let mut socket = serving(methods).await;
+  send(&mut socket, call_frame(2, "test/nested", &nested_arrays(18))).await;
+  assert_refused(&next_answer(&mut socket).await, 2, 3);
+  assert_eq!(runs.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn takes_notification_arguments_as_deep_as_the_configured_max_depth() {
+  let (log, _logging) = capture_log();
+  let (methods, runs) = nesting();
+  let (mut raised, _) = serving_as(Arc::clone(&methods), deeper(), Arc::new(AllowAll)).await;
+  send(&mut raised, notification_frame("test/noted", &nested_arrays(18))).await;
+  pinged(&mut raised, 2).await;
+  eventually(|| runs.load(Ordering::SeqCst) == 1, "the notification handler to run").await;
+  assert_eq!(lines_naming(&log, "test/noted"), 0, "{}", log.text());
+  let (mut socket, session) = serving_notified(methods).await;
+  send(&mut socket, notification_frame("test/noted", &nested_arrays(18))).await;
+  pinged(&mut socket, 2).await;
+  assert_eq!(lines_naming(&log, "test/noted"), 1, "{}", log.text());
+  assert!(log.text().contains("arguments do not decode"), "{}", log.text());
+  assert!(log.text().contains(session.as_str()), "{}", log.text());
+  assert_eq!(runs.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn answers_internal_instead_of_a_result_the_client_cannot_decode() {
+  let (methods, _) = nesting();
+  let mut socket = serving_with(methods, deeper()).await;
+  send(&mut socket, call_frame(2, "test/nesting", &[0x81, 0x10])).await;
+  let answer = next_answer(&mut socket).await;
+  assert_eq!((answer.stream, answer.frame_type), (2, 0x13));
+  assert_eq!(answer.data, nested_arrays(16));
+  send(&mut socket, call_frame(4, "test/nesting", &[0x81, 0x11])).await;
+  assert_error(&next_answer(&mut socket).await, 4, 13);
+}
+
+#[tokio::test]
+async fn refuses_to_notify_with_arguments_the_client_cannot_decode() {
+  let progress = MethodName::parse("ui/progress").unwrap();
+  let handler = Handler::with_context(0, move |context: HandlerContext, _| {
+    let progress = progress.clone();
+    async move {
+      assert_eq!(context.notify(&progress, vec![nested(16)]).await, Err(EncodeError::TooDeep));
+      assert!(context.notify(&progress, vec![nested(15)]).await.unwrap());
+      Ok(Arg::Null)
+    }
+  });
+  let mut methods = declared();
+  methods
+    .register_server_method("doc/save", MethodEntry::call(handler))
+    .unwrap();
+  let mut socket = serving(Arc::new(methods)).await;
+  send(&mut socket, call_frame(2, "doc/save", &[0x80])).await;
+  let mut sent = [next_answer(&mut socket).await, next_answer(&mut socket).await];
+  sent.sort_by_key(|answer| answer.stream);
+  let [notified, answer] = sent;
+  assert_eq!((notified.stream, notified.frame_type), (0, 0x20));
+  assert_eq!(notified.data, nested_arrays(16));
+  assert_eq!((answer.stream, answer.frame_type), (2, 0x13));
+}
+
+#[tokio::test]
+async fn refuses_a_server_call_with_arguments_the_client_cannot_decode() {
+  let mut session = established_for_calls();
+  let mut outgoing = Outgoing::default();
+  let (mut calling, answer) = queued_call(0, None);
+  calling.method = ask();
+  calling.arguments = vec![nested(16), Arg::Null];
+  outgoing.open(&mut session, calling, Codec::Cbor, &declared());
+  assert_eq!(session.poll_output(), None);
+  let error = answer.await.unwrap().unwrap_err();
+  assert_eq!((error.code(), error.nx()), (StatusCode::InvalidArgument, true));
+  assert_eq!(error.msg(), "arguments not sent: value nests deeper than the peer accepts");
+  let (mut calling, _answer) = queued_call(1, None);
+  calling.method = ask();
+  calling.arguments = vec![nested(15), Arg::Null];
+  outgoing.open(&mut session, calling, Codec::Cbor, &declared());
+  assert!(matches!(
+    session.poll_output(),
+    Some(pavia_proto::session::Output::Transmit(_))
+  ));
 }

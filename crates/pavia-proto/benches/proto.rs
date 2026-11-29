@@ -1,22 +1,59 @@
-//! Benchmarks of the public API: the data-section codecs (§5.5) on a 100-item value, a server session
-//! handling the minimal WebSocket HELLO vector (§7.1), and session-ID parsing.
+//! Benchmarks of the public API: the data-section codecs (§5.5) on a 100-item value, `cbor`
+//! decoding of 100 items each under tag runs split around an array (§12.3), and the depth
+//! check a server runs on it before sending it (§12.3), a server session handling the minimal
+//! WebSocket HELLO vector (§7.1), answering it with WELCOME (§7.2), and answering the unary CALL
+//! vector with RESULT (§8.2, §8.4), taking a CALL tracked as a client stream with its ITEMs and END
+//! (§6.3, §8.3), refusing a CALL beyond `max_calls` (§6.5), ending on the peer's CLOSE (§7.7,
+//! §15.1), session-ID parsing, and validating a session configuration (§16).
 
 use std::hint::black_box;
 use std::time::Instant;
 
 use bytes::Bytes;
-use criterion::{Criterion, criterion_group, criterion_main};
-use pavia_proto::data::{self, Codec, DecodeLimits, Value};
-use pavia_proto::session::{Config, Input, Session};
+use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
+use pavia_proto::data::{self, Codec, DataLimits, Value};
+use pavia_proto::registry::CloseCode;
+use pavia_proto::session::{Command, Config, Input, Output, Session, ValidConfig};
 use pavia_proto::session_id::SessionId;
 
-fn hello_ws() -> Bytes {
+fn handshake_case(id: &str) -> Bytes {
   let doc = pavia_vectors::load(&pavia_vectors::vectors_dir().join("frames/handshake.json"));
   let case = doc["cases"]
     .as_array()
-    .and_then(|cases| cases.iter().find(|case| case["id"] == "hello-minimal-ws"))
-    .expect("handshake.json has the hello-minimal-ws case");
+    .and_then(|cases| cases.iter().find(|case| case["id"] == id))
+    .unwrap_or_else(|| panic!("handshake.json has the {id} case"));
   Bytes::from(pavia_vectors::hex(case["hex"].as_str().expect("the case has hex bytes")))
+}
+
+fn hello_ws() -> Bytes {
+  handshake_case("hello-minimal-ws")
+}
+
+fn authenticated() -> Input {
+  Input::Authenticated {
+    session: SessionId::from_random([0x5a; 16]),
+    user: Some("user-1".into()),
+  }
+}
+
+fn drain(session: &mut Session) {
+  while let Some(output) = session.poll_output() {
+    black_box(output);
+  }
+}
+
+fn greeted(config: &ValidConfig, hello: &Bytes, now: Instant) -> Session {
+  let mut session = Session::server(config, now);
+  session.handle_input(Input::Message(hello.clone()), now);
+  drain(&mut session);
+  session
+}
+
+fn established(config: &ValidConfig, hello: &Bytes, now: Instant) -> Session {
+  let mut session = greeted(config, hello, now);
+  session.handle_input(authenticated(), now);
+  drain(&mut session);
+  session
 }
 
 fn order(index: u32) -> Value {
@@ -39,7 +76,7 @@ fn orders() -> Value {
 
 fn data_codecs(c: &mut Criterion) {
   let value = orders();
-  let limits = DecodeLimits::default();
+  let limits = ValidConfig::default().data_limits();
   for codec in [Codec::Cbor, Codec::Json] {
     let mut encoded = Vec::new();
     data::encode(&value, codec, &mut encoded).expect("the value encodes");
@@ -54,6 +91,35 @@ fn data_codecs(c: &mut Criterion) {
       b.iter(|| data::decode(black_box(&encoded), codec, &limits).expect("the bytes decode"));
     });
   }
+}
+
+/// 100 items, each 8 tags around an array that holds 8 tags around an integer: 16 tags on every
+/// path, the default limit.
+fn tag_runs() -> Value {
+  let tagged = |tags: usize, item: Value| (0..tags).fold(item, |item, _| Value::Tag(1, Box::new(item)));
+  Value::Array(
+    (0..100)
+      .map(|index| tagged(8, Value::Array(vec![tagged(8, Value::Unsigned(index))])))
+      .collect(),
+  )
+}
+
+fn data_decode_tags(c: &mut Criterion) {
+  let value = tag_runs();
+  let limits = ValidConfig::default().data_limits();
+  let mut encoded = Vec::new();
+  data::encode(&value, Codec::Cbor, &mut encoded).expect("the value encodes");
+  assert_eq!(data::decode(&encoded, Codec::Cbor, &limits).as_ref(), Ok(&value));
+  c.bench_function("data/decode/cbor_tags", |b| {
+    b.iter(|| data::decode(black_box(&encoded), Codec::Cbor, &limits).expect("the bytes decode"));
+  });
+}
+
+fn data_admits(c: &mut Criterion) {
+  let value = orders();
+  let limits = DataLimits::peer();
+  assert!(limits.admits(&value), "the value is within the peer's limits");
+  c.bench_function("data/admits", |b| b.iter(|| limits.admits(black_box(&value))));
 }
 
 fn session_hello(c: &mut Criterion) {
@@ -71,6 +137,209 @@ fn session_hello(c: &mut Criterion) {
   });
 }
 
+fn session_welcome(c: &mut Criterion) {
+  let config = Config::default().validate().expect("the default config is valid");
+  let hello = hello_ws();
+  let now = Instant::now();
+  let mut session = greeted(&config, &hello, now);
+  session.handle_input(authenticated(), now);
+  let outputs: Vec<Output> = std::iter::from_fn(|| session.poll_output()).collect();
+  assert!(
+    matches!(outputs.as_slice(), [Output::Established { .. }, Output::Transmit(_)]),
+    "{outputs:?}"
+  );
+  c.bench_function("session/welcome", |b| {
+    b.iter_batched(
+      || greeted(&config, &hello, now),
+      |mut session| {
+        session.handle_input(black_box(authenticated()), now);
+        drain(&mut session);
+        session
+      },
+      BatchSize::SmallInput,
+    );
+  });
+}
+
+fn session_call(c: &mut Criterion) {
+  let config = Config::default().validate().expect("the default config is valid");
+  let hello = hello_ws();
+  let call = handshake_case("call-unary-ws");
+  let mut result = Vec::new();
+  data::encode(&Value::Text("sent".into()), Codec::Cbor, &mut result).expect("the value encodes");
+  let result = Bytes::from(result);
+  let now = Instant::now();
+  c.bench_function("session/call", |b| {
+    b.iter_batched(
+      || established(&config, &hello, now),
+      |mut session| {
+        session.handle_input(Input::Message(black_box(call.clone())), now);
+        let mut stream = None;
+        while let Some(output) = session.poll_output() {
+          if let Output::Call { stream: called, .. } = &output {
+            stream = Some(*called);
+          }
+          black_box(output);
+        }
+        let stream = stream.expect("the CALL reaches the driver");
+        session.handle_input(
+          Input::Command(Command::Result {
+            stream,
+            data: black_box(result.clone()),
+          }),
+          now,
+        );
+        drain(&mut session);
+        assert_eq!(session.open_calls(), 0, "the RESULT completes the call");
+        session
+      },
+      BatchSize::SmallInput,
+    );
+  });
+}
+
+/// CALL on stream 2 with shape 7: the `call-unary-ws` vector with a shape the session does not know,
+/// which it tracks as a client stream. Shapes 1-3 need the `streams` capability (§7.10), which the
+/// session does not grant yet.
+const CLIENT_STREAM_CALL: &str =
+  "02 10 00 22 12 a3 02 69 63 68 61 74 2f 73 65 6e 64 04 19 13 88 05 07 82 67 67 65 6e 65 72 61 6c 65 68 65 6c 6c 6f";
+
+/// ITEM on stream 2 with no header and a null data section.
+const ITEM: &str = "02 11 00 02 00 f6";
+
+/// END on stream 2 with no header.
+const END: &str = "02 12 00 01 00";
+
+/// How many ITEMs the caller sends before END.
+const ITEMS: usize = 8;
+
+/// One message with the caller's ITEMs on stream 2 and the END that closes its request half.
+fn request_items() -> Bytes {
+  let mut message = Vec::new();
+  for _ in 0..ITEMS {
+    message.extend(pavia_vectors::hex(ITEM));
+  }
+  message.extend(pavia_vectors::hex(END));
+  Bytes::from(message)
+}
+
+fn session_call_stream(c: &mut Criterion) {
+  let config = Config::default().validate().expect("the default config is valid");
+  let hello = hello_ws();
+  let call = Bytes::from(pavia_vectors::hex(CLIENT_STREAM_CALL));
+  let items = request_items();
+  let now = Instant::now();
+  let mut session = established(&config, &hello, now);
+  session.handle_input(Input::Message(call.clone()), now);
+  session.handle_input(Input::Message(items.clone()), now);
+  let outputs: Vec<Output> = std::iter::from_fn(|| session.poll_output()).collect();
+  assert!(matches!(outputs.as_slice(), [Output::Call { stream: 2, .. }]), "{outputs:?}");
+  assert!(!session.is_ended(), "the caller's ITEMs and END are accepted");
+  assert_eq!(session.open_calls(), 1, "the call waits for its RESULT");
+  session.handle_input(Input::Message(Bytes::from(pavia_vectors::hex(ITEM))), now);
+  assert!(session.is_ended(), "an ITEM after END closes the session");
+  c.bench_function("session/call_stream", |b| {
+    b.iter_batched(
+      || established(&config, &hello, now),
+      |mut session| {
+        session.handle_input(Input::Message(black_box(call.clone())), now);
+        session.handle_input(Input::Message(black_box(items.clone())), now);
+        drain(&mut session);
+        session
+      },
+      BatchSize::SmallInput,
+    );
+  });
+}
+
+/// CALL on stream 4: the `call-unary-ws` vector on the client's second stream.
+const SECOND_CALL: &str =
+  "04 10 00 22 12 a3 02 69 63 68 61 74 2f 73 65 6e 64 04 19 13 88 05 00 82 67 67 65 6e 65 72 61 6c 65 68 65 6c 6c 6f";
+
+fn one_call_open(config: &ValidConfig, hello: &Bytes, call: &Bytes, now: Instant) -> Session {
+  let mut session = established(config, hello, now);
+  session.handle_input(Input::Message(call.clone()), now);
+  drain(&mut session);
+  session
+}
+
+fn session_call_refused(c: &mut Criterion) {
+  let mut config = Config::default();
+  config.max_calls = 1;
+  let config = config.validate().expect("a max_calls of 1 is valid");
+  let hello = hello_ws();
+  let first = handshake_case("call-unary-ws");
+  let second = Bytes::from(pavia_vectors::hex(SECOND_CALL));
+  let now = Instant::now();
+  let mut session = one_call_open(&config, &hello, &first, now);
+  assert_eq!(session.open_calls(), 1, "the first CALL fills max_calls");
+  session.handle_input(Input::Message(second.clone()), now);
+  let outputs: Vec<Output> = std::iter::from_fn(|| session.poll_output()).collect();
+  assert!(matches!(outputs.as_slice(), [Output::Transmit(_)]), "{outputs:?}");
+  assert!(!session.is_ended(), "a refused CALL keeps the session");
+  assert_eq!(session.open_calls(), 1, "the refused CALL takes no slot");
+  c.bench_function("session/call_refused", |b| {
+    b.iter_batched(
+      || one_call_open(&config, &hello, &first, now),
+      |mut session| {
+        session.handle_input(Input::Message(black_box(second.clone())), now);
+        drain(&mut session);
+        session
+      },
+      BatchSize::SmallInput,
+    );
+  });
+}
+
+fn close_message(config: &ValidConfig, hello: &Bytes, now: Instant) -> Bytes {
+  let mut session = established(config, hello, now);
+  session.handle_input(
+    Input::Command(Command::Close {
+      code: CloseCode::Normal,
+      msg: None,
+    }),
+    now,
+  );
+  std::iter::from_fn(|| session.poll_output())
+    .find_map(|output| match output {
+      Output::Transmit(message) => Some(message),
+      _ => None,
+    })
+    .expect("closing sends a CLOSE message")
+}
+
+fn session_close(c: &mut Criterion) {
+  let config = Config::default().validate().expect("the default config is valid");
+  let hello = hello_ws();
+  let now = Instant::now();
+  let close = close_message(&config, &hello, now);
+  let mut session = established(&config, &hello, now);
+  session.handle_input(Input::Message(close.clone()), now);
+  let outputs: Vec<Output> = std::iter::from_fn(|| session.poll_output()).collect();
+  assert!(
+    outputs.iter().any(|output| matches!(
+      output,
+      Output::CloseTransport {
+        code: CloseCode::Normal,
+        ..
+      }
+    )),
+    "{outputs:?}"
+  );
+  assert!(session.is_ended(), "the peer's CLOSE ends the session");
+  c.bench_function("session/close", |b| {
+    b.iter_batched(
+      || established(&config, &hello, now),
+      |mut session| {
+        session.handle_input(Input::Message(black_box(close.clone())), now);
+        drain(&mut session);
+        session
+      },
+      BatchSize::SmallInput,
+    );
+  });
+}
+
 fn session_ids(c: &mut Criterion) {
   let id = SessionId::from_random([0x5a; 16]).to_string();
   c.bench_function("session_id/parse", |b| {
@@ -78,5 +347,31 @@ fn session_ids(c: &mut Criterion) {
   });
 }
 
-criterion_group!(benches, data_codecs, session_hello, session_ids);
+fn config_validate(c: &mut Criterion) {
+  let mut config = Config::default();
+  config.max_depth = Config::DEPTH_CEILING;
+  assert!(config.clone().validate().is_ok(), "the ceiling is a valid max_depth");
+  c.bench_function("config/validate", |b| {
+    b.iter_batched(
+      || config.clone(),
+      |config| black_box(config).validate(),
+      BatchSize::SmallInput,
+    );
+  });
+}
+
+criterion_group!(
+  benches,
+  data_codecs,
+  data_decode_tags,
+  data_admits,
+  session_hello,
+  session_welcome,
+  session_call,
+  session_call_stream,
+  session_call_refused,
+  session_close,
+  session_ids,
+  config_validate
+);
 criterion_main!(benches);

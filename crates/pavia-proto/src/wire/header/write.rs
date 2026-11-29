@@ -7,11 +7,22 @@
 use bytes::BufMut;
 use half::f16;
 
-pub(super) const UNSIGNED: u8 = 0;
-pub(super) const BYTES: u8 = 2;
-pub(super) const TEXT: u8 = 3;
-pub(super) const ARRAY: u8 = 4;
-pub(super) const MAP: u8 = 5;
+/// Major type 0, an unsigned integer (RFC 8949 §3.1).
+pub(crate) const UNSIGNED: u8 = 0;
+/// Major type 1, a negative integer.
+pub(crate) const NEGATIVE: u8 = 1;
+/// Major type 2, a byte string.
+pub(crate) const BYTES: u8 = 2;
+/// Major type 3, a text string.
+pub(crate) const TEXT: u8 = 3;
+/// Major type 4, an array.
+pub(crate) const ARRAY: u8 = 4;
+/// Major type 5, a map.
+pub(crate) const MAP: u8 = 5;
+/// Major type 6, a tagged item.
+pub(crate) const TAG: u8 = 6;
+/// Major type 7, a simple value or a float.
+pub(crate) const SIMPLE: u8 = 7;
 
 /// Where CBOR items go. Every method but [`Sink::put`] writes one item head or one whole item.
 pub trait Sink {
@@ -59,6 +70,16 @@ pub trait Sink {
   /// Writes `false` or `true`.
   fn bool(&mut self, b: bool) {
     self.put(&[if b { 0xf5 } else { 0xf4 }]);
+  }
+
+  /// Writes null, simple value 22 (RFC 8949 §3.3).
+  fn null(&mut self) {
+    self.put(&[0xf6]);
+  }
+
+  /// Writes undefined, simple value 23 (RFC 8949 §3.3).
+  fn undefined(&mut self) {
+    self.put(&[0xf7]);
   }
 
   /// Writes the head of an array of `len` items; the items follow.
@@ -111,5 +132,26 @@ pub struct Out<'b, B: BufMut>(pub &'b mut B);
 impl<B: BufMut> Sink for Out<'_, B> {
   fn put(&mut self, bytes: &[u8]) {
     self.0.put_slice(bytes);
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::{Measure, Out, Sink};
+
+  #[test]
+  fn writes_null_and_undefined_as_simple_values_22_and_23() {
+    let mut written = Vec::new();
+    Out(&mut written).null();
+    Out(&mut written).undefined();
+    assert_eq!(written, [0xf6, 0xf7]);
+  }
+
+  #[test]
+  fn counts_one_byte_for_null_and_for_undefined() {
+    let mut measure = Measure::default();
+    measure.null();
+    measure.undefined();
+    assert_eq!(measure.0, 2);
   }
 }

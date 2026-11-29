@@ -66,9 +66,9 @@ fn writes_each_shape_with_the_types_it_carries() {
 fn groups_methods_by_service_on_both_sides() {
   let mut methods = server(vec![("b/one", call(Shape::Unary)), ("a/two", call(Shape::Unary))]);
   methods
-    .register_client_method("b/alert", MethodEntry::notify(handler(1)).param::<String>("text"))
+    .register_client_method("b/alert", MethodEntry::notify(()).param::<String>("text"))
     .unwrap();
-  methods.register_client_method("c/ask", call(Shape::Unary)).unwrap();
+  methods.register_client_method("c/ask", MethodEntry::call(())).unwrap();
   let services = exported(&methods)["services"].clone();
   assert_eq!(
     services,
@@ -127,7 +127,10 @@ fn refuses_a_streaming_call_without_its_item_types() {
     ("s/bidi", call(Shape::Bidirectional)),
   ]);
   methods
-    .register_client_method("s/half", call(Shape::Bidirectional).accepts::<u8>())
+    .register_client_method(
+      "s/half",
+      MethodEntry::call(()).with_shape(Shape::Bidirectional).accepts::<u8>(),
+    )
     .unwrap();
   assert_eq!(
     problems(&methods),
@@ -157,6 +160,21 @@ fn refuses_a_signature_whose_params_the_handler_does_not_take() {
   assert_eq!(
     errors[1].to_string(),
     "server method s/more: the signature declares 1 params, the handler takes 0"
+  );
+}
+
+#[test]
+fn takes_the_params_of_a_client_method_from_its_signature_alone() {
+  let mut methods = MethodRegistry::<Handler>::new();
+  methods
+    .register_client_method(
+      "ui/show",
+      MethodEntry::notify(()).param::<String>("title").param::<u8>("level"),
+    )
+    .unwrap();
+  assert_eq!(
+    exported(&methods)["services"][0]["client_methods"],
+    json!([{"name": "show", "kind": "notify", "params": [{"name": "title", "type": "string"}, {"name": "level", "type": "u8"}]}])
   );
 }
 

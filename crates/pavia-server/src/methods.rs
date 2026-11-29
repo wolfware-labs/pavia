@@ -30,13 +30,13 @@ use std::sync::Arc;
 use bytes::{Bytes, BytesMut};
 use pavia_contract::schema::Type;
 use pavia_contract::{Contract, TypeTable};
-use pavia_proto::data::{self, Codec, EncodeError, Value};
+use pavia_proto::data::{self, Codec, DataLimits, EncodeError, Value};
 use pavia_proto::error::ErrorStatus;
 use pavia_proto::frame::Meta;
-use pavia_proto::session::Command;
-use pavia_proto::stream::{Shape, Side};
+use pavia_proto::stream::Shape;
 use thiserror::Error;
 
+use crate::manifest::manifest_shape;
 use crate::sessions::{CallError, CallOptions, Handle};
 
 /// A method name that follows the rule of §8.1: `"<service>/<method>"`, each segment
@@ -134,11 +134,14 @@ pub enum Kind {
 }
 
 /// One registered method: its handler, the facts about it the session reads, and its signature, the
-/// contract types the manifest lists for it (§12.2).
+/// contract types the manifest lists for it (§12.2). A client method, which the client runs, is a
+/// declaration without a handler, a `MethodEntry<()>`
+/// ([`register_client_method`](MethodRegistry::register_client_method)).
 ///
 /// A signature is declared with [`param`](Self::param), [`returns`](Self::returns),
 /// [`yields`](Self::yields), [`accepts`](Self::accepts) and [`error`](Self::error);
-/// [`manifest::render`](crate::manifest::render) checks it against the kind, the shape and the handler.
+/// [`manifest::render`](crate::manifest::render) checks it against the kind, the shape and, for a server
+/// method, the handler.
 /// The handler still takes and returns dynamic values; typed handlers, which decode them with
 /// `pavia-codec`, arrive with the service macros (#218).
 ///
@@ -397,11 +400,18 @@ impl fmt::Debug for Handler {
 pub struct HandlerContext {
   session: Handle,
   codec: Codec,
+  client: Arc<ClientMethods>,
+  id: Option<Arc<str>>,
 }
 
 impl HandlerContext {
-  pub(crate) const fn new(session: Handle, codec: Codec) -> Self {
-    Self { session, codec }
+  pub(crate) const fn new(session: Handle, codec: Codec, client: Arc<ClientMethods>, id: Option<Arc<str>>) -> Self {
+    Self {
+      session,
+      codec,
+      client,
+      id,
+    }
   }
 
   pub(crate) const fn codec(&self) -> Codec {
@@ -418,20 +428,33 @@ impl HandlerContext {
   /// Returns `true` once the notification is queued for the session, and `false`, sending
   /// nothing, once the session has ended, including while its last frames are still being
   /// written: a send to an ended session is a no-op (§13.1). A notification queued just before the
-  /// session ends is dropped with it.
+  /// session ends is dropped with it. It also returns `false`, sending nothing and logging a
+  /// warning with the session ID, for a `method` the server does not declare as a client `notify` method
+  /// ([`MethodRegistry::register_client_method`]), one declared as a `call` among them, and for a
+  /// number of `arguments` other than its declared params: the manifest lists only the declared
+  /// methods, so the client has no handler for anything else. That check comes first, before the
+  /// arguments are encoded. A notification that passes is queued as checked, so the session sends
+  /// it without decoding it again; a [`Command::Notify`](pavia_proto::session::Command::Notify)
+  /// sent through [`Handle::send`] is checked by the session instead.
   ///
   /// # Errors
   ///
-  /// [`EncodeError`] when the session codec cannot encode `arguments`, whether or not the session
-  /// has ended: the arguments are the handler's mistake, so they are checked first. Nothing is
-  /// sent.
+  /// [`EncodeError`] when the session codec cannot encode `arguments`, and
+  /// [`EncodeError::TooDeep`] when they nest deeper than the client decodes (§12.3), whether or
+  /// not the session has ended: the arguments are the handler's mistake, so they are checked
+  /// before the notification is queued. Nothing is sent.
   pub async fn notify(&self, method: &MethodName, arguments: Vec<Value>) -> Result<bool, EncodeError> {
+    if let Err(undeclared) = Undeclared::check_notify(&self.client, method.as_str(), arguments.len()) {
+      tracing::warn!(
+        session = self.id.as_deref(),
+        method = method.as_str(),
+        reason = %undeclared,
+        "notification to the client refused"
+      );
+      return Ok(false);
+    }
     let data = encode(&Value::Array(arguments), self.codec)?;
-    let notify = Command::Notify {
-      method: method.as_str().to_owned(),
-      data,
-    };
-    Ok(self.session.send(notify).await.is_ok())
+    Ok(self.session.send_checked(method.as_str().to_owned(), data).await.is_ok())
   }
 
   /// Calls the client method `method` of the session that called this handler and returns its
@@ -445,9 +468,74 @@ impl HandlerContext {
   }
 }
 
+/// Why a server call or notification is refused before anything is sent (§8.8, §9.1): the server
+/// declares no client method of that name, one of the other kind, or one with another number of
+/// params.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub(crate) enum Undeclared {
+  /// No client method of that name is declared.
+  #[error("the client declares no method of this name")]
+  Method,
+  /// A call to a method declared as a notification.
+  #[error("the client method takes NOTIFY, not CALL")]
+  NotACall,
+  /// A notification to a method declared as a call.
+  #[error("the client method takes CALL, not NOTIFY")]
+  NotANotification,
+  /// A call to a method declared with a streaming shape: this server sends server calls unary
+  /// only, since streaming server calls are not implemented.
+  #[error("the client method is a {} call; server calls are unary only", manifest_shape(*shape).name())]
+  NotUnary {
+    /// The shape the method is declared with.
+    shape: Shape,
+  },
+  /// The method is declared with `declared` params and was given `given` arguments.
+  #[error("expected {declared} arguments, got {given}")]
+  Count {
+    /// Params the declaration lists.
+    declared: usize,
+    /// Arguments the call or notification carries.
+    given: usize,
+  },
+}
+
+impl Undeclared {
+  /// Checks a server call of `method` with `given` arguments against the client declarations
+  /// `client`.
+  pub(crate) fn check_call(client: &ClientMethods, method: &str, given: usize) -> Result<(), Self> {
+    let entry = client.get(method).ok_or(Self::Method)?;
+    match entry.kind {
+      Kind::Call { shape: Shape::Unary, .. } => Self::count(entry, given),
+      Kind::Call { shape, .. } => Err(Self::NotUnary { shape }),
+      Kind::Notify => Err(Self::NotACall),
+    }
+  }
+
+  /// Checks a notification of `method` with `given` arguments against the client declarations
+  /// `client`.
+  pub(crate) fn check_notify(client: &ClientMethods, method: &str, given: usize) -> Result<(), Self> {
+    let entry = client.get(method).ok_or(Self::Method)?;
+    match entry.kind {
+      Kind::Notify => Self::count(entry, given),
+      Kind::Call { .. } => Err(Self::NotANotification),
+    }
+  }
+
+  fn count(entry: &MethodEntry<()>, given: usize) -> Result<(), Self> {
+    let declared = entry.signature.params.len();
+    if declared == given {
+      Ok(())
+    } else {
+      Err(Self::Count { declared, given })
+    }
+  }
+}
+
+/// Encodes `value` in `codec` as a data section for the client, refusing a value nested deeper
+/// than the client's limits, [`DataLimits::peer`], which it would refuse (§12.3).
 pub(crate) fn encode(value: &Value, codec: Codec) -> Result<Bytes, EncodeError> {
   let mut encoded = BytesMut::new();
-  data::encode(value, codec, &mut encoded)?;
+  data::encode_within(value, codec, &DataLimits::peer(), &mut encoded)?;
   Ok(encoded.freeze())
 }
 
@@ -552,18 +640,24 @@ pub enum RegisterError {
   Duplicate(MethodName),
 }
 
-/// The methods of both sides, built once when the application starts and then only read.
+/// The client methods a server declares, by name, shared by every session that calls or notifies
+/// them.
+pub(crate) type ClientMethods = HashMap<MethodName, MethodEntry<()>>;
+
+/// The methods of both sides, built once when the application starts and then only read. A server
+/// method carries the handler `H` that runs it; a client method is only declared, since the client
+/// runs it (§8.8).
 #[derive(Debug, Clone)]
 pub struct MethodRegistry<H> {
   server: HashMap<MethodName, MethodEntry<H>>,
-  client: HashMap<MethodName, MethodEntry<H>>,
+  client: Arc<ClientMethods>,
 }
 
 impl<H> Default for MethodRegistry<H> {
   fn default() -> Self {
     Self {
       server: HashMap::new(),
-      client: HashMap::new(),
+      client: Arc::default(),
     }
   }
 }
@@ -582,17 +676,28 @@ impl<H> MethodRegistry<H> {
   /// [`RegisterError`] for a name that breaks §8.1 or that the server side already has; the
   /// registered method stays as it was.
   pub fn register_server_method(&mut self, name: &str, method: MethodEntry<H>) -> Result<(), RegisterError> {
-    self.register(Side::Server, name, method)
+    register(&mut self.server, name, method)
   }
 
-  /// Registers `method` as a client method, which the server calls (§8.8).
+  /// Declares `method` as a client method, which the server calls or notifies and the client runs
+  /// (§8.8), so it has no handler: `MethodEntry::call(())` or `MethodEntry::notify(())`.
+  ///
+  /// ```
+  /// use pavia_server::methods::{Handler, MethodEntry, MethodRegistry};
+  ///
+  /// let mut methods = MethodRegistry::<Handler>::new();
+  /// methods
+  ///   .register_client_method("ui/confirm", MethodEntry::call(()).param::<String>("prompt").returns::<bool>())
+  ///   .unwrap();
+  /// assert!(methods.client_method("ui/confirm").is_some());
+  /// ```
   ///
   /// # Errors
   ///
   /// [`RegisterError`] for a name that breaks §8.1 or that the client side already has; the
   /// registered method stays as it was.
-  pub fn register_client_method(&mut self, name: &str, method: MethodEntry<H>) -> Result<(), RegisterError> {
-    self.register(Side::Client, name, method)
+  pub fn register_client_method(&mut self, name: &str, method: MethodEntry<()>) -> Result<(), RegisterError> {
+    register(Arc::make_mut(&mut self.client), name, method)
   }
 
   /// The server method `name`, which a CALL or NOTIFY from the client resolves to.
@@ -607,8 +712,13 @@ impl<H> MethodRegistry<H> {
 
   /// The client method `name`, which a CALL or NOTIFY from the server resolves to.
   #[must_use]
-  pub fn client_method(&self, name: &str) -> Option<&MethodEntry<H>> {
+  pub fn client_method(&self, name: &str) -> Option<&MethodEntry<()>> {
     self.client.get(name)
+  }
+
+  /// The client declarations, shared with the handlers that call or notify them.
+  pub(crate) const fn client_declarations(&self) -> &Arc<ClientMethods> {
+    &self.client
   }
 
   /// Every server method, in no particular order.
@@ -617,22 +727,19 @@ impl<H> MethodRegistry<H> {
   }
 
   /// Every client method, in no particular order.
-  pub fn client_methods(&self) -> impl Iterator<Item = (&MethodName, &MethodEntry<H>)> {
+  pub fn client_methods(&self) -> impl Iterator<Item = (&MethodName, &MethodEntry<()>)> {
     self.client.iter()
   }
+}
 
-  fn register(&mut self, side: Side, name: &str, method: MethodEntry<H>) -> Result<(), RegisterError> {
-    let name = MethodName::parse(name)?;
-    let table = match side {
-      Side::Server => &mut self.server,
-      Side::Client => &mut self.client,
-    };
-    match table.entry(name) {
-      Entry::Occupied(entry) => Err(RegisterError::Duplicate(entry.key().clone())),
-      Entry::Vacant(entry) => {
-        entry.insert(method);
-        Ok(())
-      }
+/// Adds `method` to `table` as `name`, unless the name breaks §8.1 or `table` already has it.
+fn register<E>(table: &mut HashMap<MethodName, E>, name: &str, method: E) -> Result<(), RegisterError> {
+  let name = MethodName::parse(name)?;
+  match table.entry(name) {
+    Entry::Occupied(entry) => Err(RegisterError::Duplicate(entry.key().clone())),
+    Entry::Vacant(entry) => {
+      entry.insert(method);
+      Ok(())
     }
   }
 }

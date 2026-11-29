@@ -4,7 +4,7 @@
 
 use pavia_codec::{decode, encode};
 use pavia_contract::schema::{Definition, Enum, Field, Primitive, Struct, Type, Types, Variant};
-use pavia_proto::data::{Codec, DecodeLimits, Value};
+use pavia_proto::data::{Codec, DataLimits, Value};
 use pavia_vectors::diag::{self, Diag};
 use serde_json::Value as Json;
 
@@ -132,7 +132,7 @@ fn cases() -> Vec<(Types, Case)> {
 }
 
 fn decoded(case: &Case, types: &Types, codec: Codec, input: &[u8]) -> Result<Value, pavia_codec::TypedError> {
-  decode(&case.ty, types, input, codec, &DecodeLimits::default())
+  decode(&case.ty, types, input, codec, &DataLimits::default())
 }
 
 #[test]
@@ -159,7 +159,7 @@ fn runs_every_codec_vector() {
       };
       if case.both {
         let encoded =
-          encode(&case.ty, types, value, codec, &DecodeLimits::default()).unwrap_or_else(|error| panic!("{id}: {error}"));
+          encode(&case.ty, types, value, codec, &DataLimits::default()).unwrap_or_else(|error| panic!("{id}: {error}"));
         assert_eq!(encoded, input, "{id}: {} encoding", codec.name());
       }
       let back = decoded(case, types, codec, &input).unwrap_or_else(|error| panic!("{id}: {} {error}", codec.name()));

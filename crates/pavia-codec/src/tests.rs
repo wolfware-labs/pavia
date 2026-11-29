@@ -1,5 +1,5 @@
 use pavia_contract::schema::{Definition, Enum, Field, Primitive, Struct, Type, Types, Variant};
-use pavia_proto::data::{Codec, DecodeError, DecodeLimits, EncodeError, Value};
+use pavia_proto::data::{Codec, DataLimits, DecodeError, EncodeError, Value};
 use proptest::prelude::*;
 
 use super::{Problem, cbor_order, decode, encode, scalar};
@@ -47,12 +47,12 @@ fn types() -> Types {
 }
 
 fn problem_of(ty: &Type, value: &Value, codec: Codec) -> (String, Problem) {
-  let error = encode(ty, &types(), value, codec, &DecodeLimits::default()).unwrap_err();
+  let error = encode(ty, &types(), value, codec, &DataLimits::default()).unwrap_err();
   (error.at().to_owned(), error.problem().clone())
 }
 
 fn decode_problem(ty: &Type, data: &[u8], codec: Codec) -> (String, Problem) {
-  let error = decode(ty, &types(), data, codec, &DecodeLimits::default()).unwrap_err();
+  let error = decode(ty, &types(), data, codec, &DataLimits::default()).unwrap_err();
   (error.at().to_owned(), error.problem().clone())
 }
 
@@ -189,9 +189,9 @@ fn refuses_scalars_outside_their_type() {
 fn passes_any_through_and_refuses_it_where_the_codec_has_no_form() {
   let any = Type::from(Primitive::Any);
   let tagged = Value::Map(vec![(Value::Unsigned(1), Value::Tag(2, Box::new(Value::Bytes(vec![1]))))]);
-  let cbor = encode(&any, &types(), &tagged, Codec::Cbor, &DecodeLimits::default()).unwrap();
+  let cbor = encode(&any, &types(), &tagged, Codec::Cbor, &DataLimits::default()).unwrap();
   assert_eq!(
-    decode(&any, &types(), &cbor, Codec::Cbor, &DecodeLimits::default()),
+    decode(&any, &types(), &cbor, Codec::Cbor, &DataLimits::default()),
     Ok(tagged.clone())
   );
   assert_eq!(
@@ -260,7 +260,7 @@ fn refuses_a_type_that_loops_through_options_without_reading_the_value() {
   for codec in [Codec::Cbor, Codec::Json] {
     assert_eq!(problem_of(&nested, &Value::Unsigned(1), codec), refused, "{codec:?}");
     assert_eq!(
-      encode(&nested, &types(), &Value::Null, codec, &DecodeLimits::default()).map(|_| ()),
+      encode(&nested, &types(), &Value::Null, codec, &DataLimits::default()).map(|_| ()),
       Ok(()),
       "{codec:?}"
     );
@@ -268,19 +268,19 @@ fn refuses_a_type_that_loops_through_options_without_reading_the_value() {
   assert_eq!(decode_problem(&nested, &[0x01], Codec::Cbor), refused);
   assert_eq!(decode_problem(&nested, b"1", Codec::Json), refused);
   assert_eq!(
-    decode(&nested, &types(), &[0xf6], Codec::Cbor, &DecodeLimits::default()),
+    decode(&nested, &types(), &[0xf6], Codec::Cbor, &DataLimits::default()),
     Ok(Value::Null)
   );
   let doubled = Type::Option(Box::new(Type::Option(Box::new(primitive(Primitive::U8)))));
   assert_eq!(
-    decode(&doubled, &types(), b"7", Codec::Json, &DecodeLimits::default()),
+    decode(&doubled, &types(), b"7", Codec::Json, &DataLimits::default()),
     Ok(Value::Unsigned(7))
   );
 }
 
 #[test]
 fn reads_a_json_integer_as_a_float_and_rounds_f32() {
-  let limits = DecodeLimits::default();
+  let limits = DataLimits::default();
   assert_eq!(
     decode(&primitive(Primitive::F64), &types(), b"-3", Codec::Json, &limits),
     Ok(Value::Float(-3.0))
@@ -427,10 +427,10 @@ proptest! {
   fn every_type_round_trips_in_both_codecs(value in rich_value()) {
     let (ty, types) = rich();
     for codec in [Codec::Cbor, Codec::Json] {
-      let encoded = encode(&ty, &types, &value, codec, &DecodeLimits::default()).unwrap();
-      let decoded = decode(&ty, &types, &encoded, codec, &DecodeLimits::default()).unwrap();
+      let encoded = encode(&ty, &types, &value, codec, &DataLimits::default()).unwrap();
+      let decoded = decode(&ty, &types, &encoded, codec, &DataLimits::default()).unwrap();
       prop_assert_eq!(&decoded, &value);
-      prop_assert_eq!(encode(&ty, &types, &decoded, codec, &DecodeLimits::default()).unwrap(), encoded);
+      prop_assert_eq!(encode(&ty, &types, &decoded, codec, &DataLimits::default()).unwrap(), encoded);
     }
   }
 }
@@ -445,7 +445,7 @@ fn refuses_to_encode_a_value_deeper_than_the_receiver_takes() {
   for _ in 0..7 {
     value = map(&[("kids", Value::Array(vec![value]))]);
   }
-  let limits = DecodeLimits::default();
+  let limits = DataLimits::default();
   for codec in [Codec::Cbor, Codec::Json] {
     let encoded = encode(&reference("Tree"), &tree, &value, codec, &limits).unwrap();
     assert_eq!(decode(&reference("Tree"), &tree, &encoded, codec, &limits), Ok(value.clone()));
@@ -454,7 +454,7 @@ fn refuses_to_encode_a_value_deeper_than_the_receiver_takes() {
     assert_eq!((error.at(), error.problem()), ("$", &Problem::TooDeep));
     let tagged = Value::Array(vec![Value::Tag(1, Box::new(Value::Unsigned(0)))]);
     let list = Type::List(Box::new(primitive(Primitive::Timestamp)));
-    assert!(encode(&list, &tree, &tagged, codec, &DecodeLimits { max_depth: 1 }).is_ok());
+    assert!(encode(&list, &tree, &tagged, codec, &DataLimits { max_depth: 1 }).is_ok());
   }
   let tags = (0..=limits.max_depth).fold(Value::Unsigned(0), |item, _| Value::Tag(2, Box::new(item)));
   let error = encode(&primitive(Primitive::Any), &tree, &tags, Codec::Cbor, &limits).unwrap_err();
@@ -527,14 +527,14 @@ fn refuses_a_variant_map_whose_key_is_not_a_name() {
 fn refuses_a_deep_value_before_walking_it() {
   let deep = (0..5000).fold(Value::Null, |item, _| Value::Array(vec![item]));
   for ty in [primitive(Primitive::Any), Type::List(Box::new(primitive(Primitive::Any)))] {
-    let error = encode(&ty, &types(), &deep, Codec::Cbor, &DecodeLimits::default()).unwrap_err();
+    let error = encode(&ty, &types(), &deep, Codec::Cbor, &DataLimits::default()).unwrap_err();
     assert_eq!((error.at(), error.problem()), ("$", &Problem::TooDeep));
   }
 }
 
 #[test]
 fn counts_a_tag_only_in_the_codec_that_writes_it() {
-  let none = DecodeLimits { max_depth: 0 };
+  let none = DataLimits { max_depth: 0 };
   let timestamp = Value::Tag(1, Box::new(Value::Unsigned(0)));
   let uuid = Value::Tag(37, Box::new(Value::Bytes(vec![0; 16])));
   for (ty, value) in [(Primitive::Timestamp, &timestamp), (Primitive::Uuid, &uuid)] {
@@ -552,13 +552,38 @@ fn counts_a_tag_only_in_the_codec_that_writes_it() {
 fn reports_a_wrong_item_first_unless_the_value_is_far_too_deep() {
   let list = Type::List(Box::new(primitive(Primitive::Any)));
   let pair = Type::Tuple(vec![primitive(Primitive::U8), list]);
-  let limits = DecodeLimits::default();
+  let limits = DataLimits::default();
   let nested = |depth: usize| (0..depth).fold(Value::Null, |item, _| Value::Array(vec![item]));
   let value = |depth: usize| Value::Array(vec![text("x"), Value::Array(vec![nested(depth)])]);
   let error = encode(&pair, &types(), &value(limits.max_depth - 1), Codec::Cbor, &limits).unwrap_err();
   assert_eq!((error.at(), error.problem()), ("$[0]", &Problem::Expected("u8")));
   let error = encode(&pair, &types(), &value(limits.max_depth + 4), Codec::Cbor, &limits).unwrap_err();
   assert_eq!((error.at(), error.problem()), ("$", &Problem::TooDeep));
+}
+
+#[test]
+fn reports_the_first_problem_in_walk_order_within_the_one_level_slack() {
+  let any = primitive(Primitive::Any);
+  let limits = DataLimits::default();
+  let nested = |depth: usize| (0..depth).fold(Value::Null, |item, _| Value::Array(vec![item]));
+  let reserved = Value::Simple(25);
+  for (value, expected) in [
+    (
+      Value::Array(vec![reserved.clone(), nested(limits.max_depth)]),
+      Problem::Encode(EncodeError::ReservedSimpleValue),
+    ),
+    (
+      Value::Array(vec![nested(limits.max_depth), reserved.clone()]),
+      Problem::TooDeep,
+    ),
+    (
+      Value::Array(vec![reserved.clone(), nested(limits.max_depth + 1)]),
+      Problem::TooDeep,
+    ),
+  ] {
+    let error = encode(&any, &types(), &value, Codec::Cbor, &limits).unwrap_err();
+    assert_eq!((error.at(), error.problem()), ("$", &expected), "{value:?}");
+  }
 }
 
 #[test]
@@ -585,7 +610,7 @@ fn leaves_out_an_optional_field_given_as_null() {
     ("note", Value::Null),
   ]);
   for codec in [Codec::Cbor, Codec::Json] {
-    let limits = DecodeLimits::default();
+    let limits = DataLimits::default();
     assert_eq!(
       encode(&message, &types(), &with_null, codec, &limits),
       encode(&message, &types(), &without, codec, &limits)
@@ -633,6 +658,6 @@ fn names_where_a_value_has_no_json_form() {
     problem_of(&holder, &value(Value::Null, f64::INFINITY), Codec::Json),
     ("$.ratio".into(), Problem::Encode(EncodeError::NotJson))
   );
-  let limits = DecodeLimits::default();
+  let limits = DataLimits::default();
   assert!(encode(&holder, &types(), &value(tagged, f64::INFINITY), Codec::Cbor, &limits).is_ok());
 }

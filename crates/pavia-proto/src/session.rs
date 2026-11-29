@@ -85,16 +85,14 @@ use crate::registry::{CloseCode, StatusCode};
 use crate::session_id::SessionId;
 use crate::stream::call::{CallState, Step};
 use crate::stream::ids::{self, Admitted, StreamIds};
-use crate::stream::{Role, Shape, Side};
+use crate::stream::{CONTROL, Role, Shape, Side};
 use crate::wire::envelope;
-use crate::wire::header::DecodeLimits;
+use crate::wire::header::HeaderLimits;
 use crate::wire::varint;
 
 mod config;
 
 pub use config::{Config, ConfigError, ValidConfig};
-
-const CONTROL_STREAM: u64 = 0;
 
 /// What the driver tells the session.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -421,7 +419,7 @@ pub struct Session {
   local: Side,
   now: Instant,
   config: ValidConfig,
-  limits: DecodeLimits,
+  limits: HeaderLimits,
   calls: Calls,
   state: State,
   outputs: VecDeque<Output>,
@@ -437,7 +435,7 @@ impl Session {
       local: Side::Server,
       now,
       config: config.clone(),
-      limits: DecodeLimits::default(),
+      limits: config.header_limits(),
       calls: Calls {
         ids: StreamIds::new(Side::Server),
         open: HashMap::new(),
@@ -601,7 +599,7 @@ impl Session {
     };
     for ws_frame in frames {
       if ws_frame.frame.frame_type == u8::from(FrameType::Call)
-        && ws_frame.stream_id != CONTROL_STREAM
+        && ws_frame.stream_id != CONTROL
         && matches!(self.state, State::Established { .. })
         && self.calls_full()
       {
@@ -626,7 +624,7 @@ impl Session {
           continue;
         }
       };
-      let on_control = ws_frame.stream_id == CONTROL_STREAM;
+      let on_control = ws_frame.stream_id == CONTROL;
       match (&self.state, frame) {
         (State::AwaitHello { deadline }, Frame::Hello(mut hello)) if on_control => {
           if hello.versions.is_empty() || hello.codecs.is_empty() {
@@ -787,7 +785,7 @@ impl Session {
     let Some(frame_type) = frame.frame_type() else {
       return;
     };
-    match (self.calls.ids.receive(stream, ids::opens_stream(frame_type)), frame) {
+    match (self.calls.ids.receive(stream, frame_type), frame) {
       (Err(error), _) => self.fail(&error),
       (Ok(Admitted::Opened), Frame::Call(call)) => self.open_call(stream, call),
       (Ok(_), frame) => {
@@ -841,7 +839,7 @@ impl Session {
   }
 
   fn refuse_beyond_max_calls(&mut self, stream: u64) {
-    match self.calls.ids.receive(stream, true) {
+    match self.calls.ids.receive(stream, FrameType::Call) {
       Err(error) => self.fail(&error),
       Ok(_) => {
         self
@@ -922,7 +920,7 @@ impl Session {
   }
 
   fn transmit(&mut self, frame: &Frame) {
-    self.transmit_on(CONTROL_STREAM, frame);
+    self.transmit_on(CONTROL, frame);
   }
 
   fn transmit_on(&mut self, stream: u64, frame: &Frame) {
@@ -951,7 +949,7 @@ impl Session {
 /// The client's header limit: HELLO does not carry one, so it is the §5.4.1 default, whatever
 /// limit this session reads headers with.
 fn peer_max_header() -> usize {
-  DecodeLimits::default().max_size
+  HeaderLimits::default().max_size
 }
 
 fn call_error(code: StatusCode, msg: String, nx: bool) -> CallError {

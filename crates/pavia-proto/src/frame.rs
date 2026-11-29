@@ -444,8 +444,9 @@ pub struct Limits {
 }
 
 impl Limits {
-  /// The lowest `max_frame` and `window` either peer may advertise, in HELLO or WELCOME (§4.1).
-  pub const FLOOR: u64 = 65_536;
+  /// The lowest `max_frame` and `window` either peer may advertise, in HELLO or WELCOME (§4.1):
+  /// 64 KiB.
+  pub const FLOOR: u64 = crate::wire::envelope::MAX_FRAME_FLOOR;
 }
 
 /// The `limits` map of WELCOME (key 21, §7.2). Only `window` is optional, because it applies to

@@ -17,7 +17,7 @@ use std::sync::Arc;
 use bytes::Bytes;
 use futures_util::FutureExt;
 use pavia_proto::caps::Capability;
-use pavia_proto::data::{self, Codec, DecodeLimits, Value};
+use pavia_proto::data::{self, Codec, DataLimits, Value};
 use pavia_proto::frame::{Auth, Call, MetaValue};
 use pavia_proto::registry::{CloseCode, StatusCode};
 use pavia_proto::session::{Command, Config as SessionConfig, Ending, Input, Output, Session};
@@ -27,9 +27,11 @@ use tokio::task::{self, AbortHandle, JoinError, JoinSet};
 use tokio::time::{Instant, sleep_until};
 
 use crate::auth::{AuthFailure, Authenticator, Authorizer, Principal};
-use crate::methods::{Handler, HandlerContext, HandlerError, Kind, MethodEntry, MethodName, MethodRegistry, encode};
+use crate::methods::{
+  ClientMethods, Handler, HandlerContext, HandlerError, Kind, MethodEntry, MethodName, MethodRegistry, Undeclared, encode,
+};
 use crate::session_id;
-use crate::sessions::{Handle, Inbox, Registration, Registry};
+use crate::sessions::{Handle, Inbox, Queued, Registration, Registry};
 use crate::websocket::{Received, Transport, TransportError};
 
 mod lane;
@@ -52,22 +54,32 @@ type Authenticating<'a> = Pin<Box<dyn Future<Output = Result<Principal, AuthFail
 /// Before the handler runs, the callee checks of §8.2 run in order and the first that fails
 /// answers ERROR with `nx`: more than `max_calls` calls open (RESOURCE_EXHAUSTED, checked by the
 /// session), an unknown method (UNIMPLEMENTED), a NOTIFY method or a shape other than the method's
-/// (INVALID_ARGUMENT), arguments that are not an array in the session codec, a wrong argument
-/// count or, with capability `idempotency`, a `pavia-idempotency-key` above 128 bytes
-/// (INVALID_ARGUMENT), and last `authorizer`, on the call's task (UNAUTHENTICATED for an anonymous
-/// session, PERMISSION_DENIED otherwise). A streaming method is answered UNIMPLEMENTED until
+/// (INVALID_ARGUMENT), arguments that are not an array in the session codec within the
+/// configured `max_depth`, a wrong argument count or, with capability `idempotency`, a
+/// `pavia-idempotency-key` above 128 bytes (INVALID_ARGUMENT), and last `authorizer`, on the
+/// call's task (UNAUTHENTICATED for an anonymous session, PERMISSION_DENIED otherwise). A
+/// streaming method is answered UNIMPLEMENTED until
 /// streams arrive in M5. A handler's [`StatusError`](crate::methods::StatusError) is answered as
 /// given, with its `meta`, and with its detail when the method declares an error type; otherwise the
 /// detail is dropped and logged, and ERROR carries an empty data section (§8.4). Any other failure
-/// (an unexpected handler error, a panic, a value the codec cannot encode) is answered INTERNAL
-/// with the configured generic message, or its own text cut to `MAX_INTERNAL_ERROR_MESSAGE` bytes
-/// in development mode, and logged in full with `tracing` either way (§8.4, §14).
+/// (an unexpected handler error, a panic, a value the codec cannot encode or one nested deeper than
+/// the client decodes, §12.3) is answered INTERNAL with the configured generic message, or its own
+/// text cut to `MAX_INTERNAL_ERROR_MESSAGE` bytes in development mode, and logged in full with
+/// `tracing` either way (§8.4, §14).
 /// A handler made with [`Handler::with_context`] can notify the client through its
 /// [`HandlerContext`] while it runs: each NOTIFY goes out on the control stream in the order the
 /// handler sent it, with nothing ordering it against the call's answer (§8.9, §9.1). The
 /// application calls a method of the client through the session's [`Handle`], or a handler through
 /// its context: the call goes out on the next odd stream and waits for the client's answer, and a
-/// call still waiting when the session ends fails with UNAVAILABLE (§8.8).
+/// call still waiting when the session ends fails with UNAVAILABLE (§8.8). A call or notification
+/// to a client method `methods` does not declare as a method of that kind, or with another number
+/// of arguments than its declared params, is refused before anything is sent: the call fails with
+/// `nx`, UNIMPLEMENTED for an undeclared name and INVALID_ARGUMENT for a method declared as a
+/// notification or a wrong count, as a callee answers them (§8.2), and UNIMPLEMENTED for a method
+/// declared with a streaming shape, since server calls go out unary; the notification is dropped
+/// with a warning with the session ID, the method and the reason. That holds for a
+/// [`Command::Notify`] sent through the [`Handle`] too, and for one whose data is not an array in
+/// the session codec within the client's limits.
 /// Handlers still running when the session ends are dropped with it, and from that moment the
 /// session's [`Handle`] refuses commands, even while its last frames are still being written. A
 /// CANCEL from the client on a call not answered yet drops that call's handler, and once it is
@@ -120,6 +132,7 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
       generic: transport.session().internal_error_message().to_owned(),
       disclose: transport.session().disclose_internal_errors(),
     },
+    limits: transport.session().data_limits(),
     running: JoinSet::new(),
     streams: HashMap::new(),
     tasks: HashMap::new(),
@@ -150,10 +163,10 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
         })
       },
       received = transport.recv() => Some(received_input(received)),
-      Some(command) = inbox.commands.recv() => Some(Input::Command(command)),
+      Some(queued) = inbox.commands.recv() => calls.admitted(queued, codec(&session)).map(Input::Command),
       Some(calling) = inbox.calls.recv() => {
         let codec = codec(&session);
-        calls.outgoing.open(&mut session, calling, codec);
+        calls.outgoing.open(&mut session, calling, codec, calls.methods);
         None
       }
       Some(token) = inbox.abandoned.recv() => {
@@ -231,6 +244,7 @@ struct Calls<'a, Z> {
   authorizer: Arc<Z>,
   principal: Arc<Principal>,
   disclosure: Disclosure,
+  limits: DataLimits,
   running: JoinSet<Result<Value, Failed>>,
   streams: HashMap<task::Id, RunningCall>,
   tasks: HashMap<u64, AbortHandle>,
@@ -316,6 +330,7 @@ fn validate_call<'m>(
   call: &Call,
   methods: &'m MethodRegistry<Handler>,
   codec: Codec,
+  limits: &DataLimits,
   idempotency: bool,
 ) -> Result<(&'m MethodName, &'m MethodEntry<Handler>, Vec<Value>), Refusal> {
   let Some((name, method)) = methods.server_entry(&call.method) else {
@@ -330,15 +345,15 @@ fn validate_call<'m>(
   if shape != Shape::Unary {
     return Err(Refusal::new(StatusCode::Unimplemented, "streaming calls are not served yet"));
   }
-  let arguments = arguments(&call.data, codec, &method.handler)?;
+  let arguments = arguments(&call.data, codec, limits, &method.handler)?;
   if idempotency && idempotency_key_length(call).is_some_and(|length| length > MAX_IDEMPOTENCY_KEY) {
     return Err(Refusal::new(StatusCode::InvalidArgument, "idempotency key above 128 bytes"));
   }
   Ok((name, method, arguments))
 }
 
-fn arguments(data: &Bytes, codec: Codec, handler: &Handler) -> Result<Vec<Value>, Refusal> {
-  let arguments = match data::decode(data, codec, &DecodeLimits::default()) {
+fn arguments(data: &Bytes, codec: Codec, limits: &DataLimits, handler: &Handler) -> Result<Vec<Value>, Refusal> {
+  let arguments = match data::decode(data, codec, limits) {
     Ok(Value::Array(arguments)) => arguments,
     Ok(_) => return Err(Refusal::new(StatusCode::InvalidArgument, "arguments are not an array")),
     Err(_) => return Err(Refusal::new(StatusCode::InvalidArgument, "arguments do not decode")),
@@ -362,16 +377,53 @@ fn idempotency_key_length(call: &Call) -> Option<usize> {
   })
 }
 
+/// Why a NOTIFY for the client with `data` in `codec` is refused, if it is: its method is not a
+/// declared client `notify` method, or its data is not an array, within the client's limits, of
+/// that method's declared params.
+fn refused_notification(client: &ClientMethods, method: &str, data: &[u8], codec: Codec) -> Option<String> {
+  let given = match data::decode(data, codec, &DataLimits::peer()) {
+    Ok(Value::Array(arguments)) => arguments.len(),
+    Ok(_) => return Some("arguments are not an array".to_owned()),
+    Err(_) => return Some("arguments do not decode".to_owned()),
+  };
+  Undeclared::check_notify(client, method, given)
+    .err()
+    .map(|undeclared| undeclared.to_string())
+}
+
 impl<Z: Authorizer + 'static> Calls<'_, Z> {
+  /// The command, unless it is a raw NOTIFY the client declarations refuse: that one is logged and
+  /// dropped, as [`HandlerContext::notify`] refuses it, so a [`Command::Notify`] sent through the
+  /// session's [`Handle`] is checked too. A NOTIFY the context already checked passes as it is.
+  fn admitted(&self, queued: Queued, codec: Codec) -> Option<Command> {
+    let command = match queued {
+      Queued::Raw(command) => command,
+      checked @ Queued::CheckedNotify { .. } => return Some(checked.into_command()),
+    };
+    if let Command::Notify { method, data } = &command
+      && let Some(reason) = refused_notification(self.methods.client_declarations(), method, data, codec)
+    {
+      let session = self.lane.session();
+      tracing::warn!(session, method, reason, "notification to the client dropped");
+      return None;
+    }
+    Some(command)
+  }
+
   fn context(&self, session: &Session) -> HandlerContext {
-    HandlerContext::new(self.handle.clone(), codec(session))
+    HandlerContext::new(
+      self.handle.clone(),
+      codec(session),
+      Arc::clone(self.methods.client_declarations()),
+      self.lane.id(),
+    )
   }
 
   fn dispatch(&mut self, stream: u64, call: &Call, session: &Session) -> Option<Command> {
     let idempotency = session
       .negotiated()
       .is_some_and(|negotiated| negotiated.caps.contains(Capability::Idempotency));
-    let (name, entry, arguments) = match validate_call(call, self.methods, codec(session), idempotency) {
+    let (name, entry, arguments) = match validate_call(call, self.methods, codec(session), &self.limits, idempotency) {
       Ok(approved) => approved,
       Err(refusal) => return Some(refusal.answering(stream)),
     };
@@ -504,14 +556,19 @@ async fn carry_out<Z: Authorizer + 'static>(
       }
       Output::Authenticate { auth } => step = Step::Authenticate(auth),
       Output::Established { session } => {
-        calls.lane.established(session.clone());
+        calls.lane.established(&session);
         membership.welcoming = Some(session);
       }
       Output::Notify { notify } => {
         let context = calls.context(session);
-        calls
-          .lane
-          .receive(&notify, calls.methods, context, &calls.authorizer, &calls.principal);
+        calls.lane.receive(
+          &notify,
+          calls.methods,
+          context,
+          &calls.limits,
+          &calls.authorizer,
+          &calls.principal,
+        );
       }
       Output::ContractMismatch { client, server } => {
         let mismatches = membership.registry.count_contract_mismatch();
@@ -541,7 +598,7 @@ async fn carry_out<Z: Authorizer + 'static>(
         }
       }
       Output::Cancelled { stream } => calls.cancel(stream),
-      Output::Answered { stream, answer } => calls.outgoing.answered(stream, answer, codec(session)),
+      Output::Answered { stream, answer } => calls.outgoing.answered(stream, answer, codec(session), &calls.limits),
       Output::Ended(ending) => return Step::Ended(ending),
       _ => {}
     }

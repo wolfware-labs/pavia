@@ -1,20 +1,14 @@
+use pavia_vectors::hex;
 use proptest::prelude::*;
 
-use super::{Codec, DecodeError, DecodeLimits, EncodeError, Value, check, encode};
+use super::{Codec, DEPTH_CEILING, DataLimits, DecodeError, EncodeError, Value, check, encode};
 use crate::error::{DataSection, ErrorStatus, Outcome, ProtocolError};
 use crate::registry::StatusCode;
 
 const MAX_DEPTH: usize = 16;
 
 fn decode(data: &[u8], codec: Codec) -> Result<Value, DecodeError> {
-  super::decode(data, codec, &DecodeLimits::default())
-}
-
-fn hex(text: &str) -> Vec<u8> {
-  text
-    .split_whitespace()
-    .map(|byte| u8::from_str_radix(byte, 16).unwrap())
-    .collect()
+  super::decode(data, codec, &DataLimits::default())
 }
 
 fn text(value: impl Into<String>) -> Value {
@@ -251,7 +245,7 @@ fn limits_nesting_depth_in_both_codecs() {
 
 #[test]
 fn takes_the_depth_limit_from_the_caller() {
-  let limits = DecodeLimits { max_depth: 2 };
+  let limits = DataLimits { max_depth: 2 };
   assert!(super::decode(&nested_cbor(2), Codec::Cbor, &limits).is_ok());
   assert_eq!(
     super::decode(&nested_cbor(3), Codec::Cbor, &limits),
@@ -262,7 +256,225 @@ fn takes_the_depth_limit_from_the_caller() {
     super::decode(nested_json(3).as_bytes(), Codec::Json, &limits),
     Err(DecodeError::TooDeep)
   );
-  assert_eq!(DecodeLimits::default().max_depth, MAX_DEPTH);
+  assert_eq!(DataLimits::default().max_depth, MAX_DEPTH);
+}
+
+#[test]
+fn decodes_data_nested_to_the_depth_ceiling_on_a_two_mib_stack() {
+  let depth = crate::session::Config::DEPTH_CEILING;
+  let limits = DataLimits { max_depth: depth };
+  let mut worst = Vec::new();
+  for _ in 0..depth {
+    worst.extend([0xc1, 0x81]);
+  }
+  worst.push(0x00);
+  let mut tag_runs = Vec::new();
+  for _ in 0..depth {
+    tag_runs.extend(std::iter::repeat_n(0xc1, depth));
+    tag_runs.push(0x81);
+  }
+  tag_runs.push(0x00);
+  let decoded = std::thread::Builder::new()
+    .stack_size(2 << 20)
+    .spawn(move || {
+      let deepest = super::decode(&worst, Codec::Cbor, &limits);
+      let admitted = deepest.as_ref().is_ok_and(|value| limits.admits(value));
+      drop(deepest);
+      [
+        super::decode(&nested_cbor(depth), Codec::Cbor, &limits).is_ok(),
+        super::decode(nested_json(depth).as_bytes(), Codec::Json, &limits).is_ok(),
+        super::decode(&nested_cbor(depth + 1), Codec::Cbor, &limits) == Err(DecodeError::TooDeep),
+        super::decode(nested_json(depth + 1).as_bytes(), Codec::Json, &limits).is_err(),
+        admitted,
+        super::decode(&tag_runs, Codec::Cbor, &limits) == Err(DecodeError::TooDeep),
+      ]
+    })
+    .unwrap()
+    .join()
+    .unwrap();
+  assert_eq!(decoded, [true; 6]);
+}
+
+fn tagged(tags: usize, item: Value) -> Value {
+  (0..tags).fold(item, |item, _| Value::Tag(1, Box::new(item)))
+}
+
+#[test]
+fn refuses_to_encode_past_the_ceiling_and_leaks_the_hand_built_values_it_refuses() {
+  let arrays = |depth: usize| (0..depth).fold(Value::Null, |item, _| Value::Array(vec![item]));
+  let checked = std::thread::Builder::new()
+    .stack_size(2 << 20)
+    .spawn(move || {
+      let encodes = |value: &Value, codec: Codec| encode(value, codec, &mut Vec::new());
+      let deepest = arrays(DEPTH_CEILING);
+      let tags = tagged(DEPTH_CEILING, Value::Unsigned(0));
+      let past = arrays(DEPTH_CEILING + 1);
+      let chain = tagged(10_000, Value::Unsigned(0));
+      let results = [
+        encodes(&deepest, Codec::Cbor).is_ok(),
+        encodes(&deepest, Codec::Json).is_ok(),
+        encodes(&tags, Codec::Cbor).is_ok(),
+        encodes(&past, Codec::Cbor) == Err(EncodeError::TooDeep),
+        encodes(&past, Codec::Json) == Err(EncodeError::TooDeep),
+        encodes(&chain, Codec::Cbor) == Err(EncodeError::TooDeep),
+        check(&chain, Codec::Cbor) == Err(EncodeError::TooDeep),
+        check(&past, Codec::Json) == Err(EncodeError::TooDeep),
+      ];
+      std::mem::forget(past);
+      std::mem::forget(chain);
+      results
+    })
+    .unwrap()
+    .join()
+    .unwrap();
+  assert_eq!(checked, [true; 8]);
+}
+
+#[test]
+fn encodes_within_the_receiver_limits_in_one_check() {
+  let arrays = |depth: usize| (0..depth).fold(Value::Null, |item, _| Value::Array(vec![item]));
+  let peer = DataLimits::peer();
+  for codec in [Codec::Cbor, Codec::Json] {
+    let mut within = Vec::new();
+    super::encode_within(&arrays(MAX_DEPTH), codec, &peer, &mut within).unwrap();
+    let mut plain = Vec::new();
+    encode(&arrays(MAX_DEPTH), codec, &mut plain).unwrap();
+    assert_eq!(within, plain, "{codec:?}");
+    let mut out = Vec::new();
+    assert_eq!(
+      super::encode_within(&arrays(MAX_DEPTH + 1), codec, &peer, &mut out),
+      Err(EncodeError::TooDeep),
+      "{codec:?}"
+    );
+    assert!(out.is_empty(), "{codec:?}");
+    let unbounded = DataLimits { max_depth: usize::MAX };
+    assert_eq!(
+      super::encode_within(&tagged(DEPTH_CEILING + 1, Value::Null), codec, &unbounded, &mut out),
+      Err(EncodeError::TooDeep),
+      "{codec:?}"
+    );
+  }
+}
+
+#[test]
+fn leaves_the_buffer_as_it_was_when_a_value_is_too_deep() {
+  let arrays = |depth: usize| (0..depth).fold(Value::Null, |item, _| Value::Array(vec![item]));
+  let limits = DataLimits { max_depth: 4 };
+  for codec in [Codec::Cbor, Codec::Json] {
+    for (value, within) in [
+      (arrays(DEPTH_CEILING + 1), None),
+      (arrays(5), Some(limits)),
+      (Value::Array(vec![Value::Unsigned(1), arrays(5)]), Some(limits)),
+    ] {
+      let mut out = vec![1, 2, 3];
+      let refused = match within {
+        None => encode(&value, codec, &mut out),
+        Some(limits) => super::encode_within(&value, codec, &limits, &mut out),
+      };
+      assert_eq!(refused, Err(EncodeError::TooDeep), "{codec:?}");
+      assert_eq!(out, [1, 2, 3], "{codec:?}");
+    }
+  }
+  let tags = tagged(5, Value::Unsigned(0));
+  let mut out = vec![1, 2, 3];
+  assert_eq!(
+    super::encode_within(&tags, Codec::Cbor, &limits, &mut out),
+    Err(EncodeError::TooDeep)
+  );
+  assert_eq!(out, [1, 2, 3]);
+}
+
+#[test]
+fn refuses_maps_nested_past_the_limit_in_both_codecs() {
+  let maps = |depth: usize| (0..depth).fold(Value::Null, |item, _| Value::Map(vec![(text("k"), item)]));
+  let limits = DataLimits { max_depth: 4 };
+  for codec in [Codec::Cbor, Codec::Json] {
+    let mut out = Vec::new();
+    assert_eq!(super::encode_within(&maps(4), codec, &limits, &mut out), Ok(()), "{codec:?}");
+    let mut out = vec![1, 2, 3];
+    assert_eq!(
+      super::encode_within(&maps(5), codec, &limits, &mut out),
+      Err(EncodeError::TooDeep),
+      "{codec:?}"
+    );
+    assert_eq!(out, [1, 2, 3], "{codec:?}");
+  }
+  let deep_key = Value::Map(vec![(maps(4), Value::Null)]);
+  let mut out = Vec::new();
+  assert_eq!(
+    super::encode_within(&deep_key, Codec::Cbor, &limits, &mut out),
+    Err(EncodeError::TooDeep)
+  );
+}
+
+#[test]
+fn caps_a_larger_max_depth_at_the_ceiling() {
+  let limits = DataLimits { max_depth: 1_000_000 };
+  let mut chain = vec![0xc1; 10_000];
+  chain.push(0x00);
+  let checked = std::thread::Builder::new()
+    .stack_size(2 << 20)
+    .spawn(move || {
+      [
+        super::decode(&nested_cbor(DEPTH_CEILING), Codec::Cbor, &limits).is_ok(),
+        super::decode(&nested_cbor(DEPTH_CEILING + 1), Codec::Cbor, &limits) == Err(DecodeError::TooDeep),
+        super::decode(nested_json(DEPTH_CEILING + 1).as_bytes(), Codec::Json, &limits).is_err(),
+        super::decode(&chain, Codec::Cbor, &limits) == Err(DecodeError::TooDeep),
+        limits.admits(&tagged(DEPTH_CEILING, Value::Null)),
+        !limits.admits(&tagged(DEPTH_CEILING + 1, Value::Null)),
+      ]
+    })
+    .unwrap()
+    .join()
+    .unwrap();
+  assert_eq!(checked, [true; 6]);
+  assert_eq!(DEPTH_CEILING, crate::session::Config::DEPTH_CEILING);
+}
+
+#[test]
+fn counts_the_tags_along_a_path_against_the_depth_limit() {
+  let encoded = |value: &Value| {
+    let mut out = Vec::new();
+    encode(value, Codec::Cbor, &mut out).unwrap();
+    out
+  };
+  let cases = [
+    (tagged(MAX_DEPTH, Value::Unsigned(0)), true),
+    (tagged(MAX_DEPTH + 1, Value::Unsigned(0)), false),
+    (tagged(8, Value::Array(vec![tagged(8, Value::Unsigned(0))])), true),
+    (tagged(8, Value::Array(vec![tagged(9, Value::Unsigned(0))])), false),
+    (
+      Value::Array(vec![tagged(MAX_DEPTH, Value::Null), tagged(MAX_DEPTH, Value::Null)]),
+      true,
+    ),
+    (
+      Value::Map(vec![(
+        tagged(4, text("k")),
+        tagged(12, Value::Array(vec![tagged(1, Value::Null)])),
+      )]),
+      true,
+    ),
+    (
+      tagged(
+        4,
+        Value::Map(vec![(text("k"), tagged(12, Value::Array(vec![tagged(1, Value::Null)])))]),
+      ),
+      false,
+    ),
+  ];
+  for (index, (value, accepted)) in cases.into_iter().enumerate() {
+    let decoded = decode(&encoded(&value), Codec::Cbor);
+    assert_eq!(decoded.is_ok(), accepted, "case {index}");
+    if !accepted {
+      assert_eq!(decoded, Err(DecodeError::TooDeep), "case {index}");
+    }
+    assert_eq!(DataLimits::default().admits(&value), accepted, "case {index}");
+  }
+}
+
+#[test]
+fn assumes_the_protocol_default_depth_for_the_peer() {
+  assert_eq!(DataLimits::peer(), DataLimits { max_depth: MAX_DEPTH });
 }
 
 fn nested_values() -> Vec<Value> {
@@ -281,7 +493,7 @@ fn nested_values() -> Vec<Value> {
 #[test]
 fn admits_exactly_what_the_decoders_accept() {
   for max_depth in 0..=3 {
-    let limits = DecodeLimits { max_depth };
+    let limits = DataLimits { max_depth };
     for value in nested_values() {
       for codec in [Codec::Cbor, Codec::Json] {
         let mut out = Vec::new();

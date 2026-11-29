@@ -1,4 +1,4 @@
-use super::{Binding, Origin, Role, Side, allowed, check};
+use super::{Binding, CONTROL, Origin, Role, Side, allowed, check};
 use crate::error::ProtocolError;
 use crate::frame::FrameType;
 
@@ -123,4 +123,9 @@ fn rejects_hello_from_the_server_and_welcome_from_the_client() {
     Origin::Control(Side::Client),
     Binding::WebTransport
   ));
+}
+
+#[test]
+fn numbers_the_control_stream_zero() {
+  assert_eq!(CONTROL, 0);
 }

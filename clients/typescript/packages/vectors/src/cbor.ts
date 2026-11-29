@@ -1,6 +1,8 @@
-// A small CBOR codec used only as an oracle for the vectors. Encoding follows spec 12.3: shortest
-// integer, length and float forms, map entries in the order given. Decoding accepts any valid
-// encoding, indefinite lengths included.
+/**
+ * A small CBOR codec used only as an oracle for the vectors. Encoding follows spec 12.3: shortest
+ * integer, length and float forms, map entries in the order given. Decoding accepts any valid
+ * encoding, indefinite lengths included.
+ */
 
 import type { Diag } from "./diag.js";
 

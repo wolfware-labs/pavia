@@ -5,8 +5,8 @@ use bytes::Bytes;
 use futures_util::SinkExt;
 use pavia_proto::frame::Limits;
 use pavia_proto::session::Config as SessionConfig;
-use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::net::TcpListener;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -24,6 +24,31 @@ where
   let address = listener.local_addr().unwrap();
   tokio::spawn(endpoint.serve(listener));
   address
+}
+
+pub(crate) async fn upgraded(address: SocketAddr) -> TcpStream {
+  let mut stream = TcpStream::connect(address).await.unwrap();
+  upgrade_raw(&mut stream).await;
+  stream
+}
+
+pub(crate) async fn upgrade_raw(stream: &mut TcpStream) {
+  let request = concat!(
+    "GET /rt HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n",
+    "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n",
+    "Sec-WebSocket-Protocol: pavia.1\r\n\r\n",
+  );
+  stream.write_all(request.as_bytes()).await.unwrap();
+  let head = tokio::time::timeout(EXPECT_WITHIN, async {
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+      head.push(stream.read_u8().await.unwrap());
+    }
+    head
+  })
+  .await
+  .expect("the server never answered the upgrade");
+  assert!(head.starts_with(b"HTTP/1.1 101 "), "{}", String::from_utf8_lossy(&head));
 }
 
 pub(crate) fn confirm() -> MethodName {

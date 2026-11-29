@@ -67,8 +67,28 @@ export function hasCborItemShape(value: unknown): value is CborItem {
 export interface HeaderLimits {
   /** The largest header in bytes, inclusive. Default 16384. */
   readonly maxSize: number;
-  /** The deepest nesting of arrays and maps; the header map itself has depth 1. Default 16. */
+  /**
+   * The deepest nesting of arrays and maps; the header map itself has depth 1. Default 16. A value
+   * above 127 counts as 127, the deepest the decoder reads, so no limit lets input overflow the
+   * stack.
+   */
   readonly maxDepth: number;
+}
+
+/**
+ * The deepest nesting, and the most tags on a path, that the codecs take whatever a limit asks for,
+ * as `pavia-proto` caps them.
+ */
+export const DEPTH_CEILING = 127;
+
+/**
+ * `maxDepth` capped at {@link DEPTH_CEILING}, the depth the codecs apply.
+ *
+ * @throws RangeError when `maxDepth` is not a non-negative integer.
+ */
+export function depthLimit(maxDepth: number): number {
+  checkLimit("maxDepth", maxDepth);
+  return Math.min(maxDepth, DEPTH_CEILING);
 }
 
 /** The defaults of spec 5.4.1: 16 KiB and depth 16. */
@@ -335,14 +355,14 @@ export function toHalf(x: number): number {
  */
 export function decodeHeader(bytes: Uint8Array, limits: HeaderLimits = DEFAULT_HEADER_LIMITS): CborMap | undefined {
   checkLimit("maxSize", limits.maxSize);
-  checkLimit("maxDepth", limits.maxDepth);
+  const maxDepth = depthLimit(limits.maxDepth);
   if (bytes.length === 0) return undefined;
   if (bytes.length > limits.maxSize) throw refuse("too_large");
   const first = bytes[0] as number;
   if (first === 0xbf) throw refuse("indefinite_length");
   if (first >= 0x38 && first <= 0x3b && bytes.length < 2) throw refuse("malformed");
   if (first < 0xa0 || first > 0xbb) throw refuse("not_a_map");
-  const reader = new Reader(bytes, limits.maxDepth, false, refuse);
+  const reader = new Reader(bytes, maxDepth, false, refuse);
   const map = reader.map(reader.deeper(0));
   if (reader.pos < bytes.length) throw refuse("trailing_bytes");
   return map;
@@ -352,18 +372,20 @@ export function decodeHeader(bytes: Uint8Array, limits: HeaderLimits = DEFAULT_H
  * Decodes one CBOR item that fills `bytes`, as a data section (spec 12.3) is read before its type
  * is applied: tags are allowed and add no depth, indefinite lengths are read, map keys are kept as
  * given, twice included, for the typed layer to judge, and byte strings are copied out of `bytes`.
- * A top-level array or map has depth 1, and a run of tags directly around one item holds at most
- * `maxDepth` tags, as `pavia-proto` reads them.
+ * A top-level array or map has depth 1, and the path from the root to any item holds at most
+ * `maxDepth` tags, in one run or spread between arrays and maps, as `pavia-proto` reads them.
+ * A `maxDepth` above {@link DEPTH_CEILING} counts as the ceiling.
  *
  * @throws the error `fail` returns for the first rule that fails, with the same reasons as
  * {@link decodeHeader} but `not_a_map`, `too_large`, `tag`, `indefinite_length` and `duplicate_key`.
+ * @throws RangeError when `maxDepth` is not a non-negative integer.
  */
 export function decodeCborItem(
   bytes: Uint8Array,
   maxDepth: number,
   fail: (reason: HeaderErrorReason) => Error,
 ): CborItem {
-  const reader = new Reader(bytes, maxDepth, true, fail);
+  const reader = new Reader(bytes, depthLimit(maxDepth), true, fail);
   const item = reader.value(0);
   if (reader.pos < bytes.length) throw fail("trailing_bytes");
   return item;
@@ -398,20 +420,20 @@ class Reader {
     return depth + 1;
   }
 
-  map(depth: number): CborMap {
+  map(depth: number, tags = 0): CborMap {
     const length = this.head();
     const seen = this.data ? undefined : new KeySet();
     const entries: (readonly [CborItem, CborItem])[] = [];
     for (let i = 0n; i < length; i++) {
       const start = this.pos;
-      const key = this.value(depth);
+      const key = this.value(depth, tags);
       if (seen !== undefined && !seen.add(key, this.bytes, start, this.pos)) throw this.fail("duplicate_key");
-      entries.push([key, this.value(depth)]);
+      entries.push([key, this.value(depth, tags)]);
     }
     return entries;
   }
 
-  private indefinite(major: number, depth: number): CborItem {
+  private indefinite(major: number, depth: number, tags: number): CborItem {
     this.pos++;
     switch (major) {
       case BYTES: {
@@ -431,15 +453,15 @@ class Reader {
       case ARRAY: {
         const inner = this.deeper(depth);
         const items: CborItem[] = [];
-        while (!this.atBreak()) items.push(this.value(inner));
+        while (!this.atBreak()) items.push(this.value(inner, tags));
         return { kind: "array", items };
       }
       default: {
         const inner = this.deeper(depth);
         const entries: (readonly [CborItem, CborItem])[] = [];
         while (!this.atBreak()) {
-          const key = this.value(inner);
-          entries.push([key, this.value(inner)]);
+          const key = this.value(inner, tags);
+          entries.push([key, this.value(inner, tags)]);
         }
         return { kind: "map", entries };
       }
@@ -460,21 +482,26 @@ class Reader {
     return true;
   }
 
-  value(depth: number, run = 0): CborItem {
+  /**
+   * The item at the reader's position, inside `depth` arrays and maps and `tags` tags counted from
+   * the root. Each is at most `maxDepth`, so tags spread along a path cannot recurse past twice
+   * the limit.
+   */
+  value(depth: number, tags = 0): CborItem {
     const first = this.bytes[this.pos];
     if (first === undefined) throw this.fail("malformed");
     const major = first >> 5;
     const info = first & 0x1f;
     if (info === 31 && major >= BYTES && major <= MAP) {
       if (!this.data) throw this.fail("indefinite_length");
-      return this.indefinite(major, depth);
+      return this.indefinite(major, depth, tags);
     }
     if (info >= 28) throw this.fail("malformed");
     if (major === TAG) {
       if (!this.data) throw this.fail("tag");
-      if (run === this.maxDepth) throw this.fail("too_deep");
+      if (tags === this.maxDepth) throw this.fail("too_deep");
       const tag = this.head();
-      return { kind: "tag", tag, item: this.value(depth, run + 1) };
+      return { kind: "tag", tag, item: this.value(depth, tags + 1) };
     }
     switch (major) {
       case UNSIGNED:
@@ -494,11 +521,11 @@ class Reader {
         const inner = this.deeper(depth);
         const length = this.head();
         const items: CborItem[] = [];
-        for (let i = 0n; i < length; i++) items.push(this.value(inner));
+        for (let i = 0n; i < length; i++) items.push(this.value(inner, tags));
         return { kind: "array", items };
       }
       case MAP:
-        return { kind: "map", entries: this.map(this.deeper(depth)) };
+        return { kind: "map", entries: this.map(this.deeper(depth), tags) };
       default:
         return this.simple(info);
     }

@@ -18,6 +18,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use bytes::Bytes;
 use pavia_proto::data::Value;
 use pavia_proto::session::Command;
 use pavia_proto::session_id::SessionId;
@@ -37,7 +38,7 @@ const QUEUE: usize = 32;
 /// and [`call`](Self::call) calls a method of its client.
 #[derive(Debug, Clone)]
 pub struct Handle {
-  commands: mpsc::Sender<Command>,
+  commands: mpsc::Sender<Queued>,
   calls: mpsc::Sender<Calling>,
   abandoned: mpsc::UnboundedSender<u64>,
   tokens: Arc<AtomicU64>,
@@ -46,7 +47,7 @@ pub struct Handle {
 /// The receiving side of a [`Handle`], read by the session's task.
 #[derive(Debug)]
 pub(crate) struct Inbox {
-  pub(crate) commands: mpsc::Receiver<Command>,
+  pub(crate) commands: mpsc::Receiver<Queued>,
   pub(crate) calls: mpsc::Receiver<Calling>,
   pub(crate) abandoned: mpsc::UnboundedReceiver<u64>,
 }
@@ -67,6 +68,33 @@ impl Inbox {
   pub(crate) fn refuse_queued_calls(&mut self) {
     while let Ok(calling) = self.calls.try_recv() {
       let _ = calling.reply.send(Err(CallError::ended()));
+    }
+  }
+}
+
+/// A command on its way to the session's task, as sent through [`Handle::send`], or a NOTIFY
+/// [`HandlerContext::notify`](crate::methods::HandlerContext::notify) has already checked against
+/// the client declarations, which the session passes on without checking it again.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Queued {
+  /// A command as the application sent it.
+  Raw(Command),
+  /// A NOTIFY of the client method `method` with the data section `data`, whose method, kind and
+  /// argument count are already checked.
+  CheckedNotify {
+    /// The client method.
+    method: String,
+    /// The arguments, encoded as one array in the session codec.
+    data: Bytes,
+  },
+}
+
+impl Queued {
+  /// The command the session acts on.
+  pub(crate) fn into_command(self) -> Command {
+    match self {
+      Self::Raw(command) => command,
+      Self::CheckedNotify { method, data } => Command::Notify { method, data },
     }
   }
 }
@@ -132,11 +160,31 @@ impl Handle {
 
   /// Sends `command` to the session, waiting while its command queue is full.
   ///
+  /// The session drops a [`Command::Notify`] whose method its method registry does not declare as
+  /// a client `notify` method, or whose data is not an array of that method's declared params in
+  /// the session codec, within the client's limits, and logs it as a warning; nothing is sent
+  /// (§9.1). [`HandlerContext::notify`](crate::methods::HandlerContext::notify) makes the same
+  /// check before it queues and says so; the session does not check its notifications again.
+  ///
   /// # Errors
   ///
   /// Gives the command back when the session has ended.
   pub async fn send(&self, command: Command) -> Result<(), SendError<Command>> {
-    self.commands.send(command).await
+    self.queue(Queued::Raw(command)).await
+  }
+
+  /// Sends a NOTIFY of `method` with `data`, already checked against the client declarations,
+  /// which the session does not check again.
+  pub(crate) async fn send_checked(&self, method: String, data: Bytes) -> Result<(), SendError<Command>> {
+    self.queue(Queued::CheckedNotify { method, data }).await
+  }
+
+  async fn queue(&self, queued: Queued) -> Result<(), SendError<Command>> {
+    self
+      .commands
+      .send(queued)
+      .await
+      .map_err(|SendError(queued)| SendError(queued.into_command()))
   }
 
   /// Calls the client method `method` of this session with `arguments`, encoded as one array in
@@ -151,14 +199,18 @@ impl Handle {
   ///
   /// # Errors
   ///
-  /// The client's ERROR, as given. Locally, with [`nx`](CallError::nx) set since nothing was
-  /// sent: NOT_FOUND once the session has ended, FAILED_PRECONDITION without `server-calls`,
-  /// RESOURCE_EXHAUSTED at the client's `max_calls` or for a CALL above its `max_frame`, and
-  /// INVALID_ARGUMENT for arguments the session codec cannot encode or a deadline too far away to
-  /// count down to. Without `nx`: UNAVAILABLE
-  /// when the session ends before the answer, DEADLINE_EXCEEDED, and INTERNAL for a RESULT or an
-  /// ERROR detail that does not decode (§8.10). DEADLINE_EXCEEDED sets `nx` when the deadline
-  /// passed before the session task took the call up, so no CALL was sent.
+  /// The client's ERROR, as given. Locally, with [`nx`](CallError::nx) set since nothing was sent:
+  /// NOT_FOUND once the session has ended, UNIMPLEMENTED for a method the session's method registry
+  /// does not declare as a client method or declares with a streaming shape (a server call is sent
+  /// unary, and streaming server calls are not implemented), FAILED_PRECONDITION without
+  /// `server-calls`, RESOURCE_EXHAUSTED at the client's `max_calls` or for a CALL above its
+  /// `max_frame`, and INVALID_ARGUMENT for a method declared as a notification (§8.2 check 3), for
+  /// another number of arguments than the method's declared params, for arguments the session codec
+  /// cannot encode or that nest deeper than the client decodes (§12.3), or for a deadline too far
+  /// away to count down to. Without `nx`: UNAVAILABLE when the session ends before the answer,
+  /// DEADLINE_EXCEEDED, and INTERNAL for a RESULT or an ERROR detail that does not decode (§8.10).
+  /// DEADLINE_EXCEEDED sets `nx` when the deadline passed before the session task took the call up,
+  /// so no CALL was sent.
   pub async fn call(&self, method: &MethodName, arguments: Vec<Value>, options: CallOptions) -> Result<Value, CallError> {
     let deadline = match options.deadline {
       Some(deadline) => Some(Instant::now().checked_add(deadline).ok_or_else(CallError::deadline_too_far)?),

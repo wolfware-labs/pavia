@@ -1,6 +1,8 @@
-// CBOR diagnostic notation (RFC 8949 section 8), the basic subset the vectors use, plus the
-// pattern extensions of vectors/README.md: `*` (any value), `...` (map may have more keys) and
-// `$name` (a captured value).
+/**
+ * CBOR diagnostic notation (RFC 8949 section 8), the basic subset the vectors use, plus the
+ * pattern extensions of vectors/README.md: `*` (any value), `...` (map may have more keys) and
+ * `$name` (a captured value).
+ */
 
 export type Diag =
   | { kind: "uint"; value: bigint }
@@ -157,8 +159,8 @@ class Parser {
     }
   }
 
+  /** A text string, which diagnostic notation writes in the JSON string syntax. */
   text(): string {
-    // Diagnostic-notation text strings use the JSON string syntax.
     const start = this.pos;
     this.pos++;
     while (this.pos < this.src.length && this.src[this.pos] !== '"') {

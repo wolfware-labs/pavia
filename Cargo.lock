@@ -778,6 +778,7 @@ version = "0.1.0-alpha.0"
 name = "pavia-codec"
 version = "0.1.0-alpha.0"
 dependencies = [
+ "codspeed-criterion-compat",
  "data-encoding",
  "half",
  "pavia-contract",
@@ -847,6 +848,7 @@ dependencies = [
  "anyhow",
  "bytes",
  "ciborium",
+ "codspeed-criterion-compat",
  "dhat",
  "futures-util",
  "getrandom",

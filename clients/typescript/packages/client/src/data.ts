@@ -4,8 +4,8 @@ import {
   BYTES,
   type CborItem,
   checkArgument,
-  checkLimit,
   decodeCborItem,
+  depthLimit,
   hasCborItemShape,
   hasF32Form,
   MAP,
@@ -43,7 +43,11 @@ export type Codec = "cbor" | "json";
 
 /** The limits applied to a data section (spec 12.3). */
 export interface DataLimits {
-  /** The deepest nesting of arrays and maps; a top-level array or map has depth 1. Default 16. */
+  /**
+   * The deepest nesting of arrays and maps; a top-level array or map has depth 1. Default 16. It
+   * also bounds the tags on the path from the root to any item. A value above 127 counts as 127,
+   * the deepest the codecs read and write, so no limit lets input overflow the stack.
+   */
   readonly maxDepth: number;
 }
 
@@ -91,15 +95,15 @@ export function encodeData(
   codec: Codec,
   limits: DataLimits = DEFAULT_DATA_LIMITS,
 ): Uint8Array {
-  checkLimit("maxDepth", limits.maxDepth);
+  const maxDepth = depthLimit(limits.maxDepth);
   try {
     if (codec === "cbor") {
       const out = new ByteWriter();
-      new CborEncoder(types, limits.maxDepth).write(out, type, value, 0);
+      new CborEncoder(types, maxDepth).write(out, type, value, 0);
       return out.finish();
     }
     const out = new JsonText();
-    new JsonEncoder(types, limits.maxDepth).write(out, type, value, 0);
+    new JsonEncoder(types, maxDepth).write(out, type, value, 0);
     return utf8Of(out.text);
   } catch (error) {
     if (error instanceof UnknownType) throw new EncodeError("unknown_type", error.message, error.path);
@@ -126,13 +130,13 @@ export function decodeData(
   codec: Codec,
   limits: DataLimits = DEFAULT_DATA_LIMITS,
 ): unknown {
-  checkLimit("maxDepth", limits.maxDepth);
+  const maxDepth = depthLimit(limits.maxDepth);
   try {
     if (codec === "cbor") {
-      const item = decodeCborItem(bytes, limits.maxDepth, cborRefusal);
+      const item = decodeCborItem(bytes, maxDepth, cborRefusal);
       return new CborDecoder(types).read(type, item);
     }
-    const json = parseJson(bytes, limits.maxDepth, jsonRefusal);
+    const json = parseJson(bytes, maxDepth, jsonRefusal);
     return new JsonDecoder(types).read(type, json);
   } catch (error) {
     if (error instanceof UnknownType) throw new DataError(codec, "unknown_type", error.message, error.path);
@@ -535,8 +539,8 @@ class CborEncoder {
   }
 }
 
-function checkTagRun(run: number, maxDepth: number): void {
-  if (run > maxDepth) throw encodeFailure("too_deep", `a run of ${run} tags is more than ${maxDepth}`);
+function checkTagRun(tags: number, maxDepth: number): void {
+  if (tags > maxDepth) throw encodeFailure("too_deep", `a path of ${tags} tags is more than ${maxDepth}`);
 }
 
 /**
@@ -549,25 +553,30 @@ function itemOf(value: unknown): CborItem {
   return value;
 }
 
-function checkItemDepth(value: unknown, depth: number, maxDepth: number, run = 0): void {
+/**
+ * Checks `value`, inside `depth` arrays and maps and `tags` tags, against the rules a receiver
+ * decodes with: arrays and maps at most `maxDepth` deep, and at most `maxDepth` tags on the path
+ * from the root to any item.
+ */
+function checkItemDepth(value: unknown, depth: number, maxDepth: number, tags = 0): void {
   const item = itemOf(value);
   switch (item.kind) {
     case "array": {
       const inner = checkDepth(depth, maxDepth);
-      for (const element of item.items) checkItemDepth(element, inner, maxDepth);
+      for (const element of item.items) checkItemDepth(element, inner, maxDepth, tags);
       return;
     }
     case "map": {
       const inner = checkDepth(depth, maxDepth);
       for (const [key, value] of item.entries) {
-        checkItemDepth(key, inner, maxDepth);
-        checkItemDepth(value, inner, maxDepth);
+        checkItemDepth(key, inner, maxDepth, tags);
+        checkItemDepth(value, inner, maxDepth, tags);
       }
       return;
     }
     case "tag":
-      checkTagRun(run + 1, maxDepth);
-      return checkItemDepth(item.item, depth, maxDepth, run + 1);
+      checkTagRun(tags + 1, maxDepth);
+      return checkItemDepth(item.item, depth, maxDepth, tags + 1);
     default:
       return;
   }

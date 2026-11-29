@@ -1,11 +1,11 @@
 diff --git a/crates/pavia-server/tests/manifest.rs b/crates/pavia-server/tests/manifest.rs
-index e591de5..556636f 100644
+index 9873e20..f67336c 100644
 --- a/crates/pavia-server/tests/manifest.rs
 +++ b/crates/pavia-server/tests/manifest.rs
-@@ -85,14 +85,14 @@ fn client_methods() -> Vec<(&'static str, MethodEntry<Handler>)> {
+@@ -85,14 +85,14 @@ fn client_methods() -> Vec<(&'static str, MethodEntry<()>)> {
  }
  
- fn registry(server: Vec<(&str, MethodEntry<Handler>)>, client: Vec<(&str, MethodEntry<Handler>)>) -> MethodRegistry<Handler> {
+ fn registry(server: Vec<(&str, MethodEntry<Handler>)>, client: Vec<(&str, MethodEntry<()>)>) -> MethodRegistry<Handler> {
 -  let mut methods = MethodRegistry::new();
 +  let mut entries = MethodRegistry::new();
    for (name, method) in server {

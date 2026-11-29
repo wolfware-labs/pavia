@@ -20,8 +20,12 @@
 //! methods
 //!   .register_server_method("chat/echo", MethodEntry::call(echo).param::<String>("text").returns::<String>())
 //!   .unwrap();
+//! methods
+//!   .register_client_method("chat/notice", MethodEntry::notify(()).param::<String>("text"))
+//!   .unwrap();
 //! let text = manifest::render("example-app", &methods).unwrap();
 //! assert!(text.contains("\"returns\": \"string\""));
+//! assert!(text.contains("\"name\": \"notice\""));
 //! ```
 
 use std::collections::BTreeMap;
@@ -51,22 +55,15 @@ pub fn manifest(name: &str, methods: &MethodRegistry<Handler>) -> Result<Manifes
   let mut table = TypeTable::new();
   let mut problems = Vec::new();
   let mut services: BTreeMap<&str, Service> = BTreeMap::new();
-  for (side, entries) in [
-    (Side::Server, sorted(methods.server_methods())),
-    (Side::Client, sorted(methods.client_methods())),
-  ] {
-    for (name, entry) in entries {
-      let Some(method) = method(side, name, entry, &mut table, &mut problems) else {
-        continue;
-      };
-      let service = services
-        .remove(name.service())
-        .unwrap_or_else(|| Service::new(name.service()));
-      let service = match side {
-        Side::Server => service.server_method(method),
-        Side::Client => service.client_method(method),
-      };
-      services.insert(name.service(), service);
+  for (name, entry) in sorted(methods.server_methods()) {
+    let found = param_count(entry).into_iter().collect();
+    if let Some(method) = method(Side::Server, name, entry, found, &mut table, &mut problems) {
+      add(&mut services, name, |service| service.server_method(method));
+    }
+  }
+  for (name, entry) in sorted(methods.client_methods()) {
+    if let Some(method) = method(Side::Client, name, entry, Vec::new(), &mut table, &mut problems) {
+      add(&mut services, name, |service| service.client_method(method));
     }
   }
   if !problems.is_empty() {
@@ -174,7 +171,8 @@ impl SignatureError {
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum Problem {
-  /// The signature declares a different number of parameters than the handler takes.
+  /// The signature of a server method declares a different number of parameters than its handler
+  /// takes. A client method has no handler, so its signature alone sets the count.
   #[error("the signature declares {declared} params, the handler takes {handler}")]
   ParamCount {
     /// Parameters declared with `param`.
@@ -208,29 +206,37 @@ const fn side_name(side: Side) -> &'static str {
   }
 }
 
-fn sorted<'a>(
-  methods: impl Iterator<Item = (&'a MethodName, &'a MethodEntry<Handler>)>,
-) -> Vec<(&'a MethodName, &'a MethodEntry<Handler>)> {
+fn sorted<'a, E>(methods: impl Iterator<Item = (&'a MethodName, &'a E)>) -> Vec<(&'a MethodName, &'a E)> {
   let mut methods: Vec<_> = methods.collect();
   methods.sort_by_key(|(name, _)| *name);
   methods
 }
 
-fn method(
+/// Puts the method `name` into its service with `add`, creating the service on its first method.
+fn add<'a>(services: &mut BTreeMap<&'a str, Service>, name: &'a MethodName, add: impl FnOnce(Service) -> Service) {
+  let service = services
+    .remove(name.service())
+    .unwrap_or_else(|| Service::new(name.service()));
+  services.insert(name.service(), add(service));
+}
+
+/// [`Problem::ParamCount`] when the signature of a server method and its handler disagree.
+fn param_count(entry: &MethodEntry<Handler>) -> Option<Problem> {
+  let (declared, handler) = (entry.signature().params.len(), entry.handler.params());
+  (declared != handler).then_some(Problem::ParamCount { declared, handler })
+}
+
+/// The manifest entry of the method `name`, or `None` with every problem of its signature in
+/// `problems`: those `found` before, and those of its kind and shape.
+fn method<H>(
   side: Side,
   name: &MethodName,
-  entry: &MethodEntry<Handler>,
+  entry: &MethodEntry<H>,
+  mut found: Vec<Problem>,
   table: &mut TypeTable,
   problems: &mut Vec<SignatureError>,
 ) -> Option<Method> {
   let signature = entry.signature();
-  let mut found = Vec::new();
-  if signature.params.len() != entry.handler.params() {
-    found.push(Problem::ParamCount {
-      declared: signature.params.len(),
-      handler: entry.handler.params(),
-    });
-  }
   let call = match entry.kind {
     Kind::Call { shape, idempotent } => call(shape, idempotent, signature, table, &mut found),
     Kind::Notify => {
@@ -256,6 +262,17 @@ fn method(
   Some(method)
 }
 
+/// The manifest's form of `shape` (§8.1, §12.2), whose [`name`](contract::Shape::name) the manifest
+/// and the server's messages use.
+pub(crate) const fn manifest_shape(shape: Shape) -> contract::Shape {
+  match shape {
+    Shape::Unary => contract::Shape::Unary,
+    Shape::ServerStream => contract::Shape::ServerStream,
+    Shape::ClientStream => contract::Shape::ClientStream,
+    Shape::Bidirectional => contract::Shape::Bidi,
+  }
+}
+
 fn call(
   shape: Shape,
   idempotent: bool,
@@ -263,13 +280,13 @@ fn call(
   table: &mut TypeTable,
   found: &mut Vec<Problem>,
 ) -> Option<Call> {
-  let (manifest_shape, carried): (contract::Shape, &[&str]) = match shape {
-    Shape::Unary => (contract::Shape::Unary, &["returns", "error"]),
-    Shape::ServerStream => (contract::Shape::ServerStream, &["yields", "error"]),
-    Shape::ClientStream => (contract::Shape::ClientStream, &["accepts", "returns", "error"]),
-    Shape::Bidirectional => (contract::Shape::Bidi, &["accepts", "yields", "error"]),
+  let carried: &[&str] = match shape {
+    Shape::Unary => &["returns", "error"],
+    Shape::ServerStream => &["yields", "error"],
+    Shape::ClientStream => &["accepts", "returns", "error"],
+    Shape::Bidirectional => &["accepts", "yields", "error"],
   };
-  let name = manifest_shape.name();
+  let name = manifest_shape(shape).name();
   unused(&format!("{name} call"), signature, carried, found);
   let mut needed = |key: &'static str, ty: Option<ContractType>| {
     if ty.is_none() {

@@ -4,13 +4,13 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use pavia_proto::data::{self, Codec, DecodeLimits, Value};
+use pavia_proto::data::{self, Codec, DataLimits, Value};
 use pavia_proto::registry::StatusCode;
 use pavia_proto::session::{Answer, Session};
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
-use crate::methods::encode;
+use crate::methods::{Handler, MethodRegistry, Undeclared, encode};
 use crate::sessions::{CallError, Calling};
 
 type Reply = oneshot::Sender<Result<Value, CallError>>;
@@ -22,7 +22,7 @@ pub(super) struct Outgoing {
 }
 
 impl Outgoing {
-  pub(super) fn open(&mut self, session: &mut Session, calling: Calling, codec: Codec) {
+  pub(super) fn open(&mut self, session: &mut Session, calling: Calling, codec: Codec, methods: &MethodRegistry<Handler>) {
     let Calling {
       token,
       method,
@@ -31,15 +31,26 @@ impl Outgoing {
       claim,
       reply,
     } = calling;
-    let Ok(data) = encode(&Value::Array(arguments), codec) else {
-      let refusal = CallError::new(
-        StatusCode::InvalidArgument,
-        "arguments the session codec cannot encode",
-        true,
-        None,
-      );
-      let _ = reply.send(Err(refusal));
+    if let Err(undeclared) = Undeclared::check_call(methods.client_declarations(), method.as_str(), arguments.len()) {
+      let code = match undeclared {
+        Undeclared::Method | Undeclared::NotUnary { .. } => StatusCode::Unimplemented,
+        Undeclared::NotACall | Undeclared::NotANotification | Undeclared::Count { .. } => StatusCode::InvalidArgument,
+      };
+      let _ = reply.send(Err(CallError::new(code, undeclared.to_string(), true, None)));
       return;
+    }
+    let data = match encode(&Value::Array(arguments), codec) {
+      Ok(data) => data,
+      Err(error) => {
+        let refusal = CallError::new(
+          StatusCode::InvalidArgument,
+          format!("arguments not sent: {error}"),
+          true,
+          None,
+        );
+        let _ = reply.send(Err(refusal));
+        return;
+      }
     };
     let left = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
     if left.is_some_and(|left| left < Duration::from_millis(1)) {
@@ -66,10 +77,10 @@ impl Outgoing {
     Some(stream)
   }
 
-  pub(super) fn answered(&mut self, stream: u64, answer: Answer, codec: Codec) {
+  pub(super) fn answered(&mut self, stream: u64, answer: Answer, codec: Codec, limits: &DataLimits) {
     if let Some((token, reply)) = self.waiting.remove(&stream) {
       self.streams.remove(&token);
-      let _ = reply.send(decoded(answer, codec));
+      let _ = reply.send(decoded(answer, codec, limits));
     }
   }
 
@@ -79,9 +90,9 @@ impl Outgoing {
   }
 }
 
-fn decoded(answer: Answer, codec: Codec) -> Result<Value, CallError> {
+fn decoded(answer: Answer, codec: Codec, limits: &DataLimits) -> Result<Value, CallError> {
   let decode = |data: &[u8], section: &str| {
-    data::decode(data, codec, &DecodeLimits::default()).map_err(|_| {
+    data::decode(data, codec, limits).map_err(|_| {
       CallError::new(
         StatusCode::Internal,
         format!("the client's {section} does not decode"),

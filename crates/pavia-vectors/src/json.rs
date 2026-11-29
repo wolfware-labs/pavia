@@ -208,6 +208,8 @@ fn string(out: &mut String, s: &str) {
 }
 
 /// A number as RFC 8785 serializes it: the ECMAScript `Number.prototype.toString` format.
+///
+/// The digits come from `{:e}`, which gives the shortest round-trip digits as `d.ddde<exp>`.
 fn number(x: f64) -> Result<String, String> {
   if !x.is_finite() {
     return Err("NaN and infinities have no json form".into());
@@ -215,8 +217,7 @@ fn number(x: f64) -> Result<String, String> {
   if x == 0.0 {
     return Ok("0".into());
   }
-  let sign = if x < 0.0 { "-" } else { "" };
-  // `{:e}` gives the shortest round-trip digits: "d.ddde<exp>".
+  let sign = if x.is_sign_negative() { "-" } else { "" };
   let sci = format!("{:e}", x.abs());
   let (mantissa, exp) = sci.split_once('e').expect("exponent form");
   let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
@@ -249,10 +250,11 @@ fn base64url(bytes: &[u8]) -> String {
 }
 
 /// `YYYY-MM-DDTHH:MM:SS.mmmZ` for seconds since the Unix epoch.
+///
+/// The civil date comes from the days since 1970-01-01 by Howard Hinnant's algorithm.
 fn rfc3339_millis(secs: f64) -> String {
   let millis = (secs * 1000.0).round() as i64;
   let (days, ms_of_day) = (millis.div_euclid(86_400_000), millis.rem_euclid(86_400_000));
-  // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
   let z = days + 719_468;
   let era = z.div_euclid(146_097);
   let doe = z.rem_euclid(146_097);
@@ -285,6 +287,8 @@ mod tests {
       (0.000001, "0.000001"),
       (1e-7, "1e-7"),
       (-0.0, "0"),
+      (-1.5, "-1.5"),
+      (-1e21, "-1e+21"),
       (3.4028234663852886e38, "3.4028234663852886e+38"),
     ] {
       assert_eq!(number(x).unwrap(), s, "{x}");

@@ -1,6 +1,8 @@
-// The `json` codec of spec 12.3, written as a test oracle: renders a value of a given contract
-// type as the canonical `json` text (compact, RFC 8785 strings and numbers, struct members in
-// declaration order, `map` members sorted by UTF-8 key bytes).
+/**
+ * The `json` codec of spec 12.3, written as a test oracle: renders a value of a given contract
+ * type as the canonical `json` text (compact, RFC 8785 strings and numbers, struct members in
+ * declaration order, `map` members sorted by UTF-8 key bytes).
+ */
 
 import type { Diag } from "./diag.js";
 

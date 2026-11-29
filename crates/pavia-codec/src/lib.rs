@@ -17,13 +17,13 @@
 //! ```
 //! use pavia_codec::{decode, encode};
 //! use pavia_contract::schema::{Primitive, Type, Types};
-//! use pavia_proto::data::{Codec, DecodeLimits, Value};
+//! use pavia_proto::data::{Codec, DataLimits, Value};
 //!
 //! let ty = Type::from(Primitive::U64);
 //! let types = Types::new();
-//! let json = encode(&ty, &types, &Value::Unsigned(u64::MAX), Codec::Json, &DecodeLimits::default()).unwrap();
+//! let json = encode(&ty, &types, &Value::Unsigned(u64::MAX), Codec::Json, &DataLimits::default()).unwrap();
 //! assert_eq!(json, b"\"18446744073709551615\"");
-//! assert_eq!(decode(&ty, &types, &json, Codec::Json, &DecodeLimits::default()).unwrap(), Value::Unsigned(u64::MAX));
+//! assert_eq!(decode(&ty, &types, &json, Codec::Json, &DataLimits::default()).unwrap(), Value::Unsigned(u64::MAX));
 //! ```
 //!
 //! Unknown struct fields and unknown enum variants are refused for now: ignoring them, and the
@@ -35,7 +35,7 @@ use std::collections::BTreeSet;
 
 use data_encoding::BASE64URL_NOPAD;
 use pavia_contract::schema::{Definition, Enum, Primitive, Struct, Type, Types, Variant};
-use pavia_proto::data::{self, Codec, DecodeLimits, Value};
+use pavia_proto::data::{self, Codec, DataLimits, Value};
 use thiserror::Error;
 
 mod scalar;
@@ -53,24 +53,31 @@ const UUID_TAG: u64 = 37;
 /// ([`Problem::TooDeep`]): every receiver would refuse it, so it is refused here, before anything is
 /// written.
 ///
-/// The depth is checked twice. Before the walk, `value` may be one level past `limits`, so a value
-/// nested much deeper never reaches the walk and its recursion stays bounded; such a value is
-/// refused with `TooDeep` even when an item inside it has the wrong type. The walk never makes an
-/// item deeper, and in `json` it writes a `timestamp` or `uuid` tag as text, which can take the value
-/// back within `limits`: the encoded value is checked against `limits` exactly.
-pub fn encode(ty: &Type, types: &Types, value: &Value, codec: Codec, limits: &DecodeLimits) -> Result<Vec<u8>, TypedError> {
-  let slack = DecodeLimits {
+/// The depth is checked twice. Before the walk, `value` may be one level past `limits`, but never
+/// past [`pavia_proto::data::DEPTH_CEILING`], so a value nested much deeper never reaches the walk
+/// and its recursion stays bounded; such a value is refused with `TooDeep` even when an item inside
+/// it has the wrong type. A value within that one-level slack reaches the walk and the codec's
+/// check, which report the first problem in walk order: in `cbor` at the default limit 16, an `any`
+/// value `[simple(25), <16 nested arrays>]` gives `Problem::Encode(ReservedSimpleValue)`, while
+/// `[<16 nested arrays>, simple(25)]` gives `TooDeep`, as does any value two or more levels past.
+/// The walk never makes an item deeper, and in `json` it writes a `timestamp` or `uuid` tag as
+/// text, which can take the value back within `limits`: the encoded value is checked against
+/// `limits` exactly.
+pub fn encode(ty: &Type, types: &Types, value: &Value, codec: Codec, limits: &DataLimits) -> Result<Vec<u8>, TypedError> {
+  let slack = DataLimits {
     max_depth: limits.max_depth.saturating_add(1),
   };
   if !slack.admits(value) {
     return Err(TypedError::new(Problem::TooDeep));
   }
   let wire = Walk { types, codec }.wire_of(ty, value)?;
-  if !limits.admits(&wire) {
-    return Err(TypedError::new(Problem::TooDeep));
-  }
   let mut out = Vec::new();
-  data::encode(&wire, codec, &mut out).map_err(|error| TypedError::new(Problem::Encode(error)))?;
+  data::encode_within(&wire, codec, limits, &mut out).map_err(|error| {
+    TypedError::new(match error {
+      data::EncodeError::TooDeep => Problem::TooDeep,
+      error => Problem::Encode(error),
+    })
+  })?;
   Ok(out)
 }
 
@@ -80,7 +87,7 @@ pub fn encode(ty: &Type, types: &Types, value: &Value, codec: Codec, limits: &De
 ///
 /// [`TypedError`] for a data section that is not one value of `codec` within `limits`, or whose value
 /// does not fit `ty`.
-pub fn decode(ty: &Type, types: &Types, data: &[u8], codec: Codec, limits: &DecodeLimits) -> Result<Value, TypedError> {
+pub fn decode(ty: &Type, types: &Types, data: &[u8], codec: Codec, limits: &DataLimits) -> Result<Value, TypedError> {
   let wire = data::decode(data, codec, limits).map_err(|error| TypedError::new(Problem::Decode(error)))?;
   Walk { types, codec }.typed_of(ty, wire)
 }
@@ -166,8 +173,8 @@ pub enum Problem {
   /// to it before any item of the value is read.
   #[error("type {0:?} is not defined")]
   UnknownType(String),
-  /// A value to encode that nests deeper than the receiver's depth limit, or holds a longer run of
-  /// tags than it takes (§12.3, §5.4.1, [`DecodeLimits::admits`]).
+  /// A value to encode that nests deeper than the receiver's depth limit, or holds more tags on a
+  /// path from its root than that limit (§12.3, §5.4.1, [`DataLimits::admits`]).
   #[error("value nests deeper than the depth limit")]
   TooDeep,
 }

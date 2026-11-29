@@ -1,17 +1,18 @@
 use pavia_proto::stream::Shape;
 
+use std::sync::Arc;
+
 use bytes::Bytes;
-use pavia_proto::data::{Codec, Value};
+use pavia_proto::data::{Codec, EncodeError, Value};
 use pavia_proto::error::ErrorStatus;
 use pavia_proto::registry::StatusCode;
-use pavia_proto::session::Command;
 use tokio::sync::mpsc;
 
 use super::{
   Handler, HandlerContext, HandlerError, InvalidMethodName, Kind, MethodEntry, MethodName, MethodRegistry, RegisterError,
-  StatusError,
+  StatusError, Undeclared,
 };
-use crate::sessions::Handle;
+use crate::sessions::{Handle, Queued};
 
 #[test]
 fn accepts_names_that_follow_the_rule() {
@@ -95,12 +96,14 @@ fn refuses_a_duplicate_on_the_same_side_and_keeps_the_first() {
     Err(RegisterError::Duplicate(MethodName::parse("chat/send").unwrap()))
   );
   assert_eq!(registry.server_method("chat/send").unwrap().handler, 1);
-  registry.register_client_method("ui/alert", MethodEntry::call(3)).unwrap();
+  registry
+    .register_client_method("ui/alert", MethodEntry::call(()).docs("first"))
+    .unwrap();
   assert!(matches!(
-    registry.register_client_method("ui/alert", MethodEntry::call(4)),
+    registry.register_client_method("ui/alert", MethodEntry::notify(())),
     Err(RegisterError::Duplicate(_))
   ));
-  assert_eq!(registry.client_method("ui/alert").unwrap().handler, 3);
+  assert_eq!(registry.client_method("ui/alert"), Some(&MethodEntry::call(()).docs("first")));
 }
 
 #[test]
@@ -116,10 +119,10 @@ fn tells_names_apart_by_case() {
 #[test]
 fn keeps_server_and_client_methods_apart() {
   let mut registry = MethodRegistry::new();
-  registry.register_client_method("ui/alert", MethodEntry::call(1)).unwrap();
+  registry.register_client_method("ui/alert", MethodEntry::notify(())).unwrap();
   assert!(registry.server_method("ui/alert").is_none());
   registry.register_server_method("ui/alert", MethodEntry::call(2)).unwrap();
-  assert_eq!(registry.client_method("ui/alert").unwrap().handler, 1);
+  assert_eq!(registry.client_method("ui/alert").unwrap().kind, Kind::Notify);
   assert_eq!(registry.server_method("ui/alert").unwrap().handler, 2);
 }
 
@@ -165,7 +168,7 @@ fn lists_the_methods_of_each_side() {
   registry
     .register_server_method("chat/typing", MethodEntry::notify(2))
     .unwrap();
-  registry.register_client_method("ui/alert", MethodEntry::call(3)).unwrap();
+  registry.register_client_method("ui/alert", MethodEntry::notify(())).unwrap();
   let mut server: Vec<_> = registry
     .server_methods()
     .map(|(name, method)| (name.as_str(), method.handler))
@@ -174,9 +177,9 @@ fn lists_the_methods_of_each_side() {
   assert_eq!(server, [("chat/send", 1), ("chat/typing", 2)]);
   let client: Vec<_> = registry
     .client_methods()
-    .map(|(name, method)| (name.as_str(), method.handler))
+    .map(|(name, method)| (name.as_str(), method.kind))
     .collect();
-  assert_eq!(client, [("ui/alert", 3)]);
+  assert_eq!(client, [("ui/alert", Kind::Notify)]);
 }
 
 #[test]
@@ -212,9 +215,17 @@ fn takes_an_anyhow_error_as_unexpected_with_its_chain() {
   assert_eq!(boxed.source().map(ToString::to_string).as_deref(), Some("connection reset"));
 }
 
-fn context(codec: Codec) -> (HandlerContext, mpsc::Receiver<Command>) {
+fn context(codec: Codec) -> (HandlerContext, mpsc::Receiver<Queued>) {
+  let mut methods = MethodRegistry::<()>::new();
+  methods
+    .register_client_method("ui/progress", MethodEntry::notify(()).param::<u64>("percent"))
+    .unwrap();
+  methods
+    .register_client_method("ui/confirm", MethodEntry::call(()).returns::<bool>())
+    .unwrap();
   let (handle, inbox) = Handle::channel();
-  (HandlerContext::new(handle, codec), inbox.commands)
+  let client = Arc::clone(methods.client_declarations());
+  (HandlerContext::new(handle, codec, client, None), inbox.commands)
 }
 
 fn progress() -> MethodName {
@@ -223,17 +234,12 @@ fn progress() -> MethodName {
 
 #[tokio::test]
 async fn queues_a_notification_with_its_arguments_in_the_session_codec() {
-  for (codec, data) in [(Codec::Cbor, &[0x82, 0x18, 50, 0x01][..]), (Codec::Json, b"[50,1]")] {
+  for (codec, data) in [(Codec::Cbor, &[0x81, 0x18, 50][..]), (Codec::Json, b"[50]")] {
     let (context, mut commands) = context(codec);
-    assert!(
-      context
-        .notify(&progress(), vec![Value::Unsigned(50), Value::Unsigned(1)])
-        .await
-        .unwrap()
-    );
+    assert!(context.notify(&progress(), vec![Value::Unsigned(50)]).await.unwrap());
     assert_eq!(
       commands.try_recv().unwrap(),
-      Command::Notify {
+      Queued::CheckedNotify {
         method: "ui/progress".to_owned(),
         data: Bytes::copy_from_slice(data),
       }
@@ -250,6 +256,116 @@ async fn returns_false_and_sends_nothing_once_the_session_has_ended() {
     Ok(Value::Bool(delivered.unwrap()))
   });
   assert!(matches!(handler.run(context, Vec::new()).await, Ok(Value::Bool(false))));
+}
+
+#[tokio::test]
+async fn returns_false_and_queues_nothing_for_an_undeclared_method_kind_or_argument_count() {
+  let (context, mut commands) = context(Codec::Cbor);
+  let missing = MethodName::parse("ui/missing").unwrap();
+  assert_eq!(context.notify(&missing, vec![Value::Unsigned(50)]).await, Ok(false));
+  let too_deep = (0..16).fold(Value::Null, |item, _| Value::Array(vec![item]));
+  assert_eq!(context.notify(&missing, vec![too_deep.clone()]).await, Ok(false));
+  assert_eq!(context.notify(&progress(), vec![too_deep]).await, Err(EncodeError::TooDeep));
+  let confirm = MethodName::parse("ui/confirm").unwrap();
+  assert_eq!(context.notify(&confirm, Vec::new()).await, Ok(false));
+  assert_eq!(context.notify(&progress(), Vec::new()).await, Ok(false));
+  assert_eq!(
+    context
+      .notify(&progress(), vec![Value::Unsigned(50), Value::Unsigned(1)])
+      .await,
+    Ok(false)
+  );
+  assert!(commands.try_recv().is_err());
+}
+
+#[test]
+fn checks_the_shape_of_a_server_call_before_its_argument_count() {
+  let mut methods = MethodRegistry::<()>::new();
+  methods
+    .register_client_method(
+      "ui/feed",
+      MethodEntry::call(()).with_shape(Shape::ServerStream).param::<String>("room"),
+    )
+    .unwrap();
+  assert_eq!(
+    Undeclared::check_call(methods.client_declarations(), "ui/feed", 0),
+    Err(Undeclared::NotUnary {
+      shape: Shape::ServerStream
+    })
+  );
+}
+
+#[test]
+fn refuses_a_server_call_to_a_client_method_of_any_streaming_shape() {
+  let mut methods = MethodRegistry::<()>::new();
+  for (name, shape) in [
+    ("ui/unary", Shape::Unary),
+    ("ui/feed", Shape::ServerStream),
+    ("ui/upload", Shape::ClientStream),
+    ("ui/chat", Shape::Bidirectional),
+  ] {
+    methods
+      .register_client_method(name, MethodEntry::call(()).with_shape(shape))
+      .unwrap();
+  }
+  let client = methods.client_declarations();
+  assert_eq!(Undeclared::check_call(client, "ui/unary", 0), Ok(()));
+  for (name, shape) in [
+    ("ui/feed", Shape::ServerStream),
+    ("ui/upload", Shape::ClientStream),
+    ("ui/chat", Shape::Bidirectional),
+  ] {
+    assert_eq!(
+      Undeclared::check_call(client, name, 0),
+      Err(Undeclared::NotUnary { shape }),
+      "{name}"
+    );
+  }
+  assert_eq!(
+    Undeclared::NotUnary {
+      shape: Shape::Bidirectional
+    }
+    .to_string(),
+    "the client method is a bidi call; server calls are unary only"
+  );
+}
+
+#[test]
+fn checks_a_call_or_notification_against_the_declared_name_kind_and_param_count() {
+  let mut methods = MethodRegistry::<()>::new();
+  methods
+    .register_client_method("ui/ask", MethodEntry::call(()).param::<String>("prompt"))
+    .unwrap();
+  methods
+    .register_client_method("ui/show", MethodEntry::notify(()).param::<String>("text"))
+    .unwrap();
+  let client = methods.client_declarations();
+  assert_eq!(Undeclared::check_call(client, "ui/ask", 1), Ok(()));
+  assert_eq!(Undeclared::check_notify(client, "ui/show", 1), Ok(()));
+  assert_eq!(Undeclared::check_call(client, "ui/Ask", 1), Err(Undeclared::Method));
+  assert_eq!(Undeclared::check_notify(client, "ui/Show", 1), Err(Undeclared::Method));
+  assert_eq!(Undeclared::check_call(client, "ui/show", 1), Err(Undeclared::NotACall));
+  assert_eq!(
+    Undeclared::check_notify(client, "ui/ask", 1),
+    Err(Undeclared::NotANotification)
+  );
+  assert_eq!(
+    Undeclared::check_call(client, "ui/ask", 2),
+    Err(Undeclared::Count { declared: 1, given: 2 })
+  );
+  assert_eq!(
+    Undeclared::check_notify(client, "ui/show", 0),
+    Err(Undeclared::Count { declared: 1, given: 0 })
+  );
+  assert_eq!(
+    Undeclared::Count { declared: 1, given: 2 }.to_string(),
+    "expected 1 arguments, got 2"
+  );
+  assert_eq!(Undeclared::NotACall.to_string(), "the client method takes NOTIFY, not CALL");
+  assert_eq!(
+    Undeclared::NotANotification.to_string(),
+    "the client method takes CALL, not NOTIFY"
+  );
 }
 
 #[tokio::test]

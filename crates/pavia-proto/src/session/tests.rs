@@ -6,7 +6,7 @@ use super::{
   Answer, AuthFailure, CallRefused, Command, Config, ConfigError, Ending, Input, Output, Session, State, ValidConfig,
 };
 use crate::contract::{ContractPolicy, Fingerprint};
-use crate::data::Codec;
+use crate::data::{Codec, DataLimits};
 use crate::frame::Reject;
 use crate::frame::{
   AckMap, Auth, Call, CallError, CallResult, Cancel, Close, End, Frame, FrameType, Heartbeat, Hello, Item, Limits, Meta,
@@ -16,25 +16,8 @@ use crate::registry::{CloseCode, StatusCode};
 use crate::session_id::SessionId;
 use crate::stream::Side;
 use crate::wire::envelope::{self, MAX_FRAME_FLOOR};
-use crate::wire::header::DecodeLimits;
+use crate::wire::header::HeaderLimits;
 use crate::wire::varint;
-
-const CODES: [CloseCode; 14] = [
-  CloseCode::Normal,
-  CloseCode::ProtocolError,
-  CloseCode::UnsupportedVersion,
-  CloseCode::Unauthenticated,
-  CloseCode::Forbidden,
-  CloseCode::IdleTimeout,
-  CloseCode::SlowConsumer,
-  CloseCode::GoingAway,
-  CloseCode::Internal,
-  CloseCode::FrameTooLarge,
-  CloseCode::LimitExceeded,
-  CloseCode::ResumeFailed,
-  CloseCode::HandshakeTimeout,
-  CloseCode::ContractMismatch,
-];
 
 trait Feed {
   fn feed(&mut self, input: Input);
@@ -99,7 +82,7 @@ fn frames(message: &Bytes) -> Vec<(u64, Frame)> {
     .map(|ws_frame| {
       (
         ws_frame.stream_id,
-        Frame::from_raw(&ws_frame.frame, &DecodeLimits::default()).unwrap(),
+        Frame::from_raw(&ws_frame.frame, &HeaderLimits::default()).unwrap(),
       )
     })
     .collect()
@@ -107,7 +90,7 @@ fn frames(message: &Bytes) -> Vec<(u64, Frame)> {
 
 #[test]
 fn closes_with_every_code() {
-  for code in CODES {
+  for code in CloseCode::ALL {
     let mut session = server();
     session.feed(Input::Command(Command::Close {
       code,
@@ -138,7 +121,7 @@ fn closes_with_every_code() {
 
 #[test]
 fn mirrors_every_code_the_peer_closes_with() {
-  for code in CODES {
+  for code in CloseCode::ALL {
     let mut session = greeted();
     session.feed(Input::Message(message(&[(0, close(u64::from(code), None))])));
     assert_eq!(drain(&mut session), mirrored_close(code));
@@ -1159,6 +1142,91 @@ fn validates_the_config() {
 }
 
 #[test]
+fn caps_the_depth_limit_at_its_ceiling() {
+  assert_eq!(Config::DEPTH_CEILING, 127);
+  let mut config = Config {
+    max_depth: Config::DEPTH_CEILING,
+    ..Config::default()
+  };
+  assert_eq!(config.clone().validate().err(), None);
+  config.max_depth = Config::DEPTH_CEILING + 1;
+  let refused = ConfigError::AboveCeiling {
+    setting: "max_depth",
+    ceiling: Config::DEPTH_CEILING,
+  };
+  assert_eq!(config.validate().err(), Some(refused));
+  assert_eq!(refused.to_string(), "max_depth must be at most 127");
+}
+
+#[test]
+fn floors_the_header_and_depth_limits_at_the_protocol_defaults() {
+  let defaults = Config::default();
+  assert_eq!((defaults.max_header, defaults.max_depth), (16 * 1024, 16));
+  assert_eq!(HeaderLimits::default().max_depth, DataLimits::default().max_depth);
+  let cases: [(Change, Option<ConfigError>); 4] = [
+    (
+      |config| config.max_header = 16 * 1024 - 1,
+      Some(ConfigError::BelowDefault {
+        setting: "max_header",
+        floor: 16 * 1024,
+      }),
+    ),
+    (
+      |config| config.max_depth = 15,
+      Some(ConfigError::BelowDefault {
+        setting: "max_depth",
+        floor: 16,
+      }),
+    ),
+    (|config| (config.max_header, config.max_depth) = (32 * 1024, 20), None),
+    (|_| {}, None),
+  ];
+  for (index, (change, expected)) in cases.into_iter().enumerate() {
+    let mut config = Config::default();
+    change(&mut config);
+    assert_eq!(config.validate().err(), expected, "case {index}");
+  }
+  let mut raised = Config::default();
+  (raised.max_header, raised.max_depth) = (32 * 1024, 20);
+  let valid = raised.validate().unwrap();
+  assert_eq!(
+    valid.header_limits(),
+    HeaderLimits {
+      max_size: 32 * 1024,
+      max_depth: 20,
+    }
+  );
+  assert_eq!(valid.data_limits(), DataLimits { max_depth: 20 });
+}
+
+fn padded_hello(header_size: usize) -> Bytes {
+  let one = [0x81, 0x01];
+  let cbor = [&[0x81][..], &CBOR].concat();
+  let mut header = hello_header(&one, &cbor, &[]);
+  header[0] += 1;
+  let padding = header_size - header.len() - 6;
+  header.extend([0x19, 0x13, 0x88, 0x59]);
+  header.extend(u16::try_from(padding).unwrap().to_be_bytes());
+  header.resize(header_size, 0);
+  raw_hello(&header)
+}
+
+#[test]
+fn reads_headers_up_to_the_configured_max_header() {
+  let hello = padded_hello(20 * 1024);
+  let config = Config {
+    max_header: 32 * 1024,
+    ..Config::default()
+  };
+  let mut raised = Session::server(&config.validate().unwrap(), Instant::now());
+  raised.feed(Input::Message(hello.clone()));
+  assert_eq!(drain(&mut raised), ANONYMOUS);
+  let mut session = server();
+  session.feed(Input::Message(hello));
+  assert!(ended_with(&mut session, CloseCode::ProtocolError));
+}
+
+#[test]
 fn keeps_reading_a_message_after_a_frame_that_only_fails_its_request() {
   let (mut session, _) = welcomed(None);
   let mut bytes = BytesMut::from(&AUTH_REFRESH_WITHOUT_AUTH[..]);
@@ -1178,19 +1246,14 @@ fn refuses_a_hello_behind_a_malformed_first_frame() {
 
 #[test]
 fn sends_the_default_welcome_vector() {
-  let doc: serde_json::Value = serde_json::from_str(include_str!("../../../../vectors/frames/handshake.json")).unwrap();
+  let doc = pavia_vectors::load(&pavia_vectors::vectors_dir().join("frames/handshake.json"));
   let case = doc["cases"]
     .as_array()
     .unwrap()
     .iter()
     .find(|case| case["id"] == "welcome-defaults-ws")
     .unwrap();
-  let expected: Vec<u8> = case["hex"]
-    .as_str()
-    .unwrap()
-    .split_whitespace()
-    .map(|byte| u8::from_str_radix(byte, 16).unwrap())
-    .collect();
+  let expected = pavia_vectors::hex(case["hex"].as_str().unwrap());
   let mut session = greeted();
   session.feed(authenticated(None));
   assert_eq!(
@@ -1534,14 +1597,7 @@ fn hands_a_call_with_an_unknown_shape_to_the_driver_and_accepts_its_error() {
   session.feed(Input::Message(message(&[(2, call(7))])));
   let outputs = drain(&mut session);
   assert!(matches!(outputs.as_slice(), [Output::Call { stream: 2, call }] if call.shape == 7));
-  session.feed(Input::Command(Command::Error {
-    stream: 2,
-    code: StatusCode::InvalidArgument,
-    msg: "shape does not match the method".into(),
-    nx: true,
-    meta: None,
-    detail: Bytes::new(),
-  }));
+  session.feed(shape_refused(2));
   assert!(matches!(sent_frames(&mut session).as_slice(), [(2, Frame::Error(error))] if error.code == 3));
   assert_eq!(session.open_calls(), 0);
 }
@@ -1688,6 +1744,17 @@ fn error_command(stream: u64, code: StatusCode) -> Input {
   })
 }
 
+fn shape_refused(stream: u64) -> Input {
+  Input::Command(Command::Error {
+    stream,
+    code: StatusCode::InvalidArgument,
+    msg: "shape does not match the method".into(),
+    nx: true,
+    meta: None,
+    detail: Bytes::new(),
+  })
+}
+
 #[test]
 fn never_sends_an_error_with_the_ok_code() {
   let (mut session, _) = welcomed(None);
@@ -1695,24 +1762,6 @@ fn never_sends_an_error_with_the_ok_code() {
   session.feed(error_command(2, StatusCode::Ok));
   let sent = sent_frames(&mut session);
   assert!(matches!(sent.as_slice(), [(2, Frame::Error(error))] if error.code == u64::from(StatusCode::Internal)));
-}
-
-#[test]
-fn keeps_the_session_when_items_follow_a_call_with_an_unknown_shape() {
-  let (mut session, _) = welcomed(None);
-  session.feed(Input::Message(message(&[(2, call(7)), (2, item_frame())])));
-  assert!(matches!(drain(&mut session).as_slice(), [Output::Call { stream: 2, .. }]));
-  session.feed(Input::Command(Command::Error {
-    stream: 2,
-    code: StatusCode::InvalidArgument,
-    msg: "shape does not match the method".into(),
-    nx: true,
-    meta: None,
-    detail: Bytes::new(),
-  }));
-  assert!(matches!(sent_frames(&mut session).as_slice(), [(2, Frame::Error(error))] if error.code == 3));
-  assert!(!session.is_ended());
-  assert_eq!(session.open_calls(), 0);
 }
 
 #[test]
@@ -1842,8 +1891,12 @@ fn frees_a_streaming_call_at_its_error_and_ignores_the_frames_behind_it() {
   session.feed(Input::Message(message(&[(2, call(7)), (2, item_frame())])));
   assert!(matches!(drain(&mut session).as_slice(), [Output::Call { stream: 2, .. }]));
   assert_eq!(session.open_calls(), 1);
-  session.feed(error_command(2, StatusCode::InvalidArgument));
-  assert!(matches!(sent_frames(&mut session).as_slice(), [(2, Frame::Error(_))]));
+  session.feed(shape_refused(2));
+  let sent = sent_frames(&mut session);
+  let [(2, Frame::Error(error))] = sent.as_slice() else {
+    panic!("{sent:?}");
+  };
+  assert_eq!((error.code, error.nx), (u64::from(StatusCode::InvalidArgument), Some(true)));
   assert_eq!(session.open_calls(), 0);
   session.feed(Input::Message(message(&[
     (2, item_frame()),

@@ -5,7 +5,7 @@ use bytes::{BufMut, Bytes};
 use super::fields::{self, Bad, Entries, Fields, MapBody, Problem, encode_map, entry_count};
 use super::*;
 use crate::wire::frame::{Frame as RawFrame, payload_length, put_prefix};
-use crate::wire::header::{self, DecodeLimits, Measure, Out, Sink};
+use crate::wire::header::{self, HeaderLimits, Measure, Out, Sink};
 
 impl Frame {
   /// Builds a typed frame from a raw one. Unknown header keys are ignored (§5.4.1) and so are the
@@ -22,7 +22,7 @@ impl Frame {
   ///
   /// Every error converts into the
   /// [`ProtocolError`](crate::error::ProtocolError) the session acts on.
-  pub(crate) fn from_raw(raw: &RawFrame, limits: &DecodeLimits) -> Result<Self, FrameError> {
+  pub(crate) fn from_raw(raw: &RawFrame, limits: &HeaderLimits) -> Result<Self, FrameError> {
     let Ok(frame_type) = FrameType::try_from(raw.frame_type) else {
       return if raw.frame_type >= 0x80 {
         Ok(Self::Extension(Extension {
@@ -109,7 +109,6 @@ impl Frame {
 
   /// The rules `from_raw` enforces that the field types alone do not.
   fn check(&self) -> Result<(), EncodeError> {
-    let below_floor = |value: Option<u64>| value.is_some_and(|value| value < Limits::FLOOR);
     match self {
       Self::Extension(extension) if extension.frame_type < 0x80 => Err(EncodeError::NotAnExtensionType(extension.frame_type)),
       Self::Hello(Hello {
@@ -136,7 +135,23 @@ impl Frame {
       | Self::Presence(Presence { data, .. })
       | Self::Datagram(Datagram { data, .. })
       | Self::Extension(Extension { data, .. }) => data,
-      _ => &[],
+      Self::Hello(_)
+      | Self::Welcome(_)
+      | Self::Reject(_)
+      | Self::Goaway(_)
+      | Self::Close(_)
+      | Self::AuthRefresh(_)
+      | Self::AuthResult(_)
+      | Self::Ack { .. }
+      | Self::AuthExpiring(_)
+      | Self::RequestError(_)
+      | Self::End(_)
+      | Self::Cancel(_)
+      | Self::Credit(_)
+      | Self::LaneOpen(_)
+      | Self::Unsubscribe(_)
+      | Self::Unsubscribed(_)
+      | Self::DgramBind(_) => &[],
     }
   }
 }
@@ -160,7 +175,7 @@ fn welcome_limits(f: &Fields<'_, '_>) -> Result<ServerLimits, Bad> {
 }
 
 fn check_floor(value: Option<u64>) -> Result<(), Bad> {
-  if value.is_some_and(|value| value < Limits::FLOOR) {
+  if below_floor(value) {
     Err(Bad {
       key: key::LIMITS,
       problem: Problem::OutOfRange,
@@ -168,6 +183,10 @@ fn check_floor(value: Option<u64>) -> Result<(), Bad> {
   } else {
     Ok(())
   }
+}
+
+fn below_floor(value: Option<u64>) -> bool {
+  value.is_some_and(|value| value < Limits::FLOOR)
 }
 
 fn sequencing(fields: &Fields<'_, '_>) -> Result<Sequencing, Bad> {
