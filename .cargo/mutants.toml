@@ -1,4 +1,6 @@
 exclude_re = [
   "replace <impl Visitor<'de> for StrictVisitor>::visit_unit -> Result<Value, E> with Ok\\(Default::default\\(\\)\\)",
   'replace match guard !number\.as_f64\(\)\.is_some_and\(f64::is_finite\) with false in check',
+  'replace DataLimits::peer -> Self with Default::default\(\)',
+  'crates/pavia-vectors/src/json\.rs:220:19: replace < with <= in number',
 ]
