@@ -385,6 +385,29 @@ fn leaves_the_buffer_as_it_was_when_a_value_is_too_deep() {
 }
 
 #[test]
+fn refuses_maps_nested_past_the_limit_in_both_codecs() {
+  let maps = |depth: usize| (0..depth).fold(Value::Null, |item, _| Value::Map(vec![(text("k"), item)]));
+  let limits = DataLimits { max_depth: 4 };
+  for codec in [Codec::Cbor, Codec::Json] {
+    let mut out = Vec::new();
+    assert_eq!(super::encode_within(&maps(4), codec, &limits, &mut out), Ok(()), "{codec:?}");
+    let mut out = vec![1, 2, 3];
+    assert_eq!(
+      super::encode_within(&maps(5), codec, &limits, &mut out),
+      Err(EncodeError::TooDeep),
+      "{codec:?}"
+    );
+    assert_eq!(out, [1, 2, 3], "{codec:?}");
+  }
+  let deep_key = Value::Map(vec![(maps(4), Value::Null)]);
+  let mut out = Vec::new();
+  assert_eq!(
+    super::encode_within(&deep_key, Codec::Cbor, &limits, &mut out),
+    Err(EncodeError::TooDeep)
+  );
+}
+
+#[test]
 fn caps_a_larger_max_depth_at_the_ceiling() {
   let limits = DataLimits { max_depth: 1_000_000 };
   let mut chain = vec![0xc1; 10_000];
