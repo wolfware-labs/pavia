@@ -35,7 +35,7 @@ jobs:
           rc=0
           for manifest in crates/*/fuzz/Cargo.toml; do
             if ! cargo metadata --locked --format-version 1 --manifest-path "$manifest" > /dev/null; then
-              echo "::error file=${manifest%Cargo.toml}Cargo.lock::stale lockfile: run cargo metadata --format-version 1 in ${manifest%/Cargo.toml} and commit the lock"
+              echo "::error file=${manifest%Cargo.toml}Cargo.lock::stale lockfile: refresh it as CONTRIBUTING.md says"
               rc=1
             fi
           done
