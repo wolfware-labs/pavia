@@ -24,10 +24,16 @@ describe("Handlers", () => {
   });
 
   it("refuses a signature whose method is not a service/method path", () => {
-    for (const method of ["chat", "chat/", "/confirm", "chat/con-firm", "a/b/c", "1chat/confirm"]) {
+    const long = "a".repeat(256);
+    for (const method of ["chat", "chat/", "/confirm", "chat/con-firm", "a/b/c", "1chat/confirm", `chat/${long}`]) {
       expect(() => new Handlers().call({ ...CONFIRM, method }, () => true), method).toThrow(RangeError);
       expect(() => new Handlers().notify({ ...NOTICE, method }, () => {}), method).toThrow(RangeError);
     }
+  });
+
+  it("registers a path whose segments are 255 bytes long", () => {
+    const method = `${"s".repeat(255)}/${"m".repeat(255)}`;
+    expect(new Handlers().notify({ ...NOTICE, method }, () => {}).size).toBe(1);
   });
 
   it("finds nothing for a path outside the method grammar or one never registered", () => {

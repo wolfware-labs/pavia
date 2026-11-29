@@ -3,7 +3,7 @@ import { type Codec, decodeData, encodeData } from "./data.js";
 import { DataError, EncodeError, isErrorCode, StatusCode, StatusError } from "./errors.js";
 import type { Call, CallError, Frame, Limits, Meta, Notify } from "./frames.js";
 import { Fifo } from "./fifo.js";
-import { type ClientMethod, findMethod, type Handlers } from "./handlers.js";
+import { type ClientMethod, findMethod, type Handlers, isMethodPath } from "./handlers.js";
 import { DEFAULT_MAX_CALLS, localMaxFrame } from "./session.js";
 import { cutUtf8, utf8Length } from "./utf8.js";
 
@@ -29,6 +29,12 @@ export const NOTIFY_META_ENTRY_BYTES = 64;
 const MAX_MESSAGE_BYTES = 1024;
 
 const GENERIC = "internal error";
+
+/** How many unknown method names a connection logs a NOTIFY to; past them it logs one line and stops. */
+const MAX_UNKNOWN_LOGGED = 100;
+
+const OUTSIDE_GRAMMAR = "pavia: a NOTIFY to a method name outside the grammar";
+const UNKNOWN_CAPPED = `pavia: NOTIFYs to more than ${MAX_UNKNOWN_LOGGED} unknown methods; no more are logged`;
 
 /** How the application sets up the client methods it answers (spec 8.8, 9.1). */
 export interface ClientMethodOptions {
@@ -157,6 +163,9 @@ type Outcome = { readonly ok: true; readonly value: unknown } | { readonly ok: f
  * starts. The bytes waiting are bounded at all times; the count only while a handler has started
  * and not settled, so a burst a fast handler drains is not refused for its length. Failures are
  * logged with the method and the error class, never the arguments, and nothing is sent (spec 9.1).
+ * A NOTIFY to a method with no notification handler is logged once per name, with the name only
+ * when it is a `service/method` path of names of at most 255 bytes and a fixed text otherwise,
+ * for at most 100 names; past them one line says so and no more are logged.
  */
 export class Inbound {
   private readonly running = new Map<number, Running>();
@@ -165,6 +174,8 @@ export class Inbound {
   private queuedBytes = 0;
   private lane: Lane = "idle";
   private closed = false;
+  private readonly unknownLogged = new Set<string>();
+  private unknownCapped = false;
 
   constructor(
     private readonly host: InboundHost,
@@ -221,7 +232,7 @@ export class Inbound {
     if (this.closed) return "ignored";
     const method = findMethod(this.options.methods, frame.method);
     if (method?.kind !== "notify") {
-      this.log(`pavia: NOTIFY to unknown method ${JSON.stringify(frame.method)}`);
+      this.logUnknown(frame.method);
       return "ignored";
     }
     const size = NOTIFY_ENTRY_BYTES + frame.method.length + frame.data.length + metaBytes(frame.meta);
@@ -390,6 +401,19 @@ export class Inbound {
     }
     this.lane = "running";
     new Promise((resolve) => resolve(run(args, { meta: next.meta }))).then(done, failed);
+  }
+
+  private logUnknown(path: string): void {
+    if (this.unknownCapped) return;
+    const message = isMethodPath(path) ? `pavia: NOTIFY to unknown method ${JSON.stringify(path)}` : OUTSIDE_GRAMMAR;
+    if (this.unknownLogged.has(message)) return;
+    if (this.unknownLogged.size === MAX_UNKNOWN_LOGGED) {
+      this.unknownCapped = true;
+      this.unknownLogged.clear();
+      return this.log(UNKNOWN_CAPPED);
+    }
+    this.unknownLogged.add(message);
+    this.log(message);
   }
 
   private log(message: string): void {

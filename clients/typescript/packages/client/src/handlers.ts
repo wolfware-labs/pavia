@@ -1,5 +1,5 @@
 import type { CallSignature, NotifySignature } from "./calls.js";
-import { NAME } from "./data.js";
+import { MAX_NAME_BYTES, NAME } from "./data.js";
 import type { Meta } from "./frames.js";
 
 /** What a client-method handler learns about the call it answers (spec 8.8). */
@@ -52,8 +52,8 @@ export class Handlers {
   /**
    * Registers `run` for server calls of `signature.method`.
    *
-   * @throws RangeError for a method that is not a `service/method` path (spec 8.1), and Error for a
-   * path that already has a handler.
+   * @throws RangeError for a method that is not a `service/method` path of names of at most 255
+   * bytes (spec 8.1, 12.2), and Error for a path that already has a handler.
    */
   call(signature: CallSignature, run: CallHandler): this {
     return this.add({ kind: "call", signature, run });
@@ -62,8 +62,8 @@ export class Handlers {
   /**
    * Registers `run` for notifications of `signature.method`.
    *
-   * @throws RangeError for a method that is not a `service/method` path (spec 8.1), and Error for a
-   * path that already has a handler.
+   * @throws RangeError for a method that is not a `service/method` path of names of at most 255
+   * bytes (spec 8.1, 12.2), and Error for a path that already has a handler.
    */
   notify(signature: NotifySignature, run: NotifyHandler): this {
     return this.add({ kind: "notify", signature, run });
@@ -91,7 +91,8 @@ export function findMethod(methods: ReadonlyMap<string, ClientMethod>, path: str
   return isMethodPath(path) ? methods.get(path) : undefined;
 }
 
-function isMethodPath(path: string): boolean {
+/** Whether `path` is `service/method` of two names of at most 255 bytes each (spec 8.1, 12.2). */
+export function isMethodPath(path: string): boolean {
   const parts = path.split("/");
-  return parts.length === 2 && parts.every((part) => NAME.test(part));
+  return parts.length === 2 && parts.every((part) => part.length <= MAX_NAME_BYTES && NAME.test(part));
 }

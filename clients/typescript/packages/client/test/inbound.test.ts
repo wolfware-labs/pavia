@@ -474,6 +474,40 @@ describe("inbound notifications", () => {
     expect(sent).toEqual([]);
   });
 
+  it("logs a fixed text, never the name, for a NOTIFY to a name outside the grammar or too long", () => {
+    const long = `chat/${"a".repeat(256)}`;
+    for (const method of [long, "chat/bad name", "chat/sys\u001b[2Jtem", `${"s".repeat(256)}/x`]) {
+      const { inbound, warnings } = harness(new Handlers().notify(NOTICE, () => {}));
+      expect(inbound.notify(notify(method, ["x"])), method).toBe("ignored");
+      expect(warnings, method).toEqual(["pavia: a NOTIFY to a method name outside the grammar"]);
+    }
+    const { inbound, warnings } = harness(new Handlers());
+    inbound.notify(notify(`chat/${"a".repeat(255)}`, ["x"]));
+    expect(warnings).toEqual([`pavia: NOTIFY to unknown method "chat/${"a".repeat(255)}"`]);
+  });
+
+  it("logs each unknown method name once per connection", () => {
+    const { inbound, warnings } = harness(new Handlers());
+    const methods = ["chat/missing", "chat/missing", "chat/bad name", "chat/other", "chat/bad-name", "chat/missing"];
+    for (const method of methods) inbound.notify(notify(method, ["x"]));
+    expect(warnings).toEqual([
+      'pavia: NOTIFY to unknown method "chat/missing"',
+      "pavia: a NOTIFY to a method name outside the grammar",
+      'pavia: NOTIFY to unknown method "chat/other"',
+    ]);
+  });
+
+  it("remembers at most 100 unknown names, then logs one fixed line and no more", () => {
+    const { inbound, warnings } = harness(new Handlers());
+    for (let i = 0; i < 150; i++) inbound.notify(notify(`chat/m${i}`, ["x"]));
+    inbound.notify(notify("chat/bad name", ["x"]));
+    inbound.notify(notify("chat/m0", ["x"]));
+    expect(warnings.length).toBe(101);
+    const named = Array.from({ length: 100 }, (_, i) => `pavia: NOTIFY to unknown method "chat/m${i}"`);
+    expect(warnings.slice(0, 100)).toEqual(named);
+    expect(warnings[100]).toBe("pavia: NOTIFYs to more than 100 unknown methods; no more are logged");
+  });
+
   it("goes on past a thrown value that throws on inspection, with no unhandled rejection", async () => {
     const rejections: unknown[] = [];
     const listener = (reason: unknown) => void rejections.push(reason);
