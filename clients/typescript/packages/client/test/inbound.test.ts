@@ -147,6 +147,15 @@ describe("inbound calls", () => {
     expect(context?.deadline).toBeUndefined();
   });
 
+  it("gives a deadline of 0, never below, to a handler that starts after its deadline passed", async () => {
+    let context: CallContext | undefined;
+    const { inbound, state } = harness(new Handlers().call(CONFIRM, (_, c) => ((context = c), true)));
+    inbound.receive(1, call("chat/confirm", ["string"], ["x"], { deadline: 1n }));
+    state.clock = 5;
+    await flush();
+    expect(context?.deadline).toBe(0);
+  });
+
   it("refuses before dispatch, in spec 8.2's order, with nx", async () => {
     let runs = 0;
     const handlers = new Handlers()
