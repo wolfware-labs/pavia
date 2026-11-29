@@ -203,6 +203,20 @@ describe("server calls over a connection", () => {
     expect(errors[1]?.msg).toBe("m".repeat(1024));
   });
 
+  it("answer the generic INTERNAL and warn for a StatusError whose metadata does not encode", async () => {
+    const warn = vi.fn();
+    const { handlers } = app({
+      confirm: () => {
+        throw new StatusError(StatusCode.NOT_FOUND, "gone", { meta: new Map([["Bad", "v"]]) });
+      },
+    });
+    const { ws } = await establishedQuietly(GRANTED, { handlers, warn });
+    ws.receive(confirmCall("yes"), 1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(answers(ws, 1)).toMatchObject([{ type: "ERROR", code: BigInt(StatusCode.INTERNAL), msg: "internal error" }]);
+    expect(warn).toHaveBeenCalledWith("pavia: CALL chat/confirm failed: EncodeError");
+  });
+
   it("refuse queue bounds below max_frame before opening a socket", () => {
     expect(() => connect("wss://example.test/rt", options({ maxPendingNotifyBytes: 1000 }))).toThrow(RangeError);
     expect(FakeSocket.count).toBe(0);

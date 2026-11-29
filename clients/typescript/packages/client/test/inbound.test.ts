@@ -143,6 +143,7 @@ describe("inbound calls", () => {
     const { inbound, sent } = harness(handlers);
     const refused: [Call, number][] = [
       [call("chat/missing", ["string"], ["x"]), StatusCode.UNIMPLEMENTED],
+      [call("chat/missing", ["string"], ["x"], { shape: 1n }), StatusCode.UNIMPLEMENTED],
       [call("chat/system_notice", ["string"], ["x"]), StatusCode.INVALID_ARGUMENT],
       [call("chat/confirm", ["string"], ["x"], { shape: 1n }), StatusCode.INVALID_ARGUMENT],
       [call("chat/confirm", ["string", "string"], ["x", "y"]), StatusCode.INVALID_ARGUMENT],
@@ -151,7 +152,7 @@ describe("inbound calls", () => {
     refused.forEach(([frame], index) => expect(inbound.receive(2 * index + 1, frame)).toBe("handled"));
     await flush();
     expect(runs).toBe(0);
-    expect(sent.map(({ stream }) => stream)).toEqual([1, 3, 5, 7, 9]);
+    expect(sent.map(({ stream }) => stream)).toEqual([1, 3, 5, 7, 9, 11]);
     expect(sent.map((s) => [errorOf(s).code, errorOf(s).nx])).toEqual(refused.map(([, code]) => [code, true]));
   });
 
