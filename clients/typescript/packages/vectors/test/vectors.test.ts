@@ -304,10 +304,65 @@ function misplacedClientKeys(c: Json, client: boolean): string[] {
 
 const METHOD_PATH = /^[A-Za-z_][A-Za-z0-9_]*\/[A-Za-z_][A-Za-z0-9_]*$/;
 
+function handlerProblems(c: Json): string[] {
+  const problems: string[] = [];
+  for (const [method, handler] of Object.entries((c.handlers ?? {}) as Record<string, Json>)) {
+    if (!METHOD_PATH.test(method)) problems.push(`handler ${method} is not a service/method path`);
+    if (typeof handler.returns !== "string") continue;
+    try {
+      if (patternCount(parse(handler.returns)) > 0) problems.push(`${method} returns a pattern`);
+    } catch (error) {
+      problems.push(`${method} returns: ${String(error)}`);
+    }
+  }
+  return problems;
+}
+
+function straySends(steps: readonly Json[]): number[] {
+  const called = new Set<number>();
+  const stray: number[] = [];
+  steps.forEach((step, i) => {
+    const [verb, body] = Object.entries(step)[0] as [string, Json];
+    const stream = body.stream;
+    if (typeof stream !== "number" || stream % 2 !== 1) return;
+    if (verb === "expect" && body.type === 16) called.add(stream);
+    if (verb === "send" && !((body.type === 19 || body.type === 20) && called.has(stream))) stray.push(i);
+  });
+  return stray;
+}
+
 describe("scripts", () => {
   it("refuse a server script carrying handlers", () => {
     const c = { id: "server-with-handlers", handlers: { "chat/confirm": { kind: "call" } }, steps: [] };
     expect([misplacedClientKeys(c, false), misplacedClientKeys(c, true)]).toEqual([["handlers"], []]);
+  });
+
+  it("take a method path as one service and one method", () => {
+    const paths = ["chat/confirm", "chat", "a/b/c", "1a/b", "chat/", "/confirm", "chat/con-firm"];
+    expect(paths.map((path) => METHOD_PATH.test(path))).toEqual([true, false, false, false, false, false, false]);
+  });
+
+  it("refuse a handler with a bad path or a pattern return", () => {
+    const c = {
+      handlers: {
+        chat: { kind: "call", params: [], returns: "true" },
+        "chat/confirm": { kind: "call", params: [], returns: "*" },
+        "chat/ok": { kind: "call", params: [], returns: "[1, 2]" },
+      },
+    };
+    expect(handlerProblems(c)).toEqual(["handler chat is not a service/method path", "chat/confirm returns a pattern"]);
+  });
+
+  it("refuse a send on a server stream before its CALL", () => {
+    const steps = [
+      { send: { stream: 0, type: 1 } },
+      { send: { stream: 1, type: 19 } },
+      { expect: { stream: 1, type: 16 } },
+      { send: { stream: 1, type: 19 } },
+      { send: { stream: 3, type: 20 } },
+      { close_transport: {} },
+    ];
+    expect(straySends(steps)).toEqual([1, 4]);
   });
 
   it("include client scripts", () => {
@@ -321,22 +376,11 @@ describe("scripts", () => {
       const hello = steps[0]?.send as Json | undefined;
       if (client) expect(hello?.type, `${ctx}: the first step is a send of HELLO`).toBe(1);
       expect(misplacedClientKeys(c, client), `${ctx}: these belong to client scripts`).toEqual([]);
-      for (const [method, handler] of Object.entries((c.handlers ?? {}) as Record<string, Json>)) {
-        expect(method, `${ctx}: handler ${method} is a service/method path`).toMatch(METHOD_PATH);
-        if (typeof handler.returns === "string") {
-          expect(patternCount(parse(handler.returns)), `${ctx}: ${method} returns is concrete`).toBe(0);
-        }
-      }
-      const called = new Set<number>();
+      expect(handlerProblems(c), `${ctx}: handlers`).toEqual([]);
+      const rule = "a send on a server stream answers a CALL expected before it";
+      if (client) expect(straySends(steps), `${ctx}: ${rule}`).toEqual([]);
       steps.forEach((step, i) => {
         const [verb, body] = Object.entries(step)[0] as [string, Json];
-        const stream = body.stream as number;
-        if (client && verb === "expect" && body.type === 16 && stream % 2 === 1) called.add(stream);
-        if (client && verb === "send" && stream % 2 === 1) {
-          const answer = (body.type === 19 || body.type === 20) && called.has(stream);
-          const rule = `a send on server stream ${stream} answers a CALL expected before it`;
-          expect(answer, `${ctx} step ${i}: ${rule}`).toBe(true);
-        }
         if (verb !== "send" && verb !== "expect") return;
         const where = `${ctx} step ${i}`;
         if (client) expect(body.capture, `${where}: a client script captures nothing`).toBeUndefined();
