@@ -16,7 +16,14 @@ import {
   StatusCode,
   StatusError,
 } from "../src/index.js";
-import { Inbound, type InboundHost, type InboundOptions, inboundOptions, NOTIFY_ENTRY_BYTES } from "../src/inbound.js";
+import {
+  Inbound,
+  type InboundHost,
+  type InboundOptions,
+  inboundOptions,
+  NOTIFY_ENTRY_BYTES,
+  NOTIFY_META_ENTRY_BYTES,
+} from "../src/inbound.js";
 
 const CONFIRM: CallSignature = { method: "chat/confirm", params: ["string"], returns: "bool", types: {} };
 const NOTICE: NotifySignature = { method: "chat/system_notice", params: ["string"], types: {} };
@@ -604,8 +611,28 @@ describe("inbound notifications", () => {
       ["trace", "é€😀"],
     ]);
     inbound.notify({ ...frame, meta });
-    const metaBytes = 1 + 2 + 5 + (2 + 3 + 4);
+    const metaBytes = 1 + 2 + 5 + (2 + 3 + 4) + 2 * NOTIFY_META_ENTRY_BYTES;
     expect(inbound.pendingNotifyBytes).toBe(NOTIFY_ENTRY_BYTES + frame.method.length + frame.data.length + metaBytes);
+  });
+
+  it("counts 64 bytes per metadata entry of a waiting NOTIFY on top of its names and values", () => {
+    const letters = "abcdefghijklmnopqrstuvwxyz";
+    const name = (i: number) => letters.charAt(i % 26) + letters.charAt(Math.floor(i / 26) % 26) + String(i % 10);
+    const names = Array.from({ length: 3000 }, (_, i) => name(i));
+    const meta = new Map<string, string | Uint8Array>(names.map((name) => [name, ""]));
+    const frame: Notify = { ...notify("chat/system_notice", ["x"]), meta };
+    const entry = 256 + frame.method.length + frame.data.length + 3000 * (3 + 64);
+    const bound = 4 << 20;
+    const fits = Math.floor(bound / entry);
+    const handlers = new Handlers().notify(NOTICE, () => new Promise<void>(() => {}));
+    const { inbound } = harness(handlers, { maxPendingNotifyBytes: bound });
+    const results = Array.from({ length: fits + 1 }, () => inbound.notify(frame));
+    expect([meta.size, fits]).toEqual([3000, 20]);
+    expect([results.lastIndexOf("handled"), results.at(-1), inbound.pendingNotifyBytes]).toEqual([
+      fits - 1,
+      "limit_exceeded",
+      fits * entry,
+    ]);
   });
 
   it("drops the queue and runs nothing more once the session ended", async () => {

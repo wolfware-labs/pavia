@@ -19,6 +19,12 @@ export const DEFAULT_MAX_PENDING_NOTIFY_BYTES = 4 * 1024 * 1024;
  */
 export const NOTIFY_ENTRY_BYTES = 256;
 
+/**
+ * The bytes each metadata entry of a waiting notification counts on top of its name and value, for
+ * what holding the entry costs besides its bytes, so metadata of many empty entries is bounded too.
+ */
+export const NOTIFY_META_ENTRY_BYTES = 64;
+
 /** The longest ERROR message this client sends, in UTF-8 bytes; longer text is cut. */
 const MAX_MESSAGE_BYTES = 1024;
 
@@ -41,12 +47,12 @@ export interface ClientMethodOptions {
    */
   readonly maxPendingNotifications?: number | undefined;
   /**
-   * How many bytes of waiting notifications are held, each counted as its method name, its data and
-   * its metadata names and values (UTF-8 bytes of text, the length of bytes) plus
-   * {@link NOTIFY_ENTRY_BYTES}; at least the local `max_frame` plus
-   * {@link NOTIFY_ENTRY_BYTES}, so the largest NOTIFY this client reads fits. One more closes the
-   * session with LIMIT_EXCEEDED. Default {@link DEFAULT_MAX_PENDING_NOTIFY_BYTES}, or that least
-   * bound when it is larger.
+   * How many bytes of waiting notifications are held, each counted as its method name, its data, its
+   * metadata names and values (UTF-8 bytes of text, the length of bytes) and
+   * {@link NOTIFY_META_ENTRY_BYTES} per metadata entry, plus {@link NOTIFY_ENTRY_BYTES}; at least the
+   * local `max_frame` plus {@link NOTIFY_ENTRY_BYTES}, so the largest NOTIFY without metadata this
+   * client reads fits. One more closes the session with LIMIT_EXCEEDED. Default
+   * {@link DEFAULT_MAX_PENDING_NOTIFY_BYTES}, or that least bound when it is larger.
    */
   readonly maxPendingNotifyBytes?: number | undefined;
 }
@@ -398,7 +404,8 @@ export class Inbound {
 function metaBytes(meta: Meta | undefined): number {
   let bytes = 0;
   for (const [name, value] of meta ?? []) {
-    bytes += utf8Length(name) + (typeof value === "string" ? utf8Length(value) : value.length);
+    const valueBytes = typeof value === "string" ? utf8Length(value) : value.length;
+    bytes += NOTIFY_META_ENTRY_BYTES + utf8Length(name) + valueBytes;
   }
   return bytes;
 }

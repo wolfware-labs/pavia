@@ -38,6 +38,7 @@ export {
   DEFAULT_MAX_PENDING_NOTIFICATIONS,
   DEFAULT_MAX_PENDING_NOTIFY_BYTES,
   NOTIFY_ENTRY_BYTES,
+  NOTIFY_META_ENTRY_BYTES,
 } from "./inbound.js";
 export { type Codec, type DataLimits, DEFAULT_DATA_LIMITS, decodeData, encodeData } from "./data.js";
 export {
