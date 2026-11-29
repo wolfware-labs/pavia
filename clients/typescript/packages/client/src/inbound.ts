@@ -2,6 +2,7 @@ import { type Delivery, earliestDeadline, UNARY } from "./calls.js";
 import { type Codec, decodeData, encodeData } from "./data.js";
 import { DataError, EncodeError, isErrorCode, StatusCode, StatusError } from "./errors.js";
 import type { Call, CallError, Frame, Limits, Meta, Notify } from "./frames.js";
+import { Fifo } from "./fifo.js";
 import { type ClientMethod, findMethod, type Handlers } from "./handlers.js";
 import { DEFAULT_MAX_CALLS, localMaxFrame } from "./session.js";
 import { cutUtf8 } from "./utf8.js";
@@ -135,7 +136,7 @@ type Outcome = { readonly ok: true; readonly value: unknown } | { readonly ok: f
 export class Inbound {
   private readonly running = new Map<number, Running>();
   private highest = 0;
-  private readonly queue: Queued[] = [];
+  private readonly queue = new Fifo<Queued>();
   private queuedBytes = 0;
   private busy = false;
   private handling = false;
@@ -217,7 +218,7 @@ export class Inbound {
     const ended = new StatusError(StatusCode.UNAVAILABLE, "the session ended");
     for (const call of this.running.values()) call.controller.abort(ended);
     this.running.clear();
-    this.queue.length = 0;
+    this.queue.truncate(0);
     this.queuedBytes = 0;
   }
 

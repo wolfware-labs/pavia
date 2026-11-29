@@ -512,6 +512,18 @@ describe("inbound notifications", () => {
     expect(sizes).toEqual([size, 2 * size, 2 * size]);
   });
 
+  it("drains a burst of 50000 notifications in linear time", async () => {
+    let runs = 0;
+    const handlers = new Handlers().notify(NOTICE, () => void runs++);
+    const { inbound } = harness(handlers, { maxPendingNotifyBytes: 64 << 20 });
+    const frame = notify("chat/system_notice", ["x"]);
+    const started = performance.now();
+    for (let i = 0; i < 50_000; i++) inbound.notify(frame);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect([runs, inbound.pendingNotifyBytes]).toEqual([50_000, 0]);
+    expect(performance.now() - started).toBeLessThan(4000);
+  }, 60_000);
+
   it("keeps its own copy of a queued NOTIFY's data", async () => {
     const seen: unknown[] = [];
     const { inbound } = harness(new Handlers().notify(NOTICE, ([text]) => void seen.push(text)));

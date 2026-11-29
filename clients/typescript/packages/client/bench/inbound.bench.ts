@@ -1,8 +1,8 @@
 /**
  * Benchmarks of the client as callee (spec 8.8, 9.1), run with `pnpm run bench`: a server CALL
  * dispatched to a synchronous handler (decode the arguments, run, encode RESULT), one whose handler
- * throws a StatusError (answered with ERROR through `errorFrame`) and a NOTIFY run
- * through the lane queue. The registry is built with closures in the form generated code uses.
+ * throws a StatusError (answered with ERROR through `errorFrame`), a NOTIFY run
+ * through the lane queue, and a burst of 10000 NOTIFYs queued at once and drained in order. The registry is built with closures in the form generated code uses.
  *
  * They run from source under Vite's module runner, so the timings include its export getters (see
  * `data.bench.ts`). Use them to compare one branch with another on the same machine.
@@ -86,6 +86,29 @@ test("inbound/notify/lane", async ({ bench }) => {
   await bench("inbound/notify/lane", async () => {
     const done = new Promise<void>((resolve) => (noticed = resolve));
     inbound.notify(NOTIFY);
+    await done;
+  }).run();
+});
+
+const BURST = 10_000;
+
+const queued = new Inbound(
+  {
+    codec: "cbor",
+    ended: false,
+    send: () => {},
+    defer: (task) => queueMicrotask(task),
+    now: () => 0,
+    warn: () => {},
+  },
+  inboundOptions({ handlers }, undefined),
+);
+
+test("inbound/notify/burst", async ({ bench }) => {
+  await bench("inbound/notify/burst", async () => {
+    let left = BURST;
+    const done = new Promise<void>((resolve) => (noticed = () => --left === 0 && resolve()));
+    for (let i = 0; i < BURST; i++) queued.notify(NOTIFY);
     await done;
   }).run();
 });
