@@ -324,9 +324,8 @@ export class Inbound {
     try {
       this.host.send(stream, frame);
     } catch (error) {
-      if (!(error instanceof EncodeError)) throw error;
       const fallback =
-        error.kind === "frame_too_large"
+        error instanceof EncodeError && error.kind === "frame_too_large"
           ? errorFrame(StatusCode.RESOURCE_EXHAUSTED, "the answer is larger than the server reads")
           : this.internal(method, error);
       this.host.send(stream, fallback);

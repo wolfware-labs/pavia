@@ -16,6 +16,7 @@ import { establishedQuietly, FakeSocket, options, socket } from "./fake-socket.j
 import { CONTRACT, concat, message, welcome } from "./support.js";
 
 const GRANTED = { caps: ["server-calls"] };
+const REAL_IMMEDIATE = setImmediate;
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -238,6 +239,24 @@ describe("server calls over a connection", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(answers(ws, 1)).toMatchObject([{ type: "ERROR", code: BigInt(StatusCode.INTERNAL), msg: "internal error" }]);
     expect(warn).toHaveBeenCalledWith("pavia: CALL chat/confirm failed: EncodeError");
+  });
+
+  it("answer the generic INTERNAL and warn once for a StatusError whose metadata is not a Map", async () => {
+    const warn = vi.fn();
+    const rejections = vi.fn();
+    process.on("unhandledRejection", rejections);
+    const { handlers } = app({
+      confirm: () => {
+        throw new StatusError(StatusCode.NOT_FOUND, "gone", { meta: {} as never });
+      },
+    });
+    const { ws } = await establishedQuietly(GRANTED, { handlers, warn });
+    ws.receive(confirmCall("yes"), 1);
+    await vi.advanceTimersByTimeAsync(0);
+    await new Promise((resolve) => REAL_IMMEDIATE(resolve));
+    process.off("unhandledRejection", rejections);
+    expect(answers(ws, 1)).toMatchObject([{ type: "ERROR", code: BigInt(StatusCode.INTERNAL), msg: "internal error" }]);
+    expect([warn.mock.calls, rejections.mock.calls.length]).toEqual([[["pavia: CALL chat/confirm failed: TypeError"]], 0]);
   });
 
   it("refuse queue bounds below max_frame before opening a socket", () => {
