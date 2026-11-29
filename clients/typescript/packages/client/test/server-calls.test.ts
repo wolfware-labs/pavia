@@ -55,12 +55,11 @@ describe("client methods in the generated form", () => {
   });
 
   it("type each handler's parameters from the contract", () => {
-    const impl: ChatHandlers = {
-      // @ts-expect-error confirm takes a string prompt
-      confirm: (prompt: number) => prompt > 0,
-      systemNotice: () => {},
-    };
-    expect(typeof impl.confirm).toBe("function");
+    type Fits<F, T> = F extends T ? true : false;
+    const numberPrompt: Fits<(prompt: number) => boolean, ChatHandlers["confirm"]> = false;
+    const stringPrompt: Fits<(prompt: string) => boolean, ChatHandlers["confirm"]> = true;
+    const missing: Fits<Omit<ChatHandlers, "systemNotice">, ChatHandlers> = false;
+    expect([numberPrompt, stringPrompt, missing]).toEqual([false, true, false]);
   });
 });
 
