@@ -320,6 +320,7 @@ export class Inbound {
   }
 
   private transmit(stream: number, frame: Frame, method?: string): void {
+    if (this.host.ended) return;
     try {
       this.host.send(stream, frame);
     } catch (error) {

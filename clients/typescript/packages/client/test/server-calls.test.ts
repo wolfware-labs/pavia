@@ -160,6 +160,17 @@ describe("server calls over a connection", () => {
     expect(answers(ws, 1)).toEqual([]);
   });
 
+  it("end with the peer's CLOSE that follows a refused CALL in the same message, sending nothing", async () => {
+    const { connection, ws } = await establishedQuietly(GRANTED, { handlers: app().handlers });
+    const closes = vi.fn();
+    connection.addEventListener("close", closes);
+    const missing = { ...confirmCall("yes"), method: "chat/missing" };
+    const data = concat([message(missing, 1), message({ type: "CLOSE", code: 0n })]).buffer;
+    expect(() => ws.onmessage?.({ data })).not.toThrow();
+    expect(connection.closedWith).toMatchObject({ kind: "closed", code: CloseCode.NORMAL, by: "peer" });
+    expect([closes.mock.calls.length, answers(ws, 1), ws.closedWith?.code]).toEqual([1, [], 4000]);
+  });
+
   it("close with LIMIT_EXCEEDED when more notifications wait than the bound allows", async () => {
     const { handlers } = app({ systemNotice: () => new Promise<void>(() => {}) });
     const { connection, ws } = await establishedQuietly({}, { handlers, maxPendingNotifications: 1 });
