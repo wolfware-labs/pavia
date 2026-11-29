@@ -117,7 +117,7 @@ describe("connection", () => {
     ws.open();
     const both = new Uint8Array([
       ...message(welcome({ contract: new Uint8Array(32).fill(9) })),
-      ...message({ type: "END" }, 1),
+      ...message({ type: "GOAWAY", code: 7n, msg: "bye" }),
       ...message({ type: "CLOSE", code: 0n }),
     ]);
     ws.onmessage?.({ data: both.buffer });
@@ -147,19 +147,19 @@ describe("connection", () => {
     const pending = connect("wss://example.test/rt", options());
     const ws = socket();
     ws.open();
-    const frames = [message(welcome()), message({ type: "END" }, 1), message({ type: "END" }, 3)];
-    const data = concat(frames);
+    const goaway = (msg: string) => message({ type: "GOAWAY", code: 7n, msg });
+    const data = concat([message(welcome()), goaway("one"), goaway("two")]);
     ws.onmessage?.({ data: data.buffer });
     const connection = await pending;
     const seen: string[] = [];
     connection.addEventListener("frame", (event) => {
-      const { stream } = (event as CustomEvent<{ stream: number }>).detail;
-      seen.push(`frame ${stream}`);
+      const { frame } = (event as CustomEvent<{ frame: { msg: string } }>).detail;
+      seen.push(`frame ${frame.msg}`);
       void connection.close();
     });
     connection.addEventListener("close", () => seen.push("close"));
     vi.advanceTimersByTime(0);
-    expect(seen).toEqual(["frame 1", "close"]);
+    expect(seen).toEqual(["frame one", "close"]);
   });
 
   it("finishes the handshake when the warn callback throws", async () => {
@@ -213,18 +213,14 @@ describe("connection", () => {
     expect(ws.closedWith?.code).toBe(4000 + CloseCode.INTERNAL);
   });
 
-  it("passes frames of the control stream and server streams on as frame events", async () => {
+  it("passes frames of the control stream on as frame events", async () => {
     const { connection, ws } = await established();
     const frames = vi.fn();
     connection.addEventListener("frame", frames);
     vi.advanceTimersByTime(0);
     const goaway = { type: "GOAWAY", code: 7n, msg: "bye" } as const;
     ws.receive(goaway, 0);
-    ws.receive({ type: "END" }, 1);
-    expect(frames.mock.calls.map(([event]) => (event as CustomEvent).detail)).toEqual([
-      { stream: 0, frame: goaway },
-      { stream: 1, frame: { type: "END" } },
-    ]);
+    expect(frames.mock.calls.map(([event]) => (event as CustomEvent).detail)).toEqual([{ stream: 0, frame: goaway }]);
   });
 
   it("ends with PROTOCOL_ERROR on a text message", async () => {

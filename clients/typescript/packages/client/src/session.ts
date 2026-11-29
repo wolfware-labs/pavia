@@ -14,11 +14,14 @@ import {
   toRawFrame,
   type Welcome,
 } from "./frames.js";
-import { textOfUtf8, utf8Of } from "./utf8.js";
+import { cutUtf8 } from "./utf8.js";
 import { CONTROL_STREAM, decodeMessage, encodeMessages, MAX_FRAME_FLOOR, type RawFrame } from "./wire.js";
 
 /** The `max_frame` this runtime accepts when the options set none (spec 16). */
 export const DEFAULT_MAX_FRAME = 1_048_576;
+
+/** HELLO `limits.max_calls` when the options set none: server calls this client runs at once (spec 6.5, 16). */
+export const DEFAULT_MAX_CALLS = 100n;
 
 /** How long the transport and HELLO may take to reach WELCOME or REJECT, in ms (spec 7.1, 16). */
 export const DEFAULT_HANDSHAKE_TIMEOUT = 10_000;
@@ -510,14 +513,5 @@ function safeNumber(value: bigint): number {
  * (spec 7.7). A message with a lone surrogate, which has no UTF-8 form, gives no reason.
  */
 export function closeReason(msg: string): string {
-  let bytes: Uint8Array;
-  try {
-    bytes = utf8Of(msg);
-  } catch {
-    return "";
-  }
-  if (bytes.length <= CLOSE_REASON_BYTES) return msg;
-  let end = CLOSE_REASON_BYTES;
-  while (end > 0 && ((bytes[end] as number) & 0xc0) === 0x80) end--;
-  return textOfUtf8(bytes.subarray(0, end)) ?? "";
+  return cutUtf8(msg, CLOSE_REASON_BYTES) ?? "";
 }

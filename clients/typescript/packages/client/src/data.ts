@@ -948,7 +948,8 @@ function isTagged(primitive: Primitive): boolean {
   return primitive === "timestamp" || primitive === "uuid" || primitive === "any";
 }
 
-const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+/** A name as spec 12.2 writes it, which is also one segment of a method path (spec 8.1). */
+export const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /**
  * The longest variant name an open enum's catch-all keeps, in bytes (the name grammar is ASCII): the

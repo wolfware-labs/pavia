@@ -1,0 +1,380 @@
+import type { Delivery } from "./calls.js";
+import { type Codec, decodeData, encodeData } from "./data.js";
+import { DataError, EncodeError, StatusCode, StatusError } from "./errors.js";
+import type { Call, CallError, Frame, Limits, Meta, Notify } from "./frames.js";
+import { type ClientMethod, findMethod, type Handlers } from "./handlers.js";
+import { DEFAULT_MAX_CALLS, DEFAULT_MAX_FRAME } from "./session.js";
+import { cutUtf8 } from "./utf8.js";
+
+/** How many notifications may wait for their handler when the options set no bound. */
+export const DEFAULT_MAX_PENDING_NOTIFICATIONS = 1000;
+
+/** How many bytes of notifications (method and data) may wait for their handler by default: 4 MiB. */
+export const DEFAULT_MAX_PENDING_NOTIFY_BYTES = 4 * 1024 * 1024;
+
+/** The longest exception text sent when internal errors are disclosed, in UTF-8 bytes. */
+const MAX_DISCLOSED_BYTES = 1024;
+
+const GENERIC = "internal error";
+const STATUS_CODES: ReadonlySet<number> = new Set(Object.values(StatusCode));
+const UNARY = 0n;
+
+/** How the application sets up the client methods it answers (spec 8.8, 9.1). */
+export interface ClientMethodOptions {
+  /** The client methods to answer. With at least one, HELLO requests `server-calls`. */
+  readonly handlers?: Handlers | undefined;
+  /**
+   * Send an unexpected exception's text, cut to 1024 bytes, as the INTERNAL message instead of
+   * "internal error" (spec 8.4). For development only. Default false.
+   */
+  readonly discloseInternalErrors?: boolean | undefined;
+  /**
+   * How many notifications may wait while an earlier handler runs. One more closes the session
+   * with LIMIT_EXCEEDED. Default {@link DEFAULT_MAX_PENDING_NOTIFICATIONS}.
+   */
+  readonly maxPendingNotifications?: number | undefined;
+  /**
+   * How many bytes of waiting notifications (method name and data) are held; at least the local
+   * `max_frame`. One more closes the session with LIMIT_EXCEEDED. Default
+   * {@link DEFAULT_MAX_PENDING_NOTIFY_BYTES}.
+   */
+  readonly maxPendingNotifyBytes?: number | undefined;
+}
+
+/** {@link Inbound}'s settings, resolved from the connect options by {@link inboundOptions}. */
+export interface InboundOptions {
+  readonly methods: ReadonlyMap<string, ClientMethod>;
+  /** HELLO `limits.max_calls`: how many server calls may run at once. */
+  readonly maxCalls: bigint;
+  readonly discloseInternalErrors: boolean;
+  readonly maxPendingNotifications: number;
+  readonly maxPendingNotifyBytes: number;
+}
+
+/**
+ * The settings of `options`, with the HELLO `limits` they go with. The registry is copied, so a
+ * later registration does not reach the connection.
+ *
+ * @throws RangeError for a `maxPendingNotifications` that is not a positive integer, or a
+ * `maxPendingNotifyBytes` that is not an integer at least the local `max_frame`, so the largest
+ * NOTIFY this client reads always fits.
+ */
+export function inboundOptions(options: ClientMethodOptions, limits: Limits | undefined): InboundOptions {
+  const count = options.maxPendingNotifications ?? DEFAULT_MAX_PENDING_NOTIFICATIONS;
+  if (!Number.isSafeInteger(count) || count < 1) {
+    throw new RangeError(`maxPendingNotifications ${count} is not a positive integer`);
+  }
+  const bytes = options.maxPendingNotifyBytes ?? DEFAULT_MAX_PENDING_NOTIFY_BYTES;
+  const maxFrame = limits?.maxFrame ?? BigInt(DEFAULT_MAX_FRAME);
+  if (!Number.isSafeInteger(bytes) || BigInt(bytes) < maxFrame) {
+    throw new RangeError(`maxPendingNotifyBytes ${bytes} is not an integer of at least max_frame ${maxFrame}`);
+  }
+  return {
+    methods: options.handlers?.methods() ?? new Map(),
+    maxCalls: limits?.maxCalls ?? DEFAULT_MAX_CALLS,
+    discloseInternalErrors: options.discloseInternalErrors ?? false,
+    maxPendingNotifications: count,
+    maxPendingNotifyBytes: bytes,
+  };
+}
+
+/** What {@link Inbound} needs from the session it runs on. */
+export interface InboundHost {
+  /** The codec WELCOME chose. */
+  readonly codec: Codec;
+  /** Whether the session has ended. */
+  readonly ended: boolean;
+  /** Sends `frame` on server stream `stream`. */
+  send(stream: number, frame: Frame): void;
+  /** Runs `task` later, never inside the call that hands a frame in. */
+  defer(task: () => void): void;
+  /** The monotonic clock, in milliseconds. */
+  now(): number;
+  /** Logs a failure nobody answers. */
+  warn(message: string): void;
+}
+
+/** What a NOTIFY did to the queue: queued, dropped and logged, or one too many. */
+export type NotifyDelivery = "handled" | "ignored" | "limit_exceeded";
+
+interface Running {
+  readonly method: Extract<ClientMethod, { kind: "call" }>;
+  readonly controller: AbortController;
+  deadlineAt: number | undefined;
+  stopped: StatusCode | undefined;
+}
+
+interface Queued {
+  readonly method: Extract<ClientMethod, { kind: "notify" }>;
+  readonly meta: Meta | undefined;
+  readonly data: Uint8Array;
+  readonly size: number;
+}
+
+type Outcome = { readonly ok: true; readonly value: unknown } | { readonly ok: false; readonly error: unknown };
+
+/**
+ * The client as callee (spec 8.8): the server calls on odd streams and the notifications on
+ * stream 0, dispatched to the registered {@link Handlers}. {@link Calls} is the other direction.
+ *
+ * A CALL is checked as spec 8.2 orders it: past HELLO `max_calls`, RESOURCE_EXHAUSTED; no handler,
+ * UNIMPLEMENTED; a notification method or a shape other than unary, INVALID_ARGUMENT; arguments
+ * that do not decode, INVALID_ARGUMENT. Each of these is sent with `nx`. A CANCEL or the CALL's
+ * deadline aborts the handler's signal, and CANCELLED or DEADLINE_EXCEEDED is answered once the
+ * handler has settled; until the answer the call holds its `max_calls` slot.
+ *
+ * Notifications on a lane run one at a time in arrival order, the next after the previous
+ * handler's promise settled (spec 9.2). They wait as raw bytes, bounded in count and bytes, and
+ * decode when their handler starts. Failures are logged with the method and the error class,
+ * never the arguments, and nothing is sent (spec 9.1).
+ */
+export class Inbound {
+  private readonly running = new Map<number, Running>();
+  private highest = 0;
+  private readonly queue: Queued[] = [];
+  private queuedBytes = 0;
+  private busy = false;
+  private closed = false;
+
+  constructor(
+    private readonly host: InboundHost,
+    private readonly options: InboundOptions,
+  ) {}
+
+  /** The bytes of the notifications waiting for their handler. */
+  get pendingNotifyBytes(): number {
+    return this.queuedBytes;
+  }
+
+  /** The earliest deadline of a running server call, or `undefined` when none has one. */
+  pollTimeout(): number | undefined {
+    let at: number | undefined;
+    for (const call of this.running.values()) {
+      if (call.deadlineAt !== undefined && (at === undefined || call.deadlineAt < at)) at = call.deadlineAt;
+    }
+    return at;
+  }
+
+  /** Stops, with DEADLINE_EXCEEDED, every server call whose deadline has passed (spec 8.6). */
+  expire(now: number): void {
+    for (const call of this.running.values()) {
+      if (call.deadlineAt !== undefined && now >= call.deadlineAt) {
+        this.stop(call, StatusCode.DEADLINE_EXCEEDED, "deadline exceeded");
+      }
+    }
+  }
+
+  /**
+   * Hands a frame received on server stream `stream` to its call. CALL opens a call on an ID above
+   * every earlier one; another frame on a stream at or below the highest that holds no call is
+   * ignored, and one above it breaks the protocol (spec 6.1). On a running call, CANCEL stops it,
+   * CREDIT is ignored, and any other frame breaks the protocol.
+   */
+  receive(stream: number, frame: Frame): Delivery {
+    if (frame.type === "CALL") {
+      if (stream <= this.highest) return "protocol_error";
+      this.highest = stream;
+      this.open(stream, frame);
+      return "handled";
+    }
+    const call = this.running.get(stream);
+    if (call === undefined) return stream <= this.highest ? "ignored" : "protocol_error";
+    switch (frame.type) {
+      case "CANCEL":
+        this.stop(call, StatusCode.CANCELLED, "cancelled");
+        return "handled";
+      case "CREDIT":
+        return "ignored";
+      default:
+        return "protocol_error";
+    }
+  }
+
+  /** Queues a NOTIFY from the control stream for its handler. */
+  notify(frame: Notify): NotifyDelivery {
+    if (this.closed) return "ignored";
+    const method = findMethod(this.options.methods, frame.method);
+    if (method?.kind !== "notify") {
+      this.log(`pavia: NOTIFY to unknown method ${JSON.stringify(frame.method)}`);
+      return "ignored";
+    }
+    const size = frame.method.length + frame.data.length;
+    const { maxPendingNotifications, maxPendingNotifyBytes } = this.options;
+    if (this.queue.length >= maxPendingNotifications || this.queuedBytes + size > maxPendingNotifyBytes) {
+      return "limit_exceeded";
+    }
+    this.queue.push({ method, meta: frame.meta, data: frame.data.slice(), size });
+    this.queuedBytes += size;
+    this.pump();
+    return "handled";
+  }
+
+  /** Aborts every running handler and drops the waiting notifications: the session ended. */
+  end(): void {
+    this.closed = true;
+    const ended = new StatusError(StatusCode.UNAVAILABLE, "the session ended");
+    for (const call of this.running.values()) call.controller.abort(ended);
+    this.running.clear();
+    this.queue.length = 0;
+    this.queuedBytes = 0;
+  }
+
+  private open(stream: number, frame: Call): void {
+    const { methods, maxCalls } = this.options;
+    if (BigInt(this.running.size) >= maxCalls) {
+      const running = `${this.running.size} server calls are running, HELLO max_calls`;
+      return this.refuse(stream, StatusCode.RESOURCE_EXHAUSTED, running);
+    }
+    const method = findMethod(methods, frame.method);
+    if (method === undefined) return this.refuse(stream, StatusCode.UNIMPLEMENTED, "no handler for this method");
+    if (method.kind !== "call") return this.refuse(stream, StatusCode.INVALID_ARGUMENT, "the method is a notification");
+    if (frame.shape !== UNARY) {
+      return this.refuse(stream, StatusCode.INVALID_ARGUMENT, `the method is unary, not shape ${frame.shape}`);
+    }
+    const { signature } = method;
+    let args: readonly unknown[];
+    try {
+      args = decodeData({ tuple: signature.params }, signature.types, frame.data, this.host.codec) as unknown[];
+    } catch (error) {
+      if (!(error instanceof DataError)) throw error;
+      return this.refuse(stream, StatusCode.INVALID_ARGUMENT, `the arguments do not decode: ${error.message}`);
+    }
+    const call: Running = {
+      method,
+      controller: new AbortController(),
+      deadlineAt: frame.deadline === undefined ? undefined : this.host.now() + Number(frame.deadline),
+      stopped: undefined,
+    };
+    this.running.set(stream, call);
+    this.host.defer(() => this.start(stream, call, args, frame.meta));
+  }
+
+  private start(stream: number, call: Running, args: readonly unknown[], meta: Meta | undefined): void {
+    if (this.running.get(stream) !== call) return;
+    if (call.stopped !== undefined) return this.answer(stream, call, { ok: true, value: undefined });
+    const deadline = call.deadlineAt === undefined ? undefined : Math.max(0, call.deadlineAt - this.host.now());
+    const context = { signal: call.controller.signal, meta, deadline };
+    new Promise((resolve) => resolve(call.method.run(args, context))).then(
+      (value) => this.answer(stream, call, { ok: true, value }),
+      (error: unknown) => this.answer(stream, call, { ok: false, error }),
+    );
+  }
+
+  private stop(call: Running, code: StatusCode, message: string): void {
+    call.deadlineAt = undefined;
+    if (call.stopped !== undefined) return;
+    call.stopped = code;
+    call.controller.abort(new StatusError(code, message));
+  }
+
+  private answer(stream: number, call: Running, outcome: Outcome): void {
+    if (this.running.get(stream) !== call) return;
+    this.running.delete(stream);
+    if (this.host.ended) return;
+    this.transmit(stream, this.answerOf(call, outcome));
+  }
+
+  private answerOf(call: Running, outcome: Outcome): Frame {
+    if (call.stopped !== undefined) {
+      return errorFrame(call.stopped, call.stopped === StatusCode.CANCELLED ? "cancelled" : "deadline exceeded");
+    }
+    const { signature } = call.method;
+    if (outcome.ok) {
+      try {
+        return { type: "RESULT", data: encodeData(signature.returns, signature.types, outcome.value, this.host.codec) };
+      } catch (error) {
+        return this.internal(error);
+      }
+    }
+    const { error } = outcome;
+    if (!(error instanceof StatusError)) return this.internal(error);
+    let data: Uint8Array = new Uint8Array();
+    if (error.detail !== undefined) {
+      if (signature.error === undefined) return this.internal(error);
+      try {
+        data = encodeData(signature.error, signature.types, error.detail, this.host.codec);
+      } catch (failure) {
+        return this.internal(failure);
+      }
+    }
+    const code = STATUS_CODES.has(error.code) && error.code !== StatusCode.OK ? error.code : StatusCode.INTERNAL;
+    return { ...errorFrame(code, error.message), ...(error.meta === undefined ? {} : { meta: error.meta }), data };
+  }
+
+  private internal(error: unknown): CallError {
+    return errorFrame(StatusCode.INTERNAL, this.options.discloseInternalErrors ? disclosed(error) : GENERIC);
+  }
+
+  private refuse(stream: number, code: StatusCode, message: string): void {
+    this.transmit(stream, { ...errorFrame(code, message), nx: true });
+  }
+
+  private transmit(stream: number, frame: Frame): void {
+    try {
+      this.host.send(stream, frame);
+    } catch (error) {
+      if (!(error instanceof EncodeError)) throw error;
+      const fallback =
+        error.kind === "frame_too_large"
+          ? errorFrame(StatusCode.RESOURCE_EXHAUSTED, "the answer is larger than the server reads")
+          : this.internal(error);
+      this.host.send(stream, fallback);
+    }
+  }
+
+  private pump(): void {
+    if (this.busy || this.queue.length === 0) return;
+    this.busy = true;
+    this.host.defer(() => this.runNext());
+  }
+
+  private runNext(): void {
+    const next = this.closed ? undefined : this.queue.shift();
+    if (next === undefined) {
+      this.busy = false;
+      return;
+    }
+    this.queuedBytes -= next.size;
+    const { signature, run } = next.method;
+    const done = () => {
+      this.busy = false;
+      this.pump();
+    };
+    const failed = (error: unknown) => {
+      this.log(`pavia: NOTIFY ${signature.method} failed: ${errorClass(error)}`);
+      done();
+    };
+    let args: readonly unknown[];
+    try {
+      args = decodeData({ tuple: signature.params }, signature.types, next.data, this.host.codec) as unknown[];
+    } catch (error) {
+      return failed(error);
+    }
+    new Promise((resolve) => resolve(run(args, { meta: next.meta }))).then(done, failed);
+  }
+
+  private log(message: string): void {
+    try {
+      this.host.warn(message);
+    } catch {
+      return;
+    }
+  }
+}
+
+function errorFrame(code: StatusCode, msg: string): CallError {
+  return { type: "ERROR", code: BigInt(code), msg, data: new Uint8Array() };
+}
+
+function disclosed(error: unknown): string {
+  try {
+    const text = error instanceof Error ? error.message : String(error);
+    return cutUtf8(text, MAX_DISCLOSED_BYTES) ?? GENERIC;
+  } catch {
+    return GENERIC;
+  }
+}
+
+function errorClass(error: unknown): string {
+  return error instanceof Error ? error.name : typeof error;
+}

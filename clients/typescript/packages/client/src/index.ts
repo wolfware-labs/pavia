@@ -25,6 +25,19 @@ export {
   type CborMap,
   type CborItem,
 } from "./cbor.js";
+export {
+  type CallContext,
+  type CallHandler,
+  type ClientMethod,
+  Handlers,
+  type NotifyContext,
+  type NotifyHandler,
+} from "./handlers.js";
+export {
+  type ClientMethodOptions,
+  DEFAULT_MAX_PENDING_NOTIFICATIONS,
+  DEFAULT_MAX_PENDING_NOTIFY_BYTES,
+} from "./inbound.js";
 export { type Codec, type DataLimits, DEFAULT_DATA_LIMITS, decodeData, encodeData } from "./data.js";
 export {
   CloseCode,
@@ -65,6 +78,7 @@ export {
   ClientSession,
   closeReason,
   DEFAULT_HANDSHAKE_TIMEOUT,
+  DEFAULT_MAX_CALLS,
   DEFAULT_MAX_FRAME,
   type Ending,
   type SessionInput,

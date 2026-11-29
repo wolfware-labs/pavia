@@ -1,0 +1,188 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  type CallContext,
+  CloseCode,
+  connect,
+  decodeData,
+  encodeData,
+  type Frame,
+  Handlers,
+  StatusCode,
+} from "../src/index.js";
+import { type ChatHandlers, chatHandlers } from "./client-methods.js";
+import { establishedQuietly, FakeSocket, options, socket } from "./fake-socket.js";
+import { CONTRACT, concat, message, welcome } from "./support.js";
+
+const GRANTED = { caps: ["server-calls"] };
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  FakeSocket.last = undefined;
+  FakeSocket.count = 0;
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+function confirmCall(prompt: string, extra: Partial<Extract<Frame, { type: "CALL" }>> = {}): Frame {
+  const data = encodeData({ tuple: ["string"] }, {}, [prompt], "cbor");
+  return { type: "CALL", method: "chat/confirm", shape: 0n, data, ...extra };
+}
+
+function notice(text: string): Frame {
+  return { type: "NOTIFY", method: "chat/systemNotice", data: encodeData({ tuple: ["string"] }, {}, [text], "cbor") };
+}
+
+function app(overrides: Partial<ChatHandlers> = {}) {
+  const log: string[] = [];
+  const impl: ChatHandlers = {
+    confirm: (prompt) => (log.push(`confirm ${prompt}`), prompt === "yes"),
+    systemNotice: (text) => void log.push(`notice ${text}`),
+    ...overrides,
+  };
+  return { log, handlers: chatHandlers(impl) };
+}
+
+function answers(ws: FakeSocket, stream: number): Frame[] {
+  return ws.sentOn.filter((sent) => sent.stream === stream).map(({ frame }) => frame);
+}
+
+describe("client methods in the generated form", () => {
+  it("register every client method of the service", () => {
+    const { handlers } = app();
+    expect(handlers.size).toBe(2);
+  });
+
+  it("type each handler's parameters from the contract", () => {
+    const impl: ChatHandlers = {
+      // @ts-expect-error confirm takes a string prompt
+      confirm: (prompt: number) => prompt > 0,
+      systemNotice: () => {},
+    };
+    expect(typeof impl.confirm).toBe("function");
+  });
+});
+
+describe("server calls over a connection", () => {
+  it("request server-calls in HELLO only with a registered handler, and only once", async () => {
+    const requested: (readonly string[] | undefined)[] = [];
+    for (const extra of [{}, { handlers: new Handlers() }, { handlers: app().handlers }, {
+      handlers: app().handlers,
+      caps: ["calls", "server-calls"],
+    }]) {
+      const { ws } = await establishedQuietly({}, extra);
+      const hello = ws.sent[0] as Extract<Frame, { type: "HELLO" }>;
+      requested.push(hello.caps);
+    }
+    expect(requested).toEqual([undefined, undefined, ["server-calls"], ["calls", "server-calls"]]);
+  });
+
+  it("stay connected when WELCOME does not grant server-calls", async () => {
+    const { connection } = await establishedQuietly({}, { handlers: app().handlers });
+    expect(connection.closedWith).toBeUndefined();
+  });
+
+  it("answer a server CALL on its stream with the handler's RESULT", async () => {
+    const { log, handlers } = app();
+    const { ws } = await establishedQuietly(GRANTED, { handlers });
+    ws.receive(confirmCall("yes"), 1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(log).toEqual(["confirm yes"]);
+    expect(answers(ws, 1)).toEqual([{ type: "RESULT", data: encodeData("bool", {}, true, "cbor") }]);
+  });
+
+  it("hand a NOTIFY to its handler, not to frame events, and send nothing", async () => {
+    const { log, handlers } = app();
+    const { connection, ws } = await establishedQuietly({}, { handlers });
+    const frames = vi.fn();
+    connection.addEventListener("frame", frames);
+    const sent = ws.sent.length;
+    ws.receive(notice("at 18:00"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect([log, frames.mock.calls.length, ws.sent.length]).toEqual([["notice at 18:00"], 0, sent]);
+  });
+
+  it("log a NOTIFY with no handler through warn", async () => {
+    const warn = vi.fn();
+    const { ws } = await establishedQuietly({}, { warn });
+    ws.receive(notice("x"));
+    expect(warn).toHaveBeenCalledWith('pavia: NOTIFY to unknown method "chat/systemNotice"');
+  });
+
+  it("close with PROTOCOL_ERROR on a server stream frame spec 6.1 forbids", async () => {
+    const { connection } = await establishedQuietly(GRANTED, { handlers: app().handlers });
+    socket().receive({ type: "END" }, 1);
+    expect(connection.closedWith).toMatchObject({ code: CloseCode.PROTOCOL_ERROR, by: "local" });
+  });
+
+  it("start a handler for a CALL that came with WELCOME only after the held events", async () => {
+    const order: string[] = [];
+    const { handlers } = app({ confirm: () => (order.push("handler"), true) });
+    const pending = connect("wss://example.test/rt", options({ handlers, contract: CONTRACT }));
+    const ws = socket();
+    ws.open();
+    const fields = { ...GRANTED, contract: new Uint8Array(32).fill(9) };
+    ws.onmessage?.({ data: concat([message(welcome(fields)), message(confirmCall("yes"), 1)]).buffer });
+    const connection = await pending;
+    order.push("connected");
+    connection.addEventListener("contractMismatch", () => order.push("contractMismatch"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(order).toEqual(["connected", "contractMismatch", "handler"]);
+    expect(answers(ws, 1).map(({ type }) => type)).toEqual(["RESULT"]);
+  });
+
+  it("answer DEADLINE_EXCEEDED once the CALL's deadline passed and the handler settled", async () => {
+    let context: CallContext | undefined;
+    const { handlers } = app({
+      confirm: (_, c) => {
+        context = c;
+        return new Promise((_, reject) => c.signal.addEventListener("abort", () => reject(c.signal.reason)));
+      },
+    });
+    const { ws } = await establishedQuietly(GRANTED, { handlers });
+    ws.receive(confirmCall("yes", { deadline: 100n }), 1);
+    await vi.advanceTimersByTimeAsync(99);
+    expect([context?.deadline, context?.signal.aborted]).toEqual([100, false]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(answers(ws, 1)).toMatchObject([{ type: "ERROR", code: BigInt(StatusCode.DEADLINE_EXCEEDED) }]);
+  });
+
+  it("abort a running handler when the session ends and answer nothing", async () => {
+    let signal: AbortSignal | undefined;
+    const { handlers } = app({ confirm: (_, c) => ((signal = c.signal), new Promise<boolean>(() => {})) });
+    const { ws } = await establishedQuietly(GRANTED, { handlers });
+    ws.receive(confirmCall("yes"), 1);
+    await vi.advanceTimersByTimeAsync(0);
+    ws.receive({ type: "CLOSE", code: 0n });
+    expect(signal?.aborted).toBe(true);
+    expect(answers(ws, 1)).toEqual([]);
+  });
+
+  it("close with LIMIT_EXCEEDED when more notifications wait than the bound allows", async () => {
+    const { handlers } = app({ systemNotice: () => new Promise<void>(() => {}) });
+    const { connection, ws } = await establishedQuietly({}, { handlers, maxPendingNotifications: 1 });
+    ws.receive(notice("a"));
+    await vi.advanceTimersByTimeAsync(0);
+    ws.receive(notice("b"));
+    expect(connection.closedWith).toBeUndefined();
+    ws.receive(notice("c"));
+    expect(connection.closedWith).toMatchObject({ code: CloseCode.LIMIT_EXCEEDED, by: "local" });
+    expect(ws.closedWith?.code).toBe(4000 + CloseCode.LIMIT_EXCEEDED);
+  });
+
+  it("refuse queue bounds below max_frame before opening a socket", () => {
+    expect(() => connect("wss://example.test/rt", options({ maxPendingNotifyBytes: 1000 }))).toThrow(RangeError);
+    expect(FakeSocket.count).toBe(0);
+  });
+
+  it("decode the arguments a generated handler receives", async () => {
+    const seen: unknown[] = [];
+    const { handlers } = app({ confirm: (prompt) => (seen.push(prompt), false) });
+    const { ws } = await establishedQuietly(GRANTED, { handlers });
+    ws.receive(confirmCall("Delete?"), 1);
+    await vi.advanceTimersByTimeAsync(0);
+    const [answer] = answers(ws, 1) as Extract<Frame, { type: "RESULT" }>[];
+    expect([seen, decodeData("bool", {}, answer?.data ?? new Uint8Array(), "cbor")]).toEqual([["Delete?"], false]);
+  });
+});

@@ -1,0 +1,475 @@
+import { describe, expect, it } from "vitest";
+import {
+  type Call,
+  type CallContext,
+  type CallSignature,
+  type ContractType,
+  decodeData,
+  EncodeError,
+  encodeData,
+  type Frame,
+  Handlers,
+  type Notify,
+  type NotifyContext,
+  type NotifySignature,
+  StatusCode,
+  StatusError,
+} from "../src/index.js";
+import { Inbound, type InboundHost, type InboundOptions, inboundOptions } from "../src/inbound.js";
+
+const CONFIRM: CallSignature = { method: "chat/confirm", params: ["string"], returns: "bool", types: {} };
+const NOTICE: NotifySignature = { method: "chat/system_notice", params: ["string"], types: {} };
+const SECRET = "secret path";
+
+type Refuser = (frame: Frame) => EncodeError | undefined;
+
+interface Sent {
+  readonly stream: number;
+  readonly frame: Frame;
+}
+
+function harness(handlers: Handlers, extra: Partial<InboundOptions> = {}) {
+  const sent: Sent[] = [];
+  const warnings: string[] = [];
+  const state = { clock: 0, ended: false, refuse: undefined as Refuser | undefined };
+  const host: InboundHost = {
+    codec: "cbor",
+    get ended() {
+      return state.ended;
+    },
+    send(stream, frame) {
+      const refused = state.refuse?.(frame);
+      if (refused !== undefined) throw refused;
+      sent.push({ stream, frame });
+    },
+    defer: (task) => queueMicrotask(task),
+    now: () => state.clock,
+    warn: (message) => warnings.push(message),
+  };
+  const options: InboundOptions = {
+    methods: handlers.methods(),
+    maxCalls: 100n,
+    discloseInternalErrors: false,
+    maxPendingNotifications: 1000,
+    maxPendingNotifyBytes: 4 << 20,
+    ...extra,
+  };
+  return { inbound: new Inbound(host, options), sent, warnings, state };
+}
+
+function call(
+  method: string,
+  params: readonly ContractType[],
+  args: readonly unknown[],
+  extra: Partial<Call> = {},
+): Call {
+  return { type: "CALL", method, shape: 0n, data: encodeData({ tuple: params }, {}, args, "cbor"), ...extra };
+}
+
+function notify(method: string, args: readonly unknown[], params: readonly ContractType[] = ["string"]): Notify {
+  return { type: "NOTIFY", method, data: encodeData({ tuple: params }, {}, args, "cbor") };
+}
+
+async function flush(): Promise<void> {
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+}
+
+function errorOf(sent: Sent | undefined) {
+  expect(sent?.frame.type).toBe("ERROR");
+  const frame = sent?.frame as Extract<Frame, { type: "ERROR" }>;
+  return { code: Number(frame.code), msg: frame.msg, nx: frame.nx ?? false, meta: frame.meta, data: frame.data };
+}
+
+function deferred<T>() {
+  let resolve: (value: T) => void = () => {};
+  let reject: (error: unknown) => void = () => {};
+  const promise = new Promise<T>((yes, no) => {
+    resolve = yes;
+    reject = no;
+  });
+  return { promise, resolve, reject };
+}
+
+describe("inbound calls", () => {
+  it("runs the handler with the decoded arguments and its context, and answers RESULT", async () => {
+    const contexts: CallContext[] = [];
+    const seen: unknown[] = [];
+    const handlers = new Handlers().call(CONFIRM, (args, context) => {
+      seen.push(...args);
+      contexts.push(context);
+      return true;
+    });
+    const { inbound, sent, state } = harness(handlers);
+    const meta = new Map([["trace", "t1"]]);
+    expect(inbound.receive(1, call("chat/confirm", ["string"], ["Delete?"], { deadline: 500n, meta }))).toBe("handled");
+    state.clock = 200;
+    await flush();
+    expect(seen).toEqual(["Delete?"]);
+    expect([contexts[0]?.meta, contexts[0]?.deadline, contexts[0]?.signal.aborted]).toEqual([meta, 300, false]);
+    expect(sent).toEqual([{ stream: 1, frame: { type: "RESULT", data: encodeData("bool", {}, true, "cbor") } }]);
+  });
+
+  it("gives no deadline to a handler whose CALL carried none", async () => {
+    let context: CallContext | undefined;
+    const { inbound } = harness(new Handlers().call(CONFIRM, (_, c) => ((context = c), true)));
+    inbound.receive(1, call("chat/confirm", ["string"], ["x"]));
+    await flush();
+    expect(context?.deadline).toBeUndefined();
+  });
+
+  it("refuses before dispatch, in spec 8.2's order, with nx", async () => {
+    let runs = 0;
+    const handlers = new Handlers()
+      .call(CONFIRM, () => (runs++, true))
+      .notify(NOTICE, () => void runs++);
+    const { inbound, sent } = harness(handlers);
+    const refused: [Call, number][] = [
+      [call("chat/missing", ["string"], ["x"]), StatusCode.UNIMPLEMENTED],
+      [call("chat/system_notice", ["string"], ["x"]), StatusCode.INVALID_ARGUMENT],
+      [call("chat/confirm", ["string"], ["x"], { shape: 1n }), StatusCode.INVALID_ARGUMENT],
+      [call("chat/confirm", ["string", "string"], ["x", "y"]), StatusCode.INVALID_ARGUMENT],
+      [call("chat/confirm", ["u8"], [7]), StatusCode.INVALID_ARGUMENT],
+    ];
+    refused.forEach(([frame], index) => expect(inbound.receive(2 * index + 1, frame)).toBe("handled"));
+    await flush();
+    expect(runs).toBe(0);
+    expect(sent.map(({ stream }) => stream)).toEqual([1, 3, 5, 7, 9]);
+    expect(sent.map((s) => [errorOf(s).code, errorOf(s).nx])).toEqual(refused.map(([, code]) => [code, true]));
+  });
+
+  it("finds no handler for names an object would inherit", async () => {
+    const { inbound, sent } = harness(new Handlers().call(CONFIRM, () => true));
+    for (const [index, name] of ["constructor", "__proto__", "toString", "hasOwnProperty"].entries()) {
+      inbound.receive(2 * index + 1, call(`chat/${name}`, [], []));
+    }
+    expect(sent.map((s) => [errorOf(s).code, errorOf(s).nx])).toEqual(
+      Array.from({ length: 4 }, () => [StatusCode.UNIMPLEMENTED, true]),
+    );
+  });
+
+  it("refuses with RESOURCE_EXHAUSTED past HELLO max_calls before reading the method", async () => {
+    const pending = deferred<boolean>();
+    const { inbound, sent } = harness(new Handlers().call(CONFIRM, () => pending.promise), { maxCalls: 1n });
+    inbound.receive(1, call("chat/confirm", ["string"], ["a"]));
+    inbound.receive(3, call("chat/missing", [], []));
+    expect(sent.map((s) => ({ stream: s.stream, ...errorOf(s) }))).toMatchObject([
+      { stream: 3, code: StatusCode.RESOURCE_EXHAUSTED, nx: true },
+    ]);
+    pending.resolve(true);
+    await flush();
+    inbound.receive(5, call("chat/confirm", ["string"], ["b"]));
+    await flush();
+    expect(sent.map(({ stream, frame }) => [stream, frame.type])).toEqual([
+      [3, "ERROR"],
+      [1, "RESULT"],
+      [5, "RESULT"],
+    ]);
+  });
+
+  it("answers an unexpected throw or rejection with INTERNAL and a generic message", async () => {
+    const handlers = new Handlers()
+      .call(CONFIRM, () => {
+        throw new Error(SECRET);
+      })
+      .call({ ...CONFIRM, method: "chat/later" }, () => Promise.reject(new TypeError(SECRET)));
+    const { inbound, sent, warnings } = harness(handlers);
+    inbound.receive(1, call("chat/confirm", ["string"], ["x"]));
+    inbound.receive(3, call("chat/later", ["string"], ["x"]));
+    await flush();
+    expect(sent.map((s) => errorOf(s))).toMatchObject([
+      { code: StatusCode.INTERNAL, msg: "internal error", nx: false },
+      { code: StatusCode.INTERNAL, msg: "internal error", nx: false },
+    ]);
+    expect(warnings.join("\n")).not.toContain(SECRET);
+  });
+
+  it("sends the exception's text, cut to 1024 bytes on a character boundary, when disclosing", async () => {
+    const long = `${"x".repeat(1023)}é and more`;
+    const handlers = new Handlers()
+      .call(CONFIRM, () => {
+        throw new Error(SECRET);
+      })
+      .call({ ...CONFIRM, method: "chat/long" }, () => {
+        throw new Error(long);
+      })
+      .call({ ...CONFIRM, method: "chat/odd" }, () => {
+        throw "plain text";
+      });
+    const { inbound, sent } = harness(handlers, { discloseInternalErrors: true });
+    inbound.receive(1, call("chat/confirm", ["string"], ["x"]));
+    inbound.receive(3, call("chat/long", ["string"], ["x"]));
+    inbound.receive(5, call("chat/odd", ["string"], ["x"]));
+    await flush();
+    expect(sent.map((s) => errorOf(s).msg)).toEqual([SECRET, "x".repeat(1023), "plain text"]);
+  });
+
+  it("sends a thrown StatusError as given, without nx, with its detail in the method's error type", async () => {
+    const signature: CallSignature = { ...CONFIRM, error: "string" };
+    const meta = new Map([["retry-in", "5"]]);
+    const handlers = new Handlers()
+      .call(signature, () => {
+        throw new StatusError(StatusCode.PERMISSION_DENIED, "no", { detail: "banned", nx: true, meta });
+      })
+      .call({ ...CONFIRM, method: "chat/ok" }, () => Promise.reject(new StatusError(StatusCode.OK, "fine")));
+    const { inbound, sent } = harness(handlers);
+    inbound.receive(1, call("chat/confirm", ["string"], ["x"]));
+    inbound.receive(3, call("chat/ok", ["string"], ["x"]));
+    await flush();
+    const [denied, ok] = sent.map((s) => errorOf(s));
+    const fields = [denied?.code, denied?.msg, denied?.nx, denied?.meta];
+    expect(fields).toEqual([StatusCode.PERMISSION_DENIED, "no", false, meta]);
+    expect(decodeData("string", {}, denied?.data ?? new Uint8Array(), "cbor")).toBe("banned");
+    expect([ok?.code, ok?.msg]).toEqual([StatusCode.INTERNAL, "fine"]);
+  });
+
+  it("answers INTERNAL for a detail it cannot send and a value that does not encode", async () => {
+    const handlers = new Handlers()
+      .call(CONFIRM, () => {
+        throw new StatusError(StatusCode.NOT_FOUND, "gone", { detail: "x" });
+      })
+      .call({ ...CONFIRM, method: "chat/typed", error: "u8" }, () => {
+        throw new StatusError(StatusCode.NOT_FOUND, "gone", { detail: "x" });
+      })
+      .call({ ...CONFIRM, method: "chat/value" }, () => "not a bool");
+    const { inbound, sent } = harness(handlers);
+    inbound.receive(1, call("chat/confirm", ["string"], ["x"]));
+    inbound.receive(3, call("chat/typed", ["string"], ["x"]));
+    inbound.receive(5, call("chat/value", ["string"], ["x"]));
+    await flush();
+    expect(sent.map((s) => [errorOf(s).code, errorOf(s).msg, errorOf(s).data.length])).toEqual(
+      Array.from({ length: 3 }, () => [StatusCode.INTERNAL, "internal error", 0]),
+    );
+  });
+
+  it("answers RESOURCE_EXHAUSTED, without nx, for an answer the session refuses as too large", async () => {
+    const { inbound, sent, state } = harness(new Handlers().call(CONFIRM, () => true));
+    state.refuse = (frame) => (frame.type === "RESULT" ? new EncodeError("frame_too_large") : undefined);
+    inbound.receive(1, call("chat/confirm", ["string"], ["x"]));
+    await flush();
+    expect(sent.map((s) => ({ stream: s.stream, ...errorOf(s) }))).toMatchObject([
+      { stream: 1, code: StatusCode.RESOURCE_EXHAUSTED, nx: false },
+    ]);
+  });
+
+  it("aborts the signal on CANCEL and answers CANCELLED once the handler settles, whatever it returned", async () => {
+    const pending = deferred<boolean>();
+    let signal: AbortSignal | undefined;
+    const handlers = new Handlers().call(CONFIRM, (_, context) => ((signal = context.signal), pending.promise));
+    const { inbound, sent } = harness(handlers, { maxCalls: 1n });
+    inbound.receive(1, call("chat/confirm", ["string"], ["x"]));
+    await flush();
+    expect(inbound.receive(1, { type: "CANCEL" })).toBe("handled");
+    expect(signal?.aborted).toBe(true);
+    expect(signal?.reason).toBeInstanceOf(StatusError);
+    expect((signal?.reason as StatusError).code).toBe(StatusCode.CANCELLED);
+    expect(inbound.receive(1, { type: "CANCEL" })).toBe("handled");
+    inbound.receive(3, call("chat/confirm", ["string"], ["y"]));
+    expect(sent.map((s) => [s.stream, errorOf(s).code])).toEqual([[3, StatusCode.RESOURCE_EXHAUSTED]]);
+    pending.resolve(true);
+    await flush();
+    expect(sent.slice(1).map((s) => ({ stream: s.stream, ...errorOf(s) }))).toMatchObject([
+      { stream: 1, code: StatusCode.CANCELLED, msg: "cancelled", nx: false },
+    ]);
+    expect(inbound.receive(1, { type: "CANCEL" })).toBe("ignored");
+  });
+
+  it("never runs a handler whose call was cancelled before it started", async () => {
+    let runs = 0;
+    const { inbound, sent } = harness(new Handlers().call(CONFIRM, () => (runs++, true)));
+    inbound.receive(1, call("chat/confirm", ["string"], ["x"]));
+    inbound.receive(1, { type: "CANCEL" });
+    await flush();
+    expect(runs).toBe(0);
+    expect(sent.map((s) => [s.stream, errorOf(s).code])).toEqual([[1, StatusCode.CANCELLED]]);
+  });
+
+  it("aborts at the CALL's deadline and answers DEADLINE_EXCEEDED once the handler settles", async () => {
+    let signal: AbortSignal | undefined;
+    const handlers = new Handlers().call(CONFIRM, (_, context) => {
+      signal = context.signal;
+      return new Promise((_, reject) => context.signal.addEventListener("abort", () => reject(context.signal.reason)));
+    });
+    const { inbound, sent, state } = harness(handlers);
+    state.clock = 1000;
+    inbound.receive(1, call("chat/confirm", ["string"], ["x"], { deadline: 250n }));
+    await flush();
+    expect(inbound.pollTimeout()).toBe(1250);
+    inbound.expire(1249);
+    expect(signal?.aborted).toBe(false);
+    inbound.expire(1250);
+    expect([signal?.aborted, (signal?.reason as StatusError).code, inbound.pollTimeout()]).toEqual([
+      true,
+      StatusCode.DEADLINE_EXCEEDED,
+      undefined,
+    ]);
+    await flush();
+    const answered = sent.map((s) => [errorOf(s).code, errorOf(s).msg]);
+    expect(answered).toEqual([[StatusCode.DEADLINE_EXCEEDED, "deadline exceeded"]]);
+  });
+
+  it("follows spec 6.1 on server streams", async () => {
+    const pending = deferred<boolean>();
+    const { inbound } = harness(new Handlers().call(CONFIRM, () => pending.promise));
+    expect(inbound.receive(3, call("chat/confirm", ["string"], ["x"]))).toBe("handled");
+    expect(inbound.receive(1, call("chat/confirm", ["string"], ["x"]))).toBe("protocol_error");
+    expect(inbound.receive(3, call("chat/confirm", ["string"], ["x"]))).toBe("protocol_error");
+    expect(inbound.receive(1, { type: "CANCEL" })).toBe("ignored");
+    expect(inbound.receive(5, { type: "CANCEL" })).toBe("protocol_error");
+    expect(inbound.receive(3, { type: "CREDIT", credit: 10n })).toBe("ignored");
+    for (const frame of [
+      { type: "RESULT", data: new Uint8Array() },
+      { type: "ERROR", code: 1n, msg: "x", data: new Uint8Array() },
+      { type: "ITEM", data: new Uint8Array() },
+      { type: "END" },
+    ] as Frame[]) {
+      expect(inbound.receive(3, frame), frame.type).toBe("protocol_error");
+    }
+  });
+
+  it("aborts every running handler when the session ends, and sends nothing after", async () => {
+    const pending = deferred<boolean>();
+    let signal: AbortSignal | undefined;
+    const handlers = new Handlers().call(CONFIRM, (_, context) => ((signal = context.signal), pending.promise));
+    const { inbound, sent, state } = harness(handlers);
+    inbound.receive(1, call("chat/confirm", ["string"], ["x"]));
+    await flush();
+    state.ended = true;
+    inbound.end();
+    expect([signal?.aborted, (signal?.reason as StatusError).code]).toEqual([true, StatusCode.UNAVAILABLE]);
+    pending.resolve(true);
+    await flush();
+    expect(sent).toEqual([]);
+  });
+});
+
+describe("inbound notifications", () => {
+  it("runs the handler with the decoded arguments and metadata, and sends nothing", async () => {
+    const seen: [readonly unknown[], NotifyContext][] = [];
+    const handlers = new Handlers().notify(NOTICE, (args, context) => void seen.push([args, context]));
+    const { inbound, sent } = harness(handlers);
+    const meta = new Map([["trace", "t1"]]);
+    expect(inbound.notify({ ...notify("chat/system_notice", ["at 18:00"]), meta })).toBe("handled");
+    await flush();
+    expect(seen).toEqual([[["at 18:00"], { meta }]]);
+    expect(sent).toEqual([]);
+  });
+
+  it("warns, with the method and the error class but never the payload, and goes on", async () => {
+    const handlers = new Handlers()
+      .call(CONFIRM, () => true)
+      .notify(NOTICE, ([text]) => {
+        if (text === "throw") throw new Error(SECRET);
+        if (text === "reject") return Promise.reject(new RangeError(SECRET));
+        return undefined;
+      });
+    const { inbound, sent, warnings } = harness(handlers);
+    expect(inbound.notify(notify("chat/missing", [SECRET]))).toBe("ignored");
+    expect(inbound.notify(notify("chat/confirm", [SECRET]))).toBe("ignored");
+    expect(inbound.notify(notify("chat/constructor", [SECRET]))).toBe("ignored");
+    inbound.notify(notify("chat/system_notice", [7], ["u8"]));
+    inbound.notify(notify("chat/system_notice", ["throw"]));
+    inbound.notify(notify("chat/system_notice", ["reject"]));
+    await flush();
+    expect(warnings).toEqual([
+      'pavia: NOTIFY to unknown method "chat/missing"',
+      'pavia: NOTIFY to unknown method "chat/confirm"',
+      'pavia: NOTIFY to unknown method "chat/constructor"',
+      "pavia: NOTIFY chat/system_notice failed: DataError",
+      "pavia: NOTIFY chat/system_notice failed: Error",
+      "pavia: NOTIFY chat/system_notice failed: RangeError",
+    ]);
+    expect(sent).toEqual([]);
+  });
+
+  it("starts the next handler only after the previous one's promise settled", async () => {
+    const log: string[] = [];
+    const first = deferred<void>();
+    const handlers = new Handlers().notify(NOTICE, ([text]) => {
+      log.push(`start ${String(text)}`);
+      return text === "one" ? first.promise.then(() => void log.push("settle one")) : undefined;
+    });
+    const { inbound } = harness(handlers);
+    inbound.notify(notify("chat/system_notice", ["one"]));
+    inbound.notify(notify("chat/system_notice", ["two"]));
+    await flush();
+    expect(log).toEqual(["start one"]);
+    first.resolve();
+    await flush();
+    expect(log).toEqual(["start one", "settle one", "start two"]);
+  });
+
+  it("refuses a NOTIFY past the queue's count or byte bound, holding at most that many bytes", async () => {
+    const never = new Promise<void>(() => {});
+    const handlers = new Handlers().notify(NOTICE, () => never);
+    const byCount = harness(handlers, { maxPendingNotifications: 2 });
+    const results = ["a", "b", "c", "d"].map((text) => byCount.inbound.notify(notify("chat/system_notice", [text])));
+    expect(results).toEqual(["handled", "handled", "limit_exceeded", "limit_exceeded"]);
+    await flush();
+    expect(byCount.inbound.notify(notify("chat/system_notice", ["c"]))).toBe("handled");
+
+    const frame = notify("chat/system_notice", ["x".repeat(100)]);
+    const size = frame.method.length + frame.data.length;
+    const byBytes = harness(handlers, { maxPendingNotifyBytes: 2 * size + 1 });
+    const sizes: number[] = [];
+    for (let i = 0; i < 3; i++) {
+      byBytes.inbound.notify(frame);
+      sizes.push(byBytes.inbound.pendingNotifyBytes);
+    }
+    expect(sizes).toEqual([size, 2 * size, 2 * size]);
+  });
+
+  it("keeps its own copy of a queued NOTIFY's data", async () => {
+    const seen: unknown[] = [];
+    const { inbound } = harness(new Handlers().notify(NOTICE, ([text]) => void seen.push(text)));
+    const frame = notify("chat/system_notice", ["abc"]);
+    inbound.notify(frame);
+    frame.data.fill(0);
+    await flush();
+    expect(seen).toEqual(["abc"]);
+  });
+
+  it("drops the queue and runs nothing more once the session ended", async () => {
+    const first = deferred<void>();
+    let runs = 0;
+    const { inbound } = harness(new Handlers().notify(NOTICE, () => (runs++, first.promise)));
+    inbound.notify(notify("chat/system_notice", ["a"]));
+    inbound.notify(notify("chat/system_notice", ["b"]));
+    await flush();
+    inbound.end();
+    first.resolve();
+    await flush();
+    expect([runs, inbound.pendingNotifyBytes, inbound.notify(notify("chat/system_notice", ["c"]))]).toEqual([
+      1,
+      0,
+      "ignored",
+    ]);
+  });
+});
+
+describe("inbound options", () => {
+  it("defaults to HELLO max_calls 100, 1000 pending notifications and 4 MiB", () => {
+    const options = inboundOptions({}, undefined);
+    expect([options.maxCalls, options.maxPendingNotifications, options.maxPendingNotifyBytes]).toEqual([
+      100n,
+      1000,
+      4 << 20,
+    ]);
+    expect([options.methods.size, options.discloseInternalErrors]).toEqual([0, false]);
+  });
+
+  it("reads max_calls from the limits HELLO sends and copies the registry", () => {
+    const handlers = new Handlers().call(CONFIRM, () => true);
+    const options = inboundOptions({ handlers, discloseInternalErrors: true }, { maxCalls: 3n });
+    handlers.notify(NOTICE, () => {});
+    expect([options.maxCalls, options.methods.size, options.discloseInternalErrors]).toEqual([3n, 1, true]);
+  });
+
+  it("refuses a count below 1 and a byte bound below the local max_frame", () => {
+    for (const maxPendingNotifications of [0, 1.5, -1, Number.NaN]) {
+      expect(() => inboundOptions({ maxPendingNotifications }, undefined)).toThrow(RangeError);
+    }
+    expect(() => inboundOptions({ maxPendingNotifyBytes: (1 << 20) - 1 }, undefined)).toThrow(RangeError);
+    expect(() => inboundOptions({ maxPendingNotifyBytes: 1 << 20 }, undefined)).not.toThrow();
+    expect(() => inboundOptions({ maxPendingNotifyBytes: 1 << 20 }, { maxFrame: 2n << 20n })).toThrow(RangeError);
+  });
+});

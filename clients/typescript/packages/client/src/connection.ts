@@ -1,10 +1,13 @@
 import { toHex } from "./bytes.js";
 import { type CallOptions, Calls, type CallSignature, type NotifyOptions, type NotifySignature } from "./calls.js";
+import { withServerCalls } from "./caps.js";
 import type { Codec } from "./data.js";
 import { CloseCode } from "./errors.js";
 import type { Frame, Welcome } from "./frames.js";
+import { type ClientMethodOptions, Inbound, type InboundOptions, inboundOptions } from "./inbound.js";
 import { isArrayBuffer } from "./realm.js";
 import { ClientSession, type Ending, type SessionInput, type SessionOptions } from "./session.js";
+import { CONTROL_STREAM } from "./wire.js";
 
 /** The WebSocket subprotocol of this protocol version (spec 4.3). */
 export const SUBPROTOCOL = "pavia.1";
@@ -27,13 +30,16 @@ export interface WebSocketLike {
 /** A WebSocket constructor, `globalThis.WebSocket` by default. */
 export type WebSocketConstructor = new (url: string, protocols: string | string[]) => WebSocketLike;
 
-/** {@link SessionOptions} and what the driver needs besides. */
-export interface ConnectOptions extends SessionOptions {
+/**
+ * {@link SessionOptions}, the client methods this client answers ({@link ClientMethodOptions}), and
+ * what the driver needs besides.
+ */
+export interface ConnectOptions extends SessionOptions, ClientMethodOptions {
   /** The WebSocket constructor. Default `globalThis.WebSocket`. */
   readonly WebSocket?: WebSocketConstructor | undefined;
   /** A monotonic clock in milliseconds. Default `performance.now`. */
   readonly now?: (() => number) | undefined;
-  /** Where the contract mismatch warning goes. Default `console.warn`. */
+  /** Where the contract mismatch warning and failed notifications are logged. Default `console.warn`. */
   readonly warn?: ((message: string) => void) | undefined;
 }
 
@@ -59,15 +65,20 @@ export class ConnectError extends Error {
  *
  * @throws {@link EncodeError} synchronously, before any socket opens, when the options make a HELLO
  * no server accepts, such as `max_frame` below 64 KiB.
+ * @throws RangeError synchronously, before any socket opens, for notification queue bounds that
+ * {@link ClientMethodOptions} does not allow.
  */
 export function connect(url: string | URL, options: ConnectOptions = {}): Promise<Connection> {
   const now = options.now ?? (() => performance.now());
-  const session = new ClientSession(options, now());
+  const inbound = inboundOptions(options, options.limits);
+  const caps = inbound.methods.size === 0 ? options.caps : withServerCalls(options.caps);
+  const session = new ClientSession({ ...options, caps }, now());
   const WebSocket = options.WebSocket ?? (globalThis as { WebSocket?: WebSocketConstructor }).WebSocket;
   if (WebSocket === undefined) throw new TypeError("no WebSocket implementation; pass options.WebSocket");
   const socket = new WebSocket(String(url), SUBPROTOCOL);
   return new Promise((resolve, reject) => {
-    new Connection(socket, session, now, options.warn ?? ((message) => console.warn(message)), resolve, reject);
+    const warn = options.warn ?? ((message) => console.warn(message));
+    new Connection(socket, session, now, warn, inbound, resolve, reject);
   });
 }
 
@@ -77,8 +88,11 @@ export function connect(url: string | URL, options: ConnectOptions = {}): Promis
  * client's, and `close` (a `CustomEvent` with the {@link Ending}) when the session ends. Events
  * from the message that carried WELCOME are held until right after {@link connect} resolves, so
  * listeners added after `await connect()` see them, in order. Frames on client streams go to
- * {@link Connection.call}'s calls; frames on the control stream and on server streams are
- * dispatched as `frame` events.
+ * {@link Connection.call}'s calls, server calls and notifications to the `handlers` of
+ * {@link connect}'s options, and the other frames of the control stream are dispatched as `frame`
+ * events. A handler starts no earlier than the held events have been dispatched. When more
+ * notifications wait for their handlers than `maxPendingNotifications` or
+ * `maxPendingNotifyBytes` allow, the session closes with LIMIT_EXCEEDED.
  */
 export class Connection extends EventTarget {
   private timer: ReturnType<typeof setTimeout> | undefined;
@@ -89,6 +103,8 @@ export class Connection extends EventTarget {
   private readonly closed: Promise<Ending>;
   private settleClosed: (ending: Ending) => void = () => {};
   private readonly calls: Calls;
+  private readonly inbound: Inbound;
+  private readonly deferred: (() => void)[] = [];
 
   /** @internal Built by {@link connect}. */
   constructor(
@@ -96,6 +112,7 @@ export class Connection extends EventTarget {
     private readonly session: ClientSession,
     private readonly now: () => number,
     private readonly warn: (message: string) => void,
+    inbound: InboundOptions,
     private readonly resolveConnect: (connection: Connection) => void,
     private readonly rejectConnect: (error: ConnectError) => void,
   ) {
@@ -129,6 +146,21 @@ export class Connection extends EventTarget {
       send: (stream, frame) => this.send(stream, frame),
       now,
     });
+    this.inbound = new Inbound(
+      {
+        get codec() {
+          return welcome().codec as Codec;
+        },
+        get ended() {
+          return session.ended;
+        },
+        send: (stream, frame) => this.send(stream, frame),
+        defer: (task) => this.defer(task),
+        now,
+        warn,
+      },
+      inbound,
+    );
     this.arm();
   }
 
@@ -237,17 +269,12 @@ export class Connection extends EventTarget {
           setTimeout(() => this.release(), 0);
           break;
         case "frame":
-          if (output.stream !== 0 && output.stream % 2 === 0) {
-            if (this.calls.receive(output.stream, output.frame) === "protocol_error") {
-              this.session.close(CloseCode.PROTOCOL_ERROR, undefined, this.now());
-            }
-            break;
-          }
-          this.emit(new CustomEvent("frame", { detail: { stream: output.stream, frame: output.frame } }));
+          this.route(output.stream, output.frame);
           break;
         case "ended":
           this.ending = output.ending;
           this.calls.end();
+          this.inbound.end();
           if (this.welcomed === undefined) this.rejectConnect(new ConnectError(output.ending));
           this.settleClosed(output.ending);
           this.emit(new CustomEvent("close", { detail: output.ending }));
@@ -255,6 +282,23 @@ export class Connection extends EventTarget {
       }
     }
     this.arm();
+  }
+
+  private route(stream: number, frame: Frame): void {
+    if (stream === CONTROL_STREAM) {
+      if (frame.type !== "NOTIFY") return this.emit(new CustomEvent("frame", { detail: { stream, frame } }));
+      if (this.inbound.notify(frame) === "limit_exceeded") {
+        this.session.close(CloseCode.LIMIT_EXCEEDED, "too many notifications wait for their handlers", this.now());
+      }
+      return;
+    }
+    const delivery = stream % 2 === 0 ? this.calls.receive(stream, frame) : this.inbound.receive(stream, frame);
+    if (delivery === "protocol_error") this.session.close(CloseCode.PROTOCOL_ERROR, undefined, this.now());
+  }
+
+  private defer(task: () => void): void {
+    if (this.held === undefined) queueMicrotask(task);
+    else this.deferred.push(task);
   }
 
   private emit(event: Event): void {
@@ -270,20 +314,22 @@ export class Connection extends EventTarget {
       this.dispatchEvent(event);
     }
     this.held = undefined;
+    for (let task = this.deferred.shift(); task !== undefined; task = this.deferred.shift()) task();
   }
 
   private arm(): void {
     clearTimeout(this.timer);
-    const session = this.session.pollTimeout();
-    const calls = this.calls.pollTimeout();
-    const at = session === undefined || calls === undefined ? (session ?? calls) : Math.min(session, calls);
-    if (at === undefined) return;
+    const times = [this.session.pollTimeout(), this.calls.pollTimeout(), this.inbound.pollTimeout()];
+    const due = times.filter((time) => time !== undefined);
+    if (due.length === 0) return;
+    const at = Math.min(...due);
     const delay = Math.min(MAX_TIMER_DELAY, Math.max(0, at - this.now()));
     this.timer = setTimeout(() => this.tick(), delay);
   }
 
   private tick(): void {
     this.calls.expire(this.now());
+    this.inbound.expire(this.now());
     this.feed({ kind: "timeout" });
   }
 }

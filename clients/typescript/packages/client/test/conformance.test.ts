@@ -217,16 +217,12 @@ describe("the client runner", () => {
       ["json", { data_hex: "01" }],
     ];
     for (const [codec, extra] of variants) {
-      const frame = { stream: 1, type: 17, header: null, data, ...extra };
-      const sent: number[][] = [];
-      await runClientScript({ ...script([{ ...HELLO }, { ...welcome() }, { expect: frame }]), codec }, {
-        onConnection: (connection) =>
-          connection.addEventListener("frame", (event) => {
-            const { frame } = (event as CustomEvent<{ frame: { type: string; data?: Uint8Array } }>).detail;
-            sent.push([...(frame.data ?? [])]);
-          }),
-      });
-      expect(sent).toEqual([[...new TextEncoder().encode(data)]]);
+      const ping = { stream: 0, type: 4, header: null, data, ...extra };
+      const pong = { ...ping, type: 5 };
+      await runClientScript({ ...script([HELLO, welcome(), { expect: ping }, { send: pong }]), codec });
+      const other = { ...pong, data: '{"n":2}' };
+      const steps = [HELLO, welcome(), { expect: ping }, { send: other }];
+      await expect(runClientScript({ ...script(steps), codec })).rejects.toThrow("step 4 (send): data bytes differ");
     }
   });
 

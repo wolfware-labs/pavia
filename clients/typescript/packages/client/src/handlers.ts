@@ -1,0 +1,93 @@
+import type { CallSignature, NotifySignature } from "./calls.js";
+import { NAME } from "./data.js";
+import type { Meta } from "./frames.js";
+
+/** What a client-method handler learns about the call it answers (spec 8.8). */
+export interface CallContext {
+  /** Aborts when the server cancels the call or its deadline passes (spec 8.5, 8.6), or the session ends. */
+  readonly signal: AbortSignal;
+  /** The CALL's metadata (spec 8.7). */
+  readonly meta: Meta | undefined;
+  /** Milliseconds left before the CALL's deadline when the handler started, or `undefined` without one. */
+  readonly deadline: number | undefined;
+}
+
+/** What a notification handler learns about the NOTIFY it handles (spec 9.1). */
+export interface NotifyContext {
+  /** The NOTIFY's metadata (spec 8.7). */
+  readonly meta: Meta | undefined;
+}
+
+/**
+ * Answers a server call: the arguments decoded in contract order, and the value to return, or a
+ * promise of it. A thrown {@link StatusError} is sent as given; anything else thrown is INTERNAL.
+ */
+export type CallHandler = (args: readonly unknown[], context: CallContext) => unknown;
+
+/** Handles a notification from the server; what it returns, or the promise it returns, is awaited and dropped. */
+export type NotifyHandler = (args: readonly unknown[], context: NotifyContext) => unknown;
+
+/** One registered client method. */
+export type ClientMethod =
+  | { readonly kind: "call"; readonly signature: CallSignature; readonly run: CallHandler }
+  | { readonly kind: "notify"; readonly signature: NotifySignature; readonly run: NotifyHandler };
+
+/**
+ * The client methods this client answers (spec 8.8, 9.1), keyed by their full `service/method`
+ * path. Generated code registers each method with a closure that turns the argument array into the
+ * application's typed call; pass the registry to {@link connect} as `handlers`.
+ */
+export class Handlers {
+  private readonly registered = new Map<string, ClientMethod>();
+
+  /** How many methods are registered. */
+  get size(): number {
+    return this.registered.size;
+  }
+
+  /**
+   * Registers `run` for server calls of `signature.method`.
+   *
+   * @throws RangeError for a method that is not a `service/method` path (spec 8.1), and Error for a
+   * path that already has a handler.
+   */
+  call(signature: CallSignature, run: CallHandler): this {
+    return this.add({ kind: "call", signature, run });
+  }
+
+  /**
+   * Registers `run` for notifications of `signature.method`.
+   *
+   * @throws RangeError for a method that is not a `service/method` path (spec 8.1), and Error for a
+   * path that already has a handler.
+   */
+  notify(signature: NotifySignature, run: NotifyHandler): this {
+    return this.add({ kind: "notify", signature, run });
+  }
+
+  /** @internal A copy of the registered methods, taken when a connection starts. */
+  methods(): ReadonlyMap<string, ClientMethod> {
+    return new Map(this.registered);
+  }
+
+  private add(method: ClientMethod): this {
+    const path = method.signature.method;
+    if (!isMethodPath(path)) throw new RangeError(`${JSON.stringify(path)} is not a service/method path`);
+    if (this.registered.has(path)) throw new Error(`${path} already has a handler`);
+    this.registered.set(path, method);
+    return this;
+  }
+}
+
+/**
+ * The method registered for `path`, checked against spec 8.1's grammar first, so a peer-chosen
+ * name never reaches anything but the registered entries.
+ */
+export function findMethod(methods: ReadonlyMap<string, ClientMethod>, path: string): ClientMethod | undefined {
+  return isMethodPath(path) ? methods.get(path) : undefined;
+}
+
+function isMethodPath(path: string): boolean {
+  const parts = path.split("/");
+  return parts.length === 2 && parts.every((part) => NAME.test(part));
+}
