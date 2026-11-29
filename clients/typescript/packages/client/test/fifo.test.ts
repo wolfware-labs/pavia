@@ -16,15 +16,6 @@ describe("Fifo", () => {
     expect([drain(fifo), fifo.length, fifo.shift()]).toEqual([[2, 3, 4], 0, undefined]);
   });
 
-  it("inserts counting from the front that is left after shifts", () => {
-    const fifo = new Fifo<string>();
-    for (const s of ["a", "b", "c", "d"]) fifo.push(s);
-    fifo.shift();
-    fifo.insert(0, "x");
-    fifo.insert(2, "y");
-    expect(drain(fifo)).toEqual(["x", "b", "y", "c", "d"]);
-  });
-
   it("truncates to the first items that are left after shifts", () => {
     const fifo = new Fifo<number>();
     for (let n = 1; n <= 6; n++) fifo.push(n);

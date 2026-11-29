@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   CLIENT_INFO,
   ClientSession,
@@ -482,6 +482,33 @@ describe("client session", () => {
     session.send(4, { type: "CANCEL" } as Frame, 21);
     session.handleInput({ kind: "message", data: message(ping) }, 21);
     expect(kinds(drain(session))).toEqual(["transmit PONG", "transmit CANCEL", "frame"]);
+  });
+
+  it("answers n PINGs behind n received frames first, in order, with work linear in n", () => {
+    const n = 2000;
+    const session = established();
+    const end = { type: "END" } as Frame;
+    const pings = Array.from({ length: n }, (_, i) => message({ type: "PING", data: Uint8Array.of(i >> 8, i & 255) }));
+    const data = concat([...Array.from({ length: n }, () => message(end, 2)), ...pings]);
+    const splice = Array.prototype.splice;
+    let moved = 0;
+    const spy = vi.spyOn(Array.prototype, "splice").mockImplementation(function (this: unknown[], ...args: unknown[]) {
+      const start = Math.min(Number(args[0]), this.length);
+      const removed = Math.min(Number(args[1] ?? this.length - start), this.length - start);
+      moved += this.length - start - removed;
+      return splice.apply(this, args as [number, number, ...unknown[]]);
+    });
+    let out: SessionOutput[];
+    try {
+      session.handleInput({ kind: "message", data }, 20);
+      out = drain(session);
+    } finally {
+      spy.mockRestore();
+    }
+    const index = (f: Frame) => (f.type === "PONG" ? (f.data[0] as number) * 256 + (f.data[1] as number) : -1);
+    expect(sent(out.slice(0, n)).map(index)).toEqual(Array.from({ length: n }, (_, i) => i));
+    expect(out.slice(n).every((o) => o.kind === "frame")).toBe(true);
+    expect(moved).toBeLessThanOrEqual(4 * n);
   });
 
   it("polls every output of a message of 50000 frames", () => {

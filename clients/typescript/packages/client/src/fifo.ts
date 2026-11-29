@@ -17,11 +17,6 @@ export class Fifo<T> {
     this.items.push(item);
   }
 
-  /** Inserts `item` with `index` items before it, `index` at most {@link length}. */
-  insert(index: number, item: T): void {
-    this.items.splice(this.head + index, 0, item);
-  }
-
   /** Takes the front item, or `undefined` when none waits. */
   shift(): T | undefined {
     if (this.head === this.items.length) return undefined;

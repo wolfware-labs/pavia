@@ -183,9 +183,9 @@ const CLOSE_REASON_BYTES = 123;
  */
 export class ClientSession {
   private state: State;
-  private readonly outputs = new Fifo<SessionOutput>();
+  private readonly urgent = new Fifo<SessionOutput>();
   private readonly transmits = new Fifo<SessionOutput>();
-  private urgent = 0;
+  private readonly outputs = new Fifo<SessionOutput>();
   private now: number;
   private nextStream = 2;
   private readonly hello: Hello;
@@ -239,16 +239,14 @@ export class ClientSession {
 
   /**
    * The next output, or `undefined` when there is nothing to do until the next input. PING and PONG
-   * come first, then the frames {@link send} and {@link open} queued, in order, then the frames
-   * received and the other outputs. So a frame sent while the driver hands on a received frame
-   * leaves before the next received frame is handed on.
+   * come first, with the `contract_mismatch` and `established` outputs of WELCOME, in order; then
+   * the frames {@link send} and {@link open} queued, in order; then the frames received and the
+   * other outputs, `ended` last. Each of the three is a queue of its own, so an urgent output never
+   * moves the ones already waiting. A frame sent while the driver hands on a received frame leaves
+   * before the next received frame is handed on.
    */
   pollOutput(): SessionOutput | undefined {
-    if (this.urgent > 0) {
-      this.urgent--;
-      return this.outputs.shift();
-    }
-    return this.transmits.shift() ?? this.outputs.shift();
+    return this.urgent.shift() ?? this.transmits.shift() ?? this.outputs.shift();
   }
 
   /** Applies one input that arrived at `now`. Drain {@link pollOutput} afterwards. */
@@ -323,7 +321,7 @@ export class ClientSession {
     this.now = now;
     const open = this.state.kind !== "connecting";
     const reason = msg === undefined ? undefined : closeReason(msg);
-    this.outputs.truncate(this.urgent);
+    this.outputs.truncate(0);
     if (open) {
       this.transmit(CONTROL_STREAM, { type: "CLOSE", code: BigInt(known), ...(reason ? { msg: reason } : {}) });
     }
@@ -412,10 +410,9 @@ export class ClientSession {
     const local = this.hello.contract;
     const remote = welcome.contract;
     if (local !== undefined && remote !== undefined && compareBytes(local, remote) !== 0) {
-      this.outputs.push({ kind: "contract_mismatch", local, remote });
+      this.urgent.push({ kind: "contract_mismatch", local, remote });
     }
-    this.outputs.push({ kind: "established", welcome });
-    this.urgent = this.outputs.length;
+    this.urgent.push({ kind: "established", welcome });
   }
 
   private peerClosed(close: Close): void {
@@ -443,15 +440,8 @@ export class ClientSession {
   private transmit(stream: number, frame: Frame, raw: RawFrame = toRawFrame(frame)): void {
     const peerMaxFrame = this.state.kind === "established" ? this.state.peerMaxFrame : MAX_FRAME_FLOOR;
     const messages = encodeMessages([{ stream, frame: raw }], peerMaxFrame);
-    const urgent = frame.type === "PING" || frame.type === "PONG";
-    for (const data of messages) {
-      if (urgent) {
-        this.outputs.insert(this.urgent, { kind: "transmit", data });
-        this.urgent++;
-      } else {
-        this.transmits.push({ kind: "transmit", data });
-      }
-    }
+    const queue = frame.type === "PING" || frame.type === "PONG" ? this.urgent : this.transmits;
+    for (const data of messages) queue.push({ kind: "transmit", data });
     if (this.state.kind === "established") this.state.pingAt = this.now + this.state.hb;
   }
 
