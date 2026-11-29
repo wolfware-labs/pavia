@@ -184,6 +184,7 @@ const CLOSE_REASON_BYTES = 123;
 export class ClientSession {
   private state: State;
   private readonly outputs = new Fifo<SessionOutput>();
+  private readonly transmits = new Fifo<SessionOutput>();
   private urgent = 0;
   private now: number;
   private nextStream = 2;
@@ -236,10 +237,18 @@ export class ClientSession {
     }
   }
 
-  /** The next output, or `undefined` when there is nothing to do until the next input. */
+  /**
+   * The next output, or `undefined` when there is nothing to do until the next input. PING and PONG
+   * come first, then the frames {@link send} and {@link open} queued, in order, then the frames
+   * received and the other outputs. So a frame sent while the driver hands on a received frame
+   * leaves before the next received frame is handed on.
+   */
   pollOutput(): SessionOutput | undefined {
-    this.urgent = Math.max(0, this.urgent - 1);
-    return this.outputs.shift();
+    if (this.urgent > 0) {
+      this.urgent--;
+      return this.outputs.shift();
+    }
+    return this.transmits.shift() ?? this.outputs.shift();
   }
 
   /** Applies one input that arrived at `now`. Drain {@link pollOutput} afterwards. */
@@ -304,8 +313,8 @@ export class ClientSession {
   /**
    * Ends the session at `now` with CLOSE `code` and `msg` (spec 7.7), then closes the transport
    * with `4000 + code`. `msg` is cut to the 123 bytes a WebSocket close frame holds, in the CLOSE
-   * frame as well, and left out when it has no UTF-8 form. Outputs still queued are dropped: frames
-   * not yet sent, and frames received in the same message that the driver has not handed on yet.
+   * frame as well, and left out when it has no UTF-8 form. Frames received in the same message that
+   * the driver has not handed on yet are dropped; frames already queued to send go out before CLOSE.
    * A `code` that is not a {@link CloseCode} is sent as INTERNAL.
    */
   close(code: CloseCode = CloseCode.NORMAL, msg?: string, now: number = this.now): void {
@@ -434,13 +443,13 @@ export class ClientSession {
   private transmit(stream: number, frame: Frame, raw: RawFrame = toRawFrame(frame)): void {
     const peerMaxFrame = this.state.kind === "established" ? this.state.peerMaxFrame : MAX_FRAME_FLOOR;
     const messages = encodeMessages([{ stream, frame: raw }], peerMaxFrame);
-    const urgent = frame.type === "PING" || frame.type === "PONG" || frame.type === "CLOSE";
+    const urgent = frame.type === "PING" || frame.type === "PONG";
     for (const data of messages) {
       if (urgent) {
         this.outputs.insert(this.urgent, { kind: "transmit", data });
         this.urgent++;
       } else {
-        this.outputs.push({ kind: "transmit", data });
+        this.transmits.push({ kind: "transmit", data });
       }
     }
     if (this.state.kind === "established") this.state.pingAt = this.now + this.state.hb;

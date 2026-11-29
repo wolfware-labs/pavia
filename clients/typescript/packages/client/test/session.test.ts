@@ -385,11 +385,11 @@ describe("client session", () => {
     expect(kinds(out)).toEqual(["contract_mismatch", "established", "transmit CLOSE", "close_transport", "ended"]);
   });
 
-  it("drops frames still queued when it closes, and sends CLOSE first", () => {
+  it("sends the frames already queued, then CLOSE, when it closes", () => {
     const session = established();
     session.send(2, { type: "CANCEL" } as Frame, 20);
     session.close(CloseCode.NORMAL, undefined, 20);
-    expect(sent(drain(session)).map((f) => f.type)).toEqual(["CLOSE"]);
+    expect(sent(drain(session)).map((f) => f.type)).toEqual(["CANCEL", "CLOSE"]);
   });
 
   it("warns on a contract mismatch only when both fingerprints are known and differ", () => {
@@ -471,6 +471,17 @@ describe("client session", () => {
     expect(kinds([session.pollOutput() as SessionOutput])).toEqual(["transmit PONG"]);
     session.close(CloseCode.NORMAL, undefined, 23);
     expect(kinds(drain(session))).toEqual(["transmit CLOSE", "close_transport", "ended"]);
+  });
+
+  it("polls PONG first, then the frames sent, then the frames received", () => {
+    const session = established();
+    const end = { type: "END" } as Frame;
+    const ping: Frame = { type: "PING", data: Uint8Array.of(1) };
+    session.handleInput({ kind: "message", data: concat([message(end, 2), message(end, 2)]) }, 20);
+    expect(session.pollOutput()?.kind).toBe("frame");
+    session.send(4, { type: "CANCEL" } as Frame, 21);
+    session.handleInput({ kind: "message", data: message(ping) }, 21);
+    expect(kinds(drain(session))).toEqual(["transmit PONG", "transmit CANCEL", "frame"]);
   });
 
   it("polls every output of a message of 50000 frames", () => {

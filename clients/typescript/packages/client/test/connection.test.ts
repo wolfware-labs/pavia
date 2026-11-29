@@ -1,8 +1,17 @@
 import { runInNewContext } from "node:vm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { type CallSignature, CloseCode, ConnectError, connect, type Ending } from "../src/index.js";
+import {
+  type CallSignature,
+  CloseCode,
+  ConnectError,
+  connect,
+  type Ending,
+  type NotifySignature,
+  StatusCode,
+  type StatusError,
+} from "../src/index.js";
 import { established, FakeSocket, options, socket } from "./fake-socket.js";
-import { CONTRACT, concat, encodeError, HB, IDLE, message, welcome } from "./support.js";
+import { CONTRACT, concat, encodeError, failure, HB, IDLE, message, welcome } from "./support.js";
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -15,6 +24,7 @@ afterEach(() => {
 });
 
 const PING: CallSignature = { method: "ping", params: [], returns: "unit", types: {} };
+const BYE: NotifySignature = { method: "chat/bye", params: [], types: {} };
 
 describe("connect", () => {
   it("requests pavia.1, sends HELLO on open and resolves on WELCOME", async () => {
@@ -197,6 +207,32 @@ describe("connection", () => {
     expect(seen).toEqual(["frame one", "frame two"]);
     expect(ws.sentOn.at(-1)).toMatchObject({ stream: 2, frame: { type: "CALL", method: "ping" } });
     expect(connection.closedWith).toBeUndefined();
+  });
+
+  it("sends the NOTIFY a frame listener makes before the CLOSE it asks for next", async () => {
+    const { connection, ws } = await established();
+    vi.advanceTimersByTime(0);
+    connection.addEventListener("frame", () => {
+      connection.notify(BYE, []);
+      void connection.close(CloseCode.GOING_AWAY);
+    });
+    const sent = ws.sentOn.length;
+    ws.onmessage?.({ data: message({ type: "GOAWAY", code: 7n, msg: "one" }).buffer });
+    expect(ws.sent.slice(sent).map((frame) => frame.type)).toEqual(["NOTIFY", "CLOSE"]);
+  });
+
+  it("sends the CALL a frame listener makes before the CLOSE it asks for next, and rejects it without nx", async () => {
+    const { connection, ws } = await established();
+    vi.advanceTimersByTime(0);
+    let outcome: Promise<StatusError> | undefined;
+    connection.addEventListener("frame", () => {
+      outcome = failure(connection.call(PING, []));
+      void connection.close(CloseCode.GOING_AWAY);
+    });
+    const sent = ws.sentOn.length;
+    ws.onmessage?.({ data: message({ type: "GOAWAY", code: 7n, msg: "one" }).buffer });
+    expect(ws.sent.slice(sent).map((frame) => frame.type)).toEqual(["CALL", "CLOSE"]);
+    expect(await outcome).toMatchObject({ code: StatusCode.UNAVAILABLE, nx: false });
   });
 
   it("finishes the handshake when the warn callback throws", async () => {
