@@ -14,6 +14,7 @@ Dependencies between issues are GitHub relationships, not text: a capability lis
 - A behavior change lands in the spec and in `vectors/` with the code. Editing `spec/pavia-protocol.md` means cutting a new version; `spec/README.md` explains how and CI checks it.
 - Commits follow Conventional Commits and are signed.
 - Before pushing: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `scripts/check-deps.sh`; in `clients/typescript`: `pnpm typecheck`, `pnpm lint`, `pnpm test`.
+- The fuzz crates under `crates/*/fuzz` keep lockfiles of their own, and CI fails when one is stale. After changing a crate's dependencies, run `cargo metadata --format-version 1 > /dev/null` in each `crates/*/fuzz` folder and commit the updated `Cargo.lock`.
 
 ## Review
 
