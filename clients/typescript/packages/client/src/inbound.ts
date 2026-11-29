@@ -57,9 +57,10 @@ export interface ClientMethodOptions {
    * How many bytes of waiting notifications are held, each counted as its method name, its data, its
    * metadata names and values (UTF-8 bytes of text, the length of bytes) and
    * {@link NOTIFY_META_ENTRY_BYTES} per metadata entry, plus {@link NOTIFY_ENTRY_BYTES}; at least the
-   * local `max_frame` plus {@link NOTIFY_ENTRY_BYTES}, so the largest NOTIFY without metadata this
-   * client reads fits. One more closes the session with LIMIT_EXCEEDED. Default
-   * {@link DEFAULT_MAX_PENDING_NOTIFY_BYTES}, or that least bound when it is larger.
+   * local `max_frame` plus {@link NOTIFY_ENTRY_BYTES}. The largest NOTIFY this client reads always
+   * fits: a NOTIFY that arrives while none waits is queued whatever its counted size, and the bound
+   * applies from the second waiting one on. One more closes the session with LIMIT_EXCEEDED.
+   * Default {@link DEFAULT_MAX_PENDING_NOTIFY_BYTES}, or that least bound when it is larger.
    */
   readonly maxPendingNotifyBytes?: number | undefined;
 }
@@ -161,8 +162,9 @@ type Outcome = { readonly ok: true; readonly value: unknown } | { readonly ok: f
  *
  * Notifications on a lane run one at a time in arrival order, the next after the previous
  * handler's promise settled (spec 9.2). They wait as raw bytes and decode when their handler
- * starts. The bytes waiting are bounded at all times; the count only while a handler has started
- * and not settled, so a burst a fast handler drains is not refused for its length. Failures are
+ * starts. The bytes waiting are bounded at all times, except that a notification arriving while
+ * none waits is queued whatever its size; the count only while a handler has started and not
+ * settled, so a burst a fast handler drains is not refused for its length. Failures are
  * logged with the method and the error class, never the arguments, and nothing is sent (spec 9.1).
  * A NOTIFY to a method with no notification handler is logged once per name, with the name only
  * when it is a `service/method` path of names of at most 255 bytes and a fixed text otherwise,
@@ -239,7 +241,8 @@ export class Inbound {
     const size = NOTIFY_ENTRY_BYTES + frame.method.length + frame.data.length + metaBytes(frame.meta);
     const { maxPendingNotifications, maxPendingNotifyBytes } = this.options;
     const crowded = this.lane === "running" && this.queue.length >= maxPendingNotifications;
-    if (crowded || this.queuedBytes + size > maxPendingNotifyBytes) {
+    const overBound = this.queue.length > 0 && this.queuedBytes + size > maxPendingNotifyBytes;
+    if (crowded || overBound) {
       return "limit_exceeded";
     }
     this.queue.push({ method, meta: ownMeta(frame.meta), data: frame.data.slice(), size });

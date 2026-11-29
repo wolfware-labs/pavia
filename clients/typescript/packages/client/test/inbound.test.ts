@@ -78,6 +78,12 @@ function notify(method: string, args: readonly unknown[], params: readonly Contr
   return { type: "NOTIFY", method, data: encodeData({ tuple: params }, {}, args, "cbor") };
 }
 
+function metaSize(meta: Meta): number {
+  let bytes = 0;
+  for (const [name, value] of meta) bytes += 64 + name.length + value.length;
+  return bytes;
+}
+
 async function flush(): Promise<void> {
   for (let i = 0; i < 10; i++) await Promise.resolve();
 }
@@ -614,6 +620,23 @@ describe("inbound notifications", () => {
       "limit_exceeded",
       fits * entry,
     ]);
+  });
+
+  it("admits one NOTIFY of any counted size behind a stuck handler, and refuses a second past the bound", async () => {
+    const bound = (1 << 20) + NOTIFY_ENTRY_BYTES;
+    const handlers = new Handlers().notify(NOTICE, () => new Promise<void>(() => {}));
+    const { inbound } = harness(handlers, { maxPendingNotifyBytes: bound });
+    inbound.notify(notify("chat/system_notice", ["first"]));
+    await flush();
+    const name = (i: number) => `m${i}`;
+    const meta = new Map<string, string | Uint8Array>(Array.from({ length: 3000 }, (_, i) => [name(i), ""]));
+    const big: Notify = { ...notify("chat/system_notice", ["x".repeat((1 << 20) - (1 << 14))]), meta };
+    const counted = NOTIFY_ENTRY_BYTES + big.method.length + big.data.length + metaSize(meta);
+    expect(counted).toBeGreaterThan(bound);
+    const before = inbound.pendingNotifyBytes;
+    expect([before, inbound.notify(big), inbound.pendingNotifyBytes]).toEqual([0, "handled", counted]);
+    expect(inbound.notify(big)).toBe("limit_exceeded");
+    expect(inbound.notify(notify("chat/system_notice", ["x"]))).toBe("limit_exceeded");
   });
 
   it("keeps its own copy of a queued NOTIFY's data", async () => {
