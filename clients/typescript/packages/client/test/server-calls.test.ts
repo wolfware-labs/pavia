@@ -203,6 +203,18 @@ describe("server calls over a connection", () => {
     expect(errors[1]?.msg).toBe("m".repeat(1024));
   });
 
+  it("keep the code of a thrown StatusError whose message has no UTF-8 form, with no message", async () => {
+    const { handlers } = app({
+      confirm: () => {
+        throw new StatusError(StatusCode.NOT_FOUND, "gone \ud800");
+      },
+    });
+    const { ws } = await establishedQuietly(GRANTED, { handlers });
+    ws.receive(confirmCall("yes"), 1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(answers(ws, 1)).toMatchObject([{ type: "ERROR", code: BigInt(StatusCode.NOT_FOUND), msg: "" }]);
+  });
+
   it("answer the generic INTERNAL and warn for a StatusError whose metadata does not encode", async () => {
     const warn = vi.fn();
     const { handlers } = app({

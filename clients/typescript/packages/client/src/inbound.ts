@@ -3,7 +3,7 @@ import { type Codec, decodeData, encodeData } from "./data.js";
 import { DataError, EncodeError, isErrorCode, StatusCode, StatusError } from "./errors.js";
 import type { Call, CallError, Frame, Limits, Meta, Notify } from "./frames.js";
 import { type ClientMethod, findMethod, type Handlers } from "./handlers.js";
-import { DEFAULT_MAX_CALLS, DEFAULT_MAX_FRAME } from "./session.js";
+import { DEFAULT_MAX_CALLS, localMaxFrame } from "./session.js";
 import { cutUtf8 } from "./utf8.js";
 
 /** How many notifications may wait for their handler when the options set no bound. */
@@ -64,8 +64,7 @@ export function inboundOptions(options: ClientMethodOptions, limits: Limits | un
   if (!Number.isSafeInteger(count) || count < 1) {
     throw new RangeError(`maxPendingNotifications ${count} is not a positive integer`);
   }
-  const local = limits?.maxFrame ?? BigInt(DEFAULT_MAX_FRAME);
-  const maxFrame = local > BigInt(Number.MAX_SAFE_INTEGER) ? Number.MAX_SAFE_INTEGER : Number(local);
+  const maxFrame = localMaxFrame(limits);
   const bytes = options.maxPendingNotifyBytes ?? Math.max(DEFAULT_MAX_PENDING_NOTIFY_BYTES, maxFrame);
   if (!Number.isSafeInteger(bytes) || bytes < maxFrame) {
     throw new RangeError(`maxPendingNotifyBytes ${bytes} is not an integer of at least max_frame ${maxFrame}`);
@@ -124,8 +123,8 @@ type Outcome = { readonly ok: true; readonly value: unknown } | { readonly ok: f
  * deadline aborts the handler's signal, and CANCELLED or DEADLINE_EXCEEDED is answered once the
  * handler has settled; until the answer the call holds its `max_calls` slot. A call answered
  * INTERNAL on the handler's behalf is logged with the method and the error class, never the text.
- * Every ERROR message is cut to 1024 UTF-8 bytes, so text a refusal echoes or a handler throws
- * never costs the code.
+ * Every ERROR message is cut to 1024 UTF-8 bytes, and one with a lone surrogate, which has no
+ * UTF-8 form, is sent empty, so text a refusal echoes or a handler throws never costs the code.
  *
  * Notifications on a lane run one at a time in arrival order, the next after the previous
  * handler's promise settled (spec 9.2). They wait as raw bytes and decode when their handler
@@ -376,13 +375,12 @@ export class Inbound {
 }
 
 function errorFrame(code: StatusCode, msg: string): CallError {
-  return { type: "ERROR", code: BigInt(code), msg: cutUtf8(msg, MAX_MESSAGE_BYTES) ?? msg, data: new Uint8Array() };
+  return { type: "ERROR", code: BigInt(code), msg: cutUtf8(msg, MAX_MESSAGE_BYTES) ?? "", data: new Uint8Array() };
 }
 
 function disclosed(error: unknown): string {
   try {
-    const text = error instanceof Error ? error.message : String(error);
-    return cutUtf8(text, MAX_MESSAGE_BYTES) ?? GENERIC;
+    return error instanceof Error ? error.message : String(error);
   } catch {
     return GENERIC;
   }

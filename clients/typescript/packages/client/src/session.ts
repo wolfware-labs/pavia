@@ -208,7 +208,7 @@ export class ClientSession {
     this.hello = helloOf(options);
     this.helloFrame = toRawFrame(this.hello);
     refuseLargeHeader(this.helloFrame);
-    this.maxFrame = safeNumber(options.limits?.maxFrame ?? BigInt(DEFAULT_MAX_FRAME));
+    this.maxFrame = localMaxFrame(options.limits);
     this.state = { kind: "connecting", deadline: now + handshakeTimeout };
   }
 
@@ -501,6 +501,11 @@ function refuseLargeHeader(raw: RawFrame): void {
   if (raw.header.length > DEFAULT_HEADER_LIMITS.maxSize) {
     throw new EncodeError("frame_too_large", `header of ${raw.header.length} bytes is above 16 KiB`);
   }
+}
+
+/** The `max_frame` this side reads with HELLO `limits`, default {@link DEFAULT_MAX_FRAME}, as {@link safeNumber}. */
+export function localMaxFrame(limits: Limits | undefined): number {
+  return safeNumber(limits?.maxFrame ?? BigInt(DEFAULT_MAX_FRAME));
 }
 
 /** `value` as a number, clamped to 2^53 - 1: a bound that large is never the one that decides. */
