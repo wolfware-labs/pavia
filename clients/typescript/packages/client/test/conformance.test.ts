@@ -141,6 +141,12 @@ describe("client methods in client scripts", () => {
     expect(run.handled.map(({ event }) => event)).toEqual(["start"]);
     expect(run.connection?.closedWith).toMatchObject({ code: CloseCode.LIMIT_EXCEEDED, by: "local" });
   });
+
+  it("close at the NOTIFY byte bound with one handler started", async () => {
+    const run = await runClientScript(byId("client-notify-queue-bytes"));
+    expect(run.handled.map(({ event }) => event)).toEqual(["start"]);
+    expect(run.connection?.closedWith).toMatchObject({ code: CloseCode.LIMIT_EXCEEDED, by: "local" });
+  });
 });
 
 describe("the client runner", () => {

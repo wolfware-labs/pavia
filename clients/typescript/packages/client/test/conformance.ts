@@ -367,8 +367,13 @@ function helloOptions(header: Diag | undefined): Pick<ConnectOptions, "codecs" |
   const caps = texts(entry(header, Key.CAPS));
   const contract = entry(header, Key.CONTRACT);
   const maxCalls = entry(entry(header, Key.LIMITS), Key.MAX_CALLS);
+  const maxFrame = entry(entry(header, Key.LIMITS), Key.MAX_FRAME);
+  const limits = {
+    ...(maxCalls?.kind === "uint" ? { maxCalls: maxCalls.value } : {}),
+    ...(maxFrame?.kind === "uint" ? { maxFrame: maxFrame.value } : {}),
+  };
   return {
-    ...(maxCalls?.kind === "uint" ? { limits: { maxCalls: maxCalls.value } } : {}),
+    ...(Object.keys(limits).length === 0 ? {} : { limits }),
     ...(codecs === undefined ? {} : { codecs: codecs as Codec[] }),
     ...(caps === undefined ? {} : { caps }),
     ...(contract?.kind === "bytes" ? { contract: contract.value } : {}),
