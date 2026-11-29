@@ -3,8 +3,10 @@
  * dispatched to a synchronous handler (decode the arguments, run, encode RESULT), one whose handler
  * throws a StatusError (answered with ERROR through `errorFrame`), a CALL whose handler waits on
  * its signal stopped by CANCEL or by its deadline (answered CANCELLED or DEADLINE_EXCEEDED once the
- * handler settles), a CALL to an unregistered method (refused UNIMPLEMENTED before dispatch), a
- * NOTIFY run through the lane queue, and a burst of 10000 NOTIFYs queued at once and drained in
+ * handler settles), a CALL to an unregistered method (refused UNIMPLEMENTED before dispatch), one
+ * whose handler lets through the refusal of a call it makes (answered the generic INTERNAL), a
+ * NOTIFY run through the lane queue, one with 64 metadata entries, one to an unregistered method
+ * (logged once, then only looked up), and a burst of 10000 NOTIFYs queued at once and drained in
  * order. The registry is built with closures in the form generated code uses.
  *
  * They run from source under Vite's module runner, so the timings include its export getters (see
@@ -21,12 +23,26 @@ import {
   StatusCode,
   StatusError,
 } from "../src/index.js";
+import { Calls } from "../src/calls.js";
 import { Inbound, inboundOptions } from "../src/inbound.js";
 
 const CONFIRM: CallSignature = { method: "chat/confirm", params: ["string"], returns: "bool", types: {} };
 const DENY: CallSignature = { method: "chat/deny", params: ["string"], returns: "bool", types: {} };
 const WAIT: CallSignature = { method: "chat/wait", params: ["string"], returns: "bool", types: {} };
 const NOTICE: NotifySignature = { method: "chat/systemNotice", params: ["string"], types: {} };
+const RELAY: CallSignature = { method: "chat/relay", params: ["string"], returns: "bool", types: {} };
+const LOOKUP: CallSignature = { method: "users/lookup", params: [], returns: "bool", types: {} };
+
+const ended = new Calls({
+  codec: "cbor",
+  maxCalls: 1n,
+  lastStream: 0,
+  ended: true,
+  sequenced: false,
+  open: () => 0,
+  send: () => {},
+  now: () => 0,
+});
 
 let answered: (frame: Frame) => void = () => {};
 let noticed: () => void = () => {};
@@ -47,6 +63,7 @@ const handlers = new Handlers()
   .call(CONFIRM, (args) => impl.confirm(args[0] as string))
   .call(DENY, (args) => impl.deny(args[0] as string))
   .call(WAIT, (args, context) => impl.wait(args[0] as string, context.signal))
+  .call(RELAY, () => ended.call(LOOKUP, []))
   .notify(NOTICE, (args) => impl.systemNotice(args[0] as string));
 
 const inbound = new Inbound(
@@ -134,11 +151,40 @@ test("inbound/call/refused", async ({ bench }) => {
   }).run();
 });
 
+const RELAYED: Frame = { type: "CALL", method: "chat/relay", shape: 0n, data: ARGS };
+
+test("inbound/call/relayed", async ({ bench }) => {
+  await bench("inbound/call/relayed", async () => {
+    const done = erred(StatusCode.INTERNAL);
+    stream += 2;
+    inbound.receive(stream, RELAYED);
+    await done;
+  }).run();
+});
+
 test("inbound/notify/lane", async ({ bench }) => {
   await bench("inbound/notify/lane", async () => {
     const done = new Promise<void>((resolve) => (noticed = resolve));
     inbound.notify(NOTIFY);
     await done;
+  }).run();
+});
+
+const META: Notify = { ...NOTIFY, meta: new Map(Array.from({ length: 64 }, (_, i) => [`key-${i}`, "value"])) };
+
+test("inbound/notify/meta", async ({ bench }) => {
+  await bench("inbound/notify/meta", async () => {
+    const done = new Promise<void>((resolve) => (noticed = resolve));
+    inbound.notify(META);
+    await done;
+  }).run();
+});
+
+const UNKNOWN: Notify = { ...NOTIFY, method: "chat/missing" };
+
+test("inbound/notify/unknown", async ({ bench }) => {
+  await bench("inbound/notify/unknown", () => {
+    inbound.notify(UNKNOWN);
   }).run();
 });
 
