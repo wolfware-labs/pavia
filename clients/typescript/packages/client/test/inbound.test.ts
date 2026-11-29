@@ -9,6 +9,7 @@ import {
   encodeData,
   type Frame,
   Handlers,
+  type Meta,
   type Notify,
   type NotifyContext,
   type NotifySignature,
@@ -125,6 +126,17 @@ describe("inbound calls", () => {
     expect(seen).toEqual(["Delete?"]);
     expect([contexts[0]?.meta, contexts[0]?.deadline, contexts[0]?.signal.aborted]).toEqual([meta, 300, false]);
     expect(sent).toEqual([{ stream: 1, frame: { type: "RESULT", data: encodeData("bool", {}, true, "cbor") } }]);
+  });
+
+  it("hands the handler its own copy of the CALL's bytes metadata", async () => {
+    const message = new Uint8Array(4096).fill(7);
+    let context: CallContext | undefined;
+    const { inbound } = harness(new Handlers().call(CONFIRM, (_, c) => ((context = c), true)));
+    inbound.receive(1, call("chat/confirm", ["string"], ["x"], { meta: new Map([["k", message.subarray(10, 12)]]) }));
+    message.fill(0);
+    await flush();
+    const value = context?.meta?.get("k") as Uint8Array;
+    expect([value.buffer.byteLength, [...value]]).toEqual([2, [7, 7]]);
   });
 
   it("gives no deadline to a handler whose CALL carried none", async () => {
@@ -562,6 +574,29 @@ describe("inbound notifications", () => {
     frame.data.fill(0);
     await flush();
     expect(seen).toEqual(["abc"]);
+  });
+
+  it("keeps its own copy of a queued NOTIFY's bytes metadata", async () => {
+    const message = new Uint8Array(4096).fill(7);
+    const metas: (Meta | undefined)[] = [];
+    const { inbound } = harness(new Handlers().notify(NOTICE, (_, context) => void metas.push(context.meta)));
+    inbound.notify({ ...notify("chat/system_notice", ["abc"]), meta: new Map([["k", message.subarray(10, 12)]]) });
+    message.fill(0);
+    await flush();
+    const value = metas[0]?.get("k") as Uint8Array;
+    expect([value.buffer.byteLength, [...value]]).toEqual([2, [7, 7]]);
+  });
+
+  it("counts a waiting NOTIFY's metadata names and values in its bytes", () => {
+    const { inbound } = harness(new Handlers().notify(NOTICE, () => new Promise<void>(() => {})));
+    const frame = notify("chat/system_notice", ["x"]);
+    const meta = new Map<string, string | Uint8Array>([
+      ["k", new Uint8Array([1, 2])],
+      ["trace", "é€😀"],
+    ]);
+    inbound.notify({ ...frame, meta });
+    const metaBytes = 1 + 2 + 5 + (2 + 3 + 4);
+    expect(inbound.pendingNotifyBytes).toBe(NOTIFY_ENTRY_BYTES + frame.method.length + frame.data.length + metaBytes);
   });
 
   it("drops the queue and runs nothing more once the session ended", async () => {

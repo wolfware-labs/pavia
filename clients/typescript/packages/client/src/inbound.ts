@@ -5,7 +5,7 @@ import type { Call, CallError, Frame, Limits, Meta, Notify } from "./frames.js";
 import { Fifo } from "./fifo.js";
 import { type ClientMethod, findMethod, type Handlers } from "./handlers.js";
 import { DEFAULT_MAX_CALLS, localMaxFrame } from "./session.js";
-import { cutUtf8 } from "./utf8.js";
+import { cutUtf8, utf8Length } from "./utf8.js";
 
 /** How many notifications may wait for their handler when the options set no bound. */
 export const DEFAULT_MAX_PENDING_NOTIFICATIONS = 1000;
@@ -14,8 +14,8 @@ export const DEFAULT_MAX_PENDING_NOTIFICATIONS = 1000;
 export const DEFAULT_MAX_PENDING_NOTIFY_BYTES = 4 * 1024 * 1024;
 
 /**
- * The bytes each waiting notification counts on top of its method name and data, for what holding
- * it costs besides its bytes, so a burst of tiny notifications is bounded too.
+ * The bytes each waiting notification counts on top of its method name, data and metadata, for
+ * what holding it costs besides its bytes, so a burst of tiny notifications is bounded too.
  */
 export const NOTIFY_ENTRY_BYTES = 256;
 
@@ -41,8 +41,9 @@ export interface ClientMethodOptions {
    */
   readonly maxPendingNotifications?: number | undefined;
   /**
-   * How many bytes of waiting notifications are held, each counted as its method name and data
-   * plus {@link NOTIFY_ENTRY_BYTES}; at least the local `max_frame` plus
+   * How many bytes of waiting notifications are held, each counted as its method name, its data and
+   * its metadata names and values (UTF-8 bytes of text, the length of bytes) plus
+   * {@link NOTIFY_ENTRY_BYTES}; at least the local `max_frame` plus
    * {@link NOTIFY_ENTRY_BYTES}, so the largest NOTIFY this client reads fits. One more closes the
    * session with LIMIT_EXCEEDED. Default {@link DEFAULT_MAX_PENDING_NOTIFY_BYTES}, or that least
    * bound when it is larger.
@@ -212,13 +213,13 @@ export class Inbound {
       this.log(`pavia: NOTIFY to unknown method ${JSON.stringify(frame.method)}`);
       return "ignored";
     }
-    const size = NOTIFY_ENTRY_BYTES + frame.method.length + frame.data.length;
+    const size = NOTIFY_ENTRY_BYTES + frame.method.length + frame.data.length + metaBytes(frame.meta);
     const { maxPendingNotifications, maxPendingNotifyBytes } = this.options;
     const crowded = this.handling && this.queue.length >= maxPendingNotifications;
     if (crowded || this.queuedBytes + size > maxPendingNotifyBytes) {
       return "limit_exceeded";
     }
-    this.queue.push({ method, meta: frame.meta, data: frame.data.slice(), size });
+    this.queue.push({ method, meta: ownMeta(frame.meta), data: frame.data.slice(), size });
     this.queuedBytes += size;
     this.pump();
     return "handled";
@@ -264,7 +265,8 @@ export class Inbound {
       stopped: undefined,
     };
     this.running.set(stream, call);
-    this.host.defer(() => this.start(stream, call, args, frame.meta));
+    const meta = ownMeta(frame.meta);
+    this.host.defer(() => this.start(stream, call, args, meta));
   }
 
   private start(stream: number, call: Running, args: readonly unknown[], meta: Meta | undefined): void {
@@ -388,6 +390,21 @@ export class Inbound {
       return;
     }
   }
+}
+
+function metaBytes(meta: Meta | undefined): number {
+  let bytes = 0;
+  for (const [name, value] of meta ?? []) {
+    bytes += utf8Length(name) + (typeof value === "string" ? utf8Length(value) : value.length);
+  }
+  return bytes;
+}
+
+function ownMeta(meta: Meta | undefined): Meta | undefined {
+  if (meta === undefined) return undefined;
+  const own = new Map<string, string | Uint8Array>();
+  for (const [name, value] of meta) own.set(name, typeof value === "string" ? value : value.slice());
+  return own;
 }
 
 function errorFrame(code: StatusCode, msg: string): CallError {
