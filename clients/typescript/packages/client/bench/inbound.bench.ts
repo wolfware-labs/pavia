@@ -1,6 +1,7 @@
 /**
  * Benchmarks of the client as callee (spec 8.8, 9.1), run with `pnpm run bench`: a server CALL
- * dispatched to a synchronous handler (decode the arguments, run, encode RESULT) and a NOTIFY run
+ * dispatched to a synchronous handler (decode the arguments, run, encode RESULT), one whose handler
+ * throws a StatusError (answered with ERROR through `errorFrame`) and a NOTIFY run
  * through the lane queue. The registry is built with closures in the form generated code uses.
  *
  * They run from source under Vite's module runner, so the timings include its export getters (see
@@ -14,10 +15,13 @@ import {
   Handlers,
   type Notify,
   type NotifySignature,
+  StatusCode,
+  StatusError,
 } from "../src/index.js";
 import { Inbound, inboundOptions } from "../src/inbound.js";
 
 const CONFIRM: CallSignature = { method: "chat/confirm", params: ["string"], returns: "bool", types: {} };
+const DENY: CallSignature = { method: "chat/deny", params: ["string"], returns: "bool", types: {} };
 const NOTICE: NotifySignature = { method: "chat/systemNotice", params: ["string"], types: {} };
 
 let answered: () => void = () => {};
@@ -25,6 +29,9 @@ let noticed: () => void = () => {};
 
 const impl = {
   confirm: (prompt: string) => prompt.length > 0,
+  deny: (prompt: string): boolean => {
+    throw new StatusError(StatusCode.NOT_FOUND, `no answer to ${prompt}`);
+  },
   systemNotice: (text: string) => {
     if (text.length > 0) noticed();
   },
@@ -32,6 +39,7 @@ const impl = {
 
 const handlers = new Handlers()
   .call(CONFIRM, (args) => impl.confirm(args[0] as string))
+  .call(DENY, (args) => impl.deny(args[0] as string))
   .notify(NOTICE, (args) => impl.systemNotice(args[0] as string));
 
 const inbound = new Inbound(
@@ -39,7 +47,7 @@ const inbound = new Inbound(
     codec: "cbor",
     ended: false,
     send: (_stream: number, frame: Frame) => {
-      if (frame.type === "RESULT") answered();
+      if (frame.type === "RESULT" || frame.type === "ERROR") answered();
     },
     defer: (task) => task(),
     now: () => 0,
@@ -59,6 +67,17 @@ test("inbound/call/unary", async ({ bench }) => {
     const done = new Promise<void>((resolve) => (answered = resolve));
     stream += 2;
     inbound.receive(stream, CALL);
+    await done;
+  }).run();
+});
+
+const DENIED: Frame = { type: "CALL", method: "chat/deny", shape: 0n, data: ARGS };
+
+test("inbound/call/error", async ({ bench }) => {
+  await bench("inbound/call/error", async () => {
+    const done = new Promise<void>((resolve) => (answered = resolve));
+    stream += 2;
+    inbound.receive(stream, DENIED);
     await done;
   }).run();
 });
