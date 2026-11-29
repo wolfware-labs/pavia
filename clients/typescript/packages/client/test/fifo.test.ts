@@ -47,4 +47,16 @@ describe("Fifo", () => {
     expect(taken.slice(0, 4)).toEqual([0, 0.5, 1, 1.5]);
     expect([fifo.length, fifo.shift()]).toEqual([1000, 500]);
   });
+
+  it("keeps at most twice its length of backing items while it drains", () => {
+    const fifo = new Fifo<number>();
+    const backing = () => (fifo as unknown as { items: unknown[] }).items.length;
+    for (let n = 0; n < 10_000; n++) fifo.push(n);
+    let widest = 0;
+    while (fifo.length > 0) {
+      fifo.shift();
+      widest = Math.max(widest, backing() - 2 * fifo.length);
+    }
+    expect([widest <= 1, backing()]).toEqual([true, 0]);
+  });
 });
