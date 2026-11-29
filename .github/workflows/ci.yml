@@ -284,8 +284,14 @@ jobs:
             crates/pavia-codec/fuzz
       - name: Check the fuzz lockfiles are current
         run: |
-          cargo +nightly-2026-10-01 metadata --locked --format-version 1 --manifest-path crates/pavia-proto/fuzz/Cargo.toml > /dev/null
-          cargo +nightly-2026-10-01 metadata --locked --format-version 1 --manifest-path crates/pavia-codec/fuzz/Cargo.toml > /dev/null
+          rc=0
+          for manifest in crates/pavia-proto/fuzz/Cargo.toml crates/pavia-codec/fuzz/Cargo.toml; do
+            if ! cargo +nightly-2026-10-01 metadata --locked --format-version 1 --manifest-path "$manifest" > /dev/null; then
+              echo "::error file=${manifest%Cargo.toml}Cargo.lock::stale lockfile"
+              rc=1
+            fi
+          done
+          exit "$rc"
       - name: Fuzz the varint decoder for 10 minutes
         working-directory: crates/pavia-proto
         run: cargo +nightly-2026-10-01 fuzz run --target x86_64-unknown-linux-gnu varint_decode -- -max_total_time=600 -rss_limit_mb=8192 -malloc_limit_mb=512
