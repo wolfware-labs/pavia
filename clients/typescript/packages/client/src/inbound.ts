@@ -290,7 +290,6 @@ export class Inbound {
   private answer(stream: number, call: Running, outcome: Outcome): void {
     if (this.running.get(stream) !== call) return;
     this.running.delete(stream);
-    if (this.host.ended) return;
     const { method } = call.method.signature;
     let frame: Frame;
     try {
@@ -357,7 +356,7 @@ export class Inbound {
   }
 
   private runNext(): void {
-    const next = this.closed ? undefined : this.queue.shift();
+    const next = this.queue.shift();
     if (next === undefined) {
       this.busy = false;
       return;

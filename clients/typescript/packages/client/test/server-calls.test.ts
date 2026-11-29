@@ -161,6 +161,20 @@ describe("server calls over a connection", () => {
     expect(answers(ws, 1)).toEqual([]);
   });
 
+  it("log nothing and answer nothing for a handler that fails after the session ended", async () => {
+    const warn = vi.fn();
+    const { handlers } = app({
+      confirm: (_, c) =>
+        new Promise<boolean>((_, reject) => c.signal.addEventListener("abort", () => reject(new TypeError()))),
+    });
+    const { ws } = await establishedQuietly(GRANTED, { handlers, warn });
+    ws.receive(confirmCall("yes"), 1);
+    await vi.advanceTimersByTimeAsync(0);
+    ws.receive({ type: "CLOSE", code: 0n });
+    await vi.advanceTimersByTimeAsync(0);
+    expect([warn.mock.calls, answers(ws, 1)]).toEqual([[], []]);
+  });
+
   it("end with the peer's CLOSE that follows a refused CALL in the same message, sending nothing", async () => {
     const { connection, ws } = await establishedQuietly(GRANTED, { handlers: app().handlers });
     const closes = vi.fn();
