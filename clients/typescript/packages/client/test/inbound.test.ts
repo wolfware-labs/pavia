@@ -80,7 +80,7 @@ function notify(method: string, args: readonly unknown[], params: readonly Contr
 
 function metaSize(meta: Meta): number {
   let bytes = 0;
-  for (const [name, value] of meta) bytes += 64 + name.length + value.length;
+  for (const [name, value] of meta) bytes += NOTIFY_META_ENTRY_BYTES + name.length + value.length;
   return bytes;
 }
 
