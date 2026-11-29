@@ -1,6 +1,6 @@
 import { runInNewContext } from "node:vm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CloseCode, ConnectError, connect, type Ending } from "../src/index.js";
+import { type CallSignature, CloseCode, ConnectError, connect, type Ending } from "../src/index.js";
 import { established, FakeSocket, options, socket } from "./fake-socket.js";
 import { CONTRACT, concat, encodeError, HB, IDLE, message, welcome } from "./support.js";
 
@@ -13,6 +13,8 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
 });
+
+const PING: CallSignature = { method: "ping", params: [], returns: "unit", types: {} };
 
 describe("connect", () => {
   it("requests pavia.1, sends HELLO on open and resolves on WELCOME", async () => {
@@ -160,6 +162,41 @@ describe("connection", () => {
     connection.addEventListener("close", () => seen.push("close"));
     vi.advanceTimersByTime(0);
     expect(seen).toEqual(["frame one", "close"]);
+  });
+
+  it("ends the session and hands on no later frame when a frame listener closes it", async () => {
+    const { connection, ws } = await established();
+    vi.advanceTimersByTime(0);
+    const seen: string[] = [];
+    connection.addEventListener("frame", (event) => {
+      seen.push(`frame ${(event as CustomEvent<{ frame: { msg: string } }>).detail.frame.msg}`);
+      void connection.close(CloseCode.GOING_AWAY);
+    });
+    connection.addEventListener("close", () => seen.push("close"));
+    const goaway = (msg: string) => message({ type: "GOAWAY", code: 7n, msg });
+    ws.onmessage?.({ data: concat([goaway("one"), goaway("two")]).buffer });
+    expect(seen).toEqual(["frame one", "close"]);
+    expect(connection.closedWith).toMatchObject({ kind: "closed", code: CloseCode.GOING_AWAY, by: "local" });
+    expect([ws.sent.at(-1), ws.closedWith?.code]).toEqual([
+      { type: "CLOSE", code: BigInt(CloseCode.GOING_AWAY) },
+      4000 + CloseCode.GOING_AWAY,
+    ]);
+  });
+
+  it("sends a CALL a frame listener makes and goes on to the next frame", async () => {
+    const { connection, ws } = await established();
+    vi.advanceTimersByTime(0);
+    const seen: string[] = [];
+    connection.addEventListener("frame", (event) => {
+      const { msg } = (event as CustomEvent<{ frame: { msg: string } }>).detail.frame;
+      seen.push(`frame ${msg}`);
+      if (msg === "one") void connection.call(PING, []).catch(() => {});
+    });
+    const goaway = (msg: string) => message({ type: "GOAWAY", code: 7n, msg });
+    ws.onmessage?.({ data: concat([goaway("one"), goaway("two")]).buffer });
+    expect(seen).toEqual(["frame one", "frame two"]);
+    expect(ws.sentOn.at(-1)).toMatchObject({ stream: 2, frame: { type: "CALL", method: "ping" } });
+    expect(connection.closedWith).toBeUndefined();
   });
 
   it("finishes the handshake when the warn callback throws", async () => {

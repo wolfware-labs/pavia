@@ -6,7 +6,8 @@
  * timer. The socket is in memory, and each CALL message is encoded inside the timed run, since
  * every call needs a stream ID above the last. `connection/release/burst` connects with a WELCOME
  * message that also carries 5000 GOAWAY frames, held until {@link connect} resolves and then
- * dispatched as `frame` events.
+ * dispatched as `frame` events. `connection/receive/refused-burst` sends one message of 1000 CALLs to
+ * a method with no handler, to the last of the 1000 ERRORs sent back.
  *
  * They run from source under Vite's module runner, so the timings include its export getters (see
  * `data.bench.ts`). Use them to compare one branch with another on the same machine.
@@ -102,6 +103,22 @@ test("connection/receive/call", async ({ bench }) => {
     const done = new Promise<void>((resolve) => (sent = resolve));
     stream += 2;
     socket.deliver(message(CALL, stream));
+    await done;
+  }).run();
+  void connection.close();
+});
+
+const REFUSED = 1_000;
+const MISSING: Frame = { ...CALL, method: "chat/missing" };
+
+test("connection/receive/refused-burst", async ({ bench }) => {
+  const { connection, socket } = await established();
+  let stream = -1;
+  await bench("connection/receive/refused-burst", async () => {
+    let left = REFUSED;
+    const done = new Promise<void>((resolve) => (sent = () => void (--left === 0 && resolve())));
+    const burst = Array.from({ length: REFUSED }, () => message(MISSING, (stream += 2)));
+    socket.deliver(concat(burst));
     await done;
   }).run();
   void connection.close();

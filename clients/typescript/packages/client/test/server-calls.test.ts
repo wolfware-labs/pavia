@@ -186,6 +186,20 @@ describe("server calls over a connection", () => {
     expect([closes.mock.calls.length, answers(ws, 1), ws.closedWith?.code]).toEqual([1, [], 4000]);
   });
 
+  it("refuse 5000 CALLs of one message with one ERROR each, in stream order, and stay open", async () => {
+    const { connection, ws } = await establishedQuietly(GRANTED, { handlers: app().handlers });
+    const missing = { ...confirmCall("yes"), method: "chat/missing" };
+    const streams = Array.from({ length: 5000 }, (_, i) => 2 * i + 1);
+    const sent = ws.sentOn.length;
+    ws.onmessage?.({ data: concat(streams.map((stream) => message(missing, stream))).buffer });
+    const replies = ws.sentOn.slice(sent);
+    const refused = replies.filter(
+      ({ frame }) => frame.type === "ERROR" && frame.nx === true && frame.code === BigInt(StatusCode.UNIMPLEMENTED),
+    );
+    expect([replies.length, refused.length, connection.closedWith]).toEqual([5000, 5000, undefined]);
+    expect(replies.map(({ stream }) => stream)).toEqual(streams);
+  });
+
   it("close with LIMIT_EXCEEDED when more notifications wait than the bound allows", async () => {
     const { handlers } = app({ systemNotice: () => new Promise<void>(() => {}) });
     const { connection, ws } = await establishedQuietly({}, { handlers, maxPendingNotifications: 1 });

@@ -110,6 +110,7 @@ export class Connection extends EventTarget {
   private readonly calls: Calls;
   private readonly inbound: Inbound;
   private readonly deferred = new Fifo<() => void>();
+  private draining = false;
 
   /** @internal Built by {@link connect}. */
   constructor(
@@ -248,6 +249,17 @@ export class Connection extends EventTarget {
   }
 
   private drain(): void {
+    if (this.draining) return;
+    this.draining = true;
+    try {
+      this.drainOutputs();
+    } finally {
+      this.draining = false;
+    }
+    this.arm();
+  }
+
+  private drainOutputs(): void {
     for (let output = this.session.pollOutput(); output !== undefined; output = this.session.pollOutput()) {
       switch (output.kind) {
         case "transmit":
@@ -286,7 +298,6 @@ export class Connection extends EventTarget {
           break;
       }
     }
-    this.arm();
   }
 
   private route(stream: number, frame: Frame): void {
