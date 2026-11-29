@@ -607,7 +607,9 @@ describe("inbound options", () => {
       expect(() => inboundOptions({ maxPendingNotifications }, undefined)).toThrow(RangeError);
     }
     const floor = (1 << 20) + NOTIFY_ENTRY_BYTES;
-    expect(() => inboundOptions({ maxPendingNotifyBytes: floor - 1 }, undefined)).toThrow(RangeError);
+    expect(() => inboundOptions({ maxPendingNotifyBytes: floor - 1 }, undefined)).toThrow(
+      new RangeError(`maxPendingNotifyBytes ${floor - 1} is not an integer of at least max_frame + 256, ${floor}`),
+    );
     expect(() => inboundOptions({ maxPendingNotifyBytes: floor }, undefined)).not.toThrow();
     expect(() => inboundOptions({ maxPendingNotifyBytes: floor }, { maxFrame: 2n << 20n })).toThrow(RangeError);
   });

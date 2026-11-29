@@ -4,7 +4,9 @@
  * to the RESULT sent back, and one with a NOTIFY, to its handler's run. They cover the driver's
  * path around the inbound dispatcher: routing by stream, deferring the handler, and arming the
  * timer. The socket is in memory, and each CALL message is encoded inside the timed run, since
- * every call needs a stream ID above the last.
+ * every call needs a stream ID above the last. `connection/release/burst` connects with a WELCOME
+ * message that also carries 5000 GOAWAY frames, held until {@link connect} resolves and then
+ * dispatched as `frame` events.
  *
  * They run from source under Vite's module runner, so the timings include its export getters (see
  * `data.bench.ts`). Use them to compare one branch with another on the same machine.
@@ -20,7 +22,7 @@ import {
   type NotifySignature,
   type WebSocketLike,
 } from "../src/index.js";
-import { arrayBufferOf, message, welcome } from "../test/support.js";
+import { arrayBufferOf, concat, message, welcome } from "../test/support.js";
 
 const CONFIRM: CallSignature = { method: "chat/confirm", params: ["string"], returns: "bool", types: {} };
 const NOTICE: NotifySignature = { method: "chat/systemNotice", params: ["string"], types: {} };
@@ -72,6 +74,26 @@ async function established(): Promise<{ connection: Connection; socket: MemorySo
 const ARGS = encodeData({ tuple: ["string"] }, {}, ["Delete the room?"], "cbor");
 const CALL: Frame = { type: "CALL", method: "chat/confirm", shape: 0n, data: ARGS };
 const NOTIFY = message({ type: "NOTIFY", method: "chat/systemNotice", data: ARGS });
+
+const HELD = 5_000;
+const WELCOME_BURST = concat([
+  message(welcome({ hb: 600_000n, idle: 6_000_000n })),
+  ...Array.from({ length: HELD }, () => message({ type: "GOAWAY", code: 0n, msg: "" })),
+]);
+
+test("connection/release/burst", async ({ bench }) => {
+  await bench("connection/release/burst", async () => {
+    const pending = connect("ws://bench.test/rt", { WebSocket: MemorySocket });
+    const socket = MemorySocket.last as MemorySocket;
+    socket.protocol = "pavia.1";
+    socket.onopen?.({});
+    socket.deliver(WELCOME_BURST);
+    const connection = await pending;
+    let left = HELD;
+    await new Promise<void>((resolve) => connection.addEventListener("frame", () => void (--left === 0 && resolve())));
+    void connection.close();
+  }).run();
+});
 
 test("connection/receive/call", async ({ bench }) => {
   const { connection, socket } = await established();

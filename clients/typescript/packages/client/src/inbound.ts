@@ -77,7 +77,8 @@ export function inboundOptions(options: ClientMethodOptions, limits: Limits | un
   const floor = Math.min(Number.MAX_SAFE_INTEGER, localMaxFrame(limits) + NOTIFY_ENTRY_BYTES);
   const bytes = options.maxPendingNotifyBytes ?? Math.max(DEFAULT_MAX_PENDING_NOTIFY_BYTES, floor);
   if (!Number.isSafeInteger(bytes) || bytes < floor) {
-    throw new RangeError(`maxPendingNotifyBytes ${bytes} is not an integer of at least max_frame + 256, ${floor}`);
+    const least = `max_frame + ${NOTIFY_ENTRY_BYTES}, ${floor}`;
+    throw new RangeError(`maxPendingNotifyBytes ${bytes} is not an integer of at least ${least}`);
   }
   return {
     methods: options.handlers?.methods() ?? new Map(),

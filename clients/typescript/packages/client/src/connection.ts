@@ -3,6 +3,7 @@ import { type CallOptions, Calls, type CallSignature, type NotifyOptions, type N
 import { withServerCalls } from "./caps.js";
 import type { Codec } from "./data.js";
 import { CloseCode } from "./errors.js";
+import { Fifo } from "./fifo.js";
 import type { Frame, Welcome } from "./frames.js";
 import { type ClientMethodOptions, Inbound, type InboundOptions, inboundOptions } from "./inbound.js";
 import { isArrayBuffer } from "./realm.js";
@@ -103,12 +104,12 @@ export class Connection extends EventTarget {
   private welcomed: Welcome | undefined;
   private mismatch: ContractMismatch | undefined;
   private ending: Ending | undefined;
-  private held: Event[] | undefined;
+  private held: Fifo<Event> | undefined;
   private readonly closed: Promise<Ending>;
   private settleClosed: (ending: Ending) => void = () => {};
   private readonly calls: Calls;
   private readonly inbound: Inbound;
-  private readonly deferred: (() => void)[] = [];
+  private readonly deferred = new Fifo<() => void>();
 
   /** @internal Built by {@link connect}. */
   constructor(
@@ -265,7 +266,7 @@ export class Connection extends EventTarget {
           break;
         case "established":
           this.welcomed = output.welcome;
-          this.held = [];
+          this.held = new Fifo();
           if (this.mismatch !== undefined) {
             this.held.push(new CustomEvent("contractMismatch", { detail: this.mismatch }));
           }
@@ -311,7 +312,7 @@ export class Connection extends EventTarget {
   }
 
   private release(): void {
-    const held = this.held ?? [];
+    const held = this.held ?? new Fifo<Event>();
     const endedBefore = this.ending !== undefined;
     for (let event = held.shift(); event !== undefined; event = held.shift()) {
       if (!endedBefore && this.ending !== undefined && event.type === "frame") continue;

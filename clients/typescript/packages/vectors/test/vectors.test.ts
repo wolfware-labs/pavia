@@ -301,6 +301,7 @@ const CLIENT_ONLY = ["handlers", "disclose_internal_errors", "notify_queue"] as 
 function misplacedClientKeys(c: Json, client: boolean): string[] {
   return client ? [] : CLIENT_ONLY.filter((key) => c[key] !== undefined);
 }
+
 const METHOD_PATH = /^[A-Za-z_][A-Za-z0-9_]*\/[A-Za-z_][A-Za-z0-9_]*$/;
 
 describe("scripts", () => {
