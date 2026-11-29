@@ -90,6 +90,24 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
+function hostileName(): Error {
+  const fail = () => {
+    throw new Error("inspected");
+  };
+  return Object.create(Error.prototype, { name: { get: fail }, message: { get: fail } }) as Error;
+}
+
+function hostileProxy(): object {
+  return new Proxy(
+    {},
+    {
+      getPrototypeOf: () => {
+        throw new Error("inspected");
+      },
+    },
+  );
+}
+
 describe("inbound calls", () => {
   it("runs the handler with the decoded arguments and its context, and answers RESULT", async () => {
     const contexts: CallContext[] = [];
@@ -180,7 +198,35 @@ describe("inbound calls", () => {
       { code: StatusCode.INTERNAL, msg: "internal error", nx: false },
       { code: StatusCode.INTERNAL, msg: "internal error", nx: false },
     ]);
-    expect(warnings.join("\n")).not.toContain(SECRET);
+    expect(warnings).toEqual(["pavia: CALL chat/confirm failed: Error", "pavia: CALL chat/later failed: TypeError"]);
+  });
+
+  it("answers the generic INTERNAL for a thrown value that throws on inspection", async () => {
+    const rejections: unknown[] = [];
+    const listener = (reason: unknown) => void rejections.push(reason);
+    process.on("unhandledRejection", listener);
+    try {
+      const handlers = new Handlers()
+        .call(CONFIRM, () => {
+          throw hostileName();
+        })
+        .call({ ...CONFIRM, method: "chat/proxy" }, () => {
+          throw hostileProxy();
+        });
+      const { inbound, sent, warnings } = harness(handlers, { discloseInternalErrors: true });
+      inbound.receive(1, call("chat/confirm", ["string"], ["x"]));
+      inbound.receive(3, call("chat/proxy", ["string"], ["x"]));
+      await flush();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(sent.map((s) => ({ stream: s.stream, ...errorOf(s) }))).toMatchObject([
+        { stream: 1, code: StatusCode.INTERNAL, msg: "internal error", nx: false },
+        { stream: 3, code: StatusCode.INTERNAL, msg: "internal error", nx: false },
+      ]);
+      expect(warnings).toEqual(["pavia: CALL chat/confirm failed: object", "pavia: CALL chat/proxy failed: object"]);
+      expect(rejections).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", listener);
+    }
   });
 
   it("sends the exception's text, cut to 1024 bytes on a character boundary, when disclosing", async () => {
@@ -379,6 +425,32 @@ describe("inbound notifications", () => {
       "pavia: NOTIFY chat/system_notice failed: RangeError",
     ]);
     expect(sent).toEqual([]);
+  });
+
+  it("goes on past a thrown value that throws on inspection, with no unhandled rejection", async () => {
+    const rejections: unknown[] = [];
+    const listener = (reason: unknown) => void rejections.push(reason);
+    process.on("unhandledRejection", listener);
+    try {
+      const seen: unknown[] = [];
+      const handlers = new Handlers().notify(NOTICE, ([text]) => {
+        if (text === "name") throw hostileName();
+        if (text === "proxy") return Promise.reject(hostileProxy());
+        seen.push(text);
+        return undefined;
+      });
+      const { inbound, warnings } = harness(handlers);
+      for (const text of ["name", "proxy", "after"]) inbound.notify(notify("chat/system_notice", [text]));
+      await flush();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(warnings).toEqual([
+        "pavia: NOTIFY chat/system_notice failed: object",
+        "pavia: NOTIFY chat/system_notice failed: object",
+      ]);
+      expect([seen, rejections]).toEqual([["after"], []]);
+    } finally {
+      process.off("unhandledRejection", listener);
+    }
   });
 
   it("starts the next handler only after the previous one's promise settled", async () => {

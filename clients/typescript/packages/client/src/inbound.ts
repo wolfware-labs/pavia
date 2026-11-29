@@ -91,7 +91,7 @@ export interface InboundHost {
   defer(task: () => void): void;
   /** The monotonic clock, in milliseconds. */
   now(): number;
-  /** Logs a failure nobody answers. */
+  /** Logs a failed notification, or a server call answered INTERNAL: method and error class only. */
   warn(message: string): void;
 }
 
@@ -122,8 +122,10 @@ type Outcome = { readonly ok: true; readonly value: unknown } | { readonly ok: f
  * UNIMPLEMENTED; a notification method or a shape other than unary, INVALID_ARGUMENT; arguments
  * that do not decode, INVALID_ARGUMENT. Each of these is sent with `nx`. A CANCEL or the CALL's
  * deadline aborts the handler's signal, and CANCELLED or DEADLINE_EXCEEDED is answered once the
- * handler has settled; until the answer the call holds its `max_calls` slot. Every ERROR message
- * is cut to 1024 UTF-8 bytes, so text a refusal echoes or a handler throws never costs the code.
+ * handler has settled; until the answer the call holds its `max_calls` slot. A call answered
+ * INTERNAL on the handler's behalf is logged with the method and the error class, never the text.
+ * Every ERROR message is cut to 1024 UTF-8 bytes, so text a refusal echoes or a handler throws
+ * never costs the code.
  *
  * Notifications on a lane run one at a time in arrival order, the next after the previous
  * handler's promise settled (spec 9.2). They wait as raw bytes and decode when their handler
@@ -272,35 +274,45 @@ export class Inbound {
     if (this.running.get(stream) !== call) return;
     this.running.delete(stream);
     if (this.host.ended) return;
-    this.transmit(stream, this.answerOf(call, outcome));
+    const { method } = call.method.signature;
+    let frame: Frame;
+    try {
+      frame = this.answerOf(call, outcome);
+    } catch {
+      this.log(`pavia: CALL ${method} failed: ${errorClass(outcome.ok ? undefined : outcome.error)}`);
+      frame = errorFrame(StatusCode.INTERNAL, GENERIC);
+    }
+    this.transmit(stream, frame, method);
   }
 
   private answerOf(call: Running, outcome: Outcome): Frame {
     if (call.stopped !== undefined) return errorFrame(call.stopped.code, call.stopped.message);
     const { signature } = call.method;
+    const { method } = signature;
     if (outcome.ok) {
       try {
         return { type: "RESULT", data: encodeData(signature.returns, signature.types, outcome.value, this.host.codec) };
       } catch (error) {
-        return this.internal(error);
+        return this.internal(method, error);
       }
     }
     const { error } = outcome;
-    if (!(error instanceof StatusError)) return this.internal(error);
+    if (!(error instanceof StatusError)) return this.internal(method, error);
     let data: Uint8Array = new Uint8Array();
     if (error.detail !== undefined) {
-      if (signature.error === undefined) return this.internal(error);
+      if (signature.error === undefined) return this.internal(method, error);
       try {
         data = encodeData(signature.error, signature.types, error.detail, this.host.codec);
       } catch (failure) {
-        return this.internal(failure);
+        return this.internal(method, failure);
       }
     }
     const code = isErrorCode(error.code) ? error.code : StatusCode.INTERNAL;
     return { ...errorFrame(code, error.message), ...(error.meta === undefined ? {} : { meta: error.meta }), data };
   }
 
-  private internal(error: unknown): CallError {
+  private internal(method: string | undefined, error: unknown): CallError {
+    if (method !== undefined) this.log(`pavia: CALL ${method} failed: ${errorClass(error)}`);
     return errorFrame(StatusCode.INTERNAL, this.options.discloseInternalErrors ? disclosed(error) : GENERIC);
   }
 
@@ -308,7 +320,7 @@ export class Inbound {
     this.transmit(stream, { ...errorFrame(code, message), nx: true });
   }
 
-  private transmit(stream: number, frame: Frame): void {
+  private transmit(stream: number, frame: Frame, method?: string): void {
     try {
       this.host.send(stream, frame);
     } catch (error) {
@@ -316,7 +328,7 @@ export class Inbound {
       const fallback =
         error.kind === "frame_too_large"
           ? errorFrame(StatusCode.RESOURCE_EXHAUSTED, "the answer is larger than the server reads")
-          : this.internal(error);
+          : this.internal(method, error);
       this.host.send(stream, fallback);
     }
   }
@@ -377,5 +389,10 @@ function disclosed(error: unknown): string {
 }
 
 function errorClass(error: unknown): string {
-  return error instanceof Error ? error.name : typeof error;
+  try {
+    const name: unknown = error instanceof Error ? error.name : undefined;
+    return typeof name === "string" ? name : typeof error;
+  } catch {
+    return typeof error;
+  }
 }

@@ -39,7 +39,10 @@ export interface ConnectOptions extends SessionOptions, ClientMethodOptions {
   readonly WebSocket?: WebSocketConstructor | undefined;
   /** A monotonic clock in milliseconds. Default `performance.now`. */
   readonly now?: (() => number) | undefined;
-  /** Where the contract mismatch warning and failed notifications are logged. Default `console.warn`. */
+  /**
+   * Where the contract mismatch warning, failed notifications and server calls answered INTERNAL
+   * are logged. Default `console.warn`.
+   */
   readonly warn?: ((message: string) => void) | undefined;
 }
 

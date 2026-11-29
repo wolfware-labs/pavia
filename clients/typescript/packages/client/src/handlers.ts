@@ -20,7 +20,8 @@ export interface NotifyContext {
 
 /**
  * Answers a server call: the arguments decoded in contract order, and the value to return, or a
- * promise of it. A thrown {@link StatusError} is sent as given; anything else thrown is INTERNAL.
+ * promise of it. A thrown {@link StatusError} is sent as given; anything else thrown is INTERNAL,
+ * logged with the method and the error class.
  */
 export type CallHandler = (args: readonly unknown[], context: CallContext) => unknown;
 
