@@ -175,6 +175,15 @@ describe("server calls over a connection", () => {
     expect(FakeSocket.count).toBe(0);
   });
 
+  it("connect with a max_frame above the default byte bound, with and without handlers", () => {
+    const limits = { maxFrame: 8n << 20n };
+    for (const extra of [{ limits }, { limits, handlers: app().handlers }]) {
+      expect(() => connect("wss://example.test/rt", options(extra))).not.toThrow();
+    }
+    const small = options({ limits, maxPendingNotifyBytes: 4 << 20 });
+    expect(() => connect("wss://example.test/rt", small)).toThrow(RangeError);
+  });
+
   it("decode the arguments a generated handler receives", async () => {
     const seen: unknown[] = [];
     const { handlers } = app({ confirm: (prompt) => (seen.push(prompt), false) });

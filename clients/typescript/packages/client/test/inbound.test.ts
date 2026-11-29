@@ -472,4 +472,9 @@ describe("inbound options", () => {
     expect(() => inboundOptions({ maxPendingNotifyBytes: 1 << 20 }, undefined)).not.toThrow();
     expect(() => inboundOptions({ maxPendingNotifyBytes: 1 << 20 }, { maxFrame: 2n << 20n })).toThrow(RangeError);
   });
+
+  it("raises the default byte bound to a local max_frame above it", () => {
+    expect(inboundOptions({}, { maxFrame: 8n << 20n }).maxPendingNotifyBytes).toBe(8 << 20);
+    expect(inboundOptions({}, { maxFrame: 1n << 60n }).maxPendingNotifyBytes).toBe(Number.MAX_SAFE_INTEGER);
+  });
 });

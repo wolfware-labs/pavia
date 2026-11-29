@@ -34,7 +34,7 @@ export interface ClientMethodOptions {
   /**
    * How many bytes of waiting notifications (method name and data) are held; at least the local
    * `max_frame`. One more closes the session with LIMIT_EXCEEDED. Default
-   * {@link DEFAULT_MAX_PENDING_NOTIFY_BYTES}.
+   * {@link DEFAULT_MAX_PENDING_NOTIFY_BYTES}, or the local `max_frame` when that is larger.
    */
   readonly maxPendingNotifyBytes?: number | undefined;
 }
@@ -54,17 +54,18 @@ export interface InboundOptions {
  * later registration does not reach the connection.
  *
  * @throws RangeError for a `maxPendingNotifications` that is not a positive integer, or a
- * `maxPendingNotifyBytes` that is not an integer at least the local `max_frame`, so the largest
- * NOTIFY this client reads always fits.
+ * `maxPendingNotifyBytes` that is not an integer at least the local `max_frame` (read as at most
+ * 2^53 - 1), so the largest NOTIFY this client reads always fits.
  */
 export function inboundOptions(options: ClientMethodOptions, limits: Limits | undefined): InboundOptions {
   const count = options.maxPendingNotifications ?? DEFAULT_MAX_PENDING_NOTIFICATIONS;
   if (!Number.isSafeInteger(count) || count < 1) {
     throw new RangeError(`maxPendingNotifications ${count} is not a positive integer`);
   }
-  const bytes = options.maxPendingNotifyBytes ?? DEFAULT_MAX_PENDING_NOTIFY_BYTES;
-  const maxFrame = limits?.maxFrame ?? BigInt(DEFAULT_MAX_FRAME);
-  if (!Number.isSafeInteger(bytes) || BigInt(bytes) < maxFrame) {
+  const local = limits?.maxFrame ?? BigInt(DEFAULT_MAX_FRAME);
+  const maxFrame = local > BigInt(Number.MAX_SAFE_INTEGER) ? Number.MAX_SAFE_INTEGER : Number(local);
+  const bytes = options.maxPendingNotifyBytes ?? Math.max(DEFAULT_MAX_PENDING_NOTIFY_BYTES, maxFrame);
+  if (!Number.isSafeInteger(bytes) || bytes < maxFrame) {
     throw new RangeError(`maxPendingNotifyBytes ${bytes} is not an integer of at least max_frame ${maxFrame}`);
   }
   return {
