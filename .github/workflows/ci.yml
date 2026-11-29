@@ -30,14 +30,24 @@ jobs:
           toolchain: stable
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Check the fuzz lockfiles are current
+        run: |
+          rc=0
+          for manifest in crates/*/fuzz/Cargo.toml; do
+            if ! cargo metadata --locked --format-version 1 --manifest-path "$manifest" > /dev/null; then
+              echo "::error file=${manifest%Cargo.toml}Cargo.lock::stale lockfile: refresh it as CONTRIBUTING.md says"
+              rc=1
+            fi
+          done
+          exit "$rc"
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test
-        run: cargo test --workspace
+        run: cargo test --workspace --locked
       - name: Docs
-        run: cargo doc --workspace --no-deps
+        run: cargo doc --workspace --no-deps --locked
         env:
           RUSTDOCFLAGS: -D warnings
       - name: Crate dependency rules
