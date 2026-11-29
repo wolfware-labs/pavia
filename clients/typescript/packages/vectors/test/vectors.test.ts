@@ -297,9 +297,18 @@ describe("header vectors", () => {
 });
 
 const CLIENT_ONLY = ["handlers", "disclose_internal_errors", "notify_queue"] as const;
+
+function misplacedClientKeys(c: Json, client: boolean): string[] {
+  return client ? [] : CLIENT_ONLY.filter((key) => c[key] !== undefined);
+}
 const METHOD_PATH = /^[A-Za-z_][A-Za-z0-9_]*\/[A-Za-z_][A-Za-z0-9_]*$/;
 
 describe("scripts", () => {
+  it("refuse a server script carrying handlers", () => {
+    const c = { id: "server-with-handlers", handlers: { "chat/confirm": { kind: "call" } }, steps: [] };
+    expect([misplacedClientKeys(c, false), misplacedClientKeys(c, true)]).toEqual([["handlers"], []]);
+  });
+
   it("include client scripts", () => {
     expect(cases("scripts").some((x) => x.client)).toBe(true);
   });
@@ -310,9 +319,7 @@ describe("scripts", () => {
       const steps = c.steps as Json[];
       const hello = steps[0]?.send as Json | undefined;
       if (client) expect(hello?.type, `${ctx}: the first step is a send of HELLO`).toBe(1);
-      for (const key of CLIENT_ONLY) {
-        if (!client) expect(c[key], `${ctx}: ${key} belongs to client scripts`).toBeUndefined();
-      }
+      expect(misplacedClientKeys(c, client), `${ctx}: these belong to client scripts`).toEqual([]);
       for (const [method, handler] of Object.entries((c.handlers ?? {}) as Record<string, Json>)) {
         expect(method, `${ctx}: handler ${method} is a service/method path`).toMatch(METHOD_PATH);
         if (typeof handler.returns === "string") {

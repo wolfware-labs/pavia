@@ -208,11 +208,8 @@ fn scripts_parse_and_captures_resolve() {
         "{ctx}: the first step is a send of HELLO"
       );
     }
-    for key in ["handlers", "disclose_internal_errors", "notify_queue"] {
-      if concrete != "expect" {
-        assert!(case.get(key).is_none(), "{ctx}: {key} belongs to client scripts");
-      }
-    }
+    let misplaced = misplaced_client_keys(&case, concrete == "expect");
+    assert!(misplaced.is_empty(), "{ctx}: {misplaced:?} belong to client scripts");
     if let Some(handlers) = case.get("handlers").and_then(Json::as_object) {
       for (method, handler) in handlers {
         assert!(is_method_path(method), "{ctx}: handler {method} is a service/method path");
@@ -279,6 +276,25 @@ fn scripts_parse_and_captures_resolve() {
       );
     }
   }
+}
+
+/// The keys of `case` that only a client script may carry, when `case` is not one.
+fn misplaced_client_keys(case: &Json, client: bool) -> Vec<&'static str> {
+  ["handlers", "disclose_internal_errors", "notify_queue"]
+    .into_iter()
+    .filter(|key| !client && case.get(key).is_some())
+    .collect()
+}
+
+#[test]
+fn a_server_script_carrying_handlers_is_refused() {
+  let case = serde_json::json!({
+    "id": "server-with-handlers",
+    "handlers": {"chat/confirm": {"kind": "call", "params": [], "returns": "true"}},
+    "steps": [],
+  });
+  assert_eq!(misplaced_client_keys(&case, false), ["handlers"]);
+  assert!(misplaced_client_keys(&case, true).is_empty());
 }
 
 fn is_method_path(path: &str) -> bool {
