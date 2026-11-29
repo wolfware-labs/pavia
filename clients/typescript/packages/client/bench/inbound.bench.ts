@@ -1,8 +1,9 @@
 /**
  * Benchmarks of the client as callee (spec 8.8, 9.1), run with `pnpm run bench`: a server CALL
  * dispatched to a synchronous handler (decode the arguments, run, encode RESULT), one whose handler
- * throws a StatusError (answered with ERROR through `errorFrame`), a NOTIFY run
- * through the lane queue, and a burst of 10000 NOTIFYs queued at once and drained in order. The registry is built with closures in the form generated code uses.
+ * throws a StatusError (answered with ERROR through `errorFrame`), a NOTIFY run through the lane
+ * queue, and a burst of 10000 NOTIFYs queued at once and drained in order. The registry is built
+ * with closures in the form generated code uses.
  *
  * They run from source under Vite's module runner, so the timings include its export getters (see
  * `data.bench.ts`). Use them to compare one branch with another on the same machine.

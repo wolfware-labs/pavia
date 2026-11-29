@@ -256,7 +256,8 @@ describe("server calls over a connection", () => {
     await new Promise((resolve) => REAL_IMMEDIATE(resolve));
     process.off("unhandledRejection", rejections);
     expect(answers(ws, 1)).toMatchObject([{ type: "ERROR", code: BigInt(StatusCode.INTERNAL), msg: "internal error" }]);
-    expect([warn.mock.calls, rejections.mock.calls.length]).toEqual([[["pavia: CALL chat/confirm failed: TypeError"]], 0]);
+    const warned = [["pavia: CALL chat/confirm failed: TypeError"]];
+    expect([warn.mock.calls, rejections.mock.calls.length]).toEqual([warned, 0]);
   });
 
   it("refuse queue bounds below max_frame before opening a socket", () => {
