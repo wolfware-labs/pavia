@@ -4,6 +4,7 @@ import {
   type CallSignature,
   CloseCode,
   connect,
+  type Connection,
   decodeData,
   encodeData,
   type Frame,
@@ -363,5 +364,62 @@ describe("server calls over a connection", () => {
     await vi.advanceTimersByTimeAsync(0);
     const [answer] = answers(ws, 1) as Extract<Frame, { type: "RESULT" }>[];
     expect([seen, decodeData("bool", {}, answer?.data ?? new Uint8Array(), "cbor")]).toEqual([["Delete?"], false]);
+  });
+});
+
+describe("errors a server-call handler lets through", () => {
+  const ASK: CallSignature = { method: "chat/ask", params: [], returns: "bool", error: "string", types: {} };
+  const LOOKUP: CallSignature = { method: "users/lookup", params: [], returns: "bool", error: "string", types: {} };
+  const SECRET = "secret path";
+  const received: Frame = {
+    type: "ERROR",
+    code: BigInt(StatusCode.NOT_FOUND),
+    msg: SECRET,
+    meta: new Map([["trace", SECRET]]),
+    data: encodeData("string", {}, SECRET, "cbor"),
+  };
+
+  async function relay(run: (connection: Connection) => Promise<unknown>, extra = {}) {
+    const warn = vi.fn();
+    const holder: { connection?: Connection } = {};
+    const handlers = new Handlers().call(ASK, () => run(holder.connection as Connection));
+    const { connection, ws } = await establishedQuietly(GRANTED, { handlers, warn, ...extra });
+    holder.connection = connection;
+    ws.receive({ type: "CALL", method: "chat/ask", shape: 0n, data: encodeData({ tuple: [] }, {}, [], "cbor") }, 1);
+    await vi.advanceTimersByTimeAsync(0);
+    if (answers(ws, 2).length !== 0) ws.receive(received, 2);
+    await vi.advanceTimersByTimeAsync(0);
+    return { answer: answers(ws, 1), warn };
+  }
+
+  const generic = [{ type: "ERROR", code: BigInt(StatusCode.INTERNAL), msg: "internal error", data: new Uint8Array() }];
+
+  it("answer the generic INTERNAL for an ERROR received on a call the handler made", async () => {
+    const { answer, warn } = await relay((connection) => connection.call(LOOKUP, []));
+    expect(answer).toEqual(generic);
+    expect(warn.mock.calls).toEqual([["pavia: CALL chat/ask failed: StatusError"]]);
+  });
+
+  it("answer the generic INTERNAL for a call this client refused to send", async () => {
+    const { answer } = await relay((connection) => connection.call(LOOKUP, ["extra"]));
+    expect(answer).toEqual(generic);
+  });
+
+  it("send a StatusError the handler throws of its own as given", async () => {
+    const { answer } = await relay(async (connection) => {
+      try {
+        return await connection.call(LOOKUP, []);
+      } catch (error) {
+        const { code, message } = error as StatusError;
+        throw new StatusError(code, `lookup: ${message}`, { detail: "gone" });
+      }
+    });
+    const data = encodeData("string", {}, "gone", "cbor");
+    expect(answer).toEqual([{ type: "ERROR", code: BigInt(StatusCode.NOT_FOUND), msg: `lookup: ${SECRET}`, data }]);
+  });
+
+  it("disclose only the received message, with no metadata or detail, under discloseInternalErrors", async () => {
+    const { answer } = await relay((connection) => connection.call(LOOKUP, []), { discloseInternalErrors: true });
+    expect(answer).toEqual([{ type: "ERROR", code: BigInt(StatusCode.INTERNAL), msg: SECRET, data: new Uint8Array() }]);
   });
 });

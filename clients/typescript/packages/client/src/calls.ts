@@ -99,6 +99,26 @@ export function earliestDeadline(calls: Iterable<{ readonly deadlineAt: number |
   return at;
 }
 
+/**
+ * The {@link StatusError}s this runtime built for an outgoing call or notification: a received
+ * ERROR, a refusal before sending, a cancel, a passed deadline, an ended session, an answer that
+ * does not decode. A WeakSet, not a field, so an application cannot mark or unmark an error by hand.
+ */
+const OUTGOING_FAILURES = new WeakSet<StatusError>();
+
+/**
+ * Whether `error` is a {@link StatusError} this runtime built for an outgoing call or notification,
+ * not one the application made: a server-call handler that lets it through answers INTERNAL.
+ */
+export function isOutgoingFailure(error: unknown): boolean {
+  return error instanceof StatusError && OUTGOING_FAILURES.has(error);
+}
+
+function outgoingFailure(error: StatusError): StatusError {
+  OUTGOING_FAILURES.add(error);
+  return error;
+}
+
 interface Pending {
   readonly signature: CallSignature;
   readonly resolve: (value: unknown) => void;
@@ -322,7 +342,7 @@ export class Calls {
 
   private settle(call: Pending, error: StatusError): void {
     call.settled = true;
-    call.reject(error);
+    call.reject(outgoingFailure(error));
   }
 }
 
@@ -337,7 +357,7 @@ function nameText(name: unknown): string {
 
 /** A call or notification refused before anything was sent: `nx` is true. */
 function refusal(code: StatusCode, message: string, cause?: unknown): StatusError {
-  return new StatusError(code, message, { nx: true, cause });
+  return outgoingFailure(new StatusError(code, message, { nx: true, cause }));
 }
 
 /** `input` as a {@link Meta}, `undefined` when absent, or why it is not metadata. */

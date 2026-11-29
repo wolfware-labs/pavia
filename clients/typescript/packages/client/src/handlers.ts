@@ -24,7 +24,11 @@ export interface NotifyContext {
  * the method's error type), never with `nx`, and with INTERNAL in place of a code an ERROR may not
  * carry. One whose detail has no error type or does not encode, or whose metadata does not
  * encode, and anything else thrown, is the generic INTERNAL, logged with the method and the error
- * class.
+ * class. So is a StatusError this client built for a call or notification the handler made (an
+ * ERROR the server sent, a refusal before sending, a cancel, a deadline, the session's end) and
+ * let through: to pass its code on, throw a new StatusError. With `discloseInternalErrors`, such
+ * an error's message is sent as the INTERNAL text, as any unexpected exception's, never its
+ * metadata or detail.
  */
 export type CallHandler = (args: readonly unknown[], context: CallContext) => unknown;
 

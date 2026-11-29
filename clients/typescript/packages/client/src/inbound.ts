@@ -1,4 +1,4 @@
-import { type Delivery, earliestDeadline, UNARY } from "./calls.js";
+import { type Delivery, earliestDeadline, isOutgoingFailure, UNARY } from "./calls.js";
 import { type Codec, decodeData, encodeData } from "./data.js";
 import { DataError, EncodeError, isErrorCode, StatusCode, StatusError } from "./errors.js";
 import type { Call, CallError, Frame, Limits, Meta, Notify } from "./frames.js";
@@ -42,7 +42,8 @@ export interface ClientMethodOptions {
   readonly handlers?: Handlers | undefined;
   /**
    * Send an unexpected exception's text, cut to 1024 bytes, as the INTERNAL message instead of
-   * "internal error" (spec 8.4). For development only. Default false.
+   * "internal error" (spec 8.4), the message of a call failure a handler lets through included
+   * ({@link CallHandler}). For development only. Default false.
    */
   readonly discloseInternalErrors?: boolean | undefined;
   /**
@@ -335,7 +336,7 @@ export class Inbound {
       }
     }
     const { error } = outcome;
-    if (!(error instanceof StatusError)) return this.internal(method, error);
+    if (!(error instanceof StatusError) || isOutgoingFailure(error)) return this.internal(method, error);
     let data: Uint8Array = new Uint8Array();
     if (error.detail !== undefined) {
       if (signature.error === undefined) return this.internal(method, error);
