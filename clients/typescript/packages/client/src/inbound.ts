@@ -129,9 +129,11 @@ type Outcome = { readonly ok: true; readonly value: unknown } | { readonly ok: f
  *
  * A CALL is checked as spec 8.2 orders it: past HELLO `max_calls`, RESOURCE_EXHAUSTED; no handler,
  * UNIMPLEMENTED; a notification method or a shape other than unary, INVALID_ARGUMENT; arguments
- * that do not decode, INVALID_ARGUMENT. Each of these is sent with `nx`. A CANCEL or the CALL's
- * deadline aborts the handler's signal, and CANCELLED or DEADLINE_EXCEEDED is answered once the
- * handler has settled; until the answer the call holds its `max_calls` slot. A call answered
+ * that do not decode, INVALID_ARGUMENT. After these, a CALL whose `deadline` is 0, which leaves
+ * no time on receipt (spec 8.6), is answered DEADLINE_EXCEEDED and its handler never starts. Each
+ * of these is sent with `nx`. A CANCEL or the CALL's deadline aborts the handler's signal, and
+ * CANCELLED or DEADLINE_EXCEEDED is answered once the handler has settled; until the answer the
+ * call holds its `max_calls` slot. A call answered
  * INTERNAL on the handler's behalf is logged with the method and the error class, never the text.
  * Every ERROR message is cut to 1024 UTF-8 bytes, and one with a lone surrogate, which has no
  * UTF-8 form, is sent empty, so text a refusal echoes or a handler throws never costs the code.
@@ -250,6 +252,9 @@ export class Inbound {
     } catch (error) {
       if (!(error instanceof DataError)) throw error;
       return this.refuse(stream, StatusCode.INVALID_ARGUMENT, `the arguments do not decode: ${error.message}`);
+    }
+    if (frame.deadline === 0n) {
+      return this.refuse(stream, StatusCode.DEADLINE_EXCEEDED, "the call arrived with no time left");
     }
     const call: Running = {
       method,

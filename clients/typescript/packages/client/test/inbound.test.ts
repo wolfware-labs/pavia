@@ -148,12 +148,30 @@ describe("inbound calls", () => {
       [call("chat/confirm", ["string"], ["x"], { shape: 1n }), StatusCode.INVALID_ARGUMENT],
       [call("chat/confirm", ["string", "string"], ["x", "y"]), StatusCode.INVALID_ARGUMENT],
       [call("chat/confirm", ["u8"], [7]), StatusCode.INVALID_ARGUMENT],
+      [call("chat/missing", ["string"], ["x"], { deadline: 0n }), StatusCode.UNIMPLEMENTED],
+      [call("chat/confirm", ["u8"], [7], { deadline: 0n }), StatusCode.INVALID_ARGUMENT],
+      [call("chat/confirm", ["string"], ["x"], { deadline: 0n }), StatusCode.DEADLINE_EXCEEDED],
     ];
     refused.forEach(([frame], index) => expect(inbound.receive(2 * index + 1, frame)).toBe("handled"));
     await flush();
     expect(runs).toBe(0);
-    expect(sent.map(({ stream }) => stream)).toEqual([1, 3, 5, 7, 9, 11]);
+    expect(sent.map(({ stream }) => stream)).toEqual([1, 3, 5, 7, 9, 11, 13, 15, 17]);
     expect(sent.map((s) => [errorOf(s).code, errorOf(s).nx])).toEqual(refused.map(([, code]) => [code, true]));
+  });
+
+  it("never starts a handler whose CALL has no time left on receipt, and runs one with 1 ms", async () => {
+    const deadlines: (number | undefined)[] = [];
+    const handlers = new Handlers().call(CONFIRM, (_, context) => (deadlines.push(context.deadline), true));
+    const { inbound, sent } = harness(handlers, { maxCalls: 1n });
+    inbound.receive(1, call("chat/confirm", ["string"], ["x"], { deadline: 0n }));
+    expect([errorOf(sent[0]).code, errorOf(sent[0]).nx, errorOf(sent[0]).msg]).toEqual([
+      StatusCode.DEADLINE_EXCEEDED,
+      true,
+      "the call arrived with no time left",
+    ]);
+    inbound.receive(3, call("chat/confirm", ["string"], ["x"], { deadline: 1n }));
+    await flush();
+    expect([deadlines, sent.map(({ frame }) => frame.type)]).toEqual([[1], ["ERROR", "RESULT"]]);
   });
 
   it("finds no handler for names an object would inherit", async () => {
