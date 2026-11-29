@@ -12,8 +12,8 @@ export const DEFAULT_MAX_PENDING_NOTIFICATIONS = 1000;
 /** How many bytes of notifications (method and data) may wait for their handler by default: 4 MiB. */
 export const DEFAULT_MAX_PENDING_NOTIFY_BYTES = 4 * 1024 * 1024;
 
-/** The longest exception text sent when internal errors are disclosed, in UTF-8 bytes. */
-const MAX_DISCLOSED_BYTES = 1024;
+/** The longest ERROR message this client sends, in UTF-8 bytes; longer text is cut. */
+const MAX_MESSAGE_BYTES = 1024;
 
 const GENERIC = "internal error";
 
@@ -122,13 +122,14 @@ type Outcome = { readonly ok: true; readonly value: unknown } | { readonly ok: f
  * UNIMPLEMENTED; a notification method or a shape other than unary, INVALID_ARGUMENT; arguments
  * that do not decode, INVALID_ARGUMENT. Each of these is sent with `nx`. A CANCEL or the CALL's
  * deadline aborts the handler's signal, and CANCELLED or DEADLINE_EXCEEDED is answered once the
- * handler has settled; until the answer the call holds its `max_calls` slot.
+ * handler has settled; until the answer the call holds its `max_calls` slot. Every ERROR message
+ * is cut to 1024 UTF-8 bytes, so text a refusal echoes or a handler throws never costs the code.
  *
  * Notifications on a lane run one at a time in arrival order, the next after the previous
  * handler's promise settled (spec 9.2). They wait as raw bytes and decode when their handler
  * starts. The bytes waiting are bounded at all times; the count only while a handler has started
- * and not settled, so a burst a fast handler drains is not refused for its length. Failures are logged with the method and the error class,
- * never the arguments, and nothing is sent (spec 9.1).
+ * and not settled, so a burst a fast handler drains is not refused for its length. Failures are
+ * logged with the method and the error class, never the arguments, and nothing is sent (spec 9.1).
  */
 export class Inbound {
   private readonly running = new Map<number, Running>();
@@ -363,13 +364,13 @@ export class Inbound {
 }
 
 function errorFrame(code: StatusCode, msg: string): CallError {
-  return { type: "ERROR", code: BigInt(code), msg, data: new Uint8Array() };
+  return { type: "ERROR", code: BigInt(code), msg: cutUtf8(msg, MAX_MESSAGE_BYTES) ?? msg, data: new Uint8Array() };
 }
 
 function disclosed(error: unknown): string {
   try {
     const text = error instanceof Error ? error.message : String(error);
-    return cutUtf8(text, MAX_DISCLOSED_BYTES) ?? GENERIC;
+    return cutUtf8(text, MAX_MESSAGE_BYTES) ?? GENERIC;
   } catch {
     return GENERIC;
   }

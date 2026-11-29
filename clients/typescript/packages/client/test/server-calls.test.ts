@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   type CallContext,
+  type CallSignature,
   CloseCode,
   connect,
   decodeData,
@@ -8,6 +9,7 @@ import {
   type Frame,
   Handlers,
   StatusCode,
+  StatusError,
 } from "../src/index.js";
 import { type ChatHandlers, chatHandlers } from "./client-methods.js";
 import { establishedQuietly, FakeSocket, options, socket } from "./fake-socket.js";
@@ -177,6 +179,28 @@ describe("server calls over a connection", () => {
     ws.onmessage?.({ data: concat(burst).buffer });
     await vi.advanceTimersByTimeAsync(0);
     expect([log.length, log.at(-1), connection.closedWith]).toEqual([1001, "notice n1000", undefined]);
+  });
+
+  it("keep the code and nx of an answer whose message echoes long text, cut to 1024 bytes", async () => {
+    const tags: CallSignature = { method: "chat/tags", params: [{ map: "string" }], returns: "bool", types: {} };
+    const handlers = new Handlers()
+      .call(tags, () => true)
+      .call({ ...tags, method: "chat/find" }, () => {
+        throw new StatusError(StatusCode.NOT_FOUND, "m".repeat(20000));
+      });
+    const { ws } = await establishedQuietly(GRANTED, { handlers });
+    const key = new Uint8Array([0x79, 0x4e, 0x20, ...new TextEncoder().encode("k".repeat(20000))]);
+    const data = concat([Uint8Array.of(0x81, 0xa2), key, Uint8Array.of(0x61, 0x61), key, Uint8Array.of(0x61, 0x62)]);
+    ws.receive({ type: "CALL", method: "chat/tags", shape: 0n, data }, 1);
+    const empty = encodeData({ tuple: [{ map: "string" }] }, {}, [new Map()], "cbor");
+    ws.receive({ type: "CALL", method: "chat/find", shape: 0n, data: empty }, 3);
+    await vi.advanceTimersByTimeAsync(0);
+    const errors = [1, 3].map((stream) => answers(ws, stream)[0] as Extract<Frame, { type: "ERROR" }>);
+    expect(errors.map((e) => [e.code, e.nx ?? false, new TextEncoder().encode(e.msg).length <= 1024])).toEqual([
+      [BigInt(StatusCode.INVALID_ARGUMENT), true, true],
+      [BigInt(StatusCode.NOT_FOUND), false, true],
+    ]);
+    expect(errors[1]?.msg).toBe("m".repeat(1024));
   });
 
   it("refuse queue bounds below max_frame before opening a socket", () => {
