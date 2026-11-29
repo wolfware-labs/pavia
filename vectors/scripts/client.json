@@ -437,11 +437,11 @@
     {
       "id": "client-notify-queue-bytes",
       "spec": ["9.1", "9.2", "4.1"],
-      "note": "With max_frame and the byte bound both at 64 KiB and a handler that never settles, one 33021-byte NOTIFY (method and data) fits behind the first, and a second one passes the bound: the client closes with LIMIT_EXCEEDED.",
+      "note": "With max_frame at 64 KiB, the byte bound at its least, 64 KiB plus 256, and a handler that never settles, one NOTIFY of 33021 bytes of method and data, counted as 33277 with the 256 of its entry, fits behind the first, and a second one passes the bound: the client closes with LIMIT_EXCEEDED.",
       "binding": "ws",
       "codec": "cbor",
       "handlers": {"chat/systemNotice": {"kind": "notify", "params": ["string"], "hangs": true}},
-      "notify_queue": {"max_bytes": 65536},
+      "notify_queue": {"max_bytes": 65792},
       "steps": [
         {"send": {"stream": 0, "type": 1, "name": "HELLO", "header": "{14: [1], 16: [\"cbor\"], 18: [\"calls\", \"server-calls\"], 21: {49: 65536, ...}, ...}", "data": null}},
         {"expect": {"stream": 0, "type": 2, "name": "WELCOME", "header": "{15: 1, 17: \"cbor\", 18: [\"calls\", \"server-calls\"], 19: \"s_test\", 21: {40: 262144, 48: 100, 49: 1048576, 50: 256, 51: 1100}, 22: 15000, 23: 45000}", "data": null}},

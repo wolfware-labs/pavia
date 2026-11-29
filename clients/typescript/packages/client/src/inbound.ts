@@ -10,8 +10,14 @@ import { cutUtf8 } from "./utf8.js";
 /** How many notifications may wait for their handler when the options set no bound. */
 export const DEFAULT_MAX_PENDING_NOTIFICATIONS = 1000;
 
-/** How many bytes of notifications (method and data) may wait for their handler by default: 4 MiB. */
+/** How many bytes of notifications may wait for their handler by default: 4 MiB. */
 export const DEFAULT_MAX_PENDING_NOTIFY_BYTES = 4 * 1024 * 1024;
+
+/**
+ * The bytes each waiting notification counts on top of its method name and data, for what holding
+ * it costs besides its bytes, so a burst of tiny notifications is bounded too.
+ */
+export const NOTIFY_ENTRY_BYTES = 256;
 
 /** The longest ERROR message this client sends, in UTF-8 bytes; longer text is cut. */
 const MAX_MESSAGE_BYTES = 1024;
@@ -35,9 +41,11 @@ export interface ClientMethodOptions {
    */
   readonly maxPendingNotifications?: number | undefined;
   /**
-   * How many bytes of waiting notifications (method name and data) are held; at least the local
-   * `max_frame`. One more closes the session with LIMIT_EXCEEDED. Default
-   * {@link DEFAULT_MAX_PENDING_NOTIFY_BYTES}, or the local `max_frame` when that is larger.
+   * How many bytes of waiting notifications are held, each counted as its method name and data
+   * plus {@link NOTIFY_ENTRY_BYTES}; at least the local `max_frame` plus
+   * {@link NOTIFY_ENTRY_BYTES}, so the largest NOTIFY this client reads fits. One more closes the
+   * session with LIMIT_EXCEEDED. Default {@link DEFAULT_MAX_PENDING_NOTIFY_BYTES}, or that least
+   * bound when it is larger.
    */
   readonly maxPendingNotifyBytes?: number | undefined;
 }
@@ -57,18 +65,19 @@ export interface InboundOptions {
  * later registration does not reach the connection.
  *
  * @throws RangeError for a `maxPendingNotifications` that is not a positive integer, or a
- * `maxPendingNotifyBytes` that is not an integer at least the local `max_frame` (read as at most
- * 2^53 - 1), so the largest NOTIFY this client reads always fits.
+ * `maxPendingNotifyBytes` that is not an integer at least the local `max_frame` plus
+ * {@link NOTIFY_ENTRY_BYTES} (read as at most 2^53 - 1), so the largest NOTIFY this client reads
+ * always fits.
  */
 export function inboundOptions(options: ClientMethodOptions, limits: Limits | undefined): InboundOptions {
   const count = options.maxPendingNotifications ?? DEFAULT_MAX_PENDING_NOTIFICATIONS;
   if (!Number.isSafeInteger(count) || count < 1) {
     throw new RangeError(`maxPendingNotifications ${count} is not a positive integer`);
   }
-  const maxFrame = localMaxFrame(limits);
-  const bytes = options.maxPendingNotifyBytes ?? Math.max(DEFAULT_MAX_PENDING_NOTIFY_BYTES, maxFrame);
-  if (!Number.isSafeInteger(bytes) || bytes < maxFrame) {
-    throw new RangeError(`maxPendingNotifyBytes ${bytes} is not an integer of at least max_frame ${maxFrame}`);
+  const floor = Math.min(Number.MAX_SAFE_INTEGER, localMaxFrame(limits) + NOTIFY_ENTRY_BYTES);
+  const bytes = options.maxPendingNotifyBytes ?? Math.max(DEFAULT_MAX_PENDING_NOTIFY_BYTES, floor);
+  if (!Number.isSafeInteger(bytes) || bytes < floor) {
+    throw new RangeError(`maxPendingNotifyBytes ${bytes} is not an integer of at least max_frame + 256, ${floor}`);
   }
   return {
     methods: options.handlers?.methods() ?? new Map(),
@@ -200,7 +209,7 @@ export class Inbound {
       this.log(`pavia: NOTIFY to unknown method ${JSON.stringify(frame.method)}`);
       return "ignored";
     }
-    const size = frame.method.length + frame.data.length;
+    const size = NOTIFY_ENTRY_BYTES + frame.method.length + frame.data.length;
     const { maxPendingNotifications, maxPendingNotifyBytes } = this.options;
     const crowded = this.handling && this.queue.length >= maxPendingNotifications;
     if (crowded || this.queuedBytes + size > maxPendingNotifyBytes) {

@@ -99,7 +99,7 @@
           "type": "object", "minProperties": 1, "additionalProperties": false,
           "properties": {
             "max_notifications": {"type": "integer", "minimum": 1},
-            "max_bytes": {"type": "integer", "minimum": 65536}
+            "max_bytes": {"type": "integer", "minimum": 65792}
           }
         },
         "steps": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/step"}}
