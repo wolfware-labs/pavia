@@ -56,8 +56,8 @@ pub enum DecodeError {
 pub const DEPTH_CEILING: usize = 127;
 
 /// `max_depth` capped at [`DEPTH_CEILING`], the depth a decoder applies.
-pub(crate) const fn capped(max_depth: usize) -> usize {
-  if max_depth > DEPTH_CEILING { DEPTH_CEILING } else { max_depth }
+pub(crate) fn capped(max_depth: usize) -> usize {
+  max_depth.min(DEPTH_CEILING)
 }
 
 /// Limits the header decoder enforces on input from the peer (§5.4.1).
