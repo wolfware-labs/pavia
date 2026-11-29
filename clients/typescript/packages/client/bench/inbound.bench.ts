@@ -1,9 +1,11 @@
 /**
  * Benchmarks of the client as callee (spec 8.8, 9.1), run with `pnpm run bench`: a server CALL
  * dispatched to a synchronous handler (decode the arguments, run, encode RESULT), one whose handler
- * throws a StatusError (answered with ERROR through `errorFrame`), a NOTIFY run through the lane
- * queue, and a burst of 10000 NOTIFYs queued at once and drained in order. The registry is built
- * with closures in the form generated code uses.
+ * throws a StatusError (answered with ERROR through `errorFrame`), a CALL whose handler waits on
+ * its signal stopped by CANCEL or by its deadline (answered CANCELLED or DEADLINE_EXCEEDED once the
+ * handler settles), a CALL to an unregistered method (refused UNIMPLEMENTED before dispatch), a
+ * NOTIFY run through the lane queue, and a burst of 10000 NOTIFYs queued at once and drained in
+ * order. The registry is built with closures in the form generated code uses.
  *
  * They run from source under Vite's module runner, so the timings include its export getters (see
  * `data.bench.ts`). Use them to compare one branch with another on the same machine.
@@ -23,9 +25,10 @@ import { Inbound, inboundOptions } from "../src/inbound.js";
 
 const CONFIRM: CallSignature = { method: "chat/confirm", params: ["string"], returns: "bool", types: {} };
 const DENY: CallSignature = { method: "chat/deny", params: ["string"], returns: "bool", types: {} };
+const WAIT: CallSignature = { method: "chat/wait", params: ["string"], returns: "bool", types: {} };
 const NOTICE: NotifySignature = { method: "chat/systemNotice", params: ["string"], types: {} };
 
-let answered: () => void = () => {};
+let answered: (frame: Frame) => void = () => {};
 let noticed: () => void = () => {};
 
 const impl = {
@@ -33,6 +36,8 @@ const impl = {
   deny: (prompt: string): boolean => {
     throw new StatusError(StatusCode.NOT_FOUND, `no answer to ${prompt}`);
   },
+  wait: (prompt: string, signal: AbortSignal) =>
+    new Promise<boolean>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true })),
   systemNotice: (text: string) => {
     if (text.length > 0) noticed();
   },
@@ -41,6 +46,7 @@ const impl = {
 const handlers = new Handlers()
   .call(CONFIRM, (args) => impl.confirm(args[0] as string))
   .call(DENY, (args) => impl.deny(args[0] as string))
+  .call(WAIT, (args, context) => impl.wait(args[0] as string, context.signal))
   .notify(NOTICE, (args) => impl.systemNotice(args[0] as string));
 
 const inbound = new Inbound(
@@ -48,7 +54,7 @@ const inbound = new Inbound(
     codec: "cbor",
     ended: false,
     send: (_stream: number, frame: Frame) => {
-      if (frame.type === "RESULT" || frame.type === "ERROR") answered();
+      if (frame.type === "RESULT" || frame.type === "ERROR") answered(frame);
     },
     defer: (task) => task(),
     now: () => 0,
@@ -65,7 +71,7 @@ let stream = -1;
 
 test("inbound/call/unary", async ({ bench }) => {
   await bench("inbound/call/unary", async () => {
-    const done = new Promise<void>((resolve) => (answered = resolve));
+    const done = new Promise<void>((resolve) => (answered = () => resolve()));
     stream += 2;
     inbound.receive(stream, CALL);
     await done;
@@ -76,9 +82,54 @@ const DENIED: Frame = { type: "CALL", method: "chat/deny", shape: 0n, data: ARGS
 
 test("inbound/call/error", async ({ bench }) => {
   await bench("inbound/call/error", async () => {
-    const done = new Promise<void>((resolve) => (answered = resolve));
+    const done = new Promise<void>((resolve) => (answered = () => resolve()));
     stream += 2;
     inbound.receive(stream, DENIED);
+    await done;
+  }).run();
+});
+
+function erred(code: StatusCode): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    answered = (frame) => {
+      if (frame.type === "ERROR" && frame.code === BigInt(code)) resolve();
+      else reject(new Error(`expected ERROR ${code}, got ${frame.type}`));
+    };
+  });
+}
+
+const WAITING: Frame = { type: "CALL", method: "chat/wait", shape: 0n, data: ARGS };
+const CANCEL: Frame = { type: "CANCEL" };
+
+test("inbound/call/cancel", async ({ bench }) => {
+  await bench("inbound/call/cancel", async () => {
+    const done = erred(StatusCode.CANCELLED);
+    stream += 2;
+    inbound.receive(stream, WAITING);
+    inbound.receive(stream, CANCEL);
+    await done;
+  }).run();
+});
+
+const TIMED: Frame = { ...WAITING, deadline: 10n };
+
+test("inbound/call/deadline", async ({ bench }) => {
+  await bench("inbound/call/deadline", async () => {
+    const done = erred(StatusCode.DEADLINE_EXCEEDED);
+    stream += 2;
+    inbound.receive(stream, TIMED);
+    inbound.expire(10);
+    await done;
+  }).run();
+});
+
+const MISSING: Frame = { type: "CALL", method: "chat/missing", shape: 0n, data: ARGS };
+
+test("inbound/call/refused", async ({ bench }) => {
+  await bench("inbound/call/refused", async () => {
+    const done = erred(StatusCode.UNIMPLEMENTED);
+    stream += 2;
+    inbound.receive(stream, MISSING);
     await done;
   }).run();
 });
