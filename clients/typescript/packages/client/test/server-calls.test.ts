@@ -193,6 +193,47 @@ describe("server calls over a connection", () => {
     expect([log.length, log.at(-1), connection.closedWith]).toEqual([1001, "notice n1000", undefined]);
   });
 
+  it("run a burst of 1001 NOTIFYs that arrives after one NOTIFY settled, and stay open", async () => {
+    const { log, handlers } = app();
+    const { connection, ws } = await establishedQuietly({}, { handlers });
+    ws.receive(notice("first"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(log).toEqual(["notice first"]);
+    const burst = Array.from({ length: 1001 }, (_, i) => message(notice(`n${i}`)));
+    ws.onmessage?.({ data: concat(burst).buffer });
+    await vi.advanceTimersByTimeAsync(0);
+    expect([log.length, log.at(-1), connection.closedWith]).toEqual([1002, "notice n1000", undefined]);
+  });
+
+  it("never start the handler of a CALL that the peer's CLOSE in the same message follows", async () => {
+    const { log, handlers } = app();
+    const { connection, ws } = await establishedQuietly(GRANTED, { handlers });
+    const data = concat([message(confirmCall("yes"), 1), message({ type: "CLOSE", code: 0n })]).buffer;
+    ws.onmessage?.({ data });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(connection.closedWith).toMatchObject({ kind: "closed", code: CloseCode.NORMAL, by: "peer" });
+    expect([log, answers(ws, 1)]).toEqual([[], []]);
+  });
+
+  it("stay open and go on to the next NOTIFY when the warn option throws", async () => {
+    const warn = vi.fn(() => {
+      throw new Error("warn failed");
+    });
+    const { log, handlers } = app({
+      systemNotice: (text) => {
+        if (text === "boom") throw new Error("handler failed");
+        log.push(`notice ${text}`);
+      },
+    });
+    const { connection, ws } = await establishedQuietly({}, { handlers, warn });
+    ws.receive({ type: "NOTIFY", method: "chat/missing", data: encodeData({ tuple: ["string"] }, {}, ["x"], "cbor") });
+    ws.receive(notice("boom"));
+    await vi.advanceTimersByTimeAsync(0);
+    ws.receive(notice("after"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect([warn.mock.calls.length, log, connection.closedWith]).toEqual([2, ["notice after"], undefined]);
+  });
+
   it("keep the code and nx of an answer whose message echoes long text, cut to 1024 bytes", async () => {
     const tags: CallSignature = { method: "chat/tags", params: [{ map: "string" }], returns: "bool", types: {} };
     const handlers = new Handlers()
