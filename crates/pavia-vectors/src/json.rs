@@ -217,7 +217,7 @@ fn number(x: f64) -> Result<String, String> {
   if x == 0.0 {
     return Ok("0".into());
   }
-  let sign = if x < 0.0 { "-" } else { "" };
+  let sign = if x.is_sign_negative() { "-" } else { "" };
   let sci = format!("{:e}", x.abs());
   let (mantissa, exp) = sci.split_once('e').expect("exponent form");
   let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
