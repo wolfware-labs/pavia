@@ -1,6 +1,6 @@
-import type { Delivery } from "./calls.js";
+import { type Delivery, earliestDeadline, UNARY } from "./calls.js";
 import { type Codec, decodeData, encodeData } from "./data.js";
-import { DataError, EncodeError, StatusCode, StatusError } from "./errors.js";
+import { DataError, EncodeError, isErrorCode, StatusCode, StatusError } from "./errors.js";
 import type { Call, CallError, Frame, Limits, Meta, Notify } from "./frames.js";
 import { type ClientMethod, findMethod, type Handlers } from "./handlers.js";
 import { DEFAULT_MAX_CALLS, DEFAULT_MAX_FRAME } from "./session.js";
@@ -16,8 +16,6 @@ export const DEFAULT_MAX_PENDING_NOTIFY_BYTES = 4 * 1024 * 1024;
 const MAX_DISCLOSED_BYTES = 1024;
 
 const GENERIC = "internal error";
-const STATUS_CODES: ReadonlySet<number> = new Set(Object.values(StatusCode));
-const UNARY = 0n;
 
 /** How the application sets up the client methods it answers (spec 8.8, 9.1). */
 export interface ClientMethodOptions {
@@ -101,7 +99,7 @@ interface Running {
   readonly method: Extract<ClientMethod, { kind: "call" }>;
   readonly controller: AbortController;
   deadlineAt: number | undefined;
-  stopped: StatusCode | undefined;
+  stopped: StatusError | undefined;
 }
 
 interface Queued {
@@ -148,11 +146,7 @@ export class Inbound {
 
   /** The earliest deadline of a running server call, or `undefined` when none has one. */
   pollTimeout(): number | undefined {
-    let at: number | undefined;
-    for (const call of this.running.values()) {
-      if (call.deadlineAt !== undefined && (at === undefined || call.deadlineAt < at)) at = call.deadlineAt;
-    }
-    return at;
+    return earliestDeadline(this.running.values());
   }
 
   /** Stops, with DEADLINE_EXCEEDED, every server call whose deadline has passed (spec 8.6). */
@@ -263,8 +257,8 @@ export class Inbound {
   private stop(call: Running, code: StatusCode, message: string): void {
     call.deadlineAt = undefined;
     if (call.stopped !== undefined) return;
-    call.stopped = code;
-    call.controller.abort(new StatusError(code, message));
+    call.stopped = new StatusError(code, message);
+    call.controller.abort(call.stopped);
   }
 
   private answer(stream: number, call: Running, outcome: Outcome): void {
@@ -275,9 +269,7 @@ export class Inbound {
   }
 
   private answerOf(call: Running, outcome: Outcome): Frame {
-    if (call.stopped !== undefined) {
-      return errorFrame(call.stopped, call.stopped === StatusCode.CANCELLED ? "cancelled" : "deadline exceeded");
-    }
+    if (call.stopped !== undefined) return errorFrame(call.stopped.code, call.stopped.message);
     const { signature } = call.method;
     if (outcome.ok) {
       try {
@@ -297,7 +289,7 @@ export class Inbound {
         return this.internal(failure);
       }
     }
-    const code = STATUS_CODES.has(error.code) && error.code !== StatusCode.OK ? error.code : StatusCode.INTERNAL;
+    const code = isErrorCode(error.code) ? error.code : StatusCode.INTERNAL;
     return { ...errorFrame(code, error.message), ...(error.meta === undefined ? {} : { meta: error.meta }), data };
   }
 

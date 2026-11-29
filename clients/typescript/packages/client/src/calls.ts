@@ -87,7 +87,17 @@ export interface CallHost {
 /** Where a call frame goes: handled, ignored, or a protocol violation that closes the session. */
 export type Delivery = "handled" | "ignored" | "protocol_error";
 
-const UNARY = 0n;
+/** The `shape` of a unary call in CALL (spec 8.1). */
+export const UNARY = 0n;
+
+/** The earliest `deadlineAt` of `calls`, or `undefined` when none has one. */
+export function earliestDeadline(calls: Iterable<{ readonly deadlineAt: number | undefined }>): number | undefined {
+  let at: number | undefined;
+  for (const call of calls) {
+    if (call.deadlineAt !== undefined && (at === undefined || call.deadlineAt < at)) at = call.deadlineAt;
+  }
+  return at;
+}
 
 interface Pending {
   readonly signature: CallSignature;
@@ -113,11 +123,7 @@ export class Calls {
 
   /** The earliest local deadline, or `undefined` when no call has one. */
   pollTimeout(): number | undefined {
-    let at: number | undefined;
-    for (const call of this.pending.values()) {
-      if (call.deadlineAt !== undefined && (at === undefined || call.deadlineAt < at)) at = call.deadlineAt;
-    }
-    return at;
+    return earliestDeadline(this.pending.values());
   }
 
   /** Cancels, with DEADLINE_EXCEEDED, every call whose local deadline has passed. */
