@@ -4,7 +4,7 @@ import { DataError, EncodeError, isErrorCode, StatusCode, StatusError } from "./
 import type { Call, CallError, Frame, Limits, Meta, Notify } from "./frames.js";
 import { Fifo } from "./fifo.js";
 import { type ClientMethod, findMethod, type Handlers, isMethodPath } from "./handlers.js";
-import { DEFAULT_MAX_CALLS, localMaxFrame } from "./session.js";
+import { DEFAULT_MAX_CALLS } from "./session.js";
 import { cutUtf8, utf8Length } from "./utf8.js";
 
 /** How many notifications may wait for their handler when the options set no bound. */
@@ -56,11 +56,11 @@ export interface ClientMethodOptions {
   /**
    * How many bytes of waiting notifications are held, each counted as its method name, its data, its
    * metadata names and values (UTF-8 bytes of text, the length of bytes) and
-   * {@link NOTIFY_META_ENTRY_BYTES} per metadata entry, plus {@link NOTIFY_ENTRY_BYTES}; at least the
-   * local `max_frame` plus {@link NOTIFY_ENTRY_BYTES}. The largest NOTIFY this client reads always
-   * fits: a NOTIFY that arrives while none waits is queued whatever its counted size, and the bound
-   * applies from the second waiting one on. One more closes the session with LIMIT_EXCEEDED.
-   * Default {@link DEFAULT_MAX_PENDING_NOTIFY_BYTES}, or that least bound when it is larger.
+   * {@link NOTIFY_META_ENTRY_BYTES} per metadata entry, plus {@link NOTIFY_ENTRY_BYTES}; a positive
+   * integer. Any bound lets the largest NOTIFY this client reads through: a NOTIFY that arrives
+   * while none waits is queued whatever its counted size, and the bound applies from the second
+   * waiting one on. One more closes the session with LIMIT_EXCEEDED. Default
+   * {@link DEFAULT_MAX_PENDING_NOTIFY_BYTES}.
    */
   readonly maxPendingNotifyBytes?: number | undefined;
 }
@@ -79,21 +79,17 @@ export interface InboundOptions {
  * The settings of `options`, with the HELLO `limits` they go with. The registry is copied, so a
  * later registration does not reach the connection.
  *
- * @throws RangeError for a `maxPendingNotifications` that is not a positive integer, or a
- * `maxPendingNotifyBytes` that is not an integer at least the local `max_frame` plus
- * {@link NOTIFY_ENTRY_BYTES} (read as at most 2^53 - 1), so the largest NOTIFY this client reads
- * always fits.
+ * @throws RangeError for a `maxPendingNotifications` or a `maxPendingNotifyBytes` that is not a
+ * positive integer.
  */
 export function inboundOptions(options: ClientMethodOptions, limits: Limits | undefined): InboundOptions {
   const count = options.maxPendingNotifications ?? DEFAULT_MAX_PENDING_NOTIFICATIONS;
   if (!Number.isSafeInteger(count) || count < 1) {
     throw new RangeError(`maxPendingNotifications ${count} is not a positive integer`);
   }
-  const floor = Math.min(Number.MAX_SAFE_INTEGER, localMaxFrame(limits) + NOTIFY_ENTRY_BYTES);
-  const bytes = options.maxPendingNotifyBytes ?? Math.max(DEFAULT_MAX_PENDING_NOTIFY_BYTES, floor);
-  if (!Number.isSafeInteger(bytes) || bytes < floor) {
-    const least = `max_frame + ${NOTIFY_ENTRY_BYTES}, ${floor}`;
-    throw new RangeError(`maxPendingNotifyBytes ${bytes} is not an integer of at least ${least}`);
+  const bytes = options.maxPendingNotifyBytes ?? DEFAULT_MAX_PENDING_NOTIFY_BYTES;
+  if (!Number.isSafeInteger(bytes) || bytes < 1) {
+    throw new RangeError(`maxPendingNotifyBytes ${bytes} is not a positive integer`);
   }
   return {
     methods: options.handlers?.methods() ?? new Map(),

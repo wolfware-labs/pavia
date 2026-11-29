@@ -728,20 +728,29 @@ describe("inbound options", () => {
     expect([options.maxCalls, options.methods.size, options.discloseInternalErrors]).toEqual([3n, 1, true]);
   });
 
-  it("refuses a count below 1 and a byte bound below the local max_frame and one entry", () => {
+  it("refuses a count or a byte bound that is not a positive integer", () => {
     for (const maxPendingNotifications of [0, 1.5, -1, Number.NaN]) {
       expect(() => inboundOptions({ maxPendingNotifications }, undefined)).toThrow(RangeError);
     }
-    const floor = (1 << 20) + NOTIFY_ENTRY_BYTES;
-    expect(() => inboundOptions({ maxPendingNotifyBytes: floor - 1 }, undefined)).toThrow(
-      new RangeError(`maxPendingNotifyBytes ${floor - 1} is not an integer of at least max_frame + 256, ${floor}`),
-    );
-    expect(() => inboundOptions({ maxPendingNotifyBytes: floor }, undefined)).not.toThrow();
-    expect(() => inboundOptions({ maxPendingNotifyBytes: floor }, { maxFrame: 2n << 20n })).toThrow(RangeError);
+    for (const maxPendingNotifyBytes of [0, 1.5, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() => inboundOptions({ maxPendingNotifyBytes }, undefined), String(maxPendingNotifyBytes)).toThrow(
+        new RangeError(`maxPendingNotifyBytes ${maxPendingNotifyBytes} is not a positive integer`),
+      );
+    }
+    expect(inboundOptions({ maxPendingNotifyBytes: 1 }, { maxFrame: 2n << 20n }).maxPendingNotifyBytes).toBe(1);
   });
 
-  it("raises the default byte bound to a local max_frame and one entry above it", () => {
-    expect(inboundOptions({}, { maxFrame: 8n << 20n }).maxPendingNotifyBytes).toBe((8 << 20) + NOTIFY_ENTRY_BYTES);
-    expect(inboundOptions({}, { maxFrame: 1n << 60n }).maxPendingNotifyBytes).toBe(Number.MAX_SAFE_INTEGER);
+  it("keeps the default byte bound at 4 MiB whatever the local max_frame", () => {
+    expect(inboundOptions({}, { maxFrame: 8n << 20n }).maxPendingNotifyBytes).toBe(4 << 20);
+    expect(inboundOptions({}, { maxFrame: 1n << 60n }).maxPendingNotifyBytes).toBe(4 << 20);
+  });
+
+  it("admits one waiting NOTIFY under a byte bound of 1 and refuses the second", async () => {
+    const handlers = new Handlers().notify(NOTICE, () => new Promise<void>(() => {}));
+    const { inbound } = harness(handlers, inboundOptions({ handlers, maxPendingNotifyBytes: 1 }, undefined));
+    const frame = notify("chat/system_notice", ["x"]);
+    inbound.notify(frame);
+    await flush();
+    expect([inbound.notify(frame), inbound.notify(frame)]).toEqual(["handled", "limit_exceeded"]);
   });
 });

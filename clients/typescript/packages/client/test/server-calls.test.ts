@@ -342,18 +342,16 @@ describe("server calls over a connection", () => {
     expect([warn.mock.calls, rejections.mock.calls.length]).toEqual([warned, 0]);
   });
 
-  it("refuse queue bounds below max_frame before opening a socket", () => {
-    expect(() => connect("wss://example.test/rt", options({ maxPendingNotifyBytes: 1000 }))).toThrow(RangeError);
+  it("refuse a queue bound that is not a positive integer before opening a socket", () => {
+    expect(() => connect("wss://example.test/rt", options({ maxPendingNotifyBytes: 0 }))).toThrow(RangeError);
     expect(FakeSocket.count).toBe(0);
   });
 
-  it("connect with a max_frame above the default byte bound, with and without handlers", () => {
+  it("connect with a byte bound below max_frame, with and without handlers", () => {
     const limits = { maxFrame: 8n << 20n };
-    for (const extra of [{ limits }, { limits, handlers: app().handlers }]) {
+    for (const extra of [{ limits }, { limits, handlers: app().handlers }, { limits, maxPendingNotifyBytes: 1000 }]) {
       expect(() => connect("wss://example.test/rt", options(extra))).not.toThrow();
     }
-    const small = options({ limits, maxPendingNotifyBytes: 4 << 20 });
-    expect(() => connect("wss://example.test/rt", small)).toThrow(RangeError);
   });
 
   it("decode the arguments a generated handler receives", async () => {
