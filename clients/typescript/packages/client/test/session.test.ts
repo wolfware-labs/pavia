@@ -459,6 +459,29 @@ describe("client session", () => {
     expect(closeOf(drain(session))?.code).toBe(4000 + CloseCode.PROTOCOL_ERROR);
   });
 
+  it("puts PONG ahead of the outputs not yet polled, and a close drops only those", () => {
+    const session = established();
+    const end = { type: "END" } as Frame;
+    const ping: Frame = { type: "PING", data: Uint8Array.of(1) };
+    session.handleInput({ kind: "message", data: concat([message(end, 2), message(end, 2), message(end, 2)]) }, 20);
+    expect(session.pollOutput()?.kind).toBe("frame");
+    session.handleInput({ kind: "message", data: message(ping) }, 21);
+    expect(kinds(drain(session))).toEqual(["transmit PONG", "frame", "frame"]);
+    session.handleInput({ kind: "message", data: concat([message(end, 2), message(end, 2), message(ping)]) }, 22);
+    expect(kinds([session.pollOutput() as SessionOutput])).toEqual(["transmit PONG"]);
+    session.close(CloseCode.NORMAL, undefined, 23);
+    expect(kinds(drain(session))).toEqual(["transmit CLOSE", "close_transport", "ended"]);
+  });
+
+  it("polls the outputs of a message of 50000 frames in linear time", () => {
+    const session = established();
+    const frames = Array.from({ length: 50_000 }, () => message({ type: "END" } as Frame, 2));
+    session.handleInput({ kind: "message", data: concat(frames) }, 20);
+    const started = performance.now();
+    expect(drain(session).length).toBe(50_000);
+    expect(performance.now() - started).toBeLessThan(400);
+  }, 60_000);
+
   it("hands other frames to the call layer", () => {
     const session = established();
     const end: Frame = { type: "END" } as Frame;

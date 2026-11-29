@@ -3,6 +3,7 @@ import { grantedCaps, grantsOnlyRequested, serverFrameAllowed } from "./caps.js"
 import { DEFAULT_HEADER_LIMITS } from "./cbor.js";
 import type { Codec } from "./data.js";
 import { CloseCode, closeCodeFromWire, EncodeError, ProtocolError } from "./errors.js";
+import { Fifo } from "./fifo.js";
 import {
   type Auth,
   type ClientInfo,
@@ -182,7 +183,7 @@ const CLOSE_REASON_BYTES = 123;
  */
 export class ClientSession {
   private state: State;
-  private readonly outputs: SessionOutput[] = [];
+  private readonly outputs = new Fifo<SessionOutput>();
   private urgent = 0;
   private now: number;
   private nextStream = 2;
@@ -313,7 +314,7 @@ export class ClientSession {
     this.now = now;
     const open = this.state.kind !== "connecting";
     const reason = msg === undefined ? undefined : closeReason(msg);
-    this.outputs.length = this.urgent;
+    this.outputs.truncate(this.urgent);
     if (open) {
       this.transmit(CONTROL_STREAM, { type: "CLOSE", code: BigInt(known), ...(reason ? { msg: reason } : {}) });
     }
@@ -436,7 +437,7 @@ export class ClientSession {
     const urgent = frame.type === "PING" || frame.type === "PONG" || frame.type === "CLOSE";
     for (const data of messages) {
       if (urgent) {
-        this.outputs.splice(this.urgent, 0, { kind: "transmit", data });
+        this.outputs.insert(this.urgent, { kind: "transmit", data });
         this.urgent++;
       } else {
         this.outputs.push({ kind: "transmit", data });
