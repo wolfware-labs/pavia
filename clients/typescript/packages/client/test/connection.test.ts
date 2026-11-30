@@ -254,8 +254,8 @@ describe("connection", () => {
     expect(await outcome).toMatchObject({ code: StatusCode.CANCELLED, nx: true });
   });
 
-  it("drops a CALL a frame listener makes and aborts, sending nothing on its stream, with nx", async () => {
-    const { connection, ws } = await established();
+  it("drops a CALL a frame listener makes and aborts, freeing its max_calls place, with nx", async () => {
+    const { connection, ws } = await established({}, { limits: { ...welcome().limits, maxCalls: 1n } });
     vi.advanceTimersByTime(0);
     let outcome: Promise<StatusError> | undefined;
     connection.addEventListener("frame", () => {

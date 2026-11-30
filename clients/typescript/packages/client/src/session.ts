@@ -265,8 +265,8 @@ export class ClientSession {
    * {@link withdraw} took back; then the frames received and the other outputs, `ended` last. Each
    * of the three is a queue of its own, so an urgent output never moves the ones already waiting.
    * CLOSE joins the queue of frames sent once {@link close} has emptied it, so it leaves right
-   * behind the PING and PONG already queued (spec 6.6). A frame sent while the
-   * driver hands on a received frame leaves before the next received frame is handed on.
+   * behind the PING and PONG already queued (spec 6.6). A frame sent while the driver hands on a
+   * received frame leaves before the next received frame is handed on.
    */
   pollOutput(): SessionOutput | undefined {
     const urgent = this.urgent.shift();
@@ -337,7 +337,7 @@ export class ClientSession {
   /**
    * Takes back the opening frame of client stream `stream` while it is still queued, so nothing is
    * ever sent on that stream; its ID stays used (spec 6.1). Returns whether it was still queued:
-   * false once it has left, was taken back already, or the session has ended.
+   * false once it has left, was taken back already, or {@link close} dropped it.
    */
   withdraw(stream: number): boolean {
     const queued = this.opening.get(stream);

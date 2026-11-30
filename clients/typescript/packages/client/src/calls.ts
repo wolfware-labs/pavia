@@ -143,7 +143,8 @@ interface Pending {
  * The unary calls this client has open (spec 8). A call holds its stream from CALL until the
  * callee's terminal frame, RESULT or ERROR, even after its promise settled on an abort or the
  * local deadline: after CANCEL everything but the terminal frame is ignored (spec 8.5), and the
- * stream still counts toward WELCOME `max_calls` (spec 6.5).
+ * stream still counts toward WELCOME `max_calls` (spec 6.5). A call cancelled while its CALL has
+ * not left is withdrawn through {@link CallHost.withdraw} and gives its place back at once.
  */
 export class Calls {
   private readonly pending = new Map<number, Pending>();
