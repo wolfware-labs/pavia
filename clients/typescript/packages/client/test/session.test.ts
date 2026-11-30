@@ -513,6 +513,38 @@ describe("client session", () => {
     expect(session.lastStream).toBe(0);
   });
 
+  it("sends on a withdrawn stream once a later stream has opened, and forgets it (spec 6.1)", () => {
+    const session = established();
+    const taken = session.open(CALL, 20);
+    expect(session.withdraw(taken)).toBe(true);
+    session.open(CALL, 20);
+    drain(session);
+    session.send(taken, { type: "CANCEL" } as Frame, 21);
+    expect(typesOnStreams(drain(session))).toEqual([[taken, "CANCEL"]]);
+    expect((session as unknown as { withdrawn: ReadonlySet<number> }).withdrawn.size).toBe(0);
+  });
+
+  it("drops a frame held behind a withdrawn opening frame even when a later stream opens before it", () => {
+    const session = established();
+    const taken = session.open(CALL, 20);
+    const later = session.open(CALL, 20);
+    session.send(taken, { type: "ITEM", data: new Uint8Array(0) }, 20);
+    expect(session.withdraw(taken)).toBe(true);
+    expect(typesOnStreams(drain(session))).toEqual([[later, "CALL"]]);
+  });
+
+  it("refuses only the withdrawn streams above the highest opened, whatever order they were withdrawn in", () => {
+    const session = established();
+    const low = session.open(CALL, 20);
+    const opened = session.open(CALL, 20);
+    const high = session.open(CALL, 20);
+    expect([session.withdraw(high), session.withdraw(low)]).toEqual([true, true]);
+    expect(typesOnStreams(drain(session))).toEqual([[opened, "CALL"]]);
+    session.send(low, { type: "CANCEL" } as Frame, 21);
+    expect(encodeError(() => session.send(high, { type: "CANCEL" } as Frame, 21)).kind).toBe("invalid_value");
+    expect(typesOnStreams(drain(session))).toEqual([[low, "CANCEL"]]);
+  });
+
   it("sends a RESULT and an ERROR answering server calls before CALLs and a NOTIFY queued earlier (spec 6.6)", () => {
     const session = established();
     session.open(CALL, 20);

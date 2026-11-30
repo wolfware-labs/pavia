@@ -94,15 +94,19 @@ export type SessionOutput =
 
 type Transmit = Extract<SessionOutput, { kind: "transmit" }>;
 
+/** The opening frame of a client stream, from when it is queued until it leaves or is withdrawn. */
+interface Opening {
+  withdrawn: boolean;
+}
+
 /**
  * A frame queued to send, with the stream it opens when {@link ClientSession.open} queued it, or the
- * stream whose opening frame it waits behind when {@link ClientSession.send} queued it before that
- * frame left.
+ * opening frame it waits behind when {@link ClientSession.send} queued it before that frame left.
  */
 interface Queued {
   readonly output: Transmit;
   readonly opens: number | undefined;
-  readonly behind: number | undefined;
+  readonly behind: Opening | undefined;
 }
 
 /**
@@ -117,8 +121,8 @@ const QUEUED_PRIORITIES: readonly QueuedPriority[] = [2, 3, 4, 5];
 
 /**
  * The class every opening frame waits in, CALL's, with every frame sent on a stream whose opening
- * frame has not left: client streams then open in ID order, and nothing leaves on a stream before
- * it opens (spec 6.1).
+ * frame has not left: client streams then open in ID order, and nothing leaves on a stream above
+ * the highest opened (spec 6.1).
  */
 const OPENING_PRIORITY: QueuedPriority = 4;
 
@@ -273,8 +277,11 @@ export class ClientSession {
     5: new Fifo(),
   };
   /** The client streams whose opening frame is queued or the ending dropped, until withdrawn. */
-  private readonly unopened = new Set<number>();
-  /** The client streams whose opening frame {@link withdraw} took back. */
+  private readonly unopened = new Map<number, Opening>();
+  /**
+   * The client streams whose opening frame {@link withdraw} took back, in the order it took them,
+   * dropped from the front once a later stream has opened.
+   */
   private readonly withdrawn = new Set<number>();
   private readonly outputs = new Fifo<SessionOutput>();
   private now: number;
@@ -340,7 +347,7 @@ export class ClientSession {
    * never moves the ones already waiting. A frame sent while the driver hands on a received frame
    * leaves before the next received frame is handed on. Every opening frame, and every frame sent
    * on a stream whose opening frame has not left, waits in CALL's class, so streams open in ID
-   * order and nothing leaves on a stream before it opens (spec 6.1).
+   * order and nothing leaves on a stream above the highest opened (spec 6.1).
    */
   pollOutput(): SessionOutput | undefined {
     const urgent = this.urgent.shift();
@@ -348,10 +355,11 @@ export class ClientSession {
     for (const priority of QUEUED_PRIORITIES) {
       const transmits = this.transmits[priority];
       for (let queued = transmits.shift(); queued !== undefined; queued = transmits.shift()) {
-        if (queued.behind !== undefined && this.withdrawn.has(queued.behind)) continue;
+        if (queued.behind?.withdrawn === true) continue;
         if (queued.opens === undefined) return queued.output;
         if (!this.unopened.delete(queued.opens)) continue;
         this.lastOpened = queued.opens;
+        this.forgetWithdrawn();
         return queued.output;
       }
     }
@@ -410,22 +418,30 @@ export class ClientSession {
    *
    * @throws {@link EncodeError} for a frame with no valid encoding, `frame_too_large` for one above
    * the server's `max_frame` or a header above 16 KiB (spec 5.2, 5.4.1), and `invalid_value` when
-   * the session is not established or `stream` is one whose opening frame {@link withdraw} took back.
+   * the session is not established or `stream` is one whose opening frame {@link withdraw} took back
+   * while no later stream has opened. Once one has, the server ignores a frame on `stream` as on
+   * any closed stream (spec 6.1), and it is sent.
    */
   send(stream: number, frame: Frame, now: number): void {
-    if (this.withdrawn.has(stream)) throw new EncodeError("invalid_value", `stream ${stream} was withdrawn`);
+    if (stream > this.lastOpened && this.withdrawn.has(stream)) {
+      throw new EncodeError("invalid_value", `stream ${stream} was withdrawn`);
+    }
     this.queue(stream, frame, now, undefined);
   }
 
   /**
-   * Takes back the opening frame of client stream `stream` before it leaves, so nothing is ever sent
-   * on that stream: the frames {@link send} queued on it behind that frame are dropped with it, and
-   * {@link send} refuses it from then on; its ID stays used (spec 6.1). Returns whether it took the
-   * frame back: true while the frame is queued and after the session ended and dropped it, false
-   * once it has left or was taken back already.
+   * Takes back the opening frame of client stream `stream` before it leaves, so the stream never
+   * opens: the frames {@link send} queued on it behind that frame are dropped with it, and
+   * {@link send} refuses it until a later stream opens, after which the server ignores a frame on
+   * it as on any closed stream; its ID stays used (spec 6.1). Returns whether it took the frame
+   * back: true while the frame is queued and after the session ended and dropped it, false once it
+   * has left or was taken back already.
    */
   withdraw(stream: number): boolean {
-    if (!this.unopened.delete(stream)) return false;
+    const opening = this.unopened.get(stream);
+    if (opening === undefined) return false;
+    this.unopened.delete(stream);
+    opening.withdrawn = true;
     this.withdrawn.add(stream);
     return true;
   }
@@ -568,17 +584,25 @@ export class ClientSession {
   private transmit(stream: number, frame: Frame, raw: RawFrame = toRawFrame(frame), opens?: number): void {
     const peerMaxFrame = this.state.kind === "established" ? this.state.peerMaxFrame : MAX_FRAME_FLOOR;
     const messages = encodeMessages([{ stream, frame: raw }], peerMaxFrame);
-    const behind = opens === undefined && this.unopened.has(stream) ? stream : undefined;
+    const behind = opens === undefined ? this.unopened.get(stream) : undefined;
     const priority = opens !== undefined || behind !== undefined ? OPENING_PRIORITY : priorityOf(frame.type);
+    if (opens !== undefined) this.unopened.set(opens, { withdrawn: false });
     for (const data of messages) {
       if (priority === 1) {
         this.urgent.push({ kind: "transmit", data });
         continue;
       }
       this.transmits[priority].push({ output: { kind: "transmit", data }, opens, behind });
-      if (opens !== undefined) this.unopened.add(opens);
     }
     if (this.state.kind === "established") this.state.pingAt = this.now + this.state.hb;
+  }
+
+  /** Drops the withdrawn streams at the front of {@link withdrawn} that are below the highest opened. */
+  private forgetWithdrawn(): void {
+    for (const stream of this.withdrawn) {
+      if (stream > this.lastOpened) return;
+      this.withdrawn.delete(stream);
+    }
   }
 
   private closeTransport(code: CloseCode, msg: string | undefined): void {
