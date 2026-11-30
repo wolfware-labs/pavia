@@ -187,7 +187,7 @@ describe("server calls over a connection", () => {
     expect([closes.mock.calls.length, answers(ws, 1), ws.closedWith?.code]).toEqual([1, [], 4000]);
   });
 
-  it("send the refusal already queued, then CLOSE, when a later frame of the message breaks the protocol", async () => {
+  it("send the refusal of a CALL before the CLOSE a later frame of the message causes", async () => {
     const { connection, ws } = await establishedQuietly(GRANTED, { handlers: app().handlers });
     const missing = { ...confirmCall("yes"), method: "chat/missing" };
     const sent = ws.sentOn.length;

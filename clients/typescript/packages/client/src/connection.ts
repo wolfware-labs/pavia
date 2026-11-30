@@ -190,7 +190,10 @@ export class Connection extends EventTarget {
 
   /**
    * Sends CLOSE with `code` and `msg` and closes the WebSocket with `4000 + code` (spec 7.7). The
-   * promise resolves with the session's {@link Ending} once it has ended.
+   * promise resolves with the session's {@link Ending} once it has ended. CLOSE goes ahead of the
+   * frames still queued, which are dropped (spec 6.6): those a `frame` listener sent before it
+   * closes, since they leave only once it returns. A CALL dropped this way rejects with `nx`
+   * (UNAVAILABLE), and a NOTIFY dropped this way is lost, as a notification may be (spec 9.1).
    */
   close(code: CloseCode = CloseCode.NORMAL, msg?: string): Promise<Ending> {
     this.session.close(code, msg, this.now());
@@ -205,8 +208,9 @@ export class Connection extends EventTarget {
    * passes, both after sending CANCEL; INTERNAL for a RESULT or ERROR detail that does not decode;
    * UNAVAILABLE when the session ends first. A call that never left this client rejects with
    * `nx: true`: a signal already aborted, a metadata name outside `[a-z0-9-]`, arguments that do
-   * not encode, a session that has ended, or WELCOME `max_calls` calls already open
-   * (RESOURCE_EXHAUSTED).
+   * not encode, a session that has ended, WELCOME `max_calls` calls already open
+   * (RESOURCE_EXHAUSTED), or a {@link close} from the `frame` listener that made the call
+   * (UNAVAILABLE).
    */
   call<R = unknown>(signature: CallSignature, args: readonly unknown[], options?: CallOptions): Promise<R> {
     const pending = this.calls.call(signature, args, options);
@@ -216,7 +220,9 @@ export class Connection extends EventTarget {
 
   /**
    * Sends a notification to a server method (spec 9.1): NOTIFY with the arguments encoded as
-   * `signature` says. Nothing answers it, so it returns nothing.
+   * `signature` says. Nothing answers it, so it returns nothing. A NOTIFY a `frame` listener sends
+   * leaves once the listener returns; a {@link close} before that drops it unsent (spec 9.1, at most
+   * once).
    *
    * @throws {@link StatusError} with `nx`, sending nothing: UNAVAILABLE once the session has ended,
    * UNIMPLEMENTED while `resume` is granted, since NOTIFY is sequenced then and this client does not
@@ -293,7 +299,7 @@ export class Connection extends EventTarget {
           break;
         case "ended":
           this.ending = output.ending;
-          this.calls.end();
+          this.calls.end(output.unsent);
           this.inbound.end();
           if (this.welcomed === undefined) this.rejectConnect(new ConnectError(output.ending));
           this.settleClosed(output.ending);

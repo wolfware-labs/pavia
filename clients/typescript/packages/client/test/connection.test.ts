@@ -209,7 +209,7 @@ describe("connection", () => {
     expect(connection.closedWith).toBeUndefined();
   });
 
-  it("sends the NOTIFY a frame listener makes before the CLOSE it asks for next", async () => {
+  it("drops the NOTIFY a frame listener makes before the CLOSE it asks for next", async () => {
     const { connection, ws } = await established();
     vi.advanceTimersByTime(0);
     connection.addEventListener("frame", () => {
@@ -218,12 +218,13 @@ describe("connection", () => {
     });
     const sent = ws.sentOn.length;
     ws.onmessage?.({ data: message({ type: "GOAWAY", code: 7n, msg: "one" }).buffer });
-    expect(ws.sent.slice(sent).map((frame) => frame.type)).toEqual(["NOTIFY", "CLOSE"]);
+    expect(ws.sent.slice(sent).map((frame) => frame.type)).toEqual(["CLOSE"]);
   });
 
-  it("sends the CALL a frame listener makes before the CLOSE it asks for next, and rejects it without nx", async () => {
+  it("drops the CALL a frame listener makes before the CLOSE it asks for next, and rejects it with nx", async () => {
     const { connection, ws } = await established();
     vi.advanceTimersByTime(0);
+    const left = failure(connection.call(PING, []));
     let outcome: Promise<StatusError> | undefined;
     connection.addEventListener("frame", () => {
       outcome = failure(connection.call(PING, []));
@@ -231,8 +232,10 @@ describe("connection", () => {
     });
     const sent = ws.sentOn.length;
     ws.onmessage?.({ data: message({ type: "GOAWAY", code: 7n, msg: "one" }).buffer });
-    expect(ws.sent.slice(sent).map((frame) => frame.type)).toEqual(["CALL", "CLOSE"]);
-    expect(await outcome).toMatchObject({ code: StatusCode.UNAVAILABLE, nx: false });
+    expect(ws.sent.slice(sent).map((frame) => frame.type)).toEqual(["CLOSE"]);
+    const unsent = { code: StatusCode.UNAVAILABLE, nx: true, message: "the session ended before the CALL was sent" };
+    expect(await outcome).toMatchObject(unsent);
+    expect(await left).toMatchObject({ code: StatusCode.UNAVAILABLE, nx: false, message: "the session ended" });
   });
 
   it("finishes the handshake when the warn callback throws", async () => {

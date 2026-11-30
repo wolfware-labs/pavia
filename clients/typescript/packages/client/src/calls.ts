@@ -283,8 +283,19 @@ export class Calls {
     }
   }
 
-  /** Rejects every open call with UNAVAILABLE: the session ended, so their outcome is unknown. */
-  end(): void {
+  /**
+   * Rejects every open call with UNAVAILABLE: the session ended, so their outcome is unknown. The
+   * calls on the `unsent` streams, whose CALL the session dropped before it left, reject with `nx`.
+   */
+  end(unsent: readonly number[] = []): void {
+    const unsentError = () => refusal(StatusCode.UNAVAILABLE, "the session ended before the CALL was sent");
+    for (const stream of unsent) {
+      const call = this.pending.get(stream);
+      if (call === undefined) continue;
+      this.pending.delete(stream);
+      this.finish(call);
+      if (!call.settled) this.settle(call, unsentError());
+    }
     for (const call of this.pending.values()) {
       this.finish(call);
       if (!call.settled) this.settle(call, new StatusError(StatusCode.UNAVAILABLE, "the session ended"));

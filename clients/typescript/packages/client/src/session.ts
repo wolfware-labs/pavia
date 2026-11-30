@@ -81,7 +81,23 @@ export type SessionOutput =
   | { readonly kind: "established"; readonly welcome: Welcome }
   | { readonly kind: "contract_mismatch"; readonly local: Uint8Array; readonly remote: Uint8Array }
   | { readonly kind: "frame"; readonly stream: number; readonly frame: Frame }
-  | { readonly kind: "ended"; readonly ending: Ending };
+  | {
+      readonly kind: "ended";
+      readonly ending: Ending;
+      /**
+       * The client streams whose opening frame (CALL or LANE_OPEN) {@link ClientSession.close}
+       * dropped before it left, in order; absent when it dropped none. Nothing was sent on them.
+       */
+      readonly unsent?: readonly number[] | undefined;
+    };
+
+type Transmit = Extract<SessionOutput, { kind: "transmit" }>;
+
+/** A frame queued to send, with the stream it opens when {@link ClientSession.open} queued it. */
+interface Queued {
+  readonly output: Transmit;
+  readonly opens: number | undefined;
+}
 
 type State =
   | { readonly kind: "connecting"; readonly deadline: number }
@@ -184,7 +200,7 @@ const CLOSE_REASON_BYTES = 123;
 export class ClientSession {
   private state: State;
   private readonly urgent = new Fifo<SessionOutput>();
-  private readonly transmits = new Fifo<SessionOutput>();
+  private readonly transmits = new Fifo<Queued>();
   private readonly outputs = new Fifo<SessionOutput>();
   private now: number;
   private nextStream = 2;
@@ -238,15 +254,15 @@ export class ClientSession {
   }
 
   /**
-   * The next output, or `undefined` when there is nothing to do until the next input. PING and PONG
-   * come first, with the `contract_mismatch` and `established` outputs of WELCOME, in order; then
+   * The next output, or `undefined` when there is nothing to do until the next input. PING, PONG
+   * and CLOSE come first, with the `contract_mismatch` and `established` outputs of WELCOME, in order; then
    * the frames {@link send} and {@link open} queued, in order; then the frames received and the
    * other outputs, `ended` last. Each of the three is a queue of its own, so an urgent output never
    * moves the ones already waiting. A frame sent while the driver hands on a received frame leaves
    * before the next received frame is handed on.
    */
   pollOutput(): SessionOutput | undefined {
-    return this.urgent.shift() ?? this.transmits.shift() ?? this.outputs.shift();
+    return this.urgent.shift() ?? this.transmits.shift()?.output ?? this.outputs.shift();
   }
 
   /** Applies one input that arrived at `now`. Drain {@link pollOutput} afterwards. */
@@ -288,7 +304,7 @@ export class ClientSession {
   open(frame: Frame, now: number): number {
     const stream = this.nextStream;
     if (!Number.isSafeInteger(stream)) throw new EncodeError("stream_id_out_of_range", "client stream IDs are used up");
-    this.send(stream, frame, now);
+    this.queue(stream, frame, now, stream);
     this.nextStream += 2;
     return stream;
   }
@@ -301,19 +317,17 @@ export class ClientSession {
    * the session is not established.
    */
   send(stream: number, frame: Frame, now: number): void {
-    if (this.state.kind !== "established") throw new EncodeError("invalid_value", "the session is not established");
-    const raw = toRawFrame(frame);
-    refuseLargeHeader(raw);
-    this.now = now;
-    this.transmit(stream, frame, raw);
+    this.queue(stream, frame, now, undefined);
   }
 
   /**
    * Ends the session at `now` with CLOSE `code` and `msg` (spec 7.7), then closes the transport
    * with `4000 + code`. `msg` is cut to the 123 bytes a WebSocket close frame holds, in the CLOSE
-   * frame as well, and left out when it has no UTF-8 form. Frames received in the same message that
-   * the driver has not handed on yet are dropped; frames already queued to send go out before CLOSE.
-   * A `code` that is not a {@link CloseCode} is sent as INTERNAL.
+   * frame as well, and left out when it has no UTF-8 form. CLOSE goes ahead of every frame still
+   * queued to send, behind only a PING or PONG already queued, all three of the first priority class
+   * (spec 6.6). The frames still queued are dropped, with the frames received in the same message
+   * that the driver has not handed on yet; the `ended` output names in `unsent` each stream whose
+   * opening frame was dropped. A `code` that is not a {@link CloseCode} is sent as INTERNAL.
    */
   close(code: CloseCode = CloseCode.NORMAL, msg?: string, now: number = this.now): void {
     if (this.state.kind === "ended") return;
@@ -321,12 +335,16 @@ export class ClientSession {
     this.now = now;
     const open = this.state.kind !== "connecting";
     const reason = msg === undefined ? undefined : closeReason(msg);
+    const unsent: number[] = [];
+    for (let queued = this.transmits.shift(); queued !== undefined; queued = this.transmits.shift()) {
+      if (queued.opens !== undefined) unsent.push(queued.opens);
+    }
     this.outputs.truncate(0);
     if (open) {
       this.transmit(CONTROL_STREAM, { type: "CLOSE", code: BigInt(known), ...(reason ? { msg: reason } : {}) });
     }
     this.closeTransport(known, reason);
-    this.end({ kind: "closed", code: known, msg: reason || undefined, by: "local" });
+    this.end({ kind: "closed", code: known, msg: reason || undefined, by: "local" }, unsent);
   }
 
   private receive(data: Uint8Array | ArrayBuffer | string): void {
@@ -437,11 +455,22 @@ export class ClientSession {
     }
   }
 
-  private transmit(stream: number, frame: Frame, raw: RawFrame = toRawFrame(frame)): void {
+  private queue(stream: number, frame: Frame, now: number, opens: number | undefined): void {
+    if (this.state.kind !== "established") throw new EncodeError("invalid_value", "the session is not established");
+    const raw = toRawFrame(frame);
+    refuseLargeHeader(raw);
+    this.now = now;
+    this.transmit(stream, frame, raw, opens);
+  }
+
+  private transmit(stream: number, frame: Frame, raw: RawFrame = toRawFrame(frame), opens?: number): void {
     const peerMaxFrame = this.state.kind === "established" ? this.state.peerMaxFrame : MAX_FRAME_FLOOR;
     const messages = encodeMessages([{ stream, frame: raw }], peerMaxFrame);
-    const queue = frame.type === "PING" || frame.type === "PONG" ? this.urgent : this.transmits;
-    for (const data of messages) queue.push({ kind: "transmit", data });
+    const urgent = frame.type === "PING" || frame.type === "PONG" || frame.type === "CLOSE";
+    for (const data of messages) {
+      if (urgent) this.urgent.push({ kind: "transmit", data });
+      else this.transmits.push({ output: { kind: "transmit", data }, opens });
+    }
     if (this.state.kind === "established") this.state.pingAt = this.now + this.state.hb;
   }
 
@@ -449,9 +478,9 @@ export class ClientSession {
     this.outputs.push({ kind: "close_transport", code: WEBSOCKET_CLOSE_BASE + code, reason: closeReason(msg ?? "") });
   }
 
-  private end(ending: Ending): void {
+  private end(ending: Ending, unsent: readonly number[] = []): void {
     this.state = { kind: "ended" };
-    this.outputs.push({ kind: "ended", ending });
+    this.outputs.push({ kind: "ended", ending, ...(unsent.length === 0 ? {} : { unsent }) });
   }
 }
 

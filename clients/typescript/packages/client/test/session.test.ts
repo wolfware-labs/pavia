@@ -385,11 +385,35 @@ describe("client session", () => {
     expect(kinds(out)).toEqual(["contract_mismatch", "established", "transmit CLOSE", "close_transport", "ended"]);
   });
 
-  it("sends the frames already queued, then CLOSE, when it closes", () => {
+  it("drops the frames still queued when it closes, and sends CLOSE first", () => {
     const session = established();
     session.send(2, { type: "CANCEL" } as Frame, 20);
     session.close(CloseCode.NORMAL, undefined, 20);
-    expect(sent(drain(session)).map((f) => f.type)).toEqual(["CANCEL", "CLOSE"]);
+    const out = drain(session);
+    expect(sent(out).map((f) => f.type)).toEqual(["CLOSE"]);
+    expect(out.at(-1)).toEqual({ kind: "ended", ending: { kind: "closed", code: CloseCode.NORMAL, by: "local" } });
+  });
+
+  it("names the streams whose opening frame a close dropped, in order, in the ended output", () => {
+    const session = established();
+    const call = { type: "CALL", method: "chat/send", shape: 0n, data: new Uint8Array(0) } as Frame;
+    session.open(call, 20);
+    expect(kinds(drain(session))).toEqual(["transmit CALL"]);
+    session.open(call, 21);
+    session.send(2, { type: "CANCEL" } as Frame, 21);
+    session.open(call, 21);
+    session.close(CloseCode.NORMAL, undefined, 22);
+    const out = drain(session);
+    expect(kinds(out)).toEqual(["transmit CLOSE", "close_transport", "ended"]);
+    expect(out.at(-1)).toMatchObject({ kind: "ended", unsent: [4, 6] });
+  });
+
+  it("keeps a PONG queued before a close ahead of the CLOSE, both of the first priority class (spec 6.6)", () => {
+    const session = established();
+    session.send(2, { type: "CANCEL" } as Frame, 20);
+    session.handleInput({ kind: "message", data: message({ type: "PING", data: Uint8Array.of(7) }) }, 20);
+    session.close(CloseCode.NORMAL, undefined, 21);
+    expect(kinds(drain(session))).toEqual(["transmit PONG", "transmit CLOSE", "close_transport", "ended"]);
   });
 
   it("warns on a contract mismatch only when both fingerprints are known and differ", () => {
