@@ -514,6 +514,15 @@ describe("client session", () => {
     expect(session.lastStream).toBe(0);
   });
 
+  it("refuses to send on a withdrawn stream while a later stream waits to open (spec 6.1)", () => {
+    const session = established();
+    const taken = session.open(CALL, 20);
+    const later = session.open(CALL, 20);
+    expect(session.withdraw(taken)).toBe(true);
+    expect(encodeError(() => session.send(taken, CANCEL, 21)).kind).toBe("invalid_value");
+    expect(typesOnStreams(drain(session))).toEqual([[later, "CALL"]]);
+  });
+
   it("sends on a withdrawn stream once a later stream has opened (spec 6.1)", () => {
     const session = established();
     const taken = session.open(CALL, 20);
