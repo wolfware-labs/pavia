@@ -289,7 +289,7 @@ describe("the client runner", () => {
     await expect(runClientScript(other)).rejects.toThrow("step 4: a send on server stream 3 answers a CALL");
   });
 
-  it("refuses a second answer, an answer on a used or lower server stream, and one from an earlier transport", async () => {
+  it("refuses a second answer, one on a used or lower server stream, and one of an earlier transport", async () => {
     const call = (stream: number) => ({
       expect: { stream, type: 16, header: '{2: "chat/confirm", 5: 0}', data: "[]" },
     });
@@ -298,7 +298,10 @@ describe("the client runner", () => {
       [[call(1), answer(1), answer(1)], "step 5: a send on server stream 1"],
       [[call(3), answer(3), call(3), answer(3)], "step 6: a send on server stream 3"],
       [[call(3), answer(3), call(1), answer(1)], "step 6: a send on server stream 1"],
-      [[call(3), { close_transport: {} }, HELLO, welcome(), answer(3)], "step 7: a send on server stream 3"],
+      [
+        [call(3), { close_transport: {} }, HELLO, welcome(), call(1), answer(1), answer(3)],
+        "step 9: a send on server stream 3",
+      ],
     ];
     for (const [steps, refusal] of cases) {
       await expect(runClientScript(script([HELLO, welcome(), ...steps]))).rejects.toThrow(refusal);
