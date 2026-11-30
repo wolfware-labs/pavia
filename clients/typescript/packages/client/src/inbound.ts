@@ -461,7 +461,6 @@ class LogLimit {
     const count = this.counts.get(message) ?? 0;
     if (count === 0 && this.counts.size === this.maxKinds) {
       this.full = true;
-      this.counts.clear();
       return this.log(this.fullLine);
     }
     if (count > this.perKind) return;
