@@ -135,6 +135,24 @@ describe("server calls over a connection", () => {
     expect(answers(ws, 1).map(({ type }) => type)).toEqual(["RESULT"]);
   });
 
+  it("never start a handler for a CALL that came with WELCOME and whose deadline passed before its start", async () => {
+    const clock = { t: 0 };
+    const { log, handlers } = app();
+    const pending = connect("wss://example.test/rt", options({ handlers, now: () => clock.t }));
+    const ws = socket();
+    ws.open();
+    const late = message(confirmCall("yes", { deadline: 5n }), 1);
+    ws.onmessage?.({ data: concat([message(welcome(GRANTED)), late]).buffer });
+    await pending;
+    clock.t = 5;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(log).toEqual([]);
+    expect(answers(ws, 1)).toMatchObject([
+      { type: "ERROR", code: BigInt(StatusCode.DEADLINE_EXCEEDED), msg: "deadline exceeded" },
+    ]);
+    expect((answers(ws, 1)[0] as Extract<Frame, { type: "ERROR" }>).nx).toBeUndefined();
+  });
+
   it("answer DEADLINE_EXCEEDED once the CALL's deadline passed and the handler settled", async () => {
     let context: CallContext | undefined;
     const { handlers } = app({

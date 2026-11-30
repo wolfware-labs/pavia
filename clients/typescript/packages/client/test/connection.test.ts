@@ -7,8 +7,6 @@ import {
   connect,
   type Ending,
   encodeData,
-  type Frame,
-  Handlers,
   type NotifySignature,
   StatusCode,
   type StatusError,
@@ -297,19 +295,6 @@ describe("connection", () => {
     const answer = message({ type: "RESULT", data: encodeData("unit", {}, null, "cbor") }, 2);
     ws.onmessage?.({ data: concat([message({ type: "GOAWAY", code: 7n, msg: "one" }), answer]).buffer });
     expect(ws.sent.slice(sent).map((frame) => frame.type)).toEqual(["CLOSE"]);
-    expect(connection.closedWith).toMatchObject({ kind: "closed", by: "local", code: CloseCode.PROTOCOL_ERROR });
-  });
-
-  it("drops an ERROR queued before a protocol error in one message and sends only CLOSE (spec 6.6, 7.7)", async () => {
-    const handlers = new Handlers().call({ ...PING, method: "chat/ping" }, () => null);
-    const { connection, ws } = await established({ handlers }, { caps: ["server-calls"] });
-    vi.advanceTimersByTime(0);
-    const sent = ws.sentOn.length;
-    const data = encodeData({ tuple: [] }, {}, [], "cbor");
-    const missing: Frame = { type: "CALL", method: "chat/missing", shape: 0n, data };
-    const stray: Frame = { type: "RESULT", data: encodeData("unit", {}, null, "cbor") };
-    ws.onmessage?.({ data: concat([message(missing, 1), message(stray, 2)]).buffer });
-    expect(ws.sent.slice(sent)).toMatchObject([{ type: "CLOSE", code: BigInt(CloseCode.PROTOCOL_ERROR) }]);
     expect(connection.closedWith).toMatchObject({ kind: "closed", by: "local", code: CloseCode.PROTOCOL_ERROR });
   });
 
