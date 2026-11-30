@@ -5,7 +5,10 @@
  * such frames followed by 10000 PINGs, whose PONGs are polled ahead of the frames.
  * `session/open/burst` opens 1000 call streams with CALL and polls the CALLs out;
  * `session/open/withdrawn` opens as many and takes each CALL back with `ClientSession.withdraw`
- * before polling, as an abort before the CALL left does.
+ * before polling, as an abort before the CALL left does. `session/end/peer-close` and
+ * `session/end/transport-lost` establish a session, queue 1000 CALLs and end it with a CLOSE from
+ * the server or a lost transport before any CALL leaves, so the ending drops them all; compare
+ * them with `session/open/burst`, which polls as many out.
  *
  * They run from source under Vite's module runner, so the timings include its export getters (see
  * `data.bench.ts`). Use them to compare one branch with another on the same machine.
@@ -14,10 +17,17 @@ import { test } from "vitest";
 import { ClientSession, type Frame } from "../src/index.js";
 import { concat, message, welcome } from "../test/support.js";
 
-const session = new ClientSession({}, 0);
-session.handleInput({ kind: "open" }, 0);
-session.handleInput({ kind: "message", data: message(welcome({ hb: 600_000n, idle: 6_000_000n })) }, 0);
-while (session.pollOutput() !== undefined);
+const WELCOME = message(welcome({ hb: 600_000n, idle: 6_000_000n }));
+
+function established(): ClientSession {
+  const session = new ClientSession({}, 0);
+  session.handleInput({ kind: "open" }, 0);
+  session.handleInput({ kind: "message", data: WELCOME }, 0);
+  while (session.pollOutput() !== undefined);
+  return session;
+}
+
+const session = established();
 
 const ENDS = Array.from({ length: 10_000 }, () => message({ type: "END" } as Frame, 2));
 const BURST = concat(ENDS);
@@ -53,5 +63,25 @@ test("session/open/withdrawn", async ({ bench }) => {
   await bench("session/open/withdrawn", () => {
     for (let index = 0; index < OPENED; index++) session.withdraw(session.open(CALL, 1));
     while (session.pollOutput() !== undefined);
+  }).run();
+});
+
+const PEER_CLOSE = message({ type: "CLOSE", code: 0n });
+
+test("session/end/peer-close", async ({ bench }) => {
+  await bench("session/end/peer-close", () => {
+    const ending = established();
+    for (let index = 0; index < OPENED; index++) ending.open(CALL, 1);
+    ending.handleInput({ kind: "message", data: PEER_CLOSE }, 1);
+    while (ending.pollOutput() !== undefined);
+  }).run();
+});
+
+test("session/end/transport-lost", async ({ bench }) => {
+  await bench("session/end/transport-lost", () => {
+    const ending = established();
+    for (let index = 0; index < OPENED; index++) ending.open(CALL, 1);
+    ending.handleInput({ kind: "transport_closed", code: 1006 }, 1);
+    while (ending.pollOutput() !== undefined);
   }).run();
 });

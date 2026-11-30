@@ -7,7 +7,9 @@
  * every call needs a stream ID above the last. `connection/release/burst` connects with a WELCOME
  * message that also carries 5000 GOAWAY frames, held until {@link connect} resolves and then
  * dispatched as `frame` events. `connection/receive/refused-burst` sends one message of 1000 CALLs to
- * a method with no handler, to the last of the 1000 ERRORs sent back.
+ * a method with no handler, to the last of the 1000 ERRORs sent back. `connection/call/unary` makes
+ * an outgoing unary call, from {@link Connection.call} through its CALL sent to the RESULT
+ * delivered on its stream and the promise settled.
  *
  * They run from source under Vite's module runner, so the timings include its export getters (see
  * `data.bench.ts`). Use them to compare one branch with another on the same machine.
@@ -104,6 +106,20 @@ test("connection/receive/call", async ({ bench }) => {
     stream += 2;
     socket.deliver(message(CALL, stream));
     await done;
+  }).run();
+  void connection.close();
+});
+
+const RESULT: Frame = { type: "RESULT", data: encodeData("bool", {}, true, "cbor") };
+
+test("connection/call/unary", async ({ bench }) => {
+  const { connection, socket } = await established();
+  let stream = 0;
+  await bench("connection/call/unary", async () => {
+    const pending = connection.call(CONFIRM, ["Delete the room?"]);
+    stream += 2;
+    socket.deliver(message(RESULT, stream));
+    await pending;
   }).run();
   void connection.close();
 });

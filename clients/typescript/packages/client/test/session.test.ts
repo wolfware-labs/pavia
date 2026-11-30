@@ -48,7 +48,7 @@ function withStream(session: ClientSession): ClientSession {
   return session;
 }
 
-const RESUME_FIELDS ={ token: new Uint8Array(16).fill(1), resumeWindow: 30_000n };
+const RESUME_FIELDS = { token: new Uint8Array(16).fill(1), resumeWindow: 30_000n };
 
 /** WELCOME fields granting `caps`, with the fields spec 7.2 asks for when `resume` is among them. */
 function grant(caps: readonly string[]): Partial<Welcome> {
@@ -405,12 +405,11 @@ describe("client session", () => {
 
   it("names the streams whose opening frame a close dropped, in order, in the ended output", () => {
     const session = established();
-    const call = { type: "CALL", method: "chat/send", shape: 0n, data: new Uint8Array(0) } as Frame;
-    session.open(call, 20);
+    session.open(CALL, 20);
     expect(kinds(drain(session))).toEqual(["transmit CALL"]);
-    session.open(call, 21);
+    session.open(CALL, 21);
     session.send(2, { type: "CANCEL" } as Frame, 21);
-    session.open(call, 21);
+    session.open(CALL, 21);
     session.close(CloseCode.NORMAL, undefined, 22);
     const out = drain(session);
     expect(kinds(out)).toEqual(["transmit CLOSE", "close_transport", "ended"]);
@@ -435,6 +434,13 @@ describe("client session", () => {
     expect(out.at(-1)).toMatchObject({ kind: "ended", ending: { kind: "transport_lost" }, unsent: [2] });
   });
 
+  it("keeps the frames received and not yet handed on when the transport closes", () => {
+    const session = withStream(established());
+    session.handleInput({ kind: "message", data: message({ type: "END" } as Frame, 2) }, 20);
+    session.handleInput({ kind: "transport_closed", code: 1006 }, 21);
+    expect(kinds(drain(session))).toEqual(["frame", "ended"]);
+  });
+
   it("drops a HELLO still queued when REJECT ends the session", () => {
     const session = new ClientSession({}, 0);
     session.handleInput({ kind: "open" }, 0);
@@ -446,13 +452,12 @@ describe("client session", () => {
 
   it("takes back an opening frame while nothing was sent on it, and never sends it or names it unsent", () => {
     const session = established();
-    const call = { type: "CALL", method: "chat/send", shape: 0n, data: new Uint8Array(0) } as Frame;
-    const left = session.open(call, 20);
+    const left = session.open(CALL, 20);
     expect(kinds(drain(session))).toEqual(["transmit CALL"]);
     expect(session.withdraw(left)).toBe(false);
-    const taken = session.open(call, 21);
+    const taken = session.open(CALL, 21);
     session.send(2, { type: "CANCEL" } as Frame, 21);
-    const kept = session.open(call, 21);
+    const kept = session.open(CALL, 21);
     expect([session.withdraw(taken), session.withdraw(taken), session.withdraw(2)]).toEqual([true, false, false]);
     session.close(CloseCode.NORMAL, undefined, 22);
     const out = drain(session);
@@ -463,17 +468,15 @@ describe("client session", () => {
 
   it("counts a stream opened only once its opening frame leaves, so a withdrawn one never opens (6.1)", () => {
     const session = established();
-    const call = { type: "CALL", method: "chat/send", shape: 0n, data: new Uint8Array(0) } as Frame;
-    session.withdraw(session.open(call, 20));
+    session.withdraw(session.open(CALL, 20));
     drain(session);
     expect(session.lastStream).toBe(0);
   });
 
   it("polls past a withdrawn opening frame to the frames queued behind it", () => {
     const session = established();
-    const call = { type: "CALL", method: "chat/send", shape: 0n, data: new Uint8Array(0) } as Frame;
-    const taken = session.open(call, 20);
-    const kept = session.open(call, 20);
+    const taken = session.open(CALL, 20);
+    const kept = session.open(CALL, 20);
     session.withdraw(taken);
     const out = drain(session);
     const streams = out.flatMap((o) => (o.kind === "transmit" ? framesOnStreams(o.data) : []));

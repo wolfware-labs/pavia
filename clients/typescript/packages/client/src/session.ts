@@ -505,7 +505,8 @@ export class ClientSession {
 
   /**
    * Ends the session with `ending`, the one way every ending goes: drops the frames still queued to
-   * send, and on a local close also the frames received that the driver has not handed on; then
+   * send behind the PING and PONG already queued, and on a local close also the frames received
+   * that the driver has not handed on; then
    * queues `close` when given, closes the transport unless it is lost, and queues the `ended`
    * output, naming in `unsent` each stream whose opening frame was dropped.
    */
