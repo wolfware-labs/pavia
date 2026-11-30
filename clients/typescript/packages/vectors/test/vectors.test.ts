@@ -320,12 +320,21 @@ function handlerProblems(c: Json): string[] {
 
 function straySends(steps: readonly Json[]): number[] {
   const called = new Set<number>();
+  let highest = 0;
   const stray: number[] = [];
   steps.forEach((step, i) => {
     const [verb, body] = Object.entries(step)[0] as [string, Json];
+    if (verb === "close_transport") {
+      called.clear();
+      highest = 0;
+      return;
+    }
     const stream = body.stream;
     if (typeof stream !== "number" || stream % 2 !== 1) return;
-    if (verb === "expect" && body.type === 16) called.add(stream);
+    if (verb === "expect" && body.type === 16 && stream > highest) {
+      highest = stream;
+      called.add(stream);
+    }
     if (verb === "send" && !((body.type === 19 || body.type === 20) && called.delete(stream))) stray.push(i);
   });
   return stray;
@@ -382,6 +391,21 @@ describe("scripts", () => {
       { send: { stream: 3, type: 19 } },
     ];
     expect(straySends(steps)).toEqual([2, 5]);
+  });
+
+  it("refuse an answer to a CALL on a used or lower server stream", () => {
+    const steps = [
+      { expect: { stream: 3, type: 16 } },
+      { send: { stream: 3, type: 19 } },
+      { expect: { stream: 3, type: 16 } },
+      { send: { stream: 3, type: 19 } },
+      { expect: { stream: 1, type: 16 } },
+      { send: { stream: 1, type: 19 } },
+      { close_transport: {} },
+      { expect: { stream: 1, type: 16 } },
+      { send: { stream: 1, type: 20 } },
+    ];
+    expect(straySends(steps)).toEqual([3, 5]);
   });
 
   it("include client scripts", () => {

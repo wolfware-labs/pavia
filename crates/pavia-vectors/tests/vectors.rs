@@ -295,18 +295,27 @@ fn handler_problems(case: &Json) -> Vec<String> {
 }
 
 /// The indexes of the client script `steps` that send on a server stream without answering, with
-/// RESULT or ERROR, a CALL expected on that stream before them and not answered yet.
+/// RESULT or ERROR, a CALL expected on that stream before them and not answered yet. A CALL opens a
+/// stream only above every server stream before it in the session (spec 6.1); `close_transport`
+/// starts a new session.
 fn stray_server_sends(steps: &[Json]) -> Vec<usize> {
   let mut called: HashSet<u64> = HashSet::new();
+  let mut highest = 0;
   let mut stray = Vec::new();
   for (i, step) in steps.iter().enumerate() {
     let Some((verb, body)) = step.as_object().and_then(|o| o.iter().next()) else {
       continue;
     };
+    if verb == "close_transport" {
+      called.clear();
+      highest = 0;
+      continue;
+    }
     let Some(stream) = body.get("stream").and_then(Json::as_u64).filter(|stream| stream % 2 == 1) else {
       continue;
     };
-    if verb == "expect" && body["type"] == 16 {
+    if verb == "expect" && body["type"] == 16 && stream > highest {
+      highest = stream;
       called.insert(stream);
     }
     if verb == "send" && !((body["type"] == 19 || body["type"] == 20) && called.remove(&stream)) {
@@ -383,6 +392,22 @@ fn a_second_answer_on_a_server_stream_is_refused() {
     {"send": {"stream": 3, "type": 19}},
   ]);
   assert_eq!(stray_server_sends(steps.as_array().unwrap()), [2, 5]);
+}
+
+#[test]
+fn an_answer_to_a_call_on_a_used_or_lower_server_stream_is_refused() {
+  let steps = serde_json::json!([
+    {"expect": {"stream": 3, "type": 16}},
+    {"send": {"stream": 3, "type": 19}},
+    {"expect": {"stream": 3, "type": 16}},
+    {"send": {"stream": 3, "type": 19}},
+    {"expect": {"stream": 1, "type": 16}},
+    {"send": {"stream": 1, "type": 19}},
+    {"close_transport": {}},
+    {"expect": {"stream": 1, "type": 16}},
+    {"send": {"stream": 1, "type": 20}},
+  ]);
+  assert_eq!(stray_server_sends(steps.as_array().unwrap()), [3, 5]);
 }
 
 /// The longest service or method name, in bytes (spec 8.1, 12.2).

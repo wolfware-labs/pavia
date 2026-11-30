@@ -152,7 +152,7 @@ Frames in scripts use the same fields as frame vectors, with `stream` always pre
 - Client scripts capture nothing.
 - The first step is a `send` of HELLO.
 - A `send` of CALL is concrete, header and data.
-- A `send` on a server stream (odd ID) is the client's RESULT or ERROR answering an `expect` of CALL on that stream earlier in the script.
+- A `send` on a server stream (odd ID) is the client's RESULT or ERROR answering an `expect` of CALL on that stream earlier in the script. Each such CALL gets exactly one answer, and only a CALL on a stream above every earlier server stream of the session can be answered ([spec 6.1](../spec/pavia-protocol.md#61-stream-identifiers-websocket)); a session starts again after `close_transport`.
 - `handlers`, `disclose_internal_errors` and `notify_queue` appear only in client scripts. Each `handlers` key is a `service/method` path ([spec 8.1](../spec/pavia-protocol.md#81-methods-and-shapes)), and a handler's `returns` is concrete.
 
 A client script may also set up the client methods the client answers ([spec 8.8](../spec/pavia-protocol.md#88-server-initiated-calls-capability-server-calls), [9.1](../spec/pavia-protocol.md#91-notify-0x20)):
