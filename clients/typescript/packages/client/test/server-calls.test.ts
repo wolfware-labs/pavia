@@ -184,9 +184,10 @@ describe("server calls over a connection", () => {
   });
 
   it("never start a handler with less time than the CALL's deadline on a fractional clock", async () => {
+    const halfPastEvenMs = () => 2 * Math.floor(Date.now() / 2) + 0.5;
     const contexts: CallContext[] = [];
     const { handlers } = app({ confirm: (_, c) => (contexts.push(c), new Promise<boolean>(() => {})) });
-    const { ws } = await establishedQuietly(GRANTED, { handlers, now: () => Date.now() + 0.5 });
+    const { ws } = await establishedQuietly(GRANTED, { handlers, now: halfPastEvenMs });
     ws.receive(confirmCall("yes", { deadline: 2n ** 52n }), 1);
     await vi.advanceTimersByTimeAsync(0);
     const deadline = contexts[0]?.deadline ?? NaN;
