@@ -607,12 +607,12 @@ export class ClientSession {
 
   /**
    * Ends the session with `ending`, the one way every ending goes: drops the frames still queued to
-   * send in every class below the first; on a local close also the frames received that the driver
-   * has not handed on, keeping the PING and PONG already queued, and otherwise those PING and PONG,
-   * since the transport carries nothing after the server's CLOSE (spec 4.1), keeping the outputs of
-   * WELCOME; then queues `close` when given, behind any PING and PONG kept, closes the transport
-   * unless it is lost, and queues the `ended` output, naming in `unsent` each stream whose opening
-   * frame was dropped, lowest first.
+   * send in every class below the first. A local close also drops the frames received that the
+   * driver has not handed on and keeps the PING and PONG already queued, ahead of `close`; every
+   * other ending drops those PING and PONG instead, since nothing is sent after the server's CLOSE
+   * or REJECT or on a lost transport (spec 4.1), and keeps the outputs of WELCOME. Then it queues
+   * `close` when given, closes the transport unless it is lost, and queues the `ended` output,
+   * naming in `unsent` each stream whose opening frame was dropped, lowest first.
    */
   private end(ending: Ending, close?: Close): void {
     const unsent: number[] = [];

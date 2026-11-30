@@ -30,10 +30,11 @@ describe("Fifo", () => {
     const fifo = new Fifo<number>();
     for (let n = 1; n <= 6; n++) fifo.push(n);
     fifo.shift();
+    fifo.shift();
     fifo.retain((n) => n % 2 === 0);
-    expect(fifo.length).toBe(3);
+    expect(fifo.length).toBe(2);
     fifo.push(7);
-    expect(drain(fifo)).toEqual([2, 4, 6, 7]);
+    expect(drain(fifo)).toEqual([4, 6, 7]);
     fifo.push(8);
     fifo.retain(() => false);
     expect([fifo.length, fifo.shift()]).toEqual([0, undefined]);
