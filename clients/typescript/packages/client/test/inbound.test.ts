@@ -514,6 +514,36 @@ describe("inbound notifications", () => {
     expect(warnings[100]).toBe("pavia: NOTIFYs to more than 100 unknown methods; no more are logged");
   });
 
+  it("logs the first 5 failures of a method per error class, then one line saying no more are logged", async () => {
+    const handlers = new Handlers().notify(NOTICE, ([text]) => {
+      throw text === "range" ? new RangeError(SECRET) : new Error(SECRET);
+    });
+    const { inbound, warnings } = harness(handlers);
+    const texts = [...Array.from({ length: 7 }, () => "plain"), "range", "range", "plain"];
+    for (const text of texts) inbound.notify(notify("chat/system_notice", [text]));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(warnings).toEqual([
+      ...Array.from({ length: 5 }, () => "pavia: NOTIFY chat/system_notice failed: Error"),
+      "pavia: NOTIFY chat/system_notice failed: Error again; no more of these are logged",
+      "pavia: NOTIFY chat/system_notice failed: RangeError",
+      "pavia: NOTIFY chat/system_notice failed: RangeError",
+    ]);
+  });
+
+  it("remembers at most 100 kinds of NOTIFY failure, then logs one fixed line and no more", async () => {
+    const handlers = new Handlers().notify(NOTICE, ([text]) => {
+      const error = new Error(SECRET);
+      error.name = String(text);
+      throw error;
+    });
+    const { inbound, warnings } = harness(handlers);
+    for (let i = 0; i < 150; i++) inbound.notify(notify("chat/system_notice", [`E${i}`]));
+    inbound.notify(notify("chat/system_notice", ["E0"]));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const named = Array.from({ length: 100 }, (_, i) => `pavia: NOTIFY chat/system_notice failed: E${i}`);
+    expect(warnings).toEqual([...named, "pavia: NOTIFY failures of more than 100 kinds; no more are logged"]);
+  });
+
   it("goes on past a thrown value that throws on inspection, with no unhandled rejection", async () => {
     const rejections: unknown[] = [];
     const listener = (reason: unknown) => void rejections.push(reason);

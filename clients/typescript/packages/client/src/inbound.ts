@@ -36,6 +36,14 @@ const MAX_UNKNOWN_LOGGED = 100;
 const OUTSIDE_GRAMMAR = "pavia: a NOTIFY to a method name outside the grammar";
 const UNKNOWN_CAPPED = `pavia: NOTIFYs to more than ${MAX_UNKNOWN_LOGGED} unknown methods; no more are logged`;
 
+/** How many failures of one notification method with one error class a connection logs. */
+const MAX_FAILURES_LOGGED = 5;
+
+/** How many kinds of NOTIFY failure, a method and an error class, a connection logs; then one line. */
+const MAX_FAILURE_KINDS = 100;
+
+const FAILURES_CAPPED = `pavia: NOTIFY failures of more than ${MAX_FAILURE_KINDS} kinds; no more are logged`;
+
 /** How the application sets up the client methods it answers (spec 8.8, 9.1). */
 export interface ClientMethodOptions {
   /** The client methods to answer. With at least one, HELLO requests `server-calls`. */
@@ -161,7 +169,9 @@ type Outcome = { readonly ok: true; readonly value: unknown } | { readonly ok: f
  * starts. The bytes waiting are bounded at all times, except that a notification arriving while
  * none waits is queued whatever its size; the count only while a handler has started and not
  * settled, so a burst a fast handler drains is not refused for its length. Failures are
- * logged with the method and the error class, never the arguments, and nothing is sent (spec 9.1).
+ * logged with the method and the error class, never the arguments, and nothing is sent (spec 9.1):
+ * the first 5 of each method and class, then one line saying no more of them are logged, for at
+ * most 100 such pairs; past them one line says so and no more failures are logged.
  * A NOTIFY to a method with no notification handler is logged once per name, with the name only
  * when it is a `service/method` path of names of at most 255 bytes and a fixed text otherwise,
  * for at most 100 names; past them one line says so and no more are logged.
@@ -173,8 +183,13 @@ export class Inbound {
   private queuedBytes = 0;
   private lane: Lane = "idle";
   private closed = false;
-  private readonly unknownLogged = new Set<string>();
-  private unknownCapped = false;
+  private readonly unknownLog = new LogLimit((message) => this.log(message), 1, MAX_UNKNOWN_LOGGED, UNKNOWN_CAPPED);
+  private readonly failureLog = new LogLimit(
+    (message) => this.log(message),
+    MAX_FAILURES_LOGGED,
+    MAX_FAILURE_KINDS,
+    FAILURES_CAPPED,
+  );
 
   constructor(
     private readonly host: InboundHost,
@@ -390,7 +405,8 @@ export class Inbound {
       this.pump();
     };
     const failed = (error: unknown) => {
-      this.log(`pavia: NOTIFY ${signature.method} failed: ${errorClass(error)}`);
+      const message = `pavia: NOTIFY ${signature.method} failed: ${errorClass(error)}`;
+      this.failureLog.write(message, message, `${message} again; no more of these are logged`);
       done();
     };
     let args: readonly unknown[];
@@ -404,16 +420,8 @@ export class Inbound {
   }
 
   private logUnknown(path: string): void {
-    if (this.unknownCapped) return;
     const message = isMethodPath(path) ? `pavia: NOTIFY to unknown method ${JSON.stringify(path)}` : OUTSIDE_GRAMMAR;
-    if (this.unknownLogged.has(message)) return;
-    if (this.unknownLogged.size === MAX_UNKNOWN_LOGGED) {
-      this.unknownCapped = true;
-      this.unknownLogged.clear();
-      return this.log(UNKNOWN_CAPPED);
-    }
-    this.unknownLogged.add(message);
-    this.log(message);
+    this.unknownLog.write(message, message);
   }
 
   private log(message: string): void {
@@ -422,6 +430,38 @@ export class Inbound {
     } catch {
       return;
     }
+  }
+}
+
+/**
+ * A log that writes each kind of message at most `perKind` times, then the kind's closing line if
+ * it has one, and remembers at most `maxKinds` kinds: a new kind past them writes `fullLine` once,
+ * and nothing is written after it. So a peer that repeats a frame cannot fill the log.
+ */
+class LogLimit {
+  private readonly counts = new Map<string, number>();
+  private full = false;
+
+  constructor(
+    private readonly log: (message: string) => void,
+    private readonly perKind: number,
+    private readonly maxKinds: number,
+    private readonly fullLine: string,
+  ) {}
+
+  /** Writes `message` of `kind`, or `closing` in its place the first time the kind is past its limit. */
+  write(kind: string, message: string, closing?: string): void {
+    if (this.full) return;
+    const count = this.counts.get(kind) ?? 0;
+    if (count === 0 && this.counts.size === this.maxKinds) {
+      this.full = true;
+      this.counts.clear();
+      return this.log(this.fullLine);
+    }
+    if (count > this.perKind) return;
+    this.counts.set(kind, count + 1);
+    if (count < this.perKind) this.log(message);
+    else if (closing !== undefined) this.log(closing);
   }
 }
 

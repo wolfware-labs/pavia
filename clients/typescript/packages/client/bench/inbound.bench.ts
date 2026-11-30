@@ -6,7 +6,8 @@
  * handler settles), a CALL to an unregistered method (refused UNIMPLEMENTED before dispatch), one
  * whose handler lets through the refusal of a call it makes (answered the generic INTERNAL), a
  * NOTIFY run through the lane queue, one with 64 metadata entries, one to an unregistered method
- * (logged once, then only looked up), and a burst of 10000 NOTIFYs queued at once and drained in
+ * (logged once, then only looked up), one whose handler throws (logged 5 times, then only counted)
+ * timed until the NOTIFY queued behind it has run, and a burst of 10000 NOTIFYs queued at once and drained in
  * order. The registry is built with closures in the form generated code uses.
  *
  * They run from source under Vite's module runner, so the timings include its export getters (see
@@ -30,6 +31,7 @@ const CONFIRM: CallSignature = { method: "chat/confirm", params: ["string"], ret
 const DENY: CallSignature = { method: "chat/deny", params: ["string"], returns: "bool", types: {} };
 const WAIT: CallSignature = { method: "chat/wait", params: ["string"], returns: "bool", types: {} };
 const NOTICE: NotifySignature = { method: "chat/systemNotice", params: ["string"], types: {} };
+const FAIL: NotifySignature = { method: "chat/fail", params: ["string"], types: {} };
 const RELAY: CallSignature = { method: "chat/relay", params: ["string"], returns: "bool", types: {} };
 const LOOKUP: CallSignature = { method: "users/lookup", params: [], returns: "bool", types: {} };
 
@@ -57,6 +59,9 @@ const impl = {
   systemNotice: (text: string) => {
     if (text.length > 0) noticed();
   },
+  fail: (text: string): void => {
+    throw new RangeError(text);
+  },
 };
 
 const handlers = new Handlers()
@@ -64,7 +69,8 @@ const handlers = new Handlers()
   .call(DENY, (args) => impl.deny(args[0] as string))
   .call(WAIT, (args, context) => impl.wait(args[0] as string, context.signal))
   .call(RELAY, () => ended.call(LOOKUP, []))
-  .notify(NOTICE, (args) => impl.systemNotice(args[0] as string));
+  .notify(NOTICE, (args) => impl.systemNotice(args[0] as string))
+  .notify(FAIL, (args) => impl.fail(args[0] as string));
 
 const inbound = new Inbound(
   {
@@ -185,6 +191,17 @@ const UNKNOWN: Notify = { ...NOTIFY, method: "chat/missing" };
 test("inbound/notify/unknown", async ({ bench }) => {
   await bench("inbound/notify/unknown", () => {
     inbound.notify(UNKNOWN);
+  }).run();
+});
+
+const FAILING: Notify = { ...NOTIFY, method: "chat/fail" };
+
+test("inbound/notify/failed", async ({ bench }) => {
+  await bench("inbound/notify/failed", async () => {
+    const done = new Promise<void>((resolve) => (noticed = resolve));
+    inbound.notify(FAILING);
+    inbound.notify(NOTIFY);
+    await done;
   }).run();
 });
 
