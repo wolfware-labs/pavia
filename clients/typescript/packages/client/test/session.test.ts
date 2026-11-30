@@ -40,6 +40,13 @@ function established(options: SessionOptions = {}, fields: Partial<Welcome> = {}
 }
 
 const CALL = { type: "CALL", method: "chat/send", shape: 0n, data: new Uint8Array(0) } as Frame;
+const NOTIFY: Frame = { type: "NOTIFY", method: "chat/typing", data: new Uint8Array(0) };
+
+function sentOnStreams(outputs: readonly SessionOutput[]): [number, Frame["type"]][] {
+  return outputs
+    .flatMap((o) => (o.kind === "transmit" ? framesOnStreams(o.data) : []))
+    .map(({ stream, frame }) => [stream, frame.type]);
+}
 
 /** `session` with client stream 2 opened: its CALL has left. */
 function withStream(session: ClientSession): ClientSession {
@@ -482,6 +489,98 @@ describe("client session", () => {
     const streams = out.flatMap((o) => (o.kind === "transmit" ? framesOnStreams(o.data) : []));
     expect(streams.map(({ stream, frame }) => [stream, frame.type])).toEqual([[kept, "CALL"]]);
     expect(session.lastStream).toBe(kept);
+  });
+
+  it("sends a RESULT and an ERROR answering server calls before CALLs and a NOTIFY queued earlier (spec 6.6)", () => {
+    const session = established();
+    session.open(CALL, 20);
+    session.send(0, NOTIFY, 20);
+    session.open(CALL, 20);
+    session.send(3, { type: "RESULT", data: new Uint8Array(0) }, 20);
+    session.send(5, { type: "ERROR", code: 13n, msg: "no", data: new Uint8Array(0) }, 20);
+    expect(sentOnStreams(drain(session))).toEqual([
+      [3, "RESULT"],
+      [5, "ERROR"],
+      [0, "NOTIFY"],
+      [2, "CALL"],
+      [4, "CALL"],
+    ]);
+  });
+
+  it("sends a CANCEL before the CALLs and the NOTIFY queued earlier (spec 6.6)", () => {
+    const session = withStream(established());
+    session.open(CALL, 20);
+    session.send(0, NOTIFY, 20);
+    session.send(2, { type: "CANCEL" } as Frame, 20);
+    expect(sentOnStreams(drain(session))).toEqual([
+      [2, "CANCEL"],
+      [0, "NOTIFY"],
+      [4, "CALL"],
+    ]);
+  });
+
+  it("sends a NOTIFY queued after a CALL before it (spec 6.6)", () => {
+    const session = established();
+    session.open(CALL, 20);
+    session.send(0, NOTIFY, 20);
+    expect(sentOnStreams(drain(session))).toEqual([
+      [0, "NOTIFY"],
+      [2, "CALL"],
+    ]);
+  });
+
+  it("keeps the order frames were queued in within each priority class", () => {
+    const session = established();
+    session.open(CALL, 20);
+    session.send(3, { type: "RESULT", data: new Uint8Array(0) }, 20);
+    session.send(0, { ...NOTIFY, method: "chat/first" } as Frame, 20);
+    session.open(CALL, 20);
+    session.send(5, { type: "ERROR", code: 13n, msg: "no", data: new Uint8Array(0) }, 20);
+    session.send(0, { ...NOTIFY, method: "chat/second" } as Frame, 20);
+    session.send(7, { type: "RESULT", data: new Uint8Array(0) }, 20);
+    const frames = drain(session).flatMap((o) => (o.kind === "transmit" ? framesOnStreams(o.data) : []));
+    expect(frames.map(({ stream, frame }) => [stream, frame.type === "NOTIFY" ? frame.method : frame.type])).toEqual([
+      [3, "RESULT"],
+      [5, "ERROR"],
+      [7, "RESULT"],
+      [0, "chat/first"],
+      [0, "chat/second"],
+      [2, "CALL"],
+      [4, "CALL"],
+    ]);
+  });
+
+  it("sends only CLOSE on a local close with frames queued in every class, naming the CALLs unsent", () => {
+    const session = established();
+    const first = session.open(CALL, 20);
+    session.send(0, NOTIFY, 20);
+    session.send(3, { type: "RESULT", data: new Uint8Array(0) }, 20);
+    const second = session.open(CALL, 20);
+    session.close(CloseCode.NORMAL, undefined, 21);
+    const out = drain(session);
+    expect(kinds(out)).toEqual(["transmit CLOSE", "close_transport", "ended"]);
+    expect(out.at(-1)).toMatchObject({ kind: "ended", unsent: [first, second] });
+  });
+
+  it("names unsent streams in the order they were opened, whatever the class of their opening frame", () => {
+    const session = established();
+    const call = session.open(CALL, 20);
+    const lane = session.open({ type: "LANE_OPEN", lane: 1n }, 20);
+    session.close(CloseCode.NORMAL, undefined, 21);
+    expect(drain(session).at(-1)).toMatchObject({ kind: "ended", unsent: [call, lane] });
+  });
+
+  it("polls past a withdrawn CALL to a NOTIFY and a RESULT queued behind it", () => {
+    const session = established();
+    const taken = session.open(CALL, 20);
+    session.send(0, NOTIFY, 20);
+    session.send(3, { type: "RESULT", data: new Uint8Array(0) }, 20);
+    session.withdraw(taken);
+    expect(sentOnStreams(drain(session))).toEqual([
+      [3, "RESULT"],
+      [0, "NOTIFY"],
+    ]);
+    expect(session.lastStream).toBe(0);
   });
 
   it("keeps a PONG queued before a close ahead of the CLOSE, both of the first priority class (spec 6.6)", () => {

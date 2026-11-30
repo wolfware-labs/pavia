@@ -5,7 +5,9 @@
  * such frames followed by 10000 PINGs, whose PONGs are polled ahead of the frames.
  * `session/open/burst` opens 1000 call streams with CALL and polls the CALLs out;
  * `session/open/withdrawn` opens as many and takes each CALL back with `ClientSession.withdraw`
- * before polling, as an abort before the CALL left does. `session/end/peer-close` and
+ * before polling, as an abort before the CALL left does. `session/send/classes` queues 1000 each
+ * of CALL, NOTIFY and RESULT, interleaved, and polls them out by their spec 6.6 class.
+ * `session/end/peer-close` and
  * `session/end/transport-lost` establish a session, queue 1000 CALLs and end it with a CLOSE from
  * the server or a lost transport before any CALL leaves, so the ending drops them all; compare
  * them with `session/open/burst`, which polls as many out.
@@ -62,6 +64,20 @@ test("session/open/burst", async ({ bench }) => {
 test("session/open/withdrawn", async ({ bench }) => {
   await bench("session/open/withdrawn", () => {
     for (let index = 0; index < OPENED; index++) session.withdraw(session.open(CALL, 1));
+    while (session.pollOutput() !== undefined);
+  }).run();
+});
+
+const NOTIFY: Frame = { type: "NOTIFY", method: "chat/typing", data: new Uint8Array([0x80]) };
+const RESULT: Frame = { type: "RESULT", data: new Uint8Array([0x80]) };
+
+test("session/send/classes", async ({ bench }) => {
+  await bench("session/send/classes", () => {
+    for (let index = 0; index < OPENED; index++) {
+      session.open(CALL, 1);
+      session.send(0, NOTIFY, 1);
+      session.send(3, RESULT, 1);
+    }
     while (session.pollOutput() !== undefined);
   }).run();
 });

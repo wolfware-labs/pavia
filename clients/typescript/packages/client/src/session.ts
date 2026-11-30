@@ -100,6 +100,57 @@ interface Queued {
   readonly opens: number | undefined;
 }
 
+/**
+ * A priority class of spec 6.6, highest first: (1) PING, PONG, CLOSE; (2) CANCEL, CREDIT, RESULT,
+ * ERROR, END, ACK; (3) the other control and lane frames; (4) CALL and ITEM; (5) emulated datagrams.
+ */
+type Priority = 1 | 2 | 3 | 4 | 5;
+
+/** The classes below the first, each a queue of its own, in the order they are polled. */
+type QueuedPriority = Exclude<Priority, 1>;
+const QUEUED_PRIORITIES: readonly QueuedPriority[] = [2, 3, 4, 5];
+
+/** The priority class of a frame of type `type` (spec 6.6). */
+function priorityOf(type: Frame["type"]): Priority {
+  switch (type) {
+    case "PING":
+    case "PONG":
+    case "CLOSE":
+      return 1;
+    case "CANCEL":
+    case "CREDIT":
+    case "RESULT":
+    case "ERROR":
+    case "END":
+    case "ACK":
+      return 2;
+    case "HELLO":
+    case "WELCOME":
+    case "REJECT":
+    case "GOAWAY":
+    case "AUTH_REFRESH":
+    case "AUTH_RESULT":
+    case "AUTH_EXPIRING":
+    case "REQUEST_ERROR":
+    case "NOTIFY":
+    case "LANE_OPEN":
+    case "SUBSCRIBE":
+    case "SUBSCRIBED":
+    case "UNSUBSCRIBE":
+    case "UNSUBSCRIBED":
+    case "PUBLICATION":
+    case "PRESENCE":
+    case "DGRAM_BIND":
+    case "EXTENSION":
+      return 3;
+    case "CALL":
+    case "ITEM":
+      return 4;
+    case "DATAGRAM":
+      return 5;
+  }
+}
+
 type State =
   | { readonly kind: "connecting"; readonly deadline: number }
   | { readonly kind: "handshaking"; readonly deadline: number }
@@ -203,7 +254,12 @@ const CLOSE_REASON_BYTES = 123;
 export class ClientSession {
   private state: State;
   private readonly urgent = new Fifo<SessionOutput>();
-  private readonly transmits = new Fifo<Queued>();
+  private readonly transmits: Readonly<Record<QueuedPriority, Fifo<Queued>>> = {
+    2: new Fifo(),
+    3: new Fifo(),
+    4: new Fifo(),
+    5: new Fifo(),
+  };
   /** The client streams whose opening frame is queued or the ending dropped, until withdrawn. */
   private readonly unopened = new Set<number>();
   private readonly outputs = new Fifo<SessionOutput>();
@@ -260,23 +316,27 @@ export class ClientSession {
   }
 
   /**
-   * The next output, or `undefined` when there is nothing to do until the next input. PING and
-   * PONG come first, with the `contract_mismatch` and `established` outputs of WELCOME, in order;
-   * then the frames {@link send} and {@link open} queued, in order, but for the opening frames
-   * {@link withdraw} took back; then the frames received and the other outputs, `ended` last. Each
-   * of the three is a queue of its own, so an urgent output never moves the ones already waiting.
-   * CLOSE joins the queue of frames sent once {@link close} has emptied it, so it leaves right
-   * behind the PING and PONG already queued (spec 6.6). A frame sent while the driver hands on a
-   * received frame leaves before the next received frame is handed on.
+   * The next output, or `undefined` when there is nothing to do until the next input. The frames
+   * of the first priority class of spec 6.6 (PING, PONG, CLOSE) come first, with the
+   * `contract_mismatch` and `established` outputs of WELCOME, in order; then the frames
+   * {@link send} and {@link open} queued, class by class (CANCEL, RESULT and ERROR; then NOTIFY and
+   * the other control and lane frames; then CALL; spec 6.6), in order within a class, but for the
+   * opening frames {@link withdraw} took back; then the frames received and the other outputs,
+   * `ended` last. Each is a queue of its own, so an urgent output never moves the ones already
+   * waiting. A frame sent while the driver hands on a received frame leaves before the next
+   * received frame is handed on.
    */
   pollOutput(): SessionOutput | undefined {
     const urgent = this.urgent.shift();
     if (urgent !== undefined) return urgent;
-    for (let queued = this.transmits.shift(); queued !== undefined; queued = this.transmits.shift()) {
-      if (queued.opens === undefined) return queued.output;
-      if (!this.unopened.delete(queued.opens)) continue;
-      this.lastOpened = queued.opens;
-      return queued.output;
+    for (const priority of QUEUED_PRIORITIES) {
+      const transmits = this.transmits[priority];
+      for (let queued = transmits.shift(); queued !== undefined; queued = transmits.shift()) {
+        if (queued.opens === undefined) return queued.output;
+        if (!this.unopened.delete(queued.opens)) continue;
+        this.lastOpened = queued.opens;
+        return queued.output;
+      }
     }
     return this.outputs.shift();
   }
@@ -356,7 +416,7 @@ export class ClientSession {
    * queued to send, behind only a PING or PONG already queued, all three of the first priority class
    * (spec 6.6). The frames still queued are dropped, with the frames received in the same message
    * that the driver has not handed on yet; the `ended` output names in `unsent` each stream whose
-   * opening frame was dropped. A `code` that is not a {@link CloseCode} is sent as INTERNAL.
+   * opening frame was dropped, lowest first. A `code` that is not a {@link CloseCode} is sent as INTERNAL.
    */
   close(code: CloseCode = CloseCode.NORMAL, msg?: string, now: number = this.now): void {
     if (this.state.kind === "ended") return;
@@ -487,13 +547,13 @@ export class ClientSession {
   private transmit(stream: number, frame: Frame, raw: RawFrame = toRawFrame(frame), opens?: number): void {
     const peerMaxFrame = this.state.kind === "established" ? this.state.peerMaxFrame : MAX_FRAME_FLOOR;
     const messages = encodeMessages([{ stream, frame: raw }], peerMaxFrame);
-    const urgent = frame.type === "PING" || frame.type === "PONG";
+    const priority = priorityOf(frame.type);
     for (const data of messages) {
-      if (urgent) {
+      if (priority === 1) {
         this.urgent.push({ kind: "transmit", data });
         continue;
       }
-      this.transmits.push({ output: { kind: "transmit", data }, opens });
+      this.transmits[priority].push({ output: { kind: "transmit", data }, opens });
       if (opens !== undefined) this.unopened.add(opens);
     }
     if (this.state.kind === "established") this.state.pingAt = this.now + this.state.hb;
@@ -505,16 +565,20 @@ export class ClientSession {
 
   /**
    * Ends the session with `ending`, the one way every ending goes: drops the frames still queued to
-   * send behind the PING and PONG already queued, and on a local close also the frames received
-   * that the driver has not handed on; then
-   * queues `close` when given, closes the transport unless it is lost, and queues the `ended`
-   * output, naming in `unsent` each stream whose opening frame was dropped.
+   * send in every class below the first, behind the PING and PONG already queued, and on a local
+   * close also the frames received that the driver has not handed on; then queues `close` when
+   * given, behind those PING and PONG, closes the transport unless it is lost, and queues the
+   * `ended` output, naming in `unsent` each stream whose opening frame was dropped, lowest first.
    */
   private end(ending: Ending, close?: Close): void {
     const unsent: number[] = [];
-    for (let queued = this.transmits.shift(); queued !== undefined; queued = this.transmits.shift()) {
-      if (queued.opens !== undefined && this.unopened.has(queued.opens)) unsent.push(queued.opens);
+    for (const priority of QUEUED_PRIORITIES) {
+      const transmits = this.transmits[priority];
+      for (let queued = transmits.shift(); queued !== undefined; queued = transmits.shift()) {
+        if (queued.opens !== undefined && this.unopened.has(queued.opens)) unsent.push(queued.opens);
+      }
     }
+    unsent.sort((a, b) => a - b);
     if (ending.kind === "closed" && ending.by === "local") this.outputs.clear();
     if (close !== undefined) this.transmit(CONTROL_STREAM, close);
     if (ending.kind !== "transport_lost") this.closeTransport(ending.code, ending.msg);
