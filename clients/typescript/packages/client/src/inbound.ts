@@ -295,7 +295,7 @@ export class Inbound {
     const call: Running = {
       method,
       controller: new AbortController(),
-      deadlineAt: frame.deadline === undefined ? undefined : this.host.now() + Number(frame.deadline),
+      deadlineAt: frame.deadline === undefined ? undefined : deadlineAt(this.host.now(), frame.deadline),
       stopped: undefined,
     };
     this.running.set(stream, call);
@@ -468,6 +468,11 @@ class LogLimit {
     if (count < this.perKind) this.log(message);
     else if (closing !== undefined) this.log(closing);
   }
+}
+
+/** `now` plus `deadline` ms, or `undefined` when the sum is past Number.MAX_SAFE_INTEGER and so not exact. */
+function deadlineAt(now: number, deadline: bigint): number | undefined {
+  return deadline > BigInt(Number.MAX_SAFE_INTEGER - Math.ceil(now)) ? undefined : now + Number(deadline);
 }
 
 function metaBytes(meta: Meta | undefined): number {

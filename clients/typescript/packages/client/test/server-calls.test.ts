@@ -151,7 +151,7 @@ describe("server calls over a connection", () => {
     expect(answers(ws, 1)).toMatchObject([{ type: "ERROR", code: BigInt(StatusCode.DEADLINE_EXCEEDED) }]);
   });
 
-  it("keep a deadline above Number.MAX_SAFE_INTEGER ms running", async () => {
+  it("run a CALL with a deadline above Number.MAX_SAFE_INTEGER ms as one with no deadline", async () => {
     const year = 365 * 24 * 60 * 60 * 1000;
     const quietForYears = { ...GRANTED, hb: BigInt(10 * year), idle: BigInt(10 * year) };
     for (const deadline of [2n ** 64n - 1n, 2n ** 53n + 1n]) {
@@ -160,13 +160,27 @@ describe("server calls over a connection", () => {
       const { connection, ws } = await establishedQuietly(quietForYears, { handlers });
       ws.receive(confirmCall("yes", { deadline }), 1);
       await vi.advanceTimersByTimeAsync(0);
-      const deadlineMs = contexts[0]?.deadline;
-      expect([Number.isFinite(deadlineMs), (deadlineMs ?? 0) > 0], String(deadline)).toEqual([true, true]);
+      expect([contexts.length, contexts[0]?.deadline], String(deadline)).toEqual([1, undefined]);
       await vi.advanceTimersByTimeAsync(year);
       const state = [contexts[0]?.signal.aborted, answers(ws, 1), connection.closedWith];
       expect(state, String(deadline)).toEqual([false, [], undefined]);
       await connection.close();
     }
+  });
+
+  it("keep the largest deadline that is exact once added to the clock, and drop one more", async () => {
+    const largest = Number.MAX_SAFE_INTEGER - Date.now();
+    const seen: (number | undefined)[] = [];
+    for (const deadline of [BigInt(largest), BigInt(largest) + 1n]) {
+      const contexts: CallContext[] = [];
+      const { handlers } = app({ confirm: (_, c) => (contexts.push(c), new Promise<boolean>(() => {})) });
+      const { connection, ws } = await establishedQuietly(GRANTED, { handlers });
+      ws.receive(confirmCall("yes", { deadline }), 1);
+      await vi.advanceTimersByTimeAsync(0);
+      seen.push(contexts.length === 1 ? contexts[0]?.deadline : NaN);
+      await connection.close();
+    }
+    expect(seen).toEqual([largest, undefined]);
   });
 
   it("leave max_calls out of HELLO and run at most the spec 16 default of 100 server calls", async () => {

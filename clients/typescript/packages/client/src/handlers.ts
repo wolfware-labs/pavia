@@ -8,7 +8,11 @@ export interface CallContext {
   readonly signal: AbortSignal;
   /** The CALL's metadata (spec 8.7). */
   readonly meta: Meta | undefined;
-  /** Milliseconds left before the CALL's deadline when the handler started, or `undefined` without one. */
+  /**
+   * Milliseconds left before the CALL's deadline when the handler started, or `undefined` without one.
+   * A deadline too large to be exact once added to the current time (past Number.MAX_SAFE_INTEGER ms)
+   * counts as none: it is `undefined` here and never ends the call.
+   */
   readonly deadline: number | undefined;
 }
 
