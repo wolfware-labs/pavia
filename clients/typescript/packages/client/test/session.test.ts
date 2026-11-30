@@ -12,7 +12,7 @@ import {
   toRawFrame,
   type Welcome,
 } from "../src/index.js";
-import { concat, CONTRACT, encodeError, framesOf, HB, IDLE, message, welcome } from "./support.js";
+import { concat, CONTRACT, encodeError, framesOf, framesOnStreams, HB, IDLE, message, welcome } from "./support.js";
 
 function drain(session: ClientSession): SessionOutput[] {
   const out: SessionOutput[] = [];
@@ -406,6 +406,35 @@ describe("client session", () => {
     const out = drain(session);
     expect(kinds(out)).toEqual(["transmit CLOSE", "close_transport", "ended"]);
     expect(out.at(-1)).toMatchObject({ kind: "ended", unsent: [4, 6] });
+  });
+
+  it("takes back an opening frame only while it is queued, and never sends it or names it unsent", () => {
+    const session = established();
+    const call = { type: "CALL", method: "chat/send", shape: 0n, data: new Uint8Array(0) } as Frame;
+    const left = session.open(call, 20);
+    expect(kinds(drain(session))).toEqual(["transmit CALL"]);
+    expect(session.withdraw(left)).toBe(false);
+    const taken = session.open(call, 21);
+    session.send(2, { type: "CANCEL" } as Frame, 21);
+    const kept = session.open(call, 21);
+    expect([session.withdraw(taken), session.withdraw(taken), session.withdraw(2)]).toEqual([true, false, false]);
+    session.close(CloseCode.NORMAL, undefined, 22);
+    const out = drain(session);
+    expect(kinds(out)).toEqual(["transmit CLOSE", "close_transport", "ended"]);
+    expect(out.at(-1)).toMatchObject({ kind: "ended", unsent: [kept] });
+    expect(session.withdraw(kept)).toBe(false);
+  });
+
+  it("polls past a withdrawn opening frame to the frames queued behind it", () => {
+    const session = established();
+    const call = { type: "CALL", method: "chat/send", shape: 0n, data: new Uint8Array(0) } as Frame;
+    const taken = session.open(call, 20);
+    const kept = session.open(call, 20);
+    session.withdraw(taken);
+    const out = drain(session);
+    const streams = out.flatMap((o) => (o.kind === "transmit" ? framesOnStreams(o.data) : []));
+    expect(streams.map(({ stream, frame }) => [stream, frame.type])).toEqual([[kept, "CALL"]]);
+    expect(session.lastStream).toBe(kept);
   });
 
   it("keeps a PONG queued before a close ahead of the CLOSE, both of the first priority class (spec 6.6)", () => {

@@ -45,11 +45,15 @@ export type MetaInput = Meta | Readonly<Record<string, string | Uint8Array>>;
 
 /** Options of one call (spec 12.4). */
 export interface CallOptions {
-  /** Aborting it sends CANCEL and rejects the call with CANCELLED (spec 8.5). */
+  /**
+   * Aborting it sends CANCEL and rejects the call with CANCELLED (spec 8.5). A CALL that has not
+   * left yet is dropped instead, nothing is sent, and the call rejects with `nx`.
+   */
   readonly signal?: AbortSignal | undefined;
   /**
    * Milliseconds from now: sent as CALL `deadline` and enforced here too, by sending CANCEL and
-   * rejecting with DEADLINE_EXCEEDED (spec 8.6). A fraction is rounded up.
+   * rejecting with DEADLINE_EXCEEDED (spec 8.6), or, while the CALL has not left yet, by dropping
+   * it and rejecting with `nx`. A fraction is rounded up.
    */
   readonly deadline?: number | undefined;
   /** Call metadata (spec 8.7). Names are `[a-z0-9-]`. */
@@ -80,6 +84,11 @@ export interface CallHost {
   open(frame: Frame): number;
   /** Sends `frame` on `stream`: an open client stream, or 0 for a NOTIFY. */
   send(stream: number, frame: Frame): void;
+  /**
+   * Takes back the opening frame of client stream `stream` while it waits to leave, so nothing is
+   * sent on that stream. Returns whether it was still waiting.
+   */
+  withdraw(stream: number): boolean;
   /** The monotonic clock, in milliseconds. */
   now(): number;
 }
@@ -305,6 +314,10 @@ export class Calls {
   private cancel(stream: number, call: Pending, code: StatusCode, message: string): void {
     this.finish(call);
     if (call.settled) return;
+    if (this.host.withdraw(stream)) {
+      this.pending.delete(stream);
+      return this.settle(call, refusal(code, `${message} before the CALL was sent`));
+    }
     if (!this.host.ended) this.host.send(stream, { type: "CANCEL" });
     this.settle(call, new StatusError(code, message));
   }

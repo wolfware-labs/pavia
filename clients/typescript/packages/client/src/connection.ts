@@ -150,6 +150,7 @@ export class Connection extends EventTarget {
       },
       open: (frame) => this.open(frame),
       send: (stream, frame) => this.send(stream, frame),
+      withdraw: (stream) => session.withdraw(stream),
       now,
     });
     this.inbound = new Inbound(
@@ -205,12 +206,12 @@ export class Connection extends EventTarget {
    * Calls a unary server method (spec 8): sends CALL with the arguments encoded as `signature`
    * says and resolves with the decoded RESULT. It rejects with a {@link StatusError}: the ERROR the
    * server sent; CANCELLED when `options.signal` aborts, DEADLINE_EXCEEDED when `options.deadline`
-   * passes, both after sending CANCEL; INTERNAL for a RESULT or ERROR detail that does not decode;
-   * UNAVAILABLE when the session ends first. A call that never left this client rejects with
-   * `nx: true`: a signal already aborted, a metadata name outside `[a-z0-9-]`, arguments that do
-   * not encode, a session that has ended, WELCOME `max_calls` calls already open
-   * (RESOURCE_EXHAUSTED), or a {@link close} from the `frame` listener that made the call
-   * (UNAVAILABLE).
+   * passes, both after sending CANCEL once the CALL has left; INTERNAL for a RESULT or ERROR detail
+   * that does not decode; UNAVAILABLE when the session ends first. A call that never left this
+   * client rejects with `nx: true`: a signal already aborted, a metadata name outside `[a-z0-9-]`,
+   * arguments that do not encode, a session that has ended, WELCOME `max_calls` calls already open
+   * (RESOURCE_EXHAUSTED), an abort from the `frame` listener that made the call (CANCELLED; the CALL
+   * is dropped and no CANCEL sent), or a {@link close} from that listener (UNAVAILABLE).
    */
   call<R = unknown>(signature: CallSignature, args: readonly unknown[], options?: CallOptions): Promise<R> {
     const pending = this.calls.call(signature, args, options);

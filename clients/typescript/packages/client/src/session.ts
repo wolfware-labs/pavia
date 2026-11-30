@@ -93,10 +93,14 @@ export type SessionOutput =
 
 type Transmit = Extract<SessionOutput, { kind: "transmit" }>;
 
-/** A frame queued to send, with the stream it opens when {@link ClientSession.open} queued it. */
+/**
+ * A frame queued to send, with the stream it opens when {@link ClientSession.open} queued it, and
+ * whether {@link ClientSession.withdraw} took it back before it left.
+ */
 interface Queued {
   readonly output: Transmit;
   readonly opens: number | undefined;
+  dropped: boolean;
 }
 
 type State =
@@ -201,6 +205,7 @@ export class ClientSession {
   private state: State;
   private readonly urgent = new Fifo<SessionOutput>();
   private readonly transmits = new Fifo<Queued>();
+  private readonly opening = new Map<number, Queued>();
   private readonly outputs = new Fifo<SessionOutput>();
   private now: number;
   private nextStream = 2;
@@ -256,13 +261,21 @@ export class ClientSession {
   /**
    * The next output, or `undefined` when there is nothing to do until the next input. PING, PONG
    * and CLOSE come first, with the `contract_mismatch` and `established` outputs of WELCOME, in order; then
-   * the frames {@link send} and {@link open} queued, in order; then the frames received and the
+   * the frames {@link send} and {@link open} queued, in order, but for the opening frames
+   * {@link withdraw} took back; then the frames received and the
    * other outputs, `ended` last. Each of the three is a queue of its own, so an urgent output never
    * moves the ones already waiting. A frame sent while the driver hands on a received frame leaves
    * before the next received frame is handed on.
    */
   pollOutput(): SessionOutput | undefined {
-    return this.urgent.shift() ?? this.transmits.shift()?.output ?? this.outputs.shift();
+    const urgent = this.urgent.shift();
+    if (urgent !== undefined) return urgent;
+    for (let queued = this.transmits.shift(); queued !== undefined; queued = this.transmits.shift()) {
+      if (queued.opens === undefined) return queued.output;
+      this.opening.delete(queued.opens);
+      if (!queued.dropped) return queued.output;
+    }
+    return this.outputs.shift();
   }
 
   /** Applies one input that arrived at `now`. Drain {@link pollOutput} afterwards. */
@@ -321,6 +334,19 @@ export class ClientSession {
   }
 
   /**
+   * Takes back the opening frame of client stream `stream` while it is still queued, so nothing is
+   * ever sent on that stream; its ID stays used (spec 6.1). Returns whether it was still queued:
+   * false once it has left, was taken back already, or the session has ended.
+   */
+  withdraw(stream: number): boolean {
+    const queued = this.opening.get(stream);
+    if (queued === undefined) return false;
+    queued.dropped = true;
+    this.opening.delete(stream);
+    return true;
+  }
+
+  /**
    * Ends the session at `now` with CLOSE `code` and `msg` (spec 7.7), then closes the transport
    * with `4000 + code`. `msg` is cut to the 123 bytes a WebSocket close frame holds, in the CLOSE
    * frame as well, and left out when it has no UTF-8 form. CLOSE goes ahead of every frame still
@@ -337,8 +363,9 @@ export class ClientSession {
     const reason = msg === undefined ? undefined : closeReason(msg);
     const unsent: number[] = [];
     for (let queued = this.transmits.shift(); queued !== undefined; queued = this.transmits.shift()) {
-      if (queued.opens !== undefined) unsent.push(queued.opens);
+      if (queued.opens !== undefined && !queued.dropped) unsent.push(queued.opens);
     }
+    this.opening.clear();
     this.outputs.clear();
     if (open) {
       this.transmit(CONTROL_STREAM, { type: "CLOSE", code: BigInt(known), ...(reason ? { msg: reason } : {}) });
@@ -468,8 +495,13 @@ export class ClientSession {
     const messages = encodeMessages([{ stream, frame: raw }], peerMaxFrame);
     const urgent = frame.type === "PING" || frame.type === "PONG" || frame.type === "CLOSE";
     for (const data of messages) {
-      if (urgent) this.urgent.push({ kind: "transmit", data });
-      else this.transmits.push({ output: { kind: "transmit", data }, opens });
+      if (urgent) {
+        this.urgent.push({ kind: "transmit", data });
+        continue;
+      }
+      const queued: Queued = { output: { kind: "transmit", data }, opens, dropped: false };
+      this.transmits.push(queued);
+      if (opens !== undefined) this.opening.set(opens, queued);
     }
     if (this.state.kind === "established") this.state.pingAt = this.now + this.state.hb;
   }

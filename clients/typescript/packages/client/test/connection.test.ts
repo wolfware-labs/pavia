@@ -238,6 +238,50 @@ describe("connection", () => {
     expect(await left).toMatchObject({ code: StatusCode.UNAVAILABLE, nx: false, message: "the session ended" });
   });
 
+  it("drops a CALL a frame listener makes and aborts before it closes, and rejects it with nx", async () => {
+    const { connection, ws } = await established();
+    vi.advanceTimersByTime(0);
+    let outcome: Promise<StatusError> | undefined;
+    connection.addEventListener("frame", () => {
+      const controller = new AbortController();
+      outcome = failure(connection.call(PING, [], { signal: controller.signal }));
+      controller.abort();
+      void connection.close(CloseCode.GOING_AWAY);
+    });
+    const sent = ws.sentOn.length;
+    ws.onmessage?.({ data: message({ type: "GOAWAY", code: 7n, msg: "one" }).buffer });
+    expect(ws.sent.slice(sent).map((frame) => frame.type)).toEqual(["CLOSE"]);
+    expect(await outcome).toMatchObject({ code: StatusCode.CANCELLED, nx: true });
+  });
+
+  it("drops a CALL a frame listener makes and aborts, sending nothing on its stream, with nx", async () => {
+    const { connection, ws } = await established();
+    vi.advanceTimersByTime(0);
+    let outcome: Promise<StatusError> | undefined;
+    connection.addEventListener("frame", () => {
+      const controller = new AbortController();
+      outcome = failure(connection.call(PING, [], { signal: controller.signal }));
+      controller.abort();
+    });
+    ws.onmessage?.({ data: message({ type: "GOAWAY", code: 7n, msg: "one" }).buffer });
+    expect(await outcome).toMatchObject({ code: StatusCode.CANCELLED, nx: true });
+    expect(ws.sentOn.filter(({ stream }) => stream === 2)).toEqual([]);
+    expect(connection.closedWith).toBeUndefined();
+    void connection.call(PING, []).catch(() => {});
+    expect(ws.sentOn.at(-1)).toMatchObject({ stream: 4, frame: { type: "CALL", method: "ping" } });
+  });
+
+  it("sends CANCEL for a CALL that left before a frame listener aborts it, and rejects it without nx", async () => {
+    const { connection, ws } = await established();
+    vi.advanceTimersByTime(0);
+    const controller = new AbortController();
+    const outcome = failure(connection.call(PING, [], { signal: controller.signal }));
+    connection.addEventListener("frame", () => controller.abort());
+    ws.onmessage?.({ data: message({ type: "GOAWAY", code: 7n, msg: "one" }).buffer });
+    expect(ws.sentOn.filter(({ stream }) => stream === 2).map(({ frame }) => frame.type)).toEqual(["CALL", "CANCEL"]);
+    expect(await outcome).toMatchObject({ code: StatusCode.CANCELLED, nx: false });
+  });
+
   it("finishes the handshake when the warn callback throws", async () => {
     const warn = () => {
       throw new Error("boom");

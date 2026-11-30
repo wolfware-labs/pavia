@@ -43,6 +43,7 @@ const ended = new Calls({
   sequenced: false,
   open: () => 0,
   send: () => {},
+  withdraw: () => false,
   now: () => 0,
 });
 
