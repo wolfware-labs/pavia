@@ -491,6 +491,28 @@ describe("client session", () => {
     expect(session.lastStream).toBe(kept);
   });
 
+  it("drops a frame held behind an opening frame withdrawn after it, never sending it (spec 6.1)", () => {
+    const session = established();
+    const taken = session.open(CALL, 20);
+    session.send(taken, { type: "CANCEL" } as Frame, 20);
+    const kept = session.open(CALL, 20);
+    session.send(kept, { type: "CANCEL" } as Frame, 20);
+    expect(session.withdraw(taken)).toBe(true);
+    expect(typesOnStreams(drain(session))).toEqual([
+      [kept, "CALL"],
+      [kept, "CANCEL"],
+    ]);
+  });
+
+  it("refuses to send on a stream whose opening frame was withdrawn (spec 6.1)", () => {
+    const session = established();
+    const taken = session.open(CALL, 20);
+    expect(session.withdraw(taken)).toBe(true);
+    expect(encodeError(() => session.send(taken, { type: "CANCEL" } as Frame, 21)).kind).toBe("invalid_value");
+    expect(drain(session)).toEqual([]);
+    expect(session.lastStream).toBe(0);
+  });
+
   it("sends a RESULT and an ERROR answering server calls before CALLs and a NOTIFY queued earlier (spec 6.6)", () => {
     const session = established();
     session.open(CALL, 20);

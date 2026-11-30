@@ -94,10 +94,15 @@ export type SessionOutput =
 
 type Transmit = Extract<SessionOutput, { kind: "transmit" }>;
 
-/** A frame queued to send, with the stream it opens when {@link ClientSession.open} queued it. */
+/**
+ * A frame queued to send, with the stream it opens when {@link ClientSession.open} queued it, or the
+ * stream whose opening frame it waits behind when {@link ClientSession.send} queued it before that
+ * frame left.
+ */
 interface Queued {
   readonly output: Transmit;
   readonly opens: number | undefined;
+  readonly behind: number | undefined;
 }
 
 /**
@@ -269,6 +274,8 @@ export class ClientSession {
   };
   /** The client streams whose opening frame is queued or the ending dropped, until withdrawn. */
   private readonly unopened = new Set<number>();
+  /** The client streams whose opening frame {@link withdraw} took back. */
+  private readonly withdrawn = new Set<number>();
   private readonly outputs = new Fifo<SessionOutput>();
   private now: number;
   private nextStream = 2;
@@ -328,12 +335,12 @@ export class ClientSession {
    * `contract_mismatch` and `established` outputs of WELCOME, in order; then the frames
    * {@link send} and {@link open} queued, class by class (CANCEL, RESULT and ERROR; then NOTIFY and
    * the other control and lane frames; then CALL; spec 6.6), in order within a class, but for the
-   * opening frames {@link withdraw} took back; then the frames received and the other outputs,
-   * `ended` last. Each is a queue of its own, so an urgent output never moves the ones already
-   * waiting. A frame sent while the driver hands on a received frame leaves before the next
-   * received frame is handed on. Every opening frame, and every frame sent on a stream whose
-   * opening frame has not left, waits in CALL's class, so streams open in ID order and nothing
-   * leaves on a stream before it opens (spec 6.1).
+   * opening frames {@link withdraw} took back and the frames waiting behind them; then the frames
+   * received and the other outputs, `ended` last. Each is a queue of its own, so an urgent output
+   * never moves the ones already waiting. A frame sent while the driver hands on a received frame
+   * leaves before the next received frame is handed on. Every opening frame, and every frame sent
+   * on a stream whose opening frame has not left, waits in CALL's class, so streams open in ID
+   * order and nothing leaves on a stream before it opens (spec 6.1).
    */
   pollOutput(): SessionOutput | undefined {
     const urgent = this.urgent.shift();
@@ -341,6 +348,7 @@ export class ClientSession {
     for (const priority of QUEUED_PRIORITIES) {
       const transmits = this.transmits[priority];
       for (let queued = transmits.shift(); queued !== undefined; queued = transmits.shift()) {
+        if (queued.behind !== undefined && this.withdrawn.has(queued.behind)) continue;
         if (queued.opens === undefined) return queued.output;
         if (!this.unopened.delete(queued.opens)) continue;
         this.lastOpened = queued.opens;
@@ -402,20 +410,24 @@ export class ClientSession {
    *
    * @throws {@link EncodeError} for a frame with no valid encoding, `frame_too_large` for one above
    * the server's `max_frame` or a header above 16 KiB (spec 5.2, 5.4.1), and `invalid_value` when
-   * the session is not established.
+   * the session is not established or `stream` is one whose opening frame {@link withdraw} took back.
    */
   send(stream: number, frame: Frame, now: number): void {
+    if (this.withdrawn.has(stream)) throw new EncodeError("invalid_value", `stream ${stream} was withdrawn`);
     this.queue(stream, frame, now, undefined);
   }
 
   /**
    * Takes back the opening frame of client stream `stream` before it leaves, so nothing is ever sent
-   * on that stream; its ID stays used (spec 6.1). Returns whether it took the frame back: true while
-   * the frame is queued and after the session ended and dropped it, false once it has left or was
-   * taken back already.
+   * on that stream: the frames {@link send} queued on it behind that frame are dropped with it, and
+   * {@link send} refuses it from then on; its ID stays used (spec 6.1). Returns whether it took the
+   * frame back: true while the frame is queued and after the session ended and dropped it, false
+   * once it has left or was taken back already.
    */
   withdraw(stream: number): boolean {
-    return this.unopened.delete(stream);
+    if (!this.unopened.delete(stream)) return false;
+    this.withdrawn.add(stream);
+    return true;
   }
 
   /**
@@ -556,13 +568,14 @@ export class ClientSession {
   private transmit(stream: number, frame: Frame, raw: RawFrame = toRawFrame(frame), opens?: number): void {
     const peerMaxFrame = this.state.kind === "established" ? this.state.peerMaxFrame : MAX_FRAME_FLOOR;
     const messages = encodeMessages([{ stream, frame: raw }], peerMaxFrame);
-    const priority = opens !== undefined || this.unopened.has(stream) ? OPENING_PRIORITY : priorityOf(frame.type);
+    const behind = opens === undefined && this.unopened.has(stream) ? stream : undefined;
+    const priority = opens !== undefined || behind !== undefined ? OPENING_PRIORITY : priorityOf(frame.type);
     for (const data of messages) {
       if (priority === 1) {
         this.urgent.push({ kind: "transmit", data });
         continue;
       }
-      this.transmits[priority].push({ output: { kind: "transmit", data }, opens });
+      this.transmits[priority].push({ output: { kind: "transmit", data }, opens, behind });
       if (opens !== undefined) this.unopened.add(opens);
     }
     if (this.state.kind === "established") this.state.pingAt = this.now + this.state.hb;
