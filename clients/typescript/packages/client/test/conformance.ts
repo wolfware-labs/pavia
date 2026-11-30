@@ -156,15 +156,28 @@ export async function runClientScript(c: Json, hooks: RunHooks = {}): Promise<Ru
   return { connection, warnings, calls, handled };
 }
 
-/** A script's `send` on a server stream is the client's RESULT or ERROR to an earlier server CALL. */
+/**
+ * A script's `send` on a server stream is the client's one RESULT or ERROR to an earlier server CALL
+ * not answered yet. A CALL opens a stream only above every server stream before it on the transport
+ * (spec 6.1); stream numbering starts again after `close_transport`, which also ends the calls open.
+ */
 function refuseUnansweredSends(steps: readonly Step[], id: string): void {
   const called = new Set<number>();
+  let highest = 0;
   for (const [index, step] of steps.entries()) {
+    if (step.verb === "close_transport") {
+      called.clear();
+      highest = 0;
+      continue;
+    }
     if (step.verb !== "send" && step.verb !== "expect") continue;
     const { stream, type } = step.frame;
-    if (step.verb === "expect" && type === CALL && stream % 2 === 1) called.add(stream);
+    if (step.verb === "expect" && type === CALL && stream % 2 === 1 && stream > highest) {
+      highest = stream;
+      called.add(stream);
+    }
     if (step.verb !== "send" || stream % 2 === 0) continue;
-    if ((type !== RESULT && type !== ERROR) || !called.has(stream)) {
+    if ((type !== RESULT && type !== ERROR) || !called.delete(stream)) {
       throw new Error(`${id}: step ${index + 1}: a send on server stream ${stream} answers a CALL expected before it`);
     }
   }
