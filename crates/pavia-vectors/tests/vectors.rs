@@ -296,8 +296,8 @@ fn handler_problems(case: &Json) -> Vec<String> {
 
 /// The indexes of the client script `steps` that send on a server stream without answering, with
 /// RESULT or ERROR, a CALL expected on that stream before them and not answered yet. A CALL opens a
-/// stream only above every server stream before it in the session (spec 6.1); `close_transport`
-/// starts a new session.
+/// stream only above every server stream before it on the transport (spec 6.1); stream numbering
+/// starts again after `close_transport`, which also ends the calls still open.
 fn stray_server_sends(steps: &[Json]) -> Vec<usize> {
   let mut called: HashSet<u64> = HashSet::new();
   let mut highest = 0;
@@ -395,7 +395,7 @@ fn a_second_answer_on_a_server_stream_is_refused() {
 }
 
 #[test]
-fn an_answer_to_a_call_on_a_used_or_lower_server_stream_is_refused() {
+fn an_answer_to_a_call_on_a_used_or_lower_server_stream_or_of_an_earlier_session_is_refused() {
   let steps = serde_json::json!([
     {"expect": {"stream": 3, "type": 16}},
     {"send": {"stream": 3, "type": 19}},
@@ -406,8 +406,11 @@ fn an_answer_to_a_call_on_a_used_or_lower_server_stream_is_refused() {
     {"close_transport": {}},
     {"expect": {"stream": 1, "type": 16}},
     {"send": {"stream": 1, "type": 20}},
+    {"expect": {"stream": 3, "type": 16}},
+    {"close_transport": {}},
+    {"send": {"stream": 3, "type": 19}},
   ]);
-  assert_eq!(stray_server_sends(steps.as_array().unwrap()), [3, 5]);
+  assert_eq!(stray_server_sends(steps.as_array().unwrap()), [3, 5, 11]);
 }
 
 /// The longest service or method name, in bytes (spec 8.1, 12.2).

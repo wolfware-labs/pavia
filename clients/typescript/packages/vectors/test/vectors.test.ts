@@ -393,7 +393,7 @@ describe("scripts", () => {
     expect(straySends(steps)).toEqual([2, 5]);
   });
 
-  it("refuse an answer to a CALL on a used or lower server stream", () => {
+  it("refuse an answer to a CALL on a used or lower server stream or of an earlier session", () => {
     const steps = [
       { expect: { stream: 3, type: 16 } },
       { send: { stream: 3, type: 19 } },
@@ -404,8 +404,11 @@ describe("scripts", () => {
       { close_transport: {} },
       { expect: { stream: 1, type: 16 } },
       { send: { stream: 1, type: 20 } },
+      { expect: { stream: 3, type: 16 } },
+      { close_transport: {} },
+      { send: { stream: 3, type: 19 } },
     ];
-    expect(straySends(steps)).toEqual([3, 5]);
+    expect(straySends(steps)).toEqual([3, 5, 11]);
   });
 
   it("include client scripts", () => {
