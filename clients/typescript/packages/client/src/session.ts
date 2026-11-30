@@ -85,8 +85,9 @@ export type SessionOutput =
       readonly kind: "ended";
       readonly ending: Ending;
       /**
-       * The client streams whose opening frame (CALL or LANE_OPEN) {@link ClientSession.close}
-       * dropped before it left, in order; absent when it dropped none. Nothing was sent on them.
+       * The client streams whose opening frame (CALL or LANE_OPEN) was still queued when the session
+       * ended, whatever ended it, and was dropped before it left, in order; absent when none was.
+       * Nothing was sent on them.
        */
       readonly unsent?: readonly number[] | undefined;
     };
@@ -196,13 +197,14 @@ const CLOSE_REASON_BYTES = 123;
  * (spec 5.6, 7.10), and so does one on a client stream above the highest opened when it arrives
  * (spec 6.1); frames on call and lane streams go to the call layer as `frame` outputs, which
  * checks them further. Extension frames (0x80 and up) are ignored:
- * this runtime understands none of them (spec 5.6). Every ending yields one `ended` output, last.
+ * this runtime understands none of them (spec 5.6). Every ending yields one `ended` output, last,
+ * and drops the frames {@link send} and {@link open} queued that have not left yet.
  */
 export class ClientSession {
   private state: State;
   private readonly urgent = new Fifo<SessionOutput>();
   private readonly transmits = new Fifo<Queued>();
-  /** The client streams whose opening frame is queued or {@link close} dropped, until withdrawn. */
+  /** The client streams whose opening frame is queued or the ending dropped, until withdrawn. */
   private readonly unopened = new Set<number>();
   private readonly outputs = new Fifo<SessionOutput>();
   private now: number;
@@ -340,8 +342,8 @@ export class ClientSession {
   /**
    * Takes back the opening frame of client stream `stream` before it leaves, so nothing is ever sent
    * on that stream; its ID stays used (spec 6.1). Returns whether it took the frame back: true while
-   * the frame is queued and after {@link close} dropped it, false once it has left or was taken back
-   * already.
+   * the frame is queued and after the session ended and dropped it, false once it has left or was
+   * taken back already.
    */
   withdraw(stream: number): boolean {
     return this.unopened.delete(stream);
@@ -360,18 +362,12 @@ export class ClientSession {
     if (this.state.kind === "ended") return;
     const known = closeCodeFromWire(code);
     this.now = now;
-    const open = this.state.kind !== "connecting";
     const reason = msg === undefined ? undefined : closeReason(msg);
-    const unsent: number[] = [];
-    for (let queued = this.transmits.shift(); queued !== undefined; queued = this.transmits.shift()) {
-      if (queued.opens !== undefined && this.unopened.has(queued.opens)) unsent.push(queued.opens);
-    }
-    this.outputs.clear();
-    if (open) {
-      this.transmit(CONTROL_STREAM, { type: "CLOSE", code: BigInt(known), ...(reason ? { msg: reason } : {}) });
-    }
-    this.closeTransport(known, reason);
-    this.end({ kind: "closed", code: known, msg: reason || undefined, by: "local" }, unsent);
+    const frame: Close | undefined =
+      this.state.kind === "connecting"
+        ? undefined
+        : { type: "CLOSE", code: BigInt(known), ...(reason ? { msg: reason } : {}) };
+    this.end({ kind: "closed", code: known, msg: reason || undefined, by: "local" }, frame);
   }
 
   private receive(data: Uint8Array | ArrayBuffer | string): void {
@@ -403,7 +399,6 @@ export class ClientSession {
           return this.welcomed(frame);
         case "REJECT": {
           const code = closeCodeFromWire(frame.code);
-          this.closeTransport(code, frame.msg);
           return this.end({ kind: "rejected", code, msg: frame.msg, retry: frame.retry });
         }
         case "CLOSE":
@@ -462,9 +457,7 @@ export class ClientSession {
   }
 
   private peerClosed(close: Close): void {
-    const code = closeCodeFromWire(close.code);
-    this.closeTransport(code, close.msg);
-    this.end({ kind: "closed", code, msg: close.msg, by: "peer" });
+    this.end({ kind: "closed", code: closeCodeFromWire(close.code), msg: close.msg, by: "peer" });
   }
 
   private transportClosed(wireCode: number | undefined): void {
@@ -510,7 +503,20 @@ export class ClientSession {
     this.outputs.push({ kind: "close_transport", code: WEBSOCKET_CLOSE_BASE + code, reason: closeReason(msg ?? "") });
   }
 
-  private end(ending: Ending, unsent: readonly number[] = []): void {
+  /**
+   * Ends the session with `ending`, the one way every ending goes: drops the frames still queued to
+   * send, and on a local close also the frames received that the driver has not handed on; then
+   * queues `close` when given, closes the transport unless it is lost, and queues the `ended`
+   * output, naming in `unsent` each stream whose opening frame was dropped.
+   */
+  private end(ending: Ending, close?: Close): void {
+    const unsent: number[] = [];
+    for (let queued = this.transmits.shift(); queued !== undefined; queued = this.transmits.shift()) {
+      if (queued.opens !== undefined && this.unopened.has(queued.opens)) unsent.push(queued.opens);
+    }
+    if (ending.kind === "closed" && ending.by === "local") this.outputs.clear();
+    if (close !== undefined) this.transmit(CONTROL_STREAM, close);
+    if (ending.kind !== "transport_lost") this.closeTransport(ending.code, ending.msg);
     this.state = { kind: "ended" };
     this.outputs.push({ kind: "ended", ending, ...(unsent.length === 0 ? {} : { unsent }) });
   }

@@ -417,6 +417,33 @@ describe("client session", () => {
     expect(out.at(-1)).toMatchObject({ kind: "ended", unsent: [4, 6] });
   });
 
+  it("drops the frames still queued when the peer closes, and names the streams whose opening frame it dropped", () => {
+    const session = established();
+    session.open(CALL, 20);
+    session.handleInput({ kind: "message", data: message({ type: "CLOSE", code: 0n }) }, 21);
+    const out = drain(session);
+    expect(kinds(out)).toEqual(["close_transport", "ended"]);
+    expect(out.at(-1)).toMatchObject({ kind: "ended", ending: { by: "peer" }, unsent: [2] });
+  });
+
+  it("drops the frames still queued when the transport closes, and names the unopened streams it dropped", () => {
+    const session = established();
+    session.open(CALL, 20);
+    session.handleInput({ kind: "transport_closed", code: 1006 }, 21);
+    const out = drain(session);
+    expect(kinds(out)).toEqual(["ended"]);
+    expect(out.at(-1)).toMatchObject({ kind: "ended", ending: { kind: "transport_lost" }, unsent: [2] });
+  });
+
+  it("drops a HELLO still queued when REJECT ends the session", () => {
+    const session = new ClientSession({}, 0);
+    session.handleInput({ kind: "open" }, 0);
+    session.handleInput({ kind: "message", data: message({ type: "REJECT", code: 1n, msg: "no" } as Frame) }, 1);
+    const out = drain(session);
+    expect(kinds(out)).toEqual(["close_transport", "ended"]);
+    expect(out.at(-1)).not.toHaveProperty("unsent");
+  });
+
   it("takes back an opening frame while nothing was sent on it, and never sends it or names it unsent", () => {
     const session = established();
     const call = { type: "CALL", method: "chat/send", shape: 0n, data: new Uint8Array(0) } as Frame;
