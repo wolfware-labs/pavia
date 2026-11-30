@@ -29,8 +29,9 @@ export class Fifo<T> {
     return item;
   }
 
-  /** Keeps the first `length` items and drops the rest, `length` at most {@link length}. */
-  truncate(length: number): void {
-    this.items.length = this.head + length;
+  /** Drops every item that waits. */
+  clear(): void {
+    this.items.length = 0;
+    this.head = 0;
   }
 }

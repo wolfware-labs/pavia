@@ -45,10 +45,6 @@ const MAX_FAILURES_LOGGED = 5;
  */
 const MAX_FAILURE_KINDS = 100;
 
-function failuresCapped(type: "CALL" | "NOTIFY"): string {
-  return `pavia: ${type} failures of more than ${MAX_FAILURE_KINDS} kinds; no more are logged`;
-}
-
 /** How the application sets up the client methods it answers (spec 8.8, 9.1). */
 export interface ClientMethodOptions {
   /** The client methods to answer. With at least one, HELLO requests `server-calls`. */
@@ -269,7 +265,7 @@ export class Inbound {
     const ended = new StatusError(StatusCode.UNAVAILABLE, "the session ended");
     for (const call of this.running.values()) call.controller.abort(ended);
     this.running.clear();
-    this.queue.truncate(0);
+    this.queue.clear();
     this.queuedBytes = 0;
   }
 
@@ -421,16 +417,17 @@ export class Inbound {
 
   private logUnknown(path: string): void {
     const message = isMethodPath(path) ? `pavia: NOTIFY to unknown method ${JSON.stringify(path)}` : OUTSIDE_GRAMMAR;
-    this.unknownLog.write(message, message);
+    this.unknownLog.write(message);
   }
 
   private failureLog(type: "CALL" | "NOTIFY"): LogLimit {
-    return new LogLimit((message) => this.log(message), MAX_FAILURES_LOGGED, MAX_FAILURE_KINDS, failuresCapped(type));
+    const full = `pavia: ${type} failures of more than ${MAX_FAILURE_KINDS} kinds; no more are logged`;
+    return new LogLimit((message) => this.log(message), MAX_FAILURES_LOGGED, MAX_FAILURE_KINDS, full);
   }
 
   private logFailure(log: LogLimit, prefix: string, error: unknown): void {
     const message = `${prefix}: ${errorClass(error)}`;
-    log.write(message, message, `${message} again; no more of these are logged`);
+    log.write(message, `${message} again; no more of these are logged`);
   }
 
   private log(message: string): void {
@@ -443,9 +440,9 @@ export class Inbound {
 }
 
 /**
- * A log that writes each kind of message at most `perKind` times, then the kind's closing line if
- * it has one, and remembers at most `maxKinds` kinds: a new kind past them writes `fullLine` once,
- * and nothing is written after it. So a peer that repeats a frame cannot fill the log.
+ * A log that writes each message at most `perKind` times, then its closing line if it has one, and
+ * remembers at most `maxKinds` messages: a new one past them writes `fullLine` once, and nothing is
+ * written after it. So a peer that repeats a frame cannot fill the log.
  */
 class LogLimit {
   private readonly counts = new Map<string, number>();
@@ -458,17 +455,17 @@ class LogLimit {
     private readonly fullLine: string,
   ) {}
 
-  /** Writes `message` of `kind`, or `closing` in its place the first time the kind is past its limit. */
-  write(kind: string, message: string, closing?: string): void {
+  /** Writes `message`, or `closing` in its place the first time the message is past its limit. */
+  write(message: string, closing?: string): void {
     if (this.full) return;
-    const count = this.counts.get(kind) ?? 0;
+    const count = this.counts.get(message) ?? 0;
     if (count === 0 && this.counts.size === this.maxKinds) {
       this.full = true;
       this.counts.clear();
       return this.log(this.fullLine);
     }
     if (count > this.perKind) return;
-    this.counts.set(kind, count + 1);
+    this.counts.set(message, count + 1);
     if (count < this.perKind) this.log(message);
     else if (closing !== undefined) this.log(closing);
   }

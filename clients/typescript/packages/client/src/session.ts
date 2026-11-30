@@ -339,7 +339,7 @@ export class ClientSession {
     for (let queued = this.transmits.shift(); queued !== undefined; queued = this.transmits.shift()) {
       if (queued.opens !== undefined) unsent.push(queued.opens);
     }
-    this.outputs.truncate(0);
+    this.outputs.clear();
     if (open) {
       this.transmit(CONTROL_STREAM, { type: "CLOSE", code: BigInt(known), ...(reason ? { msg: reason } : {}) });
     }

@@ -16,13 +16,12 @@ describe("Fifo", () => {
     expect([drain(fifo), fifo.length, fifo.shift()]).toEqual([[2, 3, 4], 0, undefined]);
   });
 
-  it("truncates to the first items that are left after shifts", () => {
+  it("drops every item left after shifts when cleared, and takes new ones after", () => {
     const fifo = new Fifo<number>();
     for (let n = 1; n <= 6; n++) fifo.push(n);
     fifo.shift();
-    fifo.truncate(2);
-    expect([fifo.length, drain(fifo)]).toEqual([2, [2, 3]]);
-    fifo.truncate(0);
+    fifo.clear();
+    expect([fifo.length, fifo.shift()]).toEqual([0, undefined]);
     fifo.push(7);
     expect(drain(fifo)).toEqual([7]);
   });

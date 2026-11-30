@@ -288,17 +288,16 @@ export class Calls {
    * calls on the `unsent` streams, whose CALL the session dropped before it left, reject with `nx`.
    */
   end(unsent: readonly number[] = []): void {
-    const unsentError = () => refusal(StatusCode.UNAVAILABLE, "the session ended before the CALL was sent");
-    for (const stream of unsent) {
-      const call = this.pending.get(stream);
-      if (call === undefined) continue;
-      this.pending.delete(stream);
+    const dropped = new Set(unsent);
+    for (const [stream, call] of this.pending) {
       this.finish(call);
-      if (!call.settled) this.settle(call, unsentError());
-    }
-    for (const call of this.pending.values()) {
-      this.finish(call);
-      if (!call.settled) this.settle(call, new StatusError(StatusCode.UNAVAILABLE, "the session ended"));
+      if (call.settled) continue;
+      this.settle(
+        call,
+        dropped.has(stream)
+          ? refusal(StatusCode.UNAVAILABLE, "the session ended before the CALL was sent")
+          : new StatusError(StatusCode.UNAVAILABLE, "the session ended"),
+      );
     }
     this.pending.clear();
   }
