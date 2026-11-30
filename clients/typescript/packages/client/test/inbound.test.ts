@@ -254,6 +254,38 @@ describe("inbound calls", () => {
     expect(warnings).toEqual(["pavia: CALL chat/confirm failed: Error", "pavia: CALL chat/later failed: TypeError"]);
   });
 
+  it("logs the first 5 failures of a server call method per error class, then one closing line", async () => {
+    const handlers = new Handlers().call(CONFIRM, ([prompt]) => {
+      throw prompt === "range" ? new RangeError(SECRET) : new Error(SECRET);
+    });
+    const { inbound, sent, warnings } = harness(handlers);
+    const prompts = [...Array.from({ length: 7 }, () => "plain"), "range", "range", "plain"];
+    prompts.forEach((prompt, i) => inbound.receive(2 * i + 1, call("chat/confirm", ["string"], [prompt])));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(sent.length).toBe(prompts.length);
+    expect(warnings).toEqual([
+      ...Array.from({ length: 5 }, () => "pavia: CALL chat/confirm failed: Error"),
+      "pavia: CALL chat/confirm failed: Error again; no more of these are logged",
+      "pavia: CALL chat/confirm failed: RangeError",
+      "pavia: CALL chat/confirm failed: RangeError",
+    ]);
+  });
+
+  it("remembers at most 100 kinds of server call failure, then logs one fixed line and no more", async () => {
+    const handlers = new Handlers().call(CONFIRM, ([prompt]) => {
+      const error = new Error(SECRET);
+      error.name = String(prompt);
+      throw error;
+    });
+    const { inbound, sent, warnings } = harness(handlers, { maxCalls: 1000n });
+    for (let i = 0; i < 150; i++) inbound.receive(2 * i + 1, call("chat/confirm", ["string"], [`E${i}`]));
+    inbound.receive(301, call("chat/confirm", ["string"], ["E0"]));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(sent.length).toBe(151);
+    const named = Array.from({ length: 100 }, (_, i) => `pavia: CALL chat/confirm failed: E${i}`);
+    expect(warnings).toEqual([...named, "pavia: CALL failures of more than 100 kinds; no more are logged"]);
+  });
+
   it("answers the generic INTERNAL for a thrown value that throws on inspection", async () => {
     const rejections: unknown[] = [];
     const listener = (reason: unknown) => void rejections.push(reason);

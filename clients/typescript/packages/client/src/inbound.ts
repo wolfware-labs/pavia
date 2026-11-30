@@ -36,13 +36,18 @@ const MAX_UNKNOWN_LOGGED = 100;
 const OUTSIDE_GRAMMAR = "pavia: a NOTIFY to a method name outside the grammar";
 const UNKNOWN_CAPPED = `pavia: NOTIFYs to more than ${MAX_UNKNOWN_LOGGED} unknown methods; no more are logged`;
 
-/** How many failures of one notification method with one error class a connection logs. */
+/** How many failures of one client method with one error class a connection logs, for CALL and NOTIFY each. */
 const MAX_FAILURES_LOGGED = 5;
 
-/** How many kinds of NOTIFY failure, a method and an error class, a connection logs; then one line. */
+/**
+ * How many kinds of failure, a method and an error class, a connection logs for CALL and for NOTIFY
+ * each; past them one line says so and no more failures of that frame type are logged.
+ */
 const MAX_FAILURE_KINDS = 100;
 
-const FAILURES_CAPPED = `pavia: NOTIFY failures of more than ${MAX_FAILURE_KINDS} kinds; no more are logged`;
+function failuresCapped(type: "CALL" | "NOTIFY"): string {
+  return `pavia: ${type} failures of more than ${MAX_FAILURE_KINDS} kinds; no more are logged`;
+}
 
 /** How the application sets up the client methods it answers (spec 8.8, 9.1). */
 export interface ClientMethodOptions {
@@ -160,7 +165,7 @@ type Outcome = { readonly ok: true; readonly value: unknown } | { readonly ok: f
  * of these is sent with `nx`. A CANCEL or the CALL's deadline aborts the handler's signal, and
  * CANCELLED or DEADLINE_EXCEEDED is answered once the handler has settled; until the answer the
  * call holds its `max_calls` slot. A call answered INTERNAL on the handler's behalf is logged
- * with the method and the error class, never the text.
+ * with the method and the error class, never the text, limited as failed notifications are.
  * Every ERROR message is cut to 1024 UTF-8 bytes, and one with a lone surrogate, which has no
  * UTF-8 form, is sent empty, so text a refusal echoes or a handler throws never costs the code.
  *
@@ -184,12 +189,8 @@ export class Inbound {
   private lane: Lane = "idle";
   private closed = false;
   private readonly unknownLog = new LogLimit((message) => this.log(message), 1, MAX_UNKNOWN_LOGGED, UNKNOWN_CAPPED);
-  private readonly failureLog = new LogLimit(
-    (message) => this.log(message),
-    MAX_FAILURES_LOGGED,
-    MAX_FAILURE_KINDS,
-    FAILURES_CAPPED,
-  );
+  private readonly callFailures = this.failureLog("CALL");
+  private readonly notifyFailures = this.failureLog("NOTIFY");
 
   constructor(
     private readonly host: InboundHost,
@@ -332,7 +333,7 @@ export class Inbound {
     try {
       frame = this.answerOf(call, outcome);
     } catch {
-      this.log(`pavia: CALL ${method} failed: ${errorClass(outcome.ok ? undefined : outcome.error)}`);
+      this.logFailure(this.callFailures, `pavia: CALL ${method} failed`, outcome.ok ? undefined : outcome.error);
       frame = errorFrame(StatusCode.INTERNAL, GENERIC);
     }
     this.transmit(stream, frame, method);
@@ -365,7 +366,7 @@ export class Inbound {
   }
 
   private internal(method: string | undefined, error: unknown): CallError {
-    if (method !== undefined) this.log(`pavia: CALL ${method} failed: ${errorClass(error)}`);
+    if (method !== undefined) this.logFailure(this.callFailures, `pavia: CALL ${method} failed`, error);
     return errorFrame(StatusCode.INTERNAL, this.options.discloseInternalErrors ? disclosed(error) : GENERIC);
   }
 
@@ -405,8 +406,7 @@ export class Inbound {
       this.pump();
     };
     const failed = (error: unknown) => {
-      const message = `pavia: NOTIFY ${signature.method} failed: ${errorClass(error)}`;
-      this.failureLog.write(message, message, `${message} again; no more of these are logged`);
+      this.logFailure(this.notifyFailures, `pavia: NOTIFY ${signature.method} failed`, error);
       done();
     };
     let args: readonly unknown[];
@@ -422,6 +422,15 @@ export class Inbound {
   private logUnknown(path: string): void {
     const message = isMethodPath(path) ? `pavia: NOTIFY to unknown method ${JSON.stringify(path)}` : OUTSIDE_GRAMMAR;
     this.unknownLog.write(message, message);
+  }
+
+  private failureLog(type: "CALL" | "NOTIFY"): LogLimit {
+    return new LogLimit((message) => this.log(message), MAX_FAILURES_LOGGED, MAX_FAILURE_KINDS, failuresCapped(type));
+  }
+
+  private logFailure(log: LogLimit, prefix: string, error: unknown): void {
+    const message = `${prefix}: ${errorClass(error)}`;
+    log.write(message, message, `${message} again; no more of these are logged`);
   }
 
   private log(message: string): void {
