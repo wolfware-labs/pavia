@@ -551,6 +551,38 @@ describe("client session", () => {
     ]);
   });
 
+  it("sends each frame type the client sends through send and open in its spec 6.6 class", () => {
+    const session = withStream(established());
+    const empty = new Uint8Array(0);
+    const table: [number, number | "open", Frame][] = [
+      [1, 0, { type: "PING", data: empty }],
+      [1, 0, { type: "PONG", data: empty }],
+      [2, 2, { type: "CANCEL" } as Frame],
+      [2, 2, { type: "CREDIT", credit: 65_536n }],
+      [2, 3, RESULT],
+      [2, 5, ERROR],
+      [2, 2, { type: "END" } as Frame],
+      [2, 0, { type: "ACK", ack: new Map([[1n, 1n]]) }],
+      [3, 0, NOTIFY],
+      [3, 0, { type: "AUTH_REFRESH", rid: 1n, auth: { scheme: "bearer", token: "t" } }],
+      [3, 0, { type: "SUBSCRIBE", rid: 2n, channel: "room", data: empty }],
+      [3, 0, { type: "UNSUBSCRIBE", rid: 3n, channel: "room" }],
+      [3, 0, { type: "DGRAM_BIND", key: 1n, name: "pos" }],
+      [3, 0, { type: "EXTENSION", frameType: 0x80, header: Uint8Array.of(0xa0), data: empty }],
+      [4, "open", CALL],
+      [4, 2, { type: "ITEM", data: empty }],
+      [5, 0, { type: "DATAGRAM", key: 1n, seq: 1n, data: empty }],
+    ];
+    const streams = new Map<Frame, number>();
+    for (const [, stream, frame] of [...table].sort(([a], [b]) => b - a)) {
+      if (stream === "open") streams.set(frame, session.open(frame, 20));
+      else session.send(stream, frame, 20);
+    }
+    expect(typesOnStreams(drain(session))).toEqual(
+      table.map(([, stream, frame]) => [stream === "open" ? streams.get(frame) : stream, frame.type]),
+    );
+  });
+
   it("keeps the order frames were queued in within each priority class", () => {
     const session = established();
     session.open(CALL, 20);
