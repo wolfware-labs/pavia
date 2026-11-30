@@ -8,7 +8,8 @@
   "exports": {
     "./cbor": "./src/cbor.ts",
     "./diag": "./src/diag.ts",
-    "./files": "./src/files.ts"
+    "./files": "./src/files.ts",
+    "./scripts": "./src/scripts.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit",

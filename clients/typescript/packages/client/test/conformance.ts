@@ -1,5 +1,6 @@
 import { decode, encode, same } from "@pavia/vectors/cbor";
 import { type Diag, hexToBytes, parse, patternCount, refs } from "@pavia/vectors/diag";
+import { straySends } from "@pavia/vectors/scripts";
 import { vi } from "vitest";
 import {
   type CallSignature,
@@ -22,7 +23,7 @@ import {
 } from "../src/index.js";
 import { arrayBufferOf, files, type Json, value } from "./support.js";
 
-const { HELLO, PING, PONG, CLOSE, CALL, CANCEL, RESULT, ERROR } = FrameType;
+const { HELLO, PING, PONG, CLOSE, CALL, CANCEL } = FrameType;
 const HEARTBEATS = new Set<number>([PING, PONG]);
 const SEND_WITHIN = 5000;
 const ABNORMAL_CLOSURE = 1006;
@@ -115,7 +116,7 @@ export async function runClientScript(c: Json, hooks: RunHooks = {}): Promise<Ru
   if (hello?.verb !== "send" || hello.frame.type !== HELLO) {
     throw new Error(`${id}: the first step is not a send of HELLO`);
   }
-  refuseUnansweredSends(steps, id);
+  refuseUnansweredSends(c["steps"] as Json[], id);
   const handled: HandlerEvent[] = [];
   const handlers = handlersOf(c["handlers"] as Json | undefined, handled, id);
   const server = new ScriptServer();
@@ -156,31 +157,13 @@ export async function runClientScript(c: Json, hooks: RunHooks = {}): Promise<Ru
   return { connection, warnings, calls, handled };
 }
 
-/**
- * A script's `send` on a server stream is the client's one RESULT or ERROR to an earlier server CALL
- * not answered yet. A CALL opens a stream only above every server stream before it on the transport
- * (spec 6.1); stream numbering starts again after `close_transport`, which also ends the calls open.
- */
-function refuseUnansweredSends(steps: readonly Step[], id: string): void {
-  const called = new Set<number>();
-  let highest = 0;
-  for (const [index, step] of steps.entries()) {
-    if (step.verb === "close_transport") {
-      called.clear();
-      highest = 0;
-      continue;
-    }
-    if (step.verb !== "send" && step.verb !== "expect") continue;
-    const { stream, type } = step.frame;
-    if (step.verb === "expect" && type === CALL && stream % 2 === 1 && stream > highest) {
-      highest = stream;
-      called.add(stream);
-    }
-    if (step.verb !== "send" || stream % 2 === 0) continue;
-    if ((type !== RESULT && type !== ERROR) || !called.delete(stream)) {
-      throw new Error(`${id}: step ${index + 1}: a send on server stream ${stream} answers a CALL expected before it`);
-    }
-  }
+/** Throws at the first `send` of the script that {@link straySends} refuses. */
+function refuseUnansweredSends(steps: readonly Json[], id: string): void {
+  const [index] = straySends(steps);
+  if (index === undefined) return;
+  const send = Object.values(steps[index] as Json)[0] as Json;
+  const stream = String(send["stream"]);
+  throw new Error(`${id}: step ${index + 1}: a send on server stream ${stream} answers a CALL expected before it`);
 }
 
 type ScriptOptions = "discloseInternalErrors" | "maxPendingNotifications" | "maxPendingNotifyBytes";
