@@ -6,6 +6,7 @@ import {
   ConnectError,
   connect,
   type Ending,
+  encodeData,
   type NotifySignature,
   StatusCode,
   type StatusError,
@@ -252,6 +253,38 @@ describe("connection", () => {
     ws.onmessage?.({ data: message({ type: "GOAWAY", code: 7n, msg: "one" }).buffer });
     expect(ws.sent.slice(sent).map((frame) => frame.type)).toEqual(["CLOSE"]);
     expect(await outcome).toMatchObject({ code: StatusCode.CANCELLED, nx: true });
+  });
+
+  it("drops a CALL a frame listener makes and closes before it aborts, and rejects it with nx", async () => {
+    const { connection, ws } = await established();
+    vi.advanceTimersByTime(0);
+    let outcome: Promise<StatusError> | undefined;
+    connection.addEventListener("frame", () => {
+      const controller = new AbortController();
+      outcome = failure(connection.call(PING, [], { signal: controller.signal }));
+      void connection.close(CloseCode.GOING_AWAY);
+      controller.abort();
+    });
+    const sent = ws.sentOn.length;
+    ws.onmessage?.({ data: message({ type: "GOAWAY", code: 7n, msg: "one" }).buffer });
+    expect(ws.sent.slice(sent).map((frame) => frame.type)).toEqual(["CLOSE"]);
+    expect(await outcome).toMatchObject({ code: StatusCode.CANCELLED, nx: true });
+  });
+
+  it("closes with PROTOCOL_ERROR for a RESULT on the stream of the only CALL, withdrawn unsent (6.1)", async () => {
+    const { connection, ws } = await established();
+    vi.advanceTimersByTime(0);
+    const abort = () => {
+      const controller = new AbortController();
+      void connection.call(PING, [], { signal: controller.signal }).catch(() => {});
+      controller.abort();
+    };
+    connection.addEventListener("frame", abort, { once: true });
+    ws.onmessage?.({ data: message({ type: "GOAWAY", code: 7n, msg: "one" }).buffer });
+    const sent = ws.sentOn.length;
+    ws.receive({ type: "RESULT", data: encodeData("unit", {}, null, "cbor") }, 2);
+    expect(ws.sent.slice(sent).map((frame) => frame.type)).toEqual(["CLOSE"]);
+    expect(connection.closedWith).toMatchObject({ kind: "closed", by: "local", code: CloseCode.PROTOCOL_ERROR });
   });
 
   it("drops a CALL a frame listener makes and aborts, freeing its max_calls place, with nx", async () => {

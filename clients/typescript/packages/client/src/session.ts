@@ -93,14 +93,10 @@ export type SessionOutput =
 
 type Transmit = Extract<SessionOutput, { kind: "transmit" }>;
 
-/**
- * A frame queued to send, with the stream it opens when {@link ClientSession.open} queued it, and
- * whether {@link ClientSession.withdraw} took it back before it left.
- */
+/** A frame queued to send, with the stream it opens when {@link ClientSession.open} queued it. */
 interface Queued {
   readonly output: Transmit;
   readonly opens: number | undefined;
-  dropped: boolean;
 }
 
 type State =
@@ -205,10 +201,12 @@ export class ClientSession {
   private state: State;
   private readonly urgent = new Fifo<SessionOutput>();
   private readonly transmits = new Fifo<Queued>();
-  private readonly opening = new Map<number, Queued>();
+  /** The client streams whose opening frame is queued or {@link close} dropped, until withdrawn. */
+  private readonly unopened = new Set<number>();
   private readonly outputs = new Fifo<SessionOutput>();
   private now: number;
   private nextStream = 2;
+  private lastOpened = 0;
   private readonly hello: Hello;
   private readonly helloFrame: RawFrame;
   private readonly maxFrame: number;
@@ -273,8 +271,9 @@ export class ClientSession {
     if (urgent !== undefined) return urgent;
     for (let queued = this.transmits.shift(); queued !== undefined; queued = this.transmits.shift()) {
       if (queued.opens === undefined) return queued.output;
-      this.opening.delete(queued.opens);
-      if (!queued.dropped) return queued.output;
+      if (!this.unopened.delete(queued.opens)) continue;
+      this.lastOpened = queued.opens;
+      return queued.output;
     }
     return this.outputs.shift();
   }
@@ -302,9 +301,12 @@ export class ClientSession {
     }
   }
 
-  /** The highest client stream ID opened so far, or 0 before the first (spec 6.1). */
+  /**
+   * The highest client stream ID opened so far, or 0 before the first: a stream opens when its
+   * opening frame leaves {@link pollOutput}, so one {@link withdraw} took back never opens (spec 6.1).
+   */
   get lastStream(): number {
-    return this.nextStream - 2;
+    return this.lastOpened;
   }
 
   /**
@@ -335,16 +337,13 @@ export class ClientSession {
   }
 
   /**
-   * Takes back the opening frame of client stream `stream` while it is still queued, so nothing is
-   * ever sent on that stream; its ID stays used (spec 6.1). Returns whether it was still queued:
-   * false once it has left, was taken back already, or {@link close} dropped it.
+   * Takes back the opening frame of client stream `stream` before it leaves, so nothing is ever sent
+   * on that stream; its ID stays used (spec 6.1). Returns whether nothing was sent on it: true while
+   * the frame is queued and after {@link close} dropped it, false once it has left or was taken back
+   * already.
    */
   withdraw(stream: number): boolean {
-    const queued = this.opening.get(stream);
-    if (queued === undefined) return false;
-    queued.dropped = true;
-    this.opening.delete(stream);
-    return true;
+    return this.unopened.delete(stream);
   }
 
   /**
@@ -364,9 +363,8 @@ export class ClientSession {
     const reason = msg === undefined ? undefined : closeReason(msg);
     const unsent: number[] = [];
     for (let queued = this.transmits.shift(); queued !== undefined; queued = this.transmits.shift()) {
-      if (queued.opens !== undefined && !queued.dropped) unsent.push(queued.opens);
+      if (queued.opens !== undefined && this.unopened.has(queued.opens)) unsent.push(queued.opens);
     }
-    this.opening.clear();
     this.outputs.clear();
     if (open) {
       this.transmit(CONTROL_STREAM, { type: "CLOSE", code: BigInt(known), ...(reason ? { msg: reason } : {}) });
@@ -500,9 +498,8 @@ export class ClientSession {
         this.urgent.push({ kind: "transmit", data });
         continue;
       }
-      const queued: Queued = { output: { kind: "transmit", data }, opens, dropped: false };
-      this.transmits.push(queued);
-      if (opens !== undefined) this.opening.set(opens, queued);
+      this.transmits.push({ output: { kind: "transmit", data }, opens });
+      if (opens !== undefined) this.unopened.add(opens);
     }
     if (this.state.kind === "established") this.state.pingAt = this.now + this.state.hb;
   }

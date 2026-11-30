@@ -408,7 +408,7 @@ describe("client session", () => {
     expect(out.at(-1)).toMatchObject({ kind: "ended", unsent: [4, 6] });
   });
 
-  it("takes back an opening frame only while it is queued, and never sends it or names it unsent", () => {
+  it("takes back an opening frame while nothing was sent on it, and never sends it or names it unsent", () => {
     const session = established();
     const call = { type: "CALL", method: "chat/send", shape: 0n, data: new Uint8Array(0) } as Frame;
     const left = session.open(call, 20);
@@ -422,7 +422,15 @@ describe("client session", () => {
     const out = drain(session);
     expect(kinds(out)).toEqual(["transmit CLOSE", "close_transport", "ended"]);
     expect(out.at(-1)).toMatchObject({ kind: "ended", unsent: [kept] });
-    expect(session.withdraw(kept)).toBe(false);
+    expect([session.withdraw(kept), session.withdraw(kept)]).toEqual([true, false]);
+  });
+
+  it("counts a stream opened only once its opening frame leaves, so a withdrawn one never opens (6.1)", () => {
+    const session = established();
+    const call = { type: "CALL", method: "chat/send", shape: 0n, data: new Uint8Array(0) } as Frame;
+    session.withdraw(session.open(call, 20));
+    drain(session);
+    expect(session.lastStream).toBe(0);
   });
 
   it("polls past a withdrawn opening frame to the frames queued behind it", () => {
@@ -586,6 +594,8 @@ describe("client session", () => {
     const big = { type: "CANCEL", msg: "x".repeat(17_000) } as Frame;
     expect(encodeError(() => session.open(big, 20)).kind).toBe("frame_too_large");
     expect([session.open(cancel, 20), session.open(cancel, 20), session.open(cancel, 20)]).toEqual([2, 4, 6]);
+    expect(session.lastStream).toBe(0);
+    drain(session);
     expect(session.lastStream).toBe(6);
   });
 

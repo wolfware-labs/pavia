@@ -74,7 +74,7 @@ export interface CallHost {
   readonly codec: Codec;
   /** WELCOME `limits.max_calls`. */
   readonly maxCalls: bigint;
-  /** The highest client stream ID opened so far (spec 6.1). */
+  /** The highest client stream ID opened so far, whose opening frame has left (spec 6.1). */
   readonly lastStream: number;
   /** Whether the session has ended. */
   readonly ended: boolean;
@@ -85,8 +85,9 @@ export interface CallHost {
   /** Sends `frame` on `stream`: an open client stream, or 0 for a NOTIFY. */
   send(stream: number, frame: Frame): void;
   /**
-   * Takes back the opening frame of client stream `stream` while it waits to leave, so nothing is
-   * sent on that stream. Returns whether it was still waiting.
+   * Takes back the opening frame of client stream `stream` before it leaves, so nothing is sent on
+   * that stream. Returns whether nothing was sent on it: true while the frame waits to leave and
+   * after the session dropped it unsent on a close, false once it has left or was taken back.
    */
   withdraw(stream: number): boolean;
   /** The monotonic clock, in milliseconds. */
