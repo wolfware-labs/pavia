@@ -10,8 +10,9 @@ export interface CallContext {
   readonly meta: Meta | undefined;
   /**
    * Milliseconds left before the CALL's deadline when the handler started, or `undefined` without one.
-   * A deadline too large to be exact once added to the current time (past Number.MAX_SAFE_INTEGER ms)
-   * counts as none: it is `undefined` here and never ends the call.
+   * The deadline is placed at the clock on receipt, rounded up to a whole millisecond, plus the CALL's
+   * `deadline`, so it is never early and at most 1 ms late. A deadline too large to be exact once added
+   * (past Number.MAX_SAFE_INTEGER ms) counts as none: it is `undefined` here and never ends the call.
    */
   readonly deadline: number | undefined;
 }

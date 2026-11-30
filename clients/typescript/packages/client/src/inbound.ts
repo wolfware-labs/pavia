@@ -470,9 +470,13 @@ class LogLimit {
   }
 }
 
-/** `now` plus `deadline` ms, or `undefined` when the sum is past Number.MAX_SAFE_INTEGER and so not exact. */
+/**
+ * `now` rounded up plus `deadline` ms, a whole number that is never early and at most 1 ms late, or
+ * `undefined` when the sum is past Number.MAX_SAFE_INTEGER and so not exact.
+ */
 function deadlineAt(now: number, deadline: bigint): number | undefined {
-  return deadline > BigInt(Number.MAX_SAFE_INTEGER - Math.ceil(now)) ? undefined : now + Number(deadline);
+  const from = Math.ceil(now);
+  return deadline > BigInt(Number.MAX_SAFE_INTEGER - from) ? undefined : from + Number(deadline);
 }
 
 function metaBytes(meta: Meta | undefined): number {

@@ -183,6 +183,16 @@ describe("server calls over a connection", () => {
     expect(seen).toEqual([largest, undefined]);
   });
 
+  it("never start a handler with less time than the CALL's deadline on a fractional clock", async () => {
+    const contexts: CallContext[] = [];
+    const { handlers } = app({ confirm: (_, c) => (contexts.push(c), new Promise<boolean>(() => {})) });
+    const { ws } = await establishedQuietly(GRANTED, { handlers, now: () => Date.now() + 0.5 });
+    ws.receive(confirmCall("yes", { deadline: 2n ** 52n }), 1);
+    await vi.advanceTimersByTimeAsync(0);
+    const deadline = contexts[0]?.deadline ?? NaN;
+    expect([deadline >= 2 ** 52, contexts[0]?.signal.aborted], String(deadline)).toEqual([true, false]);
+  });
+
   it("leave max_calls out of HELLO and run at most the spec 16 default of 100 server calls", async () => {
     const { handlers } = app({ confirm: () => new Promise<boolean>(() => {}) });
     const { ws } = await establishedQuietly(GRANTED, { handlers });
