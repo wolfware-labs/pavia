@@ -370,6 +370,15 @@ describe("connection", () => {
     expect(connection.welcome.session).toBe("s1");
   });
 
+  it("sends no PONG for a PING in the message that carries the server's CLOSE (spec 4.1)", async () => {
+    const { connection, ws } = await established();
+    const before = ws.sent.length;
+    const data = concat([message({ type: "PING", data: Uint8Array.of(5) }), message({ type: "CLOSE", code: 0n })]);
+    ws.onmessage?.({ data: data.buffer });
+    expect(ws.sent.slice(before)).toEqual([]);
+    expect(connection.closedWith).toMatchObject({ kind: "closed", by: "peer" });
+  });
+
   it("ends when the server closes, mapping an unknown code to INTERNAL", async () => {
     const { connection, ws } = await established();
     ws.receive({ type: "CLOSE", code: 77n });

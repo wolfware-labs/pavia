@@ -29,6 +29,17 @@ export class Fifo<T> {
     return item;
   }
 
+  /** Keeps only the waiting items `keep` returns true for, in their order. */
+  retain(keep: (item: T) => boolean): void {
+    let kept = 0;
+    for (let index = this.head; index < this.items.length; index++) {
+      const item = this.items[index] as T;
+      if (keep(item)) this.items[kept++] = item;
+    }
+    this.items.length = kept;
+    this.head = 0;
+  }
+
   /** Drops every item that waits. */
   clear(): void {
     this.items.length = 0;

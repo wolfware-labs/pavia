@@ -26,6 +26,19 @@ describe("Fifo", () => {
     expect(drain(fifo)).toEqual([7]);
   });
 
+  it("keeps only the items retain accepts, in order, after shifts, and takes new ones after", () => {
+    const fifo = new Fifo<number>();
+    for (let n = 1; n <= 6; n++) fifo.push(n);
+    fifo.shift();
+    fifo.retain((n) => n % 2 === 0);
+    expect(fifo.length).toBe(3);
+    fifo.push(7);
+    expect(drain(fifo)).toEqual([2, 4, 6, 7]);
+    fifo.push(8);
+    fifo.retain(() => false);
+    expect([fifo.length, fifo.shift()]).toEqual([0, undefined]);
+  });
+
   it("keeps its order across many pushes and shifts that never empty it", () => {
     const fifo = new Fifo<number>();
     const taken: number[] = [];

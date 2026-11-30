@@ -265,7 +265,9 @@ const CLOSE_REASON_BYTES = 123;
  * (spec 6.1); frames on call and lane streams go to the call layer as `frame` outputs, which
  * checks them further. Extension frames (0x80 and up) are ignored:
  * this runtime understands none of them (spec 5.6). Every ending yields one `ended` output, last,
- * and drops the frames {@link send} and {@link open} queued that have not left yet.
+ * and drops the frames {@link send} and {@link open} queued that have not left yet; every ending
+ * but a local close (REJECT, the server's CLOSE, a lost transport) also drops the PING and PONG
+ * still queued, since nothing is sent after it (spec 4.1).
  */
 export class ClientSession {
   private state: State;
@@ -605,10 +607,12 @@ export class ClientSession {
 
   /**
    * Ends the session with `ending`, the one way every ending goes: drops the frames still queued to
-   * send in every class below the first, behind the PING and PONG already queued, and on a local
-   * close also the frames received that the driver has not handed on; then queues `close` when
-   * given, behind those PING and PONG, closes the transport unless it is lost, and queues the
-   * `ended` output, naming in `unsent` each stream whose opening frame was dropped, lowest first.
+   * send in every class below the first; on a local close also the frames received that the driver
+   * has not handed on, keeping the PING and PONG already queued, and otherwise those PING and PONG,
+   * since the transport carries nothing after the server's CLOSE (spec 4.1), keeping the outputs of
+   * WELCOME; then queues `close` when given, behind any PING and PONG kept, closes the transport
+   * unless it is lost, and queues the `ended` output, naming in `unsent` each stream whose opening
+   * frame was dropped, lowest first.
    */
   private end(ending: Ending, close?: Close): void {
     const unsent: number[] = [];
@@ -619,6 +623,7 @@ export class ClientSession {
       }
     }
     if (ending.kind === "closed" && ending.by === "local") this.outputs.clear();
+    else this.urgent.retain((output) => output.kind !== "transmit");
     if (close !== undefined) this.transmit(CONTROL_STREAM, close);
     if (ending.kind !== "transport_lost") this.closeTransport(ending.code, ending.msg);
     this.state = { kind: "ended" };

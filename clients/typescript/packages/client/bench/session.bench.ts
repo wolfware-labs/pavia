@@ -12,6 +12,8 @@
  * `session/end/peer-close` and `session/end/transport-lost` establish a session, queue 1000 CALLs
  * and end it with a CLOSE from the server or a lost transport before any CALL leaves, so the
  * ending drops them all; compare them with `session/open/burst`, which polls as many out.
+ * `session/end/peer-close-pongs` reads one message of 10000 PINGs and the server's CLOSE, so the
+ * ending drops the 10000 PONGs they queued.
  *
  * They run from source under Vite's module runner, so the timings include its export getters (see
  * `data.bench.ts`). Use them to compare one branch with another on the same machine.
@@ -112,6 +114,16 @@ test("session/end/transport-lost", async ({ bench }) => {
     const ending = established();
     for (let index = 0; index < OPENED; index++) ending.open(CALL, 1);
     ending.handleInput({ kind: "transport_closed", code: 1006 }, 1);
+    while (ending.pollOutput() !== undefined);
+  }).run();
+});
+
+const PINGS_THEN_CLOSE = concat([...PINGS, PEER_CLOSE]);
+
+test("session/end/peer-close-pongs", async ({ bench }) => {
+  await bench("session/end/peer-close-pongs", () => {
+    const ending = established();
+    ending.handleInput({ kind: "message", data: PINGS_THEN_CLOSE }, 1);
     while (ending.pollOutput() !== undefined);
   }).run();
 });

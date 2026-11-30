@@ -701,6 +701,51 @@ describe("client session", () => {
     expect(session.lastStream).toBe(0);
   });
 
+  it("sends no PONG for a PING read in the message that carries the server's CLOSE (spec 4.1)", () => {
+    const session = established();
+    const data = concat([message({ type: "PING", data: Uint8Array.of(7) }), message({ type: "CLOSE", code: 0n })]);
+    session.handleInput({ kind: "message", data }, 20);
+    expect(kinds(drain(session))).toEqual(["close_transport", "ended"]);
+  });
+
+  it("sends no PING or PONG still queued when the server closes", () => {
+    const session = established();
+    session.handleInput({ kind: "message", data: message({ type: "PING", data: Uint8Array.of(7) }) }, 20);
+    session.handleInput({ kind: "timeout" }, 20 + HB);
+    session.handleInput({ kind: "message", data: message({ type: "CLOSE", code: 0n }) }, 21 + HB);
+    expect(kinds(drain(session))).toEqual(["close_transport", "ended"]);
+  });
+
+  it("sends no PING or PONG still queued when the transport is lost", () => {
+    const session = established();
+    session.handleInput({ kind: "message", data: message({ type: "PING", data: Uint8Array.of(7) }) }, 20);
+    session.handleInput({ kind: "timeout" }, 20 + HB);
+    session.handleInput({ kind: "transport_closed", code: 1006 }, 21 + HB);
+    expect(kinds(drain(session))).toEqual(["ended"]);
+  });
+
+  it("reports a WELCOME whose message ends with a PING and the server's CLOSE, and sends no PONG", () => {
+    const session = new ClientSession({ contract: CONTRACT }, 0);
+    session.handleInput({ kind: "open" }, 0);
+    drain(session);
+    const data = concat([
+      message(welcome({ contract: new Uint8Array(32).fill(9) })),
+      message({ type: "PING", data: Uint8Array.of(7) }),
+      message({ type: "CLOSE", code: 0n }),
+    ]);
+    session.handleInput({ kind: "message", data }, 1);
+    expect(kinds(drain(session))).toEqual(["contract_mismatch", "established", "close_transport", "ended"]);
+  });
+
+  it("sends a PONG queued before a protocol error ahead of its CLOSE, as on any local close (spec 6.6)", () => {
+    const session = established();
+    const data = concat([message({ type: "PING", data: Uint8Array.of(7) }), message(welcome())]);
+    session.handleInput({ kind: "message", data }, 20);
+    const out = drain(session);
+    expect(kinds(out)).toEqual(["transmit PONG", "transmit CLOSE", "close_transport", "ended"]);
+    expect(closeOf(out)?.code).toBe(4000 + CloseCode.PROTOCOL_ERROR);
+  });
+
   it("keeps a PONG queued before a close ahead of the CLOSE, both of the first priority class (spec 6.6)", () => {
     const session = established();
     session.send(2, CANCEL, 20);
