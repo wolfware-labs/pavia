@@ -7,10 +7,9 @@
  * `session/open/withdrawn` opens as many and takes each CALL back with `ClientSession.withdraw`
  * before polling, as an abort before the CALL left does. `session/send/classes` queues 1000 each
  * of CALL, NOTIFY and RESULT, interleaved, and polls them out by their spec 6.6 class.
- * `session/end/peer-close` and
- * `session/end/transport-lost` establish a session, queue 1000 CALLs and end it with a CLOSE from
- * the server or a lost transport before any CALL leaves, so the ending drops them all; compare
- * them with `session/open/burst`, which polls as many out.
+ * `session/end/peer-close` and `session/end/transport-lost` establish a session, queue 1000 CALLs
+ * and end it with a CLOSE from the server or a lost transport before any CALL leaves, so the
+ * ending drops them all; compare them with `session/open/burst`, which polls as many out.
  *
  * They run from source under Vite's module runner, so the timings include its export getters (see
  * `data.bench.ts`). Use them to compare one branch with another on the same machine.

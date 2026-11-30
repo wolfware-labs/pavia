@@ -12,7 +12,7 @@ import {
   toRawFrame,
   type Welcome,
 } from "../src/index.js";
-import { concat, CONTRACT, encodeError, framesOf, framesOnStreams, HB, IDLE, message, welcome } from "./support.js";
+import { concat, CONTRACT, encodeError, framesOnStreams, HB, IDLE, message, welcome } from "./support.js";
 
 function drain(session: ClientSession): SessionOutput[] {
   const out: SessionOutput[] = [];
@@ -20,10 +20,16 @@ function drain(session: ClientSession): SessionOutput[] {
   return out;
 }
 
+function sentOnStreams(outputs: readonly SessionOutput[]): { stream: number; frame: Frame }[] {
+  return outputs.flatMap((o) => (o.kind === "transmit" ? framesOnStreams(o.data) : []));
+}
+
 function sent(outputs: readonly SessionOutput[]): Frame[] {
-  return outputs.flatMap((o) =>
-    o.kind === "transmit" ? framesOf(o.data) : [],
-  );
+  return sentOnStreams(outputs).map(({ frame }) => frame);
+}
+
+function typesOnStreams(outputs: readonly SessionOutput[]): [number, Frame["type"]][] {
+  return sentOnStreams(outputs).map(({ stream, frame }) => [stream, frame.type]);
 }
 
 function kinds(outputs: readonly SessionOutput[]): string[] {
@@ -41,12 +47,8 @@ function established(options: SessionOptions = {}, fields: Partial<Welcome> = {}
 
 const CALL = { type: "CALL", method: "chat/send", shape: 0n, data: new Uint8Array(0) } as Frame;
 const NOTIFY: Frame = { type: "NOTIFY", method: "chat/typing", data: new Uint8Array(0) };
-
-function sentOnStreams(outputs: readonly SessionOutput[]): [number, Frame["type"]][] {
-  return outputs
-    .flatMap((o) => (o.kind === "transmit" ? framesOnStreams(o.data) : []))
-    .map(({ stream, frame }) => [stream, frame.type]);
-}
+const RESULT: Frame = { type: "RESULT", data: new Uint8Array(0) };
+const ERROR: Frame = { type: "ERROR", code: 13n, msg: "no", data: new Uint8Array(0) };
 
 /** `session` with client stream 2 opened: its CALL has left. */
 function withStream(session: ClientSession): ClientSession {
@@ -485,9 +487,7 @@ describe("client session", () => {
     const taken = session.open(CALL, 20);
     const kept = session.open(CALL, 20);
     session.withdraw(taken);
-    const out = drain(session);
-    const streams = out.flatMap((o) => (o.kind === "transmit" ? framesOnStreams(o.data) : []));
-    expect(streams.map(({ stream, frame }) => [stream, frame.type])).toEqual([[kept, "CALL"]]);
+    expect(typesOnStreams(drain(session))).toEqual([[kept, "CALL"]]);
     expect(session.lastStream).toBe(kept);
   });
 
@@ -496,9 +496,9 @@ describe("client session", () => {
     session.open(CALL, 20);
     session.send(0, NOTIFY, 20);
     session.open(CALL, 20);
-    session.send(3, { type: "RESULT", data: new Uint8Array(0) }, 20);
-    session.send(5, { type: "ERROR", code: 13n, msg: "no", data: new Uint8Array(0) }, 20);
-    expect(sentOnStreams(drain(session))).toEqual([
+    session.send(3, RESULT, 20);
+    session.send(5, ERROR, 20);
+    expect(typesOnStreams(drain(session))).toEqual([
       [3, "RESULT"],
       [5, "ERROR"],
       [0, "NOTIFY"],
@@ -512,7 +512,7 @@ describe("client session", () => {
     session.open(CALL, 20);
     session.send(0, NOTIFY, 20);
     session.send(2, { type: "CANCEL" } as Frame, 20);
-    expect(sentOnStreams(drain(session))).toEqual([
+    expect(typesOnStreams(drain(session))).toEqual([
       [2, "CANCEL"],
       [0, "NOTIFY"],
       [4, "CALL"],
@@ -523,7 +523,7 @@ describe("client session", () => {
     const session = established();
     session.open(CALL, 20);
     session.send(0, NOTIFY, 20);
-    expect(sentOnStreams(drain(session))).toEqual([
+    expect(typesOnStreams(drain(session))).toEqual([
       [0, "NOTIFY"],
       [2, "CALL"],
     ]);
@@ -532,13 +532,13 @@ describe("client session", () => {
   it("keeps the order frames were queued in within each priority class", () => {
     const session = established();
     session.open(CALL, 20);
-    session.send(3, { type: "RESULT", data: new Uint8Array(0) }, 20);
+    session.send(3, RESULT, 20);
     session.send(0, { ...NOTIFY, method: "chat/first" } as Frame, 20);
     session.open(CALL, 20);
-    session.send(5, { type: "ERROR", code: 13n, msg: "no", data: new Uint8Array(0) }, 20);
+    session.send(5, ERROR, 20);
     session.send(0, { ...NOTIFY, method: "chat/second" } as Frame, 20);
-    session.send(7, { type: "RESULT", data: new Uint8Array(0) }, 20);
-    const frames = drain(session).flatMap((o) => (o.kind === "transmit" ? framesOnStreams(o.data) : []));
+    session.send(7, RESULT, 20);
+    const frames = sentOnStreams(drain(session));
     expect(frames.map(({ stream, frame }) => [stream, frame.type === "NOTIFY" ? frame.method : frame.type])).toEqual([
       [3, "RESULT"],
       [5, "ERROR"],
@@ -554,7 +554,7 @@ describe("client session", () => {
     const session = established();
     const first = session.open(CALL, 20);
     session.send(0, NOTIFY, 20);
-    session.send(3, { type: "RESULT", data: new Uint8Array(0) }, 20);
+    session.send(3, RESULT, 20);
     const second = session.open(CALL, 20);
     session.close(CloseCode.NORMAL, undefined, 21);
     const out = drain(session);
@@ -570,13 +570,36 @@ describe("client session", () => {
     expect(drain(session).at(-1)).toMatchObject({ kind: "ended", unsent: [call, lane] });
   });
 
+  it("opens streams in ID order whatever the class of their opening frame (spec 6.1)", () => {
+    const session = established();
+    const call = session.open(CALL, 20);
+    const lane = session.open({ type: "LANE_OPEN", lane: 1n }, 20);
+    expect(typesOnStreams(drain(session))).toEqual([
+      [call, "CALL"],
+      [lane, "LANE_OPEN"],
+    ]);
+    expect(session.lastStream).toBe(lane);
+  });
+
+  it("sends a frame on a stream after the stream's opening frame, whatever its class (spec 6.1)", () => {
+    const session = established();
+    const call = session.open(CALL, 20);
+    session.send(call, { type: "CANCEL" } as Frame, 20);
+    session.send(3, RESULT, 20);
+    expect(typesOnStreams(drain(session))).toEqual([
+      [3, "RESULT"],
+      [call, "CALL"],
+      [call, "CANCEL"],
+    ]);
+  });
+
   it("polls past a withdrawn CALL to a NOTIFY and a RESULT queued behind it", () => {
     const session = established();
     const taken = session.open(CALL, 20);
     session.send(0, NOTIFY, 20);
-    session.send(3, { type: "RESULT", data: new Uint8Array(0) }, 20);
+    session.send(3, RESULT, 20);
     session.withdraw(taken);
-    expect(sentOnStreams(drain(session))).toEqual([
+    expect(typesOnStreams(drain(session))).toEqual([
       [3, "RESULT"],
       [0, "NOTIFY"],
     ]);
@@ -722,7 +745,7 @@ describe("client session", () => {
       const session = established();
       if (queued) session.open(CALL, 20);
       const goaway = message({ type: "GOAWAY", code: 7n, msg: "bye" });
-      const answer = message({ type: "RESULT", data: new Uint8Array(0) } as Frame, 2);
+      const answer = message(RESULT, 2);
       session.handleInput({ kind: "message", data: concat([goaway, answer]) }, 21);
       const out = drain(session);
       expect(kinds(out), String(queued)).toEqual(["transmit CLOSE", "close_transport", "ended"]);

@@ -110,6 +110,13 @@ type Priority = 1 | 2 | 3 | 4 | 5;
 type QueuedPriority = Exclude<Priority, 1>;
 const QUEUED_PRIORITIES: readonly QueuedPriority[] = [2, 3, 4, 5];
 
+/**
+ * The class every opening frame waits in, CALL's, with every frame sent on a stream whose opening
+ * frame has not left: client streams then open in ID order, and nothing leaves on a stream before
+ * it opens (spec 6.1).
+ */
+const OPENING_PRIORITY: QueuedPriority = 4;
+
 /** The priority class of a frame of type `type` (spec 6.6). */
 function priorityOf(type: Frame["type"]): Priority {
   switch (type) {
@@ -324,7 +331,9 @@ export class ClientSession {
    * opening frames {@link withdraw} took back; then the frames received and the other outputs,
    * `ended` last. Each is a queue of its own, so an urgent output never moves the ones already
    * waiting. A frame sent while the driver hands on a received frame leaves before the next
-   * received frame is handed on.
+   * received frame is handed on. Every opening frame, and every frame sent on a stream whose
+   * opening frame has not left, waits in CALL's class, so streams open in ID order and nothing
+   * leaves on a stream before it opens (spec 6.1).
    */
   pollOutput(): SessionOutput | undefined {
     const urgent = this.urgent.shift();
@@ -547,7 +556,7 @@ export class ClientSession {
   private transmit(stream: number, frame: Frame, raw: RawFrame = toRawFrame(frame), opens?: number): void {
     const peerMaxFrame = this.state.kind === "established" ? this.state.peerMaxFrame : MAX_FRAME_FLOOR;
     const messages = encodeMessages([{ stream, frame: raw }], peerMaxFrame);
-    const priority = priorityOf(frame.type);
+    const priority = opens !== undefined || this.unopened.has(stream) ? OPENING_PRIORITY : priorityOf(frame.type);
     for (const data of messages) {
       if (priority === 1) {
         this.urgent.push({ kind: "transmit", data });
@@ -578,7 +587,6 @@ export class ClientSession {
         if (queued.opens !== undefined && this.unopened.has(queued.opens)) unsent.push(queued.opens);
       }
     }
-    unsent.sort((a, b) => a - b);
     if (ending.kind === "closed" && ending.by === "local") this.outputs.clear();
     if (close !== undefined) this.transmit(CONTROL_STREAM, close);
     if (ending.kind !== "transport_lost") this.closeTransport(ending.code, ending.msg);
