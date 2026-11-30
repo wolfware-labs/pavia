@@ -259,13 +259,14 @@ export class ClientSession {
   }
 
   /**
-   * The next output, or `undefined` when there is nothing to do until the next input. PING, PONG
-   * and CLOSE come first, with the `contract_mismatch` and `established` outputs of WELCOME, in order; then
-   * the frames {@link send} and {@link open} queued, in order, but for the opening frames
-   * {@link withdraw} took back; then the frames received and the
-   * other outputs, `ended` last. Each of the three is a queue of its own, so an urgent output never
-   * moves the ones already waiting. A frame sent while the driver hands on a received frame leaves
-   * before the next received frame is handed on.
+   * The next output, or `undefined` when there is nothing to do until the next input. PING and
+   * PONG come first, with the `contract_mismatch` and `established` outputs of WELCOME, in order;
+   * then the frames {@link send} and {@link open} queued, in order, but for the opening frames
+   * {@link withdraw} took back; then the frames received and the other outputs, `ended` last. Each
+   * of the three is a queue of its own, so an urgent output never moves the ones already waiting.
+   * CLOSE joins the queue of frames sent once {@link close} has emptied it, so it leaves right
+   * behind the PING and PONG already queued (spec 6.6). A frame sent while the
+   * driver hands on a received frame leaves before the next received frame is handed on.
    */
   pollOutput(): SessionOutput | undefined {
     const urgent = this.urgent.shift();
@@ -493,7 +494,7 @@ export class ClientSession {
   private transmit(stream: number, frame: Frame, raw: RawFrame = toRawFrame(frame), opens?: number): void {
     const peerMaxFrame = this.state.kind === "established" ? this.state.peerMaxFrame : MAX_FRAME_FLOOR;
     const messages = encodeMessages([{ stream, frame: raw }], peerMaxFrame);
-    const urgent = frame.type === "PING" || frame.type === "PONG" || frame.type === "CLOSE";
+    const urgent = frame.type === "PING" || frame.type === "PONG";
     for (const data of messages) {
       if (urgent) {
         this.urgent.push({ kind: "transmit", data });
