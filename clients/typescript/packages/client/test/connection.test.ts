@@ -287,6 +287,17 @@ describe("connection", () => {
     expect(connection.closedWith).toMatchObject({ kind: "closed", by: "local", code: CloseCode.PROTOCOL_ERROR });
   });
 
+  it("closes with PROTOCOL_ERROR for a RESULT on a stream above the highest opened when it arrived (6.1)", async () => {
+    const { connection, ws } = await established();
+    vi.advanceTimersByTime(0);
+    connection.addEventListener("frame", () => void connection.call(PING, []).catch(() => {}));
+    const sent = ws.sentOn.length;
+    const answer = message({ type: "RESULT", data: encodeData("unit", {}, null, "cbor") }, 2);
+    ws.onmessage?.({ data: concat([message({ type: "GOAWAY", code: 7n, msg: "one" }), answer]).buffer });
+    expect(ws.sent.slice(sent).map((frame) => frame.type)).toEqual(["CLOSE"]);
+    expect(connection.closedWith).toMatchObject({ kind: "closed", by: "local", code: CloseCode.PROTOCOL_ERROR });
+  });
+
   it("drops a CALL a frame listener makes and aborts, freeing its max_calls place, with nx", async () => {
     const { connection, ws } = await established({}, { limits: { ...welcome().limits, maxCalls: 1n } });
     vi.advanceTimersByTime(0);

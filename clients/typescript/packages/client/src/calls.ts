@@ -74,8 +74,6 @@ export interface CallHost {
   readonly codec: Codec;
   /** WELCOME `limits.max_calls`. */
   readonly maxCalls: bigint;
-  /** The highest client stream ID opened so far, whose opening frame has left (spec 6.1). */
-  readonly lastStream: number;
   /** Whether the session has ended. */
   readonly ended: boolean;
   /** Whether WELCOME granted `resume`, so every sequenced frame needs `seq` (spec 7.8). */
@@ -266,16 +264,17 @@ export class Calls {
   }
 
   /**
-   * Hands a frame received on client stream `stream` to its call. A frame for a stream at or below
-   * the highest one opened that holds no call is ignored; one above it, a CALL or LANE_OPEN, which
-   * the server never sends on a client stream, a CANCEL from the server, or an ITEM or END on a
-   * unary call that was not cancelled breaks the protocol (spec 6.1, 6.3). CREDIT is ignored: a
-   * unary call sends nothing after CALL.
+   * Hands a frame received on client stream `stream` to its call. The session has already closed
+   * for a frame on a client stream above the highest opened when it arrived, so a frame for a
+   * stream that holds no call is ignored (spec 6.1). A CALL or LANE_OPEN, which the server never
+   * sends on a client stream, a CANCEL from the server, or an ITEM or END on a unary call that was
+   * not cancelled breaks the protocol (spec 6.3). CREDIT is ignored: a unary call sends nothing
+   * after CALL.
    */
   receive(stream: number, frame: Frame): Delivery {
     if (frame.type === "CALL" || frame.type === "LANE_OPEN") return "protocol_error";
     const call = this.pending.get(stream);
-    if (call === undefined) return stream <= this.host.lastStream ? "ignored" : "protocol_error";
+    if (call === undefined) return "ignored";
     switch (frame.type) {
       case "RESULT":
         this.pending.delete(stream);

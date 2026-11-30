@@ -38,7 +38,6 @@ const LOOKUP: CallSignature = { method: "users/lookup", params: [], returns: "bo
 const ended = new Calls({
   codec: "cbor",
   maxCalls: 1n,
-  lastStream: 0,
   ended: true,
   sequenced: false,
   open: () => 0,

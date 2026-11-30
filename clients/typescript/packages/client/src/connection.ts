@@ -139,9 +139,6 @@ export class Connection extends EventTarget {
       get maxCalls() {
         return welcome().limits.maxCalls;
       },
-      get lastStream() {
-        return session.lastStream;
-      },
       get ended() {
         return session.ended;
       },

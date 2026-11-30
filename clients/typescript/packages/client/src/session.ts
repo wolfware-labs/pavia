@@ -193,8 +193,9 @@ const CLOSE_REASON_BYTES = 123;
  * it, under the server's `max_frame`, read as at most 2^53 - 1 (spec 4.1). Every received message
  * is read with this side's `max_frame`. A frame on the wrong kind of stream or in the wrong
  * direction, or one that needs a capability WELCOME did not grant, closes with PROTOCOL_ERROR
- * (spec 5.6, 7.10); frames on call and lane streams go to the call
- * layer as `frame` outputs, which checks them further. Extension frames (0x80 and up) are ignored:
+ * (spec 5.6, 7.10), and so does one on a client stream above the highest opened when it arrives
+ * (spec 6.1); frames on call and lane streams go to the call layer as `frame` outputs, which
+ * checks them further. Extension frames (0x80 and up) are ignored:
  * this runtime understands none of them (spec 5.6). Every ending yields one `ended` output, last.
  */
 export class ClientSession {
@@ -419,6 +420,7 @@ export class ClientSession {
     }
     if (!serverFrameAllowed(state.granted, frame)) return this.close(CloseCode.PROTOCOL_ERROR);
     if (!onControl) {
+      if (stream % 2 === 0 && stream > this.lastOpened) return this.close(CloseCode.PROTOCOL_ERROR);
       this.outputs.push({ kind: "frame", stream, frame });
       return;
     }

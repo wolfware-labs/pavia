@@ -39,7 +39,16 @@ function established(options: SessionOptions = {}, fields: Partial<Welcome> = {}
   return session;
 }
 
-const RESUME_FIELDS = { token: new Uint8Array(16).fill(1), resumeWindow: 30_000n };
+const CALL = { type: "CALL", method: "chat/send", shape: 0n, data: new Uint8Array(0) } as Frame;
+
+/** `session` with client stream 2 opened: its CALL has left. */
+function withStream(session: ClientSession): ClientSession {
+  session.open(CALL, 10);
+  drain(session);
+  return session;
+}
+
+const RESUME_FIELDS ={ token: new Uint8Array(16).fill(1), resumeWindow: 30_000n };
 
 /** WELCOME fields granting `caps`, with the fields spec 7.2 asks for when `resume` is among them. */
 function grant(caps: readonly string[]): Partial<Welcome> {
@@ -521,7 +530,7 @@ describe("client session", () => {
   });
 
   it("puts PONG ahead of the outputs not yet polled, and a close drops only those", () => {
-    const session = established();
+    const session = withStream(established());
     const end = { type: "END" } as Frame;
     const ping: Frame = { type: "PING", data: Uint8Array.of(1) };
     session.handleInput({ kind: "message", data: concat([message(end, 2), message(end, 2), message(end, 2)]) }, 20);
@@ -535,7 +544,7 @@ describe("client session", () => {
   });
 
   it("polls PONG first, then the frames sent, then the frames received", () => {
-    const session = established();
+    const session = withStream(established());
     const end = { type: "END" } as Frame;
     const ping: Frame = { type: "PING", data: Uint8Array.of(1) };
     session.handleInput({ kind: "message", data: concat([message(end, 2), message(end, 2)]) }, 20);
@@ -547,7 +556,7 @@ describe("client session", () => {
 
   it("answers n PINGs behind n received frames first, in order, with work linear in n", () => {
     const n = 2000;
-    const session = established();
+    const session = withStream(established());
     const end = { type: "END" } as Frame;
     const pings = Array.from({ length: n }, (_, i) => message({ type: "PING", data: Uint8Array.of(i >> 8, i & 255) }));
     const data = concat([...Array.from({ length: n }, () => message(end, 2)), ...pings]);
@@ -573,14 +582,27 @@ describe("client session", () => {
   });
 
   it("polls every output of a message of 50000 frames", () => {
-    const session = established();
+    const session = withStream(established());
     const frames = Array.from({ length: 50_000 }, () => message({ type: "END" } as Frame, 2));
     session.handleInput({ kind: "message", data: concat(frames) }, 20);
     expect(drain(session).length).toBe(50_000);
   }, 60_000);
 
+  it("closes with PROTOCOL_ERROR on a frame for a client stream above the highest opened when it arrives (6.1)", () => {
+    for (const queued of [false, true]) {
+      const session = established();
+      if (queued) session.open(CALL, 20);
+      const goaway = message({ type: "GOAWAY", code: 7n, msg: "bye" });
+      const answer = message({ type: "RESULT", data: new Uint8Array(0) } as Frame, 2);
+      session.handleInput({ kind: "message", data: concat([goaway, answer]) }, 21);
+      const out = drain(session);
+      expect(kinds(out), String(queued)).toEqual(["transmit CLOSE", "close_transport", "ended"]);
+      expect(closeOf(out)?.code).toBe(4000 + CloseCode.PROTOCOL_ERROR);
+    }
+  });
+
   it("hands other frames to the call layer", () => {
-    const session = established();
+    const session = withStream(established());
     const end: Frame = { type: "END" } as Frame;
     session.handleInput({ kind: "message", data: message(end, 2) }, 20);
     expect(drain(session)).toEqual([{ kind: "frame", stream: 2, frame: decodeFrame(toRawFrame(end)) }]);
