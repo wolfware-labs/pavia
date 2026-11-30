@@ -3,12 +3,14 @@
  * dispatched to a synchronous handler (decode the arguments, run, encode RESULT), one whose handler
  * throws a StatusError (answered with ERROR through `errorFrame`), a CALL whose handler waits on
  * its signal stopped by CANCEL or by its deadline (answered CANCELLED or DEADLINE_EXCEEDED once the
- * handler settles), a CALL to an unregistered method (refused UNIMPLEMENTED before dispatch), one
- * whose handler lets through the refusal of a call it makes (answered the generic INTERNAL), a
- * NOTIFY run through the lane queue, one with 64 metadata entries, one to an unregistered method
- * (logged once, then only looked up), one whose handler throws (logged 5 times, then only counted)
- * timed until the NOTIFY queued behind it has run, and a burst of 10000 NOTIFYs queued at once and drained in
- * order. The registry is built with closures in the form generated code uses.
+ * handler settles), a CALL whose deadline passes before its deferred handler start (answered
+ * DEADLINE_EXCEEDED, the handler never run), a CALL to an unregistered method (refused
+ * UNIMPLEMENTED before dispatch), one whose handler lets through the refusal of a call it makes
+ * (answered the generic INTERNAL), a NOTIFY run through the lane queue, one with 64 metadata
+ * entries, one to an unregistered method (logged once, then only looked up), one whose handler
+ * throws (logged 5 times, then only counted) timed until the NOTIFY queued behind it has run, and a
+ * burst of 10000 NOTIFYs queued at once and drained in order. The registry is built with closures
+ * in the form generated code uses.
  *
  * They run from source under Vite's module runner, so the timings include its export getters (see
  * `data.bench.ts`). Use them to compare one branch with another on the same machine.
@@ -142,6 +144,33 @@ test("inbound/call/deadline", async ({ bench }) => {
     stream += 2;
     inbound.receive(stream, TIMED);
     inbound.expire(10);
+    await done;
+  }).run();
+});
+
+let lateClock = 0;
+
+const late = new Inbound(
+  {
+    codec: "cbor",
+    ended: false,
+    send: (_stream: number, frame: Frame) => answered(frame),
+    defer: (task) => queueMicrotask(task),
+    now: () => lateClock,
+    warn: () => {},
+  },
+  { ...inboundOptions({ handlers }, undefined), maxCalls: 1n },
+);
+
+const LATE: Frame = { ...CALL, deadline: 10n };
+
+test("inbound/call/late", async ({ bench }) => {
+  await bench("inbound/call/late", async () => {
+    const done = erred(StatusCode.DEADLINE_EXCEEDED);
+    stream += 2;
+    lateClock = 0;
+    late.receive(stream, LATE);
+    lateClock = 10;
     await done;
   }).run();
 });

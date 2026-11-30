@@ -160,8 +160,10 @@ type Outcome = { readonly ok: true; readonly value: unknown } | { readonly ok: f
  * no time on receipt (spec 8.6), is answered DEADLINE_EXCEEDED and its handler never starts. Each
  * of these is sent with `nx`. A CANCEL or the CALL's deadline aborts the handler's signal, and
  * CANCELLED or DEADLINE_EXCEEDED is answered once the handler has settled; until the answer the
- * call holds its `max_calls` slot. A call answered INTERNAL on the handler's behalf is logged
- * with the method and the error class, never the text, limited as failed notifications are.
+ * call holds its `max_calls` slot. A call stopped before its handler started, its deadline passed
+ * by then included, is answered at once and its handler never starts. A call answered INTERNAL on
+ * the handler's behalf is logged with the method and the error class, never the text, limited as
+ * failed notifications are.
  * Every ERROR message is cut to 1024 UTF-8 bytes, and one with a lone surrogate, which has no
  * UTF-8 form, is sent empty, so text a refusal echoes or a handler throws never costs the code.
  *
@@ -305,8 +307,12 @@ export class Inbound {
 
   private start(stream: number, call: Running, args: readonly unknown[], meta: Meta | undefined): void {
     if (this.running.get(stream) !== call) return;
+    const now = this.host.now();
+    if (call.deadlineAt !== undefined && now >= call.deadlineAt) {
+      this.stop(call, StatusCode.DEADLINE_EXCEEDED, "deadline exceeded");
+    }
     if (call.stopped !== undefined) return this.answer(stream, call, { ok: true, value: undefined });
-    const deadline = call.deadlineAt === undefined ? undefined : Math.max(0, call.deadlineAt - this.host.now());
+    const deadline = call.deadlineAt === undefined ? undefined : call.deadlineAt - now;
     const context = { signal: call.controller.signal, meta, deadline };
     new Promise((resolve) => resolve(call.method.run(args, context))).then(
       (value) => this.answer(stream, call, { ok: true, value }),
