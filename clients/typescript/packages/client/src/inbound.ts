@@ -207,11 +207,7 @@ export class Inbound {
 
   /** Stops, with DEADLINE_EXCEEDED, every server call whose deadline has passed (spec 8.6). */
   expire(now: number): void {
-    for (const call of this.running.values()) {
-      if (call.deadlineAt !== undefined && now >= call.deadlineAt) {
-        this.stop(call, StatusCode.DEADLINE_EXCEEDED, "deadline exceeded");
-      }
-    }
+    for (const call of this.running.values()) this.expireCall(call, now);
   }
 
   /**
@@ -308,9 +304,7 @@ export class Inbound {
   private start(stream: number, call: Running, args: readonly unknown[], meta: Meta | undefined): void {
     if (this.running.get(stream) !== call) return;
     const now = this.host.now();
-    if (call.deadlineAt !== undefined && now >= call.deadlineAt) {
-      this.stop(call, StatusCode.DEADLINE_EXCEEDED, "deadline exceeded");
-    }
+    this.expireCall(call, now);
     if (call.stopped !== undefined) return this.answer(stream, call, { ok: true, value: undefined });
     const deadline = call.deadlineAt === undefined ? undefined : call.deadlineAt - now;
     const context = { signal: call.controller.signal, meta, deadline };
@@ -318,6 +312,12 @@ export class Inbound {
       (value) => this.answer(stream, call, { ok: true, value }),
       (error: unknown) => this.answer(stream, call, { ok: false, error }),
     );
+  }
+
+  private expireCall(call: Running, now: number): void {
+    if (call.deadlineAt !== undefined && now >= call.deadlineAt) {
+      this.stop(call, StatusCode.DEADLINE_EXCEEDED, "deadline exceeded");
+    }
   }
 
   private stop(call: Running, code: StatusCode, message: string): void {
