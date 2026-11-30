@@ -338,7 +338,7 @@ export class ClientSession {
 
   /**
    * Takes back the opening frame of client stream `stream` before it leaves, so nothing is ever sent
-   * on that stream; its ID stays used (spec 6.1). Returns whether nothing was sent on it: true while
+   * on that stream; its ID stays used (spec 6.1). Returns whether it took the frame back: true while
    * the frame is queued and after {@link close} dropped it, false once it has left or was taken back
    * already.
    */

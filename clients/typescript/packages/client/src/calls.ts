@@ -86,7 +86,7 @@ export interface CallHost {
   send(stream: number, frame: Frame): void;
   /**
    * Takes back the opening frame of client stream `stream` before it leaves, so nothing is sent on
-   * that stream. Returns whether nothing was sent on it: true while the frame waits to leave and
+   * that stream. Returns whether it took the frame back: true while the frame waits to leave and
    * after the session dropped it unsent on a close, false once it has left or was taken back.
    */
   withdraw(stream: number): boolean;
