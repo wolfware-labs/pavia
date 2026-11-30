@@ -336,6 +336,15 @@ fn a_method_path_is_one_service_and_one_method() {
 }
 
 #[test]
+fn a_method_path_segment_holds_at_most_255_bytes() {
+  let fits = format!("a{}", "b".repeat(254));
+  let long = format!("a{}", "b".repeat(255));
+  assert!(is_method_path(&format!("{fits}/{fits}")));
+  assert!(!is_method_path(&format!("{long}/confirm")));
+  assert!(!is_method_path(&format!("chat/{long}")));
+}
+
+#[test]
 fn a_handler_with_a_bad_path_or_a_pattern_return_is_refused() {
   let case = serde_json::json!({
     "handlers": {
@@ -363,10 +372,16 @@ fn a_server_stream_send_before_its_call_is_refused() {
   assert_eq!(stray_server_sends(steps.as_array().unwrap()), [1, 4]);
 }
 
+/// The longest service or method name, in bytes (spec 8.1, 12.2).
+const MAX_NAME_BYTES: usize = 255;
+
+/// Whether `path` is `service/method` of two names of at most [`MAX_NAME_BYTES`] each.
 fn is_method_path(path: &str) -> bool {
   let name = |part: &str| {
     let mut chars = part.chars();
-    chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    part.len() <= MAX_NAME_BYTES
+      && chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+      && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
   };
   path
     .split_once('/')

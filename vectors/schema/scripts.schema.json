@@ -109,7 +109,7 @@
     "handlers": {
       "type": "object",
       "minProperties": 1,
-      "propertyNames": {"pattern": "^[A-Za-z_][A-Za-z0-9_]*/[A-Za-z_][A-Za-z0-9_]*$"},
+      "propertyNames": {"pattern": "^[A-Za-z_][A-Za-z0-9_]{0,254}/[A-Za-z_][A-Za-z0-9_]{0,254}$"},
       "additionalProperties": {"oneOf": [{"$ref": "#/$defs/callHandler"}, {"$ref": "#/$defs/notifyHandler"}]}
     },
     "callHandler": {

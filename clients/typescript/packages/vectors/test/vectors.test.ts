@@ -302,7 +302,7 @@ function misplacedClientKeys(c: Json, client: boolean): string[] {
   return client ? [] : CLIENT_ONLY.filter((key) => c[key] !== undefined);
 }
 
-const METHOD_PATH = /^[A-Za-z_][A-Za-z0-9_]*\/[A-Za-z_][A-Za-z0-9_]*$/;
+const METHOD_PATH = /^[A-Za-z_][A-Za-z0-9_]{0,254}\/[A-Za-z_][A-Za-z0-9_]{0,254}$/;
 
 function handlerProblems(c: Json): string[] {
   const problems: string[] = [];
@@ -340,6 +340,13 @@ describe("scripts", () => {
   it("take a method path as one service and one method", () => {
     const paths = ["chat/confirm", "chat", "a/b/c", "1a/b", "chat/", "/confirm", "chat/con-firm"];
     expect(paths.map((path) => METHOD_PATH.test(path))).toEqual([true, false, false, false, false, false, false]);
+  });
+
+  it("take a method path segment of at most 255 bytes", () => {
+    const fits = `a${"b".repeat(254)}`;
+    const long = `a${"b".repeat(255)}`;
+    const paths = [`${fits}/${fits}`, `${long}/confirm`, `chat/${long}`];
+    expect(paths.map((path) => METHOD_PATH.test(path))).toEqual([true, false, false]);
   });
 
   it("refuse a handler with a bad path or a pattern return", () => {
