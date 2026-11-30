@@ -395,7 +395,7 @@ fn a_second_answer_on_a_server_stream_is_refused() {
 }
 
 #[test]
-fn an_answer_to_a_call_on_a_used_or_lower_server_stream_or_of_an_earlier_session_is_refused() {
+fn an_answer_to_a_call_on_a_used_or_lower_server_stream_or_of_an_earlier_transport_is_refused() {
   let steps = serde_json::json!([
     {"expect": {"stream": 3, "type": 16}},
     {"send": {"stream": 3, "type": 19}},
