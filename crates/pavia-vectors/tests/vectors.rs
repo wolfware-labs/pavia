@@ -295,7 +295,7 @@ fn handler_problems(case: &Json) -> Vec<String> {
 }
 
 /// The indexes of the client script `steps` that send on a server stream without answering, with
-/// RESULT or ERROR, a CALL expected on that stream before them.
+/// RESULT or ERROR, a CALL expected on that stream before them and not answered yet.
 fn stray_server_sends(steps: &[Json]) -> Vec<usize> {
   let mut called: HashSet<u64> = HashSet::new();
   let mut stray = Vec::new();
@@ -309,7 +309,7 @@ fn stray_server_sends(steps: &[Json]) -> Vec<usize> {
     if verb == "expect" && body["type"] == 16 {
       called.insert(stream);
     }
-    if verb == "send" && !((body["type"] == 19 || body["type"] == 20) && called.contains(&stream)) {
+    if verb == "send" && !((body["type"] == 19 || body["type"] == 20) && called.remove(&stream)) {
       stray.push(i);
     }
   }
@@ -370,6 +370,19 @@ fn a_server_stream_send_before_its_call_is_refused() {
     {"close_transport": {}},
   ]);
   assert_eq!(stray_server_sends(steps.as_array().unwrap()), [1, 4]);
+}
+
+#[test]
+fn a_second_answer_on_a_server_stream_is_refused() {
+  let steps = serde_json::json!([
+    {"expect": {"stream": 1, "type": 16}},
+    {"send": {"stream": 1, "type": 19}},
+    {"send": {"stream": 1, "type": 20}},
+    {"expect": {"stream": 3, "type": 16}},
+    {"send": {"stream": 3, "type": 20}},
+    {"send": {"stream": 3, "type": 19}},
+  ]);
+  assert_eq!(stray_server_sends(steps.as_array().unwrap()), [2, 5]);
 }
 
 /// The longest service or method name, in bytes (spec 8.1, 12.2).

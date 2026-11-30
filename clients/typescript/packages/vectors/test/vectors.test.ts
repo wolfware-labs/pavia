@@ -326,7 +326,7 @@ function straySends(steps: readonly Json[]): number[] {
     const stream = body.stream;
     if (typeof stream !== "number" || stream % 2 !== 1) return;
     if (verb === "expect" && body.type === 16) called.add(stream);
-    if (verb === "send" && !((body.type === 19 || body.type === 20) && called.has(stream))) stray.push(i);
+    if (verb === "send" && !((body.type === 19 || body.type === 20) && called.delete(stream))) stray.push(i);
   });
   return stray;
 }
@@ -370,6 +370,18 @@ describe("scripts", () => {
       { close_transport: {} },
     ];
     expect(straySends(steps)).toEqual([1, 4]);
+  });
+
+  it("refuse a second answer on a server stream", () => {
+    const steps = [
+      { expect: { stream: 1, type: 16 } },
+      { send: { stream: 1, type: 19 } },
+      { send: { stream: 1, type: 20 } },
+      { expect: { stream: 3, type: 16 } },
+      { send: { stream: 3, type: 20 } },
+      { send: { stream: 3, type: 19 } },
+    ];
+    expect(straySends(steps)).toEqual([2, 5]);
   });
 
   it("include client scripts", () => {
