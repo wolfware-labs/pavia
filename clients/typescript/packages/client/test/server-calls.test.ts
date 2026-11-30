@@ -151,6 +151,37 @@ describe("server calls over a connection", () => {
     expect(answers(ws, 1)).toMatchObject([{ type: "ERROR", code: BigInt(StatusCode.DEADLINE_EXCEEDED) }]);
   });
 
+  it("keep a deadline above Number.MAX_SAFE_INTEGER ms running", async () => {
+    const year = 365 * 24 * 60 * 60 * 1000;
+    const quietForYears = { ...GRANTED, hb: BigInt(10 * year), idle: BigInt(10 * year) };
+    for (const deadline of [2n ** 64n - 1n, 2n ** 53n + 1n]) {
+      const contexts: CallContext[] = [];
+      const { handlers } = app({ confirm: (_, c) => (contexts.push(c), new Promise<boolean>(() => {})) });
+      const { connection, ws } = await establishedQuietly(quietForYears, { handlers });
+      ws.receive(confirmCall("yes", { deadline }), 1);
+      await vi.advanceTimersByTimeAsync(0);
+      const deadlineMs = contexts[0]?.deadline;
+      expect([Number.isFinite(deadlineMs), (deadlineMs ?? 0) > 0], String(deadline)).toEqual([true, true]);
+      await vi.advanceTimersByTimeAsync(year);
+      const state = [contexts[0]?.signal.aborted, answers(ws, 1), connection.closedWith];
+      expect(state, String(deadline)).toEqual([false, [], undefined]);
+      await connection.close();
+    }
+  });
+
+  it("leave max_calls out of HELLO and run at most the spec 16 default of 100 server calls", async () => {
+    const { handlers } = app({ confirm: () => new Promise<boolean>(() => {}) });
+    const { ws } = await establishedQuietly(GRANTED, { handlers });
+    const hello = ws.sent[0] as Extract<Frame, { type: "HELLO" }>;
+    expect(hello.limits?.maxCalls).toBeUndefined();
+    for (let index = 0; index < 101; index++) ws.receive(confirmCall("yes"), 2 * index + 1);
+    await vi.advanceTimersByTimeAsync(0);
+    const answered = ws.sentOn.filter(({ stream }) => stream % 2 === 1);
+    expect(answered).toMatchObject([
+      { stream: 201, frame: { type: "ERROR", code: BigInt(StatusCode.RESOURCE_EXHAUSTED), nx: true } },
+    ]);
+  });
+
   it("abort a running handler when the session ends and answer nothing", async () => {
     let signal: AbortSignal | undefined;
     const { handlers } = app({ confirm: (_, c) => ((signal = c.signal), new Promise<boolean>(() => {})) });
