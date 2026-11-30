@@ -278,11 +278,6 @@ export class ClientSession {
   };
   /** The client streams whose opening frame is queued or the ending dropped, until withdrawn. */
   private readonly unopened = new Map<number, Opening>();
-  /**
-   * The client streams whose opening frame {@link withdraw} took back, in the order it took them,
-   * dropped from the front once a later stream has opened.
-   */
-  private readonly withdrawn = new Set<number>();
   private readonly outputs = new Fifo<SessionOutput>();
   private now: number;
   private nextStream = 2;
@@ -359,7 +354,6 @@ export class ClientSession {
         if (queued.opens === undefined) return queued.output;
         if (!this.unopened.delete(queued.opens)) continue;
         this.lastOpened = queued.opens;
-        this.forgetWithdrawn();
         return queued.output;
       }
     }
@@ -423,7 +417,7 @@ export class ClientSession {
    * any closed stream (spec 6.1), and it is sent.
    */
   send(stream: number, frame: Frame, now: number): void {
-    if (stream > this.lastOpened && this.withdrawn.has(stream)) {
+    if (this.withdrawnAbove(stream)) {
       throw new EncodeError("invalid_value", `stream ${stream} was withdrawn`);
     }
     this.queue(stream, frame, now, undefined);
@@ -442,7 +436,6 @@ export class ClientSession {
     if (opening === undefined) return false;
     this.unopened.delete(stream);
     opening.withdrawn = true;
-    this.withdrawn.add(stream);
     return true;
   }
 
@@ -597,12 +590,13 @@ export class ClientSession {
     if (this.state.kind === "established") this.state.pingAt = this.now + this.state.hb;
   }
 
-  /** Drops the withdrawn streams at the front of {@link withdrawn} that are below the highest opened. */
-  private forgetWithdrawn(): void {
-    for (const stream of this.withdrawn) {
-      if (stream > this.lastOpened) return;
-      this.withdrawn.delete(stream);
-    }
+  /**
+   * Whether `stream` is a client stream whose opening frame {@link withdraw} took back while no later
+   * stream has opened: {@link open} queued every ID below `nextStream`, one above `lastOpened` has not
+   * left, and one no longer in `unopened` was taken back.
+   */
+  private withdrawnAbove(stream: number): boolean {
+    return stream % 2 === 0 && stream > this.lastOpened && stream < this.nextStream && !this.unopened.has(stream);
   }
 
   private closeTransport(code: CloseCode, msg: string | undefined): void {
