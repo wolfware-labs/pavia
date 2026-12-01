@@ -296,9 +296,9 @@ fn handler_problems(case: &Json) -> Vec<String> {
 
 /// The indexes of the client script `steps` that send on a server stream without answering, with
 /// one RESULT or ERROR sent once (no `repeat` above 1), a CALL expected on that stream before them
-/// and not answered yet. A CALL opens a
-/// stream only above every server stream before it on the transport (spec 6.1); stream numbering
-/// starts again after `close_transport`, which also ends the calls still open.
+/// and not answered yet. A CALL opens a stream only above every server stream before it on the
+/// transport (spec 6.1); stream numbering starts again after `close_transport`, which also ends the
+/// calls still open.
 fn stray_server_sends(steps: &[Json]) -> Vec<usize> {
   let mut called: HashSet<u64> = HashSet::new();
   let mut highest = 0;
