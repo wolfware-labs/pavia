@@ -96,6 +96,13 @@
         },
         {
           "kind": "call",
+          "name": "done",
+          "params": [],
+          "shape": "unary",
+          "returns": { "ref": "Done" }
+        },
+        {
+          "kind": "call",
           "name": "feed",
           "params": [],
           "shape": "bidi",
@@ -124,6 +131,8 @@
     }
   ],
   "types": {
+    "Done": { "alias": { "ref": "Nothing" } },
+    "Nothing": { "alias": "unit" },
     "Status": {
       "enum": {
         "variants": [{ "name": "Idle" }, { "name": "Busy", "type": "u8" }],

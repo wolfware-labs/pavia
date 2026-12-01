@@ -1161,3 +1161,29 @@ fn reserves_the_cbor_item_type_name() {
   let alias = with_types(vec![("CborItem", Definition::Alias(prim(Primitive::U8)))]);
   assert!(matches!(generate(&alias), Err(GenerateError::Reserved { name, .. }) if name == "CborItem"));
 }
+
+#[test]
+fn answers_an_alias_of_unit_as_unit() {
+  let service = Service::new("s")
+    .server_method(Method::call("clear", Call::unary(reference("Nothing"))))
+    .server_method(Method::call("reset", Call::unary(reference("Still"))))
+    .client_method(Method::call("wipe", Call::unary(reference("Nothing"))))
+    .client_method(Method::call("drop", Call::unary(reference("Still"))));
+  let manifest = Manifest::new("app").service(service).types(BTreeMap::from([
+    ("Nothing".into(), Definition::Alias(prim(Primitive::Unit))),
+    ("Still".into(), Definition::Alias(reference("Nothing"))),
+  ]));
+  let code = code(&manifest);
+  for line in [
+    "  async clear(options?: CallOptions): Promise<void> {",
+    "    await this.#connection.call(CALLS[\"s/clear\"], [], options);",
+    "  async reset(options?: CallOptions): Promise<void> {",
+    "    await this.#connection.call(CALLS[\"s/reset\"], [], options);",
+    "  wipe(context: CallContext): void | Promise<void>;",
+    "  drop(context: CallContext): void | Promise<void>;",
+    "    .call(CLIENT_CALLS[\"s/wipe\"], (_args, context) => Promise.resolve(impl.wipe(context)).then(() => null))",
+    "    .call(CLIENT_CALLS[\"s/drop\"], (_args, context) => Promise.resolve(impl.drop(context)).then(() => null));",
+  ] {
+    has(&code, line);
+  }
+}

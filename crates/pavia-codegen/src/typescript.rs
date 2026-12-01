@@ -364,11 +364,6 @@ fn optional_alias_of(definition: &Definition) -> Result<Option<&str>, GenerateEr
   })
 }
 
-/// Whether `ty` is `unit`, which a callee answers with as `void`.
-fn is_unit(ty: &Type) -> Result<bool, GenerateError> {
-  Ok(matches!(form(ty)?, Form::Primitive(Primitive::Unit)))
-}
-
 /// Checks the fields of one struct under `naming`: no field name every object has, and no two fields
 /// with one name.
 fn check_fields(fields: &Struct, what: &str, naming: Naming) -> Result<(), GenerateError> {
@@ -842,9 +837,14 @@ impl<'f, 'm> Writer<'f, 'm> {
     Ok(format!("{{ {} }}", written.join("; ")))
   }
 
+  /// Whether `ty` is `unit`, directly or through aliases, which a callee answers with as `void`.
+  fn is_unit(&self, ty: &Type) -> bool {
+    self.front.units.is_unit(ty)
+  }
+
   /// The type of a value a callee answers with: `void` for `unit`, and the form `input` asks for.
   fn result(&self, ty: &Type, input: bool) -> Result<String, GenerateError> {
-    if is_unit(ty)? {
+    if self.is_unit(ty) {
       Ok("void".to_owned())
     } else {
       self.ty(ty, input)
@@ -1027,7 +1027,7 @@ impl<'f, 'm> Writer<'f, 'm> {
   ) -> Result<(), GenerateError> {
     let Invocation { params, key, args } = invocation;
     let result = self.result(returns, false)?;
-    let unit = is_unit(returns)?;
+    let unit = self.is_unit(returns);
     let invoke = if unit {
       format!("await this.#connection.call(CALLS[{key}], [{args}], options);")
     } else if call.error_type().is_some() {
@@ -1087,7 +1087,7 @@ impl<'f, 'm> Writer<'f, 'm> {
             format!("{returns} | Promise<{returns}>"),
             "call",
             "CLIENT_CALLS",
-            is_unit(result)?,
+            self.is_unit(result),
           )
         }
       };

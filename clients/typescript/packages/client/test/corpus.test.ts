@@ -72,6 +72,9 @@ function corpusApp() {
       seen.push(["echo", value]);
       return value.kind === "text" ? { kind: "text", value: value.value.toUpperCase() } : value;
     },
+    done(context) {
+      seen.push(["done", context]);
+    },
   };
   return { seen, handlers: register_2faHandlers(impl) };
 }
@@ -92,6 +95,7 @@ describe("the generated registration of the corpus", () => {
       ["_2fa/delete", "notify"],
       ["_2fa/static", "call"],
       ["_2fa/echo", "call"],
+      ["_2fa/done", "call"],
     ]);
   });
 
@@ -132,6 +136,19 @@ describe("the generated registration of the corpus", () => {
     expect(seen).toEqual([["static", expect.objectContaining({ deadline: undefined })]]);
   });
 
+  it("answers a server CALL to a method that returns an alias of an alias of unit with RESULT null", async () => {
+    expectTypeOf<ReturnType<_2faHandlers["done"]>>().toEqualTypeOf<void | Promise<void>>();
+    const { seen, handlers } = corpusApp();
+    const { inbound, sent } = harness(handlers);
+    inbound.receive(1, call("_2fa/done", [], []));
+    await flush();
+    const [answer] = sent;
+    expect([sent.length, answer?.stream, answer?.frame.type]).toEqual([1, 1, "RESULT"]);
+    const frame = answer?.frame as Extract<Frame, { type: "RESULT" }>;
+    expect(decodeData("unit", {}, frame.data, "cbor")).toBeNull();
+    expect(seen).toEqual([["done", expect.objectContaining({ deadline: undefined })]]);
+  });
+
   it("answers a server CALL to a method that takes and returns any with the handler's CborItem", async () => {
     const { seen, handlers } = corpusApp();
     const { inbound, sent } = harness(handlers);
@@ -166,6 +183,7 @@ describe("the generated registration of the corpus", () => {
       "_2fa/delete",
       "_2fa/static",
       "_2fa/echo",
+      "_2fa/done",
       "prompts/show",
     ]);
   });

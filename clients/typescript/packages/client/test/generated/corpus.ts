@@ -14,13 +14,15 @@ import {
 } from "@pavia/client";
 
 export const CONTRACT: Uint8Array = Uint8Array.from([
-  148, 196, 71, 152, 222, 85, 106, 37, 148, 49, 234, 64, 127, 25, 210, 30,
-  192, 222, 248, 61, 159, 247, 137, 20, 186, 57, 36, 105, 60, 139, 152, 57,
+  220, 37, 119, 170, 247, 107, 144, 201, 56, 224, 92, 4, 69, 187, 228, 21,
+  84, 105, 37, 186, 146, 116, 84, 156, 103, 47, 5, 54, 142, 41, 150, 141,
 ]);
 
 export type Chain = Holder;
 
 export type ChainInput = HolderInput;
+
+export type Done = Nothing;
 
 export type Empty = Record<string, never>;
 
@@ -43,6 +45,8 @@ export interface HolderInput {
 export type Maybe = Maybe[] | null;
 
 export type Never = never;
+
+export type Nothing = null;
 
 export interface Shapes {
   flag: boolean;
@@ -97,10 +101,12 @@ export interface Tree {
 
 const TYPES: Types = {
   "Chain": {"alias":{"ref":"Holder"}},
+  "Done": {"alias":{"ref":"Nothing"}},
   "Empty": {"struct":{"fields":[]}},
   "Holder": {"struct":{"fields":[{"name":"status","type":{"ref":"Status"}},{"name":"label","optional":true,"type":{"option":"string"}},{"name":"new","type":"u8"},{"name":"class","type":"string"},{"name":"default","type":"bool"}]}},
   "Maybe": {"alias":{"option":{"list":{"ref":"Maybe"}}}},
   "Never": {"enum":{"variants":[]}},
+  "Nothing": {"alias":"unit"},
   "Shapes": {"struct":{"fields":[{"name":"flag","type":"bool"},{"name":"small","type":"i8"},{"name":"big","type":"i64"},{"name":"unsigned","type":"u64"},{"name":"ratio","type":"f64"},{"name":"at","type":"timestamp"},{"name":"id","type":"uuid"},{"name":"blob","type":"bytes"},{"name":"anything","type":"any"},{"name":"nothing","type":"unit"},{"name":"maybe","type":{"option":"u8"}},{"name":"gaps","type":{"list":{"option":"u8"}}},{"name":"holders","type":{"map":{"ref":"Holder"}}},{"name":"pair","type":{"tuple":["string",{"ref":"Status"}]}},{"name":"none","type":{"tuple":[]}},{"name":"inline","type":{"struct":{"fields":[{"name":"x","type":"f32"},{"name":"nested","type":{"struct":{"fields":[]}}}]}}},{"name":"empty","type":{"ref":"Empty"}},{"name":"never","type":{"ref":"Never"}}]}},
   "Status": {"enum":{"open":true,"variants":[{"name":"Idle"},{"name":"Busy","type":"u8"}]}},
   "Tree": {"struct":{"fields":[{"name":"children","type":{"list":{"ref":"Tree"}}},{"name":"parent","optional":true,"type":{"option":{"ref":"Tree"}}}]}},
@@ -154,6 +160,12 @@ const CLIENT_CALLS = {
     method: "_2fa/echo",
     params: ["any"],
     returns: "any",
+    types: TYPES,
+  },
+  "_2fa/done": {
+    method: "_2fa/done",
+    params: [],
+    returns: {"ref":"Done"},
     types: TYPES,
   },
 } satisfies Record<string, CallSignature>;
@@ -242,6 +254,7 @@ export interface _2faHandlers {
   delete(context: NotifyContext): void | Promise<void>;
   static(context: CallContext): void | Promise<void>;
   echo(value: CborItem, context: CallContext): CborItem | Promise<CborItem>;
+  done(context: CallContext): void | Promise<void>;
 }
 
 /** Registers the client methods of service `_2fa` with `impl`, in `handlers` or a new registry. */
@@ -251,7 +264,8 @@ export function register_2faHandlers(impl: _2faHandlers, handlers: Handlers = ne
     .notify(CLIENT_NOTIFICATIONS["_2fa/get"], (args, context) => impl.get(args[0] as Holder, context))
     .notify(CLIENT_NOTIFICATIONS["_2fa/delete"], (_args, context) => impl.delete(context))
     .call(CLIENT_CALLS["_2fa/static"], (_args, context) => Promise.resolve(impl.static(context)).then(() => null))
-    .call(CLIENT_CALLS["_2fa/echo"], (args, context) => impl.echo(args[0] as CborItem, context));
+    .call(CLIENT_CALLS["_2fa/echo"], (args, context) => impl.echo(args[0] as CborItem, context))
+    .call(CLIENT_CALLS["_2fa/done"], (_args, context) => Promise.resolve(impl.done(context)).then(() => null));
 }
 
 export class FeedClient {
