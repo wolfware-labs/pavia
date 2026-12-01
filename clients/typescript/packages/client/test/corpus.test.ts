@@ -1,13 +1,5 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
-import {
-  type CallContext,
-  decodeData,
-  encodeData,
-  type Frame,
-  type Handlers,
-  type NotifyContext,
-} from "../src/index.js";
-import { Inbound } from "../src/inbound.js";
+import { type CallContext, decodeData, type Frame, type Handlers, type NotifyContext } from "../src/index.js";
 import {
   type Holder,
   type HolderInput,
@@ -18,6 +10,7 @@ import {
   register_2faHandlers,
   registerPromptsHandlers,
 } from "./generated/corpus.js";
+import { call, flush, harness } from "./inbound-harness.js";
 
 type CatchAll = { kind: "Unknown"; name: string };
 
@@ -115,27 +108,9 @@ describe("the generated registration of the corpus", () => {
 
   it("answers a server CALL to a method that returns unit with RESULT null", async () => {
     const { seen, handlers } = corpusApp();
-    const sent: { stream: number; frame: Frame }[] = [];
-    const inbound = new Inbound(
-      {
-        codec: "cbor",
-        ended: false,
-        send: (stream, frame) => void sent.push({ stream, frame }),
-        defer: (task) => queueMicrotask(task),
-        now: () => 0,
-        warn: () => {},
-      },
-      {
-        methods: handlers.methods(),
-        maxCalls: 100n,
-        discloseInternalErrors: false,
-        maxPendingNotifications: 1000,
-        maxPendingNotifyBytes: 4 << 20,
-      },
-    );
-    const data = encodeData({ tuple: [] }, {}, [], "cbor");
-    inbound.receive(1, { type: "CALL", method: "_2fa/static", shape: 0n, data });
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    const { inbound, sent } = harness(handlers);
+    inbound.receive(1, call("_2fa/static", [], []));
+    await flush();
     const [answer] = sent;
     expect([sent.length, answer?.stream, answer?.frame.type]).toEqual([1, 1, "RESULT"]);
     const frame = answer?.frame as Extract<Frame, { type: "RESULT" }>;

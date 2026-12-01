@@ -1,0 +1,51 @@
+import { type Call, type ContractType, type EncodeError, encodeData, type Frame, type Handlers } from "../src/index.js";
+import { Inbound, type InboundHost, type InboundOptions } from "../src/inbound.js";
+
+export type Refuser = (frame: Frame) => EncodeError | undefined;
+
+export interface Sent {
+  readonly stream: number;
+  readonly frame: Frame;
+}
+
+export function harness(handlers: Handlers, extra: Partial<InboundOptions> = {}) {
+  const sent: Sent[] = [];
+  const warnings: string[] = [];
+  const state = { clock: 0, ended: false, refuse: undefined as Refuser | undefined };
+  const host: InboundHost = {
+    codec: "cbor",
+    get ended() {
+      return state.ended;
+    },
+    send(stream, frame) {
+      const refused = state.refuse?.(frame);
+      if (refused !== undefined) throw refused;
+      sent.push({ stream, frame });
+    },
+    defer: (task) => queueMicrotask(task),
+    now: () => state.clock,
+    warn: (message) => warnings.push(message),
+  };
+  const options: InboundOptions = {
+    methods: handlers.methods(),
+    maxCalls: 100n,
+    discloseInternalErrors: false,
+    maxPendingNotifications: 1000,
+    maxPendingNotifyBytes: 4 << 20,
+    ...extra,
+  };
+  return { inbound: new Inbound(host, options), sent, warnings, state };
+}
+
+export function call(
+  method: string,
+  params: readonly ContractType[],
+  args: readonly unknown[],
+  extra: Partial<Call> = {},
+): Call {
+  return { type: "CALL", method, shape: 0n, data: encodeData({ tuple: params }, {}, args, "cbor"), ...extra };
+}
+
+export async function flush(): Promise<void> {
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+}
