@@ -811,3 +811,12 @@ fn tells_unit_types_through_chains_of_aliases() {
     assert_eq!(units.is_unit(&ty), unit, "{ty:?}");
   }
 }
+
+#[test]
+fn formats_unit_types_for_debugging() {
+  let manifest = Manifest::new("app").types(BTreeMap::from([
+    ("Nothing".into(), Definition::Alias(Type::Primitive(Primitive::Unit))),
+    ("Still".into(), Definition::Alias(reference("Nothing"))),
+  ]));
+  assert!(!format!("{:?}", manifest.unit_types()).is_empty());
+}

@@ -180,7 +180,7 @@ impl Manifest {
   pub fn validate(&self) -> Result<(), Vec<ManifestError>> {
     let mut check = Check {
       types: &self.types,
-      units: self.unit_types(),
+      chains: Chains::new(&self.types, &BTreeSet::new()),
       errors: Vec::new(),
     };
     check.unique("service", self.services.iter().map(|service| service.name.as_str()));
@@ -216,7 +216,7 @@ impl Manifest {
       check.definition(name, definition);
     }
     for name in self.types.keys() {
-      if matches!(check.units.chains.from(name), Chain::Loops) {
+      if matches!(check.chains.from(name), Chain::Loops) {
         check.report(ManifestError::AliasCycle {
           name: shown(name).to_string(),
         });
@@ -965,13 +965,14 @@ pub enum ManifestError {
 
 struct Check<'a> {
   types: &'a Types,
-  units: UnitTypes<'a>,
+  chains: Chains<'a>,
   errors: Vec<ManifestError>,
 }
 
 /// Which types of a manifest are `unit`, directly or through a chain of aliases (§12.1), as
 /// [`Manifest::unit_types`] builds it: every chain is walked once, however many types it is asked
 /// about.
+#[derive(Debug)]
 pub struct UnitTypes<'m> {
   chains: Chains<'m>,
 }
@@ -981,11 +982,7 @@ impl UnitTypes<'_> {
   /// not define, or to an alias cycle, is not.
   #[must_use]
   pub fn is_unit(&self, ty: &Type) -> bool {
-    match ty {
-      Type::Primitive(Primitive::Unit) => true,
-      Type::Ref(name) => self.chains.from(name).ends_in_unit(),
-      _ => false,
-    }
+    self.chains.is_unit(ty)
   }
 }
 
@@ -1112,7 +1109,7 @@ impl Check<'_> {
     match ty {
       Type::Primitive(_) => {}
       Type::Option(inner) => {
-        if self.units.is_unit(inner) {
+        if self.chains.is_unit(inner) {
           self.report(ManifestError::OptionOfUnit { at: at.to_owned() });
         }
         self.ty(inner, at, depth + INNER_STEP);
