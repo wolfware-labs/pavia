@@ -348,6 +348,16 @@ describe("scripts", () => {
     expect(handlerProblems(c)).toEqual(["handler chat is not a service/method path", "chat/confirm returns a pattern"]);
   });
 
+  it("refuse an answer sent more than once through repeat", () => {
+    const steps = [
+      { expect: { stream: 1, type: 16 } },
+      { send: { stream: 1, type: 19, repeat: 2 } },
+      { expect: { stream: 3, type: 16 } },
+      { send: { stream: 3, type: 20, repeat: 1 } },
+    ];
+    expect(straySends(steps)).toEqual([1]);
+  });
+
   it("refuse a send on a server stream before its CALL", () => {
     const steps = [
       { send: { stream: 0, type: 1 } },

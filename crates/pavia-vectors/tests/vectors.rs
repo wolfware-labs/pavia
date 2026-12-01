@@ -295,7 +295,8 @@ fn handler_problems(case: &Json) -> Vec<String> {
 }
 
 /// The indexes of the client script `steps` that send on a server stream without answering, with
-/// RESULT or ERROR, a CALL expected on that stream before them and not answered yet. A CALL opens a
+/// one RESULT or ERROR sent once (no `repeat` above 1), a CALL expected on that stream before them
+/// and not answered yet. A CALL opens a
 /// stream only above every server stream before it on the transport (spec 6.1); stream numbering
 /// starts again after `close_transport`, which also ends the calls still open.
 fn stray_server_sends(steps: &[Json]) -> Vec<usize> {
@@ -318,7 +319,8 @@ fn stray_server_sends(steps: &[Json]) -> Vec<usize> {
       highest = stream;
       called.insert(stream);
     }
-    if verb == "send" && !((body["type"] == 19 || body["type"] == 20) && called.remove(&stream)) {
+    let once = body.get("repeat").is_none_or(|repeat| repeat == 1);
+    if verb == "send" && !((body["type"] == 19 || body["type"] == 20) && once && called.remove(&stream)) {
       stray.push(i);
     }
   }
@@ -379,6 +381,17 @@ fn a_server_stream_send_before_its_call_is_refused() {
     {"close_transport": {}},
   ]);
   assert_eq!(stray_server_sends(steps.as_array().unwrap()), [1, 4]);
+}
+
+#[test]
+fn an_answer_sent_more_than_once_through_repeat_is_refused() {
+  let steps = serde_json::json!([
+    {"expect": {"stream": 1, "type": 16}},
+    {"send": {"stream": 1, "type": 19, "repeat": 2}},
+    {"expect": {"stream": 3, "type": 16}},
+    {"send": {"stream": 3, "type": 20, "repeat": 1}},
+  ]);
+  assert_eq!(stray_server_sends(steps.as_array().unwrap()), [1]);
 }
 
 #[test]
