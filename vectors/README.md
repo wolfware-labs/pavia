@@ -58,12 +58,12 @@ A file may define named types in `types`, in the form of the manifest's `types` 
 | `type` | yes | A contract type in manifest syntax: `"u64"`, `{"list": "string"}`, `{"ref": "Message"}` |
 | `direction` | yes | `both`, `decode` or `encode`. `encode` means encoding `value` in `error.codec` MUST fail; such a case carries no `cbor` or `json` |
 | `value` | one of, or with `error` in an `encode` case | The value in diagnostic notation |
-| `cbor` | with `value` | The `cbor` encoding, as hex |
-| `json` | with `value`, or with `error` | The `json` encoding as text, compared byte for byte: compact, no insignificant whitespace |
+| `cbor` | with `value`, except in an `encode` case | The `cbor` encoding, as hex |
+| `json` | with `value`, except in an `encode` case, or with `error` | The `json` encoding as text, compared byte for byte: compact, no insignificant whitespace |
 | `error` | one of, or with `value` in an `encode` case | `{codec, reason?}`. In a `decode` case, decoding the given `cbor` or `json` input MUST fail. In an `encode` case, encoding `value` in `codec` MUST fail, and the case carries no bytes |
 | `normalizes` | no | `true` on a `decode` case whose input decodes to another form of the value than the untyped item, such as a whole-second timestamp written as a float or an optional field written as `null`. Untyped checkers skip comparing the item with `value`; typed decoders still return `value` |
 
-Every value has one encoding ([spec 12.3](../spec/pavia-protocol.md#123-codec-mapping), draft 0.9): struct fields in manifest declaration order, `map` keys sorted, shortest integer and float forms, compact `json`. Codec vectors are therefore `both` unless the input is one that encoders never produce, such as fields out of order.
+Every value has one encoding ([spec 12.3](../spec/pavia-protocol.md#123-codec-mapping), draft 0.9): struct fields in manifest declaration order, `map` keys sorted, shortest integer and float forms, compact `json`. Codec vectors are therefore `both` unless the input is one encoders never produce, such as fields out of order, or the value has no form in a codec (an `encode` case).
 
 ## Fingerprint vectors (`fingerprints/`)
 

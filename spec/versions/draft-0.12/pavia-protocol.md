@@ -685,6 +685,7 @@ The server MUST ensure no publication is lost or duplicated between the replay a
 - Data section: the publication value, typed by the channel declaration.
 - Offsets are unsigned integers, strictly increasing by exactly 1 per publication within an epoch. The first publication in an epoch has offset 1; a channel with no publications in its current epoch reports top offset 0.
 - An undecodable publication value is handled per §8.10.
+- On a server that offers the `json` codec, a publication whose value holds an `any` value with no JSON form (§12.3) is refused to the code that publishes it, before any delivery and whatever codecs the current subscribers use. Nothing is published and the offset does not advance, so replays and recovery (§10.2, §10.5) stay gapless and exactly-once (§13.7) for subscribers that join later, and a snapshot built from published data always encodes. A server that offers only `cbor` is not affected.
 
 ### 10.5 History and recovery (capability `history`)
 - Every channel has an epoch and an offset counter whether or not it retains history; `history` controls only how far back `since` can reach. A channel without history answers every `since` with `recovered: false`.
@@ -706,7 +707,7 @@ The server MUST ensure no publication is lost or duplicated between the replay a
 - Clients ignore a leave for an unknown member and treat a join for a present member as an update. An undecodable entry is handled per §8.10.
 - A SUBSCRIBE with `presence: true` on a channel above the server's presence cap is answered REQUEST_ERROR RESOURCE_EXHAUSTED; on a namespace without presence, REQUEST_ERROR FAILED_PRECONDITION. The client MAY subscribe again without presence.
 - A session is a member while subscribed with or without `presence: true`; `presence: true` only controls whether it **receives** presence frames. **[open]** whether to allow "invisible" subscriptions.
-- Presence info is supplied by the server when the subscription is authorized (e.g. display name). Clients cannot set it directly in v1.
+- Presence info is supplied by the server when the subscription is authorized (e.g. display name). Clients cannot set it directly in v1. On a server that offers `json`, presence info that holds an `any` value with no JSON form is refused to the code that supplies it, at join or update, as a publication is (§10.4).
 - Multiple sessions of the same user appear as separate entries; clients group by `user` if they want per-user presence.
 - On multi-node deployments, presence is eventually consistent. Implementations MUST ensure that a session that leaves (or whose node dies) eventually produces a leave event.
 
@@ -753,7 +754,7 @@ Datagram {
 
 ### 11.5 Routing
 - Client → server datagrams are delivered to the server's handler for that topic. The server decides whether to fan them out (e.g. relaying a cursor to other subscribers of a document channel).
-- Server → client datagrams are produced by server-side targeting (§13).
+- Server → client datagrams are produced by server-side targeting (§13). On a server that offers `json`, a datagram whose payload holds an `any` value with no JSON form is refused to the code that sends it, before any session receives it, as a publication is (§10.4).
 - Datagrams are **not** sequenced frames: they are never replayed on resumption and never stored in history.
 - An undecodable datagram value is handled per §8.10.
 
@@ -784,7 +785,7 @@ The contract is the single source of truth for everything typed: server methods,
 
 Named types (in the manifest's `types` table):
 - **Struct:** `{"struct": {"fields": [{"name": "...", "type": T, "optional": bool}]}}`. `optional` is only valid on fields whose type is `{"option": T}`; it means the field may be omitted on the wire. A missing key for an `optional` field decodes as absent (`null`); a missing key for any other field is a decode error (INVALID_ARGUMENT).
-- **Enum:** `{"enum": {"variants": [{"name": "...", "type": T?}], "open": bool?}}`. A variant without `type` is a unit variant. An **open** enum (`open: true`, default false) tells decoders to map an unknown variant to a generated catch-all (`Unknown` carrying the raw variant name) instead of failing, which makes adding variants a compatible change (§12.7). Application code MUST handle the catch-all. In an open enum a variant MUST NOT be named `Unknown` (manifest validation error). The catch-all keeps only a name that follows the name grammar and is at most 255 bytes, the manifest's name limit (§12.2); any other unknown name is a decode error. The catch-all is decode-only; encoding it is a local error. Closed enums stay strict.
+- **Enum:** `{"enum": {"variants": [{"name": "...", "type": T?}], "open": bool?}}`. A variant without `type` is a unit variant. An **open** enum (`open: true`, default false) tells decoders to map an unknown variant to a generated catch-all (`Unknown` carrying the raw variant name) instead of failing, which makes adding variants a compatible change (§12.7). Application code MUST handle the catch-all. In an open enum a variant MUST NOT be named `Unknown` (manifest validation error). The catch-all keeps only a name that follows the name grammar and is at most 255 bytes, the manifest's name limit (§12.2); any other unknown name is a decode error. The catch-all is decode-only; encoding it is a local error (§12.3). Closed enums stay strict.
 - **Alias:** `{"alias": T}`
 
 Generics are not supported in the manifest. Implementations monomorphize each instantiation into a distinct named type: the outer type name, followed for each type argument in order by an underscore and the argument's name as it appears in the type table, or the primitive name (`Page_Message`, `Page_u32`, `Page_List_Message` for a nested instantiation). A collision with a user-defined name is a manifest validation error.
@@ -925,12 +926,19 @@ Field rules:
 | struct | map with text keys = field names; `optional` fields that are absent are omitted | object |
 | unit enum variant | text = variant name | string |
 | data enum variant | single-entry map `{variant_name: value}` | single-key object |
+| `any` | the item as held, with map entries in the order held | its JSON form, with map entries in the order held and integers written with every digit, an exception to RFC 8785 §3.2.2 |
 
-- **Encoding order:** encoders MUST produce one encoding per value, so test vectors are byte-exact and equal values encode to equal bytes. `cbor`: definite lengths and the shortest form of every integer and length (RFC 8949 §4.2.1, except key order); struct fields in the declaration order of the manifest (§12.2); `map` keys sorted by the bytewise order of their encodings (RFC 8949 §4.2.1). `json`: no insignificant whitespace; strings and numbers serialized as RFC 8785 §3.2.2 specifies; struct members in declaration order; `map` members sorted by the bytewise order of their UTF-8 keys. Values of type `any` are passed through as received. Decoders MUST accept struct fields and map keys in any order and any valid encoding.
+- **Encoding order:** encoders MUST produce one encoding per value, so test vectors are byte-exact and equal values encode to equal bytes. `cbor`: definite lengths and the shortest form of every integer and length (RFC 8949 §4.2.1, except key order); struct fields in the declaration order of the manifest (§12.2); `map` keys sorted by the bytewise order of their encodings (RFC 8949 §4.2.1). `json`: no insignificant whitespace; strings and numbers serialized as RFC 8785 §3.2.2 specifies; struct members in declaration order; `map` members sorted by the bytewise order of their UTF-8 keys. A value of type `any` keeps its map entries in the order held, and in `json` its integers keep every digit (table above); the other rules apply to it as to any value. Decoders MUST accept struct fields and map keys in any order and any valid encoding.
 - Field and variant names on the wire are **exactly** the manifest names. Generators MAY expose idiomatic names in the target language but MUST map them back.
 - Decoders MUST ignore unknown struct fields (forward compatibility). Unknown variants of a closed enum are a decode error; open enums map them to the catch-all (§12.1).
 - JSON decoders MUST reject NaN/Infinity, duplicate object keys, and invalid UTF-8. CBOR decoders MUST accept only the tags the contract type declares (1 for `timestamp`, 37 for `uuid`); other tags inside typed values are a decode error, while `any` values pass tags through untouched. Data sections are subject to the same depth limit as headers (default 16) and to `max_frame`. Tags count separately from that nesting: the path from the root of a data section to any item holds at most as many tags as the depth limit, in one run or spread between arrays and maps, and a decoder MUST refuse a data section past it as one nested too deep.
-- When the session codec is `json`, encoding an `any` value that has no JSON form is a local error. Such a value holds a byte string; a tag; a simple value other than `true`, `false` and `null`, `undefined` included; a NaN or infinite float; a map key that is not text; or the same map key twice.
+- CBOR decoders MUST reject invalid UTF-8 in text strings (RFC 8949 §5.3.1) and a map that holds a key twice (RFC 8949 §5.6), anywhere in a data section, `any` values included. Encoders of either codec MUST NOT write a map that holds a key twice. Two integer keys, two text keys or two byte-string keys are one key when their values are equal; two keys of any other kind are one key when a `cbor` encoder writes the same bytes for them, in the forms given under Encoding order, with map entries in the order held and a NaN as `f9 7e 00`. So 1.0 written as a half or a single float is one key, two NaN keys are one key, and 0.0 and -0.0 are two keys.
+- When the session codec is `json`, encoding an `any` value that has no JSON form is a local error. Such a value holds a byte string; a tag; a simple value other than `true`, `false` and `null`, `undefined` included; a NaN or infinite float; or a map key that is not text. An `any` value that holds a simple value from 20 to 31 has no form in either codec: 20 to 23 are the encodings of `false`, `true`, `null` and `undefined`, and 24 to 31 are reserved (RFC 8949 §3.3). On a server that offers `json`, data the server may deliver to sessions other than the sender is refused earlier, when it enters the server, if it has no JSON form: a publication (§10.4), presence info (§10.6), a datagram (§11.5) and a NOTIFY to many sessions (§13.6).
+- **Local encode errors:** a value that does not encode in the session codec, such as an `any` value with no form in that codec, the catch-all of an open enum (§12.1) or a simple value from 20 to 31, is never sent. Instead:
+  - A caller fails the CALL locally with INVALID_ARGUMENT and `nx: true`.
+  - A NOTIFY is refused to the code that sent it.
+  - A callee that cannot encode its RESULT or a typed error detail answers ERROR INTERNAL, under the disclosure rule of §8.4.
+  - A yielded ITEM is rejected to the producing code, and the call stays open, as for an oversized ITEM (§6.4).
 
 ### 12.4 Code generation requirements (TypeScript reference client)
 A conforming generator MUST produce:
@@ -1022,7 +1030,7 @@ Servers MUST support sending notifications (NOTIFY) and datagrams to:
 - PING/PONG and CLOSE bypass the queue limit.
 
 ### 13.6 Fan-out efficiency
-A message sent to many sessions SHOULD be encoded once per codec, with only the per-session header fields (`seq`) differing. This is why data sections are separate from headers (§5.2).
+A message sent to many sessions SHOULD be encoded once per codec, with only the per-session header fields (`seq`) differing. This is why data sections are separate from headers (§5.2). On a server that offers `json`, a NOTIFY to many sessions whose arguments hold an `any` value with no JSON form is refused to the code that sends it before any session receives it, even when every recipient uses `cbor` (§12.3).
 
 ### 13.7 Delivery guarantees summary
 
@@ -1253,6 +1261,11 @@ S→C  sid=0  PUBLICATION {9: "room:general", 11: 45, 12: 5}  data: {...}   ← 
 
 ### draft 0.12
 - `any` is an untyped item of the CBOR data model, which generated code types as the runtime's item type, and encoding an `any` value with no JSON form when the session codec is `json` is a local error (§12.1, §12.3, §12.4).
+- `any` has a row in the codec table: map entries in the order held, and in `json` integers with every digit (§12.3).
+- A simple value from 20 to 31 has no form in either codec (§12.3).
+- CBOR decoders reject invalid UTF-8 and a map that holds a key twice anywhere in a data section, and no encoder writes such a map; the section states when two keys are one (§12.3).
+- A value that does not encode fails a CALL locally with INVALID_ARGUMENT and `nx`, is refused to the code that sent a NOTIFY or yielded an ITEM, and turns a RESULT or error detail into ERROR INTERNAL (§12.3).
+- A server that offers `json` refuses a publication, presence info, a datagram or a NOTIFY to many sessions with no JSON form when it enters the server (§10.4, §10.6, §11.5, §13.6).
 
 ### draft 0.11
 - Tags in a data section count along each path from the root against the depth limit, separately from array and map nesting, and a data section past it is refused as one nested too deep (§5.4.1, §12.3, §16).
