@@ -467,6 +467,21 @@ describe("diagnostic notation parser", () => {
     expect([...encode(parse("simple(32)"))]).toEqual([0xf8, 0x20]);
     expect(same(parse("simple(16)"), parse("simple(17)"))).toBe(false);
   });
+  it.each(["simple(0)", "simple(19)", "simple(32)", "simple(255)", "undefined"])("round-trips %s", (text) => {
+    const d = parse(text);
+    expect(same(decode(encode(d)), d)).toBe(true);
+  });
+  it.each(["simple(24)", "simple(31)"])("refuses the reserved %s", (text) => {
+    expect(() => parse(text)).toThrow("reserved");
+  });
+  it.each([
+    [0xf8, 0x00],
+    [0xf8, 0x1f],
+    [0xfc],
+    [0xfe],
+  ])("refuses to decode the simple value bytes %j", (...bytes) => {
+    expect(() => decode(Uint8Array.from(bytes))).toThrow();
+  });
   it("parses undefined", () => {
     expect(parse("undefined")).toEqual({ kind: "undefined" });
     expect(parse('{"a": undefined}')).toEqual({

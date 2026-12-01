@@ -167,10 +167,18 @@ function read(b: Uint8Array, r: { pos: number }): Diag {
   if (major === 7) {
     if (info === 20 || info === 21) return { kind: "bool", value: info === 21 };
     if (info === 22) return { kind: "null" };
+    if (info === 23) return { kind: "undefined" };
+    if (info < 20) return { kind: "simple", value: info };
+    if (info === 24) {
+      const value = b[r.pos++];
+      if (value === undefined) throw new Error("truncated CBOR");
+      if (value < 32) throw new Error(`simple value ${value} in two bytes`);
+      return { kind: "simple", value };
+    }
     if (info === 25) return { kind: "float", value: fromHalf(view.getUint16((r.pos += 2) - 2)) };
     if (info === 26) return { kind: "float", value: view.getFloat32((r.pos += 4) - 4) };
     if (info === 27) return { kind: "float", value: view.getFloat64((r.pos += 8) - 8) };
-    throw new Error(`unsupported simple value ${info}`);
+    throw new Error(`reserved simple value info ${info}`);
   }
   if (info === 31 && major >= 2 && major <= 5) return readIndefinite(b, r, major);
   let n: bigint;

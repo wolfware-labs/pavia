@@ -224,14 +224,16 @@ class Parser {
     return { kind: "nint", value: -1n - n };
   }
 
-  /** `simple(n)`, a simple value from 0 to 255. */
+  /** `simple(n)`, a simple value from 0 to 255 outside the reserved 24 to 31. */
   simple(): Diag {
     this.pos += "simple(".length;
     const digits = /^[0-9]*/.exec(this.src.slice(this.pos))?.[0] ?? "";
-    if (digits === "" || Number(digits) > 255) throw this.error("simple value is 0 to 255");
+    const value = Number(digits);
+    if (digits === "" || value > 255) throw this.error("simple value is 0 to 255");
+    if (value >= 24 && value <= 31) throw this.error("simple values 24 to 31 are reserved");
     this.pos += digits.length;
     this.expect(")");
-    return { kind: "simple", value: Number(digits) };
+    return { kind: "simple", value };
   }
 
   word(): Diag {

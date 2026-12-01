@@ -359,6 +359,9 @@ impl Parser<'_> {
     }
     let digits = std::str::from_utf8(&self.src[start..self.pos]).expect("ASCII");
     let n = digits.parse().map_err(|_| self.err("simple value is 0 to 255"))?;
+    if (24..=31).contains(&n) {
+      return Err(self.err("simple values 24 to 31 are reserved"));
+    }
     self.expect(b')')?;
     Ok(Diag::Simple(n))
   }
@@ -445,6 +448,16 @@ mod tests {
     assert!(parse("simple()").is_err());
     assert!(parse("simple(1").is_err());
     assert!(Diag::Simple(16).to_cbor().is_err());
+  }
+
+  #[test]
+  fn rejects_reserved_simple_values() {
+    for text in ["simple(24)", "simple(31)"] {
+      let error = parse(text).unwrap_err();
+      assert!(error.to_string().contains("reserved"), "{text}: {error}");
+    }
+    assert_eq!(parse("simple(23)").unwrap(), Diag::Simple(23));
+    assert_eq!(parse("simple(32)").unwrap(), Diag::Simple(32));
   }
 
   #[test]
