@@ -117,7 +117,7 @@ const WIDTH_INFO: Readonly<Record<number, number>> = { 1: 24, 2: 25, 4: 26, 8: 2
  * encoded bytes. An empty map encodes as `a0`; a frame without a header writes no bytes instead.
  *
  * @throws {@link EncodeError} `duplicate_key` when two keys of one map encode the same,
- * `reserved_simple_value` for a simple value from 24 to 31, `out_of_range` for an integer
+ * `reserved_simple_value` for a simple value from 20 to 31, `out_of_range` for an integer
  * outside 0 to 2^64 - 1, `tag_in_header` for a tag, and `invalid_value` for an item whose `kind`
  * is not a {@link CborItem} kind.
  */
@@ -196,8 +196,11 @@ function writeValue(out: ByteWriter, value: CborItem, data: boolean): void {
       if (!isByte(value.value)) {
         throw new EncodeError("out_of_range", `simple value ${value.value} is outside 0 to 255`);
       }
-      if (value.value >= 24 && value.value < 32) {
-        throw new EncodeError("reserved_simple_value", `simple value ${value.value} is reserved`);
+      if (value.value >= 20 && value.value < 32) {
+        throw new EncodeError(
+          "reserved_simple_value",
+          `simple value ${value.value} has no CBOR form: 20 to 23 are false, true, null and undefined, 24 to 31 are reserved`,
+        );
       }
       return writeHead(out, SIMPLE, BigInt(value.value));
     case "float":

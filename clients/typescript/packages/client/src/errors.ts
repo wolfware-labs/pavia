@@ -243,7 +243,8 @@ function describe(field: FieldError): string {
  * - `invalid_field`: a typed field value the decoder would refuse, such as a metadata name
  *   outside `[a-z0-9-]`, a heartbeat over 8 bytes or a fingerprint that is not 32 bytes.
  * - `duplicate_key`: two keys of one header map with the same encoding.
- * - `reserved_simple_value`: a CBOR simple value from 24 to 31.
+ * - `reserved_simple_value`: a CBOR simple value from 20 to 31. 20 to 23 are the encodings of
+ *   false, true, null and undefined, and 24 to 31 are reserved (RFC 8949 §3.3).
  * - `lone_surrogate`: text holding a lone UTF-16 surrogate, which has no UTF-8 form.
  * - `tag_in_header`: a CBOR tag in a header, where spec 5.4.1 allows none.
  * - `invalid_value`: a data value of the wrong JavaScript type for its contract type, such as a

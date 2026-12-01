@@ -162,7 +162,12 @@ fn codec_vectors_match_their_cbor_and_json() {
       let bytes = has("cbor") || has("json");
       match (str_field(case, "direction"), has("value"), has("error")) {
         ("encode", true, true) if !bytes => {
-          assert_no_json_form(&case["type"], str_field(case, "value"), types, &ctx);
+          let value = str_field(case, "value");
+          match case["error"]["codec"].as_str() {
+            Some("cbor") => assert_no_cbor_form(value, &ctx),
+            Some("json") => assert_no_json_form(&case["type"], value, types, &ctx),
+            other => panic!("{ctx}: unknown encode codec {other:?}"),
+          }
           continue;
         }
         ("decode", false, true) if bytes => continue,
@@ -200,6 +205,34 @@ fn assert_no_json_form(ty: &Json, text: &str, types: &serde_json::Map<String, Js
     ),
     Err(e) => assert!(matches!(d, Diag::Simple(_) | Diag::Undefined), "{ctx}: {e}"),
   }
+}
+
+/// A `cbor` `encode` case: its value holds a simple value from 20 to 31, which has no CBOR form of
+/// its own (20 to 23 are false, true, null and undefined, and 24 to 31 are reserved).
+fn assert_no_cbor_form(text: &str, ctx: &str) {
+  let d = diag::parse(text).unwrap_or_else(|e| panic!("{ctx}: {e} in {text:?}"));
+  assert!(holds_simple_without_cbor_form(&d), "{ctx}: the value has a cbor form");
+}
+
+fn holds_simple_without_cbor_form(d: &Diag) -> bool {
+  match d {
+    Diag::Simple(20..=31) => true,
+    Diag::Array(items) => items.iter().any(holds_simple_without_cbor_form),
+    Diag::Map { entries, .. } => entries
+      .iter()
+      .any(|(k, v)| holds_simple_without_cbor_form(k) || holds_simple_without_cbor_form(v)),
+    Diag::Tag(_, item) => holds_simple_without_cbor_form(item),
+    _ => false,
+  }
+}
+
+#[test]
+fn a_cbor_encode_case_whose_value_has_a_cbor_form_fails() {
+  for text in ["false", "simple(19)", "[simple(32)]", "undefined"] {
+    let taken = std::panic::catch_unwind(|| assert_no_cbor_form(text, text));
+    assert!(taken.is_err(), "{text} passes as a value with no cbor form");
+  }
+  assert_no_cbor_form("[1, {2: 32(simple(20))}]", "nested");
 }
 
 #[test]

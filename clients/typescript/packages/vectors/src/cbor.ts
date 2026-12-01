@@ -33,7 +33,10 @@ function be(n: bigint, width: number): number[] {
   return out;
 }
 
-/** Half-precision bits for `x` when the conversion is exact, otherwise undefined. */
+/**
+ * Half-precision bits for `x` when the conversion is exact, otherwise undefined. Below 2^-14 the
+ * half is subnormal and holds only multiples of 2^-24.
+ */
 function toHalf(x: number): number | undefined {
   if (Number.isNaN(x)) return 0x7e00;
   const sign = x < 0 || Object.is(x, -0) ? 0x8000 : 0;
@@ -43,7 +46,7 @@ function toHalf(x: number): number | undefined {
   const e = Math.floor(Math.log2(a));
   if (e < -24 || e > 15) return undefined;
   if (e < -14) {
-    const mant = a / 2 ** -24; // subnormal: multiples of 2^-24
+    const mant = a / 2 ** -24;
     return Number.isInteger(mant) ? sign | mant : undefined;
   }
   const mant = (a / 2 ** e - 1) * 1024;

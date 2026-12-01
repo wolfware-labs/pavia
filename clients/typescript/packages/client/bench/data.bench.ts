@@ -1,5 +1,6 @@
 /**
- * Benchmarks of the data codec's tag-path rule (spec 12.3), run with `pnpm run bench`.
+ * Benchmarks of the data codec's tag-path rule and simple-value check (spec 12.3), run with
+ * `pnpm run bench`.
  *
  * They run from source under Vite's module runner, which turns every call between the library's
  * modules into an export getter call, so the timings include that overhead (the warning about it is
@@ -42,5 +43,24 @@ test("data/decode/cbor_tags", async ({ bench }) => {
 test("data/encode/cbor_tags", async ({ bench }) => {
   await bench("data/encode/cbor_tags", () => {
     encodeData("any", TYPES, TAG_RUNS, "cbor");
+  }).run();
+});
+
+const ALLOWED_SIMPLE = [...Array.from({ length: 20 }, (_, n) => n), ...Array.from({ length: 224 }, (_, n) => n + 32)];
+
+/** 100 simple values with a CBOR form of their own (0 to 19 and 32 to 255, cycling) in one array. */
+const SIMPLE_RUN: CborItem = {
+  kind: "array",
+  items: Array.from({ length: 100 }, (_, index) => ({
+    kind: "simple",
+    value: ALLOWED_SIMPLE[index % ALLOWED_SIMPLE.length] as number,
+  })),
+};
+
+if (encodeData("any", TYPES, SIMPLE_RUN, "cbor").length !== 182) throw new Error("the simple run does not encode");
+
+test("data/encode/cbor_simple", async ({ bench }) => {
+  await bench("data/encode/cbor_simple", () => {
+    encodeData("any", TYPES, SIMPLE_RUN, "cbor");
   }).run();
 });

@@ -90,6 +90,21 @@ describe("frame vectors", () => {
   }
 });
 
+function holdsSimpleWithoutCborForm(d: Diag): boolean {
+  switch (d.kind) {
+    case "simple":
+      return d.value >= 20 && d.value <= 31;
+    case "array":
+      return d.items.some(holdsSimpleWithoutCborForm);
+    case "map":
+      return d.entries.some(([k, v]) => holdsSimpleWithoutCborForm(k) || holdsSimpleWithoutCborForm(v));
+    case "tag":
+      return holdsSimpleWithoutCborForm(d.value);
+    default:
+      return false;
+  }
+}
+
 describe("codec vectors", () => {
   for (const { ctx, c, types } of cases("codecs")) {
     it(ctx, () => {
@@ -99,6 +114,12 @@ describe("codec vectors", () => {
       const hasBytes = c.cbor !== undefined || c.json !== undefined;
       if (c.direction === "encode" && hasValue && hasError && !hasBytes) {
         const value = parse(c.value as string);
+        const codec = (c.error as Json).codec;
+        if (codec === "cbor") {
+          expect(holdsSimpleWithoutCborForm(value), "cbor encode case holds no simple value from 20 to 31").toBe(true);
+          return;
+        }
+        expect(codec, "unknown encode codec").toBe("json");
         const written = () => render(c.type as string | Json, value, types);
         expect(written, "json oracle writes a value with no json form").toThrow();
         return;

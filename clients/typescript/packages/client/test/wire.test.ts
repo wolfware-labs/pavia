@@ -251,6 +251,7 @@ describe("header sections", () => {
 
   it("refuses duplicate keys and reserved or out-of-range simple values on encode", () => {
     expect(encodeError(() => encodeHeader([[u(1), u(0)], [u(1), u(1)]])).kind).toBe("duplicate_key");
+    expect(encodeError(() => encodeHeader([[u(1), { kind: "simple", value: 20 }]])).kind).toBe("reserved_simple_value");
     expect(encodeError(() => encodeHeader([[u(1), { kind: "simple", value: 24 }]])).kind).toBe("reserved_simple_value");
     expect(encodeError(() => encodeHeader([[u(1), { kind: "simple", value: 256 }]])).kind).toBe("out_of_range");
   });

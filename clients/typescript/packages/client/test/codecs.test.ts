@@ -98,10 +98,15 @@ describe("codec vectors", () => {
       it(`${file.group}#${c.id}`, () => {
         const hasBytes = c.cbor !== undefined || c.json !== undefined;
         if (c.direction === "encode") {
-          const shape = [c.value !== undefined, c.error?.codec, hasBytes];
-          expect(shape, "unknown case shape").toEqual([true, "json", false]);
+          const codec = c.error?.codec;
+          expect([c.value !== undefined, codec === "cbor" || codec === "json", hasBytes], "unknown case shape").toEqual([
+            true,
+            true,
+            false,
+          ]);
           const item = typed(c.type, types, parse(c.value as string));
-          expect(encodeError(() => encodeData(c.type, types, item, "json")).kind).toBe("not_json");
+          const kind = codec === "cbor" ? "reserved_simple_value" : "not_json";
+          expect(encodeError(() => encodeData(c.type, types, item, codec as Codec)).kind).toBe(kind);
           return;
         }
         expect(hasBytes && (c.value === undefined) !== (c.error === undefined), "unknown case shape").toBe(true);
@@ -126,7 +131,7 @@ describe("codec vectors", () => {
   }
 
   it("covers every case", () => {
-    expect(FILES.reduce((n, f) => n + f.cases.length, 0)).toBe(129);
+    expect(FILES.reduce((n, f) => n + f.cases.length, 0)).toBe(130);
   });
 });
 
@@ -430,6 +435,15 @@ describe("typed codec", () => {
     expect(encodeError(() => encodeData("any", TYPES, tagged, "json")).kind).toBe("not_json");
     expect(dataError(() => decodeData("any", TYPES, json("1e400"), "json")).reason).toBe("out_of_range");
     expect(decodeData("any", TYPES, json("18446744073709551616"), "json")).toEqual({ kind: "float", value: 2 ** 64 });
+  });
+
+  it("refuses simple values 20 to 31, which have no cbor form of their own", () => {
+    for (const value of [20, 23, 24, 31]) {
+      const item = { kind: "simple", value };
+      expect(encodeError(() => encodeData("any", TYPES, item, "cbor")).kind, `${value}`).toBe("reserved_simple_value");
+    }
+    expect(hex(encodeData("any", TYPES, { kind: "simple", value: 19 }, "cbor"))).toBe("f3");
+    expect(hex(encodeData("any", TYPES, { kind: "simple", value: 32 }, "cbor"))).toBe("f8 20");
   });
 
   it("parses JSON strictly", () => {

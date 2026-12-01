@@ -930,6 +930,20 @@
       "value": "undefined"
     },
     {
+      "id": "any-cbor-encode-simple-20",
+      "spec": [
+        "12.3"
+      ],
+      "note": "simple(20) is the encoding of false, so the simple value 20 has no cbor form of its own.",
+      "type": "any",
+      "direction": "encode",
+      "error": {
+        "codec": "cbor",
+        "reason": "reserved simple value"
+      },
+      "value": "simple(20)"
+    },
+    {
       "id": "any-json-encode-nan",
       "spec": [
         "12.3"
