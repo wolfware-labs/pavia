@@ -1,6 +1,6 @@
 # Pavia Wire Protocol Specification
 
-**Version:** 1 (draft 0.11; see the Changelog at the end)
+**Version:** 1 (draft 0.12; see the Changelog at the end)
 **Status:** Working draft. Nothing here is frozen until the 1.0 milestone.
 
 ---
@@ -780,7 +780,7 @@ The contract is the single source of truth for everything typed: server methods,
 | `{"map": T}` | Map with **string** keys and T values |
 | `{"tuple": [T...]}` | Fixed-length heterogeneous sequence |
 | `{"ref": "Name"}` | Reference to a named type |
-| `"any"` | Untyped value (escape hatch; codegen emits `unknown`) |
+| `"any"` | An untyped item of the CBOR data model (RFC 8949 §2), passed through as received. Codegen emits the runtime's own type for such an item, so a value of another shape is a compile error |
 
 Named types (in the manifest's `types` table):
 - **Struct:** `{"struct": {"fields": [{"name": "...", "type": T, "optional": bool}]}}`. `optional` is only valid on fields whose type is `{"option": T}`; it means the field may be omitted on the wire. A missing key for an `optional` field decodes as absent (`null`); a missing key for any other field is a decode error (INVALID_ARGUMENT).
@@ -930,10 +930,11 @@ Field rules:
 - Field and variant names on the wire are **exactly** the manifest names. Generators MAY expose idiomatic names in the target language but MUST map them back.
 - Decoders MUST ignore unknown struct fields (forward compatibility). Unknown variants of a closed enum are a decode error; open enums map them to the catch-all (§12.1).
 - JSON decoders MUST reject NaN/Infinity, duplicate object keys, and invalid UTF-8. CBOR decoders MUST accept only the tags the contract type declares (1 for `timestamp`, 37 for `uuid`); other tags inside typed values are a decode error, while `any` values pass tags through untouched. Data sections are subject to the same depth limit as headers (default 16) and to `max_frame`. Tags count separately from that nesting: the path from the root of a data section to any item holds at most as many tags as the depth limit, in one run or spread between arrays and maps, and a decoder MUST refuse a data section past it as one nested too deep.
+- When the session codec is `json`, encoding an `any` value that has no JSON form is a local error. Such a value holds a byte string; a tag; a simple value other than `true`, `false` and `null`, `undefined` included; a NaN or infinite float; a map key that is not text; or the same map key twice.
 
 ### 12.4 Code generation requirements (TypeScript reference client)
 A conforming generator MUST produce:
-- Types for every named type. `i64`/`u64` map to `bigint`; `timestamp` to `Date`; `bytes` to `Uint8Array`.
+- Types for every named type. `i64`/`u64` map to `bigint`; `timestamp` to `Date`; `bytes` to `Uint8Array`; `any` to the runtime's item type (`CborItem` in the reference client).
 - A typed proxy per service for server methods:
   - unary → `(args..., opts?) => Promise<R>`
   - server stream → `AsyncIterable<Y>`
@@ -1249,6 +1250,9 @@ S→C  sid=0  PUBLICATION {9: "room:general", 11: 45, 12: 5}  data: {...}   ← 
 ---
 
 ## Changelog
+
+### draft 0.12
+- `any` is an untyped item of the CBOR data model, which generated code types as the runtime's item type, and encoding an `any` value with no JSON form when the session codec is `json` is a local error (§12.1, §12.3, §12.4).
 
 ### draft 0.11
 - Tags in a data section count along each path from the root against the depth limit, separately from array and map nesting, and a data section past it is refused as one nested too deep (§5.4.1, §12.3, §16).
