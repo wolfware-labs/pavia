@@ -1,5 +1,5 @@
 import { type Delivery, deadlineAt, earliestDeadline, isOutgoingFailure, UNARY } from "./calls.js";
-import { type Codec, decodeData, encodeData } from "./data.js";
+import { type Codec, decodeData, encodeData, isUnit } from "./data.js";
 import { DataError, EncodeError, isErrorCode, StatusCode, StatusError } from "./errors.js";
 import type { Call, CallError, Frame, Limits, Meta, Notify } from "./frames.js";
 import { Fifo } from "./fifo.js";
@@ -347,7 +347,8 @@ export class Inbound {
     const { method } = signature;
     if (outcome.ok) {
       try {
-        return { type: "RESULT", data: encodeData(signature.returns, signature.types, outcome.value, this.host.codec) };
+        const value = outcome.value === undefined && isUnit(signature.returns, signature.types) ? null : outcome.value;
+        return { type: "RESULT", data: encodeData(signature.returns, signature.types, value, this.host.codec) };
       } catch (error) {
         return this.internal(method, error);
       }

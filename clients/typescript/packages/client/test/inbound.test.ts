@@ -333,6 +333,45 @@ describe("inbound calls", () => {
     );
   });
 
+  it("answers RESULT null for a unit result, or an alias chain to unit, that the handler left undefined", async () => {
+    const unit: CallSignature = { method: "chat/leave", params: ["string"], returns: "unit", types: {} };
+    const done: CallSignature = {
+      ...unit,
+      method: "chat/done",
+      returns: { ref: "Done" },
+      types: { Done: { alias: { ref: "Unit2" } }, Unit2: { alias: "unit" } },
+    };
+    const handlers = new Handlers()
+      .call(unit, () => {})
+      .call(done, () => undefined)
+      .call({ ...unit, method: "chat/later" }, () => Promise.resolve());
+    const { inbound, sent } = harness(handlers);
+    inbound.receive(1, call("chat/leave", ["string"], ["x"]));
+    inbound.receive(3, call("chat/done", ["string"], ["x"]));
+    inbound.receive(5, call("chat/later", ["string"], ["x"]));
+    await flush();
+    const result = { type: "RESULT", data: encodeData("unit", {}, null, "cbor") };
+    expect(sent).toEqual([
+      { stream: 1, frame: result },
+      { stream: 3, frame: result },
+      { stream: 5, frame: result },
+    ]);
+  });
+
+  it("answers INTERNAL for undefined from a result that is not unit, and for a unit result of another value", async () => {
+    const handlers = new Handlers()
+      .call(CONFIRM, () => undefined)
+      .call({ ...CONFIRM, method: "chat/leave", returns: "unit" }, () => 0);
+    const { inbound, sent } = harness(handlers);
+    inbound.receive(1, call("chat/confirm", ["string"], ["x"]));
+    inbound.receive(3, call("chat/leave", ["string"], ["x"]));
+    await flush();
+    expect(sent.map((s) => [s.stream, errorOf(s).code, errorOf(s).msg])).toEqual([
+      [1, StatusCode.INTERNAL, "internal error"],
+      [3, StatusCode.INTERNAL, "internal error"],
+    ]);
+  });
+
   it("answers RESOURCE_EXHAUSTED, without nx, for an answer the session refuses as too large", async () => {
     const { inbound, sent, state } = harness(new Handlers().call(CONFIRM, () => true));
     state.refuse = (frame) => (frame.type === "RESULT" ? new EncodeError("frame_too_large") : undefined);

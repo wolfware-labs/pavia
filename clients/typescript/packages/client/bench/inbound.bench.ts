@@ -1,8 +1,7 @@
 /**
  * Benchmarks of the client as callee (spec 8.8, 9.1), run with `pnpm run bench`: a server CALL
- * dispatched to a synchronous handler (decode the arguments, run, encode RESULT), one to a handler
- * returning unit through the generated `Promise.resolve(...).then(() => null)` closure, one whose handler
- * throws a StatusError (answered with ERROR through `errorFrame`), a CALL whose handler waits on
+ * dispatched to a synchronous handler (decode the arguments, run, encode RESULT), one whose unit
+ * result the handler leaves undefined (answered null by the runtime), one whose handler throws a StatusError (answered with ERROR through `errorFrame`), a CALL whose handler waits on
  * its signal stopped by CANCEL or by its deadline (answered CANCELLED or DEADLINE_EXCEEDED once the
  * handler settles), a CALL whose deadline passes before its deferred handler start (answered
  * DEADLINE_EXCEEDED, the handler never run), a CALL to an unregistered method (refused
@@ -76,7 +75,7 @@ const handlers = new Handlers()
   .call(DENY, (args) => impl.deny(args[0] as string))
   .call(WAIT, (args, context) => impl.wait(args[0] as string, context.signal))
   .call(RELAY, () => ended.call(LOOKUP, []))
-  .call(LEAVE, (args) => Promise.resolve(impl.leave(args[0] as string)).then(() => null))
+  .call(LEAVE, (args) => impl.leave(args[0] as string))
   .notify(NOTICE, (args) => impl.systemNotice(args[0] as string))
   .notify(FAIL, (args) => impl.fail(args[0] as string));
 

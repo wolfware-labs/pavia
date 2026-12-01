@@ -25,7 +25,8 @@ export interface NotifyContext {
 
 /**
  * Answers a server call: the arguments decoded in contract order, and the value to return, or a
- * promise of it. A thrown {@link StatusError} is sent with its message, metadata and detail (in
+ * promise of it. For a result of type `unit`, or an alias of unit, returning nothing (or a promise
+ * of nothing) answers RESULT null. A thrown {@link StatusError} is sent with its message, metadata and detail (in
  * the method's error type), never with `nx`, and with INTERNAL in place of a code an ERROR may not
  * carry. One whose detail has no error type or does not encode, or whose metadata does not
  * encode, and anything else thrown, is the generic INTERNAL, logged with the method and the error

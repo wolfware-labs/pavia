@@ -166,6 +166,16 @@ type Shape =
   | { readonly kind: "struct"; readonly fields: readonly Field[] }
   | { readonly kind: "enum"; readonly variants: readonly Variant[]; readonly open: boolean };
 
+/**
+ * Whether `type` is `unit`, directly or through a chain of aliases.
+ *
+ * @throws when `type` names a type the table lacks, or an alias chain that loops.
+ */
+export function isUnit(type: ContractType, types: Types): boolean {
+  const shape = shapeOf(type, types);
+  return shape.kind === "primitive" && shape.primitive === "unit";
+}
+
 const PRIMITIVE_SHAPES = new Map<Primitive, Shape>();
 const SHAPES = new WeakMap<Types, WeakMap<object, Shape>>();
 
