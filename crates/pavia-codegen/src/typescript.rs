@@ -1,6 +1,7 @@
 //! The TypeScript back end (§12.4): one module for the `@pavia/client` runtime, holding the contract
 //! fingerprint, a type per named type, a client class per service with server methods, a typed error
-//! class per method with an error type, and a handler interface per service with client methods.
+//! class per method with an error type, and, per service with client methods the server calls or
+//! notifies, a handler interface and a function that registers an implementation of it.
 //!
 //! Class names are derived from manifest names (`chat` gives `ChatClient`, `chat/send` gives
 //! `ChatSendError`). A [`Naming`] policy says what the code calls fields, params and methods: the
@@ -32,7 +33,8 @@ macro_rules! emit {
 
 const TARGET: &str = "TypeScript";
 
-/// The line length an import fits on before it takes one name per line.
+/// The line length an import fits on before it takes one name per line, and a registered closure
+/// before its call moves to a line of its own.
 const WIDTH: usize = 120;
 
 const KEYWORDS: &[&str] = &[
@@ -137,21 +139,35 @@ const GLOBALS: &[&str] = &[
 ];
 
 const RUNTIME: &[&str] = &[
+  "CallContext",
   "CallOptions",
   "CallSignature",
   "Connection",
+  "Handlers",
+  "NotifyContext",
   "NotifyOptions",
   "NotifySignature",
   "StatusError",
   "Types",
 ];
 
-const CONSTANTS: &[&str] = &["CALLS", "CONTRACT", "NOTIFICATIONS", "TYPES"];
+const CONSTANTS: &[&str] = &[
+  "CALLS",
+  "CLIENT_CALLS",
+  "CLIENT_NOTIFICATIONS",
+  "CONTRACT",
+  "NOTIFICATIONS",
+  "TYPES",
+];
 
 /// Names a type, a method or a field cannot take: members every object has, `prototype`, and `then`,
 /// which makes an object a thenable that `await` calls. A type named `__proto__` would set the
 /// prototype of the types table instead of adding its entry.
 const MEMBERS: &[&str] = &[
+  "__defineGetter__",
+  "__defineSetter__",
+  "__lookupGetter__",
+  "__lookupSetter__",
   "__proto__",
   "constructor",
   "hasOwnProperty",
@@ -169,6 +185,39 @@ const MEMBERS: &[&str] = &[
 const EMPTY: &str = "Record<string, never>";
 
 const LOCALS: &[&str] = &["arguments", "error", "eval", "items", "options"];
+
+/// The two sides of a service (§8.8): the methods the client calls on the server, and the client
+/// methods the server calls or notifies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Side {
+  Server,
+  Client,
+}
+
+impl Side {
+  const fn name(self) -> &'static str {
+    match self {
+      Self::Server => "server",
+      Self::Client => "client",
+    }
+  }
+
+  fn methods(self, service: &Service) -> &[Method] {
+    match self {
+      Self::Server => service.server_methods(),
+      Self::Client => service.client_methods(),
+    }
+  }
+
+  /// Param names the methods of this side cannot take besides [`LOCALS`]: a handler of a client
+  /// method takes its context after its params.
+  const fn reserved_params(self) -> &'static [&'static str] {
+    match self {
+      Self::Server => &[],
+      Self::Client => &["context"],
+    }
+  }
+}
 
 /// What the generated code calls struct fields, method params and methods (§12.3: generators may
 /// expose idiomatic names, and map them back).
@@ -256,10 +305,14 @@ fn claim_names(front: &Front<'_>) -> Result<Names, GenerateError> {
     if has_client_class(service) {
       names.claim(&client_class(service), format!("the client of service `{}`", service.name()))?;
     }
-    if has_handlers_interface(service) {
+    if has_registration(service) {
       names.claim(
         &handlers_interface(service),
         format!("the handlers of service `{}`", service.name()),
+      )?;
+      names.claim(
+        &registration_function(service),
+        format!("the registration of the handlers of service `{}`", service.name()),
       )?;
     }
     for method in service.server_methods().iter().filter(|method| has_error_class(method)) {
@@ -348,17 +401,17 @@ fn check_members(manifest: &Manifest, names: &Names, naming: Naming) -> Result<(
     }
   }
   for service in manifest.services() {
-    for (side, methods) in [("server", service.server_methods()), ("client", service.client_methods())] {
-      let what = format!("{side} method of service `{}`", service.name());
+    for side in [Side::Server, Side::Client] {
+      let what = format!("{} method of service `{}`", side.name(), service.name());
       let mut scope = Names::default();
-      for method in methods {
+      for method in side.methods(service) {
         let local = naming.local(method.name());
         if MEMBERS.contains(&local.as_str()) {
           return Err(reserved_local(&what, method.name(), &local));
         }
         scope.claim(
           &local,
-          format!("{side} method `{}` of service `{}`", method.name(), service.name()),
+          format!("{} method `{}` of service `{}`", side.name(), method.name(), service.name()),
         )?;
         let place = format!("{what} `{}`", method.name());
         let call_types = method
@@ -375,7 +428,11 @@ fn check_members(manifest: &Manifest, names: &Names, naming: Naming) -> Result<(
         let mut params = Names::default();
         for param in method.params() {
           let local = naming.local(param.name());
-          if KEYWORDS.contains(&local.as_str()) || LOCALS.contains(&local.as_str()) || names.contains(&local) {
+          if KEYWORDS.contains(&local.as_str())
+            || LOCALS.contains(&local.as_str())
+            || side.reserved_params().contains(&local.as_str())
+            || names.contains(&local)
+          {
             return Err(reserved_local(&format!("param of {place}"), param.name(), &local));
           }
           params.claim(&local, format!("param `{}` of {place}", param.name()))?;
@@ -402,9 +459,19 @@ fn has_client_class(service: &Service) -> bool {
   !service.server_methods().is_empty()
 }
 
-/// Whether `service` gets a handler interface: it has client methods.
-fn has_handlers_interface(service: &Service) -> bool {
-  !service.client_methods().is_empty()
+/// The client methods of `service` the generated code registers: notifications and unary calls.
+/// Streaming client methods wait for streaming server calls (#94).
+fn registered(service: &Service) -> impl Iterator<Item = &Method> {
+  service
+    .client_methods()
+    .iter()
+    .filter(|method| method.as_call().is_none_or(|call| call.shape() == Shape::Unary))
+}
+
+/// Whether `service` gets a handler interface and its registration function: it has client
+/// methods the generated code registers.
+fn has_registration(service: &Service) -> bool {
+  registered(service).next().is_some()
 }
 
 /// The client class of `service`: `chat` gives `ChatClient`.
@@ -415,6 +482,12 @@ fn client_class(service: &Service) -> String {
 /// The handler interface of `service`: `chat` gives `ChatHandlers`.
 fn handlers_interface(service: &Service) -> String {
   identifier(format!("{}Handlers", pascal(service.name())))
+}
+
+/// The function that registers an implementation of the handler interface of `service`: `chat`
+/// gives `registerChatHandlers`.
+fn registration_function(service: &Service) -> String {
+  format!("register{}", handlers_interface(service))
 }
 
 /// The error class of a unary method with an error type: `chat/send` gives `ChatSendError`.
@@ -483,6 +556,19 @@ fn comment_lines(text: &str) -> Vec<String> {
     .collect()
 }
 
+/// Which signature tables a module holds; the types table comes with either.
+#[derive(Debug, Clone, Copy)]
+struct Tables {
+  calls: bool,
+  notifications: bool,
+}
+
+impl Tables {
+  const fn any(self) -> bool {
+    self.calls || self.notifications
+  }
+}
+
 /// The parts of a proxy method's call: its parameter list, its signature's key and its arguments.
 struct Invocation<'a> {
   params: &'a str,
@@ -516,23 +602,23 @@ impl<'f, 'm> Writer<'f, 'm> {
     self.front.manifest
   }
 
-  fn unary(&self) -> Vec<(&'m Service, &'m Method, &'m Call)> {
+  fn unary(&self, side: Side) -> Vec<(&'m Service, &'m Method, &'m Call)> {
     self
       .manifest()
       .services()
       .iter()
-      .flat_map(|service| service.server_methods().iter().map(move |method| (service, method)))
+      .flat_map(|service| side.methods(service).iter().map(move |method| (service, method)))
       .filter_map(|(service, method)| method.as_call().map(|call| (service, method, call)))
       .filter(|(_, _, call)| call.shape() == Shape::Unary)
       .collect()
   }
 
-  fn notifications(&self) -> Vec<(&'m Service, &'m Method)> {
+  fn notifications(&self, side: Side) -> Vec<(&'m Service, &'m Method)> {
     self
       .manifest()
       .services()
       .iter()
-      .flat_map(|service| service.server_methods().iter().map(move |method| (service, method)))
+      .flat_map(|service| side.methods(service).iter().map(move |method| (service, method)))
       .filter(|(_, method)| method.as_call().is_none())
       .collect()
   }
@@ -567,7 +653,7 @@ impl<'f, 'm> Writer<'f, 'm> {
       }
     }
     self.signatures();
-    for (service, method, call) in self.unary() {
+    for (service, method, call) in self.unary(Side::Server) {
       if let Some(error) = call.error_type() {
         self.out.push('\n');
         self.error_type_class(service, method, error)?;
@@ -578,12 +664,21 @@ impl<'f, 'm> Writer<'f, 'm> {
         self.out.push('\n');
         self.client(service)?;
       }
-      if has_handlers_interface(service) {
+      if has_registration(service) {
         self.out.push('\n');
         self.handlers(service)?;
       }
     }
     Ok(self.out)
+  }
+
+  /// Which signature tables the module writes: [`signatures`](Self::signatures) writes them and
+  /// [`imports`](Self::imports) imports their types.
+  fn tables(&self) -> Tables {
+    Tables {
+      calls: !self.unary(Side::Server).is_empty() || !self.unary(Side::Client).is_empty(),
+      notifications: !self.notifications(Side::Server).is_empty() || !self.notifications(Side::Client).is_empty(),
+    }
   }
 
   fn imports(&mut self) {
@@ -592,18 +687,22 @@ impl<'f, 'm> Writer<'f, 'm> {
       .iter()
       .flat_map(Service::server_methods)
       .any(|method| method.as_call().is_some());
-    let unary = self.unary();
-    let errors = unary.iter().any(|(_, _, call)| call.error_type().is_some());
-    let unary = !unary.is_empty();
-    let notifications = !self.notifications().is_empty();
+    let errors = self
+      .unary(Side::Server)
+      .iter()
+      .any(|(_, _, call)| call.error_type().is_some());
+    let tables = self.tables();
     let used = [
+      ("type CallContext", !self.unary(Side::Client).is_empty()),
       ("type CallOptions", calls),
-      ("type CallSignature", unary),
+      ("type CallSignature", tables.calls),
       ("type Connection", services.iter().any(has_client_class)),
-      ("type NotifyOptions", notifications),
-      ("type NotifySignature", notifications),
+      ("Handlers", services.iter().any(has_registration)),
+      ("type NotifyContext", !self.notifications(Side::Client).is_empty()),
+      ("type NotifyOptions", !self.notifications(Side::Server).is_empty()),
+      ("type NotifySignature", tables.notifications),
       ("StatusError", errors),
-      ("type Types", unary || notifications),
+      ("type Types", tables.any()),
     ];
     let names: Vec<&str> = used.iter().filter(|(_, used)| *used).map(|(name, _)| *name).collect();
     if names.is_empty() {
@@ -736,9 +835,7 @@ impl<'f, 'm> Writer<'f, 'm> {
   }
 
   fn signatures(&mut self) {
-    let unary = self.unary();
-    let notifications = self.notifications();
-    if unary.is_empty() && notifications.is_empty() {
+    if !self.tables().any() {
       return;
     }
     let entries: Vec<String> = self
@@ -752,30 +849,46 @@ impl<'f, 'm> Writer<'f, 'm> {
     } else {
       emit!(self.out, "\nconst TYPES: Types = {{\n{}}};", entries.concat());
     }
-    if !unary.is_empty() {
-      self.out.push_str("\nconst CALLS = {\n");
-      for (service, method, call) in unary {
-        let returns = call.returns().expect("a unary call has a result type");
-        self.signature_start(service, method);
-        emit!(self.out, "    returns: {},", self.json(returns.to_json()));
-        if let Some(error) = call.error_type() {
-          emit!(self.out, "    error: {},", self.json(error.to_json()));
-        }
-        if call.is_idempotent() {
-          self.out.push_str("    idempotent: true,\n");
-        }
-        self.out.push_str("    types: TYPES,\n  },\n");
-      }
-      self.out.push_str("} satisfies Record<string, CallSignature>;\n");
+    self.call_table("CALLS", Side::Server);
+    self.notify_table("NOTIFICATIONS", Side::Server);
+    self.call_table("CLIENT_CALLS", Side::Client);
+    self.notify_table("CLIENT_NOTIFICATIONS", Side::Client);
+  }
+
+  /// The table `name` of the signatures of the unary calls of `side`, unless it has none.
+  fn call_table(&mut self, name: &str, side: Side) {
+    let unary = self.unary(side);
+    if unary.is_empty() {
+      return;
     }
-    if !notifications.is_empty() {
-      self.out.push_str("\nconst NOTIFICATIONS = {\n");
-      for (service, method) in notifications {
-        self.signature_start(service, method);
-        self.out.push_str("    types: TYPES,\n  },\n");
+    emit!(self.out, "\nconst {name} = {{");
+    for (service, method, call) in unary {
+      let returns = call.returns().expect("a unary call has a result type");
+      self.signature_start(service, method);
+      emit!(self.out, "    returns: {},", self.json(returns.to_json()));
+      if let Some(error) = call.error_type() {
+        emit!(self.out, "    error: {},", self.json(error.to_json()));
       }
-      self.out.push_str("} satisfies Record<string, NotifySignature>;\n");
+      if call.is_idempotent() {
+        self.out.push_str("    idempotent: true,\n");
+      }
+      self.out.push_str("    types: TYPES,\n  },\n");
     }
+    self.out.push_str("} satisfies Record<string, CallSignature>;\n");
+  }
+
+  /// The table `name` of the signatures of the notifications of `side`, unless it has none.
+  fn notify_table(&mut self, name: &str, side: Side) {
+    let notifications = self.notifications(side);
+    if notifications.is_empty() {
+      return;
+    }
+    emit!(self.out, "\nconst {name} = {{");
+    for (service, method) in notifications {
+      self.signature_start(service, method);
+      self.out.push_str("    types: TYPES,\n  },\n");
+    }
+    self.out.push_str("} satisfies Record<string, NotifySignature>;\n");
   }
 
   fn signature_start(&mut self, service: &Service, method: &Method) {
@@ -920,6 +1033,8 @@ impl<'f, 'm> Writer<'f, 'm> {
     Ok(())
   }
 
+  /// The handler interface of `service` and the function that registers an implementation of it,
+  /// one closure per method that casts each argument to the type its param has in the interface.
   fn handlers(&mut self, service: &Service) -> Result<(), GenerateError> {
     let interface = handlers_interface(service);
     emit!(
@@ -928,33 +1043,63 @@ impl<'f, 'm> Writer<'f, 'm> {
        {interface} {{",
       service.name()
     );
-    for method in service.client_methods() {
+    let mut closures = Vec::new();
+    for method in registered(service) {
       self.doc("  ", method.documentation());
-      let mut params = self.params(method.params(), false)?;
-      let returns = match method.as_call() {
-        None => "void | Promise<void>".to_owned(),
+      let mut params = Vec::new();
+      let mut args = Vec::new();
+      for (index, param) in method.params().iter().enumerate() {
+        let ty = self.ty(param.ty(), false)?;
+        params.push(format!("{}: {ty}", self.naming.local(param.name())));
+        args.push(format!("args[{index}] as {ty}"));
+      }
+      args.push("context".to_owned());
+      let (context, returns, register, table) = match method.as_call() {
+        None => (
+          "NotifyContext",
+          "void | Promise<void>".to_owned(),
+          "notify",
+          "CLIENT_NOTIFICATIONS",
+        ),
         Some(call) => {
-          if let Some(accepts) = call.accepts() {
-            params.push(format!("items: AsyncIterable<{}>", self.ty(accepts, false)?));
-          }
-          match call.returns() {
-            Some(returns) => {
-              let returns = self.result(returns, true)?;
-              format!("{returns} | Promise<{returns}>")
-            }
-            None => {
-              let yields = call.yields().expect("a call without a result type yields");
-              format!("AsyncIterable<{}>", self.ty(yields, true)?)
-            }
-          }
+          let returns = self.result(call.returns().expect("a registered call is unary"), true)?;
+          (
+            "CallContext",
+            format!("{returns} | Promise<{returns}>"),
+            "call",
+            "CLIENT_CALLS",
+          )
         }
       };
-      emit!(
-        self.out,
-        "  {}({}): {returns};",
-        handler_member(self.naming.local(method.name())),
-        params.join(", ")
-      );
+      params.push(format!("context: {context}"));
+      let local = self.naming.local(method.name());
+      let first = if method.params().is_empty() { "_args" } else { "args" };
+      closures.push((
+        format!(
+          "    .{register}({table}[{}], ({first}, context) =>",
+          quoted(&method_path(service, method))
+        ),
+        format!("impl.{local}({})", args.join(", ")),
+      ));
+      emit!(self.out, "  {}({}): {returns};", handler_member(local), params.join(", "));
+    }
+    let function = registration_function(service);
+    emit!(
+      self.out,
+      "}}\n/** Registers the client methods of service `{}` with `impl`, in `handlers` or a new registry. */\n\
+       export function {function}(impl: {interface}, handlers: Handlers = new Handlers()): Handlers {{\n  return \
+       handlers",
+      service.name()
+    );
+    let last = closures.len() - 1;
+    for (index, (head, body)) in closures.into_iter().enumerate() {
+      let end = if index == last { ";" } else { "" };
+      let line = format!("{head} {body}){end}");
+      if line.len() <= WIDTH {
+        emit!(self.out, "{line}");
+      } else {
+        emit!(self.out, "{head}\n      {body},\n    ){end}");
+      }
     }
     self.out.push_str("}\n");
     Ok(())

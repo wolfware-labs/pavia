@@ -1,5 +1,15 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
-import type { Holder, HolderInput, Status, StatusInput, _2faClient, _2faHandlers } from "./generated/corpus.js";
+import type { CallContext, Handlers, NotifyContext } from "../src/index.js";
+import {
+  type Holder,
+  type HolderInput,
+  type Status,
+  type StatusInput,
+  type _2faClient,
+  type _2faHandlers,
+  register_2faHandlers,
+  registerPromptsHandlers,
+} from "./generated/corpus.js";
 
 type CatchAll = { kind: "Unknown"; name: string };
 
@@ -20,30 +30,87 @@ describe("the generated corpus", () => {
     expectTypeOf<CatchAll>().toExtend<Status>();
     expectTypeOf<Parameters<_2faHandlers["new"]>[0]>().toEqualTypeOf<Status>();
     expectTypeOf<Parameters<_2faHandlers["get"]>[0]>().toEqualTypeOf<Holder>();
-    expectTypeOf<Parameters<_2faHandlers["feed"]>[0]>().toEqualTypeOf<AsyncIterable<Status>>();
   });
 
-  it("lets an application implement every handler, one named new included", async () => {
-    const seen: string[] = [];
-    const handlers: _2faHandlers = {
-      new(status) {
-        return status.kind === "Unknown" ? { kind: "Idle" } : status;
-      },
-      get(holder) {
-        seen.push(holder.class);
-      },
-      delete() {
-        seen.push("delete");
-      },
-      static() {},
-      async *feed(items) {
-        for await (const item of items) {
-          if (item.kind !== "Unknown") yield item;
-        }
-      },
-    };
-    expect(handlers.new({ kind: "Unknown", name: "Away" })).toEqual({ kind: "Idle" });
-    await handlers.get({ status: { kind: "Idle" }, new: 1, class: "a", default: true });
-    expect(seen).toEqual(["a"]);
+  it("passes each handler its context last", () => {
+    expectTypeOf<Parameters<_2faHandlers["new"]>[1]>().toEqualTypeOf<CallContext>();
+    expectTypeOf<Parameters<_2faHandlers["get"]>[1]>().toEqualTypeOf<NotifyContext>();
+    expectTypeOf<Parameters<_2faHandlers["delete"]>>().toEqualTypeOf<[context: NotifyContext]>();
+  });
+});
+
+const CALL: CallContext = { signal: new AbortController().signal, meta: undefined, deadline: undefined };
+const NOTIFY: NotifyContext = { meta: undefined };
+
+function corpusApp() {
+  const seen: unknown[] = [];
+  const impl: _2faHandlers = {
+    new(status, context) {
+      seen.push(["new", context]);
+      return status.kind === "Unknown" ? { kind: "Idle" } : status;
+    },
+    get(holder, context) {
+      seen.push(["get", holder.class, context]);
+    },
+    delete(context) {
+      seen.push(["delete", context]);
+    },
+    static(context) {
+      seen.push(["static", context]);
+    },
+  };
+  return { seen, handlers: register_2faHandlers(impl) };
+}
+
+function registered(handlers: Handlers, path: string) {
+  const method = handlers.methods().get(path);
+  if (method === undefined) throw new Error(`${path} is not registered`);
+  return method;
+}
+
+describe("the generated registration of the corpus", () => {
+  it("registers every unary call and notification of _2fa by its path and kind, and no streaming method", () => {
+    const { handlers } = corpusApp();
+    const kinds = [...handlers.methods()].map(([path, { kind }]) => [path, kind]);
+    expect(kinds).toEqual([
+      ["_2fa/new", "call"],
+      ["_2fa/get", "notify"],
+      ["_2fa/delete", "notify"],
+      ["_2fa/static", "call"],
+    ]);
+  });
+
+  it("hands the handler named new its argument and its context, and returns its answer", () => {
+    const { seen, handlers } = corpusApp();
+    const method = registered(handlers, "_2fa/new");
+    expect(method.kind === "call" && method.run([{ kind: "Unknown", name: "Away" }], CALL)).toEqual({ kind: "Idle" });
+    expect(seen).toEqual([["new", CALL]]);
+  });
+
+  it("calls a handler without params with its context alone", async () => {
+    const { seen, handlers } = corpusApp();
+    const holder: Holder = { status: { kind: "Idle" }, new: 1, class: "a", default: true };
+    for (const [path, args] of [
+      ["_2fa/get", [holder]],
+      ["_2fa/delete", []],
+      ["_2fa/static", []],
+    ] as const) {
+      const method = registered(handlers, path);
+      await (method.kind === "call" ? method.run(args, CALL) : method.run(args, NOTIFY));
+    }
+    expect(seen).toEqual([
+      ["get", "a", NOTIFY],
+      ["delete", NOTIFY],
+      ["static", CALL],
+    ]);
+  });
+
+  it("registers a service with client methods only", async () => {
+    const shown: NotifyContext[] = [];
+    const handlers = registerPromptsHandlers({ show: (context) => void shown.push(context) });
+    const method = registered(handlers, "prompts/show");
+    expect([handlers.size, method.kind]).toEqual([1, "notify"]);
+    if (method.kind === "notify") await method.run([], NOTIFY);
+    expect(shown).toEqual([NOTIFY]);
   });
 });

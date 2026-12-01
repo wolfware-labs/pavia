@@ -1,4 +1,4 @@
-import { StatusCode, StatusError } from "@pavia/client";
+import { type CallContext, type NotifyContext, StatusCode, StatusError } from "@pavia/client";
 import { describe, expect, it } from "vitest";
 import { chatHandlers, postMessage, startTyping } from "../src/app.js";
 import { type ChatClient, ChatSendError, type SendError } from "../src/contract.js";
@@ -69,9 +69,11 @@ describe("chatHandlers", () => {
       ask: (prompt) => prompt === "leave the room?",
       show: (line) => void shown.push(line),
     });
-    expect(await handlers.confirm("leave the room?")).toBe(true);
-    expect(await handlers.confirm("delete everything?")).toBe(false);
-    await handlers.systemNotice("maintenance at noon");
+    const call: CallContext = { signal: new AbortController().signal, meta: undefined, deadline: undefined };
+    const notify: NotifyContext = { meta: undefined };
+    expect(await handlers.confirm("leave the room?", call)).toBe(true);
+    expect(await handlers.confirm("delete everything?", call)).toBe(false);
+    await handlers.systemNotice("maintenance at noon", notify);
     expect(shown).toEqual(["notice: maintenance at noon"]);
   });
 });
