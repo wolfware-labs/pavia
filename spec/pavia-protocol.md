@@ -216,7 +216,7 @@ A WebSocket binary message is a sequence of one or more `WsFrame`s. Leftover byt
 - Senders MUST use CBOR core deterministic encoding (RFC 8949 §4.2.1): definite lengths, shortest integer forms, sorted keys. This makes golden test vectors byte-exact.
 - Receivers MUST reject indefinite-length items in headers, MUST enforce a maximum header size (default 16 KiB) and nesting depth (default 16), and MUST ignore unknown keys.
 - Depth counts nested arrays and maps; the outermost item has depth 1; tags do not add depth. The same counting applies to data sections (§12.3), which also bound the tags along each path separately.
-- A header whose HeaderLength exceeds the remaining payload, that is not exactly one CBOR map, or that contains duplicate keys, indefinite-length items or tags, or that exceeds the size or depth limit, is a PROTOCOL_ERROR.
+- A header whose HeaderLength exceeds the remaining payload, that is not exactly one CBOR map, or that contains duplicate keys, indefinite-length items or tags, or that exceeds the size or depth limit, is a PROTOCOL_ERROR. Two keys of one map are duplicates when the rule of §12.3 makes them one key, so 1.0 written as a half and as a single float is one key in a header too.
 - Receivers SHOULD accept non-deterministic but otherwise valid encodings.
 
 ### 5.5 Data section and codecs
@@ -1263,7 +1263,7 @@ S→C  sid=0  PUBLICATION {9: "room:general", 11: 45, 12: 5}  data: {...}   ← 
 - `any` is an untyped item of the CBOR data model, which generated code types as the runtime's item type, and encoding an `any` value with no JSON form when the session codec is `json` is a local error (§12.1, §12.3, §12.4).
 - `any` has a row in the codec table: map entries in the order held, and in `json` integers with every digit (§12.3).
 - A simple value from 20 to 31 has no form in either codec (§12.3).
-- CBOR decoders reject invalid UTF-8 and a map that holds a key twice anywhere in a data section, and no encoder writes such a map; the section states when two keys are one (§12.3).
+- CBOR decoders reject invalid UTF-8 and a map that holds a key twice anywhere in a data section, and no encoder writes such a map; the section states when two keys are one, and header maps follow the same rule (§5.4.1, §12.3).
 - A value that does not encode fails a CALL locally with INVALID_ARGUMENT and `nx`, is refused to the code that sent a NOTIFY or yielded an ITEM, and turns a RESULT or error detail into ERROR INTERNAL (§12.3).
 - A server that offers `json` refuses a publication, presence info, a datagram or a NOTIFY to many sessions with no JSON form when it enters the server (§10.4, §10.6, §11.5, §13.6).
 
