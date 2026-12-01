@@ -948,17 +948,18 @@ function isTagged(primitive: Primitive): boolean {
   return primitive === "timestamp" || primitive === "uuid" || primitive === "any";
 }
 
-const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+/** A name as spec 12.2 writes it, which is also one segment of a method path (spec 8.1). */
+export const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /**
- * The longest variant name an open enum's catch-all keeps, in bytes (the name grammar is ASCII): the
- * manifest's name limit (spec 12.1, 12.2), so a peer cannot put a frame-sized label into application
- * logs or metrics, and any variant a newer contract adds still decodes.
+ * The longest name, in bytes (the name grammar is ASCII): the manifest's name limit (spec 12.2). An
+ * open enum's catch-all keeps no longer variant name (spec 12.1), so a peer cannot put a frame-sized
+ * label into application logs or metrics, and any variant a newer contract adds still decodes.
  */
-const MAX_UNKNOWN_NAME = 255;
+export const MAX_NAME_BYTES = 255;
 
 function unknownVariant(codec: Codec, open: boolean, name: string): void {
-  if (!open || name.length > MAX_UNKNOWN_NAME || !NAME.test(name)) {
+  if (!open || name.length > MAX_NAME_BYTES || !NAME.test(name)) {
     throw decodeFailure(codec, "unknown_variant", `variant ${JSON.stringify(name)} is not in the type`);
   }
 }

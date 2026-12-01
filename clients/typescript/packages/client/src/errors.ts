@@ -59,13 +59,18 @@ export type StatusCode = (typeof StatusCode)[keyof typeof StatusCode];
 
 const STATUS_CODES: ReadonlySet<number> = new Set(Object.values(StatusCode));
 
+/** Whether `code` is a {@link StatusCode} an ERROR may carry: one this runtime knows, other than `OK` (spec 15). */
+export function isErrorCode(code: number): code is StatusCode {
+  return code !== StatusCode.OK && STATUS_CODES.has(code);
+}
+
 /**
  * Maps the code of a received ERROR to a known one. A code this runtime does not know, and `OK`,
  * which ERROR never carries, become `UNKNOWN` (spec 15).
  */
 export function statusCodeFromWire(value: bigint): StatusCode {
   const n = value <= 0xffffn ? Number(value) : -1;
-  return n !== StatusCode.OK && STATUS_CODES.has(n) ? (n as StatusCode) : StatusCode.UNKNOWN;
+  return isErrorCode(n) ? n : StatusCode.UNKNOWN;
 }
 
 /** What a {@link StatusError} carries besides its code and message. */

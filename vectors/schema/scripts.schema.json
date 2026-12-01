@@ -93,8 +93,49 @@
         "binding": {"enum": ["ws", "wt", "any"]},
         "codec": {"enum": ["cbor", "json"]},
         "requires": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
+        "handlers": {"$ref": "#/$defs/handlers"},
+        "disclose_internal_errors": {"type": "boolean"},
+        "notify_queue": {
+          "type": "object", "minProperties": 1, "additionalProperties": false,
+          "properties": {
+            "max_notifications": {"type": "integer", "minimum": 1},
+            "max_bytes": {"type": "integer", "minimum": 1}
+          }
+        },
         "steps": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/step"}}
       }
+    },
+    "params": {"type": "array", "items": {"type": ["string", "object"]}},
+    "handlers": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {"pattern": "^[A-Za-z_][A-Za-z0-9_]{0,254}/[A-Za-z_][A-Za-z0-9_]{0,254}$"},
+      "additionalProperties": {"oneOf": [{"$ref": "#/$defs/callHandler"}, {"$ref": "#/$defs/notifyHandler"}]}
+    },
+    "callHandler": {
+      "type": "object",
+      "required": ["kind", "params"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"const": "call"},
+        "params": {"$ref": "#/$defs/params"},
+        "returns": {"type": "string"},
+        "throws": {"type": "string"},
+        "hangs": {"const": true}
+      },
+      "oneOf": [{"required": ["returns"]}, {"required": ["throws"]}, {"required": ["hangs"]}]
+    },
+    "notifyHandler": {
+      "type": "object",
+      "required": ["kind", "params"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"const": "notify"},
+        "params": {"$ref": "#/$defs/params"},
+        "settles_after_ms": {"$ref": "#/$defs/ms"},
+        "hangs": {"const": true}
+      },
+      "not": {"required": ["settles_after_ms", "hangs"]}
     }
   }
 }

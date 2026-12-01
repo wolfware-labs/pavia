@@ -3,6 +3,7 @@ import { decode, encode, same } from "../src/cbor.js";
 import { type Diag, hexToBytes, parse, patternCount, refs } from "../src/diag.js";
 import { files } from "../src/files.js";
 import { render } from "../src/json.js";
+import { straySends } from "../src/scripts.js";
 
 type Json = Record<string, unknown>;
 type Case = { ctx: string; c: Json; types: Record<string, string | Json>; client: boolean };
@@ -296,7 +297,109 @@ describe("header vectors", () => {
   }
 });
 
+const CLIENT_ONLY = ["handlers", "disclose_internal_errors", "notify_queue"] as const;
+
+function misplacedClientKeys(c: Json, client: boolean): string[] {
+  return client ? [] : CLIENT_ONLY.filter((key) => c[key] !== undefined);
+}
+
+const METHOD_PATH = /^[A-Za-z_][A-Za-z0-9_]{0,254}\/[A-Za-z_][A-Za-z0-9_]{0,254}$/;
+
+function handlerProblems(c: Json): string[] {
+  const problems: string[] = [];
+  for (const [method, handler] of Object.entries((c.handlers ?? {}) as Record<string, Json>)) {
+    if (!METHOD_PATH.test(method)) problems.push(`handler ${method} is not a service/method path`);
+    if (typeof handler.returns !== "string") continue;
+    try {
+      if (patternCount(parse(handler.returns)) > 0) problems.push(`${method} returns a pattern`);
+    } catch (error) {
+      problems.push(`${method} returns: ${String(error)}`);
+    }
+  }
+  return problems;
+}
+
 describe("scripts", () => {
+  it("refuse a server script carrying handlers", () => {
+    const c = { id: "server-with-handlers", handlers: { "chat/confirm": { kind: "call" } }, steps: [] };
+    expect([misplacedClientKeys(c, false), misplacedClientKeys(c, true)]).toEqual([["handlers"], []]);
+  });
+
+  it("take a method path as one service and one method", () => {
+    const paths = ["chat/confirm", "chat", "a/b/c", "1a/b", "chat/", "/confirm", "chat/con-firm"];
+    expect(paths.map((path) => METHOD_PATH.test(path))).toEqual([true, false, false, false, false, false, false]);
+  });
+
+  it("take a method path segment of at most 255 bytes", () => {
+    const fits = `a${"b".repeat(254)}`;
+    const long = `a${"b".repeat(255)}`;
+    const paths = [`${fits}/${fits}`, `${long}/confirm`, `chat/${long}`];
+    expect(paths.map((path) => METHOD_PATH.test(path))).toEqual([true, false, false]);
+  });
+
+  it("refuse a handler with a bad path or a pattern return", () => {
+    const c = {
+      handlers: {
+        chat: { kind: "call", params: [], returns: "true" },
+        "chat/confirm": { kind: "call", params: [], returns: "*" },
+        "chat/ok": { kind: "call", params: [], returns: "[1, 2]" },
+      },
+    };
+    expect(handlerProblems(c)).toEqual(["handler chat is not a service/method path", "chat/confirm returns a pattern"]);
+  });
+
+  it("refuse an answer sent more than once through repeat", () => {
+    const steps = [
+      { expect: { stream: 1, type: 16 } },
+      { send: { stream: 1, type: 19, repeat: 2 } },
+      { expect: { stream: 3, type: 16 } },
+      { send: { stream: 3, type: 20, repeat: 1 } },
+    ];
+    expect(straySends(steps)).toEqual([1]);
+  });
+
+  it("refuse a send on a server stream before its CALL", () => {
+    const steps = [
+      { send: { stream: 0, type: 1 } },
+      { send: { stream: 1, type: 19 } },
+      { expect: { stream: 1, type: 16 } },
+      { send: { stream: 1, type: 19 } },
+      { send: { stream: 3, type: 20 } },
+      { close_transport: {} },
+    ];
+    expect(straySends(steps)).toEqual([1, 4]);
+  });
+
+  it("refuse a second answer on a server stream", () => {
+    const steps = [
+      { expect: { stream: 1, type: 16 } },
+      { send: { stream: 1, type: 19 } },
+      { send: { stream: 1, type: 20 } },
+      { expect: { stream: 3, type: 16 } },
+      { send: { stream: 3, type: 20 } },
+      { send: { stream: 3, type: 19 } },
+    ];
+    expect(straySends(steps)).toEqual([2, 5]);
+  });
+
+  it("refuse an answer to a CALL on a used or lower server stream or of an earlier transport", () => {
+    const steps = [
+      { expect: { stream: 3, type: 16 } },
+      { send: { stream: 3, type: 19 } },
+      { expect: { stream: 3, type: 16 } },
+      { send: { stream: 3, type: 19 } },
+      { expect: { stream: 1, type: 16 } },
+      { send: { stream: 1, type: 19 } },
+      { close_transport: {} },
+      { expect: { stream: 1, type: 16 } },
+      { send: { stream: 1, type: 20 } },
+      { expect: { stream: 3, type: 16 } },
+      { close_transport: {} },
+      { send: { stream: 3, type: 19 } },
+    ];
+    expect(straySends(steps)).toEqual([3, 5, 11]);
+  });
+
   it("include client scripts", () => {
     expect(cases("scripts").some((x) => x.client)).toBe(true);
   });
@@ -307,10 +410,16 @@ describe("scripts", () => {
       const steps = c.steps as Json[];
       const hello = steps[0]?.send as Json | undefined;
       if (client) expect(hello?.type, `${ctx}: the first step is a send of HELLO`).toBe(1);
+      expect(misplacedClientKeys(c, client), `${ctx}: these belong to client scripts`).toEqual([]);
+      expect(handlerProblems(c), `${ctx}: handlers`).toEqual([]);
+      const rule = "a send on a server stream answers a CALL expected before it";
+      if (client) expect(straySends(steps), `${ctx}: ${rule}`).toEqual([]);
       steps.forEach((step, i) => {
         const [verb, body] = Object.entries(step)[0] as [string, Json];
         if (verb !== "send" && verb !== "expect") return;
         const where = `${ctx} step ${i}`;
+        const named = Number.isSafeInteger(body.stream) && (body.stream as number) >= 0;
+        expect(named, `${where}: ${verb} names its stream`).toBe(true);
         if (client) expect(body.capture, `${where}: a client script captures nothing`).toBeUndefined();
         const call = client && verb === "send" && body.type === 16;
         for (const key of ["header", "data"] as const) {

@@ -1,0 +1,129 @@
+/**
+ * Benchmarks of the session without I/O, run with `pnpm run bench`: a message of 10000 small
+ * frames on a call stream opened first, read and its outputs polled, the path every
+ * `connection/receive/*` bench reaches through `ClientSession.pollOutput`; and a message of 10000
+ * such frames followed by 10000 PINGs, whose PONGs are polled ahead of the frames.
+ * `session/open/burst` opens 1000 call streams with CALL and polls the CALLs out;
+ * `session/open/withdrawn` opens as many and takes each CALL back with `ClientSession.withdraw`
+ * before polling, as an abort before the CALL left does; `session/open/withdrawn-held` also sends
+ * an ITEM on each stream before taking its CALL back, so polling drops the ITEMs held behind the
+ * CALLs. `session/send/classes` queues 1000 each of CALL, NOTIFY and RESULT, interleaved, and
+ * polls them out by their spec 6.6 class.
+ * `session/end/peer-close` and `session/end/transport-lost` establish a session, queue 1000 CALLs
+ * and end it with a CLOSE from the server or a lost transport before any CALL leaves, so the
+ * ending drops them all; compare them with `session/open/burst`, which polls as many out.
+ * `session/end/peer-close-pongs` reads one message of 10000 PINGs and the server's CLOSE, so the
+ * ending drops the 10000 PONGs they queued.
+ *
+ * They run from source under Vite's module runner, so the timings include its export getters (see
+ * `data.bench.ts`). Use them to compare one branch with another on the same machine.
+ */
+import { test } from "vitest";
+import { ClientSession, type Frame } from "../src/index.js";
+import { concat, message, welcome } from "../test/support.js";
+
+const WELCOME = message(welcome({ hb: 600_000n, idle: 6_000_000n }));
+
+function established(): ClientSession {
+  const session = new ClientSession({}, 0);
+  session.handleInput({ kind: "open" }, 0);
+  session.handleInput({ kind: "message", data: WELCOME }, 0);
+  while (session.pollOutput() !== undefined);
+  return session;
+}
+
+const session = established();
+
+const ENDS = Array.from({ length: 10_000 }, () => message({ type: "END" } as Frame, 2));
+const BURST = concat(ENDS);
+const PINGS = Array.from({ length: 10_000 }, () => message({ type: "PING", data: new Uint8Array(0) }));
+const BURST_THEN_PINGS = concat([...ENDS, ...PINGS]);
+const OPENED = 1_000;
+const CALL: Frame = { type: "CALL", method: "chat/confirm", shape: 0n, data: new Uint8Array([0x80]) };
+session.open(CALL, 0);
+while (session.pollOutput() !== undefined);
+
+test("session/receive/burst", async ({ bench }) => {
+  await bench("session/receive/burst", () => {
+    session.handleInput({ kind: "message", data: BURST }, 1);
+    while (session.pollOutput() !== undefined);
+  }).run();
+});
+
+test("session/receive/burst-then-pings", async ({ bench }) => {
+  await bench("session/receive/burst-then-pings", () => {
+    session.handleInput({ kind: "message", data: BURST_THEN_PINGS }, 1);
+    while (session.pollOutput() !== undefined);
+  }).run();
+});
+
+test("session/open/burst", async ({ bench }) => {
+  await bench("session/open/burst", () => {
+    for (let index = 0; index < OPENED; index++) session.open(CALL, 1);
+    while (session.pollOutput() !== undefined);
+  }).run();
+});
+
+test("session/open/withdrawn", async ({ bench }) => {
+  await bench("session/open/withdrawn", () => {
+    for (let index = 0; index < OPENED; index++) session.withdraw(session.open(CALL, 1));
+    while (session.pollOutput() !== undefined);
+  }).run();
+});
+
+const ITEM: Frame = { type: "ITEM", data: new Uint8Array([0x80]) };
+
+test("session/open/withdrawn-held", async ({ bench }) => {
+  await bench("session/open/withdrawn-held", () => {
+    for (let index = 0; index < OPENED; index++) {
+      const stream = session.open(CALL, 1);
+      session.send(stream, ITEM, 1);
+      session.withdraw(stream);
+    }
+    while (session.pollOutput() !== undefined);
+  }).run();
+});
+
+const NOTIFY: Frame = { type: "NOTIFY", method: "chat/typing", data: new Uint8Array([0x80]) };
+const RESULT: Frame = { type: "RESULT", data: new Uint8Array([0x80]) };
+
+test("session/send/classes", async ({ bench }) => {
+  await bench("session/send/classes", () => {
+    for (let index = 0; index < OPENED; index++) {
+      session.open(CALL, 1);
+      session.send(0, NOTIFY, 1);
+      session.send(3, RESULT, 1);
+    }
+    while (session.pollOutput() !== undefined);
+  }).run();
+});
+
+const PEER_CLOSE = message({ type: "CLOSE", code: 0n });
+
+test("session/end/peer-close", async ({ bench }) => {
+  await bench("session/end/peer-close", () => {
+    const ending = established();
+    for (let index = 0; index < OPENED; index++) ending.open(CALL, 1);
+    ending.handleInput({ kind: "message", data: PEER_CLOSE }, 1);
+    while (ending.pollOutput() !== undefined);
+  }).run();
+});
+
+test("session/end/transport-lost", async ({ bench }) => {
+  await bench("session/end/transport-lost", () => {
+    const ending = established();
+    for (let index = 0; index < OPENED; index++) ending.open(CALL, 1);
+    ending.handleInput({ kind: "transport_closed", code: 1006 }, 1);
+    while (ending.pollOutput() !== undefined);
+  }).run();
+});
+
+const PINGS_THEN_CLOSE = concat([...PINGS, PEER_CLOSE]);
+
+test("session/end/peer-close-pongs", async ({ bench }) => {
+  await bench("session/end/peer-close-pongs", () => {
+    const ending = established();
+    ending.handleInput({ kind: "message", data: PINGS_THEN_CLOSE }, 1);
+    while (ending.pollOutput() !== undefined);
+  }).run();
+});

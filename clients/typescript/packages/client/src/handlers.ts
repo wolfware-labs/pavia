@@ -1,0 +1,107 @@
+import type { CallSignature, NotifySignature } from "./calls.js";
+import { MAX_NAME_BYTES, NAME } from "./data.js";
+import type { Meta } from "./frames.js";
+
+/** What a client-method handler learns about the call it answers (spec 8.8). */
+export interface CallContext {
+  /** Aborts when the server cancels the call or its deadline passes (spec 8.5, 8.6), or the session ends. */
+  readonly signal: AbortSignal;
+  /** The CALL's metadata (spec 8.7). */
+  readonly meta: Meta | undefined;
+  /**
+   * Milliseconds left before the CALL's deadline when the handler started, or `undefined` without one.
+   * The deadline is placed at the clock on receipt, rounded up to a whole millisecond, plus the CALL's
+   * `deadline`, so it is never early and at most 1 ms late. A deadline too large to be exact once added
+   * (past Number.MAX_SAFE_INTEGER ms) counts as none: it is `undefined` here and never ends the call.
+   */
+  readonly deadline: number | undefined;
+}
+
+/** What a notification handler learns about the NOTIFY it handles (spec 9.1). */
+export interface NotifyContext {
+  /** The NOTIFY's metadata (spec 8.7). */
+  readonly meta: Meta | undefined;
+}
+
+/**
+ * Answers a server call: the arguments decoded in contract order, and the value to return, or a
+ * promise of it. A thrown {@link StatusError} is sent with its message, metadata and detail (in
+ * the method's error type), never with `nx`, and with INTERNAL in place of a code an ERROR may not
+ * carry. One whose detail has no error type or does not encode, or whose metadata does not
+ * encode, and anything else thrown, is the generic INTERNAL, logged with the method and the error
+ * class. So is a StatusError this client built for a call or notification the handler made (an
+ * ERROR the server sent, a refusal before sending, a cancel, a deadline, the session's end) and
+ * let through: to pass its code on, throw a new StatusError. With `discloseInternalErrors`, such
+ * an error's message is sent as the INTERNAL text, as any unexpected exception's, never its
+ * metadata or detail.
+ */
+export type CallHandler = (args: readonly unknown[], context: CallContext) => unknown;
+
+/** Handles a notification from the server; what it returns, or the promise it returns, is awaited and dropped. */
+export type NotifyHandler = (args: readonly unknown[], context: NotifyContext) => unknown;
+
+/** One registered client method. */
+export type ClientMethod =
+  | { readonly kind: "call"; readonly signature: CallSignature; readonly run: CallHandler }
+  | { readonly kind: "notify"; readonly signature: NotifySignature; readonly run: NotifyHandler };
+
+/**
+ * The client methods this client answers (spec 8.8, 9.1), keyed by their full `service/method`
+ * path. Generated code registers each method with a closure that turns the argument array into the
+ * application's typed call; pass the registry to {@link connect} as `handlers`.
+ */
+export class Handlers {
+  private readonly registered = new Map<string, ClientMethod>();
+
+  /** How many methods are registered. */
+  get size(): number {
+    return this.registered.size;
+  }
+
+  /**
+   * Registers `run` for server calls of `signature.method`.
+   *
+   * @throws RangeError for a method that is not a `service/method` path of names of at most 255
+   * bytes (spec 8.1, 12.2), and Error for a path that already has a handler.
+   */
+  call(signature: CallSignature, run: CallHandler): this {
+    return this.add({ kind: "call", signature, run });
+  }
+
+  /**
+   * Registers `run` for notifications of `signature.method`.
+   *
+   * @throws RangeError for a method that is not a `service/method` path of names of at most 255
+   * bytes (spec 8.1, 12.2), and Error for a path that already has a handler.
+   */
+  notify(signature: NotifySignature, run: NotifyHandler): this {
+    return this.add({ kind: "notify", signature, run });
+  }
+
+  /** @internal A copy of the registered methods, taken when a connection starts. */
+  methods(): ReadonlyMap<string, ClientMethod> {
+    return new Map(this.registered);
+  }
+
+  private add(method: ClientMethod): this {
+    const path = method.signature.method;
+    if (!isMethodPath(path)) throw new RangeError(`${JSON.stringify(path)} is not a service/method path`);
+    if (this.registered.has(path)) throw new Error(`${path} already has a handler`);
+    this.registered.set(path, method);
+    return this;
+  }
+}
+
+/**
+ * The method registered for `path`, checked against spec 8.1's grammar first, so a peer-chosen
+ * name never reaches anything but the registered entries.
+ */
+export function findMethod(methods: ReadonlyMap<string, ClientMethod>, path: string): ClientMethod | undefined {
+  return isMethodPath(path) ? methods.get(path) : undefined;
+}
+
+/** Whether `path` is `service/method` of two names of at most 255 bytes each (spec 8.1, 12.2). */
+export function isMethodPath(path: string): boolean {
+  const parts = path.split("/");
+  return parts.length === 2 && parts.every((part) => part.length <= MAX_NAME_BYTES && NAME.test(part));
+}

@@ -45,11 +45,15 @@ export type MetaInput = Meta | Readonly<Record<string, string | Uint8Array>>;
 
 /** Options of one call (spec 12.4). */
 export interface CallOptions {
-  /** Aborting it sends CANCEL and rejects the call with CANCELLED (spec 8.5). */
+  /**
+   * Aborting it sends CANCEL and rejects the call with CANCELLED (spec 8.5). A CALL that has not
+   * left yet is dropped instead, nothing is sent, and the call rejects with `nx`.
+   */
   readonly signal?: AbortSignal | undefined;
   /**
    * Milliseconds from now: sent as CALL `deadline` and enforced here too, by sending CANCEL and
-   * rejecting with DEADLINE_EXCEEDED (spec 8.6). A fraction is rounded up.
+   * rejecting with DEADLINE_EXCEEDED (spec 8.6), or, while the CALL has not left yet, by dropping
+   * it and rejecting with `nx`. A fraction is rounded up.
    */
   readonly deadline?: number | undefined;
   /** Call metadata (spec 8.7). Names are `[a-z0-9-]`. */
@@ -70,8 +74,6 @@ export interface CallHost {
   readonly codec: Codec;
   /** WELCOME `limits.max_calls`. */
   readonly maxCalls: bigint;
-  /** The highest client stream ID opened so far (spec 6.1). */
-  readonly lastStream: number;
   /** Whether the session has ended. */
   readonly ended: boolean;
   /** Whether WELCOME granted `resume`, so every sequenced frame needs `seq` (spec 7.8). */
@@ -80,6 +82,12 @@ export interface CallHost {
   open(frame: Frame): number;
   /** Sends `frame` on `stream`: an open client stream, or 0 for a NOTIFY. */
   send(stream: number, frame: Frame): void;
+  /**
+   * Takes back the opening frame of client stream `stream` before it leaves, so nothing is sent on
+   * that stream. Returns whether it took the frame back: true while the frame waits to leave and
+   * after the session ended and dropped it unsent, false once it has left or was taken back.
+   */
+  withdraw(stream: number): boolean;
   /** The monotonic clock, in milliseconds. */
   now(): number;
 }
@@ -87,7 +95,37 @@ export interface CallHost {
 /** Where a call frame goes: handled, ignored, or a protocol violation that closes the session. */
 export type Delivery = "handled" | "ignored" | "protocol_error";
 
-const UNARY = 0n;
+/** The `shape` of a unary call in CALL (spec 8.1). */
+export const UNARY = 0n;
+
+/** The earliest `deadlineAt` of `calls`, or `undefined` when none has one. */
+export function earliestDeadline(calls: Iterable<{ readonly deadlineAt: number | undefined }>): number | undefined {
+  let at: number | undefined;
+  for (const call of calls) {
+    if (call.deadlineAt !== undefined && (at === undefined || call.deadlineAt < at)) at = call.deadlineAt;
+  }
+  return at;
+}
+
+/**
+ * The {@link StatusError}s this runtime built for an outgoing call or notification: a received
+ * ERROR, a refusal before sending, a cancel, a passed deadline, an ended session, an answer that
+ * does not decode. A WeakSet, not a field, so an application cannot mark or unmark an error by hand.
+ */
+const OUTGOING_FAILURES = new WeakSet<StatusError>();
+
+/**
+ * Whether `error` is a {@link StatusError} this runtime built for an outgoing call or notification,
+ * not one the application made: a server-call handler that lets it through answers INTERNAL.
+ */
+export function isOutgoingFailure(error: unknown): boolean {
+  return error instanceof StatusError && OUTGOING_FAILURES.has(error);
+}
+
+function outgoingFailure(error: StatusError): StatusError {
+  OUTGOING_FAILURES.add(error);
+  return error;
+}
 
 interface Pending {
   readonly signature: CallSignature;
@@ -104,7 +142,8 @@ interface Pending {
  * The unary calls this client has open (spec 8). A call holds its stream from CALL until the
  * callee's terminal frame, RESULT or ERROR, even after its promise settled on an abort or the
  * local deadline: after CANCEL everything but the terminal frame is ignored (spec 8.5), and the
- * stream still counts toward WELCOME `max_calls` (spec 6.5).
+ * stream still counts toward WELCOME `max_calls` (spec 6.5). A call cancelled while its CALL has
+ * not left is withdrawn through {@link CallHost.withdraw} and gives its place back at once.
  */
 export class Calls {
   private readonly pending = new Map<number, Pending>();
@@ -113,11 +152,7 @@ export class Calls {
 
   /** The earliest local deadline, or `undefined` when no call has one. */
   pollTimeout(): number | undefined {
-    let at: number | undefined;
-    for (const call of this.pending.values()) {
-      if (call.deadlineAt !== undefined && (at === undefined || call.deadlineAt < at)) at = call.deadlineAt;
-    }
-    return at;
+    return earliestDeadline(this.pending.values());
   }
 
   /** Cancels, with DEADLINE_EXCEEDED, every call whose local deadline has passed. */
@@ -229,16 +264,17 @@ export class Calls {
   }
 
   /**
-   * Hands a frame received on client stream `stream` to its call. A frame for a stream at or below
-   * the highest one opened that holds no call is ignored; one above it, a CALL or LANE_OPEN, which
-   * the server never sends on a client stream, a CANCEL from the server, or an ITEM or END on a
-   * unary call that was not cancelled breaks the protocol (spec 6.1, 6.3). CREDIT is ignored: a
-   * unary call sends nothing after CALL.
+   * Hands a frame received on client stream `stream` to its call. The session has already closed
+   * for a frame on a client stream above the highest opened when it arrived, so a frame for a
+   * stream that holds no call is ignored (spec 6.1). A CALL or LANE_OPEN, which the server never
+   * sends on a client stream, a CANCEL from the server, or an ITEM or END on a unary call that was
+   * not cancelled breaks the protocol (spec 6.3). CREDIT is ignored: a unary call sends nothing
+   * after CALL.
    */
   receive(stream: number, frame: Frame): Delivery {
     if (frame.type === "CALL" || frame.type === "LANE_OPEN") return "protocol_error";
     const call = this.pending.get(stream);
-    if (call === undefined) return stream <= this.host.lastStream ? "ignored" : "protocol_error";
+    if (call === undefined) return "ignored";
     switch (frame.type) {
       case "RESULT":
         this.pending.delete(stream);
@@ -257,11 +293,21 @@ export class Calls {
     }
   }
 
-  /** Rejects every open call with UNAVAILABLE: the session ended, so their outcome is unknown. */
-  end(): void {
-    for (const call of this.pending.values()) {
+  /**
+   * Rejects every open call with UNAVAILABLE: the session ended, so their outcome is unknown. The
+   * calls on the `unsent` streams, whose CALL the session dropped before it left, reject with `nx`.
+   */
+  end(unsent: readonly number[] = []): void {
+    const dropped = new Set(unsent);
+    for (const [stream, call] of this.pending) {
       this.finish(call);
-      if (!call.settled) this.settle(call, new StatusError(StatusCode.UNAVAILABLE, "the session ended"));
+      if (call.settled) continue;
+      this.settle(
+        call,
+        dropped.has(stream)
+          ? refusal(StatusCode.UNAVAILABLE, "the session ended before the CALL was sent")
+          : new StatusError(StatusCode.UNAVAILABLE, "the session ended"),
+      );
     }
     this.pending.clear();
   }
@@ -269,6 +315,10 @@ export class Calls {
   private cancel(stream: number, call: Pending, code: StatusCode, message: string): void {
     this.finish(call);
     if (call.settled) return;
+    if (this.host.withdraw(stream)) {
+      this.pending.delete(stream);
+      return this.settle(call, refusal(code, `${message} before the CALL was sent`));
+    }
     if (!this.host.ended) this.host.send(stream, { type: "CANCEL" });
     this.settle(call, new StatusError(code, message));
   }
@@ -316,7 +366,7 @@ export class Calls {
 
   private settle(call: Pending, error: StatusError): void {
     call.settled = true;
-    call.reject(error);
+    call.reject(outgoingFailure(error));
   }
 }
 
@@ -331,7 +381,7 @@ function nameText(name: unknown): string {
 
 /** A call or notification refused before anything was sent: `nx` is true. */
 function refusal(code: StatusCode, message: string, cause?: unknown): StatusError {
-  return new StatusError(code, message, { nx: true, cause });
+  return outgoingFailure(new StatusError(code, message, { nx: true, cause }));
 }
 
 /** `input` as a {@link Meta}, `undefined` when absent, or why it is not metadata. */

@@ -203,6 +203,254 @@
         {"expect": {"stream": 2, "type": 19, "name": "RESULT", "header": null, "data": "42"}},
         {"expect_nothing_within": {"ms": 100}}
       ]
+    },
+    {
+      "id": "client-server-call-result",
+      "spec": ["8.8", "8.2", "8.4"],
+      "note": "The server calls the client method chat/confirm on stream 1; the registered handler returns true and the client answers RESULT true on stream 1.",
+      "binding": "ws",
+      "codec": "cbor",
+      "handlers": {"chat/confirm": {"kind": "call", "params": ["string"], "returns": "true"}},
+      "steps": [
+        {"send": {"stream": 0, "type": 1, "name": "HELLO", "header": "{14: [1], 16: [\"cbor\"], 18: [\"calls\", \"server-calls\"], ...}", "data": null}},
+        {"expect": {"stream": 0, "type": 2, "name": "WELCOME", "header": "{15: 1, 17: \"cbor\", 18: [\"calls\", \"server-calls\"], 19: \"s_test\", 21: {40: 262144, 48: 100, 49: 1048576, 50: 256, 51: 1100}, 22: 15000, 23: 45000}", "data": null}},
+        {"expect": {"stream": 1, "type": 16, "name": "CALL", "header": "{2: \"chat/confirm\", 5: 0}", "data": "[\"Delete?\"]"}},
+        {"send": {"stream": 1, "type": 19, "name": "RESULT", "header": null, "data": "true"}},
+        {"expect_nothing_within": {"ms": 100}}
+      ]
+    },
+    {
+      "id": "client-server-call-unimplemented",
+      "spec": ["8.8", "8.2", "8.4"],
+      "note": "A server CALL to a client method with no handler is answered ERROR UNIMPLEMENTED with nx, and the session goes on.",
+      "binding": "ws",
+      "codec": "cbor",
+      "handlers": {"chat/confirm": {"kind": "call", "params": ["string"], "returns": "true"}},
+      "steps": [
+        {"send": {"stream": 0, "type": 1, "name": "HELLO", "header": "{14: [1], 16: [\"cbor\"], 18: [\"calls\", \"server-calls\"], ...}", "data": null}},
+        {"expect": {"stream": 0, "type": 2, "name": "WELCOME", "header": "{15: 1, 17: \"cbor\", 18: [\"calls\", \"server-calls\"], 19: \"s_test\", 21: {40: 262144, 48: 100, 49: 1048576, 50: 256, 51: 1100}, 22: 15000, 23: 45000}", "data": null}},
+        {"expect": {"stream": 1, "type": 16, "name": "CALL", "header": "{2: \"chat/missing\", 5: 0}", "data": "[]"}},
+        {"send": {"stream": 1, "type": 20, "name": "ERROR", "header": "{6: 12, 45: true, ...}", "data": null}},
+        {"expect": {"stream": 3, "type": 16, "name": "CALL", "header": "{2: \"chat/confirm\", 5: 0}", "data": "[\"Delete?\"]"}},
+        {"send": {"stream": 3, "type": 19, "name": "RESULT", "header": null, "data": "true"}}
+      ]
+    },
+    {
+      "id": "client-server-call-inherited-names",
+      "spec": ["8.1", "8.2", "8.8"],
+      "note": "Names that a plain object would inherit find no handler: CALLs to chat/constructor, chat/__proto__ and chat/toString are each answered ERROR UNIMPLEMENTED with nx.",
+      "binding": "ws",
+      "codec": "cbor",
+      "handlers": {"chat/confirm": {"kind": "call", "params": ["string"], "returns": "true"}},
+      "steps": [
+        {"send": {"stream": 0, "type": 1, "name": "HELLO", "header": "{14: [1], 16: [\"cbor\"], 18: [\"calls\", \"server-calls\"], ...}", "data": null}},
+        {"expect": {"stream": 0, "type": 2, "name": "WELCOME", "header": "{15: 1, 17: \"cbor\", 18: [\"calls\", \"server-calls\"], 19: \"s_test\", 21: {40: 262144, 48: 100, 49: 1048576, 50: 256, 51: 1100}, 22: 15000, 23: 45000}", "data": null}},
+        {"expect": {"stream": 1, "type": 16, "name": "CALL", "header": "{2: \"chat/constructor\", 5: 0}", "data": "[]"}},
+        {"send": {"stream": 1, "type": 20, "name": "ERROR", "header": "{6: 12, 45: true, ...}", "data": null}},
+        {"expect": {"stream": 3, "type": 16, "name": "CALL", "header": "{2: \"chat/__proto__\", 5: 0}", "data": "[]"}},
+        {"send": {"stream": 3, "type": 20, "name": "ERROR", "header": "{6: 12, 45: true, ...}", "data": null}},
+        {"expect": {"stream": 5, "type": 16, "name": "CALL", "header": "{2: \"chat/toString\", 5: 0}", "data": "[]"}},
+        {"send": {"stream": 5, "type": 20, "name": "ERROR", "header": "{6: 12, 45: true, ...}", "data": null}}
+      ]
+    },
+    {
+      "id": "client-server-call-max-calls",
+      "spec": ["6.5", "8.8", "8.2"],
+      "note": "HELLO advertises max_calls 1. While the first server call runs, a second one on stream 3 is answered ERROR RESOURCE_EXHAUSTED with nx; the first still answers CANCELLED after the server cancels it.",
+      "binding": "ws",
+      "codec": "cbor",
+      "handlers": {"chat/confirm": {"kind": "call", "params": ["string"], "hangs": true}},
+      "steps": [
+        {"send": {"stream": 0, "type": 1, "name": "HELLO", "header": "{14: [1], 16: [\"cbor\"], 18: [\"calls\", \"server-calls\"], 21: {48: 1}, ...}", "data": null}},
+        {"expect": {"stream": 0, "type": 2, "name": "WELCOME", "header": "{15: 1, 17: \"cbor\", 18: [\"calls\", \"server-calls\"], 19: \"s_test\", 21: {40: 262144, 48: 100, 49: 1048576, 50: 256, 51: 1100}, 22: 15000, 23: 45000}", "data": null}},
+        {"expect": {"stream": 1, "type": 16, "name": "CALL", "header": "{2: \"chat/confirm\", 5: 0}", "data": "[\"a\"]"}},
+        {"expect": {"stream": 3, "type": 16, "name": "CALL", "header": "{2: \"chat/confirm\", 5: 0}", "data": "[\"b\"]"}},
+        {"send": {"stream": 3, "type": 20, "name": "ERROR", "header": "{6: 8, 45: true, ...}", "data": null}},
+        {"expect": {"stream": 1, "type": 21, "name": "CANCEL", "header": null, "data": null}},
+        {"send": {"stream": 1, "type": 20, "name": "ERROR", "header": "{6: 1, 7: \"cancelled\"}", "data": null}}
+      ]
+    },
+    {
+      "id": "client-server-call-cancel",
+      "spec": ["8.5", "8.8"],
+      "note": "The server cancels a running server call: the handler's signal fires and the client answers ERROR CANCELLED, without nx, once the handler has settled.",
+      "binding": "ws",
+      "codec": "cbor",
+      "handlers": {"chat/confirm": {"kind": "call", "params": ["string"], "hangs": true}},
+      "steps": [
+        {"send": {"stream": 0, "type": 1, "name": "HELLO", "header": "{14: [1], 16: [\"cbor\"], 18: [\"calls\", \"server-calls\"], ...}", "data": null}},
+        {"expect": {"stream": 0, "type": 2, "name": "WELCOME", "header": "{15: 1, 17: \"cbor\", 18: [\"calls\", \"server-calls\"], 19: \"s_test\", 21: {40: 262144, 48: 100, 49: 1048576, 50: 256, 51: 1100}, 22: 15000, 23: 45000}", "data": null}},
+        {"expect": {"stream": 1, "type": 16, "name": "CALL", "header": "{2: \"chat/confirm\", 5: 0}", "data": "[\"Delete?\"]"}},
+        {"expect": {"stream": 1, "type": 21, "name": "CANCEL", "header": null, "data": null}},
+        {"send": {"stream": 1, "type": 20, "name": "ERROR", "header": "{6: 1, 7: \"cancelled\"}", "data": null}},
+        {"expect": {"stream": 1, "type": 21, "name": "CANCEL", "header": null, "data": null}},
+        {"expect_nothing_within": {"ms": 100}}
+      ]
+    },
+    {
+      "id": "client-server-call-deadline",
+      "spec": ["8.6", "8.8"],
+      "note": "A server CALL with deadline 100: the client starts its timer on receipt, aborts the handler when it passes and answers ERROR DEADLINE_EXCEEDED.",
+      "binding": "ws",
+      "codec": "cbor",
+      "handlers": {"chat/confirm": {"kind": "call", "params": ["string"], "hangs": true}},
+      "steps": [
+        {"send": {"stream": 0, "type": 1, "name": "HELLO", "header": "{14: [1], 16: [\"cbor\"], 18: [\"calls\", \"server-calls\"], ...}", "data": null}},
+        {"expect": {"stream": 0, "type": 2, "name": "WELCOME", "header": "{15: 1, 17: \"cbor\", 18: [\"calls\", \"server-calls\"], 19: \"s_test\", 21: {40: 262144, 48: 100, 49: 1048576, 50: 256, 51: 1100}, 22: 15000, 23: 45000}", "data": null}},
+        {"expect": {"stream": 1, "type": 16, "name": "CALL", "header": "{2: \"chat/confirm\", 5: 0, 4: 100}", "data": "[\"Delete?\"]"}},
+        {"send": {"stream": 1, "type": 20, "name": "ERROR", "header": "{6: 4, 7: \"deadline exceeded\"}", "data": null}}
+      ]
+    },
+    {
+      "id": "client-server-call-internal",
+      "spec": ["8.4", "8.8"],
+      "note": "A handler that throws an unexpected exception is answered ERROR INTERNAL with the generic message, never the exception's text.",
+      "binding": "ws",
+      "codec": "cbor",
+      "handlers": {"chat/confirm": {"kind": "call", "params": ["string"], "throws": "secret path"}},
+      "steps": [
+        {"send": {"stream": 0, "type": 1, "name": "HELLO", "header": "{14: [1], 16: [\"cbor\"], 18: [\"calls\", \"server-calls\"], ...}", "data": null}},
+        {"expect": {"stream": 0, "type": 2, "name": "WELCOME", "header": "{15: 1, 17: \"cbor\", 18: [\"calls\", \"server-calls\"], 19: \"s_test\", 21: {40: 262144, 48: 100, 49: 1048576, 50: 256, 51: 1100}, 22: 15000, 23: 45000}", "data": null}},
+        {"expect": {"stream": 1, "type": 16, "name": "CALL", "header": "{2: \"chat/confirm\", 5: 0}", "data": "[\"Delete?\"]"}},
+        {"send": {"stream": 1, "type": 20, "name": "ERROR", "header": "{6: 13, 7: \"internal error\"}", "data": null}}
+      ]
+    },
+    {
+      "id": "client-server-call-internal-disclosed",
+      "spec": ["8.4", "8.8"],
+      "note": "With internal errors disclosed for development, the same exception's text is the INTERNAL message.",
+      "binding": "ws",
+      "codec": "cbor",
+      "handlers": {"chat/confirm": {"kind": "call", "params": ["string"], "throws": "secret path"}},
+      "disclose_internal_errors": true,
+      "steps": [
+        {"send": {"stream": 0, "type": 1, "name": "HELLO", "header": "{14: [1], 16: [\"cbor\"], 18: [\"calls\", \"server-calls\"], ...}", "data": null}},
+        {"expect": {"stream": 0, "type": 2, "name": "WELCOME", "header": "{15: 1, 17: \"cbor\", 18: [\"calls\", \"server-calls\"], 19: \"s_test\", 21: {40: 262144, 48: 100, 49: 1048576, 50: 256, 51: 1100}, 22: 15000, 23: 45000}", "data": null}},
+        {"expect": {"stream": 1, "type": 16, "name": "CALL", "header": "{2: \"chat/confirm\", 5: 0}", "data": "[\"Delete?\"]"}},
+        {"send": {"stream": 1, "type": 20, "name": "ERROR", "header": "{6: 13, 7: \"secret path\"}", "data": null}}
+      ]
+    },
+    {
+      "id": "client-server-call-notification-method",
+      "spec": ["8.2", "8.8"],
+      "note": "A server CALL naming a method registered as a notification is answered ERROR INVALID_ARGUMENT with nx.",
+      "binding": "ws",
+      "codec": "cbor",
+      "handlers": {"chat/systemNotice": {"kind": "notify", "params": ["string"]}},
+      "steps": [
+        {"send": {"stream": 0, "type": 1, "name": "HELLO", "header": "{14: [1], 16: [\"cbor\"], 18: [\"calls\", \"server-calls\"], ...}", "data": null}},
+        {"expect": {"stream": 0, "type": 2, "name": "WELCOME", "header": "{15: 1, 17: \"cbor\", 18: [\"calls\", \"server-calls\"], 19: \"s_test\", 21: {40: 262144, 48: 100, 49: 1048576, 50: 256, 51: 1100}, 22: 15000, 23: 45000}", "data": null}},
+        {"expect": {"stream": 1, "type": 16, "name": "CALL", "header": "{2: \"chat/systemNotice\", 5: 0}", "data": "[\"x\"]"}},
+        {"send": {"stream": 1, "type": 20, "name": "ERROR", "header": "{6: 3, 45: true, ...}", "data": null}}
+      ]
+    },
+    {
+      "id": "client-server-call-wrong-count",
+      "spec": ["8.2", "8.8"],
+      "note": "A server CALL whose arguments are of the wrong count is answered ERROR INVALID_ARGUMENT with nx, and the handler never runs.",
+      "binding": "ws",
+      "codec": "cbor",
+      "handlers": {"chat/confirm": {"kind": "call", "params": ["string"], "returns": "true"}},
+      "steps": [
+        {"send": {"stream": 0, "type": 1, "name": "HELLO", "header": "{14: [1], 16: [\"cbor\"], 18: [\"calls\", \"server-calls\"], ...}", "data": null}},
+        {"expect": {"stream": 0, "type": 2, "name": "WELCOME", "header": "{15: 1, 17: \"cbor\", 18: [\"calls\", \"server-calls\"], 19: \"s_test\", 21: {40: 262144, 48: 100, 49: 1048576, 50: 256, 51: 1100}, 22: 15000, 23: 45000}", "data": null}},
+        {"expect": {"stream": 1, "type": 16, "name": "CALL", "header": "{2: \"chat/confirm\", 5: 0}", "data": "[\"a\", \"b\"]"}},
+        {"send": {"stream": 1, "type": 20, "name": "ERROR", "header": "{6: 3, 45: true, ...}", "data": null}}
+      ]
+    },
+    {
+      "id": "client-server-call-stream-reused",
+      "spec": ["6.1", "8.8"],
+      "note": "A server CALL on stream 1 after stream 3 was opened reuses an ID at or below the highest one: the client closes with PROTOCOL_ERROR.",
+      "binding": "ws",
+      "codec": "cbor",
+      "handlers": {"chat/confirm": {"kind": "call", "params": ["string"], "returns": "true"}},
+      "steps": [
+        {"send": {"stream": 0, "type": 1, "name": "HELLO", "header": "{14: [1], 16: [\"cbor\"], 18: [\"calls\", \"server-calls\"], ...}", "data": null}},
+        {"expect": {"stream": 0, "type": 2, "name": "WELCOME", "header": "{15: 1, 17: \"cbor\", 18: [\"calls\", \"server-calls\"], 19: \"s_test\", 21: {40: 262144, 48: 100, 49: 1048576, 50: 256, 51: 1100}, 22: 15000, 23: 45000}", "data": null}},
+        {"expect": {"stream": 3, "type": 16, "name": "CALL", "header": "{2: \"chat/confirm\", 5: 0}", "data": "[\"a\"]"}},
+        {"send": {"stream": 3, "type": 19, "name": "RESULT", "header": null, "data": "true"}},
+        {"expect": {"stream": 1, "type": 16, "name": "CALL", "header": "{2: \"chat/confirm\", 5: 0}", "data": "[\"b\"]"}},
+        {"expect_close": {"code": "PROTOCOL_ERROR", "within_ms": 1000}}
+      ]
+    },
+    {
+      "id": "client-notify-handled",
+      "spec": ["9.1", "8.8"],
+      "note": "A NOTIFY to a client method with a handler runs that handler once; nothing is sent back.",
+      "binding": "ws",
+      "codec": "cbor",
+      "handlers": {"chat/systemNotice": {"kind": "notify", "params": ["string"]}},
+      "steps": [
+        {"send": {"stream": 0, "type": 1, "name": "HELLO", "header": "{14: [1], 16: [\"cbor\"], 18: [\"calls\", \"server-calls\"], ...}", "data": null}},
+        {"expect": {"stream": 0, "type": 2, "name": "WELCOME", "header": "{15: 1, 17: \"cbor\", 18: [\"calls\", \"server-calls\"], 19: \"s_test\", 21: {40: 262144, 48: 100, 49: 1048576, 50: 256, 51: 1100}, 22: 15000, 23: 45000}", "data": null}},
+        {"expect": {"stream": 0, "type": 32, "name": "NOTIFY", "header": "{2: \"chat/systemNotice\"}", "data": "[\"Maintenance at 18:00\"]"}},
+        {"expect_nothing_within": {"ms": 100}}
+      ]
+    },
+    {
+      "id": "client-notify-unhandled",
+      "spec": ["9.1"],
+      "note": "A NOTIFY to a client method with no handler is logged and ignored; nothing is sent back.",
+      "binding": "ws",
+      "codec": "cbor",
+      "steps": [
+        {"send": {"stream": 0, "type": 1, "name": "HELLO", "header": "{14: [1], 16: [\"cbor\"], 18: [\"calls\"], ...}", "data": null}},
+        {"expect": {"stream": 0, "type": 2, "name": "WELCOME", "header": "{15: 1, 17: \"cbor\", 18: [\"calls\"], 19: \"s_test\", 21: {40: 262144, 48: 100, 49: 1048576, 50: 256, 51: 1100}, 22: 15000, 23: 45000}", "data": null}},
+        {"expect": {"stream": 0, "type": 32, "name": "NOTIFY", "header": "{2: \"chat/systemNotice\"}", "data": "[\"Maintenance at 18:00\"]"}},
+        {"expect_nothing_within": {"ms": 100}}
+      ]
+    },
+    {
+      "id": "client-notify-in-order",
+      "spec": ["9.2", "9.1"],
+      "note": "Two NOTIFYs back to back on lane 0, the handler taking 100 ms each time: the second handler starts only after the first one's promise settled.",
+      "binding": "ws",
+      "codec": "cbor",
+      "handlers": {"chat/systemNotice": {"kind": "notify", "params": ["string"], "settles_after_ms": 100}},
+      "steps": [
+        {"send": {"stream": 0, "type": 1, "name": "HELLO", "header": "{14: [1], 16: [\"cbor\"], 18: [\"calls\", \"server-calls\"], ...}", "data": null}},
+        {"expect": {"stream": 0, "type": 2, "name": "WELCOME", "header": "{15: 1, 17: \"cbor\", 18: [\"calls\", \"server-calls\"], 19: \"s_test\", 21: {40: 262144, 48: 100, 49: 1048576, 50: 256, 51: 1100}, 22: 15000, 23: 45000}", "data": null}},
+        {"expect": {"stream": 0, "type": 32, "name": "NOTIFY", "header": "{2: \"chat/systemNotice\"}", "data": "[\"one\"]"}},
+        {"expect": {"stream": 0, "type": 32, "name": "NOTIFY", "header": "{2: \"chat/systemNotice\"}", "data": "[\"two\"]"}},
+        {"expect_nothing_within": {"ms": 300}}
+      ]
+    },
+    {
+      "id": "client-notify-queue-bound",
+      "spec": ["9.1", "9.2"],
+      "note": "With room for 2 waiting notifications and a handler that never settles, the fourth NOTIFY finds 2 waiting behind the first: the client closes with LIMIT_EXCEEDED.",
+      "binding": "ws",
+      "codec": "cbor",
+      "handlers": {"chat/systemNotice": {"kind": "notify", "params": ["string"], "hangs": true}},
+      "notify_queue": {"max_notifications": 2},
+      "steps": [
+        {"send": {"stream": 0, "type": 1, "name": "HELLO", "header": "{14: [1], 16: [\"cbor\"], 18: [\"calls\", \"server-calls\"], ...}", "data": null}},
+        {"expect": {"stream": 0, "type": 2, "name": "WELCOME", "header": "{15: 1, 17: \"cbor\", 18: [\"calls\", \"server-calls\"], 19: \"s_test\", 21: {40: 262144, 48: 100, 49: 1048576, 50: 256, 51: 1100}, 22: 15000, 23: 45000}", "data": null}},
+        {"expect": {"stream": 0, "type": 32, "name": "NOTIFY", "header": "{2: \"chat/systemNotice\"}", "data": "[\"n1\"]"}},
+        {"expect": {"stream": 0, "type": 32, "name": "NOTIFY", "header": "{2: \"chat/systemNotice\"}", "data": "[\"n2\"]"}},
+        {"expect": {"stream": 0, "type": 32, "name": "NOTIFY", "header": "{2: \"chat/systemNotice\"}", "data": "[\"n3\"]"}},
+        {"expect": {"stream": 0, "type": 32, "name": "NOTIFY", "header": "{2: \"chat/systemNotice\"}", "data": "[\"n4\"]"}},
+        {"expect_close": {"code": "LIMIT_EXCEEDED", "within_ms": 1000}}
+      ]
+    },
+    {
+      "id": "client-notify-queue-bytes",
+      "spec": ["9.1", "9.2"],
+      "note": "With the byte bound at 600 and a handler that never settles, a NOTIFY whose 17 bytes of method and 1004 bytes of data count 1277 with the 256 of its entry, above the bound, is queued behind the first, since none waits; a NOTIFY of 4 bytes of data, counted 277, then passes the bound: the client closes with LIMIT_EXCEEDED.",
+      "binding": "ws",
+      "codec": "cbor",
+      "handlers": {"chat/systemNotice": {"kind": "notify", "params": ["string"], "hangs": true}},
+      "notify_queue": {"max_bytes": 600},
+      "steps": [
+        {"send": {"stream": 0, "type": 1, "name": "HELLO", "header": "{14: [1], 16: [\"cbor\"], 18: [\"calls\", \"server-calls\"], ...}", "data": null}},
+        {"expect": {"stream": 0, "type": 2, "name": "WELCOME", "header": "{15: 1, 17: \"cbor\", 18: [\"calls\", \"server-calls\"], 19: \"s_test\", 21: {40: 262144, 48: 100, 49: 1048576, 50: 256, 51: 1100}, 22: 15000, 23: 45000}", "data": null}},
+        {"expect": {"stream": 0, "type": 32, "name": "NOTIFY", "header": "{2: \"chat/systemNotice\"}", "data": "[\"n1\"]"}},
+        {"expect": {"stream": 0, "type": 32, "name": "NOTIFY", "header": "{2: \"chat/systemNotice\"}", "data": "[\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"]"}},
+        {"expect_nothing_within": {"ms": 100}},
+        {"expect": {"stream": 0, "type": 32, "name": "NOTIFY", "header": "{2: \"chat/systemNotice\"}", "data": "[\"n2\"]"}},
+        {"expect_close": {"code": "LIMIT_EXCEEDED", "within_ms": 1000}}
+      ]
     }
   ]
 }

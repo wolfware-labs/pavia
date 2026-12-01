@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { StatusCode, StatusError } from "../src/index.js";
+import { CloseCode, StatusCode, StatusError } from "../src/index.js";
 import type { Json } from "./support.js";
 import { type CallOutcome, clientCases, runClientScript } from "./conformance.js";
 
@@ -94,6 +94,58 @@ describe("calls in client scripts", () => {
 
   it("map an unknown status code to UNKNOWN", async () => {
     expect(failed((await outcomes("client-call-unknown-status"))[0]).code).toBe(StatusCode.UNKNOWN);
+  });
+});
+
+describe("client methods in client scripts", () => {
+  async function handled(id: string) {
+    const run = await runClientScript(byId(id));
+    return run.handled.map(({ method, event }) => `${event} ${method}`);
+  }
+
+  it("fire the handler's signal on CANCEL before it settles", async () => {
+    expect(await handled("client-server-call-cancel")).toEqual([
+      "start chat/confirm",
+      "abort chat/confirm",
+      "settle chat/confirm",
+    ]);
+  });
+
+  it("run a NOTIFY handler once, and log a NOTIFY without one", async () => {
+    expect(await handled("client-notify-handled")).toEqual(["start chat/systemNotice", "settle chat/systemNotice"]);
+    const run = await runClientScript(byId("client-notify-unhandled"));
+    expect(run.warnings).toEqual(['pavia: NOTIFY to unknown method "chat/systemNotice"']);
+  });
+
+  it("start the second NOTIFY handler only after the first settled", async () => {
+    const run = await runClientScript(byId("client-notify-in-order"));
+    const [start1, settle1, start2] = run.handled;
+    expect(run.handled.map(({ event }) => event)).toEqual(["start", "settle", "start", "settle"]);
+    expect(settle1?.at).toBe((start1?.at ?? 0) + 100);
+    expect(start2?.at).toBeGreaterThanOrEqual(settle1?.at ?? Infinity);
+  });
+
+  it("never start a handler for a CALL refused before dispatch", async () => {
+    for (const id of ["client-server-call-notification-method", "client-server-call-wrong-count"]) {
+      expect(await handled(id), id).toEqual([]);
+    }
+    expect(await handled("client-server-call-max-calls")).toEqual([
+      "start chat/confirm",
+      "abort chat/confirm",
+      "settle chat/confirm",
+    ]);
+  });
+
+  it("close at the NOTIFY queue bound with one handler started", async () => {
+    const run = await runClientScript(byId("client-notify-queue-bound"));
+    expect(run.handled.map(({ event }) => event)).toEqual(["start"]);
+    expect(run.connection?.closedWith).toMatchObject({ code: CloseCode.LIMIT_EXCEEDED, by: "local" });
+  });
+
+  it("close at the NOTIFY byte bound with one handler started", async () => {
+    const run = await runClientScript(byId("client-notify-queue-bytes"));
+    expect(run.handled.map(({ event }) => event)).toEqual(["start"]);
+    expect(run.connection?.closedWith).toMatchObject({ code: CloseCode.LIMIT_EXCEEDED, by: "local" });
   });
 });
 
@@ -217,17 +269,48 @@ describe("the client runner", () => {
       ["json", { data_hex: "01" }],
     ];
     for (const [codec, extra] of variants) {
-      const frame = { stream: 1, type: 17, header: null, data, ...extra };
-      const sent: number[][] = [];
-      await runClientScript({ ...script([{ ...HELLO }, { ...welcome() }, { expect: frame }]), codec }, {
-        onConnection: (connection) =>
-          connection.addEventListener("frame", (event) => {
-            const { frame } = (event as CustomEvent<{ frame: { type: string; data?: Uint8Array } }>).detail;
-            sent.push([...(frame.data ?? [])]);
-          }),
-      });
-      expect(sent).toEqual([[...new TextEncoder().encode(data)]]);
+      const ping = { stream: 0, type: 4, header: null, data, ...extra };
+      const pong = { ...ping, type: 5 };
+      await runClientScript({ ...script([HELLO, welcome(), { expect: ping }, { send: pong }]), codec });
+      const other = { ...pong, data: '{"n":2}' };
+      const steps = [HELLO, welcome(), { expect: ping }, { send: other }];
+      await expect(runClientScript({ ...script(steps), codec })).rejects.toThrow("step 4 (send): data bytes differ");
     }
+  });
+
+  it("refuses a send on a server stream that answers no CALL expected before it", async () => {
+    const call = { expect: { stream: 1, type: 16, header: '{2: "chat/confirm", 5: 0}', data: "[]" } };
+    const result = { send: { stream: 1, type: 19, header: null, data: "true" } };
+    const answer = "a send on server stream 1 answers a CALL expected before it";
+    for (const steps of [[HELLO, result], [HELLO, welcome(), call, { send: { ...result.send, type: 21 } }]]) {
+      await expect(runClientScript(script(steps))).rejects.toThrow(answer);
+    }
+    const other = script([HELLO, welcome(), call, { send: { ...result.send, stream: 3 } }]);
+    await expect(runClientScript(other)).rejects.toThrow("step 4: a send on server stream 3 answers a CALL");
+  });
+
+  it("refuses a second answer, one on a used or lower server stream, and one of an earlier transport", async () => {
+    const call = (stream: number) => ({
+      expect: { stream, type: 16, header: '{2: "chat/confirm", 5: 0}', data: "[]" },
+    });
+    const answer = (stream: number) => ({ send: { stream, type: 19, header: null, data: "true" } });
+    const cases: [Json[], string][] = [
+      [[call(1), answer(1), answer(1)], "step 5: a send on server stream 1"],
+      [[call(3), answer(3), call(3), answer(3)], "step 6: a send on server stream 3"],
+      [[call(3), answer(3), call(1), answer(1)], "step 6: a send on server stream 1"],
+      [
+        [call(3), { close_transport: {} }, HELLO, welcome(), call(1), answer(1), answer(3)],
+        "step 9: a send on server stream 3",
+      ],
+    ];
+    for (const [steps, refusal] of cases) {
+      await expect(runClientScript(script([HELLO, welcome(), ...steps]))).rejects.toThrow(refusal);
+    }
+  });
+
+  it("refuses a handler whose returns has a pattern", async () => {
+    const handlers = { "chat/confirm": { kind: "call", params: [], returns: "*" } };
+    await expect(runClientScript({ ...script([HELLO]), handlers })).rejects.toThrow("chat/confirm returns is concrete");
   });
 
   it("refuses an unknown codec", async () => {

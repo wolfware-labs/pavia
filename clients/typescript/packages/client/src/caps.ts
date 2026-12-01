@@ -20,6 +20,12 @@ export function grantedCaps(welcomeCaps: readonly string[]): ReadonlySet<string>
   return new Set(["calls", ...welcomeCaps]);
 }
 
+/** `requested` with `server-calls` added once, for a client that answers client methods (spec 8.8). */
+export function withServerCalls(requested: readonly string[] | undefined): readonly string[] {
+  const caps = requested ?? [];
+  return caps.includes("server-calls") ? caps : [...caps, "server-calls"];
+}
+
 /** Whether WELCOME's `granted` names only `calls` and capabilities HELLO's `requested` asked for (spec 7.10). */
 export function grantsOnlyRequested(requested: readonly string[] | undefined, granted: readonly string[]): boolean {
   const allowed = grantedCaps(requested ?? []);

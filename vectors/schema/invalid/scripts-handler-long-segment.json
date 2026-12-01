@@ -1,0 +1,19 @@
+{
+  "$schema": "../scripts.schema.json",
+  "group": "broken",
+  "runner": "client",
+  "note": "Deliberately invalid fixture: each segment of a handler path is a name of at most 255 bytes. CI checks that schema validation rejects it.",
+  "cases": [
+    {
+      "id": "handler-long-segment",
+      "spec": ["8.1", "12.2"],
+      "note": "a service name of 256 bytes",
+      "binding": "ws",
+      "codec": "cbor",
+      "handlers": {"chhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh/confirm": {"kind": "call", "params": [], "returns": "true"}},
+      "steps": [
+        {"send": {"stream": 0, "type": 1, "name": "HELLO", "header": "{14: [1], ...}", "data": null}}
+      ]
+    }
+  ]
+}

@@ -208,11 +208,23 @@ fn scripts_parse_and_captures_resolve() {
         "{ctx}: the first step is a send of HELLO"
       );
     }
+    let misplaced = misplaced_client_keys(&case, concrete == "expect");
+    assert!(misplaced.is_empty(), "{ctx}: {misplaced:?} belong to client scripts");
+    let problems = handler_problems(&case);
+    assert!(problems.is_empty(), "{ctx}: {problems:?}");
+    if concrete == "expect" {
+      let stray = stray_server_sends(steps);
+      assert!(
+        stray.is_empty(),
+        "{ctx} steps {stray:?}: a send on a server stream answers a CALL expected before it"
+      );
+    }
     for (i, step) in steps.iter().enumerate() {
       let (verb, body) = step.as_object().and_then(|o| o.iter().next()).expect("one verb");
       if verb != "send" && verb != "expect" {
         continue;
       }
+      assert!(body["stream"].is_u64(), "{ctx} step {i}: {verb} names its stream");
       if concrete == "expect" {
         assert!(
           body.get("capture").is_none(),
@@ -253,6 +265,181 @@ fn scripts_parse_and_captures_resolve() {
       );
     }
   }
+}
+
+/// The keys of `case` that only a client script may carry, when `case` is not one.
+fn misplaced_client_keys(case: &Json, client: bool) -> Vec<&'static str> {
+  ["handlers", "disclose_internal_errors", "notify_queue"]
+    .into_iter()
+    .filter(|key| !client && case.get(key).is_some())
+    .collect()
+}
+
+/// What is wrong with the `handlers` of `case`: a key that is not a `service/method` path, or a
+/// `returns` that does not parse or holds a pattern.
+fn handler_problems(case: &Json) -> Vec<String> {
+  let mut problems = Vec::new();
+  for (method, handler) in case.get("handlers").and_then(Json::as_object).into_iter().flatten() {
+    if !is_method_path(method) {
+      problems.push(format!("handler {method} is not a service/method path"));
+    }
+    if let Some(text) = handler.get("returns").and_then(Json::as_str) {
+      match diag::parse(text) {
+        Ok(d) if count_patterns(&d) > 0 => problems.push(format!("{method} returns a pattern")),
+        Ok(_) => {}
+        Err(e) => problems.push(format!("{method} returns: {e}")),
+      }
+    }
+  }
+  problems
+}
+
+/// The indexes of the client script `steps` that send on a server stream without answering, with
+/// one RESULT or ERROR sent once (no `repeat` above 1), a CALL expected on that stream before them
+/// and not answered yet. A CALL opens a stream only above every server stream before it on the
+/// transport (spec 6.1); stream numbering starts again after `close_transport`, which also ends the
+/// calls still open.
+fn stray_server_sends(steps: &[Json]) -> Vec<usize> {
+  let mut called: HashSet<u64> = HashSet::new();
+  let mut highest = 0;
+  let mut stray = Vec::new();
+  for (i, step) in steps.iter().enumerate() {
+    let Some((verb, body)) = step.as_object().and_then(|o| o.iter().next()) else {
+      continue;
+    };
+    if verb == "close_transport" {
+      called.clear();
+      highest = 0;
+      continue;
+    }
+    let Some(stream) = body.get("stream").and_then(Json::as_u64).filter(|stream| stream % 2 == 1) else {
+      continue;
+    };
+    if verb == "expect" && body["type"] == 16 && stream > highest {
+      highest = stream;
+      called.insert(stream);
+    }
+    let once = body.get("repeat").is_none_or(|repeat| repeat == 1);
+    if verb == "send" && !((body["type"] == 19 || body["type"] == 20) && once && called.remove(&stream)) {
+      stray.push(i);
+    }
+  }
+  stray
+}
+
+#[test]
+fn a_server_script_carrying_handlers_is_refused() {
+  let case = serde_json::json!({
+    "id": "server-with-handlers",
+    "handlers": {"chat/confirm": {"kind": "call", "params": [], "returns": "true"}},
+    "steps": [],
+  });
+  assert_eq!(misplaced_client_keys(&case, false), ["handlers"]);
+  assert!(misplaced_client_keys(&case, true).is_empty());
+}
+
+#[test]
+fn a_method_path_is_one_service_and_one_method() {
+  assert!(is_method_path("chat/confirm"));
+  for path in ["chat", "a/b/c", "1a/b", "chat/", "/confirm", "chat/con-firm"] {
+    assert!(!is_method_path(path), "{path}");
+  }
+}
+
+#[test]
+fn a_method_path_segment_holds_at_most_255_bytes() {
+  let fits = format!("a{}", "b".repeat(254));
+  let long = format!("a{}", "b".repeat(255));
+  assert!(is_method_path(&format!("{fits}/{fits}")));
+  assert!(!is_method_path(&format!("{long}/confirm")));
+  assert!(!is_method_path(&format!("chat/{long}")));
+}
+
+#[test]
+fn a_handler_with_a_bad_path_or_a_pattern_return_is_refused() {
+  let case = serde_json::json!({
+    "handlers": {
+      "chat": {"kind": "call", "params": [], "returns": "true"},
+      "chat/confirm": {"kind": "call", "params": [], "returns": "*"},
+      "chat/ok": {"kind": "call", "params": [], "returns": "[1, 2]"},
+    },
+  });
+  assert_eq!(
+    handler_problems(&case),
+    ["handler chat is not a service/method path", "chat/confirm returns a pattern"]
+  );
+}
+
+#[test]
+fn a_server_stream_send_before_its_call_is_refused() {
+  let steps = serde_json::json!([
+    {"send": {"stream": 0, "type": 1}},
+    {"send": {"stream": 1, "type": 19}},
+    {"expect": {"stream": 1, "type": 16}},
+    {"send": {"stream": 1, "type": 19}},
+    {"send": {"stream": 3, "type": 20}},
+    {"close_transport": {}},
+  ]);
+  assert_eq!(stray_server_sends(steps.as_array().unwrap()), [1, 4]);
+}
+
+#[test]
+fn an_answer_sent_more_than_once_through_repeat_is_refused() {
+  let steps = serde_json::json!([
+    {"expect": {"stream": 1, "type": 16}},
+    {"send": {"stream": 1, "type": 19, "repeat": 2}},
+    {"expect": {"stream": 3, "type": 16}},
+    {"send": {"stream": 3, "type": 20, "repeat": 1}},
+  ]);
+  assert_eq!(stray_server_sends(steps.as_array().unwrap()), [1]);
+}
+
+#[test]
+fn a_second_answer_on_a_server_stream_is_refused() {
+  let steps = serde_json::json!([
+    {"expect": {"stream": 1, "type": 16}},
+    {"send": {"stream": 1, "type": 19}},
+    {"send": {"stream": 1, "type": 20}},
+    {"expect": {"stream": 3, "type": 16}},
+    {"send": {"stream": 3, "type": 20}},
+    {"send": {"stream": 3, "type": 19}},
+  ]);
+  assert_eq!(stray_server_sends(steps.as_array().unwrap()), [2, 5]);
+}
+
+#[test]
+fn an_answer_to_a_call_on_a_used_or_lower_server_stream_or_of_an_earlier_transport_is_refused() {
+  let steps = serde_json::json!([
+    {"expect": {"stream": 3, "type": 16}},
+    {"send": {"stream": 3, "type": 19}},
+    {"expect": {"stream": 3, "type": 16}},
+    {"send": {"stream": 3, "type": 19}},
+    {"expect": {"stream": 1, "type": 16}},
+    {"send": {"stream": 1, "type": 19}},
+    {"close_transport": {}},
+    {"expect": {"stream": 1, "type": 16}},
+    {"send": {"stream": 1, "type": 20}},
+    {"expect": {"stream": 3, "type": 16}},
+    {"close_transport": {}},
+    {"send": {"stream": 3, "type": 19}},
+  ]);
+  assert_eq!(stray_server_sends(steps.as_array().unwrap()), [3, 5, 11]);
+}
+
+/// The longest service or method name, in bytes (spec 8.1, 12.2).
+const MAX_NAME_BYTES: usize = 255;
+
+/// Whether `path` is `service/method` of two names of at most [`MAX_NAME_BYTES`] each.
+fn is_method_path(path: &str) -> bool {
+  let name = |part: &str| {
+    let mut chars = part.chars();
+    part.len() <= MAX_NAME_BYTES
+      && chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+      && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+  };
+  path
+    .split_once('/')
+    .is_some_and(|(service, method)| name(service) && name(method))
 }
 
 #[test]

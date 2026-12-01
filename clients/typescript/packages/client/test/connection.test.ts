@@ -1,8 +1,18 @@
 import { runInNewContext } from "node:vm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CloseCode, ConnectError, connect, type Ending } from "../src/index.js";
+import {
+  type CallSignature,
+  CloseCode,
+  ConnectError,
+  connect,
+  type Ending,
+  encodeData,
+  type NotifySignature,
+  StatusCode,
+  type StatusError,
+} from "../src/index.js";
 import { established, FakeSocket, options, socket } from "./fake-socket.js";
-import { CONTRACT, concat, encodeError, HB, IDLE, message, welcome } from "./support.js";
+import { CONTRACT, concat, encodeError, failure, HB, IDLE, message, welcome } from "./support.js";
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -13,6 +23,9 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
 });
+
+const PING: CallSignature = { method: "ping", params: [], returns: "unit", types: {} };
+const BYE: NotifySignature = { method: "chat/bye", params: [], types: {} };
 
 describe("connect", () => {
   it("requests pavia.1, sends HELLO on open and resolves on WELCOME", async () => {
@@ -117,7 +130,7 @@ describe("connection", () => {
     ws.open();
     const both = new Uint8Array([
       ...message(welcome({ contract: new Uint8Array(32).fill(9) })),
-      ...message({ type: "END" }, 1),
+      ...message({ type: "GOAWAY", code: 7n, msg: "bye" }),
       ...message({ type: "CLOSE", code: 0n }),
     ]);
     ws.onmessage?.({ data: both.buffer });
@@ -147,19 +160,170 @@ describe("connection", () => {
     const pending = connect("wss://example.test/rt", options());
     const ws = socket();
     ws.open();
-    const frames = [message(welcome()), message({ type: "END" }, 1), message({ type: "END" }, 3)];
-    const data = concat(frames);
+    const goaway = (msg: string) => message({ type: "GOAWAY", code: 7n, msg });
+    const data = concat([message(welcome()), goaway("one"), goaway("two")]);
     ws.onmessage?.({ data: data.buffer });
     const connection = await pending;
     const seen: string[] = [];
     connection.addEventListener("frame", (event) => {
-      const { stream } = (event as CustomEvent<{ stream: number }>).detail;
-      seen.push(`frame ${stream}`);
+      const { frame } = (event as CustomEvent<{ frame: { msg: string } }>).detail;
+      seen.push(`frame ${frame.msg}`);
       void connection.close();
     });
     connection.addEventListener("close", () => seen.push("close"));
     vi.advanceTimersByTime(0);
-    expect(seen).toEqual(["frame 1", "close"]);
+    expect(seen).toEqual(["frame one", "close"]);
+  });
+
+  it("ends the session and hands on no later frame when a frame listener closes it", async () => {
+    const { connection, ws } = await established();
+    vi.advanceTimersByTime(0);
+    const seen: string[] = [];
+    connection.addEventListener("frame", (event) => {
+      seen.push(`frame ${(event as CustomEvent<{ frame: { msg: string } }>).detail.frame.msg}`);
+      void connection.close(CloseCode.GOING_AWAY);
+    });
+    connection.addEventListener("close", () => seen.push("close"));
+    const goaway = (msg: string) => message({ type: "GOAWAY", code: 7n, msg });
+    ws.onmessage?.({ data: concat([goaway("one"), goaway("two")]).buffer });
+    expect(seen).toEqual(["frame one", "close"]);
+    expect(connection.closedWith).toMatchObject({ kind: "closed", code: CloseCode.GOING_AWAY, by: "local" });
+    expect([ws.sent.at(-1), ws.closedWith?.code]).toEqual([
+      { type: "CLOSE", code: BigInt(CloseCode.GOING_AWAY) },
+      4000 + CloseCode.GOING_AWAY,
+    ]);
+  });
+
+  it("sends a CALL a frame listener makes and goes on to the next frame", async () => {
+    const { connection, ws } = await established();
+    vi.advanceTimersByTime(0);
+    const seen: string[] = [];
+    connection.addEventListener("frame", (event) => {
+      const { msg } = (event as CustomEvent<{ frame: { msg: string } }>).detail.frame;
+      seen.push(`frame ${msg}`);
+      if (msg === "one") void connection.call(PING, []).catch(() => {});
+    });
+    const goaway = (msg: string) => message({ type: "GOAWAY", code: 7n, msg });
+    ws.onmessage?.({ data: concat([goaway("one"), goaway("two")]).buffer });
+    expect(seen).toEqual(["frame one", "frame two"]);
+    expect(ws.sentOn.at(-1)).toMatchObject({ stream: 2, frame: { type: "CALL", method: "ping" } });
+    expect(connection.closedWith).toBeUndefined();
+  });
+
+  it("drops the NOTIFY a frame listener makes before the CLOSE it asks for next", async () => {
+    const { connection, ws } = await established();
+    vi.advanceTimersByTime(0);
+    connection.addEventListener("frame", () => {
+      connection.notify(BYE, []);
+      void connection.close(CloseCode.GOING_AWAY);
+    });
+    const sent = ws.sentOn.length;
+    ws.onmessage?.({ data: message({ type: "GOAWAY", code: 7n, msg: "one" }).buffer });
+    expect(ws.sent.slice(sent).map((frame) => frame.type)).toEqual(["CLOSE"]);
+  });
+
+  it("drops the CALL a frame listener makes before the CLOSE it asks for next, and rejects it with nx", async () => {
+    const { connection, ws } = await established();
+    vi.advanceTimersByTime(0);
+    const left = failure(connection.call(PING, []));
+    let outcome: Promise<StatusError> | undefined;
+    connection.addEventListener("frame", () => {
+      outcome = failure(connection.call(PING, []));
+      void connection.close(CloseCode.GOING_AWAY);
+    });
+    const sent = ws.sentOn.length;
+    ws.onmessage?.({ data: message({ type: "GOAWAY", code: 7n, msg: "one" }).buffer });
+    expect(ws.sent.slice(sent).map((frame) => frame.type)).toEqual(["CLOSE"]);
+    const unsent = { code: StatusCode.UNAVAILABLE, nx: true, message: "the session ended before the CALL was sent" };
+    expect(await outcome).toMatchObject(unsent);
+    expect(await left).toMatchObject({ code: StatusCode.UNAVAILABLE, nx: false, message: "the session ended" });
+  });
+
+  it("drops a CALL a frame listener makes and aborts before it closes, and rejects it with nx", async () => {
+    const { connection, ws } = await established();
+    vi.advanceTimersByTime(0);
+    let outcome: Promise<StatusError> | undefined;
+    connection.addEventListener("frame", () => {
+      const controller = new AbortController();
+      outcome = failure(connection.call(PING, [], { signal: controller.signal }));
+      controller.abort();
+      void connection.close(CloseCode.GOING_AWAY);
+    });
+    const sent = ws.sentOn.length;
+    ws.onmessage?.({ data: message({ type: "GOAWAY", code: 7n, msg: "one" }).buffer });
+    expect(ws.sent.slice(sent).map((frame) => frame.type)).toEqual(["CLOSE"]);
+    expect(await outcome).toMatchObject({ code: StatusCode.CANCELLED, nx: true });
+  });
+
+  it("drops a CALL a frame listener makes and closes before it aborts, and rejects it with nx", async () => {
+    const { connection, ws } = await established();
+    vi.advanceTimersByTime(0);
+    let outcome: Promise<StatusError> | undefined;
+    connection.addEventListener("frame", () => {
+      const controller = new AbortController();
+      outcome = failure(connection.call(PING, [], { signal: controller.signal }));
+      void connection.close(CloseCode.GOING_AWAY);
+      controller.abort();
+    });
+    const sent = ws.sentOn.length;
+    ws.onmessage?.({ data: message({ type: "GOAWAY", code: 7n, msg: "one" }).buffer });
+    expect(ws.sent.slice(sent).map((frame) => frame.type)).toEqual(["CLOSE"]);
+    expect(await outcome).toMatchObject({ code: StatusCode.CANCELLED, nx: true });
+  });
+
+  it("closes with PROTOCOL_ERROR for a RESULT on the stream of the only CALL, withdrawn unsent (6.1)", async () => {
+    const { connection, ws } = await established();
+    vi.advanceTimersByTime(0);
+    const abort = () => {
+      const controller = new AbortController();
+      void connection.call(PING, [], { signal: controller.signal }).catch(() => {});
+      controller.abort();
+    };
+    connection.addEventListener("frame", abort, { once: true });
+    ws.onmessage?.({ data: message({ type: "GOAWAY", code: 7n, msg: "one" }).buffer });
+    const sent = ws.sentOn.length;
+    ws.receive({ type: "RESULT", data: encodeData("unit", {}, null, "cbor") }, 2);
+    expect(ws.sent.slice(sent).map((frame) => frame.type)).toEqual(["CLOSE"]);
+    expect(connection.closedWith).toMatchObject({ kind: "closed", by: "local", code: CloseCode.PROTOCOL_ERROR });
+  });
+
+  it("closes with PROTOCOL_ERROR for a RESULT on a stream above the highest opened when it arrived (6.1)", async () => {
+    const { connection, ws } = await established();
+    vi.advanceTimersByTime(0);
+    connection.addEventListener("frame", () => void connection.call(PING, []).catch(() => {}));
+    const sent = ws.sentOn.length;
+    const answer = message({ type: "RESULT", data: encodeData("unit", {}, null, "cbor") }, 2);
+    ws.onmessage?.({ data: concat([message({ type: "GOAWAY", code: 7n, msg: "one" }), answer]).buffer });
+    expect(ws.sent.slice(sent).map((frame) => frame.type)).toEqual(["CLOSE"]);
+    expect(connection.closedWith).toMatchObject({ kind: "closed", by: "local", code: CloseCode.PROTOCOL_ERROR });
+  });
+
+  it("drops a CALL a frame listener makes and aborts, freeing its max_calls place, with nx", async () => {
+    const { connection, ws } = await established({}, { limits: { ...welcome().limits, maxCalls: 1n } });
+    vi.advanceTimersByTime(0);
+    let outcome: Promise<StatusError> | undefined;
+    connection.addEventListener("frame", () => {
+      const controller = new AbortController();
+      outcome = failure(connection.call(PING, [], { signal: controller.signal }));
+      controller.abort();
+    });
+    ws.onmessage?.({ data: message({ type: "GOAWAY", code: 7n, msg: "one" }).buffer });
+    expect(await outcome).toMatchObject({ code: StatusCode.CANCELLED, nx: true });
+    expect(ws.sentOn.filter(({ stream }) => stream === 2)).toEqual([]);
+    expect(connection.closedWith).toBeUndefined();
+    void connection.call(PING, []).catch(() => {});
+    expect(ws.sentOn.at(-1)).toMatchObject({ stream: 4, frame: { type: "CALL", method: "ping" } });
+  });
+
+  it("sends CANCEL for a CALL that left before a frame listener aborts it, and rejects it without nx", async () => {
+    const { connection, ws } = await established();
+    vi.advanceTimersByTime(0);
+    const controller = new AbortController();
+    const outcome = failure(connection.call(PING, [], { signal: controller.signal }));
+    connection.addEventListener("frame", () => controller.abort());
+    ws.onmessage?.({ data: message({ type: "GOAWAY", code: 7n, msg: "one" }).buffer });
+    expect(ws.sentOn.filter(({ stream }) => stream === 2).map(({ frame }) => frame.type)).toEqual(["CALL", "CANCEL"]);
+    expect(await outcome).toMatchObject({ code: StatusCode.CANCELLED, nx: false });
   });
 
   it("finishes the handshake when the warn callback throws", async () => {
@@ -206,6 +370,15 @@ describe("connection", () => {
     expect(connection.welcome.session).toBe("s1");
   });
 
+  it("sends no PONG for a PING in the message that carries the server's CLOSE (spec 4.1)", async () => {
+    const { connection, ws } = await established();
+    const before = ws.sent.length;
+    const data = concat([message({ type: "PING", data: Uint8Array.of(5) }), message({ type: "CLOSE", code: 0n })]);
+    ws.onmessage?.({ data: data.buffer });
+    expect(ws.sent.slice(before)).toEqual([]);
+    expect(connection.closedWith).toMatchObject({ kind: "closed", by: "peer" });
+  });
+
   it("ends when the server closes, mapping an unknown code to INTERNAL", async () => {
     const { connection, ws } = await established();
     ws.receive({ type: "CLOSE", code: 77n });
@@ -213,18 +386,14 @@ describe("connection", () => {
     expect(ws.closedWith?.code).toBe(4000 + CloseCode.INTERNAL);
   });
 
-  it("passes frames of the control stream and server streams on as frame events", async () => {
+  it("passes frames of the control stream on as frame events", async () => {
     const { connection, ws } = await established();
     const frames = vi.fn();
     connection.addEventListener("frame", frames);
     vi.advanceTimersByTime(0);
     const goaway = { type: "GOAWAY", code: 7n, msg: "bye" } as const;
     ws.receive(goaway, 0);
-    ws.receive({ type: "END" }, 1);
-    expect(frames.mock.calls.map(([event]) => (event as CustomEvent).detail)).toEqual([
-      { stream: 0, frame: goaway },
-      { stream: 1, frame: { type: "END" } },
-    ]);
+    expect(frames.mock.calls.map(([event]) => (event as CustomEvent).detail)).toEqual([{ stream: 0, frame: goaway }]);
   });
 
   it("ends with PROTOCOL_ERROR on a text message", async () => {
