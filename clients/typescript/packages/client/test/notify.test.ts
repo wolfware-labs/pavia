@@ -65,6 +65,14 @@ describe("notify", () => {
     expect([error.code, error.nx, ws.sent.length]).toEqual([StatusCode.INVALID_ARGUMENT, true, sent]);
   });
 
+  it("throws INVALID_ARGUMENT nx, sending nothing, for an any argument holding bytes on a json session", async () => {
+    const { connection, ws } = await establishedQuietly({ codec: "json" }, { codecs: ["json"] });
+    const sent = ws.sent.length;
+    const blob: NotifySignature = { method: "chat/blob", params: ["any"], types: {} };
+    const error = statusError(() => connection.notify(blob, [{ kind: "bytes", value: new Uint8Array([1]) }]));
+    expect([error.code, error.nx, ws.sent.length]).toEqual([StatusCode.INVALID_ARGUMENT, true, sent]);
+  });
+
   it("throws UNIMPLEMENTED nx, sending nothing, while resume is granted", async () => {
     const resume = { caps: ["resume"], token: new Uint8Array(16).fill(1), resumeWindow: 30_000n };
     const { connection, ws } = await establishedQuietly(resume, { caps: ["resume"] });

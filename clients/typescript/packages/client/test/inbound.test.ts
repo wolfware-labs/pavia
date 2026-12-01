@@ -333,6 +333,18 @@ describe("inbound calls", () => {
     );
   });
 
+  it("answers INTERNAL on a json session for an any result holding bytes", async () => {
+    const signature: CallSignature = { method: "chat/blob", params: ["string"], returns: "any", types: {} };
+    const handlers = new Handlers().call(signature, () => ({ kind: "bytes", value: new Uint8Array([1]) }));
+    const { inbound, sent } = harness(handlers, {}, "json");
+    const data = encodeData({ tuple: ["string"] }, {}, ["x"], "json");
+    inbound.receive(1, call("chat/blob", ["string"], ["x"], { data }));
+    await flush();
+    expect(sent.map((s) => [s.stream, errorOf(s).code, errorOf(s).msg, errorOf(s).data.length])).toEqual([
+      [1, StatusCode.INTERNAL, "internal error", 0],
+    ]);
+  });
+
   it("answers RESULT null for a unit result, or an alias chain to unit, that the handler left undefined", async () => {
     const unit: CallSignature = { method: "chat/leave", params: ["string"], returns: "unit", types: {} };
     const done: CallSignature = {

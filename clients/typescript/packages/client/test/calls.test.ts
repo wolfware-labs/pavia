@@ -262,6 +262,23 @@ describe("call", () => {
     expect(ws.sent.length).toBe(sent);
   });
 
+  it("refuses an any argument holding bytes on a json session before sending", async () => {
+    const { connection, ws } = await establishedQuietly({ codec: "json" }, { codecs: ["json"] });
+    const sent = ws.sent.length;
+    const blob: CallSignature = { method: "chat/blob", params: ["any"], returns: "unit", types: {} };
+    const refused = await failure(connection.call(blob, [{ kind: "bytes", value: new Uint8Array([1]) }]));
+    expect([refused.code, refused.nx, ws.sent.length]).toEqual([StatusCode.INVALID_ARGUMENT, true, sent]);
+  });
+
+  it("refuses an open enum's catch-all as an argument on a json session before sending", async () => {
+    const { connection, ws } = await establishedQuietly({ codec: "json" }, { codecs: ["json"] });
+    const sent = ws.sent.length;
+    const types = { Status: { enum: { variants: [{ name: "Idle" }], open: true } } };
+    const status: CallSignature = { method: "chat/status", params: [{ ref: "Status" }], returns: "unit", types };
+    const refused = await failure(connection.call(status, [{ kind: "Unknown", name: "Gone" }]));
+    expect([refused.code, refused.nx, ws.sent.length]).toEqual([StatusCode.INVALID_ARGUMENT, true, sent]);
+  });
+
   it("refuses a CALL whose header is above 16 KiB before sending, and leaves its stream ID unopened", async () => {
     const { connection, ws } = await establishedQuietly();
     const sent = ws.sent.length;

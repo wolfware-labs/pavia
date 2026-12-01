@@ -1466,6 +1466,20 @@ async fn answers_calls_in_json_when_the_session_negotiated_it() {
   assert_refused(&next_answer(&mut socket).await, 6, 3);
 }
 
+#[tokio::test]
+async fn answers_internal_in_json_for_a_result_holding_bytes() {
+  let mut methods = MethodRegistry::new();
+  methods
+    .register_server_method(
+      "chat/blob",
+      MethodEntry::call(Handler::new(0, |_| async { Arg::Bytes(vec![1]) })),
+    )
+    .unwrap();
+  let mut socket = serving_in_json(Arc::new(methods)).await;
+  send(&mut socket, call_frame(2, "chat/blob", b"[]")).await;
+  assert_error(&next_answer(&mut socket).await, 2, 13);
+}
+
 struct Dropped(Arc<AtomicBool>);
 
 impl Drop for Dropped {
@@ -3184,6 +3198,45 @@ async fn makes_server_calls_in_json_when_the_session_negotiated_it() {
   let error = call.await.unwrap().unwrap_err();
   let detail = Arg::Map(vec![(Arg::Text("reason".to_owned()), Arg::Text("none".to_owned()))]);
   assert_eq!((error.code(), error.detail()), (StatusCode::Unimplemented, Some(&detail)));
+}
+
+#[tokio::test]
+async fn refuses_a_server_call_in_json_with_arguments_holding_bytes() {
+  let registry = Registry::new();
+  let mut config = SessionConfig::default();
+  config.codecs = vec![Codec::Json];
+  let hello = hello_for_server_calls_in(b"json", 4);
+  let (mut socket, welcome) = welcoming(registry.clone(), Arc::new(declared()), config, hello).await;
+  let arguments = vec![Arg::Bytes(vec![1]), Arg::Unsigned(2)];
+  let error = registry
+    .call(&welcome_id(&welcome), &ask(), arguments, CallOptions::default())
+    .await
+    .unwrap_err();
+  assert_eq!((error.code(), error.nx()), (StatusCode::InvalidArgument, true));
+  assert!(error.msg().starts_with("arguments not sent"), "{}", error.msg());
+  nothing_sent(&mut socket).await;
+}
+
+#[tokio::test]
+async fn refuses_to_notify_in_json_with_arguments_holding_bytes() {
+  let progress = MethodName::parse("ui/progress").unwrap();
+  let handler = Handler::with_context(0, move |context: HandlerContext, _| {
+    let progress = progress.clone();
+    async move {
+      let refused = context.notify(&progress, vec![Arg::Bytes(vec![1])]).await;
+      assert_eq!(refused, Err(EncodeError::NotJson));
+      Ok(Arg::Null)
+    }
+  });
+  let mut methods = declared();
+  methods
+    .register_server_method("doc/save", MethodEntry::call(handler))
+    .unwrap();
+  let mut socket = serving_in_json(Arc::new(methods)).await;
+  send(&mut socket, call_frame(2, "doc/save", b"[]")).await;
+  let answer = next_answer(&mut socket).await;
+  assert_eq!((answer.stream, answer.frame_type, answer.data), (2, 0x13, b"null".to_vec()));
+  nothing_sent(&mut socket).await;
 }
 
 fn hello_with_contract(fingerprint: u8) -> Vec<u8> {

@@ -1,4 +1,12 @@
-import { type Call, type ContractType, type EncodeError, encodeData, type Frame, type Handlers } from "../src/index.js";
+import {
+  type Call,
+  type Codec,
+  type ContractType,
+  type EncodeError,
+  encodeData,
+  type Frame,
+  type Handlers,
+} from "../src/index.js";
 import { Inbound, type InboundHost, type InboundOptions } from "../src/inbound.js";
 
 export type Refuser = (frame: Frame) => EncodeError | undefined;
@@ -8,12 +16,12 @@ export interface Sent {
   readonly frame: Frame;
 }
 
-export function harness(handlers: Handlers, extra: Partial<InboundOptions> = {}) {
+export function harness(handlers: Handlers, extra: Partial<InboundOptions> = {}, codec: Codec = "cbor") {
   const sent: Sent[] = [];
   const warnings: string[] = [];
   const state = { clock: 0, ended: false, refuse: undefined as Refuser | undefined };
   const host: InboundHost = {
-    codec: "cbor",
+    codec,
     get ended() {
       return state.ended;
     },
