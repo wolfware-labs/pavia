@@ -105,6 +105,20 @@ describe("the generated registration of the corpus", () => {
     ]);
   });
 
+  it("adds a second service's methods to the registry it is given", () => {
+    const { handlers } = corpusApp();
+    const both = registerPromptsHandlers({ show: () => {} }, handlers);
+    expect(both).toBe(handlers);
+    expect([...both.methods().keys()]).toEqual(["_2fa/new", "_2fa/get", "_2fa/delete", "_2fa/static", "prompts/show"]);
+  });
+
+  it("refuses to register a service twice in one registry", () => {
+    const show = { show: () => {} };
+    const handlers = registerPromptsHandlers(show);
+    expect(() => registerPromptsHandlers(show, handlers)).toThrow(new Error("prompts/show already has a handler"));
+    expect(handlers.size).toBe(1);
+  });
+
   it("registers a service with client methods only", async () => {
     const shown: NotifyContext[] = [];
     const handlers = registerPromptsHandlers({ show: (context) => void shown.push(context) });

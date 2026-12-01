@@ -443,6 +443,8 @@ fn refuses_two_parts_that_would_get_one_name() {
     Call::unary(prim(Primitive::U8)).error(prim(Primitive::String)),
   )));
   assert_eq!(collision(global), "Error");
+  let runtime = Manifest::new("app").service(Service::new("_").client_method(Method::notify("x")));
+  assert_eq!(collision(runtime), "Handlers");
 }
 
 #[test]
@@ -1072,4 +1074,22 @@ fn reserves_context_for_the_params_of_client_methods_only() {
   assert!(generate(&capital).is_ok());
   let server = Manifest::new("app").service(Service::new("s").server_method(Method::notify("n").param(param())));
   has(&code(&server), "  n(context: string, options?: NotifyOptions): void {");
+}
+
+#[test]
+fn imports_only_the_context_and_signature_types_of_the_kinds_of_client_methods_a_module_has() {
+  let notifications = Service::new("ui")
+    .client_method(Method::notify("show"))
+    .client_method(Method::notify("tell").param(Param::new("text", prim(Primitive::String))));
+  has(
+    &code(&Manifest::new("app").service(notifications)),
+    "import { Handlers, type NotifyContext, type NotifySignature, type Types } from \"@pavia/client\";",
+  );
+  let calls = Service::new("ui")
+    .client_method(Method::call("ask", Call::unary(prim(Primitive::Bool))))
+    .client_method(Method::call("pick", Call::unary(prim(Primitive::U8))).param(Param::new("n", prim(Primitive::U8))));
+  has(
+    &code(&Manifest::new("app").service(calls)),
+    "import { type CallContext, type CallSignature, Handlers, type Types } from \"@pavia/client\";",
+  );
 }
