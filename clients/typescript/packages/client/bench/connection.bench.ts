@@ -9,7 +9,8 @@
  * dispatched as `frame` events. `connection/receive/refused-burst` sends one message of 1000 CALLs to
  * a method with no handler, to the last of the 1000 ERRORs sent back. `connection/call/unary` makes
  * an outgoing unary call, from {@link Connection.call} through its CALL sent to the RESULT
- * delivered on its stream and the promise settled.
+ * delivered on its stream and the promise settled. `connection/call/deadline` is the same call with
+ * `deadline` set, so it also arms and clears the local deadline.
  *
  * They run from source under Vite's module runner, so the timings include its export getters (see
  * `data.bench.ts`). Use them to compare one branch with another on the same machine.
@@ -117,6 +118,18 @@ test("connection/call/unary", async ({ bench }) => {
   let stream = 0;
   await bench("connection/call/unary", async () => {
     const pending = connection.call(CONFIRM, ["Delete the room?"]);
+    stream += 2;
+    socket.deliver(message(RESULT, stream));
+    await pending;
+  }).run();
+  void connection.close();
+});
+
+test("connection/call/deadline", async ({ bench }) => {
+  const { connection, socket } = await established();
+  let stream = 0;
+  await bench("connection/call/deadline", async () => {
+    const pending = connection.call(CONFIRM, ["Delete the room?"], { deadline: 60_000 });
     stream += 2;
     socket.deliver(message(RESULT, stream));
     await pending;

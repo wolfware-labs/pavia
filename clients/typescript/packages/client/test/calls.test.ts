@@ -1,7 +1,17 @@
 import { runInNewContext } from "node:vm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { type CallSignature, CloseCode, type Connection, encodeData, type Frame, StatusCode } from "../src/index.js";
+import { Calls } from "../src/calls.js";
+import {
+  type CallSignature,
+  CloseCode,
+  type Connection,
+  encodeData,
+  type Frame,
+  Handlers,
+  StatusCode,
+} from "../src/index.js";
 import { establishedQuietly, FakeSocket } from "./fake-socket.js";
+import { call, harness } from "./inbound-harness.js";
 import { failure, welcome } from "./support.js";
 
 const TYPES = { Problem: { struct: { fields: [{ name: "reason", type: "string" as const }] } } };
@@ -420,5 +430,40 @@ describe("frames on client streams", () => {
       ws.receive(frame, 2);
       closesWithProtocolError(connection);
     }
+  });
+});
+
+describe("local deadline on a fractional clock", () => {
+  function callsAt(now: number): { calls: Calls; opened: Frame[] } {
+    const opened: Frame[] = [];
+    const calls = new Calls({
+      codec: "cbor",
+      maxCalls: 100n,
+      ended: false,
+      sequenced: false,
+      open: (frame) => opened.push(frame) * 2,
+      send: () => {},
+      withdraw: () => false,
+      now: () => now,
+    });
+    return { calls, opened };
+  }
+
+  it("rounds the clock up before adding the deadline, as the callee does", async () => {
+    const wait: CallSignature = { method: "chat/wait", params: [], returns: "unit", types: {} };
+    const { calls } = callsAt(0.5);
+    void calls.call(wait, [], { deadline: 2 ** 52 }).catch(() => {});
+    const { inbound, state } = harness(new Handlers().call(wait, () => new Promise<null>(() => {})));
+    state.clock = 0.5;
+    inbound.receive(1, call("chat/wait", [], [], { deadline: 2n ** 52n }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect([calls.pollTimeout(), inbound.pollTimeout()]).toEqual([4503599627370497, 4503599627370497]);
+  });
+
+  it("runs no local timer when the rounded clock plus the deadline passes 2^53 - 1, and still sends it", () => {
+    const { calls, opened } = callsAt(0.5);
+    void calls.call(PING, [], { deadline: Number.MAX_SAFE_INTEGER }).catch(() => {});
+    expect(calls.pollTimeout()).toBeUndefined();
+    expect(opened).toMatchObject([{ type: "CALL", deadline: 9007199254740991n }]);
   });
 });
