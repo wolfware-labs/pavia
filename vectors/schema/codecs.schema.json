@@ -36,7 +36,7 @@
         "spec": {"$ref": "#/$defs/spec"},
         "note": {"type": "string", "minLength": 1},
         "type": {"$ref": "#/$defs/type"},
-        "direction": {"enum": ["both", "decode"]},
+        "direction": {"enum": ["both", "decode", "encode"]},
         "normalizes": {"const": true},
         "value": {"type": "string", "minLength": 1},
         "cbor": {"$ref": "#/$defs/hex"},
@@ -52,8 +52,9 @@
         }
       },
       "oneOf": [
-        {"required": ["value"], "anyOf": [{"required": ["cbor"]}, {"required": ["json"]}], "not": {"required": ["error"]}},
-        {"required": ["error"], "not": {"required": ["value"]}, "properties": {"direction": {"const": "decode"}}}
+        {"required": ["value"], "anyOf": [{"required": ["cbor"]}, {"required": ["json"]}], "not": {"required": ["error"]}, "properties": {"direction": {"enum": ["both", "decode"]}}},
+        {"required": ["error"], "not": {"required": ["value"]}, "properties": {"direction": {"const": "decode"}}},
+        {"required": ["value", "error"], "not": {"anyOf": [{"required": ["cbor"]}, {"required": ["json"]}]}, "properties": {"direction": {"const": "encode"}}}
       ],
       "if": {"required": ["normalizes"]},
       "then": {"required": ["value"], "properties": {"direction": {"const": "decode"}}}

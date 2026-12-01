@@ -18,7 +18,7 @@ import { dataError, encodeError, files, protocolError, value as itemOf } from ".
 interface CodecCase {
   readonly id: string;
   readonly type: ContractType;
-  readonly direction: "both" | "decode";
+  readonly direction: "both" | "decode" | "encode";
   readonly value?: string;
   readonly cbor?: string;
   readonly json?: string;
@@ -96,6 +96,14 @@ describe("codec vectors", () => {
     const types = file.types ?? {};
     for (const c of file.cases) {
       it(`${file.group}#${c.id}`, () => {
+        const hasBytes = c.cbor !== undefined || c.json !== undefined;
+        if (c.direction === "encode") {
+          expect([c.value !== undefined, c.error?.codec, hasBytes], "unknown case shape").toEqual([true, "json", false]);
+          const item = typed(c.type, types, parse(c.value as string));
+          expect(encodeError(() => encodeData(c.type, types, item, "json")).kind).toBe("not_json");
+          return;
+        }
+        expect(hasBytes && (c.value === undefined) !== (c.error === undefined), "unknown case shape").toBe(true);
         if (c.error !== undefined) {
           const input = c.error.codec === "cbor" ? hexToBytes(c.cbor as string) : TEXT.encode(c.json as string);
           expect(dataError(() => decodeData(c.type, types, input, c.error?.codec as Codec)).codec).toBe(c.error.codec);
@@ -117,7 +125,7 @@ describe("codec vectors", () => {
   }
 
   it("covers every case", () => {
-    expect(FILES.reduce((n, f) => n + f.cases.length, 0)).toBe(121);
+    expect(FILES.reduce((n, f) => n + f.cases.length, 0)).toBe(129);
   });
 });
 

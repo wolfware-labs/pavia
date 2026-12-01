@@ -104,6 +104,10 @@ function write(w: Writer, d: Diag): void {
       return w.push(d.value ? 0xf5 : 0xf4);
     case "null":
       return w.push(0xf6);
+    case "undefined":
+      return w.push(0xf7);
+    case "simple":
+      return d.value < 24 ? w.push(0xe0 | d.value) : w.push(0xf8, d.value);
     case "float":
       return float(w, d.value);
     case "any":
@@ -219,6 +223,7 @@ export function same(a: Diag, b: Diag): boolean {
     case "nint":
     case "bool":
     case "text":
+    case "simple":
       return a.value === (b as typeof a).value;
     case "float":
       return Object.is(a.value, (b as typeof a).value);

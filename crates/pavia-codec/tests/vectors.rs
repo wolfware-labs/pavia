@@ -1,6 +1,7 @@
 //! Every codec vector under `vectors/codecs/` (§17.2), run through the typed codecs: a `both` case
 //! encodes its value to exactly its `cbor` and `json` and decodes both back to the value; a `decode`
-//! case decodes its input to the value, or fails when it carries an `error`.
+//! case decodes its input to the value, or fails when it carries an `error`; an `encode` case fails
+//! to encode its value in the codec its `error` names.
 
 use pavia_codec::{decode, encode};
 use pavia_contract::schema::{Definition, Enum, Field, Primitive, Struct, Type, Types, Variant};
@@ -85,6 +86,8 @@ fn value(diag: &Diag) -> Value {
     Diag::Tag(tag, content) => Value::Tag(*tag, Box::new(value(content))),
     Diag::Bool(flag) => Value::Bool(*flag),
     Diag::Null => Value::Null,
+    Diag::Simple(simple) => Value::Simple(*simple),
+    Diag::Undefined => Value::Undefined,
     other => panic!("{other:?} is a pattern, not a value"),
   }
 }
@@ -92,7 +95,7 @@ fn value(diag: &Diag) -> Value {
 struct Case {
   id: String,
   ty: Type,
-  both: bool,
+  direction: String,
   value: Option<Value>,
   cbor: Option<Vec<u8>>,
   json: Option<String>,
@@ -117,7 +120,7 @@ fn cases() -> Vec<(Types, Case)> {
         Case {
           id: format!("{}#{}", path.display(), case["id"].as_str().expect("an id")),
           ty: ty(&case["type"]),
-          both: case["direction"] == "both",
+          direction: case["direction"].as_str().expect("a direction").to_owned(),
           value: case["value"]
             .as_str()
             .map(|text| value(&diag::parse(text).unwrap_or_else(|error| panic!("{text}: {error}")))),
@@ -141,6 +144,19 @@ fn runs_every_codec_vector() {
   assert!(all.len() >= 90, "only {} codec vectors", all.len());
   for (types, case) in &all {
     let id = &case.id;
+    let bytes = case.cbor.is_some() || case.json.is_some();
+    match (case.direction.as_str(), &case.value, case.error) {
+      ("encode", Some(value), Some(codec)) if !bytes => {
+        assert!(
+          encode(&case.ty, types, value, codec, &DataLimits::default()).is_err(),
+          "{id}: encoding in {} must fail",
+          codec.name()
+        );
+        continue;
+      }
+      ("decode", None, Some(_)) | ("both" | "decode", Some(_), None) if bytes => {}
+      _ => panic!("{id}: unknown case shape"),
+    }
     if let Some(codec) = case.error {
       let input = match codec {
         Codec::Cbor => case.cbor.clone().expect("cbor input"),
@@ -157,7 +173,7 @@ fn runs_every_codec_vector() {
       let Some(input) = input else {
         continue;
       };
-      if case.both {
+      if case.direction == "both" {
         let encoded =
           encode(&case.ty, types, value, codec, &DataLimits::default()).unwrap_or_else(|error| panic!("{id}: {error}"));
         assert_eq!(encoded, input, "{id}: {} encoding", codec.name());

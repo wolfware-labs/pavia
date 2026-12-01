@@ -872,6 +872,118 @@
         "reason": "invalid UTF-8"
       },
       "cbor": "62 c3 28"
+    },
+    {
+      "id": "any-json-encode-bytes",
+      "spec": [
+        "12.3"
+      ],
+      "note": "A byte string has no json form.",
+      "type": "any",
+      "direction": "encode",
+      "error": {
+        "codec": "json",
+        "reason": "not json"
+      },
+      "value": "h'01'"
+    },
+    {
+      "id": "any-json-encode-tag",
+      "spec": [
+        "12.3"
+      ],
+      "note": "A tag has no json form.",
+      "type": "any",
+      "direction": "encode",
+      "error": {
+        "codec": "json",
+        "reason": "not json"
+      },
+      "value": "1(0)"
+    },
+    {
+      "id": "any-json-encode-simple",
+      "spec": [
+        "12.3"
+      ],
+      "note": "A simple value other than true, false and null has no json form.",
+      "type": "any",
+      "direction": "encode",
+      "error": {
+        "codec": "json",
+        "reason": "not json"
+      },
+      "value": "simple(16)"
+    },
+    {
+      "id": "any-json-encode-undefined",
+      "spec": [
+        "12.3"
+      ],
+      "note": "undefined is a simple value with no json form.",
+      "type": "any",
+      "direction": "encode",
+      "error": {
+        "codec": "json",
+        "reason": "not json"
+      },
+      "value": "undefined"
+    },
+    {
+      "id": "any-json-encode-nan",
+      "spec": [
+        "12.3"
+      ],
+      "note": "NaN is not a json number.",
+      "type": "any",
+      "direction": "encode",
+      "error": {
+        "codec": "json",
+        "reason": "not json"
+      },
+      "value": "NaN"
+    },
+    {
+      "id": "any-json-encode-infinity",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Infinity is not a json number.",
+      "type": "any",
+      "direction": "encode",
+      "error": {
+        "codec": "json",
+        "reason": "not json"
+      },
+      "value": "Infinity"
+    },
+    {
+      "id": "any-json-encode-integer-key",
+      "spec": [
+        "12.3"
+      ],
+      "note": "A json object key is text, and this map key is an integer.",
+      "type": "any",
+      "direction": "encode",
+      "error": {
+        "codec": "json",
+        "reason": "not json"
+      },
+      "value": "{1: 2}"
+    },
+    {
+      "id": "any-json-encode-duplicate-key",
+      "spec": [
+        "12.3"
+      ],
+      "note": "A json object holds each key once, and this map holds the key a twice.",
+      "type": "any",
+      "direction": "encode",
+      "error": {
+        "codec": "json",
+        "reason": "not json"
+      },
+      "value": "{\"a\": 1, \"a\": 2}"
     }
   ]
 }

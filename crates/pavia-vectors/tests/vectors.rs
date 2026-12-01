@@ -158,6 +158,17 @@ fn codec_vectors_match_their_cbor_and_json() {
       if let (Some(json), None) = (case["json"].as_str(), case.get("error")) {
         serde_json::from_str::<Json>(json).unwrap_or_else(|e| panic!("{ctx}: json {e}"));
       }
+      let has = |key: &str| case.get(key).is_some();
+      let bytes = has("cbor") || has("json");
+      match (str_field(case, "direction"), has("value"), has("error")) {
+        ("encode", true, true) if !bytes => {
+          assert_no_json_form(&case["type"], str_field(case, "value"), types, &ctx);
+          continue;
+        }
+        ("decode", false, true) if bytes => continue,
+        ("both" | "decode", true, false) if bytes => {}
+        _ => panic!("{ctx}: unknown case shape"),
+      }
       let (Some(value), Some(cbor)) = (case["value"].as_str(), case["cbor"].as_str()) else {
         continue;
       };
@@ -176,6 +187,28 @@ fn codec_vectors_match_their_cbor_and_json() {
     }
   }
   assert!(!cases.is_empty());
+}
+
+/// An `encode` case: its value has no `json` form, so the oracle refuses to write it. A simple
+/// value or `undefined` has no `ciborium` form either, and never reaches the oracle.
+fn assert_no_json_form(ty: &Json, text: &str, types: &serde_json::Map<String, Json>, ctx: &str) {
+  let d = diag::parse(text).unwrap_or_else(|e| panic!("{ctx}: {e} in {text:?}"));
+  match d.to_cbor() {
+    Ok(value) => assert!(
+      pavia_vectors::json::render(ty, &value, types).is_err(),
+      "{ctx}: the json oracle writes a value that has no json form"
+    ),
+    Err(e) => assert!(matches!(d, Diag::Simple(_) | Diag::Undefined), "{ctx}: {e}"),
+  }
+}
+
+#[test]
+fn an_encode_case_whose_value_has_a_json_form_fails() {
+  let types = serde_json::Map::new();
+  for text in ["1", "[simple(16)]"] {
+    let taken = std::panic::catch_unwind(|| assert_no_json_form(&Json::from("any"), text, &types, text));
+    assert!(taken.is_err(), "{text} passes as a value with no json form");
+  }
 }
 
 fn client_script_cases() -> HashSet<String> {

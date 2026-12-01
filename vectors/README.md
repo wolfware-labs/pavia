@@ -20,7 +20,7 @@ vectors/
 - One JSON file per group. Each file has `group` (its file name without `.json`), an optional `note`, and `cases`. The `$schema` key points at the schema the file follows.
 - Every case has `id` (kebab-case, unique within its kind), `spec` (the sections it covers, for example `["5.2", "7.1"]` or `["Appendix A"]`) and `note` (one or two sentences saying what the case shows).
 - Hex is lowercase. Spaces between bytes are allowed and ignored; use them to separate fields so a reviewer can check a vector against [spec 5.2](../spec/pavia-protocol.md#52-frame-layout) by eye.
-- Headers and data are strings in CBOR diagnostic notation ([RFC 8949 section 8](https://www.rfc-editor.org/rfc/rfc8949#section-8)), the notation the spec uses: integer map keys, `h'...'` for byte strings, `37(h'...')` for tags. Only the basic notation is used: no comments, no encoding indicators, no concatenated strings.
+- Headers and data are strings in CBOR diagnostic notation ([RFC 8949 section 8](https://www.rfc-editor.org/rfc/rfc8949#section-8)), the notation the spec uses: integer map keys, `h'...'` for byte strings, `37(h'...')` for tags, `simple(n)` and `undefined` for simple values. Only the basic notation is used: no comments, no encoding indicators, no concatenated strings.
 - `direction: both` means a decoder MUST turn the hex into the decoded form and an encoder MUST turn the decoded form into exactly the hex. `decode` means only the first: the hex is something a conforming encoder never produces (keys out of deterministic order, an invalid input), or the encoding is not unique.
 
 ## Frame vectors (`frames/`)
@@ -56,11 +56,11 @@ A file may define named types in `types`, in the form of the manifest's `types` 
 | Field | Required | Meaning |
 |---|---|---|
 | `type` | yes | A contract type in manifest syntax: `"u64"`, `{"list": "string"}`, `{"ref": "Message"}` |
-| `direction` | yes | `both` or `decode` |
-| `value` | one of | The value in diagnostic notation |
+| `direction` | yes | `both`, `decode` or `encode`. `encode` means encoding `value` in `error.codec` MUST fail; such a case carries no `cbor` or `json` |
+| `value` | one of, or with `error` in an `encode` case | The value in diagnostic notation |
 | `cbor` | with `value` | The `cbor` encoding, as hex |
 | `json` | with `value`, or with `error` | The `json` encoding as text, compared byte for byte: compact, no insignificant whitespace |
-| `error` | one of | `{codec, reason?}`: decoding the given `cbor` or `json` input MUST fail. Error cases are always `decode` |
+| `error` | one of, or with `value` in an `encode` case | `{codec, reason?}`. In a `decode` case, decoding the given `cbor` or `json` input MUST fail. In an `encode` case, encoding `value` in `codec` MUST fail, and the case carries no bytes |
 | `normalizes` | no | `true` on a `decode` case whose input decodes to another form of the value than the untyped item, such as a whole-second timestamp written as a float or an optional field written as `null`. Untyped checkers skip comparing the item with `value`; typed decoders still return `value` |
 
 Every value has one encoding ([spec 12.3](../spec/pavia-protocol.md#123-codec-mapping), draft 0.9): struct fields in manifest declaration order, `map` keys sorted, shortest integer and float forms, compact `json`. Codec vectors are therefore `both` unless the input is one that encoders never produce, such as fields out of order.

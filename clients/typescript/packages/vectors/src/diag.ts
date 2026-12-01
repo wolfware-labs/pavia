@@ -15,6 +15,8 @@ export type Diag =
   | { kind: "tag"; tag: bigint; value: Diag }
   | { kind: "bool"; value: boolean }
   | { kind: "null" }
+  | { kind: "undefined" }
+  | { kind: "simple"; value: number }
   | { kind: "any" }
   | { kind: "ref"; name: string };
 
@@ -222,11 +224,23 @@ class Parser {
     return { kind: "nint", value: -1n - n };
   }
 
+  /** `simple(n)`, a simple value from 0 to 255. */
+  simple(): Diag {
+    this.pos += "simple(".length;
+    const digits = /^[0-9]*/.exec(this.src.slice(this.pos))?.[0] ?? "";
+    if (digits === "" || Number(digits) > 255) throw this.error("simple value is 0 to 255");
+    this.pos += digits.length;
+    this.expect(")");
+    return { kind: "simple", value: Number(digits) };
+  }
+
   word(): Diag {
+    if (this.startsWith("simple(")) return this.simple();
     const words: [string, Diag][] = [
       ["true", { kind: "bool", value: true }],
       ["false", { kind: "bool", value: false }],
       ["null", { kind: "null" }],
+      ["undefined", { kind: "undefined" }],
       ["NaN", { kind: "float", value: NaN }],
       ["Infinity", { kind: "float", value: Infinity }],
     ];

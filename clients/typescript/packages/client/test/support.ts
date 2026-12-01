@@ -47,6 +47,10 @@ export function value(d: Diag): CborItem {
       return { kind: d.kind, value: d.value } as CborItem;
     case "null":
       return { kind: "null" };
+    case "undefined":
+      return { kind: "undefined" };
+    case "simple":
+      return { kind: "simple", value: d.value };
     case "array":
       return { kind: "array", items: d.items.map(value) };
     case "map":

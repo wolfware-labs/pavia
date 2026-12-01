@@ -94,6 +94,17 @@ describe("codec vectors", () => {
   for (const { ctx, c, types } of cases("codecs")) {
     it(ctx, () => {
       if (typeof c.json === "string" && c.error === undefined) expect(() => JSON.parse(c.json as string)).not.toThrow();
+      const hasValue = typeof c.value === "string";
+      const hasError = c.error !== undefined;
+      const hasBytes = c.cbor !== undefined || c.json !== undefined;
+      if (c.direction === "encode" && hasValue && hasError && !hasBytes) {
+        const value = parse(c.value as string);
+        expect(() => render(c.type as string | Json, value, types), "json oracle writes a value with no json form").toThrow();
+        return;
+      }
+      const decodeError = c.direction === "decode" && !hasValue && hasError;
+      const withValue = (c.direction === "both" || c.direction === "decode") && hasValue && !hasError;
+      expect(hasBytes && (decodeError || withValue), "unknown case shape").toBe(true);
       if (typeof c.value !== "string" || typeof c.cbor !== "string") return;
       const expected = parse(c.value);
       const bytes = hexToBytes(c.cbor);
@@ -444,6 +455,25 @@ describe("diagnostic notation parser", () => {
     expect(refs(d)).toEqual(["session"]);
     expect(patternCount(d)).toBe(3);
     expect(() => encode(d)).toThrow();
+  });
+  it("parses simple values", () => {
+    expect(parse("simple(16)")).toEqual({ kind: "simple", value: 16 });
+    expect(parse("[simple(255)]")).toEqual({ kind: "array", items: [{ kind: "simple", value: 255 }] });
+    expect(() => parse("simple(256)")).toThrow();
+    expect(() => parse("simple()")).toThrow();
+    expect(() => parse("simple(1")).toThrow();
+    expect([...encode(parse("simple(16)"))]).toEqual([0xf0]);
+    expect([...encode(parse("simple(32)"))]).toEqual([0xf8, 0x20]);
+    expect(same(parse("simple(16)"), parse("simple(17)"))).toBe(false);
+  });
+  it("parses undefined", () => {
+    expect(parse("undefined")).toEqual({ kind: "undefined" });
+    expect(parse('{"a": undefined}')).toEqual({
+      kind: "map",
+      entries: [[{ kind: "text", value: "a" }, { kind: "undefined" }]],
+      open: false,
+    });
+    expect([...encode(parse("undefined"))]).toEqual([0xf7]);
   });
   it("rejects trailing input", () => {
     expect(() => parse("1 2")).toThrow();

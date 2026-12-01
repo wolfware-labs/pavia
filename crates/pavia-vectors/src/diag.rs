@@ -26,6 +26,10 @@ pub enum Diag {
   Tag(u64, Box<Diag>),
   Bool(bool),
   Null,
+  /// `simple(n)`: a simple value, major type 7.
+  Simple(u8),
+  /// `undefined`, the simple value 23.
+  Undefined,
   /// `*`: matches any single value.
   Any,
   /// `$name`: a value captured earlier in a script.
@@ -94,7 +98,8 @@ impl Diag {
   }
 
   /// Converts a plain value to a `ciborium` value, keeping map entries in written order.
-  /// Fails on pattern elements, which have no CBOR encoding.
+  /// Fails on pattern elements, which have no CBOR encoding, and on `simple(n)` and `undefined`,
+  /// which `ciborium` cannot hold.
   pub fn to_cbor(&self) -> Result<Value, String> {
     Ok(match self {
       Diag::Uint(n) => Value::Integer((*n).into()),
@@ -115,6 +120,8 @@ impl Diag {
       Diag::Tag(tag, inner) => Value::Tag(*tag, Box::new(inner.to_cbor()?)),
       Diag::Bool(b) => Value::Bool(*b),
       Diag::Null => Value::Null,
+      Diag::Simple(n) => return Err(format!("simple({n}) has no ciborium form")),
+      Diag::Undefined => return Err("undefined has no ciborium form".into()),
       Diag::Map { open: true, .. } => return Err("open map `...` is a pattern".into()),
       Diag::Any => return Err("`*` is a pattern".into()),
       Diag::Ref(name) => return Err(format!("`${name}` is a pattern")),
@@ -344,11 +351,27 @@ impl Parser<'_> {
       .map_err(|_| self.err("integer out of CBOR range"))
   }
 
+  fn simple(&mut self) -> Result<Diag, ParseError> {
+    self.pos += "simple(".len();
+    let start = self.pos;
+    while matches!(self.peek(), Some(b'0'..=b'9')) {
+      self.pos += 1;
+    }
+    let digits = std::str::from_utf8(&self.src[start..self.pos]).expect("ASCII");
+    let n = digits.parse().map_err(|_| self.err("simple value is 0 to 255"))?;
+    self.expect(b')')?;
+    Ok(Diag::Simple(n))
+  }
+
   fn word(&mut self) -> Result<Diag, ParseError> {
+    if self.starts_with("simple(") {
+      return self.simple();
+    }
     for (word, value) in [
       ("true", Diag::Bool(true)),
       ("false", Diag::Bool(false)),
       ("null", Diag::Null),
+      ("undefined", Diag::Undefined),
       ("NaN", Diag::Float(f64::NAN)),
       ("Infinity", Diag::Float(f64::INFINITY)),
     ] {
@@ -412,6 +435,29 @@ mod tests {
       parse(r#""a\"\\\n\u0001😀""#).unwrap(),
       Diag::Text("a\"\\\n\u{1}\u{1F600}".into())
     );
+  }
+
+  #[test]
+  fn parses_simple_values() {
+    assert_eq!(parse("simple(16)").unwrap(), Diag::Simple(16));
+    assert_eq!(parse("[simple(255)]").unwrap(), Diag::Array(vec![Diag::Simple(255)]));
+    assert!(parse("simple(256)").is_err());
+    assert!(parse("simple()").is_err());
+    assert!(parse("simple(1").is_err());
+    assert!(Diag::Simple(16).to_cbor().is_err());
+  }
+
+  #[test]
+  fn parses_undefined() {
+    assert_eq!(parse("undefined").unwrap(), Diag::Undefined);
+    assert_eq!(
+      parse("{\"a\": undefined}").unwrap(),
+      Diag::Map {
+        entries: vec![(Diag::Text("a".into()), Diag::Undefined)],
+        open: false
+      }
+    );
+    assert!(Diag::Undefined.to_cbor().is_err());
   }
 
   #[test]
