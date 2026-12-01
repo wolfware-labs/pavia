@@ -906,12 +906,14 @@ fn registers_the_client_methods_of_a_service_through_closures() {
     ]
   );
   let start = code
-    .find("/** Registers the client methods")
-    .expect("the registration function");
-  let function: Vec<&str> = code[start..].lines().take(8).collect();
+    .find("  system_notice(text: string, context: NotifyContext)")
+    .expect("the last handler of the interface");
+  let function: Vec<&str> = code[start..].lines().skip(1).take(10).collect();
   assert_eq!(
     function,
     [
+      "}",
+      "",
       "/** Registers the client methods of service `chat` with `impl`, in `handlers` or a new registry. */",
       "export function registerChatHandlers(impl: ChatHandlers, handlers: Handlers = new Handlers()): Handlers {",
       "  return handlers",
@@ -920,6 +922,30 @@ fn registers_the_client_methods_of_a_service_through_closures() {
       "      impl.system_notice(args[0] as string, context),",
       "    );",
       "}",
+    ]
+  );
+}
+
+#[test]
+fn keeps_a_registered_closure_on_one_line_up_to_the_width_and_breaks_it_past() {
+  let module = |service: &str| {
+    code(&Manifest::new("app").service(
+      Service::new(service).client_method(Method::notify("abcdefghijklm").param(Param::new("x", prim(Primitive::String)))),
+    ))
+  };
+  let fits = "    .notify(CLIENT_NOTIFICATIONS[\"s/abcdefghijklm\"], (args, context) => impl.abcdefghijklm(args[0] as string, \
+              context));";
+  assert_eq!(fits.len(), 120);
+  has(&module("s"), fits);
+  let past = module("st");
+  let start = past.find("    .notify(").expect("the registered closure");
+  let closure: Vec<&str> = past[start..].lines().take(3).collect();
+  assert_eq!(
+    closure,
+    [
+      "    .notify(CLIENT_NOTIFICATIONS[\"st/abcdefghijklm\"], (args, context) =>",
+      "      impl.abcdefghijklm(args[0] as string, context),",
+      "    );",
     ]
   );
 }

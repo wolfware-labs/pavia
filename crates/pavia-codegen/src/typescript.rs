@@ -1086,7 +1086,7 @@ impl<'f, 'm> Writer<'f, 'm> {
     let function = registration_function(service);
     emit!(
       self.out,
-      "}}\n/** Registers the client methods of service `{}` with `impl`, in `handlers` or a new registry. */\n\
+      "}}\n\n/** Registers the client methods of service `{}` with `impl`, in `handlers` or a new registry. */\n\
        export function {function}(impl: {interface}, handlers: Handlers = new Handlers()): Handlers {{\n  return \
        handlers",
       service.name()

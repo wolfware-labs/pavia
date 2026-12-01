@@ -235,6 +235,7 @@ export interface _2faHandlers {
   delete(context: NotifyContext): void | Promise<void>;
   static(context: CallContext): void | Promise<void>;
 }
+
 /** Registers the client methods of service `_2fa` with `impl`, in `handlers` or a new registry. */
 export function register_2faHandlers(impl: _2faHandlers, handlers: Handlers = new Handlers()): Handlers {
   return handlers
@@ -261,6 +262,7 @@ export class FeedClient {
 export interface PromptsHandlers {
   show(context: NotifyContext): void | Promise<void>;
 }
+
 /** Registers the client methods of service `prompts` with `impl`, in `handlers` or a new registry. */
 export function registerPromptsHandlers(impl: PromptsHandlers, handlers: Handlers = new Handlers()): Handlers {
   return handlers

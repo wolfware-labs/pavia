@@ -123,6 +123,7 @@ export interface ChatHandlers {
   confirm(prompt: string, context: CallContext): boolean | Promise<boolean>;
   systemNotice(text: string, context: NotifyContext): void | Promise<void>;
 }
+
 /** Registers the client methods of service `chat` with `impl`, in `handlers` or a new registry. */
 export function registerChatHandlers(impl: ChatHandlers, handlers: Handlers = new Handlers()): Handlers {
   return handlers
