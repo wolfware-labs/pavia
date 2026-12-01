@@ -5,9 +5,9 @@
 //! the result borrow from the input.
 
 use super::Value;
+use super::write::{NEGATIVE, Out, SIMPLE, Sink};
 use minicbor::Decoder;
 use minicbor::data::Type;
-use std::borrow::Cow;
 use std::collections::HashSet;
 use thiserror::Error;
 
@@ -37,8 +37,9 @@ pub enum DecodeError {
   #[error("header is not well-formed CBOR")]
   Malformed,
   /// One map, the header or one inside it, has the same key twice. Integer, text and byte string
-  /// keys compare by value, whatever width encodes them; other keys compare by their encoded
-  /// bytes.
+  /// keys compare by value, whatever width encodes them; other keys compare by the bytes a data
+  /// section's `cbor` encoder writes for them (§12.3), so 1.0 as a half and as a single float is
+  /// one key.
   #[error("header has a duplicate key")]
   DuplicateKey,
   /// A CBOR tag (major type 6), anywhere in the header.
@@ -84,7 +85,7 @@ impl Default for HeaderLimits {
 
 /// A map key as the decoders compare keys to find one twice ([`DecodeError::DuplicateKey`]):
 /// integers, text and byte strings by value, whatever width or chunks encode them, and any other
-/// key by its encoded bytes, as received in a header and in core deterministic encoding in a data
+/// key by the bytes a data section's `cbor` encoder writes for it (§12.3), in a header as in a data
 /// section.
 #[derive(Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub(crate) enum Key<'a> {
@@ -92,7 +93,7 @@ pub(crate) enum Key<'a> {
   Negative(u64),
   Text(&'a str),
   Bytes(&'a [u8]),
-  Raw(Cow<'a, [u8]>),
+  Raw(Vec<u8>),
 }
 
 /// Decodes the header section `header` within `limits`.
@@ -145,10 +146,8 @@ fn walk_map<'a>(
   let mut keys = HashSet::new();
   let mut entries = Vec::with_capacity(capacity_hint(decoder, length));
   for _ in 0..length {
-    let start = decoder.position();
     let key = walk_value(decoder, current_depth, max_depth)?;
-    let raw_key = decoder.input().get(start..decoder.position()).ok_or(DecodeError::Malformed)?;
-    if !keys.insert(key_of(&key, raw_key)) {
+    if !keys.insert(key_of(&key)) {
       return Err(DecodeError::DuplicateKey);
     }
 
@@ -159,13 +158,46 @@ fn walk_map<'a>(
   Ok(entries)
 }
 
-fn key_of<'a>(key: &Value<'a>, raw_key: &'a [u8]) -> Key<'a> {
+fn key_of<'a>(key: &Value<'a>) -> Key<'a> {
   match *key {
     Value::Unsigned(n) => Key::Unsigned(n),
     Value::Negative(n) => Key::Negative(n),
     Value::Text(text) => Key::Text(text),
     Value::Bytes(bytes) => Key::Bytes(bytes),
-    _ => Key::Raw(Cow::Borrowed(raw_key)),
+    _ => {
+      let mut encoded = Vec::new();
+      write_in_order(key, &mut Out(&mut encoded));
+      Key::Raw(encoded)
+    }
+  }
+}
+
+/// Writes `value` as the `cbor` codec of data sections writes an item (§12.3): the shortest
+/// forms, and the entries of each map in the order held.
+fn write_in_order(value: &Value<'_>, sink: &mut impl Sink) {
+  match *value {
+    Value::Unsigned(n) => sink.uint(n),
+    Value::Negative(n) => sink.head(NEGATIVE, n),
+    Value::Bytes(bytes) => sink.bytes(bytes),
+    Value::Text(text) => sink.text(text),
+    Value::Array(ref items) => {
+      sink.array(items.len() as u64);
+      for item in items {
+        write_in_order(item, sink);
+      }
+    }
+    Value::Map(ref entries) => {
+      sink.map(entries.len() as u64);
+      for (key, value) in entries {
+        write_in_order(key, sink);
+        write_in_order(value, sink);
+      }
+    }
+    Value::Bool(b) => sink.bool(b),
+    Value::Null => sink.null(),
+    Value::Undefined => sink.undefined(),
+    Value::Simple(n) => sink.head(SIMPLE, u64::from(n)),
+    Value::Float(x) => sink.float(x),
   }
 }
 
@@ -479,6 +511,23 @@ mod tests {
   fn rejects_duplicate_raw_key() {
     let result = decode(&[0xa2, 0xf5, 0x00, 0xf5, 0x00], &HeaderLimits::default());
     assert_matches!(result, Err(DecodeError::DuplicateKey));
+  }
+
+  #[test]
+  fn rejects_one_float_key_in_two_widths() {
+    let half_and_single = [0xa2, 0xf9, 0x3c, 0x00, 0x00, 0xfa, 0x3f, 0x80, 0x00, 0x00, 0x01];
+    assert_matches!(
+      decode(&half_and_single, &HeaderLimits::default()),
+      Err(DecodeError::DuplicateKey)
+    );
+  }
+
+  #[test]
+  fn compares_map_keys_with_their_entries_in_the_order_held() {
+    let reordered = [0xa2, 0xa2, 0x01, 0x00, 0x02, 0x00, 0x00, 0xa2, 0x02, 0x00, 0x01, 0x00, 0x01];
+    assert_matches!(decode(&reordered, &HeaderLimits::default()), Ok(Some(_)));
+    let zeros = [0xa2, 0xf9, 0x00, 0x00, 0x00, 0xf9, 0x80, 0x00, 0x01];
+    assert_matches!(decode(&zeros, &HeaderLimits::default()), Ok(Some(_)));
   }
 
   #[test]

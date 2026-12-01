@@ -289,9 +289,12 @@ describe("header sections", () => {
     }
   });
 
-  it("treats non-integer duplicate keys by their encoded bytes", () => {
+  it("compares keys of other kinds by the bytes a data section writes for them", () => {
     expect(protocolError(() => decodeHeader(hexToBytes("a2 f5 00 f5 01"))).reason).toBe("duplicate_key");
-    expect(decodeHeader(hexToBytes("a2 f9 3c 00 00 fa 3f 80 00 00 01"))).toHaveLength(2);
+    const halfAndSingle = hexToBytes("a2 f9 3c 00 00 fa 3f 80 00 00 01");
+    expect(protocolError(() => decodeHeader(halfAndSingle)).reason).toBe("duplicate_key");
+    expect(decodeHeader(hexToBytes("a2 a2 01 00 02 00 00 a2 02 00 01 00 01"))).toHaveLength(2);
+    expect(decodeHeader(hexToBytes("a2 f9 00 00 00 f9 80 00 01"))).toHaveLength(2);
   });
 
   it("keeps keys of different kinds apart and finds duplicates within each kind", () => {

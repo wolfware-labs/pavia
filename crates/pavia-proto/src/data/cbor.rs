@@ -5,8 +5,6 @@
 //! through the header layer's [`Sink`], after [`check`] has refused the reserved simple values and
 //! maps with a key twice.
 
-use std::borrow::Cow;
-
 use bytes::BufMut;
 use minicbor::Decoder;
 use minicbor::data::Type;
@@ -273,7 +271,7 @@ fn key_of(key: &Value) -> Key<'_> {
       ENCODED_KEYS.with(|n| n.set(n.get() + 1));
       let mut encoded = Vec::new();
       write(other, &mut Out(&mut encoded));
-      Key::Raw(Cow::Owned(encoded))
+      Key::Raw(encoded)
     }
   }
 }

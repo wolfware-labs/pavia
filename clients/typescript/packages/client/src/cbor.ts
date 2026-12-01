@@ -439,9 +439,9 @@ class Reader {
   }
 
   /**
-   * Reads a map of definite length, refusing a key twice: in a header a key that is not an
-   * integer, text or a byte string compares by the bytes received, in a data section as
-   * {@link repeatsDataKey} compares it.
+   * Reads a map of definite length, refusing a key twice: a key that is not an integer, text or a
+   * byte string compares by the bytes a data section writes for it, in a header as in a data
+   * section (spec 12.3).
    */
   map(depth: number, tags = 0): CborMap {
     const length = this.head();
@@ -453,9 +453,8 @@ class Reader {
     }
     const seen = new KeySet();
     for (let i = 0n; i < length; i++) {
-      const start = this.pos;
       const key = this.value(depth, tags);
-      if (!seen.addReceived(key, this.bytes, start, this.pos)) throw this.fail("duplicate_key");
+      if (!seen.addEncoded(key)) throw this.fail("duplicate_key");
       entries.push([key, this.value(depth, tags)]);
     }
     return entries;
@@ -661,19 +660,14 @@ const RAW_KEY = 4;
 
 /**
  * The keys of one map, to find one twice: integers, text and byte strings by value, whatever width
- * or chunks encode them, and any other key by bytes the caller picks. Each key is a group and an id
- * in that group; the first {@link PAIRWISE_KEYS} are compared one by one, the rest through a set per
- * group.
+ * or chunks encode them, and any other key by the bytes a data section writes for it. Each key is a
+ * group and an id in that group; the first {@link PAIRWISE_KEYS} are compared one by one, the rest
+ * through a set per group.
  */
 class KeySet {
   private readonly groups: number[] = [];
   private readonly ids: (bigint | string)[] = [];
   private sets: (Set<bigint | string> | undefined)[] | undefined;
-
-  /** Adds `key`, read from `bytes` at `start` to `end`; false when the map already holds it. */
-  addReceived(key: CborItem, bytes: Uint8Array, start: number, end: number): boolean {
-    return this.add(groupOf(key), idOf(key) ?? byteString(bytes.subarray(start, end)));
-  }
 
   /** Adds `key`, comparing it by the bytes a data section writes for it; false when the map already holds it. */
   addEncoded(key: CborItem): boolean {
