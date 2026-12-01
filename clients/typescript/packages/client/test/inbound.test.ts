@@ -358,7 +358,7 @@ describe("inbound calls", () => {
     ]);
   });
 
-  it("answers INTERNAL for undefined from a result that is not unit, and for a unit result of another value", async () => {
+  it("answers INTERNAL for undefined from a non-unit result, and for a unit result of another value", async () => {
     const handlers = new Handlers()
       .call(CONFIRM, () => undefined)
       .call({ ...CONFIRM, method: "chat/leave", returns: "unit" }, () => 0);

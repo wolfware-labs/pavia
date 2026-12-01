@@ -98,7 +98,8 @@ describe("codec vectors", () => {
       it(`${file.group}#${c.id}`, () => {
         const hasBytes = c.cbor !== undefined || c.json !== undefined;
         if (c.direction === "encode") {
-          expect([c.value !== undefined, c.error?.codec, hasBytes], "unknown case shape").toEqual([true, "json", false]);
+          const shape = [c.value !== undefined, c.error?.codec, hasBytes];
+          expect(shape, "unknown case shape").toEqual([true, "json", false]);
           const item = typed(c.type, types, parse(c.value as string));
           expect(encodeError(() => encodeData(c.type, types, item, "json")).kind).toBe("not_json");
           return;

@@ -818,5 +818,7 @@ fn formats_unit_types_for_debugging() {
     ("Nothing".into(), Definition::Alias(Type::Primitive(Primitive::Unit))),
     ("Still".into(), Definition::Alias(reference("Nothing"))),
   ]));
-  assert!(!format!("{:?}", manifest.unit_types()).is_empty());
+  let printed = format!("{:?}", manifest.unit_types());
+  assert!(printed.starts_with("UnitTypes"), "{printed}");
+  assert!(printed.contains("\"Still\""), "{printed}");
 }

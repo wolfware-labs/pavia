@@ -99,7 +99,8 @@ describe("codec vectors", () => {
       const hasBytes = c.cbor !== undefined || c.json !== undefined;
       if (c.direction === "encode" && hasValue && hasError && !hasBytes) {
         const value = parse(c.value as string);
-        expect(() => render(c.type as string | Json, value, types), "json oracle writes a value with no json form").toThrow();
+        const written = () => render(c.type as string | Json, value, types);
+        expect(written, "json oracle writes a value with no json form").toThrow();
         return;
       }
       const decodeError = c.direction === "decode" && !hasValue && hasError;

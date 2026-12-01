@@ -1,9 +1,10 @@
 /**
  * Benchmarks of the client as callee (spec 8.8, 9.1), run with `pnpm run bench`: a server CALL
  * dispatched to a synchronous handler (decode the arguments, run, encode RESULT), one whose unit
- * result the handler leaves undefined (answered null by the runtime), one whose handler throws a StatusError (answered with ERROR through `errorFrame`), a CALL whose handler waits on
- * its signal stopped by CANCEL or by its deadline (answered CANCELLED or DEADLINE_EXCEEDED once the
- * handler settles), a CALL whose deadline passes before its deferred handler start (answered
+ * result the handler leaves undefined (answered null by the runtime), one whose handler throws a
+ * StatusError (answered with ERROR through `errorFrame`), a CALL whose handler waits on its signal
+ * stopped by CANCEL or by its deadline (answered CANCELLED or DEADLINE_EXCEEDED once the handler
+ * settles), a CALL whose deadline passes before its deferred handler start (answered
  * DEADLINE_EXCEEDED, the handler never run), a CALL to an unregistered method (refused
  * UNIMPLEMENTED before dispatch), one whose handler lets through the refusal of a call it makes
  * (answered the generic INTERNAL), a NOTIFY run through the lane queue, one with 64 metadata
