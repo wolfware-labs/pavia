@@ -874,6 +874,20 @@
       "cbor": "62 c3 28"
     },
     {
+      "id": "any-cbor-invalid-utf8",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Text inside an any value must be valid UTF-8 too.",
+      "type": "any",
+      "direction": "decode",
+      "error": {
+        "codec": "cbor",
+        "reason": "invalid UTF-8"
+      },
+      "cbor": "62 c3 28"
+    },
+    {
       "id": "any-json-encode-bytes",
       "spec": [
         "12.3"
