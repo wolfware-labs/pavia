@@ -54,7 +54,7 @@ mod encode;
 mod write;
 
 pub use self::decode::DEPTH_CEILING;
-pub(crate) use self::decode::capped;
+pub(crate) use self::decode::{Key, capped};
 pub use self::write::{Measure, Out, Sink};
 pub(crate) use self::write::{NEGATIVE, SIMPLE, TAG};
 #[cfg_attr(

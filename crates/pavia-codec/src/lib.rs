@@ -148,7 +148,8 @@ pub enum Problem {
   /// A CBOR tag the type does not declare: only `timestamp` (1) and `uuid` (37) carry one.
   #[error("tag {0} is not the type's tag")]
   Tag(u64),
-  /// A struct or `map` key that appears twice.
+  /// A struct or `map` key that appears twice in a value to encode. A data section with a key
+  /// twice is refused before typing, as [`Problem::Decode`].
   #[error("key {0:?} appears twice")]
   DuplicateKey(String),
   /// A struct value without a field that is not optional.

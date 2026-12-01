@@ -153,8 +153,9 @@ pub enum DecodeError {
   /// A `json` data section that is not valid UTF-8 (§12.3).
   #[error("json data section is not valid UTF-8")]
   InvalidUtf8,
-  /// A `json` object with the same key twice (§12.3).
-  #[error("json object has a duplicate key")]
+  /// A `json` object with the same key twice, or a `cbor` map with two keys of the same value or
+  /// encoding, at any depth (§12.3, RFC 8949 §5.6).
+  #[error("data section has a duplicate map key")]
   DuplicateKey,
 }
 
@@ -174,6 +175,10 @@ pub enum EncodeError {
   /// arrays and maps or in tags on a path, which no decoder reads.
   #[error("value nests deeper than the peer accepts")]
   TooDeep,
+  /// A `cbor` map with two keys of the same encoding (§12.3, RFC 8949 §5.6). `json` reports a
+  /// repeated key as [`NotJson`](Self::NotJson).
+  #[error("map has the same key twice")]
+  DuplicateKey,
 }
 
 /// Decodes one data section in `codec`, within `limits`.
@@ -210,7 +215,8 @@ pub fn check(value: &Value, codec: Codec) -> Result<(), EncodeError> {
 /// # Errors
 ///
 /// Returns [`EncodeError::TooDeep`] for a value past [`DEPTH_CEILING`],
-/// [`EncodeError::ReservedSimpleValue`] for a simple value from 20 to 31, and
+/// [`EncodeError::ReservedSimpleValue`] for a simple value from 20 to 31,
+/// [`EncodeError::DuplicateKey`] for a `cbor` map with two keys of one encoding, and
 /// [`EncodeError::NotJson`] for a `json` value with no JSON form. The errors come in walk order: a
 /// value past the ceiling that has a form problem met earlier in the walk gets that error instead
 /// of `TooDeep`. It is refused either way, and nothing is written to `out` in any case.

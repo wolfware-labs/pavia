@@ -181,6 +181,119 @@ fn rejects_cbor_that_is_not_exactly_one_item() {
 }
 
 #[test]
+fn rejects_a_cbor_map_with_a_key_twice_at_any_depth_and_in_any_encoding() {
+  for input in [
+    "a2 61 61 01 61 61 02",
+    "81 a2 61 61 01 61 61 02",
+    "bf 61 61 01 61 61 02 ff",
+    "a2 61 61 01 78 01 61 02",
+    "a2 7f 61 61 ff 01 61 61 02",
+    "a2 01 01 18 01 02",
+    "a2 20 01 38 00 02",
+    "a2 42 01 02 01 5f 41 01 41 02 ff 02",
+    "a2 81 01 01 9f 01 ff 02",
+    "a2 f9 3c 00 01 fa 3f 80 00 00 02",
+    "a2 c1 01 01 c1 18 01 02",
+    "a2 f6 01 f6 02",
+    "a1 61 6b a2 a1 61 61 01 01 a1 61 61 01 02",
+  ] {
+    assert_eq!(decode(&hex(input), Codec::Cbor), Err(DecodeError::DuplicateKey), "{input}");
+  }
+  for input in [
+    "a2 01 01 f9 3c 00 02",
+    "a2 61 61 01 41 61 02",
+    "a2 01 01 21 02",
+    "a2 f9 00 00 01 f9 80 00 02",
+    "a2 80 01 a0 02",
+    "a2 c1 01 01 c2 01 02",
+  ] {
+    assert!(decode(&hex(input), Codec::Cbor).is_ok(), "{input}");
+  }
+}
+
+fn keys_of_every_kind(count: u64) -> Vec<Value> {
+  (0..count)
+    .map(|index| match index % 6 {
+      0 => text(format!("k{index}")),
+      1 => Value::Unsigned(index),
+      2 => Value::Negative(index),
+      3 => Value::Bytes(index.to_be_bytes().to_vec()),
+      4 => Value::Array(vec![Value::Unsigned(index)]),
+      _ => Value::Float(index as f64 + 0.5),
+    })
+    .collect()
+}
+
+#[test]
+fn finds_a_key_twice_in_small_and_large_maps_wherever_it_repeats() {
+  for count in [2, 16, 17, 40] {
+    let keys = keys_of_every_kind(count);
+    let entries = |keys: &[Value]| Value::Map(keys.iter().map(|key| (key.clone(), Value::Null)).collect());
+    assert_eq!(check(&entries(&keys), Codec::Cbor), Ok(()), "{count} distinct keys");
+    let distinct = encoded(&entries(&keys), Codec::Cbor);
+    assert!(decode(&distinct, Codec::Cbor).is_ok(), "{count} distinct keys");
+    for (first, second) in [(0, count as usize - 1), (count as usize - 1, 0), (count as usize / 2, 1)] {
+      if first == second {
+        continue;
+      }
+      let mut repeated = keys.clone();
+      repeated[second] = repeated[first].clone();
+      let value = entries(&repeated);
+      assert_eq!(
+        check(&value, Codec::Cbor),
+        Err(EncodeError::DuplicateKey),
+        "{count}: {first} at {second}"
+      );
+      let mut bytes = Vec::new();
+      crate::wire::header::Sink::map(&mut crate::wire::header::Out(&mut bytes), count);
+      for key in &repeated {
+        bytes.extend(encoded(key, Codec::Cbor));
+        bytes.push(0xf6);
+      }
+      assert_eq!(
+        decode(&bytes, Codec::Cbor),
+        Err(DecodeError::DuplicateKey),
+        "{count}: {first} at {second}"
+      );
+    }
+  }
+}
+
+#[test]
+fn refuses_to_write_a_cbor_map_with_two_keys_of_one_encoding() {
+  let twice = |key: Value| Value::Map(vec![(key.clone(), Value::Unsigned(1)), (key, Value::Unsigned(2))]);
+  for value in [
+    twice(text("a")),
+    twice(Value::Unsigned(1)),
+    twice(Value::Negative(0)),
+    twice(Value::Bytes(vec![1])),
+    twice(Value::Array(vec![Value::Unsigned(1)])),
+    twice(Value::Float(1.5)),
+    twice(Value::Null),
+    Value::Array(vec![twice(Value::Tag(1, Box::new(Value::Unsigned(0))))]),
+    Value::Map(vec![(twice(text("a")), Value::Null)]),
+  ] {
+    let mut out = Vec::new();
+    assert_eq!(
+      encode(&value, Codec::Cbor, &mut out),
+      Err(EncodeError::DuplicateKey),
+      "{value:?}"
+    );
+    assert_eq!(check(&value, Codec::Cbor), Err(EncodeError::DuplicateKey), "{value:?}");
+    assert!(out.is_empty());
+  }
+  let distinct = Value::Map(vec![
+    (Value::Unsigned(1), Value::Null),
+    (Value::Float(1.0), Value::Null),
+    (Value::Float(0.0), Value::Null),
+    (Value::Float(-0.0), Value::Null),
+    (text("a"), Value::Null),
+    (Value::Bytes(b"a".to_vec()), Value::Null),
+  ]);
+  assert_eq!(check(&distinct, Codec::Cbor), Ok(()));
+}
+
+#[test]
 fn refuses_values_a_codec_cannot_carry() {
   for value in [
     Value::Bytes(vec![1]),
@@ -550,7 +663,19 @@ fn any_cbor_value() -> impl Strategy<Value = Value> {
   leaf.prop_recursive(4, 32, 4, |inner| {
     prop_oneof![
       prop::collection::vec(inner.clone(), 0..4).prop_map(Value::Array),
-      prop::collection::vec((inner.clone(), inner.clone()), 0..4).prop_map(Value::Map),
+      prop::collection::vec((inner.clone(), inner.clone()), 0..4).prop_map(|entries| {
+        let mut keys = Vec::new();
+        Value::Map(
+          entries
+            .into_iter()
+            .filter(|(key, _)| {
+              let fresh = !keys.contains(key);
+              keys.push(key.clone());
+              fresh
+            })
+            .collect(),
+        )
+      }),
       (any::<u64>(), inner).prop_map(|(tag, item)| Value::Tag(tag, Box::new(item))),
     ]
   })

@@ -7,6 +7,7 @@
 use super::Value;
 use minicbor::Decoder;
 use minicbor::data::Type;
+use std::borrow::Cow;
 use std::collections::HashSet;
 use thiserror::Error;
 
@@ -81,13 +82,17 @@ impl Default for HeaderLimits {
   }
 }
 
-#[derive(Debug, Eq, PartialEq, Hash)]
-enum Key<'a> {
+/// A map key as the decoders compare keys to find one twice ([`DecodeError::DuplicateKey`]):
+/// integers, text and byte strings by value, whatever width or chunks encode them, and any other
+/// key by its encoded bytes, as received in a header and in core deterministic encoding in a data
+/// section.
+#[derive(Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub(crate) enum Key<'a> {
   Unsigned(u64),
   Negative(u64),
   Text(&'a str),
   Bytes(&'a [u8]),
-  Raw(&'a [u8]),
+  Raw(Cow<'a, [u8]>),
 }
 
 /// Decodes the header section `header` within `limits`.
@@ -160,7 +165,7 @@ fn key_of<'a>(key: &Value<'a>, raw_key: &'a [u8]) -> Key<'a> {
     Value::Negative(n) => Key::Negative(n),
     Value::Text(text) => Key::Text(text),
     Value::Bytes(bytes) => Key::Bytes(bytes),
-    _ => Key::Raw(raw_key),
+    _ => Key::Raw(Cow::Borrowed(raw_key)),
   }
 }
 

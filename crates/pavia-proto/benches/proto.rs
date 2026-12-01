@@ -1,5 +1,7 @@
 //! Benchmarks of the public API: the data-section codecs (§5.5) on a 100-item value, `cbor`
-//! decoding of 100 items each under tag runs split around an array (§12.3), and the depth
+//! decoding of 100 items each under tag runs split around an array (§12.3), `cbor` decoding and
+//! encoding of one map of 100 entries with keys of every kind the duplicate-key check compares
+//! (§12.3), and the depth
 //! check a server runs on it before sending it (§12.3), a server session handling the minimal
 //! WebSocket HELLO vector (§7.1), answering it with WELCOME (§7.2), and answering the unary CALL
 //! vector with RESULT (§8.2, §8.4), taking a CALL tracked as a client stream with its ITEMs and END
@@ -112,6 +114,43 @@ fn data_decode_tags(c: &mut Criterion) {
   assert_eq!(data::decode(&encoded, Codec::Cbor, &limits).as_ref(), Ok(&value));
   c.bench_function("data/decode/cbor_tags", |b| {
     b.iter(|| data::decode(black_box(&encoded), Codec::Cbor, &limits).expect("the bytes decode"));
+  });
+}
+
+/// One map of 100 entries whose keys take turns as text, an unsigned integer, a byte string and a
+/// one-item array, so the duplicate-key check (§12.3) meets every kind of key it compares.
+fn mixed_key_map() -> Value {
+  Value::Map(
+    (0..100_u64)
+      .map(|index| {
+        let key = match index % 4 {
+          0 => Value::Text(format!("field-{index:03}")),
+          1 => Value::Unsigned(index),
+          2 => Value::Bytes(index.to_be_bytes().to_vec()),
+          _ => Value::Array(vec![Value::Unsigned(index)]),
+        };
+        (key, Value::Unsigned(index))
+      })
+      .collect(),
+  )
+}
+
+fn data_decode_map(c: &mut Criterion) {
+  let value = mixed_key_map();
+  let limits = ValidConfig::default().data_limits();
+  let mut encoded = Vec::new();
+  data::encode(&value, Codec::Cbor, &mut encoded).expect("the value encodes");
+  assert_eq!(encoded.len(), 766, "the input of the client's data/decode/cbor_map_any");
+  assert_eq!(data::decode(&encoded, Codec::Cbor, &limits).as_ref(), Ok(&value));
+  c.bench_function("data/decode/cbor_map_any", |b| {
+    b.iter(|| data::decode(black_box(&encoded), Codec::Cbor, &limits).expect("the bytes decode"));
+  });
+  c.bench_function("data/encode/cbor_map_any", |b| {
+    b.iter(|| {
+      let mut out = Vec::with_capacity(encoded.len());
+      data::encode(black_box(&value), Codec::Cbor, &mut out).expect("the value encodes");
+      out
+    });
   });
 }
 
@@ -364,6 +403,7 @@ criterion_group!(
   benches,
   data_codecs,
   data_decode_tags,
+  data_decode_map,
   data_admits,
   session_hello,
   session_welcome,

@@ -619,7 +619,7 @@ fn leaves_out_an_optional_field_given_as_null() {
 }
 
 #[test]
-fn names_a_key_that_appears_twice() {
+fn refuses_a_key_that_appears_twice_before_typing_in_either_codec() {
   assert_eq!(
     decode_problem(&reference("Message"), br#"{"id":1,"id":2,"tags":[]}"#, Codec::Json),
     ("$".into(), Problem::Decode(DecodeError::DuplicateKey))
@@ -630,7 +630,7 @@ fn names_a_key_that_appears_twice() {
       &[0xa2, 0x62, b'i', b'd', 0x01, 0x62, b'i', b'd', 0x02],
       Codec::Cbor
     ),
-    ("$".into(), Problem::DuplicateKey("id".into()))
+    ("$".into(), Problem::Decode(DecodeError::DuplicateKey))
   );
   assert_eq!(
     decode_problem(
@@ -638,7 +638,7 @@ fn names_a_key_that_appears_twice() {
       &[0xa2, 0x61, b'a', 0x01, 0x61, b'a', 0x02],
       Codec::Cbor
     ),
-    ("$".into(), Problem::DuplicateKey("a".into()))
+    ("$".into(), Problem::Decode(DecodeError::DuplicateKey))
   );
 }
 

@@ -1,15 +1,18 @@
 //! The `cbor` codec of data sections (§12.3). [`decode`] reads any valid encoding, indefinite
 //! lengths included, counting the arrays and maps and, apart, the tags along each path from the
-//! root against `max_depth`, and refusing a declared length the remaining bytes cannot hold before
-//! it allocates; [`encode`] writes the shortest forms
-//! through the header layer's [`Sink`], after [`check`] has refused the reserved simple values.
+//! root against `max_depth`, refusing a declared length the remaining bytes cannot hold before
+//! it allocates, and refusing a map with a key twice; [`encode`] writes the shortest forms
+//! through the header layer's [`Sink`], after [`check`] has refused the reserved simple values and
+//! maps with a key twice.
+
+use std::borrow::Cow;
 
 use bytes::BufMut;
 use minicbor::Decoder;
 use minicbor::data::Type;
 
 use super::{DecodeError, EncodeError, Value};
-use crate::wire::header::{NEGATIVE, Out, SIMPLE, Sink, TAG};
+use crate::wire::header::{Key, NEGATIVE, Out, SIMPLE, Sink, TAG};
 
 const BREAK: u8 = 0xff;
 const MAX_PREALLOCATED: u64 = 1024;
@@ -99,6 +102,9 @@ fn item(decoder: &mut Decoder<'_>, parent: Path, max_depth: usize) -> Result<Val
         let value = item(decoder, depth, max_depth)?;
         entries.push((key, value));
       }
+      if repeats_a_key(&entries) {
+        return Err(DecodeError::DuplicateKey);
+      }
       Ok(Value::Map(entries))
     }
     Type::Tag => tagged(decoder, parent, max_depth),
@@ -164,8 +170,9 @@ fn capacity_for(decoder: &Decoder<'_>, length: Option<u64>, bytes_per_item: u64)
   Ok(usize::try_from(length.min(MAX_PREALLOCATED)).unwrap_or(0))
 }
 
-/// Refuses a reserved simple value, and a value past `max_depth` in arrays and maps or in tags on a
-/// path, as [`decode`] counts them, in one walk that stops at the first level past the limit.
+/// Refuses a reserved simple value, a map with a key twice, and a value past `max_depth` in arrays
+/// and maps or in tags on a path, as [`decode`] counts them, in one walk that stops at the first
+/// level past the limit.
 pub(super) fn check(value: &Value, max_depth: usize) -> Result<(), EncodeError> {
   check_at(value, Path::default(), max_depth)
 }
@@ -183,7 +190,12 @@ fn check_at(value: &Value, path: Path, max_depth: usize) -> Result<(), EncodeErr
       entries.iter().try_for_each(|(key, value)| {
         check_at(key, inner, max_depth)?;
         check_at(value, inner, max_depth)
-      })
+      })?;
+      if repeats_a_key(entries) {
+        Err(EncodeError::DuplicateKey)
+      } else {
+        Ok(())
+      }
     }
     Value::Tag(_, item) if path.tags < max_depth => check_at(
       item,
@@ -195,6 +207,55 @@ fn check_at(value: &Value, path: Path, max_depth: usize) -> Result<(), EncodeErr
     ),
     Value::Tag(..) => Err(EncodeError::TooDeep),
     _ => Ok(()),
+  }
+}
+
+/// Whether two keys of `entries` are one [`Key`], compared as the header decoder compares them;
+/// a key that is not an integer, text or a byte string compares by the bytes [`write()`] gives it,
+/// so two encodings of one item are one key whichever the decoder received.
+///
+/// A map of up to [`PAIRWISE_KEYS`] entries compares each pair of keys in place; a larger one sorts
+/// its keys and compares neighbours. Both allocate only for keys that compare by their bytes. A
+/// `HashSet` per map, as the header decoder keeps, made `data/encode/cbor` 168% and
+/// `data/decode/cbor` 42% slower than with no check, on maps of 6 keys; this way they are 16% and
+/// 5% slower.
+fn repeats_a_key(entries: &[(Value, Value)]) -> bool {
+  if entries.len() <= PAIRWISE_KEYS {
+    return entries
+      .iter()
+      .enumerate()
+      .any(|(index, (key, _))| entries[..index].iter().any(|(earlier, _)| same_key(earlier, key)));
+  }
+  let mut keys: Vec<Key<'_>> = entries.iter().map(|(key, _)| key_of(key)).collect();
+  keys.sort_unstable();
+  keys.windows(2).any(|pair| pair[0] == pair[1])
+}
+
+/// The most entries [`repeats_a_key`] compares pair by pair, 120 comparisons at most.
+const PAIRWISE_KEYS: usize = 16;
+
+fn same_key(a: &Value, b: &Value) -> bool {
+  match (a, b) {
+    (Value::Unsigned(x), Value::Unsigned(y)) | (Value::Negative(x), Value::Negative(y)) => x == y,
+    (Value::Text(x), Value::Text(y)) => x == y,
+    (Value::Bytes(x), Value::Bytes(y)) => x == y,
+    (Value::Unsigned(_) | Value::Negative(_) | Value::Text(_) | Value::Bytes(_), _)
+    | (_, Value::Unsigned(_) | Value::Negative(_) | Value::Text(_) | Value::Bytes(_)) => false,
+    _ => key_of(a) == key_of(b),
+  }
+}
+
+fn key_of(key: &Value) -> Key<'_> {
+  match key {
+    Value::Unsigned(n) => Key::Unsigned(*n),
+    Value::Negative(n) => Key::Negative(*n),
+    Value::Text(text) => Key::Text(text),
+    Value::Bytes(bytes) => Key::Bytes(bytes),
+    other => {
+      let mut encoded = Vec::new();
+      write(other, &mut Out(&mut encoded));
+      Key::Raw(Cow::Owned(encoded))
+    }
   }
 }
 

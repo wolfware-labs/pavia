@@ -164,7 +164,7 @@ fn codec_vectors_match_their_cbor_and_json() {
         ("encode", true, true) if !bytes => {
           let value = str_field(case, "value");
           match case["error"]["codec"].as_str() {
-            Some("cbor") => assert_no_cbor_form(value, &ctx),
+            Some("cbor") => assert_no_cbor_form(case["error"]["reason"].as_str(), value, &ctx),
             Some("json") => assert_no_json_form(&case["type"], value, types, &ctx),
             other => panic!("{ctx}: unknown encode codec {other:?}"),
           }
@@ -207,11 +207,32 @@ fn assert_no_json_form(ty: &Json, text: &str, types: &serde_json::Map<String, Js
   }
 }
 
-/// A `cbor` `encode` case: its value holds a simple value from 20 to 31, which has no CBOR form of
-/// its own (20 to 23 are false, true, null and undefined, and 24 to 31 are reserved).
-fn assert_no_cbor_form(text: &str, ctx: &str) {
+/// A `cbor` `encode` case: by its `reason`, its value holds a simple value from 20 to 31, which has
+/// no CBOR form of its own (20 to 23 are false, true, null and undefined, and 24 to 31 are
+/// reserved), or a map with one key twice, which no CBOR encoder writes (RFC 8949 §5.6).
+fn assert_no_cbor_form(reason: Option<&str>, text: &str, ctx: &str) {
   let d = diag::parse(text).unwrap_or_else(|e| panic!("{ctx}: {e} in {text:?}"));
-  assert!(holds_simple_without_cbor_form(&d), "{ctx}: the value has a cbor form");
+  let holds = match reason {
+    Some("reserved simple value") => holds_simple_without_cbor_form,
+    Some("duplicate key") => holds_duplicate_key,
+    other => panic!("{ctx}: unknown cbor encode reason {other:?}"),
+  };
+  assert!(holds(&d), "{ctx}: the value has a cbor form");
+}
+
+fn holds_duplicate_key(d: &Diag) -> bool {
+  match d {
+    Diag::Array(items) => items.iter().any(holds_duplicate_key),
+    Diag::Map { entries, .. } => {
+      entries
+        .iter()
+        .enumerate()
+        .any(|(i, (key, _))| entries[..i].iter().any(|(earlier, _)| earlier == key))
+        || entries.iter().any(|(k, v)| holds_duplicate_key(k) || holds_duplicate_key(v))
+    }
+    Diag::Tag(_, item) => holds_duplicate_key(item),
+    _ => false,
+  }
 }
 
 fn holds_simple_without_cbor_form(d: &Diag) -> bool {
@@ -228,11 +249,22 @@ fn holds_simple_without_cbor_form(d: &Diag) -> bool {
 
 #[test]
 fn a_cbor_encode_case_whose_value_has_a_cbor_form_fails() {
-  for text in ["false", "simple(19)", "[simple(32)]", "undefined"] {
-    let taken = std::panic::catch_unwind(|| assert_no_cbor_form(text, text));
-    assert!(taken.is_err(), "{text} passes as a value with no cbor form");
+  for (reason, text) in [
+    ("reserved simple value", "false"),
+    ("reserved simple value", "simple(19)"),
+    ("reserved simple value", "[simple(32)]"),
+    ("reserved simple value", "undefined"),
+    ("reserved simple value", "{\"a\": 1, \"a\": 2}"),
+    ("duplicate key", "{\"a\": 1, \"b\": 1}"),
+    ("duplicate key", "{1: 2, \"1\": 2}"),
+    ("duplicate key", "simple(20)"),
+    ("unknown", "simple(20)"),
+  ] {
+    let taken = std::panic::catch_unwind(|| assert_no_cbor_form(Some(reason), text, text));
+    assert!(taken.is_err(), "{text} passes as a value with no cbor form for {reason}");
   }
-  assert_no_cbor_form("[1, {2: 32(simple(20))}]", "nested");
+  assert_no_cbor_form(Some("reserved simple value"), "[1, {2: 32(simple(20))}]", "nested");
+  assert_no_cbor_form(Some("duplicate key"), "[1, {2: 32({[3]: 1, [3]: 2})}]", "nested");
 }
 
 #[test]
