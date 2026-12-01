@@ -718,9 +718,9 @@ impl<'f, 'm> Writer<'f, 'm> {
     if names.is_empty() {
       return String::new();
     }
-    let line = format!("import {{ {} }} from \"@pavia/client\";\n", names.join(", "));
-    if line.len() <= WIDTH + 1 {
-      line
+    let line = format!("import {{ {} }} from \"@pavia/client\";", names.join(", "));
+    if line.len() <= WIDTH {
+      format!("{line}\n")
     } else {
       format!("import {{\n  {},\n}} from \"@pavia/client\";\n", names.join(",\n  "))
     }
@@ -794,6 +794,8 @@ impl<'f, 'm> Writer<'f, 'm> {
   }
 
   /// The TypeScript type of the values of `ty`: as decoded, or, with `input`, as a sender writes them.
+  /// Every type it is asked for is written, so it records in `writes_any` that the module holds
+  /// `any`, which [`imports`](Self::imports) reads once the module is written.
   ///
   /// # Errors
   ///
