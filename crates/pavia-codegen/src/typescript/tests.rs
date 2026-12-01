@@ -53,7 +53,7 @@ fn maps_every_primitive() {
     (Primitive::Bytes, "Uint8Array"),
     (Primitive::Timestamp, "Date"),
     (Primitive::Uuid, "string"),
-    (Primitive::Any, "unknown"),
+    (Primitive::Any, "CborItem"),
   ];
   assert_eq!(expected.len(), Primitive::ALL.len());
   for (primitive, ts) in expected {
@@ -1110,4 +1110,54 @@ fn imports_only_the_context_and_signature_types_of_the_kinds_of_client_methods_a
     &code(&Manifest::new("app").service(calls)),
     "import { type CallContext, type CallSignature, Handlers, type Types } from \"@pavia/client\";",
   );
+}
+
+#[test]
+fn types_any_as_the_cbor_item_the_codec_takes_and_gives() {
+  let any = || prim(Primitive::Any);
+  let service = Service::new("s")
+    .server_method(Method::call("send", Call::unary(any())).param(Param::new("value", any())))
+    .server_method(Method::notify("put").param(Param::new("payload", reference("Payload"))))
+    .client_method(Method::call("ask", Call::unary(any())).param(Param::new("value", any())));
+  let manifest = Manifest::new("app").service(service).types(BTreeMap::from([
+    (
+      "Payload".into(),
+      Definition::Struct(Struct::new(vec![
+        Field::new("body", any()),
+        Field::new("status", reference("Status")),
+      ])),
+    ),
+    (
+      "Status".into(),
+      Definition::Enum(Enum::new(vec![Variant::unit("Idle")]).open()),
+    ),
+  ]));
+  let code = code(&manifest);
+  for line in [
+    "  type CborItem,",
+    "  body: CborItem;",
+    "  async send(value: CborItem, options?: CallOptions): Promise<CborItem> {",
+    "  put(payload: PayloadInput, options?: NotifyOptions): void {",
+    "  ask(value: CborItem, context: CallContext): CborItem | Promise<CborItem>;",
+    "    .call(CLIENT_CALLS[\"s/ask\"], (args, context) => impl.ask(args[0] as CborItem, context));",
+  ] {
+    has(&code, line);
+  }
+  assert!(!code.contains("unknown"), "{code}");
+}
+
+#[test]
+fn imports_the_cbor_item_type_only_where_the_module_writes_it() {
+  assert!(!code(&chat()).contains("CborItem"));
+  let streaming = Service::new("s")
+    .server_method(Method::notify("n"))
+    .client_method(Method::call("feed", Call::bidi(prim(Primitive::Any), prim(Primitive::Any))));
+  let code = code(&Manifest::new("app").service(streaming));
+  assert!(!code.contains("CborItem"), "{code}");
+}
+
+#[test]
+fn reserves_the_cbor_item_type_name() {
+  let alias = with_types(vec![("CborItem", Definition::Alias(prim(Primitive::U8)))]);
+  assert!(matches!(generate(&alias), Err(GenerateError::Reserved { name, .. }) if name == "CborItem"));
 }

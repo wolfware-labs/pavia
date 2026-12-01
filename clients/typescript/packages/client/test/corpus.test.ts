@@ -1,8 +1,17 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
-import { type CallContext, decodeData, type Frame, type Handlers, type NotifyContext } from "../src/index.js";
+import {
+  type CallContext,
+  type CborItem,
+  decodeData,
+  type Frame,
+  type Handlers,
+  type NotifyContext,
+} from "../src/index.js";
 import {
   type Holder,
   type HolderInput,
+  type Shapes,
+  type ShapesInput,
   type Status,
   type StatusInput,
   type _2faClient,
@@ -59,6 +68,10 @@ function corpusApp() {
     static(context) {
       seen.push(["static", context]);
     },
+    echo(value) {
+      seen.push(["echo", value]);
+      return value.kind === "text" ? { kind: "text", value: value.value.toUpperCase() } : value;
+    },
   };
   return { seen, handlers: register_2faHandlers(impl) };
 }
@@ -78,6 +91,7 @@ describe("the generated registration of the corpus", () => {
       ["_2fa/get", "notify"],
       ["_2fa/delete", "notify"],
       ["_2fa/static", "call"],
+      ["_2fa/echo", "call"],
     ]);
   });
 
@@ -118,11 +132,42 @@ describe("the generated registration of the corpus", () => {
     expect(seen).toEqual([["static", expect.objectContaining({ deadline: undefined })]]);
   });
 
+  it("answers a server CALL to a method that takes and returns any with the handler's CborItem", async () => {
+    const { seen, handlers } = corpusApp();
+    const { inbound, sent } = harness(handlers);
+    inbound.receive(1, call("_2fa/echo", ["any"], [{ kind: "text", value: "hi" }]));
+    await flush();
+    const [answer] = sent;
+    expect([sent.length, answer?.stream, answer?.frame.type]).toEqual([1, 1, "RESULT"]);
+    const frame = answer?.frame as Extract<Frame, { type: "RESULT" }>;
+    expect(decodeData("any", {}, frame.data, "cbor")).toEqual({ kind: "text", value: "HI" });
+    expect(seen).toEqual([["echo", { kind: "text", value: "hi" }]]);
+  });
+
+  it("types any as a CborItem both ways, so a plain value does not compile", () => {
+    expectTypeOf<Parameters<_2faHandlers["echo"]>[0]>().toEqualTypeOf<CborItem>();
+    expectTypeOf<ReturnType<_2faHandlers["echo"]>>().toEqualTypeOf<CborItem | Promise<CborItem>>();
+    expectTypeOf<Shapes["anything"]>().toEqualTypeOf<CborItem>();
+    expectTypeOf<ShapesInput["anything"]>().toEqualTypeOf<CborItem>();
+    const plain: Pick<_2faHandlers, "echo"> = {
+      // @ts-expect-error a number is not a CborItem
+      echo: () => 5,
+    };
+    expect(typeof plain.echo).toBe("function");
+  });
+
   it("adds a second service's methods to the registry it is given", () => {
     const { handlers } = corpusApp();
     const both = registerPromptsHandlers({ show: () => {} }, handlers);
     expect(both).toBe(handlers);
-    expect([...both.methods().keys()]).toEqual(["_2fa/new", "_2fa/get", "_2fa/delete", "_2fa/static", "prompts/show"]);
+    expect([...both.methods().keys()]).toEqual([
+      "_2fa/new",
+      "_2fa/get",
+      "_2fa/delete",
+      "_2fa/static",
+      "_2fa/echo",
+      "prompts/show",
+    ]);
   });
 
   it("refuses to register a service twice in one registry", () => {

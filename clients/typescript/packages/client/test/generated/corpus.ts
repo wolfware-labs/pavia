@@ -3,6 +3,7 @@ import {
   type CallContext,
   type CallOptions,
   type CallSignature,
+  type CborItem,
   type Connection,
   Handlers,
   type NotifyContext,
@@ -13,8 +14,8 @@ import {
 } from "@pavia/client";
 
 export const CONTRACT: Uint8Array = Uint8Array.from([
-  239, 24, 210, 13, 181, 200, 8, 81, 244, 138, 90, 61, 109, 35, 168, 164,
-  232, 51, 132, 33, 2, 84, 186, 145, 78, 11, 226, 19, 75, 226, 226, 161,
+  148, 196, 71, 152, 222, 85, 106, 37, 148, 49, 234, 64, 127, 25, 210, 30,
+  192, 222, 248, 61, 159, 247, 137, 20, 186, 57, 36, 105, 60, 139, 152, 57,
 ]);
 
 export type Chain = Holder;
@@ -52,7 +53,7 @@ export interface Shapes {
   at: Date;
   id: string;
   blob: Uint8Array;
-  anything: unknown;
+  anything: CborItem;
   nothing: null;
   maybe: number | null;
   gaps: (number | null)[];
@@ -73,7 +74,7 @@ export interface ShapesInput {
   at: Date;
   id: string;
   blob: Uint8Array;
-  anything: unknown;
+  anything: CborItem;
   nothing: null;
   maybe: number | null;
   gaps: (number | null)[];
@@ -147,6 +148,12 @@ const CLIENT_CALLS = {
     method: "_2fa/static",
     params: [],
     returns: "unit",
+    types: TYPES,
+  },
+  "_2fa/echo": {
+    method: "_2fa/echo",
+    params: ["any"],
+    returns: "any",
     types: TYPES,
   },
 } satisfies Record<string, CallSignature>;
@@ -234,6 +241,7 @@ export interface _2faHandlers {
   get(holder: Holder, context: NotifyContext): void | Promise<void>;
   delete(context: NotifyContext): void | Promise<void>;
   static(context: CallContext): void | Promise<void>;
+  echo(value: CborItem, context: CallContext): CborItem | Promise<CborItem>;
 }
 
 /** Registers the client methods of service `_2fa` with `impl`, in `handlers` or a new registry. */
@@ -242,7 +250,8 @@ export function register_2faHandlers(impl: _2faHandlers, handlers: Handlers = ne
     .call(CLIENT_CALLS["_2fa/new"], (args, context) => impl.new(args[0] as Status, context))
     .notify(CLIENT_NOTIFICATIONS["_2fa/get"], (args, context) => impl.get(args[0] as Holder, context))
     .notify(CLIENT_NOTIFICATIONS["_2fa/delete"], (_args, context) => impl.delete(context))
-    .call(CLIENT_CALLS["_2fa/static"], (_args, context) => Promise.resolve(impl.static(context)).then(() => null));
+    .call(CLIENT_CALLS["_2fa/static"], (_args, context) => Promise.resolve(impl.static(context)).then(() => null))
+    .call(CLIENT_CALLS["_2fa/echo"], (args, context) => impl.echo(args[0] as CborItem, context));
 }
 
 export class FeedClient {

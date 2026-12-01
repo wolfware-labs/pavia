@@ -89,6 +89,13 @@
         },
         {
           "kind": "call",
+          "name": "echo",
+          "params": [{ "name": "value", "type": "any" }],
+          "shape": "unary",
+          "returns": "any"
+        },
+        {
+          "kind": "call",
           "name": "feed",
           "params": [],
           "shape": "bidi",
