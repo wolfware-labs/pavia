@@ -214,34 +214,51 @@ fn check_at(value: &Value, path: Path, max_depth: usize) -> Result<(), EncodeErr
 /// a key that is not an integer, text or a byte string compares by the bytes [`write()`] gives it,
 /// so two encodings of one item are one key whichever the decoder received.
 ///
-/// A map of up to [`PAIRWISE_KEYS`] entries compares each pair of keys in place; a larger one sorts
-/// its keys and compares neighbours. Both allocate only for keys that compare by their bytes. A
-/// `HashSet` per map, as the header decoder keeps, made `data/encode/cbor` 168% and
-/// `data/decode/cbor` 42% slower than with no check, on maps of 6 keys; this way they are 16% and
-/// 5% slower.
+/// A map of up to [`PAIRWISE_KEYS`] entries compares each pair of keys in place, with no
+/// allocation, until two keys compare by their bytes; that map, and any larger one, sorts its keys
+/// and compares neighbours, which encodes each key once. A `HashSet` per map, as the header decoder
+/// keeps, made `data/encode/cbor` 168% and `data/decode/cbor` 42% slower than with no check, on
+/// maps of 6 keys; this way they are 16% and 5% slower.
 fn repeats_a_key(entries: &[(Value, Value)]) -> bool {
-  if entries.len() <= PAIRWISE_KEYS {
-    return entries
-      .iter()
-      .enumerate()
-      .any(|(index, (key, _))| entries[..index].iter().any(|(earlier, _)| same_key(earlier, key)));
+  if entries.len() > PAIRWISE_KEYS {
+    return repeats_an_encoded_key(entries);
   }
+  for (index, (key, _)) in entries.iter().enumerate() {
+    for (earlier, _) in &entries[..index] {
+      match same_value_key(earlier, key) {
+        Some(true) => return true,
+        Some(false) => {}
+        None => return repeats_an_encoded_key(entries),
+      }
+    }
+  }
+  false
+}
+
+fn repeats_an_encoded_key(entries: &[(Value, Value)]) -> bool {
   let mut keys: Vec<Key<'_>> = entries.iter().map(|(key, _)| key_of(key)).collect();
   keys.sort_unstable();
   keys.windows(2).any(|pair| pair[0] == pair[1])
 }
 
 /// The most entries [`repeats_a_key`] compares pair by pair, 120 comparisons at most.
-const PAIRWISE_KEYS: usize = 16;
+pub(super) const PAIRWISE_KEYS: usize = 16;
 
-fn same_key(a: &Value, b: &Value) -> bool {
+#[cfg(test)]
+thread_local! {
+  pub(super) static ENCODED_KEYS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether two keys are one key when either is an integer, text or a byte string, compared by
+/// value; `None` when both compare by their bytes.
+fn same_value_key(a: &Value, b: &Value) -> Option<bool> {
   match (a, b) {
-    (Value::Unsigned(x), Value::Unsigned(y)) | (Value::Negative(x), Value::Negative(y)) => x == y,
-    (Value::Text(x), Value::Text(y)) => x == y,
-    (Value::Bytes(x), Value::Bytes(y)) => x == y,
+    (Value::Unsigned(x), Value::Unsigned(y)) | (Value::Negative(x), Value::Negative(y)) => Some(x == y),
+    (Value::Text(x), Value::Text(y)) => Some(x == y),
+    (Value::Bytes(x), Value::Bytes(y)) => Some(x == y),
     (Value::Unsigned(_) | Value::Negative(_) | Value::Text(_) | Value::Bytes(_), _)
-    | (_, Value::Unsigned(_) | Value::Negative(_) | Value::Text(_) | Value::Bytes(_)) => false,
-    _ => key_of(a) == key_of(b),
+    | (_, Value::Unsigned(_) | Value::Negative(_) | Value::Text(_) | Value::Bytes(_)) => Some(false),
+    _ => None,
   }
 }
 
@@ -252,6 +269,8 @@ fn key_of(key: &Value) -> Key<'_> {
     Value::Text(text) => Key::Text(text),
     Value::Bytes(bytes) => Key::Bytes(bytes),
     other => {
+      #[cfg(test)]
+      ENCODED_KEYS.with(|n| n.set(n.get() + 1));
       let mut encoded = Vec::new();
       write(other, &mut Out(&mut encoded));
       Key::Raw(Cow::Owned(encoded))

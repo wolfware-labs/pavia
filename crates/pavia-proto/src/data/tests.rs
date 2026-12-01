@@ -260,6 +260,27 @@ fn finds_a_key_twice_in_small_and_large_maps_wherever_it_repeats() {
 }
 
 #[test]
+fn encodes_each_cbor_map_key_that_compares_by_its_bytes_once() {
+  let count = super::cbor::PAIRWISE_KEYS as u64;
+  let value = Value::Map(
+    (0..count)
+      .map(|n| (Value::Map(vec![(Value::Unsigned(n), Value::Null)]), Value::Null))
+      .collect(),
+  );
+  let bytes = encoded(&value, Codec::Cbor);
+  let encodes_in = |run: &dyn Fn()| {
+    super::cbor::ENCODED_KEYS.with(|n| n.set(0));
+    run();
+    super::cbor::ENCODED_KEYS.with(std::cell::Cell::get)
+  };
+  assert_eq!(encodes_in(&|| assert_eq!(check(&value, Codec::Cbor), Ok(()))), count as usize);
+  assert_eq!(
+    encodes_in(&|| assert_eq!(decode(&bytes, Codec::Cbor).as_ref(), Ok(&value))),
+    count as usize
+  );
+}
+
+#[test]
 fn refuses_to_write_a_cbor_map_with_two_keys_of_one_encoding() {
   let twice = |key: Value| Value::Map(vec![(key.clone(), Value::Unsigned(1)), (key, Value::Unsigned(2))]);
   for value in [
