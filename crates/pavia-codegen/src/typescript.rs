@@ -1071,13 +1071,12 @@ impl<'f, 'm> Writer<'f, 'm> {
         args.push(format!("args[{index}] as {ty}"));
       }
       args.push("context".to_owned());
-      let (context, returns, register, table, unit) = match method.as_call() {
+      let (context, returns, register, table) = match method.as_call() {
         None => (
           "NotifyContext",
           "void | Promise<void>".to_owned(),
           "notify",
           "CLIENT_NOTIFICATIONS",
-          false,
         ),
         Some(call) => {
           let result = call.returns().expect("a registered call is unary");
@@ -1087,24 +1086,18 @@ impl<'f, 'm> Writer<'f, 'm> {
             format!("{returns} | Promise<{returns}>"),
             "call",
             "CLIENT_CALLS",
-            self.is_unit(result),
           )
         }
       };
       params.push(format!("context: {context}"));
       let local = self.naming.local(method.name());
       let first = if method.params().is_empty() { "_args" } else { "args" };
-      let call = format!("impl.{local}({})", args.join(", "));
       closures.push((
         format!(
           "    .{register}({table}[{}], ({first}, context) =>",
           quoted(&method_path(service, method))
         ),
-        if unit {
-          format!("Promise.resolve({call}).then(() => null)")
-        } else {
-          call
-        },
+        format!("impl.{local}({})", args.join(", ")),
       ));
       emit!(self.out, "  {}({}): {returns};", handler_member(local), params.join(", "));
     }

@@ -969,8 +969,7 @@ fn casts_each_argument_to_its_param_type_and_names_unused_arguments_with_an_unde
   for line in [
     "  pick(room: RoomId, limit: bigint | null, context: CallContext): void | Promise<void>;",
     "  show(context: NotifyContext): void | Promise<void>;",
-    "    .call(CLIENT_CALLS[\"s/pick\"], (args, context) =>",
-    "      Promise.resolve(impl.pick(args[0] as RoomId, args[1] as bigint | null, context)).then(() => null),",
+    "    .call(CLIENT_CALLS[\"s/pick\"], (args, context) => impl.pick(args[0] as RoomId, args[1] as bigint | null, context))",
     "    .notify(CLIENT_NOTIFICATIONS[\"s/show\"], (_args, context) => impl.show(context));",
     "    error: \"string\",",
   ] {
@@ -979,14 +978,14 @@ fn casts_each_argument_to_its_param_type_and_names_unused_arguments_with_an_unde
 }
 
 #[test]
-fn answers_null_for_a_client_call_that_returns_unit_and_the_value_otherwise() {
+fn registers_a_client_call_that_returns_unit_with_the_same_plain_closure_as_any_other() {
   let service = Service::new("s")
     .client_method(Method::call("ok", Call::unary(prim(Primitive::Unit))))
     .client_method(Method::call("yes", Call::unary(prim(Primitive::Bool))));
   let code = code(&Manifest::new("app").service(service));
   has(
     &code,
-    "    .call(CLIENT_CALLS[\"s/ok\"], (_args, context) => Promise.resolve(impl.ok(context)).then(() => null))",
+    "    .call(CLIENT_CALLS[\"s/ok\"], (_args, context) => impl.ok(context))",
   );
   has(
     &code,
@@ -1181,8 +1180,8 @@ fn answers_an_alias_of_unit_as_unit() {
     "    await this.#connection.call(CALLS[\"s/reset\"], [], options);",
     "  wipe(context: CallContext): void | Promise<void>;",
     "  drop(context: CallContext): void | Promise<void>;",
-    "    .call(CLIENT_CALLS[\"s/wipe\"], (_args, context) => Promise.resolve(impl.wipe(context)).then(() => null))",
-    "    .call(CLIENT_CALLS[\"s/drop\"], (_args, context) => Promise.resolve(impl.drop(context)).then(() => null));",
+    "    .call(CLIENT_CALLS[\"s/wipe\"], (_args, context) => impl.wipe(context))",
+    "    .call(CLIENT_CALLS[\"s/drop\"], (_args, context) => impl.drop(context));",
   ] {
     has(&code, line);
   }
