@@ -12,7 +12,7 @@ import {
   StatusCode,
   StatusError,
 } from "../src/index.js";
-import { type ChatHandlers, chatHandlers } from "./client-methods.js";
+import { type ChatHandlers, registerChatHandlers } from "./generated/contract.js";
 import { establishedQuietly, FakeSocket, options, socket } from "./fake-socket.js";
 import { CONTRACT, concat, message, welcome } from "./support.js";
 
@@ -45,7 +45,7 @@ function app(overrides: Partial<ChatHandlers> = {}) {
     systemNotice: (text) => void log.push(`notice ${text}`),
     ...overrides,
   };
-  return { log, handlers: chatHandlers(impl) };
+  return { log, handlers: registerChatHandlers(impl) };
 }
 
 function answers(ws: FakeSocket, stream: number): Frame[] {
