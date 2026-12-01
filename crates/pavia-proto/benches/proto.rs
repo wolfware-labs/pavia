@@ -1,7 +1,7 @@
 //! Benchmarks of the public API: the data-section codecs (§5.5) on a 100-item value, `cbor`
 //! decoding of 100 items each under tag runs split around an array (§12.3), `cbor` decoding and
 //! encoding of one map of 100 entries with keys of every kind the duplicate-key check compares
-//! (§12.3), and the depth
+//! (§12.3), `cbor` decoding of small maps whose keys are maps (§12.3), and the depth
 //! check a server runs on it before sending it (§12.3), a server session handling the minimal
 //! WebSocket HELLO vector (§7.1), answering it with WELCOME (§7.2), and answering the unary CALL
 //! vector with RESULT (§8.2, §8.4), taking a CALL tracked as a client stream with its ITEMs and END
@@ -151,6 +151,37 @@ fn data_decode_map(c: &mut Criterion) {
       data::encode(black_box(&value), Codec::Cbor, &mut out).expect("the value encodes");
       out
     });
+  });
+}
+
+/// 32 maps of 8 entries whose keys are one-entry maps, so the duplicate-key check (§12.3) compares
+/// every key by its encoded bytes.
+fn map_keyed_maps() -> Value {
+  Value::Array(
+    (0..32_u64)
+      .map(|map| {
+        Value::Map(
+          (0..8_u64)
+            .map(|entry| {
+              let key = Value::Map(vec![(Value::Text("id".to_owned()), Value::Unsigned(map * 8 + entry))]);
+              (key, Value::Unsigned(entry))
+            })
+            .collect(),
+        )
+      })
+      .collect(),
+  )
+}
+
+fn data_decode_map_keys(c: &mut Criterion) {
+  let value = map_keyed_maps();
+  let limits = ValidConfig::default().data_limits();
+  let mut encoded = Vec::new();
+  data::encode(&value, Codec::Cbor, &mut encoded).expect("the value encodes");
+  assert_eq!(encoded.len(), 1802, "the input of the client's data/decode/cbor_map_keys");
+  assert_eq!(data::decode(&encoded, Codec::Cbor, &limits).as_ref(), Ok(&value));
+  c.bench_function("data/decode/cbor_map_keys", |b| {
+    b.iter(|| data::decode(black_box(&encoded), Codec::Cbor, &limits).expect("the bytes decode"));
   });
 }
 
@@ -404,6 +435,7 @@ criterion_group!(
   data_codecs,
   data_decode_tags,
   data_decode_map,
+  data_decode_map_keys,
   data_admits,
   session_hello,
   session_welcome,

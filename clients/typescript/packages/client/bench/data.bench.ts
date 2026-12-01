@@ -106,6 +106,31 @@ test("data/encode/cbor_map_any", async ({ bench }) => {
   }).run();
 });
 
+/**
+ * 32 maps of 8 entries whose keys are one-entry maps, so the duplicate-key check (spec 12.3)
+ * compares every key by its encoded bytes: the input of the Rust `data/decode/cbor_map_keys`
+ * benchmark.
+ */
+const MAP_KEYED_MAPS: CborItem = {
+  kind: "array",
+  items: Array.from({ length: 32 }, (_, map): CborItem => ({
+    kind: "map",
+    entries: Array.from({ length: 8 }, (_, entry): readonly [CborItem, CborItem] => [
+      { kind: "map", entries: [[{ kind: "text", value: "id" }, { kind: "uint", value: BigInt(map * 8 + entry) }]] },
+      { kind: "uint", value: BigInt(entry) },
+    ]),
+  })),
+};
+
+const MAP_KEYS_ENCODED = encodeData("any", TYPES, MAP_KEYED_MAPS, "cbor");
+if (MAP_KEYS_ENCODED.length !== 1802) throw new Error("the map-keyed maps are not the Rust benchmark's input");
+
+test("data/decode/cbor_map_keys", async ({ bench }) => {
+  await bench("data/decode/cbor_map_keys", () => {
+    decodeData("any", TYPES, MAP_KEYS_ENCODED, "cbor");
+  }).run();
+});
+
 /** The Rust `order` value: one map of six text keys. */
 function order(index: number): CborItem {
   const n = BigInt(index);
