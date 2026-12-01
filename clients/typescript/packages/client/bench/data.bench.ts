@@ -1,6 +1,6 @@
 /**
  * Benchmarks of the data codec's tag-path rule, simple-value check and duplicate-key check (spec
- * 12.3), run with `pnpm run bench`.
+ * 12.3), and of typed decoding of a page of structs, run with `pnpm run bench`.
  *
  * They run from source under Vite's module runner, which turns every call between the library's
  * modules into an export getter call, so the timings include that overhead (the warning about it is
@@ -90,7 +90,9 @@ const MAP_ENCODED = encodeData("any", TYPES, MIXED_KEY_MAP, "cbor");
 if (MAP_ENCODED.length !== 766) throw new Error("the mixed-key map is not the Rust benchmark's input");
 
 const mapDecoded = decodeData("any", TYPES, MAP_ENCODED, "cbor") as CborItem;
-if (mapDecoded.kind !== "map" || mapDecoded.entries.length !== 100) throw new Error("the mixed-key map does not decode back");
+if (mapDecoded.kind !== "map" || mapDecoded.entries.length !== 100) {
+  throw new Error("the mixed-key map does not decode back");
+}
 
 test("data/decode/cbor_map_any", async ({ bench }) => {
   await bench("data/decode/cbor_map_any", () => {
@@ -141,5 +143,38 @@ test("data/decode/cbor_orders", async ({ bench }) => {
 test("data/encode/cbor_orders", async ({ bench }) => {
   await bench("data/encode/cbor_orders", () => {
     encodeData("any", TYPES, ORDERS, "cbor");
+  }).run();
+});
+
+/** The page of orders as contract types: a struct of a `u32` and a list of six-field structs. */
+const ORDER_TYPES: Types = {
+  Order: {
+    struct: {
+      fields: [
+        { name: "id", type: "u64" },
+        { name: "sku", type: "string" },
+        { name: "price", type: "f64" },
+        { name: "delta", type: "i64" },
+        { name: "paid", type: "bool" },
+        { name: "note", type: { option: "string" } },
+      ],
+    },
+  },
+  Page: {
+    struct: {
+      fields: [
+        { name: "page", type: "u32" },
+        { name: "items", type: { list: { ref: "Order" } } },
+      ],
+    },
+  },
+};
+
+const typedPage = decodeData({ ref: "Page" }, ORDER_TYPES, ORDERS_ENCODED, "cbor") as { items: unknown[] };
+if (typedPage.items.length !== 100) throw new Error("the orders do not decode as a typed page");
+
+test("data/decode/cbor_orders_typed", async ({ bench }) => {
+  await bench("data/decode/cbor_orders_typed", () => {
+    decodeData({ ref: "Page" }, ORDER_TYPES, ORDERS_ENCODED, "cbor");
   }).run();
 });

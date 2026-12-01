@@ -613,17 +613,16 @@ fn text_entries(value: &Value) -> Result<Vec<(&str, &Value)>, TypedError> {
     .collect()
 }
 
-/// As [`text_entries`], taking the map apart.
+/// The entries of a decoded map with text keys, taking the map apart. Each key is there once:
+/// [`data::decode`] refuses a map with a key twice, in either codec.
 fn owned_text_entries(value: Value) -> Result<Vec<(String, Value)>, TypedError> {
   let Value::Map(entries) = value else {
     return Err(TypedError::new(Problem::Expected("a map")));
   };
-  let mut seen = BTreeSet::new();
   entries
     .into_iter()
     .map(|(key, item)| match key {
-      Value::Text(key) if seen.insert(key.clone()) => Ok((key, item)),
-      Value::Text(key) => Err(TypedError::new(Problem::DuplicateKey(key))),
+      Value::Text(key) => Ok((key, item)),
       _ => Err(TypedError::new(Problem::Expected("text keys"))),
     })
     .collect()

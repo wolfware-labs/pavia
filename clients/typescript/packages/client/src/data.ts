@@ -804,6 +804,7 @@ function checkedFloat(codec: Codec, primitive: Primitive, x: number): number {
   return single;
 }
 
+/** Types the items {@link decodeCborItem} returns, in which no map holds a key twice. */
 class CborDecoder {
   constructor(private readonly types: Types) {}
 
@@ -843,7 +844,6 @@ class CborDecoder {
         const map = new Map<string, unknown>();
         for (const [key, value] of item.entries) {
           if (key.kind !== "text") throw decodeFailure("cbor", "wrong_type", "map keys are text");
-          if (map.has(key.value)) throw decodeFailure("cbor", "duplicate_key", JSON.stringify(key.value));
           try {
             map.set(key.value, this.read(shape.inner, value));
           } catch (error) {
@@ -857,7 +857,6 @@ class CborDecoder {
         const given = new Map<string, CborItem>();
         for (const [key, value] of item.entries) {
           if (key.kind !== "text") throw decodeFailure("cbor", "wrong_type", "struct keys are text");
-          if (given.has(key.value)) throw decodeFailure("cbor", "duplicate_key", JSON.stringify(key.value));
           given.set(key.value, value);
         }
         const result: Record<string, unknown> = {};

@@ -1,6 +1,6 @@
 import { runInNewContext } from "node:vm";
 import { type Diag, hexToBytes, parse } from "@pavia/vectors/diag";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   type CborItem,
   type Codec,
@@ -12,6 +12,7 @@ import {
   type Field,
   type Types,
 } from "../src/index.js";
+import { ByteWriter } from "../src/bytes.js";
 import { decodeCborItem } from "../src/cbor.js";
 import { dataError, encodeError, files, protocolError, value as itemOf } from "./support.js";
 
@@ -104,11 +105,8 @@ describe("codec vectors", () => {
         const hasBytes = c.cbor !== undefined || c.json !== undefined;
         if (c.direction === "encode") {
           const codec = c.error?.codec;
-          expect([c.value !== undefined, codec === "cbor" || codec === "json", hasBytes], "unknown case shape").toEqual([
-            true,
-            true,
-            false,
-          ]);
+          const shape = [c.value !== undefined, codec === "cbor" || codec === "json", hasBytes];
+          expect(shape, "unknown case shape").toEqual([true, true, false]);
           const item = typed(c.type, types, parse(c.value as string));
           const kind = codec === "json" ? "not_json" : CBOR_ENCODE_KINDS[c.error?.reason ?? ""];
           expect(kind, `cbor encode reason ${c.error?.reason}`).toBeDefined();
@@ -626,7 +624,7 @@ describe("typed codec", () => {
     expect(protocolError(() => decodeHeader(hexToBytes("a1 01 9f ff"))).reason).toBe("indefinite_length");
   });
 
-  it("refuses a cbor map with a key twice, in any and in typed maps and structs, at any depth and in any encoding", () => {
+  it("refuses a cbor map with a key twice, in any, typed maps and structs, at any depth, in any encoding", () => {
     for (const hex of [
       "a2 61 61 01 61 61 02",
       "81 a2 61 61 01 61 61 02",
@@ -707,6 +705,29 @@ describe("typed codec", () => {
     expect(protocolError(() => decodeHeader(header)).reason).toBe("duplicate_key");
   });
 
+  it("encodes each map key that holds maps once, without checking its maps again", () => {
+    let next = 0n;
+    const nested = (depth: number): CborItem => ({
+      kind: "map",
+      entries: [0, 1, 2, 3].map((): readonly [CborItem, CborItem] => [
+        depth === 1 ? { kind: "uint", value: next++ } : nested(depth - 1),
+        { kind: "null" },
+      ]),
+    });
+    const value = nested(5);
+    const mapKeys = 4 ** 4 + 4 ** 3 + 4 ** 2 + 4;
+    const finish = vi.spyOn(ByteWriter.prototype, "finish");
+    try {
+      const bytes = encodeData("any", TYPES, value, "cbor");
+      expect(finish.mock.calls.length).toBeLessThanOrEqual(mapKeys + 1);
+      finish.mockClear();
+      expect(decodeData("any", TYPES, bytes, "cbor")).toEqual(value);
+      expect(finish.mock.calls.length).toBeLessThanOrEqual(mapKeys);
+    } finally {
+      finish.mockRestore();
+    }
+  });
+
   it("refuses to write a cbor map with two keys of one encoding", () => {
     const twice = (key: CborItem): CborItem => ({
       kind: "map",
@@ -743,7 +764,9 @@ describe("typed codec", () => {
         [{ kind: "bytes", value: TEXT.encode("a") }, { kind: "null" }],
       ],
     };
-    expect(hex(encodeData("any", TYPES, distinct, "cbor"))).toBe("a6 01 f6 f9 3c 00 f6 f9 00 00 f6 f9 80 00 f6 61 61 f6 41 61 f6");
+    expect(hex(encodeData("any", TYPES, distinct, "cbor"))).toBe(
+      "a6 01 f6 f9 3c 00 f6 f9 00 00 f6 f9 80 00 f6 61 61 f6 41 61 f6",
+    );
   });
 
   it("reads JSON -0 as a float", () => {

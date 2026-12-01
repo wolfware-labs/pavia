@@ -134,7 +134,7 @@ export function encodeHeader(header: CborMap): Uint8Array {
  */
 export function encodeCborItem(value: CborItem): Uint8Array {
   const out = new ByteWriter();
-  writeValue(out, value, false);
+  writeValue(out, value, "header");
   return out.finish();
 }
 
@@ -148,7 +148,7 @@ export function encodeCborItem(value: CborItem): Uint8Array {
  * {@link encodeHeader}.
  */
 export function writeCborItem(out: ByteWriter, value: CborItem): void {
-  writeValue(out, value, true);
+  writeValue(out, value, "data");
 }
 
 const SCRATCH = new DataView(new ArrayBuffer(8));
@@ -159,7 +159,16 @@ function checkItem(value: unknown): void {
   }
 }
 
-function writeValue(out: ByteWriter, value: CborItem, data: boolean): void {
+/**
+ * How {@link writeValue} writes an item: `header` sorts map keys and refuses tags, `data` keeps
+ * the order held and refuses a map with a key twice, and `key` writes a data-section map key as
+ * `data` does to compare it with the others, without checking its maps again: they were checked
+ * where the key was read or written, and checking them in every comparison made a chain of maps
+ * nested as keys cost time quadratic in its size.
+ */
+type Form = "header" | "data" | "key";
+
+function writeValue(out: ByteWriter, value: CborItem, form: Form): void {
   checkItem(value);
   switch (value.kind) {
     case "uint":
@@ -173,22 +182,24 @@ function writeValue(out: ByteWriter, value: CborItem, data: boolean): void {
       return writeText(out, value.value);
     case "array":
       writeHead(out, ARRAY, BigInt(value.items.length));
-      for (const item of value.items) writeValue(out, item, data);
+      for (const item of value.items) writeValue(out, item, form);
       return;
     case "map": {
-      if (!data) return writeMap(out, value.entries);
+      if (form === "header") return writeMap(out, value.entries);
       writeHead(out, MAP, BigInt(value.entries.length));
       for (const [key, item] of value.entries) {
-        writeValue(out, key, true);
-        writeValue(out, item, true);
+        writeValue(out, key, form);
+        writeValue(out, item, form);
       }
-      if (repeatsDataKey(value.entries)) throw new EncodeError("duplicate_key", "a cbor map holds the same key twice");
+      if (form === "data" && repeatsDataKey(value.entries)) {
+        throw new EncodeError("duplicate_key", "a cbor map holds the same key twice");
+      }
       return;
     }
     case "tag":
-      if (!data) throw new EncodeError("tag_in_header", `tag ${value.tag} in a header`);
+      if (form === "header") throw new EncodeError("tag_in_header", `tag ${value.tag} in a header`);
       writeHead(out, TAG, value.tag);
-      return writeValue(out, value.item, true);
+      return writeValue(out, value.item, form);
     case "bool":
       return out.byte(value.value ? 0xf5 : 0xf4);
     case "null":
@@ -202,7 +213,8 @@ function writeValue(out: ByteWriter, value: CborItem, data: boolean): void {
       if (value.value >= 20 && value.value < 32) {
         throw new EncodeError(
           "reserved_simple_value",
-          `simple value ${value.value} has no CBOR form: 20 to 23 are false, true, null and undefined, 24 to 31 are reserved`,
+          `simple value ${value.value} has no CBOR form: 20 to 23 are false, true, null and undefined, ` +
+            "24 to 31 are reserved",
         );
       }
       return writeHead(out, SIMPLE, BigInt(value.value));
@@ -247,7 +259,7 @@ function writeMap(out: ByteWriter, entries: CborMap): void {
   writeHead(out, MAP, BigInt(encoded.length));
   for (const { key, value } of encoded) {
     out.bytes(key);
-    writeValue(out, value, false);
+    writeValue(out, value, "header");
   }
 }
 
@@ -264,7 +276,7 @@ function writeUintKeyedMap(out: ByteWriter, entries: CborMap): void {
     if (n === previous) throw new EncodeError("duplicate_key", "header map has a duplicate key");
     previous = n;
     writeHead(out, UNSIGNED, n);
-    writeValue(out, value, false);
+    writeValue(out, value, "header");
   }
 }
 
@@ -610,28 +622,35 @@ const PAIRWISE_KEYS = 16;
  * Whether two keys of a data-section map are one key: integers, text and byte strings by value,
  * any other key by the bytes the encoder writes for it, so two encodings of one item are one key
  * whichever the decoder received. A map of up to {@link PAIRWISE_KEYS} entries compares each pair
- * in place, with no allocation for integer, text and byte-string keys; a larger one uses a
- * {@link KeySet}.
+ * in place, with no allocation, until two keys compare by their bytes; that map, and any larger
+ * one, goes through a {@link KeySet}, which encodes each key once.
  */
 function repeatsDataKey(entries: CborMap): boolean {
-  if (entries.length <= PAIRWISE_KEYS) {
-    for (let i = 1; i < entries.length; i++) {
-      const key = (entries[i] as readonly [CborItem, CborItem])[0];
-      for (let j = 0; j < i; j++) {
-        if (sameDataKey((entries[j] as readonly [CborItem, CborItem])[0], key)) return true;
-      }
+  if (entries.length > PAIRWISE_KEYS) return repeatsEncodedKey(entries);
+  for (let i = 1; i < entries.length; i++) {
+    const key = (entries[i] as readonly [CborItem, CborItem])[0];
+    for (let j = 0; j < i; j++) {
+      const same = sameValueKey((entries[j] as readonly [CborItem, CborItem])[0], key);
+      if (same === undefined) return repeatsEncodedKey(entries);
+      if (same) return true;
     }
-    return false;
   }
+  return false;
+}
+
+function repeatsEncodedKey(entries: CborMap): boolean {
   const seen = new KeySet();
   return !entries.every(([key]) => seen.addEncoded(key));
 }
 
-function sameDataKey(a: CborItem, b: CborItem): boolean {
+/**
+ * Whether two keys are one key when either is an integer, text or a byte string, compared by
+ * value; `undefined` when both compare by their bytes.
+ */
+function sameValueKey(a: CborItem, b: CborItem): boolean | undefined {
   if (a.kind === "uint" || a.kind === "nint" || a.kind === "text") return b.kind === a.kind && b.value === a.value;
   if (a.kind === "bytes") return b.kind === "bytes" && compareBytes(a.value, b.value) === 0;
-  if (groupOf(b) !== RAW_KEY) return false;
-  return compareBytes(encodedDataItem(a), encodedDataItem(b)) === 0;
+  return groupOf(b) === RAW_KEY ? undefined : false;
 }
 
 const UINT_KEY = 0;
@@ -672,7 +691,9 @@ class KeySet {
         return true;
       }
       this.sets = [];
-      for (let i = 0; i < this.ids.length; i++) this.setOf(this.groups[i] as number).add(this.ids[i] as bigint | string);
+      for (let i = 0; i < this.ids.length; i++) {
+        this.setOf(this.groups[i] as number).add(this.ids[i] as bigint | string);
+      }
     }
     const set = this.setOf(group);
     if (set.has(id)) return false;
@@ -724,7 +745,7 @@ function byteString(bytes: Uint8Array): string {
 
 function encodedDataItem(value: CborItem): Uint8Array {
   const out = new ByteWriter();
-  writeValue(out, value, true);
+  writeValue(out, value, "key");
   return out.finish();
 }
 
