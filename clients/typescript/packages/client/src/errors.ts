@@ -242,7 +242,8 @@ function describe(field: FieldError): string {
  * - `limits_below_floor`: HELLO or WELCOME `limits` with `max_frame` or `window` below 64 KiB.
  * - `invalid_field`: a typed field value the decoder would refuse, such as a metadata name
  *   outside `[a-z0-9-]`, a heartbeat over 8 bytes or a fingerprint that is not 32 bytes.
- * - `duplicate_key`: two keys of one header map with the same encoding.
+ * - `duplicate_key`: two keys of one map with the same encoding, in a header or a `cbor` data
+ *   value.
  * - `reserved_simple_value`: a CBOR simple value from 20 to 31. 20 to 23 are the encodings of
  *   false, true, null and undefined, and 24 to 31 are reserved (RFC 8949 §3.3).
  * - `lone_surrogate`: text holding a lone UTF-16 surrogate, which has no UTF-8 form.
@@ -300,7 +301,7 @@ export class EncodeError extends Error {
  * - `malformed`: bytes that are not one complete CBOR item or JSON text, with the CBOR rule that
  *   failed, such as `trailing_bytes`, as `detail`.
  * - `too_deep`: arrays and maps nested deeper than the depth limit.
- * - `duplicate_key`: a map or object with a key twice.
+ * - `duplicate_key`: a map or object with a key twice, at any depth, `any` values included.
  * - `undeclared_tag`: a CBOR tag where the type declares none, or another tag than the one a
  *   `timestamp` or `uuid` declares (spec 12.3).
  * - `wrong_type`: an item of another kind than the type takes, such as a float for a `u8`.

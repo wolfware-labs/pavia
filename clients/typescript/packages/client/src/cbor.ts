@@ -1,4 +1,4 @@
-import { ByteWriter, compareBytes, isByte, toHex } from "./bytes.js";
+import { ByteWriter, compareBytes, isByte } from "./bytes.js";
 import { EncodeError, type HeaderErrorReason, ProtocolError } from "./errors.js";
 import { isBytes } from "./realm.js";
 import { textOfUtf8, utf8Of } from "./utf8.js";
@@ -143,8 +143,9 @@ export function encodeCborItem(value: CborItem): Uint8Array {
  * order they have, since the typed layer has put them in theirs. Integers, lengths and floats
  * take their shortest form.
  *
- * @throws {@link EncodeError} `reserved_simple_value`, `out_of_range`, `lone_surrogate` or
- * `invalid_value`, as {@link encodeHeader}.
+ * @throws {@link EncodeError} `duplicate_key` for a map with two keys that encode the same,
+ * and `reserved_simple_value`, `out_of_range`, `lone_surrogate` or `invalid_value`, as
+ * {@link encodeHeader}.
  */
 export function writeCborItem(out: ByteWriter, value: CborItem): void {
   writeValue(out, value, true);
@@ -174,14 +175,16 @@ function writeValue(out: ByteWriter, value: CborItem, data: boolean): void {
       writeHead(out, ARRAY, BigInt(value.items.length));
       for (const item of value.items) writeValue(out, item, data);
       return;
-    case "map":
+    case "map": {
       if (!data) return writeMap(out, value.entries);
       writeHead(out, MAP, BigInt(value.entries.length));
       for (const [key, item] of value.entries) {
         writeValue(out, key, true);
         writeValue(out, item, true);
       }
+      if (repeatsDataKey(value.entries)) throw new EncodeError("duplicate_key", "a cbor map holds the same key twice");
       return;
+    }
     case "tag":
       if (!data) throw new EncodeError("tag_in_header", `tag ${value.tag} in a header`);
       writeHead(out, TAG, value.tag);
@@ -373,14 +376,14 @@ export function decodeHeader(bytes: Uint8Array, limits: HeaderLimits = DEFAULT_H
 
 /**
  * Decodes one CBOR item that fills `bytes`, as a data section (spec 12.3) is read before its type
- * is applied: tags are allowed and add no depth, indefinite lengths are read, map keys are kept as
- * given, twice included, for the typed layer to judge, and byte strings are copied out of `bytes`.
+ * is applied: tags are allowed and add no depth, indefinite lengths are read, a map with two keys
+ * of one value or encoding is refused at any depth, and byte strings are copied out of `bytes`.
  * A top-level array or map has depth 1, and the path from the root to any item holds at most
  * `maxDepth` tags, in one run or spread between arrays and maps, as `pavia-proto` reads them.
  * A `maxDepth` above {@link DEPTH_CEILING} counts as the ceiling.
  *
  * @throws the error `fail` returns for the first rule that fails, with the same reasons as
- * {@link decodeHeader} but `not_a_map`, `too_large`, `tag`, `indefinite_length` and `duplicate_key`.
+ * {@link decodeHeader} but `not_a_map`, `too_large`, `tag` and `indefinite_length`.
  * @throws RangeError when `maxDepth` is not a non-negative integer.
  */
 export function decodeCborItem(
@@ -423,14 +426,24 @@ class Reader {
     return depth + 1;
   }
 
+  /**
+   * Reads a map of definite length, refusing a key twice: in a header a key that is not an
+   * integer, text or a byte string compares by the bytes received, in a data section as
+   * {@link repeatsDataKey} compares it.
+   */
   map(depth: number, tags = 0): CborMap {
     const length = this.head();
-    const seen = this.data ? undefined : new KeySet();
     const entries: (readonly [CborItem, CborItem])[] = [];
+    if (this.data) {
+      for (let i = 0n; i < length; i++) entries.push([this.value(depth, tags), this.value(depth, tags)]);
+      if (repeatsDataKey(entries)) throw this.fail("duplicate_key");
+      return entries;
+    }
+    const seen = new KeySet();
     for (let i = 0n; i < length; i++) {
       const start = this.pos;
       const key = this.value(depth, tags);
-      if (seen !== undefined && !seen.add(key, this.bytes, start, this.pos)) throw this.fail("duplicate_key");
+      if (!seen.addReceived(key, this.bytes, start, this.pos)) throw this.fail("duplicate_key");
       entries.push([key, this.value(depth, tags)]);
     }
     return entries;
@@ -462,10 +475,8 @@ class Reader {
       default: {
         const inner = this.deeper(depth);
         const entries: (readonly [CborItem, CborItem])[] = [];
-        while (!this.atBreak()) {
-          const key = this.value(inner, tags);
-          entries.push([key, this.value(inner, tags)]);
-        }
+        while (!this.atBreak()) entries.push([this.value(inner, tags), this.value(inner, tags)]);
+        if (repeatsDataKey(entries)) throw this.fail("duplicate_key");
         return { kind: "map", entries };
       }
     }
@@ -588,33 +599,133 @@ class Reader {
   }
 }
 
-class KeySet {
-  private uints: Set<bigint> | undefined;
-  private nints: Set<bigint> | undefined;
-  private texts: Set<string> | undefined;
-  private byteStrings: Set<string> | undefined;
-  private raws: Set<string> | undefined;
+/**
+ * The most keys {@link repeatsDataKey} and a {@link KeySet} compare one by one, 120 comparisons at
+ * most, before a map's keys go into sets. A set per map made `data/decode/cbor_map_any` about 2.7
+ * times as slow as with no check.
+ */
+const PAIRWISE_KEYS = 16;
 
-  add(key: CborItem, bytes: Uint8Array, start: number, end: number): boolean {
-    switch (key.kind) {
-      case "uint":
-        return addNew((this.uints ??= new Set()), key.value);
-      case "nint":
-        return addNew((this.nints ??= new Set()), key.value);
-      case "text":
-        return addNew((this.texts ??= new Set()), key.value);
-      case "bytes":
-        return addNew((this.byteStrings ??= new Set()), toHex(key.value));
-      default:
-        return addNew((this.raws ??= new Set()), toHex(bytes.subarray(start, end)));
+/**
+ * Whether two keys of a data-section map are one key: integers, text and byte strings by value,
+ * any other key by the bytes the encoder writes for it, so two encodings of one item are one key
+ * whichever the decoder received. A map of up to {@link PAIRWISE_KEYS} entries compares each pair
+ * in place, with no allocation for integer, text and byte-string keys; a larger one uses a
+ * {@link KeySet}.
+ */
+function repeatsDataKey(entries: CborMap): boolean {
+  if (entries.length <= PAIRWISE_KEYS) {
+    for (let i = 1; i < entries.length; i++) {
+      const key = (entries[i] as readonly [CborItem, CborItem])[0];
+      for (let j = 0; j < i; j++) {
+        if (sameDataKey((entries[j] as readonly [CborItem, CborItem])[0], key)) return true;
+      }
     }
+    return false;
+  }
+  const seen = new KeySet();
+  return !entries.every(([key]) => seen.addEncoded(key));
+}
+
+function sameDataKey(a: CborItem, b: CborItem): boolean {
+  if (a.kind === "uint" || a.kind === "nint" || a.kind === "text") return b.kind === a.kind && b.value === a.value;
+  if (a.kind === "bytes") return b.kind === "bytes" && compareBytes(a.value, b.value) === 0;
+  if (groupOf(b) !== RAW_KEY) return false;
+  return compareBytes(encodedDataItem(a), encodedDataItem(b)) === 0;
+}
+
+const UINT_KEY = 0;
+const NINT_KEY = 1;
+const TEXT_KEY = 2;
+const BYTES_KEY = 3;
+const RAW_KEY = 4;
+
+/**
+ * The keys of one map, to find one twice: integers, text and byte strings by value, whatever width
+ * or chunks encode them, and any other key by bytes the caller picks. Each key is a group and an id
+ * in that group; the first {@link PAIRWISE_KEYS} are compared one by one, the rest through a set per
+ * group.
+ */
+class KeySet {
+  private readonly groups: number[] = [];
+  private readonly ids: (bigint | string)[] = [];
+  private sets: (Set<bigint | string> | undefined)[] | undefined;
+
+  /** Adds `key`, read from `bytes` at `start` to `end`; false when the map already holds it. */
+  addReceived(key: CborItem, bytes: Uint8Array, start: number, end: number): boolean {
+    return this.add(groupOf(key), idOf(key) ?? byteString(bytes.subarray(start, end)));
+  }
+
+  /** Adds `key`, comparing it by the bytes a data section writes for it; false when the map already holds it. */
+  addEncoded(key: CborItem): boolean {
+    return this.add(groupOf(key), idOf(key) ?? byteString(encodedDataItem(key)));
+  }
+
+  private add(group: number, id: bigint | string): boolean {
+    if (this.sets === undefined) {
+      for (let i = 0; i < this.ids.length; i++) {
+        if (this.groups[i] === group && this.ids[i] === id) return false;
+      }
+      if (this.ids.length < PAIRWISE_KEYS) {
+        this.groups.push(group);
+        this.ids.push(id);
+        return true;
+      }
+      this.sets = [];
+      for (let i = 0; i < this.ids.length; i++) this.setOf(this.groups[i] as number).add(this.ids[i] as bigint | string);
+    }
+    const set = this.setOf(group);
+    if (set.has(id)) return false;
+    set.add(id);
+    return true;
+  }
+
+  private setOf(group: number): Set<bigint | string> {
+    const sets = this.sets as (Set<bigint | string> | undefined)[];
+    return (sets[group] ??= new Set());
   }
 }
 
-function addNew<T>(set: Set<T>, value: T): boolean {
-  if (set.has(value)) return false;
-  set.add(value);
-  return true;
+function groupOf(key: CborItem): number {
+  switch (key.kind) {
+    case "uint":
+      return UINT_KEY;
+    case "nint":
+      return NINT_KEY;
+    case "text":
+      return TEXT_KEY;
+    case "bytes":
+      return BYTES_KEY;
+    default:
+      return RAW_KEY;
+  }
+}
+
+/** The id of an integer, text or byte-string key in its group; other keys compare by their bytes. */
+function idOf(key: CborItem): bigint | string | undefined {
+  switch (key.kind) {
+    case "uint":
+    case "nint":
+    case "text":
+      return key.value;
+    case "bytes":
+      return byteString(key.value);
+    default:
+      return undefined;
+  }
+}
+
+/** `bytes` as a string of one UTF-16 code unit per byte, a key two byte strings share only when equal. */
+function byteString(bytes: Uint8Array): string {
+  let out = "";
+  for (const b of bytes) out += String.fromCharCode(b);
+  return out;
+}
+
+function encodedDataItem(value: CborItem): Uint8Array {
+  const out = new ByteWriter();
+  writeValue(out, value, true);
+  return out.finish();
 }
 
 function fromHalf(bits: number): number {

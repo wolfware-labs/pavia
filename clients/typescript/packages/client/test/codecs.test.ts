@@ -25,6 +25,11 @@ interface CodecCase {
   readonly error?: { readonly codec: Codec; readonly reason?: string };
 }
 
+const CBOR_ENCODE_KINDS: Readonly<Record<string, string>> = {
+  "reserved simple value": "reserved_simple_value",
+  "duplicate key": "duplicate_key",
+};
+
 const FILES = files("codecs").map(({ doc }) => doc as unknown as { group: string; types?: Types; cases: CodecCase[] });
 
 const TEXT = new TextEncoder();
@@ -105,7 +110,8 @@ describe("codec vectors", () => {
             false,
           ]);
           const item = typed(c.type, types, parse(c.value as string));
-          const kind = codec === "cbor" ? "reserved_simple_value" : "not_json";
+          const kind = codec === "json" ? "not_json" : CBOR_ENCODE_KINDS[c.error?.reason ?? ""];
+          expect(kind, `cbor encode reason ${c.error?.reason}`).toBeDefined();
           expect(encodeError(() => encodeData(c.type, types, item, codec as Codec)).kind).toBe(kind);
           return;
         }
@@ -131,7 +137,7 @@ describe("codec vectors", () => {
   }
 
   it("covers every case", () => {
-    expect(FILES.reduce((n, f) => n + f.cases.length, 0)).toBe(131);
+    expect(FILES.reduce((n, f) => n + f.cases.length, 0)).toBe(133);
   });
 });
 
@@ -620,20 +626,124 @@ describe("typed codec", () => {
     expect(protocolError(() => decodeHeader(hexToBytes("a1 01 9f ff"))).reason).toBe("indefinite_length");
   });
 
-  it("passes duplicate keys of any through and refuses them in typed maps and structs", () => {
-    expect(decodeData("any", TYPES, hexToBytes("a2 61 61 01 61 61 02"), "cbor")).toEqual({
-      kind: "map",
-      entries: [
-        [{ kind: "text", value: "a" }, { kind: "uint", value: 1n }],
-        [{ kind: "text", value: "a" }, { kind: "uint", value: 2n }],
-      ],
-    });
+  it("refuses a cbor map with a key twice, in any and in typed maps and structs, at any depth and in any encoding", () => {
+    for (const hex of [
+      "a2 61 61 01 61 61 02",
+      "81 a2 61 61 01 61 61 02",
+      "bf 61 61 01 61 61 02 ff",
+      "a2 61 61 01 78 01 61 02",
+      "a2 7f 61 61 ff 01 61 61 02",
+      "a2 01 01 18 01 02",
+      "a2 20 01 38 00 02",
+      "a2 42 01 02 01 5f 41 01 41 02 ff 02",
+      "a2 81 01 01 9f 01 ff 02",
+      "a2 f9 3c 00 01 fa 3f 80 00 00 02",
+      "a2 c1 01 01 c1 18 01 02",
+      "a2 f6 01 f6 02",
+      "a1 61 6b a2 a1 61 61 01 01 a1 61 61 01 02",
+    ]) {
+      expect(dataError(() => decodeData("any", TYPES, hexToBytes(hex), "cbor")).reason, hex).toBe("duplicate_key");
+    }
+    for (const hex of [
+      "a2 01 01 f9 3c 00 02",
+      "a2 61 61 01 41 61 02",
+      "a2 01 01 21 02",
+      "a2 f9 00 00 01 f9 80 00 02",
+      "a2 80 01 a0 02",
+      "a2 c1 01 01 c2 01 02",
+    ]) {
+      expect(() => decodeData("any", TYPES, hexToBytes(hex), "cbor"), hex).not.toThrow();
+    }
     for (const [type, hex] of [
       [{ map: "u8" }, "a2 61 61 01 78 01 61 02"],
       [{ ref: "Point" }, "bf 61 78 01 61 78 01 ff"],
     ] as const) {
       expect(dataError(() => decodeData(type, TYPES, hexToBytes(hex), "cbor")).reason, hex).toBe("duplicate_key");
     }
+  });
+
+  it("finds a key twice in small and large maps wherever it repeats, in a header too", () => {
+    const keyOf = (index: number): CborItem => {
+      const n = BigInt(index);
+      switch (index % 6) {
+        case 0:
+          return { kind: "text", value: `k${index}` };
+        case 1:
+          return { kind: "uint", value: n };
+        case 2:
+          return { kind: "nint", value: n };
+        case 3:
+          return { kind: "bytes", value: Uint8Array.of(index, 0) };
+        case 4:
+          return { kind: "array", items: [{ kind: "uint", value: n }] };
+        default:
+          return { kind: "float", value: index + 0.5 };
+      }
+    };
+    const mapOf = (keys: CborItem[]): CborItem => ({ kind: "map", entries: keys.map((k) => [k, { kind: "null" }]) });
+    for (const count of [2, 16, 17, 40]) {
+      const keys = Array.from({ length: count }, (_, i) => keyOf(i));
+      const distinct = encodeData("any", TYPES, mapOf(keys), "cbor");
+      expect(() => decodeData("any", TYPES, distinct, "cbor"), `${count}`).not.toThrow();
+      for (const [first, second] of [
+        [0, count - 1],
+        [count - 1, 0],
+        [Math.floor(count / 2), 1],
+      ] as const) {
+        if (first === second) continue;
+        const repeated = [...keys];
+        repeated[second] = keys[first] as CborItem;
+        const label = `${count}: ${first} at ${second}`;
+        expect(encodeError(() => encodeData("any", TYPES, mapOf(repeated), "cbor")).kind, label).toBe("duplicate_key");
+        const parts = repeated.map((k) => hex(encodeData("any", TYPES, k, "cbor")) + " f6");
+        const head = count < 24 ? (0xa0 + count).toString(16) : `b8 ${count.toString(16).padStart(2, "0")}`;
+        const bytes = hexToBytes(`${head} ${parts.join(" ")}`);
+        expect(dataError(() => decodeData("any", TYPES, bytes, "cbor")).reason, label).toBe("duplicate_key");
+      }
+    }
+    const letters = Array.from({ length: 17 }, (_, i) => `61 ${(0x61 + i).toString(16)} 01`);
+    expect(decodeHeader(hexToBytes(`b1 ${letters.join(" ")}`))).toHaveLength(17);
+    const header = hexToBytes(`b2 ${letters.join(" ")} 61 61 01`);
+    expect(protocolError(() => decodeHeader(header)).reason).toBe("duplicate_key");
+  });
+
+  it("refuses to write a cbor map with two keys of one encoding", () => {
+    const twice = (key: CborItem): CborItem => ({
+      kind: "map",
+      entries: [
+        [key, { kind: "uint", value: 1n }],
+        [key, { kind: "uint", value: 2n }],
+      ],
+    });
+    const keys: CborItem[] = [
+      { kind: "text", value: "a" },
+      { kind: "uint", value: 1n },
+      { kind: "nint", value: 0n },
+      { kind: "bytes", value: Uint8Array.of(1) },
+      { kind: "array", items: [{ kind: "uint", value: 1n }] },
+      { kind: "float", value: 1.5 },
+      { kind: "null" },
+    ];
+    const values: CborItem[] = keys.map(twice);
+    values.push({ kind: "array", items: [twice({ kind: "tag", tag: 1n, item: { kind: "uint", value: 0n } })] });
+    values.push({ kind: "map", entries: [[twice({ kind: "text", value: "a" }), { kind: "null" }]] });
+    values.push(twice({ kind: "array", items: [{ kind: "bytes", value: Uint8Array.of(1) }] }));
+    for (const value of values) {
+      const label = JSON.stringify(value, (_, v) => (typeof v === "bigint" ? `${v}n` : v));
+      expect(encodeError(() => encodeData("any", TYPES, value, "cbor")).kind, label).toBe("duplicate_key");
+    }
+    const distinct: CborItem = {
+      kind: "map",
+      entries: [
+        [{ kind: "uint", value: 1n }, { kind: "null" }],
+        [{ kind: "float", value: 1 }, { kind: "null" }],
+        [{ kind: "float", value: 0 }, { kind: "null" }],
+        [{ kind: "float", value: -0 }, { kind: "null" }],
+        [{ kind: "text", value: "a" }, { kind: "null" }],
+        [{ kind: "bytes", value: TEXT.encode("a") }, { kind: "null" }],
+      ],
+    };
+    expect(hex(encodeData("any", TYPES, distinct, "cbor"))).toBe("a6 01 f6 f9 3c 00 f6 f9 00 00 f6 f9 80 00 f6 61 61 f6 41 61 f6");
   });
 
   it("reads JSON -0 as a float", () => {

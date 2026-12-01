@@ -148,6 +148,20 @@
       "cbor": "a2 61 61 01 61 61 02"
     },
     {
+      "id": "any-cbor-duplicate-key",
+      "spec": [
+        "12.3"
+      ],
+      "note": "A map inside an any value holds each key once too, and this one holds the key a twice.",
+      "type": "any",
+      "direction": "decode",
+      "error": {
+        "codec": "cbor",
+        "reason": "duplicate key"
+      },
+      "cbor": "a2 61 61 01 61 61 02"
+    },
+    {
       "id": "timestamp-tag-0",
       "spec": [
         "12.3"
@@ -956,6 +970,20 @@
         "reason": "reserved simple value"
       },
       "value": "simple(20)"
+    },
+    {
+      "id": "any-cbor-encode-duplicate-key",
+      "spec": [
+        "12.3"
+      ],
+      "note": "A cbor map holds each key once, and this map holds the key a twice.",
+      "type": "any",
+      "direction": "encode",
+      "error": {
+        "codec": "cbor",
+        "reason": "duplicate key"
+      },
+      "value": "{\"a\": 1, \"a\": 2}"
     },
     {
       "id": "any-json-encode-nan",

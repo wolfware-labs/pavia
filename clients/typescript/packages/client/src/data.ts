@@ -147,6 +147,7 @@ export function decodeData(
 function cborRefusal(reason: HeaderErrorReason): DataError {
   switch (reason) {
     case "too_deep":
+    case "duplicate_key":
       return new DataError("cbor", reason);
     default:
       return new DataError("cbor", "malformed", reason);

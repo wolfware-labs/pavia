@@ -105,6 +105,39 @@ function holdsSimpleWithoutCborForm(d: Diag): boolean {
   }
 }
 
+function holdsDuplicateKey(d: Diag): boolean {
+  switch (d.kind) {
+    case "array":
+      return d.items.some(holdsDuplicateKey);
+    case "map":
+      return (
+        d.entries.some(([key], i) => d.entries.slice(0, i).some(([earlier]) => same(earlier, key))) ||
+        d.entries.some(([k, v]) => holdsDuplicateKey(k) || holdsDuplicateKey(v))
+      );
+    case "tag":
+      return holdsDuplicateKey(d.value);
+    default:
+      return false;
+  }
+}
+
+const CBOR_ENCODE_REFUSALS: Readonly<Record<string, (d: Diag) => boolean>> = {
+  "reserved simple value": holdsSimpleWithoutCborForm,
+  "duplicate key": holdsDuplicateKey,
+};
+
+describe("cbor encode case checks", () => {
+  it("find the value each reason names, and only that one", () => {
+    const duplicate = CBOR_ENCODE_REFUSALS["duplicate key"] as (d: Diag) => boolean;
+    expect(duplicate(parse('[1, {2: 32({[3]: 1, [3]: 2})}]'))).toBe(true);
+    for (const text of ['{"a": 1, "b": 1}', '{1: 2, "1": 2}', "simple(20)"]) {
+      expect(duplicate(parse(text)), text).toBe(false);
+    }
+    const simple = CBOR_ENCODE_REFUSALS["reserved simple value"] as (d: Diag) => boolean;
+    expect(simple(parse('{"a": 1, "a": 2}'))).toBe(false);
+  });
+});
+
 describe("codec vectors", () => {
   for (const { ctx, c, types } of cases("codecs")) {
     it(ctx, () => {
@@ -116,7 +149,9 @@ describe("codec vectors", () => {
         const value = parse(c.value as string);
         const codec = (c.error as Json).codec;
         if (codec === "cbor") {
-          expect(holdsSimpleWithoutCborForm(value), "cbor encode case holds no simple value from 20 to 31").toBe(true);
+          const holds = CBOR_ENCODE_REFUSALS[(c.error as Json).reason as string];
+          expect(holds, "unknown cbor encode reason").toBeDefined();
+          expect(holds?.(value), "cbor encode case holds a value with a cbor form").toBe(true);
           return;
         }
         expect(codec, "unknown encode codec").toBe("json");

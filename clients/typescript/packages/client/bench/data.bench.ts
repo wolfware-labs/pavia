@@ -1,6 +1,6 @@
 /**
- * Benchmarks of the data codec's tag-path rule and simple-value check (spec 12.3), run with
- * `pnpm run bench`.
+ * Benchmarks of the data codec's tag-path rule, simple-value check and duplicate-key check (spec
+ * 12.3), run with `pnpm run bench`.
  *
  * They run from source under Vite's module runner, which turns every call between the library's
  * modules into an export getter call, so the timings include that overhead (the warning about it is
@@ -62,5 +62,84 @@ if (encodeData("any", TYPES, SIMPLE_RUN, "cbor").length !== 182) throw new Error
 test("data/encode/cbor_simple", async ({ bench }) => {
   await bench("data/encode/cbor_simple", () => {
     encodeData("any", TYPES, SIMPLE_RUN, "cbor");
+  }).run();
+});
+
+/**
+ * One map of 100 entries whose keys take turns as text, an unsigned integer, a byte string and a
+ * one-item array, so the duplicate-key check (spec 12.3) meets every kind of key it compares: the
+ * input of the Rust `data/decode/cbor_map_any` benchmark.
+ */
+const MIXED_KEY_MAP: CborItem = {
+  kind: "map",
+  entries: Array.from({ length: 100 }, (_, index): readonly [CborItem, CborItem] => {
+    const n = BigInt(index);
+    const bytes = new Uint8Array(8);
+    new DataView(bytes.buffer).setBigUint64(0, n);
+    const keys: CborItem[] = [
+      { kind: "text", value: `field-${String(index).padStart(3, "0")}` },
+      { kind: "uint", value: n },
+      { kind: "bytes", value: bytes },
+      { kind: "array", items: [{ kind: "uint", value: n }] },
+    ];
+    return [keys[index % 4] as CborItem, { kind: "uint", value: n }];
+  }),
+};
+
+const MAP_ENCODED = encodeData("any", TYPES, MIXED_KEY_MAP, "cbor");
+if (MAP_ENCODED.length !== 766) throw new Error("the mixed-key map is not the Rust benchmark's input");
+
+const mapDecoded = decodeData("any", TYPES, MAP_ENCODED, "cbor") as CborItem;
+if (mapDecoded.kind !== "map" || mapDecoded.entries.length !== 100) throw new Error("the mixed-key map does not decode back");
+
+test("data/decode/cbor_map_any", async ({ bench }) => {
+  await bench("data/decode/cbor_map_any", () => {
+    decodeData("any", TYPES, MAP_ENCODED, "cbor");
+  }).run();
+});
+
+test("data/encode/cbor_map_any", async ({ bench }) => {
+  await bench("data/encode/cbor_map_any", () => {
+    encodeData("any", TYPES, MIXED_KEY_MAP, "cbor");
+  }).run();
+});
+
+/** The Rust `order` value: one map of six text keys. */
+function order(index: number): CborItem {
+  const n = BigInt(index);
+  const text = (value: string): CborItem => ({ kind: "text", value });
+  return {
+    kind: "map",
+    entries: [
+      [text("id"), { kind: "uint", value: n }],
+      [text("sku"), text(`SKU-${String(index).padStart(5, "0")}`)],
+      [text("price"), { kind: "float", value: index * 1.25 }],
+      [text("delta"), { kind: "nint", value: n }],
+      [text("paid"), { kind: "bool", value: index % 2 === 0 }],
+      [text("note"), { kind: "null" }],
+    ],
+  };
+}
+
+/** A page of 100 orders, the input of the Rust `data/decode/cbor` and `data/encode/cbor` benchmarks: 101 small maps. */
+const ORDERS: CborItem = {
+  kind: "map",
+  entries: [
+    [{ kind: "text", value: "page" }, { kind: "uint", value: 1n }],
+    [{ kind: "text", value: "items" }, { kind: "array", items: Array.from({ length: 100 }, (_, i) => order(i)) }],
+  ],
+};
+
+const ORDERS_ENCODED = encodeData("any", TYPES, ORDERS, "cbor");
+
+test("data/decode/cbor_orders", async ({ bench }) => {
+  await bench("data/decode/cbor_orders", () => {
+    decodeData("any", TYPES, ORDERS_ENCODED, "cbor");
+  }).run();
+});
+
+test("data/encode/cbor_orders", async ({ bench }) => {
+  await bench("data/encode/cbor_orders", () => {
+    encodeData("any", TYPES, ORDERS, "cbor");
   }).run();
 });
