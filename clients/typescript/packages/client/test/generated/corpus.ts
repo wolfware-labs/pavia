@@ -242,7 +242,7 @@ export function register_2faHandlers(impl: _2faHandlers, handlers: Handlers = ne
     .call(CLIENT_CALLS["_2fa/new"], (args, context) => impl.new(args[0] as Status, context))
     .notify(CLIENT_NOTIFICATIONS["_2fa/get"], (args, context) => impl.get(args[0] as Holder, context))
     .notify(CLIENT_NOTIFICATIONS["_2fa/delete"], (_args, context) => impl.delete(context))
-    .call(CLIENT_CALLS["_2fa/static"], (_args, context) => impl.static(context));
+    .call(CLIENT_CALLS["_2fa/static"], (_args, context) => Promise.resolve(impl.static(context)).then(() => null));
 }
 
 export class FeedClient {

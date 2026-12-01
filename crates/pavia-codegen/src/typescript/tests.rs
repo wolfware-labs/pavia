@@ -969,12 +969,30 @@ fn casts_each_argument_to_its_param_type_and_names_unused_arguments_with_an_unde
   for line in [
     "  pick(room: RoomId, limit: bigint | null, context: CallContext): void | Promise<void>;",
     "  show(context: NotifyContext): void | Promise<void>;",
-    "    .call(CLIENT_CALLS[\"s/pick\"], (args, context) => impl.pick(args[0] as RoomId, args[1] as bigint | null, context))",
+    "    .call(CLIENT_CALLS[\"s/pick\"], (args, context) =>",
+    "      Promise.resolve(impl.pick(args[0] as RoomId, args[1] as bigint | null, context)).then(() => null),",
     "    .notify(CLIENT_NOTIFICATIONS[\"s/show\"], (_args, context) => impl.show(context));",
     "    error: \"string\",",
   ] {
     has(&code, line);
   }
+}
+
+#[test]
+fn answers_null_for_a_client_call_that_returns_unit_and_the_value_otherwise() {
+  let service = Service::new("s")
+    .client_method(Method::call("ok", Call::unary(prim(Primitive::Unit))))
+    .client_method(Method::call("yes", Call::unary(prim(Primitive::Bool))));
+  let code = code(&Manifest::new("app").service(service));
+  has(
+    &code,
+    "    .call(CLIENT_CALLS[\"s/ok\"], (_args, context) => Promise.resolve(impl.ok(context)).then(() => null))",
+  );
+  has(
+    &code,
+    "    .call(CLIENT_CALLS[\"s/yes\"], (_args, context) => impl.yes(context));",
+  );
+  has(&code, "  ok(context: CallContext): void | Promise<void>;");
 }
 
 #[test]
