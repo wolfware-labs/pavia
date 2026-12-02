@@ -260,16 +260,17 @@ function cborHead(bytes: Uint8Array, r: { pos: number }): [number, number, bigin
 }
 
 /**
- * Walks one item and returns how a decoder identifies it as a map key: integers by value, text and
- * byte strings by content, anything else by its encoded bytes.
+ * Walks one item and returns how a decoder identifies it as a map key (spec 12.3), with its
+ * canonical bytes: integers by value, text and byte strings by content, anything else by its
+ * canonical bytes, with shortest heads, each float in its shortest exact width and every NaN as
+ * f9 7e 00.
  */
-function cborItem(bytes: Uint8Array, r: { pos: number }): string {
-  const start = r.pos;
+function cborItem(bytes: Uint8Array, r: { pos: number }): [string, number[]] {
   const [major, info, argument] = cborHead(bytes, r);
   if (info === 31) throw new HeaderError(major >= 2 && major <= 5 ? "indefinite_length" : "malformed");
   if (major === 6) throw new HeaderError("tag");
   if (major === 7 && info === 24 && argument < 32n) throw new HeaderError("malformed");
-  if (major === 0 || major === 1) return `${major}:${argument}`;
+  if (major === 0 || major === 1) return [`${major}:${argument}`, cborHeadBytes(major, argument)];
   if (major === 2 || major === 3) {
     if (BigInt(r.pos) + argument > BigInt(bytes.length)) throw new HeaderError("malformed");
     const content = bytes.slice(r.pos, r.pos + Number(argument));
@@ -281,21 +282,90 @@ function cborItem(bytes: Uint8Array, r: { pos: number }): string {
       }
     }
     r.pos += content.length;
-    return `${major}:${[...content].join(",")}`;
+    return [`${major}:${[...content].join(",")}`, [...cborHeadBytes(major, BigInt(content.length)), ...content]];
   }
+  const canonical: number[] = [];
   if (major === 4) {
-    for (let i = 0n; i < argument; i++) cborItem(bytes, r);
-  }
-  if (major === 5) {
+    canonical.push(...cborHeadBytes(4, argument));
+    for (let i = 0n; i < argument; i++) canonical.push(...cborItem(bytes, r)[1]);
+  } else if (major === 5) {
+    canonical.push(...cborHeadBytes(5, argument));
     const keys = new Set<string>();
     for (let i = 0n; i < argument; i++) {
-      const key = cborItem(bytes, r);
+      const [key, keyBytes] = cborItem(bytes, r);
       if (keys.has(key)) throw new HeaderError("duplicate_key");
       keys.add(key);
-      cborItem(bytes, r);
+      canonical.push(...keyBytes, ...cborItem(bytes, r)[1]);
     }
+  } else if (info >= 25) {
+    canonical.push(...canonicalFloat(floatOf(info, argument)));
+  } else {
+    canonical.push(...cborHeadBytes(7, argument));
   }
-  return `raw:${[...bytes.slice(start, r.pos)].join(",")}`;
+  return [`raw:${canonical.join(",")}`, canonical];
+}
+
+/** A head in its shortest form (RFC 8949 section 4.2.1). */
+function cborHeadBytes(major: number, argument: bigint): number[] {
+  if (argument < 24n) return [(major << 5) | Number(argument)];
+  const width = argument < 0x100n ? 1 : argument < 0x10000n ? 2 : argument < 0x100000000n ? 4 : 8;
+  const out = [(major << 5) | (24 + Math.log2(width))];
+  for (let i = width - 1; i >= 0; i--) out.push(Number((argument >> BigInt(8 * i)) & 0xffn));
+  return out;
+}
+
+/** The value of the float a head with additional information 25, 26 or 27 carries. */
+function floatOf(info: number, argument: bigint): number {
+  if (info === 25) return halfValue(Number(argument));
+  const view = new DataView(new ArrayBuffer(8));
+  if (info === 26) {
+    view.setUint32(0, Number(argument));
+    return view.getFloat32(0);
+  }
+  view.setBigUint64(0, argument);
+  return view.getFloat64(0);
+}
+
+/** The value of an IEEE 754 half with bits `half`. */
+function halfValue(half: number): number {
+  const sign = half & 0x8000 ? -1 : 1;
+  const exponent = (half >> 10) & 0x1f;
+  const mantissa = half & 0x3ff;
+  if (exponent === 0) return sign * mantissa * 2 ** -24;
+  if (exponent === 31) return mantissa === 0 ? sign * Infinity : NaN;
+  return sign * (1024 + mantissa) * 2 ** (exponent - 25);
+}
+
+/** A float in the shortest width that holds it exactly, and every NaN as f9 7e 00. */
+function canonicalFloat(x: number): number[] {
+  if (Number.isNaN(x)) return [0xf9, 0x7e, 0x00];
+  const view = new DataView(new ArrayBuffer(8));
+  if (!Object.is(Math.fround(x), x)) {
+    view.setFloat64(0, x);
+    return [0xfb, ...new Uint8Array(view.buffer)];
+  }
+  view.setFloat32(0, x);
+  const single = view.getUint32(0);
+  const half = exactHalf(single);
+  if (half !== undefined) return [0xf9, half >> 8, half & 0xff];
+  return [0xfa, ...new Uint8Array(view.buffer, 0, 4)];
+}
+
+/** The half with the same value as the single (not NaN) with bits `bits`, if one holds it exactly. */
+function exactHalf(bits: number): number | undefined {
+  const sign = (bits >>> 16) & 0x8000;
+  const exponent = (bits >>> 23) & 0xff;
+  const mantissa = bits & 0x7fffff;
+  if (exponent === 0xff) return sign | 0x7c00;
+  if (exponent === 0) return mantissa === 0 ? sign : undefined;
+  const unbiased = exponent - 127;
+  const full = mantissa | 0x800000;
+  if (unbiased >= -14 && unbiased <= 15) {
+    return (mantissa & 0x1fff) === 0 ? sign | ((unbiased + 15) << 10) | (mantissa >> 13) : undefined;
+  }
+  if (unbiased < -24 || unbiased > 15) return undefined;
+  const shift = -1 - unbiased;
+  return (full & ((1 << shift) - 1)) === 0 ? sign | (full >> shift) : undefined;
 }
 
 /** Nesting depth as spec 5.4.1 counts it: arrays and maps add one level, tags add none. */
@@ -335,6 +405,30 @@ function sorted(d: Diag): Diag {
       return d;
   }
 }
+
+describe("header walker", () => {
+  it("ids float keys by their canonical bytes", () => {
+    const key = (text: string) => cborItem(hexToBytes(text), { pos: 0 })[0];
+    for (const [input, canonical] of [
+      ["fa 3f 80 00 00", "f9 3c 00"],
+      ["fb 3f f0 00 00 00 00 00 00", "f9 3c 00"],
+      ["f9 7c 01", "f9 7e 00"],
+      ["fa 7f c0 00 00", "f9 7e 00"],
+      ["fb 7f f8 00 00 00 00 00 01", "f9 7e 00"],
+      ["fb 80 00 00 00 00 00 00 00", "f9 80 00"],
+      ["fa 33 80 00 00", "f9 00 01"],
+      ["fa 7f 80 00 00", "f9 7c 00"],
+      ["fb 3f f1 99 99 a0 00 00 00", "fa 3f 8c cc cd"],
+      ["fb 3f b9 99 99 99 99 99 9a", "fb 3f b9 99 99 99 99 99 9a"],
+      ["82 fa 3f 80 00 00 18 01", "82 f9 3c 00 01"],
+      ["a1 19 00 01 f9 7c 01", "a1 01 f9 7e 00"],
+      ["f8 20", "f8 20"],
+    ] as const) {
+      expect(key(input), input).toBe(`raw:${[...hexToBytes(canonical)].join(",")}`);
+    }
+    expect(key("18 01"), "an integer key is its value").toBe(key("01"));
+  });
+});
 
 describe("header vectors", () => {
   for (const { ctx, c } of cases("headers")) {

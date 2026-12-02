@@ -647,6 +647,29 @@ fn header_vectors_match_their_hex() {
   }
 }
 
+#[test]
+fn the_header_walker_ids_float_keys_by_their_canonical_bytes() {
+  let key = |text: &str| cbor_item(&hex(text), &mut 0).unwrap_or_else(|e| panic!("{text}: {e}"));
+  for (input, canonical) in [
+    ("fa 3f 80 00 00", "f9 3c 00"),
+    ("fb 3f f0 00 00 00 00 00 00", "f9 3c 00"),
+    ("f9 7c 01", "f9 7e 00"),
+    ("fa 7f c0 00 00", "f9 7e 00"),
+    ("fb 7f f8 00 00 00 00 00 01", "f9 7e 00"),
+    ("fb 80 00 00 00 00 00 00 00", "f9 80 00"),
+    ("fa 33 80 00 00", "f9 00 01"),
+    ("fa 7f 80 00 00", "f9 7c 00"),
+    ("fb 3f f1 99 99 a0 00 00 00", "fa 3f 8c cc cd"),
+    ("fb 3f b9 99 99 99 99 99 9a", "fb 3f b9 99 99 99 99 99 9a"),
+    ("82 fa 3f 80 00 00 18 01", "82 f9 3c 00 01"),
+    ("a1 19 00 01 f9 7c 01", "a1 01 f9 7e 00"),
+    ("f8 20", "f8 20"),
+  ] {
+    assert_eq!(key(input), (u8::MAX, 0, hex(canonical)), "{input}");
+  }
+  assert_eq!(key("18 01"), key("01"), "an integer key is its value");
+}
+
 /// The first spec 5.4.1 rule a header breaks, apart from the size and depth limits. A walk over
 /// the item heads (RFC 8949 section 3) that uses no CBOR library, so it checks the error vectors
 /// independently of both `ciborium` and `pavia-proto`.
@@ -678,10 +701,10 @@ fn cbor_head(bytes: &[u8], pos: &mut usize) -> Result<(u8, u8, u64), &'static st
   Ok((major, info, argument.iter().fold(0, |n, b| (n << 8) | u64::from(*b))))
 }
 
-/// Walks one item and returns how a decoder identifies it as a map key: integers by value, text
-/// and byte strings by content, anything else by its encoded bytes.
+/// Walks one item and returns how a decoder identifies it as a map key (spec 12.3): integers by
+/// value, text and byte strings by content, anything else by its canonical bytes, with shortest
+/// heads, each float in its shortest exact width and every NaN as `f9 7e 00`.
 fn cbor_item(bytes: &[u8], pos: &mut usize) -> Result<(u8, u64, Vec<u8>), &'static str> {
-  let start = *pos;
   let (major, info, argument) = cbor_head(bytes, pos)?;
   match (major, info) {
     (2..=5, 31) => return Err("indefinite_length"),
@@ -701,23 +724,115 @@ fn cbor_item(bytes: &[u8], pos: &mut usize) -> Result<(u8, u64, Vec<u8>), &'stat
       *pos += content.len();
       return Ok((major, 0, content.to_vec()));
     }
+    _ => {}
+  }
+  let mut canonical = Vec::new();
+  match major {
     4 => {
+      canonical.extend(cbor_head_bytes(4, argument));
       for _ in 0..argument {
-        cbor_item(bytes, pos)?;
+        canonical.extend(canonical_bytes(cbor_item(bytes, pos)?));
       }
     }
     5 => {
+      canonical.extend(cbor_head_bytes(5, argument));
       let mut keys = HashSet::new();
       for _ in 0..argument {
-        if !keys.insert(cbor_item(bytes, pos)?) {
+        let key = cbor_item(bytes, pos)?;
+        canonical.extend(canonical_bytes(key.clone()));
+        if !keys.insert(key) {
           return Err("duplicate_key");
         }
-        cbor_item(bytes, pos)?;
+        canonical.extend(canonical_bytes(cbor_item(bytes, pos)?));
       }
     }
-    _ => {}
+    _ => match info {
+      25 => canonical.extend(canonical_float(half_to_f64(argument as u16))),
+      26 => canonical.extend(canonical_float(f64::from(f32::from_bits(argument as u32)))),
+      27 => canonical.extend(canonical_float(f64::from_bits(argument))),
+      _ => canonical.extend(cbor_head_bytes(7, argument)),
+    },
   }
-  Ok((u8::MAX, 0, bytes[start..*pos].to_vec()))
+  Ok((u8::MAX, 0, canonical))
+}
+
+/// The canonical bytes of an item from the key id [`cbor_item`] returns for it.
+fn canonical_bytes((major, argument, content): (u8, u64, Vec<u8>)) -> Vec<u8> {
+  match major {
+    0 | 1 => cbor_head_bytes(major, argument),
+    2 | 3 => [cbor_head_bytes(major, content.len() as u64), content].concat(),
+    _ => content,
+  }
+}
+
+/// A head in its shortest form (RFC 8949 section 4.2.1).
+fn cbor_head_bytes(major: u8, argument: u64) -> Vec<u8> {
+  let (info, width) = match argument {
+    0..=23 => (argument as u8, 0),
+    24..=0xff => (24, 1),
+    0x100..=0xffff => (25, 2),
+    0x1_0000..=0xffff_ffff => (26, 4),
+    _ => (27, 8),
+  };
+  let mut out = vec![(major << 5) | info];
+  out.extend(&argument.to_be_bytes()[8 - width..]);
+  out
+}
+
+/// A float in the shortest width that holds it exactly, and every NaN as `f9 7e 00`.
+fn canonical_float(x: f64) -> Vec<u8> {
+  if x.is_nan() {
+    return vec![0xf9, 0x7e, 0x00];
+  }
+  let single = x as f32;
+  if f64::from(single).to_bits() != x.to_bits() {
+    return [&[0xfb][..], &x.to_bits().to_be_bytes()].concat();
+  }
+  match exact_half(single.to_bits()) {
+    Some(half) => [&[0xf9][..], &half.to_be_bytes()].concat(),
+    None => [&[0xfa][..], &single.to_bits().to_be_bytes()].concat(),
+  }
+}
+
+/// The half with the same value as the single (not NaN) with bits `bits`, if one holds it exactly.
+fn exact_half(bits: u32) -> Option<u16> {
+  let sign = ((bits >> 16) & 0x8000) as u16;
+  let exponent = ((bits >> 23) & 0xff) as i32;
+  let mantissa = bits & 0x7f_ffff;
+  if exponent == 0xff {
+    return Some(sign | 0x7c00);
+  }
+  if exponent == 0 {
+    return (mantissa == 0).then_some(sign);
+  }
+  let unbiased = exponent - 127;
+  let full = mantissa | 0x80_0000;
+  let shift = match unbiased {
+    -14..=15 => 13,
+    -24..=-15 => (-1 - unbiased) as u32,
+    _ => return None,
+  };
+  if full & ((1 << shift) - 1) != 0 {
+    return None;
+  }
+  match unbiased {
+    -14..=15 => Some(sign | (((unbiased + 15) as u16) << 10) | ((mantissa >> 13) as u16)),
+    _ => Some(sign | (full >> shift) as u16),
+  }
+}
+
+/// The value of an IEEE 754 half with bits `half`.
+fn half_to_f64(half: u16) -> f64 {
+  let sign = if half & 0x8000 == 0 { 1.0 } else { -1.0 };
+  let exponent = i32::from((half >> 10) & 0x1f);
+  let mantissa = f64::from(half & 0x3ff);
+  sign
+    * match exponent {
+      0 => mantissa * 2f64.powi(-24),
+      31 if mantissa == 0.0 => f64::INFINITY,
+      31 => f64::NAN,
+      _ => (1024.0 + mantissa) * 2f64.powi(exponent - 25),
+    }
 }
 
 /// Nesting depth as spec 5.4.1 counts it: arrays and maps add one level, tags add none.

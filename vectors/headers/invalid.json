@@ -14,6 +14,8 @@
     {"id": "tag-in-value", "spec": ["5.4.1"], "note": "Tag 1 (epoch time) inside a value: headers carry no tags.", "direction": "decode", "hex": "a1 01 c1 00", "error": "tag"},
     {"id": "duplicate-key", "spec": ["5.4.1"], "note": "Key 1 appears twice.", "direction": "decode", "hex": "a2 01 00 01 01", "error": "duplicate_key"},
     {"id": "duplicate-key-non-shortest", "spec": ["5.4.1"], "note": "01 and 18 01 are the same key 1 in two encodings.", "direction": "decode", "hex": "a2 01 00 18 01 01", "error": "duplicate_key"},
+    {"id": "duplicate-float-key-half-and-single", "spec": ["5.4.1", "12.3"], "note": "1.0 as a half and as a single: a float key is its canonical bytes, so both are one key.", "direction": "decode", "hex": "a2 f9 3c 00 00 fa 3f 80 00 00 01", "error": "duplicate_key"},
+    {"id": "duplicate-nan-key-two-payloads", "spec": ["5.4.1", "12.3"], "note": "Two half NaNs with different payloads: every NaN is one key.", "direction": "decode", "hex": "a2 f9 7e 00 00 f9 7c 01 01", "error": "duplicate_key"},
     {"id": "duplicate-key-in-nested-map", "spec": ["5.4.1"], "note": "Key 1 appears twice in a map nested inside a value.", "direction": "decode", "hex": "a1 01 a2 01 00 01 00", "error": "duplicate_key"},
     {"id": "depth-over-limit", "spec": ["5.4.1"], "note": "Depth 17: the map holds 16 nested arrays, one more than the default limit allows.", "direction": "decode", "hex": "a1 01 81 81 81 81 81 81 81 81 81 81 81 81 81 81 81 80", "error": "too_deep"},
     {"id": "depth-over-custom-limit", "spec": ["5.4.1"], "note": "Depth 3 against a limit of 2.", "direction": "decode", "hex": "a1 01 81 80", "max_depth": 2, "error": "too_deep"},
