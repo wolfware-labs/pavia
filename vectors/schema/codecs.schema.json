@@ -53,8 +53,18 @@
       },
       "oneOf": [
         {"required": ["value"], "anyOf": [{"required": ["cbor"]}, {"required": ["json"]}], "not": {"required": ["error"]}, "properties": {"direction": {"enum": ["both", "decode"]}}},
-        {"required": ["error"], "not": {"required": ["value"]}, "properties": {"direction": {"const": "decode"}}},
+        {"required": ["error"], "anyOf": [{"required": ["cbor"]}, {"required": ["json"]}], "not": {"required": ["value"]}, "properties": {"direction": {"const": "decode"}}},
         {"required": ["value", "error"], "not": {"anyOf": [{"required": ["cbor"]}, {"required": ["json"]}]}, "properties": {"direction": {"const": "encode"}}}
+      ],
+      "allOf": [
+        {
+          "if": {"required": ["error"], "properties": {"direction": {"const": "decode"}, "error": {"properties": {"codec": {"const": "cbor"}}}}},
+          "then": {"required": ["cbor"]}
+        },
+        {
+          "if": {"required": ["error"], "properties": {"direction": {"const": "decode"}, "error": {"properties": {"codec": {"const": "json"}}}}},
+          "then": {"required": ["json"]}
+        }
       ],
       "if": {"required": ["normalizes"]},
       "then": {"required": ["value"], "properties": {"direction": {"const": "decode"}}}

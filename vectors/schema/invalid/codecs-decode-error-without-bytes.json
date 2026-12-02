@@ -1,0 +1,15 @@
+{
+  "$schema": "../codecs.schema.json",
+  "group": "broken",
+  "note": "Deliberately invalid fixture: a decode error case with no input to decode. CI checks that schema validation rejects it.",
+  "cases": [
+    {
+      "id": "decode-error-without-bytes",
+      "spec": ["12.3"],
+      "note": "a decode error case that carries neither cbor nor json",
+      "type": "any",
+      "direction": "decode",
+      "error": {"codec": "cbor", "reason": "duplicate key"}
+    }
+  ]
+}
