@@ -269,9 +269,9 @@ fn encodes_each_cbor_map_key_that_compares_by_its_bytes_once() {
   );
   let bytes = encoded(&value, Codec::Cbor);
   let encodes_in = |run: &dyn Fn()| {
-    super::cbor::ENCODED_KEYS.with(|n| n.set(0));
+    super::cbor::ENCODED_KEYS.set(0);
     run();
-    super::cbor::ENCODED_KEYS.with(std::cell::Cell::get)
+    super::cbor::ENCODED_KEYS.get()
   };
   assert_eq!(encodes_in(&|| assert_eq!(check(&value, Codec::Cbor), Ok(()))), count as usize);
   assert_eq!(

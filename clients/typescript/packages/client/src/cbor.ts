@@ -649,14 +649,14 @@ function repeatsEncodedKey(entries: CborMap): boolean {
 function sameValueKey(a: CborItem, b: CborItem): boolean | undefined {
   if (a.kind === "uint" || a.kind === "nint" || a.kind === "text") return b.kind === a.kind && b.value === a.value;
   if (a.kind === "bytes") return b.kind === "bytes" && compareBytes(a.value, b.value) === 0;
-  return groupOf(b) === RAW_KEY ? undefined : false;
+  return groupOf(b) === ENCODED_KEY ? undefined : false;
 }
 
 const UINT_KEY = 0;
 const NINT_KEY = 1;
 const TEXT_KEY = 2;
 const BYTES_KEY = 3;
-const RAW_KEY = 4;
+const ENCODED_KEY = 4;
 
 /**
  * The keys of one map, to find one twice: integers, text and byte strings by value, whatever width
@@ -712,7 +712,7 @@ function groupOf(key: CborItem): number {
     case "bytes":
       return BYTES_KEY;
     default:
-      return RAW_KEY;
+      return ENCODED_KEY;
   }
 }
 

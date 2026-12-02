@@ -268,10 +268,10 @@ fn key_of(key: &Value) -> Key<'_> {
     Value::Bytes(bytes) => Key::Bytes(bytes),
     other => {
       #[cfg(test)]
-      ENCODED_KEYS.with(|n| n.set(n.get() + 1));
+      ENCODED_KEYS.set(ENCODED_KEYS.get() + 1);
       let mut encoded = Vec::new();
       write(other, &mut Out(&mut encoded));
-      Key::Raw(encoded)
+      Key::Encoded(encoded)
     }
   }
 }

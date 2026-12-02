@@ -93,7 +93,7 @@ pub(crate) enum Key<'a> {
   Negative(u64),
   Text(&'a str),
   Bytes(&'a [u8]),
-  Raw(Vec<u8>),
+  Encoded(Vec<u8>),
 }
 
 /// Decodes the header section `header` within `limits`.
@@ -167,7 +167,7 @@ fn key_of<'a>(key: &Value<'a>) -> Key<'a> {
     _ => {
       let mut encoded = Vec::new();
       write_in_order(key, &mut Out(&mut encoded));
-      Key::Raw(encoded)
+      Key::Encoded(encoded)
     }
   }
 }
@@ -508,7 +508,7 @@ mod tests {
   }
 
   #[test]
-  fn rejects_duplicate_raw_key() {
+  fn rejects_duplicate_simple_value_key() {
     let result = decode(&[0xa2, 0xf5, 0x00, 0xf5, 0x00], &HeaderLimits::default());
     assert_matches!(result, Err(DecodeError::DuplicateKey));
   }

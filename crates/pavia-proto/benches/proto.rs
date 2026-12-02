@@ -3,7 +3,8 @@
 //! encoding of one map of 100 entries with keys of every kind the duplicate-key check compares
 //! (§12.3), `cbor` decoding of small maps whose keys are maps (§12.3), and the depth
 //! check a server runs on it before sending it (§12.3), a server session handling the minimal
-//! WebSocket HELLO vector (§7.1), answering it with WELCOME (§7.2), and answering the unary CALL
+//! WebSocket HELLO vector (§7.1) and the same HELLO with an unknown key whose value is a map keyed
+//! by maps (§5.4.1), answering it with WELCOME (§7.2), and answering the unary CALL
 //! vector with RESULT (§8.2, §8.4), taking a CALL tracked as a client stream with its ITEMs and END
 //! (§6.3, §8.3), refusing a CALL beyond `max_calls` (§6.5), ending on the peer's CLOSE (§7.7,
 //! §15.1), session-ID parsing, and validating a session configuration (§16).
@@ -203,6 +204,40 @@ fn session_hello(c: &mut Criterion) {
       while let Some(output) = session.poll_output() {
         black_box(output);
       }
+    });
+  });
+}
+
+/// The `hello-minimal-ws` HELLO with one more key, 99, which the session does not know and ignores
+/// (§5.4.1): its value is a map of 8 entries whose keys are one-entry maps, so the header decoder
+/// compares every one of them by the bytes a data section writes for it (§12.3).
+const HELLO_MAP_KEYS: &str = "00 01 00 40 48 40 46 a4 0e 81 01 10 81 64 63 62 6f 72 12 81 65 63 61 6c 6c 73 18 63 a8 \
+  a1 62 69 64 00 00 a1 62 69 64 01 01 a1 62 69 64 02 02 a1 62 69 64 03 03 \
+  a1 62 69 64 04 04 a1 62 69 64 05 05 a1 62 69 64 06 06 a1 62 69 64 07 07";
+
+fn session_hello_map_keys(c: &mut Criterion) {
+  let config = Config::default().validate().expect("the default config is valid");
+  let hello = Bytes::from(pavia_vectors::hex(HELLO_MAP_KEYS));
+  let now = Instant::now();
+  let outputs = |hello: &Bytes| {
+    let mut session = Session::server(&config, now);
+    session.handle_input(Input::Message(hello.clone()), now);
+    std::iter::from_fn(|| session.poll_output()).collect::<Vec<Output>>()
+  };
+  assert_eq!(outputs(&hello), outputs(&hello_ws()), "the session ignores key 99");
+  let mut repeated = hello.to_vec();
+  let last_id = repeated.len() - 2;
+  repeated[last_id] = 0x06;
+  assert_ne!(
+    outputs(&Bytes::from(repeated)),
+    outputs(&hello_ws()),
+    "the header decoder compares the keys under key 99"
+  );
+  c.bench_function("session/hello_map_keys", |b| {
+    b.iter(|| {
+      let mut session = Session::server(&config, now);
+      session.handle_input(Input::Message(black_box(hello.clone())), now);
+      drain(&mut session);
     });
   });
 }
@@ -438,6 +473,7 @@ criterion_group!(
   data_decode_map_keys,
   data_admits,
   session_hello,
+  session_hello_map_keys,
   session_welcome,
   session_call,
   session_call_stream,
