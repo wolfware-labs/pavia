@@ -4,6 +4,8 @@ use proptest::prelude::*;
 use super::{Codec, DEPTH_CEILING, DataLimits, DecodeError, EncodeError, Value, check, encode};
 use crate::error::{DataSection, ErrorStatus, Outcome, ProtocolError};
 use crate::registry::StatusCode;
+use crate::wire::header::KEY_ITEMS;
+use crate::wire::header::key_encodings::{Rules, key_pair};
 
 const MAX_DEPTH: usize = 16;
 
@@ -259,25 +261,144 @@ fn finds_a_key_twice_in_small_and_large_maps_wherever_it_repeats() {
   }
 }
 
-#[test]
-fn encodes_each_cbor_map_key_that_compares_by_its_bytes_once() {
-  let count = super::cbor::PAIRWISE_KEYS as u64;
-  let value = Value::Map(
-    (0..count)
-      .map(|n| (Value::Map(vec![(Value::Unsigned(n), Value::Null)]), Value::Null))
+fn residues(count: u64) -> Vec<Value> {
+  (0..count).map(|index| Value::Unsigned(index % 24)).collect()
+}
+
+fn chained_key(levels: usize, inner: Value) -> Value {
+  (0..levels).fold(inner, |key, _| Value::Map(vec![(key, Value::Null)]))
+}
+
+fn near_duplicate_keys(keys: u64, items: u64) -> Value {
+  Value::Map(
+    (0..keys)
+      .map(|key| {
+        let mut array = residues(items);
+        array[items as usize - 1] = Value::Unsigned(key);
+        (Value::Array(array), Value::Null)
+      })
       .collect(),
-  );
-  let bytes = encoded(&value, Codec::Cbor);
-  let encodes_in = |run: &dyn Fn()| {
-    super::cbor::ENCODED_KEYS.set(0);
-    run();
-    super::cbor::ENCODED_KEYS.get()
+  )
+}
+
+fn large_key_shapes() -> [(&'static str, Value); 3] {
+  [
+    ("chain", chained_key(15, Value::Array(residues(65_536)))),
+    ("large", chained_key(1, Value::Array(residues(65_536)))),
+    ("near_duplicates", near_duplicate_keys(16, 4096)),
+  ]
+}
+
+fn items(value: &Value) -> usize {
+  1 + match value {
+    Value::Array(values) => values.iter().map(items).sum(),
+    Value::Map(entries) => entries.iter().map(|(key, value)| items(key) + items(value)).sum(),
+    Value::Tag(_, value) => items(value),
+    _ => 0,
+  }
+}
+
+fn items_in_key_position(value: &Value) -> usize {
+  match value {
+    Value::Array(values) => values.iter().map(items_in_key_position).sum(),
+    Value::Map(entries) => entries
+      .iter()
+      .map(|(key, value)| {
+        let in_key = match key {
+          Value::Unsigned(_) | Value::Negative(_) | Value::Text(_) | Value::Bytes(_) => 0,
+          key => items(key),
+        };
+        in_key + items_in_key_position(value)
+      })
+      .sum(),
+    Value::Tag(_, value) => items_in_key_position(value),
+    _ => 0,
+  }
+}
+
+fn counted<T>(run: impl FnOnce() -> T) -> (T, usize) {
+  KEY_ITEMS.set(0);
+  let result = run();
+  (result, KEY_ITEMS.get())
+}
+
+#[test]
+fn gives_each_item_in_key_position_one_id() {
+  let mut counts = Vec::new();
+  let mut expected = Vec::new();
+  for (name, value) in large_key_shapes() {
+    let bytes = encoded(&value, Codec::Cbor);
+    let (checked, check_count) = counted(|| check(&value, Codec::Cbor));
+    assert_eq!(checked, Ok(()), "{name}");
+    let (decoded, decode_count) = counted(|| decode(&bytes, Codec::Cbor));
+    assert_eq!(decoded.as_ref(), Ok(&value), "{name}");
+    counts.push((name, check_count, decode_count));
+    let in_key = items_in_key_position(&value);
+    expected.push((name, in_key, in_key));
+  }
+  assert_eq!(counts, expected);
+}
+
+#[test]
+fn makes_no_ids_for_maps_of_plain_keys() {
+  let orders = Value::Map(vec![
+    (text("page"), Value::Unsigned(1)),
+    (
+      text("items"),
+      Value::Array(
+        (0..100_u64)
+          .map(|index| {
+            Value::Map(vec![
+              (text("id"), Value::Unsigned(index)),
+              (text("sku"), text(format!("SKU-{index:05}"))),
+              (text("price"), Value::Float(index as f64 * 1.25)),
+              (text("delta"), Value::Negative(index)),
+              (text("paid"), Value::Bool(index % 2 == 0)),
+              (text("note"), Value::Null),
+            ])
+          })
+          .collect(),
+      ),
+    ),
+  ]);
+  let bytes = encoded(&orders, Codec::Cbor);
+  assert_eq!(counted(|| check(&orders, Codec::Cbor)), (Ok(()), 0));
+  assert_eq!(counted(|| decode(&bytes, Codec::Cbor)), (Ok(orders), 0));
+}
+
+#[test]
+fn finds_a_plain_key_repeated_far_from_its_twin_in_a_map_of_sixteen() {
+  let keys: Vec<Value> = (0..16_u64)
+    .map(|index| match index % 2 {
+      0 => Value::Unsigned(index),
+      _ => text(format!("k{index}")),
+    })
+    .collect();
+  let entries = |keys: &[Value]| Value::Map(keys.iter().map(|key| (key.clone(), Value::Null)).collect());
+  let written = |keys: &[Value]| {
+    let mut bytes = vec![0xb0];
+    for key in keys {
+      bytes.extend(encoded(key, Codec::Cbor));
+      bytes.push(0xf6);
+    }
+    bytes
   };
-  assert_eq!(encodes_in(&|| assert_eq!(check(&value, Codec::Cbor), Ok(()))), count as usize);
-  assert_eq!(
-    encodes_in(&|| assert_eq!(decode(&bytes, Codec::Cbor).as_ref(), Ok(&value))),
-    count as usize
-  );
+  assert_eq!(check(&entries(&keys), Codec::Cbor), Ok(()));
+  assert_eq!(decode(&written(&keys), Codec::Cbor), Ok(entries(&keys)));
+  for (first, second) in [(0, 15), (7, 15)] {
+    let mut repeated = keys.clone();
+    repeated[second] = repeated[first].clone();
+    assert_eq!(
+      check(&entries(&repeated), Codec::Cbor),
+      Err(EncodeError::DuplicateKey),
+      "{second} repeats {first}"
+    );
+    assert_eq!(
+      decode(&written(&repeated), Codec::Cbor),
+      Err(DecodeError::DuplicateKey),
+      "{second} repeats {first}"
+    );
+  }
 }
 
 #[test]
@@ -291,6 +412,10 @@ fn refuses_to_write_a_cbor_map_with_two_keys_of_one_encoding() {
     twice(Value::Array(vec![Value::Unsigned(1)])),
     twice(Value::Float(1.5)),
     twice(Value::Null),
+    Value::Map(vec![
+      (Value::Float(f64::NAN), Value::Unsigned(1)),
+      (Value::Float(-f64::NAN), Value::Unsigned(2)),
+    ]),
     Value::Array(vec![twice(Value::Tag(1, Box::new(Value::Unsigned(0))))]),
     Value::Map(vec![(twice(text("a")), Value::Null)]),
   ] {
@@ -713,6 +838,31 @@ proptest! {
   fn decodes_what_it_encodes_in_json(value in any_json_value()) {
     let bytes = encoded(&value, Codec::Json);
     prop_assert_eq!(decode(&bytes, Codec::Json), Ok(value));
+  }
+
+  #[test]
+  fn finds_a_key_twice_exactly_when_the_encoder_writes_both_keys_alike(
+    (first, second) in key_pair(Rules { tags_and_indefinite: true })
+  ) {
+    let (Ok(a), Ok(b)) = (decode(&first, Codec::Cbor), decode(&second, Codec::Cbor)) else {
+      return Err(TestCaseError::reject("a nudged key repeats a key of its own"));
+    };
+    let same = encoded(&a, Codec::Cbor) == encoded(&b, Codec::Cbor);
+    let mut map = vec![0xa2];
+    map.extend(&first);
+    map.push(0x00);
+    map.extend(&second);
+    map.push(0x01);
+    let built = Value::Map(vec![(a, Value::Unsigned(0)), (b, Value::Unsigned(1))]);
+    let decoded = decode(&map, Codec::Cbor).map(|value| encoded(&value, Codec::Cbor));
+    let checked = check(&built, Codec::Cbor);
+    if same {
+      prop_assert_eq!(decoded, Err(DecodeError::DuplicateKey));
+      prop_assert_eq!(checked, Err(EncodeError::DuplicateKey));
+    } else {
+      prop_assert_eq!(checked, Ok(()));
+      prop_assert_eq!(decoded, Ok(encoded(&built, Codec::Cbor)));
+    }
   }
 
   #[test]

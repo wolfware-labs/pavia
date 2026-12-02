@@ -51,10 +51,14 @@ mod decode;
   )
 )]
 mod encode;
+mod keys;
 mod write;
 
 pub use self::decode::DEPTH_CEILING;
-pub(crate) use self::decode::{Key, capped};
+pub(crate) use self::decode::capped;
+#[cfg(test)]
+pub(crate) use self::keys::{KEY_ITEMS, encodings as key_encodings};
+pub(crate) use self::keys::{Key, KeyId, KeyIds, Leaf, MapKeys, NodeKind, Position, repeats_a_key};
 pub use self::write::{Measure, Out, Sink};
 pub(crate) use self::write::{NEGATIVE, SIMPLE, TAG};
 #[cfg_attr(

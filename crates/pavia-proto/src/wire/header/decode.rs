@@ -5,10 +5,9 @@
 //! the result borrow from the input.
 
 use super::Value;
-use super::write::{NEGATIVE, Out, SIMPLE, Sink};
+use super::keys::{Key, KeyId, KeyIds, Leaf, MapKeys, NodeKind, Position, repeats_a_key};
 use minicbor::Decoder;
 use minicbor::data::Type;
-use std::collections::HashSet;
 use thiserror::Error;
 
 /// A header section that breaks the rules of §5.4.1. Each one makes the frame malformed, a
@@ -83,19 +82,6 @@ impl Default for HeaderLimits {
   }
 }
 
-/// A map key as the decoders compare keys to find one twice ([`DecodeError::DuplicateKey`]):
-/// integers, text and byte strings by value, whatever width or chunks encode them, and any other
-/// key by the bytes a data section's `cbor` encoder writes for it (§12.3), in a header as in a data
-/// section.
-#[derive(Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
-pub(crate) enum Key<'a> {
-  Unsigned(u64),
-  Negative(u64),
-  Text(&'a str),
-  Bytes(&'a [u8]),
-  Encoded(Vec<u8>),
-}
-
 /// Decodes the header section `header` within `limits`.
 ///
 /// An empty section, HeaderLength 0, is a frame without a header and returns `None`. Anything
@@ -122,7 +108,7 @@ pub fn decode<'a>(header: &'a [u8], limits: &HeaderLimits) -> Result<Option<Vec<
     Type::Map => {
       let max_depth = capped(limits.max_depth);
       let depth = next_depth(0, max_depth)?;
-      let header_map = walk_map(&mut decoder, depth, max_depth)?;
+      let (header_map, _) = walk_map(&mut decoder, depth, max_depth, &mut None, Position::Value)?;
       if decoder.position() < header.len() {
         Err(DecodeError::TrailingBytes)
       } else {
@@ -134,119 +120,122 @@ pub fn decode<'a>(header: &'a [u8], limits: &HeaderLimits) -> Result<Option<Vec<
   }
 }
 
+/// The entries of a map, in the order decoded.
+type Entries<'a> = Vec<(Value<'a>, Value<'a>)>;
+
 fn walk_map<'a>(
   decoder: &mut Decoder<'a>,
   current_depth: usize,
   max_depth: usize,
-) -> Result<Vec<(Value<'a>, Value<'a>)>, DecodeError> {
+  ids: &mut Option<KeyIds>,
+  at: Position,
+) -> Result<(Entries<'a>, Option<KeyId>), DecodeError> {
   let length = decoder
     .map()
     .map_err(|_| DecodeError::Malformed)?
     .ok_or(DecodeError::IndefiniteLength)?;
-  let mut keys = HashSet::new();
   let mut entries = Vec::with_capacity(capacity_hint(decoder, length));
+  let mut keys = MapKeys::default();
+  let mut children = Vec::new();
   for _ in 0..length {
-    let key = walk_value(decoder, current_depth, max_depth)?;
-    if !keys.insert(key_of(&key)) {
-      return Err(DecodeError::DuplicateKey);
+    let (key, key_id) = walk_value(decoder, current_depth, max_depth, ids, at.of_keys())?;
+    let (value, value_id) = walk_value(decoder, current_depth, max_depth, ids, at.of_children())?;
+    keys.push(entries.len(), key_id);
+    if at != Position::Value {
+      children.extend(key_id);
+      children.extend(value_id);
     }
-
-    let value = walk_value(decoder, current_depth, max_depth)?;
     entries.push((key, value));
   }
-
-  Ok(entries)
+  if repeats_a_key(entries.len(), |index| key_of(&entries[index].0, keys.id(index))) {
+    return Err(DecodeError::DuplicateKey);
+  }
+  let id = KeyIds::node_at(ids, at, NodeKind::Map, &children);
+  Ok((entries, id))
 }
 
-fn key_of<'a>(key: &Value<'a>) -> Key<'a> {
-  match *key {
-    Value::Unsigned(n) => Key::Unsigned(n),
-    Value::Negative(n) => Key::Negative(n),
-    Value::Text(text) => Key::Text(text),
-    Value::Bytes(bytes) => Key::Bytes(bytes),
-    _ => {
-      let mut encoded = Vec::new();
-      write_in_order(key, &mut Out(&mut encoded));
-      Key::Encoded(encoded)
-    }
+/// `key` as [`repeats_a_key`] compares it: by its id when it has one, else by its value.
+fn key_of<'a>(key: &Value<'a>, id: Option<KeyId>) -> Key<'a> {
+  match id {
+    Some(id) => Key::Id(id),
+    None => leaf_of(key)
+      .and_then(Leaf::plain)
+      .expect("a map key without an id is an integer, text or a byte string"),
   }
 }
 
-/// Writes `value` as the `cbor` codec of data sections writes an item (§12.3): the shortest
-/// forms, and the entries of each map in the order held.
-fn write_in_order(value: &Value<'_>, sink: &mut impl Sink) {
+/// `value` as a [`Leaf`], unless it is an array or a map.
+fn leaf_of<'a>(value: &Value<'a>) -> Option<Leaf<'a>> {
   match *value {
-    Value::Unsigned(n) => sink.uint(n),
-    Value::Negative(n) => sink.head(NEGATIVE, n),
-    Value::Bytes(bytes) => sink.bytes(bytes),
-    Value::Text(text) => sink.text(text),
-    Value::Array(ref items) => {
-      sink.array(items.len() as u64);
-      for item in items {
-        write_in_order(item, sink);
-      }
-    }
-    Value::Map(ref entries) => {
-      sink.map(entries.len() as u64);
-      for (key, value) in entries {
-        write_in_order(key, sink);
-        write_in_order(value, sink);
-      }
-    }
-    Value::Bool(b) => sink.bool(b),
-    Value::Null => sink.null(),
-    Value::Undefined => sink.undefined(),
-    Value::Simple(n) => sink.head(SIMPLE, u64::from(n)),
-    Value::Float(x) => sink.float(x),
+    Value::Unsigned(n) => Some(Leaf::Unsigned(n)),
+    Value::Negative(n) => Some(Leaf::Negative(n)),
+    Value::Bytes(bytes) => Some(Leaf::Bytes(bytes)),
+    Value::Text(text) => Some(Leaf::Text(text)),
+    Value::Bool(b) => Some(Leaf::Bool(b)),
+    Value::Null => Some(Leaf::Null),
+    Value::Undefined => Some(Leaf::Undefined),
+    Value::Simple(n) => Some(Leaf::Simple(n)),
+    Value::Float(x) => Some(Leaf::Float(x)),
+    Value::Array(_) | Value::Map(_) => None,
   }
 }
 
-fn walk_value<'a>(decoder: &mut Decoder<'a>, current_depth: usize, max_depth: usize) -> Result<Value<'a>, DecodeError> {
-  match check_type(decoder)? {
+fn walk_value<'a>(
+  decoder: &mut Decoder<'a>,
+  current_depth: usize,
+  max_depth: usize,
+  ids: &mut Option<KeyIds>,
+  at: Position,
+) -> Result<(Value<'a>, Option<KeyId>), DecodeError> {
+  let malformed = |_| DecodeError::Malformed;
+  let value = match check_type(decoder)? {
     Type::U8 | Type::U16 | Type::U32 | Type::U64 | Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Int => {
-      let integer = i128::from(decoder.int().map_err(|_| DecodeError::Malformed)?);
+      let integer = i128::from(decoder.int().map_err(malformed)?);
       match u64::try_from(integer) {
-        Ok(n) => Ok(Value::Unsigned(n)),
-        Err(_) => u64::try_from(-1 - integer)
-          .map(Value::Negative)
-          .map_err(|_| DecodeError::Malformed),
+        Ok(n) => Value::Unsigned(n),
+        Err(_) => Value::Negative(u64::try_from(-1 - integer).map_err(|_| DecodeError::Malformed)?),
       }
     }
-    Type::Bytes => decoder.bytes().map(Value::Bytes).map_err(|_| DecodeError::Malformed),
-    Type::String => decoder.str().map(Value::Text).map_err(|_| DecodeError::Malformed),
-    Type::Array => walk_array(decoder, next_depth(current_depth, max_depth)?, max_depth),
-    Type::Map => walk_map(decoder, next_depth(current_depth, max_depth)?, max_depth).map(Value::Map),
-    Type::Bool => decoder.bool().map(Value::Bool).map_err(|_| DecodeError::Malformed),
-    Type::Null => decoder.null().map(|()| Value::Null).map_err(|_| DecodeError::Malformed),
-    Type::Undefined => decoder
-      .undefined()
-      .map(|()| Value::Undefined)
-      .map_err(|_| DecodeError::Malformed),
-    Type::Simple => decoder.simple().map(Value::Simple).map_err(|_| DecodeError::Malformed),
-    Type::F16 => decoder
-      .f16()
-      .map(|f| Value::Float(f64::from(f)))
-      .map_err(|_| DecodeError::Malformed),
-    Type::F32 => decoder
-      .f32()
-      .map(|f| Value::Float(f64::from(f)))
-      .map_err(|_| DecodeError::Malformed),
-    Type::F64 => decoder.f64().map(Value::Float).map_err(|_| DecodeError::Malformed),
-    _ => Err(DecodeError::Malformed),
-  }
+    Type::Bytes => Value::Bytes(decoder.bytes().map_err(malformed)?),
+    Type::String => Value::Text(decoder.str().map_err(malformed)?),
+    Type::Array => return walk_array(decoder, next_depth(current_depth, max_depth)?, max_depth, ids, at),
+    Type::Map => {
+      let (entries, id) = walk_map(decoder, next_depth(current_depth, max_depth)?, max_depth, ids, at)?;
+      return Ok((Value::Map(entries), id));
+    }
+    Type::Bool => Value::Bool(decoder.bool().map_err(malformed)?),
+    Type::Null => decoder.null().map(|()| Value::Null).map_err(malformed)?,
+    Type::Undefined => decoder.undefined().map(|()| Value::Undefined).map_err(malformed)?,
+    Type::Simple => Value::Simple(decoder.simple().map_err(malformed)?),
+    Type::F16 => Value::Float(f64::from(decoder.f16().map_err(malformed)?)),
+    Type::F32 => Value::Float(f64::from(decoder.f32().map_err(malformed)?)),
+    Type::F64 => Value::Float(decoder.f64().map_err(malformed)?),
+    _ => return Err(DecodeError::Malformed),
+  };
+  let id = leaf_of(&value).and_then(|leaf| KeyIds::leaf_at(ids, at, leaf));
+  Ok((value, id))
 }
 
-fn walk_array<'a>(decoder: &mut Decoder<'a>, current_depth: usize, max_depth: usize) -> Result<Value<'a>, DecodeError> {
+fn walk_array<'a>(
+  decoder: &mut Decoder<'a>,
+  current_depth: usize,
+  max_depth: usize,
+  ids: &mut Option<KeyIds>,
+  at: Position,
+) -> Result<(Value<'a>, Option<KeyId>), DecodeError> {
   let length = decoder
     .array()
     .map_err(|_| DecodeError::Malformed)?
     .ok_or(DecodeError::IndefiniteLength)?;
   let mut items = Vec::with_capacity(capacity_hint(decoder, length));
+  let mut children = Vec::new();
   for _ in 0..length {
-    items.push(walk_value(decoder, current_depth, max_depth)?);
+    let (item, id) = walk_value(decoder, current_depth, max_depth, ids, at.of_children())?;
+    children.extend(id);
+    items.push(item);
   }
-
-  Ok(Value::Array(items))
+  let id = KeyIds::node_at(ids, at, NodeKind::Array, &children);
+  Ok((Value::Array(items), id))
 }
 
 fn capacity_hint(decoder: &Decoder, length: u64) -> usize {
@@ -283,7 +272,39 @@ fn next_depth(current_depth: usize, max_depth: usize) -> Result<usize, DecodeErr
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::wire::header::key_encodings::{Rules, key_pair};
+  use crate::wire::header::{KEY_ITEMS, NEGATIVE, Out, SIMPLE, Sink};
+  use proptest::prelude::*;
   use std::assert_matches;
+
+  /// Writes `value` as the `cbor` codec of data sections writes an item (§12.3): the shortest
+  /// forms, and the entries of each map in the order held.
+  fn write_in_order(value: &Value<'_>, sink: &mut impl Sink) {
+    match *value {
+      Value::Unsigned(n) => sink.uint(n),
+      Value::Negative(n) => sink.head(NEGATIVE, n),
+      Value::Bytes(bytes) => sink.bytes(bytes),
+      Value::Text(text) => sink.text(text),
+      Value::Array(ref items) => {
+        sink.array(items.len() as u64);
+        for item in items {
+          write_in_order(item, sink);
+        }
+      }
+      Value::Map(ref entries) => {
+        sink.map(entries.len() as u64);
+        for (key, value) in entries {
+          write_in_order(key, sink);
+          write_in_order(value, sink);
+        }
+      }
+      Value::Bool(b) => sink.bool(b),
+      Value::Null => sink.null(),
+      Value::Undefined => sink.undefined(),
+      Value::Simple(n) => sink.head(SIMPLE, u64::from(n)),
+      Value::Float(x) => sink.float(x),
+    }
+  }
 
   const UNKNOWN_KEY: [u8; 3] = [0x19, 0x13, 0x88];
 
@@ -531,6 +552,115 @@ mod tests {
   }
 
   #[test]
+  fn finds_a_plain_key_repeated_far_from_its_twin_in_a_map_of_sixteen() {
+    let names: Vec<String> = (0..16).map(|index| format!("k{index}")).collect();
+    let keys: Vec<Value<'_>> = (0..16_u64)
+      .map(|index| match index % 2 {
+        0 => Value::Unsigned(index),
+        _ => Value::Text(&names[index as usize]),
+      })
+      .collect();
+    let written = |keys: &[Value<'_>]| {
+      let mut bytes = Vec::new();
+      write_in_order(
+        &Value::Map(keys.iter().map(|key| (key.clone(), Value::Unsigned(0))).collect()),
+        &mut Out(&mut bytes),
+      );
+      bytes
+    };
+    assert_matches!(decode(&written(&keys), &HeaderLimits::default()), Ok(Some(_)));
+    for (first, second) in [(0, 15), (7, 15)] {
+      let mut repeated = keys.clone();
+      repeated[second] = repeated[first].clone();
+      assert_matches!(
+        decode(&written(&repeated), &HeaderLimits::default()),
+        Err(DecodeError::DuplicateKey),
+        "{second} repeats {first}"
+      );
+    }
+  }
+
+  fn residues(count: u64) -> Vec<Value<'static>> {
+    (0..count).map(|index| Value::Unsigned(index % 24)).collect()
+  }
+
+  fn chained_key(levels: usize, inner: Value<'static>) -> Value<'static> {
+    (0..levels).fold(inner, |key, _| Value::Map(vec![(key, Value::Null)]))
+  }
+
+  fn near_duplicate_keys(keys: u64, items: u64) -> Value<'static> {
+    Value::Map(
+      (0..keys)
+        .map(|key| {
+          let mut array = residues(items);
+          array[items as usize - 1] = Value::Unsigned(key);
+          (Value::Array(array), Value::Null)
+        })
+        .collect(),
+    )
+  }
+
+  fn items(value: &Value<'_>) -> usize {
+    1 + match value {
+      Value::Array(values) => values.iter().map(items).sum(),
+      Value::Map(entries) => entries.iter().map(|(key, value)| items(key) + items(value)).sum(),
+      _ => 0,
+    }
+  }
+
+  fn items_in_key_position(value: &Value<'_>) -> usize {
+    match value {
+      Value::Array(values) => values.iter().map(items_in_key_position).sum(),
+      Value::Map(entries) => entries
+        .iter()
+        .map(|(key, value)| {
+          let in_key = match key {
+            Value::Unsigned(_) | Value::Negative(_) | Value::Text(_) | Value::Bytes(_) => 0,
+            key => items(key),
+          };
+          in_key + items_in_key_position(value)
+        })
+        .sum(),
+      _ => 0,
+    }
+  }
+
+  fn under_key_99(value: Value<'static>) -> (Value<'static>, Vec<u8>) {
+    let header = Value::Map(vec![(Value::Unsigned(99), value)]);
+    let mut bytes = Vec::new();
+    write_in_order(&header, &mut Out(&mut bytes));
+    (header, bytes)
+  }
+
+  #[test]
+  fn gives_each_item_in_key_position_one_id() {
+    let max_size = HeaderLimits::default().max_size;
+    let (_, unfilled) = under_key_99(chained_key(14, Value::Array(residues(256))));
+    let fill = (max_size - (unfilled.len() - 256)) as u64;
+    let shapes = [
+      ("near_duplicates", near_duplicate_keys(16, 960)),
+      ("chain", chained_key(14, Value::Array(residues(fill)))),
+    ];
+    let mut counts = Vec::new();
+    let mut expected = Vec::new();
+    for (name, value) in shapes {
+      let (header, bytes) = under_key_99(value);
+      assert!(bytes.len() <= max_size, "{name}: {} bytes", bytes.len());
+      KEY_ITEMS.set(0);
+      let decoded = decode(&bytes, &HeaderLimits::default());
+      counts.push((name, bytes.len(), KEY_ITEMS.get()));
+      let Value::Map(entries) = header else {
+        unreachable!("a header is a map");
+      };
+      assert_eq!(decoded.unwrap(), Some(entries.clone()), "{name}");
+      let in_key = items_in_key_position(&Value::Map(entries));
+      expected.push((name, bytes.len(), in_key));
+    }
+    assert_eq!(counts[1].1, max_size, "the chain fills the header");
+    assert_eq!(counts, expected);
+  }
+
+  #[test]
   fn accepts_same_key_in_parent_and_nested_map() {
     let result = decode(&[0xa1, 0x01, 0xa1, 0x01, 0x00], &HeaderLimits::default());
     assert_matches!(result, Ok(Some(_)));
@@ -731,5 +861,32 @@ mod tests {
     let content = header_with_unknown_key_value(&[0x1c]);
     let result = decode(&content, &HeaderLimits::default());
     assert_matches!(result, Err(DecodeError::Malformed));
+  }
+
+  proptest! {
+    #[test]
+    fn finds_a_key_twice_exactly_when_a_data_section_writes_both_keys_alike(
+      (first, second) in key_pair(Rules { tags_and_indefinite: false })
+    ) {
+      let limits = HeaderLimits::default();
+      let alone = |key: &[u8]| [&[0xa1], key, &[0x00]].concat();
+      let (first_alone, second_alone) = (alone(&first), alone(&second));
+      let (Ok(Some(a)), Ok(Some(b))) = (decode(&first_alone, &limits), decode(&second_alone, &limits)) else {
+        return Err(TestCaseError::reject("a nudged key repeats a key of its own"));
+      };
+      let written = |entries: &[(Value<'_>, Value<'_>)]| {
+        let mut out = Vec::new();
+        write_in_order(&entries[0].0, &mut Out(&mut out));
+        out
+      };
+      let same = written(&a) == written(&b);
+      let map = [&[0xa2], first.as_slice(), &[0x00], second.as_slice(), &[0x01]].concat();
+      let decoded = decode(&map, &limits);
+      if same {
+        prop_assert!(matches!(decoded, Err(DecodeError::DuplicateKey)), "{decoded:?}");
+      } else {
+        prop_assert!(matches!(decoded, Ok(Some(_))), "{decoded:?}");
+      }
+    }
   }
 }
