@@ -608,6 +608,17 @@
       "json": "[1,\"a\"]"
     },
     {
+      "id": "any-zero-and-negative-zero-keys",
+      "spec": [
+        "12.3"
+      ],
+      "note": "0.0 and -0.0 have different canonical bytes, so they are two keys. The keys are not text, so the value has no json form.",
+      "type": "any",
+      "direction": "both",
+      "value": "{0.0: 1, -0.0: 2}",
+      "cbor": "a2 f9 00 00 01 f9 80 00 02"
+    },
+    {
       "id": "depth-16-decodes",
       "spec": [
         "12.3",

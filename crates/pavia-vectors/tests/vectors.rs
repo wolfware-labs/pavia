@@ -227,11 +227,41 @@ fn holds_duplicate_key(d: &Diag) -> bool {
       entries
         .iter()
         .enumerate()
-        .any(|(i, (key, _))| entries[..i].iter().any(|(earlier, _)| earlier == key))
+        .any(|(i, (key, _))| entries[..i].iter().any(|(earlier, _)| same_key(earlier, key)))
         || entries.iter().any(|(k, v)| holds_duplicate_key(k) || holds_duplicate_key(v))
     }
     Diag::Tag(_, item) => holds_duplicate_key(item),
     _ => false,
+  }
+}
+
+/// Whether two map keys are one key by spec 12.3: integers, text and byte strings by value, and any
+/// other key by its canonical CBOR bytes with every NaN written as `f9 7e 00`.
+fn same_key(a: &Diag, b: &Diag) -> bool {
+  let by_value = |d: &Diag| {
+    matches!(
+      d,
+      Diag::Uint(_) | Diag::Nint(_) | Diag::Text(_) | Diag::Bytes(_) | Diag::Simple(_) | Diag::Undefined
+    )
+  };
+  if by_value(a) || by_value(b) {
+    return a == b;
+  }
+  key_bytes(a) == key_bytes(b)
+}
+
+fn key_bytes(key: &Diag) -> Vec<u8> {
+  let value = key.to_cbor().unwrap_or_else(|e| panic!("map key {key:?}: {e}"));
+  encode(&fold_nan(value))
+}
+
+fn fold_nan(value: Value) -> Value {
+  match value {
+    Value::Float(f) if f.is_nan() => Value::Float(f64::NAN),
+    Value::Array(items) => Value::Array(items.into_iter().map(fold_nan).collect()),
+    Value::Map(entries) => Value::Map(entries.into_iter().map(|(k, v)| (fold_nan(k), fold_nan(v))).collect()),
+    Value::Tag(tag, inner) => Value::Tag(tag, Box::new(fold_nan(*inner))),
+    other => other,
   }
 }
 
@@ -265,6 +295,20 @@ fn a_cbor_encode_case_whose_value_has_a_cbor_form_fails() {
   }
   assert_no_cbor_form(Some("reserved simple value"), "[1, {2: 32(simple(20))}]", "nested");
   assert_no_cbor_form(Some("duplicate key"), "[1, {2: 32({[3]: 1, [3]: 2})}]", "nested");
+}
+
+#[test]
+fn float_keys_are_one_key_when_their_canonical_bytes_match() {
+  let holds = |text: &str| holds_duplicate_key(&diag::parse(text).unwrap_or_else(|e| panic!("{text}: {e}")));
+  assert!(holds("{NaN: 1, NaN: 2}"), "every NaN is one key");
+  assert!(holds("{[NaN]: 1, [NaN]: 2}"), "a NaN inside a key folds too");
+  assert!(!holds("{0.0: 1, -0.0: 2}"), "0.0 and -0.0 are two keys");
+  assert!(!holds("{1: 1, 1.0: 2}"), "an integer and a float are two keys");
+  assert_eq!(
+    key_bytes(&Diag::Float(-f64::NAN)),
+    [0xf9, 0x7e, 0x00],
+    "a NaN key is written as f9 7e 00"
+  );
 }
 
 #[test]

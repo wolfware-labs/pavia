@@ -162,6 +162,76 @@
       "cbor": "a2 61 61 01 61 61 02"
     },
     {
+      "id": "any-cbor-duplicate-float-key-half-and-single",
+      "spec": [
+        "12.3"
+      ],
+      "note": "1.0 written as a half and as a single: a float key is its canonical bytes, so both are one key.",
+      "type": "any",
+      "direction": "decode",
+      "error": {
+        "codec": "cbor",
+        "reason": "duplicate key"
+      },
+      "cbor": "a2 f9 3c 00 01 fa 3f 80 00 00 02"
+    },
+    {
+      "id": "any-cbor-duplicate-nan-key-half-and-single",
+      "spec": [
+        "12.3"
+      ],
+      "note": "A NaN written as a half and as a single: every NaN is one key.",
+      "type": "any",
+      "direction": "decode",
+      "error": {
+        "codec": "cbor",
+        "reason": "duplicate key"
+      },
+      "cbor": "a2 f9 7e 00 01 fa 7f c0 00 00 02"
+    },
+    {
+      "id": "any-cbor-duplicate-nan-key-two-payloads",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Two half NaNs with different payloads: every NaN is one key, whatever its payload.",
+      "type": "any",
+      "direction": "decode",
+      "error": {
+        "codec": "cbor",
+        "reason": "duplicate key"
+      },
+      "cbor": "a2 f9 7e 00 01 f9 7c 01 02"
+    },
+    {
+      "id": "any-cbor-duplicate-nan-key-single-and-double",
+      "spec": [
+        "12.3"
+      ],
+      "note": "A NaN written as a single and as a double: every NaN is one key.",
+      "type": "any",
+      "direction": "decode",
+      "error": {
+        "codec": "cbor",
+        "reason": "duplicate key"
+      },
+      "cbor": "a2 fa 7f c0 00 00 01 fb 7f f8 00 00 00 00 00 00 02"
+    },
+    {
+      "id": "any-cbor-two-byte-simple-below-32",
+      "spec": [
+        "12.3"
+      ],
+      "note": "f8 14 writes simple value 20 in two bytes, which RFC 8949 section 3.3 makes not well-formed.",
+      "type": "any",
+      "direction": "decode",
+      "error": {
+        "codec": "cbor",
+        "reason": "not well-formed"
+      },
+      "cbor": "f8 14"
+    },
+    {
       "id": "timestamp-tag-0",
       "spec": [
         "12.3"
@@ -984,6 +1054,20 @@
         "reason": "duplicate key"
       },
       "value": "{\"a\": 1, \"a\": 2}"
+    },
+    {
+      "id": "any-cbor-encode-duplicate-nan-key",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Every NaN is one key, so a map with NaN as a key twice holds one key twice.",
+      "type": "any",
+      "direction": "encode",
+      "error": {
+        "codec": "cbor",
+        "reason": "duplicate key"
+      },
+      "value": "{NaN: 1, NaN: 2}"
     },
     {
       "id": "any-json-encode-nan",
