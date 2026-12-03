@@ -915,7 +915,7 @@ Field rules:
 | `bool` | bool | bool |
 | 8-32-bit integers | int | number |
 | `i64`, `u64` | int | **string** (decimal), to avoid JavaScript precision loss |
-| `f32`, `f64` | float; encoders emit the shortest of half, single and double precision that represents the value exactly; decoders MUST accept all three widths, and round a double to the nearest single-precision value for `f32` | number; NaN/±Infinity are not allowed; for `f32`, decoders read the number as a double and round it to the nearest single-precision value |
+| `f32`, `f64` | float; encoders emit the shortest of half, single and double precision that represents the value exactly; decoders MUST accept all three widths, and round a double to the nearest single-precision value for `f32`; a finite value past the single-precision range is a decode error | number; NaN/±Infinity are not allowed; for `f32`, decoders read the number as a double and round it to the nearest single-precision value; a finite value past the single-precision range is a decode error |
 | `string` | text | string |
 | `bytes` | byte string | base64url string without padding; decoders reject padded input |
 | `timestamp`, from 0000-01-01T00:00:00.000Z to 9999-12-31T23:59:59.999Z | tag 1 (epoch seconds); encoders emit an integer for whole seconds and otherwise the shortest float that preserves millisecond precision; decoders accept integer or float | RFC 3339 string in UTC with milliseconds |
@@ -1281,7 +1281,7 @@ S→C  sid=0  PUBLICATION {9: "room:general", 11: 45, 12: 5}  data: {...}   ← 
 - The entry rule: the server refuses a publication, presence info, and a NOTIFY or datagram to any target but Session(id) when it enters the server, unless every codec the endpoint offers can encode it (§10.4, §10.6, §11.5, §12.3, §13.6).
 - All nodes of one endpoint offer the same codecs, since a resumed or taken-over session keeps its codec, and the entry rule checks every codec the endpoint offers (§12.3, §13.8).
 - Every receiver accepts data sections nested 16 deep and may accept deeper ones for its own reads; encoders and the entry rule check against 16, and presence info is checked against 14, so a PRESENCE data section never nests deeper than 16 (§10.6, §12.3, §16).
-- An `f32` with no exact single-precision form, such as 0.1, is outside its type and does not encode; decoders still round a double, or a `json` number read as a double, to the nearest single-precision value for `f32` (§12.3).
+- An `f32` with no exact single-precision form, such as 0.1, is outside its type and does not encode; decoders still round a double, or a `json` number read as a double, to the nearest single-precision value for `f32`, and a finite value past the single-precision range is a decode error (§12.3).
 
 ### draft 0.11
 - Tags in a data section count along each path from the root against the depth limit, separately from array and map nesting, and a data section past it is refused as one nested too deep (§5.4.1, §12.3, §16).
