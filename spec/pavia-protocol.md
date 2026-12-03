@@ -685,7 +685,7 @@ The server MUST ensure no publication is lost or duplicated between the replay a
 - Data section: the publication value, typed by the channel declaration.
 - Offsets are unsigned integers, strictly increasing by exactly 1 per publication within an epoch. The first publication in an epoch has offset 1; a channel with no publications in its current epoch reports top offset 0.
 - An undecodable publication value is handled per §8.10.
-- A publication value that a codec the server offers cannot encode is refused to the publishing code when it enters the server, and the offset does not advance (§12.3).
+- A publication value that a codec the endpoint offers (§13.8) cannot encode is refused to the publishing code when it enters the server, and the offset does not advance (§12.3).
 
 ### 10.5 History and recovery (capability `history`)
 - Every channel has an epoch and an offset counter whether or not it retains history; `history` controls only how far back `since` can reach. A channel without history answers every `since` with `recovered: false`.
@@ -707,7 +707,7 @@ The server MUST ensure no publication is lost or duplicated between the replay a
 - Clients ignore a leave for an unknown member and treat a join for a present member as an update. An undecodable entry is handled per §8.10.
 - A SUBSCRIBE with `presence: true` on a channel above the server's presence cap is answered REQUEST_ERROR RESOURCE_EXHAUSTED; on a namespace without presence, REQUEST_ERROR FAILED_PRECONDITION. The client MAY subscribe again without presence.
 - A session is a member while subscribed with or without `presence: true`; `presence: true` only controls whether it **receives** presence frames. **[open]** whether to allow "invisible" subscriptions.
-- Presence info is supplied by the server when the subscription is authorized (e.g. display name). Clients cannot set it directly in v1. Presence info that a codec the server offers cannot encode is refused at join or update as §12.3 says, while leave events and the presence snapshot are built from admitted info and are never refused.
+- Presence info is supplied by the server when the subscription is authorized (e.g. display name). Clients cannot set it directly in v1. Presence info that a codec the endpoint offers (§13.8) cannot encode is refused at join or update as §12.3 says, while leave events and the presence snapshot are built from admitted info and are never refused.
 - Multiple sessions of the same user appear as separate entries; clients group by `user` if they want per-user presence.
 - On multi-node deployments, presence is eventually consistent. Implementations MUST ensure that a session that leaves (or whose node dies) eventually produces a leave event.
 
@@ -1041,7 +1041,7 @@ Servers MUST support sending notifications (NOTIFY) and datagrams to:
 - PING/PONG and CLOSE bypass the queue limit.
 
 ### 13.6 Fan-out efficiency
-A message sent to many sessions SHOULD be encoded once per codec, with only the per-session header fields (`seq`) differing. This is why data sections are separate from headers (§5.2). A NOTIFY to any target but Session(id) whose arguments a codec the server offers cannot encode is refused by the entry rule of §12.3, even when every recipient uses `cbor`.
+A message sent to many sessions SHOULD be encoded once per codec, with only the per-session header fields (`seq`) differing. This is why data sections are separate from headers (§5.2). A NOTIFY to any target but Session(id) whose arguments a codec the endpoint offers (§13.8) cannot encode is refused by the entry rule of §12.3, even when every recipient uses `cbor`.
 
 ### 13.7 Delivery guarantees summary
 
@@ -1068,7 +1068,7 @@ A message sent to many sessions SHOULD be encoded once per codec, with only the 
   - SUBSCRIBE without `since` to a channel whose sequencer is on another node fails with REQUEST_ERROR UNAVAILABLE, because SUBSCRIBED needs the channel's current offset (§10.2).
 
   When the backplane is reachable again the node MUST send `UNSUBSCRIBED {code: 2}` (§10.3) to every local subscriber of a channel whose sequencer is on another node and MUST re-announce presence for its sessions. Notifications published by other nodes during the outage are not recovered (§13.7). If an outage outlasts the presence lease, other nodes report the node's members as left and the re-announce reports them as joined again; presence converges (§10.6).
-- **Codecs.** All nodes of one endpoint MUST offer the same codecs, because a resumed or taken-over session keeps the codec it negotiated (§7.8), whichever node serves it next. The entry rule (§12.3) then checks data against the codecs every node offers, so a value one node admits encodes on all of them.
+- **Codecs.** All nodes of one endpoint MUST offer the same codecs, because a resumed or taken-over session keeps the codec it negotiated (§7.8), whichever node serves it next. The entry rule (§12.3) then checks data against every codec the endpoint offers, so a value one node admits encodes on all of them.
 
 ---
 
