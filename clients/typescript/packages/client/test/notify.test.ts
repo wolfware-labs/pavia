@@ -1,9 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { encodeData, type NotifySignature, StatusCode } from "../src/index.js";
+import { type ContractType, encodeData, type NotifySignature, StatusCode } from "../src/index.js";
 import { establishedQuietly, FakeSocket } from "./fake-socket.js";
-import { statusError, welcome } from "./support.js";
+import { hexToBytes, statusError, welcome } from "./support.js";
 
 const TYPING: NotifySignature = { method: "chat/typing", params: ["string", "u8"], types: {} };
+
+/** The u8 1 inside `levels` lists, with its type. */
+function nestedLists(levels: number): { type: ContractType; value: unknown } {
+  let type: ContractType = "u8";
+  let value: unknown = 1;
+  for (let i = 0; i < levels; i++) {
+    type = { list: type };
+    value = [value];
+  }
+  return { type, value };
+}
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -71,6 +82,25 @@ describe("notify", () => {
     const blob: NotifySignature = { method: "chat/blob", params: ["any"], types: {} };
     const error = statusError(() => connection.notify(blob, [{ kind: "bytes", value: new Uint8Array([1]) }]));
     expect([error.code, error.nx, ws.sent.length]).toEqual([StatusCode.INVALID_ARGUMENT, true, sent]);
+  });
+
+  it("sends an argument nested 15 deep and throws INVALID_ARGUMENT nx, sending nothing, at 16", async () => {
+    const { connection, ws } = await establishedQuietly();
+    const [fifteen, sixteen] = [nestedLists(15), nestedLists(16)];
+    connection.notify({ method: "chat/deep", params: [fifteen.type], types: {} }, [fifteen.value]);
+    const data = hexToBytes(`${"81".repeat(16)}01`);
+    expect(ws.sentOn.filter(({ frame }) => frame.type === "NOTIFY")).toEqual([
+      { stream: 0, frame: { type: "NOTIFY", method: "chat/deep", data } },
+    ]);
+    const sent = ws.sentOn.length;
+    const deeper: NotifySignature = { method: "chat/deep", params: [sixteen.type], types: {} };
+    const error = statusError(() => connection.notify(deeper, [sixteen.value]));
+    expect([error.code, error.nx, error.message, ws.sentOn.length]).toEqual([
+      StatusCode.INVALID_ARGUMENT,
+      true,
+      `the arguments do not encode: nesting is deeper than 16 at $${"[0]".repeat(16)}`,
+      sent,
+    ]);
   });
 
   it("throws UNIMPLEMENTED nx, sending nothing, while resume is granted", async () => {

@@ -233,8 +233,10 @@ function describe(field: FieldError): string {
 /**
  * The kinds of {@link EncodeError}.
  *
- * - `out_of_range`: a varint value above 2^62 - 1, or not a non-negative integer, or a raw
- *   frame's type or flags outside 0 to 255.
+ * - `out_of_range`: a varint value above 2^62 - 1, or not a non-negative integer; a raw frame's
+ *   type or flags outside 0 to 255; a CBOR simple value outside 0 to 255 or argument outside 0 to
+ *   2^64 - 1; in a data value, an integer outside its type, an `f32` with no exact
+ *   single-precision form, or a timestamp outside 0000-01-01 to 9999-12-31 (spec 12.3).
  * - `payload_too_large`: a frame payload no Length varint holds.
  * - `frame_too_large`: a frame above the peer's `max_frame`, or a message above `2 x max_frame`.
  * - `stream_id_out_of_range`: a stream ID that is not a non-negative safe integer.
