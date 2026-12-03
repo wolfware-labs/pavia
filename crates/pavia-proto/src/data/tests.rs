@@ -311,7 +311,10 @@ fn large_key_shapes() -> [(&'static str, Value); 6] {
     ("near_duplicates", near_duplicate_keys(16, 4096)),
     ("ladder", ladder_key(15, Value::Array(residues(4096)), 3)),
     ("tree", tree_key(10, 0)),
-    ("tags", chained_key(2, tagged(3, Value::Array(residues(64))))),
+    (
+      "tags",
+      keyed_by(&[chained_key(2, tagged(3, Value::Array(residues(64)))), Value::Array(vec![])]),
+    ),
   ]
 }
 

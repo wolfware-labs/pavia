@@ -108,8 +108,6 @@ function counted(run: () => unknown): number {
 describe("the work of the duplicate-key check", () => {
   const array = (count: number): CborItem => ({ kind: "array", items: residues(count) });
   const shapes: readonly { name: string; value: CborItem; maxDepth: number }[] = [
-    { name: "chain", value: chainedKey(15, array(512)), maxDepth: 16 },
-    { name: "large", value: chainedKey(1, array(512)), maxDepth: 16 },
     { name: "near duplicates", value: nearDuplicateKeys(16, 64), maxDepth: 16 },
     { name: "ladder", value: ladderKey(15, array(512), 3), maxDepth: 16 },
     { name: "ladder to the ceiling", value: ladderKey(126, array(64), 3), maxDepth: 127 },
@@ -120,6 +118,7 @@ describe("the work of the duplicate-key check", () => {
     for (const { name, value, maxDepth } of shapes) {
       const limits = { maxDepth };
       const expected = itemsInKeys(value);
+      expect(expected, name).toBeGreaterThan(0);
       let bytes: Uint8Array = new Uint8Array();
       const encoded = counted(() => (bytes = encodeData("any", TYPES, value, "cbor", limits)));
       expect(encoded, `${name}: encode`).toBe(expected);
