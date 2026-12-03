@@ -55,15 +55,19 @@ function itemsIn(item: CborItem): number {
 }
 
 /**
- * The items of `item` in key position: every item of each map key that is not an integer, text or
- * a byte string, counted once however deep it sits.
+ * The items of `item` in key position, written with definite lengths: every item of each map key
+ * that is not an integer, text or a byte string, in a map of two or more entries, counted once
+ * however deep it sits. The key of a map of one entry is walked for the maps inside it.
  */
 function itemsInKeys(item: CborItem): number {
   switch (item.kind) {
     case "array":
       return item.items.reduce((n, child) => n + itemsInKeys(child), 0);
-    case "map":
-      return item.entries.reduce((n, [key, value]) => n + (isPlainKey(key) ? 0 : itemsIn(key)) + itemsInKeys(value), 0);
+    case "map": {
+      const inKey = (key: CborItem): number =>
+        isPlainKey(key) ? 0 : item.entries.length === 1 ? itemsInKeys(key) : itemsIn(key);
+      return item.entries.reduce((n, [key, value]) => n + inKey(key) + itemsInKeys(value), 0);
+    }
     case "tag":
       return itemsInKeys(item.item);
     default:
@@ -116,7 +120,6 @@ describe("the work of the duplicate-key check", () => {
     for (const { name, value, maxDepth } of shapes) {
       const limits = { maxDepth };
       const expected = itemsInKeys(value);
-      expect(expected, name).toBeGreaterThan(0);
       let bytes: Uint8Array = new Uint8Array();
       const encoded = counted(() => (bytes = encodeData("any", TYPES, value, "cbor", limits)));
       expect(encoded, `${name}: encode`).toBe(expected);
@@ -143,6 +146,59 @@ describe("the work of the duplicate-key check", () => {
     expect(counted(() => (bytes = encodeData("any", TYPES, orders, "cbor")))).toBe(0);
     expect(counted(() => decodeData("any", TYPES, bytes, "cbor"))).toBe(0);
     expect(counted(() => decodeHeader(hexToBytes("a3 01 00 61 61 00 41 00 00")))).toBe(0);
+  });
+
+  it("takes nothing from the key of a definite one-entry map outside keys", () => {
+    for (const [name, value] of [
+      ["chain", chainedKey(15, array(512))],
+      ["large", chainedKey(1, array(512))],
+    ] as const) {
+      let bytes: Uint8Array = new Uint8Array();
+      expect(counted(() => (bytes = encodeData("any", TYPES, value, "cbor"))), `${name}: encode`).toBe(0);
+      expect(counted(() => decodeData("any", TYPES, bytes, "cbor")), `${name}: decode`).toBe(0);
+    }
+    const chainHeader = headerWithKey99(chainedKey(14, array(512)));
+    expect(counted(() => decodeHeader(chainHeader)), "header").toBe(0);
+    const key = array(8);
+    const indefinite = hexToBytes(`bf ${hex(encodeData("any", TYPES, key, "cbor"))} f6 ff`);
+    expect(counted(() => decodeData("any", TYPES, indefinite, "cbor")), "indefinite").toBe(itemsIn(key));
+    const lone = chainedKey(1, key);
+    const pair: CborItem = {
+      kind: "map",
+      entries: [
+        [lone, NULL],
+        [array(0), NULL],
+      ],
+    };
+    const inPair = itemsIn(lone) + 1;
+    let bytes: Uint8Array = new Uint8Array();
+    expect(counted(() => (bytes = encodeData("any", TYPES, pair, "cbor"))), "a key: encode").toBe(inPair);
+    expect(counted(() => decodeData("any", TYPES, bytes, "cbor")), "a key: decode").toBe(inPair);
+    const pairHeader = headerWithKey99(pair);
+    expect(counted(() => decodeHeader(pairHeader)), "a key: header").toBe(inPair);
+  });
+
+  it("refuses a reserved simple value or a level too deep in the key of a one-entry map", () => {
+    const lone = (key: CborItem): CborItem => ({ kind: "map", entries: [[key, NULL]] });
+    const arrays = (depth: number): CborItem => {
+      let item: CborItem = NULL;
+      for (let level = 0; level < depth; level++) item = { kind: "array", items: [item] };
+      return item;
+    };
+    const reserved = lone({
+      kind: "array",
+      items: [
+        { kind: "uint", value: 1n },
+        { kind: "simple", value: 24 },
+      ],
+    });
+    const encode = (value: CborItem): string =>
+      outcomeOf(() => encodeData("any", TYPES, value, "cbor", { maxDepth: 4 }));
+    expect([reserved, lone(arrays(3)), lone(arrays(4))].map(encode)).toEqual([
+      "reserved_simple_value",
+      "accepted",
+      "too_deep",
+    ]);
   });
 });
 

@@ -213,7 +213,8 @@ function writeValue(out: ByteWriter, value: CborItem, form: Form): void {
 /**
  * Appends a data-section map, keeping the order held: integer, text and byte-string keys compared
  * by value, until a key of another kind hands the rest of the map to
- * {@link writeEntriesWithCompositeKeys}.
+ * {@link writeEntriesWithCompositeKeys}. A map of one entry cannot repeat a key and no key reads
+ * its key's number, so its key, of any kind, is written without {@link KeyTokens}.
  *
  * @throws {@link EncodeError} `duplicate_key` when two keys of the map are one key.
  */
@@ -221,7 +222,7 @@ function writeDataMap(out: ByteWriter, entries: CborMap): void {
   writeHead(out, MAP, BigInt(entries.length));
   for (let i = 0; i < entries.length; i++) {
     const [key, item] = entries[i] as readonly [CborItem, CborItem];
-    if (!isPlainKey(key)) return writeEntriesWithCompositeKeys(out, entries, i);
+    if (!isPlainKey(key) && entries.length !== 1) return writeEntriesWithCompositeKeys(out, entries, i);
     writeValue(out, key, "data");
     writeValue(out, item, "data");
   }
@@ -511,13 +512,16 @@ class Reader {
   /**
    * Reads a map of definite length, refusing a key twice (spec 12.3), in a header as in a data
    * section: integer, text and byte-string keys by value, until a key of another kind hands the
-   * rest of the map to {@link entriesWithCompositeKeys}.
+   * rest of the map to {@link entriesWithCompositeKeys}. A map of one entry cannot repeat a key and
+   * no key reads its key's number, so its key, of any kind, is read without {@link KeyTokens}.
    */
   map(depth: number, tags = 0): CborMap {
     const length = this.head();
     const entries: (readonly [CborItem, CborItem])[] = [];
     for (let i = 0n; i < length; i++) {
-      if (this.atCompositeKey()) return this.entriesWithCompositeKeys(depth, tags, length - i, entries);
+      if (this.atCompositeKey() && length !== 1n) {
+        return this.entriesWithCompositeKeys(depth, tags, length - i, entries);
+      }
       entries.push([this.value(depth, tags), this.value(depth, tags)]);
     }
     if (repeatsPlainKey(entries)) throw this.fail("duplicate_key");
