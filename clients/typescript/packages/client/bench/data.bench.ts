@@ -1,7 +1,7 @@
 /**
  * Benchmarks of the data codec's tag-path rule, simple-value check and duplicate-key check (spec
- * 12.3), on small maps and on maps keyed by large and nested keys, and of typed decoding of a page
- * of structs, run with `pnpm run bench`.
+ * 12.3), on small maps, on maps of an indefinite length and on maps keyed by large and nested keys,
+ * and of typed decoding of a page of structs, run with `pnpm run bench`.
  *
  * They run from source under Vite's module runner, which turns every call between the library's
  * modules into an export getter call, so the timings include that overhead (the warning about it is
@@ -172,6 +172,67 @@ test("data/encode/cbor_orders", async ({ bench }) => {
     encodeData("any", TYPES, ORDERS, "cbor");
   }).run();
 });
+
+/** The head of an array of `length` items, below 65536. */
+function arrayHead(length: number): number[] {
+  if (length < 24) return [0x80 | length];
+  if (length < 256) return [0x98, length];
+  return [0x99, length >> 8, length & 0xff];
+}
+
+/** `item` in CBOR with every map of an indefinite length, and arrays and leaves as the encoder writes them. */
+function withIndefiniteMaps(item: CborItem): number[] {
+  switch (item.kind) {
+    case "map":
+      return [0xbf, ...item.entries.flatMap((entry) => entry.flatMap(withIndefiniteMaps)), 0xff];
+    case "array":
+      return [...arrayHead(item.items.length), ...item.items.flatMap(withIndefiniteMaps)];
+    default:
+      return [...encodeData("any", TYPES, item, "cbor")];
+  }
+}
+
+/**
+ * Maps of an indefinite length, which the decoder reads apart from definite ones (spec 12.3): the
+ * page of orders with its 101 maps indefinite, all keyed by text, and the input of
+ * `data/decode/cbor_map_keys` with its 288 maps indefinite, 32 of them keyed by maps that the
+ * duplicate-key check hashes. Each map of fewer than 24 entries takes one byte more than its
+ * definite form, so the length shows that every map is indefinite.
+ */
+const INDEFINITE_SHAPES: readonly {
+  readonly name: string;
+  readonly value: CborItem;
+  readonly maps: number;
+  readonly length: number;
+  readonly compositeKeys: boolean;
+}[] = [
+  { name: "map_indefinite", value: ORDERS, maps: 101, length: 4968, compositeKeys: false },
+  { name: "key_indefinite", value: MAP_KEYED_MAPS, maps: 288, length: 2090, compositeKeys: true },
+];
+
+for (const { name, value, maps, length, compositeKeys } of INDEFINITE_SHAPES) {
+  const encoded = Uint8Array.from(withIndefiniteMaps(value));
+  const definite = encodeData("any", TYPES, value, "cbor");
+  if (encoded.length !== length || encoded.length !== definite.length + maps) {
+    throw new Error(`cbor_${name} is not ${length} bytes with ${maps} indefinite maps`);
+  }
+  const back = decodeData("any", TYPES, encoded, "cbor") as CborItem;
+  const outer = back.kind === "array" ? back.items[0] : back;
+  if (outer?.kind !== "map" || outer.entries.some(([key]) => key.kind === "map") !== compositeKeys) {
+    const keys = compositeKeys ? "with" : "without";
+    throw new Error(`cbor_${name} does not hold an indefinite map ${keys} composite keys`);
+  }
+  const reencoded = encodeData("any", TYPES, back, "cbor");
+  if (reencoded.length !== definite.length || reencoded.some((b, i) => b !== definite[i])) {
+    throw new Error(`cbor_${name} does not decode back`);
+  }
+
+  test(`data/decode/cbor_${name}`, async ({ bench }) => {
+    await bench(`data/decode/cbor_${name}`, () => {
+      decodeData("any", TYPES, encoded, "cbor");
+    }).run();
+  });
+}
 
 /** The page of orders as contract types: a struct of a `u32` and a list of six-field structs. */
 const ORDER_TYPES: Types = {
