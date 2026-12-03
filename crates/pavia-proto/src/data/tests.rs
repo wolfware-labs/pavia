@@ -324,6 +324,9 @@ fn items(value: &Value) -> usize {
   }
 }
 
+/// The items the key hashers take for `value` written with definite lengths: every item of each
+/// key that is not an integer, text or a byte string, in a map of two or more entries, counted
+/// once however deep it sits. The key of a map of one entry is walked for the maps inside it.
 fn items_in_key_position(value: &Value) -> usize {
   match value {
     Value::Array(values) => values.iter().map(items_in_key_position).sum(),
@@ -332,6 +335,7 @@ fn items_in_key_position(value: &Value) -> usize {
       .map(|(key, value)| {
         let in_key = match key {
           Value::Unsigned(_) | Value::Negative(_) | Value::Text(_) | Value::Bytes(_) => 0,
+          key if entries.len() == 1 => items_in_key_position(key),
           key => items(key),
         };
         in_key + items_in_key_position(value)
@@ -393,6 +397,60 @@ fn hashes_nothing_for_maps_of_plain_keys() {
   let bytes = encoded(&orders, Codec::Cbor);
   assert_eq!(counted(|| check(&orders, Codec::Cbor)), (Ok(()), 0, 0));
   assert_eq!(counted(|| decode(&bytes, Codec::Cbor)), (Ok(orders), 0, 0));
+}
+
+#[test]
+fn hashes_no_key_of_a_definite_one_entry_map_outside_keys() {
+  for (name, value) in large_key_shapes() {
+    if name != "chain" && name != "large" {
+      continue;
+    }
+    let bytes = encoded(&value, Codec::Cbor);
+    assert_eq!(counted(|| check(&value, Codec::Cbor)), (Ok(()), 0, 0), "{name}");
+    assert_eq!(counted(|| decode(&bytes, Codec::Cbor)), (Ok(value), 0, 0), "{name}");
+  }
+  let key = Value::Array(residues(8));
+  let mut indefinite = vec![0xbf];
+  indefinite.extend(encoded(&key, Codec::Cbor));
+  indefinite.extend([0xf6, 0xff]);
+  let lone = Value::Map(vec![(key.clone(), Value::Null)]);
+  assert_eq!(
+    counted(|| decode(&indefinite, Codec::Cbor)),
+    (Ok(lone.clone()), items(&key), 0),
+    "indefinite"
+  );
+  let pair = Value::Map(vec![(lone.clone(), Value::Null), (Value::Array(vec![]), Value::Null)]);
+  let in_key = items(&lone) + 1;
+  let bytes = encoded(&pair, Codec::Cbor);
+  assert_eq!(counted(|| check(&pair, Codec::Cbor)), (Ok(()), in_key, 0), "a key");
+  assert_eq!(counted(|| decode(&bytes, Codec::Cbor)), (Ok(pair), in_key, 0), "a key");
+}
+
+#[test]
+fn refuses_a_reserved_simple_value_or_a_level_too_deep_in_the_key_of_a_one_entry_map() {
+  let lone = |key: Value| Value::Map(vec![(key, Value::Null)]);
+  let reserved = lone(Value::Array(vec![Value::Unsigned(1), Value::Simple(24)]));
+  let limits = DataLimits { max_depth: 4 };
+  let arrays = |depth: usize| (0..depth).fold(Value::Null, |item, _| Value::Array(vec![item]));
+  let within = |value: &Value| {
+    let mut out = Vec::new();
+    let result = super::encode_within(value, Codec::Cbor, &limits, &mut out);
+    (result, out.is_empty())
+  };
+  assert_eq!(
+    [
+      (check(&reserved, Codec::Cbor), true),
+      within(&reserved),
+      within(&lone(arrays(3))),
+      within(&lone(arrays(4))),
+    ],
+    [
+      (Err(EncodeError::ReservedSimpleValue), true),
+      (Err(EncodeError::ReservedSimpleValue), true),
+      (Ok(()), false),
+      (Err(EncodeError::TooDeep), true),
+    ]
+  );
 }
 
 fn keyed_by(keys: &[Value]) -> Value {

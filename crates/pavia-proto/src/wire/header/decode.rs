@@ -129,9 +129,10 @@ type Entries<'a> = Vec<(Value<'a>, Value<'a>)>;
 
 /// The map next in `decoder`, its items at `current_depth`. Outside map keys it reads
 /// integer, text and byte-string keys and compares them by value, until a key of another kind
-/// hands the rest of the map to [`walk_map_with_composite_keys`]; inside a key, `absorber` takes
-/// integer, text and byte-string keys as they are, and each other key is hashed into a
-/// [`KeyHasher`] of its own, whose digest `absorber` takes in place of the key.
+/// hands the rest of the map to [`walk_map_with_composite_keys`]. A map of one entry cannot repeat
+/// a key and no stream reads its key's digest, so its key, of any kind, is walked without hashing.
+/// Inside a key, `absorber` takes integer, text and byte-string keys as they are, and each other
+/// key is hashed into a [`KeyHasher`] of its own, whose digest `absorber` takes in place of the key.
 fn walk_map<'a, A: Absorb>(
   decoder: &mut Decoder<'a>,
   current_depth: usize,
@@ -170,7 +171,7 @@ fn walk_map<'a, A: Absorb>(
   }
   for _ in 0..length {
     let kind = check_type(decoder)?;
-    if !plain_key_type(kind) {
+    if !plain_key_type(kind) && length != 1 {
       return walk_map_with_composite_keys(decoder, kind, current_depth, max_depth, length, entries);
     }
     let key = walk_of(decoder, kind, current_depth, max_depth, &mut Skip)?;
@@ -707,6 +708,9 @@ mod tests {
     }
   }
 
+  /// The items the key hashers take for `value`: every item of each key that is not an integer,
+  /// text or a byte string, in a map of two or more entries, counted once however deep it sits.
+  /// The key of a map of one entry is walked for the maps inside it.
   fn items_in_key_position(value: &Value<'_>) -> usize {
     match value {
       Value::Array(values) => values.iter().map(items_in_key_position).sum(),
@@ -715,6 +719,7 @@ mod tests {
         .map(|(key, value)| {
           let in_key = match key {
             Value::Unsigned(_) | Value::Negative(_) | Value::Text(_) | Value::Bytes(_) => 0,
+            key if entries.len() == 1 => items_in_key_position(key),
             key => items(key),
           };
           in_key + items_in_key_position(value)
@@ -778,6 +783,28 @@ mod tests {
       unreachable!("a header is a map");
     };
     assert_eq!((decoded.unwrap(), ABSORBED.get(), EXACT_CHECKS.get()), (Some(entries), 0, 0));
+  }
+
+  #[test]
+  fn hashes_no_key_of_a_one_entry_map_outside_keys() {
+    let lone = chained_key(1, Value::Array(residues(8)));
+    let pair = Value::Map(vec![(lone.clone(), Value::Null), (Value::Array(vec![]), Value::Null)]);
+    let in_pair = items(&lone) + 1;
+    for (name, value, absorbed) in [
+      ("chain", chained_key(14, Value::Array(residues(256))), 0),
+      ("large", lone, 0),
+      ("a key", pair, in_pair),
+    ] {
+      let (header, bytes) = under_key_99(value);
+      ABSORBED.set(0);
+      EXACT_CHECKS.set(0);
+      let decoded = decode(&bytes, &HeaderLimits::default());
+      let Value::Map(entries) = header else {
+        unreachable!("a header is a map");
+      };
+      assert_eq!(decoded.unwrap(), Some(entries), "{name}");
+      assert_eq!((name, ABSORBED.get(), EXACT_CHECKS.get()), (name, absorbed, 0));
+    }
   }
 
   fn header_keyed_by(keys: &[Value<'static>]) -> Value<'static> {

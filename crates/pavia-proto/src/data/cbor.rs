@@ -130,9 +130,10 @@ fn absorbed<A: Absorb>(absorber: &mut A, value: Value) -> Result<Value, DecodeEr
 
 /// The map next in `decoder`. Outside map keys it reads integer, text and byte-string keys and
 /// compares them by value, until a key of another kind hands the rest of the map to
-/// [`map_with_composite_keys`]; inside a key, `absorber` takes integer, text and byte-string keys
-/// as they are, and each other key is hashed into a [`KeyHasher`] of its own, whose digest
-/// `absorber` takes in place of the key.
+/// [`map_with_composite_keys`]. A map of a definite length of one entry cannot repeat a key and
+/// no stream reads its key's digest, so its key, of any kind, is read without hashing. Inside a
+/// key, `absorber` takes integer, text and byte-string keys as they are, and each other key is
+/// hashed into a [`KeyHasher`] of its own, whose digest `absorber` takes in place of the key.
 fn map<A: Absorb>(decoder: &mut Decoder<'_>, parent: Path, max_depth: usize, absorber: &mut A) -> Result<Value, DecodeError> {
   let malformed = |_| DecodeError::Malformed;
   let depth = nested(parent, max_depth)?;
@@ -165,7 +166,7 @@ fn map<A: Absorb>(decoder: &mut Decoder<'_>, parent: Path, max_depth: usize, abs
   }
   while more(decoder, length, entries.len())? {
     let kind = decoder.datatype().map_err(malformed)?;
-    if !plain_key_type(kind) {
+    if !plain_key_type(kind) && length != Some(1) {
       return map_with_composite_keys(decoder, kind, depth, max_depth, length, entries);
     }
     let key = item_of(decoder, kind, depth, max_depth, &mut Skip)?;
@@ -317,7 +318,8 @@ fn check_at<A: Absorb>(value: &Value, path: Path, max_depth: usize, absorber: &m
   }
 }
 
-/// [`check_at`] of the map `entries` whose items sit at `inner`, as [`map`] reads it.
+/// [`check_at`] of the map `entries` whose items sit at `inner`, as [`map`] reads it: the key of a
+/// map of one entry is checked without hashing.
 fn check_map<A: Absorb>(
   entries: &[(Value, Value)],
   inner: Path,
@@ -348,7 +350,10 @@ fn check_map<A: Absorb>(
   }
   for (index, (key, value)) in entries.iter().enumerate() {
     if !plain_key(key) {
-      return check_map_with_composite_keys(entries, index, inner, max_depth);
+      if entries.len() != 1 {
+        return check_map_with_composite_keys(entries, index, inner, max_depth);
+      }
+      check_at(key, inner, max_depth, &mut Skip)?;
     }
     check_at(value, inner, max_depth, &mut Skip)?;
   }
