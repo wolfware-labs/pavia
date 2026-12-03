@@ -123,7 +123,13 @@ fn item_of<A: Absorb>(
 }
 
 /// `value`, an item with no children, after `absorber` took it.
-#[inline(always)]
+///
+/// It and [`leaf`] are forced inline only when debug assertions are off. In a release build,
+/// leaving either to the inliner cost `data/decode/cbor` 2.5% more instructions; in a debug build,
+/// forcing them put the temporaries of each of the copies in [`item_of`] into its frame, which a
+/// deep value repeats at each level.
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn absorbed<A: Absorb>(absorber: &mut A, value: Value) -> Result<Value, DecodeError> {
   absorber.absorb(leaf(&value));
   Ok(value)
@@ -161,7 +167,9 @@ fn map(decoder: &mut Decoder<'_>, parent: Path, max_depth: usize) -> Result<Valu
 /// digests take no room in the frame of each item around it, the frames a deep value repeats at
 /// each level. The smallest thread stack that decodes the deepest shapes at the depth ceiling, 127
 /// maps alternating with 127 tags, as values or nested as keys, was 1969 KiB in a debug build and
-/// 227 KiB in a release build with this branch inside [`map`], and is 1841 KiB and 147 KiB apart.
+/// 227 KiB in a release build with this branch inside [`map`], and 1841 KiB and 147 KiB with it
+/// apart. With [`absorbed`] and [`leaf`] no longer forced inline in debug builds, the debug figure
+/// is 1179 KiB.
 #[inline(never)]
 fn map_in_key<A: Absorb>(
   decoder: &mut Decoder<'_>,
@@ -369,8 +377,8 @@ fn check_map(entries: &[(Value, Value)], inner: Path, max_depth: usize) -> Resul
 /// [`check_at`] of the map `entries` whose items sit at `inner`, inside a map key, as
 /// [`map_in_key`] reads it, and apart from [`check_map`] for the same reason: the smallest thread
 /// stack that encodes 127 maps nested as keys alternating with 127 tags was 70 KiB in a release
-/// build and 283 KiB in a debug build with this branch inside [`check_map`], and is 69 KiB and
-/// 268 KiB apart.
+/// build and 283 KiB in a debug build with this branch inside [`check_map`], and 69 KiB and
+/// 268 KiB with it apart; 248 KiB in a debug build once [`leaf`] is no longer forced inline there.
 #[inline(never)]
 fn check_map_in_key<A: Absorb>(
   entries: &[(Value, Value)],
@@ -484,8 +492,9 @@ fn written(value: &Value) -> Vec<u8> {
   out
 }
 
-/// `value`, an item with no children, as a [`Token`].
-#[inline(always)]
+/// `value`, an item with no children, as a [`Token`], forced inline as [`absorbed`] is.
+#[cfg_attr(debug_assertions, inline)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn leaf(value: &Value) -> Token<'_> {
   match value {
     Value::Unsigned(n) => Token::Unsigned(*n),
