@@ -661,7 +661,7 @@ Server processing:
 4. Subscription limit (`max_subs`) → REQUEST_ERROR RESOURCE_EXHAUSTED.
 5. Authorization → REQUEST_ERROR PERMISSION_DENIED (or UNAUTHENTICATED for an anonymous session).
 6. `presence: true` that cannot be served → REQUEST_ERROR RESOURCE_EXHAUSTED or FAILED_PRECONDITION (§10.6).
-7. Encode the snapshot (§12.3), then register the subscription and reply SUBSCRIBED. A snapshot that does not encode is answered REQUEST_ERROR INTERNAL, and the subscription is not registered (§12.3).
+7. Encode the snapshot and check the presence info (§12.3), then register the subscription and reply SUBSCRIBED. A snapshot that does not encode, or presence info that the entry rule refuses, is answered REQUEST_ERROR INTERNAL: the subscription is not registered and no join is emitted (§12.3).
 
 SUBSCRIBED header: `rid`, `channel`, `seq` (if resuming enabled), `epoch` (text), `offset`, and `recovered` (only if `since` was given). `offset` is the offset the client's state corresponds to after SUBSCRIBED: the snapshot's offset when a snapshot is included, otherwise the channel's current top offset.
 
@@ -918,7 +918,7 @@ Field rules:
 | `f32`, `f64` | float; encoders emit the shortest of half, single and double precision that represents the value exactly; decoders MUST accept all three widths | number; NaN/±Infinity are not allowed |
 | `string` | text | string |
 | `bytes` | byte string | base64url string without padding; decoders reject padded input |
-| `timestamp` | tag 1 (epoch seconds); encoders emit an integer for whole seconds and otherwise the shortest float that preserves millisecond precision; decoders accept integer or float | RFC 3339 string in UTC with milliseconds |
+| `timestamp`, from 0000-01-01T00:00:00.000Z to 9999-12-31T23:59:59.999Z | tag 1 (epoch seconds); encoders emit an integer for whole seconds and otherwise the shortest float that preserves millisecond precision; decoders accept integer or float | RFC 3339 string in UTC with milliseconds |
 | `uuid` | tag 37 with 16-byte byte string | lowercase hyphenated string |
 | `option` | value, or `null` | value, or `null` |
 | `list`, `tuple` | array | array |
@@ -934,8 +934,8 @@ Field rules:
 - JSON decoders MUST reject NaN/Infinity, duplicate object keys, and invalid UTF-8. CBOR decoders MUST accept only the tags the contract type declares (1 for `timestamp`, 37 for `uuid`); other tags inside typed values are a decode error, while `any` values pass tags through untouched. Data sections are subject to the same depth limit as headers (default 16) and to `max_frame`. Tags count separately from that nesting: the path from the root of a data section to any item holds at most as many tags as the depth limit, in one run or spread between arrays and maps, and a decoder MUST refuse a data section past it as one nested too deep.
 - CBOR decoders MUST reject invalid UTF-8 in text strings (RFC 8949 §5.3.1) and a map that holds a key twice (RFC 8949 §5.6), anywhere in a data section, `any` values included. Encoders of either codec MUST NOT write a map that holds a key twice. Two integer keys, two text keys or two byte-string keys are one key when their values are equal; two keys of any other kind are one key when a `cbor` encoder writes the same bytes for them, in the forms given under Encoding order, with map entries in the order held and a NaN as `f9 7e 00`. So 1.0 written as a half or a single float is one key, two NaN keys are one key, and 0.0 and -0.0 are two keys.
 - When the session codec is `json`, encoding an `any` value that has no JSON form is a local error. Such a value holds a byte string; a tag; a simple value other than `true`, `false` and `null`, `undefined` included; a NaN or infinite float; or a map key that is not text. An `any` value that holds a simple value from 20 to 31 has no form in either codec: 20 to 23 are the encodings of `false`, `true`, `null` and `undefined`, and 24 to 31 are reserved (RFC 8949 §3.3).
-- **Values that do not encode:** a value has no form in a codec when it is an `any` value with no form in that codec, the catch-all of an open enum (§12.1), or a simple value from 20 to 31. Such a value is never sent. Frames without a data section, and PING and PONG, are outside this rule and the table below.
-- **Entry rule:** when data enters the server, the server refuses it unless every codec it offers can encode it, before the data is queued for any session or given an offset. This covers a NOTIFY or a datagram sent to any target but Session(id) (§13.1), a publication, and presence info, whatever codecs the recipients use. A send to one known session, Session(id), is encoded in that session's codec and has the outcome the table gives. Refusing at entry keeps replays and recovery (§10.2, §10.5) gapless and exactly-once (§13.7) for subscribers that join later, and a snapshot built from published data always encodes.
+- **Values that do not encode:** a value does not encode in a codec when the rules of this section give it no form there: the codec table, the rule on repeated map keys, the depth limit, or the CBOR data model. For example: an `any` value with no form in that codec; the catch-all of an open enum (§12.1); a simple value from 20 to 31; a NaN or infinite `f32` or `f64` in `json`; a map that holds a key twice; a value nested past the depth limit; a timestamp outside the range the codec table gives. Such a value is never sent. Frames without a data section, and PING and PONG, are outside this rule and the table below.
+- **Entry rule:** when data enters the server, the server refuses it unless every codec the endpoint offers (§13.8) can encode it, before the data is queued for any session or given an offset. This covers a NOTIFY or a datagram sent to any target but Session(id) (§13.1), a publication, and presence info, whatever codecs the recipients use. A send to one known session, Session(id), is encoded in that session's codec and has the outcome the table gives. Refusing at entry keeps replays and recovery (§10.2, §10.5) gapless and exactly-once (§13.7) for subscribers that join later, and a snapshot built from published data always encodes.
 
 The outcome of a value that does not encode, by frame or data:
 
@@ -946,10 +946,10 @@ The outcome of a value that does not encode, by frame or data:
 | NOTIFY or datagram sent by a client, sent to Session(id), or refused by the entry rule | Refused to the sending code. Nothing is sent, and no status is defined: each runtime uses its own error type. |
 | RESULT, or a typed error detail | The callee answers ERROR INTERNAL, under the disclosure rule of §8.4. |
 | SUBSCRIBED snapshot | REQUEST_ERROR INTERNAL, and the subscription is not registered (§10.2 step 7). |
-| Presence info at join | REQUEST_ERROR INTERNAL, the subscription is not registered, and no join is emitted. |
+| Presence info at join | REQUEST_ERROR INTERNAL, the subscription is not registered, and no join is emitted (§10.2 step 7). |
 | Presence info at update | Refused to the code that supplies it. |
 | Publication | Refused to the publishing code. Nothing is published and the offset does not advance. |
-| Yielded ITEM | Rejected to the producing code, and the call stays open, as for an oversized ITEM (§6.4). |
+| Streamed ITEM (either direction) | Rejected to the producing code, and the call stays open, as for an oversized ITEM (§6.4); no status is defined. |
 
 ### 12.4 Code generation requirements (TypeScript reference client)
 A conforming generator MUST produce:
@@ -1068,6 +1068,7 @@ A message sent to many sessions SHOULD be encoded once per codec, with only the 
   - SUBSCRIBE without `since` to a channel whose sequencer is on another node fails with REQUEST_ERROR UNAVAILABLE, because SUBSCRIBED needs the channel's current offset (§10.2).
 
   When the backplane is reachable again the node MUST send `UNSUBSCRIBED {code: 2}` (§10.3) to every local subscriber of a channel whose sequencer is on another node and MUST re-announce presence for its sessions. Notifications published by other nodes during the outage are not recovered (§13.7). If an outage outlasts the presence lease, other nodes report the node's members as left and the re-announce reports them as joined again; presence converges (§10.6).
+- **Codecs.** All nodes of one endpoint MUST offer the same codecs, because a resumed or taken-over session keeps the codec it negotiated (§7.8), whichever node serves it next. The entry rule (§12.3) then checks data against the codecs every node offers, so a value one node admits encodes on all of them.
 
 ---
 
@@ -1275,8 +1276,10 @@ S→C  sid=0  PUBLICATION {9: "room:general", 11: 45, 12: 5}  data: {...}   ← 
 - `any` has a row in the codec table: map entries in the order held, and in `json` integers with every digit (§12.3).
 - A simple value from 20 to 31 has no form in either codec (§12.3).
 - CBOR decoders reject invalid UTF-8 and a map that holds a key twice anywhere in a data section, and no encoder writes such a map; the section states when two keys are one, and header maps follow the same rule (§5.4.1, §12.3).
-- One table gives the outcome of a value that does not encode: a CALL fails locally with INVALID_ARGUMENT and `nx`; SUBSCRIBE parameters fail locally; a NOTIFY, a datagram, a publication, updated presence info or a yielded ITEM is refused to the code that supplies it; a RESULT or error detail becomes ERROR INTERNAL; a snapshot or presence info at join becomes REQUEST_ERROR INTERNAL and the subscription is not registered, since the server encodes the snapshot before it registers the subscription (§10.2, §10.6, §12.3).
-- The entry rule: the server refuses a publication, presence info, and a NOTIFY or datagram to any target but Session(id) when it enters the server, unless every codec the server offers can encode it (§10.4, §10.6, §11.5, §12.3, §13.6).
+- A value does not encode in a codec when the rules of §12.3 give it no form there: the codec table, the rule on repeated map keys, the depth limit or the CBOR data model. The section lists examples, among them a NaN or infinite `f32` or `f64` in `json` and a timestamp outside the range the codec table now states, 0000-01-01T00:00:00.000Z to 9999-12-31T23:59:59.999Z (§12.3).
+- One table gives the outcome of a value that does not encode: a CALL fails locally with INVALID_ARGUMENT and `nx`; SUBSCRIBE parameters fail locally; a NOTIFY, a datagram, a publication or updated presence info is refused to the code that supplies it; a streamed ITEM, in either direction, is rejected to the code that produces it and the call stays open, with no status; a RESULT or error detail becomes ERROR INTERNAL; a snapshot or presence info at join becomes REQUEST_ERROR INTERNAL and the subscription is not registered, since the server encodes the snapshot and checks the presence info before it registers the subscription (§10.2, §10.6, §12.3).
+- The entry rule: the server refuses a publication, presence info, and a NOTIFY or datagram to any target but Session(id) when it enters the server, unless every codec the endpoint offers can encode it (§10.4, §10.6, §11.5, §12.3, §13.6).
+- All nodes of one endpoint offer the same codecs, since a resumed or taken-over session keeps its codec, and the entry rule checks every codec the endpoint offers (§12.3, §13.8).
 
 ### draft 0.11
 - Tags in a data section count along each path from the root against the depth limit, separately from array and map nesting, and a data section past it is refused as one nested too deep (§5.4.1, §12.3, §16).

@@ -1098,6 +1098,20 @@
       "value": "Infinity"
     },
     {
+      "id": "f64-json-encode-nan",
+      "spec": [
+        "12.3"
+      ],
+      "note": "A typed f64 NaN has no json form, since json numbers exclude NaN.",
+      "type": "f64",
+      "direction": "encode",
+      "error": {
+        "codec": "json",
+        "reason": "not json"
+      },
+      "value": "NaN"
+    },
+    {
       "id": "any-json-encode-integer-key",
       "spec": [
         "12.3"
