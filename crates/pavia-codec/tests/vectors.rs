@@ -1,7 +1,8 @@
 //! Every codec vector under `vectors/codecs/` (§17.2), run through the typed codecs: a `both` case
 //! encodes its value to exactly its `cbor` and `json` and decodes both back to the value; a `decode`
-//! case decodes its input to the value, or fails when it carries an `error`; an `encode` case fails
-//! to encode its value in the codec its `error` names, with the problem its `reason` names.
+//! case decodes its input to the value, or fails when it carries an `error`, with the case's
+//! `max_depth` as its depth limit (16 when absent); an `encode` case fails to encode its value in
+//! the codec its `error` names, with the problem its `reason` names.
 
 use pavia_codec::{Problem, decode, encode};
 use pavia_contract::schema::{Definition, Enum, Field, Primitive, Struct, Type, Types, Variant};
@@ -101,6 +102,7 @@ struct Case {
   json: Option<String>,
   error: Option<Codec>,
   reason: Option<String>,
+  limits: DataLimits,
 }
 
 fn cases() -> Vec<(Types, Case)> {
@@ -129,6 +131,11 @@ fn cases() -> Vec<(Types, Case)> {
           json: case["json"].as_str().map(str::to_owned),
           error,
           reason: case["error"]["reason"].as_str().map(str::to_owned),
+          limits: case["max_depth"]
+            .as_u64()
+            .map_or_else(DataLimits::default, |depth| DataLimits {
+              max_depth: usize::try_from(depth).expect("a max_depth that fits usize"),
+            }),
         },
       ));
     }
@@ -137,13 +144,13 @@ fn cases() -> Vec<(Types, Case)> {
 }
 
 fn decoded(case: &Case, types: &Types, codec: Codec, input: &[u8]) -> Result<Value, pavia_codec::TypedError> {
-  decode(&case.ty, types, input, codec, &DataLimits::default())
+  decode(&case.ty, types, input, codec, &case.limits)
 }
 
 #[test]
 fn runs_every_codec_vector() {
   let all = cases();
-  assert_eq!(all.len(), 169, "codec vectors");
+  assert_eq!(all.len(), 171, "codec vectors");
   for (types, case) in &all {
     let id = &case.id;
     let bytes = case.cbor.is_some() || case.json.is_some();

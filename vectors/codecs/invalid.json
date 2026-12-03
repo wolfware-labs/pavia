@@ -1232,6 +1232,20 @@
       "value": "[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]"
     },
     {
+      "id": "tags-17-encode",
+      "spec": [
+        "12.3"
+      ],
+      "note": "An any value holding 17 tags around 0: more than 16 tags along a path, past the depth limit (16) that encoders check against, although no array or map nests.",
+      "type": "any",
+      "direction": "encode",
+      "error": {
+        "codec": "cbor",
+        "reason": "too deep"
+      },
+      "value": "1(1(1(1(1(1(1(1(1(1(1(1(1(1(1(1(1(0)))))))))))))))))"
+    },
+    {
       "id": "f32-json-encode-nan",
       "spec": [
         "12.3"
@@ -1493,7 +1507,7 @@
       "direction": "decode",
       "error": {
         "codec": "json",
-        "reason": "out of range"
+        "reason": "not RFC 3339"
       },
       "json": "\"+010000-01-01T00:00:00.000Z\""
     },
@@ -1521,7 +1535,7 @@
       "direction": "decode",
       "error": {
         "codec": "json",
-        "reason": "out of range"
+        "reason": "not RFC 3339"
       },
       "json": "\"-000001-12-31T23:59:59.999Z\""
     }

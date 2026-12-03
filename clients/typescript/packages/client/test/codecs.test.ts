@@ -5,6 +5,7 @@ import {
   type CborItem,
   type Codec,
   type ContractType,
+  DEFAULT_DATA_LIMITS,
   decodeData,
   decodeHeader,
   encodeData,
@@ -24,6 +25,7 @@ interface CodecCase {
   readonly cbor?: string;
   readonly json?: string;
   readonly error?: { readonly codec: Codec; readonly reason?: string };
+  readonly max_depth?: number;
 }
 
 const ENCODE_KINDS: Readonly<Record<string, string>> = {
@@ -121,18 +123,20 @@ describe("codec vectors", () => {
           return;
         }
         expect(hasBytes && (c.value === undefined) !== (c.error === undefined), "unknown case shape").toBe(true);
+        const limits = c.max_depth === undefined ? DEFAULT_DATA_LIMITS : { maxDepth: c.max_depth };
         if (c.error !== undefined) {
           const input = c.error.codec === "cbor" ? hexToBytes(c.cbor as string) : TEXT.encode(c.json as string);
-          expect(dataError(() => decodeData(c.type, types, input, c.error?.codec as Codec)).codec).toBe(c.error.codec);
+          const codec = c.error.codec;
+          expect(dataError(() => decodeData(c.type, types, input, codec, limits)).codec).toBe(codec);
           return;
         }
         const expected = typed(c.type, types, parse(c.value as string));
         if (c.cbor !== undefined) {
-          expect(decodeData(c.type, types, hexToBytes(c.cbor), "cbor")).toEqual(expected);
+          expect(decodeData(c.type, types, hexToBytes(c.cbor), "cbor", limits)).toEqual(expected);
           if (c.direction === "both") expect(hex(encodeData(c.type, types, expected, "cbor"))).toBe(canonicalHex(c.cbor));
         }
         if (c.json !== undefined) {
-          expect(decodeData(c.type, types, TEXT.encode(c.json), "json")).toEqual(expected);
+          expect(decodeData(c.type, types, TEXT.encode(c.json), "json", limits)).toEqual(expected);
           if (c.direction === "both") {
             expect(textOf(encodeData(c.type, types, expected, "json"))).toBe(c.json);
           }
@@ -142,7 +146,7 @@ describe("codec vectors", () => {
   }
 
   it("covers every case", () => {
-    expect(FILES.reduce((n, f) => n + f.cases.length, 0)).toBe(169);
+    expect(FILES.reduce((n, f) => n + f.cases.length, 0)).toBe(171);
   });
 });
 

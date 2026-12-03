@@ -203,7 +203,7 @@ const ENCODE_REFUSALS: Readonly<Record<string, { codecs: readonly string[]; hold
     codecs: ["cbor", "json"],
     holds: (d, type, types) => namesAnUndeclaredVariant(resolved(type, types), d),
   },
-  "too deep": { codecs: ["cbor", "json"], holds: (d) => depth(d) > DATA_DEPTH },
+  "too deep": { codecs: ["cbor", "json"], holds: (d) => nestsPast(d, DATA_DEPTH) },
 };
 
 describe("encode case checks", () => {
@@ -223,6 +223,7 @@ describe("encode case checks", () => {
       Small: { alias: "u8" },
     };
     const deep = (levels: number): string => `${"[".repeat(levels)}1${"]".repeat(levels)}`;
+    const tags = (count: number): string => `${"1(".repeat(count)}0${")".repeat(count)}`;
     const mode = { ref: "Mode" };
     const table: [string, string | Json, string, boolean][] = [
       ["out of range", "u8", "255", false],
@@ -251,6 +252,8 @@ describe("encode case checks", () => {
       ["unknown variant", "string", '"Gone"', false],
       ["too deep", "any", deep(16), false],
       ["too deep", "any", deep(17), true],
+      ["too deep", "any", tags(16), false],
+      ["too deep", "any", tags(17), true],
     ];
     for (const [reason, type, text, outside] of table) {
       const holds = ENCODE_REFUSALS[reason]?.holds as Refusal;
@@ -283,8 +286,20 @@ describe("codec vectors", () => {
       const decodeError = c.direction === "decode" && !hasValue && hasError;
       const withValue = (c.direction === "both" || c.direction === "decode") && hasValue && !hasError;
       expect(hasBytes && (decodeError || withValue), "unknown case shape").toBe(true);
-      if (typeof c.value !== "string" || typeof c.cbor !== "string") return;
-      const expected = parse(c.value);
+      const maxDepth = typeof c.max_depth === "number" ? c.max_depth : DATA_DEPTH;
+      if (decodeError) {
+        const { codec, reason } = c.error as Json;
+        if (reason !== "too deep") return;
+        const past =
+          codec === "cbor"
+            ? nestsPast(decode(hexToBytes(c.cbor as string)), maxDepth)
+            : jsonLevels(JSON.parse(c.json as string)) > maxDepth;
+        expect(past, "input is within max_depth").toBe(true);
+        return;
+      }
+      const expected = parse(c.value as string);
+      expect(nestsPast(expected, maxDepth), "value is above max_depth").toBe(false);
+      if (typeof c.cbor !== "string") return;
       const bytes = hexToBytes(c.cbor);
       if (c.direction === "both") {
         expect([...encode(expected)]).toEqual([...bytes]);
@@ -487,6 +502,35 @@ function exactHalf(bits: number): number | undefined {
   if (unbiased < -24 || unbiased > 15) return undefined;
   const shift = -1 - unbiased;
   return (full & ((1 << shift) - 1)) === 0 ? sign | (full >> shift) : undefined;
+}
+
+/**
+ * Whether a value nests past a depth limit of `limit` as spec 12.3 counts it: arrays and maps more
+ * than `limit` deep, or more than `limit` tags along one path from the root.
+ */
+function nestsPast(d: Diag, limit: number): boolean {
+  return depth(d) > limit || tagsOnAPath(d) > limit;
+}
+
+/** The most tags on one path from the root of a value to an item, in one run or spread between arrays and maps. */
+function tagsOnAPath(d: Diag): number {
+  switch (d.kind) {
+    case "tag":
+      return 1 + tagsOnAPath(d.value);
+    case "array":
+      return Math.max(0, ...d.items.map(tagsOnAPath));
+    case "map":
+      return Math.max(0, ...d.entries.map(([k, v]) => Math.max(tagsOnAPath(k), tagsOnAPath(v))));
+    default:
+      return 0;
+  }
+}
+
+/** How deeply a parsed JSON value nests: arrays and objects, the outermost one at level 1. */
+function jsonLevels(value: unknown): number {
+  if (Array.isArray(value)) return 1 + Math.max(0, ...value.map(jsonLevels));
+  if (typeof value === "object" && value !== null) return 1 + Math.max(0, ...Object.values(value).map(jsonLevels));
+  return 0;
 }
 
 /** Nesting depth as spec 5.4.1 counts it: arrays and maps add one level, tags add none. */

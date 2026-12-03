@@ -41,6 +41,11 @@
         "value": {"type": "string", "minLength": 1},
         "cbor": {"$ref": "#/$defs/hex"},
         "json": {"type": "string"},
+        "max_depth": {
+          "description": "The depth limit of the receiver that decodes the case (spec 12.3), at least the 16 every receiver accepts. Absent means 16.",
+          "type": "integer",
+          "minimum": 16
+        },
         "error": {
           "type": "object",
           "required": ["codec"],
@@ -57,6 +62,10 @@
         {"required": ["value", "error"], "not": {"anyOf": [{"required": ["cbor"]}, {"required": ["json"]}]}, "properties": {"direction": {"const": "encode"}}}
       ],
       "allOf": [
+        {
+          "if": {"properties": {"direction": {"const": "encode"}}},
+          "then": {"not": {"required": ["max_depth"]}}
+        },
         {
           "if": {"required": ["error"], "properties": {"direction": {"const": "decode"}, "error": {"properties": {"codec": {"const": "cbor"}}}}},
           "then": {"required": ["cbor"]}

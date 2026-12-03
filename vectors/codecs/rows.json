@@ -744,6 +744,53 @@
       "cbor": "c1 c1 c1 c1 c1 c1 c1 c1 81 c1 c1 c1 c1 c1 c1 c1 c1 00"
     },
     {
+      "id": "depth-17-decodes-at-max-depth-17",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Lists nested 17 deep, read by a receiver whose limit is 17: a receiver may accept data sections deeper than 16 for its own reads. Encoders check against 16, so the case is decode only.",
+      "type": {
+        "list": {
+          "list": {
+            "list": {
+              "list": {
+                "list": {
+                  "list": {
+                    "list": {
+                      "list": {
+                        "list": {
+                          "list": {
+                            "list": {
+                              "list": {
+                                "list": {
+                                  "list": {
+                                    "list": {
+                                      "list": {
+                                        "list": "u8"
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "direction": "decode",
+      "max_depth": 17,
+      "value": "[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]",
+      "cbor": "81 81 81 81 81 81 81 81 81 81 81 81 81 81 81 81 81 01",
+      "json": "[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]"
+    },
+    {
       "id": "option-timestamp-field",
       "spec": [
         "12.1",

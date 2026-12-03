@@ -160,6 +160,7 @@ fn codec_vectors_match_their_cbor_and_json() {
       }
       let has = |key: &str| case.get(key).is_some();
       let bytes = has("cbor") || has("json");
+      let max_depth = case["max_depth"].as_u64().map_or(DATA_DEPTH, |n| n as usize);
       match (str_field(case, "direction"), has("value"), has("error")) {
         ("encode", true, true) if !bytes => {
           let value = str_field(case, "value");
@@ -170,14 +171,20 @@ fn codec_vectors_match_their_cbor_and_json() {
           }
           continue;
         }
-        ("decode", false, true) if bytes => continue,
+        ("decode", false, true) if bytes => {
+          if case["error"]["reason"] == "too deep" {
+            assert!(refused_as_too_deep(case, max_depth, &ctx), "{ctx}: input is within max_depth");
+          }
+          continue;
+        }
         ("both" | "decode", true, false) if bytes => {}
         _ => panic!("{ctx}: unknown case shape"),
       }
-      let (Some(value), Some(cbor)) = (case["value"].as_str(), case["cbor"].as_str()) else {
+      let expected = plain(str_field(case, "value"), &ctx);
+      assert!(!nests_past(&expected, max_depth), "{ctx}: value is above max_depth");
+      let Some(cbor) = case["cbor"].as_str() else {
         continue;
       };
-      let expected = plain(value, &ctx);
       let bytes = hex(cbor);
       if case["direction"] == "both" {
         assert_eq!(encode(&expected), bytes, "{ctx}: value does not encode to cbor");
@@ -210,6 +217,39 @@ fn assert_no_json_form(ty: &Json, text: &str, types: &serde_json::Map<String, Js
 /// The depth limit encoders check against, and the least depth every receiver accepts (§12.3).
 const DATA_DEPTH: usize = 16;
 
+/// Whether a value nests past a depth limit of `limit` as §12.3 counts it: arrays and maps more
+/// than `limit` deep, or more than `limit` tags along one path from the root.
+fn nests_past(value: &Value, limit: usize) -> bool {
+  depth(value) > limit || tags_on_a_path(value) > limit
+}
+
+/// The most tags on one path from the root of a value to an item, in one run or spread between
+/// arrays and maps (§12.3).
+fn tags_on_a_path(value: &Value) -> usize {
+  match value {
+    Value::Tag(_, inner) => 1 + tags_on_a_path(inner),
+    Value::Array(items) => items.iter().map(tags_on_a_path).max().unwrap_or(0),
+    Value::Map(entries) => entries
+      .iter()
+      .map(|(k, v)| tags_on_a_path(k).max(tags_on_a_path(v)))
+      .max()
+      .unwrap_or(0),
+    _ => 0,
+  }
+}
+
+/// A `too deep` decode case: its `cbor` or `json` input, read with no limit, nests past `limit`.
+fn refused_as_too_deep(case: &Json, limit: usize, ctx: &str) -> bool {
+  match case["error"]["codec"].as_str() {
+    Some("cbor") => nests_past(&decode(&hex(str_field(case, "cbor"))), limit),
+    Some("json") => {
+      let input: Json = serde_json::from_str(str_field(case, "json")).unwrap_or_else(|e| panic!("{ctx}: json {e}"));
+      json_levels(&input) > limit
+    }
+    other => panic!("{ctx}: unknown decode codec {other:?}"),
+  }
+}
+
 /// The first instant RFC 3339 writes, 0000-01-01T00:00:00.000Z, in milliseconds since the epoch.
 const MIN_MILLIS: i128 = -62_167_219_200_000;
 
@@ -221,7 +261,8 @@ const MAX_MILLIS: i128 = 253_402_300_799_999;
 /// 20 to 31, which has no CBOR form of its own (20 to 23 are false, true, null and undefined, and 24
 /// to 31 are reserved), and `duplicate key` a map with one key twice, which no CBOR encoder writes
 /// (RFC 8949 §5.6). In either codec, `out of range` is a value outside its type, `unknown variant` a
-/// variant name its enum does not declare, and `too deep` arrays and maps nested past 16.
+/// variant name its enum does not declare, and `too deep` arrays and maps nested past 16 or more
+/// than 16 tags along a path.
 fn assert_no_form(codec: &str, reason: Option<&str>, ty: &Json, text: &str, types: &serde_json::Map<String, Json>, ctx: &str) {
   if (codec, reason) == ("json", Some("not json")) {
     return assert_no_json_form(ty, text, types, ctx);
@@ -232,7 +273,7 @@ fn assert_no_form(codec: &str, reason: Option<&str>, ty: &Json, text: &str, type
     ("cbor", Some("duplicate key")) => holds_duplicate_key(&d),
     (_, Some("out of range")) => outside_its_type(resolved(ty, types), &d),
     (_, Some("unknown variant")) => names_an_undeclared_variant(resolved(ty, types), &d),
-    (_, Some("too deep")) => depth(&d.to_cbor().unwrap_or_else(|e| panic!("{ctx}: {e}"))) > DATA_DEPTH,
+    (_, Some("too deep")) => nests_past(&d.to_cbor().unwrap_or_else(|e| panic!("{ctx}: {e}")), DATA_DEPTH),
     _ => panic!("{ctx}: unknown {codec} encode reason {reason:?}"),
   };
   assert!(holds, "{ctx}: the value has a {codec} form");
@@ -388,6 +429,7 @@ fn a_typed_encode_case_whose_value_fits_its_type_fails() {
   )
   .expect("types");
   let deep = |levels: usize| format!("{}1{}", "[".repeat(levels), "]".repeat(levels));
+  let tags = |count: usize| format!("{}0{}", "1(".repeat(count), ")".repeat(count));
   let mode = serde_json::json!({"ref": "Mode"});
   let small = serde_json::json!({"ref": "Small"});
   let check = |codec: &str, reason: &str, ty: &Json, text: &str| {
@@ -431,6 +473,8 @@ fn a_typed_encode_case_whose_value_fits_its_type_fails() {
       ("unknown variant", Json::from("string"), "\"Gone\"".to_owned(), false),
       ("too deep", Json::from("any"), deep(16), false),
       ("too deep", Json::from("any"), deep(17), true),
+      ("too deep", Json::from("any"), tags(16), false),
+      ("too deep", Json::from("any"), tags(17), true),
     ] {
       assert_eq!(check(codec, reason, &ty, &text), outside, "{codec} {reason} {ty} {text}");
     }
