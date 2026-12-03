@@ -127,7 +127,8 @@ fn item_of<A: Absorb>(
 /// It and [`leaf`] are forced inline only when debug assertions are off. In a release build,
 /// leaving either to the inliner cost `data/decode/cbor` 2.5% more instructions; in a debug build,
 /// forcing them put the temporaries of each of the copies in [`item_of`] into its frame, which a
-/// deep value repeats at each level.
+/// deep value repeats at each level. A build that optimizes with debug assertions on, as
+/// `cargo fuzz` does by default, leaves them to the inliner too.
 #[cfg_attr(debug_assertions, inline)]
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn absorbed<A: Absorb>(absorber: &mut A, value: Value) -> Result<Value, DecodeError> {
@@ -165,11 +166,13 @@ fn map(decoder: &mut Decoder<'_>, parent: Path, max_depth: usize) -> Result<Valu
 ///
 /// [`item_of`] calls it in place of [`map`], and it is never inlined, so the hasher and the
 /// digests take no room in the frame of each item around it, the frames a deep value repeats at
-/// each level. The smallest thread stack that decodes the deepest shapes at the depth ceiling, 127
-/// maps alternating with 127 tags, as values or nested as keys, was 1969 KiB in a debug build and
-/// 227 KiB in a release build with this branch inside [`map`], and 1841 KiB and 147 KiB with it
-/// apart. With [`absorbed`] and [`leaf`] no longer forced inline in debug builds, the debug figure
-/// is 1179 KiB.
+/// each level. Measured with rustc 1.100.1 on x86_64 Linux, the smallest thread stack that decodes
+/// the deepest shapes at the depth ceiling, 127 maps alternating with 127 tags, as values or nested
+/// as keys, was 1969 KiB in a debug build and 227 KiB in a release build with this branch inside
+/// [`map`], and 1841 KiB and 147 KiB with it apart. With [`absorbed`] and [`leaf`] no longer forced
+/// inline in debug builds, the debug figure is 1179 KiB. The figures move with the compiler; the
+/// test `decodes_data_nested_to_the_depth_ceiling_on_a_two_mib_stack` holds these shapes to a
+/// 2 MiB stack in a debug build.
 #[inline(never)]
 fn map_in_key<A: Absorb>(
   decoder: &mut Decoder<'_>,
@@ -375,10 +378,13 @@ fn check_map(entries: &[(Value, Value)], inner: Path, max_depth: usize) -> Resul
 }
 
 /// [`check_at`] of the map `entries` whose items sit at `inner`, inside a map key, as
-/// [`map_in_key`] reads it, and apart from [`check_map`] for the same reason: the smallest thread
-/// stack that encodes 127 maps nested as keys alternating with 127 tags was 70 KiB in a release
-/// build and 283 KiB in a debug build with this branch inside [`check_map`], and 69 KiB and
-/// 268 KiB with it apart; 248 KiB in a debug build once [`leaf`] is no longer forced inline there.
+/// [`map_in_key`] reads it, and apart from [`check_map`] for the same reason: measured as there,
+/// the smallest thread stack that encodes 127 maps nested as keys alternating with 127 tags was
+/// 70 KiB in a release build and 283 KiB in a debug build with this branch inside [`check_map`],
+/// and 69 KiB and 268 KiB with it apart; 248 KiB in a debug build once [`leaf`] is no longer forced
+/// inline there. The test
+/// `refuses_to_encode_past_the_ceiling_and_leaks_the_hand_built_values_it_refuses` holds this
+/// shape to a 2 MiB stack in a debug build.
 #[inline(never)]
 fn check_map_in_key<A: Absorb>(
   entries: &[(Value, Value)],

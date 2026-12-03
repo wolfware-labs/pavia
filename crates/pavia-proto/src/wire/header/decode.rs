@@ -410,6 +410,17 @@ mod tests {
     bytes
   }
 
+  fn header_with_maps_nested_as_keys(depth: usize) -> Vec<u8> {
+    let mut bytes = vec![0xa1];
+    bytes.extend(UNKNOWN_KEY);
+    bytes.extend(std::iter::repeat_n(0xa2, depth - 1));
+    bytes.push(0x00);
+    for _ in 1..depth {
+      bytes.extend([0xf6, 0x01, 0xf6]);
+    }
+    bytes
+  }
+
   fn header_of_size(size: usize) -> Vec<u8> {
     let value_length = size - 5;
     let mut bytes = vec![0xa1, 0x01, 0x59];
@@ -906,13 +917,17 @@ mod tests {
     let decoded = std::thread::Builder::new()
       .stack_size(2 << 20)
       .spawn(move || {
-        [header_with_depth(depth), header_with_depth_under_unknown_key(depth)]
-          .map(|content| matches!(decode(&content, &limits), Ok(Some(_))))
+        [
+          header_with_depth(depth),
+          header_with_depth_under_unknown_key(depth),
+          header_with_maps_nested_as_keys(depth),
+        ]
+        .map(|content| matches!(decode(&content, &limits), Ok(Some(_))))
       })
       .unwrap()
       .join()
       .unwrap();
-    assert_eq!(decoded, [true, true]);
+    assert_eq!(decoded, [true, true, true]);
   }
 
   #[test]
