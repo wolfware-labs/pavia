@@ -180,7 +180,13 @@ fn codec_vectors_match_their_cbor_and_json() {
         ("both" | "decode", true, false) if bytes => {}
         _ => panic!("{ctx}: unknown case shape"),
       }
-      let expected = plain(str_field(case, "value"), &ctx);
+      let text = str_field(case, "value");
+      if let Some(simple) = simple_bytes(&diag::parse(text).unwrap_or_else(|e| panic!("{ctx}: {e} in {text:?}"))) {
+        assert!(!has("json"), "{ctx}: a simple value or undefined has no json form");
+        assert_eq!(hex(str_field(case, "cbor")), simple, "{ctx}: cbor is not the simple value");
+        continue;
+      }
+      let expected = plain(text, &ctx);
       assert!(!nests_past(&expected, max_depth), "{ctx}: value is above max_depth");
       let Some(cbor) = case["cbor"].as_str() else {
         continue;
@@ -199,6 +205,18 @@ fn codec_vectors_match_their_cbor_and_json() {
     }
   }
   assert!(!cases.is_empty());
+}
+
+/// The one encoding of a lone simple value or `undefined`, which `ciborium` has no form for
+/// (RFC 8949 §3.3): `e0 | n` below 20, `f7` for `undefined`, and `f8 n` from 32. Any other item,
+/// and a simple value from 20 to 31, which has no form of its own, is `None`.
+fn simple_bytes(d: &Diag) -> Option<Vec<u8>> {
+  match d {
+    Diag::Undefined => Some(vec![0xf7]),
+    Diag::Simple(n @ 0..=19) => Some(vec![0xe0 | n]),
+    Diag::Simple(n @ 32..) => Some(vec![0xf8, *n]),
+    _ => None,
+  }
 }
 
 /// An `encode` case: its value has no `json` form, so the oracle refuses to write it. A simple

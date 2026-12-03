@@ -1,0 +1,18 @@
+{
+  "$schema": "../codecs.schema.json",
+  "group": "broken",
+  "note": "Deliberately invalid fixture: max_depth is the limit of a receiver that decodes a decode case, and a both case is also encoded, which checks against 16 whatever depth the encoder accepts. CI checks that schema validation rejects it.",
+  "cases": [
+    {
+      "id": "both-with-max-depth",
+      "spec": ["12.3"],
+      "note": "a both case that sets max_depth",
+      "type": {"list": "u8"},
+      "direction": "both",
+      "max_depth": 17,
+      "value": "[1]",
+      "cbor": "81 01",
+      "json": "[1]"
+    }
+  ]
+}

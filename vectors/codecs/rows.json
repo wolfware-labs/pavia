@@ -643,6 +643,17 @@
       "cbor": "a2 f9 00 00 01 f9 80 00 02"
     },
     {
+      "id": "any-undefined",
+      "spec": [
+        "12.3"
+      ],
+      "note": "any holding undefined, simple value 23: cbor writes it in one byte, and it has no json form.",
+      "type": "any",
+      "direction": "both",
+      "value": "undefined",
+      "cbor": "f7"
+    },
+    {
       "id": "depth-16-decodes",
       "spec": [
         "12.3",

@@ -42,7 +42,7 @@
         "cbor": {"$ref": "#/$defs/hex"},
         "json": {"type": "string"},
         "max_depth": {
-          "description": "The depth limit of the receiver that decodes the case (spec 12.3), at least the 16 every receiver accepts. Absent means 16.",
+          "description": "The depth limit of the receiver that decodes a decode case (spec 12.3), at least the 16 every receiver accepts. Absent means 16. Encode and both cases never set it, since encoders check against 16.",
           "type": "integer",
           "minimum": 16
         },
@@ -75,7 +75,7 @@
       ],
       "allOf": [
         {
-          "if": {"properties": {"direction": {"const": "encode"}}},
+          "if": {"properties": {"direction": {"enum": ["encode", "both"]}}},
           "then": {"not": {"required": ["max_depth"]}}
         },
         {
