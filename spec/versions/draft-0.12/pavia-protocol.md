@@ -626,7 +626,7 @@ A data section that fails to decode against its contract type is usually contrac
 ### 9.1 NOTIFY (0x20)
 A fire-and-forget method invocation, in either direction.
 - Header: `method` (MUST), `meta` (MAY), `seq` (MUST when `resume` is granted). The lane is implied by the stream the frame travels on (§9.2).
-- Data section: arguments as a codec array, as in CALL.
+- Data section: arguments as a codec array, as in CALL. Each argument sits inside the array, so it nests at most 15 deep, and since the array holds no tags, an argument may hold up to 16 tags on a path, counted over the whole data section (§12.3).
 - The receiver never replies. Errors (unknown method, bad arguments, handler failure) are logged by the receiver and otherwise ignored. A NOTIFY naming a `call` method is handled like a NOTIFY to an unknown method; undecodable arguments follow §8.10.
 - The server authorizes each client NOTIFY like a CALL (§8.2, check 5); an unauthorized NOTIFY is dropped and logged.
 - **Delivery:** at-most-once without resumption; with resumption, in-order and exactly-once within a lane for the lifetime of the session.
@@ -707,7 +707,7 @@ The server MUST ensure no publication is lost or duplicated between the replay a
 - Clients ignore a leave for an unknown member and treat a join for a present member as an update. An undecodable entry is handled per §8.10.
 - A SUBSCRIBE with `presence: true` on a channel above the server's presence cap is answered REQUEST_ERROR RESOURCE_EXHAUSTED; on a namespace without presence, REQUEST_ERROR FAILED_PRECONDITION. The client MAY subscribe again without presence.
 - A session is a member while subscribed with or without `presence: true`; `presence: true` only controls whether it **receives** presence frames. **[open]** whether to allow "invisible" subscriptions.
-- Presence info is supplied by the server when the subscription is authorized (e.g. display name). Clients cannot set it directly in v1. Presence info that a codec the endpoint offers (§13.8) cannot encode is refused at join or update as §12.3 says. Each entry of a PRESENCE data section sits inside the array and an entry map, so the entry rule checks the nesting of presence info against a depth of 14, and a PRESENCE data section never nests deeper than 16. The array and the entry map hold no tags, so presence info may hold up to 16 tags on a path, counted over the whole data section. Leave events and the presence snapshot are built from admitted info and are never refused.
+- Presence info is supplied by the server when the subscription is authorized (e.g. display name). Clients cannot set it directly in v1. Presence info that a codec the endpoint offers (§13.8) cannot encode is refused at join or update as §12.3 says. Each entry of a PRESENCE data section sits inside the array and an entry map, so the entry rule checks the nesting of presence info against a depth of 14, and a PRESENCE data section never nests deeper than 16. The array and the entry map hold no tags, so presence info may hold up to 16 tags on a path, counted over the whole data section. Leave events and the presence snapshot are built from admitted info and are never refused by the entry rule.
 - Multiple sessions of the same user appear as separate entries; clients group by `user` if they want per-user presence.
 - On multi-node deployments, presence is eventually consistent. Implementations MUST ensure that a session that leaves (or whose node dies) eventually produces a leave event.
 
