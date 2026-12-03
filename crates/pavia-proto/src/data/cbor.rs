@@ -170,7 +170,11 @@ fn map(decoder: &mut Decoder<'_>, parent: Path, max_depth: usize) -> Result<Valu
 /// the deepest shapes at the depth ceiling, 127 maps alternating with 127 tags, as values or nested
 /// as keys, was 1969 KiB in a debug build and 227 KiB in a release build with this branch inside
 /// [`map`], and 1841 KiB and 147 KiB with it apart. With [`absorbed`] and [`leaf`] no longer forced
-/// inline in debug builds, the debug figure is 1179 KiB. The figures move with the compiler; the
+/// inline in debug builds, the debug figure is 1179 KiB. The split costs instructions: with the
+/// same compiler, a release build counted 1.1% to 3.3% more per pass than the build before it on
+/// `data/decode/cbor_key_{near_duplicates,repeated,ladder,ladder_127}`, the median of three counts
+/// each, and 0.3% more on `data/decode/cbor`, whose maps hold no composite key. The figures move
+/// with the compiler; the
 /// test `decodes_data_nested_to_the_depth_ceiling_on_a_two_mib_stack` holds these shapes to a
 /// 2 MiB stack in a debug build.
 #[inline(never)]
@@ -382,7 +386,9 @@ fn check_map(entries: &[(Value, Value)], inner: Path, max_depth: usize) -> Resul
 /// the smallest thread stack that encodes 127 maps nested as keys alternating with 127 tags was
 /// 70 KiB in a release build and 283 KiB in a debug build with this branch inside [`check_map`],
 /// and 69 KiB and 268 KiB with it apart; 248 KiB in a debug build once [`leaf`] is no longer forced
-/// inline there. The test
+/// inline there. Counted as there, a release build spends 0.6% to 1.9% more instructions per pass
+/// on `data/encode/cbor_key_{near_duplicates,repeated,ladder,ladder_127}` with this branch apart,
+/// and 0.0% more on `data/encode/cbor`. The test
 /// `refuses_to_encode_past_the_ceiling_and_leaks_the_hand_built_values_it_refuses` holds this
 /// shape to a 2 MiB stack in a debug build.
 #[inline(never)]
