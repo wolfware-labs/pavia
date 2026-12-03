@@ -704,7 +704,7 @@
         "12.3",
         "5.4.1"
       ],
-      "note": "A timestamp inside lists nested 16 deep: tags add no depth, so it decodes.",
+      "note": "A timestamp inside lists nested 16 deep: tags add no depth, so it encodes and decodes. In json the timestamp is text.",
       "type": {
         "list": {
           "list": {
@@ -738,9 +738,10 @@
           }
         }
       },
-      "direction": "decode",
+      "direction": "both",
       "value": "[[[[[[[[[[[[[[[[1(0)]]]]]]]]]]]]]]]]",
-      "cbor": "81 81 81 81 81 81 81 81 81 81 81 81 81 81 81 81 c1 00"
+      "cbor": "81 81 81 81 81 81 81 81 81 81 81 81 81 81 81 81 c1 00",
+      "json": "[[[[[[[[[[[[[[[[\"1970-01-01T00:00:00.000Z\"]]]]]]]]]]]]]]]]"
     },
     {
       "id": "any-16-tags-on-a-path-decodes",
@@ -748,9 +749,9 @@
         "12.3",
         "5.4.1"
       ],
-      "note": "any holding 8 tags around a list that holds 8 tags around 0: 16 tags on the path, the depth limit (16) allows it.",
+      "note": "any holding 8 tags around a list that holds 8 tags around 0: 16 tags on the path, the depth limit (16) allows it. Tags have no json form, so the case is cbor only.",
       "type": "any",
-      "direction": "decode",
+      "direction": "both",
       "value": "1(1(1(1(1(1(1(1([1(1(1(1(1(1(1(1(0))))))))]))))))))",
       "cbor": "c1 c1 c1 c1 c1 c1 c1 c1 81 c1 c1 c1 c1 c1 c1 c1 c1 00"
     },
