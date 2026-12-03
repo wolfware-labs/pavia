@@ -1,6 +1,7 @@
 /**
  * Benchmarks of the data codec's tag-path rule, simple-value check and duplicate-key check (spec
- * 12.3), and of typed decoding of a page of structs, run with `pnpm run bench`.
+ * 12.3), on small maps and on maps keyed by large and nested keys, and of typed decoding of a page
+ * of structs, run with `pnpm run bench`.
  *
  * They run from source under Vite's module runner, which turns every call between the library's
  * modules into an export getter call, so the timings include that overhead (the warning about it is
@@ -9,6 +10,7 @@
  */
 import { test } from "vitest";
 import { type CborItem, decodeData, encodeData, type Types } from "../src/index.js";
+import { chainedKey, ladderKey, nearDuplicateKeys, residues, treeKey } from "../test/support.js";
 
 const TYPES: Types = {};
 
@@ -203,3 +205,62 @@ test("data/decode/cbor_orders_typed", async ({ bench }) => {
     decodeData({ ref: "Page" }, ORDER_TYPES, ORDERS_ENCODED, "cbor");
   }).run();
 });
+
+/** An array of `count` {@link residues}. */
+function arrayOf(count: number): CborItem {
+  return { kind: "array", items: residues(count) };
+}
+
+/**
+ * The shapes that make a duplicate-key check (spec 12.3) walk large keys, the inputs of the Rust
+ * `data/{decode,encode}/cbor_key_{chain,large,near_duplicates}` benchmarks: 15 maps nested as keys
+ * around an array of 65536 integers (depth 16, the default limit), one map keyed by that array, and
+ * one map of 16 keys of 4096 integers each that differ only in their last item. Then the shapes
+ * that put maps keyed by maps at every level of a key, the inputs of
+ * `data/{decode,encode}/cbor_key_{ladder,ladder_127}` and `data/decode/cbor_key_tree`: 15 ladder
+ * maps around an array of 65356 integers, a tree of maps keyed by maps 13 levels deep, and 126
+ * ladder maps around an array of 63844 integers, read and written with a depth limit of 127.
+ */
+const KEY_SHAPES: readonly {
+  readonly name: string;
+  readonly value: CborItem;
+  readonly length: number;
+  readonly maxDepth: number;
+  readonly encodes: boolean;
+}[] = [
+  { name: "chain", value: chainedKey(15, arrayOf(65_536)), length: 65_571, maxDepth: 16, encodes: true },
+  { name: "large", value: chainedKey(1, arrayOf(65_536)), length: 65_543, maxDepth: 16, encodes: true },
+  { name: "near_duplicates", value: nearDuplicateKeys(16, 4096), length: 65_601, maxDepth: 16, encodes: true },
+  { name: "ladder", value: ladderKey(15, arrayOf(65_356), 3), length: 65_569, maxDepth: 16, encodes: true },
+  { name: "tree", value: treeKey(13), length: 57_061, maxDepth: 16, encodes: false },
+  {
+    name: "ladder_127",
+    value: ladderKey(126, arrayOf(65_356 - 126 * 12), 3),
+    length: 65_917,
+    maxDepth: 127,
+    encodes: true,
+  },
+];
+
+for (const { name, value, length, maxDepth, encodes } of KEY_SHAPES) {
+  const limits = { maxDepth };
+  const encoded = encodeData("any", TYPES, value, "cbor", limits);
+  if (encoded.length !== length) throw new Error(`cbor_key_${name} is not the Rust benchmark's input`);
+  const decodedShape = decodeData("any", TYPES, encoded, "cbor", limits) as CborItem;
+  const back = encodeData("any", TYPES, decodedShape, "cbor", limits);
+  if (back.some((b, i) => b !== encoded[i])) throw new Error(`cbor_key_${name} does not decode back`);
+
+  test(`data/decode/cbor_key_${name}`, async ({ bench }) => {
+    await bench(`data/decode/cbor_key_${name}`, () => {
+      decodeData("any", TYPES, encoded, "cbor", limits);
+    }).run();
+  });
+
+  if (encodes) {
+    test(`data/encode/cbor_key_${name}`, async ({ bench }) => {
+      await bench(`data/encode/cbor_key_${name}`, () => {
+        encodeData("any", TYPES, value, "cbor", limits);
+      }).run();
+    });
+  }
+}

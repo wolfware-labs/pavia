@@ -159,3 +159,67 @@ export function framesOnStreams(data: Uint8Array): { stream: number; frame: Fram
 export function framesOf(data: Uint8Array): Frame[] {
   return framesOnStreams(data).map(({ frame }) => frame);
 }
+
+const NULL: CborItem = { kind: "null" };
+
+/** `count` unsigned integers, item `i` holding `i % 24`, each one byte in `cbor`. */
+export function residues(count: number): CborItem[] {
+  return Array.from({ length: count }, (_, index) => ({ kind: "uint", value: BigInt(index % 24) }));
+}
+
+/** `inner` as the key of `levels` maps nested as keys, each with the value null. */
+export function chainedKey(levels: number, inner: CborItem): CborItem {
+  let key = inner;
+  for (let level = 0; level < levels; level++) key = { kind: "map", entries: [[key, NULL]] };
+  return key;
+}
+
+/**
+ * One map of `keys` keys, each an array of `items` {@link residues} that differs from the others
+ * only in its last item, the key's index.
+ */
+export function nearDuplicateKeys(keys: number, items: number): CborItem {
+  return {
+    kind: "map",
+    entries: Array.from({ length: keys }, (_, key): readonly [CborItem, CborItem] => {
+      const array = residues(items);
+      array[items - 1] = { kind: "uint", value: BigInt(key) };
+      return [{ kind: "array", items: array }, NULL];
+    }),
+  };
+}
+
+/**
+ * `inner` as the key of `levels` maps nested as keys, each map also keyed by `siblings` two-item
+ * arrays `[level, sibling]`, each entry with the value null.
+ */
+export function ladderKey(levels: number, inner: CborItem, siblings: number): CborItem {
+  let key = inner;
+  for (let level = 0; level < levels; level++) {
+    const entries: (readonly [CborItem, CborItem])[] = [[key, NULL]];
+    for (let sibling = 0; sibling < siblings; sibling++) {
+      const pair: CborItem[] = [
+        { kind: "uint", value: BigInt(level) },
+        { kind: "uint", value: BigInt(sibling) },
+      ];
+      entries.push([{ kind: "array", items: pair }, NULL]);
+    }
+    key = { kind: "map", entries };
+  }
+  return key;
+}
+
+/**
+ * A binary tree of maps keyed by maps, `levels` deep: each map has two keys, its two subtrees, and
+ * each leaf is a one-item array holding its own number.
+ */
+export function treeKey(levels: number, seed = 0n): CborItem {
+  if (levels === 0) return { kind: "array", items: [{ kind: "uint", value: seed }] };
+  return {
+    kind: "map",
+    entries: [
+      [treeKey(levels - 1, seed * 2n), NULL],
+      [treeKey(levels - 1, seed * 2n + 1n), NULL],
+    ],
+  };
+}
