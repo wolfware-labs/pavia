@@ -160,6 +160,18 @@ export function framesOf(data: Uint8Array): Frame[] {
   return framesOnStreams(data).map(({ frame }) => frame);
 }
 
+/** A seeded generator of numbers from 0 inclusive to 1 exclusive (mulberry32), so a failing case can be replayed. */
+export function mulberry32(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4_294_967_296;
+  };
+}
+
 const NULL: CborItem = { kind: "null" };
 
 /** `count` unsigned integers, item `i` holding `i % 24`, each one byte in `cbor`. */
