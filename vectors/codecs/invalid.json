@@ -1330,6 +1330,90 @@
       "value": "0.1"
     },
     {
+      "id": "f32-2-128-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "2^128, given as a double, is past the largest finite f32, so it is out of f32 range.",
+      "type": "f32",
+      "direction": "decode",
+      "error": {
+        "codec": "cbor",
+        "reason": "out of range"
+      },
+      "cbor": "fb 47 f0 00 00 00 00 00 00"
+    },
+    {
+      "id": "f32-2-128-json",
+      "spec": [
+        "12.3"
+      ],
+      "note": "2^128 is past the largest finite f32, so it is out of f32 range.",
+      "type": "f32",
+      "direction": "decode",
+      "error": {
+        "codec": "json",
+        "reason": "out of range"
+      },
+      "json": "3.402823669209385e+38"
+    },
+    {
+      "id": "f32-negative-2-128-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "-2^128, given as a double, is past the most negative finite f32, so it is out of f32 range.",
+      "type": "f32",
+      "direction": "decode",
+      "error": {
+        "codec": "cbor",
+        "reason": "out of range"
+      },
+      "cbor": "fb c7 f0 00 00 00 00 00 00"
+    },
+    {
+      "id": "f32-negative-2-128-json",
+      "spec": [
+        "12.3"
+      ],
+      "note": "-2^128 is past the most negative finite f32, so it is out of f32 range.",
+      "type": "f32",
+      "direction": "decode",
+      "error": {
+        "codec": "json",
+        "reason": "out of range"
+      },
+      "json": "-3.402823669209385e+38"
+    },
+    {
+      "id": "f32-halfway-past-max-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "The double halfway between the largest finite f32 and 2^128 rounds to infinity in single precision (a tie goes to the even form), so it is out of f32 range.",
+      "type": "f32",
+      "direction": "decode",
+      "error": {
+        "codec": "cbor",
+        "reason": "out of range"
+      },
+      "cbor": "fb 47 ef ff ff f0 00 00 00"
+    },
+    {
+      "id": "f32-halfway-past-max-json",
+      "spec": [
+        "12.3"
+      ],
+      "note": "The number halfway between the largest finite f32 and 2^128 rounds to infinity in single precision, so it is out of f32 range.",
+      "type": "f32",
+      "direction": "decode",
+      "error": {
+        "codec": "json",
+        "reason": "out of range"
+      },
+      "json": "3.4028235677973366e+38"
+    },
+    {
       "id": "timestamp-encode-after-max-cbor",
       "spec": [
         "12.3"

@@ -143,7 +143,7 @@ fn decoded(case: &Case, types: &Types, codec: Codec, input: &[u8]) -> Result<Val
 #[test]
 fn runs_every_codec_vector() {
   let all = cases();
-  assert_eq!(all.len(), 162, "codec vectors");
+  assert_eq!(all.len(), 169, "codec vectors");
   for (types, case) in &all {
     let id = &case.id;
     let bytes = case.cbor.is_some() || case.json.is_some();

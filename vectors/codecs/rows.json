@@ -823,6 +823,19 @@
       "json": "0.1"
     },
     {
+      "id": "f32-below-halfway-past-max",
+      "spec": [
+        "12.3"
+      ],
+      "note": "The double just below halfway between the largest finite f32 and 2^128 rounds to that largest f32, so it decodes.",
+      "type": "f32",
+      "direction": "decode",
+      "normalizes": true,
+      "value": "3.4028234663852886e+38",
+      "cbor": "fb 47 ef ff ff ef ff ff ff",
+      "json": "3.4028235677973362e+38"
+    },
+    {
       "id": "map-prototype-keys",
       "spec": [
         "12.3"
