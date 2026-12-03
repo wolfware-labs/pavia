@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { type ContractType, encodeData, type NotifySignature, StatusCode } from "../src/index.js";
+import { type CborItem, type ContractType, encodeData, type NotifySignature, StatusCode } from "../src/index.js";
 import { establishedQuietly, FakeSocket } from "./fake-socket.js";
 import { hexToBytes, statusError, welcome } from "./support.js";
 
@@ -14,6 +14,13 @@ function nestedLists(levels: number): { type: ContractType; value: unknown } {
     value = [value];
   }
   return { type, value };
+}
+
+/** The uint 1 inside a run of `tags` tags 5. */
+function tagged(tags: number): CborItem {
+  let item: CborItem = { kind: "uint", value: 1n };
+  for (let i = 0; i < tags; i++) item = { kind: "tag", tag: 5n, item };
+  return item;
 }
 
 beforeEach(() => {
@@ -99,6 +106,24 @@ describe("notify", () => {
       StatusCode.INVALID_ARGUMENT,
       true,
       `the arguments do not encode: nesting is deeper than 16 at $${"[0]".repeat(16)}`,
+      sent,
+    ]);
+  });
+
+  it("sends an any argument holding 16 tags and throws INVALID_ARGUMENT nx, sending nothing, at 17", async () => {
+    const { connection, ws } = await establishedQuietly();
+    const signature: NotifySignature = { method: "chat/tagged", params: ["any"], types: {} };
+    connection.notify(signature, [tagged(16)]);
+    const data = hexToBytes(`81${"c5".repeat(16)}01`);
+    expect(ws.sentOn.filter(({ frame }) => frame.type === "NOTIFY")).toEqual([
+      { stream: 0, frame: { type: "NOTIFY", method: "chat/tagged", data } },
+    ]);
+    const sent = ws.sentOn.length;
+    const error = statusError(() => connection.notify(signature, [tagged(17)]));
+    expect([error.code, error.nx, error.message, ws.sentOn.length]).toEqual([
+      StatusCode.INVALID_ARGUMENT,
+      true,
+      "the arguments do not encode: a path of 17 tags is more than 16 at $[0]",
       sent,
     ]);
   });
