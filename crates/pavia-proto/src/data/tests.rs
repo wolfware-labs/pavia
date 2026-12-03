@@ -4,8 +4,8 @@ use proptest::prelude::*;
 use super::{Codec, DEPTH_CEILING, DataLimits, DecodeError, EncodeError, Value, check, encode};
 use crate::error::{DataSection, ErrorStatus, Outcome, ProtocolError};
 use crate::registry::StatusCode;
-use crate::wire::header::KEY_ITEMS;
 use crate::wire::header::key_encodings::{Rules, key_pair};
+use crate::wire::header::{ABSORBED, COLLIDING, EXACT_CHECKS, Out, Sink};
 
 const MAX_DEPTH: usize = 16;
 
@@ -281,11 +281,37 @@ fn near_duplicate_keys(keys: u64, items: u64) -> Value {
   )
 }
 
-fn large_key_shapes() -> [(&'static str, Value); 3] {
+fn ladder_key(levels: u64, inner: Value, siblings: u64) -> Value {
+  (0..levels).fold(inner, |key, level| {
+    let mut entries = vec![(key, Value::Null)];
+    entries.extend((0..siblings).map(|sibling| {
+      (
+        Value::Array(vec![Value::Unsigned(level), Value::Unsigned(sibling)]),
+        Value::Null,
+      )
+    }));
+    Value::Map(entries)
+  })
+}
+
+fn tree_key(levels: u32, seed: u64) -> Value {
+  if levels == 0 {
+    return Value::Array(vec![Value::Unsigned(seed)]);
+  }
+  Value::Map(vec![
+    (tree_key(levels - 1, seed * 2), Value::Null),
+    (tree_key(levels - 1, seed * 2 + 1), Value::Null),
+  ])
+}
+
+fn large_key_shapes() -> [(&'static str, Value); 6] {
   [
     ("chain", chained_key(15, Value::Array(residues(65_536)))),
     ("large", chained_key(1, Value::Array(residues(65_536)))),
     ("near_duplicates", near_duplicate_keys(16, 4096)),
+    ("ladder", ladder_key(15, Value::Array(residues(4096)), 3)),
+    ("tree", tree_key(10, 0)),
+    ("tags", chained_key(2, tagged(3, Value::Array(residues(64))))),
   ]
 }
 
@@ -316,31 +342,34 @@ fn items_in_key_position(value: &Value) -> usize {
   }
 }
 
-fn counted<T>(run: impl FnOnce() -> T) -> (T, usize) {
-  KEY_ITEMS.set(0);
+/// The result of `run`, how many items the key hashers took in it, and how many pairs of keys it
+/// compared by their encoded bytes.
+fn counted<T>(run: impl FnOnce() -> T) -> (T, usize, usize) {
+  ABSORBED.set(0);
+  EXACT_CHECKS.set(0);
   let result = run();
-  (result, KEY_ITEMS.get())
+  (result, ABSORBED.get(), EXACT_CHECKS.get())
 }
 
 #[test]
-fn gives_each_item_in_key_position_one_id() {
+fn hashes_each_item_in_key_position_once_and_encodes_no_distinct_key() {
   let mut counts = Vec::new();
   let mut expected = Vec::new();
   for (name, value) in large_key_shapes() {
     let bytes = encoded(&value, Codec::Cbor);
-    let (checked, check_count) = counted(|| check(&value, Codec::Cbor));
+    let (checked, check_absorbed, check_exact) = counted(|| check(&value, Codec::Cbor));
     assert_eq!(checked, Ok(()), "{name}");
-    let (decoded, decode_count) = counted(|| decode(&bytes, Codec::Cbor));
+    let (decoded, decode_absorbed, decode_exact) = counted(|| decode(&bytes, Codec::Cbor));
     assert_eq!(decoded.as_ref(), Ok(&value), "{name}");
-    counts.push((name, check_count, decode_count));
+    counts.push((name, check_absorbed, check_exact, decode_absorbed, decode_exact));
     let in_key = items_in_key_position(&value);
-    expected.push((name, in_key, in_key));
+    expected.push((name, in_key, 0, in_key, 0));
   }
   assert_eq!(counts, expected);
 }
 
 #[test]
-fn makes_no_ids_for_maps_of_plain_keys() {
+fn hashes_nothing_for_maps_of_plain_keys() {
   let orders = Value::Map(vec![
     (text("page"), Value::Unsigned(1)),
     (
@@ -362,8 +391,68 @@ fn makes_no_ids_for_maps_of_plain_keys() {
     ),
   ]);
   let bytes = encoded(&orders, Codec::Cbor);
-  assert_eq!(counted(|| check(&orders, Codec::Cbor)), (Ok(()), 0));
-  assert_eq!(counted(|| decode(&bytes, Codec::Cbor)), (Ok(orders), 0));
+  assert_eq!(counted(|| check(&orders, Codec::Cbor)), (Ok(()), 0, 0));
+  assert_eq!(counted(|| decode(&bytes, Codec::Cbor)), (Ok(orders), 0, 0));
+}
+
+fn keyed_by(keys: &[Value]) -> Value {
+  Value::Map(keys.iter().map(|key| (key.clone(), Value::Null)).collect())
+}
+
+/// The map of `keys`, each the bytes of an item, with the value null, as a `cbor` encoder that
+/// checks nothing writes it.
+fn map_written(keys: &[Vec<u8>]) -> Vec<u8> {
+  let mut bytes = Vec::new();
+  Out(&mut bytes).map(keys.len() as u64);
+  for key in keys {
+    bytes.extend(key);
+    bytes.push(0xf6);
+  }
+  bytes
+}
+
+#[test]
+fn decides_keys_of_one_digest_by_the_bytes_the_encoder_writes() {
+  let composite = |n: u64| match n % 4 {
+    0 => Value::Array(vec![Value::Unsigned(n)]),
+    1 => keyed_by(&[Value::Array(vec![Value::Unsigned(n)]), Value::Unsigned(n)]),
+    2 => Value::Tag(n, Box::new(Value::Unsigned(n))),
+    _ => Value::Float(n as f64 + 0.5),
+  };
+  COLLIDING.set(true);
+  for count in [4_u64, 20] {
+    let keys: Vec<Value> = (0..count).map(composite).collect();
+    let mut repeated = keys.clone();
+    repeated[count as usize - 1] = repeated[0].clone();
+    let bytes = |keys: &[Value]| -> Vec<Vec<u8>> { keys.iter().map(|key| encoded(key, Codec::Cbor)).collect() };
+    let shapes = [
+      ("flat", keyed_by(&keys), keyed_by(&repeated), map_written(&bytes(&repeated))),
+      (
+        "nested",
+        keyed_by(&[keyed_by(&keys)]),
+        keyed_by(&[keyed_by(&repeated)]),
+        map_written(&[map_written(&bytes(&repeated))]),
+      ),
+    ];
+    for (shape, distinct, twice, twice_written) in shapes {
+      assert_eq!(check(&distinct, Codec::Cbor), Ok(()), "{shape} of {count}");
+      let distinct_written = encoded(&distinct, Codec::Cbor);
+      assert_eq!(decode(&distinct_written, Codec::Cbor), Ok(distinct), "{shape} of {count}");
+      assert_eq!(
+        check(&twice, Codec::Cbor),
+        Err(EncodeError::DuplicateKey),
+        "{shape} of {count}"
+      );
+      assert_eq!(
+        decode(&twice_written, Codec::Cbor),
+        Err(DecodeError::DuplicateKey),
+        "{shape} of {count}"
+      );
+    }
+  }
+  let half_and_single = hex("a2 f9 3c 00 01 fa 3f 80 00 00 02");
+  assert_eq!(decode(&half_and_single, Codec::Cbor), Err(DecodeError::DuplicateKey));
+  COLLIDING.set(false);
 }
 
 #[test]

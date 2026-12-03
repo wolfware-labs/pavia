@@ -4,11 +4,15 @@
 //! the peer cannot make it recurse or allocate past its [`HeaderLimits`]. Text and byte strings in
 //! the result borrow from the input.
 
-use super::Value;
-use super::keys::{Key, KeyId, KeyIds, Leaf, MapKeys, NodeKind, Position, repeats_a_key};
+use std::collections::hash_map::RandomState;
+
 use minicbor::Decoder;
 use minicbor::data::Type;
 use thiserror::Error;
+
+use super::Value;
+use super::keys::{Absorb, Key, KeyHasher, Skip, Token, plain_key_type, repeats_a_key};
+use super::write::{NEGATIVE, Out, SIMPLE, Sink};
 
 /// A header section that breaks the rules of §5.4.1. Each one makes the frame malformed, a
 /// PROTOCOL_ERROR.
@@ -108,7 +112,7 @@ pub fn decode<'a>(header: &'a [u8], limits: &HeaderLimits) -> Result<Option<Vec<
     Type::Map => {
       let max_depth = capped(limits.max_depth);
       let depth = next_depth(0, max_depth)?;
-      let (header_map, _) = walk_map(&mut decoder, depth, max_depth, &mut None, Position::Value)?;
+      let header_map = walk_map(&mut decoder, depth, max_depth, &mut Skip)?;
       if decoder.position() < header.len() {
         Err(DecodeError::TrailingBytes)
       } else {
@@ -123,72 +127,172 @@ pub fn decode<'a>(header: &'a [u8], limits: &HeaderLimits) -> Result<Option<Vec<
 /// The entries of a map, in the order decoded.
 type Entries<'a> = Vec<(Value<'a>, Value<'a>)>;
 
-fn walk_map<'a>(
+/// The map next in `decoder`, its items at `current_depth`. Outside map keys it reads
+/// integer, text and byte-string keys and compares them by value, until a key of another kind
+/// hands the rest of the map to [`walk_map_with_composite_keys`]; inside a key, `absorber` takes
+/// integer, text and byte-string keys as they are, and each other key is hashed into a
+/// [`KeyHasher`] of its own, whose digest `absorber` takes in place of the key.
+fn walk_map<'a, A: Absorb>(
   decoder: &mut Decoder<'a>,
   current_depth: usize,
   max_depth: usize,
-  ids: &mut Option<KeyIds>,
-  at: Position,
-) -> Result<(Entries<'a>, Option<KeyId>), DecodeError> {
+  absorber: &mut A,
+) -> Result<Entries<'a>, DecodeError> {
   let length = decoder
     .map()
     .map_err(|_| DecodeError::Malformed)?
     .ok_or(DecodeError::IndefiniteLength)?;
   let mut entries = Vec::with_capacity(capacity_hint(decoder, length));
-  let mut keys = MapKeys::default();
-  let mut children = Vec::new();
-  for _ in 0..length {
-    let (key, key_id) = walk_value(decoder, current_depth, max_depth, ids, at.of_keys())?;
-    let (value, value_id) = walk_value(decoder, current_depth, max_depth, ids, at.of_children())?;
-    keys.push(entries.len(), key_id);
-    if at != Position::Value {
-      children.extend(key_id);
-      children.extend(value_id);
+  if let Some(state) = absorber.key_state().cloned() {
+    absorber.absorb(Token::Map);
+    let mut digests = Vec::with_capacity(entries.capacity());
+    for _ in 0..length {
+      let kind = check_type(decoder)?;
+      let key = if plain_key_type(kind) {
+        digests.push(0);
+        walk_of(decoder, kind, current_depth, max_depth, absorber)?
+      } else {
+        let mut hasher = KeyHasher::new(&state);
+        let key = walk_of(decoder, kind, current_depth, max_depth, &mut hasher)?;
+        let digest = hasher.finish();
+        absorber.absorb(Token::Key(digest));
+        digests.push(digest);
+        key
+      };
+      let value = walk_value(decoder, current_depth, max_depth, absorber)?;
+      entries.push((key, value));
     }
+    if repeats_a_key_of(&entries, &digests) {
+      return Err(DecodeError::DuplicateKey);
+    }
+    absorber.absorb(Token::End(entries.len()));
+    return Ok(entries);
+  }
+  for _ in 0..length {
+    let kind = check_type(decoder)?;
+    if !plain_key_type(kind) {
+      return walk_map_with_composite_keys(decoder, kind, current_depth, max_depth, length, entries);
+    }
+    let key = walk_of(decoder, kind, current_depth, max_depth, &mut Skip)?;
+    let value = walk_value(decoder, current_depth, max_depth, &mut Skip)?;
     entries.push((key, value));
   }
-  if repeats_a_key(entries.len(), |index| key_of(&entries[index].0, keys.id(index))) {
+  if repeats_a_key_of(&entries, &[]) {
     return Err(DecodeError::DuplicateKey);
   }
-  let id = KeyIds::node_at(ids, at, NodeKind::Map, &children);
-  Ok((entries, id))
+  Ok(entries)
 }
 
-/// `key` as [`repeats_a_key`] compares it: by its id when it has one, else by its value.
-fn key_of<'a>(key: &Value<'a>, id: Option<KeyId>) -> Key<'a> {
-  match id {
-    Some(id) => Key::Id(id),
-    None => leaf_of(key)
-      .and_then(Leaf::plain)
-      .expect("a map key without an id is an integer, text or a byte string"),
+/// The rest of a map of `length` entries outside map keys, from its first key that is not an
+/// integer, text or a byte string, of type `kind`, after `entries`: each such key is hashed into a
+/// [`KeyHasher`] of its own, and the others compare by value.
+#[cold]
+#[inline(never)]
+fn walk_map_with_composite_keys<'a>(
+  decoder: &mut Decoder<'a>,
+  mut kind: Type,
+  current_depth: usize,
+  max_depth: usize,
+  length: u64,
+  mut entries: Entries<'a>,
+) -> Result<Entries<'a>, DecodeError> {
+  let state = RandomState::new();
+  let mut digests = vec![0; entries.len()];
+  loop {
+    let key = if plain_key_type(kind) {
+      digests.push(0);
+      walk_of(decoder, kind, current_depth, max_depth, &mut Skip)?
+    } else {
+      let mut hasher = KeyHasher::new(&state);
+      let key = walk_of(decoder, kind, current_depth, max_depth, &mut hasher)?;
+      digests.push(hasher.finish());
+      key
+    };
+    let value = walk_value(decoder, current_depth, max_depth, &mut Skip)?;
+    entries.push((key, value));
+    if entries.len() as u64 == length {
+      break;
+    }
+    kind = check_type(decoder)?;
   }
+  if repeats_a_key_of(&entries, &digests) {
+    return Err(DecodeError::DuplicateKey);
+  }
+  Ok(entries)
 }
 
-/// `value` as a [`Leaf`], unless it is an array or a map.
-fn leaf_of<'a>(value: &Value<'a>) -> Option<Leaf<'a>> {
+/// Whether two keys of `entries` are one key: integer, text and byte-string keys by value, the
+/// others by `digests`, the digest of each such key by its index, and, when two digests match, by
+/// the bytes [`write_in_order`] gives both.
+fn repeats_a_key_of(entries: &[(Value<'_>, Value<'_>)], digests: &[u64]) -> bool {
+  let key = |index: usize| match entries[index].0 {
+    Value::Unsigned(n) => Key::Unsigned(n),
+    Value::Negative(n) => Key::Negative(n),
+    Value::Text(text) => Key::Text(text),
+    Value::Bytes(bytes) => Key::Bytes(bytes),
+    _ => Key::Digest(digests[index]),
+  };
+  let written = |value: &Value<'_>| {
+    let mut out = Vec::new();
+    write_in_order(value, &mut Out(&mut out));
+    out
+  };
+  repeats_a_key(entries.len(), key, |first, second| {
+    written(&entries[first].0) == written(&entries[second].0)
+  })
+}
+
+/// Writes `value` as the `cbor` codec of data sections writes an item (§12.3): the shortest
+/// forms, and the entries of each map in the order held. Two header map keys are one key when it
+/// writes them alike.
+fn write_in_order(value: &Value<'_>, sink: &mut impl Sink) {
   match *value {
-    Value::Unsigned(n) => Some(Leaf::Unsigned(n)),
-    Value::Negative(n) => Some(Leaf::Negative(n)),
-    Value::Bytes(bytes) => Some(Leaf::Bytes(bytes)),
-    Value::Text(text) => Some(Leaf::Text(text)),
-    Value::Bool(b) => Some(Leaf::Bool(b)),
-    Value::Null => Some(Leaf::Null),
-    Value::Undefined => Some(Leaf::Undefined),
-    Value::Simple(n) => Some(Leaf::Simple(n)),
-    Value::Float(x) => Some(Leaf::Float(x)),
-    Value::Array(_) | Value::Map(_) => None,
+    Value::Unsigned(n) => sink.uint(n),
+    Value::Negative(n) => sink.head(NEGATIVE, n),
+    Value::Bytes(bytes) => sink.bytes(bytes),
+    Value::Text(text) => sink.text(text),
+    Value::Array(ref items) => {
+      sink.array(items.len() as u64);
+      for item in items {
+        write_in_order(item, sink);
+      }
+    }
+    Value::Map(ref entries) => {
+      sink.map(entries.len() as u64);
+      for (key, value) in entries {
+        write_in_order(key, sink);
+        write_in_order(value, sink);
+      }
+    }
+    Value::Bool(b) => sink.bool(b),
+    Value::Null => sink.null(),
+    Value::Undefined => sink.undefined(),
+    Value::Simple(n) => sink.head(SIMPLE, u64::from(n)),
+    Value::Float(x) => sink.float(x),
   }
 }
 
-fn walk_value<'a>(
+/// The item next in `decoder`, fed into `absorber`.
+fn walk_value<'a, A: Absorb>(
   decoder: &mut Decoder<'a>,
   current_depth: usize,
   max_depth: usize,
-  ids: &mut Option<KeyIds>,
-  at: Position,
-) -> Result<(Value<'a>, Option<KeyId>), DecodeError> {
+  absorber: &mut A,
+) -> Result<Value<'a>, DecodeError> {
+  let kind = check_type(decoder)?;
+  walk_of(decoder, kind, current_depth, max_depth, absorber)
+}
+
+/// The item next in `decoder`, whose type `kind` was read and checked, fed into `absorber`.
+fn walk_of<'a, A: Absorb>(
+  decoder: &mut Decoder<'a>,
+  kind: Type,
+  current_depth: usize,
+  max_depth: usize,
+  absorber: &mut A,
+) -> Result<Value<'a>, DecodeError> {
   let malformed = |_| DecodeError::Malformed;
-  let value = match check_type(decoder)? {
+  let value = match kind {
     Type::U8 | Type::U16 | Type::U32 | Type::U64 | Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Int => {
       let integer = i128::from(decoder.int().map_err(malformed)?);
       match u64::try_from(integer) {
@@ -198,11 +302,8 @@ fn walk_value<'a>(
     }
     Type::Bytes => Value::Bytes(decoder.bytes().map_err(malformed)?),
     Type::String => Value::Text(decoder.str().map_err(malformed)?),
-    Type::Array => return walk_array(decoder, next_depth(current_depth, max_depth)?, max_depth, ids, at),
-    Type::Map => {
-      let (entries, id) = walk_map(decoder, next_depth(current_depth, max_depth)?, max_depth, ids, at)?;
-      return Ok((Value::Map(entries), id));
-    }
+    Type::Array => return walk_array(decoder, next_depth(current_depth, max_depth)?, max_depth, absorber),
+    Type::Map => return walk_map(decoder, next_depth(current_depth, max_depth)?, max_depth, absorber).map(Value::Map),
     Type::Bool => Value::Bool(decoder.bool().map_err(malformed)?),
     Type::Null => decoder.null().map(|()| Value::Null).map_err(malformed)?,
     Type::Undefined => decoder.undefined().map(|()| Value::Undefined).map_err(malformed)?,
@@ -212,30 +313,44 @@ fn walk_value<'a>(
     Type::F64 => Value::Float(decoder.f64().map_err(malformed)?),
     _ => return Err(DecodeError::Malformed),
   };
-  let id = leaf_of(&value).and_then(|leaf| KeyIds::leaf_at(ids, at, leaf));
-  Ok((value, id))
+  absorber.absorb(leaf(&value));
+  Ok(value)
 }
 
-fn walk_array<'a>(
+/// `value`, an item with no children, as a [`Token`].
+#[inline(always)]
+fn leaf<'v>(value: &Value<'v>) -> Token<'v> {
+  match *value {
+    Value::Unsigned(n) => Token::Unsigned(n),
+    Value::Negative(n) => Token::Negative(n),
+    Value::Bytes(bytes) => Token::Bytes(bytes),
+    Value::Text(text) => Token::Text(text),
+    Value::Bool(b) => Token::Bool(b),
+    Value::Null => Token::Null,
+    Value::Undefined => Token::Undefined,
+    Value::Simple(n) => Token::Simple(n),
+    Value::Float(x) => Token::Float(x),
+    Value::Array(_) | Value::Map(_) => unreachable!("an array or a map is walked, not taken as a leaf"),
+  }
+}
+
+fn walk_array<'a, A: Absorb>(
   decoder: &mut Decoder<'a>,
   current_depth: usize,
   max_depth: usize,
-  ids: &mut Option<KeyIds>,
-  at: Position,
-) -> Result<(Value<'a>, Option<KeyId>), DecodeError> {
+  absorber: &mut A,
+) -> Result<Value<'a>, DecodeError> {
   let length = decoder
     .array()
     .map_err(|_| DecodeError::Malformed)?
     .ok_or(DecodeError::IndefiniteLength)?;
   let mut items = Vec::with_capacity(capacity_hint(decoder, length));
-  let mut children = Vec::new();
+  absorber.absorb(Token::Array);
   for _ in 0..length {
-    let (item, id) = walk_value(decoder, current_depth, max_depth, ids, at.of_children())?;
-    children.extend(id);
-    items.push(item);
+    items.push(walk_value(decoder, current_depth, max_depth, absorber)?);
   }
-  let id = KeyIds::node_at(ids, at, NodeKind::Array, &children);
-  Ok((Value::Array(items), id))
+  absorber.absorb(Token::End(items.len()));
+  Ok(Value::Array(items))
 }
 
 fn capacity_hint(decoder: &Decoder, length: u64) -> usize {
@@ -273,38 +388,9 @@ fn next_depth(current_depth: usize, max_depth: usize) -> Result<usize, DecodeErr
 mod tests {
   use super::*;
   use crate::wire::header::key_encodings::{Rules, key_pair};
-  use crate::wire::header::{KEY_ITEMS, NEGATIVE, Out, SIMPLE, Sink};
+  use crate::wire::header::{ABSORBED, COLLIDING, EXACT_CHECKS};
   use proptest::prelude::*;
   use std::assert_matches;
-
-  /// Writes `value` as the `cbor` codec of data sections writes an item (§12.3): the shortest
-  /// forms, and the entries of each map in the order held.
-  fn write_in_order(value: &Value<'_>, sink: &mut impl Sink) {
-    match *value {
-      Value::Unsigned(n) => sink.uint(n),
-      Value::Negative(n) => sink.head(NEGATIVE, n),
-      Value::Bytes(bytes) => sink.bytes(bytes),
-      Value::Text(text) => sink.text(text),
-      Value::Array(ref items) => {
-        sink.array(items.len() as u64);
-        for item in items {
-          write_in_order(item, sink);
-        }
-      }
-      Value::Map(ref entries) => {
-        sink.map(entries.len() as u64);
-        for (key, value) in entries {
-          write_in_order(key, sink);
-          write_in_order(value, sink);
-        }
-      }
-      Value::Bool(b) => sink.bool(b),
-      Value::Null => sink.null(),
-      Value::Undefined => sink.undefined(),
-      Value::Simple(n) => sink.head(SIMPLE, u64::from(n)),
-      Value::Float(x) => sink.float(x),
-    }
-  }
 
   const UNKNOWN_KEY: [u8; 3] = [0x19, 0x13, 0x88];
 
@@ -600,6 +686,19 @@ mod tests {
     )
   }
 
+  fn ladder_key(levels: u64, inner: Value<'static>, siblings: u64) -> Value<'static> {
+    (0..levels).fold(inner, |key, level| {
+      let mut entries = vec![(key, Value::Null)];
+      entries.extend((0..siblings).map(|sibling| {
+        (
+          Value::Array(vec![Value::Unsigned(level), Value::Unsigned(sibling)]),
+          Value::Null,
+        )
+      }));
+      Value::Map(entries)
+    })
+  }
+
   fn items(value: &Value<'_>) -> usize {
     1 + match value {
       Value::Array(values) => values.iter().map(items).sum(),
@@ -633,31 +732,102 @@ mod tests {
   }
 
   #[test]
-  fn gives_each_item_in_key_position_one_id() {
+  fn hashes_each_item_in_key_position_once_and_encodes_no_distinct_key() {
     let max_size = HeaderLimits::default().max_size;
     let (_, unfilled) = under_key_99(chained_key(14, Value::Array(residues(256))));
     let fill = (max_size - (unfilled.len() - 256)) as u64;
     let shapes = [
       ("near_duplicates", near_duplicate_keys(16, 960)),
       ("chain", chained_key(14, Value::Array(residues(fill)))),
+      ("ladder", ladder_key(14, Value::Array(residues(1024)), 3)),
     ];
     let mut counts = Vec::new();
     let mut expected = Vec::new();
     for (name, value) in shapes {
       let (header, bytes) = under_key_99(value);
       assert!(bytes.len() <= max_size, "{name}: {} bytes", bytes.len());
-      KEY_ITEMS.set(0);
+      ABSORBED.set(0);
+      EXACT_CHECKS.set(0);
       let decoded = decode(&bytes, &HeaderLimits::default());
-      counts.push((name, bytes.len(), KEY_ITEMS.get()));
+      counts.push((name, bytes.len(), ABSORBED.get(), EXACT_CHECKS.get()));
       let Value::Map(entries) = header else {
         unreachable!("a header is a map");
       };
       assert_eq!(decoded.unwrap(), Some(entries.clone()), "{name}");
       let in_key = items_in_key_position(&Value::Map(entries));
-      expected.push((name, bytes.len(), in_key));
+      expected.push((name, bytes.len(), in_key, 0));
     }
     assert_eq!(counts[1].1, max_size, "the chain fills the header");
     assert_eq!(counts, expected);
+  }
+
+  #[test]
+  fn hashes_nothing_for_maps_of_plain_keys() {
+    let (header, bytes) = under_key_99(Value::Map(vec![
+      (
+        Value::Text("a"),
+        Value::Map(vec![(Value::Unsigned(1), Value::Array(residues(8)))]),
+      ),
+      (Value::Bytes(b"a"), Value::Float(1.5)),
+      (Value::Negative(0), Value::Null),
+    ]));
+    ABSORBED.set(0);
+    EXACT_CHECKS.set(0);
+    let decoded = decode(&bytes, &HeaderLimits::default());
+    let Value::Map(entries) = header else {
+      unreachable!("a header is a map");
+    };
+    assert_eq!((decoded.unwrap(), ABSORBED.get(), EXACT_CHECKS.get()), (Some(entries), 0, 0));
+  }
+
+  fn header_keyed_by(keys: &[Value<'static>]) -> Value<'static> {
+    Value::Map(keys.iter().map(|key| (key.clone(), Value::Null)).collect())
+  }
+
+  #[test]
+  fn decides_keys_of_one_digest_by_the_bytes_a_data_section_writes() {
+    let composite = |n: u64| match n % 3 {
+      0 => Value::Array(vec![Value::Unsigned(n)]),
+      1 => header_keyed_by(&[Value::Array(vec![Value::Unsigned(n)]), Value::Unsigned(n)]),
+      _ => Value::Float(n as f64 + 0.5),
+    };
+    COLLIDING.set(true);
+    for count in [4_u64, 20] {
+      let keys: Vec<Value<'static>> = (0..count).map(composite).collect();
+      let mut repeated = keys.clone();
+      repeated[count as usize - 1] = repeated[0].clone();
+      let shapes = [
+        ("flat", header_keyed_by(&keys), header_keyed_by(&repeated)),
+        (
+          "nested",
+          header_keyed_by(&[header_keyed_by(&keys)]),
+          header_keyed_by(&[header_keyed_by(&repeated)]),
+        ),
+      ];
+      for (shape, distinct, twice) in shapes {
+        let (header, bytes) = under_key_99(distinct);
+        let Value::Map(entries) = header else {
+          unreachable!("a header is a map");
+        };
+        assert_eq!(
+          decode(&bytes, &HeaderLimits::default()).unwrap(),
+          Some(entries),
+          "{shape} of {count}"
+        );
+        let (_, bytes) = under_key_99(twice);
+        assert_matches!(
+          decode(&bytes, &HeaderLimits::default()),
+          Err(DecodeError::DuplicateKey),
+          "{shape} of {count}"
+        );
+      }
+    }
+    let half_and_single = [0xa2, 0xf9, 0x3c, 0x00, 0x00, 0xfa, 0x3f, 0x80, 0x00, 0x00, 0x01];
+    assert_matches!(
+      decode(&half_and_single, &HeaderLimits::default()),
+      Err(DecodeError::DuplicateKey)
+    );
+    COLLIDING.set(false);
   }
 
   #[test]

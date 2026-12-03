@@ -1,41 +1,67 @@
 //! Map keys as the decoders and the data encoder compare them to find one twice (§12.3, §5.4.1):
 //! integers, text and byte strings by value, whatever width or chunks encode them, and any other
-//! key by an id from [`KeyIds`], which two keys share exactly when a data section's `cbor` encoder
-//! writes them alike. The header decoder and the data codecs above it both use this module.
+//! key by a keyed digest of its value, confirmed, when two digests match, by the bytes a data
+//! section's `cbor` encoder writes for both keys. The header decoder and the data codecs above it
+//! both use this module.
 //!
-//! A reader gives ids bottom up, in the walk it already makes: each item in key position gets its
-//! id from its own value or from the ids of its children, so a key is never walked twice, however
-//! deep it sits in other keys.
+//! A reader walks each item once, generic over an [`Absorb`]er. Outside map keys it walks with
+//! [`Skip`], which does nothing, so values cost what they cost with no key check. Inside a key
+//! that is not an integer, text or a byte string, each item is fed once, as [`Token`]s, into the
+//! [`KeyHasher`] of its nearest enclosing such key, and such a key nested in another key enters
+//! its parent's stream as its own digest, so no item is hashed twice, however deep it sits.
 
-use std::collections::HashMap;
+use std::collections::hash_map::{DefaultHasher, RandomState};
+use std::hash::{BuildHasher, Hasher};
+
+use minicbor::data::Type;
 
 #[cfg(test)]
 pub(crate) mod encodings;
 
 /// A map key as [`repeats_a_key`] compares it: an integer, text or a byte string by value, any
-/// other key by its [`KeyId`]. A [`Key::Id`] never equals a key compared by value.
+/// other key by its digest from a [`KeyHasher`]. A [`Key::Digest`] never equals a key compared by
+/// value.
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
 pub(crate) enum Key<'a> {
   Unsigned(u64),
   Negative(u64),
   Text(&'a str),
   Bytes(&'a [u8]),
-  Id(KeyId),
+  Digest(u64),
 }
 
-/// The id [`KeyIds`] gives an item in key position.
-#[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Hash)]
-pub(crate) struct KeyId(u64);
-
-impl KeyId {
-  /// The `prev` and `child` of the record that starts a node with no children; never a real id.
-  const NONE: Self = Self(u64::MAX);
+/// Whether an item of type `kind` is a key compared by value: an integer, text or a byte string,
+/// of any width, definite or indefinite.
+pub(crate) fn plain_key_type(kind: Type) -> bool {
+  matches!(
+    kind,
+    Type::U8
+      | Type::U16
+      | Type::U32
+      | Type::U64
+      | Type::I8
+      | Type::I16
+      | Type::I32
+      | Type::I64
+      | Type::Int
+      | Type::Bytes
+      | Type::BytesIndef
+      | Type::String
+      | Type::StringIndef
+  )
 }
 
-/// An item with no children, as [`KeyIds::leaf`] takes it: every CBOR item but an array, a map
-/// and a tag.
+/// One step of an item as a [`KeyHasher`] takes it, under the rule of §12.3: the stream of an
+/// item is the same for two items exactly when they are one key, apart from a digest collision.
+/// Leaves come by value (a float by its value at any width, with every NaN one value and 0.0 and
+/// -0.0 apart; text and byte strings whole, whatever chunks held them); an array is [`Token::Array`],
+/// its items and [`Token::End`]; a map is [`Token::Map`], each entry as its key (an integer, text
+/// or a byte string as its own token, any other key as the [`Token::Key`] of its digest) and the
+/// value's tokens, in the order held, and [`Token::End`]; a tag is [`Token::Tag`] then its item.
+/// Each token starts with a byte that holds its kind and the width of the number after it, and
+/// lengths come before contents, so the stream delimits itself.
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum Leaf<'a> {
+pub(crate) enum Token<'a> {
   Unsigned(u64),
   Negative(u64),
   Text(&'a str),
@@ -45,244 +71,211 @@ pub(crate) enum Leaf<'a> {
   Null,
   Undefined,
   Simple(u8),
-}
-
-impl<'a> Leaf<'a> {
-  /// The leaf as a key compared by value, when it is an integer, text or a byte string.
-  pub(crate) fn plain(self) -> Option<Key<'a>> {
-    match self {
-      Self::Unsigned(n) => Some(Key::Unsigned(n)),
-      Self::Negative(n) => Some(Key::Negative(n)),
-      Self::Text(text) => Some(Key::Text(text)),
-      Self::Bytes(bytes) => Some(Key::Bytes(bytes)),
-      Self::Float(_) | Self::Bool(_) | Self::Null | Self::Undefined | Self::Simple(_) => None,
-    }
-  }
-}
-
-/// An item with children, as [`KeyIds::node`] takes it, with the children in the order held: an
-/// array's items; a map's keys and values, `k1, v1, k2, v2, ...`; a tag's one item.
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum NodeKind {
   Array,
   Map,
+  Key(u64),
+  End(usize),
   Tag(u64),
 }
 
-/// Where an item sits, which decides whether it gets an id.
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
-pub(crate) enum Position {
-  /// Not inside a map key: no id.
-  Value,
-  /// A map key: an id, unless it is an integer, text or a byte string, which compare by value.
-  Key,
-  /// Inside a map key that gets an id: always an id, since the key's id is made from it.
-  InKey,
+/// Where a reader feeds the items it walks: [`Skip`] outside map keys, a [`KeyHasher`] inside one.
+pub(crate) trait Absorb {
+  /// The state the keys of a map here hash with, each into a [`KeyHasher`] of its own; `None`
+  /// outside map keys, where a map compares integer, text and byte-string keys by value.
+  fn key_state(&self) -> Option<&RandomState>;
+
+  /// Takes `token`, the next step of the item being walked.
+  fn absorb(&mut self, token: Token<'_>);
 }
 
-impl Position {
-  /// Where the keys of a map at `self` sit.
-  pub(crate) fn of_keys(self) -> Self {
-    match self {
-      Self::Value => Self::Key,
-      Self::Key | Self::InKey => Self::InKey,
-    }
+/// The [`Absorb`]er of items outside map keys: it takes nothing.
+#[derive(Debug)]
+pub(crate) struct Skip;
+
+impl Absorb for Skip {
+  #[inline(always)]
+  fn key_state(&self) -> Option<&RandomState> {
+    None
   }
 
-  /// Where the items of an array, the values of a map and the item of a tag at `self` sit.
-  pub(crate) fn of_children(self) -> Self {
-    match self {
-      Self::Value => Self::Value,
-      Self::Key | Self::InKey => Self::InKey,
-    }
-  }
+  #[inline(always)]
+  fn absorb(&mut self, _: Token<'_>) {}
 }
 
-/// The ids of the items in key position of one decode or one encode check, which owns the table
-/// and drops it at its end. Two items get one id exactly when a data section's `cbor` encoder
-/// writes them alike: integers, text and byte strings by value, whatever encoding or chunks held
-/// them; floats by value at any width, with every NaN one value and 0.0 and -0.0 apart; arrays,
-/// maps and tags by their kind, length or tag number and the ids of their children in order; a
-/// definite and an indefinite length alike. A leaf's id carries its kind, so `1.0` is not `1`.
+/// The digest of one map key, from the [`Token`]s of its items: SipHash-1-3 (std's
+/// [`DefaultHasher`]) keyed by a [`RandomState`], so a peer cannot choose keys whose digests
+/// collide. A digest only sorts keys out: two keys with one digest are one key when the bytes a
+/// data section's `cbor` encoder writes for them are equal, the rule of §12.3 word for word, so a
+/// collision costs one such comparison and never a wrong answer.
 ///
-/// Leaves are interned by value in one map per kind, text and byte strings owning a copy. A node
-/// is interned as a chain of fixed-size records `(kind, length or tag number, prev, child)`, one
-/// per child, each `prev` the id of the record before it, so a node costs one record per child and
-/// its id is the last record's; a node with no children is the one record `(kind, 0, NONE, NONE)`.
-/// Leaves and records take their ids from one counter.
-///
-/// Memory: a record is a 32-byte key and an 8-byte id in a std `HashMap`, 41 bytes with its control
-/// byte, so about 47 bytes per child edge at the map's 7/8 load and 94 right after it grows; only
-/// items in key position cost anything. The worst case of a 1 MiB data section, one array key of
-/// 1,048,570 empty arrays, takes about 46.9 MiB (93.7 MiB right after growth) against a 32.0 MiB
-/// decoded tree: linear, at 1.5 to 2.9 times the tree.
-#[derive(Debug, Default)]
-pub(crate) struct KeyIds {
-  scalars: HashMap<Scalar, KeyId>,
-  texts: HashMap<Box<str>, KeyId>,
-  bytes: HashMap<Box<[u8]>, KeyId>,
-  nodes: HashMap<Record, KeyId>,
-  next: u64,
+/// Cost: one hasher per map key that is not an integer, text or a byte string, each item of the
+/// key fed once, its tokens gathered in a buffer of [`BUFFER`] bytes, and 8 bytes per entry of
+/// each map inside a key for the digests it compares; no table. Counted in instructions against
+/// comparing such keys by their encoded bytes (bench-ab, 0e6f952): maps of plain keys are within
+/// 0.6% (`data/decode/cbor`, `data/decode/cbor_tags`) or cheaper (`data/encode/cbor` -12.5%,
+/// `session/hello` -11.4%); maps nested as keys at every level cost a fraction
+/// (`data/decode/cbor_key_ladder` -79.9%, `cbor_key_ladder_127` -97.1%, `cbor_key_tree` -55.4%);
+/// a large key alone in its map, which that check never encoded, costs 44% more to decode
+/// (`data/decode/cbor_key_{chain,large}`), and small map keys 6.4% more
+/// (`data/decode/cbor_map_keys`). Writing each token in its own hasher call cost the chain 35%
+/// more than the buffer; interning every item of a key in a table instead made plain decoding
+/// 16.8% and encoding 47.3% slower.
+#[derive(Debug)]
+pub(crate) struct KeyHasher {
+  state: RandomState,
+  sip: DefaultHasher,
+  buffer: [u8; BUFFER],
+  filled: usize,
 }
 
-#[derive(Debug, Eq, PartialEq, Hash)]
-enum Scalar {
-  Unsigned(u64),
-  Negative(u64),
-  Float(u64),
-  Bool(bool),
-  Null,
-  Undefined,
-  Simple(u8),
-}
-
-#[derive(Debug, Clone, Copy, Eq, PartialEq, Hash)]
-enum RecordKind {
-  Array,
-  Map,
-  Tag,
-}
-
-#[derive(Debug, Eq, PartialEq, Hash)]
-struct Record {
-  kind: RecordKind,
-  arg: u64,
-  prev: KeyId,
-  child: KeyId,
-}
+/// How many bytes of tokens a [`KeyHasher`] gathers before it hashes them in one call.
+const BUFFER: usize = 64;
 
 #[cfg(test)]
 thread_local! {
-  /// How many items got an id, counted by [`KeyIds::leaf`] and [`KeyIds::node`].
-  pub(crate) static KEY_ITEMS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+  /// How many items the [`KeyHasher`]s took: one per leaf, array, map and tag.
+  pub(crate) static ABSORBED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+  /// How many pairs of keys [`repeats_a_key`] compared by their encoded bytes.
+  pub(crate) static EXACT_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+  /// Whether every [`KeyHasher`] gives one digest, so every pair of keys collides.
+  pub(crate) static COLLIDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-fn fresh(next: &mut u64) -> KeyId {
-  let id = KeyId(*next);
-  *next += 1;
-  id
-}
+/// The bits every NaN key is hashed as.
+const NAN_BITS: u64 = 0x7ff8_0000_0000_0000;
 
-impl KeyIds {
-  /// The id of `leaf` at `at`, from the table in `ids`, made at the first id: none outside map
-  /// keys, nor for an integer, text or byte string that is a map key itself.
-  pub(crate) fn leaf_at(ids: &mut Option<Self>, at: Position, leaf: Leaf<'_>) -> Option<KeyId> {
-    match at {
-      Position::Value => None,
-      Position::Key if leaf.plain().is_some() => None,
-      Position::Key | Position::InKey => Some(ids.get_or_insert_with(Self::default).leaf(leaf)),
+impl KeyHasher {
+  /// A hasher for one map key, keyed by `state`.
+  pub(crate) fn new(state: &RandomState) -> Self {
+    Self {
+      state: state.clone(),
+      sip: state.build_hasher(),
+      buffer: [0; BUFFER],
+      filled: 0,
     }
   }
 
-  /// The id of the node `kind` with the ids `children` at `at`, from the table in `ids`, made at
-  /// the first id: none outside map keys, where the children have no ids either.
-  pub(crate) fn node_at(ids: &mut Option<Self>, at: Position, kind: NodeKind, children: &[KeyId]) -> Option<KeyId> {
-    match at {
-      Position::Value => None,
-      Position::Key | Position::InKey => Some(ids.get_or_insert_with(Self::default).node(kind, children)),
-    }
-  }
-
-  /// The id of `leaf`.
-  pub(crate) fn leaf(&mut self, leaf: Leaf<'_>) -> KeyId {
+  /// The digest of the tokens taken.
+  pub(crate) fn finish(mut self) -> u64 {
+    self.flush();
     #[cfg(test)]
-    KEY_ITEMS.set(KEY_ITEMS.get() + 1);
-    let next = &mut self.next;
-    let scalar = match leaf {
-      Leaf::Text(text) => {
-        if let Some(&id) = self.texts.get(text) {
-          return id;
-        }
-        let id = fresh(next);
-        self.texts.insert(text.into(), id);
-        return id;
-      }
-      Leaf::Bytes(bytes) => {
-        if let Some(&id) = self.bytes.get(bytes) {
-          return id;
-        }
-        let id = fresh(next);
-        self.bytes.insert(bytes.into(), id);
-        return id;
-      }
-      Leaf::Unsigned(n) => Scalar::Unsigned(n),
-      Leaf::Negative(n) => Scalar::Negative(n),
-      Leaf::Float(x) if x.is_nan() => Scalar::Float(f64::NAN.to_bits()),
-      Leaf::Float(x) => Scalar::Float(x.to_bits()),
-      Leaf::Bool(b) => Scalar::Bool(b),
-      Leaf::Null => Scalar::Null,
-      Leaf::Undefined => Scalar::Undefined,
-      Leaf::Simple(n) => Scalar::Simple(n),
-    };
-    *self.scalars.entry(scalar).or_insert_with(|| fresh(next))
+    if COLLIDING.get() {
+      return 0;
+    }
+    self.sip.finish()
   }
 
-  /// The id of the node `kind` whose children have the ids `children`, in the order held. An
-  /// array's or a map's length is its number of children, so a map's is twice its entries.
-  pub(crate) fn node(&mut self, kind: NodeKind, children: &[KeyId]) -> KeyId {
+  fn flush(&mut self) {
+    self.sip.write(&self.buffer[..self.filled]);
+    self.filled = 0;
+  }
+
+  fn put(&mut self, bytes: &[u8]) {
+    if self.filled + bytes.len() > BUFFER {
+      self.flush();
+      if bytes.len() > BUFFER {
+        self.sip.write(bytes);
+        return;
+      }
+    }
+    self.buffer[self.filled..self.filled + bytes.len()].copy_from_slice(bytes);
+    self.filled += bytes.len();
+  }
+
+  /// A token of kind `kind` (below 16) with the number `n`: one byte with the kind in its low four
+  /// bits and the width of `n` in bytes in its high four, then those bytes of `n`, least
+  /// significant first. All 8 bytes of `n` are copied, a fixed-size copy, and only the width is
+  /// kept.
+  fn head(&mut self, kind: u8, n: u64) {
+    if self.filled > BUFFER - 9 {
+      self.flush();
+    }
+    let width = (u64::BITS - n.leading_zeros()).div_ceil(8) as usize;
+    let at = self.filled;
+    self.buffer[at] = kind | (width as u8) << 4;
+    self.buffer[at + 1..at + 9].copy_from_slice(&n.to_le_bytes());
+    self.filled = at + 1 + width;
+  }
+
+  /// A token of one byte, `kind`, with no number.
+  fn byte(&mut self, kind: u8) {
+    if self.filled == BUFFER {
+      self.flush();
+    }
+    self.buffer[self.filled] = kind;
+    self.filled += 1;
+  }
+}
+
+impl Absorb for KeyHasher {
+  fn key_state(&self) -> Option<&RandomState> {
+    Some(&self.state)
+  }
+
+  fn absorb(&mut self, token: Token<'_>) {
     #[cfg(test)]
-    KEY_ITEMS.set(KEY_ITEMS.get() + 1);
-    let (kind, arg) = match kind {
-      NodeKind::Array => (RecordKind::Array, children.len() as u64),
-      NodeKind::Map => (RecordKind::Map, children.len() as u64),
-      NodeKind::Tag(tag) => (RecordKind::Tag, tag),
-    };
-    let next = &mut self.next;
-    let mut record = |prev, child| {
-      *self
-        .nodes
-        .entry(Record { kind, arg, prev, child })
-        .or_insert_with(|| fresh(next))
-    };
-    match children {
-      [] => record(KeyId::NONE, KeyId::NONE),
-      children => children.iter().fold(KeyId::NONE, |prev, &child| record(prev, child)),
+    if !matches!(token, Token::Key(_) | Token::End(_)) {
+      ABSORBED.set(ABSORBED.get() + 1);
     }
-  }
-}
-
-/// The ids of one map's keys while it is read, by index; the list is allocated at the first key
-/// that has an id, so a map of keys compared by value allocates nothing for them.
-#[derive(Debug, Default)]
-pub(crate) struct MapKeys(Option<Vec<Option<KeyId>>>);
-
-impl MapKeys {
-  /// Records `id` as the id of key number `index`, the next one.
-  pub(crate) fn push(&mut self, index: usize, id: Option<KeyId>) {
-    match (&mut self.0, id) {
-      (Some(ids), id) => ids.push(id),
-      (None, Some(id)) => {
-        let mut ids = vec![None; index];
-        ids.push(Some(id));
-        self.0 = Some(ids);
+    match token {
+      Token::Unsigned(n) => self.head(0, n),
+      Token::Negative(n) => self.head(1, n),
+      Token::Bytes(bytes) => {
+        self.head(2, bytes.len() as u64);
+        self.put(bytes);
       }
-      (None, None) => {}
+      Token::Text(text) => {
+        self.head(3, text.len() as u64);
+        self.put(text.as_bytes());
+      }
+      Token::Array => self.byte(4),
+      Token::Map => self.byte(5),
+      Token::Tag(tag) => self.head(6, tag),
+      Token::Float(x) => self.head(7, if x.is_nan() { NAN_BITS } else { x.to_bits() }),
+      Token::Bool(b) => self.byte(8 + u8::from(b)),
+      Token::Null => self.byte(10),
+      Token::Undefined => self.byte(11),
+      Token::Simple(n) => self.head(12, u64::from(n)),
+      Token::End(length) => self.head(13, length as u64),
+      Token::Key(digest) => self.head(14, digest),
     }
-  }
-
-  /// The id of key number `index`, if it has one.
-  pub(crate) fn id(&self, index: usize) -> Option<KeyId> {
-    self.0.as_ref().and_then(|ids| ids.get(index).copied().flatten())
   }
 }
 
-/// Whether two of the `count` keys that `key` gives by index are one key.
+/// Whether two of the `count` keys that `key` gives by index are one key; `exact` says whether
+/// the keys at two indexes, whose digests match, are written alike by the encoder.
 ///
 /// A map of up to [`PAIRWISE_KEYS`] keys compares each pair in place, with no allocation; a larger
-/// one sorts its keys and compares neighbours. A `HashSet` per map, as the header decoder kept
-/// before, made `data/encode/cbor` 168% and `data/decode/cbor` 42% slower than with no check, on
-/// maps of 6 keys; comparing pairs made them 16% and 5% slower.
-pub(crate) fn repeats_a_key<'a>(count: usize, key: impl Fn(usize) -> Key<'a>) -> bool {
+/// one sorts its keys and compares those that sort together, every pair of a run of one digest.
+/// A `HashSet` per map, as the header decoder kept before, made `data/encode/cbor` 168% and
+/// `data/decode/cbor` 42% slower than with no check, on maps of 6 keys; comparing pairs made them
+/// 16% and 5% slower.
+pub(crate) fn repeats_a_key<'a>(count: usize, key: impl Fn(usize) -> Key<'a>, exact: impl Fn(usize, usize) -> bool) -> bool {
+  let same = |a: Key<'a>, b: Key<'a>, first: usize, second: usize| {
+    a == b && (!matches!(a, Key::Digest(_)) || exactly(&exact, first, second))
+  };
   if count > PAIRWISE_KEYS {
-    let mut keys: Vec<Key<'a>> = (0..count).map(key).collect();
+    let mut keys: Vec<(Key<'a>, usize)> = (0..count).map(|index| (key(index), index)).collect();
     keys.sort_unstable();
-    return keys.windows(2).any(|pair| pair[0] == pair[1]);
+    return keys.chunk_by(|a, b| a.0 == b.0).any(|run| match run {
+      [] | [_] => false,
+      [(Key::Digest(_), _), ..] => {
+        (1..run.len()).any(|later| (0..later).any(|earlier| exactly(&exact, run[earlier].1, run[later].1)))
+      }
+      _ => true,
+    });
   }
-  (1..count).any(|index| {
-    let later = key(index);
-    (0..index).any(|earlier| key(earlier) == later)
+  (1..count).any(|later| {
+    let later_key = key(later);
+    (0..later).any(|earlier| same(key(earlier), later_key, earlier, later))
   })
 }
 
+fn exactly(exact: &impl Fn(usize, usize) -> bool, first: usize, second: usize) -> bool {
+  #[cfg(test)]
+  EXACT_CHECKS.set(EXACT_CHECKS.get() + 1);
+  exact(first, second)
+}
+
 /// The most keys [`repeats_a_key`] compares pair by pair, 120 comparisons at most.
-const PAIRWISE_KEYS: usize = 16;
+pub(crate) const PAIRWISE_KEYS: usize = 16;
