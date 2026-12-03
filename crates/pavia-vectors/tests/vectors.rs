@@ -207,14 +207,13 @@ fn codec_vectors_match_their_cbor_and_json() {
   assert!(!cases.is_empty());
 }
 
-/// The one encoding of a lone simple value or `undefined`, which `ciborium` has no form for
-/// (RFC 8949 §3.3): `e0 | n` below 20, `f7` for `undefined`, and `f8 n` from 32. Any other item,
-/// and a simple value from 20 to 31, which has no form of its own, is `None`.
+/// The one encoding of a lone simple value or `undefined`, which `ciborium` has no form for: a
+/// major type 7 head (RFC 8949 §3.3), with `undefined` as simple value 23. Any other item, and a
+/// simple value from 20 to 31, which has no form of its own, is `None`.
 fn simple_bytes(d: &Diag) -> Option<Vec<u8>> {
   match d {
-    Diag::Undefined => Some(vec![0xf7]),
-    Diag::Simple(n @ 0..=19) => Some(vec![0xe0 | n]),
-    Diag::Simple(n @ 32..) => Some(vec![0xf8, *n]),
+    Diag::Undefined => Some(cbor_head_bytes(7, 23)),
+    Diag::Simple(n) if !(20..=31).contains(n) => Some(cbor_head_bytes(7, u64::from(*n))),
     _ => None,
   }
 }

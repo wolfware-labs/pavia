@@ -3414,14 +3414,15 @@ async fn answers_internal_instead_of_a_result_the_client_cannot_decode() {
   assert_error(&next_answer(&mut socket).await, 4, 13);
 }
 
-#[tokio::test]
-async fn refuses_to_notify_with_arguments_the_client_cannot_decode() {
+/// The data of the one NOTIFY a call handler sends on the control stream, after `refused` failed
+/// to encode as too deep and `sent` went out, beside the call's RESULT.
+async fn notified_after_refusing(refused: Arg, sent: Arg) -> Vec<u8> {
   let progress = MethodName::parse("ui/progress").unwrap();
   let handler = Handler::with_context(0, move |context: HandlerContext, _| {
-    let progress = progress.clone();
+    let (progress, refused, sent) = (progress.clone(), refused.clone(), sent.clone());
     async move {
-      assert_eq!(context.notify(&progress, vec![nested(16)]).await, Err(EncodeError::TooDeep));
-      assert!(context.notify(&progress, vec![nested(15)]).await.unwrap());
+      assert_eq!(context.notify(&progress, vec![refused]).await, Err(EncodeError::TooDeep));
+      assert!(context.notify(&progress, vec![sent]).await.unwrap());
       Ok(Arg::Null)
     }
   });
@@ -3431,41 +3432,24 @@ async fn refuses_to_notify_with_arguments_the_client_cannot_decode() {
     .unwrap();
   let mut socket = serving(Arc::new(methods)).await;
   send(&mut socket, call_frame(2, "doc/save", &[0x80])).await;
-  let mut sent = [next_answer(&mut socket).await, next_answer(&mut socket).await];
-  sent.sort_by_key(|answer| answer.stream);
-  let [notified, answer] = sent;
+  let mut answers = [next_answer(&mut socket).await, next_answer(&mut socket).await];
+  answers.sort_by_key(|answer| answer.stream);
+  let [notified, answer] = answers;
   assert_eq!((notified.stream, notified.frame_type), (0, 0x20));
-  assert_eq!(notified.data, nested_arrays(16));
   assert_eq!((answer.stream, answer.frame_type), (2, 0x13));
+  notified.data
+}
+
+#[tokio::test]
+async fn refuses_to_notify_with_arguments_the_client_cannot_decode() {
+  assert_eq!(notified_after_refusing(nested(16), nested(15)).await, nested_arrays(16));
 }
 
 #[tokio::test]
 async fn notifies_an_argument_with_16_tags_on_a_path_and_refuses_17() {
   let tagged = |tags: usize| (0..tags).fold(Arg::Unsigned(1), |item, _| Arg::Tag(5, Box::new(item)));
-  let progress = MethodName::parse("ui/progress").unwrap();
-  let handler = Handler::with_context(0, move |context: HandlerContext, _| {
-    let progress = progress.clone();
-    async move {
-      assert_eq!(context.notify(&progress, vec![tagged(17)]).await, Err(EncodeError::TooDeep));
-      assert!(context.notify(&progress, vec![tagged(16)]).await.unwrap());
-      Ok(Arg::Null)
-    }
-  });
-  let mut methods = declared();
-  methods
-    .register_server_method("doc/save", MethodEntry::call(handler))
-    .unwrap();
-  let mut socket = serving(Arc::new(methods)).await;
-  send(&mut socket, call_frame(2, "doc/save", &[0x80])).await;
-  let mut sent = [next_answer(&mut socket).await, next_answer(&mut socket).await];
-  sent.sort_by_key(|answer| answer.stream);
-  let [notified, answer] = sent;
-  assert_eq!((notified.stream, notified.frame_type), (0, 0x20));
-  let mut data = vec![0x81];
-  data.extend([0xc5; 16]);
-  data.push(0x01);
-  assert_eq!(notified.data, data);
-  assert_eq!((answer.stream, answer.frame_type), (2, 0x13));
+  let data = [&[0x81][..], &[0xc5; 16], &[0x01]].concat();
+  assert_eq!(notified_after_refusing(tagged(17), tagged(16)).await, data);
 }
 
 #[tokio::test]
