@@ -4,18 +4,21 @@
 //! (§12.3), `cbor` decoding of small maps whose keys are maps (§12.3), `cbor` decoding and encoding
 //! of maps keyed by large keys (`data/{decode,encode}/cbor_key_{chain,large,near_duplicates}`:
 //! maps nested as keys around a large array, one large array key, and 16 keys that differ only in
-//! their last item; §12.3), `cbor` decoding and encoding of maps keyed by maps at every level of a
-//! key (`data/{decode,encode}/cbor_key_{ladder,ladder_127}`: maps nested as keys, each also keyed by
+//! their last item; §12.3), refusing such a map whose last two keys are one key
+//! (`data/{decode,encode}/cbor_key_repeated`, which compares them by their encoded bytes; §12.3),
+//! `cbor` decoding and encoding of maps keyed by maps at every level of a key
+//! (`data/{decode,encode}/cbor_key_{ladder,ladder_127}`: maps nested as keys, each also keyed by
 //! three two-item arrays, to the default depth and to the ceiling; `data/decode/cbor_key_tree`: a
 //! binary tree of maps keyed by maps; §12.3), and the depth check a server runs on it before
 //! sending it (§12.3), a server session handling the minimal WebSocket HELLO vector (§7.1), the
-//! same HELLO with an unknown key whose value is a map keyed by maps (§5.4.1), and the same HELLO
-//! with that key holding near-duplicate array keys, a chain of maps nested as keys or a ladder of
-//! them that fills the header (`session/hello_key_{near_duplicates,chain,ladder}`), answering it
-//! with WELCOME (§7.2), and answering
-//! the unary CALL vector with RESULT (§8.2, §8.4), taking a CALL tracked as a client stream with its
-//! ITEMs and END (§6.3, §8.3), refusing a CALL beyond `max_calls` (§6.5), ending on the peer's
-//! CLOSE (§7.7, §15.1), session-ID parsing, and validating a session configuration (§16).
+//! same HELLO with an unknown key whose value is a map keyed by maps (§5.4.1), the same HELLO with
+//! that key holding near-duplicate array keys, a chain of maps nested as keys or a ladder of them
+//! that fills the header (`session/hello_key_{near_duplicates,chain,ladder}`), and with the last
+//! two of those array keys made one key (`session/hello_key_repeated`), answering it with WELCOME
+//! (§7.2), and answering the unary CALL vector with RESULT (§8.2, §8.4), taking a CALL tracked as a
+//! client stream with its ITEMs and END (§6.3, §8.3), refusing a CALL beyond `max_calls` (§6.5),
+//! ending on the peer's CLOSE (§7.7, §15.1), session-ID parsing, and validating a session
+//! configuration (§16).
 
 use std::hint::black_box;
 use std::time::Instant;
@@ -251,6 +254,40 @@ fn data_large_keys(c: &mut Criterion) {
   }
 }
 
+/// [`near_duplicate_keys`] with its last key equal to the one before it: the two keys share a
+/// digest, so the decoder and the encoder compare them by the bytes the encoder writes before they
+/// refuse the map (§12.3).
+fn data_repeated_key(c: &mut Criterion) {
+  let limits = ValidConfig::default().data_limits();
+  let Value::Map(mut entries) = near_duplicate_keys(16, 4096) else {
+    panic!("near_duplicate_keys is a map");
+  };
+  let mut encoded = Vec::new();
+  data::encode(&Value::Map(entries.clone()), Codec::Cbor, &mut encoded).expect("the value encodes");
+  let last_item = encoded.len() - 2;
+  assert_eq!(encoded[last_item], 15, "the last item of the last key");
+  encoded[last_item] = 14;
+  entries[15].0 = entries[14].0.clone();
+  let value = Value::Map(entries);
+  assert_eq!(
+    data::decode(&encoded, Codec::Cbor, &limits),
+    Err(data::DecodeError::DuplicateKey)
+  );
+  assert_eq!(
+    data::encode(&value, Codec::Cbor, &mut Vec::new()),
+    Err(data::EncodeError::DuplicateKey)
+  );
+  c.bench_function("data/decode/cbor_key_repeated", |b| {
+    b.iter(|| data::decode(black_box(&encoded), Codec::Cbor, &limits).expect_err("the map repeats a key"));
+  });
+  c.bench_function("data/encode/cbor_key_repeated", |b| {
+    b.iter(|| {
+      let mut out = Vec::with_capacity(encoded.len());
+      data::encode(black_box(&value), Codec::Cbor, &mut out).expect_err("the map repeats a key")
+    });
+  });
+}
+
 /// `inner` as the key of `levels` maps nested as keys, each map also keyed by `siblings` two-item
 /// arrays `[level, sibling]`, each entry with the value null.
 fn ladder_key(levels: u64, inner: Value, siblings: u64) -> Value {
@@ -470,6 +507,23 @@ fn session_hello_large_keys(c: &mut Criterion) {
       });
     });
   }
+  let mut header = hello_header_with_key_99(&near_duplicate_keys(16, 960));
+  let last_item = header.len() - 2;
+  assert_eq!(header[last_item], 15, "the last item of the last key");
+  header[last_item] = 14;
+  let refused = hello_message(&header);
+  assert_ne!(
+    outputs(&refused),
+    outputs(&hello_ws()),
+    "the session refuses the HELLO whose last two keys under key 99 are one key"
+  );
+  c.bench_function("session/hello_key_repeated", |b| {
+    b.iter(|| {
+      let mut session = Session::server(&config, now);
+      session.handle_input(Input::Message(black_box(refused.clone())), now);
+      drain(&mut session);
+    });
+  });
 }
 
 fn session_welcome(c: &mut Criterion) {
@@ -702,6 +756,7 @@ criterion_group!(
   data_decode_map,
   data_decode_map_keys,
   data_large_keys,
+  data_repeated_key,
   data_keyed_keys,
   data_admits,
   session_hello,
