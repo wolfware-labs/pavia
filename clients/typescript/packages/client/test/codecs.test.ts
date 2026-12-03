@@ -26,9 +26,13 @@ interface CodecCase {
   readonly error?: { readonly codec: Codec; readonly reason?: string };
 }
 
-const CBOR_ENCODE_KINDS: Readonly<Record<string, string>> = {
+const ENCODE_KINDS: Readonly<Record<string, string>> = {
+  "not json": "not_json",
   "reserved simple value": "reserved_simple_value",
   "duplicate key": "duplicate_key",
+  "out of range": "out_of_range",
+  "unknown variant": "unknown_variant",
+  "too deep": "too_deep",
 };
 
 const FILES = files("codecs").map(({ doc }) => doc as unknown as { group: string; types?: Types; cases: CodecCase[] });
@@ -81,10 +85,13 @@ function typed(type: ContractType, types: Types, d: Diag): unknown {
   if (named === undefined) throw new Error(`no type ${type.ref}`);
   if ("alias" in named) return typed(named.alias, types, d);
   if ("struct" in named) return structOf(named.struct.fields, types, d);
-  if (d.kind === "text") return { kind: d.value };
-  const [name, payload] = (d as { entries: [Diag, Diag][] }).entries[0] as [Diag, Diag];
-  const variant = named.enum.variants.find((v) => v.name === (name as { value: string }).value);
-  return { kind: (name as { value: string }).value, value: typed(variant?.type as ContractType, types, payload) };
+  const entry = d.kind === "text" ? undefined : ((d as { entries: [Diag, Diag][] }).entries[0] as [Diag, Diag]);
+  const [name, payload] = entry ?? [d, undefined];
+  const kind = (name as { value: string }).value;
+  const variant = named.enum.variants.find((v) => v.name === kind);
+  if (variant === undefined && named.enum.open === true) return { kind: "Unknown", name: kind };
+  if (payload === undefined) return { kind };
+  return { kind, value: typed(variant?.type as ContractType, types, payload) };
 }
 
 function structOf(fields: readonly Field[], types: Types, d: Diag): Record<string, unknown> {
@@ -108,8 +115,8 @@ describe("codec vectors", () => {
           const shape = [c.value !== undefined, codec === "cbor" || codec === "json", hasBytes];
           expect(shape, "unknown case shape").toEqual([true, true, false]);
           const item = typed(c.type, types, parse(c.value as string));
-          const kind = codec === "json" ? "not_json" : CBOR_ENCODE_KINDS[c.error?.reason ?? ""];
-          expect(kind, `cbor encode reason ${c.error?.reason}`).toBeDefined();
+          const kind = ENCODE_KINDS[c.error?.reason ?? ""];
+          expect(kind, `encode reason ${c.error?.reason}`).toBeDefined();
           expect(encodeError(() => encodeData(c.type, types, item, codec as Codec)).kind).toBe(kind);
           return;
         }
@@ -135,7 +142,7 @@ describe("codec vectors", () => {
   }
 
   it("covers every case", () => {
-    expect(FILES.reduce((n, f) => n + f.cases.length, 0)).toBe(141);
+    expect(FILES.reduce((n, f) => n + f.cases.length, 0)).toBe(162);
   });
 });
 

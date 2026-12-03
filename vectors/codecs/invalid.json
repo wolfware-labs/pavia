@@ -1138,6 +1138,308 @@
         "reason": "not json"
       },
       "value": "{\"a\": 1, \"a\": 2}"
+    },
+    {
+      "id": "u8-encode-256",
+      "spec": [
+        "12.3"
+      ],
+      "note": "256 is past the largest u8, so it has no form in either codec.",
+      "type": "u8",
+      "direction": "encode",
+      "error": {
+        "codec": "cbor",
+        "reason": "out of range"
+      },
+      "value": "256"
+    },
+    {
+      "id": "open-enum-encode-catch-all",
+      "spec": [
+        "12.3"
+      ],
+      "note": "The catch-all of an open enum holds a variant the type does not declare, and encoders refuse it.",
+      "type": {
+        "ref": "Mode"
+      },
+      "direction": "encode",
+      "error": {
+        "codec": "cbor",
+        "reason": "unknown variant"
+      },
+      "value": "\"Gone\""
+    },
+    {
+      "id": "depth-17-encode-list",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Lists nested 17 deep: past the depth limit (16) that encoders check against.",
+      "type": {
+        "list": {
+          "list": {
+            "list": {
+              "list": {
+                "list": {
+                  "list": {
+                    "list": {
+                      "list": {
+                        "list": {
+                          "list": {
+                            "list": {
+                              "list": {
+                                "list": {
+                                  "list": {
+                                    "list": {
+                                      "list": {
+                                        "list": "u8"
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "direction": "encode",
+      "error": {
+        "codec": "cbor",
+        "reason": "too deep"
+      },
+      "value": "[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]"
+    },
+    {
+      "id": "depth-17-encode-any",
+      "spec": [
+        "12.3"
+      ],
+      "note": "An any value nested 17 deep: past the depth limit (16) that encoders check against.",
+      "type": "any",
+      "direction": "encode",
+      "error": {
+        "codec": "json",
+        "reason": "too deep"
+      },
+      "value": "[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]"
+    },
+    {
+      "id": "f32-json-encode-nan",
+      "spec": [
+        "12.3"
+      ],
+      "note": "A typed f32 NaN has no json form, since json numbers exclude NaN.",
+      "type": "f32",
+      "direction": "encode",
+      "error": {
+        "codec": "json",
+        "reason": "not json"
+      },
+      "value": "NaN"
+    },
+    {
+      "id": "f32-json-encode-infinity",
+      "spec": [
+        "12.3"
+      ],
+      "note": "A typed f32 +Infinity has no json form.",
+      "type": "f32",
+      "direction": "encode",
+      "error": {
+        "codec": "json",
+        "reason": "not json"
+      },
+      "value": "Infinity"
+    },
+    {
+      "id": "f32-json-encode-negative-infinity",
+      "spec": [
+        "12.3"
+      ],
+      "note": "A typed f32 -Infinity has no json form.",
+      "type": "f32",
+      "direction": "encode",
+      "error": {
+        "codec": "json",
+        "reason": "not json"
+      },
+      "value": "-Infinity"
+    },
+    {
+      "id": "f64-json-encode-infinity",
+      "spec": [
+        "12.3"
+      ],
+      "note": "A typed f64 +Infinity has no json form.",
+      "type": "f64",
+      "direction": "encode",
+      "error": {
+        "codec": "json",
+        "reason": "not json"
+      },
+      "value": "Infinity"
+    },
+    {
+      "id": "f64-json-encode-negative-infinity",
+      "spec": [
+        "12.3"
+      ],
+      "note": "A typed f64 -Infinity has no json form.",
+      "type": "f64",
+      "direction": "encode",
+      "error": {
+        "codec": "json",
+        "reason": "not json"
+      },
+      "value": "-Infinity"
+    },
+    {
+      "id": "f32-encode-inexact-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "0.1 has no exact binary32 form, so it is outside f32 and does not encode.",
+      "type": "f32",
+      "direction": "encode",
+      "error": {
+        "codec": "cbor",
+        "reason": "out of range"
+      },
+      "value": "0.1"
+    },
+    {
+      "id": "f32-encode-inexact-json",
+      "spec": [
+        "12.3"
+      ],
+      "note": "0.1 has no exact binary32 form, so it is outside f32 and does not encode, although json text would hold it.",
+      "type": "f32",
+      "direction": "encode",
+      "error": {
+        "codec": "json",
+        "reason": "out of range"
+      },
+      "value": "0.1"
+    },
+    {
+      "id": "timestamp-encode-after-max-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "One millisecond after 9999-12-31T23:59:59.999Z is outside the timestamp range.",
+      "type": "timestamp",
+      "direction": "encode",
+      "error": {
+        "codec": "cbor",
+        "reason": "out of range"
+      },
+      "value": "1(253402300800)"
+    },
+    {
+      "id": "timestamp-encode-after-max-json",
+      "spec": [
+        "12.3"
+      ],
+      "note": "One millisecond after 9999-12-31T23:59:59.999Z is outside the timestamp range.",
+      "type": "timestamp",
+      "direction": "encode",
+      "error": {
+        "codec": "json",
+        "reason": "out of range"
+      },
+      "value": "1(253402300800)"
+    },
+    {
+      "id": "timestamp-encode-before-min-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "One millisecond before 0000-01-01T00:00:00.000Z is outside the timestamp range.",
+      "type": "timestamp",
+      "direction": "encode",
+      "error": {
+        "codec": "cbor",
+        "reason": "out of range"
+      },
+      "value": "1(-62167219200.001)"
+    },
+    {
+      "id": "timestamp-encode-before-min-json",
+      "spec": [
+        "12.3"
+      ],
+      "note": "One millisecond before 0000-01-01T00:00:00.000Z is outside the timestamp range.",
+      "type": "timestamp",
+      "direction": "encode",
+      "error": {
+        "codec": "json",
+        "reason": "out of range"
+      },
+      "value": "1(-62167219200.001)"
+    },
+    {
+      "id": "timestamp-after-max-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "One millisecond after 9999-12-31T23:59:59.999Z: tag 1 over 253402300800.",
+      "type": "timestamp",
+      "direction": "decode",
+      "error": {
+        "codec": "cbor",
+        "reason": "out of range"
+      },
+      "cbor": "c1 1b 00 00 00 3a ff f4 41 80"
+    },
+    {
+      "id": "timestamp-after-max-json",
+      "spec": [
+        "12.3"
+      ],
+      "note": "One millisecond after 9999-12-31T23:59:59.999Z, as toISOString writes it: a six-digit year is not RFC 3339.",
+      "type": "timestamp",
+      "direction": "decode",
+      "error": {
+        "codec": "json",
+        "reason": "out of range"
+      },
+      "json": "\"+010000-01-01T00:00:00.000Z\""
+    },
+    {
+      "id": "timestamp-before-min-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "One millisecond before 0000-01-01T00:00:00.000Z: tag 1 over the double -62167219200.001.",
+      "type": "timestamp",
+      "direction": "decode",
+      "error": {
+        "codec": "cbor",
+        "reason": "out of range"
+      },
+      "cbor": "c1 fb c2 2c f2 e8 f8 00 00 83"
+    },
+    {
+      "id": "timestamp-before-min-json",
+      "spec": [
+        "12.3"
+      ],
+      "note": "One millisecond before 0000-01-01T00:00:00.000Z, as toISOString writes it: a negative year is not RFC 3339.",
+      "type": "timestamp",
+      "direction": "decode",
+      "error": {
+        "codec": "json",
+        "reason": "out of range"
+      },
+      "json": "\"-000001-12-31T23:59:59.999Z\""
     }
   ]
 }

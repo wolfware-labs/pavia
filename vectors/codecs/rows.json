@@ -374,6 +374,30 @@
       "cbor": "c1 f9 d7 ff"
     },
     {
+      "id": "timestamp-min",
+      "spec": [
+        "12.3"
+      ],
+      "note": "The first instant RFC 3339 writes, 0000-01-01T00:00:00.000Z: tag 1 over a negative integer.",
+      "type": "timestamp",
+      "direction": "both",
+      "value": "1(-62167219200)",
+      "cbor": "c1 3b 00 00 00 0e 79 74 7b ff",
+      "json": "\"0000-01-01T00:00:00.000Z\""
+    },
+    {
+      "id": "timestamp-max",
+      "spec": [
+        "12.3"
+      ],
+      "note": "The last instant RFC 3339 writes, 9999-12-31T23:59:59.999Z: no half or single float keeps the milliseconds, so tag 1 holds a double.",
+      "type": "timestamp",
+      "direction": "both",
+      "value": "1(253402300799.999)",
+      "cbor": "c1 fb 42 4d 7f fa 20 bf ff df",
+      "json": "\"9999-12-31T23:59:59.999Z\""
+    },
+    {
       "id": "uuid-direct",
       "spec": [
         "12.3"

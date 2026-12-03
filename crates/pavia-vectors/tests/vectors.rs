@@ -163,9 +163,9 @@ fn codec_vectors_match_their_cbor_and_json() {
       match (str_field(case, "direction"), has("value"), has("error")) {
         ("encode", true, true) if !bytes => {
           let value = str_field(case, "value");
+          let reason = case["error"]["reason"].as_str();
           match case["error"]["codec"].as_str() {
-            Some("cbor") => assert_no_cbor_form(case["error"]["reason"].as_str(), value, &ctx),
-            Some("json") => assert_no_json_form(&case["type"], value, types, &ctx),
+            Some(codec @ ("cbor" | "json")) => assert_no_form(codec, reason, &case["type"], value, types, &ctx),
             other => panic!("{ctx}: unknown encode codec {other:?}"),
           }
           continue;
@@ -207,17 +207,93 @@ fn assert_no_json_form(ty: &Json, text: &str, types: &serde_json::Map<String, Js
   }
 }
 
-/// A `cbor` `encode` case: by its `reason`, its value holds a simple value from 20 to 31, which has
-/// no CBOR form of its own (20 to 23 are false, true, null and undefined, and 24 to 31 are
-/// reserved), or a map with one key twice, which no CBOR encoder writes (RFC 8949 §5.6).
-fn assert_no_cbor_form(reason: Option<&str>, text: &str, ctx: &str) {
+/// The depth limit encoders check against, and the least depth every receiver accepts (§12.3).
+const DATA_DEPTH: usize = 16;
+
+/// The first instant RFC 3339 writes, 0000-01-01T00:00:00.000Z, in milliseconds since the epoch.
+const MIN_MILLIS: i128 = -62_167_219_200_000;
+
+/// The last instant RFC 3339 writes, 9999-12-31T23:59:59.999Z, in milliseconds since the epoch.
+const MAX_MILLIS: i128 = 253_402_300_799_999;
+
+/// An `encode` case: by its `reason`, its value has no form in `codec`. In `json`, `not json` is a
+/// value the json oracle refuses to write. In `cbor`, `reserved simple value` is a simple value from
+/// 20 to 31, which has no CBOR form of its own (20 to 23 are false, true, null and undefined, and 24
+/// to 31 are reserved), and `duplicate key` a map with one key twice, which no CBOR encoder writes
+/// (RFC 8949 §5.6). In either codec, `out of range` is a value outside its type, `unknown variant` a
+/// variant name its enum does not declare, and `too deep` arrays and maps nested past 16.
+fn assert_no_form(codec: &str, reason: Option<&str>, ty: &Json, text: &str, types: &serde_json::Map<String, Json>, ctx: &str) {
+  if (codec, reason) == ("json", Some("not json")) {
+    return assert_no_json_form(ty, text, types, ctx);
+  }
   let d = diag::parse(text).unwrap_or_else(|e| panic!("{ctx}: {e} in {text:?}"));
-  let holds = match reason {
-    Some("reserved simple value") => holds_simple_without_cbor_form,
-    Some("duplicate key") => holds_duplicate_key,
-    other => panic!("{ctx}: unknown cbor encode reason {other:?}"),
+  let holds = match (codec, reason) {
+    ("cbor", Some("reserved simple value")) => holds_simple_without_cbor_form(&d),
+    ("cbor", Some("duplicate key")) => holds_duplicate_key(&d),
+    (_, Some("out of range")) => outside_its_type(resolved(ty, types), &d),
+    (_, Some("unknown variant")) => names_an_undeclared_variant(resolved(ty, types), &d),
+    (_, Some("too deep")) => depth(&d.to_cbor().unwrap_or_else(|e| panic!("{ctx}: {e}"))) > DATA_DEPTH,
+    _ => panic!("{ctx}: unknown {codec} encode reason {reason:?}"),
   };
-  assert!(holds(&d), "{ctx}: the value has a cbor form");
+  assert!(holds, "{ctx}: the value has a {codec} form");
+}
+
+/// `ty` with every `ref` and `alias` followed.
+fn resolved<'t>(ty: &'t Json, types: &'t serde_json::Map<String, Json>) -> &'t Json {
+  if let Some(name) = ty.get("ref").and_then(Json::as_str) {
+    return resolved(types.get(name).unwrap_or_else(|| panic!("unknown type {name}")), types);
+  }
+  ty.get("alias").map_or(ty, |inner| resolved(inner, types))
+}
+
+/// Whether `d` lies outside the primitive `ty`: an integer past its range, a float with no exact
+/// binary32 form for `f32`, or a timestamp outside 0000-01-01 to 9999-12-31.
+fn outside_its_type(ty: &Json, d: &Diag) -> bool {
+  let integer = |d: &Diag| match d {
+    Diag::Uint(n) => Some(i128::from(*n)),
+    Diag::Nint(n) => Some(-1 - i128::from(*n)),
+    _ => None,
+  };
+  let range = |name: &str| match name {
+    "u8" => Some((0, i128::from(u8::MAX))),
+    "u16" => Some((0, i128::from(u16::MAX))),
+    "u32" => Some((0, i128::from(u32::MAX))),
+    "i8" => Some((i128::from(i8::MIN), i128::from(i8::MAX))),
+    "i16" => Some((i128::from(i16::MIN), i128::from(i16::MAX))),
+    "i32" => Some((i128::from(i32::MIN), i128::from(i32::MAX))),
+    _ => None,
+  };
+  match (ty.as_str(), d) {
+    (Some("f32"), Diag::Float(x)) => x.is_finite() && f64::from(*x as f32) != *x,
+    (Some("timestamp"), Diag::Tag(1, content)) => {
+      let millis = match content.as_ref() {
+        Diag::Float(seconds) if seconds.is_finite() => Some((seconds * 1000.0).round() as i128),
+        Diag::Float(_) => None,
+        other => integer(other).map(|seconds| seconds * 1000),
+      };
+      millis.is_none_or(|millis| !(MIN_MILLIS..=MAX_MILLIS).contains(&millis))
+    }
+    (Some(name), _) => range(name)
+      .zip(integer(d))
+      .is_some_and(|((low, high), n)| !(low..=high).contains(&n)),
+    _ => false,
+  }
+}
+
+/// Whether `d` is a variant of the enum `ty`, as a name or a one-entry map, that `ty` does not declare.
+fn names_an_undeclared_variant(ty: &Json, d: &Diag) -> bool {
+  let Some(variants) = ty.get("enum").and_then(|e| e["variants"].as_array()) else {
+    return false;
+  };
+  let name = match d {
+    Diag::Text(name) => name,
+    Diag::Map { entries, .. } if entries.len() == 1 => match &entries[0].0 {
+      Diag::Text(name) => name,
+      _ => return false,
+    },
+    _ => return false,
+  };
+  variants.iter().all(|variant| variant["name"] != name.as_str())
 }
 
 fn holds_duplicate_key(d: &Diag) -> bool {
@@ -289,12 +365,77 @@ fn a_cbor_encode_case_whose_value_has_a_cbor_form_fails() {
     ("duplicate key", "{1: 2, \"1\": 2}"),
     ("duplicate key", "simple(20)"),
     ("unknown", "simple(20)"),
+    ("not json", "simple(20)"),
   ] {
-    let taken = std::panic::catch_unwind(|| assert_no_cbor_form(Some(reason), text, text));
+    let taken = std::panic::catch_unwind(|| assert_no_cbor_form(reason, text));
     assert!(taken.is_err(), "{text} passes as a value with no cbor form for {reason}");
   }
-  assert_no_cbor_form(Some("reserved simple value"), "[1, {2: 32(simple(20))}]", "nested");
-  assert_no_cbor_form(Some("duplicate key"), "[1, {2: 32({[3]: 1, [3]: 2})}]", "nested");
+  assert_no_cbor_form("reserved simple value", "[1, {2: 32(simple(20))}]");
+  assert_no_cbor_form("duplicate key", "[1, {2: 32({[3]: 1, [3]: 2})}]");
+}
+
+fn assert_no_cbor_form(reason: &str, text: &str) {
+  assert_no_form("cbor", Some(reason), &Json::from("any"), text, &serde_json::Map::new(), text);
+}
+
+#[test]
+fn a_typed_encode_case_whose_value_fits_its_type_fails() {
+  let types: serde_json::Map<String, Json> = serde_json::from_str(
+    r#"{"Mode": {"enum": {"variants": [{"name": "Idle"}, {"name": "Busy", "type": "u8"}], "open": true}},
+        "Small": {"alias": "u8"}}"#,
+  )
+  .expect("types");
+  let deep = |levels: usize| format!("{}1{}", "[".repeat(levels), "]".repeat(levels));
+  let mode = serde_json::json!({"ref": "Mode"});
+  let small = serde_json::json!({"ref": "Small"});
+  let check = |codec: &str, reason: &str, ty: &Json, text: &str| {
+    std::panic::catch_unwind(|| assert_no_form(codec, Some(reason), ty, text, &types, text)).is_ok()
+  };
+  for codec in ["cbor", "json"] {
+    for (reason, ty, text, outside) in [
+      ("out of range", Json::from("u8"), "255".to_owned(), false),
+      ("out of range", Json::from("u8"), "256".to_owned(), true),
+      ("out of range", small.clone(), "256".to_owned(), true),
+      ("out of range", Json::from("i8"), "-128".to_owned(), false),
+      ("out of range", Json::from("i8"), "-129".to_owned(), true),
+      ("out of range", Json::from("u32"), "4294967296".to_owned(), true),
+      ("out of range", Json::from("f32"), "0.5".to_owned(), false),
+      ("out of range", Json::from("f32"), "NaN".to_owned(), false),
+      ("out of range", Json::from("f32"), "0.1".to_owned(), true),
+      ("out of range", Json::from("f64"), "0.1".to_owned(), false),
+      (
+        "out of range",
+        Json::from("timestamp"),
+        "1(253402300799.999)".to_owned(),
+        false,
+      ),
+      ("out of range", Json::from("timestamp"), "1(253402300800)".to_owned(), true),
+      ("out of range", Json::from("timestamp"), "1(-62167219200)".to_owned(), false),
+      (
+        "out of range",
+        Json::from("timestamp"),
+        "1(-62167219200.001)".to_owned(),
+        true,
+      ),
+      ("unknown variant", mode.clone(), "\"Idle\"".to_owned(), false),
+      ("unknown variant", mode.clone(), "{\"Busy\": 1}".to_owned(), false),
+      ("unknown variant", mode.clone(), "\"Gone\"".to_owned(), true),
+      ("unknown variant", mode.clone(), "{\"Gone\": 1}".to_owned(), true),
+      ("unknown variant", Json::from("string"), "\"Gone\"".to_owned(), false),
+      ("too deep", Json::from("any"), deep(16), false),
+      ("too deep", Json::from("any"), deep(17), true),
+    ] {
+      assert_eq!(check(codec, reason, &ty, &text), outside, "{codec} {reason} {ty} {text}");
+    }
+  }
+  assert!(
+    !check("cbor", "not json", &Json::from("any"), "h'01'"),
+    "not json is a json reason"
+  );
+  assert!(
+    !check("json", "duplicate key", &Json::from("any"), "{\"a\": 1, \"a\": 2}"),
+    "a cbor reason"
+  );
 }
 
 #[test]

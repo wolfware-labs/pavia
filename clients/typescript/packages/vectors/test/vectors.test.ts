@@ -121,20 +121,134 @@ function holdsDuplicateKey(d: Diag): boolean {
   }
 }
 
-const CBOR_ENCODE_REFUSALS: Readonly<Record<string, (d: Diag) => boolean>> = {
-  "reserved simple value": holdsSimpleWithoutCborForm,
-  "duplicate key": holdsDuplicateKey,
+/** The depth limit encoders check against, and the least depth every receiver accepts (spec 12.3). */
+const DATA_DEPTH = 16;
+
+/** 0000-01-01T00:00:00.000Z and 9999-12-31T23:59:59.999Z, the instants RFC 3339 can write, in ms. */
+const MIN_MILLIS = -62_167_219_200_000n;
+const MAX_MILLIS = 253_402_300_799_999n;
+
+const INTEGER_RANGES: Readonly<Record<string, readonly [bigint, bigint]>> = {
+  u8: [0n, 255n],
+  u16: [0n, 65_535n],
+  u32: [0n, 4_294_967_295n],
+  i8: [-128n, 127n],
+  i16: [-32_768n, 32_767n],
+  i32: [-2_147_483_648n, 2_147_483_647n],
 };
 
-describe("cbor encode case checks", () => {
-  it("find the value each reason names, and only that one", () => {
-    const duplicate = CBOR_ENCODE_REFUSALS["duplicate key"] as (d: Diag) => boolean;
-    expect(duplicate(parse('[1, {2: 32({[3]: 1, [3]: 2})}]'))).toBe(true);
-    for (const text of ['{"a": 1, "b": 1}', '{1: 2, "1": 2}', "simple(20)"]) {
-      expect(duplicate(parse(text)), text).toBe(false);
+type Types = Record<string, string | Json>;
+
+/** `type` with every `ref` and `alias` followed. */
+function resolved(type: string | Json, types: Types): string | Json {
+  if (typeof type === "string") return type;
+  if (typeof type.ref === "string") {
+    const named = types[type.ref];
+    if (named === undefined) throw new Error(`unknown type ${type.ref}`);
+    return resolved(named, types);
+  }
+  return type.alias === undefined ? type : resolved(type.alias as string | Json, types);
+}
+
+function integerOf(d: Diag): bigint | undefined {
+  if (d.kind === "uint") return d.value;
+  return d.kind === "nint" ? -1n - d.value : undefined;
+}
+
+/**
+ * Whether `d` lies outside the primitive `type`: an integer past its range, a float with no exact
+ * binary32 form for `f32`, or a timestamp outside 0000-01-01 to 9999-12-31.
+ */
+function outsideItsType(type: string | Json, d: Diag): boolean {
+  if (type === "f32") return d.kind === "float" && Number.isFinite(d.value) && Math.fround(d.value) !== d.value;
+  if (type === "timestamp") {
+    if (d.kind !== "tag" || d.tag !== 1n) return false;
+    const content = d.value;
+    let millis: bigint | undefined;
+    if (content.kind === "float") {
+      const away = Math.sign(content.value) * Math.round(Math.abs(content.value) * 1000);
+      millis = Number.isFinite(away) ? BigInt(away) : undefined;
+    } else {
+      const seconds = integerOf(content);
+      millis = seconds === undefined ? undefined : seconds * 1000n;
     }
-    const simple = CBOR_ENCODE_REFUSALS["reserved simple value"] as (d: Diag) => boolean;
-    expect(simple(parse('{"a": 1, "a": 2}'))).toBe(false);
+    return millis === undefined || millis < MIN_MILLIS || millis > MAX_MILLIS;
+  }
+  const range = typeof type === "string" ? INTEGER_RANGES[type] : undefined;
+  const n = integerOf(d);
+  return range !== undefined && n !== undefined && (n < range[0] || n > range[1]);
+}
+
+/** Whether `d` is a variant of the enum `type`, as a name or a one-entry map, that `type` does not declare. */
+function namesAnUndeclaredVariant(type: string | Json, d: Diag): boolean {
+  if (typeof type === "string" || type.enum === undefined) return false;
+  const variants = (type.enum as { variants: { name: string }[] }).variants;
+  const name = d.kind === "map" && d.entries.length === 1 ? (d.entries[0] as [Diag, Diag])[0] : d;
+  return name.kind === "text" && variants.every((variant) => variant.name !== name.value);
+}
+
+type Refusal = (d: Diag, type: string | Json, types: Types) => boolean;
+
+/**
+ * By reason, the codecs an `encode` case may name and the check that its value has no form there.
+ * `not json` is checked apart, by the json oracle.
+ */
+const ENCODE_REFUSALS: Readonly<Record<string, { codecs: readonly string[]; holds: Refusal }>> = {
+  "reserved simple value": { codecs: ["cbor"], holds: holdsSimpleWithoutCborForm },
+  "duplicate key": { codecs: ["cbor"], holds: holdsDuplicateKey },
+  "out of range": { codecs: ["cbor", "json"], holds: (d, type, types) => outsideItsType(resolved(type, types), d) },
+  "unknown variant": {
+    codecs: ["cbor", "json"],
+    holds: (d, type, types) => namesAnUndeclaredVariant(resolved(type, types), d),
+  },
+  "too deep": { codecs: ["cbor", "json"], holds: (d) => depth(d) > DATA_DEPTH },
+};
+
+describe("encode case checks", () => {
+  it("find the value each cbor reason names, and only that one", () => {
+    const duplicate = ENCODE_REFUSALS["duplicate key"]?.holds as Refusal;
+    expect(duplicate(parse('[1, {2: 32({[3]: 1, [3]: 2})}]'), "any", {})).toBe(true);
+    for (const text of ['{"a": 1, "b": 1}', '{1: 2, "1": 2}', "simple(20)"]) {
+      expect(duplicate(parse(text), "any", {}), text).toBe(false);
+    }
+    const simple = ENCODE_REFUSALS["reserved simple value"]?.holds as Refusal;
+    expect(simple(parse('{"a": 1, "a": 2}'), "any", {})).toBe(false);
+  });
+
+  it("find a value outside its type, and only that one", () => {
+    const types: Types = {
+      Mode: { enum: { variants: [{ name: "Idle" }, { name: "Busy", type: "u8" }], open: true } },
+      Small: { alias: "u8" },
+    };
+    const deep = (levels: number): string => `${"[".repeat(levels)}1${"]".repeat(levels)}`;
+    const mode = { ref: "Mode" };
+    const table: [string, string | Json, string, boolean][] = [
+      ["out of range", "u8", "255", false],
+      ["out of range", "u8", "256", true],
+      ["out of range", { ref: "Small" }, "256", true],
+      ["out of range", "i8", "-128", false],
+      ["out of range", "i8", "-129", true],
+      ["out of range", "u32", "4294967296", true],
+      ["out of range", "f32", "0.5", false],
+      ["out of range", "f32", "NaN", false],
+      ["out of range", "f32", "0.1", true],
+      ["out of range", "f64", "0.1", false],
+      ["out of range", "timestamp", "1(253402300799.999)", false],
+      ["out of range", "timestamp", "1(253402300800)", true],
+      ["out of range", "timestamp", "1(-62167219200)", false],
+      ["out of range", "timestamp", "1(-62167219200.001)", true],
+      ["unknown variant", mode, '"Idle"', false],
+      ["unknown variant", mode, '{"Busy": 1}', false],
+      ["unknown variant", mode, '"Gone"', true],
+      ["unknown variant", mode, '{"Gone": 1}', true],
+      ["unknown variant", "string", '"Gone"', false],
+      ["too deep", "any", deep(16), false],
+      ["too deep", "any", deep(17), true],
+    ];
+    for (const [reason, type, text, outside] of table) {
+      const holds = ENCODE_REFUSALS[reason]?.holds as Refusal;
+      expect(holds(parse(text), type, types), `${reason} ${JSON.stringify(type)} ${text}`).toBe(outside);
+    }
   });
 });
 
@@ -147,16 +261,16 @@ describe("codec vectors", () => {
       const hasBytes = c.cbor !== undefined || c.json !== undefined;
       if (c.direction === "encode" && hasValue && hasError && !hasBytes) {
         const value = parse(c.value as string);
-        const codec = (c.error as Json).codec;
-        if (codec === "cbor") {
-          const holds = CBOR_ENCODE_REFUSALS[(c.error as Json).reason as string];
-          expect(holds, "unknown cbor encode reason").toBeDefined();
-          expect(holds?.(value), "cbor encode case holds a value with a cbor form").toBe(true);
+        const { codec, reason } = c.error as Json;
+        expect(["cbor", "json"], "unknown encode codec").toContain(codec);
+        if (codec === "json" && reason === "not json") {
+          const written = () => render(c.type as string | Json, value, types);
+          expect(written, "json oracle writes a value with no json form").toThrow();
           return;
         }
-        expect(codec, "unknown encode codec").toBe("json");
-        const written = () => render(c.type as string | Json, value, types);
-        expect(written, "json oracle writes a value with no json form").toThrow();
+        const refusal = ENCODE_REFUSALS[reason as string];
+        expect(refusal?.codecs, `unknown ${codec} encode reason ${reason}`).toContain(codec);
+        expect(refusal?.holds(value, c.type as string | Json, types), `the value has a ${codec} form`).toBe(true);
         return;
       }
       const decodeError = c.direction === "decode" && !hasValue && hasError;
