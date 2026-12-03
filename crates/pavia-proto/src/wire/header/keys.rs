@@ -110,8 +110,8 @@ impl Absorb for Skip {
 ///
 /// Cost: one hasher per map key that is not an integer, text or a byte string, each item of the
 /// key fed once, its tokens gathered in a buffer of [`BUFFER`] bytes, and 8 bytes per entry of
-/// each map inside a key for the digests it compares; no table. Counted in instructions against
-/// comparing such keys by their encoded bytes (bench-ab, 0e6f952): maps of plain keys are within
+/// each map inside a key for the digests it compares; no table. Counted in instructions per pass
+/// against comparing such keys by their encoded bytes: maps of plain keys are within
 /// 0.6% (`data/decode/cbor`, `data/decode/cbor_tags`) or cheaper (`data/encode/cbor` -12.5%,
 /// `session/hello` -11.4%); maps nested as keys at every level cost a fraction
 /// (`data/decode/cbor_key_ladder` -79.9%, `cbor_key_ladder_127` -97.1%, `cbor_key_tree` -55.4%);
