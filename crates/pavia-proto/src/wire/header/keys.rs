@@ -115,13 +115,11 @@ impl Absorb for Skip {
 /// 0.6% (`data/decode/cbor`, `data/decode/cbor_tags`) or cheaper (`data/encode/cbor` -12.5%,
 /// `session/hello` -11.4%); maps nested as keys at every level cost a fraction
 /// (`data/decode/cbor_key_ladder` -79.9%, `cbor_key_ladder_127` -97.1%, `cbor_key_tree` -55.4%);
-/// a large key alone in its map, which that check never encoded, cost 44% more to decode
-/// (`data/decode/cbor_key_{chain,large}`) until the key of a definite map of one entry outside
-/// map keys stopped being hashed, which then took 29% off decoding and 42% off encoding those
-/// shapes; small map keys cost 6.4% more
-/// (`data/decode/cbor_map_keys`). Writing each token in its own hasher call cost the chain 35%
-/// more than the buffer; interning every item of a key in a table instead made plain decoding
-/// 16.8% and encoding 47.3% slower.
+/// a large key alone in its map, which that check never encoded, costs 1.7 to 1.8% more to decode
+/// and 5.3% less to encode (`data/{decode,encode}/cbor_key_{chain,large}`, bench-ab instructions
+/// per pass, rustc 1.100.1); small map keys cost 6.4% more (`data/decode/cbor_map_keys`).
+/// Writing each token in its own hasher call cost the chain 35% more than the buffer; interning
+/// every item of a key in a table instead made plain decoding 16.8% and encoding 47.3% slower.
 #[derive(Debug)]
 pub(crate) struct KeyHasher {
   state: RandomState,
