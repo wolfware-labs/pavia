@@ -142,7 +142,9 @@ pub enum Problem {
   /// The item is not the kind the type needs, such as text where a `u32` goes.
   #[error("expected {0}")]
   Expected(&'static str),
-  /// An integer outside the range of its type, or a timestamp outside 0000-01-01 to 9999-12-31.
+  /// An integer outside the range of its type; an `f32` with no exact single-precision form when
+  /// encoding, or one that rounds to infinity in single precision when decoding; or a timestamp
+  /// outside 0000-01-01 to 9999-12-31.
   #[error("{0} out of range")]
   OutOfRange(&'static str),
   /// A CBOR tag the type does not declare: only `timestamp` (1) and `uuid` (37) carry one.

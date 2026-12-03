@@ -305,8 +305,9 @@ export class EncodeError extends Error {
  * - `undeclared_tag`: a CBOR tag where the type declares none, or another tag than the one a
  *   `timestamp` or `uuid` declares (spec 12.3).
  * - `wrong_type`: an item of another kind than the type takes, such as a float for a `u8`.
- * - `out_of_range`: an integer outside its type, a finite float past the `f32` range for an
- *   `f32`, a number past the doubles, or a timestamp outside what RFC 3339 writes.
+ * - `out_of_range`: an integer outside its type, a finite float that rounds to infinity in
+ *   single precision for an `f32`, a number past the doubles, or a timestamp outside what
+ *   RFC 3339 writes.
  * - `not_canonical`: text in a form `json` does not write: a 64-bit integer with a sign or
  *   leading zeros, padded base64url, a timestamp without milliseconds or not in UTC, an uppercase
  *   uuid.

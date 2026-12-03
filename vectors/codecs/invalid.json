@@ -1334,7 +1334,7 @@
       "spec": [
         "12.3"
       ],
-      "note": "2^128, given as a double, is past the largest finite f32, so it is out of f32 range.",
+      "note": "2^128, given as a double, rounds to infinity in single precision, so it is out of f32 range.",
       "type": "f32",
       "direction": "decode",
       "error": {
@@ -1348,7 +1348,7 @@
       "spec": [
         "12.3"
       ],
-      "note": "2^128 is past the largest finite f32, so it is out of f32 range.",
+      "note": "2^128 rounds to infinity in single precision, so it is out of f32 range.",
       "type": "f32",
       "direction": "decode",
       "error": {
@@ -1362,7 +1362,7 @@
       "spec": [
         "12.3"
       ],
-      "note": "-2^128, given as a double, is past the most negative finite f32, so it is out of f32 range.",
+      "note": "-2^128, given as a double, rounds to negative infinity in single precision, so it is out of f32 range.",
       "type": "f32",
       "direction": "decode",
       "error": {
@@ -1376,7 +1376,7 @@
       "spec": [
         "12.3"
       ],
-      "note": "-2^128 is past the most negative finite f32, so it is out of f32 range.",
+      "note": "-2^128 rounds to negative infinity in single precision, so it is out of f32 range.",
       "type": "f32",
       "direction": "decode",
       "error": {
