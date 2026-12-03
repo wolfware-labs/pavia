@@ -683,6 +683,13 @@ fn decodes_data_nested_to_the_depth_ceiling_on_a_two_mib_stack() {
     tag_runs.push(0x81);
   }
   tag_runs.push(0x00);
+  let mut maps_and_tags = Vec::new();
+  for _ in 0..depth {
+    maps_and_tags.extend([0xc1, 0xa1, 0x61, b'k']);
+  }
+  maps_and_tags.push(0x00);
+  let keys_and_tags = maps_nested_as_keys(depth, &[0xc1, 0xa2]);
+  let keys = maps_nested_as_keys(depth, &[0xa2]);
   let decoded = std::thread::Builder::new()
     .stack_size(2 << 20)
     .spawn(move || {
@@ -690,6 +697,9 @@ fn decodes_data_nested_to_the_depth_ceiling_on_a_two_mib_stack() {
       let admitted = deepest.as_ref().is_ok_and(|value| limits.admits(value));
       drop(deepest);
       [
+        super::decode(&maps_and_tags, Codec::Cbor, &limits).is_ok(),
+        super::decode(&keys_and_tags, Codec::Cbor, &limits).is_ok(),
+        super::decode(&keys, Codec::Cbor, &limits).is_ok(),
         super::decode(&nested_cbor(depth), Codec::Cbor, &limits).is_ok(),
         super::decode(nested_json(depth).as_bytes(), Codec::Json, &limits).is_ok(),
         super::decode(&nested_cbor(depth + 1), Codec::Cbor, &limits) == Err(DecodeError::TooDeep),
@@ -701,11 +711,26 @@ fn decodes_data_nested_to_the_depth_ceiling_on_a_two_mib_stack() {
     .unwrap()
     .join()
     .unwrap();
-  assert_eq!(decoded, [true; 6]);
+  assert_eq!(decoded, [true; 9]);
+}
+
+fn maps_nested_as_keys(depth: usize, level: &[u8]) -> Vec<u8> {
+  let mut bytes = level.repeat(depth);
+  bytes.push(0x00);
+  for _ in 0..depth {
+    bytes.extend([0xf6, 0x01, 0xf6]);
+  }
+  bytes
 }
 
 fn tagged(tags: usize, item: Value) -> Value {
   (0..tags).fold(item, |item, _| Value::Tag(1, Box::new(item)))
+}
+
+fn keyed(levels: usize, tags: usize) -> Value {
+  (0..levels).fold(Value::Unsigned(0), |key, _| {
+    tagged(tags, Value::Map(vec![(key, Value::Null), (Value::Unsigned(1), Value::Null)]))
+  })
 }
 
 #[test]
@@ -719,7 +744,11 @@ fn refuses_to_encode_past_the_ceiling_and_leaks_the_hand_built_values_it_refuses
       let tags = tagged(DEPTH_CEILING, Value::Unsigned(0));
       let past = arrays(DEPTH_CEILING + 1);
       let chain = tagged(10_000, Value::Unsigned(0));
+      let maps_and_tags = (0..DEPTH_CEILING).fold(Value::Unsigned(0), |item, _| tagged(1, Value::Map(vec![(text("k"), item)])));
       let results = [
+        encodes(&maps_and_tags, Codec::Cbor).is_ok(),
+        encodes(&keyed(DEPTH_CEILING, 1), Codec::Cbor).is_ok(),
+        encodes(&keyed(DEPTH_CEILING, 0), Codec::Cbor).is_ok(),
         encodes(&deepest, Codec::Cbor).is_ok(),
         encodes(&deepest, Codec::Json).is_ok(),
         encodes(&tags, Codec::Cbor).is_ok(),
@@ -736,7 +765,7 @@ fn refuses_to_encode_past_the_ceiling_and_leaks_the_hand_built_values_it_refuses
     .unwrap()
     .join()
     .unwrap();
-  assert_eq!(checked, [true; 8]);
+  assert_eq!(checked, [true; 11]);
 }
 
 #[test]

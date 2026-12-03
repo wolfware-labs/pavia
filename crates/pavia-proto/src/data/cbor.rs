@@ -115,7 +115,8 @@ fn item_of<A: Absorb>(
       absorber.absorb(Token::End(items.len()));
       Ok(Value::Array(items))
     }
-    Type::Map | Type::MapIndef => map(decoder, parent, max_depth, absorber),
+    Type::Map | Type::MapIndef if absorber.key_state().is_some() => map_in_key(decoder, parent, max_depth, absorber),
+    Type::Map | Type::MapIndef => map(decoder, parent, max_depth),
     Type::Tag => tagged(decoder, parent, max_depth, absorber),
     Type::Break | Type::Unknown(_) => Err(DecodeError::Malformed),
   }
@@ -128,42 +129,15 @@ fn absorbed<A: Absorb>(absorber: &mut A, value: Value) -> Result<Value, DecodeEr
   Ok(value)
 }
 
-/// The map next in `decoder`. Outside map keys it reads integer, text and byte-string keys and
+/// The map next in `decoder`, outside map keys. It reads integer, text and byte-string keys and
 /// compares them by value, until a key of another kind hands the rest of the map to
 /// [`map_with_composite_keys`]. A map of a definite length of one entry cannot repeat a key and
-/// no stream reads its key's digest, so its key, of any kind, is read without hashing. Inside a
-/// key, `absorber` takes integer, text and byte-string keys as they are, and each other key is
-/// hashed into a [`KeyHasher`] of its own, whose digest `absorber` takes in place of the key.
-fn map<A: Absorb>(decoder: &mut Decoder<'_>, parent: Path, max_depth: usize, absorber: &mut A) -> Result<Value, DecodeError> {
+/// no stream reads its key's digest, so its key, of any kind, is read without hashing.
+fn map(decoder: &mut Decoder<'_>, parent: Path, max_depth: usize) -> Result<Value, DecodeError> {
   let malformed = |_| DecodeError::Malformed;
   let depth = nested(parent, max_depth)?;
   let length = decoder.map().map_err(malformed)?;
   let mut entries = Vec::with_capacity(capacity_for(decoder, length, 2)?);
-  if let Some(state) = absorber.key_state().cloned() {
-    absorber.absorb(Token::Map);
-    let mut digests = Vec::with_capacity(entries.capacity());
-    while more(decoder, length, entries.len())? {
-      let kind = decoder.datatype().map_err(malformed)?;
-      let key = if plain_key_type(kind) {
-        digests.push(0);
-        item_of(decoder, kind, depth, max_depth, absorber)?
-      } else {
-        let mut hasher = KeyHasher::new(&state);
-        let key = item_of(decoder, kind, depth, max_depth, &mut hasher)?;
-        let digest = hasher.finish();
-        absorber.absorb(Token::Key(digest));
-        digests.push(digest);
-        key
-      };
-      let value = item(decoder, depth, max_depth, absorber)?;
-      entries.push((key, value));
-    }
-    if repeats_a_key_of(&entries, &digests) {
-      return Err(DecodeError::DuplicateKey);
-    }
-    absorber.absorb(Token::End(entries.len()));
-    return Ok(Value::Map(entries));
-  }
   while more(decoder, length, entries.len())? {
     let kind = decoder.datatype().map_err(malformed)?;
     if !plain_key_type(kind) && length != Some(1) {
@@ -176,6 +150,54 @@ fn map<A: Absorb>(decoder: &mut Decoder<'_>, parent: Path, max_depth: usize, abs
   if repeats_a_plain_key(&entries) {
     return Err(DecodeError::DuplicateKey);
   }
+  Ok(Value::Map(entries))
+}
+
+/// The map next in `decoder`, inside a map key, fed into `absorber`: integer, text and
+/// byte-string keys as they are, and each other key hashed into a [`KeyHasher`] of its own, keyed
+/// by the state `absorber` holds, whose digest `absorber` takes in place of the key.
+///
+/// [`item_of`] calls it in place of [`map`], and it is never inlined, so the hasher and the
+/// digests take no room in the frame of each item around it, the frames a deep value repeats at
+/// each level. The smallest thread stack that decodes the deepest shapes at the depth ceiling, 127
+/// maps alternating with 127 tags, as values or nested as keys, was 1969 KiB in a debug build and
+/// 227 KiB in a release build with this branch inside [`map`], and is 1841 KiB and 147 KiB apart.
+#[inline(never)]
+fn map_in_key<A: Absorb>(
+  decoder: &mut Decoder<'_>,
+  parent: Path,
+  max_depth: usize,
+  absorber: &mut A,
+) -> Result<Value, DecodeError> {
+  let depth = nested(parent, max_depth)?;
+  let length = decoder.map().map_err(|_| DecodeError::Malformed)?;
+  let mut entries = Vec::with_capacity(capacity_for(decoder, length, 2)?);
+  let state = absorber
+    .key_state()
+    .cloned()
+    .expect("item_of calls map_in_key only for an absorber with a key state");
+  absorber.absorb(Token::Map);
+  let mut digests = Vec::with_capacity(entries.capacity());
+  while more(decoder, length, entries.len())? {
+    let kind = decoder.datatype().map_err(|_| DecodeError::Malformed)?;
+    let key = if plain_key_type(kind) {
+      digests.push(0);
+      item_of(decoder, kind, depth, max_depth, absorber)?
+    } else {
+      let mut hasher = KeyHasher::new(&state);
+      let key = item_of(decoder, kind, depth, max_depth, &mut hasher)?;
+      let digest = hasher.finish();
+      absorber.absorb(Token::Key(digest));
+      digests.push(digest);
+      key
+    };
+    let value = item(decoder, depth, max_depth, absorber)?;
+    entries.push((key, value));
+  }
+  if repeats_a_key_of(&entries, &digests) {
+    return Err(DecodeError::DuplicateKey);
+  }
+  absorber.absorb(Token::End(entries.len()));
   Ok(Value::Map(entries))
 }
 
@@ -301,7 +323,14 @@ fn check_at<A: Absorb>(value: &Value, path: Path, max_depth: usize, absorber: &m
       absorber.absorb(Token::End(items.len()));
       Ok(())
     }
-    Value::Map(entries) => check_map(entries, nested(path, max_depth).map_err(too_deep)?, max_depth, absorber),
+    Value::Map(entries) => {
+      let inner = nested(path, max_depth).map_err(too_deep)?;
+      if absorber.key_state().is_some() {
+        check_map_in_key(entries, inner, max_depth, absorber)
+      } else {
+        check_map(entries, inner, max_depth)
+      }
+    }
     Value::Tag(tag, item) if path.tags < max_depth => {
       absorber.absorb(Token::Tag(*tag));
       let inner = Path {
@@ -318,36 +347,9 @@ fn check_at<A: Absorb>(value: &Value, path: Path, max_depth: usize, absorber: &m
   }
 }
 
-/// [`check_at`] of the map `entries` whose items sit at `inner`, as [`map`] reads it: the key of a
-/// map of one entry is checked without hashing.
-fn check_map<A: Absorb>(
-  entries: &[(Value, Value)],
-  inner: Path,
-  max_depth: usize,
-  absorber: &mut A,
-) -> Result<(), EncodeError> {
-  if let Some(state) = absorber.key_state().cloned() {
-    absorber.absorb(Token::Map);
-    let mut digests = Vec::with_capacity(entries.len());
-    for (key, value) in entries {
-      if plain_key(key) {
-        check_at(key, inner, max_depth, absorber)?;
-        digests.push(0);
-      } else {
-        let mut hasher = KeyHasher::new(&state);
-        check_at(key, inner, max_depth, &mut hasher)?;
-        let digest = hasher.finish();
-        absorber.absorb(Token::Key(digest));
-        digests.push(digest);
-      }
-      check_at(value, inner, max_depth, absorber)?;
-    }
-    if repeats_a_key_of(entries, &digests) {
-      return Err(EncodeError::DuplicateKey);
-    }
-    absorber.absorb(Token::End(entries.len()));
-    return Ok(());
-  }
+/// [`check_at`] of the map `entries` whose items sit at `inner`, outside map keys, as [`map`] reads
+/// it: the key of a map of one entry is checked without hashing.
+fn check_map(entries: &[(Value, Value)], inner: Path, max_depth: usize) -> Result<(), EncodeError> {
   for (index, (key, value)) in entries.iter().enumerate() {
     if !plain_key(key) {
       if entries.len() != 1 {
@@ -362,6 +364,44 @@ fn check_map<A: Absorb>(
   } else {
     Ok(())
   }
+}
+
+/// [`check_at`] of the map `entries` whose items sit at `inner`, inside a map key, as
+/// [`map_in_key`] reads it, and apart from [`check_map`] for the same reason: the smallest thread
+/// stack that encodes 127 maps nested as keys alternating with 127 tags was 70 KiB in a release
+/// build and 283 KiB in a debug build with this branch inside [`check_map`], and is 69 KiB and
+/// 268 KiB apart.
+#[inline(never)]
+fn check_map_in_key<A: Absorb>(
+  entries: &[(Value, Value)],
+  inner: Path,
+  max_depth: usize,
+  absorber: &mut A,
+) -> Result<(), EncodeError> {
+  let state = absorber
+    .key_state()
+    .cloned()
+    .expect("check_at calls check_map_in_key only for an absorber with a key state");
+  absorber.absorb(Token::Map);
+  let mut digests = Vec::with_capacity(entries.len());
+  for (key, value) in entries {
+    if plain_key(key) {
+      check_at(key, inner, max_depth, absorber)?;
+      digests.push(0);
+    } else {
+      let mut hasher = KeyHasher::new(&state);
+      check_at(key, inner, max_depth, &mut hasher)?;
+      let digest = hasher.finish();
+      absorber.absorb(Token::Key(digest));
+      digests.push(digest);
+    }
+    check_at(value, inner, max_depth, absorber)?;
+  }
+  if repeats_a_key_of(entries, &digests) {
+    return Err(EncodeError::DuplicateKey);
+  }
+  absorber.absorb(Token::End(entries.len()));
+  Ok(())
 }
 
 /// The rest of [`check_map`] from entry `from`, its first key that is not an integer, text or a
