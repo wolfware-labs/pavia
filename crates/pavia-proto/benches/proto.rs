@@ -4,11 +4,15 @@
 //! (§12.3), `cbor` decoding of small maps whose keys are maps (§12.3), `cbor` decoding and encoding
 //! of maps keyed by large keys (`data/{decode,encode}/cbor_key_{chain,large,near_duplicates}`:
 //! maps nested as keys around a large array, one large array key, and 16 keys that differ only in
-//! their last item; §12.3), and the depth check a server runs on it before sending it (§12.3), a
-//! server session handling the minimal WebSocket HELLO vector (§7.1), the same HELLO with an
-//! unknown key whose value is a map keyed by maps (§5.4.1), and the same HELLO with that key
-//! holding near-duplicate array keys or a chain of maps nested as keys that fills the header
-//! (`session/hello_key_{near_duplicates,chain}`), answering it with WELCOME (§7.2), and answering
+//! their last item; §12.3), `cbor` decoding and encoding of maps keyed by maps at every level of a
+//! key (`data/{decode,encode}/cbor_key_{ladder,ladder_127}`: maps nested as keys, each also keyed by
+//! three two-item arrays, to the default depth and to the ceiling; `data/decode/cbor_key_tree`: a
+//! binary tree of maps keyed by maps; §12.3), and the depth check a server runs on it before
+//! sending it (§12.3), a server session handling the minimal WebSocket HELLO vector (§7.1), the
+//! same HELLO with an unknown key whose value is a map keyed by maps (§5.4.1), and the same HELLO
+//! with that key holding near-duplicate array keys, a chain of maps nested as keys or a ladder of
+//! them that fills the header (`session/hello_key_{near_duplicates,chain,ladder}`), answering it
+//! with WELCOME (§7.2), and answering
 //! the unary CALL vector with RESULT (§8.2, §8.4), taking a CALL tracked as a client stream with its
 //! ITEMs and END (§6.3, §8.3), refusing a CALL beyond `max_calls` (§6.5), ending on the peer's
 //! CLOSE (§7.7, §15.1), session-ID parsing, and validating a session configuration (§16).
@@ -247,6 +251,73 @@ fn data_large_keys(c: &mut Criterion) {
   }
 }
 
+/// `inner` as the key of `levels` maps nested as keys, each map also keyed by `siblings` two-item
+/// arrays `[level, sibling]`, each entry with the value null.
+fn ladder_key(levels: u64, inner: Value, siblings: u64) -> Value {
+  (0..levels).fold(inner, |key, level| {
+    let mut entries = vec![(key, Value::Null)];
+    entries.extend((0..siblings).map(|sibling| {
+      (
+        Value::Array(vec![Value::Unsigned(level), Value::Unsigned(sibling)]),
+        Value::Null,
+      )
+    }));
+    Value::Map(entries)
+  })
+}
+
+/// A binary tree of maps keyed by maps, `levels` deep: each map has two keys, its two subtrees,
+/// and each leaf is a one-item array holding its own number.
+fn tree_key(levels: u32, seed: u64) -> Value {
+  if levels == 0 {
+    return Value::Array(vec![Value::Unsigned(seed)]);
+  }
+  Value::Map(vec![
+    (tree_key(levels - 1, seed * 2), Value::Null),
+    (tree_key(levels - 1, seed * 2 + 1), Value::Null),
+  ])
+}
+
+/// The shapes that put maps keyed by maps at every level of a key: 15 ladder maps around an array
+/// of 65356 integers (depth 16, the default limit), a tree of maps keyed by maps 13 levels deep,
+/// and 126 ladder maps around an array of 63844 integers (depth 127, the ceiling), with the depth
+/// limit each is read with.
+fn keyed_key_shapes() -> [(&'static str, Value, usize, usize, bool); 3] {
+  [
+    ("ladder", ladder_key(15, Value::Array(residues(65_356)), 3), 65_569, 16, true),
+    ("tree", tree_key(13, 0), 57_061, 16, false),
+    (
+      "ladder_127",
+      ladder_key(126, Value::Array(residues(65_356 - 126 * 12)), 3),
+      65_917,
+      data::DEPTH_CEILING,
+      true,
+    ),
+  ]
+}
+
+fn data_keyed_keys(c: &mut Criterion) {
+  for (name, value, length, max_depth, encodes) in keyed_key_shapes() {
+    let limits = DataLimits { max_depth };
+    let mut encoded = Vec::new();
+    data::encode(&value, Codec::Cbor, &mut encoded).expect("the value encodes");
+    assert_eq!(encoded.len(), length, "the input of data/decode/cbor_key_{name}");
+    assert_eq!(data::decode(&encoded, Codec::Cbor, &limits).as_ref(), Ok(&value));
+    c.bench_function(&format!("data/decode/cbor_key_{name}"), |b| {
+      b.iter(|| data::decode(black_box(&encoded), Codec::Cbor, &limits).expect("the bytes decode"));
+    });
+    if encodes {
+      c.bench_function(&format!("data/encode/cbor_key_{name}"), |b| {
+        b.iter(|| {
+          let mut out = Vec::with_capacity(encoded.len());
+          data::encode(black_box(&value), Codec::Cbor, &mut out).expect("the value encodes");
+          out
+        });
+      });
+    }
+  }
+}
+
 fn data_admits(c: &mut Criterion) {
   let value = orders();
   let limits = DataLimits::peer();
@@ -358,10 +429,18 @@ fn session_hello_large_keys(c: &mut Criterion) {
     max_header,
     "the chain fills the header"
   );
+  let unfilled = hello_header_with_key_99(&ladder_key(14, Value::Array(residues(256)), 3)).len() - 256;
+  let ladder = ladder_key(14, Value::Array(residues((max_header - unfilled) as u64)), 3);
+  assert_eq!(
+    hello_header_with_key_99(&ladder).len(),
+    max_header,
+    "the ladder fills the header"
+  );
   let near_duplicates = near_duplicate_keys(16, 960);
   let shapes = [
     ("near_duplicates", near_duplicates.clone(), near_duplicates, 2),
     ("chain", chain, chained_key(13, near_duplicate_keys(2, 8000)), 15),
+    ("ladder", ladder.clone(), ladder, 2),
   ];
   for (name, value, probe, from_end) in shapes {
     let header = hello_header_with_key_99(&value);
@@ -623,6 +702,7 @@ criterion_group!(
   data_decode_map,
   data_decode_map_keys,
   data_large_keys,
+  data_keyed_keys,
   data_admits,
   session_hello,
   session_hello_map_keys,
