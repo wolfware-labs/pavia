@@ -59,7 +59,19 @@
       "oneOf": [
         {"required": ["value"], "anyOf": [{"required": ["cbor"]}, {"required": ["json"]}], "not": {"required": ["error"]}, "properties": {"direction": {"enum": ["both", "decode"]}}},
         {"required": ["error"], "anyOf": [{"required": ["cbor"]}, {"required": ["json"]}], "not": {"required": ["value"]}, "properties": {"direction": {"const": "decode"}}},
-        {"required": ["value", "error"], "not": {"anyOf": [{"required": ["cbor"]}, {"required": ["json"]}]}, "properties": {"direction": {"const": "encode"}}}
+        {
+          "required": ["value", "error"],
+          "not": {"anyOf": [{"required": ["cbor"]}, {"required": ["json"]}]},
+          "properties": {
+            "direction": {"const": "encode"},
+            "error": {
+              "required": ["reason"],
+              "properties": {
+                "reason": {"enum": ["not json", "reserved simple value", "duplicate key", "out of range", "unknown variant", "too deep"]}
+              }
+            }
+          }
+        }
       ],
       "allOf": [
         {
