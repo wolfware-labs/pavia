@@ -258,9 +258,11 @@ fn outside_its_type(ty: &Json, d: &Diag) -> bool {
     "u8" => Some((0, i128::from(u8::MAX))),
     "u16" => Some((0, i128::from(u16::MAX))),
     "u32" => Some((0, i128::from(u32::MAX))),
+    "u64" => Some((0, i128::from(u64::MAX))),
     "i8" => Some((i128::from(i8::MIN), i128::from(i8::MAX))),
     "i16" => Some((i128::from(i16::MIN), i128::from(i16::MAX))),
     "i32" => Some((i128::from(i32::MIN), i128::from(i32::MAX))),
+    "i64" => Some((i128::from(i64::MIN), i128::from(i64::MAX))),
     _ => None,
   };
   match (ty.as_str(), d) {
@@ -399,6 +401,11 @@ fn a_typed_encode_case_whose_value_fits_its_type_fails() {
       ("out of range", Json::from("i8"), "-128".to_owned(), false),
       ("out of range", Json::from("i8"), "-129".to_owned(), true),
       ("out of range", Json::from("u32"), "4294967296".to_owned(), true),
+      ("out of range", Json::from("u64"), "18446744073709551615".to_owned(), false),
+      ("out of range", Json::from("u64"), "-1".to_owned(), true),
+      ("out of range", Json::from("i64"), "-9223372036854775808".to_owned(), false),
+      ("out of range", Json::from("i64"), "-9223372036854775809".to_owned(), true),
+      ("out of range", Json::from("i64"), "9223372036854775808".to_owned(), true),
       ("out of range", Json::from("f32"), "0.5".to_owned(), false),
       ("out of range", Json::from("f32"), "NaN".to_owned(), false),
       ("out of range", Json::from("f32"), "0.1".to_owned(), true),

@@ -171,12 +171,12 @@ fn map(decoder: &mut Decoder<'_>, parent: Path, max_depth: usize) -> Result<Valu
 /// as keys, was 1969 KiB in a debug build and 227 KiB in a release build with this branch inside
 /// [`map`], and 1841 KiB and 147 KiB with it apart. With [`absorbed`] and [`leaf`] no longer forced
 /// inline in debug builds, the debug figure is 1179 KiB. The split costs instructions: with the
-/// same compiler, a release build counted 1.1% to 3.3% more per pass than the build before it on
-/// `data/decode/cbor_key_{near_duplicates,repeated,ladder,ladder_127}`, the median of three counts
-/// each, and 0.3% more on `data/decode/cbor`, whose maps hold no composite key. The figures move
-/// with the compiler; the
-/// test `decodes_data_nested_to_the_depth_ceiling_on_a_two_mib_stack` holds these shapes to a
-/// 2 MiB stack in a debug build.
+/// same compiler, a release build with this branch apart counted 1.1% to 3.3% more per pass than
+/// with it inside [`map`] on `data/decode/cbor_key_{near_duplicates,repeated,ladder,ladder_127}`,
+/// the median of three counts each, and 0.3% more on `data/decode/cbor`, whose maps hold no
+/// composite key. The figures move with the compiler; the test
+/// `decodes_data_nested_to_the_depth_ceiling_on_a_two_mib_stack` holds these shapes to a 2 MiB
+/// stack in a debug build.
 #[inline(never)]
 fn map_in_key<A: Absorb>(
   decoder: &mut Decoder<'_>,

@@ -1,11 +1,11 @@
 //! Every codec vector under `vectors/codecs/` (§17.2), run through the typed codecs: a `both` case
 //! encodes its value to exactly its `cbor` and `json` and decodes both back to the value; a `decode`
 //! case decodes its input to the value, or fails when it carries an `error`; an `encode` case fails
-//! to encode its value in the codec its `error` names.
+//! to encode its value in the codec its `error` names, with the problem its `reason` names.
 
-use pavia_codec::{decode, encode};
+use pavia_codec::{Problem, decode, encode};
 use pavia_contract::schema::{Definition, Enum, Field, Primitive, Struct, Type, Types, Variant};
-use pavia_proto::data::{Codec, DataLimits, Value};
+use pavia_proto::data::{Codec, DataLimits, EncodeError, Value};
 use pavia_vectors::diag::{self, Diag};
 use serde_json::Value as Json;
 
@@ -100,6 +100,7 @@ struct Case {
   cbor: Option<Vec<u8>>,
   json: Option<String>,
   error: Option<Codec>,
+  reason: Option<String>,
 }
 
 fn cases() -> Vec<(Types, Case)> {
@@ -127,6 +128,7 @@ fn cases() -> Vec<(Types, Case)> {
           cbor: case["cbor"].as_str().map(pavia_vectors::hex),
           json: case["json"].as_str().map(str::to_owned),
           error,
+          reason: case["error"]["reason"].as_str().map(str::to_owned),
         },
       ));
     }
@@ -147,11 +149,10 @@ fn runs_every_codec_vector() {
     let bytes = case.cbor.is_some() || case.json.is_some();
     match (case.direction.as_str(), &case.value, case.error) {
       ("encode", Some(value), Some(codec)) if !bytes => {
-        assert!(
-          encode(&case.ty, types, value, codec, &DataLimits::default()).is_err(),
-          "{id}: encoding in {} must fail",
-          codec.name()
-        );
+        let Err(error) = encode(&case.ty, types, value, codec, &DataLimits::default()) else {
+          panic!("{id}: encoding in {} must fail", codec.name());
+        };
+        assert_eq!(encode_reason(error.problem()), case.reason.as_deref(), "{id}: {error}");
         continue;
       }
       ("decode", None, Some(_)) | ("both" | "decode", Some(_), None) if bytes => {}
@@ -181,6 +182,18 @@ fn runs_every_codec_vector() {
       let back = decoded(case, types, codec, &input).unwrap_or_else(|error| panic!("{id}: {} {error}", codec.name()));
       assert!(same(&back, value), "{id}: {} decodes to {back:?}", codec.name());
     }
+  }
+}
+
+fn encode_reason(problem: &Problem) -> Option<&'static str> {
+  match problem {
+    Problem::Encode(EncodeError::NotJson) => Some("not json"),
+    Problem::Encode(EncodeError::ReservedSimpleValue) => Some("reserved simple value"),
+    Problem::Encode(EncodeError::DuplicateKey) => Some("duplicate key"),
+    Problem::OutOfRange(_) => Some("out of range"),
+    Problem::UnknownVariant(_) => Some("unknown variant"),
+    Problem::TooDeep => Some("too deep"),
+    _ => None,
   }
 }
 

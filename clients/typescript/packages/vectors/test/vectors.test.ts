@@ -132,9 +132,11 @@ const INTEGER_RANGES: Readonly<Record<string, readonly [bigint, bigint]>> = {
   u8: [0n, 255n],
   u16: [0n, 65_535n],
   u32: [0n, 4_294_967_295n],
+  u64: [0n, 18_446_744_073_709_551_615n],
   i8: [-128n, 127n],
   i16: [-32_768n, 32_767n],
   i32: [-2_147_483_648n, 2_147_483_647n],
+  i64: [-9_223_372_036_854_775_808n, 9_223_372_036_854_775_807n],
 };
 
 type Types = Record<string, string | Json>;
@@ -229,6 +231,11 @@ describe("encode case checks", () => {
       ["out of range", "i8", "-128", false],
       ["out of range", "i8", "-129", true],
       ["out of range", "u32", "4294967296", true],
+      ["out of range", "u64", "18446744073709551615", false],
+      ["out of range", "u64", "-1", true],
+      ["out of range", "i64", "-9223372036854775808", false],
+      ["out of range", "i64", "-9223372036854775809", true],
+      ["out of range", "i64", "9223372036854775808", true],
       ["out of range", "f32", "0.5", false],
       ["out of range", "f32", "NaN", false],
       ["out of range", "f32", "0.1", true],
