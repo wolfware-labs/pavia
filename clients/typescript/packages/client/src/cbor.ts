@@ -787,10 +787,10 @@ function isPlainKey(key: CborItem): boolean {
 /**
  * Whether two keys of `entries`, all integers, text or byte strings, are one key. A map of up to
  * {@link PAIRWISE_KEYS} entries compares each pair in place, with no allocation; a larger one goes
- * through {@link repeatsKey}. Each key's kind and value are read once, outside the loop over the
- * keys before it, and values compare before kinds: with node 24, that cut the instructions per pass
- * of `data/decode/cbor_orders` by 0.8% and of `data/decode/cbor_orders_typed` by 0.9%, against
- * comparing the kinds of each pair first in a function of its own.
+ * through {@link repeatsKey}. Each key's kind and value are read once before the loop that compares
+ * it with the keys before it, and values compare before kinds: with node 24, that cut the
+ * instructions per pass of `data/decode/cbor_orders` by 0.8% and of `data/decode/cbor_orders_typed`
+ * by 0.9%, against comparing the kinds of each pair first in a function of its own.
  */
 function repeatsPlainKey(entries: CborMap): boolean {
   if (entries.length > PAIRWISE_KEYS) return repeatsKey(entries, []);
