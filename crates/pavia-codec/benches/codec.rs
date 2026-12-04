@@ -1,6 +1,6 @@
 //! Benchmarks of the public API: encoding a typed struct that holds an `any` value and a list of
-//! timestamps in both data-section codecs (§12.3), through the depth check before writing and, in
-//! `json`, the check that the `any` value has a JSON form, and decoding it from `cbor`.
+//! timestamps in both data-section codecs (§12.3), through the walk that counts its depth and
+//! checks the `any` value in that codec, and decoding it from `cbor`.
 
 use std::hint::black_box;
 

@@ -438,22 +438,46 @@ const MAX_MILLIS: i128 = 253_402_300_799_999;
 /// (RFC 8949 §5.6). In either codec, `out of range` is a value outside its type and `unknown
 /// variant` a variant name its enum does not declare. `too deep` is, in `cbor`, arrays and maps
 /// nested past 16 or more than 16 tags along a path, and in `json` arrays and maps nested past 16
-/// outside every tag: a tag has no json form, so the encoder stops at it with `not json`.
+/// outside every tag: a tag has no json form, so the encoder stops at it with `not json`. The value
+/// has none of the other problems [`ENCODE_REASONS`] names, since an encoder may report any one of
+/// a value's problems (§12.3).
 fn assert_no_form(codec: &str, reason: Option<&str>, ty: &Json, text: &str, types: &serde_json::Map<String, Json>, ctx: &str) {
+  let d = diag::parse(text).unwrap_or_else(|e| panic!("{ctx}: {e} in {text:?}"));
+  for other in ENCODE_REASONS {
+    if Some(other) != reason && refused_for(codec, other, ty, &d, types) == Some(true) {
+      panic!("{ctx}: the value is also {other} in {codec}");
+    }
+  }
   if (codec, reason) == ("json", Some("not json")) {
     return assert_no_json_form(ty, text, types, ctx);
   }
-  let d = diag::parse(text).unwrap_or_else(|e| panic!("{ctx}: {e} in {text:?}"));
-  let holds = match (codec, reason) {
-    ("cbor", Some("reserved simple value")) => holds_simple_without_cbor_form(&d),
-    ("cbor", Some("duplicate key")) => holds_duplicate_key(&d),
-    (_, Some("out of range")) => outside_its_type(resolved(ty, types), &d),
-    (_, Some("unknown variant")) => names_an_undeclared_variant(resolved(ty, types), &d),
-    ("json", Some("too deep")) => depth_outside_tags(&d) > DATA_DEPTH,
-    (_, Some("too deep")) => nests_past(&d, DATA_DEPTH),
-    _ => panic!("{ctx}: unknown {codec} encode reason {reason:?}"),
-  };
+  let holds = reason
+    .and_then(|reason| refused_for(codec, reason, ty, &d, types))
+    .unwrap_or_else(|| panic!("{ctx}: unknown {codec} encode reason {reason:?}"));
   assert!(holds, "{ctx}: the value has a {codec} form");
+}
+
+/// The reasons of an `encode` case that the oracle judges on the value, every one but `not json`.
+const ENCODE_REASONS: [&str; 5] = [
+  "reserved simple value",
+  "duplicate key",
+  "out of range",
+  "unknown variant",
+  "too deep",
+];
+
+/// Whether `d`, of type `ty`, has the problem `reason` names in `codec`, or `None` when `reason` is
+/// not an `encode` reason of `codec` that [`assert_no_form`] judges on the value.
+fn refused_for(codec: &str, reason: &str, ty: &Json, d: &Diag, types: &serde_json::Map<String, Json>) -> Option<bool> {
+  Some(match (codec, reason) {
+    ("cbor", "reserved simple value") => holds_simple_without_cbor_form(d),
+    ("cbor", "duplicate key") => holds_duplicate_key(d),
+    (_, "out of range") => outside_its_type(resolved(ty, types), d),
+    (_, "unknown variant") => names_an_undeclared_variant(resolved(ty, types), d),
+    ("json", "too deep") => depth_outside_tags(d) > DATA_DEPTH,
+    (_, "too deep") => nests_past(d, DATA_DEPTH),
+    _ => return None,
+  })
 }
 
 /// `ty` with every `ref` and `alias` followed.
@@ -594,6 +618,20 @@ fn a_cbor_encode_case_whose_value_has_a_cbor_form_fails() {
   }
   assert_no_cbor_form("reserved simple value", "[1, {2: 32(simple(20))}]");
   assert_no_cbor_form("duplicate key", "[1, {2: 32({[3]: 1, [3]: 2})}]");
+}
+
+#[test]
+fn an_encode_case_whose_value_has_a_second_problem_fails() {
+  let deep = |item: &str| format!("{}{item}{}", "[".repeat(17), "]".repeat(17));
+  for (reason, text) in [
+    ("too deep", deep("simple(20)")),
+    ("reserved simple value", deep("simple(20)")),
+    ("duplicate key", deep("{\"a\": 1, \"a\": 2}")),
+    ("reserved simple value", "{\"a\": simple(20), \"a\": 2}".to_owned()),
+  ] {
+    let taken = std::panic::catch_unwind(|| assert_no_cbor_form(reason, &text));
+    assert!(taken.is_err(), "{text} passes as a value with one problem for {reason}");
+  }
 }
 
 fn assert_no_cbor_form(reason: &str, text: &str) {

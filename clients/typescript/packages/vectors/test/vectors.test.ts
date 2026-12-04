@@ -292,6 +292,11 @@ describe("codec vectors", () => {
         const value = parse(c.value as string);
         const { codec, reason } = c.error as Json;
         expect(["cbor", "json"], "unknown encode codec").toContain(codec);
+        for (const [other, refusal] of Object.entries(ENCODE_REFUSALS)) {
+          if (other === reason || !refusal.codecs.includes(codec as string)) continue;
+          const also = refusal.holds(value, c.type as string | Json, types, codec as string);
+          expect(also, `the value is also ${other} in ${codec}`).toBe(false);
+        }
         if (codec === "json" && reason === "not json") {
           const written = () => render(c.type as string | Json, value, types);
           expect(written, "json oracle writes a value with no json form").toThrow();

@@ -48,8 +48,9 @@ impl DataLimits {
   }
 
   /// Whether a decoder with these limits accepts `value`: it nests at most `max_depth` deep and no
-  /// path from its root holds more than `max_depth` tags, the rules [`decode`] applies. An encoder
-  /// checks this to refuse a value that every receiver would refuse.
+  /// path from its root holds more than `max_depth` tags, the rules [`decode`] applies. [`encode`]
+  /// and [`check`] refuse every value [`peer`](Self::peer) does not admit, in the walk that checks
+  /// the value's form, so an encoder needs no separate call to this.
   #[must_use]
   pub fn admits(&self, value: &Value) -> bool {
     self.admits_under(value, 0, 0)
