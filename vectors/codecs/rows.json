@@ -654,6 +654,50 @@
       "cbor": "f7"
     },
     {
+      "id": "any-undefined-in-a-list",
+      "spec": [
+        "12.3"
+      ],
+      "note": "any holding a list that holds undefined: cbor writes it in one byte inside the array, and it has no json form.",
+      "type": "any",
+      "direction": "both",
+      "value": "[undefined]",
+      "cbor": "81 f7"
+    },
+    {
+      "id": "any-undefined-in-a-map",
+      "spec": [
+        "12.3"
+      ],
+      "note": "any holding a map whose value is undefined: cbor writes it in one byte after the key, and it has no json form.",
+      "type": "any",
+      "direction": "both",
+      "value": "{\"x\": undefined}",
+      "cbor": "a1 61 78 f7"
+    },
+    {
+      "id": "any-simple-values-in-a-list",
+      "spec": [
+        "12.3"
+      ],
+      "note": "any holding a list of simple values 16 and 255, one below the reserved range 20 to 31 and one above it: one byte for 16 and two for 255, and no json form.",
+      "type": "any",
+      "direction": "both",
+      "value": "[simple(16), simple(255)]",
+      "cbor": "82 f0 f8 ff"
+    },
+    {
+      "id": "any-undefined-in-an-indefinite-list",
+      "spec": [
+        "12.3"
+      ],
+      "note": "any holding undefined in an indefinite-length array, a valid encoding decoders accept; encoders write 81 f7.",
+      "type": "any",
+      "direction": "decode",
+      "value": "[undefined]",
+      "cbor": "9f f7 ff"
+    },
+    {
       "id": "depth-16-decodes",
       "spec": [
         "12.3",

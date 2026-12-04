@@ -181,9 +181,15 @@ fn codec_vectors_match_their_cbor_and_json() {
         _ => panic!("{ctx}: unknown case shape"),
       }
       let text = str_field(case, "value");
-      if let Some(simple) = simple_bytes(&diag::parse(text).unwrap_or_else(|e| panic!("{ctx}: {e} in {text:?}"))) {
+      let d = diag::parse(text).unwrap_or_else(|e| panic!("{ctx}: {e} in {text:?}"));
+      if let Some(written) = simple_bytes(&d) {
         assert!(!has("json"), "{ctx}: a simple value or undefined has no json form");
-        assert_eq!(hex(str_field(case, "cbor")), simple, "{ctx}: cbor is not the simple value");
+        let bytes = hex(str_field(case, "cbor"));
+        if case["direction"] == "both" {
+          assert_eq!(written, bytes, "{ctx}: value does not encode to cbor");
+        }
+        assert_eq!(item_end(&bytes, 0), bytes.len(), "{ctx}: cbor is not one item");
+        assert!(decodes_to(&bytes, 0, &d), "{ctx}: cbor does not decode to value");
         continue;
       }
       let expected = plain(text, &ctx);
@@ -207,14 +213,127 @@ fn codec_vectors_match_their_cbor_and_json() {
   assert!(!cases.is_empty());
 }
 
-/// The one encoding of a lone simple value or `undefined`, which `ciborium` has no form for: a
-/// major type 7 head (RFC 8949 §3.3), with `undefined` as simple value 23. Any other item, and a
-/// simple value from 20 to 31, which has no form of its own, is `None`.
+/// The one encoding of a value that holds a simple value or `undefined` at any depth, which
+/// `ciborium` has no form for: their major type 7 heads (RFC 8949 §3.3, `undefined` is simple value
+/// 23) and the heads of the arrays, maps and tags around them are written here, and every other
+/// item by `ciborium`. `None` for a value that holds neither, which `ciborium` writes whole.
 fn simple_bytes(d: &Diag) -> Option<Vec<u8>> {
+  if !holds_simple(d) {
+    return None;
+  }
+  let mut out = Vec::new();
+  write_holding_simple(d, &mut out);
+  Some(out)
+}
+
+/// Whether `d` holds a simple value or `undefined` at any depth.
+fn holds_simple(d: &Diag) -> bool {
   match d {
-    Diag::Undefined => Some(cbor_head_bytes(7, 23)),
-    Diag::Simple(n) if !(20..=31).contains(n) => Some(cbor_head_bytes(7, u64::from(*n))),
-    _ => None,
+    Diag::Simple(_) | Diag::Undefined => true,
+    Diag::Array(items) => items.iter().any(holds_simple),
+    Diag::Map { entries, .. } => entries.iter().any(|(k, v)| holds_simple(k) || holds_simple(v)),
+    Diag::Tag(_, inner) => holds_simple(inner),
+    _ => false,
+  }
+}
+
+/// Appends `d` to `out` as [`simple_bytes`] writes it. A simple value from 20 to 31 has no form of
+/// its own (20 to 23 are false, true, null and undefined, and 24 to 31 are reserved).
+fn write_holding_simple(d: &Diag, out: &mut Vec<u8>) {
+  match d {
+    Diag::Undefined => out.extend(cbor_head_bytes(7, 23)),
+    Diag::Simple(n) if (20..=31).contains(n) => panic!("simple({n}) has no cbor form"),
+    Diag::Simple(n) => out.extend(cbor_head_bytes(7, u64::from(*n))),
+    Diag::Array(items) => {
+      out.extend(cbor_head_bytes(4, items.len() as u64));
+      items.iter().for_each(|item| write_holding_simple(item, out));
+    }
+    Diag::Map { entries, .. } => {
+      out.extend(cbor_head_bytes(5, entries.len() as u64));
+      for (key, value) in entries {
+        write_holding_simple(key, out);
+        write_holding_simple(value, out);
+      }
+    }
+    Diag::Tag(tag, inner) => {
+      out.extend(cbor_head_bytes(6, *tag));
+      write_holding_simple(inner, out);
+    }
+    other => out.extend(encode(&other.to_cbor().unwrap_or_else(|e| panic!("{e}")))),
+  }
+}
+
+/// The argument of the item head at `pos` in `bytes` and the position after the head; 0 for an
+/// indefinite length.
+fn head_argument(bytes: &[u8], pos: usize) -> (u64, usize) {
+  let width = match bytes[pos] & 0x1f {
+    info @ 0..=23 => return (u64::from(info), pos + 1),
+    24 => 1,
+    25 => 2,
+    26 => 4,
+    27 => 8,
+    _ => return (0, pos + 1),
+  };
+  let argument = bytes[pos + 1..pos + 1 + width]
+    .iter()
+    .fold(0, |n, byte| (n << 8) | u64::from(*byte));
+  (argument, pos + 1 + width)
+}
+
+/// Where each item inside the array, map or tag at `pos` starts, in any valid encoding, indefinite
+/// lengths included, and where the container ends.
+fn children(bytes: &[u8], pos: usize) -> (Vec<usize>, usize) {
+  let (argument, mut at) = head_argument(bytes, pos);
+  let count = match bytes[pos] >> 5 {
+    _ if bytes[pos] & 0x1f == 31 => None,
+    4 => Some(argument),
+    5 => Some(argument * 2),
+    6 => Some(1),
+    _ => Some(0),
+  };
+  let mut starts = Vec::new();
+  while count.map_or_else(|| bytes[at] != 0xff, |count| starts.len() as u64 != count) {
+    starts.push(at);
+    at = item_end(bytes, at);
+  }
+  (starts, if count.is_none() { at + 1 } else { at })
+}
+
+/// The end of the CBOR item at `pos` in `bytes`, in any valid encoding.
+fn item_end(bytes: &[u8], pos: usize) -> usize {
+  let (argument, at) = head_argument(bytes, pos);
+  match (bytes[pos] >> 5, bytes[pos] & 0x1f) {
+    (2..=6, 31) | (4..=6, _) => children(bytes, pos).1,
+    (2 | 3, _) => at + argument as usize,
+    _ => at,
+  }
+}
+
+/// Whether the CBOR item at `pos` in `bytes` decodes to `expected`, a value [`simple_bytes`]
+/// writes: simple values, `undefined` and the arrays, maps and tags around them are read here, map
+/// entries in any order, and every other item by `ciborium`.
+fn decodes_to(bytes: &[u8], pos: usize, expected: &Diag) -> bool {
+  if !holds_simple(expected) {
+    let value = expected.to_cbor().unwrap_or_else(|e| panic!("{e}"));
+    return same(&decode(&bytes[pos..item_end(bytes, pos)]), &value);
+  }
+  let (starts, _) = children(bytes, pos);
+  match (bytes[pos] >> 5, expected) {
+    (7, Diag::Undefined) => bytes[pos] == 0xf7,
+    (7, Diag::Simple(n)) => bytes[pos..item_end(bytes, pos)] == cbor_head_bytes(7, u64::from(*n)),
+    (6, Diag::Tag(tag, inner)) => head_argument(bytes, pos).0 == *tag && decodes_to(bytes, starts[0], inner),
+    (4, Diag::Array(items)) => {
+      starts.len() == items.len() && starts.iter().zip(items).all(|(at, item)| decodes_to(bytes, *at, item))
+    }
+    (5, Diag::Map { entries, .. }) => {
+      starts.len() == entries.len() * 2
+        && entries.iter().all(|(key, value)| {
+          starts
+            .chunks(2)
+            .any(|pair| decodes_to(bytes, pair[0], key) && decodes_to(bytes, pair[1], value))
+        })
+    }
+    _ => false,
   }
 }
 
