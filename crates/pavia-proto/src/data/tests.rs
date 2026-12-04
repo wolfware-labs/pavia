@@ -591,6 +591,38 @@ fn refuses_to_write_a_cbor_map_with_two_keys_of_one_encoding() {
 }
 
 #[test]
+fn tells_two_text_or_byte_keys_apart_by_their_length_and_every_byte() {
+  for (first, second, same) in [
+    ("ab", "ac", false),
+    ("ab", "cb", false),
+    ("a", "ab", false),
+    ("", "", true),
+    ("a", "a", true),
+    ("a", "b", false),
+    ("abc", "abc", true),
+  ] {
+    for (a, b) in [
+      (text(first), text(second)),
+      (Value::Bytes(first.into()), Value::Bytes(second.into())),
+    ] {
+      let mut written = vec![0xa2];
+      for key in [&a, &b] {
+        written.extend(encoded(key, Codec::Cbor));
+        written.push(0xf6);
+      }
+      let map = Value::Map(vec![(a, Value::Null), (b, Value::Null)]);
+      let (checked, decoded) = if same {
+        (Err(EncodeError::DuplicateKey), Err(DecodeError::DuplicateKey))
+      } else {
+        (Ok(()), Ok(map.clone()))
+      };
+      assert_eq!(check(&map, Codec::Cbor), checked, "{map:?}");
+      assert_eq!(decode(&written, Codec::Cbor), decoded, "{map:?}");
+    }
+  }
+}
+
+#[test]
 fn refuses_values_a_codec_cannot_carry() {
   for value in [
     Value::Bytes(vec![1]),
