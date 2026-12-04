@@ -585,6 +585,13 @@ mod tests {
   }
 
   #[test]
+  fn rejects_indefinite_bytes_under_unknown_key() {
+    let content = header_with_unknown_key_value(&[0x5f, 0x41, 0x00, 0xff]);
+    let result = decode(&content, &HeaderLimits::default());
+    assert_matches!(result, Err(DecodeError::IndefiniteLength));
+  }
+
+  #[test]
   fn rejects_indefinite_item_under_unknown_key() {
     let content = header_with_unknown_key_value(&[0x9f, 0xff]);
     let result = decode(&content, &HeaderLimits::default());
@@ -1061,6 +1068,13 @@ mod tests {
   fn accepts_simple_value_followed_by_another_entry() {
     let result = decode(&[0xa2, 0x19, 0x13, 0x88, 0xe0, 0x01, 0x00], &HeaderLimits::default());
     assert_matches!(result, Ok(Some(_)));
+  }
+
+  #[test]
+  fn rejects_simple_value_31_in_its_invalid_two_byte_encoding() {
+    let content = header_with_unknown_key_value(&[0xf8, 0x1f]);
+    let result = decode(&content, &HeaderLimits::default());
+    assert_matches!(result, Err(DecodeError::Malformed));
   }
 
   #[test]

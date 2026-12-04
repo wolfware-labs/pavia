@@ -171,6 +171,7 @@ fn rejects_cbor_that_is_not_exactly_one_item() {
     ("ff", DecodeError::Malformed),
     ("9f 01", DecodeError::Malformed),
     ("f8 18", DecodeError::Malformed),
+    ("f8 1f", DecodeError::Malformed),
     ("1c", DecodeError::Malformed),
     ("9b ff ff ff ff ff ff ff ff", DecodeError::Malformed),
     ("83 01 02", DecodeError::Malformed),
