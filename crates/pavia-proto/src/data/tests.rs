@@ -661,6 +661,12 @@ fn hashes_every_byte_of_a_string_longer_than_the_key_hasher_gathers() {
       after_five(text(near(60, 'a'))),
       true,
     ),
+    (
+      "a null after a full buffer",
+      Value::Array(vec![text(near(61, 'a')), Value::Null]),
+      Value::Array(vec![text(near(61, 'a')), Value::Undefined]),
+      false,
+    ),
   ] {
     let written = map_written(&[encoded(&first, Codec::Cbor), encoded(&second, Codec::Cbor)]);
     let absorbed = items(&first) + items(&second);
