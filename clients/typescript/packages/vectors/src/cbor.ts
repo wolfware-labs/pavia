@@ -111,7 +111,9 @@ function write(w: Writer, d: Diag): void {
       return w.push(0xf7);
     case "simple":
       if (d.value >= 20 && d.value <= 31) {
-        throw new Error(`simple(${d.value}) has no cbor form: 20 to 23 are false, true, null and undefined, 24 to 31 are reserved`);
+        throw new Error(
+          `simple(${d.value}) has no cbor form: 20 to 23 are false, true, null and undefined, 24 to 31 are reserved`,
+        );
       }
       return d.value < 24 ? w.push(0xe0 | d.value) : w.push(0xf8, d.value);
     case "float":

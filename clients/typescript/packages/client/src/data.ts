@@ -550,10 +550,6 @@ class CborEncoder {
   }
 }
 
-function checkTagRun(tags: number, maxDepth: number): void {
-  if (tags > maxDepth) throw encodeFailure("too_deep", `a path of ${tags} tags is more than ${maxDepth}`);
-}
-
 /**
  * `value` as a {@link CborItem}, checking the fields its `kind` needs, so that an item built at run
  * time with a field missing or of the wrong type is an {@link EncodeError} instead of a `TypeError`
@@ -585,9 +581,11 @@ function checkItemDepth(value: unknown, depth: number, maxDepth: number, tags = 
       }
       return;
     }
-    case "tag":
-      checkTagRun(tags + 1, maxDepth);
-      return checkItemDepth(item.item, depth, maxDepth, tags + 1);
+    case "tag": {
+      const run = tags + 1;
+      if (run > maxDepth) throw encodeFailure("too_deep", `a path of ${run} tags is more than ${maxDepth}`);
+      return checkItemDepth(item.item, depth, maxDepth, run);
+    }
     default:
       return;
   }
