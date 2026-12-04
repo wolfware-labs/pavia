@@ -527,13 +527,11 @@ class CborEncoder {
         return out.bytes(value);
       case "timestamp": {
         const millis = millisOf(value);
-        checkTagRun(1, this.maxDepth);
         writeHead(out, TAG, TIMESTAMP_TAG);
         return writeCborItem(out, epochSeconds(millis));
       }
       case "uuid": {
         const bytes = uuidBytesOf(value);
-        checkTagRun(1, this.maxDepth);
         writeHead(out, TAG, UUID_TAG);
         writeHead(out, BYTES, 16n);
         return out.bytes(bytes);
