@@ -352,11 +352,8 @@ impl Parser<'_> {
   }
 
   fn simple(&mut self) -> Result<Diag, ParseError> {
-    self.pos += "simple(".len();
-    let start = self.pos;
-    while matches!(self.peek(), Some(b'0'..=b'9')) {
-      self.pos += 1;
-    }
+    let start = self.pos + "simple(".len();
+    self.pos = start + self.src[start..].iter().take_while(|byte| byte.is_ascii_digit()).count();
     let digits = std::str::from_utf8(&self.src[start..self.pos]).expect("ASCII");
     let n = digits.parse().map_err(|_| self.err("simple value is 0 to 255"))?;
     if (24..=31).contains(&n) {
