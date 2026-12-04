@@ -1,0 +1,16 @@
+{
+  "$schema": "../codecs.schema.json",
+  "group": "broken",
+  "note": "Deliberately invalid fixture: a json encode case names a reason that holds only in cbor. CI checks that schema validation rejects it.",
+  "cases": [
+    {
+      "id": "encode-json-reserved-simple-value",
+      "spec": ["12.3"],
+      "note": "a json encode case whose reason is reserved simple value",
+      "type": "any",
+      "direction": "encode",
+      "error": {"codec": "json", "reason": "reserved simple value"},
+      "value": "simple(24)"
+    }
+  ]
+}

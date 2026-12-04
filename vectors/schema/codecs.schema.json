@@ -85,6 +85,14 @@
         {
           "if": {"required": ["error"], "properties": {"direction": {"const": "decode"}, "error": {"properties": {"codec": {"const": "json"}}}}},
           "then": {"required": ["json"]}
+        },
+        {
+          "if": {"required": ["error"], "properties": {"direction": {"const": "encode"}, "error": {"properties": {"codec": {"const": "cbor"}}}}},
+          "then": {"properties": {"error": {"properties": {"reason": {"not": {"const": "not json"}}}}}}
+        },
+        {
+          "if": {"required": ["error"], "properties": {"direction": {"const": "encode"}, "error": {"properties": {"codec": {"const": "json"}}}}},
+          "then": {"properties": {"error": {"properties": {"reason": {"not": {"enum": ["reserved simple value", "duplicate key"]}}}}}}
         }
       ],
       "if": {"required": ["normalizes"]},
