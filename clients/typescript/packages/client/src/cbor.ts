@@ -91,8 +91,14 @@ export function depthLimit(maxDepth: number): number {
   return Math.min(maxDepth, DEPTH_CEILING);
 }
 
+/**
+ * The largest header every receiver reads (spec 5.4.1), which a sender checks against. A constant
+ * of its own, so that a change to {@link DEFAULT_HEADER_LIMITS} cannot lift the sender's check.
+ */
+export const PEER_HEADER_SIZE = 16_384;
+
 /** The defaults of spec 5.4.1: 16 KiB and depth 16. */
-export const DEFAULT_HEADER_LIMITS: HeaderLimits = { maxSize: 16_384, maxDepth: 16 };
+export const DEFAULT_HEADER_LIMITS: HeaderLimits = { maxSize: PEER_HEADER_SIZE, maxDepth: 16 };
 
 const UNSIGNED = 0;
 const NEGATIVE = 1;

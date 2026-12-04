@@ -429,6 +429,26 @@ describe("typed codec", () => {
     expect(encodeError(() => encodeData(type, TYPES, value, "cbor", { maxDepth: 17 })).kind).toBe("too_deep");
   });
 
+  it("checks against 16 even when the exported default limits are changed", () => {
+    let type: ContractType = "u8";
+    let value: unknown = 1;
+    for (let i = 0; i < 17; i++) {
+      type = { list: type };
+      value = [value];
+    }
+    const defaults = DEFAULT_DATA_LIMITS as { maxDepth: number };
+    for (const changed of [Number.NaN, Number.POSITIVE_INFINITY, 1e9]) {
+      defaults.maxDepth = changed;
+      try {
+        for (const codec of ["cbor", "json"] as const) {
+          expect(encodeError(() => encodeData(type, TYPES, value, codec)).kind, `${changed} ${codec}`).toBe("too_deep");
+        }
+      } finally {
+        defaults.maxDepth = 16;
+      }
+    }
+  });
+
   it("writes timestamps as whole seconds or the narrowest float that keeps the milliseconds", () => {
     expect(hex(encodeData("timestamp", TYPES, new Date(-127_938), "cbor"))).toBe("c1 fa c2 ff e0 42");
     expect(hex(encodeData("timestamp", TYPES, new Date(500), "cbor"))).toBe("c1 f9 38 00");

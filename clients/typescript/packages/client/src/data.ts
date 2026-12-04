@@ -52,10 +52,16 @@ export interface DataLimits {
 }
 
 /**
+ * The depth every receiver accepts (spec 12.3), which {@link encodeData} checks every value
+ * against. A constant of its own, so that a change to {@link DEFAULT_DATA_LIMITS} cannot lift it.
+ */
+const PEER_DEPTH = 16;
+
+/**
  * The default of spec 12.3: depth 16, as for headers. Every receiver accepts it, and
  * {@link encodeData} checks every value against it.
  */
-export const DEFAULT_DATA_LIMITS: DataLimits = { maxDepth: 16 };
+export const DEFAULT_DATA_LIMITS: DataLimits = { maxDepth: PEER_DEPTH };
 
 const TIMESTAMP_TAG = 1n;
 const UUID_TAG = 37n;
@@ -92,15 +98,14 @@ const INTEGER_RANGE: Readonly<Partial<Record<Primitive, readonly [bigint, bigint
  * a decoder's path is in the data section, with each field by its wire name (`$.sent_at`).
  */
 export function encodeData(type: ContractType, types: Types, value: unknown, codec: Codec): Uint8Array {
-  const maxDepth = DEFAULT_DATA_LIMITS.maxDepth;
   try {
     if (codec === "cbor") {
       const out = new ByteWriter();
-      new CborEncoder(types, maxDepth).write(out, type, value, 0);
+      new CborEncoder(types, PEER_DEPTH).write(out, type, value, 0);
       return out.finish();
     }
     const out = new JsonText();
-    new JsonEncoder(types, maxDepth).write(out, type, value, 0);
+    new JsonEncoder(types, PEER_DEPTH).write(out, type, value, 0);
     return utf8Of(out.text);
   } catch (error) {
     if (error instanceof UnknownType) throw new EncodeError("unknown_type", error.message, error.path);

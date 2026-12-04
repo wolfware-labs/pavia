@@ -5,6 +5,7 @@ import {
   ClientSession,
   CloseCode,
   closeReason,
+  DEFAULT_HEADER_LIMITS,
   decodeFrame,
   type Frame,
   type SessionOptions,
@@ -922,5 +923,19 @@ describe("client session", () => {
     expect(sent(drain(huge))).toHaveLength(1);
     const meta = new Map([["k", "x".repeat(17_000)]]);
     expect(encodeError(() => huge.send(2, { type: "END", meta } as Frame, 20)).kind).toBe("frame_too_large");
+  });
+
+  it("holds sent headers to 16 KiB even when the exported default header limits are changed", () => {
+    const defaults = DEFAULT_HEADER_LIMITS as { maxSize: number };
+    const big = { type: "CANCEL", msg: "x".repeat(17_000) } as Frame;
+    for (const changed of [Number.NaN, Number.POSITIVE_INFINITY, 1e9]) {
+      const session = established();
+      defaults.maxSize = changed;
+      try {
+        expect(encodeError(() => session.open(big, 20)).kind, `${changed}`).toBe("frame_too_large");
+      } finally {
+        defaults.maxSize = 16_384;
+      }
+    }
   });
 });
