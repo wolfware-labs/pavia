@@ -436,11 +436,10 @@ const MAX_MILLIS: i128 = 253_402_300_799_999;
 /// 20 to 31, which has no CBOR form of its own (20 to 23 are false, true, null and undefined, and 24
 /// to 31 are reserved), and `duplicate key` a map with one key twice, which no CBOR encoder writes
 /// (RFC 8949 §5.6). In either codec, `out of range` is a value outside its type and `unknown
-/// variant` a variant name its enum does not declare. `too deep` is, in `cbor`, arrays and maps
-/// nested past 16 or more than 16 tags along a path, and in `json` arrays and maps nested past 16
-/// outside every tag: a tag has no json form, so the encoder stops at it with `not json`. The value
-/// has none of the other problems [`ENCODE_REASONS`] names, since an encoder may report any one of
-/// a value's problems (§12.3).
+/// variant` a variant name its enum does not declare. `too deep` is, in either codec, arrays and
+/// maps nested past 16 or more than 16 tags along a path, though a json encoder stops at the first
+/// tag with `not json`. The value has none of the other problems [`ENCODE_REASONS`] names, since an
+/// encoder may report any one of a value's problems (§12.3).
 fn assert_no_form(codec: &str, reason: Option<&str>, ty: &Json, text: &str, types: &serde_json::Map<String, Json>, ctx: &str) {
   let d = diag::parse(text).unwrap_or_else(|e| panic!("{ctx}: {e} in {text:?}"));
   for other in ENCODE_REASONS {
@@ -474,7 +473,6 @@ fn refused_for(codec: &str, reason: &str, ty: &Json, d: &Diag, types: &serde_jso
     ("cbor", "duplicate key") => holds_duplicate_key(d),
     (_, "out of range") => outside_its_type(resolved(ty, types), d),
     (_, "unknown variant") => names_an_undeclared_variant(resolved(ty, types), d),
-    ("json", "too deep") => depth_outside_tags(d) > DATA_DEPTH,
     (_, "too deep") => nests_past(d, DATA_DEPTH),
     _ => return None,
   })
@@ -634,6 +632,20 @@ fn an_encode_case_whose_value_has_a_second_problem_fails() {
   }
 }
 
+#[test]
+fn a_not_json_case_whose_value_is_also_too_deep_inside_a_tag_fails() {
+  let deep = |levels: usize| format!("{}1{}", "[".repeat(levels), "]".repeat(levels));
+  let tags = |count: usize, item: &str| format!("{}{item}{}", "1(".repeat(count), ")".repeat(count));
+  let types = serde_json::Map::new();
+  for text in [tags(17, "0"), tags(1, &deep(17))] {
+    let taken = std::panic::catch_unwind(|| assert_no_form("json", Some("not json"), &Json::from("any"), &text, &types, &text));
+    assert!(taken.is_err(), "{text} passes as a json value with one problem");
+  }
+  for text in [tags(16, "0"), tags(1, &deep(16))] {
+    assert_no_form("json", Some("not json"), &Json::from("any"), &text, &types, &text);
+  }
+}
+
 fn assert_no_cbor_form(reason: &str, text: &str) {
   assert_no_form("cbor", Some(reason), &Json::from("any"), text, &serde_json::Map::new(), text);
 }
@@ -691,8 +703,8 @@ fn a_typed_encode_case_whose_value_fits_its_type_fails() {
       ("too deep", Json::from("any"), deep(16), false),
       ("too deep", Json::from("any"), deep(17), true),
       ("too deep", Json::from("any"), tags(16), false),
-      ("too deep", Json::from("any"), tags(17), codec == "cbor"),
-      ("too deep", Json::from("any"), format!("1({})", deep(17)), codec == "cbor"),
+      ("too deep", Json::from("any"), tags(17), true),
+      ("too deep", Json::from("any"), format!("1({})", deep(17)), true),
       (
         "too deep",
         Json::from("any"),
@@ -1271,22 +1283,6 @@ fn depth(d: &Diag) -> usize {
     Diag::Map { entries, .. } => 1 + entries.iter().map(|(k, v)| depth(k).max(depth(v))).max().unwrap_or(0),
     Diag::Array(items) => 1 + items.iter().map(depth).max().unwrap_or(0),
     Diag::Tag(_, inner) => depth(inner),
-    _ => 0,
-  }
-}
-
-/// How deep `d` nests in arrays and maps as the `json` encoder counts it: a tag has no json form,
-/// so the encoder stops at it and nothing inside a tag counts (§12.3).
-fn depth_outside_tags(d: &Diag) -> usize {
-  match d {
-    Diag::Map { entries, .. } => {
-      1 + entries
-        .iter()
-        .map(|(k, v)| depth_outside_tags(k).max(depth_outside_tags(v)))
-        .max()
-        .unwrap_or(0)
-    }
-    Diag::Array(items) => 1 + items.iter().map(depth_outside_tags).max().unwrap_or(0),
     _ => 0,
   }
 }

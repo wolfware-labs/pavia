@@ -189,7 +189,7 @@ function namesAnUndeclaredVariant(type: string | Json, d: Diag): boolean {
   return name.kind === "text" && variants.every((variant) => variant.name !== name.value);
 }
 
-type Refusal = (d: Diag, type: string | Json, types: Types, codec: string) => boolean;
+type Refusal = (d: Diag, type: string | Json, types: Types) => boolean;
 
 /**
  * By reason, the codecs an `encode` case may name and the check that its value has no form there.
@@ -203,22 +203,32 @@ const ENCODE_REFUSALS: Readonly<Record<string, { codecs: readonly string[]; hold
     codecs: ["cbor", "json"],
     holds: (d, type, types) => namesAnUndeclaredVariant(resolved(type, types), d),
   },
-  "too deep": {
-    codecs: ["cbor", "json"],
-    holds: (d, _type, _types, codec) =>
-      codec === "json" ? depthOutsideTags(d) > DATA_DEPTH : nestsPast(d, DATA_DEPTH),
-  },
+  "too deep": { codecs: ["cbor", "json"], holds: (d) => nestsPast(d, DATA_DEPTH) },
 };
+
+/** A problem of `value` in `codec` that an `encode` case naming `reason` must not also hold, if any. */
+function otherProblem(
+  value: Diag,
+  type: string | Json,
+  types: Types,
+  codec: string,
+  reason: string,
+): string | undefined {
+  const others = Object.entries(ENCODE_REFUSALS).filter(
+    ([other, { codecs }]) => other !== reason && codecs.includes(codec),
+  );
+  return others.find(([, refusal]) => refusal.holds(value, type, types))?.[0];
+}
 
 describe("encode case checks", () => {
   it("find the value each cbor reason names, and only that one", () => {
     const duplicate = ENCODE_REFUSALS["duplicate key"]?.holds as Refusal;
-    expect(duplicate(parse('[1, {2: 32({[3]: 1, [3]: 2})}]'), "any", {}, "cbor")).toBe(true);
+    expect(duplicate(parse('[1, {2: 32({[3]: 1, [3]: 2})}]'), "any", {})).toBe(true);
     for (const text of ['{"a": 1, "b": 1}', '{1: 2, "1": 2}', "simple(20)"]) {
-      expect(duplicate(parse(text), "any", {}, "cbor"), text).toBe(false);
+      expect(duplicate(parse(text), "any", {}), text).toBe(false);
     }
     const simple = ENCODE_REFUSALS["reserved simple value"]?.holds as Refusal;
-    expect(simple(parse('{"a": 1, "a": 2}'), "any", {}, "cbor")).toBe(false);
+    expect(simple(parse('{"a": 1, "a": 2}'), "any", {})).toBe(false);
   });
 
   it("find a value outside its type, and only that one", () => {
@@ -255,28 +265,35 @@ describe("encode case checks", () => {
     ];
     for (const [reason, type, text, outside] of table) {
       const holds = ENCODE_REFUSALS[reason]?.holds as Refusal;
-      for (const codec of ["cbor", "json"]) {
-        const name = `${codec} ${reason} ${JSON.stringify(type)} ${text}`;
-        expect(holds(parse(text), type, types, codec), name).toBe(outside);
-      }
+      expect(holds(parse(text), type, types), `${reason} ${JSON.stringify(type)} ${text}`).toBe(outside);
     }
   });
 
-  it("find a value too deep as each codec counts it", () => {
+  it("find a value too deep by the spec's count, tags included", () => {
     const deep = (levels: number, item = "1"): string => `${"[".repeat(levels)}${item}${"]".repeat(levels)}`;
     const tags = (count: number, item = "0"): string => `${"1(".repeat(count)}${item}${")".repeat(count)}`;
     const holds = ENCODE_REFUSALS["too deep"]?.holds as Refusal;
-    const table: [string, boolean, boolean][] = [
-      [deep(16), false, false],
-      [deep(17), true, true],
-      [tags(16), false, false],
-      [tags(17), true, false],
-      [tags(1, deep(17)), true, false],
-      [deep(17, tags(1)), true, true],
+    const table: [string, boolean][] = [
+      [deep(16), false],
+      [deep(17), true],
+      [tags(16), false],
+      [tags(17), true],
+      [tags(1, deep(17)), true],
+      [deep(17, tags(1)), true],
     ];
-    for (const [text, inCbor, inJson] of table) {
-      expect(holds(parse(text), "any", {}, "cbor"), `cbor ${text}`).toBe(inCbor);
-      expect(holds(parse(text), "any", {}, "json"), `json ${text}`).toBe(inJson);
+    for (const [text, tooDeep] of table) {
+      expect(holds(parse(text), "any", {}), text).toBe(tooDeep);
+    }
+  });
+
+  it("refuse a not json value that is also too deep inside a tag", () => {
+    const deep = (levels: number): string => `${"[".repeat(levels)}1${"]".repeat(levels)}`;
+    const tags = (count: number, item = "0"): string => `${"1(".repeat(count)}${item}${")".repeat(count)}`;
+    for (const text of [tags(17), tags(1, deep(17))]) {
+      expect(otherProblem(parse(text), "any", {}, "json", "not json"), text).toBe("too deep");
+    }
+    for (const text of [tags(16), tags(1, deep(16))]) {
+      expect(otherProblem(parse(text), "any", {}, "json", "not json"), text).toBeUndefined();
     }
   });
 });
@@ -292,11 +309,8 @@ describe("codec vectors", () => {
         const value = parse(c.value as string);
         const { codec, reason } = c.error as Json;
         expect(["cbor", "json"], "unknown encode codec").toContain(codec);
-        for (const [other, refusal] of Object.entries(ENCODE_REFUSALS)) {
-          if (other === reason || !refusal.codecs.includes(codec as string)) continue;
-          const also = refusal.holds(value, c.type as string | Json, types, codec as string);
-          expect(also, `the value is also ${other} in ${codec}`).toBe(false);
-        }
+        const other = otherProblem(value, c.type as string | Json, types, codec as string, reason as string);
+        expect(other, `the value is also ${other} in ${codec}`).toBeUndefined();
         if (codec === "json" && reason === "not json") {
           const written = () => render(c.type as string | Json, value, types);
           expect(written, "json oracle writes a value with no json form").toThrow();
@@ -304,8 +318,7 @@ describe("codec vectors", () => {
         }
         const refusal = ENCODE_REFUSALS[reason as string];
         expect(refusal?.codecs, `unknown ${codec} encode reason ${reason}`).toContain(codec);
-        const holds = refusal?.holds(value, c.type as string | Json, types, codec as string);
-        expect(holds, `the value has a ${codec} form`).toBe(true);
+        expect(refusal?.holds(value, c.type as string | Json, types), `the value has a ${codec} form`).toBe(true);
         return;
       }
       const decodeError = c.direction === "decode" && !hasValue && hasError;
@@ -546,21 +559,6 @@ function tagsOnAPath(d: Diag): number {
       return Math.max(0, ...d.items.map(tagsOnAPath));
     case "map":
       return Math.max(0, ...d.entries.map(([k, v]) => Math.max(tagsOnAPath(k), tagsOnAPath(v))));
-    default:
-      return 0;
-  }
-}
-
-/**
- * How deep `d` nests in arrays and maps as the json encoder counts it: a tag has no json form, so the
- * encoder stops at it and nothing inside a tag counts (spec 12.3).
- */
-function depthOutsideTags(d: Diag): number {
-  switch (d.kind) {
-    case "map":
-      return 1 + Math.max(0, ...d.entries.map(([k, v]) => Math.max(depthOutsideTags(k), depthOutsideTags(v))));
-    case "array":
-      return 1 + Math.max(0, ...d.items.map(depthOutsideTags));
     default:
       return 0;
   }
