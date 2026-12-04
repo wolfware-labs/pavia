@@ -32,14 +32,15 @@ pub(super) fn decode(data: &[u8], max_depth: usize) -> Result<Value, DecodeError
 }
 
 pub(super) fn encode(value: &Value, max_depth: usize, out: &mut impl BufMut) -> Result<(), EncodeError> {
-  check(value, max_depth)?;
+  check(value, max_depth, 0)?;
   write(value, &mut JsonOut(out), 0, max_depth)
 }
 
-/// Refuses a value with no JSON form, or nested past `max_depth` in arrays and objects, in one
-/// walk that writes nothing and stops at the first level past the limit.
-pub(super) fn check(value: &Value, max_depth: usize) -> Result<(), EncodeError> {
-  write(value, &mut Discard, 0, max_depth)
+/// Refuses a value with no JSON form, or nested past `max_depth` in arrays and objects with
+/// `value` inside `parent` of them, in one walk that writes nothing and stops at the first level
+/// past the limit.
+pub(super) fn check(value: &Value, max_depth: usize, parent: usize) -> Result<(), EncodeError> {
+  write(value, &mut Discard, parent, max_depth)
 }
 
 /// Where the JSON writer puts its text: a buffer when encoding, nowhere when only checking.

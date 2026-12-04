@@ -234,7 +234,7 @@ fn finds_a_key_twice_in_small_and_large_maps_wherever_it_repeats() {
   for count in [2, 16, 17, 40] {
     let keys = keys_of_every_kind(count);
     let entries = |keys: &[Value]| Value::Map(keys.iter().map(|key| (key.clone(), Value::Null)).collect());
-    assert_eq!(check(&entries(&keys), Codec::Cbor), Ok(()), "{count} distinct keys");
+    assert_eq!(check(&entries(&keys), Codec::Cbor, 0), Ok(()), "{count} distinct keys");
     let distinct = encoded(&entries(&keys), Codec::Cbor);
     assert!(decode(&distinct, Codec::Cbor).is_ok(), "{count} distinct keys");
     for (first, second) in [(0, count as usize - 1), (count as usize - 1, 0), (count as usize / 2, 1)] {
@@ -245,7 +245,7 @@ fn finds_a_key_twice_in_small_and_large_maps_wherever_it_repeats() {
       repeated[second] = repeated[first].clone();
       let value = entries(&repeated);
       assert_eq!(
-        check(&value, Codec::Cbor),
+        check(&value, Codec::Cbor, 0),
         Err(EncodeError::DuplicateKey),
         "{count}: {first} at {second}"
       );
@@ -367,7 +367,7 @@ fn hashes_each_item_in_key_position_once_and_encodes_no_distinct_key() {
   let mut expected = Vec::new();
   for (name, value) in large_key_shapes() {
     let bytes = encoded(&value, Codec::Cbor);
-    let (checked, check_absorbed, check_exact) = counted(|| check(&value, Codec::Cbor));
+    let (checked, check_absorbed, check_exact) = counted(|| check(&value, Codec::Cbor, 0));
     assert_eq!(checked, Ok(()), "{name}");
     let (decoded, decode_absorbed, decode_exact) = counted(|| decode(&bytes, Codec::Cbor));
     assert_eq!(decoded.as_ref(), Ok(&value), "{name}");
@@ -401,7 +401,7 @@ fn hashes_nothing_for_maps_of_plain_keys() {
     ),
   ]);
   let bytes = encoded(&orders, Codec::Cbor);
-  assert_eq!(counted(|| check(&orders, Codec::Cbor)), (Ok(()), 0, 0));
+  assert_eq!(counted(|| check(&orders, Codec::Cbor, 0)), (Ok(()), 0, 0));
   assert_eq!(counted(|| decode(&bytes, Codec::Cbor)), (Ok(orders), 0, 0));
 }
 
@@ -412,7 +412,7 @@ fn hashes_no_key_of_a_definite_one_entry_map_outside_keys() {
       continue;
     }
     let bytes = encoded(&value, Codec::Cbor);
-    assert_eq!(counted(|| check(&value, Codec::Cbor)), (Ok(()), 0, 0), "{name}");
+    assert_eq!(counted(|| check(&value, Codec::Cbor, 0)), (Ok(()), 0, 0), "{name}");
     assert_eq!(counted(|| decode(&bytes, Codec::Cbor)), (Ok(value), 0, 0), "{name}");
   }
   let key = Value::Array(residues(8));
@@ -428,7 +428,7 @@ fn hashes_no_key_of_a_definite_one_entry_map_outside_keys() {
   let pair = Value::Map(vec![(lone.clone(), Value::Null), (Value::Array(vec![]), Value::Null)]);
   let in_key = items(&lone) + 1;
   let bytes = encoded(&pair, Codec::Cbor);
-  assert_eq!(counted(|| check(&pair, Codec::Cbor)), (Ok(()), in_key, 0), "a key");
+  assert_eq!(counted(|| check(&pair, Codec::Cbor, 0)), (Ok(()), in_key, 0), "a key");
   assert_eq!(counted(|| decode(&bytes, Codec::Cbor)), (Ok(pair), in_key, 0), "a key");
 }
 
@@ -443,7 +443,7 @@ fn refuses_a_reserved_simple_value_or_a_level_too_deep_in_the_key_of_a_one_entry
   };
   assert_eq!(
     [
-      (check(&reserved, Codec::Cbor), true),
+      (check(&reserved, Codec::Cbor, 0), true),
       within(&reserved),
       within(&lone(arrays(MAX_DEPTH - 1, Value::Null))),
       within(&lone(arrays(MAX_DEPTH, Value::Null))),
@@ -503,11 +503,11 @@ fn decides_keys_of_one_digest_by_the_bytes_the_encoder_writes() {
       ),
     ];
     for (shape, distinct, twice, twice_written) in shapes {
-      assert_eq!(check(&distinct, Codec::Cbor), Ok(()), "{shape} of {count}");
+      assert_eq!(check(&distinct, Codec::Cbor, 0), Ok(()), "{shape} of {count}");
       let distinct_written = encoded(&distinct, Codec::Cbor);
       assert_eq!(decode(&distinct_written, Codec::Cbor), Ok(distinct), "{shape} of {count}");
       assert_eq!(
-        check(&twice, Codec::Cbor),
+        check(&twice, Codec::Cbor, 0),
         Err(EncodeError::DuplicateKey),
         "{shape} of {count}"
       );
@@ -540,13 +540,13 @@ fn finds_a_plain_key_repeated_far_from_its_twin_in_a_map_of_sixteen() {
     }
     bytes
   };
-  assert_eq!(check(&entries(&keys), Codec::Cbor), Ok(()));
+  assert_eq!(check(&entries(&keys), Codec::Cbor, 0), Ok(()));
   assert_eq!(decode(&written(&keys), Codec::Cbor), Ok(entries(&keys)));
   for (first, second) in [(0, 15), (7, 15)] {
     let mut repeated = keys.clone();
     repeated[second] = repeated[first].clone();
     assert_eq!(
-      check(&entries(&repeated), Codec::Cbor),
+      check(&entries(&repeated), Codec::Cbor, 0),
       Err(EncodeError::DuplicateKey),
       "{second} repeats {first}"
     );
@@ -583,7 +583,7 @@ fn refuses_to_write_a_cbor_map_with_two_keys_of_one_encoding() {
       Err(EncodeError::DuplicateKey),
       "{value:?}"
     );
-    assert_eq!(check(&value, Codec::Cbor), Err(EncodeError::DuplicateKey), "{value:?}");
+    assert_eq!(check(&value, Codec::Cbor, 0), Err(EncodeError::DuplicateKey), "{value:?}");
     assert!(out.is_empty());
   }
   let distinct = Value::Map(vec![
@@ -594,7 +594,7 @@ fn refuses_to_write_a_cbor_map_with_two_keys_of_one_encoding() {
     (text("a"), Value::Null),
     (Value::Bytes(b"a".to_vec()), Value::Null),
   ]);
-  assert_eq!(check(&distinct, Codec::Cbor), Ok(()));
+  assert_eq!(check(&distinct, Codec::Cbor, 0), Ok(()));
 }
 
 #[test]
@@ -623,7 +623,7 @@ fn tells_two_text_or_byte_keys_apart_by_their_length_and_every_byte() {
       } else {
         (Ok(()), Ok(map.clone()))
       };
-      assert_eq!(check(&map, Codec::Cbor), checked, "{map:?}");
+      assert_eq!(check(&map, Codec::Cbor, 0), checked, "{map:?}");
       assert_eq!(decode(&written, Codec::Cbor), decoded, "{map:?}");
     }
   }
@@ -676,7 +676,7 @@ fn hashes_every_token_across_the_key_hasher_buffer() {
     } else {
       (Ok(()), Ok(map.clone()))
     };
-    assert_eq!(counted(|| check(&map, Codec::Cbor)), (checked, absorbed, exact), "{name}");
+    assert_eq!(counted(|| check(&map, Codec::Cbor, 0)), (checked, absorbed, exact), "{name}");
     assert_eq!(
       counted(|| decode(&written, Codec::Cbor)),
       (decoded, absorbed, exact),
@@ -699,19 +699,19 @@ fn refuses_values_a_codec_cannot_carry() {
   ] {
     let mut out = Vec::new();
     assert_eq!(encode(&value, Codec::Json, &mut out), Err(EncodeError::NotJson), "{value:?}");
-    assert_eq!(check(&value, Codec::Json), Err(EncodeError::NotJson), "{value:?}");
+    assert_eq!(check(&value, Codec::Json, 0), Err(EncodeError::NotJson), "{value:?}");
     assert!(out.is_empty());
   }
   for simple in 20..=31 {
     let mut out = Vec::new();
     let nested = Value::Array(vec![Value::Simple(simple)]);
     assert_eq!(encode(&nested, Codec::Cbor, &mut out), Err(EncodeError::ReservedSimpleValue));
-    assert_eq!(check(&nested, Codec::Cbor), Err(EncodeError::ReservedSimpleValue));
+    assert_eq!(check(&nested, Codec::Cbor, 0), Err(EncodeError::ReservedSimpleValue));
     assert!(out.is_empty());
   }
   let fine = Value::Map(vec![(text("a"), Value::Array(vec![Value::Unsigned(1)]))]);
-  assert_eq!(check(&fine, Codec::Json), Ok(()));
-  assert_eq!(check(&fine, Codec::Cbor), Ok(()));
+  assert_eq!(check(&fine, Codec::Json, 0), Ok(()));
+  assert_eq!(check(&fine, Codec::Cbor, 0), Ok(()));
 }
 
 fn nested_cbor(depth: usize) -> Vec<u8> {
@@ -854,8 +854,8 @@ fn refuses_to_encode_past_sixteen_and_leaks_the_hand_built_values_it_refuses() {
         encodes(&past, Codec::Cbor) == Err(EncodeError::TooDeep),
         encodes(&past, Codec::Json) == Err(EncodeError::TooDeep),
         encodes(&chain, Codec::Cbor) == Err(EncodeError::TooDeep),
-        check(&chain, Codec::Cbor) == Err(EncodeError::TooDeep),
-        check(&past, Codec::Json) == Err(EncodeError::TooDeep),
+        check(&chain, Codec::Cbor, 0) == Err(EncodeError::TooDeep),
+        check(&past, Codec::Json, 0) == Err(EncodeError::TooDeep),
       ];
       std::mem::forget(past);
       std::mem::forget(chain);
@@ -875,9 +875,9 @@ fn encodes_and_checks_against_sixteen_whatever_a_receiver_takes() {
       ("arrays", arrays(16, Value::Null), arrays(17, Value::Null)),
       ("maps", maps(16), maps(17)),
     ] {
-      assert_eq!(check(&within, codec), Ok(()), "{name}, {codec:?}");
+      assert_eq!(check(&within, codec, 0), Ok(()), "{name}, {codec:?}");
       assert!(!encoded(&within, codec).is_empty(), "{name}, {codec:?}");
-      assert_eq!(check(&past, codec), Err(EncodeError::TooDeep), "{name}, {codec:?}");
+      assert_eq!(check(&past, codec, 0), Err(EncodeError::TooDeep), "{name}, {codec:?}");
       let mut out = vec![1, 2, 3];
       assert_eq!(encode(&past, codec, &mut out), Err(EncodeError::TooDeep), "{name}, {codec:?}");
       assert_eq!(out, [1, 2, 3], "{name}, {codec:?}");
@@ -890,18 +890,43 @@ fn encodes_and_checks_against_sixteen_whatever_a_receiver_takes() {
     ("a key", Value::Map(vec![(maps(15), Value::Null)]), in_key),
     ("an item after another", arrays(1, Value::Null), mixed),
   ] {
-    assert_eq!(check(&within, Codec::Cbor), Ok(()), "{name}");
+    assert_eq!(check(&within, Codec::Cbor, 0), Ok(()), "{name}");
     let mut out = vec![1, 2, 3];
     assert_eq!(encode(&past, Codec::Cbor, &mut out), Err(EncodeError::TooDeep), "{name}");
     assert_eq!(out, [1, 2, 3], "{name}");
-    assert_eq!(check(&past, Codec::Cbor), Err(EncodeError::TooDeep), "{name}");
+    assert_eq!(check(&past, Codec::Cbor, 0), Err(EncodeError::TooDeep), "{name}");
   }
   for tags in [tagged(16, Value::Null), tagged(17, Value::Null)] {
-    assert_eq!(check(&tags, Codec::Json), Err(EncodeError::NotJson), "{tags:?}");
+    assert_eq!(check(&tags, Codec::Json, 0), Err(EncodeError::NotJson), "{tags:?}");
     let mut out = vec![1, 2, 3];
     assert_eq!(encode(&tags, Codec::Json, &mut out), Err(EncodeError::NotJson), "{tags:?}");
     assert_eq!(out, [1, 2, 3], "{tags:?}");
   }
+}
+
+#[test]
+fn checks_a_value_as_it_sits_inside_its_parent_arrays_and_maps() {
+  for codec in [Codec::Cbor, Codec::Json] {
+    for (parent, value, checked) in [
+      (1, arrays(15, Value::Null), Ok(())),
+      (1, arrays(16, Value::Null), Err(EncodeError::TooDeep)),
+      (16, Value::Null, Ok(())),
+      (16, arrays(1, Value::Null), Err(EncodeError::TooDeep)),
+      (15, Value::Map(vec![(text("k"), Value::Null)]), Ok(())),
+      (16, Value::Map(vec![(text("k"), Value::Null)]), Err(EncodeError::TooDeep)),
+    ] {
+      assert_eq!(check(&value, codec, parent), checked, "{codec:?}, inside {parent}, {value:?}");
+    }
+  }
+  assert_eq!(check(&arrays(1, tagged(16, Value::Null)), Codec::Cbor, 15), Ok(()));
+  assert_eq!(
+    check(&arrays(1, tagged(17, Value::Null)), Codec::Cbor, 15),
+    Err(EncodeError::TooDeep)
+  );
+  assert_eq!(
+    check(&arrays(1, tagged(1, Value::Null)), Codec::Json, 15),
+    Err(EncodeError::NotJson)
+  );
 }
 
 #[test]
@@ -912,7 +937,7 @@ fn finds_no_json_form_at_a_tag_whatever_it_holds() {
     arrays(16, tagged(1, arrays(1, Value::Null))),
     tagged(1, arrays(17, Value::Null)),
   ] {
-    assert_eq!(check(&value, Codec::Json), Err(EncodeError::NotJson), "{value:?}");
+    assert_eq!(check(&value, Codec::Json, 0), Err(EncodeError::NotJson), "{value:?}");
     assert_eq!(
       encode(&value, Codec::Json, &mut Vec::new()),
       Err(EncodeError::NotJson),
@@ -1022,26 +1047,6 @@ fn admits_exactly_what_the_decoders_accept() {
 }
 
 #[test]
-fn admits_in_json_the_arrays_and_maps_outside_every_tag() {
-  let limits = DataLimits { max_depth: 2 };
-  let in_value = |item: Value| Value::Map(vec![(text("k"), item)]);
-  let in_key = |item: Value| Value::Map(vec![(item, Value::Null)]);
-  for (value, in_cbor, in_json) in [
-    (arrays(2, tagged(2, Value::Null)), true, true),
-    (tagged(3, Value::Null), false, true),
-    (tagged(1, arrays(3, Value::Null)), false, true),
-    (arrays(2, tagged(3, arrays(5, Value::Null))), false, true),
-    (arrays(3, tagged(1, Value::Null)), false, false),
-    (in_value(in_value(in_value(Value::Null))), false, false),
-    (in_key(in_key(in_key(Value::Null))), false, false),
-  ] {
-    assert_eq!(limits.admits(&value), in_cbor, "{value:?}");
-    assert_eq!(limits.admits_in(&value, Codec::Cbor), in_cbor, "cbor {value:?}");
-    assert_eq!(limits.admits_in(&value, Codec::Json), in_json, "json {value:?}");
-  }
-}
-
-#[test]
 fn names_the_codecs_as_the_handshake_does() {
   for codec in [Codec::Cbor, Codec::Json] {
     assert_eq!(Codec::from_name(codec.name()), Some(codec));
@@ -1130,7 +1135,7 @@ proptest! {
     map.push(0x01);
     let built = Value::Map(vec![(a, Value::Unsigned(0)), (b, Value::Unsigned(1))]);
     let decoded = decode(&map, Codec::Cbor).map(|value| encoded(&value, Codec::Cbor));
-    let checked = check(&built, Codec::Cbor);
+    let checked = check(&built, Codec::Cbor, 0);
     if same {
       prop_assert_eq!(decoded, Err(DecodeError::DuplicateKey));
       prop_assert_eq!(checked, Err(EncodeError::DuplicateKey));

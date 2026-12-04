@@ -33,7 +33,7 @@ pub(super) fn decode(data: &[u8], max_depth: usize) -> Result<Value, DecodeError
 }
 
 pub(super) fn encode(value: &Value, max_depth: usize, out: &mut impl BufMut) -> Result<(), EncodeError> {
-  check(value, max_depth)?;
+  check(value, max_depth, 0)?;
   write(value, &mut Out(out));
   Ok(())
 }
@@ -352,10 +352,11 @@ fn capacity_for(decoder: &Decoder<'_>, length: Option<u64>, bytes_per_item: u64)
 }
 
 /// Refuses a reserved simple value, a map with a key twice, and a value past `max_depth` in arrays
-/// and maps or in tags on a path, as [`decode`] counts them, in one walk that stops at the first
-/// level past the limit.
-pub(super) fn check(value: &Value, max_depth: usize) -> Result<(), EncodeError> {
-  check_at(value, Path::default(), max_depth, &mut Skip)
+/// and maps or in tags on a path, as [`decode`] counts them, with `value` inside `parent` arrays
+/// and maps and no tag, in one walk that stops at the first level past the limit.
+pub(super) fn check(value: &Value, max_depth: usize, parent: usize) -> Result<(), EncodeError> {
+  let path = Path { depth: parent, tags: 0 };
+  check_at(value, path, max_depth, &mut Skip)
 }
 
 /// [`check`] of `value` at `path`, fed into `absorber`.

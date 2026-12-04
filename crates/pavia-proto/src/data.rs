@@ -52,30 +52,22 @@ impl DataLimits {
   /// checks this to refuse a value that every receiver would refuse.
   #[must_use]
   pub fn admits(&self, value: &Value) -> bool {
-    self.admits_in(value, Codec::Cbor)
+    self.admits_under(value, 0, 0)
   }
 
-  /// Whether `value` stays within these limits as `codec` counts it. In `cbor` this is
-  /// [`admits`](Self::admits). In `json` a tag has no form, so [`encode`] stops at the first one
-  /// with [`EncodeError::NotJson`], and only the arrays and maps outside every tag count: an
-  /// encoder that walks a value before [`encode`] checks this to bound its walk.
-  #[must_use]
-  pub fn admits_in(&self, value: &Value, codec: Codec) -> bool {
-    self.admits_under(value, codec, 0, 0)
-  }
-
-  /// [`admits_in`](Self::admits_in) for `value` inside `parent` arrays and maps and `tags` tags. It
+  /// [`admits`](Self::admits) for `value` inside `parent` arrays and maps and `tags` tags. It
   /// stops at the first level past the limit, so it recurses no deeper than a decoder.
-  fn admits_under(&self, value: &Value, codec: Codec, parent: usize, tags: usize) -> bool {
+  fn admits_under(&self, value: &Value, parent: usize, tags: usize) -> bool {
     let max_depth = capped(self.max_depth);
-    let within = |item: &Value| self.admits_under(item, codec, parent + 1, tags);
     match value {
-      Value::Array(items) => parent < max_depth && items.iter().all(within),
-      Value::Map(entries) => parent < max_depth && entries.iter().all(|(key, item)| within(key) && within(item)),
-      Value::Tag(_, content) => match codec {
-        Codec::Cbor => tags < max_depth && self.admits_under(content, codec, parent, tags + 1),
-        Codec::Json => true,
-      },
+      Value::Array(items) => parent < max_depth && items.iter().all(|item| self.admits_under(item, parent + 1, tags)),
+      Value::Map(entries) => {
+        parent < max_depth
+          && entries
+            .iter()
+            .all(|(key, item)| self.admits_under(key, parent + 1, tags) && self.admits_under(item, parent + 1, tags))
+      }
+      Value::Tag(_, content) => tags < max_depth && self.admits_under(content, parent, tags + 1),
       _ => true,
     }
   }
@@ -180,8 +172,7 @@ pub enum EncodeError {
   NotJson,
   /// The value nests deeper than 16 in arrays and maps, or holds more than 16 tags on a path: past
   /// [`DataLimits::peer`], the depth every receiver accepts, so a receiver may refuse it (§12.3).
-  /// In `json` a tag is [`NotJson`](Self::NotJson) however many follow it, since the walk stops at
-  /// the first one.
+  /// In `json` a tag has no form at all, so only arrays and maps count there.
   #[error("value nests deeper than the peer accepts")]
   TooDeep,
   /// A `cbor` map with two keys of the same encoding (§12.3, RFC 8949 §5.6). `json` reports a
@@ -203,17 +194,20 @@ pub fn decode(data: &[u8], codec: Codec, limits: &DataLimits) -> Result<Value, D
   }
 }
 
-/// Whether `value` has a form in `codec` and nests within the depth every receiver accepts, as
-/// [`encode`] would find it, without writing anything.
+/// Whether `value`, inside `parent` arrays and maps and with no tag above it, has a form in `codec`
+/// and nests within the depth every receiver accepts, without writing anything. With `parent` 0
+/// this is the check [`encode`] makes; a caller that builds a larger value around `value` passes
+/// the arrays and maps it will sit in, so the check bounds the whole before the value is copied
+/// into it.
 ///
 /// # Errors
 ///
 /// The errors of [`encode`].
-pub fn check(value: &Value, codec: Codec) -> Result<(), EncodeError> {
+pub fn check(value: &Value, codec: Codec, parent: usize) -> Result<(), EncodeError> {
   let max_depth = DataLimits::peer().max_depth;
   match codec {
-    Codec::Cbor => cbor::check(value, max_depth),
-    Codec::Json => json::check(value, max_depth),
+    Codec::Cbor => cbor::check(value, max_depth, parent),
+    Codec::Json => json::check(value, max_depth, parent),
   }
 }
 
@@ -228,10 +222,9 @@ pub fn check(value: &Value, codec: Codec) -> Result<(), EncodeError> {
 /// Returns [`EncodeError::TooDeep`] for a value nested past 16,
 /// [`EncodeError::ReservedSimpleValue`] for a simple value from 20 to 31,
 /// [`EncodeError::DuplicateKey`] for a `cbor` map with two keys of one encoding, and
-/// [`EncodeError::NotJson`] for a `json` value with no JSON form. The errors come in walk order: a
-/// value too deep that has a form problem met earlier in the walk gets that error instead of
-/// `TooDeep`, so in `json` a chain of tags is `NotJson` at its first tag. It is refused either way,
-/// and nothing is written to `out` in any case.
+/// [`EncodeError::NotJson`] for a `json` value with no JSON form. A value with more than one of
+/// these problems is refused with one of them, and which one is not specified (§12.3). Nothing is
+/// written to `out` in any case.
 pub fn encode(value: &Value, codec: Codec, out: &mut impl BufMut) -> Result<(), EncodeError> {
   let max_depth = DataLimits::peer().max_depth;
   match codec {
