@@ -114,7 +114,7 @@ fn item_of<A: Absorb>(
 /// item as malformed.
 ///
 /// [`map`] reads its integer, text and byte-string keys here rather than through [`item_of`]; with
-/// [`same_bytes`], that cut `data/decode/cbor` by 4.2% of its instructions per pass, measured as
+/// [`same_bytes`], that cut `data/decode/cbor` by 3.9% of its instructions per pass, measured as
 /// [`map_in_key`] says.
 /// Each arm hands [`absorbed`] a value of a known variant, so [`leaf`] folds away in each copy;
 /// returning the value for one call to [`absorbed`] in [`item_of`] cost `data/decode/cbor_key_ladder`
