@@ -496,6 +496,12 @@ fn decides_keys_of_one_digest_by_the_bytes_the_encoder_writes() {
         keyed_by(&[keyed_by(&repeated)]),
         map_written(&[map_written(&bytes(&repeated))]),
       ),
+      (
+        "in a key",
+        keyed_by(&[keyed_by(&keys), Value::Null]),
+        keyed_by(&[keyed_by(&repeated), Value::Null]),
+        map_written(&[map_written(&bytes(&repeated)), vec![0xf6]]),
+      ),
     ];
     for (shape, distinct, twice, twice_written) in shapes {
       assert_eq!(check(&distinct, Codec::Cbor), Ok(()), "{shape} of {count}");

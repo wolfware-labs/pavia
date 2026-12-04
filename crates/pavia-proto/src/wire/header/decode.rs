@@ -848,6 +848,11 @@ mod tests {
           header_keyed_by(&[header_keyed_by(&keys)]),
           header_keyed_by(&[header_keyed_by(&repeated)]),
         ),
+        (
+          "in a key",
+          header_keyed_by(&[header_keyed_by(&keys), Value::Null]),
+          header_keyed_by(&[header_keyed_by(&repeated), Value::Null]),
+        ),
       ];
       for (shape, distinct, twice) in shapes {
         let (entries, bytes) = under_key_99(distinct);
