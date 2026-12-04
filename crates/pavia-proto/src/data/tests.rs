@@ -436,19 +436,18 @@ fn hashes_no_key_of_a_definite_one_entry_map_outside_keys() {
 fn refuses_a_reserved_simple_value_or_a_level_too_deep_in_the_key_of_a_one_entry_map() {
   let lone = |key: Value| Value::Map(vec![(key, Value::Null)]);
   let reserved = lone(Value::Array(vec![Value::Unsigned(1), Value::Simple(24)]));
-  let limits = DataLimits { max_depth: 4 };
   let arrays = |depth: usize| (0..depth).fold(Value::Null, |item, _| Value::Array(vec![item]));
   let within = |value: &Value| {
     let mut out = Vec::new();
-    let result = super::encode_within(value, Codec::Cbor, &limits, &mut out);
+    let result = encode(value, Codec::Cbor, &mut out);
     (result, out.is_empty())
   };
   assert_eq!(
     [
       (check(&reserved, Codec::Cbor), true),
       within(&reserved),
-      within(&lone(arrays(3))),
-      within(&lone(arrays(4))),
+      within(&lone(arrays(MAX_DEPTH - 1))),
+      within(&lone(arrays(MAX_DEPTH))),
     ],
     [
       (Err(EncodeError::ReservedSimpleValue), true),
@@ -832,21 +831,21 @@ fn keyed(levels: usize, tags: usize) -> Value {
 }
 
 #[test]
-fn refuses_to_encode_past_the_ceiling_and_leaks_the_hand_built_values_it_refuses() {
+fn refuses_to_encode_past_sixteen_and_leaks_the_hand_built_values_it_refuses() {
   let arrays = |depth: usize| (0..depth).fold(Value::Null, |item, _| Value::Array(vec![item]));
   let checked = std::thread::Builder::new()
     .stack_size(2 << 20)
     .spawn(move || {
       let encodes = |value: &Value, codec: Codec| encode(value, codec, &mut Vec::new());
-      let deepest = arrays(DEPTH_CEILING);
-      let tags = tagged(DEPTH_CEILING, Value::Unsigned(0));
+      let deepest = arrays(MAX_DEPTH);
+      let tags = tagged(MAX_DEPTH, Value::Unsigned(0));
       let past = arrays(DEPTH_CEILING + 1);
       let chain = tagged(10_000, Value::Unsigned(0));
-      let maps_and_tags = (0..DEPTH_CEILING).fold(Value::Unsigned(0), |item, _| tagged(1, Value::Map(vec![(text("k"), item)])));
+      let maps_and_tags = (0..MAX_DEPTH).fold(Value::Unsigned(0), |item, _| tagged(1, Value::Map(vec![(text("k"), item)])));
       let results = [
         encodes(&maps_and_tags, Codec::Cbor).is_ok(),
-        encodes(&keyed(DEPTH_CEILING, 1), Codec::Cbor).is_ok(),
-        encodes(&keyed(DEPTH_CEILING, 0), Codec::Cbor).is_ok(),
+        encodes(&keyed(MAX_DEPTH, 1), Codec::Cbor).is_ok(),
+        encodes(&keyed(MAX_DEPTH + 1, 0), Codec::Cbor) == Err(EncodeError::TooDeep),
         encodes(&deepest, Codec::Cbor).is_ok(),
         encodes(&deepest, Codec::Json).is_ok(),
         encodes(&tags, Codec::Cbor).is_ok(),
@@ -867,80 +866,32 @@ fn refuses_to_encode_past_the_ceiling_and_leaks_the_hand_built_values_it_refuses
 }
 
 #[test]
-fn encodes_within_the_receiver_limits_in_one_check() {
+fn encodes_and_checks_against_sixteen_whatever_a_receiver_takes() {
   let arrays = |depth: usize| (0..depth).fold(Value::Null, |item, _| Value::Array(vec![item]));
-  let peer = DataLimits::peer();
+  let maps = |depth: usize| (0..depth).fold(Value::Null, |item, _| Value::Map(vec![(text("k"), item)]));
   for codec in [Codec::Cbor, Codec::Json] {
-    let mut within = Vec::new();
-    super::encode_within(&arrays(MAX_DEPTH), codec, &peer, &mut within).unwrap();
-    let mut plain = Vec::new();
-    encode(&arrays(MAX_DEPTH), codec, &mut plain).unwrap();
-    assert_eq!(within, plain, "{codec:?}");
-    let mut out = Vec::new();
-    assert_eq!(
-      super::encode_within(&arrays(MAX_DEPTH + 1), codec, &peer, &mut out),
-      Err(EncodeError::TooDeep),
-      "{codec:?}"
-    );
-    assert!(out.is_empty(), "{codec:?}");
-    let unbounded = DataLimits { max_depth: usize::MAX };
-    assert_eq!(
-      super::encode_within(&tagged(DEPTH_CEILING + 1, Value::Null), codec, &unbounded, &mut out),
-      Err(EncodeError::TooDeep),
-      "{codec:?}"
-    );
-  }
-}
-
-#[test]
-fn leaves_the_buffer_as_it_was_when_a_value_is_too_deep() {
-  let arrays = |depth: usize| (0..depth).fold(Value::Null, |item, _| Value::Array(vec![item]));
-  let limits = DataLimits { max_depth: 4 };
-  for codec in [Codec::Cbor, Codec::Json] {
-    for (value, within) in [
-      (arrays(DEPTH_CEILING + 1), None),
-      (arrays(5), Some(limits)),
-      (Value::Array(vec![Value::Unsigned(1), arrays(5)]), Some(limits)),
-    ] {
+    for (name, within, past) in [("arrays", arrays(16), arrays(17)), ("maps", maps(16), maps(17))] {
+      assert_eq!(check(&within, codec), Ok(()), "{name}, {codec:?}");
+      assert!(!encoded(&within, codec).is_empty(), "{name}, {codec:?}");
+      assert_eq!(check(&past, codec), Err(EncodeError::TooDeep), "{name}, {codec:?}");
       let mut out = vec![1, 2, 3];
-      let refused = match within {
-        None => encode(&value, codec, &mut out),
-        Some(limits) => super::encode_within(&value, codec, &limits, &mut out),
-      };
-      assert_eq!(refused, Err(EncodeError::TooDeep), "{codec:?}");
-      assert_eq!(out, [1, 2, 3], "{codec:?}");
+      assert_eq!(encode(&past, codec, &mut out), Err(EncodeError::TooDeep), "{name}, {codec:?}");
+      assert_eq!(out, [1, 2, 3], "{name}, {codec:?}");
     }
   }
-  let tags = tagged(5, Value::Unsigned(0));
-  let mut out = vec![1, 2, 3];
-  assert_eq!(
-    super::encode_within(&tags, Codec::Cbor, &limits, &mut out),
-    Err(EncodeError::TooDeep)
-  );
-  assert_eq!(out, [1, 2, 3]);
-}
-
-#[test]
-fn refuses_maps_nested_past_the_limit_in_both_codecs() {
-  let maps = |depth: usize| (0..depth).fold(Value::Null, |item, _| Value::Map(vec![(text("k"), item)]));
-  let limits = DataLimits { max_depth: 4 };
-  for codec in [Codec::Cbor, Codec::Json] {
-    let mut out = Vec::new();
-    assert_eq!(super::encode_within(&maps(4), codec, &limits, &mut out), Ok(()), "{codec:?}");
+  let in_key = Value::Map(vec![(maps(16), Value::Null)]);
+  let mixed = Value::Array(vec![Value::Unsigned(1), arrays(16)]);
+  for (name, within, past) in [
+    ("tags", tagged(16, Value::Null), tagged(17, Value::Null)),
+    ("a key", Value::Map(vec![(maps(15), Value::Null)]), in_key),
+    ("an item after another", arrays(1), mixed),
+  ] {
+    assert_eq!(check(&within, Codec::Cbor), Ok(()), "{name}");
     let mut out = vec![1, 2, 3];
-    assert_eq!(
-      super::encode_within(&maps(5), codec, &limits, &mut out),
-      Err(EncodeError::TooDeep),
-      "{codec:?}"
-    );
-    assert_eq!(out, [1, 2, 3], "{codec:?}");
+    assert_eq!(encode(&past, Codec::Cbor, &mut out), Err(EncodeError::TooDeep), "{name}");
+    assert_eq!(out, [1, 2, 3], "{name}");
+    assert_eq!(check(&past, Codec::Cbor), Err(EncodeError::TooDeep), "{name}");
   }
-  let deep_key = Value::Map(vec![(maps(4), Value::Null)]);
-  let mut out = Vec::new();
-  assert_eq!(
-    super::encode_within(&deep_key, Codec::Cbor, &limits, &mut out),
-    Err(EncodeError::TooDeep)
-  );
 }
 
 #[test]
@@ -967,11 +918,39 @@ fn caps_a_larger_max_depth_at_the_ceiling() {
   assert_eq!(DEPTH_CEILING, crate::session::Config::DEPTH_CEILING);
 }
 
+/// `value` in `cbor` as [`encode`] writes it, but at any depth, so a test can build the bytes of a
+/// value past the 16 encoders check against: null, unsigned integers, text, arrays, maps and tags.
+fn written_at_any_depth(value: &Value, out: &mut impl Sink) {
+  match value {
+    Value::Null => out.null(),
+    Value::Unsigned(n) => out.uint(*n),
+    Value::Text(text) => out.text(text),
+    Value::Array(items) => {
+      out.array(items.len() as u64);
+      for item in items {
+        written_at_any_depth(item, out);
+      }
+    }
+    Value::Map(entries) => {
+      out.map(entries.len() as u64);
+      for (key, item) in entries {
+        written_at_any_depth(key, out);
+        written_at_any_depth(item, out);
+      }
+    }
+    Value::Tag(tag, item) => {
+      out.head(6, *tag);
+      written_at_any_depth(item, out);
+    }
+    other => panic!("written_at_any_depth takes no {other:?}"),
+  }
+}
+
 #[test]
 fn counts_the_tags_along_a_path_against_the_depth_limit() {
   let encoded = |value: &Value| {
     let mut out = Vec::new();
-    encode(value, Codec::Cbor, &mut out).unwrap();
+    written_at_any_depth(value, &mut Out(&mut out));
     out
   };
   let cases = [
@@ -999,10 +978,16 @@ fn counts_the_tags_along_a_path_against_the_depth_limit() {
     ),
   ];
   for (index, (value, accepted)) in cases.into_iter().enumerate() {
-    let decoded = decode(&encoded(&value), Codec::Cbor);
+    let written = encoded(&value);
+    let mut out = Vec::new();
+    let encodes = encode(&value, Codec::Cbor, &mut out);
+    let decoded = decode(&written, Codec::Cbor);
     assert_eq!(decoded.is_ok(), accepted, "case {index}");
-    if !accepted {
+    if accepted {
+      assert_eq!((encodes, out), (Ok(()), written), "case {index}");
+    } else {
       assert_eq!(decoded, Err(DecodeError::TooDeep), "case {index}");
+      assert_eq!(encodes, Err(EncodeError::TooDeep), "case {index}");
     }
     assert_eq!(DataLimits::default().admits(&value), accepted, "case {index}");
   }

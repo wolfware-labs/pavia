@@ -41,17 +41,20 @@ import { utf8Of } from "./utf8.js";
 /** The data codec of a session (spec 6.1): `cbor` or `json`. */
 export type Codec = "cbor" | "json";
 
-/** The limits applied to a data section (spec 12.3). */
+/** The limits a receiver applies to a data section it decodes (spec 12.3). */
 export interface DataLimits {
   /**
    * The deepest nesting of arrays and maps; a top-level array or map has depth 1. Default 16. It
    * also bounds the tags on the path from the root to any item. A value above 127 counts as 127,
-   * the deepest the codecs read and write, so no limit lets input overflow the stack.
+   * the deepest the decoders read, so no limit lets input overflow the stack.
    */
   readonly maxDepth: number;
 }
 
-/** The default of spec 12.3: depth 16, as for headers. */
+/**
+ * The default of spec 12.3: depth 16, as for headers. Every receiver accepts it, and
+ * {@link encodeData} checks every value against it.
+ */
 export const DEFAULT_DATA_LIMITS: DataLimits = { maxDepth: 16 };
 
 const TIMESTAMP_TAG = 1n;
@@ -82,20 +85,14 @@ const INTEGER_RANGE: Readonly<Partial<Record<Primitive, readonly [bigint, bigint
  * function that returns nothing has its `undefined` mapped to `null` before it is encoded; an
  * `option` alone reads `undefined` as absent.
  *
- * @throws {@link EncodeError} when `value` does not fit `type` or a receiver within `limits` would
- * refuse it, with the place in `path`. A path names the value it describes: the encoder's path is
- * in `value`, with each field by the name `value` uses (`$.sentAt`, `$[2]`), and a decoder's path
- * is in the data section, with each field by its wire name (`$.sent_at`).
- * @throws RangeError when `limits.maxDepth` is not a non-negative integer.
+ * @throws {@link EncodeError} when `value` does not fit `type`, or nests deeper than 16 or holds
+ * more than 16 tags on a path ({@link DEFAULT_DATA_LIMITS}), which a receiver may refuse, whatever
+ * depth this side reads; with the place in `path`. A path names the value it describes: the
+ * encoder's path is in `value`, with each field by the name `value` uses (`$.sentAt`, `$[2]`), and
+ * a decoder's path is in the data section, with each field by its wire name (`$.sent_at`).
  */
-export function encodeData(
-  type: ContractType,
-  types: Types,
-  value: unknown,
-  codec: Codec,
-  limits: DataLimits = DEFAULT_DATA_LIMITS,
-): Uint8Array {
-  const maxDepth = depthLimit(limits.maxDepth);
+export function encodeData(type: ContractType, types: Types, value: unknown, codec: Codec): Uint8Array {
+  const maxDepth = DEFAULT_DATA_LIMITS.maxDepth;
   try {
     if (codec === "cbor") {
       const out = new ByteWriter();

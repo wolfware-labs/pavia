@@ -30,7 +30,7 @@ use std::sync::Arc;
 use bytes::{Bytes, BytesMut};
 use pavia_contract::schema::Type;
 use pavia_contract::{Contract, TypeTable};
-use pavia_proto::data::{self, Codec, DataLimits, EncodeError, Value};
+use pavia_proto::data::{self, Codec, EncodeError, Value};
 use pavia_proto::error::ErrorStatus;
 use pavia_proto::frame::Meta;
 use pavia_proto::stream::Shape;
@@ -532,10 +532,10 @@ impl Undeclared {
 }
 
 /// Encodes `value` in `codec` as a data section for the client, refusing a value nested deeper
-/// than the client's limits, [`DataLimits::peer`], which it would refuse (§12.3).
+/// than 16, which a client may refuse (§12.3).
 pub(crate) fn encode(value: &Value, codec: Codec) -> Result<Bytes, EncodeError> {
   let mut encoded = BytesMut::new();
-  data::encode_within(value, codec, &DataLimits::peer(), &mut encoded)?;
+  data::encode(value, codec, &mut encoded)?;
   Ok(encoded.freeze())
 }
 

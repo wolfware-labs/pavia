@@ -158,7 +158,8 @@ impl<'de> Visitor<'de> for JsonVisitor {
 /// Writes `value`, inside `parent` arrays and objects, refusing one nested past `max_depth`. Errors
 /// come in walk order, except at a tag: it has no JSON form, but when the subtree it opens breaks
 /// the limits ([`DataLimits::admits`] on that subtree, tags counted from it) the error is
-/// [`EncodeError::TooDeep`], as `encode_within` reports for a tag chain past them in either codec.
+/// [`EncodeError::TooDeep`], as [`encode`](super::encode) reports for a tag chain past them in
+/// either codec.
 fn write(value: &Value, out: &mut impl JsonSink, parent: usize, max_depth: usize) -> Result<(), EncodeError> {
   if matches!(value, Value::Array(_) | Value::Map(_)) && parent >= max_depth {
     return Err(EncodeError::TooDeep);

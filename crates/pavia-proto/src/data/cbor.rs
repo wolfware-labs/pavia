@@ -414,15 +414,14 @@ fn check_map(entries: &[(Value, Value)], inner: Path, max_depth: usize) -> Resul
 }
 
 /// [`check_at`] of the map `entries` whose items sit at `inner`, inside a map key, as
-/// [`map_in_key`] reads it, and apart from [`check_map`] for the same reason: measured as there,
-/// the smallest thread stack that encodes 127 maps nested as keys alternating with 127 tags was
-/// 70 KiB in a release build and 283 KiB in a debug build with this branch inside [`check_map`],
-/// and 69 KiB and 268 KiB with it apart; 248 KiB in a debug build once [`leaf`] is no longer forced
-/// inline there. Counted as there, a release build spends 0.6% to 1.9% more instructions per pass
-/// on `data/encode/cbor_key_{near_duplicates,repeated,ladder,ladder_127}` with this branch apart,
-/// and 0.0% more on `data/encode/cbor`. The test
-/// `refuses_to_encode_past_the_ceiling_and_leaks_the_hand_built_values_it_refuses` holds this
-/// shape to a 2 MiB stack in a debug build.
+/// [`map_in_key`] reads it, and apart from [`check_map`] as [`map_in_key`] is apart from [`map`].
+/// Measured as there while encoders still went to the depth ceiling, the smallest thread stack
+/// that encoded 127 maps nested as keys alternating with 127 tags was 70 KiB in a release build
+/// and 283 KiB in a debug build with this branch inside [`check_map`], and 69 KiB and 268 KiB with
+/// it apart; 248 KiB in a debug build once [`leaf`] is no longer forced inline there. Encoders now
+/// stop at depth 16 (§12.3). Counted as there, a release build spent 0.6% to 1.9% more
+/// instructions per pass on `data/encode/cbor_key_{near_duplicates,repeated,ladder,ladder_127}`
+/// with this branch apart, and 0.0% more on `data/encode/cbor`.
 #[inline(never)]
 fn check_map_in_key<A: Absorb>(
   entries: &[(Value, Value)],

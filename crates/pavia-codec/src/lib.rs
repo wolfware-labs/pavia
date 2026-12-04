@@ -21,7 +21,7 @@
 //!
 //! let ty = Type::from(Primitive::U64);
 //! let types = Types::new();
-//! let json = encode(&ty, &types, &Value::Unsigned(u64::MAX), Codec::Json, &DataLimits::default()).unwrap();
+//! let json = encode(&ty, &types, &Value::Unsigned(u64::MAX), Codec::Json).unwrap();
 //! assert_eq!(json, b"\"18446744073709551615\"");
 //! assert_eq!(decode(&ty, &types, &json, Codec::Json, &DataLimits::default()).unwrap(), Value::Unsigned(u64::MAX));
 //! ```
@@ -43,36 +43,34 @@ mod scalar;
 const TIMESTAMP_TAG: u64 = 1;
 const UUID_TAG: u64 = 37;
 
-/// Encodes `value`, of contract type `ty`, as a data section in `codec` that a receiver with
-/// `limits` accepts.
+/// Encodes `value`, of contract type `ty`, as a data section in `codec` that every receiver
+/// accepts.
 ///
 /// # Errors
 ///
 /// [`TypedError`] for a value that does not fit `ty`, a type that refers to a name `types` does not
-/// have, an `any` value with no form in `codec`, or a value that `limits` do not admit
-/// ([`Problem::TooDeep`]): every receiver would refuse it, so it is refused here, before anything is
-/// written.
+/// have, an `any` value with no form in `codec`, or a value nested deeper than 16, or with more
+/// than 16 tags on a path ([`Problem::TooDeep`]): a receiver may refuse it (§12.3), so it is
+/// refused here, before anything is written, whatever depth this side accepts for its own reads.
 ///
-/// The depth is checked twice. Before the walk, `value` may be one level past `limits`, but never
-/// past [`pavia_proto::data::DEPTH_CEILING`], so a value nested much deeper never reaches the walk
-/// and its recursion stays bounded; such a value is refused with `TooDeep` even when an item inside
-/// it has the wrong type. A value within that one-level slack reaches the walk and the codec's
-/// check, which report the first problem in walk order: in `cbor` at the default limit 16, an `any`
-/// value `[simple(25), <16 nested arrays>]` gives `Problem::Encode(ReservedSimpleValue)`, while
-/// `[<16 nested arrays>, simple(25)]` gives `TooDeep`, as does any value two or more levels past.
-/// The walk never makes an item deeper, and in `json` it writes a `timestamp` or `uuid` tag as
-/// text, which can take the value back within `limits`: the encoded value is checked against
-/// `limits` exactly.
-pub fn encode(ty: &Type, types: &Types, value: &Value, codec: Codec, limits: &DataLimits) -> Result<Vec<u8>, TypedError> {
+/// The depth is checked twice. Before the walk, `value` may be one level past 16, but no deeper,
+/// so a value nested much deeper never reaches the walk and its recursion stays bounded; such a
+/// value is refused with `TooDeep` even when an item inside it has the wrong type. A value within
+/// that one-level slack reaches the walk and the codec's check, which report the first problem in
+/// walk order: in `cbor`, an `any` value `[simple(25), <16 nested arrays>]` gives
+/// `Problem::Encode(ReservedSimpleValue)`, while `[<16 nested arrays>, simple(25)]` gives
+/// `TooDeep`, as does any value two or more levels past. The walk never makes an item deeper, so
+/// the encoded value is checked against 16 exactly, and `TooDeep` is always reported at `$`.
+pub fn encode(ty: &Type, types: &Types, value: &Value, codec: Codec) -> Result<Vec<u8>, TypedError> {
   let slack = DataLimits {
-    max_depth: limits.max_depth.saturating_add(1),
+    max_depth: DataLimits::peer().max_depth + 1,
   };
   if !slack.admits(value) {
     return Err(TypedError::new(Problem::TooDeep));
   }
   let wire = Walk { types, codec }.wire_of(ty, value)?;
   let mut out = Vec::new();
-  data::encode_within(&wire, codec, limits, &mut out).map_err(|error| {
+  data::encode(&wire, codec, &mut out).map_err(|error| {
     TypedError::new(match error {
       data::EncodeError::TooDeep => Problem::TooDeep,
       error => Problem::Encode(error),
@@ -325,10 +323,10 @@ impl<'t> Walk<'t> {
       (Primitive::Unit, Value::Null) | (Primitive::Bool, Value::Bool(_)) | (Primitive::String, Value::Text(_)) => {
         Ok(value.clone())
       }
-      (Primitive::Any, _) if json => {
-        data::check(value, Codec::Json).map_err(|error| TypedError::new(Problem::Encode(error)))?;
-        Ok(value.clone())
-      }
+      (Primitive::Any, _) if json => match data::check(value, Codec::Json) {
+        Ok(()) | Err(data::EncodeError::TooDeep) => Ok(value.clone()),
+        Err(error) => Err(TypedError::new(Problem::Encode(error))),
+      },
       (Primitive::Any, _) => Ok(value.clone()),
       (Primitive::F32 | Primitive::F64, Value::Float(float)) if json && !float.is_finite() => {
         Err(TypedError::new(Problem::Encode(data::EncodeError::NotJson)))

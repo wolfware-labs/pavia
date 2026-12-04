@@ -9,7 +9,9 @@
  * machine, not as absolute timings.
  */
 import { test } from "vitest";
-import { type CborItem, decodeData, encodeData, type Types } from "../src/index.js";
+import { ByteWriter } from "../src/bytes.js";
+import { writeCborItem } from "../src/cbor.js";
+import { type CborItem, DEFAULT_DATA_LIMITS, decodeData, encodeData, type Types } from "../src/index.js";
 import { chainedKey, ladderKey, nearDuplicateKeys, residues, treeKey } from "../test/support.js";
 
 const TYPES: Types = {};
@@ -278,9 +280,11 @@ function arrayOf(count: number): CborItem {
  * around an array of 65536 integers (depth 16, the default limit), one map keyed by that array, and
  * one map of 16 keys of 4096 integers each that differ only in their last item. Then the shapes
  * that put maps keyed by maps at every level of a key, the inputs of
- * `data/{decode,encode}/cbor_key_{ladder,ladder_127}` and `data/decode/cbor_key_tree`: 15 ladder
- * maps around an array of 65356 integers, a tree of maps keyed by maps 13 levels deep, and 126
- * ladder maps around an array of 63844 integers, read and written with a depth limit of 127.
+ * `data/{decode,encode}/cbor_key_ladder`, `data/decode/cbor_key_tree` and
+ * `data/decode/cbor_key_ladder_127`: 15 ladder maps around an array of 65356 integers, a tree of
+ * maps keyed by maps 13 levels deep, and 126 ladder maps around an array of 63844 integers, read
+ * with a depth limit of 127. Encoders stop at 16 (spec 12.3), so that last shape is written by
+ * {@link written}.
  */
 const KEY_SHAPES: readonly {
   readonly name: string;
@@ -299,16 +303,26 @@ const KEY_SHAPES: readonly {
     value: ladderKey(126, arrayOf(65_356 - 126 * 12), 3),
     length: 65_917,
     maxDepth: 127,
-    encodes: true,
+    encodes: false,
   },
 ];
 
+/** `value` in `cbor` as {@link encodeData} writes it, but at any depth. */
+function written(value: CborItem): Uint8Array {
+  const out = new ByteWriter();
+  writeCborItem(out, value);
+  return out.finish();
+}
+
 for (const { name, value, length, maxDepth, encodes } of KEY_SHAPES) {
   const limits = { maxDepth };
-  const encoded = encodeData("any", TYPES, value, "cbor", limits);
+  const write = (item: CborItem): Uint8Array =>
+    maxDepth > DEFAULT_DATA_LIMITS.maxDepth ? written(item) : encodeData("any", TYPES, item, "cbor");
+  const encoded = write(value);
   if (encoded.length !== length) throw new Error(`cbor_key_${name} is not the Rust benchmark's input`);
+  if (written(value).some((b, i) => b !== encoded[i])) throw new Error(`cbor_key_${name} is not written as encoded`);
   const decodedShape = decodeData("any", TYPES, encoded, "cbor", limits) as CborItem;
-  const back = encodeData("any", TYPES, decodedShape, "cbor", limits);
+  const back = write(decodedShape);
   if (back.some((b, i) => b !== encoded[i])) throw new Error(`cbor_key_${name} does not decode back`);
 
   test(`data/decode/cbor_key_${name}`, async ({ bench }) => {
@@ -320,7 +334,7 @@ for (const { name, value, length, maxDepth, encodes } of KEY_SHAPES) {
   if (encodes) {
     test(`data/encode/cbor_key_${name}`, async ({ bench }) => {
       await bench(`data/encode/cbor_key_${name}`, () => {
-        encodeData("any", TYPES, value, "cbor", limits);
+        encodeData("any", TYPES, value, "cbor");
       }).run();
     });
   }

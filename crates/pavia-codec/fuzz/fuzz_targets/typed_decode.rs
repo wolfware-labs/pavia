@@ -40,7 +40,7 @@ fuzz_target!(|data: &[u8]| {
   let Ok(value) = decode(&ty, &types, data, codec, &limits) else {
     return;
   };
-  let first = encode(&ty, &types, &value, codec, &DataLimits::default()).expect("a decoded value encodes");
+  let first = encode(&ty, &types, &value, codec).expect("a decoded value encodes");
   let again = decode(&ty, &types, &first, codec, &limits).expect("encoder output decodes");
-  assert_eq!(encode(&ty, &types, &again, codec, &DataLimits::default()).expect("re-encoding succeeds"), first);
+  assert_eq!(encode(&ty, &types, &again, codec).expect("re-encoding succeeds"), first);
 });

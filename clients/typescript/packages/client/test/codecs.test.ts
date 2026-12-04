@@ -146,7 +146,7 @@ describe("codec vectors", () => {
   }
 
   it("covers every case", () => {
-    expect(FILES.reduce((n, f) => n + f.cases.length, 0)).toBe(172);
+    expect(FILES.reduce((n, f) => n + f.cases.length, 0)).toBe(173);
   });
 });
 
@@ -356,7 +356,6 @@ describe("typed codec", () => {
       expect(decodeData("unit", TYPES, encodeData("unit", TYPES, null, codec), codec)).toBeNull();
       const one = hexToBytes(codec === "cbor" ? "01" : "31");
       for (const maxDepth of [Number.NaN, Number.POSITIVE_INFINITY, -1, 1.5]) {
-        expect(() => encodeData("u8", TYPES, 1, codec, { maxDepth })).toThrow(RangeError);
         expect(() => decodeData("u8", TYPES, one, codec, { maxDepth })).toThrow(RangeError);
       }
     }
@@ -415,7 +414,7 @@ describe("typed codec", () => {
     );
   });
 
-  it("refuses to encode a value nested deeper than the limit", () => {
+  it("refuses to encode a value nested deeper than 16, whatever depth this side reads", () => {
     let type: ContractType = "u8";
     let value: unknown = 1;
     for (let i = 0; i < 17; i++) {
@@ -424,7 +423,10 @@ describe("typed codec", () => {
     }
     expect(encodeError(() => encodeData(type, TYPES, value, "cbor")).kind).toBe("too_deep");
     expect(encodeError(() => encodeData(type, TYPES, value, "json")).kind).toBe("too_deep");
-    expect(() => encodeData(type, TYPES, value, "cbor", { maxDepth: 17 })).not.toThrow();
+    const bytes = hexToBytes(`${"81 ".repeat(17)}01`);
+    expect(decodeData(type, TYPES, bytes, "cbor", { maxDepth: 17 })).toEqual(value);
+    // @ts-expect-error encodeData takes no depth limit
+    expect(encodeError(() => encodeData(type, TYPES, value, "cbor", { maxDepth: 17 })).kind).toBe("too_deep");
   });
 
   it("writes timestamps as whole seconds or the narrowest float that keeps the milliseconds", () => {
@@ -510,9 +512,6 @@ describe("typed codec", () => {
     expect(dataError(() => decodeData("any", TYPES, deepJson, "json", limits)).reason).toBe("too_deep");
     const chain = hexToBytes(`${"c5 ".repeat(100_000)}00`);
     expect(dataError(() => decodeData("any", TYPES, chain, "cbor", limits)).reason).toBe("too_deep");
-    let tagged: CborItem = { kind: "uint", value: 0n };
-    for (let i = 0; i < 128; i++) tagged = { kind: "tag", tag: 5n, item: tagged };
-    expect(encodeError(() => encodeData("any", TYPES, tagged, "cbor", limits)).kind).toBe("too_deep");
     const header = hexToBytes(`a1 01 ${"81 ".repeat(126)}80`);
     expect(protocolError(() => decodeHeader(header, { maxSize: 16_384, maxDepth: 1_000_000 })).reason).toBe("too_deep");
   });
@@ -805,15 +804,6 @@ describe("typed codec", () => {
     }
     expect(encodeError(() => encodeData("any", TYPES, { kind: "nope" }, "cbor")).kind).toBe("invalid_value");
     expect(encodeError(() => encodeData("any", TYPES, undefined, "cbor")).kind).toBe("invalid_value");
-  });
-
-  it("refuses a typed tag where the limit admits no tag", () => {
-    for (const [type, value] of [
-      ["timestamp", new Date(0)],
-      ["uuid", UUID],
-    ] as const) {
-      expect(encodeError(() => encodeData(type, TYPES, value, "cbor", { maxDepth: 0 })).kind, type).toBe("too_deep");
-    }
   });
 
   it("copies decoded any bytes out of the input", () => {

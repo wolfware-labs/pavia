@@ -7,9 +7,10 @@
 //! their last item; §12.3), refusing such a map whose last two keys are one key
 //! (`data/{decode,encode}/cbor_key_repeated`, which compares them by their encoded bytes; §12.3),
 //! `cbor` decoding and encoding of maps keyed by maps at every level of a key
-//! (`data/{decode,encode}/cbor_key_{ladder,ladder_127}`: maps nested as keys, each also keyed by
-//! three two-item arrays, to the default depth and to the ceiling; `data/decode/cbor_key_tree`: a
-//! binary tree of maps keyed by maps; §12.3), and the depth check a server runs on it before
+//! (`data/{decode,encode}/cbor_key_ladder` and `data/decode/cbor_key_ladder_127`: maps nested as
+//! keys, each also keyed by three two-item arrays, to the default depth and to the ceiling, which
+//! only a receiver reads, since encoders stop at 16; `data/decode/cbor_key_tree`: a binary tree of
+//! maps keyed by maps; §12.3), and the depth check a server runs on it before
 //! sending it (§12.3), a server session handling the minimal WebSocket HELLO vector (§7.1), the
 //! same HELLO with an unknown key whose value is a map keyed by maps (§5.4.1), the same HELLO with
 //! that key holding near-duplicate array keys, a chain of maps nested as keys or a ladder of them
@@ -318,7 +319,8 @@ fn tree_key(levels: u32, seed: u64) -> Value {
 /// The shapes that put maps keyed by maps at every level of a key: 15 ladder maps around an array
 /// of 65356 integers (depth 16, the default limit), a tree of maps keyed by maps 13 levels deep,
 /// and 126 ladder maps around an array of 63844 integers (depth 127, the ceiling), with the depth
-/// limit each is read with.
+/// limit each is read with and whether its encoding is benched. Encoders stop at 16 (§12.3), so
+/// the shape at the ceiling is written by [`written`].
 fn keyed_key_shapes() -> [(&'static str, Value, usize, usize, bool); 3] {
   [
     ("ladder", ladder_key(15, Value::Array(residues(65_356)), 3), 65_569, 16, true),
@@ -328,16 +330,62 @@ fn keyed_key_shapes() -> [(&'static str, Value, usize, usize, bool); 3] {
       ladder_key(126, Value::Array(residues(65_356 - 126 * 12)), 3),
       65_917,
       data::DEPTH_CEILING,
-      true,
+      false,
     ),
   ]
 }
 
+/// `value` in `cbor` as [`data::encode`] writes it, but at any depth: null, unsigned integers,
+/// arrays and maps, the items of [`ladder_key`].
+fn written(value: &Value, out: &mut Vec<u8>) {
+  match value {
+    Value::Null => out.push(0xf6),
+    Value::Unsigned(n) => head(out, 0, *n),
+    Value::Array(items) => {
+      head(out, 4, items.len() as u64);
+      for item in items {
+        written(item, out);
+      }
+    }
+    Value::Map(entries) => {
+      head(out, 5, entries.len() as u64);
+      for (key, item) in entries {
+        written(key, out);
+        written(item, out);
+      }
+    }
+    other => panic!("written takes null, unsigned integers, arrays and maps, not {other:?}"),
+  }
+}
+
+/// The head of a `cbor` item of `major` type with `argument` in its shortest form.
+fn head(out: &mut Vec<u8>, major: u8, argument: u64) {
+  let bytes = argument.to_be_bytes();
+  let (info, width) = match argument {
+    0..=23 => (bytes[7], 0),
+    24..=0xff => (24, 1),
+    0x100..=0xffff => (25, 2),
+    0x1_0000..=0xffff_ffff => (26, 4),
+    _ => (27, 8),
+  };
+  out.push((major << 5) | info);
+  out.extend_from_slice(&bytes[8 - width..]);
+}
+
 fn data_keyed_keys(c: &mut Criterion) {
+  let ladder = ladder_key(15, Value::Array(residues(65_356)), 3);
+  let (mut by_hand, mut by_encoder) = (Vec::new(), Vec::new());
+  written(&ladder, &mut by_hand);
+  data::encode(&ladder, Codec::Cbor, &mut by_encoder).expect("the ladder encodes");
+  assert_eq!(by_hand, by_encoder, "written writes what the encoder writes");
   for (name, value, length, max_depth, encodes) in keyed_key_shapes() {
     let limits = DataLimits { max_depth };
     let mut encoded = Vec::new();
-    data::encode(&value, Codec::Cbor, &mut encoded).expect("the value encodes");
+    if max_depth > DataLimits::peer().max_depth {
+      written(&value, &mut encoded);
+    } else {
+      data::encode(&value, Codec::Cbor, &mut encoded).expect("the value encodes");
+    }
     assert_eq!(encoded.len(), length, "the input of data/decode/cbor_key_{name}");
     assert_eq!(data::decode(&encoded, Codec::Cbor, &limits).as_ref(), Ok(&value));
     c.bench_function(&format!("data/decode/cbor_key_{name}"), |b| {

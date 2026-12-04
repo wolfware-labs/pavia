@@ -1246,6 +1246,20 @@
       "value": "1(1(1(1(1(1(1(1(1(1(1(1(1(1(1(1(1(0)))))))))))))))))"
     },
     {
+      "id": "maps-17-encode-any",
+      "spec": [
+        "12.3"
+      ],
+      "note": "An any value of maps nested 17 deep, each keyed by \"k\": past the depth limit (16) that encoders check against, whatever depth they accept for their own reads.",
+      "type": "any",
+      "direction": "encode",
+      "error": {
+        "codec": "cbor",
+        "reason": "too deep"
+      },
+      "value": "{\"k\": {\"k\": {\"k\": {\"k\": {\"k\": {\"k\": {\"k\": {\"k\": {\"k\": {\"k\": {\"k\": {\"k\": {\"k\": {\"k\": {\"k\": {\"k\": {\"k\": 1}}}}}}}}}}}}}}}}}"
+    },
+    {
       "id": "f32-json-encode-nan",
       "spec": [
         "12.3"

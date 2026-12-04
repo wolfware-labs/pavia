@@ -120,8 +120,15 @@ describe("the work of the duplicate-key check", () => {
       const expected = itemsInKeys(value);
       expect(expected, name).toBeGreaterThan(0);
       let bytes: Uint8Array = new Uint8Array();
-      const encoded = counted(() => (bytes = encodeData("any", TYPES, value, "cbor", limits)));
-      expect(encoded, `${name}: encode`).toBe(expected);
+      if (maxDepth > 16) {
+        const out = new ByteWriter();
+        writeCborItem(out, value);
+        bytes = out.finish();
+        expect(encodeError(() => encodeData("any", TYPES, value, "cbor")).kind, `${name}: encode`).toBe("too_deep");
+      } else {
+        const encoded = counted(() => (bytes = encodeData("any", TYPES, value, "cbor")));
+        expect(encoded, `${name}: encode`).toBe(expected);
+      }
       expect(counted(() => decodeData("any", TYPES, bytes, "cbor", limits)), `${name}: decode`).toBe(expected);
     }
   });
@@ -192,8 +199,8 @@ describe("the work of the duplicate-key check", () => {
       ],
     });
     const encode = (value: CborItem): string =>
-      outcomeOf(() => encodeData("any", TYPES, value, "cbor", { maxDepth: 4 }));
-    expect([reserved, lone(arrays(3)), lone(arrays(4))].map(encode)).toEqual([
+      outcomeOf(() => encodeData("any", TYPES, value, "cbor"));
+    expect([reserved, lone(arrays(15)), lone(arrays(16))].map(encode)).toEqual([
       "reserved_simple_value",
       "accepted",
       "too_deep",

@@ -150,13 +150,13 @@ fn decoded(case: &Case, types: &Types, codec: Codec, input: &[u8]) -> Result<Val
 #[test]
 fn runs_every_codec_vector() {
   let all = cases();
-  assert_eq!(all.len(), 172, "codec vectors");
+  assert_eq!(all.len(), 173, "codec vectors");
   for (types, case) in &all {
     let id = &case.id;
     let bytes = case.cbor.is_some() || case.json.is_some();
     match (case.direction.as_str(), &case.value, case.error) {
       ("encode", Some(value), Some(codec)) if !bytes => {
-        let Err(error) = encode(&case.ty, types, value, codec, &DataLimits::default()) else {
+        let Err(error) = encode(&case.ty, types, value, codec) else {
           panic!("{id}: encoding in {} must fail", codec.name());
         };
         assert_eq!(encode_reason(error.problem()), case.reason.as_deref(), "{id}: {error}");
@@ -182,8 +182,7 @@ fn runs_every_codec_vector() {
         continue;
       };
       if case.direction == "both" {
-        let encoded =
-          encode(&case.ty, types, value, codec, &DataLimits::default()).unwrap_or_else(|error| panic!("{id}: {error}"));
+        let encoded = encode(&case.ty, types, value, codec).unwrap_or_else(|error| panic!("{id}: {error}"));
         assert_eq!(encoded, input, "{id}: {} encoding", codec.name());
       }
       let back = decoded(case, types, codec, &input).unwrap_or_else(|error| panic!("{id}: {} {error}", codec.name()));
