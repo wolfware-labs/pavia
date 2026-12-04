@@ -2,7 +2,7 @@ use std::collections::hash_map::RandomState;
 
 use super::{Absorb, HASHER_WRITES, KeyHasher, Token};
 
-/// How many times a [`KeyHasher`] hashed what it gathered from `tokens`, its last call included.
+/// How many times a [`KeyHasher`] wrote `tokens` to SipHash, the flush in `finish` included.
 fn hasher_writes(tokens: &[Token<'_>]) -> usize {
   HASHER_WRITES.set(0);
   let mut hasher = KeyHasher::new(&RandomState::new());

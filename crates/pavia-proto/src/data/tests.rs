@@ -233,9 +233,8 @@ fn keys_of_every_kind(count: u64) -> Vec<Value> {
 fn finds_a_key_twice_in_small_and_large_maps_wherever_it_repeats() {
   for count in [2, 16, 17, 40] {
     let keys = keys_of_every_kind(count);
-    let entries = |keys: &[Value]| Value::Map(keys.iter().map(|key| (key.clone(), Value::Null)).collect());
-    assert_eq!(check(&entries(&keys), Codec::Cbor, 0), Ok(()), "{count} distinct keys");
-    let distinct = encoded(&entries(&keys), Codec::Cbor);
+    assert_eq!(check(&keyed_by(&keys), Codec::Cbor, 0), Ok(()), "{count} distinct keys");
+    let distinct = encoded(&keyed_by(&keys), Codec::Cbor);
     assert!(decode(&distinct, Codec::Cbor).is_ok(), "{count} distinct keys");
     for (first, second) in [(0, count as usize - 1), (count as usize - 1, 0), (count as usize / 2, 1)] {
       if first == second {
@@ -243,20 +242,13 @@ fn finds_a_key_twice_in_small_and_large_maps_wherever_it_repeats() {
       }
       let mut repeated = keys.clone();
       repeated[second] = repeated[first].clone();
-      let value = entries(&repeated);
       assert_eq!(
-        check(&value, Codec::Cbor, 0),
+        check(&keyed_by(&repeated), Codec::Cbor, 0),
         Err(EncodeError::DuplicateKey),
         "{count}: {first} at {second}"
       );
-      let mut bytes = Vec::new();
-      crate::wire::header::Sink::map(&mut crate::wire::header::Out(&mut bytes), count);
-      for key in &repeated {
-        bytes.extend(encoded(key, Codec::Cbor));
-        bytes.push(0xf6);
-      }
       assert_eq!(
-        decode(&bytes, Codec::Cbor),
+        decode(&keys_written(&repeated), Codec::Cbor),
         Err(DecodeError::DuplicateKey),
         "{count}: {first} at {second}"
       );
@@ -473,6 +465,11 @@ fn map_written(keys: &[Vec<u8>]) -> Vec<u8> {
   bytes
 }
 
+/// The map of `keys`, each with the value null, as a `cbor` encoder that checks nothing writes it.
+fn keys_written(keys: &[Value]) -> Vec<u8> {
+  map_written(&keys.iter().map(|key| encoded(key, Codec::Cbor)).collect::<Vec<_>>())
+}
+
 #[test]
 fn decides_keys_of_one_digest_by_the_bytes_the_encoder_writes() {
   let composite = |n: u64| match n % 4 {
@@ -486,20 +483,19 @@ fn decides_keys_of_one_digest_by_the_bytes_the_encoder_writes() {
     let keys: Vec<Value> = (0..count).map(composite).collect();
     let mut repeated = keys.clone();
     repeated[count as usize - 1] = repeated[0].clone();
-    let bytes = |keys: &[Value]| -> Vec<Vec<u8>> { keys.iter().map(|key| encoded(key, Codec::Cbor)).collect() };
     let shapes = [
-      ("flat", keyed_by(&keys), keyed_by(&repeated), map_written(&bytes(&repeated))),
+      ("flat", keyed_by(&keys), keyed_by(&repeated), keys_written(&repeated)),
       (
         "nested",
         keyed_by(&[keyed_by(&keys)]),
         keyed_by(&[keyed_by(&repeated)]),
-        map_written(&[map_written(&bytes(&repeated))]),
+        map_written(&[keys_written(&repeated)]),
       ),
       (
         "in a key",
         keyed_by(&[keyed_by(&keys), Value::Null]),
         keyed_by(&[keyed_by(&repeated), Value::Null]),
-        map_written(&[map_written(&bytes(&repeated)), vec![0xf6]]),
+        map_written(&[keys_written(&repeated), vec![0xf6]]),
       ),
     ];
     for (shape, distinct, twice, twice_written) in shapes {
@@ -531,27 +527,18 @@ fn finds_a_plain_key_repeated_far_from_its_twin_in_a_map_of_sixteen() {
       _ => text(format!("k{index}")),
     })
     .collect();
-  let entries = |keys: &[Value]| Value::Map(keys.iter().map(|key| (key.clone(), Value::Null)).collect());
-  let written = |keys: &[Value]| {
-    let mut bytes = vec![0xb0];
-    for key in keys {
-      bytes.extend(encoded(key, Codec::Cbor));
-      bytes.push(0xf6);
-    }
-    bytes
-  };
-  assert_eq!(check(&entries(&keys), Codec::Cbor, 0), Ok(()));
-  assert_eq!(decode(&written(&keys), Codec::Cbor), Ok(entries(&keys)));
+  assert_eq!(check(&keyed_by(&keys), Codec::Cbor, 0), Ok(()));
+  assert_eq!(decode(&keys_written(&keys), Codec::Cbor), Ok(keyed_by(&keys)));
   for (first, second) in [(0, 15), (7, 15)] {
     let mut repeated = keys.clone();
     repeated[second] = repeated[first].clone();
     assert_eq!(
-      check(&entries(&repeated), Codec::Cbor, 0),
+      check(&keyed_by(&repeated), Codec::Cbor, 0),
       Err(EncodeError::DuplicateKey),
       "{second} repeats {first}"
     );
     assert_eq!(
-      decode(&written(&repeated), Codec::Cbor),
+      decode(&keys_written(&repeated), Codec::Cbor),
       Err(DecodeError::DuplicateKey),
       "{second} repeats {first}"
     );
@@ -570,19 +557,18 @@ fn finds_a_repeated_key_in_maps_of_seventeen_plain_keys_of_one_kind() {
       seventeen.map(|index| Value::Bytes(index.to_be_bytes().to_vec())).collect(),
     ),
   ];
-  let written = |keys: &[Value]| map_written(&keys.iter().map(|key| encoded(key, Codec::Cbor)).collect::<Vec<_>>());
   for (kind, keys) in kinds {
     let mut repeated = keys.clone();
     repeated[16] = repeated[3].clone();
     assert_eq!(check(&keyed_by(&keys), Codec::Cbor, 0), Ok(()), "{kind}");
-    assert_eq!(decode(&written(&keys), Codec::Cbor), Ok(keyed_by(&keys)), "{kind}");
+    assert_eq!(decode(&keys_written(&keys), Codec::Cbor), Ok(keyed_by(&keys)), "{kind}");
     assert_eq!(
       check(&keyed_by(&repeated), Codec::Cbor, 0),
       Err(EncodeError::DuplicateKey),
       "{kind}"
     );
     assert_eq!(
-      decode(&written(&repeated), Codec::Cbor),
+      decode(&keys_written(&repeated), Codec::Cbor),
       Err(DecodeError::DuplicateKey),
       "{kind}"
     );
@@ -701,12 +687,9 @@ fn tells_two_text_or_byte_keys_apart_by_their_length_and_every_byte() {
       (text(first), text(second)),
       (Value::Bytes(first.into()), Value::Bytes(second.into())),
     ] {
-      let mut written = vec![0xa2];
-      for key in [&a, &b] {
-        written.extend(encoded(key, Codec::Cbor));
-        written.push(0xf6);
-      }
-      let map = Value::Map(vec![(a, Value::Null), (b, Value::Null)]);
+      let keys = [a, b];
+      let written = keys_written(&keys);
+      let map = keyed_by(&keys);
       let (checked, decoded) = if same {
         (Err(EncodeError::DuplicateKey), Err(DecodeError::DuplicateKey))
       } else {

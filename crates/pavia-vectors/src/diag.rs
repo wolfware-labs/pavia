@@ -146,10 +146,13 @@ impl Parser<'_> {
     self.src.get(self.pos).copied()
   }
 
+  /// Moves past the bytes from here on that `wanted` accepts.
+  fn skip_while(&mut self, wanted: impl Fn(u8) -> bool) {
+    self.pos += self.src[self.pos..].iter().take_while(|&&byte| wanted(byte)).count();
+  }
+
   fn skip_ws(&mut self) {
-    while matches!(self.peek(), Some(b' ' | b'\t' | b'\n' | b'\r')) {
-      self.pos += 1;
-    }
+    self.skip_while(|byte| matches!(byte, b' ' | b'\t' | b'\n' | b'\r'));
   }
 
   fn eat(&mut self, byte: u8) -> bool {
@@ -304,9 +307,7 @@ impl Parser<'_> {
   fn reference(&mut self) -> Result<Diag, ParseError> {
     self.pos += 1; // $
     let start = self.pos;
-    while matches!(self.peek(), Some(b'a'..=b'z' | b'0'..=b'9' | b'_')) {
-      self.pos += 1;
-    }
+    self.skip_while(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'_'));
     if self.pos == start {
       return Err(self.err("empty `$` reference"));
     }
@@ -322,9 +323,7 @@ impl Parser<'_> {
     if self.peek() == Some(b'-') {
       self.pos += 1;
     }
-    while matches!(self.peek(), Some(b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-')) {
-      self.pos += 1;
-    }
+    self.skip_while(|byte| matches!(byte, b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-'));
     let token = std::str::from_utf8(&self.src[start..self.pos]).expect("ASCII");
     let is_float = token.contains(['.', 'e', 'E']);
     if !is_float && self.peek() == Some(b'(') {
@@ -352,8 +351,9 @@ impl Parser<'_> {
   }
 
   fn simple(&mut self) -> Result<Diag, ParseError> {
-    let start = self.pos + "simple(".len();
-    self.pos = start + self.src[start..].iter().take_while(|byte| byte.is_ascii_digit()).count();
+    self.pos += "simple(".len();
+    let start = self.pos;
+    self.skip_while(|byte| byte.is_ascii_digit());
     let digits = std::str::from_utf8(&self.src[start..self.pos]).expect("ASCII");
     let n = digits.parse().map_err(|_| self.err("simple value is 0 to 255"))?;
     if (24..=31).contains(&n) {

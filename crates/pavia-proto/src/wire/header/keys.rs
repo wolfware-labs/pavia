@@ -141,7 +141,8 @@ thread_local! {
   pub(crate) static EXACT_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
   /// Whether every [`KeyHasher`] gives one digest, so every pair of keys collides.
   pub(crate) static COLLIDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-  /// How many times the [`KeyHasher`]s hashed the bytes they gathered.
+  /// How many times the [`KeyHasher`]s wrote to SipHash: once per flush of their buffer, and once
+  /// per text or byte string longer than it.
   pub(crate) static HASHER_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
   /// How many [`Key`]s [`repeats_a_key`] took from its `key`.
   pub(crate) static KEYS_BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
