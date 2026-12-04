@@ -372,11 +372,7 @@ fn check_at<A: Absorb>(value: &Value, path: Path, max_depth: usize, absorber: &m
     }
     Value::Map(entries) => {
       let inner = nested(path, max_depth).map_err(too_deep)?;
-      if absorber.key_state().is_some() {
-        check_map_in_key(entries, inner, max_depth, absorber)
-      } else {
-        check_map(entries, inner, max_depth)
-      }
+      check_map(entries, inner, max_depth, absorber)
     }
     Value::Tag(tag, item) if path.tags < max_depth => {
       absorber.absorb(Token::Tag(*tag));
@@ -394,9 +390,46 @@ fn check_at<A: Absorb>(value: &Value, path: Path, max_depth: usize, absorber: &m
   }
 }
 
-/// [`check_at`] of the map `entries` whose items sit at `inner`, outside map keys, as [`map`] reads
-/// it: the key of a map of one entry is checked without hashing.
-fn check_map(entries: &[(Value, Value)], inner: Path, max_depth: usize) -> Result<(), EncodeError> {
+/// [`check_at`] of the map `entries` whose items sit at `inner`: inside a map key, as
+/// [`map_in_key`] reads it, each composite key hashed into a [`KeyHasher`] keyed by `absorber`'s
+/// state; outside, as [`map`] reads it, the key of a map of one entry checked without hashing.
+///
+/// Unlike [`map_in_key`], the branch for map keys is not split out: encoders stop at depth 16
+/// (§12.3), so the stack it would save is small. Measured with rustc 1.100.1 on x86_64 Linux
+/// against the split, a release build counts 1.3% to 1.8% fewer instructions per pass on
+/// `data/encode/cbor_key_{near_duplicates,repeated,ladder}` and the same on `data/encode/cbor`
+/// and `data/encode/cbor_key_{chain,large}`. The smallest thread stack that encodes 16 maps nested
+/// as keys alternating with 16 tags grew from 38 KiB to 41 KiB in a debug build, and 16 maps
+/// alternating with 16 tags as values from 30 KiB to 41 KiB; a release build encodes both on the
+/// smallest stack a thread can be given.
+fn check_map<A: Absorb>(
+  entries: &[(Value, Value)],
+  inner: Path,
+  max_depth: usize,
+  absorber: &mut A,
+) -> Result<(), EncodeError> {
+  if let Some(state) = absorber.key_state().cloned() {
+    absorber.absorb(Token::Map);
+    let mut digests = Vec::with_capacity(entries.len());
+    for (key, value) in entries {
+      if plain_key(key) {
+        check_at(key, inner, max_depth, absorber)?;
+        digests.push(0);
+      } else {
+        let mut hasher = KeyHasher::new(&state);
+        check_at(key, inner, max_depth, &mut hasher)?;
+        let digest = hasher.finish();
+        absorber.absorb(Token::Key(digest));
+        digests.push(digest);
+      }
+      check_at(value, inner, max_depth, absorber)?;
+    }
+    if repeats_a_key_of(entries, &digests) {
+      return Err(EncodeError::DuplicateKey);
+    }
+    absorber.absorb(Token::End(entries.len()));
+    return Ok(());
+  }
   for (index, (key, value)) in entries.iter().enumerate() {
     if !plain_key(key) {
       if entries.len() != 1 {
@@ -411,48 +444,6 @@ fn check_map(entries: &[(Value, Value)], inner: Path, max_depth: usize) -> Resul
   } else {
     Ok(())
   }
-}
-
-/// [`check_at`] of the map `entries` whose items sit at `inner`, inside a map key, as
-/// [`map_in_key`] reads it, and apart from [`check_map`] as [`map_in_key`] is apart from [`map`].
-/// Measured as there while encoders still went to the depth ceiling, the smallest thread stack
-/// that encoded 127 maps nested as keys alternating with 127 tags was 70 KiB in a release build
-/// and 283 KiB in a debug build with this branch inside [`check_map`], and 69 KiB and 268 KiB with
-/// it apart; 248 KiB in a debug build once [`leaf`] is no longer forced inline there. Encoders now
-/// stop at depth 16 (§12.3). Counted as there, a release build spent 0.6% to 1.9% more
-/// instructions per pass on `data/encode/cbor_key_{near_duplicates,repeated,ladder,ladder_127}`
-/// with this branch apart, and 0.0% more on `data/encode/cbor`.
-#[inline(never)]
-fn check_map_in_key<A: Absorb>(
-  entries: &[(Value, Value)],
-  inner: Path,
-  max_depth: usize,
-  absorber: &mut A,
-) -> Result<(), EncodeError> {
-  let state = absorber
-    .key_state()
-    .cloned()
-    .expect("check_at calls check_map_in_key only for an absorber with a key state");
-  absorber.absorb(Token::Map);
-  let mut digests = Vec::with_capacity(entries.len());
-  for (key, value) in entries {
-    if plain_key(key) {
-      check_at(key, inner, max_depth, absorber)?;
-      digests.push(0);
-    } else {
-      let mut hasher = KeyHasher::new(&state);
-      check_at(key, inner, max_depth, &mut hasher)?;
-      let digest = hasher.finish();
-      absorber.absorb(Token::Key(digest));
-      digests.push(digest);
-    }
-    check_at(value, inner, max_depth, absorber)?;
-  }
-  if repeats_a_key_of(entries, &digests) {
-    return Err(EncodeError::DuplicateKey);
-  }
-  absorber.absorb(Token::End(entries.len()));
-  Ok(())
 }
 
 /// The rest of [`check_map`] from entry `from`, its first key that is not an integer, text or a
