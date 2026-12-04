@@ -1002,6 +1002,29 @@ fn checks_a_value_as_it_sits_inside_its_parent_arrays_and_maps() {
 }
 
 #[test]
+fn refuses_any_value_inside_more_than_sixteen_parents() {
+  let scalars = Value::Array(vec![Value::Unsigned(1), text("a"), Value::Null]);
+  for codec in [Codec::Cbor, Codec::Json] {
+    for (parent, value, checked) in [
+      (usize::MAX, arrays(1, Value::Null), Err(EncodeError::TooDeep)),
+      (
+        usize::MAX,
+        Value::Map(vec![(text("k"), Value::Null)]),
+        Err(EncodeError::TooDeep),
+      ),
+      (usize::MAX, Value::Unsigned(7), Err(EncodeError::TooDeep)),
+      (17, Value::Unsigned(7), Err(EncodeError::TooDeep)),
+      (17, Value::Null, Err(EncodeError::TooDeep)),
+      (16, Value::Unsigned(7), Ok(())),
+      (16, arrays(1, Value::Null), Err(EncodeError::TooDeep)),
+      (15, scalars.clone(), Ok(())),
+    ] {
+      assert_eq!(check(&value, codec, parent), checked, "{codec:?}, inside {parent}, {value:?}");
+    }
+  }
+}
+
+#[test]
 fn finds_no_json_form_at_a_tag_whatever_it_holds() {
   for value in [
     tagged(1, Value::Null),

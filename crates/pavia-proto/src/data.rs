@@ -203,9 +203,13 @@ pub fn decode(data: &[u8], codec: Codec, limits: &DataLimits) -> Result<Value, D
 ///
 /// # Errors
 ///
-/// The errors of [`encode`].
+/// The errors of [`encode`], and [`EncodeError::TooDeep`] for any `value`, a scalar included, when
+/// `parent` is past 16: the whole it will sit in already nests deeper than a receiver accepts.
 pub fn check(value: &Value, codec: Codec, parent: usize) -> Result<(), EncodeError> {
   let max_depth = DataLimits::peer().max_depth;
+  if parent > max_depth {
+    return Err(EncodeError::TooDeep);
+  }
   match codec {
     Codec::Cbor => cbor::check(value, max_depth, parent),
     Codec::Json => json::check(value, max_depth, parent),
