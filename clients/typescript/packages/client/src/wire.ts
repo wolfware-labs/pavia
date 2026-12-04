@@ -50,6 +50,15 @@ export function payloadLength(frame: RawFrame): number {
   return length;
 }
 
+/**
+ * Refuses a frame whose payload is above the peer's `max_frame` (spec 4.1, 5.2).
+ *
+ * @throws {@link EncodeError} `frame_too_large`, and `payload_too_large` as {@link payloadLength}.
+ */
+export function refuseLargeFrame(frame: RawFrame, peerMaxFrame: number): void {
+  if (payloadLength(frame) > peerMaxFrame) throw new EncodeError("frame_too_large", "frame above the peer's max_frame");
+}
+
 function checkByte(value: number, field: string): void {
   if (!isByte(value)) {
     throw new EncodeError("out_of_range", `frame ${field} ${value} is not a byte`);
@@ -166,7 +175,7 @@ export function encodeMessages(frames: readonly WsFrame[], peerMaxFrame: number 
   const messages: Uint8Array[] = [];
   let current = new ByteWriter();
   for (const { stream, frame } of frames) {
-    if (payloadLength(frame) > peerMaxFrame) throw new EncodeError("frame_too_large", "frame above the peer's max_frame");
+    refuseLargeFrame(frame, peerMaxFrame);
     if (!Number.isSafeInteger(stream) || stream < 0) {
       throw new EncodeError("stream_id_out_of_range", `stream ID ${stream} is not a non-negative safe integer`);
     }

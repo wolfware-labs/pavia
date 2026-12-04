@@ -24,6 +24,7 @@ import {
   toRawFrame,
   writeRawFrame,
 } from "../src/index.js";
+import { refuseLargeFrame } from "../src/wire.js";
 import { concat, encodeError, hexToBytes, protocolError } from "./support.js";
 
 const u = (n: number | bigint): CborItem => ({ kind: "uint", value: BigInt(n) });
@@ -198,6 +199,15 @@ describe("WebSocket messages", () => {
     for (const m of messages) expect(m.length).toBeLessThanOrEqual(2 * MAX_FRAME_FLOOR);
     expect(messages.flatMap((m) => decodeMessage(m, MAX_FRAME_FLOOR))).toEqual(frames);
     expect(encodeError(() => encodeMessages(frames, 100)).kind).toBe("frame_too_large");
+  });
+
+  it("accepts a frame at the peer's max_frame and refuses one a byte above it", () => {
+    const at = raw(0x11, undefined, new Array<number>(99).fill(7));
+    expect(() => refuseLargeFrame(at, 100)).not.toThrow();
+    expect(encodeMessages([{ stream: 2, frame: at }], 100)).toHaveLength(1);
+    const above = raw(0x11, undefined, new Array<number>(100).fill(7));
+    expect(encodeError(() => refuseLargeFrame(above, 100)).kind).toBe("frame_too_large");
+    expect(encodeError(() => encodeMessages([{ stream: 2, frame: above }], 100)).kind).toBe("frame_too_large");
   });
 });
 

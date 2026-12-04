@@ -16,7 +16,14 @@ import {
   type Welcome,
 } from "./frames.js";
 import { cutUtf8 } from "./utf8.js";
-import { CONTROL_STREAM, decodeMessage, encodeMessages, MAX_FRAME_FLOOR, type RawFrame } from "./wire.js";
+import {
+  CONTROL_STREAM,
+  decodeMessage,
+  encodeMessages,
+  MAX_FRAME_FLOOR,
+  type RawFrame,
+  refuseLargeFrame,
+} from "./wire.js";
 
 /** The `max_frame` this runtime accepts when the options set none (spec 16). */
 export const DEFAULT_MAX_FRAME = 1_048_576;
@@ -104,7 +111,8 @@ interface Opening {
  * opening frame it waits behind when {@link ClientSession.send} queued it before that frame left.
  */
 interface Queued {
-  readonly output: Transmit;
+  readonly raw: RawFrame;
+  readonly stream: number;
   readonly opens: number | undefined;
   readonly behind: Opening | undefined;
 }
@@ -353,10 +361,10 @@ export class ClientSession {
       const transmits = this.transmits[priority];
       for (let queued = transmits.shift(); queued !== undefined; queued = transmits.shift()) {
         if (queued.behind?.withdrawn === true) continue;
-        if (queued.opens === undefined) return queued.output;
+        if (queued.opens === undefined) return this.encoded(queued.stream, queued.raw);
         if (!this.unopened.delete(queued.opens)) continue;
         this.lastOpened = queued.opens;
-        return queued.output;
+        return this.encoded(queued.stream, queued.raw);
       }
     }
     return this.outputs.shift();
@@ -396,7 +404,8 @@ export class ClientSession {
   /**
    * Opens the next client stream with `frame` (CALL or LANE_OPEN) at `now` and returns its ID:
    * even, from 2, never reused on this transport (spec 6.1). The ID is taken only once the frame
-   * is queued, so a frame {@link send} refuses leaves it to the next one.
+   * is queued, so a frame {@link send} refuses leaves it to the next one. The session holds
+   * `frame.data` until the frame leaves {@link pollOutput} or is dropped: do not change it before.
    *
    * @throws {@link EncodeError} as {@link send} does, and `stream_id_out_of_range` once the IDs pass
    * 2^53 - 1.
@@ -410,10 +419,12 @@ export class ClientSession {
   }
 
   /**
-   * Queues `frame` on `stream` at `now`, once the session is established.
+   * Queues `frame` on `stream` at `now`, once the session is established. The session holds
+   * `frame.data` until the frame leaves {@link pollOutput} or is dropped: do not change it before.
    *
    * @throws {@link EncodeError} for a frame with no valid encoding, `frame_too_large` for one above
-   * the server's `max_frame` or a header above 16 KiB (spec 5.2, 5.4.1), and `invalid_value` when
+   * the server's `max_frame` or a header above 16 KiB (spec 5.2, 5.4.1), `stream_id_out_of_range`
+   * for a `stream` that is not a non-negative safe integer, and `invalid_value` when
    * the session is not established or `stream` is one whose opening frame {@link withdraw} took back
    * while no later stream has opened. Once one has, the server ignores a frame on `stream` as on
    * any closed stream (spec 6.1), and it is sent.
@@ -570,26 +581,29 @@ export class ClientSession {
 
   private queue(stream: number, frame: Frame, now: number, opens: number | undefined): void {
     if (this.state.kind !== "established") throw new EncodeError("invalid_value", "the session is not established");
+    if (!Number.isSafeInteger(stream) || stream < 0) {
+      throw new EncodeError("stream_id_out_of_range", `stream ID ${stream} is not a non-negative safe integer`);
+    }
     const raw = toRawFrame(frame);
     refuseLargeHeader(raw);
+    refuseLargeFrame(raw, this.state.peerMaxFrame);
     this.now = now;
     this.transmit(stream, frame, raw, opens);
   }
 
   private transmit(stream: number, frame: Frame, raw: RawFrame = toRawFrame(frame), opens?: number): void {
-    const peerMaxFrame = this.state.kind === "established" ? this.state.peerMaxFrame : MAX_FRAME_FLOOR;
-    const messages = encodeMessages([{ stream, frame: raw }], peerMaxFrame);
     const behind = opens === undefined ? this.unopened.get(stream) : undefined;
     const priority = opens !== undefined || behind !== undefined ? OPENING_PRIORITY : priorityOf(frame.type);
     if (opens !== undefined) this.unopened.set(opens, { withdrawn: false });
-    for (const data of messages) {
-      if (priority === 1) {
-        this.urgent.push({ kind: "transmit", data });
-        continue;
-      }
-      this.transmits[priority].push({ output: { kind: "transmit", data }, opens, behind });
-    }
+    if (priority === 1) this.urgent.push(this.encoded(stream, raw));
+    else this.transmits[priority].push({ raw, stream, opens, behind });
     if (this.state.kind === "established") this.state.pingAt = this.now + this.state.hb;
+  }
+
+  /** `raw` on `stream` as the one WebSocket message it leaves in, under the peer's `max_frame`. */
+  private encoded(stream: number, raw: RawFrame): Transmit {
+    const peerMaxFrame = this.state.kind === "established" ? this.state.peerMaxFrame : MAX_FRAME_FLOOR;
+    return { kind: "transmit", data: encodeMessages([{ stream, frame: raw }], peerMaxFrame)[0] as Uint8Array };
   }
 
   /**
