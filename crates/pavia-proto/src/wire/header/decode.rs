@@ -108,7 +108,7 @@ pub fn decode<'a>(header: &'a [u8], limits: &HeaderLimits) -> Result<Option<Vec<
     });
   }
   let mut decoder = Decoder::new(header);
-  match decoder.datatype().map_err(|_| DecodeError::Malformed)? {
+  match next_type(&mut decoder)? {
     Type::Map => {
       let max_depth = capped(limits.max_depth);
       let depth = next_depth(0, max_depth)?;

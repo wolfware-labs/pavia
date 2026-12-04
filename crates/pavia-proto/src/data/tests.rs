@@ -631,7 +631,7 @@ fn tells_two_text_or_byte_keys_apart_by_their_length_and_every_byte() {
 }
 
 #[test]
-fn hashes_every_byte_of_a_string_longer_than_the_key_hasher_gathers() {
+fn hashes_every_token_across_the_key_hasher_buffer() {
   let near = |length: usize, last: char| format!("{}{last}", "a".repeat(length - 1));
   let alone = |key: Value| Value::Array(vec![key]);
   let after_five = |key: Value| Value::Array(vec![text("abcde"), key]);
