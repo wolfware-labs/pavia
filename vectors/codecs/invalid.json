@@ -1246,18 +1246,18 @@
       "value": "1(1(1(1(1(1(1(1(1(1(1(1(1(1(1(1(1(0)))))))))))))))))"
     },
     {
-      "id": "tags-17-encode-json",
+      "id": "tags-16-encode-json",
       "spec": [
         "12.3"
       ],
-      "note": "The same 17 tags in json: a tag has no json form, and the encoder meets the first one before it counts past the depth limit, so the error is not json rather than too deep.",
+      "note": "An any value holding 16 tags around 0, in json: within the depth limit, but a tag has no json form.",
       "type": "any",
       "direction": "encode",
       "error": {
         "codec": "json",
         "reason": "not json"
       },
-      "value": "1(1(1(1(1(1(1(1(1(1(1(1(1(1(1(1(1(0)))))))))))))))))"
+      "value": "1(1(1(1(1(1(1(1(1(1(1(1(1(1(1(1(0))))))))))))))))"
     },
     {
       "id": "maps-17-encode-any",
