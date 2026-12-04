@@ -436,7 +436,6 @@ fn hashes_no_key_of_a_definite_one_entry_map_outside_keys() {
 fn refuses_a_reserved_simple_value_or_a_level_too_deep_in_the_key_of_a_one_entry_map() {
   let lone = |key: Value| Value::Map(vec![(key, Value::Null)]);
   let reserved = lone(Value::Array(vec![Value::Unsigned(1), Value::Simple(24)]));
-  let arrays = |depth: usize| (0..depth).fold(Value::Null, |item, _| Value::Array(vec![item]));
   let within = |value: &Value| {
     let mut out = Vec::new();
     let result = encode(value, Codec::Cbor, &mut out);
@@ -446,8 +445,8 @@ fn refuses_a_reserved_simple_value_or_a_level_too_deep_in_the_key_of_a_one_entry
     [
       (check(&reserved, Codec::Cbor), true),
       within(&reserved),
-      within(&lone(arrays(MAX_DEPTH - 1))),
-      within(&lone(arrays(MAX_DEPTH))),
+      within(&lone(arrays(MAX_DEPTH - 1, Value::Null))),
+      within(&lone(arrays(MAX_DEPTH, Value::Null))),
     ],
     [
       (Err(EncodeError::ReservedSimpleValue), true),
@@ -824,6 +823,10 @@ fn tagged(tags: usize, item: Value) -> Value {
   (0..tags).fold(item, |item, _| Value::Tag(1, Box::new(item)))
 }
 
+fn arrays(depth: usize, item: Value) -> Value {
+  (0..depth).fold(item, |item, _| Value::Array(vec![item]))
+}
+
 fn keyed(levels: usize, tags: usize) -> Value {
   (0..levels).fold(Value::Unsigned(0), |key, _| {
     tagged(tags, Value::Map(vec![(key, Value::Null), (Value::Unsigned(1), Value::Null)]))
@@ -832,14 +835,13 @@ fn keyed(levels: usize, tags: usize) -> Value {
 
 #[test]
 fn refuses_to_encode_past_sixteen_and_leaks_the_hand_built_values_it_refuses() {
-  let arrays = |depth: usize| (0..depth).fold(Value::Null, |item, _| Value::Array(vec![item]));
   let checked = std::thread::Builder::new()
     .stack_size(2 << 20)
     .spawn(move || {
       let encodes = |value: &Value, codec: Codec| encode(value, codec, &mut Vec::new());
-      let deepest = arrays(MAX_DEPTH);
+      let deepest = arrays(MAX_DEPTH, Value::Null);
       let tags = tagged(MAX_DEPTH, Value::Unsigned(0));
-      let past = arrays(DEPTH_CEILING + 1);
+      let past = arrays(DEPTH_CEILING + 1, Value::Null);
       let chain = tagged(10_000, Value::Unsigned(0));
       let maps_and_tags = (0..MAX_DEPTH).fold(Value::Unsigned(0), |item, _| tagged(1, Value::Map(vec![(text("k"), item)])));
       let results = [
@@ -867,10 +869,12 @@ fn refuses_to_encode_past_sixteen_and_leaks_the_hand_built_values_it_refuses() {
 
 #[test]
 fn encodes_and_checks_against_sixteen_whatever_a_receiver_takes() {
-  let arrays = |depth: usize| (0..depth).fold(Value::Null, |item, _| Value::Array(vec![item]));
   let maps = |depth: usize| (0..depth).fold(Value::Null, |item, _| Value::Map(vec![(text("k"), item)]));
   for codec in [Codec::Cbor, Codec::Json] {
-    for (name, within, past) in [("arrays", arrays(16), arrays(17)), ("maps", maps(16), maps(17))] {
+    for (name, within, past) in [
+      ("arrays", arrays(16, Value::Null), arrays(17, Value::Null)),
+      ("maps", maps(16), maps(17)),
+    ] {
       assert_eq!(check(&within, codec), Ok(()), "{name}, {codec:?}");
       assert!(!encoded(&within, codec).is_empty(), "{name}, {codec:?}");
       assert_eq!(check(&past, codec), Err(EncodeError::TooDeep), "{name}, {codec:?}");
@@ -880,11 +884,11 @@ fn encodes_and_checks_against_sixteen_whatever_a_receiver_takes() {
     }
   }
   let in_key = Value::Map(vec![(maps(16), Value::Null)]);
-  let mixed = Value::Array(vec![Value::Unsigned(1), arrays(16)]);
+  let mixed = Value::Array(vec![Value::Unsigned(1), arrays(16, Value::Null)]);
   for (name, within, past) in [
     ("tags", tagged(16, Value::Null), tagged(17, Value::Null)),
     ("a key", Value::Map(vec![(maps(15), Value::Null)]), in_key),
-    ("an item after another", arrays(1), mixed),
+    ("an item after another", arrays(1, Value::Null), mixed),
   ] {
     assert_eq!(check(&within, Codec::Cbor), Ok(()), "{name}");
     let mut out = vec![1, 2, 3];
@@ -902,7 +906,6 @@ fn encodes_and_checks_against_sixteen_whatever_a_receiver_takes() {
 
 #[test]
 fn finds_no_json_form_at_a_tag_whatever_it_holds() {
-  let arrays = |depth: usize, item: Value| (0..depth).fold(item, |item, _| Value::Array(vec![item]));
   for value in [
     tagged(1, Value::Null),
     arrays(16, tagged(1, Value::Null)),
@@ -992,12 +995,11 @@ fn assumes_the_protocol_default_depth_for_the_peer() {
 fn nested_values() -> Vec<Value> {
   let mut values = Vec::new();
   for depth in 0..=4 {
-    let arrays = (0..depth).fold(Value::Null, |item, _| Value::Array(vec![item]));
     let values_in_maps = (0..depth).fold(Value::Null, |item, _| Value::Map(vec![(text("k"), item)]));
     let keys_in_maps = (0..depth).fold(Value::Null, |item, _| Value::Map(vec![(item, Value::Null)]));
-    let tags = (0..depth).fold(Value::Unsigned(0), |item, _| Value::Tag(1, Box::new(item)));
-    let split = Value::Tag(1, Box::new(Value::Array(vec![tags.clone()])));
-    values.extend([arrays, values_in_maps, keys_in_maps, tags, split]);
+    let tags = tagged(depth, Value::Unsigned(0));
+    let split = tagged(1, arrays(1, tags.clone()));
+    values.extend([arrays(depth, Value::Null), values_in_maps, keys_in_maps, tags, split]);
   }
   values
 }
@@ -1016,6 +1018,26 @@ fn admits_exactly_what_the_decoders_accept() {
         assert_eq!(limits.admits(&value), accepted, "max_depth {max_depth}, {codec:?}, {value:?}");
       }
     }
+  }
+}
+
+#[test]
+fn admits_in_json_the_arrays_and_maps_outside_every_tag() {
+  let limits = DataLimits { max_depth: 2 };
+  let in_value = |item: Value| Value::Map(vec![(text("k"), item)]);
+  let in_key = |item: Value| Value::Map(vec![(item, Value::Null)]);
+  for (value, in_cbor, in_json) in [
+    (arrays(2, tagged(2, Value::Null)), true, true),
+    (tagged(3, Value::Null), false, true),
+    (tagged(1, arrays(3, Value::Null)), false, true),
+    (arrays(2, tagged(3, arrays(5, Value::Null))), false, true),
+    (arrays(3, tagged(1, Value::Null)), false, false),
+    (in_value(in_value(in_value(Value::Null))), false, false),
+    (in_key(in_key(in_key(Value::Null))), false, false),
+  ] {
+    assert_eq!(limits.admits(&value), in_cbor, "{value:?}");
+    assert_eq!(limits.admits_in(&value, Codec::Cbor), in_cbor, "cbor {value:?}");
+    assert_eq!(limits.admits_in(&value, Codec::Json), in_json, "json {value:?}");
   }
 }
 

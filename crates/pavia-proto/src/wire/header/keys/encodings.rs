@@ -288,3 +288,5 @@ fn write(key: &Shape, picker: &mut Picker, rules: Rules, out: &mut Vec<u8>) {
     }
   }
 }
+
+mod tests;

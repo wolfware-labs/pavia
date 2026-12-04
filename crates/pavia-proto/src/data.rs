@@ -52,22 +52,30 @@ impl DataLimits {
   /// checks this to refuse a value that every receiver would refuse.
   #[must_use]
   pub fn admits(&self, value: &Value) -> bool {
-    self.admits_under(value, 0, 0)
+    self.admits_in(value, Codec::Cbor)
   }
 
-  /// [`admits`](Self::admits) for `value` inside `parent` arrays and maps and `tags` tags. It
+  /// Whether `value` stays within these limits as `codec` counts it. In `cbor` this is
+  /// [`admits`](Self::admits). In `json` a tag has no form, so [`encode`] stops at the first one
+  /// with [`EncodeError::NotJson`], and only the arrays and maps outside every tag count: an
+  /// encoder that walks a value before [`encode`] checks this to bound its walk.
+  #[must_use]
+  pub fn admits_in(&self, value: &Value, codec: Codec) -> bool {
+    self.admits_under(value, codec, 0, 0)
+  }
+
+  /// [`admits_in`](Self::admits_in) for `value` inside `parent` arrays and maps and `tags` tags. It
   /// stops at the first level past the limit, so it recurses no deeper than a decoder.
-  fn admits_under(&self, value: &Value, parent: usize, tags: usize) -> bool {
+  fn admits_under(&self, value: &Value, codec: Codec, parent: usize, tags: usize) -> bool {
     let max_depth = capped(self.max_depth);
+    let within = |item: &Value| self.admits_under(item, codec, parent + 1, tags);
     match value {
-      Value::Array(items) => parent < max_depth && items.iter().all(|item| self.admits_under(item, parent + 1, tags)),
-      Value::Map(entries) => {
-        parent < max_depth
-          && entries
-            .iter()
-            .all(|(key, item)| self.admits_under(key, parent + 1, tags) && self.admits_under(item, parent + 1, tags))
-      }
-      Value::Tag(_, content) => tags < max_depth && self.admits_under(content, parent, tags + 1),
+      Value::Array(items) => parent < max_depth && items.iter().all(within),
+      Value::Map(entries) => parent < max_depth && entries.iter().all(|(key, item)| within(key) && within(item)),
+      Value::Tag(_, content) => match codec {
+        Codec::Cbor => tags < max_depth && self.admits_under(content, codec, parent, tags + 1),
+        Codec::Json => true,
+      },
       _ => true,
     }
   }
