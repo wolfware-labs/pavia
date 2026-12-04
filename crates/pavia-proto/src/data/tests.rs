@@ -198,6 +198,7 @@ fn rejects_a_cbor_map_with_a_key_twice_at_any_depth_and_in_any_encoding() {
     "a2 c1 01 01 c1 18 01 02",
     "a2 f6 01 f6 02",
     "a1 61 6b a2 a1 61 61 01 01 a1 61 61 01 02",
+    "a2 a2 61 61 01 61 61 02 f6 f6 f6",
   ] {
     assert_eq!(decode(&hex(input), Codec::Cbor), Err(DecodeError::DuplicateKey), "{input}");
   }
@@ -569,6 +570,7 @@ fn refuses_to_write_a_cbor_map_with_two_keys_of_one_encoding() {
     ]),
     Value::Array(vec![twice(Value::Tag(1, Box::new(Value::Unsigned(0))))]),
     Value::Map(vec![(twice(text("a")), Value::Null)]),
+    Value::Map(vec![(twice(text("a")), Value::Null), (Value::Null, Value::Null)]),
   ] {
     let mut out = Vec::new();
     assert_eq!(
@@ -619,6 +621,56 @@ fn tells_two_text_or_byte_keys_apart_by_their_length_and_every_byte() {
       assert_eq!(check(&map, Codec::Cbor), checked, "{map:?}");
       assert_eq!(decode(&written, Codec::Cbor), decoded, "{map:?}");
     }
+  }
+}
+
+#[test]
+fn hashes_every_byte_of_a_string_longer_than_the_key_hasher_gathers() {
+  let near = |length: usize, last: char| format!("{}{last}", "a".repeat(length - 1));
+  let alone = |key: Value| Value::Array(vec![key]);
+  let after_five = |key: Value| Value::Array(vec![text("abcde"), key]);
+  for (name, first, second, same) in [
+    ("long text", alone(text(near(100, 'a'))), alone(text(near(100, 'b'))), false),
+    (
+      "long text twice",
+      alone(text(near(100, 'a'))),
+      alone(text(near(100, 'a'))),
+      true,
+    ),
+    (
+      "long bytes",
+      alone(Value::Bytes(near(100, 'a').into())),
+      alone(Value::Bytes(near(100, 'b').into())),
+      false,
+    ),
+    (
+      "text past the gathered",
+      after_five(text(near(60, 'a'))),
+      after_five(text(near(60, 'b'))),
+      false,
+    ),
+    (
+      "text past the gathered twice",
+      after_five(text(near(60, 'a'))),
+      after_five(text(near(60, 'a'))),
+      true,
+    ),
+  ] {
+    let written = map_written(&[encoded(&first, Codec::Cbor), encoded(&second, Codec::Cbor)]);
+    let absorbed = items(&first) + items(&second);
+    let map = Value::Map(vec![(first, Value::Null), (second, Value::Null)]);
+    let exact = usize::from(same);
+    let (checked, decoded) = if same {
+      (Err(EncodeError::DuplicateKey), Err(DecodeError::DuplicateKey))
+    } else {
+      (Ok(()), Ok(map.clone()))
+    };
+    assert_eq!(counted(|| check(&map, Codec::Cbor)), (checked, absorbed, exact), "{name}");
+    assert_eq!(
+      counted(|| decode(&written, Codec::Cbor)),
+      (decoded, absorbed, exact),
+      "{name}"
+    );
   }
 }
 
