@@ -55,6 +55,20 @@ fn plain(text: &str, ctx: &str) -> Value {
   d.to_cbor().unwrap_or_else(|e| panic!("{ctx}: {e}"))
 }
 
+/// The one `cbor` encoding of the diagnostic `text`: by [`simple_bytes`] when it holds a simple
+/// value or `undefined`, and by `ciborium` otherwise.
+fn plain_bytes(text: &str, ctx: &str) -> Vec<u8> {
+  let d = diag::parse(text).unwrap_or_else(|e| panic!("{ctx}: {e} in {text:?}"));
+  simple_bytes(&d).unwrap_or_else(|| encode(&d.to_cbor().unwrap_or_else(|e| panic!("{ctx}: {e}"))))
+}
+
+/// Whether the `cbor` item `bytes` decodes to the diagnostic `text`, map entries in any order, as
+/// [`decodes_to`] reads it when `text` holds a simple value or `undefined`.
+fn decodes_to_text(bytes: &[u8], text: &str, ctx: &str) -> bool {
+  let d = diag::parse(text).unwrap_or_else(|e| panic!("{ctx}: {e} in {text:?}"));
+  item_end(bytes, 0) == bytes.len() && decodes_to(bytes, 0, &d)
+}
+
 fn str_field<'a>(case: &'a Json, key: &str) -> &'a str {
   case[key].as_str().unwrap_or_else(|| panic!("{key} missing in {case}"))
 }
@@ -62,12 +76,12 @@ fn str_field<'a>(case: &'a Json, key: &str) -> &'a str {
 /// Builds the bytes of one frame from its decoded form (spec 5.2, and 5.4 for the stream ID).
 fn frame_bytes(frame: &Json, binding: &str, ctx: &str) -> Vec<u8> {
   let header = match frame["header"].as_str() {
-    Some(h) => encode(&plain(h, ctx)),
+    Some(h) => plain_bytes(h, ctx),
     None => Vec::new(),
   };
   let data = match (frame["data"].as_str(), frame["data_hex"].as_str()) {
     (Some(d), _) if frame["codec"] == "json" => d.as_bytes().to_vec(),
-    (Some(d), _) => encode(&plain(d, ctx)),
+    (Some(d), _) => plain_bytes(d, ctx),
     (None, Some(h)) => hex(h),
     (None, None) => Vec::new(),
   };
@@ -139,7 +153,7 @@ fn frame_vectors_match_their_hex() {
       assert_eq!(headers.len(), frames.len(), "{ctx}: frame count");
       for (raw, frame) in headers.iter().zip(frames) {
         if let Some(h) = frame["header"].as_str() {
-          assert!(same(&decode(raw), &plain(h, &ctx)), "{ctx}: header differs");
+          assert!(decodes_to_text(raw, h, &ctx), "{ctx}: header differs");
         }
       }
     }

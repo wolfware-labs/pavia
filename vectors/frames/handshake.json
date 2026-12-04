@@ -76,6 +76,25 @@
       ]
     },
     {
+      "id": "call-unary-undefined-argument-ws",
+      "spec": ["5.2", "5.5", "8.2", "12.3"],
+      "note": "Client CALL as call-unary-ws, whose cbor argument array holds undefined, simple value 23, which an any parameter may carry.",
+      "binding": "ws",
+      "direction": "both",
+      "hex": "02 10 00 15 12 a3 02 69 63 68 61 74 2f 73 65 6e 64 04 19 13 88 05 00 81 f7",
+      "frames": [
+        {
+          "stream": 2,
+          "type": 16,
+          "name": "CALL",
+          "flags": 0,
+          "header": "{2: \"chat/send\", 4: 5000, 5: 0}",
+          "data": "[undefined]",
+          "codec": "cbor"
+        }
+      ]
+    },
+    {
       "id": "ping-empty-ws",
       "spec": ["5.2", "7.4"],
       "note": "PING with no header and no data: HeaderLength is 0 and the payload is that single byte.",
