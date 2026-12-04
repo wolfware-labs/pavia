@@ -148,6 +148,90 @@
       "cbor": "a2 61 61 01 61 61 02"
     },
     {
+      "id": "any-cbor-duplicate-key",
+      "spec": [
+        "12.3"
+      ],
+      "note": "A map inside an any value holds each key once too, and this one holds the key a twice.",
+      "type": "any",
+      "direction": "decode",
+      "error": {
+        "codec": "cbor",
+        "reason": "duplicate key"
+      },
+      "cbor": "a2 61 61 01 61 61 02"
+    },
+    {
+      "id": "any-cbor-duplicate-float-key-half-and-single",
+      "spec": [
+        "12.3"
+      ],
+      "note": "1.0 written as a half and as a single: a float key is its canonical bytes, so both are one key.",
+      "type": "any",
+      "direction": "decode",
+      "error": {
+        "codec": "cbor",
+        "reason": "duplicate key"
+      },
+      "cbor": "a2 f9 3c 00 01 fa 3f 80 00 00 02"
+    },
+    {
+      "id": "any-cbor-duplicate-nan-key-half-and-single",
+      "spec": [
+        "12.3"
+      ],
+      "note": "A NaN written as a half and as a single: every NaN is one key.",
+      "type": "any",
+      "direction": "decode",
+      "error": {
+        "codec": "cbor",
+        "reason": "duplicate key"
+      },
+      "cbor": "a2 f9 7e 00 01 fa 7f c0 00 00 02"
+    },
+    {
+      "id": "any-cbor-duplicate-nan-key-two-payloads",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Two half NaNs with different payloads: every NaN is one key, whatever its payload.",
+      "type": "any",
+      "direction": "decode",
+      "error": {
+        "codec": "cbor",
+        "reason": "duplicate key"
+      },
+      "cbor": "a2 f9 7e 00 01 f9 7c 01 02"
+    },
+    {
+      "id": "any-cbor-duplicate-nan-key-single-and-double",
+      "spec": [
+        "12.3"
+      ],
+      "note": "A NaN written as a single and as a double: every NaN is one key.",
+      "type": "any",
+      "direction": "decode",
+      "error": {
+        "codec": "cbor",
+        "reason": "duplicate key"
+      },
+      "cbor": "a2 fa 7f c0 00 00 01 fb 7f f8 00 00 00 00 00 00 02"
+    },
+    {
+      "id": "any-cbor-two-byte-simple-below-32",
+      "spec": [
+        "12.3"
+      ],
+      "note": "f8 14 writes simple value 20 in two bytes, which RFC 8949 section 3.3 makes not well-formed.",
+      "type": "any",
+      "direction": "decode",
+      "error": {
+        "codec": "cbor",
+        "reason": "not well-formed"
+      },
+      "cbor": "f8 14"
+    },
+    {
       "id": "timestamp-tag-0",
       "spec": [
         "12.3"
@@ -872,6 +956,632 @@
         "reason": "invalid UTF-8"
       },
       "cbor": "62 c3 28"
+    },
+    {
+      "id": "any-cbor-invalid-utf8",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Text inside an any value must be valid UTF-8 too.",
+      "type": "any",
+      "direction": "decode",
+      "error": {
+        "codec": "cbor",
+        "reason": "invalid UTF-8"
+      },
+      "cbor": "62 c3 28"
+    },
+    {
+      "id": "any-json-encode-bytes",
+      "spec": [
+        "12.3"
+      ],
+      "note": "A byte string has no json form.",
+      "type": "any",
+      "direction": "encode",
+      "error": {
+        "codec": "json",
+        "reason": "not json"
+      },
+      "value": "h'01'"
+    },
+    {
+      "id": "any-json-encode-tag",
+      "spec": [
+        "12.3"
+      ],
+      "note": "A tag has no json form.",
+      "type": "any",
+      "direction": "encode",
+      "error": {
+        "codec": "json",
+        "reason": "not json"
+      },
+      "value": "1(0)"
+    },
+    {
+      "id": "any-json-encode-simple",
+      "spec": [
+        "12.3"
+      ],
+      "note": "A simple value other than true, false and null has no json form.",
+      "type": "any",
+      "direction": "encode",
+      "error": {
+        "codec": "json",
+        "reason": "not json"
+      },
+      "value": "simple(16)"
+    },
+    {
+      "id": "any-json-encode-undefined",
+      "spec": [
+        "12.3"
+      ],
+      "note": "undefined is a simple value with no json form.",
+      "type": "any",
+      "direction": "encode",
+      "error": {
+        "codec": "json",
+        "reason": "not json"
+      },
+      "value": "undefined"
+    },
+    {
+      "id": "any-cbor-encode-simple-20",
+      "spec": [
+        "12.3"
+      ],
+      "note": "simple(20) is the encoding of false, so the simple value 20 has no cbor form of its own.",
+      "type": "any",
+      "direction": "encode",
+      "error": {
+        "codec": "cbor",
+        "reason": "reserved simple value"
+      },
+      "value": "simple(20)"
+    },
+    {
+      "id": "any-cbor-encode-duplicate-key",
+      "spec": [
+        "12.3"
+      ],
+      "note": "A cbor map holds each key once, and this map holds the key a twice.",
+      "type": "any",
+      "direction": "encode",
+      "error": {
+        "codec": "cbor",
+        "reason": "duplicate key"
+      },
+      "value": "{\"a\": 1, \"a\": 2}"
+    },
+    {
+      "id": "any-cbor-encode-duplicate-nan-key",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Every NaN is one key, so a map with NaN as a key twice holds one key twice.",
+      "type": "any",
+      "direction": "encode",
+      "error": {
+        "codec": "cbor",
+        "reason": "duplicate key"
+      },
+      "value": "{NaN: 1, NaN: 2}"
+    },
+    {
+      "id": "any-json-encode-nan",
+      "spec": [
+        "12.3"
+      ],
+      "note": "NaN is not a json number.",
+      "type": "any",
+      "direction": "encode",
+      "error": {
+        "codec": "json",
+        "reason": "not json"
+      },
+      "value": "NaN"
+    },
+    {
+      "id": "any-json-encode-infinity",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Infinity is not a json number.",
+      "type": "any",
+      "direction": "encode",
+      "error": {
+        "codec": "json",
+        "reason": "not json"
+      },
+      "value": "Infinity"
+    },
+    {
+      "id": "f64-json-encode-nan",
+      "spec": [
+        "12.3"
+      ],
+      "note": "A typed f64 NaN has no json form, since json numbers exclude NaN.",
+      "type": "f64",
+      "direction": "encode",
+      "error": {
+        "codec": "json",
+        "reason": "not json"
+      },
+      "value": "NaN"
+    },
+    {
+      "id": "any-json-encode-integer-key",
+      "spec": [
+        "12.3"
+      ],
+      "note": "A json object key is text, and this map key is an integer.",
+      "type": "any",
+      "direction": "encode",
+      "error": {
+        "codec": "json",
+        "reason": "not json"
+      },
+      "value": "{1: 2}"
+    },
+    {
+      "id": "any-json-encode-duplicate-key",
+      "spec": [
+        "12.3"
+      ],
+      "note": "A json object holds each key once, and this map holds the key a twice.",
+      "type": "any",
+      "direction": "encode",
+      "error": {
+        "codec": "json",
+        "reason": "not json"
+      },
+      "value": "{\"a\": 1, \"a\": 2}"
+    },
+    {
+      "id": "u8-encode-256",
+      "spec": [
+        "12.3"
+      ],
+      "note": "256 is past the largest u8, so it has no form in either codec.",
+      "type": "u8",
+      "direction": "encode",
+      "error": {
+        "codec": "cbor",
+        "reason": "out of range"
+      },
+      "value": "256"
+    },
+    {
+      "id": "open-enum-encode-catch-all",
+      "spec": [
+        "12.3"
+      ],
+      "note": "The catch-all of an open enum holds a variant the type does not declare, and encoders refuse it.",
+      "type": {
+        "ref": "Mode"
+      },
+      "direction": "encode",
+      "error": {
+        "codec": "cbor",
+        "reason": "unknown variant"
+      },
+      "value": "\"Gone\""
+    },
+    {
+      "id": "enum-encode-unknown-variant-json",
+      "spec": [
+        "12.3"
+      ],
+      "note": "A variant Status does not declare has no form in either codec, and encoders refuse it.",
+      "type": {
+        "ref": "Status"
+      },
+      "direction": "encode",
+      "error": {
+        "codec": "json",
+        "reason": "unknown variant"
+      },
+      "value": "\"Gone\""
+    },
+    {
+      "id": "depth-17-encode-list",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Lists nested 17 deep: past the depth limit (16) that encoders check against.",
+      "type": {
+        "list": {
+          "list": {
+            "list": {
+              "list": {
+                "list": {
+                  "list": {
+                    "list": {
+                      "list": {
+                        "list": {
+                          "list": {
+                            "list": {
+                              "list": {
+                                "list": {
+                                  "list": {
+                                    "list": {
+                                      "list": {
+                                        "list": "u8"
+                                      }
+                                    }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "direction": "encode",
+      "error": {
+        "codec": "cbor",
+        "reason": "too deep"
+      },
+      "value": "[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]"
+    },
+    {
+      "id": "depth-17-encode-any",
+      "spec": [
+        "12.3"
+      ],
+      "note": "An any value nested 17 deep: past the depth limit (16) that encoders check against.",
+      "type": "any",
+      "direction": "encode",
+      "error": {
+        "codec": "json",
+        "reason": "too deep"
+      },
+      "value": "[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]"
+    },
+    {
+      "id": "tags-17-encode",
+      "spec": [
+        "12.3"
+      ],
+      "note": "An any value holding 17 tags around 0: more than 16 tags along a path, past the depth limit (16) that encoders check against, although no array or map nests.",
+      "type": "any",
+      "direction": "encode",
+      "error": {
+        "codec": "cbor",
+        "reason": "too deep"
+      },
+      "value": "1(1(1(1(1(1(1(1(1(1(1(1(1(1(1(1(1(0)))))))))))))))))"
+    },
+    {
+      "id": "tags-16-encode-json",
+      "spec": [
+        "12.3"
+      ],
+      "note": "An any value holding 16 tags around 0, in json: within the depth limit, but a tag has no json form.",
+      "type": "any",
+      "direction": "encode",
+      "error": {
+        "codec": "json",
+        "reason": "not json"
+      },
+      "value": "1(1(1(1(1(1(1(1(1(1(1(1(1(1(1(1(0))))))))))))))))"
+    },
+    {
+      "id": "maps-17-encode-any",
+      "spec": [
+        "12.3"
+      ],
+      "note": "An any value of maps nested 17 deep, each keyed by \"k\": past the depth limit (16) that encoders check against, whatever depth they accept for their own reads.",
+      "type": "any",
+      "direction": "encode",
+      "error": {
+        "codec": "cbor",
+        "reason": "too deep"
+      },
+      "value": "{\"k\": {\"k\": {\"k\": {\"k\": {\"k\": {\"k\": {\"k\": {\"k\": {\"k\": {\"k\": {\"k\": {\"k\": {\"k\": {\"k\": {\"k\": {\"k\": {\"k\": 1}}}}}}}}}}}}}}}}}"
+    },
+    {
+      "id": "f32-json-encode-nan",
+      "spec": [
+        "12.3"
+      ],
+      "note": "A typed f32 NaN has no json form, since json numbers exclude NaN.",
+      "type": "f32",
+      "direction": "encode",
+      "error": {
+        "codec": "json",
+        "reason": "not json"
+      },
+      "value": "NaN"
+    },
+    {
+      "id": "f32-json-encode-infinity",
+      "spec": [
+        "12.3"
+      ],
+      "note": "A typed f32 +Infinity has no json form.",
+      "type": "f32",
+      "direction": "encode",
+      "error": {
+        "codec": "json",
+        "reason": "not json"
+      },
+      "value": "Infinity"
+    },
+    {
+      "id": "f32-json-encode-negative-infinity",
+      "spec": [
+        "12.3"
+      ],
+      "note": "A typed f32 -Infinity has no json form.",
+      "type": "f32",
+      "direction": "encode",
+      "error": {
+        "codec": "json",
+        "reason": "not json"
+      },
+      "value": "-Infinity"
+    },
+    {
+      "id": "f64-json-encode-infinity",
+      "spec": [
+        "12.3"
+      ],
+      "note": "A typed f64 +Infinity has no json form.",
+      "type": "f64",
+      "direction": "encode",
+      "error": {
+        "codec": "json",
+        "reason": "not json"
+      },
+      "value": "Infinity"
+    },
+    {
+      "id": "f64-json-encode-negative-infinity",
+      "spec": [
+        "12.3"
+      ],
+      "note": "A typed f64 -Infinity has no json form.",
+      "type": "f64",
+      "direction": "encode",
+      "error": {
+        "codec": "json",
+        "reason": "not json"
+      },
+      "value": "-Infinity"
+    },
+    {
+      "id": "f32-encode-inexact-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "0.1 has no exact binary32 form, so it is outside f32 and does not encode.",
+      "type": "f32",
+      "direction": "encode",
+      "error": {
+        "codec": "cbor",
+        "reason": "out of range"
+      },
+      "value": "0.1"
+    },
+    {
+      "id": "f32-encode-inexact-json",
+      "spec": [
+        "12.3"
+      ],
+      "note": "0.1 has no exact binary32 form, so it is outside f32 and does not encode, although json text would hold it.",
+      "type": "f32",
+      "direction": "encode",
+      "error": {
+        "codec": "json",
+        "reason": "out of range"
+      },
+      "value": "0.1"
+    },
+    {
+      "id": "f32-2-128-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "2^128, given as a double, rounds to infinity in single precision, so it is out of f32 range.",
+      "type": "f32",
+      "direction": "decode",
+      "error": {
+        "codec": "cbor",
+        "reason": "out of range"
+      },
+      "cbor": "fb 47 f0 00 00 00 00 00 00"
+    },
+    {
+      "id": "f32-2-128-json",
+      "spec": [
+        "12.3"
+      ],
+      "note": "2^128 rounds to infinity in single precision, so it is out of f32 range.",
+      "type": "f32",
+      "direction": "decode",
+      "error": {
+        "codec": "json",
+        "reason": "out of range"
+      },
+      "json": "3.402823669209385e+38"
+    },
+    {
+      "id": "f32-negative-2-128-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "-2^128, given as a double, rounds to negative infinity in single precision, so it is out of f32 range.",
+      "type": "f32",
+      "direction": "decode",
+      "error": {
+        "codec": "cbor",
+        "reason": "out of range"
+      },
+      "cbor": "fb c7 f0 00 00 00 00 00 00"
+    },
+    {
+      "id": "f32-negative-2-128-json",
+      "spec": [
+        "12.3"
+      ],
+      "note": "-2^128 rounds to negative infinity in single precision, so it is out of f32 range.",
+      "type": "f32",
+      "direction": "decode",
+      "error": {
+        "codec": "json",
+        "reason": "out of range"
+      },
+      "json": "-3.402823669209385e+38"
+    },
+    {
+      "id": "f32-halfway-past-max-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "The double halfway between the largest finite f32 and 2^128 rounds to infinity in single precision (a tie goes to the even form), so it is out of f32 range.",
+      "type": "f32",
+      "direction": "decode",
+      "error": {
+        "codec": "cbor",
+        "reason": "out of range"
+      },
+      "cbor": "fb 47 ef ff ff f0 00 00 00"
+    },
+    {
+      "id": "f32-halfway-past-max-json",
+      "spec": [
+        "12.3"
+      ],
+      "note": "The number halfway between the largest finite f32 and 2^128 rounds to infinity in single precision, so it is out of f32 range.",
+      "type": "f32",
+      "direction": "decode",
+      "error": {
+        "codec": "json",
+        "reason": "out of range"
+      },
+      "json": "3.4028235677973366e+38"
+    },
+    {
+      "id": "timestamp-encode-after-max-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "One millisecond after 9999-12-31T23:59:59.999Z is outside the timestamp range.",
+      "type": "timestamp",
+      "direction": "encode",
+      "error": {
+        "codec": "cbor",
+        "reason": "out of range"
+      },
+      "value": "1(253402300800)"
+    },
+    {
+      "id": "timestamp-encode-after-max-json",
+      "spec": [
+        "12.3"
+      ],
+      "note": "One millisecond after 9999-12-31T23:59:59.999Z is outside the timestamp range.",
+      "type": "timestamp",
+      "direction": "encode",
+      "error": {
+        "codec": "json",
+        "reason": "out of range"
+      },
+      "value": "1(253402300800)"
+    },
+    {
+      "id": "timestamp-encode-before-min-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "One millisecond before 0000-01-01T00:00:00.000Z is outside the timestamp range.",
+      "type": "timestamp",
+      "direction": "encode",
+      "error": {
+        "codec": "cbor",
+        "reason": "out of range"
+      },
+      "value": "1(-62167219200.001)"
+    },
+    {
+      "id": "timestamp-encode-before-min-json",
+      "spec": [
+        "12.3"
+      ],
+      "note": "One millisecond before 0000-01-01T00:00:00.000Z is outside the timestamp range.",
+      "type": "timestamp",
+      "direction": "encode",
+      "error": {
+        "codec": "json",
+        "reason": "out of range"
+      },
+      "value": "1(-62167219200.001)"
+    },
+    {
+      "id": "timestamp-after-max-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "One millisecond after 9999-12-31T23:59:59.999Z: tag 1 over 253402300800.",
+      "type": "timestamp",
+      "direction": "decode",
+      "error": {
+        "codec": "cbor",
+        "reason": "out of range"
+      },
+      "cbor": "c1 1b 00 00 00 3a ff f4 41 80"
+    },
+    {
+      "id": "timestamp-after-max-json",
+      "spec": [
+        "12.3"
+      ],
+      "note": "One millisecond after 9999-12-31T23:59:59.999Z, as toISOString writes it: a six-digit year is not RFC 3339.",
+      "type": "timestamp",
+      "direction": "decode",
+      "error": {
+        "codec": "json",
+        "reason": "not RFC 3339"
+      },
+      "json": "\"+010000-01-01T00:00:00.000Z\""
+    },
+    {
+      "id": "timestamp-before-min-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "One millisecond before 0000-01-01T00:00:00.000Z: tag 1 over the double -62167219200.001.",
+      "type": "timestamp",
+      "direction": "decode",
+      "error": {
+        "codec": "cbor",
+        "reason": "out of range"
+      },
+      "cbor": "c1 fb c2 2c f2 e8 f8 00 00 83"
+    },
+    {
+      "id": "timestamp-before-min-json",
+      "spec": [
+        "12.3"
+      ],
+      "note": "One millisecond before 0000-01-01T00:00:00.000Z, as toISOString writes it: a negative year is not RFC 3339.",
+      "type": "timestamp",
+      "direction": "decode",
+      "error": {
+        "codec": "json",
+        "reason": "not RFC 3339"
+      },
+      "json": "\"-000001-12-31T23:59:59.999Z\""
     }
   ]
 }

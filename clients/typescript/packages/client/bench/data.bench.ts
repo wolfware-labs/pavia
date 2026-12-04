@@ -1,5 +1,7 @@
 /**
- * Benchmarks of the data codec's tag-path rule (spec 12.3), run with `pnpm run bench`.
+ * Benchmarks of the data codec's tag-path rule, simple-value check and duplicate-key check (spec
+ * 12.3), on small maps, on maps of an indefinite length and on maps keyed by large and nested keys,
+ * and of typed decoding of a page of structs, run with `pnpm run bench`.
  *
  * They run from source under Vite's module runner, which turns every call between the library's
  * modules into an export getter call, so the timings include that overhead (the warning about it is
@@ -7,7 +9,8 @@
  * machine, not as absolute timings.
  */
 import { test } from "vitest";
-import { type CborItem, decodeData, encodeData, type Types } from "../src/index.js";
+import { type CborItem, DEFAULT_DATA_LIMITS, decodeData, encodeData, type Types } from "../src/index.js";
+import { chainedKey, ladderKey, nearDuplicateKeys, residues, treeKey, written } from "../test/support.js";
 
 const TYPES: Types = {};
 
@@ -44,3 +47,286 @@ test("data/encode/cbor_tags", async ({ bench }) => {
     encodeData("any", TYPES, TAG_RUNS, "cbor");
   }).run();
 });
+
+const ALLOWED_SIMPLE = [...Array.from({ length: 20 }, (_, n) => n), ...Array.from({ length: 224 }, (_, n) => n + 32)];
+
+/** 100 simple values with a CBOR form of their own (0 to 19 and 32 to 255, cycling) in one array. */
+const SIMPLE_RUN: CborItem = {
+  kind: "array",
+  items: Array.from({ length: 100 }, (_, index) => ({
+    kind: "simple",
+    value: ALLOWED_SIMPLE[index % ALLOWED_SIMPLE.length] as number,
+  })),
+};
+
+if (encodeData("any", TYPES, SIMPLE_RUN, "cbor").length !== 182) throw new Error("the simple run does not encode");
+
+test("data/encode/cbor_simple", async ({ bench }) => {
+  await bench("data/encode/cbor_simple", () => {
+    encodeData("any", TYPES, SIMPLE_RUN, "cbor");
+  }).run();
+});
+
+/**
+ * One map of 100 entries whose keys take turns as text, an unsigned integer, a byte string and a
+ * one-item array, so the duplicate-key check (spec 12.3) meets every kind of key it compares: the
+ * input of the Rust `data/decode/cbor_map_any` benchmark.
+ */
+const MIXED_KEY_MAP: CborItem = {
+  kind: "map",
+  entries: Array.from({ length: 100 }, (_, index): readonly [CborItem, CborItem] => {
+    const n = BigInt(index);
+    const bytes = new Uint8Array(8);
+    new DataView(bytes.buffer).setBigUint64(0, n);
+    const keys: CborItem[] = [
+      { kind: "text", value: `field-${String(index).padStart(3, "0")}` },
+      { kind: "uint", value: n },
+      { kind: "bytes", value: bytes },
+      { kind: "array", items: [{ kind: "uint", value: n }] },
+    ];
+    return [keys[index % 4] as CborItem, { kind: "uint", value: n }];
+  }),
+};
+
+const MAP_ENCODED = encodeData("any", TYPES, MIXED_KEY_MAP, "cbor");
+if (MAP_ENCODED.length !== 766) throw new Error("the mixed-key map is not the Rust benchmark's input");
+
+const mapDecoded = decodeData("any", TYPES, MAP_ENCODED, "cbor") as CborItem;
+if (mapDecoded.kind !== "map" || mapDecoded.entries.length !== 100) {
+  throw new Error("the mixed-key map does not decode back");
+}
+
+test("data/decode/cbor_map_any", async ({ bench }) => {
+  await bench("data/decode/cbor_map_any", () => {
+    decodeData("any", TYPES, MAP_ENCODED, "cbor");
+  }).run();
+});
+
+test("data/encode/cbor_map_any", async ({ bench }) => {
+  await bench("data/encode/cbor_map_any", () => {
+    encodeData("any", TYPES, MIXED_KEY_MAP, "cbor");
+  }).run();
+});
+
+/**
+ * 32 maps of 8 entries whose keys are one-entry maps, so the duplicate-key check (spec 12.3)
+ * compares every key by its encoded bytes: the input of the Rust `data/decode/cbor_map_keys`
+ * benchmark.
+ */
+const MAP_KEYED_MAPS: CborItem = {
+  kind: "array",
+  items: Array.from({ length: 32 }, (_, map): CborItem => ({
+    kind: "map",
+    entries: Array.from({ length: 8 }, (_, entry): readonly [CborItem, CborItem] => [
+      { kind: "map", entries: [[{ kind: "text", value: "id" }, { kind: "uint", value: BigInt(map * 8 + entry) }]] },
+      { kind: "uint", value: BigInt(entry) },
+    ]),
+  })),
+};
+
+const MAP_KEYS_ENCODED = encodeData("any", TYPES, MAP_KEYED_MAPS, "cbor");
+if (MAP_KEYS_ENCODED.length !== 1802) throw new Error("the map-keyed maps are not the Rust benchmark's input");
+
+test("data/decode/cbor_map_keys", async ({ bench }) => {
+  await bench("data/decode/cbor_map_keys", () => {
+    decodeData("any", TYPES, MAP_KEYS_ENCODED, "cbor");
+  }).run();
+});
+
+/** The Rust `order` value: one map of six text keys. */
+function order(index: number): CborItem {
+  const n = BigInt(index);
+  const text = (value: string): CborItem => ({ kind: "text", value });
+  return {
+    kind: "map",
+    entries: [
+      [text("id"), { kind: "uint", value: n }],
+      [text("sku"), text(`SKU-${String(index).padStart(5, "0")}`)],
+      [text("price"), { kind: "float", value: index * 1.25 }],
+      [text("delta"), { kind: "nint", value: n }],
+      [text("paid"), { kind: "bool", value: index % 2 === 0 }],
+      [text("note"), { kind: "null" }],
+    ],
+  };
+}
+
+/** A page of 100 orders, the input of the Rust `data/decode/cbor` and `data/encode/cbor` benchmarks: 101 small maps. */
+const ORDERS: CborItem = {
+  kind: "map",
+  entries: [
+    [{ kind: "text", value: "page" }, { kind: "uint", value: 1n }],
+    [{ kind: "text", value: "items" }, { kind: "array", items: Array.from({ length: 100 }, (_, i) => order(i)) }],
+  ],
+};
+
+const ORDERS_ENCODED = encodeData("any", TYPES, ORDERS, "cbor");
+
+test("data/decode/cbor_orders", async ({ bench }) => {
+  await bench("data/decode/cbor_orders", () => {
+    decodeData("any", TYPES, ORDERS_ENCODED, "cbor");
+  }).run();
+});
+
+test("data/encode/cbor_orders", async ({ bench }) => {
+  await bench("data/encode/cbor_orders", () => {
+    encodeData("any", TYPES, ORDERS, "cbor");
+  }).run();
+});
+
+/** The head of an array of `length` items, below 65536. */
+function arrayHead(length: number): number[] {
+  if (length < 24) return [0x80 | length];
+  if (length < 256) return [0x98, length];
+  return [0x99, length >> 8, length & 0xff];
+}
+
+/** `item` in CBOR with every map of an indefinite length, and arrays and leaves as the encoder writes them. */
+function withIndefiniteMaps(item: CborItem): number[] {
+  switch (item.kind) {
+    case "map":
+      return [0xbf, ...item.entries.flatMap((entry) => entry.flatMap(withIndefiniteMaps)), 0xff];
+    case "array":
+      return [...arrayHead(item.items.length), ...item.items.flatMap(withIndefiniteMaps)];
+    default:
+      return [...encodeData("any", TYPES, item, "cbor")];
+  }
+}
+
+/**
+ * Maps of an indefinite length, which the decoder reads apart from definite ones (spec 12.3): the
+ * page of orders with its 101 maps indefinite, all keyed by text, and the input of
+ * `data/decode/cbor_map_keys` with its 288 maps indefinite, 32 of them keyed by maps that the
+ * duplicate-key check hashes. Each map of fewer than 24 entries takes one byte more than its
+ * definite form, so the length shows that every map is indefinite.
+ */
+const INDEFINITE_SHAPES: readonly {
+  readonly name: string;
+  readonly value: CborItem;
+  readonly maps: number;
+  readonly length: number;
+  readonly compositeKeys: boolean;
+}[] = [
+  { name: "map_indefinite", value: ORDERS, maps: 101, length: 4968, compositeKeys: false },
+  { name: "key_indefinite", value: MAP_KEYED_MAPS, maps: 288, length: 2090, compositeKeys: true },
+];
+
+for (const { name, value, maps, length, compositeKeys } of INDEFINITE_SHAPES) {
+  const encoded = Uint8Array.from(withIndefiniteMaps(value));
+  const definite = encodeData("any", TYPES, value, "cbor");
+  if (encoded.length !== length || encoded.length !== definite.length + maps) {
+    throw new Error(`cbor_${name} is not ${length} bytes with ${maps} indefinite maps`);
+  }
+  const back = decodeData("any", TYPES, encoded, "cbor") as CborItem;
+  const outer = back.kind === "array" ? back.items[0] : back;
+  if (outer?.kind !== "map" || outer.entries.some(([key]) => key.kind === "map") !== compositeKeys) {
+    const keys = compositeKeys ? "with" : "without";
+    throw new Error(`cbor_${name} does not hold an indefinite map ${keys} composite keys`);
+  }
+  const reencoded = encodeData("any", TYPES, back, "cbor");
+  if (reencoded.length !== definite.length || reencoded.some((b, i) => b !== definite[i])) {
+    throw new Error(`cbor_${name} does not decode back`);
+  }
+
+  test(`data/decode/cbor_${name}`, async ({ bench }) => {
+    await bench(`data/decode/cbor_${name}`, () => {
+      decodeData("any", TYPES, encoded, "cbor");
+    }).run();
+  });
+}
+
+/** The page of orders as contract types: a struct of a `u32` and a list of six-field structs. */
+const ORDER_TYPES: Types = {
+  Order: {
+    struct: {
+      fields: [
+        { name: "id", type: "u64" },
+        { name: "sku", type: "string" },
+        { name: "price", type: "f64" },
+        { name: "delta", type: "i64" },
+        { name: "paid", type: "bool" },
+        { name: "note", type: { option: "string" } },
+      ],
+    },
+  },
+  Page: {
+    struct: {
+      fields: [
+        { name: "page", type: "u32" },
+        { name: "items", type: { list: { ref: "Order" } } },
+      ],
+    },
+  },
+};
+
+const typedPage = decodeData({ ref: "Page" }, ORDER_TYPES, ORDERS_ENCODED, "cbor") as { items: unknown[] };
+if (typedPage.items.length !== 100) throw new Error("the orders do not decode as a typed page");
+
+test("data/decode/cbor_orders_typed", async ({ bench }) => {
+  await bench("data/decode/cbor_orders_typed", () => {
+    decodeData({ ref: "Page" }, ORDER_TYPES, ORDERS_ENCODED, "cbor");
+  }).run();
+});
+
+/** An array of `count` {@link residues}. */
+function arrayOf(count: number): CborItem {
+  return { kind: "array", items: residues(count) };
+}
+
+/**
+ * The shapes that make a duplicate-key check (spec 12.3) walk large keys, the inputs of the Rust
+ * `data/{decode,encode}/cbor_key_{chain,large,near_duplicates}` benchmarks: 15 maps nested as keys
+ * around an array of 65536 integers (depth 16, the default limit), one map keyed by that array, and
+ * one map of 16 keys of 4096 integers each that differ only in their last item. Then the shapes
+ * that put maps keyed by maps at every level of a key, the inputs of
+ * `data/{decode,encode}/cbor_key_ladder`, `data/decode/cbor_key_tree` and
+ * `data/decode/cbor_key_ladder_127`: 15 ladder maps around an array of 65356 integers, a tree of
+ * maps keyed by maps 13 levels deep, and 126 ladder maps around an array of 63844 integers, read
+ * with a depth limit of 127. Encoders stop at 16 (spec 12.3), so that last shape is written by
+ * {@link written}.
+ */
+const KEY_SHAPES: readonly {
+  readonly name: string;
+  readonly value: CborItem;
+  readonly length: number;
+  readonly maxDepth: number;
+  readonly encodes: boolean;
+}[] = [
+  { name: "chain", value: chainedKey(15, arrayOf(65_536)), length: 65_571, maxDepth: 16, encodes: true },
+  { name: "large", value: chainedKey(1, arrayOf(65_536)), length: 65_543, maxDepth: 16, encodes: true },
+  { name: "near_duplicates", value: nearDuplicateKeys(16, 4096), length: 65_601, maxDepth: 16, encodes: true },
+  { name: "ladder", value: ladderKey(15, arrayOf(65_356), 3), length: 65_569, maxDepth: 16, encodes: true },
+  { name: "tree", value: treeKey(13), length: 57_061, maxDepth: 16, encodes: false },
+  {
+    name: "ladder_127",
+    value: ladderKey(126, arrayOf(65_356 - 126 * 12), 3),
+    length: 65_917,
+    maxDepth: 127,
+    encodes: false,
+  },
+];
+
+for (const { name, value, length, maxDepth, encodes } of KEY_SHAPES) {
+  const limits = { maxDepth };
+  const write = (item: CborItem): Uint8Array =>
+    maxDepth > DEFAULT_DATA_LIMITS.maxDepth ? written(item) : encodeData("any", TYPES, item, "cbor");
+  const encoded = write(value);
+  if (encoded.length !== length) throw new Error(`cbor_key_${name} is not the Rust benchmark's input`);
+  if (written(value).some((b, i) => b !== encoded[i])) throw new Error(`cbor_key_${name} is not written as encoded`);
+  const decodedShape = decodeData("any", TYPES, encoded, "cbor", limits) as CborItem;
+  const back = write(decodedShape);
+  if (back.some((b, i) => b !== encoded[i])) throw new Error(`cbor_key_${name} does not decode back`);
+
+  test(`data/decode/cbor_key_${name}`, async ({ bench }) => {
+    await bench(`data/decode/cbor_key_${name}`, () => {
+      decodeData("any", TYPES, encoded, "cbor", limits);
+    }).run();
+  });
+
+  if (encodes) {
+    test(`data/encode/cbor_key_${name}`, async ({ bench }) => {
+      await bench(`data/encode/cbor_key_${name}`, () => {
+        encodeData("any", TYPES, value, "cbor");
+      }).run();
+    });
+  }
+}

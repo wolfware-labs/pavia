@@ -1,10 +1,12 @@
 //! Every codec vector under `vectors/codecs/` (§17.2), run through the typed codecs: a `both` case
 //! encodes its value to exactly its `cbor` and `json` and decodes both back to the value; a `decode`
-//! case decodes its input to the value, or fails when it carries an `error`.
+//! case decodes its input to the value, or fails when it carries an `error`, with the case's
+//! `max_depth` as its depth limit (16 when absent); an `encode` case fails to encode its value in
+//! the codec its `error` names, with the problem its `reason` names.
 
-use pavia_codec::{decode, encode};
+use pavia_codec::{Problem, decode, encode};
 use pavia_contract::schema::{Definition, Enum, Field, Primitive, Struct, Type, Types, Variant};
-use pavia_proto::data::{Codec, DataLimits, Value};
+use pavia_proto::data::{Codec, DataLimits, EncodeError, Value};
 use pavia_vectors::diag::{self, Diag};
 use serde_json::Value as Json;
 
@@ -85,6 +87,8 @@ fn value(diag: &Diag) -> Value {
     Diag::Tag(tag, content) => Value::Tag(*tag, Box::new(value(content))),
     Diag::Bool(flag) => Value::Bool(*flag),
     Diag::Null => Value::Null,
+    Diag::Simple(simple) => Value::Simple(*simple),
+    Diag::Undefined => Value::Undefined,
     other => panic!("{other:?} is a pattern, not a value"),
   }
 }
@@ -92,11 +96,13 @@ fn value(diag: &Diag) -> Value {
 struct Case {
   id: String,
   ty: Type,
-  both: bool,
+  direction: String,
   value: Option<Value>,
   cbor: Option<Vec<u8>>,
   json: Option<String>,
   error: Option<Codec>,
+  reason: Option<String>,
+  limits: DataLimits,
 }
 
 fn cases() -> Vec<(Types, Case)> {
@@ -117,13 +123,19 @@ fn cases() -> Vec<(Types, Case)> {
         Case {
           id: format!("{}#{}", path.display(), case["id"].as_str().expect("an id")),
           ty: ty(&case["type"]),
-          both: case["direction"] == "both",
+          direction: case["direction"].as_str().expect("a direction").to_owned(),
           value: case["value"]
             .as_str()
             .map(|text| value(&diag::parse(text).unwrap_or_else(|error| panic!("{text}: {error}")))),
           cbor: case["cbor"].as_str().map(pavia_vectors::hex),
           json: case["json"].as_str().map(str::to_owned),
           error,
+          reason: case["error"]["reason"].as_str().map(str::to_owned),
+          limits: case["max_depth"]
+            .as_u64()
+            .map_or_else(DataLimits::default, |depth| DataLimits {
+              max_depth: usize::try_from(depth).expect("a max_depth that fits usize"),
+            }),
         },
       ));
     }
@@ -132,15 +144,27 @@ fn cases() -> Vec<(Types, Case)> {
 }
 
 fn decoded(case: &Case, types: &Types, codec: Codec, input: &[u8]) -> Result<Value, pavia_codec::TypedError> {
-  decode(&case.ty, types, input, codec, &DataLimits::default())
+  decode(&case.ty, types, input, codec, &case.limits)
 }
 
 #[test]
 fn runs_every_codec_vector() {
   let all = cases();
-  assert!(all.len() >= 90, "only {} codec vectors", all.len());
+  assert_eq!(all.len(), 179, "codec vectors");
   for (types, case) in &all {
     let id = &case.id;
+    let bytes = case.cbor.is_some() || case.json.is_some();
+    match (case.direction.as_str(), &case.value, case.error) {
+      ("encode", Some(value), Some(codec)) if !bytes => {
+        let Err(error) = encode(&case.ty, types, value, codec) else {
+          panic!("{id}: encoding in {} must fail", codec.name());
+        };
+        assert_eq!(encode_reason(error.problem()), case.reason.as_deref(), "{id}: {error}");
+        continue;
+      }
+      ("decode", None, Some(_)) | ("both" | "decode", Some(_), None) if bytes => {}
+      _ => panic!("{id}: unknown case shape"),
+    }
     if let Some(codec) = case.error {
       let input = match codec {
         Codec::Cbor => case.cbor.clone().expect("cbor input"),
@@ -157,14 +181,25 @@ fn runs_every_codec_vector() {
       let Some(input) = input else {
         continue;
       };
-      if case.both {
-        let encoded =
-          encode(&case.ty, types, value, codec, &DataLimits::default()).unwrap_or_else(|error| panic!("{id}: {error}"));
+      if case.direction == "both" {
+        let encoded = encode(&case.ty, types, value, codec).unwrap_or_else(|error| panic!("{id}: {error}"));
         assert_eq!(encoded, input, "{id}: {} encoding", codec.name());
       }
       let back = decoded(case, types, codec, &input).unwrap_or_else(|error| panic!("{id}: {} {error}", codec.name()));
       assert!(same(&back, value), "{id}: {} decodes to {back:?}", codec.name());
     }
+  }
+}
+
+fn encode_reason(problem: &Problem) -> Option<&'static str> {
+  match problem {
+    Problem::Encode(EncodeError::NotJson) => Some("not json"),
+    Problem::Encode(EncodeError::ReservedSimpleValue) => Some("reserved simple value"),
+    Problem::Encode(EncodeError::DuplicateKey) => Some("duplicate key"),
+    Problem::OutOfRange(_) => Some("out of range"),
+    Problem::UnknownVariant(_) => Some("unknown variant"),
+    Problem::TooDeep => Some("too deep"),
+    _ => None,
   }
 }
 

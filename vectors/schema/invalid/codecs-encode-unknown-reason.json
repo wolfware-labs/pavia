@@ -1,0 +1,16 @@
+{
+  "$schema": "../codecs.schema.json",
+  "group": "broken",
+  "note": "Deliberately invalid fixture: an encode case names a reason the checkers do not know. CI checks that schema validation rejects it.",
+  "cases": [
+    {
+      "id": "encode-unknown-reason",
+      "spec": ["12.3"],
+      "note": "an encode case whose reason is none of the six",
+      "type": "u8",
+      "direction": "encode",
+      "error": {"codec": "cbor", "reason": "too large"},
+      "value": "256"
+    }
+  ]
+}

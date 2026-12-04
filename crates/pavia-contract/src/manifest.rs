@@ -162,6 +162,15 @@ impl Manifest {
     &self.types
   }
 
+  /// Which of the manifest's types are `unit`, directly or through aliases: what a callee answers
+  /// as nothing (§8.4), whatever name the result type has.
+  #[must_use]
+  pub fn unit_types(&self) -> UnitTypes<'_> {
+    UnitTypes {
+      chains: Chains::new(&self.types, &BTreeSet::new()),
+    }
+  }
+
   /// Checks what the model can hold but §12.1 and §12.2 forbid, a type deeper than [`MAX_TYPE_DEPTH`] and
   /// a name longer than [`MAX_NAME_BYTES`].
   ///
@@ -960,6 +969,23 @@ struct Check<'a> {
   errors: Vec<ManifestError>,
 }
 
+/// Which types of a manifest are `unit`, directly or through a chain of aliases (§12.1), as
+/// [`Manifest::unit_types`] builds it: every chain is walked once, however many types it is asked
+/// about.
+#[derive(Debug)]
+pub struct UnitTypes<'m> {
+  chains: Chains<'m>,
+}
+
+impl UnitTypes<'_> {
+  /// Whether `ty` is `unit`, directly or through aliases. A reference to a name the manifest does
+  /// not define, or to an alias cycle, is not.
+  #[must_use]
+  pub fn is_unit(&self, ty: &Type) -> bool {
+    self.chains.is_unit(ty)
+  }
+}
+
 impl Check<'_> {
   /// Keeps `error`, unless [`MAX_ERRORS`] are kept already.
   fn report(&mut self, error: ManifestError) {
@@ -1083,7 +1109,7 @@ impl Check<'_> {
     match ty {
       Type::Primitive(_) => {}
       Type::Option(inner) => {
-        if self.is_unit(inner) {
+        if self.chains.is_unit(inner) {
           self.report(ManifestError::OptionOfUnit { at: at.to_owned() });
         }
         self.ty(inner, at, depth + INNER_STEP);
@@ -1103,15 +1129,6 @@ impl Check<'_> {
           });
         }
       }
-    }
-  }
-
-  /// Whether `ty` is `unit`, directly or through aliases.
-  fn is_unit(&self, ty: &Type) -> bool {
-    match ty {
-      Type::Primitive(Primitive::Unit) => true,
-      Type::Ref(name) => self.chains.from(name).ends_in_unit(),
-      _ => false,
     }
   }
 }

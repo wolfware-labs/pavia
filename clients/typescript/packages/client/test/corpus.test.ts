@@ -1,5 +1,25 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
-import type { Holder, HolderInput, Status, StatusInput, _2faClient, _2faHandlers } from "./generated/corpus.js";
+import {
+  type CallContext,
+  type CborItem,
+  decodeData,
+  type Frame,
+  type Handlers,
+  type NotifyContext,
+} from "../src/index.js";
+import {
+  type Holder,
+  type HolderInput,
+  type Shapes,
+  type ShapesInput,
+  type Status,
+  type StatusInput,
+  type _2faClient,
+  type _2faHandlers,
+  register_2faHandlers,
+  registerPromptsHandlers,
+} from "./generated/corpus.js";
+import { call, flush, harness } from "./inbound-harness.js";
 
 type CatchAll = { kind: "Unknown"; name: string };
 
@@ -20,30 +40,167 @@ describe("the generated corpus", () => {
     expectTypeOf<CatchAll>().toExtend<Status>();
     expectTypeOf<Parameters<_2faHandlers["new"]>[0]>().toEqualTypeOf<Status>();
     expectTypeOf<Parameters<_2faHandlers["get"]>[0]>().toEqualTypeOf<Holder>();
-    expectTypeOf<Parameters<_2faHandlers["feed"]>[0]>().toEqualTypeOf<AsyncIterable<Status>>();
   });
 
-  it("lets an application implement every handler, one named new included", async () => {
-    const seen: string[] = [];
-    const handlers: _2faHandlers = {
-      new(status) {
-        return status.kind === "Unknown" ? { kind: "Idle" } : status;
-      },
-      get(holder) {
-        seen.push(holder.class);
-      },
-      delete() {
-        seen.push("delete");
-      },
-      static() {},
-      async *feed(items) {
-        for await (const item of items) {
-          if (item.kind !== "Unknown") yield item;
-        }
-      },
+  it("passes each handler its context last", () => {
+    expectTypeOf<Parameters<_2faHandlers["new"]>[1]>().toEqualTypeOf<CallContext>();
+    expectTypeOf<Parameters<_2faHandlers["get"]>[1]>().toEqualTypeOf<NotifyContext>();
+    expectTypeOf<Parameters<_2faHandlers["delete"]>>().toEqualTypeOf<[context: NotifyContext]>();
+  });
+});
+
+const CALL: CallContext = { signal: new AbortController().signal, meta: undefined, deadline: undefined };
+const NOTIFY: NotifyContext = { meta: undefined };
+
+function corpusApp() {
+  const seen: unknown[] = [];
+  const impl: _2faHandlers = {
+    new(status, context) {
+      seen.push(["new", context]);
+      return status.kind === "Unknown" ? { kind: "Idle" } : status;
+    },
+    get(holder, context) {
+      seen.push(["get", holder.class, context]);
+    },
+    delete(context) {
+      seen.push(["delete", context]);
+    },
+    static(context) {
+      seen.push(["static", context]);
+    },
+    echo(value) {
+      seen.push(["echo", value]);
+      return value.kind === "text" ? { kind: "text", value: value.value.toUpperCase() } : value;
+    },
+    done(context) {
+      seen.push(["done", context]);
+    },
+  };
+  return { seen, handlers: register_2faHandlers(impl) };
+}
+
+function registered(handlers: Handlers, path: string) {
+  const method = handlers.methods().get(path);
+  if (method === undefined) throw new Error(`${path} is not registered`);
+  return method;
+}
+
+describe("the generated registration of the corpus", () => {
+  it("registers every unary call and notification of _2fa by its path and kind, and no streaming method", () => {
+    const { handlers } = corpusApp();
+    const kinds = [...handlers.methods()].map(([path, { kind }]) => [path, kind]);
+    expect(kinds).toEqual([
+      ["_2fa/new", "call"],
+      ["_2fa/get", "notify"],
+      ["_2fa/delete", "notify"],
+      ["_2fa/static", "call"],
+      ["_2fa/echo", "call"],
+      ["_2fa/done", "call"],
+    ]);
+  });
+
+  it("hands the handler named new its argument and its context, and returns its answer", () => {
+    const { seen, handlers } = corpusApp();
+    const method = registered(handlers, "_2fa/new");
+    expect(method.kind === "call" && method.run([{ kind: "Unknown", name: "Away" }], CALL)).toEqual({ kind: "Idle" });
+    expect(seen).toEqual([["new", CALL]]);
+  });
+
+  it("calls a handler without params with its context alone", async () => {
+    const { seen, handlers } = corpusApp();
+    const holder: Holder = { status: { kind: "Idle" }, new: 1, class: "a", default: true };
+    for (const [path, args] of [
+      ["_2fa/get", [holder]],
+      ["_2fa/delete", []],
+      ["_2fa/static", []],
+    ] as const) {
+      const method = registered(handlers, path);
+      await (method.kind === "call" ? method.run(args, CALL) : method.run(args, NOTIFY));
+    }
+    expect(seen).toEqual([
+      ["get", "a", NOTIFY],
+      ["delete", NOTIFY],
+      ["static", CALL],
+    ]);
+  });
+
+  it("answers a server CALL to a method that returns unit with RESULT null", async () => {
+    const { seen, handlers } = corpusApp();
+    const { inbound, sent } = harness(handlers);
+    inbound.receive(1, call("_2fa/static", [], []));
+    await flush();
+    const [answer] = sent;
+    expect([sent.length, answer?.stream, answer?.frame.type]).toEqual([1, 1, "RESULT"]);
+    const frame = answer?.frame as Extract<Frame, { type: "RESULT" }>;
+    expect(decodeData("unit", {}, frame.data, "cbor")).toBeNull();
+    expect(seen).toEqual([["static", expect.objectContaining({ deadline: undefined })]]);
+  });
+
+  it("answers a server CALL to a method that returns an alias of an alias of unit with RESULT null", async () => {
+    expectTypeOf<ReturnType<_2faHandlers["done"]>>().toEqualTypeOf<void | Promise<void>>();
+    const { seen, handlers } = corpusApp();
+    const { inbound, sent } = harness(handlers);
+    inbound.receive(1, call("_2fa/done", [], []));
+    await flush();
+    const [answer] = sent;
+    expect([sent.length, answer?.stream, answer?.frame.type]).toEqual([1, 1, "RESULT"]);
+    const frame = answer?.frame as Extract<Frame, { type: "RESULT" }>;
+    expect(decodeData("unit", {}, frame.data, "cbor")).toBeNull();
+    expect(seen).toEqual([["done", expect.objectContaining({ deadline: undefined })]]);
+  });
+
+  it("answers a server CALL to a method that takes and returns any with the handler's CborItem", async () => {
+    const { seen, handlers } = corpusApp();
+    const { inbound, sent } = harness(handlers);
+    inbound.receive(1, call("_2fa/echo", ["any"], [{ kind: "text", value: "hi" }]));
+    await flush();
+    const [answer] = sent;
+    expect([sent.length, answer?.stream, answer?.frame.type]).toEqual([1, 1, "RESULT"]);
+    const frame = answer?.frame as Extract<Frame, { type: "RESULT" }>;
+    expect(decodeData("any", {}, frame.data, "cbor")).toEqual({ kind: "text", value: "HI" });
+    expect(seen).toEqual([["echo", { kind: "text", value: "hi" }]]);
+  });
+
+  it("types any as a CborItem both ways, so a plain value does not compile", () => {
+    expectTypeOf<Parameters<_2faHandlers["echo"]>[0]>().toEqualTypeOf<CborItem>();
+    expectTypeOf<ReturnType<_2faHandlers["echo"]>>().toEqualTypeOf<CborItem | Promise<CborItem>>();
+    expectTypeOf<Shapes["anything"]>().toEqualTypeOf<CborItem>();
+    expectTypeOf<ShapesInput["anything"]>().toEqualTypeOf<CborItem>();
+    const plain: Pick<_2faHandlers, "echo"> = {
+      // @ts-expect-error a number is not a CborItem
+      echo: () => 5,
     };
-    expect(handlers.new({ kind: "Unknown", name: "Away" })).toEqual({ kind: "Idle" });
-    await handlers.get({ status: { kind: "Idle" }, new: 1, class: "a", default: true });
-    expect(seen).toEqual(["a"]);
+    expect(typeof plain.echo).toBe("function");
+  });
+
+  it("adds a second service's methods to the registry it is given", () => {
+    const { handlers } = corpusApp();
+    const both = registerPromptsHandlers({ show: () => {} }, handlers);
+    expect(both).toBe(handlers);
+    expect([...both.methods().keys()]).toEqual([
+      "_2fa/new",
+      "_2fa/get",
+      "_2fa/delete",
+      "_2fa/static",
+      "_2fa/echo",
+      "_2fa/done",
+      "prompts/show",
+    ]);
+  });
+
+  it("refuses to register a service twice in one registry", () => {
+    const show = { show: () => {} };
+    const handlers = registerPromptsHandlers(show);
+    expect(() => registerPromptsHandlers(show, handlers)).toThrow(new Error("prompts/show already has a handler"));
+    expect(handlers.size).toBe(1);
+  });
+
+  it("registers a service with client methods only", async () => {
+    const shown: NotifyContext[] = [];
+    const handlers = registerPromptsHandlers({ show: (context) => void shown.push(context) });
+    const method = registered(handlers, "prompts/show");
+    expect([handlers.size, method.kind]).toEqual([1, "notify"]);
+    if (method.kind === "notify") await method.run([], NOTIFY);
+    expect(shown).toEqual([NOTIFY]);
   });
 });

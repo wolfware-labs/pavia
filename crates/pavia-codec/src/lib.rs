@@ -21,7 +21,7 @@
 //!
 //! let ty = Type::from(Primitive::U64);
 //! let types = Types::new();
-//! let json = encode(&ty, &types, &Value::Unsigned(u64::MAX), Codec::Json, &DataLimits::default()).unwrap();
+//! let json = encode(&ty, &types, &Value::Unsigned(u64::MAX), Codec::Json).unwrap();
 //! assert_eq!(json, b"\"18446744073709551615\"");
 //! assert_eq!(decode(&ty, &types, &json, Codec::Json, &DataLimits::default()).unwrap(), Value::Unsigned(u64::MAX));
 //! ```
@@ -43,42 +43,44 @@ mod scalar;
 const TIMESTAMP_TAG: u64 = 1;
 const UUID_TAG: u64 = 37;
 
-/// Encodes `value`, of contract type `ty`, as a data section in `codec` that a receiver with
-/// `limits` accepts.
+/// Encodes `value`, of contract type `ty`, as a data section in `codec` that every receiver
+/// accepts.
 ///
 /// # Errors
 ///
 /// [`TypedError`] for a value that does not fit `ty`, a type that refers to a name `types` does not
-/// have, an `any` value with no form in `codec`, or a value that `limits` do not admit
-/// ([`Problem::TooDeep`]): every receiver would refuse it, so it is refused here, before anything is
-/// written.
+/// have, an `any` value with no form in `codec`, or a value nested deeper than 16, or with more
+/// than 16 tags on a path ([`Problem::TooDeep`]): a receiver may refuse it (§12.3), so it is
+/// refused here, before anything is written, whatever depth this side accepts for its own reads.
 ///
-/// The depth is checked twice. Before the walk, `value` may be one level past `limits`, but never
-/// past [`pavia_proto::data::DEPTH_CEILING`], so a value nested much deeper never reaches the walk
-/// and its recursion stays bounded; such a value is refused with `TooDeep` even when an item inside
-/// it has the wrong type. A value within that one-level slack reaches the walk and the codec's
-/// check, which report the first problem in walk order: in `cbor` at the default limit 16, an `any`
-/// value `[simple(25), <16 nested arrays>]` gives `Problem::Encode(ReservedSimpleValue)`, while
-/// `[<16 nested arrays>, simple(25)]` gives `TooDeep`, as does any value two or more levels past.
-/// The walk never makes an item deeper, and in `json` it writes a `timestamp` or `uuid` tag as
-/// text, which can take the value back within `limits`: the encoded value is checked against
-/// `limits` exactly.
-pub fn encode(ty: &Type, types: &Types, value: &Value, codec: Codec, limits: &DataLimits) -> Result<Vec<u8>, TypedError> {
-  let slack = DataLimits {
-    max_depth: limits.max_depth.saturating_add(1),
-  };
-  if !slack.admits(value) {
-    return Err(TypedError::new(Problem::TooDeep));
-  }
-  let wire = Walk { types, codec }.wire_of(ty, value)?;
+/// The walk counts the arrays and maps the encoded value holds around each item, struct fields and
+/// enum payloads included, and stops with `TooDeep` where a 17th would start, so it recurses no
+/// deeper whatever the value or a recursive type holds. An `any` value is checked from the depth it
+/// sits at before it is copied. A value with more than one problem is refused with one of them,
+/// and which one is not specified (§12.3).
+pub fn encode(ty: &Type, types: &Types, value: &Value, codec: Codec) -> Result<Vec<u8>, TypedError> {
+  let wire = Walk { types, codec }.wire_of(ty, value, 0)?;
   let mut out = Vec::new();
-  data::encode_within(&wire, codec, limits, &mut out).map_err(|error| {
-    TypedError::new(match error {
-      data::EncodeError::TooDeep => Problem::TooDeep,
-      error => Problem::Encode(error),
-    })
-  })?;
+  data::encode(&wire, codec, &mut out).map_err(encode_error)?;
   Ok(out)
+}
+
+/// The [`TypedError`] for a value `data` cannot encode, at `$` until the walk adds its steps.
+fn encode_error(error: data::EncodeError) -> TypedError {
+  TypedError::new(match error {
+    data::EncodeError::TooDeep => Problem::TooDeep,
+    error => Problem::Encode(error),
+  })
+}
+
+/// The depth of an array or map built inside `parent` of them, refused with `TooDeep` past the
+/// depth every receiver accepts.
+fn nested(parent: usize) -> Result<usize, TypedError> {
+  if parent < DataLimits::peer().max_depth {
+    Ok(parent + 1)
+  } else {
+    Err(TypedError::new(Problem::TooDeep))
+  }
 }
 
 /// Decodes a data section in `codec` as a value of contract type `ty`, within `limits`.
@@ -142,13 +144,16 @@ pub enum Problem {
   /// The item is not the kind the type needs, such as text where a `u32` goes.
   #[error("expected {0}")]
   Expected(&'static str),
-  /// An integer outside the range of its type, or a timestamp outside 0000-01-01 to 9999-12-31.
+  /// An integer outside the range of its type; an `f32` with no exact single-precision form when
+  /// encoding, or one that rounds to infinity in single precision when decoding; or a timestamp
+  /// outside 0000-01-01 to 9999-12-31.
   #[error("{0} out of range")]
   OutOfRange(&'static str),
   /// A CBOR tag the type does not declare: only `timestamp` (1) and `uuid` (37) carry one.
   #[error("tag {0} is not the type's tag")]
   Tag(u64),
-  /// A struct or `map` key that appears twice.
+  /// A struct or `map` key that appears twice in a value to encode. A data section with a key
+  /// twice is refused before typing, as [`Problem::Decode`].
   #[error("key {0:?} appears twice")]
   DuplicateKey(String),
   /// A struct value without a field that is not optional.
@@ -231,18 +236,25 @@ impl<'t> Walk<'t> {
     self.codec == Codec::Json && matches!(primitive, Primitive::I64 | Primitive::U64)
   }
 
-  fn wire_of(&self, ty: &Type, value: &Value) -> Result<Value, TypedError> {
+  /// The value `data` writes for `value` as a `ty`, where it sits inside `parent` arrays and maps of
+  /// the written value.
+  fn wire_of(&self, ty: &Type, value: &Value, parent: usize) -> Result<Value, TypedError> {
     match self.shape(ty, value)? {
       Shape::Null => Ok(Value::Null),
-      Shape::Primitive(primitive) => self.primitive_wire_of(primitive, value),
+      Shape::Primitive(primitive) => self.primitive_wire_of(primitive, value, parent),
       Shape::List(inner) => {
         let Value::Array(items) = value else {
           return Err(TypedError::new(Problem::Expected("an array")));
         };
+        let depth = nested(parent)?;
         let items = items
           .iter()
           .enumerate()
-          .map(|(index, item)| self.wire_of(inner, item).map_err(|error| error.under(&format!("[{index}]"))))
+          .map(|(index, item)| {
+            self
+              .wire_of(inner, item, depth)
+              .map_err(|error| error.under(&format!("[{index}]")))
+          })
           .collect::<Result<_, _>>()?;
         Ok(Value::Array(items))
       }
@@ -251,20 +263,27 @@ impl<'t> Walk<'t> {
           return Err(TypedError::new(Problem::Expected("an array")));
         };
         tuple_length(types, items)?;
+        let depth = nested(parent)?;
         let items = types
           .iter()
           .zip(items)
           .enumerate()
-          .map(|(index, (ty, item))| self.wire_of(ty, item).map_err(|error| error.under(&format!("[{index}]"))))
+          .map(|(index, (ty, item))| {
+            self
+              .wire_of(ty, item, depth)
+              .map_err(|error| error.under(&format!("[{index}]")))
+          })
           .collect::<Result<_, _>>()?;
         Ok(Value::Array(items))
       }
       Shape::Map(inner) => {
-        let mut entries = text_entries(value)?
+        let entries = text_entries(value)?;
+        let depth = nested(parent)?;
+        let mut entries = entries
           .into_iter()
           .map(|(key, item)| {
             let wire = self
-              .wire_of(inner, item)
+              .wire_of(inner, item, depth)
               .map_err(|error| error.under(&format!("[{key:?}]")))?;
             Ok((key, wire))
           })
@@ -280,12 +299,15 @@ impl<'t> Walk<'t> {
             .collect(),
         ))
       }
-      Shape::Struct(fields) => self.struct_wire_of(fields, value),
+      Shape::Struct(fields) => self.struct_wire_of(fields, value, parent),
       Shape::Enum(variants) => {
         let (name, payload) = variant(value)?;
         match payload_type(variants, name, payload.is_some())?.zip(payload) {
           Some((ty, payload)) => {
-            let payload = self.wire_of(ty, payload).map_err(|error| error.under(&format!(".{name}")))?;
+            let depth = nested(parent)?;
+            let payload = self
+              .wire_of(ty, payload, depth)
+              .map_err(|error| error.under(&format!(".{name}")))?;
             Ok(Value::Map(vec![(Value::Text(name.to_owned()), payload)]))
           }
           None => Ok(Value::Text(name.to_owned())),
@@ -294,18 +316,19 @@ impl<'t> Walk<'t> {
     }
   }
 
-  fn struct_wire_of(&self, fields: &Struct, value: &Value) -> Result<Value, TypedError> {
+  fn struct_wire_of(&self, fields: &Struct, value: &Value, parent: usize) -> Result<Value, TypedError> {
     let given = text_entries(value)?;
     if let Some(key) = unknown_field(fields, given.iter().map(|(key, _)| *key)) {
       return Err(TypedError::new(Problem::UnknownField(key.to_owned())));
     }
+    let depth = nested(parent)?;
     let mut entries = Vec::new();
     for field in fields.fields() {
       match given.iter().find(|(key, _)| *key == field.name()) {
         Some((_, Value::Null)) if field.is_optional() => {}
         Some((key, item)) => {
           let wire = self
-            .wire_of(field.ty(), item)
+            .wire_of(field.ty(), item, depth)
             .map_err(|error| error.under(&format!(".{key}")))?;
           entries.push((Value::Text((*key).to_owned()), wire));
         }
@@ -316,17 +339,16 @@ impl<'t> Walk<'t> {
     Ok(Value::Map(entries))
   }
 
-  fn primitive_wire_of(&self, primitive: Primitive, value: &Value) -> Result<Value, TypedError> {
+  fn primitive_wire_of(&self, primitive: Primitive, value: &Value, parent: usize) -> Result<Value, TypedError> {
     let json = self.codec == Codec::Json;
     match (primitive, value) {
       (Primitive::Unit, Value::Null) | (Primitive::Bool, Value::Bool(_)) | (Primitive::String, Value::Text(_)) => {
         Ok(value.clone())
       }
-      (Primitive::Any, _) if json => {
-        data::check(value, Codec::Json).map_err(|error| TypedError::new(Problem::Encode(error)))?;
+      (Primitive::Any, _) => {
+        data::check(value, self.codec, parent).map_err(encode_error)?;
         Ok(value.clone())
       }
-      (Primitive::Any, _) => Ok(value.clone()),
       (Primitive::F32 | Primitive::F64, Value::Float(float)) if json && !float.is_finite() => {
         Err(TypedError::new(Problem::Encode(data::EncodeError::NotJson)))
       }
@@ -612,17 +634,16 @@ fn text_entries(value: &Value) -> Result<Vec<(&str, &Value)>, TypedError> {
     .collect()
 }
 
-/// As [`text_entries`], taking the map apart.
+/// The entries of a decoded map with text keys, taking the map apart. Each key is there once:
+/// [`data::decode`] refuses a map with a key twice, in either codec.
 fn owned_text_entries(value: Value) -> Result<Vec<(String, Value)>, TypedError> {
   let Value::Map(entries) = value else {
     return Err(TypedError::new(Problem::Expected("a map")));
   };
-  let mut seen = BTreeSet::new();
   entries
     .into_iter()
     .map(|(key, item)| match key {
-      Value::Text(key) if seen.insert(key.clone()) => Ok((key, item)),
-      Value::Text(key) => Err(TypedError::new(Problem::DuplicateKey(key))),
+      Value::Text(key) => Ok((key, item)),
       _ => Err(TypedError::new(Problem::Expected("text keys"))),
     })
     .collect()

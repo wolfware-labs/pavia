@@ -1,6 +1,6 @@
 import { compareBytes } from "./bytes.js";
 import { grantedCaps, grantsOnlyRequested, serverFrameAllowed } from "./caps.js";
-import { DEFAULT_HEADER_LIMITS } from "./cbor.js";
+import { PEER_HEADER_SIZE } from "./cbor.js";
 import type { Codec } from "./data.js";
 import { CloseCode, closeCodeFromWire, EncodeError, ProtocolError } from "./errors.js";
 import { Fifo } from "./fifo.js";
@@ -674,7 +674,7 @@ function helloOf(options: SessionOptions): Hello {
  * @throws {@link EncodeError} `frame_too_large`.
  */
 function refuseLargeHeader(raw: RawFrame): void {
-  if (raw.header.length > DEFAULT_HEADER_LIMITS.maxSize) {
+  if (raw.header.length > PEER_HEADER_SIZE) {
     throw new EncodeError("frame_too_large", `header of ${raw.header.length} bytes is above 16 KiB`);
   }
 }

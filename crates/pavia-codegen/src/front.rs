@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use pavia_contract::fingerprint::jcs;
-use pavia_contract::manifest::{Manifest, ManifestError};
+use pavia_contract::manifest::{Manifest, ManifestError, UnitTypes};
 use pavia_contract::schema::{Definition, Enum, Field, Primitive, Struct, Type, Variant};
 use thiserror::Error;
 
@@ -57,6 +57,8 @@ pub enum GenerateError {
 pub(crate) struct Front<'m> {
   pub(crate) manifest: &'m Manifest,
   pub(crate) fingerprint: [u8; 32],
+  /// Which types are `unit`, directly or through aliases.
+  pub(crate) units: UnitTypes<'m>,
   inputs: BTreeSet<&'m str>,
 }
 
@@ -66,6 +68,7 @@ impl<'m> Front<'m> {
     Ok(Self {
       manifest,
       fingerprint,
+      units: manifest.unit_types(),
       inputs: inputs(manifest)?,
     })
   }

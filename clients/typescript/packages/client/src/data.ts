@@ -41,18 +41,27 @@ import { utf8Of } from "./utf8.js";
 /** The data codec of a session (spec 6.1): `cbor` or `json`. */
 export type Codec = "cbor" | "json";
 
-/** The limits applied to a data section (spec 12.3). */
+/** The limits a receiver applies to a data section it decodes (spec 12.3). */
 export interface DataLimits {
   /**
    * The deepest nesting of arrays and maps; a top-level array or map has depth 1. Default 16. It
    * also bounds the tags on the path from the root to any item. A value above 127 counts as 127,
-   * the deepest the codecs read and write, so no limit lets input overflow the stack.
+   * the deepest the decoders read, so no limit lets input overflow the stack.
    */
   readonly maxDepth: number;
 }
 
-/** The default of spec 12.3: depth 16, as for headers. */
-export const DEFAULT_DATA_LIMITS: DataLimits = { maxDepth: 16 };
+/**
+ * The depth every receiver accepts (spec 12.3), which {@link encodeData} checks every value
+ * against. A constant of its own, so that a change to {@link DEFAULT_DATA_LIMITS} cannot lift it.
+ */
+const PEER_DEPTH = 16;
+
+/**
+ * The default of spec 12.3: depth 16, as for headers. Every receiver accepts it, and
+ * {@link encodeData} checks every value against it.
+ */
+export const DEFAULT_DATA_LIMITS: DataLimits = { maxDepth: PEER_DEPTH };
 
 const TIMESTAMP_TAG = 1n;
 const UUID_TAG = 37n;
@@ -82,28 +91,21 @@ const INTEGER_RANGE: Readonly<Partial<Record<Primitive, readonly [bigint, bigint
  * function that returns nothing has its `undefined` mapped to `null` before it is encoded; an
  * `option` alone reads `undefined` as absent.
  *
- * @throws {@link EncodeError} when `value` does not fit `type` or a receiver within `limits` would
- * refuse it, with the place in `path`. A path names the value it describes: the encoder's path is
- * in `value`, with each field by the name `value` uses (`$.sentAt`, `$[2]`), and a decoder's path
- * is in the data section, with each field by its wire name (`$.sent_at`).
- * @throws RangeError when `limits.maxDepth` is not a non-negative integer.
+ * @throws {@link EncodeError} when `value` does not fit `type`, or nests deeper than 16 or holds
+ * more than 16 tags on a path ({@link DEFAULT_DATA_LIMITS}), which a receiver may refuse, whatever
+ * depth this side reads; with the place in `path`. A path names the value it describes: the
+ * encoder's path is in `value`, with each field by the name `value` uses (`$.sentAt`, `$[2]`), and
+ * a decoder's path is in the data section, with each field by its wire name (`$.sent_at`).
  */
-export function encodeData(
-  type: ContractType,
-  types: Types,
-  value: unknown,
-  codec: Codec,
-  limits: DataLimits = DEFAULT_DATA_LIMITS,
-): Uint8Array {
-  const maxDepth = depthLimit(limits.maxDepth);
+export function encodeData(type: ContractType, types: Types, value: unknown, codec: Codec): Uint8Array {
   try {
     if (codec === "cbor") {
       const out = new ByteWriter();
-      new CborEncoder(types, maxDepth).write(out, type, value, 0);
+      new CborEncoder(types, PEER_DEPTH).write(out, type, value, 0);
       return out.finish();
     }
     const out = new JsonText();
-    new JsonEncoder(types, maxDepth).write(out, type, value, 0);
+    new JsonEncoder(types, PEER_DEPTH).write(out, type, value, 0);
     return utf8Of(out.text);
   } catch (error) {
     if (error instanceof UnknownType) throw new EncodeError("unknown_type", error.message, error.path);
@@ -147,6 +149,7 @@ export function decodeData(
 function cborRefusal(reason: HeaderErrorReason): DataError {
   switch (reason) {
     case "too_deep":
+    case "duplicate_key":
       return new DataError("cbor", reason);
     default:
       return new DataError("cbor", "malformed", reason);
@@ -165,6 +168,16 @@ type Shape =
   | { readonly kind: "tuple"; readonly items: readonly ContractType[] }
   | { readonly kind: "struct"; readonly fields: readonly Field[] }
   | { readonly kind: "enum"; readonly variants: readonly Variant[]; readonly open: boolean };
+
+/**
+ * Whether `type` is `unit`, directly or through a chain of aliases.
+ *
+ * @throws when `type` names a type the table lacks, or an alias chain that loops.
+ */
+export function isUnit(type: ContractType, types: Types): boolean {
+  const shape = shapeOf(type, types);
+  return shape.kind === "primitive" && shape.primitive === "unit";
+}
 
 const PRIMITIVE_SHAPES = new Map<Primitive, Shape>();
 const SHAPES = new WeakMap<Types, WeakMap<object, Shape>>();
@@ -519,13 +532,11 @@ class CborEncoder {
         return out.bytes(value);
       case "timestamp": {
         const millis = millisOf(value);
-        checkTagRun(1, this.maxDepth);
         writeHead(out, TAG, TIMESTAMP_TAG);
         return writeCborItem(out, epochSeconds(millis));
       }
       case "uuid": {
         const bytes = uuidBytesOf(value);
-        checkTagRun(1, this.maxDepth);
         writeHead(out, TAG, UUID_TAG);
         writeHead(out, BYTES, 16n);
         return out.bytes(bytes);
@@ -537,10 +548,6 @@ class CborEncoder {
         return writeCborItem(out, integerItem(integerOf(primitive, value)));
     }
   }
-}
-
-function checkTagRun(tags: number, maxDepth: number): void {
-  if (tags > maxDepth) throw encodeFailure("too_deep", `a path of ${tags} tags is more than ${maxDepth}`);
 }
 
 /**
@@ -574,9 +581,11 @@ function checkItemDepth(value: unknown, depth: number, maxDepth: number, tags = 
       }
       return;
     }
-    case "tag":
-      checkTagRun(tags + 1, maxDepth);
-      return checkItemDepth(item.item, depth, maxDepth, tags + 1);
+    case "tag": {
+      const run = tags + 1;
+      if (run > maxDepth) throw encodeFailure("too_deep", `a path of ${run} tags is more than ${maxDepth}`);
+      return checkItemDepth(item.item, depth, maxDepth, run);
+    }
     default:
       return;
   }
@@ -793,6 +802,7 @@ function checkedFloat(codec: Codec, primitive: Primitive, x: number): number {
   return single;
 }
 
+/** Types the items {@link decodeCborItem} returns, in which no map holds a key twice. */
 class CborDecoder {
   constructor(private readonly types: Types) {}
 
@@ -832,7 +842,6 @@ class CborDecoder {
         const map = new Map<string, unknown>();
         for (const [key, value] of item.entries) {
           if (key.kind !== "text") throw decodeFailure("cbor", "wrong_type", "map keys are text");
-          if (map.has(key.value)) throw decodeFailure("cbor", "duplicate_key", JSON.stringify(key.value));
           try {
             map.set(key.value, this.read(shape.inner, value));
           } catch (error) {
@@ -846,7 +855,6 @@ class CborDecoder {
         const given = new Map<string, CborItem>();
         for (const [key, value] of item.entries) {
           if (key.kind !== "text") throw decodeFailure("cbor", "wrong_type", "struct keys are text");
-          if (given.has(key.value)) throw decodeFailure("cbor", "duplicate_key", JSON.stringify(key.value));
           given.set(key.value, value);
         }
         const result: Record<string, unknown> = {};

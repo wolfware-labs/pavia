@@ -1,0 +1,17 @@
+{
+  "$schema": "../codecs.schema.json",
+  "group": "broken",
+  "note": "Deliberately invalid fixture: an encode case has no input bytes to carry. CI checks that schema validation rejects it.",
+  "cases": [
+    {
+      "id": "encode-with-bytes",
+      "spec": ["12.3"],
+      "note": "an encode case that also carries json",
+      "type": "any",
+      "direction": "encode",
+      "error": {"codec": "json", "reason": "not json"},
+      "value": "h'01'",
+      "json": "\"AQ\""
+    }
+  ]
+}

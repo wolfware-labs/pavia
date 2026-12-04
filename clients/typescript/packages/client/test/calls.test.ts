@@ -1,7 +1,17 @@
 import { runInNewContext } from "node:vm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { type CallSignature, CloseCode, type Connection, encodeData, type Frame, StatusCode } from "../src/index.js";
+import { Calls } from "../src/calls.js";
+import {
+  type CallSignature,
+  CloseCode,
+  type Connection,
+  encodeData,
+  type Frame,
+  Handlers,
+  StatusCode,
+} from "../src/index.js";
 import { establishedQuietly, FakeSocket } from "./fake-socket.js";
+import { call, harness } from "./inbound-harness.js";
 import { failure, welcome } from "./support.js";
 
 const TYPES = { Problem: { struct: { fields: [{ name: "reason", type: "string" as const }] } } };
@@ -252,6 +262,23 @@ describe("call", () => {
     expect(ws.sent.length).toBe(sent);
   });
 
+  it("refuses an any argument holding bytes on a json session before sending", async () => {
+    const { connection, ws } = await establishedQuietly({ codec: "json" }, { codecs: ["json"] });
+    const sent = ws.sent.length;
+    const blob: CallSignature = { method: "chat/blob", params: ["any"], returns: "unit", types: {} };
+    const refused = await failure(connection.call(blob, [{ kind: "bytes", value: new Uint8Array([1]) }]));
+    expect([refused.code, refused.nx, ws.sent.length]).toEqual([StatusCode.INVALID_ARGUMENT, true, sent]);
+  });
+
+  it("refuses an open enum's catch-all as an argument on a json session before sending", async () => {
+    const { connection, ws } = await establishedQuietly({ codec: "json" }, { codecs: ["json"] });
+    const sent = ws.sent.length;
+    const types = { Status: { enum: { variants: [{ name: "Idle" }], open: true } } };
+    const status: CallSignature = { method: "chat/status", params: [{ ref: "Status" }], returns: "unit", types };
+    const refused = await failure(connection.call(status, [{ kind: "Unknown", name: "Gone" }]));
+    expect([refused.code, refused.nx, ws.sent.length]).toEqual([StatusCode.INVALID_ARGUMENT, true, sent]);
+  });
+
   it("refuses a CALL whose header is above 16 KiB before sending, and leaves its stream ID unopened", async () => {
     const { connection, ws } = await establishedQuietly();
     const sent = ws.sent.length;
@@ -420,5 +447,40 @@ describe("frames on client streams", () => {
       ws.receive(frame, 2);
       closesWithProtocolError(connection);
     }
+  });
+});
+
+describe("local deadline on a fractional clock", () => {
+  function callsAt(now: number): { calls: Calls; opened: Frame[] } {
+    const opened: Frame[] = [];
+    const calls = new Calls({
+      codec: "cbor",
+      maxCalls: 100n,
+      ended: false,
+      sequenced: false,
+      open: (frame) => opened.push(frame) * 2,
+      send: () => {},
+      withdraw: () => false,
+      now: () => now,
+    });
+    return { calls, opened };
+  }
+
+  it("rounds the clock up before adding the deadline, as the callee does", async () => {
+    const wait: CallSignature = { method: "chat/wait", params: [], returns: "unit", types: {} };
+    const { calls } = callsAt(0.5);
+    void calls.call(wait, [], { deadline: 2 ** 52 }).catch(() => {});
+    const { inbound, state } = harness(new Handlers().call(wait, () => new Promise<null>(() => {})));
+    state.clock = 0.5;
+    inbound.receive(1, call("chat/wait", [], [], { deadline: 2n ** 52n }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect([calls.pollTimeout(), inbound.pollTimeout()]).toEqual([4503599627370497, 4503599627370497]);
+  });
+
+  it("runs no local timer when the rounded clock plus the deadline passes 2^53 - 1, and still sends it", () => {
+    const { calls, opened } = callsAt(0.5);
+    void calls.call(PING, [], { deadline: Number.MAX_SAFE_INTEGER }).catch(() => {});
+    expect(calls.pollTimeout()).toBeUndefined();
+    expect(opened).toMatchObject([{ type: "CALL", deadline: 9007199254740991n }]);
   });
 });

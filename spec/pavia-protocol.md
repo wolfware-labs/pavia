@@ -1,6 +1,6 @@
 # Pavia Wire Protocol Specification
 
-**Version:** 1 (draft 0.11; see the Changelog at the end)
+**Version:** 1 (draft 0.12; see the Changelog at the end)
 **Status:** Working draft. Nothing here is frozen until the 1.0 milestone.
 
 ---
@@ -216,7 +216,7 @@ A WebSocket binary message is a sequence of one or more `WsFrame`s. Leftover byt
 - Senders MUST use CBOR core deterministic encoding (RFC 8949 §4.2.1): definite lengths, shortest integer forms, sorted keys. This makes golden test vectors byte-exact.
 - Receivers MUST reject indefinite-length items in headers, MUST enforce a maximum header size (default 16 KiB) and nesting depth (default 16), and MUST ignore unknown keys.
 - Depth counts nested arrays and maps; the outermost item has depth 1; tags do not add depth. The same counting applies to data sections (§12.3), which also bound the tags along each path separately.
-- A header whose HeaderLength exceeds the remaining payload, that is not exactly one CBOR map, or that contains duplicate keys, indefinite-length items or tags, or that exceeds the size or depth limit, is a PROTOCOL_ERROR.
+- A header whose HeaderLength exceeds the remaining payload, that is not exactly one CBOR map, or that contains duplicate keys, indefinite-length items or tags, or that exceeds the size or depth limit, is a PROTOCOL_ERROR. Two keys of one map are duplicates when the rule of §12.3 makes them one key, so 1.0 written as a half and as a single float is one key in a header too.
 - Receivers SHOULD accept non-deterministic but otherwise valid encodings.
 
 ### 5.5 Data section and codecs
@@ -626,7 +626,7 @@ A data section that fails to decode against its contract type is usually contrac
 ### 9.1 NOTIFY (0x20)
 A fire-and-forget method invocation, in either direction.
 - Header: `method` (MUST), `meta` (MAY), `seq` (MUST when `resume` is granted). The lane is implied by the stream the frame travels on (§9.2).
-- Data section: arguments as a codec array, as in CALL.
+- Data section: arguments as a codec array, as in CALL. Each argument sits inside the array, so it nests at most 15 deep, and since the array holds no tags, an argument may hold up to 16 tags on a path, counted over the whole data section (§12.3).
 - The receiver never replies. Errors (unknown method, bad arguments, handler failure) are logged by the receiver and otherwise ignored. A NOTIFY naming a `call` method is handled like a NOTIFY to an unknown method; undecodable arguments follow §8.10.
 - The server authorizes each client NOTIFY like a CALL (§8.2, check 5); an unauthorized NOTIFY is dropped and logged.
 - **Delivery:** at-most-once without resumption; with resumption, in-order and exactly-once within a lane for the lifetime of the session.
@@ -661,7 +661,7 @@ Server processing:
 4. Subscription limit (`max_subs`) → REQUEST_ERROR RESOURCE_EXHAUSTED.
 5. Authorization → REQUEST_ERROR PERMISSION_DENIED (or UNAUTHENTICATED for an anonymous session).
 6. `presence: true` that cannot be served → REQUEST_ERROR RESOURCE_EXHAUSTED or FAILED_PRECONDITION (§10.6).
-7. Register the subscription, then reply SUBSCRIBED.
+7. Encode the snapshot and check the presence info (§12.3), then register the subscription and reply SUBSCRIBED. A snapshot that does not encode, or presence info that the entry rule refuses, is answered REQUEST_ERROR INTERNAL: the subscription is not registered and no join is emitted (§12.3).
 
 SUBSCRIBED header: `rid`, `channel`, `seq` (if resuming enabled), `epoch` (text), `offset`, and `recovered` (only if `since` was given). `offset` is the offset the client's state corresponds to after SUBSCRIBED: the snapshot's offset when a snapshot is included, otherwise the channel's current top offset.
 
@@ -685,6 +685,7 @@ The server MUST ensure no publication is lost or duplicated between the replay a
 - Data section: the publication value, typed by the channel declaration.
 - Offsets are unsigned integers, strictly increasing by exactly 1 per publication within an epoch. The first publication in an epoch has offset 1; a channel with no publications in its current epoch reports top offset 0.
 - An undecodable publication value is handled per §8.10.
+- A publication value that a codec the endpoint offers (§13.8) cannot encode is refused to the publishing code when it enters the server, and the offset does not advance (§12.3).
 
 ### 10.5 History and recovery (capability `history`)
 - Every channel has an epoch and an offset counter whether or not it retains history; `history` controls only how far back `since` can reach. A channel without history answers every `since` with `recovered: false`.
@@ -706,7 +707,7 @@ The server MUST ensure no publication is lost or duplicated between the replay a
 - Clients ignore a leave for an unknown member and treat a join for a present member as an update. An undecodable entry is handled per §8.10.
 - A SUBSCRIBE with `presence: true` on a channel above the server's presence cap is answered REQUEST_ERROR RESOURCE_EXHAUSTED; on a namespace without presence, REQUEST_ERROR FAILED_PRECONDITION. The client MAY subscribe again without presence.
 - A session is a member while subscribed with or without `presence: true`; `presence: true` only controls whether it **receives** presence frames. **[open]** whether to allow "invisible" subscriptions.
-- Presence info is supplied by the server when the subscription is authorized (e.g. display name). Clients cannot set it directly in v1.
+- Presence info is supplied by the server when the subscription is authorized (e.g. display name). Clients cannot set it directly in v1. Presence info that a codec the endpoint offers (§13.8) cannot encode is refused at join or update as §12.3 says. Each entry of a PRESENCE data section sits inside the array and an entry map, so the entry rule checks the nesting of presence info against a depth of 14, and a PRESENCE data section never nests deeper than 16. The array and the entry map hold no tags, so presence info may hold up to 16 tags on a path, counted over the whole data section. Leave events and the presence snapshot are built from admitted info and are never refused by the entry rule.
 - Multiple sessions of the same user appear as separate entries; clients group by `user` if they want per-user presence.
 - On multi-node deployments, presence is eventually consistent. Implementations MUST ensure that a session that leaves (or whose node dies) eventually produces a leave event.
 
@@ -753,7 +754,7 @@ Datagram {
 
 ### 11.5 Routing
 - Client → server datagrams are delivered to the server's handler for that topic. The server decides whether to fan them out (e.g. relaying a cursor to other subscribers of a document channel).
-- Server → client datagrams are produced by server-side targeting (§13).
+- Server → client datagrams are produced by server-side targeting (§13). A datagram whose payload does not encode is refused to the code that sends it, as §12.3 says.
 - Datagrams are **not** sequenced frames: they are never replayed on resumption and never stored in history.
 - An undecodable datagram value is handled per §8.10.
 
@@ -780,11 +781,11 @@ The contract is the single source of truth for everything typed: server methods,
 | `{"map": T}` | Map with **string** keys and T values |
 | `{"tuple": [T...]}` | Fixed-length heterogeneous sequence |
 | `{"ref": "Name"}` | Reference to a named type |
-| `"any"` | Untyped value (escape hatch; codegen emits `unknown`) |
+| `"any"` | An untyped item of the CBOR data model (RFC 8949 §2), passed through as received. Codegen emits the runtime's own type for such an item, so a value of another shape is a compile error |
 
 Named types (in the manifest's `types` table):
 - **Struct:** `{"struct": {"fields": [{"name": "...", "type": T, "optional": bool}]}}`. `optional` is only valid on fields whose type is `{"option": T}`; it means the field may be omitted on the wire. A missing key for an `optional` field decodes as absent (`null`); a missing key for any other field is a decode error (INVALID_ARGUMENT).
-- **Enum:** `{"enum": {"variants": [{"name": "...", "type": T?}], "open": bool?}}`. A variant without `type` is a unit variant. An **open** enum (`open: true`, default false) tells decoders to map an unknown variant to a generated catch-all (`Unknown` carrying the raw variant name) instead of failing, which makes adding variants a compatible change (§12.7). Application code MUST handle the catch-all. In an open enum a variant MUST NOT be named `Unknown` (manifest validation error). The catch-all keeps only a name that follows the name grammar and is at most 255 bytes, the manifest's name limit (§12.2); any other unknown name is a decode error. The catch-all is decode-only; encoding it is a local error. Closed enums stay strict.
+- **Enum:** `{"enum": {"variants": [{"name": "...", "type": T?}], "open": bool?}}`. A variant without `type` is a unit variant. An **open** enum (`open: true`, default false) tells decoders to map an unknown variant to a generated catch-all (`Unknown` carrying the raw variant name) instead of failing, which makes adding variants a compatible change (§12.7). Application code MUST handle the catch-all. In an open enum a variant MUST NOT be named `Unknown` (manifest validation error). The catch-all keeps only a name that follows the name grammar and is at most 255 bytes, the manifest's name limit (§12.2); any other unknown name is a decode error. The catch-all is decode-only; encoding it is a local error (§12.3). Closed enums stay strict.
 - **Alias:** `{"alias": T}`
 
 Generics are not supported in the manifest. Implementations monomorphize each instantiation into a distinct named type: the outer type name, followed for each type argument in order by an underscore and the argument's name as it appears in the type table, or the primitive name (`Page_Message`, `Page_u32`, `Page_List_Message` for a nested instantiation). A collision with a user-defined name is a manifest validation error.
@@ -914,10 +915,10 @@ Field rules:
 | `bool` | bool | bool |
 | 8-32-bit integers | int | number |
 | `i64`, `u64` | int | **string** (decimal), to avoid JavaScript precision loss |
-| `f32`, `f64` | float; encoders emit the shortest of half, single and double precision that represents the value exactly; decoders MUST accept all three widths | number; NaN/±Infinity are not allowed |
+| `f32`, `f64` | float; encoders emit the shortest of half, single and double precision that represents the value exactly; decoders MUST accept all three widths, and round a double to the nearest single-precision value for `f32`; a finite value that rounds to infinity in single precision is a decode error | number; NaN/±Infinity are not allowed; for `f32`, decoders read the number as a double and round it to the nearest single-precision value; a finite value that rounds to infinity in single precision is a decode error |
 | `string` | text | string |
 | `bytes` | byte string | base64url string without padding; decoders reject padded input |
-| `timestamp` | tag 1 (epoch seconds); encoders emit an integer for whole seconds and otherwise the shortest float that preserves millisecond precision; decoders accept integer or float | RFC 3339 string in UTC with milliseconds |
+| `timestamp`, from 0000-01-01T00:00:00.000Z to 9999-12-31T23:59:59.999Z | tag 1 (epoch seconds); encoders emit an integer for whole seconds and otherwise the shortest float that preserves millisecond precision; decoders accept integer or float | RFC 3339 string in UTC with milliseconds |
 | `uuid` | tag 37 with 16-byte byte string | lowercase hyphenated string |
 | `option` | value, or `null` | value, or `null` |
 | `list`, `tuple` | array | array |
@@ -925,15 +926,34 @@ Field rules:
 | struct | map with text keys = field names; `optional` fields that are absent are omitted | object |
 | unit enum variant | text = variant name | string |
 | data enum variant | single-entry map `{variant_name: value}` | single-key object |
+| `any` | the item as held, with map entries in the order held | its JSON form, with map entries in the order held and integers written with every digit, an exception to RFC 8785 §3.2.2 |
 
-- **Encoding order:** encoders MUST produce one encoding per value, so test vectors are byte-exact and equal values encode to equal bytes. `cbor`: definite lengths and the shortest form of every integer and length (RFC 8949 §4.2.1, except key order); struct fields in the declaration order of the manifest (§12.2); `map` keys sorted by the bytewise order of their encodings (RFC 8949 §4.2.1). `json`: no insignificant whitespace; strings and numbers serialized as RFC 8785 §3.2.2 specifies; struct members in declaration order; `map` members sorted by the bytewise order of their UTF-8 keys. Values of type `any` are passed through as received. Decoders MUST accept struct fields and map keys in any order and any valid encoding.
+- **Encoding order:** encoders MUST produce one encoding per value, so test vectors are byte-exact and equal values encode to equal bytes. `cbor`: definite lengths and the shortest form of every integer and length (RFC 8949 §4.2.1, except key order); struct fields in the declaration order of the manifest (§12.2); `map` keys sorted by the bytewise order of their encodings (RFC 8949 §4.2.1). `json`: no insignificant whitespace; strings and numbers serialized as RFC 8785 §3.2.2 specifies; struct members in declaration order; `map` members sorted by the bytewise order of their UTF-8 keys. A value of type `any` keeps its map entries in the order held, and in `json` its integers keep every digit (table above); the other rules apply to it as to any value. Decoders MUST accept struct fields and map keys in any order and any valid encoding.
 - Field and variant names on the wire are **exactly** the manifest names. Generators MAY expose idiomatic names in the target language but MUST map them back.
 - Decoders MUST ignore unknown struct fields (forward compatibility). Unknown variants of a closed enum are a decode error; open enums map them to the catch-all (§12.1).
-- JSON decoders MUST reject NaN/Infinity, duplicate object keys, and invalid UTF-8. CBOR decoders MUST accept only the tags the contract type declares (1 for `timestamp`, 37 for `uuid`); other tags inside typed values are a decode error, while `any` values pass tags through untouched. Data sections are subject to the same depth limit as headers (default 16) and to `max_frame`. Tags count separately from that nesting: the path from the root of a data section to any item holds at most as many tags as the depth limit, in one run or spread between arrays and maps, and a decoder MUST refuse a data section past it as one nested too deep.
+- JSON decoders MUST reject NaN/Infinity, duplicate object keys, and invalid UTF-8. CBOR decoders MUST accept only the tags the contract type declares (1 for `timestamp`, 37 for `uuid`); other tags inside typed values are a decode error, while `any` values pass tags through untouched. Data sections are subject to a depth limit and to `max_frame`. Every receiver MUST accept data sections nested 16 deep, and MAY accept deeper ones for its own reads. Encoders check against 16, whatever depth they accept themselves: a value nested deeper than 16, or with more than 16 tags along a path, does not encode, since a receiver may refuse it. Tags count separately from that nesting: the path from the root of a data section to any item holds at most as many tags as the depth limit, in one run or spread between arrays and maps, and a decoder MUST refuse a data section past it as one nested too deep.
+- CBOR decoders MUST reject invalid UTF-8 in text strings (RFC 8949 §5.3.1) and a map that holds a key twice (RFC 8949 §5.6), anywhere in a data section, `any` values included. Encoders of either codec MUST NOT write a map that holds a key twice. Two integer keys, two text keys or two byte-string keys are one key when their values are equal; two keys of any other kind are one key when a `cbor` encoder writes the same bytes for them, in the forms given under Encoding order, with map entries in the order held and a NaN as `f9 7e 00`. So 1.0 written as a half or a single float is one key, two NaN keys are one key, and 0.0 and -0.0 are two keys.
+- When the session codec is `json`, encoding an `any` value that has no JSON form is a local error. Such a value holds a byte string; a tag; a simple value other than `true`, `false` and `null`, `undefined` included; a NaN or infinite float; a map key that is not text; or a map that holds a key twice. An `any` value that holds a simple value from 20 to 31 has no form in either codec: 20 to 23 are the encodings of `false`, `true`, `null` and `undefined`, and 24 to 31 are reserved (RFC 8949 §3.3).
+- **Values that do not encode:** a value does not encode in a codec when it is not a value of its contract type (§12.1), or when the rules of this section give it no form there: the codec table, the rule on repeated map keys, the depth limit, or the CBOR data model. For example: an integer outside its type; an `f32` with no exact single-precision form, such as 0.1; an `any` value with no form in that codec; the catch-all of an open enum (§12.1); a simple value from 20 to 31; a NaN or infinite `f32` or `f64` in `json`; a map that holds a key twice; a value nested deeper than 16; a timestamp outside the range the codec table gives. A value with more than one of these problems does not encode either, and which of them an implementation reports is not specified. Such a value is never sent. Frames without a data section, and PING and PONG, are outside this rule and the table below.
+- **Entry rule:** when data enters the server, the server refuses it unless every codec the endpoint offers (§13.8) can encode it, before the data is queued for any session or given an offset. The depth is checked against the data section the value travels in, against 16 as for any encoder. Framing uses up nesting room only: presence info sits inside the array and an entry map of a PRESENCE data section and nests at most 14 (§10.6), and the arguments of a NOTIFY sit inside its array and nest at most 15 each (§9.1). Framing holds no tags, so the tags on each path are counted over the whole data section, against 16, as for any value. This covers a NOTIFY or a datagram sent to any target but Session(id) (§13.1), a publication, and presence info, whatever codecs the recipients use. A send to one known session, Session(id), is encoded in that session's codec and has the outcome the table gives. Refusing at entry keeps replays and recovery (§10.2, §10.5) gapless and exactly-once (§13.7) for subscribers that join later. A snapshot is still encoded and checked before the subscription is registered (§10.2 step 7).
+
+The outcome of a value that does not encode, by frame or data:
+
+| Frame or data | Outcome |
+|---|---|
+| CALL arguments | The caller fails the call locally with INVALID_ARGUMENT and `nx: true`. Nothing is sent. |
+| SUBSCRIBE parameters | The client fails the subscription locally, with no `nx`. Nothing is sent. |
+| NOTIFY or datagram sent by a client, sent to Session(id), or refused by the entry rule | Refused to the sending code. Nothing is sent, and no status is defined: each runtime uses its own error type. |
+| RESULT, or a typed error detail | The callee answers ERROR INTERNAL, under the disclosure rule of §8.4. |
+| SUBSCRIBED snapshot | REQUEST_ERROR INTERNAL, and the subscription is not registered (§10.2 step 7). |
+| Presence info at join | REQUEST_ERROR INTERNAL, the subscription is not registered, and no join is emitted (§10.2 step 7). |
+| Presence info at update | Refused to the code that supplies it. |
+| Publication | Refused to the publishing code. Nothing is published and the offset does not advance. |
+| Streamed ITEM (either direction) | Rejected to the producing code, and the call stays open, as for an oversized ITEM (§6.4); no status is defined. |
 
 ### 12.4 Code generation requirements (TypeScript reference client)
 A conforming generator MUST produce:
-- Types for every named type. `i64`/`u64` map to `bigint`; `timestamp` to `Date`; `bytes` to `Uint8Array`.
+- Types for every named type. `i64`/`u64` map to `bigint`; `timestamp` to `Date`; `bytes` to `Uint8Array`; `any` to the runtime's item type (`CborItem` in the reference client).
 - A typed proxy per service for server methods:
   - unary → `(args..., opts?) => Promise<R>`
   - server stream → `AsyncIterable<Y>`
@@ -1021,7 +1041,7 @@ Servers MUST support sending notifications (NOTIFY) and datagrams to:
 - PING/PONG and CLOSE bypass the queue limit.
 
 ### 13.6 Fan-out efficiency
-A message sent to many sessions SHOULD be encoded once per codec, with only the per-session header fields (`seq`) differing. This is why data sections are separate from headers (§5.2).
+A message sent to many sessions SHOULD be encoded once per codec, with only the per-session header fields (`seq`) differing. This is why data sections are separate from headers (§5.2). A NOTIFY to any target but Session(id) whose arguments a codec the endpoint offers (§13.8) cannot encode is refused by the entry rule of §12.3, even when every recipient uses `cbor`.
 
 ### 13.7 Delivery guarantees summary
 
@@ -1048,6 +1068,7 @@ A message sent to many sessions SHOULD be encoded once per codec, with only the 
   - SUBSCRIBE without `since` to a channel whose sequencer is on another node fails with REQUEST_ERROR UNAVAILABLE, because SUBSCRIBED needs the channel's current offset (§10.2).
 
   When the backplane is reachable again the node MUST send `UNSUBSCRIBED {code: 2}` (§10.3) to every local subscriber of a channel whose sequencer is on another node and MUST re-announce presence for its sessions. Notifications published by other nodes during the outage are not recovered (§13.7). If an outage outlasts the presence lease, other nodes report the node's members as left and the re-announce reports them as joined again; presence converges (§10.6).
+- **Codecs.** All nodes of one endpoint MUST offer the same codecs, because a resumed or taken-over session keeps the codec it negotiated (§7.8), whichever node serves it next. The entry rule (§12.3) then checks data against every codec the endpoint offers, so a value one node admits encodes on all of them.
 
 ---
 
@@ -1132,7 +1153,7 @@ Used by ERROR, REQUEST_ERROR and AUTH_RESULT. Values and meanings follow gRPC st
 | Idle timeout `idle` | 45 s | §7.4 |
 | `max_frame` | 1 MiB (minimum 64 KiB, binds both peers) | §5, §7.1, §7.2, §4.1 |
 | Header size limit | 16 KiB | §5.4.1 |
-| Header and data-section nesting depth; tags on a data-section path | 16 | §5.4.1, §12.3 |
+| Header and data-section nesting depth; tags on a data-section path | 16 (data sections: every receiver accepts at least 16, and encoders check against 16) | §5.4.1, §12.3 |
 | Manifest size | 4 MiB (fixed protocol value) | §12.2 |
 | Manifest type depth | 32 (fixed protocol value) | §12.2 |
 | Manifest name length | 255 bytes (fixed protocol value) | §12.2 |
@@ -1249,6 +1270,18 @@ S→C  sid=0  PUBLICATION {9: "room:general", 11: 45, 12: 5}  data: {...}   ← 
 ---
 
 ## Changelog
+
+### draft 0.12
+- `any` is an untyped item of the CBOR data model, which generated code types as the runtime's item type, and encoding an `any` value with no JSON form when the session codec is `json` is a local error (§12.1, §12.3, §12.4).
+- `any` has a row in the codec table: map entries in the order held, and in `json` integers with every digit (§12.3).
+- A simple value from 20 to 31 has no form in either codec (§12.3).
+- CBOR decoders reject invalid UTF-8 and a map that holds a key twice anywhere in a data section, and no encoder writes such a map; the section states when two keys are one, and header maps follow the same rule (§5.4.1, §12.3).
+- A value does not encode in a codec when it is not a value of its contract type (§12.1), or when the rules of §12.3 give it no form there: the codec table, the rule on repeated map keys, the depth limit or the CBOR data model. The section lists examples, among them an integer outside its type, a NaN or infinite `f32` or `f64` in `json` and a timestamp outside the range the codec table now states, 0000-01-01T00:00:00.000Z to 9999-12-31T23:59:59.999Z. Which problem an implementation reports for a value with more than one is not specified (§12.3).
+- One table gives the outcome of a value that does not encode: a CALL fails locally with INVALID_ARGUMENT and `nx`; SUBSCRIBE parameters fail locally; a NOTIFY, a datagram, a publication or updated presence info is refused to the code that supplies it; a streamed ITEM, in either direction, is rejected to the code that produces it and the call stays open, with no status; a RESULT or error detail becomes ERROR INTERNAL; a snapshot or presence info at join becomes REQUEST_ERROR INTERNAL and the subscription is not registered, since the server encodes the snapshot and checks the presence info before it registers the subscription (§10.2, §10.6, §12.3).
+- The entry rule: the server refuses a publication, presence info, and a NOTIFY or datagram to any target but Session(id) when it enters the server, unless every codec the endpoint offers can encode it (§10.4, §10.6, §11.5, §12.3, §13.6).
+- All nodes of one endpoint offer the same codecs, since a resumed or taken-over session keeps its codec, and the entry rule checks every codec the endpoint offers (§12.3, §13.8).
+- Every receiver accepts data sections nested 16 deep and may accept deeper ones for its own reads; encoders and the entry rule check the data section a value travels in against 16; framing uses up only nesting room, so presence info nests at most 14 and each NOTIFY argument at most 15, and a PRESENCE data section never nests deeper than 16, while the tags on each path are counted over the whole data section against 16 (§9.1, §10.6, §12.3, §16).
+- An `f32` with no exact single-precision form, such as 0.1, is outside its type and does not encode; decoders still round a double, or a `json` number read as a double, to the nearest single-precision value for `f32`, and a finite value that rounds to infinity in single precision is a decode error (§12.3).
 
 ### draft 0.11
 - Tags in a data section count along each path from the root against the depth limit, separately from array and map nesting, and a data section past it is refused as one nested too deep (§5.4.1, §12.3, §16).

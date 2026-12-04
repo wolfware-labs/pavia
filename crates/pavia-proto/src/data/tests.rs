@@ -4,6 +4,8 @@ use proptest::prelude::*;
 use super::{Codec, DEPTH_CEILING, DataLimits, DecodeError, EncodeError, Value, check, encode};
 use crate::error::{DataSection, ErrorStatus, Outcome, ProtocolError};
 use crate::registry::StatusCode;
+use crate::wire::header::key_encodings::{Rules, key_pair};
+use crate::wire::header::{ABSORBED, COLLIDING, EXACT_CHECKS, KEYS_BUILT, Out, Sink};
 
 const MAX_DEPTH: usize = 16;
 
@@ -169,6 +171,7 @@ fn rejects_cbor_that_is_not_exactly_one_item() {
     ("ff", DecodeError::Malformed),
     ("9f 01", DecodeError::Malformed),
     ("f8 18", DecodeError::Malformed),
+    ("f8 1f", DecodeError::Malformed),
     ("1c", DecodeError::Malformed),
     ("9b ff ff ff ff ff ff ff ff", DecodeError::Malformed),
     ("83 01 02", DecodeError::Malformed),
@@ -177,6 +180,580 @@ fn rejects_cbor_that_is_not_exactly_one_item() {
   ];
   for (input, expected) in cases {
     assert_eq!(decode(&hex(input), Codec::Cbor), Err(expected), "{input}");
+  }
+}
+
+#[test]
+fn rejects_a_cbor_map_with_a_key_twice_at_any_depth_and_in_any_encoding() {
+  for input in [
+    "a2 61 61 01 61 61 02",
+    "81 a2 61 61 01 61 61 02",
+    "bf 61 61 01 61 61 02 ff",
+    "a2 61 61 01 78 01 61 02",
+    "a2 7f 61 61 ff 01 61 61 02",
+    "a2 01 01 18 01 02",
+    "a2 20 01 38 00 02",
+    "a2 42 01 02 01 5f 41 01 41 02 ff 02",
+    "a2 81 01 01 9f 01 ff 02",
+    "a2 f9 3c 00 01 fa 3f 80 00 00 02",
+    "a2 c1 01 01 c1 18 01 02",
+    "a2 f6 01 f6 02",
+    "a1 61 6b a2 a1 61 61 01 01 a1 61 61 01 02",
+    "a2 a2 61 61 01 61 61 02 f6 f6 f6",
+  ] {
+    assert_eq!(decode(&hex(input), Codec::Cbor), Err(DecodeError::DuplicateKey), "{input}");
+  }
+  for input in [
+    "a2 01 01 f9 3c 00 02",
+    "a2 61 61 01 41 61 02",
+    "a2 60 01 40 02",
+    "a2 01 01 21 02",
+    "a2 f9 00 00 01 f9 80 00 02",
+    "a2 80 01 a0 02",
+    "a2 c1 01 01 c2 01 02",
+  ] {
+    assert!(decode(&hex(input), Codec::Cbor).is_ok(), "{input}");
+  }
+}
+
+fn keys_of_every_kind(count: u64) -> Vec<Value> {
+  (0..count)
+    .map(|index| match index % 6 {
+      0 => text(format!("k{index}")),
+      1 => Value::Unsigned(index),
+      2 => Value::Negative(index),
+      3 => Value::Bytes(index.to_be_bytes().to_vec()),
+      4 => Value::Array(vec![Value::Unsigned(index)]),
+      _ => Value::Float(index as f64 + 0.5),
+    })
+    .collect()
+}
+
+#[test]
+fn finds_a_key_twice_in_small_and_large_maps_wherever_it_repeats() {
+  for count in [2, 16, 17, 40] {
+    let keys = keys_of_every_kind(count);
+    assert_eq!(check(&keyed_by(&keys), Codec::Cbor, 0), Ok(()), "{count} distinct keys");
+    let distinct = encoded(&keyed_by(&keys), Codec::Cbor);
+    assert!(decode(&distinct, Codec::Cbor).is_ok(), "{count} distinct keys");
+    for (first, second) in [(0, count as usize - 1), (count as usize - 1, 0), (count as usize / 2, 1)] {
+      if first == second {
+        continue;
+      }
+      let mut repeated = keys.clone();
+      repeated[second] = repeated[first].clone();
+      assert_eq!(
+        check(&keyed_by(&repeated), Codec::Cbor, 0),
+        Err(EncodeError::DuplicateKey),
+        "{count}: {first} at {second}"
+      );
+      assert_eq!(
+        decode(&keys_written(&repeated), Codec::Cbor),
+        Err(DecodeError::DuplicateKey),
+        "{count}: {first} at {second}"
+      );
+    }
+  }
+}
+
+fn residues(count: u64) -> Vec<Value> {
+  (0..count).map(|index| Value::Unsigned(index % 24)).collect()
+}
+
+fn chained_key(levels: usize, inner: Value) -> Value {
+  (0..levels).fold(inner, |key, _| Value::Map(vec![(key, Value::Null)]))
+}
+
+fn near_duplicate_keys(keys: u64, items: u64) -> Value {
+  Value::Map(
+    (0..keys)
+      .map(|key| {
+        let mut array = residues(items);
+        array[items as usize - 1] = Value::Unsigned(key);
+        (Value::Array(array), Value::Null)
+      })
+      .collect(),
+  )
+}
+
+fn ladder_key(levels: u64, inner: Value, siblings: u64) -> Value {
+  (0..levels).fold(inner, |key, level| {
+    let mut entries = vec![(key, Value::Null)];
+    entries.extend((0..siblings).map(|sibling| {
+      (
+        Value::Array(vec![Value::Unsigned(level), Value::Unsigned(sibling)]),
+        Value::Null,
+      )
+    }));
+    Value::Map(entries)
+  })
+}
+
+fn tree_key(levels: u32, seed: u64) -> Value {
+  if levels == 0 {
+    return Value::Array(vec![Value::Unsigned(seed)]);
+  }
+  Value::Map(vec![
+    (tree_key(levels - 1, seed * 2), Value::Null),
+    (tree_key(levels - 1, seed * 2 + 1), Value::Null),
+  ])
+}
+
+fn large_key_shapes() -> [(&'static str, Value); 6] {
+  [
+    ("chain", chained_key(15, Value::Array(residues(65_536)))),
+    ("large", chained_key(1, Value::Array(residues(65_536)))),
+    ("near_duplicates", near_duplicate_keys(16, 4096)),
+    ("ladder", ladder_key(15, Value::Array(residues(4096)), 3)),
+    ("tree", tree_key(10, 0)),
+    (
+      "tags",
+      keyed_by(&[chained_key(2, tagged(3, Value::Array(residues(64)))), Value::Array(vec![])]),
+    ),
+  ]
+}
+
+fn items(value: &Value) -> usize {
+  1 + match value {
+    Value::Array(values) => values.iter().map(items).sum(),
+    Value::Map(entries) => entries.iter().map(|(key, value)| items(key) + items(value)).sum(),
+    Value::Tag(_, value) => items(value),
+    _ => 0,
+  }
+}
+
+/// The items the key hashers take for `value` written with definite lengths: every item of each
+/// key that is not an integer, text or a byte string, in a map of two or more entries, counted
+/// once however deep it sits. The key of a map of one entry is walked for the maps inside it.
+fn items_in_key_position(value: &Value) -> usize {
+  match value {
+    Value::Array(values) => values.iter().map(items_in_key_position).sum(),
+    Value::Map(entries) => entries
+      .iter()
+      .map(|(key, value)| {
+        let in_key = match key {
+          Value::Unsigned(_) | Value::Negative(_) | Value::Text(_) | Value::Bytes(_) => 0,
+          key if entries.len() == 1 => items_in_key_position(key),
+          key => items(key),
+        };
+        in_key + items_in_key_position(value)
+      })
+      .sum(),
+    Value::Tag(_, value) => items_in_key_position(value),
+    _ => 0,
+  }
+}
+
+/// The result of `run`, how many items the key hashers took in it, and how many pairs of keys it
+/// compared by their encoded bytes.
+fn counted<T>(run: impl FnOnce() -> T) -> (T, usize, usize) {
+  ABSORBED.set(0);
+  EXACT_CHECKS.set(0);
+  let result = run();
+  (result, ABSORBED.get(), EXACT_CHECKS.get())
+}
+
+#[test]
+fn hashes_each_item_in_key_position_once_and_encodes_no_distinct_key() {
+  let mut counts = Vec::new();
+  let mut expected = Vec::new();
+  for (name, value) in large_key_shapes() {
+    let bytes = encoded(&value, Codec::Cbor);
+    let (checked, check_absorbed, check_exact) = counted(|| check(&value, Codec::Cbor, 0));
+    assert_eq!(checked, Ok(()), "{name}");
+    let (decoded, decode_absorbed, decode_exact) = counted(|| decode(&bytes, Codec::Cbor));
+    assert_eq!(decoded.as_ref(), Ok(&value), "{name}");
+    counts.push((name, check_absorbed, check_exact, decode_absorbed, decode_exact));
+    let in_key = items_in_key_position(&value);
+    expected.push((name, in_key, 0, in_key, 0));
+  }
+  assert_eq!(counts, expected);
+}
+
+#[test]
+fn hashes_nothing_for_maps_of_plain_keys() {
+  let orders = Value::Map(vec![
+    (text("page"), Value::Unsigned(1)),
+    (
+      text("items"),
+      Value::Array(
+        (0..100_u64)
+          .map(|index| {
+            Value::Map(vec![
+              (text("id"), Value::Unsigned(index)),
+              (text("sku"), text(format!("SKU-{index:05}"))),
+              (text("price"), Value::Float(index as f64 * 1.25)),
+              (text("delta"), Value::Negative(index)),
+              (text("paid"), Value::Bool(index % 2 == 0)),
+              (text("note"), Value::Null),
+            ])
+          })
+          .collect(),
+      ),
+    ),
+  ]);
+  let bytes = encoded(&orders, Codec::Cbor);
+  assert_eq!(counted(|| check(&orders, Codec::Cbor, 0)), (Ok(()), 0, 0));
+  assert_eq!(counted(|| decode(&bytes, Codec::Cbor)), (Ok(orders), 0, 0));
+}
+
+#[test]
+fn hashes_no_key_of_a_definite_one_entry_map_outside_keys() {
+  for (name, value) in large_key_shapes() {
+    if name != "chain" && name != "large" {
+      continue;
+    }
+    let bytes = encoded(&value, Codec::Cbor);
+    assert_eq!(counted(|| check(&value, Codec::Cbor, 0)), (Ok(()), 0, 0), "{name}");
+    assert_eq!(counted(|| decode(&bytes, Codec::Cbor)), (Ok(value), 0, 0), "{name}");
+  }
+  let key = Value::Array(residues(8));
+  let mut indefinite = vec![0xbf];
+  indefinite.extend(encoded(&key, Codec::Cbor));
+  indefinite.extend([0xf6, 0xff]);
+  let lone = Value::Map(vec![(key.clone(), Value::Null)]);
+  assert_eq!(
+    counted(|| decode(&indefinite, Codec::Cbor)),
+    (Ok(lone.clone()), items(&key), 0),
+    "indefinite"
+  );
+  let pair = Value::Map(vec![(lone.clone(), Value::Null), (Value::Array(vec![]), Value::Null)]);
+  let in_key = items(&lone) + 1;
+  let bytes = encoded(&pair, Codec::Cbor);
+  assert_eq!(counted(|| check(&pair, Codec::Cbor, 0)), (Ok(()), in_key, 0), "a key");
+  assert_eq!(counted(|| decode(&bytes, Codec::Cbor)), (Ok(pair), in_key, 0), "a key");
+}
+
+#[test]
+fn refuses_a_reserved_simple_value_or_a_level_too_deep_in_the_key_of_a_one_entry_map() {
+  let lone = |key: Value| Value::Map(vec![(key, Value::Null)]);
+  let reserved = lone(Value::Array(vec![Value::Unsigned(1), Value::Simple(24)]));
+  let within = |value: &Value| {
+    let mut out = Vec::new();
+    let result = encode(value, Codec::Cbor, &mut out);
+    (result, out.is_empty())
+  };
+  assert_eq!(
+    [
+      (check(&reserved, Codec::Cbor, 0), true),
+      within(&reserved),
+      within(&lone(arrays(MAX_DEPTH - 1, Value::Null))),
+      within(&lone(arrays(MAX_DEPTH, Value::Null))),
+    ],
+    [
+      (Err(EncodeError::ReservedSimpleValue), true),
+      (Err(EncodeError::ReservedSimpleValue), true),
+      (Ok(()), false),
+      (Err(EncodeError::TooDeep), true),
+    ]
+  );
+}
+
+fn keyed_by(keys: &[Value]) -> Value {
+  Value::Map(keys.iter().map(|key| (key.clone(), Value::Null)).collect())
+}
+
+/// The map of `keys`, each the bytes of an item, with the value null, as a `cbor` encoder that
+/// checks nothing writes it.
+fn map_written(keys: &[Vec<u8>]) -> Vec<u8> {
+  let mut bytes = Vec::new();
+  Out(&mut bytes).map(keys.len() as u64);
+  for key in keys {
+    bytes.extend(key);
+    bytes.push(0xf6);
+  }
+  bytes
+}
+
+/// The map of `keys`, each with the value null, as a `cbor` encoder that checks nothing writes it.
+fn keys_written(keys: &[Value]) -> Vec<u8> {
+  map_written(&keys.iter().map(|key| encoded(key, Codec::Cbor)).collect::<Vec<_>>())
+}
+
+#[test]
+fn decides_keys_of_one_digest_by_the_bytes_the_encoder_writes() {
+  let composite = |n: u64| match n % 4 {
+    0 => Value::Array(vec![Value::Unsigned(n)]),
+    1 => keyed_by(&[Value::Array(vec![Value::Unsigned(n)]), Value::Unsigned(n)]),
+    2 => Value::Tag(n, Box::new(Value::Unsigned(n))),
+    _ => Value::Float(n as f64 + 0.5),
+  };
+  COLLIDING.set(true);
+  for count in [4_u64, 20] {
+    let keys: Vec<Value> = (0..count).map(composite).collect();
+    let mut repeated = keys.clone();
+    repeated[count as usize - 1] = repeated[0].clone();
+    let shapes = [
+      ("flat", keyed_by(&keys), keyed_by(&repeated), keys_written(&repeated)),
+      (
+        "nested",
+        keyed_by(&[keyed_by(&keys)]),
+        keyed_by(&[keyed_by(&repeated)]),
+        map_written(&[keys_written(&repeated)]),
+      ),
+      (
+        "in a key",
+        keyed_by(&[keyed_by(&keys), Value::Null]),
+        keyed_by(&[keyed_by(&repeated), Value::Null]),
+        map_written(&[keys_written(&repeated), vec![0xf6]]),
+      ),
+    ];
+    for (shape, distinct, twice, twice_written) in shapes {
+      assert_eq!(check(&distinct, Codec::Cbor, 0), Ok(()), "{shape} of {count}");
+      let distinct_written = encoded(&distinct, Codec::Cbor);
+      assert_eq!(decode(&distinct_written, Codec::Cbor), Ok(distinct), "{shape} of {count}");
+      assert_eq!(
+        check(&twice, Codec::Cbor, 0),
+        Err(EncodeError::DuplicateKey),
+        "{shape} of {count}"
+      );
+      assert_eq!(
+        decode(&twice_written, Codec::Cbor),
+        Err(DecodeError::DuplicateKey),
+        "{shape} of {count}"
+      );
+    }
+  }
+  let half_and_single = hex("a2 f9 3c 00 01 fa 3f 80 00 00 02");
+  assert_eq!(decode(&half_and_single, Codec::Cbor), Err(DecodeError::DuplicateKey));
+  COLLIDING.set(false);
+}
+
+#[test]
+fn finds_a_plain_key_repeated_far_from_its_twin_in_a_map_of_sixteen() {
+  let keys: Vec<Value> = (0..16_u64)
+    .map(|index| match index % 2 {
+      0 => Value::Unsigned(index),
+      _ => text(format!("k{index}")),
+    })
+    .collect();
+  assert_eq!(check(&keyed_by(&keys), Codec::Cbor, 0), Ok(()));
+  assert_eq!(decode(&keys_written(&keys), Codec::Cbor), Ok(keyed_by(&keys)));
+  for (first, second) in [(0, 15), (7, 15)] {
+    let mut repeated = keys.clone();
+    repeated[second] = repeated[first].clone();
+    assert_eq!(
+      check(&keyed_by(&repeated), Codec::Cbor, 0),
+      Err(EncodeError::DuplicateKey),
+      "{second} repeats {first}"
+    );
+    assert_eq!(
+      decode(&keys_written(&repeated), Codec::Cbor),
+      Err(DecodeError::DuplicateKey),
+      "{second} repeats {first}"
+    );
+  }
+}
+
+#[test]
+fn finds_a_repeated_key_in_maps_of_seventeen_plain_keys_of_one_kind() {
+  let seventeen = 0..17_u64;
+  let kinds = [
+    ("unsigned", seventeen.clone().map(Value::Unsigned).collect::<Vec<_>>()),
+    ("negative", seventeen.clone().map(Value::Negative).collect()),
+    ("text", seventeen.clone().map(|index| text(format!("k{index}"))).collect()),
+    (
+      "bytes",
+      seventeen.map(|index| Value::Bytes(index.to_be_bytes().to_vec())).collect(),
+    ),
+  ];
+  for (kind, keys) in kinds {
+    let mut repeated = keys.clone();
+    repeated[16] = repeated[3].clone();
+    assert_eq!(check(&keyed_by(&keys), Codec::Cbor, 0), Ok(()), "{kind}");
+    assert_eq!(decode(&keys_written(&keys), Codec::Cbor), Ok(keyed_by(&keys)), "{kind}");
+    assert_eq!(
+      check(&keyed_by(&repeated), Codec::Cbor, 0),
+      Err(EncodeError::DuplicateKey),
+      "{kind}"
+    );
+    assert_eq!(
+      decode(&keys_written(&repeated), Codec::Cbor),
+      Err(DecodeError::DuplicateKey),
+      "{kind}"
+    );
+  }
+}
+
+/// How many keys a pairwise compare of `count` keys that are not all integers, text or byte
+/// strings builds: each later key once, and its earlier keys once each. A sorting compare builds
+/// each key once.
+fn pairwise_keys(count: usize) -> usize {
+  (1..count).map(|later| 1 + later).sum()
+}
+
+#[test]
+fn compares_up_to_sixteen_keys_pair_by_pair_and_sorts_larger_maps() {
+  let plain = |count: u64| keyed_by(&(0..count).map(Value::Unsigned).collect::<Vec<_>>());
+  let composite = |count: u64| {
+    keyed_by(
+      &(0..count)
+        .map(|index| Value::Array(vec![Value::Unsigned(index)]))
+        .collect::<Vec<_>>(),
+    )
+  };
+  let built = |run: &dyn Fn() -> bool| {
+    KEYS_BUILT.set(0);
+    let fine = run();
+    (fine, KEYS_BUILT.get())
+  };
+  for (shape, value, keys) in [
+    ("2 plain", plain(2), 0),
+    ("16 plain", plain(16), 0),
+    ("17 plain", plain(17), 17),
+    ("16 composite", composite(16), pairwise_keys(16)),
+    ("17 composite", composite(17), 17),
+  ] {
+    let bytes = encoded(&value, Codec::Cbor);
+    assert_eq!(
+      built(&|| check(&value, Codec::Cbor, 0).is_ok()),
+      (true, keys),
+      "check {shape}"
+    );
+    assert_eq!(built(&|| decode(&bytes, Codec::Cbor).is_ok()), (true, keys), "decode {shape}");
+  }
+}
+
+#[test]
+fn tells_apart_keys_whose_tokens_differ_only_in_their_kind_or_width() {
+  let lone = |item: Value| Value::Array(vec![item]);
+  let tag = |number: u64, item: Value| Value::Tag(number, Box::new(item));
+  let keys = [
+    lone(Value::Unsigned(0)),
+    lone(Value::Float(0.0)),
+    lone(Value::Bool(false)),
+    lone(Value::Bool(true)),
+    lone(tag(6, Value::Unsigned(0))),
+    lone(tag(0, tag(0, Value::Unsigned(0)))),
+  ];
+  let map = keyed_by(&keys);
+  let absorbed = items_in_key_position(&map);
+  let written = encoded(&map, Codec::Cbor);
+  assert_eq!(counted(|| check(&map, Codec::Cbor, 0)), (Ok(()), absorbed, 0));
+  assert_eq!(counted(|| decode(&written, Codec::Cbor)), (Ok(map), absorbed, 0));
+}
+
+#[test]
+fn refuses_to_write_a_cbor_map_with_two_keys_of_one_encoding() {
+  let twice = |key: Value| Value::Map(vec![(key.clone(), Value::Unsigned(1)), (key, Value::Unsigned(2))]);
+  for value in [
+    twice(text("a")),
+    twice(Value::Unsigned(1)),
+    twice(Value::Negative(0)),
+    twice(Value::Bytes(vec![1])),
+    twice(Value::Array(vec![Value::Unsigned(1)])),
+    twice(Value::Float(1.5)),
+    twice(Value::Null),
+    Value::Map(vec![
+      (Value::Float(f64::NAN), Value::Unsigned(1)),
+      (Value::Float(-f64::NAN), Value::Unsigned(2)),
+    ]),
+    Value::Array(vec![twice(Value::Tag(1, Box::new(Value::Unsigned(0))))]),
+    Value::Map(vec![(twice(text("a")), Value::Null)]),
+    Value::Map(vec![(twice(text("a")), Value::Null), (Value::Null, Value::Null)]),
+  ] {
+    let mut out = Vec::new();
+    assert_eq!(
+      encode(&value, Codec::Cbor, &mut out),
+      Err(EncodeError::DuplicateKey),
+      "{value:?}"
+    );
+    assert_eq!(check(&value, Codec::Cbor, 0), Err(EncodeError::DuplicateKey), "{value:?}");
+    assert!(out.is_empty());
+  }
+  let distinct = Value::Map(vec![
+    (Value::Unsigned(1), Value::Null),
+    (Value::Float(1.0), Value::Null),
+    (Value::Float(0.0), Value::Null),
+    (Value::Float(-0.0), Value::Null),
+    (text("a"), Value::Null),
+    (Value::Bytes(b"a".to_vec()), Value::Null),
+  ]);
+  assert_eq!(check(&distinct, Codec::Cbor, 0), Ok(()));
+}
+
+#[test]
+fn tells_two_text_or_byte_keys_apart_by_their_length_and_every_byte() {
+  for (first, second, same) in [
+    ("ab", "ac", false),
+    ("ab", "cb", false),
+    ("a", "ab", false),
+    ("", "", true),
+    ("a", "a", true),
+    ("a", "b", false),
+    ("abc", "abc", true),
+  ] {
+    for (a, b) in [
+      (text(first), text(second)),
+      (Value::Bytes(first.into()), Value::Bytes(second.into())),
+    ] {
+      let keys = [a, b];
+      let written = keys_written(&keys);
+      let map = keyed_by(&keys);
+      let (checked, decoded) = if same {
+        (Err(EncodeError::DuplicateKey), Err(DecodeError::DuplicateKey))
+      } else {
+        (Ok(()), Ok(map.clone()))
+      };
+      assert_eq!(check(&map, Codec::Cbor, 0), checked, "{map:?}");
+      assert_eq!(decode(&written, Codec::Cbor), decoded, "{map:?}");
+    }
+  }
+}
+
+#[test]
+fn hashes_every_token_across_the_key_hasher_buffer() {
+  let near = |length: usize, last: char| format!("{}{last}", "a".repeat(length - 1));
+  let alone = |key: Value| Value::Array(vec![key]);
+  let after_five = |key: Value| Value::Array(vec![text("abcde"), key]);
+  for (name, first, second, same) in [
+    ("long text", alone(text(near(100, 'a'))), alone(text(near(100, 'b'))), false),
+    (
+      "long text twice",
+      alone(text(near(100, 'a'))),
+      alone(text(near(100, 'a'))),
+      true,
+    ),
+    (
+      "long bytes",
+      alone(Value::Bytes(near(100, 'a').into())),
+      alone(Value::Bytes(near(100, 'b').into())),
+      false,
+    ),
+    (
+      "text past the gathered",
+      after_five(text(near(60, 'a'))),
+      after_five(text(near(60, 'b'))),
+      false,
+    ),
+    (
+      "text past the gathered twice",
+      after_five(text(near(60, 'a'))),
+      after_five(text(near(60, 'a'))),
+      true,
+    ),
+    (
+      "a null after a full buffer",
+      Value::Array(vec![text(near(61, 'a')), Value::Null]),
+      Value::Array(vec![text(near(61, 'a')), Value::Undefined]),
+      false,
+    ),
+  ] {
+    let written = map_written(&[encoded(&first, Codec::Cbor), encoded(&second, Codec::Cbor)]);
+    let absorbed = items(&first) + items(&second);
+    let map = Value::Map(vec![(first, Value::Null), (second, Value::Null)]);
+    let exact = usize::from(same);
+    let (checked, decoded) = if same {
+      (Err(EncodeError::DuplicateKey), Err(DecodeError::DuplicateKey))
+    } else {
+      (Ok(()), Ok(map.clone()))
+    };
+    assert_eq!(counted(|| check(&map, Codec::Cbor, 0)), (checked, absorbed, exact), "{name}");
+    assert_eq!(
+      counted(|| decode(&written, Codec::Cbor)),
+      (decoded, absorbed, exact),
+      "{name}"
+    );
   }
 }
 
@@ -194,19 +771,19 @@ fn refuses_values_a_codec_cannot_carry() {
   ] {
     let mut out = Vec::new();
     assert_eq!(encode(&value, Codec::Json, &mut out), Err(EncodeError::NotJson), "{value:?}");
-    assert_eq!(check(&value, Codec::Json), Err(EncodeError::NotJson), "{value:?}");
+    assert_eq!(check(&value, Codec::Json, 0), Err(EncodeError::NotJson), "{value:?}");
     assert!(out.is_empty());
   }
   for simple in 20..=31 {
     let mut out = Vec::new();
     let nested = Value::Array(vec![Value::Simple(simple)]);
     assert_eq!(encode(&nested, Codec::Cbor, &mut out), Err(EncodeError::ReservedSimpleValue));
-    assert_eq!(check(&nested, Codec::Cbor), Err(EncodeError::ReservedSimpleValue));
+    assert_eq!(check(&nested, Codec::Cbor, 0), Err(EncodeError::ReservedSimpleValue));
     assert!(out.is_empty());
   }
   let fine = Value::Map(vec![(text("a"), Value::Array(vec![Value::Unsigned(1)]))]);
-  assert_eq!(check(&fine, Codec::Json), Ok(()));
-  assert_eq!(check(&fine, Codec::Cbor), Ok(()));
+  assert_eq!(check(&fine, Codec::Json, 0), Ok(()));
+  assert_eq!(check(&fine, Codec::Cbor, 0), Ok(()));
 }
 
 fn nested_cbor(depth: usize) -> Vec<u8> {
@@ -274,6 +851,13 @@ fn decodes_data_nested_to_the_depth_ceiling_on_a_two_mib_stack() {
     tag_runs.push(0x81);
   }
   tag_runs.push(0x00);
+  let mut maps_and_tags = Vec::new();
+  for _ in 0..depth {
+    maps_and_tags.extend([0xc1, 0xa1, 0x61, b'k']);
+  }
+  maps_and_tags.push(0x00);
+  let keys_and_tags = maps_nested_as_keys(depth, &[0xc1, 0xa2]);
+  let keys = maps_nested_as_keys(depth, &[0xa2]);
   let decoded = std::thread::Builder::new()
     .stack_size(2 << 20)
     .spawn(move || {
@@ -281,6 +865,9 @@ fn decodes_data_nested_to_the_depth_ceiling_on_a_two_mib_stack() {
       let admitted = deepest.as_ref().is_ok_and(|value| limits.admits(value));
       drop(deepest);
       [
+        super::decode(&maps_and_tags, Codec::Cbor, &limits).is_ok(),
+        super::decode(&keys_and_tags, Codec::Cbor, &limits).is_ok(),
+        super::decode(&keys, Codec::Cbor, &limits).is_ok(),
         super::decode(&nested_cbor(depth), Codec::Cbor, &limits).is_ok(),
         super::decode(nested_json(depth).as_bytes(), Codec::Json, &limits).is_ok(),
         super::decode(&nested_cbor(depth + 1), Codec::Cbor, &limits) == Err(DecodeError::TooDeep),
@@ -292,33 +879,55 @@ fn decodes_data_nested_to_the_depth_ceiling_on_a_two_mib_stack() {
     .unwrap()
     .join()
     .unwrap();
-  assert_eq!(decoded, [true; 6]);
+  assert_eq!(decoded, [true; 9]);
+}
+
+fn maps_nested_as_keys(depth: usize, level: &[u8]) -> Vec<u8> {
+  let mut bytes = level.repeat(depth);
+  bytes.push(0x00);
+  for _ in 0..depth {
+    bytes.extend([0xf6, 0x01, 0xf6]);
+  }
+  bytes
 }
 
 fn tagged(tags: usize, item: Value) -> Value {
   (0..tags).fold(item, |item, _| Value::Tag(1, Box::new(item)))
 }
 
+fn arrays(depth: usize, item: Value) -> Value {
+  (0..depth).fold(item, |item, _| Value::Array(vec![item]))
+}
+
+fn keyed(levels: usize, tags: usize) -> Value {
+  (0..levels).fold(Value::Unsigned(0), |key, _| {
+    tagged(tags, Value::Map(vec![(key, Value::Null), (Value::Unsigned(1), Value::Null)]))
+  })
+}
+
 #[test]
-fn refuses_to_encode_past_the_ceiling_and_leaks_the_hand_built_values_it_refuses() {
-  let arrays = |depth: usize| (0..depth).fold(Value::Null, |item, _| Value::Array(vec![item]));
+fn refuses_to_encode_past_sixteen_and_leaks_the_hand_built_values_it_refuses() {
   let checked = std::thread::Builder::new()
     .stack_size(2 << 20)
     .spawn(move || {
       let encodes = |value: &Value, codec: Codec| encode(value, codec, &mut Vec::new());
-      let deepest = arrays(DEPTH_CEILING);
-      let tags = tagged(DEPTH_CEILING, Value::Unsigned(0));
-      let past = arrays(DEPTH_CEILING + 1);
+      let deepest = arrays(MAX_DEPTH, Value::Null);
+      let tags = tagged(MAX_DEPTH, Value::Unsigned(0));
+      let past = arrays(DEPTH_CEILING + 1, Value::Null);
       let chain = tagged(10_000, Value::Unsigned(0));
+      let maps_and_tags = (0..MAX_DEPTH).fold(Value::Unsigned(0), |item, _| tagged(1, Value::Map(vec![(text("k"), item)])));
       let results = [
+        encodes(&maps_and_tags, Codec::Cbor).is_ok(),
+        encodes(&keyed(MAX_DEPTH, 1), Codec::Cbor).is_ok(),
+        encodes(&keyed(MAX_DEPTH + 1, 0), Codec::Cbor) == Err(EncodeError::TooDeep),
         encodes(&deepest, Codec::Cbor).is_ok(),
         encodes(&deepest, Codec::Json).is_ok(),
         encodes(&tags, Codec::Cbor).is_ok(),
         encodes(&past, Codec::Cbor) == Err(EncodeError::TooDeep),
         encodes(&past, Codec::Json) == Err(EncodeError::TooDeep),
         encodes(&chain, Codec::Cbor) == Err(EncodeError::TooDeep),
-        check(&chain, Codec::Cbor) == Err(EncodeError::TooDeep),
-        check(&past, Codec::Json) == Err(EncodeError::TooDeep),
+        check(&chain, Codec::Cbor, 0) == Err(EncodeError::TooDeep),
+        check(&past, Codec::Json, 0) == Err(EncodeError::TooDeep),
       ];
       std::mem::forget(past);
       std::mem::forget(chain);
@@ -327,84 +936,95 @@ fn refuses_to_encode_past_the_ceiling_and_leaks_the_hand_built_values_it_refuses
     .unwrap()
     .join()
     .unwrap();
-  assert_eq!(checked, [true; 8]);
+  assert_eq!(checked, [true; 11]);
 }
 
 #[test]
-fn encodes_within_the_receiver_limits_in_one_check() {
-  let arrays = |depth: usize| (0..depth).fold(Value::Null, |item, _| Value::Array(vec![item]));
-  let peer = DataLimits::peer();
+fn encodes_and_checks_against_sixteen_whatever_a_receiver_takes() {
+  let maps = |depth: usize| (0..depth).fold(Value::Null, |item, _| Value::Map(vec![(text("k"), item)]));
   for codec in [Codec::Cbor, Codec::Json] {
-    let mut within = Vec::new();
-    super::encode_within(&arrays(MAX_DEPTH), codec, &peer, &mut within).unwrap();
-    let mut plain = Vec::new();
-    encode(&arrays(MAX_DEPTH), codec, &mut plain).unwrap();
-    assert_eq!(within, plain, "{codec:?}");
-    let mut out = Vec::new();
-    assert_eq!(
-      super::encode_within(&arrays(MAX_DEPTH + 1), codec, &peer, &mut out),
-      Err(EncodeError::TooDeep),
-      "{codec:?}"
-    );
-    assert!(out.is_empty(), "{codec:?}");
-    let unbounded = DataLimits { max_depth: usize::MAX };
-    assert_eq!(
-      super::encode_within(&tagged(DEPTH_CEILING + 1, Value::Null), codec, &unbounded, &mut out),
-      Err(EncodeError::TooDeep),
-      "{codec:?}"
-    );
-  }
-}
-
-#[test]
-fn leaves_the_buffer_as_it_was_when_a_value_is_too_deep() {
-  let arrays = |depth: usize| (0..depth).fold(Value::Null, |item, _| Value::Array(vec![item]));
-  let limits = DataLimits { max_depth: 4 };
-  for codec in [Codec::Cbor, Codec::Json] {
-    for (value, within) in [
-      (arrays(DEPTH_CEILING + 1), None),
-      (arrays(5), Some(limits)),
-      (Value::Array(vec![Value::Unsigned(1), arrays(5)]), Some(limits)),
+    for (name, within, past) in [
+      ("arrays", arrays(16, Value::Null), arrays(17, Value::Null)),
+      ("maps", maps(16), maps(17)),
     ] {
+      assert_eq!(check(&within, codec, 0), Ok(()), "{name}, {codec:?}");
+      assert!(!encoded(&within, codec).is_empty(), "{name}, {codec:?}");
+      assert_eq!(check(&past, codec, 0), Err(EncodeError::TooDeep), "{name}, {codec:?}");
       let mut out = vec![1, 2, 3];
-      let refused = match within {
-        None => encode(&value, codec, &mut out),
-        Some(limits) => super::encode_within(&value, codec, &limits, &mut out),
-      };
-      assert_eq!(refused, Err(EncodeError::TooDeep), "{codec:?}");
-      assert_eq!(out, [1, 2, 3], "{codec:?}");
+      assert_eq!(encode(&past, codec, &mut out), Err(EncodeError::TooDeep), "{name}, {codec:?}");
+      assert_eq!(out, [1, 2, 3], "{name}, {codec:?}");
     }
   }
-  let tags = tagged(5, Value::Unsigned(0));
-  let mut out = vec![1, 2, 3];
-  assert_eq!(
-    super::encode_within(&tags, Codec::Cbor, &limits, &mut out),
-    Err(EncodeError::TooDeep)
-  );
-  assert_eq!(out, [1, 2, 3]);
+  let in_key = Value::Map(vec![(maps(16), Value::Null)]);
+  let mixed = Value::Array(vec![Value::Unsigned(1), arrays(16, Value::Null)]);
+  for (name, within, past) in [
+    ("tags", tagged(16, Value::Null), tagged(17, Value::Null)),
+    ("a key", Value::Map(vec![(maps(15), Value::Null)]), in_key),
+    ("an item after another", arrays(1, Value::Null), mixed),
+  ] {
+    assert_eq!(check(&within, Codec::Cbor, 0), Ok(()), "{name}");
+    let mut out = vec![1, 2, 3];
+    assert_eq!(encode(&past, Codec::Cbor, &mut out), Err(EncodeError::TooDeep), "{name}");
+    assert_eq!(out, [1, 2, 3], "{name}");
+    assert_eq!(check(&past, Codec::Cbor, 0), Err(EncodeError::TooDeep), "{name}");
+  }
+  for tags in [tagged(16, Value::Null), tagged(17, Value::Null)] {
+    assert_eq!(check(&tags, Codec::Json, 0), Err(EncodeError::NotJson), "{tags:?}");
+    let mut out = vec![1, 2, 3];
+    assert_eq!(encode(&tags, Codec::Json, &mut out), Err(EncodeError::NotJson), "{tags:?}");
+    assert_eq!(out, [1, 2, 3], "{tags:?}");
+  }
 }
 
 #[test]
-fn refuses_maps_nested_past_the_limit_in_both_codecs() {
-  let maps = |depth: usize| (0..depth).fold(Value::Null, |item, _| Value::Map(vec![(text("k"), item)]));
-  let limits = DataLimits { max_depth: 4 };
+fn checks_a_value_as_it_sits_inside_its_parent_arrays_and_maps() {
   for codec in [Codec::Cbor, Codec::Json] {
-    let mut out = Vec::new();
-    assert_eq!(super::encode_within(&maps(4), codec, &limits, &mut out), Ok(()), "{codec:?}");
-    let mut out = vec![1, 2, 3];
-    assert_eq!(
-      super::encode_within(&maps(5), codec, &limits, &mut out),
-      Err(EncodeError::TooDeep),
-      "{codec:?}"
-    );
-    assert_eq!(out, [1, 2, 3], "{codec:?}");
+    for (parent, value, checked) in [
+      (1, arrays(15, Value::Null), Ok(())),
+      (1, arrays(16, Value::Null), Err(EncodeError::TooDeep)),
+      (16, Value::Null, Ok(())),
+      (16, arrays(1, Value::Null), Err(EncodeError::TooDeep)),
+      (15, Value::Map(vec![(text("k"), Value::Null)]), Ok(())),
+      (16, Value::Map(vec![(text("k"), Value::Null)]), Err(EncodeError::TooDeep)),
+      (17, Value::Null, Err(EncodeError::TooDeep)),
+      (17, Value::Unsigned(7), Err(EncodeError::TooDeep)),
+      (usize::MAX, Value::Unsigned(7), Err(EncodeError::TooDeep)),
+      (usize::MAX, arrays(1, Value::Null), Err(EncodeError::TooDeep)),
+      (
+        usize::MAX,
+        Value::Map(vec![(text("k"), Value::Null)]),
+        Err(EncodeError::TooDeep),
+      ),
+    ] {
+      assert_eq!(check(&value, codec, parent), checked, "{codec:?}, inside {parent}, {value:?}");
+    }
   }
-  let deep_key = Value::Map(vec![(maps(4), Value::Null)]);
-  let mut out = Vec::new();
+  assert_eq!(check(&arrays(1, tagged(16, Value::Null)), Codec::Cbor, 15), Ok(()));
   assert_eq!(
-    super::encode_within(&deep_key, Codec::Cbor, &limits, &mut out),
+    check(&arrays(1, tagged(17, Value::Null)), Codec::Cbor, 15),
     Err(EncodeError::TooDeep)
   );
+  assert_eq!(
+    check(&arrays(1, tagged(1, Value::Null)), Codec::Json, 15),
+    Err(EncodeError::NotJson)
+  );
+}
+
+#[test]
+fn finds_no_json_form_at_a_tag_whatever_it_holds() {
+  for value in [
+    tagged(1, Value::Null),
+    arrays(16, tagged(1, Value::Null)),
+    arrays(16, tagged(1, arrays(1, Value::Null))),
+    tagged(1, arrays(17, Value::Null)),
+  ] {
+    assert_eq!(check(&value, Codec::Json, 0), Err(EncodeError::NotJson), "{value:?}");
+    assert_eq!(
+      encode(&value, Codec::Json, &mut Vec::new()),
+      Err(EncodeError::NotJson),
+      "{value:?}"
+    );
+  }
 }
 
 #[test]
@@ -433,11 +1053,6 @@ fn caps_a_larger_max_depth_at_the_ceiling() {
 
 #[test]
 fn counts_the_tags_along_a_path_against_the_depth_limit() {
-  let encoded = |value: &Value| {
-    let mut out = Vec::new();
-    encode(value, Codec::Cbor, &mut out).unwrap();
-    out
-  };
   let cases = [
     (tagged(MAX_DEPTH, Value::Unsigned(0)), true),
     (tagged(MAX_DEPTH + 1, Value::Unsigned(0)), false),
@@ -463,10 +1078,16 @@ fn counts_the_tags_along_a_path_against_the_depth_limit() {
     ),
   ];
   for (index, (value, accepted)) in cases.into_iter().enumerate() {
-    let decoded = decode(&encoded(&value), Codec::Cbor);
+    let written = super::cbor::written(&value);
+    let mut out = Vec::new();
+    let encodes = encode(&value, Codec::Cbor, &mut out);
+    let decoded = decode(&written, Codec::Cbor);
     assert_eq!(decoded.is_ok(), accepted, "case {index}");
-    if !accepted {
+    if accepted {
+      assert_eq!((encodes, out), (Ok(()), written), "case {index}");
+    } else {
       assert_eq!(decoded, Err(DecodeError::TooDeep), "case {index}");
+      assert_eq!(encodes, Err(EncodeError::TooDeep), "case {index}");
     }
     assert_eq!(DataLimits::default().admits(&value), accepted, "case {index}");
   }
@@ -480,12 +1101,11 @@ fn assumes_the_protocol_default_depth_for_the_peer() {
 fn nested_values() -> Vec<Value> {
   let mut values = Vec::new();
   for depth in 0..=4 {
-    let arrays = (0..depth).fold(Value::Null, |item, _| Value::Array(vec![item]));
     let values_in_maps = (0..depth).fold(Value::Null, |item, _| Value::Map(vec![(text("k"), item)]));
     let keys_in_maps = (0..depth).fold(Value::Null, |item, _| Value::Map(vec![(item, Value::Null)]));
-    let tags = (0..depth).fold(Value::Unsigned(0), |item, _| Value::Tag(1, Box::new(item)));
-    let split = Value::Tag(1, Box::new(Value::Array(vec![tags.clone()])));
-    values.extend([arrays, values_in_maps, keys_in_maps, tags, split]);
+    let tags = tagged(depth, Value::Unsigned(0));
+    let split = tagged(1, arrays(1, tags.clone()));
+    values.extend([arrays(depth, Value::Null), values_in_maps, keys_in_maps, tags, split]);
   }
   values
 }
@@ -550,7 +1170,19 @@ fn any_cbor_value() -> impl Strategy<Value = Value> {
   leaf.prop_recursive(4, 32, 4, |inner| {
     prop_oneof![
       prop::collection::vec(inner.clone(), 0..4).prop_map(Value::Array),
-      prop::collection::vec((inner.clone(), inner.clone()), 0..4).prop_map(Value::Map),
+      prop::collection::vec((inner.clone(), inner.clone()), 0..4).prop_map(|entries| {
+        let mut keys = Vec::new();
+        Value::Map(
+          entries
+            .into_iter()
+            .filter(|(key, _)| {
+              let fresh = !keys.contains(key);
+              keys.push(key.clone());
+              fresh
+            })
+            .collect(),
+        )
+      }),
       (any::<u64>(), inner).prop_map(|(tag, item)| Value::Tag(tag, Box::new(item))),
     ]
   })
@@ -567,6 +1199,31 @@ proptest! {
   fn decodes_what_it_encodes_in_json(value in any_json_value()) {
     let bytes = encoded(&value, Codec::Json);
     prop_assert_eq!(decode(&bytes, Codec::Json), Ok(value));
+  }
+
+  #[test]
+  fn finds_a_key_twice_exactly_when_the_encoder_writes_both_keys_alike(
+    (first, second) in key_pair(Rules { tags_and_indefinite: true })
+  ) {
+    let (Ok(a), Ok(b)) = (decode(&first, Codec::Cbor), decode(&second, Codec::Cbor)) else {
+      return Err(TestCaseError::reject("a nudged key repeats a key of its own"));
+    };
+    let same = encoded(&a, Codec::Cbor) == encoded(&b, Codec::Cbor);
+    let mut map = vec![0xa2];
+    map.extend(&first);
+    map.push(0x00);
+    map.extend(&second);
+    map.push(0x01);
+    let built = Value::Map(vec![(a, Value::Unsigned(0)), (b, Value::Unsigned(1))]);
+    let decoded = decode(&map, Codec::Cbor).map(|value| encoded(&value, Codec::Cbor));
+    let checked = check(&built, Codec::Cbor, 0);
+    if same {
+      prop_assert_eq!(decoded, Err(DecodeError::DuplicateKey));
+      prop_assert_eq!(checked, Err(EncodeError::DuplicateKey));
+    } else {
+      prop_assert_eq!(checked, Ok(()));
+      prop_assert_eq!(decoded, Ok(encoded(&built, Codec::Cbor)));
+    }
   }
 
   #[test]

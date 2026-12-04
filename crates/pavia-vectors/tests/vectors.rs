@@ -55,6 +55,25 @@ fn plain(text: &str, ctx: &str) -> Value {
   d.to_cbor().unwrap_or_else(|e| panic!("{ctx}: {e}"))
 }
 
+/// The one `cbor` encoding of the diagnostic `text`: by [`simple_bytes`] when it holds a simple
+/// value or `undefined`, and by `ciborium` otherwise.
+fn plain_bytes(text: &str, ctx: &str) -> Vec<u8> {
+  diag_bytes(&diag::parse(text).unwrap_or_else(|e| panic!("{ctx}: {e} in {text:?}")))
+}
+
+/// The one `cbor` encoding of `d`: by [`simple_bytes`] when it holds a simple value or
+/// `undefined`, and by `ciborium` otherwise.
+fn diag_bytes(d: &Diag) -> Vec<u8> {
+  simple_bytes(d).unwrap_or_else(|| encode(&d.to_cbor().unwrap_or_else(|e| panic!("{d:?}: {e}"))))
+}
+
+/// Whether the `cbor` item `bytes` decodes to the diagnostic `text`, map entries in any order, as
+/// [`decodes_to`] reads it when `text` holds a simple value or `undefined`.
+fn decodes_to_text(bytes: &[u8], text: &str, ctx: &str) -> bool {
+  let d = diag::parse(text).unwrap_or_else(|e| panic!("{ctx}: {e} in {text:?}"));
+  item_end(bytes, 0) == bytes.len() && decodes_to(bytes, 0, &d)
+}
+
 fn str_field<'a>(case: &'a Json, key: &str) -> &'a str {
   case[key].as_str().unwrap_or_else(|| panic!("{key} missing in {case}"))
 }
@@ -62,12 +81,12 @@ fn str_field<'a>(case: &'a Json, key: &str) -> &'a str {
 /// Builds the bytes of one frame from its decoded form (spec 5.2, and 5.4 for the stream ID).
 fn frame_bytes(frame: &Json, binding: &str, ctx: &str) -> Vec<u8> {
   let header = match frame["header"].as_str() {
-    Some(h) => encode(&plain(h, ctx)),
+    Some(h) => plain_bytes(h, ctx),
     None => Vec::new(),
   };
   let data = match (frame["data"].as_str(), frame["data_hex"].as_str()) {
     (Some(d), _) if frame["codec"] == "json" => d.as_bytes().to_vec(),
-    (Some(d), _) => encode(&plain(d, ctx)),
+    (Some(d), _) => plain_bytes(d, ctx),
     (None, Some(h)) => hex(h),
     (None, None) => Vec::new(),
   };
@@ -139,7 +158,7 @@ fn frame_vectors_match_their_hex() {
       assert_eq!(headers.len(), frames.len(), "{ctx}: frame count");
       for (raw, frame) in headers.iter().zip(frames) {
         if let Some(h) = frame["header"].as_str() {
-          assert!(same(&decode(raw), &plain(h, &ctx)), "{ctx}: header differs");
+          assert!(decodes_to_text(raw, h, &ctx), "{ctx}: header differs");
         }
       }
     }
@@ -158,10 +177,45 @@ fn codec_vectors_match_their_cbor_and_json() {
       if let (Some(json), None) = (case["json"].as_str(), case.get("error")) {
         serde_json::from_str::<Json>(json).unwrap_or_else(|e| panic!("{ctx}: json {e}"));
       }
-      let (Some(value), Some(cbor)) = (case["value"].as_str(), case["cbor"].as_str()) else {
+      let has = |key: &str| case.get(key).is_some();
+      let bytes = has("cbor") || has("json");
+      let max_depth = case["max_depth"].as_u64().map_or(DATA_DEPTH, |n| n as usize);
+      match (str_field(case, "direction"), has("value"), has("error")) {
+        ("encode", true, true) if !bytes => {
+          let value = str_field(case, "value");
+          let reason = case["error"]["reason"].as_str();
+          match case["error"]["codec"].as_str() {
+            Some(codec @ ("cbor" | "json")) => assert_no_form(codec, reason, &case["type"], value, types, &ctx),
+            other => panic!("{ctx}: unknown encode codec {other:?}"),
+          }
+          continue;
+        }
+        ("decode", false, true) if bytes => {
+          if case["error"]["reason"] == "too deep" {
+            assert!(refused_as_too_deep(case, max_depth, &ctx), "{ctx}: input is within max_depth");
+          }
+          continue;
+        }
+        ("both" | "decode", true, false) if bytes => {}
+        _ => panic!("{ctx}: unknown case shape"),
+      }
+      let text = str_field(case, "value");
+      let d = diag::parse(text).unwrap_or_else(|e| panic!("{ctx}: {e} in {text:?}"));
+      assert!(!nests_past(&d, max_depth), "{ctx}: value is above max_depth");
+      if let Some(written) = simple_bytes(&d) {
+        assert!(!has("json"), "{ctx}: a simple value or undefined has no json form");
+        let bytes = hex(str_field(case, "cbor"));
+        if case["direction"] == "both" {
+          assert_eq!(written, bytes, "{ctx}: value does not encode to cbor");
+        }
+        assert_eq!(item_end(&bytes, 0), bytes.len(), "{ctx}: cbor is not one item");
+        assert!(decodes_to(&bytes, 0, &d), "{ctx}: cbor does not decode to value");
+        continue;
+      }
+      let expected = plain(text, &ctx);
+      let Some(cbor) = case["cbor"].as_str() else {
         continue;
       };
-      let expected = plain(value, &ctx);
       let bytes = hex(cbor);
       if case["direction"] == "both" {
         assert_eq!(encode(&expected), bytes, "{ctx}: value does not encode to cbor");
@@ -171,11 +225,541 @@ fn codec_vectors_match_their_cbor_and_json() {
         }
       }
       if case["normalizes"] != true {
-        assert!(same(&decode(&bytes), &expected), "{ctx}: cbor does not decode to value");
+        assert!(
+          item_end(&bytes, 0) == bytes.len() && decodes_to(&bytes, 0, &d),
+          "{ctx}: cbor does not decode to value"
+        );
       }
     }
   }
   assert!(!cases.is_empty());
+}
+
+/// The one encoding of a value that holds a simple value or `undefined` at any depth, which
+/// `ciborium` has no form for: their major type 7 heads (RFC 8949 §3.3, `undefined` is simple value
+/// 23) and the heads of the arrays, maps and tags around them are written here, and every other
+/// item by `ciborium`. `None` for a value that holds neither, which `ciborium` writes whole.
+fn simple_bytes(d: &Diag) -> Option<Vec<u8>> {
+  if !holds_simple(d) {
+    return None;
+  }
+  let mut out = Vec::new();
+  write_holding_simple(d, &mut out);
+  Some(out)
+}
+
+/// Whether `d` holds a simple value or `undefined` at any depth.
+fn holds_simple(d: &Diag) -> bool {
+  match d {
+    Diag::Simple(_) | Diag::Undefined => true,
+    Diag::Array(items) => items.iter().any(holds_simple),
+    Diag::Map { entries, .. } => entries.iter().any(|(k, v)| holds_simple(k) || holds_simple(v)),
+    Diag::Tag(_, inner) => holds_simple(inner),
+    _ => false,
+  }
+}
+
+/// Appends `d` to `out` as [`simple_bytes`] writes it. A simple value from 20 to 31 has no form of
+/// its own (20 to 23 are false, true, null and undefined, and 24 to 31 are reserved).
+fn write_holding_simple(d: &Diag, out: &mut Vec<u8>) {
+  match d {
+    Diag::Undefined => out.extend(cbor_head_bytes(7, 23)),
+    Diag::Simple(n) if (20..=31).contains(n) => panic!("simple({n}) has no cbor form"),
+    Diag::Simple(n) => out.extend(cbor_head_bytes(7, u64::from(*n))),
+    Diag::Array(items) => {
+      out.extend(cbor_head_bytes(4, items.len() as u64));
+      items.iter().for_each(|item| write_holding_simple(item, out));
+    }
+    Diag::Map { entries, .. } => {
+      out.extend(cbor_head_bytes(5, entries.len() as u64));
+      for (key, value) in entries {
+        write_holding_simple(key, out);
+        write_holding_simple(value, out);
+      }
+    }
+    Diag::Tag(tag, inner) => {
+      out.extend(cbor_head_bytes(6, *tag));
+      write_holding_simple(inner, out);
+    }
+    other => out.extend(encode(&other.to_cbor().unwrap_or_else(|e| panic!("{e}")))),
+  }
+}
+
+/// The argument of the item head at `pos` in `bytes`, as [`cbor_head`] reads it, and the position
+/// after the head; 0 for an indefinite length.
+fn head_argument(bytes: &[u8], pos: usize) -> (u64, usize) {
+  let mut at = pos;
+  let (_, _, argument) = cbor_head(bytes, &mut at).unwrap_or_else(|e| panic!("head at {pos}: {e}"));
+  (argument, at)
+}
+
+/// Where each item inside the array, map or tag at `pos` starts, in any valid encoding, indefinite
+/// lengths included, and where the container ends.
+fn children(bytes: &[u8], pos: usize) -> (Vec<usize>, usize) {
+  let (argument, mut at) = head_argument(bytes, pos);
+  let count = match bytes[pos] >> 5 {
+    _ if bytes[pos] & 0x1f == 31 => None,
+    4 => Some(argument),
+    5 => Some(argument * 2),
+    6 => Some(1),
+    _ => Some(0),
+  };
+  let mut starts = Vec::new();
+  while count.map_or_else(|| bytes[at] != 0xff, |count| starts.len() as u64 != count) {
+    starts.push(at);
+    at = item_end(bytes, at);
+  }
+  (starts, if count.is_none() { at + 1 } else { at })
+}
+
+/// The end of the CBOR item at `pos` in `bytes`, in any valid encoding.
+fn item_end(bytes: &[u8], pos: usize) -> usize {
+  let (argument, at) = head_argument(bytes, pos);
+  match (bytes[pos] >> 5, bytes[pos] & 0x1f) {
+    (2..=6, 31) | (4..=6, _) => children(bytes, pos).1,
+    (2 | 3, _) => at + argument as usize,
+    _ => at,
+  }
+}
+
+/// Whether the CBOR item at `pos` in `bytes` holds a simple value other than `false`, `true` and
+/// `null`, `undefined` included, which `ciborium` reads as `null` or refuses.
+fn bytes_hold_simple(bytes: &[u8], pos: usize) -> bool {
+  match (bytes[pos] >> 5, bytes[pos] & 0x1f) {
+    (7, info) => info < 20 || info == 23 || info == 24,
+    (4..=6, _) => children(bytes, pos).0.into_iter().any(|at| bytes_hold_simple(bytes, at)),
+    _ => false,
+  }
+}
+
+/// Whether the CBOR item at `pos` in `bytes` decodes to `expected`, a value [`simple_bytes`]
+/// writes: simple values, `undefined` and the arrays, maps and tags around them are read here, map
+/// entries in any order, and every other item by `ciborium`.
+fn decodes_to(bytes: &[u8], pos: usize, expected: &Diag) -> bool {
+  if !holds_simple(expected) {
+    let value = expected.to_cbor().unwrap_or_else(|e| panic!("{e}"));
+    return !bytes_hold_simple(bytes, pos) && same(&decode(&bytes[pos..item_end(bytes, pos)]), &value);
+  }
+  let (starts, _) = children(bytes, pos);
+  match (bytes[pos] >> 5, expected) {
+    (7, Diag::Undefined) => bytes[pos] == 0xf7,
+    (7, Diag::Simple(n)) => bytes[pos..item_end(bytes, pos)] == cbor_head_bytes(7, u64::from(*n)),
+    (6, Diag::Tag(tag, inner)) => head_argument(bytes, pos).0 == *tag && decodes_to(bytes, starts[0], inner),
+    (4, Diag::Array(items)) => {
+      starts.len() == items.len() && starts.iter().zip(items).all(|(at, item)| decodes_to(bytes, *at, item))
+    }
+    (5, Diag::Map { entries, .. }) => {
+      starts.len() == entries.len() * 2
+        && entries.iter().all(|(key, value)| {
+          starts
+            .chunks(2)
+            .any(|pair| decodes_to(bytes, pair[0], key) && decodes_to(bytes, pair[1], value))
+        })
+    }
+    _ => false,
+  }
+}
+
+/// An `encode` case: its value has no `json` form, so the oracle refuses to write it. A value that
+/// holds a simple value or `undefined` at any depth has no `json` form (§12.3) and no `ciborium`
+/// form either, and never reaches the oracle.
+fn assert_no_json_form(ty: &Json, text: &str, types: &serde_json::Map<String, Json>, ctx: &str) {
+  let d = diag::parse(text).unwrap_or_else(|e| panic!("{ctx}: {e} in {text:?}"));
+  if holds_simple(&d) {
+    return;
+  }
+  let value = d.to_cbor().unwrap_or_else(|e| panic!("{ctx}: {e}"));
+  assert!(
+    pavia_vectors::json::render(ty, &value, types).is_err(),
+    "{ctx}: the json oracle writes a value that has no json form"
+  );
+}
+
+/// The depth limit encoders check against, and the least depth every receiver accepts (§12.3).
+const DATA_DEPTH: usize = 16;
+
+/// Whether a value nests past a depth limit of `limit` as §12.3 counts it: arrays and maps more
+/// than `limit` deep, or more than `limit` tags along one path from the root.
+fn nests_past(d: &Diag, limit: usize) -> bool {
+  depth(d) > limit || tags_on_a_path(d) > limit
+}
+
+/// The most tags on one path from the root of a value to an item, in one run or spread between
+/// arrays and maps (§12.3).
+fn tags_on_a_path(d: &Diag) -> usize {
+  match d {
+    Diag::Tag(_, inner) => 1 + tags_on_a_path(inner),
+    Diag::Array(items) => items.iter().map(tags_on_a_path).max().unwrap_or(0),
+    Diag::Map { entries, .. } => entries
+      .iter()
+      .map(|(k, v)| tags_on_a_path(k).max(tags_on_a_path(v)))
+      .max()
+      .unwrap_or(0),
+    _ => 0,
+  }
+}
+
+/// How deep the CBOR item at `pos` in `bytes` nests in arrays and maps, and the most tags on one
+/// path from it, in any valid encoding, read with no limit (§5.4.1, §12.3).
+fn nesting(bytes: &[u8], pos: usize) -> (usize, usize) {
+  let inner = || children(bytes, pos).0.into_iter().map(|at| nesting(bytes, at));
+  match bytes[pos] >> 5 {
+    4 | 5 => inner().fold((1, 0), |(depth, tags), (d, t)| (depth.max(d + 1), tags.max(t))),
+    6 => inner().fold((0, 1), |(depth, tags), (d, t)| (depth.max(d), tags.max(t + 1))),
+    _ => (0, 0),
+  }
+}
+
+/// A `too deep` decode case: its `cbor` or `json` input, read with no limit, nests past `limit`.
+fn refused_as_too_deep(case: &Json, limit: usize, ctx: &str) -> bool {
+  match case["error"]["codec"].as_str() {
+    Some("cbor") => {
+      let (depth, tags) = nesting(&hex(str_field(case, "cbor")), 0);
+      depth > limit || tags > limit
+    }
+    Some("json") => {
+      let input: Json = serde_json::from_str(str_field(case, "json")).unwrap_or_else(|e| panic!("{ctx}: json {e}"));
+      json_levels(&input) > limit
+    }
+    other => panic!("{ctx}: unknown decode codec {other:?}"),
+  }
+}
+
+/// The first instant RFC 3339 writes, 0000-01-01T00:00:00.000Z, in milliseconds since the epoch.
+const MIN_MILLIS: i128 = -62_167_219_200_000;
+
+/// The last instant RFC 3339 writes, 9999-12-31T23:59:59.999Z, in milliseconds since the epoch.
+const MAX_MILLIS: i128 = 253_402_300_799_999;
+
+/// An `encode` case: by its `reason`, its value has no form in `codec`. In `json`, `not json` is a
+/// value the json oracle refuses to write. In `cbor`, `reserved simple value` is a simple value from
+/// 20 to 31, which has no CBOR form of its own (20 to 23 are false, true, null and undefined, and 24
+/// to 31 are reserved), and `duplicate key` a map with one key twice, which no CBOR encoder writes
+/// (RFC 8949 §5.6). In either codec, `out of range` is a value outside its type and `unknown
+/// variant` a variant name its enum does not declare. `too deep` is, in either codec, arrays and
+/// maps nested past 16 or more than 16 tags along a path, though a json encoder stops at the first
+/// tag with `not json`. The value has none of the other problems [`ENCODE_REASONS`] names, since an
+/// encoder may report any one of a value's problems (§12.3).
+fn assert_no_form(codec: &str, reason: Option<&str>, ty: &Json, text: &str, types: &serde_json::Map<String, Json>, ctx: &str) {
+  let d = diag::parse(text).unwrap_or_else(|e| panic!("{ctx}: {e} in {text:?}"));
+  for other in ENCODE_REASONS {
+    if Some(other) != reason && refused_for(codec, other, ty, &d, types) == Some(true) {
+      panic!("{ctx}: the value is also {other} in {codec}");
+    }
+  }
+  if (codec, reason) == ("json", Some("not json")) {
+    return assert_no_json_form(ty, text, types, ctx);
+  }
+  let holds = reason
+    .and_then(|reason| refused_for(codec, reason, ty, &d, types))
+    .unwrap_or_else(|| panic!("{ctx}: unknown {codec} encode reason {reason:?}"));
+  assert!(holds, "{ctx}: the value has a {codec} form");
+}
+
+/// The reasons of an `encode` case that the oracle judges on the value, every one but `not json`.
+const ENCODE_REASONS: [&str; 5] = [
+  "reserved simple value",
+  "duplicate key",
+  "out of range",
+  "unknown variant",
+  "too deep",
+];
+
+/// Whether `d`, of type `ty`, has the problem `reason` names in `codec`, or `None` when `reason` is
+/// not an `encode` reason of `codec` that [`assert_no_form`] judges on the value.
+fn refused_for(codec: &str, reason: &str, ty: &Json, d: &Diag, types: &serde_json::Map<String, Json>) -> Option<bool> {
+  Some(match (codec, reason) {
+    ("cbor", "reserved simple value") => holds_simple_without_cbor_form(d),
+    ("cbor", "duplicate key") => holds_duplicate_key(d),
+    (_, "out of range") => outside_its_type(resolved(ty, types), d),
+    (_, "unknown variant") => names_an_undeclared_variant(resolved(ty, types), d),
+    (_, "too deep") => nests_past(d, DATA_DEPTH),
+    _ => return None,
+  })
+}
+
+/// `ty` with every `ref` and `alias` followed.
+fn resolved<'t>(ty: &'t Json, types: &'t serde_json::Map<String, Json>) -> &'t Json {
+  if let Some(name) = ty.get("ref").and_then(Json::as_str) {
+    return resolved(types.get(name).unwrap_or_else(|| panic!("unknown type {name}")), types);
+  }
+  ty.get("alias").map_or(ty, |inner| resolved(inner, types))
+}
+
+/// Whether `d` lies outside the primitive `ty`: an integer past its range, a float with no exact
+/// binary32 form for `f32`, or a timestamp outside 0000-01-01 to 9999-12-31.
+fn outside_its_type(ty: &Json, d: &Diag) -> bool {
+  let integer = |d: &Diag| match d {
+    Diag::Uint(n) => Some(i128::from(*n)),
+    Diag::Nint(n) => Some(-1 - i128::from(*n)),
+    _ => None,
+  };
+  let range = |name: &str| match name {
+    "u8" => Some((0, i128::from(u8::MAX))),
+    "u16" => Some((0, i128::from(u16::MAX))),
+    "u32" => Some((0, i128::from(u32::MAX))),
+    "u64" => Some((0, i128::from(u64::MAX))),
+    "i8" => Some((i128::from(i8::MIN), i128::from(i8::MAX))),
+    "i16" => Some((i128::from(i16::MIN), i128::from(i16::MAX))),
+    "i32" => Some((i128::from(i32::MIN), i128::from(i32::MAX))),
+    "i64" => Some((i128::from(i64::MIN), i128::from(i64::MAX))),
+    _ => None,
+  };
+  match (ty.as_str(), d) {
+    (Some("f32"), Diag::Float(x)) => x.is_finite() && f64::from(*x as f32) != *x,
+    (Some("timestamp"), Diag::Tag(1, content)) => {
+      let millis = match content.as_ref() {
+        Diag::Float(seconds) if seconds.is_finite() => Some((seconds * 1000.0).round() as i128),
+        Diag::Float(_) => None,
+        other => integer(other).map(|seconds| seconds * 1000),
+      };
+      millis.is_none_or(|millis| !(MIN_MILLIS..=MAX_MILLIS).contains(&millis))
+    }
+    (Some(name), _) => range(name)
+      .zip(integer(d))
+      .is_some_and(|((low, high), n)| !(low..=high).contains(&n)),
+    _ => false,
+  }
+}
+
+/// Whether `d` is a variant of the enum `ty`, as a name or a one-entry map, that `ty` does not declare.
+fn names_an_undeclared_variant(ty: &Json, d: &Diag) -> bool {
+  let Some(variants) = ty.get("enum").and_then(|e| e["variants"].as_array()) else {
+    return false;
+  };
+  let name = match d {
+    Diag::Text(name) => name,
+    Diag::Map { entries, .. } if entries.len() == 1 => match &entries[0].0 {
+      Diag::Text(name) => name,
+      _ => return false,
+    },
+    _ => return false,
+  };
+  variants.iter().all(|variant| variant["name"] != name.as_str())
+}
+
+fn holds_duplicate_key(d: &Diag) -> bool {
+  match d {
+    Diag::Array(items) => items.iter().any(holds_duplicate_key),
+    Diag::Map { entries, .. } => {
+      entries
+        .iter()
+        .enumerate()
+        .any(|(i, (key, _))| entries[..i].iter().any(|(earlier, _)| same_key(earlier, key)))
+        || entries.iter().any(|(k, v)| holds_duplicate_key(k) || holds_duplicate_key(v))
+    }
+    Diag::Tag(_, item) => holds_duplicate_key(item),
+    _ => false,
+  }
+}
+
+/// Whether two map keys are one key by spec 12.3: integers, text and byte strings by value, and any
+/// other key by its canonical CBOR bytes with every NaN written as `f9 7e 00`.
+fn same_key(a: &Diag, b: &Diag) -> bool {
+  let by_value = |d: &Diag| {
+    matches!(
+      d,
+      Diag::Uint(_) | Diag::Nint(_) | Diag::Text(_) | Diag::Bytes(_) | Diag::Simple(_) | Diag::Undefined
+    )
+  };
+  if by_value(a) || by_value(b) {
+    return a == b;
+  }
+  key_bytes(a) == key_bytes(b)
+}
+
+fn key_bytes(key: &Diag) -> Vec<u8> {
+  diag_bytes(&fold_nan(key))
+}
+
+fn fold_nan(d: &Diag) -> Diag {
+  match d {
+    Diag::Float(f) if f.is_nan() => Diag::Float(f64::NAN),
+    Diag::Array(items) => Diag::Array(items.iter().map(fold_nan).collect()),
+    Diag::Map { entries, open } => Diag::Map {
+      entries: entries.iter().map(|(k, v)| (fold_nan(k), fold_nan(v))).collect(),
+      open: *open,
+    },
+    Diag::Tag(tag, inner) => Diag::Tag(*tag, Box::new(fold_nan(inner))),
+    other => other.clone(),
+  }
+}
+
+fn holds_simple_without_cbor_form(d: &Diag) -> bool {
+  match d {
+    Diag::Simple(20..=31) => true,
+    Diag::Array(items) => items.iter().any(holds_simple_without_cbor_form),
+    Diag::Map { entries, .. } => entries
+      .iter()
+      .any(|(k, v)| holds_simple_without_cbor_form(k) || holds_simple_without_cbor_form(v)),
+    Diag::Tag(_, item) => holds_simple_without_cbor_form(item),
+    _ => false,
+  }
+}
+
+#[test]
+fn a_cbor_encode_case_whose_value_has_a_cbor_form_fails() {
+  for (reason, text) in [
+    ("reserved simple value", "false"),
+    ("reserved simple value", "simple(19)"),
+    ("reserved simple value", "[simple(32)]"),
+    ("reserved simple value", "undefined"),
+    ("reserved simple value", "{\"a\": 1, \"a\": 2}"),
+    ("duplicate key", "{\"a\": 1, \"b\": 1}"),
+    ("duplicate key", "{1: 2, \"1\": 2}"),
+    ("duplicate key", "simple(20)"),
+    ("unknown", "simple(20)"),
+    ("not json", "simple(20)"),
+  ] {
+    let taken = std::panic::catch_unwind(|| assert_no_cbor_form(reason, text));
+    assert!(taken.is_err(), "{text} passes as a value with no cbor form for {reason}");
+  }
+  assert_no_cbor_form("reserved simple value", "[1, {2: 32(simple(20))}]");
+  assert_no_cbor_form("duplicate key", "[1, {2: 32({[3]: 1, [3]: 2})}]");
+}
+
+#[test]
+fn an_encode_case_whose_value_has_a_second_problem_fails() {
+  let deep = |item: &str| in_arrays(17, item);
+  for (reason, text) in [
+    ("too deep", deep("simple(20)")),
+    ("reserved simple value", deep("simple(20)")),
+    ("duplicate key", deep("{\"a\": 1, \"a\": 2}")),
+    ("reserved simple value", "{\"a\": simple(20), \"a\": 2}".to_owned()),
+  ] {
+    let taken = std::panic::catch_unwind(|| assert_no_cbor_form(reason, &text));
+    assert!(taken.is_err(), "{text} passes as a value with one problem for {reason}");
+  }
+}
+
+#[test]
+fn a_not_json_case_whose_value_is_also_too_deep_inside_a_tag_fails() {
+  let types = serde_json::Map::new();
+  for text in [in_tags(17, "0"), in_tags(1, &in_arrays(17, "1"))] {
+    let taken = std::panic::catch_unwind(|| assert_no_form("json", Some("not json"), &Json::from("any"), &text, &types, &text));
+    assert!(taken.is_err(), "{text} passes as a json value with one problem");
+  }
+  for text in [in_tags(16, "0"), in_tags(1, &in_arrays(16, "1"))] {
+    assert_no_form("json", Some("not json"), &Json::from("any"), &text, &types, &text);
+  }
+}
+
+fn assert_no_cbor_form(reason: &str, text: &str) {
+  assert_no_form("cbor", Some(reason), &Json::from("any"), text, &serde_json::Map::new(), text);
+}
+
+/// The diagnostic text of `item` inside `levels` arrays, one in the other.
+fn in_arrays(levels: usize, item: &str) -> String {
+  format!("{}{item}{}", "[".repeat(levels), "]".repeat(levels))
+}
+
+/// The diagnostic text of `item` inside a run of `count` tags 1.
+fn in_tags(count: usize, item: &str) -> String {
+  format!("{}{item}{}", "1(".repeat(count), ")".repeat(count))
+}
+
+#[test]
+fn a_typed_encode_case_whose_value_fits_its_type_fails() {
+  let types: serde_json::Map<String, Json> = serde_json::from_str(
+    r#"{"Mode": {"enum": {"variants": [{"name": "Idle"}, {"name": "Busy", "type": "u8"}], "open": true}},
+        "Small": {"alias": "u8"}}"#,
+  )
+  .expect("types");
+  let deep = |levels: usize| in_arrays(levels, "1");
+  let tags = |count: usize| in_tags(count, "0");
+  let mode = serde_json::json!({"ref": "Mode"});
+  let small = serde_json::json!({"ref": "Small"});
+  let check = |codec: &str, reason: &str, ty: &Json, text: &str| {
+    std::panic::catch_unwind(|| assert_no_form(codec, Some(reason), ty, text, &types, text)).is_ok()
+  };
+  for codec in ["cbor", "json"] {
+    for (reason, ty, text, outside) in [
+      ("out of range", Json::from("u8"), "255".to_owned(), false),
+      ("out of range", Json::from("u8"), "256".to_owned(), true),
+      ("out of range", small.clone(), "256".to_owned(), true),
+      ("out of range", Json::from("i8"), "-128".to_owned(), false),
+      ("out of range", Json::from("i8"), "-129".to_owned(), true),
+      ("out of range", Json::from("u32"), "4294967296".to_owned(), true),
+      ("out of range", Json::from("u64"), "18446744073709551615".to_owned(), false),
+      ("out of range", Json::from("u64"), "-1".to_owned(), true),
+      ("out of range", Json::from("i64"), "-9223372036854775808".to_owned(), false),
+      ("out of range", Json::from("i64"), "-9223372036854775809".to_owned(), true),
+      ("out of range", Json::from("i64"), "9223372036854775808".to_owned(), true),
+      ("out of range", Json::from("f32"), "0.5".to_owned(), false),
+      ("out of range", Json::from("f32"), "NaN".to_owned(), false),
+      ("out of range", Json::from("f32"), "0.1".to_owned(), true),
+      ("out of range", Json::from("f64"), "0.1".to_owned(), false),
+      (
+        "out of range",
+        Json::from("timestamp"),
+        "1(253402300799.999)".to_owned(),
+        false,
+      ),
+      ("out of range", Json::from("timestamp"), "1(253402300800)".to_owned(), true),
+      ("out of range", Json::from("timestamp"), "1(-62167219200)".to_owned(), false),
+      (
+        "out of range",
+        Json::from("timestamp"),
+        "1(-62167219200.001)".to_owned(),
+        true,
+      ),
+      ("unknown variant", mode.clone(), "\"Idle\"".to_owned(), false),
+      ("unknown variant", mode.clone(), "{\"Busy\": 1}".to_owned(), false),
+      ("unknown variant", mode.clone(), "\"Gone\"".to_owned(), true),
+      ("unknown variant", mode.clone(), "{\"Gone\": 1}".to_owned(), true),
+      ("unknown variant", Json::from("string"), "\"Gone\"".to_owned(), false),
+      ("too deep", Json::from("any"), deep(16), false),
+      ("too deep", Json::from("any"), deep(17), true),
+      ("too deep", Json::from("any"), tags(16), false),
+      ("too deep", Json::from("any"), tags(17), true),
+      ("too deep", Json::from("any"), in_tags(1, &deep(17)), true),
+      ("too deep", Json::from("any"), in_arrays(17, "1(0)"), true),
+    ] {
+      assert_eq!(check(codec, reason, &ty, &text), outside, "{codec} {reason} {ty} {text}");
+    }
+  }
+  assert!(
+    !check("cbor", "not json", &Json::from("any"), "h'01'"),
+    "not json is a json reason"
+  );
+  assert!(
+    !check("json", "duplicate key", &Json::from("any"), "{\"a\": 1, \"a\": 2}"),
+    "a cbor reason"
+  );
+}
+
+#[test]
+fn float_keys_are_one_key_when_their_canonical_bytes_match() {
+  let holds = |text: &str| holds_duplicate_key(&diag::parse(text).unwrap_or_else(|e| panic!("{text}: {e}")));
+  assert!(holds("{NaN: 1, NaN: 2}"), "every NaN is one key");
+  assert!(holds("{[NaN]: 1, [NaN]: 2}"), "a NaN inside a key folds too");
+  assert!(!holds("{0.0: 1, -0.0: 2}"), "0.0 and -0.0 are two keys");
+  assert!(!holds("{1: 1, 1.0: 2}"), "an integer and a float are two keys");
+  assert_eq!(
+    key_bytes(&Diag::Float(-f64::NAN)),
+    [0xf9, 0x7e, 0x00],
+    "a NaN key is written as f9 7e 00"
+  );
+}
+
+#[test]
+fn the_oracle_never_reads_undefined_as_null() {
+  let reads = |bytes: &str, text: &str| decodes_to(&hex(bytes), 0, &diag::parse(text).unwrap());
+  assert!(reads("f6", "null"));
+  assert!(reads("81 f6", "[null]"));
+  assert!(!reads("f7", "null"), "undefined read as null");
+  assert!(!reads("81 f7", "[null]"), "undefined in a list read as null");
+  assert!(!reads("a1 61 78 f7", "{\"x\": null}"), "undefined in a map read as null");
+}
+
+#[test]
+fn an_encode_case_whose_value_has_a_json_form_fails() {
+  let types = serde_json::Map::new();
+  let taken = std::panic::catch_unwind(|| assert_no_json_form(&Json::from("any"), "1", &types, "1"));
+  assert!(taken.is_err(), "1 passes as a value with no json form");
+  for text in ["[simple(16)]", "{\"x\": undefined}"] {
+    assert_no_json_form(&Json::from("any"), text, &types, text);
+  }
 }
 
 fn client_script_cases() -> HashSet<String> {
@@ -484,25 +1068,51 @@ fn header_vectors_match_their_hex() {
     let Some(header) = case["header"].as_str() else {
       match str_field(&case, "error") {
         "too_large" => assert!(bytes.len() > max_size, "{ctx}: header is within max_size"),
-        "too_deep" => assert!(depth(&decode(&bytes)) > max_depth, "{ctx}: header is within max_depth"),
+        "too_deep" => assert!(nesting(&bytes, 0).0 > max_depth, "{ctx}: header is within max_depth"),
         rule => assert_eq!(header_error(&bytes), Err(rule), "{ctx}: rule the header breaks"),
       }
       continue;
     };
     assert_eq!(header_error(&bytes), Ok(()), "{ctx}: header breaks a rule");
-    let expected = plain(header, &ctx);
-    assert!(matches!(expected, Value::Map(_)), "{ctx}: header is not a map");
-    assert!(same(&decode(&bytes), &expected), "{ctx}: hex does not decode to header");
+    let expected = diag::parse(header).unwrap_or_else(|e| panic!("{ctx}: {e} in {header:?}"));
+    assert!(
+      matches!(expected, Diag::Map { open: false, .. }),
+      "{ctx}: header is not a map"
+    );
+    assert!(decodes_to_text(&bytes, header, &ctx), "{ctx}: hex does not decode to header");
     assert!(bytes.len() <= max_size, "{ctx}: hex is above max_size");
     assert!(depth(&expected) <= max_depth, "{ctx}: header is above max_depth");
-    let deterministic = encode(&sorted(&expected));
+    let deterministic = diag_bytes(&sorted(&expected));
     if case["direction"] == "both" {
-      assert_eq!(encode(&expected), bytes, "{ctx}: header does not encode to hex");
+      assert_eq!(diag_bytes(&expected), bytes, "{ctx}: header does not encode to hex");
       assert_eq!(deterministic, bytes, "{ctx}: hex is not in deterministic encoding");
     } else {
       assert_ne!(deterministic, bytes, "{ctx}: a decode-only case is in deterministic encoding");
     }
   }
+}
+
+#[test]
+fn the_header_walker_ids_float_keys_by_their_canonical_bytes() {
+  let key = |text: &str| cbor_item(&hex(text), &mut 0).unwrap_or_else(|e| panic!("{text}: {e}"));
+  for (input, canonical) in [
+    ("fa 3f 80 00 00", "f9 3c 00"),
+    ("fb 3f f0 00 00 00 00 00 00", "f9 3c 00"),
+    ("f9 7c 01", "f9 7e 00"),
+    ("fa 7f c0 00 00", "f9 7e 00"),
+    ("fb 7f f8 00 00 00 00 00 01", "f9 7e 00"),
+    ("fb 80 00 00 00 00 00 00 00", "f9 80 00"),
+    ("fa 33 80 00 00", "f9 00 01"),
+    ("fa 7f 80 00 00", "f9 7c 00"),
+    ("fb 3f f1 99 99 a0 00 00 00", "fa 3f 8c cc cd"),
+    ("fb 3f b9 99 99 99 99 99 9a", "fb 3f b9 99 99 99 99 99 9a"),
+    ("82 fa 3f 80 00 00 18 01", "82 f9 3c 00 01"),
+    ("a1 19 00 01 f9 7c 01", "a1 01 f9 7e 00"),
+    ("f8 20", "f8 20"),
+  ] {
+    assert_eq!(key(input), (u8::MAX, 0, hex(canonical)), "{input}");
+  }
+  assert_eq!(key("18 01"), key("01"), "an integer key is its value");
 }
 
 /// The first spec 5.4.1 rule a header breaks, apart from the size and depth limits. A walk over
@@ -536,10 +1146,10 @@ fn cbor_head(bytes: &[u8], pos: &mut usize) -> Result<(u8, u8, u64), &'static st
   Ok((major, info, argument.iter().fold(0, |n, b| (n << 8) | u64::from(*b))))
 }
 
-/// Walks one item and returns how a decoder identifies it as a map key: integers by value, text
-/// and byte strings by content, anything else by its encoded bytes.
+/// Walks one item and returns how a decoder identifies it as a map key (spec 12.3): integers by
+/// value, text and byte strings by content, anything else by its canonical bytes, with shortest
+/// heads, each float in its shortest exact width and every NaN as `f9 7e 00`.
 fn cbor_item(bytes: &[u8], pos: &mut usize) -> Result<(u8, u64, Vec<u8>), &'static str> {
-  let start = *pos;
   let (major, info, argument) = cbor_head(bytes, pos)?;
   match (major, info) {
     (2..=5, 31) => return Err("indefinite_length"),
@@ -559,45 +1169,137 @@ fn cbor_item(bytes: &[u8], pos: &mut usize) -> Result<(u8, u64, Vec<u8>), &'stat
       *pos += content.len();
       return Ok((major, 0, content.to_vec()));
     }
+    _ => {}
+  }
+  let mut canonical = Vec::new();
+  match major {
     4 => {
+      canonical.extend(cbor_head_bytes(4, argument));
       for _ in 0..argument {
-        cbor_item(bytes, pos)?;
+        canonical.extend(canonical_bytes(cbor_item(bytes, pos)?));
       }
     }
     5 => {
+      canonical.extend(cbor_head_bytes(5, argument));
       let mut keys = HashSet::new();
       for _ in 0..argument {
-        if !keys.insert(cbor_item(bytes, pos)?) {
+        let key = cbor_item(bytes, pos)?;
+        canonical.extend(canonical_bytes(key.clone()));
+        if !keys.insert(key) {
           return Err("duplicate_key");
         }
-        cbor_item(bytes, pos)?;
+        canonical.extend(canonical_bytes(cbor_item(bytes, pos)?));
       }
     }
-    _ => {}
+    _ => match info {
+      25 => canonical.extend(canonical_float(half_to_f64(argument as u16))),
+      26 => canonical.extend(canonical_float(f64::from(f32::from_bits(argument as u32)))),
+      27 => canonical.extend(canonical_float(f64::from_bits(argument))),
+      _ => canonical.extend(cbor_head_bytes(7, argument)),
+    },
   }
-  Ok((u8::MAX, 0, bytes[start..*pos].to_vec()))
+  Ok((u8::MAX, 0, canonical))
+}
+
+/// The canonical bytes of an item from the key id [`cbor_item`] returns for it.
+fn canonical_bytes((major, argument, content): (u8, u64, Vec<u8>)) -> Vec<u8> {
+  match major {
+    0 | 1 => cbor_head_bytes(major, argument),
+    2 | 3 => [cbor_head_bytes(major, content.len() as u64), content].concat(),
+    _ => content,
+  }
+}
+
+/// A head in its shortest form (RFC 8949 section 4.2.1).
+fn cbor_head_bytes(major: u8, argument: u64) -> Vec<u8> {
+  let (info, width) = match argument {
+    0..=23 => (argument as u8, 0),
+    24..=0xff => (24, 1),
+    0x100..=0xffff => (25, 2),
+    0x1_0000..=0xffff_ffff => (26, 4),
+    _ => (27, 8),
+  };
+  let mut out = vec![(major << 5) | info];
+  out.extend(&argument.to_be_bytes()[8 - width..]);
+  out
+}
+
+/// A float in the shortest width that holds it exactly, and every NaN as `f9 7e 00`.
+fn canonical_float(x: f64) -> Vec<u8> {
+  if x.is_nan() {
+    return vec![0xf9, 0x7e, 0x00];
+  }
+  let single = x as f32;
+  if f64::from(single).to_bits() != x.to_bits() {
+    return [&[0xfb][..], &x.to_bits().to_be_bytes()].concat();
+  }
+  match exact_half(single.to_bits()) {
+    Some(half) => [&[0xf9][..], &half.to_be_bytes()].concat(),
+    None => [&[0xfa][..], &single.to_bits().to_be_bytes()].concat(),
+  }
+}
+
+/// The half with the same value as the single (not NaN) with bits `bits`, if one holds it exactly.
+fn exact_half(bits: u32) -> Option<u16> {
+  let sign = ((bits >> 16) & 0x8000) as u16;
+  let exponent = ((bits >> 23) & 0xff) as i32;
+  let mantissa = bits & 0x7f_ffff;
+  if exponent == 0xff {
+    return Some(sign | 0x7c00);
+  }
+  if exponent == 0 {
+    return (mantissa == 0).then_some(sign);
+  }
+  let unbiased = exponent - 127;
+  let full = mantissa | 0x80_0000;
+  let shift = match unbiased {
+    -14..=15 => 13,
+    -24..=-15 => (-1 - unbiased) as u32,
+    _ => return None,
+  };
+  if full & ((1 << shift) - 1) != 0 {
+    return None;
+  }
+  match unbiased {
+    -14..=15 => Some(sign | (((unbiased + 15) as u16) << 10) | ((mantissa >> 13) as u16)),
+    _ => Some(sign | (full >> shift) as u16),
+  }
+}
+
+/// The value of an IEEE 754 half with bits `half`.
+fn half_to_f64(half: u16) -> f64 {
+  let sign = if half & 0x8000 == 0 { 1.0 } else { -1.0 };
+  let exponent = i32::from((half >> 10) & 0x1f);
+  let mantissa = f64::from(half & 0x3ff);
+  sign
+    * match exponent {
+      0 => mantissa * 2f64.powi(-24),
+      31 if mantissa == 0.0 => f64::INFINITY,
+      31 => f64::NAN,
+      _ => (1024.0 + mantissa) * 2f64.powi(exponent - 25),
+    }
 }
 
 /// Nesting depth as spec 5.4.1 counts it: arrays and maps add one level, tags add none.
-fn depth(value: &Value) -> usize {
-  match value {
-    Value::Map(entries) => 1 + entries.iter().map(|(k, v)| depth(k).max(depth(v))).max().unwrap_or(0),
-    Value::Array(items) => 1 + items.iter().map(depth).max().unwrap_or(0),
-    Value::Tag(_, inner) => depth(inner),
+fn depth(d: &Diag) -> usize {
+  match d {
+    Diag::Map { entries, .. } => 1 + entries.iter().map(|(k, v)| depth(k).max(depth(v))).max().unwrap_or(0),
+    Diag::Array(items) => 1 + items.iter().map(depth).max().unwrap_or(0),
+    Diag::Tag(_, inner) => depth(inner),
     _ => 0,
   }
 }
 
 /// The same value with the keys of every map sorted by their encoded bytes (RFC 8949 section 4.2.1).
-fn sorted(value: &Value) -> Value {
-  match value {
-    Value::Map(entries) => {
-      let mut entries: Vec<(Value, Value)> = entries.iter().map(|(k, v)| (sorted(k), sorted(v))).collect();
-      entries.sort_by_cached_key(|(k, _)| encode(k));
-      Value::Map(entries)
+fn sorted(d: &Diag) -> Diag {
+  match d {
+    Diag::Map { entries, open } => {
+      let mut entries: Vec<(Diag, Diag)> = entries.iter().map(|(k, v)| (sorted(k), sorted(v))).collect();
+      entries.sort_by_cached_key(|(k, _)| diag_bytes(k));
+      Diag::Map { entries, open: *open }
     }
-    Value::Array(items) => Value::Array(items.iter().map(sorted).collect()),
-    Value::Tag(tag, inner) => Value::Tag(*tag, Box::new(sorted(inner))),
+    Diag::Array(items) => Diag::Array(items.iter().map(sorted).collect()),
+    Diag::Tag(tag, inner) => Diag::Tag(*tag, Box::new(sorted(inner))),
     other => other.clone(),
   }
 }

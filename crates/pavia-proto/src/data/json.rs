@@ -8,7 +8,7 @@ use std::fmt;
 use bytes::BufMut;
 use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 
-use super::{DataLimits, DecodeError, EncodeError, Value};
+use super::{DecodeError, EncodeError, Value};
 
 const DUPLICATE_KEY: &str = "duplicate object key";
 const TOO_DEEP: &str = "nested deeper than the depth limit";
@@ -32,14 +32,15 @@ pub(super) fn decode(data: &[u8], max_depth: usize) -> Result<Value, DecodeError
 }
 
 pub(super) fn encode(value: &Value, max_depth: usize, out: &mut impl BufMut) -> Result<(), EncodeError> {
-  check(value, max_depth)?;
+  check(value, max_depth, 0)?;
   write(value, &mut JsonOut(out), 0, max_depth)
 }
 
-/// Refuses a value with no JSON form, or nested past `max_depth` in arrays and objects, in one
-/// walk that writes nothing and stops at the first level past the limit.
-pub(super) fn check(value: &Value, max_depth: usize) -> Result<(), EncodeError> {
-  write(value, &mut Discard, 0, max_depth)
+/// Refuses a value with no JSON form, or nested past `max_depth` in arrays and objects with
+/// `value` inside `parent` of them, in one walk that writes nothing and stops at the first level
+/// past the limit.
+pub(super) fn check(value: &Value, max_depth: usize, parent: usize) -> Result<(), EncodeError> {
+  write(value, &mut Discard, parent, max_depth)
 }
 
 /// Where the JSON writer puts its text: a buffer when encoding, nowhere when only checking.
@@ -156,9 +157,9 @@ impl<'de> Visitor<'de> for JsonVisitor {
 }
 
 /// Writes `value`, inside `parent` arrays and objects, refusing one nested past `max_depth`. Errors
-/// come in walk order, except at a tag: it has no JSON form, but when the subtree it opens breaks
-/// the limits ([`DataLimits::admits`] on that subtree, tags counted from it) the error is
-/// [`EncodeError::TooDeep`], as `encode_within` reports for a tag chain past them in either codec.
+/// come in walk order. A tag has no JSON form, so the walk stops at the first one with
+/// [`EncodeError::NotJson`] and never looks at what it holds: a chain of tags is refused before its
+/// count matters.
 fn write(value: &Value, out: &mut impl JsonSink, parent: usize, max_depth: usize) -> Result<(), EncodeError> {
   if matches!(value, Value::Array(_) | Value::Map(_)) && parent >= max_depth {
     return Err(EncodeError::TooDeep);
@@ -199,15 +200,7 @@ fn write(value: &Value, out: &mut impl JsonSink, parent: usize, max_depth: usize
       }
       out.put(b"}");
     }
-    Value::Tag(..) => {
-      let limits = DataLimits { max_depth };
-      return Err(if limits.admits_under(value, parent, 0) {
-        EncodeError::NotJson
-      } else {
-        EncodeError::TooDeep
-      });
-    }
-    Value::Float(_) | Value::Undefined | Value::Bytes(_) | Value::Simple(_) => {
+    Value::Float(_) | Value::Undefined | Value::Bytes(_) | Value::Simple(_) | Value::Tag(..) => {
       return Err(EncodeError::NotJson);
     }
   }

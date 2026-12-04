@@ -1466,6 +1466,20 @@ async fn answers_calls_in_json_when_the_session_negotiated_it() {
   assert_refused(&next_answer(&mut socket).await, 6, 3);
 }
 
+#[tokio::test]
+async fn answers_internal_in_json_for_a_result_holding_bytes() {
+  let mut methods = MethodRegistry::new();
+  methods
+    .register_server_method(
+      "chat/blob",
+      MethodEntry::call(Handler::new(0, |_| async { Arg::Bytes(vec![1]) })),
+    )
+    .unwrap();
+  let mut socket = serving_in_json(Arc::new(methods)).await;
+  send(&mut socket, call_frame(2, "chat/blob", b"[]")).await;
+  assert_error(&next_answer(&mut socket).await, 2, 13);
+}
+
 struct Dropped(Arc<AtomicBool>);
 
 impl Drop for Dropped {
@@ -3186,6 +3200,45 @@ async fn makes_server_calls_in_json_when_the_session_negotiated_it() {
   assert_eq!((error.code(), error.detail()), (StatusCode::Unimplemented, Some(&detail)));
 }
 
+#[tokio::test]
+async fn refuses_a_server_call_in_json_with_arguments_holding_bytes() {
+  let registry = Registry::new();
+  let mut config = SessionConfig::default();
+  config.codecs = vec![Codec::Json];
+  let hello = hello_for_server_calls_in(b"json", 4);
+  let (mut socket, welcome) = welcoming(registry.clone(), Arc::new(declared()), config, hello).await;
+  let arguments = vec![Arg::Bytes(vec![1]), Arg::Unsigned(2)];
+  let error = registry
+    .call(&welcome_id(&welcome), &ask(), arguments, CallOptions::default())
+    .await
+    .unwrap_err();
+  assert_eq!((error.code(), error.nx()), (StatusCode::InvalidArgument, true));
+  assert!(error.msg().starts_with("arguments not sent"), "{}", error.msg());
+  nothing_sent(&mut socket).await;
+}
+
+#[tokio::test]
+async fn refuses_to_notify_in_json_with_arguments_holding_bytes() {
+  let progress = MethodName::parse("ui/progress").unwrap();
+  let handler = Handler::with_context(0, move |context: HandlerContext, _| {
+    let progress = progress.clone();
+    async move {
+      let refused = context.notify(&progress, vec![Arg::Bytes(vec![1])]).await;
+      assert_eq!(refused, Err(EncodeError::NotJson));
+      Ok(Arg::Null)
+    }
+  });
+  let mut methods = declared();
+  methods
+    .register_server_method("doc/save", MethodEntry::call(handler))
+    .unwrap();
+  let mut socket = serving_in_json(Arc::new(methods)).await;
+  send(&mut socket, call_frame(2, "doc/save", b"[]")).await;
+  let answer = next_answer(&mut socket).await;
+  assert_eq!((answer.stream, answer.frame_type, answer.data), (2, 0x13, b"null".to_vec()));
+  nothing_sent(&mut socket).await;
+}
+
 fn hello_with_contract(fingerprint: u8) -> Vec<u8> {
   let mut header = hello_header(3, b"cbor");
   header.extend([0x18, 0x18, 0x58, 0x20]);
@@ -3361,14 +3414,15 @@ async fn answers_internal_instead_of_a_result_the_client_cannot_decode() {
   assert_error(&next_answer(&mut socket).await, 4, 13);
 }
 
-#[tokio::test]
-async fn refuses_to_notify_with_arguments_the_client_cannot_decode() {
+/// The data of the one NOTIFY a call handler sends on the control stream, after `refused` failed
+/// to encode as too deep and `sent` went out, beside the call's RESULT.
+async fn notified_after_refusing(refused: Arg, sent: Arg) -> Vec<u8> {
   let progress = MethodName::parse("ui/progress").unwrap();
   let handler = Handler::with_context(0, move |context: HandlerContext, _| {
-    let progress = progress.clone();
+    let (progress, refused, sent) = (progress.clone(), refused.clone(), sent.clone());
     async move {
-      assert_eq!(context.notify(&progress, vec![nested(16)]).await, Err(EncodeError::TooDeep));
-      assert!(context.notify(&progress, vec![nested(15)]).await.unwrap());
+      assert_eq!(context.notify(&progress, vec![refused]).await, Err(EncodeError::TooDeep));
+      assert!(context.notify(&progress, vec![sent]).await.unwrap());
       Ok(Arg::Null)
     }
   });
@@ -3378,12 +3432,24 @@ async fn refuses_to_notify_with_arguments_the_client_cannot_decode() {
     .unwrap();
   let mut socket = serving(Arc::new(methods)).await;
   send(&mut socket, call_frame(2, "doc/save", &[0x80])).await;
-  let mut sent = [next_answer(&mut socket).await, next_answer(&mut socket).await];
-  sent.sort_by_key(|answer| answer.stream);
-  let [notified, answer] = sent;
+  let mut answers = [next_answer(&mut socket).await, next_answer(&mut socket).await];
+  answers.sort_by_key(|answer| answer.stream);
+  let [notified, answer] = answers;
   assert_eq!((notified.stream, notified.frame_type), (0, 0x20));
-  assert_eq!(notified.data, nested_arrays(16));
   assert_eq!((answer.stream, answer.frame_type), (2, 0x13));
+  notified.data
+}
+
+#[tokio::test]
+async fn refuses_to_notify_with_arguments_the_client_cannot_decode() {
+  assert_eq!(notified_after_refusing(nested(16), nested(15)).await, nested_arrays(16));
+}
+
+#[tokio::test]
+async fn notifies_an_argument_with_16_tags_on_a_path_and_refuses_17() {
+  let tagged = |tags: usize| (0..tags).fold(Arg::Unsigned(1), |item, _| Arg::Tag(5, Box::new(item)));
+  let data = [&[0x81][..], &[0xc5; 16], &[0x01]].concat();
+  assert_eq!(notified_after_refusing(tagged(17), tagged(16)).await, data);
 }
 
 #[tokio::test]

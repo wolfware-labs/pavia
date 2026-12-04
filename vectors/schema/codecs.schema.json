@@ -36,11 +36,16 @@
         "spec": {"$ref": "#/$defs/spec"},
         "note": {"type": "string", "minLength": 1},
         "type": {"$ref": "#/$defs/type"},
-        "direction": {"enum": ["both", "decode"]},
+        "direction": {"enum": ["both", "decode", "encode"]},
         "normalizes": {"const": true},
         "value": {"type": "string", "minLength": 1},
         "cbor": {"$ref": "#/$defs/hex"},
         "json": {"type": "string"},
+        "max_depth": {
+          "description": "The depth limit of the receiver that decodes a decode case (spec 12.3), at least the 16 every receiver accepts. Absent means 16. Encode and both cases never set it, since encoders check against 16.",
+          "type": "integer",
+          "minimum": 16
+        },
         "error": {
           "type": "object",
           "required": ["codec"],
@@ -52,8 +57,43 @@
         }
       },
       "oneOf": [
-        {"required": ["value"], "anyOf": [{"required": ["cbor"]}, {"required": ["json"]}], "not": {"required": ["error"]}},
-        {"required": ["error"], "not": {"required": ["value"]}, "properties": {"direction": {"const": "decode"}}}
+        {"required": ["value"], "anyOf": [{"required": ["cbor"]}, {"required": ["json"]}], "not": {"required": ["error"]}, "properties": {"direction": {"enum": ["both", "decode"]}}},
+        {"required": ["error"], "anyOf": [{"required": ["cbor"]}, {"required": ["json"]}], "not": {"required": ["value"]}, "properties": {"direction": {"const": "decode"}}},
+        {
+          "required": ["value", "error"],
+          "not": {"anyOf": [{"required": ["cbor"]}, {"required": ["json"]}]},
+          "properties": {
+            "direction": {"const": "encode"},
+            "error": {
+              "required": ["reason"],
+              "properties": {
+                "reason": {"enum": ["not json", "reserved simple value", "duplicate key", "out of range", "unknown variant", "too deep"]}
+              }
+            }
+          }
+        }
+      ],
+      "allOf": [
+        {
+          "if": {"properties": {"direction": {"enum": ["encode", "both"]}}},
+          "then": {"not": {"required": ["max_depth"]}}
+        },
+        {
+          "if": {"required": ["error"], "properties": {"direction": {"const": "decode"}, "error": {"properties": {"codec": {"const": "cbor"}}}}},
+          "then": {"required": ["cbor"]}
+        },
+        {
+          "if": {"required": ["error"], "properties": {"direction": {"const": "decode"}, "error": {"properties": {"codec": {"const": "json"}}}}},
+          "then": {"required": ["json"]}
+        },
+        {
+          "if": {"required": ["error"], "properties": {"direction": {"const": "encode"}, "error": {"properties": {"codec": {"const": "cbor"}}}}},
+          "then": {"properties": {"error": {"properties": {"reason": {"not": {"const": "not json"}}}}}}
+        },
+        {
+          "if": {"required": ["error"], "properties": {"direction": {"const": "encode"}, "error": {"properties": {"codec": {"const": "json"}}}}},
+          "then": {"properties": {"error": {"properties": {"reason": {"not": {"enum": ["reserved simple value", "duplicate key"]}}}}}}
+        }
       ],
       "if": {"required": ["normalizes"]},
       "then": {"required": ["value"], "properties": {"direction": {"const": "decode"}}}

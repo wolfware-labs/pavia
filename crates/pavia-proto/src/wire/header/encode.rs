@@ -12,9 +12,10 @@ use super::write::{ARRAY, BYTES, MAP, NEGATIVE, Out, SIMPLE, Sink, TEXT, UNSIGNE
 /// Error returned by [`encode`].
 #[derive(Debug, Error)]
 pub enum EncodeError {
-  /// A [`Value::Simple`] from 24 to 31. CBOR reserves these, and no well-formed encoding exists for
-  /// them.
-  #[error("simple value {0} is reserved and cannot be encoded")]
+  /// A [`Value::Simple`] from 20 to 31. 20 to 23 are the encodings of [`Value::Bool`],
+  /// [`Value::Null`] and [`Value::Undefined`], and CBOR reserves 24 to 31, so none of them has a
+  /// form of its own.
+  #[error("simple value {0} has no CBOR form of its own")]
   ReservedSimpleValue(u8),
   /// Two keys of the same map encode to the same bytes.
   #[error("header has a duplicate key")]
@@ -31,8 +32,9 @@ pub enum EncodeError {
 /// # Errors
 ///
 /// Returns [`EncodeError::DuplicateKey`] if two keys of the same map encode to the same bytes, and
-/// [`EncodeError::ReservedSimpleValue`] for a simple value from 24 to 31. `buffer` may already hold
-/// part of the header when an error is returned.
+/// [`EncodeError::ReservedSimpleValue`] for a simple value from 20 to 31: 20 to 23 are the encodings
+/// of [`Value::Bool`], [`Value::Null`] and [`Value::Undefined`], and 24 to 31 are reserved. `buffer`
+/// may already hold part of the header when an error is returned.
 pub fn encode(header: &[(Value<'_>, Value<'_>)], buffer: &mut impl BufMut) -> Result<(), EncodeError> {
   write_map(header, &mut Out(buffer))
 }
@@ -48,7 +50,7 @@ fn write_value(value: &Value<'_>, sink: &mut impl Sink) -> Result<(), EncodeErro
     Value::Bool(b) => sink.bool(b),
     Value::Null => sink.null(),
     Value::Undefined => sink.undefined(),
-    Value::Simple(n @ 24..32) => return Err(EncodeError::ReservedSimpleValue(n)),
+    Value::Simple(n @ 20..32) => return Err(EncodeError::ReservedSimpleValue(n)),
     Value::Simple(n) => sink.head(SIMPLE, u64::from(n)),
     Value::Float(x) => sink.float(x),
   }
@@ -228,12 +230,15 @@ mod tests {
   }
 
   #[test]
-  fn rejects_reserved_simple_values() {
-    for n in 24..32 {
+  fn rejects_simple_values_without_a_form_of_their_own() {
+    for n in 20..32 {
       let mut buffer = Vec::new();
       let result = write_value(&Value::Simple(n), &mut Out(&mut buffer));
       assert_matches!(result, Err(EncodeError::ReservedSimpleValue(value)) if value == n);
     }
+    let header = [(Value::Unsigned(1), Value::Simple(20))];
+    assert_matches!(encode(&header, &mut Vec::new()), Err(EncodeError::ReservedSimpleValue(20)));
+    assert_eq!(written(&Value::Simple(19)), [0xf3]);
   }
 
   #[test]

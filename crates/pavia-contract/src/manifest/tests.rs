@@ -785,3 +785,40 @@ fn gives_back_every_part_through_its_accessors() {
   let feed = feed.as_call().unwrap();
   assert_eq!((feed.accepts(), feed.yields(), feed.returns()), (None, Some(&byte()), None));
 }
+
+#[test]
+fn tells_unit_types_through_chains_of_aliases() {
+  let alias = |ty: Type| Definition::Alias(ty);
+  let manifest = Manifest::new("app").types(BTreeMap::from([
+    ("Nothing".into(), alias(Type::Primitive(Primitive::Unit))),
+    ("Still".into(), alias(reference("Nothing"))),
+    ("Count".into(), alias(Type::Primitive(Primitive::U8))),
+    ("Loop".into(), alias(reference("Loop"))),
+    ("Maybe".into(), alias(option(reference("Nothing")))),
+  ]));
+  let units = manifest.unit_types();
+  for (ty, unit) in [
+    (Type::Primitive(Primitive::Unit), true),
+    (reference("Nothing"), true),
+    (reference("Still"), true),
+    (reference("Count"), false),
+    (reference("Loop"), false),
+    (reference("Maybe"), false),
+    (reference("Missing"), false),
+    (Type::Primitive(Primitive::U8), false),
+    (option(Type::Primitive(Primitive::Unit)), false),
+  ] {
+    assert_eq!(units.is_unit(&ty), unit, "{ty:?}");
+  }
+}
+
+#[test]
+fn formats_unit_types_for_debugging() {
+  let manifest = Manifest::new("app").types(BTreeMap::from([
+    ("Nothing".into(), Definition::Alias(Type::Primitive(Primitive::Unit))),
+    ("Still".into(), Definition::Alias(reference("Nothing"))),
+  ]));
+  let printed = format!("{:?}", manifest.unit_types());
+  assert!(printed.starts_with("UnitTypes"), "{printed}");
+  assert!(printed.contains("\"Still\""), "{printed}");
+}

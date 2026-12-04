@@ -165,6 +165,7 @@ enum NameKind {
 
 /// Where the chain of aliases from each name of a `types` table leads, every name walked once, so a table
 /// of n names costs O(n log n) however its chains run.
+#[derive(Debug)]
 pub(crate) struct Chains<'a> {
   ends: BTreeMap<&'a str, Chain<'a>>,
 }
@@ -205,10 +206,20 @@ impl<'a> Chains<'a> {
   pub(crate) fn from(&self, name: &str) -> Chain<'a> {
     self.ends.get(name).copied().unwrap_or(Chain::Ends(None))
   }
+
+  /// Whether `ty` is `unit`, directly or through aliases. A reference to a name the table does not
+  /// define, or to an alias cycle, is not.
+  pub(crate) fn is_unit(&self, ty: &Type) -> bool {
+    match ty {
+      Type::Primitive(Primitive::Unit) => true,
+      Type::Ref(name) => self.from(name).ends_in_unit(),
+      _ => false,
+    }
+  }
 }
 
 /// Where a chain of `Alias(Ref)` definitions leads.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) enum Chain<'a> {
   /// To a definition that is not an alias of a reference, or to a name whose definition is not known.
   Ends(Option<&'a Definition>),

@@ -33,7 +33,10 @@ function be(n: bigint, width: number): number[] {
   return out;
 }
 
-/** Half-precision bits for `x` when the conversion is exact, otherwise undefined. */
+/**
+ * Half-precision bits for `x` when the conversion is exact, otherwise undefined. Below 2^-14 the
+ * half is subnormal and holds only multiples of 2^-24.
+ */
 function toHalf(x: number): number | undefined {
   if (Number.isNaN(x)) return 0x7e00;
   const sign = x < 0 || Object.is(x, -0) ? 0x8000 : 0;
@@ -43,7 +46,7 @@ function toHalf(x: number): number | undefined {
   const e = Math.floor(Math.log2(a));
   if (e < -24 || e > 15) return undefined;
   if (e < -14) {
-    const mant = a / 2 ** -24; // subnormal: multiples of 2^-24
+    const mant = a / 2 ** -24;
     return Number.isInteger(mant) ? sign | mant : undefined;
   }
   const mant = (a / 2 ** e - 1) * 1024;
@@ -104,6 +107,15 @@ function write(w: Writer, d: Diag): void {
       return w.push(d.value ? 0xf5 : 0xf4);
     case "null":
       return w.push(0xf6);
+    case "undefined":
+      return w.push(0xf7);
+    case "simple":
+      if (d.value >= 20 && d.value <= 31) {
+        throw new Error(
+          `simple(${d.value}) has no cbor form: 20 to 23 are false, true, null and undefined, 24 to 31 are reserved`,
+        );
+      }
+      return d.value < 24 ? w.push(0xe0 | d.value) : w.push(0xf8, d.value);
     case "float":
       return float(w, d.value);
     case "any":
@@ -163,10 +175,18 @@ function read(b: Uint8Array, r: { pos: number }): Diag {
   if (major === 7) {
     if (info === 20 || info === 21) return { kind: "bool", value: info === 21 };
     if (info === 22) return { kind: "null" };
+    if (info === 23) return { kind: "undefined" };
+    if (info < 20) return { kind: "simple", value: info };
+    if (info === 24) {
+      const value = b[r.pos++];
+      if (value === undefined) throw new Error("truncated CBOR");
+      if (value < 32) throw new Error(`simple value ${value} in two bytes`);
+      return { kind: "simple", value };
+    }
     if (info === 25) return { kind: "float", value: fromHalf(view.getUint16((r.pos += 2) - 2)) };
     if (info === 26) return { kind: "float", value: view.getFloat32((r.pos += 4) - 4) };
     if (info === 27) return { kind: "float", value: view.getFloat64((r.pos += 8) - 8) };
-    throw new Error(`unsupported simple value ${info}`);
+    throw new Error(`reserved simple value info ${info}`);
   }
   if (info === 31 && major >= 2 && major <= 5) return readIndefinite(b, r, major);
   let n: bigint;
@@ -219,6 +239,7 @@ export function same(a: Diag, b: Diag): boolean {
     case "nint":
     case "bool":
     case "text":
+    case "simple":
       return a.value === (b as typeof a).value;
     case "float":
       return Object.is(a.value, (b as typeof a).value);

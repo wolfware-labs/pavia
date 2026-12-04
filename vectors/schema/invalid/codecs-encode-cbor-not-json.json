@@ -1,0 +1,16 @@
+{
+  "$schema": "../codecs.schema.json",
+  "group": "broken",
+  "note": "Deliberately invalid fixture: a cbor encode case names a reason that holds only in json. CI checks that schema validation rejects it.",
+  "cases": [
+    {
+      "id": "encode-cbor-not-json",
+      "spec": ["12.3"],
+      "note": "a cbor encode case whose reason is not json",
+      "type": "bytes",
+      "direction": "encode",
+      "error": {"codec": "cbor", "reason": "not json"},
+      "value": "h'00'"
+    }
+  ]
+}

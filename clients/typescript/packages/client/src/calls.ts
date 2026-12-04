@@ -53,7 +53,9 @@ export interface CallOptions {
   /**
    * Milliseconds from now: sent as CALL `deadline` and enforced here too, by sending CANCEL and
    * rejecting with DEADLINE_EXCEEDED (spec 8.6), or, while the CALL has not left yet, by dropping
-   * it and rejecting with `nx`. A fraction is rounded up.
+   * it and rejecting with `nx`. A fraction is rounded up. When the clock, rounded up, plus the
+   * deadline passes 2^53 - 1 ms, no local timer runs, and the callee still enforces the deadline
+   * it was sent.
    */
   readonly deadline?: number | undefined;
   /** Call metadata (spec 8.7). Names are `[a-z0-9-]`. */
@@ -105,6 +107,15 @@ export function earliestDeadline(calls: Iterable<{ readonly deadlineAt: number |
     if (call.deadlineAt !== undefined && (at === undefined || call.deadlineAt < at)) at = call.deadlineAt;
   }
   return at;
+}
+
+/**
+ * `now` rounded up plus `deadline` ms, a whole number that is never early and at most 1 ms late, or
+ * `undefined` when the sum is past Number.MAX_SAFE_INTEGER and so not exact.
+ */
+export function deadlineAt(now: number, deadline: bigint): number | undefined {
+  const from = Math.ceil(now);
+  return deadline > BigInt(Number.MAX_SAFE_INTEGER - from) ? undefined : from + Number(deadline);
 }
 
 /**
@@ -254,7 +265,7 @@ export class Calls {
         onTrailers: options.onTrailers,
         signal,
         onAbort: () => this.cancel(stream, entry, StatusCode.CANCELLED, "the call was cancelled"),
-        deadlineAt: millis === undefined ? undefined : start + millis,
+        deadlineAt: frame.deadline === undefined ? undefined : deadlineAt(start, frame.deadline),
         settled: false,
       };
       this.pending.set(stream, entry);

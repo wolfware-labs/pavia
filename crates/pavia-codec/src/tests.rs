@@ -46,8 +46,62 @@ fn types() -> Types {
   ])
 }
 
+fn tagged(tags: usize) -> Value {
+  (0..tags).fold(Value::Unsigned(0), |item, _| Value::Tag(1, Box::new(item)))
+}
+
+fn arrays(depth: usize) -> Value {
+  (0..depth).fold(Value::Null, |item, _| Value::Array(vec![item]))
+}
+
+fn maps(depth: usize) -> Value {
+  (0..depth).fold(Value::Null, |item, _| Value::Map(vec![(text("k"), item)]))
+}
+
+fn links(depth: usize) -> Value {
+  (0..depth).fold(text("End"), |item, _| Value::Map(vec![(text("Next"), item)]))
+}
+
+fn tree() -> (Type, Types) {
+  let types = Types::from([(
+    "Tree".into(),
+    Definition::Struct(Struct::new(vec![Field::new("kids", Type::List(Box::new(reference("Tree"))))])),
+  )]);
+  (Type::List(Box::new(reference("Tree"))), types)
+}
+
+fn chains() -> Types {
+  Types::from([
+    (
+      "Link".into(),
+      Definition::Enum(Enum::new(vec![Variant::unit("End"), Variant::new("Next", reference("Link"))])),
+    ),
+    ("ByName".into(), Definition::Alias(Type::Map(Box::new(reference("ByName"))))),
+    ("Pair".into(), Definition::Alias(Type::Tuple(vec![reference("Pair")]))),
+    ("Items".into(), Definition::Alias(Type::List(Box::new(reference("Items"))))),
+  ])
+}
+
+fn nested_in_each_container(levels: usize) -> [(Type, Value, &'static str); 4] {
+  let nest = |ty: fn(Type) -> Type, item: fn(Value) -> Value| {
+    (
+      (0..levels).fold(primitive(Primitive::U8), |inner, _| ty(inner)),
+      (0..levels).fold(Value::Unsigned(1), |inner, _| item(inner)),
+    )
+  };
+  let (list, in_lists) = nest(|ty| Type::List(Box::new(ty)), |item| Value::Array(vec![item]));
+  let (tuple, in_tuples) = nest(|ty| Type::Tuple(vec![ty]), |item| Value::Array(vec![item]));
+  let (by_name, in_maps) = nest(|ty| Type::Map(Box::new(ty)), |item| Value::Map(vec![(text("a"), item)]));
+  [
+    (list, in_lists, "[0]"),
+    (tuple, in_tuples, "[0]"),
+    (by_name, in_maps, "[\"a\"]"),
+    (reference("Link"), links(levels), ".Next"),
+  ]
+}
+
 fn problem_of(ty: &Type, value: &Value, codec: Codec) -> (String, Problem) {
-  let error = encode(ty, &types(), value, codec, &DataLimits::default()).unwrap_err();
+  let error = encode(ty, &types(), value, codec).unwrap_err();
   (error.at().to_owned(), error.problem().clone())
 }
 
@@ -186,10 +240,108 @@ fn refuses_scalars_outside_their_type() {
 }
 
 #[test]
+fn refuses_a_json_any_at_its_first_tag_however_many_follow() {
+  let any = Type::from(Primitive::Any);
+  for tags in [1, 16, 17, 18, 100] {
+    assert_eq!(
+      problem_of(&any, &tagged(tags), Codec::Json),
+      ("$".into(), Problem::Encode(EncodeError::NotJson)),
+      "{tags} tags"
+    );
+  }
+  for tags in [18, 100] {
+    assert_eq!(
+      problem_of(&any, &tagged(tags), Codec::Cbor),
+      ("$".into(), Problem::TooDeep),
+      "{tags} tags"
+    );
+  }
+}
+
+#[test]
+fn refuses_a_value_far_too_deep_on_a_small_stack() {
+  let refused = std::thread::Builder::new()
+    .stack_size(2 << 20)
+    .spawn(|| {
+      let any = primitive(Primitive::Any);
+      let list = Type::List(Box::new(primitive(Primitive::Any)));
+      let (tree, mut types) = tree();
+      types.extend(chains());
+      let chain = tagged(10_000);
+      let held = Value::Array(vec![tagged(10_000)]);
+      let past = Value::Array(vec![arrays(16), tagged(10_000)]);
+      let forest = (0..10_000).fold(Value::Array(vec![]), |kids, _| {
+        Value::Array(vec![Value::Map(vec![(text("kids"), kids)])])
+      });
+      let linked = links(10_000);
+      let by_name = maps(10_000);
+      let in_arrays = arrays(10_000);
+      let problem = |ty: &Type, value: &Value, codec: Codec| {
+        let error = encode(ty, &types, value, codec).unwrap_err();
+        (error.at().to_owned(), error.problem().clone())
+      };
+      let problems = [
+        problem(&any, &chain, Codec::Json),
+        problem(&list, &held, Codec::Json),
+        problem(&any, &chain, Codec::Cbor),
+        problem(&list, &held, Codec::Cbor),
+        problem(&any, &past, Codec::Json),
+        problem(&any, &past, Codec::Cbor),
+        problem(&tree, &forest, Codec::Json),
+        problem(&tree, &forest, Codec::Cbor),
+        problem(&reference("Link"), &linked, Codec::Json),
+        problem(&reference("Link"), &linked, Codec::Cbor),
+        problem(&reference("ByName"), &by_name, Codec::Json),
+        problem(&reference("ByName"), &by_name, Codec::Cbor),
+        problem(&reference("Pair"), &in_arrays, Codec::Json),
+        problem(&reference("Pair"), &in_arrays, Codec::Cbor),
+        problem(&reference("Items"), &in_arrays, Codec::Json),
+        problem(&reference("Items"), &in_arrays, Codec::Cbor),
+      ];
+      std::mem::forget(chain);
+      std::mem::forget(held);
+      std::mem::forget(past);
+      std::mem::forget(forest);
+      std::mem::forget(linked);
+      std::mem::forget(by_name);
+      std::mem::forget(in_arrays);
+      problems
+    })
+    .unwrap()
+    .join()
+    .unwrap();
+  let forest_at = format!("$[0]{}.kids", ".kids[0]".repeat(7));
+  let links_at = format!("${}", ".Next".repeat(16));
+  let by_name_at = format!("${}", "[\"k\"]".repeat(16));
+  let arrays_at = format!("${}", "[0]".repeat(16));
+  assert_eq!(
+    refused,
+    [
+      ("$".into(), Problem::Encode(EncodeError::NotJson)),
+      ("$[0]".into(), Problem::Encode(EncodeError::NotJson)),
+      ("$".into(), Problem::TooDeep),
+      ("$[0]".into(), Problem::TooDeep),
+      ("$".into(), Problem::TooDeep),
+      ("$".into(), Problem::TooDeep),
+      (forest_at.clone(), Problem::TooDeep),
+      (forest_at, Problem::TooDeep),
+      (links_at.clone(), Problem::TooDeep),
+      (links_at, Problem::TooDeep),
+      (by_name_at.clone(), Problem::TooDeep),
+      (by_name_at, Problem::TooDeep),
+      (arrays_at.clone(), Problem::TooDeep),
+      (arrays_at.clone(), Problem::TooDeep),
+      (arrays_at.clone(), Problem::TooDeep),
+      (arrays_at, Problem::TooDeep),
+    ]
+  );
+}
+
+#[test]
 fn passes_any_through_and_refuses_it_where_the_codec_has_no_form() {
   let any = Type::from(Primitive::Any);
   let tagged = Value::Map(vec![(Value::Unsigned(1), Value::Tag(2, Box::new(Value::Bytes(vec![1]))))]);
-  let cbor = encode(&any, &types(), &tagged, Codec::Cbor, &DataLimits::default()).unwrap();
+  let cbor = encode(&any, &types(), &tagged, Codec::Cbor).unwrap();
   assert_eq!(
     decode(&any, &types(), &cbor, Codec::Cbor, &DataLimits::default()),
     Ok(tagged.clone())
@@ -260,7 +412,7 @@ fn refuses_a_type_that_loops_through_options_without_reading_the_value() {
   for codec in [Codec::Cbor, Codec::Json] {
     assert_eq!(problem_of(&nested, &Value::Unsigned(1), codec), refused, "{codec:?}");
     assert_eq!(
-      encode(&nested, &types(), &Value::Null, codec, &DataLimits::default()).map(|_| ()),
+      encode(&nested, &types(), &Value::Null, codec).map(|_| ()),
       Ok(()),
       "{codec:?}"
     );
@@ -427,38 +579,73 @@ proptest! {
   fn every_type_round_trips_in_both_codecs(value in rich_value()) {
     let (ty, types) = rich();
     for codec in [Codec::Cbor, Codec::Json] {
-      let encoded = encode(&ty, &types, &value, codec, &DataLimits::default()).unwrap();
+      let encoded = encode(&ty, &types, &value, codec).unwrap();
       let decoded = decode(&ty, &types, &encoded, codec, &DataLimits::default()).unwrap();
       prop_assert_eq!(&decoded, &value);
-      prop_assert_eq!(encode(&ty, &types, &decoded, codec, &DataLimits::default()).unwrap(), encoded);
+      prop_assert_eq!(encode(&ty, &types, &decoded, codec).unwrap(), encoded);
     }
   }
 }
 
 #[test]
-fn refuses_to_encode_a_value_deeper_than_the_receiver_takes() {
-  let tree = Types::from([(
-    "Tree".into(),
-    Definition::Struct(Struct::new(vec![Field::new("kids", Type::List(Box::new(reference("Tree"))))])),
-  )]);
+fn refuses_to_encode_a_value_deeper_than_sixteen_whatever_this_side_reads() {
+  let (_, tree) = tree();
   let mut value = map(&[("kids", Value::Array(vec![]))]);
   for _ in 0..7 {
     value = map(&[("kids", Value::Array(vec![value]))]);
   }
-  let limits = DataLimits::default();
+  let deeper = map(&[("kids", Value::Array(vec![value.clone()]))]);
+  let reads_deeper = DataLimits { max_depth: 18 };
+  let timestamps = (0..16).fold(primitive(Primitive::Timestamp), |ty, _| Type::List(Box::new(ty)));
+  let stamped = (0..16).fold(Value::Tag(1, Box::new(Value::Unsigned(0))), |item, _| {
+    Value::Array(vec![item])
+  });
   for codec in [Codec::Cbor, Codec::Json] {
-    let encoded = encode(&reference("Tree"), &tree, &value, codec, &limits).unwrap();
-    assert_eq!(decode(&reference("Tree"), &tree, &encoded, codec, &limits), Ok(value.clone()));
-    let deeper = map(&[("kids", Value::Array(vec![value.clone()]))]);
-    let error = encode(&reference("Tree"), &tree, &deeper, codec, &limits).unwrap_err();
-    assert_eq!((error.at(), error.problem()), ("$", &Problem::TooDeep));
-    let tagged = Value::Array(vec![Value::Tag(1, Box::new(Value::Unsigned(0)))]);
-    let list = Type::List(Box::new(primitive(Primitive::Timestamp)));
-    assert!(encode(&list, &tree, &tagged, codec, &DataLimits { max_depth: 1 }).is_ok());
+    let encoded = encode(&reference("Tree"), &tree, &value, codec).unwrap();
+    assert_eq!(
+      decode(&reference("Tree"), &tree, &encoded, codec, &reads_deeper),
+      Ok(value.clone())
+    );
+    let written = match codec {
+      Codec::Cbor => [&[0xa1, 0x64][..], b"kids", &[0x81], &encoded].concat(),
+      Codec::Json => [&b"{\"kids\":["[..], &encoded, b"]}"].concat(),
+    };
+    assert_eq!(
+      decode(&reference("Tree"), &tree, &written, codec, &reads_deeper),
+      Ok(deeper.clone())
+    );
+    let error = encode(&reference("Tree"), &tree, &deeper, codec).unwrap_err();
+    let at = format!("${}", ".kids[0]".repeat(8));
+    assert_eq!((error.at(), error.problem()), (at.as_str(), &Problem::TooDeep), "{codec:?}");
+    assert!(encode(&timestamps, &tree, &stamped, codec).is_ok(), "{codec:?}");
   }
-  let tags = (0..=limits.max_depth).fold(Value::Unsigned(0), |item, _| Value::Tag(2, Box::new(item)));
-  let error = encode(&primitive(Primitive::Any), &tree, &tags, Codec::Cbor, &limits).unwrap_err();
+  let tags = (0..17).fold(Value::Unsigned(0), |item, _| Value::Tag(2, Box::new(item)));
+  let error = encode(&primitive(Primitive::Any), &tree, &tags, Codec::Cbor).unwrap_err();
   assert_eq!((error.at(), error.problem()), ("$", &Problem::TooDeep));
+  let holder = Type::Struct(Struct::new(vec![Field::new("payload", primitive(Primitive::Any))]));
+  let arrays = arrays(16);
+  for codec in [Codec::Cbor, Codec::Json] {
+    let error = encode(&holder, &tree, &map(&[("payload", arrays.clone())]), codec).unwrap_err();
+    assert_eq!((error.at(), error.problem()), ("$.payload", &Problem::TooDeep), "{codec:?}");
+    let alone = Value::Array(vec![arrays.clone()]);
+    let error = encode(&primitive(Primitive::Any), &tree, &alone, codec).unwrap_err();
+    assert_eq!((error.at(), error.problem()), ("$", &Problem::TooDeep), "{codec:?}");
+  }
+  let chains = chains();
+  for codec in [Codec::Cbor, Codec::Json] {
+    for (ty, value, step) in nested_in_each_container(16) {
+      assert!(encode(&ty, &chains, &value, codec).is_ok(), "16 through {step} {codec:?}");
+    }
+    for (ty, value, step) in nested_in_each_container(17) {
+      let error = encode(&ty, &chains, &value, codec).unwrap_err();
+      let at = format!("${}", step.repeat(16));
+      assert_eq!(
+        (error.at(), error.problem()),
+        (at.as_str(), &Problem::TooDeep),
+        "17 through {step} {codec:?}"
+      );
+    }
+  }
 }
 
 #[test]
@@ -525,64 +712,94 @@ fn refuses_a_variant_map_whose_key_is_not_a_name() {
 
 #[test]
 fn refuses_a_deep_value_before_walking_it() {
-  let deep = (0..5000).fold(Value::Null, |item, _| Value::Array(vec![item]));
-  for ty in [primitive(Primitive::Any), Type::List(Box::new(primitive(Primitive::Any)))] {
-    let error = encode(&ty, &types(), &deep, Codec::Cbor, &DataLimits::default()).unwrap_err();
-    assert_eq!((error.at(), error.problem()), ("$", &Problem::TooDeep));
+  let deep = arrays(5000);
+  for (ty, at) in [
+    (primitive(Primitive::Any), "$"),
+    (Type::List(Box::new(primitive(Primitive::Any))), "$[0]"),
+  ] {
+    let error = encode(&ty, &types(), &deep, Codec::Cbor).unwrap_err();
+    assert_eq!((error.at(), error.problem()), (at, &Problem::TooDeep));
   }
 }
 
 #[test]
-fn counts_a_tag_only_in_the_codec_that_writes_it() {
-  let none = DataLimits { max_depth: 0 };
-  let timestamp = Value::Tag(1, Box::new(Value::Unsigned(0)));
-  let uuid = Value::Tag(37, Box::new(Value::Bytes(vec![0; 16])));
-  for (ty, value) in [(Primitive::Timestamp, &timestamp), (Primitive::Uuid, &uuid)] {
-    let json = encode(&primitive(ty), &types(), value, Codec::Json, &none).unwrap();
-    assert_eq!(
-      decode(&primitive(ty), &types(), &json, Codec::Json, &none).as_ref(),
-      Ok(value)
-    );
-    let error = encode(&primitive(ty), &types(), value, Codec::Cbor, &none).unwrap_err();
-    assert_eq!((error.at(), error.problem()), ("$", &Problem::TooDeep));
-  }
-}
-
-#[test]
-fn reports_a_wrong_item_first_unless_the_value_is_far_too_deep() {
-  let list = Type::List(Box::new(primitive(Primitive::Any)));
-  let pair = Type::Tuple(vec![primitive(Primitive::U8), list]);
-  let limits = DataLimits::default();
-  let nested = |depth: usize| (0..depth).fold(Value::Null, |item, _| Value::Array(vec![item]));
-  let value = |depth: usize| Value::Array(vec![text("x"), Value::Array(vec![nested(depth)])]);
-  let error = encode(&pair, &types(), &value(limits.max_depth - 1), Codec::Cbor, &limits).unwrap_err();
-  assert_eq!((error.at(), error.problem()), ("$[0]", &Problem::Expected("u8")));
-  let error = encode(&pair, &types(), &value(limits.max_depth + 4), Codec::Cbor, &limits).unwrap_err();
-  assert_eq!((error.at(), error.problem()), ("$", &Problem::TooDeep));
-}
-
-#[test]
-fn reports_the_first_problem_in_walk_order_within_the_one_level_slack() {
+fn reports_the_first_problem_in_walk_order() {
   let any = primitive(Primitive::Any);
-  let limits = DataLimits::default();
-  let nested = |depth: usize| (0..depth).fold(Value::Null, |item, _| Value::Array(vec![item]));
+  let list = Type::List(Box::new(primitive(Primitive::Any)));
+  let wrong = primitive(Primitive::U8);
+  let pair = |first: &Type, second: &Type| Type::Tuple(vec![first.clone(), second.clone()]);
+  let in_key = |depth: usize| Value::Map(vec![(arrays(depth), Value::Null)]);
+  let after = |item: Value| Value::Array(vec![text("x"), item]);
+  let before = |item: Value| Value::Array(vec![item, text("x")]);
+  let wrong_item = ("$[0]".to_owned(), Problem::Expected("u8"));
+  let too_deep = |at: &str| (at.to_owned(), Problem::TooDeep);
+  let mut cases = Vec::new();
+  for codec in [Codec::Cbor, Codec::Json] {
+    let held = Value::Array(vec![arrays(15)]);
+    cases.extend([
+      (
+        "a list after",
+        codec,
+        pair(&wrong, &list),
+        after(held.clone()),
+        wrong_item.clone(),
+      ),
+      ("a list before", codec, pair(&list, &wrong), before(held), too_deep("$[0][0]")),
+      (
+        "arrays after",
+        codec,
+        pair(&wrong, &any),
+        after(arrays(16)),
+        wrong_item.clone(),
+      ),
+      (
+        "arrays before",
+        codec,
+        pair(&any, &wrong),
+        before(arrays(16)),
+        too_deep("$[0]"),
+      ),
+      ("maps after", codec, pair(&wrong, &any), after(maps(16)), wrong_item.clone()),
+      ("maps before", codec, pair(&any, &wrong), before(maps(16)), too_deep("$[0]")),
+    ]);
+  }
+  cases.extend([
+    (
+      "a key after",
+      Codec::Cbor,
+      pair(&wrong, &any),
+      after(in_key(15)),
+      wrong_item.clone(),
+    ),
+    (
+      "a key before",
+      Codec::Cbor,
+      pair(&any, &wrong),
+      before(in_key(15)),
+      too_deep("$[0]"),
+    ),
+  ]);
+  for (name, codec, ty, value, expected) in cases {
+    assert_eq!(problem_of(&ty, &value, codec), expected, "{name}, {codec:?}");
+  }
+}
+
+#[test]
+fn reports_the_first_problem_in_walk_order_inside_an_any() {
+  let any = primitive(Primitive::Any);
   let reserved = Value::Simple(25);
   for (value, expected) in [
     (
-      Value::Array(vec![reserved.clone(), nested(limits.max_depth)]),
+      Value::Array(vec![reserved.clone(), arrays(16)]),
       Problem::Encode(EncodeError::ReservedSimpleValue),
     ),
+    (Value::Array(vec![arrays(16), reserved.clone()]), Problem::TooDeep),
     (
-      Value::Array(vec![nested(limits.max_depth), reserved.clone()]),
-      Problem::TooDeep,
-    ),
-    (
-      Value::Array(vec![reserved.clone(), nested(limits.max_depth + 1)]),
-      Problem::TooDeep,
+      Value::Array(vec![reserved.clone(), arrays(17)]),
+      Problem::Encode(EncodeError::ReservedSimpleValue),
     ),
   ] {
-    let error = encode(&any, &types(), &value, Codec::Cbor, &limits).unwrap_err();
-    assert_eq!((error.at(), error.problem()), ("$", &expected), "{value:?}");
+    assert_eq!(problem_of(&any, &value, Codec::Cbor), ("$".into(), expected), "{value:?}");
   }
 }
 
@@ -610,16 +827,15 @@ fn leaves_out_an_optional_field_given_as_null() {
     ("note", Value::Null),
   ]);
   for codec in [Codec::Cbor, Codec::Json] {
-    let limits = DataLimits::default();
     assert_eq!(
-      encode(&message, &types(), &with_null, codec, &limits),
-      encode(&message, &types(), &without, codec, &limits)
+      encode(&message, &types(), &with_null, codec),
+      encode(&message, &types(), &without, codec)
     );
   }
 }
 
 #[test]
-fn names_a_key_that_appears_twice() {
+fn refuses_a_key_that_appears_twice_before_typing_in_either_codec() {
   assert_eq!(
     decode_problem(&reference("Message"), br#"{"id":1,"id":2,"tags":[]}"#, Codec::Json),
     ("$".into(), Problem::Decode(DecodeError::DuplicateKey))
@@ -630,7 +846,7 @@ fn names_a_key_that_appears_twice() {
       &[0xa2, 0x62, b'i', b'd', 0x01, 0x62, b'i', b'd', 0x02],
       Codec::Cbor
     ),
-    ("$".into(), Problem::DuplicateKey("id".into()))
+    ("$".into(), Problem::Decode(DecodeError::DuplicateKey))
   );
   assert_eq!(
     decode_problem(
@@ -638,7 +854,7 @@ fn names_a_key_that_appears_twice() {
       &[0xa2, 0x61, b'a', 0x01, 0x61, b'a', 0x02],
       Codec::Cbor
     ),
-    ("$".into(), Problem::DuplicateKey("a".into()))
+    ("$".into(), Problem::Decode(DecodeError::DuplicateKey))
   );
 }
 
@@ -658,6 +874,5 @@ fn names_where_a_value_has_no_json_form() {
     problem_of(&holder, &value(Value::Null, f64::INFINITY), Codec::Json),
     ("$.ratio".into(), Problem::Encode(EncodeError::NotJson))
   );
-  let limits = DataLimits::default();
-  assert!(encode(&holder, &types(), &value(tagged, f64::INFINITY), Codec::Cbor, &limits).is_ok());
+  assert!(encode(&holder, &types(), &value(tagged, f64::INFINITY), Codec::Cbor).is_ok());
 }

@@ -1,10 +1,25 @@
 //! Benchmarks of the public API: the data-section codecs (§5.5) on a 100-item value, `cbor`
-//! decoding of 100 items each under tag runs split around an array (§12.3), and the depth
-//! check a server runs on it before sending it (§12.3), a server session handling the minimal
-//! WebSocket HELLO vector (§7.1), answering it with WELCOME (§7.2), and answering the unary CALL
-//! vector with RESULT (§8.2, §8.4), taking a CALL tracked as a client stream with its ITEMs and END
-//! (§6.3, §8.3), refusing a CALL beyond `max_calls` (§6.5), ending on the peer's CLOSE (§7.7,
-//! §15.1), session-ID parsing, and validating a session configuration (§16).
+//! decoding of 100 items each under tag runs split around an array (§12.3), `cbor` decoding and
+//! encoding of one map of 100 entries with keys of every kind the duplicate-key check compares
+//! (§12.3), `cbor` decoding of small maps whose keys are maps (§12.3), `cbor` decoding and encoding
+//! of maps keyed by large keys (`data/{decode,encode}/cbor_key_{chain,large,near_duplicates}`:
+//! maps nested as keys around a large array, one large array key, and 16 keys that differ only in
+//! their last item; §12.3), refusing such a map whose last two keys are one key
+//! (`data/{decode,encode}/cbor_key_repeated`, which compares them by their encoded bytes; §12.3),
+//! `cbor` decoding and encoding of maps keyed by maps at every level of a key
+//! (`data/{decode,encode}/cbor_key_ladder` and `data/decode/cbor_key_ladder_127`: maps nested as
+//! keys, each also keyed by three two-item arrays, to the default depth and to the ceiling, which
+//! only a receiver reads, since encoders stop at 16; `data/decode/cbor_key_tree`: a binary tree of
+//! maps keyed by maps; §12.3), and the depth check a server runs on it before
+//! sending it (§12.3), a server session handling the minimal WebSocket HELLO vector (§7.1), the
+//! same HELLO with an unknown key whose value is a map keyed by maps (§5.4.1), the same HELLO with
+//! that key holding near-duplicate array keys, a chain of maps nested as keys or a ladder of them
+//! that fills the header (`session/hello_key_{near_duplicates,chain,ladder}`), and with the last
+//! two of those array keys made one key (`session/hello_key_repeated`), answering it with WELCOME
+//! (§7.2), and answering the unary CALL vector with RESULT (§8.2, §8.4), taking a CALL tracked as a
+//! client stream with its ITEMs and END (§6.3, §8.3), refusing a CALL beyond `max_calls` (§6.5),
+//! ending on the peer's CLOSE (§7.7, §15.1), session-ID parsing, and validating a session
+//! configuration (§16).
 
 use std::hint::black_box;
 use std::time::Instant;
@@ -115,6 +130,279 @@ fn data_decode_tags(c: &mut Criterion) {
   });
 }
 
+/// One map of 100 entries whose keys take turns as text, an unsigned integer, a byte string and a
+/// one-item array, so the duplicate-key check (§12.3) meets every kind of key it compares.
+fn mixed_key_map() -> Value {
+  Value::Map(
+    (0..100_u64)
+      .map(|index| {
+        let key = match index % 4 {
+          0 => Value::Text(format!("field-{index:03}")),
+          1 => Value::Unsigned(index),
+          2 => Value::Bytes(index.to_be_bytes().to_vec()),
+          _ => Value::Array(vec![Value::Unsigned(index)]),
+        };
+        (key, Value::Unsigned(index))
+      })
+      .collect(),
+  )
+}
+
+fn data_decode_map(c: &mut Criterion) {
+  let value = mixed_key_map();
+  let limits = ValidConfig::default().data_limits();
+  let mut encoded = Vec::new();
+  data::encode(&value, Codec::Cbor, &mut encoded).expect("the value encodes");
+  assert_eq!(encoded.len(), 766, "the input of the client's data/decode/cbor_map_any");
+  assert_eq!(data::decode(&encoded, Codec::Cbor, &limits).as_ref(), Ok(&value));
+  c.bench_function("data/decode/cbor_map_any", |b| {
+    b.iter(|| data::decode(black_box(&encoded), Codec::Cbor, &limits).expect("the bytes decode"));
+  });
+  c.bench_function("data/encode/cbor_map_any", |b| {
+    b.iter(|| {
+      let mut out = Vec::with_capacity(encoded.len());
+      data::encode(black_box(&value), Codec::Cbor, &mut out).expect("the value encodes");
+      out
+    });
+  });
+}
+
+/// 32 maps of 8 entries whose keys are one-entry maps, so the duplicate-key check (§12.3) compares
+/// every key by its encoded bytes.
+fn map_keyed_maps() -> Value {
+  Value::Array(
+    (0..32_u64)
+      .map(|map| {
+        Value::Map(
+          (0..8_u64)
+            .map(|entry| {
+              let key = Value::Map(vec![(Value::Text("id".to_owned()), Value::Unsigned(map * 8 + entry))]);
+              (key, Value::Unsigned(entry))
+            })
+            .collect(),
+        )
+      })
+      .collect(),
+  )
+}
+
+fn data_decode_map_keys(c: &mut Criterion) {
+  let value = map_keyed_maps();
+  let limits = ValidConfig::default().data_limits();
+  let mut encoded = Vec::new();
+  data::encode(&value, Codec::Cbor, &mut encoded).expect("the value encodes");
+  assert_eq!(encoded.len(), 1802, "the input of the client's data/decode/cbor_map_keys");
+  assert_eq!(data::decode(&encoded, Codec::Cbor, &limits).as_ref(), Ok(&value));
+  c.bench_function("data/decode/cbor_map_keys", |b| {
+    b.iter(|| data::decode(black_box(&encoded), Codec::Cbor, &limits).expect("the bytes decode"));
+  });
+}
+
+/// `count` integers, item `i` holding `i % 24`, each one byte in `cbor`.
+fn residues(count: u64) -> Vec<Value> {
+  (0..count).map(|index| Value::Unsigned(index % 24)).collect()
+}
+
+/// `inner` as the key of `levels` maps nested as keys, each with the value null.
+fn chained_key(levels: usize, inner: Value) -> Value {
+  (0..levels).fold(inner, |key, _| Value::Map(vec![(key, Value::Null)]))
+}
+
+/// One map of `keys` keys, each an array of `items` [`residues`] that differs from the others only
+/// in its last item, the key's index.
+fn near_duplicate_keys(keys: u64, items: u64) -> Value {
+  Value::Map(
+    (0..keys)
+      .map(|key| {
+        let mut array = residues(items);
+        if let Some(last) = array.last_mut() {
+          *last = Value::Unsigned(key);
+        }
+        (Value::Array(array), Value::Null)
+      })
+      .collect(),
+  )
+}
+
+/// The shapes that make a duplicate-key check (§12.3) walk large keys: 15 maps nested as keys
+/// around an array of 65536 integers (depth 16, the default limit), one map keyed by that array,
+/// and one map of 16 keys of 4096 integers each that differ only in their last item.
+fn large_key_shapes() -> [(&'static str, Value, usize); 3] {
+  [
+    ("chain", chained_key(15, Value::Array(residues(65_536))), 65_571),
+    ("large", chained_key(1, Value::Array(residues(65_536))), 65_543),
+    ("near_duplicates", near_duplicate_keys(16, 4096), 65_601),
+  ]
+}
+
+fn data_large_keys(c: &mut Criterion) {
+  let limits = ValidConfig::default().data_limits();
+  for (name, value, length) in large_key_shapes() {
+    let mut encoded = Vec::new();
+    data::encode(&value, Codec::Cbor, &mut encoded).expect("the value encodes");
+    assert_eq!(encoded.len(), length, "the input of the client's data/decode/cbor_key_{name}");
+    assert_eq!(data::decode(&encoded, Codec::Cbor, &limits).as_ref(), Ok(&value));
+    c.bench_function(&format!("data/decode/cbor_key_{name}"), |b| {
+      b.iter(|| data::decode(black_box(&encoded), Codec::Cbor, &limits).expect("the bytes decode"));
+    });
+    c.bench_function(&format!("data/encode/cbor_key_{name}"), |b| {
+      b.iter(|| {
+        let mut out = Vec::with_capacity(encoded.len());
+        data::encode(black_box(&value), Codec::Cbor, &mut out).expect("the value encodes");
+        out
+      });
+    });
+  }
+}
+
+/// [`near_duplicate_keys`] with its last key equal to the one before it: the two keys share a
+/// digest, so the decoder and the encoder compare them by the bytes the encoder writes before they
+/// refuse the map (§12.3).
+fn data_repeated_key(c: &mut Criterion) {
+  let limits = ValidConfig::default().data_limits();
+  let Value::Map(mut entries) = near_duplicate_keys(16, 4096) else {
+    panic!("near_duplicate_keys is a map");
+  };
+  let mut encoded = Vec::new();
+  data::encode(&Value::Map(entries.clone()), Codec::Cbor, &mut encoded).expect("the value encodes");
+  let last_item = encoded.len() - 2;
+  assert_eq!(encoded[last_item], 15, "the last item of the last key");
+  encoded[last_item] = 14;
+  entries[15].0 = entries[14].0.clone();
+  let value = Value::Map(entries);
+  assert_eq!(
+    data::decode(&encoded, Codec::Cbor, &limits),
+    Err(data::DecodeError::DuplicateKey)
+  );
+  assert_eq!(
+    data::encode(&value, Codec::Cbor, &mut Vec::new()),
+    Err(data::EncodeError::DuplicateKey)
+  );
+  c.bench_function("data/decode/cbor_key_repeated", |b| {
+    b.iter(|| data::decode(black_box(&encoded), Codec::Cbor, &limits).expect_err("the map repeats a key"));
+  });
+  c.bench_function("data/encode/cbor_key_repeated", |b| {
+    b.iter(|| {
+      let mut out = Vec::with_capacity(encoded.len());
+      data::encode(black_box(&value), Codec::Cbor, &mut out).expect_err("the map repeats a key")
+    });
+  });
+}
+
+/// `inner` as the key of `levels` maps nested as keys, each map also keyed by `siblings` two-item
+/// arrays `[level, sibling]`, each entry with the value null.
+fn ladder_key(levels: u64, inner: Value, siblings: u64) -> Value {
+  (0..levels).fold(inner, |key, level| {
+    let mut entries = vec![(key, Value::Null)];
+    entries.extend((0..siblings).map(|sibling| {
+      (
+        Value::Array(vec![Value::Unsigned(level), Value::Unsigned(sibling)]),
+        Value::Null,
+      )
+    }));
+    Value::Map(entries)
+  })
+}
+
+/// A binary tree of maps keyed by maps, `levels` deep: each map has two keys, its two subtrees,
+/// and each leaf is a one-item array holding its own number.
+fn tree_key(levels: u32, seed: u64) -> Value {
+  if levels == 0 {
+    return Value::Array(vec![Value::Unsigned(seed)]);
+  }
+  Value::Map(vec![
+    (tree_key(levels - 1, seed * 2), Value::Null),
+    (tree_key(levels - 1, seed * 2 + 1), Value::Null),
+  ])
+}
+
+/// The shapes that put maps keyed by maps at every level of a key: 15 ladder maps around an array
+/// of 65356 integers (depth 16, the default limit), a tree of maps keyed by maps 13 levels deep,
+/// and 126 ladder maps around an array of 63844 integers (depth 127, the ceiling), with the depth
+/// limit each is read with and whether its encoding is benched. Encoders stop at 16 (§12.3), so
+/// the shape at the ceiling is written by [`written`].
+fn keyed_key_shapes() -> [(&'static str, Value, usize, usize, bool); 3] {
+  [
+    ("ladder", ladder_key(15, Value::Array(residues(65_356)), 3), 65_569, 16, true),
+    ("tree", tree_key(13, 0), 57_061, 16, false),
+    (
+      "ladder_127",
+      ladder_key(126, Value::Array(residues(65_356 - 126 * 12)), 3),
+      65_917,
+      data::DEPTH_CEILING,
+      false,
+    ),
+  ]
+}
+
+/// `value` in `cbor` as [`data::encode`] writes it, but at any depth: null, unsigned integers,
+/// arrays and maps, the items of [`ladder_key`].
+fn written(value: &Value, out: &mut Vec<u8>) {
+  match value {
+    Value::Null => out.push(0xf6),
+    Value::Unsigned(n) => head(out, 0, *n),
+    Value::Array(items) => {
+      head(out, 4, items.len() as u64);
+      for item in items {
+        written(item, out);
+      }
+    }
+    Value::Map(entries) => {
+      head(out, 5, entries.len() as u64);
+      for (key, item) in entries {
+        written(key, out);
+        written(item, out);
+      }
+    }
+    other => panic!("written takes null, unsigned integers, arrays and maps, not {other:?}"),
+  }
+}
+
+/// The head of a `cbor` item of `major` type with `argument` in its shortest form.
+fn head(out: &mut Vec<u8>, major: u8, argument: u64) {
+  let bytes = argument.to_be_bytes();
+  let (info, width) = match argument {
+    0..=23 => (bytes[7], 0),
+    24..=0xff => (24, 1),
+    0x100..=0xffff => (25, 2),
+    0x1_0000..=0xffff_ffff => (26, 4),
+    _ => (27, 8),
+  };
+  out.push((major << 5) | info);
+  out.extend_from_slice(&bytes[8 - width..]);
+}
+
+fn data_keyed_keys(c: &mut Criterion) {
+  let ladder = ladder_key(15, Value::Array(residues(65_356)), 3);
+  let (mut by_hand, mut by_encoder) = (Vec::new(), Vec::new());
+  written(&ladder, &mut by_hand);
+  data::encode(&ladder, Codec::Cbor, &mut by_encoder).expect("the ladder encodes");
+  assert_eq!(by_hand, by_encoder, "written writes what the encoder writes");
+  for (name, value, length, max_depth, encodes) in keyed_key_shapes() {
+    let limits = DataLimits { max_depth };
+    let mut encoded = Vec::new();
+    if max_depth > DataLimits::peer().max_depth {
+      written(&value, &mut encoded);
+    } else {
+      data::encode(&value, Codec::Cbor, &mut encoded).expect("the value encodes");
+    }
+    assert_eq!(encoded.len(), length, "the input of data/decode/cbor_key_{name}");
+    assert_eq!(data::decode(&encoded, Codec::Cbor, &limits).as_ref(), Ok(&value));
+    c.bench_function(&format!("data/decode/cbor_key_{name}"), |b| {
+      b.iter(|| data::decode(black_box(&encoded), Codec::Cbor, &limits).expect("the bytes decode"));
+    });
+    if encodes {
+      c.bench_function(&format!("data/encode/cbor_key_{name}"), |b| {
+        b.iter(|| {
+          let mut out = Vec::with_capacity(encoded.len());
+          data::encode(black_box(&value), Codec::Cbor, &mut out).expect("the value encodes");
+          out
+        });
+      });
+    }
+  }
+}
+
 fn data_admits(c: &mut Criterion) {
   let value = orders();
   let limits = DataLimits::peer();
@@ -133,6 +421,155 @@ fn session_hello(c: &mut Criterion) {
       while let Some(output) = session.poll_output() {
         black_box(output);
       }
+    });
+  });
+}
+
+/// The `hello-minimal-ws` HELLO with one more key, 99, which the session does not know and ignores
+/// (§5.4.1): its value is a map of 8 entries whose keys are one-entry maps, so the header decoder
+/// compares every one of them by the bytes a data section writes for it (§12.3).
+const HELLO_MAP_KEYS: &str = "00 01 00 40 48 40 46 a4 0e 81 01 10 81 64 63 62 6f 72 12 81 65 63 61 6c 6c 73 18 63 a8 \
+  a1 62 69 64 00 00 a1 62 69 64 01 01 a1 62 69 64 02 02 a1 62 69 64 03 03 \
+  a1 62 69 64 04 04 a1 62 69 64 05 05 a1 62 69 64 06 06 a1 62 69 64 07 07";
+
+fn session_hello_map_keys(c: &mut Criterion) {
+  let config = Config::default().validate().expect("the default config is valid");
+  let hello = Bytes::from(pavia_vectors::hex(HELLO_MAP_KEYS));
+  let now = Instant::now();
+  let outputs = |hello: &Bytes| {
+    let mut session = Session::server(&config, now);
+    session.handle_input(Input::Message(hello.clone()), now);
+    std::iter::from_fn(|| session.poll_output()).collect::<Vec<Output>>()
+  };
+  assert_eq!(outputs(&hello), outputs(&hello_ws()), "the session ignores key 99");
+  let mut repeated = hello.to_vec();
+  let last_id = repeated.len() - 2;
+  repeated[last_id] = 0x06;
+  assert_ne!(
+    outputs(&Bytes::from(repeated)),
+    outputs(&hello_ws()),
+    "the header decoder compares the keys under key 99"
+  );
+  c.bench_function("session/hello_map_keys", |b| {
+    b.iter(|| {
+      let mut session = Session::server(&config, now);
+      session.handle_input(Input::Message(black_box(hello.clone())), now);
+      drain(&mut session);
+    });
+  });
+}
+
+/// `n` as the shortest QUIC varint (§5.1), for lengths up to 2^30 − 1.
+fn varint(n: usize) -> Vec<u8> {
+  match u32::try_from(n).expect("a frame length fits 30 bits") {
+    small @ 0..=0x3f => vec![small as u8],
+    medium @ 0x40..=0x3fff => (medium as u16 | 0x4000).to_be_bytes().to_vec(),
+    large => (large | 0x8000_0000).to_be_bytes().to_vec(),
+  }
+}
+
+/// The header of the `hello-minimal-ws` HELLO with one more key, 99, whose value is `value`, which
+/// the session ignores (§5.4.1).
+fn hello_header_with_key_99(value: &Value) -> Vec<u8> {
+  let minimal = hello_ws();
+  assert_eq!(minimal[..6], [0x00, 0x01, 0x00, 0x14, 0x13, 0xa3], "a HELLO of three keys");
+  let mut header = vec![0xa4];
+  header.extend_from_slice(&minimal[6..]);
+  header.extend([0x18, 0x63]);
+  data::encode(value, Codec::Cbor, &mut header).expect("the value encodes");
+  header
+}
+
+/// A HELLO on the control stream, as one WebSocket message, with the header `header`.
+fn hello_message(header: &[u8]) -> Bytes {
+  let mut frame = varint(header.len());
+  frame.extend_from_slice(header);
+  let mut message = vec![0x00, 0x01, 0x00];
+  message.extend(varint(frame.len()));
+  message.extend(frame);
+  Bytes::from(message)
+}
+
+fn session_hello_large_keys(c: &mut Criterion) {
+  let config = Config::default().validate().expect("the default config is valid");
+  let max_header = Config::default().max_header;
+  let now = Instant::now();
+  let outputs = |hello: &Bytes| {
+    let mut session = Session::server(&config, now);
+    session.handle_input(Input::Message(hello.clone()), now);
+    std::iter::from_fn(|| session.poll_output()).collect::<Vec<Output>>()
+  };
+  let Value::Array(maps) = map_keyed_maps() else {
+    panic!("map_keyed_maps is an array");
+  };
+  assert_eq!(
+    hello_message(&hello_header_with_key_99(&maps[0])),
+    pavia_vectors::hex(HELLO_MAP_KEYS),
+    "the HELLO framing"
+  );
+  let unfilled = hello_header_with_key_99(&chained_key(14, Value::Array(residues(256)))).len() - 256;
+  let chain = chained_key(14, Value::Array(residues((max_header - unfilled) as u64)));
+  assert_eq!(
+    hello_header_with_key_99(&chain).len(),
+    max_header,
+    "the chain fills the header"
+  );
+  let unfilled = hello_header_with_key_99(&ladder_key(14, Value::Array(residues(256)), 3)).len() - 256;
+  let ladder = ladder_key(14, Value::Array(residues((max_header - unfilled) as u64)), 3);
+  assert_eq!(
+    hello_header_with_key_99(&ladder).len(),
+    max_header,
+    "the ladder fills the header"
+  );
+  let near_duplicates = near_duplicate_keys(16, 960);
+  let shapes = [
+    ("near_duplicates", near_duplicates.clone(), near_duplicates, 2),
+    ("chain", chain, chained_key(13, near_duplicate_keys(2, 8000)), 15),
+    ("ladder", ladder.clone(), ladder, 2),
+  ];
+  for (name, value, probe, from_end) in shapes {
+    let header = hello_header_with_key_99(&value);
+    assert!(header.len() <= max_header, "{name}: the header fits the default limit");
+    let hello = hello_message(&header);
+    assert_eq!(outputs(&hello), outputs(&hello_ws()), "{name}: the session ignores key 99");
+    let mut repeated = hello_header_with_key_99(&probe);
+    assert!(repeated.len() <= max_header, "{name}: the probe fits the default limit");
+    assert_eq!(
+      outputs(&hello_message(&repeated)),
+      outputs(&hello_ws()),
+      "{name}: distinct keys"
+    );
+    let index = repeated.len() - from_end;
+    assert!(repeated[index] > 0, "{name}: the last item of the last key");
+    repeated[index] -= 1;
+    assert_ne!(
+      outputs(&hello_message(&repeated)),
+      outputs(&hello_ws()),
+      "{name}: the header decoder compares the keys under key 99"
+    );
+    c.bench_function(&format!("session/hello_key_{name}"), |b| {
+      b.iter(|| {
+        let mut session = Session::server(&config, now);
+        session.handle_input(Input::Message(black_box(hello.clone())), now);
+        drain(&mut session);
+      });
+    });
+  }
+  let mut header = hello_header_with_key_99(&near_duplicate_keys(16, 960));
+  let last_item = header.len() - 2;
+  assert_eq!(header[last_item], 15, "the last item of the last key");
+  header[last_item] = 14;
+  let refused = hello_message(&header);
+  assert_ne!(
+    outputs(&refused),
+    outputs(&hello_ws()),
+    "the session refuses the HELLO whose last two keys under key 99 are one key"
+  );
+  c.bench_function("session/hello_key_repeated", |b| {
+    b.iter(|| {
+      let mut session = Session::server(&config, now);
+      session.handle_input(Input::Message(black_box(refused.clone())), now);
+      drain(&mut session);
     });
   });
 }
@@ -364,8 +801,15 @@ criterion_group!(
   benches,
   data_codecs,
   data_decode_tags,
+  data_decode_map,
+  data_decode_map_keys,
+  data_large_keys,
+  data_repeated_key,
+  data_keyed_keys,
   data_admits,
   session_hello,
+  session_hello_map_keys,
+  session_hello_large_keys,
   session_welcome,
   session_call,
   session_call_stream,

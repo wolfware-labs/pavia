@@ -1,9 +1,10 @@
 /**
  * Benchmarks of the client as callee (spec 8.8, 9.1), run with `pnpm run bench`: a server CALL
- * dispatched to a synchronous handler (decode the arguments, run, encode RESULT), one whose handler
- * throws a StatusError (answered with ERROR through `errorFrame`), a CALL whose handler waits on
- * its signal stopped by CANCEL or by its deadline (answered CANCELLED or DEADLINE_EXCEEDED once the
- * handler settles), a CALL whose deadline passes before its deferred handler start (answered
+ * dispatched to a synchronous handler (decode the arguments, run, encode RESULT), one whose unit
+ * result the handler leaves undefined (answered null by the runtime), one whose handler throws a
+ * StatusError (answered with ERROR through `errorFrame`), a CALL whose handler waits on its signal
+ * stopped by CANCEL or by its deadline (answered CANCELLED or DEADLINE_EXCEEDED once the handler
+ * settles), a CALL whose deadline passes before its deferred handler start (answered
  * DEADLINE_EXCEEDED, the handler never run), a CALL to an unregistered method (refused
  * UNIMPLEMENTED before dispatch), one whose handler lets through the refusal of a call it makes
  * (answered the generic INTERNAL), a NOTIFY run through the lane queue, one with 64 metadata
@@ -36,6 +37,7 @@ const NOTICE: NotifySignature = { method: "chat/systemNotice", params: ["string"
 const FAIL: NotifySignature = { method: "chat/fail", params: ["string"], types: {} };
 const RELAY: CallSignature = { method: "chat/relay", params: ["string"], returns: "bool", types: {} };
 const LOOKUP: CallSignature = { method: "users/lookup", params: [], returns: "bool", types: {} };
+const LEAVE: CallSignature = { method: "chat/leave", params: ["string"], returns: "unit", types: {} };
 
 const ended = new Calls({
   codec: "cbor",
@@ -64,6 +66,9 @@ const impl = {
   fail: (text: string): void => {
     throw new RangeError(text);
   },
+  leave: (room: string): void => {
+    if (room.length === 0) noticed();
+  },
 };
 
 const handlers = new Handlers()
@@ -71,6 +76,7 @@ const handlers = new Handlers()
   .call(DENY, (args) => impl.deny(args[0] as string))
   .call(WAIT, (args, context) => impl.wait(args[0] as string, context.signal))
   .call(RELAY, () => ended.call(LOOKUP, []))
+  .call(LEAVE, (args) => impl.leave(args[0] as string))
   .notify(NOTICE, (args) => impl.systemNotice(args[0] as string))
   .notify(FAIL, (args) => impl.fail(args[0] as string));
 
@@ -99,6 +105,22 @@ test("inbound/call/unary", async ({ bench }) => {
     const done = new Promise<void>((resolve) => (answered = () => resolve()));
     stream += 2;
     inbound.receive(stream, CALL);
+    await done;
+  }).run();
+});
+
+const LEAVING: Frame = { type: "CALL", method: "chat/leave", shape: 0n, data: ARGS };
+
+test("inbound/call/unit", async ({ bench }) => {
+  await bench("inbound/call/unit", async () => {
+    const done = new Promise<void>((resolve, reject) => {
+      answered = (frame) => {
+        if (frame.type === "RESULT") resolve();
+        else reject(new Error(`expected RESULT, got ${frame.type}`));
+      };
+    });
+    stream += 2;
+    inbound.receive(stream, LEAVING);
     await done;
   }).run();
 });

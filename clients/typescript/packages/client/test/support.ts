@@ -1,6 +1,8 @@
 import { type Diag, hexToBytes, parse } from "@pavia/vectors/diag";
 import { files } from "@pavia/vectors/files";
 import { expect } from "vitest";
+import { ByteWriter } from "../src/bytes.js";
+import { writeCborItem } from "../src/cbor.js";
 import {
   type CborItem,
   type CborMap,
@@ -47,6 +49,10 @@ export function value(d: Diag): CborItem {
       return { kind: d.kind, value: d.value } as CborItem;
     case "null":
       return { kind: "null" };
+    case "undefined":
+      return { kind: "undefined" };
+    case "simple":
+      return { kind: "simple", value: d.value };
     case "array":
       return { kind: "array", items: d.items.map(value) };
     case "map":
@@ -154,4 +160,90 @@ export function framesOnStreams(data: Uint8Array): { stream: number; frame: Fram
 
 export function framesOf(data: Uint8Array): Frame[] {
   return framesOnStreams(data).map(({ frame }) => frame);
+}
+
+/** A seeded generator of numbers from 0 inclusive to 1 exclusive (mulberry32), so a failing case can be replayed. */
+export function mulberry32(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4_294_967_296;
+  };
+}
+
+const NULL: CborItem = { kind: "null" };
+
+/**
+ * `item` in `cbor` as `encodeData` writes an `any` value, but at any depth, so a test or bench can
+ * build the bytes of a value past the 16 encoders check against.
+ */
+export function written(item: CborItem): Uint8Array {
+  const out = new ByteWriter();
+  writeCborItem(out, item);
+  return out.finish();
+}
+
+/** `count` unsigned integers, item `i` holding `i % 24`, each one byte in `cbor`. */
+export function residues(count: number): CborItem[] {
+  return Array.from({ length: count }, (_, index) => ({ kind: "uint", value: BigInt(index % 24) }));
+}
+
+/** `inner` as the key of `levels` maps nested as keys, each with the value null. */
+export function chainedKey(levels: number, inner: CborItem): CborItem {
+  let key = inner;
+  for (let level = 0; level < levels; level++) key = { kind: "map", entries: [[key, NULL]] };
+  return key;
+}
+
+/**
+ * One map of `keys` keys, each an array of `items` {@link residues} that differs from the others
+ * only in its last item, the key's index.
+ */
+export function nearDuplicateKeys(keys: number, items: number): CborItem {
+  return {
+    kind: "map",
+    entries: Array.from({ length: keys }, (_, key): readonly [CborItem, CborItem] => {
+      const array = residues(items);
+      array[items - 1] = { kind: "uint", value: BigInt(key) };
+      return [{ kind: "array", items: array }, NULL];
+    }),
+  };
+}
+
+/**
+ * `inner` as the key of `levels` maps nested as keys, each map also keyed by `siblings` two-item
+ * arrays `[level, sibling]`, each entry with the value null.
+ */
+export function ladderKey(levels: number, inner: CborItem, siblings: number): CborItem {
+  let key = inner;
+  for (let level = 0; level < levels; level++) {
+    const entries: (readonly [CborItem, CborItem])[] = [[key, NULL]];
+    for (let sibling = 0; sibling < siblings; sibling++) {
+      const pair: CborItem[] = [
+        { kind: "uint", value: BigInt(level) },
+        { kind: "uint", value: BigInt(sibling) },
+      ];
+      entries.push([{ kind: "array", items: pair }, NULL]);
+    }
+    key = { kind: "map", entries };
+  }
+  return key;
+}
+
+/**
+ * A binary tree of maps keyed by maps, `levels` deep: each map has two keys, its two subtrees, and
+ * each leaf is a one-item array holding its own number.
+ */
+export function treeKey(levels: number, seed = 0n): CborItem {
+  if (levels === 0) return { kind: "array", items: [{ kind: "uint", value: seed }] };
+  return {
+    kind: "map",
+    entries: [
+      [treeKey(levels - 1, seed * 2n), NULL],
+      [treeKey(levels - 1, seed * 2n + 1n), NULL],
+    ],
+  };
 }

@@ -16,63 +16,12 @@ import {
   StatusCode,
   StatusError,
 } from "../src/index.js";
-import {
-  Inbound,
-  type InboundHost,
-  type InboundOptions,
-  inboundOptions,
-  NOTIFY_ENTRY_BYTES,
-  NOTIFY_META_ENTRY_BYTES,
-} from "../src/inbound.js";
+import { inboundOptions, NOTIFY_ENTRY_BYTES, NOTIFY_META_ENTRY_BYTES } from "../src/inbound.js";
+import { call, flush, harness, type Sent } from "./inbound-harness.js";
 
 const CONFIRM: CallSignature = { method: "chat/confirm", params: ["string"], returns: "bool", types: {} };
 const NOTICE: NotifySignature = { method: "chat/system_notice", params: ["string"], types: {} };
 const SECRET = "secret path";
-
-type Refuser = (frame: Frame) => EncodeError | undefined;
-
-interface Sent {
-  readonly stream: number;
-  readonly frame: Frame;
-}
-
-function harness(handlers: Handlers, extra: Partial<InboundOptions> = {}) {
-  const sent: Sent[] = [];
-  const warnings: string[] = [];
-  const state = { clock: 0, ended: false, refuse: undefined as Refuser | undefined };
-  const host: InboundHost = {
-    codec: "cbor",
-    get ended() {
-      return state.ended;
-    },
-    send(stream, frame) {
-      const refused = state.refuse?.(frame);
-      if (refused !== undefined) throw refused;
-      sent.push({ stream, frame });
-    },
-    defer: (task) => queueMicrotask(task),
-    now: () => state.clock,
-    warn: (message) => warnings.push(message),
-  };
-  const options: InboundOptions = {
-    methods: handlers.methods(),
-    maxCalls: 100n,
-    discloseInternalErrors: false,
-    maxPendingNotifications: 1000,
-    maxPendingNotifyBytes: 4 << 20,
-    ...extra,
-  };
-  return { inbound: new Inbound(host, options), sent, warnings, state };
-}
-
-function call(
-  method: string,
-  params: readonly ContractType[],
-  args: readonly unknown[],
-  extra: Partial<Call> = {},
-): Call {
-  return { type: "CALL", method, shape: 0n, data: encodeData({ tuple: params }, {}, args, "cbor"), ...extra };
-}
 
 function notify(method: string, args: readonly unknown[], params: readonly ContractType[] = ["string"]): Notify {
   return { type: "NOTIFY", method, data: encodeData({ tuple: params }, {}, args, "cbor") };
@@ -82,10 +31,6 @@ function metaSize(meta: Meta): number {
   let bytes = 0;
   for (const [name, value] of meta) bytes += NOTIFY_META_ENTRY_BYTES + name.length + value.length;
   return bytes;
-}
-
-async function flush(): Promise<void> {
-  for (let i = 0; i < 10; i++) await Promise.resolve();
 }
 
 function errorOf(sent: Sent | undefined) {
@@ -386,6 +331,57 @@ describe("inbound calls", () => {
     expect(sent.map((s) => [errorOf(s).code, errorOf(s).msg, errorOf(s).data.length])).toEqual(
       Array.from({ length: 3 }, () => [StatusCode.INTERNAL, "internal error", 0]),
     );
+  });
+
+  it("answers INTERNAL on a json session for an any result holding bytes", async () => {
+    const signature: CallSignature = { method: "chat/blob", params: ["string"], returns: "any", types: {} };
+    const handlers = new Handlers().call(signature, () => ({ kind: "bytes", value: new Uint8Array([1]) }));
+    const { inbound, sent } = harness(handlers, {}, "json");
+    const data = encodeData({ tuple: ["string"] }, {}, ["x"], "json");
+    inbound.receive(1, call("chat/blob", ["string"], ["x"], { data }));
+    await flush();
+    expect(sent.map((s) => [s.stream, errorOf(s).code, errorOf(s).msg, errorOf(s).data.length])).toEqual([
+      [1, StatusCode.INTERNAL, "internal error", 0],
+    ]);
+  });
+
+  it("answers RESULT null for a unit result, or an alias chain to unit, that the handler left undefined", async () => {
+    const unit: CallSignature = { method: "chat/leave", params: ["string"], returns: "unit", types: {} };
+    const done: CallSignature = {
+      ...unit,
+      method: "chat/done",
+      returns: { ref: "Done" },
+      types: { Done: { alias: { ref: "Unit2" } }, Unit2: { alias: "unit" } },
+    };
+    const handlers = new Handlers()
+      .call(unit, () => {})
+      .call(done, () => undefined)
+      .call({ ...unit, method: "chat/later" }, () => Promise.resolve());
+    const { inbound, sent } = harness(handlers);
+    inbound.receive(1, call("chat/leave", ["string"], ["x"]));
+    inbound.receive(3, call("chat/done", ["string"], ["x"]));
+    inbound.receive(5, call("chat/later", ["string"], ["x"]));
+    await flush();
+    const result = { type: "RESULT", data: encodeData("unit", {}, null, "cbor") };
+    expect(sent).toEqual([
+      { stream: 1, frame: result },
+      { stream: 3, frame: result },
+      { stream: 5, frame: result },
+    ]);
+  });
+
+  it("answers INTERNAL for undefined from a non-unit result, and for a unit result of another value", async () => {
+    const handlers = new Handlers()
+      .call(CONFIRM, () => undefined)
+      .call({ ...CONFIRM, method: "chat/leave", returns: "unit" }, () => 0);
+    const { inbound, sent } = harness(handlers);
+    inbound.receive(1, call("chat/confirm", ["string"], ["x"]));
+    inbound.receive(3, call("chat/leave", ["string"], ["x"]));
+    await flush();
+    expect(sent.map((s) => [s.stream, errorOf(s).code, errorOf(s).msg])).toEqual([
+      [1, StatusCode.INTERNAL, "internal error"],
+      [3, StatusCode.INTERNAL, "internal error"],
+    ]);
   });
 
   it("answers RESOURCE_EXHAUSTED, without nx, for an answer the session refuses as too large", async () => {

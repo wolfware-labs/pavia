@@ -1,0 +1,17 @@
+{
+  "$schema": "../codecs.schema.json",
+  "group": "broken",
+  "note": "Deliberately invalid fixture: max_depth is a receiver's limit, and encoders check against 16 whatever depth they accept. CI checks that schema validation rejects it.",
+  "cases": [
+    {
+      "id": "encode-with-max-depth",
+      "spec": ["12.3"],
+      "note": "an encode case that sets max_depth",
+      "type": "any",
+      "direction": "encode",
+      "max_depth": 17,
+      "error": {"codec": "cbor", "reason": "too deep"},
+      "value": "[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]"
+    }
+  ]
+}

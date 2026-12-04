@@ -90,12 +90,260 @@ describe("frame vectors", () => {
   }
 });
 
+function holdsSimpleWithoutCborForm(d: Diag): boolean {
+  switch (d.kind) {
+    case "simple":
+      return d.value >= 20 && d.value <= 31;
+    case "array":
+      return d.items.some(holdsSimpleWithoutCborForm);
+    case "map":
+      return d.entries.some(([k, v]) => holdsSimpleWithoutCborForm(k) || holdsSimpleWithoutCborForm(v));
+    case "tag":
+      return holdsSimpleWithoutCborForm(d.value);
+    default:
+      return false;
+  }
+}
+
+function holdsDuplicateKey(d: Diag): boolean {
+  switch (d.kind) {
+    case "array":
+      return d.items.some(holdsDuplicateKey);
+    case "map":
+      return (
+        d.entries.some(([key], i) => d.entries.slice(0, i).some(([earlier]) => same(earlier, key))) ||
+        d.entries.some(([k, v]) => holdsDuplicateKey(k) || holdsDuplicateKey(v))
+      );
+    case "tag":
+      return holdsDuplicateKey(d.value);
+    default:
+      return false;
+  }
+}
+
+/** The depth limit encoders check against, and the least depth every receiver accepts (spec 12.3). */
+const DATA_DEPTH = 16;
+
+/** 0000-01-01T00:00:00.000Z and 9999-12-31T23:59:59.999Z, the instants RFC 3339 can write, in ms. */
+const MIN_MILLIS = -62_167_219_200_000n;
+const MAX_MILLIS = 253_402_300_799_999n;
+
+const INTEGER_RANGES: Readonly<Record<string, readonly [bigint, bigint]>> = {
+  u8: [0n, 255n],
+  u16: [0n, 65_535n],
+  u32: [0n, 4_294_967_295n],
+  u64: [0n, 18_446_744_073_709_551_615n],
+  i8: [-128n, 127n],
+  i16: [-32_768n, 32_767n],
+  i32: [-2_147_483_648n, 2_147_483_647n],
+  i64: [-9_223_372_036_854_775_808n, 9_223_372_036_854_775_807n],
+};
+
+type Types = Record<string, string | Json>;
+
+/** `type` with every `ref` and `alias` followed. */
+function resolved(type: string | Json, types: Types): string | Json {
+  if (typeof type === "string") return type;
+  if (typeof type.ref === "string") {
+    const named = types[type.ref];
+    if (named === undefined) throw new Error(`unknown type ${type.ref}`);
+    return resolved(named, types);
+  }
+  return type.alias === undefined ? type : resolved(type.alias as string | Json, types);
+}
+
+function integerOf(d: Diag): bigint | undefined {
+  if (d.kind === "uint") return d.value;
+  return d.kind === "nint" ? -1n - d.value : undefined;
+}
+
+/**
+ * Whether `d` lies outside the primitive `type`: an integer past its range, a float with no exact
+ * binary32 form for `f32`, or a timestamp outside 0000-01-01 to 9999-12-31.
+ */
+function outsideItsType(type: string | Json, d: Diag): boolean {
+  if (type === "f32") return d.kind === "float" && Number.isFinite(d.value) && Math.fround(d.value) !== d.value;
+  if (type === "timestamp") {
+    if (d.kind !== "tag" || d.tag !== 1n) return false;
+    const content = d.value;
+    let millis: bigint | undefined;
+    if (content.kind === "float") {
+      const away = Math.sign(content.value) * Math.round(Math.abs(content.value) * 1000);
+      millis = Number.isFinite(away) ? BigInt(away) : undefined;
+    } else {
+      const seconds = integerOf(content);
+      millis = seconds === undefined ? undefined : seconds * 1000n;
+    }
+    return millis === undefined || millis < MIN_MILLIS || millis > MAX_MILLIS;
+  }
+  const range = typeof type === "string" ? INTEGER_RANGES[type] : undefined;
+  const n = integerOf(d);
+  return range !== undefined && n !== undefined && (n < range[0] || n > range[1]);
+}
+
+/** Whether `d` is a variant of the enum `type`, as a name or a one-entry map, that `type` does not declare. */
+function namesAnUndeclaredVariant(type: string | Json, d: Diag): boolean {
+  if (typeof type === "string" || type.enum === undefined) return false;
+  const variants = (type.enum as { variants: { name: string }[] }).variants;
+  const name = d.kind === "map" && d.entries.length === 1 ? (d.entries[0] as [Diag, Diag])[0] : d;
+  return name.kind === "text" && variants.every((variant) => variant.name !== name.value);
+}
+
+type Refusal = (d: Diag, type: string | Json, types: Types) => boolean;
+
+/**
+ * By reason, the codecs an `encode` case may name and the check that its value has no form there.
+ * `not json` is checked apart, by the json oracle.
+ */
+const ENCODE_REFUSALS: Readonly<Record<string, { codecs: readonly string[]; holds: Refusal }>> = {
+  "reserved simple value": { codecs: ["cbor"], holds: holdsSimpleWithoutCborForm },
+  "duplicate key": { codecs: ["cbor"], holds: holdsDuplicateKey },
+  "out of range": { codecs: ["cbor", "json"], holds: (d, type, types) => outsideItsType(resolved(type, types), d) },
+  "unknown variant": {
+    codecs: ["cbor", "json"],
+    holds: (d, type, types) => namesAnUndeclaredVariant(resolved(type, types), d),
+  },
+  "too deep": { codecs: ["cbor", "json"], holds: (d) => nestsPast(d, DATA_DEPTH) },
+};
+
+/** A problem of `value` in `codec` that an `encode` case naming `reason` must not also hold, if any. */
+function otherProblem(
+  value: Diag,
+  type: string | Json,
+  types: Types,
+  codec: string,
+  reason: string,
+): string | undefined {
+  const others = Object.entries(ENCODE_REFUSALS).filter(
+    ([other, { codecs }]) => other !== reason && codecs.includes(codec),
+  );
+  return others.find(([, refusal]) => refusal.holds(value, type, types))?.[0];
+}
+
+/** The diagnostic text of `item` inside `levels` arrays, one in the other. */
+function inArrays(levels: number, item = "1"): string {
+  return `${"[".repeat(levels)}${item}${"]".repeat(levels)}`;
+}
+
+/** The diagnostic text of `item` inside a run of `count` tags 1. */
+function inTags(count: number, item = "0"): string {
+  return `${"1(".repeat(count)}${item}${")".repeat(count)}`;
+}
+
+describe("encode case checks", () => {
+  it("find the value each cbor reason names, and only that one", () => {
+    const duplicate = ENCODE_REFUSALS["duplicate key"]?.holds as Refusal;
+    expect(duplicate(parse('[1, {2: 32({[3]: 1, [3]: 2})}]'), "any", {})).toBe(true);
+    for (const text of ['{"a": 1, "b": 1}', '{1: 2, "1": 2}', "simple(20)"]) {
+      expect(duplicate(parse(text), "any", {}), text).toBe(false);
+    }
+    const simple = ENCODE_REFUSALS["reserved simple value"]?.holds as Refusal;
+    expect(simple(parse('{"a": 1, "a": 2}'), "any", {})).toBe(false);
+  });
+
+  it("find a value outside its type, and only that one", () => {
+    const types: Types = {
+      Mode: { enum: { variants: [{ name: "Idle" }, { name: "Busy", type: "u8" }], open: true } },
+      Small: { alias: "u8" },
+    };
+    const mode = { ref: "Mode" };
+    const table: [string, string | Json, string, boolean][] = [
+      ["out of range", "u8", "255", false],
+      ["out of range", "u8", "256", true],
+      ["out of range", { ref: "Small" }, "256", true],
+      ["out of range", "i8", "-128", false],
+      ["out of range", "i8", "-129", true],
+      ["out of range", "u32", "4294967296", true],
+      ["out of range", "u64", "18446744073709551615", false],
+      ["out of range", "u64", "-1", true],
+      ["out of range", "i64", "-9223372036854775808", false],
+      ["out of range", "i64", "-9223372036854775809", true],
+      ["out of range", "i64", "9223372036854775808", true],
+      ["out of range", "f32", "0.5", false],
+      ["out of range", "f32", "NaN", false],
+      ["out of range", "f32", "0.1", true],
+      ["out of range", "f64", "0.1", false],
+      ["out of range", "timestamp", "1(253402300799.999)", false],
+      ["out of range", "timestamp", "1(253402300800)", true],
+      ["out of range", "timestamp", "1(-62167219200)", false],
+      ["out of range", "timestamp", "1(-62167219200.001)", true],
+      ["unknown variant", mode, '"Idle"', false],
+      ["unknown variant", mode, '{"Busy": 1}', false],
+      ["unknown variant", mode, '"Gone"', true],
+      ["unknown variant", mode, '{"Gone": 1}', true],
+      ["unknown variant", "string", '"Gone"', false],
+    ];
+    for (const [reason, type, text, outside] of table) {
+      const holds = ENCODE_REFUSALS[reason]?.holds as Refusal;
+      expect(holds(parse(text), type, types), `${reason} ${JSON.stringify(type)} ${text}`).toBe(outside);
+    }
+  });
+
+  it("find a value too deep by the spec's count, tags included", () => {
+    const holds = ENCODE_REFUSALS["too deep"]?.holds as Refusal;
+    const table: [string, boolean][] = [
+      [inArrays(16), false],
+      [inArrays(17), true],
+      [inTags(16), false],
+      [inTags(17), true],
+      [inTags(1, inArrays(17)), true],
+      [inArrays(17, inTags(1)), true],
+    ];
+    for (const [text, tooDeep] of table) {
+      expect(holds(parse(text), "any", {}), text).toBe(tooDeep);
+    }
+  });
+
+  it("refuse a not json value that is also too deep inside a tag", () => {
+    for (const text of [inTags(17), inTags(1, inArrays(17))]) {
+      expect(otherProblem(parse(text), "any", {}, "json", "not json"), text).toBe("too deep");
+    }
+    for (const text of [inTags(16), inTags(1, inArrays(16))]) {
+      expect(otherProblem(parse(text), "any", {}, "json", "not json"), text).toBeUndefined();
+    }
+  });
+});
+
 describe("codec vectors", () => {
   for (const { ctx, c, types } of cases("codecs")) {
     it(ctx, () => {
       if (typeof c.json === "string" && c.error === undefined) expect(() => JSON.parse(c.json as string)).not.toThrow();
-      if (typeof c.value !== "string" || typeof c.cbor !== "string") return;
-      const expected = parse(c.value);
+      const hasValue = typeof c.value === "string";
+      const hasError = c.error !== undefined;
+      const hasBytes = c.cbor !== undefined || c.json !== undefined;
+      if (c.direction === "encode" && hasValue && hasError && !hasBytes) {
+        const value = parse(c.value as string);
+        const { codec, reason } = c.error as Json;
+        expect(["cbor", "json"], "unknown encode codec").toContain(codec);
+        const other = otherProblem(value, c.type as string | Json, types, codec as string, reason as string);
+        expect(other, `the value is also ${other} in ${codec}`).toBeUndefined();
+        if (codec === "json" && reason === "not json") {
+          const written = () => render(c.type as string | Json, value, types);
+          expect(written, "json oracle writes a value with no json form").toThrow();
+          return;
+        }
+        const refusal = ENCODE_REFUSALS[reason as string];
+        expect(refusal?.codecs, `unknown ${codec} encode reason ${reason}`).toContain(codec);
+        expect(refusal?.holds(value, c.type as string | Json, types), `the value has a ${codec} form`).toBe(true);
+        return;
+      }
+      const decodeError = c.direction === "decode" && !hasValue && hasError;
+      const withValue = (c.direction === "both" || c.direction === "decode") && hasValue && !hasError;
+      expect(hasBytes && (decodeError || withValue), "unknown case shape").toBe(true);
+      const maxDepth = typeof c.max_depth === "number" ? c.max_depth : DATA_DEPTH;
+      if (decodeError) {
+        const { codec, reason } = c.error as Json;
+        if (reason !== "too deep") return;
+        const past =
+          codec === "cbor"
+            ? nestsPast(decode(hexToBytes(c.cbor as string)), maxDepth)
+            : jsonLevels(JSON.parse(c.json as string)) > maxDepth;
+        expect(past, "input is within max_depth").toBe(true);
+        return;
+      }
+      const expected = parse(c.value as string);
+      expect(nestsPast(expected, maxDepth), "value is above max_depth").toBe(false);
+      if (typeof c.cbor !== "string") return;
       const bytes = hexToBytes(c.cbor);
       if (c.direction === "both") {
         expect([...encode(expected)]).toEqual([...bytes]);
@@ -192,16 +440,17 @@ function cborHead(bytes: Uint8Array, r: { pos: number }): [number, number, bigin
 }
 
 /**
- * Walks one item and returns how a decoder identifies it as a map key: integers by value, text and
- * byte strings by content, anything else by its encoded bytes.
+ * Walks one item and returns how a decoder identifies it as a map key (spec 12.3), with its
+ * canonical bytes: integers by value, text and byte strings by content, anything else by its
+ * canonical bytes, with shortest heads, each float in its shortest exact width and every NaN as
+ * f9 7e 00.
  */
-function cborItem(bytes: Uint8Array, r: { pos: number }): string {
-  const start = r.pos;
+function cborItem(bytes: Uint8Array, r: { pos: number }): [string, number[]] {
   const [major, info, argument] = cborHead(bytes, r);
   if (info === 31) throw new HeaderError(major >= 2 && major <= 5 ? "indefinite_length" : "malformed");
   if (major === 6) throw new HeaderError("tag");
   if (major === 7 && info === 24 && argument < 32n) throw new HeaderError("malformed");
-  if (major === 0 || major === 1) return `${major}:${argument}`;
+  if (major === 0 || major === 1) return [`${major}:${argument}`, cborHeadBytes(major, argument)];
   if (major === 2 || major === 3) {
     if (BigInt(r.pos) + argument > BigInt(bytes.length)) throw new HeaderError("malformed");
     const content = bytes.slice(r.pos, r.pos + Number(argument));
@@ -213,21 +462,119 @@ function cborItem(bytes: Uint8Array, r: { pos: number }): string {
       }
     }
     r.pos += content.length;
-    return `${major}:${[...content].join(",")}`;
+    return [`${major}:${[...content].join(",")}`, [...cborHeadBytes(major, BigInt(content.length)), ...content]];
   }
+  const canonical: number[] = [];
   if (major === 4) {
-    for (let i = 0n; i < argument; i++) cborItem(bytes, r);
-  }
-  if (major === 5) {
+    canonical.push(...cborHeadBytes(4, argument));
+    for (let i = 0n; i < argument; i++) canonical.push(...cborItem(bytes, r)[1]);
+  } else if (major === 5) {
+    canonical.push(...cborHeadBytes(5, argument));
     const keys = new Set<string>();
     for (let i = 0n; i < argument; i++) {
-      const key = cborItem(bytes, r);
+      const [key, keyBytes] = cborItem(bytes, r);
       if (keys.has(key)) throw new HeaderError("duplicate_key");
       keys.add(key);
-      cborItem(bytes, r);
+      canonical.push(...keyBytes, ...cborItem(bytes, r)[1]);
     }
+  } else if (info >= 25) {
+    canonical.push(...canonicalFloat(floatOf(info, argument)));
+  } else {
+    canonical.push(...cborHeadBytes(7, argument));
   }
-  return `raw:${[...bytes.slice(start, r.pos)].join(",")}`;
+  return [`raw:${canonical.join(",")}`, canonical];
+}
+
+/** A head in its shortest form (RFC 8949 section 4.2.1). */
+function cborHeadBytes(major: number, argument: bigint): number[] {
+  if (argument < 24n) return [(major << 5) | Number(argument)];
+  const width = argument < 0x100n ? 1 : argument < 0x10000n ? 2 : argument < 0x100000000n ? 4 : 8;
+  const out = [(major << 5) | (24 + Math.log2(width))];
+  for (let i = width - 1; i >= 0; i--) out.push(Number((argument >> BigInt(8 * i)) & 0xffn));
+  return out;
+}
+
+/** The value of the float a head with additional information 25, 26 or 27 carries. */
+function floatOf(info: number, argument: bigint): number {
+  if (info === 25) return halfValue(Number(argument));
+  const view = new DataView(new ArrayBuffer(8));
+  if (info === 26) {
+    view.setUint32(0, Number(argument));
+    return view.getFloat32(0);
+  }
+  view.setBigUint64(0, argument);
+  return view.getFloat64(0);
+}
+
+/** The value of an IEEE 754 half with bits `half`. */
+function halfValue(half: number): number {
+  const sign = half & 0x8000 ? -1 : 1;
+  const exponent = (half >> 10) & 0x1f;
+  const mantissa = half & 0x3ff;
+  if (exponent === 0) return sign * mantissa * 2 ** -24;
+  if (exponent === 31) return mantissa === 0 ? sign * Infinity : NaN;
+  return sign * (1024 + mantissa) * 2 ** (exponent - 25);
+}
+
+/** A float in the shortest width that holds it exactly, and every NaN as f9 7e 00. */
+function canonicalFloat(x: number): number[] {
+  if (Number.isNaN(x)) return [0xf9, 0x7e, 0x00];
+  const view = new DataView(new ArrayBuffer(8));
+  if (!Object.is(Math.fround(x), x)) {
+    view.setFloat64(0, x);
+    return [0xfb, ...new Uint8Array(view.buffer)];
+  }
+  view.setFloat32(0, x);
+  const single = view.getUint32(0);
+  const half = exactHalf(single);
+  if (half !== undefined) return [0xf9, half >> 8, half & 0xff];
+  return [0xfa, ...new Uint8Array(view.buffer, 0, 4)];
+}
+
+/** The half with the same value as the single (not NaN) with bits `bits`, if one holds it exactly. */
+function exactHalf(bits: number): number | undefined {
+  const sign = (bits >>> 16) & 0x8000;
+  const exponent = (bits >>> 23) & 0xff;
+  const mantissa = bits & 0x7fffff;
+  if (exponent === 0xff) return sign | 0x7c00;
+  if (exponent === 0) return mantissa === 0 ? sign : undefined;
+  const unbiased = exponent - 127;
+  const full = mantissa | 0x800000;
+  if (unbiased >= -14 && unbiased <= 15) {
+    return (mantissa & 0x1fff) === 0 ? sign | ((unbiased + 15) << 10) | (mantissa >> 13) : undefined;
+  }
+  if (unbiased < -24 || unbiased > 15) return undefined;
+  const shift = -1 - unbiased;
+  return (full & ((1 << shift) - 1)) === 0 ? sign | (full >> shift) : undefined;
+}
+
+/**
+ * Whether a value nests past a depth limit of `limit` as spec 12.3 counts it: arrays and maps more
+ * than `limit` deep, or more than `limit` tags along one path from the root.
+ */
+function nestsPast(d: Diag, limit: number): boolean {
+  return depth(d) > limit || tagsOnAPath(d) > limit;
+}
+
+/** The most tags on one path from the root of a value to an item, in one run or spread between arrays and maps. */
+function tagsOnAPath(d: Diag): number {
+  switch (d.kind) {
+    case "tag":
+      return 1 + tagsOnAPath(d.value);
+    case "array":
+      return Math.max(0, ...d.items.map(tagsOnAPath));
+    case "map":
+      return Math.max(0, ...d.entries.map(([k, v]) => Math.max(tagsOnAPath(k), tagsOnAPath(v))));
+    default:
+      return 0;
+  }
+}
+
+/** How deeply a parsed JSON value nests: arrays and objects, the outermost one at level 1. */
+function jsonLevels(value: unknown): number {
+  if (Array.isArray(value)) return 1 + Math.max(0, ...value.map(jsonLevels));
+  if (typeof value === "object" && value !== null) return 1 + Math.max(0, ...Object.values(value).map(jsonLevels));
+  return 0;
 }
 
 /** Nesting depth as spec 5.4.1 counts it: arrays and maps add one level, tags add none. */
@@ -267,6 +614,30 @@ function sorted(d: Diag): Diag {
       return d;
   }
 }
+
+describe("header walker", () => {
+  it("ids float keys by their canonical bytes", () => {
+    const key = (text: string) => cborItem(hexToBytes(text), { pos: 0 })[0];
+    for (const [input, canonical] of [
+      ["fa 3f 80 00 00", "f9 3c 00"],
+      ["fb 3f f0 00 00 00 00 00 00", "f9 3c 00"],
+      ["f9 7c 01", "f9 7e 00"],
+      ["fa 7f c0 00 00", "f9 7e 00"],
+      ["fb 7f f8 00 00 00 00 00 01", "f9 7e 00"],
+      ["fb 80 00 00 00 00 00 00 00", "f9 80 00"],
+      ["fa 33 80 00 00", "f9 00 01"],
+      ["fa 7f 80 00 00", "f9 7c 00"],
+      ["fb 3f f1 99 99 a0 00 00 00", "fa 3f 8c cc cd"],
+      ["fb 3f b9 99 99 99 99 99 9a", "fb 3f b9 99 99 99 99 99 9a"],
+      ["82 fa 3f 80 00 00 18 01", "82 f9 3c 00 01"],
+      ["a1 19 00 01 f9 7c 01", "a1 01 f9 7e 00"],
+      ["f8 20", "f8 20"],
+    ] as const) {
+      expect(key(input), input).toBe(`raw:${[...hexToBytes(canonical)].join(",")}`);
+    }
+    expect(key("18 01"), "an integer key is its value").toBe(key("01"));
+  });
+});
 
 describe("header vectors", () => {
   for (const { ctx, c } of cases("headers")) {
@@ -444,6 +815,44 @@ describe("diagnostic notation parser", () => {
     expect(refs(d)).toEqual(["session"]);
     expect(patternCount(d)).toBe(3);
     expect(() => encode(d)).toThrow();
+  });
+  it("parses simple values", () => {
+    expect(parse("simple(16)")).toEqual({ kind: "simple", value: 16 });
+    expect(parse("[simple(255)]")).toEqual({ kind: "array", items: [{ kind: "simple", value: 255 }] });
+    expect(() => parse("simple(256)")).toThrow();
+    expect(() => parse("simple()")).toThrow();
+    expect(() => parse("simple(1")).toThrow();
+    expect([...encode(parse("simple(16)"))]).toEqual([0xf0]);
+    expect([...encode(parse("simple(32)"))]).toEqual([0xf8, 0x20]);
+    expect(same(parse("simple(16)"), parse("simple(17)"))).toBe(false);
+  });
+  it.each(["simple(0)", "simple(19)", "simple(32)", "simple(255)", "undefined"])("round-trips %s", (text) => {
+    const d = parse(text);
+    expect(same(decode(encode(d)), d)).toBe(true);
+  });
+  it.each(["simple(24)", "simple(31)"])("refuses the reserved %s", (text) => {
+    expect(() => parse(text)).toThrow("reserved");
+  });
+  it.each([20, 23, 24, 31])("refuses to write simple(%i), which has another form or none", (value) => {
+    expect(() => encode({ kind: "simple", value })).toThrow(`simple(${value}) has no cbor form`);
+    expect(() => encode({ kind: "array", items: [{ kind: "simple", value }] })).toThrow(`simple(${value})`);
+  });
+  it.each([
+    [0xf8, 0x00],
+    [0xf8, 0x1f],
+    [0xfc],
+    [0xfe],
+  ])("refuses to decode the simple value bytes %j", (...bytes) => {
+    expect(() => decode(Uint8Array.from(bytes))).toThrow();
+  });
+  it("parses undefined", () => {
+    expect(parse("undefined")).toEqual({ kind: "undefined" });
+    expect(parse('{"a": undefined}')).toEqual({
+      kind: "map",
+      entries: [[{ kind: "text", value: "a" }, { kind: "undefined" }]],
+      open: false,
+    });
+    expect([...encode(parse("undefined"))]).toEqual([0xf7]);
   });
   it("rejects trailing input", () => {
     expect(() => parse("1 2")).toThrow();

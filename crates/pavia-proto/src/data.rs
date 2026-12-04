@@ -40,16 +40,17 @@ impl Default for DataLimits {
 
 impl DataLimits {
   /// The limits a peer decodes data sections with. HELLO and WELCOME carry no depth limit, so
-  /// every peer is assumed to take the protocol default (§5.4.1, §16), and a value sent to it is
-  /// checked against these.
+  /// every peer is assumed to take the protocol default (§5.4.1, §16), and [`encode`] and
+  /// [`check`] check every value against these.
   #[must_use]
   pub fn peer() -> Self {
     Self::default()
   }
 
   /// Whether a decoder with these limits accepts `value`: it nests at most `max_depth` deep and no
-  /// path from its root holds more than `max_depth` tags, the rules [`decode`] applies. An encoder
-  /// checks this to refuse a value that every receiver would refuse.
+  /// path from its root holds more than `max_depth` tags, the rules [`decode`] applies. [`encode`]
+  /// and [`check`] refuse every value [`peer`](Self::peer) does not admit, in the walk that checks
+  /// the value's form, so an encoder needs no separate call to this.
   #[must_use]
   pub fn admits(&self, value: &Value) -> bool {
     self.admits_under(value, 0, 0)
@@ -153,8 +154,9 @@ pub enum DecodeError {
   /// A `json` data section that is not valid UTF-8 (§12.3).
   #[error("json data section is not valid UTF-8")]
   InvalidUtf8,
-  /// A `json` object with the same key twice (§12.3).
-  #[error("json object has a duplicate key")]
+  /// A `json` object with the same key twice, or a `cbor` map with two keys of the same value or
+  /// encoding, at any depth (§12.3, RFC 8949 §5.6).
+  #[error("data section has a duplicate map key")]
   DuplicateKey,
 }
 
@@ -169,11 +171,15 @@ pub enum EncodeError {
   /// text or repeat, NaN or infinities.
   #[error("value has no json form")]
   NotJson,
-  /// The value nests deeper than the peer's limits admit, [`DataLimits::peer`] (§12.3), so the
-  /// peer would refuse it, or, from [`encode`] and [`check`], deeper than [`DEPTH_CEILING`] in
-  /// arrays and maps or in tags on a path, which no decoder reads.
+  /// The value nests deeper than 16 in arrays and maps, or holds more than 16 tags on a path: past
+  /// [`DataLimits::peer`], the depth every receiver accepts, so a receiver may refuse it (§12.3).
+  /// In `json` a tag has no form at all, so only arrays and maps count there.
   #[error("value nests deeper than the peer accepts")]
   TooDeep,
+  /// A `cbor` map with two keys of the same encoding (§12.3, RFC 8949 §5.6). `json` reports a
+  /// repeated key as [`NotJson`](Self::NotJson).
+  #[error("map has the same key twice")]
+  DuplicateKey,
 }
 
 /// Decodes one data section in `codec`, within `limits`.
@@ -189,53 +195,43 @@ pub fn decode(data: &[u8], codec: Codec, limits: &DataLimits) -> Result<Value, D
   }
 }
 
-/// Whether `value` has a form in `codec`, as [`encode`] would find it, without writing anything.
+/// Whether `value`, inside `parent` arrays and maps and with no tag above it, has a form in `codec`
+/// and nests within the depth every receiver accepts, without writing anything. With `parent` 0
+/// this is the check [`encode`] makes; a caller that builds a larger value around `value` passes
+/// the arrays and maps it will sit in, so the check bounds the whole before the value is copied
+/// into it.
 ///
 /// # Errors
 ///
-/// The errors of [`encode`].
-pub fn check(value: &Value, codec: Codec) -> Result<(), EncodeError> {
+/// The errors of [`encode`], and [`EncodeError::TooDeep`] for any `value`, a scalar included, when
+/// `parent` is past 16: the whole it will sit in already nests deeper than a receiver accepts.
+pub fn check(value: &Value, codec: Codec, parent: usize) -> Result<(), EncodeError> {
+  let max_depth = DataLimits::peer().max_depth;
+  if parent > max_depth {
+    return Err(EncodeError::TooDeep);
+  }
   match codec {
-    Codec::Cbor => cbor::check(value, DEPTH_CEILING),
-    Codec::Json => json::check(value, DEPTH_CEILING),
+    Codec::Cbor => cbor::check(value, max_depth, parent),
+    Codec::Json => json::check(value, max_depth, parent),
   }
 }
 
-/// Encodes `value` as a data section in `codec`. A value nested deeper than [`DEPTH_CEILING`], in
-/// arrays and maps or in tags on a path, is refused by the walk that checks the value has a form,
-/// which stops at the first level past the bound, before anything is written, so encoding never
-/// recurses past it. A caller that sends to a peer uses [`encode_within`] with the peer's limits
-/// ([`DataLimits::peer`]) instead, which checks the tighter bound in the same walk.
+/// Encodes `value` as a data section in `codec`, for any receiver: a value nested deeper than
+/// [`DataLimits::peer`], 16, in arrays and maps, or with more tags than that on a path, is refused,
+/// since a receiver may refuse it (§12.3), whatever depth this side accepts for its own reads. The
+/// depth is counted in the walk that checks the value has a form, which stops at the first level
+/// past it, before anything is written, so encoding never recurses deeper.
 ///
 /// # Errors
 ///
-/// Returns [`EncodeError::TooDeep`] for a value past [`DEPTH_CEILING`],
-/// [`EncodeError::ReservedSimpleValue`] for a simple value from 20 to 31, and
-/// [`EncodeError::NotJson`] for a `json` value with no JSON form. The errors come in walk order: a
-/// value past the ceiling that has a form problem met earlier in the walk gets that error instead
-/// of `TooDeep`. It is refused either way, and nothing is written to `out` in any case.
+/// Returns [`EncodeError::TooDeep`] for a value nested past 16,
+/// [`EncodeError::ReservedSimpleValue`] for a simple value from 20 to 31,
+/// [`EncodeError::DuplicateKey`] for a `cbor` map with two keys of one encoding, and
+/// [`EncodeError::NotJson`] for a `json` value with no JSON form. A value with more than one of
+/// these problems is refused with one of them, and which one is not specified (§12.3). Nothing is
+/// written to `out` in any case.
 pub fn encode(value: &Value, codec: Codec, out: &mut impl BufMut) -> Result<(), EncodeError> {
-  encode_within(
-    value,
-    codec,
-    &DataLimits {
-      max_depth: DEPTH_CEILING,
-    },
-    out,
-  )
-}
-
-/// Encodes `value` as a data section in `codec` for a receiver that decodes with `limits`, refusing
-/// a value those limits do not admit ([`DataLimits::admits`], which never applies more than
-/// [`DEPTH_CEILING`]). The depth is counted in the walk that checks the value has a form, before
-/// anything is written, so one walk covers the form, the receiver's limits and the ceiling.
-///
-/// # Errors
-///
-/// Returns [`EncodeError::TooDeep`] for a value `limits` do not admit, and the other errors of
-/// [`encode`]. Nothing is written to `out` in any case.
-pub fn encode_within(value: &Value, codec: Codec, limits: &DataLimits, out: &mut impl BufMut) -> Result<(), EncodeError> {
-  let max_depth = capped(limits.max_depth);
+  let max_depth = DataLimits::peer().max_depth;
   match codec {
     Codec::Cbor => cbor::encode(value, max_depth, out),
     Codec::Json => json::encode(value, max_depth, out),
