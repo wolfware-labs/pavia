@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - "spec/**"
+      - ".github/workflows/spec-guard.yml"
+      - "scripts/spec-guard.sh"
 
 permissions:
   contents: read
