@@ -789,6 +789,10 @@ describe("diagnostic notation parser", () => {
   it.each(["simple(24)", "simple(31)"])("refuses the reserved %s", (text) => {
     expect(() => parse(text)).toThrow("reserved");
   });
+  it.each([20, 23, 24, 31])("refuses to write simple(%i), which has another form or none", (value) => {
+    expect(() => encode({ kind: "simple", value })).toThrow(`simple(${value}) has no cbor form`);
+    expect(() => encode({ kind: "array", items: [{ kind: "simple", value }] })).toThrow(`simple(${value})`);
+  });
   it.each([
     [0xf8, 0x00],
     [0xf8, 0x1f],
