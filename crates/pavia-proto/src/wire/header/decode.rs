@@ -148,7 +148,7 @@ fn walk_map<'a, A: Absorb>(
     absorber.absorb(Token::Map);
     let mut digests = Vec::with_capacity(entries.capacity());
     for _ in 0..length {
-      let kind = check_type(decoder)?;
+      let kind = next_type(decoder)?;
       let key = if plain_key_type(kind) {
         digests.push(0);
         walk_of(decoder, kind, current_depth, max_depth, absorber)?
@@ -170,7 +170,7 @@ fn walk_map<'a, A: Absorb>(
     return Ok(entries);
   }
   for _ in 0..length {
-    let kind = check_type(decoder)?;
+    let kind = next_type(decoder)?;
     if !plain_key_type(kind) && length != 1 {
       return walk_map_with_composite_keys(decoder, kind, current_depth, max_depth, length, entries);
     }
@@ -214,7 +214,7 @@ fn walk_map_with_composite_keys<'a>(
     if entries.len() as u64 == length {
       break;
     }
-    kind = check_type(decoder)?;
+    kind = next_type(decoder)?;
   }
   if repeats_a_key_of(&entries, &digests) {
     return Err(DecodeError::DuplicateKey);
@@ -280,11 +280,11 @@ fn walk_value<'a, A: Absorb>(
   max_depth: usize,
   absorber: &mut A,
 ) -> Result<Value<'a>, DecodeError> {
-  let kind = check_type(decoder)?;
+  let kind = next_type(decoder)?;
   walk_of(decoder, kind, current_depth, max_depth, absorber)
 }
 
-/// The item next in `decoder`, whose type `kind` was read and checked, fed into `absorber`.
+/// The item next in `decoder`, whose type `kind` was read, fed into `absorber`.
 fn walk_of<'a, A: Absorb>(
   decoder: &mut Decoder<'a>,
   kind: Type,
@@ -293,46 +293,75 @@ fn walk_of<'a, A: Absorb>(
   absorber: &mut A,
 ) -> Result<Value<'a>, DecodeError> {
   let malformed = |_| DecodeError::Malformed;
-  let value = match kind {
+  Ok(match kind {
     Type::U8 | Type::U16 | Type::U32 | Type::U64 | Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Int => {
       let integer = i128::from(decoder.int().map_err(malformed)?);
       match u64::try_from(integer) {
-        Ok(n) => Value::Unsigned(n),
-        Err(_) => Value::Negative(u64::try_from(-1 - integer).map_err(|_| DecodeError::Malformed)?),
+        Ok(n) => leaf(absorber, n, Token::Unsigned, Value::Unsigned),
+        Err(_) => {
+          let n = u64::try_from(-1 - integer).map_err(|_| DecodeError::Malformed)?;
+          leaf(absorber, n, Token::Negative, Value::Negative)
+        }
       }
     }
-    Type::Bytes => Value::Bytes(decoder.bytes().map_err(malformed)?),
-    Type::String => Value::Text(decoder.str().map_err(malformed)?),
+    Type::Bytes => leaf(absorber, decoder.bytes().map_err(malformed)?, Token::Bytes, Value::Bytes),
+    Type::String => leaf(absorber, decoder.str().map_err(malformed)?, Token::Text, Value::Text),
     Type::Array => return walk_array(decoder, next_depth(current_depth, max_depth)?, max_depth, absorber),
     Type::Map => return walk_map(decoder, next_depth(current_depth, max_depth)?, max_depth, absorber).map(Value::Map),
-    Type::Bool => Value::Bool(decoder.bool().map_err(malformed)?),
-    Type::Null => decoder.null().map(|()| Value::Null).map_err(malformed)?,
-    Type::Undefined => decoder.undefined().map(|()| Value::Undefined).map_err(malformed)?,
-    Type::Simple => Value::Simple(decoder.simple().map_err(malformed)?),
-    Type::F16 => Value::Float(f64::from(decoder.f16().map_err(malformed)?)),
-    Type::F32 => Value::Float(f64::from(decoder.f32().map_err(malformed)?)),
-    Type::F64 => Value::Float(decoder.f64().map_err(malformed)?),
-    _ => return Err(DecodeError::Malformed),
-  };
-  absorber.absorb(leaf(&value));
-  Ok(value)
+    Type::Bool => leaf(absorber, decoder.bool().map_err(malformed)?, Token::Bool, Value::Bool),
+    Type::Null => leaf(
+      absorber,
+      decoder.null().map_err(malformed)?,
+      |()| Token::Null,
+      |()| Value::Null,
+    ),
+    Type::Undefined => leaf(
+      absorber,
+      decoder.undefined().map_err(malformed)?,
+      |()| Token::Undefined,
+      |()| Value::Undefined,
+    ),
+    Type::Simple => leaf(absorber, simple(decoder)?, Token::Simple, Value::Simple),
+    Type::F16 => leaf(
+      absorber,
+      f64::from(decoder.f16().map_err(malformed)?),
+      Token::Float,
+      Value::Float,
+    ),
+    Type::F32 => leaf(
+      absorber,
+      f64::from(decoder.f32().map_err(malformed)?),
+      Token::Float,
+      Value::Float,
+    ),
+    Type::F64 => leaf(absorber, decoder.f64().map_err(malformed)?, Token::Float, Value::Float),
+    Type::BytesIndef | Type::StringIndef | Type::ArrayIndef | Type::MapIndef => return Err(DecodeError::IndefiniteLength),
+    Type::Tag => return Err(DecodeError::Tag),
+    Type::Break | Type::Unknown(_) => return Err(DecodeError::Malformed),
+  })
 }
 
-/// `value`, an item with no children, as a [`Token`].
+/// `value(x)`, an item with no children, after `absorber` took `token(x)`.
 #[inline(always)]
-fn leaf<'v>(value: &Value<'v>) -> Token<'v> {
-  match *value {
-    Value::Unsigned(n) => Token::Unsigned(n),
-    Value::Negative(n) => Token::Negative(n),
-    Value::Bytes(bytes) => Token::Bytes(bytes),
-    Value::Text(text) => Token::Text(text),
-    Value::Bool(b) => Token::Bool(b),
-    Value::Null => Token::Null,
-    Value::Undefined => Token::Undefined,
-    Value::Simple(n) => Token::Simple(n),
-    Value::Float(x) => Token::Float(x),
-    Value::Array(_) | Value::Map(_) => unreachable!("an array or a map is walked, not taken as a leaf"),
+fn leaf<'a, A: Absorb, T: Copy>(
+  absorber: &mut A,
+  x: T,
+  token: impl FnOnce(T) -> Token<'a>,
+  value: impl FnOnce(T) -> Value<'a>,
+) -> Value<'a> {
+  absorber.absorb(token(x));
+  value(x)
+}
+
+/// The simple value next in `decoder`, refusing the two-byte encodings of the values below 32.
+fn simple(decoder: &mut Decoder) -> Result<u8, DecodeError> {
+  if matches!(
+    decoder.input().get(decoder.position()..),
+    Some([0xF8]) | Some([0xF8, 0x00..0x20, ..])
+  ) {
+    return Err(DecodeError::Malformed);
   }
+  decoder.simple().map_err(|_| DecodeError::Malformed)
 }
 
 fn walk_array<'a, A: Absorb>(
@@ -359,21 +388,8 @@ fn capacity_hint(decoder: &Decoder, length: u64) -> usize {
   usize::try_from(length).map_or(remaining, |length| length.min(remaining))
 }
 
-fn check_type(decoder: &mut Decoder) -> Result<Type, DecodeError> {
-  match decoder.datatype().map_err(|_| DecodeError::Malformed)? {
-    Type::BytesIndef | Type::StringIndef | Type::ArrayIndef | Type::MapIndef => Err(DecodeError::IndefiniteLength),
-    Type::Tag => Err(DecodeError::Tag),
-    Type::Simple
-      if matches!(
-        decoder.input().get(decoder.position()..),
-        Some([0xF8]) | Some([0xF8, 0x00..0x20, ..])
-      ) =>
-    {
-      Err(DecodeError::Malformed)
-    }
-    Type::Break | Type::Unknown(_) => Err(DecodeError::Malformed),
-    t => Ok(t),
-  }
+fn next_type(decoder: &mut Decoder) -> Result<Type, DecodeError> {
+  decoder.datatype().map_err(|_| DecodeError::Malformed)
 }
 
 fn next_depth(current_depth: usize, max_depth: usize) -> Result<usize, DecodeError> {
@@ -1054,6 +1070,17 @@ mod tests {
     let content = header_with_unknown_key_value(&[0xf8]);
     let result = decode(&content, &HeaderLimits::default());
     assert_matches!(result, Err(DecodeError::Malformed));
+  }
+
+  #[test]
+  fn rejects_a_break_in_place_of_a_key_or_a_value() {
+    for content in [header_with_unknown_key_value(&[0xff]), vec![0xa1, 0xff, 0x01]] {
+      assert_matches!(
+        decode(&content, &HeaderLimits::default()),
+        Err(DecodeError::Malformed),
+        "{content:02x?}"
+      );
+    }
   }
 
   #[test]
