@@ -62,6 +62,37 @@ fn tree() -> (Type, Types) {
   (Type::List(Box::new(reference("Tree"))), types)
 }
 
+fn chains() -> Types {
+  Types::from([
+    (
+      "Link".into(),
+      Definition::Enum(Enum::new(vec![Variant::unit("End"), Variant::new("Next", reference("Link"))])),
+    ),
+    ("ByName".into(), Definition::Alias(Type::Map(Box::new(reference("ByName"))))),
+    ("Pair".into(), Definition::Alias(Type::Tuple(vec![reference("Pair")]))),
+    ("Items".into(), Definition::Alias(Type::List(Box::new(reference("Items"))))),
+  ])
+}
+
+fn nested_in_each_container(levels: usize) -> [(Type, Value, &'static str); 4] {
+  let nest = |ty: fn(Type) -> Type, item: fn(Value) -> Value| {
+    (
+      (0..levels).fold(primitive(Primitive::U8), |inner, _| ty(inner)),
+      (0..levels).fold(Value::Unsigned(1), |inner, _| item(inner)),
+    )
+  };
+  let (list, in_lists) = nest(|ty| Type::List(Box::new(ty)), |item| Value::Array(vec![item]));
+  let (tuple, in_tuples) = nest(|ty| Type::Tuple(vec![ty]), |item| Value::Array(vec![item]));
+  let (by_name, in_maps) = nest(|ty| Type::Map(Box::new(ty)), |item| Value::Map(vec![(text("a"), item)]));
+  let links = (0..levels).fold(text("End"), |item, _| Value::Map(vec![(text("Next"), item)]));
+  [
+    (list, in_lists, "[0]"),
+    (tuple, in_tuples, "[0]"),
+    (by_name, in_maps, "[\"a\"]"),
+    (reference("Link"), links, ".Next"),
+  ]
+}
+
 fn problem_of(ty: &Type, value: &Value, codec: Codec) -> (String, Problem) {
   let error = encode(ty, &types(), value, codec).unwrap_err();
   (error.at().to_owned(), error.problem().clone())
@@ -227,13 +258,17 @@ fn refuses_a_value_far_too_deep_on_a_small_stack() {
     .spawn(|| {
       let any = primitive(Primitive::Any);
       let list = Type::List(Box::new(primitive(Primitive::Any)));
-      let (tree, types) = tree();
+      let (tree, mut types) = tree();
+      types.extend(chains());
       let chain = tagged(10_000);
       let held = Value::Array(vec![tagged(10_000)]);
       let past = Value::Array(vec![arrays(16), tagged(10_000)]);
       let forest = (0..10_000).fold(Value::Array(vec![]), |kids, _| {
         Value::Array(vec![Value::Map(vec![(text("kids"), kids)])])
       });
+      let links = (0..10_000).fold(text("End"), |item, _| Value::Map(vec![(text("Next"), item)]));
+      let by_name = (0..10_000).fold(Value::Map(vec![]), |item, _| Value::Map(vec![(text("a"), item)]));
+      let in_arrays = arrays(10_000);
       let problem = |ty: &Type, value: &Value, codec: Codec| {
         let error = encode(ty, &types, value, codec).unwrap_err();
         (error.at().to_owned(), error.problem().clone())
@@ -247,17 +282,31 @@ fn refuses_a_value_far_too_deep_on_a_small_stack() {
         problem(&any, &past, Codec::Cbor),
         problem(&tree, &forest, Codec::Json),
         problem(&tree, &forest, Codec::Cbor),
+        problem(&reference("Link"), &links, Codec::Json),
+        problem(&reference("Link"), &links, Codec::Cbor),
+        problem(&reference("ByName"), &by_name, Codec::Json),
+        problem(&reference("ByName"), &by_name, Codec::Cbor),
+        problem(&reference("Pair"), &in_arrays, Codec::Json),
+        problem(&reference("Pair"), &in_arrays, Codec::Cbor),
+        problem(&reference("Items"), &in_arrays, Codec::Json),
+        problem(&reference("Items"), &in_arrays, Codec::Cbor),
       ];
       std::mem::forget(chain);
       std::mem::forget(held);
       std::mem::forget(past);
       std::mem::forget(forest);
+      std::mem::forget(links);
+      std::mem::forget(by_name);
+      std::mem::forget(in_arrays);
       problems
     })
     .unwrap()
     .join()
     .unwrap();
   let forest_at = format!("$[0]{}.kids", ".kids[0]".repeat(7));
+  let links_at = format!("${}", ".Next".repeat(16));
+  let by_name_at = format!("${}", "[\"a\"]".repeat(16));
+  let arrays_at = format!("${}", "[0]".repeat(16));
   assert_eq!(
     refused,
     [
@@ -269,6 +318,14 @@ fn refuses_a_value_far_too_deep_on_a_small_stack() {
       ("$".into(), Problem::TooDeep),
       (forest_at.clone(), Problem::TooDeep),
       (forest_at, Problem::TooDeep),
+      (links_at.clone(), Problem::TooDeep),
+      (links_at, Problem::TooDeep),
+      (by_name_at.clone(), Problem::TooDeep),
+      (by_name_at, Problem::TooDeep),
+      (arrays_at.clone(), Problem::TooDeep),
+      (arrays_at.clone(), Problem::TooDeep),
+      (arrays_at.clone(), Problem::TooDeep),
+      (arrays_at, Problem::TooDeep),
     ]
   );
 }
@@ -566,6 +623,21 @@ fn refuses_to_encode_a_value_deeper_than_sixteen_whatever_this_side_reads() {
     let alone = Value::Array(vec![arrays.clone()]);
     let error = encode(&primitive(Primitive::Any), &tree, &alone, codec).unwrap_err();
     assert_eq!((error.at(), error.problem()), ("$", &Problem::TooDeep), "{codec:?}");
+  }
+  let chains = chains();
+  for codec in [Codec::Cbor, Codec::Json] {
+    for (ty, value, step) in nested_in_each_container(16) {
+      assert!(encode(&ty, &chains, &value, codec).is_ok(), "16 through {step} {codec:?}");
+    }
+    for (ty, value, step) in nested_in_each_container(17) {
+      let error = encode(&ty, &chains, &value, codec).unwrap_err();
+      let at = format!("${}", step.repeat(16));
+      assert_eq!(
+        (error.at(), error.problem()),
+        (at.as_str(), &Problem::TooDeep),
+        "17 through {step} {codec:?}"
+      );
+    }
   }
 }
 
