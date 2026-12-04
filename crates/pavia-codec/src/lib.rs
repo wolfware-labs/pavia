@@ -59,8 +59,10 @@ const UUID_TAG: u64 = 37;
 /// that one-level slack reaches the walk and the codec's check, which report the first problem in
 /// walk order: in `cbor`, an `any` value `[simple(25), <16 nested arrays>]` gives
 /// `Problem::Encode(ReservedSimpleValue)`, while `[<16 nested arrays>, simple(25)]` gives
-/// `TooDeep`, as does any value two or more levels past. The walk never makes an item deeper, so
-/// the encoded value is checked against 16 exactly, and `TooDeep` is always reported at `$`.
+/// `TooDeep`, as does any value two or more levels past. In `json` a tag has no form, so an `any`
+/// value of 17 tags gives `Problem::Encode(NotJson)` at its first tag. The walk never makes an
+/// item deeper, so the encoded value is checked against 16 exactly, and `TooDeep` is always
+/// reported at `$`.
 pub fn encode(ty: &Type, types: &Types, value: &Value, codec: Codec) -> Result<Vec<u8>, TypedError> {
   let slack = DataLimits {
     max_depth: DataLimits::peer().max_depth + 1,

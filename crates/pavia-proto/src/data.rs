@@ -172,6 +172,8 @@ pub enum EncodeError {
   NotJson,
   /// The value nests deeper than 16 in arrays and maps, or holds more than 16 tags on a path: past
   /// [`DataLimits::peer`], the depth every receiver accepts, so a receiver may refuse it (§12.3).
+  /// In `json` a tag is [`NotJson`](Self::NotJson) however many follow it, since the walk stops at
+  /// the first one.
   #[error("value nests deeper than the peer accepts")]
   TooDeep,
   /// A `cbor` map with two keys of the same encoding (§12.3, RFC 8949 §5.6). `json` reports a
@@ -220,7 +222,8 @@ pub fn check(value: &Value, codec: Codec) -> Result<(), EncodeError> {
 /// [`EncodeError::DuplicateKey`] for a `cbor` map with two keys of one encoding, and
 /// [`EncodeError::NotJson`] for a `json` value with no JSON form. The errors come in walk order: a
 /// value too deep that has a form problem met earlier in the walk gets that error instead of
-/// `TooDeep`. It is refused either way, and nothing is written to `out` in any case.
+/// `TooDeep`, so in `json` a chain of tags is `NotJson` at its first tag. It is refused either way,
+/// and nothing is written to `out` in any case.
 pub fn encode(value: &Value, codec: Codec, out: &mut impl BufMut) -> Result<(), EncodeError> {
   let max_depth = DataLimits::peer().max_depth;
   match codec {

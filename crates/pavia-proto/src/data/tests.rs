@@ -892,6 +892,30 @@ fn encodes_and_checks_against_sixteen_whatever_a_receiver_takes() {
     assert_eq!(out, [1, 2, 3], "{name}");
     assert_eq!(check(&past, Codec::Cbor), Err(EncodeError::TooDeep), "{name}");
   }
+  for tags in [tagged(16, Value::Null), tagged(17, Value::Null)] {
+    assert_eq!(check(&tags, Codec::Json), Err(EncodeError::NotJson), "{tags:?}");
+    let mut out = vec![1, 2, 3];
+    assert_eq!(encode(&tags, Codec::Json, &mut out), Err(EncodeError::NotJson), "{tags:?}");
+    assert_eq!(out, [1, 2, 3], "{tags:?}");
+  }
+}
+
+#[test]
+fn finds_no_json_form_at_a_tag_whatever_it_holds() {
+  let arrays = |depth: usize, item: Value| (0..depth).fold(item, |item, _| Value::Array(vec![item]));
+  for value in [
+    tagged(1, Value::Null),
+    arrays(16, tagged(1, Value::Null)),
+    arrays(16, tagged(1, arrays(1, Value::Null))),
+    tagged(1, arrays(17, Value::Null)),
+  ] {
+    assert_eq!(check(&value, Codec::Json), Err(EncodeError::NotJson), "{value:?}");
+    assert_eq!(
+      encode(&value, Codec::Json, &mut Vec::new()),
+      Err(EncodeError::NotJson),
+      "{value:?}"
+    );
+  }
 }
 
 #[test]

@@ -186,6 +186,19 @@ fn refuses_scalars_outside_their_type() {
 }
 
 #[test]
+fn refuses_a_json_any_at_its_first_tag_within_the_one_level_slack() {
+  let any = Type::from(Primitive::Any);
+  for tags in [1, 16, 17] {
+    let value = (0..tags).fold(Value::Unsigned(0), |item, _| Value::Tag(1, Box::new(item)));
+    assert_eq!(
+      problem_of(&any, &value, Codec::Json),
+      ("$".into(), Problem::Encode(EncodeError::NotJson)),
+      "{tags} tags"
+    );
+  }
+}
+
+#[test]
 fn passes_any_through_and_refuses_it_where_the_codec_has_no_form() {
   let any = Type::from(Primitive::Any);
   let tagged = Value::Map(vec![(Value::Unsigned(1), Value::Tag(2, Box::new(Value::Bytes(vec![1]))))]);
