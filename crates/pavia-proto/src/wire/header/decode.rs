@@ -740,11 +740,11 @@ mod tests {
     }
   }
 
-  fn under_key_99(value: Value<'static>) -> (Value<'static>, Vec<u8>) {
-    let header = Value::Map(vec![(Value::Unsigned(99), value)]);
+  fn under_key_99(value: Value<'static>) -> (Entries<'static>, Vec<u8>) {
+    let entries = vec![(Value::Unsigned(99), value)];
     let mut bytes = Vec::new();
-    write_in_order(&header, &mut Out(&mut bytes));
-    (header, bytes)
+    write_in_order(&Value::Map(entries.clone()), &mut Out(&mut bytes));
+    (entries, bytes)
   }
 
   #[test]
@@ -760,15 +760,12 @@ mod tests {
     let mut counts = Vec::new();
     let mut expected = Vec::new();
     for (name, value) in shapes {
-      let (header, bytes) = under_key_99(value);
+      let (entries, bytes) = under_key_99(value);
       assert!(bytes.len() <= max_size, "{name}: {} bytes", bytes.len());
       ABSORBED.set(0);
       EXACT_CHECKS.set(0);
       let decoded = decode(&bytes, &HeaderLimits::default());
       counts.push((name, bytes.len(), ABSORBED.get(), EXACT_CHECKS.get()));
-      let Value::Map(entries) = header else {
-        unreachable!("a header is a map");
-      };
       assert_eq!(decoded.unwrap(), Some(entries.clone()), "{name}");
       let in_key = items_in_key_position(&Value::Map(entries));
       expected.push((name, bytes.len(), in_key, 0));
@@ -779,7 +776,7 @@ mod tests {
 
   #[test]
   fn hashes_nothing_for_maps_of_plain_keys() {
-    let (header, bytes) = under_key_99(Value::Map(vec![
+    let (entries, bytes) = under_key_99(Value::Map(vec![
       (
         Value::Text("a"),
         Value::Map(vec![(Value::Unsigned(1), Value::Array(residues(8)))]),
@@ -790,9 +787,6 @@ mod tests {
     ABSORBED.set(0);
     EXACT_CHECKS.set(0);
     let decoded = decode(&bytes, &HeaderLimits::default());
-    let Value::Map(entries) = header else {
-      unreachable!("a header is a map");
-    };
     assert_eq!((decoded.unwrap(), ABSORBED.get(), EXACT_CHECKS.get()), (Some(entries), 0, 0));
   }
 
@@ -806,13 +800,10 @@ mod tests {
       ("large", lone, 0),
       ("a key", pair, in_pair),
     ] {
-      let (header, bytes) = under_key_99(value);
+      let (entries, bytes) = under_key_99(value);
       ABSORBED.set(0);
       EXACT_CHECKS.set(0);
       let decoded = decode(&bytes, &HeaderLimits::default());
-      let Value::Map(entries) = header else {
-        unreachable!("a header is a map");
-      };
       assert_eq!(decoded.unwrap(), Some(entries), "{name}");
       assert_eq!((name, ABSORBED.get(), EXACT_CHECKS.get()), (name, absorbed, 0));
     }
@@ -843,10 +834,7 @@ mod tests {
         ),
       ];
       for (shape, distinct, twice) in shapes {
-        let (header, bytes) = under_key_99(distinct);
-        let Value::Map(entries) = header else {
-          unreachable!("a header is a map");
-        };
+        let (entries, bytes) = under_key_99(distinct);
         assert_eq!(
           decode(&bytes, &HeaderLimits::default()).unwrap(),
           Some(entries),

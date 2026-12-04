@@ -115,29 +115,23 @@ fn leaves(key: &Shape) -> usize {
 
 fn nudge(key: &mut Shape, skip: &mut usize) -> bool {
   match key {
-    Shape::Array(items) => items.iter_mut().any(|item| nudge(item, skip)),
-    Shape::Map(entries) => entries.iter_mut().any(|(key, value)| nudge(key, skip) || nudge(value, skip)),
-    Shape::Tag(_, item) => nudge(item, skip),
+    Shape::Array(items) => return items.iter_mut().any(|item| nudge(item, skip)),
+    Shape::Map(entries) => return entries.iter_mut().any(|(key, value)| nudge(key, skip) || nudge(value, skip)),
+    Shape::Tag(_, item) => return nudge(item, skip),
     _ if *skip > 0 => {
       *skip -= 1;
-      false
+      return false;
     }
-    leaf => {
-      *leaf = match &*leaf {
-        Shape::Unsigned(n) => Shape::Unsigned(*n ^ 1),
-        Shape::Negative(n) => Shape::Negative(*n ^ 1),
-        Shape::Float(x) => Shape::Float(-*x),
-        Shape::Text(text) => Shape::Text(format!("{text}a")),
-        Shape::Bytes(bytes) => Shape::Bytes([bytes.as_slice(), &[0]].concat()),
-        Shape::Bool(b) => Shape::Bool(!*b),
-        Shape::Null => Shape::Undefined,
-        Shape::Undefined => Shape::Null,
-        Shape::Simple(n) => Shape::Simple(*n ^ 1),
-        composite => composite.clone(),
-      };
-      true
-    }
+    Shape::Unsigned(n) | Shape::Negative(n) => *n ^= 1,
+    Shape::Float(x) => *x = -*x,
+    Shape::Text(text) => text.push('a'),
+    Shape::Bytes(bytes) => bytes.push(0),
+    Shape::Bool(b) => *b = !*b,
+    Shape::Null => *key = Shape::Undefined,
+    Shape::Undefined => *key = Shape::Null,
+    Shape::Simple(n) => *n ^= 1,
   }
+  true
 }
 
 /// `key` in the encoding `seed` picks, or, with no seed, in the shortest definite one, as the
