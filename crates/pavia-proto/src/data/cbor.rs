@@ -530,7 +530,8 @@ fn repeats_a_key_of(entries: &[(Value, Value)], digests: &[u64]) -> bool {
   })
 }
 
-fn written(value: &Value) -> Vec<u8> {
+/// `value` in `cbor` as [`encode`] writes it, but unchecked and at any depth.
+pub(super) fn written(value: &Value) -> Vec<u8> {
   let mut out = Vec::new();
   write(value, &mut Out(&mut out));
   out

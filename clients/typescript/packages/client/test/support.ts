@@ -1,6 +1,8 @@
 import { type Diag, hexToBytes, parse } from "@pavia/vectors/diag";
 import { files } from "@pavia/vectors/files";
 import { expect } from "vitest";
+import { ByteWriter } from "../src/bytes.js";
+import { writeCborItem } from "../src/cbor.js";
 import {
   type CborItem,
   type CborMap,
@@ -173,6 +175,16 @@ export function mulberry32(seed: number): () => number {
 }
 
 const NULL: CborItem = { kind: "null" };
+
+/**
+ * `item` in `cbor` as `encodeData` writes an `any` value, but at any depth, so a test or bench can
+ * build the bytes of a value past the 16 encoders check against.
+ */
+export function written(item: CborItem): Uint8Array {
+  const out = new ByteWriter();
+  writeCborItem(out, item);
+  return out.finish();
+}
 
 /** `count` unsigned integers, item `i` holding `i % 24`, each one byte in `cbor`. */
 export function residues(count: number): CborItem[] {

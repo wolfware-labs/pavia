@@ -9,10 +9,8 @@
  * machine, not as absolute timings.
  */
 import { test } from "vitest";
-import { ByteWriter } from "../src/bytes.js";
-import { writeCborItem } from "../src/cbor.js";
 import { type CborItem, DEFAULT_DATA_LIMITS, decodeData, encodeData, type Types } from "../src/index.js";
-import { chainedKey, ladderKey, nearDuplicateKeys, residues, treeKey } from "../test/support.js";
+import { chainedKey, ladderKey, nearDuplicateKeys, residues, treeKey, written } from "../test/support.js";
 
 const TYPES: Types = {};
 
@@ -306,13 +304,6 @@ const KEY_SHAPES: readonly {
     encodes: false,
   },
 ];
-
-/** `value` in `cbor` as {@link encodeData} writes it, but at any depth. */
-function written(value: CborItem): Uint8Array {
-  const out = new ByteWriter();
-  writeCborItem(out, value);
-  return out.finish();
-}
 
 for (const { name, value, length, maxDepth, encodes } of KEY_SHAPES) {
   const limits = { maxDepth };

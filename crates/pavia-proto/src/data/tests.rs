@@ -918,41 +918,8 @@ fn caps_a_larger_max_depth_at_the_ceiling() {
   assert_eq!(DEPTH_CEILING, crate::session::Config::DEPTH_CEILING);
 }
 
-/// `value` in `cbor` as [`encode`] writes it, but at any depth, so a test can build the bytes of a
-/// value past the 16 encoders check against: null, unsigned integers, text, arrays, maps and tags.
-fn written_at_any_depth(value: &Value, out: &mut impl Sink) {
-  match value {
-    Value::Null => out.null(),
-    Value::Unsigned(n) => out.uint(*n),
-    Value::Text(text) => out.text(text),
-    Value::Array(items) => {
-      out.array(items.len() as u64);
-      for item in items {
-        written_at_any_depth(item, out);
-      }
-    }
-    Value::Map(entries) => {
-      out.map(entries.len() as u64);
-      for (key, item) in entries {
-        written_at_any_depth(key, out);
-        written_at_any_depth(item, out);
-      }
-    }
-    Value::Tag(tag, item) => {
-      out.head(6, *tag);
-      written_at_any_depth(item, out);
-    }
-    other => panic!("written_at_any_depth takes no {other:?}"),
-  }
-}
-
 #[test]
 fn counts_the_tags_along_a_path_against_the_depth_limit() {
-  let encoded = |value: &Value| {
-    let mut out = Vec::new();
-    written_at_any_depth(value, &mut Out(&mut out));
-    out
-  };
   let cases = [
     (tagged(MAX_DEPTH, Value::Unsigned(0)), true),
     (tagged(MAX_DEPTH + 1, Value::Unsigned(0)), false),
@@ -978,7 +945,7 @@ fn counts_the_tags_along_a_path_against_the_depth_limit() {
     ),
   ];
   for (index, (value, accepted)) in cases.into_iter().enumerate() {
-    let written = encoded(&value);
+    let written = super::cbor::written(&value);
     let mut out = Vec::new();
     let encodes = encode(&value, Codec::Cbor, &mut out);
     let decoded = decode(&written, Codec::Cbor);

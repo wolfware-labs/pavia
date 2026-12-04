@@ -76,13 +76,13 @@ export interface HeaderLimits {
 }
 
 /**
- * The deepest nesting, and the most tags on a path, that the codecs take whatever a limit asks for,
+ * The deepest nesting, and the most tags on a path, that the decoders take whatever a limit asks for,
  * as `pavia-proto` caps them.
  */
 export const DEPTH_CEILING = 127;
 
 /**
- * `maxDepth` capped at {@link DEPTH_CEILING}, the depth the codecs apply.
+ * `maxDepth` capped at {@link DEPTH_CEILING}, the depth a decoder applies.
  *
  * @throws RangeError when `maxDepth` is not a non-negative integer.
  */

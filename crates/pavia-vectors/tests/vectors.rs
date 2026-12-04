@@ -285,21 +285,12 @@ fn write_holding_simple(d: &Diag, out: &mut Vec<u8>) {
   }
 }
 
-/// The argument of the item head at `pos` in `bytes` and the position after the head; 0 for an
-/// indefinite length.
+/// The argument of the item head at `pos` in `bytes`, as [`cbor_head`] reads it, and the position
+/// after the head; 0 for an indefinite length.
 fn head_argument(bytes: &[u8], pos: usize) -> (u64, usize) {
-  let width = match bytes[pos] & 0x1f {
-    info @ 0..=23 => return (u64::from(info), pos + 1),
-    24 => 1,
-    25 => 2,
-    26 => 4,
-    27 => 8,
-    _ => return (0, pos + 1),
-  };
-  let argument = bytes[pos + 1..pos + 1 + width]
-    .iter()
-    .fold(0, |n, byte| (n << 8) | u64::from(*byte));
-  (argument, pos + 1 + width)
+  let mut at = pos;
+  let (_, _, argument) = cbor_head(bytes, &mut at).unwrap_or_else(|e| panic!("head at {pos}: {e}"));
+  (argument, at)
 }
 
 /// Where each item inside the array, map or tag at `pos` starts, in any valid encoding, indefinite

@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { ByteWriter } from "../src/bytes.js";
-import { CHAR_CODE_BYTES, KeyTokens, writeCborItem } from "../src/cbor.js";
+import { CHAR_CODE_BYTES, KeyTokens } from "../src/cbor.js";
 import {
   type CborItem,
   DataError,
+  DEFAULT_DATA_LIMITS,
   decodeData,
   decodeHeader,
   encodeData,
@@ -22,6 +22,7 @@ import {
   protocolError,
   residues,
   treeKey,
+  written,
 } from "./support.js";
 
 const TYPES: Types = {};
@@ -29,12 +30,6 @@ const NULL: CborItem = { kind: "null" };
 
 function hex(bytes: Uint8Array): string {
   return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join(" ");
-}
-
-function written(item: CborItem): string {
-  const out = new ByteWriter();
-  writeCborItem(out, item);
-  return hex(out.finish());
 }
 
 function isPlainKey(item: CborItem): boolean {
@@ -120,10 +115,8 @@ describe("the work of the duplicate-key check", () => {
       const expected = itemsInKeys(value);
       expect(expected, name).toBeGreaterThan(0);
       let bytes: Uint8Array = new Uint8Array();
-      if (maxDepth > 16) {
-        const out = new ByteWriter();
-        writeCborItem(out, value);
-        bytes = out.finish();
+      if (maxDepth > DEFAULT_DATA_LIMITS.maxDepth) {
+        bytes = written(value);
         expect(encodeError(() => encodeData("any", TYPES, value, "cbor")).kind, `${name}: encode`).toBe("too_deep");
       } else {
         const encoded = counted(() => (bytes = encodeData("any", TYPES, value, "cbor")));
@@ -565,7 +558,7 @@ describe("the duplicate-key oracle", () => {
       const label = `seed ${seed}: ${first} and ${second}`;
       const a = decodeData("any", TYPES, hexToBytes(first), "cbor") as CborItem;
       const b = decodeData("any", TYPES, hexToBytes(second), "cbor") as CborItem;
-      const same = written(a) === written(b);
+      const same = hex(written(a)) === hex(written(b));
       outcomes[same ? "repeated" : "distinct"]++;
       const bytes = hexToBytes(`a2 ${first} 00 ${second} 01`);
       const map: CborItem = {
