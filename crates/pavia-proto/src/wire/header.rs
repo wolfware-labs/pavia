@@ -57,7 +57,7 @@ mod write;
 pub use self::decode::DEPTH_CEILING;
 pub(crate) use self::decode::capped;
 #[cfg(test)]
-pub(crate) use self::keys::{ABSORBED, COLLIDING, EXACT_CHECKS, encodings as key_encodings};
+pub(crate) use self::keys::{ABSORBED, COLLIDING, EXACT_CHECKS, KEYS_BUILT, encodings as key_encodings};
 pub(crate) use self::keys::{Absorb, Key, KeyHasher, PAIRWISE_KEYS, Skip, Token, plain_key_type, repeats_a_key};
 pub use self::write::{Measure, Out, Sink};
 pub(crate) use self::write::{NEGATIVE, SIMPLE, TAG};

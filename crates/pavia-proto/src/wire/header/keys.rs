@@ -17,6 +17,8 @@ use minicbor::data::Type;
 
 #[cfg(test)]
 pub(crate) mod encodings;
+#[cfg(test)]
+mod tests;
 
 /// A map key as [`repeats_a_key`] compares it: an integer, text or a byte string by value, any
 /// other key by its digest from a [`KeyHasher`]. A [`Key::Digest`] never equals a key compared by
@@ -139,6 +141,10 @@ thread_local! {
   pub(crate) static EXACT_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
   /// Whether every [`KeyHasher`] gives one digest, so every pair of keys collides.
   pub(crate) static COLLIDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+  /// How many times the [`KeyHasher`]s hashed the bytes they gathered.
+  pub(crate) static HASHER_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+  /// How many [`Key`]s [`repeats_a_key`] took from its `key`.
+  pub(crate) static KEYS_BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The bits every NaN key is hashed as.
@@ -166,6 +172,8 @@ impl KeyHasher {
   }
 
   fn flush(&mut self) {
+    #[cfg(test)]
+    HASHER_WRITES.set(HASHER_WRITES.get() + 1);
     self.sip.write(&self.buffer[..self.filled]);
     self.filled = 0;
   }
@@ -174,6 +182,8 @@ impl KeyHasher {
     if self.filled + bytes.len() > BUFFER {
       self.flush();
       if bytes.len() > BUFFER {
+        #[cfg(test)]
+        HASHER_WRITES.set(HASHER_WRITES.get() + 1);
         self.sip.write(bytes);
         return;
       }
@@ -185,14 +195,15 @@ impl KeyHasher {
   /// A token of kind `kind` (below 16) with the number `n`: one byte with the kind in its low four
   /// bits and the width of `n` in bytes in its high four, then those bytes of `n`, least
   /// significant first. All 8 bytes of `n` are copied, a fixed-size copy, and only the width is
-  /// kept.
+  /// kept. The kind is added to the shifted width: with `kind` below 16 that equals or-ing them,
+  /// and so would an exclusive or, a change no test could see.
   fn head(&mut self, kind: u8, n: u64) {
     if self.filled > BUFFER - 9 {
       self.flush();
     }
     let width = (u64::BITS - n.leading_zeros()).div_ceil(8) as usize;
     let at = self.filled;
-    self.buffer[at] = kind | (width as u8) << 4;
+    self.buffer[at] = kind + ((width as u8) << 4);
     self.buffer[at + 1..at + 9].copy_from_slice(&n.to_le_bytes());
     self.filled = at + 1 + width;
   }
@@ -251,6 +262,11 @@ impl Absorb for KeyHasher {
 /// `data/decode/cbor` 42% slower than with no check, on maps of 6 keys; comparing pairs made them
 /// 16% and 5% slower.
 pub(crate) fn repeats_a_key<'a>(count: usize, key: impl Fn(usize) -> Key<'a>, exact: impl Fn(usize, usize) -> bool) -> bool {
+  #[cfg(test)]
+  let key = |index| {
+    KEYS_BUILT.set(KEYS_BUILT.get() + 1);
+    key(index)
+  };
   let same = |a: Key<'a>, b: Key<'a>, first: usize, second: usize| {
     a == b && (!matches!(a, Key::Digest(_)) || exactly(&exact, first, second))
   };

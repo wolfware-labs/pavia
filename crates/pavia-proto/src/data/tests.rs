@@ -5,7 +5,7 @@ use super::{Codec, DEPTH_CEILING, DataLimits, DecodeError, EncodeError, Value, c
 use crate::error::{DataSection, ErrorStatus, Outcome, ProtocolError};
 use crate::registry::StatusCode;
 use crate::wire::header::key_encodings::{Rules, key_pair};
-use crate::wire::header::{ABSORBED, COLLIDING, EXACT_CHECKS, Out, Sink};
+use crate::wire::header::{ABSORBED, COLLIDING, EXACT_CHECKS, KEYS_BUILT, Out, Sink};
 
 const MAX_DEPTH: usize = 16;
 
@@ -556,6 +556,95 @@ fn finds_a_plain_key_repeated_far_from_its_twin_in_a_map_of_sixteen() {
       "{second} repeats {first}"
     );
   }
+}
+
+#[test]
+fn finds_a_repeated_key_in_maps_of_seventeen_plain_keys_of_one_kind() {
+  let seventeen = 0..17_u64;
+  let kinds = [
+    ("unsigned", seventeen.clone().map(Value::Unsigned).collect::<Vec<_>>()),
+    ("negative", seventeen.clone().map(Value::Negative).collect()),
+    ("text", seventeen.clone().map(|index| text(format!("k{index}"))).collect()),
+    (
+      "bytes",
+      seventeen.map(|index| Value::Bytes(index.to_be_bytes().to_vec())).collect(),
+    ),
+  ];
+  let written = |keys: &[Value]| map_written(&keys.iter().map(|key| encoded(key, Codec::Cbor)).collect::<Vec<_>>());
+  for (kind, keys) in kinds {
+    let mut repeated = keys.clone();
+    repeated[16] = repeated[3].clone();
+    assert_eq!(check(&keyed_by(&keys), Codec::Cbor, 0), Ok(()), "{kind}");
+    assert_eq!(decode(&written(&keys), Codec::Cbor), Ok(keyed_by(&keys)), "{kind}");
+    assert_eq!(
+      check(&keyed_by(&repeated), Codec::Cbor, 0),
+      Err(EncodeError::DuplicateKey),
+      "{kind}"
+    );
+    assert_eq!(
+      decode(&written(&repeated), Codec::Cbor),
+      Err(DecodeError::DuplicateKey),
+      "{kind}"
+    );
+  }
+}
+
+/// How many keys a pairwise compare of `count` keys that are not all integers, text or byte
+/// strings builds: each later key once, and its earlier keys once each. A sorting compare builds
+/// each key once.
+fn pairwise_keys(count: usize) -> usize {
+  (1..count).map(|later| 1 + later).sum()
+}
+
+#[test]
+fn compares_up_to_sixteen_keys_pair_by_pair_and_sorts_larger_maps() {
+  let plain = |count: u64| keyed_by(&(0..count).map(Value::Unsigned).collect::<Vec<_>>());
+  let composite = |count: u64| {
+    keyed_by(
+      &(0..count)
+        .map(|index| Value::Array(vec![Value::Unsigned(index)]))
+        .collect::<Vec<_>>(),
+    )
+  };
+  let built = |run: &dyn Fn() -> bool| {
+    KEYS_BUILT.set(0);
+    let fine = run();
+    (fine, KEYS_BUILT.get())
+  };
+  for (shape, value, keys) in [
+    ("2 plain", plain(2), 0),
+    ("16 plain", plain(16), 0),
+    ("17 plain", plain(17), 17),
+    ("16 composite", composite(16), pairwise_keys(16)),
+    ("17 composite", composite(17), 17),
+  ] {
+    let bytes = encoded(&value, Codec::Cbor);
+    assert_eq!(
+      built(&|| check(&value, Codec::Cbor, 0).is_ok()),
+      (true, keys),
+      "check {shape}"
+    );
+    assert_eq!(built(&|| decode(&bytes, Codec::Cbor).is_ok()), (true, keys), "decode {shape}");
+  }
+}
+
+#[test]
+fn tells_apart_keys_whose_tokens_differ_only_in_their_kind_or_width() {
+  let lone = |item: Value| Value::Array(vec![item]);
+  let tag = |number: u64, item: Value| Value::Tag(number, Box::new(item));
+  let keys = [
+    lone(Value::Unsigned(0)),
+    lone(Value::Float(0.0)),
+    lone(Value::Bool(false)),
+    lone(Value::Bool(true)),
+    lone(tag(6, Value::Unsigned(0))),
+    lone(tag(0, tag(0, Value::Unsigned(0)))),
+  ];
+  let map = keyed_by(&keys);
+  let absorbed = items_in_key_position(&map);
+  let written = encoded(&map, Codec::Cbor);
+  assert_eq!(counted(|| check(&map, Codec::Cbor, 0)), (Ok(()), absorbed, 0));
+  assert_eq!(counted(|| decode(&written, Codec::Cbor)), (Ok(map), absorbed, 0));
 }
 
 #[test]
