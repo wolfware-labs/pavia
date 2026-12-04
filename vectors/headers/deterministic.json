@@ -13,8 +13,10 @@
     {"id": "nested-map-keys-sorted", "spec": ["5.4.1"], "note": "Key order applies to every map, including one nested inside a value.", "direction": "both", "hex": "a1 01 a2 61 62 01 62 61 61 02", "header": "{1: {\"b\": 1, \"aa\": 2}}"},
     {"id": "depth-at-limit", "spec": ["5.4.1"], "note": "Depth 16, the default limit: the map is depth 1 and holds 15 nested arrays.", "direction": "both", "hex": "a1 01 81 81 81 81 81 81 81 81 81 81 81 81 81 81 80", "header": "{1: [[[[[[[[[[[[[[[]]]]]]]]]]]]]]]}"},
     {"id": "size-at-limit", "spec": ["5.4.1"], "note": "A 7-byte header against a 7-byte limit is accepted: the limit is inclusive.", "direction": "both", "hex": "a1 01 64 61 61 61 61", "header": "{1: \"aaaa\"}", "max_size": 7},
+    {"id": "undefined-value", "spec": ["5.4.1"], "note": "An unknown key whose value is undefined, simple value 23 in one byte f7: a header holds no tags and no indefinite lengths, but any other item.", "direction": "both", "hex": "a1 18 63 f7", "header": "{99: undefined}"},
     {"id": "non-shortest-integer", "spec": ["5.4.1"], "note": "1 in a two-byte head (18 01). Receivers accept it; a sender writes 01.", "direction": "decode", "hex": "a1 01 18 01", "header": "{1: 1}"},
     {"id": "non-shortest-float", "spec": ["5.4.1"], "note": "1.5 as an f64. Receivers accept it; a sender writes the f16 f9 3e 00.", "direction": "decode", "hex": "a1 01 fb 3f f8 00 00 00 00 00 00", "header": "{1: 1.5}"},
-    {"id": "keys-out-of-order", "spec": ["5.4.1"], "note": "Key 2 before key 1. Receivers accept it; a sender sorts the keys.", "direction": "decode", "hex": "a2 02 00 01 00", "header": "{2: 0, 1: 0}"}
+    {"id": "keys-out-of-order", "spec": ["5.4.1"], "note": "Key 2 before key 1. Receivers accept it; a sender sorts the keys.", "direction": "decode", "hex": "a2 02 00 01 00", "header": "{2: 0, 1: 0}"},
+    {"id": "undefined-value-keys-out-of-order", "spec": ["5.4.1"], "note": "Key 99, whose value is undefined, before key 1. Receivers accept it; a sender writes a2 01 00 18 63 f7.", "direction": "decode", "hex": "a2 18 63 f7 01 00", "header": "{99: undefined, 1: 0}"}
   ]
 }
