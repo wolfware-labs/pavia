@@ -54,6 +54,14 @@ fn arrays(depth: usize) -> Value {
   (0..depth).fold(Value::Null, |item, _| Value::Array(vec![item]))
 }
 
+fn maps(depth: usize) -> Value {
+  (0..depth).fold(Value::Null, |item, _| Value::Map(vec![(text("k"), item)]))
+}
+
+fn links(depth: usize) -> Value {
+  (0..depth).fold(text("End"), |item, _| Value::Map(vec![(text("Next"), item)]))
+}
+
 fn tree() -> (Type, Types) {
   let types = Types::from([(
     "Tree".into(),
@@ -84,12 +92,11 @@ fn nested_in_each_container(levels: usize) -> [(Type, Value, &'static str); 4] {
   let (list, in_lists) = nest(|ty| Type::List(Box::new(ty)), |item| Value::Array(vec![item]));
   let (tuple, in_tuples) = nest(|ty| Type::Tuple(vec![ty]), |item| Value::Array(vec![item]));
   let (by_name, in_maps) = nest(|ty| Type::Map(Box::new(ty)), |item| Value::Map(vec![(text("a"), item)]));
-  let links = (0..levels).fold(text("End"), |item, _| Value::Map(vec![(text("Next"), item)]));
   [
     (list, in_lists, "[0]"),
     (tuple, in_tuples, "[0]"),
     (by_name, in_maps, "[\"a\"]"),
-    (reference("Link"), links, ".Next"),
+    (reference("Link"), links(levels), ".Next"),
   ]
 }
 
@@ -266,8 +273,8 @@ fn refuses_a_value_far_too_deep_on_a_small_stack() {
       let forest = (0..10_000).fold(Value::Array(vec![]), |kids, _| {
         Value::Array(vec![Value::Map(vec![(text("kids"), kids)])])
       });
-      let links = (0..10_000).fold(text("End"), |item, _| Value::Map(vec![(text("Next"), item)]));
-      let by_name = (0..10_000).fold(Value::Map(vec![]), |item, _| Value::Map(vec![(text("a"), item)]));
+      let linked = links(10_000);
+      let by_name = maps(10_000);
       let in_arrays = arrays(10_000);
       let problem = |ty: &Type, value: &Value, codec: Codec| {
         let error = encode(ty, &types, value, codec).unwrap_err();
@@ -282,8 +289,8 @@ fn refuses_a_value_far_too_deep_on_a_small_stack() {
         problem(&any, &past, Codec::Cbor),
         problem(&tree, &forest, Codec::Json),
         problem(&tree, &forest, Codec::Cbor),
-        problem(&reference("Link"), &links, Codec::Json),
-        problem(&reference("Link"), &links, Codec::Cbor),
+        problem(&reference("Link"), &linked, Codec::Json),
+        problem(&reference("Link"), &linked, Codec::Cbor),
         problem(&reference("ByName"), &by_name, Codec::Json),
         problem(&reference("ByName"), &by_name, Codec::Cbor),
         problem(&reference("Pair"), &in_arrays, Codec::Json),
@@ -295,7 +302,7 @@ fn refuses_a_value_far_too_deep_on_a_small_stack() {
       std::mem::forget(held);
       std::mem::forget(past);
       std::mem::forget(forest);
-      std::mem::forget(links);
+      std::mem::forget(linked);
       std::mem::forget(by_name);
       std::mem::forget(in_arrays);
       problems
@@ -305,7 +312,7 @@ fn refuses_a_value_far_too_deep_on_a_small_stack() {
     .unwrap();
   let forest_at = format!("$[0]{}.kids", ".kids[0]".repeat(7));
   let links_at = format!("${}", ".Next".repeat(16));
-  let by_name_at = format!("${}", "[\"a\"]".repeat(16));
+  let by_name_at = format!("${}", "[\"k\"]".repeat(16));
   let arrays_at = format!("${}", "[0]".repeat(16));
   assert_eq!(
     refused,
@@ -721,7 +728,6 @@ fn reports_the_first_problem_in_walk_order() {
   let list = Type::List(Box::new(primitive(Primitive::Any)));
   let wrong = primitive(Primitive::U8);
   let pair = |first: &Type, second: &Type| Type::Tuple(vec![first.clone(), second.clone()]);
-  let maps = |depth: usize| (0..depth).fold(Value::Null, |item, _| Value::Map(vec![(text("k"), item)]));
   let in_key = |depth: usize| Value::Map(vec![(arrays(depth), Value::Null)]);
   let after = |item: Value| Value::Array(vec![text("x"), item]);
   let before = |item: Value| Value::Array(vec![item, text("x")]);

@@ -220,6 +220,16 @@ function otherProblem(
   return others.find(([, refusal]) => refusal.holds(value, type, types))?.[0];
 }
 
+/** The diagnostic text of `item` inside `levels` arrays, one in the other. */
+function inArrays(levels: number, item = "1"): string {
+  return `${"[".repeat(levels)}${item}${"]".repeat(levels)}`;
+}
+
+/** The diagnostic text of `item` inside a run of `count` tags 1. */
+function inTags(count: number, item = "0"): string {
+  return `${"1(".repeat(count)}${item}${")".repeat(count)}`;
+}
+
 describe("encode case checks", () => {
   it("find the value each cbor reason names, and only that one", () => {
     const duplicate = ENCODE_REFUSALS["duplicate key"]?.holds as Refusal;
@@ -270,16 +280,14 @@ describe("encode case checks", () => {
   });
 
   it("find a value too deep by the spec's count, tags included", () => {
-    const deep = (levels: number, item = "1"): string => `${"[".repeat(levels)}${item}${"]".repeat(levels)}`;
-    const tags = (count: number, item = "0"): string => `${"1(".repeat(count)}${item}${")".repeat(count)}`;
     const holds = ENCODE_REFUSALS["too deep"]?.holds as Refusal;
     const table: [string, boolean][] = [
-      [deep(16), false],
-      [deep(17), true],
-      [tags(16), false],
-      [tags(17), true],
-      [tags(1, deep(17)), true],
-      [deep(17, tags(1)), true],
+      [inArrays(16), false],
+      [inArrays(17), true],
+      [inTags(16), false],
+      [inTags(17), true],
+      [inTags(1, inArrays(17)), true],
+      [inArrays(17, inTags(1)), true],
     ];
     for (const [text, tooDeep] of table) {
       expect(holds(parse(text), "any", {}), text).toBe(tooDeep);
@@ -287,12 +295,10 @@ describe("encode case checks", () => {
   });
 
   it("refuse a not json value that is also too deep inside a tag", () => {
-    const deep = (levels: number): string => `${"[".repeat(levels)}1${"]".repeat(levels)}`;
-    const tags = (count: number, item = "0"): string => `${"1(".repeat(count)}${item}${")".repeat(count)}`;
-    for (const text of [tags(17), tags(1, deep(17))]) {
+    for (const text of [inTags(17), inTags(1, inArrays(17))]) {
       expect(otherProblem(parse(text), "any", {}, "json", "not json"), text).toBe("too deep");
     }
-    for (const text of [tags(16), tags(1, deep(16))]) {
+    for (const text of [inTags(16), inTags(1, inArrays(16))]) {
       expect(otherProblem(parse(text), "any", {}, "json", "not json"), text).toBeUndefined();
     }
   });

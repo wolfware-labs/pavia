@@ -620,7 +620,7 @@ fn a_cbor_encode_case_whose_value_has_a_cbor_form_fails() {
 
 #[test]
 fn an_encode_case_whose_value_has_a_second_problem_fails() {
-  let deep = |item: &str| format!("{}{item}{}", "[".repeat(17), "]".repeat(17));
+  let deep = |item: &str| in_arrays(17, item);
   for (reason, text) in [
     ("too deep", deep("simple(20)")),
     ("reserved simple value", deep("simple(20)")),
@@ -634,20 +634,28 @@ fn an_encode_case_whose_value_has_a_second_problem_fails() {
 
 #[test]
 fn a_not_json_case_whose_value_is_also_too_deep_inside_a_tag_fails() {
-  let deep = |levels: usize| format!("{}1{}", "[".repeat(levels), "]".repeat(levels));
-  let tags = |count: usize, item: &str| format!("{}{item}{}", "1(".repeat(count), ")".repeat(count));
   let types = serde_json::Map::new();
-  for text in [tags(17, "0"), tags(1, &deep(17))] {
+  for text in [in_tags(17, "0"), in_tags(1, &in_arrays(17, "1"))] {
     let taken = std::panic::catch_unwind(|| assert_no_form("json", Some("not json"), &Json::from("any"), &text, &types, &text));
     assert!(taken.is_err(), "{text} passes as a json value with one problem");
   }
-  for text in [tags(16, "0"), tags(1, &deep(16))] {
+  for text in [in_tags(16, "0"), in_tags(1, &in_arrays(16, "1"))] {
     assert_no_form("json", Some("not json"), &Json::from("any"), &text, &types, &text);
   }
 }
 
 fn assert_no_cbor_form(reason: &str, text: &str) {
   assert_no_form("cbor", Some(reason), &Json::from("any"), text, &serde_json::Map::new(), text);
+}
+
+/// The diagnostic text of `item` inside `levels` arrays, one in the other.
+fn in_arrays(levels: usize, item: &str) -> String {
+  format!("{}{item}{}", "[".repeat(levels), "]".repeat(levels))
+}
+
+/// The diagnostic text of `item` inside a run of `count` tags 1.
+fn in_tags(count: usize, item: &str) -> String {
+  format!("{}{item}{}", "1(".repeat(count), ")".repeat(count))
 }
 
 #[test]
@@ -657,8 +665,8 @@ fn a_typed_encode_case_whose_value_fits_its_type_fails() {
         "Small": {"alias": "u8"}}"#,
   )
   .expect("types");
-  let deep = |levels: usize| format!("{}1{}", "[".repeat(levels), "]".repeat(levels));
-  let tags = |count: usize| format!("{}0{}", "1(".repeat(count), ")".repeat(count));
+  let deep = |levels: usize| in_arrays(levels, "1");
+  let tags = |count: usize| in_tags(count, "0");
   let mode = serde_json::json!({"ref": "Mode"});
   let small = serde_json::json!({"ref": "Small"});
   let check = |codec: &str, reason: &str, ty: &Json, text: &str| {
@@ -704,13 +712,8 @@ fn a_typed_encode_case_whose_value_fits_its_type_fails() {
       ("too deep", Json::from("any"), deep(17), true),
       ("too deep", Json::from("any"), tags(16), false),
       ("too deep", Json::from("any"), tags(17), true),
-      ("too deep", Json::from("any"), format!("1({})", deep(17)), true),
-      (
-        "too deep",
-        Json::from("any"),
-        format!("{}1(0){}", "[".repeat(17), "]".repeat(17)),
-        true,
-      ),
+      ("too deep", Json::from("any"), in_tags(1, &deep(17)), true),
+      ("too deep", Json::from("any"), in_arrays(17, "1(0)"), true),
     ] {
       assert_eq!(check(codec, reason, &ty, &text), outside, "{codec} {reason} {ty} {text}");
     }
