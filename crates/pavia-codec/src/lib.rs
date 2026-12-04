@@ -59,15 +59,18 @@ const UUID_TAG: u64 = 37;
 /// that one-level slack reaches the walk and the codec's check, which report the first problem in
 /// walk order: in `cbor`, an `any` value `[simple(25), <16 nested arrays>]` gives
 /// `Problem::Encode(ReservedSimpleValue)`, while `[<16 nested arrays>, simple(25)]` gives
-/// `TooDeep`, as does any value two or more levels past. In `json` a tag has no form, so an `any`
-/// value of 17 tags gives `Problem::Encode(NotJson)` at its first tag. The walk never makes an
-/// item deeper, so the encoded value is checked against 16 exactly, and `TooDeep` is always
-/// reported at `$`.
+/// `TooDeep`, as does any value two or more levels past in arrays and maps, or in tags. In `json`
+/// a tag has no form and the walk stops at it, so the check before the walk does not look inside
+/// a tag either: an `any` value holding a chain of tags, however long, gives
+/// `Problem::Encode(NotJson)` at its first tag. The walk never makes an item deeper, so the encoded
+/// value is checked against 16 exactly, and `TooDeep` is always reported at `$`.
 pub fn encode(ty: &Type, types: &Types, value: &Value, codec: Codec) -> Result<Vec<u8>, TypedError> {
-  let slack = DataLimits {
-    max_depth: DataLimits::peer().max_depth + 1,
+  let slack = DataLimits::peer().max_depth + 1;
+  let within = match codec {
+    Codec::Cbor => DataLimits { max_depth: slack }.admits(value),
+    Codec::Json => nests_within_to_a_tag(value, 0, slack),
   };
-  if !slack.admits(value) {
+  if !within {
     return Err(TypedError::new(Problem::TooDeep));
   }
   let wire = Walk { types, codec }.wire_of(ty, value)?;
@@ -79,6 +82,22 @@ pub fn encode(ty: &Type, types: &Types, value: &Value, codec: Codec) -> Result<V
     })
   })?;
   Ok(out)
+}
+
+/// Whether `value`, inside `parent` arrays and maps, nests at most `max_depth` deep, without
+/// looking inside a tag: in `json` a tag has no form, so the walk stops at it and never recurses
+/// into what it holds. Stops at the first level past the limit.
+fn nests_within_to_a_tag(value: &Value, parent: usize, max_depth: usize) -> bool {
+  match value {
+    Value::Array(items) => parent < max_depth && items.iter().all(|item| nests_within_to_a_tag(item, parent + 1, max_depth)),
+    Value::Map(entries) => {
+      parent < max_depth
+        && entries.iter().all(|(key, item)| {
+          nests_within_to_a_tag(key, parent + 1, max_depth) && nests_within_to_a_tag(item, parent + 1, max_depth)
+        })
+    }
+    _ => true,
+  }
 }
 
 /// Decodes a data section in `codec` as a value of contract type `ty`, within `limits`.

@@ -186,16 +186,49 @@ fn refuses_scalars_outside_their_type() {
 }
 
 #[test]
-fn refuses_a_json_any_at_its_first_tag_within_the_one_level_slack() {
+fn refuses_a_json_any_at_its_first_tag_however_many_follow() {
   let any = Type::from(Primitive::Any);
-  for tags in [1, 16, 17] {
-    let value = (0..tags).fold(Value::Unsigned(0), |item, _| Value::Tag(1, Box::new(item)));
+  let tagged = |tags: usize| (0..tags).fold(Value::Unsigned(0), |item, _| Value::Tag(1, Box::new(item)));
+  for tags in [1, 16, 17, 18, 100] {
     assert_eq!(
-      problem_of(&any, &value, Codec::Json),
+      problem_of(&any, &tagged(tags), Codec::Json),
       ("$".into(), Problem::Encode(EncodeError::NotJson)),
       "{tags} tags"
     );
   }
+  for tags in [18, 100] {
+    assert_eq!(
+      problem_of(&any, &tagged(tags), Codec::Cbor),
+      ("$".into(), Problem::TooDeep),
+      "{tags} tags"
+    );
+  }
+  let refused = std::thread::Builder::new()
+    .stack_size(2 << 20)
+    .spawn(move || {
+      let chain = tagged(10_000);
+      let held = Value::Array(vec![tagged(10_000)]);
+      let list = Type::List(Box::new(primitive(Primitive::Any)));
+      let problems = [
+        problem_of(&any, &chain, Codec::Json),
+        problem_of(&list, &held, Codec::Json),
+        problem_of(&any, &chain, Codec::Cbor),
+      ];
+      std::mem::forget(chain);
+      std::mem::forget(held);
+      problems
+    })
+    .unwrap()
+    .join()
+    .unwrap();
+  assert_eq!(
+    refused,
+    [
+      ("$".into(), Problem::Encode(EncodeError::NotJson)),
+      ("$[0]".into(), Problem::Encode(EncodeError::NotJson)),
+      ("$".into(), Problem::TooDeep),
+    ]
+  );
 }
 
 #[test]
@@ -573,10 +606,31 @@ fn reports_a_wrong_item_first_unless_the_value_is_far_too_deep() {
   let pair = Type::Tuple(vec![primitive(Primitive::U8), list]);
   let nested = |depth: usize| (0..depth).fold(Value::Null, |item, _| Value::Array(vec![item]));
   let value = |depth: usize| Value::Array(vec![text("x"), Value::Array(vec![nested(depth)])]);
-  let error = encode(&pair, &types(), &value(15), Codec::Cbor).unwrap_err();
-  assert_eq!((error.at(), error.problem()), ("$[0]", &Problem::Expected("u8")));
-  let error = encode(&pair, &types(), &value(20), Codec::Cbor).unwrap_err();
-  assert_eq!((error.at(), error.problem()), ("$", &Problem::TooDeep));
+  let any_pair = Type::Tuple(vec![primitive(Primitive::U8), primitive(Primitive::Any)]);
+  let maps = |depth: usize| (0..depth).fold(Value::Null, |item, _| Value::Map(vec![(text("k"), item)]));
+  let with = |item: Value| Value::Array(vec![text("x"), item]);
+  let in_key = |depth: usize| with(Value::Map(vec![(nested(depth), Value::Null)]));
+  let wrong_item = ("$[0]".to_owned(), Problem::Expected("u8"));
+  let too_deep = ("$".to_owned(), Problem::TooDeep);
+  for codec in [Codec::Cbor, Codec::Json] {
+    for (name, ty, value, expected) in [
+      ("list", &pair, value(15), &wrong_item),
+      ("list", &pair, value(20), &too_deep),
+      ("arrays", &any_pair, with(nested(16)), &wrong_item),
+      ("arrays", &any_pair, with(nested(17)), &too_deep),
+      ("maps", &any_pair, with(maps(16)), &wrong_item),
+      ("maps", &any_pair, with(maps(17)), &too_deep),
+      ("a key", &any_pair, in_key(15), &wrong_item),
+      ("a key", &any_pair, in_key(16), &too_deep),
+    ] {
+      let error = encode(ty, &types(), &value, codec).unwrap_err();
+      assert_eq!(
+        (error.at(), error.problem()),
+        (expected.0.as_str(), &expected.1),
+        "{name}, {codec:?}"
+      );
+    }
+  }
 }
 
 #[test]
