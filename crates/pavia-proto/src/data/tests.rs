@@ -204,6 +204,7 @@ fn rejects_a_cbor_map_with_a_key_twice_at_any_depth_and_in_any_encoding() {
   for input in [
     "a2 01 01 f9 3c 00 02",
     "a2 61 61 01 41 61 02",
+    "a2 60 01 40 02",
     "a2 01 01 21 02",
     "a2 f9 00 00 01 f9 80 00 02",
     "a2 80 01 a0 02",

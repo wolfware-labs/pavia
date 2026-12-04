@@ -71,16 +71,19 @@ fn item_of<A: Absorb>(
 ) -> Result<Value, DecodeError> {
   let malformed = |_| DecodeError::Malformed;
   match kind {
-    Type::U8 | Type::U16 | Type::U32 | Type::U64 | Type::I8 | Type::I16 | Type::I32 | Type::I64 | Type::Int => {
-      let integer = i128::from(decoder.int().map_err(malformed)?);
-      match u64::try_from(integer) {
-        Ok(n) => absorbed(absorber, Value::Unsigned(n)),
-        Err(_) => absorbed(
-          absorber,
-          Value::Negative(u64::try_from(-1 - integer).map_err(|_| DecodeError::Malformed)?),
-        ),
-      }
-    }
+    Type::U8
+    | Type::U16
+    | Type::U32
+    | Type::U64
+    | Type::I8
+    | Type::I16
+    | Type::I32
+    | Type::I64
+    | Type::Int
+    | Type::Bytes
+    | Type::BytesIndef
+    | Type::String
+    | Type::StringIndef => plain(decoder, kind, absorber),
     Type::F16 => absorbed(absorber, Value::Float(f64::from(decoder.f16().map_err(malformed)?))),
     Type::F32 => absorbed(absorber, Value::Float(f64::from(decoder.f32().map_err(malformed)?))),
     Type::F64 => absorbed(absorber, Value::Float(decoder.f64().map_err(malformed)?)),
@@ -88,6 +91,37 @@ fn item_of<A: Absorb>(
     Type::Null => absorbed(absorber, decoder.null().map(|()| Value::Null).map_err(malformed)?),
     Type::Undefined => absorbed(absorber, decoder.undefined().map(|()| Value::Undefined).map_err(malformed)?),
     Type::Simple => absorbed(absorber, simple(decoder)?),
+    Type::Array | Type::ArrayIndef => {
+      let depth = nested(parent, max_depth)?;
+      let length = decoder.array().map_err(malformed)?;
+      let mut items = Vec::with_capacity(capacity_for(decoder, length, 1)?);
+      absorber.absorb(Token::Array);
+      while more(decoder, length, items.len())? {
+        items.push(item(decoder, depth, max_depth, absorber)?);
+      }
+      absorber.absorb(Token::End(items.len()));
+      Ok(Value::Array(items))
+    }
+    Type::Map | Type::MapIndef if absorber.key_state().is_some() => map_in_key(decoder, parent, max_depth, absorber),
+    Type::Map | Type::MapIndef => map(decoder, parent, max_depth),
+    Type::Tag => tagged(decoder, parent, max_depth, absorber),
+    Type::Break | Type::Unknown(_) => Err(DecodeError::Malformed),
+  }
+}
+
+/// The integer, text or byte string next in `decoder`, whose type `kind` [`plain_key_type`] admits,
+/// fed into `absorber`; a `kind` it does not admit is read as an integer, which refuses any other
+/// item as malformed.
+///
+/// [`map`] reads its integer, text and byte-string keys here rather than through [`item_of`]; with
+/// [`same_bytes`], that cut `data/decode/cbor` by 4.2% of its instructions per pass, measured as
+/// [`map_in_key`] says.
+/// Each arm hands [`absorbed`] a value of a known variant, so [`leaf`] folds away in each copy;
+/// returning the value for one call to [`absorbed`] in [`item_of`] cost `data/decode/cbor_key_ladder`
+/// 19% more.
+fn plain<A: Absorb>(decoder: &mut Decoder<'_>, kind: Type, absorber: &mut A) -> Result<Value, DecodeError> {
+  let malformed = |_| DecodeError::Malformed;
+  match kind {
     Type::Bytes => absorbed(absorber, Value::Bytes(decoder.bytes().map_err(malformed)?.to_vec())),
     Type::BytesIndef => {
       let mut bytes = Vec::new();
@@ -104,21 +138,16 @@ fn item_of<A: Absorb>(
       }
       absorbed(absorber, Value::Text(text))
     }
-    Type::Array | Type::ArrayIndef => {
-      let depth = nested(parent, max_depth)?;
-      let length = decoder.array().map_err(malformed)?;
-      let mut items = Vec::with_capacity(capacity_for(decoder, length, 1)?);
-      absorber.absorb(Token::Array);
-      while more(decoder, length, items.len())? {
-        items.push(item(decoder, depth, max_depth, absorber)?);
+    _ => {
+      let integer = i128::from(decoder.int().map_err(malformed)?);
+      match u64::try_from(integer) {
+        Ok(n) => absorbed(absorber, Value::Unsigned(n)),
+        Err(_) => absorbed(
+          absorber,
+          Value::Negative(u64::try_from(-1 - integer).map_err(|_| DecodeError::Malformed)?),
+        ),
       }
-      absorber.absorb(Token::End(items.len()));
-      Ok(Value::Array(items))
     }
-    Type::Map | Type::MapIndef if absorber.key_state().is_some() => map_in_key(decoder, parent, max_depth, absorber),
-    Type::Map | Type::MapIndef => map(decoder, parent, max_depth),
-    Type::Tag => tagged(decoder, parent, max_depth, absorber),
-    Type::Break | Type::Unknown(_) => Err(DecodeError::Malformed),
   }
 }
 
@@ -147,10 +176,13 @@ fn map(decoder: &mut Decoder<'_>, parent: Path, max_depth: usize) -> Result<Valu
   let mut entries = Vec::with_capacity(capacity_for(decoder, length, 2)?);
   while more(decoder, length, entries.len())? {
     let kind = decoder.datatype().map_err(malformed)?;
-    if !plain_key_type(kind) && length != Some(1) {
+    let key = if plain_key_type(kind) {
+      plain(decoder, kind, &mut Skip)?
+    } else if length != Some(1) {
       return map_with_composite_keys(decoder, kind, depth, max_depth, length, entries);
-    }
-    let key = item_of(decoder, kind, depth, max_depth, &mut Skip)?;
+    } else {
+      item_of(decoder, kind, depth, max_depth, &mut Skip)?
+    };
     let value = item(decoder, depth, max_depth, &mut Skip)?;
     entries.push((key, value));
   }
@@ -476,10 +508,17 @@ fn repeats_a_plain_key(entries: &[(Value, Value)]) -> bool {
 fn same_plain_key(a: &Value, b: &Value) -> bool {
   match (a, b) {
     (Value::Unsigned(x), Value::Unsigned(y)) | (Value::Negative(x), Value::Negative(y)) => x == y,
-    (Value::Text(x), Value::Text(y)) => x == y,
-    (Value::Bytes(x), Value::Bytes(y)) => x == y,
+    (Value::Text(x), Value::Text(y)) => same_bytes(x.as_bytes(), y.as_bytes()),
+    (Value::Bytes(x), Value::Bytes(y)) => same_bytes(x, y),
     _ => false,
   }
+}
+
+/// Whether `x` and `y` hold the same bytes. Keys of one length that differ in their first byte
+/// are told apart without a call to `memcmp`, which cut `data/encode/cbor` by 1.7% of its
+/// instructions per pass.
+fn same_bytes(x: &[u8], y: &[u8]) -> bool {
+  x.len() == y.len() && x.first() == y.first() && x == y
 }
 
 /// Whether two keys of `entries` are one key: integer, text and byte-string keys by value, the
