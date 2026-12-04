@@ -1170,6 +1170,22 @@
       "value": "\"Gone\""
     },
     {
+      "id": "enum-encode-unknown-variant-json",
+      "spec": [
+        "12.3"
+      ],
+      "note": "A variant Status does not declare has no form in either codec, and encoders refuse it.",
+      "type": {
+        "ref": "Status"
+      },
+      "direction": "encode",
+      "error": {
+        "codec": "json",
+        "reason": "unknown variant"
+      },
+      "value": "\"Gone\""
+    },
+    {
       "id": "depth-17-encode-list",
       "spec": [
         "12.3"
