@@ -19,7 +19,7 @@ import {
   type Welcome,
 } from "./frames.js";
 import { cutUtf8 } from "./utf8.js";
-import { varintLength } from "./varint.js";
+import { MAX_VARINT, varintLength } from "./varint.js";
 import {
   checkStreamId,
   CONTROL_STREAM,
@@ -441,6 +441,17 @@ const ON_SERVER_LANE: Sends = (type) => sendable(type, LANE_PEER);
 /** The highest lane number (spec 9.2). */
 const MAX_LANE = 16n;
 
+/**
+ * Throws `invalid_value` for a datagram `field` (its key or seq) above 2^62 - 1: a WebTransport
+ * datagram carries both as varints (spec 5.1, 11.3), and both bindings take the same datagrams
+ * (spec 11.4), though the WebSocket header could carry more.
+ */
+function refuseWideVarint(value: bigint, field: "key" | "seq"): void {
+  if (value > MAX_VARINT) {
+    throw new EncodeError("invalid_value", `datagram ${field} ${value} is above 2^62 - 1 (spec 5.1, 11.3)`);
+  }
+}
+
 /** The most datagram keys a sender binds in a session, a fixed protocol value (spec 11.2, 16). */
 const MAX_DGRAM_KEYS = 256;
 
@@ -715,7 +726,9 @@ export class ClientSession {
    * call's shape takes none, either way, anything but NOTIFY on its lane, anything on a lane the
    * server opened, and anything on a server stream that is no open call or lane (spec 5.6, 6.1,
    * 6.3, 6.4, 8.4, 9.2); a DGRAM_BIND for a key the client already bound, or past its 256th key
-   * (spec 11.2); and a DATAGRAM above the server's `max_dgram` as a WebTransport payload (spec 11.4).
+   * (spec 11.2), a DGRAM_BIND or DATAGRAM whose key or seq is above 2^62 - 1, which no WebTransport
+   * varint holds (spec 5.1, 11.3), and a DATAGRAM above the server's `max_dgram` as a WebTransport
+   * payload (spec 11.4).
    */
   send(stream: number | StreamHandle, frame: Frame, now: number): void {
     const raw = this.checked(frame, now);
@@ -743,10 +756,12 @@ export class ClientSession {
   }
 
   /**
-   * Records datagram key `key` as bound, or throws `invalid_value` for a key already bound or one
-   * past {@link MAX_DGRAM_KEYS}, which the server would close the session for (spec 11.2).
+   * Records datagram key `key` as bound, or throws `invalid_value` for a key above 2^62 - 1, which
+   * no datagram can carry and which uses up no binding, for a key already bound, and for one past
+   * {@link MAX_DGRAM_KEYS}, which the server would close the session for (spec 11.2, 11.3).
    */
   private bind(key: bigint): void {
+    refuseWideVarint(key, "key");
     if (this.boundKeys.has(key)) {
       throw new EncodeError("invalid_value", `datagram key ${key} is already bound (spec 11.2)`);
     }
@@ -763,6 +778,8 @@ export class ClientSession {
    */
   private fitDatagram(frame: Datagram): void {
     if (this.state.kind !== "established") return;
+    refuseWideVarint(frame.key, "key");
+    refuseWideVarint(frame.seq, "seq");
     const size = 1 + varintLength(frame.key) + varintLength(frame.seq) + frame.data.length;
     const limit = this.state.welcome.limits.maxDgram;
     if (BigInt(size) > limit) {

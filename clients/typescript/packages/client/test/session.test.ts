@@ -984,7 +984,7 @@ describe("client session", () => {
     const queued = (session: ClientSession) => session.send(0, bind(0n), 20);
     const cases: [string, (session: ClientSession) => void, bigint, string][] = [
       ["key 7, first", bound(0), 7n, "sent"],
-      ["key 2^62, first", bound(0), 2n ** 62n, "sent"],
+      ["key 2^62 - 1, first", bound(0), 2n ** 62n - 1n, "sent"],
       ["key 0 again", bound(1), 0n, "invalid_value"],
       ["key 0 again while its first DGRAM_BIND is queued", queued, 0n, "invalid_value"],
       ["the 256th key", bound(255), 1000n, "sent"],
@@ -1051,6 +1051,34 @@ describe("client session", () => {
     const outputs = drain(session);
     const established = kinds(outputs).includes("established");
     expect([established, closeOf(outputs)?.code]).toEqual([false, 4000 + CloseCode.PROTOCOL_ERROR]);
+  });
+
+  it("refuses a datagram key or seq no varint holds, before it uses up a binding (spec 5.1, 11.2, 11.3)", () => {
+    const caps = ["datagrams"];
+    const bind = (key: bigint): Frame => ({ type: "DGRAM_BIND", key, name: "pos" });
+    const session = established({ caps }, grant(caps));
+    const kind = (f: () => void) => {
+      try {
+        f();
+        return "sent";
+      } catch (error) {
+        return (error as { kind?: string }).kind ?? String(error);
+      }
+    };
+    const top = 2n ** 62n - 1n;
+    const verdicts = [
+      kind(() => session.send(0, bind(top), 20)),
+      kind(() => session.send(0, bind(2n ** 62n), 20)),
+      kind(() => session.send(0, bind(2n ** 64n - 1n), 20)),
+      kind(() => session.send(0, { type: "DATAGRAM", key: 1n, seq: 2n ** 62n, data: NOTHING }, 20)),
+      kind(() => session.send(0, { type: "DATAGRAM", key: 2n ** 62n, seq: 1n, data: NOTHING }, 20)),
+    ];
+    expect(verdicts).toEqual(["sent", "invalid_value", "invalid_value", "invalid_value", "invalid_value"]);
+    const more = Array.from({ length: 255 }, (_, key) => kind(() => session.send(0, bind(BigInt(key)), 20)));
+    expect(more.every((verdict) => verdict === "sent")).toBe(true);
+    expect(kind(() => session.send(0, bind(1000n), 20))).toBe("invalid_value");
+    const sent = typesOnStreams(drain(session)).filter(([, type]) => type === "DGRAM_BIND").length;
+    expect(sent).toBe(256);
   });
 
   it("takes a server DGRAM_BIND for a key the client bound: keys count per direction (spec 11.2)", () => {
