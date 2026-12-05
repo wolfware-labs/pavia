@@ -166,9 +166,9 @@ type Closes = "request" | "response" | "call" | undefined;
  */
 function closes(type: number, byCallee: boolean, shape: bigint): Closes {
   if (!byCallee) return type === FrameType.END || type === FrameType.CANCEL ? "request" : undefined;
-  const streams = shape === 1n || shape === 3n;
-  if (type === FrameType.ERROR || type === FrameType.RESULT && !streams) return "call";
-  return type === FrameType.END && streams ? "response" : undefined;
+  const streaming = streams(shape, "response");
+  if (type === FrameType.ERROR || type === FrameType.RESULT && !streaming) return "call";
+  return type === FrameType.END && streaming ? "response" : undefined;
 }
 
 /**
@@ -313,7 +313,12 @@ function allowed(type: Frame["type"], origin: Origin): boolean {
 
 /** The halves of a call of `shape` as its CALL opens it: a request half only for shapes 2 and 3 (spec 6.3). */
 function opened(shape: bigint): Halves {
-  return { shape, request: shape === 2n || shape === 3n, response: true };
+  return { shape, request: streams(shape, "request"), response: true };
+}
+
+/** Whether `half` of a call of `shape` carries ITEMs: the request half in shapes 2 and 3, the response in 1 and 3. */
+function streams(shape: bigint, half: "request" | "response"): boolean {
+  return shape === 3n || shape === (half === "request" ? 2n : 1n);
 }
 
 /**
@@ -370,34 +375,37 @@ function sendable(type: Frame["type"], origin: Origin): boolean {
 }
 
 /**
- * Whether the caller of a call of `shape` sends `type` as the shape's halves allow: ITEM and END only
- * where the request half streams (2 and 3, spec 6.3), CREDIT only where ITEMs come back (1 and 3, spec
- * 6.4). A shape spec 8.1 does not define takes none of the three.
+ * Whether `from`, the caller or the callee of a call of `shape`, sends `type` as the shape's halves
+ * allow: ITEM and END only on its own half where that half streams, CREDIT only where ITEMs come
+ * back, and RESULT only where the response half is a single value (spec 6.3, 6.4, 8.4). A shape
+ * spec 8.1 does not define streams on neither half.
  */
-function callerSends(type: Frame["type"], shape: bigint): boolean {
-  if (type === "ITEM" || type === "END") return shape === 2n || shape === 3n;
-  if (type === "CREDIT") return shape === 1n || shape === 3n;
-  return true;
+function inShape(type: Frame["type"], shape: bigint, from: "caller" | "callee"): boolean {
+  switch (type) {
+    case "ITEM":
+    case "END":
+      return streams(shape, from === "caller" ? "request" : "response");
+    case "CREDIT":
+      return streams(shape, from === "caller" ? "response" : "request");
+    case "RESULT":
+      return !streams(shape, "response");
+    default:
+      return true;
+  }
 }
 
 const ON_CONTROL: Sends = (type) => sendable(type, CLIENT_ON_CONTROL);
-const AS_CALLEE: Sends = (type) => sendable(type, CALLEE);
 const ON_LANE: Sends = (type) => sendable(type, LANE_OPENER);
 const ON_SERVER_LANE: Sends = (type) => sendable(type, LANE_PEER);
 
 /** The highest lane number (spec 9.2). */
 const MAX_LANE = 16n;
 
-/** What the client sends on stream 0 or the server stream `stream`. */
-function sendsOn(stream: number): Sends {
-  return stream === CONTROL_STREAM ? ON_CONTROL : AS_CALLEE;
-}
-
 /** What the client sends on the stream `opening` opens: NOTIFY on a lane (spec 9.2), the caller's frames on a call. */
 function sendsAfter(opening: Call | LaneOpen): Sends {
   if (opening.type === "LANE_OPEN") return ON_LANE;
   const { shape } = opening;
-  return (type) => sendable(type, CALLER) && callerSends(type, shape);
+  return (type) => sendable(type, CALLER) && inShape(type, shape, "caller");
 }
 
 const VERSION = 1n;
@@ -635,19 +643,15 @@ export class ClientSession {
    * which the handshake sends (spec 6.2), PONG, which the session sends as a PING arrives (spec 7.4),
    * CLOSE, which {@link close} sends (spec 7.7), and CALL and LANE_OPEN, which {@link open} sends
    * (spec 6.1); then a server-to-client type, a stream frame on 0 or a stream-0 frame elsewhere,
-   * CANCEL on a server stream, RESULT or ERROR on its own, ITEM, END or CREDIT where the call's
-   * shape takes none, anything but NOTIFY on its lane, and anything on a lane the server opened
-   * (spec 5.6, 6.3, 6.4, 9.2).
+   * CANCEL on a server stream, RESULT or ERROR on its own, ITEM, END, CREDIT or RESULT where the
+   * call's shape takes none, either way, anything but NOTIFY on its lane, anything on a lane the
+   * server opened, and anything on a server stream that is no open call or lane (spec 5.6, 6.1,
+   * 6.3, 6.4, 8.4, 9.2).
    */
   send(stream: number | StreamHandle, frame: Frame, now: number): void {
     const raw = this.checked(frame, now);
     const target = this.streamOf(stream);
-    const sends =
-      typeof stream !== "number"
-        ? (stream as OwnStream).sends
-        : this.serverLanes.has(stream)
-          ? ON_SERVER_LANE
-          : sendsOn(stream);
+    const sends = typeof stream !== "number" ? (stream as OwnStream).sends : this.sendsOn(stream);
     if (!sends(frame.type)) {
       throw new EncodeError("invalid_value", `the client does not send ${frame.type} on this stream (spec 5.6)`);
     }
@@ -903,6 +907,20 @@ export class ClientSession {
       case "withdrawn":
         throw new EncodeError("invalid_value", "the stream was withdrawn before it opened");
     }
+  }
+
+  /**
+   * What the client sends on stream 0 or server stream `stream`: on an open server call, the
+   * callee's frames its shape allows (spec 6.3); on a server lane nothing, as a lane's peer (spec
+   * 9.2); and nothing on a server stream that is no open call or lane, finished, skipped or not
+   * opened yet, which the server would ignore (spec 6.1).
+   */
+  private sendsOn(stream: number): Sends {
+    if (stream === CONTROL_STREAM) return ON_CONTROL;
+    const call = this.openCalls.get(stream);
+    if (call === undefined) return ON_SERVER_LANE;
+    const { shape } = call;
+    return (type) => sendable(type, CALLEE) && inShape(type, shape, "callee");
   }
 
   /** Whether `stream` is a handle {@link open} of this session returned. */

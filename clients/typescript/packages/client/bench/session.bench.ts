@@ -13,8 +13,9 @@
  * drops the ITEMs held behind the CALLs. `session/open/held` opens 1000 client-stream calls and
  * sends an ITEM on each before polling, so each ITEM waits on its stream until the CALL leaves,
  * takes the stream's ID and queues the ITEM.
- * `session/send/classes` queues 1000 each of CALL, NOTIFY and RESULT, interleaved, and polls them
- * out by their spec 6.6 class.
+ * `session/send/classes` reads one message of 1000 server CALLs, then queues 1000 each of CALL,
+ * NOTIFY and the RESULT that answers each server call, interleaved, and polls them out by their
+ * spec 6.6 class; a RESULT goes only on an open server call (spec 6.1).
  * `session/end/peer-close` and `session/end/transport-lost` establish a session, queue 1000 CALLs
  * and end it with a CLOSE from the server or a lost transport before any CALL leaves, so the
  * ending drops them all; compare them with `session/open/burst`, which polls as many out.
@@ -32,6 +33,7 @@ import { ClientSession, type Frame } from "../src/index.js";
 import { concat, message, welcome } from "../test/support.js";
 
 const WELCOME = message(welcome({ hb: 600_000n, idle: 6_000_000n }));
+const SERVER_CALLS_WELCOME = message(welcome({ caps: ["server-calls"], hb: 600_000n, idle: 6_000_000n }));
 
 function established(): ClientSession {
   const session = new ClientSession({}, 0);
@@ -129,13 +131,22 @@ const NOTIFY: Frame = { type: "NOTIFY", method: "chat/typing", data: new Uint8Ar
 const RESULT: Frame = { type: "RESULT", data: new Uint8Array([0x80]) };
 
 test("session/send/classes", async ({ bench }) => {
+  const serving = new ClientSession({ caps: ["server-calls"] }, 0);
+  serving.handleInput({ kind: "open" }, 0);
+  serving.handleInput({ kind: "message", data: SERVER_CALLS_WELCOME }, 0);
+  while (serving.pollOutput() !== undefined);
+  let stream = 1;
   await bench("session/send/classes", () => {
+    const first = stream;
+    const calls = Array.from({ length: OPENED }, (_, index) => message(CALL, first + 2 * index));
+    serving.handleInput({ kind: "message", data: concat(calls) }, 1);
     for (let index = 0; index < OPENED; index++) {
-      session.open(CALL, 1);
-      session.send(0, NOTIFY, 1);
-      session.send(3, RESULT, 1);
+      serving.open(CALL, 1);
+      serving.send(0, NOTIFY, 1);
+      serving.send(stream, RESULT, 1);
+      stream += 2;
     }
-    while (session.pollOutput() !== undefined);
+    while (serving.pollOutput() !== undefined);
   }).run();
 });
 
