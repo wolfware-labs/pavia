@@ -7,8 +7,10 @@
  * `session/open/withdrawn` opens as many and takes each CALL back with `ClientSession.withdraw`
  * before polling, as an abort before the CALL left does; `session/open/withdrawn-held` also sends
  * an ITEM on each stream before taking its CALL back, so polling drops the ITEMs held behind the
- * CALLs. `session/send/classes` queues 1000 each of CALL, NOTIFY and RESULT, interleaved, and
- * polls them out by their spec 6.6 class.
+ * CALLs. `session/open/held` opens 1000 call streams and sends an ITEM on each before polling, so
+ * each ITEM waits on its stream until the CALL leaves, takes the stream's ID and queues the ITEM.
+ * `session/send/classes` queues 1000 each of CALL, NOTIFY and RESULT, interleaved, and polls them
+ * out by their spec 6.6 class.
  * `session/end/peer-close` and `session/end/transport-lost` establish a session, queue 1000 CALLs
  * and end it with a CLOSE from the server or a lost transport before any CALL leaves, so the
  * ending drops them all; compare them with `session/open/burst`, which polls as many out.
@@ -80,6 +82,13 @@ test("session/open/withdrawn-held", async ({ bench }) => {
       session.send(stream, ITEM, 1);
       session.withdraw(stream);
     }
+    while (session.pollOutput() !== undefined);
+  }).run();
+});
+
+test("session/open/held", async ({ bench }) => {
+  await bench("session/open/held", () => {
+    for (let index = 0; index < OPENED; index++) session.send(session.open(CALL, 1), ITEM, 1);
     while (session.pollOutput() !== undefined);
   }).run();
 });
