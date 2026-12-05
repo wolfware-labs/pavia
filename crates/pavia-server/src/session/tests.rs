@@ -1927,6 +1927,12 @@ fn failing() -> Arc<MethodRegistry<Handler>> {
     .unwrap();
   methods
     .register_server_method(
+      "users/gone",
+      MethodEntry::call(Handler::fallible(0, |_| async { Err(HandlerError::Closed) })),
+    )
+    .unwrap();
+  methods
+    .register_server_method(
       "users/dump",
       MethodEntry::call(Handler::fallible(0, |_| async {
         Err(HandlerError::unexpected(format!("x{}", "é".repeat(600))))
@@ -2016,6 +2022,13 @@ async fn hides_an_unexpected_error_from_the_client_and_logs_it() {
   for expected in ["ERROR", "stream=2", "method=\"users/save\"", "db password=hunter2"] {
     assert!(logged.contains(expected), "{expected} in {logged}");
   }
+}
+
+#[tokio::test]
+async fn answers_internal_without_a_log_line_for_a_closed_error_on_an_open_call() {
+  let (answer, logged) = logged_answer("users/gone").await;
+  assert_hidden(&answer);
+  assert!(!logged.contains("users/gone"), "{logged}");
 }
 
 #[tokio::test]
@@ -2321,6 +2334,20 @@ fn notified() -> (Arc<MethodRegistry<Handler>>, Record, Arc<Semaphore>) {
       })),
     )
     .unwrap();
+  let streamed = Arc::clone(&record);
+  methods
+    .register_server_method(
+      "test/streams",
+      MethodEntry::notify(Handler::server_stream(0, move |_, mut yields, _| {
+        let streamed = Arc::clone(&streamed);
+        async move {
+          let sent = yields.send(Arg::Null).await;
+          streamed.lock().unwrap().push("streams");
+          Ok(sent?)
+        }
+      })),
+    )
+    .unwrap();
   methods
     .register_server_method(
       "test/panics",
@@ -2414,6 +2441,20 @@ async fn logs_a_failing_or_panicking_notification_handler_and_keeps_the_session(
   assert_every_line_names(&log, &session);
   pinged(&mut socket, 2).await;
   assert_eq!(failing.iter().map(|method| lines_naming(&log, method)).sum::<usize>(), 3);
+}
+
+#[tokio::test]
+async fn refuses_the_items_of_a_stream_handler_run_for_a_notification_without_a_log_line() {
+  let (log, _logging) = capture_log();
+  let (methods, record, _) = notified();
+  let (mut socket, _) = serving_notified(methods).await;
+  let mut both = notification_frame("test/streams", &[0x80]);
+  both.extend(notification_frame("test/broken", &[0x80]));
+  send(&mut socket, both).await;
+  eventually(|| lines_naming(&log, "test/broken") == 1, "the later handler to be logged").await;
+  assert_eq!(*record.lock().unwrap(), ["streams"]);
+  assert_eq!(lines_naming(&log, "test/streams"), 0, "{}", log.text());
+  pinged(&mut socket, 2).await;
 }
 
 #[tokio::test]
