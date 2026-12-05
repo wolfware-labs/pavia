@@ -64,7 +64,7 @@ type Authenticating<'a> = Pin<Box<dyn Future<Output = Result<Principal, AuthFail
 /// whose shape the method's handler does not serve is answered UNIMPLEMENTED with `nx` right after
 /// the shape check: client-stream and bidi calls until their handlers exist (#86, #87). A
 /// server-stream handler ([`Handler::server_stream`]) sends each item through its
-/// [`Yields`](crate::methods::Yields): the session sends it as ITEM, in order, or refuses it to the
+/// [`Yields`]: the session sends it as ITEM, in order, or refuses it to the
 /// handler, sending nothing, when it does not encode or is above the client's `max_frame` (§6.4,
 /// §12.3), and the call stays open. Its return ends the call with END after the last item, or with
 /// ERROR as a unary handler's error would (§8.3). A handler's
