@@ -83,7 +83,9 @@ export interface CallHost {
   readonly sequenced: boolean;
   /**
    * Starts a client stream with `frame` and returns its handle, whose `id` is set once the frame has
-   * left, when the driver hands the handle to {@link Calls.opened}.
+   * left, when the driver hands the handle to {@link Calls.opened}. It only queues the frame: the
+   * caller records the handle before any {@link send} or drain on the host, so the frame cannot
+   * leave before its call is known.
    */
   open(frame: Frame): StreamHandle;
   /** Sends `frame` on `stream`: a client stream's handle, or 0 for a NOTIFY. */
@@ -191,7 +193,6 @@ export class Calls {
    * wrong count or type, or a NOTIFY that does not encode.
    */
   notify(signature: NotifySignature, args: readonly unknown[], options: NotifyOptions = {}): void {
-    if (this.host.ended) throw refusal(StatusCode.UNAVAILABLE, "the session has ended");
     if (this.host.sequenced) {
       throw refusal(StatusCode.UNIMPLEMENTED, "NOTIFY needs seq while resume is granted; this client sends none");
     }
@@ -205,6 +206,7 @@ export class Calls {
       ...(meta === undefined ? {} : { meta }),
       data,
     };
+    if (this.host.ended) throw refusal(StatusCode.UNAVAILABLE, "the session has ended");
     try {
       this.host.send(CONTROL_STREAM, frame);
     } catch (error) {
