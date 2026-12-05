@@ -5,10 +5,11 @@
  * such frames followed by 10000 PINGs, whose PONGs are polled ahead of the frames.
  * `session/open/burst` opens 1000 call streams with CALL and polls the CALLs out;
  * `session/open/withdrawn` opens as many and takes each CALL back with `ClientSession.withdraw`
- * before polling, as an abort before the CALL left does; `session/open/withdrawn-held` also sends
- * an ITEM on each stream before taking its CALL back, so polling drops the ITEMs held behind the
- * CALLs. `session/open/held` opens 1000 call streams and sends an ITEM on each before polling, so
- * each ITEM waits on its stream until the CALL leaves, takes the stream's ID and queues the ITEM.
+ * before polling, as an abort before the CALL left does; `session/open/withdrawn-held` opens
+ * client-stream calls instead and sends an ITEM on each before taking its CALL back, so polling
+ * drops the ITEMs held behind the CALLs. `session/open/held` opens 1000 client-stream calls and
+ * sends an ITEM on each before polling, so each ITEM waits on its stream until the CALL leaves,
+ * takes the stream's ID and queues the ITEM.
  * `session/send/classes` queues 1000 each of CALL, NOTIFY and RESULT, interleaved, and polls them
  * out by their spec 6.6 class.
  * `session/end/peer-close` and `session/end/transport-lost` establish a session, queue 1000 CALLs
@@ -74,11 +75,12 @@ test("session/open/withdrawn", async ({ bench }) => {
 });
 
 const ITEM: Frame = { type: "ITEM", data: new Uint8Array([0x80]) };
+const UPLOAD: Frame = { ...CALL, shape: 2n } as Frame;
 
 test("session/open/withdrawn-held", async ({ bench }) => {
   await bench("session/open/withdrawn-held", () => {
     for (let index = 0; index < OPENED; index++) {
-      const stream = session.open(CALL, 1);
+      const stream = session.open(UPLOAD, 1);
       session.send(stream, ITEM, 1);
       session.withdraw(stream);
     }
@@ -88,7 +90,7 @@ test("session/open/withdrawn-held", async ({ bench }) => {
 
 test("session/open/held", async ({ bench }) => {
   await bench("session/open/held", () => {
-    for (let index = 0; index < OPENED; index++) session.send(session.open(CALL, 1), ITEM, 1);
+    for (let index = 0; index < OPENED; index++) session.send(session.open(UPLOAD, 1), ITEM, 1);
     while (session.pollOutput() !== undefined);
   }).run();
 });

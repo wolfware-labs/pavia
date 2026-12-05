@@ -55,10 +55,11 @@ const ERROR: Frame = { type: "ERROR", code: 13n, msg: "no", data: new Uint8Array
 const CANCEL: Frame = { type: "CANCEL" };
 const LANE_OPEN: Frame = { type: "LANE_OPEN", lane: 1n };
 const ITEM: Frame = { type: "ITEM", data: new Uint8Array(0) };
+const BIDI = { ...CALL, shape: 3n } as Frame;
 
-/** A client stream of `session` whose CALL has left. */
-function opened(session: ClientSession): StreamHandle {
-  const stream = session.open(CALL, 10);
+/** A client stream of `session` whose opening frame, a unary CALL unless given, has left. */
+function opened(session: ClientSession, opening: Frame = CALL): StreamHandle {
+  const stream = session.open(opening, 10);
   drain(session);
   return stream;
 }
@@ -436,8 +437,8 @@ describe("client session", () => {
     ];
     for (const [name, end, expected] of endings) {
       const session = established();
-      const left = opened(session);
-      const call = session.open(CALL, 21);
+      const left = opened(session, BIDI);
+      const call = session.open(BIDI, 21);
       const lane = session.open(LANE_OPEN, 21);
       session.send(left, CANCEL, 21);
       session.send(0, NOTIFY, 21);
@@ -535,7 +536,7 @@ describe("client session", () => {
 
   it("drops an ITEM held on a withdrawn opening frame even when a later stream opens before it", () => {
     const session = established();
-    const taken = session.open(CALL, 20);
+    const taken = session.open(BIDI, 20);
     const later = session.open(CALL, 20);
     session.send(taken, ITEM, 20);
     expect(session.withdraw(taken)).toBe(true);
@@ -547,7 +548,7 @@ describe("client session", () => {
     const session = established();
     const cancelled = session.open(CALL, 20);
     session.send(cancelled, CANCEL, 20);
-    const fed = session.open(CALL, 20);
+    const fed = session.open(BIDI, 20);
     session.send(fed, ITEM, 20);
     session.send(0, NOTIFY, 20);
     const out = typesOnStreams(drain(session));
@@ -613,9 +614,9 @@ describe("client session", () => {
     expect(drain(session)).toEqual([]);
   });
 
-  it("refuses a stream-0 frame or an opening frame on a client or server stream (spec 5.6, 6.1)", () => {
+  it("sends on each stream only the frames spec 5.6 lets the client send there, by stream kind and shape", () => {
     const empty = new Uint8Array(0);
-    const refused: Frame[] = [
+    const frames: Frame[] = [
       { type: "HELLO", versions: [1n], codecs: ["cbor"] },
       welcome(),
       { type: "REJECT", code: 1n, msg: "no" },
@@ -628,6 +629,15 @@ describe("client session", () => {
       { type: "ACK", ack: new Map([[1n, 1n]]) },
       { type: "AUTH_EXPIRING", expires: 1n },
       { type: "REQUEST_ERROR", rid: 1n, code: 1n, msg: "no" },
+      CALL,
+      ITEM,
+      { type: "END" } as Frame,
+      RESULT,
+      ERROR,
+      CANCEL,
+      { type: "CREDIT", credit: 65_536n },
+      NOTIFY,
+      LANE_OPEN,
       { type: "SUBSCRIBE", rid: 2n, channel: "room", data: empty },
       { type: "SUBSCRIBED", rid: 2n, channel: "room", epoch: "e", offset: 0n, data: empty },
       { type: "UNSUBSCRIBE", rid: 3n, channel: "room" },
@@ -636,30 +646,42 @@ describe("client session", () => {
       { type: "PRESENCE", channel: "room", kind: 0n, data: empty },
       { type: "DATAGRAM", key: 1n, seq: 1n, data: empty },
       { type: "DGRAM_BIND", key: 1n, name: "pos" },
-      CALL,
-      LANE_OPEN,
+      { type: "EXTENSION", frameType: 0x80, header: Uint8Array.of(0xa0), data: empty },
     ];
-    const session = established();
-    const left = opened(session);
-    const queued = session.open(CALL, 20);
-    const targets: [string, number | StreamHandle][] = [
-      ["queued", queued],
-      ["left", left],
-      ["3", 3],
+    const control = "HELLO PING PONG CLOSE AUTH_REFRESH ACK NOTIFY SUBSCRIBE UNSUBSCRIBE DATAGRAM DGRAM_BIND EXTENSION";
+    const kinds: [string, Frame | number, string][] = [
+      ["stream 0", 0, control],
+      ["server stream 3", 3, "ITEM END RESULT ERROR CREDIT EXTENSION"],
+      ["unary call", CALL, "CANCEL EXTENSION"],
+      ["server-stream call", { ...CALL, shape: 1n } as Frame, "CANCEL CREDIT EXTENSION"],
+      ["client-stream call", { ...CALL, shape: 2n } as Frame, "CANCEL ITEM END EXTENSION"],
+      ["bidirectional call", BIDI, "CANCEL ITEM END CREDIT EXTENSION"],
+      ["lane", LANE_OPEN, "NOTIFY EXTENSION"],
     ];
-    for (const frame of refused) {
-      for (const [name, target] of targets) {
-        expect(encodeError(() => session.send(target, frame, 20)).kind, `${frame.type} on ${name}`).toBe(
-          "invalid_value",
+    for (const [kind, target, allowed] of kinds) {
+      for (const phase of typeof target === "number" ? ["number"] : ["left", "queued"]) {
+        const session = established();
+        const stream =
+          typeof target === "number" ? target : phase === "left" ? opened(session, target) : session.open(target, 20);
+        const verdicts = frames.map((frame) => {
+          try {
+            session.send(stream, frame, 20);
+            return `${frame.type} sent`;
+          } catch (error) {
+            return `${frame.type} ${(error as { kind?: string }).kind ?? String(error)}`;
+          }
+        });
+        const expected = frames.map(
+          ({ type }) => `${type} ${allowed.split(" ").includes(type) ? "sent" : "invalid_value"}`,
         );
+        expect(verdicts, `${kind} (${phase})`).toEqual(expected);
       }
     }
-    expect(typesOnStreams(drain(session))).toEqual([[4, "CALL"]]);
   });
 
-  it("sends a frame held on a queued CALL behind it and behind a PING queued first (spec 6.1, 6.6)", () => {
+  it("sends a CREDIT held on a queued bidirectional CALL behind it and behind an earlier PING (spec 6.6)", () => {
     const session = established();
-    const stream = session.open(CALL, 20);
+    const stream = session.open(BIDI, 20);
     session.send(stream, { type: "CREDIT", credit: 65_536n }, 20);
     session.send(0, { type: "PING", data: new Uint8Array(0) }, 20);
     expect(typesOnStreams(drain(session))).toEqual([
@@ -721,7 +743,7 @@ describe("client session", () => {
 
   it("sends each frame type the client sends through send and open in its spec 6.6 class", () => {
     const session = established();
-    const left = opened(session);
+    const left = opened(session, BIDI);
     const empty = new Uint8Array(0);
     const table: [number, number | "left" | "open", Frame][] = [
       [1, 0, { type: "PING", data: empty }],
@@ -1034,9 +1056,9 @@ describe("client session", () => {
     const limits = { maxCalls: 1n, maxSubs: 1n, maxDgram: 1n, window: 65_536n };
     const small = established({}, { limits: { ...limits, maxFrame: 65_536n } });
     const big = { type: "ITEM", data: new Uint8Array(70_000) } as Frame;
-    expect(encodeError(() => small.send(opened(small), big, 20)).kind).toBe("frame_too_large");
+    expect(encodeError(() => small.send(opened(small, BIDI), big, 20)).kind).toBe("frame_too_large");
     const huge = established({}, { limits: { ...limits, maxFrame: 2n ** 53n + 1n } });
-    const stream = opened(huge);
+    const stream = opened(huge, BIDI);
     huge.send(stream, big, 20);
     expect(sent(drain(huge))).toHaveLength(1);
     const meta = new Map([["k", "x".repeat(17_000)]]);

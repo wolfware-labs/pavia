@@ -6,11 +6,13 @@ import { CloseCode, closeCodeFromWire, EncodeError, ProtocolError } from "./erro
 import { Fifo } from "./fifo.js";
 import {
   type Auth,
+  type Call,
   type ClientInfo,
   type Close,
   decodeFrame,
   type Frame,
   type Hello,
+  type LaneOpen,
   type Limits,
   toRawFrame,
   type Welcome,
@@ -126,7 +128,10 @@ type Phase =
 class OwnStream implements StreamHandle {
   phase: Phase = { kind: "queued", held: [] };
 
-  constructor(readonly session: ClientSession) {}
+  constructor(
+    readonly session: ClientSession,
+    readonly sends: Sends,
+  ) {}
 
   get id(): number | undefined {
     return this.phase.kind === "opened" ? this.phase.id : undefined;
@@ -233,9 +238,53 @@ const CONTROL_ONLY: ReadonlySet<Frame["type"]> = new Set<Frame["type"]>([
   "DGRAM_BIND",
 ]);
 
-/** Whether `type` opens a call or lane stream, so that only {@link ClientSession.open} sends it (spec 6.1). */
-function isOpening(type: Frame["type"]): type is "CALL" | "LANE_OPEN" {
-  return type === "CALL" || type === "LANE_OPEN";
+/** Whether `frame` opens a call or lane stream, so that only {@link ClientSession.open} sends it (spec 6.1). */
+function isOpening(frame: Frame): frame is Call | LaneOpen {
+  return frame.type === "CALL" || frame.type === "LANE_OPEN";
+}
+
+/** The frame types the client sends on one kind of stream. */
+type Sends = ReadonlySet<Frame["type"]>;
+
+/**
+ * What the client sends on each kind of stream, from the Stream and Direction columns of spec 5.6:
+ * stream-0 frames from the client or both ways on stream 0; on a server's call stream the callee's
+ * frames; on its own call stream the caller's, as the shape's halves allow (spec 6.3, 6.4: CREDIT
+ * only where ITEMs come back); on its own lane NOTIFY (spec 9.2). CALL and LANE_OPEN go through
+ * {@link ClientSession.open}, and an extension frame, which the table leaves out, goes anywhere.
+ */
+const ON_CONTROL: Sends = new Set<Frame["type"]>([
+  "HELLO",
+  "PING",
+  "PONG",
+  "CLOSE",
+  "AUTH_REFRESH",
+  "ACK",
+  "NOTIFY",
+  "SUBSCRIBE",
+  "UNSUBSCRIBE",
+  "DATAGRAM",
+  "DGRAM_BIND",
+  "EXTENSION",
+]);
+const AS_CALLEE: Sends = new Set<Frame["type"]>(["ITEM", "END", "RESULT", "ERROR", "CREDIT", "EXTENSION"]);
+const AS_UNARY_CALLER: Sends = new Set<Frame["type"]>(["CANCEL", "EXTENSION"]);
+const AS_CALLER: readonly Sends[] = [
+  AS_UNARY_CALLER,
+  new Set<Frame["type"]>(["CANCEL", "CREDIT", "EXTENSION"]),
+  new Set<Frame["type"]>(["CANCEL", "ITEM", "END", "EXTENSION"]),
+  new Set<Frame["type"]>(["CANCEL", "ITEM", "END", "CREDIT", "EXTENSION"]),
+];
+const ON_LANE: Sends = new Set<Frame["type"]>(["NOTIFY", "EXTENSION"]);
+
+/** What the client sends on stream 0 or the server stream `stream`. */
+function sendsOn(stream: number): Sends {
+  return stream === CONTROL_STREAM ? ON_CONTROL : AS_CALLEE;
+}
+
+/** What the client sends on the stream `opening` opens; a shape spec 8.1 does not define takes CANCEL only. */
+function sendsAfter(opening: Call | LaneOpen): Sends {
+  return opening.type === "LANE_OPEN" ? ON_LANE : (AS_CALLER[Number(opening.shape)] ?? AS_UNARY_CALLER);
 }
 
 /** Frame types a client never receives on stream 0: client-to-server ones and stream frames. */
@@ -440,13 +489,13 @@ export class ClientSession {
    */
   open(frame: Frame, now: number): StreamHandle {
     const raw = this.checked(frame, now);
-    if (!isOpening(frame.type)) {
+    if (!isOpening(frame)) {
       throw new EncodeError("invalid_value", `${frame.type} does not open a stream`);
     }
     if (!idSpaceLeft(this.lastOpened, this.waiting)) {
       throw new EncodeError("stream_id_out_of_range", "client stream IDs are used up");
     }
-    const stream = new OwnStream(this);
+    const stream = new OwnStream(this, sendsAfter(frame));
     this.waiting++;
     this.transmits[priorityOf(frame.type)].push({ raw, opens: stream });
     this.delayPing();
@@ -465,14 +514,17 @@ export class ClientSession {
    * for a number that is not a non-negative safe integer, and `invalid_value` when the session is
    * not established, for an even number other than 0, since a client stream is sent on through its
    * handle, for a handle this session did not hand out or whose opening frame {@link withdraw}
-   * took back (spec 6.1), and for a stream-0 frame or a CALL or LANE_OPEN on any other stream
-   * (spec 5.6, 6.1).
+   * took back (spec 6.1), and for a frame the client does not send on that stream: CALL or
+   * LANE_OPEN anywhere, a server-to-client type, a stream frame on 0 or a stream-0 frame elsewhere,
+   * CANCEL on a server stream, RESULT or ERROR on its own, ITEM, END or CREDIT where the call's
+   * shape takes none, and anything but NOTIFY on its lane (spec 5.6, 6.3, 6.4, 9.2).
    */
   send(stream: number | StreamHandle, frame: Frame, now: number): void {
     const raw = this.checked(frame, now);
     const target = this.streamOf(stream);
-    if (target !== CONTROL_STREAM && (CONTROL_ONLY.has(frame.type) || isOpening(frame.type))) {
-      throw new EncodeError("invalid_value", `${frame.type} is not sent on a call or lane stream`);
+    const sends = typeof stream === "number" ? sendsOn(stream) : (stream as OwnStream).sends;
+    if (!sends.has(frame.type)) {
+      throw new EncodeError("invalid_value", `the client does not send ${frame.type} on this stream (spec 5.6)`);
     }
     const priority = priorityOf(frame.type);
     if (typeof target === "number") this.enqueue(target, raw, priority);
