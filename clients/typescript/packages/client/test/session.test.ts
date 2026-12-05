@@ -7,6 +7,9 @@ import {
   closeReason,
   DEFAULT_HEADER_LIMITS,
   decodeFrame,
+  decodeHeader,
+  encodeHeader,
+  encodeMessages,
   type Frame,
   type SessionOptions,
   type SessionOutput,
@@ -1000,6 +1003,54 @@ describe("client session", () => {
       const queuedBefore = name.includes("queued") ? 1 : 0;
       expect([verdict, sent], name).toEqual([expected, queuedBefore + (expected === "sent" ? 1 : 0)]);
     }
+  });
+
+  it("refuses a DATAGRAM above the server's max_dgram as a WebTransport payload (spec 11.3, 11.4)", () => {
+    const caps = ["datagrams"];
+    const limits = { ...welcome().limits, maxDgram: 1100n };
+    const datagram = (key: bigint, seq: bigint, size: number): Frame => ({
+      type: "DATAGRAM",
+      key,
+      seq,
+      data: new Uint8Array(size),
+    });
+    const cases: [string, Frame, string][] = [
+      ["1-byte key and seq, at the limit", datagram(1n, 1n, 1097), "sent"],
+      ["1-byte key and seq, one byte over", datagram(1n, 1n, 1098), "invalid_value"],
+      ["2-byte key, at the limit", datagram(64n, 1n, 1096), "sent"],
+      ["2-byte key, one byte over", datagram(64n, 1n, 1097), "invalid_value"],
+      ["4-byte seq, at the limit", datagram(1n, 2n ** 14n, 1094), "sent"],
+      ["4-byte seq, one byte over", datagram(1n, 2n ** 14n, 1095), "invalid_value"],
+    ];
+    for (const [name, frame, expected] of cases) {
+      const session = established({ caps }, { ...grant(caps), limits });
+      let verdict = "sent";
+      try {
+        session.send(0, frame, 20);
+      } catch (error) {
+        verdict = (error as { kind?: string }).kind ?? String(error);
+      }
+      const sent = typesOnStreams(drain(session)).filter(([, type]) => type === "DATAGRAM").length;
+      expect([verdict, sent], name).toEqual([expected, expected === "sent" ? 1 : 0]);
+    }
+  });
+
+  it("does not establish on a WELCOME without max_dgram, so every DATAGRAM has the server's limit (spec 7.2)", () => {
+    const raw = toRawFrame(welcome());
+    const isKey = (item: { kind: string; value?: unknown }, key: bigint) => item.kind === "uint" && item.value === key;
+    const header = (decodeHeader(raw.header) ?? []).map(([key, item]) =>
+      isKey(key, 21n) && item.kind === "map"
+        ? ([key, { ...item, entries: item.entries.filter(([inner]) => !isKey(inner, 51n)) }] as const)
+        : ([key, item] as const),
+    );
+    const lacking = encodeMessages([{ stream: 0, frame: { ...raw, header: encodeHeader(header) } }])[0] as Uint8Array;
+    const session = new ClientSession({}, 0);
+    session.handleInput({ kind: "open" }, 0);
+    drain(session);
+    session.handleInput({ kind: "message", data: lacking }, 10);
+    const outputs = drain(session);
+    const established = kinds(outputs).includes("established");
+    expect([established, closeOf(outputs)?.code]).toEqual([false, 4000 + CloseCode.PROTOCOL_ERROR]);
   });
 
   it("takes a server DGRAM_BIND for a key the client bound: keys count per direction (spec 11.2)", () => {

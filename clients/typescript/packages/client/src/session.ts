@@ -9,6 +9,7 @@ import {
   type Call,
   type ClientInfo,
   type Close,
+  type Datagram,
   decodeFrame,
   type Frame,
   type Hello,
@@ -18,6 +19,7 @@ import {
   type Welcome,
 } from "./frames.js";
 import { cutUtf8 } from "./utf8.js";
+import { varintLength } from "./varint.js";
 import {
   checkStreamId,
   CONTROL_STREAM,
@@ -712,8 +714,8 @@ export class ClientSession {
    * CANCEL on a server stream, RESULT or ERROR on its own, ITEM, END, CREDIT or RESULT where the
    * call's shape takes none, either way, anything but NOTIFY on its lane, anything on a lane the
    * server opened, and anything on a server stream that is no open call or lane (spec 5.6, 6.1,
-   * 6.3, 6.4, 8.4, 9.2); and a DGRAM_BIND for a key the client already bound, or past its 256th key
-   * (spec 11.2).
+   * 6.3, 6.4, 8.4, 9.2); a DGRAM_BIND for a key the client already bound, or past its 256th key
+   * (spec 11.2); and a DATAGRAM above the server's `max_dgram` as a WebTransport payload (spec 11.4).
    */
   send(stream: number | StreamHandle, frame: Frame, now: number): void {
     const raw = this.checked(frame, now);
@@ -724,6 +726,7 @@ export class ClientSession {
       throw new EncodeError("invalid_value", `the client does not send ${frame.type} on this stream (spec 5.6)`);
     }
     if (frame.type === "DGRAM_BIND") this.bind(frame.key);
+    if (frame.type === "DATAGRAM") this.fitDatagram(frame);
     const call = own === undefined ? this.openCalls.get(stream as number) : own.call;
     if (call !== undefined && frame.type !== "EXTENSION") {
       const step = sentOn(call, frame.type);
@@ -751,6 +754,21 @@ export class ClientSession {
       throw new EncodeError("invalid_value", `the client has bound ${MAX_DGRAM_KEYS} datagram keys (spec 11.2)`);
     }
     this.boundKeys.add(key);
+  }
+
+  /**
+   * Throws `invalid_value` for a DATAGRAM above the server's WELCOME `limits.max_dgram`, which the
+   * server closes the session for. The limit counts the size the datagram would have as a
+   * WebTransport payload: the type byte, the key and seq varints and the data (spec 11.3, 11.4).
+   */
+  private fitDatagram(frame: Datagram): void {
+    if (this.state.kind !== "established") return;
+    const size = 1 + varintLength(frame.key) + varintLength(frame.seq) + frame.data.length;
+    const limit = this.state.welcome.limits.maxDgram;
+    if (BigInt(size) > limit) {
+      const reason = `a ${size}-byte datagram is above the server's max_dgram ${limit} (spec 11.4)`;
+      throw new EncodeError("invalid_value", reason);
+    }
   }
 
   /**
