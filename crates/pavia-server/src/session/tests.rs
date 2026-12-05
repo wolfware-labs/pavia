@@ -2194,7 +2194,7 @@ async fn answers_a_refused_call_cancelled_in_the_same_message_once() {
 }
 
 fn bare_calls(methods: &MethodRegistry<Handler>) -> Calls<'_, AllowAll> {
-  let (yielding, yields) = mpsc::channel(1);
+  let (items, item_inbox) = mpsc::channel(1);
   Calls {
     methods,
     authorizer: Arc::new(AllowAll),
@@ -2210,8 +2210,8 @@ fn bare_calls(methods: &MethodRegistry<Handler>) -> Calls<'_, AllowAll> {
     lane: Lane::default(),
     outgoing: Outgoing::default(),
     handle: Handle::channel().0,
-    yielding,
-    yields,
+    items,
+    item_inbox,
   }
 }
 

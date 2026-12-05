@@ -411,8 +411,8 @@ impl Handler {
   ///
   /// ```
   /// use pavia_proto::data::Value;
-  /// use pavia_server::methods::{Handler, MethodEntry, Yields};
   /// use pavia_proto::stream::Shape;
+  /// use pavia_server::methods::{Handler, MethodEntry, Yields};
   ///
   /// let count = Handler::server_stream(0, |_, mut yields: Yields, _| async move {
   ///   for n in 1..=3u64 {

@@ -1270,13 +1270,7 @@ fn sends_the_default_welcome_vector() {
 }
 
 fn item(len: usize) -> Bytes {
-  message(&[(
-    2,
-    Frame::Item(Item {
-      meta: None,
-      data: Bytes::from(vec![0; len]),
-    }),
-  )])
+  message(&[(2, yielded(&vec![0; len]))])
 }
 
 #[test]
@@ -1670,10 +1664,7 @@ fn ignores_a_call_frame_on_the_control_stream() {
 }
 
 fn item_frame() -> Frame {
-  Frame::Item(Item {
-    meta: None,
-    data: Bytes::from_static(&[0xf6]),
-  })
+  yielded(&[0xf6])
 }
 
 #[test]
@@ -1902,10 +1893,7 @@ fn frees_a_streaming_call_at_its_error_and_ignores_the_frames_behind_it() {
   };
   assert_eq!((error.code, error.nx), (u64::from(StatusCode::InvalidArgument), Some(true)));
   assert_eq!(session.open_calls(), 0);
-  session.feed(Input::Message(message(&[
-    (2, item_frame()),
-    (2, Frame::End(End { meta: None })),
-  ])));
+  session.feed(Input::Message(message(&[(2, item_frame()), (2, end())])));
   assert!(drain(&mut session).is_empty());
   assert!(!session.is_ended());
   called(&mut session, 4);
@@ -1926,10 +1914,7 @@ fn never_counts_a_streaming_call_refused_beyond_max_calls() {
   };
   assert_eq!((error.code, error.nx), (u64::from(StatusCode::ResourceExhausted), Some(true)));
   assert_eq!(session.open_calls(), 1);
-  session.feed(Input::Message(message(&[
-    (4, item_frame()),
-    (4, Frame::End(End { meta: None })),
-  ])));
+  session.feed(Input::Message(message(&[(4, item_frame()), (4, end())])));
   assert!(drain(&mut session).is_empty());
   assert!(!session.is_ended());
   assert_eq!(session.open_calls(), 1);
@@ -2584,16 +2569,10 @@ fn moves_the_heartbeat_timer_when_it_sends_an_item() {
 
 #[test]
 fn sends_an_item_and_end_as_the_call_frame_vectors() {
-  let doc: serde_json::Value = serde_json::from_str(include_str!("../../../../vectors/frames/calls.json")).unwrap();
+  let doc = pavia_vectors::load(&pavia_vectors::vectors_dir().join("frames/calls.json"));
   let vector = |id: &str| {
     let case = doc["cases"].as_array().unwrap().iter().find(|case| case["id"] == id).unwrap();
-    let hex = case["hex"].as_str().unwrap().replace(' ', "");
-    Bytes::from(
-      (0..hex.len())
-        .step_by(2)
-        .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap())
-        .collect::<Vec<_>>(),
-    )
+    Bytes::from(pavia_vectors::hex(case["hex"].as_str().unwrap()))
   };
   let mut session = welcomed_for_streams(None);
   streaming(&mut session, 2);

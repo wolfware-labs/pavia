@@ -127,7 +127,7 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
   authorizer: &Arc<Z>,
 ) -> Ending {
   let (handle, mut inbox) = Handle::channel();
-  let (yielding, yields) = mpsc::channel(sessions::QUEUE);
+  let (items, item_inbox) = mpsc::channel(sessions::QUEUE);
   let mut membership = Membership {
     registry,
     handle: handle.clone(),
@@ -149,8 +149,8 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
     lane: Lane::default(),
     outgoing: Outgoing::default(),
     handle,
-    yielding,
-    yields,
+    items,
+    item_inbox,
   };
   let mut session = Session::server(transport.session(), transport.accepted().into_std());
   let context = transport.context().clone();
@@ -184,7 +184,7 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
       Some(token) = inbox.abandoned.recv() => {
         calls.outgoing.abandon(token).map(|stream| Input::Command(Command::Cancel { stream }))
       }
-      Some(yielded) = calls.yields.recv(), if calls.yielding() => {
+      Some(yielded) = calls.item_inbox.recv(), if calls.yielding() => {
         send_item(&mut session, yielded);
         None
       }
@@ -267,8 +267,8 @@ struct Calls<'a, Z> {
   lane: Lane,
   outgoing: Outgoing,
   handle: Handle,
-  yielding: mpsc::Sender<Yielded>,
-  yields: mpsc::Receiver<Yielded>,
+  items: mpsc::Sender<Yielded>,
+  item_inbox: mpsc::Receiver<Yielded>,
 }
 
 struct RunningCall {
@@ -452,7 +452,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
   /// server-stream handler, a closed one for any other, so a unary call holds no sender.
   fn yields(&self, stream: u64, handler: &Handler, codec: Codec) -> Yields {
     if handler.serves(Shape::ServerStream) {
-      Yields::new(stream, codec, self.yielding.clone())
+      Yields::new(stream, codec, self.items.clone())
     } else {
       Yields::closed(codec)
     }
@@ -461,7 +461,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
   /// Whether a [`Yields`] can still send: the loop listens for items only then, so a session
   /// with no server-stream call open polls nothing more for them.
   fn yielding(&self) -> bool {
-    self.yields.sender_strong_count() > 1
+    self.item_inbox.sender_strong_count() > 1
   }
 
   fn dispatch(&mut self, stream: u64, call: &Call, session: &Session) -> Option<Command> {

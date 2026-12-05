@@ -1,14 +1,12 @@
-use pavia_proto::stream::Shape;
-
 use std::sync::Arc;
 
 use bytes::Bytes;
 use pavia_proto::data::{Codec, EncodeError, Value};
 use pavia_proto::error::ErrorStatus;
 use pavia_proto::registry::StatusCode;
-use tokio::sync::mpsc;
-
 use pavia_proto::session::ItemRefused;
+use pavia_proto::stream::Shape;
+use tokio::sync::mpsc;
 
 use super::{
   Finished, Handler, HandlerContext, HandlerError, InvalidMethodName, ItemError, Kind, MethodEntry, MethodName, MethodRegistry,
@@ -269,7 +267,7 @@ async fn returns_false_and_queues_nothing_for_an_undeclared_method_kind_or_argum
   let (context, mut commands) = context(Codec::Cbor);
   let missing = MethodName::parse("ui/missing").unwrap();
   assert_eq!(context.notify(&missing, vec![Value::Unsigned(50)]).await, Ok(false));
-  let too_deep = (0..16).fold(Value::Null, |item, _| Value::Array(vec![item]));
+  let too_deep = nested(16);
   assert_eq!(context.notify(&missing, vec![too_deep.clone()]).await, Ok(false));
   assert_eq!(context.notify(&progress(), vec![too_deep]).await, Err(EncodeError::TooDeep));
   let confirm = MethodName::parse("ui/confirm").unwrap();
@@ -400,6 +398,10 @@ fn says_whether_a_method_declares_an_error_type() {
   assert!(MethodEntry::notify(1).error::<String>().declares_error());
 }
 
+fn nested(depth: usize) -> Value {
+  (0..depth).fold(Value::Null, |item, _| Value::Array(vec![item]))
+}
+
 fn yields(codec: Codec) -> (Yields, mpsc::Receiver<Yielded>) {
   let (sender, receiver) = mpsc::channel(1);
   (Yields::new(2, codec, sender), receiver)
@@ -454,7 +456,7 @@ async fn hands_each_item_to_the_session_encoded_and_returns_its_answer() {
 #[tokio::test]
 async fn refuses_an_item_that_does_not_encode_and_hands_nothing_to_the_session() {
   let (mut yields, mut session) = yields(Codec::Cbor);
-  let too_deep = (0..17).fold(Value::Null, |item, _| Value::Array(vec![item]));
+  let too_deep = nested(17);
   assert!(matches!(
     yields.send(too_deep).await,
     Err(ItemError::Encode(EncodeError::TooDeep))
@@ -528,6 +530,6 @@ async fn refuses_every_item_of_a_sink_with_no_call() {
     yields.send(Value::Null).await,
     Err(ItemError::Refused(ItemRefused::Closed))
   ));
-  let too_deep = (0..17).fold(Value::Null, |item, _| Value::Array(vec![item]));
+  let too_deep = nested(17);
   assert!(matches!(yields.send(too_deep).await, Err(ItemError::Encode(_))));
 }
