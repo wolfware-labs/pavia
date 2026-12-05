@@ -246,6 +246,7 @@ export class Calls {
       if (typeof meta === "string") return refuse(StatusCode.INVALID_ARGUMENT, meta);
       const data = this.encodeArgs(signature, args);
       if (data instanceof StatusError) return reject(data);
+      if (this.host.ended) return refuse(StatusCode.UNAVAILABLE, "the session has ended");
       if (BigInt(this.pending.size) >= this.host.maxCalls) {
         return refuse(StatusCode.RESOURCE_EXHAUSTED, `${this.pending.size} calls are open, the server's max_calls`);
       }
@@ -258,7 +259,6 @@ export class Calls {
         ...(meta === undefined ? {} : { meta }),
         data,
       };
-      if (this.host.ended) return refuse(StatusCode.UNAVAILABLE, "the session has ended");
       let stream: StreamHandle;
       try {
         stream = this.host.open(frame);

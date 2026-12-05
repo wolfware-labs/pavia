@@ -545,6 +545,36 @@ describe("calls and their streams", () => {
     expect(await dropped).toMatchObject(unsent);
   });
 
+  it("rejects UNAVAILABLE nx, not RESOURCE_EXHAUSTED, when a getter ends the session at max_calls", async () => {
+    const opened: Frame[] = [];
+    const state = { ended: false };
+    const calls = new Calls({
+      codec: "cbor",
+      maxCalls: 1n,
+      get ended() {
+        return state.ended;
+      },
+      sequenced: false,
+      open: (frame) => {
+        opened.push(frame);
+        return { id: undefined };
+      },
+      send: () => {},
+      withdraw: () => false,
+      now: () => 0,
+    });
+    void calls.call(PING, []).catch(() => {});
+    const meta = {
+      get trace() {
+        state.ended = true;
+        return "t1";
+      },
+    };
+    const error = await failure(calls.call(PING, [], { meta }));
+    expect([error.code, error.nx]).toEqual([StatusCode.UNAVAILABLE, true]);
+    expect(opened).toHaveLength(1);
+  });
+
   it("withdraws a call aborted before its CALL left, sends no CANCEL and frees its max_calls place", async () => {
     const { calls, handles, withdrawn, sentOn } = host(1n);
     const controller = new AbortController();
