@@ -558,11 +558,16 @@ async fn refuses_an_item_whose_session_ends_while_it_encodes() {
   let (sender, receiver) = mpsc::channel(1);
   let queue = sender.clone();
   let mut yields = Yields::new(2, Codec::Cbor, sender);
-  let large = Value::Array(vec![Value::Null; 3_000_000]);
+  let large = Value::Array(vec![Value::Null; 1_000_000]);
   let sending = tokio::spawn(async move { yields.send(large).await });
-  while queue.capacity() > 0 {
-    tokio::task::yield_now().await;
-  }
+  let reserved = async {
+    while queue.capacity() > 0 {
+      tokio::task::yield_now().await;
+    }
+  };
+  tokio::time::timeout(Duration::from_secs(10), reserved)
+    .await
+    .expect("send reserves a slot");
   drop(receiver);
   let answered = tokio::time::timeout(Duration::from_secs(10), sending).await;
   assert!(matches!(answered, Ok(Ok(Err(ItemError::Refused(ItemRefused::Closed))))));
