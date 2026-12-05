@@ -2255,6 +2255,22 @@ fn hands_its_sender_only_to_a_server_stream_call_and_listens_while_one_holds_it(
   drop(unary);
 }
 
+#[tokio::test]
+async fn keeps_listening_until_the_items_of_a_dropped_sink_are_drained() {
+  let methods = MethodRegistry::new();
+  let mut calls = bare_calls(&methods);
+  let stream = Handler::server_stream(0, |_, _, _| async { Ok(()) });
+  let mut sink = calls.yields(2, &stream, Codec::Cbor);
+  assert!(sink.send(Arg::Null).now_or_never().is_none());
+  drop(sink);
+  assert!(calls.yielding());
+  let stale = tokio::time::timeout(EXPECT_WITHIN, calls.item_inbox.recv())
+    .await
+    .expect("the queued item to be read");
+  assert_eq!(stale.map(|yielded| yielded.stream), Some(2));
+  assert!(!calls.yielding());
+}
+
 async fn cancelled_after_it_finished(outcome: Result<Finished, Failed>) -> Command {
   let methods = MethodRegistry::new();
   let mut calls = bare_calls(&methods);

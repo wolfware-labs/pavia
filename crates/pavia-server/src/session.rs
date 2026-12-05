@@ -460,10 +460,12 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     }
   }
 
-  /// Whether a [`Yields`] can still send: the loop listens for items only then, so a session
-  /// with no server-stream call open polls nothing more for them.
+  /// Whether a [`Yields`] can still send, or an item is still queued: the loop listens for items
+  /// only then, so a session with no server-stream call open polls nothing more for them. An item
+  /// left by a handler that stopped before its answer is still read, and the session refuses it
+  /// once the call has its END or ERROR.
   fn yielding(&self) -> bool {
-    self.item_inbox.sender_strong_count() > 1
+    self.item_inbox.sender_strong_count() > 1 || !self.item_inbox.is_empty()
   }
 
   fn dispatch(&mut self, stream: u64, call: &Call, session: &Session) -> Option<Command> {
