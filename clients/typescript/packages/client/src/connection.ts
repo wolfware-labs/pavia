@@ -7,7 +7,13 @@ import { Fifo } from "./fifo.js";
 import type { Frame, Welcome } from "./frames.js";
 import { type ClientMethodOptions, Inbound, type InboundOptions, inboundOptions } from "./inbound.js";
 import { isArrayBuffer } from "./realm.js";
-import { ClientSession, type Ending, type SessionInput, type SessionOptions } from "./session.js";
+import {
+  ClientSession,
+  type Ending,
+  type SessionInput,
+  type SessionOptions,
+  type StreamHandle,
+} from "./session.js";
 import { CONTROL_STREAM } from "./wire.js";
 
 /** The WebSocket subprotocol of this protocol version (spec 4.3). */
@@ -212,7 +218,7 @@ export class Connection extends EventTarget {
    */
   call<R = unknown>(signature: CallSignature, args: readonly unknown[], options?: CallOptions): Promise<R> {
     const pending = this.calls.call(signature, args, options);
-    this.arm();
+    this.drain();
     return pending as Promise<R>;
   }
 
@@ -231,13 +237,11 @@ export class Connection extends EventTarget {
     this.calls.notify(signature, args, options);
   }
 
-  private open(frame: Frame): number {
-    const stream = this.session.open(frame, this.now());
-    this.drain();
-    return stream;
+  private open(frame: Frame): StreamHandle {
+    return this.session.open(frame, this.now());
   }
 
-  private send(stream: number, frame: Frame): void {
+  private send(stream: number | StreamHandle, frame: Frame): void {
     this.session.send(stream, frame, this.now());
     this.drain();
   }
@@ -270,6 +274,7 @@ export class Connection extends EventTarget {
     for (let output = this.session.pollOutput(); output !== undefined; output = this.session.pollOutput()) {
       switch (output.kind) {
         case "transmit":
+          if (output.opens !== undefined) this.calls.opened(output.opens);
           this.socket.send(output.data);
           break;
         case "close_transport":
@@ -297,7 +302,7 @@ export class Connection extends EventTarget {
           break;
         case "ended":
           this.ending = output.ending;
-          this.calls.end(output.unsent);
+          this.calls.end();
           this.inbound.end();
           if (this.welcomed === undefined) this.rejectConnect(new ConnectError(output.ending));
           this.settleClosed(output.ending);

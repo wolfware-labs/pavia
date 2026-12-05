@@ -83,39 +83,62 @@ export type Ending =
 
 /** What the driver must do, in the order {@link ClientSession.pollOutput} returns it. */
 export type SessionOutput =
-  | { readonly kind: "transmit"; readonly data: Uint8Array }
+  | {
+      readonly kind: "transmit";
+      readonly data: Uint8Array;
+      /** The client stream `data` opens, which took its ID as this output was handed out. */
+      readonly opens?: StreamHandle | undefined;
+    }
   | { readonly kind: "close_transport"; readonly code: number; readonly reason: string }
   | { readonly kind: "established"; readonly welcome: Welcome }
   | { readonly kind: "contract_mismatch"; readonly local: Uint8Array; readonly remote: Uint8Array }
   | { readonly kind: "frame"; readonly stream: number; readonly frame: Frame }
-  | {
-      readonly kind: "ended";
-      readonly ending: Ending;
-      /**
-       * The client streams whose opening frame (CALL or LANE_OPEN) was still queued when the session
-       * ended, whatever ended it, and was dropped before it left, in order; absent when none was.
-       * Nothing was sent on them.
-       */
-      readonly unsent?: readonly number[] | undefined;
-    };
+  | { readonly kind: "ended"; readonly ending: Ending };
+
+/**
+ * A client stream {@link ClientSession.open} started. It takes its ID when its opening frame leaves
+ * {@link ClientSession.pollOutput}; until then, and for good when {@link ClientSession.withdraw} took
+ * that frame back or the session ended first, `id` is `undefined` and nothing was sent on it.
+ */
+export interface StreamHandle {
+  /** The stream ID, even, from 2 (spec 6.1), once the opening frame has left. */
+  readonly id: number | undefined;
+}
 
 type Transmit = Extract<SessionOutput, { kind: "transmit" }>;
 
-/** The opening frame of a client stream, from when it is queued until it leaves or is withdrawn. */
-interface Opening {
-  withdrawn: boolean;
+/** A frame {@link ClientSession.send} queued on a client stream whose opening frame has not left. */
+interface Held {
+  /** The frame. */
+  readonly raw: RawFrame;
+  /** Its class of spec 6.6. */
+  readonly priority: Priority;
+}
+
+/** A client stream's opening frame queued, with the frames held on it; withdrawn; or left, with its ID. */
+type Phase =
+  | { readonly kind: "queued"; readonly held: Held[] }
+  | { readonly kind: "withdrawn" }
+  | { readonly kind: "opened"; readonly id: number };
+
+/** The {@link StreamHandle} of a client stream, with the session that opened it. */
+class OwnStream implements StreamHandle {
+  phase: Phase = { kind: "queued", held: [] };
+
+  constructor(readonly session: ClientSession) {}
+
+  get id(): number | undefined {
+    return this.phase.kind === "opened" ? this.phase.id : undefined;
+  }
 }
 
 /**
- * A frame queued to send, with the stream it opens when {@link ClientSession.open} queued it, or the
- * opening frame it waits behind when {@link ClientSession.send} queued it before that frame left.
+ * A frame queued to send in a class below the first: on a stream known by its number, or the
+ * opening frame of a client stream, which takes its ID when it leaves.
  */
-interface Queued {
-  readonly raw: RawFrame;
-  readonly stream: number;
-  readonly opens: number | undefined;
-  readonly behind: Opening | undefined;
-}
+type Queued =
+  | { readonly raw: RawFrame; readonly stream: number }
+  | { readonly raw: RawFrame; readonly opens: OwnStream };
 
 /**
  * A priority class of spec 6.6, highest first: (1) PING, PONG, CLOSE; (2) CANCEL, CREDIT, RESULT,
@@ -127,14 +150,9 @@ type Priority = 1 | 2 | 3 | 4 | 5;
 type QueuedPriority = Exclude<Priority, 1>;
 const QUEUED_PRIORITIES: readonly QueuedPriority[] = [2, 3, 4, 5];
 
-/**
- * The class every opening frame waits in, CALL's, with every frame sent on a stream whose opening
- * frame has not left: client streams then open in ID order, and nothing leaves on a stream above
- * the highest opened (spec 6.1).
- */
-const OPENING_PRIORITY: QueuedPriority = 4;
-
 /** The priority class of a frame of type `type` (spec 6.6). */
+function priorityOf(type: "CALL" | "LANE_OPEN"): QueuedPriority;
+function priorityOf(type: Frame["type"]): Priority;
 function priorityOf(type: Frame["type"]): Priority {
   switch (type) {
     case "PING":
@@ -275,7 +293,8 @@ const CLOSE_REASON_BYTES = 123;
  * this runtime understands none of them (spec 5.6). Every ending yields one `ended` output, last,
  * and drops the frames {@link send} and {@link open} queued that have not left yet; every ending
  * but a local close (REJECT, the server's CLOSE, a lost transport) also drops the PING and PONG
- * still queued, since nothing is sent after it (spec 4.1).
+ * still queued, since nothing is sent after it (spec 4.1). A client stream starts with {@link open},
+ * which returns its {@link StreamHandle}; it takes its ID when its opening frame leaves (spec 6.1).
  */
 export class ClientSession {
   private state: State;
@@ -286,12 +305,11 @@ export class ClientSession {
     4: new Fifo(),
     5: new Fifo(),
   };
-  /** The client streams whose opening frame is queued or the ending dropped, until withdrawn. */
-  private readonly unopened = new Map<number, Opening>();
   private readonly outputs = new Fifo<SessionOutput>();
   private now: number;
-  private nextStream = 2;
   private lastOpened = 0;
+  /** How many client streams have their opening frame queued, neither left nor withdrawn. */
+  private waiting = 0;
   private readonly hello: Hello;
   private readonly helloFrame: RawFrame;
   private readonly maxFrame: number;
@@ -345,14 +363,14 @@ export class ClientSession {
    * The next output, or `undefined` when there is nothing to do until the next input. The frames
    * of the first priority class of spec 6.6 (PING, PONG, CLOSE) come first, with the
    * `contract_mismatch` and `established` outputs of WELCOME, in order; then the frames
-   * {@link send} and {@link open} queued, class by class (CANCEL, RESULT and ERROR; then NOTIFY and
-   * the other control and lane frames; then CALL; spec 6.6), in order within a class, but for the
-   * opening frames {@link withdraw} took back and the frames waiting behind them; then the frames
-   * received and the other outputs, `ended` last. Each is a queue of its own, so an urgent output
-   * never moves the ones already waiting. A frame sent while the driver hands on a received frame
-   * leaves before the next received frame is handed on. Every opening frame, and every frame sent
-   * on a stream whose opening frame has not left, waits in CALL's class, so streams open in ID
-   * order and nothing leaves on a stream above the highest opened (spec 6.1).
+   * {@link send} and {@link open} queued, class by class (CANCEL, RESULT and ERROR; then NOTIFY,
+   * LANE_OPEN and the other control and lane frames; then CALL and ITEM; spec 6.6), in order within
+   * a class, but for the opening frames {@link withdraw} took back; then the frames received and the
+   * other outputs, `ended` last. Each is a queue of its own, so an urgent output never moves the ones
+   * already waiting. A frame sent while the driver hands on a received frame leaves before the next
+   * received frame is handed on. An opening frame takes its stream's ID as it is handed out, the
+   * next even one, so IDs on the wire increase whatever the class mix (spec 6.1), and its output
+   * names the stream in `opens`; the frames held on that stream then join their classes, behind it.
    */
   pollOutput(): SessionOutput | undefined {
     const urgent = this.urgent.shift();
@@ -360,11 +378,10 @@ export class ClientSession {
     for (const priority of QUEUED_PRIORITIES) {
       const transmits = this.transmits[priority];
       for (let queued = transmits.shift(); queued !== undefined; queued = transmits.shift()) {
-        if (queued.behind?.withdrawn === true) continue;
-        if (queued.opens === undefined) return this.encoded(queued.stream, queued.raw);
-        if (!this.unopened.delete(queued.opens)) continue;
-        this.lastOpened = queued.opens;
-        return this.encoded(queued.stream, queued.raw);
+        if (!("opens" in queued)) return this.encoded(queued.stream, queued.raw);
+        const opens = queued.opens;
+        if (opens.phase.kind !== "queued") continue;
+        return { ...this.encoded(this.openStream(opens, opens.phase.held), queued.raw), opens };
       }
     }
     return this.outputs.shift();
@@ -395,60 +412,72 @@ export class ClientSession {
 
   /**
    * The highest client stream ID opened so far, or 0 before the first: a stream opens when its
-   * opening frame leaves {@link pollOutput}, so one {@link withdraw} took back never opens (spec 6.1).
+   * opening frame leaves {@link pollOutput}, so one {@link withdraw} took back never opens and takes
+   * no ID (spec 6.1).
    */
   get lastStream(): number {
     return this.lastOpened;
   }
 
   /**
-   * Opens the next client stream with `frame` (CALL or LANE_OPEN) at `now` and returns its ID:
-   * even, from 2, never reused on this transport (spec 6.1). The ID is taken only once the frame
-   * is queued, so a frame {@link send} refuses leaves it to the next one. The session holds
-   * `frame.data` until the frame leaves {@link pollOutput} or is dropped: do not change it before.
+   * Starts a client stream with `frame`, CALL or LANE_OPEN (spec 6.1), at `now`, and returns its
+   * handle. The frame waits in its class of spec 6.6 like any other, and the stream takes the next
+   * even ID, from 2, never reused on this transport, only when the frame leaves {@link pollOutput}.
+   * The session holds `frame.data` until the frame leaves or is dropped: do not change it before.
    *
-   * @throws {@link EncodeError} as {@link send} does, and `stream_id_out_of_range` once the IDs pass
-   * 2^53 - 1.
+   * @throws {@link EncodeError} as {@link send} does, `invalid_value` for a frame other than CALL or
+   * LANE_OPEN, and `stream_id_out_of_range` once the streams already queued would leave this one no
+   * even ID up to 2^53 - 1.
    */
-  open(frame: Frame, now: number): number {
-    const stream = this.nextStream;
-    if (!Number.isSafeInteger(stream)) throw new EncodeError("stream_id_out_of_range", "client stream IDs are used up");
-    this.queue(stream, frame, now, stream);
-    this.nextStream += 2;
+  open(frame: Frame, now: number): StreamHandle {
+    const raw = this.checked(frame, now);
+    if (frame.type !== "CALL" && frame.type !== "LANE_OPEN") {
+      throw new EncodeError("invalid_value", `${frame.type} does not open a stream`);
+    }
+    if (!idSpaceLeft(this.lastOpened, this.waiting)) {
+      throw new EncodeError("stream_id_out_of_range", "client stream IDs are used up");
+    }
+    const stream = new OwnStream(this);
+    this.waiting++;
+    this.transmits[priorityOf(frame.type)].push({ raw, opens: stream });
+    this.delayPing();
     return stream;
   }
 
   /**
-   * Queues `frame` on `stream` at `now`, once the session is established. The session holds
-   * `frame.data` until the frame leaves {@link pollOutput} or is dropped: do not change it before.
+   * Queues `frame` at `now`, once the session is established, on `stream`: a client stream's handle
+   * from {@link open}, or 0 for the control stream, or an odd server stream. A frame on a client
+   * stream whose opening frame has not left is held until it leaves, then queued in its own class,
+   * or dropped with it. The session holds `frame.data` until the frame leaves {@link pollOutput} or
+   * is dropped: do not change it before.
    *
    * @throws {@link EncodeError} for a frame with no valid encoding, `frame_too_large` for one above
    * the server's `max_frame` or a header above 16 KiB (spec 5.2, 5.4.1), `stream_id_out_of_range`
-   * for a `stream` that is not a non-negative safe integer, and `invalid_value` when
-   * the session is not established or `stream` is one whose opening frame {@link withdraw} took back
-   * while no later stream has opened. Once one has, the server ignores a frame on `stream` as on
-   * any closed stream (spec 6.1), and it is sent.
+   * for a number that is not a non-negative safe integer, and `invalid_value` when the session is
+   * not established, for an even number other than 0, since a client stream is sent on through its
+   * handle, and for a handle this session did not hand out or whose opening frame {@link withdraw}
+   * took back (spec 6.1).
    */
-  send(stream: number, frame: Frame, now: number): void {
-    if (this.withdrawnAbove(stream)) {
-      throw new EncodeError("invalid_value", `stream ${stream} was withdrawn`);
-    }
-    this.queue(stream, frame, now, undefined);
+  send(stream: number | StreamHandle, frame: Frame, now: number): void {
+    const raw = this.checked(frame, now);
+    const target = this.streamOf(stream);
+    const priority = priorityOf(frame.type);
+    if (typeof target === "number") this.enqueue(target, raw, priority);
+    else target.push({ raw, priority });
+    this.delayPing();
   }
 
   /**
-   * Takes back the opening frame of client stream `stream` before it leaves, so the stream never
-   * opens: the frames {@link send} queued on it behind that frame are dropped with it, and
-   * {@link send} refuses it until a later stream opens, after which the server ignores a frame on
-   * it as on any closed stream; its ID stays used (spec 6.1). Returns whether it took the frame
-   * back: true while the frame is queued and after the session ended and dropped it, false once it
-   * has left or was taken back already.
+   * Takes back the opening frame of `stream` before it leaves, so the stream never opens and takes no
+   * ID: the frames {@link send} held on it are dropped with it, and {@link send} refuses it from then
+   * on (spec 6.1). Returns whether it took the frame back: true while the frame is queued, false once
+   * it has left or was taken back, once the session has ended, which dropped it, and for a handle this
+   * session did not hand out.
    */
-  withdraw(stream: number): boolean {
-    const opening = this.unopened.get(stream);
-    if (opening === undefined) return false;
-    this.unopened.delete(stream);
-    opening.withdrawn = true;
+  withdraw(stream: StreamHandle): boolean {
+    if (this.state.kind !== "established" || !this.owns(stream) || stream.phase.kind !== "queued") return false;
+    stream.phase = { kind: "withdrawn" };
+    this.waiting--;
     return true;
   }
 
@@ -458,8 +487,8 @@ export class ClientSession {
    * frame as well, and left out when it has no UTF-8 form. CLOSE goes ahead of every frame still
    * queued to send, behind only a PING or PONG already queued, all three of the first priority class
    * (spec 6.6). The frames still queued are dropped, with the frames received in the same message
-   * that the driver has not handed on yet; the `ended` output names in `unsent` each stream whose
-   * opening frame was dropped, lowest first. A `code` that is not a {@link CloseCode} is sent as INTERNAL.
+   * that the driver has not handed on yet; a client stream whose opening frame is dropped keeps no
+   * ID. A `code` that is not a {@link CloseCode} is sent as INTERNAL.
    */
   close(code: CloseCode = CloseCode.NORMAL, msg?: string, now: number = this.now): void {
     if (this.state.kind === "ended") return;
@@ -579,24 +608,80 @@ export class ClientSession {
     }
   }
 
-  private queue(stream: number, frame: Frame, now: number, opens: number | undefined): void {
+  /**
+   * `frame` as raw bytes, once the session is established and the frame fits what the server reads,
+   * at `now`.
+   *
+   * @throws {@link EncodeError} as {@link send} does for the frame.
+   */
+  private checked(frame: Frame, now: number): RawFrame {
     if (this.state.kind !== "established") throw new EncodeError("invalid_value", "the session is not established");
-    if (!Number.isSafeInteger(stream) || stream < 0) {
-      throw new EncodeError("stream_id_out_of_range", `stream ID ${stream} is not a non-negative safe integer`);
-    }
     const raw = toRawFrame(frame);
     refuseLargeHeader(raw);
     refuseLargeFrame(raw, this.state.peerMaxFrame);
     this.now = now;
-    this.transmit(stream, frame, raw, opens);
+    return raw;
   }
 
-  private transmit(stream: number, frame: Frame, raw: RawFrame = toRawFrame(frame), opens?: number): void {
-    const behind = opens === undefined ? this.unopened.get(stream) : undefined;
-    const priority = opens !== undefined || behind !== undefined ? OPENING_PRIORITY : priorityOf(frame.type);
-    if (opens !== undefined) this.unopened.set(opens, { withdrawn: false });
+  /**
+   * Where a frame {@link send} queues on `stream` goes: a stream number, or the frames held on a
+   * client stream whose opening frame has not left.
+   *
+   * @throws {@link EncodeError} as {@link send} does for `stream`.
+   */
+  private streamOf(stream: number | StreamHandle): number | Held[] {
+    if (typeof stream === "number") {
+      if (!Number.isSafeInteger(stream) || stream < 0) {
+        throw new EncodeError("stream_id_out_of_range", `stream ID ${stream} is not a non-negative safe integer`);
+      }
+      if (stream % 2 === 0 && stream !== CONTROL_STREAM) {
+        throw new EncodeError("invalid_value", `client stream ${stream} is sent on through its handle`);
+      }
+      return stream;
+    }
+    if (!this.owns(stream)) throw new EncodeError("invalid_value", "the stream is not one this session opened");
+    switch (stream.phase.kind) {
+      case "queued":
+        return stream.phase.held;
+      case "opened":
+        return stream.phase.id;
+      case "withdrawn":
+        throw new EncodeError("invalid_value", "the stream was withdrawn before it opened");
+    }
+  }
+
+  /** Whether `stream` is a handle {@link open} of this session returned. */
+  private owns(stream: StreamHandle): stream is OwnStream {
+    return stream instanceof OwnStream && stream.session === this;
+  }
+
+  /**
+   * Opens `stream` as its opening frame leaves: takes the next even ID and queues `held`, the frames
+   * sent on it meanwhile, each in its class, on that ID. Returns the ID.
+   */
+  private openStream(stream: OwnStream, held: readonly Held[]): number {
+    const id = this.lastOpened + 2;
+    this.lastOpened = id;
+    this.waiting--;
+    stream.phase = { kind: "opened", id };
+    for (const { raw, priority } of held) this.enqueue(id, raw, priority);
+    return id;
+  }
+
+  /** Queues a frame this session makes itself (HELLO, PING, PONG, CLOSE) on `stream`. */
+  private transmit(stream: number, frame: Frame, raw: RawFrame = toRawFrame(frame)): void {
+    this.enqueue(stream, raw, priorityOf(frame.type));
+    this.delayPing();
+  }
+
+  /** Queues `raw` on `stream` in class `priority`: encoded at once in the first, raw in the others. */
+  private enqueue(stream: number, raw: RawFrame, priority: Priority): void {
     if (priority === 1) this.urgent.push(this.encoded(stream, raw));
-    else this.transmits[priority].push({ raw, stream, opens, behind });
+    else this.transmits[priority].push({ raw, stream });
+  }
+
+  /** Moves the next PING to `hb` from now, since a frame was just queued (spec 7.5). */
+  private delayPing(): void {
     if (this.state.kind === "established") this.state.pingAt = this.now + this.state.hb;
   }
 
@@ -604,15 +689,6 @@ export class ClientSession {
   private encoded(stream: number, raw: RawFrame): Transmit {
     const peerMaxFrame = this.state.kind === "established" ? this.state.peerMaxFrame : MAX_FRAME_FLOOR;
     return { kind: "transmit", data: encodeMessages([{ stream, frame: raw }], peerMaxFrame)[0] as Uint8Array };
-  }
-
-  /**
-   * Whether `stream` is a client stream whose opening frame {@link withdraw} took back while no later
-   * stream has opened: {@link open} queued every ID below `nextStream`, one above `lastOpened` has not
-   * left, and one no longer in `unopened` was taken back.
-   */
-  private withdrawnAbove(stream: number): boolean {
-    return stream % 2 === 0 && stream > this.lastOpened && stream < this.nextStream && !this.unopened.has(stream);
   }
 
   private closeTransport(code: CloseCode, msg: string | undefined): void {
@@ -625,23 +701,18 @@ export class ClientSession {
    * driver has not handed on and keeps the PING and PONG already queued, ahead of `close`; every
    * other ending drops those PING and PONG instead, since nothing is sent after the server's CLOSE
    * or REJECT or on a lost transport (spec 4.1), and keeps the outputs of WELCOME. Then it queues
-   * `close` when given, closes the transport unless it is lost, and queues the `ended` output,
-   * naming in `unsent` each stream whose opening frame was dropped, lowest first.
+   * `close` when given, closes the transport unless it is lost, and queues the `ended` output. A
+   * client stream whose opening frame was dropped keeps no ID.
    */
   private end(ending: Ending, close?: Close): void {
-    const unsent: number[] = [];
-    for (const priority of QUEUED_PRIORITIES) {
-      const transmits = this.transmits[priority];
-      for (let queued = transmits.shift(); queued !== undefined; queued = transmits.shift()) {
-        if (queued.opens !== undefined && this.unopened.has(queued.opens)) unsent.push(queued.opens);
-      }
-    }
+    for (const priority of QUEUED_PRIORITIES) this.transmits[priority].clear();
+    this.waiting = 0;
     if (ending.kind === "closed" && ending.by === "local") this.outputs.clear();
     else this.urgent.retain((output) => output.kind !== "transmit");
     if (close !== undefined) this.transmit(CONTROL_STREAM, close);
     if (ending.kind !== "transport_lost") this.closeTransport(ending.code, ending.msg);
     this.state = { kind: "ended" };
-    this.outputs.push({ kind: "ended", ending, ...(unsent.length === 0 ? {} : { unsent }) });
+    this.outputs.push({ kind: "ended", ending });
   }
 }
 
@@ -691,6 +762,15 @@ function refuseLargeHeader(raw: RawFrame): void {
   if (raw.header.length > PEER_HEADER_SIZE) {
     throw new EncodeError("frame_too_large", `header of ${raw.header.length} bytes is above 16 KiB`);
   }
+}
+
+/**
+ * Whether one more client stream can be opened while `waiting` are queued and the highest opened is
+ * `lastOpened`: each takes the next even ID as it leaves, and the last of them must be at most
+ * 2^53 - 1 (spec 6.1).
+ */
+export function idSpaceLeft(lastOpened: number, waiting: number): boolean {
+  return lastOpened + 2 * (waiting + 1) <= Number.MAX_SAFE_INTEGER;
 }
 
 /** `value` as a number, clamped to 2^53 - 1: a bound that large is never the one that decides. */

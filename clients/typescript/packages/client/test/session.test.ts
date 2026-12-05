@@ -10,9 +10,11 @@ import {
   type Frame,
   type SessionOptions,
   type SessionOutput,
+  type StreamHandle,
   toRawFrame,
   type Welcome,
 } from "../src/index.js";
+import { idSpaceLeft } from "../src/session.js";
 import { concat, CONTRACT, encodeError, framesOnStreams, HB, IDLE, message, welcome } from "./support.js";
 
 function drain(session: ClientSession): SessionOutput[] {
@@ -51,11 +53,19 @@ const NOTIFY: Frame = { type: "NOTIFY", method: "chat/typing", data: new Uint8Ar
 const RESULT: Frame = { type: "RESULT", data: new Uint8Array(0) };
 const ERROR: Frame = { type: "ERROR", code: 13n, msg: "no", data: new Uint8Array(0) };
 const CANCEL: Frame = { type: "CANCEL" };
+const LANE_OPEN: Frame = { type: "LANE_OPEN", lane: 1n };
+const ITEM: Frame = { type: "ITEM", data: new Uint8Array(0) };
+
+/** A client stream of `session` whose CALL has left. */
+function opened(session: ClientSession): StreamHandle {
+  const stream = session.open(CALL, 10);
+  drain(session);
+  return stream;
+}
 
 /** `session` with client stream 2 opened: its CALL has left. */
 function withStream(session: ClientSession): ClientSession {
-  session.open(CALL, 10);
-  drain(session);
+  opened(session);
   return session;
 }
 
@@ -125,7 +135,7 @@ describe("client session", () => {
     session.handleInput({ kind: "timeout" }, 10 + HB);
     expect(sent(drain(session))).toEqual([{ type: "PING", data: new Uint8Array(0) }]);
     expect(session.pollTimeout()).toBe(10 + 2 * HB);
-    session.send(2, CANCEL, 10 + HB + 30);
+    session.send(0, NOTIFY, 10 + HB + 30);
     drain(session);
     expect(session.pollTimeout()).toBe(10 + HB + 30 + HB);
   });
@@ -407,42 +417,37 @@ describe("client session", () => {
 
   it("drops the frames still queued when it closes, and sends CLOSE first", () => {
     const session = established();
-    session.send(2, CANCEL, 20);
+    session.send(opened(session), CANCEL, 20);
     session.close(CloseCode.NORMAL, undefined, 20);
     const out = drain(session);
     expect(sent(out).map((f) => f.type)).toEqual(["CLOSE"]);
     expect(out.at(-1)).toEqual({ kind: "ended", ending: { kind: "closed", code: CloseCode.NORMAL, by: "local" } });
   });
 
-  it("names the streams whose opening frame a close dropped, in order, in the ended output", () => {
-    const session = established();
-    session.open(CALL, 20);
-    expect(kinds(drain(session))).toEqual(["transmit CALL"]);
-    session.open(CALL, 21);
-    session.send(2, CANCEL, 21);
-    session.open(CALL, 21);
-    session.close(CloseCode.NORMAL, undefined, 22);
-    const out = drain(session);
-    expect(kinds(out)).toEqual(["transmit CLOSE", "close_transport", "ended"]);
-    expect(out.at(-1)).toMatchObject({ kind: "ended", unsent: [4, 6] });
-  });
-
-  it("drops the frames still queued when the peer closes, and names the streams whose opening frame it dropped", () => {
-    const session = established();
-    session.open(CALL, 20);
-    session.handleInput({ kind: "message", data: message({ type: "CLOSE", code: 0n }) }, 21);
-    const out = drain(session);
-    expect(kinds(out)).toEqual(["close_transport", "ended"]);
-    expect(out.at(-1)).toMatchObject({ kind: "ended", ending: { by: "peer" }, unsent: [2] });
-  });
-
-  it("drops the frames still queued when the transport closes, and names the unopened streams it dropped", () => {
-    const session = established();
-    session.open(CALL, 20);
-    session.handleInput({ kind: "transport_closed", code: 1006 }, 21);
-    const out = drain(session);
-    expect(kinds(out)).toEqual(["ended"]);
-    expect(out.at(-1)).toMatchObject({ kind: "ended", ending: { kind: "transport_lost" }, unsent: [2] });
+  it("sends nothing after CLOSE on every ending, and leaves each dropped opening frame without an ID", () => {
+    const peerClose = message({ type: "CLOSE", code: 0n });
+    const endings: [string, (session: ClientSession) => void, string[]][] = [
+      ["local", (s) => s.close(CloseCode.NORMAL, undefined, 22), ["transmit CLOSE", "close_transport", "ended"]],
+      ["peer", (s) => s.handleInput({ kind: "message", data: peerClose }, 22), ["close_transport", "ended"]],
+      ["lost", (s) => s.handleInput({ kind: "transport_closed", code: 1006 }, 22), ["ended"]],
+    ];
+    for (const [name, end, expected] of endings) {
+      const session = established();
+      const left = opened(session);
+      const call = session.open(CALL, 21);
+      const lane = session.open(LANE_OPEN, 21);
+      session.send(left, CANCEL, 21);
+      session.send(0, NOTIFY, 21);
+      session.send(call, ITEM, 21);
+      session.send(left, ITEM, 21);
+      session.send(0, { type: "DATAGRAM", key: 1n, seq: 1n, data: new Uint8Array(0) }, 21);
+      end(session);
+      const out = drain(session);
+      expect(kinds(out), name).toEqual(expected);
+      expect([left.id, call.id, lane.id], name).toEqual([2, undefined, undefined]);
+      expect(out.at(-1), name).not.toHaveProperty("unsent");
+      expect(session.lastStream, name).toBe(2);
+    }
   });
 
   it("keeps the frames received and not yet handed on when the transport closes", () => {
@@ -461,39 +466,57 @@ describe("client session", () => {
     expect(out.at(-1)).not.toHaveProperty("unsent");
   });
 
-  it("takes back an opening frame while nothing was sent on it, and never sends it or names it unsent", () => {
+  it("takes back a queued opening frame once, and nothing that has left, another session's or after the end", () => {
     const session = established();
-    const left = session.open(CALL, 20);
-    expect(kinds(drain(session))).toEqual(["transmit CALL"]);
+    const left = opened(session);
     expect(session.withdraw(left)).toBe(false);
     const taken = session.open(CALL, 21);
-    session.send(2, CANCEL, 21);
+    session.send(taken, CANCEL, 21);
     const kept = session.open(CALL, 21);
-    expect([session.withdraw(taken), session.withdraw(taken), session.withdraw(2)]).toEqual([true, false, false]);
+    const other = established().open(CALL, 21);
+    expect([session.withdraw(taken), session.withdraw(taken)]).toEqual([true, false]);
+    expect([session.withdraw(other), session.withdraw({ id: undefined })]).toEqual([false, false]);
     session.close(CloseCode.NORMAL, undefined, 22);
     const out = drain(session);
     expect(kinds(out)).toEqual(["transmit CLOSE", "close_transport", "ended"]);
-    expect(out.at(-1)).toMatchObject({ kind: "ended", unsent: [kept] });
-    expect([session.withdraw(kept), session.withdraw(kept)]).toEqual([true, false]);
+    expect([taken.id, kept.id]).toEqual([undefined, undefined]);
+    expect(session.withdraw(kept)).toBe(false);
   });
 
   it("counts a stream opened only once its opening frame leaves, so a withdrawn one never opens (6.1)", () => {
     const session = established();
-    session.withdraw(session.open(CALL, 20));
-    drain(session);
-    expect(session.lastStream).toBe(0);
-  });
-
-  it("polls past a withdrawn opening frame to the frames queued behind it", () => {
-    const session = established();
     const taken = session.open(CALL, 20);
-    const kept = session.open(CALL, 20);
     session.withdraw(taken);
-    expect(typesOnStreams(drain(session))).toEqual([[kept, "CALL"]]);
-    expect(session.lastStream).toBe(kept);
+    drain(session);
+    expect([session.lastStream, taken.id]).toEqual([0, undefined]);
   });
 
-  it("drops a frame held behind an opening frame withdrawn after it, never sending it (spec 6.1)", () => {
+  it("gives the stream IDs to the opening frames that leave, so withdrawing the first of three leaves 2 and 4", () => {
+    const session = established();
+    const first = session.open(CALL, 20);
+    const second = session.open(CALL, 20);
+    const third = session.open(CALL, 20);
+    expect(session.withdraw(first)).toBe(true);
+    expect(typesOnStreams(drain(session))).toEqual([
+      [2, "CALL"],
+      [4, "CALL"],
+    ]);
+    expect([first.id, second.id, third.id, session.lastStream]).toEqual([undefined, 2, 4, 4]);
+  });
+
+  it("sends nothing on a withdrawn stream but the NOTIFY sent meanwhile, and gives the next call the next ID", () => {
+    const session = established();
+    const call = session.open(CALL, 20);
+    session.send(0, NOTIFY, 20);
+    session.send(call, CANCEL, 20);
+    expect(session.withdraw(call)).toBe(true);
+    expect(typesOnStreams(drain(session))).toEqual([[0, "NOTIFY"]]);
+    const next = session.open(CALL, 21);
+    expect(typesOnStreams(drain(session))).toEqual([[2, "CALL"]]);
+    expect([call.id, next.id]).toEqual([undefined, 2]);
+  });
+
+  it("drops the frames held on an opening frame withdrawn after them, never sending them (spec 6.1)", () => {
     const session = established();
     const taken = session.open(CALL, 20);
     session.send(taken, CANCEL, 20);
@@ -501,58 +524,100 @@ describe("client session", () => {
     session.send(kept, CANCEL, 20);
     expect(session.withdraw(taken)).toBe(true);
     expect(typesOnStreams(drain(session))).toEqual([
-      [kept, "CALL"],
-      [kept, "CANCEL"],
+      [2, "CALL"],
+      [2, "CANCEL"],
     ]);
+    expect(kept.id).toBe(2);
   });
 
-  it("refuses to send on a stream whose opening frame was withdrawn (spec 6.1)", () => {
+  it("drops an ITEM held on a withdrawn opening frame even when a later stream opens before it", () => {
     const session = established();
     const taken = session.open(CALL, 20);
+    const later = session.open(CALL, 20);
+    session.send(taken, ITEM, 20);
+    expect(session.withdraw(taken)).toBe(true);
+    expect(typesOnStreams(drain(session))).toEqual([[2, "CALL"]]);
+    expect(later.id).toBe(2);
+  });
+
+  it("sends the frames held on a queued opening frame after it, each in its own class", () => {
+    const session = established();
+    const cancelled = session.open(CALL, 20);
+    session.send(cancelled, CANCEL, 20);
+    const fed = session.open(CALL, 20);
+    session.send(fed, ITEM, 20);
+    session.send(0, NOTIFY, 20);
+    const out = typesOnStreams(drain(session));
+    expect([...out].sort()).toEqual(
+      [
+        [0, "NOTIFY"],
+        [2, "CALL"],
+        [2, "CANCEL"],
+        [4, "CALL"],
+        [4, "ITEM"],
+      ].sort(),
+    );
+    const at = (stream: number, type: Frame["type"]) => out.findIndex(([s, t]) => s === stream && t === type);
+    expect(at(2, "CANCEL")).toBeGreaterThan(at(2, "CALL"));
+    expect(at(4, "ITEM")).toBeGreaterThan(at(4, "CALL"));
+    expect([cancelled.id, fed.id]).toEqual([2, 4]);
+  });
+
+  it("refuses a withdrawn stream, always, and sends nothing (spec 6.1)", () => {
+    const session = established();
+    const taken = session.open(CALL, 20);
+    const later = session.open(CALL, 20);
     expect(session.withdraw(taken)).toBe(true);
     expect(encodeError(() => session.send(taken, CANCEL, 21)).kind).toBe("invalid_value");
+    expect(typesOnStreams(drain(session))).toEqual([[2, "CALL"]]);
+    expect(encodeError(() => session.send(taken, CANCEL, 22)).kind).toBe("invalid_value");
+    session.send(later, CANCEL, 22);
+    expect(typesOnStreams(drain(session))).toEqual([[2, "CANCEL"]]);
+  });
+
+  it("refuses an even stream number, another session's stream and an object it did not hand out", () => {
+    const session = established();
+    const own = opened(session);
+    const foreign = opened(established());
+    const targets: [string, number | StreamHandle][] = [
+      ["2", 2],
+      ["4", 4],
+      ["foreign", foreign],
+      ["{ id: 2 }", { id: 2 }],
+      ["{ id: undefined }", { id: undefined }],
+    ];
+    for (const [name, target] of targets) {
+      expect(encodeError(() => session.send(target, CANCEL, 21)).kind, name).toBe("invalid_value");
+    }
+    session.send(own, CANCEL, 21);
+    expect(typesOnStreams(drain(session))).toEqual([[2, "CANCEL"]]);
+  });
+
+  it("sends on 0, -0 and odd stream numbers and refuses what is not a non-negative safe integer when queued", () => {
+    const session = established();
+    session.send(0, NOTIFY, 20);
+    session.send(-0, NOTIFY, 20);
+    session.send(3, RESULT, 20);
+    expect(typesOnStreams(drain(session))).toEqual([
+      [3, "RESULT"],
+      [0, "NOTIFY"],
+      [0, "NOTIFY"],
+    ]);
+    for (const stream of [Number.NaN, 2.5, -2, -1, 2 ** 53, Number.POSITIVE_INFINITY]) {
+      expect(encodeError(() => session.send(stream, RESULT, 21)).kind, String(stream)).toBe("stream_id_out_of_range");
+    }
     expect(drain(session)).toEqual([]);
-    expect(session.lastStream).toBe(0);
   });
 
-  it("refuses to send on a withdrawn stream while a later stream waits to open (spec 6.1)", () => {
+  it("opens a stream with CALL or LANE_OPEN only (spec 6.1)", () => {
     const session = established();
-    const taken = session.open(CALL, 20);
-    const later = session.open(CALL, 20);
-    expect(session.withdraw(taken)).toBe(true);
-    expect(encodeError(() => session.send(taken, CANCEL, 21)).kind).toBe("invalid_value");
-    expect(typesOnStreams(drain(session))).toEqual([[later, "CALL"]]);
-  });
-
-  it("sends on a withdrawn stream once a later stream has opened (spec 6.1)", () => {
-    const session = established();
-    const taken = session.open(CALL, 20);
-    expect(session.withdraw(taken)).toBe(true);
-    session.open(CALL, 20);
-    drain(session);
-    session.send(taken, CANCEL, 21);
-    expect(typesOnStreams(drain(session))).toEqual([[taken, "CANCEL"]]);
-  });
-
-  it("drops a frame held behind a withdrawn opening frame even when a later stream opens before it", () => {
-    const session = established();
-    const taken = session.open(CALL, 20);
-    const later = session.open(CALL, 20);
-    session.send(taken, { type: "ITEM", data: new Uint8Array(0) }, 20);
-    expect(session.withdraw(taken)).toBe(true);
-    expect(typesOnStreams(drain(session))).toEqual([[later, "CALL"]]);
-  });
-
-  it("refuses only the withdrawn streams above the highest opened, whatever order they were withdrawn in", () => {
-    const session = established();
-    const low = session.open(CALL, 20);
-    const opened = session.open(CALL, 20);
-    const high = session.open(CALL, 20);
-    expect([session.withdraw(high), session.withdraw(low)]).toEqual([true, true]);
-    expect(typesOnStreams(drain(session))).toEqual([[opened, "CALL"]]);
-    session.send(low, CANCEL, 21);
-    expect(encodeError(() => session.send(high, CANCEL, 21)).kind).toBe("invalid_value");
-    expect(typesOnStreams(drain(session))).toEqual([[low, "CANCEL"]]);
+    for (const frame of [CANCEL, NOTIFY, ITEM, RESULT]) {
+      expect(encodeError(() => session.open(frame, 20)).kind, frame.type).toBe("invalid_value");
+    }
+    expect(drain(session)).toEqual([]);
+    const lane = session.open(LANE_OPEN, 20);
+    expect(typesOnStreams(drain(session))).toEqual([[2, "LANE_OPEN"]]);
+    expect(lane.id).toBe(2);
   });
 
   it("sends a RESULT and an ERROR answering server calls before CALLs and a NOTIFY queued earlier (spec 6.6)", () => {
@@ -572,10 +637,11 @@ describe("client session", () => {
   });
 
   it("sends a CANCEL before the CALLs and the NOTIFY queued earlier (spec 6.6)", () => {
-    const session = withStream(established());
+    const session = established();
+    const left = opened(session);
     session.open(CALL, 20);
     session.send(0, NOTIFY, 20);
-    session.send(2, CANCEL, 20);
+    session.send(left, CANCEL, 20);
     expect(typesOnStreams(drain(session))).toEqual([
       [2, "CANCEL"],
       [0, "NOTIFY"],
@@ -594,16 +660,17 @@ describe("client session", () => {
   });
 
   it("sends each frame type the client sends through send and open in its spec 6.6 class", () => {
-    const session = withStream(established());
+    const session = established();
+    const left = opened(session);
     const empty = new Uint8Array(0);
-    const table: [number, number | "open", Frame][] = [
+    const table: [number, number | "left" | "open", Frame][] = [
       [1, 0, { type: "PING", data: empty }],
       [1, 0, { type: "PONG", data: empty }],
-      [2, 2, CANCEL],
-      [2, 2, { type: "CREDIT", credit: 65_536n }],
+      [2, "left", CANCEL],
+      [2, "left", { type: "CREDIT", credit: 65_536n }],
       [2, 3, RESULT],
       [2, 5, ERROR],
-      [2, 2, { type: "END" } as Frame],
+      [2, "left", { type: "END" } as Frame],
       [2, 0, { type: "ACK", ack: new Map([[1n, 1n]]) }],
       [3, 0, NOTIFY],
       [3, 0, { type: "AUTH_REFRESH", rid: 1n, auth: { scheme: "bearer", token: "t" } }],
@@ -611,18 +678,20 @@ describe("client session", () => {
       [3, 0, { type: "UNSUBSCRIBE", rid: 3n, channel: "room" }],
       [3, 0, { type: "DGRAM_BIND", key: 1n, name: "pos" }],
       [3, 0, { type: "EXTENSION", frameType: 0x80, header: Uint8Array.of(0xa0), data: empty }],
+      [3, "open", LANE_OPEN],
       [4, "open", CALL],
-      [4, 2, { type: "ITEM", data: empty }],
+      [4, "left", ITEM],
       [5, 0, { type: "DATAGRAM", key: 1n, seq: 1n, data: empty }],
     ];
-    const streams = new Map<Frame, number>();
+    const streams = new Map<Frame, StreamHandle>();
     for (const [, stream, frame] of [...table].sort(([a], [b]) => b - a)) {
       if (stream === "open") streams.set(frame, session.open(frame, 20));
-      else session.send(stream, frame, 20);
+      else session.send(stream === "left" ? left : stream, frame, 20);
     }
-    expect(typesOnStreams(drain(session))).toEqual(
-      table.map(([, stream, frame]) => [stream === "open" ? streams.get(frame) : stream, frame.type]),
-    );
+    const out = typesOnStreams(drain(session));
+    const streamOf = (stream: number | "left" | "open", frame: Frame) =>
+      stream === "open" ? streams.get(frame)?.id : stream === "left" ? left.id : stream;
+    expect(out).toEqual(table.map(([, stream, frame]) => [streamOf(stream, frame), frame.type]));
   });
 
   it("keeps the order frames were queued in within each priority class", () => {
@@ -646,35 +715,15 @@ describe("client session", () => {
     ]);
   });
 
-  it("sends only CLOSE on a local close with frames queued in every class, naming the CALLs unsent", () => {
-    const session = established();
-    const first = session.open(CALL, 20);
-    session.send(0, NOTIFY, 20);
-    session.send(3, RESULT, 20);
-    const second = session.open(CALL, 20);
-    session.close(CloseCode.NORMAL, undefined, 21);
-    const out = drain(session);
-    expect(kinds(out)).toEqual(["transmit CLOSE", "close_transport", "ended"]);
-    expect(out.at(-1)).toMatchObject({ kind: "ended", unsent: [first, second] });
-  });
-
-  it("names unsent streams in the order they were opened, whatever the class of their opening frame", () => {
+  it("gives the first ID to a LANE_OPEN queued after a CALL, since it leaves first (spec 6.1, 6.6)", () => {
     const session = established();
     const call = session.open(CALL, 20);
-    const lane = session.open({ type: "LANE_OPEN", lane: 1n }, 20);
-    session.close(CloseCode.NORMAL, undefined, 21);
-    expect(drain(session).at(-1)).toMatchObject({ kind: "ended", unsent: [call, lane] });
-  });
-
-  it("opens streams in ID order whatever the class of their opening frame (spec 6.1)", () => {
-    const session = established();
-    const call = session.open(CALL, 20);
-    const lane = session.open({ type: "LANE_OPEN", lane: 1n }, 20);
+    const lane = session.open(LANE_OPEN, 20);
     expect(typesOnStreams(drain(session))).toEqual([
-      [call, "CALL"],
-      [lane, "LANE_OPEN"],
+      [2, "LANE_OPEN"],
+      [4, "CALL"],
     ]);
-    expect(session.lastStream).toBe(lane);
+    expect([lane.id, call.id, session.lastStream]).toEqual([2, 4, 4]);
   });
 
   it("sends a frame on a stream after the stream's opening frame, whatever its class (spec 6.1)", () => {
@@ -684,8 +733,8 @@ describe("client session", () => {
     session.send(3, RESULT, 20);
     expect(typesOnStreams(drain(session))).toEqual([
       [3, "RESULT"],
-      [call, "CALL"],
-      [call, "CANCEL"],
+      [2, "CALL"],
+      [2, "CANCEL"],
     ]);
   });
 
@@ -749,7 +798,7 @@ describe("client session", () => {
 
   it("keeps a PONG queued before a close ahead of the CLOSE, both of the first priority class (spec 6.6)", () => {
     const session = established();
-    session.send(2, CANCEL, 20);
+    session.send(3, RESULT, 20);
     session.handleInput({ kind: "message", data: message({ type: "PING", data: Uint8Array.of(7) }) }, 20);
     session.close(CloseCode.NORMAL, undefined, 21);
     expect(kinds(drain(session))).toEqual(["transmit PONG", "transmit CLOSE", "close_transport", "ended"]);
@@ -842,9 +891,9 @@ describe("client session", () => {
     const ping: Frame = { type: "PING", data: Uint8Array.of(1) };
     session.handleInput({ kind: "message", data: concat([message(end, 2), message(end, 2)]) }, 20);
     expect(session.pollOutput()?.kind).toBe("frame");
-    session.send(4, CANCEL, 21);
+    session.send(3, RESULT, 21);
     session.handleInput({ kind: "message", data: message(ping) }, 21);
-    expect(kinds(drain(session))).toEqual(["transmit PONG", "transmit CANCEL", "frame"]);
+    expect(kinds(drain(session))).toEqual(["transmit PONG", "transmit RESULT", "frame"]);
   });
 
   it("answers n PINGs behind n received frames first, in order, with work linear in n", () => {
@@ -902,32 +951,41 @@ describe("client session", () => {
   });
 
   it("opens even stream IDs from 2, takes none for a refused frame, and sends only once established", () => {
-    expect(encodeError(() => new ClientSession({}, 0).open(CANCEL, 0)).kind).toBe("invalid_value");
-    expect(encodeError(() => new ClientSession({}, 0).send(2, CANCEL, 0)).kind).toBe("invalid_value");
+    expect(encodeError(() => new ClientSession({}, 0).open(CALL, 0)).kind).toBe("invalid_value");
+    expect(encodeError(() => new ClientSession({}, 0).send(0, NOTIFY, 0)).kind).toBe("invalid_value");
     const session = established();
-    const big = { type: "CANCEL", msg: "x".repeat(17_000) } as Frame;
+    const big = { ...CALL, meta: new Map([["k", "x".repeat(17_000)]]) } as Frame;
     expect(encodeError(() => session.open(big, 20)).kind).toBe("frame_too_large");
-    expect([session.open(CANCEL, 20), session.open(CANCEL, 20), session.open(CANCEL, 20)]).toEqual([2, 4, 6]);
-    expect(session.lastStream).toBe(0);
+    const streams = [session.open(CALL, 20), session.open(CALL, 20), session.open(CALL, 20)];
+    expect([streams.map((stream) => stream.id), session.lastStream]).toEqual([[undefined, undefined, undefined], 0]);
     drain(session);
-    expect(session.lastStream).toBe(6);
+    expect([streams.map((stream) => stream.id), session.lastStream]).toEqual([[2, 4, 6], 6]);
+  });
+
+  it("refuses to open a stream once no even ID up to 2^53 - 1 is left for it and those queued before it", () => {
+    const last = Number.MAX_SAFE_INTEGER - 1;
+    expect([idSpaceLeft(last - 2, 0), idSpaceLeft(last, 0)]).toEqual([true, false]);
+    expect([idSpaceLeft(last - 4, 1), idSpaceLeft(last - 2, 1)]).toEqual([true, false]);
+    const queued = [idSpaceLeft(last - 2000, 999), idSpaceLeft(last - 2000, 1000)];
+    expect([idSpaceLeft(0, 0), ...queued]).toEqual([true, true, false]);
   });
 
   it("holds sent frames to the server's max_frame, read as at most 2^53 - 1, and to 16 KiB of header", () => {
     const limits = { maxCalls: 1n, maxSubs: 1n, maxDgram: 1n, window: 65_536n };
     const small = established({}, { limits: { ...limits, maxFrame: 65_536n } });
     const big = { type: "ITEM", data: new Uint8Array(70_000) } as Frame;
-    expect(encodeError(() => small.send(2, big, 20)).kind).toBe("frame_too_large");
+    expect(encodeError(() => small.send(opened(small), big, 20)).kind).toBe("frame_too_large");
     const huge = established({}, { limits: { ...limits, maxFrame: 2n ** 53n + 1n } });
-    huge.send(2, big, 20);
+    const stream = opened(huge);
+    huge.send(stream, big, 20);
     expect(sent(drain(huge))).toHaveLength(1);
     const meta = new Map([["k", "x".repeat(17_000)]]);
-    expect(encodeError(() => huge.send(2, { type: "END", meta } as Frame, 20)).kind).toBe("frame_too_large");
+    expect(encodeError(() => huge.send(stream, { type: "END", meta } as Frame, 20)).kind).toBe("frame_too_large");
   });
 
   it("holds sent headers to 16 KiB even when the exported default header limits are changed", () => {
     const defaults = DEFAULT_HEADER_LIMITS as { maxSize: number };
-    const big = { type: "CANCEL", msg: "x".repeat(17_000) } as Frame;
+    const big = { ...CALL, meta: new Map([["k", "x".repeat(17_000)]]) } as Frame;
     for (const changed of [Number.NaN, Number.POSITIVE_INFINITY, 1e9]) {
       const session = established();
       defaults.maxSize = changed;

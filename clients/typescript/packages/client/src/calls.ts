@@ -10,6 +10,7 @@ import {
   type Notify,
 } from "./frames.js";
 import { isBytes, isMap } from "./realm.js";
+import type { StreamHandle } from "./session.js";
 import type { ContractType, Types } from "./types.js";
 import { CONTROL_STREAM } from "./wire.js";
 
@@ -80,16 +81,19 @@ export interface CallHost {
   readonly ended: boolean;
   /** Whether WELCOME granted `resume`, so every sequenced frame needs `seq` (spec 7.8). */
   readonly sequenced: boolean;
-  /** Opens the next client stream with `frame` and returns its ID; a refused frame takes none. */
-  open(frame: Frame): number;
-  /** Sends `frame` on `stream`: an open client stream, or 0 for a NOTIFY. */
-  send(stream: number, frame: Frame): void;
   /**
-   * Takes back the opening frame of client stream `stream` before it leaves, so nothing is sent on
-   * that stream. Returns whether it took the frame back: true while the frame waits to leave and
-   * after the session ended and dropped it unsent, false once it has left or was taken back.
+   * Starts a client stream with `frame` and returns its handle, whose `id` is set once the frame has
+   * left, when the driver hands the handle to {@link Calls.opened}.
    */
-  withdraw(stream: number): boolean;
+  open(frame: Frame): StreamHandle;
+  /** Sends `frame` on `stream`: a client stream's handle, or 0 for a NOTIFY. */
+  send(stream: number | StreamHandle, frame: Frame): void;
+  /**
+   * Takes back the opening frame of `stream` before it leaves, so nothing is sent on that stream.
+   * Returns whether it took the frame back: true while the frame waits to leave, false once it has
+   * left or was taken back, or once the session has ended, which dropped it.
+   */
+  withdraw(stream: StreamHandle): boolean;
   /** The monotonic clock, in milliseconds. */
   now(): number;
 }
@@ -139,6 +143,7 @@ function outgoingFailure(error: StatusError): StatusError {
 }
 
 interface Pending {
+  readonly stream: StreamHandle;
   readonly signature: CallSignature;
   readonly resolve: (value: unknown) => void;
   readonly reject: (error: unknown) => void;
@@ -154,10 +159,12 @@ interface Pending {
  * callee's terminal frame, RESULT or ERROR, even after its promise settled on an abort or the
  * local deadline: after CANCEL everything but the terminal frame is ignored (spec 8.5), and the
  * stream still counts toward WELCOME `max_calls` (spec 6.5). A call cancelled while its CALL has
- * not left is withdrawn through {@link CallHost.withdraw} and gives its place back at once.
+ * not left is withdrawn through {@link CallHost.withdraw} and gives its place back at once. A call
+ * is found by its stream ID once {@link opened} has been told its CALL left.
  */
 export class Calls {
-  private readonly pending = new Map<number, Pending>();
+  private readonly pending = new Map<StreamHandle, Pending>();
+  private readonly streams = new Map<number, Pending>();
 
   constructor(private readonly host: CallHost) {}
 
@@ -168,9 +175,9 @@ export class Calls {
 
   /** Cancels, with DEADLINE_EXCEEDED, every call whose local deadline has passed. */
   expire(now: number): void {
-    for (const [stream, call] of this.pending) {
+    for (const call of this.pending.values()) {
       if (call.deadlineAt !== undefined && now >= call.deadlineAt) {
-        this.cancel(stream, call, StatusCode.DEADLINE_EXCEEDED, "the call's deadline passed");
+        this.cancel(call, StatusCode.DEADLINE_EXCEEDED, "the call's deadline passed");
       }
     }
   }
@@ -250,7 +257,7 @@ export class Calls {
         ...(meta === undefined ? {} : { meta }),
         data,
       };
-      let stream: number;
+      let stream: StreamHandle;
       try {
         stream = this.host.open(frame);
       } catch (error) {
@@ -259,12 +266,13 @@ export class Calls {
       }
       const signal = options.signal;
       const entry: Pending = {
+        stream,
         signature,
         resolve,
         reject,
         onTrailers: options.onTrailers,
         signal,
-        onAbort: () => this.cancel(stream, entry, StatusCode.CANCELLED, "the call was cancelled"),
+        onAbort: () => this.cancel(entry, StatusCode.CANCELLED, "the call was cancelled"),
         deadlineAt: frame.deadline === undefined ? undefined : deadlineAt(start, frame.deadline),
         settled: false,
       };
@@ -272,6 +280,15 @@ export class Calls {
       signal?.addEventListener("abort", entry.onAbort, { once: true });
       if (signal?.aborted) entry.onAbort();
     });
+  }
+
+  /**
+   * Indexes the call on `stream` by its ID, once its CALL has left. A stream that holds no call is
+   * ignored.
+   */
+  opened(stream: StreamHandle): void {
+    const call = this.pending.get(stream);
+    if (call !== undefined && stream.id !== undefined) this.streams.set(stream.id, call);
   }
 
   /**
@@ -284,16 +301,16 @@ export class Calls {
    */
   receive(stream: number, frame: Frame): Delivery {
     if (frame.type === "CALL" || frame.type === "LANE_OPEN") return "protocol_error";
-    const call = this.pending.get(stream);
+    const call = this.streams.get(stream);
     if (call === undefined) return "ignored";
     switch (frame.type) {
       case "RESULT":
-        this.pending.delete(stream);
+        this.forget(call);
         this.finish(call);
         if (!call.settled) this.result(call, frame);
         return "handled";
       case "ERROR":
-        this.pending.delete(stream);
+        this.forget(call);
         this.finish(call);
         if (!call.settled) this.error(call, frame);
         return "handled";
@@ -305,33 +322,39 @@ export class Calls {
   }
 
   /**
-   * Rejects every open call with UNAVAILABLE: the session ended, so their outcome is unknown. The
-   * calls on the `unsent` streams, whose CALL the session dropped before it left, reject with `nx`.
+   * Rejects every open call with UNAVAILABLE: the session ended, so their outcome is unknown. A call
+   * whose CALL the session dropped before it left, so whose stream has no ID, rejects with `nx`.
    */
-  end(unsent: readonly number[] = []): void {
-    const dropped = new Set(unsent);
-    for (const [stream, call] of this.pending) {
+  end(): void {
+    for (const call of this.pending.values()) {
       this.finish(call);
       if (call.settled) continue;
       this.settle(
         call,
-        dropped.has(stream)
+        call.stream.id === undefined
           ? refusal(StatusCode.UNAVAILABLE, "the session ended before the CALL was sent")
           : new StatusError(StatusCode.UNAVAILABLE, "the session ended"),
       );
     }
     this.pending.clear();
+    this.streams.clear();
   }
 
-  private cancel(stream: number, call: Pending, code: StatusCode, message: string): void {
+  private cancel(call: Pending, code: StatusCode, message: string): void {
     this.finish(call);
     if (call.settled) return;
-    if (this.host.withdraw(stream)) {
-      this.pending.delete(stream);
+    if (call.stream.id === undefined) {
+      this.host.withdraw(call.stream);
+      this.pending.delete(call.stream);
       return this.settle(call, refusal(code, `${message} before the CALL was sent`));
     }
-    if (!this.host.ended) this.host.send(stream, { type: "CANCEL" });
+    if (!this.host.ended) this.host.send(call.stream, { type: "CANCEL" });
     this.settle(call, new StatusError(code, message));
+  }
+
+  private forget(call: Pending): void {
+    this.pending.delete(call.stream);
+    if (call.stream.id !== undefined) this.streams.delete(call.stream.id);
   }
 
   private result(call: Pending, frame: CallResult): void {

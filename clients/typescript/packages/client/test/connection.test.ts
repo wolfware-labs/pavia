@@ -12,7 +12,7 @@ import {
   type StatusError,
 } from "../src/index.js";
 import { established, FakeSocket, options, socket } from "./fake-socket.js";
-import { CONTRACT, concat, encodeError, failure, HB, IDLE, message, welcome } from "./support.js";
+import { CONTRACT, concat, encodeError, failure, framesOnStreams, HB, IDLE, message, welcome } from "./support.js";
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -271,6 +271,21 @@ describe("connection", () => {
     expect(await outcome).toMatchObject({ code: StatusCode.CANCELLED, nx: true });
   });
 
+  it("resolves a call whose RESULT the socket delivers inside the send of its CALL", async () => {
+    class Answering extends FakeSocket {
+      override send(data: Uint8Array): void {
+        super.send(data);
+        const call = framesOnStreams(data).find(({ frame }) => frame.type === "CALL");
+        if (call === undefined) return;
+        this.receive({ type: "RESULT", data: encodeData("unit", {}, null, "cbor") }, call.stream);
+      }
+    }
+    const { connection, ws } = await established({ WebSocket: Answering });
+    vi.advanceTimersByTime(0);
+    await expect(connection.call(PING, [])).resolves.toBeNull();
+    expect(ws.sentOn.at(-1)).toMatchObject({ stream: 2, frame: { type: "CALL", method: "ping" } });
+  });
+
   it("closes with PROTOCOL_ERROR for a RESULT on the stream of the only CALL, withdrawn unsent (6.1)", async () => {
     const { connection, ws } = await established();
     vi.advanceTimersByTime(0);
@@ -312,7 +327,7 @@ describe("connection", () => {
     expect(ws.sentOn.filter(({ stream }) => stream === 2)).toEqual([]);
     expect(connection.closedWith).toBeUndefined();
     void connection.call(PING, []).catch(() => {});
-    expect(ws.sentOn.at(-1)).toMatchObject({ stream: 4, frame: { type: "CALL", method: "ping" } });
+    expect(ws.sentOn.at(-1)).toMatchObject({ stream: 2, frame: { type: "CALL", method: "ping" } });
   });
 
   it("sends CANCEL for a CALL that left before a frame listener aborts it, and rejects it without nx", async () => {
