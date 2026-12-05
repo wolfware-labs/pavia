@@ -345,17 +345,14 @@ describe("server calls over a connection", () => {
     expect([closes.mock.calls.length, answers(ws, 1), ws.closedWith?.code]).toEqual([1, [], 4000]);
   });
 
-  it("send the refusal of a CALL before the CLOSE a later frame of the message causes", async () => {
+  it("sends only CLOSE when a later frame of the message is fatal, dropping a refusal already decided", async () => {
     const { connection, ws } = await establishedQuietly(GRANTED, { handlers: app().handlers });
     const missing = { ...confirmCall("yes"), method: "chat/missing" };
     const sent = ws.sentOn.length;
-    const frames = [message(missing, 1), message(confirmCall("yes"), 3), message({ type: "END" }, 3)];
+    const frames = [message(missing, 1), message(confirmCall("yes"), 3), message(confirmCall("yes"), 1)];
     ws.onmessage?.({ data: concat(frames).buffer });
     expect(connection.closedWith).toMatchObject({ code: CloseCode.PROTOCOL_ERROR, by: "local" });
-    expect(ws.sentOn.slice(sent).map(({ stream, frame }) => [stream, frame.type])).toEqual([
-      [1, "ERROR"],
-      [0, "CLOSE"],
-    ]);
+    expect(ws.sentOn.slice(sent).map(({ stream, frame }) => [stream, frame.type])).toEqual([[0, "CLOSE"]]);
   });
 
   it("refuse 5000 CALLs of one message with one ERROR each, in stream order, and stay open", async () => {

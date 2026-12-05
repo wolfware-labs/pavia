@@ -110,7 +110,9 @@ export function connect(url: string | URL, options: ConnectOptions = {}): Promis
  * events. A handler starts no earlier than the held events have been dispatched. When more
  * notifications wait than `maxPendingNotifyBytes` allows, or than `maxPendingNotifications`
  * allows behind a handler that has started and not settled, the session closes with
- * LIMIT_EXCEEDED.
+ * LIMIT_EXCEEDED. The session reads a whole message before its frames are handed on, so when a
+ * frame of it closes the session, an answer to an earlier frame of the same message (a refused
+ * CALL's ERROR) is dropped and only CLOSE leaves, as in pavia-proto's session.
  */
 export class Connection extends EventTarget {
   private timer: ReturnType<typeof setTimeout> | undefined;

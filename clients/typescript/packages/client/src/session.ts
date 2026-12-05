@@ -11,7 +11,6 @@ import {
   type Close,
   decodeFrame,
   type Frame,
-  FrameType,
   type Hello,
   type LaneOpen,
   type Limits,
@@ -147,66 +146,73 @@ class OwnStream implements StreamHandle {
   }
 }
 
+/** The side of a call: the one that sent CALL, or the one that runs the method. */
+type Role = "caller" | "callee";
+
 /**
- * The state of a call stream, as pavia-proto's `CallState` keeps it: which halves are still open
- * (spec 6.3), and whether the client cancelled it as the caller (spec 8.5).
+ * The state of a call stream, as pavia-proto's `CallState` keeps it: the client's role in it, the
+ * request half open, ended or cancelled, and whether the response half is open (spec 6.3, 8.5).
  */
 interface Halves {
   readonly shape: bigint;
-  request: boolean;
+  readonly local: Role;
+  request: "open" | "ended" | "cancelled";
   response: boolean;
-  cancelled: boolean;
 }
 
-/** What the session does with a frame the client sends on a call: send it, drop it, or refuse it. */
-type Verdict = "accepted" | "ignored" | "refused";
-
 /**
- * What pavia-proto's `CallState::on_frame` does with a frame of type `type` that the client sends as
- * `from` on `call`, and the halves it closes on `call` when it is accepted (spec 6.3, 6.4, 8.4, 8.5).
- * A CANCEL on a call already cancelled or complete is ignored, as `cancel` in pavia-proto sends
- * nothing then; an EXTENSION is not the call's concern. Otherwise a frame needs a call not complete
- * and its shape: ITEM and END the sender's own half still open, RESULT and ERROR the response half
- * still open. Its type has already passed the stream table for `from`.
+ * What pavia-proto's `CallState::on_frame` does with a frame of type `type` from `sender`:
+ * `complete` for any frame once the call is complete; `ignored` for a second CANCEL, and, once the
+ * client cancelled as the caller, for the callee's CREDIT and for any callee frame that is not its
+ * shape's terminal frame; `refused` for ITEM or END on a request half no longer open, and for a
+ * response frame after the response half closed or outside the shape; `accepted` otherwise, closing
+ * what it closes. ERROR always ends the response half, RESULT only where it is a single value
+ * (shapes other than 1 and 3) and END only where it streams; RESULT or ERROR also ends an open
+ * request half (spec 6.3, 8.4, 8.5). The frame's type has already passed the stream table.
  */
-function sentOn(call: Halves, type: Frame["type"], from: "caller" | "callee"): Verdict {
-  const complete = !call.request && !call.response;
+function onFrame(call: Halves, type: Frame["type"], sender: Role): Step {
+  if (complete(call)) return "complete";
+  const cancelledAsCaller = call.local === "caller" && call.request === "cancelled";
+  if (type === "CREDIT") return sender === "callee" && cancelledAsCaller ? "ignored" : "accepted";
   if (type === "CANCEL") {
-    if (complete || call.cancelled) return "ignored";
-    call.cancelled = true;
-    call.request = false;
+    if (call.request === "cancelled") return "ignored";
+    call.request = "cancelled";
     return "accepted";
   }
-  if (type === "EXTENSION") return "accepted";
-  if (complete || !inShape(type, call.shape, from)) return "refused";
-  if (type === "CREDIT") return "accepted";
-  const own = from === "caller" ? call.request : call.response;
-  if (!own) return "refused";
-  if (type === "END") {
-    if (from === "caller") call.request = false;
-    else call.response = false;
-  } else if (type === "RESULT" || type === "ERROR") {
-    call.request = false;
+  if (sender === "caller") {
+    if (call.request !== "open") return "refused";
+    if (type === "END") call.request = "ended";
+    return "accepted";
+  }
+  const streaming = streams(call.shape, "response");
+  const terminal = type === "ERROR" || (type === "END" ? streaming : type === "RESULT" && !streaming);
+  if (cancelledAsCaller && !terminal) return "ignored";
+  if (!call.response || !(type === "ITEM" ? streaming : terminal)) return "refused";
+  if (terminal) {
     call.response = false;
+    if (type !== "END" && call.request === "open") call.request = "ended";
   }
   return "accepted";
 }
 
-/** What a frame closes on its call stream: the request half, the response half, or the whole call (spec 6.3). */
-type Closes = "request" | "response" | "call" | undefined;
-
 /**
- * What a frame of type `type` closes on a call of `shape`, sent by the callee or the caller (spec
- * 6.3, as pavia-proto's `CallState` reads it): ERROR completes the call, and so does RESULT where the
- * response half is a single value (shapes other than 1 and 3); a callee's END closes the response
- * half where it streams (1 and 3); a caller's END or CANCEL closes the request half. A frame outside
- * its shape closes nothing, so a cancelled call stays open for the ERROR its callee owes.
+ * What the session does with a frame of type `type` the client sends on `call`, by {@link onFrame}:
+ * a CANCEL on a call already complete is ignored, as pavia-proto's `cancel` sends nothing then, and
+ * any other frame on it refused; CREDIT also needs ITEMs coming back.
  */
-function closes(type: number, byCallee: boolean, shape: bigint): Closes {
-  if (!byCallee) return type === FrameType.END || type === FrameType.CANCEL ? "request" : undefined;
-  const streaming = streams(shape, "response");
-  if (type === FrameType.ERROR || type === FrameType.RESULT && !streaming) return "call";
-  return type === FrameType.END && streaming ? "response" : undefined;
+function sentOn(call: Halves, type: Frame["type"]): "accepted" | "ignored" | "refused" {
+  if (type === "CREDIT" && !creditInShape(call.shape, call.local)) return "refused";
+  const step = onFrame(call, type, call.local);
+  if (step === "complete") return type === "CANCEL" ? "ignored" : "refused";
+  return step;
+}
+
+/** What {@link onFrame} makes of a frame on a call. */
+type Step = "accepted" | "ignored" | "refused" | "complete";
+
+/** Whether both halves of `call` are closed (spec 6.3). */
+function complete(call: Halves): boolean {
+  return !call.response && call.request !== "open";
 }
 
 /**
@@ -349,9 +355,12 @@ function allowed(type: Frame["type"], origin: Origin): boolean {
   }
 }
 
-/** The halves of a call of `shape` as its CALL opens it: a request half only for shapes 2 and 3 (spec 6.3). */
-function opened(shape: bigint): Halves {
-  return { shape, request: streams(shape, "request"), response: true, cancelled: false };
+/**
+ * The state of a call of `shape` in which the client is `local`, as its CALL opens it: a request half
+ * only for shapes 2 and 3 (spec 6.3).
+ */
+function opened(shape: bigint, local: Role): Halves {
+  return { shape, local, request: streams(shape, "request") ? "open" : "ended", response: true };
 }
 
 /** Whether `half` of a call of `shape` carries ITEMs: the request half in shapes 2 and 3, the response in 1 and 3. */
@@ -413,23 +422,12 @@ function sendable(type: Frame["type"], origin: Origin): boolean {
 }
 
 /**
- * Whether `from`, the caller or the callee of a call of `shape`, sends `type` as the shape's halves
- * allow: ITEM and END only on its own half where that half streams, CREDIT only where ITEMs come
- * back, and RESULT only where the response half is a single value (spec 6.3, 6.4, 8.4). A shape
- * spec 8.1 does not define streams on neither half.
+ * Whether the client, as `from`, may send CREDIT on a call of `shape`: only where ITEMs come back to
+ * it (spec 6.4). pavia-proto's `CallState` takes CREDIT in any shape; the client sends none that
+ * grants nothing.
  */
-function inShape(type: Frame["type"], shape: bigint, from: "caller" | "callee"): boolean {
-  switch (type) {
-    case "ITEM":
-    case "END":
-      return streams(shape, from === "caller" ? "request" : "response");
-    case "CREDIT":
-      return streams(shape, from === "caller" ? "response" : "request");
-    case "RESULT":
-      return !streams(shape, "response");
-    default:
-      return true;
-  }
+function creditInShape(shape: bigint, from: Role): boolean {
+  return streams(shape, from === "caller" ? "response" : "request");
 }
 
 const ON_CONTROL: Sends = (type) => sendable(type, CLIENT_ON_CONTROL);
@@ -486,7 +484,9 @@ const CLOSE_REASON_BYTES = 123;
  * already open close with PROTOCOL_ERROR (spec 5.6, 6.1, 7.10, 9.2). The rest go out as `frame`
  * outputs with their stream kind, for the call layer to check further. Extension frames (0x80 and up) are ignored:
  * this runtime understands none of them (spec 5.6). Every ending yields one `ended` output, last,
- * and drops the frames {@link send} and {@link open} queued that have not left yet; every ending
+ * and drops the frames {@link send} and {@link open} queued that have not left yet, as pavia-proto's
+ * `close` keeps only the urgent ones: a fatal frame late in a message drops an answer the call layer
+ * sends after it for an earlier frame of that message; every ending
  * but a local close (REJECT, the server's CLOSE, a lost transport) also drops the PING and PONG
  * still queued, since nothing is sent after it (spec 4.1). A client stream starts with {@link open},
  * which returns its {@link StreamHandle}; it takes its ID when its opening frame leaves (spec 6.1).
@@ -653,7 +653,7 @@ export class ClientSession {
     }
     const stream =
       frame.type === "CALL"
-        ? new OwnStream(this, AS_CALLER, opened(frame.shape))
+        ? new OwnStream(this, AS_CALLER, opened(frame.shape, "caller"))
         : new OwnStream(this, ON_LANE, undefined);
     this.waiting++;
     this.transmits[priorityOf(frame.type)].push({ raw, opens: stream });
@@ -691,13 +691,13 @@ export class ClientSession {
       throw new EncodeError("invalid_value", `the client does not send ${frame.type} on this stream (spec 5.6)`);
     }
     const call = own === undefined ? this.openCalls.get(stream as number) : own.call;
-    const verdict = call === undefined ? "accepted" : sentOn(call, frame.type, own === undefined ? "callee" : "caller");
-    if (verdict === "refused") {
-      throw new EncodeError("invalid_value", `the call takes no ${frame.type} from the client now (spec 6.3)`);
-    }
-    if (verdict === "ignored") return;
-    if (call !== undefined && !call.request && !call.response && typeof target === "number") {
-      this.openCalls.delete(target);
+    if (call !== undefined && frame.type !== "EXTENSION") {
+      const step = sentOn(call, frame.type);
+      if (step === "refused") {
+        throw new EncodeError("invalid_value", `the call takes no ${frame.type} from the client now (spec 6.3)`);
+      }
+      if (step === "ignored") return;
+      if (complete(call) && typeof target === "number") this.openCalls.delete(target);
     }
     const priority = priorityOf(frame.type);
     if (typeof target === "number") this.enqueue(target, raw, priority);
@@ -809,15 +809,22 @@ export class ClientSession {
    * longer open is `closed`, to be ignored whatever its type (spec 6.1); the callee's RESULT or
    * ERROR ends a client call.
    */
-  private arrivedOn(stream: number, frame: Exclude<Frame, { type: "EXTENSION" }>): StreamKind | "closed" | undefined {
+  private arrivedOn(stream: number, frame: Frame): StreamKind | "closed" | undefined {
     const kind = this.kindOf(stream);
     if (kind === "new") return this.serverOpened(stream, frame);
     if (kind === "closed") return isOpening(frame) ? undefined : "closed";
     if (kind === undefined || !receivable(frame, kind)) return undefined;
-    if (kind === "client_call" || kind === "server_call") {
-      this.advance(stream, FrameType[frame.type], kind === "client_call");
+    const call = this.openCalls.get(stream);
+    if (call === undefined) return kind;
+    switch (onFrame(call, frame.type, call.local === "caller" ? "callee" : "caller")) {
+      case "refused":
+        return undefined;
+      case "accepted":
+        if (complete(call)) this.openCalls.delete(stream);
+        return kind;
+      default:
+        return "closed";
     }
-    return kind;
   }
 
   /**
@@ -842,27 +849,13 @@ export class ClientSession {
   private serverOpened(stream: number, frame: Frame): StreamKind | undefined {
     if (frame.type === "CALL") {
       this.lastServerOpened = stream;
-      this.openCalls.set(stream, opened(frame.shape));
+      this.openCalls.set(stream, opened(frame.shape, "callee"));
       return "server_call";
     }
     if (frame.type !== "LANE_OPEN" || !this.laneFree(frame.lane)) return undefined;
     this.lastServerOpened = stream;
     this.serverLanes.set(stream, frame.lane);
     return "server_lane";
-  }
-
-  /**
-   * Closes what a frame of type `type` the server sent, as the callee or the caller, closes on call
-   * stream `stream`, and forgets the call once it is complete (spec 6.3); {@link sentOn} does the same
-   * for the client's frames as {@link send} queues them.
-   */
-  private advance(stream: number, type: number, byCallee: boolean): void {
-    const halves = this.openCalls.get(stream);
-    if (halves === undefined) return;
-    const closing = closes(type, byCallee, halves.shape);
-    if (closing === "request" || closing === "call") halves.request = false;
-    if (closing === "response" || closing === "call") halves.response = false;
-    if (!halves.request && !halves.response) this.openCalls.delete(stream);
   }
 
   /** Whether the server may open lane `lane`: from 1 to 16 and not open yet (spec 9.2). */

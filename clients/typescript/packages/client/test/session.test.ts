@@ -478,7 +478,7 @@ describe("client session", () => {
 
   it("keeps the frames received and not yet handed on when the transport closes", () => {
     const session = withStream(established());
-    session.handleInput({ kind: "message", data: message({ type: "END" } as Frame, 2) }, 20);
+    session.handleInput({ kind: "message", data: message(RESULT, 2) }, 20);
     session.handleInput({ kind: "transport_closed", code: 1006 }, 21);
     expect(kinds(drain(session))).toEqual(["frame", "ended"]);
   });
@@ -646,6 +646,10 @@ describe("client session", () => {
       return 3;
     };
     const shaped = (shape: bigint) => ({ ...CALL, shape }) as Frame;
+    const cancelledByServer = (session: ClientSession) => {
+      session.handleInput({ kind: "message", data: concat([message(BIDI, 3), message(CANCEL, 3)]) }, 20);
+      return 3;
+    };
     const servers: [string, (session: ClientSession) => number, string, string?][] = [
       ["stream 0", () => 0, control],
       ["server unary call 3", serving(CALL), "RESULT ERROR EXTENSION"],
@@ -655,6 +659,7 @@ describe("client session", () => {
       ["server server-stream call 3 after its END", serving(shaped(1n), END), ""],
       ["server bidirectional call 3 after its END", serving(BIDI, END), "CREDIT EXTENSION"],
       ["finished server call 3", serving(CALL, RESULT), ""],
+      ["server bidirectional call 3 after the server's CANCEL", cancelledByServer, "ITEM END ERROR CREDIT EXTENSION"],
       ["server stream 3 never opened", () => 3, ""],
     ];
     const own: [string, Frame, Frame[], string, string?][] = [
@@ -742,10 +747,10 @@ describe("client session", () => {
     };
     const kinds: [StreamKind | "new", number, (session: ClientSession) => unknown, string][] = [
       ["control", 0, () => {}, `PING PONG GOAWAY AUTH_RESULT AUTH_EXPIRING REQUEST_ERROR NOTIFY ${fromServer}`],
-      ["client_call", 2, (session) => opened(session), "ITEM END RESULT ERROR CREDIT"],
+      ["client_call", 2, (session) => opened(session), "RESULT ERROR CREDIT"],
       ["client_lane", 2, (session) => opened(session, LANE_OPEN), ""],
       ["new", 3, () => {}, "CALL LANE_OPEN"],
-      ["server_call", 3, (session) => toServer(session, CALL), "ITEM END CANCEL CREDIT"],
+      ["server_call", 3, (session) => toServer(session, CALL), "CANCEL CREDIT"],
       ["server_lane", 3, (session) => toServer(session, LANE_OPEN), "NOTIFY"],
     ];
     for (const [kind, stream, prepare, passes] of kinds) {
@@ -835,46 +840,66 @@ describe("client session", () => {
     expect(receive(clientStream, ITEM, 1), "RESULT completes a call whose request half is open").toEqual([]);
   });
 
-  it("hands on what a cancelled call's callee sends until the shape's terminal frame or ERROR (spec 6.3)", () => {
+  it("drops what the callee sends after the client's CANCEL until the shape's terminal frame (spec 6.3, 8.5)", () => {
     const caps = ["server-calls", "streams"];
-    const END: Frame = { type: "END" };
-    const CREDIT: Frame = { type: "CREDIT", credit: 1n };
-    const notTerminal: [bigint, Frame][] = [
-      [0n, END],
-      [1n, RESULT],
-      [2n, END],
-      [3n, RESULT],
+    const callee: Frame[] = [ITEM, { type: "END" }, RESULT, ERROR, { type: "CREDIT", credit: 1n }];
+    const delivered: [bigint, string][] = [
+      [0n, "RESULT ERROR"],
+      [1n, "END ERROR"],
+      [2n, "RESULT ERROR"],
+      [3n, "END ERROR"],
     ];
-    for (const [shape, late] of notTerminal) {
-      for (const cancelled of [true, false]) {
+    for (const [shape, terminal] of delivered) {
+      for (const frame of callee) {
         const session = established({ caps }, grant(caps));
         const call = opened(session, { ...CALL, shape } as Frame);
-        if (cancelled) session.send(call, CANCEL, 20);
+        session.send(call, CANCEL, 20);
         drain(session);
-        const name = `shape ${shape}${cancelled ? ", cancelled" : ""}`;
-        for (const frame of [late, ERROR, CREDIT]) {
-          session.handleInput({ kind: "message", data: message(frame, 2) }, 20);
-          expect(kinds(drain(session)), `${frame.type} on ${name}`).toEqual(frame === CREDIT ? [] : ["frame"]);
-        }
+        session.handleInput({ kind: "message", data: message(frame, 2) }, 20);
+        const expected = terminal.split(" ").includes(frame.type) ? ["frame"] : [];
+        expect(kinds(drain(session)), `${frame.type} on cancelled shape ${shape}`).toEqual(expected);
       }
     }
   });
 
-  it("keeps a client-stream call open after the callee's END until its ERROR (spec 6.3)", () => {
-    const caps = ["streams"];
-    const session = established({ caps }, grant(caps));
-    opened(session, { ...CALL, shape: 2n } as Frame);
-    const handed = (frame: Frame) => {
+  it("closes with PROTOCOL_ERROR on a callee frame outside the shape of a call not cancelled (spec 6.3)", () => {
+    const caps = ["server-calls", "streams"];
+    const outside: [bigint, Frame][] = [
+      [0n, ITEM],
+      [0n, { type: "END" }],
+      [1n, RESULT],
+      [2n, { type: "END" }],
+      [3n, RESULT],
+    ];
+    for (const [shape, frame] of outside) {
+      const session = established({ caps }, grant(caps));
+      opened(session, { ...CALL, shape } as Frame);
       session.handleInput({ kind: "message", data: message(frame, 2) }, 20);
-      return kinds(drain(session));
-    };
-    const CREDIT: Frame = { type: "CREDIT", credit: 1n };
-    expect([handed({ type: "END" }), handed(CREDIT), handed(ERROR), handed(CREDIT)]).toEqual([
-      ["frame"],
-      ["frame"],
-      ["frame"],
-      [],
-    ]);
+      expect(closeOf(drain(session))?.code, `${frame.type} on shape ${shape}`).toBe(4000 + CloseCode.PROTOCOL_ERROR);
+    }
+  });
+
+  it("hands on the server's first CANCEL of a server call, also after its END, and drops a second (spec 8.5)", () => {
+    const caps = ["server-calls", "streams"];
+    const cases: [string, Frame, Frame[], string[][]][] = [
+      ["unary", CALL, [CANCEL, CANCEL], [["frame"], []]],
+      [
+        "client-stream after END",
+        { ...CALL, shape: 2n } as Frame,
+        [{ type: "END" }, CANCEL, CANCEL],
+        [["frame"], ["frame"], []],
+      ],
+    ];
+    for (const [name, opening, frames, expected] of cases) {
+      const session = established({ caps }, grant(caps));
+      session.handleInput({ kind: "message", data: message(opening, 1) }, 20);
+      drain(session);
+      const seen = frames.map((frame) => {
+        session.handleInput({ kind: "message", data: message(frame, 1) }, 20);
+        return kinds(drain(session));
+      });
+      expect(seen, name).toEqual(expected);
+    }
   });
 
   it("checks a frame's capability before its stream: PUBLICATION on a finished call (spec 7.10, 6.1)", () => {
@@ -1316,9 +1341,9 @@ describe("client session", () => {
 
   it("hands other frames to the call layer", () => {
     const session = withStream(established());
-    const end: Frame = { type: "END" } as Frame;
-    session.handleInput({ kind: "message", data: message(end, 2) }, 20);
-    const frame = decodeFrame(toRawFrame(end));
+    const credit: Frame = { type: "CREDIT", credit: 1n };
+    session.handleInput({ kind: "message", data: message(credit, 2) }, 20);
+    const frame = decodeFrame(toRawFrame(credit));
     expect(drain(session)).toEqual([{ kind: "frame", stream: 2, frame, on: "client_call" }]);
   });
 
