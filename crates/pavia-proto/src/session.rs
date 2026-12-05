@@ -220,12 +220,12 @@ pub enum Output {
   /// The client called a server method on `stream` (§8.2). The driver checks it from step 2 of
   /// §8.2 on, runs it and answers with [`Command::Result`] or [`Command::Error`] for the same
   /// stream; a server-stream call gets its items through [`Session::send_item`] and ends with
-  /// [`Command::End`] or [`Command::Error`] (§8.3). Only established sessions emit it, one per call stream, and only while fewer than
-  /// `max_calls` calls are open: the session answers the rest RESOURCE_EXHAUSTED with `nx`
-  /// itself, without reading their header (§6.5, §8.2 step 1). `call.shape` is the value the
-  /// client sent, known or not. A shape the session does not know is tracked as a client stream,
-  /// so ITEMs and END the client sent behind it are taken as frames of that call, until the
-  /// driver refuses it at step 3.
+  /// [`Command::End`] or [`Command::Error`] (§8.3). Only established sessions emit it, one per
+  /// call stream, and only while fewer than `max_calls` calls are open: the session answers the
+  /// rest RESOURCE_EXHAUSTED with `nx` itself, without reading their header (§6.5, §8.2 step 1).
+  /// `call.shape` is the value the client sent, known or not. A shape the session does not know
+  /// is tracked as a client stream, so ITEMs and END the client sent behind it are taken as
+  /// frames of that call, until the driver refuses it at step 3.
   Call {
     /// The call stream.
     stream: u64,

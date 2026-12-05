@@ -2562,11 +2562,14 @@ fn refuses_an_item_above_the_client_max_frame_and_keeps_the_call_open() {
   assert_eq!(send_item(&mut session, 2, &vec![0; fitting]), Ok(()));
   assert_eq!(send_item(&mut session, 2, &[0x01]), Ok(()));
   let sent = sent_frames(&mut session);
-  assert!(
-    matches!(sent.as_slice(), [(2, Frame::Item(large)), (2, Frame::Item(small))] if large.data.len() == fitting && small.data.len() == 1),
-    "{} frames",
-    sent.len()
-  );
+  let lengths: Vec<_> = sent
+    .iter()
+    .map(|(stream, frame)| match frame {
+      Frame::Item(item) => (*stream, item.data.len()),
+      other => panic!("{other:?}"),
+    })
+    .collect();
+  assert_eq!(lengths, [(2, fitting), (2, 1)]);
   assert!(!session.is_ended());
 }
 
