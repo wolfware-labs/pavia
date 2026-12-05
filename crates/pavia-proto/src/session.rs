@@ -430,8 +430,8 @@ impl CallRefused {
 #[non_exhaustive]
 pub enum ItemRefused {
   /// The session is not established or has ended, the stream holds no call the client opened, or
-  /// the call takes no ITEM from this side: its shape does not stream to the caller, or its END or
-  /// ERROR is already sent (§6.3, §8.3).
+  /// the call takes no ITEM from this side: its shape does not stream to the caller, the caller
+  /// cancelled it, or its END or ERROR is already sent (§6.3, §8.3, §8.5).
   #[error("the call takes no more items")]
   Closed,
   /// The ITEM frame is `length` bytes, above the client's `max_frame` or the default header limit,
@@ -527,7 +527,8 @@ impl Session {
   /// # Errors
   ///
   /// - [`ItemRefused::Closed`] when the call takes no ITEM: none is open on `stream`, its shape does
-  ///   not stream to the caller, or it has its END or ERROR already.
+  ///   not stream to the caller, the caller cancelled it (§8.5), or it has its END or ERROR
+  ///   already.
   /// - [`ItemRefused::TooLarge`] when the ITEM is above the client's `max_frame` or the default
   ///   header limit (§5.2, §6.4); the call stays open.
   ///

@@ -461,9 +461,10 @@ async fn refuses_an_item_that_does_not_encode_and_hands_nothing_to_the_session()
     yields.send(too_deep).await,
     Err(ItemError::Encode(EncodeError::TooDeep))
   ));
-  let (mut yields, _) = self::yields(Codec::Json);
+  let (mut yields, mut json_session) = self::yields(Codec::Json);
   assert!(matches!(yields.send(Value::Float(f64::NAN)).await, Err(ItemError::Encode(_))));
   assert!(session.try_recv().is_err());
+  assert!(json_session.try_recv().is_err());
 }
 
 #[tokio::test]
@@ -530,6 +531,18 @@ async fn refuses_every_item_of_a_sink_with_no_call() {
     yields.send(Value::Null).await,
     Err(ItemError::Refused(ItemRefused::Closed))
   ));
-  let too_deep = nested(17);
-  assert!(matches!(yields.send(too_deep).await, Err(ItemError::Encode(_))));
+  assert!(matches!(
+    yields.send(nested(17)).await,
+    Err(ItemError::Refused(ItemRefused::Closed))
+  ));
+}
+
+#[tokio::test]
+async fn refuses_an_item_that_does_not_encode_once_the_session_is_gone() {
+  let (mut yields, session) = yields(Codec::Cbor);
+  drop(session);
+  assert!(matches!(
+    yields.send(nested(17)).await,
+    Err(ItemError::Refused(ItemRefused::Closed))
+  ));
 }

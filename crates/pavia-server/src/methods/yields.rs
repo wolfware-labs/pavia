@@ -41,7 +41,8 @@ impl Yields {
   /// # Errors
   ///
   /// - [`ItemError::Encode`] when the session codec cannot encode `item`, or it nests deeper than
-  ///   the client decodes (§12.3). Nothing leaves the handler's task.
+  ///   the client decodes (§12.3). Nothing leaves the handler's task. A sink whose call or session
+  ///   is already known to be gone answers [`ItemRefused::Closed`] before it encodes.
   /// - [`ItemError::Refused`] with [`ItemRefused::TooLarge`] when its ITEM is above the client's
   ///   `max_frame` or the default header limit (§6.4); the call stays open.
   /// - [`ItemError::Refused`] with [`ItemRefused::Closed`] when the call takes no more items: it
@@ -56,10 +57,10 @@ impl Yields {
   /// Dropping the future before it completes leaves the item either queued for the client or not
   /// sent at all; the caller cannot tell which.
   pub async fn send(&mut self, item: Value) -> Result<(), ItemError> {
-    let data = encode(&item, self.codec).map_err(ItemError::Encode)?;
-    let Some((stream, session)) = &self.call else {
+    let Some((stream, session)) = self.call.as_ref().filter(|(_, session)| !session.is_closed()) else {
       return Err(ItemError::Refused(ItemRefused::Closed));
     };
+    let data = encode(&item, self.codec).map_err(ItemError::Encode)?;
     let (reply, answer) = oneshot::channel();
     let yielded = Yielded {
       stream: *stream,

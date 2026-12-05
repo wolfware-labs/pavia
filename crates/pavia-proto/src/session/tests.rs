@@ -2506,6 +2506,25 @@ fn refuses_an_item_once_the_call_has_its_end_or_error() {
 }
 
 #[test]
+fn refuses_an_item_once_the_caller_cancelled_and_still_answers_cancelled() {
+  let mut session = welcomed_for_streams(None);
+  streaming(&mut session, 2);
+  assert_eq!(send_item(&mut session, 2, &[0x01]), Ok(()));
+  assert_eq!(sent_frames(&mut session), [(2, yielded(&[0x01]))]);
+  session.feed(Input::Message(message(&[(2, Frame::Cancel(Cancel { msg: None }))])));
+  assert_eq!(drain(&mut session), [Output::Cancelled { stream: 2 }]);
+  assert_eq!(send_item(&mut session, 2, &[0x02]), Err(ItemRefused::Closed));
+  assert_eq!(sent_frames(&mut session), []);
+  session.feed(error_command(2, StatusCode::Cancelled));
+  let sent = sent_frames(&mut session);
+  let [(2, Frame::Error(error))] = sent.as_slice() else {
+    panic!("{sent:?}");
+  };
+  assert_eq!(error.code, u64::from(StatusCode::Cancelled));
+  assert_eq!(session.open_calls(), 0);
+}
+
+#[test]
 fn refuses_an_item_on_a_unary_call_an_unknown_stream_or_before_welcome() {
   let mut session = welcomed_for_streams(None);
   called(&mut session, 2);

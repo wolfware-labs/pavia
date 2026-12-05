@@ -217,6 +217,23 @@ fn ignores_everything_but_the_terminal_frame_after_cancelling_as_caller() {
 }
 
 #[test]
+fn sends_no_item_after_the_caller_cancelled_but_still_its_terminal_frame() {
+  for (shape, terminal) in [
+    (Shape::ServerStream, FrameType::Error),
+    (Shape::ServerStream, FrameType::End),
+    (Shape::Bidirectional, FrameType::Error),
+  ] {
+    let (call, codes) = run(
+      shape,
+      CALLEE,
+      &[(CALLER, FrameType::Cancel), (CALLEE, FrameType::Item), (CALLEE, terminal)],
+    );
+    assert_eq!(codes, "aia", "{shape:?}, {terminal:?}");
+    assert!(call.is_complete(), "{shape:?}, {terminal:?}");
+  }
+}
+
+#[test]
 fn keeps_a_bidirectional_call_open_after_the_callee_end() {
   let (call, codes) = run(
     Shape::Bidirectional,
