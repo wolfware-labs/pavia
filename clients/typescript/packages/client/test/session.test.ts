@@ -646,8 +646,8 @@ describe("client session", () => {
       return 3;
     };
     const shaped = (shape: bigint) => ({ ...CALL, shape }) as Frame;
-    const cancelledByServer = (session: ClientSession) => {
-      session.handleInput({ kind: "message", data: concat([message(BIDI, 3), message(CANCEL, 3)]) }, 20);
+    const cancelledByServer = (opening: Frame) => (session: ClientSession) => {
+      session.handleInput({ kind: "message", data: concat([message(opening, 3), message(CANCEL, 3)]) }, 20);
       return 3;
     };
     const servers: [string, (session: ClientSession) => number, string, string?][] = [
@@ -659,7 +659,8 @@ describe("client session", () => {
       ["server server-stream call 3 after its END", serving(shaped(1n), END), ""],
       ["server bidirectional call 3 after its END", serving(BIDI, END), "CREDIT EXTENSION"],
       ["finished server call 3", serving(CALL, RESULT), ""],
-      ["server bidirectional call 3 after the server's CANCEL", cancelledByServer, "ITEM END ERROR CREDIT EXTENSION"],
+      ["server server-stream call 3 after its CANCEL", cancelledByServer(shaped(1n)), "END ERROR EXTENSION", "ITEM"],
+      ["server bidirectional call 3 after its CANCEL", cancelledByServer(BIDI), "END ERROR CREDIT EXTENSION", "ITEM"],
       ["server stream 3 never opened", () => 3, ""],
     ];
     const own: [string, Frame, Frame[], string, string?][] = [

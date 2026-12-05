@@ -164,7 +164,8 @@ interface Halves {
  * What pavia-proto's `CallState::on_frame` does with a frame of type `type` from `sender`:
  * `complete` for any frame once the call is complete; `ignored` for a second CANCEL, and, once the
  * client cancelled as the caller, for the callee's CREDIT and for any callee frame that is not its
- * shape's terminal frame; `refused` for ITEM or END on a request half no longer open, and for a
+ * shape's terminal frame, and for the callee's ITEM in its shape once the request half was cancelled
+ * whichever side the client is; `refused` for ITEM or END on a request half no longer open, and for a
  * response frame after the response half closed or outside the shape; `accepted` otherwise, closing
  * what it closes. ERROR always ends the response half, RESULT only where it is a single value
  * (shapes other than 1 and 3) and END only where it streams; RESULT or ERROR also ends an open
@@ -188,6 +189,7 @@ function onFrame(call: Halves, type: Frame["type"], sender: Role): Step {
   const terminal = type === "ERROR" || (type === "END" ? streaming : type === "RESULT" && !streaming);
   if (cancelledAsCaller && !terminal) return "ignored";
   if (!call.response || !(type === "ITEM" ? streaming : terminal)) return "refused";
+  if (!terminal && call.request === "cancelled") return "ignored";
   if (terminal) {
     call.response = false;
     if (type !== "END" && call.request === "open") call.request = "ended";
@@ -484,9 +486,9 @@ const CLOSE_REASON_BYTES = 123;
  * already open close with PROTOCOL_ERROR (spec 5.6, 6.1, 7.10, 9.2). The rest go out as `frame`
  * outputs with their stream kind, for the call layer to check further. Extension frames (0x80 and up) are ignored:
  * this runtime understands none of them (spec 5.6). Every ending yields one `ended` output, last,
- * and drops the frames {@link send} and {@link open} queued that have not left yet, as pavia-proto's
- * `close` keeps only the urgent ones: a fatal frame late in a message drops an answer the call layer
- * sends after it for an earlier frame of that message; every ending
+ * and drops the frames {@link send} and {@link open} queued that have not left yet. A local close
+ * also drops the outputs of the received message not yet polled, as pavia-proto's `close` keeps
+ * only the urgent ones, so a fatal frame drops the earlier frames of its message unhandled; every ending
  * but a local close (REJECT, the server's CLOSE, a lost transport) also drops the PING and PONG
  * still queued, since nothing is sent after it (spec 4.1). A client stream starts with {@link open},
  * which returns its {@link StreamHandle}; it takes its ID when its opening frame leaves (spec 6.1).
