@@ -36,13 +36,14 @@ impl Yields {
 
   /// Sends `item` as the call's next ITEM, encoded in the session codec (§8.3, §12.3). It returns
   /// once the session has queued the ITEM for the client, or refused it; one item is in flight at a
-  /// time, so the next waits for this one. It waits while the session's item queue is full.
+  /// time, so the next waits for this one. It waits for a slot in the session's item queue before it
+  /// encodes, so a sink whose call or session is gone answers [`ItemRefused::Closed`] whatever
+  /// `item` holds.
   ///
   /// # Errors
   ///
   /// - [`ItemError::Encode`] when the session codec cannot encode `item`, or it nests deeper than
-  ///   the client decodes (§12.3). Nothing leaves the handler's task. A sink whose call or session
-  ///   is already known to be gone answers [`ItemRefused::Closed`] before it encodes.
+  ///   the client decodes (§12.3). Nothing leaves the handler's task.
   /// - [`ItemError::Refused`] with [`ItemRefused::TooLarge`] when its ITEM is above the client's
   ///   `max_frame` or the default header limit (§6.4); the call stays open.
   /// - [`ItemError::Refused`] with [`ItemRefused::Closed`] when the call takes no more items: it
@@ -57,20 +58,19 @@ impl Yields {
   /// Dropping the future before it completes leaves the item either queued for the client or not
   /// sent at all; the caller cannot tell which.
   pub async fn send(&mut self, item: Value) -> Result<(), ItemError> {
-    let Some((stream, session)) = self.call.as_ref().filter(|(_, session)| !session.is_closed()) else {
+    let Some((stream, session)) = &self.call else {
+      return Err(ItemError::Refused(ItemRefused::Closed));
+    };
+    let Ok(slot) = session.reserve().await else {
       return Err(ItemError::Refused(ItemRefused::Closed));
     };
     let data = encode(&item, self.codec).map_err(ItemError::Encode)?;
     let (reply, answer) = oneshot::channel();
-    let yielded = Yielded {
+    slot.send(Yielded {
       stream: *stream,
       data,
       reply,
-    };
-    session
-      .send(yielded)
-      .await
-      .map_err(|_| ItemError::Refused(ItemRefused::Closed))?;
+    });
     answer.await.unwrap_or(Err(ItemRefused::Closed)).map_err(ItemError::Refused)
   }
 }
