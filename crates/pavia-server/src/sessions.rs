@@ -32,7 +32,7 @@ mod call;
 
 pub use call::{CallError, CallOptions};
 
-const QUEUE: usize = 32;
+pub(crate) const QUEUE: usize = 32;
 
 /// A handle to one running session: commands sent through it reach the session's task in order,
 /// and [`call`](Self::call) calls a method of its client.

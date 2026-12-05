@@ -8,9 +8,11 @@ use pavia_proto::error::ErrorStatus;
 use pavia_proto::registry::StatusCode;
 use tokio::sync::mpsc;
 
+use pavia_proto::session::ItemRefused;
+
 use super::{
-  Handler, HandlerContext, HandlerError, InvalidMethodName, Kind, MethodEntry, MethodName, MethodRegistry, RegisterError,
-  StatusError, Undeclared,
+  Finished, Handler, HandlerContext, HandlerError, InvalidMethodName, ItemError, Kind, MethodEntry, MethodName, MethodRegistry,
+  RegisterError, StatusError, Undeclared, Yielded, Yields,
 };
 use crate::sessions::{Handle, Queued};
 
@@ -255,7 +257,11 @@ async fn returns_false_and_sends_nothing_once_the_session_has_ended() {
     let delivered = context.notify(&progress(), vec![Value::Unsigned(100)]).await;
     Ok(Value::Bool(delivered.unwrap()))
   });
-  assert!(matches!(handler.run(context, Vec::new()).await, Ok(Value::Bool(false))));
+  let (yields, _) = yields(Codec::Cbor);
+  assert!(matches!(
+    handler.run(context, yields, Vec::new()).await,
+    Ok(Finished::Result(Value::Bool(false)))
+  ));
 }
 
 #[tokio::test]
@@ -392,4 +398,136 @@ fn says_whether_a_method_declares_an_error_type() {
   assert!(!MethodEntry::call(1).declares_error());
   assert!(MethodEntry::call(1).error::<String>().declares_error());
   assert!(MethodEntry::notify(1).error::<String>().declares_error());
+}
+
+fn yields(codec: Codec) -> (Yields, mpsc::Receiver<Yielded>) {
+  let (sender, receiver) = mpsc::channel(1);
+  (Yields::new(2, codec, sender), receiver)
+}
+
+fn streaming(count: u64) -> Handler {
+  Handler::server_stream(0, move |_, mut yields: Yields, _| async move {
+    for item in 0..count {
+      yields.send(Value::Unsigned(item)).await?;
+    }
+    Ok(())
+  })
+}
+
+#[test]
+fn serves_only_the_shape_of_its_body() {
+  let unary = Handler::new(0, |_| async { Value::Null });
+  let stream = streaming(0);
+  for shape in [Shape::Unary, Shape::ServerStream, Shape::ClientStream, Shape::Bidirectional] {
+    assert_eq!(unary.serves(shape), shape == Shape::Unary, "unary, {shape:?}");
+    assert_eq!(stream.serves(shape), shape == Shape::ServerStream, "server stream, {shape:?}");
+  }
+  assert_eq!(stream.params(), 0);
+}
+
+#[tokio::test]
+async fn hands_each_item_to_the_session_encoded_and_returns_its_answer() {
+  for (codec, data) in [(Codec::Cbor, &[0x18, 50][..]), (Codec::Json, b"50")] {
+    let (mut yields, mut session) = yields(codec);
+    let answering = tokio::spawn(async move {
+      let mut seen = Vec::new();
+      for answer in [Ok(()), Err(ItemRefused::TooLarge { length: 9, limit: 8 })] {
+        let Yielded { stream, data, reply } = session.recv().await.unwrap();
+        seen.push((stream, data));
+        reply.send(answer).unwrap();
+      }
+      seen
+    });
+    assert!(matches!(yields.send(Value::Unsigned(50)).await, Ok(())), "{codec:?}");
+    assert!(
+      matches!(
+        yields.send(Value::Unsigned(50)).await,
+        Err(ItemError::Refused(ItemRefused::TooLarge { length: 9, limit: 8 }))
+      ),
+      "{codec:?}"
+    );
+    let item = (2, Bytes::copy_from_slice(data));
+    assert_eq!(answering.await.unwrap(), [item.clone(), item], "{codec:?}");
+  }
+}
+
+#[tokio::test]
+async fn refuses_an_item_that_does_not_encode_and_hands_nothing_to_the_session() {
+  let (mut yields, mut session) = yields(Codec::Cbor);
+  let too_deep = (0..17).fold(Value::Null, |item, _| Value::Array(vec![item]));
+  assert!(matches!(
+    yields.send(too_deep).await,
+    Err(ItemError::Encode(EncodeError::TooDeep))
+  ));
+  let (mut yields, _) = self::yields(Codec::Json);
+  assert!(matches!(yields.send(Value::Float(f64::NAN)).await, Err(ItemError::Encode(_))));
+  assert!(session.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn refuses_an_item_once_the_session_is_gone() {
+  let (mut yields, session) = yields(Codec::Cbor);
+  drop(session);
+  assert!(matches!(
+    yields.send(Value::Null).await,
+    Err(ItemError::Refused(ItemRefused::Closed))
+  ));
+  let (mut yields, mut session) = self::yields(Codec::Cbor);
+  let dropping = tokio::spawn(async move { drop(session.recv().await) });
+  assert!(matches!(
+    yields.send(Value::Null).await,
+    Err(ItemError::Refused(ItemRefused::Closed))
+  ));
+  dropping.await.unwrap();
+}
+
+#[test]
+fn ends_the_call_internal_for_an_item_error_and_quietly_once_closed() {
+  let encode: HandlerError = ItemError::Encode(EncodeError::TooDeep).into();
+  let HandlerError::Unexpected(error) = encode else {
+    panic!("expected an unexpected error");
+  };
+  assert_eq!(error.to_string(), "the item does not encode");
+  assert!(error.source().is_some());
+  let too_large: HandlerError = ItemError::Refused(ItemRefused::TooLarge { length: 9, limit: 8 }).into();
+  let HandlerError::Unexpected(error) = too_large else {
+    panic!("expected an unexpected error");
+  };
+  assert_eq!(error.to_string(), "the session did not send the item");
+  assert_eq!(
+    error.source().map(ToString::to_string).as_deref(),
+    Some("the ITEM frame is 9 bytes, above the client's limit of 8")
+  );
+  assert!(matches!(
+    HandlerError::from(ItemError::Refused(ItemRefused::Closed)),
+    HandlerError::Closed
+  ));
+}
+
+#[tokio::test]
+async fn ends_a_server_stream_with_end_after_its_items() {
+  let (context, _) = context(Codec::Cbor);
+  let (yields, mut session) = yields(Codec::Cbor);
+  let answering = tokio::spawn(async move {
+    let mut streams = Vec::new();
+    while let Some(Yielded { stream, reply, .. }) = session.recv().await {
+      streams.push(stream);
+      reply.send(Ok(())).unwrap();
+    }
+    streams
+  });
+  let finished = streaming(3).run(context, yields, Vec::new()).await;
+  assert!(matches!(finished, Ok(Finished::End)));
+  assert_eq!(answering.await.unwrap(), [2, 2, 2]);
+}
+
+#[tokio::test]
+async fn refuses_every_item_of_a_sink_with_no_call() {
+  let mut yields = Yields::closed(Codec::Cbor);
+  assert!(matches!(
+    yields.send(Value::Null).await,
+    Err(ItemError::Refused(ItemRefused::Closed))
+  ));
+  let too_deep = (0..17).fold(Value::Null, |item, _| Value::Array(vec![item]));
+  assert!(matches!(yields.send(too_deep).await, Err(ItemError::Encode(_))));
 }

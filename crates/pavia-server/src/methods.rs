@@ -8,7 +8,9 @@
 //! with the CALL arguments as dynamic values. A handler that fails returns a [`HandlerError`]: a
 //! deliberate [`StatusError`], answered as given, or an unexpected error, answered INTERNAL (§8.4).
 //! A handler made with [`Handler::with_context`] also gets a [`HandlerContext`], through which it
-//! can notify the client of the session that ran it (§9.1) or call one of its methods (§8.8).
+//! can notify the client of the session that ran it (§9.1) or call one of its methods (§8.8). A
+//! handler made with [`Handler::server_stream`] serves a server-stream method: it sends each item
+//! through its [`Yields`], and its return ends the call with END or ERROR (§8.3).
 //!
 //! ```text
 //!  register_server_method("chat/send") ─▶ name rule ─▶ not on the server side yet ─▶ stored
@@ -38,6 +40,11 @@ use thiserror::Error;
 
 use crate::manifest::manifest_shape;
 use crate::sessions::{CallError, CallOptions, Handle};
+
+mod yields;
+
+pub(crate) use yields::Yielded;
+pub use yields::{ItemError, Yields};
 
 /// A method name that follows the rule of §8.1: `"<service>/<method>"`, each segment
 /// `[A-Za-z_][A-Za-z0-9_]*`.
@@ -320,19 +327,38 @@ impl<H> MethodEntry<H> {
   }
 }
 
-type Running = Pin<Box<dyn Future<Output = Result<Value, HandlerError>> + Send>>;
+type Running = Pin<Box<dyn Future<Output = Result<Finished, HandlerError>> + Send>>;
 
 type Run = dyn Fn(HandlerContext, Vec<Value>) -> Running + Send + Sync;
+
+type RunServerStream = dyn Fn(HandlerContext, Yields, Vec<Value>) -> Running + Send + Sync;
 
 /// The code behind a method: it takes the CALL arguments as dynamic values (§8.2, §12.3) and
 /// returns the RESULT value, or with [`fallible`](Self::fallible) a [`HandlerError`]. A method
 /// with no return value returns [`Value::Null`], the codec's unit value. A handler made with
 /// [`with_context`](Self::with_context) also gets the [`HandlerContext`] of the session that
-/// called it. Typed handlers arrive with the service macros (#218).
+/// called it. A handler made with [`server_stream`](Self::server_stream) serves a server-stream
+/// method instead: it sends its items and returns no value. A handler serves the shape of its body
+/// only; a CALL of another shape is answered UNIMPLEMENTED with `nx`. Typed handlers arrive with
+/// the service macros (#218).
 #[derive(Clone)]
 pub struct Handler {
   params: usize,
-  run: Arc<Run>,
+  body: Body,
+}
+
+#[derive(Clone)]
+enum Body {
+  Unary(Arc<Run>),
+  ServerStream(Arc<RunServerStream>),
+}
+
+/// How a handler's run ended without an error: the RESULT value of a unary call, or the END of a
+/// server-stream call.
+#[derive(Debug)]
+pub(crate) enum Finished {
+  Result(Value),
+  End,
 }
 
 impl Handler {
@@ -371,7 +397,44 @@ impl Handler {
   {
     Self {
       params,
-      run: Arc::new(move |context, arguments| Box::pin(run(context, arguments))),
+      body: Body::Unary(Arc::new(move |context, arguments| {
+        let running = run(context, arguments);
+        Box::pin(async move { running.await.map(Finished::Result) })
+      })),
+    }
+  }
+
+  /// A handler for a server-stream method with `params` parameters (§8.3). It sends each item
+  /// through its [`Yields`], in order, and returns once the stream is done: `Ok(())` ends the call
+  /// with END after the items, and an error ends it with ERROR as a unary handler's would (§8.4).
+  /// A handler that does not need its [`HandlerContext`] names it `_`.
+  ///
+  /// ```
+  /// use pavia_proto::data::Value;
+  /// use pavia_server::methods::{Handler, MethodEntry, Yields};
+  /// use pavia_proto::stream::Shape;
+  ///
+  /// let count = Handler::server_stream(0, |_, mut yields: Yields, _| async move {
+  ///   for n in 1..=3u64 {
+  ///     yields.send(Value::Unsigned(n)).await?;
+  ///   }
+  ///   Ok(())
+  /// });
+  /// let entry = MethodEntry::call(count).with_shape(Shape::ServerStream).yields::<u64>();
+  /// # let _ = entry;
+  /// ```
+  #[must_use]
+  pub fn server_stream<F, Fut>(params: usize, run: F) -> Self
+  where
+    F: Fn(HandlerContext, Yields, Vec<Value>) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<(), HandlerError>> + Send + 'static,
+  {
+    Self {
+      params,
+      body: Body::ServerStream(Arc::new(move |context, yields, arguments| {
+        let running = run(context, yields, arguments);
+        Box::pin(async move { running.await.map(|()| Finished::End) })
+      })),
     }
   }
 
@@ -381,8 +444,21 @@ impl Handler {
     self.params
   }
 
-  pub(crate) fn run(&self, context: HandlerContext, arguments: Vec<Value>) -> Running {
-    (self.run)(context, arguments)
+  /// Whether the handler's body serves calls of `shape`: a unary body unary calls, and a
+  /// server-stream body server-stream calls.
+  pub(crate) const fn serves(&self, shape: Shape) -> bool {
+    matches!(
+      (&self.body, shape),
+      (Body::Unary(_), Shape::Unary) | (Body::ServerStream(_), Shape::ServerStream)
+    )
+  }
+
+  /// Runs the handler. A unary body drops `yields` unused.
+  pub(crate) fn run(&self, context: HandlerContext, yields: Yields, arguments: Vec<Value>) -> Running {
+    match &self.body {
+      Body::Unary(run) => run(context, arguments),
+      Body::ServerStream(run) => run(context, yields, arguments),
+    }
   }
 }
 
@@ -548,6 +624,12 @@ pub enum HandlerError {
   /// Anything else, such as a database or I/O error. It is answered INTERNAL with the configured
   /// generic message, or its own text in development mode, and logged in full either way.
   Unexpected(Box<dyn Error + Send + Sync>),
+  /// The call takes no more items: it was cancelled or has ended, or its session has, which is
+  /// what `?` makes of [`ItemError::Refused`] with
+  /// [`ItemRefused::Closed`](pavia_proto::session::ItemRefused::Closed). Nothing is logged. A call
+  /// still open is answered INTERNAL with the configured generic message; a cancelled one is
+  /// answered CANCELLED, and one that has ended gets nothing more.
+  Closed,
 }
 
 impl HandlerError {

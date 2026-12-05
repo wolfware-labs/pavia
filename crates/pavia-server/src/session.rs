@@ -23,15 +23,18 @@ use pavia_proto::registry::{CloseCode, StatusCode};
 use pavia_proto::session::{Command, Config as SessionConfig, Ending, Input, Output, Session};
 use pavia_proto::session_id::SessionId;
 use pavia_proto::stream::Shape;
+use tokio::sync::mpsc;
 use tokio::task::{self, AbortHandle, JoinError, JoinSet};
 use tokio::time::{Instant, sleep_until};
 
 use crate::auth::{AuthFailure, Authenticator, Authorizer, Principal};
+use crate::manifest::manifest_shape;
 use crate::methods::{
-  ClientMethods, Handler, HandlerContext, HandlerError, Kind, MethodEntry, MethodName, MethodRegistry, Undeclared, encode,
+  ClientMethods, Finished, Handler, HandlerContext, HandlerError, Kind, MethodEntry, MethodName, MethodRegistry, Undeclared,
+  Yielded, Yields, encode,
 };
 use crate::session_id;
-use crate::sessions::{Handle, Inbox, Queued, Registration, Registry};
+use crate::sessions::{self, Handle, Inbox, Queued, Registration, Registry};
 use crate::websocket::{Received, Transport, TransportError};
 
 mod lane;
@@ -57,9 +60,15 @@ type Authenticating<'a> = Pin<Box<dyn Future<Output = Result<Principal, AuthFail
 /// (INVALID_ARGUMENT), arguments that are not an array in the session codec within the
 /// configured `max_depth`, a wrong argument count or, with capability `idempotency`, a
 /// `pavia-idempotency-key` above 128 bytes (INVALID_ARGUMENT), and last `authorizer`, on the
-/// call's task (UNAUTHENTICATED for an anonymous session, PERMISSION_DENIED otherwise). A
-/// streaming method is answered UNIMPLEMENTED until
-/// streams arrive in M5. A handler's [`StatusError`](crate::methods::StatusError) is answered as
+/// call's task (UNAUTHENTICATED for an anonymous session, PERMISSION_DENIED otherwise). A call
+/// whose shape the method's handler does not serve is answered UNIMPLEMENTED with `nx` right after
+/// the shape check: client-stream and bidi calls until their handlers exist (#86, #87). A
+/// server-stream handler ([`Handler::server_stream`]) sends each item through its
+/// [`Yields`](crate::methods::Yields): the session sends it as ITEM, in order, or refuses it to the
+/// handler, sending nothing, when it does not encode or is above the client's `max_frame` (§6.4,
+/// §12.3), and the call stays open. Its return ends the call with END after the last item, or with
+/// ERROR as a unary handler's error would (§8.3). A handler's
+/// [`StatusError`](crate::methods::StatusError) is answered as
 /// given, with its `meta`, and with its detail when the method declares an error type; otherwise the
 /// detail is dropped and logged, and ERROR carries an empty data section (§8.4). Any other failure
 /// (an unexpected handler error, a panic, a value the codec cannot encode or one nested deeper than
@@ -118,6 +127,7 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
   authorizer: &Arc<Z>,
 ) -> Ending {
   let (handle, mut inbox) = Handle::channel();
+  let (yielding, yields) = mpsc::channel(sessions::QUEUE);
   let mut membership = Membership {
     registry,
     handle: handle.clone(),
@@ -139,6 +149,8 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
     lane: Lane::default(),
     outgoing: Outgoing::default(),
     handle,
+    yielding,
+    yields,
   };
   let mut session = Session::server(transport.session(), transport.accepted().into_std());
   let context = transport.context().clone();
@@ -171,6 +183,10 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
       }
       Some(token) = inbox.abandoned.recv() => {
         calls.outgoing.abandon(token).map(|stream| Input::Command(Command::Cancel { stream }))
+      }
+      Some(yielded) = calls.yields.recv() => {
+        send_item(&mut session, yielded);
+        None
       }
       Some(joined) = calls.running.join_next_with_id(), if !calls.running.is_empty() => {
         Some(calls.answered(joined, codec(&session)))
@@ -245,12 +261,14 @@ struct Calls<'a, Z> {
   principal: Arc<Principal>,
   disclosure: Disclosure,
   limits: DataLimits,
-  running: JoinSet<Result<Value, Failed>>,
+  running: JoinSet<Result<Finished, Failed>>,
   streams: HashMap<task::Id, RunningCall>,
   tasks: HashMap<u64, AbortHandle>,
   lane: Lane,
   outgoing: Outgoing,
   handle: Handle,
+  yielding: mpsc::Sender<Yielded>,
+  yields: mpsc::Receiver<Yielded>,
 }
 
 struct RunningCall {
@@ -280,14 +298,24 @@ impl Disclosure {
     } else {
       self.generic.clone()
     };
-    Command::Error {
-      stream,
-      code: StatusCode::Internal,
-      msg,
-      nx: false,
-      meta: None,
-      detail: Bytes::new(),
-    }
+    internal_error(stream, msg)
+  }
+
+  /// The answer to a call whose handler stopped at [`HandlerError::Closed`]: nothing is logged, and
+  /// the session ignores it unless the call is still open.
+  fn closed(&self, stream: u64) -> Command {
+    internal_error(stream, self.generic.clone())
+  }
+}
+
+fn internal_error(stream: u64, msg: String) -> Command {
+  Command::Error {
+    stream,
+    code: StatusCode::Internal,
+    msg,
+    nx: false,
+    meta: None,
+    detail: Bytes::new(),
   }
 }
 
@@ -342,8 +370,9 @@ fn validate_call<'m>(
   if Shape::try_from(call.shape) != Ok(shape) {
     return Err(Refusal::new(StatusCode::InvalidArgument, "shape does not match the method"));
   }
-  if shape != Shape::Unary {
-    return Err(Refusal::new(StatusCode::Unimplemented, "streaming calls are not served yet"));
+  if !method.handler.serves(shape) {
+    let msg = format!("the handler does not serve {} calls", manifest_shape(shape).name());
+    return Err(Refusal::new(StatusCode::Unimplemented, msg));
   }
   let arguments = arguments(&call.data, codec, limits, &method.handler)?;
   if idempotency && idempotency_key_length(call).is_some_and(|length| length > MAX_IDEMPOTENCY_KEY) {
@@ -430,9 +459,10 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     let (method, handler) = (name.clone(), entry.handler.clone());
     let (authorizer, principal) = (Arc::clone(&self.authorizer), Arc::clone(&self.principal));
     let context = self.context(session);
+    let yields = Yields::new(stream, codec(session), self.yielding.clone());
     let task = self.running.spawn(async move {
       if authorizer.authorize(&principal, &method).await {
-        handler.run(context, arguments).await.map_err(Failed::Handler)
+        handler.run(context, yields, arguments).await.map_err(Failed::Handler)
       } else {
         Err(Failed::Refused(Refusal::denied(&principal)))
       }
@@ -459,7 +489,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     }
   }
 
-  fn answered(&mut self, joined: Result<(task::Id, Result<Value, Failed>), JoinError>, codec: Codec) -> Input {
+  fn answered(&mut self, joined: Result<(task::Id, Result<Finished, Failed>), JoinError>, codec: Codec) -> Input {
     let (id, answer) = match joined {
       Ok((id, answer)) => (id, Ok(answer)),
       Err(error) => (error.id(), Err(error)),
@@ -473,10 +503,11 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     self.tasks.remove(&stream);
     let command = match answer {
       Err(error) if error.is_cancelled() => cancelled_answer(stream),
-      Ok(Ok(value)) => match encode(&value, codec) {
+      Ok(Ok(Finished::Result(value))) => match encode(&value, codec) {
         Ok(data) => Command::Result { stream, data },
         Err(error) => self.disclosure.internal(stream, &method, &error),
       },
+      Ok(Ok(Finished::End)) => Command::End { stream },
       Ok(Err(Failed::Refused(refusal))) => refusal.answering(stream),
       Ok(Err(Failed::Handler(HandlerError::Status(status)))) => {
         let (code, msg, mut detail, meta) = status.into_parts();
@@ -501,6 +532,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
         }
       }
       Ok(Err(Failed::Handler(HandlerError::Unexpected(error)))) => self.disclosure.internal(stream, &method, &*error),
+      Ok(Err(Failed::Handler(HandlerError::Closed))) => self.disclosure.closed(stream),
       Err(error) => self.disclosure.internal(stream, &method, &error),
     };
     Input::Command(if cancelled { cancelled_answer(stream) } else { command })
@@ -516,6 +548,13 @@ fn cancelled_answer(stream: u64) -> Command {
     meta: None,
     detail: Bytes::new(),
   }
+}
+
+/// Hands one item a handler sent to the session and answers the handler with what the session did.
+/// A handler that stopped waiting is not told.
+fn send_item(session: &mut Session, yielded: Yielded) {
+  let Yielded { stream, data, reply } = yielded;
+  let _ = reply.send(session.send_item(stream, data, Instant::now().into_std()));
 }
 
 fn codec(session: &Session) -> Codec {
