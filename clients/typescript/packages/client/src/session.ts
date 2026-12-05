@@ -149,6 +149,7 @@ class OwnStream implements StreamHandle {
 
 /** Which halves of an open call stream are still open (spec 6.3). */
 interface Halves {
+  readonly shape: bigint;
   request: boolean;
   response: boolean;
 }
@@ -157,16 +158,17 @@ interface Halves {
 type Closes = "request" | "response" | "call" | undefined;
 
 /**
- * What a frame of type `type` closes, sent by the callee or the caller: RESULT and ERROR complete
- * the call, a callee's END closes the response half, a caller's END or CANCEL the request half
- * (spec 6.3).
+ * What a frame of type `type` closes on a call of `shape`, sent by the callee or the caller (spec
+ * 6.3, as pavia-proto's `CallState` reads it): ERROR completes the call, and so does RESULT where the
+ * response half is a single value (shapes other than 1 and 3); a callee's END closes the response
+ * half where it streams (1 and 3); a caller's END or CANCEL closes the request half. A frame outside
+ * its shape closes nothing, so a cancelled call stays open for the ERROR its callee owes.
  */
-function closes(type: number, byCallee: boolean): Closes {
-  if (byCallee) {
-    if (type === FrameType.RESULT || type === FrameType.ERROR) return "call";
-    return type === FrameType.END ? "response" : undefined;
-  }
-  return type === FrameType.END || type === FrameType.CANCEL ? "request" : undefined;
+function closes(type: number, byCallee: boolean, shape: bigint): Closes {
+  if (!byCallee) return type === FrameType.END || type === FrameType.CANCEL ? "request" : undefined;
+  const streams = shape === 1n || shape === 3n;
+  if (type === FrameType.ERROR || type === FrameType.RESULT && !streams) return "call";
+  return type === FrameType.END && streams ? "response" : undefined;
 }
 
 /**
@@ -311,7 +313,16 @@ function allowed(type: Frame["type"], origin: Origin): boolean {
 
 /** The halves of a call of `shape` as its CALL opens it: a request half only for shapes 2 and 3 (spec 6.3). */
 function opened(shape: bigint): Halves {
-  return { request: shape === 2n || shape === 3n, response: true };
+  return { shape, request: shape === 2n || shape === 3n, response: true };
+}
+
+/**
+ * Whether `type` is HELLO, CLOSE, PING or PONG, which run the session itself: on any stream but 0
+ * they are a PROTOCOL_ERROR before the capability and stream ID checks, even on a stream no longer
+ * open, as pavia-proto refuses them (`FrameTypeNotAllowed`, spec 5.6, 6.2, 7.4, 7.7).
+ */
+function runsTheSession(type: Frame["type"]): boolean {
+  return type === "HELLO" || type === "CLOSE" || type === "PING" || type === "PONG";
 }
 
 /** Whether `frame` opens a call or lane stream, so that only {@link ClientSession.open} sends it (spec 6.1). */
@@ -540,7 +551,7 @@ export class ClientSession {
       const transmits = this.transmits[priority];
       for (let queued = transmits.shift(); queued !== undefined; queued = transmits.shift()) {
         if (!("opens" in queued)) {
-          this.advance(queued.stream, closes(queued.raw.type, queued.stream % 2 === 1));
+          this.advance(queued.stream, queued.raw.type, queued.stream % 2 === 1);
           return this.encoded(queued.stream, queued.raw);
         }
         const opens = queued.opens;
@@ -720,6 +731,7 @@ export class ClientSession {
     }
     if (state.kind !== "established") return;
     if (frame.type === "EXTENSION") return;
+    if (stream !== CONTROL_STREAM && runsTheSession(frame.type)) return this.close(CloseCode.PROTOCOL_ERROR);
     if (!serverFrameAllowed(state.granted, frame)) return this.close(CloseCode.PROTOCOL_ERROR);
     const on = this.arrivedOn(stream, frame);
     if (on === undefined) return this.close(CloseCode.PROTOCOL_ERROR);
@@ -755,7 +767,7 @@ export class ClientSession {
     if (kind === "closed") return isOpening(frame) ? undefined : "closed";
     if (kind === undefined || !receivable(frame, kind)) return undefined;
     if (kind === "client_call" || kind === "server_call") {
-      this.advance(stream, closes(FrameType[frame.type], kind === "client_call"));
+      this.advance(stream, FrameType[frame.type], kind === "client_call");
     }
     return kind;
   }
@@ -791,10 +803,14 @@ export class ClientSession {
     return "server_lane";
   }
 
-  /** Closes what `closing` names on call stream `stream`, and forgets the call once it is complete (spec 6.3). */
-  private advance(stream: number, closing: Closes): void {
+  /**
+   * Closes what a frame of type `type`, from the callee or the caller, closes on call stream `stream`,
+   * and forgets the call once it is complete (spec 6.3).
+   */
+  private advance(stream: number, type: number, byCallee: boolean): void {
     const halves = this.openCalls.get(stream);
-    if (halves === undefined || closing === undefined) return;
+    if (halves === undefined) return;
+    const closing = closes(type, byCallee, halves.shape);
     if (closing === "request") halves.request = false;
     if (closing === "response") halves.response = false;
     if (closing === "call" || !halves.request && !halves.response) this.openCalls.delete(stream);

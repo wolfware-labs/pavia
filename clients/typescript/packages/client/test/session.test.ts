@@ -774,6 +774,74 @@ describe("client session", () => {
     expect(receive(clientStream, ITEM, 1), "RESULT completes a call whose request half is open").toEqual([]);
   });
 
+  it("hands on what a cancelled call's callee sends until the shape's terminal frame or ERROR (spec 6.3)", () => {
+    const caps = ["server-calls", "streams"];
+    const END: Frame = { type: "END" };
+    const CREDIT: Frame = { type: "CREDIT", credit: 1n };
+    const notTerminal: [bigint, Frame][] = [
+      [0n, END],
+      [1n, RESULT],
+      [2n, END],
+      [3n, RESULT],
+    ];
+    for (const [shape, late] of notTerminal) {
+      for (const cancelled of [true, false]) {
+        const session = established({ caps }, grant(caps));
+        const call = opened(session, { ...CALL, shape } as Frame);
+        if (cancelled) session.send(call, CANCEL, 20);
+        drain(session);
+        const name = `shape ${shape}${cancelled ? ", cancelled" : ""}`;
+        for (const frame of [late, ERROR, CREDIT]) {
+          session.handleInput({ kind: "message", data: message(frame, 2) }, 20);
+          expect(kinds(drain(session)), `${frame.type} on ${name}`).toEqual(frame === CREDIT ? [] : ["frame"]);
+        }
+      }
+    }
+  });
+
+  it("keeps a client-stream call open after the callee's END until its ERROR (spec 6.3)", () => {
+    const caps = ["streams"];
+    const session = established({ caps }, grant(caps));
+    opened(session, { ...CALL, shape: 2n } as Frame);
+    const handed = (frame: Frame) => {
+      session.handleInput({ kind: "message", data: message(frame, 2) }, 20);
+      return kinds(drain(session));
+    };
+    const CREDIT: Frame = { type: "CREDIT", credit: 1n };
+    expect([handed({ type: "END" }), handed(CREDIT), handed(ERROR), handed(CREDIT)]).toEqual([
+      ["frame"],
+      ["frame"],
+      ["frame"],
+      [],
+    ]);
+  });
+
+  it("checks a frame's capability before its stream: PUBLICATION on a finished call (spec 7.10, 6.1)", () => {
+    const publication: Frame = { type: "PUBLICATION", channel: "room", offset: 0n, data: NOTHING };
+    for (const caps of [[], ["channels"]]) {
+      const session = established({ caps }, grant(caps));
+      opened(session);
+      session.handleInput({ kind: "message", data: concat([message(RESULT, 2), message(publication, 2)]) }, 20);
+      const expected = caps.length === 0 ? 4000 + CloseCode.PROTOCOL_ERROR : undefined;
+      expect(closeOf(drain(session))?.code, caps.join(",")).toBe(expected);
+    }
+  });
+
+  it("closes with PROTOCOL_ERROR on HELLO, CLOSE, PING or PONG on a finished call, and ignores GOAWAY there", () => {
+    const frames: [Frame, number | undefined][] = [
+      ...EVERY_FRAME.filter(({ type }) => ["HELLO", "CLOSE", "PING", "PONG"].includes(type)).map(
+        (frame): [Frame, number] => [frame, 4000 + CloseCode.PROTOCOL_ERROR],
+      ),
+      [{ type: "GOAWAY", code: 1n, msg: "bye" }, undefined],
+    ];
+    for (const [frame, code] of frames) {
+      const session = established();
+      opened(session);
+      session.handleInput({ kind: "message", data: concat([message(RESULT, 2), message(frame, 2)]) }, 20);
+      expect(closeOf(drain(session))?.code, frame.type).toBe(code);
+    }
+  });
+
   it("closes with PROTOCOL_ERROR on an opening frame for a call stream no longer open (spec 6.1)", () => {
     const caps = ["server-calls"];
     const session = established({ caps }, grant(caps));
