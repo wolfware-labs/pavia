@@ -10,7 +10,9 @@
  * a method with no handler, to the last of the 1000 ERRORs sent back. `connection/call/unary` makes
  * an outgoing unary call, from {@link Connection.call} through its CALL sent to the RESULT
  * delivered on its stream and the promise settled. `connection/call/deadline` is the same call with
- * `deadline` set, so it also arms and clears the local deadline. `connection/call/cancelled` aborts
+ * `deadline` set, so it also arms and clears the local deadline. `connection/notify` sends one
+ * NOTIFY with an argument and metadata through {@link Connection.notify}, to the frame sent; it
+ * checks after the run that every notification went out. `connection/call/cancelled` aborts
  * the call after its CALL left, so it sends CANCEL on the stream, and delivers the ERROR CANCELLED
  * that ends it. `connection/call/withdrawn` delivers a GOAWAY whose `frame` listener makes a call
  * and aborts it before its CALL leaves, so the CALL is taken back unsent.
@@ -141,6 +143,23 @@ test("connection/call/deadline", async ({ bench }) => {
     socket.deliver(message(RESULT, stream));
     await pending;
   }).run();
+  void connection.close();
+});
+
+const TYPING: NotifySignature = { method: "chat/typing", params: ["string"], types: {} };
+const TYPING_META = { "x-room": "lobby" };
+
+test("connection/notify", async ({ bench }) => {
+  const { connection } = await established();
+  let notified = 0;
+  let out = 0;
+  sent = () => void out++;
+  await bench("connection/notify", () => {
+    notified++;
+    connection.notify(TYPING, ["Ada is typing"], { meta: TYPING_META });
+  }).run();
+  sent = () => {};
+  if (notified === 0 || out !== notified) throw new Error(`${notified} notifications sent ${out} frames`);
   void connection.close();
 });
 
