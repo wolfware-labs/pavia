@@ -17,7 +17,8 @@
 //! that fills the header (`session/hello_key_{near_duplicates,chain,ladder}`), and with the last
 //! two of those array keys made one key (`session/hello_key_repeated`), answering it with WELCOME
 //! (§7.2), and answering the unary CALL vector with RESULT (§8.2, §8.4), taking a CALL tracked as a
-//! client stream with its ITEMs and END (§6.3, §8.3), refusing a CALL beyond `max_calls` (§6.5),
+//! client stream with its ITEMs and END (§6.3, §8.3), sending 8 ITEMs and END on a server-stream call
+//! (`session/server_stream`, §8.3), refusing a CALL beyond `max_calls` (§6.5),
 //! ending on the peer's CLOSE (§7.7, §15.1), session-ID parsing, and validating a session
 //! configuration (§16).
 
@@ -637,7 +638,7 @@ fn session_call(c: &mut Criterion) {
 
 /// CALL on stream 2 with shape 7: the `call-unary-ws` vector with a shape the session does not know,
 /// which it tracks as a client stream. Shapes 1-3 need the `streams` capability (§7.10), which the
-/// session does not grant yet.
+/// minimal HELLO does not ask for.
 const CLIENT_STREAM_CALL: &str =
   "02 10 00 22 12 a3 02 69 63 68 61 74 2f 73 65 6e 64 04 19 13 88 05 07 82 67 67 65 6e 65 72 61 6c 65 68 65 6c 6c 6f";
 
@@ -682,6 +683,62 @@ fn session_call_stream(c: &mut Criterion) {
         session.handle_input(Input::Message(black_box(call.clone())), now);
         session.handle_input(Input::Message(black_box(items.clone())), now);
         drain(&mut session);
+        session
+      },
+      BatchSize::SmallInput,
+    );
+  });
+}
+
+/// HELLO as the `hello-minimal-ws` vector, asking for `streams` beside `calls` (§7.10): header
+/// `{14: [1], 16: ["cbor"], 18: ["calls", "streams"]}`.
+const HELLO_STREAMS: &str = "00 01 00 1c 1b a3 0e 81 01 10 81 64 63 62 6f 72 12 82 65 63 61 6c 6c 73 67 73 74 72 65 61 6d 73";
+
+/// CALL on stream 2 with shape 1, server stream: the `call-unary-ws` vector with its shape changed.
+const SERVER_STREAM_CALL: &str =
+  "02 10 00 22 12 a3 02 69 63 68 61 74 2f 73 65 6e 64 04 19 13 88 05 01 82 67 67 65 6e 65 72 61 6c 65 68 65 6c 6c 6f";
+
+fn streaming(config: &ValidConfig, hello: &Bytes, call: &Bytes, now: Instant) -> Session {
+  let mut session = established(config, hello, now);
+  session.handle_input(Input::Message(call.clone()), now);
+  drain(&mut session);
+  session
+}
+
+fn stream_items(session: &mut Session, item: &Bytes, now: Instant) {
+  for _ in 0..ITEMS {
+    session
+      .send_item(2, black_box(item.clone()), now)
+      .expect("the call takes the ITEM");
+  }
+  session.handle_input(Input::Command(Command::End { stream: 2 }), now);
+  drain(session);
+}
+
+fn session_server_stream(c: &mut Criterion) {
+  let config = Config::default().validate().expect("the default config is valid");
+  let hello = Bytes::from(pavia_vectors::hex(HELLO_STREAMS));
+  let call = Bytes::from(pavia_vectors::hex(SERVER_STREAM_CALL));
+  let mut item = Vec::new();
+  data::encode(&Value::Text("sent".into()), Codec::Cbor, &mut item).expect("the value encodes");
+  let item = Bytes::from(item);
+  let now = Instant::now();
+  let mut session = established(&config, &hello, now);
+  let granted = session
+    .negotiated()
+    .map(|negotiated| negotiated.caps.names().collect::<Vec<_>>());
+  assert_eq!(granted, Some(vec!["calls", "streams"]), "the HELLO asks for streams");
+  session.handle_input(Input::Message(call.clone()), now);
+  let outputs: Vec<Output> = std::iter::from_fn(|| session.poll_output()).collect();
+  assert!(matches!(outputs.as_slice(), [Output::Call { stream: 2, .. }]), "{outputs:?}");
+  assert_eq!(session.open_calls(), 1, "the call waits for its items");
+  stream_items(&mut session, &item, now);
+  assert_eq!(session.open_calls(), 0, "END completes the call");
+  c.bench_function("session/server_stream", |b| {
+    b.iter_batched(
+      || streaming(&config, &hello, &call, now),
+      |mut session| {
+        stream_items(&mut session, &item, now);
         session
       },
       BatchSize::SmallInput,
@@ -813,6 +870,7 @@ criterion_group!(
   session_welcome,
   session_call,
   session_call_stream,
+  session_server_stream,
   session_call_refused,
   session_close,
   session_ids,

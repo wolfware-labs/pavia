@@ -145,7 +145,9 @@ impl CallState {
   ///
   /// CANCEL is accepted until the call is complete. On a bidirectional call the caller may cancel
   /// after the callee's END, which completes the call (§6.3); the callee then has nothing to
-  /// answer, since [`response_open`](Self::response_open) is false (§8.5).
+  /// answer, since [`response_open`](Self::response_open) is false (§8.5). After CANCEL a callee
+  /// ITEM is [`Step::Ignored`] on either side: the callee stops sending items, and only its
+  /// terminal frame still counts (§8.5).
   ///
   /// # Errors
   ///
@@ -282,6 +284,9 @@ impl CallState {
     }
     if !in_shape {
       return Err(ProtocolError::FrameNotAllowedInShape);
+    }
+    if !terminal && matches!(self.request, Request::Cancelled) {
+      return Ok(Step::Ignored);
     }
     if terminal {
       self.response_open = false;

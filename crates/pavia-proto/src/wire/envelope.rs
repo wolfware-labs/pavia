@@ -260,6 +260,7 @@ mod tests {
     for file in [
       include_str!("../../../../vectors/frames/handshake.json"),
       include_str!("../../../../vectors/frames/invalid.json"),
+      include_str!("../../../../vectors/frames/calls.json"),
     ] {
       let doc: serde_json::Value = serde_json::from_str(file).unwrap();
       for case in doc["cases"].as_array().unwrap() {

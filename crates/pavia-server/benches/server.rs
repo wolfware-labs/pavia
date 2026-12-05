@@ -5,7 +5,9 @@
 //! ERROR (§8.8, §8.4), and notifying the client from a handler, whose context checks it against
 //! the client declarations and queues it as checked, so the session sends it as it is, or by a
 //! NOTIFY command sent through the session's handle, which the session checks itself (§9.1), a
-//! client NOTIFY to a server notify method, run on the control lane (§9.2), and connecting: the
+//! client NOTIFY to a server notify method, run on the control lane (§9.2), a server-stream call
+//! whose handler sends 8 items through its `Yields` before END, from a client whose HELLO asks for
+//! `streams` (`session/loopback/server_stream`, §8.3), and connecting: the
 //! upgrade, HELLO, WELCOME and the session's registration, which is where `session::run` takes
 //! its data limits and the control lane its session ID (§7.1, §7.2, §13.4).
 
@@ -20,9 +22,10 @@ use futures_util::{SinkExt, StreamExt};
 use pavia_proto::data::Value;
 use pavia_proto::session::{Command, Config as SessionConfig};
 use pavia_proto::session_id::SessionId;
+use pavia_proto::stream::Shape;
 use pavia_server::auth::{AllowAll, Permissive};
 use pavia_server::manifest;
-use pavia_server::methods::{Handler, HandlerContext, MethodEntry, MethodName, MethodRegistry};
+use pavia_server::methods::{Handler, HandlerContext, MethodEntry, MethodName, MethodRegistry, Yields};
 use pavia_server::session;
 use pavia_server::sessions::{CallOptions, Handle, Registry};
 use pavia_server::websocket::{Config, Endpoint, SUBPROTOCOL, Transport};
@@ -39,6 +42,8 @@ use tokio_tungstenite::{WebSocketStream, client_async};
 const METHODS: usize = 20;
 
 const CALL: u8 = 0x10;
+const ITEM: u8 = 0x11;
+const END: u8 = 0x12;
 const RESULT: u8 = 0x13;
 const ERROR: u8 = 0x14;
 const NOTIFY: u8 = 0x20;
@@ -175,11 +180,27 @@ fn hello() -> Vec<u8> {
   frame(0, 0x01, &header, &[])
 }
 
+/// HELLO for CBOR, version 1, asking for `streams` (§7.1, §7.10).
+fn hello_streams() -> Vec<u8> {
+  let mut header = vec![0xa3, 0x0e, 0x81, 0x01, 0x10, 0x81, 0x64];
+  header.extend(b"cbor");
+  header.extend([0x12, 0x82, 0x65]);
+  header.extend(b"calls");
+  header.push(0x67);
+  header.extend(b"streams");
+  frame(0, 0x01, &header, &[])
+}
+
 /// CALL of the unary method `method` with the CBOR arguments `data` (§8.2).
 fn call(stream: u64, method: &str, data: &[u8]) -> Vec<u8> {
+  shaped_call(stream, method, 0x00, data)
+}
+
+/// CALL of `method` with `shape` and the CBOR arguments `data` (§8.1, §8.2).
+fn shaped_call(stream: u64, method: &str, shape: u8, data: &[u8]) -> Vec<u8> {
   let mut header = vec![0xa2, 0x02, 0x60 + u8::try_from(method.len()).expect("a short name")];
   header.extend(method.as_bytes());
-  header.extend([0x05, 0x00]);
+  header.extend([0x05, shape]);
   frame(stream, CALL, &header, data)
 }
 
@@ -223,6 +244,23 @@ impl Client {
         self.send(frame(from, answer.frame_type, &answer.header, &answer.data)).await;
       }
       let done = from == stream;
+      received.push((from, frame_type, data));
+      if done {
+        return received;
+      }
+    }
+  }
+
+  /// Calls the server-stream method `method` with no arguments and returns the frames of its
+  /// stream up to END (§8.3).
+  async fn stream(&mut self, method: &str) -> Vec<(u64, u8, Vec<u8>)> {
+    self.stream += 2;
+    let stream = self.stream;
+    self.send(shaped_call(stream, method, 0x01, &[0x80])).await;
+    let mut received = Vec::new();
+    loop {
+      let (from, frame_type, data) = self.next().await;
+      let done = from == stream && frame_type != ITEM;
       received.push((from, frame_type, data));
       if done {
         return received;
@@ -310,6 +348,15 @@ where
   H: Fn(Transport) -> F + Clone + Send + Sync + 'static,
   F: Future<Output = ()> + Send + 'static,
 {
+  connect_with(endpoint, sessions, hello()).await
+}
+
+/// [`connect`] with the client's HELLO `hello`.
+async fn connect_with<H, F>(endpoint: &Endpoint<H>, sessions: &Registry, hello: Vec<u8>) -> Client
+where
+  H: Fn(Transport) -> F + Clone + Send + Sync + 'static,
+  F: Future<Output = ()> + Send + 'static,
+{
   let (client, server) = tokio::io::duplex(1 << 16);
   let endpoint = endpoint.clone();
   tokio::spawn(async move { endpoint.serve_connection(server, None).await });
@@ -318,7 +365,7 @@ where
     .headers_mut()
     .insert(SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static(SUBPROTOCOL));
   let (mut socket, _) = client_async(request, client).await.expect("the upgrade succeeds");
-  socket.send(Message::binary(hello())).await.expect("the pipe is open");
+  socket.send(Message::binary(hello)).await.expect("the pipe is open");
   let Some(Ok(Message::Binary(welcome))) = socket.next().await else {
     panic!("no WELCOME");
   };
@@ -459,6 +506,39 @@ fn session_loopback_client_notify(c: &mut Criterion) {
   });
 }
 
+/// How many items the server-stream benchmark's handler sends before END.
+const ITEMS: u64 = 8;
+
+fn session_loopback_server_stream(c: &mut Criterion) {
+  let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
+  let mut methods = MethodRegistry::new();
+  let counting = Handler::server_stream(0, |_, mut yields: Yields, _| async move {
+    for item in 0..ITEMS {
+      yields.send(Value::Unsigned(item)).await?;
+    }
+    Ok(())
+  });
+  methods
+    .register_server_method(
+      "bench/count",
+      MethodEntry::call(counting).with_shape(Shape::ServerStream).yields::<u64>(),
+    )
+    .expect("a new name");
+  let registry = Registry::new();
+  let endpoint = endpoint(Arc::new(methods), registry.clone());
+  let mut client = runtime.block_on(connect_with(&endpoint, &registry, hello_streams()));
+  let received = runtime.block_on(client.stream("bench/count"));
+  let frames: Vec<(u8, Vec<u8>)> = received.into_iter().map(|(_, frame_type, data)| (frame_type, data)).collect();
+  let mut expected: Vec<(u8, Vec<u8>)> = (0..ITEMS)
+    .map(|item| (ITEM, vec![u8::try_from(item).expect("below 24")]))
+    .collect();
+  expected.push((END, Vec::new()));
+  assert_eq!(frames, expected, "8 ITEMs, then END");
+  c.bench_function("session/loopback/server_stream", |b| {
+    b.iter(|| runtime.block_on(client.stream(black_box("bench/count"))));
+  });
+}
+
 fn session_loopback_connect(c: &mut Criterion) {
   let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
   let (methods, _ticks) = declared_methods();
@@ -482,6 +562,7 @@ criterion_group!(
   session_loopback_notify,
   session_loopback_raw_notify,
   session_loopback_client_notify,
+  session_loopback_server_stream,
   session_loopback_connect
 );
 criterion_main!(benches);

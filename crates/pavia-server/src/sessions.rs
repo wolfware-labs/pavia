@@ -32,7 +32,9 @@ mod call;
 
 pub use call::{CallError, CallOptions};
 
-const QUEUE: usize = 32;
+/// How many messages each channel into a session's task holds before its senders wait: the
+/// commands and server calls of a [`Handle`], and the items of the session's server-stream calls.
+pub(crate) const QUEUE: usize = 32;
 
 /// A handle to one running session: commands sent through it reach the session's task in order,
 /// and [`call`](Self::call) calls a method of its client.
