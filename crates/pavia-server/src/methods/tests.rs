@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use bytes::Bytes;
 use pavia_proto::data::{Codec, EncodeError, Value};
@@ -535,6 +536,36 @@ async fn refuses_every_item_of_a_sink_with_no_call() {
     yields.send(nested(17)).await,
     Err(ItemError::Refused(ItemRefused::Closed))
   ));
+}
+
+#[tokio::test]
+async fn keeps_an_answer_the_session_gave_before_it_ended() {
+  for _ in 0..32 {
+    let (mut yields, mut session) = yields(Codec::Cbor);
+    let answering = tokio::spawn(async move {
+      let yielded = session.recv().await.unwrap();
+      yielded.reply.send(Ok(())).unwrap();
+    });
+    let sending = yields.send(Value::Null);
+    let (sent, answered) = tokio::join!(sending, answering);
+    answered.unwrap();
+    assert!(sent.is_ok());
+  }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn refuses_an_item_whose_session_ends_while_it_encodes() {
+  let (sender, receiver) = mpsc::channel(1);
+  let queue = sender.clone();
+  let mut yields = Yields::new(2, Codec::Cbor, sender);
+  let large = Value::Array(vec![Value::Null; 3_000_000]);
+  let sending = tokio::spawn(async move { yields.send(large).await });
+  while queue.capacity() > 0 {
+    tokio::task::yield_now().await;
+  }
+  drop(receiver);
+  let answered = tokio::time::timeout(Duration::from_secs(10), sending).await;
+  assert!(matches!(answered, Ok(Ok(Err(ItemError::Refused(ItemRefused::Closed))))));
 }
 
 #[tokio::test]

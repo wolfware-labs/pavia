@@ -38,7 +38,8 @@ impl Yields {
   /// once the session has queued the ITEM for the client, or refused it; one item is in flight at a
   /// time, so the next waits for this one. It waits for a slot in the session's item queue before it
   /// encodes, so a sink whose call or session is gone answers [`ItemRefused::Closed`] whatever
-  /// `item` holds.
+  /// `item` holds. A session that ends before it answers, even while `item` is being encoded, also
+  /// answers [`ItemRefused::Closed`]; an answer the session already gave is never lost to it.
   ///
   /// # Errors
   ///
@@ -71,7 +72,12 @@ impl Yields {
       data,
       reply,
     });
-    answer.await.unwrap_or(Err(ItemRefused::Closed)).map_err(ItemError::Refused)
+    let answered = tokio::select! {
+      biased;
+      answered = answer => answered.unwrap_or(Err(ItemRefused::Closed)),
+      () = session.closed() => Err(ItemRefused::Closed),
+    };
+    answered.map_err(ItemError::Refused)
   }
 }
 
