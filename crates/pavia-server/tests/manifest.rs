@@ -59,7 +59,7 @@ fn server_methods() -> Vec<(&'static str, MethodEntry<Handler>)> {
     ("chat/typing", MethodEntry::notify(handler(1)).param::<RoomId>("room")),
     (
       "chat/history",
-      MethodEntry::call(handler(1))
+      MethodEntry::call(Handler::server_stream(1, |_, _, _| async { Ok(()) }))
         .with_shape(Shape::ServerStream)
         .param::<RoomId>("room")
         .yields::<Message>(),

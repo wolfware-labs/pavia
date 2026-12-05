@@ -56,7 +56,7 @@ pub fn manifest(name: &str, methods: &MethodRegistry<Handler>) -> Result<Manifes
   let mut problems = Vec::new();
   let mut services: BTreeMap<&str, Service> = BTreeMap::new();
   for (name, entry) in sorted(methods.server_methods()) {
-    let found = param_count(entry).into_iter().collect();
+    let found = param_count(entry).into_iter().chain(handler_shape(entry)).collect();
     if let Some(method) = method(Side::Server, name, entry, found, &mut table, &mut problems) {
       add(&mut services, name, |service| service.server_method(method));
     }
@@ -180,6 +180,13 @@ pub enum Problem {
     /// Arguments the handler takes.
     handler: usize,
   },
+  /// The handler of a server method does not serve the method's shape: a unary handler on a
+  /// server-stream method, or a server-stream handler on a unary one.
+  #[error("the handler does not serve {shape} calls")]
+  Shape {
+    /// The method's shape, as the manifest names it.
+    shape: &'static str,
+  },
   /// The shape streams items whose type the signature does not declare.
   #[error("a {shape} call needs `{key}`")]
   Missing {
@@ -224,6 +231,21 @@ fn add<'a>(services: &mut BTreeMap<&'a str, Service>, name: &'a MethodName, add:
 fn param_count(entry: &MethodEntry<Handler>) -> Option<Problem> {
   let (declared, handler) = (entry.signature().params.len(), entry.handler.params());
   (declared != handler).then_some(Problem::ParamCount { declared, handler })
+}
+
+/// [`Problem::Shape`] when the handler of a server method does not serve the method's shape, for the
+/// shapes a handler body exists for: unary and server stream. A client-stream or bidi method waits
+/// for its body (#86, #87), and the session answers its calls UNIMPLEMENTED meanwhile.
+fn handler_shape(entry: &MethodEntry<Handler>) -> Option<Problem> {
+  match entry.kind {
+    Kind::Call {
+      shape: shape @ (Shape::Unary | Shape::ServerStream),
+      ..
+    } if !entry.handler.serves(shape) => Some(Problem::Shape {
+      shape: manifest_shape(shape).name(),
+    }),
+    Kind::Call { .. } | Kind::Notify => None,
+  }
 }
 
 /// The manifest entry of the method `name`, or `None` with every problem of its signature in

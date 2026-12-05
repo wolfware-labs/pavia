@@ -33,8 +33,56 @@ fn problems(methods: &MethodRegistry<Handler>) -> Vec<String> {
   }
 }
 
+fn streaming(params: usize) -> Handler {
+  Handler::server_stream(params, |_, _, _| async { Ok(()) })
+}
+
 fn call(shape: Shape) -> MethodEntry<Handler> {
-  MethodEntry::call(handler(0)).with_shape(shape)
+  let handler = if shape == Shape::ServerStream {
+    streaming(0)
+  } else {
+    handler(0)
+  };
+  MethodEntry::call(handler).with_shape(shape)
+}
+
+#[test]
+fn refuses_a_handler_that_does_not_serve_the_shape_of_its_method() {
+  let methods = server(vec![
+    (
+      "s/feed",
+      MethodEntry::call(handler(1)).with_shape(Shape::ServerStream).yields::<u8>(),
+    ),
+    ("s/get", MethodEntry::call(streaming(0))),
+    ("s/both", MethodEntry::call(streaming(2)).param::<u8>("a")),
+    (
+      "s/drain",
+      MethodEntry::call(streaming(0))
+        .with_shape(Shape::ClientStream)
+        .accepts::<u8>(),
+    ),
+    (
+      "s/chat",
+      MethodEntry::call(handler(0))
+        .with_shape(Shape::Bidirectional)
+        .accepts::<u8>()
+        .yields::<u8>(),
+    ),
+  ]);
+  assert_eq!(
+    problems(&methods),
+    [
+      "server method s/both: the signature declares 1 params, the handler takes 2",
+      "server method s/both: the handler does not serve unary calls",
+      "server method s/feed: the signature declares 0 params, the handler takes 1",
+      "server method s/feed: the handler does not serve server_stream calls",
+      "server method s/get: the handler does not serve unary calls",
+    ]
+  );
+  let Err(ExportError::Signatures(errors)) = manifest("app", &methods) else {
+    panic!("expected signature errors");
+  };
+  assert_eq!(errors[1].problem(), &Problem::Shape { shape: "unary" });
 }
 
 #[test]
