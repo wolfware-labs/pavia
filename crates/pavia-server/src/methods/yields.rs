@@ -67,9 +67,10 @@ impl Yields {
       data,
       reply,
     };
-    if session.send(yielded).await.is_err() {
-      return Err(ItemError::Refused(ItemRefused::Closed));
-    }
+    session
+      .send(yielded)
+      .await
+      .map_err(|_| ItemError::Refused(ItemRefused::Closed))?;
     answer.await.unwrap_or(Err(ItemRefused::Closed)).map_err(ItemError::Refused)
   }
 }
