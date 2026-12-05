@@ -439,6 +439,9 @@ const ON_SERVER_LANE: Sends = (type) => sendable(type, LANE_PEER);
 /** The highest lane number (spec 9.2). */
 const MAX_LANE = 16n;
 
+/** The most datagram keys a sender binds in a session, a fixed protocol value (spec 11.2, 16). */
+const MAX_DGRAM_KEYS = 256;
+
 /**
  * Whether a sender may open lane `lane`: from 1 to 16 and in none of `held`, the lanes that sender
  * already holds. Lanes count per direction, so each side's lanes are checked apart (spec 9.2).
@@ -542,6 +545,12 @@ export class ClientSession {
   private readonly clientLanes = new Map<number, bigint>();
   /** The lane of each LANE_OPEN {@link open} queued that has not left and was not withdrawn. */
   private readonly queuedLanes = new Map<OwnStream, bigint>();
+  /**
+   * The datagram keys the client bound with DGRAM_BIND, from the moment {@link send} queued it: keys
+   * are never rebound in a session, nothing unbinds them, and at most {@link MAX_DGRAM_KEYS} are
+   * bound. The client's keys are its own sending key space, apart from the server's (spec 11.2).
+   */
+  private readonly boundKeys = new Set<bigint>();
   private readonly hello: Hello;
   private readonly helloFrame: RawFrame;
   private readonly maxFrame: number;
@@ -703,7 +712,8 @@ export class ClientSession {
    * CANCEL on a server stream, RESULT or ERROR on its own, ITEM, END, CREDIT or RESULT where the
    * call's shape takes none, either way, anything but NOTIFY on its lane, anything on a lane the
    * server opened, and anything on a server stream that is no open call or lane (spec 5.6, 6.1,
-   * 6.3, 6.4, 8.4, 9.2).
+   * 6.3, 6.4, 8.4, 9.2); and a DGRAM_BIND for a key the client already bound, or past its 256th key
+   * (spec 11.2).
    */
   send(stream: number | StreamHandle, frame: Frame, now: number): void {
     const raw = this.checked(frame, now);
@@ -713,6 +723,7 @@ export class ClientSession {
     if (!sends(frame.type)) {
       throw new EncodeError("invalid_value", `the client does not send ${frame.type} on this stream (spec 5.6)`);
     }
+    if (frame.type === "DGRAM_BIND") this.bind(frame.key);
     const call = own === undefined ? this.openCalls.get(stream as number) : own.call;
     if (call !== undefined && frame.type !== "EXTENSION") {
       const step = sentOn(call, frame.type);
@@ -726,6 +737,20 @@ export class ClientSession {
     if (typeof target === "number") this.enqueue(target, raw, priority);
     else target.push({ raw, priority });
     this.delayPing();
+  }
+
+  /**
+   * Records datagram key `key` as bound, or throws `invalid_value` for a key already bound or one
+   * past {@link MAX_DGRAM_KEYS}, which the server would close the session for (spec 11.2).
+   */
+  private bind(key: bigint): void {
+    if (this.boundKeys.has(key)) {
+      throw new EncodeError("invalid_value", `datagram key ${key} is already bound (spec 11.2)`);
+    }
+    if (this.boundKeys.size >= MAX_DGRAM_KEYS) {
+      throw new EncodeError("invalid_value", `the client has bound ${MAX_DGRAM_KEYS} datagram keys (spec 11.2)`);
+    }
+    this.boundKeys.add(key);
   }
 
   /**

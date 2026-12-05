@@ -971,6 +971,46 @@ describe("client session", () => {
     expect(typesOnStreams(drain(session))).toEqual([[5, "RESULT"]]);
   });
 
+  it("refuses a DGRAM_BIND for a key the client bound, or past 256 keys, and queues nothing (spec 11.2)", () => {
+    const caps = ["datagrams"];
+    const bind = (key: bigint): Frame => ({ type: "DGRAM_BIND", key, name: "pos" });
+    const bound = (count: number) => (session: ClientSession) => {
+      for (let key = 0; key < count; key++) session.send(0, bind(BigInt(key)), 20);
+      drain(session);
+    };
+    const queued = (session: ClientSession) => session.send(0, bind(0n), 20);
+    const cases: [string, (session: ClientSession) => void, bigint, string][] = [
+      ["key 7, first", bound(0), 7n, "sent"],
+      ["key 2^62, first", bound(0), 2n ** 62n, "sent"],
+      ["key 0 again", bound(1), 0n, "invalid_value"],
+      ["key 0 again while its first DGRAM_BIND is queued", queued, 0n, "invalid_value"],
+      ["the 256th key", bound(255), 1000n, "sent"],
+      ["the 257th key", bound(256), 1000n, "invalid_value"],
+    ];
+    for (const [name, before, key, expected] of cases) {
+      const session = established({ caps }, grant(caps));
+      before(session);
+      let verdict = "sent";
+      try {
+        session.send(0, bind(key), 20);
+      } catch (error) {
+        verdict = (error as { kind?: string }).kind ?? String(error);
+      }
+      const sent = typesOnStreams(drain(session)).filter(([, type]) => type === "DGRAM_BIND").length;
+      const queuedBefore = name.includes("queued") ? 1 : 0;
+      expect([verdict, sent], name).toEqual([expected, queuedBefore + (expected === "sent" ? 1 : 0)]);
+    }
+  });
+
+  it("takes a server DGRAM_BIND for a key the client bound: keys count per direction (spec 11.2)", () => {
+    const caps = ["datagrams"];
+    const session = established({ caps }, grant(caps));
+    session.send(0, { type: "DGRAM_BIND", key: 1n, name: "pos" }, 20);
+    drain(session);
+    session.handleInput({ kind: "message", data: message({ type: "DGRAM_BIND", key: 1n, name: "pos" }) }, 20);
+    expect(kinds(drain(session))).toEqual(["frame"]);
+  });
+
   it("refuses to open lane 0, 17 or a lane the client holds, and reopens a withdrawn one (spec 9.2)", () => {
     const caps = ["lanes"];
     const lane = (number: bigint): Frame => ({ type: "LANE_OPEN", lane: number });

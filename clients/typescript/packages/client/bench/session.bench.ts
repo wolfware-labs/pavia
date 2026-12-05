@@ -24,6 +24,10 @@
  * `session/receive/server-lanes` establishes a session with `lanes` granted and reads one message
  * that opens all 16 server lanes and carries 1000 NOTIFYs spread over them, so each LANE_OPEN goes
  * through the lane checks of spec 9.2; it checks after the run that every frame was handed on.
+ * `session/send/dgram-bind` establishes a session with `datagrams` granted, binds 256 datagram keys
+ * with DGRAM_BIND and polls them out, so each `send` checks its key against those bound, then tries
+ * 1000 more, each for a key already bound, so each is refused with `invalid_value`; it checks after
+ * the run that every one was refused.
  * `session/open/lanes` establishes a session with `lanes` granted, opens all 16 client lanes and
  * polls their LANE_OPENs out, so each `open` checks its lane against those the client holds, then
  * tries 1000 more LANE_OPENs, each for a lane already held, so each is refused with `invalid_value`
@@ -225,4 +229,28 @@ test("session/open/lanes", async ({ bench }) => {
     }
   }).run();
   if (refused !== OPENED) throw new Error(`${refused} LANE_OPENs refused, not ${OPENED}`);
+});
+
+const DATAGRAMS = welcome({ hb: 600_000n, idle: 6_000_000n, caps: ["datagrams"] });
+const BINDS: Frame[] = Array.from({ length: 256 }, (_, key) => ({ type: "DGRAM_BIND", key: BigInt(key), name: "pos" }));
+
+test("session/send/dgram-bind", async ({ bench }) => {
+  let refused = 0;
+  await bench("session/send/dgram-bind", () => {
+    const datagrams = new ClientSession({ caps: ["datagrams"] }, 0);
+    datagrams.handleInput({ kind: "open" }, 0);
+    datagrams.handleInput({ kind: "message", data: message(DATAGRAMS) }, 0);
+    while (datagrams.pollOutput() !== undefined);
+    for (const bind of BINDS) datagrams.send(0, bind, 1);
+    while (datagrams.pollOutput() !== undefined);
+    refused = 0;
+    for (let index = 0; index < OPENED; index++) {
+      try {
+        datagrams.send(0, BINDS[index % BINDS.length] as Frame, 1);
+      } catch {
+        refused++;
+      }
+    }
+  }).run();
+  if (refused !== OPENED) throw new Error(`${refused} DGRAM_BINDs refused, not ${OPENED}`);
 });
