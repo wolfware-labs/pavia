@@ -17,6 +17,9 @@
  * ending drops them all; compare them with `session/open/burst`, which polls as many out.
  * `session/end/peer-close-pongs` reads one message of 10000 PINGs and the server's CLOSE, so the
  * ending drops the 10000 PONGs they queued.
+ * `session/receive/server-lanes` establishes a session with `lanes` granted and reads one message
+ * that opens all 16 server lanes and carries 1000 NOTIFYs spread over them, so each LANE_OPEN goes
+ * through the lane checks of spec 9.2; it checks after the run that every frame was handed on.
  *
  * They run from source under Vite's module runner, so the timings include its export getters (see
  * `data.bench.ts`). Use them to compare one branch with another on the same machine.
@@ -137,4 +140,26 @@ test("session/end/peer-close-pongs", async ({ bench }) => {
     ending.handleInput({ kind: "message", data: PINGS_THEN_CLOSE }, 1);
     while (ending.pollOutput() !== undefined);
   }).run();
+});
+
+const LANES = welcome({ hb: 600_000n, idle: 6_000_000n, caps: ["lanes"] });
+const SERVER_LANES = concat([
+  ...Array.from({ length: 16 }, (_, index) => message({ type: "LANE_OPEN", lane: BigInt(index + 1) }, 2 * index + 1)),
+  ...Array.from({ length: OPENED }, (_, index) => message(NOTIFY, 2 * (index % 16) + 1)),
+]);
+
+test("session/receive/server-lanes", async ({ bench }) => {
+  let handedOn = 0;
+  await bench("session/receive/server-lanes", () => {
+    const lanes = new ClientSession({ caps: ["lanes"] }, 0);
+    lanes.handleInput({ kind: "open" }, 0);
+    lanes.handleInput({ kind: "message", data: message(LANES) }, 0);
+    while (lanes.pollOutput() !== undefined);
+    lanes.handleInput({ kind: "message", data: SERVER_LANES }, 1);
+    handedOn = 0;
+    for (let output = lanes.pollOutput(); output !== undefined; output = lanes.pollOutput()) {
+      if (output.kind === "frame") handedOn++;
+    }
+  }).run();
+  if (handedOn !== 16 + OPENED) throw new Error(`${handedOn} frames handed on, not ${16 + OPENED}`);
 });

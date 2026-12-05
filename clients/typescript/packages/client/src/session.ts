@@ -290,12 +290,22 @@ function isOpening(frame: Frame): frame is Call | LaneOpen {
 type Sends = (type: Frame["type"]) => boolean;
 
 /**
- * Whether {@link ClientSession.send} takes a frame of type `type` from the client at `origin`: what
- * spec 5.6 allows, less HELLO, which only the handshake sends (spec 6.2), and CALL and LANE_OPEN,
- * which open their stream through {@link ClientSession.open} (spec 6.1).
+ * Frame types only a session method sends, so {@link ClientSession.send} refuses them: HELLO, which
+ * the handshake sends (spec 6.2, 7.1); PONG, the answer to a PING from the receive path (spec 7.4);
+ * CLOSE, which {@link ClientSession.close} sends as it ends the session (spec 7.7); and CALL and
+ * LANE_OPEN, which open their stream through {@link ClientSession.open} (spec 6.1, 9.2).
  */
+const SESSION_ONLY: ReadonlySet<Frame["type"]> = new Set<Frame["type"]>([
+  "HELLO",
+  "PONG",
+  "CLOSE",
+  "CALL",
+  "LANE_OPEN",
+]);
+
+/** Whether {@link ClientSession.send} takes a frame of type `type` from the client at `origin`. */
 function sendable(type: Frame["type"], origin: Origin): boolean {
-  return type !== "HELLO" && type !== "CALL" && type !== "LANE_OPEN" && allowed(type, origin);
+  return !SESSION_ONLY.has(type) && allowed(type, origin);
 }
 
 /**
@@ -312,6 +322,10 @@ function callerSends(type: Frame["type"], shape: bigint): boolean {
 const ON_CONTROL: Sends = (type) => sendable(type, CLIENT_ON_CONTROL);
 const AS_CALLEE: Sends = (type) => sendable(type, CALLEE);
 const ON_LANE: Sends = (type) => sendable(type, LANE);
+const ON_SERVER_LANE: Sends = () => false;
+
+/** The highest lane number (spec 9.2). */
+const MAX_LANE = 16n;
 
 /** What the client sends on stream 0 or the server stream `stream`. */
 function sendsOn(stream: number): Sends {
@@ -365,8 +379,9 @@ const CLOSE_REASON_BYTES = 123;
  * is read with this side's `max_frame`. A frame on the wrong kind of stream or in the wrong
  * direction, or one that needs a capability WELCOME did not grant, closes with PROTOCOL_ERROR
  * (spec 5.6, 7.10), and so does one on a client stream above the highest opened when it arrives
- * (spec 6.1); frames on call and lane streams go to the call layer as `frame` outputs, which
- * checks them further. Extension frames (0x80 and up) are ignored:
+ * (spec 6.1), and a server LANE_OPEN for a lane outside 1 to 16, one already open, or on a stream
+ * that is already a lane (spec 9.2); frames on call and lane streams go to the call layer as
+ * `frame` outputs, which checks them further. Extension frames (0x80 and up) are ignored:
  * this runtime understands none of them (spec 5.6). Every ending yields one `ended` output, last,
  * and drops the frames {@link send} and {@link open} queued that have not left yet; every ending
  * but a local close (REJECT, the server's CLOSE, a lost transport) also drops the PING and PONG
@@ -390,6 +405,12 @@ export class ClientSession {
    * while established: an ending drops those frames, and nothing opens after it.
    */
   private waiting = 0;
+  /**
+   * The lane of each stream the server opened with LANE_OPEN, on which the client sends nothing. At
+   * most {@link MAX_LANE} entries: a lane outside 1 to 16, one already open, or a second LANE_OPEN on
+   * a lane stream closes with PROTOCOL_ERROR, and a lane stays open as long as the transport (spec 9.2).
+   */
+  private readonly serverLanes = new Map<number, bigint>();
   private readonly hello: Hello;
   private readonly helloFrame: RawFrame;
   private readonly maxFrame: number;
@@ -536,15 +557,23 @@ export class ClientSession {
    * for a number that is not a non-negative safe integer, and `invalid_value` when the session is
    * not established, for an even number other than 0, since a client stream is sent on through its
    * handle, for a handle this session did not hand out or whose opening frame {@link withdraw}
-   * took back (spec 6.1), and for a frame the client does not send on that stream: HELLO, CALL or
-   * LANE_OPEN anywhere, a server-to-client type, a stream frame on 0 or a stream-0 frame elsewhere,
+   * took back (spec 6.1), and for a frame the client does not send on that stream. Anywhere: HELLO,
+   * which the handshake sends (spec 6.2), PONG, which the session sends as a PING arrives (spec 7.4),
+   * CLOSE, which {@link close} sends (spec 7.7), and CALL and LANE_OPEN, which {@link open} sends
+   * (spec 6.1); then a server-to-client type, a stream frame on 0 or a stream-0 frame elsewhere,
    * CANCEL on a server stream, RESULT or ERROR on its own, ITEM, END or CREDIT where the call's
-   * shape takes none, and anything but NOTIFY on its lane (spec 5.6, 6.2, 6.3, 6.4, 9.2).
+   * shape takes none, anything but NOTIFY on its lane, and anything on a lane the server opened
+   * (spec 5.6, 6.3, 6.4, 9.2).
    */
   send(stream: number | StreamHandle, frame: Frame, now: number): void {
     const raw = this.checked(frame, now);
     const target = this.streamOf(stream);
-    const sends = typeof stream === "number" ? sendsOn(stream) : (stream as OwnStream).sends;
+    const sends =
+      typeof stream !== "number"
+        ? (stream as OwnStream).sends
+        : this.serverLanes.has(stream)
+          ? ON_SERVER_LANE
+          : sendsOn(stream);
     if (!sends(frame.type)) {
       throw new EncodeError("invalid_value", `the client does not send ${frame.type} on this stream (spec 5.6)`);
     }
@@ -635,6 +664,9 @@ export class ClientSession {
     if (!serverFrameAllowed(state.granted, frame)) return this.close(CloseCode.PROTOCOL_ERROR);
     if (!onControl) {
       if (stream % 2 === 0 && stream > this.lastOpened) return this.close(CloseCode.PROTOCOL_ERROR);
+      if (frame.type === "LANE_OPEN" && stream % 2 === 1 && !this.serverLaneOpened(stream, frame.lane)) {
+        return this.close(CloseCode.PROTOCOL_ERROR);
+      }
       this.outputs.push({ kind: "frame", stream, frame });
       return;
     }
@@ -651,6 +683,17 @@ export class ClientSession {
       default:
         this.outputs.push({ kind: "frame", stream, frame });
     }
+  }
+
+  /**
+   * Records the server lane `lane` opened on `stream`, or returns false for a lane outside 1 to 16,
+   * one already open, or a stream that is already a lane (spec 9.2).
+   */
+  private serverLaneOpened(stream: number, lane: bigint): boolean {
+    if (lane < 1n || lane > MAX_LANE || this.serverLanes.has(stream)) return false;
+    for (const open of this.serverLanes.values()) if (open === lane) return false;
+    this.serverLanes.set(stream, lane);
+    return true;
   }
 
   private welcomed(welcome: Welcome): void {

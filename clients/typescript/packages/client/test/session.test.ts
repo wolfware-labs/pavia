@@ -77,6 +77,42 @@ function grant(caps: readonly string[]): Partial<Welcome> {
   return { caps: [...caps], ...(caps.includes("resume") ? RESUME_FIELDS : {}) };
 }
 
+const NOTHING = new Uint8Array(0);
+
+/** One frame of every type, the extension frame last. */
+const EVERY_FRAME: Frame[] = [
+  { type: "HELLO", versions: [1n], codecs: ["cbor"] },
+  welcome(),
+  { type: "REJECT", code: 1n, msg: "no" },
+  { type: "PING", data: NOTHING },
+  { type: "PONG", data: NOTHING },
+  { type: "GOAWAY", code: 1n, msg: "bye" },
+  { type: "CLOSE", code: 0n },
+  { type: "AUTH_REFRESH", rid: 1n, auth: { scheme: "bearer", token: "t" } },
+  { type: "AUTH_RESULT", rid: 1n, code: 0n },
+  { type: "ACK", ack: new Map([[1n, 1n]]) },
+  { type: "AUTH_EXPIRING", expires: 1n },
+  { type: "REQUEST_ERROR", rid: 1n, code: 1n, msg: "no" },
+  CALL,
+  ITEM,
+  { type: "END" } as Frame,
+  RESULT,
+  ERROR,
+  CANCEL,
+  { type: "CREDIT", credit: 65_536n },
+  NOTIFY,
+  LANE_OPEN,
+  { type: "SUBSCRIBE", rid: 2n, channel: "room", data: NOTHING },
+  { type: "SUBSCRIBED", rid: 2n, channel: "room", epoch: "e", offset: 0n, data: NOTHING },
+  { type: "UNSUBSCRIBE", rid: 3n, channel: "room" },
+  { type: "UNSUBSCRIBED", channel: "room", form: { rid: 3n } },
+  { type: "PUBLICATION", channel: "room", offset: 0n, data: NOTHING },
+  { type: "PRESENCE", channel: "room", kind: 0n, data: NOTHING },
+  { type: "DATAGRAM", key: 1n, seq: 1n, data: NOTHING },
+  { type: "DGRAM_BIND", key: 1n, name: "pos" },
+  { type: "EXTENSION", frameType: 0x80, header: Uint8Array.of(0xa0), data: NOTHING },
+];
+
 function closeOf(outputs: readonly SessionOutput[]): { code: number; reason: string } | undefined {
   const close = outputs.find((o) => o.kind === "close_transport");
   return close?.kind === "close_transport" ? { code: close.code, reason: close.reason } : undefined;
@@ -615,40 +651,7 @@ describe("client session", () => {
   });
 
   it("sends on each stream only the frames the client may send there once established (spec 5.6, 6.2)", () => {
-    const empty = new Uint8Array(0);
-    const frames: Frame[] = [
-      { type: "HELLO", versions: [1n], codecs: ["cbor"] },
-      welcome(),
-      { type: "REJECT", code: 1n, msg: "no" },
-      { type: "PING", data: empty },
-      { type: "PONG", data: empty },
-      { type: "GOAWAY", code: 1n, msg: "bye" },
-      { type: "CLOSE", code: 0n },
-      { type: "AUTH_REFRESH", rid: 1n, auth: { scheme: "bearer", token: "t" } },
-      { type: "AUTH_RESULT", rid: 1n, code: 0n },
-      { type: "ACK", ack: new Map([[1n, 1n]]) },
-      { type: "AUTH_EXPIRING", expires: 1n },
-      { type: "REQUEST_ERROR", rid: 1n, code: 1n, msg: "no" },
-      CALL,
-      ITEM,
-      { type: "END" } as Frame,
-      RESULT,
-      ERROR,
-      CANCEL,
-      { type: "CREDIT", credit: 65_536n },
-      NOTIFY,
-      LANE_OPEN,
-      { type: "SUBSCRIBE", rid: 2n, channel: "room", data: empty },
-      { type: "SUBSCRIBED", rid: 2n, channel: "room", epoch: "e", offset: 0n, data: empty },
-      { type: "UNSUBSCRIBE", rid: 3n, channel: "room" },
-      { type: "UNSUBSCRIBED", channel: "room", form: { rid: 3n } },
-      { type: "PUBLICATION", channel: "room", offset: 0n, data: empty },
-      { type: "PRESENCE", channel: "room", kind: 0n, data: empty },
-      { type: "DATAGRAM", key: 1n, seq: 1n, data: empty },
-      { type: "DGRAM_BIND", key: 1n, name: "pos" },
-      { type: "EXTENSION", frameType: 0x80, header: Uint8Array.of(0xa0), data: empty },
-    ];
-    const control = "PING PONG CLOSE AUTH_REFRESH ACK NOTIFY SUBSCRIBE UNSUBSCRIBE DATAGRAM DGRAM_BIND EXTENSION";
+    const control = "PING AUTH_REFRESH ACK NOTIFY SUBSCRIBE UNSUBSCRIBE DATAGRAM DGRAM_BIND EXTENSION";
     const kinds: [string, Frame | number, string][] = [
       ["stream 0", 0, control],
       ["server stream 3", 3, "ITEM END RESULT ERROR CREDIT EXTENSION"],
@@ -664,7 +667,7 @@ describe("client session", () => {
         const session = established();
         const stream =
           typeof target === "number" ? target : phase === "left" ? opened(session, target) : session.open(target, 20);
-        const verdicts = frames.map((frame) => {
+        const verdicts = EVERY_FRAME.map((frame) => {
           try {
             session.send(stream, frame, 20);
             return `${frame.type} sent`;
@@ -672,12 +675,81 @@ describe("client session", () => {
             return `${frame.type} ${(error as { kind?: string }).kind ?? String(error)}`;
           }
         });
-        const expected = frames.map(
+        const expected = EVERY_FRAME.map(
           ({ type }) => `${type} ${allowed.split(" ").includes(type) ? "sent" : "invalid_value"}`,
         );
         expect(verdicts, `${kind} (${phase})`).toEqual(expected);
       }
     }
+  });
+
+  it.each([
+    { type: "HELLO", versions: [1n], codecs: ["cbor"] },
+    { type: "PONG", data: NOTHING },
+    { type: "CLOSE", code: 0n },
+    CALL,
+    LANE_OPEN,
+  ] as Frame[])("refuses $type in send and queues nothing, since a session method sends it", (frame) => {
+    const session = established();
+    expect(encodeError(() => session.send(0, frame, 20)).kind).toBe("invalid_value");
+    expect(drain(session)).toEqual([]);
+    expect(session.ended).toBe(false);
+  });
+
+  it("closes with PROTOCOL_ERROR on each frame type the server may not send on stream 0, 2 or 3 (spec 5.6)", () => {
+    const caps = ["server-calls", "streams", "channels", "presence", "datagrams", "lanes"];
+    const control = "HELLO WELCOME REJECT AUTH_REFRESH ACK SUBSCRIBE UNSUBSCRIBE";
+    const onStreams = "CALL ITEM END RESULT ERROR CANCEL CREDIT NOTIFY LANE_OPEN";
+    const kinds: [number, (type: Frame["type"]) => boolean][] = [
+      [0, (type) => control.split(" ").includes(type) || onStreams.split(" ").includes(type) && type !== "NOTIFY"],
+      [2, (type) => !onStreams.split(" ").includes(type)],
+      [3, (type) => !onStreams.split(" ").includes(type)],
+    ];
+    for (const [stream, closes] of kinds) {
+      for (const frame of EVERY_FRAME.filter(({ type }) => type !== "EXTENSION")) {
+        const session = withStream(established({ caps }, grant(caps)));
+        session.handleInput({ kind: "message", data: message(frame, stream) }, 20);
+        const code = closeOf(drain(session))?.code;
+        const peerClose = stream === 0 && frame.type === "CLOSE";
+        const refused = closes(frame.type) ? 4000 + CloseCode.PROTOCOL_ERROR : undefined;
+        const expected = peerClose ? 4000 + CloseCode.NORMAL : refused;
+        expect(code, `${frame.type} on stream ${stream}`).toBe(expected);
+      }
+    }
+  });
+
+  it("sends nothing on a lane the server opened, and on a server call stream still sends the callee's frames", () => {
+    const caps = ["lanes"];
+    const session = established({ caps }, grant(caps));
+    session.handleInput({ kind: "message", data: message(LANE_OPEN, 3) }, 20);
+    expect(kinds(drain(session))).toEqual(["frame"]);
+    const verdicts = EVERY_FRAME.map((frame) => `${frame.type} ${encodeError(() => session.send(3, frame, 20)).kind}`);
+    expect(verdicts).toEqual(EVERY_FRAME.map(({ type }) => `${type} invalid_value`));
+    session.send(5, RESULT, 20);
+    expect(typesOnStreams(drain(session))).toEqual([[5, "RESULT"]]);
+  });
+
+  it("closes with PROTOCOL_ERROR on a LANE_OPEN for lane 0 or 17, an open lane or a lane stream (spec 9.2)", () => {
+    const caps = ["lanes"];
+    const cases: [string, [number, bigint][]][] = [
+      ["lane 0", [[3, 0n]]],
+      ["lane 17", [[3, 17n]]],
+      ["lane 1 twice", [[3, 1n], [5, 1n]]],
+      ["a second LANE_OPEN on stream 3", [[3, 1n], [3, 2n]]],
+    ];
+    for (const [name, opens] of cases) {
+      const session = established({ caps }, grant(caps));
+      for (const [stream, lane] of opens) {
+        session.handleInput({ kind: "message", data: message({ type: "LANE_OPEN", lane }, stream) }, 20);
+      }
+      expect(closeOf(drain(session))?.code, name).toBe(4000 + CloseCode.PROTOCOL_ERROR);
+    }
+    const session = established({ caps }, grant(caps));
+    for (let lane = 1; lane <= 16; lane++) {
+      const open: Frame = { type: "LANE_OPEN", lane: BigInt(lane) };
+      session.handleInput({ kind: "message", data: message(open, 2 * lane + 1) }, 20);
+    }
+    expect(kinds(drain(session))).toEqual(Array.from({ length: 16 }, () => "frame"));
   });
 
   it("sends a CREDIT held on a queued bidirectional CALL behind it and behind an earlier PING (spec 6.6)", () => {
@@ -748,7 +820,6 @@ describe("client session", () => {
     const empty = new Uint8Array(0);
     const table: [number, number | "left" | "open", Frame][] = [
       [1, 0, { type: "PING", data: empty }],
-      [1, 0, { type: "PONG", data: empty }],
       [2, "left", CANCEL],
       [2, "left", { type: "CREDIT", credit: 65_536n }],
       [2, 3, RESULT],
