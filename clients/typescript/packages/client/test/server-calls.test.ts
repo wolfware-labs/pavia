@@ -15,10 +15,11 @@ import {
 } from "../src/index.js";
 import { type ChatHandlers, registerChatHandlers } from "./generated/contract.js";
 import { establishedQuietly, FakeSocket, options, socket } from "./fake-socket.js";
-import { CONTRACT, concat, message, welcome } from "./support.js";
+import { CONTRACT, concat, EVERY_FRAME, message, welcome } from "./support.js";
 
 const GRANTED = { caps: ["server-calls"] };
 const LANES = { caps: ["server-calls", "lanes"] };
+const CONFIRM_BACK: CallSignature = { method: "chat/confirm", params: ["string"], returns: "bool", types: {} };
 const REAL_IMMEDIATE = setImmediate;
 
 beforeEach(() => {
@@ -164,6 +165,41 @@ describe("server calls over a connection", () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(connection.closedWith, name).toMatchObject({ code: CloseCode.PROTOCOL_ERROR, by: "local" });
       expect(log.filter((line) => line.startsWith("notice")), name).toEqual([]);
+    }
+  });
+
+  it("close with PROTOCOL_ERROR on a NOTIFY on an open client call stream, running no handler (spec 5.6)", async () => {
+    const { log, handlers } = app();
+    const { connection, ws } = await establishedQuietly(LANES, { handlers, caps: ["lanes"] });
+    const pending = connection.call(CONFIRM_BACK, ["x"]).catch(() => {});
+    await vi.advanceTimersByTimeAsync(0);
+    expect(answers(ws, 2).map(({ type }) => type)).toEqual(["CALL"]);
+    ws.receive(notice("x"), 2);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(connection.closedWith).toMatchObject({ code: CloseCode.PROTOCOL_ERROR, by: "local" });
+    expect(log).toEqual([]);
+    await pending;
+  });
+
+  it("close with PROTOCOL_ERROR on each frame a callee or a caller may not send on an open call stream", async () => {
+    const kinds: [string, number, string][] = [
+      ["client call", 2, "RESULT ERROR CREDIT"],
+      ["server call", 1, "CANCEL CREDIT"],
+    ];
+    for (const [kind, stream, passes] of kinds) {
+      for (const frame of EVERY_FRAME.filter(({ type }) => type !== "EXTENSION")) {
+        const { log, handlers } = app({ confirm: () => new Promise<boolean>(() => {}) });
+        const { connection, ws } = await establishedQuietly(LANES, { handlers, caps: ["lanes"] });
+        if (stream === 2) void connection.call(CONFIRM_BACK, ["x"]).catch(() => {});
+        else ws.receive(confirmCall("x"), 1);
+        await vi.advanceTimersByTimeAsync(0);
+        ws.receive(frame, stream);
+        await vi.advanceTimersByTimeAsync(0);
+        const expected = passes.split(" ").includes(frame.type) ? undefined : CloseCode.PROTOCOL_ERROR;
+        expect(connection.closedWith?.code, `${frame.type} on ${kind}`).toBe(expected);
+        expect(log.filter((line) => line.startsWith("notice")), `${frame.type} on ${kind}`).toEqual([]);
+        void connection.close();
+      }
     }
   });
 

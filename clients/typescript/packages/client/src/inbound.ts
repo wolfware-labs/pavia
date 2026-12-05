@@ -168,7 +168,9 @@ type Outcome = { readonly ok: true; readonly value: unknown } | { readonly ok: f
  * UTF-8 form, is sent empty, so text a refusal echoes or a handler throws never costs the code.
  *
  * Notifications on a lane run one at a time in arrival order, the next after the previous
- * handler's promise settled (spec 9.2). They wait as raw bytes and decode when their handler
+ * handler's promise settled (spec 9.2). On WebSocket stream 0 and every server lane share this one
+ * queue: each lane keeps its order, and handlers get no parallelism across lanes, which WebSocket
+ * lane streams do not give either (spec 9.2). They wait as raw bytes and decode when their handler
  * starts. The bytes waiting are bounded at all times, except that a notification arriving while
  * none waits is queued whatever its size; the count only while a handler has started and not
  * settled, so a burst a fast handler drains is not refused for its length. Failures are
@@ -233,7 +235,7 @@ export class Inbound {
     }
   }
 
-  /** Queues a NOTIFY from the control stream for its handler. */
+  /** Queues a NOTIFY from the control stream or a server lane for its handler. */
   notify(frame: Notify): NotifyDelivery {
     if (this.closed) return "ignored";
     const method = findMethod(this.options.methods, frame.method);

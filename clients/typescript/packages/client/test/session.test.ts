@@ -10,12 +10,23 @@ import {
   type Frame,
   type SessionOptions,
   type SessionOutput,
+  type StreamKind,
   type StreamHandle,
   toRawFrame,
   type Welcome,
 } from "../src/index.js";
 import { idSpaceLeft } from "../src/session.js";
-import { concat, CONTRACT, encodeError, framesOnStreams, HB, IDLE, message, welcome } from "./support.js";
+import {
+  concat,
+  CONTRACT,
+  encodeError,
+  EVERY_FRAME,
+  framesOnStreams,
+  HB,
+  IDLE,
+  message,
+  welcome,
+} from "./support.js";
 
 function drain(session: ClientSession): SessionOutput[] {
   const out: SessionOutput[] = [];
@@ -80,38 +91,6 @@ function grant(caps: readonly string[]): Partial<Welcome> {
 const NOTHING = new Uint8Array(0);
 
 /** One frame of every type, the extension frame last. */
-const EVERY_FRAME: Frame[] = [
-  { type: "HELLO", versions: [1n], codecs: ["cbor"] },
-  welcome(),
-  { type: "REJECT", code: 1n, msg: "no" },
-  { type: "PING", data: NOTHING },
-  { type: "PONG", data: NOTHING },
-  { type: "GOAWAY", code: 1n, msg: "bye" },
-  { type: "CLOSE", code: 0n },
-  { type: "AUTH_REFRESH", rid: 1n, auth: { scheme: "bearer", token: "t" } },
-  { type: "AUTH_RESULT", rid: 1n, code: 0n },
-  { type: "ACK", ack: new Map([[1n, 1n]]) },
-  { type: "AUTH_EXPIRING", expires: 1n },
-  { type: "REQUEST_ERROR", rid: 1n, code: 1n, msg: "no" },
-  CALL,
-  ITEM,
-  { type: "END" } as Frame,
-  RESULT,
-  ERROR,
-  CANCEL,
-  { type: "CREDIT", credit: 65_536n },
-  NOTIFY,
-  LANE_OPEN,
-  { type: "SUBSCRIBE", rid: 2n, channel: "room", data: NOTHING },
-  { type: "SUBSCRIBED", rid: 2n, channel: "room", epoch: "e", offset: 0n, data: NOTHING },
-  { type: "UNSUBSCRIBE", rid: 3n, channel: "room" },
-  { type: "UNSUBSCRIBED", channel: "room", form: { rid: 3n } },
-  { type: "PUBLICATION", channel: "room", offset: 0n, data: NOTHING },
-  { type: "PRESENCE", channel: "room", kind: 0n, data: NOTHING },
-  { type: "DATAGRAM", key: 1n, seq: 1n, data: NOTHING },
-  { type: "DGRAM_BIND", key: 1n, name: "pos" },
-  { type: "EXTENSION", frameType: 0x80, header: Uint8Array.of(0xa0), data: NOTHING },
-];
 
 function closeOf(outputs: readonly SessionOutput[]): { code: number; reason: string } | undefined {
   const close = outputs.find((o) => o.kind === "close_transport");
@@ -696,29 +675,36 @@ describe("client session", () => {
     expect(session.ended).toBe(false);
   });
 
-  it("closes with PROTOCOL_ERROR on each frame the server may not send on stream 0, 2 or 3 (spec 5.6, 6.1)", () => {
+  it("closes with PROTOCOL_ERROR on each frame the server may not send on a stream kind (spec 5.6, 6.1, 9.2)", () => {
     const caps = ["server-calls", "streams", "channels", "presence", "datagrams", "lanes"];
-    const call = "ITEM END RESULT ERROR CANCEL CREDIT";
-    const kinds: [string, number, Frame | undefined, string][] = [
-      ["stream 0", 0, undefined, "PING PONG GOAWAY AUTH_RESULT AUTH_EXPIRING REQUEST_ERROR NOTIFY SUBSCRIBED"],
-      ["client call 2", 2, undefined, `${call} NOTIFY`],
-      ["new server stream 3", 3, undefined, "CALL LANE_OPEN"],
-      ["server call 3", 3, CALL, call],
-      ["server lane 3", 3, LANE_OPEN, "NOTIFY"],
+    const fromServer = "SUBSCRIBED UNSUBSCRIBED PUBLICATION PRESENCE DATAGRAM DGRAM_BIND";
+    const toServer = (session: ClientSession, frame: Frame) => {
+      session.handleInput({ kind: "message", data: message(frame, 3) }, 20);
+    };
+    const kinds: [StreamKind | "new", number, (session: ClientSession) => unknown, string][] = [
+      ["control", 0, () => {}, `PING PONG GOAWAY AUTH_RESULT AUTH_EXPIRING REQUEST_ERROR NOTIFY ${fromServer}`],
+      ["client_call", 2, (session) => opened(session), "ITEM END RESULT ERROR CREDIT"],
+      ["client_lane", 2, (session) => opened(session, LANE_OPEN), ""],
+      ["new", 3, () => {}, "CALL LANE_OPEN"],
+      ["server_call", 3, (session) => toServer(session, CALL), "ITEM END CANCEL CREDIT"],
+      ["server_lane", 3, (session) => toServer(session, LANE_OPEN), "NOTIFY"],
     ];
-    const fromServer = "UNSUBSCRIBED PUBLICATION PRESENCE DATAGRAM DGRAM_BIND".split(" ");
-    const passing = (passes: string) => [...passes.split(" "), ...fromServer];
-    for (const [kind, stream, opening, passes] of kinds) {
+    for (const [kind, stream, prepare, passes] of kinds) {
       for (const frame of EVERY_FRAME.filter(({ type }) => type !== "EXTENSION")) {
-        const session = withStream(established({ caps }, grant(caps)));
-        if (opening !== undefined) session.handleInput({ kind: "message", data: message(opening, stream) }, 20);
+        const session = established({ caps }, grant(caps));
+        prepare(session);
         drain(session);
         session.handleInput({ kind: "message", data: message(frame, stream) }, 20);
-        const code = closeOf(drain(session))?.code;
-        const allowed = stream === 0 ? passing(passes) : passes.split(" ");
-        const refused = allowed.includes(frame.type) ? undefined : 4000 + CloseCode.PROTOCOL_ERROR;
+        const outputs = drain(session);
+        const passed = passes.split(" ").includes(frame.type);
+        const refused = passed ? undefined : 4000 + CloseCode.PROTOCOL_ERROR;
         const expected = stream === 0 && frame.type === "CLOSE" ? 4000 + CloseCode.NORMAL : refused;
-        expect(code, `${frame.type} on ${kind}`).toBe(expected);
+        expect(closeOf(outputs)?.code, `${frame.type} on ${kind}`).toBe(expected);
+        const on = outputs.flatMap((output) => (output.kind === "frame" ? [output.on] : []));
+        const opens = frame.type === "CALL" ? "server_call" : "server_lane";
+        const kept = !passed || frame.type === "PING" || frame.type === "PONG";
+        const handedOn = kept ? [] : [kind === "new" ? opens : kind];
+        expect(on, `${frame.type} on ${kind}, handed on`).toEqual(handedOn);
       }
     }
   });
@@ -1127,7 +1113,8 @@ describe("client session", () => {
     const session = withStream(established());
     const end: Frame = { type: "END" } as Frame;
     session.handleInput({ kind: "message", data: message(end, 2) }, 20);
-    expect(drain(session)).toEqual([{ kind: "frame", stream: 2, frame: decodeFrame(toRawFrame(end)) }]);
+    const frame = decodeFrame(toRawFrame(end));
+    expect(drain(session)).toEqual([{ kind: "frame", stream: 2, frame, on: "client_call" }]);
   });
 
   it("opens even stream IDs from 2, takes none for a refused frame, and sends only once established", () => {

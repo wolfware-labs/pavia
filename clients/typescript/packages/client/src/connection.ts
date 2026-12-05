@@ -1,10 +1,17 @@
 import { toHex } from "./bytes.js";
-import { type CallOptions, Calls, type CallSignature, type NotifyOptions, type NotifySignature } from "./calls.js";
+import {
+  type CallOptions,
+  Calls,
+  type CallSignature,
+  type Delivery,
+  type NotifyOptions,
+  type NotifySignature,
+} from "./calls.js";
 import { withServerCalls } from "./caps.js";
 import type { Codec } from "./data.js";
 import { CloseCode } from "./errors.js";
 import { Fifo } from "./fifo.js";
-import type { Frame, Welcome } from "./frames.js";
+import type { Frame, Notify, Welcome } from "./frames.js";
 import { type ClientMethodOptions, Inbound, type InboundOptions, inboundOptions } from "./inbound.js";
 import { isArrayBuffer } from "./realm.js";
 import {
@@ -13,8 +20,8 @@ import {
   type SessionInput,
   type SessionOptions,
   type StreamHandle,
+  type StreamKind,
 } from "./session.js";
-import { CONTROL_STREAM } from "./wire.js";
 
 /** The WebSocket subprotocol of this protocol version (spec 4.3). */
 export const SUBPROTOCOL = "pavia.1";
@@ -300,7 +307,7 @@ export class Connection extends EventTarget {
           setTimeout(() => this.release(), 0);
           break;
         case "frame":
-          this.route(output.stream, output.frame);
+          this.route(output.stream, output.frame, output.on);
           break;
         case "ended":
           this.ending = output.ending;
@@ -315,21 +322,36 @@ export class Connection extends EventTarget {
   }
 
   /**
-   * Hands a received frame on: a NOTIFY, on stream 0 or a server lane, to the one notification
-   * queue, which keeps arrival order within each lane (spec 9.2); a server LANE_OPEN, which the
-   * session has checked, to nothing; any other stream-0 frame to `frame` events; and a call
-   * stream's frame to its call.
+   * Hands a frame the session admitted on a stream of kind `on` to its owner. A NOTIFY, on stream 0
+   * or a server lane, goes to the one notification queue: on WebSocket stream 0 and every lane share
+   * it, so each lane keeps its arrival order but handlers get no parallelism across lanes (spec 9.2).
+   * Any other stream-0 frame goes to `frame` events, a call stream's frame to its call, and a server
+   * LANE_OPEN, which only opens its lane, nowhere. The server sends nothing on a client lane.
    */
-  private route(stream: number, frame: Frame): void {
-    if (frame.type === "NOTIFY") {
-      if (this.inbound.notify(frame) === "limit_exceeded") {
-        this.session.close(CloseCode.LIMIT_EXCEEDED, "too many notifications wait for their handlers", this.now());
-      }
-      return;
+  private route(stream: number, frame: Frame, on: StreamKind): void {
+    switch (on) {
+      case "control":
+        if (frame.type === "NOTIFY") return this.notified(frame);
+        return this.emit(new CustomEvent("frame", { detail: { stream, frame } }));
+      case "server_lane":
+        if (frame.type === "NOTIFY") this.notified(frame);
+        return;
+      case "client_call":
+        return this.delivered(this.calls.receive(stream, frame));
+      case "server_call":
+        return this.delivered(this.inbound.receive(stream, frame));
+      case "client_lane":
+        return;
     }
-    if (frame.type === "LANE_OPEN") return;
-    if (stream === CONTROL_STREAM) return this.emit(new CustomEvent("frame", { detail: { stream, frame } }));
-    const delivery = stream % 2 === 0 ? this.calls.receive(stream, frame) : this.inbound.receive(stream, frame);
+  }
+
+  private notified(frame: Notify): void {
+    if (this.inbound.notify(frame) === "limit_exceeded") {
+      this.session.close(CloseCode.LIMIT_EXCEEDED, "too many notifications wait for their handlers", this.now());
+    }
+  }
+
+  private delivered(delivery: Delivery): void {
     if (delivery === "protocol_error") this.session.close(CloseCode.PROTOCOL_ERROR, undefined, this.now());
   }
 

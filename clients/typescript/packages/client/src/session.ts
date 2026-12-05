@@ -85,6 +85,12 @@ export type Ending =
   | { readonly kind: "transport_lost"; readonly code?: number | undefined };
 
 /** What the driver must do, in the order {@link ClientSession.pollOutput} returns it. */
+/**
+ * The kind of stream a received frame arrived on: stream 0, a call or a lane the client opened, or a
+ * call or a lane the server opened, its opening frame included (spec 6.1, 9.2).
+ */
+export type StreamKind = "control" | "client_call" | "client_lane" | "server_call" | "server_lane";
+
 export type SessionOutput =
   | {
       readonly kind: "transmit";
@@ -95,7 +101,7 @@ export type SessionOutput =
   | { readonly kind: "close_transport"; readonly code: number; readonly reason: string }
   | { readonly kind: "established"; readonly welcome: Welcome }
   | { readonly kind: "contract_mismatch"; readonly local: Uint8Array; readonly remote: Uint8Array }
-  | { readonly kind: "frame"; readonly stream: number; readonly frame: Frame }
+  | { readonly kind: "frame"; readonly stream: number; readonly frame: Frame; readonly on: StreamKind }
   | { readonly kind: "ended"; readonly ending: Ending };
 
 /**
@@ -131,6 +137,7 @@ class OwnStream implements StreamHandle {
   constructor(
     readonly session: ClientSession,
     readonly sends: Sends,
+    readonly lane: boolean,
   ) {}
 
   get id(): number | undefined {
@@ -218,18 +225,20 @@ type State =
 type Origin =
   | { readonly stream: "control"; readonly from: "client" | "server" }
   | { readonly stream: "call"; readonly from: "caller" | "callee" }
-  | { readonly stream: "lane" };
+  | { readonly stream: "lane"; readonly from: "opener" | "peer" };
 
 const CLIENT_ON_CONTROL: Origin = { stream: "control", from: "client" };
 const SERVER_ON_CONTROL: Origin = { stream: "control", from: "server" };
 const CALLER: Origin = { stream: "call", from: "caller" };
 const CALLEE: Origin = { stream: "call", from: "callee" };
-const LANE: Origin = { stream: "lane" };
+const LANE_OPENER: Origin = { stream: "lane", from: "opener" };
+const LANE_PEER: Origin = { stream: "lane", from: "peer" };
 
 /**
  * Whether the Stream and Direction columns of spec 5.6 let a frame of type `type` travel from
- * `origin`, with the WebSocket rows for CREDIT and DATAGRAM. An extension frame, which the table
- * leaves out, goes anywhere. Whether it may travel now, such as ITEM after END, is the call's
+ * `origin`, with the WebSocket rows for CREDIT and DATAGRAM. A lane carries its opener's frames
+ * only, and its peer sends nothing on it (spec 9.2). An extension frame, which the table leaves
+ * out, goes anywhere its sender may send. Whether it may travel now, such as ITEM after END, is the call's
  * question; capabilities and the handshake are the session's.
  */
 function allowed(type: Frame["type"], origin: Origin): boolean {
@@ -268,22 +277,34 @@ function allowed(type: Frame["type"], origin: Origin): boolean {
     case "CANCEL":
       return origin.stream === "call" && origin.from === "caller";
     case "NOTIFY":
-      return origin.stream !== "call";
+      return origin.stream === "control" || origin.stream === "lane" && origin.from === "opener";
     case "LANE_OPEN":
       return origin.stream === "lane";
     case "EXTENSION":
-      return true;
+      return origin.stream !== "lane" || origin.from === "opener";
   }
-}
-
-/** Whether spec 5.6 keeps `type` to stream 0: no call or lane stream carries it. */
-function controlOnly(type: Frame["type"]): boolean {
-  return !allowed(type, CALLER) && !allowed(type, CALLEE) && !allowed(type, LANE);
 }
 
 /** Whether `frame` opens a call or lane stream, so that only {@link ClientSession.open} sends it (spec 6.1). */
 function isOpening(frame: Frame): frame is Call | LaneOpen {
   return frame.type === "CALL" || frame.type === "LANE_OPEN";
+}
+
+/** Where the server sends from on each kind of stream: the callee on a client call, the peer on a client lane. */
+const FROM_SERVER: Readonly<Record<StreamKind, Origin>> = {
+  control: SERVER_ON_CONTROL,
+  client_call: CALLEE,
+  client_lane: LANE_PEER,
+  server_call: CALLER,
+  server_lane: LANE_OPENER,
+};
+
+/**
+ * Whether the server may send `frame` on an open stream of kind `kind`: what spec 5.6 lets it send
+ * there, except an opening frame, which only a new stream takes (spec 6.1, 9.2).
+ */
+function receivable(frame: Frame, kind: StreamKind): boolean {
+  return !isOpening(frame) && allowed(frame.type, FROM_SERVER[kind]);
 }
 
 /** Whether the client sends a frame of a type on one stream through {@link ClientSession.send}. */
@@ -321,8 +342,8 @@ function callerSends(type: Frame["type"], shape: bigint): boolean {
 
 const ON_CONTROL: Sends = (type) => sendable(type, CLIENT_ON_CONTROL);
 const AS_CALLEE: Sends = (type) => sendable(type, CALLEE);
-const ON_LANE: Sends = (type) => sendable(type, LANE);
-const ON_SERVER_LANE: Sends = () => false;
+const ON_LANE: Sends = (type) => sendable(type, LANE_OPENER);
+const ON_SERVER_LANE: Sends = (type) => sendable(type, LANE_PEER);
 
 /** The highest lane number (spec 9.2). */
 const MAX_LANE = 16n;
@@ -376,12 +397,12 @@ const CLOSE_REASON_BYTES = 123;
  *
  * Before WELCOME, frames sent stay under the 64 KiB `max_frame` floor every server honors; after
  * it, under the server's `max_frame`, read as at most 2^53 - 1 (spec 4.1). Every received message
- * is read with this side's `max_frame`. A frame on the wrong kind of stream or in the wrong
- * direction, or one that needs a capability WELCOME did not grant, closes with PROTOCOL_ERROR
- * (spec 5.6, 7.10), and so does one on a client stream above the highest opened when it arrives
- * (spec 6.1), and a server LANE_OPEN for a lane outside 1 to 16, one already open, or on a stream
- * that is already a lane (spec 9.2); frames on call and lane streams go to the call layer as
- * `frame` outputs, which checks them further. Extension frames (0x80 and up) are ignored:
+ * is read with this side's `max_frame`. Each received frame is checked against one table of what
+ * the server may send on each {@link StreamKind}: a frame the table refuses there, one that needs a
+ * capability WELCOME did not grant, one on a stream above the highest its initiator opened, an
+ * opening frame on a stream already open, and a server LANE_OPEN for a lane outside 1 to 16 or one
+ * already open close with PROTOCOL_ERROR (spec 5.6, 6.1, 7.10, 9.2). The rest go out as `frame`
+ * outputs with their stream kind, for the call layer to check further. Extension frames (0x80 and up) are ignored:
  * this runtime understands none of them (spec 5.6). Every ending yields one `ended` output, last,
  * and drops the frames {@link send} and {@link open} queued that have not left yet; every ending
  * but a local close (REJECT, the server's CLOSE, a lost transport) also drops the PING and PONG
@@ -413,6 +434,8 @@ export class ClientSession {
    * PROTOCOL_ERROR, and a lane stays open as long as the transport, so no entry is dropped (spec 9.2).
    */
   private readonly serverLanes = new Map<number, bigint>();
+  /** The client streams opened with LANE_OPEN, on which the server sends nothing (spec 9.2). */
+  private readonly clientLanes = new Set<number>();
   private readonly hello: Hello;
   private readonly helloFrame: RawFrame;
   private readonly maxFrame: number;
@@ -540,7 +563,7 @@ export class ClientSession {
     if (!idSpaceLeft(this.lastOpened, this.waiting)) {
       throw new EncodeError("stream_id_out_of_range", "client stream IDs are used up");
     }
-    const stream = new OwnStream(this, sendsAfter(frame));
+    const stream = new OwnStream(this, sendsAfter(frame), frame.type === "LANE_OPEN");
     this.waiting++;
     this.transmits[priorityOf(frame.type)].push({ raw, opens: stream });
     this.delayPing();
@@ -659,14 +682,10 @@ export class ClientSession {
     }
     if (state.kind !== "established") return;
     if (frame.type === "EXTENSION") return;
-    const onControl = stream === CONTROL_STREAM;
-    if (onControl ? !allowed(frame.type, SERVER_ON_CONTROL) : controlOnly(frame.type)) {
-      return this.close(CloseCode.PROTOCOL_ERROR);
-    }
-    if (!serverFrameAllowed(state.granted, frame)) return this.close(CloseCode.PROTOCOL_ERROR);
-    if (!onControl) {
-      if (!this.admitted(stream, frame)) return this.close(CloseCode.PROTOCOL_ERROR);
-      this.outputs.push({ kind: "frame", stream, frame });
+    const on = this.arrivedOn(stream, frame);
+    if (on === undefined || !serverFrameAllowed(state.granted, frame)) return this.close(CloseCode.PROTOCOL_ERROR);
+    if (on !== "control") {
+      this.outputs.push({ kind: "frame", stream, frame, on });
       return;
     }
     switch (frame.type) {
@@ -680,27 +699,48 @@ export class ClientSession {
       case "REJECT":
         return this.close(CloseCode.PROTOCOL_ERROR);
       default:
-        this.outputs.push({ kind: "frame", stream, frame });
+        this.outputs.push({ kind: "frame", stream, frame, on });
     }
   }
 
   /**
-   * Whether the server may send `frame` on call or lane stream `stream` now, recording a stream it
-   * opens (spec 6.1, 9.2). An opening frame needs an odd ID above every one the server opened, and
-   * LANE_OPEN a lane from 1 to 16 not open yet; any other frame needs an ID at or below the highest
-   * its initiator opened, and on a server stream is NOTIFY exactly when that stream is a lane.
+   * The kind of stream `frame` arrived on, once the receive table admits it there (spec 5.6, 6.1,
+   * 9.2), or nothing when the server may not send it there.
    */
-  private admitted(stream: number, frame: Frame): boolean {
-    const own = stream % 2 === 0;
-    if (isOpening(frame)) {
-      if (own || stream <= this.lastServerOpened) return false;
-      if (frame.type === "LANE_OPEN" && !this.laneFree(frame.lane)) return false;
-      this.lastServerOpened = stream;
-      if (frame.type === "LANE_OPEN") this.serverLanes.set(stream, frame.lane);
-      return true;
+  private arrivedOn(stream: number, frame: Frame): StreamKind | undefined {
+    const kind = this.kindOf(stream);
+    if (kind === "new") return this.serverOpened(stream, frame);
+    return kind !== undefined && receivable(frame, kind) ? kind : undefined;
+  }
+
+  /**
+   * The kind of stream `stream` is as a frame arrives: `new` for an odd ID above every one the
+   * server opened, and nothing for an even ID above every one the client opened (spec 6.1).
+   */
+  private kindOf(stream: number): StreamKind | "new" | undefined {
+    if (stream === CONTROL_STREAM) return "control";
+    if (stream % 2 === 0) {
+      if (stream > this.lastOpened) return undefined;
+      return this.clientLanes.has(stream) ? "client_lane" : "client_call";
     }
-    if (own) return stream <= this.lastOpened;
-    return stream <= this.lastServerOpened && (frame.type === "NOTIFY") === this.serverLanes.has(stream);
+    if (stream > this.lastServerOpened) return "new";
+    return this.serverLanes.has(stream) ? "server_lane" : "server_call";
+  }
+
+  /**
+   * Records the server stream `stream` that `frame` opens, and returns its kind; or returns nothing
+   * for a frame that opens no stream, or a LANE_OPEN whose lane is outside 1 to 16 or already open
+   * (spec 6.1, 9.2).
+   */
+  private serverOpened(stream: number, frame: Frame): StreamKind | undefined {
+    if (frame.type === "CALL") {
+      this.lastServerOpened = stream;
+      return "server_call";
+    }
+    if (frame.type !== "LANE_OPEN" || !this.laneFree(frame.lane)) return undefined;
+    this.lastServerOpened = stream;
+    this.serverLanes.set(stream, frame.lane);
+    return "server_lane";
   }
 
   /** Whether the server may open lane `lane`: from 1 to 16 and not open yet (spec 9.2). */
@@ -806,6 +846,7 @@ export class ClientSession {
     this.lastOpened = id;
     this.waiting--;
     stream.phase = { kind: "opened", id };
+    if (stream.lane) this.clientLanes.add(id);
     for (const { raw, priority } of held) this.enqueue(id, raw, priority);
     return id;
   }

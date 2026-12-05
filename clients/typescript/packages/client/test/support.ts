@@ -247,3 +247,39 @@ export function treeKey(levels: number, seed = 0n): CborItem {
     ],
   };
 }
+
+const NOTHING = new Uint8Array(0);
+
+/** One frame of each of the 30 types, EXTENSION last. */
+export const EVERY_FRAME: readonly Frame[] = [
+  { type: "HELLO", versions: [1n], codecs: ["cbor"] },
+  welcome(),
+  { type: "REJECT", code: 1n, msg: "no" },
+  { type: "PING", data: NOTHING },
+  { type: "PONG", data: NOTHING },
+  { type: "GOAWAY", code: 1n, msg: "bye" },
+  { type: "CLOSE", code: 0n },
+  { type: "AUTH_REFRESH", rid: 1n, auth: { scheme: "bearer", token: "t" } },
+  { type: "AUTH_RESULT", rid: 1n, code: 0n },
+  { type: "ACK", ack: new Map([[1n, 1n]]) },
+  { type: "AUTH_EXPIRING", expires: 1n },
+  { type: "REQUEST_ERROR", rid: 1n, code: 1n, msg: "no" },
+  { type: "CALL", method: "chat/send", shape: 0n, data: NOTHING },
+  { type: "ITEM", data: NOTHING },
+  { type: "END" },
+  { type: "RESULT", data: NOTHING },
+  { type: "ERROR", code: 13n, msg: "no", data: NOTHING },
+  { type: "CANCEL" },
+  { type: "CREDIT", credit: 65_536n },
+  { type: "NOTIFY", method: "chat/typing", data: NOTHING },
+  { type: "LANE_OPEN", lane: 1n },
+  { type: "SUBSCRIBE", rid: 2n, channel: "room", data: NOTHING },
+  { type: "SUBSCRIBED", rid: 2n, channel: "room", epoch: "e", offset: 0n, data: NOTHING },
+  { type: "UNSUBSCRIBE", rid: 3n, channel: "room" },
+  { type: "UNSUBSCRIBED", channel: "room", form: { rid: 3n } },
+  { type: "PUBLICATION", channel: "room", offset: 0n, data: NOTHING },
+  { type: "PRESENCE", channel: "room", kind: 0n, data: NOTHING },
+  { type: "DATAGRAM", key: 1n, seq: 1n, data: NOTHING },
+  { type: "DGRAM_BIND", key: 1n, name: "pos" },
+  { type: "EXTENSION", frameType: 0x80, header: Uint8Array.of(0xa0), data: NOTHING },
+];
