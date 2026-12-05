@@ -1,19 +1,41 @@
 /**
- * Benchmarks of the session without I/O, run with `pnpm run bench`: a message of 10000 small
- * frames on a call stream opened first, read and its outputs polled, the path every
- * `connection/receive/*` bench reaches through `ClientSession.pollOutput`; and a message of 10000
- * such frames followed by 10000 PINGs, whose PONGs are polled ahead of the frames.
+ * Benchmarks of the session without I/O, run with `pnpm run bench`: a message of 10000 CREDITs
+ * on a call stream opened first, read and its outputs polled, the path every
+ * `connection/receive/*` bench reaches through `ClientSession.pollOutput`, checked after the run
+ * to have handed all of them on; the same message on a call its RESULT finished, so every frame is
+ * ignored as one on a stream no longer open (spec 6.1), checked to hand on none
+ * (`session/receive/closed`); and a message of 10000 CREDITs followed by 10000 PINGs, whose
+ * PONGs are polled ahead of the frames.
  * `session/open/burst` opens 1000 call streams with CALL and polls the CALLs out;
  * `session/open/withdrawn` opens as many and takes each CALL back with `ClientSession.withdraw`
- * before polling, as an abort before the CALL left does; `session/open/withdrawn-held` also sends
- * an ITEM on each stream before taking its CALL back, so polling drops the ITEMs held behind the
- * CALLs. `session/send/classes` queues 1000 each of CALL, NOTIFY and RESULT, interleaved, and
- * polls them out by their spec 6.6 class.
+ * before polling, as an abort before the CALL left does; `session/open/withdrawn-held` opens
+ * client-stream calls instead and sends an ITEM on each before taking its CALL back, so polling
+ * drops the ITEMs held behind the CALLs. `session/open/held` opens 1000 client-stream calls and
+ * sends an ITEM on each before polling, so each ITEM waits on its stream until the CALL leaves,
+ * takes the stream's ID and queues the ITEM.
+ * `session/send/classes` reads one message of 1000 server CALLs, then queues 1000 each of CALL,
+ * NOTIFY and the RESULT that answers each server call, interleaved, and polls them out by their
+ * spec 6.6 class; a RESULT goes only on an open server call (spec 6.1).
  * `session/end/peer-close` and `session/end/transport-lost` establish a session, queue 1000 CALLs
  * and end it with a CLOSE from the server or a lost transport before any CALL leaves, so the
  * ending drops them all; compare them with `session/open/burst`, which polls as many out.
  * `session/end/peer-close-pongs` reads one message of 10000 PINGs and the server's CLOSE, so the
  * ending drops the 10000 PONGs they queued.
+ * `session/receive/server-lanes` establishes a session with `lanes` granted and reads one message
+ * that opens all 16 server lanes and carries 1000 NOTIFYs spread over them, so each LANE_OPEN goes
+ * through the lane checks of spec 9.2; it checks after the run that every frame was handed on.
+ * `session/send/dgram-bind` establishes a session with `datagrams` granted, binds 256 datagram keys
+ * with DGRAM_BIND and polls them out, so each `send` checks its key against those bound, then tries
+ * 1000 more, each for a key already bound, so each is refused with `invalid_value`; it checks after
+ * the run that every one was refused.
+ * `session/send/datagram` establishes a session with `datagrams` granted and `max_dgram` 1100, then
+ * queues 1000 DATAGRAMs exactly at the limit and polls them out, and tries 1000 one byte over, so
+ * each `send` measures the datagram as a WebTransport payload (spec 11.4); it checks after the run
+ * that all 1000 below were sent and all 1000 over were refused.
+ * `session/open/lanes` establishes a session with `lanes` granted, opens all 16 client lanes and
+ * polls their LANE_OPENs out, so each `open` checks its lane against those the client holds, then
+ * tries 1000 more LANE_OPENs, each for a lane already held, so each is refused with `invalid_value`
+ * after its lane is checked against all 16; it checks after the run that every one was refused.
  *
  * They run from source under Vite's module runner, so the timings include its export getters (see
  * `data.bench.ts`). Use them to compare one branch with another on the same machine.
@@ -23,6 +45,7 @@ import { ClientSession, type Frame } from "../src/index.js";
 import { concat, message, welcome } from "../test/support.js";
 
 const WELCOME = message(welcome({ hb: 600_000n, idle: 6_000_000n }));
+const SERVER_CALLS_WELCOME = message(welcome({ caps: ["server-calls"], hb: 600_000n, idle: 6_000_000n }));
 
 function established(): ClientSession {
   const session = new ClientSession({}, 0);
@@ -34,20 +57,44 @@ function established(): ClientSession {
 
 const session = established();
 
-const ENDS = Array.from({ length: 10_000 }, () => message({ type: "END" } as Frame, 2));
-const BURST = concat(ENDS);
+const CREDITS = Array.from({ length: 10_000 }, () => message({ type: "CREDIT", credit: 1n }, 2));
+const BURST = concat(CREDITS);
 const PINGS = Array.from({ length: 10_000 }, () => message({ type: "PING", data: new Uint8Array(0) }));
-const BURST_THEN_PINGS = concat([...ENDS, ...PINGS]);
+const BURST_THEN_PINGS = concat([...CREDITS, ...PINGS]);
 const OPENED = 1_000;
 const CALL: Frame = { type: "CALL", method: "chat/confirm", shape: 0n, data: new Uint8Array([0x80]) };
 session.open(CALL, 0);
 while (session.pollOutput() !== undefined);
 
+/** Reads `data` into `target` and polls every output, returning how many frames were handed on. */
+function handedOn(target: ClientSession, data: Uint8Array): number {
+  target.handleInput({ kind: "message", data }, 1);
+  let frames = 0;
+  for (let output = target.pollOutput(); output !== undefined; output = target.pollOutput()) {
+    if (output.kind === "frame") frames++;
+  }
+  return frames;
+}
+
 test("session/receive/burst", async ({ bench }) => {
+  let frames = 0;
   await bench("session/receive/burst", () => {
-    session.handleInput({ kind: "message", data: BURST }, 1);
-    while (session.pollOutput() !== undefined);
+    frames = handedOn(session, BURST);
   }).run();
+  if (frames !== CREDITS.length) throw new Error(`${frames} frames handed on, not ${CREDITS.length}`);
+});
+
+test("session/receive/closed", async ({ bench }) => {
+  const finished = established();
+  finished.open(CALL, 0);
+  while (finished.pollOutput() !== undefined);
+  finished.handleInput({ kind: "message", data: message({ type: "RESULT", data: new Uint8Array([0xf5]) }, 2) }, 1);
+  while (finished.pollOutput() !== undefined);
+  let frames = 0;
+  await bench("session/receive/closed", () => {
+    frames = handedOn(finished, BURST);
+  }).run();
+  if (frames !== 0) throw new Error(`${frames} frames handed on a finished call, not 0`);
 });
 
 test("session/receive/burst-then-pings", async ({ bench }) => {
@@ -72,14 +119,22 @@ test("session/open/withdrawn", async ({ bench }) => {
 });
 
 const ITEM: Frame = { type: "ITEM", data: new Uint8Array([0x80]) };
+const UPLOAD: Frame = { ...CALL, shape: 2n } as Frame;
 
 test("session/open/withdrawn-held", async ({ bench }) => {
   await bench("session/open/withdrawn-held", () => {
     for (let index = 0; index < OPENED; index++) {
-      const stream = session.open(CALL, 1);
+      const stream = session.open(UPLOAD, 1);
       session.send(stream, ITEM, 1);
       session.withdraw(stream);
     }
+    while (session.pollOutput() !== undefined);
+  }).run();
+});
+
+test("session/open/held", async ({ bench }) => {
+  await bench("session/open/held", () => {
+    for (let index = 0; index < OPENED; index++) session.send(session.open(UPLOAD, 1), ITEM, 1);
     while (session.pollOutput() !== undefined);
   }).run();
 });
@@ -88,13 +143,22 @@ const NOTIFY: Frame = { type: "NOTIFY", method: "chat/typing", data: new Uint8Ar
 const RESULT: Frame = { type: "RESULT", data: new Uint8Array([0x80]) };
 
 test("session/send/classes", async ({ bench }) => {
+  const serving = new ClientSession({ caps: ["server-calls"] }, 0);
+  serving.handleInput({ kind: "open" }, 0);
+  serving.handleInput({ kind: "message", data: SERVER_CALLS_WELCOME }, 0);
+  while (serving.pollOutput() !== undefined);
+  let stream = 1;
   await bench("session/send/classes", () => {
+    const first = stream;
+    const calls = Array.from({ length: OPENED }, (_, index) => message(CALL, first + 2 * index));
+    serving.handleInput({ kind: "message", data: concat(calls) }, 1);
     for (let index = 0; index < OPENED; index++) {
-      session.open(CALL, 1);
-      session.send(0, NOTIFY, 1);
-      session.send(3, RESULT, 1);
+      serving.open(CALL, 1);
+      serving.send(0, NOTIFY, 1);
+      serving.send(stream, RESULT, 1);
+      stream += 2;
     }
-    while (session.pollOutput() !== undefined);
+    while (serving.pollOutput() !== undefined);
   }).run();
 });
 
@@ -126,4 +190,100 @@ test("session/end/peer-close-pongs", async ({ bench }) => {
     ending.handleInput({ kind: "message", data: PINGS_THEN_CLOSE }, 1);
     while (ending.pollOutput() !== undefined);
   }).run();
+});
+
+const LANES = welcome({ hb: 600_000n, idle: 6_000_000n, caps: ["lanes"] });
+const SERVER_LANES = concat([
+  ...Array.from({ length: 16 }, (_, index) => message({ type: "LANE_OPEN", lane: BigInt(index + 1) }, 2 * index + 1)),
+  ...Array.from({ length: OPENED }, (_, index) => message(NOTIFY, 2 * (index % 16) + 1)),
+]);
+
+test("session/receive/server-lanes", async ({ bench }) => {
+  let handedOn = 0;
+  await bench("session/receive/server-lanes", () => {
+    const lanes = new ClientSession({ caps: ["lanes"] }, 0);
+    lanes.handleInput({ kind: "open" }, 0);
+    lanes.handleInput({ kind: "message", data: message(LANES) }, 0);
+    while (lanes.pollOutput() !== undefined);
+    lanes.handleInput({ kind: "message", data: SERVER_LANES }, 1);
+    handedOn = 0;
+    for (let output = lanes.pollOutput(); output !== undefined; output = lanes.pollOutput()) {
+      if (output.kind === "frame") handedOn++;
+    }
+  }).run();
+  if (handedOn !== 16 + OPENED) throw new Error(`${handedOn} frames handed on, not ${16 + OPENED}`);
+});
+
+test("session/open/lanes", async ({ bench }) => {
+  let refused = 0;
+  await bench("session/open/lanes", () => {
+    const lanes = new ClientSession({ caps: ["lanes"] }, 0);
+    lanes.handleInput({ kind: "open" }, 0);
+    lanes.handleInput({ kind: "message", data: message(LANES) }, 0);
+    while (lanes.pollOutput() !== undefined);
+    for (let lane = 1n; lane <= 16n; lane++) lanes.open({ type: "LANE_OPEN", lane }, 1);
+    while (lanes.pollOutput() !== undefined);
+    refused = 0;
+    for (let index = 0; index < OPENED; index++) {
+      try {
+        lanes.open({ type: "LANE_OPEN", lane: BigInt((index % 16) + 1) }, 1);
+      } catch {
+        refused++;
+      }
+    }
+  }).run();
+  if (refused !== OPENED) throw new Error(`${refused} LANE_OPENs refused, not ${OPENED}`);
+});
+
+const DATAGRAMS = welcome({ hb: 600_000n, idle: 6_000_000n, caps: ["datagrams"] });
+const BINDS: Frame[] = Array.from({ length: 256 }, (_, key) => ({ type: "DGRAM_BIND", key: BigInt(key), name: "pos" }));
+
+test("session/send/dgram-bind", async ({ bench }) => {
+  let refused = 0;
+  await bench("session/send/dgram-bind", () => {
+    const datagrams = new ClientSession({ caps: ["datagrams"] }, 0);
+    datagrams.handleInput({ kind: "open" }, 0);
+    datagrams.handleInput({ kind: "message", data: message(DATAGRAMS) }, 0);
+    while (datagrams.pollOutput() !== undefined);
+    for (const bind of BINDS) datagrams.send(0, bind, 1);
+    while (datagrams.pollOutput() !== undefined);
+    refused = 0;
+    for (let index = 0; index < OPENED; index++) {
+      try {
+        datagrams.send(0, BINDS[index % BINDS.length] as Frame, 1);
+      } catch {
+        refused++;
+      }
+    }
+  }).run();
+  if (refused !== OPENED) throw new Error(`${refused} DGRAM_BINDs refused, not ${OPENED}`);
+});
+
+const DGRAM_LIMITED = welcome({ hb: 600_000n, idle: 6_000_000n, caps: ["datagrams"] });
+const AT_LIMIT: Frame = { type: "DATAGRAM", key: 1n, seq: 1n, data: new Uint8Array(1097) };
+const OVER_LIMIT: Frame = { type: "DATAGRAM", key: 1n, seq: 1n, data: new Uint8Array(1098) };
+
+test("session/send/datagram", async ({ bench }) => {
+  let sent = 0;
+  let refused = 0;
+  await bench("session/send/datagram", () => {
+    const datagrams = new ClientSession({ caps: ["datagrams"] }, 0);
+    datagrams.handleInput({ kind: "open" }, 0);
+    datagrams.handleInput({ kind: "message", data: message(DGRAM_LIMITED) }, 0);
+    while (datagrams.pollOutput() !== undefined);
+    for (let index = 0; index < OPENED; index++) datagrams.send(0, AT_LIMIT, 1);
+    sent = 0;
+    for (let output = datagrams.pollOutput(); output !== undefined; output = datagrams.pollOutput()) {
+      if (output.kind === "transmit") sent++;
+    }
+    refused = 0;
+    for (let index = 0; index < OPENED; index++) {
+      try {
+        datagrams.send(0, OVER_LIMIT, 1);
+      } catch {
+        refused++;
+      }
+    }
+  }).run();
+  if (sent < OPENED || refused !== OPENED) throw new Error(`${sent} transmits, ${refused} refused, not ${OPENED} each`);
 });

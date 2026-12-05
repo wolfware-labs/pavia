@@ -6,17 +6,29 @@ import { CloseCode, closeCodeFromWire, EncodeError, ProtocolError } from "./erro
 import { Fifo } from "./fifo.js";
 import {
   type Auth,
+  type Call,
   type ClientInfo,
   type Close,
+  type Datagram,
   decodeFrame,
   type Frame,
   type Hello,
+  type LaneOpen,
   type Limits,
   toRawFrame,
   type Welcome,
 } from "./frames.js";
 import { cutUtf8 } from "./utf8.js";
-import { CONTROL_STREAM, decodeMessage, encodeMessages, MAX_FRAME_FLOOR, type RawFrame } from "./wire.js";
+import { MAX_VARINT, varintLength } from "./varint.js";
+import {
+  checkStreamId,
+  CONTROL_STREAM,
+  decodeMessage,
+  encodeMessages,
+  MAX_FRAME_FLOOR,
+  type RawFrame,
+  refuseLargeFrame,
+} from "./wire.js";
 
 /** The `max_frame` this runtime accepts when the options set none (spec 16). */
 export const DEFAULT_MAX_FRAME = 1_048_576;
@@ -74,40 +86,146 @@ export type Ending =
     }
   | { readonly kind: "transport_lost"; readonly code?: number | undefined };
 
+/**
+ * The kind of stream a received frame arrived on: stream 0, a call or a lane the client opened, or a
+ * call or a lane the server opened, its opening frame included (spec 6.1, 9.2). No frame is handed
+ * on as `client_lane`: the server sends nothing on a lane the client opened (spec 9.2).
+ */
+export type StreamKind = "control" | "client_call" | "client_lane" | "server_call" | "server_lane";
+
 /** What the driver must do, in the order {@link ClientSession.pollOutput} returns it. */
 export type SessionOutput =
-  | { readonly kind: "transmit"; readonly data: Uint8Array }
+  | {
+      readonly kind: "transmit";
+      readonly data: Uint8Array;
+      /** The client stream `data` opens, which took its ID as this output was handed out. */
+      readonly opens?: StreamHandle | undefined;
+    }
   | { readonly kind: "close_transport"; readonly code: number; readonly reason: string }
   | { readonly kind: "established"; readonly welcome: Welcome }
   | { readonly kind: "contract_mismatch"; readonly local: Uint8Array; readonly remote: Uint8Array }
-  | { readonly kind: "frame"; readonly stream: number; readonly frame: Frame }
-  | {
-      readonly kind: "ended";
-      readonly ending: Ending;
-      /**
-       * The client streams whose opening frame (CALL or LANE_OPEN) was still queued when the session
-       * ended, whatever ended it, and was dropped before it left, in order; absent when none was.
-       * Nothing was sent on them.
-       */
-      readonly unsent?: readonly number[] | undefined;
-    };
+  | { readonly kind: "frame"; readonly stream: number; readonly frame: Frame; readonly on: StreamKind }
+  | { readonly kind: "ended"; readonly ending: Ending };
+
+/**
+ * A client stream {@link ClientSession.open} started. It takes its ID when its opening frame leaves
+ * {@link ClientSession.pollOutput}; until then, and for good when {@link ClientSession.withdraw} took
+ * that frame back or the session ended first, `id` is `undefined` and nothing was sent on it.
+ */
+export interface StreamHandle {
+  /** The stream ID, even, from 2 (spec 6.1), once the opening frame has left. */
+  readonly id: number | undefined;
+}
 
 type Transmit = Extract<SessionOutput, { kind: "transmit" }>;
 
-/** The opening frame of a client stream, from when it is queued until it leaves or is withdrawn. */
-interface Opening {
-  withdrawn: boolean;
+/** A frame {@link ClientSession.send} queued on a client stream whose opening frame has not left. */
+interface Held {
+  /** The frame. */
+  readonly raw: RawFrame;
+  /** Its class of spec 6.6. */
+  readonly priority: Priority;
+}
+
+/** A client stream's opening frame queued, with the frames held on it; withdrawn; or left, with its ID. */
+type Phase =
+  | { readonly kind: "queued"; readonly held: Held[] }
+  | { readonly kind: "withdrawn" }
+  | { readonly kind: "opened"; readonly id: number };
+
+/** The {@link StreamHandle} of a client stream, with the session that opened it. */
+class OwnStream implements StreamHandle {
+  phase: Phase = { kind: "queued", held: [] };
+
+  constructor(
+    readonly session: ClientSession,
+    readonly sends: Sends,
+    readonly call: Halves | undefined,
+  ) {}
+
+  get id(): number | undefined {
+    return this.phase.kind === "opened" ? this.phase.id : undefined;
+  }
+}
+
+/** The side of a call: the one that sent CALL, or the one that runs the method. */
+type Role = "caller" | "callee";
+
+/**
+ * The state of a call stream, as pavia-proto's `CallState` keeps it: the client's role in it, the
+ * request half open, ended or cancelled, and whether the response half is open (spec 6.3, 8.5).
+ */
+interface Halves {
+  readonly shape: bigint;
+  readonly local: Role;
+  request: "open" | "ended" | "cancelled";
+  response: boolean;
 }
 
 /**
- * A frame queued to send, with the stream it opens when {@link ClientSession.open} queued it, or the
- * opening frame it waits behind when {@link ClientSession.send} queued it before that frame left.
+ * What pavia-proto's `CallState::on_frame` does with a frame of type `type` from `sender`:
+ * `complete` for any frame once the call is complete; `ignored` for a second CANCEL, and, once the
+ * client cancelled as the caller, for the callee's CREDIT and for any callee frame that is not its
+ * shape's terminal frame, and for the callee's ITEM in its shape once the request half was cancelled
+ * whichever side the client is; `refused` for ITEM or END on a request half no longer open, and for a
+ * response frame after the response half closed or outside the shape; `accepted` otherwise, closing
+ * what it closes. ERROR always ends the response half, RESULT only where it is a single value
+ * (shapes other than 1 and 3) and END only where it streams; RESULT or ERROR also ends an open
+ * request half (spec 6.3, 8.4, 8.5). The frame's type has already passed the stream table.
  */
-interface Queued {
-  readonly output: Transmit;
-  readonly opens: number | undefined;
-  readonly behind: Opening | undefined;
+function onFrame(call: Halves, type: Frame["type"], sender: Role): Step {
+  if (complete(call)) return "complete";
+  const cancelledAsCaller = call.local === "caller" && call.request === "cancelled";
+  if (type === "CREDIT") return sender === "callee" && cancelledAsCaller ? "ignored" : "accepted";
+  if (type === "CANCEL") {
+    if (call.request === "cancelled") return "ignored";
+    call.request = "cancelled";
+    return "accepted";
+  }
+  if (sender === "caller") {
+    if (call.request !== "open") return "refused";
+    if (type === "END") call.request = "ended";
+    return "accepted";
+  }
+  const streaming = streams(call.shape, "response");
+  const terminal = type === "ERROR" || (type === "END" ? streaming : type === "RESULT" && !streaming);
+  if (cancelledAsCaller && !terminal) return "ignored";
+  if (!call.response || !(type === "ITEM" ? streaming : terminal)) return "refused";
+  if (!terminal && call.request === "cancelled") return "ignored";
+  if (terminal) {
+    call.response = false;
+    if (type !== "END" && call.request === "open") call.request = "ended";
+  }
+  return "accepted";
 }
+
+/**
+ * What the session does with a frame of type `type` the client sends on `call`, by {@link onFrame}:
+ * a CANCEL on a call already complete is ignored, as pavia-proto's `cancel` sends nothing then, and
+ * any other frame on it refused; CREDIT also needs ITEMs coming back.
+ */
+function sentOn(call: Halves, type: Frame["type"]): "accepted" | "ignored" | "refused" {
+  if (type === "CREDIT" && !creditInShape(call.shape, call.local)) return "refused";
+  const step = onFrame(call, type, call.local);
+  if (step === "complete") return type === "CANCEL" ? "ignored" : "refused";
+  return step;
+}
+
+/** What {@link onFrame} makes of a frame on a call. */
+type Step = "accepted" | "ignored" | "refused" | "complete";
+
+/** Whether both halves of `call` are closed (spec 6.3). */
+function complete(call: Halves): boolean {
+  return !call.response && call.request !== "open";
+}
+
+/**
+ * A frame queued to send in a class below the first: on a stream known by its number, or the
+ * opening frame of a client stream, which takes its ID when it leaves.
+ */
+type Queued =
+  | { readonly raw: RawFrame; readonly stream: number }
+  | { readonly raw: RawFrame; readonly opens: OwnStream };
 
 /**
  * A priority class of spec 6.6, highest first: (1) PING, PONG, CLOSE; (2) CANCEL, CREDIT, RESULT,
@@ -119,14 +237,9 @@ type Priority = 1 | 2 | 3 | 4 | 5;
 type QueuedPriority = Exclude<Priority, 1>;
 const QUEUED_PRIORITIES: readonly QueuedPriority[] = [2, 3, 4, 5];
 
-/**
- * The class every opening frame waits in, CALL's, with every frame sent on a stream whose opening
- * frame has not left: client streams then open in ID order, and nothing leaves on a stream above
- * the highest opened (spec 6.1).
- */
-const OPENING_PRIORITY: QueuedPriority = 4;
-
 /** The priority class of a frame of type `type` (spec 6.6). */
+function priorityOf(type: "CALL" | "LANE_OPEN"): QueuedPriority;
+function priorityOf(type: Frame["type"]): Priority;
 function priorityOf(type: Frame["type"]): Priority {
   switch (type) {
     case "PING":
@@ -182,45 +295,178 @@ type State =
     }
   | { readonly kind: "ended" };
 
-/** Frame types that travel on stream 0 only (spec 5.6). */
-const CONTROL_ONLY: ReadonlySet<Frame["type"]> = new Set<Frame["type"]>([
-  "HELLO",
-  "WELCOME",
-  "REJECT",
-  "PING",
-  "PONG",
-  "GOAWAY",
-  "CLOSE",
-  "AUTH_REFRESH",
-  "AUTH_RESULT",
-  "ACK",
-  "AUTH_EXPIRING",
-  "REQUEST_ERROR",
-  "SUBSCRIBE",
-  "SUBSCRIBED",
-  "UNSUBSCRIBE",
-  "UNSUBSCRIBED",
-  "PUBLICATION",
-  "PRESENCE",
-  "DATAGRAM",
-  "DGRAM_BIND",
-]);
+/** Where a frame travels, with the end that sends it where spec 5.6 tells the ends apart. */
+type Origin =
+  | { readonly stream: "control"; readonly from: "client" | "server" }
+  | { readonly stream: "call"; readonly from: "caller" | "callee" }
+  | { readonly stream: "lane"; readonly from: "opener" | "peer" };
 
-/** Frame types a client never receives on stream 0: client-to-server ones and stream frames. */
-const NOT_ON_CONTROL: ReadonlySet<Frame["type"]> = new Set<Frame["type"]>([
+const CLIENT_ON_CONTROL: Origin = { stream: "control", from: "client" };
+const SERVER_ON_CONTROL: Origin = { stream: "control", from: "server" };
+const CALLER: Origin = { stream: "call", from: "caller" };
+const CALLEE: Origin = { stream: "call", from: "callee" };
+const LANE_OPENER: Origin = { stream: "lane", from: "opener" };
+const LANE_PEER: Origin = { stream: "lane", from: "peer" };
+
+/**
+ * Whether the Stream and Direction columns of spec 5.6 let a frame of type `type` travel from
+ * `origin`, with the WebSocket rows for CREDIT and DATAGRAM. A lane carries its opener's frames
+ * only, and its peer sends nothing on it (spec 9.2). An extension frame, which the table leaves
+ * out, goes anywhere its sender may send. Whether it may travel now, such as ITEM after END, is the call's
+ * question; capabilities and the handshake are the session's.
+ */
+function allowed(type: Frame["type"], origin: Origin): boolean {
+  switch (type) {
+    case "HELLO":
+    case "AUTH_REFRESH":
+    case "SUBSCRIBE":
+    case "UNSUBSCRIBE":
+      return origin.stream === "control" && origin.from === "client";
+    case "WELCOME":
+    case "REJECT":
+    case "GOAWAY":
+    case "AUTH_RESULT":
+    case "AUTH_EXPIRING":
+    case "REQUEST_ERROR":
+    case "SUBSCRIBED":
+    case "UNSUBSCRIBED":
+    case "PUBLICATION":
+    case "PRESENCE":
+      return origin.stream === "control" && origin.from === "server";
+    case "PING":
+    case "PONG":
+    case "CLOSE":
+    case "ACK":
+    case "DATAGRAM":
+    case "DGRAM_BIND":
+      return origin.stream === "control";
+    case "CALL":
+    case "ITEM":
+    case "END":
+    case "CREDIT":
+      return origin.stream === "call";
+    case "RESULT":
+    case "ERROR":
+      return origin.stream === "call" && origin.from === "callee";
+    case "CANCEL":
+      return origin.stream === "call" && origin.from === "caller";
+    case "NOTIFY":
+      return origin.stream === "control" || origin.stream === "lane" && origin.from === "opener";
+    case "LANE_OPEN":
+      return origin.stream === "lane";
+    case "EXTENSION":
+      return origin.stream !== "lane" || origin.from === "opener";
+  }
+}
+
+/**
+ * The state of a call of `shape` in which the client is `local`, as its CALL opens it: a request half
+ * only for shapes 2 and 3 (spec 6.3).
+ */
+function opened(shape: bigint, local: Role): Halves {
+  return { shape, local, request: streams(shape, "request") ? "open" : "ended", response: true };
+}
+
+/** Whether `half` of a call of `shape` carries ITEMs: the request half in shapes 2 and 3, the response in 1 and 3. */
+function streams(shape: bigint, half: "request" | "response"): boolean {
+  return shape === 3n || shape === (half === "request" ? 2n : 1n);
+}
+
+/**
+ * Whether `type` is HELLO, CLOSE, PING or PONG, which run the session itself: on any stream but 0
+ * they are a PROTOCOL_ERROR before the capability and stream ID checks, even on a stream no longer
+ * open, as pavia-proto refuses them (`FrameTypeNotAllowed`, spec 5.6, 6.2, 7.4, 7.7).
+ */
+function runsTheSession(type: Frame["type"]): boolean {
+  return type === "HELLO" || type === "CLOSE" || type === "PING" || type === "PONG";
+}
+
+/** Whether `frame` opens a call or lane stream, so that only {@link ClientSession.open} sends it (spec 6.1). */
+function isOpening(frame: Frame): frame is Call | LaneOpen {
+  return frame.type === "CALL" || frame.type === "LANE_OPEN";
+}
+
+/** Where the server sends from on each kind of stream: the callee on a client call, the peer on a client lane. */
+const FROM_SERVER: Readonly<Record<StreamKind, Origin>> = {
+  control: SERVER_ON_CONTROL,
+  client_call: CALLEE,
+  client_lane: LANE_PEER,
+  server_call: CALLER,
+  server_lane: LANE_OPENER,
+};
+
+/**
+ * Whether the server may send `frame` on an open stream of kind `kind`: what spec 5.6 lets it send
+ * there, except an opening frame, which only a new stream takes (spec 6.1, 9.2).
+ */
+function receivable(frame: Frame, kind: StreamKind): boolean {
+  return !isOpening(frame) && allowed(frame.type, FROM_SERVER[kind]);
+}
+
+/** Whether the client sends a frame of a type on one stream through {@link ClientSession.send}. */
+type Sends = (type: Frame["type"]) => boolean;
+
+/**
+ * Frame types only a session method sends, so {@link ClientSession.send} refuses them: HELLO, which
+ * the handshake sends (spec 6.2, 7.1); PONG, the answer to a PING from the receive path (spec 7.4);
+ * CLOSE, which {@link ClientSession.close} sends as it ends the session (spec 7.7); and CALL and
+ * LANE_OPEN, which open their stream through {@link ClientSession.open} (spec 6.1, 9.2).
+ */
+const SESSION_ONLY: ReadonlySet<Frame["type"]> = new Set<Frame["type"]>([
   "HELLO",
-  "AUTH_REFRESH",
-  "SUBSCRIBE",
-  "UNSUBSCRIBE",
+  "PONG",
+  "CLOSE",
   "CALL",
-  "ITEM",
-  "END",
-  "RESULT",
-  "ERROR",
-  "CANCEL",
-  "CREDIT",
   "LANE_OPEN",
 ]);
+
+/** Whether {@link ClientSession.send} takes a frame of type `type` from the client at `origin`. */
+function sendable(type: Frame["type"], origin: Origin): boolean {
+  return !SESSION_ONLY.has(type) && allowed(type, origin);
+}
+
+/**
+ * Whether the client, as `from`, may send CREDIT on a call of `shape`: only where ITEMs come back to
+ * it (spec 6.4). pavia-proto's `CallState` takes CREDIT in any shape; the client sends none that
+ * grants nothing.
+ */
+function creditInShape(shape: bigint, from: Role): boolean {
+  return streams(shape, from === "caller" ? "response" : "request");
+}
+
+const ON_CONTROL: Sends = (type) => sendable(type, CLIENT_ON_CONTROL);
+const ON_LANE: Sends = (type) => sendable(type, LANE_OPENER);
+const ON_SERVER_LANE: Sends = (type) => sendable(type, LANE_PEER);
+
+/** The highest lane number (spec 9.2). */
+const MAX_LANE = 16n;
+
+/**
+ * Throws `invalid_value` for a datagram `field` (its key or seq) above 2^62 - 1: a WebTransport
+ * datagram carries both as varints (spec 5.1, 11.3), and both bindings take the same datagrams
+ * (spec 11.4), though the WebSocket header could carry more.
+ */
+function refuseWideVarint(value: bigint, field: "key" | "seq"): void {
+  if (value > MAX_VARINT) {
+    throw new EncodeError("invalid_value", `datagram ${field} ${value} is above 2^62 - 1 (spec 5.1, 11.3)`);
+  }
+}
+
+/** The most datagram keys a sender binds in a session, a fixed protocol value (spec 11.2, 16). */
+const MAX_DGRAM_KEYS = 256;
+
+/**
+ * Whether a sender may open lane `lane`: from 1 to 16 and in none of `held`, the lanes that sender
+ * already holds. Lanes count per direction, so each side's lanes are checked apart (spec 9.2).
+ */
+function laneFree(lane: bigint, ...held: Iterable<bigint>[]): boolean {
+  if (lane < 1n || lane > MAX_LANE) return false;
+  for (const lanes of held) for (const open of lanes) if (open === lane) return false;
+  return true;
+}
+
+const AS_CALLER: Sends = (type) => sendable(type, CALLER);
+const AS_CALLEE: Sends = (type) => sendable(type, CALLEE);
 
 const VERSION = 1n;
 
@@ -259,15 +505,19 @@ const CLOSE_REASON_BYTES = 123;
  *
  * Before WELCOME, frames sent stay under the 64 KiB `max_frame` floor every server honors; after
  * it, under the server's `max_frame`, read as at most 2^53 - 1 (spec 4.1). Every received message
- * is read with this side's `max_frame`. A frame on the wrong kind of stream or in the wrong
- * direction, or one that needs a capability WELCOME did not grant, closes with PROTOCOL_ERROR
- * (spec 5.6, 7.10), and so does one on a client stream above the highest opened when it arrives
- * (spec 6.1); frames on call and lane streams go to the call layer as `frame` outputs, which
- * checks them further. Extension frames (0x80 and up) are ignored:
+ * is read with this side's `max_frame`. Each received frame is checked against one table of what
+ * the server may send on each {@link StreamKind}: a frame the table refuses there, one that needs a
+ * capability WELCOME did not grant, one on a stream above the highest its initiator opened, an
+ * opening frame on a stream already open, and a server LANE_OPEN for a lane outside 1 to 16 or one
+ * already open close with PROTOCOL_ERROR (spec 5.6, 6.1, 7.10, 9.2). The rest go out as `frame`
+ * outputs with their stream kind, for the call layer to check further. Extension frames (0x80 and up) are ignored:
  * this runtime understands none of them (spec 5.6). Every ending yields one `ended` output, last,
- * and drops the frames {@link send} and {@link open} queued that have not left yet; every ending
+ * and drops the frames {@link send} and {@link open} queued that have not left yet. A local close
+ * also drops the outputs of the received message not yet polled, as pavia-proto's `close` keeps
+ * only the urgent ones, so a fatal frame drops the earlier frames of its message unhandled; every ending
  * but a local close (REJECT, the server's CLOSE, a lost transport) also drops the PING and PONG
- * still queued, since nothing is sent after it (spec 4.1).
+ * still queued, since nothing is sent after it (spec 4.1). A client stream starts with {@link open},
+ * which returns its {@link StreamHandle}; it takes its ID when its opening frame leaves (spec 6.1).
  */
 export class ClientSession {
   private state: State;
@@ -278,12 +528,42 @@ export class ClientSession {
     4: new Fifo(),
     5: new Fifo(),
   };
-  /** The client streams whose opening frame is queued or the ending dropped, until withdrawn. */
-  private readonly unopened = new Map<number, Opening>();
   private readonly outputs = new Fifo<SessionOutput>();
   private now: number;
-  private nextStream = 2;
   private lastOpened = 0;
+  /**
+   * How many client streams have their opening frame queued, neither left nor withdrawn. Read only
+   * while established: an ending drops those frames, and nothing opens after it.
+   */
+  private waiting = 0;
+  /** The highest server stream ID opened so far, or 0 before the first (spec 6.1). */
+  private lastServerOpened = 0;
+  /**
+   * The lane of each stream the server opened with LANE_OPEN, on which the client sends nothing. At
+   * most {@link MAX_LANE} entries: a lane outside 1 to 16 or one already open closes with
+   * PROTOCOL_ERROR, and a lane stays open as long as the transport, so no entry is dropped (spec 9.2).
+   */
+  private readonly serverLanes = new Map<number, bigint>();
+  /**
+   * The call streams open now, client and server, with their open halves: each opens with its
+   * CALL, whose shape says whether a request half follows, and stays open until the frames sent
+   * and received on it complete it (spec 6.1, 6.3).
+   */
+  private readonly openCalls = new Map<number, Halves>();
+  /**
+   * The lane of each client stream opened with LANE_OPEN, on which the server sends nothing. With
+   * {@link queuedLanes}, at most {@link MAX_LANE} entries: lanes count per direction, and
+   * {@link open} refuses a lane outside 1 to 16 or one the client holds (spec 9.2).
+   */
+  private readonly clientLanes = new Map<number, bigint>();
+  /** The lane of each LANE_OPEN {@link open} queued that has not left and was not withdrawn. */
+  private readonly queuedLanes = new Map<OwnStream, bigint>();
+  /**
+   * The datagram keys the client bound with DGRAM_BIND, from the moment {@link send} queued it: keys
+   * are never rebound in a session, nothing unbinds them, and at most {@link MAX_DGRAM_KEYS} are
+   * bound. The client's keys are its own sending key space, apart from the server's (spec 11.2).
+   */
+  private readonly boundKeys = new Set<bigint>();
   private readonly hello: Hello;
   private readonly helloFrame: RawFrame;
   private readonly maxFrame: number;
@@ -337,14 +617,14 @@ export class ClientSession {
    * The next output, or `undefined` when there is nothing to do until the next input. The frames
    * of the first priority class of spec 6.6 (PING, PONG, CLOSE) come first, with the
    * `contract_mismatch` and `established` outputs of WELCOME, in order; then the frames
-   * {@link send} and {@link open} queued, class by class (CANCEL, RESULT and ERROR; then NOTIFY and
-   * the other control and lane frames; then CALL; spec 6.6), in order within a class, but for the
-   * opening frames {@link withdraw} took back and the frames waiting behind them; then the frames
-   * received and the other outputs, `ended` last. Each is a queue of its own, so an urgent output
-   * never moves the ones already waiting. A frame sent while the driver hands on a received frame
-   * leaves before the next received frame is handed on. Every opening frame, and every frame sent
-   * on a stream whose opening frame has not left, waits in CALL's class, so streams open in ID
-   * order and nothing leaves on a stream above the highest opened (spec 6.1).
+   * {@link send} and {@link open} queued, class by class (CANCEL, RESULT and ERROR; then NOTIFY,
+   * LANE_OPEN and the other control and lane frames; then CALL and ITEM; spec 6.6), in order within
+   * a class, but for the opening frames {@link withdraw} took back; then the frames received and the
+   * other outputs, `ended` last. Each is a queue of its own, so an urgent output never moves the ones
+   * already waiting. A frame sent while the driver hands on a received frame leaves before the next
+   * received frame is handed on. An opening frame takes its stream's ID as it is handed out, the
+   * next even one, so IDs on the wire increase whatever the class mix (spec 6.1), and its output
+   * names the stream in `opens`; the frames held on that stream then join their classes, behind it.
    */
   pollOutput(): SessionOutput | undefined {
     const urgent = this.urgent.shift();
@@ -352,11 +632,10 @@ export class ClientSession {
     for (const priority of QUEUED_PRIORITIES) {
       const transmits = this.transmits[priority];
       for (let queued = transmits.shift(); queued !== undefined; queued = transmits.shift()) {
-        if (queued.behind?.withdrawn === true) continue;
-        if (queued.opens === undefined) return queued.output;
-        if (!this.unopened.delete(queued.opens)) continue;
-        this.lastOpened = queued.opens;
-        return queued.output;
+        if (!("opens" in queued)) return this.encoded(queued.stream, queued.raw);
+        const opens = queued.opens;
+        if (opens.phase.kind !== "queued") continue;
+        return { ...this.encoded(this.openStream(opens, opens.phase.held), queued.raw), opens };
       }
     }
     return this.outputs.shift();
@@ -387,57 +666,140 @@ export class ClientSession {
 
   /**
    * The highest client stream ID opened so far, or 0 before the first: a stream opens when its
-   * opening frame leaves {@link pollOutput}, so one {@link withdraw} took back never opens (spec 6.1).
+   * opening frame leaves {@link pollOutput}, so one {@link withdraw} took back never opens and takes
+   * no ID (spec 6.1).
    */
   get lastStream(): number {
     return this.lastOpened;
   }
 
   /**
-   * Opens the next client stream with `frame` (CALL or LANE_OPEN) at `now` and returns its ID:
-   * even, from 2, never reused on this transport (spec 6.1). The ID is taken only once the frame
-   * is queued, so a frame {@link send} refuses leaves it to the next one.
+   * Starts a client stream with `frame`, CALL or LANE_OPEN (spec 6.1), at `now`, and returns its
+   * handle. The frame waits in its class of spec 6.6 like any other, and the stream takes the next
+   * even ID, from 2, never reused on this transport, only when the frame leaves {@link pollOutput}.
+   * The session holds `frame.data` until the frame leaves or is dropped: do not change it before.
    *
-   * @throws {@link EncodeError} as {@link send} does, and `stream_id_out_of_range` once the IDs pass
-   * 2^53 - 1.
+   * @throws {@link EncodeError} as {@link send} does, `invalid_value` for a frame other than CALL or
+   * LANE_OPEN and for a LANE_OPEN of a lane outside 1 to 16 or one the client holds, its LANE_OPEN
+   * queued or left and not withdrawn (spec 9.2), and `stream_id_out_of_range` once the streams
+   * already queued would leave this one no even ID up to 2^53 - 1.
    */
-  open(frame: Frame, now: number): number {
-    const stream = this.nextStream;
-    if (!Number.isSafeInteger(stream)) throw new EncodeError("stream_id_out_of_range", "client stream IDs are used up");
-    this.queue(stream, frame, now, stream);
-    this.nextStream += 2;
+  open(frame: Frame, now: number): StreamHandle {
+    const raw = this.checked(frame, now);
+    if (!isOpening(frame)) {
+      throw new EncodeError("invalid_value", `${frame.type} does not open a stream`);
+    }
+    if (frame.type === "LANE_OPEN" && !laneFree(frame.lane, this.clientLanes.values(), this.queuedLanes.values())) {
+      throw new EncodeError("invalid_value", `lane ${frame.lane} is outside 1 to 16 or already open (spec 9.2)`);
+    }
+    if (!idSpaceLeft(this.lastOpened, this.waiting)) {
+      throw new EncodeError("stream_id_out_of_range", "client stream IDs are used up");
+    }
+    const stream =
+      frame.type === "CALL"
+        ? new OwnStream(this, AS_CALLER, opened(frame.shape, "caller"))
+        : new OwnStream(this, ON_LANE, undefined);
+    if (frame.type === "LANE_OPEN") this.queuedLanes.set(stream, frame.lane);
+    this.waiting++;
+    this.transmits[priorityOf(frame.type)].push({ raw, opens: stream });
+    this.delayPing();
     return stream;
   }
 
   /**
-   * Queues `frame` on `stream` at `now`, once the session is established.
+   * Queues `frame` at `now`, once the session is established, on `stream`: a client stream's handle
+   * from {@link open}, or 0 for the control stream, or an odd server stream. A frame on a client
+   * stream whose opening frame has not left is held until it leaves, then queued in its own class,
+   * or dropped with it. The session holds `frame.data` until the frame leaves {@link pollOutput} or
+   * is dropped: do not change it before.
    *
    * @throws {@link EncodeError} for a frame with no valid encoding, `frame_too_large` for one above
-   * the server's `max_frame` or a header above 16 KiB (spec 5.2, 5.4.1), and `invalid_value` when
-   * the session is not established or `stream` is one whose opening frame {@link withdraw} took back
-   * while no later stream has opened. Once one has, the server ignores a frame on `stream` as on
-   * any closed stream (spec 6.1), and it is sent.
+   * the server's `max_frame` or a header above 16 KiB (spec 5.2, 5.4.1), `stream_id_out_of_range`
+   * for a number that is not a non-negative safe integer, and `invalid_value` when the session is
+   * not established, for an even number other than 0, since a client stream is sent on through its
+   * handle, for a handle this session did not hand out or whose opening frame {@link withdraw}
+   * took back (spec 6.1), and for a frame the client does not send on that stream. Anywhere: HELLO,
+   * which the handshake sends (spec 6.2), PONG, which the session sends as a PING arrives (spec 7.4),
+   * CLOSE, which {@link close} sends (spec 7.7), and CALL and LANE_OPEN, which {@link open} sends
+   * (spec 6.1); then a server-to-client type, a stream frame on 0 or a stream-0 frame elsewhere,
+   * CANCEL on a server stream, RESULT or ERROR on its own, ITEM, END, CREDIT or RESULT where the
+   * call's shape takes none, either way, anything but NOTIFY on its lane, anything on a lane the
+   * server opened, and anything on a server stream that is no open call or lane (spec 5.6, 6.1,
+   * 6.3, 6.4, 8.4, 9.2); a DGRAM_BIND for a key the client already bound, or past its 256th key
+   * (spec 11.2), a DGRAM_BIND or DATAGRAM whose key or seq is above 2^62 - 1, which no WebTransport
+   * varint holds (spec 5.1, 11.3), and a DATAGRAM above the server's `max_dgram` as a WebTransport
+   * payload (spec 11.4).
    */
-  send(stream: number, frame: Frame, now: number): void {
-    if (this.withdrawnAbove(stream)) {
-      throw new EncodeError("invalid_value", `stream ${stream} was withdrawn`);
+  send(stream: number | StreamHandle, frame: Frame, now: number): void {
+    const raw = this.checked(frame, now);
+    const target = this.streamOf(stream);
+    const own = typeof stream === "number" ? undefined : (stream as OwnStream);
+    const sends = own === undefined ? this.sendsOn(stream as number) : own.sends;
+    if (!sends(frame.type)) {
+      throw new EncodeError("invalid_value", `the client does not send ${frame.type} on this stream (spec 5.6)`);
     }
-    this.queue(stream, frame, now, undefined);
+    if (frame.type === "DGRAM_BIND") this.bind(frame.key);
+    if (frame.type === "DATAGRAM") this.fitDatagram(frame);
+    const call = own === undefined ? this.openCalls.get(stream as number) : own.call;
+    if (call !== undefined && frame.type !== "EXTENSION") {
+      const step = sentOn(call, frame.type);
+      if (step === "refused") {
+        throw new EncodeError("invalid_value", `the call takes no ${frame.type} from the client now (spec 6.3)`);
+      }
+      if (step === "ignored") return;
+      if (complete(call) && typeof target === "number") this.openCalls.delete(target);
+    }
+    const priority = priorityOf(frame.type);
+    if (typeof target === "number") this.enqueue(target, raw, priority);
+    else target.push({ raw, priority });
+    this.delayPing();
   }
 
   /**
-   * Takes back the opening frame of client stream `stream` before it leaves, so the stream never
-   * opens: the frames {@link send} queued on it behind that frame are dropped with it, and
-   * {@link send} refuses it until a later stream opens, after which the server ignores a frame on
-   * it as on any closed stream; its ID stays used (spec 6.1). Returns whether it took the frame
-   * back: true while the frame is queued and after the session ended and dropped it, false once it
-   * has left or was taken back already.
+   * Records datagram key `key` as bound, or throws `invalid_value` for a key above 2^62 - 1, which
+   * no datagram can carry and which uses up no binding, for a key already bound, and for one past
+   * {@link MAX_DGRAM_KEYS}, which the server would close the session for (spec 11.2, 11.3).
    */
-  withdraw(stream: number): boolean {
-    const opening = this.unopened.get(stream);
-    if (opening === undefined) return false;
-    this.unopened.delete(stream);
-    opening.withdrawn = true;
+  private bind(key: bigint): void {
+    refuseWideVarint(key, "key");
+    if (this.boundKeys.has(key)) {
+      throw new EncodeError("invalid_value", `datagram key ${key} is already bound (spec 11.2)`);
+    }
+    if (this.boundKeys.size >= MAX_DGRAM_KEYS) {
+      throw new EncodeError("invalid_value", `the client has bound ${MAX_DGRAM_KEYS} datagram keys (spec 11.2)`);
+    }
+    this.boundKeys.add(key);
+  }
+
+  /**
+   * Throws `invalid_value` for a DATAGRAM above the server's WELCOME `limits.max_dgram`, which the
+   * server closes the session for. The limit counts the size the datagram would have as a
+   * WebTransport payload: the type byte, the key and seq varints and the data (spec 11.3, 11.4).
+   */
+  private fitDatagram(frame: Datagram): void {
+    if (this.state.kind !== "established") return;
+    refuseWideVarint(frame.key, "key");
+    refuseWideVarint(frame.seq, "seq");
+    const size = 1 + varintLength(frame.key) + varintLength(frame.seq) + frame.data.length;
+    const limit = this.state.welcome.limits.maxDgram;
+    if (BigInt(size) > limit) {
+      const reason = `a ${size}-byte datagram is above the server's max_dgram ${limit} (spec 11.4)`;
+      throw new EncodeError("invalid_value", reason);
+    }
+  }
+
+  /**
+   * Takes back the opening frame of `stream` before it leaves, so the stream never opens and takes no
+   * ID: the frames {@link send} held on it are dropped with it, and {@link send} refuses it from then
+   * on (spec 6.1). Returns whether it took the frame back: true while the frame is queued, false once
+   * it has left or was taken back, once the session has ended, which dropped it, and for a handle this
+   * session did not hand out.
+   */
+  withdraw(stream: StreamHandle): boolean {
+    if (this.state.kind !== "established" || !this.owns(stream) || stream.phase.kind !== "queued") return false;
+    stream.phase = { kind: "withdrawn" };
+    this.queuedLanes.delete(stream);
+    this.waiting--;
     return true;
   }
 
@@ -447,8 +809,8 @@ export class ClientSession {
    * frame as well, and left out when it has no UTF-8 form. CLOSE goes ahead of every frame still
    * queued to send, behind only a PING or PONG already queued, all three of the first priority class
    * (spec 6.6). The frames still queued are dropped, with the frames received in the same message
-   * that the driver has not handed on yet; the `ended` output names in `unsent` each stream whose
-   * opening frame was dropped, lowest first. A `code` that is not a {@link CloseCode} is sent as INTERNAL.
+   * that the driver has not handed on yet; a client stream whose opening frame is dropped keeps no
+   * ID. A `code` that is not a {@link CloseCode} is sent as INTERNAL.
    */
   close(code: CloseCode = CloseCode.NORMAL, msg?: string, now: number = this.now): void {
     if (this.state.kind === "ended") return;
@@ -501,14 +863,13 @@ export class ClientSession {
     }
     if (state.kind !== "established") return;
     if (frame.type === "EXTENSION") return;
-    const onControl = stream === CONTROL_STREAM;
-    if (onControl ? NOT_ON_CONTROL.has(frame.type) : CONTROL_ONLY.has(frame.type)) {
-      return this.close(CloseCode.PROTOCOL_ERROR);
-    }
+    if (stream !== CONTROL_STREAM && runsTheSession(frame.type)) return this.close(CloseCode.PROTOCOL_ERROR);
     if (!serverFrameAllowed(state.granted, frame)) return this.close(CloseCode.PROTOCOL_ERROR);
-    if (!onControl) {
-      if (stream % 2 === 0 && stream > this.lastOpened) return this.close(CloseCode.PROTOCOL_ERROR);
-      this.outputs.push({ kind: "frame", stream, frame });
+    const on = this.arrivedOn(stream, frame);
+    if (on === undefined) return this.close(CloseCode.PROTOCOL_ERROR);
+    if (on === "closed") return;
+    if (on !== "control") {
+      this.outputs.push({ kind: "frame", stream, frame, on });
       return;
     }
     switch (frame.type) {
@@ -522,8 +883,63 @@ export class ClientSession {
       case "REJECT":
         return this.close(CloseCode.PROTOCOL_ERROR);
       default:
-        this.outputs.push({ kind: "frame", stream, frame });
+        this.outputs.push({ kind: "frame", stream, frame, on });
     }
+  }
+
+  /**
+   * The kind of stream `frame` arrived on, once the receive table admits it there (spec 5.6, 6.1,
+   * 9.2), or nothing when the server may not send it there. A non-opening frame on a call stream no
+   * longer open is `closed`, to be ignored whatever its type (spec 6.1); the callee's RESULT or
+   * ERROR ends a client call.
+   */
+  private arrivedOn(stream: number, frame: Frame): StreamKind | "closed" | undefined {
+    const kind = this.kindOf(stream);
+    if (kind === "new") return this.serverOpened(stream, frame);
+    if (kind === "closed") return isOpening(frame) ? undefined : "closed";
+    if (kind === undefined || !receivable(frame, kind)) return undefined;
+    const call = this.openCalls.get(stream);
+    if (call === undefined) return kind;
+    switch (onFrame(call, frame.type, call.local === "caller" ? "callee" : "caller")) {
+      case "refused":
+        return undefined;
+      case "accepted":
+        if (complete(call)) this.openCalls.delete(stream);
+        return kind;
+      default:
+        return "closed";
+    }
+  }
+
+  /**
+   * The kind of stream `stream` is as a frame arrives: `new` for an odd ID above every one the
+   * server opened, nothing for an even ID above every one the client opened, and `closed` for a
+   * call stream at or below its initiator's highest ID that is not open (spec 6.1).
+   */
+  private kindOf(stream: number): StreamKind | "new" | "closed" | undefined {
+    if (stream === CONTROL_STREAM) return "control";
+    const own = stream % 2 === 0;
+    if (stream > (own ? this.lastOpened : this.lastServerOpened)) return own ? undefined : "new";
+    if ((own ? this.clientLanes : this.serverLanes).has(stream)) return own ? "client_lane" : "server_lane";
+    if (!this.openCalls.has(stream)) return "closed";
+    return own ? "client_call" : "server_call";
+  }
+
+  /**
+   * Records the server stream `stream` that `frame` opens, and returns its kind; or returns nothing
+   * for a frame that opens no stream, or a LANE_OPEN whose lane is outside 1 to 16 or already open
+   * (spec 6.1, 9.2).
+   */
+  private serverOpened(stream: number, frame: Frame): StreamKind | undefined {
+    if (frame.type === "CALL") {
+      this.lastServerOpened = stream;
+      this.openCalls.set(stream, opened(frame.shape, "callee"));
+      return "server_call";
+    }
+    if (frame.type !== "LANE_OPEN" || !laneFree(frame.lane, this.serverLanes.values())) return undefined;
+    this.lastServerOpened = stream;
+    this.serverLanes.set(stream, frame.lane);
+    return "server_lane";
   }
 
   private welcomed(welcome: Welcome): void {
@@ -568,37 +984,101 @@ export class ClientSession {
     }
   }
 
-  private queue(stream: number, frame: Frame, now: number, opens: number | undefined): void {
+  /**
+   * `frame` as raw bytes, once the session is established and the frame fits what the server reads,
+   * at `now`.
+   *
+   * @throws {@link EncodeError} as {@link send} does for the frame.
+   */
+  private checked(frame: Frame, now: number): RawFrame {
     if (this.state.kind !== "established") throw new EncodeError("invalid_value", "the session is not established");
     const raw = toRawFrame(frame);
     refuseLargeHeader(raw);
+    refuseLargeFrame(raw, this.state.peerMaxFrame);
     this.now = now;
-    this.transmit(stream, frame, raw, opens);
-  }
-
-  private transmit(stream: number, frame: Frame, raw: RawFrame = toRawFrame(frame), opens?: number): void {
-    const peerMaxFrame = this.state.kind === "established" ? this.state.peerMaxFrame : MAX_FRAME_FLOOR;
-    const messages = encodeMessages([{ stream, frame: raw }], peerMaxFrame);
-    const behind = opens === undefined ? this.unopened.get(stream) : undefined;
-    const priority = opens !== undefined || behind !== undefined ? OPENING_PRIORITY : priorityOf(frame.type);
-    if (opens !== undefined) this.unopened.set(opens, { withdrawn: false });
-    for (const data of messages) {
-      if (priority === 1) {
-        this.urgent.push({ kind: "transmit", data });
-        continue;
-      }
-      this.transmits[priority].push({ output: { kind: "transmit", data }, opens, behind });
-    }
-    if (this.state.kind === "established") this.state.pingAt = this.now + this.state.hb;
+    return raw;
   }
 
   /**
-   * Whether `stream` is a client stream whose opening frame {@link withdraw} took back while no later
-   * stream has opened: {@link open} queued every ID below `nextStream`, one above `lastOpened` has not
-   * left, and one no longer in `unopened` was taken back.
+   * Where a frame {@link send} queues on `stream` goes: a stream number, or the frames held on a
+   * client stream whose opening frame has not left.
+   *
+   * @throws {@link EncodeError} as {@link send} does for `stream`.
    */
-  private withdrawnAbove(stream: number): boolean {
-    return stream % 2 === 0 && stream > this.lastOpened && stream < this.nextStream && !this.unopened.has(stream);
+  private streamOf(stream: number | StreamHandle): number | Held[] {
+    if (typeof stream === "number") {
+      checkStreamId(stream);
+      if (stream % 2 === 0 && stream !== CONTROL_STREAM) {
+        throw new EncodeError("invalid_value", `client stream ${stream} is sent on through its handle`);
+      }
+      return stream;
+    }
+    if (!this.owns(stream)) throw new EncodeError("invalid_value", "the stream is not one this session opened");
+    switch (stream.phase.kind) {
+      case "queued":
+        return stream.phase.held;
+      case "opened":
+        return stream.phase.id;
+      case "withdrawn":
+        throw new EncodeError("invalid_value", "the stream was withdrawn before it opened");
+    }
+  }
+
+  /**
+   * What the client sends on stream 0 or server stream `stream` by the stream table: on an open
+   * server call, the callee's frames, which {@link sentOn} then checks against the call; on a server
+   * lane nothing, as a lane's peer (spec 9.2); and nothing on a server stream that is no open call
+   * or lane, finished, skipped or not opened yet, which the server would ignore (spec 6.1).
+   */
+  private sendsOn(stream: number): Sends {
+    if (stream === CONTROL_STREAM) return ON_CONTROL;
+    return this.openCalls.has(stream) ? AS_CALLEE : ON_SERVER_LANE;
+  }
+
+  /** Whether `stream` is a handle {@link open} of this session returned. */
+  private owns(stream: StreamHandle): stream is OwnStream {
+    return stream instanceof OwnStream && stream.session === this;
+  }
+
+  /**
+   * Opens `stream` as its opening frame leaves: takes the next even ID and queues `held`, the frames
+   * sent on it meanwhile, each in its class, on that ID. Returns the ID.
+   */
+  private openStream(stream: OwnStream, held: readonly Held[]): number {
+    const id = this.lastOpened + 2;
+    this.lastOpened = id;
+    this.waiting--;
+    stream.phase = { kind: "opened", id };
+    const lane = this.queuedLanes.get(stream);
+    if (lane !== undefined) {
+      this.queuedLanes.delete(stream);
+      this.clientLanes.set(id, lane);
+    } else if (stream.call !== undefined) this.openCalls.set(id, stream.call);
+    for (const { raw, priority } of held) this.enqueue(id, raw, priority);
+    return id;
+  }
+
+  /** Queues a frame this session makes itself (HELLO, PING, PONG, CLOSE) on `stream`. */
+  private transmit(stream: number, frame: Frame, raw: RawFrame = toRawFrame(frame)): void {
+    this.enqueue(stream, raw, priorityOf(frame.type));
+    this.delayPing();
+  }
+
+  /** Queues `raw` on `stream` in class `priority`: encoded at once in the first, raw in the others. */
+  private enqueue(stream: number, raw: RawFrame, priority: Priority): void {
+    if (priority === 1) this.urgent.push(this.encoded(stream, raw));
+    else this.transmits[priority].push({ raw, stream });
+  }
+
+  /** Moves the next PING to `hb` from now, since a frame was just queued (spec 7.5). */
+  private delayPing(): void {
+    if (this.state.kind === "established") this.state.pingAt = this.now + this.state.hb;
+  }
+
+  /** `raw` on `stream` as the one WebSocket message it leaves in, under the peer's `max_frame`. */
+  private encoded(stream: number, raw: RawFrame): Transmit {
+    const peerMaxFrame = this.state.kind === "established" ? this.state.peerMaxFrame : MAX_FRAME_FLOOR;
+    return { kind: "transmit", data: encodeMessages([{ stream, frame: raw }], peerMaxFrame)[0] as Uint8Array };
   }
 
   private closeTransport(code: CloseCode, msg: string | undefined): void {
@@ -611,23 +1091,17 @@ export class ClientSession {
    * driver has not handed on and keeps the PING and PONG already queued, ahead of `close`; every
    * other ending drops those PING and PONG instead, since nothing is sent after the server's CLOSE
    * or REJECT or on a lost transport (spec 4.1), and keeps the outputs of WELCOME. Then it queues
-   * `close` when given, closes the transport unless it is lost, and queues the `ended` output,
-   * naming in `unsent` each stream whose opening frame was dropped, lowest first.
+   * `close` when given, closes the transport unless it is lost, and queues the `ended` output. A
+   * client stream whose opening frame was dropped keeps no ID.
    */
   private end(ending: Ending, close?: Close): void {
-    const unsent: number[] = [];
-    for (const priority of QUEUED_PRIORITIES) {
-      const transmits = this.transmits[priority];
-      for (let queued = transmits.shift(); queued !== undefined; queued = transmits.shift()) {
-        if (queued.opens !== undefined && this.unopened.has(queued.opens)) unsent.push(queued.opens);
-      }
-    }
+    for (const priority of QUEUED_PRIORITIES) this.transmits[priority].clear();
     if (ending.kind === "closed" && ending.by === "local") this.outputs.clear();
     else this.urgent.retain((output) => output.kind !== "transmit");
     if (close !== undefined) this.transmit(CONTROL_STREAM, close);
     if (ending.kind !== "transport_lost") this.closeTransport(ending.code, ending.msg);
     this.state = { kind: "ended" };
-    this.outputs.push({ kind: "ended", ending, ...(unsent.length === 0 ? {} : { unsent }) });
+    this.outputs.push({ kind: "ended", ending });
   }
 }
 
@@ -677,6 +1151,15 @@ function refuseLargeHeader(raw: RawFrame): void {
   if (raw.header.length > PEER_HEADER_SIZE) {
     throw new EncodeError("frame_too_large", `header of ${raw.header.length} bytes is above 16 KiB`);
   }
+}
+
+/**
+ * Whether one more client stream can be opened while `waiting` are queued and the highest opened is
+ * `lastOpened`: each takes the next even ID as it leaves, and the last of them must be at most
+ * 2^53 - 1 (spec 6.1).
+ */
+export function idSpaceLeft(lastOpened: number, waiting: number): boolean {
+  return lastOpened + 2 * (waiting + 1) <= Number.MAX_SAFE_INTEGER;
 }
 
 /** `value` as a number, clamped to 2^53 - 1: a bound that large is never the one that decides. */

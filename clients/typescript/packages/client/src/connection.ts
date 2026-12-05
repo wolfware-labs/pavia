@@ -1,14 +1,27 @@
 import { toHex } from "./bytes.js";
-import { type CallOptions, Calls, type CallSignature, type NotifyOptions, type NotifySignature } from "./calls.js";
+import {
+  type CallOptions,
+  Calls,
+  type CallSignature,
+  type Delivery,
+  type NotifyOptions,
+  type NotifySignature,
+} from "./calls.js";
 import { withServerCalls } from "./caps.js";
 import type { Codec } from "./data.js";
 import { CloseCode } from "./errors.js";
 import { Fifo } from "./fifo.js";
-import type { Frame, Welcome } from "./frames.js";
+import type { Frame, Notify, Welcome } from "./frames.js";
 import { type ClientMethodOptions, Inbound, type InboundOptions, inboundOptions } from "./inbound.js";
 import { isArrayBuffer } from "./realm.js";
-import { ClientSession, type Ending, type SessionInput, type SessionOptions } from "./session.js";
-import { CONTROL_STREAM } from "./wire.js";
+import {
+  ClientSession,
+  type Ending,
+  type SessionInput,
+  type SessionOptions,
+  type StreamHandle,
+  type StreamKind,
+} from "./session.js";
 
 /** The WebSocket subprotocol of this protocol version (spec 4.3). */
 export const SUBPROTOCOL = "pavia.1";
@@ -97,7 +110,9 @@ export function connect(url: string | URL, options: ConnectOptions = {}): Promis
  * events. A handler starts no earlier than the held events have been dispatched. When more
  * notifications wait than `maxPendingNotifyBytes` allows, or than `maxPendingNotifications`
  * allows behind a handler that has started and not settled, the session closes with
- * LIMIT_EXCEEDED.
+ * LIMIT_EXCEEDED. The session reads a whole message before its frames are handed on, so when a
+ * frame of it closes the session, the earlier frames of that message reach no call and no handler,
+ * and only CLOSE leaves, as pavia-proto's session `close` keeps only the urgent outputs.
  */
 export class Connection extends EventTarget {
   private timer: ReturnType<typeof setTimeout> | undefined;
@@ -206,13 +221,15 @@ export class Connection extends EventTarget {
    * passes, both after sending CANCEL once the CALL has left; INTERNAL for a RESULT or ERROR detail
    * that does not decode; UNAVAILABLE when the session ends first. A call that never left this
    * client rejects with `nx: true`: a signal already aborted, a metadata name outside `[a-z0-9-]`,
-   * arguments that do not encode, a session that has ended, WELCOME `max_calls` calls already open
-   * (RESOURCE_EXHAUSTED), an abort from the `frame` listener that made the call (CANCELLED; the CALL
-   * is dropped and no CANCEL sent), or a {@link close} from that listener (UNAVAILABLE).
+   * arguments that do not encode, a session that ended before the call or while it was set up
+   * (UNAVAILABLE), WELCOME `max_calls` calls already open
+   * (RESOURCE_EXHAUSTED), an abort while the call is set up or from the `frame` listener that made
+   * the call (CANCELLED; the CALL is dropped and no CANCEL sent), or a {@link close} from that
+   * listener (UNAVAILABLE).
    */
   call<R = unknown>(signature: CallSignature, args: readonly unknown[], options?: CallOptions): Promise<R> {
     const pending = this.calls.call(signature, args, options);
-    this.arm();
+    this.drain();
     return pending as Promise<R>;
   }
 
@@ -231,13 +248,11 @@ export class Connection extends EventTarget {
     this.calls.notify(signature, args, options);
   }
 
-  private open(frame: Frame): number {
-    const stream = this.session.open(frame, this.now());
-    this.drain();
-    return stream;
+  private open(frame: Frame): StreamHandle {
+    return this.session.open(frame, this.now());
   }
 
-  private send(stream: number, frame: Frame): void {
+  private send(stream: number | StreamHandle, frame: Frame): void {
     this.session.send(stream, frame, this.now());
     this.drain();
   }
@@ -270,6 +285,7 @@ export class Connection extends EventTarget {
     for (let output = this.session.pollOutput(); output !== undefined; output = this.session.pollOutput()) {
       switch (output.kind) {
         case "transmit":
+          if (output.opens !== undefined) this.calls.opened(output.opens);
           this.socket.send(output.data);
           break;
         case "close_transport":
@@ -293,11 +309,11 @@ export class Connection extends EventTarget {
           setTimeout(() => this.release(), 0);
           break;
         case "frame":
-          this.route(output.stream, output.frame);
+          this.route(output.stream, output.frame, output.on);
           break;
         case "ended":
           this.ending = output.ending;
-          this.calls.end(output.unsent);
+          this.calls.end();
           this.inbound.end();
           if (this.welcomed === undefined) this.rejectConnect(new ConnectError(output.ending));
           this.settleClosed(output.ending);
@@ -307,15 +323,37 @@ export class Connection extends EventTarget {
     }
   }
 
-  private route(stream: number, frame: Frame): void {
-    if (stream === CONTROL_STREAM) {
-      if (frame.type !== "NOTIFY") return this.emit(new CustomEvent("frame", { detail: { stream, frame } }));
-      if (this.inbound.notify(frame) === "limit_exceeded") {
-        this.session.close(CloseCode.LIMIT_EXCEEDED, "too many notifications wait for their handlers", this.now());
-      }
-      return;
+  /**
+   * Hands a frame the session admitted on a stream of kind `on` to its owner. A NOTIFY, on stream 0
+   * or a server lane, goes to the one notification queue: on WebSocket stream 0 and every lane share
+   * it, so each lane keeps its arrival order but handlers get no parallelism across lanes (spec 9.2).
+   * Any other stream-0 frame goes to `frame` events, a call stream's frame to its call, and a server
+   * LANE_OPEN, which only opens its lane, nowhere. The server sends nothing on a client lane.
+   */
+  private route(stream: number, frame: Frame, on: StreamKind): void {
+    switch (on) {
+      case "control":
+        if (frame.type === "NOTIFY") return this.notified(frame);
+        return this.emit(new CustomEvent("frame", { detail: { stream, frame } }));
+      case "server_lane":
+        if (frame.type === "NOTIFY") this.notified(frame);
+        return;
+      case "client_call":
+        return this.delivered(this.calls.receive(stream, frame));
+      case "server_call":
+        return this.delivered(this.inbound.receive(stream, frame));
+      case "client_lane":
+        return;
     }
-    const delivery = stream % 2 === 0 ? this.calls.receive(stream, frame) : this.inbound.receive(stream, frame);
+  }
+
+  private notified(frame: Notify): void {
+    if (this.inbound.notify(frame) === "limit_exceeded") {
+      this.session.close(CloseCode.LIMIT_EXCEEDED, "too many notifications wait for their handlers", this.now());
+    }
+  }
+
+  private delivered(delivery: Delivery): void {
     if (delivery === "protocol_error") this.session.close(CloseCode.PROTOCOL_ERROR, undefined, this.now());
   }
 

@@ -86,4 +86,6 @@ export {
   type SessionInput,
   type SessionOptions,
   type SessionOutput,
+  type StreamKind,
+  type StreamHandle,
 } from "./session.js";
