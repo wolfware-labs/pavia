@@ -139,7 +139,7 @@ class OwnStream implements StreamHandle {
   constructor(
     readonly session: ClientSession,
     readonly sends: Sends,
-    readonly shape: bigint | undefined,
+    readonly call: Halves | undefined,
   ) {}
 
   get id(): number | undefined {
@@ -147,11 +147,49 @@ class OwnStream implements StreamHandle {
   }
 }
 
-/** Which halves of an open call stream are still open (spec 6.3). */
+/**
+ * The state of a call stream, as pavia-proto's `CallState` keeps it: which halves are still open
+ * (spec 6.3), and whether the client cancelled it as the caller (spec 8.5).
+ */
 interface Halves {
   readonly shape: bigint;
   request: boolean;
   response: boolean;
+  cancelled: boolean;
+}
+
+/** What the session does with a frame the client sends on a call: send it, drop it, or refuse it. */
+type Verdict = "accepted" | "ignored" | "refused";
+
+/**
+ * What pavia-proto's `CallState::on_frame` does with a frame of type `type` that the client sends as
+ * `from` on `call`, and the halves it closes on `call` when it is accepted (spec 6.3, 6.4, 8.4, 8.5).
+ * A CANCEL on a call already cancelled or complete is ignored, as `cancel` in pavia-proto sends
+ * nothing then; an EXTENSION is not the call's concern. Otherwise a frame needs a call not complete
+ * and its shape: ITEM and END the sender's own half still open, RESULT and ERROR the response half
+ * still open. Its type has already passed the stream table for `from`.
+ */
+function sentOn(call: Halves, type: Frame["type"], from: "caller" | "callee"): Verdict {
+  const complete = !call.request && !call.response;
+  if (type === "CANCEL") {
+    if (complete || call.cancelled) return "ignored";
+    call.cancelled = true;
+    call.request = false;
+    return "accepted";
+  }
+  if (type === "EXTENSION") return "accepted";
+  if (complete || !inShape(type, call.shape, from)) return "refused";
+  if (type === "CREDIT") return "accepted";
+  const own = from === "caller" ? call.request : call.response;
+  if (!own) return "refused";
+  if (type === "END") {
+    if (from === "caller") call.request = false;
+    else call.response = false;
+  } else if (type === "RESULT" || type === "ERROR") {
+    call.request = false;
+    call.response = false;
+  }
+  return "accepted";
 }
 
 /** What a frame closes on its call stream: the request half, the response half, or the whole call (spec 6.3). */
@@ -313,7 +351,7 @@ function allowed(type: Frame["type"], origin: Origin): boolean {
 
 /** The halves of a call of `shape` as its CALL opens it: a request half only for shapes 2 and 3 (spec 6.3). */
 function opened(shape: bigint): Halves {
-  return { shape, request: streams(shape, "request"), response: true };
+  return { shape, request: streams(shape, "request"), response: true, cancelled: false };
 }
 
 /** Whether `half` of a call of `shape` carries ITEMs: the request half in shapes 2 and 3, the response in 1 and 3. */
@@ -401,12 +439,8 @@ const ON_SERVER_LANE: Sends = (type) => sendable(type, LANE_PEER);
 /** The highest lane number (spec 9.2). */
 const MAX_LANE = 16n;
 
-/** What the client sends on the stream `opening` opens: NOTIFY on a lane (spec 9.2), the caller's frames on a call. */
-function sendsAfter(opening: Call | LaneOpen): Sends {
-  if (opening.type === "LANE_OPEN") return ON_LANE;
-  const { shape } = opening;
-  return (type) => sendable(type, CALLER) && inShape(type, shape, "caller");
-}
+const AS_CALLER: Sends = (type) => sendable(type, CALLER);
+const AS_CALLEE: Sends = (type) => sendable(type, CALLEE);
 
 const VERSION = 1n;
 
@@ -558,10 +592,7 @@ export class ClientSession {
     for (const priority of QUEUED_PRIORITIES) {
       const transmits = this.transmits[priority];
       for (let queued = transmits.shift(); queued !== undefined; queued = transmits.shift()) {
-        if (!("opens" in queued)) {
-          this.advance(queued.stream, queued.raw.type, queued.stream % 2 === 1);
-          return this.encoded(queued.stream, queued.raw);
-        }
+        if (!("opens" in queued)) return this.encoded(queued.stream, queued.raw);
         const opens = queued.opens;
         if (opens.phase.kind !== "queued") continue;
         return { ...this.encoded(this.openStream(opens, opens.phase.held), queued.raw), opens };
@@ -620,7 +651,10 @@ export class ClientSession {
     if (!idSpaceLeft(this.lastOpened, this.waiting)) {
       throw new EncodeError("stream_id_out_of_range", "client stream IDs are used up");
     }
-    const stream = new OwnStream(this, sendsAfter(frame), frame.type === "CALL" ? frame.shape : undefined);
+    const stream =
+      frame.type === "CALL"
+        ? new OwnStream(this, AS_CALLER, opened(frame.shape))
+        : new OwnStream(this, ON_LANE, undefined);
     this.waiting++;
     this.transmits[priorityOf(frame.type)].push({ raw, opens: stream });
     this.delayPing();
@@ -651,9 +685,19 @@ export class ClientSession {
   send(stream: number | StreamHandle, frame: Frame, now: number): void {
     const raw = this.checked(frame, now);
     const target = this.streamOf(stream);
-    const sends = typeof stream !== "number" ? (stream as OwnStream).sends : this.sendsOn(stream);
+    const own = typeof stream === "number" ? undefined : (stream as OwnStream);
+    const sends = own === undefined ? this.sendsOn(stream as number) : own.sends;
     if (!sends(frame.type)) {
       throw new EncodeError("invalid_value", `the client does not send ${frame.type} on this stream (spec 5.6)`);
+    }
+    const call = own === undefined ? this.openCalls.get(stream as number) : own.call;
+    const verdict = call === undefined ? "accepted" : sentOn(call, frame.type, own === undefined ? "callee" : "caller");
+    if (verdict === "refused") {
+      throw new EncodeError("invalid_value", `the call takes no ${frame.type} from the client now (spec 6.3)`);
+    }
+    if (verdict === "ignored") return;
+    if (call !== undefined && !call.request && !call.response && typeof target === "number") {
+      this.openCalls.delete(target);
     }
     const priority = priorityOf(frame.type);
     if (typeof target === "number") this.enqueue(target, raw, priority);
@@ -808,16 +852,17 @@ export class ClientSession {
   }
 
   /**
-   * Closes what a frame of type `type`, from the callee or the caller, closes on call stream `stream`,
-   * and forgets the call once it is complete (spec 6.3).
+   * Closes what a frame of type `type` the server sent, as the callee or the caller, closes on call
+   * stream `stream`, and forgets the call once it is complete (spec 6.3); {@link sentOn} does the same
+   * for the client's frames as {@link send} queues them.
    */
   private advance(stream: number, type: number, byCallee: boolean): void {
     const halves = this.openCalls.get(stream);
     if (halves === undefined) return;
     const closing = closes(type, byCallee, halves.shape);
-    if (closing === "request") halves.request = false;
-    if (closing === "response") halves.response = false;
-    if (closing === "call" || !halves.request && !halves.response) this.openCalls.delete(stream);
+    if (closing === "request" || closing === "call") halves.request = false;
+    if (closing === "response" || closing === "call") halves.response = false;
+    if (!halves.request && !halves.response) this.openCalls.delete(stream);
   }
 
   /** Whether the server may open lane `lane`: from 1 to 16 and not open yet (spec 9.2). */
@@ -910,17 +955,14 @@ export class ClientSession {
   }
 
   /**
-   * What the client sends on stream 0 or server stream `stream`: on an open server call, the
-   * callee's frames its shape allows (spec 6.3); on a server lane nothing, as a lane's peer (spec
-   * 9.2); and nothing on a server stream that is no open call or lane, finished, skipped or not
-   * opened yet, which the server would ignore (spec 6.1).
+   * What the client sends on stream 0 or server stream `stream` by the stream table: on an open
+   * server call, the callee's frames, which {@link sentOn} then checks against the call; on a server
+   * lane nothing, as a lane's peer (spec 9.2); and nothing on a server stream that is no open call
+   * or lane, finished, skipped or not opened yet, which the server would ignore (spec 6.1).
    */
   private sendsOn(stream: number): Sends {
     if (stream === CONTROL_STREAM) return ON_CONTROL;
-    const call = this.openCalls.get(stream);
-    if (call === undefined) return ON_SERVER_LANE;
-    const { shape } = call;
-    return (type) => sendable(type, CALLEE) && inShape(type, shape, "callee");
+    return this.openCalls.has(stream) ? AS_CALLEE : ON_SERVER_LANE;
   }
 
   /** Whether `stream` is a handle {@link open} of this session returned. */
@@ -937,8 +979,8 @@ export class ClientSession {
     this.lastOpened = id;
     this.waiting--;
     stream.phase = { kind: "opened", id };
-    if (stream.shape === undefined) this.clientLanes.add(id);
-    else this.openCalls.set(id, opened(stream.shape));
+    if (stream.call === undefined) this.clientLanes.add(id);
+    else this.openCalls.set(id, stream.call);
     for (const { raw, priority } of held) this.enqueue(id, raw, priority);
     return id;
   }

@@ -462,10 +462,10 @@ describe("client session", () => {
       const left = opened(session, BIDI);
       const call = session.open(BIDI, 21);
       const lane = session.open(LANE_OPEN, 21);
+      session.send(left, ITEM, 21);
       session.send(left, CANCEL, 21);
       session.send(0, NOTIFY, 21);
       session.send(call, ITEM, 21);
-      session.send(left, ITEM, 21);
       session.send(0, { type: "DATAGRAM", key: 1n, seq: 1n, data: new Uint8Array(0) }, 21);
       end(session);
       const out = drain(session);
@@ -636,58 +636,77 @@ describe("client session", () => {
     expect(drain(session)).toEqual([]);
   });
 
-  it("sends on each stream only the frames the client may send there once established (spec 5.6, 6.2, 6.3)", () => {
+  it("sends on each stream only the frames the client may send there now (spec 5.6, 6.2, 6.3)", () => {
     const caps = ["server-calls", "streams"];
     const control = "PING AUTH_REFRESH ACK NOTIFY SUBSCRIBE UNSUBSCRIBE DATAGRAM DGRAM_BIND EXTENSION";
-    const serving = (opening: Frame) => (session: ClientSession) => {
+    const END: Frame = { type: "END" };
+    const serving = (opening: Frame, ...sent: Frame[]) => (session: ClientSession) => {
       session.handleInput({ kind: "message", data: message(opening, 3) }, 20);
-      drain(session);
+      for (const frame of sent) session.send(3, frame, 20);
       return 3;
     };
-    const finished = (session: ClientSession) => {
-      serving(CALL)(session);
-      session.send(3, RESULT, 20);
-      drain(session);
-      return 3;
-    };
-    const servers: [string, (session: ClientSession) => number, string][] = [
+    const shaped = (shape: bigint) => ({ ...CALL, shape }) as Frame;
+    const servers: [string, (session: ClientSession) => number, string, string?][] = [
       ["stream 0", () => 0, control],
       ["server unary call 3", serving(CALL), "RESULT ERROR EXTENSION"],
-      ["server server-stream call 3", serving({ ...CALL, shape: 1n } as Frame), "ITEM END ERROR EXTENSION"],
-      ["server client-stream call 3", serving({ ...CALL, shape: 2n } as Frame), "RESULT ERROR CREDIT EXTENSION"],
+      ["server server-stream call 3", serving(shaped(1n)), "ITEM END ERROR EXTENSION"],
+      ["server client-stream call 3", serving(shaped(2n)), "RESULT ERROR CREDIT EXTENSION"],
       ["server bidirectional call 3", serving(BIDI), "ITEM END ERROR CREDIT EXTENSION"],
-      ["finished server call 3", finished, ""],
+      ["server server-stream call 3 after its END", serving(shaped(1n), END), ""],
+      ["server bidirectional call 3 after its END", serving(BIDI, END), "CREDIT EXTENSION"],
+      ["finished server call 3", serving(CALL, RESULT), ""],
       ["server stream 3 never opened", () => 3, ""],
     ];
-    const own: [string, Frame, string][] = [
-      ["unary call", CALL, "CANCEL EXTENSION"],
-      ["server-stream call", { ...CALL, shape: 1n } as Frame, "CANCEL CREDIT EXTENSION"],
-      ["client-stream call", { ...CALL, shape: 2n } as Frame, "CANCEL ITEM END EXTENSION"],
-      ["bidirectional call", BIDI, "CANCEL ITEM END CREDIT EXTENSION"],
-      ["call of a shape spec 8.1 does not define", { ...CALL, shape: 4n } as Frame, "CANCEL EXTENSION"],
-      ["lane", LANE_OPEN, "NOTIFY EXTENSION"],
+    const own: [string, Frame, Frame[], string, string?][] = [
+      ["unary call", CALL, [], "CANCEL EXTENSION"],
+      ["server-stream call", shaped(1n), [], "CANCEL CREDIT EXTENSION"],
+      ["client-stream call", shaped(2n), [], "CANCEL ITEM END EXTENSION"],
+      ["bidirectional call", BIDI, [], "CANCEL ITEM END CREDIT EXTENSION"],
+      ["call of a shape spec 8.1 does not define", shaped(4n), [], "CANCEL EXTENSION"],
+      ["lane", LANE_OPEN, [], "NOTIFY EXTENSION"],
+      ["client-stream call after its END", shaped(2n), [END], "CANCEL EXTENSION"],
+      ["bidirectional call after its END", BIDI, [END], "CANCEL CREDIT EXTENSION"],
+      ["bidirectional call after its CANCEL", BIDI, [CANCEL], "CREDIT EXTENSION", "CANCEL"],
     ];
-    const rows: [string, (session: ClientSession) => number | StreamHandle, string][] = [
+    const finishedOwn = (opening: Frame, last: Frame) => (session: ClientSession) => {
+      const call = opened(session, opening);
+      session.handleInput({ kind: "message", data: message(last, 2) }, 20);
+      return call;
+    };
+    const rows: [string, (session: ClientSession) => number | StreamHandle, string, string?][] = [
       ...servers,
-      ...own.flatMap(([kind, opening, allowed]): [string, (session: ClientSession) => StreamHandle, string][] => [
-        [`${kind} (left)`, (session) => opened(session, opening), allowed],
-        [`${kind} (queued)`, (session) => session.open(opening, 20), allowed],
-      ]),
+      ...own.flatMap(([kind, opening, sent, allowed, ignored]) => {
+        const after = (call: StreamHandle, session: ClientSession) => {
+          for (const frame of sent) session.send(call, frame, 20);
+          return call;
+        };
+        return [
+          [`${kind} (left)`, (session: ClientSession) => after(opened(session, opening), session), allowed, ignored],
+          [`${kind} (queued)`, (session: ClientSession) => after(session.open(opening, 20), session), allowed, ignored],
+        ] as [string, (session: ClientSession) => StreamHandle, string, string?][];
+      }),
+      ["finished unary call (left)", finishedOwn(CALL, RESULT), "EXTENSION", "CANCEL"],
+      ["finished server-stream call (left)", finishedOwn(shaped(1n), END), "EXTENSION", "CANCEL"],
     ];
-    for (const [kind, prepare, allowed] of rows) {
-      const session = established({ caps }, grant(caps));
-      const stream = prepare(session);
+    const count = (session: ClientSession, type: Frame["type"]) =>
+      typesOnStreams(drain(session)).filter(([, sentType]) => sentType === type).length;
+    for (const [kind, prepare, allowed, ignored = ""] of rows) {
       const verdicts = EVERY_FRAME.map((frame) => {
+        const twin = established({ caps }, grant(caps));
+        prepare(twin);
+        const before = count(twin, frame.type);
+        const session = established({ caps }, grant(caps));
+        const stream = prepare(session);
         try {
           session.send(stream, frame, 20);
-          return `${frame.type} sent`;
         } catch (error) {
           return `${frame.type} ${(error as { kind?: string }).kind ?? String(error)}`;
         }
+        return `${frame.type} ${count(session, frame.type) > before ? "sent" : "ignored"}`;
       });
-      const verdict = (type: Frame["type"]) => (allowed.split(" ").includes(type) ? "sent" : "invalid_value");
-      const expected = EVERY_FRAME.map(({ type }) => `${type} ${verdict(type)}`);
-      expect(verdicts, kind).toEqual(expected);
+      const verdict = (type: Frame["type"]) =>
+        allowed.split(" ").includes(type) ? "sent" : ignored.split(" ").includes(type) ? "ignored" : "invalid_value";
+      expect(verdicts, kind).toEqual(EVERY_FRAME.map(({ type }) => `${type} ${verdict(type)}`));
     }
   });
 
@@ -1017,11 +1036,11 @@ describe("client session", () => {
     const empty = new Uint8Array(0);
     const table: [number, number | "left" | "open", Frame][] = [
       [1, 0, { type: "PING", data: empty }],
+      [2, "left", { type: "END" } as Frame],
       [2, "left", CANCEL],
       [2, "left", { type: "CREDIT", credit: 65_536n }],
       [2, 3, RESULT],
       [2, 5, ERROR],
-      [2, "left", { type: "END" } as Frame],
       [2, 0, { type: "ACK", ack: new Map([[1n, 1n]]) }],
       [3, 0, NOTIFY],
       [3, 0, { type: "AUTH_REFRESH", rid: 1n, auth: { scheme: "bearer", token: "t" } }],
