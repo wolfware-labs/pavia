@@ -11,6 +11,7 @@ import {
   type Close,
   decodeFrame,
   type Frame,
+  FrameType,
   type Hello,
   type LaneOpen,
   type Limits,
@@ -84,13 +85,14 @@ export type Ending =
     }
   | { readonly kind: "transport_lost"; readonly code?: number | undefined };
 
-/** What the driver must do, in the order {@link ClientSession.pollOutput} returns it. */
 /**
  * The kind of stream a received frame arrived on: stream 0, a call or a lane the client opened, or a
- * call or a lane the server opened, its opening frame included (spec 6.1, 9.2).
+ * call or a lane the server opened, its opening frame included (spec 6.1, 9.2). No frame is handed
+ * on as `client_lane`: the server sends nothing on a lane the client opened (spec 9.2).
  */
 export type StreamKind = "control" | "client_call" | "client_lane" | "server_call" | "server_lane";
 
+/** What the driver must do, in the order {@link ClientSession.pollOutput} returns it. */
 export type SessionOutput =
   | {
       readonly kind: "transmit";
@@ -137,12 +139,34 @@ class OwnStream implements StreamHandle {
   constructor(
     readonly session: ClientSession,
     readonly sends: Sends,
-    readonly lane: boolean,
+    readonly shape: bigint | undefined,
   ) {}
 
   get id(): number | undefined {
     return this.phase.kind === "opened" ? this.phase.id : undefined;
   }
+}
+
+/** Which halves of an open call stream are still open (spec 6.3). */
+interface Halves {
+  request: boolean;
+  response: boolean;
+}
+
+/** What a frame closes on its call stream: the request half, the response half, or the whole call (spec 6.3). */
+type Closes = "request" | "response" | "call" | undefined;
+
+/**
+ * What a frame of type `type` closes, sent by the callee or the caller: RESULT and ERROR complete
+ * the call, a callee's END closes the response half, a caller's END or CANCEL the request half
+ * (spec 6.3).
+ */
+function closes(type: number, byCallee: boolean): Closes {
+  if (byCallee) {
+    if (type === FrameType.RESULT || type === FrameType.ERROR) return "call";
+    return type === FrameType.END ? "response" : undefined;
+  }
+  return type === FrameType.END || type === FrameType.CANCEL ? "request" : undefined;
 }
 
 /**
@@ -283,6 +307,11 @@ function allowed(type: Frame["type"], origin: Origin): boolean {
     case "EXTENSION":
       return origin.stream !== "lane" || origin.from === "opener";
   }
+}
+
+/** The halves of a call of `shape` as its CALL opens it: a request half only for shapes 2 and 3 (spec 6.3). */
+function opened(shape: bigint): Halves {
+  return { request: shape === 2n || shape === 3n, response: true };
 }
 
 /** Whether `frame` opens a call or lane stream, so that only {@link ClientSession.open} sends it (spec 6.1). */
@@ -434,6 +463,12 @@ export class ClientSession {
    * PROTOCOL_ERROR, and a lane stays open as long as the transport, so no entry is dropped (spec 9.2).
    */
   private readonly serverLanes = new Map<number, bigint>();
+  /**
+   * The call streams open now, client and server, with their open halves: each opens with its
+   * CALL, whose shape says whether a request half follows, and stays open until the frames sent
+   * and received on it complete it (spec 6.1, 6.3).
+   */
+  private readonly openCalls = new Map<number, Halves>();
   /** The client streams opened with LANE_OPEN, on which the server sends nothing (spec 9.2). */
   private readonly clientLanes = new Set<number>();
   private readonly hello: Hello;
@@ -504,7 +539,10 @@ export class ClientSession {
     for (const priority of QUEUED_PRIORITIES) {
       const transmits = this.transmits[priority];
       for (let queued = transmits.shift(); queued !== undefined; queued = transmits.shift()) {
-        if (!("opens" in queued)) return this.encoded(queued.stream, queued.raw);
+        if (!("opens" in queued)) {
+          this.advance(queued.stream, closes(queued.raw.type, queued.stream % 2 === 1));
+          return this.encoded(queued.stream, queued.raw);
+        }
         const opens = queued.opens;
         if (opens.phase.kind !== "queued") continue;
         return { ...this.encoded(this.openStream(opens, opens.phase.held), queued.raw), opens };
@@ -563,7 +601,7 @@ export class ClientSession {
     if (!idSpaceLeft(this.lastOpened, this.waiting)) {
       throw new EncodeError("stream_id_out_of_range", "client stream IDs are used up");
     }
-    const stream = new OwnStream(this, sendsAfter(frame), frame.type === "LANE_OPEN");
+    const stream = new OwnStream(this, sendsAfter(frame), frame.type === "CALL" ? frame.shape : undefined);
     this.waiting++;
     this.transmits[priorityOf(frame.type)].push({ raw, opens: stream });
     this.delayPing();
@@ -682,8 +720,10 @@ export class ClientSession {
     }
     if (state.kind !== "established") return;
     if (frame.type === "EXTENSION") return;
+    if (!serverFrameAllowed(state.granted, frame)) return this.close(CloseCode.PROTOCOL_ERROR);
     const on = this.arrivedOn(stream, frame);
-    if (on === undefined || !serverFrameAllowed(state.granted, frame)) return this.close(CloseCode.PROTOCOL_ERROR);
+    if (on === undefined) return this.close(CloseCode.PROTOCOL_ERROR);
+    if (on === "closed") return;
     if (on !== "control") {
       this.outputs.push({ kind: "frame", stream, frame, on });
       return;
@@ -705,26 +745,33 @@ export class ClientSession {
 
   /**
    * The kind of stream `frame` arrived on, once the receive table admits it there (spec 5.6, 6.1,
-   * 9.2), or nothing when the server may not send it there.
+   * 9.2), or nothing when the server may not send it there. A non-opening frame on a call stream no
+   * longer open is `closed`, to be ignored whatever its type (spec 6.1); the callee's RESULT or
+   * ERROR ends a client call.
    */
-  private arrivedOn(stream: number, frame: Frame): StreamKind | undefined {
+  private arrivedOn(stream: number, frame: Exclude<Frame, { type: "EXTENSION" }>): StreamKind | "closed" | undefined {
     const kind = this.kindOf(stream);
     if (kind === "new") return this.serverOpened(stream, frame);
-    return kind !== undefined && receivable(frame, kind) ? kind : undefined;
+    if (kind === "closed") return isOpening(frame) ? undefined : "closed";
+    if (kind === undefined || !receivable(frame, kind)) return undefined;
+    if (kind === "client_call" || kind === "server_call") {
+      this.advance(stream, closes(FrameType[frame.type], kind === "client_call"));
+    }
+    return kind;
   }
 
   /**
    * The kind of stream `stream` is as a frame arrives: `new` for an odd ID above every one the
-   * server opened, and nothing for an even ID above every one the client opened (spec 6.1).
+   * server opened, nothing for an even ID above every one the client opened, and `closed` for a
+   * call stream at or below its initiator's highest ID that is not open (spec 6.1).
    */
-  private kindOf(stream: number): StreamKind | "new" | undefined {
+  private kindOf(stream: number): StreamKind | "new" | "closed" | undefined {
     if (stream === CONTROL_STREAM) return "control";
-    if (stream % 2 === 0) {
-      if (stream > this.lastOpened) return undefined;
-      return this.clientLanes.has(stream) ? "client_lane" : "client_call";
-    }
-    if (stream > this.lastServerOpened) return "new";
-    return this.serverLanes.has(stream) ? "server_lane" : "server_call";
+    const own = stream % 2 === 0;
+    if (stream > (own ? this.lastOpened : this.lastServerOpened)) return own ? undefined : "new";
+    if ((own ? this.clientLanes : this.serverLanes).has(stream)) return own ? "client_lane" : "server_lane";
+    if (!this.openCalls.has(stream)) return "closed";
+    return own ? "client_call" : "server_call";
   }
 
   /**
@@ -735,12 +782,22 @@ export class ClientSession {
   private serverOpened(stream: number, frame: Frame): StreamKind | undefined {
     if (frame.type === "CALL") {
       this.lastServerOpened = stream;
+      this.openCalls.set(stream, opened(frame.shape));
       return "server_call";
     }
     if (frame.type !== "LANE_OPEN" || !this.laneFree(frame.lane)) return undefined;
     this.lastServerOpened = stream;
     this.serverLanes.set(stream, frame.lane);
     return "server_lane";
+  }
+
+  /** Closes what `closing` names on call stream `stream`, and forgets the call once it is complete (spec 6.3). */
+  private advance(stream: number, closing: Closes): void {
+    const halves = this.openCalls.get(stream);
+    if (halves === undefined || closing === undefined) return;
+    if (closing === "request") halves.request = false;
+    if (closing === "response") halves.response = false;
+    if (closing === "call" || !halves.request && !halves.response) this.openCalls.delete(stream);
   }
 
   /** Whether the server may open lane `lane`: from 1 to 16 and not open yet (spec 9.2). */
@@ -846,7 +903,8 @@ export class ClientSession {
     this.lastOpened = id;
     this.waiting--;
     stream.phase = { kind: "opened", id };
-    if (stream.lane) this.clientLanes.add(id);
+    if (stream.shape === undefined) this.clientLanes.add(id);
+    else this.openCalls.set(id, opened(stream.shape));
     for (const { raw, priority } of held) this.enqueue(id, raw, priority);
     return id;
   }

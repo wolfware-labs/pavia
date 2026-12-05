@@ -1,8 +1,11 @@
 /**
- * Benchmarks of the session without I/O, run with `pnpm run bench`: a message of 10000 small
- * frames on a call stream opened first, read and its outputs polled, the path every
- * `connection/receive/*` bench reaches through `ClientSession.pollOutput`; and a message of 10000
- * such frames followed by 10000 PINGs, whose PONGs are polled ahead of the frames.
+ * Benchmarks of the session without I/O, run with `pnpm run bench`: a message of 10000 CREDITs
+ * on a call stream opened first, read and its outputs polled, the path every
+ * `connection/receive/*` bench reaches through `ClientSession.pollOutput`, checked after the run
+ * to have handed all of them on; the same message on a call its RESULT finished, so every frame is
+ * ignored as one on a stream no longer open (spec 6.1), checked to hand on none
+ * (`session/receive/closed`); and a message of 10000 CREDITs followed by 10000 PINGs, whose
+ * PONGs are polled ahead of the frames.
  * `session/open/burst` opens 1000 call streams with CALL and polls the CALLs out;
  * `session/open/withdrawn` opens as many and takes each CALL back with `ClientSession.withdraw`
  * before polling, as an abort before the CALL left does; `session/open/withdrawn-held` opens
@@ -40,20 +43,44 @@ function established(): ClientSession {
 
 const session = established();
 
-const ENDS = Array.from({ length: 10_000 }, () => message({ type: "END" } as Frame, 2));
-const BURST = concat(ENDS);
+const CREDITS = Array.from({ length: 10_000 }, () => message({ type: "CREDIT", credit: 1n }, 2));
+const BURST = concat(CREDITS);
 const PINGS = Array.from({ length: 10_000 }, () => message({ type: "PING", data: new Uint8Array(0) }));
-const BURST_THEN_PINGS = concat([...ENDS, ...PINGS]);
+const BURST_THEN_PINGS = concat([...CREDITS, ...PINGS]);
 const OPENED = 1_000;
 const CALL: Frame = { type: "CALL", method: "chat/confirm", shape: 0n, data: new Uint8Array([0x80]) };
 session.open(CALL, 0);
 while (session.pollOutput() !== undefined);
 
+/** Reads `data` into `target` and polls every output, returning how many frames were handed on. */
+function handedOn(target: ClientSession, data: Uint8Array): number {
+  target.handleInput({ kind: "message", data }, 1);
+  let frames = 0;
+  for (let output = target.pollOutput(); output !== undefined; output = target.pollOutput()) {
+    if (output.kind === "frame") frames++;
+  }
+  return frames;
+}
+
 test("session/receive/burst", async ({ bench }) => {
+  let frames = 0;
   await bench("session/receive/burst", () => {
-    session.handleInput({ kind: "message", data: BURST }, 1);
-    while (session.pollOutput() !== undefined);
+    frames = handedOn(session, BURST);
   }).run();
+  if (frames !== CREDITS.length) throw new Error(`${frames} frames handed on, not ${CREDITS.length}`);
+});
+
+test("session/receive/closed", async ({ bench }) => {
+  const finished = established();
+  finished.open(CALL, 0);
+  while (finished.pollOutput() !== undefined);
+  finished.handleInput({ kind: "message", data: message({ type: "RESULT", data: new Uint8Array([0xf5]) }, 2) }, 1);
+  while (finished.pollOutput() !== undefined);
+  let frames = 0;
+  await bench("session/receive/closed", () => {
+    frames = handedOn(finished, BURST);
+  }).run();
+  if (frames !== 0) throw new Error(`${frames} frames handed on a finished call, not 0`);
 });
 
 test("session/receive/burst-then-pings", async ({ bench }) => {

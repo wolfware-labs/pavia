@@ -90,8 +90,6 @@ function grant(caps: readonly string[]): Partial<Welcome> {
 
 const NOTHING = new Uint8Array(0);
 
-/** One frame of every type, the extension frame last. */
-
 function closeOf(outputs: readonly SessionOutput[]): { code: number; reason: string } | undefined {
   const close = outputs.find((o) => o.kind === "close_transport");
   return close?.kind === "close_transport" ? { code: close.code, reason: close.reason } : undefined;
@@ -709,6 +707,83 @@ describe("client session", () => {
     }
   });
 
+  it("ignores a non-opening frame on a call stream no longer open, whatever its direction (spec 6.1)", () => {
+    const caps = ["server-calls"];
+    const finishedClientCall = (session: ClientSession) => {
+      opened(session);
+      session.handleInput({ kind: "message", data: message(RESULT, 2) }, 20);
+    };
+    const finishedServerCall = (session: ClientSession) => {
+      session.handleInput({ kind: "message", data: message(CALL, 1) }, 20);
+      session.send(1, RESULT, 20);
+    };
+    const skippedServerId = (session: ClientSession) => {
+      session.handleInput({ kind: "message", data: concat([message(CALL, 1), message(CALL, 5)]) }, 20);
+    };
+    const cases: [string, (session: ClientSession) => void, Frame, number][] = [
+      ["CANCEL on finished client call 2", finishedClientCall, CANCEL, 2],
+      ["RESULT again on finished client call 2", finishedClientCall, RESULT, 2],
+      ["RESULT on finished server call 1", finishedServerCall, RESULT, 1],
+      ["CANCEL on finished server call 1", finishedServerCall, CANCEL, 1],
+      ["NOTIFY on skipped server ID 3", skippedServerId, NOTIFY, 3],
+    ];
+    for (const [name, prepare, frame, stream] of cases) {
+      const session = established({ caps }, grant(caps));
+      prepare(session);
+      expect(closeOf(drain(session)), `${name}, before`).toBeUndefined();
+      session.handleInput({ kind: "message", data: message(frame, stream) }, 20);
+      expect(drain(session), name).toEqual([]);
+      expect(session.ended, name).toBe(false);
+    }
+  });
+
+  it("keeps a call stream open until both halves close, or until RESULT or ERROR (spec 6.3)", () => {
+    const caps = ["server-calls", "streams"];
+    const END: Frame = { type: "END" };
+    const CREDIT: Frame = { type: "CREDIT", credit: 1n };
+    const receive = (session: ClientSession, frame: Frame, stream: number) => {
+      session.handleInput({ kind: "message", data: message(frame, stream) }, 20);
+      return kinds(drain(session));
+    };
+    const serverStream = established({ caps }, grant(caps));
+    opened(serverStream, { ...CALL, shape: 1n } as Frame);
+    expect([receive(serverStream, ITEM, 2), receive(serverStream, END, 2)]).toEqual([["frame"], ["frame"]]);
+    expect(receive(serverStream, CREDIT, 2), "after the callee's END").toEqual([]);
+    const bidi = established({ caps }, grant(caps));
+    const handle = opened(bidi, BIDI);
+    expect(receive(bidi, END, 2)).toEqual(["frame"]);
+    expect(receive(bidi, CREDIT, 2), "request half still open").toEqual(["frame"]);
+    bidi.send(handle, END, 20);
+    drain(bidi);
+    expect(receive(bidi, CREDIT, 2), "both halves closed").toEqual([]);
+    const cancelled = established({ caps }, grant(caps));
+    cancelled.send(opened(cancelled, BIDI), CANCEL, 20);
+    drain(cancelled);
+    expect(receive(cancelled, END, 2)).toEqual(["frame"]);
+    expect(receive(cancelled, CREDIT, 2), "CANCEL closed the request half").toEqual([]);
+    const unary = established({ caps }, grant(caps));
+    const call = opened(unary);
+    unary.send(call, CANCEL, 20);
+    drain(unary);
+    expect(receive(unary, ERROR, 2), "a cancelled call waits for its ERROR").toEqual(["frame"]);
+    expect(receive(unary, ERROR, 2)).toEqual([]);
+    const clientStream = established({ caps }, grant(caps));
+    expect(receive(clientStream, { ...CALL, shape: 2n } as Frame, 1)).toEqual(["frame"]);
+    clientStream.send(1, RESULT, 20);
+    drain(clientStream);
+    expect(receive(clientStream, ITEM, 1), "RESULT completes a call whose request half is open").toEqual([]);
+  });
+
+  it("closes with PROTOCOL_ERROR on an opening frame for a call stream no longer open (spec 6.1)", () => {
+    const caps = ["server-calls"];
+    const session = established({ caps }, grant(caps));
+    session.handleInput({ kind: "message", data: message(CALL, 1) }, 20);
+    session.send(1, RESULT, 20);
+    drain(session);
+    session.handleInput({ kind: "message", data: message(CALL, 1) }, 20);
+    expect(closeOf(drain(session))?.code).toBe(4000 + CloseCode.PROTOCOL_ERROR);
+  });
+
   it("closes with PROTOCOL_ERROR on a server opening frame at or below its highest ID, or on 2 (spec 6.1)", () => {
     const caps = ["server-calls", "lanes"];
     const sequences: [string, [Frame, number][]][] = [
@@ -1039,13 +1114,14 @@ describe("client session", () => {
 
   it("puts PONG ahead of the outputs not yet polled, and a close drops only those", () => {
     const session = withStream(established());
-    const end = { type: "END" } as Frame;
+    const credit: Frame = { type: "CREDIT", credit: 1n };
     const ping: Frame = { type: "PING", data: Uint8Array.of(1) };
-    session.handleInput({ kind: "message", data: concat([message(end, 2), message(end, 2), message(end, 2)]) }, 20);
+    const three = concat([message(credit, 2), message(credit, 2), message(credit, 2)]);
+    session.handleInput({ kind: "message", data: three }, 20);
     expect(session.pollOutput()?.kind).toBe("frame");
     session.handleInput({ kind: "message", data: message(ping) }, 21);
     expect(kinds(drain(session))).toEqual(["transmit PONG", "frame", "frame"]);
-    session.handleInput({ kind: "message", data: concat([message(end, 2), message(end, 2), message(ping)]) }, 22);
+    session.handleInput({ kind: "message", data: concat([message(credit, 2), message(credit, 2), message(ping)]) }, 22);
     expect(kinds([session.pollOutput() as SessionOutput])).toEqual(["transmit PONG"]);
     session.close(CloseCode.NORMAL, undefined, 23);
     expect(kinds(drain(session))).toEqual(["transmit CLOSE", "close_transport", "ended"]);
@@ -1053,9 +1129,9 @@ describe("client session", () => {
 
   it("polls PONG first, then the frames sent, then the frames received", () => {
     const session = withStream(established());
-    const end = { type: "END" } as Frame;
+    const credit: Frame = { type: "CREDIT", credit: 1n };
     const ping: Frame = { type: "PING", data: Uint8Array.of(1) };
-    session.handleInput({ kind: "message", data: concat([message(end, 2), message(end, 2)]) }, 20);
+    session.handleInput({ kind: "message", data: concat([message(credit, 2), message(credit, 2)]) }, 20);
     expect(session.pollOutput()?.kind).toBe("frame");
     session.send(3, RESULT, 21);
     session.handleInput({ kind: "message", data: message(ping) }, 21);
@@ -1065,9 +1141,9 @@ describe("client session", () => {
   it("answers n PINGs behind n received frames first, in order, with work linear in n", () => {
     const n = 2000;
     const session = withStream(established());
-    const end = { type: "END" } as Frame;
+    const credit: Frame = { type: "CREDIT", credit: 1n };
     const pings = Array.from({ length: n }, (_, i) => message({ type: "PING", data: Uint8Array.of(i >> 8, i & 255) }));
-    const data = concat([...Array.from({ length: n }, () => message(end, 2)), ...pings]);
+    const data = concat([...Array.from({ length: n }, () => message(credit, 2)), ...pings]);
     const splice = Array.prototype.splice;
     let moved = 0;
     const spy = vi.spyOn(Array.prototype, "splice").mockImplementation(function (this: unknown[], ...args: unknown[]) {
@@ -1091,7 +1167,7 @@ describe("client session", () => {
 
   it("polls every output of a message of 50000 frames", () => {
     const session = withStream(established());
-    const frames = Array.from({ length: 50_000 }, () => message({ type: "END" } as Frame, 2));
+    const frames = Array.from({ length: 50_000 }, () => message({ type: "CREDIT", credit: 1n }, 2));
     session.handleInput({ kind: "message", data: concat(frames) }, 20);
     expect(drain(session).length).toBe(50_000);
   }, 60_000);
