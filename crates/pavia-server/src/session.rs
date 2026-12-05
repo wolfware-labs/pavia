@@ -184,7 +184,7 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
       Some(token) = inbox.abandoned.recv() => {
         calls.outgoing.abandon(token).map(|stream| Input::Command(Command::Cancel { stream }))
       }
-      Some(yielded) = calls.yields.recv() => {
+      Some(yielded) = calls.yields.recv(), if calls.yielding() => {
         send_item(&mut session, yielded);
         None
       }
@@ -448,6 +448,22 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     )
   }
 
+  /// The sink of the call on `stream` that `handler` serves: one that reaches the session for a
+  /// server-stream handler, a closed one for any other, so a unary call holds no sender.
+  fn yields(&self, stream: u64, handler: &Handler, codec: Codec) -> Yields {
+    if handler.serves(Shape::ServerStream) {
+      Yields::new(stream, codec, self.yielding.clone())
+    } else {
+      Yields::closed(codec)
+    }
+  }
+
+  /// Whether a [`Yields`] can still send: the loop listens for items only then, so a session
+  /// with no server-stream call open polls nothing more for them.
+  fn yielding(&self) -> bool {
+    self.yields.sender_strong_count() > 1
+  }
+
   fn dispatch(&mut self, stream: u64, call: &Call, session: &Session) -> Option<Command> {
     let idempotency = session
       .negotiated()
@@ -459,7 +475,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     let (method, handler) = (name.clone(), entry.handler.clone());
     let (authorizer, principal) = (Arc::clone(&self.authorizer), Arc::clone(&self.principal));
     let context = self.context(session);
-    let yields = Yields::new(stream, codec(session), self.yielding.clone());
+    let yields = self.yields(stream, &entry.handler, codec(session));
     let task = self.running.spawn(async move {
       if authorizer.authorize(&principal, &method).await {
         handler.run(context, yields, arguments).await.map_err(Failed::Handler)

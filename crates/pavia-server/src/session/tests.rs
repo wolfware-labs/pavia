@@ -2180,11 +2180,10 @@ async fn answers_a_refused_call_cancelled_in_the_same_message_once() {
   assert_error(&next_answer(&mut socket).await, 4, 1);
 }
 
-async fn cancelled_after_it_finished(outcome: Result<Finished, Failed>) -> Command {
-  let methods = MethodRegistry::new();
+fn bare_calls(methods: &MethodRegistry<Handler>) -> Calls<'_, AllowAll> {
   let (yielding, yields) = mpsc::channel(1);
-  let mut calls = Calls {
-    methods: &methods,
+  Calls {
+    methods,
     authorizer: Arc::new(AllowAll),
     principal: Arc::new(Principal::anonymous()),
     disclosure: Disclosure {
@@ -2200,7 +2199,27 @@ async fn cancelled_after_it_finished(outcome: Result<Finished, Failed>) -> Comma
     handle: Handle::channel().0,
     yielding,
     yields,
-  };
+  }
+}
+
+#[test]
+fn hands_its_sender_only_to_a_server_stream_call_and_listens_while_one_holds_it() {
+  let methods = MethodRegistry::new();
+  let calls = bare_calls(&methods);
+  assert!(!calls.yielding());
+  let unary = calls.yields(2, &Handler::new(0, |_| async { Arg::Null }), Codec::Cbor);
+  assert!(!calls.yielding());
+  let stream = Handler::server_stream(0, |_, _, _| async { Ok(()) });
+  let streaming = calls.yields(4, &stream, Codec::Cbor);
+  assert!(calls.yielding());
+  drop(streaming);
+  assert!(!calls.yielding());
+  drop(unary);
+}
+
+async fn cancelled_after_it_finished(outcome: Result<Finished, Failed>) -> Command {
+  let methods = MethodRegistry::new();
+  let mut calls = bare_calls(&methods);
   let task = calls.running.spawn(async move { outcome });
   let running = RunningCall {
     stream: 2,
@@ -2985,25 +3004,7 @@ async fn drops_handler_notifications_the_client_does_not_declare_and_goes_on() {
 #[test]
 fn passes_a_checked_notification_on_and_checks_a_raw_one() {
   let methods = declared();
-  let (yielding, yields) = mpsc::channel(1);
-  let calls = Calls {
-    methods: &methods,
-    authorizer: Arc::new(AllowAll),
-    principal: Arc::new(Principal::anonymous()),
-    disclosure: Disclosure {
-      generic: "internal error".to_owned(),
-      disclose: false,
-    },
-    limits: DataLimits::default(),
-    running: JoinSet::new(),
-    streams: HashMap::new(),
-    tasks: HashMap::new(),
-    lane: Lane::default(),
-    outgoing: Outgoing::default(),
-    handle: Handle::channel().0,
-    yielding,
-    yields,
-  };
+  let calls = bare_calls(&methods);
   let undecodable = || Command::Notify {
     method: "ui/progress".to_owned(),
     data: Bytes::from_static(&[0xff]),
