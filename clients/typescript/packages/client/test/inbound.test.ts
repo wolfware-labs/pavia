@@ -450,14 +450,12 @@ describe("inbound calls", () => {
     expect(answered).toEqual([[StatusCode.DEADLINE_EXCEEDED, "deadline exceeded"]]);
   });
 
-  it("follows spec 6.1 on server streams", async () => {
+  it("ignores a frame with no running call and refuses a frame a callee never receives on a running one", async () => {
     const pending = deferred<boolean>();
     const { inbound } = harness(new Handlers().call(CONFIRM, () => pending.promise));
     expect(inbound.receive(3, call("chat/confirm", ["string"], ["x"]))).toBe("handled");
-    expect(inbound.receive(1, call("chat/confirm", ["string"], ["x"]))).toBe("protocol_error");
-    expect(inbound.receive(3, call("chat/confirm", ["string"], ["x"]))).toBe("protocol_error");
     expect(inbound.receive(1, { type: "CANCEL" })).toBe("ignored");
-    expect(inbound.receive(5, { type: "CANCEL" })).toBe("protocol_error");
+    expect(inbound.receive(5, { type: "CANCEL" })).toBe("ignored");
     expect(inbound.receive(3, { type: "CREDIT", credit: 10n })).toBe("ignored");
     for (const frame of [
       { type: "RESULT", data: new Uint8Array() },

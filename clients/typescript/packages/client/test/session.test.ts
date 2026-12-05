@@ -696,25 +696,51 @@ describe("client session", () => {
     expect(session.ended).toBe(false);
   });
 
-  it("closes with PROTOCOL_ERROR on each frame type the server may not send on stream 0, 2 or 3 (spec 5.6)", () => {
+  it("closes with PROTOCOL_ERROR on each frame the server may not send on stream 0, 2 or 3 (spec 5.6, 6.1)", () => {
     const caps = ["server-calls", "streams", "channels", "presence", "datagrams", "lanes"];
-    const control = "HELLO WELCOME REJECT AUTH_REFRESH ACK SUBSCRIBE UNSUBSCRIBE";
-    const onStreams = "CALL ITEM END RESULT ERROR CANCEL CREDIT NOTIFY LANE_OPEN";
-    const kinds: [number, (type: Frame["type"]) => boolean][] = [
-      [0, (type) => control.split(" ").includes(type) || onStreams.split(" ").includes(type) && type !== "NOTIFY"],
-      [2, (type) => !onStreams.split(" ").includes(type)],
-      [3, (type) => !onStreams.split(" ").includes(type)],
+    const call = "ITEM END RESULT ERROR CANCEL CREDIT";
+    const kinds: [string, number, Frame | undefined, string][] = [
+      ["stream 0", 0, undefined, "PING PONG GOAWAY AUTH_RESULT AUTH_EXPIRING REQUEST_ERROR NOTIFY SUBSCRIBED"],
+      ["client call 2", 2, undefined, `${call} NOTIFY`],
+      ["new server stream 3", 3, undefined, "CALL LANE_OPEN"],
+      ["server call 3", 3, CALL, call],
+      ["server lane 3", 3, LANE_OPEN, "NOTIFY"],
     ];
-    for (const [stream, closes] of kinds) {
+    const fromServer = "UNSUBSCRIBED PUBLICATION PRESENCE DATAGRAM DGRAM_BIND".split(" ");
+    const passing = (passes: string) => [...passes.split(" "), ...fromServer];
+    for (const [kind, stream, opening, passes] of kinds) {
       for (const frame of EVERY_FRAME.filter(({ type }) => type !== "EXTENSION")) {
         const session = withStream(established({ caps }, grant(caps)));
+        if (opening !== undefined) session.handleInput({ kind: "message", data: message(opening, stream) }, 20);
+        drain(session);
         session.handleInput({ kind: "message", data: message(frame, stream) }, 20);
         const code = closeOf(drain(session))?.code;
-        const peerClose = stream === 0 && frame.type === "CLOSE";
-        const refused = closes(frame.type) ? 4000 + CloseCode.PROTOCOL_ERROR : undefined;
-        const expected = peerClose ? 4000 + CloseCode.NORMAL : refused;
-        expect(code, `${frame.type} on stream ${stream}`).toBe(expected);
+        const allowed = stream === 0 ? passing(passes) : passes.split(" ");
+        const refused = allowed.includes(frame.type) ? undefined : 4000 + CloseCode.PROTOCOL_ERROR;
+        const expected = stream === 0 && frame.type === "CLOSE" ? 4000 + CloseCode.NORMAL : refused;
+        expect(code, `${frame.type} on ${kind}`).toBe(expected);
       }
+    }
+  });
+
+  it("closes with PROTOCOL_ERROR on a server opening frame at or below its highest ID, or on 2 (spec 6.1)", () => {
+    const caps = ["server-calls", "lanes"];
+    const sequences: [string, [Frame, number][]][] = [
+      ["LANE_OPEN on 1 after a CALL on 3", [[CALL, 3], [LANE_OPEN, 1]]],
+      ["a CALL on 3 after LANE_OPEN on 3", [[LANE_OPEN, 3], [CALL, 3]]],
+      ["LANE_OPEN on 3 after a CALL on 3", [[CALL, 3], [LANE_OPEN, 3]]],
+      ["LANE_OPEN on the client's stream 2", [[LANE_OPEN, 2]]],
+      ["a CALL on the client's stream 2", [[CALL, 2]]],
+      ["a NOTIFY on 5 above the highest, 3", [[CALL, 3], [NOTIFY, 5]]],
+    ];
+    for (const [name, frames] of sequences) {
+      const session = withStream(established({ caps }, grant(caps)));
+      const opened = frames.slice(0, -1).map(([frame, stream]) => message(frame, stream));
+      for (const data of opened) session.handleInput({ kind: "message", data }, 20);
+      expect(closeOf(drain(session)), `${name}, before`).toBeUndefined();
+      const [last, stream] = frames.at(-1) as [Frame, number];
+      session.handleInput({ kind: "message", data: message(last, stream) }, 20);
+      expect(closeOf(drain(session))?.code, name).toBe(4000 + CloseCode.PROTOCOL_ERROR);
     }
   });
 

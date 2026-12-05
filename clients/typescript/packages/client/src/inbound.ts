@@ -181,7 +181,6 @@ type Outcome = { readonly ok: true; readonly value: unknown } | { readonly ok: f
  */
 export class Inbound {
   private readonly running = new Map<number, Running>();
-  private highest = 0;
   private readonly queue = new Fifo<Queued>();
   private queuedBytes = 0;
   private lane: Lane = "idle";
@@ -211,20 +210,18 @@ export class Inbound {
   }
 
   /**
-   * Hands a frame received on server stream `stream` to its call. CALL opens a call on an ID above
-   * every earlier one; another frame on a stream at or below the highest that holds no call is
-   * ignored, and one above it breaks the protocol (spec 6.1). On a running call, CANCEL stops it,
-   * CREDIT is ignored, and any other frame breaks the protocol.
+   * Hands a frame received on server call stream `stream` to its call. The session has already
+   * kept spec 6.1's order, so CALL opens a call on a new ID and another frame names a stream the
+   * server opened: one that holds no running call any more is ignored. On a running call, CANCEL
+   * stops it, CREDIT is ignored, and any other frame breaks the protocol.
    */
   receive(stream: number, frame: Frame): Delivery {
     if (frame.type === "CALL") {
-      if (stream <= this.highest) return "protocol_error";
-      this.highest = stream;
       this.open(stream, frame);
       return "handled";
     }
     const call = this.running.get(stream);
-    if (call === undefined) return stream <= this.highest ? "ignored" : "protocol_error";
+    if (call === undefined) return "ignored";
     switch (frame.type) {
       case "CANCEL":
         this.stop(call, StatusCode.CANCELLED, "cancelled");

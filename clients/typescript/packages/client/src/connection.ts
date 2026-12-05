@@ -314,14 +314,21 @@ export class Connection extends EventTarget {
     }
   }
 
+  /**
+   * Hands a received frame on: a NOTIFY, on stream 0 or a server lane, to the one notification
+   * queue, which keeps arrival order within each lane (spec 9.2); a server LANE_OPEN, which the
+   * session has checked, to nothing; any other stream-0 frame to `frame` events; and a call
+   * stream's frame to its call.
+   */
   private route(stream: number, frame: Frame): void {
-    if (stream === CONTROL_STREAM) {
-      if (frame.type !== "NOTIFY") return this.emit(new CustomEvent("frame", { detail: { stream, frame } }));
+    if (frame.type === "NOTIFY") {
       if (this.inbound.notify(frame) === "limit_exceeded") {
         this.session.close(CloseCode.LIMIT_EXCEEDED, "too many notifications wait for their handlers", this.now());
       }
       return;
     }
+    if (frame.type === "LANE_OPEN") return;
+    if (stream === CONTROL_STREAM) return this.emit(new CustomEvent("frame", { detail: { stream, frame } }));
     const delivery = stream % 2 === 0 ? this.calls.receive(stream, frame) : this.inbound.receive(stream, frame);
     if (delivery === "protocol_error") this.session.close(CloseCode.PROTOCOL_ERROR, undefined, this.now());
   }

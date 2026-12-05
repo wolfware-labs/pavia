@@ -17,7 +17,9 @@
  * that ends it. `connection/call/withdrawn` delivers a GOAWAY whose `frame` listener makes a call
  * and aborts it before its CALL leaves, so the CALL is taken back unsent.
  * `connection/end/calls` connects with a WELCOME whose `limits.max_calls` is 1000, makes 1000 calls
- * and closes the connection, to the last of the 1000 rejections.
+ * and closes the connection, to the last of the 1000 rejections. `connection/receive/lane-notify` is
+ * `connection/receive/notify` on a server lane opened with LANE_OPEN once before the run, and checks
+ * after it that the connection is still open.
  *
  * They run from source under Vite's module runner, so the timings include its export getters (see
  * `data.bench.ts`). Use them to compare one branch with another on the same machine.
@@ -73,12 +75,13 @@ const handlers = new Handlers()
     if ((args[0] as string).length > 0) noticed();
   });
 
-async function established(): Promise<{ connection: Connection; socket: MemorySocket }> {
-  const pending = connect("ws://bench.test/rt", { WebSocket: MemorySocket, handlers });
+async function established(lanes = false): Promise<{ connection: Connection; socket: MemorySocket }> {
+  const caps = lanes ? ["lanes"] : [];
+  const pending = connect("ws://bench.test/rt", { WebSocket: MemorySocket, handlers, caps });
   const socket = MemorySocket.last as MemorySocket;
   socket.protocol = "pavia.1";
   socket.onopen?.({});
-  socket.deliver(message(welcome({ caps: ["server-calls"], hb: 600_000n, idle: 6_000_000n })));
+  socket.deliver(message(welcome({ caps: ["server-calls", ...caps], hb: 600_000n, idle: 6_000_000n })));
   const connection = await pending;
   await new Promise((resolve) => setTimeout(resolve, 1));
   return { connection, socket };
@@ -253,5 +256,18 @@ test("connection/receive/notify", async ({ bench }) => {
     socket.deliver(NOTIFY);
     await done;
   }).run();
+  void connection.close();
+});
+
+test("connection/receive/lane-notify", async ({ bench }) => {
+  const { connection, socket } = await established(true);
+  socket.deliver(message({ type: "LANE_OPEN", lane: 1n }, 1));
+  const onLane = message({ type: "NOTIFY", method: "chat/systemNotice", data: ARGS }, 1);
+  await bench("connection/receive/lane-notify", async () => {
+    const done = new Promise<void>((resolve) => (noticed = resolve));
+    socket.deliver(onLane);
+    await done;
+  }).run();
+  if (connection.closedWith !== undefined) throw new Error("the lane NOTIFY closed the connection");
   void connection.close();
 });

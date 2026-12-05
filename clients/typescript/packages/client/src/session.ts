@@ -405,10 +405,12 @@ export class ClientSession {
    * while established: an ending drops those frames, and nothing opens after it.
    */
   private waiting = 0;
+  /** The highest server stream ID opened so far, or 0 before the first (spec 6.1). */
+  private lastServerOpened = 0;
   /**
    * The lane of each stream the server opened with LANE_OPEN, on which the client sends nothing. At
-   * most {@link MAX_LANE} entries: a lane outside 1 to 16, one already open, or a second LANE_OPEN on
-   * a lane stream closes with PROTOCOL_ERROR, and a lane stays open as long as the transport (spec 9.2).
+   * most {@link MAX_LANE} entries: a lane outside 1 to 16 or one already open closes with
+   * PROTOCOL_ERROR, and a lane stays open as long as the transport, so no entry is dropped (spec 9.2).
    */
   private readonly serverLanes = new Map<number, bigint>();
   private readonly hello: Hello;
@@ -663,10 +665,7 @@ export class ClientSession {
     }
     if (!serverFrameAllowed(state.granted, frame)) return this.close(CloseCode.PROTOCOL_ERROR);
     if (!onControl) {
-      if (stream % 2 === 0 && stream > this.lastOpened) return this.close(CloseCode.PROTOCOL_ERROR);
-      if (frame.type === "LANE_OPEN" && stream % 2 === 1 && !this.serverLaneOpened(stream, frame.lane)) {
-        return this.close(CloseCode.PROTOCOL_ERROR);
-      }
+      if (!this.admitted(stream, frame)) return this.close(CloseCode.PROTOCOL_ERROR);
       this.outputs.push({ kind: "frame", stream, frame });
       return;
     }
@@ -686,13 +685,28 @@ export class ClientSession {
   }
 
   /**
-   * Records the server lane `lane` opened on `stream`, or returns false for a lane outside 1 to 16,
-   * one already open, or a stream that is already a lane (spec 9.2).
+   * Whether the server may send `frame` on call or lane stream `stream` now, recording a stream it
+   * opens (spec 6.1, 9.2). An opening frame needs an odd ID above every one the server opened, and
+   * LANE_OPEN a lane from 1 to 16 not open yet; any other frame needs an ID at or below the highest
+   * its initiator opened, and on a server stream is NOTIFY exactly when that stream is a lane.
    */
-  private serverLaneOpened(stream: number, lane: bigint): boolean {
-    if (lane < 1n || lane > MAX_LANE || this.serverLanes.has(stream)) return false;
+  private admitted(stream: number, frame: Frame): boolean {
+    const own = stream % 2 === 0;
+    if (isOpening(frame)) {
+      if (own || stream <= this.lastServerOpened) return false;
+      if (frame.type === "LANE_OPEN" && !this.laneFree(frame.lane)) return false;
+      this.lastServerOpened = stream;
+      if (frame.type === "LANE_OPEN") this.serverLanes.set(stream, frame.lane);
+      return true;
+    }
+    if (own) return stream <= this.lastOpened;
+    return stream <= this.lastServerOpened && (frame.type === "NOTIFY") === this.serverLanes.has(stream);
+  }
+
+  /** Whether the server may open lane `lane`: from 1 to 16 and not open yet (spec 9.2). */
+  private laneFree(lane: bigint): boolean {
+    if (lane < 1n || lane > MAX_LANE) return false;
     for (const open of this.serverLanes.values()) if (open === lane) return false;
-    this.serverLanes.set(stream, lane);
     return true;
   }
 
