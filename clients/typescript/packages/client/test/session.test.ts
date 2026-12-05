@@ -613,6 +613,62 @@ describe("client session", () => {
     expect(drain(session)).toEqual([]);
   });
 
+  it("refuses a stream-0 frame or an opening frame on a client or server stream (spec 5.6, 6.1)", () => {
+    const empty = new Uint8Array(0);
+    const refused: Frame[] = [
+      { type: "HELLO", versions: [1n], codecs: ["cbor"] },
+      welcome(),
+      { type: "REJECT", code: 1n, msg: "no" },
+      { type: "PING", data: empty },
+      { type: "PONG", data: empty },
+      { type: "GOAWAY", code: 1n, msg: "bye" },
+      { type: "CLOSE", code: 0n },
+      { type: "AUTH_REFRESH", rid: 1n, auth: { scheme: "bearer", token: "t" } },
+      { type: "AUTH_RESULT", rid: 1n, code: 0n },
+      { type: "ACK", ack: new Map([[1n, 1n]]) },
+      { type: "AUTH_EXPIRING", expires: 1n },
+      { type: "REQUEST_ERROR", rid: 1n, code: 1n, msg: "no" },
+      { type: "SUBSCRIBE", rid: 2n, channel: "room", data: empty },
+      { type: "SUBSCRIBED", rid: 2n, channel: "room", epoch: "e", offset: 0n, data: empty },
+      { type: "UNSUBSCRIBE", rid: 3n, channel: "room" },
+      { type: "UNSUBSCRIBED", channel: "room", form: { rid: 3n } },
+      { type: "PUBLICATION", channel: "room", offset: 0n, data: empty },
+      { type: "PRESENCE", channel: "room", kind: 0n, data: empty },
+      { type: "DATAGRAM", key: 1n, seq: 1n, data: empty },
+      { type: "DGRAM_BIND", key: 1n, name: "pos" },
+      CALL,
+      LANE_OPEN,
+    ];
+    const session = established();
+    const left = opened(session);
+    const queued = session.open(CALL, 20);
+    const targets: [string, number | StreamHandle][] = [
+      ["queued", queued],
+      ["left", left],
+      ["3", 3],
+    ];
+    for (const frame of refused) {
+      for (const [name, target] of targets) {
+        expect(encodeError(() => session.send(target, frame, 20)).kind, `${frame.type} on ${name}`).toBe(
+          "invalid_value",
+        );
+      }
+    }
+    expect(typesOnStreams(drain(session))).toEqual([[4, "CALL"]]);
+  });
+
+  it("sends a frame held on a queued CALL behind it and behind a PING queued first (spec 6.1, 6.6)", () => {
+    const session = established();
+    const stream = session.open(CALL, 20);
+    session.send(stream, { type: "CREDIT", credit: 65_536n }, 20);
+    session.send(0, { type: "PING", data: new Uint8Array(0) }, 20);
+    expect(typesOnStreams(drain(session))).toEqual([
+      [0, "PING"],
+      [2, "CALL"],
+      [2, "CREDIT"],
+    ]);
+  });
+
   it("opens a stream with CALL or LANE_OPEN only (spec 6.1)", () => {
     const session = established();
     for (const frame of [CANCEL, NOTIFY, ITEM, RESULT]) {

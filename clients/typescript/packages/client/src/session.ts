@@ -233,6 +233,11 @@ const CONTROL_ONLY: ReadonlySet<Frame["type"]> = new Set<Frame["type"]>([
   "DGRAM_BIND",
 ]);
 
+/** Whether `type` opens a call or lane stream, so that only {@link ClientSession.open} sends it (spec 6.1). */
+function isOpening(type: Frame["type"]): type is "CALL" | "LANE_OPEN" {
+  return type === "CALL" || type === "LANE_OPEN";
+}
+
 /** Frame types a client never receives on stream 0: client-to-server ones and stream frames. */
 const NOT_ON_CONTROL: ReadonlySet<Frame["type"]> = new Set<Frame["type"]>([
   "HELLO",
@@ -435,7 +440,7 @@ export class ClientSession {
    */
   open(frame: Frame, now: number): StreamHandle {
     const raw = this.checked(frame, now);
-    if (frame.type !== "CALL" && frame.type !== "LANE_OPEN") {
+    if (!isOpening(frame.type)) {
       throw new EncodeError("invalid_value", `${frame.type} does not open a stream`);
     }
     if (!idSpaceLeft(this.lastOpened, this.waiting)) {
@@ -459,12 +464,16 @@ export class ClientSession {
    * the server's `max_frame` or a header above 16 KiB (spec 5.2, 5.4.1), `stream_id_out_of_range`
    * for a number that is not a non-negative safe integer, and `invalid_value` when the session is
    * not established, for an even number other than 0, since a client stream is sent on through its
-   * handle, and for a handle this session did not hand out or whose opening frame {@link withdraw}
-   * took back (spec 6.1).
+   * handle, for a handle this session did not hand out or whose opening frame {@link withdraw}
+   * took back (spec 6.1), and for a stream-0 frame or a CALL or LANE_OPEN on any other stream
+   * (spec 5.6, 6.1).
    */
   send(stream: number | StreamHandle, frame: Frame, now: number): void {
     const raw = this.checked(frame, now);
     const target = this.streamOf(stream);
+    if (target !== CONTROL_STREAM && (CONTROL_ONLY.has(frame.type) || isOpening(frame.type))) {
+      throw new EncodeError("invalid_value", `${frame.type} is not sent on a call or lane stream`);
+    }
     const priority = priorityOf(frame.type);
     if (typeof target === "number") this.enqueue(target, raw, priority);
     else target.push({ raw, priority });
