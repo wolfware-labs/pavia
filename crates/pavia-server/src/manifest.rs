@@ -187,9 +187,9 @@ pub enum Problem {
     /// The method's shape, as the manifest names it.
     shape: &'static str,
   },
-  /// A notify method's handler is a server stream: a notification has no call to send items on,
-  /// so its handler must be unary (§9.1).
-  #[error("a notify method takes a unary handler, not a server-stream one")]
+  /// A notify method's handler is not unary: a notification has no call to stream on, so its
+  /// handler must be unary (§9.1).
+  #[error("a notify method takes a unary handler")]
   NotifyBody,
   /// The shape streams items whose type the signature does not declare.
   #[error("a {shape} call needs `{key}`")]

@@ -54,7 +54,7 @@ fn refuses_a_notify_method_whose_handler_is_a_server_stream() {
   ]);
   assert_eq!(
     problems(&methods),
-    ["server method s/poke: a notify method takes a unary handler, not a server-stream one"]
+    ["server method s/poke: a notify method takes a unary handler"]
   );
   let Err(ExportError::Signatures(errors)) = manifest("app", &methods) else {
     panic!("expected signature errors");
