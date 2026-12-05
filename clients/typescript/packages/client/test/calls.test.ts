@@ -523,13 +523,14 @@ describe("calls and their streams", () => {
     return { calls, handles, withdrawn, sentOn, left };
   }
 
-  it("finds a call by the ID its CALL left with, and nothing before it left", async () => {
+  it("finds a call by the ID its CALL left with, nothing before it left and nothing once it completed", async () => {
     const { calls, left } = host();
     const pending = calls.call(PING, []);
     expect(calls.receive(4, result(null, "unit"))).toBe("ignored");
     left(0, 4);
     expect(calls.receive(4, result(null, "unit"))).toBe("handled");
     await expect(pending).resolves.toBeNull();
+    expect(calls.receive(4, result(null, "unit"))).toBe("ignored");
   });
 
   it("rejects with nx the calls whose CALL an ending dropped, and without nx those whose CALL left", async () => {
@@ -538,6 +539,7 @@ describe("calls and their streams", () => {
     const dropped = failure(calls.call(PING, []));
     left(0, 2);
     calls.end();
+    expect(calls.receive(2, result(null, "unit"))).toBe("ignored");
     expect(await sent).toMatchObject({ code: StatusCode.UNAVAILABLE, nx: false, message: "the session ended" });
     const unsent = { code: StatusCode.UNAVAILABLE, nx: true, message: "the session ended before the CALL was sent" };
     expect(await dropped).toMatchObject(unsent);

@@ -286,6 +286,35 @@ describe("connection", () => {
     expect(ws.sentOn.at(-1)).toMatchObject({ stream: 2, frame: { type: "CALL", method: "ping" } });
   });
 
+  it("resolves a call whose options getter sends a NOTIFY", async () => {
+    const { connection, ws } = await established();
+    vi.advanceTimersByTime(0);
+    const options = {
+      get signal() {
+        connection.notify(BYE, []);
+        return undefined;
+      },
+    };
+    const pending = connection.call(PING, [], options);
+    expect(ws.sentOn.at(-1)).toMatchObject({ stream: 2, frame: { type: "CALL", method: "ping" } });
+    ws.receive({ type: "RESULT", data: encodeData("unit", {}, null, "cbor") }, 2);
+    await expect(pending).resolves.toBeNull();
+  });
+
+  it("rejects with nx a call whose options getter closes the connection", async () => {
+    const { connection, ws } = await established();
+    vi.advanceTimersByTime(0);
+    const options = {
+      get signal() {
+        void connection.close();
+        return undefined;
+      },
+    };
+    const outcome = failure(connection.call(PING, [], options));
+    expect(ws.sentOn.filter(({ stream }) => stream === 2)).toEqual([]);
+    expect(await outcome).toMatchObject({ code: StatusCode.UNAVAILABLE, nx: true });
+  });
+
   it("closes with PROTOCOL_ERROR for a RESULT on the stream of the only CALL, withdrawn unsent (6.1)", async () => {
     const { connection, ws } = await established();
     vi.advanceTimersByTime(0);

@@ -309,7 +309,10 @@ export class ClientSession {
   private readonly outputs = new Fifo<SessionOutput>();
   private now: number;
   private lastOpened = 0;
-  /** How many client streams have their opening frame queued, neither left nor withdrawn. */
+  /**
+   * How many client streams have their opening frame queued, neither left nor withdrawn. Read only
+   * while established: an ending drops those frames, and nothing opens after it.
+   */
   private waiting = 0;
   private readonly hello: Hello;
   private readonly helloFrame: RawFrame;
@@ -705,7 +708,6 @@ export class ClientSession {
    */
   private end(ending: Ending, close?: Close): void {
     for (const priority of QUEUED_PRIORITIES) this.transmits[priority].clear();
-    this.waiting = 0;
     if (ending.kind === "closed" && ending.by === "local") this.outputs.clear();
     else this.urgent.retain((output) => output.kind !== "transmit");
     if (close !== undefined) this.transmit(CONTROL_STREAM, close);

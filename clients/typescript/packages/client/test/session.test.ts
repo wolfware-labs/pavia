@@ -128,7 +128,7 @@ describe("client session", () => {
     expect(sent(drain(session))).toEqual([{ type: "PONG", data: Uint8Array.of(1, 2, 3) }]);
   });
 
-  it("sends PING after hb with nothing sent, and sending moves the next one", () => {
+  it("sends PING after hb with nothing sent, and sending or opening a stream moves the next one", () => {
     const session = established();
     session.handleInput({ kind: "timeout" }, 10 + HB - 1);
     expect(drain(session)).toEqual([]);
@@ -138,6 +138,9 @@ describe("client session", () => {
     session.send(0, NOTIFY, 10 + HB + 30);
     drain(session);
     expect(session.pollTimeout()).toBe(10 + HB + 30 + HB);
+    session.open(CALL, 10 + HB + 50);
+    drain(session);
+    expect(session.pollTimeout()).toBe(10 + HB + 50 + HB);
   });
 
   it("closes with IDLE_TIMEOUT when nothing arrives for idle, and a late message still counts", () => {
@@ -559,6 +562,7 @@ describe("client session", () => {
     );
     const at = (stream: number, type: Frame["type"]) => out.findIndex(([s, t]) => s === stream && t === type);
     expect(at(2, "CANCEL")).toBeGreaterThan(at(2, "CALL"));
+    expect(at(2, "CANCEL")).toBeLessThan(at(4, "CALL"));
     expect(at(4, "ITEM")).toBeGreaterThan(at(4, "CALL"));
     expect([cancelled.id, fed.id]).toEqual([2, 4]);
   });

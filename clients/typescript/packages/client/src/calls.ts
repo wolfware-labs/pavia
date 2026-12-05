@@ -234,14 +234,14 @@ export class Calls {
   call(signature: CallSignature, args: readonly unknown[], options: CallOptions = {}): Promise<unknown> {
     const start = this.host.now();
     return new Promise((resolve, reject) => {
+      const { signal, deadline, meta: metaInput, onTrailers } = options;
       const refuse = (code: StatusCode, message: string, cause?: unknown) => reject(refusal(code, message, cause));
       if (this.host.ended) return refuse(StatusCode.UNAVAILABLE, "the session has ended");
-      if (options.signal?.aborted) return refuse(StatusCode.CANCELLED, "the call was cancelled before it was sent");
-      const deadline = options.deadline;
+      if (signal?.aborted) return refuse(StatusCode.CANCELLED, "the call was cancelled before it was sent");
       if (deadline !== undefined && !(deadline > 0 && deadline <= Number.MAX_SAFE_INTEGER)) {
         return reject(new RangeError(`deadline ${deadline} is not a positive number of milliseconds up to 2^53 - 1`));
       }
-      const meta = metaOf(options.meta);
+      const meta = metaOf(metaInput);
       if (typeof meta === "string") return refuse(StatusCode.INVALID_ARGUMENT, meta);
       const data = this.encodeArgs(signature, args);
       if (data instanceof StatusError) return reject(data);
@@ -264,13 +264,12 @@ export class Calls {
         if (!(error instanceof EncodeError)) throw error;
         return refuse(StatusCode.INVALID_ARGUMENT, `the CALL does not encode: ${error.message}`, error);
       }
-      const signal = options.signal;
       const entry: Pending = {
         stream,
         signature,
         resolve,
         reject,
-        onTrailers: options.onTrailers,
+        onTrailers,
         signal,
         onAbort: () => this.cancel(entry, StatusCode.CANCELLED, "the call was cancelled"),
         deadlineAt: frame.deadline === undefined ? undefined : deadlineAt(start, frame.deadline),
