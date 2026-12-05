@@ -212,7 +212,8 @@ export class Connection extends EventTarget {
    * passes, both after sending CANCEL once the CALL has left; INTERNAL for a RESULT or ERROR detail
    * that does not decode; UNAVAILABLE when the session ends first. A call that never left this
    * client rejects with `nx: true`: a signal already aborted, a metadata name outside `[a-z0-9-]`,
-   * arguments that do not encode, a session that has ended, WELCOME `max_calls` calls already open
+   * arguments that do not encode, a session that ended before the call or while it was set up
+   * (UNAVAILABLE), WELCOME `max_calls` calls already open
    * (RESOURCE_EXHAUSTED), an abort while the call is set up or from the `frame` listener that made
    * the call (CANCELLED; the CALL is dropped and no CANCEL sent), or a {@link close} from that
    * listener (UNAVAILABLE).

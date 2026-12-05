@@ -315,6 +315,56 @@ describe("connection", () => {
     expect(await outcome).toMatchObject({ code: StatusCode.UNAVAILABLE, nx: true });
   });
 
+  it("rejects with UNAVAILABLE nx a call whose metadata getter closes the connection", async () => {
+    const { connection, ws } = await established();
+    vi.advanceTimersByTime(0);
+    const meta = {
+      get trace() {
+        void connection.close();
+        return "t1";
+      },
+    };
+    const outcome = failure(connection.call(PING, [], { meta }));
+    expect(ws.sentOn.filter(({ stream }) => stream === 2)).toEqual([]);
+    expect(await outcome).toMatchObject({ code: StatusCode.UNAVAILABLE, nx: true });
+  });
+
+  it("rejects with UNAVAILABLE nx a call whose argument getter closes the connection", async () => {
+    const { connection, ws } = await established();
+    vi.advanceTimersByTime(0);
+    const MOVE: CallSignature = {
+      method: "move",
+      params: [{ ref: "Point" }],
+      returns: "unit",
+      types: { Point: { struct: { fields: [{ name: "x", type: "u32" }] } } },
+    };
+    const point = {
+      get x() {
+        void connection.close();
+        return 1;
+      },
+    };
+    const outcome = failure(connection.call(MOVE, [point]));
+    expect(ws.sentOn.filter(({ stream }) => stream === 2)).toEqual([]);
+    expect(await outcome).toMatchObject({ code: StatusCode.UNAVAILABLE, nx: true });
+  });
+
+  it("withdraws unsent, CANCELLED nx, a call whose metadata getter aborts its signal", async () => {
+    const { connection, ws } = await established();
+    vi.advanceTimersByTime(0);
+    const controller = new AbortController();
+    const meta = {
+      get trace() {
+        controller.abort();
+        return "t1";
+      },
+    };
+    const outcome = failure(connection.call(PING, [], { signal: controller.signal, meta }));
+    expect(ws.sentOn.filter(({ stream }) => stream === 2)).toEqual([]);
+    expect(await outcome).toMatchObject({ code: StatusCode.CANCELLED, nx: true });
+    expect(connection.closedWith).toBeUndefined();
+  });
+
   it("closes with PROTOCOL_ERROR for a RESULT on the stream of the only CALL, withdrawn unsent (6.1)", async () => {
     const { connection, ws } = await established();
     vi.advanceTimersByTime(0);

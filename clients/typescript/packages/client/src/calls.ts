@@ -236,7 +236,6 @@ export class Calls {
     return new Promise((resolve, reject) => {
       const { signal, deadline, meta: metaInput, onTrailers } = options;
       const refuse = (code: StatusCode, message: string, cause?: unknown) => reject(refusal(code, message, cause));
-      if (this.host.ended) return refuse(StatusCode.UNAVAILABLE, "the session has ended");
       if (signal?.aborted) return refuse(StatusCode.CANCELLED, "the call was cancelled before it was sent");
       if (deadline !== undefined && !(deadline > 0 && deadline <= Number.MAX_SAFE_INTEGER)) {
         return reject(new RangeError(`deadline ${deadline} is not a positive number of milliseconds up to 2^53 - 1`));
@@ -257,6 +256,7 @@ export class Calls {
         ...(meta === undefined ? {} : { meta }),
         data,
       };
+      if (this.host.ended) return refuse(StatusCode.UNAVAILABLE, "the session has ended");
       let stream: StreamHandle;
       try {
         stream = this.host.open(frame);
