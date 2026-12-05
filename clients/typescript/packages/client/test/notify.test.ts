@@ -142,4 +142,33 @@ describe("notify", () => {
     const error = statusError(() => connection.notify(TYPING, ["lobby", 3]));
     expect([error.code, error.nx]).toEqual([StatusCode.UNAVAILABLE, true]);
   });
+
+  it("throws UNAVAILABLE nx, sending nothing, when a metadata or argument getter closes the connection", async () => {
+    const MOVED: NotifySignature = {
+      method: "chat/moved",
+      params: [{ ref: "Point" }],
+      types: { Point: { struct: { fields: [{ name: "x", type: "u32" }] } } },
+    };
+    const byMeta = await establishedQuietly();
+    const meta = {
+      get trace() {
+        void byMeta.connection.close();
+        return "t1";
+      },
+    };
+    const metaError = statusError(() => byMeta.connection.notify(MOVED, [{ x: 1 }], { meta }));
+    expect([metaError.code, metaError.nx]).toEqual([StatusCode.UNAVAILABLE, true]);
+    expect(byMeta.ws.sent.map((frame) => frame.type)).toEqual(["HELLO", "CLOSE"]);
+
+    const byArgument = await establishedQuietly();
+    const point = {
+      get x() {
+        void byArgument.connection.close();
+        return 1;
+      },
+    };
+    const argumentError = statusError(() => byArgument.connection.notify(MOVED, [point]));
+    expect([argumentError.code, argumentError.nx]).toEqual([StatusCode.UNAVAILABLE, true]);
+    expect(byArgument.ws.sent.map((frame) => frame.type)).toEqual(["HELLO", "CLOSE"]);
+  });
 });

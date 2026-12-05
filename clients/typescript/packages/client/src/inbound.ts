@@ -168,7 +168,9 @@ type Outcome = { readonly ok: true; readonly value: unknown } | { readonly ok: f
  * UTF-8 form, is sent empty, so text a refusal echoes or a handler throws never costs the code.
  *
  * Notifications on a lane run one at a time in arrival order, the next after the previous
- * handler's promise settled (spec 9.2). They wait as raw bytes and decode when their handler
+ * handler's promise settled (spec 9.2). On WebSocket stream 0 and every server lane share this one
+ * queue: each lane keeps its order, and handlers get no parallelism across lanes, which WebSocket
+ * lane streams do not give either (spec 9.2). They wait as raw bytes and decode when their handler
  * starts. The bytes waiting are bounded at all times, except that a notification arriving while
  * none waits is queued whatever its size; the count only while a handler has started and not
  * settled, so a burst a fast handler drains is not refused for its length. Failures are
@@ -181,7 +183,6 @@ type Outcome = { readonly ok: true; readonly value: unknown } | { readonly ok: f
  */
 export class Inbound {
   private readonly running = new Map<number, Running>();
-  private highest = 0;
   private readonly queue = new Fifo<Queued>();
   private queuedBytes = 0;
   private lane: Lane = "idle";
@@ -211,20 +212,18 @@ export class Inbound {
   }
 
   /**
-   * Hands a frame received on server stream `stream` to its call. CALL opens a call on an ID above
-   * every earlier one; another frame on a stream at or below the highest that holds no call is
-   * ignored, and one above it breaks the protocol (spec 6.1). On a running call, CANCEL stops it,
-   * CREDIT is ignored, and any other frame breaks the protocol.
+   * Hands a frame received on server call stream `stream` to its call. The session has already
+   * kept spec 6.1's order, so CALL opens a call on a new ID and another frame names a stream the
+   * server opened: one that holds no running call any more is ignored. On a running call, CANCEL
+   * stops it, CREDIT is ignored, and any other frame breaks the protocol.
    */
   receive(stream: number, frame: Frame): Delivery {
     if (frame.type === "CALL") {
-      if (stream <= this.highest) return "protocol_error";
-      this.highest = stream;
       this.open(stream, frame);
       return "handled";
     }
     const call = this.running.get(stream);
-    if (call === undefined) return stream <= this.highest ? "ignored" : "protocol_error";
+    if (call === undefined) return "ignored";
     switch (frame.type) {
       case "CANCEL":
         this.stop(call, StatusCode.CANCELLED, "cancelled");
@@ -236,7 +235,7 @@ export class Inbound {
     }
   }
 
-  /** Queues a NOTIFY from the control stream for its handler. */
+  /** Queues a NOTIFY from the control stream or a server lane for its handler. */
   notify(frame: Notify): NotifyDelivery {
     if (this.closed) return "ignored";
     const method = findMethod(this.options.methods, frame.method);

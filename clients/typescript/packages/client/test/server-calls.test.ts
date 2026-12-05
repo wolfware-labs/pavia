@@ -11,12 +11,15 @@ import {
   Handlers,
   StatusCode,
   StatusError,
+  type Welcome,
 } from "../src/index.js";
 import { type ChatHandlers, registerChatHandlers } from "./generated/contract.js";
 import { establishedQuietly, FakeSocket, options, socket } from "./fake-socket.js";
-import { CONTRACT, concat, message, welcome } from "./support.js";
+import { CONTRACT, concat, EVERY_FRAME, message, welcome } from "./support.js";
 
 const GRANTED = { caps: ["server-calls"] };
+const LANES = { caps: ["server-calls", "lanes"] };
+const CONFIRM_BACK: CallSignature = { method: "chat/confirm", params: ["string"], returns: "bool", types: {} };
 const REAL_IMMEDIATE = setImmediate;
 
 beforeEach(() => {
@@ -117,6 +120,87 @@ describe("server calls over a connection", () => {
     const { connection } = await establishedQuietly(GRANTED, { handlers: app().handlers });
     socket().receive({ type: "END" }, 1);
     expect(connection.closedWith).toMatchObject({ code: CloseCode.PROTOCOL_ERROR, by: "local" });
+  });
+
+  it("run the NOTIFYs of a server lane through the handlers in arrival order with stream 0 (spec 9.2)", async () => {
+    const { log, handlers } = app();
+    const { connection, ws } = await establishedQuietly(LANES, { handlers, caps: ["lanes"] });
+    const frames = vi.fn();
+    connection.addEventListener("frame", frames);
+    const sent = ws.sent.length;
+    const order = [message({ type: "LANE_OPEN", lane: 1n }, 1), message(notice("a"), 1), message(notice("b"))];
+    ws.onmessage?.({ data: concat([...order, message(notice("c"), 1)]).buffer });
+    await vi.advanceTimersByTimeAsync(0);
+    expect([log, frames.mock.calls.length, ws.sent.length, connection.closedWith]).toEqual([
+      ["notice a", "notice b", "notice c"],
+      0,
+      sent,
+      undefined,
+    ]);
+  });
+
+  it("close with LIMIT_EXCEEDED when the NOTIFYs of a server lane wait past the bound", async () => {
+    const { handlers } = app({ systemNotice: () => new Promise<void>(() => {}) });
+    const extra = { handlers, caps: ["lanes"], maxPendingNotifications: 1 };
+    const { connection, ws } = await establishedQuietly(LANES, extra);
+    ws.receive({ type: "LANE_OPEN", lane: 1n }, 1);
+    ws.receive(notice("a"), 1);
+    await vi.advanceTimersByTimeAsync(0);
+    ws.receive(notice("b"), 1);
+    expect(connection.closedWith).toBeUndefined();
+    ws.receive(notice("c"), 1);
+    expect(connection.closedWith).toMatchObject({ code: CloseCode.LIMIT_EXCEEDED, by: "local" });
+  });
+
+  it("close with PROTOCOL_ERROR on a NOTIFY on a server stream that is not a lane, or a lane not granted", async () => {
+    const cases: [string, Partial<Welcome>, [Frame, number][]][] = [
+      ["a stream the server never opened", LANES, [[notice("x"), 1]]],
+      ["a server call stream", { caps: ["server-calls", "lanes"] }, [[confirmCall("no"), 1], [notice("x"), 1]]],
+      ["a lane without lanes granted", {}, [[{ type: "LANE_OPEN", lane: 1n }, 1], [notice("x"), 1]]],
+    ];
+    for (const [name, fields, frames] of cases) {
+      const { log, handlers } = app({ confirm: () => new Promise<boolean>(() => {}) });
+      const { connection, ws } = await establishedQuietly(fields, { handlers, caps: ["lanes"] });
+      for (const [frame, stream] of frames) ws.receive(frame, stream);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(connection.closedWith, name).toMatchObject({ code: CloseCode.PROTOCOL_ERROR, by: "local" });
+      expect(log.filter((line) => line.startsWith("notice")), name).toEqual([]);
+    }
+  });
+
+  it("close with PROTOCOL_ERROR on a NOTIFY on an open client call stream, running no handler (spec 5.6)", async () => {
+    const { log, handlers } = app();
+    const { connection, ws } = await establishedQuietly(LANES, { handlers, caps: ["lanes"] });
+    const pending = connection.call(CONFIRM_BACK, ["x"]).catch(() => {});
+    await vi.advanceTimersByTimeAsync(0);
+    expect(answers(ws, 2).map(({ type }) => type)).toEqual(["CALL"]);
+    ws.receive(notice("x"), 2);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(connection.closedWith).toMatchObject({ code: CloseCode.PROTOCOL_ERROR, by: "local" });
+    expect(log).toEqual([]);
+    await pending;
+  });
+
+  it("close with PROTOCOL_ERROR on each frame a callee or a caller may not send on an open call stream", async () => {
+    const kinds: [string, number, string][] = [
+      ["client call", 2, "RESULT ERROR CREDIT"],
+      ["server call", 1, "CANCEL CREDIT"],
+    ];
+    for (const [kind, stream, passes] of kinds) {
+      for (const frame of EVERY_FRAME.filter(({ type }) => type !== "EXTENSION")) {
+        const { log, handlers } = app({ confirm: () => new Promise<boolean>(() => {}) });
+        const { connection, ws } = await establishedQuietly(LANES, { handlers, caps: ["lanes"] });
+        if (stream === 2) void connection.call(CONFIRM_BACK, ["x"]).catch(() => {});
+        else ws.receive(confirmCall("x"), 1);
+        await vi.advanceTimersByTimeAsync(0);
+        ws.receive(frame, stream);
+        await vi.advanceTimersByTimeAsync(0);
+        const expected = passes.split(" ").includes(frame.type) ? undefined : CloseCode.PROTOCOL_ERROR;
+        expect(connection.closedWith?.code, `${frame.type} on ${kind}`).toBe(expected);
+        expect(log.filter((line) => line.startsWith("notice")), `${frame.type} on ${kind}`).toEqual([]);
+        void connection.close();
+      }
+    }
   });
 
   it("start a handler for a CALL that came with WELCOME only after the held events", async () => {
@@ -261,16 +345,17 @@ describe("server calls over a connection", () => {
     expect([closes.mock.calls.length, answers(ws, 1), ws.closedWith?.code]).toEqual([1, [], 4000]);
   });
 
-  it("send the refusal of a CALL before the CLOSE a later frame of the message causes", async () => {
-    const { connection, ws } = await establishedQuietly(GRANTED, { handlers: app().handlers });
+  it("sends only CLOSE when a later frame of the message is fatal, handling none of its earlier frames", async () => {
+    const { log, handlers } = app();
+    const { connection, ws } = await establishedQuietly(GRANTED, { handlers });
     const missing = { ...confirmCall("yes"), method: "chat/missing" };
     const sent = ws.sentOn.length;
-    ws.onmessage?.({ data: concat([message(missing, 1), message({ type: "END" }, 5)]).buffer });
+    const frames = [message(missing, 1), message(confirmCall("yes"), 3), message(confirmCall("yes"), 1)];
+    ws.onmessage?.({ data: concat(frames).buffer });
     expect(connection.closedWith).toMatchObject({ code: CloseCode.PROTOCOL_ERROR, by: "local" });
-    expect(ws.sentOn.slice(sent).map(({ stream, frame }) => [stream, frame.type])).toEqual([
-      [1, "ERROR"],
-      [0, "CLOSE"],
-    ]);
+    expect(ws.sentOn.slice(sent).map(({ stream, frame }) => [stream, frame.type])).toEqual([[0, "CLOSE"]]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(log).toEqual([]);
   });
 
   it("refuse 5000 CALLs of one message with one ERROR each, in stream order, and stay open", async () => {

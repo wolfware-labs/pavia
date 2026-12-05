@@ -10,7 +10,16 @@
  * a method with no handler, to the last of the 1000 ERRORs sent back. `connection/call/unary` makes
  * an outgoing unary call, from {@link Connection.call} through its CALL sent to the RESULT
  * delivered on its stream and the promise settled. `connection/call/deadline` is the same call with
- * `deadline` set, so it also arms and clears the local deadline.
+ * `deadline` set, so it also arms and clears the local deadline. `connection/notify` sends one
+ * NOTIFY with an argument and metadata through {@link Connection.notify}, to the frame sent; it
+ * checks after the run that every notification went out. `connection/call/cancelled` aborts
+ * the call after its CALL left, so it sends CANCEL on the stream, and delivers the ERROR CANCELLED
+ * that ends it. `connection/call/withdrawn` delivers a GOAWAY whose `frame` listener makes a call
+ * and aborts it before its CALL leaves, so the CALL is taken back unsent.
+ * `connection/end/calls` connects with a WELCOME whose `limits.max_calls` is 1000, makes 1000 calls
+ * and closes the connection, to the last of the 1000 rejections. `connection/receive/lane-notify` is
+ * `connection/receive/notify` on a server lane opened with LANE_OPEN once before the run, and checks
+ * after it that the connection is still open.
  *
  * They run from source under Vite's module runner, so the timings include its export getters (see
  * `data.bench.ts`). Use them to compare one branch with another on the same machine.
@@ -24,6 +33,8 @@ import {
   type Frame,
   Handlers,
   type NotifySignature,
+  StatusCode,
+  StatusError,
   type WebSocketLike,
 } from "../src/index.js";
 import { arrayBufferOf, concat, message, welcome } from "../test/support.js";
@@ -64,12 +75,13 @@ const handlers = new Handlers()
     if ((args[0] as string).length > 0) noticed();
   });
 
-async function established(): Promise<{ connection: Connection; socket: MemorySocket }> {
-  const pending = connect("ws://bench.test/rt", { WebSocket: MemorySocket, handlers });
+async function established(lanes = false): Promise<{ connection: Connection; socket: MemorySocket }> {
+  const caps = lanes ? ["lanes"] : [];
+  const pending = connect("ws://bench.test/rt", { WebSocket: MemorySocket, handlers, caps });
   const socket = MemorySocket.last as MemorySocket;
   socket.protocol = "pavia.1";
   socket.onopen?.({});
-  socket.deliver(message(welcome({ caps: ["server-calls"], hb: 600_000n, idle: 6_000_000n })));
+  socket.deliver(message(welcome({ caps: ["server-calls", ...caps], hb: 600_000n, idle: 6_000_000n })));
   const connection = await pending;
   await new Promise((resolve) => setTimeout(resolve, 1));
   return { connection, socket };
@@ -137,6 +149,90 @@ test("connection/call/deadline", async ({ bench }) => {
   void connection.close();
 });
 
+const TYPING: NotifySignature = { method: "chat/typing", params: ["string"], types: {} };
+const TYPING_META = { "x-room": "lobby" };
+
+test("connection/notify", async ({ bench }) => {
+  const { connection } = await established();
+  let notified = 0;
+  let out = 0;
+  sent = () => void out++;
+  await bench("connection/notify", () => {
+    notified++;
+    connection.notify(TYPING, ["Ada is typing"], { meta: TYPING_META });
+  }).run();
+  sent = () => {};
+  if (notified === 0 || out !== notified) throw new Error(`${notified} notifications sent ${out} frames`);
+  void connection.close();
+});
+
+const CANCELLED: Frame = { type: "ERROR", code: 1n, msg: "cancelled", data: new Uint8Array(0) };
+
+let failed: unknown;
+
+function fail(error: unknown): void {
+  failed = error;
+}
+
+function failedWith(code: StatusCode, nx: boolean): void {
+  if (!(failed instanceof StatusError) || failed.code !== code || failed.nx !== nx) {
+    throw new Error(`the bench's calls did not fail with ${code}, nx ${nx}: ${String(failed)}`);
+  }
+}
+
+test("connection/call/cancelled", async ({ bench }) => {
+  const { connection, socket } = await established();
+  let stream = 0;
+  await bench("connection/call/cancelled", async () => {
+    const controller = new AbortController();
+    const pending = connection.call(CONFIRM, ["Delete the room?"], { signal: controller.signal }).catch(fail);
+    stream += 2;
+    controller.abort();
+    socket.deliver(message(CANCELLED, stream));
+    await pending;
+  }).run();
+  failedWith(StatusCode.CANCELLED, false);
+  void connection.close();
+});
+
+const GOAWAY = message({ type: "GOAWAY", code: 0n, msg: "" });
+
+test("connection/call/withdrawn", async ({ bench }) => {
+  const { connection, socket } = await established();
+  let pending: Promise<unknown> = Promise.resolve();
+  connection.addEventListener("frame", () => {
+    const controller = new AbortController();
+    pending = connection.call(CONFIRM, ["Delete the room?"], { signal: controller.signal }).catch(fail);
+    controller.abort();
+  });
+  await bench("connection/call/withdrawn", async () => {
+    socket.deliver(GOAWAY);
+    await pending;
+  }).run();
+  failedWith(StatusCode.CANCELLED, true);
+  void connection.close();
+});
+
+const IN_FLIGHT = 1_000;
+const WELCOME_MAX_CALLS = message(
+  welcome({ hb: 600_000n, idle: 6_000_000n, limits: { ...welcome().limits, maxCalls: BigInt(IN_FLIGHT) } }),
+);
+
+test("connection/end/calls", async ({ bench }) => {
+  await bench("connection/end/calls", async () => {
+    const connecting = connect("ws://bench.test/rt", { WebSocket: MemorySocket });
+    const socket = MemorySocket.last as MemorySocket;
+    socket.protocol = "pavia.1";
+    socket.onopen?.({});
+    socket.deliver(WELCOME_MAX_CALLS);
+    const connection = await connecting;
+    const calls = Array.from({ length: IN_FLIGHT }, () => connection.call(CONFIRM, ["Delete the room?"]).catch(fail));
+    void connection.close();
+    await Promise.all(calls);
+  }).run();
+  failedWith(StatusCode.UNAVAILABLE, false);
+});
+
 const REFUSED = 1_000;
 const MISSING: Frame = { ...CALL, method: "chat/missing" };
 
@@ -160,5 +256,18 @@ test("connection/receive/notify", async ({ bench }) => {
     socket.deliver(NOTIFY);
     await done;
   }).run();
+  void connection.close();
+});
+
+test("connection/receive/lane-notify", async ({ bench }) => {
+  const { connection, socket } = await established(true);
+  socket.deliver(message({ type: "LANE_OPEN", lane: 1n }, 1));
+  const onLane = message({ type: "NOTIFY", method: "chat/systemNotice", data: ARGS }, 1);
+  await bench("connection/receive/lane-notify", async () => {
+    const done = new Promise<void>((resolve) => (noticed = resolve));
+    socket.deliver(onLane);
+    await done;
+  }).run();
+  if (connection.closedWith !== undefined) throw new Error("the lane NOTIFY closed the connection");
   void connection.close();
 });

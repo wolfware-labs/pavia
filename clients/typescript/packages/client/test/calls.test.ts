@@ -157,7 +157,7 @@ describe("call", () => {
     }
   });
 
-  it("cancels a call whose signal aborts while the call is being set up", async () => {
+  it("withdraws a call whose signal aborts while the call is being set up, sending nothing", async () => {
     const { connection, ws } = await establishedQuietly();
     const controller = new AbortController();
     const meta = {
@@ -167,8 +167,8 @@ describe("call", () => {
       },
     };
     const cancelled = await failure(connection.call(SEND, ["a", 1], { signal: controller.signal, meta }));
-    expect([cancelled.code, cancelled.nx]).toEqual([StatusCode.CANCELLED, false]);
-    expect(callsOn(ws).map(({ frame }) => frame.type)).toEqual(["CALL", "CANCEL"]);
+    expect([cancelled.code, cancelled.nx]).toEqual([StatusCode.CANCELLED, true]);
+    expect(callsOn(ws)).toEqual([]);
   });
 
   it("clears the deadline and the abort listener once the call completes", async () => {
@@ -458,7 +458,10 @@ describe("local deadline on a fractional clock", () => {
       maxCalls: 100n,
       ended: false,
       sequenced: false,
-      open: (frame) => opened.push(frame) * 2,
+      open: (frame) => {
+        opened.push(frame);
+        return { id: undefined };
+      },
       send: () => {},
       withdraw: () => false,
       now: () => now,
@@ -482,5 +485,119 @@ describe("local deadline on a fractional clock", () => {
     void calls.call(PING, [], { deadline: Number.MAX_SAFE_INTEGER }).catch(() => {});
     expect(calls.pollTimeout()).toBeUndefined();
     expect(opened).toMatchObject([{ type: "CALL", deadline: 9007199254740991n }]);
+  });
+});
+
+describe("calls and their streams", () => {
+  interface Handle {
+    id: number | undefined;
+  }
+
+  function host(maxCalls = 100n) {
+    const handles: Handle[] = [];
+    const withdrawn: Handle[] = [];
+    const sentOn: [Handle | number, Frame][] = [];
+    const calls = new Calls({
+      codec: "cbor",
+      maxCalls,
+      ended: false,
+      sequenced: false,
+      open: () => {
+        const handle: Handle = { id: undefined };
+        handles.push(handle);
+        return handle;
+      },
+      send: (stream, frame) => void sentOn.push([stream as Handle | number, frame]),
+      withdraw: (stream) => {
+        withdrawn.push(stream as Handle);
+        return stream.id === undefined;
+      },
+      now: () => 0,
+    });
+    const left = (index: number, id: number) => {
+      const handle = handles[index] as Handle;
+      handle.id = id;
+      calls.opened(handle);
+      return handle;
+    };
+    return { calls, handles, withdrawn, sentOn, left };
+  }
+
+  it("finds a call by the ID its CALL left with, nothing before it left and nothing once it completed", async () => {
+    const { calls, left } = host();
+    const pending = calls.call(PING, []);
+    expect(calls.receive(4, result(null, "unit"))).toBe("ignored");
+    left(0, 4);
+    expect(calls.receive(4, result(null, "unit"))).toBe("handled");
+    await expect(pending).resolves.toBeNull();
+    expect(calls.receive(4, result(null, "unit"))).toBe("ignored");
+  });
+
+  it("rejects with nx the calls whose CALL an ending dropped, and without nx those whose CALL left", async () => {
+    const { calls, left } = host();
+    const sent = failure(calls.call(PING, []));
+    const dropped = failure(calls.call(PING, []));
+    left(0, 2);
+    calls.end();
+    expect(calls.receive(2, result(null, "unit"))).toBe("ignored");
+    expect(await sent).toMatchObject({ code: StatusCode.UNAVAILABLE, nx: false, message: "the session ended" });
+    const unsent = { code: StatusCode.UNAVAILABLE, nx: true, message: "the session ended before the CALL was sent" };
+    expect(await dropped).toMatchObject(unsent);
+  });
+
+  it("rejects UNAVAILABLE nx, not RESOURCE_EXHAUSTED, when a getter ends the session at max_calls", async () => {
+    const opened: Frame[] = [];
+    const state = { ended: false };
+    const calls = new Calls({
+      codec: "cbor",
+      maxCalls: 1n,
+      get ended() {
+        return state.ended;
+      },
+      sequenced: false,
+      open: (frame) => {
+        opened.push(frame);
+        return { id: undefined };
+      },
+      send: () => {},
+      withdraw: () => false,
+      now: () => 0,
+    });
+    void calls.call(PING, []).catch(() => {});
+    const meta = {
+      get trace() {
+        state.ended = true;
+        return "t1";
+      },
+    };
+    const error = await failure(calls.call(PING, [], { meta }));
+    expect([error.code, error.nx]).toEqual([StatusCode.UNAVAILABLE, true]);
+    expect(opened).toHaveLength(1);
+  });
+
+  it("withdraws a call aborted before its CALL left, sends no CANCEL and frees its max_calls place", async () => {
+    const { calls, handles, withdrawn, sentOn } = host(1n);
+    const controller = new AbortController();
+    const aborted = failure(calls.call(PING, [], { signal: controller.signal }));
+    controller.abort();
+    expect(await aborted).toMatchObject({ code: StatusCode.CANCELLED, nx: true });
+    expect([withdrawn.length, withdrawn[0] === handles[0], sentOn]).toEqual([1, true, []]);
+    void calls.call(PING, []).catch(() => {});
+    expect(handles).toHaveLength(2);
+  });
+
+  it("sends CANCEL on the stream of a call aborted after its CALL left, and keeps its place", async () => {
+    const { calls, handles, sentOn, left } = host(1n);
+    const controller = new AbortController();
+    const aborted = failure(calls.call(PING, [], { signal: controller.signal }));
+    const stream = left(0, 2);
+    controller.abort();
+    expect(await aborted).toMatchObject({ code: StatusCode.CANCELLED, nx: false });
+    expect(sentOn).toEqual([[stream, { type: "CANCEL" }]]);
+    const refused = await failure(calls.call(PING, []));
+    expect([refused.code, handles.length]).toEqual([StatusCode.RESOURCE_EXHAUSTED, 1]);
+    expect(calls.receive(2, error(1n))).toBe("handled");
+    void calls.call(PING, []).catch(() => {});
+    expect(handles).toHaveLength(2);
   });
 });

@@ -1,6 +1,6 @@
 # Pavia Wire Protocol Specification
 
-**Version:** 1 (draft 0.12; see the Changelog at the end)
+**Version:** 1 (draft 0.13; see the Changelog at the end)
 **Status:** Working draft. Nothing here is frozen until the 1.0 milestone.
 
 ---
@@ -637,7 +637,7 @@ A lane is an ordering domain for notifications. Notifications on the same lane a
 - Lane 0 is the control stream and is always available.
 - **WebTransport:** a sender opens a unidirectional stream for lane N (N ≥ 1) the first time it uses it; the first frame is `LANE_OPEN {8: N}`, followed by NOTIFY frames without a `lane` key. Lane streams stay open for the transport's lifetime and are reopened after resumption (§7.8). A FIN or reset of a lane stream is a transport loss (§7.7), as for the control stream (§6.2).
 - **WebSocket:** a sender opens a lane stream for lane N with a new stream ID (§6.1) whose first frame is `LANE_OPEN {8: N}`, followed by NOTIFY frames, exactly as on WebTransport. Lane streams are accepted for compatibility but give no independence, because TCP delivers everything in order.
-- Lane numbers are 1 to 16, a fixed protocol value; senders choose them (typically by hashing a key such as a document ID into 1 to 16). A LANE_OPEN for lane 0 or a lane above 16, or a second LANE_OPEN for a lane already open on the current transport, is a PROTOCOL_ERROR.
+- Lane numbers are 1 to 16, a fixed protocol value; senders choose them (typically by hashing a key such as a document ID into 1 to 16). Each sender has its own lanes: a lane the client opens and a lane the server opens are different lanes even when they have the same number, and each direction has up to 16 (§16). A LANE_OPEN for lane 0 or a lane above 16, or a second LANE_OPEN from the same sender for a lane it already opened on the current transport, is a PROTOCOL_ERROR. A LANE_OPEN for a number the other side opened is not.
 - Sequence numbers (§7.8) are per lane. LANE_OPEN is not sequenced; it is sent first on every lane stream, including streams reopened after resumption. The first NOTIFY on a lane has seq 1.
 - Within a lane, the receiver runs notification handlers one at a time in delivery order: a handler starts after the previous one on the same lane has completed, including its asynchronous completion. Applications that need parallelism spread notifications over lanes.
 
@@ -1270,6 +1270,9 @@ S→C  sid=0  PUBLICATION {9: "room:general", 11: 45, 12: 5}  data: {...}   ← 
 ---
 
 ## Changelog
+
+### draft 0.13
+- Lane numbers are per sender: a client lane and a server lane with the same number are different lanes, and the rule against a second LANE_OPEN applies to the lanes of the same sender (§9.2).
 
 ### draft 0.12
 - `any` is an untyped item of the CBOR data model, which generated code types as the runtime's item type, and encoding an `any` value with no JSON form when the session codec is `json` is a local error (§12.1, §12.3, §12.4).

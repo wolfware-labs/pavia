@@ -12,7 +12,7 @@ import {
   type StatusError,
 } from "../src/index.js";
 import { established, FakeSocket, options, socket } from "./fake-socket.js";
-import { CONTRACT, concat, encodeError, failure, HB, IDLE, message, welcome } from "./support.js";
+import { CONTRACT, concat, encodeError, failure, framesOnStreams, HB, IDLE, message, welcome } from "./support.js";
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -271,6 +271,100 @@ describe("connection", () => {
     expect(await outcome).toMatchObject({ code: StatusCode.CANCELLED, nx: true });
   });
 
+  it("resolves a call whose RESULT the socket delivers inside the send of its CALL", async () => {
+    class Answering extends FakeSocket {
+      override send(data: Uint8Array): void {
+        super.send(data);
+        const call = framesOnStreams(data).find(({ frame }) => frame.type === "CALL");
+        if (call === undefined) return;
+        this.receive({ type: "RESULT", data: encodeData("unit", {}, null, "cbor") }, call.stream);
+      }
+    }
+    const { connection, ws } = await established({ WebSocket: Answering });
+    vi.advanceTimersByTime(0);
+    await expect(connection.call(PING, [])).resolves.toBeNull();
+    expect(ws.sentOn.at(-1)).toMatchObject({ stream: 2, frame: { type: "CALL", method: "ping" } });
+  });
+
+  it("resolves a call whose options getter sends a NOTIFY", async () => {
+    const { connection, ws } = await established();
+    vi.advanceTimersByTime(0);
+    const options = {
+      get signal() {
+        connection.notify(BYE, []);
+        return undefined;
+      },
+    };
+    const pending = connection.call(PING, [], options);
+    expect(ws.sentOn.at(-1)).toMatchObject({ stream: 2, frame: { type: "CALL", method: "ping" } });
+    ws.receive({ type: "RESULT", data: encodeData("unit", {}, null, "cbor") }, 2);
+    await expect(pending).resolves.toBeNull();
+  });
+
+  it("rejects with nx a call whose options getter closes the connection", async () => {
+    const { connection, ws } = await established();
+    vi.advanceTimersByTime(0);
+    const options = {
+      get signal() {
+        void connection.close();
+        return undefined;
+      },
+    };
+    const outcome = failure(connection.call(PING, [], options));
+    expect(ws.sentOn.filter(({ stream }) => stream === 2)).toEqual([]);
+    expect(await outcome).toMatchObject({ code: StatusCode.UNAVAILABLE, nx: true });
+  });
+
+  it("rejects with UNAVAILABLE nx a call whose metadata getter closes the connection", async () => {
+    const { connection, ws } = await established();
+    vi.advanceTimersByTime(0);
+    const meta = {
+      get trace() {
+        void connection.close();
+        return "t1";
+      },
+    };
+    const outcome = failure(connection.call(PING, [], { meta }));
+    expect(ws.sentOn.filter(({ stream }) => stream === 2)).toEqual([]);
+    expect(await outcome).toMatchObject({ code: StatusCode.UNAVAILABLE, nx: true });
+  });
+
+  it("rejects with UNAVAILABLE nx a call whose argument getter closes the connection", async () => {
+    const { connection, ws } = await established();
+    vi.advanceTimersByTime(0);
+    const MOVE: CallSignature = {
+      method: "move",
+      params: [{ ref: "Point" }],
+      returns: "unit",
+      types: { Point: { struct: { fields: [{ name: "x", type: "u32" }] } } },
+    };
+    const point = {
+      get x() {
+        void connection.close();
+        return 1;
+      },
+    };
+    const outcome = failure(connection.call(MOVE, [point]));
+    expect(ws.sentOn.filter(({ stream }) => stream === 2)).toEqual([]);
+    expect(await outcome).toMatchObject({ code: StatusCode.UNAVAILABLE, nx: true });
+  });
+
+  it("withdraws unsent, CANCELLED nx, a call whose metadata getter aborts its signal", async () => {
+    const { connection, ws } = await established();
+    vi.advanceTimersByTime(0);
+    const controller = new AbortController();
+    const meta = {
+      get trace() {
+        controller.abort();
+        return "t1";
+      },
+    };
+    const outcome = failure(connection.call(PING, [], { signal: controller.signal, meta }));
+    expect(ws.sentOn.filter(({ stream }) => stream === 2)).toEqual([]);
+    expect(await outcome).toMatchObject({ code: StatusCode.CANCELLED, nx: true });
+    expect(connection.closedWith).toBeUndefined();
+  });
+
   it("closes with PROTOCOL_ERROR for a RESULT on the stream of the only CALL, withdrawn unsent (6.1)", async () => {
     const { connection, ws } = await established();
     vi.advanceTimersByTime(0);
@@ -312,7 +406,7 @@ describe("connection", () => {
     expect(ws.sentOn.filter(({ stream }) => stream === 2)).toEqual([]);
     expect(connection.closedWith).toBeUndefined();
     void connection.call(PING, []).catch(() => {});
-    expect(ws.sentOn.at(-1)).toMatchObject({ stream: 4, frame: { type: "CALL", method: "ping" } });
+    expect(ws.sentOn.at(-1)).toMatchObject({ stream: 2, frame: { type: "CALL", method: "ping" } });
   });
 
   it("sends CANCEL for a CALL that left before a frame listener aborts it, and rejects it without nx", async () => {
