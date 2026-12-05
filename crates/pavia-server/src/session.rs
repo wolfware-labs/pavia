@@ -67,7 +67,9 @@ type Authenticating<'a> = Pin<Box<dyn Future<Output = Result<Principal, AuthFail
 /// [`Yields`]: the session sends it as ITEM, in order, or refuses it to the
 /// handler, sending nothing, when it does not encode or is above the client's `max_frame` (§6.4,
 /// §12.3), and the call stays open. Its return ends the call with END after the last item, or with
-/// ERROR as a unary handler's error would (§8.3). A handler's
+/// ERROR as a unary handler's error would (§8.3). Items ignore the client's flow-control `window`
+/// until #89 (§6.4): a client that enforces it closes the session once a stream sends past its
+/// window, 256 KiB unless its HELLO sets one. A handler's
 /// [`StatusError`](crate::methods::StatusError) is answered as
 /// given, with its `meta`, and with its detail when the method declares an error type; otherwise the
 /// detail is dropped and logged, and ERROR carries an empty data section (§8.4). Any other failure

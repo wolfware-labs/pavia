@@ -1779,6 +1779,31 @@ fn refuses_a_matching_shape_its_handler_does_not_serve() {
       "{method}"
     );
   }
+  let in_order = [
+    (
+      "chat/both",
+      0,
+      &[0x80][..],
+      StatusCode::InvalidArgument,
+      "shape does not match the method",
+    ),
+    (
+      "chat/upload",
+      2,
+      &[0xff],
+      StatusCode::Unimplemented,
+      "the handler does not serve client_stream calls",
+    ),
+  ];
+  for (method, shape, data, code, msg) in in_order {
+    let mut call = unary_call(method, data, None);
+    call.shape = shape;
+    assert_eq!(
+      validate_call(&call, &methods, Codec::Cbor, &DataLimits::default(), false).err(),
+      Some(Refusal::new(code, msg)),
+      "{method}"
+    );
+  }
 }
 
 fn hello_with_streams() -> Vec<u8> {

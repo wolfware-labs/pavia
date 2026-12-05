@@ -77,6 +77,12 @@ fn methods() -> Arc<MethodRegistry<Handler>> {
     ("feed/deep", feed(deep)),
     ("feed/large", feed(large)),
     ("feed/forever", feed(forever)),
+    (
+      "feed/upload",
+      MethodEntry::call(Handler::new(0, |_| async { Value::Null }))
+        .with_shape(Shape::ClientStream)
+        .accepts::<u64>(),
+    ),
   ];
   for (name, entry) in entries {
     methods.register_server_method(name, entry).unwrap();
@@ -113,8 +119,12 @@ fn handshake(codec: &str, limits: &str) -> Vec<serde_json::Value> {
 }
 
 fn call(stream: u64, method: &str, codec: &str) -> serde_json::Value {
+  shaped_call(stream, method, 1, codec)
+}
+
+fn shaped_call(stream: u64, method: &str, shape: u64, codec: &str) -> serde_json::Value {
   json!({"send": {
-    "stream": stream, "type": 16, "header": format!("{{2: \"{method}\", 5: 1}}"), "data": "[]", "codec": codec,
+    "stream": stream, "type": 16, "header": format!("{{2: \"{method}\", 5: {shape}}}"), "data": "[]", "codec": codec,
   }})
 }
 
@@ -251,6 +261,28 @@ fn answers_a_cancel_after_the_first_item_with_cancelled_and_nothing_after() {
         item(2, "1", codec),
         json!({"send": {"stream": 2, "type": 21, "header": null, "data": null}}),
         error(2, "{6: 1, 7: \"cancelled\"}"),
+        nothing_more(),
+      ],
+    );
+    assert_eq!(run(codec, 100, steps), Verdict::Passed, "{codec}");
+  }
+}
+
+#[test]
+fn answers_a_client_stream_call_unimplemented_ignores_its_items_and_serves_the_next_call() {
+  for codec in ["cbor", "json"] {
+    let steps = script(
+      codec,
+      "",
+      [
+        shaped_call(2, "feed/upload", 2, codec),
+        error(2, "{6: 12, 7: \"the handler does not serve client_stream calls\", 45: true}"),
+        json!({"send": {"stream": 2, "type": 17, "header": null, "data": "1", "codec": codec}}),
+        call(4, "feed/three", codec),
+        item(4, "1", codec),
+        item(4, "2", codec),
+        item(4, "3", codec),
+        end(4),
         nothing_more(),
       ],
     );

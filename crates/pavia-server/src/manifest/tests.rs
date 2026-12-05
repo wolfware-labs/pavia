@@ -84,15 +84,24 @@ fn refuses_a_handler_that_does_not_serve_the_shape_of_its_method() {
         .accepts::<u8>()
         .yields::<u8>(),
     ),
+    (
+      "s/relay",
+      MethodEntry::call(streaming(0))
+        .with_shape(Shape::Bidirectional)
+        .accepts::<u8>()
+        .yields::<u8>(),
+    ),
   ]);
   assert_eq!(
     problems(&methods),
     [
       "server method s/both: the signature declares 1 params, the handler takes 2",
       "server method s/both: the handler does not serve unary calls",
+      "server method s/drain: the handler does not serve client_stream calls",
       "server method s/feed: the signature declares 0 params, the handler takes 1",
       "server method s/feed: the handler does not serve server_stream calls",
       "server method s/get: the handler does not serve unary calls",
+      "server method s/relay: the handler does not serve bidi calls",
     ]
   );
   let Err(ExportError::Signatures(errors)) = manifest("app", &methods) else {

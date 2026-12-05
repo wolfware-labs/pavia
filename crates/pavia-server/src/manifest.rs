@@ -181,7 +181,7 @@ pub enum Problem {
     handler: usize,
   },
   /// The handler of a server method does not serve the method's shape: a unary handler on a
-  /// server-stream method, or a server-stream handler on a unary one.
+  /// server-stream method, or a server-stream handler on a unary, client-stream or bidi one.
   #[error("the handler does not serve {shape} calls")]
   Shape {
     /// The method's shape, as the manifest names it.
@@ -237,16 +237,16 @@ fn param_count(entry: &MethodEntry<Handler>) -> Option<Problem> {
   (declared != handler).then_some(Problem::ParamCount { declared, handler })
 }
 
-/// [`Problem::Shape`] when the handler of a server method does not serve the method's shape, for the
-/// shapes a handler body exists for: unary and server stream. A client-stream or bidi method waits
-/// for its body (#86, #87), and the session answers its calls UNIMPLEMENTED meanwhile.
+/// [`Problem::Shape`] when the handler of a server method does not serve the method's shape: a
+/// unary or server-stream method whose handler has the other body, or a client-stream or bidi
+/// method whose handler is a server stream. A client-stream or bidi method with a unary handler
+/// waits for its body (#86, #87), and the session answers its calls UNIMPLEMENTED meanwhile.
 /// [`Problem::NotifyBody`] when a notify method's handler is not unary.
 fn handler_shape(entry: &MethodEntry<Handler>) -> Option<Problem> {
+  let waits_for_its_body =
+    |shape| matches!(shape, Shape::ClientStream | Shape::Bidirectional) && entry.handler.serves(Shape::Unary);
   match entry.kind {
-    Kind::Call {
-      shape: shape @ (Shape::Unary | Shape::ServerStream),
-      ..
-    } if !entry.handler.serves(shape) => Some(Problem::Shape {
+    Kind::Call { shape, .. } if !entry.handler.serves(shape) && !waits_for_its_body(shape) => Some(Problem::Shape {
       shape: manifest_shape(shape).name(),
     }),
     Kind::Notify if !entry.handler.serves(Shape::Unary) => Some(Problem::NotifyBody),
