@@ -971,6 +971,45 @@ describe("client session", () => {
     expect(typesOnStreams(drain(session))).toEqual([[5, "RESULT"]]);
   });
 
+  it("refuses to open lane 0, 17 or a lane the client holds, and reopens a withdrawn one (spec 9.2)", () => {
+    const caps = ["lanes"];
+    const lane = (number: bigint): Frame => ({ type: "LANE_OPEN", lane: number });
+    const withdrawn = (session: ClientSession) => void session.withdraw(session.open(lane(1n), 20));
+    const cases: [string, (session: ClientSession) => void, bigint, string, number][] = [
+      ["lane 0", () => undefined, 0n, "invalid_value", 0],
+      ["lane 17", () => undefined, 17n, "invalid_value", 0],
+      ["lane 1 while its LANE_OPEN is queued", (session) => void session.open(lane(1n), 20), 1n, "invalid_value", 1],
+      ["lane 1 once its LANE_OPEN left", (session) => void opened(session, lane(1n)), 1n, "invalid_value", 0],
+      ["lane 1 after its LANE_OPEN was withdrawn", withdrawn, 1n, "queued", 1],
+      ["lane 2 beside lane 1", (session) => void opened(session, lane(1n)), 2n, "queued", 1],
+      ["lane 16", () => undefined, 16n, "queued", 1],
+    ];
+    for (const [name, before, number, expected, leaving] of cases) {
+      const session = established({ caps }, grant(caps));
+      before(session);
+      let verdict = "queued";
+      try {
+        session.open(lane(number), 20);
+      } catch (error) {
+        verdict = (error as { kind?: string }).kind ?? String(error);
+      }
+      const left = typesOnStreams(drain(session)).filter(([, type]) => type === "LANE_OPEN").length;
+      expect([verdict, left], name).toEqual([expected, leaving]);
+    }
+  });
+
+  it("keeps the server's lanes and the client's apart: either opens a number the other holds (spec 9.2)", () => {
+    const caps = ["lanes"];
+    const session = established({ caps }, grant(caps));
+    opened(session, LANE_OPEN);
+    session.handleInput({ kind: "message", data: message(LANE_OPEN, 1) }, 20);
+    expect(kinds(drain(session))).toEqual(["frame"]);
+    session.handleInput({ kind: "message", data: message({ type: "LANE_OPEN", lane: 2n }, 3) }, 20);
+    expect(kinds(drain(session))).toEqual(["frame"]);
+    session.open({ type: "LANE_OPEN", lane: 2n }, 20);
+    expect(typesOnStreams(drain(session))).toEqual([[4, "LANE_OPEN"]]);
+  });
+
   it("closes with PROTOCOL_ERROR on a LANE_OPEN for lane 0 or 17, an open lane or a lane stream (spec 9.2)", () => {
     const caps = ["lanes"];
     const cases: [string, [number, bigint][]][] = [

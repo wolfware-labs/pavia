@@ -24,6 +24,10 @@
  * `session/receive/server-lanes` establishes a session with `lanes` granted and reads one message
  * that opens all 16 server lanes and carries 1000 NOTIFYs spread over them, so each LANE_OPEN goes
  * through the lane checks of spec 9.2; it checks after the run that every frame was handed on.
+ * `session/open/lanes` establishes a session with `lanes` granted, opens all 16 client lanes and
+ * polls their LANE_OPENs out, so each `open` checks its lane against those the client holds, then
+ * tries 1000 more LANE_OPENs, each for a lane already held, so each is refused with `invalid_value`
+ * after its lane is checked against all 16; it checks after the run that every one was refused.
  *
  * They run from source under Vite's module runner, so the timings include its export getters (see
  * `data.bench.ts`). Use them to compare one branch with another on the same machine.
@@ -200,4 +204,25 @@ test("session/receive/server-lanes", async ({ bench }) => {
     }
   }).run();
   if (handedOn !== 16 + OPENED) throw new Error(`${handedOn} frames handed on, not ${16 + OPENED}`);
+});
+
+test("session/open/lanes", async ({ bench }) => {
+  let refused = 0;
+  await bench("session/open/lanes", () => {
+    const lanes = new ClientSession({ caps: ["lanes"] }, 0);
+    lanes.handleInput({ kind: "open" }, 0);
+    lanes.handleInput({ kind: "message", data: message(LANES) }, 0);
+    while (lanes.pollOutput() !== undefined);
+    for (let lane = 1n; lane <= 16n; lane++) lanes.open({ type: "LANE_OPEN", lane }, 1);
+    while (lanes.pollOutput() !== undefined);
+    refused = 0;
+    for (let index = 0; index < OPENED; index++) {
+      try {
+        lanes.open({ type: "LANE_OPEN", lane: BigInt((index % 16) + 1) }, 1);
+      } catch {
+        refused++;
+      }
+    }
+  }).run();
+  if (refused !== OPENED) throw new Error(`${refused} LANE_OPENs refused, not ${OPENED}`);
 });

@@ -439,6 +439,16 @@ const ON_SERVER_LANE: Sends = (type) => sendable(type, LANE_PEER);
 /** The highest lane number (spec 9.2). */
 const MAX_LANE = 16n;
 
+/**
+ * Whether a sender may open lane `lane`: from 1 to 16 and in none of `held`, the lanes that sender
+ * already holds. Lanes count per direction, so each side's lanes are checked apart (spec 9.2).
+ */
+function laneFree(lane: bigint, ...held: Iterable<bigint>[]): boolean {
+  if (lane < 1n || lane > MAX_LANE) return false;
+  for (const lanes of held) for (const open of lanes) if (open === lane) return false;
+  return true;
+}
+
 const AS_CALLER: Sends = (type) => sendable(type, CALLER);
 const AS_CALLEE: Sends = (type) => sendable(type, CALLEE);
 
@@ -524,8 +534,14 @@ export class ClientSession {
    * and received on it complete it (spec 6.1, 6.3).
    */
   private readonly openCalls = new Map<number, Halves>();
-  /** The client streams opened with LANE_OPEN, on which the server sends nothing (spec 9.2). */
-  private readonly clientLanes = new Set<number>();
+  /**
+   * The lane of each client stream opened with LANE_OPEN, on which the server sends nothing. With
+   * {@link queuedLanes}, at most {@link MAX_LANE} entries: lanes count per direction, and
+   * {@link open} refuses a lane outside 1 to 16 or one the client holds (spec 9.2).
+   */
+  private readonly clientLanes = new Map<number, bigint>();
+  /** The lane of each LANE_OPEN {@link open} queued that has not left and was not withdrawn. */
+  private readonly queuedLanes = new Map<OwnStream, bigint>();
   private readonly hello: Hello;
   private readonly helloFrame: RawFrame;
   private readonly maxFrame: number;
@@ -642,13 +658,17 @@ export class ClientSession {
    * The session holds `frame.data` until the frame leaves or is dropped: do not change it before.
    *
    * @throws {@link EncodeError} as {@link send} does, `invalid_value` for a frame other than CALL or
-   * LANE_OPEN, and `stream_id_out_of_range` once the streams already queued would leave this one no
-   * even ID up to 2^53 - 1.
+   * LANE_OPEN and for a LANE_OPEN of a lane outside 1 to 16 or one the client holds, its LANE_OPEN
+   * queued or left and not withdrawn (spec 9.2), and `stream_id_out_of_range` once the streams
+   * already queued would leave this one no even ID up to 2^53 - 1.
    */
   open(frame: Frame, now: number): StreamHandle {
     const raw = this.checked(frame, now);
     if (!isOpening(frame)) {
       throw new EncodeError("invalid_value", `${frame.type} does not open a stream`);
+    }
+    if (frame.type === "LANE_OPEN" && !laneFree(frame.lane, this.clientLanes.values(), this.queuedLanes.values())) {
+      throw new EncodeError("invalid_value", `lane ${frame.lane} is outside 1 to 16 or already open (spec 9.2)`);
     }
     if (!idSpaceLeft(this.lastOpened, this.waiting)) {
       throw new EncodeError("stream_id_out_of_range", "client stream IDs are used up");
@@ -657,6 +677,7 @@ export class ClientSession {
       frame.type === "CALL"
         ? new OwnStream(this, AS_CALLER, opened(frame.shape, "caller"))
         : new OwnStream(this, ON_LANE, undefined);
+    if (frame.type === "LANE_OPEN") this.queuedLanes.set(stream, frame.lane);
     this.waiting++;
     this.transmits[priorityOf(frame.type)].push({ raw, opens: stream });
     this.delayPing();
@@ -717,6 +738,7 @@ export class ClientSession {
   withdraw(stream: StreamHandle): boolean {
     if (this.state.kind !== "established" || !this.owns(stream) || stream.phase.kind !== "queued") return false;
     stream.phase = { kind: "withdrawn" };
+    this.queuedLanes.delete(stream);
     this.waiting--;
     return true;
   }
@@ -854,17 +876,10 @@ export class ClientSession {
       this.openCalls.set(stream, opened(frame.shape, "callee"));
       return "server_call";
     }
-    if (frame.type !== "LANE_OPEN" || !this.laneFree(frame.lane)) return undefined;
+    if (frame.type !== "LANE_OPEN" || !laneFree(frame.lane, this.serverLanes.values())) return undefined;
     this.lastServerOpened = stream;
     this.serverLanes.set(stream, frame.lane);
     return "server_lane";
-  }
-
-  /** Whether the server may open lane `lane`: from 1 to 16 and not open yet (spec 9.2). */
-  private laneFree(lane: bigint): boolean {
-    if (lane < 1n || lane > MAX_LANE) return false;
-    for (const open of this.serverLanes.values()) if (open === lane) return false;
-    return true;
   }
 
   private welcomed(welcome: Welcome): void {
@@ -974,8 +989,11 @@ export class ClientSession {
     this.lastOpened = id;
     this.waiting--;
     stream.phase = { kind: "opened", id };
-    if (stream.call === undefined) this.clientLanes.add(id);
-    else this.openCalls.set(id, stream.call);
+    const lane = this.queuedLanes.get(stream);
+    if (lane !== undefined) {
+      this.queuedLanes.delete(stream);
+      this.clientLanes.set(id, lane);
+    } else if (stream.call !== undefined) this.openCalls.set(id, stream.call);
     for (const { raw, priority } of held) this.enqueue(id, raw, priority);
     return id;
   }
