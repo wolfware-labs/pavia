@@ -12,8 +12,8 @@ use super::{HandlerError, encode};
 /// Where a server-stream handler sends its items, made by the session for each call of a handler
 /// made with [`Handler::server_stream`](super::Handler::server_stream). Items reach the client in
 /// the order they are sent, and the call's END or ERROR follows the last one (§8.3, §8.9). Such a
-/// handler registered for a NOTIFY method has no call to stream on: every item it sends is
-/// refused with [`ItemRefused::Closed`].
+/// handler registered for a NOTIFY method has no call to stream on: the manifest export refuses
+/// it, and when it runs anyway every item it sends is refused with [`ItemRefused::Closed`].
 #[derive(Debug)]
 pub struct Yields {
   codec: Codec,

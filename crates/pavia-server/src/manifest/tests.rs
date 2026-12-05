@@ -47,6 +47,22 @@ fn call(shape: Shape) -> MethodEntry<Handler> {
 }
 
 #[test]
+fn refuses_a_notify_method_whose_handler_is_a_server_stream() {
+  let methods = server(vec![
+    ("s/poke", MethodEntry::notify(streaming(0))),
+    ("s/tap", MethodEntry::notify(handler(0))),
+  ]);
+  assert_eq!(
+    problems(&methods),
+    ["server method s/poke: a notify method takes a unary handler, not a server-stream one"]
+  );
+  let Err(ExportError::Signatures(errors)) = manifest("app", &methods) else {
+    panic!("expected signature errors");
+  };
+  assert_eq!(errors[0].problem(), &Problem::NotifyBody);
+}
+
+#[test]
 fn refuses_a_handler_that_does_not_serve_the_shape_of_its_method() {
   let methods = server(vec![
     (

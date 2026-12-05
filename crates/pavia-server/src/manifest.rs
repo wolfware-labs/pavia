@@ -187,6 +187,10 @@ pub enum Problem {
     /// The method's shape, as the manifest names it.
     shape: &'static str,
   },
+  /// A notify method's handler is a server stream: a notification has no call to send items on,
+  /// so its handler must be unary (§9.1).
+  #[error("a notify method takes a unary handler, not a server-stream one")]
+  NotifyBody,
   /// The shape streams items whose type the signature does not declare.
   #[error("a {shape} call needs `{key}`")]
   Missing {
@@ -236,6 +240,7 @@ fn param_count(entry: &MethodEntry<Handler>) -> Option<Problem> {
 /// [`Problem::Shape`] when the handler of a server method does not serve the method's shape, for the
 /// shapes a handler body exists for: unary and server stream. A client-stream or bidi method waits
 /// for its body (#86, #87), and the session answers its calls UNIMPLEMENTED meanwhile.
+/// [`Problem::NotifyBody`] when a notify method's handler is not unary.
 fn handler_shape(entry: &MethodEntry<Handler>) -> Option<Problem> {
   match entry.kind {
     Kind::Call {
@@ -244,6 +249,7 @@ fn handler_shape(entry: &MethodEntry<Handler>) -> Option<Problem> {
     } if !entry.handler.serves(shape) => Some(Problem::Shape {
       shape: manifest_shape(shape).name(),
     }),
+    Kind::Notify if !entry.handler.serves(Shape::Unary) => Some(Problem::NotifyBody),
     Kind::Call { .. } | Kind::Notify => None,
   }
 }
