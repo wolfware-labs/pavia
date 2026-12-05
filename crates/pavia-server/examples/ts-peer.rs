@@ -2,10 +2,11 @@
 //! `ts-integration` CI job): a WebSocket endpoint at `/rt` with a short heartbeat (`hb` 200 ms,
 //! `idle` 600 ms), so a session that stays open for a second has lived on PING and PONG alone.
 //!
-//! It has one server method, `peer/ask(prompt: string) -> bool`, which sends the client the
-//! notification `peer/told(text: string)` with the prompt, then calls the client method
+//! It has two server methods. `peer/ask(prompt: string) -> bool` sends the client the notification
+//! `peer/told(text: string)` with the prompt, then calls the client method
 //! `peer/confirm(prompt: string) -> bool` and answers with what the client answered (§8.8, §9.1).
-//! Nothing orders the notification against the server call on the wire.
+//! Nothing orders the notification against the server call on the wire. `peer/count(to: u64)` is a
+//! server stream: it yields the numbers from 1 to `to` as `u64` items, then ends (§8.3).
 //!
 //! It listens on `PAVIA_ADDR` (default `127.0.0.1:0`) and prints `listening ws://<addr>/rt`
 //! once it accepts connections.
@@ -19,8 +20,9 @@ use std::time::Duration;
 
 use pavia_proto::data::Value;
 use pavia_proto::session::Config as SessionConfig;
+use pavia_proto::stream::Shape;
 use pavia_server::auth::{AllowAll, Permissive};
-use pavia_server::methods::{Handler, HandlerContext, HandlerError, MethodEntry, MethodName, MethodRegistry};
+use pavia_server::methods::{Handler, HandlerContext, HandlerError, MethodEntry, MethodName, MethodRegistry, Yields};
 use pavia_server::session;
 use pavia_server::sessions::{CallOptions, Registry};
 use pavia_server::websocket::{Config, Endpoint, Transport};
@@ -48,6 +50,16 @@ async fn ask(context: HandlerContext, mut arguments: Vec<Value>) -> Result<Value
     .map_err(HandlerError::unexpected)
 }
 
+async fn count(_: HandlerContext, mut yields: Yields, arguments: Vec<Value>) -> Result<(), HandlerError> {
+  let Some(Value::Unsigned(to)) = arguments.first() else {
+    return Err(HandlerError::unexpected("peer/count takes one u64"));
+  };
+  for item in 1..=*to {
+    yields.send(Value::Unsigned(item)).await?;
+  }
+  Ok(())
+}
+
 fn methods() -> anyhow::Result<MethodRegistry<Handler>> {
   let mut methods = MethodRegistry::new();
   methods.register_server_method(
@@ -55,6 +67,13 @@ fn methods() -> anyhow::Result<MethodRegistry<Handler>> {
     MethodEntry::call(Handler::with_context(1, ask))
       .param::<String>("prompt")
       .returns::<bool>(),
+  )?;
+  methods.register_server_method(
+    "peer/count",
+    MethodEntry::call(Handler::server_stream(1, count))
+      .with_shape(Shape::ServerStream)
+      .param::<u64>("to")
+      .yields::<u64>(),
   )?;
   methods.register_client_method(
     "peer/confirm",

@@ -50,13 +50,13 @@ fn round_trips_every_name() {
 
 #[test]
 fn grants_calls_and_ignores_what_is_not_implemented() {
-  assert_eq!(IMPLEMENTED, [Capability::Calls, Capability::ServerCalls]);
+  assert_eq!(IMPLEMENTED, [Capability::Calls, Capability::ServerCalls, Capability::Streams]);
   let requests: [Option<&[&str]>; 5] = [
     None,
     Some(&[]),
     Some(&["calls", "resume"]),
     Some(&["calls", "teleport"]),
-    Some(&["streams"]),
+    Some(&["channels"]),
   ];
   for requested in requests {
     let names: Vec<_> = Caps::grant(requested).names().collect();

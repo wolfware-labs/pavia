@@ -3,7 +3,8 @@ use bytes::{Bytes, BytesMut};
 use std::time::{Duration, Instant};
 
 use super::{
-  Answer, AuthFailure, CallRefused, Command, Config, ConfigError, Ending, Input, Output, Session, State, ValidConfig,
+  Answer, AuthFailure, CallRefused, Command, Config, ConfigError, Ending, Input, ItemRefused, Output, Session, State,
+  ValidConfig,
 };
 use crate::contract::{ContractPolicy, Fingerprint};
 use crate::data::{Codec, DataLimits};
@@ -465,13 +466,16 @@ fn grants_calls_and_only_implemented_requested_capabilities() {
     Some(&[]),
     Some(&["calls", "resume"]),
     Some(&["calls", "teleport"]),
-    Some(&["streams", "channels"]),
+    Some(&["channels", "presence"]),
   ];
   for caps in requests {
     let session = hello_with_caps(caps);
     let granted = &session.negotiated().unwrap().caps;
     assert_eq!(granted.names().collect::<Vec<_>>(), ["calls"], "{caps:?}");
   }
+  let session = hello_with_caps(Some(&["streams", "channels"]));
+  let granted = &session.negotiated().unwrap().caps;
+  assert_eq!(granted.names().collect::<Vec<_>>(), ["calls", "streams"]);
 }
 
 #[test]
@@ -1266,13 +1270,7 @@ fn sends_the_default_welcome_vector() {
 }
 
 fn item(len: usize) -> Bytes {
-  message(&[(
-    2,
-    Frame::Item(Item {
-      meta: None,
-      data: Bytes::from(vec![0; len]),
-    }),
-  )])
+  message(&[(2, yielded(&vec![0; len]))])
 }
 
 #[test]
@@ -1666,10 +1664,7 @@ fn ignores_a_call_frame_on_the_control_stream() {
 }
 
 fn item_frame() -> Frame {
-  Frame::Item(Item {
-    meta: None,
-    data: Bytes::from_static(&[0xf6]),
-  })
+  yielded(&[0xf6])
 }
 
 #[test]
@@ -1898,10 +1893,7 @@ fn frees_a_streaming_call_at_its_error_and_ignores_the_frames_behind_it() {
   };
   assert_eq!((error.code, error.nx), (u64::from(StatusCode::InvalidArgument), Some(true)));
   assert_eq!(session.open_calls(), 0);
-  session.feed(Input::Message(message(&[
-    (2, item_frame()),
-    (2, Frame::End(End { meta: None })),
-  ])));
+  session.feed(Input::Message(message(&[(2, item_frame()), (2, end())])));
   assert!(drain(&mut session).is_empty());
   assert!(!session.is_ended());
   called(&mut session, 4);
@@ -1922,10 +1914,7 @@ fn never_counts_a_streaming_call_refused_beyond_max_calls() {
   };
   assert_eq!((error.code, error.nx), (u64::from(StatusCode::ResourceExhausted), Some(true)));
   assert_eq!(session.open_calls(), 1);
-  session.feed(Input::Message(message(&[
-    (4, item_frame()),
-    (4, Frame::End(End { meta: None })),
-  ])));
+  session.feed(Input::Message(message(&[(4, item_frame()), (4, end())])));
   assert!(drain(&mut session).is_empty());
   assert!(!session.is_ended());
   assert_eq!(session.open_calls(), 1);
@@ -2413,4 +2402,203 @@ fn welcomes_any_fingerprint_under_strict_without_a_server_fingerprint() {
     assert!(mismatches(&outputs).is_empty(), "{client:?}");
     assert_eq!(welcome_contract(&outputs), None);
   }
+}
+
+fn welcomed_for_streams(max_frame: Option<u64>) -> Session {
+  welcomed_by(Hello {
+    caps: Some(vec!["streams".into()]),
+    limits: max_frame.map(|max_frame| Limits {
+      max_frame: Some(max_frame),
+      ..Limits::default()
+    }),
+    ..hello()
+  })
+}
+
+fn streaming(session: &mut Session, stream: u64) {
+  called_shaped_at(session, stream, 1, Instant::now());
+}
+
+fn yielded(data: &[u8]) -> Frame {
+  Frame::Item(Item {
+    meta: None,
+    data: Bytes::copy_from_slice(data),
+  })
+}
+
+fn end() -> Frame {
+  Frame::End(End { meta: None })
+}
+
+fn send_item(session: &mut Session, stream: u64, data: &[u8]) -> Result<(), ItemRefused> {
+  session.send_item(stream, Bytes::copy_from_slice(data), Instant::now())
+}
+
+#[test]
+fn closes_on_a_server_stream_call_without_streams_granted() {
+  let (mut session, _) = welcomed(None);
+  session.feed(Input::Message(message(&[(2, call(1))])));
+  assert!(ended_with(&mut session, CloseCode::ProtocolError));
+}
+
+#[test]
+fn sends_the_items_of_a_server_stream_call_then_its_end() {
+  let mut session = welcomed_for_streams(None);
+  streaming(&mut session, 2);
+  for data in [[0x01], [0x02], [0x03]] {
+    assert_eq!(send_item(&mut session, 2, &data), Ok(()));
+  }
+  assert_eq!(session.open_calls(), 1);
+  session.feed(Input::Command(Command::End { stream: 2 }));
+  assert_eq!(
+    sent_frames(&mut session),
+    [
+      (2, yielded(&[0x01])),
+      (2, yielded(&[0x02])),
+      (2, yielded(&[0x03])),
+      (2, end())
+    ]
+  );
+  assert_eq!(session.open_calls(), 0);
+}
+
+#[test]
+fn ends_a_server_stream_call_with_an_error_after_its_items() {
+  let mut session = welcomed_for_streams(None);
+  streaming(&mut session, 2);
+  for data in [[0x01], [0x02]] {
+    assert_eq!(send_item(&mut session, 2, &data), Ok(()));
+  }
+  session.feed(error_command(2, StatusCode::NotFound));
+  let sent = sent_frames(&mut session);
+  let [(2, first), (2, second), (2, Frame::Error(error))] = sent.as_slice() else {
+    panic!("{sent:?}");
+  };
+  assert_eq!((first, second), (&yielded(&[0x01]), &yielded(&[0x02])));
+  assert_eq!((error.code, error.msg.as_str()), (5, "refused"));
+  assert_eq!(session.open_calls(), 0);
+}
+
+#[test]
+fn ends_a_server_stream_call_with_no_items() {
+  let mut session = welcomed_for_streams(None);
+  streaming(&mut session, 2);
+  session.feed(Input::Command(Command::End { stream: 2 }));
+  assert_eq!(sent_frames(&mut session), [(2, end())]);
+  assert_eq!(session.open_calls(), 0);
+}
+
+#[test]
+fn refuses_an_item_once_the_call_has_its_end_or_error() {
+  let terminals = [
+    Input::Command(Command::End { stream: 2 }),
+    error_command(2, StatusCode::NotFound),
+  ];
+  for terminal in terminals {
+    let mut session = welcomed_for_streams(None);
+    streaming(&mut session, 2);
+    session.feed(terminal.clone());
+    drain(&mut session);
+    assert_eq!(send_item(&mut session, 2, &[0x01]), Err(ItemRefused::Closed), "{terminal:?}");
+    session.feed(Input::Command(Command::End { stream: 2 }));
+    assert_eq!(drain(&mut session), [], "{terminal:?}");
+  }
+}
+
+#[test]
+fn refuses_an_item_once_the_caller_cancelled_and_still_answers_cancelled() {
+  let mut session = welcomed_for_streams(None);
+  streaming(&mut session, 2);
+  assert_eq!(send_item(&mut session, 2, &[0x01]), Ok(()));
+  assert_eq!(sent_frames(&mut session), [(2, yielded(&[0x01]))]);
+  session.feed(Input::Message(message(&[(2, Frame::Cancel(Cancel { msg: None }))])));
+  assert_eq!(drain(&mut session), [Output::Cancelled { stream: 2 }]);
+  assert_eq!(send_item(&mut session, 2, &[0x02]), Err(ItemRefused::Closed));
+  assert_eq!(sent_frames(&mut session), []);
+  session.feed(error_command(2, StatusCode::Cancelled));
+  let sent = sent_frames(&mut session);
+  let [(2, Frame::Error(error))] = sent.as_slice() else {
+    panic!("{sent:?}");
+  };
+  assert_eq!(error.code, u64::from(StatusCode::Cancelled));
+  assert_eq!(session.open_calls(), 0);
+}
+
+#[test]
+fn refuses_an_item_on_a_unary_call_an_unknown_stream_or_before_welcome() {
+  let mut session = welcomed_for_streams(None);
+  called(&mut session, 2);
+  for stream in [2, 4, 1] {
+    assert_eq!(send_item(&mut session, stream, &[0x01]), Err(ItemRefused::Closed), "{stream}");
+  }
+  session.feed(Input::Command(Command::End { stream: 2 }));
+  assert_eq!(drain(&mut session), []);
+  assert_eq!(session.open_calls(), 1);
+  let mut session = greeted();
+  assert_eq!(send_item(&mut session, 2, &[0x01]), Err(ItemRefused::Closed));
+  assert_eq!(drain(&mut session), []);
+}
+
+#[test]
+fn refuses_an_item_after_the_session_ended() {
+  let mut session = welcomed_for_streams(None);
+  streaming(&mut session, 2);
+  session.feed(Input::TransportLost);
+  drain(&mut session);
+  assert_eq!(send_item(&mut session, 2, &[0x01]), Err(ItemRefused::Closed));
+  assert_eq!(drain(&mut session), []);
+}
+
+#[test]
+fn refuses_an_item_above_the_client_max_frame_and_keeps_the_call_open() {
+  let mut session = welcomed_for_streams(Some(MAX_FRAME_FLOOR));
+  streaming(&mut session, 2);
+  let fitting = usize::try_from(MAX_FRAME_FLOOR).unwrap() - 1;
+  assert_eq!(
+    send_item(&mut session, 2, &vec![0; fitting + 1]),
+    Err(ItemRefused::TooLarge {
+      length: MAX_FRAME_FLOOR + 1,
+      limit: MAX_FRAME_FLOOR
+    })
+  );
+  assert_eq!(drain(&mut session), []);
+  assert_eq!(session.open_calls(), 1);
+  assert_eq!(send_item(&mut session, 2, &vec![0; fitting]), Ok(()));
+  assert_eq!(send_item(&mut session, 2, &[0x01]), Ok(()));
+  let sent = sent_frames(&mut session);
+  let lengths: Vec<_> = sent
+    .iter()
+    .map(|(stream, frame)| match frame {
+      Frame::Item(item) => (*stream, item.data.len()),
+      other => panic!("{other:?}"),
+    })
+    .collect();
+  assert_eq!(lengths, [(2, fitting), (2, 1)]);
+  assert!(!session.is_ended());
+}
+
+#[test]
+fn moves_the_heartbeat_timer_when_it_sends_an_item() {
+  let mut session = welcomed_for_streams(None);
+  streaming(&mut session, 2);
+  let later = Instant::now() + Duration::from_secs(10);
+  assert_eq!(session.send_item(2, Bytes::from_static(&[0x01]), later), Ok(()));
+  assert_eq!(session.poll_timeout(), Some(later + Config::default().heartbeat));
+}
+
+#[test]
+fn sends_an_item_and_end_as_the_call_frame_vectors() {
+  let doc = pavia_vectors::load(&pavia_vectors::vectors_dir().join("frames/calls.json"));
+  let vector = |id: &str| {
+    let case = doc["cases"].as_array().unwrap().iter().find(|case| case["id"] == id).unwrap();
+    Bytes::from(pavia_vectors::hex(case["hex"].as_str().unwrap()))
+  };
+  let mut session = welcomed_for_streams(None);
+  streaming(&mut session, 2);
+  assert_eq!(send_item(&mut session, 2, b"\x65hello"), Ok(()));
+  session.feed(Input::Command(Command::End { stream: 2 }));
+  assert_eq!(
+    drain(&mut session),
+    [Output::Transmit(vector("item-ws")), Output::Transmit(vector("end-ws"))]
+  );
 }

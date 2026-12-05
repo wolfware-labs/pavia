@@ -2,8 +2,12 @@
 //!
 //! The server grants the requested capabilities it implements, plus `calls`, which v1 always
 //! grants. [`IMPLEMENTED`] is the only source of "implements": a capability joins it in the same
-//! change that implements its feature, so a grant can never name missing code. After WELCOME,
-//! [`check`] gates every inbound frame against the granted set.
+//! change that implements its feature, so a grant can never name missing code. `streams` joined
+//! with the server-stream shape (#85): the driver answers a CALL of shape 2 or 3 UNIMPLEMENTED with
+//! `nx`, per call, until a handler body serves it (#86, #87). The ITEMs it sends ignore the
+//! client's flow-control `window` until #89 (§6.4): a client that enforces it closes the session
+//! with PROTOCOL_ERROR once a stream sends past its window, 256 KiB unless its HELLO sets one.
+//! After WELCOME, [`check`] gates every inbound frame against the granted set.
 
 use std::collections::BTreeSet;
 
@@ -77,7 +81,7 @@ impl Capability {
 }
 
 /// The capabilities this build implements. Only these can be granted.
-pub const IMPLEMENTED: &[Capability] = &[Capability::Calls, Capability::ServerCalls];
+pub const IMPLEMENTED: &[Capability] = &[Capability::Calls, Capability::ServerCalls, Capability::Streams];
 
 /// A set of capabilities, kept in §7.10 order so it serializes the same way every time.
 #[derive(Debug, Clone, PartialEq, Eq)]

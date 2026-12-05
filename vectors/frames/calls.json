@@ -1,0 +1,44 @@
+{
+  "$schema": "../schema/frames.schema.json",
+  "group": "calls",
+  "note": "Frames of a call stream after its CALL.",
+  "cases": [
+    {
+      "id": "item-ws",
+      "spec": ["5.2", "5.4", "8.3"],
+      "note": "ITEM on stream 2 with no header: HeaderLength is 0 and the data section is one cbor stream element, the text \"hello\".",
+      "binding": "ws",
+      "direction": "both",
+      "hex": "02 11 00 07 00 65 68 65 6c 6c 6f",
+      "frames": [
+        {
+          "stream": 2,
+          "type": 17,
+          "name": "ITEM",
+          "flags": 0,
+          "header": null,
+          "data": "\"hello\"",
+          "codec": "cbor"
+        }
+      ]
+    },
+    {
+      "id": "end-ws",
+      "spec": ["5.2", "5.4", "8.3"],
+      "note": "END on stream 2 with no header and no data section: it closes the sender's half after its ITEMs.",
+      "binding": "ws",
+      "direction": "both",
+      "hex": "02 12 00 01 00",
+      "frames": [
+        {
+          "stream": 2,
+          "type": 18,
+          "name": "END",
+          "flags": 0,
+          "header": null,
+          "data": null
+        }
+      ]
+    }
+  ]
+}

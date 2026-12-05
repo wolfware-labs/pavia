@@ -56,7 +56,7 @@ pub fn manifest(name: &str, methods: &MethodRegistry<Handler>) -> Result<Manifes
   let mut problems = Vec::new();
   let mut services: BTreeMap<&str, Service> = BTreeMap::new();
   for (name, entry) in sorted(methods.server_methods()) {
-    let found = param_count(entry).into_iter().collect();
+    let found = param_count(entry).into_iter().chain(handler_shape(entry)).collect();
     if let Some(method) = method(Side::Server, name, entry, found, &mut table, &mut problems) {
       add(&mut services, name, |service| service.server_method(method));
     }
@@ -180,6 +180,17 @@ pub enum Problem {
     /// Arguments the handler takes.
     handler: usize,
   },
+  /// The handler of a server method does not serve the method's shape: a unary handler on a
+  /// server-stream method, or a server-stream handler on a unary, client-stream or bidi one.
+  #[error("the handler does not serve {shape} calls")]
+  Shape {
+    /// The method's shape, as the manifest names it.
+    shape: &'static str,
+  },
+  /// A notify method's handler is not unary: a notification has no call to stream on, so its
+  /// handler must be unary (§9.1).
+  #[error("a notify method takes a unary handler")]
+  NotifyBody,
   /// The shape streams items whose type the signature does not declare.
   #[error("a {shape} call needs `{key}`")]
   Missing {
@@ -224,6 +235,23 @@ fn add<'a>(services: &mut BTreeMap<&'a str, Service>, name: &'a MethodName, add:
 fn param_count(entry: &MethodEntry<Handler>) -> Option<Problem> {
   let (declared, handler) = (entry.signature().params.len(), entry.handler.params());
   (declared != handler).then_some(Problem::ParamCount { declared, handler })
+}
+
+/// [`Problem::Shape`] when the handler of a server method does not serve the method's shape: a
+/// unary or server-stream method whose handler has the other body, or a client-stream or bidi
+/// method whose handler is a server stream. A client-stream or bidi method with a unary handler
+/// waits for its body (#86, #87), and the session answers its calls UNIMPLEMENTED meanwhile.
+/// [`Problem::NotifyBody`] when a notify method's handler is not unary.
+fn handler_shape(entry: &MethodEntry<Handler>) -> Option<Problem> {
+  let waits_for_its_body =
+    |shape| matches!(shape, Shape::ClientStream | Shape::Bidirectional) && entry.handler.serves(Shape::Unary);
+  match entry.kind {
+    Kind::Call { shape, .. } if !entry.handler.serves(shape) && !waits_for_its_body(shape) => Some(Problem::Shape {
+      shape: manifest_shape(shape).name(),
+    }),
+    Kind::Notify if !entry.handler.serves(Shape::Unary) => Some(Problem::NotifyBody),
+    Kind::Call { .. } | Kind::Notify => None,
+  }
 }
 
 /// The manifest entry of the method `name`, or `None` with every problem of its signature in

@@ -16,7 +16,7 @@ use pavia_proto::data::{Codec, DataLimits, EncodeError, Value as Arg};
 use pavia_proto::error::ErrorStatus;
 use pavia_proto::frame::{Auth, Call, Meta, MetaName, MetaValue};
 use pavia_proto::registry::{CloseCode, StatusCode};
-use pavia_proto::session::{Command, Config as SessionConfig, Ending, Input, Session};
+use pavia_proto::session::{Command, Config as SessionConfig, Ending, Input, ItemRefused, Session};
 use pavia_proto::session_id::SessionId;
 use pavia_proto::stream::{Shape, Side};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf};
@@ -36,7 +36,9 @@ use tracing::subscriber::NoSubscriber;
 
 use super::{Calls, Disclosure, Failed, Lane, Outgoing, Refusal, RunningCall, authenticated, run, validate_call};
 use crate::auth::{AllowAll, AuthFailure, Authenticator, Authorizer, Permissive, Principal, RequestContext};
-use crate::methods::{Handler, HandlerContext, HandlerError, MethodEntry, MethodName, MethodRegistry, StatusError};
+use crate::methods::{
+  Finished, Handler, HandlerContext, HandlerError, ItemError, MethodEntry, MethodName, MethodRegistry, StatusError,
+};
 use crate::sessions::{CallError, CallOptions, Calling, Claim, Handle, Queued, Registry};
 use crate::test_support::{EXPECT_WITHIN, confirm, floor_frame, has_ws_close, send, serve_on_loopback, upgraded};
 use crate::websocket::{Config, Endpoint, SUBPROTOCOL, Transport};
@@ -1745,20 +1747,109 @@ async fn hands_the_authorizer_the_session_principal_and_the_method() {
 }
 
 #[test]
-fn refuses_a_matching_streaming_method_until_streams_are_served() {
+fn refuses_a_matching_shape_its_handler_does_not_serve() {
+  let unary = || Handler::new(0, |_| async { Arg::Null });
+  let stream = || Handler::server_stream(0, |_, _, _| async { Ok(()) });
   let mut methods = MethodRegistry::new();
+  let entries = [
+    ("chat/history", unary(), Shape::ServerStream),
+    ("chat/upload", unary(), Shape::ClientStream),
+    ("chat/both", stream(), Shape::Bidirectional),
+    ("chat/feed", stream(), Shape::ServerStream),
+    ("chat/once", stream(), Shape::Unary),
+  ];
+  for (name, handler, shape) in entries {
+    methods
+      .register_server_method(name, MethodEntry::call(handler).with_shape(shape))
+      .unwrap();
+  }
+  let refused = [
+    ("chat/history", 1, Some("the handler does not serve server_stream calls")),
+    ("chat/upload", 2, Some("the handler does not serve client_stream calls")),
+    ("chat/both", 3, Some("the handler does not serve bidi calls")),
+    ("chat/feed", 1, None),
+    ("chat/once", 0, Some("the handler does not serve unary calls")),
+  ];
+  for (method, shape, msg) in refused {
+    let mut call = unary_call(method, &[0x80], None);
+    call.shape = shape;
+    assert_eq!(
+      validate_call(&call, &methods, Codec::Cbor, &DataLimits::default(), false).err(),
+      msg.map(|msg| Refusal::new(StatusCode::Unimplemented, msg)),
+      "{method}"
+    );
+  }
+  let in_order = [
+    (
+      "chat/both",
+      0,
+      &[0x80][..],
+      StatusCode::InvalidArgument,
+      "shape does not match the method",
+    ),
+    (
+      "chat/upload",
+      2,
+      &[0xff],
+      StatusCode::Unimplemented,
+      "the handler does not serve client_stream calls",
+    ),
+  ];
+  for (method, shape, data, code, msg) in in_order {
+    let mut call = unary_call(method, data, None);
+    call.shape = shape;
+    assert_eq!(
+      validate_call(&call, &methods, Codec::Cbor, &DataLimits::default(), false).err(),
+      Some(Refusal::new(code, msg)),
+      "{method}"
+    );
+  }
+}
+
+fn hello_with_streams() -> Vec<u8> {
+  let mut header = hello_header(3, b"cbor");
+  header.extend([0x12, 0x82, 0x65]);
+  header.extend(b"calls");
+  header.push(0x67);
+  header.extend(b"streams");
+  raw_frame(0x01, &header)
+}
+
+#[tokio::test]
+async fn ends_a_stream_whose_handler_returned_and_refuses_its_later_items() {
+  let (sent, refused) = oneshot::channel();
+  let sent = Arc::new(Mutex::new(Some(sent)));
+  let (go, going) = oneshot::channel::<()>();
+  let going = Arc::new(Mutex::new(Some(going)));
+  let mut methods = MethodRegistry::new();
+  let leaking = Handler::server_stream(0, move |_, mut yields, _| {
+    let (sent, going) = (sent.lock().unwrap().take(), going.lock().unwrap().take());
+    tokio::spawn(async move {
+      going.unwrap().await.unwrap();
+      let _ = sent.unwrap().send(yields.send(Arg::Unsigned(1)).await);
+    });
+    async { Ok(()) }
+  });
   methods
-    .register_server_method(
-      "chat/history",
-      MethodEntry::call(Handler::new(0, |_| async { Arg::Null })).with_shape(Shape::ServerStream),
-    )
+    .register_server_method("chat/leak", MethodEntry::call(leaking).with_shape(Shape::ServerStream))
     .unwrap();
-  let mut call = unary_call("chat/history", &[0x80], None);
-  call.shape = 1;
-  assert_eq!(
-    validate_call(&call, &methods, Codec::Cbor, &DataLimits::default(), false).err(),
-    Some(Refusal::new(StatusCode::Unimplemented, "streaming calls are not served yet"))
-  );
+  methods
+    .register_server_method("chat/ping", MethodEntry::call(Handler::new(0, |_| async { Arg::Null })))
+    .unwrap();
+  let (mut socket, _) = welcoming(
+    Registry::new(),
+    Arc::new(methods),
+    SessionConfig::default(),
+    hello_with_streams(),
+  )
+  .await;
+  send(&mut socket, call_frame_shaped(2, "chat/leak", 1, &[0x80])).await;
+  let answer = next_answer(&mut socket).await;
+  assert_eq!((answer.stream, answer.frame_type), (2, 0x12));
+  go.send(()).unwrap();
+  let refusal = tokio::time::timeout(EXPECT_WITHIN, refused).await.unwrap().unwrap();
+  assert!(matches!(refusal, Err(ItemError::Refused(ItemRefused::Closed))), "{refusal:?}");
+  pinged(&mut socket, 4).await;
 }
 
 #[derive(Default)]
@@ -1861,6 +1952,12 @@ fn failing() -> Arc<MethodRegistry<Handler>> {
     .unwrap();
   methods
     .register_server_method(
+      "users/gone",
+      MethodEntry::call(Handler::fallible(0, |_| async { Err(HandlerError::Closed) })),
+    )
+    .unwrap();
+  methods
+    .register_server_method(
       "users/dump",
       MethodEntry::call(Handler::fallible(0, |_| async {
         Err(HandlerError::unexpected(format!("x{}", "é".repeat(600))))
@@ -1950,6 +2047,13 @@ async fn hides_an_unexpected_error_from_the_client_and_logs_it() {
   for expected in ["ERROR", "stream=2", "method=\"users/save\"", "db password=hunter2"] {
     assert!(logged.contains(expected), "{expected} in {logged}");
   }
+}
+
+#[tokio::test]
+async fn answers_internal_without_a_log_line_for_a_closed_error_on_an_open_call() {
+  let (answer, logged) = logged_answer("users/gone").await;
+  assert_hidden(&answer);
+  assert!(!logged.contains("users/gone"), "{logged}");
 }
 
 #[tokio::test]
@@ -2114,10 +2218,10 @@ async fn answers_a_refused_call_cancelled_in_the_same_message_once() {
   assert_error(&next_answer(&mut socket).await, 4, 1);
 }
 
-async fn cancelled_after_it_finished(outcome: Result<Arg, Failed>) -> Command {
-  let methods = MethodRegistry::new();
-  let mut calls = Calls {
-    methods: &methods,
+fn bare_calls(methods: &MethodRegistry<Handler>) -> Calls<'_, AllowAll> {
+  let (items, item_inbox) = mpsc::channel(1);
+  Calls {
+    methods,
     authorizer: Arc::new(AllowAll),
     principal: Arc::new(Principal::anonymous()),
     disclosure: Disclosure {
@@ -2131,7 +2235,45 @@ async fn cancelled_after_it_finished(outcome: Result<Arg, Failed>) -> Command {
     lane: Lane::default(),
     outgoing: Outgoing::default(),
     handle: Handle::channel().0,
-  };
+    items,
+    item_inbox,
+  }
+}
+
+#[test]
+fn hands_its_sender_only_to_a_server_stream_call_and_listens_while_one_holds_it() {
+  let methods = MethodRegistry::new();
+  let calls = bare_calls(&methods);
+  assert!(!calls.yielding());
+  let unary = calls.yields(2, &Handler::new(0, |_| async { Arg::Null }), Codec::Cbor);
+  assert!(!calls.yielding());
+  let stream = Handler::server_stream(0, |_, _, _| async { Ok(()) });
+  let streaming = calls.yields(4, &stream, Codec::Cbor);
+  assert!(calls.yielding());
+  drop(streaming);
+  assert!(!calls.yielding());
+  drop(unary);
+}
+
+#[tokio::test]
+async fn keeps_listening_until_the_items_of_a_dropped_sink_are_drained() {
+  let methods = MethodRegistry::new();
+  let mut calls = bare_calls(&methods);
+  let stream = Handler::server_stream(0, |_, _, _| async { Ok(()) });
+  let mut sink = calls.yields(2, &stream, Codec::Cbor);
+  assert!(sink.send(Arg::Null).now_or_never().is_none());
+  drop(sink);
+  assert!(calls.yielding());
+  let stale = tokio::time::timeout(EXPECT_WITHIN, calls.item_inbox.recv())
+    .await
+    .expect("the queued item to be read");
+  assert_eq!(stale.map(|yielded| yielded.stream), Some(2));
+  assert!(!calls.yielding());
+}
+
+async fn cancelled_after_it_finished(outcome: Result<Finished, Failed>) -> Command {
+  let methods = MethodRegistry::new();
+  let mut calls = bare_calls(&methods);
   let task = calls.running.spawn(async move { outcome });
   let running = RunningCall {
     stream: 2,
@@ -2165,7 +2307,7 @@ async fn answers_cancelled_for_a_handler_that_finished_before_the_cancel() {
       }
     )
   };
-  assert!(cancelled(&cancelled_after_it_finished(Ok(Arg::Null)).await));
+  assert!(cancelled(&cancelled_after_it_finished(Ok(Finished::Result(Arg::Null))).await));
   assert!(!log.text().contains("ERROR"));
   let failed = Failed::Handler(HandlerError::unexpected("disk full"));
   assert!(cancelled(&cancelled_after_it_finished(Err(failed)).await));
@@ -2230,6 +2372,20 @@ fn notified() -> (Arc<MethodRegistry<Handler>>, Record, Arc<Semaphore>) {
       MethodEntry::notify(Handler::fallible(0, |_| async {
         let not_found = ErrorStatus::try_from(StatusCode::NotFound).unwrap();
         Err(StatusError::new(not_found, "no such room").into())
+      })),
+    )
+    .unwrap();
+  let streamed = Arc::clone(&record);
+  methods
+    .register_server_method(
+      "test/streams",
+      MethodEntry::notify(Handler::server_stream(0, move |_, mut yields, _| {
+        let streamed = Arc::clone(&streamed);
+        async move {
+          let sent = yields.send(Arg::Null).await;
+          streamed.lock().unwrap().push("streams");
+          Ok(sent?)
+        }
       })),
     )
     .unwrap();
@@ -2326,6 +2482,20 @@ async fn logs_a_failing_or_panicking_notification_handler_and_keeps_the_session(
   assert_every_line_names(&log, &session);
   pinged(&mut socket, 2).await;
   assert_eq!(failing.iter().map(|method| lines_naming(&log, method)).sum::<usize>(), 3);
+}
+
+#[tokio::test]
+async fn refuses_the_items_of_a_stream_handler_run_for_a_notification_without_a_log_line() {
+  let (log, _logging) = capture_log();
+  let (methods, record, _) = notified();
+  let (mut socket, _) = serving_notified(methods).await;
+  let mut both = notification_frame("test/streams", &[0x80]);
+  both.extend(notification_frame("test/broken", &[0x80]));
+  send(&mut socket, both).await;
+  eventually(|| lines_naming(&log, "test/broken") == 1, "the later handler to be logged").await;
+  assert_eq!(*record.lock().unwrap(), ["streams"]);
+  assert_eq!(lines_naming(&log, "test/streams"), 0, "{}", log.text());
+  pinged(&mut socket, 2).await;
 }
 
 #[tokio::test]
@@ -2916,22 +3086,7 @@ async fn drops_handler_notifications_the_client_does_not_declare_and_goes_on() {
 #[test]
 fn passes_a_checked_notification_on_and_checks_a_raw_one() {
   let methods = declared();
-  let calls = Calls {
-    methods: &methods,
-    authorizer: Arc::new(AllowAll),
-    principal: Arc::new(Principal::anonymous()),
-    disclosure: Disclosure {
-      generic: "internal error".to_owned(),
-      disclose: false,
-    },
-    limits: DataLimits::default(),
-    running: JoinSet::new(),
-    streams: HashMap::new(),
-    tasks: HashMap::new(),
-    lane: Lane::default(),
-    outgoing: Outgoing::default(),
-    handle: Handle::channel().0,
-  };
+  let calls = bare_calls(&methods);
   let undecodable = || Command::Notify {
     method: "ui/progress".to_owned(),
     data: Bytes::from_static(&[0xff]),
