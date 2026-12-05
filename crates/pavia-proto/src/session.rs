@@ -50,8 +50,11 @@
 //! passes [`caps::check`]. A CALL on a new client stream becomes [`Output::Call`], and the
 //! driver's [`Command::Result`] or [`Command::Error`] answers it; every frame on the stream goes
 //! through the call state machine, and the stream is freed once the call is complete (§6.1,
-//! §6.3). An answer above the client's `max_frame` (§5.2) or the default header limit (§5.4.1)
-//! is sent as RESOURCE_EXHAUSTED instead. A CALL beyond `max_calls` open calls is answered
+//! §6.3). On a server-stream call the driver sends each element with [`Session::send_item`] and
+//! ends the call with [`Command::End`] or [`Command::Error`], which leave after the items (§8.3).
+//! An answer above the client's `max_frame` (§5.2) or the default header limit (§5.4.1) is sent as
+//! RESOURCE_EXHAUSTED instead; an ITEM above them is refused to the driver and not sent, and the
+//! call stays open (§6.4). A CALL beyond `max_calls` open calls is answered
 //! RESOURCE_EXHAUSTED with `nx` before its header is read, the first of the callee checks of
 //! §8.2; the driver makes the rest. CANCEL on a call still waiting for its answer yields
 //! [`Output::Cancelled`]; the driver answers ERROR CANCELLED once the handler has stopped, and
@@ -71,14 +74,15 @@ use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use bytes::{Bytes, BytesMut};
+use thiserror::Error;
 
 use crate::caps::{self, Capability, Caps};
 use crate::contract::{ContractPolicy, Fingerprint};
 use crate::data::Codec;
 use crate::error::{Outcome, ProtocolError};
 use crate::frame::{
-  Auth, Call, CallError, CallResult, Cancel, Close, Frame, FrameType, Heartbeat, Hello, Meta, Notify, Reject, Sequencing,
-  Welcome,
+  Auth, Call, CallError, CallResult, Cancel, Close, End, Frame, FrameType, Heartbeat, Hello, Item, Meta, Notify, Reject,
+  Sequencing, Welcome,
 };
 use crate::negotiate;
 use crate::registry::{CloseCode, StatusCode};
@@ -141,6 +145,13 @@ pub enum Command {
     stream: u64,
     /// The data section.
     data: Bytes,
+  },
+  /// End the server-stream call on `stream` with END, after the items sent with
+  /// [`Session::send_item`] (§8.3, §8.4). END carries no `meta` trailers. Ignored once the call has
+  /// its answer or has gone, and on a call whose shape does not end with END.
+  End {
+    /// The call stream, from [`Output::Call`].
+    stream: u64,
   },
   /// Answer the call on `stream` with ERROR (§8.4). Ignored once the call has its answer or has
   /// gone. ERROR never carries OK, so [`StatusCode::Ok`] is sent as INTERNAL.
@@ -208,7 +219,8 @@ pub enum Output {
   },
   /// The client called a server method on `stream` (§8.2). The driver checks it from step 2 of
   /// §8.2 on, runs it and answers with [`Command::Result`] or [`Command::Error`] for the same
-  /// stream. Only established sessions emit it, one per call stream, and only while fewer than
+  /// stream; a server-stream call gets its items through [`Session::send_item`] and ends with
+  /// [`Command::End`] or [`Command::Error`] (§8.3). Only established sessions emit it, one per call stream, and only while fewer than
   /// `max_calls` calls are open: the session answers the rest RESOURCE_EXHAUSTED with `nx`
   /// itself, without reading their header (§6.5, §8.2 step 1). `call.shape` is the value the
   /// client sent, known or not. A shape the session does not know is tracked as a client stream,
@@ -413,6 +425,26 @@ impl CallRefused {
   }
 }
 
+/// Why [`Session::send_item`] sent no ITEM. Nothing was queued, and the call is as it was.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[non_exhaustive]
+pub enum ItemRefused {
+  /// The session is not established or has ended, the stream holds no call the client opened, or
+  /// the call takes no ITEM from this side: its shape does not stream to the caller, or its END or
+  /// ERROR is already sent (§6.3, §8.3).
+  #[error("the call takes no more items")]
+  Closed,
+  /// The ITEM frame is `length` bytes, above the client's `max_frame` or the default header limit,
+  /// `limit` (§5.2, §5.4.1, §6.4). The call stays open, so a smaller item can still be sent.
+  #[error("the ITEM frame is {length} bytes, above the client's limit of {limit}")]
+  TooLarge {
+    /// The frame's Length, or its header's length when only the header is too large.
+    length: u64,
+    /// The limit it is above.
+    limit: u64,
+  },
+}
+
 /// One server session.
 #[derive(Debug)]
 pub struct Session {
@@ -488,6 +520,38 @@ impl Session {
     Ok(stream)
   }
 
+  /// Sends `data`, one stream element already encoded in the session codec, as ITEM on the call
+  /// the client opened on `stream`, at `now` (§8.3). Items leave in the order they are sent, and
+  /// [`Command::End`] or [`Command::Error`] ends the call after them.
+  ///
+  /// # Errors
+  ///
+  /// - [`ItemRefused::Closed`] when the call takes no ITEM: none is open on `stream`, its shape does
+  ///   not stream to the caller, or it has its END or ERROR already.
+  /// - [`ItemRefused::TooLarge`] when the ITEM is above the client's `max_frame` or the default
+  ///   header limit (§5.2, §6.4); the call stays open.
+  ///
+  /// Nothing is sent in either case.
+  pub fn send_item(&mut self, stream: u64, data: Bytes, now: Instant) -> Result<(), ItemRefused> {
+    if !matches!(self.state, State::Established { .. }) || ids::initiator(stream) == self.local {
+      return Err(ItemRefused::Closed);
+    }
+    let Some(mut call) = self.calls.open.get(&stream).copied() else {
+      return Err(ItemRefused::Closed);
+    };
+    if !matches!(call.on_frame(Role::Callee, FrameType::Item), Ok(Step::Accepted)) {
+      return Err(ItemRefused::Closed);
+    }
+    let item = Frame::Item(Item { meta: None, data });
+    if let Some((length, limit)) = self.excess(&item) {
+      return Err(ItemRefused::TooLarge { length, limit });
+    }
+    self.now = now;
+    self.calls.open.insert(stream, call);
+    self.transmit_on(stream, &item);
+    Ok(())
+  }
+
   /// Whether the session has ended. Every later input is ignored.
   #[must_use]
   pub const fn is_ended(&self) -> bool {
@@ -539,6 +603,7 @@ impl Session {
       Input::Command(Command::Result { stream, data }) => {
         self.answer(stream, &Frame::Result(CallResult { meta: None, data }));
       }
+      Input::Command(Command::End { stream }) => self.answer(stream, &Frame::End(End { meta: None })),
       Input::Command(Command::Error {
         stream,
         code,
