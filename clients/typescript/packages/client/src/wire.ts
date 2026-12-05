@@ -59,6 +59,17 @@ export function refuseLargeFrame(frame: RawFrame, peerMaxFrame: number): void {
   if (payloadLength(frame) > peerMaxFrame) throw new EncodeError("frame_too_large", "frame above the peer's max_frame");
 }
 
+/**
+ * Refuses a stream ID that is not a non-negative safe integer (spec 5.4).
+ *
+ * @throws {@link EncodeError} `stream_id_out_of_range`.
+ */
+export function checkStreamId(stream: number): void {
+  if (!Number.isSafeInteger(stream) || stream < 0) {
+    throw new EncodeError("stream_id_out_of_range", `stream ID ${stream} is not a non-negative safe integer`);
+  }
+}
+
 function checkByte(value: number, field: string): void {
   if (!isByte(value)) {
     throw new EncodeError("out_of_range", `frame ${field} ${value} is not a byte`);
@@ -176,9 +187,7 @@ export function encodeMessages(frames: readonly WsFrame[], peerMaxFrame: number 
   let current = new ByteWriter();
   for (const { stream, frame } of frames) {
     refuseLargeFrame(frame, peerMaxFrame);
-    if (!Number.isSafeInteger(stream) || stream < 0) {
-      throw new EncodeError("stream_id_out_of_range", `stream ID ${stream} is not a non-negative safe integer`);
-    }
+    checkStreamId(stream);
     const length = payloadLength(frame);
     const size = varintLength(stream) + 2 + varintLength(length) + length;
     if (size > limit) throw new EncodeError("frame_too_large", "WsFrame above 2 x max_frame");

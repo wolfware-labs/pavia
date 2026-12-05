@@ -17,6 +17,7 @@ import {
 } from "./frames.js";
 import { cutUtf8 } from "./utf8.js";
 import {
+  checkStreamId,
   CONTROL_STREAM,
   decodeMessage,
   encodeMessages,
@@ -631,9 +632,7 @@ export class ClientSession {
    */
   private streamOf(stream: number | StreamHandle): number | Held[] {
     if (typeof stream === "number") {
-      if (!Number.isSafeInteger(stream) || stream < 0) {
-        throw new EncodeError("stream_id_out_of_range", `stream ID ${stream} is not a non-negative safe integer`);
-      }
+      checkStreamId(stream);
       if (stream % 2 === 0 && stream !== CONTROL_STREAM) {
         throw new EncodeError("invalid_value", `client stream ${stream} is sent on through its handle`);
       }

@@ -213,8 +213,9 @@ export class Connection extends EventTarget {
    * that does not decode; UNAVAILABLE when the session ends first. A call that never left this
    * client rejects with `nx: true`: a signal already aborted, a metadata name outside `[a-z0-9-]`,
    * arguments that do not encode, a session that has ended, WELCOME `max_calls` calls already open
-   * (RESOURCE_EXHAUSTED), an abort from the `frame` listener that made the call (CANCELLED; the CALL
-   * is dropped and no CANCEL sent), or a {@link close} from that listener (UNAVAILABLE).
+   * (RESOURCE_EXHAUSTED), an abort while the call is set up or from the `frame` listener that made
+   * the call (CANCELLED; the CALL is dropped and no CANCEL sent), or a {@link close} from that
+   * listener (UNAVAILABLE).
    */
   call<R = unknown>(signature: CallSignature, args: readonly unknown[], options?: CallOptions): Promise<R> {
     const pending = this.calls.call(signature, args, options);

@@ -962,7 +962,7 @@ describe("client session", () => {
     expect([streams.map((stream) => stream.id), session.lastStream]).toEqual([[2, 4, 6], 6]);
   });
 
-  it("refuses to open a stream once no even ID up to 2^53 - 1 is left for it and those queued before it", () => {
+  it("leaves room to open a stream only while an even ID up to 2^53 - 1 is left for it and those queued", () => {
     const last = Number.MAX_SAFE_INTEGER - 1;
     expect([idSpaceLeft(last - 2, 0), idSpaceLeft(last, 0)]).toEqual([true, false]);
     expect([idSpaceLeft(last - 4, 1), idSpaceLeft(last - 2, 1)]).toEqual([true, false]);
