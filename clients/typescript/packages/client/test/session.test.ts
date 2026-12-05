@@ -614,7 +614,7 @@ describe("client session", () => {
     expect(drain(session)).toEqual([]);
   });
 
-  it("sends on each stream only the frames spec 5.6 lets the client send there, by stream kind and shape", () => {
+  it("sends on each stream only the frames the client may send there once established (spec 5.6, 6.2)", () => {
     const empty = new Uint8Array(0);
     const frames: Frame[] = [
       { type: "HELLO", versions: [1n], codecs: ["cbor"] },
@@ -648,7 +648,7 @@ describe("client session", () => {
       { type: "DGRAM_BIND", key: 1n, name: "pos" },
       { type: "EXTENSION", frameType: 0x80, header: Uint8Array.of(0xa0), data: empty },
     ];
-    const control = "HELLO PING PONG CLOSE AUTH_REFRESH ACK NOTIFY SUBSCRIBE UNSUBSCRIBE DATAGRAM DGRAM_BIND EXTENSION";
+    const control = "PING PONG CLOSE AUTH_REFRESH ACK NOTIFY SUBSCRIBE UNSUBSCRIBE DATAGRAM DGRAM_BIND EXTENSION";
     const kinds: [string, Frame | number, string][] = [
       ["stream 0", 0, control],
       ["server stream 3", 3, "ITEM END RESULT ERROR CREDIT EXTENSION"],
@@ -656,6 +656,7 @@ describe("client session", () => {
       ["server-stream call", { ...CALL, shape: 1n } as Frame, "CANCEL CREDIT EXTENSION"],
       ["client-stream call", { ...CALL, shape: 2n } as Frame, "CANCEL ITEM END EXTENSION"],
       ["bidirectional call", BIDI, "CANCEL ITEM END CREDIT EXTENSION"],
+      ["call of a shape spec 8.1 does not define", { ...CALL, shape: 4n } as Frame, "CANCEL EXTENSION"],
       ["lane", LANE_OPEN, "NOTIFY EXTENSION"],
     ];
     for (const [kind, target, allowed] of kinds) {

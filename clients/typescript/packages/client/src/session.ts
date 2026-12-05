@@ -214,94 +214,116 @@ type State =
     }
   | { readonly kind: "ended" };
 
-/** Frame types that travel on stream 0 only (spec 5.6). */
-const CONTROL_ONLY: ReadonlySet<Frame["type"]> = new Set<Frame["type"]>([
-  "HELLO",
-  "WELCOME",
-  "REJECT",
-  "PING",
-  "PONG",
-  "GOAWAY",
-  "CLOSE",
-  "AUTH_REFRESH",
-  "AUTH_RESULT",
-  "ACK",
-  "AUTH_EXPIRING",
-  "REQUEST_ERROR",
-  "SUBSCRIBE",
-  "SUBSCRIBED",
-  "UNSUBSCRIBE",
-  "UNSUBSCRIBED",
-  "PUBLICATION",
-  "PRESENCE",
-  "DATAGRAM",
-  "DGRAM_BIND",
-]);
+/** Where a frame travels, with the end that sends it where spec 5.6 tells the ends apart. */
+type Origin =
+  | { readonly stream: "control"; readonly from: "client" | "server" }
+  | { readonly stream: "call"; readonly from: "caller" | "callee" }
+  | { readonly stream: "lane" };
+
+const CLIENT_ON_CONTROL: Origin = { stream: "control", from: "client" };
+const SERVER_ON_CONTROL: Origin = { stream: "control", from: "server" };
+const CALLER: Origin = { stream: "call", from: "caller" };
+const CALLEE: Origin = { stream: "call", from: "callee" };
+const LANE: Origin = { stream: "lane" };
+
+/**
+ * Whether the Stream and Direction columns of spec 5.6 let a frame of type `type` travel from
+ * `origin`, with the WebSocket rows for CREDIT and DATAGRAM. An extension frame, which the table
+ * leaves out, goes anywhere. Whether it may travel now, such as ITEM after END, is the call's
+ * question; capabilities and the handshake are the session's.
+ */
+function allowed(type: Frame["type"], origin: Origin): boolean {
+  switch (type) {
+    case "HELLO":
+    case "AUTH_REFRESH":
+    case "SUBSCRIBE":
+    case "UNSUBSCRIBE":
+      return origin.stream === "control" && origin.from === "client";
+    case "WELCOME":
+    case "REJECT":
+    case "GOAWAY":
+    case "AUTH_RESULT":
+    case "AUTH_EXPIRING":
+    case "REQUEST_ERROR":
+    case "SUBSCRIBED":
+    case "UNSUBSCRIBED":
+    case "PUBLICATION":
+    case "PRESENCE":
+      return origin.stream === "control" && origin.from === "server";
+    case "PING":
+    case "PONG":
+    case "CLOSE":
+    case "ACK":
+    case "DATAGRAM":
+    case "DGRAM_BIND":
+      return origin.stream === "control";
+    case "CALL":
+    case "ITEM":
+    case "END":
+    case "CREDIT":
+      return origin.stream === "call";
+    case "RESULT":
+    case "ERROR":
+      return origin.stream === "call" && origin.from === "callee";
+    case "CANCEL":
+      return origin.stream === "call" && origin.from === "caller";
+    case "NOTIFY":
+      return origin.stream !== "call";
+    case "LANE_OPEN":
+      return origin.stream === "lane";
+    case "EXTENSION":
+      return true;
+  }
+}
+
+/** Whether spec 5.6 keeps `type` to stream 0: no call or lane stream carries it. */
+function controlOnly(type: Frame["type"]): boolean {
+  return !allowed(type, CALLER) && !allowed(type, CALLEE) && !allowed(type, LANE);
+}
 
 /** Whether `frame` opens a call or lane stream, so that only {@link ClientSession.open} sends it (spec 6.1). */
 function isOpening(frame: Frame): frame is Call | LaneOpen {
   return frame.type === "CALL" || frame.type === "LANE_OPEN";
 }
 
-/** The frame types the client sends on one kind of stream. */
-type Sends = ReadonlySet<Frame["type"]>;
+/** Whether the client sends a frame of a type on one stream through {@link ClientSession.send}. */
+type Sends = (type: Frame["type"]) => boolean;
 
 /**
- * What the client sends on each kind of stream, from the Stream and Direction columns of spec 5.6:
- * stream-0 frames from the client or both ways on stream 0; on a server's call stream the callee's
- * frames; on its own call stream the caller's, as the shape's halves allow (spec 6.3, 6.4: CREDIT
- * only where ITEMs come back); on its own lane NOTIFY (spec 9.2). CALL and LANE_OPEN go through
- * {@link ClientSession.open}, and an extension frame, which the table leaves out, goes anywhere.
+ * Whether {@link ClientSession.send} takes a frame of type `type` from the client at `origin`: what
+ * spec 5.6 allows, less HELLO, which only the handshake sends (spec 6.2), and CALL and LANE_OPEN,
+ * which open their stream through {@link ClientSession.open} (spec 6.1).
  */
-const ON_CONTROL: Sends = new Set<Frame["type"]>([
-  "HELLO",
-  "PING",
-  "PONG",
-  "CLOSE",
-  "AUTH_REFRESH",
-  "ACK",
-  "NOTIFY",
-  "SUBSCRIBE",
-  "UNSUBSCRIBE",
-  "DATAGRAM",
-  "DGRAM_BIND",
-  "EXTENSION",
-]);
-const AS_CALLEE: Sends = new Set<Frame["type"]>(["ITEM", "END", "RESULT", "ERROR", "CREDIT", "EXTENSION"]);
-const AS_UNARY_CALLER: Sends = new Set<Frame["type"]>(["CANCEL", "EXTENSION"]);
-const AS_CALLER: readonly Sends[] = [
-  AS_UNARY_CALLER,
-  new Set<Frame["type"]>(["CANCEL", "CREDIT", "EXTENSION"]),
-  new Set<Frame["type"]>(["CANCEL", "ITEM", "END", "EXTENSION"]),
-  new Set<Frame["type"]>(["CANCEL", "ITEM", "END", "CREDIT", "EXTENSION"]),
-];
-const ON_LANE: Sends = new Set<Frame["type"]>(["NOTIFY", "EXTENSION"]);
+function sendable(type: Frame["type"], origin: Origin): boolean {
+  return type !== "HELLO" && type !== "CALL" && type !== "LANE_OPEN" && allowed(type, origin);
+}
+
+/**
+ * Whether the caller of a call of `shape` sends `type` as the shape's halves allow: ITEM and END only
+ * where the request half streams (2 and 3, spec 6.3), CREDIT only where ITEMs come back (1 and 3, spec
+ * 6.4). A shape spec 8.1 does not define takes none of the three.
+ */
+function callerSends(type: Frame["type"], shape: bigint): boolean {
+  if (type === "ITEM" || type === "END") return shape === 2n || shape === 3n;
+  if (type === "CREDIT") return shape === 1n || shape === 3n;
+  return true;
+}
+
+const ON_CONTROL: Sends = (type) => sendable(type, CLIENT_ON_CONTROL);
+const AS_CALLEE: Sends = (type) => sendable(type, CALLEE);
+const ON_LANE: Sends = (type) => sendable(type, LANE);
 
 /** What the client sends on stream 0 or the server stream `stream`. */
 function sendsOn(stream: number): Sends {
   return stream === CONTROL_STREAM ? ON_CONTROL : AS_CALLEE;
 }
 
-/** What the client sends on the stream `opening` opens; a shape spec 8.1 does not define takes CANCEL only. */
+/** What the client sends on the stream `opening` opens: NOTIFY on a lane (spec 9.2), the caller's frames on a call. */
 function sendsAfter(opening: Call | LaneOpen): Sends {
-  return opening.type === "LANE_OPEN" ? ON_LANE : (AS_CALLER[Number(opening.shape)] ?? AS_UNARY_CALLER);
+  if (opening.type === "LANE_OPEN") return ON_LANE;
+  const { shape } = opening;
+  return (type) => sendable(type, CALLER) && callerSends(type, shape);
 }
-
-/** Frame types a client never receives on stream 0: client-to-server ones and stream frames. */
-const NOT_ON_CONTROL: ReadonlySet<Frame["type"]> = new Set<Frame["type"]>([
-  "HELLO",
-  "AUTH_REFRESH",
-  "SUBSCRIBE",
-  "UNSUBSCRIBE",
-  "CALL",
-  "ITEM",
-  "END",
-  "RESULT",
-  "ERROR",
-  "CANCEL",
-  "CREDIT",
-  "LANE_OPEN",
-]);
 
 const VERSION = 1n;
 
@@ -514,16 +536,16 @@ export class ClientSession {
    * for a number that is not a non-negative safe integer, and `invalid_value` when the session is
    * not established, for an even number other than 0, since a client stream is sent on through its
    * handle, for a handle this session did not hand out or whose opening frame {@link withdraw}
-   * took back (spec 6.1), and for a frame the client does not send on that stream: CALL or
+   * took back (spec 6.1), and for a frame the client does not send on that stream: HELLO, CALL or
    * LANE_OPEN anywhere, a server-to-client type, a stream frame on 0 or a stream-0 frame elsewhere,
    * CANCEL on a server stream, RESULT or ERROR on its own, ITEM, END or CREDIT where the call's
-   * shape takes none, and anything but NOTIFY on its lane (spec 5.6, 6.3, 6.4, 9.2).
+   * shape takes none, and anything but NOTIFY on its lane (spec 5.6, 6.2, 6.3, 6.4, 9.2).
    */
   send(stream: number | StreamHandle, frame: Frame, now: number): void {
     const raw = this.checked(frame, now);
     const target = this.streamOf(stream);
     const sends = typeof stream === "number" ? sendsOn(stream) : (stream as OwnStream).sends;
-    if (!sends.has(frame.type)) {
+    if (!sends(frame.type)) {
       throw new EncodeError("invalid_value", `the client does not send ${frame.type} on this stream (spec 5.6)`);
     }
     const priority = priorityOf(frame.type);
@@ -607,7 +629,7 @@ export class ClientSession {
     if (state.kind !== "established") return;
     if (frame.type === "EXTENSION") return;
     const onControl = stream === CONTROL_STREAM;
-    if (onControl ? NOT_ON_CONTROL.has(frame.type) : CONTROL_ONLY.has(frame.type)) {
+    if (onControl ? !allowed(frame.type, SERVER_ON_CONTROL) : controlOnly(frame.type)) {
       return this.close(CloseCode.PROTOCOL_ERROR);
     }
     if (!serverFrameAllowed(state.granted, frame)) return this.close(CloseCode.PROTOCOL_ERROR);
