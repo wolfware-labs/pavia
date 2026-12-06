@@ -11,6 +11,9 @@ use crate::frame::FrameType;
 
 pub(crate) mod ids;
 
+#[cfg_attr(not(test), expect(dead_code, reason = "the session counts credit with it in #89"))]
+pub(crate) mod credit;
+
 #[cfg_attr(not(test), expect(dead_code, reason = "peer events wait for WebTransport (#250)"))]
 pub(crate) mod call;
 

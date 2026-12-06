@@ -61,6 +61,10 @@ pub enum ProtocolError {
   /// An ITEM the sender had no credit for (§6.4).
   #[error("ITEM beyond the credit window")]
   ItemBeyondCreditWindow,
+  /// CREDIT that takes a stream's send window above [`Limits::MAX_WINDOW`](crate::frame::Limits::MAX_WINDOW),
+  /// 2^31 − 1 bytes (§6.4).
+  #[error("CREDIT takes the window above 2^31 - 1")]
+  CreditWindowTooLarge,
   /// More stream opens and CANCELs than the per-session rate allows (§6.5).
   #[error("stream open or CANCEL rate exceeded")]
   StreamRateExceeded,
@@ -249,7 +253,8 @@ impl ProtocolError {
       | Self::StreamIdWrongParity
       | Self::FrameAfterTerminalFrame
       | Self::FrameNotAllowedInShape
-      | Self::ItemBeyondCreditWindow => Outcome::SessionFatal(CloseCode::ProtocolError),
+      | Self::ItemBeyondCreditWindow
+      | Self::CreditWindowTooLarge => Outcome::SessionFatal(CloseCode::ProtocolError),
       Self::StreamRateExceeded => Outcome::SessionFatal(CloseCode::LimitExceeded),
       Self::UnknownExtensionFrameType | Self::FrameOnClosedStream | Self::FrameAfterCallCompleted => {
         Outcome::Dropped { event: false }
@@ -323,6 +328,7 @@ mod tests {
       (ProtocolError::FrameAfterTerminalFrame, CloseCode::ProtocolError),
       (ProtocolError::FrameNotAllowedInShape, CloseCode::ProtocolError),
       (ProtocolError::ItemBeyondCreditWindow, CloseCode::ProtocolError),
+      (ProtocolError::CreditWindowTooLarge, CloseCode::ProtocolError),
       (ProtocolError::StreamRateExceeded, CloseCode::LimitExceeded),
     ];
     for (error, code) in cases {
