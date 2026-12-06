@@ -250,9 +250,9 @@ export class Connection extends EventTarget {
    * refusal {@link call} makes before sending, at the first `next()`. What application code throws
    * while the first `next()` sets the call up (a getter of `args` or `options`, or a method of
    * `options.signal`) rejects that `next()`; the CALL is withdrawn unsent, or cancelled when that
-   * code already made it leave. Leaving a `for await` loop
-   * early (`break`, `return`, a throw in its body), or `return()` or `throw()` on the iterator,
-   * sends CANCEL while the call is open. The iterable is single use.
+   * code already made it leave. Leaving a `for await` loop early (`break`, `return`, a throw in its
+   * body), or `return()` or `throw()` on the iterator, sends CANCEL while the call is open. The
+   * iterable is single use.
    */
   serverStream<Y = unknown>(
     signature: ServerStreamSignature,

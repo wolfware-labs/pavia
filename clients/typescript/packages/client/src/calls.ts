@@ -291,10 +291,10 @@ export class Calls {
    * `nx`, an ERROR after the items before it, a cancel, the deadline and the session's end at once.
    * What application code throws while the first `next()` sets the call up (a getter of `args` or
    * `options`, or a method of `options.signal`) rejects that `next()`; the CALL is withdrawn unsent,
-   * or cancelled when that code already made it leave. An ITEM that does not decode rejects with INTERNAL and sends
-   * CANCEL (spec 8.10). Leaving the loop (`break`, `return`, a throw in its body) or calling
-   * `return()` or `throw()` sends CANCEL while the call is open. The iterable is single use: every
-   * `[Symbol.asyncIterator]()` returns the same iterator.
+   * or cancelled when that code already made it leave. An ITEM that does not decode rejects with
+   * INTERNAL and sends CANCEL (spec 8.10). Leaving the loop (`break`, `return`, a throw in its body)
+   * or calling `return()` or `throw()` sends CANCEL while the call is open. The iterable is single
+   * use: every `[Symbol.asyncIterator]()` returns the same iterator.
    */
   serverStream(
     signature: ServerStreamSignature,
@@ -539,10 +539,7 @@ export class Calls {
    */
   private undecodable(call: Pending, cause: DataError): StatusError {
     this.finish(call);
-    if (!call.settled) {
-      call.settled = true;
-      if (!this.host.ended) this.host.send(call.stream, { type: "CANCEL" });
-    }
+    if (!call.settled) this.abandon(call);
     return outgoingFailure(internal("an ITEM does not decode", cause));
   }
 

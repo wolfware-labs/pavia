@@ -535,7 +535,7 @@ describe("user code that a server stream's first next() runs", () => {
       });
 
       it(
-        `${route.name}: rejects the first next() UNAVAILABLE with nx when ${hook.name} closes the connection, and is done`,
+        `${route.name}: rejects the first next() UNAVAILABLE nx when ${hook.name} closes the connection, and is done`,
         async () => {
           const { connection, ws } = await oneCall();
           const { arg, options } = hook.setUp(route, new AbortController().signal, () => void connection.close());

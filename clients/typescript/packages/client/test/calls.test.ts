@@ -620,7 +620,7 @@ describe("calls and their streams", () => {
   );
 
   it(
-    "sends CANCEL for a call whose signal's addEventListener made the CALL leave and then threw, and holds its place to the terminal frame",
+    "sends CANCEL when the signal's addEventListener made the CALL leave and then threw, and holds its place to ERROR",
     async () => {
       const { calls, handles, sentOn, left } = host(1n);
       const thrown = new Error("user code");
