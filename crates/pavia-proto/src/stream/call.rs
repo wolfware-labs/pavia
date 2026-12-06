@@ -141,6 +141,16 @@ impl CallState {
     self.response_open
   }
 
+  /// Whether `sender` may still send ITEMs: the shape streams on its half, and that half is
+  /// neither ended nor cancelled. Credit applies only while this holds (§6.4).
+  #[must_use]
+  pub const fn items_from(&self, sender: Role) -> bool {
+    match sender {
+      Role::Caller => self.shape.caller_streams() && matches!(self.request, Request::Open),
+      Role::Callee => self.shape.callee_streams() && self.response_open && !matches!(self.request, Request::Cancelled),
+    }
+  }
+
   /// Applies one frame on this stream, sent by `sender`.
   ///
   /// CANCEL is accepted until the call is complete. On a bidirectional call the caller may cancel

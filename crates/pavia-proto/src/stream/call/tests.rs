@@ -64,6 +64,30 @@ fn matches_the_lifecycle_table_right_after_call() {
   }
 }
 
+const ITEMS_FROM: [(&[(Role, FrameType)], &str, &str); 6] = [
+  (&[], "fftt", "ftft"),
+  (&[(CALLER, FrameType::End)], "ffff", "ftft"),
+  (&[(CALLER, FrameType::Cancel)], "ffff", "ffff"),
+  (&[(CALLEE, FrameType::End)], "fftt", "ffff"),
+  (&[(CALLEE, FrameType::Result)], "ffft", "ftft"),
+  (&[(CALLEE, FrameType::Error)], "ffff", "ffff"),
+];
+
+#[test]
+fn says_who_still_sends_items_after_each_terminal_frame() {
+  for local in [CALLER, CALLEE] {
+    for (frames, by_caller, by_callee) in ITEMS_FROM {
+      for (sender, row) in [(CALLER, by_caller), (CALLEE, by_callee)] {
+        for (shape, expected) in SHAPES.into_iter().zip(row.chars()) {
+          let (call, _) = run(shape, local, frames);
+          let got = if call.items_from(sender) { 't' } else { 'f' };
+          assert_eq!(got, expected, "{sender:?} after {frames:?} on {shape:?} at the {local:?}");
+        }
+      }
+    }
+  }
+}
+
 #[test]
 fn rejects_every_frame_type_that_never_travels_on_a_call_stream() {
   let call_frames = [
