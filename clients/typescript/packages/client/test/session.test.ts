@@ -1629,6 +1629,10 @@ describe("receive window (spec 6.4)", () => {
     expect(encodeError(() => session.send(stream, past, 20)).kind).toBe("invalid_value");
     expect(drain(session)).toEqual([]);
     expect(kinds(receive(session, [item(131_071)]))).toEqual(["frame"]);
+    const back = { type: "CREDIT", credit: 131_071n } as Frame;
+    session.send(stream, back, 20);
+    expect(sent(drain(session))).toEqual([back]);
+    expect(encodeError(() => session.send(stream, past, 20)).kind).toBe("invalid_value");
   });
 
   it("counts the ITEMs of a server CALL's request half toward the client as callee", () => {

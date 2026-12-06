@@ -72,4 +72,21 @@ describe.skipIf(URL === undefined)("against the Rust server (crates/pavia-server
     const ending = await connection.close(CloseCode.NORMAL, "done");
     expect(ending).toMatchObject({ kind: "closed", by: "local", code: CloseCode.NORMAL });
   }, 20_000);
+
+  it("streams past the 64 KiB starting credit on CREDIT grants, then streams again", async () => {
+    const limits = { window: 65_536n, maxFrame: 65_536n };
+    const connection = await connect(URL as string, { codecs: ["cbor"], caps: ["streams"], limits });
+    let count = 0;
+    let last: bigint | undefined;
+    for await (const n of connection.serverStream<bigint>(COUNT, [25_000n])) {
+      count += 1;
+      last = n;
+    }
+    expect([count, last]).toEqual([25_000, 25_000n]);
+    const again: bigint[] = [];
+    for await (const n of connection.serverStream<bigint>(COUNT, [2n])) again.push(n);
+    expect(again).toEqual([1n, 2n]);
+    const ending = await connection.close(CloseCode.NORMAL, "done");
+    expect(ending).toMatchObject({ kind: "closed", by: "local", code: CloseCode.NORMAL });
+  }, 20_000);
 });

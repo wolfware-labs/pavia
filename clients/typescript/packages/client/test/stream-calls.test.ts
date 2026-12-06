@@ -91,6 +91,20 @@ describe("serverStream", () => {
     expect(streamFrames(ws).filter(({ frame }) => frame.type === "CANCEL")).toEqual([]);
   });
 
+  it("ignores the server's CREDIT between items, as the client sends no ITEM on a server stream", async () => {
+    const { connection, ws } = await establishedQuietly();
+    const items = iterate(connection.serverStream<number>(COUNT, [2]));
+    const first = items.next();
+    ws.receive(item(1), 2);
+    ws.receive({ type: "CREDIT", credit: 2n ** 62n }, 2);
+    ws.receive(item(2), 2);
+    ws.receive(END, 2);
+    await expect(first).resolves.toEqual({ done: false, value: 1 });
+    await expect(items.next()).resolves.toEqual({ done: false, value: 2 });
+    await expect(items.next()).resolves.toEqual({ done: true, value: undefined });
+    expect(connection.closedWith).toBeUndefined();
+  });
+
   it("returns the same iterator from a second [Symbol.asyncIterator]()", async () => {
     const { connection } = await establishedQuietly();
     const stream = connection.serverStream(COUNT, [1]);
