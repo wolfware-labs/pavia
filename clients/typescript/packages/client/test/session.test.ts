@@ -12,6 +12,7 @@ import {
   encodeMessages,
   type Frame,
   MAX_FRAME_CEILING,
+  MAX_WINDOW,
   type SessionOptions,
   type SessionOutput,
   type StreamKind,
@@ -1618,6 +1619,16 @@ describe("receive window (spec 6.4)", () => {
     session.send(stream, { type: "CREDIT", credit: 10n }, 20);
     drain(session);
     expect(closeOf(receive(session, [item(11)]))?.code).toBe(4000 + CloseCode.PROTOCOL_ERROR);
+  });
+
+  it("refuses a CREDIT raising the stream's window past 2^31 - 1, which the server closes for", () => {
+    const { session, stream } = streaming();
+    session.send(stream, { type: "CREDIT", credit: MAX_WINDOW - 131_071n }, 20);
+    drain(session);
+    const past = { type: "CREDIT", credit: 1n } as Frame;
+    expect(encodeError(() => session.send(stream, past, 20)).kind).toBe("invalid_value");
+    expect(drain(session)).toEqual([]);
+    expect(kinds(receive(session, [item(131_071)]))).toEqual(["frame"]);
   });
 
   it("counts the ITEMs of a server CALL's request half toward the client as callee", () => {

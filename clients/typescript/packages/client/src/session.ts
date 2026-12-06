@@ -15,6 +15,7 @@ import {
   type Hello,
   type LaneOpen,
   type Limits,
+  MAX_WINDOW,
   toRawFrame,
   type Welcome,
 } from "./frames.js";
@@ -232,9 +233,19 @@ function received(call: Halves, bytes: number): boolean {
   return true;
 }
 
-/** Adds the `credit` a CREDIT the client sends grants back to `call`'s receive window (spec 6.4). */
+/**
+ * Adds the `credit` a CREDIT the client sends grants back to `call`'s receive window, or throws
+ * `invalid_value` when that would raise it above {@link MAX_WINDOW}, which the server closes for
+ * (spec 6.4). ITEMs still in flight keep the server's window below this count, so the check may
+ * refuse a CREDIT the server would take, never the reverse.
+ */
 function granted(call: Halves, credit: bigint): void {
-  if (call.receiveWindow !== undefined) call.receiveWindow = safeNumber(BigInt(call.receiveWindow) + credit);
+  if (call.receiveWindow === undefined) return;
+  const window = BigInt(call.receiveWindow) + credit;
+  if (window > MAX_WINDOW) {
+    throw new EncodeError("invalid_value", "the CREDIT raises the stream's window past 2^31 - 1 (spec 6.4)");
+  }
+  call.receiveWindow = Number(window);
 }
 
 /** What {@link onFrame} makes of a frame on a call. */
@@ -761,12 +772,12 @@ export class ClientSession {
    * CLOSE, which {@link close} sends (spec 7.7), and CALL and LANE_OPEN, which {@link open} sends
    * (spec 6.1); then a server-to-client type, a stream frame on 0 or a stream-0 frame elsewhere,
    * CANCEL on a server stream, RESULT or ERROR on its own, ITEM, END, CREDIT or RESULT where the
-   * call's shape takes none, either way, anything but NOTIFY on its lane, anything on a lane the
-   * server opened, and anything on a server stream that is no open call or lane (spec 5.6, 6.1,
-   * 6.3, 6.4, 8.4, 9.2); a DGRAM_BIND for a key the client already bound, or past its 256th key
-   * (spec 11.2), a DGRAM_BIND or DATAGRAM whose key or seq is above 2^62 - 1, which no WebTransport
-   * varint holds (spec 5.1, 11.3), and a DATAGRAM above the server's `max_dgram` as a WebTransport
-   * payload (spec 11.4).
+   * call's shape takes none, either way, a CREDIT raising its stream's window above
+   * {@link MAX_WINDOW}, anything but NOTIFY on its lane, anything on a lane the server opened, and
+   * anything on a server stream that is no open call or lane (spec 5.6, 6.1, 6.3, 6.4, 8.4, 9.2); a
+   * DGRAM_BIND for a key the client already bound, or past its 256th key (spec 11.2), a DGRAM_BIND
+   * or DATAGRAM whose key or seq is above 2^62 - 1, which no WebTransport varint holds (spec 5.1,
+   * 11.3), and a DATAGRAM above the server's `max_dgram` as a WebTransport payload (spec 11.4).
    */
   send(stream: number | StreamHandle, frame: Frame, now: number): void {
     const raw = this.checked(frame, now);
