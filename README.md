@@ -19,12 +19,12 @@ The wire format is binary CBOR framed so that routers and backplanes can read en
 
 ## Features
 
-Checked items are implemented and covered by the conformance suite; the rest is planned, in roadmap order. Where part of an item already works on `main`, its sub-items say which parts work and name some that are still open; the milestone linked on the item tracks the rest.
+A checked item is implemented and covered by the conformance suite; the rest is planned, in roadmap order. Under an item, a checked sub-item is a part that already works on `main`, an unchecked one a part still open, and the milestone linked on the item tracks everything else.
 
 Protocol
 
 - [ ] Session over WebSocket: handshake, capabilities, heartbeat, close codes, rate limits ([M2](https://github.com/wolfware-labs/pavia/milestone/3))
-  - [x] The `pavia.1` endpoint, HELLO and WELCOME with version, codec and capability negotiation
+  - [x] The WebSocket endpoint with the `pavia.1` subprotocol, and HELLO and WELCOME with version, codec and capability negotiation
   - [x] The authentication hook
   - [x] PING and PONG, the idle timeout and the frame size limit
   - [x] CLOSE in both directions and the session registry
