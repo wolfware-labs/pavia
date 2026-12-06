@@ -2767,14 +2767,43 @@ fn does_not_unblock_a_refused_item_once_a_later_one_was_refused_as_too_large() {
       limit: 1_024
     })
   );
-  assert!(matches!(
+  assert_eq!(
     send_item(&mut session, 2, &vec![0; 65_536]),
-    Err(ItemRefused::TooLarge { .. })
-  ));
+    Err(ItemRefused::TooLarge {
+      length: 65_537,
+      limit: 65_536
+    })
+  );
   assert_eq!(item_lengths(&mut session), [(2, 65_536 - 1_024)]);
   session.feed(credit(2, 16_384));
   assert_eq!(drain(&mut session), []);
   assert_eq!(send_item(&mut session, 2, &[0; SIXTEEN_KIB]), Ok(()));
+  assert!(!session.is_ended());
+}
+
+#[test]
+fn unblocks_the_newest_refused_item_once_a_credit_covers_it() {
+  let mut session = welcomed_for_streams_within(65_536, 65_536);
+  streaming(&mut session, 2);
+  assert_eq!(send_item(&mut session, 2, &vec![0; 65_536 - 1_024]), Ok(()));
+  assert_eq!(
+    send_item(&mut session, 2, &[0; SIXTEEN_KIB]),
+    Err(ItemRefused::NoCredit {
+      length: 16_384,
+      limit: 1_024
+    })
+  );
+  assert_eq!(
+    send_item(&mut session, 2, &[0; 2_048]),
+    Err(ItemRefused::NoCredit {
+      length: 2_048,
+      limit: 1_024
+    })
+  );
+  drain(&mut session);
+  session.feed(credit(2, 1_024));
+  assert_eq!(drain(&mut session), [Output::Unblocked { stream: 2 }]);
+  assert_eq!(send_item(&mut session, 2, &[0; 2_048]), Ok(()));
   assert!(!session.is_ended());
 }
 
