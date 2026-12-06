@@ -19,14 +19,39 @@ The wire format is binary CBOR framed so that routers and backplanes can read en
 
 ## Features
 
-Checked items are implemented and covered by the conformance suite; the rest is planned, in roadmap order.
+A checked item is implemented and covered by the conformance suite; the rest is planned, in roadmap order. Under an item, a checked sub-item is a part that already works on `main`, an unchecked one a part still open, and the milestone linked on the item tracks everything else.
 
 Protocol
 
-- [ ] Session over WebSocket: handshake, capabilities, heartbeat, close codes, rate limits
-- [ ] Unary calls and notifications in both directions, deadlines, cancellation, structured errors
-- [ ] Typed contracts: manifest export, fingerprint, `cbor` and `json` codecs, compatibility checker
-- [ ] Streaming calls: server stream, client stream, bidirectional, with flow control on WebSocket
+- [ ] Session over WebSocket: handshake, capabilities, heartbeat, close codes, rate limits ([M2](https://github.com/wolfware-labs/pavia/milestone/3))
+  - [x] The WebSocket endpoint with the `pavia.1` subprotocol, and HELLO and WELCOME with version, codec and capability negotiation
+  - [x] The authentication hook
+  - [x] PING and PONG, the idle timeout and the frame size limit
+  - [x] CLOSE in both directions and the session registry
+  - [ ] Origin validation
+  - [ ] Rate limits
+  - [ ] The REJECT of a server at capacity
+  - [ ] Inbound backpressure and pipelining before WELCOME
+- [ ] Unary calls and notifications in both directions, deadlines, cancellation, structured errors ([M3](https://github.com/wolfware-labs/pavia/milestone/4))
+  - [x] Unary calls and notifications in both directions
+  - [x] CANCEL and `max_calls`
+  - [x] Structured errors with typed detail
+  - [x] Deadlines on every call the TypeScript client makes or answers, and on the calls the Rust server makes
+  - [x] A panicking call or notification handler in the Rust server leaves its session serving: the call is answered INTERNAL, the notification logged
+  - [ ] Stopping a Rust server handler at its deadline
+  - [ ] Panic isolation around the authenticator and the on-connect hook
+  - [ ] Call metadata, CANCEL races and idempotency keys
+- [ ] Typed contracts: manifest export, fingerprint, `cbor` and `json` codecs, compatibility checker ([M4](https://github.com/wolfware-labs/pavia/milestone/5))
+  - [x] Contract types mapped from Rust and manifest export
+  - [x] The fingerprint with its warn and strict policies
+  - [x] Typed `cbor` and `json` codecs
+  - [ ] The compatibility checker
+  - [ ] The well-known contract endpoint, and the rules for unknown fields and open enums
+- [ ] Streaming calls: server stream, client stream, bidirectional, with flow control on WebSocket ([M5](https://github.com/wolfware-labs/pavia/milestone/6))
+  - [x] Server-stream calls in the Rust server, with per-stream credit on WebSocket
+  - [ ] Client streams and bidirectional streams
+  - [ ] Streaming in the TypeScript client
+  - [ ] Stream cancellation and deadlines that cover a whole stream
 - [ ] Targeting: sessions, users, groups, lifecycle hooks, slow-consumer handling
 - [ ] WebTransport over HTTP/3 with automatic WebSocket fallback
 - [ ] Datagrams and notification lanes
@@ -37,12 +62,21 @@ Protocol
 
 Implementations
 
-- [ ] Rust server with an axum adapter
-- [ ] TypeScript client generated from the manifest, tested in Chromium, Firefox and WebKit
+- [ ] Rust server with an axum adapter ([M7](https://github.com/wolfware-labs/pavia/milestone/8))
+  - [x] `pavia-server` with its own WebSocket endpoint
+  - [ ] The axum adapter
+  - [ ] GOAWAY with graceful drain, and tracing spans per session and per call
+- [ ] TypeScript client generated from the manifest, tested in Chromium, Firefox and WebKit ([M4](https://github.com/wolfware-labs/pavia/milestone/5))
+  - [x] `pavia codegen ts` and the `@pavia/client` runtime for unary calls, notifications and server-initiated calls
+  - [x] Tested in Node against the Rust server
+  - [ ] Browser tests
+  - [ ] Reconnect and retry policies, and a bundle size budget
 - [ ] Rust client
 - [ ] Multi-node deployment over NATS with JetStream
 - [ ] Metrics, tracing and OpenTelemetry
-- [ ] Public conformance suite for third-party implementations
+- [ ] Public conformance suite for third-party implementations ([M18](https://github.com/wolfware-labs/pavia/milestone/19))
+  - [x] Test vectors and scripts under `vectors/`, checked by the Rust and TypeScript test suites
+  - [ ] Packaging them for third parties and a published compatibility matrix
 
 ## Non-goals
 
