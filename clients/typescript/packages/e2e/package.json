@@ -1,0 +1,19 @@
+{
+  "name": "@pavia/e2e",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Browser end-to-end specs: the client against the Rust ts-peer server in Chromium, Firefox and WebKit",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "e2e": "playwright test"
+  },
+  "dependencies": {
+    "@pavia/client": "workspace:*"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1",
+    "@types/node": "^26.6.6"
+  }
+}
