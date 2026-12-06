@@ -516,10 +516,12 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
 
   /// Hands one item a handler sent to the session and answers the handler with what the session
   /// did. An item the client's credit does not cover is parked, unanswered, until
-  /// [`Output::Unblocked`]; it replaces an item the same stream left parked, which is dropped
-  /// unsent. A handler that stopped waiting is not told.
+  /// [`Output::Unblocked`]. Any item the same stream left parked is dropped unsent first: its
+  /// handler stopped waiting for it before sending this one, so a stream parks at most its latest
+  /// item. A handler that stopped waiting is not told.
   fn send_item(&mut self, session: &mut Session, yielded: Yielded) {
     let Yielded { stream, data, reply } = yielded;
+    self.parked.remove(&stream);
     match session.send_item(stream, data.clone(), Instant::now().into_std()) {
       Err(ItemRefused::NoCredit { .. }) => {
         self.parked.insert(stream, Yielded { stream, data, reply });

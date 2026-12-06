@@ -23,6 +23,7 @@ use tokio::sync::Notify;
 
 const LARGE_ITEM: usize = 65_536;
 const SIXTEEN_KIB: usize = 16_381;
+const THIRTY_TWO_KIB: usize = 32_765;
 const LARGEST_FRAMABLE: usize = 131_066;
 const ABOVE_MAX_FRAME: usize = 131_067;
 const ONE_KIB: usize = 1_021;
@@ -134,6 +135,26 @@ fn retries(abandoned: Arc<Notify>) -> MethodEntry<Handler> {
   })
 }
 
+fn settles_for_less(release: Arc<Notify>, abandoned: Arc<Notify>) -> MethodEntry<Handler> {
+  feed(move |mut yields| {
+    let release = Arc::clone(&release);
+    let abandoned = Arc::clone(&abandoned);
+    async move {
+      for marker in 0..3 {
+        yields.send(blob(marker, SIXTEEN_KIB)).await?;
+      }
+      tokio::select! {
+        _ = yields.send(blob(3, THIRTY_TWO_KIB)) => {}
+        () = tokio::time::sleep(Duration::from_millis(50)) => {}
+      }
+      yields.send(blob(4, ONE_KIB)).await?;
+      abandoned.notify_one();
+      release.notified().await;
+      Ok(())
+    }
+  })
+}
+
 fn waits_for(signal: Arc<Notify>) -> MethodEntry<Handler> {
   MethodEntry::call(Handler::new(0, move |_| {
     let signal = Arc::clone(&signal);
@@ -158,7 +179,8 @@ fn methods() -> Arc<MethodRegistry<Handler>> {
     ("feed/forever", feed(forever)),
     ("feed/sixteens", feed(sixteens)),
     ("feed/edges", feed(edges)),
-    ("feed/impatient", impatient(release, Arc::clone(&abandoned))),
+    ("feed/impatient", impatient(Arc::clone(&release), Arc::clone(&abandoned))),
+    ("feed/settles", settles_for_less(release, Arc::clone(&abandoned))),
     ("feed/retries", retries(Arc::clone(&abandoned))),
     ("feed/abandoned", waits_for(abandoned)),
     (
@@ -452,6 +474,24 @@ fn drops_an_item_whose_send_was_dropped_while_it_waited_for_credit() {
     shaped_call(4, "feed/abandoned", 0, "cbor"),
     null_result(4),
     credit(2, 16_384),
+    nothing_more(),
+    shaped_call(6, "feed/release", 0, "cbor"),
+    null_result(6),
+    end(2),
+    nothing_more(),
+  ]);
+  assert_eq!(run("cbor", 100, script("cbor", WINDOW_64_KIB, steps)), Verdict::Passed);
+}
+
+#[test]
+fn never_sends_an_abandoned_item_after_a_smaller_one_that_fit_the_credit_left() {
+  let mut steps = vec![call(2, "feed/settles", "cbor")];
+  steps.extend((0..3).map(|marker| blob_item(2, marker, SIXTEEN_KIB)));
+  steps.extend([
+    blob_item(2, 4, ONE_KIB),
+    shaped_call(4, "feed/abandoned", 0, "cbor"),
+    null_result(4),
+    credit(2, 17_408),
     nothing_more(),
     shaped_call(6, "feed/release", 0, "cbor"),
     null_result(6),

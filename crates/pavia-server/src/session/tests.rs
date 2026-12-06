@@ -3665,6 +3665,26 @@ async fn forgets_an_item_waiting_for_credit_once_its_handler_has_joined() {
   assert!(answer.await.is_err(), "the parked reply is dropped unanswered");
 }
 
+#[test]
+fn forgets_an_item_waiting_for_credit_once_its_stream_sends_another() {
+  let methods = MethodRegistry::new();
+  let mut calls = bare_calls(&methods);
+  let mut session = established_for_calls();
+  drop(parked_on(&mut calls, 2));
+  let other = parked_on(&mut calls, 4);
+  let (reply, mut answer) = oneshot::channel();
+  let newer = Yielded {
+    stream: 2,
+    data: Bytes::from_static(&[0x01]),
+    reply,
+  };
+  calls.send_item(&mut session, newer);
+  assert_eq!(answer.try_recv(), Ok(Err(ItemRefused::Closed)));
+  assert!(!calls.parked.contains_key(&2));
+  assert!(calls.parked.contains_key(&4));
+  drop(other);
+}
+
 #[tokio::test]
 async fn forgets_an_item_waiting_for_credit_once_its_call_is_cancelled() {
   let methods = MethodRegistry::new();
