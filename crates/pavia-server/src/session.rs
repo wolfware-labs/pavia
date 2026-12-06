@@ -535,7 +535,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
 
   /// Sends again the item parked on `stream`, now that the client's credit covers it, unless the
   /// `send` waiting on it was already dropped. The check cannot be atomic with the send: a `send`
-  /// dropped on its own task just after it passes still has its item sent.
+  /// dropped on its own task just after the check still has its item sent.
   fn unblocked(&mut self, session: &mut Session, stream: u64) {
     if let Some(yielded) = self.parked.remove(&stream).filter(|yielded| !yielded.reply.is_closed()) {
       self.send_item(session, yielded);
