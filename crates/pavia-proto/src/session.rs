@@ -285,7 +285,7 @@ pub enum Output {
   },
   /// The client's CREDIT on `stream` now covers the ITEM [`Session::send_item`] last refused there
   /// with [`ItemRefused::NoCredit`] (§6.4): the driver sends it again. Emitted once per refusal,
-  /// however many CREDITs it took.
+  /// however many CREDITs it took, and not at all once another ITEM was sent on the stream.
   Unblocked {
     /// The call stream.
     stream: u64,
@@ -450,7 +450,8 @@ impl CallRefused {
 }
 
 /// Why [`Session::send_item`] sent no ITEM. Nothing was queued, and the call is as it was, except
-/// that [`ItemRefused::NoCredit`] arms one [`Output::Unblocked`] for the refused ITEM.
+/// that [`ItemRefused::NoCredit`] arms one [`Output::Unblocked`] for the refused ITEM, which the
+/// next ITEM sent on the call disarms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum ItemRefused {

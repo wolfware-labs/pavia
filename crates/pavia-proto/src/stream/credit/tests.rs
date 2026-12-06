@@ -45,6 +45,17 @@ fn unblocks_exactly_when_a_grant_covers_the_blocked_item() {
 }
 
 #[test]
+fn forgets_the_blocked_item_once_a_smaller_item_is_spent() {
+  let mut window = SendWindow::new(64 * KIB);
+  window.spend(60 * KIB);
+  window.block(16 * KIB);
+  assert!(window.admits(KIB));
+  window.spend(KIB);
+  assert!(matches!(window.grant(16 * KIB), Ok(false)));
+  assert_eq!(window.remaining(), 19 * KIB);
+}
+
+#[test]
 fn reports_no_crossing_when_nothing_is_blocked() {
   let mut window = SendWindow::new(64 * KIB);
   assert!(matches!(window.grant(1), Ok(false)));
