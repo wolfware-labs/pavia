@@ -6,6 +6,7 @@ import {
   type CborItem,
   type Connection,
   Handlers,
+  mapFailures,
   type NotifyContext,
   type NotifyOptions,
   type NotifySignature,
@@ -260,13 +261,11 @@ export class _2faClient {
     return Promise.reject(new Error("_2fa/upload: streaming is not implemented until M5"));
   }
 
-  async *watch(holder: HolderInput, options?: CallOptions): AsyncIterable<Status> {
-    try {
-      yield* this.#connection.serverStream<Status>(SERVER_STREAMS["_2fa/watch"], [holder], options);
-    } catch (error) {
-      if (error instanceof StatusError) throw _2faWatchError.from(error);
-      throw error;
-    }
+  watch(holder: HolderInput, options?: CallOptions): AsyncIterable<Status> {
+    return mapFailures(
+      this.#connection.serverStream<Status>(SERVER_STREAMS["_2fa/watch"], [holder], options),
+      (error) => _2faWatchError.from(error),
+    );
   }
 
   relay(items: AsyncIterable<ShapesInput>, options?: CallOptions): AsyncIterable<Shapes> {

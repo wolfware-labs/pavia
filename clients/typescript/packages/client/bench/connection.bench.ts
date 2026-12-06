@@ -24,6 +24,8 @@
  * delivered in one message encoded inside the run, with END sent once the last is read; each item
  * read grants its byte back with CREDIT, and the bench checks after the run that 100 CREDITs left
  * for each stream; the socket decodes what it is sent to count them, inside the run.
+ * `connection/stream/server-typed` is the same stream through {@link mapFailures}, as the proxy of a
+ * method with an error type reads it.
  * `connection/stream/cancel` reads the first item of a server stream and leaves with `break`, to
  * the CANCEL sent, then delivers the ERROR CANCELLED that frees the stream.
  *
@@ -38,6 +40,7 @@ import {
   encodeData,
   type Frame,
   Handlers,
+  mapFailures,
   type NotifySignature,
   type ServerStreamSignature,
   StatusCode,
@@ -288,35 +291,42 @@ const ITEMS: Frame[] = Array.from({ length: STREAMED }, (_, n) => ({
 }));
 const FIRST: Frame = { type: "ITEM", data: encodeData("u32", {}, 1, "cbor") };
 
-test("connection/stream/server", async ({ bench }) => {
-  const { connection, socket } = await established(["streams"]);
-  let stream = 0;
-  let runs = 0;
-  let credits = 0;
-  let sum = 0;
-  sink = (data) => {
-    for (const { frame } of framesOnStreams(data)) if (frame.type === "CREDIT") credits++;
-  };
-  await bench("connection/stream/server", async () => {
-    stream += 2;
-    runs++;
-    let taken = 0;
-    const items = connection.serverStream<number>(COUNT, [STREAMED]);
-    const reading = (async () => {
-      for await (const value of items) {
-        sum += value;
-        if (++taken === STREAMED) socket.deliver(message({ type: "END" }, stream));
-      }
-    })();
-    socket.deliver(concat(ITEMS.map((item) => message(item, stream))));
-    await reading;
-  }).run();
-  sink = undefined;
-  if (credits !== runs * STREAMED) throw new Error(`${credits} CREDITs sent, not ${runs * STREAMED}`);
-  const each = ITEMS.reduce((total, _, n) => total + (n % 24), 0);
-  if (sum !== runs * each) throw new Error(`the items read add up to ${sum}, not ${runs * each}`);
-  void connection.close();
-});
+const readStreams = (name: string, open: (connection: Connection) => AsyncIterable<number>) =>
+  test(name, async ({ bench }) => {
+    const { connection, socket } = await established(["streams"]);
+    let stream = 0;
+    let runs = 0;
+    let credits = 0;
+    let sum = 0;
+    sink = (data) => {
+      for (const { frame } of framesOnStreams(data)) if (frame.type === "CREDIT") credits++;
+    };
+    await bench(name, async () => {
+      stream += 2;
+      runs++;
+      let taken = 0;
+      const items = open(connection);
+      const reading = (async () => {
+        for await (const value of items) {
+          sum += value;
+          if (++taken === STREAMED) socket.deliver(message({ type: "END" }, stream));
+        }
+      })();
+      socket.deliver(concat(ITEMS.map((item) => message(item, stream))));
+      await reading;
+    }).run();
+    sink = undefined;
+    if (credits !== runs * STREAMED) throw new Error(`${credits} CREDITs sent, not ${runs * STREAMED}`);
+    const each = ITEMS.reduce((total, _, n) => total + (n % 24), 0);
+    if (sum !== runs * each) throw new Error(`the items read add up to ${sum}, not ${runs * each}`);
+    void connection.close();
+  });
+
+readStreams("connection/stream/server", (connection) => connection.serverStream<number>(COUNT, [STREAMED]));
+
+readStreams("connection/stream/server-typed", (connection) =>
+  mapFailures(connection.serverStream<number>(COUNT, [STREAMED]), (error) => error),
+);
 
 test("connection/stream/cancel", async ({ bench }) => {
   const { connection, socket } = await established(["streams"]);

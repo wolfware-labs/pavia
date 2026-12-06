@@ -91,3 +91,4 @@ export {
   type StreamKind,
   type StreamHandle,
 } from "./session.js";
+export { mapFailures } from "./streams.js";

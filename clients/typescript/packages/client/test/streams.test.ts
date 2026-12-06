@@ -4,6 +4,7 @@ import {
   type ContractType,
   DataError,
   encodeData,
+  mapFailures,
   type Meta,
   StatusCode,
   StatusError,
@@ -279,5 +280,97 @@ describe("Inflow", () => {
     const { flow } = inflow("u32", host("json"));
     flow.item(new TextEncoder().encode("12"));
     await expect(flow.next()).resolves.toEqual({ done: false, value: 12 });
+  });
+});
+
+interface Inner extends AsyncIterator<number> {
+  readonly calls: string[];
+  readonly pending: { resolve: (result: IteratorResult<number>) => void; reject: (error: unknown) => void }[];
+}
+
+function inner(): Inner {
+  const calls: string[] = [];
+  const pending: Inner["pending"] = [];
+  return {
+    calls,
+    pending,
+    next: () => {
+      calls.push("next");
+      return new Promise((resolve, reject) => pending.push({ resolve, reject }));
+    },
+    return: () => {
+      calls.push("return");
+      return Promise.resolve({ done: true, value: undefined });
+    },
+    throw: (error: unknown) => {
+      calls.push("throw");
+      return Promise.reject(error);
+    },
+  };
+}
+
+function iterable(source: Inner): AsyncIterable<number> & { readonly taken: number } {
+  const counted = {
+    taken: 0,
+    [Symbol.asyncIterator]: () => {
+      counted.taken++;
+      return source;
+    },
+  };
+  return counted;
+}
+
+const relabel = (error: StatusError) => new StatusError(error.code, `mapped: ${error.message}`);
+
+describe("mapFailures", () => {
+  it("takes the inner iterator once and returns itself as its iterator", () => {
+    const source = inner();
+    const counted = iterable(source);
+    const mapped = mapFailures(counted, relabel);
+    expect(mapped[Symbol.asyncIterator]()).toBe(mapped);
+    expect([counted.taken, source.calls]).toEqual([1, []]);
+  });
+
+  it("passes return() straight to the inner iterator while its next() waits", async () => {
+    const source = inner();
+    const mapped = mapFailures(iterable(source), relabel);
+    void mapped.next();
+    await expect(mapped.return?.()).resolves.toEqual({ done: true, value: undefined });
+    expect(source.calls).toEqual(["next", "return"]);
+  });
+
+  it("hands items on as they are", async () => {
+    const source = inner();
+    const mapped = mapFailures(iterable(source), relabel);
+    const first = mapped.next();
+    source.pending[0]?.resolve({ done: false, value: 7 });
+    await expect(first).resolves.toEqual({ done: false, value: 7 });
+  });
+
+  it("rejects with the mapped error when the inner next() rejects with a StatusError", async () => {
+    const source = inner();
+    const mapped = mapFailures(iterable(source), relabel);
+    const first = mapped.next();
+    source.pending[0]?.reject(new StatusError(StatusCode.ABORTED, "held"));
+    const error = await rejection(first);
+    expect(error).toBeInstanceOf(StatusError);
+    expect([(error as StatusError).code, (error as StatusError).message]).toEqual([StatusCode.ABORTED, "mapped: held"]);
+  });
+
+  it("rejects with any other failure unchanged", async () => {
+    const source = inner();
+    const mapped = mapFailures(iterable(source), relabel);
+    const first = mapped.next();
+    const other = new Error("other");
+    source.pending[0]?.reject(other);
+    expect(await rejection(first)).toBe(other);
+  });
+
+  it("passes throw() straight to the inner iterator and rejects with its error unmapped", async () => {
+    const source = inner();
+    const mapped = mapFailures(iterable(source), relabel);
+    const reason = new StatusError(StatusCode.ABORTED, "stop");
+    expect(await rejection(mapped.throw?.(reason) ?? Promise.resolve())).toBe(reason);
+    expect(source.calls).toEqual(["throw"]);
   });
 });

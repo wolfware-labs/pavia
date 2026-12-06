@@ -146,6 +146,7 @@ const RUNTIME: &[&str] = &[
   "CborItem",
   "Connection",
   "Handlers",
+  "mapFailures",
   "NotifyContext",
   "NotifyOptions",
   "NotifySignature",
@@ -703,6 +704,10 @@ impl<'f, 'm> Writer<'f, 'm> {
       .flat_map(Service::server_methods)
       .any(|method| method.as_call().is_some());
     let errors = services.iter().flat_map(Service::server_methods).any(has_error_class);
+    let mapped = self
+      .calls(Side::Server, Shape::ServerStream)
+      .iter()
+      .any(|(_, _, call)| call.error_type().is_some());
     let tables = self.tables();
     let used = [
       ("type CallContext", !self.calls(Side::Client, Shape::Unary).is_empty()),
@@ -711,6 +716,7 @@ impl<'f, 'm> Writer<'f, 'm> {
       ("type CborItem", self.writes_any.get()),
       ("type Connection", services.iter().any(has_client_class)),
       ("Handlers", services.iter().any(has_registration)),
+      ("mapFailures", mapped),
       ("type NotifyContext", !self.notifications(Side::Client).is_empty()),
       ("type NotifyOptions", !self.notifications(Side::Server).is_empty()),
       ("type NotifySignature", tables.notifications),
@@ -1049,8 +1055,10 @@ impl<'f, 'm> Writer<'f, 'm> {
     Ok(())
   }
 
-  /// A server-stream proxy: the connection's lazy stream, or, for a method with an error type, an
-  /// async generator around it that rethrows each failure as the method's error class.
+  /// A server-stream proxy: the connection's lazy stream, or, for a method with an error type, the
+  /// stream through `mapFailures`, which rethrows each failure as the method's error class and
+  /// passes `return()` and `throw()` straight to the call. The wrapped form never fits on one line
+  /// within [`WIDTH`], so it is always broken.
   fn server_stream_proxy(
     &mut self,
     service: &Service,
@@ -1072,8 +1080,8 @@ impl<'f, 'm> Writer<'f, 'm> {
     let class = error_class(service, method);
     emit!(
       self.out,
-      "  async *{name}({params}): AsyncIterable<{yields}> {{\n    try {{\n      yield* {stream};\n    }} catch \
-       (error) {{\n      if (error instanceof StatusError) throw {class}.from(error);\n      throw error;\n    }}\n  }}"
+      "  {name}({params}): AsyncIterable<{yields}> {{\n    return mapFailures(\n      {stream},\n      (error) => \
+       {class}.from(error),\n    );\n  }}"
     );
     Ok(())
   }

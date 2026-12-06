@@ -251,12 +251,15 @@ fn rethrows_a_typed_error_for_a_method_with_an_error_type() {
     "  declare readonly detail: SendError | undefined;",
     "      if (error instanceof StatusError) throw ChatSendError.from(error);",
     "export class ChatWatchError extends StatusError {",
-    "  async *watch(room: RoomId, options?: CallOptions): AsyncIterable<Message> {",
-    "      yield* this.#connection.serverStream<Message>(SERVER_STREAMS[\"chat/watch\"], [room], options);",
-    "      if (error instanceof StatusError) throw ChatWatchError.from(error);",
   ] {
     has(&code, line);
   }
+  assert!(code.contains(
+    "  watch(room: RoomId, options?: CallOptions): AsyncIterable<Message> {\n    return mapFailures(\n      \
+     this.#connection.serverStream<Message>(SERVER_STREAMS[\"chat/watch\"], [room], options),\n      (error) => \
+     ChatWatchError.from(error),\n    );\n  }"
+  ));
+  assert!(!code.contains("async *"), "{code}");
   for absent in ["ChatClearError", "ChatHistoryError", "ChatUploadError", "ChatRelayError"] {
     assert!(!code.contains(absent), "{absent}");
   }
@@ -361,9 +364,24 @@ fn imports_only_what_the_code_uses() {
   );
   assert!(generate(&chat()).unwrap().contains(
     "import {\n  type CallContext,\n  type CallOptions,\n  type CallSignature,\n  type Connection,\n  Handlers,\n  \
-     type NotifyContext,\n  type NotifyOptions,\n  type NotifySignature,\n  type ServerStreamSignature,\n  \
+     mapFailures,\n  type NotifyContext,\n  type NotifyOptions,\n  type NotifySignature,\n  type ServerStreamSignature,\n  \
      StatusError,\n  type Types,\n} from \"@pavia/client\";"
   ));
+}
+
+#[test]
+fn imports_map_failures_only_for_a_server_stream_with_an_error_type() {
+  let stream =
+    |call: Call| generate(&Manifest::new("app").service(Service::new("s").server_method(Method::call("w", call)))).unwrap();
+  let untyped = stream(Call::server_stream(prim(Primitive::U8)));
+  assert!(!untyped.contains("mapFailures"), "{untyped}");
+  let typed = stream(Call::server_stream(prim(Primitive::U8)).error(prim(Primitive::String)));
+  assert!(typed.contains(
+    "import {\n  type CallOptions,\n  type Connection,\n  mapFailures,\n  type ServerStreamSignature,\n  StatusError,\n  \
+     type Types,\n} from \"@pavia/client\";"
+  ));
+  let unary = stream(Call::unary(prim(Primitive::U8)).error(prim(Primitive::String)));
+  assert!(!unary.contains("mapFailures"), "{unary}");
 }
 
 #[test]
@@ -414,6 +432,7 @@ fn refuses_names_typescript_reserves_or_the_generated_code_uses() {
     "NotifyContext",
     "CLIENT_CALLS",
     "CLIENT_NOTIFICATIONS",
+    "mapFailures",
   ] {
     assert_eq!(reserved(alias(name)), name);
   }
@@ -436,7 +455,7 @@ fn refuses_names_typescript_reserves_or_the_generated_code_uses() {
     Manifest::new("app")
       .service(Service::new("s").server_method(Method::notify("n").param(Param::new(name, prim(Primitive::U8)))))
   };
-  for name in ["class", "options", "error", "items", "CALLS", "eval"] {
+  for name in ["class", "options", "error", "items", "CALLS", "eval", "mapFailures"] {
     assert_eq!(reserved(param(name)), name);
   }
   let fields = |name: &str| Struct::new(vec![Field::new(name, prim(Primitive::U8))]);

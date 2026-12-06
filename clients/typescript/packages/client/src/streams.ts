@@ -1,5 +1,5 @@
 import { type Codec, decodeData } from "./data.js";
-import { DataError } from "./errors.js";
+import { DataError, StatusError } from "./errors.js";
 import { Fifo } from "./fifo.js";
 import type { Meta } from "./frames.js";
 import type { ContractType, Types } from "./types.js";
@@ -253,4 +253,28 @@ export class Inflow implements AsyncIterator<unknown> {
     this.finish();
     waiter.reject(failure);
   }
+}
+
+/**
+ * `stream` with each {@link StatusError} its `next()` rejects with replaced by `map(error)`; any
+ * other failure rejects unchanged. `return()` and `throw()` go straight to the stream's iterator,
+ * unmapped, so leaving the loop while a `next()` waits stops the call at once, as the stream itself
+ * does. The stream's iterator is taken once, here; `Connection.serverStream` sends nothing until the
+ * first `next()`. The result is single use: its `[Symbol.asyncIterator]()` returns itself.
+ */
+export function mapFailures<T>(
+  stream: AsyncIterable<T>,
+  map: (error: StatusError) => StatusError,
+): AsyncIterableIterator<T> {
+  const inner = stream[Symbol.asyncIterator]();
+  const iterator: AsyncIterableIterator<T> = {
+    [Symbol.asyncIterator]: () => iterator,
+    next: () =>
+      inner.next().catch((error: unknown) => {
+        throw error instanceof StatusError ? map(error) : error;
+      }),
+    return: (value?: unknown) => inner.return?.(value) ?? Promise.resolve({ done: true, value: undefined }),
+    throw: (error: unknown) => inner.throw?.(error) ?? Promise.reject(error),
+  };
+  return iterator;
 }

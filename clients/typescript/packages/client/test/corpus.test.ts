@@ -104,6 +104,20 @@ describe("the generated server-stream proxy of the corpus", () => {
     const cancels = ws.sentOn.filter(({ frame }) => frame.type === "CANCEL");
     expect(cancels).toEqual([{ stream: 2, frame: { type: "CANCEL" } }]);
   });
+
+  it("cancels the call at once on return() while a next() of the generated iterator waits", async () => {
+    const { connection, ws } = await establishedQuietly();
+    const holder: HolderInput = { status: { kind: "Idle" }, new: 1, class: "a", default: false };
+    const items = new _2faClient(connection).watch(holder)[Symbol.asyncIterator]();
+    const pending = items.next();
+    await vi.advanceTimersByTimeAsync(0);
+    const returned = items.return?.();
+    await vi.advanceTimersByTimeAsync(0);
+    const sent = ws.sentOn.filter(({ stream }) => stream === 2).map(({ frame }) => frame.type);
+    expect(sent).toEqual(["CALL", "CANCEL"]);
+    await expect(returned).resolves.toEqual({ done: true, value: undefined });
+    await expect(pending).resolves.toEqual({ done: true, value: undefined });
+  });
 });
 
 const CALL: CallContext = { signal: new AbortController().signal, meta: undefined, deadline: undefined };
