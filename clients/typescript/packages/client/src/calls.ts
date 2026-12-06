@@ -99,6 +99,8 @@ export interface CallHost {
   readonly ended: boolean;
   /** Whether WELCOME granted `resume`, so every sequenced frame needs `seq` (spec 7.8). */
   readonly sequenced: boolean;
+  /** Whether WELCOME granted `streams`, which a CALL of shape 1 to 3 needs (spec 7.10). */
+  readonly streams: boolean;
   /**
    * Starts a client stream with `frame` and returns its handle, whose `id` is set once the frame has
    * left, when the driver hands the handle to {@link Calls.opened}. It only queues the frame: the
@@ -289,6 +291,8 @@ export class Calls {
    * one's bytes back with CREDIT once it is taken (spec 6.4). The refusals and failures are those of
    * {@link call}, each rejecting the pending or next `next()`: a refusal at the first `next()` with
    * `nx`, an ERROR after the items before it, a cancel, the deadline and the session's end at once.
+   * The first `next()` also refuses with FAILED_PRECONDITION when WELCOME did not grant `streams`,
+   * sending nothing, as a CALL of this shape would end the session (spec 7.10).
    * What application code throws while the first `next()` sets the call up (a getter of `args` or
    * `options`, or a method of `options.signal`) rejects that `next()`; the CALL is withdrawn unsent,
    * or cancelled when that code already made it leave. An ITEM that does not decode rejects with
@@ -380,6 +384,9 @@ export class Calls {
     const data = this.encodeArgs(signature, args);
     if (data instanceof StatusError) return data;
     if (this.host.ended) return refusal(StatusCode.UNAVAILABLE, "the session has ended");
+    if (shape !== UNARY && !this.host.streams) {
+      return refusal(StatusCode.FAILED_PRECONDITION, 'WELCOME did not grant streams; connect with caps ["streams"]');
+    }
     if (BigInt(this.pending.size) >= this.host.maxCalls) {
       return refusal(StatusCode.RESOURCE_EXHAUSTED, `${this.pending.size} calls are open, the server's max_calls`);
     }

@@ -10,7 +10,7 @@ import {
   StatusCode,
   StatusError,
 } from "../src/index.js";
-import { establishedQuietly, FakeSocket } from "./fake-socket.js";
+import { establishedQuietly, establishedStreaming, FakeSocket } from "./fake-socket.js";
 import { _2faClient, type HolderInput } from "./generated/corpus.js";
 import { failure, listening, welcome } from "./support.js";
 
@@ -58,8 +58,17 @@ afterEach(() => {
 });
 
 describe("serverStream", () => {
-  it("sends nothing until the first next(), then CALL with shape 1, and grants each item back once taken", async () => {
+  it("refuses at the first next() with FAILED_PRECONDITION and nx when WELCOME did not grant streams", async () => {
     const { connection, ws } = await establishedQuietly();
+    const refused = await failure(iterate(connection.serverStream(COUNT, [1])).next());
+    expect([refused.code, refused.nx]).toEqual([StatusCode.FAILED_PRECONDITION, true]);
+    expect(refused.message).toContain("streams");
+    expect(streamFrames(ws)).toEqual([]);
+    expect(connection.closedWith).toBeUndefined();
+  });
+
+  it("sends nothing until the first next(), then CALL with shape 1, and grants each item back once taken", async () => {
+    const { connection, ws } = await establishedStreaming();
     const items = iterate(connection.serverStream<number>(COUNT, [3]));
     expect(streamFrames(ws)).toEqual([]);
     const first = items.next();
@@ -78,7 +87,7 @@ describe("serverStream", () => {
   });
 
   it("reads every item with for await and sends no CANCEL after END", async () => {
-    const { connection, ws } = await establishedQuietly();
+    const { connection, ws } = await establishedStreaming();
     const seen: number[] = [];
     const reading = (async () => {
       for await (const value of connection.serverStream<number>(COUNT, [3])) seen.push(value);
@@ -92,7 +101,7 @@ describe("serverStream", () => {
   });
 
   it("ignores the server's CREDIT between items, as the client sends no ITEM on a server stream", async () => {
-    const { connection, ws } = await establishedQuietly();
+    const { connection, ws } = await establishedStreaming();
     const items = iterate(connection.serverStream<number>(COUNT, [2]));
     const first = items.next();
     ws.receive(item(1), 2);
@@ -106,13 +115,13 @@ describe("serverStream", () => {
   });
 
   it("returns the same iterator from a second [Symbol.asyncIterator]()", async () => {
-    const { connection } = await establishedQuietly();
+    const { connection } = await establishedStreaming();
     const stream = connection.serverStream(COUNT, [1]);
     expect(stream[Symbol.asyncIterator]()).toBe(stream[Symbol.asyncIterator]());
   });
 
   it("keeps a u64 item a bigint", async () => {
-    const { connection, ws } = await establishedQuietly();
+    const { connection, ws } = await establishedStreaming();
     const items = iterate(connection.serverStream({ ...COUNT, yields: "u64" }, [1]));
     const next = items.next();
     ws.receive(item(2n ** 64n - 1n, "u64"), 2);
@@ -120,7 +129,7 @@ describe("serverStream", () => {
   });
 
   it("sends CANCEL once on break, on return(), and on throw(), and nothing after END", async () => {
-    const { connection, ws } = await establishedQuietly();
+    const { connection, ws } = await establishedStreaming();
     const reading = (async () => {
       for await (const value of connection.serverStream<number>(COUNT, [3])) if (value === 1) break;
     })();
@@ -144,7 +153,7 @@ describe("serverStream", () => {
   });
 
   it("sends nothing for return() before the first next(), and then stays done", async () => {
-    const { connection, ws } = await establishedQuietly();
+    const { connection, ws } = await establishedStreaming();
     const items = iterate(connection.serverStream(COUNT, [3]));
     await items.return?.();
     await expect(items.next()).resolves.toEqual({ done: true, value: undefined });
@@ -152,7 +161,7 @@ describe("serverStream", () => {
   });
 
   it("refuses at the first next(), unsent with nx, in the order call does", async () => {
-    const { connection, ws } = await establishedQuietly({ limits: { ...welcome().limits, maxCalls: 1n } });
+    const { connection, ws } = await establishedStreaming({ limits: { ...welcome().limits, maxCalls: 1n } });
     const first = async (stream: AsyncIterable<unknown>) => failure(iterate(stream).next());
     const aborted = await first(connection.serverStream(COUNT, [1], { signal: AbortSignal.abort(), meta: { A: "x" } }));
     const badMeta = await first(connection.serverStream(COUNT, ["x"], { meta: { A: "x" } }));
@@ -174,20 +183,20 @@ describe("serverStream", () => {
   });
 
   it("rejects the first next() with a RangeError for a deadline that is not a positive number", async () => {
-    const { connection } = await establishedQuietly();
+    const { connection } = await establishedStreaming();
     const items = iterate(connection.serverStream(COUNT, [1], { deadline: 0 }));
     await expect(items.next()).rejects.toBeInstanceOf(RangeError);
   });
 
   it("counts toward max_calls with unary calls", async () => {
-    const { connection } = await establishedQuietly({ limits: { ...welcome().limits, maxCalls: 1n } });
+    const { connection } = await establishedStreaming({ limits: { ...welcome().limits, maxCalls: 1n } });
     iterate(connection.serverStream(COUNT, [1])).next().catch(() => {});
     const busy = await failure(connection.call({ ...COUNT, returns: "u32" }, [1]));
     expect([busy.code, busy.nx]).toEqual([StatusCode.RESOURCE_EXHAUSTED, true]);
   });
 
   it("sends CANCEL on abort once the CALL left, rejects CANCELLED, and holds the stream to its end", async () => {
-    const { connection, ws } = await establishedQuietly({ limits: { ...welcome().limits, maxCalls: 1n } });
+    const { connection, ws } = await establishedStreaming({ limits: { ...welcome().limits, maxCalls: 1n } });
     const controller = new AbortController();
     const items = iterate(connection.serverStream(COUNT, [3], { signal: controller.signal }));
     const next = items.next();
@@ -205,7 +214,7 @@ describe("serverStream", () => {
   });
 
   it("withdraws a stream aborted before its CALL left, sending nothing, with nx", async () => {
-    const { connection, ws } = await establishedQuietly();
+    const { connection, ws } = await establishedStreaming();
     const controller = new AbortController();
     let next: Promise<StatusError> | undefined;
     connection.addEventListener("frame", () => {
@@ -220,7 +229,7 @@ describe("serverStream", () => {
   });
 
   it("counts the deadline from the first next(), then rejects DEADLINE_EXCEEDED and sends CANCEL", async () => {
-    const { connection, ws } = await establishedQuietly();
+    const { connection, ws } = await establishedStreaming();
     const items = iterate(connection.serverStream(COUNT, [1], { deadline: 100 }));
     await vi.advanceTimersByTimeAsync(500);
     const next = items.next();
@@ -239,7 +248,7 @@ describe("serverStream", () => {
   });
 
   it("rejects with the server's ERROR after the items before it, its detail typed", async () => {
-    const { connection, ws } = await establishedQuietly();
+    const { connection, ws } = await establishedStreaming();
     const items = iterate(connection.serverStream(COUNT, [3]));
     const first = items.next();
     ws.receive(item(1), 2);
@@ -256,7 +265,7 @@ describe("serverStream", () => {
   });
 
   it("rejects INTERNAL for an ERROR detail that does not decode, sending no CANCEL", async () => {
-    const { connection, ws } = await establishedQuietly();
+    const { connection, ws } = await establishedStreaming();
     const items = iterate(connection.serverStream(COUNT, [3]));
     const next = items.next();
     ws.receive(error(StatusCode.NOT_FOUND, { data: new Uint8Array([0xff]) }), 2);
@@ -265,7 +274,7 @@ describe("serverStream", () => {
   });
 
   it("rejects INTERNAL and sends CANCEL for an ITEM that does not decode, after the good items", async () => {
-    const { connection, ws } = await establishedQuietly();
+    const { connection, ws } = await establishedStreaming();
     const items = iterate(connection.serverStream(COUNT, [3]));
     const first = items.next();
     ws.receive(item(1), 2);
@@ -278,7 +287,7 @@ describe("serverStream", () => {
   });
 
   it("sends no CREDIT for an item taken after END", async () => {
-    const { connection, ws } = await establishedQuietly();
+    const { connection, ws } = await establishedStreaming();
     const items = iterate(connection.serverStream(COUNT, [3]));
     items.next().catch(() => {});
     await vi.advanceTimersByTimeAsync(0);
@@ -291,7 +300,7 @@ describe("serverStream", () => {
   });
 
   it("hands END's metadata to onTrailers before done", async () => {
-    const { connection, ws } = await establishedQuietly();
+    const { connection, ws } = await establishedStreaming();
     let trailers: unknown;
     const items = iterate(connection.serverStream(COUNT, [3], { onTrailers: (meta) => (trailers = meta) }));
     const next = items.next();
@@ -301,7 +310,7 @@ describe("serverStream", () => {
   });
 
   it("hands END's metadata to onTrailers only once the items before END are taken", async () => {
-    const { connection, ws } = await establishedQuietly();
+    const { connection, ws } = await establishedStreaming();
     let trailers: unknown;
     const items = iterate(connection.serverStream(COUNT, [3], { onTrailers: (meta) => (trailers = meta) }));
     const first = items.next();
@@ -316,7 +325,7 @@ describe("serverStream", () => {
   });
 
   it("sends CANCEL when the reader leaves before taking an empty ITEM", async () => {
-    const { connection, ws } = await establishedQuietly();
+    const { connection, ws } = await establishedStreaming();
     const items = iterate(connection.serverStream(COUNT, [3]));
     const first = items.next();
     ws.receive(item(1), 2);
@@ -327,7 +336,7 @@ describe("serverStream", () => {
   });
 
   it("sends no CALL when return() runs while the first next() sets the call up", async () => {
-    const { connection, ws } = await establishedQuietly();
+    const { connection, ws } = await establishedStreaming();
     const meta = {
       get "x-a"() {
         void items.return?.();
@@ -345,7 +354,7 @@ describe("serverStream", () => {
 
   it("hands a waiting next() the ITEM that shares a message with the call's END or ERROR", async () => {
     for (const terminal of [END, error(StatusCode.NOT_FOUND)]) {
-      const { connection, ws } = await establishedQuietly();
+      const { connection, ws } = await establishedStreaming();
       const items = iterate(connection.serverStream(COUNT, [3]));
       const next = items.next();
       ws.receiveTogether({ stream: 2, frame: item(1) }, { stream: 2, frame: terminal });
@@ -356,7 +365,7 @@ describe("serverStream", () => {
   });
 
   it("hands a waiting next() the ITEM that shares a message with CLOSE, then rejects UNAVAILABLE", async () => {
-    const { connection, ws } = await establishedQuietly();
+    const { connection, ws } = await establishedStreaming();
     const items = iterate(connection.serverStream(COUNT, [3]));
     const next = items.next();
     ws.receiveTogether({ stream: 2, frame: item(1) }, { stream: 0, frame: { type: "CLOSE", code: 0n } });
@@ -366,7 +375,7 @@ describe("serverStream", () => {
   });
 
   it("rejects with what onTrailers throws", async () => {
-    const { connection, ws } = await establishedQuietly();
+    const { connection, ws } = await establishedStreaming();
     const thrown = new Error("trailers");
     const items = iterate(connection.serverStream(COUNT, [3], { onTrailers: () => { throw thrown; } }));
     const next = items.next();
@@ -375,7 +384,7 @@ describe("serverStream", () => {
   });
 
   it("rejects open streams UNAVAILABLE when the session ends, and later first pulls with nx", async () => {
-    const { connection, ws } = await establishedQuietly();
+    const { connection, ws } = await establishedStreaming();
     const open = iterate(connection.serverStream(COUNT, [3]));
     const next = open.next();
     const later = iterate(connection.serverStream(COUNT, [3]));
@@ -387,7 +396,7 @@ describe("serverStream", () => {
   });
 
   it("rejects UNAVAILABLE with nx a stream whose CALL a close dropped before it left", async () => {
-    const { connection, ws } = await establishedQuietly();
+    const { connection, ws } = await establishedStreaming();
     let next: Promise<StatusError> | undefined;
     connection.addEventListener("frame", () => {
       next = failure(iterate(connection.serverStream(COUNT, [1])).next());
@@ -503,7 +512,7 @@ describe("user code that a server stream's first next() runs", () => {
   ];
 
   async function oneCall() {
-    return establishedQuietly({ limits: { ...welcome().limits, maxCalls: 1n } });
+    return establishedStreaming({ limits: { ...welcome().limits, maxCalls: 1n } });
   }
 
   async function expectNothingSentAndSlotFree(connection: Connection, ws: FakeSocket, route: Route) {
@@ -563,7 +572,7 @@ describe("user code that a server stream's first next() runs", () => {
 
       if (!hook.option) continue;
       it(`${route.name}: reads ${hook.name} once, through the stream's END`, async () => {
-        const { connection, ws } = await establishedQuietly();
+        const { connection, ws } = await establishedStreaming();
         let reads = 0;
         const { arg, options } = hook.setUp(route, new AbortController().signal, () => void reads++);
         const items = iterate(route.open(connection, arg, options));
@@ -586,6 +595,7 @@ describe("server streams in the call table", () => {
       maxCalls: 100n,
       ended: false,
       sequenced: false,
+      streams: true,
       open: () => handle,
       send: (_, frame) => void sent.push(frame),
       withdraw: () => false,

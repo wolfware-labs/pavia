@@ -23,7 +23,7 @@ import {
   register_2faHandlers,
   registerPromptsHandlers,
 } from "./generated/corpus.js";
-import { establishedQuietly, FakeSocket } from "./fake-socket.js";
+import { establishedStreaming, FakeSocket } from "./fake-socket.js";
 import { call, flush, harness } from "./inbound-harness.js";
 import { failure } from "./support.js";
 
@@ -70,7 +70,7 @@ describe("the generated server-stream proxy of the corpus", () => {
   });
 
   it("rethrows an ERROR from the iterator as the method's class, its detail decoded, after the items", async () => {
-    const { connection, ws } = await establishedQuietly();
+    const { connection, ws } = await establishedStreaming();
     const holder: HolderInput = { status: { kind: "Idle" }, new: 1, class: "a", default: false };
     const items = new _2faClient(connection).watch(holder)[Symbol.asyncIterator]();
     const first = items.next();
@@ -93,7 +93,7 @@ describe("the generated server-stream proxy of the corpus", () => {
   });
 
   it("cancels the call when the reader leaves the generated iterator early", async () => {
-    const { connection, ws } = await establishedQuietly();
+    const { connection, ws } = await establishedStreaming();
     const holder: HolderInput = { status: { kind: "Idle" }, new: 1, class: "a", default: false };
     const items = new _2faClient(connection).watch(holder)[Symbol.asyncIterator]();
     const first = items.next();
@@ -106,7 +106,7 @@ describe("the generated server-stream proxy of the corpus", () => {
   });
 
   it("cancels the call at once on return() while a next() of the generated iterator waits", async () => {
-    const { connection, ws } = await establishedQuietly();
+    const { connection, ws } = await establishedStreaming();
     const holder: HolderInput = { status: { kind: "Idle" }, new: 1, class: "a", default: false };
     const items = new _2faClient(connection).watch(holder)[Symbol.asyncIterator]();
     const pending = items.next();

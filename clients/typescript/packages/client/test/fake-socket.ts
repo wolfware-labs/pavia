@@ -80,3 +80,8 @@ export async function establishedQuietly(fields: Partial<Welcome> = {}, extra: P
   vi.advanceTimersByTime(0);
   return opened;
 }
+
+/** {@link establishedQuietly} on a session that requested `streams` and whose WELCOME grants it. */
+export function establishedStreaming(fields: Partial<Welcome> = {}) {
+  return establishedQuietly({ caps: ["streams"], ...fields }, { caps: ["streams"] });
+}

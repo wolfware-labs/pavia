@@ -44,6 +44,7 @@ const ended = new Calls({
   maxCalls: 1n,
   ended: true,
   sequenced: false,
+  streams: false,
   open: () => ({ id: undefined }),
   send: () => {},
   withdraw: () => false,

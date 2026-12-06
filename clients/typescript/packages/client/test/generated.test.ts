@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { encodeData, StatusCode, StatusError, type Types } from "../src/index.js";
-import { establishedQuietly, FakeSocket } from "./fake-socket.js";
+import { establishedStreaming, FakeSocket } from "./fake-socket.js";
 import { type Case, cases, failure, hexToBytes } from "./support.js";
 import { ChatClient, ChatSendError, CONTRACT, type Message, type SendError } from "./generated/contract.js";
 
@@ -31,7 +31,7 @@ const SEND_ERROR: Types = {
 };
 
 async function open() {
-  const { connection, ws } = await establishedQuietly();
+  const { connection, ws } = await establishedStreaming();
   return { connection, ws, chat: new ChatClient(connection) };
 }
 

@@ -161,6 +161,9 @@ export class Connection extends EventTarget {
       get sequenced() {
         return welcome().caps.includes("resume");
       },
+      get streams() {
+        return welcome().caps.includes("streams");
+      },
       open: (frame) => this.open(frame),
       send: (stream, frame) => this.send(stream, frame),
       withdraw: (stream) => session.withdraw(stream),
@@ -247,12 +250,13 @@ export class Connection extends EventTarget {
    * before it; CANCELLED or DEADLINE_EXCEEDED on `options.signal` or `options.deadline`, after
    * sending CANCEL; INTERNAL for an ITEM or an ERROR detail that does not decode, sending CANCEL
    * for the ITEM (spec 8.10); UNAVAILABLE when the session ends first; and, with `nx: true`, each
-   * refusal {@link call} makes before sending, at the first `next()`. What application code throws
-   * while the first `next()` sets the call up (a getter of `args` or `options`, or a method of
-   * `options.signal`) rejects that `next()`; the CALL is withdrawn unsent, or cancelled when that
-   * code already made it leave. Leaving a `for await` loop early (`break`, `return`, a throw in its
-   * body), or `return()` or `throw()` on the iterator, sends CANCEL while the call is open. The
-   * iterable is single use.
+   * refusal {@link call} makes before sending, at the first `next()`, and FAILED_PRECONDITION there
+   * when WELCOME did not grant `streams`, so connect with `caps: ["streams"]` to stream
+   * (spec 7.10). What application code throws while the first `next()` sets the call up (a getter
+   * of `args` or `options`, or a method of `options.signal`) rejects that `next()`; the CALL is
+   * withdrawn unsent, or cancelled when that code already made it leave. Leaving a `for await` loop
+   * early (`break`, `return`, a throw in its body), or `return()` or `throw()` on the iterator,
+   * sends CANCEL while the call is open. The iterable is single use.
    */
   serverStream<Y = unknown>(
     signature: ServerStreamSignature,

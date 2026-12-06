@@ -25,7 +25,7 @@ import {
 } from "../src/index.js";
 import { arrayBufferOf, files, type Json, value } from "./support.js";
 
-const { HELLO, PING, PONG, CLOSE, CALL, CANCEL, CREDIT } = FrameType;
+const { HELLO, PING, PONG, CLOSE, CALL, CANCEL, CREDIT, END, ERROR } = FrameType;
 const HEARTBEATS = new Set<number>([PING, PONG]);
 const SEND_WITHIN = 5000;
 const ABNORMAL_CLOSURE = 1006;
@@ -81,15 +81,24 @@ interface Started {
 
 /**
  * Where a server stream's loop waits after each item it took: released to take the next one, or to
- * leave with `break`.
+ * leave with `break`. Once the call's END or ERROR reached the client the gate stays open, so the
+ * loop takes the items left and reaches that terminal frame with no CREDIT send to release it.
  */
 class Gate {
   private waiting: ((next: boolean) => void) | undefined;
+  private opened = false;
 
   wait(): Promise<boolean> {
+    if (this.opened) return Promise.resolve(true);
     return new Promise((resolve) => {
       this.waiting = resolve;
     });
+  }
+
+  /** Releases the waiting loop and every later wait, as the call's terminal frame arrived. */
+  open(): void {
+    this.opened = true;
+    this.release(true);
   }
 
   /** Lets the waiting loop take its next item, or `break` when `next` is false; false when no loop waits. */
@@ -281,6 +290,7 @@ async function play(step: Step, script: Script): Promise<Problem> {
     }
     case "expect":
       if (!socket.deliver(step.frame)) return ENDED;
+      if (step.frame.type === END || step.frame.type === ERROR) script.calls.get(step.frame.stream)?.gate?.open();
       await settle();
       return undefined;
     case "wait":

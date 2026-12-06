@@ -458,6 +458,7 @@ describe("local deadline on a fractional clock", () => {
       maxCalls: 100n,
       ended: false,
       sequenced: false,
+      streams: false,
       open: (frame) => {
         opened.push(frame);
         return { id: undefined };
@@ -503,6 +504,7 @@ describe("calls and their streams", () => {
       maxCalls,
       ended: false,
       sequenced: false,
+      streams: false,
       open: () => {
         const handle: Handle = { id: undefined };
         handles.push(handle);
@@ -557,6 +559,7 @@ describe("calls and their streams", () => {
         return state.ended;
       },
       sequenced: false,
+      streams: false,
       open: (frame) => {
         opened.push(frame);
         return { id: undefined };
