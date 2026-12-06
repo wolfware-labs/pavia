@@ -19,18 +19,18 @@ The wire format is binary CBOR framed so that routers and backplanes can read en
 
 ## Features
 
-Checked items are implemented and covered by the conformance suite; the rest is planned, in roadmap order. Where part of an item already works on `main`, the line under it says which part.
+Checked items are implemented and covered by the conformance suite; the rest is planned, in roadmap order. Where part of an item already works on `main`, the line under it says which part, names some of what is still open, and links the milestone that tracks the rest.
 
 Protocol
 
 - [ ] Session over WebSocket: handshake, capabilities, heartbeat, close codes, rate limits\
-  Works today: the `pavia.1` endpoint, HELLO and WELCOME with version, codec and capability negotiation, the authentication hook, PING and PONG, the idle timeout, the frame size limit, CLOSE in both directions and the session registry. Origin validation, rate limits and the REJECT of a server at capacity are not in yet.
+  Works today: the `pavia.1` endpoint, HELLO and WELCOME with version, codec and capability negotiation, the authentication hook, PING and PONG, the idle timeout, the frame size limit, CLOSE in both directions and the session registry. Still open, among others: origin validation, rate limits, the REJECT of a server at capacity, inbound backpressure and pipelining before WELCOME ([M2](https://github.com/wolfware-labs/pavia/milestone/3)).
 - [ ] Unary calls and notifications in both directions, deadlines, cancellation, structured errors\
-  Works today: unary calls and notifications in both directions, CANCEL, `max_calls`, structured errors with typed detail, and deadlines on the caller's side. The callee does not stop a handler at its deadline yet.
+  Works today: unary calls and notifications in both directions, CANCEL, `max_calls`, structured errors with typed detail, and deadlines, which the Rust server so far enforces only on the calls it makes. Still open, among others: stopping a Rust server handler at its deadline, panic isolation, call metadata, CANCEL races and idempotency keys ([M3](https://github.com/wolfware-labs/pavia/milestone/4)).
 - [ ] Typed contracts: manifest export, fingerprint, `cbor` and `json` codecs, compatibility checker\
-  Works today: contract types mapped from Rust, manifest export, the fingerprint with its warn and strict policies, and the typed `cbor` and `json` codecs. The compatibility checker is not in yet.
+  Works today: contract types mapped from Rust, manifest export, the fingerprint with its warn and strict policies, and the typed `cbor` and `json` codecs. Still open, among others: the compatibility checker, the well-known contract endpoint, and the rules for unknown fields and open enums ([M4](https://github.com/wolfware-labs/pavia/milestone/5)).
 - [ ] Streaming calls: server stream, client stream, bidirectional, with flow control on WebSocket\
-  Works today: server-stream calls in the Rust server, with per-stream credit on WebSocket. Client streams, bidirectional streams and streaming in the TypeScript client are not in yet.
+  Works today: server-stream calls in the Rust server, with per-stream credit on WebSocket. Still open, among others: client streams, bidirectional streams, streaming in the TypeScript client, stream cancellation and deadlines that cover a whole stream ([M5](https://github.com/wolfware-labs/pavia/milestone/6)).
 - [ ] Targeting: sessions, users, groups, lifecycle hooks, slow-consumer handling
 - [ ] WebTransport over HTTP/3 with automatic WebSocket fallback
 - [ ] Datagrams and notification lanes
@@ -42,14 +42,14 @@ Protocol
 Implementations
 
 - [ ] Rust server with an axum adapter\
-  Works today: `pavia-server` with its own WebSocket endpoint. The axum adapter is not in yet.
+  Works today: `pavia-server` with its own WebSocket endpoint. Still open, among others: the axum adapter, GOAWAY with graceful drain, and tracing spans per session and per call ([M7](https://github.com/wolfware-labs/pavia/milestone/8)).
 - [ ] TypeScript client generated from the manifest, tested in Chromium, Firefox and WebKit\
-  Works today: `pavia codegen ts` and the `@pavia/client` runtime for unary calls, notifications and server-initiated calls, tested in Node against the Rust server. Browser tests are not in yet.
+  Works today: `pavia codegen ts` and the `@pavia/client` runtime for unary calls, notifications and server-initiated calls, tested in Node against the Rust server. Still open, among others: browser tests, reconnect and retry policies, and a bundle size budget ([M4](https://github.com/wolfware-labs/pavia/milestone/5)).
 - [ ] Rust client
 - [ ] Multi-node deployment over NATS with JetStream
 - [ ] Metrics, tracing and OpenTelemetry
 - [ ] Public conformance suite for third-party implementations\
-  Works today: the test vectors and scripts under `vectors/`, checked by the Rust and TypeScript test suites. Packaging them for third parties is not in yet.
+  Works today: the test vectors and scripts under `vectors/`, checked by the Rust and TypeScript test suites. Still open, among others: packaging them for third parties and a published compatibility matrix ([M18](https://github.com/wolfware-labs/pavia/milestone/19)).
 
 ## Non-goals
 
