@@ -449,7 +449,8 @@ impl CallRefused {
   }
 }
 
-/// Why [`Session::send_item`] sent no ITEM. Nothing was queued, and the call is as it was.
+/// Why [`Session::send_item`] sent no ITEM. Nothing was queued, and the call is as it was, except
+/// that [`ItemRefused::NoCredit`] arms one [`Output::Unblocked`] for the refused ITEM.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum ItemRefused {
@@ -971,11 +972,7 @@ impl Session {
   /// Applies a CREDIT of `credit` bytes the client sent on `stream`, if this side still sends ITEMs
   /// there; otherwise it changes nothing (§6.4).
   fn credit(&mut self, stream: u64, credit: u64) {
-    let role = if ids::initiator(stream) == self.local {
-      Role::Caller
-    } else {
-      Role::Callee
-    };
+    let role = self.peer_role(stream).peer();
     let Some(open) = self.calls.open.get_mut(&stream).filter(|open| open.call.items_from(role)) else {
       return;
     };

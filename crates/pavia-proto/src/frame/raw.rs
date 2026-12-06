@@ -162,8 +162,7 @@ impl Frame {
 fn hello_limits(f: &Fields<'_, '_>) -> Result<Option<Limits>, Bad> {
   let limits = f.optional(key::LIMITS, fields::limits)?;
   if let Some(limits) = &limits {
-    check_limit(limits.max_frame, Limits::MAX_FRAME)?;
-    check_limit(limits.window, Limits::MAX_WINDOW)?;
+    in_range(limit_error(limits.max_frame, limits.window))?;
   }
   Ok(limits)
 }
@@ -171,24 +170,21 @@ fn hello_limits(f: &Fields<'_, '_>) -> Result<Option<Limits>, Bad> {
 /// WELCOME `limits`, with the same floor and ceilings as HELLO (§4.1, §7.2).
 fn welcome_limits(f: &Fields<'_, '_>) -> Result<ServerLimits, Bad> {
   let limits = f.required(key::LIMITS, fields::server_limits)?;
-  check_limit(Some(limits.max_frame), Limits::MAX_FRAME)?;
-  check_limit(limits.window, Limits::MAX_WINDOW)?;
+  in_range(limit_error(Some(limits.max_frame), limits.window))?;
   Ok(limits)
 }
 
-/// A `limits` entry between [`Limits::FLOOR`] and `ceiling`, both included, or absent.
-fn check_limit(value: Option<u64>, ceiling: u64) -> Result<(), Bad> {
-  if value.is_some_and(|value| !(Limits::FLOOR..=ceiling).contains(&value)) {
-    Err(Bad {
-      key: key::LIMITS,
-      problem: Problem::OutOfRange,
-    })
-  } else {
-    Ok(())
-  }
+/// A received `limits` value [`limit_error`] refuses, as the field problem the decoder reports.
+fn in_range(checked: Result<(), EncodeError>) -> Result<(), Bad> {
+  checked.map_err(|_| Bad {
+    key: key::LIMITS,
+    problem: Problem::OutOfRange,
+  })
 }
 
-/// The [`EncodeError`] for `limits` that [`check_limit`] would reject, the floor first.
+/// The [`EncodeError`] for HELLO or WELCOME `limits` with `max_frame` or `window` below
+/// [`Limits::FLOOR`] (§4.1) or above its ceiling (§6.4, §7.1, §7.2), the floor first. The decoder
+/// refuses the same values through [`in_range`].
 fn limit_error(max_frame: Option<u64>, window: Option<u64>) -> Result<(), EncodeError> {
   let entries = [(max_frame, Limits::MAX_FRAME), (window, Limits::MAX_WINDOW)];
   if entries

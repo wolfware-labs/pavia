@@ -3,6 +3,7 @@ use proptest::prelude::*;
 use super::{ReceiveWindow, SendWindow, initial_credit};
 use crate::error::ProtocolError;
 use crate::frame::Limits;
+use crate::wire::varint;
 
 const KIB: u64 = 1024;
 
@@ -67,7 +68,7 @@ fn refuses_a_grant_that_takes_the_window_past_its_ceiling() {
   assert!(matches!(window.grant(1), Err(ProtocolError::CreditWindowTooLarge)));
   assert_eq!(window.remaining(), Limits::MAX_WINDOW, "a refused grant changes nothing");
   let mut window = SendWindow::new(64 * KIB);
-  let huge = (1 << 62) - 1;
+  let huge = varint::MAX;
   assert!(matches!(window.grant(huge), Err(ProtocolError::CreditWindowTooLarge)));
   assert!(matches!(window.grant(huge), Err(ProtocolError::CreditWindowTooLarge)));
   assert!(matches!(window.grant(u64::MAX), Err(ProtocolError::CreditWindowTooLarge)));
@@ -141,15 +142,6 @@ fn keeps_the_counters_summing_to_the_initial_credit_after_a_zero_byte_item_on_a_
   assert_eq!(window.remaining, initial);
 }
 
-#[test]
-fn adds_a_one_byte_grant_to_a_floor_window() {
-  let initial = Limits::FLOOR;
-  let mut window = SendWindow::new(initial);
-  assert!(matches!(window.grant(1), Ok(false)));
-  assert_eq!(window.remaining(), initial + 1);
-  assert!(window.remaining() <= Limits::MAX_WINDOW);
-}
-
 #[derive(Debug, Clone, Copy)]
 enum Step {
   Receive(u64),
@@ -185,7 +177,7 @@ proptest! {
   #[test]
   fn never_lets_the_send_window_pass_its_ceiling(
     initial in Limits::FLOOR..=Limits::MAX_WINDOW,
-    grants in prop::collection::vec(prop_oneof![1u64..1 << 20, Just((1 << 62) - 1)], 0..32),
+    grants in prop::collection::vec(prop_oneof![1u64..1 << 20, Just(varint::MAX)], 0..32),
   ) {
     let mut window = SendWindow::new(initial);
     for credit in grants {

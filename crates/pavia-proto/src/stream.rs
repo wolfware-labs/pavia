@@ -60,6 +60,17 @@ pub enum Role {
   Callee,
 }
 
+impl Role {
+  /// The other end of the call.
+  #[must_use]
+  pub const fn peer(self) -> Self {
+    match self {
+      Self::Caller => Self::Callee,
+      Self::Callee => Self::Caller,
+    }
+  }
+}
+
 /// Where a frame arrived: the kind of stream, with the sender where the registry restricts it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Origin {

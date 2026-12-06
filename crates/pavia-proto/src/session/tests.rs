@@ -15,7 +15,7 @@ use crate::frame::{
 };
 use crate::registry::{CloseCode, StatusCode};
 use crate::session_id::SessionId;
-use crate::stream::Side;
+use crate::stream::{Role, Side};
 use crate::wire::envelope::{self, MAX_FRAME_FLOOR};
 use crate::wire::header::HeaderLimits;
 use crate::wire::varint;
@@ -265,6 +265,8 @@ fn ignores_frames_pipelined_after_hello() {
 fn names_the_peer() {
   assert_eq!(Side::Client.peer(), Side::Server);
   assert_eq!(Side::Server.peer(), Side::Client);
+  assert_eq!(Role::Caller.peer(), Role::Callee);
+  assert_eq!(Role::Callee.peer(), Role::Caller);
 }
 
 #[test]
@@ -2730,7 +2732,7 @@ fn ignores_credit_on_a_call_where_the_server_sends_no_items() {
     let mut session = welcomed_for_streams_within(65_536, 65_536);
     called_shaped_at(&mut session, 2, shape, Instant::now());
     for _ in 0..2 {
-      session.feed(credit(2, (1 << 62) - 1));
+      session.feed(credit(2, varint::MAX));
     }
     assert_eq!(drain(&mut session), [], "shape {shape}");
     assert!(!session.is_ended(), "shape {shape}");

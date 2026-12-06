@@ -787,7 +787,8 @@ fn session_call_refused(c: &mut Criterion) {
 
 /// HELLO as [`HELLO_STREAMS`] with `limits` `{40: 65536, 49: 65536}`, so each call stream toward the
 /// client starts with 65,536 bytes of credit (§6.4).
-const HELLO_STREAMS_FLOOR: &str = "00 01 00 2c 2b a4 0e 81 01 10 81 64 63 62 6f 72 12 82 65 63 61 6c 6c 73 67 73 74 72 65 61 6d 73 15 a2 18 28 1a 00 01 00 00 18 31 1a 00 01 00 00";
+const HELLO_STREAMS_FLOOR: &str = "00 01 00 2c 2b a4 0e 81 01 10 81 64 63 62 6f 72 12 82 65 63 61 6c 6c 73 67 73 74 72 65 61 6d 73 \
+  15 a2 18 28 1a 00 01 00 00 18 31 1a 00 01 00 00";
 
 /// CREDIT `{25: 16384}` on stream 2.
 const CREDIT_16_KIB: &str = "02 16 00 07 06 a1 18 19 19 40 00";
@@ -806,10 +807,7 @@ fn stream_items_under_credit(session: &mut Session, item: &Bytes, credit: &Bytes
     if session.send_item(2, black_box(item.clone()), now).is_err() {
       waited += 1;
       session.handle_input(Input::Message(black_box(credit.clone())), now);
-      let unblocked = std::iter::from_fn(|| session.poll_output())
-        .filter(|output| matches!(output, Output::Unblocked { stream: 2 }))
-        .count();
-      assert_eq!(unblocked, 1, "the CREDIT covers the waiting item");
+      assert_eq!(unblocked_count(session), 1, "the CREDIT covers the waiting item");
       session
         .send_item(2, black_box(item.clone()), now)
         .expect("the credit admits the item");
