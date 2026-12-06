@@ -131,6 +131,40 @@
           "data": null
         }
       ]
+    },
+    {
+      "id": "hello-limits-at-the-ceilings-wt",
+      "spec": ["6.4", "7.1", "16"],
+      "note": "HELLO advertising limits.window (key 40) of 2^31 - 1 and limits.max_frame (key 49) of 2^31, the highest values draft 0.14 allows. The initial credit toward this client is then 2^31 - 1.",
+      "binding": "wt",
+      "direction": "both",
+      "hex": "01 00 1c 1b a3 0e 81 01 10 81 64 63 62 6f 72 15 a2 18 28 1a 7f ff ff ff 18 31 1a 80 00 00 00",
+      "frames": [
+        {
+          "type": 1,
+          "name": "HELLO",
+          "flags": 0,
+          "header": "{14: [1], 16: [\"cbor\"], 21: {40: 2147483647, 49: 2147483648}}",
+          "data": null
+        }
+      ]
+    },
+    {
+      "id": "welcome-limits-at-the-ceilings-wt",
+      "spec": ["6.4", "7.2", "16"],
+      "note": "welcome-defaults-ws on WebTransport with limits.window of 2^31 - 1 and limits.max_frame of 2^31, the highest values draft 0.14 allows.",
+      "binding": "wt",
+      "direction": "both",
+      "hex": "02 00 40 40 3f a7 0f 01 11 64 63 62 6f 72 12 81 65 63 61 6c 6c 73 13 66 73 5f 74 65 73 74 15 a5 18 28 1a 7f ff ff ff 18 30 18 64 18 31 1a 80 00 00 00 18 32 19 01 00 18 33 19 04 4c 16 19 3a 98 17 19 af c8",
+      "frames": [
+        {
+          "type": 2,
+          "name": "WELCOME",
+          "flags": 0,
+          "header": "{15: 1, 17: \"cbor\", 18: [\"calls\"], 19: \"s_test\", 21: {40: 2147483647, 48: 100, 49: 2147483648, 50: 256, 51: 1100}, 22: 15000, 23: 45000}",
+          "data": null
+        }
+      ]
     }
   ]
 }

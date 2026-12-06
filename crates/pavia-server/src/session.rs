@@ -20,7 +20,7 @@ use pavia_proto::caps::Capability;
 use pavia_proto::data::{self, Codec, DataLimits, Value};
 use pavia_proto::frame::{Auth, Call, MetaValue};
 use pavia_proto::registry::{CloseCode, StatusCode};
-use pavia_proto::session::{Command, Config as SessionConfig, Ending, Input, Output, Session};
+use pavia_proto::session::{Command, Config as SessionConfig, Ending, Input, ItemRefused, Output, Session};
 use pavia_proto::session_id::SessionId;
 use pavia_proto::stream::Shape;
 use tokio::sync::mpsc;
@@ -67,9 +67,12 @@ type Authenticating<'a> = Pin<Box<dyn Future<Output = Result<Principal, AuthFail
 /// [`Yields`]: the session sends it as ITEM, in order, or refuses it to the
 /// handler, sending nothing, when it does not encode or is above the client's `max_frame` (§6.4,
 /// §12.3), and the call stays open. Its return ends the call with END after the last item, or with
-/// ERROR as a unary handler's error would (§8.3). Items ignore the client's flow-control `window`
-/// until #89 (§6.4): a client that enforces it closes the session once a stream sends past its
-/// window, 256 KiB unless its HELLO sets one. A handler's
+/// ERROR as a unary handler's error would (§8.3). An item the client's credit on the call does not
+/// cover waits in the session, its `send` still pending, and goes out once a CREDIT covers it
+/// (§6.4); nothing times the wait out until a deadline bounds the call (#52, #91), so a handler
+/// should not hold pooled resources across [`Yields::send`]. A waiting item whose call is cancelled
+/// or answered, or whose `send` was already dropped when the credit covers it, is never sent; a
+/// `send` dropped while that credit arrives may still have its item sent. A handler's
 /// [`StatusError`](crate::methods::StatusError) is answered as
 /// given, with its `meta`, and with its detail when the method declares an error type; otherwise the
 /// detail is dropped and logged, and ERROR carries an empty data section (§8.4). Any other failure
@@ -153,6 +156,7 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
     handle,
     items,
     item_inbox,
+    parked: HashMap::new(),
   };
   let mut session = Session::server(transport.session(), transport.accepted().into_std());
   let context = transport.context().clone();
@@ -187,7 +191,7 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
         calls.outgoing.abandon(token).map(|stream| Input::Command(Command::Cancel { stream }))
       }
       Some(yielded) = calls.item_inbox.recv(), if calls.yielding() => {
-        send_item(&mut session, yielded);
+        calls.send_item(&mut session, yielded);
         None
       }
       Some(joined) = calls.running.join_next_with_id(), if !calls.running.is_empty() => {
@@ -271,6 +275,7 @@ struct Calls<'a, Z> {
   handle: Handle,
   items: mpsc::Sender<Yielded>,
   item_inbox: mpsc::Receiver<Yielded>,
+  parked: HashMap<u64, Yielded>,
 }
 
 struct RunningCall {
@@ -499,6 +504,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
   }
 
   fn cancel(&mut self, stream: u64) {
+    self.parked.remove(&stream);
     if let Some(task) = self.tasks.get(&stream) {
       task.abort();
       self
@@ -506,6 +512,33 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
         .get_mut(&task.id())
         .expect("every running call has a stream")
         .cancelled = true;
+    }
+  }
+
+  /// Hands one item a handler sent to the session and answers the handler with what the session
+  /// did. An item the client's credit does not cover is parked, unanswered, until
+  /// [`Output::Unblocked`]. Any item the same stream left parked is dropped unsent first: its
+  /// handler stopped waiting for it before sending this one, so a stream parks at most its latest
+  /// item. A handler that stopped waiting is not told.
+  fn send_item(&mut self, session: &mut Session, yielded: Yielded) {
+    let Yielded { stream, data, reply } = yielded;
+    self.parked.remove(&stream);
+    match session.send_item(stream, data.clone(), Instant::now().into_std()) {
+      Err(ItemRefused::NoCredit { .. }) => {
+        self.parked.insert(stream, Yielded { stream, data, reply });
+      }
+      answer => {
+        let _ = reply.send(answer);
+      }
+    }
+  }
+
+  /// Sends again the item parked on `stream`, now that the client's credit covers it, unless the
+  /// `send` waiting on it was already dropped. The check cannot be atomic with the send: a `send`
+  /// dropped on its own task just after the check still has its item sent.
+  fn unblocked(&mut self, session: &mut Session, stream: u64) {
+    if let Some(yielded) = self.parked.remove(&stream).filter(|yielded| !yielded.reply.is_closed()) {
+      self.send_item(session, yielded);
     }
   }
 
@@ -521,6 +554,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
       cancelled,
     } = self.streams.remove(&id).expect("every running call has a stream");
     self.tasks.remove(&stream);
+    self.parked.remove(&stream);
     let command = match answer {
       Err(error) if error.is_cancelled() => cancelled_answer(stream),
       Ok(Ok(Finished::Result(value))) => match encode(&value, codec) {
@@ -568,13 +602,6 @@ fn cancelled_answer(stream: u64) -> Command {
     meta: None,
     detail: Bytes::new(),
   }
-}
-
-/// Hands one item a handler sent to the session and answers the handler with what the session did.
-/// A handler that stopped waiting is not told.
-fn send_item(session: &mut Session, yielded: Yielded) {
-  let Yielded { stream, data, reply } = yielded;
-  let _ = reply.send(session.send_item(stream, data, Instant::now().into_std()));
 }
 
 fn codec(session: &Session) -> Codec {
@@ -657,6 +684,7 @@ async fn carry_out<Z: Authorizer + 'static>(
         }
       }
       Output::Cancelled { stream } => calls.cancel(stream),
+      Output::Unblocked { stream } => calls.unblocked(session, stream),
       Output::Answered { stream, answer } => calls.outgoing.answered(stream, answer, codec(session), &calls.limits),
       Output::Ended(ending) => return Step::Ended(ending),
       _ => {}

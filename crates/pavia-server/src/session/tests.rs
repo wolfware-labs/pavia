@@ -37,7 +37,7 @@ use tracing::subscriber::NoSubscriber;
 use super::{Calls, Disclosure, Failed, Lane, Outgoing, Refusal, RunningCall, authenticated, run, validate_call};
 use crate::auth::{AllowAll, AuthFailure, Authenticator, Authorizer, Permissive, Principal, RequestContext};
 use crate::methods::{
-  Finished, Handler, HandlerContext, HandlerError, ItemError, MethodEntry, MethodName, MethodRegistry, StatusError,
+  Finished, Handler, HandlerContext, HandlerError, ItemError, MethodEntry, MethodName, MethodRegistry, StatusError, Yielded,
 };
 use crate::sessions::{CallError, CallOptions, Calling, Claim, Handle, Queued, Registry};
 use crate::test_support::{EXPECT_WITHIN, confirm, floor_frame, has_ws_close, send, serve_on_loopback, upgraded};
@@ -2237,6 +2237,7 @@ fn bare_calls(methods: &MethodRegistry<Handler>) -> Calls<'_, AllowAll> {
     handle: Handle::channel().0,
     items,
     item_inbox,
+    parked: HashMap::new(),
   }
 }
 
@@ -3627,4 +3628,159 @@ async fn refuses_a_server_call_with_arguments_the_client_cannot_decode() {
     session.poll_output(),
     Some(pavia_proto::session::Output::Transmit(_))
   ));
+}
+
+fn parked_on(calls: &mut Calls<'_, AllowAll>, stream: u64) -> oneshot::Receiver<Result<(), ItemRefused>> {
+  let (reply, answer) = oneshot::channel();
+  let yielded = Yielded {
+    stream,
+    data: Bytes::from_static(&[0x00]),
+    reply,
+  };
+  calls.parked.insert(stream, yielded);
+  answer
+}
+
+fn running_feed(calls: &mut Calls<'_, AllowAll>, stream: u64, outcome: Result<Finished, Failed>) {
+  let task = calls.running.spawn(async move { outcome });
+  let running = RunningCall {
+    stream,
+    method: MethodName::parse("chat/feed").unwrap(),
+    declares_error: false,
+    cancelled: false,
+  };
+  calls.streams.insert(task.id(), running);
+  calls.tasks.insert(stream, task);
+}
+
+#[tokio::test]
+async fn forgets_an_item_waiting_for_credit_once_its_handler_has_joined() {
+  let methods = MethodRegistry::new();
+  let mut calls = bare_calls(&methods);
+  running_feed(&mut calls, 2, Ok(Finished::End));
+  let answer = parked_on(&mut calls, 2);
+  let joined = calls.running.join_next_with_id().await.unwrap();
+  let _ = calls.answered(joined, Codec::Cbor);
+  assert!(!calls.parked.contains_key(&2));
+  assert!(answer.await.is_err(), "the parked reply is dropped unanswered");
+}
+
+#[test]
+fn forgets_an_item_waiting_for_credit_once_its_stream_sends_another() {
+  let methods = MethodRegistry::new();
+  let mut calls = bare_calls(&methods);
+  let mut session = established_for_calls();
+  drop(parked_on(&mut calls, 2));
+  let other = parked_on(&mut calls, 4);
+  let (reply, mut answer) = oneshot::channel();
+  let newer = Yielded {
+    stream: 2,
+    data: Bytes::from_static(&[0x01]),
+    reply,
+  };
+  calls.send_item(&mut session, newer);
+  assert_eq!(answer.try_recv(), Ok(Err(ItemRefused::Closed)));
+  assert!(!calls.parked.contains_key(&2));
+  assert!(calls.parked.contains_key(&4));
+  drop(other);
+}
+
+#[tokio::test]
+async fn forgets_an_item_waiting_for_credit_once_its_call_is_cancelled() {
+  let methods = MethodRegistry::new();
+  let mut calls = bare_calls(&methods);
+  running_feed(&mut calls, 2, Ok(Finished::End));
+  let answer = parked_on(&mut calls, 2);
+  let other = parked_on(&mut calls, 4);
+  calls.cancel(2);
+  assert!(!calls.parked.contains_key(&2));
+  assert!(calls.parked.contains_key(&4));
+  assert!(answer.await.is_err(), "the parked reply is dropped unanswered");
+  drop(other);
+}
+
+fn sixteen_kib_item(stream: u8) -> Vec<u8> {
+  let mut payload = vec![0x00, 0x59, 0x3f, 0xfd];
+  payload.resize(1 + 16_384, 0);
+  let length = 0x8000_0000_u32 | u32::try_from(payload.len()).unwrap();
+  let mut frame = vec![stream, 0x11, 0x00];
+  frame.extend(length.to_be_bytes());
+  frame.extend(payload);
+  frame
+}
+
+#[tokio::test]
+async fn closes_with_protocol_error_when_a_client_stream_passes_the_window_in_one_message() {
+  let mut methods = MethodRegistry::new();
+  let upload = Handler::new(0, |_| async { Arg::Null });
+  methods
+    .register_server_method("chat/upload", MethodEntry::call(upload).with_shape(Shape::ClientStream))
+    .unwrap();
+  let mut config = SessionConfig::default();
+  config.window = 65_536;
+  config.max_frame = 65_536;
+  let (mut socket, _) = welcoming(Registry::new(), Arc::new(methods), config, hello_with_streams()).await;
+  let mut message = call_frame_shaped(2, "chat/upload", 2, &[0x80]);
+  for _ in 0..5 {
+    message.extend(sixteen_kib_item(2));
+  }
+  send(&mut socket, message).await;
+  let (_, code, _) = tokio::time::timeout(EXPECT_WITHIN, closed(&mut socket)).await.unwrap();
+  assert_eq!(code, WsCloseCode::from(4001));
+}
+
+fn hello_with_streams_and_the_largest_window() -> Vec<u8> {
+  let mut header = hello_header(4, b"cbor");
+  header.extend([0x12, 0x82, 0x65]);
+  header.extend(b"calls");
+  header.push(0x67);
+  header.extend(b"streams");
+  header.extend([0x15, 0xa1, 0x18, 0x28, 0x1a, 0x7f, 0xff, 0xff, 0xff]);
+  raw_frame(0x01, &header)
+}
+
+#[tokio::test(start_paused = true)]
+async fn bounds_the_items_a_handler_sends_to_a_client_that_stops_reading_whatever_its_window() {
+  let sent = Arc::new(AtomicUsize::new(0));
+  let counting = Arc::clone(&sent);
+  let mut methods = MethodRegistry::new();
+  let flood = Handler::server_stream(0, move |_, mut yields, _| {
+    let sent = Arc::clone(&counting);
+    async move {
+      loop {
+        yields.send(Arg::Bytes(vec![0; 16_381])).await?;
+        sent.fetch_add(1, Ordering::SeqCst);
+      }
+    }
+  });
+  methods
+    .register_server_method("chat/flood", MethodEntry::call(flood).with_shape(Shape::ServerStream))
+    .unwrap();
+  let methods = Arc::new(methods);
+  let mut config = SessionConfig::default();
+  config.heartbeat = Duration::from_secs(3_600);
+  config.idle_timeout = Duration::from_secs(7_200);
+  let config = config.validate().unwrap();
+  let endpoint = Endpoint::new(Config::new("/rt", &config), move |transport: Transport| {
+    let methods = Arc::clone(&methods);
+    async move {
+      run(transport, &Registry::new(), &methods, &Permissive, &Arc::new(AllowAll)).await;
+    }
+  });
+  let (client, server) = tokio::io::duplex(4096);
+  tokio::spawn(async move { endpoint.serve_connection(server, None).await });
+  let mut socket = open(client).await;
+  send(&mut socket, hello_with_streams_and_the_largest_window()).await;
+  next_welcome(&mut socket).await;
+  send(&mut socket, call_frame_shaped(2, "chat/flood", 1, &[0x80])).await;
+  tokio::time::sleep(Duration::from_secs(1)).await;
+  let early = sent.load(Ordering::SeqCst);
+  tokio::time::sleep(Duration::from_secs(60)).await;
+  let late = sent.load(Ordering::SeqCst);
+  assert_eq!(early, late, "sends completed while the client read nothing");
+  assert!(
+    (1..=4).contains(&late),
+    "{late} sends completed toward a client that reads nothing"
+  );
+  drop(socket);
 }

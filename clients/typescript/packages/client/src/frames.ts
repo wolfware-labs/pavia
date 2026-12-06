@@ -129,6 +129,15 @@ const CONTROL_REQUESTS: ReadonlySet<FrameTypeName> = new Set<FrameTypeName>([
 /** The lowest `max_frame` and `window` either peer may advertise in HELLO or WELCOME (spec 4.1). */
 export const LIMITS_FLOOR = BigInt(MAX_FRAME_FLOOR);
 
+/** The highest `window` either peer may advertise, and the highest a stream's send window may reach (spec 6.4). */
+export const MAX_WINDOW = 2n ** 31n - 1n;
+
+/**
+ * The highest `max_frame` either peer may advertise (spec 7.1, 7.2), so `max_frame - 1` never passes
+ * {@link MAX_WINDOW}.
+ */
+export const MAX_FRAME_CEILING = 2n ** 31n;
+
 /** The longest data section of a PING or PONG (spec 7.4). */
 export const MAX_HEARTBEAT = 8;
 
@@ -615,8 +624,16 @@ function belowFloor(value: bigint | undefined): boolean {
   return value !== undefined && value < LIMITS_FLOOR;
 }
 
-function checkFloor(value: bigint | undefined): void {
-  if (belowFloor(value)) throw new Bad(Key.LIMITS, "out_of_range");
+function aboveMax(limits: Limits | ServerLimits | undefined): boolean {
+  const maxFrame = limits?.maxFrame;
+  const window = limits?.window;
+  return (maxFrame !== undefined && maxFrame > MAX_FRAME_CEILING) || (window !== undefined && window > MAX_WINDOW);
+}
+
+function checkLimits(limits: Limits | ServerLimits | undefined): void {
+  if (belowFloor(limits?.maxFrame) || belowFloor(limits?.window) || aboveMax(limits)) {
+    throw new Bad(Key.LIMITS, "out_of_range");
+  }
 }
 
 function sequencing(f: Fields): Sequencing {
@@ -661,8 +678,7 @@ function typed(name: FrameTypeName, f: Fields, data: Uint8Array): Frame {
       const codecs = f.required(Key.CODECS, textArray);
       const caps = f.optional(Key.CAPS, textArray);
       const helloLimits = f.optional(Key.LIMITS, limits);
-      checkFloor(helloLimits?.maxFrame);
-      checkFloor(helloLimits?.window);
+      checkLimits(helloLimits);
       return {
         type: name,
         versions,
@@ -682,8 +698,7 @@ function typed(name: FrameTypeName, f: Fields, data: Uint8Array): Frame {
       const session = f.required(Key.SESSION, text);
       const tokenValue = f.optional(Key.TOKEN, token);
       const serverLimitsValue = f.required(Key.LIMITS, serverLimits);
-      checkFloor(serverLimitsValue.maxFrame);
-      checkFloor(serverLimitsValue.window);
+      checkLimits(serverLimitsValue);
       return {
         type: name,
         version,
@@ -771,8 +786,11 @@ function typed(name: FrameTypeName, f: Fields, data: Uint8Array): Frame {
       };
     case "CANCEL":
       return { type: name, msg: f.optional(Key.MSG, text) };
-    case "CREDIT":
-      return { type: name, credit: f.required(Key.CREDIT, uint) };
+    case "CREDIT": {
+      const credit = f.required(Key.CREDIT, uint);
+      if (credit === 0n) throw new Bad(Key.CREDIT, "out_of_range");
+      return { type: name, credit };
+    }
     case "NOTIFY":
       return {
         type: name,
@@ -1118,6 +1136,11 @@ function check(frame: Frame): void {
     if (belowFloor(frame.limits?.maxFrame) || belowFloor(frame.limits?.window)) {
       throw new EncodeError("limits_below_floor", "limits below the 64 KiB floor");
     }
+    if (aboveMax(frame.limits)) {
+      throw new EncodeError("limits_above_max", "limits above the window or max_frame ceiling");
+    }
+  } else if (frame.type === "CREDIT" && frame.credit === 0n) {
+    throw new EncodeError("invalid_field", "credit increment of 0");
   } else if ((frame.type === "PING" || frame.type === "PONG") && frame.data.length > MAX_HEARTBEAT) {
     throw new EncodeError("invalid_field", "heartbeat data section longer than 8 bytes");
   }
@@ -1127,8 +1150,8 @@ function check(frame: Frame): void {
  * The raw form of `frame`, as {@link encodeFrame} writes it: flags 0, the header in
  * deterministic encoding (spec 5.4.1) or HeaderLength 0 when it has no fields, and the data.
  *
- * @throws {@link EncodeError} `not_an_extension_type`, `limits_below_floor` or `invalid_field`
- * for a typed frame {@link decodeFrame} would refuse, and `lone_surrogate` for text with no UTF-8 form.
+ * @throws {@link EncodeError} `not_an_extension_type`, `limits_below_floor`, `limits_above_max` or
+ * `invalid_field` for a typed frame {@link decodeFrame} would refuse, and `lone_surrogate` for text with no UTF-8 form.
  * A frame object built outside these types, one missing a required field, is not checked.
  */
 export function toRawFrame(frame: Frame): RawFrame {

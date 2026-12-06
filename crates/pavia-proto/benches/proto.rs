@@ -785,6 +785,167 @@ fn session_call_refused(c: &mut Criterion) {
   });
 }
 
+/// HELLO as [`HELLO_STREAMS`] with `limits` `{40: 65536, 49: 65536}`, so each call stream toward the
+/// client starts with 65,536 bytes of credit (§6.4).
+const HELLO_STREAMS_FLOOR: &str = "00 01 00 2c 2b a4 0e 81 01 10 81 64 63 62 6f 72 12 82 65 63 61 6c 6c 73 67 73 74 72 65 61 6d 73 \
+  15 a2 18 28 1a 00 01 00 00 18 31 1a 00 01 00 00";
+
+/// CREDIT `{25: 16384}` on stream 2.
+const CREDIT_16_KIB: &str = "02 16 00 07 06 a1 18 19 19 40 00";
+
+/// CREDIT `{25: 1}` on stream 2.
+const CREDIT_ONE: &str = "02 16 00 05 04 a1 18 19 01";
+
+/// The size of each streamed item in the credit benchmarks.
+const SIXTEEN_KIB: usize = 16 * 1024;
+
+/// Sends [`ITEMS`] items of 16 KiB on stream 2 of a call whose window holds four: from the fifth on
+/// each waits, a CREDIT of 16 KiB unblocks it and it goes. Returns how many waited.
+fn stream_items_under_credit(session: &mut Session, item: &Bytes, credit: &Bytes, now: Instant) -> usize {
+  let mut waited = 0;
+  for _ in 0..ITEMS {
+    if session.send_item(2, black_box(item.clone()), now).is_err() {
+      waited += 1;
+      session.handle_input(Input::Message(black_box(credit.clone())), now);
+      assert_eq!(unblocked_count(session), 1, "the CREDIT covers the waiting item");
+      session
+        .send_item(2, black_box(item.clone()), now)
+        .expect("the credit admits the item");
+    }
+  }
+  session.handle_input(Input::Command(Command::End { stream: 2 }), now);
+  drain(session);
+  waited
+}
+
+fn session_server_stream_credit(c: &mut Criterion) {
+  let config = Config::default().validate().expect("the default config is valid");
+  let hello = Bytes::from(pavia_vectors::hex(HELLO_STREAMS_FLOOR));
+  let call = Bytes::from(pavia_vectors::hex(SERVER_STREAM_CALL));
+  let credit = Bytes::from(pavia_vectors::hex(CREDIT_16_KIB));
+  let item = Bytes::from(vec![0; SIXTEEN_KIB]);
+  let now = Instant::now();
+  let mut session = streaming(&config, &hello, &call, now);
+  assert_eq!(session.open_calls(), 1, "the call waits for its items");
+  assert_eq!(
+    stream_items_under_credit(&mut session, &item, &credit, now),
+    ITEMS - 4,
+    "every item past the fourth waits for credit"
+  );
+  assert_eq!(session.open_calls(), 0, "END completes the call");
+  c.bench_function("session/server_stream_credit", |b| {
+    b.iter_batched(
+      || streaming(&config, &hello, &call, now),
+      |mut session| {
+        stream_items_under_credit(&mut session, &item, &credit, now);
+        session
+      },
+      BatchSize::SmallInput,
+    );
+  });
+}
+
+/// How many one-byte CREDITs the flood benchmark sends: more than the 16,383 that cover the waiting
+/// item.
+const FLOOD: usize = 20_000;
+
+/// A server-stream call whose credit is spent to one byte, with a 16 KiB item waiting.
+fn blocked(config: &ValidConfig, hello: &Bytes, call: &Bytes, now: Instant) -> Session {
+  let mut session = streaming(config, hello, call, now);
+  session
+    .send_item(2, Bytes::from(vec![0; 65_535]), now)
+    .expect("the first item takes all but one byte");
+  session
+    .send_item(2, Bytes::from(vec![0; SIXTEEN_KIB]), now)
+    .expect_err("the second item waits");
+  drain(&mut session);
+  session
+}
+
+fn unblocked_count(session: &mut Session) -> usize {
+  std::iter::from_fn(|| session.poll_output())
+    .filter(|output| matches!(output, Output::Unblocked { stream: 2 }))
+    .count()
+}
+
+fn session_credit_flood(c: &mut Criterion) {
+  let config = Config::default().validate().expect("the default config is valid");
+  let hello = Bytes::from(pavia_vectors::hex(HELLO_STREAMS_FLOOR));
+  let call = Bytes::from(pavia_vectors::hex(SERVER_STREAM_CALL));
+  let flood = Bytes::from(pavia_vectors::hex(CREDIT_ONE).repeat(FLOOD));
+  let now = Instant::now();
+  let mut session = blocked(&config, &hello, &call, now);
+  session.handle_input(Input::Message(flood.clone()), now);
+  assert_eq!(unblocked_count(&mut session), 1, "one wakeup for the whole flood");
+  assert!(!session.is_ended(), "the flood stays under the window ceiling");
+  c.bench_function("session/credit_flood", |b| {
+    b.iter_batched(
+      || blocked(&config, &hello, &call, now),
+      |mut session| {
+        session.handle_input(Input::Message(black_box(flood.clone())), now);
+        drain(&mut session);
+        session
+      },
+      BatchSize::SmallInput,
+    );
+  });
+}
+
+/// CALL on stream 2 with shape 2, client stream: the `call-unary-ws` vector with its shape changed.
+const CLIENT_STREAM_SHAPED_CALL: &str =
+  "02 10 00 22 12 a3 02 69 63 68 61 74 2f 73 65 6e 64 04 19 13 88 05 02 82 67 67 65 6e 65 72 61 6c 65 68 65 6c 6c 6f";
+
+/// One message with four ITEMs of 16 KiB on stream 2, each with no header: stream 2, type `0x11`,
+/// flags 0, the Length varint `80 00 40 01` (16,385) and HeaderLength 0.
+fn four_received_items() -> Bytes {
+  let mut message = Vec::new();
+  for _ in 0..4 {
+    message.extend([0x02, 0x11, 0x00, 0x80, 0x00, 0x40, 0x01, 0x00]);
+    message.extend(std::iter::repeat_n(0, SIXTEEN_KIB));
+  }
+  Bytes::from(message)
+}
+
+/// Receives four 16 KiB items on a client stream whose window holds four and takes each; returns the
+/// CREDIT messages the session sent back.
+fn take_items(session: &mut Session, items: &Bytes, now: Instant) -> usize {
+  session.handle_input(Input::Message(black_box(items.clone())), now);
+  drain(session);
+  for _ in 0..4 {
+    session.consumed(2, black_box(16_384), now);
+  }
+  std::iter::from_fn(|| session.poll_output())
+    .filter(|output| matches!(output, Output::Transmit(_)))
+    .count()
+}
+
+fn session_client_stream_credit(c: &mut Criterion) {
+  let mut config = Config::default();
+  (config.window, config.max_frame) = (65_536, 65_536);
+  let config = config.validate().expect("a window and max_frame of 64 KiB are valid");
+  let hello = Bytes::from(pavia_vectors::hex(HELLO_STREAMS));
+  let call = Bytes::from(pavia_vectors::hex(CLIENT_STREAM_SHAPED_CALL));
+  let items = four_received_items();
+  let now = Instant::now();
+  let mut session = one_call_open(&config, &hello, &call, now);
+  assert_eq!(session.open_calls(), 1, "the client stream is open");
+  assert_eq!(take_items(&mut session, &items, now), 2, "a CREDIT at each half window taken");
+  assert!(!session.is_ended(), "four items fill the window and no more");
+  session.handle_input(Input::Message(items.clone()), now);
+  drain(&mut session);
+  assert!(!session.is_ended(), "the granted credit admits four more");
+  c.bench_function("session/client_stream_credit", |b| {
+    b.iter_batched(
+      || one_call_open(&config, &hello, &call, now),
+      |mut session| {
+        take_items(&mut session, &items, now);
+        session
+      },
+      BatchSize::SmallInput,
+    );
+  });
+}
+
 fn close_message(config: &ValidConfig, hello: &Bytes, now: Instant) -> Bytes {
   let mut session = established(config, hello, now);
   session.handle_input(
@@ -871,6 +1032,9 @@ criterion_group!(
   session_call,
   session_call_stream,
   session_server_stream,
+  session_server_stream_credit,
+  session_credit_flood,
+  session_client_stream_credit,
   session_call_refused,
   session_close,
   session_ids,

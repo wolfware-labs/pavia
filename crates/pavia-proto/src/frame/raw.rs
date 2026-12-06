@@ -63,7 +63,9 @@ impl Frame {
   ///
   /// - [`EncodeError::PayloadTooLarge`] if the payload is above 2^62 − 1 bytes.
   /// - [`EncodeError::NotAnExtensionType`] for an [`Extension`] with a type below `0x80`.
-  /// - [`EncodeError::LimitsBelowFloor`] for HELLO or WELCOME limits that `from_raw` would reject.
+  /// - [`EncodeError::LimitsBelowFloor`] for HELLO or WELCOME limits below the floor, and
+  ///   [`EncodeError::LimitsAboveMax`] for limits above a ceiling, that `from_raw` would reject.
+  /// - [`EncodeError::CreditZero`] for a CREDIT increment of 0, which `from_raw` would reject.
   pub(crate) fn encode(&self, out: &mut impl BufMut) -> Result<(), EncodeError> {
     self.check()?;
     if let Self::Extension(extension) = self {
@@ -113,10 +115,9 @@ impl Frame {
       Self::Extension(extension) if extension.frame_type < 0x80 => Err(EncodeError::NotAnExtensionType(extension.frame_type)),
       Self::Hello(Hello {
         limits: Some(limits), ..
-      }) if below_floor(limits.max_frame) || below_floor(limits.window) => Err(EncodeError::LimitsBelowFloor),
-      Self::Welcome(Welcome { limits, .. }) if below_floor(Some(limits.max_frame)) || below_floor(limits.window) => {
-        Err(EncodeError::LimitsBelowFloor)
-      }
+      }) => limit_error(limits.max_frame, limits.window),
+      Self::Welcome(Welcome { limits, .. }) => limit_error(Some(limits.max_frame), limits.window),
+      Self::Credit(Credit { credit: 0 }) => Err(EncodeError::CreditZero),
       _ => Ok(()),
     }
   }
@@ -156,37 +157,60 @@ impl Frame {
   }
 }
 
-/// HELLO `limits`, rejecting a `max_frame` or `window` below the 64 KiB floor (§4.1, §7.1).
+/// HELLO `limits`, rejecting a `max_frame` or `window` below the 64 KiB floor (§4.1, §7.1) or above
+/// its ceiling (§6.4).
 fn hello_limits(f: &Fields<'_, '_>) -> Result<Option<Limits>, Bad> {
   let limits = f.optional(key::LIMITS, fields::limits)?;
   if let Some(limits) = &limits {
-    check_floor(limits.max_frame)?;
-    check_floor(limits.window)?;
+    in_range(limit_error(limits.max_frame, limits.window))?;
   }
   Ok(limits)
 }
 
-/// WELCOME `limits`, with the same floor as HELLO: a server never advertises less (§4.1).
+/// WELCOME `limits`, with the same floor and ceilings as HELLO (§4.1, §7.2).
 fn welcome_limits(f: &Fields<'_, '_>) -> Result<ServerLimits, Bad> {
   let limits = f.required(key::LIMITS, fields::server_limits)?;
-  check_floor(Some(limits.max_frame))?;
-  check_floor(limits.window)?;
+  in_range(limit_error(Some(limits.max_frame), limits.window))?;
   Ok(limits)
 }
 
-fn check_floor(value: Option<u64>) -> Result<(), Bad> {
-  if below_floor(value) {
-    Err(Bad {
-      key: key::LIMITS,
-      problem: Problem::OutOfRange,
-    })
+/// A received `limits` value [`limit_error`] refuses, as the field problem the decoder reports.
+fn in_range(checked: Result<(), EncodeError>) -> Result<(), Bad> {
+  checked.map_err(|_| Bad {
+    key: key::LIMITS,
+    problem: Problem::OutOfRange,
+  })
+}
+
+/// The [`EncodeError`] for HELLO or WELCOME `limits` with `max_frame` or `window` below
+/// [`Limits::FLOOR`] (§4.1) or above its ceiling (§6.4, §7.1, §7.2), the floor first. The decoder
+/// refuses the same values through [`in_range`].
+fn limit_error(max_frame: Option<u64>, window: Option<u64>) -> Result<(), EncodeError> {
+  let entries = [(max_frame, Limits::MAX_FRAME), (window, Limits::MAX_WINDOW)];
+  if entries
+    .iter()
+    .any(|(value, _)| value.is_some_and(|value| value < Limits::FLOOR))
+  {
+    Err(EncodeError::LimitsBelowFloor)
+  } else if entries
+    .iter()
+    .any(|(value, ceiling)| value.is_some_and(|value| value > *ceiling))
+  {
+    Err(EncodeError::LimitsAboveMax)
   } else {
     Ok(())
   }
 }
 
-fn below_floor(value: Option<u64>) -> bool {
-  value.is_some_and(|value| value < Limits::FLOOR)
+/// CREDIT `credit`, rejecting an increment of 0 (§6.4).
+fn credit(f: &Fields<'_, '_>) -> Result<u64, Bad> {
+  match f.required(key::CREDIT, fields::uint)? {
+    0 => Err(Bad {
+      key: key::CREDIT,
+      problem: Problem::OutOfRange,
+    }),
+    credit => Ok(credit),
+  }
 }
 
 fn sequencing(fields: &Fields<'_, '_>) -> Result<Sequencing, Bad> {
@@ -295,9 +319,7 @@ fn decode_typed(frame_type: FrameType, f: &Fields<'_, '_>, data: Bytes) -> Resul
     FrameType::Cancel => Frame::Cancel(Cancel {
       msg: f.optional(key::MSG, text)?,
     }),
-    FrameType::Credit => Frame::Credit(Credit {
-      credit: f.required(key::CREDIT, uint)?,
-    }),
+    FrameType::Credit => Frame::Credit(Credit { credit: credit(f)? }),
     FrameType::Notify => Frame::Notify(Notify {
       method: f.required(key::METHOD, text)?,
       meta: f.optional(key::META, meta)?,

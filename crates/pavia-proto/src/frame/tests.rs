@@ -357,6 +357,154 @@ fn rejects_hello_limits_below_the_floor() {
 }
 
 #[test]
+fn sets_the_limit_ceilings_so_max_frame_minus_one_fits_the_window() {
+  assert_eq!(Limits::MAX_WINDOW, (1 << 31) - 1);
+  assert_eq!(Limits::MAX_FRAME, 1 << 31);
+  assert_eq!(Limits::MAX_FRAME - 1, Limits::MAX_WINDOW);
+}
+
+#[test]
+fn accepts_hello_limits_at_the_ceilings() {
+  let limits = vec![
+    (u(key::MAX_FRAME), u(Limits::MAX_FRAME)),
+    (u(key::WINDOW), u(Limits::MAX_WINDOW)),
+  ];
+  assert!(matches!(typed(&hello_with_limits(limits)), Ok(Frame::Hello(_))));
+}
+
+#[test]
+fn rejects_hello_limits_above_the_ceilings() {
+  for (limit, value) in [(key::MAX_FRAME, Limits::MAX_FRAME + 1), (key::WINDOW, Limits::MAX_WINDOW + 1)] {
+    let error = field_error(&hello_with_limits(vec![(u(limit), u(value))]));
+    assert_eq!((error.key, error.problem), (key::LIMITS, FieldProblem::OutOfRange), "{limit}");
+  }
+}
+
+#[test]
+fn rejects_welcome_limits_above_the_ceilings() {
+  for (limit, value, accepted) in [
+    (key::MAX_FRAME, Limits::MAX_FRAME, true),
+    (key::MAX_FRAME, Limits::MAX_FRAME + 1, false),
+    (key::WINDOW, Limits::MAX_WINDOW, true),
+    (key::WINDOW, Limits::MAX_WINDOW + 1, false),
+  ] {
+    let mut limits = vec![
+      (u(key::MAX_CALLS), u(100)),
+      (u(key::MAX_FRAME), u(Limits::FLOOR)),
+      (u(key::MAX_SUBS), u(10)),
+      (u(key::MAX_DGRAM), u(1_200)),
+    ];
+    limits.retain(|(key, _)| *key != u(limit));
+    limits.push((u(limit), u(value)));
+    let decoded = typed(&welcome_with_limits(limits));
+    if accepted {
+      assert!(matches!(decoded, Ok(Frame::Welcome(_))), "{limit} {value}");
+    } else {
+      let Err(FrameError::Field(error)) = decoded else {
+        panic!("{limit} {value}: {decoded:?}");
+      };
+      assert_eq!((error.key, error.problem), (key::LIMITS, FieldProblem::OutOfRange), "{limit}");
+    }
+  }
+}
+
+#[test]
+fn rejects_a_credit_of_zero_and_accepts_one() {
+  let error = field_error(&raw(0x16, &[(u(key::CREDIT), u(0))], &[]));
+  assert_eq!((error.key, error.problem), (key::CREDIT, FieldProblem::OutOfRange));
+  assert!(matches!(
+    ProtocolError::from(FrameError::Field(error)).outcome(),
+    Outcome::SessionFatal(CloseCode::ProtocolError)
+  ));
+  assert_eq!(
+    typed(&raw(0x16, &[(u(key::CREDIT), u(1))], &[])),
+    Ok(Frame::Credit(Credit { credit: 1 }))
+  );
+}
+
+fn hello_limited(limits: Limits) -> Frame {
+  Frame::Hello(Hello {
+    versions: vec![1],
+    codecs: vec!["cbor".to_owned()],
+    caps: None,
+    limits: Some(limits),
+    contract: None,
+    auth: None,
+    resume: None,
+    client: None,
+  })
+}
+
+fn welcome_limited(max_frame: u64, window: Option<u64>) -> Frame {
+  Frame::Welcome(Welcome {
+    version: 1,
+    codec: "cbor".to_owned(),
+    caps: vec!["calls".to_owned()],
+    session: "s_test".to_owned(),
+    token: None,
+    limits: ServerLimits {
+      max_calls: 100,
+      max_frame,
+      max_subs: 256,
+      max_dgram: 1_100,
+      window,
+    },
+    hb: 15_000,
+    idle: 45_000,
+    resume_window: None,
+    contract: None,
+    user: None,
+    resumed: None,
+    ack: None,
+    lost: None,
+    transports: None,
+  })
+}
+
+#[test]
+fn refuses_to_encode_a_zero_credit_or_limits_above_the_ceilings() {
+  let refused = [
+    (Frame::Credit(Credit { credit: 0 }), EncodeError::CreditZero),
+    (
+      hello_limited(Limits {
+        window: Some(Limits::MAX_WINDOW + 1),
+        ..Limits::default()
+      }),
+      EncodeError::LimitsAboveMax,
+    ),
+    (
+      hello_limited(Limits {
+        max_frame: Some(Limits::MAX_FRAME + 1),
+        ..Limits::default()
+      }),
+      EncodeError::LimitsAboveMax,
+    ),
+    (welcome_limited(Limits::MAX_FRAME + 1, None), EncodeError::LimitsAboveMax),
+    (
+      welcome_limited(Limits::FLOOR, Some(Limits::MAX_WINDOW + 1)),
+      EncodeError::LimitsAboveMax,
+    ),
+  ];
+  for (frame, expected) in refused {
+    let mut out = Vec::new();
+    assert_eq!(frame.encode(&mut out), Err(expected), "{frame:?}");
+    assert!(out.is_empty(), "{frame:?}");
+  }
+  let accepted = [
+    Frame::Credit(Credit { credit: 1 }),
+    hello_limited(Limits {
+      max_frame: Some(Limits::MAX_FRAME),
+      window: Some(Limits::MAX_WINDOW),
+      ..Limits::default()
+    }),
+    welcome_limited(Limits::MAX_FRAME, Some(Limits::MAX_WINDOW)),
+  ];
+  for frame in accepted {
+    assert_eq!(decode_wire(&encoded(&frame)), frame);
+  }
+}
+
+#[test]
 fn refuses_to_encode_what_the_decoder_rejects() {
   let extension = Frame::Extension(Extension {
     frame_type: 0x01,
@@ -526,16 +674,17 @@ fn any_sequencing() -> impl Strategy<Value = Sequencing> {
   (prop::option::of(small_uint()), prop::option::of(any_ack())).prop_map(|(seq, ack)| Sequencing { seq, ack })
 }
 
-fn above_floor() -> impl Strategy<Value = u64> {
-  prop_oneof![Just(Limits::FLOOR), Limits::FLOOR..]
+fn within_limits(ceiling: u64) -> impl Strategy<Value = u64> {
+  prop_oneof![Just(Limits::FLOOR), Just(ceiling), Limits::FLOOR..=ceiling]
 }
 
 fn any_limits() -> impl Strategy<Value = Limits> {
   (
     prop::array::uniform3(prop::option::of(small_uint())),
-    prop::array::uniform2(prop::option::of(above_floor())),
+    prop::option::of(within_limits(Limits::MAX_FRAME)),
+    prop::option::of(within_limits(Limits::MAX_WINDOW)),
   )
-    .prop_map(|([max_calls, max_subs, max_dgram], [max_frame, window])| Limits {
+    .prop_map(|([max_calls, max_subs, max_dgram], max_frame, window)| Limits {
       max_calls,
       max_frame,
       max_subs,
@@ -547,8 +696,8 @@ fn any_limits() -> impl Strategy<Value = Limits> {
 fn any_server_limits() -> impl Strategy<Value = ServerLimits> {
   (
     prop::array::uniform3(small_uint()),
-    above_floor(),
-    prop::option::of(above_floor()),
+    within_limits(Limits::MAX_FRAME),
+    prop::option::of(within_limits(Limits::MAX_WINDOW)),
   )
     .prop_map(|([max_calls, max_subs, max_dgram], max_frame, window)| ServerLimits {
       max_calls,
@@ -733,7 +882,7 @@ fn any_call_frame() -> BoxedStrategy<Frame> {
         data
       })),
     prop::option::of(small_text()).prop_map(|msg| Frame::Cancel(Cancel { msg })),
-    small_uint().prop_map(|credit| Frame::Credit(Credit { credit })),
+    small_uint().prop_map(|credit| Frame::Credit(Credit { credit: credit.max(1) })),
   ]
   .boxed()
 }
