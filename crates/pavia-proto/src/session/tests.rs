@@ -2920,7 +2920,7 @@ fn any_flow() -> impl proptest::strategy::Strategy<Value = Flow> {
 
 proptest::proptest! {
   #[test]
-  fn never_lets_received_minus_granted_pass_the_initial_credit(
+  fn never_lets_received_minus_granted_pass_the_initial_credit_and_grants_it_all_back(
     flows in proptest::collection::vec(any_flow(), 1..40),
   ) {
     let initial = 65_536;

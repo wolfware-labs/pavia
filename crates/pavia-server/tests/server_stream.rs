@@ -97,38 +97,57 @@ async fn edges(mut yields: Yields) -> Result<(), HandlerError> {
   Ok(())
 }
 
-fn impatient(release: Arc<Notify>) -> MethodEntry<Handler> {
+async fn abandon(yields: &mut Yields, item: Value, abandoned: &Notify) {
+  tokio::select! {
+    _ = yields.send(item) => {}
+    () = tokio::time::sleep(Duration::from_millis(50)) => {}
+  }
+  abandoned.notify_one();
+}
+
+fn impatient(release: Arc<Notify>, abandoned: Arc<Notify>) -> MethodEntry<Handler> {
   feed(move |mut yields| {
     let release = Arc::clone(&release);
+    let abandoned = Arc::clone(&abandoned);
     async move {
       for marker in 0..4 {
         yields.send(blob(marker, SIXTEEN_KIB)).await?;
       }
-      tokio::select! {
-        _ = yields.send(blob(4, SIXTEEN_KIB)) => {}
-        () = tokio::time::sleep(Duration::from_millis(50)) => {}
-      }
+      abandon(&mut yields, blob(4, SIXTEEN_KIB), &abandoned).await;
       release.notified().await;
       Ok(())
     }
   })
 }
 
-async fn retries(mut yields: Yields) -> Result<(), HandlerError> {
-  for marker in 0..4 {
-    yields.send(blob(marker, SIXTEEN_KIB)).await?;
-  }
-  tokio::select! {
-    _ = yields.send(blob(4, SIXTEEN_KIB)) => {}
-    () = tokio::time::sleep(Duration::from_millis(50)) => {}
-  }
-  yields.send(blob(5, SIXTEEN_KIB)).await?;
-  Ok(())
+fn retries(abandoned: Arc<Notify>) -> MethodEntry<Handler> {
+  feed(move |mut yields| {
+    let abandoned = Arc::clone(&abandoned);
+    async move {
+      for marker in 0..4 {
+        yields.send(blob(marker, SIXTEEN_KIB)).await?;
+      }
+      abandon(&mut yields, blob(4, SIXTEEN_KIB), &abandoned).await;
+      yields.send(blob(5, SIXTEEN_KIB)).await?;
+      Ok(())
+    }
+  })
+}
+
+fn waits_for(signal: Arc<Notify>) -> MethodEntry<Handler> {
+  MethodEntry::call(Handler::new(0, move |_| {
+    let signal = Arc::clone(&signal);
+    async move {
+      signal.notified().await;
+      Value::Null
+    }
+  }))
 }
 
 fn methods() -> Arc<MethodRegistry<Handler>> {
   let release = Arc::new(Notify::new());
   let releasing = Arc::clone(&release);
+  let abandoned = Arc::new(Notify::new());
   let mut methods = MethodRegistry::new();
   let entries = [
     ("feed/three", feed(three)),
@@ -139,8 +158,9 @@ fn methods() -> Arc<MethodRegistry<Handler>> {
     ("feed/forever", feed(forever)),
     ("feed/sixteens", feed(sixteens)),
     ("feed/edges", feed(edges)),
-    ("feed/impatient", impatient(release)),
-    ("feed/retries", feed(retries)),
+    ("feed/impatient", impatient(release, Arc::clone(&abandoned))),
+    ("feed/retries", retries(Arc::clone(&abandoned))),
+    ("feed/abandoned", waits_for(abandoned)),
     (
       "feed/release",
       MethodEntry::call(Handler::new(0, move |_| {
@@ -205,6 +225,10 @@ fn item(stream: u64, data: &str, codec: &str) -> serde_json::Value {
 
 fn end(stream: u64) -> serde_json::Value {
   json!({"expect": {"stream": stream, "type": 18, "header": null, "data": null}})
+}
+
+fn null_result(stream: u64) -> serde_json::Value {
+  json!({"expect": {"stream": stream, "type": 19, "header": null, "data": "null"}})
 }
 
 fn error(stream: u64, header: &str) -> serde_json::Value {
@@ -425,11 +449,12 @@ fn drops_an_item_whose_send_was_dropped_while_it_waited_for_credit() {
   let mut steps = vec![call(2, "feed/impatient", "cbor")];
   steps.extend((0..4).map(|marker| blob_item(2, marker, SIXTEEN_KIB)));
   steps.extend([
-    json!({"wait": {"ms": 100}}),
+    shaped_call(4, "feed/abandoned", 0, "cbor"),
+    null_result(4),
     credit(2, 16_384),
     nothing_more(),
-    shaped_call(4, "feed/release", 0, "cbor"),
-    json!({"expect": {"stream": 4, "type": 19, "header": null, "data": "null"}}),
+    shaped_call(6, "feed/release", 0, "cbor"),
+    null_result(6),
     end(2),
     nothing_more(),
   ]);
@@ -441,7 +466,8 @@ fn sends_the_newer_item_of_a_handler_that_sent_again_while_its_first_waited_for_
   let mut steps = vec![call(2, "feed/retries", "cbor")];
   steps.extend((0..4).map(|marker| blob_item(2, marker, SIXTEEN_KIB)));
   steps.extend([
-    json!({"wait": {"ms": 100}}),
+    shaped_call(4, "feed/abandoned", 0, "cbor"),
+    null_result(4),
     credit(2, 16_384),
     blob_item(2, 5, SIXTEEN_KIB),
     end(2),
