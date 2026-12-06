@@ -15,6 +15,7 @@ import {
   type Hello,
   type LaneOpen,
   type Limits,
+  MAX_WINDOW,
   toRawFrame,
   type Welcome,
 } from "./frames.js";
@@ -32,6 +33,9 @@ import {
 
 /** The `max_frame` this runtime accepts when the options set none (spec 16). */
 export const DEFAULT_MAX_FRAME = 1_048_576;
+
+/** The `window` the server assumes when HELLO sets none (spec 16). */
+export const DEFAULT_WINDOW = 262_144;
 
 /** HELLO `limits.max_calls` when the options set none: server calls this client runs at once (spec 6.5, 16). */
 export const DEFAULT_MAX_CALLS = 100n;
@@ -51,6 +55,8 @@ export interface SessionOptions {
   /**
    * Limits on frames sent to this client (key 21). `max_frame` also bounds what this side reads,
    * default {@link DEFAULT_MAX_FRAME}; `max_frame` and `window` may not be below 64 KiB (spec 4.1).
+   * Each call stream toward this client gets `max(window, max_frame - 1)` bytes of ITEM data
+   * before a CREDIT, `window` default {@link DEFAULT_WINDOW} (spec 6.4).
    */
   readonly limits?: Limits | undefined;
   /** The fingerprint of the manifest the client was generated from (key 24, spec 12.5). */
@@ -154,12 +160,15 @@ type Role = "caller" | "callee";
 /**
  * The state of a call stream, as pavia-proto's `CallState` keeps it: the client's role in it, the
  * request half open, ended or cancelled, and whether the response half is open (spec 6.3, 8.5).
+ * `receiveWindow` is the ITEM data the server may still send toward the client before a CREDIT,
+ * on a call where ITEMs come to the client, and `undefined` on any other (spec 6.4).
  */
 interface Halves {
   readonly shape: bigint;
   readonly local: Role;
   request: "open" | "ended" | "cancelled";
   response: boolean;
+  receiveWindow: number | undefined;
 }
 
 /**
@@ -202,13 +211,41 @@ function onFrame(call: Halves, type: Frame["type"], sender: Role): Step {
 /**
  * What the session does with a frame of type `type` the client sends on `call`, by {@link onFrame}:
  * a CANCEL on a call already complete is ignored, as pavia-proto's `cancel` sends nothing then, and
- * any other frame on it refused; CREDIT also needs ITEMs coming back.
+ * so is a CREDIT, since the terminal frame that completed the call may share a message with the
+ * ITEM the CREDIT grants back and reach the session before the reader takes that ITEM; any other
+ * frame on it is refused. CREDIT also needs ITEMs coming back.
  */
 function sentOn(call: Halves, type: Frame["type"]): "accepted" | "ignored" | "refused" {
   if (type === "CREDIT" && !creditInShape(call.shape, call.local)) return "refused";
   const step = onFrame(call, type, call.local);
-  if (step === "complete") return type === "CANCEL" ? "ignored" : "refused";
+  if (step === "complete") return type === "CANCEL" || type === "CREDIT" ? "ignored" : "refused";
   return step;
+}
+
+/**
+ * Takes an ITEM's `bytes` of data off `call`'s receive window, or returns false when they are more
+ * than what is left, which closes the session with PROTOCOL_ERROR (spec 6.4).
+ */
+function received(call: Halves, bytes: number): boolean {
+  if (call.receiveWindow === undefined) return true;
+  if (bytes > call.receiveWindow) return false;
+  call.receiveWindow -= bytes;
+  return true;
+}
+
+/**
+ * Adds the `credit` a CREDIT the client sends grants back to `call`'s receive window, or throws
+ * `invalid_value` when that would raise it above {@link MAX_WINDOW}, which the server closes for
+ * (spec 6.4). ITEMs still in flight keep the server's window below this count, so the check may
+ * refuse a CREDIT the server would take, never the reverse.
+ */
+function granted(call: Halves, credit: bigint): void {
+  if (call.receiveWindow === undefined) return;
+  const window = BigInt(call.receiveWindow) + credit;
+  if (window > MAX_WINDOW) {
+    throw new EncodeError("invalid_value", "the CREDIT raises the stream's window past 2^31 - 1 (spec 6.4)");
+  }
+  call.receiveWindow = Number(window);
 }
 
 /** What {@link onFrame} makes of a frame on a call. */
@@ -361,10 +398,13 @@ function allowed(type: Frame["type"], origin: Origin): boolean {
 
 /**
  * The state of a call of `shape` in which the client is `local`, as its CALL opens it: a request half
- * only for shapes 2 and 3 (spec 6.3).
+ * only for shapes 2 and 3 (spec 6.3), and `credit` bytes of receive window where ITEMs come to the
+ * client: the response half as the caller, the request half as the callee (spec 6.4).
  */
-function opened(shape: bigint, local: Role): Halves {
-  return { shape, local, request: streams(shape, "request") ? "open" : "ended", response: true };
+function opened(shape: bigint, local: Role, credit: number): Halves {
+  const request = streams(shape, "request") ? "open" : "ended";
+  const toClient = streams(shape, local === "caller" ? "response" : "request");
+  return { shape, local, request, response: true, receiveWindow: toClient ? credit : undefined };
 }
 
 /** Whether `half` of a call of `shape` carries ITEMs: the request half in shapes 2 and 3, the response in 1 and 3. */
@@ -499,6 +539,8 @@ const CLOSE_REASON_BYTES = 123;
  *  established               PING                        ▶ PONG with the same bytes
  *  established               hb with nothing sent        ▶ PING
  *  established               idle with nothing received  ▶ CLOSE IDLE_TIMEOUT
+ *  established               ITEM past its stream's      ▶ CLOSE PROTOCOL_ERROR
+ *                            receive window
  *  any                       text message, bad WsFrame   ▶ CLOSE with the error's code
  *  any                       CLOSE received              ▶ ended, closed by the peer
  * ```
@@ -567,6 +609,12 @@ export class ClientSession {
   private readonly hello: Hello;
   private readonly helloFrame: RawFrame;
   private readonly maxFrame: number;
+  /**
+   * The receive window each call stream where ITEMs come to the client starts with: the larger of
+   * the client's `window` and its `max_frame` less one, so the largest ITEM that fits a frame fits
+   * the starting credit too (spec 6.4, draft 0.14).
+   */
+  private readonly startingCredit: number;
 
   /**
    * Starts a session at `now`, before its transport is open; the handshake deadline runs from here.
@@ -587,6 +635,7 @@ export class ClientSession {
     this.helloFrame = toRawFrame(this.hello);
     refuseLargeHeader(this.helloFrame);
     this.maxFrame = safeNumber(options.limits?.maxFrame ?? BigInt(DEFAULT_MAX_FRAME));
+    this.startingCredit = Math.max(safeNumber(options.limits?.window ?? BigInt(DEFAULT_WINDOW)), this.maxFrame - 1);
     this.state = { kind: "connecting", deadline: now + handshakeTimeout };
   }
 
@@ -697,7 +746,7 @@ export class ClientSession {
     }
     const stream =
       frame.type === "CALL"
-        ? new OwnStream(this, AS_CALLER, opened(frame.shape, "caller"))
+        ? new OwnStream(this, AS_CALLER, opened(frame.shape, "caller", this.startingCredit))
         : new OwnStream(this, ON_LANE, undefined);
     if (frame.type === "LANE_OPEN") this.queuedLanes.set(stream, frame.lane);
     this.waiting++;
@@ -723,12 +772,12 @@ export class ClientSession {
    * CLOSE, which {@link close} sends (spec 7.7), and CALL and LANE_OPEN, which {@link open} sends
    * (spec 6.1); then a server-to-client type, a stream frame on 0 or a stream-0 frame elsewhere,
    * CANCEL on a server stream, RESULT or ERROR on its own, ITEM, END, CREDIT or RESULT where the
-   * call's shape takes none, either way, anything but NOTIFY on its lane, anything on a lane the
-   * server opened, and anything on a server stream that is no open call or lane (spec 5.6, 6.1,
-   * 6.3, 6.4, 8.4, 9.2); a DGRAM_BIND for a key the client already bound, or past its 256th key
-   * (spec 11.2), a DGRAM_BIND or DATAGRAM whose key or seq is above 2^62 - 1, which no WebTransport
-   * varint holds (spec 5.1, 11.3), and a DATAGRAM above the server's `max_dgram` as a WebTransport
-   * payload (spec 11.4).
+   * call's shape takes none, either way, a CREDIT raising its stream's window above
+   * {@link MAX_WINDOW}, anything but NOTIFY on its lane, anything on a lane the server opened, and
+   * anything on a server stream that is no open call or lane (spec 5.6, 6.1, 6.3, 6.4, 8.4, 9.2); a
+   * DGRAM_BIND for a key the client already bound, or past its 256th key (spec 11.2), a DGRAM_BIND
+   * or DATAGRAM whose key or seq is above 2^62 - 1, which no WebTransport varint holds (spec 5.1,
+   * 11.3), and a DATAGRAM above the server's `max_dgram` as a WebTransport payload (spec 11.4).
    */
   send(stream: number | StreamHandle, frame: Frame, now: number): void {
     const raw = this.checked(frame, now);
@@ -747,6 +796,7 @@ export class ClientSession {
         throw new EncodeError("invalid_value", `the call takes no ${frame.type} from the client now (spec 6.3)`);
       }
       if (step === "ignored") return;
+      if (frame.type === "CREDIT") granted(call, frame.credit);
       if (complete(call) && typeof target === "number") this.openCalls.delete(target);
     }
     const priority = priorityOf(frame.type);
@@ -904,6 +954,7 @@ export class ClientSession {
       case "refused":
         return undefined;
       case "accepted":
+        if (frame.type === "ITEM" && !received(call, frame.data.length)) return undefined;
         if (complete(call)) this.openCalls.delete(stream);
         return kind;
       default:
@@ -933,7 +984,7 @@ export class ClientSession {
   private serverOpened(stream: number, frame: Frame): StreamKind | undefined {
     if (frame.type === "CALL") {
       this.lastServerOpened = stream;
-      this.openCalls.set(stream, opened(frame.shape, "callee"));
+      this.openCalls.set(stream, opened(frame.shape, "callee", this.startingCredit));
       return "server_call";
     }
     if (frame.type !== "LANE_OPEN" || !laneFree(frame.lane, this.serverLanes.values())) return undefined;

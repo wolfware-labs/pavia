@@ -20,6 +20,14 @@
  * and closes the connection, to the last of the 1000 rejections. `connection/receive/lane-notify` is
  * `connection/receive/notify` on a server lane opened with LANE_OPEN once before the run, and checks
  * after it that the connection is still open.
+ * `connection/stream/server` calls a server-stream method and reads its 100 items with `for await`,
+ * delivered in one message encoded inside the run, with END sent once the last is read; each item
+ * read grants its byte back with CREDIT, and the bench checks after the run that 100 CREDITs left
+ * for each stream; the socket decodes what it is sent to count them, inside the run.
+ * `connection/stream/server-typed` is the same stream through {@link mapFailures}, as the proxy of a
+ * method with an error type reads it.
+ * `connection/stream/cancel` reads the first item of a server stream and leaves with `break`, to
+ * the CANCEL sent, then delivers the ERROR CANCELLED that frees the stream.
  *
  * They run from source under Vite's module runner, so the timings include its export getters (see
  * `data.bench.ts`). Use them to compare one branch with another on the same machine.
@@ -32,17 +40,20 @@ import {
   encodeData,
   type Frame,
   Handlers,
+  mapFailures,
   type NotifySignature,
+  type ServerStreamSignature,
   StatusCode,
   StatusError,
   type WebSocketLike,
 } from "../src/index.js";
-import { arrayBufferOf, concat, message, welcome } from "../test/support.js";
+import { arrayBufferOf, concat, framesOnStreams, message, welcome } from "../test/support.js";
 
 const CONFIRM: CallSignature = { method: "chat/confirm", params: ["string"], returns: "bool", types: {} };
 const NOTICE: NotifySignature = { method: "chat/systemNotice", params: ["string"], types: {} };
 
 let sent: () => void = () => {};
+let sink: ((data: Uint8Array) => void) | undefined;
 let noticed: () => void = () => {};
 
 class MemorySocket implements WebSocketLike {
@@ -58,8 +69,9 @@ class MemorySocket implements WebSocketLike {
     MemorySocket.last = this;
   }
 
-  send(): void {
+  send(data: unknown): void {
     sent();
+    sink?.(data as Uint8Array);
   }
 
   close(): void {}
@@ -75,8 +87,7 @@ const handlers = new Handlers()
     if ((args[0] as string).length > 0) noticed();
   });
 
-async function established(lanes = false): Promise<{ connection: Connection; socket: MemorySocket }> {
-  const caps = lanes ? ["lanes"] : [];
+async function established(caps: string[] = []): Promise<{ connection: Connection; socket: MemorySocket }> {
   const pending = connect("ws://bench.test/rt", { WebSocket: MemorySocket, handlers, caps });
   const socket = MemorySocket.last as MemorySocket;
   socket.protocol = "pavia.1";
@@ -260,7 +271,7 @@ test("connection/receive/notify", async ({ bench }) => {
 });
 
 test("connection/receive/lane-notify", async ({ bench }) => {
-  const { connection, socket } = await established(true);
+  const { connection, socket } = await established(["lanes"]);
   socket.deliver(message({ type: "LANE_OPEN", lane: 1n }, 1));
   const onLane = message({ type: "NOTIFY", method: "chat/systemNotice", data: ARGS }, 1);
   await bench("connection/receive/lane-notify", async () => {
@@ -269,5 +280,77 @@ test("connection/receive/lane-notify", async ({ bench }) => {
     await done;
   }).run();
   if (connection.closedWith !== undefined) throw new Error("the lane NOTIFY closed the connection");
+  void connection.close();
+});
+
+const COUNT: ServerStreamSignature = { method: "peer/count", params: ["u32"], yields: "u32", types: {} };
+const STREAMED = 100;
+const ITEMS: Frame[] = Array.from({ length: STREAMED }, (_, n) => ({
+  type: "ITEM",
+  data: encodeData("u32", {}, n % 24, "cbor"),
+}));
+const FIRST: Frame = { type: "ITEM", data: encodeData("u32", {}, 1, "cbor") };
+
+const readStreams = (name: string, open: (connection: Connection) => AsyncIterable<number>) =>
+  test(name, async ({ bench }) => {
+    const { connection, socket } = await established(["streams"]);
+    let stream = 0;
+    let runs = 0;
+    let credits = 0;
+    let sum = 0;
+    sink = (data) => {
+      for (const { frame } of framesOnStreams(data)) if (frame.type === "CREDIT") credits++;
+    };
+    await bench(name, async () => {
+      stream += 2;
+      runs++;
+      let taken = 0;
+      const items = open(connection);
+      const reading = (async () => {
+        for await (const value of items) {
+          sum += value;
+          if (++taken === STREAMED) socket.deliver(message({ type: "END" }, stream));
+        }
+      })();
+      socket.deliver(concat(ITEMS.map((item) => message(item, stream))));
+      await reading;
+    }).run();
+    sink = undefined;
+    if (credits !== runs * STREAMED) throw new Error(`${credits} CREDITs sent, not ${runs * STREAMED}`);
+    const each = ITEMS.reduce((total, _, n) => total + (n % 24), 0);
+    if (sum !== runs * each) throw new Error(`the items read add up to ${sum}, not ${runs * each}`);
+    void connection.close();
+  });
+
+readStreams("connection/stream/server", (connection) => connection.serverStream<number>(COUNT, [STREAMED]));
+
+readStreams("connection/stream/server-typed", (connection) =>
+  mapFailures(connection.serverStream<number>(COUNT, [STREAMED]), (error) => error),
+);
+
+test("connection/stream/cancel", async ({ bench }) => {
+  const { connection, socket } = await established(["streams"]);
+  let stream = 0;
+  let cancels = 0;
+  let firsts = 0;
+  let runs = 0;
+  sink = (data) => {
+    for (const { frame } of framesOnStreams(data)) if (frame.type === "CANCEL") cancels++;
+  };
+  await bench("connection/stream/cancel", async () => {
+    stream += 2;
+    runs++;
+    const reading = (async () => {
+      for await (const value of connection.serverStream<number>(COUNT, [STREAMED])) {
+        firsts += value;
+        break;
+      }
+    })();
+    socket.deliver(message(FIRST, stream));
+    await reading;
+    socket.deliver(message(CANCELLED, stream));
+  }).run();
+  sink = undefined;
+  if (cancels !== runs || firsts !== runs) throw new Error(`${cancels} CANCELs, ${firsts} first items, not ${runs}`);
   void connection.close();
 });

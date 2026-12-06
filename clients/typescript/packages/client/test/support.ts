@@ -151,7 +151,15 @@ export function arrayBufferOf(bytes: Uint8Array): ArrayBuffer {
 }
 
 export function message(frame: Frame, stream = 0): Uint8Array {
-  return encodeMessages([{ stream, frame: toRawFrame(frame) }], DEFAULT_MAX_FRAME)[0] as Uint8Array;
+  return messageOf([{ stream, frame }]);
+}
+
+/** One WebSocket message that carries `frames` in order. */
+export function messageOf(frames: readonly { readonly stream: number; readonly frame: Frame }[]): Uint8Array {
+  const raw = frames.map(({ stream, frame }) => ({ stream, frame: toRawFrame(frame) }));
+  const [only, ...rest] = encodeMessages(raw, DEFAULT_MAX_FRAME);
+  expect(rest).toEqual([]);
+  return only as Uint8Array;
 }
 
 export function framesOnStreams(data: Uint8Array): { stream: number; frame: Frame }[] {
@@ -283,3 +291,17 @@ export const EVERY_FRAME: readonly Frame[] = [
   { type: "DGRAM_BIND", key: 1n, name: "pos" },
   { type: "EXTENSION", frameType: 0x80, header: Uint8Array.of(0xa0), data: NOTHING },
 ];
+
+/**
+ * Gives the real `signal` an own `addEventListener` that runs `touch` and then registers the listener as
+ * usual, and returns that same signal.
+ */
+export function listening(signal: AbortSignal, touch: () => void): AbortSignal {
+  Object.defineProperty(signal, "addEventListener", {
+    value: (...args: Parameters<AbortSignal["addEventListener"]>) => {
+      touch();
+      EventTarget.prototype.addEventListener.apply(signal, args);
+    },
+  });
+  return signal;
+}

@@ -7,6 +7,7 @@ import {
   type Ending,
   Handlers,
   type NotifySignature,
+  type ServerStreamSignature,
 } from "../src/index.js";
 
 const URL = process.env["PAVIA_TS_PEER_URL"];
@@ -14,6 +15,7 @@ const HOLD_INTERVALS = 5;
 const ASK: CallSignature = { method: "peer/ask", params: ["string"], returns: "bool", types: {} };
 const CONFIRM: CallSignature = { method: "peer/confirm", params: ["string"], returns: "bool", types: {} };
 const TOLD: NotifySignature = { method: "peer/told", params: ["string"], types: {} };
+const COUNT: ServerStreamSignature = { method: "peer/count", params: ["u64"], yields: "u64", types: {} };
 
 function after(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -49,6 +51,41 @@ describe.skipIf(URL === undefined)("against the Rust server (crates/pavia-server
     await expect(connection.call<boolean>(ASK, ["proceed?"])).resolves.toBe(true);
     await expect(told).resolves.toBe("proceed?");
     expect(asked).toEqual(["proceed?"]);
+    const ending = await connection.close(CloseCode.NORMAL, "done");
+    expect(ending).toMatchObject({ kind: "closed", by: "local", code: CloseCode.NORMAL });
+  }, 20_000);
+
+  it("streams peer/count to the end, then leaves a second stream half way with break", async () => {
+    const connection = await connect(URL as string, { codecs: ["cbor"], caps: ["streams"] });
+    const all: bigint[] = [];
+    for await (const n of connection.serverStream<bigint>(COUNT, [5n])) all.push(n);
+    expect(all).toEqual([1n, 2n, 3n, 4n, 5n]);
+    const half: bigint[] = [];
+    for await (const n of connection.serverStream<bigint>(COUNT, [1000n])) {
+      half.push(n);
+      if (n === 500n) break;
+    }
+    expect([half.length, half.at(-1)]).toEqual([500, 500n]);
+    const again: bigint[] = [];
+    for await (const n of connection.serverStream<bigint>(COUNT, [2n])) again.push(n);
+    expect(again).toEqual([1n, 2n]);
+    const ending = await connection.close(CloseCode.NORMAL, "done");
+    expect(ending).toMatchObject({ kind: "closed", by: "local", code: CloseCode.NORMAL });
+  }, 20_000);
+
+  it("streams past the 64 KiB starting credit on CREDIT grants, then streams again", async () => {
+    const limits = { window: 65_536n, maxFrame: 65_536n };
+    const connection = await connect(URL as string, { codecs: ["cbor"], caps: ["streams"], limits });
+    let count = 0;
+    let last: bigint | undefined;
+    for await (const n of connection.serverStream<bigint>(COUNT, [25_000n])) {
+      count += 1;
+      last = n;
+    }
+    expect([count, last]).toEqual([25_000, 25_000n]);
+    const again: bigint[] = [];
+    for await (const n of connection.serverStream<bigint>(COUNT, [2n])) again.push(n);
+    expect(again).toEqual([1n, 2n]);
     const ending = await connection.close(CloseCode.NORMAL, "done");
     expect(ending).toMatchObject({ kind: "closed", by: "local", code: CloseCode.NORMAL });
   }, 20_000);

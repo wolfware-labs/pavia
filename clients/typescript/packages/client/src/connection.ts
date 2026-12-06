@@ -6,6 +6,7 @@ import {
   type Delivery,
   type NotifyOptions,
   type NotifySignature,
+  type ServerStreamSignature,
 } from "./calls.js";
 import { withServerCalls } from "./caps.js";
 import type { Codec } from "./data.js";
@@ -160,9 +161,13 @@ export class Connection extends EventTarget {
       get sequenced() {
         return welcome().caps.includes("resume");
       },
+      get streams() {
+        return welcome().caps.includes("streams");
+      },
       open: (frame) => this.open(frame),
       send: (stream, frame) => this.send(stream, frame),
       withdraw: (stream) => session.withdraw(stream),
+      flush: () => this.drain(),
       now,
     });
     this.inbound = new Inbound(
@@ -225,12 +230,42 @@ export class Connection extends EventTarget {
    * (UNAVAILABLE), WELCOME `max_calls` calls already open
    * (RESOURCE_EXHAUSTED), an abort while the call is set up or from the `frame` listener that made
    * the call (CANCELLED; the CALL is dropped and no CANCEL sent), or a {@link close} from that
-   * listener (UNAVAILABLE).
+   * listener (UNAVAILABLE). What application code throws while the call is set up (a getter of
+   * `args` or `options`, or a method of `options.signal`) rejects the call; the CALL is withdrawn
+   * unsent, or cancelled when that code already made it leave. Code that already ended the call
+   * there (an abort, a closed session) leaves it with that outcome instead.
    */
   call<R = unknown>(signature: CallSignature, args: readonly unknown[], options?: CallOptions): Promise<R> {
     const pending = this.calls.call(signature, args, options);
     this.drain();
     return pending as Promise<R>;
+  }
+
+  /**
+   * Calls a server-stream method (spec 8.1, shape 1) and returns its items as an async iterable.
+   * Nothing is sent until the first `next()`, which sends CALL with the arguments encoded as
+   * `signature` says; from then `options.deadline` runs. Each item is decoded as `signature.yields`
+   * when the loop takes it, and its data bytes are granted back to the server with CREDIT then, so
+   * a slow loop slows the server down (spec 6.4). The iterable is done after END, and rejects the
+   * pending or next `next()` with a {@link StatusError}: the ERROR the server sent, after the items
+   * before it; CANCELLED or DEADLINE_EXCEEDED on `options.signal` or `options.deadline`, after
+   * sending CANCEL; INTERNAL for an ITEM or an ERROR detail that does not decode, sending CANCEL
+   * for the ITEM (spec 8.10); UNAVAILABLE when the session ends first; and, with `nx: true`, each
+   * refusal {@link call} makes before sending, at the first `next()`, and FAILED_PRECONDITION there
+   * when WELCOME did not grant `streams`, so connect with `caps: ["streams"]` to stream
+   * (spec 7.10). What application code throws while the first `next()` sets the call up (a getter
+   * of `args` or `options`, or a method of `options.signal`) rejects that `next()`; the CALL is
+   * withdrawn unsent, or cancelled when that code already made it leave. Code that already ended
+   * the call there (an abort, a closed session) leaves it with that outcome instead. Leaving a
+   * `for await` loop early (`break`, `return`, a throw in its body), or `return()` or `throw()` on
+   * the iterator, sends CANCEL while the call is open. The iterable is single use.
+   */
+  serverStream<Y = unknown>(
+    signature: ServerStreamSignature,
+    args: readonly unknown[],
+    options?: CallOptions,
+  ): AsyncIterable<Y> {
+    return this.calls.serverStream(signature, args, options) as AsyncIterable<Y>;
   }
 
   /**

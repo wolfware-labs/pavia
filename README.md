@@ -48,9 +48,8 @@ Protocol
   - [ ] The compatibility checker
   - [ ] The well-known contract endpoint, and the rules for unknown fields and open enums
 - [ ] Streaming calls: server stream, client stream, bidirectional, with flow control on WebSocket ([M5](https://github.com/wolfware-labs/pavia/milestone/6))
-  - [x] Server-stream calls in the Rust server, with per-stream credit on WebSocket
+  - [x] Server-stream calls in the Rust server and the TypeScript client, with per-stream credit on WebSocket
   - [ ] Client streams and bidirectional streams
-  - [ ] Streaming in the TypeScript client
   - [ ] Stream cancellation and deadlines that cover a whole stream
 - [ ] Targeting: sessions, users, groups, lifecycle hooks, slow-consumer handling
 - [ ] WebTransport over HTTP/3 with automatic WebSocket fallback
@@ -67,7 +66,7 @@ Implementations
   - [ ] The axum adapter
   - [ ] GOAWAY with graceful drain, and tracing spans per session and per call
 - [ ] TypeScript client generated from the manifest, tested in Chromium, Firefox and WebKit ([M4](https://github.com/wolfware-labs/pavia/milestone/5))
-  - [x] `pavia codegen ts` and the `@pavia/client` runtime for unary calls, notifications and server-initiated calls
+  - [x] `pavia codegen ts` and the `@pavia/client` runtime for unary calls, server-stream calls, notifications and server-initiated calls
   - [x] Tested in Node against the Rust server
   - [ ] Browser tests
   - [ ] Reconnect and retry policies, and a bundle size budget

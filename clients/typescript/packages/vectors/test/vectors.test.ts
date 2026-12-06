@@ -3,7 +3,7 @@ import { decode, encode, same } from "../src/cbor.js";
 import { type Diag, hexToBytes, parse, patternCount, refs } from "../src/diag.js";
 import { files } from "../src/files.js";
 import { render } from "../src/json.js";
-import { straySends } from "../src/scripts.js";
+import { strayCredits, straySends } from "../src/scripts.js";
 
 type Json = Record<string, unknown>;
 type Case = { ctx: string; c: Json; types: Record<string, string | Json>; client: boolean };
@@ -300,6 +300,18 @@ describe("encode case checks", () => {
     }
     for (const text of [inTags(16), inTags(1, inArrays(16))]) {
       expect(otherProblem(parse(text), "any", {}, "json", "not json"), text).toBeUndefined();
+    }
+  });
+});
+
+describe("cbor oracle", () => {
+  it("encodes and decodes strings as long as a 128 KiB frame holds", () => {
+    const text = "a".repeat(131_072);
+    const bytes = new Uint8Array(131_072).fill(7);
+    for (const value of [{ kind: "text", value: text }, { kind: "bytes", value: bytes }] as Diag[]) {
+      const encoded = encode(value);
+      expect(encoded.length).toBe(131_077);
+      expect(same(decode(encoded), value)).toBe(true);
     }
   });
 });
@@ -771,6 +783,22 @@ describe("scripts", () => {
     expect(straySends(steps)).toEqual([3, 5, 11]);
   });
 
+  it("refuse a CREDIT send on a stream with no server-stream CALL sent before it on the transport", () => {
+    const stream = (shape: number) => ({ send: { stream: 2, type: 16, header: `{2: "a/b", 5: ${shape}}` } });
+    const credit = { send: { stream: 2, type: 22, header: "{25: 1}" } };
+    const steps = [
+      credit,
+      stream(0),
+      credit,
+      stream(1),
+      credit,
+      { send: { stream: 4, type: 22, header: "{25: 1}" } },
+      { close_transport: {} },
+      credit,
+    ];
+    expect(strayCredits(steps)).toEqual([0, 2, 5, 7]);
+  });
+
   it("include client scripts", () => {
     expect(cases("scripts").some((x) => x.client)).toBe(true);
   });
@@ -785,6 +813,8 @@ describe("scripts", () => {
       expect(handlerProblems(c), `${ctx}: handlers`).toEqual([]);
       const rule = "a send on a server stream answers a CALL expected before it";
       if (client) expect(straySends(steps), `${ctx}: ${rule}`).toEqual([]);
+      const credits = "a CREDIT send follows a server-stream CALL send on its stream";
+      if (client) expect(strayCredits(steps), `${ctx}: ${credits}`).toEqual([]);
       steps.forEach((step, i) => {
         const [verb, body] = Object.entries(step)[0] as [string, Json];
         if (verb !== "send" && verb !== "expect") return;

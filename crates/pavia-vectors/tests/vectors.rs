@@ -802,6 +802,11 @@ fn scripts_parse_and_captures_resolve() {
         stray.is_empty(),
         "{ctx} steps {stray:?}: a send on a server stream answers a CALL expected before it"
       );
+      let credits = stray_credits(steps);
+      assert!(
+        credits.is_empty(),
+        "{ctx} steps {credits:?}: a CREDIT send follows a server-stream CALL send on its stream"
+      );
     }
     for (i, step) in steps.iter().enumerate() {
       let (verb, body) = step.as_object().and_then(|o| o.iter().next()).expect("one verb");
@@ -909,6 +914,67 @@ fn stray_server_sends(steps: &[Json]) -> Vec<usize> {
     }
   }
   stray
+}
+
+/// The indexes of the client script `steps` that send CREDIT on a stream with no server-stream call:
+/// a client grants credit only where ITEMs come back to it (spec 6.4), so each CREDIT `send`
+/// follows a `send` of CALL with shape 1 (header key 5) on the same stream, earlier on the
+/// transport. `close_transport` ends the calls still open.
+fn stray_credits(steps: &[Json]) -> Vec<usize> {
+  let mut streaming: HashSet<u64> = HashSet::new();
+  let mut stray = Vec::new();
+  for (i, step) in steps.iter().enumerate() {
+    let Some((verb, body)) = step.as_object().and_then(|o| o.iter().next()) else {
+      continue;
+    };
+    if verb == "close_transport" {
+      streaming.clear();
+      continue;
+    }
+    let Some(stream) = body.get("stream").and_then(Json::as_u64).filter(|_| verb == "send") else {
+      continue;
+    };
+    let header = body
+      .get("header")
+      .and_then(Json::as_str)
+      .and_then(|text| diag::parse(text).ok());
+    if body["type"] == 16 && header.as_ref().and_then(shape_of) == Some(1) {
+      streaming.insert(stream);
+    }
+    if body["type"] == 22 && !streaming.contains(&stream) {
+      stray.push(i);
+    }
+  }
+  stray
+}
+
+/// The shape (key 5) of a CALL header, when it is an unsigned integer.
+fn shape_of(header: &Diag) -> Option<u64> {
+  let Diag::Map { entries, .. } = header else {
+    return None;
+  };
+  entries.iter().find_map(|(key, value)| match (key, value) {
+    (Diag::Uint(5), Diag::Uint(shape)) => Some(*shape),
+    _ => None,
+  })
+}
+
+#[test]
+fn a_credit_send_without_a_server_stream_call_before_it_is_refused() {
+  let stream =
+    |shape: u64| serde_json::json!({"send": {"stream": 2, "type": 16, "header": format!("{{2: \"a/b\", 5: {shape}}}")}});
+  let credit = serde_json::json!({"send": {"stream": 2, "type": 22, "header": "{25: 1}"}});
+  let steps = [
+    credit.clone(),
+    stream(0),
+    credit.clone(),
+    stream(1),
+    credit.clone(),
+    serde_json::json!({"send": {"stream": 4, "type": 22, "header": "{25: 1}"}}),
+    serde_json::json!({"close_transport": {}}),
+    credit,
+  ];
+  assert_eq!(stray_credits(&steps), [0, 2, 5, 7]);
 }
 
 #[test]

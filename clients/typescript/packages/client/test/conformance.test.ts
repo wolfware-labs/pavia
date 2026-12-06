@@ -27,8 +27,9 @@ describe("client scripts", () => {
 const HELLO = { send: { stream: 0, type: 1, header: '{14: [1], 16: ["cbor"], 18: ["calls"], ...}', data: null } };
 const LIMITS = "{40: 262144, 48: 100, 49: 1048576, 50: 256, 51: 1100}";
 
-function welcome(hb = 15000, idle = 45000): Json {
-  const header = `{15: 1, 17: "cbor", 18: ["calls"], 19: "s_test", 21: ${LIMITS}, 22: ${hb}, 23: ${idle}}`;
+function welcome(hb = 15000, idle = 45000, caps = ["calls"]): Json {
+  const granted = caps.map((cap) => `"${cap}"`).join(", ");
+  const header = `{15: 1, 17: "cbor", 18: [${granted}], 19: "s_test", 21: ${LIMITS}, 22: ${hb}, 23: ${idle}}`;
   return { expect: { stream: 0, type: 2, header, data: null } };
 }
 
@@ -95,6 +96,76 @@ describe("calls in client scripts", () => {
   it("map an unknown status code to UNKNOWN", async () => {
     expect(failed((await outcomes("client-call-unknown-status"))[0]).code).toBe(StatusCode.UNKNOWN);
   });
+
+  it("leave a server stream with break after the first item, keeping the item the loop took", async () => {
+    const [stream] = await outcomes("client-server-stream-break");
+    expect(stream).toEqual({ ok: true, value: [{ kind: "uint", value: 1n }], trailers: undefined });
+  });
+});
+
+describe("server streams in client scripts", () => {
+  const hello = { send: { stream: 0, type: 1, header: '{18: ["calls", "streams"], ...}', data: null } };
+  const streams = welcome(15000, 45000, ["calls", "streams"]);
+  const call = { send: { stream: 2, type: 16, header: '{2: "peer/count", 5: 1}', data: "[2]" } };
+  const item = (n: number) => ({ expect: { stream: 2, type: 17, header: null, data: String(n) } });
+  const uint = (value: bigint) => ({ kind: "uint", value });
+
+  async function settledOutcome(steps: Json[], welcomed = streams): Promise<CallOutcome | undefined> {
+    const run = await runClientScript(script([hello, welcomed, call, item(1), ...steps]));
+    let outcome: CallOutcome | undefined;
+    void run.calls.get(2)?.then((settled) => (outcome = settled));
+    await vi.advanceTimersByTimeAsync(0);
+    return outcome;
+  }
+
+  it("read a server stream to its END or ERROR after the items, with no CREDIT send after the last", async () => {
+    const credit = { send: { stream: 2, type: 22, header: "{25: 1}", data: null } };
+    const end = { expect: { stream: 2, type: 18, header: null, data: null } };
+    const error = { expect: { stream: 2, type: 20, header: '{6: 13, 7: "no"}', data: null } };
+    const quiet = { expect_nothing_within: { ms: 100 } };
+    for (const [terminal, ok] of [
+      [end, true],
+      [error, false],
+    ] as const) {
+      const outcome = await settledOutcome([credit, item(2), terminal, quiet]);
+      expect(outcome?.ok).toBe(ok);
+      if (ok) expect(outcome).toEqual({ ok, value: [uint(1n), uint(2n)], trailers: undefined });
+      else expect((outcome as { error: StatusError }).error.code).toBe(StatusCode.INTERNAL);
+    }
+  });
+
+  const endings: Record<string, { steps: Json[]; welcomed?: Json }> = {
+    "a server CLOSE": {
+      steps: [
+        { expect: { stream: 0, type: 7, header: "{6: 7}", data: null } },
+        { expect_close: { code: "GOING_AWAY", within_ms: 1000 } },
+      ],
+    },
+    "a transport drop": { steps: [{ close_transport: {} }] },
+    "the client's own close": {
+      steps: [
+        { expect: { stream: 2, type: 19, header: null, data: "1" } },
+        { expect_close: { code: "PROTOCOL_ERROR", within_ms: 1000 } },
+      ],
+    },
+    "the client's API close": {
+      steps: [
+        { send: { stream: 0, type: 7, header: '{6: 0, 7: "bye"}', data: null } },
+        { expect_close: { code: "NORMAL", within_ms: 1000 } },
+      ],
+    },
+    "the idle timeout": {
+      steps: [{ expect_close: { code: "IDLE_TIMEOUT", within_ms: 400 } }],
+      welcomed: welcome(60000, 300, ["calls", "streams"]),
+    },
+  };
+  for (const [name, { steps, welcomed }] of Object.entries(endings)) {
+    it(`settle a server stream waiting after an item when the session ends by ${name}`, async () => {
+      const outcome = await settledOutcome(steps, welcomed);
+      expect(outcome?.ok).toBe(false);
+      expect((outcome as { error: StatusError }).error.code).toBe(StatusCode.UNAVAILABLE);
+    });
+  }
 });
 
 describe("client methods in client scripts", () => {
@@ -162,6 +233,8 @@ describe("the client runner", () => {
   it("configures the client from the first HELLO send", async () => {
     const json = { send: { stream: 0, type: 1, header: '{16: ["json"], ...}', data: null } };
     await runClientScript(script([json]));
+    const window = { send: { stream: 0, type: 1, header: "{21: {40: 65536}, ...}", data: null } };
+    await runClientScript(script([window]));
   });
 
   it("reports no mismatch when the fingerprints agree", async () => {
@@ -249,6 +322,43 @@ describe("the client runner", () => {
     await expect(runClientScript(script([HELLO, capture]))).rejects.toThrow("captures nothing");
     const sent = { send: { ...(HELLO.send as Json), capture: { version: "header.14" } } };
     await expect(runClientScript(script([sent]))).rejects.toThrow("captures nothing");
+  });
+
+  describe("on a server stream", () => {
+    const STREAMS = '{14: [1], 16: ["cbor"], 18: ["calls", "streams"], ...}';
+    const hello = { send: { stream: 0, type: 1, header: STREAMS, data: null } };
+    const call = { send: { stream: 2, type: 16, header: '{2: "peer/count", 5: 1}', data: "[3]" } };
+    const item = (n: number) => ({ expect: { stream: 2, type: 17, header: null, data: String(n) } });
+    const credit = { send: { stream: 2, type: 22, header: "{25: 1}", data: null } };
+    const cancel = { send: { stream: 2, type: 21, header: null, data: null } };
+    const cancelled = { expect: { stream: 2, type: 20, header: '{6: 1, 7: "cancelled"}', data: null } };
+    const quiet = { expect_nothing_within: { ms: 100 } };
+    const streams = welcome(15000, 45000, ["calls", "streams"]);
+
+    it("takes one more item at each CREDIT send but the one for an item it already took", async () => {
+      const steps = [hello, streams, call, item(1), credit, item(2), credit, cancel, cancelled, quiet];
+      const [stream] = await Promise.all((await runClientScript(script(steps))).calls.values());
+      const taken = [1n, 2n].map((value) => ({ kind: "uint", value }));
+      expect(stream).toEqual({ ok: true, value: taken, trailers: undefined });
+    });
+
+    it("aborts the call at a CANCEL send while the loop waits for an item", async () => {
+      const steps = [hello, streams, call, cancel, cancelled, quiet];
+      const [stream] = await Promise.all((await runClientScript(script(steps))).calls.values());
+      expect(stream?.ok).toBe(false);
+      expect(((stream as { error: unknown }).error as StatusError).code).toBe(StatusCode.CANCELLED);
+    });
+
+    it("refuses a CREDIT send on a stream with no server-stream CALL sent before it", async () => {
+      const unary = { send: { ...call.send, header: '{2: "peer/count", 5: 0}' } };
+      const refused = "step 4: a CREDIT send follows a server-stream CALL send on stream 2";
+      await expect(runClientScript(script([hello, welcome(), unary, credit]))).rejects.toThrow(refused);
+    });
+
+    it("refuses a CALL send of a shape it does not drive", async () => {
+      const bidi = { send: { ...call.send, header: '{2: "peer/count", 5: 3}' } };
+      await expect(runClientScript(script([hello, welcome(), bidi]))).rejects.toThrow("step 3 (send): shape 3");
+    });
   });
 
   it("refuses a CALL send with a pattern in its header or data", async () => {

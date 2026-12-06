@@ -146,9 +146,11 @@ const RUNTIME: &[&str] = &[
   "CborItem",
   "Connection",
   "Handlers",
+  "mapFailures",
   "NotifyContext",
   "NotifyOptions",
   "NotifySignature",
+  "ServerStreamSignature",
   "StatusError",
   "Types",
 ];
@@ -159,6 +161,7 @@ const CONSTANTS: &[&str] = &[
   "CLIENT_NOTIFICATIONS",
   "CONTRACT",
   "NOTIFICATIONS",
+  "SERVER_STREAMS",
   "TYPES",
 ];
 
@@ -440,10 +443,12 @@ fn check_members(manifest: &Manifest, names: &Names, naming: Naming) -> Result<(
   Ok(())
 }
 
+/// Whether `method` gets an error class: a unary or server-stream call with an error type. The
+/// other streaming shapes get theirs with their proxies.
 fn has_error_class(method: &Method) -> bool {
   method
     .as_call()
-    .is_some_and(|call| call.shape() == Shape::Unary && call.error_type().is_some())
+    .is_some_and(|call| matches!(call.shape(), Shape::Unary | Shape::ServerStream) && call.error_type().is_some())
 }
 
 /// The method's path (§8.1): `chat/send`.
@@ -558,11 +563,12 @@ fn comment_lines(text: &str) -> Vec<String> {
 struct Tables {
   calls: bool,
   notifications: bool,
+  server_streams: bool,
 }
 
 impl Tables {
   const fn any(self) -> bool {
-    self.calls || self.notifications
+    self.calls || self.notifications || self.server_streams
   }
 }
 
@@ -602,14 +608,15 @@ impl<'f, 'm> Writer<'f, 'm> {
     self.front.manifest
   }
 
-  fn unary(&self, side: Side) -> Vec<(&'m Service, &'m Method, &'m Call)> {
+  /// The calls of `shape` among the methods of `side`, service by service.
+  fn calls(&self, side: Side, shape: Shape) -> Vec<(&'m Service, &'m Method, &'m Call)> {
     self
       .manifest()
       .services()
       .iter()
       .flat_map(|service| side.methods(service).iter().map(move |method| (service, method)))
       .filter_map(|(service, method)| method.as_call().map(|call| (service, method, call)))
-      .filter(|(_, _, call)| call.shape() == Shape::Unary)
+      .filter(|(_, _, call)| call.shape() == shape)
       .collect()
   }
 
@@ -653,8 +660,12 @@ impl<'f, 'm> Writer<'f, 'm> {
       }
     }
     self.signatures();
-    for (service, method, call) in self.unary(Side::Server) {
-      if let Some(error) = call.error_type() {
+    for service in self.manifest().services() {
+      for method in service.server_methods().iter().filter(|method| has_error_class(method)) {
+        let error = method
+          .as_call()
+          .and_then(Call::error_type)
+          .expect("a method with an error class");
         self.out.push('\n');
         self.error_type_class(service, method, error)?;
       }
@@ -678,8 +689,9 @@ impl<'f, 'm> Writer<'f, 'm> {
   /// [`imports`](Self::imports) imports their types.
   fn tables(&self) -> Tables {
     Tables {
-      calls: !self.unary(Side::Server).is_empty() || !self.unary(Side::Client).is_empty(),
+      calls: !self.calls(Side::Server, Shape::Unary).is_empty() || !self.calls(Side::Client, Shape::Unary).is_empty(),
       notifications: !self.notifications(Side::Server).is_empty() || !self.notifications(Side::Client).is_empty(),
+      server_streams: !self.calls(Side::Server, Shape::ServerStream).is_empty(),
     }
   }
 
@@ -691,21 +703,24 @@ impl<'f, 'm> Writer<'f, 'm> {
       .iter()
       .flat_map(Service::server_methods)
       .any(|method| method.as_call().is_some());
-    let errors = self
-      .unary(Side::Server)
+    let errors = services.iter().flat_map(Service::server_methods).any(has_error_class);
+    let mapped = self
+      .calls(Side::Server, Shape::ServerStream)
       .iter()
       .any(|(_, _, call)| call.error_type().is_some());
     let tables = self.tables();
     let used = [
-      ("type CallContext", !self.unary(Side::Client).is_empty()),
+      ("type CallContext", !self.calls(Side::Client, Shape::Unary).is_empty()),
       ("type CallOptions", calls),
       ("type CallSignature", tables.calls),
       ("type CborItem", self.writes_any.get()),
       ("type Connection", services.iter().any(has_client_class)),
       ("Handlers", services.iter().any(has_registration)),
+      ("mapFailures", mapped),
       ("type NotifyContext", !self.notifications(Side::Client).is_empty()),
       ("type NotifyOptions", !self.notifications(Side::Server).is_empty()),
       ("type NotifySignature", tables.notifications),
+      ("type ServerStreamSignature", tables.server_streams),
       ("StatusError", errors),
       ("type Types", tables.any()),
     ];
@@ -870,11 +885,40 @@ impl<'f, 'm> Writer<'f, 'm> {
     self.notify_table("NOTIFICATIONS", Side::Server);
     self.call_table("CLIENT_CALLS", Side::Client);
     self.notify_table("CLIENT_NOTIFICATIONS", Side::Client);
+    self.server_stream_table();
+  }
+
+  /// The table `SERVER_STREAMS` of the signatures of the server's server-stream calls, unless it
+  /// has none.
+  fn server_stream_table(&mut self) {
+    let streams = self.calls(Side::Server, Shape::ServerStream);
+    if streams.is_empty() {
+      return;
+    }
+    self.out.push_str("\nconst SERVER_STREAMS = {\n");
+    for (service, method, call) in streams {
+      let yields = call.yields().expect("a server-stream call yields");
+      self.signature_start(service, method);
+      emit!(self.out, "    yields: {},", self.json(yields.to_json()));
+      self.signature_end(call);
+    }
+    self.out.push_str("} satisfies Record<string, ServerStreamSignature>;\n");
+  }
+
+  /// The end of a call's signature: its error type and idempotent flag when it has them.
+  fn signature_end(&mut self, call: &Call) {
+    if let Some(error) = call.error_type() {
+      emit!(self.out, "    error: {},", self.json(error.to_json()));
+    }
+    if call.is_idempotent() {
+      self.out.push_str("    idempotent: true,\n");
+    }
+    self.out.push_str("    types: TYPES,\n  },\n");
   }
 
   /// The table `name` of the signatures of the unary calls of `side`, unless it has none.
   fn call_table(&mut self, name: &str, side: Side) {
-    let unary = self.unary(side);
+    let unary = self.calls(side, Shape::Unary);
     if unary.is_empty() {
       return;
     }
@@ -883,13 +927,7 @@ impl<'f, 'm> Writer<'f, 'm> {
       let returns = call.returns().expect("a unary call has a result type");
       self.signature_start(service, method);
       emit!(self.out, "    returns: {},", self.json(returns.to_json()));
-      if let Some(error) = call.error_type() {
-        emit!(self.out, "    error: {},", self.json(error.to_json()));
-      }
-      if call.is_idempotent() {
-        self.out.push_str("    idempotent: true,\n");
-      }
-      self.out.push_str("    types: TYPES,\n  },\n");
+      self.signature_end(call);
     }
     self.out.push_str("} satisfies Record<string, CallSignature>;\n");
   }
@@ -1000,6 +1038,7 @@ impl<'f, 'm> Writer<'f, 'm> {
     };
     match (call.shape(), call.returns()) {
       (Shape::Unary, Some(returns)) => self.unary_proxy(service, method, &name, call, returns, &invocation)?,
+      (Shape::ServerStream, _) => self.server_stream_proxy(service, method, &name, call, &invocation)?,
       (_, Some(returns)) => emit!(
         self.out,
         "  {name}({params}): Promise<{}> {{\n    void [{used}];\n    return Promise.reject(new Error({stub}));\n  }}",
@@ -1013,6 +1052,37 @@ impl<'f, 'm> Writer<'f, 'm> {
         );
       }
     }
+    Ok(())
+  }
+
+  /// A server-stream proxy: the connection's lazy stream, or, for a method with an error type, the
+  /// stream through `mapFailures`, which rethrows each failure as the method's error class and
+  /// passes `return()` and `throw()` straight to the call. The wrapped form never fits on one line
+  /// within [`WIDTH`], so it is always broken.
+  fn server_stream_proxy(
+    &mut self,
+    service: &Service,
+    method: &Method,
+    name: &str,
+    call: &Call,
+    invocation: &Invocation<'_>,
+  ) -> Result<(), GenerateError> {
+    let Invocation { params, key, args } = invocation;
+    let yields = self.ty(call.yields().expect("a server-stream call yields"), false)?;
+    let stream = format!("this.#connection.serverStream<{yields}>(SERVER_STREAMS[{key}], [{args}], options)");
+    if call.error_type().is_none() {
+      emit!(
+        self.out,
+        "  {name}({params}): AsyncIterable<{yields}> {{\n    return {stream};\n  }}"
+      );
+      return Ok(());
+    }
+    let class = error_class(service, method);
+    emit!(
+      self.out,
+      "  {name}({params}): AsyncIterable<{yields}> {{\n    return mapFailures(\n      {stream},\n      (error) => \
+       {class}.from(error),\n    );\n  }}"
+    );
     Ok(())
   }
 

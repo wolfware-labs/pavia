@@ -5,6 +5,7 @@ export {
   type MetaInput,
   type NotifyOptions,
   type NotifySignature,
+  type ServerStreamSignature,
 } from "./calls.js";
 export {
   ConnectError,
@@ -82,6 +83,7 @@ export {
   DEFAULT_HANDSHAKE_TIMEOUT,
   DEFAULT_MAX_CALLS,
   DEFAULT_MAX_FRAME,
+  DEFAULT_WINDOW,
   type Ending,
   type SessionInput,
   type SessionOptions,
@@ -89,3 +91,4 @@ export {
   type StreamKind,
   type StreamHandle,
 } from "./session.js";
+export { mapFailures } from "./streams.js";

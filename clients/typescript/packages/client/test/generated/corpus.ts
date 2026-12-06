@@ -6,16 +6,18 @@ import {
   type CborItem,
   type Connection,
   Handlers,
+  mapFailures,
   type NotifyContext,
   type NotifyOptions,
   type NotifySignature,
+  type ServerStreamSignature,
   StatusError,
   type Types,
 } from "@pavia/client";
 
 export const CONTRACT: Uint8Array = Uint8Array.from([
-  220, 37, 119, 170, 247, 107, 144, 201, 56, 224, 92, 4, 69, 187, 228, 21,
-  84, 105, 37, 186, 146, 116, 84, 156, 103, 47, 5, 54, 142, 41, 150, 141,
+  210, 162, 170, 7, 5, 187, 150, 241, 105, 89, 238, 108, 210, 27, 152, 247,
+  74, 53, 144, 234, 13, 95, 116, 110, 107, 29, 252, 28, 55, 129, 45, 45,
 ]);
 
 export type Chain = Holder;
@@ -188,6 +190,22 @@ const CLIENT_NOTIFICATIONS = {
   },
 } satisfies Record<string, NotifySignature>;
 
+const SERVER_STREAMS = {
+  "_2fa/watch": {
+    method: "_2fa/watch",
+    params: [{"ref":"Holder"}],
+    yields: {"ref":"Status"},
+    error: {"ref":"Status"},
+    types: TYPES,
+  },
+  "feed/follow": {
+    method: "feed/follow",
+    params: [],
+    yields: "string",
+    types: TYPES,
+  },
+} satisfies Record<string, ServerStreamSignature>;
+
 /** _2fa/verify failed, with the detail of the server's ERROR typed as the method's error type. */
 export class _2faVerifyError extends StatusError {
   override readonly name = "_2faVerifyError";
@@ -195,6 +213,21 @@ export class _2faVerifyError extends StatusError {
 
   static from(error: StatusError): _2faVerifyError {
     return new _2faVerifyError(error.code, error.message, {
+      detail: error.detail,
+      nx: error.nx,
+      meta: error.meta,
+      cause: error.cause,
+    });
+  }
+}
+
+/** _2fa/watch failed, with the detail of the server's ERROR typed as the method's error type. */
+export class _2faWatchError extends StatusError {
+  override readonly name = "_2faWatchError";
+  declare readonly detail: Status | undefined;
+
+  static from(error: StatusError): _2faWatchError {
+    return new _2faWatchError(error.code, error.message, {
       detail: error.detail,
       nx: error.nx,
       meta: error.meta,
@@ -229,8 +262,10 @@ export class _2faClient {
   }
 
   watch(holder: HolderInput, options?: CallOptions): AsyncIterable<Status> {
-    void [this.#connection, holder, options];
-    throw new Error("_2fa/watch: streaming is not implemented until M5");
+    return mapFailures(
+      this.#connection.serverStream<Status>(SERVER_STREAMS["_2fa/watch"], [holder], options),
+      (error) => _2faWatchError.from(error),
+    );
   }
 
   relay(items: AsyncIterable<ShapesInput>, options?: CallOptions): AsyncIterable<Shapes> {
@@ -276,8 +311,7 @@ export class FeedClient {
   }
 
   follow(options?: CallOptions): AsyncIterable<string> {
-    void [this.#connection, options];
-    throw new Error("feed/follow: streaming is not implemented until M5");
+    return this.#connection.serverStream<string>(SERVER_STREAMS["feed/follow"], [], options);
   }
 }
 

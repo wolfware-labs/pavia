@@ -13,6 +13,11 @@ class Writer {
     this.bytes.push(...b);
   }
 
+  /** Appends `b` one byte at a time, so a long string does not spread past the call stack. */
+  append(b: Uint8Array): void {
+    for (const byte of b) this.bytes.push(byte);
+  }
+
   head(major: number, n: bigint): void {
     const m = major << 5;
     if (n < 24n) this.push(m | Number(n));
@@ -84,11 +89,11 @@ function write(w: Writer, d: Diag): void {
       return w.head(1, d.value);
     case "bytes":
       w.head(2, BigInt(d.value.length));
-      return w.push(...d.value);
+      return w.append(d.value);
     case "text": {
       const utf8 = new TextEncoder().encode(d.value);
       w.head(3, BigInt(utf8.length));
-      return w.push(...utf8);
+      return w.append(utf8);
     }
     case "array":
       w.head(4, BigInt(d.items.length));

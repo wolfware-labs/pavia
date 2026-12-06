@@ -1,9 +1,23 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { encodeData, StatusCode, StatusError, type Types } from "../src/index.js";
-import { establishedQuietly, FakeSocket } from "./fake-socket.js";
+import { establishedStreaming, FakeSocket } from "./fake-socket.js";
 import { type Case, cases, failure, hexToBytes } from "./support.js";
-import { ChatClient, ChatSendError, CONTRACT, type SendError } from "./generated/contract.js";
+import { ChatClient, ChatSendError, CONTRACT, type Message, type SendError } from "./generated/contract.js";
+
+const MESSAGE: Types = {
+  MessageId: { alias: "uuid" },
+  Message: {
+    struct: {
+      fields: [
+        { name: "id", type: { ref: "MessageId" } },
+        { name: "author", type: "string" },
+        { name: "text", type: "string" },
+        { name: "sent_at", type: "timestamp" },
+      ],
+    },
+  },
+};
 
 const SEND_ERROR: Types = {
   SendError: {
@@ -17,7 +31,7 @@ const SEND_ERROR: Types = {
 };
 
 async function open() {
-  const { connection, ws } = await establishedQuietly();
+  const { connection, ws } = await establishedStreaming();
   return { connection, ws, chat: new ChatClient(connection) };
 }
 
@@ -89,9 +103,44 @@ describe("the generated client of the example app", () => {
     ]);
   });
 
-  it("throws, for a streaming method, that streaming is not implemented until M5", async () => {
+  it("streams chat/history through the generated proxy, granting each message back as it is read", async () => {
+    const { ws, chat } = await open();
+    const history = chat.history("lobby");
+    expect(ws.sentOn.filter(({ frame }) => frame.type === "CALL")).toEqual([]);
+    const sentAt = new Date("2026-12-05T10:00:00Z");
+    const messages: Message[] = ["one", "two"].map((text, n) => ({
+      id: `0b6a4c3e-1d2f-4a5b-8c7d-9e0f1a2b3c4${n}`,
+      author: "ada",
+      text,
+      sent_at: sentAt,
+    }));
+    const items = messages.map((m) => encodeData({ ref: "Message" }, MESSAGE, m, "cbor"));
+    const seen: Message[] = [];
+    const reading = (async () => {
+      for await (const message of history) seen.push(message);
+    })();
+    await vi.advanceTimersByTimeAsync(0);
+    const call = ws.sentOn.find(({ frame }) => frame.type === "CALL");
+    expect(call).toEqual({
+      stream: 2,
+      frame: {
+        type: "CALL",
+        method: "chat/history",
+        shape: 1n,
+        data: encodeData({ tuple: ["string"] }, {}, ["lobby"], "cbor"),
+      },
+    });
+    for (const data of items) ws.receive({ type: "ITEM", data }, 2);
+    await vi.advanceTimersByTimeAsync(0);
+    ws.receive({ type: "END" }, 2);
+    await reading;
+    expect(seen).toEqual(messages);
+    const credits = ws.sentOn.filter(({ frame }) => frame.type === "CREDIT").map(({ frame }) => frame);
+    expect(credits).toEqual(items.map((data) => ({ type: "CREDIT", credit: BigInt(data.length) })));
+  });
+
+  it("still throws, for a client-stream method, that streaming is not implemented until M5", async () => {
     const { chat } = await open();
-    expect(() => chat.history("lobby")).toThrow("chat/history: streaming is not implemented until M5");
     async function* none(): AsyncIterable<Uint8Array> {}
     await expect(chat.upload(none())).rejects.toThrow("chat/upload: streaming is not implemented until M5");
   });
