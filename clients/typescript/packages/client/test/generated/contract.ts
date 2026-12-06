@@ -8,6 +8,7 @@ import {
   type NotifyContext,
   type NotifyOptions,
   type NotifySignature,
+  type ServerStreamSignature,
   StatusError,
   type Types,
 } from "@pavia/client";
@@ -72,6 +73,15 @@ const CLIENT_NOTIFICATIONS = {
   },
 } satisfies Record<string, NotifySignature>;
 
+const SERVER_STREAMS = {
+  "chat/history": {
+    method: "chat/history",
+    params: [{"ref":"RoomId"}],
+    yields: {"ref":"Message"},
+    types: TYPES,
+  },
+} satisfies Record<string, ServerStreamSignature>;
+
 /** chat/send failed, with the detail of the server's ERROR typed as the method's error type. */
 export class ChatSendError extends StatusError {
   override readonly name = "ChatSendError";
@@ -95,8 +105,7 @@ export class ChatClient {
   }
 
   history(room: RoomId, options?: CallOptions): AsyncIterable<Message> {
-    void [this.#connection, room, options];
-    throw new Error("chat/history: streaming is not implemented until M5");
+    return this.#connection.serverStream<Message>(SERVER_STREAMS["chat/history"], [room], options);
   }
 
   async send(room: RoomId, text: string, options?: CallOptions): Promise<MessageId> {

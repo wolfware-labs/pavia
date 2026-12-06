@@ -184,6 +184,15 @@ fn chat() -> Manifest {
     )
     .server_method(Method::notify("typing").param(room()))
     .server_method(Method::call("history", Call::server_stream(reference("Message"))).param(room()))
+    .server_method(
+      Method::call(
+        "watch",
+        Call::server_stream(reference("Message"))
+          .error(reference("SendError"))
+          .idempotent(),
+      )
+      .param(room()),
+    )
     .server_method(Method::call(
       "upload",
       Call::client_stream(prim(Primitive::Bytes), prim(Primitive::U64)),
@@ -224,7 +233,7 @@ fn writes_a_client_class_per_service_with_a_method_per_server_method() {
     "  async clear(options?: CallOptions): Promise<void> {",
     "    await this.#connection.call(CALLS[\"chat/clear\"], [], options);",
     "  history(room: RoomId, options?: CallOptions): AsyncIterable<Message> {",
-    "    throw new Error(\"chat/history: streaming is not implemented until M5\");",
+    "    return this.#connection.serverStream<Message>(SERVER_STREAMS[\"chat/history\"], [room], options);",
     "  upload(items: AsyncIterable<Uint8Array>, options?: CallOptions): Promise<bigint> {",
     "    return Promise.reject(new Error(\"chat/upload: streaming is not implemented until M5\"));",
     "  relay(items: AsyncIterable<string>, options?: CallOptions): AsyncIterable<string> {",
@@ -241,10 +250,16 @@ fn rethrows_a_typed_error_for_a_method_with_an_error_type() {
     "  override readonly name = \"ChatSendError\";",
     "  declare readonly detail: SendError | undefined;",
     "      if (error instanceof StatusError) throw ChatSendError.from(error);",
+    "export class ChatWatchError extends StatusError {",
+    "  async *watch(room: RoomId, options?: CallOptions): AsyncIterable<Message> {",
+    "      yield* this.#connection.serverStream<Message>(SERVER_STREAMS[\"chat/watch\"], [room], options);",
+    "      if (error instanceof StatusError) throw ChatWatchError.from(error);",
   ] {
     has(&code, line);
   }
-  assert!(!code.contains("ChatClearError"));
+  for absent in ["ChatClearError", "ChatHistoryError", "ChatUploadError", "ChatRelayError"] {
+    assert!(!code.contains(absent), "{absent}");
+  }
 }
 
 #[test]
@@ -258,6 +273,19 @@ fn writes_signatures_with_the_contract_types_and_the_idempotent_flag() {
   ));
   assert!(code.contains("} satisfies Record<string, CallSignature>;"));
   assert!(code.contains("} satisfies Record<string, NotifySignature>;"));
+  let streams = code.find("const SERVER_STREAMS = {").expect("the server-stream signatures");
+  let end = code[streams..].find("} satisfies").expect("the end of the table");
+  let watch = &code[streams..streams + end];
+  assert!(watch.contains(
+    "  \"chat/watch\": {\n    method: \"chat/watch\",\n    params: [{\"ref\":\"RoomId\"}],\n    yields: \
+     {\"ref\":\"Message\"},\n    error: {\"ref\":\"SendError\"},\n    idempotent: true,\n    types: TYPES,\n  },"
+  ));
+  assert!(watch.contains(
+    "  \"chat/history\": {\n    method: \"chat/history\",\n    params: [{\"ref\":\"RoomId\"}],\n    \
+     yields: {\"ref\":\"Message\"},\n    types: TYPES,\n  },"
+  ));
+  assert!(!watch.contains("chat/upload"));
+  assert!(code.contains("} satisfies Record<string, ServerStreamSignature>;"));
 }
 
 #[test]
@@ -333,8 +361,8 @@ fn imports_only_what_the_code_uses() {
   );
   assert!(generate(&chat()).unwrap().contains(
     "import {\n  type CallContext,\n  type CallOptions,\n  type CallSignature,\n  type Connection,\n  Handlers,\n  \
-     type NotifyContext,\n  type NotifyOptions,\n  type NotifySignature,\n  StatusError,\n  type Types,\n} from \
-     \"@pavia/client\";"
+     type NotifyContext,\n  type NotifyOptions,\n  type NotifySignature,\n  type ServerStreamSignature,\n  \
+     StatusError,\n  type Types,\n} from \"@pavia/client\";"
   ));
 }
 
@@ -609,9 +637,10 @@ fn writes_no_client_class_for_a_service_without_server_methods() {
 
 #[test]
 fn reads_the_connection_in_a_streaming_stub() {
-  let service = Service::new("s").server_method(Method::call("follow", Call::server_stream(prim(Primitive::String))));
+  let call = Call::client_stream(prim(Primitive::String), prim(Primitive::String));
+  let service = Service::new("s").server_method(Method::call("follow", call));
   let code = code(&Manifest::new("app").service(service));
-  has(&code, "    void [this.#connection, options];");
+  has(&code, "    void [this.#connection, items, options];");
 }
 
 fn generate_camel(manifest: &Manifest) -> Result<String, GenerateError> {
@@ -845,8 +874,7 @@ fn camel_cases_fields_params_and_methods_and_keeps_the_wire_names_in_the_signatu
     "  markRead(messageId: MessageId, options?: NotifyOptions): void {",
     "    this.#connection.notify(NOTIFICATIONS[\"chat/mark_read\"], [messageId], options);",
     "  watchRoom(roomId: RoomId, options?: CallOptions): AsyncIterable<Message> {",
-    "    void [this.#connection, roomId, options];",
-    "    throw new Error(\"chat/watch_room: streaming is not implemented until M5\");",
+    "    return this.#connection.serverStream<Message>(SERVER_STREAMS[\"chat/watch_room\"], [roomId], options);",
     "  systemNotice(noticeText: string, context: NotifyContext): void | Promise<void>;",
     "  confirmExit(context: CallContext): boolean | Promise<boolean>;",
     "    .notify(CLIENT_NOTIFICATIONS[\"chat/system_notice\"], (args, context) =>",

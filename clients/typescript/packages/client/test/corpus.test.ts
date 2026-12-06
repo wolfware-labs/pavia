@@ -1,11 +1,14 @@
-import { describe, expect, expectTypeOf, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import {
   type CallContext,
   type CborItem,
   decodeData,
+  encodeData,
   type Frame,
   type Handlers,
   type NotifyContext,
+  StatusCode,
+  StatusError,
 } from "../src/index.js";
 import {
   type Holder,
@@ -14,12 +17,15 @@ import {
   type ShapesInput,
   type Status,
   type StatusInput,
-  type _2faClient,
+  _2faClient,
   type _2faHandlers,
+  _2faWatchError,
   register_2faHandlers,
   registerPromptsHandlers,
 } from "./generated/corpus.js";
+import { establishedQuietly, FakeSocket } from "./fake-socket.js";
 import { call, flush, harness } from "./inbound-harness.js";
+import { failure } from "./support.js";
 
 type CatchAll = { kind: "Unknown"; name: string };
 
@@ -46,6 +52,57 @@ describe("the generated corpus", () => {
     expectTypeOf<Parameters<_2faHandlers["new"]>[1]>().toEqualTypeOf<CallContext>();
     expectTypeOf<Parameters<_2faHandlers["get"]>[1]>().toEqualTypeOf<NotifyContext>();
     expectTypeOf<Parameters<_2faHandlers["delete"]>>().toEqualTypeOf<[context: NotifyContext]>();
+  });
+});
+
+describe("the generated server-stream proxy of the corpus", () => {
+  const variants = [{ name: "Idle" }, { name: "Busy", type: "u8" as const }];
+  const STATUS = { Status: { enum: { variants, open: true } } };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    FakeSocket.last = undefined;
+    FakeSocket.count = 0;
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("rethrows an ERROR from the iterator as the method's class, its detail decoded, after the items", async () => {
+    const { connection, ws } = await establishedQuietly();
+    const holder: HolderInput = { status: { kind: "Idle" }, new: 1, class: "a", default: false };
+    const items = new _2faClient(connection).watch(holder)[Symbol.asyncIterator]();
+    const first = items.next();
+    const status = (value: unknown) => encodeData({ ref: "Status" }, STATUS, value, "cbor");
+    ws.receive({ type: "ITEM", data: status({ kind: "Busy", value: 3 }) }, 2);
+    ws.receive({ type: "ERROR", code: 9n, msg: "held", data: status({ kind: "Idle" }) }, 2);
+    await expect(first).resolves.toEqual({ done: false, value: { kind: "Busy", value: 3 } });
+    const error = await failure(items.next());
+    expect(error).toBeInstanceOf(_2faWatchError);
+    expect(error).toBeInstanceOf(StatusError);
+    const failed = error as _2faWatchError;
+    expect([failed.name, failed.code, failed.message, failed.detail, failed.nx]).toEqual([
+      "_2faWatchError",
+      StatusCode.FAILED_PRECONDITION,
+      "held",
+      { kind: "Idle" },
+      false,
+    ]);
+    await expect(items.next()).resolves.toEqual({ done: true, value: undefined });
+  });
+
+  it("cancels the call when the reader leaves the generated iterator early", async () => {
+    const { connection, ws } = await establishedQuietly();
+    const holder: HolderInput = { status: { kind: "Idle" }, new: 1, class: "a", default: false };
+    const items = new _2faClient(connection).watch(holder)[Symbol.asyncIterator]();
+    const first = items.next();
+    ws.receive({ type: "ITEM", data: encodeData({ ref: "Status" }, STATUS, { kind: "Idle" }, "cbor") }, 2);
+    await first;
+    await expect(items.return?.()).resolves.toEqual({ done: true, value: undefined });
+    await vi.advanceTimersByTimeAsync(0);
+    const cancels = ws.sentOn.filter(({ frame }) => frame.type === "CANCEL");
+    expect(cancels).toEqual([{ stream: 2, frame: { type: "CANCEL" } }]);
   });
 });
 

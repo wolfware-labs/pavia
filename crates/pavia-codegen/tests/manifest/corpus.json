@@ -37,7 +37,8 @@
           "name": "watch",
           "params": [{ "name": "holder", "type": { "ref": "Holder" } }],
           "shape": "server_stream",
-          "yields": { "ref": "Status" }
+          "yields": { "ref": "Status" },
+          "error": { "ref": "Status" }
         },
         {
           "kind": "call",
