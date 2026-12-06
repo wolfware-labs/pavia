@@ -15,6 +15,22 @@
         {"send": {"stream": 0, "type": 4, "name": "PING", "header": null, "data": null, "repeat": 11}},
         {"expect_close": {"code": "LIMIT_EXCEEDED", "within_ms": 1000}}
       ]
+    },
+    {
+      "id": "credit-overflow",
+      "spec": ["6.4", "16"],
+      "note": "CREDIT raises the server's send window on a server-stream call from its initial credit of 1,048,575 bytes (HELLO without limits) to exactly 2^31 - 1, which the server accepts, and then 1 byte past it, which spec 6.4 makes a PROTOCOL_ERROR. Server scripts cannot name the methods of the server under test, so it needs abuse/hold: a server-stream method that sends no ITEM and stays open until cancelled. With no ITEM spent the CREDITs are 2,146,435,072, then 1.",
+      "binding": "ws",
+      "codec": "cbor",
+      "steps": [
+        {"send": {"stream": 0, "type": 1, "name": "HELLO", "header": "{14: [1], 16: [\"cbor\"], 18: [\"calls\", \"streams\"]}", "data": null}},
+        {"expect": {"stream": 0, "type": 2, "name": "WELCOME", "header": "{15: 1, 17: \"cbor\", ...}", "data": null}},
+        {"send": {"stream": 2, "type": 16, "name": "CALL", "header": "{2: \"abuse/hold\", 5: 1}", "data": "[]"}},
+        {"send": {"stream": 2, "type": 22, "name": "CREDIT", "header": "{25: 2146435072}", "data": null}},
+        {"expect_nothing_within": {"ms": 200}},
+        {"send": {"stream": 2, "type": 22, "name": "CREDIT", "header": "{25: 1}", "data": null}},
+        {"expect_close": {"code": "PROTOCOL_ERROR", "within_ms": 1000}}
+      ]
     }
   ]
 }

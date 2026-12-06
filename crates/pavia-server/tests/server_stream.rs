@@ -534,3 +534,16 @@ fn serves_other_streams_while_one_waits_for_credit() {
   ]);
   assert_eq!(run("cbor", 100, script("cbor", WINDOW_64_KIB, steps)), Verdict::Passed);
 }
+
+#[test]
+fn accepts_credit_up_to_the_window_cap_and_closes_with_protocol_error_past_it() {
+  let steps = [
+    call(2, "feed/forever", "cbor"),
+    item(2, "1", "cbor"),
+    credit(2, 2_146_435_073),
+    nothing_more(),
+    credit(2, 1),
+    json!({"expect_close": {"code": "PROTOCOL_ERROR", "within_ms": 1000}}),
+  ];
+  assert_eq!(run("cbor", 100, script("cbor", "", steps)), Verdict::Passed);
+}
