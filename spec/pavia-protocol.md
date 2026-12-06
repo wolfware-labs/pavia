@@ -1,6 +1,6 @@
 # Pavia Wire Protocol Specification
 
-**Version:** 1 (draft 0.13; see the Changelog at the end)
+**Version:** 1 (draft 0.14; see the Changelog at the end)
 **Status:** Working draft. Nothing here is frozen until the 1.0 milestone.
 
 ---
@@ -365,12 +365,15 @@ Each call stream has two halves: **caller → callee** (request half) and **call
 **WebTransport:** QUIC stream and connection flow control apply. Pavia adds nothing.
 
 **WebSocket:** per-stream credit applies to **call streams only**.
-- Each call stream starts with a send window of `window` bytes in each direction: frames sent **to the server** use the server's `window` (WELCOME `limits.window`), frames sent **to the client** use the client's `window` (HELLO `limits.window`, default 256 KiB). The same rule applies to `max_frame`: each side's advertised value bounds frames sent to it.
+- Each call stream starts with a send window in each direction, its **initial credit**: `max(window, max_frame - 1)` of the receiver's advertised values. Frames sent **to the server** use the server's `window` and `max_frame` (WELCOME `limits`), frames sent **to the client** use the client's (HELLO `limits`, defaults 256 KiB and 1 MiB, §16). The same rule applies to `max_frame` itself: each side's advertised value bounds frames sent to it. `max_frame - 1` is the largest data section whose frame fits in `max_frame` (an ITEM with an empty header has a payload one byte larger than its data section, §5.2), so the initial credit admits any ITEM that can be framed. Both peers compute the same initial credit from HELLO and WELCOME. With the defaults it is 1,048,575 bytes.
 - Only **ITEM data sections** consume credit. CALL, RESULT, ERROR, END, CANCEL and CREDIT do not.
 - A sender MUST NOT send an ITEM whose data section exceeds its remaining window. It waits for CREDIT.
 - A receiver grants more window with `CREDIT {25: increment}` on the same stream ID. Receivers SHOULD grant credit as the application consumes items, not as bytes arrive, so that backpressure reaches the sender.
-- An ITEM larger than the sender's current window waits for CREDIT like any other. A receiver MUST eventually grant a blocked stream enough credit for the largest data section whose frame fits in `max_frame`, as the application consumes earlier items, so any ITEM that can be framed can be sent. An ITEM whose frame payload (Length, §5.2) would exceed the receiver's `max_frame` is rejected locally with RESOURCE_EXHAUSTED and never sent. The rejection is reported only to the producing code; the call stays open.
-- The ITEM bytes in flight toward a peer are bounded by `max_calls × window` for that direction; there is no session-level credit (§18, item 7).
+- An ITEM larger than the sender's current window waits for CREDIT like any other. A receiver MUST eventually grant back, as the application consumes items, the credit those items used. Since the initial credit covers the largest data section whose frame fits in `max_frame`, a blocked stream then always regains enough credit for any ITEM that can be framed. An ITEM whose frame payload (Length, §5.2) would exceed the receiver's `max_frame` is rejected locally with RESOURCE_EXHAUSTED and never sent. The rejection is reported only to the producing code; the call stays open.
+- A CREDIT increment of 0 is a PROTOCOL_ERROR.
+- A send window above 2^31 - 1 bytes is a PROTOCOL_ERROR, whether CREDIT frames raise it there or HELLO or WELCOME advertise a `window` above it (§7.1, §7.2). The peer receiving CREDIT adds each increment without overflow and closes with PROTOCOL_ERROR once its window passes the ceiling.
+- A CREDIT on an open call stream on which the peer receiving it sends no more ITEMs (a unary call, a direction the shape gives no ITEMs, a half that has ended or been cancelled) is ignored, with no change of state. A CREDIT on a closed stream ID follows §6.1.
+- The ITEM bytes in flight toward a peer are bounded by `max_calls × max(window, max_frame - 1)` of that peer's values; there is no session-level credit (§18, item 7). With the defaults that is 100 × (1 MiB - 1) = 104,857,500 bytes.
 - Exceeding the window is a PROTOCOL_ERROR.
 - Stream 0 has no credit. Its backpressure is governed by the slow-consumer policy (§13.5).
 
@@ -410,7 +413,7 @@ Data section: empty in v1.
 
 `versions` lists protocol major versions. Compatible revisions (1.x) do not change it; their additions are negotiated as capabilities (§7.10).
 
-A HELLO whose `limits` advertise `max_frame` or `window` below 64 KiB violates the floor of §4.1. It is a malformed frame, handled like any other malformed frame as a PROTOCOL_ERROR (§5.4.1, §15.1).
+A HELLO whose `limits` advertise `max_frame` or `window` below 64 KiB violates the floor of §4.1. It is a malformed frame, handled like any other malformed frame as a PROTOCOL_ERROR (§5.4.1, §15.1). So is a HELLO whose `limits` advertise `window` above 2^31 - 1 or `max_frame` above 2^31: the ceiling keeps every send window, `max_frame - 1` included, within 2^31 - 1 (§6.4).
 
 The server MUST complete the handshake (send WELCOME or REJECT) within the **handshake timeout** (default 10 s) from transport establishment, or close with HANDSHAKE_TIMEOUT. The timeout covers receiving HELLO, authentication and the on-connect hook (§13.4), and so bounds the lifetime of all pre-authentication state (§4.1).
 
@@ -435,6 +438,7 @@ The server MUST complete the handshake (send WELCOME or REJECT) within the **han
 | 46 | `transports` | MAY | Bindings offered on this endpoint (§4.4) |
 
 - The server MUST NOT send WELCOME before authentication (if required) has succeeded.
+- WELCOME `limits` follow the same floor and ceilings as HELLO's (§4.1, §7.1): `max_frame` and `window` at least 64 KiB, `window` at most 2^31 - 1 and `max_frame` at most 2^31. A WELCOME outside them is a malformed frame, a PROTOCOL_ERROR.
 - After WELCOME, both sides may open streams and send any frame permitted by the granted capabilities.
 - **Contract mismatch:** if fingerprints differ, the server applies its policy: `warn` (default; proceed) or `strict` (REJECT with CONTRACT_MISMATCH). Under `strict`, a HELLO without `contract` is treated as a mismatch; under `warn` it is logged. A server without a manifest omits key 24 and never rejects on fingerprints. Clients SHOULD surface a mismatch warning to developers.
 
@@ -1151,13 +1155,13 @@ Used by ERROR, REQUEST_ERROR and AUTH_RESULT. Values and meanings follow gRPC st
 | Handshake timeout (transport accept to WELCOME or REJECT) | 10 s | §7.1 |
 | Heartbeat `hb` | 15 s | §7.4 |
 | Idle timeout `idle` | 45 s | §7.4 |
-| `max_frame` | 1 MiB (minimum 64 KiB, binds both peers) | §5, §7.1, §7.2, §4.1 |
+| `max_frame` | 1 MiB (minimum 64 KiB, maximum 2^31, binds both peers) | §5, §7.1, §7.2, §4.1 |
 | Header size limit | 16 KiB | §5.4.1 |
 | Header and data-section nesting depth; tags on a data-section path | 16 (data sections: every receiver accepts at least 16, and encoders check against 16) | §5.4.1, §12.3 |
 | Manifest size | 4 MiB (fixed protocol value) | §12.2 |
 | Manifest type depth | 32 (fixed protocol value) | §12.2 |
 | Manifest name length | 255 bytes (fixed protocol value) | §12.2 |
-| Initial stream credit `window` (WS) | 256 KiB (minimum 64 KiB, binds both peers) | §6.4, §7.1, §4.1 |
+| Initial stream credit `window` (WS) | 256 KiB (minimum 64 KiB, maximum 2^31 - 1, binds both peers); a stream's initial credit is `max(window, max_frame - 1)` | §6.4, §7.1, §4.1 |
 | `max_calls` (each direction) | 100 | §6.5 |
 | `max_subs` | 256 | §10.2 |
 | `max_dgram` | 1,100 bytes | §11.3 |
@@ -1234,7 +1238,7 @@ Every normative MUST in this document should be covered by at least one vector o
 4. **Invisible channel members** (subscribe without appearing in presence).
 5. **Generics** in the type system. **Decision (draft 0.3):** not in the manifest; the monomorphization naming rule in §12.1 is normative.
 6. **WebTransport over HTTP/2** (IETF draft) as a third binding once browsers ship it; it would replace WebSocket where UDP is blocked.
-7. **Session-level flow control on WebSocket** in addition to per-stream credit. **Decision (draft 0.3):** deferred. In-flight ITEM bytes are bounded by `max_calls × window` (§6.4), stream 0 by the outbound queue (§13.5) and the inbound limit (§4.3).
+7. **Session-level flow control on WebSocket** in addition to per-stream credit. **Decision (draft 0.3):** deferred. In-flight ITEM bytes are bounded by `max_calls × max(window, max_frame - 1)` (§6.4; 104,857,500 bytes at the defaults, draft 0.14), stream 0 by the outbound queue (§13.5) and the inbound limit (§4.3).
 8. **Priorities** between call streams. **Decision (draft 0.3):** deferred. v1 uses round-robin across call streams (§6.6) and the QUIC stack's defaults; a per-call priority can be added later as a new header key under a capability.
 9. **Resumable calls** (surviving transport loss), currently deliberately excluded for simplicity.
 
@@ -1270,6 +1274,12 @@ S→C  sid=0  PUBLICATION {9: "room:general", 11: 45, 12: 5}  data: {...}   ← 
 ---
 
 ## Changelog
+
+### draft 0.14
+- Each call stream's initial credit toward a receiver is `max(window, max_frame - 1)` of that receiver's values, so the initial credit admits any ITEM that can be framed, and a receiver meets the grant obligation by granting back the credit of the items the application consumes (§6.4, §16).
+- A CREDIT increment of 0 is a PROTOCOL_ERROR; a send window above 2^31 - 1 is a PROTOCOL_ERROR; a CREDIT on an open call stream on which its receiver sends no more ITEMs is ignored (§6.4).
+- HELLO and WELCOME `limits` advertise `window` at most 2^31 - 1 and `max_frame` at most 2^31; above either is a malformed frame (§7.1, §7.2, §16).
+- In-flight ITEM bytes toward a peer are bounded by `max_calls × max(window, max_frame - 1)`, 104,857,500 bytes at the defaults (§6.4, §18 item 7).
 
 ### draft 0.13
 - Lane numbers are per sender: a client lane and a server lane with the same number are different lanes, and the rule against a second LANE_OPEN applies to the lanes of the same sender (§9.2).
