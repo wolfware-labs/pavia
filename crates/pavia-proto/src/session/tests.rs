@@ -2854,6 +2854,30 @@ fn accepts_the_largest_framable_item_on_a_fresh_stream() {
 }
 
 #[test]
+fn grants_nothing_once_the_session_has_ended() {
+  let mut session = welcomed_for_client_streams_within(65_536, 65_536);
+  client_streaming(&mut session, 2);
+  session.feed(Input::Message(message(&[(2, yielded(&[0; 100]))])));
+  session.feed(Input::Message(message(&[(0, close(0, None))])));
+  drain(&mut session);
+  assert!(session.is_ended());
+  session.consumed(2, 100, Instant::now());
+  assert_eq!(drain(&mut session), []);
+}
+
+#[test]
+fn accepts_the_largest_framable_item_again_once_the_consumed_credit_is_granted_back() {
+  let mut session = welcomed_for_client_streams_within(65_536, 131_072);
+  client_streaming(&mut session, 2);
+  session.feed(Input::Message(message(&[(2, yielded(&[0; 16_384]))])));
+  session.consumed(2, 16_384, Instant::now());
+  assert_eq!(credits_sent(&mut session), [(2, 16_384)]);
+  session.feed(Input::Message(message(&[(2, yielded(&vec![0; 131_071]))])));
+  assert_eq!(drain(&mut session), []);
+  assert!(!session.is_ended());
+}
+
+#[test]
 fn grants_nothing_for_a_stream_that_takes_no_items() {
   let mut session = welcomed_for_client_streams_within(65_536, 65_536);
   called(&mut session, 2);
@@ -2926,5 +2950,8 @@ proptest::proptest! {
       proptest::prop_assert!(outstanding <= initial);
       proptest::prop_assert!(buffered <= outstanding);
     }
+    session.consumed(2, buffered, Instant::now());
+    let granted: u64 = credits_sent(&mut session).iter().map(|(_, credit)| credit).sum();
+    proptest::prop_assert_eq!(granted, outstanding);
   }
 }
