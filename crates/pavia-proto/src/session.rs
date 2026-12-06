@@ -285,7 +285,8 @@ pub enum Output {
   },
   /// The client's CREDIT on `stream` now covers the ITEM [`Session::send_item`] last refused there
   /// with [`ItemRefused::NoCredit`] (§6.4): the driver sends it again. Emitted once per refusal,
-  /// however many CREDITs it took, and not at all once another ITEM was sent on the stream.
+  /// however many CREDITs it took, and not at all once [`Session::send_item`] was called on the
+  /// stream again, whether that ITEM was sent or refused.
   Unblocked {
     /// The call stream.
     stream: u64,
@@ -451,7 +452,8 @@ impl CallRefused {
 
 /// Why [`Session::send_item`] sent no ITEM. Nothing was queued, and the call is as it was, except
 /// that [`ItemRefused::NoCredit`] arms one [`Output::Unblocked`] for the refused ITEM, which the
-/// next ITEM sent on the call disarms.
+/// next [`Session::send_item`] on the call disarms, whether it sends its ITEM or refuses it as
+/// [`ItemRefused::TooLarge`] or [`ItemRefused::NoCredit`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum ItemRefused {
@@ -568,11 +570,12 @@ impl Session {
   /// - [`ItemRefused::TooLarge`] when the ITEM is above the client's `max_frame` or the default
   ///   header limit (§5.2, §6.4); the call stays open.
   /// - [`ItemRefused::NoCredit`] when its data section is more than the credit the client has left
-  ///   on the call (§6.4); [`Output::Unblocked`] comes once a CREDIT covers it, unless another ITEM
-  ///   is sent on the call first, and the call stays open. Only an ITEM that passed the two checks
-  ///   above waits, so one above `max_frame` never does.
+  ///   on the call (§6.4); [`Output::Unblocked`] comes once a CREDIT covers it, unless `send_item`
+  ///   is called on the call again first, and the call stays open. Only an ITEM that passed the two
+  ///   checks above waits, so one above `max_frame` never does.
   ///
-  /// Nothing is sent in any case.
+  /// Nothing is sent in any case. A call that takes an ITEM forgets any earlier refused one on every
+  /// attempt, so [`Output::Unblocked`] only ever refers to the newest.
   pub fn send_item(&mut self, stream: u64, data: Bytes, now: Instant) -> Result<(), ItemRefused> {
     if !matches!(self.state, State::Established { .. }) || ids::initiator(stream) == self.local {
       return Err(ItemRefused::Closed);
@@ -585,10 +588,12 @@ impl Session {
     }
     let length = u64::try_from(data.len()).unwrap_or(u64::MAX);
     let item = Frame::Item(Item { meta: None, data });
-    if let Some((length, limit)) = self.excess(&item) {
+    let excess = self.excess(&item);
+    let open = self.calls.open.get_mut(&stream).expect("found above");
+    open.send.clear_blocked();
+    if let Some((length, limit)) = excess {
       return Err(ItemRefused::TooLarge { length, limit });
     }
-    let open = self.calls.open.get_mut(&stream).expect("found above");
     if !open.send.admits(length) {
       open.send.block(length);
       let limit = open.send.remaining();

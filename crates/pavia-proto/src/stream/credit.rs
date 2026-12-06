@@ -34,8 +34,8 @@ pub(crate) fn initial_credit(window: u64, max_frame: u64) -> u64 {
 pub(crate) struct SendWindow {
   /// The data bytes the receiver still admits, at most [`Limits::MAX_WINDOW`].
   remaining: u64,
-  /// The data size of an ITEM refused for lack of credit, until a grant covers it or another ITEM
-  /// is spent.
+  /// The data size of the newest ITEM refused for lack of credit, until a grant covers it, another
+  /// ITEM is spent, or the marker is cleared.
   blocked: Option<u64>,
 }
 
@@ -72,15 +72,22 @@ impl SendWindow {
     self.blocked = None;
   }
 
-  /// Records that an ITEM of `bytes` data bytes waits for credit; [`grant`](Self::grant) reports
-  /// when it fits, unless a [`spend`](Self::spend) comes first.
+  /// Records that an ITEM of `bytes` data bytes waits for credit, in place of any recorded before;
+  /// [`grant`](Self::grant) reports when it fits, unless a [`spend`](Self::spend) or
+  /// [`clear_blocked`](Self::clear_blocked) comes first.
   pub(crate) fn block(&mut self, bytes: u64) {
     self.blocked = Some(bytes);
   }
 
+  /// Forgets any ITEM [`block`](Self::block) recorded: the sender tried another instead, so no
+  /// grant reports it.
+  pub(crate) fn clear_blocked(&mut self) {
+    self.blocked = None;
+  }
+
   /// Adds a CREDIT increment. `Ok(true)` once the window covers the blocked ITEM, a single time per
   /// [`block`](Self::block), however many small grants it takes; never once a
-  /// [`spend`](Self::spend) has followed the block.
+  /// [`spend`](Self::spend) or [`clear_blocked`](Self::clear_blocked) has followed the block.
   ///
   /// # Errors
   ///
