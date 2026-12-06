@@ -267,12 +267,12 @@ export function mapFailures<T>(
   map: (error: StatusError) => StatusError,
 ): AsyncIterableIterator<T> {
   const inner = stream[Symbol.asyncIterator]();
+  const rethrow = (error: unknown): never => {
+    throw error instanceof StatusError ? map(error) : error;
+  };
   const iterator: AsyncIterableIterator<T> = {
     [Symbol.asyncIterator]: () => iterator,
-    next: () =>
-      inner.next().catch((error: unknown) => {
-        throw error instanceof StatusError ? map(error) : error;
-      }),
+    next: () => inner.next().catch(rethrow),
     return: (value?: unknown) => inner.return?.(value) ?? Promise.resolve({ done: true, value: undefined }),
     throw: (error: unknown) => inner.throw?.(error) ?? Promise.reject(error),
   };
