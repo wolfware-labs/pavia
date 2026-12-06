@@ -533,6 +533,17 @@ describe("user code that a server stream's first next() runs", () => {
     },
   ];
 
+  function throwingAfter(signal: AbortSignal, act: () => void): AbortSignal {
+    Object.defineProperty(signal, "addEventListener", {
+      value: (...args: Parameters<AbortSignal["addEventListener"]>) => {
+        EventTarget.prototype.addEventListener.apply(signal, args);
+        act();
+        throw new Error("user code");
+      },
+    });
+    return signal;
+  }
+
   async function oneCall() {
     return establishedStreaming({ limits: { ...welcome().limits, maxCalls: 1n } });
   }
@@ -608,19 +619,37 @@ describe("user code that a server stream's first next() runs", () => {
     it(`${route.name}: keeps CANCELLED with nx when addEventListener aborts the signal and then throws`, async () => {
       const { connection, ws } = await oneCall();
       const controller = new AbortController();
-      const signal = controller.signal;
-      Object.defineProperty(signal, "addEventListener", {
-        value: (...args: Parameters<AbortSignal["addEventListener"]>) => {
-          EventTarget.prototype.addEventListener.apply(signal, args);
-          controller.abort();
-          throw new Error("user code");
-        },
-      });
+      const signal = throwingAfter(controller.signal, () => controller.abort());
       const items = iterate(route.open(connection, route.arg, { signal }));
       const cancelled = await failure(items.next());
       expect([cancelled.code, cancelled.nx]).toEqual([StatusCode.CANCELLED, true]);
       await expect(items.next()).resolves.toEqual({ done: true, value: undefined });
       await expectNothingSentAndSlotFree(connection, ws, route);
+    });
+
+    it(`${route.name}: keeps UNAVAILABLE with nx when addEventListener closes the session, then throws`, async () => {
+      const { connection, ws } = await oneCall();
+      const signal = throwingAfter(new AbortController().signal, () => void connection.close());
+      const items = iterate(route.open(connection, route.arg, { signal }));
+      const closed = await failure(items.next());
+      expect([closed.code, closed.nx]).toEqual([StatusCode.UNAVAILABLE, true]);
+      await expect(items.next()).resolves.toEqual({ done: true, value: undefined });
+      expect(streamFrames(ws)).toEqual([]);
+    });
+
+    it(`${route.name}: keeps CANCELLED when addEventListener sends the CALL, aborts, and then throws`, async () => {
+      const { connection, ws } = await establishedStreaming();
+      const controller = new AbortController();
+      const signal = throwingAfter(controller.signal, () => {
+        iterate(route.open(connection, route.arg, {})).next().catch(() => {});
+        controller.abort();
+      });
+      const items = iterate(route.open(connection, route.arg, { signal }));
+      const cancelled = await failure(items.next());
+      expect([cancelled.code, cancelled.nx]).toEqual([StatusCode.CANCELLED, false]);
+      const onFirst = streamFrames(ws).filter(({ stream }) => stream === 2);
+      expect(onFirst.map(({ frame }) => frame.type)).toEqual(["CALL", "CANCEL"]);
+      await expect(items.next()).resolves.toEqual({ done: true, value: undefined });
     });
   }
 });
