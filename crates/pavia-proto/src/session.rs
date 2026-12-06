@@ -19,6 +19,7 @@
 //!  AwaitHello, Handshaking   deadline                         ▶ CLOSE HANDSHAKE_TIMEOUT
 //!  Handshaking, Established  second HELLO                     ▶ CLOSE PROTOCOL_ERROR
 //!  Established               a capability not granted         ▶ CLOSE PROTOCOL_ERROR
+//!  Established               CREDIT on the control stream     ▶ CLOSE PROTOCOL_ERROR
 //!  Established               PING with up to 8 bytes          ▶ PONG with the same bytes
 //!  Established               hb with nothing sent             ▶ PING
 //!  Established               idle with nothing received       ▶ CLOSE IDLE_TIMEOUT
@@ -59,9 +60,9 @@
 //! an ITEM the client's credit does not cover, and [`Output::Unblocked`] says when its CREDIT does.
 //! An ITEM from the client beyond this server's credit closes with PROTOCOL_ERROR, and
 //! [`Session::consumed`] grants back what the application took. A CREDIT on a call where this side
-//! sends no more ITEMs is ignored. A CALL beyond `max_calls` open calls is answered
-//! RESOURCE_EXHAUSTED with `nx` before its header is read, the first of the callee checks of
-//! §8.2; the driver makes the rest. CANCEL on a call still waiting for its answer yields
+//! sends no more ITEMs is ignored; one on the control stream closes with PROTOCOL_ERROR (§5.6).
+//! A CALL beyond `max_calls` open calls is answered RESOURCE_EXHAUSTED with `nx` before its header
+//! is read, the first of the callee checks of §8.2; the driver makes the rest. CANCEL on a call still waiting for its answer yields
 //! [`Output::Cancelled`]; the driver answers ERROR CANCELLED once the handler has stopped, and
 //! that answer frees the call's slot (§8.5). A NOTIFY on the control stream becomes
 //! [`Output::Notify`], in arrival order, and is never answered (§9.1); the driver's
@@ -95,7 +96,7 @@ use crate::session_id::SessionId;
 use crate::stream::call::{CallState, Step};
 use crate::stream::credit::{ReceiveWindow, SendWindow, initial_credit};
 use crate::stream::ids::{self, Admitted, StreamIds};
-use crate::stream::{CONTROL, Role, Shape, Side};
+use crate::stream::{self, Binding, CONTROL, Origin, Role, Shape, Side};
 use crate::wire::envelope;
 use crate::wire::header::HeaderLimits;
 use crate::wire::varint;
@@ -814,6 +815,11 @@ impl Session {
               }
             }
             Frame::Notify(notify) => self.outputs.push_back(Output::Notify { notify }),
+            Frame::Credit(_) => {
+              if let Err(error) = stream::check(FrameType::Credit, Origin::Control(self.local.peer()), Binding::WebSocket) {
+                return self.fail(&error);
+              }
+            }
             _ => {}
           }
         }
