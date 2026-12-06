@@ -48,6 +48,51 @@
       "direction": "decode",
       "hex": "04 00 0a 00 01 02 03 04 05 06 07 08 09",
       "error": {"code": "PROTOCOL_ERROR", "reason": "heartbeat data section over 8 bytes"}
+    },
+    {
+      "id": "credit-zero-wt",
+      "spec": ["6.4"],
+      "note": "CREDIT with an increment (key 25) of 0, which grants nothing: a malformed frame since draft 0.14. CREDIT travels only on WebSocket (5.6); the rule is the frame decoder's, so the case uses the frame layout without a stream ID.",
+      "binding": "wt",
+      "direction": "decode",
+      "hex": "16 00 05 04 a1 18 19 00",
+      "error": {"code": "PROTOCOL_ERROR", "reason": "credit increment of 0"}
+    },
+    {
+      "id": "hello-window-above-max-wt",
+      "spec": ["6.4", "7.1", "16"],
+      "note": "HELLO advertising limits.window (key 40) of 2^31, one above the 2^31 - 1 ceiling of draft 0.14: a malformed HELLO.",
+      "binding": "wt",
+      "direction": "decode",
+      "hex": "01 00 15 14 a3 0e 81 01 10 81 64 63 62 6f 72 15 a1 18 28 1a 80 00 00 00",
+      "error": {"code": "PROTOCOL_ERROR", "reason": "window above 2^31 - 1"}
+    },
+    {
+      "id": "hello-max-frame-above-max-wt",
+      "spec": ["6.4", "7.1", "16"],
+      "note": "HELLO advertising limits.max_frame (key 49) of 2^31 + 1, one above the 2^31 ceiling of draft 0.14: a malformed HELLO.",
+      "binding": "wt",
+      "direction": "decode",
+      "hex": "01 00 15 14 a3 0e 81 01 10 81 64 63 62 6f 72 15 a1 18 31 1a 80 00 00 01",
+      "error": {"code": "PROTOCOL_ERROR", "reason": "max_frame above 2^31"}
+    },
+    {
+      "id": "welcome-window-above-max-wt",
+      "spec": ["6.4", "7.2", "16"],
+      "note": "welcome-defaults-ws on WebTransport with limits.window of 2^31, one above the 2^31 - 1 ceiling of draft 0.14: a malformed WELCOME.",
+      "binding": "wt",
+      "direction": "decode",
+      "hex": "02 00 40 40 3f a7 0f 01 11 64 63 62 6f 72 12 81 65 63 61 6c 6c 73 13 66 73 5f 74 65 73 74 15 a5 18 28 1a 80 00 00 00 18 30 18 64 18 31 1a 00 10 00 00 18 32 19 01 00 18 33 19 04 4c 16 19 3a 98 17 19 af c8",
+      "error": {"code": "PROTOCOL_ERROR", "reason": "window above 2^31 - 1"}
+    },
+    {
+      "id": "welcome-max-frame-above-max-wt",
+      "spec": ["6.4", "7.2", "16"],
+      "note": "welcome-defaults-ws on WebTransport with limits.max_frame of 2^31 + 1, one above the 2^31 ceiling of draft 0.14: a malformed WELCOME.",
+      "binding": "wt",
+      "direction": "decode",
+      "hex": "02 00 40 40 3f a7 0f 01 11 64 63 62 6f 72 12 81 65 63 61 6c 6c 73 13 66 73 5f 74 65 73 74 15 a5 18 28 1a 00 04 00 00 18 30 18 64 18 31 1a 80 00 00 01 18 32 19 01 00 18 33 19 04 4c 16 19 3a 98 17 19 af c8",
+      "error": {"code": "PROTOCOL_ERROR", "reason": "max_frame above 2^31"}
     }
   ]
 }

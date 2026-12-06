@@ -447,6 +447,14 @@ impl Limits {
   /// The lowest `max_frame` and `window` either peer may advertise, in HELLO or WELCOME (§4.1):
   /// 64 KiB.
   pub const FLOOR: u64 = crate::wire::envelope::MAX_FRAME_FLOOR;
+
+  /// The highest `window` either peer may advertise, and the highest a stream's send window may
+  /// reach through CREDIT (§6.4): 2^31 − 1 bytes.
+  pub const MAX_WINDOW: u64 = (1 << 31) - 1;
+
+  /// The highest `max_frame` either peer may advertise (§7.1, §7.2): 2^31 bytes, so `max_frame − 1`,
+  /// the largest data section a frame can carry, never passes [`MAX_WINDOW`](Self::MAX_WINDOW).
+  pub const MAX_FRAME: u64 = 1 << 31;
 }
 
 /// The `limits` map of WELCOME (key 21, §7.2). Only `window` is optional, because it applies to
@@ -887,6 +895,13 @@ pub enum EncodeError {
   /// HELLO or WELCOME `limits` with `max_frame` or `window` below [`Limits::FLOOR`] (§4.1).
   #[error("limits below the 64 KiB floor")]
   LimitsBelowFloor,
+  /// HELLO or WELCOME `limits` with `window` above [`Limits::MAX_WINDOW`] or `max_frame` above
+  /// [`Limits::MAX_FRAME`] (§7.1, §7.2).
+  #[error("limits above the window or max_frame ceiling")]
+  LimitsAboveMax,
+  /// CREDIT with an increment of 0 (§6.4).
+  #[error("credit increment of 0")]
+  CreditZero,
 }
 
 impl From<crate::wire::frame::EncodeError> for EncodeError {

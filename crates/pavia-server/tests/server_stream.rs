@@ -5,6 +5,7 @@ mod runner;
 mod support;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use pavia_proto::data::{Codec, Value};
 use pavia_proto::error::ErrorStatus;
@@ -18,8 +19,15 @@ use pavia_server::sessions::Registry;
 use pavia_server::websocket::{Config, Endpoint, Transport};
 use runner::{Script, Verdict};
 use serde_json::json;
+use tokio::sync::Notify;
 
 const LARGE_ITEM: usize = 65_536;
+const SIXTEEN_KIB: usize = 16_381;
+const THIRTY_TWO_KIB: usize = 32_765;
+const LARGEST_FRAMABLE: usize = 131_066;
+const ABOVE_MAX_FRAME: usize = 131_067;
+const ONE_KIB: usize = 1_021;
+const WINDOW_64_KIB: &str = ", 21: {40: 65536, 49: 65536}";
 
 fn feed<F, Fut>(run: F) -> MethodEntry<Handler>
 where
@@ -68,7 +76,99 @@ async fn forever(mut yields: Yields) -> Result<(), HandlerError> {
   std::future::pending().await
 }
 
+fn blob(marker: u8, length: usize) -> Value {
+  let mut bytes = vec![0; length];
+  bytes[0] = marker;
+  Value::Bytes(bytes)
+}
+
+async fn sixteens(mut yields: Yields) -> Result<(), HandlerError> {
+  for marker in 0..8 {
+    yields.send(blob(marker, SIXTEEN_KIB)).await?;
+  }
+  Ok(())
+}
+
+async fn edges(mut yields: Yields) -> Result<(), HandlerError> {
+  yields.send(blob(0, SIXTEEN_KIB)).await?;
+  yields.send(blob(1, LARGEST_FRAMABLE)).await?;
+  let above = yields.send(blob(2, ABOVE_MAX_FRAME)).await;
+  let refused = matches!(above, Err(ItemError::Refused(ItemRefused::TooLarge { .. })));
+  yields.send(blob(u8::from(refused), ONE_KIB)).await?;
+  Ok(())
+}
+
+async fn abandon(yields: &mut Yields, item: Value, abandoned: &Notify) {
+  tokio::select! {
+    _ = yields.send(item) => {}
+    () = tokio::time::sleep(Duration::from_millis(50)) => {}
+  }
+  abandoned.notify_one();
+}
+
+fn impatient(release: Arc<Notify>, abandoned: Arc<Notify>) -> MethodEntry<Handler> {
+  feed(move |mut yields| {
+    let release = Arc::clone(&release);
+    let abandoned = Arc::clone(&abandoned);
+    async move {
+      for marker in 0..4 {
+        yields.send(blob(marker, SIXTEEN_KIB)).await?;
+      }
+      abandon(&mut yields, blob(4, SIXTEEN_KIB), &abandoned).await;
+      release.notified().await;
+      Ok(())
+    }
+  })
+}
+
+fn retries(abandoned: Arc<Notify>) -> MethodEntry<Handler> {
+  feed(move |mut yields| {
+    let abandoned = Arc::clone(&abandoned);
+    async move {
+      for marker in 0..4 {
+        yields.send(blob(marker, SIXTEEN_KIB)).await?;
+      }
+      abandon(&mut yields, blob(4, SIXTEEN_KIB), &abandoned).await;
+      yields.send(blob(5, SIXTEEN_KIB)).await?;
+      Ok(())
+    }
+  })
+}
+
+fn settles_for_less(release: Arc<Notify>, abandoned: Arc<Notify>) -> MethodEntry<Handler> {
+  feed(move |mut yields| {
+    let release = Arc::clone(&release);
+    let abandoned = Arc::clone(&abandoned);
+    async move {
+      for marker in 0..3 {
+        yields.send(blob(marker, SIXTEEN_KIB)).await?;
+      }
+      tokio::select! {
+        _ = yields.send(blob(3, THIRTY_TWO_KIB)) => {}
+        () = tokio::time::sleep(Duration::from_millis(50)) => {}
+      }
+      yields.send(blob(4, ONE_KIB)).await?;
+      abandoned.notify_one();
+      release.notified().await;
+      Ok(())
+    }
+  })
+}
+
+fn waits_for(signal: Arc<Notify>) -> MethodEntry<Handler> {
+  MethodEntry::call(Handler::new(0, move |_| {
+    let signal = Arc::clone(&signal);
+    async move {
+      signal.notified().await;
+      Value::Null
+    }
+  }))
+}
+
 fn methods() -> Arc<MethodRegistry<Handler>> {
+  let release = Arc::new(Notify::new());
+  let releasing = Arc::clone(&release);
+  let abandoned = Arc::new(Notify::new());
   let mut methods = MethodRegistry::new();
   let entries = [
     ("feed/three", feed(three)),
@@ -77,6 +177,19 @@ fn methods() -> Arc<MethodRegistry<Handler>> {
     ("feed/deep", feed(deep)),
     ("feed/large", feed(large)),
     ("feed/forever", feed(forever)),
+    ("feed/sixteens", feed(sixteens)),
+    ("feed/edges", feed(edges)),
+    ("feed/impatient", impatient(Arc::clone(&release), Arc::clone(&abandoned))),
+    ("feed/settles", settles_for_less(release, Arc::clone(&abandoned))),
+    ("feed/retries", retries(Arc::clone(&abandoned))),
+    ("feed/abandoned", waits_for(abandoned)),
+    (
+      "feed/release",
+      MethodEntry::call(Handler::new(0, move |_| {
+        releasing.notify_one();
+        async { Value::Null }
+      })),
+    ),
     (
       "feed/upload",
       MethodEntry::call(Handler::new(0, |_| async { Value::Null }))
@@ -136,8 +249,26 @@ fn end(stream: u64) -> serde_json::Value {
   json!({"expect": {"stream": stream, "type": 18, "header": null, "data": null}})
 }
 
+fn null_result(stream: u64) -> serde_json::Value {
+  json!({"expect": {"stream": stream, "type": 19, "header": null, "data": "null"}})
+}
+
 fn error(stream: u64, header: &str) -> serde_json::Value {
   json!({"expect": {"stream": stream, "type": 20, "header": header, "data": null}})
+}
+
+fn blob_item(stream: u64, marker: u8, length: usize) -> serde_json::Value {
+  let Value::Bytes(bytes) = blob(marker, length) else {
+    unreachable!("blob makes a byte string");
+  };
+  let mut data = Vec::new();
+  ciborium::into_writer(&ciborium::Value::Bytes(bytes), &mut data).unwrap();
+  let data_hex: String = data.iter().map(|byte| format!("{byte:02x}")).collect();
+  json!({"expect": {"stream": stream, "type": 17, "header": null, "data": null, "data_hex": data_hex}})
+}
+
+fn credit(stream: u64, credit: u64) -> serde_json::Value {
+  json!({"send": {"stream": stream, "type": 22, "header": format!("{{25: {credit}}}"), "data": null}})
 }
 
 fn nothing_more() -> serde_json::Value {
@@ -288,4 +419,131 @@ fn answers_a_client_stream_call_unimplemented_ignores_its_items_and_serves_the_n
     );
     assert_eq!(run(codec, 100, steps), Verdict::Passed, "{codec}");
   }
+}
+
+#[test]
+fn waits_for_credit_after_the_initial_window_and_sends_one_item_per_grant() {
+  let mut steps = vec![call(2, "feed/sixteens", "cbor")];
+  steps.extend((0..4).map(|marker| blob_item(2, marker, SIXTEEN_KIB)));
+  steps.extend([
+    nothing_more(),
+    credit(2, 16_384),
+    blob_item(2, 4, SIXTEEN_KIB),
+    nothing_more(),
+  ]);
+  assert_eq!(run("cbor", 100, script("cbor", WINDOW_64_KIB, steps)), Verdict::Passed);
+}
+
+#[test]
+fn sends_the_largest_framable_item_once_credit_covers_it_and_spends_none_on_one_too_large() {
+  let steps = [
+    call(2, "feed/edges", "cbor"),
+    blob_item(2, 0, SIXTEEN_KIB),
+    nothing_more(),
+    credit(2, 16_384),
+    blob_item(2, 1, LARGEST_FRAMABLE),
+    nothing_more(),
+    credit(2, 1_024),
+    blob_item(2, 1, ONE_KIB),
+    end(2),
+    nothing_more(),
+  ];
+  assert_eq!(
+    run("cbor", 100, script("cbor", ", 21: {40: 65536, 49: 131072}", steps)),
+    Verdict::Passed
+  );
+}
+
+#[test]
+fn answers_a_cancel_while_an_item_waits_for_credit_with_cancelled_and_nothing_after() {
+  let mut steps = vec![call(2, "feed/sixteens", "cbor")];
+  steps.extend((0..4).map(|marker| blob_item(2, marker, SIXTEEN_KIB)));
+  steps.extend([
+    json!({"send": {"stream": 2, "type": 21, "header": null, "data": null}}),
+    error(2, "{6: 1, 7: \"cancelled\"}"),
+    nothing_more(),
+  ]);
+  assert_eq!(run("cbor", 100, script("cbor", WINDOW_64_KIB, steps)), Verdict::Passed);
+}
+
+#[test]
+fn drops_an_item_whose_send_was_dropped_while_it_waited_for_credit() {
+  let mut steps = vec![call(2, "feed/impatient", "cbor")];
+  steps.extend((0..4).map(|marker| blob_item(2, marker, SIXTEEN_KIB)));
+  steps.extend([
+    shaped_call(4, "feed/abandoned", 0, "cbor"),
+    null_result(4),
+    credit(2, 16_384),
+    nothing_more(),
+    shaped_call(6, "feed/release", 0, "cbor"),
+    null_result(6),
+    end(2),
+    nothing_more(),
+  ]);
+  assert_eq!(run("cbor", 100, script("cbor", WINDOW_64_KIB, steps)), Verdict::Passed);
+}
+
+#[test]
+fn never_sends_an_abandoned_item_after_a_smaller_one_that_fit_the_credit_left() {
+  let mut steps = vec![call(2, "feed/settles", "cbor")];
+  steps.extend((0..3).map(|marker| blob_item(2, marker, SIXTEEN_KIB)));
+  steps.extend([
+    blob_item(2, 4, ONE_KIB),
+    shaped_call(4, "feed/abandoned", 0, "cbor"),
+    null_result(4),
+    credit(2, 17_408),
+    nothing_more(),
+    shaped_call(6, "feed/release", 0, "cbor"),
+    null_result(6),
+    end(2),
+    nothing_more(),
+  ]);
+  assert_eq!(run("cbor", 100, script("cbor", WINDOW_64_KIB, steps)), Verdict::Passed);
+}
+
+#[test]
+fn sends_the_newer_item_of_a_handler_that_sent_again_while_its_first_waited_for_credit() {
+  let mut steps = vec![call(2, "feed/retries", "cbor")];
+  steps.extend((0..4).map(|marker| blob_item(2, marker, SIXTEEN_KIB)));
+  steps.extend([
+    shaped_call(4, "feed/abandoned", 0, "cbor"),
+    null_result(4),
+    credit(2, 16_384),
+    blob_item(2, 5, SIXTEEN_KIB),
+    end(2),
+    nothing_more(),
+  ]);
+  assert_eq!(run("cbor", 100, script("cbor", WINDOW_64_KIB, steps)), Verdict::Passed);
+}
+
+#[test]
+fn serves_other_streams_while_one_waits_for_credit() {
+  let mut steps = vec![call(2, "feed/sixteens", "cbor")];
+  steps.extend((0..4).map(|marker| blob_item(2, marker, SIXTEEN_KIB)));
+  steps.extend([
+    nothing_more(),
+    call(4, "feed/three", "cbor"),
+    item(4, "1", "cbor"),
+    item(4, "2", "cbor"),
+    item(4, "3", "cbor"),
+    end(4),
+    nothing_more(),
+    credit(2, 16_384),
+    blob_item(2, 4, SIXTEEN_KIB),
+    nothing_more(),
+  ]);
+  assert_eq!(run("cbor", 100, script("cbor", WINDOW_64_KIB, steps)), Verdict::Passed);
+}
+
+#[test]
+fn accepts_credit_up_to_the_window_cap_and_closes_with_protocol_error_past_it() {
+  let steps = [
+    call(2, "feed/forever", "cbor"),
+    item(2, "1", "cbor"),
+    credit(2, 2_146_435_073),
+    nothing_more(),
+    credit(2, 1),
+    json!({"expect_close": {"code": "PROTOCOL_ERROR", "within_ms": 1000}}),
+  ];
+  assert_eq!(run("cbor", 100, script("cbor", "", steps)), Verdict::Passed);
 }

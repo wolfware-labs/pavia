@@ -11,6 +11,8 @@ use crate::frame::FrameType;
 
 pub(crate) mod ids;
 
+pub(crate) mod credit;
+
 #[cfg_attr(not(test), expect(dead_code, reason = "peer events wait for WebTransport (#250)"))]
 pub(crate) mod call;
 
@@ -56,6 +58,17 @@ pub enum Role {
   Caller,
   /// The side running the method.
   Callee,
+}
+
+impl Role {
+  /// The other end of the call.
+  #[must_use]
+  pub const fn peer(self) -> Self {
+    match self {
+      Self::Caller => Self::Callee,
+      Self::Callee => Self::Caller,
+    }
+  }
 }
 
 /// Where a frame arrived: the kind of stream, with the sender where the registry restricts it.

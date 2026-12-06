@@ -16,6 +16,8 @@ use crate::wire::header::HeaderLimits;
 pub(super) const DEFAULT_MAX_FRAME: u64 = 1 << 20;
 /// The `max_calls` a peer that advertises none accepts, and this server's default (§16).
 pub(super) const DEFAULT_MAX_CALLS: u64 = 100;
+/// The `window` a peer that advertises none grants, and this server's default (§16).
+pub(super) const DEFAULT_WINDOW: u64 = 256 << 10;
 
 /// Session settings chosen by the application. [`Config::validate`] turns them into the
 /// [`ValidConfig`] a session is built from, so a WELCOME never advertises a value the spec
@@ -90,7 +92,7 @@ impl Default for Config {
       max_frame: DEFAULT_MAX_FRAME,
       max_subs: 256,
       max_dgram: 1_100,
-      window: 256 << 10,
+      window: DEFAULT_WINDOW,
       max_header: header.max_size,
       max_depth: header.max_depth,
       internal_error_message: "internal error".to_owned(),
@@ -175,6 +177,16 @@ impl Config {
     ];
     if let Some(&(setting, _, floor)) = raised.iter().find(|(_, value, floor)| value < floor) {
       return Err(ConfigError::BelowDefault { setting, floor });
+    }
+    let capped = [
+      ("max_frame", self.max_frame, Limits::MAX_FRAME),
+      ("window", self.window, Limits::MAX_WINDOW),
+    ];
+    if let Some(&(setting, _, ceiling)) = capped.iter().find(|(_, value, ceiling)| value > ceiling) {
+      return Err(ConfigError::AboveCeiling {
+        setting,
+        ceiling: usize::try_from(ceiling).expect("both ceilings fit a 32-bit usize"),
+      });
     }
     if self.max_depth > Self::DEPTH_CEILING {
       return Err(ConfigError::AboveCeiling {
@@ -287,7 +299,8 @@ pub enum ConfigError {
     floor: usize,
   },
   /// `max_depth` above [`Config::DEPTH_CEILING`], deeper than the decoders can recurse on a
-  /// 2 MiB thread stack.
+  /// 2 MiB thread stack; `window` above [`Limits::MAX_WINDOW`] or `max_frame` above
+  /// [`Limits::MAX_FRAME`] (§6.4, §7.2).
   #[error("{setting} must be at most {ceiling}")]
   AboveCeiling {
     /// The setting.

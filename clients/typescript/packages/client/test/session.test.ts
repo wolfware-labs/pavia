@@ -11,6 +11,7 @@ import {
   encodeHeader,
   encodeMessages,
   type Frame,
+  MAX_FRAME_CEILING,
   type SessionOptions,
   type SessionOutput,
   type StreamKind,
@@ -1526,12 +1527,12 @@ describe("client session", () => {
     expect([idSpaceLeft(0, 0), ...queued]).toEqual([true, true, false]);
   });
 
-  it("holds sent frames to the server's max_frame, read as at most 2^53 - 1, and to 16 KiB of header", () => {
+  it("holds sent frames to the server's max_frame, up to its 2^31 ceiling, and to 16 KiB of header", () => {
     const limits = { maxCalls: 1n, maxSubs: 1n, maxDgram: 1n, window: 65_536n };
     const small = established({}, { limits: { ...limits, maxFrame: 65_536n } });
     const big = { type: "ITEM", data: new Uint8Array(70_000) } as Frame;
     expect(encodeError(() => small.send(opened(small, BIDI), big, 20)).kind).toBe("frame_too_large");
-    const huge = established({}, { limits: { ...limits, maxFrame: 2n ** 53n + 1n } });
+    const huge = established({}, { limits: { ...limits, maxFrame: MAX_FRAME_CEILING } });
     const stream = opened(huge, BIDI);
     huge.send(stream, big, 20);
     expect(sent(drain(huge))).toHaveLength(1);

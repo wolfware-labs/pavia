@@ -16,8 +16,10 @@ import {
   type Frame,
   type CborMap,
   type CborItem,
+  MAX_FRAME_CEILING,
   MAX_FRAME_FLOOR,
   MAX_VARINT,
+  MAX_WINDOW,
   type RawFrame,
   StreamFrameDecoder,
   takeFrame,
@@ -430,6 +432,38 @@ describe("typed frames", () => {
     expect(encodeError(() => encodeFrame(welcome({ window: 65_535n }))).kind).toBe("limits_below_floor");
     expect(encodeError(() => encodeFrame(welcome({ maxFrame: 1_024n }))).kind).toBe("limits_below_floor");
     expect(() => encodeFrame(welcome({ maxFrame: 65_536n, window: 65_536n }))).not.toThrow();
+  });
+
+  it("sets the window and max_frame ceilings so max_frame - 1 fits the window", () => {
+    expect(MAX_WINDOW).toBe(2n ** 31n - 1n);
+    expect(MAX_FRAME_CEILING).toBe(2n ** 31n);
+  });
+
+  it("refuses limits above the ceilings and a zero credit on encode", () => {
+    const hello = (limits: Record<string, bigint>): Frame => ({
+      type: "HELLO",
+      versions: [1n],
+      codecs: ["cbor"],
+      limits,
+    });
+    expect(encodeError(() => encodeFrame(hello({ window: 2n ** 31n }))).kind).toBe("limits_above_max");
+    expect(encodeError(() => encodeFrame(hello({ maxFrame: 2n ** 31n + 1n }))).kind).toBe("limits_above_max");
+    expect(encodeError(() => encodeFrame(welcome({ window: 2n ** 31n }))).kind).toBe("limits_above_max");
+    expect(encodeError(() => encodeFrame(welcome({ maxFrame: 2n ** 31n + 1n }))).kind).toBe("limits_above_max");
+    expect(encodeError(() => encodeFrame({ type: "CREDIT", credit: 0n })).kind).toBe("invalid_field");
+    const ceilings = { maxFrame: 2n ** 31n, window: 2n ** 31n - 1n };
+    for (const frame of [hello(ceilings), welcome(ceilings), { type: "CREDIT", credit: 1n } as Frame]) {
+      expect(decodeFrame(wireOf(frame)), frame.type).toEqual(frame);
+    }
+  });
+
+  it("refuses a zero credit and limits above the ceilings on decode", () => {
+    const closes = { action: "close", code: CloseCode.PROTOCOL_ERROR };
+    const credit = { type: 0x16, flags: 0, header: hexToBytes("a1 18 19 00"), data: new Uint8Array(0) };
+    expect(protocolError(() => decodeFrame(credit)).outcome).toEqual(closes);
+    const header = hexToBytes("a3 0e 81 01 10 81 64 63 62 6f 72 15 a1 18 28 1a 80 00 00 00");
+    const hello = { type: 0x01, flags: 0, header, data: new Uint8Array(0) };
+    expect(protocolError(() => decodeFrame(hello)).outcome).toEqual(closes);
   });
 
   it("refuses values the decoder would refuse on encode", () => {
