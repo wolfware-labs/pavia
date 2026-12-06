@@ -241,6 +241,23 @@ describe("Inflow", () => {
     expect([...(value as Uint8Array)]).toEqual([1, 2, 3]);
   });
 
+  it("hands out bytes values of their own, unchanged by the items the queue takes after them", async () => {
+    const type: ContractType = { tuple: ["bytes", { list: "bytes" }] };
+    for (const codec of ["cbor", "json"] as const) {
+      const flow = new Inflow(host(codec), type, {});
+      const encode = (n: number) => encodeData(type, {}, [bytesOf(n, n), [bytesOf(n), bytesOf(n, n, n)]], codec);
+      const served = [flow.next(), flow.next()];
+      flow.item(encode(1));
+      flow.item(encode(2));
+      const [first] = await Promise.all(served);
+      for (let n = 3; n < 300; n++) flow.item(encode(n % 256));
+      for (let n = 3; n < 300; n++) await flow.next();
+      const [top, [one, three]] = first?.value as [Uint8Array, Uint8Array[]];
+      const seen = [[...top], [...(one as Uint8Array)], [...(three as Uint8Array)]];
+      expect([codec, seen]).toEqual([codec, [[1, 1], [1], [1, 1, 1]]]);
+    }
+  });
+
   it("stops the call on return() while it is open, ending a waiting next(), and stays done", async () => {
     const { flow, host: h } = inflow();
     const pending = flow.next();
