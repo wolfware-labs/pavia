@@ -71,7 +71,8 @@ type Authenticating<'a> = Pin<Box<dyn Future<Output = Result<Principal, AuthFail
 /// cover waits in the session, its `send` still pending, and goes out once a CREDIT covers it
 /// (§6.4); nothing times the wait out until a deadline bounds the call (#52, #91), so a handler
 /// should not hold pooled resources across [`Yields::send`]. A waiting item whose call is cancelled
-/// or answered, or whose `send` was dropped, is never sent. A handler's
+/// or answered, or whose `send` was already dropped when the credit covers it, is never sent; a
+/// `send` dropped while that credit arrives may still have its item sent. A handler's
 /// [`StatusError`](crate::methods::StatusError) is answered as
 /// given, with its `meta`, and with its detail when the method declares an error type; otherwise the
 /// detail is dropped and logged, and ERROR carries an empty data section (§8.4). Any other failure
@@ -532,8 +533,9 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     }
   }
 
-  /// Sends again the item parked on `stream`, now that the client's credit covers it, unless its
-  /// handler dropped the `send` waiting on it.
+  /// Sends again the item parked on `stream`, now that the client's credit covers it, unless the
+  /// `send` waiting on it was already dropped. The check cannot be atomic with the send: a `send`
+  /// dropped on its own task just after it passes still has its item sent.
   fn unblocked(&mut self, session: &mut Session, stream: u64) {
     if let Some(yielded) = self.parked.remove(&stream).filter(|yielded| !yielded.reply.is_closed()) {
       self.send_item(session, yielded);

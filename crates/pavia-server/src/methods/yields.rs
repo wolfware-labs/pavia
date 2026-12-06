@@ -62,8 +62,9 @@ impl Yields {
   /// # Cancel safety
   ///
   /// Dropping the future before it completes leaves the item either queued for the client or not
-  /// sent at all; the caller cannot tell which. An item still waiting for credit when the future is
-  /// dropped is never sent.
+  /// sent at all; the caller cannot tell which. That includes a future dropped while the client's
+  /// credit arrives for its waiting item. Only an item whose future was already dropped when that
+  /// credit covers it is dropped unsent.
   pub async fn send(&mut self, item: Value) -> Result<(), ItemError> {
     let Some((stream, session)) = &self.call else {
       return Err(ItemError::Refused(ItemRefused::Closed));
