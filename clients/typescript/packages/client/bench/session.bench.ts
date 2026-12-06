@@ -37,6 +37,11 @@
  * tries 1000 more LANE_OPENs, each for a lane already held, so each is refused with `invalid_value`
  * after its lane is checked against all 16; it checks after the run that every one was refused.
  *
+ * `session/receive/items` reads one message of 1000 one-byte ITEMs on a server-stream call opened
+ * first, so each ITEM is taken off the stream's receive window (spec 6.4), then sends the CREDIT of
+ * 1000 that grants them back; it checks after the run that every ITEM was handed on and that the
+ * session is still open.
+ *
  * They run from source under Vite's module runner, so the timings include its export getters (see
  * `data.bench.ts`). Use them to compare one branch with another on the same machine.
  */
@@ -286,4 +291,24 @@ test("session/send/datagram", async ({ bench }) => {
     }
   }).run();
   if (sent < OPENED || refused !== OPENED) throw new Error(`${sent} transmits, ${refused} refused, not ${OPENED} each`);
+});
+
+const STREAMS_WELCOME = message(welcome({ caps: ["streams"], hb: 600_000n, idle: 6_000_000n }));
+const ITEMS = 1_000;
+const ITEM_BURST = concat(Array.from({ length: ITEMS }, () => message({ type: "ITEM", data: new Uint8Array([1]) }, 2)));
+
+test("session/receive/items", async ({ bench }) => {
+  const streaming = new ClientSession({ caps: ["streams"] }, 0);
+  streaming.handleInput({ kind: "open" }, 0);
+  streaming.handleInput({ kind: "message", data: STREAMS_WELCOME }, 0);
+  while (streaming.pollOutput() !== undefined);
+  const stream = streaming.open({ ...CALL, shape: 1n } as Frame, 0);
+  while (streaming.pollOutput() !== undefined);
+  let frames = 0;
+  await bench("session/receive/items", () => {
+    frames = handedOn(streaming, ITEM_BURST);
+    streaming.send(stream, { type: "CREDIT", credit: BigInt(ITEMS) }, 1);
+    while (streaming.pollOutput() !== undefined);
+  }).run();
+  if (frames !== ITEMS || streaming.ended) throw new Error(`${frames} ITEMs handed on, ended ${streaming.ended}`);
 });
