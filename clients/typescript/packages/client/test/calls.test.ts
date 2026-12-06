@@ -12,7 +12,7 @@ import {
 } from "../src/index.js";
 import { establishedQuietly, FakeSocket } from "./fake-socket.js";
 import { call, harness } from "./inbound-harness.js";
-import { failure, welcome } from "./support.js";
+import { failure, listening, welcome } from "./support.js";
 
 const TYPES = { Problem: { struct: { fields: [{ name: "reason", type: "string" as const }] } } };
 
@@ -602,5 +602,57 @@ describe("calls and their streams", () => {
     expect(calls.receive(2, error(1n))).toBe("handled");
     void calls.call(PING, []).catch(() => {});
     expect(handles).toHaveLength(2);
+  });
+
+  it(
+    "withdraws a call whose signal's addEventListener throws, sends nothing and frees its max_calls place",
+    async () => {
+      const { calls, handles, withdrawn, sentOn } = host(1n);
+      const thrown = new Error("user code");
+      const signal = listening(new AbortController().signal, () => {
+        throw thrown;
+      });
+      await expect(calls.call(PING, [], { signal })).rejects.toBe(thrown);
+      expect([withdrawn.length, withdrawn[0] === handles[0], sentOn]).toEqual([1, true, []]);
+      void calls.call(PING, []).catch(() => {});
+      expect(handles).toHaveLength(2);
+    },
+  );
+
+  it(
+    "sends CANCEL for a call whose signal's addEventListener made the CALL leave and then threw, and holds its place to the terminal frame",
+    async () => {
+      const { calls, handles, sentOn, left } = host(1n);
+      const thrown = new Error("user code");
+      const signal = listening(new AbortController().signal, () => {
+        left(0, 2);
+        throw thrown;
+      });
+      await expect(calls.call(PING, [], { signal })).rejects.toBe(thrown);
+      expect(sentOn).toEqual([[handles[0], { type: "CANCEL" }]]);
+      const refused = await failure(calls.call(PING, []));
+      expect([refused.code, refused.nx, handles.length]).toEqual([StatusCode.RESOURCE_EXHAUSTED, true, 1]);
+      expect(calls.receive(2, error(1n))).toBe("handled");
+      void calls.call(PING, []).catch(() => {});
+      expect(handles).toHaveLength(2);
+    },
+  );
+
+  it("sends one CANCEL when the signal's addEventListener aborts after the CALL left and then throws", async () => {
+    const { calls, handles, sentOn, left } = host(1n);
+    const thrown = new Error("user code");
+    const controller = new AbortController();
+    const { signal } = controller;
+    Object.defineProperty(signal, "addEventListener", {
+      value: (...args: Parameters<AbortSignal["addEventListener"]>) => {
+        EventTarget.prototype.addEventListener.apply(signal, args);
+        left(0, 2);
+        controller.abort();
+        throw thrown;
+      },
+    });
+    const cancelled = await failure(calls.call(PING, [], { signal }));
+    expect([cancelled.code, cancelled.nx]).toEqual([StatusCode.CANCELLED, false]);
+    expect(sentOn).toEqual([[handles[0], { type: "CANCEL" }]]);
   });
 });

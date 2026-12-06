@@ -12,7 +12,7 @@ import {
 } from "../src/index.js";
 import { establishedQuietly, FakeSocket } from "./fake-socket.js";
 import { _2faClient, type HolderInput } from "./generated/corpus.js";
-import { failure, welcome } from "./support.js";
+import { failure, listening, welcome } from "./support.js";
 
 const TYPES = { Problem: { struct: { fields: [{ name: "reason", type: "string" as const }] } } };
 
@@ -480,6 +480,11 @@ describe("user code that a server stream's first next() runs", () => {
         arg: route.arg,
         options: withGetter({ signal, onTrailers: () => {} }, "onTrailers", touch),
       }),
+    },
+    {
+      name: "the signal's addEventListener",
+      option: false,
+      setUp: (route, signal, touch) => ({ arg: route.arg, options: { signal: listening(signal, touch) } }),
     },
   ];
 

@@ -291,3 +291,17 @@ export const EVERY_FRAME: readonly Frame[] = [
   { type: "DGRAM_BIND", key: 1n, name: "pos" },
   { type: "EXTENSION", frameType: 0x80, header: Uint8Array.of(0xa0), data: NOTHING },
 ];
+
+/**
+ * Gives the real `signal` an own `addEventListener` that runs `touch` and then registers the listener as
+ * usual, and returns that same signal.
+ */
+export function listening(signal: AbortSignal, touch: () => void): AbortSignal {
+  Object.defineProperty(signal, "addEventListener", {
+    value: (...args: Parameters<AbortSignal["addEventListener"]>) => {
+      touch();
+      EventTarget.prototype.addEventListener.apply(signal, args);
+    },
+  });
+  return signal;
+}

@@ -227,7 +227,9 @@ export class Connection extends EventTarget {
    * (UNAVAILABLE), WELCOME `max_calls` calls already open
    * (RESOURCE_EXHAUSTED), an abort while the call is set up or from the `frame` listener that made
    * the call (CANCELLED; the CALL is dropped and no CANCEL sent), or a {@link close} from that
-   * listener (UNAVAILABLE).
+   * listener (UNAVAILABLE). What application code throws while the call is set up (a getter of
+   * `args` or `options`, or a method of `options.signal`) rejects the call; the CALL is withdrawn
+   * unsent, or cancelled when that code already made it leave.
    */
   call<R = unknown>(signature: CallSignature, args: readonly unknown[], options?: CallOptions): Promise<R> {
     const pending = this.calls.call(signature, args, options);
@@ -245,7 +247,10 @@ export class Connection extends EventTarget {
    * before it; CANCELLED or DEADLINE_EXCEEDED on `options.signal` or `options.deadline`, after
    * sending CANCEL; INTERNAL for an ITEM or an ERROR detail that does not decode, sending CANCEL
    * for the ITEM (spec 8.10); UNAVAILABLE when the session ends first; and, with `nx: true`, each
-   * refusal {@link call} makes before sending, at the first `next()`. Leaving a `for await` loop
+   * refusal {@link call} makes before sending, at the first `next()`. What application code throws
+   * while the first `next()` sets the call up (a getter of `args` or `options`, or a method of
+   * `options.signal`) rejects that `next()`; the CALL is withdrawn unsent, or cancelled when that
+   * code already made it leave. Leaving a `for await` loop
    * early (`break`, `return`, a throw in its body), or `return()` or `throw()` on the iterator,
    * sends CANCEL while the call is open. The iterable is single use.
    */

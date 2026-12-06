@@ -270,6 +270,9 @@ export class Calls {
    * Calls `signature.method` with `args`. The promise resolves with the decoded return value and
    * rejects with a {@link StatusError}; `nx` is true when nothing was sent. It rejects with a
    * RangeError for a `deadline` that is not a positive number of milliseconds up to 2^53 - 1.
+   * What application code throws while the call is set up (a getter of `args` or `options`, or a
+   * method of `options.signal`) rejects the call; the CALL is withdrawn unsent, or cancelled when
+   * that code already made it leave.
    */
   call(signature: CallSignature, args: readonly unknown[], options: CallOptions = {}): Promise<unknown> {
     const start = this.host.now();
@@ -286,8 +289,9 @@ export class Calls {
    * one's bytes back with CREDIT once it is taken (spec 6.4). The refusals and failures are those of
    * {@link call}, each rejecting the pending or next `next()`: a refusal at the first `next()` with
    * `nx`, an ERROR after the items before it, a cancel, the deadline and the session's end at once.
-   * What a getter of `args` or `options` throws while the first `next()` sets the call up rejects
-   * that `next()`, and nothing is sent. An ITEM that does not decode rejects with INTERNAL and sends
+   * What application code throws while the first `next()` sets the call up (a getter of `args` or
+   * `options`, or a method of `options.signal`) rejects that `next()`; the CALL is withdrawn unsent,
+   * or cancelled when that code already made it leave. An ITEM that does not decode rejects with INTERNAL and sends
    * CANCEL (spec 8.10). Leaving the loop (`break`, `return`, a throw in its body) or calling
    * `return()` or `throw()` sends CANCEL while the call is open. The iterable is single use: every
    * `[Symbol.asyncIterator]()` returns the same iterator.
@@ -407,8 +411,13 @@ export class Calls {
     };
     this.pending.set(stream, entry);
     opened?.(entry);
-    signal?.addEventListener("abort", entry.onAbort, { once: true });
-    if (signal?.aborted) entry.onAbort();
+    try {
+      signal?.addEventListener("abort", entry.onAbort, { once: true });
+      if (signal?.aborted) entry.onAbort();
+    } catch (error) {
+      if (!entry.settled) this.abandon(entry);
+      throw error;
+    }
     return undefined;
   }
 
@@ -473,13 +482,24 @@ export class Calls {
   private cancel(call: Pending, code: StatusCode, message: string): void {
     this.finish(call);
     if (call.settled) return;
+    const unsent = this.abandon(call);
+    this.settle(call, unsent ? refusal(code, `${message} before the CALL was sent`) : new StatusError(code, message));
+  }
+
+  /**
+   * Stops `call` on the wire and marks it settled, without an outcome: it withdraws the CALL while it
+   * is unsent, which frees the `max_calls` place at once, and otherwise sends CANCEL while the session
+   * lasts. Returns whether nothing was sent.
+   */
+  private abandon(call: Pending): boolean {
+    call.settled = true;
     if (call.stream.id === undefined) {
       this.host.withdraw(call.stream);
       this.pending.delete(call.stream);
-      return this.settle(call, refusal(code, `${message} before the CALL was sent`));
+      return true;
     }
     if (!this.host.ended) this.host.send(call.stream, { type: "CANCEL" });
-    this.settle(call, new StatusError(code, message));
+    return false;
   }
 
   private forget(call: Pending): void {
