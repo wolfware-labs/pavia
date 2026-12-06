@@ -54,6 +54,13 @@ fn reports_only_the_newest_blocked_item() {
   assert!(matches!(window.grant(KIB), Ok(true)));
   assert!(matches!(window.grant(14 * KIB), Ok(false)));
   assert_eq!(window.remaining(), 16 * KIB);
+  let mut window = SendWindow::new(64 * KIB);
+  window.spend(63 * KIB);
+  window.block(2 * KIB);
+  window.block(16 * KIB);
+  assert!(matches!(window.grant(KIB), Ok(false)));
+  assert!(matches!(window.grant(14 * KIB), Ok(true)));
+  assert_eq!(window.remaining(), 16 * KIB);
 }
 
 #[test]
