@@ -62,11 +62,11 @@
 //! [`Session::consumed`] grants back what the application took. A CREDIT on a call where this side
 //! sends no more ITEMs is ignored; one on the control stream closes with PROTOCOL_ERROR (§5.6).
 //! A CALL beyond `max_calls` open calls is answered RESOURCE_EXHAUSTED with `nx` before its header
-//! is read, the first of the callee checks of §8.2; the driver makes the rest. CANCEL on a call still waiting for its answer yields
-//! [`Output::Cancelled`]; the driver answers ERROR CANCELLED once the handler has stopped, and
-//! that answer frees the call's slot (§8.5). A NOTIFY on the control stream becomes
-//! [`Output::Notify`], in arrival order, and is never answered (§9.1); the driver's
-//! [`Command::Notify`] sends one to the client the same way. With `server-calls` granted,
+//! is read, the first of the callee checks of §8.2; the driver makes the rest. CANCEL on a call
+//! still waiting for its answer yields [`Output::Cancelled`]; the driver answers ERROR CANCELLED
+//! once the handler has stopped, and that answer frees the call's slot (§8.5). A NOTIFY on the
+//! control stream becomes [`Output::Notify`], in arrival order, and is never answered (§9.1); the
+//! driver's [`Command::Notify`] sends one to the client the same way. With `server-calls` granted,
 //! [`Session::call`] opens a unary call to a client method on the next odd stream, bounded by the
 //! client's HELLO `max_calls` and counted apart from the client's calls; the client's RESULT or
 //! ERROR comes back as [`Output::Answered`], and [`Command::Cancel`] cancels it (§8.8). Frames on
