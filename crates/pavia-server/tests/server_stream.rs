@@ -114,6 +114,18 @@ fn impatient(release: Arc<Notify>) -> MethodEntry<Handler> {
   })
 }
 
+async fn retries(mut yields: Yields) -> Result<(), HandlerError> {
+  for marker in 0..4 {
+    yields.send(blob(marker, SIXTEEN_KIB)).await?;
+  }
+  tokio::select! {
+    _ = yields.send(blob(4, SIXTEEN_KIB)) => {}
+    () = tokio::time::sleep(Duration::from_millis(50)) => {}
+  }
+  yields.send(blob(5, SIXTEEN_KIB)).await?;
+  Ok(())
+}
+
 fn methods() -> Arc<MethodRegistry<Handler>> {
   let release = Arc::new(Notify::new());
   let releasing = Arc::clone(&release);
@@ -128,6 +140,7 @@ fn methods() -> Arc<MethodRegistry<Handler>> {
     ("feed/sixteens", feed(sixteens)),
     ("feed/edges", feed(edges)),
     ("feed/impatient", impatient(release)),
+    ("feed/retries", feed(retries)),
     (
       "feed/release",
       MethodEntry::call(Handler::new(0, move |_| {
@@ -418,6 +431,39 @@ fn drops_an_item_whose_send_was_dropped_while_it_waited_for_credit() {
     shaped_call(4, "feed/release", 0, "cbor"),
     json!({"expect": {"stream": 4, "type": 19, "header": null, "data": "null"}}),
     end(2),
+    nothing_more(),
+  ]);
+  assert_eq!(run("cbor", 100, script("cbor", WINDOW_64_KIB, steps)), Verdict::Passed);
+}
+
+#[test]
+fn sends_the_newer_item_of_a_handler_that_sent_again_while_its_first_waited_for_credit() {
+  let mut steps = vec![call(2, "feed/retries", "cbor")];
+  steps.extend((0..4).map(|marker| blob_item(2, marker, SIXTEEN_KIB)));
+  steps.extend([
+    json!({"wait": {"ms": 100}}),
+    credit(2, 16_384),
+    blob_item(2, 5, SIXTEEN_KIB),
+    end(2),
+    nothing_more(),
+  ]);
+  assert_eq!(run("cbor", 100, script("cbor", WINDOW_64_KIB, steps)), Verdict::Passed);
+}
+
+#[test]
+fn serves_other_streams_while_one_waits_for_credit() {
+  let mut steps = vec![call(2, "feed/sixteens", "cbor")];
+  steps.extend((0..4).map(|marker| blob_item(2, marker, SIXTEEN_KIB)));
+  steps.extend([
+    nothing_more(),
+    call(4, "feed/three", "cbor"),
+    item(4, "1", "cbor"),
+    item(4, "2", "cbor"),
+    item(4, "3", "cbor"),
+    end(4),
+    nothing_more(),
+    credit(2, 16_384),
+    blob_item(2, 4, SIXTEEN_KIB),
     nothing_more(),
   ]);
   assert_eq!(run("cbor", 100, script("cbor", WINDOW_64_KIB, steps)), Verdict::Passed);
