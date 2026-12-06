@@ -25,9 +25,8 @@ use crate::frame::Limits;
 /// `max(window, max_frame − 1)`. `max_frame − 1` is the largest data section a frame within
 /// `max_frame` carries, an ITEM with an empty header having a payload one byte longer (§5.2).
 #[must_use]
-pub(crate) const fn initial_credit(window: u64, max_frame: u64) -> u64 {
-  let largest_data = max_frame.saturating_sub(1);
-  if window > largest_data { window } else { largest_data }
+pub(crate) fn initial_credit(window: u64, max_frame: u64) -> u64 {
+  max_frame.saturating_sub(1).max(window)
 }
 
 /// The send side of one call stream: the credit left and the size of an ITEM waiting for more.

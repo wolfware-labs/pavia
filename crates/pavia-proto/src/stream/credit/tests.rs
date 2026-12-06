@@ -12,6 +12,7 @@ fn starts_each_stream_at_the_window_or_the_largest_framable_data_section() {
   let rows = [
     (64 * KIB, 64 * KIB, 65_536, "window and max_frame at the floor"),
     (64 * KIB, 128 * KIB, 131_071, "max_frame above the window"),
+    (128 * KIB - 1, 128 * KIB, 131_071, "window one byte below max_frame"),
     (256 * KIB, 1024 * KIB, 1_048_575, "the defaults"),
     (1024 * KIB, 64 * KIB, 1_048_576, "window above max_frame"),
     (Limits::MAX_WINDOW, Limits::MAX_FRAME, Limits::MAX_WINDOW, "the ceilings"),
