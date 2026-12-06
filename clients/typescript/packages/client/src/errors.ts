@@ -242,8 +242,11 @@ function describe(field: FieldError): string {
  * - `stream_id_out_of_range`: a stream ID that is not a non-negative safe integer.
  * - `not_an_extension_type`: an extension frame with a type byte below `0x80`.
  * - `limits_below_floor`: HELLO or WELCOME `limits` with `max_frame` or `window` below 64 KiB.
+ * - `limits_above_max`: HELLO or WELCOME `limits` with `window` above 2^31 - 1 or `max_frame`
+ *   above 2^31 (spec 6.4).
  * - `invalid_field`: a typed field value the decoder would refuse, such as a metadata name
- *   outside `[a-z0-9-]`, a heartbeat over 8 bytes or a fingerprint that is not 32 bytes.
+ *   outside `[a-z0-9-]`, a heartbeat over 8 bytes, a fingerprint that is not 32 bytes or a CREDIT
+ *   increment of 0.
  * - `duplicate_key`: two keys of one map with the same encoding, in a header or a `cbor` data
  *   value.
  * - `reserved_simple_value`: a CBOR simple value from 20 to 31. 20 to 23 are the encodings of
@@ -268,6 +271,7 @@ export type EncodeErrorKind =
   | "stream_id_out_of_range"
   | "not_an_extension_type"
   | "limits_below_floor"
+  | "limits_above_max"
   | "invalid_field"
   | "duplicate_key"
   | "reserved_simple_value"

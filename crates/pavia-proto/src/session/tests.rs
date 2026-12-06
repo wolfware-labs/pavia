@@ -1163,6 +1163,37 @@ fn caps_the_depth_limit_at_its_ceiling() {
 }
 
 #[test]
+fn caps_window_and_max_frame_at_their_ceilings() {
+  let at = Config {
+    window: Limits::MAX_WINDOW,
+    max_frame: Limits::MAX_FRAME,
+    ..Config::default()
+  };
+  assert_eq!(at.validate().err(), None);
+  let window = Config {
+    window: Limits::MAX_WINDOW + 1,
+    ..Config::default()
+  };
+  assert_eq!(
+    window.validate().err(),
+    Some(ConfigError::AboveCeiling {
+      setting: "window",
+      ceiling: 2_147_483_647,
+    })
+  );
+  let max_frame = Config {
+    max_frame: Limits::MAX_FRAME + 1,
+    ..Config::default()
+  };
+  let refused = ConfigError::AboveCeiling {
+    setting: "max_frame",
+    ceiling: 2_147_483_648,
+  };
+  assert_eq!(max_frame.validate().err(), Some(refused));
+  assert_eq!(refused.to_string(), "max_frame must be at most 2147483648");
+}
+
+#[test]
 fn floors_the_header_and_depth_limits_at_the_protocol_defaults() {
   let defaults = Config::default();
   assert_eq!((defaults.max_header, defaults.max_depth), (16 * 1024, 16));
