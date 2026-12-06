@@ -304,6 +304,18 @@ describe("encode case checks", () => {
   });
 });
 
+describe("cbor oracle", () => {
+  it("encodes and decodes strings as long as a 128 KiB frame holds", () => {
+    const text = "a".repeat(131_072);
+    const bytes = new Uint8Array(131_072).fill(7);
+    for (const value of [{ kind: "text", value: text }, { kind: "bytes", value: bytes }] as Diag[]) {
+      const encoded = encode(value);
+      expect(encoded.length).toBe(131_077);
+      expect(same(decode(encoded), value)).toBe(true);
+    }
+  });
+});
+
 describe("codec vectors", () => {
   for (const { ctx, c, types } of cases("codecs")) {
     it(ctx, () => {
