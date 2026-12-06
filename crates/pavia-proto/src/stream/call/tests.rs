@@ -64,7 +64,9 @@ fn matches_the_lifecycle_table_right_after_call() {
   }
 }
 
-const ITEMS_FROM: [(&[(Role, FrameType)], &str, &str); 6] = [
+type Sent = &'static [(Role, FrameType)];
+
+const ITEMS_FROM: [(Sent, &str, &str); 6] = [
   (&[], "fftt", "ftft"),
   (&[(CALLER, FrameType::End)], "ffff", "ftft"),
   (&[(CALLER, FrameType::Cancel)], "ffff", "ffff"),
