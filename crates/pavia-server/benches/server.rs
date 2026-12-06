@@ -7,7 +7,10 @@
 //! NOTIFY command sent through the session's handle, which the session checks itself (§9.1), a
 //! client NOTIFY to a server notify method, run on the control lane (§9.2), a server-stream call
 //! whose handler sends 8 items through its `Yields` before END, from a client whose HELLO asks for
-//! `streams` (`session/loopback/server_stream`, §8.3), and connecting: the
+//! `streams` (`session/loopback/server_stream`, §8.3), the same with eight 16 KiB items toward a
+//! client whose HELLO sets `window` and `max_frame` to 64 KiB and which grants each item back as
+//! it reads it, so every item past the fourth waits for credit in the driver
+//! (`session/loopback/server_stream_credit`, §6.4), and connecting: the
 //! upgrade, HELLO, WELCOME and the session's registration, which is where `session::run` takes
 //! its data limits and the control lane its session ID (§7.1, §7.2, §13.4).
 
@@ -49,6 +52,7 @@ const ERROR: u8 = 0x14;
 const NOTIFY: u8 = 0x20;
 const PING: u8 = 0x04;
 const PONG: u8 = 0x05;
+const CREDIT: u8 = 0x16;
 
 fn names(side: &str) -> Vec<String> {
   (0..METHODS).map(|index| format!("{side}/method{index:02}")).collect()
@@ -191,6 +195,27 @@ fn hello_streams() -> Vec<u8> {
   frame(0, 0x01, &header, &[])
 }
 
+/// HELLO for CBOR, version 1, asking for `streams`, with `window` and `max_frame` of 64 KiB, so a
+/// call's initial credit holds four 16 KiB items (§6.4, §7.1).
+fn hello_streams_64_kib() -> Vec<u8> {
+  let mut header = vec![0xa4, 0x0e, 0x81, 0x01, 0x10, 0x81, 0x64];
+  header.extend(b"cbor");
+  header.extend([0x12, 0x82, 0x65]);
+  header.extend(b"calls");
+  header.push(0x67);
+  header.extend(b"streams");
+  header.extend([0x15, 0xa2, 0x18, 0x28, 0x1a, 0x00, 0x01, 0x00, 0x00]);
+  header.extend([0x18, 0x31, 0x1a, 0x00, 0x01, 0x00, 0x00]);
+  frame(0, 0x01, &header, &[])
+}
+
+/// CREDIT of `credit` bytes on `stream`, below 2^16 (§6.4).
+fn credit(stream: u64, credit: u16) -> Vec<u8> {
+  let mut header = vec![0xa1, 0x18, 0x19, 0x19];
+  header.extend(credit.to_be_bytes());
+  frame(stream, CREDIT, &header, &[])
+}
+
 /// CALL of the unary method `method` with the CBOR arguments `data` (§8.2).
 fn call(stream: u64, method: &str, data: &[u8]) -> Vec<u8> {
   shaped_call(stream, method, 0x00, data)
@@ -260,6 +285,26 @@ impl Client {
     let mut received = Vec::new();
     loop {
       let (from, frame_type, data) = self.next().await;
+      let done = from == stream && frame_type != ITEM;
+      received.push((from, frame_type, data));
+      if done {
+        return received;
+      }
+    }
+  }
+
+  /// [`Client::stream`], granting each ITEM's data length back with CREDIT once it is read (§6.4).
+  async fn credited_stream(&mut self, method: &str) -> Vec<(u64, u8, Vec<u8>)> {
+    self.stream += 2;
+    let stream = self.stream;
+    self.send(shaped_call(stream, method, 0x01, &[0x80])).await;
+    let mut received = Vec::new();
+    loop {
+      let (from, frame_type, data) = self.next().await;
+      if from == stream && frame_type == ITEM {
+        let length = u16::try_from(data.len()).expect("an item below 64 KiB");
+        self.send(credit(stream, length)).await;
+      }
       let done = from == stream && frame_type != ITEM;
       received.push((from, frame_type, data));
       if done {
@@ -539,6 +584,40 @@ fn session_loopback_server_stream(c: &mut Criterion) {
   });
 }
 
+/// The CBOR byte string of 16,381 bytes a credited item carries: 16,384 data bytes.
+const SIXTEEN_KIB: usize = 16_381;
+
+fn session_loopback_server_stream_credit(c: &mut Criterion) {
+  let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
+  let mut methods = MethodRegistry::new();
+  let large = Handler::server_stream(0, |_, mut yields: Yields, _| async move {
+    for _ in 0..ITEMS {
+      yields.send(Value::Bytes(vec![0; SIXTEEN_KIB])).await?;
+    }
+    Ok(())
+  });
+  methods
+    .register_server_method(
+      "bench/large",
+      MethodEntry::call(large).with_shape(Shape::ServerStream).yields::<Vec<u8>>(),
+    )
+    .expect("a new name");
+  let registry = Registry::new();
+  let endpoint = endpoint(Arc::new(methods), registry.clone());
+  let mut client = runtime.block_on(connect_with(&endpoint, &registry, hello_streams_64_kib()));
+  let received = runtime.block_on(client.credited_stream("bench/large"));
+  let frames: Vec<(u8, usize)> = received
+    .into_iter()
+    .map(|(_, frame_type, data)| (frame_type, data.len()))
+    .collect();
+  let mut expected: Vec<(u8, usize)> = (0..ITEMS).map(|_| (ITEM, 16_384)).collect();
+  expected.push((END, 0));
+  assert_eq!(frames, expected, "8 ITEMs of 16 KiB, then END");
+  c.bench_function("session/loopback/server_stream_credit", |b| {
+    b.iter(|| runtime.block_on(client.credited_stream(black_box("bench/large"))));
+  });
+}
+
 fn session_loopback_connect(c: &mut Criterion) {
   let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
   let (methods, _ticks) = declared_methods();
@@ -563,6 +642,7 @@ criterion_group!(
   session_loopback_raw_notify,
   session_loopback_client_notify,
   session_loopback_server_stream,
+  session_loopback_server_stream_credit,
   session_loopback_connect
 );
 criterion_main!(benches);
