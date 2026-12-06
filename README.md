@@ -37,8 +37,10 @@ Protocol
   - [x] CANCEL and `max_calls`
   - [x] Structured errors with typed detail
   - [x] Deadlines on every call the TypeScript client makes or answers, and on the calls the Rust server makes
+  - [x] A panicking call or notification handler in the Rust server leaves its session serving: the call is answered INTERNAL, the notification logged
   - [ ] Stopping a Rust server handler at its deadline
-  - [ ] Panic isolation, call metadata, CANCEL races and idempotency keys
+  - [ ] Panic isolation around the authenticator and the on-connect hook
+  - [ ] Call metadata, CANCEL races and idempotency keys
 - [ ] Typed contracts: manifest export, fingerprint, `cbor` and `json` codecs, compatibility checker ([M4](https://github.com/wolfware-labs/pavia/milestone/5))
   - [x] Contract types mapped from Rust and manifest export
   - [x] The fingerprint with its warn and strict policies
