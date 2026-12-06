@@ -1076,6 +1076,29 @@ fn closes_with_protocol_error_on_credit_on_the_control_stream() {
 }
 
 #[test]
+fn closes_once_on_credit_on_the_control_stream_before_a_credit_of_zero() {
+  let (mut session, _) = welcomed(None);
+  let credit = message(&[(0, Frame::Credit(crate::frame::Credit { credit: 1024 }))]);
+  let credit_zero = Bytes::from_static(b"\x00\x16\x00\x05\x04\xa1\x18\x19\x00");
+  session.feed(Input::Message(Bytes::from([&credit[..], &credit_zero[..]].concat())));
+  assert_eq!(
+    drain(&mut session),
+    [
+      Output::Transmit(message(&[(0, close(1, None))])),
+      Output::CloseTransport {
+        code: CloseCode::ProtocolError,
+        reason: String::new(),
+      },
+      Output::Ended(Ending::Closed {
+        code: CloseCode::ProtocolError,
+        msg: None,
+        by: Side::Server,
+      }),
+    ]
+  );
+}
+
+#[test]
 fn gates_frames_after_welcome_on_the_granted_capabilities() {
   let (mut session, _) = welcomed(None);
   session.feed(Input::Message(message(&[(0, Frame::Ack { ack: AckMap::new() })])));
