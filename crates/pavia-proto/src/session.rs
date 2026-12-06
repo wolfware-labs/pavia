@@ -54,7 +54,12 @@
 //! ends the call with [`Command::End`] or [`Command::Error`], which leave after the items (§8.3).
 //! An answer above the client's `max_frame` (§5.2) or the default header limit (§5.4.1) is sent as
 //! RESOURCE_EXHAUSTED instead; an ITEM above them is refused to the driver and not sent, and the
-//! call stays open (§6.4). A CALL beyond `max_calls` open calls is answered
+//! call stays open (§6.4). ITEMs are held to per-stream credit (§6.4): each direction of a call
+//! starts at `max(window, max_frame - 1)` of the receiver's limits; [`Session::send_item`] refuses
+//! an ITEM the client's credit does not cover, and [`Output::Unblocked`] says when its CREDIT does.
+//! An ITEM from the client beyond this server's credit closes with PROTOCOL_ERROR, and
+//! [`Session::consumed`] grants back what the application took. A CREDIT on a call where this side
+//! sends no more ITEMs is ignored. A CALL beyond `max_calls` open calls is answered
 //! RESOURCE_EXHAUSTED with `nx` before its header is read, the first of the callee checks of
 //! §8.2; the driver makes the rest. CANCEL on a call still waiting for its answer yields
 //! [`Output::Cancelled`]; the driver answers ERROR CANCELLED once the handler has stopped, and
@@ -81,8 +86,8 @@ use crate::contract::{ContractPolicy, Fingerprint};
 use crate::data::Codec;
 use crate::error::{Outcome, ProtocolError};
 use crate::frame::{
-  Auth, Call, CallError, CallResult, Cancel, Close, End, Frame, FrameType, Heartbeat, Hello, Item, Meta, Notify, Reject,
-  Sequencing, Welcome,
+  Auth, Call, CallError, CallResult, Cancel, Close, Credit, End, Frame, FrameType, Heartbeat, Hello, Item, Meta, Notify,
+  Reject, Sequencing, Welcome,
 };
 use crate::negotiate;
 use crate::registry::{CloseCode, StatusCode};
@@ -378,7 +383,6 @@ struct OpenCall {
   /// The credit this side has for the ITEMs it sends.
   send: SendWindow,
   /// The credit this side gave for the ITEMs it receives.
-  #[expect(dead_code, reason = "received ITEMs are counted against it next, in #89")]
   receive: ReceiveWindow,
 }
 
@@ -593,6 +597,28 @@ impl Session {
     self.now = now;
     self.transmit_on(stream, &item);
     Ok(())
+  }
+
+  /// Records that the application took `bytes` of ITEM data received on `stream`, at `now`: the
+  /// consumption point of §6.4. The client streams of #86 and #87 call it as their handler takes
+  /// each item, with that ITEM's data length.
+  ///
+  /// The bytes are granted back with CREDIT once half the stream's initial credit is owed or
+  /// nothing received is left untaken, never as ITEMs arrive, so a handler that stops taking
+  /// items stops the client. Bytes beyond what was received and not yet taken are not granted.
+  /// Ignored for a stream with no open call, or one on which the client sends no more ITEMs.
+  pub fn consumed(&mut self, stream: u64, bytes: u64, now: Instant) {
+    if !matches!(self.state, State::Established { .. }) {
+      return;
+    }
+    let sender = self.peer_role(stream);
+    let Some(open) = self.calls.open.get_mut(&stream).filter(|open| open.call.items_from(sender)) else {
+      return;
+    };
+    if let Some(credit) = open.receive.consumed(bytes) {
+      self.now = now;
+      self.transmit_on(stream, &Frame::Credit(Credit { credit }));
+    }
   }
 
   /// Whether the session has ended. Every later input is ignored.
@@ -897,11 +923,7 @@ impl Session {
       (Err(error), _) => self.fail(&error),
       (Ok(Admitted::Opened), Frame::Call(call)) => self.open_call(stream, call),
       (Ok(_), frame) => {
-        let sender = if ids::initiator(stream) == self.local {
-          Role::Callee
-        } else {
-          Role::Caller
-        };
+        let sender = self.peer_role(stream);
         let step = self
           .calls
           .open
@@ -921,6 +943,7 @@ impl Session {
             self.outputs.push_back(Output::Answered { stream, answer });
           }
           (Ok(Step::Accepted), Frame::Credit(credit)) => self.credit(stream, credit.credit),
+          (Ok(Step::Accepted), Frame::Item(item)) => self.received(stream, &item),
           (Ok(_), _) => {}
           (Err(error), _) => self.fail(&error),
         }
@@ -960,6 +983,28 @@ impl Session {
       Ok(true) => self.outputs.push_back(Output::Unblocked { stream }),
       Ok(false) => {}
       Err(error) => self.fail(&error),
+    }
+  }
+
+  /// Counts an ITEM the client sent on `stream` against the credit this side gave (§6.4).
+  fn received(&mut self, stream: u64, item: &Item) {
+    let length = u64::try_from(item.data.len()).unwrap_or(u64::MAX);
+    let counted = self
+      .calls
+      .open
+      .get_mut(&stream)
+      .map_or(Ok(()), |open| open.receive.receive(length));
+    if let Err(error) = counted {
+      self.fail(&error);
+    }
+  }
+
+  /// The client's role on `stream`: the sender of every frame this side receives there.
+  fn peer_role(&self, stream: u64) -> Role {
+    if ids::initiator(stream) == self.local {
+      Role::Callee
+    } else {
+      Role::Caller
     }
   }
 

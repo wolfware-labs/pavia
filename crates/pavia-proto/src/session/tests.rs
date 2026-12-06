@@ -2766,3 +2766,146 @@ fn refuses_an_item_above_max_frame_as_too_large_even_with_no_credit_left() {
   assert_eq!(drain(&mut session), [], "a refused oversized item waits for nothing");
   assert_eq!(send_item(&mut session, 2, &vec![0; 65_535]), Ok(()));
 }
+
+fn welcomed_for_client_streams_within(window: u64, max_frame: u64) -> Session {
+  let config = Config {
+    window,
+    max_frame,
+    ..Config::default()
+  };
+  let streams = Hello {
+    caps: Some(vec!["streams".into()]),
+    ..hello()
+  };
+  welcomed_under(config, streams, None).0
+}
+
+fn client_streaming(session: &mut Session, stream: u64) {
+  called_shaped_at(session, stream, 2, Instant::now());
+}
+
+fn credits_sent(session: &mut Session) -> Vec<(u64, u64)> {
+  sent_frames(session)
+    .iter()
+    .map(|(stream, frame)| match frame {
+      Frame::Credit(credit) => (*stream, credit.credit),
+      other => panic!("{other:?}"),
+    })
+    .collect()
+}
+
+#[test]
+fn closes_on_a_fifth_sixteen_kib_item_with_no_credit_granted() {
+  let mut session = welcomed_for_client_streams_within(65_536, 65_536);
+  client_streaming(&mut session, 2);
+  for item in 0..4 {
+    session.feed(Input::Message(message(&[(2, yielded(&[0; SIXTEEN_KIB]))])));
+    assert_eq!(drain(&mut session), [], "item {item}");
+  }
+  session.feed(Input::Message(message(&[(2, yielded(&[0; SIXTEEN_KIB]))])));
+  assert!(ended_with(&mut session, CloseCode::ProtocolError));
+}
+
+#[test]
+fn closes_on_five_sixteen_kib_items_behind_their_call_in_one_message() {
+  let mut session = welcomed_for_client_streams_within(65_536, 65_536);
+  let mut frames = vec![(2, call(2))];
+  frames.extend((0..5).map(|_| (2, yielded(&[0; SIXTEEN_KIB]))));
+  session.feed(Input::Message(message(&frames)));
+  assert!(ended_with(&mut session, CloseCode::ProtocolError));
+}
+
+#[test]
+fn grants_consumed_bytes_back_at_half_the_initial_credit() {
+  let mut session = welcomed_for_client_streams_within(65_536, 65_536);
+  client_streaming(&mut session, 2);
+  let four: Vec<_> = (0..4).map(|_| (2, yielded(&[0; SIXTEEN_KIB]))).collect();
+  session.feed(Input::Message(message(&four)));
+  assert_eq!(drain(&mut session), []);
+  session.consumed(2, 16_384, Instant::now());
+  assert_eq!(drain(&mut session), []);
+  session.consumed(2, 16_384, Instant::now());
+  assert_eq!(credits_sent(&mut session), [(2, 32_768)]);
+  session.feed(Input::Message(message(&[(2, yielded(&[0; 2 * SIXTEEN_KIB]))])));
+  assert_eq!(drain(&mut session), []);
+  assert!(!session.is_ended());
+}
+
+#[test]
+fn grants_whatever_is_owed_once_nothing_is_left_buffered() {
+  let mut session = welcomed_for_client_streams_within(65_536, 65_536);
+  client_streaming(&mut session, 2);
+  session.feed(Input::Message(message(&[(2, yielded(&[0; 100]))])));
+  session.consumed(2, 100, Instant::now());
+  assert_eq!(credits_sent(&mut session), [(2, 100)]);
+  session.consumed(2, 100, Instant::now());
+  assert_eq!(drain(&mut session), [], "nothing buffered, nothing owed");
+}
+
+#[test]
+fn accepts_the_largest_framable_item_on_a_fresh_stream() {
+  let mut session = welcomed_for_client_streams_within(65_536, 131_072);
+  client_streaming(&mut session, 2);
+  session.feed(Input::Message(message(&[(2, yielded(&vec![0; 131_071]))])));
+  assert_eq!(drain(&mut session), []);
+  assert!(!session.is_ended());
+}
+
+#[test]
+fn grants_nothing_for_a_stream_that_takes_no_items() {
+  let mut session = welcomed_for_client_streams_within(65_536, 65_536);
+  called(&mut session, 2);
+  client_streaming(&mut session, 4);
+  session.feed(Input::Message(message(&[(4, yielded(&[0; 10])), (4, end())])));
+  assert_eq!(drain(&mut session), []);
+  for stream in [2, 4, 6, 1] {
+    session.consumed(stream, 10, Instant::now());
+    assert_eq!(drain(&mut session), [], "{stream}");
+  }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Flow {
+  Item(usize),
+  Consume(u64),
+}
+
+fn any_flow() -> impl proptest::strategy::Strategy<Value = Flow> {
+  use proptest::prelude::*;
+  prop_oneof![(0usize..24_000).prop_map(Flow::Item), (0u64..40_000).prop_map(Flow::Consume)]
+}
+
+proptest::proptest! {
+  #[test]
+  fn never_lets_received_minus_granted_pass_the_initial_credit(
+    flows in proptest::collection::vec(any_flow(), 1..40),
+  ) {
+    let initial = 65_536;
+    let mut session = welcomed_for_client_streams_within(initial, initial);
+    client_streaming(&mut session, 2);
+    let (mut outstanding, mut buffered) = (0u64, 0u64);
+    for flow in flows {
+      match flow {
+        Flow::Item(length) => {
+          session.feed(Input::Message(message(&[(2, yielded(&vec![0; length]))])));
+          let length = length as u64;
+          if outstanding + length > initial {
+            proptest::prop_assert!(ended_with(&mut session, CloseCode::ProtocolError));
+            return Ok(());
+          }
+          proptest::prop_assert_eq!(drain(&mut session), []);
+          outstanding += length;
+          buffered += length;
+        }
+        Flow::Consume(bytes) => {
+          session.consumed(2, bytes, Instant::now());
+          buffered -= bytes.min(buffered);
+          let granted: u64 = credits_sent(&mut session).iter().map(|(_, credit)| credit).sum();
+          outstanding -= granted;
+        }
+      }
+      proptest::prop_assert!(outstanding <= initial);
+      proptest::prop_assert!(buffered <= outstanding);
+    }
+  }
+}
