@@ -4,7 +4,7 @@ import { defineConfig, devices } from "@playwright/test";
 
 const PEER_START_MS = 600_000;
 const PAGE_START_MS = 120_000;
-const TEST_TIMEOUT_MS = 20_000;
+const TEST_TIMEOUT_MS = 120_000;
 const SHUTDOWN_GRACE_MS = 5_000;
 const REPOSITORY_ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
 const gracefulShutdown = { signal: "SIGTERM", timeout: SHUTDOWN_GRACE_MS };

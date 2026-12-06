@@ -1,3 +1,4 @@
+import process from "node:process";
 import { expect, test } from "@playwright/test";
 
 const NORMAL_CLOSE = { kind: "closed", by: "local", code: 0 };
