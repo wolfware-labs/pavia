@@ -5,6 +5,7 @@ export {
   type MetaInput,
   type NotifyOptions,
   type NotifySignature,
+  type ServerStreamSignature,
 } from "./calls.js";
 export {
   ConnectError,

@@ -1,5 +1,5 @@
 import { type Codec, decodeData } from "./data.js";
-import { DataError, type StatusError } from "./errors.js";
+import { DataError } from "./errors.js";
 import { Fifo } from "./fifo.js";
 import type { ContractType, Types } from "./types.js";
 
@@ -93,7 +93,7 @@ export interface FlowHost {
    * An item did not decode, `cause` says why: the owner ends the call, sending CANCEL while it is
    * open, and returns the failure the pull rejects with (spec 8.10).
    */
-  undecodable(cause: DataError): StatusError;
+  undecodable(cause: DataError): unknown;
   /** The application stopped reading before the stream ended: the owner cancels the call. */
   stop(): void;
 }
@@ -101,7 +101,7 @@ export interface FlowHost {
 /** How an {@link Inflow} ends once its items are taken: END, a failure, or an empty ITEM. */
 type Ending =
   | { readonly kind: "end" }
-  | { readonly kind: "failed"; readonly failure: StatusError }
+  | { readonly kind: "failed"; readonly failure: unknown }
   | { readonly kind: "empty" };
 
 interface Waiter {
@@ -146,12 +146,12 @@ export class Inflow implements AsyncIterator<unknown> {
   }
 
   /** The call failed after its items, as an ERROR does: the application gets `failure` after them. */
-  error(failure: StatusError): void {
+  error(failure: unknown): void {
     this.endWith({ kind: "failed", failure });
   }
 
   /** The call failed here and now: the items still waiting are dropped and the application gets `failure`. */
-  fail(failure: StatusError): void {
+  fail(failure: unknown): void {
     if (this.closed) return;
     this.queue.clear();
     this.ending = { kind: "failed", failure };

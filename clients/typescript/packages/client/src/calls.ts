@@ -4,6 +4,7 @@ import {
   type Call,
   type CallError,
   type CallResult,
+  type End,
   type Frame,
   isMetaName,
   type Meta,
@@ -11,6 +12,7 @@ import {
 } from "./frames.js";
 import { isBytes, isMap } from "./realm.js";
 import type { StreamHandle } from "./session.js";
+import { Inflow } from "./streams.js";
 import type { ContractType, Types } from "./types.js";
 import { CONTROL_STREAM } from "./wire.js";
 
@@ -41,6 +43,18 @@ export interface CallSignature extends NotifySignature {
   readonly idempotent?: boolean | undefined;
 }
 
+/**
+ * What the runtime needs to know about a server-stream method to call it (spec 8.1, shape 1):
+ * generated code holds one per method. Beside the parameters, `yields` is the type of each item
+ * and `error` the declared error type, if any.
+ */
+export interface ServerStreamSignature extends NotifySignature {
+  readonly yields: ContractType;
+  readonly error?: ContractType | undefined;
+  /** Whether the method is `idempotent` in the manifest (spec 12.2), as {@link CallSignature.idempotent}. */
+  readonly idempotent?: boolean | undefined;
+}
+
 /** Call metadata as the caller writes it: a map or a plain object of names to text or bytes. */
 export type MetaInput = Meta | Readonly<Record<string, string | Uint8Array>>;
 
@@ -52,7 +66,8 @@ export interface CallOptions {
    */
   readonly signal?: AbortSignal | undefined;
   /**
-   * Milliseconds from now: sent as CALL `deadline` and enforced here too, by sending CANCEL and
+   * Milliseconds from now, or for a server stream from its first `next()`, which sends its CALL:
+   * sent as CALL `deadline` and enforced here too, for the whole call (spec 8.6), by sending CANCEL and
    * rejecting with DEADLINE_EXCEEDED (spec 8.6), or, while the CALL has not left yet, by dropping
    * it and rejecting with `nx`. A fraction is rounded up. When the clock, rounded up, plus the
    * deadline passes 2^53 - 1 ms, no local timer runs, and the callee still enforces the deadline
@@ -61,7 +76,10 @@ export interface CallOptions {
   readonly deadline?: number | undefined;
   /** Call metadata (spec 8.7). Names are `[a-z0-9-]`. */
   readonly meta?: MetaInput | undefined;
-  /** Receives the RESULT's metadata (trailers), when it has any, right before the call resolves. */
+  /**
+   * Receives the metadata (trailers) of the RESULT, or of a server stream's END, when it has any,
+   * right before the call resolves or the stream is done.
+   */
   readonly onTrailers?: ((meta: Meta) => void) | undefined;
 }
 
@@ -96,6 +114,11 @@ export interface CallHost {
    * left or was taken back, or once the session has ended, which dropped it.
    */
   withdraw(stream: StreamHandle): boolean;
+  /**
+   * Hands the frames queued so far to the transport: called once a call that started outside a
+   * host call, on a server stream's first `next()`, has been recorded.
+   */
+  flush(): void;
   /** The monotonic clock, in milliseconds. */
   now(): number;
 }
@@ -105,6 +128,9 @@ export type Delivery = "handled" | "ignored" | "protocol_error";
 
 /** The `shape` of a unary call in CALL (spec 8.1). */
 export const UNARY = 0n;
+
+/** The `shape` of a server-stream call in CALL (spec 8.1). */
+export const SERVER_STREAM = 1n;
 
 /** The earliest `deadlineAt` of `calls`, or `undefined` when none has one. */
 export function earliestDeadline(calls: Iterable<{ readonly deadlineAt: number | undefined }>): number | undefined {
@@ -144,11 +170,23 @@ function outgoingFailure(error: StatusError): StatusError {
   return error;
 }
 
+/**
+ * Where a call's outcome goes: the promise of a unary call, which the RESULT resolves, or the
+ * {@link Inflow} of a server stream, which takes its items and END.
+ */
+type Answer =
+  | {
+      readonly kind: "unary";
+      readonly returns: ContractType;
+      readonly resolve: (value: unknown) => void;
+      readonly reject: (error: unknown) => void;
+    }
+  | { readonly kind: "stream"; readonly inflow: Inflow };
+
 interface Pending {
   readonly stream: StreamHandle;
-  readonly signature: CallSignature;
-  readonly resolve: (value: unknown) => void;
-  readonly reject: (error: unknown) => void;
+  readonly signature: CallSignature | ServerStreamSignature;
+  readonly answer: Answer;
   readonly onTrailers: ((meta: Meta) => void) | undefined;
   readonly signal: AbortSignal | undefined;
   readonly onAbort: () => void;
@@ -236,51 +274,131 @@ export class Calls {
   call(signature: CallSignature, args: readonly unknown[], options: CallOptions = {}): Promise<unknown> {
     const start = this.host.now();
     return new Promise((resolve, reject) => {
-      const { signal, deadline, meta: metaInput, onTrailers } = options;
-      const refuse = (code: StatusCode, message: string, cause?: unknown) => reject(refusal(code, message, cause));
-      if (signal?.aborted) return refuse(StatusCode.CANCELLED, "the call was cancelled before it was sent");
-      if (deadline !== undefined && !(deadline > 0 && deadline <= Number.MAX_SAFE_INTEGER)) {
-        return reject(new RangeError(`deadline ${deadline} is not a positive number of milliseconds up to 2^53 - 1`));
-      }
-      const meta = metaOf(metaInput);
-      if (typeof meta === "string") return refuse(StatusCode.INVALID_ARGUMENT, meta);
-      const data = this.encodeArgs(signature, args);
-      if (data instanceof StatusError) return reject(data);
-      if (this.host.ended) return refuse(StatusCode.UNAVAILABLE, "the session has ended");
-      if (BigInt(this.pending.size) >= this.host.maxCalls) {
-        return refuse(StatusCode.RESOURCE_EXHAUSTED, `${this.pending.size} calls are open, the server's max_calls`);
-      }
-      const millis = deadline === undefined ? undefined : Math.ceil(deadline);
-      const frame: Call = {
-        type: "CALL",
-        method: signature.method,
-        shape: UNARY,
-        ...(millis === undefined ? {} : { deadline: BigInt(millis) }),
-        ...(meta === undefined ? {} : { meta }),
-        data,
-      };
-      let stream: StreamHandle;
-      try {
-        stream = this.host.open(frame);
-      } catch (error) {
-        if (!(error instanceof EncodeError)) throw error;
-        return refuse(StatusCode.INVALID_ARGUMENT, `the CALL does not encode: ${error.message}`, error);
-      }
-      const entry: Pending = {
-        stream,
-        signature,
-        resolve,
-        reject,
-        onTrailers,
-        signal,
-        onAbort: () => this.cancel(entry, StatusCode.CANCELLED, "the call was cancelled"),
-        deadlineAt: frame.deadline === undefined ? undefined : deadlineAt(start, frame.deadline),
-        settled: false,
-      };
-      this.pending.set(stream, entry);
-      signal?.addEventListener("abort", entry.onAbort, { once: true });
-      if (signal?.aborted) entry.onAbort();
+      const answer: Answer = { kind: "unary", returns: signature.returns, resolve, reject };
+      const refused = this.start(signature, args, options, UNARY, start, answer);
+      if (refused !== undefined) reject(refused);
     });
+  }
+
+  /**
+   * Calls server-stream method `signature.method` with `args`, lazily: the CALL is set up and sent
+   * on the first `next()` of the returned iterable, which yields the decoded items and grants each
+   * one's bytes back with CREDIT once it is taken (spec 6.4). The refusals and failures are those of
+   * {@link call}, each rejecting the pending or next `next()`: a refusal at the first `next()` with
+   * `nx`, an ERROR after the items before it, a cancel, the deadline and the session's end at once.
+   * An ITEM that does not decode rejects with INTERNAL and sends CANCEL (spec 8.10). Leaving the
+   * loop (`break`, `return`, a throw in its body) or calling `return()` or `throw()` sends CANCEL
+   * while the call is open. The iterable is single use: every `[Symbol.asyncIterator]()` returns
+   * the same iterator.
+   */
+  serverStream(
+    signature: ServerStreamSignature,
+    args: readonly unknown[],
+    options: CallOptions = {},
+  ): AsyncIterable<unknown> {
+    const host = this.host;
+    let entry: Pending | undefined;
+    let begun = false;
+    const inflow = new Inflow(
+      {
+        get codec() {
+          return host.codec;
+        },
+        grant: (bytes) => {
+          if (entry !== undefined && !entry.settled) host.send(entry.stream, { type: "CREDIT", credit: BigInt(bytes) });
+        },
+        undecodable: (cause) => this.undecodable(entry as Pending, cause),
+        stop: () => {
+          if (entry !== undefined) this.cancel(entry, StatusCode.CANCELLED, "the stream's reader stopped");
+        },
+      },
+      signature.yields,
+      signature.types,
+    );
+    const begin = () => {
+      begun = true;
+      const answer: Answer = { kind: "stream", inflow };
+      const refused = this.start(signature, args, options, SERVER_STREAM, host.now(), answer, (opened) => {
+        entry = opened;
+      });
+      if (refused !== undefined) inflow.fail(refused);
+      host.flush();
+    };
+    const iterator: AsyncIterableIterator<unknown> = {
+      [Symbol.asyncIterator]: () => iterator,
+      next: () => {
+        if (!begun) begin();
+        return inflow.next();
+      },
+      return: () => {
+        begun = true;
+        return inflow.return();
+      },
+      throw: (error: unknown) => {
+        begun = true;
+        return inflow.throw(error);
+      },
+    };
+    return iterator;
+  }
+
+  /**
+   * Sets up a call of `shape` started at `start` and records it with `answer`, handing its entry to
+   * `opened` before its CALL can leave; or returns why it was refused, sending nothing.
+   */
+  private start(
+    signature: CallSignature | ServerStreamSignature,
+    args: readonly unknown[],
+    options: CallOptions,
+    shape: bigint,
+    start: number,
+    answer: Answer,
+    opened?: (entry: Pending) => void,
+  ): StatusError | RangeError | undefined {
+    const { signal, deadline, meta: metaInput, onTrailers } = options;
+    if (signal?.aborted) return refusal(StatusCode.CANCELLED, "the call was cancelled before it was sent");
+    if (deadline !== undefined && !(deadline > 0 && deadline <= Number.MAX_SAFE_INTEGER)) {
+      return new RangeError(`deadline ${deadline} is not a positive number of milliseconds up to 2^53 - 1`);
+    }
+    const meta = metaOf(metaInput);
+    if (typeof meta === "string") return refusal(StatusCode.INVALID_ARGUMENT, meta);
+    const data = this.encodeArgs(signature, args);
+    if (data instanceof StatusError) return data;
+    if (this.host.ended) return refusal(StatusCode.UNAVAILABLE, "the session has ended");
+    if (BigInt(this.pending.size) >= this.host.maxCalls) {
+      return refusal(StatusCode.RESOURCE_EXHAUSTED, `${this.pending.size} calls are open, the server's max_calls`);
+    }
+    const millis = deadline === undefined ? undefined : Math.ceil(deadline);
+    const frame: Call = {
+      type: "CALL",
+      method: signature.method,
+      shape,
+      ...(millis === undefined ? {} : { deadline: BigInt(millis) }),
+      ...(meta === undefined ? {} : { meta }),
+      data,
+    };
+    let stream: StreamHandle;
+    try {
+      stream = this.host.open(frame);
+    } catch (error) {
+      if (!(error instanceof EncodeError)) throw error;
+      return refusal(StatusCode.INVALID_ARGUMENT, `the CALL does not encode: ${error.message}`, error);
+    }
+    const entry: Pending = {
+      stream,
+      signature,
+      answer,
+      onTrailers,
+      signal,
+      onAbort: () => this.cancel(entry, StatusCode.CANCELLED, "the call was cancelled"),
+      deadlineAt: frame.deadline === undefined ? undefined : deadlineAt(start, frame.deadline),
+      settled: false,
+    };
+    this.pending.set(stream, entry);
+    opened?.(entry);
+    signal?.addEventListener("abort", entry.onAbort, { once: true });
+    if (signal?.aborted) entry.onAbort();
+    return undefined;
   }
 
   /**
@@ -295,28 +413,31 @@ export class Calls {
   /**
    * Hands a frame received on open client call stream `stream` to its call. The session has
    * already admitted it as a frame a callee sends there (spec 5.6, 6.1), so a stream that holds no
-   * call is ignored. An ITEM or END on a unary call that was not cancelled breaks the protocol
-   * (spec 6.3). CREDIT is ignored: a unary call sends nothing after CALL.
+   * call is ignored. ITEM and END go to a server stream, RESULT to a unary call, and the other way
+   * round they break the protocol (spec 6.3), unless the call was cancelled. CREDIT is ignored: the
+   * client sends no ITEM on these calls.
    */
   receive(stream: number, frame: Frame): Delivery {
     const call = this.streams.get(stream);
     if (call === undefined) return "ignored";
-    switch (frame.type) {
-      case "RESULT":
-        this.forget(call);
-        this.finish(call);
-        if (!call.settled) this.result(call, frame);
-        return "handled";
-      case "ERROR":
-        this.forget(call);
-        this.finish(call);
-        if (!call.settled) this.error(call, frame);
-        return "handled";
-      case "CREDIT":
-        return "ignored";
-      default:
-        return call.settled ? "ignored" : "protocol_error";
+    const { answer } = call;
+    const terminal =
+      frame.type === "ERROR" ||
+      (frame.type === "RESULT" && answer.kind === "unary") ||
+      (frame.type === "END" && answer.kind === "stream");
+    if (terminal) {
+      this.forget(call);
+      this.finish(call);
+      if (!call.settled) this.completed(call, frame);
+      return "handled";
     }
+    if (frame.type === "CREDIT") return "ignored";
+    if (frame.type === "ITEM" && answer.kind === "stream") {
+      if (call.settled) return "ignored";
+      answer.inflow.item(frame.data);
+      return "handled";
+    }
+    return call.settled ? "ignored" : "protocol_error";
   }
 
   /**
@@ -355,22 +476,40 @@ export class Calls {
     if (call.stream.id !== undefined) this.streams.delete(call.stream.id);
   }
 
-  private result(call: Pending, frame: CallResult): void {
-    const { signature } = call;
+  /** Settles `call` with its terminal frame: ERROR, a unary call's RESULT or a server stream's END. */
+  private completed(call: Pending, frame: CallError | CallResult | End): void {
+    const { answer } = call;
+    if (frame.type === "ERROR") return this.error(call, frame);
     let value: unknown;
-    try {
-      value = decodeData(signature.returns, signature.types, frame.data, this.host.codec);
-    } catch (error) {
-      if (!(error instanceof DataError)) throw error;
-      return this.settle(call, internal("the RESULT does not decode", error));
+    if (frame.type === "RESULT" && answer.kind === "unary") {
+      try {
+        value = decodeData(answer.returns, call.signature.types, frame.data, this.host.codec);
+      } catch (error) {
+        if (!(error instanceof DataError)) throw error;
+        return this.settle(call, internal("the RESULT does not decode", error));
+      }
     }
     call.settled = true;
     try {
       if (frame.meta !== undefined) call.onTrailers?.(frame.meta);
     } catch (error) {
-      return call.reject(error);
+      return answer.kind === "unary" ? answer.reject(error) : answer.inflow.error(error);
     }
-    call.resolve(value);
+    if (answer.kind === "unary") answer.resolve(value);
+    else answer.inflow.end();
+  }
+
+  /**
+   * Ends `call` on an ITEM that did not decode for `cause`, sending CANCEL while it is open, and
+   * returns the INTERNAL failure its reader gets (spec 8.10).
+   */
+  private undecodable(call: Pending, cause: DataError): StatusError {
+    this.finish(call);
+    if (!call.settled) {
+      call.settled = true;
+      if (!this.host.ended) this.host.send(call.stream, { type: "CANCEL" });
+    }
+    return outgoingFailure(internal("an ITEM does not decode", cause));
   }
 
   private error(call: Pending, frame: CallError): void {
@@ -378,17 +517,17 @@ export class Calls {
     let detail: unknown;
     if (frame.data.length !== 0) {
       if (signature.error === undefined) {
-        return this.settle(call, internal("the ERROR has a detail, but the method declares no error type"));
+        return this.settle(call, internal("the ERROR has a detail, but the method declares no error type"), true);
       }
       try {
         detail = decodeData(signature.error, signature.types, frame.data, this.host.codec);
       } catch (error) {
         if (!(error instanceof DataError)) throw error;
-        return this.settle(call, internal("the ERROR detail does not decode", error));
+        return this.settle(call, internal("the ERROR detail does not decode", error), true);
       }
     }
     const fields = { detail, nx: frame.nx ?? false, meta: frame.meta };
-    this.settle(call, new StatusError(statusCodeFromWire(frame.code), frame.msg, fields));
+    this.settle(call, new StatusError(statusCodeFromWire(frame.code), frame.msg, fields), true);
   }
 
   private finish(call: Pending): void {
@@ -396,9 +535,17 @@ export class Calls {
     call.signal?.removeEventListener("abort", call.onAbort);
   }
 
-  private settle(call: Pending, error: StatusError): void {
+  /**
+   * Fails `call` with `error`: a server stream gets it after the items it already has when `inOrder`,
+   * as for the server's ERROR, and at once otherwise.
+   */
+  private settle(call: Pending, error: StatusError, inOrder = false): void {
     call.settled = true;
-    call.reject(outgoingFailure(error));
+    const failure = outgoingFailure(error);
+    const { answer } = call;
+    if (answer.kind === "unary") answer.reject(failure);
+    else if (inOrder) answer.inflow.error(failure);
+    else answer.inflow.fail(failure);
   }
 }
 

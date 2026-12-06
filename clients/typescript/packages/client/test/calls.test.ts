@@ -464,6 +464,7 @@ describe("local deadline on a fractional clock", () => {
       },
       send: () => {},
       withdraw: () => false,
+      flush: () => {},
       now: () => now,
     });
     return { calls, opened };
@@ -512,6 +513,7 @@ describe("calls and their streams", () => {
         withdrawn.push(stream as Handle);
         return stream.id === undefined;
       },
+      flush: () => {},
       now: () => 0,
     });
     const left = (index: number, id: number) => {
@@ -561,6 +563,7 @@ describe("calls and their streams", () => {
       },
       send: () => {},
       withdraw: () => false,
+      flush: () => {},
       now: () => 0,
     });
     void calls.call(PING, []).catch(() => {});

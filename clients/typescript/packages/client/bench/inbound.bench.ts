@@ -47,6 +47,7 @@ const ended = new Calls({
   open: () => ({ id: undefined }),
   send: () => {},
   withdraw: () => false,
+  flush: () => {},
   now: () => 0,
 });
 
