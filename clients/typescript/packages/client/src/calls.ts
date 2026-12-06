@@ -286,10 +286,11 @@ export class Calls {
    * one's bytes back with CREDIT once it is taken (spec 6.4). The refusals and failures are those of
    * {@link call}, each rejecting the pending or next `next()`: a refusal at the first `next()` with
    * `nx`, an ERROR after the items before it, a cancel, the deadline and the session's end at once.
-   * An ITEM that does not decode rejects with INTERNAL and sends CANCEL (spec 8.10). Leaving the
-   * loop (`break`, `return`, a throw in its body) or calling `return()` or `throw()` sends CANCEL
-   * while the call is open. The iterable is single use: every `[Symbol.asyncIterator]()` returns
-   * the same iterator.
+   * What a getter of `args` or `options` throws while the first `next()` sets the call up rejects
+   * that `next()`, and nothing is sent. An ITEM that does not decode rejects with INTERNAL and sends
+   * CANCEL (spec 8.10). Leaving the loop (`break`, `return`, a throw in its body) or calling
+   * `return()` or `throw()` sends CANCEL while the call is open. The iterable is single use: every
+   * `[Symbol.asyncIterator]()` returns the same iterator.
    */
   serverStream(
     signature: ServerStreamSignature,
@@ -314,7 +315,7 @@ export class Calls {
           host.send(entry.stream, { type: "CREDIT", credit: BigInt(bytes) });
         },
         undecodable: (cause) => this.undecodable(entry as Pending, cause),
-        trailers: (meta) => options.onTrailers?.(meta),
+        trailers: (meta) => entry?.onTrailers?.(meta),
         stop,
       },
       signature.yields,
@@ -323,11 +324,15 @@ export class Calls {
     const begin = () => {
       begun = true;
       const answer: Answer = { kind: "stream", inflow };
-      const refused = this.start(signature, args, options, SERVER_STREAM, host.now(), answer, (opened) => {
-        entry = opened;
-      });
-      if (refused !== undefined) inflow.fail(refused);
-      else if (stopped) stop();
+      try {
+        const refused = this.start(signature, args, options, SERVER_STREAM, host.now(), answer, (opened) => {
+          entry = opened;
+        });
+        if (refused !== undefined) inflow.fail(refused);
+        else if (stopped) stop();
+      } catch (error) {
+        inflow.fail(error);
+      }
       host.flush();
     };
     const iterator: AsyncIterableIterator<unknown> = {

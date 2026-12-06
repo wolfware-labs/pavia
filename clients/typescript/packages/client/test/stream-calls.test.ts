@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Calls } from "../src/calls.js";
 import {
+  type CallOptions,
+  type Connection,
   type ContractType,
   encodeData,
   type Frame,
@@ -9,6 +11,7 @@ import {
   StatusError,
 } from "../src/index.js";
 import { establishedQuietly, FakeSocket } from "./fake-socket.js";
+import { _2faClient, type HolderInput } from "./generated/corpus.js";
 import { failure, welcome } from "./support.js";
 
 const TYPES = { Problem: { struct: { fields: [{ name: "reason", type: "string" as const }] } } };
@@ -382,6 +385,163 @@ describe("serverStream", () => {
     expect([dropped.code, dropped.nx]).toEqual([StatusCode.UNAVAILABLE, true]);
     expect(streamFrames(ws)).toEqual([]);
   });
+});
+
+describe("user code that a server stream's first next() runs", () => {
+  interface Route {
+    readonly name: string;
+    readonly arg: object;
+    readonly field: string;
+    open(connection: Connection, arg: unknown, options: CallOptions): AsyncIterable<unknown>;
+  }
+
+  interface Hook {
+    readonly name: string;
+    readonly option: boolean;
+    setUp(route: Route, signal: AbortSignal, touch: () => void): { arg: unknown; options: CallOptions };
+  }
+
+  const WATCH: ServerStreamSignature = {
+    method: "peer/watch",
+    params: [{ ref: "Problem" }],
+    yields: "u32",
+    types: TYPES,
+  };
+
+  const HOLDER: HolderInput = { status: { kind: "Idle" }, new: 1, class: "a", default: false };
+
+  const ROUTES: readonly Route[] = [
+    {
+      name: "Connection.serverStream",
+      arg: { reason: "r" },
+      field: "reason",
+      open: (connection, arg, options) => connection.serverStream(WATCH, [arg], options),
+    },
+    {
+      name: "the generated proxy",
+      arg: HOLDER,
+      field: "class",
+      open: (connection, arg, options) => new _2faClient(connection).watch(arg as HolderInput, options),
+    },
+  ];
+
+  function withGetter<T extends object>(value: T, key: string, touch: () => void): T {
+    const copy: Record<string, unknown> = Object.fromEntries(Object.entries(value));
+    const held = copy[key];
+    Object.defineProperty(copy, key, {
+      enumerable: true,
+      get: () => {
+        touch();
+        return held;
+      },
+    });
+    return copy as T;
+  }
+
+  const HOOKS: readonly Hook[] = [
+    {
+      name: "an argument getter",
+      option: false,
+      setUp: (route, signal, touch) => ({ arg: withGetter(route.arg, route.field, touch), options: { signal } }),
+    },
+    {
+      name: "a metadata getter",
+      option: true,
+      setUp: (route, signal, touch) => ({
+        arg: route.arg,
+        options: { signal, meta: withGetter({ "x-a": "a" }, "x-a", touch) },
+      }),
+    },
+    {
+      name: "the meta option",
+      option: true,
+      setUp: (route, signal, touch) => ({
+        arg: route.arg,
+        options: withGetter({ signal, meta: { "x-a": "a" } }, "meta", touch),
+      }),
+    },
+    {
+      name: "the signal option",
+      option: true,
+      setUp: (route, signal, touch) => ({ arg: route.arg, options: withGetter({ signal }, "signal", touch) }),
+    },
+    {
+      name: "the deadline option",
+      option: true,
+      setUp: (route, signal, touch) => ({
+        arg: route.arg,
+        options: withGetter({ signal, deadline: 1000 }, "deadline", touch),
+      }),
+    },
+    {
+      name: "the onTrailers option",
+      option: true,
+      setUp: (route, signal, touch) => ({
+        arg: route.arg,
+        options: withGetter({ signal, onTrailers: () => {} }, "onTrailers", touch),
+      }),
+    },
+  ];
+
+  async function oneCall() {
+    return establishedQuietly({ limits: { ...welcome().limits, maxCalls: 1n } });
+  }
+
+  async function expectNothingSentAndSlotFree(connection: Connection, ws: FakeSocket, route: Route) {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(streamFrames(ws)).toEqual([]);
+    iterate(route.open(connection, route.arg, {})).next().catch(() => {});
+    expect(streamFrames(ws).map(({ stream, frame }) => [stream, frame.type])).toEqual([[2, "CALL"]]);
+  }
+
+  for (const route of ROUTES) {
+    for (const hook of HOOKS) {
+      it(`${route.name}: rejects the first next() with what ${hook.name} throws, then is done`, async () => {
+        const { connection, ws } = await oneCall();
+        const thrown = new Error("user code");
+        const { arg, options } = hook.setUp(route, new AbortController().signal, () => {
+          throw thrown;
+        });
+        const items = iterate(route.open(connection, arg, options));
+        let next: Promise<IteratorResult<unknown>> | undefined;
+        expect(() => {
+          next = items.next();
+        }).not.toThrow();
+        await expect(next).rejects.toBe(thrown);
+        await expect(items.next()).resolves.toEqual({ done: true, value: undefined });
+        await expectNothingSentAndSlotFree(connection, ws, route);
+      });
+
+      it(`${route.name}: sends no CALL when ${hook.name} calls return(), and is done`, async () => {
+        const { connection, ws } = await oneCall();
+        const { arg, options } = hook.setUp(route, new AbortController().signal, () => void items.return?.());
+        const items = iterate(route.open(connection, arg, options));
+        await expect(items.next()).resolves.toEqual({ done: true, value: undefined });
+        await expectNothingSentAndSlotFree(connection, ws, route);
+      });
+
+      it(`${route.name}: rejects the first next() CANCELLED with nx when ${hook.name} aborts the signal`, async () => {
+        const { connection, ws } = await oneCall();
+        const controller = new AbortController();
+        const { arg, options } = hook.setUp(route, controller.signal, () => controller.abort());
+        const cancelled = await failure(iterate(route.open(connection, arg, options)).next());
+        expect([cancelled.code, cancelled.nx]).toEqual([StatusCode.CANCELLED, true]);
+        await expectNothingSentAndSlotFree(connection, ws, route);
+      });
+
+      if (!hook.option) continue;
+      it(`${route.name}: reads ${hook.name} once, through the stream's END`, async () => {
+        const { connection, ws } = await establishedQuietly();
+        let reads = 0;
+        const { arg, options } = hook.setUp(route, new AbortController().signal, () => void reads++);
+        const items = iterate(route.open(connection, arg, options));
+        const next = items.next();
+        ws.receive({ type: "END", meta: new Map([["x-n", "1"]]) }, 2);
+        await expect(next).resolves.toEqual({ done: true, value: undefined });
+        expect(reads).toBe(1);
+      });
+    }
+  }
 });
 
 describe("server streams in the call table", () => {
