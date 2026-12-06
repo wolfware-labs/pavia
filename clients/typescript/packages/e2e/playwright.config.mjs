@@ -1,5 +1,5 @@
 import process from "node:process";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, URL } from "node:url";
 import { defineConfig, devices } from "@playwright/test";
 
 const PEER_START_MS = 600_000;
