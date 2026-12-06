@@ -24,13 +24,13 @@ Checked items are implemented and covered by the conformance suite; the rest is 
 Protocol
 
 - [ ] Session over WebSocket: handshake, capabilities, heartbeat, close codes, rate limits\
-  Works today: the `pavia.1` endpoint, HELLO and WELCOME with version, codec and capability negotiation, the authentication hook, PING and PONG, the idle timeout, the frame size limit, CLOSE in both directions and the session registry. Rate limits are not in yet.
+  Works today: the `pavia.1` endpoint, HELLO and WELCOME with version, codec and capability negotiation, the authentication hook, PING and PONG, the idle timeout, the frame size limit, CLOSE in both directions and the session registry. Origin validation, rate limits and the REJECT of a server at capacity are not in yet.
 - [ ] Unary calls and notifications in both directions, deadlines, cancellation, structured errors\
-  Works today: unary calls and notifications in both directions, CANCEL, `max_calls` and structured errors with typed detail. Deadlines are not in yet.
+  Works today: unary calls and notifications in both directions, CANCEL, `max_calls`, structured errors with typed detail, and deadlines on the caller's side. The callee does not stop a handler at its deadline yet.
 - [ ] Typed contracts: manifest export, fingerprint, `cbor` and `json` codecs, compatibility checker\
   Works today: contract types mapped from Rust, manifest export, the fingerprint with its warn and strict policies, and the typed `cbor` and `json` codecs. The compatibility checker is not in yet.
 - [ ] Streaming calls: server stream, client stream, bidirectional, with flow control on WebSocket\
-  Works today: server-stream calls in the Rust server, with per-stream credit on WebSocket.
+  Works today: server-stream calls in the Rust server, with per-stream credit on WebSocket. Client streams, bidirectional streams and streaming in the TypeScript client are not in yet.
 - [ ] Targeting: sessions, users, groups, lifecycle hooks, slow-consumer handling
 - [ ] WebTransport over HTTP/3 with automatic WebSocket fallback
 - [ ] Datagrams and notification lanes
@@ -48,7 +48,8 @@ Implementations
 - [ ] Rust client
 - [ ] Multi-node deployment over NATS with JetStream
 - [ ] Metrics, tracing and OpenTelemetry
-- [ ] Public conformance suite for third-party implementations
+- [ ] Public conformance suite for third-party implementations\
+  Works today: the test vectors and scripts under `vectors/`, checked by the Rust and TypeScript test suites. Packaging them for third parties is not in yet.
 
 ## Non-goals
 
