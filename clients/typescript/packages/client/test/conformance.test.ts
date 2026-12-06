@@ -110,8 +110,8 @@ describe("server streams in client scripts", () => {
   const item = (n: number) => ({ expect: { stream: 2, type: 17, header: null, data: String(n) } });
   const uint = (value: bigint) => ({ kind: "uint", value });
 
-  async function settledOutcome(steps: Json[]): Promise<CallOutcome | undefined> {
-    const run = await runClientScript(script([hello, streams, call, item(1), ...steps]));
+  async function settledOutcome(steps: Json[], welcomed = streams): Promise<CallOutcome | undefined> {
+    const run = await runClientScript(script([hello, welcomed, call, item(1), ...steps]));
     let outcome: CallOutcome | undefined;
     void run.calls.get(2)?.then((settled) => (outcome = settled));
     await vi.advanceTimersByTimeAsync(0);
@@ -134,20 +134,34 @@ describe("server streams in client scripts", () => {
     }
   });
 
-  const endings: Record<string, Json[]> = {
-    "a server CLOSE": [
-      { expect: { stream: 0, type: 7, header: "{6: 7}", data: null } },
-      { expect_close: { code: "GOING_AWAY", within_ms: 1000 } },
-    ],
-    "a transport drop": [{ close_transport: {} }],
-    "the client's own close": [
-      { expect: { stream: 2, type: 19, header: null, data: "1" } },
-      { expect_close: { code: "PROTOCOL_ERROR", within_ms: 1000 } },
-    ],
+  const endings: Record<string, { steps: Json[]; welcomed?: Json }> = {
+    "a server CLOSE": {
+      steps: [
+        { expect: { stream: 0, type: 7, header: "{6: 7}", data: null } },
+        { expect_close: { code: "GOING_AWAY", within_ms: 1000 } },
+      ],
+    },
+    "a transport drop": { steps: [{ close_transport: {} }] },
+    "the client's own close": {
+      steps: [
+        { expect: { stream: 2, type: 19, header: null, data: "1" } },
+        { expect_close: { code: "PROTOCOL_ERROR", within_ms: 1000 } },
+      ],
+    },
+    "the client's API close": {
+      steps: [
+        { send: { stream: 0, type: 7, header: '{6: 0, 7: "bye"}', data: null } },
+        { expect_close: { code: "NORMAL", within_ms: 1000 } },
+      ],
+    },
+    "the idle timeout": {
+      steps: [{ expect_close: { code: "IDLE_TIMEOUT", within_ms: 400 } }],
+      welcomed: welcome(60000, 300, ["calls", "streams"]),
+    },
   };
-  for (const [name, ending] of Object.entries(endings)) {
+  for (const [name, { steps, welcomed }] of Object.entries(endings)) {
     it(`settle a server stream waiting after an item when the session ends by ${name}`, async () => {
-      const outcome = await settledOutcome(ending);
+      const outcome = await settledOutcome(steps, welcomed);
       expect(outcome?.ok).toBe(false);
       expect((outcome as { error: StatusError }).error.code).toBe(StatusCode.UNAVAILABLE);
     });
