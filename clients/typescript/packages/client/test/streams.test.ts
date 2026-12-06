@@ -1,0 +1,247 @@
+import { describe, expect, it } from "vitest";
+import { type Codec, type ContractType, DataError, encodeData, StatusCode, StatusError } from "../src/index.js";
+import { type FlowHost, Inflow, ItemQueue } from "../src/streams.js";
+
+function bytesOf(...values: number[]): Uint8Array {
+  return new Uint8Array(values);
+}
+
+describe("ItemQueue", () => {
+  it("gives the items back in order, each with its own length", () => {
+    const queue = new ItemQueue();
+    queue.push(bytesOf(1));
+    queue.push(bytesOf(2, 3));
+    queue.push(bytesOf(4, 5, 6));
+    expect(queue.length).toBe(3);
+    expect([...(queue.shift() ?? [])]).toEqual([1]);
+    expect([...(queue.shift() ?? [])]).toEqual([2, 3]);
+    expect([...(queue.shift() ?? [])]).toEqual([4, 5, 6]);
+    expect(queue.shift()).toBeUndefined();
+    expect(queue.length).toBe(0);
+  });
+
+  it("keeps every byte while it grows and reuses its space, whatever the mix of pushes and shifts", () => {
+    const queue = new ItemQueue();
+    const expected: number[][] = [];
+    let next = 0;
+    for (let round = 0; round < 2000; round++) {
+      const size = (round * 7) % 300;
+      const item = Array.from({ length: size + 1 }, () => next++ & 0xff);
+      queue.push(new Uint8Array(item));
+      expected.push(item);
+      if (round % 3 === 2) {
+        expect([...(queue.shift() ?? [])]).toEqual(expected.shift());
+        expect([...(queue.shift() ?? [])]).toEqual(expected.shift());
+      }
+    }
+    expect(queue.length).toBe(expected.length);
+    for (const item of expected) expect([...(queue.shift() ?? [])]).toEqual(item);
+    expect(queue.shift()).toBeUndefined();
+  });
+
+  it("copies what it is given, so a later change to the source does not reach the item", () => {
+    const queue = new ItemQueue();
+    const source = bytesOf(7, 8, 9);
+    queue.push(source.subarray(1));
+    source.fill(0);
+    expect([...(queue.shift() ?? [])]).toEqual([8, 9]);
+  });
+
+  it("drops every waiting item on clear and takes new ones after", () => {
+    const queue = new ItemQueue();
+    queue.push(bytesOf(1));
+    queue.push(bytesOf(2));
+    queue.clear();
+    expect([queue.length, queue.shift()]).toEqual([0, undefined]);
+    queue.push(bytesOf(3));
+    expect([...(queue.shift() ?? [])]).toEqual([3]);
+  });
+});
+
+interface TestHost extends FlowHost {
+  readonly grants: number[];
+  readonly undecodable: (cause: DataError) => StatusError;
+  readonly refused: DataError[];
+  stops: number;
+}
+
+function host(codec: Codec = "cbor"): TestHost {
+  const grants: number[] = [];
+  const refused: DataError[] = [];
+  const test: TestHost = {
+    codec,
+    grants,
+    refused,
+    stops: 0,
+    grant: (bytes) => grants.push(bytes),
+    undecodable: (cause) => {
+      refused.push(cause);
+      return new StatusError(StatusCode.INTERNAL, "an ITEM does not decode", { cause });
+    },
+    stop: () => {
+      test.stops++;
+    },
+  };
+  return test;
+}
+
+function data(type: ContractType, value: unknown): Uint8Array {
+  return encodeData(type, {}, value, "cbor");
+}
+
+function inflow(type: ContractType = "u32", flowHost: TestHost = host()): { flow: Inflow; host: TestHost } {
+  return { flow: new Inflow(flowHost, type, {}), host: flowHost };
+}
+
+async function rejection(promise: Promise<unknown>): Promise<unknown> {
+  return promise.then(
+    () => {
+      throw new Error("resolved");
+    },
+    (error: unknown) => error,
+  );
+}
+
+describe("Inflow", () => {
+  it("hands items out in order and grants one CREDIT per item pulled, none for those still waiting", async () => {
+    const { flow, host: h } = inflow("bytes");
+    const chunk = new Uint8Array(16 * 1024);
+    const sections = [1, 2, 3, 4].map((n) => data("bytes", chunk.fill(n)));
+    for (const section of sections) flow.item(section);
+    expect(h.grants).toEqual([]);
+    const first = await flow.next();
+    const second = await flow.next();
+    expect([first.done, (first.value as Uint8Array)[0], second.done, (second.value as Uint8Array)[0]]).toEqual([
+      false,
+      1,
+      false,
+      2,
+    ]);
+    expect(h.grants).toEqual([sections[0]?.length, sections[1]?.length]);
+  });
+
+  it("resolves a next() that waits once its item arrives, granting it then", async () => {
+    const { flow, host: h } = inflow();
+    const pending = flow.next();
+    expect(h.grants).toEqual([]);
+    flow.item(data("u32", 7));
+    await expect(pending).resolves.toEqual({ done: false, value: 7 });
+    expect(h.grants).toEqual([1]);
+  });
+
+  it("ends with done after the items before END, and stays done", async () => {
+    const { flow } = inflow();
+    flow.item(data("u32", 1));
+    flow.end();
+    flow.item(data("u32", 2));
+    await expect(flow.next()).resolves.toEqual({ done: false, value: 1 });
+    await expect(flow.next()).resolves.toEqual({ done: true, value: undefined });
+    await expect(flow.next()).resolves.toEqual({ done: true, value: undefined });
+  });
+
+  it("resolves every waiting next() with done at END", async () => {
+    const { flow } = inflow();
+    const waiting = [flow.next(), flow.next()];
+    flow.end();
+    await expect(Promise.all(waiting)).resolves.toEqual([
+      { done: true, value: undefined },
+      { done: true, value: undefined },
+    ]);
+  });
+
+  it("rejects with an ERROR's failure after the items before it, then is done", async () => {
+    const { flow } = inflow();
+    const failure = new StatusError(StatusCode.NOT_FOUND, "gone", { detail: "why" });
+    flow.item(data("u32", 1));
+    flow.error(failure);
+    await expect(flow.next()).resolves.toEqual({ done: false, value: 1 });
+    expect(await rejection(flow.next())).toBe(failure);
+    await expect(flow.next()).resolves.toEqual({ done: true, value: undefined });
+  });
+
+  it("rejects a local failure at once, dropping the items still waiting", async () => {
+    const { flow, host: h } = inflow();
+    const pending = flow.next();
+    const failure = new StatusError(StatusCode.DEADLINE_EXCEEDED, "late");
+    flow.fail(failure);
+    expect(await rejection(pending)).toBe(failure);
+    const other = inflow();
+    other.flow.item(data("u32", 1));
+    other.flow.fail(failure);
+    expect(await rejection(other.flow.next())).toBe(failure);
+    expect([h.grants, other.host.grants]).toEqual([[], []]);
+  });
+
+  it("rejects an undecodable item with the host's failure, grants nothing and takes nothing after", async () => {
+    const { flow, host: h } = inflow();
+    flow.item(data("u32", 1));
+    flow.item(data("string", "no"));
+    flow.item(data("u32", 3));
+    await expect(flow.next()).resolves.toEqual({ done: false, value: 1 });
+    const failure = await rejection(flow.next());
+    expect(failure).toBeInstanceOf(StatusError);
+    expect((failure as StatusError).cause).toBe(h.refused[0]);
+    expect(h.refused[0]).toBeInstanceOf(DataError);
+    flow.item(data("u32", 4));
+    await expect(flow.next()).resolves.toEqual({ done: true, value: undefined });
+    expect([h.grants, h.stops]).toEqual([[1], 0]);
+  });
+
+  it("delivers the items before an empty one, then fails without ever granting 0", async () => {
+    const { flow, host: h } = inflow();
+    flow.item(data("u32", 1));
+    flow.item(data("u32", 2));
+    flow.item(new Uint8Array());
+    flow.item(data("u32", 3));
+    await expect(flow.next()).resolves.toEqual({ done: false, value: 1 });
+    await expect(flow.next()).resolves.toEqual({ done: false, value: 2 });
+    const failure = await rejection(flow.next());
+    expect((failure as StatusError).code).toBe(StatusCode.INTERNAL);
+    expect(h.refused.map(({ reason }) => reason)).toEqual(["malformed"]);
+    expect(h.grants).toEqual([1, 1]);
+    await expect(flow.next()).resolves.toEqual({ done: true, value: undefined });
+  });
+
+  it("keeps a copy of each item, so a change to the received message does not reach it", async () => {
+    const { flow } = inflow("bytes");
+    const message = new Uint8Array([0xff, ...data("bytes", bytesOf(1, 2, 3))]);
+    flow.item(message.subarray(1));
+    message.fill(0);
+    const { value } = await flow.next();
+    expect([...(value as Uint8Array)]).toEqual([1, 2, 3]);
+  });
+
+  it("stops the call on return() while it is open, ending a waiting next(), and stays done", async () => {
+    const { flow, host: h } = inflow();
+    const pending = flow.next();
+    await expect(flow.return()).resolves.toEqual({ done: true, value: undefined });
+    await expect(pending).resolves.toEqual({ done: true, value: undefined });
+    await flow.return();
+    flow.item(data("u32", 1));
+    await expect(flow.next()).resolves.toEqual({ done: true, value: undefined });
+    expect([h.stops, h.grants]).toEqual([1, []]);
+  });
+
+  it("stops the call on throw() and rejects with what it was given", async () => {
+    const { flow, host: h } = inflow();
+    const reason = new Error("stop");
+    expect(await rejection(flow.throw(reason))).toBe(reason);
+    expect(h.stops).toBe(1);
+  });
+
+  it("does not stop the call on return() or throw() after END or a failure", async () => {
+    for (const close of [(f: Inflow) => f.end(), (f: Inflow) => f.error(new StatusError(StatusCode.ABORTED, "x"))]) {
+      const { flow, host: h } = inflow();
+      close(flow);
+      await flow.return();
+      await rejection(flow.throw(new Error("late")));
+      expect(h.stops).toBe(0);
+    }
+  });
+
+  it("reads items with the host's codec", async () => {
+    const { flow } = inflow("u32", host("json"));
+    flow.item(new TextEncoder().encode("12"));
+    await expect(flow.next()).resolves.toEqual({ done: false, value: 12 });
+  });
+});
