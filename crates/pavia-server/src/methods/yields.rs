@@ -36,8 +36,11 @@ impl Yields {
 
   /// Sends `item` as the call's next ITEM, encoded in the session codec (§8.3, §12.3). It returns
   /// once the session has queued the ITEM for the client, or refused it; one item is in flight at a
-  /// time, so the next waits for this one. It waits for a slot in the session's item queue before it
-  /// encodes, so a sink whose call or session is gone answers [`ItemRefused::Closed`] whatever
+  /// time, so the next waits for this one. While the client's credit on the call does not cover the
+  /// ITEM, it waits for a CREDIT that does (§6.4), with no time limit of its own: a stalled call is
+  /// bounded only by a deadline (#52, #91), so a handler should not hold pooled resources (a
+  /// database connection, a lock) across it. It waits for a slot in the session's item queue before
+  /// it encodes, so a sink whose call or session is gone answers [`ItemRefused::Closed`] whatever
   /// `item` holds. A session that ends before it answers, even while `item` is being encoded, also
   /// answers [`ItemRefused::Closed`]; an answer the session already gave is never lost to it.
   ///
@@ -50,6 +53,8 @@ impl Yields {
   /// - [`ItemError::Refused`] with [`ItemRefused::Closed`] when the call takes no more items: it
   ///   was cancelled or has ended, or its session has.
   ///
+  /// It never returns [`ItemRefused::NoCredit`]: an ITEM short of credit waits instead.
+  ///
   /// Nothing is sent in any of these cases, and the handler may go on: `?` turns the first two
   /// into an unexpected error, which ends the call INTERNAL, and the last into
   /// [`HandlerError::Closed`].
@@ -57,7 +62,8 @@ impl Yields {
   /// # Cancel safety
   ///
   /// Dropping the future before it completes leaves the item either queued for the client or not
-  /// sent at all; the caller cannot tell which.
+  /// sent at all; the caller cannot tell which. An item still waiting for credit when the future is
+  /// dropped is never sent.
   pub async fn send(&mut self, item: Value) -> Result<(), ItemError> {
     let Some((stream, session)) = &self.call else {
       return Err(ItemError::Refused(ItemRefused::Closed));
