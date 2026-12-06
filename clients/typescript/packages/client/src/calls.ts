@@ -274,7 +274,8 @@ export class Calls {
    * RangeError for a `deadline` that is not a positive number of milliseconds up to 2^53 - 1.
    * What application code throws while the call is set up (a getter of `args` or `options`, or a
    * method of `options.signal`) rejects the call; the CALL is withdrawn unsent, or cancelled when
-   * that code already made it leave.
+   * that code already made it leave. Code that already ended the call there (an abort, a closed
+   * session) leaves it with that outcome instead.
    */
   call(signature: CallSignature, args: readonly unknown[], options: CallOptions = {}): Promise<unknown> {
     const start = this.host.now();
@@ -295,10 +296,11 @@ export class Calls {
    * sending nothing, as a CALL of this shape would end the session (spec 7.10).
    * What application code throws while the first `next()` sets the call up (a getter of `args` or
    * `options`, or a method of `options.signal`) rejects that `next()`; the CALL is withdrawn unsent,
-   * or cancelled when that code already made it leave. An ITEM that does not decode rejects with
-   * INTERNAL and sends CANCEL (spec 8.10). Leaving the loop (`break`, `return`, a throw in its body)
-   * or calling `return()` or `throw()` sends CANCEL while the call is open. The iterable is single
-   * use: every `[Symbol.asyncIterator]()` returns the same iterator.
+   * or cancelled when that code already made it leave. Code that already ended the call there (an
+   * abort, a closed session) leaves it with that outcome instead. An ITEM that does not decode
+   * rejects with INTERNAL and sends CANCEL (spec 8.10). Leaving the loop (`break`, `return`, a
+   * throw in its body) or calling `return()` or `throw()` sends CANCEL while the call is open. The
+   * iterable is single use: every `[Symbol.asyncIterator]()` returns the same iterator.
    */
   serverStream(
     signature: ServerStreamSignature,
@@ -363,7 +365,9 @@ export class Calls {
 
   /**
    * Sets up a call of `shape` started at `start` and records it with `answer`, handing its entry to
-   * `opened` before its CALL can leave; or returns why it was refused, sending nothing.
+   * `opened` before its CALL can leave; or returns why it was refused, sending nothing. What the
+   * signal's `addEventListener` throws is rethrown after the call is withdrawn or cancelled, unless
+   * that code already ended the call (an abort, a closed session): the call keeps that outcome.
    */
   private start(
     signature: CallSignature | ServerStreamSignature,
@@ -422,7 +426,8 @@ export class Calls {
       signal?.addEventListener("abort", entry.onAbort, { once: true });
       if (signal?.aborted) entry.onAbort();
     } catch (error) {
-      if (!entry.settled) this.abandon(entry);
+      if (entry.settled) return undefined;
+      this.abandon(entry);
       throw error;
     }
     return undefined;

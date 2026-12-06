@@ -232,7 +232,8 @@ export class Connection extends EventTarget {
    * the call (CANCELLED; the CALL is dropped and no CANCEL sent), or a {@link close} from that
    * listener (UNAVAILABLE). What application code throws while the call is set up (a getter of
    * `args` or `options`, or a method of `options.signal`) rejects the call; the CALL is withdrawn
-   * unsent, or cancelled when that code already made it leave.
+   * unsent, or cancelled when that code already made it leave. Code that already ended the call
+   * there (an abort, a closed session) leaves it with that outcome instead.
    */
   call<R = unknown>(signature: CallSignature, args: readonly unknown[], options?: CallOptions): Promise<R> {
     const pending = this.calls.call(signature, args, options);
@@ -254,9 +255,10 @@ export class Connection extends EventTarget {
    * when WELCOME did not grant `streams`, so connect with `caps: ["streams"]` to stream
    * (spec 7.10). What application code throws while the first `next()` sets the call up (a getter
    * of `args` or `options`, or a method of `options.signal`) rejects that `next()`; the CALL is
-   * withdrawn unsent, or cancelled when that code already made it leave. Leaving a `for await` loop
-   * early (`break`, `return`, a throw in its body), or `return()` or `throw()` on the iterator,
-   * sends CANCEL while the call is open. The iterable is single use.
+   * withdrawn unsent, or cancelled when that code already made it leave. Code that already ended
+   * the call there (an abort, a closed session) leaves it with that outcome instead. Leaving a
+   * `for await` loop early (`break`, `return`, a throw in its body), or `return()` or `throw()` on
+   * the iterator, sends CANCEL while the call is open. The iterable is single use.
    */
   serverStream<Y = unknown>(
     signature: ServerStreamSignature,

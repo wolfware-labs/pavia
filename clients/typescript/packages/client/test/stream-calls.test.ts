@@ -604,6 +604,24 @@ describe("user code that a server stream's first next() runs", () => {
         expect(reads).toBe(1);
       });
     }
+
+    it(`${route.name}: keeps CANCELLED with nx when addEventListener aborts the signal and then throws`, async () => {
+      const { connection, ws } = await oneCall();
+      const controller = new AbortController();
+      const signal = controller.signal;
+      Object.defineProperty(signal, "addEventListener", {
+        value: (...args: Parameters<AbortSignal["addEventListener"]>) => {
+          EventTarget.prototype.addEventListener.apply(signal, args);
+          controller.abort();
+          throw new Error("user code");
+        },
+      });
+      const items = iterate(route.open(connection, route.arg, { signal }));
+      const cancelled = await failure(items.next());
+      expect([cancelled.code, cancelled.nx]).toEqual([StatusCode.CANCELLED, true]);
+      await expect(items.next()).resolves.toEqual({ done: true, value: undefined });
+      await expectNothingSentAndSlotFree(connection, ws, route);
+    });
   }
 });
 

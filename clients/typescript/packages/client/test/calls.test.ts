@@ -622,6 +622,22 @@ describe("calls and their streams", () => {
     },
   );
 
+  it("keeps CANCELLED with nx when the signal's addEventListener aborts it and then throws", async () => {
+    const { calls, handles, withdrawn, sentOn } = host(1n);
+    const controller = new AbortController();
+    const signal = controller.signal;
+    Object.defineProperty(signal, "addEventListener", {
+      value: (...args: Parameters<AbortSignal["addEventListener"]>) => {
+        EventTarget.prototype.addEventListener.apply(signal, args);
+        controller.abort();
+        throw new Error("user code");
+      },
+    });
+    const cancelled = await failure(calls.call(PING, [], { signal }));
+    expect([cancelled.code, cancelled.nx]).toEqual([StatusCode.CANCELLED, true]);
+    expect([withdrawn.length, withdrawn[0] === handles[0], sentOn]).toEqual([1, true, []]);
+  });
+
   it(
     "sends CANCEL when the signal's addEventListener made the CALL leave and then threw, and holds its place to ERROR",
     async () => {
