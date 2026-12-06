@@ -568,9 +568,9 @@ impl Session {
   /// - [`ItemRefused::TooLarge`] when the ITEM is above the client's `max_frame` or the default
   ///   header limit (§5.2, §6.4); the call stays open.
   /// - [`ItemRefused::NoCredit`] when its data section is more than the credit the client has left
-  ///   on the call (§6.4); [`Output::Unblocked`] comes once a CREDIT covers it, and the call stays
-  ///   open. Only an ITEM that passed the two checks above waits, so one above `max_frame` never
-  ///   does.
+  ///   on the call (§6.4); [`Output::Unblocked`] comes once a CREDIT covers it, unless another ITEM
+  ///   is sent on the call first, and the call stays open. Only an ITEM that passed the two checks
+  ///   above waits, so one above `max_frame` never does.
   ///
   /// Nothing is sent in any case.
   pub fn send_item(&mut self, stream: u64, data: Bytes, now: Instant) -> Result<(), ItemRefused> {
