@@ -19,14 +19,18 @@ The wire format is binary CBOR framed so that routers and backplanes can read en
 
 ## Features
 
-Checked items are implemented and covered by the conformance suite; the rest is planned, in roadmap order.
+Checked items are implemented and covered by the conformance suite; the rest is planned, in roadmap order. Where part of an item already works on `main`, the line under it says which part.
 
 Protocol
 
-- [ ] Session over WebSocket: handshake, capabilities, heartbeat, close codes, rate limits
-- [ ] Unary calls and notifications in both directions, deadlines, cancellation, structured errors
-- [ ] Typed contracts: manifest export, fingerprint, `cbor` and `json` codecs, compatibility checker
-- [ ] Streaming calls: server stream, client stream, bidirectional, with flow control on WebSocket
+- [ ] Session over WebSocket: handshake, capabilities, heartbeat, close codes, rate limits\
+  Works today: the `pavia.1` endpoint, HELLO and WELCOME with version, codec and capability negotiation, the authentication hook, PING and PONG, the idle timeout, the frame size limit, CLOSE in both directions and the session registry. Rate limits are not in yet.
+- [ ] Unary calls and notifications in both directions, deadlines, cancellation, structured errors\
+  Works today: unary calls and notifications in both directions, CANCEL, `max_calls` and structured errors with typed detail. Deadlines are not in yet.
+- [ ] Typed contracts: manifest export, fingerprint, `cbor` and `json` codecs, compatibility checker\
+  Works today: contract types mapped from Rust, manifest export, the fingerprint with its warn and strict policies, and the typed `cbor` and `json` codecs. The compatibility checker is not in yet.
+- [ ] Streaming calls: server stream, client stream, bidirectional, with flow control on WebSocket\
+  Works today: server-stream calls in the Rust server, with per-stream credit on WebSocket.
 - [ ] Targeting: sessions, users, groups, lifecycle hooks, slow-consumer handling
 - [ ] WebTransport over HTTP/3 with automatic WebSocket fallback
 - [ ] Datagrams and notification lanes
@@ -37,8 +41,10 @@ Protocol
 
 Implementations
 
-- [ ] Rust server with an axum adapter
-- [ ] TypeScript client generated from the manifest, tested in Chromium, Firefox and WebKit
+- [ ] Rust server with an axum adapter\
+  Works today: `pavia-server` with its own WebSocket endpoint. The axum adapter is not in yet.
+- [ ] TypeScript client generated from the manifest, tested in Chromium, Firefox and WebKit\
+  Works today: `pavia codegen ts` and the `@pavia/client` runtime for unary calls, notifications and server-initiated calls, tested in Node against the Rust server. Browser tests are not in yet.
 - [ ] Rust client
 - [ ] Multi-node deployment over NATS with JetStream
 - [ ] Metrics, tracing and OpenTelemetry
