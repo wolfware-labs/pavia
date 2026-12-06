@@ -1,8 +1,9 @@
 import { decode, encode, same } from "@pavia/vectors/cbor";
 import { type Diag, hexToBytes, parse, patternCount, refs } from "@pavia/vectors/diag";
-import { straySends } from "@pavia/vectors/scripts";
+import { strayCredits, straySends } from "@pavia/vectors/scripts";
 import { vi } from "vitest";
 import {
+  type CallOptions,
   type CallSignature,
   CloseCode,
   type Codec,
@@ -17,13 +18,14 @@ import {
   Handlers,
   Key,
   type RawFrame,
+  type ServerStreamSignature,
   SUBPROTOCOL,
   type WebSocketLike,
   type WsFrame,
 } from "../src/index.js";
 import { arrayBufferOf, files, type Json, value } from "./support.js";
 
-const { HELLO, PING, PONG, CLOSE, CALL, CANCEL } = FrameType;
+const { HELLO, PING, PONG, CLOSE, CALL, CANCEL, CREDIT } = FrameType;
 const HEARTBEATS = new Set<number>([PING, PONG]);
 const SEND_WITHIN = 5000;
 const ABNORMAL_CLOSURE = 1006;
@@ -44,7 +46,10 @@ export function clientCases(): ClientCase[] {
     );
 }
 
-/** How a call a script made settled: its value and trailers, or its error. */
+/**
+ * How a call a script made settled: its value and trailers, or its error. A server stream's value is
+ * the list of the items its loop took.
+ */
 export type CallOutcome =
   | { readonly ok: true; readonly value: unknown; readonly trailers: unknown }
   | { readonly ok: false; readonly error: unknown };
@@ -70,6 +75,30 @@ interface Started {
   readonly outcome: Promise<CallOutcome>;
   readonly abort: AbortController;
   readonly deadline: boolean;
+  /** A server stream's loop, between the items it takes. */
+  readonly gate?: Gate | undefined;
+}
+
+/**
+ * Where a server stream's loop waits after each item it took: released to take the next one, or to
+ * leave with `break`.
+ */
+class Gate {
+  private waiting: ((next: boolean) => void) | undefined;
+
+  wait(): Promise<boolean> {
+    return new Promise((resolve) => {
+      this.waiting = resolve;
+    });
+  }
+
+  /** Lets the waiting loop take its next item, or `break` when `next` is false; false when no loop waits. */
+  release(next: boolean): boolean {
+    const waiting = this.waiting;
+    this.waiting = undefined;
+    waiting?.(next);
+    return waiting !== undefined;
+  }
 }
 
 interface Script {
@@ -157,13 +186,18 @@ export async function runClientScript(c: Json, hooks: RunHooks = {}): Promise<Ru
   return { connection, warnings, calls, handled };
 }
 
-/** Throws at the first `send` of the script that {@link straySends} refuses. */
+/** Throws at the first `send` of the script that {@link straySends} or {@link strayCredits} refuses. */
 function refuseUnansweredSends(steps: readonly Json[], id: string): void {
-  const [index] = straySends(steps);
-  if (index === undefined) return;
-  const send = Object.values(steps[index] as Json)[0] as Json;
-  const stream = String(send["stream"]);
-  throw new Error(`${id}: step ${index + 1}: a send on server stream ${stream} answers a CALL expected before it`);
+  const streamOf = (index: number) => String((Object.values(steps[index] as Json)[0] as Json)["stream"]);
+  const [stray] = straySends(steps);
+  if (stray !== undefined) {
+    const stream = streamOf(stray);
+    throw new Error(`${id}: step ${stray + 1}: a send on server stream ${stream} answers a CALL expected before it`);
+  }
+  const [credit] = strayCredits(steps);
+  if (credit === undefined) return;
+  const stream = streamOf(credit);
+  throw new Error(`${id}: step ${credit + 1}: a CREDIT send follows a server-stream CALL send on stream ${stream}`);
 }
 
 type ScriptOptions = "discloseInternalErrors" | "maxPendingNotifications" | "maxPendingNotifyBytes";
@@ -278,9 +312,15 @@ function ask(frame: FrameSpec, script: Script): Problem {
       return askToClose(frame, script.connection());
     case CALL:
       return askToCall(frame, script);
+    case CREDIT: {
+      const gate = script.calls.get(frame.stream)?.gate;
+      if (gate !== undefined && !script.server.socket().has(frame.stream, CREDIT)) gate.release(true);
+      return undefined;
+    }
     case CANCEL: {
       const started = script.calls.get(frame.stream);
       if (started === undefined) return `a CANCEL send needs a call on stream ${frame.stream}`;
+      if (started.gate?.release(false)) return undefined;
       if (!started.deadline) started.abort.abort();
       return undefined;
     }
@@ -289,21 +329,48 @@ function ask(frame: FrameSpec, script: Script): Problem {
   }
 }
 
-function askToCall(frame: FrameSpec, script: Script): Problem {
-  const connection = script.connection();
-  if (connection === undefined) return "a CALL send needs an established session";
+/** What a CALL send asks the client to call, read from its frame. */
+interface CallRequest {
+  readonly method: string;
+  readonly shape: bigint;
+  readonly args: readonly unknown[];
+  readonly params: ContractType[];
+  readonly deadline: number | undefined;
+  readonly meta: Map<string, string | Uint8Array> | undefined;
+}
+
+function callRequest(frame: FrameSpec): CallRequest | string {
   const method = entry(frame.header, Key.METHOD);
+  const shape = entry(frame.header, Key.SHAPE);
   const deadline = entry(frame.header, Key.DEADLINE);
   const meta = entry(frame.header, Key.META);
   const args = argumentsOf(frame.data, frame.codec);
   if (method?.kind !== "text") return "a CALL send needs a concrete method (key 2)";
+  if (shape !== undefined && shape.kind !== "uint") return "a CALL send's shape (key 5) is not a uint";
   if (deadline !== undefined && deadline.kind !== "uint") return "a CALL send's deadline (key 4) is not a uint";
   if (args?.kind !== "array") return "a CALL send's data is not an argument array";
   const metaInput = scriptMeta(meta);
   if (typeof metaInput === "string") return metaInput;
-  const signature: CallSignature = {
+  return {
     method: method.value,
+    shape: shape?.value ?? 0n,
+    args: args.items.map(value),
     params: args.items.map(() => "any"),
+    deadline: deadline === undefined ? undefined : Number(deadline.value),
+    meta: metaInput,
+  };
+}
+
+function askToCall(frame: FrameSpec, script: Script): Problem {
+  const connection = script.connection();
+  if (connection === undefined) return "a CALL send needs an established session";
+  const request = callRequest(frame);
+  if (typeof request === "string") return request;
+  if (request.shape === 1n) return askToStream(frame.stream, request, connection, script);
+  if (request.shape !== 0n) return `shape ${request.shape}: the runner drives CALL sends of shapes 0 and 1`;
+  const signature: CallSignature = {
+    method: request.method,
+    params: request.params,
     returns: "any",
     error: "any",
     types: {},
@@ -311,18 +378,53 @@ function askToCall(frame: FrameSpec, script: Script): Problem {
   const abort = new AbortController();
   let trailers: unknown;
   const outcome = connection
-    .call(signature, args.items.map(value), {
-      signal: abort.signal,
-      ...(deadline === undefined ? {} : { deadline: Number(deadline.value) }),
-      ...(metaInput === undefined ? {} : { meta: metaInput }),
-      onTrailers: (received) => (trailers = received),
-    })
+    .call(signature, request.args, { ...callOptions(request, abort), onTrailers: (received) => (trailers = received) })
     .then(
       (result): CallOutcome => ({ ok: true, value: result, trailers }),
       (error: unknown): CallOutcome => ({ ok: false, error }),
     );
-  script.calls.set(frame.stream, { outcome, abort, deadline: deadline !== undefined });
+  script.calls.set(frame.stream, { outcome, abort, deadline: request.deadline !== undefined });
   return undefined;
+}
+
+/**
+ * Calls a server-stream method in a `for await` loop, which takes the first item at once and waits
+ * at a {@link Gate} after each one: a later CREDIT send lets it take the next, a CANCEL send makes it
+ * leave with `break`.
+ */
+function askToStream(stream: number, request: CallRequest, connection: Connection, script: Script): Problem {
+  const signature: ServerStreamSignature = {
+    method: request.method,
+    params: request.params,
+    yields: "any",
+    error: "any",
+    types: {},
+  };
+  const abort = new AbortController();
+  const gate = new Gate();
+  let trailers: unknown;
+  const items: unknown[] = [];
+  const options = { ...callOptions(request, abort), onTrailers: (received: unknown) => (trailers = received) };
+  const outcome = (async () => {
+    for await (const item of connection.serverStream(signature, request.args, options)) {
+      items.push(item);
+      if (!(await gate.wait())) break;
+    }
+    return items;
+  })().then(
+    (taken): CallOutcome => ({ ok: true, value: taken, trailers }),
+    (error: unknown): CallOutcome => ({ ok: false, error }),
+  );
+  script.calls.set(stream, { outcome, abort, deadline: request.deadline !== undefined, gate });
+  return undefined;
+}
+
+function callOptions(request: CallRequest, abort: AbortController): CallOptions {
+  return {
+    signal: abort.signal,
+    ...(request.deadline === undefined ? {} : { deadline: request.deadline }),
+    ...(request.meta === undefined ? {} : { meta: request.meta }),
+  };
 }
 
 function argumentsOf(data: Data, codec: Codec): Diag | undefined {
@@ -364,9 +466,11 @@ function helloOptions(header: Diag | undefined): Pick<ConnectOptions, "codecs" |
   const contract = entry(header, Key.CONTRACT);
   const maxCalls = entry(entry(header, Key.LIMITS), Key.MAX_CALLS);
   const maxFrame = entry(entry(header, Key.LIMITS), Key.MAX_FRAME);
+  const window = entry(entry(header, Key.LIMITS), Key.WINDOW);
   const limits = {
     ...(maxCalls?.kind === "uint" ? { maxCalls: maxCalls.value } : {}),
     ...(maxFrame?.kind === "uint" ? { maxFrame: maxFrame.value } : {}),
+    ...(window?.kind === "uint" ? { window: window.value } : {}),
   };
   return {
     ...(Object.keys(limits).length === 0 ? {} : { limits }),

@@ -205,6 +205,24 @@
       ]
     },
     {
+      "id": "client-server-stream-break",
+      "spec": ["8.2", "8.3", "8.5", "6.4"],
+      "note": "The client calls a server-stream method, takes the first ITEM and grants its 1 data byte back with CREDIT, then leaves its loop with break: it sends CANCEL, ignores the next ITEM, and frees the stream at the server's terminal ERROR CANCELLED.",
+      "binding": "ws",
+      "codec": "cbor",
+      "steps": [
+        {"send": {"stream": 0, "type": 1, "name": "HELLO", "header": "{14: [1], 16: [\"cbor\"], 18: [\"calls\", \"streams\"], ...}", "data": null}},
+        {"expect": {"stream": 0, "type": 2, "name": "WELCOME", "header": "{15: 1, 17: \"cbor\", 18: [\"calls\", \"streams\"], 19: \"s_test\", 21: {40: 262144, 48: 100, 49: 1048576, 50: 256, 51: 1100}, 22: 15000, 23: 45000}", "data": null}},
+        {"send": {"stream": 2, "type": 16, "name": "CALL", "header": "{2: \"peer/count\", 5: 1}", "data": "[3]"}},
+        {"expect": {"stream": 2, "type": 17, "name": "ITEM", "header": null, "data": "1"}},
+        {"send": {"stream": 2, "type": 22, "name": "CREDIT", "header": "{25: 1}", "data": null}},
+        {"send": {"stream": 2, "type": 21, "name": "CANCEL", "header": null, "data": null}},
+        {"expect": {"stream": 2, "type": 17, "name": "ITEM", "header": null, "data": "2"}},
+        {"expect": {"stream": 2, "type": 20, "name": "ERROR", "header": "{6: 1, 7: \"cancelled\"}", "data": null}},
+        {"expect_nothing_within": {"ms": 100}}
+      ]
+    },
+    {
       "id": "client-server-call-result",
       "spec": ["8.8", "8.2", "8.4"],
       "note": "The server calls the client method chat/confirm on stream 1; the registered handler returns true and the client answers RESULT true on stream 1.",
