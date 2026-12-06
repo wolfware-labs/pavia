@@ -182,6 +182,28 @@ describe("serverStream", () => {
     await expect(refused.next()).resolves.toEqual({ done: true, value: undefined });
   });
 
+  it("refuses for missing streams after the abort, deadline, meta and args checks, before max_calls", async () => {
+    const { connection, ws } = await establishedQuietly({ limits: { ...welcome().limits, maxCalls: 1n } });
+    const first = async (stream: AsyncIterable<unknown>) => failure(iterate(stream).next());
+    const aborted = await first(connection.serverStream(COUNT, [1], { signal: AbortSignal.abort() }));
+    const late = iterate(connection.serverStream(COUNT, [1], { deadline: 0 }));
+    await expect(late.next()).rejects.toBeInstanceOf(RangeError);
+    const badMeta = await first(connection.serverStream(COUNT, [1], { meta: { A: "x" } }));
+    const badArgs = await first(connection.serverStream(COUNT, ["x"]));
+    connection.call({ ...COUNT, returns: "u32" }, [1]).catch(() => {});
+    const busy = await first(connection.serverStream(COUNT, [1]));
+    expect([aborted, badMeta, badArgs, busy].map(({ code, nx }) => [code, nx])).toEqual([
+      [StatusCode.CANCELLED, true],
+      [StatusCode.INVALID_ARGUMENT, true],
+      [StatusCode.INVALID_ARGUMENT, true],
+      [StatusCode.FAILED_PRECONDITION, true],
+    ]);
+    expect(streamFrames(ws).map(({ frame }) => frame.type)).toEqual(["CALL"]);
+    ws.drop(1006);
+    await vi.advanceTimersByTimeAsync(0);
+    expect((await first(connection.serverStream(COUNT, [1]))).code).toBe(StatusCode.UNAVAILABLE);
+  });
+
   it("rejects the first next() with a RangeError for a deadline that is not a positive number", async () => {
     const { connection } = await establishedStreaming();
     const items = iterate(connection.serverStream(COUNT, [1], { deadline: 0 }));

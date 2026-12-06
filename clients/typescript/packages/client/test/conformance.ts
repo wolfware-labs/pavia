@@ -81,8 +81,9 @@ interface Started {
 
 /**
  * Where a server stream's loop waits after each item it took: released to take the next one, or to
- * leave with `break`. Once the call's END or ERROR reached the client the gate stays open, so the
- * loop takes the items left and reaches that terminal frame with no CREDIT send to release it.
+ * leave with `break`. Once the call's END or ERROR reached the client, or the session ended however
+ * it ended, the gate stays open, so the loop takes the items left and reaches the terminal frame or
+ * the session's end with no CREDIT send to release it.
  */
 class Gate {
   private waiting: ((next: boolean) => void) | undefined;
@@ -95,7 +96,7 @@ class Gate {
     });
   }
 
-  /** Releases the waiting loop and every later wait, as the call's terminal frame arrived. */
+  /** Releases the waiting loop and every later wait, as the call or the session ended. */
   open(): void {
     this.opened = true;
     this.release(true);
@@ -161,6 +162,7 @@ export async function runClientScript(c: Json, hooks: RunHooks = {}): Promise<Ru
   const warnings: string[] = [];
   let connection: Connection | undefined;
   let failure: Error | undefined;
+  const calls = new Map<number, Started>();
   const options: ConnectOptions = {
     ...helloOptions(hello.frame.header),
     ...(handlers === undefined ? {} : { handlers }),
@@ -172,6 +174,9 @@ export async function runClientScript(c: Json, hooks: RunHooks = {}): Promise<Ru
   connect("ws://127.0.0.1/rt", options).then(
     (established) => {
       connection = established;
+      established.addEventListener("close", () => {
+        for (const started of calls.values()) started.gate?.open();
+      });
       hooks.onConnection?.(established);
     },
     (error: unknown) => {
@@ -181,7 +186,7 @@ export async function runClientScript(c: Json, hooks: RunHooks = {}): Promise<Ru
   server.socket().open(SUBPROTOCOL);
   await settle();
   let explained = false;
-  const script: Script = { server, connection: () => connection, calls: new Map() };
+  const script: Script = { server, connection: () => connection, calls };
   for (const [index, step] of steps.entries()) {
     const where = `${id}: step ${index + 1} (${step.verb})`;
     const problem = await play(step, script);
@@ -191,8 +196,8 @@ export async function runClientScript(c: Json, hooks: RunHooks = {}): Promise<Ru
   if (failure !== undefined && !explained) {
     throw new Error(`${id}: connect() failed and no step expects it: ${failure.message}`);
   }
-  const calls = new Map([...script.calls].map(([stream, started]) => [stream, started.outcome]));
-  return { connection, warnings, calls, handled };
+  const outcomes = new Map([...calls].map(([stream, started]) => [stream, started.outcome]));
+  return { connection, warnings, calls: outcomes, handled };
 }
 
 /** Throws at the first `send` of the script that {@link straySends} or {@link strayCredits} refuses. */
