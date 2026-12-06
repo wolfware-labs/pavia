@@ -534,6 +534,19 @@ describe("user code that a server stream's first next() runs", () => {
         await expectNothingSentAndSlotFree(connection, ws, route);
       });
 
+      it(
+        `${route.name}: rejects the first next() UNAVAILABLE with nx when ${hook.name} closes the connection, and is done`,
+        async () => {
+          const { connection, ws } = await oneCall();
+          const { arg, options } = hook.setUp(route, new AbortController().signal, () => void connection.close());
+          const items = iterate(route.open(connection, arg, options));
+          const closed = await failure(items.next());
+          expect([closed.code, closed.nx]).toEqual([StatusCode.UNAVAILABLE, true]);
+          await expect(items.next()).resolves.toEqual({ done: true, value: undefined });
+          expect(streamFrames(ws)).toEqual([]);
+        },
+      );
+
       if (!hook.option) continue;
       it(`${route.name}: reads ${hook.name} once, through the stream's END`, async () => {
         const { connection, ws } = await establishedQuietly();
