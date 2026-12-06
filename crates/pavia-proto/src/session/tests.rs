@@ -2809,6 +2809,27 @@ fn refuses_an_item_above_max_frame_as_too_large_even_with_no_credit_left() {
   assert_eq!(send_item(&mut session, 2, &vec![0; 65_535]), Ok(()));
 }
 
+#[test]
+fn spends_no_credit_on_an_item_above_max_frame_while_the_credit_covers_it() {
+  let mut session = welcomed_for_streams_within(256 * 1024, 65_536);
+  streaming(&mut session, 2);
+  assert_eq!(
+    send_item(&mut session, 2, &vec![0; 65_536]),
+    Err(ItemRefused::TooLarge {
+      length: 65_537,
+      limit: 65_536
+    })
+  );
+  for item in 0..4 {
+    assert_eq!(send_item(&mut session, 2, &vec![0; 65_535]), Ok(()), "item {item}");
+  }
+  assert_eq!(send_item(&mut session, 2, &[0; 4]), Ok(()));
+  assert_eq!(
+    send_item(&mut session, 2, &[0x01]),
+    Err(ItemRefused::NoCredit { length: 1, limit: 0 })
+  );
+}
+
 fn welcomed_for_client_streams_within(window: u64, max_frame: u64) -> Session {
   let config = Config {
     window,
@@ -2891,6 +2912,16 @@ fn accepts_the_largest_framable_item_on_a_fresh_stream() {
   session.feed(Input::Message(message(&[(2, yielded(&vec![0; 131_071]))])));
   assert_eq!(drain(&mut session), []);
   assert!(!session.is_ended());
+}
+
+#[test]
+fn closes_when_a_fresh_stream_passes_the_largest_framable_data_section_by_one_byte() {
+  let mut session = welcomed_for_client_streams_within(65_536, 131_072);
+  client_streaming(&mut session, 2);
+  session.feed(Input::Message(message(&[(2, yielded(&[0x01]))])));
+  assert_eq!(drain(&mut session), []);
+  session.feed(Input::Message(message(&[(2, yielded(&vec![0; 131_071]))])));
+  assert!(ended_with(&mut session, CloseCode::ProtocolError));
 }
 
 #[test]
