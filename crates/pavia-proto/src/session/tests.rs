@@ -2736,6 +2736,26 @@ fn does_not_unblock_a_refused_item_once_a_smaller_one_was_sent_instead() {
 }
 
 #[test]
+fn does_not_unblock_a_refused_item_once_an_empty_one_was_sent_instead() {
+  let mut session = welcomed_for_streams_within(65_536, 65_536);
+  streaming(&mut session, 2);
+  assert_eq!(send_item(&mut session, 2, &vec![0; 65_535]), Ok(()));
+  assert_eq!(
+    send_item(&mut session, 2, &[0; SIXTEEN_KIB]),
+    Err(ItemRefused::NoCredit {
+      length: 16_384,
+      limit: 1
+    })
+  );
+  assert_eq!(send_item(&mut session, 2, &[]), Ok(()));
+  assert_eq!(item_lengths(&mut session), [(2, 65_535), (2, 0)]);
+  session.feed(credit(2, 16_384));
+  assert_eq!(drain(&mut session), []);
+  assert_eq!(send_item(&mut session, 2, &[0; SIXTEEN_KIB]), Ok(()));
+  assert!(!session.is_ended());
+}
+
+#[test]
 fn starts_a_stream_at_the_largest_framable_item_when_hello_sets_no_limits() {
   let mut session = welcomed_for_streams(None);
   streaming(&mut session, 2);

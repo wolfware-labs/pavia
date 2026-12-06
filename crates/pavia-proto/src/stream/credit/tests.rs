@@ -56,6 +56,15 @@ fn forgets_the_blocked_item_once_a_smaller_item_is_spent() {
 }
 
 #[test]
+fn forgets_the_blocked_item_once_an_empty_item_is_spent() {
+  let mut window = SendWindow::new(64 * KIB);
+  window.spend(64 * KIB);
+  window.block(16 * KIB);
+  window.spend(0);
+  assert!(matches!(window.grant(16 * KIB), Ok(false)));
+}
+
+#[test]
 fn reports_no_crossing_when_nothing_is_blocked() {
   let mut window = SendWindow::new(64 * KIB);
   assert!(matches!(window.grant(1), Ok(false)));
