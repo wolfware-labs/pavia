@@ -2633,3 +2633,136 @@ fn sends_an_item_and_end_as_the_call_frame_vectors() {
     [Output::Transmit(vector("item-ws")), Output::Transmit(vector("end-ws"))]
   );
 }
+
+const SIXTEEN_KIB: usize = 16 * 1024;
+
+fn welcomed_for_streams_within(window: u64, max_frame: u64) -> Session {
+  welcomed_by(Hello {
+    caps: Some(vec!["streams".into()]),
+    limits: Some(Limits {
+      max_frame: Some(max_frame),
+      window: Some(window),
+      ..Limits::default()
+    }),
+    ..hello()
+  })
+}
+
+fn credit(stream: u64, credit: u64) -> Input {
+  Input::Message(message(&[(stream, Frame::Credit(crate::frame::Credit { credit }))]))
+}
+
+fn item_lengths(session: &mut Session) -> Vec<(u64, usize)> {
+  sent_frames(session)
+    .iter()
+    .map(|(stream, frame)| match frame {
+      Frame::Item(item) => (*stream, item.data.len()),
+      other => panic!("{other:?}"),
+    })
+    .collect()
+}
+
+#[test]
+fn waits_for_credit_after_four_sixteen_kib_items_and_sends_once_granted() {
+  let mut session = welcomed_for_streams_within(65_536, 65_536);
+  streaming(&mut session, 2);
+  for item in 0..4 {
+    assert_eq!(send_item(&mut session, 2, &[0; SIXTEEN_KIB]), Ok(()), "item {item}");
+  }
+  assert_eq!(
+    send_item(&mut session, 2, &[0; SIXTEEN_KIB]),
+    Err(ItemRefused::NoCredit {
+      length: 16_384,
+      limit: 0
+    })
+  );
+  assert_eq!(item_lengths(&mut session), [(2, SIXTEEN_KIB); 4]);
+  session.feed(credit(2, 16_384));
+  assert_eq!(drain(&mut session), [Output::Unblocked { stream: 2 }]);
+  assert_eq!(send_item(&mut session, 2, &[0; SIXTEEN_KIB]), Ok(()));
+  assert_eq!(item_lengths(&mut session), [(2, SIXTEEN_KIB)]);
+  assert_eq!(
+    send_item(&mut session, 2, &[0x01]),
+    Err(ItemRefused::NoCredit { length: 1, limit: 0 })
+  );
+}
+
+#[test]
+fn unblocks_once_over_a_flood_of_one_byte_credits() {
+  let mut session = welcomed_for_streams_within(65_536, 65_536);
+  streaming(&mut session, 2);
+  assert_eq!(send_item(&mut session, 2, &vec![0; 65_536 - 1]), Ok(()));
+  assert!(matches!(
+    send_item(&mut session, 2, &[0; SIXTEEN_KIB]),
+    Err(ItemRefused::NoCredit { .. })
+  ));
+  drain(&mut session);
+  let ones: Vec<_> = (0..1_000)
+    .map(|_| (2, Frame::Credit(crate::frame::Credit { credit: 1 })))
+    .collect();
+  let batch = message(&ones);
+  let mut unblocked = 0;
+  for _ in 0..100 {
+    session.feed(Input::Message(batch.clone()));
+    unblocked += drain(&mut session)
+      .iter()
+      .filter(|output| matches!(output, Output::Unblocked { stream: 2 }))
+      .count();
+  }
+  assert_eq!(unblocked, 1);
+  assert!(!session.is_ended());
+}
+
+#[test]
+fn starts_a_stream_at_the_largest_framable_item_when_hello_sets_no_limits() {
+  let mut session = welcomed_for_streams(None);
+  streaming(&mut session, 2);
+  assert_eq!(send_item(&mut session, 2, &vec![0; 1_048_575]), Ok(()));
+  assert_eq!(
+    send_item(&mut session, 2, &[0x01]),
+    Err(ItemRefused::NoCredit { length: 1, limit: 0 })
+  );
+}
+
+#[test]
+fn ignores_credit_on_a_call_where_the_server_sends_no_items() {
+  for shape in [0, 2] {
+    let mut session = welcomed_for_streams_within(65_536, 65_536);
+    called_shaped_at(&mut session, 2, shape, Instant::now());
+    for _ in 0..2 {
+      session.feed(credit(2, (1 << 62) - 1));
+    }
+    assert_eq!(drain(&mut session), [], "shape {shape}");
+    assert!(!session.is_ended(), "shape {shape}");
+  }
+}
+
+#[test]
+fn closes_on_credit_that_takes_the_window_past_its_ceiling() {
+  let mut session = welcomed_for_streams_within(65_536, 65_536);
+  streaming(&mut session, 2);
+  session.feed(credit(2, Limits::MAX_WINDOW - 65_536));
+  assert_eq!(drain(&mut session), []);
+  session.feed(credit(2, 1));
+  assert!(ended_with(&mut session, CloseCode::ProtocolError));
+}
+
+#[test]
+fn refuses_an_item_above_max_frame_as_too_large_even_with_no_credit_left() {
+  let mut session = welcomed_for_streams_within(65_536, 65_536);
+  streaming(&mut session, 2);
+  for _ in 0..4 {
+    assert_eq!(send_item(&mut session, 2, &[0; SIXTEEN_KIB]), Ok(()));
+  }
+  assert_eq!(item_lengths(&mut session), [(2, SIXTEEN_KIB); 4]);
+  assert_eq!(
+    send_item(&mut session, 2, &vec![0; 65_536]),
+    Err(ItemRefused::TooLarge {
+      length: 65_537,
+      limit: 65_536
+    })
+  );
+  session.feed(credit(2, 65_536));
+  assert_eq!(drain(&mut session), [], "a refused oversized item waits for nothing");
+  assert_eq!(send_item(&mut session, 2, &vec![0; 65_535]), Ok(()));
+}

@@ -88,6 +88,7 @@ use crate::negotiate;
 use crate::registry::{CloseCode, StatusCode};
 use crate::session_id::SessionId;
 use crate::stream::call::{CallState, Step};
+use crate::stream::credit::{ReceiveWindow, SendWindow, initial_credit};
 use crate::stream::ids::{self, Admitted, StreamIds};
 use crate::stream::{CONTROL, Role, Shape, Side};
 use crate::wire::envelope;
@@ -277,6 +278,13 @@ pub enum Output {
     /// This server's fingerprint.
     server: Fingerprint,
   },
+  /// The client's CREDIT on `stream` now covers the ITEM [`Session::send_item`] last refused there
+  /// with [`ItemRefused::NoCredit`] (§6.4): the driver sends it again. Emitted once per refusal,
+  /// however many CREDITs it took.
+  Unblocked {
+    /// The call stream.
+    stream: u64,
+  },
   /// The session is over. Emitted once, as the last output.
   Ended(Ending),
 }
@@ -359,7 +367,19 @@ enum State {
 #[derive(Debug)]
 struct Calls {
   ids: StreamIds,
-  open: HashMap<u64, CallState>,
+  open: HashMap<u64, OpenCall>,
+}
+
+/// An open call: its state, and the credit of each direction (§6.4).
+#[derive(Debug)]
+struct OpenCall {
+  /// The call state machine.
+  call: CallState,
+  /// The credit this side has for the ITEMs it sends.
+  send: SendWindow,
+  /// The credit this side gave for the ITEMs it receives.
+  #[expect(dead_code, reason = "received ITEMs are counted against it next, in #89")]
+  receive: ReceiveWindow,
 }
 
 impl Calls {
@@ -369,7 +389,7 @@ impl Calls {
   }
 
   fn settle(&mut self, stream: u64) {
-    if self.open.get(&stream).is_some_and(CallState::is_complete) {
+    if self.open.get(&stream).is_some_and(|open| open.call.is_complete()) {
       self.open.remove(&stream);
       self.ids.close(stream);
     }
@@ -441,6 +461,16 @@ pub enum ItemRefused {
     /// The frame's Length, or its header's length when only the header is too large.
     length: u64,
     /// The limit it is above.
+    limit: u64,
+  },
+  /// The ITEM's data section is `length` bytes, more than the `limit` bytes of credit the client
+  /// has left on the call (§6.4). It waits: [`Output::Unblocked`] says when to send it again, and
+  /// the call stays open meanwhile.
+  #[error("the ITEM data is {length} bytes, above the {limit} bytes of credit left")]
+  NoCredit {
+    /// The ITEM's data section length.
+    length: u64,
+    /// The credit left on the call.
     limit: u64,
   },
 }
@@ -515,7 +545,7 @@ impl Session {
       return Err(CallRefused::TooLarge);
     }
     let stream = self.calls.ids.open_next().ok_or(CallRefused::TooManyCalls)?;
-    self.calls.open.insert(stream, CallState::new(Shape::Unary, Role::Caller));
+    self.track(stream, CallState::new(Shape::Unary, Role::Caller));
     self.transmit_on(stream, &call);
     Ok(stream)
   }
@@ -531,24 +561,36 @@ impl Session {
   ///   already.
   /// - [`ItemRefused::TooLarge`] when the ITEM is above the client's `max_frame` or the default
   ///   header limit (§5.2, §6.4); the call stays open.
+  /// - [`ItemRefused::NoCredit`] when its data section is more than the credit the client has left
+  ///   on the call (§6.4); [`Output::Unblocked`] comes once a CREDIT covers it, and the call stays
+  ///   open. Only an ITEM that passed the two checks above waits, so one above `max_frame` never
+  ///   does.
   ///
-  /// Nothing is sent in either case.
+  /// Nothing is sent in any case.
   pub fn send_item(&mut self, stream: u64, data: Bytes, now: Instant) -> Result<(), ItemRefused> {
     if !matches!(self.state, State::Established { .. }) || ids::initiator(stream) == self.local {
       return Err(ItemRefused::Closed);
     }
-    let Some(mut call) = self.calls.open.get(&stream).copied() else {
+    let Some(mut call) = self.calls.open.get(&stream).map(|open| open.call) else {
       return Err(ItemRefused::Closed);
     };
     if !matches!(call.on_frame(Role::Callee, FrameType::Item), Ok(Step::Accepted)) {
       return Err(ItemRefused::Closed);
     }
+    let length = u64::try_from(data.len()).unwrap_or(u64::MAX);
     let item = Frame::Item(Item { meta: None, data });
     if let Some((length, limit)) = self.excess(&item) {
       return Err(ItemRefused::TooLarge { length, limit });
     }
+    let open = self.calls.open.get_mut(&stream).expect("found above");
+    if !open.send.admits(length) {
+      open.send.block(length);
+      let limit = open.send.remaining();
+      return Err(ItemRefused::NoCredit { length, limit });
+    }
+    open.send.spend(length);
+    open.call = call;
     self.now = now;
-    self.calls.open.insert(stream, call);
     self.transmit_on(stream, &item);
     Ok(())
   }
@@ -864,7 +906,7 @@ impl Session {
           .calls
           .open
           .get_mut(&stream)
-          .map_or(Ok(Step::Ignored), |call| call.on_frame(sender, frame_type));
+          .map_or(Ok(Step::Ignored), |open| open.call.on_frame(sender, frame_type));
         self.calls.settle(stream);
         match (step, frame) {
           (Ok(Step::Accepted), _) if frame_type == FrameType::Cancel && self.calls.open.contains_key(&stream) => {
@@ -878,6 +920,7 @@ impl Session {
             let answer = Answer::Error(error);
             self.outputs.push_back(Output::Answered { stream, answer });
           }
+          (Ok(Step::Accepted), Frame::Credit(credit)) => self.credit(stream, credit.credit),
           (Ok(_), _) => {}
           (Err(error), _) => self.fail(&error),
         }
@@ -887,8 +930,37 @@ impl Session {
 
   fn open_call(&mut self, stream: u64, call: Call) {
     let shape = Shape::try_from(call.shape).unwrap_or(Shape::ClientStream);
-    self.calls.open.insert(stream, CallState::new(shape, Role::Callee));
+    self.track(stream, CallState::new(shape, Role::Callee));
     self.outputs.push_back(Output::Call { stream, call });
+  }
+
+  /// Opens `call` on `stream` with the starting credit of each direction: toward the client from
+  /// its HELLO `window` and `max_frame`, toward this server from its own (§6.4).
+  fn track(&mut self, stream: u64, call: CallState) {
+    let open = OpenCall {
+      call,
+      send: SendWindow::new(initial_credit(self.peer_window(), self.peer_max_frame())),
+      receive: ReceiveWindow::new(initial_credit(self.config.0.window, self.config.0.max_frame)),
+    };
+    self.calls.open.insert(stream, open);
+  }
+
+  /// Applies a CREDIT of `credit` bytes the client sent on `stream`, if this side still sends ITEMs
+  /// there; otherwise it changes nothing (§6.4).
+  fn credit(&mut self, stream: u64, credit: u64) {
+    let role = if ids::initiator(stream) == self.local {
+      Role::Caller
+    } else {
+      Role::Callee
+    };
+    let Some(open) = self.calls.open.get_mut(&stream).filter(|open| open.call.items_from(role)) else {
+      return;
+    };
+    match open.send.grant(credit) {
+      Ok(true) => self.outputs.push_back(Output::Unblocked { stream }),
+      Ok(false) => {}
+      Err(error) => self.fail(&error),
+    }
   }
 
   fn calls_full(&self) -> bool {
@@ -897,8 +969,8 @@ impl Session {
 
   fn cancel(&mut self, stream: u64) {
     if ids::initiator(stream) == self.local
-      && let Some(call) = self.calls.open.get_mut(&stream)
-      && matches!(call.on_frame(Role::Caller, FrameType::Cancel), Ok(Step::Accepted))
+      && let Some(open) = self.calls.open.get_mut(&stream)
+      && matches!(open.call.on_frame(Role::Caller, FrameType::Cancel), Ok(Step::Accepted))
     {
       self.transmit_on(stream, &Frame::Cancel(Cancel { msg: None }));
     }
@@ -908,10 +980,7 @@ impl Session {
     match self.calls.ids.receive(stream, FrameType::Call) {
       Err(error) => self.fail(&error),
       Ok(_) => {
-        self
-          .calls
-          .open
-          .insert(stream, CallState::new(Shape::ClientStream, Role::Callee));
+        self.track(stream, CallState::new(Shape::ClientStream, Role::Callee));
         let refusal = call_error(StatusCode::ResourceExhausted, "too many open calls".to_owned(), true);
         self.answer(stream, &Frame::Error(refusal));
       }
@@ -961,8 +1030,8 @@ impl Session {
       ));
       &too_large
     };
-    if let (Some(call), Some(frame_type)) = (self.calls.open.get_mut(&stream), frame.frame_type())
-      && call.on_frame(Role::Callee, frame_type).is_ok()
+    if let (Some(open), Some(frame_type)) = (self.calls.open.get_mut(&stream), frame.frame_type())
+      && open.call.on_frame(Role::Callee, frame_type).is_ok()
     {
       self.calls.settle(stream);
       self.transmit_on(stream, frame);
@@ -975,6 +1044,14 @@ impl Session {
       .and_then(|hello| hello.limits.as_ref())
       .and_then(|limits| limits.max_frame)
       .unwrap_or(config::DEFAULT_MAX_FRAME)
+  }
+
+  fn peer_window(&self) -> u64 {
+    self
+      .hello()
+      .and_then(|hello| hello.limits.as_ref())
+      .and_then(|limits| limits.window)
+      .unwrap_or(config::DEFAULT_WINDOW)
   }
 
   fn peer_max_calls(&self) -> u64 {
