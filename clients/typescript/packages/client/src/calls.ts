@@ -299,18 +299,23 @@ export class Calls {
     const host = this.host;
     let entry: Pending | undefined;
     let begun = false;
+    let stopped = false;
+    const stop = () => {
+      stopped = true;
+      if (entry !== undefined) this.cancel(entry, StatusCode.CANCELLED, "the stream's reader stopped");
+    };
     const inflow = new Inflow(
       {
         get codec() {
           return host.codec;
         },
         grant: (bytes) => {
-          if (entry !== undefined && !entry.settled) host.send(entry.stream, { type: "CREDIT", credit: BigInt(bytes) });
+          if (entry === undefined || entry.settled || host.ended) return;
+          host.send(entry.stream, { type: "CREDIT", credit: BigInt(bytes) });
         },
         undecodable: (cause) => this.undecodable(entry as Pending, cause),
-        stop: () => {
-          if (entry !== undefined) this.cancel(entry, StatusCode.CANCELLED, "the stream's reader stopped");
-        },
+        trailers: (meta) => options.onTrailers?.(meta),
+        stop,
       },
       signature.yields,
       signature.types,
@@ -322,6 +327,7 @@ export class Calls {
         entry = opened;
       });
       if (refused !== undefined) inflow.fail(refused);
+      else if (stopped) stop();
       host.flush();
     };
     const iterator: AsyncIterableIterator<unknown> = {
@@ -493,13 +499,13 @@ export class Calls {
       }
     }
     call.settled = true;
+    if (answer.kind === "stream") return answer.inflow.end(frame.meta);
     try {
       if (frame.meta !== undefined) call.onTrailers?.(frame.meta);
     } catch (error) {
-      return failAfterItems(answer, error);
+      return answer.reject(error);
     }
-    if (answer.kind === "unary") answer.resolve(value);
-    else answer.inflow.end();
+    answer.resolve(value);
   }
 
   /**

@@ -1,6 +1,6 @@
 import { vi } from "vitest";
 import { type ConnectOptions, connect, type Frame, type WebSocketLike, type Welcome } from "../src/index.js";
-import { arrayBufferOf, framesOnStreams, message, welcome } from "./support.js";
+import { arrayBufferOf, framesOnStreams, message, messageOf, welcome } from "./support.js";
 
 export class FakeSocket implements WebSocketLike {
   static last: FakeSocket | undefined;
@@ -41,6 +41,11 @@ export class FakeSocket implements WebSocketLike {
 
   receive(frame: Frame, stream = 0): void {
     this.onmessage?.({ data: arrayBufferOf(message(frame, stream)) });
+  }
+
+  /** Receives `frames` in one message, so the session reads them all before any reaches its owner. */
+  receiveTogether(...frames: { readonly stream: number; readonly frame: Frame }[]): void {
+    this.onmessage?.({ data: arrayBufferOf(messageOf(frames)) });
   }
 
   drop(code: number): void {

@@ -283,6 +283,71 @@ describe("serverStream", () => {
     expect(trailers).toEqual(new Map([["x-n", "3"]]));
   });
 
+  it("hands END's metadata to onTrailers only once the items before END are taken", async () => {
+    const { connection, ws } = await establishedQuietly();
+    let trailers: unknown;
+    const items = iterate(connection.serverStream(COUNT, [3], { onTrailers: (meta) => (trailers = meta) }));
+    const first = items.next();
+    ws.receive(item(1), 2);
+    ws.receive(item(2), 2);
+    ws.receive({ type: "END", meta: new Map([["x-n", "2"]]) }, 2);
+    await expect(first).resolves.toEqual({ done: false, value: 1 });
+    await expect(items.next()).resolves.toEqual({ done: false, value: 2 });
+    expect(trailers).toBeUndefined();
+    await expect(items.next()).resolves.toEqual({ done: true, value: undefined });
+    expect(trailers).toEqual(new Map([["x-n", "2"]]));
+  });
+
+  it("sends CANCEL when the reader leaves before taking an empty ITEM", async () => {
+    const { connection, ws } = await establishedQuietly();
+    const items = iterate(connection.serverStream(COUNT, [3]));
+    const first = items.next();
+    ws.receive(item(1), 2);
+    ws.receive({ type: "ITEM", data: new Uint8Array() }, 2);
+    await expect(first).resolves.toEqual({ done: false, value: 1 });
+    await items.return?.();
+    expect(streamFrames(ws).map(({ frame }) => frame.type)).toEqual(["CALL", "CREDIT", "CANCEL"]);
+  });
+
+  it("sends no CALL when return() runs while the first next() sets the call up", async () => {
+    const { connection, ws } = await establishedQuietly();
+    const meta = {
+      get "x-a"() {
+        void items.return?.();
+        return "a";
+      },
+    };
+    const items = iterate(connection.serverStream(COUNT, [3], { meta }));
+    await expect(items.next()).resolves.toEqual({ done: true, value: undefined });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(streamFrames(ws)).toEqual([]);
+    const after = iterate(connection.serverStream(COUNT, [3]));
+    after.next().catch(() => {});
+    expect(streamFrames(ws).map(({ stream }) => stream)).toEqual([2]);
+  });
+
+  it("hands a waiting next() the ITEM that shares a message with the call's END or ERROR", async () => {
+    for (const terminal of [END, error(StatusCode.NOT_FOUND)]) {
+      const { connection, ws } = await establishedQuietly();
+      const items = iterate(connection.serverStream(COUNT, [3]));
+      const next = items.next();
+      ws.receiveTogether({ stream: 2, frame: item(1) }, { stream: 2, frame: terminal });
+      await expect(next).resolves.toEqual({ done: false, value: 1 });
+      expect(streamFrames(ws).map(({ frame }) => frame.type)).toEqual(["CALL"]);
+      expect(connection.closedWith).toBeUndefined();
+    }
+  });
+
+  it("hands a waiting next() the ITEM that shares a message with CLOSE, then rejects UNAVAILABLE", async () => {
+    const { connection, ws } = await establishedQuietly();
+    const items = iterate(connection.serverStream(COUNT, [3]));
+    const next = items.next();
+    ws.receiveTogether({ stream: 2, frame: item(1) }, { stream: 0, frame: { type: "CLOSE", code: 0n } });
+    await expect(next).resolves.toEqual({ done: false, value: 1 });
+    expect((await failure(items.next())).code).toBe(StatusCode.UNAVAILABLE);
+    expect(streamFrames(ws).map(({ frame }) => frame.type)).toEqual(["CALL"]);
+  });
+
   it("rejects with what onTrailers throws", async () => {
     const { connection, ws } = await establishedQuietly();
     const thrown = new Error("trailers");

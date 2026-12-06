@@ -210,12 +210,14 @@ function onFrame(call: Halves, type: Frame["type"], sender: Role): Step {
 /**
  * What the session does with a frame of type `type` the client sends on `call`, by {@link onFrame}:
  * a CANCEL on a call already complete is ignored, as pavia-proto's `cancel` sends nothing then, and
- * any other frame on it refused; CREDIT also needs ITEMs coming back.
+ * so is a CREDIT, since the terminal frame that completed the call may share a message with the
+ * ITEM the CREDIT grants back and reach the session before the reader takes that ITEM; any other
+ * frame on it is refused. CREDIT also needs ITEMs coming back.
  */
 function sentOn(call: Halves, type: Frame["type"]): "accepted" | "ignored" | "refused" {
   if (type === "CREDIT" && !creditInShape(call.shape, call.local)) return "refused";
   const step = onFrame(call, type, call.local);
-  if (step === "complete") return type === "CANCEL" ? "ignored" : "refused";
+  if (step === "complete") return type === "CANCEL" || type === "CREDIT" ? "ignored" : "refused";
   return step;
 }
 

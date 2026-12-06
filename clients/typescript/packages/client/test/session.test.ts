@@ -696,7 +696,7 @@ describe("client session", () => {
         ] as [string, (session: ClientSession) => StreamHandle, string, string?][];
       }),
       ["finished unary call (left)", finishedOwn(CALL, RESULT), "EXTENSION", "CANCEL"],
-      ["finished server-stream call (left)", finishedOwn(shaped(1n), END), "EXTENSION", "CANCEL"],
+      ["finished server-stream call (left)", finishedOwn(shaped(1n), END), "EXTENSION", "CANCEL CREDIT"],
     ];
     const count = (session: ClientSession, type: Frame["type"]) =>
       typesOnStreams(drain(session)).filter(([, sentType]) => sentType === type).length;

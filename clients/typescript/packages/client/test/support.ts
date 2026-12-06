@@ -151,7 +151,15 @@ export function arrayBufferOf(bytes: Uint8Array): ArrayBuffer {
 }
 
 export function message(frame: Frame, stream = 0): Uint8Array {
-  return encodeMessages([{ stream, frame: toRawFrame(frame) }], DEFAULT_MAX_FRAME)[0] as Uint8Array;
+  return messageOf([{ stream, frame }]);
+}
+
+/** One WebSocket message that carries `frames` in order. */
+export function messageOf(frames: readonly { readonly stream: number; readonly frame: Frame }[]): Uint8Array {
+  const raw = frames.map(({ stream, frame }) => ({ stream, frame: toRawFrame(frame) }));
+  const [only, ...rest] = encodeMessages(raw, DEFAULT_MAX_FRAME);
+  expect(rest).toEqual([]);
+  return only as Uint8Array;
 }
 
 export function framesOnStreams(data: Uint8Array): { stream: number; frame: Frame }[] {

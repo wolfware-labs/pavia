@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { type Codec, type ContractType, DataError, encodeData, StatusCode, StatusError } from "../src/index.js";
+import {
+  type Codec,
+  type ContractType,
+  DataError,
+  encodeData,
+  type Meta,
+  StatusCode,
+  StatusError,
+} from "../src/index.js";
 import { type FlowHost, Inflow, ItemQueue } from "../src/streams.js";
 
 function bytesOf(...values: number[]): Uint8Array {
@@ -62,18 +70,25 @@ interface TestHost extends FlowHost {
   readonly grants: number[];
   readonly undecodable: (cause: DataError) => StatusError;
   readonly refused: DataError[];
+  readonly handed: Meta[];
   stops: number;
 }
 
 function host(codec: Codec = "cbor"): TestHost {
   const grants: number[] = [];
   const refused: DataError[] = [];
+  const handed: Meta[] = [];
   const test: TestHost = {
     codec,
     grants,
     refused,
+    handed,
     stops: 0,
     grant: (bytes) => grants.push(bytes),
+    trailers: (meta) => {
+      if (meta.has("x-throw")) throw new Error("trailers");
+      handed.push(meta);
+    },
     undecodable: (cause) => {
       refused.push(cause);
       return new StatusError(StatusCode.INTERNAL, "an ITEM does not decode", { cause });
@@ -137,6 +152,20 @@ describe("Inflow", () => {
     await expect(flow.next()).resolves.toEqual({ done: false, value: 1 });
     await expect(flow.next()).resolves.toEqual({ done: true, value: undefined });
     await expect(flow.next()).resolves.toEqual({ done: true, value: undefined });
+  });
+
+  it("hands END's metadata to the host once done is served, and rejects with what the host throws", async () => {
+    const { flow, host: h } = inflow();
+    flow.item(data("u32", 1));
+    flow.end(new Map([["x-n", "1"]]));
+    await expect(flow.next()).resolves.toEqual({ done: false, value: 1 });
+    expect(h.handed).toEqual([]);
+    await expect(flow.next()).resolves.toEqual({ done: true, value: undefined });
+    expect(h.handed).toEqual([new Map([["x-n", "1"]])]);
+    const throwing = inflow();
+    throwing.flow.end(new Map([["x-throw", "1"]]));
+    expect(await rejection(throwing.flow.next())).toEqual(new Error("trailers"));
+    await expect(throwing.flow.next()).resolves.toEqual({ done: true, value: undefined });
   });
 
   it("resolves every waiting next() with done at END", async () => {
@@ -220,6 +249,13 @@ describe("Inflow", () => {
     flow.item(data("u32", 1));
     await expect(flow.next()).resolves.toEqual({ done: true, value: undefined });
     expect([h.stops, h.grants]).toEqual([1, []]);
+  });
+
+  it("stops the call on return() after an empty ITEM it has not handed out", async () => {
+    const { flow, host: h } = inflow();
+    flow.item(new Uint8Array());
+    await flow.return();
+    expect([h.stops, h.refused]).toEqual([1, []]);
   });
 
   it("stops the call on throw() and rejects with what it was given", async () => {

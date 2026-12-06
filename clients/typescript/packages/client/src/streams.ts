@@ -1,6 +1,7 @@
 import { type Codec, decodeData } from "./data.js";
 import { DataError } from "./errors.js";
 import { Fifo } from "./fifo.js";
+import type { Meta } from "./frames.js";
 import type { ContractType, Types } from "./types.js";
 
 /** The bytes an {@link ItemQueue} starts with, before its first item makes it grow. */
@@ -94,13 +95,18 @@ export interface FlowHost {
    * open, and returns the failure the pull rejects with (spec 8.10).
    */
   undecodable(cause: DataError): unknown;
+  /**
+   * The application reached the END that carried `meta` as trailers, after the items before it: the
+   * owner hands them on. What it throws rejects that pull instead of `done`.
+   */
+  trailers(meta: Meta): void;
   /** The application stopped reading before the stream ended: the owner cancels the call. */
   stop(): void;
 }
 
 /** How an {@link Inflow} ends once its items are taken: END, a failure, or an empty ITEM. */
 type StreamEnd =
-  | { readonly kind: "end" }
+  | { readonly kind: "end"; readonly meta: Meta | undefined }
   | { readonly kind: "failed"; readonly failure: unknown }
   | { readonly kind: "empty" };
 
@@ -140,9 +146,12 @@ export class Inflow implements AsyncIterator<unknown> {
     this.serve();
   }
 
-  /** END arrived: the application gets `done` once it has taken the items before it. */
-  end(): void {
-    this.endWith({ kind: "end" });
+  /**
+   * END arrived, with `meta` as trailers when it has any: the application gets `done`, and the host
+   * the trailers, once it has taken the items before it.
+   */
+  end(meta?: Meta): void {
+    this.endWith({ kind: "end", meta });
   }
 
   /** The call failed after its items, as an ERROR does: the application gets `failure` after them. */
@@ -166,7 +175,10 @@ export class Inflow implements AsyncIterator<unknown> {
     return pending;
   }
 
-  /** Stops reading: cancels the call unless it already ended, and ends every waiting {@link next}. */
+  /**
+   * Stops reading: cancels the call unless END or a failure already ended it, and ends every waiting
+   * {@link next}.
+   */
   return(): Promise<IteratorResult<unknown>> {
     this.close();
     return Promise.resolve(DONE);
@@ -186,7 +198,7 @@ export class Inflow implements AsyncIterator<unknown> {
 
   private close(): void {
     if (this.closed) return;
-    const open = this.ending === undefined;
+    const open = this.ending === undefined || this.ending.kind === "empty";
     this.finish();
     if (open) this.host.stop();
   }
@@ -222,6 +234,11 @@ export class Inflow implements AsyncIterator<unknown> {
     switch (ending.kind) {
       case "end":
         this.finish();
+        try {
+          if (ending.meta !== undefined) this.host.trailers(ending.meta);
+        } catch (error) {
+          return waiter.reject(error);
+        }
         return waiter.resolve(DONE);
       case "failed":
         this.finish();
