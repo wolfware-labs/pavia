@@ -132,6 +132,24 @@ fn lets_the_largest_framable_item_through_a_fresh_stream() {
   assert!(matches!(send.grant(16 * KIB), Ok(true)));
 }
 
+#[test]
+fn keeps_the_counters_summing_to_the_initial_credit_after_a_zero_byte_item_on_a_floor_window() {
+  let initial = Limits::FLOOR;
+  let mut window = ReceiveWindow::new(initial);
+  assert!(matches!(window.receive(0), Ok(())));
+  assert_eq!(window.remaining + window.buffered + window.owed, initial);
+  assert_eq!(window.remaining, initial);
+}
+
+#[test]
+fn adds_a_one_byte_grant_to_a_floor_window() {
+  let initial = Limits::FLOOR;
+  let mut window = SendWindow::new(initial);
+  assert!(matches!(window.grant(1), Ok(false)));
+  assert_eq!(window.remaining(), initial + 1);
+  assert!(window.remaining() <= Limits::MAX_WINDOW);
+}
+
 #[derive(Debug, Clone, Copy)]
 enum Step {
   Receive(u64),

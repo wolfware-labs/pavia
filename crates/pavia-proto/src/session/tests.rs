@@ -2864,6 +2864,23 @@ fn grants_nothing_for_a_stream_that_takes_no_items() {
   }
 }
 
+#[test]
+fn closes_on_the_sixth_item_that_passes_the_initial_credit_by_one_byte() {
+  let initial = 65_536;
+  let mut session = welcomed_for_client_streams_within(initial, initial);
+  client_streaming(&mut session, 2);
+  let lengths = [17_927, 10_034, 2_795, 13_916, 1_995, 18_870];
+  assert_eq!(lengths.iter().sum::<usize>(), 65_537);
+  let (last, fitting) = lengths.split_last().unwrap();
+  for length in fitting {
+    session.feed(Input::Message(message(&[(2, yielded(&vec![0; *length]))])));
+    assert_eq!(drain(&mut session), [], "item of {length} bytes");
+  }
+  assert!(!session.is_ended());
+  session.feed(Input::Message(message(&[(2, yielded(&vec![0; *last]))])));
+  assert!(ended_with(&mut session, CloseCode::ProtocolError));
+}
+
 #[derive(Debug, Clone, Copy)]
 enum Flow {
   Item(usize),
