@@ -99,7 +99,7 @@ export interface FlowHost {
 }
 
 /** How an {@link Inflow} ends once its items are taken: END, a failure, or an empty ITEM. */
-type Ending =
+type StreamEnd =
   | { readonly kind: "end" }
   | { readonly kind: "failed"; readonly failure: unknown }
   | { readonly kind: "empty" };
@@ -123,7 +123,7 @@ const DONE: IteratorResult<unknown> = Object.freeze({ done: true, value: undefin
 export class Inflow implements AsyncIterator<unknown> {
   private readonly queue = new ItemQueue();
   private readonly waiters = new Fifo<Waiter>();
-  private ending: Ending | undefined;
+  private ending: StreamEnd | undefined;
   private closed = false;
 
   constructor(
@@ -178,7 +178,7 @@ export class Inflow implements AsyncIterator<unknown> {
     return Promise.reject(error);
   }
 
-  private endWith(ending: Ending): void {
+  private endWith(ending: StreamEnd): void {
     if (this.closed || this.ending !== undefined) return;
     this.ending = ending;
     this.serve();
@@ -218,7 +218,7 @@ export class Inflow implements AsyncIterator<unknown> {
     waiter.resolve({ done: false, value });
   }
 
-  private settle(waiter: Waiter, ending: Ending): void {
+  private settle(waiter: Waiter, ending: StreamEnd): void {
     switch (ending.kind) {
       case "end":
         this.finish();

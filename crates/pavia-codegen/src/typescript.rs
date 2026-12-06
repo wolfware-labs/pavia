@@ -607,26 +607,15 @@ impl<'f, 'm> Writer<'f, 'm> {
     self.front.manifest
   }
 
-  fn unary(&self, side: Side) -> Vec<(&'m Service, &'m Method, &'m Call)> {
+  /// The calls of `shape` among the methods of `side`, service by service.
+  fn calls(&self, side: Side, shape: Shape) -> Vec<(&'m Service, &'m Method, &'m Call)> {
     self
       .manifest()
       .services()
       .iter()
       .flat_map(|service| side.methods(service).iter().map(move |method| (service, method)))
       .filter_map(|(service, method)| method.as_call().map(|call| (service, method, call)))
-      .filter(|(_, _, call)| call.shape() == Shape::Unary)
-      .collect()
-  }
-
-  /// The server-stream calls of the server's methods, the ones the generated clients call.
-  fn server_streams(&self) -> Vec<(&'m Service, &'m Method, &'m Call)> {
-    self
-      .manifest()
-      .services()
-      .iter()
-      .flat_map(|service| service.server_methods().iter().map(move |method| (service, method)))
-      .filter_map(|(service, method)| method.as_call().map(|call| (service, method, call)))
-      .filter(|(_, _, call)| call.shape() == Shape::ServerStream)
+      .filter(|(_, _, call)| call.shape() == shape)
       .collect()
   }
 
@@ -699,9 +688,9 @@ impl<'f, 'm> Writer<'f, 'm> {
   /// [`imports`](Self::imports) imports their types.
   fn tables(&self) -> Tables {
     Tables {
-      calls: !self.unary(Side::Server).is_empty() || !self.unary(Side::Client).is_empty(),
+      calls: !self.calls(Side::Server, Shape::Unary).is_empty() || !self.calls(Side::Client, Shape::Unary).is_empty(),
       notifications: !self.notifications(Side::Server).is_empty() || !self.notifications(Side::Client).is_empty(),
-      server_streams: !self.server_streams().is_empty(),
+      server_streams: !self.calls(Side::Server, Shape::ServerStream).is_empty(),
     }
   }
 
@@ -716,7 +705,7 @@ impl<'f, 'm> Writer<'f, 'm> {
     let errors = services.iter().flat_map(Service::server_methods).any(has_error_class);
     let tables = self.tables();
     let used = [
-      ("type CallContext", !self.unary(Side::Client).is_empty()),
+      ("type CallContext", !self.calls(Side::Client, Shape::Unary).is_empty()),
       ("type CallOptions", calls),
       ("type CallSignature", tables.calls),
       ("type CborItem", self.writes_any.get()),
@@ -896,7 +885,7 @@ impl<'f, 'm> Writer<'f, 'm> {
   /// The table `SERVER_STREAMS` of the signatures of the server's server-stream calls, unless it
   /// has none.
   fn server_stream_table(&mut self) {
-    let streams = self.server_streams();
+    let streams = self.calls(Side::Server, Shape::ServerStream);
     if streams.is_empty() {
       return;
     }
@@ -923,7 +912,7 @@ impl<'f, 'm> Writer<'f, 'm> {
 
   /// The table `name` of the signatures of the unary calls of `side`, unless it has none.
   fn call_table(&mut self, name: &str, side: Side) {
-    let unary = self.unary(side);
+    let unary = self.calls(side, Shape::Unary);
     if unary.is_empty() {
       return;
     }

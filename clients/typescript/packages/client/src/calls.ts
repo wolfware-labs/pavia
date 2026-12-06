@@ -130,7 +130,7 @@ export type Delivery = "handled" | "ignored" | "protocol_error";
 export const UNARY = 0n;
 
 /** The `shape` of a server-stream call in CALL (spec 8.1). */
-export const SERVER_STREAM = 1n;
+const SERVER_STREAM = 1n;
 
 /** The earliest `deadlineAt` of `calls`, or `undefined` when none has one. */
 export function earliestDeadline(calls: Iterable<{ readonly deadlineAt: number | undefined }>): number | undefined {
@@ -479,7 +479,10 @@ export class Calls {
   /** Settles `call` with its terminal frame: ERROR, a unary call's RESULT or a server stream's END. */
   private completed(call: Pending, frame: CallError | CallResult | End): void {
     const { answer } = call;
-    if (frame.type === "ERROR") return this.error(call, frame);
+    if (frame.type === "ERROR") {
+      call.settled = true;
+      return failAfterItems(answer, outgoingFailure(this.failureOf(call, frame)));
+    }
     let value: unknown;
     if (frame.type === "RESULT" && answer.kind === "unary") {
       try {
@@ -493,7 +496,7 @@ export class Calls {
     try {
       if (frame.meta !== undefined) call.onTrailers?.(frame.meta);
     } catch (error) {
-      return answer.kind === "unary" ? answer.reject(error) : answer.inflow.error(error);
+      return failAfterItems(answer, error);
     }
     if (answer.kind === "unary") answer.resolve(value);
     else answer.inflow.end();
@@ -512,22 +515,23 @@ export class Calls {
     return outgoingFailure(internal("an ITEM does not decode", cause));
   }
 
-  private error(call: Pending, frame: CallError): void {
+  /** The failure the server's ERROR on `call` stands for: INTERNAL when its detail is not the declared one. */
+  private failureOf(call: Pending, frame: CallError): StatusError {
     const { signature } = call;
     let detail: unknown;
     if (frame.data.length !== 0) {
       if (signature.error === undefined) {
-        return this.settle(call, internal("the ERROR has a detail, but the method declares no error type"), true);
+        return internal("the ERROR has a detail, but the method declares no error type");
       }
       try {
         detail = decodeData(signature.error, signature.types, frame.data, this.host.codec);
       } catch (error) {
         if (!(error instanceof DataError)) throw error;
-        return this.settle(call, internal("the ERROR detail does not decode", error), true);
+        return internal("the ERROR detail does not decode", error);
       }
     }
     const fields = { detail, nx: frame.nx ?? false, meta: frame.meta };
-    this.settle(call, new StatusError(statusCodeFromWire(frame.code), frame.msg, fields), true);
+    return new StatusError(statusCodeFromWire(frame.code), frame.msg, fields);
   }
 
   private finish(call: Pending): void {
@@ -535,18 +539,23 @@ export class Calls {
     call.signal?.removeEventListener("abort", call.onAbort);
   }
 
-  /**
-   * Fails `call` with `error`: a server stream gets it after the items it already has when `inOrder`,
-   * as for the server's ERROR, and at once otherwise.
-   */
-  private settle(call: Pending, error: StatusError, inOrder = false): void {
+  /** Fails `call` here and now with `error`: a server stream drops the items it still holds. */
+  private settle(call: Pending, error: StatusError): void {
     call.settled = true;
     const failure = outgoingFailure(error);
     const { answer } = call;
     if (answer.kind === "unary") answer.reject(failure);
-    else if (inOrder) answer.inflow.error(failure);
     else answer.inflow.fail(failure);
   }
+}
+
+/**
+ * Rejects `answer` with `failure`, for a server stream after the items it already holds, as the
+ * server's ERROR does.
+ */
+function failAfterItems(answer: Answer, failure: unknown): void {
+  if (answer.kind === "unary") answer.reject(failure);
+  else answer.inflow.error(failure);
 }
 
 function internal(message: string, cause?: DataError): StatusError {

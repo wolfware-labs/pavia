@@ -44,10 +44,6 @@ function iterate<T>(iterable: AsyncIterable<T>): AsyncIterator<T> {
   return iterable[Symbol.asyncIterator]();
 }
 
-async function rejection(promise: Promise<unknown>): Promise<StatusError> {
-  return failure(promise);
-}
-
 beforeEach(() => {
   vi.useFakeTimers();
   FakeSocket.last = undefined;
@@ -140,7 +136,7 @@ describe("serverStream", () => {
 
   it("refuses at the first next(), unsent with nx, in the order call does", async () => {
     const { connection, ws } = await establishedQuietly({ limits: { ...welcome().limits, maxCalls: 1n } });
-    const first = async (stream: AsyncIterable<unknown>) => rejection(iterate(stream).next());
+    const first = async (stream: AsyncIterable<unknown>) => failure(iterate(stream).next());
     const aborted = await first(connection.serverStream(COUNT, [1], { signal: AbortSignal.abort(), meta: { A: "x" } }));
     const badMeta = await first(connection.serverStream(COUNT, ["x"], { meta: { A: "x" } }));
     const badArgs = await first(connection.serverStream(COUNT, ["x"]));
@@ -156,7 +152,7 @@ describe("serverStream", () => {
     ]);
     expect(streamFrames(ws).map(({ frame }) => frame.type)).toEqual(["CALL"]);
     const refused = iterate(connection.serverStream(COUNT, ["x"]));
-    await rejection(refused.next());
+    await failure(refused.next());
     await expect(refused.next()).resolves.toEqual({ done: true, value: undefined });
   });
 
@@ -180,9 +176,9 @@ describe("serverStream", () => {
     const next = items.next();
     controller.abort();
     expect(streamFrames(ws).at(-1)).toEqual({ stream: 2, frame: { type: "CANCEL" } });
-    const cancelled = await rejection(next);
+    const cancelled = await failure(next);
     expect([cancelled.code, cancelled.nx]).toEqual([StatusCode.CANCELLED, false]);
-    const busy = await rejection(iterate(connection.serverStream(COUNT, [1])).next());
+    const busy = await failure(iterate(connection.serverStream(COUNT, [1])).next());
     expect(busy.code).toBe(StatusCode.RESOURCE_EXHAUSTED);
     ws.receive(item(1), 2);
     ws.receive(error(StatusCode.CANCELLED), 2);
@@ -196,7 +192,7 @@ describe("serverStream", () => {
     const controller = new AbortController();
     let next: Promise<StatusError> | undefined;
     connection.addEventListener("frame", () => {
-      next = rejection(iterate(connection.serverStream(COUNT, [1], { signal: controller.signal })).next());
+      next = failure(iterate(connection.serverStream(COUNT, [1], { signal: controller.signal })).next());
       controller.abort();
     });
     ws.receive({ type: "GOAWAY", code: 7n, msg: "bye" });
@@ -220,7 +216,7 @@ describe("serverStream", () => {
     await vi.advanceTimersByTimeAsync(99);
     expect(settled).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
-    const expired = await rejection(next);
+    const expired = await failure(next);
     expect([expired.code, expired.nx]).toEqual([StatusCode.DEADLINE_EXCEEDED, false]);
     expect(streamFrames(ws).at(-1)).toEqual({ stream: 2, frame: { type: "CANCEL" } });
   });
@@ -233,12 +229,12 @@ describe("serverStream", () => {
     const detail = data({ ref: "Problem" }, { reason: "banned" });
     ws.receive(error(StatusCode.PERMISSION_DENIED, { data: detail, nx: true }), 2);
     await expect(first).resolves.toEqual({ done: false, value: 1 });
-    const denied = await rejection(items.next());
+    const denied = await failure(items.next());
     expect([denied.code, denied.detail, denied.nx]).toEqual([StatusCode.PERMISSION_DENIED, { reason: "banned" }, true]);
     const plain = iterate(connection.serverStream(COUNT, [3]));
     const pending = plain.next();
     ws.receive(error(StatusCode.NOT_FOUND), 4);
-    const notFound = await rejection(pending);
+    const notFound = await failure(pending);
     expect([notFound.code, notFound.detail, notFound.nx]).toEqual([StatusCode.NOT_FOUND, undefined, false]);
   });
 
@@ -247,7 +243,7 @@ describe("serverStream", () => {
     const items = iterate(connection.serverStream(COUNT, [3]));
     const next = items.next();
     ws.receive(error(StatusCode.NOT_FOUND, { data: new Uint8Array([0xff]) }), 2);
-    expect((await rejection(next)).code).toBe(StatusCode.INTERNAL);
+    expect((await failure(next)).code).toBe(StatusCode.INTERNAL);
     expect(streamFrames(ws).map(({ frame }) => frame.type)).toEqual(["CALL"]);
   });
 
@@ -258,7 +254,7 @@ describe("serverStream", () => {
     ws.receive(item(1), 2);
     ws.receive(item("not a number", "string"), 2);
     await expect(first).resolves.toEqual({ done: false, value: 1 });
-    const internal = await rejection(items.next());
+    const internal = await failure(items.next());
     expect([internal.code, internal.nx]).toEqual([StatusCode.INTERNAL, false]);
     expect(streamFrames(ws).map(({ frame }) => frame.type)).toEqual(["CALL", "CREDIT", "CANCEL"]);
     expect(connection.closedWith).toBeUndefined();
@@ -302,9 +298,9 @@ describe("serverStream", () => {
     const next = open.next();
     const later = iterate(connection.serverStream(COUNT, [3]));
     ws.receive({ type: "CLOSE", code: 0n });
-    const ended = await rejection(next);
+    const ended = await failure(next);
     expect([ended.code, ended.nx]).toEqual([StatusCode.UNAVAILABLE, false]);
-    const refused = await rejection(later.next());
+    const refused = await failure(later.next());
     expect([refused.code, refused.nx]).toEqual([StatusCode.UNAVAILABLE, true]);
   });
 
@@ -312,7 +308,7 @@ describe("serverStream", () => {
     const { connection, ws } = await establishedQuietly();
     let next: Promise<StatusError> | undefined;
     connection.addEventListener("frame", () => {
-      next = rejection(iterate(connection.serverStream(COUNT, [1])).next());
+      next = failure(iterate(connection.serverStream(COUNT, [1])).next());
       void connection.close();
     });
     ws.receive({ type: "GOAWAY", code: 7n, msg: "bye" });
@@ -378,7 +374,7 @@ describe("server streams in the call table", () => {
 
   it("builds its failures as outgoing failures", async () => {
     const { calls } = host();
-    const refused = await rejection(iterate(calls.serverStream(COUNT, ["x"])).next());
+    const refused = await failure(iterate(calls.serverStream(COUNT, ["x"])).next());
     expect(refused).toBeInstanceOf(StatusError);
     const { isOutgoingFailure } = await import("../src/calls.js");
     expect(isOutgoingFailure(refused)).toBe(true);
