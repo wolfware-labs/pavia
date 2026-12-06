@@ -1554,3 +1554,93 @@ describe("client session", () => {
     }
   });
 });
+
+describe("receive window (spec 6.4)", () => {
+  const caps = ["server-calls", "streams"];
+  const SERVER_STREAM = { ...CALL, shape: 1n } as Frame;
+  const SMALL = { window: 65_536n, maxFrame: 131_072n };
+
+  function item(bytes: number): Frame {
+    return { type: "ITEM", data: new Uint8Array(bytes) };
+  }
+
+  function receive(session: ClientSession, frames: readonly Frame[], stream = 2): SessionOutput[] {
+    for (const frame of frames) session.handleInput({ kind: "message", data: message(frame, stream) }, 20);
+    return drain(session);
+  }
+
+  function streaming(limits: SessionOptions["limits"] = SMALL, opening: Frame = SERVER_STREAM) {
+    const session = established({ caps, limits }, grant(caps));
+    return { session, stream: opened(session, opening) };
+  }
+
+  it("starts at max(window, max_frame - 1), so a first ITEM above window is taken", () => {
+    const { session } = streaming();
+    expect(kinds(receive(session, [item(102_400), item(28_671)]))).toEqual(["frame", "frame"]);
+    expect(session.ended).toBe(false);
+    expect(closeOf(receive(session, [item(1)]))?.code).toBe(4000 + CloseCode.PROTOCOL_ERROR);
+  });
+
+  it("closes with PROTOCOL_ERROR on an ITEM one byte past what is left, before handing it on", () => {
+    const { session } = streaming();
+    const out = receive(session, [item(102_400), item(28_672)]);
+    expect(kinds(out)).toEqual(["transmit CLOSE", "close_transport", "ended"]);
+    expect(closeOf(out)?.code).toBe(4000 + CloseCode.PROTOCOL_ERROR);
+  });
+
+  it("uses window when it is above max_frame - 1", () => {
+    const { session } = streaming({ window: 2_097_152n });
+    expect(kinds(receive(session, [item(1_048_575), item(1_048_575), item(2)]))).toEqual(["frame", "frame", "frame"]);
+    expect(closeOf(receive(session, [item(1)]))?.code).toBe(4000 + CloseCode.PROTOCOL_ERROR);
+  });
+
+  it("defaults to window 256 KiB and the default max_frame, 1048575 bytes", () => {
+    const { session } = streaming({});
+    expect(kinds(receive(session, [item(1_000_000), item(48_575)]))).toEqual(["frame", "frame"]);
+    expect(closeOf(receive(session, [item(1)]))?.code).toBe(4000 + CloseCode.PROTOCOL_ERROR);
+  });
+
+  it("takes back what each CREDIT the client sends grants, on its stream only", () => {
+    const { session, stream } = streaming();
+    const other = opened(session, SERVER_STREAM);
+    receive(session, [item(131_071)]);
+    receive(session, [item(131_071)], 4);
+    session.send(stream, { type: "CREDIT", credit: 1_000n }, 20);
+    drain(session);
+    expect(kinds(receive(session, [item(1_000)]))).toEqual(["frame"]);
+    expect(other.id).toBe(4);
+    expect(closeOf(receive(session, [item(1)], 4))?.code).toBe(4000 + CloseCode.PROTOCOL_ERROR);
+  });
+
+  it("closes when the stream's credit is used up again after a CREDIT", () => {
+    const { session, stream } = streaming();
+    receive(session, [item(131_071)]);
+    session.send(stream, { type: "CREDIT", credit: 10n }, 20);
+    drain(session);
+    expect(closeOf(receive(session, [item(11)]))?.code).toBe(4000 + CloseCode.PROTOCOL_ERROR);
+  });
+
+  it("counts the ITEMs of a server CALL's request half toward the client as callee", () => {
+    const session = established({ caps, limits: SMALL }, grant(caps));
+    const opening = { ...CALL, shape: 2n } as Frame;
+    expect(kinds(receive(session, [opening, item(131_071)], 1))).toEqual(["frame", "frame"]);
+    session.send(1, { type: "CREDIT", credit: 5n }, 20);
+    drain(session);
+    expect(kinds(receive(session, [item(5)], 1))).toEqual(["frame"]);
+    expect(closeOf(receive(session, [item(1)], 1))?.code).toBe(4000 + CloseCode.PROTOCOL_ERROR);
+  });
+
+  it("counts no credit for an empty ITEM", () => {
+    const { session } = streaming();
+    expect(kinds(receive(session, [item(131_071), item(0)]))).toEqual(["frame", "frame"]);
+    expect(session.ended).toBe(false);
+  });
+
+  it("drops an ITEM after the client's CANCEL whatever its size, as the stream table does", () => {
+    const { session, stream } = streaming();
+    session.send(stream, CANCEL, 20);
+    drain(session);
+    expect(receive(session, [item(131_071), item(131_071)])).toEqual([]);
+    expect(session.ended).toBe(false);
+  });
+});
