@@ -1881,7 +1881,7 @@ describe("send window (spec 6.4)", () => {
       expect(ended.session.sendWindow(ended.stream)).toBeUndefined();
     });
 
-    it("is undefined for a withdrawn handle, another session's handle", () => {
+    it("is undefined for a withdrawn handle and another session's handle", () => {
       const session = established({ caps }, serverLimits(TIGHT));
       const withdrawn = session.open(CLIENT_STREAM, 10);
       expect(session.withdraw(withdrawn)).toBe(true);

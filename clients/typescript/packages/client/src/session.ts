@@ -230,7 +230,7 @@ function sentOn(call: Halves, type: Frame["type"]): "accepted" | "ignored" | "re
  * pavia-proto's `CallState::items_from` has it: the request half as the caller, the response half as
  * the callee unless the request half was cancelled (spec 6.3, 6.4).
  */
-function sendsItems(call: Halves): boolean {
+function sendsItems(call: Halves): call is Halves & { sendWindow: number } {
   if (call.sendWindow === undefined) return false;
   return call.local === "caller" ? call.request === "open" : call.response && call.request !== "cancelled";
 }
@@ -254,7 +254,7 @@ function spend(call: Halves, bytes: number): void {
  * which the client sends no more ITEMs ignores the CREDIT, whatever its size (spec 6.4).
  */
 function credited(call: Halves, credit: bigint): boolean {
-  if (!sendsItems(call) || call.sendWindow === undefined) return true;
+  if (!sendsItems(call)) return true;
   const window = BigInt(call.sendWindow) + credit;
   if (window > MAX_WINDOW) return false;
   call.sendWindow = Number(window);
