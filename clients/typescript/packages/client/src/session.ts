@@ -106,6 +106,8 @@ export type SessionOutput =
       readonly data: Uint8Array;
       /** The client stream `data` opens, which took its ID as this output was handed out. */
       readonly opens?: StreamHandle | undefined;
+      /** The stream whose ITEM `data` carries, so a producer waiting on that ITEM knows it left. */
+      readonly carries?: number | undefined;
     }
   | { readonly kind: "close_transport"; readonly code: number; readonly reason: string }
   | { readonly kind: "established"; readonly welcome: Welcome }
@@ -300,7 +302,7 @@ function complete(call: Halves): boolean {
  * opening frame of a client stream, which takes its ID when it leaves.
  */
 type Queued =
-  | { readonly raw: RawFrame; readonly stream: number; readonly ordered: boolean }
+  | { readonly raw: RawFrame; readonly stream: number; readonly type: Frame["type"] }
   | { readonly raw: RawFrame; readonly opens: OwnStream };
 
 /**
@@ -316,9 +318,9 @@ interface Lagging {
   dropped: boolean;
 }
 
-/** Whether a frame of type `type` on a call stream leaves in the order it was queued (spec 8.9). */
-function orderBound(type: Frame["type"]): boolean {
-  return type === "ITEM" || type === "END" || type === "RESULT" || type === "ERROR";
+/** Whether a frame of type `type` on `stream` leaves in the order it was queued (spec 8.9). */
+function orderedOn(stream: number, type: Frame["type"]): boolean {
+  return stream !== CONTROL_STREAM && (type === "ITEM" || type === "END" || type === "RESULT" || type === "ERROR");
 }
 
 /**
@@ -330,6 +332,20 @@ type Priority = 1 | 2 | 3 | 4 | 5;
 /** The classes below the first, each a queue of its own, in the order they are polled. */
 type QueuedPriority = Exclude<Priority, 1>;
 const QUEUED_PRIORITIES: readonly QueuedPriority[] = [2, 3, 4, 5];
+
+/** The queued classes {@link ClientSession.pollOutput} still returns under `backpressure` (spec 4.3). */
+const HELD_BACK_PRIORITIES: readonly QueuedPriority[] = [2];
+
+/** What {@link ClientSession.pollOutput} is asked for. */
+export interface PollOptions {
+  /**
+   * Return only what spec 4.3 says is always written: the first and second classes, and the outputs
+   * that are no frame to send, received frames included. The third to fifth classes stay queued, in
+   * their order; {@link ClientSession.queuedBulk} says whether any wait. A driver asks for this
+   * while the transport's own buffer is full.
+   */
+  readonly backpressure?: boolean | undefined;
+}
 
 /** The priority class of a frame of type `type` (spec 6.6). */
 function priorityOf(type: "CALL" | "LANE_OPEN"): QueuedPriority;
@@ -750,15 +766,17 @@ export class ClientSession {
    * CREDIT and CANCEL keep their class and may pass them. A CANCEL the client sends, and the callee's
    * RESULT or ERROR that ends a call the client made, drop the stream's ITEM and END still waiting.
    */
-  pollOutput(): SessionOutput | undefined {
+  pollOutput(options: PollOptions = {}): SessionOutput | undefined {
     const urgent = this.urgent.shift();
     if (urgent !== undefined) return urgent;
-    for (const priority of QUEUED_PRIORITIES) {
+    for (const priority of options.backpressure ? HELD_BACK_PRIORITIES : QUEUED_PRIORITIES) {
       const transmits = this.transmits[priority];
       for (let queued = transmits.shift(); queued !== undefined; queued = transmits.shift()) {
         if (!("opens" in queued)) {
-          if (queued.ordered && !this.leaves(queued.stream)) continue;
-          return this.encoded(queued.stream, queued.raw);
+          const { stream, type, raw } = queued;
+          if (orderedOn(stream, type) && !this.leaves(stream)) continue;
+          const transmit = this.encoded(stream, raw);
+          return type === "ITEM" ? { ...transmit, carries: stream } : transmit;
         }
         const opens = queued.opens;
         if (opens.phase.kind !== "queued") continue;
@@ -766,6 +784,11 @@ export class ClientSession {
       }
     }
     return this.outputs.shift();
+  }
+
+  /** Whether frames of the third to fifth classes wait to be sent, which `pollOutput({ backpressure: true })` leaves queued. */
+  get queuedBulk(): boolean {
+    return QUEUED_PRIORITIES.some((priority) => priority > 2 && this.transmits[priority].length > 0);
   }
 
   /** Applies one input that arrived at `now`. Drain {@link pollOutput} afterwards. */
@@ -1233,8 +1256,7 @@ export class ClientSession {
     const priority = priorityOf(type);
     if (priority === 1) return this.urgent.push(this.encoded(stream, raw));
     if (type === "CANCEL") this.drop(stream);
-    const ordered = stream !== CONTROL_STREAM && orderBound(type);
-    this.transmits[ordered ? this.joined(stream, priority) : priority].push({ raw, stream, ordered });
+    this.transmits[orderedOn(stream, type) ? this.joined(stream, priority) : priority].push({ raw, stream, type });
   }
 
   /** The class an order-bound frame queued on `stream` goes in, recording it among the stream's waiting ones. */

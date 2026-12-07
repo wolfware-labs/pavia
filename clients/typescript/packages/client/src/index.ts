@@ -85,6 +85,7 @@ export {
   DEFAULT_MAX_FRAME,
   DEFAULT_WINDOW,
   type Ending,
+  type PollOptions,
   type SessionInput,
   type SessionOptions,
   type SessionOutput,

@@ -2125,3 +2125,98 @@ describe("order within a stream (spec 8.9)", () => {
     expect(session.pollOutput()).toBeUndefined();
   });
 });
+
+describe("what the driver holds back (spec 4.3)", () => {
+  const caps = ["server-calls", "streams"];
+  const CLIENT_STREAM = { ...CALL, shape: 2n } as Frame;
+  const END: Frame = { type: "END" };
+  const item: Frame = { type: "ITEM", data: new Uint8Array(1) };
+
+  function streaming(): ClientSession {
+    return established({ caps }, grant(caps));
+  }
+
+  function drainHeld(session: ClientSession): SessionOutput[] {
+    const out: SessionOutput[] = [];
+    for (let o = session.pollOutput({ backpressure: true }); o !== undefined; o = session.pollOutput({ backpressure: true })) {
+      out.push(o);
+    }
+    return out;
+  }
+
+  it("names the stream of an ITEM in `carries`, and no other output", () => {
+    const session = streaming();
+    const stream = session.open(CLIENT_STREAM, 20);
+    session.send(stream, item, 20);
+    session.send(stream, END, 20);
+    session.send(0, NOTIFY, 20);
+    session.send(0, { type: "PING", data: NOTHING }, 20);
+    const carried = drain(session).flatMap((o) => (o.kind === "transmit" ? [[sent([o])[0]?.type, o.carries]] : []));
+    expect(carried).toEqual([
+      ["PING", undefined],
+      ["NOTIFY", undefined],
+      ["CALL", undefined],
+      ["ITEM", 2],
+      ["END", undefined],
+    ]);
+  });
+
+  describe("pollOutput with backpressure", () => {
+    function queued() {
+      const session = streaming();
+      const bidi = opened(session, BIDI);
+      const ending = opened(session, CLIENT_STREAM);
+      const waiting = opened(session, CLIENT_STREAM);
+      const unary = opened(session);
+      session.send(bidi, item, 20);
+      session.send(bidi, { type: "CREDIT", credit: 10n }, 20);
+      session.send(unary, CANCEL, 20);
+      session.send(ending, END, 20);
+      session.send(waiting, item, 20);
+      session.send(waiting, END, 20);
+      session.send(0, NOTIFY, 20);
+      session.open(CALL, 20);
+      session.handleInput({ kind: "timeout" }, 20 + HB);
+      return session;
+    }
+
+    it("returns the first and second classes and the received frames, and leaves the rest queued", () => {
+      const session = queued();
+      session.handleInput({ kind: "message", data: message({ type: "CREDIT", credit: 5n }, 2) }, 20 + HB);
+      expect(kinds(drainHeld(session))).toEqual([
+        "transmit PING",
+        "transmit CREDIT",
+        "transmit CANCEL",
+        "transmit END",
+        "frame",
+      ]);
+      expect(session.queuedBulk).toBe(true);
+      expect(typesOnStreams(drain(session))).toEqual([
+        [0, "NOTIFY"],
+        [2, "ITEM"],
+        [6, "ITEM"],
+        [6, "END"],
+        [10, "CALL"],
+      ]);
+      expect(session.queuedBulk).toBe(false);
+    });
+
+    it("keeps an END behind its stream's waiting ITEM", () => {
+      const session = streaming();
+      const stream = opened(session, CLIENT_STREAM);
+      session.send(stream, item, 20);
+      session.send(stream, END, 20);
+      expect(drainHeld(session)).toEqual([]);
+      expect(session.queuedBulk).toBe(true);
+    });
+
+    it("reports no bulk while only the first and second classes wait", () => {
+      const session = streaming();
+      const stream = opened(session, CLIENT_STREAM);
+      expect(session.queuedBulk).toBe(false);
+      session.send(stream, END, 20);
+      expect(session.queuedBulk).toBe(false);
+      expect(typesOnStreams(drainHeld(session))).toEqual([[2, "END"]]);
+    });
+  });
+});
