@@ -50,6 +50,8 @@ const ended = new Calls({
   withdraw: () => false,
   flush: () => {},
   now: () => 0,
+  sendWindow: () => undefined,
+  defer: (task) => task(),
 });
 
 let answered: (frame: Frame) => void = () => {};

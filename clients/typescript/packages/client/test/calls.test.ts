@@ -467,6 +467,8 @@ describe("local deadline on a fractional clock", () => {
       withdraw: () => false,
       flush: () => {},
       now: () => now,
+      sendWindow: () => undefined,
+      defer: (task) => task(),
     });
     return { calls, opened };
   }
@@ -517,6 +519,8 @@ describe("calls and their streams", () => {
       },
       flush: () => {},
       now: () => 0,
+      sendWindow: () => undefined,
+      defer: (task) => task(),
     });
     const left = (index: number, id: number) => {
       const handle = handles[index] as Handle;
@@ -568,6 +572,8 @@ describe("calls and their streams", () => {
       withdraw: () => false,
       flush: () => {},
       now: () => 0,
+      sendWindow: () => undefined,
+      defer: (task) => task(),
     });
     void calls.call(PING, []).catch(() => {});
     const meta = {

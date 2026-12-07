@@ -1,0 +1,306 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  type CallOptions,
+  type ClientStreamSignature,
+  type ContractType,
+  encodeData,
+  EncodeError,
+  type Frame,
+  StatusCode,
+  type StatusError,
+} from "../src/index.js";
+import { establishedQuietly, establishedStreaming, FakeSocket } from "./fake-socket.js";
+import { failure, welcome } from "./support.js";
+
+const TYPES = { Problem: { struct: { fields: [{ name: "reason", type: "string" as const }] } } };
+
+const UPLOAD: ClientStreamSignature = {
+  method: "peer/upload",
+  params: ["u32"],
+  accepts: "u32",
+  returns: "u32",
+  error: { ref: "Problem" },
+  types: TYPES,
+};
+
+function data(type: ContractType, value: unknown): Uint8Array {
+  return encodeData(type, TYPES, value, "cbor");
+}
+
+function result(value: number): Frame {
+  return { type: "RESULT", data: data("u32", value) };
+}
+
+function error(code: StatusCode): Frame {
+  return { type: "ERROR", code: BigInt(code), msg: "no", data: new Uint8Array() };
+}
+
+const BLOBS: ClientStreamSignature = { ...UPLOAD, accepts: "bytes" };
+
+async function* chunks(source: Tracked, size: number): AsyncGenerator<Uint8Array> {
+  for await (const value of source.items) yield new Uint8Array(size).fill(value);
+}
+
+function onCalls(ws: FakeSocket): { stream: number; frame: Frame }[] {
+  return ws.sentOn.filter(({ stream }) => stream !== 0);
+}
+
+function kinds(ws: FakeSocket): string[] {
+  return onCalls(ws).map(({ stream, frame }) => `${stream} ${frame.type}`);
+}
+
+function itemValues(ws: FakeSocket): number[] {
+  return onCalls(ws).flatMap(({ frame }) => (frame.type === "ITEM" ? [frame.data[frame.data.length - 1] as number] : []));
+}
+
+interface Tracked {
+  readonly items: AsyncIterable<number>;
+  readonly pulled: number[];
+  returns: number;
+}
+
+function tracked(values: readonly number[], hang = false): Tracked {
+  const state: Tracked = { items: undefined as unknown as AsyncIterable<number>, pulled: [], returns: 0 };
+  let index = 0;
+  const items: AsyncIterable<number> = {
+    [Symbol.asyncIterator]: () => ({
+      next: () => {
+        state.pulled.push(index);
+        if (hang && index >= values.length) return new Promise<IteratorResult<number>>(() => {});
+        return Promise.resolve(
+          index < values.length ? { done: false, value: values[index++] as number } : { done: true, value: undefined },
+        );
+      },
+      return: () => {
+        state.returns++;
+        return Promise.resolve({ done: true, value: undefined });
+      },
+    }),
+  };
+  return Object.assign(state, { items });
+}
+
+async function flush(): Promise<void> {
+  await vi.advanceTimersByTimeAsync(0);
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  FakeSocket.last = undefined;
+  FakeSocket.count = 0;
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe("clientStream", () => {
+  it("sends CALL with shape 2 at once, then each ITEM and END, and resolves with the RESULT", async () => {
+    const { connection, ws } = await establishedStreaming();
+    const values = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+    const outcome = connection.clientStream<number>(UPLOAD, [7], tracked(values).items);
+    expect(onCalls(ws).map(({ frame }) => frame.type)).toEqual(["CALL"]);
+    expect(onCalls(ws)[0]?.frame).toMatchObject({ type: "CALL", method: "peer/upload", shape: 2n });
+    await flush();
+    expect(kinds(ws)).toEqual(["2 CALL", ...values.map(() => "2 ITEM"), "2 END"]);
+    expect(itemValues(ws)).toEqual(values);
+    ws.receive(result(10), 2);
+    await expect(outcome).resolves.toBe(10);
+  });
+
+  it("takes a sync iterable and an array", async () => {
+    const { connection, ws } = await establishedStreaming();
+    const outcome = connection.clientStream<number>(UPLOAD, [7], [1, 2, 3]);
+    await flush();
+    expect(kinds(ws)).toEqual(["2 CALL", "2 ITEM", "2 ITEM", "2 ITEM", "2 END"]);
+    ws.receive(result(3), 2);
+    await expect(outcome).resolves.toBe(3);
+  });
+
+  it("refuses with FAILED_PRECONDITION and nx when WELCOME did not grant streams", async () => {
+    const { connection, ws } = await establishedQuietly();
+    const refused = await failure(connection.clientStream(UPLOAD, [7], [1]));
+    expect([refused.code, refused.nx]).toEqual([StatusCode.FAILED_PRECONDITION, true]);
+    expect(onCalls(ws)).toEqual([]);
+  });
+
+  it("refuses a value that is not iterable with INVALID_ARGUMENT and nx, sending nothing", async () => {
+    const { connection, ws } = await establishedStreaming();
+    const refused = await failure(connection.clientStream(UPLOAD, [7], {} as unknown as Iterable<number>));
+    expect([refused.code, refused.nx]).toEqual([StatusCode.INVALID_ARGUMENT, true]);
+    expect(onCalls(ws)).toEqual([]);
+  });
+
+  it("rejects with what the iterator getter throws, sending nothing", async () => {
+    const { connection, ws } = await establishedStreaming();
+    const boom = new Error("getter");
+    const items = {
+      get [Symbol.asyncIterator](): () => AsyncIterator<number> {
+        throw boom;
+      },
+    };
+    await expect(connection.clientStream(UPLOAD, [7], items as unknown as AsyncIterable<number>)).rejects.toBe(boom);
+    expect(onCalls(ws)).toEqual([]);
+  });
+
+  it("refuses in the order call does, taking the iterator only after max_calls", async () => {
+    const { connection, ws } = await establishedStreaming({ limits: { ...welcome().limits, maxCalls: 1n } });
+    let taken = 0;
+    const counted: AsyncIterable<number> = {
+      [Symbol.asyncIterator]: () => {
+        taken++;
+        return { next: () => Promise.resolve({ done: true, value: undefined }) };
+      },
+    };
+    const aborted = await failure(connection.clientStream(UPLOAD, [7], counted, { signal: AbortSignal.abort() }));
+    const badArgs = await failure(connection.clientStream(UPLOAD, ["x"], counted));
+    connection.call({ ...UPLOAD, returns: "u32" }, [1]).catch(() => {});
+    const busy = await failure(connection.clientStream(UPLOAD, [7], counted));
+    expect([aborted, badArgs, busy].map(({ code, nx }) => [code, nx])).toEqual([
+      [StatusCode.CANCELLED, true],
+      [StatusCode.INVALID_ARGUMENT, true],
+      [StatusCode.RESOURCE_EXHAUSTED, true],
+    ]);
+    expect(taken).toBe(0);
+    expect(onCalls(ws).map(({ frame }) => frame.type)).toEqual(["CALL"]);
+  });
+
+  it("counts toward max_calls with unary calls", async () => {
+    const { connection } = await establishedStreaming({ limits: { ...welcome().limits, maxCalls: 1n } });
+    connection.clientStream(UPLOAD, [7], tracked([], true).items).catch(() => {});
+    const busy = await failure(connection.call({ ...UPLOAD, returns: "u32" }, [1]));
+    expect([busy.code, busy.nx]).toEqual([StatusCode.RESOURCE_EXHAUSTED, true]);
+  });
+
+  it("sends CANCEL on abort, rejects CANCELLED and calls return()", async () => {
+    const { connection, ws } = await establishedStreaming();
+    const controller = new AbortController();
+    const source = tracked([1], true);
+    const outcome = failure(connection.clientStream(UPLOAD, [7], source.items, { signal: controller.signal }));
+    await flush();
+    controller.abort();
+    await flush();
+    const cancelled = await outcome;
+    expect([cancelled.code, cancelled.nx]).toEqual([StatusCode.CANCELLED, false]);
+    expect(kinds(ws)).toEqual(["2 CALL", "2 ITEM", "2 CANCEL"]);
+    expect(source.returns).toBe(1);
+  });
+
+  it("sends CANCEL at the deadline, rejects DEADLINE_EXCEEDED and calls return()", async () => {
+    const { connection, ws } = await establishedStreaming();
+    const source = tracked([], true);
+    const options: CallOptions = { deadline: 100 };
+    const outcome = failure(connection.clientStream(UPLOAD, [7], source.items, options));
+    await vi.advanceTimersByTimeAsync(100);
+    expect((await outcome).code).toBe(StatusCode.DEADLINE_EXCEEDED);
+    expect(kinds(ws)).toEqual(["2 CALL", "2 CANCEL"]);
+    expect(source.returns).toBe(1);
+  });
+
+  it("stops pulling on an early ERROR, calls return() and sends no ITEM, END or CANCEL after it", async () => {
+    const { connection, ws } = await establishedStreaming({ limits: { ...welcome().limits, window: 65_536n, maxFrame: 65_536n } });
+    const source = tracked([1, 2, 3, 4], false);
+    const outcome = failure(connection.clientStream(UPLOAD, [7], source.items));
+    ws.receive(error(StatusCode.PERMISSION_DENIED), 2);
+    await flush();
+    expect((await outcome).code).toBe(StatusCode.PERMISSION_DENIED);
+    expect(onCalls(ws).map(({ frame }) => frame.type)).toEqual(["CALL"]);
+    expect(source.pulled).toEqual([]);
+    expect(source.returns).toBe(1);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(onCalls(ws).map(({ frame }) => frame.type)).toEqual(["CALL"]);
+  });
+
+  it("stops on an early RESULT while a next() is in flight, with nothing thrown and return() called", async () => {
+    const { connection, ws } = await establishedStreaming();
+    const source = tracked([1], true);
+    const outcome = connection.clientStream<number>(UPLOAD, [7], source.items);
+    await flush();
+    expect(kinds(ws)).toEqual(["2 CALL", "2 ITEM"]);
+    ws.receive(result(5), 2);
+    await expect(outcome).resolves.toBe(5);
+    await flush();
+    expect(kinds(ws)).toEqual(["2 CALL", "2 ITEM"]);
+    expect([source.returns, connection.closedWith]).toEqual([1, undefined]);
+  });
+
+  it("stops on an early RESULT while an ITEM is parked for credit", async () => {
+    const { connection, ws } = await establishedStreaming({ limits: { ...welcome().limits, window: 65_536n, maxFrame: 65_536n } });
+    const source = tracked([1, 2, 3]);
+    const outcome = connection.clientStream<number>(BLOBS, [7], chunks(source, 40_000));
+    await flush();
+    expect(kinds(ws)).toEqual(["2 CALL", "2 ITEM"]);
+    ws.receive(result(5), 2);
+    await expect(outcome).resolves.toBe(5);
+    ws.receive({ type: "CREDIT", credit: 1_000_000n }, 2);
+    await flush();
+    expect([kinds(ws), source.returns, connection.closedWith]).toEqual([["2 CALL", "2 ITEM"], 1, undefined]);
+  });
+
+  it("sends a parked ITEM once a CREDIT makes it fit, in order before END", async () => {
+    const { connection, ws } = await establishedStreaming({ limits: { ...welcome().limits, window: 65_536n, maxFrame: 65_536n } });
+    const outcome = connection.clientStream<number>(BLOBS, [7], chunks(tracked([1, 2]), 40_000));
+    await flush();
+    expect(kinds(ws)).toEqual(["2 CALL", "2 ITEM"]);
+    ws.receive({ type: "CREDIT", credit: 1_000n }, 2);
+    await flush();
+    expect(kinds(ws)).toEqual(["2 CALL", "2 ITEM"]);
+    ws.receive({ type: "CREDIT", credit: 20_000n }, 2);
+    await flush();
+    expect(kinds(ws)).toEqual(["2 CALL", "2 ITEM", "2 ITEM", "2 END"]);
+    ws.receive(result(3), 2);
+    await expect(outcome).resolves.toBe(3);
+  });
+
+  it("rejects UNAVAILABLE when the session ends, and calls return()", async () => {
+    const { connection, ws } = await establishedStreaming();
+    const source = tracked([], true);
+    const outcome = failure(connection.clientStream(UPLOAD, [7], source.items));
+    await flush();
+    ws.drop(1006);
+    await flush();
+    const lost = await outcome;
+    expect([lost.code, lost.nx]).toEqual([StatusCode.UNAVAILABLE, false]);
+    expect(source.returns).toBe(1);
+  });
+
+  it("rejects CANCELLED with the producer's error as cause when it fails, and sends CANCEL", async () => {
+    const { connection, ws } = await establishedStreaming();
+    const boom = new Error("producer");
+    async function* producer(): AsyncGenerator<number> {
+      yield 1;
+      throw boom;
+    }
+    const outcome = failure(connection.clientStream(UPLOAD, [7], producer()));
+    await flush();
+    const cancelled = await outcome;
+    expect([cancelled.code, cancelled.cause, cancelled.nx]).toEqual([StatusCode.CANCELLED, boom, false]);
+    expect(kinds(ws)).toEqual(["2 CALL", "2 ITEM", "2 CANCEL"]);
+  });
+
+  it("throws a value that does not encode into the generator, which goes on", async () => {
+    const { connection, ws } = await establishedStreaming();
+    const caught: unknown[] = [];
+    async function* producer(): AsyncGenerator<unknown> {
+      for (const value of [1, "x", 3]) {
+        try {
+          yield value;
+        } catch (error) {
+          caught.push(error);
+        }
+      }
+    }
+    const outcome = connection.clientStream<number>(UPLOAD, [7], producer() as AsyncIterable<number>);
+    await flush();
+    expect(itemValues(ws)).toEqual([1, 3]);
+    expect(kinds(ws).at(-1)).toBe("2 END");
+    const refusal = caught[0] as StatusError;
+    expect([refusal.code, refusal.nx, refusal.cause instanceof EncodeError]).toEqual([
+      StatusCode.INVALID_ARGUMENT,
+      false,
+      true,
+    ]);
+    ws.receive(result(2), 2);
+    await expect(outcome).resolves.toBe(2);
+  });
+});

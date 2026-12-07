@@ -306,6 +306,7 @@ export interface OutflowHost {
  * `undefined` when it has neither. `return()` and `throw()` are there only when the iterator has them.
  */
 export function itemsOf(items: AsyncIterable<unknown> | Iterable<unknown>): AsyncIterator<unknown> | undefined {
+  if (items === null || items === undefined) return undefined;
   const source = items as Partial<AsyncIterable<unknown> & Iterable<unknown>>;
   const asynchronous = source[Symbol.asyncIterator];
   if (typeof asynchronous === "function") return asynchronous.call(source);

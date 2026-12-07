@@ -2,6 +2,7 @@ import { toHex } from "./bytes.js";
 import {
   type CallOptions,
   Calls,
+  type ClientStreamSignature,
   type CallSignature,
   type Delivery,
   type NotifyOptions,
@@ -169,6 +170,8 @@ export class Connection extends EventTarget {
       withdraw: (stream) => session.withdraw(stream),
       flush: () => this.drain(),
       now,
+      sendWindow: (stream) => session.sendWindow(stream),
+      defer: (task) => this.defer(task),
     });
     this.inbound = new Inbound(
       {
@@ -269,6 +272,32 @@ export class Connection extends EventTarget {
   }
 
   /**
+   * Calls a client-stream method (spec 8.1, shape 2): sends CALL at once, then each value `items`
+   * yields as an ITEM encoded as `signature.accepts`, one at a time, and END after the last. The
+   * promise resolves with the decoded RESULT, and rejects as {@link call} does; with
+   * FAILED_PRECONDITION and `nx: true` when WELCOME did not grant `streams`, so connect with
+   * `caps: ["streams"]` (spec 7.10); with INVALID_ARGUMENT and `nx: true` when `items` is neither an
+   * async iterable nor an iterable; and with CANCELLED, the producer's error as `cause`, when
+   * `items` fails or cannot be sent on. A value that does not encode, or whose ITEM is above the
+   * server's `max_frame`, is thrown into `items` through its `throw()`, as a {@link StatusError}
+   * with no `nx` (INVALID_ARGUMENT, or RESOURCE_EXHAUSTED): a generator that catches it and yields
+   * again goes on. An iterator with no `throw()`, as an array's, ends the call instead with that
+   * refusal as the cause. An ITEM past the credit the server granted waits for its CREDIT. A RESULT
+   * or an ERROR before END, an abort, the deadline and the session's end stop `items` and call its
+   * `return()`, which is not awaited.
+   */
+  clientStream<R = unknown>(
+    signature: ClientStreamSignature,
+    args: readonly unknown[],
+    items: AsyncIterable<unknown> | Iterable<unknown>,
+    options?: CallOptions,
+  ): Promise<R> {
+    const pending = this.calls.clientStream(signature, args, items, options);
+    this.drain();
+    return pending as Promise<R>;
+  }
+
+  /**
    * Sends a notification to a server method (spec 9.1): NOTIFY with the arguments encoded as
    * `signature` says. Nothing answers it, so it returns nothing. A NOTIFY a `frame` listener sends
    * leaves once the listener returns; a {@link close} before that drops it unsent (spec 9.1, at most
@@ -322,6 +351,7 @@ export class Connection extends EventTarget {
         case "transmit":
           if (output.opens !== undefined) this.calls.opened(output.opens);
           this.socket.send(output.data);
+          if (output.carries !== undefined) this.calls.left(output.carries);
           break;
         case "close_transport":
           this.socket.close(output.code, output.reason);

@@ -2,6 +2,7 @@ export { ByteWriter } from "./bytes.js";
 export {
   type CallOptions,
   type CallSignature,
+  type ClientStreamSignature,
   type MetaInput,
   type NotifyOptions,
   type NotifySignature,

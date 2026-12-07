@@ -670,6 +670,8 @@ describe("server streams in the call table", () => {
       withdraw: () => false,
       flush: () => void flushed++,
       now: () => 0,
+      sendWindow: () => undefined,
+      defer: (task) => task(),
     });
     return { calls, handle, sent, flushed: () => flushed };
   }
