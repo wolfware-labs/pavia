@@ -1,5 +1,6 @@
 import { toHex } from "./bytes.js";
 import {
+  type BidiStreamSignature,
   type CallOptions,
   Calls,
   type ClientStreamSignature,
@@ -269,6 +270,27 @@ export class Connection extends EventTarget {
     options?: CallOptions,
   ): AsyncIterable<Y> {
     return this.calls.serverStream(signature, args, options) as AsyncIterable<Y>;
+  }
+
+  /**
+   * Calls a bidirectional-stream method (spec 8.1, shape 3) and returns the server's items as an async
+   * iterable, while each value `items` yields goes out as an ITEM. Nothing is sent until the first
+   * `next()`, which sends CALL; from then `options.deadline` runs, and `items` is pulled once the
+   * CALL has left, as {@link clientStream} pulls it. The server's items, the iterable's failures and
+   * the refusals are those of {@link serverStream}, and the producer's those of {@link clientStream}.
+   * The server's END ends the iterable only: the call stays open, and counts toward WELCOME
+   * `max_calls`, until `items` is done and its END sent, or until a cancel (which frees the place
+   * at once), the deadline, an ERROR or the session's end. Leaving a `for await` loop early sends
+   * CANCEL and stops `items`. A request iterable that never ends keeps the call open after the
+   * server's END. The iterable is single use.
+   */
+  bidiStream<Y = unknown>(
+    signature: BidiStreamSignature,
+    args: readonly unknown[],
+    items: AsyncIterable<unknown> | Iterable<unknown>,
+    options?: CallOptions,
+  ): AsyncIterable<Y> {
+    return this.calls.bidiStream(signature, args, items, options) as AsyncIterable<Y>;
   }
 
   /**

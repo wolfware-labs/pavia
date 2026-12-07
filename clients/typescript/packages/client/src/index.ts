@@ -1,5 +1,6 @@
 export { ByteWriter } from "./bytes.js";
 export {
+  type BidiStreamSignature,
   type CallOptions,
   type CallSignature,
   type ClientStreamSignature,

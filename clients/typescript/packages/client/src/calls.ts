@@ -173,6 +173,9 @@ const SERVER_STREAM = 1n;
 /** The `shape` of a client-stream call in CALL (spec 8.1). */
 const CLIENT_STREAM = 2n;
 
+/** The `shape` of a bidirectional-stream call in CALL (spec 8.1). */
+const BIDI_STREAM = 3n;
+
 /** The earliest `deadlineAt` of `calls`, or `undefined` when none has one. */
 export function earliestDeadline(calls: Iterable<{ readonly deadlineAt: number | undefined }>): number | undefined {
   let at: number | undefined;
@@ -234,6 +237,8 @@ interface Pending {
   readonly onAbort: () => void;
   deadlineAt: number | undefined;
   settled: boolean;
+  /** Whether the callee's END closed the response half while the request half was still open. */
+  responded: boolean;
 }
 
 /**
@@ -347,6 +352,21 @@ export class Calls {
     args: readonly unknown[],
     options: CallOptions = {},
   ): AsyncIterable<unknown> {
+    return this.lazily(signature, args, options, SERVER_STREAM, undefined);
+  }
+
+  /**
+   * The lazy iterable of a call whose answer is a stream of items: server streams, and bidirectional
+   * streams, which also pass `items` to feed. Nothing is set up until the first `next()`, which
+   * records the call, sends its CALL and starts its {@link Outflow} once that has left.
+   */
+  private lazily(
+    signature: ServerStreamSignature | BidiStreamSignature,
+    args: readonly unknown[],
+    options: CallOptions,
+    shape: bigint,
+    items: AsyncIterable<unknown> | Iterable<unknown> | undefined,
+  ): AsyncIterable<unknown> {
     const host = this.host;
     let entry: Pending | undefined;
     let begun = false;
@@ -371,11 +391,13 @@ export class Calls {
       signature.yields,
       signature.types,
     );
+    const flow =
+      items === undefined ? undefined : () => this.flowOf(signature as BidiStreamSignature, items, () => entry);
     const begin = () => {
       begun = true;
       const answer: Answer = { kind: "items", inflow };
       try {
-        const refused = this.start(signature, args, options, SERVER_STREAM, host.now(), answer, undefined, (opened) => {
+        const refused = this.start(signature, args, options, shape, host.now(), answer, flow, (opened) => {
           entry = opened;
         });
         if (refused !== undefined) inflow.fail(refused);
@@ -401,6 +423,25 @@ export class Calls {
       },
     };
     return iterator;
+  }
+
+  /**
+   * Calls bidirectional-stream method `signature.method` with `args` (spec 8.1, shape 3), lazily: the
+   * CALL is set up and sent on the first `next()` of the returned iterable, as {@link serverStream}
+   * does, and then each value `items` yields goes out as an ITEM as {@link clientStream} sends them.
+   * The refusals, failures and the iterable's behaviour are those of both. The callee's END ends the
+   * iterable, and not the call: the call keeps its stream and its `max_calls` place until the
+   * request half ends too, with the END sent once `items` is done, or until a cancel, the deadline,
+   * an ERROR or the session's end. A cancel after the callee's END frees the place at once. A request
+   * iterable that never ends keeps the call open after the callee's END.
+   */
+  bidiStream(
+    signature: BidiStreamSignature,
+    args: readonly unknown[],
+    items: AsyncIterable<unknown> | Iterable<unknown>,
+    options: CallOptions = {},
+  ): AsyncIterable<unknown> {
+    return this.lazily(signature, args, options, BIDI_STREAM, items);
   }
 
   /**
@@ -459,7 +500,14 @@ export class Calls {
         return host.codec;
       },
       item: (data) => host.send(stream(), { type: "ITEM", data }),
-      end: () => host.send(stream(), { type: "END" }),
+      end: () => {
+        host.send(stream(), { type: "END" });
+        const call = entryOf();
+        if (call?.responded) {
+          this.finish(call);
+          this.forget(call);
+        }
+      },
       sendWindow: () => host.sendWindow(stream()),
       defer: (task) => host.defer(task),
       fail: (cause) => {
@@ -529,6 +577,7 @@ export class Calls {
       onAbort: () => this.cancel(entry, StatusCode.CANCELLED, "the call was cancelled"),
       deadlineAt: frame.deadline === undefined ? undefined : deadlineAt(start, frame.deadline),
       settled: false,
+      responded: false,
     };
     this.pending.set(stream, entry);
     opened?.(entry);
@@ -570,6 +619,12 @@ export class Calls {
     const call = this.streams.get(stream);
     if (call === undefined) return "ignored";
     const { answer } = call;
+    if (frame.type === "END" && answer.kind === "items" && call.outflow?.open === true) {
+      if (call.settled) return "ignored";
+      call.responded = true;
+      answer.inflow.end(frame.meta);
+      return "handled";
+    }
     const terminal =
       frame.type === "ERROR" ||
       (frame.type === "RESULT" && answer.kind === "result") ||
@@ -616,6 +671,7 @@ export class Calls {
     this.finish(call);
     if (call.settled) return;
     const unsent = this.abandon(call);
+    if (call.responded) this.forget(call);
     this.settle(
       call,
       unsent ? refusal(code, `${message} before the CALL was sent`, cause) : new StatusError(code, message, { cause }),

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   type CallOptions,
+  type BidiStreamSignature,
   type ClientStreamSignature,
   type ContractType,
   encodeData,
@@ -33,6 +34,51 @@ function result(value: number): Frame {
 
 function error(code: StatusCode): Frame {
   return { type: "ERROR", code: BigInt(code), msg: "no", data: new Uint8Array() };
+}
+
+const CHAT: BidiStreamSignature = {
+  method: "peer/chat",
+  params: ["u32"],
+  accepts: "u32",
+  yields: "u32",
+  error: { ref: "Problem" },
+  types: TYPES,
+};
+
+function item(value: unknown, type: ContractType = "u32"): Frame {
+  return { type: "ITEM", data: data(type, value) };
+}
+
+const END: Frame = { type: "END" };
+
+function iterate<T>(iterable: AsyncIterable<T>): AsyncIterator<T> {
+  return iterable[Symbol.asyncIterator]();
+}
+
+interface Manual {
+  readonly items: AsyncIterable<number>;
+  finish(): void;
+  returns: number;
+}
+
+function manual(): Manual {
+  const state = { returns: 0, release: (_: IteratorResult<number>) => {} };
+  const items: AsyncIterable<number> = {
+    [Symbol.asyncIterator]: () => ({
+      next: () => new Promise<IteratorResult<number>>((resolve) => (state.release = resolve)),
+      return: () => {
+        state.returns++;
+        return Promise.resolve({ done: true, value: undefined });
+      },
+    }),
+  };
+  return {
+    items,
+    finish: () => state.release({ done: true, value: undefined }),
+    get returns() {
+      return state.returns;
+    },
+  };
 }
 
 const BLOBS: ClientStreamSignature = { ...UPLOAD, accepts: "bytes" };
@@ -302,5 +348,130 @@ describe("clientStream", () => {
     ]);
     ws.receive(result(2), 2);
     await expect(outcome).resolves.toBe(2);
+  });
+});
+
+describe("bidiStream", () => {
+  it("sends nothing before the first next(), then CALL with shape 3, the producer's ITEMs and END", async () => {
+    const { connection, ws } = await establishedStreaming();
+    const reader = iterate(connection.bidiStream<number>(CHAT, [7], tracked([1, 2, 3]).items));
+    await flush();
+    expect(onCalls(ws)).toEqual([]);
+    const first = reader.next();
+    expect(onCalls(ws)[0]?.frame).toMatchObject({ type: "CALL", method: "peer/chat", shape: 3n });
+    await flush();
+    expect(kinds(ws)).toEqual(["2 CALL", "2 ITEM", "2 ITEM", "2 ITEM", "2 END"]);
+    ws.receive(item(10), 2);
+    await expect(first).resolves.toEqual({ done: false, value: 10 });
+    expect(kinds(ws).at(-1)).toBe("2 CREDIT");
+    expect(itemValues(ws)).toEqual([1, 2, 3]);
+  });
+
+  it("ends the reader at the callee's END and keeps the call, counted in max_calls, until the client's END", async () => {
+    const { connection, ws } = await establishedStreaming({ limits: { ...welcome().limits, maxCalls: 1n } });
+    const source = manual();
+    const reader = iterate(connection.bidiStream<number>(CHAT, [7], source.items));
+    const first = reader.next();
+    await flush();
+    ws.receive(END, 2);
+    await expect(first).resolves.toEqual({ done: true, value: undefined });
+    const busy = await failure(connection.call({ ...CHAT, returns: "u32" }, [1]));
+    expect(busy.code).toBe(StatusCode.RESOURCE_EXHAUSTED);
+    source.finish();
+    await flush();
+    expect(kinds(ws)).toEqual(["2 CALL", "2 END"]);
+    connection.call({ ...CHAT, returns: "u32" }, [1]).catch(() => {});
+    expect(kinds(ws).at(-1)).toBe("4 CALL");
+    expect(connection.closedWith).toBeUndefined();
+  });
+
+  it("holds the call's place when the client's END comes first, until the callee's END", async () => {
+    const { connection, ws } = await establishedStreaming({ limits: { ...welcome().limits, maxCalls: 1n } });
+    const reader = iterate(connection.bidiStream<number>(CHAT, [7], tracked([]).items));
+    const first = reader.next();
+    await flush();
+    expect(kinds(ws)).toEqual(["2 CALL", "2 END"]);
+    expect((await failure(connection.call({ ...CHAT, returns: "u32" }, [1]))).code).toBe(StatusCode.RESOURCE_EXHAUSTED);
+    ws.receive(END, 2);
+    await expect(first).resolves.toEqual({ done: true, value: undefined });
+    connection.call({ ...CHAT, returns: "u32" }, [1]).catch(() => {});
+    expect(kinds(ws).at(-1)).toBe("4 CALL");
+  });
+
+  it("sends one CANCEL on break, stops the producer and sends nothing more", async () => {
+    const { connection, ws } = await establishedStreaming();
+    const source = tracked([1, 2], true);
+    const reading = (async () => {
+      for await (const value of connection.bidiStream<number>(CHAT, [7], source.items)) if (value === 10) break;
+    })();
+    await flush();
+    ws.receive(item(10), 2);
+    await reading;
+    await flush();
+    const types = onCalls(ws).map(({ frame }) => frame.type);
+    expect(types.filter((type) => type === "CANCEL")).toHaveLength(1);
+    expect(types.at(-1)).not.toBe("END");
+    expect(source.returns).toBe(1);
+    const count = types.length;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(onCalls(ws)).toHaveLength(count);
+  });
+
+  it("frees the max_calls place at once when a cancel follows the callee's END", async () => {
+    const { connection, ws } = await establishedStreaming({ limits: { ...welcome().limits, maxCalls: 1n } });
+    const controller = new AbortController();
+    const source = manual();
+    const reader = iterate(connection.bidiStream<number>(CHAT, [7], source.items, { signal: controller.signal }));
+    const first = reader.next();
+    await flush();
+    ws.receive(END, 2);
+    await first;
+    controller.abort();
+    await flush();
+    expect(kinds(ws)).toEqual(["2 CALL", "2 CANCEL"]);
+    expect(source.returns).toBe(1);
+    connection.call({ ...CHAT, returns: "u32" }, [1]).catch(() => {});
+    expect(kinds(ws).at(-1)).toBe("4 CALL");
+  });
+
+  it("rejects INTERNAL, sends CANCEL and stops the producer for a server ITEM that does not decode", async () => {
+    const { connection, ws } = await establishedStreaming();
+    const source = manual();
+    const reader = iterate(connection.bidiStream<number>(CHAT, [7], source.items));
+    const first = reader.next();
+    await flush();
+    ws.receive(item("not a number", "string"), 2);
+    const internal = await failure(first);
+    expect([internal.code, internal.nx]).toEqual([StatusCode.INTERNAL, false]);
+    expect(kinds(ws)).toEqual(["2 CALL", "2 CANCEL"]);
+    expect(source.returns).toBe(1);
+    expect(connection.closedWith).toBeUndefined();
+  });
+
+  it("stops both halves on an ERROR, with the reader rejecting and no frame sent after it", async () => {
+    const { connection, ws } = await establishedStreaming();
+    const source = manual();
+    const reader = iterate(connection.bidiStream<number>(CHAT, [7], source.items));
+    const first = reader.next();
+    await flush();
+    ws.receive(error(StatusCode.PERMISSION_DENIED), 2);
+    expect((await failure(first)).code).toBe(StatusCode.PERMISSION_DENIED);
+    source.finish();
+    await flush();
+    expect([kinds(ws), source.returns]).toEqual([["2 CALL"], 1]);
+  });
+
+  it("refuses a first next() with a non-iterable as INVALID_ARGUMENT and nx, sending nothing", async () => {
+    const { connection, ws } = await establishedStreaming();
+    const reader = iterate(connection.bidiStream<number>(CHAT, [7], {} as unknown as Iterable<number>));
+    const refused = await failure(reader.next());
+    expect([refused.code, refused.nx]).toEqual([StatusCode.INVALID_ARGUMENT, true]);
+    expect(onCalls(ws)).toEqual([]);
+  });
+
+  it("returns the same iterator from a second [Symbol.asyncIterator]()", async () => {
+    const { connection } = await establishedStreaming();
+    const stream = connection.bidiStream(CHAT, [7], []);
+    expect(stream[Symbol.asyncIterator]()).toBe(stream[Symbol.asyncIterator]());
   });
 });
