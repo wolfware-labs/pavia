@@ -12,6 +12,7 @@ export interface EndingSummary {
 
 /** Result of {@link countAndBreak}; numbers are decimal strings. */
 export interface CountAndBreakRun {
+  idle: string;
   all: string[];
   half: string[];
   again: string[];
@@ -37,13 +38,14 @@ async function collect(connection: Connection, to: bigint): Promise<string[]> {
 }
 
 /**
- * Counts to 5, counts to 1000 and breaks at 500, counts to 2 on the same
- * connection, then closes it.
+ * Reads the idle timeout the WELCOME granted, counts to 5, counts to 1000 and
+ * breaks at 500, counts to 2 on the same connection, then closes it.
  *
  * @param url The `ws://` URL of the peer's `/rt` endpoint.
  */
 export async function countAndBreak(url: string): Promise<CountAndBreakRun> {
   const connection = await connect(url, { codecs: ["cbor"], caps: ["streams"] });
+  const idle = connection.welcome.idle.toString();
   const all = await collect(connection, 5n);
   const half: string[] = [];
   for await (const n of connection.serverStream<bigint>(COUNT, [1000n])) {
@@ -52,7 +54,7 @@ export async function countAndBreak(url: string): Promise<CountAndBreakRun> {
   }
   const again = await collect(connection, 2n);
   const ending = await connection.close(CloseCode.NORMAL, "done");
-  return { all, half, again, ending: summarize(ending) };
+  return { idle, all, half, again, ending: summarize(ending) };
 }
 
 /**

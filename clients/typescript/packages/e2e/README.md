@@ -21,8 +21,8 @@ pnpm --filter @pavia/e2e run e2e
 `--project=chromium` runs one engine. The first run builds `ts-peer`, which takes a few minutes; set
 `CARGO_TARGET_DIR` to build elsewhere.
 
-The engines need system libraries. On Debian and Ubuntu, `sudo pnpm --filter @pavia/e2e exec playwright install-deps`
-installs them; it needs a terminal where sudo can ask for a password.
+The engines need system libraries. On Debian and Ubuntu, `pnpm --filter @pavia/e2e exec playwright install-deps`
+installs them; it runs `sudo` itself, so it needs a terminal where sudo can ask for a password.
 
 ## Add a scenario
 
