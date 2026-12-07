@@ -161,7 +161,9 @@ type Role = "caller" | "callee";
  * The state of a call stream, as pavia-proto's `CallState` keeps it: the client's role in it, the
  * request half open, ended or cancelled, and whether the response half is open (spec 6.3, 8.5).
  * `receiveWindow` is the ITEM data the server may still send toward the client before a CREDIT,
- * on a call where ITEMs come to the client, and `undefined` on any other (spec 6.4).
+ * on a call where ITEMs come to the client, and `undefined` on any other (spec 6.4);
+ * `sendWindow` is the ITEM data the client may still send, on a call where the client sends ITEMs,
+ * and `undefined` on any other.
  */
 interface Halves {
   readonly shape: bigint;
@@ -169,6 +171,7 @@ interface Halves {
   request: "open" | "ended" | "cancelled";
   response: boolean;
   receiveWindow: number | undefined;
+  sendWindow: number | undefined;
 }
 
 /**
@@ -220,6 +223,19 @@ function sentOn(call: Halves, type: Frame["type"]): "accepted" | "ignored" | "re
   const step = onFrame(call, type, call.local);
   if (step === "complete") return type === "CANCEL" || type === "CREDIT" ? "ignored" : "refused";
   return step;
+}
+
+/**
+ * Takes an ITEM's `bytes` of data off `call`'s send window, or throws `no_credit` when they are
+ * more than what is left, leaving the window as it was (spec 6.4).
+ */
+function spend(call: Halves, bytes: number): void {
+  if (call.sendWindow === undefined) return;
+  if (bytes > call.sendWindow) {
+    const reason = `the ITEM's ${bytes} bytes are above the ${call.sendWindow} the call may send (spec 6.4)`;
+    throw new EncodeError("no_credit", reason);
+  }
+  call.sendWindow -= bytes;
 }
 
 /**
@@ -327,6 +343,7 @@ type State =
       readonly hb: number;
       readonly idle: number;
       readonly peerMaxFrame: number;
+      readonly peerStartingCredit: number;
       pingAt: number;
       idleAt: number;
     }
@@ -398,13 +415,22 @@ function allowed(type: Frame["type"], origin: Origin): boolean {
 
 /**
  * The state of a call of `shape` in which the client is `local`, as its CALL opens it: a request half
- * only for shapes 2 and 3 (spec 6.3), and `credit` bytes of receive window where ITEMs come to the
- * client: the response half as the caller, the request half as the callee (spec 6.4).
+ * only for shapes 2 and 3 (spec 6.3), `receiveCredit` bytes of receive window where ITEMs come to the
+ * client (the response half as the caller, the request half as the callee) and `sendCredit` bytes of
+ * send window where the client sends them (the other half; spec 6.4).
  */
-function opened(shape: bigint, local: Role, credit: number): Halves {
+function opened(shape: bigint, local: Role, receiveCredit: number, sendCredit: number): Halves {
   const request = streams(shape, "request") ? "open" : "ended";
   const toClient = streams(shape, local === "caller" ? "response" : "request");
-  return { shape, local, request, response: true, receiveWindow: toClient ? credit : undefined };
+  const fromClient = streams(shape, local === "caller" ? "request" : "response");
+  return {
+    shape,
+    local,
+    request,
+    response: true,
+    receiveWindow: toClient ? receiveCredit : undefined,
+    sendWindow: fromClient ? sendCredit : undefined,
+  };
 }
 
 /** Whether `half` of a call of `shape` carries ITEMs: the request half in shapes 2 and 3, the response in 1 and 3. */
@@ -746,7 +772,7 @@ export class ClientSession {
     }
     const stream =
       frame.type === "CALL"
-        ? new OwnStream(this, AS_CALLER, opened(frame.shape, "caller", this.startingCredit))
+        ? new OwnStream(this, AS_CALLER, opened(frame.shape, "caller", this.startingCredit, this.peerCredit()))
         : new OwnStream(this, ON_LANE, undefined);
     if (frame.type === "LANE_OPEN") this.queuedLanes.set(stream, frame.lane);
     this.waiting++;
@@ -797,6 +823,7 @@ export class ClientSession {
       }
       if (step === "ignored") return;
       if (frame.type === "CREDIT") granted(call, frame.credit);
+      if (frame.type === "ITEM") spend(call, raw.data.length);
       if (complete(call) && typeof target === "number") this.openCalls.delete(target);
     }
     const priority = priorityOf(frame.type);
@@ -984,7 +1011,7 @@ export class ClientSession {
   private serverOpened(stream: number, frame: Frame): StreamKind | undefined {
     if (frame.type === "CALL") {
       this.lastServerOpened = stream;
-      this.openCalls.set(stream, opened(frame.shape, "callee", this.startingCredit));
+      this.openCalls.set(stream, opened(frame.shape, "callee", this.startingCredit, this.peerCredit()));
       return "server_call";
     }
     if (frame.type !== "LANE_OPEN" || !laneFree(frame.lane, this.serverLanes.values())) return undefined;
@@ -993,17 +1020,24 @@ export class ClientSession {
     return "server_lane";
   }
 
+  /** The send window a call opened now starts with: the server's starting credit, once established. */
+  private peerCredit(): number {
+    return this.state.kind === "established" ? this.state.peerStartingCredit : 0;
+  }
+
   private welcomed(welcome: Welcome): void {
     if (!answers(this.hello, welcome)) return this.close(CloseCode.PROTOCOL_ERROR);
     const hb = safeNumber(welcome.hb);
     const idle = safeNumber(welcome.idle);
+    const peerMaxFrame = safeNumber(welcome.limits.maxFrame);
     this.state = {
       kind: "established",
       welcome,
       granted: grantedCaps(welcome.caps),
       hb,
       idle,
-      peerMaxFrame: safeNumber(welcome.limits.maxFrame),
+      peerMaxFrame,
+      peerStartingCredit: Math.max(safeNumber(welcome.limits.window), peerMaxFrame - 1),
       pingAt: this.now + hb,
       idleAt: this.now + idle,
     };
@@ -1162,7 +1196,7 @@ export class ClientSession {
  * in spec 7.2's form, nonzero `hb` and `idle`, and `token` and `resume_window` when `resume` is
  * granted (spec 7.8).
  */
-function answers(hello: Hello, welcome: Welcome): boolean {
+function answers(hello: Hello, welcome: Welcome): welcome is Welcome & { limits: { window: bigint } } {
   const resumeFields = welcome.token !== undefined && welcome.resumeWindow !== undefined;
   return (
     welcome.version === VERSION &&
