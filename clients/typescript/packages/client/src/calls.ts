@@ -442,6 +442,8 @@ export class Calls {
    * deadline, the producer's failure, the session's end) comes after the items the callee sent, in
    * place of its END, but only until the reader has taken that END. A failure of the request half
    * after that is reported nowhere: the reader is done, and the producer sees only its `return()`.
+   * What `onTrailers` throws at the callee's END rejects that pull and cancels the call as leaving
+   * the loop does.
    * A request iterable that never ends keeps the call open after the callee's END.
    */
   bidiStream(

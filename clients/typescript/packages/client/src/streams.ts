@@ -97,13 +97,14 @@ export interface InflowHost {
   undecodable(cause: DataError): unknown;
   /**
    * The application reached the END that carried `meta` as trailers, after the items before it: the
-   * owner hands them on. What it throws rejects that pull instead of `done`.
+   * owner hands them on. What it throws rejects that pull instead of `done`, and the owner is then
+   * told to {@link stop}.
    */
   trailers(meta: Meta): void;
   /**
    * The application stopped reading before it took the stream's end, and no failure ended the call:
    * the owner cancels the call while it is open. Called after an END not yet taken too, since a
-   * call whose callee ended its half may still be sending.
+   * call whose callee ended its half may still be sending, and when {@link trailers} throws.
    */
   stop(): void;
 }
@@ -247,6 +248,7 @@ export class Inflow implements AsyncIterator<unknown> {
         try {
           if (ending.meta !== undefined) this.host.trailers(ending.meta);
         } catch (error) {
+          this.host.stop();
           return waiter.reject(error);
         }
         return waiter.resolve(DONE);

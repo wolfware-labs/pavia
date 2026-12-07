@@ -383,6 +383,8 @@ describe("serverStream", () => {
     const next = items.next();
     ws.receive({ type: "END", meta: new Map([["x-n", "3"]]) }, 2);
     await expect(next).rejects.toBe(thrown);
+    expect(streamFrames(ws).map(({ frame }) => frame.type)).toEqual(["CALL"]);
+    expect(connection.closedWith).toBeUndefined();
   });
 
   it("rejects open streams UNAVAILABLE when the session ends, and later first pulls with nx", async () => {

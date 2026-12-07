@@ -517,6 +517,49 @@ describe("bidiStream", () => {
     connection.call({ ...CHAT, returns: "u32" }, [1]).catch(() => {});
     expect(kinds(ws).at(-1)).toBe("4 CALL");
   });
+
+  it("sends one CANCEL, stops the producer and frees the place when onTrailers throws at the callee's END", async () => {
+    const { connection, ws } = await establishedStreaming({ limits: { ...welcome().limits, maxCalls: 1n } });
+    const source = manual();
+    const thrown = new Error("trailers");
+    const onTrailers = () => {
+      throw thrown;
+    };
+    const reader = iterate(connection.bidiStream<number>(CHAT, [7], source.items, { onTrailers }));
+    const first = reader.next();
+    await flush();
+    ws.receive(item(10), 2);
+    ws.receive({ type: "END", meta: new Map([["x-n", "1"]]) }, 2);
+    await expect(first).resolves.toEqual({ done: false, value: 10 });
+    await expect(reader.next()).rejects.toBe(thrown);
+    await flush();
+    expect([kinds(ws), source.returns]).toEqual([["2 CALL", "2 CREDIT", "2 CANCEL"], 1]);
+    connection.call({ ...CHAT, returns: "u32" }, [1]).catch(() => {});
+    expect(kinds(ws).at(-1)).toBe("4 CALL");
+    expect(connection.closedWith).toBeUndefined();
+  });
+
+  it("sends nothing after both ENDs when onTrailers throws once the request half has ended", async () => {
+    const { connection, ws } = await establishedStreaming({ limits: { ...welcome().limits, maxCalls: 1n } });
+    const source = manual();
+    const onTrailers = () => {
+      throw new Error("trailers");
+    };
+    const reader = iterate(connection.bidiStream<number>(CHAT, [7], source.items, { onTrailers }));
+    const first = reader.next();
+    await flush();
+    ws.receive(item(10), 2);
+    ws.receive({ type: "END", meta: new Map([["x-n", "1"]]) }, 2);
+    await expect(first).resolves.toEqual({ done: false, value: 10 });
+    source.finish();
+    await flush();
+    await expect(reader.next()).rejects.toThrow("trailers");
+    await flush();
+    expect([kinds(ws), source.returns]).toEqual([["2 CALL", "2 CREDIT", "2 END"], 0]);
+    connection.call({ ...CHAT, returns: "u32" }, [1]).catch(() => {});
+    expect(kinds(ws).at(-1)).toBe("4 CALL");
+    expect(connection.closedWith).toBeUndefined();
+  });
 });
 
 describe("bidiStream failing here after the callee's END, with items unread", () => {
