@@ -42,11 +42,21 @@
  * 1000 that grants them back; it checks after the run that every ITEM was handed on and that the
  * session is still open.
  *
+ * `session/send/credit` opens a client-stream call on a session whose WELCOME gives a send window
+ * of 65536, then sends 1000 ITEMs of 64 bytes, each after a read of `ClientSession.sendWindow`
+ * as a producer does, and one ITEM of 2000 bytes without that read, which `send` refuses with
+ * `no_credit` (spec 6.4), then reads the server's CREDIT of 64000 and polls the outputs; it checks
+ * after the run that each run refused exactly one ITEM, that the window is back at 65536 and that
+ * the session is open. `session/receive/credit` reads one message of 10000 CREDITs of 1 on such a
+ * call, each raising its send window, then sends ten ITEMs of 1000 bytes and polls them out, so the
+ * window returns to 65536; it checks after the run that all 10000 CREDITs were handed on, the
+ * window is back and the session is open.
+ *
  * They run from source under Vite's module runner, so the timings include its export getters (see
  * `data.bench.ts`). Use them to compare one branch with another on the same machine.
  */
 import { test } from "vitest";
-import { ClientSession, type Frame } from "../src/index.js";
+import { ClientSession, type Frame, type StreamHandle } from "../src/index.js";
 import { concat, message, welcome } from "../test/support.js";
 
 const WELCOME = message(welcome({ hb: 600_000n, idle: 6_000_000n }));
@@ -311,4 +321,64 @@ test("session/receive/items", async ({ bench }) => {
     while (streaming.pollOutput() !== undefined);
   }).run();
   if (frames !== ITEMS || streaming.ended) throw new Error(`${frames} ITEMs handed on, ended ${streaming.ended}`);
+});
+
+const TIGHT_WELCOME = message(
+  welcome({
+    hb: 600_000n,
+    idle: 6_000_000n,
+    limits: { ...welcome().limits, window: 65_536n, maxFrame: 65_536n },
+  }),
+);
+const SEND_WINDOW = 65_536;
+const ITEM_64: Frame = { type: "ITEM", data: new Uint8Array(64) };
+const ITEM_1000: Frame = { type: "ITEM", data: new Uint8Array(1000) };
+const ITEM_2000: Frame = { type: "ITEM", data: new Uint8Array(2000) };
+const CREDIT_64000 = message({ type: "CREDIT", credit: 64_000n }, 2);
+
+function uploading(): { session: ClientSession; stream: StreamHandle } {
+  const session = new ClientSession({}, 0);
+  session.handleInput({ kind: "open" }, 0);
+  session.handleInput({ kind: "message", data: TIGHT_WELCOME }, 0);
+  while (session.pollOutput() !== undefined);
+  const stream = session.open(UPLOAD, 0);
+  while (session.pollOutput() !== undefined);
+  return { session, stream };
+}
+
+test("session/send/credit", async ({ bench }) => {
+  const { session: uploader, stream } = uploading();
+  let refused = 0;
+  let runs = 0;
+  await bench("session/send/credit", () => {
+    runs++;
+    for (let index = 0; index < ITEMS; index++) {
+      if (uploader.sendWindow(stream) === undefined) throw new Error("no send window");
+      uploader.send(stream, ITEM_64, 1);
+    }
+    try {
+      uploader.send(stream, ITEM_2000, 1);
+    } catch {
+      refused++;
+    }
+    handedOn(uploader, CREDIT_64000);
+  }).run();
+  const left = uploader.sendWindow(stream);
+  if (refused !== runs || left !== SEND_WINDOW || uploader.ended) {
+    throw new Error(`${refused} refused in ${runs} runs, window ${left}, ended ${uploader.ended}`);
+  }
+});
+
+test("session/receive/credit", async ({ bench }) => {
+  const { session: uploader, stream } = uploading();
+  let frames = 0;
+  await bench("session/receive/credit", () => {
+    frames = handedOn(uploader, BURST);
+    for (let index = 0; index < 10; index++) uploader.send(stream, ITEM_1000, 1);
+    while (uploader.pollOutput() !== undefined);
+  }).run();
+  const left = uploader.sendWindow(stream);
+  if (frames !== CREDITS.length || left !== SEND_WINDOW || uploader.ended) {
+    throw new Error(`${frames} CREDITs handed on, window ${left}, ended ${uploader.ended}`);
+  }
 });
