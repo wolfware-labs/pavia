@@ -126,7 +126,7 @@ jobs:
       - name: Build the benchmarks
         run: cargo bench --workspace --locked --bench '*' --no-run
       - name: Run each benchmark once
-        run: cargo bench --workspace --locked --bench '*' -- --test
+        run: cargo bench --workspace --locked --bench '*' --no-fail-fast -- --test
 
   typescript:
     name: typescript
