@@ -123,19 +123,10 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: benchmarks
-      - uses: taiki-e/install-action@3a3daafd3b7f23b8f65d9f5ba2db203fb59b79e2 # v2.90.2
-        with:
-          tool: cargo-codspeed@6.0.0
       - name: Build the benchmarks
-        run: cargo codspeed build --workspace --locked
+        run: cargo bench --workspace --locked --no-run
       - name: Run each benchmark once
-        run: cargo codspeed run
-      - name: Measure on CodSpeed
-        continue-on-error: true
-        uses: CodSpeedHQ/action@af75f77f17a054769abefaa42fe8dc2975469b5f # v5.6.3
-        with:
-          mode: simulation
-          run: cargo codspeed run
+        run: cargo bench --workspace --locked -- --test
 
   typescript:
     name: typescript
