@@ -807,6 +807,11 @@ fn scripts_parse_and_captures_resolve() {
         credits.is_empty(),
         "{ctx} steps {credits:?}: a CREDIT send follows a server-stream CALL send on its stream"
       );
+      let items = stray_items(steps);
+      assert!(
+        items.is_empty(),
+        "{ctx} steps {items:?}: an ITEM or END send follows a client-stream or bidi CALL send on its stream"
+      );
     }
     for (i, step) in steps.iter().enumerate() {
       let (verb, body) = step.as_object().and_then(|o| o.iter().next()).expect("one verb");
@@ -916,19 +921,31 @@ fn stray_server_sends(steps: &[Json]) -> Vec<usize> {
   stray
 }
 
-/// The indexes of the client script `steps` that send CREDIT on a stream with no server-stream call:
-/// a client grants credit only where ITEMs come back to it (spec 6.4), so each CREDIT `send`
-/// follows a `send` of CALL with shape 1 (header key 5) on the same stream, earlier on the
+/// The indexes of the client script `steps` that send CREDIT on a stream whose items do not come back to
+/// the client: a client grants credit only where ITEMs come back to it (spec 6.4), so each CREDIT `send`
+/// follows a `send` of CALL with shape 1 or 3 (header key 5) on the same stream, earlier on the
 /// transport. `close_transport` ends the calls still open.
 fn stray_credits(steps: &[Json]) -> Vec<usize> {
-  let mut streaming: HashSet<u64> = HashSet::new();
+  stray_on(steps, &[22], &[1, 3])
+}
+
+/// The indexes of the client script `steps` that send ITEM or END on a stream that is not the client's own
+/// request stream: a client sends ITEMs and END only for a client or bidirectional stream (spec 8.3), so
+/// each one follows a `send` of CALL with shape 2 or 3 (header key 5) on the same stream, earlier on the
+/// transport. `close_transport` ends the calls still open.
+fn stray_items(steps: &[Json]) -> Vec<usize> {
+  stray_on(steps, &[17, 18], &[2, 3])
+}
+
+fn stray_on(steps: &[Json], types: &[u64], shapes: &[u64]) -> Vec<usize> {
+  let mut open: HashSet<u64> = HashSet::new();
   let mut stray = Vec::new();
   for (i, step) in steps.iter().enumerate() {
     let Some((verb, body)) = step.as_object().and_then(|o| o.iter().next()) else {
       continue;
     };
     if verb == "close_transport" {
-      streaming.clear();
+      open.clear();
       continue;
     }
     let Some(stream) = body.get("stream").and_then(Json::as_u64).filter(|_| verb == "send") else {
@@ -938,10 +955,15 @@ fn stray_credits(steps: &[Json]) -> Vec<usize> {
       .get("header")
       .and_then(Json::as_str)
       .and_then(|text| diag::parse(text).ok());
-    if body["type"] == 16 && header.as_ref().and_then(shape_of) == Some(1) {
-      streaming.insert(stream);
+    if body["type"] == 16
+      && header
+        .as_ref()
+        .and_then(shape_of)
+        .is_some_and(|shape| shapes.contains(&shape))
+    {
+      open.insert(stream);
     }
-    if body["type"] == 22 && !streaming.contains(&stream) {
+    if body["type"].as_u64().is_some_and(|kind| types.contains(&kind)) && !open.contains(&stream) {
       stray.push(i);
     }
   }
@@ -975,6 +997,40 @@ fn a_credit_send_without_a_server_stream_call_before_it_is_refused() {
     credit,
   ];
   assert_eq!(stray_credits(&steps), [0, 2, 5, 7]);
+}
+
+#[test]
+fn a_credit_send_on_a_bidirectional_stream_is_taken_but_not_on_a_client_stream() {
+  let call = |stream: u64, shape: u64| serde_json::json!({"send": {"stream": stream, "type": 16, "header": format!("{{2: \"a/b\", 5: {shape}}}")}});
+  let credit = |stream: u64| serde_json::json!({"send": {"stream": stream, "type": 22, "header": "{25: 1}"}});
+  let steps = [call(2, 3), credit(2), call(4, 2), credit(4)];
+  assert_eq!(stray_credits(&steps), [3]);
+}
+
+#[test]
+fn an_item_or_end_send_without_a_client_stream_or_bidi_call_before_it_is_refused() {
+  let call = |stream: u64, shape: u64| serde_json::json!({"send": {"stream": stream, "type": 16, "header": format!("{{2: \"a/b\", 5: {shape}}}")}});
+  let item = |stream: u64| serde_json::json!({"send": {"stream": stream, "type": 17, "data": "1"}});
+  let end = |stream: u64| serde_json::json!({"send": {"stream": stream, "type": 18}});
+  let steps = [
+    item(2),
+    end(2),
+    call(2, 0),
+    item(2),
+    call(4, 1),
+    end(4),
+    call(6, 2),
+    item(6),
+    end(6),
+    call(8, 3),
+    item(8),
+    end(8),
+    item(10),
+    serde_json::json!({"close_transport": {}}),
+    item(6),
+    end(8),
+  ];
+  assert_eq!(stray_items(&steps), [0, 1, 3, 5, 12, 14, 15]);
 }
 
 #[test]

@@ -3,7 +3,7 @@ import { decode, encode, same } from "../src/cbor.js";
 import { type Diag, hexToBytes, parse, patternCount, refs } from "../src/diag.js";
 import { files } from "../src/files.js";
 import { render } from "../src/json.js";
-import { strayCredits, straySends } from "../src/scripts.js";
+import { strayCredits, strayItems, straySends } from "../src/scripts.js";
 
 type Json = Record<string, unknown>;
 type Case = { ctx: string; c: Json; types: Record<string, string | Json>; client: boolean };
@@ -799,6 +799,42 @@ describe("scripts", () => {
     expect(strayCredits(steps)).toEqual([0, 2, 5, 7]);
   });
 
+  it("take a CREDIT send on a bidirectional stream but not on a client stream", () => {
+    const call = (stream: number, shape: number) => ({
+      send: { stream, type: 16, header: `{2: "a/b", 5: ${shape}}` },
+    });
+    const credit = (stream: number) => ({ send: { stream, type: 22, header: "{25: 1}" } });
+    const steps = [call(2, 3), credit(2), call(4, 2), credit(4)];
+    expect(strayCredits(steps)).toEqual([3]);
+  });
+
+  it("refuse an ITEM or END send on a stream with no client-stream or bidi CALL sent before it on the transport", () => {
+    const call = (stream: number, shape: number) => ({
+      send: { stream, type: 16, header: `{2: "a/b", 5: ${shape}}` },
+    });
+    const item = (stream: number) => ({ send: { stream, type: 17, data: "1" } });
+    const end = (stream: number) => ({ send: { stream, type: 18 } });
+    const steps = [
+      item(2),
+      end(2),
+      call(2, 0),
+      item(2),
+      call(4, 1),
+      end(4),
+      call(6, 2),
+      item(6),
+      end(6),
+      call(8, 3),
+      item(8),
+      end(8),
+      item(10),
+      { close_transport: {} },
+      item(6),
+      end(8),
+    ];
+    expect(strayItems(steps)).toEqual([0, 1, 3, 5, 12, 14, 15]);
+  });
+
   it("include client scripts", () => {
     expect(cases("scripts").some((x) => x.client)).toBe(true);
   });
@@ -815,6 +851,8 @@ describe("scripts", () => {
       if (client) expect(straySends(steps), `${ctx}: ${rule}`).toEqual([]);
       const credits = "a CREDIT send follows a server-stream CALL send on its stream";
       if (client) expect(strayCredits(steps), `${ctx}: ${credits}`).toEqual([]);
+      const items = "an ITEM or END send follows a client-stream or bidi CALL send on its stream";
+      if (client) expect(strayItems(steps), `${ctx}: ${items}`).toEqual([]);
       steps.forEach((step, i) => {
         const [verb, body] = Object.entries(step)[0] as [string, Json];
         if (verb !== "send" && verb !== "expect") return;

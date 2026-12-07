@@ -103,6 +103,38 @@ describe("calls in client scripts", () => {
   });
 });
 
+describe("outbound streams in client scripts", () => {
+  const uint = (value: bigint) => ({ kind: "uint", value });
+
+  async function run(id: string) {
+    const ran = await runClientScript(byId(id));
+    return { ran, outcome: await ran.calls.get(2) };
+  }
+
+  it("resolve a client stream with the RESULT, the iterable finished and not returned", async () => {
+    const { ran, outcome } = await run("client-stream-result");
+    expect(outcome).toEqual({ ok: true, value: uint(10n), trailers: undefined });
+    expect(ran.feeds.get(2)?.returned).toBe(false);
+  });
+
+  it("return the iterable of a client stream the server answered early with ERROR", async () => {
+    const { ran, outcome } = await run("client-stream-early-error");
+    expect(outcome?.ok).toBe(false);
+    expect((outcome as { error: StatusError }).error.code).toBe(StatusCode.PERMISSION_DENIED);
+    expect(ran.feeds.get(2)?.returned).toBe(true);
+  });
+
+  it("read the items a bidirectional stream echoes", async () => {
+    const { outcome } = await run("client-bidi-echo");
+    expect(outcome).toEqual({ ok: true, value: [uint(1n), uint(2n)], trailers: undefined });
+  });
+
+  it("hold a client stream's second item until the server's CREDIT", async () => {
+    const { outcome } = await run("client-stream-waits-for-credit");
+    expect(outcome).toEqual({ ok: true, value: uint(2n), trailers: undefined });
+  });
+});
+
 describe("server streams in client scripts", () => {
   const hello = { send: { stream: 0, type: 1, header: '{18: ["calls", "streams"], ...}', data: null } };
   const streams = welcome(15000, 45000, ["calls", "streams"]);
@@ -349,15 +381,21 @@ describe("the client runner", () => {
       expect(((stream as { error: unknown }).error as StatusError).code).toBe(StatusCode.CANCELLED);
     });
 
-    it("refuses a CREDIT send on a stream with no server-stream CALL sent before it", async () => {
+    it("refuses a CREDIT send on a stream with no server or bidi stream CALL sent before it", async () => {
       const unary = { send: { ...call.send, header: '{2: "peer/count", 5: 0}' } };
-      const refused = "step 4: a CREDIT send follows a server-stream CALL send on stream 2";
+      const refused = "step 4: a CREDIT send follows a server-stream or bidi CALL send on stream 2";
       await expect(runClientScript(script([hello, welcome(), unary, credit]))).rejects.toThrow(refused);
     });
 
+    it("refuses an ITEM or END send on a stream with no client-stream or bidi CALL sent before it", async () => {
+      const item = { send: { stream: 2, type: 17, header: null, data: "1" } };
+      const refused = "step 4: an ITEM or END send follows a client-stream or bidi CALL send on stream 2";
+      await expect(runClientScript(script([hello, welcome(), call, item]))).rejects.toThrow(refused);
+    });
+
     it("refuses a CALL send of a shape it does not drive", async () => {
-      const bidi = { send: { ...call.send, header: '{2: "peer/count", 5: 3}' } };
-      await expect(runClientScript(script([hello, welcome(), bidi]))).rejects.toThrow("step 3 (send): shape 3");
+      const unknown = { send: { ...call.send, header: '{2: "peer/count", 5: 4}' } };
+      await expect(runClientScript(script([hello, welcome(), unknown]))).rejects.toThrow("step 3 (send): shape 4");
     });
   });
 
