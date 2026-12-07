@@ -226,6 +226,16 @@ function sentOn(call: Halves, type: Frame["type"]): "accepted" | "ignored" | "re
 }
 
 /**
+ * Whether the client still sends ITEMs on `call`: it has a send window, and its half is open, as
+ * pavia-proto's `CallState::items_from` has it: the request half as the caller, the response half as
+ * the callee unless the request half was cancelled (spec 6.3, 6.4).
+ */
+function sendsItems(call: Halves): boolean {
+  if (call.sendWindow === undefined) return false;
+  return call.local === "caller" ? call.request === "open" : call.response && call.request !== "cancelled";
+}
+
+/**
  * Takes an ITEM's `bytes` of data off `call`'s send window, or throws `no_credit` when they are
  * more than what is left, leaving the window as it was (spec 6.4).
  */
@@ -236,6 +246,19 @@ function spend(call: Halves, bytes: number): void {
     throw new EncodeError("no_credit", reason);
   }
   call.sendWindow -= bytes;
+}
+
+/**
+ * Adds the `credit` of a CREDIT from the server to `call`'s send window, or returns false when that
+ * would raise it above {@link MAX_WINDOW}, which closes the session with PROTOCOL_ERROR. A call on
+ * which the client sends no more ITEMs ignores the CREDIT, whatever its size (spec 6.4).
+ */
+function credited(call: Halves, credit: bigint): boolean {
+  if (!sendsItems(call) || call.sendWindow === undefined) return true;
+  const window = BigInt(call.sendWindow) + credit;
+  if (window > MAX_WINDOW) return false;
+  call.sendWindow = Number(window);
+  return true;
 }
 
 /**
@@ -982,6 +1005,7 @@ export class ClientSession {
         return undefined;
       case "accepted":
         if (frame.type === "ITEM" && !received(call, frame.data.length)) return undefined;
+        if (frame.type === "CREDIT" && !credited(call, frame.credit)) return undefined;
         if (complete(call)) this.openCalls.delete(stream);
         return kind;
       default:

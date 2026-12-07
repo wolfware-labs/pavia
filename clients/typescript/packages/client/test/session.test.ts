@@ -30,6 +30,7 @@ import {
   HB,
   IDLE,
   message,
+  messageOf,
   welcome,
 } from "./support.js";
 
@@ -1755,5 +1756,91 @@ describe("send window (spec 6.4)", () => {
     callee.send(1, item(1), 20);
     expect(encodeError(() => callee.send(1, item(1), 20)).kind).toBe("no_credit");
     expect(callee.ended).toBe(false);
+  });
+
+  describe("the server's CREDIT", () => {
+    const credit = (n: bigint): Frame => ({ type: "CREDIT", credit: n });
+    const END: Frame = { type: "END" };
+
+    function frames(outputs: readonly SessionOutput[]): Frame[] {
+      return outputs.flatMap((o) => (o.kind === "frame" ? [o.frame] : []));
+    }
+
+    function spent() {
+      const { session, stream } = sending();
+      session.send(stream, item(30_000), 20);
+      session.send(stream, item(30_000), 20);
+      drain(session);
+      return { session, stream };
+    }
+
+    it("raises the window and is handed on unchanged", () => {
+      const { session, stream } = spent();
+      expect(frames(receive(session, [credit(24_464n)], 2))).toEqual([credit(24_464n)]);
+      session.send(stream, item(30_000), 20);
+      expect(encodeError(() => session.send(stream, item(1), 20)).kind).toBe("no_credit");
+      expect(sent(drain(session)).map((f) => f.type)).toEqual(["ITEM"]);
+    });
+
+    it("takes a CREDIT up to 2^31 - 1 and closes on one byte more, without handing it on", () => {
+      const { session } = sending();
+      const up = credit(MAX_WINDOW - 65_536n);
+      expect(frames(receive(session, [up], 2))).toEqual([up]);
+      const out = receive(session, [credit(1n)], 2);
+      expect(frames(out)).toEqual([]);
+      expect(closeOf(out)?.code).toBe(4000 + CloseCode.PROTOCOL_ERROR);
+    });
+
+    it("closes at once on a CREDIT of 2^62 - 1 on a call that sends ITEMs", () => {
+      const { session } = sending();
+      const out = receive(session, [credit(2n ** 62n - 1n)], 2);
+      expect(frames(out)).toEqual([]);
+      expect(closeOf(out)?.code).toBe(4000 + CloseCode.PROTOCOL_ERROR);
+    });
+
+    it("ignores a CREDIT where the client sends no more ITEMs, and hands it on", () => {
+      const huge = credit(2n ** 62n - 1n);
+      const none: [string, Frame, Frame[]][] = [
+        ["a unary call", CALL, []],
+        ["a server-stream call", { ...CALL, shape: 1n } as Frame, []],
+        ["a client-stream call after END", CLIENT_STREAM, [END]],
+        ["a bidirectional call after END", BIDI, [END]],
+      ];
+      for (const [name, opening, ending] of none) {
+        const { session, stream } = sending(TIGHT, opening);
+        for (const frame of ending) session.send(stream, frame, 20);
+        drain(session);
+        expect(frames(receive(session, [huge], 2)), name).toEqual([huge]);
+        expect(session.ended, name).toBe(false);
+        expect(encodeError(() => session.send(stream, item(1), 20)).kind, name).toBe("invalid_value");
+      }
+    });
+
+    it("counts every CREDIT of a flood, handing each on", () => {
+      const { session, stream } = sending();
+      session.send(stream, item(32_768), 20);
+      session.send(stream, item(32_768), 20);
+      drain(session);
+      expect(encodeError(() => session.send(stream, item(1), 20)).kind).toBe("no_credit");
+      const flood = Array.from({ length: 50_000 }, () => ({ stream: 2, frame: credit(1n) }));
+      session.handleInput({ kind: "message", data: messageOf(flood) }, 20);
+      expect(frames(drain(session))).toHaveLength(50_000);
+      session.send(stream, item(50_000), 20);
+      expect(encodeError(() => session.send(stream, item(1), 20)).kind).toBe("no_credit");
+    });
+
+    it("raises the callee's window on a server call and ignores it once the response half ended", () => {
+      const session = established({ caps }, serverLimits(TIGHT));
+      receive(session, [{ ...CALL, shape: 1n } as Frame], 1);
+      session.send(1, item(65_535), 20);
+      session.send(1, item(1), 20);
+      drain(session);
+      expect(frames(receive(session, [credit(10n)], 1))).toEqual([credit(10n)]);
+      session.send(1, item(10), 20);
+      expect(encodeError(() => session.send(1, item(1), 20)).kind).toBe("no_credit");
+      session.send(1, END, 20);
+      expect(frames(receive(session, [credit(2n ** 62n - 1n)], 1))).toEqual([]);
+      expect(session.ended).toBe(false);
+    });
   });
 });
