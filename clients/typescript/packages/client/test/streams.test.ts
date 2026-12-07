@@ -285,14 +285,38 @@ describe("Inflow", () => {
     expect(h.stops).toBe(1);
   });
 
-  it("does not stop the call on return() or throw() after END or a failure", async () => {
-    for (const close of [(f: Inflow) => f.end(), (f: Inflow) => f.error(new StatusError(StatusCode.ABORTED, "x"))]) {
-      const { flow, host: h } = inflow();
-      close(flow);
-      await flow.return();
-      await rejection(flow.throw(new Error("late")));
-      expect(h.stops).toBe(0);
-    }
+  it("does not stop the call on return() or throw() after a failure", async () => {
+    const { flow, host: h } = inflow();
+    flow.error(new StatusError(StatusCode.ABORTED, "x"));
+    await flow.return();
+    await rejection(flow.throw(new Error("late")));
+    expect(h.stops).toBe(0);
+  });
+
+  it("stops the call once on return() after an END it has not handed out", async () => {
+    const { flow, host: h } = inflow();
+    flow.end();
+    await flow.return();
+    await rejection(flow.throw(new Error("late")));
+    expect(h.stops).toBe(1);
+  });
+
+  it("does not stop the call on return() after it handed out the END", async () => {
+    const { flow, host: h } = inflow();
+    flow.end();
+    await expect(flow.next()).resolves.toEqual({ done: true, value: undefined });
+    await flow.return();
+    expect(h.stops).toBe(0);
+  });
+
+  it("hands out the items before a failure that follows an END it has not handed out, in place of it", async () => {
+    const { flow } = inflow();
+    flow.item(new Uint8Array([0x0a]));
+    flow.end(new Map([["x-throw", "v"]]));
+    const failed = new StatusError(StatusCode.UNAVAILABLE, "gone");
+    flow.error(failed);
+    await expect(flow.next()).resolves.toEqual({ done: false, value: 10 });
+    expect(await rejection(flow.next())).toBe(failed);
   });
 
   it("reads items with the host's codec", async () => {

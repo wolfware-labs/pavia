@@ -3,6 +3,8 @@ import {
   type CallOptions,
   type BidiStreamSignature,
   type ClientStreamSignature,
+  type Connection,
+  type ContractType,
   EncodeError,
   type Frame,
   StatusCode,
@@ -37,14 +39,19 @@ const CHAT: BidiStreamSignature = {
 interface Manual {
   readonly items: AsyncIterable<number>;
   finish(): void;
+  fail(error: unknown): void;
   returns: number;
 }
 
 function manual(): Manual {
-  const state = { returns: 0, release: (_: IteratorResult<number>) => {} };
+  const state = { returns: 0, release: (_: IteratorResult<number>) => {}, reject: (_: unknown) => {} };
   const items: AsyncIterable<number> = {
     [Symbol.asyncIterator]: () => ({
-      next: () => new Promise<IteratorResult<number>>((resolve) => (state.release = resolve)),
+      next: () =>
+        new Promise<IteratorResult<number>>((resolve, reject) => {
+          state.release = resolve;
+          state.reject = reject;
+        }),
       return: () => {
         state.returns++;
         return Promise.resolve({ done: true, value: undefined });
@@ -54,6 +61,7 @@ function manual(): Manual {
   return {
     items,
     finish: () => state.release({ done: true, value: undefined }),
+    fail: (error) => state.reject(error),
     get returns() {
       return state.returns;
     },
@@ -477,5 +485,139 @@ describe("bidiStream", () => {
     const { connection } = await establishedStreaming();
     const stream = connection.bidiStream(CHAT, [7], []);
     expect(stream[Symbol.asyncIterator]()).toBe(stream[Symbol.asyncIterator]());
+  });
+
+  it("sends one CANCEL, stops the producer and frees the place on a break after an unread callee END", async () => {
+    const { connection, ws } = await establishedStreaming({ limits: { ...welcome().limits, maxCalls: 1n } });
+    const source = manual();
+    const reading = (async () => {
+      for await (const value of connection.bidiStream<number>(CHAT, [7], source.items)) if (value === 10) break;
+    })();
+    await flush();
+    for (const frame of [item(10), item(11), END]) ws.receive(frame, 2);
+    await reading;
+    await flush();
+    expect(kinds(ws)).toEqual(["2 CALL", "2 CREDIT", "2 CANCEL"]);
+    expect(source.returns).toBe(1);
+    connection.call({ ...CHAT, returns: "u32" }, [1]).catch(() => {});
+    expect(kinds(ws).at(-1)).toBe("4 CALL");
+  });
+
+  it("frees the max_calls place when an ITEM read after the callee's END does not decode", async () => {
+    const { connection, ws } = await establishedStreaming({ limits: { ...welcome().limits, maxCalls: 1n } });
+    const source = manual();
+    const reader = iterate(connection.bidiStream<number>(CHAT, [7], source.items));
+    const first = reader.next();
+    await flush();
+    for (const frame of [item(10), item("not a number", "string"), END]) ws.receive(frame, 2);
+    await expect(first).resolves.toEqual({ done: false, value: 10 });
+    expect((await failure(reader.next())).code).toBe(StatusCode.INTERNAL);
+    await flush();
+    expect([kinds(ws), source.returns]).toEqual([["2 CALL", "2 CREDIT", "2 CANCEL"], 1]);
+    connection.call({ ...CHAT, returns: "u32" }, [1]).catch(() => {});
+    expect(kinds(ws).at(-1)).toBe("4 CALL");
+  });
+});
+
+describe("bidiStream failing here after the callee's END, with items unread", () => {
+  async function unread(options: CallOptions = {}) {
+    const opened = await establishedStreaming();
+    const source = manual();
+    const reader = iterate(opened.connection.bidiStream<number>(CHAT, [7], source.items, options));
+    const first = reader.next();
+    await flush();
+    for (const frame of [item(10), item(11), END]) opened.ws.receive(frame, 2);
+    await expect(first).resolves.toEqual({ done: false, value: 10 });
+    return { ...opened, source, reader };
+  }
+
+  async function rest(reader: AsyncIterator<number>): Promise<StatusError> {
+    await expect(reader.next()).resolves.toEqual({ done: false, value: 11 });
+    return failure(reader.next());
+  }
+
+  it("hands out the items, then UNAVAILABLE in place of the END when the session ends", async () => {
+    const { ws, reader } = await unread();
+    ws.drop(1006);
+    await flush();
+    const lost = await rest(reader);
+    expect([lost.code, lost.nx]).toEqual([StatusCode.UNAVAILABLE, false]);
+  });
+
+  it("hands out the items, then DEADLINE_EXCEEDED in place of the END at the deadline", async () => {
+    const { ws, reader } = await unread({ deadline: 100 });
+    await vi.advanceTimersByTimeAsync(100);
+    expect((await rest(reader)).code).toBe(StatusCode.DEADLINE_EXCEEDED);
+    expect(kinds(ws).at(-1)).toBe("2 CANCEL");
+  });
+
+  it("hands out the items, then CANCELLED in place of the END on abort", async () => {
+    const controller = new AbortController();
+    const { ws, reader } = await unread({ signal: controller.signal });
+    controller.abort();
+    await flush();
+    expect((await rest(reader)).code).toBe(StatusCode.CANCELLED);
+    expect(kinds(ws).at(-1)).toBe("2 CANCEL");
+  });
+
+  it("hands out the items, then CANCELLED with the cause in place of the END when the producer fails", async () => {
+    const { ws, source, reader } = await unread();
+    const boom = new Error("producer");
+    source.fail(boom);
+    await flush();
+    const cancelled = await rest(reader);
+    expect([cancelled.code, cancelled.cause]).toEqual([StatusCode.CANCELLED, boom]);
+    expect(kinds(ws).at(-1)).toBe("2 CANCEL");
+  });
+});
+
+type Entry = (
+  connection: Connection,
+  params: ContractType[],
+  args: unknown[],
+  items: AsyncIterable<number>,
+) => Promise<unknown>;
+
+const ENTRIES: [string, Entry][] = [
+  ["clientStream", (connection, params, args, items) => connection.clientStream({ ...UPLOAD, params }, args, items)],
+  ["bidiStream", (connection, params, args, items) => iterate(connection.bidiStream({ ...CHAT, params }, args, items)).next()],
+];
+
+function gotten(source: Tracked, run: () => void): AsyncIterable<number> {
+  return {
+    get [Symbol.asyncIterator]() {
+      run();
+      return source.items[Symbol.asyncIterator];
+    },
+  } as AsyncIterable<number>;
+}
+
+describe.each(ENTRIES)("%s with the items iterator taken as the call is set up", (_, open) => {
+  it("refuses UNAVAILABLE with nx and calls return() when the getter closes the connection", async () => {
+    const { connection, ws } = await establishedStreaming();
+    const source = tracked([1]);
+    const refused = await failure(open(connection, ["u32"], [7], gotten(source, () => void connection.close())));
+    await flush();
+    expect([refused.code, refused.nx]).toEqual([StatusCode.UNAVAILABLE, true]);
+    expect([onCalls(ws), source.returns]).toEqual([[], 1]);
+  });
+
+  it("refuses RESOURCE_EXHAUSTED with nx and calls return() when the getter takes the last max_calls place", async () => {
+    const { connection, ws } = await establishedStreaming({ limits: { ...welcome().limits, maxCalls: 1n } });
+    const source = tracked([1]);
+    const unary = () => void connection.call({ ...UPLOAD, returns: "u32" }, [1]).catch(() => {});
+    const refused = await failure(open(connection, ["u32"], [7], gotten(source, unary)));
+    await flush();
+    expect([refused.code, refused.nx]).toEqual([StatusCode.RESOURCE_EXHAUSTED, true]);
+    expect([kinds(ws), source.returns]).toEqual([["2 CALL"], 1]);
+  });
+
+  it("calls return() when the CALL is refused after the iterator was taken", async () => {
+    const { connection, ws } = await atTheFloor();
+    const source = tracked([1]);
+    const refused = await failure(open(connection, ["bytes"], [new Uint8Array(70_000)], source.items));
+    await flush();
+    expect([refused.code, refused.nx]).toEqual([StatusCode.INVALID_ARGUMENT, true]);
+    expect([onCalls(ws), source.returns]).toEqual([[], 1]);
   });
 });

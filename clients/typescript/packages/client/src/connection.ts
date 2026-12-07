@@ -296,11 +296,13 @@ export class Connection extends EventTarget {
    * the refusals are those of {@link serverStream}, and the producer's those of {@link clientStream}.
    * The server's END ends the iterable only: the call stays open, and counts toward WELCOME
    * `max_calls`, until `items` is done and its END sent, or until a cancel (which frees the place
-   * at once), the deadline, an ERROR or the session's end. Leaving a `for await` loop early sends
-   * CANCEL and stops `items`. A request iterable that never ends keeps the call open after the
-   * server's END. As for {@link clientStream}, a value of `items` that does not encode is thrown into
-   * `items` through its `throw()`, and an iterator with no `throw()`, as an array's, ends the call
-   * with that refusal as the cause. The iterable is single use.
+   * at once), the deadline, an ERROR or the session's end. A cancel, the deadline, a failure of
+   * `items` or the session's end after the server's END still yields the items the server sent,
+   * then rejects in place of the END. Leaving a `for await` loop early sends CANCEL and stops
+   * `items`, the server's END already received or not. A request iterable that never ends keeps
+   * the call open after the server's END. As for {@link clientStream}, a value of `items` that does
+   * not encode is thrown into `items` through its `throw()`, and an iterator with no `throw()`, as
+   * an array's, ends the call with that refusal as the cause. The iterable is single use.
    */
   bidiStream<Y = unknown>(
     signature: BidiStreamSignature,

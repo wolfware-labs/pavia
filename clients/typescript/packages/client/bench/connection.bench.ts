@@ -39,7 +39,10 @@
  * does not encode, to a generator that catches the refusal thrown into it and goes on; it checks that
  * each run refused one value and sent the other 99. `connection/stream/bidi` reads 100 items from a
  * bidirectional stream while its producer sends 100; it checks the ITEMs, the CREDITs and the
- * END written. `connection/send/backpressure` holds a client stream's ITEM with `bufferedAmount` above
+ * END written. `connection/stream/bidi-break` delivers two items and the server's END of a
+ * bidirectional stream in one message, on a WELCOME whose `max_calls` is 1, and the reader leaves
+ * with `break` at the first item, before the END was read: each run sends one CANCEL, frees the
+ * place for the next run and calls the producer's `return()`. `connection/send/backpressure` holds a client stream's ITEM with `bufferedAmount` above
  * 1 MiB while a server stream's reader takes an item and leaves, so its CREDIT and CANCEL are written;
  * a message then releases the ITEM and END once the buffer falls. It checks that nothing
  * but those two was written while the buffer was full and that the ITEM and END left after it.
@@ -550,6 +553,40 @@ test("connection/stream/bidi", async ({ bench }) => {
   wired({ items: SENT, ends: 1, credits: SENT }, runs);
   const each = NUMBERS.reduce((total, n) => total + n, 0);
   if (sum !== runs * each) throw new Error(`the items read add up to ${sum}, not ${runs * each}`);
+  void connection.close();
+});
+
+test("connection/stream/bidi-break", async ({ bench }) => {
+  const { connection, socket } = await established(["streams"], { maxCalls: 1n });
+  let stream = 0;
+  let runs = 0;
+  let firsts = 0;
+  let returned = 0;
+  const silent: AsyncIterable<number> = {
+    [Symbol.asyncIterator]: () => ({
+      next: () => new Promise<IteratorResult<number>>(() => {}),
+      return: () => {
+        returned++;
+        return Promise.resolve({ done: true, value: undefined });
+      },
+    }),
+  };
+  counting();
+  await bench("connection/stream/bidi-break", async () => {
+    stream += 2;
+    runs++;
+    const reading = (async () => {
+      for await (const value of connection.bidiStream<number>(CHAT, [], silent)) {
+        firsts += value;
+        break;
+      }
+    })();
+    socket.deliver(concat([message(FIRST, stream), message(FIRST, stream), message({ type: "END" }, stream)]));
+    await reading;
+  }).run();
+  await new Promise((resolve) => setTimeout(resolve, 1));
+  wired({ items: 0, ends: 0, credits: 1, cancels: 1 }, runs);
+  if (firsts !== runs || returned !== runs) throw new Error(`${firsts} first items, ${returned} return(), not ${runs}`);
   void connection.close();
 });
 

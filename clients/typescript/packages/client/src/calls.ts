@@ -437,8 +437,10 @@ export class Calls {
    * The refusals, failures and the iterable's behaviour are those of both. The callee's END ends the
    * iterable, and not the call: the call keeps its stream and its `max_calls` place until the
    * request half ends too, with the END sent once `items` is done, or until a cancel, the deadline,
-   * an ERROR or the session's end. A cancel after the callee's END frees the place at once. A request
-   * iterable that never ends keeps the call open after the callee's END.
+   * an ERROR or the session's end. A cancel after the callee's END frees the place at once, and
+   * leaving the loop then cancels too. A failure here after the callee's END (a cancel, the
+   * deadline, the producer's failure, the session's end) comes after the items the callee sent, in
+   * place of its END. A request iterable that never ends keeps the call open after the callee's END.
    */
   bidiStream(
     signature: BidiStreamSignature,
@@ -456,7 +458,9 @@ export class Calls {
    * server's CREDIT (spec 6.4). END follows the last value. The promise resolves with the decoded
    * RESULT and rejects as {@link call} does, and with FAILED_PRECONDITION and `nx` when WELCOME did
    * not grant `streams`, and INVALID_ARGUMENT and `nx` when `items` is neither an async iterable
-   * nor an iterable. `items`' iterator is taken once, after the refusals that precede the CALL.
+   * nor an iterable. `items`' iterator is taken once, after the refusals that precede the CALL;
+   * a refusal after it (code its getter ran closed the session or took the last `max_calls`
+   * place, or the CALL does not encode) calls its `return()`.
    * A value that does not encode, or whose ITEM is above the server's `max_frame`, is thrown into
    * the iterator through its `throw()` as a {@link StatusError} with no `nx` (INVALID_ARGUMENT, or
    * RESOURCE_EXHAUSTED), and the call goes on when it catches the error and yields again. An
@@ -547,15 +551,17 @@ export class Calls {
     if (typeof meta === "string") return refusal(StatusCode.INVALID_ARGUMENT, meta);
     const data = this.encodeArgs(signature, args);
     if (data instanceof StatusError) return data;
-    if (this.host.ended) return refusal(StatusCode.UNAVAILABLE, "the session has ended");
-    if (shape !== UNARY && !this.host.streams) {
-      return refusal(StatusCode.FAILED_PRECONDITION, 'WELCOME did not grant streams; connect with caps ["streams"]');
-    }
-    if (BigInt(this.pending.size) >= this.host.maxCalls) {
-      return refusal(StatusCode.RESOURCE_EXHAUSTED, `${this.pending.size} calls are open, the server's max_calls`);
-    }
+    const closed = this.unopenable(shape);
+    if (closed !== undefined) return closed;
     const outflow = flowOf?.();
     if (outflow instanceof StatusError) return outflow;
+    if (outflow !== undefined) {
+      const late = this.unopenable(shape);
+      if (late !== undefined) {
+        outflow.stop();
+        return late;
+      }
+    }
     const millis = deadline === undefined ? undefined : Math.ceil(deadline);
     const frame: Call = {
       type: "CALL",
@@ -569,6 +575,7 @@ export class Calls {
     try {
       stream = this.host.open(frame);
     } catch (error) {
+      outflow?.stop();
       if (!(error instanceof EncodeError)) throw error;
       return refusal(StatusCode.INVALID_ARGUMENT, `the CALL does not encode: ${error.message}`, error);
     }
@@ -594,6 +601,22 @@ export class Calls {
       this.finish(entry);
       this.abandon(entry);
       throw error;
+    }
+    return undefined;
+  }
+
+  /**
+   * Why a call of `shape` cannot open now, sending nothing: the session ended, WELCOME did not grant
+   * `streams` to a stream, or `max_calls` calls are open. Asked again after the application's code
+   * that takes a request stream's iterator, which may close the session or start a call.
+   */
+  private unopenable(shape: bigint): StatusError | undefined {
+    if (this.host.ended) return refusal(StatusCode.UNAVAILABLE, "the session has ended");
+    if (shape !== UNARY && !this.host.streams) {
+      return refusal(StatusCode.FAILED_PRECONDITION, 'WELCOME did not grant streams; connect with caps ["streams"]');
+    }
+    if (BigInt(this.pending.size) >= this.host.maxCalls) {
+      return refusal(StatusCode.RESOURCE_EXHAUSTED, `${this.pending.size} calls are open, the server's max_calls`);
     }
     return undefined;
   }
@@ -676,7 +699,6 @@ export class Calls {
     this.finish(call);
     if (call.settled) return;
     const unsent = this.abandon(call);
-    if (call.responded) this.forget(call);
     this.settle(
       call,
       unsent ? refusal(code, `${message} before the CALL was sent`, cause) : new StatusError(code, message, { cause }),
@@ -686,7 +708,8 @@ export class Calls {
   /**
    * Stops `call` on the wire and marks it settled, without an outcome: it withdraws the CALL while it
    * is unsent, which frees the `max_calls` place at once, and otherwise sends CANCEL while the session
-   * lasts. Returns whether nothing was sent.
+   * lasts, freeing the place at once when the callee already sent END, since nothing more comes for
+   * it. Returns whether nothing was sent.
    */
   private abandon(call: Pending): boolean {
     call.settled = true;
@@ -696,6 +719,7 @@ export class Calls {
       return true;
     }
     if (!this.host.ended) this.host.send(call.stream, { type: "CANCEL" });
+    if (call.responded) this.forget(call);
     return false;
   }
 
@@ -768,12 +792,16 @@ export class Calls {
     call.signal?.removeEventListener("abort", call.onAbort);
   }
 
-  /** Fails `call` here and now with `error`: a server stream drops the items it still holds. */
+  /**
+   * Fails `call` here and now with `error`: a stream drops the items it still holds, unless its
+   * callee already sent END, whose place the failure takes after those items.
+   */
   private settle(call: Pending, error: StatusError): void {
     call.settled = true;
     const failure = outgoingFailure(error);
     const { answer } = call;
-    if (answer.kind === "result") answer.reject(failure);
+    if (call.responded) failAfterItems(answer, failure);
+    else if (answer.kind === "result") answer.reject(failure);
     else answer.inflow.fail(failure);
   }
 }

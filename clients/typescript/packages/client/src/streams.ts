@@ -100,7 +100,11 @@ export interface InflowHost {
    * owner hands them on. What it throws rejects that pull instead of `done`.
    */
   trailers(meta: Meta): void;
-  /** The application stopped reading before the stream ended: the owner cancels the call. */
+  /**
+   * The application stopped reading before it took the stream's end, and no failure ended the call:
+   * the owner cancels the call while it is open. Called after an END not yet taken too, since a
+   * call whose callee ended its half may still be sending.
+   */
   stop(): void;
 }
 
@@ -124,7 +128,8 @@ const DONE: IteratorResult<unknown> = Object.freeze({ done: true, value: undefin
  * before it, and its bytes are granted back through {@link InflowHost.grant} only once it decoded
  * (spec 6.4). END, an ERROR's failure and an empty ITEM, which no type encodes to (spec 12.3), come
  * after the items before them; a local failure (a cancel, a deadline, the session's end) comes at
- * once and drops the items still waiting.
+ * once and drops the items still waiting, unless the owner hands it over as {@link error}, which
+ * keeps them and replaces an END not yet taken.
  */
 export class Inflow implements AsyncIterator<unknown> {
   private readonly queue = new ItemQueue();
@@ -154,8 +159,13 @@ export class Inflow implements AsyncIterator<unknown> {
     this.endWith({ kind: "end", meta });
   }
 
-  /** The call failed after its items, as an ERROR does: the application gets `failure` after them. */
+  /**
+   * The call failed after its items, as an ERROR does: the application gets `failure` after them,
+   * in place of an END it has not taken yet.
+   */
   error(failure: unknown): void {
+    if (this.closed) return;
+    if (this.ending?.kind === "end") this.ending = undefined;
     this.endWith({ kind: "failed", failure });
   }
 
@@ -176,8 +186,8 @@ export class Inflow implements AsyncIterator<unknown> {
   }
 
   /**
-   * Stops reading: cancels the call unless END or a failure already ended it, and ends every waiting
-   * {@link next}.
+   * Stops reading: cancels the call unless the application took its end or a failure ended it, and
+   * ends every waiting {@link next}.
    */
   return(): Promise<IteratorResult<unknown>> {
     this.close();
@@ -198,9 +208,9 @@ export class Inflow implements AsyncIterator<unknown> {
 
   private close(): void {
     if (this.closed) return;
-    const open = this.ending === undefined || this.ending.kind === "empty";
+    const failed = this.ending?.kind === "failed";
     this.finish();
-    if (open) this.host.stop();
+    if (!failed) this.host.stop();
   }
 
   private finish(): void {
