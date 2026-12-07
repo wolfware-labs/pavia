@@ -298,7 +298,9 @@ export class Connection extends EventTarget {
    * `max_calls`, until `items` is done and its END sent, or until a cancel (which frees the place
    * at once), the deadline, an ERROR or the session's end. A cancel, the deadline, a failure of
    * `items` or the session's end after the server's END still yields the items the server sent,
-   * then rejects in place of the END. Leaving a `for await` loop early sends CANCEL and stops
+   * then rejects in place of the END, but only until the iterable has handed out that END. A
+   * failure of the request half after that is reported nowhere: the iterable is already done, and
+   * `items` sees only its `return()`. Leaving a `for await` loop early sends CANCEL and stops
    * `items`, the server's END already received or not. A request iterable that never ends keeps
    * the call open after the server's END. As for {@link clientStream}, a value of `items` that does
    * not encode is thrown into `items` through its `throw()`, and an iterator with no `throw()`, as

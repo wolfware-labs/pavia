@@ -440,7 +440,9 @@ export class Calls {
    * an ERROR or the session's end. A cancel after the callee's END frees the place at once, and
    * leaving the loop then cancels too. A failure here after the callee's END (a cancel, the
    * deadline, the producer's failure, the session's end) comes after the items the callee sent, in
-   * place of its END. A request iterable that never ends keeps the call open after the callee's END.
+   * place of its END, but only until the reader has taken that END. A failure of the request half
+   * after that is reported nowhere: the reader is done, and the producer sees only its `return()`.
+   * A request iterable that never ends keeps the call open after the callee's END.
    */
   bidiStream(
     signature: BidiStreamSignature,
