@@ -1,5 +1,5 @@
-//! A server for the TypeScript client's integration test (`clients/typescript`, the
-//! `ts-integration` CI job): a WebSocket endpoint at `/rt` with a short heartbeat (`hb` 200 ms,
+//! A server for the TypeScript client's integration test and browser specs (`clients/typescript`,
+//! the `ts-integration` and `ts-e2e` CI jobs): a WebSocket endpoint at `/rt` with a short heartbeat (`hb` 200 ms,
 //! `idle` 600 ms), so a session that stays open for a second has lived on PING and PONG alone.
 //!
 //! It has two server methods. `peer/ask(prompt: string) -> bool` sends the client the notification
@@ -20,6 +20,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use anyhow::Context;
 use pavia_proto::data::Value;
 use pavia_proto::session::Config as SessionConfig;
 use pavia_proto::stream::Shape;
@@ -36,7 +37,12 @@ const IDLE: Duration = Duration::from_millis(600);
 fn idle_from(value: Option<&str>) -> anyhow::Result<Duration> {
   match value {
     None => Ok(IDLE),
-    Some(text) => Ok(Duration::from_millis(text.parse()?)),
+    Some(text) => {
+      let millis = text
+        .parse()
+        .with_context(|| format!("PAVIA_IDLE_MS is {text:?}, not a whole number of milliseconds"))?;
+      Ok(Duration::from_millis(millis))
+    }
   }
 }
 
@@ -132,7 +138,13 @@ mod tests {
 
   #[test]
   fn idle_refuses_what_is_not_a_number() {
-    assert!(idle_from(Some("soon")).is_err());
-    assert!(idle_from(Some("")).is_err());
+    for text in ["soon", ""] {
+      let error = idle_from(Some(text)).unwrap_err();
+      assert_eq!(
+        error.to_string(),
+        format!("PAVIA_IDLE_MS is {text:?}, not a whole number of milliseconds"),
+        "{text:?}"
+      );
+    }
   }
 }
