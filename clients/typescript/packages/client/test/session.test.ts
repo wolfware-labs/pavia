@@ -30,6 +30,7 @@ import {
   HB,
   IDLE,
   message,
+  messageOf,
   welcome,
 } from "./support.js";
 
@@ -1657,5 +1658,292 @@ describe("receive window (spec 6.4)", () => {
     drain(session);
     expect(receive(session, [item(131_071), item(131_071)])).toEqual([]);
     expect(session.ended).toBe(false);
+  });
+});
+
+describe("send window (spec 6.4)", () => {
+  const caps = ["server-calls", "streams"];
+  const CLIENT_STREAM = { ...CALL, shape: 2n } as Frame;
+  const TIGHT = { window: 65_536n, maxFrame: 65_536n };
+
+  function item(bytes: number): Frame {
+    return { type: "ITEM", data: new Uint8Array(bytes) };
+  }
+
+  function serverLimits(limits: Partial<Welcome["limits"]>): Partial<Welcome> {
+    return { ...grant(caps), limits: { ...welcome().limits, ...limits } };
+  }
+
+  function sending(limits: Partial<Welcome["limits"]> = TIGHT, opening: Frame = CLIENT_STREAM) {
+    const session = established({ caps }, serverLimits(limits));
+    return { session, stream: opened(session, opening) };
+  }
+
+  function receive(session: ClientSession, frames: readonly Frame[], stream: number): SessionOutput[] {
+    for (const frame of frames) session.handleInput({ kind: "message", data: message(frame, stream) }, 20);
+    return drain(session);
+  }
+
+  it("refuses an ITEM past the window with no_credit, queuing nothing, and keeps what is left", () => {
+    const { session, stream } = sending();
+    session.send(stream, item(30_000), 20);
+    session.send(stream, item(30_000), 20);
+    expect(encodeError(() => session.send(stream, item(30_000), 20)).kind).toBe("no_credit");
+    expect(sent(drain(session)).map((f) => (f.type === "ITEM" ? f.data.length : f.type))).toEqual([30_000, 30_000]);
+    session.send(stream, item(5_536), 20);
+    expect(encodeError(() => session.send(stream, item(1), 20)).kind).toBe("no_credit");
+    expect(session.ended).toBe(false);
+  });
+
+  it("starts at max(window, max_frame - 1) of WELCOME limits", () => {
+    const wide = sending({ window: 65_536n, maxFrame: 131_072n });
+    wide.session.send(wide.stream, item(131_071), 20);
+    expect(encodeError(() => wide.session.send(wide.stream, item(1), 20)).kind).toBe("no_credit");
+
+    const large = sending({ window: 2_097_152n });
+    for (const bytes of [1_048_575, 1_048_575, 2]) large.session.send(large.stream, item(bytes), 20);
+    expect(encodeError(() => large.session.send(large.stream, item(1), 20)).kind).toBe("no_credit");
+
+    const defaults = sending({});
+    defaults.session.send(defaults.stream, item(1_048_575), 20);
+    expect(encodeError(() => defaults.session.send(defaults.stream, item(1), 20)).kind).toBe("no_credit");
+  });
+
+  it("counts an ITEM held behind a CALL that has not left", () => {
+    const session = established({ caps }, serverLimits(TIGHT));
+    const stream = session.open(CLIENT_STREAM, 10);
+    session.send(stream, item(30_000), 20);
+    session.send(stream, item(30_000), 20);
+    expect(encodeError(() => session.send(stream, item(30_000), 20)).kind).toBe("no_credit");
+    expect(typesOnStreams(drain(session))).toEqual([
+      [2, "CALL"],
+      [2, "ITEM"],
+      [2, "ITEM"],
+    ]);
+  });
+
+  it("checks max_frame first and lets an empty ITEM through at a window of 0", () => {
+    const { session, stream } = sending();
+    session.send(stream, item(30_000), 20);
+    session.send(stream, item(30_000), 20);
+    session.send(stream, item(5_536), 20);
+    expect(encodeError(() => session.send(stream, item(65_536), 20)).kind).toBe("frame_too_large");
+    session.send(stream, item(0), 20);
+    expect(sent(drain(session)).at(-1)).toEqual(item(0));
+  });
+
+  it("counts the client's ITEMs as the callee of a server stream call", () => {
+    const session = established({ caps }, serverLimits(TIGHT));
+    receive(session, [{ ...CALL, shape: 1n } as Frame], 1);
+    session.send(1, item(65_535), 20);
+    session.send(1, item(1), 20);
+    expect(encodeError(() => session.send(1, item(1), 20)).kind).toBe("no_credit");
+  });
+
+  it("keeps the two directions of a bidirectional call apart, as caller and as callee", () => {
+    const caller = sending(TIGHT, BIDI);
+    caller.session.send(caller.stream, item(65_535), 20);
+    drain(caller.session);
+    expect(kinds(receive(caller.session, [item(200_000)], 2))).toEqual(["frame"]);
+    caller.session.send(caller.stream, item(1), 20);
+    expect(encodeError(() => caller.session.send(caller.stream, item(1), 20)).kind).toBe("no_credit");
+
+    const callee = established({ caps }, serverLimits(TIGHT));
+    receive(callee, [{ ...CALL, shape: 3n } as Frame, item(200_000)], 1);
+    callee.send(1, item(65_535), 20);
+    drain(callee);
+    expect(kinds(receive(callee, [item(10_000)], 1))).toEqual(["frame"]);
+    callee.send(1, item(1), 20);
+    expect(encodeError(() => callee.send(1, item(1), 20)).kind).toBe("no_credit");
+    expect(callee.ended).toBe(false);
+  });
+
+  describe("the server's CREDIT", () => {
+    const credit = (n: bigint): Frame => ({ type: "CREDIT", credit: n });
+    const END: Frame = { type: "END" };
+
+    function frames(outputs: readonly SessionOutput[]): Frame[] {
+      return outputs.flatMap((o) => (o.kind === "frame" ? [o.frame] : []));
+    }
+
+    function spent() {
+      const { session, stream } = sending();
+      session.send(stream, item(30_000), 20);
+      session.send(stream, item(30_000), 20);
+      drain(session);
+      return { session, stream };
+    }
+
+    it("raises the window and is handed on unchanged", () => {
+      const { session, stream } = spent();
+      expect(frames(receive(session, [credit(24_464n)], 2))).toEqual([credit(24_464n)]);
+      session.send(stream, item(30_000), 20);
+      expect(encodeError(() => session.send(stream, item(1), 20)).kind).toBe("no_credit");
+      expect(sent(drain(session)).map((f) => f.type)).toEqual(["ITEM"]);
+    });
+
+    it("takes a CREDIT up to 2^31 - 1 and closes on one byte more, without handing it on", () => {
+      const { session } = sending();
+      const up = credit(MAX_WINDOW - 65_536n);
+      expect(frames(receive(session, [up], 2))).toEqual([up]);
+      const out = receive(session, [credit(1n)], 2);
+      expect(frames(out)).toEqual([]);
+      expect(closeOf(out)?.code).toBe(4000 + CloseCode.PROTOCOL_ERROR);
+    });
+
+    it("closes at once on a CREDIT of 2^62 - 1 on a call that sends ITEMs", () => {
+      const { session } = sending();
+      const out = receive(session, [credit(2n ** 62n - 1n)], 2);
+      expect(frames(out)).toEqual([]);
+      expect(closeOf(out)?.code).toBe(4000 + CloseCode.PROTOCOL_ERROR);
+    });
+
+    it("ignores a CREDIT where the client sends no more ITEMs, and hands it on", () => {
+      const huge = credit(2n ** 62n - 1n);
+      const none: [string, Frame, Frame[]][] = [
+        ["a unary call", CALL, []],
+        ["a server-stream call", { ...CALL, shape: 1n } as Frame, []],
+        ["a client-stream call after END", CLIENT_STREAM, [END]],
+        ["a bidirectional call after END", BIDI, [END]],
+      ];
+      for (const [name, opening, ending] of none) {
+        const { session, stream } = sending(TIGHT, opening);
+        for (const frame of ending) session.send(stream, frame, 20);
+        drain(session);
+        expect(frames(receive(session, [huge], 2)), name).toEqual([huge]);
+        expect(session.ended, name).toBe(false);
+        expect(encodeError(() => session.send(stream, item(1), 20)).kind, name).toBe("invalid_value");
+      }
+      const served: [string, Frame, Frame[], "refused" | "dropped"][] = [
+        ["a unary server call", CALL, [], "refused"],
+        ["a client-stream server call", CLIENT_STREAM, [], "refused"],
+        ["a server-stream server call after CANCEL", { ...CALL, shape: 1n } as Frame, [{ type: "CANCEL" }], "dropped"],
+        ["a bidirectional server call after CANCEL", BIDI, [{ type: "CANCEL" }], "dropped"],
+      ];
+      for (const [name, opening, after, itemAfter] of served) {
+        const session = established({ caps }, serverLimits(TIGHT));
+        receive(session, [opening, ...after], 1);
+        expect(frames(receive(session, [huge], 1)), name).toEqual([huge]);
+        expect(session.ended, name).toBe(false);
+        if (itemAfter === "refused") {
+          expect(encodeError(() => session.send(1, item(1), 20)).kind, name).toBe("invalid_value");
+        } else {
+          session.send(1, item(1), 20);
+          expect(sent(drain(session)), name).toEqual([]);
+        }
+      }
+    });
+
+    it("raises the caller's window on a bidirectional call after the server's END", () => {
+      const { session, stream } = sending(TIGHT, BIDI);
+      drain(session);
+      receive(session, [END], 2);
+      expect(session.sendWindow(stream)).toBe(65_536);
+      expect(frames(receive(session, [credit(10n)], 2))).toEqual([credit(10n)]);
+      expect(session.sendWindow(stream)).toBe(65_546);
+      session.send(stream, item(65_535), 20);
+      session.send(stream, item(11), 20);
+      expect(sent(drain(session)).map((f) => f.type)).toEqual(["ITEM", "ITEM"]);
+      expect(session.ended).toBe(false);
+    });
+
+    it("counts every CREDIT of a flood, handing each on", () => {
+      const { session, stream } = sending();
+      session.send(stream, item(32_768), 20);
+      session.send(stream, item(32_768), 20);
+      drain(session);
+      expect(encodeError(() => session.send(stream, item(1), 20)).kind).toBe("no_credit");
+      const flood = Array.from({ length: 50_000 }, () => ({ stream: 2, frame: credit(1n) }));
+      session.handleInput({ kind: "message", data: messageOf(flood) }, 20);
+      expect(frames(drain(session))).toHaveLength(50_000);
+      session.send(stream, item(50_000), 20);
+      expect(encodeError(() => session.send(stream, item(1), 20)).kind).toBe("no_credit");
+    });
+
+    it("raises the callee's window on a server call and ignores it once the response half ended", () => {
+      const session = established({ caps }, serverLimits(TIGHT));
+      receive(session, [{ ...CALL, shape: 1n } as Frame], 1);
+      session.send(1, item(65_535), 20);
+      session.send(1, item(1), 20);
+      drain(session);
+      expect(frames(receive(session, [credit(10n)], 1))).toEqual([credit(10n)]);
+      session.send(1, item(10), 20);
+      expect(encodeError(() => session.send(1, item(1), 20)).kind).toBe("no_credit");
+      session.send(1, END, 20);
+      expect(frames(receive(session, [credit(2n ** 62n - 1n)], 1))).toEqual([]);
+      expect(session.ended).toBe(false);
+    });
+  });
+
+  describe("sendWindow", () => {
+    it("reads what is left for a handle, through spending and a CREDIT", () => {
+      const { session, stream } = sending();
+      expect(session.sendWindow(stream)).toBe(65_536);
+      session.send(stream, item(30_000), 20);
+      session.send(stream, item(30_000), 20);
+      expect(session.sendWindow(stream)).toBe(5_536);
+      receive(session, [{ type: "CREDIT", credit: 24_464n }], 2);
+      expect(session.sendWindow(stream)).toBe(30_000);
+      session.send(stream, item(30_000), 20);
+      expect(session.sendWindow(stream)).toBe(0);
+    });
+
+    it("answers for a handle whose CALL is still queued", () => {
+      const session = established({ caps }, serverLimits(TIGHT));
+      const stream = session.open(CLIENT_STREAM, 10);
+      session.send(stream, item(100), 20);
+      expect(session.sendWindow(stream)).toBe(65_436);
+    });
+
+    it("reads a server call by its odd number as the callee", () => {
+      const session = established({ caps }, serverLimits(TIGHT));
+      receive(session, [{ ...CALL, shape: 3n } as Frame], 1);
+      session.send(1, item(10), 20);
+      expect(session.sendWindow(1)).toBe(65_526);
+    });
+
+    it("is undefined where the client sends no ITEMs", () => {
+      const unary = sending(TIGHT, CALL);
+      expect(unary.session.sendWindow(unary.stream)).toBeUndefined();
+      const serverStream = sending(TIGHT, { ...CALL, shape: 1n } as Frame);
+      expect(serverStream.session.sendWindow(serverStream.stream)).toBeUndefined();
+      const ended = sending();
+      ended.session.send(ended.stream, { type: "END" }, 20);
+      expect(ended.session.sendWindow(ended.stream)).toBeUndefined();
+      for (const shape of [0n, 2n]) {
+        const served = established({ caps }, serverLimits(TIGHT));
+        receive(served, [{ ...CALL, shape } as Frame], 1);
+        expect(served.sendWindow(1), `shape ${shape}`).toBeUndefined();
+      }
+      for (const shape of [1n, 3n]) {
+        const cancelled = established({ caps }, serverLimits(TIGHT));
+        receive(cancelled, [{ ...CALL, shape } as Frame, { type: "CANCEL" }], 1);
+        expect(cancelled.sendWindow(1), `shape ${shape} after CANCEL`).toBeUndefined();
+      }
+    });
+
+    it("is undefined for a withdrawn handle and another session's handle", () => {
+      const session = established({ caps }, serverLimits(TIGHT));
+      const withdrawn = session.open(CLIENT_STREAM, 10);
+      expect(session.withdraw(withdrawn)).toBe(true);
+      expect(session.sendWindow(withdrawn)).toBeUndefined();
+      const other = sending();
+      expect(session.sendWindow(other.stream)).toBeUndefined();
+    });
+
+    it("is undefined for an even number, an unknown odd one, NaN and a negative", () => {
+      const { session } = sending();
+      for (const stream of [0, 2, 4, 3, 1.5, -1, -3, Number.NaN, Number.MAX_SAFE_INTEGER]) {
+        expect(session.sendWindow(stream), `${stream}`).toBeUndefined();
+      }
+    });
+
+    it("is undefined before the session is established and after it ended", () => {
+      const fresh = new ClientSession({}, 0);
+      expect(fresh.sendWindow(1)).toBeUndefined();
+      const { session, stream } = sending();
+      session.close(CloseCode.NORMAL, undefined, 30);
+      expect(session.sendWindow(stream)).toBeUndefined();
+    });
   });
 });
