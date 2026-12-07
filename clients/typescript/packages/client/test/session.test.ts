@@ -1843,4 +1843,66 @@ describe("send window (spec 6.4)", () => {
       expect(session.ended).toBe(false);
     });
   });
+
+  describe("sendWindow", () => {
+    it("reads what is left for a handle, through spending and a CREDIT", () => {
+      const { session, stream } = sending();
+      expect(session.sendWindow(stream)).toBe(65_536);
+      session.send(stream, item(30_000), 20);
+      session.send(stream, item(30_000), 20);
+      expect(session.sendWindow(stream)).toBe(5_536);
+      receive(session, [{ type: "CREDIT", credit: 24_464n }], 2);
+      expect(session.sendWindow(stream)).toBe(30_000);
+      session.send(stream, item(30_000), 20);
+      expect(session.sendWindow(stream)).toBe(0);
+    });
+
+    it("answers for a handle whose CALL is still queued", () => {
+      const session = established({ caps }, serverLimits(TIGHT));
+      const stream = session.open(CLIENT_STREAM, 10);
+      session.send(stream, item(100), 20);
+      expect(session.sendWindow(stream)).toBe(65_436);
+    });
+
+    it("reads a server call by its odd number as the callee", () => {
+      const session = established({ caps }, serverLimits(TIGHT));
+      receive(session, [{ ...CALL, shape: 3n } as Frame], 1);
+      session.send(1, item(10), 20);
+      expect(session.sendWindow(1)).toBe(65_526);
+    });
+
+    it("is undefined where the client sends no ITEMs", () => {
+      const unary = sending(TIGHT, CALL);
+      expect(unary.session.sendWindow(unary.stream)).toBeUndefined();
+      const serverStream = sending(TIGHT, { ...CALL, shape: 1n } as Frame);
+      expect(serverStream.session.sendWindow(serverStream.stream)).toBeUndefined();
+      const ended = sending();
+      ended.session.send(ended.stream, { type: "END" }, 20);
+      expect(ended.session.sendWindow(ended.stream)).toBeUndefined();
+    });
+
+    it("is undefined for a withdrawn handle, another session's handle", () => {
+      const session = established({ caps }, serverLimits(TIGHT));
+      const withdrawn = session.open(CLIENT_STREAM, 10);
+      expect(session.withdraw(withdrawn)).toBe(true);
+      expect(session.sendWindow(withdrawn)).toBeUndefined();
+      const other = sending();
+      expect(session.sendWindow(other.stream)).toBeUndefined();
+    });
+
+    it("is undefined for an even number, an unknown odd one, NaN and a negative", () => {
+      const { session } = sending();
+      for (const stream of [0, 2, 4, 3, 1.5, -1, -3, Number.NaN, Number.MAX_SAFE_INTEGER]) {
+        expect(session.sendWindow(stream), `${stream}`).toBeUndefined();
+      }
+    });
+
+    it("is undefined before the session is established and after it ended", () => {
+      const fresh = new ClientSession({}, 0);
+      expect(fresh.sendWindow(1)).toBeUndefined();
+      const { session, stream } = sending();
+      session.close(CloseCode.NORMAL, undefined, 30);
+      expect(session.sendWindow(stream)).toBeUndefined();
+    });
+  });
 });

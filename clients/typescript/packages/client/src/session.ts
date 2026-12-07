@@ -590,6 +590,8 @@ const CLOSE_REASON_BYTES = 123;
  *  established               idle with nothing received  ▶ CLOSE IDLE_TIMEOUT
  *  established               ITEM past its stream's      ▶ CLOSE PROTOCOL_ERROR
  *                            receive window
+ *  established               CREDIT raising a stream's   ▶ CLOSE PROTOCOL_ERROR
+ *                            send window past 2^31 - 1
  *  any                       text message, bad WsFrame   ▶ CLOSE with the error's code
  *  any                       CLOSE received              ▶ ended, closed by the peer
  * ```
@@ -813,7 +815,9 @@ export class ClientSession {
    *
    * @throws {@link EncodeError} for a frame with no valid encoding, `frame_too_large` for one above
    * the server's `max_frame` or a header above 16 KiB (spec 5.2, 5.4.1), `stream_id_out_of_range`
-   * for a number that is not a non-negative safe integer, and `invalid_value` when the session is
+   * for a number that is not a non-negative safe integer, `no_credit` for an ITEM whose data is
+   * above what is left of the call's send window, nothing queued and the window unchanged, checked
+   * after `frame_too_large` (spec 6.4), and `invalid_value` when the session is
    * not established, for an even number other than 0, since a client stream is sent on through its
    * handle, for a handle this session did not hand out or whose opening frame {@link withdraw}
    * took back (spec 6.1), and for a frame the client does not send on that stream. Anywhere: HELLO,
@@ -901,6 +905,25 @@ export class ClientSession {
     this.queuedLanes.delete(stream);
     this.waiting--;
     return true;
+  }
+
+  /**
+   * The bytes of ITEM data the client may still send on `stream` before the server's next CREDIT
+   * (spec 6.4): a client stream's handle, also while its CALL is queued, or the number of an open
+   * server call. Returns nothing where the client sends no ITEMs: a call of a shape with none in
+   * that direction, or one whose sending half ended, a withdrawn handle, another session's handle,
+   * any other number, and a session not established or ended. A server CREDIT on the call is handed
+   * on as a `frame` output, which says that this window may have grown.
+   */
+  sendWindow(stream: number | StreamHandle): number | undefined {
+    if (this.state.kind !== "established") return undefined;
+    let call: Halves | undefined;
+    if (typeof stream === "number") {
+      call = stream % 2 === 1 ? this.openCalls.get(stream) : undefined;
+    } else if (this.owns(stream) && stream.phase.kind !== "withdrawn") {
+      call = stream.call;
+    }
+    return call !== undefined && sendsItems(call) ? call.sendWindow : undefined;
   }
 
   /**
