@@ -124,9 +124,9 @@ jobs:
         with:
           key: benchmarks
       - name: Build the benchmarks
-        run: cargo bench --workspace --locked --no-run
+        run: cargo bench --workspace --locked --bench '*' --no-run
       - name: Run each benchmark once
-        run: cargo bench --workspace --locked -- --test
+        run: cargo bench --workspace --locked --bench '*' -- --test
 
   typescript:
     name: typescript
