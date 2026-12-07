@@ -263,6 +263,7 @@ function describe(field: FieldError): string {
  * - `not_json`: a value `json` cannot hold: NaN, an infinity, or an `any` item that is a byte
  *   string, a tag, `undefined`, a simple value, or a map with a key that is not text or appears twice.
  * - `too_deep`: a data value nested deeper than the receiver's depth limit.
+ * - `no_credit`: an ITEM whose data is above what is left of its call's send window (spec 6.4).
  */
 export type EncodeErrorKind =
   | "out_of_range"
@@ -282,10 +283,12 @@ export type EncodeErrorKind =
   | "unknown_variant"
   | "unknown_type"
   | "not_json"
-  | "too_deep";
+  | "too_deep"
+  | "no_credit";
 
 /**
- * A value this side was asked to send that has no valid encoding. Nothing is sent. For a data
+ * A value this side was asked to send that has no valid encoding, or a frame the session does not
+ * send now: its state, the stream's rules or the call's credit forbid it. Nothing is sent. For a data
  * value, `path` says where in it the problem is: `$` for the value itself, `$.sentAt`, `$[2]`,
  * `$["key"]`, with each struct field by the name the value uses for it.
  */
