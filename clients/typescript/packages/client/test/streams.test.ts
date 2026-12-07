@@ -766,3 +766,62 @@ describe("Outflow", () => {
     expect([numbers(h), seen.pulls]).toEqual([[1, 2, 3, "END"], [0, 1, 2, 3]]);
   });
 });
+
+describe("Outflow with a producer that throws at an ending", () => {
+  const boom = new Error("producer");
+  const fail = (): never => {
+    throw boom;
+  };
+
+  function producer(parts: Record<string, unknown>, seen: Probe): AsyncIterable<unknown> {
+    const iterator = {
+      return: () => {
+        seen.returns++;
+        return Promise.resolve({ done: true, value: undefined });
+      },
+    };
+    const own = Object.getOwnPropertyDescriptors(parts);
+    return { [Symbol.asyncIterator]: () => Object.defineProperties(iterator, own) as AsyncIterator<unknown> };
+  }
+
+  it.each([
+    ["a next() that resolves to no result", { next: async () => undefined }, TypeError, 1],
+    ["a result whose done getter throws", { next: async () => ({ get done() { return fail(); } }) }, boom, 1],
+    ["a result whose value getter throws", { next: async () => ({ done: false, get value() { return fail(); } }) }, boom, 1],
+    ["a next() that throws before it returns", { next: fail }, boom, 0],
+  ])("ends the call for %s, calling return() as a failed pull allows", async (_, parts, expected, returns) => {
+    const seen = probe();
+    const { flow, host: h } = outflow(producer(parts, seen));
+    flow.start();
+    await settle(h);
+    expect(h.failures).toHaveLength(1);
+    if (expected === TypeError) expect(h.failures[0]).toBeInstanceOf(TypeError);
+    else expect(h.failures[0]).toBe(expected);
+    expect([flow.open, h.sent, seen.returns]).toEqual([false, [], returns]);
+  });
+
+  it("ends the call with what the iterator's throw getter throws when a value does not encode", async () => {
+    const seen = probe();
+    const parts = { next: async () => ({ done: false, value: "not a number" }), get throw() { return fail(); } };
+    const { flow, host: h } = outflow(producer(parts, seen));
+    flow.start();
+    await settle(h);
+    expect([h.failures, flow.open, h.sent, seen.returns]).toEqual([[boom], false, [], 1]);
+  });
+
+  it.each([
+    ["a return() that throws before it returns", { next: () => new Promise(() => {}), return: fail }],
+    ["a return getter that throws", { next: () => new Promise(() => {}), get return() { return fail(); } }],
+    [
+      "a return() whose result has a then getter that throws",
+      { next: () => new Promise(() => {}), return: () => ({ get then() { return fail(); } }) },
+    ],
+  ])("swallows %s on stop(), sending nothing", async (_, parts) => {
+    const { flow, host: h } = outflow(producer(parts, probe()));
+    flow.start();
+    await settle(h);
+    expect(() => flow.stop()).not.toThrow();
+    await settle(h);
+    expect([h.failures, h.sent, flow.open]).toEqual([[], [], false]);
+  });
+});

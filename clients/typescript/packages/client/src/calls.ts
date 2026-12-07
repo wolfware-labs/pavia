@@ -91,7 +91,8 @@ export type MetaInput = Meta | Readonly<Record<string, string | Uint8Array>>;
 export interface CallOptions {
   /**
    * Aborting it sends CANCEL and rejects the call with CANCELLED (spec 8.5). A CALL that has not
-   * left yet is dropped instead, nothing is sent, and the call rejects with `nx`.
+   * left yet is dropped instead, nothing is sent, and the call rejects with `nx`. What its
+   * `removeEventListener` throws when the call ends is ignored.
    */
   readonly signal?: AbortSignal | undefined;
   /**
@@ -517,6 +518,7 @@ export class Calls {
         host.send(stream(), { type: "END" });
         const call = entryOf();
         if (call?.responded) {
+          call.settled = true;
           this.finish(call);
           this.forget(call);
         }
@@ -790,10 +792,19 @@ export class Calls {
     return new StatusError(statusCodeFromWire(frame.code), frame.msg, fields);
   }
 
+  /**
+   * Stops `call`'s producer and local deadline and removes its abort listener. What the signal's
+   * `removeEventListener` throws is ignored, so the ending that called this goes on; the listener
+   * then stays, and an abort after it finds the call settled and does nothing.
+   */
   private finish(call: Pending): void {
     call.outflow?.stop();
     call.deadlineAt = undefined;
-    call.signal?.removeEventListener("abort", call.onAbort);
+    try {
+      call.signal?.removeEventListener("abort", call.onAbort);
+    } catch {
+      return;
+    }
   }
 
   /**

@@ -2,11 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   type CallOptions,
   type BidiStreamSignature,
+  type CallSignature,
   type ClientStreamSignature,
   type Connection,
   type ContractType,
   EncodeError,
   type Frame,
+  type ServerStreamSignature,
   StatusCode,
   type StatusError,
 } from "../src/index.js";
@@ -662,5 +664,182 @@ describe.each(ENTRIES)("%s with the items iterator taken as the call is set up",
     await flush();
     expect([refused.code, refused.nx]).toEqual([StatusCode.INVALID_ARGUMENT, true]);
     expect([onCalls(ws), source.returns]).toEqual([[], 1]);
+  });
+});
+
+const ECHO: CallSignature = {
+  method: "peer/echo",
+  params: ["u32"],
+  returns: "u32",
+  error: { ref: "Problem" },
+  types: TYPES,
+};
+
+const FEED: ServerStreamSignature = {
+  method: "peer/feed",
+  params: ["u32"],
+  yields: "u32",
+  error: { ref: "Problem" },
+  types: TYPES,
+};
+
+describe("a signal whose removeEventListener throws, at each ending", () => {
+  function unremovable(controller = new AbortController()): AbortSignal {
+    const { signal } = controller;
+    Object.defineProperty(signal, "removeEventListener", {
+      value: () => {
+        throw new Error("remove");
+      },
+    });
+    return signal;
+  }
+
+  function single() {
+    return establishedStreaming({ limits: { ...welcome().limits, maxCalls: 1n } });
+  }
+
+  function placeFree(connection: Connection, ws: FakeSocket, expected: string): void {
+    connection.call(ECHO, [1]).catch(() => {});
+    expect(kinds(ws).at(-1)).toBe(expected);
+  }
+
+  it("resolves a unary call with its RESULT and frees the place", async () => {
+    const { connection, ws } = await single();
+    const outcome = connection.call(ECHO, [7], { signal: unremovable() });
+    ws.receive(result(5), 2);
+    await expect(outcome).resolves.toBe(5);
+    placeFree(connection, ws, "4 CALL");
+  });
+
+  it("rejects a unary call with its ERROR and frees the place", async () => {
+    const { connection, ws } = await single();
+    const outcome = failure(connection.call(ECHO, [7], { signal: unremovable() }));
+    ws.receive(error(StatusCode.NOT_FOUND), 2);
+    expect((await outcome).code).toBe(StatusCode.NOT_FOUND);
+    placeFree(connection, ws, "4 CALL");
+  });
+
+  it("ends a server stream at its END and frees the place", async () => {
+    const { connection, ws } = await single();
+    const reader = iterate(connection.serverStream<number>(FEED, [7], { signal: unremovable() }));
+    const first = reader.next();
+    ws.receive(item(10), 2);
+    ws.receive(END, 2);
+    await expect(first).resolves.toEqual({ done: false, value: 10 });
+    await expect(reader.next()).resolves.toEqual({ done: true, value: undefined });
+    placeFree(connection, ws, "4 CALL");
+  });
+
+  it("resolves a client stream with its RESULT, stops the producer and frees the place", async () => {
+    const { connection, ws } = await single();
+    const source = tracked([1], true);
+    const outcome = connection.clientStream(UPLOAD, [7], source.items, { signal: unremovable() });
+    await flush();
+    ws.receive(result(5), 2);
+    await expect(outcome).resolves.toBe(5);
+    await flush();
+    expect(source.returns).toBe(1);
+    placeFree(connection, ws, "4 CALL");
+  });
+
+  it("sends one CANCEL on a bidi break before the callee's END, and frees the place at its answer", async () => {
+    const { connection, ws } = await single();
+    const source = manual();
+    const reading = (async () => {
+      for await (const value of connection.bidiStream<number>(CHAT, [7], source.items, { signal: unremovable() })) {
+        if (value === 10) break;
+      }
+    })();
+    await flush();
+    ws.receive(item(10), 2);
+    await reading;
+    await flush();
+    expect([kinds(ws), source.returns]).toEqual([["2 CALL", "2 CREDIT", "2 CANCEL"], 1]);
+    ws.receive(error(StatusCode.CANCELLED), 2);
+    placeFree(connection, ws, "4 CALL");
+  });
+
+  it("sends one CANCEL on a bidi break after the callee's END, and frees the place at once", async () => {
+    const { connection, ws } = await single();
+    const source = manual();
+    const reading = (async () => {
+      for await (const value of connection.bidiStream<number>(CHAT, [7], source.items, { signal: unremovable() })) {
+        if (value === 10) break;
+      }
+    })();
+    await flush();
+    for (const frame of [item(10), item(11), END]) ws.receive(frame, 2);
+    await reading;
+    await flush();
+    expect([kinds(ws), source.returns]).toEqual([["2 CALL", "2 CREDIT", "2 CANCEL"], 1]);
+    placeFree(connection, ws, "4 CALL");
+  });
+
+  it("sends CANCEL at the deadline, rejects DEADLINE_EXCEEDED and frees the place at the answer", async () => {
+    const { connection, ws } = await single();
+    const source = manual();
+    const options: CallOptions = { deadline: 100, signal: unremovable() };
+    const reader = iterate(connection.bidiStream<number>(CHAT, [7], source.items, options));
+    const first = failure(reader.next());
+    await vi.advanceTimersByTimeAsync(100);
+    expect((await first).code).toBe(StatusCode.DEADLINE_EXCEEDED);
+    expect([kinds(ws), source.returns]).toEqual([["2 CALL", "2 CANCEL"], 1]);
+    ws.receive(error(StatusCode.DEADLINE_EXCEEDED), 2);
+    placeFree(connection, ws, "4 CALL");
+  });
+
+  it("sends CANCEL on abort, rejects CANCELLED and frees the place at the answer", async () => {
+    const { connection, ws } = await single();
+    const controller = new AbortController();
+    const source = manual();
+    const reader = iterate(connection.bidiStream<number>(CHAT, [7], source.items, { signal: unremovable(controller) }));
+    const first = failure(reader.next());
+    await flush();
+    controller.abort();
+    expect((await first).code).toBe(StatusCode.CANCELLED);
+    await flush();
+    expect([kinds(ws), source.returns]).toEqual([["2 CALL", "2 CANCEL"], 1]);
+    ws.receive(error(StatusCode.CANCELLED), 2);
+    placeFree(connection, ws, "4 CALL");
+  });
+
+  it("frees the place at the producer's END after the callee's END, and a later abort changes nothing", async () => {
+    const { connection, ws } = await single();
+    const controller = new AbortController();
+    const source = manual();
+    const reader = iterate(connection.bidiStream<number>(CHAT, [7], source.items, { signal: unremovable(controller) }));
+    const first = reader.next();
+    await flush();
+    for (const frame of [item(10), END]) ws.receive(frame, 2);
+    await expect(first).resolves.toEqual({ done: false, value: 10 });
+    source.finish();
+    await flush();
+    controller.abort();
+    await flush();
+    await expect(reader.next()).resolves.toEqual({ done: true, value: undefined });
+    expect([kinds(ws), source.returns]).toEqual([["2 CALL", "2 CREDIT", "2 END"], 0]);
+    placeFree(connection, ws, "4 CALL");
+  });
+
+  it("rejects every open call with UNAVAILABLE when the session ends", async () => {
+    const { connection, ws } = await establishedStreaming();
+    const outcomes = [7, 8].map((n) => failure(connection.call(ECHO, [n], { signal: unremovable() })));
+    ws.drop(1006);
+    for (const outcome of outcomes) expect((await outcome).code).toBe(StatusCode.UNAVAILABLE);
+    expect(connection.closedWith?.kind).toBe("transport_lost");
+  });
+
+  it("rethrows what addEventListener throws at setup, withdrawing the CALL and freeing the place", async () => {
+    const { connection, ws } = await single();
+    const signal = unremovable();
+    const thrown = new Error("add");
+    Object.defineProperty(signal, "addEventListener", {
+      value: () => {
+        throw thrown;
+      },
+    });
+    await expect(connection.clientStream(UPLOAD, [7], tracked([1]).items, { signal })).rejects.toBe(thrown);
+    expect(onCalls(ws)).toEqual([]);
+    placeFree(connection, ws, "2 CALL");
   });
 });
