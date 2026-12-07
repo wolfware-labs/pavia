@@ -95,8 +95,10 @@ export interface CallOptions {
    */
   readonly signal?: AbortSignal | undefined;
   /**
-   * Milliseconds from now, or for a server stream from its first `next()`, which sends its CALL:
-   * sent as CALL `deadline` and enforced here too, for the whole call (spec 8.6), by sending CANCEL and
+   * Milliseconds from now, or for a server or bidirectional stream from its first `next()`, which sends
+   * its CALL (a client stream sends its CALL at once, so its clock starts then): sent as CALL
+   * `deadline` and enforced here too, for the whole call, a request stream's items included (spec 8.6),
+   * by sending CANCEL and
    * rejecting with DEADLINE_EXCEEDED (spec 8.6), or, while the CALL has not left yet, by dropping
    * it and rejecting with `nx`. A fraction is rounded up. When the clock, rounded up, plus the
    * deadline passes 2^53 - 1 ms, no local timer runs, and the callee still enforces the deadline
@@ -106,8 +108,10 @@ export interface CallOptions {
   /** Call metadata (spec 8.7). Names are `[a-z0-9-]`. */
   readonly meta?: MetaInput | undefined;
   /**
-   * Receives the metadata (trailers) of the RESULT, or of a server stream's END, when it has any,
-   * right before the call resolves or the stream is done.
+   * Receives the metadata (trailers) of the RESULT of a call or a client stream, or of the END of a
+   * server or bidirectional stream, when it has any, right before the call resolves or the stream is
+   * done. A bidirectional stream's trailers come with the callee's END, which can come before the
+   * caller's own END.
    */
   readonly onTrailers?: ((meta: Meta) => void) | undefined;
 }

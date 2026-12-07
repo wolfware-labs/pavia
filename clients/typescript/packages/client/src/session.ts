@@ -765,6 +765,10 @@ export class ClientSession {
    * one queued while others of its stream wait joins their class, though its own is higher (spec 8.9).
    * CREDIT and CANCEL keep their class and may pass them. A CANCEL the client sends, and the callee's
    * RESULT or ERROR that ends a call the client made, drop the stream's ITEM and END still waiting.
+   * The fourth class is one queue: ITEMs of different streams leave in the order they were queued,
+   * which is a round robin across streams while each holds one ITEM (spec 6.6), as the connection
+   * keeps it. A caller that queues several ITEMs on one stream before the others gets them out first,
+   * in order.
    */
   pollOutput(options: PollOptions = {}): SessionOutput | undefined {
     const urgent = this.urgent.shift();
