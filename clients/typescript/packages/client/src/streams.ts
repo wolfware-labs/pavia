@@ -1,5 +1,5 @@
-import { type Codec, decodeData } from "./data.js";
-import { DataError, StatusError } from "./errors.js";
+import { type Codec, decodeData, encodeData } from "./data.js";
+import { DataError, EncodeError, StatusCode, StatusError } from "./errors.js";
 import { Fifo } from "./fifo.js";
 import type { Meta } from "./frames.js";
 import type { ContractType, Types } from "./types.js";
@@ -277,4 +277,194 @@ export function mapFailures<T>(
     throw: (error: unknown) => inner.throw?.(error) ?? Promise.reject(error),
   };
   return iterator;
+}
+
+/** What an {@link Outflow} needs from the call it feeds. */
+export interface OutflowHost {
+  /** The codec WELCOME chose. */
+  readonly codec: Codec;
+  /**
+   * Sends one ITEM with `data`.
+   *
+   * @throws {@link EncodeError} when the session refuses it: `frame_too_large` for a frame above the
+   * server's `max_frame`, `no_credit` for data above the send window (spec 6.4).
+   */
+  item(data: Uint8Array): void;
+  /** Sends END: the request half is complete. */
+  end(): void;
+  /** The bytes of ITEM data the call may still send, or `undefined` when it sends no more. */
+  sendWindow(): number | undefined;
+  /** Runs `task` outside the driver's drain: the application's code never runs inside it. */
+  defer(task: () => void): void;
+  /** The producer failed, or its values cannot be sent: the owner ends the call, sending CANCEL. */
+  fail(cause: unknown): void;
+}
+
+/**
+ * `items` as one async iterator, taken once: its `[Symbol.asyncIterator]()`, else its
+ * `[Symbol.iterator]()` with each value awaited, as `for await` does over a sync iterable; or
+ * `undefined` when it has neither. `return()` and `throw()` are there only when the iterator has them.
+ */
+export function itemsOf(items: AsyncIterable<unknown> | Iterable<unknown>): AsyncIterator<unknown> | undefined {
+  const source = items as Partial<AsyncIterable<unknown> & Iterable<unknown>>;
+  const asynchronous = source[Symbol.asyncIterator];
+  if (typeof asynchronous === "function") return asynchronous.call(source);
+  const synchronous = source[Symbol.iterator];
+  if (typeof synchronous !== "function") return undefined;
+  const sync = synchronous.call(source);
+  const awaited = async (result: IteratorResult<unknown>): Promise<IteratorResult<unknown>> =>
+    result.done ? result : { done: false, value: await result.value };
+  const iterator: AsyncIterator<unknown> = { next: async () => awaited(sync.next()) };
+  const { return: stop, throw: reject } = sync;
+  if (stop !== undefined) iterator.return = async (value) => awaited(stop.call(sync, value));
+  if (reject !== undefined) iterator.throw = async (error) => awaited(reject.call(sync, error));
+  return iterator;
+}
+
+type OutflowPhase = "idle" | "pulling" | "leaving" | "parked" | "ended" | "stopped";
+
+/**
+ * The items of a stream away from this client, pulled from the application's iterator one at a time:
+ * a value is pulled only once the ITEM before it has left the session (see {@link left}), so a stream
+ * holds at most one ITEM in the session's queue, plus one parked here while it waits for credit.
+ * Every step runs through {@link OutflowHost.defer}. A value that does not encode, or whose frame is
+ * above the server's `max_frame`, goes back to the producer through `throw()` and the stream goes on
+ * if it catches it (spec 6.4); a producer that fails, or has no `throw()`, ends the call through
+ * {@link OutflowHost.fail}.
+ */
+export class Outflow {
+  private phase: OutflowPhase = "idle";
+  private parked: Uint8Array | undefined;
+  private finished = false;
+
+  constructor(
+    private readonly host: OutflowHost,
+    private readonly iterator: AsyncIterator<unknown>,
+    private readonly type: ContractType,
+    private readonly types: Types,
+  ) {}
+
+  /** Whether the request half is still open: until END was sent or the flow was stopped. */
+  get open(): boolean {
+    return this.phase !== "ended" && this.phase !== "stopped";
+  }
+
+  /** Starts pulling, once. */
+  start(): void {
+    if (this.phase === "idle") this.pull(() => this.iterator.next());
+  }
+
+  /** The ITEM sent last has left the session: the next value may be pulled. */
+  left(): void {
+    if (this.phase === "leaving") this.pull(() => this.iterator.next());
+  }
+
+  /**
+   * A CREDIT arrived on the stream: sends the parked ITEM once the send window holds it. A CREDIT
+   * that leaves the window short costs one comparison.
+   */
+  credited(): void {
+    const data = this.parked;
+    if (this.phase !== "parked" || data === undefined) return;
+    const window = this.host.sendWindow();
+    if (window === undefined || window < data.length) return;
+    this.parked = undefined;
+    this.phase = "leaving";
+    this.host.defer(() => {
+      if (this.phase === "leaving") this.send(data);
+    });
+  }
+
+  /**
+   * Ends the flow: nothing more is pulled or sent, a parked ITEM and the result of a pull in flight
+   * are dropped, and the iterator's `return()` runs once, unless the iterable already finished. Its
+   * result is not awaited and its rejection is ignored.
+   */
+  stop(): void {
+    if (this.phase === "stopped") return;
+    const ended = this.phase === "ended";
+    this.phase = "stopped";
+    this.parked = undefined;
+    if (!ended && !this.finished) this.giveBack();
+  }
+
+  private pull(call: () => Promise<IteratorResult<unknown>> | IteratorResult<unknown>): void {
+    this.phase = "pulling";
+    this.host.defer(() => void this.advance(call));
+  }
+
+  private async advance(call: () => Promise<IteratorResult<unknown>> | IteratorResult<unknown>): Promise<void> {
+    if (this.phase !== "pulling") return;
+    let result: IteratorResult<unknown>;
+    try {
+      result = await call();
+    } catch (error) {
+      this.finished = true;
+      return this.failed(error);
+    }
+    if (this.phase !== "pulling") return;
+    try {
+      if (result.done) {
+        this.finished = true;
+        this.phase = "ended";
+        return this.host.end();
+      }
+      this.offer(result.value);
+    } catch (error) {
+      this.failed(error);
+    }
+  }
+
+  private offer(value: unknown): void {
+    let data: Uint8Array;
+    try {
+      data = encodeData(this.type, this.types, value, this.host.codec);
+    } catch (error) {
+      if (error instanceof EncodeError) return this.refuse(StatusCode.INVALID_ARGUMENT, "the item does not encode", error);
+      throw error;
+    }
+    this.send(data);
+  }
+
+  private send(data: Uint8Array): void {
+    this.phase = "leaving";
+    try {
+      this.host.item(data);
+    } catch (error) {
+      if (!(error instanceof EncodeError)) throw error;
+      if (error.kind === "no_credit") {
+        this.phase = "parked";
+        this.parked = data;
+        return;
+      }
+      const tooLarge = error.kind === "frame_too_large" || error.kind === "payload_too_large";
+      const code = tooLarge ? StatusCode.RESOURCE_EXHAUSTED : StatusCode.INVALID_ARGUMENT;
+      this.refuse(code, `the item cannot be sent: ${error.message}`, error);
+    }
+  }
+
+  private refuse(code: StatusCode, message: string, cause: EncodeError): void {
+    const refusal = new StatusError(code, message, { cause });
+    const thrower = this.iterator.throw;
+    if (thrower === undefined) return this.failed(refusal);
+    this.pull(() => thrower.call(this.iterator, refusal));
+  }
+
+  private failed(cause: unknown): void {
+    if (this.phase === "stopped" || this.phase === "ended") return;
+    this.phase = "stopped";
+    this.parked = undefined;
+    if (!this.finished) this.giveBack();
+    this.host.fail(cause);
+  }
+
+  private giveBack(): void {
+    this.host.defer(() => {
+      try {
+        Promise.resolve(this.iterator.return?.()).catch(() => undefined);
+      } catch {
+        return;
+      }
+    });
+  }
 }
