@@ -21,6 +21,7 @@ import {
   ClientSession,
   type Ending,
   type SessionInput,
+  type SessionOutput,
   type SessionOptions,
   type StreamHandle,
   type StreamKind,
@@ -32,10 +33,25 @@ export const SUBPROTOCOL = "pavia.1";
 /** The longest `setTimeout` delay that does not overflow, in ms. */
 const MAX_TIMER_DELAY = 2 ** 31 - 1;
 
+/**
+ * The socket's own send buffer at which the driver writes only the frames of the first two priority
+ * classes: 1 MiB (spec 4.3, 16).
+ */
+const SEND_HIGH_WATER = 1_048_576;
+
+/**
+ * How long the driver waits before it reads the socket's `bufferedAmount` again while frames are held
+ * back, in ms: a WebSocket fires no event when its buffer drains, so the driver asks. 16 ms is one
+ * frame of a 60 Hz display.
+ */
+const BACKPRESSURE_POLL_MS = 16;
+
 /** The part of the WebSocket API the driver uses, as browsers and Node 22 provide it. */
 export interface WebSocketLike {
   binaryType: string;
   readonly protocol: string;
+  /** The bytes {@link send} queued that the socket has not yet handed to the network. */
+  readonly bufferedAmount: number;
   onopen: ((event: unknown) => void) | null;
   onmessage: ((event: { readonly data: unknown }) => void) | null;
   onclose: ((event: { readonly code: number }) => void) | null;
@@ -368,7 +384,7 @@ export class Connection extends EventTarget {
   }
 
   private drainOutputs(): void {
-    for (let output = this.session.pollOutput(); output !== undefined; output = this.session.pollOutput()) {
+    for (let output = this.polled(); output !== undefined; output = this.polled()) {
       switch (output.kind) {
         case "transmit":
           if (output.opens !== undefined) this.calls.opened(output.opens);
@@ -408,6 +424,15 @@ export class Connection extends EventTarget {
           break;
       }
     }
+  }
+
+  /**
+   * The session's next output. While the socket's buffer is at or above {@link SEND_HIGH_WATER} only
+   * the frames spec 4.3 says are always written, and the outputs that are no frame to send, come out;
+   * the buffer is read before each output, since every `send` adds to it.
+   */
+  private polled(): SessionOutput | undefined {
+    return this.session.pollOutput({ backpressure: this.socket.bufferedAmount >= SEND_HIGH_WATER });
   }
 
   /**
@@ -468,6 +493,9 @@ export class Connection extends EventTarget {
   private arm(): void {
     clearTimeout(this.timer);
     const times = [this.session.pollTimeout(), this.calls.pollTimeout(), this.inbound.pollTimeout()];
+    if (this.session.queuedBulk && this.socket.bufferedAmount >= SEND_HIGH_WATER) {
+      times.push(this.now() + BACKPRESSURE_POLL_MS);
+    }
     const due = times.filter((time) => time !== undefined);
     if (due.length === 0) return;
     const at = Math.min(...due);

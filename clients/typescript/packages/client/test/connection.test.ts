@@ -1,17 +1,21 @@
 import { runInNewContext } from "node:vm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  type BidiStreamSignature,
   type CallSignature,
+  type ClientStreamSignature,
   CloseCode,
   ConnectError,
   connect,
   type Ending,
   encodeData,
+  type Frame,
   type NotifySignature,
+  type ServerStreamSignature,
   StatusCode,
   type StatusError,
 } from "../src/index.js";
-import { established, FakeSocket, options, socket } from "./fake-socket.js";
+import { established, establishedStreaming, FakeSocket, options, socket } from "./fake-socket.js";
 import { CONTRACT, concat, encodeError, failure, framesOnStreams, HB, IDLE, message, welcome } from "./support.js";
 
 beforeEach(() => {
@@ -494,5 +498,145 @@ describe("connection", () => {
     const { connection, ws } = await established();
     ws.onmessage?.({ data: "text" });
     expect(connection.closedWith).toMatchObject({ code: CloseCode.PROTOCOL_ERROR, by: "local" });
+  });
+});
+
+describe("the hold while the socket's buffer is full (spec 4.3)", () => {
+  const HIGH_WATER = 1_048_576;
+  const UPLOAD: ClientStreamSignature = { method: "peer/upload", params: [], accepts: "u32", returns: "u32", types: {} };
+  const CHAT: BidiStreamSignature = { method: "peer/chat", params: [], accepts: "u32", yields: "u32", types: {} };
+  const COUNT: ServerStreamSignature = { method: "peer/count", params: [], yields: "u32", types: {} };
+
+  interface Feeder {
+    readonly items: AsyncIterable<number>;
+    push(value: number): void;
+    end(): void;
+  }
+
+  function feeder(): Feeder {
+    const waiting: ((result: IteratorResult<number>) => void)[] = [];
+    const ready: IteratorResult<number>[] = [];
+    const deliver = (result: IteratorResult<number>) => {
+      const next = waiting.shift();
+      if (next === undefined) ready.push(result);
+      else next(result);
+    };
+    return {
+      items: {
+        [Symbol.asyncIterator]: () => ({
+          next: () => {
+            const result = ready.shift();
+            return result === undefined
+              ? new Promise<IteratorResult<number>>((resolve) => waiting.push(resolve))
+              : Promise.resolve(result);
+          },
+        }),
+      },
+      push: (value) => deliver({ done: false, value }),
+      end: () => deliver({ done: true, value: undefined }),
+    };
+  }
+
+  const item: Frame = { type: "ITEM", data: encodeData("u32", {}, 1, "cbor") };
+
+  function written(ws: FakeSocket): string[] {
+    return ws.sentOn.filter(({ stream }) => stream !== 0).map(({ stream, frame }) => `${stream} ${frame.type}`);
+  }
+
+  const flush = () => vi.advanceTimersByTimeAsync(0);
+
+  it("holds a client stream's ITEM but writes a server stream's CANCEL", async () => {
+    const { connection, ws } = await establishedStreaming();
+    const feed = feeder();
+    connection.clientStream(UPLOAD, [], feed.items).catch(() => {});
+    const reader = connection.serverStream(COUNT, [])[Symbol.asyncIterator]();
+    reader.next().catch(() => {});
+    await flush();
+    ws.bufferedAmount = HIGH_WATER;
+    feed.push(1);
+    await flush();
+    expect(written(ws)).toEqual(["2 CALL", "4 CALL"]);
+    await reader.return?.();
+    expect(written(ws)).toEqual(["2 CALL", "4 CALL", "4 CANCEL"]);
+  });
+
+  it("writes a CREDIT on a bidi stream whose own ITEM is held, and one on another stream", async () => {
+    const { connection, ws } = await establishedStreaming();
+    const feed = feeder();
+    const chat = connection.bidiStream<number>(CHAT, [], feed.items)[Symbol.asyncIterator]();
+    const first = chat.next();
+    const counting = connection.serverStream<number>(COUNT, [])[Symbol.asyncIterator]();
+    const second = counting.next();
+    await flush();
+    ws.bufferedAmount = HIGH_WATER;
+    feed.push(1);
+    await flush();
+    ws.receive(item, 2);
+    ws.receive(item, 4);
+    await Promise.all([first, second]);
+    expect(written(ws)).toEqual(["2 CALL", "4 CALL", "2 CREDIT", "4 CREDIT"]);
+    ws.bufferedAmount = 0;
+    await vi.advanceTimersByTimeAsync(16);
+    expect(written(ws).at(-1)).toBe("2 ITEM");
+  });
+
+  it("writes a client stream's END, queued once its last ITEM left, while the hold is on", async () => {
+    const { connection, ws } = await establishedStreaming();
+    const feed = feeder();
+    connection.clientStream(UPLOAD, [], feed.items).catch(() => {});
+    await flush();
+    feed.push(1);
+    await flush();
+    expect(written(ws)).toEqual(["2 CALL", "2 ITEM"]);
+    ws.bufferedAmount = HIGH_WATER;
+    feed.end();
+    await flush();
+    expect(written(ws)).toEqual(["2 CALL", "2 ITEM", "2 END"]);
+  });
+
+  it("lets a held ITEM out at the next re-read once the buffer falls, not at once", async () => {
+    const { connection, ws } = await establishedStreaming();
+    const feed = feeder();
+    connection.clientStream(UPLOAD, [], feed.items).catch(() => {});
+    await flush();
+    ws.bufferedAmount = HIGH_WATER;
+    feed.push(1);
+    await flush();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(written(ws)).toEqual(["2 CALL"]);
+    ws.bufferedAmount = HIGH_WATER - 1;
+    await flush();
+    expect(written(ws)).toEqual(["2 CALL"]);
+    await vi.advanceTimersByTimeAsync(16);
+    expect(written(ws)).toEqual(["2 CALL", "2 ITEM"]);
+  });
+
+  it("re-reads bufferedAmount every 16 ms only while frames wait", async () => {
+    const { connection, ws } = await establishedStreaming();
+    let reads = 0;
+    let level = 0;
+    Object.defineProperty(ws, "bufferedAmount", {
+      get: () => {
+        reads++;
+        return level;
+      },
+      set: (value: number) => {
+        level = value;
+      },
+    });
+    const feed = feeder();
+    connection.clientStream(UPLOAD, [], feed.items).catch(() => {});
+    await flush();
+    level = HIGH_WATER;
+    ws.receive({ type: "PING", data: new Uint8Array() });
+    await flush();
+    const idle = reads;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(reads).toBe(idle);
+    feed.push(1);
+    await flush();
+    const held = reads;
+    await vi.advanceTimersByTimeAsync(160);
+    expect(reads - held).toBeGreaterThanOrEqual(10);
   });
 });

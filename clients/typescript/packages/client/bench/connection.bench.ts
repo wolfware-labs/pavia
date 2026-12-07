@@ -60,6 +60,7 @@ class MemorySocket implements WebSocketLike {
   static last: MemorySocket | undefined;
   binaryType = "blob";
   protocol = "";
+  bufferedAmount = 0;
   onopen: ((event: unknown) => void) | null = null;
   onmessage: ((event: { readonly data: unknown }) => void) | null = null;
   onclose: ((event: { readonly code: number }) => void) | null = null;
