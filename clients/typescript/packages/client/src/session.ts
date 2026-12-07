@@ -129,8 +129,8 @@ type Transmit = Extract<SessionOutput, { kind: "transmit" }>;
 interface Held {
   /** The frame. */
   readonly raw: RawFrame;
-  /** Its class of spec 6.6. */
-  readonly priority: Priority;
+  /** Its type, which gives its class of spec 6.6. */
+  readonly type: Frame["type"];
 }
 
 /** A client stream's opening frame queued, with the frames held on it; withdrawn; or left, with its ID. */
@@ -300,8 +300,26 @@ function complete(call: Halves): boolean {
  * opening frame of a client stream, which takes its ID when it leaves.
  */
 type Queued =
-  | { readonly raw: RawFrame; readonly stream: number }
+  | { readonly raw: RawFrame; readonly stream: number; readonly ordered: boolean }
   | { readonly raw: RawFrame; readonly opens: OwnStream };
+
+/**
+ * The order-bound frames of one stream waiting in the class queues: ITEM, END and a callee's RESULT or
+ * ERROR leave in the order they were queued, whatever class their type has (spec 8.9). `priority` is
+ * the lowest class any of them waits in, where the next one joins; `count` how many wait; `dropped`
+ * says they are not to leave, as a CANCEL the client sent or the callee's answer to its call ended
+ * the stream's request half.
+ */
+interface Lagging {
+  priority: QueuedPriority;
+  count: number;
+  dropped: boolean;
+}
+
+/** Whether a frame of type `type` on a call stream leaves in the order it was queued (spec 8.9). */
+function orderBound(type: Frame["type"]): boolean {
+  return type === "ITEM" || type === "END" || type === "RESULT" || type === "ERROR";
+}
 
 /**
  * A priority class of spec 6.6, highest first: (1) PING, PONG, CLOSE; (2) CANCEL, CREDIT, RESULT,
@@ -622,6 +640,8 @@ export class ClientSession {
     5: new Fifo(),
   };
   private readonly outputs = new Fifo<SessionOutput>();
+  /** The order-bound frames waiting on each stream; a record goes when its last frame leaves or is dropped. */
+  private readonly lagging = new Map<number, Lagging>();
   private now: number;
   private lastOpened = 0;
   /**
@@ -725,6 +745,10 @@ export class ClientSession {
    * received frame is handed on. An opening frame takes its stream's ID as it is handed out, the
    * next even one, so IDs on the wire increase whatever the class mix (spec 6.1), and its output
    * names the stream in `opens`; the frames held on that stream then join their classes, behind it.
+   * Within a stream, ITEM, END and a callee's RESULT or ERROR leave in the order they were queued:
+   * one queued while others of its stream wait joins their class, though its own is higher (spec 8.9).
+   * CREDIT and CANCEL keep their class and may pass them. A CANCEL the client sends, and the callee's
+   * RESULT or ERROR that ends a call the client made, drop the stream's ITEM and END still waiting.
    */
   pollOutput(): SessionOutput | undefined {
     const urgent = this.urgent.shift();
@@ -732,7 +756,10 @@ export class ClientSession {
     for (const priority of QUEUED_PRIORITIES) {
       const transmits = this.transmits[priority];
       for (let queued = transmits.shift(); queued !== undefined; queued = transmits.shift()) {
-        if (!("opens" in queued)) return this.encoded(queued.stream, queued.raw);
+        if (!("opens" in queued)) {
+          if (queued.ordered && !this.leaves(queued.stream)) continue;
+          return this.encoded(queued.stream, queued.raw);
+        }
         const opens = queued.opens;
         if (opens.phase.kind !== "queued") continue;
         return { ...this.encoded(this.openStream(opens, opens.phase.held), queued.raw), opens };
@@ -853,9 +880,8 @@ export class ClientSession {
       if (frame.type === "ITEM") spend(call, raw.data.length);
       if (complete(call) && typeof target === "number") this.openCalls.delete(target);
     }
-    const priority = priorityOf(frame.type);
-    if (typeof target === "number") this.enqueue(target, raw, priority);
-    else target.push({ raw, priority });
+    if (typeof target === "number") this.enqueue(target, raw, frame.type);
+    else target.push({ raw, type: frame.type });
     this.delayPing();
   }
 
@@ -1029,6 +1055,7 @@ export class ClientSession {
       case "accepted":
         if (frame.type === "ITEM" && !received(call, frame.data.length)) return undefined;
         if (frame.type === "CREDIT" && !credited(call, frame.credit)) return undefined;
+        if (call.local === "caller" && (frame.type === "RESULT" || frame.type === "ERROR")) this.drop(stream);
         if (complete(call)) this.openCalls.delete(stream);
         return kind;
       default:
@@ -1186,20 +1213,54 @@ export class ClientSession {
       this.queuedLanes.delete(stream);
       this.clientLanes.set(id, lane);
     } else if (stream.call !== undefined) this.openCalls.set(id, stream.call);
-    for (const { raw, priority } of held) this.enqueue(id, raw, priority);
+    for (const { raw, type } of held) this.enqueue(id, raw, type);
     return id;
   }
 
   /** Queues a frame this session makes itself (HELLO, PING, PONG, CLOSE) on `stream`. */
   private transmit(stream: number, frame: Frame, raw: RawFrame = toRawFrame(frame)): void {
-    this.enqueue(stream, raw, priorityOf(frame.type));
+    this.enqueue(stream, raw, frame.type);
     this.delayPing();
   }
 
-  /** Queues `raw` on `stream` in class `priority`: encoded at once in the first, raw in the others. */
-  private enqueue(stream: number, raw: RawFrame, priority: Priority): void {
-    if (priority === 1) this.urgent.push(this.encoded(stream, raw));
-    else this.transmits[priority].push({ raw, stream });
+  /**
+   * Queues `raw`, a frame of type `type`, on `stream` in its class: encoded at once in the first, raw
+   * in the others. An order-bound frame of a call stream joins the class the stream's waiting ones
+   * are in, if that is a lower one, so it never leaves before them; a CANCEL drops the stream's
+   * waiting ones, which it would otherwise pass (spec 6.6, 8.9).
+   */
+  private enqueue(stream: number, raw: RawFrame, type: Frame["type"]): void {
+    const priority = priorityOf(type);
+    if (priority === 1) return this.urgent.push(this.encoded(stream, raw));
+    if (type === "CANCEL") this.drop(stream);
+    const ordered = stream !== CONTROL_STREAM && orderBound(type);
+    this.transmits[ordered ? this.joined(stream, priority) : priority].push({ raw, stream, ordered });
+  }
+
+  /** The class an order-bound frame queued on `stream` goes in, recording it among the stream's waiting ones. */
+  private joined(stream: number, natural: QueuedPriority): QueuedPriority {
+    const waiting = this.lagging.get(stream);
+    if (waiting === undefined) {
+      this.lagging.set(stream, { priority: natural, count: 1, dropped: false });
+      return natural;
+    }
+    waiting.count++;
+    waiting.priority = Math.max(waiting.priority, natural) as QueuedPriority;
+    return waiting.priority;
+  }
+
+  /** Marks the order-bound frames waiting on `stream` as not to leave. */
+  private drop(stream: number): void {
+    const waiting = this.lagging.get(stream);
+    if (waiting !== undefined) waiting.dropped = true;
+  }
+
+  /** Takes one order-bound frame of `stream` off the waiting count, and says whether it may leave. */
+  private leaves(stream: number): boolean {
+    const waiting = this.lagging.get(stream);
+    if (waiting === undefined) return true;
+    if (--waiting.count === 0) this.lagging.delete(stream);
+    return !waiting.dropped;
   }
 
   /** Moves the next PING to `hb` from now, since a frame was just queued (spec 7.5). */
@@ -1228,6 +1289,7 @@ export class ClientSession {
    */
   private end(ending: Ending, close?: Close): void {
     for (const priority of QUEUED_PRIORITIES) this.transmits[priority].clear();
+    this.lagging.clear();
     if (ending.kind === "closed" && ending.by === "local") this.outputs.clear();
     else this.urgent.retain((output) => output.kind !== "transmit");
     if (close !== undefined) this.transmit(CONTROL_STREAM, close);
