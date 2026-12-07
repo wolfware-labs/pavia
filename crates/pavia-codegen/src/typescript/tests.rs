@@ -402,6 +402,19 @@ fn writes_the_signatures_of_a_module_with_only_calls_or_only_notifications() {
 }
 
 #[test]
+fn writes_the_signatures_of_a_module_with_only_a_client_stream_or_only_a_bidi_stream() {
+  let module = |call: Call| code(&Manifest::new("app").service(Service::new("s").server_method(Method::call("m", call))));
+  let uploads = module(Call::client_stream(prim(Primitive::Bytes), prim(Primitive::U8)));
+  assert!(uploads.contains("const TYPES: Types = {};"), "{uploads}");
+  assert!(uploads.contains("const REQUEST_STREAMS = {"), "{uploads}");
+  assert!(!uploads.contains("const BIDI_STREAMS"), "{uploads}");
+  let relays = module(Call::bidi(prim(Primitive::String), prim(Primitive::U8)));
+  assert!(relays.contains("const TYPES: Types = {};"), "{relays}");
+  assert!(relays.contains("const BIDI_STREAMS = {"), "{relays}");
+  assert!(!relays.contains("const REQUEST_STREAMS"), "{relays}");
+}
+
+#[test]
 fn gives_an_error_class_to_a_call_of_any_shape_with_an_error_type() {
   let manifest = Manifest::new("app")
     .service(
