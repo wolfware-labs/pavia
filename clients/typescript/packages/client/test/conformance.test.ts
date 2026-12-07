@@ -409,6 +409,13 @@ describe("the client runner", () => {
     }
   });
 
+  it("refuses an ITEM send with a pattern in its data", async () => {
+    const upload = { send: { stream: 2, type: 16, header: '{2: "m", 5: 2}', data: "[]" } };
+    const item = { send: { stream: 2, type: 17, header: null, data: "*" } };
+    const steps = [HELLO, welcome(), upload, item];
+    await expect(runClientScript(script(steps))).rejects.toThrow("an ITEM send is concrete");
+  });
+
   it("sends and matches a json data section as its exact text", async () => {
     const data = '{"n":1}';
     const variants: [string, Json][] = [

@@ -503,7 +503,13 @@ describe("connection", () => {
 
 describe("the hold while the socket's buffer is full (spec 4.3)", () => {
   const HIGH_WATER = 1_048_576;
-  const UPLOAD: ClientStreamSignature = { method: "peer/upload", params: [], accepts: "u32", returns: "u32", types: {} };
+  const UPLOAD: ClientStreamSignature = {
+    method: "peer/upload",
+    params: [],
+    accepts: "u32",
+    returns: "u32",
+    types: {},
+  };
   const CHAT: BidiStreamSignature = { method: "peer/chat", params: [], accepts: "u32", yields: "u32", types: {} };
   const COUNT: ServerStreamSignature = { method: "peer/count", params: [], yields: "u32", types: {} };
 

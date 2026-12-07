@@ -808,7 +808,7 @@ describe("scripts", () => {
     expect(strayCredits(steps)).toEqual([3]);
   });
 
-  it("refuse an ITEM or END send on a stream with no client-stream or bidi CALL sent before it on the transport", () => {
+  it("refuse an ITEM or END send on a stream with no client-stream or bidi CALL before it on the transport", () => {
     const call = (stream: number, shape: number) => ({
       send: { stream, type: 16, header: `{2: "a/b", 5: ${shape}}` },
     });
@@ -860,13 +860,13 @@ describe("scripts", () => {
         const named = Number.isSafeInteger(body.stream) && (body.stream as number) >= 0;
         expect(named, `${where}: ${verb} names its stream`).toBe(true);
         if (client) expect(body.capture, `${where}: a client script captures nothing`).toBeUndefined();
-        const call = client && verb === "send" && body.type === 16;
+        const call = client && verb === "send" && (body.type === 16 || body.type === 17);
         for (const key of ["header", "data"] as const) {
           const text = body[key];
           if (typeof text !== "string") continue;
           const d: Diag = parse(text);
           if (verb === concrete) expect(patternCount(d), `${where}: ${verb} uses * or ...`).toBe(refs(d).length);
-          if (call) expect(patternCount(d), `${where}: a CALL send is concrete`).toBe(0);
+          if (call) expect(patternCount(d), `${where}: a CALL or ITEM send is concrete`).toBe(0);
           if (client) expect(refs(d), `${where}: a client script uses no $name`).toEqual([]);
           for (const name of refs(d)) expect(captured.has(name), `${where}: $${name} before capture`).toBe(true);
         }

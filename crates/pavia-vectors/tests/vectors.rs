@@ -837,8 +837,8 @@ fn scripts_parse_and_captures_resolve() {
             "{ctx} step {i}: {verb} may use $name but not * or ..."
           );
         }
-        if concrete == "expect" && verb == "send" && body["type"] == 16 {
-          assert_eq!(count_patterns(&d), 0, "{ctx} step {i}: a CALL send is concrete");
+        if concrete == "expect" && verb == "send" && matches!(body["type"].as_u64(), Some(16 | 17)) {
+          assert_eq!(count_patterns(&d), 0, "{ctx} step {i}: a CALL or ITEM send is concrete");
         }
         if concrete == "expect" {
           assert!(d.refs().is_empty(), "{ctx} step {i}: a client script uses no $name");
@@ -981,10 +981,14 @@ fn shape_of(header: &Diag) -> Option<u64> {
   })
 }
 
+/// A client script's `send` of a CALL of method `a/b` with `shape` on `stream`.
+fn call_send(stream: u64, shape: u64) -> Json {
+  serde_json::json!({"send": {"stream": stream, "type": 16, "header": format!("{{2: \"a/b\", 5: {shape}}}")}})
+}
+
 #[test]
 fn a_credit_send_without_a_server_stream_call_before_it_is_refused() {
-  let stream =
-    |shape: u64| serde_json::json!({"send": {"stream": 2, "type": 16, "header": format!("{{2: \"a/b\", 5: {shape}}}")}});
+  let stream = |shape: u64| call_send(2, shape);
   let credit = serde_json::json!({"send": {"stream": 2, "type": 22, "header": "{25: 1}"}});
   let steps = [
     credit.clone(),
@@ -1001,28 +1005,26 @@ fn a_credit_send_without_a_server_stream_call_before_it_is_refused() {
 
 #[test]
 fn a_credit_send_on_a_bidirectional_stream_is_taken_but_not_on_a_client_stream() {
-  let call = |stream: u64, shape: u64| serde_json::json!({"send": {"stream": stream, "type": 16, "header": format!("{{2: \"a/b\", 5: {shape}}}")}});
   let credit = |stream: u64| serde_json::json!({"send": {"stream": stream, "type": 22, "header": "{25: 1}"}});
-  let steps = [call(2, 3), credit(2), call(4, 2), credit(4)];
+  let steps = [call_send(2, 3), credit(2), call_send(4, 2), credit(4)];
   assert_eq!(stray_credits(&steps), [3]);
 }
 
 #[test]
 fn an_item_or_end_send_without_a_client_stream_or_bidi_call_before_it_is_refused() {
-  let call = |stream: u64, shape: u64| serde_json::json!({"send": {"stream": stream, "type": 16, "header": format!("{{2: \"a/b\", 5: {shape}}}")}});
   let item = |stream: u64| serde_json::json!({"send": {"stream": stream, "type": 17, "data": "1"}});
   let end = |stream: u64| serde_json::json!({"send": {"stream": stream, "type": 18}});
   let steps = [
     item(2),
     end(2),
-    call(2, 0),
+    call_send(2, 0),
     item(2),
-    call(4, 1),
+    call_send(4, 1),
     end(4),
-    call(6, 2),
+    call_send(6, 2),
     item(6),
     end(6),
-    call(8, 3),
+    call_send(8, 3),
     item(8),
     end(8),
     item(10),

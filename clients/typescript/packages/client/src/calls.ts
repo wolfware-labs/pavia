@@ -12,7 +12,7 @@ import {
 } from "./frames.js";
 import { isBytes, isMap } from "./realm.js";
 import type { StreamHandle } from "./session.js";
-import { Inflow, Outflow, type OutflowHost, itemsOf } from "./streams.js";
+import { Inflow, Outflow, type OutflowHost, iteratorOf } from "./streams.js";
 import type { ContractType, Types } from "./types.js";
 import { CONTROL_STREAM } from "./wire.js";
 
@@ -246,10 +246,11 @@ interface Pending {
 }
 
 /**
- * The unary calls this client has open (spec 8). A call holds its stream from CALL until the
- * callee's terminal frame, RESULT or ERROR, even after its promise settled on an abort or the
- * local deadline: after CANCEL everything but the terminal frame is ignored (spec 8.5), and the
- * stream still counts toward WELCOME `max_calls` (spec 6.5). A call cancelled while its CALL has
+ * The calls this client has open, of every shape (spec 8). A call holds its stream from CALL until
+ * the callee's terminal frame, RESULT, ERROR or a stream's END, even after it settled on an abort or
+ * the local deadline: after CANCEL everything but the terminal frame is ignored (spec 8.5), and the
+ * stream still counts toward WELCOME `max_calls` (spec 6.5). A bidirectional stream whose callee
+ * sent END holds it until its own END is sent, or a cancel. A call cancelled while its CALL has
  * not left is withdrawn through {@link CallHost.withdraw} and gives its place back at once. A call
  * is found by its stream ID once {@link opened} has been told its CALL left.
  */
@@ -361,15 +362,16 @@ export class Calls {
 
   /**
    * The lazy iterable of a call whose answer is a stream of items: server streams, and bidirectional
-   * streams, which also pass `items` to feed. Nothing is set up until the first `next()`, which
-   * records the call, sends its CALL and starts its {@link Outflow} once that has left.
+   * streams, which also pass `flowOf` to make the {@link Outflow} of their items. Nothing is set up
+   * until the first `next()`, which records the call, sends its CALL and starts that {@link Outflow}
+   * once the CALL has left.
    */
   private lazily(
     signature: ServerStreamSignature | BidiStreamSignature,
     args: readonly unknown[],
     options: CallOptions,
     shape: bigint,
-    items: AsyncIterable<unknown> | Iterable<unknown> | undefined,
+    flowOf: ((entryOf: () => Pending | undefined) => Outflow | StatusError) | undefined,
   ): AsyncIterable<unknown> {
     const host = this.host;
     let entry: Pending | undefined;
@@ -395,8 +397,7 @@ export class Calls {
       signature.yields,
       signature.types,
     );
-    const flow =
-      items === undefined ? undefined : () => this.flowOf(signature as BidiStreamSignature, items, () => entry);
+    const flow = flowOf === undefined ? undefined : () => flowOf(() => entry);
     const begin = () => {
       begun = true;
       const answer: Answer = { kind: "items", inflow };
@@ -445,7 +446,7 @@ export class Calls {
     items: AsyncIterable<unknown> | Iterable<unknown>,
     options: CallOptions = {},
   ): AsyncIterable<unknown> {
-    return this.lazily(signature, args, options, BIDI_STREAM, items);
+    return this.lazily(signature, args, options, BIDI_STREAM, (entryOf) => this.flowOf(signature, items, entryOf));
   }
 
   /**
@@ -489,7 +490,7 @@ export class Calls {
     items: AsyncIterable<unknown> | Iterable<unknown>,
     entryOf: () => Pending | undefined,
   ): Outflow | StatusError {
-    const iterator = itemsOf(items);
+    const iterator = iteratorOf(items);
     if (iterator === undefined) {
       return refusal(StatusCode.INVALID_ARGUMENT, "the items are neither an async iterable nor an iterable");
     }
@@ -590,6 +591,7 @@ export class Calls {
       if (signal?.aborted) entry.onAbort();
     } catch (error) {
       if (entry.settled) return undefined;
+      this.finish(entry);
       this.abandon(entry);
       throw error;
     }
@@ -624,7 +626,6 @@ export class Calls {
     if (call === undefined) return "ignored";
     const { answer } = call;
     if (frame.type === "END" && answer.kind === "items" && call.outflow?.open === true) {
-      if (call.settled) return "ignored";
       call.responded = true;
       answer.inflow.end(frame.meta);
       return "handled";
@@ -703,7 +704,10 @@ export class Calls {
     if (call.stream.id !== undefined) this.streams.delete(call.stream.id);
   }
 
-  /** Settles `call` with its terminal frame: ERROR, a unary call's RESULT or a server stream's END. */
+  /**
+   * Settles `call` with its terminal frame: ERROR, the RESULT of a unary call or a client stream, or
+   * the END of a server or bidirectional stream.
+   */
   private completed(call: Pending, frame: CallError | CallResult | End): void {
     const { answer } = call;
     if (frame.type === "ERROR") {

@@ -30,6 +30,10 @@ import { arrayBufferOf, files, type Json, value } from "./support.js";
 const { HELLO, PING, PONG, CLOSE, CALL, ITEM, CANCEL, CREDIT, END, ERROR } = FrameType;
 const HEARTBEATS = new Set<number>([PING, PONG]);
 const SEND_WITHIN = 5000;
+const CONCRETE_SENDS = new Map<number, string>([
+  [CALL, "a CALL send"],
+  [ITEM, "an ITEM send"],
+]);
 const ABNORMAL_CLOSURE = 1006;
 const ENDED = "the transport is already closed";
 
@@ -244,7 +248,9 @@ export async function runClientScript(c: Json, hooks: RunHooks = {}): Promise<Ru
     throw new Error(`${id}: connect() failed and no step expects it: ${failure.message}`);
   }
   const outcomes = new Map([...calls].map(([stream, started]) => [stream, started.outcome]));
-  const feeds = new Map([...calls].flatMap(([stream, { feed }]) => (feed === undefined ? [] : [[stream, feed] as const])));
+  const feeds = new Map(
+    [...calls].flatMap(([stream, { feed }]) => (feed === undefined ? [] : [[stream, feed] as const])),
+  );
   return { connection, warnings, calls: outcomes, handled, feeds };
 }
 
@@ -292,7 +298,9 @@ function refuseUnansweredSends(steps: readonly Json[], id: string): void {
   const [item] = strayItems(steps);
   if (item !== undefined) {
     const stream = streamOf(item);
-    throw new Error(`${id}: step ${item + 1}: an ITEM or END send follows a client-stream or bidi CALL send on stream ${stream}`);
+    throw new Error(
+      `${id}: step ${item + 1}: an ITEM or END send follows a client-stream or bidi CALL send on stream ${stream}`,
+    );
   }
   const [credit] = strayCredits(steps);
   if (credit === undefined) return;
@@ -503,7 +511,13 @@ function askToCall(frame: FrameSpec, script: Script): Problem {
  * leave with `break`. With a `feed` it calls a bidirectional-stream method the same way, sending the
  * feed's items.
  */
-function askToStream(stream: number, request: CallRequest, connection: Connection, script: Script, feed?: Feed): Problem {
+function askToStream(
+  stream: number,
+  request: CallRequest,
+  connection: Connection,
+  script: Script,
+  feed?: Feed,
+): Problem {
   const abort = new AbortController();
   const gate = new Gate();
   let trailers: unknown;
@@ -545,7 +559,13 @@ function askToStream(stream: number, request: CallRequest, connection: Connectio
 }
 
 /** Calls a client-stream method with the `feed` as its items, which resolves with the RESULT. */
-function askToUpload(stream: number, request: CallRequest, connection: Connection, script: Script, feed: Feed): Problem {
+function askToUpload(
+  stream: number,
+  request: CallRequest,
+  connection: Connection,
+  script: Script,
+  feed: Feed,
+): Problem {
   const signature: ClientStreamSignature = {
     method: request.method,
     params: request.params,
@@ -744,7 +764,7 @@ function parseStep(step: Json, codec: string, where: string): Step {
 
 function parseFrame(body: Json, caseCodec: string, where: string, patterns: boolean): FrameSpec {
   if (body["capture"] !== undefined) throw new Error(`${where}: a client script captures nothing`);
-  const concrete = patterns ? (body["type"] === CALL ? "a CALL send" : undefined) : "an expect";
+  const concrete = patterns ? CONCRETE_SENDS.get(body["type"] as number) : "an expect";
   const diag = (text: string): Diag => {
     const d = parse(text);
     if (concrete !== undefined && patternCount(d) !== 0) {

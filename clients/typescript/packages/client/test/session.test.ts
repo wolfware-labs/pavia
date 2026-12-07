@@ -2138,9 +2138,8 @@ describe("what the driver holds back (spec 4.3)", () => {
 
   function drainHeld(session: ClientSession): SessionOutput[] {
     const out: SessionOutput[] = [];
-    for (let o = session.pollOutput({ backpressure: true }); o !== undefined; o = session.pollOutput({ backpressure: true })) {
-      out.push(o);
-    }
+    const held = { backpressure: true };
+    for (let o = session.pollOutput(held); o !== undefined; o = session.pollOutput(held)) out.push(o);
     return out;
   }
 

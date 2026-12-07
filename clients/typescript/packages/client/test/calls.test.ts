@@ -10,11 +10,10 @@ import {
   Handlers,
   StatusCode,
 } from "../src/index.js";
+import { data, error, TYPES } from "./call-frames.js";
 import { establishedQuietly, FakeSocket } from "./fake-socket.js";
 import { call, harness } from "./inbound-harness.js";
 import { failure, listening, welcome } from "./support.js";
-
-const TYPES = { Problem: { struct: { fields: [{ name: "reason", type: "string" as const }] } } };
 
 const SEND: CallSignature = {
   method: "chat/send",
@@ -26,16 +25,8 @@ const SEND: CallSignature = {
 
 const PING: CallSignature = { method: "ping", params: [], returns: "unit", types: {} };
 
-function data(type: CallSignature["returns"], value: unknown): Uint8Array {
-  return encodeData(type, TYPES, value, "cbor");
-}
-
 function result(value: unknown, type: CallSignature["returns"] = "u64", meta?: Map<string, string>): Frame {
   return { type: "RESULT", data: data(type, value), ...(meta === undefined ? {} : { meta }) };
-}
-
-function error(code: bigint, fields: Partial<Extract<Frame, { type: "ERROR" }>> = {}): Frame {
-  return { type: "ERROR", code, msg: "no", data: new Uint8Array(), ...fields };
 }
 
 function callsOn(ws: FakeSocket): { stream: number; frame: Frame }[] {

@@ -333,8 +333,14 @@ type Priority = 1 | 2 | 3 | 4 | 5;
 type QueuedPriority = Exclude<Priority, 1>;
 const QUEUED_PRIORITIES: readonly QueuedPriority[] = [2, 3, 4, 5];
 
-/** The queued classes {@link ClientSession.pollOutput} still returns under `backpressure` (spec 4.3). */
-const HELD_BACK_PRIORITIES: readonly QueuedPriority[] = [2];
+/**
+ * The queued classes spec 4.3 says are always written: {@link ClientSession.pollOutput} still
+ * returns them under `backpressure`.
+ */
+const ALWAYS_WRITTEN_PRIORITIES: readonly QueuedPriority[] = [2];
+
+/** The queued classes `backpressure` holds back. */
+const BULK_PRIORITIES: readonly QueuedPriority[] = [3, 4, 5];
 
 /** What {@link ClientSession.pollOutput} is asked for. */
 export interface PollOptions {
@@ -773,7 +779,7 @@ export class ClientSession {
   pollOutput(options: PollOptions = {}): SessionOutput | undefined {
     const urgent = this.urgent.shift();
     if (urgent !== undefined) return urgent;
-    for (const priority of options.backpressure ? HELD_BACK_PRIORITIES : QUEUED_PRIORITIES) {
+    for (const priority of options.backpressure ? ALWAYS_WRITTEN_PRIORITIES : QUEUED_PRIORITIES) {
       const transmits = this.transmits[priority];
       for (let queued = transmits.shift(); queued !== undefined; queued = transmits.shift()) {
         if (!("opens" in queued)) {
@@ -796,7 +802,7 @@ export class ClientSession {
    * {@link withdraw} took back, does not count.
    */
   get queuedBulk(): boolean {
-    return QUEUED_PRIORITIES.some((priority) => priority > 2 && this.transmits[priority].some((queued) => this.live(queued)));
+    return BULK_PRIORITIES.some((priority) => this.transmits[priority].some((queued) => this.live(queued)));
   }
 
   /** Whether `queued` will leave {@link pollOutput}, and not be skipped. */

@@ -3,17 +3,14 @@ import {
   type CallOptions,
   type BidiStreamSignature,
   type ClientStreamSignature,
-  type ContractType,
-  encodeData,
   EncodeError,
   type Frame,
   StatusCode,
   type StatusError,
 } from "../src/index.js";
+import { data, END, error, item, iterate, TYPES } from "./call-frames.js";
 import { establishedQuietly, establishedStreaming, FakeSocket } from "./fake-socket.js";
 import { failure, welcome } from "./support.js";
-
-const TYPES = { Problem: { struct: { fields: [{ name: "reason", type: "string" as const }] } } };
 
 const UPLOAD: ClientStreamSignature = {
   method: "peer/upload",
@@ -24,16 +21,8 @@ const UPLOAD: ClientStreamSignature = {
   types: TYPES,
 };
 
-function data(type: ContractType, value: unknown): Uint8Array {
-  return encodeData(type, TYPES, value, "cbor");
-}
-
 function result(value: number): Frame {
   return { type: "RESULT", data: data("u32", value) };
-}
-
-function error(code: StatusCode): Frame {
-  return { type: "ERROR", code: BigInt(code), msg: "no", data: new Uint8Array() };
 }
 
 const CHAT: BidiStreamSignature = {
@@ -44,16 +33,6 @@ const CHAT: BidiStreamSignature = {
   error: { ref: "Problem" },
   types: TYPES,
 };
-
-function item(value: unknown, type: ContractType = "u32"): Frame {
-  return { type: "ITEM", data: data(type, value) };
-}
-
-const END: Frame = { type: "END" };
-
-function iterate<T>(iterable: AsyncIterable<T>): AsyncIterator<T> {
-  return iterable[Symbol.asyncIterator]();
-}
 
 interface Manual {
   readonly items: AsyncIterable<number>;
@@ -96,7 +75,9 @@ function kinds(ws: FakeSocket): string[] {
 }
 
 function itemValues(ws: FakeSocket): number[] {
-  return onCalls(ws).flatMap(({ frame }) => (frame.type === "ITEM" ? [frame.data[frame.data.length - 1] as number] : []));
+  return onCalls(ws).flatMap(({ frame }) =>
+    frame.type === "ITEM" ? [frame.data[frame.data.length - 1] as number] : [],
+  );
 }
 
 interface Tracked {
@@ -124,6 +105,10 @@ function tracked(values: readonly number[], hang = false): Tracked {
     }),
   };
   return Object.assign(state, { items });
+}
+
+function atTheFloor() {
+  return establishedStreaming({ limits: { ...welcome().limits, window: 65_536n, maxFrame: 65_536n } });
 }
 
 async function flush(): Promise<void> {
@@ -232,6 +217,25 @@ describe("clientStream", () => {
     expect(source.returns).toBe(1);
   });
 
+  it("stops the producer when the signal's addEventListener sends the CALL and then throws", async () => {
+    const { connection, ws } = await establishedStreaming();
+    const signal = new AbortController().signal;
+    const thrown = new Error("user code");
+    Object.defineProperty(signal, "addEventListener", {
+      value: (...args: Parameters<AbortSignal["addEventListener"]>) => {
+        EventTarget.prototype.addEventListener.apply(signal, args);
+        connection.clientStream(UPLOAD, [8], tracked([], true).items).catch(() => {});
+        throw thrown;
+      },
+    });
+    const source = tracked([1]);
+    const outcome = connection.clientStream(UPLOAD, [7], source.items, { signal });
+    await expect(outcome).rejects.toBe(thrown);
+    await flush();
+    expect(kinds(ws).filter((kind) => kind.startsWith("2 "))).toEqual(["2 CALL", "2 CANCEL"]);
+    expect([source.pulled, source.returns]).toEqual([[], 1]);
+  });
+
   it("sends CANCEL at the deadline, rejects DEADLINE_EXCEEDED and calls return()", async () => {
     const { connection, ws } = await establishedStreaming();
     const source = tracked([], true);
@@ -244,7 +248,7 @@ describe("clientStream", () => {
   });
 
   it("stops pulling on an early ERROR, calls return() and sends no ITEM, END or CANCEL after it", async () => {
-    const { connection, ws } = await establishedStreaming({ limits: { ...welcome().limits, window: 65_536n, maxFrame: 65_536n } });
+    const { connection, ws } = await atTheFloor();
     const source = tracked([1, 2, 3, 4], false);
     const outcome = failure(connection.clientStream(UPLOAD, [7], source.items));
     ws.receive(error(StatusCode.PERMISSION_DENIED), 2);
@@ -271,7 +275,7 @@ describe("clientStream", () => {
   });
 
   it("stops on an early RESULT while an ITEM is parked for credit", async () => {
-    const { connection, ws } = await establishedStreaming({ limits: { ...welcome().limits, window: 65_536n, maxFrame: 65_536n } });
+    const { connection, ws } = await atTheFloor();
     const source = tracked([1, 2, 3]);
     const outcome = connection.clientStream<number>(BLOBS, [7], chunks(source, 40_000));
     await flush();
@@ -284,7 +288,7 @@ describe("clientStream", () => {
   });
 
   it("sends a parked ITEM once a CREDIT makes it fit, in order before END", async () => {
-    const { connection, ws } = await establishedStreaming({ limits: { ...welcome().limits, window: 65_536n, maxFrame: 65_536n } });
+    const { connection, ws } = await atTheFloor();
     const outcome = connection.clientStream<number>(BLOBS, [7], chunks(tracked([1, 2]), 40_000));
     await flush();
     expect(kinds(ws)).toEqual(["2 CALL", "2 ITEM"]);
@@ -367,7 +371,7 @@ describe("bidiStream", () => {
     expect(itemValues(ws)).toEqual([1, 2, 3]);
   });
 
-  it("ends the reader at the callee's END and keeps the call, counted in max_calls, until the client's END", async () => {
+  it("ends the reader at the callee's END, keeping the call and its max_calls place to the client's END", async () => {
     const { connection, ws } = await establishedStreaming({ limits: { ...welcome().limits, maxCalls: 1n } });
     const source = manual();
     const reader = iterate(connection.bidiStream<number>(CHAT, [7], source.items));

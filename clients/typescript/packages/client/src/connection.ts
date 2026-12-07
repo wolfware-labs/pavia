@@ -495,7 +495,7 @@ export class Connection extends EventTarget {
   private arm(): void {
     clearTimeout(this.timer);
     const times = [this.session.pollTimeout(), this.calls.pollTimeout(), this.inbound.pollTimeout()];
-    if (this.session.queuedBulk && this.socket.bufferedAmount >= SEND_HIGH_WATER) {
+    if (this.socket.bufferedAmount >= SEND_HIGH_WATER && this.session.queuedBulk) {
       times.push(this.now() + BACKPRESSURE_POLL_MS);
     }
     const due = times.filter((time) => time !== undefined);

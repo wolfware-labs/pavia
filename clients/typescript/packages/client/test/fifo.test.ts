@@ -68,6 +68,7 @@ describe("Fifo", () => {
     const fifo = new Fifo<number>();
     for (const n of [1, 2, 3]) fifo.push(n);
     fifo.shift();
-    expect([fifo.some((n) => n === 3), fifo.some((n) => n === 1), new Fifo<number>().some(() => true)]).toEqual([true, false, false]);
+    const found = [fifo.some((n) => n === 3), fifo.some((n) => n === 1), new Fifo<number>().some(() => true)];
+    expect(found).toEqual([true, false, false]);
   });
 });

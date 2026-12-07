@@ -11,7 +11,7 @@ import {
   StatusCode,
   StatusError,
 } from "../src/index.js";
-import { type InflowHost, Inflow, ItemQueue, Outflow, type OutflowHost, itemsOf } from "../src/streams.js";
+import { type InflowHost, Inflow, ItemQueue, Outflow, type OutflowHost, iteratorOf } from "../src/streams.js";
 
 function bytesOf(...values: number[]): Uint8Array {
   return new Uint8Array(values);
@@ -445,7 +445,7 @@ function numbers(h: OutHost): unknown[] {
 }
 
 function outflow(items: AsyncIterable<unknown> | Iterable<unknown>, h = outHost(), type: ContractType = "u32") {
-  const iterator = itemsOf(items);
+  const iterator = iteratorOf(items);
   if (iterator === undefined) throw new Error("not iterable");
   return { flow: new Outflow(h, iterator, type, {}), host: h };
 }
@@ -548,7 +548,7 @@ describe("Outflow", () => {
     expect(numbers(h)).toEqual([1]);
   });
 
-  it("sends an ITEM above the window to the session first, so a frame above max_frame is refused as that and not parked", async () => {
+  it("sends an ITEM above the window to the session, so a frame above max_frame is refused, not parked", async () => {
     const h = outHost();
     h.refuse = "frame_too_large";
     h.window = 0;
@@ -657,6 +657,23 @@ describe("Outflow", () => {
     flow.start();
     await settle(h);
     expect([h.failures, flow.open]).toEqual([[boom], false]);
+  });
+
+  it("closes a sync iterable whose value rejects, as for await does, and ends the call with it", async () => {
+    const boom = new Error("value");
+    const closed: string[] = [];
+    function* values() {
+      try {
+        yield Promise.reject(boom);
+        yield 2;
+      } finally {
+        closed.push("finally");
+      }
+    }
+    const { flow, host: h } = outflow(values());
+    flow.start();
+    await settle(h);
+    expect([h.failures, closed, h.sent]).toEqual([[boom], ["finally"], []]);
   });
 
   it("drops a parked ITEM on stop(), calls return() once and swallows its rejection", async () => {

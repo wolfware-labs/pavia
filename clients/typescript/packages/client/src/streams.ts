@@ -301,11 +301,13 @@ export interface OutflowHost {
 }
 
 /**
- * `items` as one async iterator, taken once: its `[Symbol.asyncIterator]()`, else its
- * `[Symbol.iterator]()` with each value awaited, as `for await` does over a sync iterable; or
- * `undefined` when it has neither. `return()` and `throw()` are there only when the iterator has them.
+ * The async iterator of `items`, taken once: its `[Symbol.asyncIterator]()`, else its
+ * `[Symbol.iterator]()` with each value awaited, as `for await` does over a sync iterable, which
+ * also closes the sync iterator through its `return()` when a value it gave from `next()` or
+ * `throw()` rejects; or `undefined` when it has neither. `return()` and `throw()` are there only
+ * when the iterator has them.
  */
-export function itemsOf(items: AsyncIterable<unknown> | Iterable<unknown>): AsyncIterator<unknown> | undefined {
+export function iteratorOf(items: AsyncIterable<unknown> | Iterable<unknown>): AsyncIterator<unknown> | undefined {
   if (items === null || items === undefined) return undefined;
   const source = items as Partial<AsyncIterable<unknown> & Iterable<unknown>>;
   const asynchronous = source[Symbol.asyncIterator];
@@ -313,15 +315,33 @@ export function itemsOf(items: AsyncIterable<unknown> | Iterable<unknown>): Asyn
   const synchronous = source[Symbol.iterator];
   if (typeof synchronous !== "function") return undefined;
   const sync = synchronous.call(source);
-  const awaited = async (result: IteratorResult<unknown>): Promise<IteratorResult<unknown>> =>
-    result.done ? result : { done: false, value: await result.value };
-  const iterator: AsyncIterator<unknown> = { next: async () => awaited(sync.next()) };
   const { return: stop, throw: reject } = sync;
-  if (stop !== undefined) iterator.return = async (value) => awaited(stop.call(sync, value));
-  if (reject !== undefined) iterator.throw = async (error) => awaited(reject.call(sync, error));
+  const awaited = async (result: IteratorResult<unknown>, close: boolean): Promise<IteratorResult<unknown>> => {
+    if (result.done) return result;
+    try {
+      return { done: false, value: await result.value };
+    } catch (error) {
+      if (close) {
+        try {
+          stop?.call(sync);
+        } catch {
+          throw error;
+        }
+      }
+      throw error;
+    }
+  };
+  const iterator: AsyncIterator<unknown> = { next: async () => awaited(sync.next(), true) };
+  if (stop !== undefined) iterator.return = async (value) => awaited(stop.call(sync, value), false);
+  if (reject !== undefined) iterator.throw = async (error) => awaited(reject.call(sync, error), true);
   return iterator;
 }
 
+/**
+ * Where an {@link Outflow} is: not started; waiting on the application's `next()` or `throw()`;
+ * its ITEM handed to the session, or about to be, until it leaves; its ITEM waiting for credit; END
+ * sent; or stopped.
+ */
 type OutflowPhase = "idle" | "pulling" | "leaving" | "parked" | "ended" | "stopped";
 
 /**
@@ -421,7 +441,9 @@ export class Outflow {
     try {
       data = encodeData(this.type, this.types, value, this.host.codec);
     } catch (error) {
-      if (error instanceof EncodeError) return this.refuse(StatusCode.INVALID_ARGUMENT, "the item does not encode", error);
+      if (error instanceof EncodeError) {
+        return this.refuse(StatusCode.INVALID_ARGUMENT, "the item does not encode", error);
+      }
       throw error;
     }
     this.send(data);
@@ -438,8 +460,7 @@ export class Outflow {
         this.parked = data;
         return;
       }
-      const tooLarge = error.kind === "frame_too_large" || error.kind === "payload_too_large";
-      const code = tooLarge ? StatusCode.RESOURCE_EXHAUSTED : StatusCode.INVALID_ARGUMENT;
+      const code = error.kind === "frame_too_large" ? StatusCode.RESOURCE_EXHAUSTED : StatusCode.INVALID_ARGUMENT;
       this.refuse(code, `the item cannot be sent: ${error.message}`, error);
     }
   }

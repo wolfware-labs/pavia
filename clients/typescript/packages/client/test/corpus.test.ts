@@ -126,7 +126,9 @@ describe("the generated server-stream proxy of the corpus", () => {
 });
 
 describe("the generated client-stream and bidi proxies of the corpus", () => {
-  const STATUS = { Status: { enum: { variants: [{ name: "Idle" }, { name: "Busy", type: "u8" as const }], open: true } } };
+  const STATUS = {
+    Status: { enum: { variants: [{ name: "Idle" }, { name: "Busy", type: "u8" as const }], open: true } },
+  };
   const status = (value: unknown) => encodeData({ ref: "Status" }, STATUS, value, "cbor");
 
   beforeEach(() => {
