@@ -4,7 +4,11 @@ const COUNT: ServerStreamSignature = { method: "peer/count", params: ["u64"], yi
 const HALF_WAY = 500n;
 
 /** How a session ended, with the fields JSON can carry. */
-export type EndingSummary = { kind: string; by?: string; code?: number };
+export interface EndingSummary {
+  kind: string;
+  by?: string | undefined;
+  code?: number | undefined;
+}
 
 /** Result of {@link countAndBreak}; numbers are decimal strings. */
 export interface CountAndBreakRun {

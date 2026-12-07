@@ -26,6 +26,6 @@ installs them; it needs a terminal where sudo can ask for a password.
 
 ## Add a scenario
 
-Put the scenario in its own module under `src/`, add it to `window.e2e` in `src/main.ts`, and write the spec in
-`test/<area>.e2e.ts`. A spec file ends in `.e2e.ts`, so the workspace's vitest run never picks it up. The CI job
+Put the scenario in its own module under `src/`, add it to `SCENARIOS` in `src/main.ts` (the page puts that object on
+`window.e2e`), and write the spec in `test/<area>.e2e.ts`. A spec file ends in `.e2e.ts`, so the workspace's vitest run never picks it up. The CI job
 `ts-e2e` expects an exact number of passed tests: raise it in `.github/workflows/ci.yml` with each spec you add.

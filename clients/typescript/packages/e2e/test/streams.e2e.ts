@@ -5,7 +5,9 @@ const NORMAL_CLOSE = { kind: "closed", by: "local", code: 0 };
 
 function required(name: string): string {
   const value = process.env[name];
-  if (value === undefined || value === "") throw new Error(`${name} is not set: the web servers of playwright.config.mjs print it`);
+  if (value === undefined || value === "") {
+    throw new Error(`${name} is not set: the web servers of playwright.config.mjs print it`);
+  }
   return value;
 }
 
