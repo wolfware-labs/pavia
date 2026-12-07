@@ -9,7 +9,7 @@ import {
   StatusCode,
   StatusError,
 } from "../src/index.js";
-import { type FlowHost, Inflow, ItemQueue } from "../src/streams.js";
+import { type InflowHost, Inflow, ItemQueue } from "../src/streams.js";
 
 function bytesOf(...values: number[]): Uint8Array {
   return new Uint8Array(values);
@@ -67,7 +67,7 @@ describe("ItemQueue", () => {
   });
 });
 
-interface TestHost extends FlowHost {
+interface TestHost extends InflowHost {
   readonly grants: number[];
   readonly undecodable: (cause: DataError) => StatusError;
   readonly refused: DataError[];

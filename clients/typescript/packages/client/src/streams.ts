@@ -82,7 +82,7 @@ export class ItemQueue {
 }
 
 /** What an {@link Inflow} needs from the call it reads. */
-export interface FlowHost {
+export interface InflowHost {
   /** The codec WELCOME chose. */
   readonly codec: Codec;
   /**
@@ -121,7 +121,7 @@ const DONE: IteratorResult<unknown> = Object.freeze({ done: true, value: undefin
  * The items of a stream toward this client, read by the application as an async iterator. Each
  * ITEM's data section is copied out of its message and waits in an {@link ItemQueue} until the
  * application pulls it; it is decoded only then, so a failure comes in order, after the good items
- * before it, and its bytes are granted back through {@link FlowHost.grant} only once it decoded
+ * before it, and its bytes are granted back through {@link InflowHost.grant} only once it decoded
  * (spec 6.4). END, an ERROR's failure and an empty ITEM, which no type encodes to (spec 12.3), come
  * after the items before them; a local failure (a cancel, a deadline, the session's end) comes at
  * once and drops the items still waiting.
@@ -133,7 +133,7 @@ export class Inflow implements AsyncIterator<unknown> {
   private closed = false;
 
   constructor(
-    private readonly host: FlowHost,
+    private readonly host: InflowHost,
     private readonly type: ContractType,
     private readonly types: Types,
   ) {}
