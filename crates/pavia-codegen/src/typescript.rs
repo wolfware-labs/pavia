@@ -198,6 +198,14 @@ const EMPTY: &str = "Record<string, never>";
 
 const LOCALS: &[&str] = &["arguments", "error", "eval", "items", "options"];
 
+/// The signature tables of the streaming calls: each table's name, the shape of the calls it holds,
+/// and the runtime type each of its signatures satisfies.
+const STREAM_TABLES: [(&str, Shape, &str); 3] = [
+  ("SERVER_STREAMS", Shape::ServerStream, "ServerStreamSignature"),
+  ("REQUEST_STREAMS", Shape::ClientStream, "ClientStreamSignature"),
+  ("BIDI_STREAMS", Shape::Bidi, "BidiStreamSignature"),
+];
+
 /// The two sides of a service (§8.8): the methods the client calls on the server, and the client
 /// methods the server calls or notifies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -898,14 +906,15 @@ impl<'f, 'm> Writer<'f, 'm> {
     self.notify_table("NOTIFICATIONS", Side::Server);
     self.call_table("CLIENT_CALLS", Side::Client);
     self.notify_table("CLIENT_NOTIFICATIONS", Side::Client);
-    self.stream_table("SERVER_STREAMS", Side::Server, Shape::ServerStream);
-    self.stream_table("REQUEST_STREAMS", Side::Server, Shape::ClientStream);
-    self.stream_table("BIDI_STREAMS", Side::Server, Shape::Bidi);
+    for (name, shape, signature) in STREAM_TABLES {
+      self.stream_table(name, Side::Server, shape, signature);
+    }
   }
 
-  /// The table `name` of the signatures of the calls of `side` with the streaming `shape`, unless it
-  /// has none. Beside the parameters, a signature holds the types its shape streams or returns.
-  fn stream_table(&mut self, name: &str, side: Side, shape: Shape) {
+  /// The table `name` of the signatures of the calls of `side` with the streaming `shape`, each a
+  /// `signature`, unless it has none. Beside the parameters, a signature holds the types its shape
+  /// streams or returns.
+  fn stream_table(&mut self, name: &str, side: Side, shape: Shape, signature: &str) {
     let calls = self.calls(side, shape);
     if calls.is_empty() {
       return;
@@ -924,12 +933,6 @@ impl<'f, 'm> Writer<'f, 'm> {
       }
       self.signature_end(call);
     }
-    let signature = match shape {
-      Shape::ServerStream => "ServerStreamSignature",
-      Shape::ClientStream => "ClientStreamSignature",
-      Shape::Bidi => "BidiStreamSignature",
-      Shape::Unary => unreachable!("unary calls have their own table"),
-    };
     emit!(self.out, "}} satisfies Record<string, {signature}>;");
   }
 
