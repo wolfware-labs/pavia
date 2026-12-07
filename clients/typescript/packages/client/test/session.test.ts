@@ -1814,6 +1814,37 @@ describe("send window (spec 6.4)", () => {
         expect(session.ended, name).toBe(false);
         expect(encodeError(() => session.send(stream, item(1), 20)).kind, name).toBe("invalid_value");
       }
+      const served: [string, Frame, Frame[], "refused" | "dropped"][] = [
+        ["a unary server call", CALL, [], "refused"],
+        ["a client-stream server call", CLIENT_STREAM, [], "refused"],
+        ["a server-stream server call after CANCEL", { ...CALL, shape: 1n } as Frame, [{ type: "CANCEL" }], "dropped"],
+        ["a bidirectional server call after CANCEL", BIDI, [{ type: "CANCEL" }], "dropped"],
+      ];
+      for (const [name, opening, after, itemAfter] of served) {
+        const session = established({ caps }, serverLimits(TIGHT));
+        receive(session, [opening, ...after], 1);
+        expect(frames(receive(session, [huge], 1)), name).toEqual([huge]);
+        expect(session.ended, name).toBe(false);
+        if (itemAfter === "refused") {
+          expect(encodeError(() => session.send(1, item(1), 20)).kind, name).toBe("invalid_value");
+        } else {
+          session.send(1, item(1), 20);
+          expect(sent(drain(session)), name).toEqual([]);
+        }
+      }
+    });
+
+    it("raises the caller's window on a bidirectional call after the server's END", () => {
+      const { session, stream } = sending(TIGHT, BIDI);
+      drain(session);
+      receive(session, [END], 2);
+      expect(session.sendWindow(stream)).toBe(65_536);
+      expect(frames(receive(session, [credit(10n)], 2))).toEqual([credit(10n)]);
+      expect(session.sendWindow(stream)).toBe(65_546);
+      session.send(stream, item(65_535), 20);
+      session.send(stream, item(11), 20);
+      expect(sent(drain(session)).map((f) => f.type)).toEqual(["ITEM", "ITEM"]);
+      expect(session.ended).toBe(false);
     });
 
     it("counts every CREDIT of a flood, handing each on", () => {
@@ -1879,6 +1910,16 @@ describe("send window (spec 6.4)", () => {
       const ended = sending();
       ended.session.send(ended.stream, { type: "END" }, 20);
       expect(ended.session.sendWindow(ended.stream)).toBeUndefined();
+      for (const shape of [0n, 2n]) {
+        const served = established({ caps }, serverLimits(TIGHT));
+        receive(served, [{ ...CALL, shape } as Frame], 1);
+        expect(served.sendWindow(1), `shape ${shape}`).toBeUndefined();
+      }
+      for (const shape of [1n, 3n]) {
+        const cancelled = established({ caps }, serverLimits(TIGHT));
+        receive(cancelled, [{ ...CALL, shape } as Frame, { type: "CANCEL" }], 1);
+        expect(cancelled.sendWindow(1), `shape ${shape} after CANCEL`).toBeUndefined();
+      }
     });
 
     it("is undefined for a withdrawn handle and another session's handle", () => {

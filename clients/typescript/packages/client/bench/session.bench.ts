@@ -56,7 +56,7 @@
  * `data.bench.ts`). Use them to compare one branch with another on the same machine.
  */
 import { test } from "vitest";
-import { ClientSession, type Frame, type StreamHandle } from "../src/index.js";
+import { ClientSession, EncodeError, type Frame, type StreamHandle } from "../src/index.js";
 import { concat, message, welcome } from "../test/support.js";
 
 const WELCOME = message(welcome({ hb: 600_000n, idle: 6_000_000n }));
@@ -358,7 +358,8 @@ test("session/send/credit", async ({ bench }) => {
     }
     try {
       uploader.send(stream, ITEM_2000, 1);
-    } catch {
+    } catch (error) {
+      if (!(error instanceof EncodeError && error.kind === "no_credit")) throw error;
       refused++;
     }
     handedOn(uploader, CREDIT_64000);
