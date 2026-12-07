@@ -1785,6 +1785,19 @@ describe("send window (spec 6.4)", () => {
       expect(sent(drain(session)).map((f) => f.type)).toEqual(["ITEM"]);
     });
 
+    it("queues nothing for an ITEM past the window, then sends ITEM and END in order once CREDIT comes", () => {
+      const { session, stream } = spent();
+      expect(encodeError(() => session.send(stream, item(8_000), 20)).kind).toBe("no_credit");
+      expect(drain(session)).toEqual([]);
+      receive(session, [credit(8_000n)], 2);
+      session.send(stream, item(8_000), 20);
+      session.send(stream, END, 20);
+      expect(typesOnStreams(drain(session))).toEqual([
+        [2, "ITEM"],
+        [2, "END"],
+      ]);
+    });
+
     it("takes a CREDIT up to 2^31 - 1 and closes on one byte more, without handing it on", () => {
       const { session } = sending();
       const up = credit(MAX_WINDOW - 65_536n);
