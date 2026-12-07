@@ -2210,6 +2210,21 @@ describe("what the driver holds back (spec 4.3)", () => {
       expect(session.queuedBulk).toBe(true);
     });
 
+    it("reports no bulk while only dropped frames wait in the third to fifth classes", () => {
+      const session = streaming();
+      const cancelled = opened(session, CLIENT_STREAM);
+      const answered = opened(session, CLIENT_STREAM);
+      session.send(cancelled, item, 20);
+      session.send(cancelled, END, 20);
+      session.send(cancelled, CANCEL, 20);
+      session.send(answered, item, 20);
+      session.handleInput({ kind: "message", data: message(RESULT, 4) }, 20);
+      const withdrawn = session.open(CALL, 20);
+      expect(session.withdraw(withdrawn)).toBe(true);
+      expect(kinds(drainHeld(session))).toEqual(["transmit CANCEL", "frame"]);
+      expect(session.queuedBulk).toBe(false);
+    });
+
     it("reports no bulk while only the first and second classes wait", () => {
       const session = streaming();
       const stream = opened(session, CLIENT_STREAM);

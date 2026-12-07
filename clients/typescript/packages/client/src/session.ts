@@ -786,9 +786,19 @@ export class ClientSession {
     return this.outputs.shift();
   }
 
-  /** Whether frames of the third to fifth classes wait to be sent, which `pollOutput({ backpressure: true })` leaves queued. */
+  /**
+   * Whether frames of the third to fifth classes wait to be sent, which `pollOutput({ backpressure: true })`
+   * leaves queued. A frame that will never leave, as an ITEM a CANCEL dropped or an opening frame
+   * {@link withdraw} took back, does not count.
+   */
   get queuedBulk(): boolean {
-    return QUEUED_PRIORITIES.some((priority) => priority > 2 && this.transmits[priority].length > 0);
+    return QUEUED_PRIORITIES.some((priority) => priority > 2 && this.transmits[priority].some((queued) => this.live(queued)));
+  }
+
+  /** Whether `queued` will leave {@link pollOutput}, and not be skipped. */
+  private live(queued: Queued): boolean {
+    if ("opens" in queued) return queued.opens.phase.kind === "queued";
+    return !(orderedOn(queued.stream, queued.type) && this.lagging.get(queued.stream)?.dropped === true);
   }
 
   /** Applies one input that arrived at `now`. Drain {@link pollOutput} afterwards. */
