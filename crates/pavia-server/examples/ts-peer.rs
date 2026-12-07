@@ -1,5 +1,5 @@
-//! A server for the TypeScript client's integration test (`clients/typescript`, the
-//! `ts-integration` CI job): a WebSocket endpoint at `/rt` with a short heartbeat (`hb` 200 ms,
+//! A server for the TypeScript client's integration test and browser specs (`clients/typescript`,
+//! the `ts-integration` and `ts-e2e` CI jobs): a WebSocket endpoint at `/rt` with a short heartbeat (`hb` 200 ms,
 //! `idle` 600 ms), so a session that stays open for a second has lived on PING and PONG alone.
 //!
 //! It has two server methods. `peer/ask(prompt: string) -> bool` sends the client the notification
@@ -9,7 +9,9 @@
 //! server stream: it yields the numbers from 1 to `to` as `u64` items, then ends (§8.3).
 //!
 //! It listens on `PAVIA_ADDR` (default `127.0.0.1:0`) and prints `listening ws://<addr>/rt`
-//! once it accepts connections.
+//! once it accepts connections. `PAVIA_IDLE_MS` replaces the 600 ms idle timeout, for runs on a
+//! loaded machine (the browser specs of `clients/typescript/packages/e2e`); it must stay above the
+//! 200 ms heartbeat.
 //!
 //! ```sh
 //! cargo run -p pavia-server --example ts-peer
@@ -18,6 +20,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use anyhow::Context;
 use pavia_proto::data::Value;
 use pavia_proto::session::Config as SessionConfig;
 use pavia_proto::stream::Shape;
@@ -30,6 +33,18 @@ use tokio::net::TcpListener;
 
 const HEARTBEAT: Duration = Duration::from_millis(200);
 const IDLE: Duration = Duration::from_millis(600);
+
+fn idle_from(value: Option<&str>) -> anyhow::Result<Duration> {
+  match value {
+    None => Ok(IDLE),
+    Some(text) => {
+      let millis = text
+        .parse()
+        .with_context(|| format!("PAVIA_IDLE_MS is {text:?}, not a whole number of milliseconds"))?;
+      Ok(Duration::from_millis(millis))
+    }
+  }
+}
 
 fn method(name: &str) -> MethodName {
   MethodName::parse(name).expect("a valid method name")
@@ -87,7 +102,7 @@ fn methods() -> anyhow::Result<MethodRegistry<Handler>> {
 async fn main() -> anyhow::Result<()> {
   let mut config = SessionConfig::default();
   config.heartbeat = HEARTBEAT;
-  config.idle_timeout = IDLE;
+  config.idle_timeout = idle_from(std::env::var("PAVIA_IDLE_MS").ok().as_deref())?;
   let config = config.validate()?;
   let methods = Arc::new(methods()?);
   let sessions = Arc::new(Registry::new());
@@ -103,4 +118,33 @@ async fn main() -> anyhow::Result<()> {
   println!("listening ws://{}/rt", listener.local_addr()?);
   endpoint.serve(listener).await?;
   Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+  use std::time::Duration;
+
+  use super::{IDLE, idle_from};
+
+  #[test]
+  fn idle_defaults_when_unset() {
+    assert_eq!(idle_from(None).unwrap(), IDLE);
+  }
+
+  #[test]
+  fn idle_reads_milliseconds() {
+    assert_eq!(idle_from(Some("5000")).unwrap(), Duration::from_millis(5000));
+  }
+
+  #[test]
+  fn idle_refuses_what_is_not_a_number() {
+    for text in ["soon", ""] {
+      let error = idle_from(Some(text)).unwrap_err();
+      assert_eq!(
+        error.to_string(),
+        format!("PAVIA_IDLE_MS is {text:?}, not a whole number of milliseconds"),
+        "{text:?}"
+      );
+    }
+  }
 }
