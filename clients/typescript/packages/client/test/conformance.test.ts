@@ -416,6 +416,17 @@ describe("the client runner", () => {
     await expect(runClientScript(script(steps))).rejects.toThrow("an ITEM send is concrete");
   });
 
+  it("yields an ITEM send's data once for each of its repeats", async () => {
+    const hello = { send: { stream: 0, type: 1, header: '{18: ["calls", "streams"], ...}', data: null } };
+    const upload = { send: { stream: 2, type: 16, header: '{2: "peer/upload", 5: 2}', data: "[]" } };
+    const items = { send: { stream: 2, type: 17, header: null, data: "7", repeat: 2 } };
+    const end = { send: { stream: 2, type: 18, header: null, data: null } };
+    const result = { expect: { stream: 2, type: 19, header: null, data: "2" } };
+    const steps = [hello, welcome(15000, 45000, ["calls", "streams"]), upload, items, end, result];
+    const run = await runClientScript(script(steps));
+    expect(await run.calls.get(2)).toEqual({ ok: true, value: { kind: "uint", value: 2n }, trailers: undefined });
+  });
+
   it("sends and matches a json data section as its exact text", async () => {
     const data = '{"n":1}';
     const variants: [string, Json][] = [

@@ -255,7 +255,8 @@ export async function runClientScript(c: Json, hooks: RunHooks = {}): Promise<Ru
 }
 
 /**
- * For each CALL send of shape 2 or 3, the data of the ITEM sends on its stream after it and whether an END
+ * For each CALL send of shape 2 or 3, the data of the ITEM sends on its stream after it, once for each
+ * repeat of the send, and whether an END
  * send on that stream follows, up to the next `close_transport`.
  */
 function itemsOf(steps: readonly Step[], id: string): Map<FrameSpec, Items> {
@@ -277,7 +278,7 @@ function itemsOf(steps: readonly Step[], id: string): Map<FrameSpec, Items> {
       if (later.frame.type !== ITEM) continue;
       const data = argumentsOf(later.frame.data, later.frame.codec);
       if (data === undefined) throw new Error(`${id}: step ${at + 1}: an ITEM send needs concrete data`);
-      values.push(value(data));
+      for (let n = 0; n < later.repeat; n++) values.push(value(data));
     }
     found.set(step.frame, { values, ends });
   });
