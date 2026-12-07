@@ -19,6 +19,8 @@ import {
   type StatusInput,
   _2faClient,
   type _2faHandlers,
+  _2faRelayError,
+  _2faUploadError,
   _2faWatchError,
   register_2faHandlers,
   registerPromptsHandlers,
@@ -35,6 +37,7 @@ describe("the generated corpus", () => {
     expectTypeOf<Parameters<_2faClient["tell"]>[0]>().toEqualTypeOf<StatusInput>();
     expectTypeOf<Parameters<_2faClient["upload"]>[0]>().toEqualTypeOf<AsyncIterable<StatusInput>>();
     expectTypeOf<Parameters<_2faClient["watch"]>[0]>().toEqualTypeOf<HolderInput>();
+    expectTypeOf<Parameters<_2faClient["relay"]>[0]>().toEqualTypeOf<AsyncIterable<ShapesInput>>();
     expectTypeOf<CatchAll>().not.toExtend<StatusInput>();
     expectTypeOf<Status>().not.toExtend<StatusInput>();
     expectTypeOf<Holder>().not.toExtend<HolderInput>();
@@ -43,6 +46,8 @@ describe("the generated corpus", () => {
   it("gives what a client receives in the decoded form, catch-all included", () => {
     expectTypeOf<ReturnType<_2faClient["verify"]>>().toEqualTypeOf<Promise<Holder>>();
     expectTypeOf<ReturnType<_2faClient["watch"]>>().toEqualTypeOf<AsyncIterable<Status>>();
+    expectTypeOf<ReturnType<_2faClient["upload"]>>().toEqualTypeOf<Promise<Status>>();
+    expectTypeOf<ReturnType<_2faClient["relay"]>>().toEqualTypeOf<AsyncIterable<Shapes>>();
     expectTypeOf<CatchAll>().toExtend<Status>();
     expectTypeOf<Parameters<_2faHandlers["new"]>[0]>().toEqualTypeOf<Status>();
     expectTypeOf<Parameters<_2faHandlers["get"]>[0]>().toEqualTypeOf<Holder>();
@@ -117,6 +122,58 @@ describe("the generated server-stream proxy of the corpus", () => {
     expect(sent).toEqual(["CALL", "CANCEL"]);
     await expect(returned).resolves.toEqual({ done: true, value: undefined });
     await expect(pending).resolves.toEqual({ done: true, value: undefined });
+  });
+});
+
+describe("the generated client-stream and bidi proxies of the corpus", () => {
+  const STATUS = { Status: { enum: { variants: [{ name: "Idle" }, { name: "Busy", type: "u8" as const }], open: true } } };
+  const status = (value: unknown) => encodeData({ ref: "Status" }, STATUS, value, "cbor");
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    FakeSocket.last = undefined;
+    FakeSocket.count = 0;
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("types the error classes of the two shapes as StatusError with the method's detail", () => {
+    expectTypeOf<_2faUploadError>().toExtend<StatusError>();
+    expectTypeOf<_2faRelayError>().toExtend<StatusError>();
+    expectTypeOf<_2faUploadError["detail"]>().toEqualTypeOf<Status | undefined>();
+    expectTypeOf<_2faRelayError["detail"]>().toEqualTypeOf<Status | undefined>();
+  });
+
+  it("rethrows an ERROR to a client stream as the method's class, its detail decoded", async () => {
+    const { connection, ws } = await establishedStreaming();
+    async function* none(): AsyncIterable<StatusInput> {}
+    const uploaded = new _2faClient(connection).upload(none());
+    await vi.advanceTimersByTimeAsync(0);
+    ws.receive({ type: "ERROR", code: 9n, msg: "held", data: status({ kind: "Busy", value: 4 }) }, 2);
+    const error = await failure(uploaded);
+    expect(error).toBeInstanceOf(_2faUploadError);
+    const failed = error as _2faUploadError;
+    expect([failed.name, failed.code, failed.message, failed.detail, failed.nx]).toEqual([
+      "_2faUploadError",
+      StatusCode.FAILED_PRECONDITION,
+      "held",
+      { kind: "Busy", value: 4 },
+      false,
+    ]);
+  });
+
+  it("rethrows an ERROR to a bidi stream's reader as the method's class", async () => {
+    const { connection, ws } = await establishedStreaming();
+    async function* none(): AsyncIterable<ShapesInput> {}
+    const items = new _2faClient(connection).relay(none())[Symbol.asyncIterator]();
+    const first = items.next();
+    await vi.advanceTimersByTimeAsync(0);
+    ws.receive({ type: "ERROR", code: 9n, msg: "held", data: status({ kind: "Idle" }) }, 2);
+    const error = await failure(first);
+    expect(error).toBeInstanceOf(_2faRelayError);
+    expect((error as _2faRelayError).detail).toEqual({ kind: "Idle" });
   });
 });
 

@@ -139,10 +139,22 @@ describe("the generated client of the example app", () => {
     expect(credits).toEqual(items.map((data) => ({ type: "CREDIT", credit: BigInt(data.length) })));
   });
 
-  it("still throws, for a client-stream method, that streaming is not implemented until M5", async () => {
-    const { chat } = await open();
-    async function* none(): AsyncIterable<Uint8Array> {}
-    await expect(chat.upload(none())).rejects.toThrow("chat/upload: streaming is not implemented until M5");
+  it("sends chat/upload's items and END through the generated proxy and resolves with the RESULT", async () => {
+    const { ws, chat } = await open();
+    const parts = [new Uint8Array([1, 2]), new Uint8Array([3])];
+    async function* feed(): AsyncIterable<Uint8Array> {
+      yield* parts;
+    }
+    const uploaded = chat.upload(feed());
+    await vi.advanceTimersByTimeAsync(0);
+    const sent = ws.sentOn.filter(({ stream }) => stream === 2).map(({ frame }) => frame);
+    expect(sent).toEqual([
+      { type: "CALL", method: "chat/upload", shape: 2n, data: encodeData({ tuple: [] }, {}, [], "cbor") },
+      ...parts.map((part) => ({ type: "ITEM", data: encodeData("bytes", {}, part, "cbor") })),
+      { type: "END" },
+    ]);
+    ws.receive({ type: "RESULT", data: encodeData("u64", {}, 3n, "cbor") }, 2);
+    await expect(uploaded).resolves.toBe(3n);
   });
 
   it("holds the fingerprint of the example manifest's vector", () => {

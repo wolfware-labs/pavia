@@ -3,6 +3,7 @@ import {
   type CallContext,
   type CallOptions,
   type CallSignature,
+  type ClientStreamSignature,
   type Connection,
   Handlers,
   type NotifyContext,
@@ -82,6 +83,16 @@ const SERVER_STREAMS = {
   },
 } satisfies Record<string, ServerStreamSignature>;
 
+const REQUEST_STREAMS = {
+  "chat/upload": {
+    method: "chat/upload",
+    params: [],
+    accepts: "bytes",
+    returns: "u64",
+    types: TYPES,
+  },
+} satisfies Record<string, ClientStreamSignature>;
+
 /** chat/send failed, with the detail of the server's ERROR typed as the method's error type. */
 export class ChatSendError extends StatusError {
   override readonly name = "ChatSendError";
@@ -121,9 +132,8 @@ export class ChatClient {
     this.#connection.notify(NOTIFICATIONS["chat/typing"], [room], options);
   }
 
-  upload(items: AsyncIterable<Uint8Array>, options?: CallOptions): Promise<bigint> {
-    void [this.#connection, items, options];
-    return Promise.reject(new Error("chat/upload: streaming is not implemented until M5"));
+  async upload(items: AsyncIterable<Uint8Array>, options?: CallOptions): Promise<bigint> {
+    return this.#connection.clientStream<bigint>(REQUEST_STREAMS["chat/upload"], [], items, options);
   }
 }
 
