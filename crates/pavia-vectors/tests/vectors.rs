@@ -876,7 +876,8 @@ fn handler_problems(case: &Json) -> Vec<String> {
 }
 
 /// The two halves of a call: the client's request items, open on a client or bidirectional stream until its
-/// END, and the server's answer, open until its END, RESULT or ERROR. The call is done when both have ended.
+/// END, and the server's answer, open until its END on a server or bidirectional stream, its RESULT on a unary
+/// call or a client stream, or its ERROR. The call is done when both have ended.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Half {
   Client,
@@ -1080,16 +1081,16 @@ impl Transport {
   }
 }
 
-/// The client script `steps` that break the client's send rule, per stream of a transport, each with the rule
-/// it breaks: a `send` of CALL opens the next even stream, 2 and then 2 above the last, as the client numbers
-/// them (spec 6.1 asks only for rising even IDs). Each call has a server half and, on a client or
-/// bidirectional stream, a client half: ITEMs and at most one END go while the client half is open, and END
-/// ends it (spec 8.3); the server's END ends the server half of a server or bidirectional stream, and its
-/// RESULT or ERROR, or the client's CANCEL, ends both. CREDIT (on a server or bidirectional stream, spec 6.4)
-/// and CANCEL go while either half is open. An `expect` of CALL opens a server stream only above every server
-/// stream before it, and the client answers it with one RESULT or ERROR. A CALL, END, CANCEL, RESULT or ERROR
-/// with `repeat` above 1 is sent twice. `close_transport` ends the calls still open and starts the numbering
-/// again.
+/// The client script `steps` that break the client's send rule, per stream of a transport, each with the rule it
+/// breaks: a `send` of CALL opens the next even stream, 2 and then 2 above the last, as the client numbers them
+/// (spec 6.1 asks only for rising even IDs). Each call has a server half and, on a client or bidirectional
+/// stream, a client half: ITEMs and at most one END go while the client half is open, and END ends it
+/// (spec 8.3); the server's END ends the server half of a server or bidirectional stream, and its RESULT on a unary
+/// call or a client stream, its ERROR on any call, or the client's CANCEL, ends both. CREDIT (on a server or
+/// bidirectional stream, spec 6.4) and CANCEL go while either half is open. An `expect` of CALL opens a server
+/// stream only above every server stream before it, and the client answers it with one RESULT or ERROR. A CALL,
+/// END, CANCEL, RESULT or ERROR with `repeat` above 1 is sent twice. `close_transport` ends the calls still open
+/// and starts the numbering again.
 fn send_problems(steps: &[Json]) -> Vec<(usize, String)> {
   let mut transport = Transport::new();
   let mut problems = Vec::new();
