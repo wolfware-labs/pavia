@@ -812,6 +812,11 @@ fn scripts_parse_and_captures_resolve() {
         items.is_empty(),
         "{ctx} steps {items:?}: an ITEM or END send follows a client-stream or bidi CALL send on its stream"
       );
+      let repeated = repeated_sends(steps);
+      assert!(
+        repeated.is_empty(),
+        "{ctx} steps {repeated:?}: a CALL, END or CANCEL send has no repeat above 1"
+      );
     }
     for (i, step) in steps.iter().enumerate() {
       let (verb, body) = step.as_object().and_then(|o| o.iter().next()).expect("one verb");
@@ -913,8 +918,8 @@ fn stray_server_sends(steps: &[Json]) -> Vec<usize> {
       highest = stream;
       called.insert(stream);
     }
-    let once = body.get("repeat").is_none_or(|repeat| repeat == 1);
-    if verb == "send" && !((body["type"] == 19 || body["type"] == 20) && once && called.remove(&stream)) {
+    let answer = (body["type"] == 19 || body["type"] == 20) && sent_once(body);
+    if verb == "send" && !(answer && called.remove(&stream)) {
       stray.push(i);
     }
   }
@@ -935,6 +940,26 @@ fn stray_credits(steps: &[Json]) -> Vec<usize> {
 /// transport. `close_transport` ends the calls still open.
 fn stray_items(steps: &[Json]) -> Vec<usize> {
   stray_on(steps, &[17, 18], &[2, 3])
+}
+
+/// The indexes of the client script `steps` that send CALL, END or CANCEL with `repeat` above 1: a client
+/// sends each of them once for its call.
+fn repeated_sends(steps: &[Json]) -> Vec<usize> {
+  steps
+    .iter()
+    .enumerate()
+    .filter(|(_, step)| {
+      step
+        .get("send")
+        .is_some_and(|body| !sent_once(body) && matches!(body["type"].as_u64(), Some(16 | 18 | 21)))
+    })
+    .map(|(i, _)| i)
+    .collect()
+}
+
+/// Whether the step `body` carries no `repeat` above 1.
+fn sent_once(body: &Json) -> bool {
+  body.get("repeat").is_none_or(|repeat| repeat == 1)
 }
 
 fn stray_on(steps: &[Json], types: &[u64], shapes: &[u64]) -> Vec<usize> {
@@ -1033,6 +1058,24 @@ fn an_item_or_end_send_without_a_client_stream_or_bidi_call_before_it_is_refused
     end(8),
   ];
   assert_eq!(stray_items(&steps), [0, 1, 3, 5, 12, 14, 15]);
+}
+
+#[test]
+fn a_call_end_or_cancel_send_repeated_is_refused() {
+  let send = |kind: u64, repeat: u64| serde_json::json!({"send": {"stream": 2, "type": kind, "repeat": repeat}});
+  let steps = [
+    send(16, 2),
+    send(18, 2),
+    send(21, 2),
+    send(16, 1),
+    send(18, 1),
+    send(21, 1),
+    send(17, 2),
+    send(22, 2),
+    serde_json::json!({"send": {"stream": 2, "type": 18}}),
+    serde_json::json!({"expect": {"stream": 2, "type": 18, "repeat": 2}}),
+  ];
+  assert_eq!(repeated_sends(&steps), [0, 1, 2]);
 }
 
 #[test]

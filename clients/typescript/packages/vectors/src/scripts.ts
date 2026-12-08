@@ -7,6 +7,7 @@ const RESULT = 19;
 const ERROR = 20;
 const ITEM = 17;
 const END = 18;
+const CANCEL = 21;
 const CREDIT = 22;
 const SHAPE = 5n;
 const SERVER_STREAM = 1n;
@@ -37,8 +38,8 @@ export function straySends(steps: readonly Step[]): number[] {
       highest = stream;
       called.add(stream);
     }
-    const once = body.repeat === undefined || body.repeat === 1;
-    if (verb === "send" && !((body.type === RESULT || body.type === ERROR) && once && called.delete(stream))) {
+    const answer = (body.type === RESULT || body.type === ERROR) && sentOnce(body);
+    if (verb === "send" && !(answer && called.delete(stream))) {
       stray.push(i);
     }
   });
@@ -63,6 +64,22 @@ export function strayCredits(steps: readonly Step[]): number[] {
  */
 export function strayItems(steps: readonly Step[]): number[] {
   return strayOn(steps, [ITEM, END], [CLIENT_STREAM, BIDI_STREAM]);
+}
+
+/**
+ * The indexes of the `send` steps of a client script that send CALL, END or CANCEL with `repeat` above 1: a
+ * client sends each of them once for its call.
+ */
+export function repeatedSends(steps: readonly Step[]): number[] {
+  return steps.flatMap((step, i) => {
+    const [verb, body] = Object.entries(step)[0] as [string, Step];
+    const once = verb !== "send" || sentOnce(body) || ![CALL, END, CANCEL].includes(body.type as number);
+    return once ? [] : [i];
+  });
+}
+
+function sentOnce(body: Step): boolean {
+  return body.repeat === undefined || body.repeat === 1;
 }
 
 function strayOn(steps: readonly Step[], wanted: readonly number[], shapes: readonly bigint[]): number[] {

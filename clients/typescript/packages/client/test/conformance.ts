@@ -1,6 +1,6 @@
 import { decode, encode, same } from "@pavia/vectors/cbor";
 import { type Diag, hexToBytes, parse, patternCount, refs } from "@pavia/vectors/diag";
-import { strayCredits, strayItems, straySends } from "@pavia/vectors/scripts";
+import { repeatedSends, strayCredits, strayItems, straySends } from "@pavia/vectors/scripts";
 import { vi } from "vitest";
 import {
   type BidiStreamSignature,
@@ -33,6 +33,11 @@ const SEND_WITHIN = 5000;
 const CONCRETE_SENDS = new Map<number, string>([
   [CALL, "a CALL send"],
   [ITEM, "an ITEM send"],
+]);
+const ONCE_SENDS = new Map<number, string>([
+  [CALL, "a CALL send"],
+  [END, "an END send"],
+  [CANCEL, "a CANCEL send"],
 ]);
 const ABNORMAL_CLOSURE = 1006;
 const ENDED = "the transport is already closed";
@@ -286,8 +291,8 @@ function itemsOf(steps: readonly Step[], id: string): Map<FrameSpec, Items> {
 }
 
 /**
- * Throws at the first `send` of the script that {@link straySends}, {@link strayCredits} or {@link strayItems}
- * refuses.
+ * Throws at the first `send` of the script that {@link straySends}, {@link strayCredits}, {@link strayItems} or
+ * {@link repeatedSends} refuses.
  */
 function refuseUnansweredSends(steps: readonly Json[], id: string): void {
   const streamOf = (index: number) => String((Object.values(steps[index] as Json)[0] as Json)["stream"]);
@@ -304,11 +309,17 @@ function refuseUnansweredSends(steps: readonly Json[], id: string): void {
     );
   }
   const [credit] = strayCredits(steps);
-  if (credit === undefined) return;
-  const stream = streamOf(credit);
-  throw new Error(
-    `${id}: step ${credit + 1}: a CREDIT send follows a server-stream or bidi CALL send on stream ${stream}`,
-  );
+  if (credit !== undefined) {
+    const stream = streamOf(credit);
+    throw new Error(
+      `${id}: step ${credit + 1}: a CREDIT send follows a server-stream or bidi CALL send on stream ${stream}`,
+    );
+  }
+  const [repeated] = repeatedSends(steps);
+  if (repeated === undefined) return;
+  const body = Object.values(steps[repeated] as Json)[0] as Json;
+  const send = `${ONCE_SENDS.get(body["type"] as number)} on stream ${streamOf(repeated)}`;
+  throw new Error(`${id}: step ${repeated + 1}: ${send} has a repeat above 1: the client sends it once`);
 }
 
 type ScriptOptions = "discloseInternalErrors" | "maxPendingNotifications" | "maxPendingNotifyBytes";

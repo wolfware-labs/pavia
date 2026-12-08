@@ -3,7 +3,7 @@ import { decode, encode, same } from "../src/cbor.js";
 import { type Diag, hexToBytes, parse, patternCount, refs } from "../src/diag.js";
 import { files } from "../src/files.js";
 import { render } from "../src/json.js";
-import { strayCredits, strayItems, straySends } from "../src/scripts.js";
+import { repeatedSends, strayCredits, strayItems, straySends } from "../src/scripts.js";
 
 type Json = Record<string, unknown>;
 type Case = { ctx: string; c: Json; types: Record<string, string | Json>; client: boolean };
@@ -835,6 +835,23 @@ describe("scripts", () => {
     expect(strayItems(steps)).toEqual([0, 1, 3, 5, 12, 14, 15]);
   });
 
+  it("refuse a CALL, END or CANCEL send repeated", () => {
+    const send = (type: number, repeat: number) => ({ send: { stream: 2, type, repeat } });
+    const steps = [
+      send(16, 2),
+      send(18, 2),
+      send(21, 2),
+      send(16, 1),
+      send(18, 1),
+      send(21, 1),
+      send(17, 2),
+      send(22, 2),
+      { send: { stream: 2, type: 18 } },
+      { expect: { stream: 2, type: 18, repeat: 2 } },
+    ];
+    expect(repeatedSends(steps)).toEqual([0, 1, 2]);
+  });
+
   it("include client scripts", () => {
     expect(cases("scripts").some((x) => x.client)).toBe(true);
   });
@@ -853,6 +870,8 @@ describe("scripts", () => {
       if (client) expect(strayCredits(steps), `${ctx}: ${credits}`).toEqual([]);
       const items = "an ITEM or END send follows a client-stream or bidi CALL send on its stream";
       if (client) expect(strayItems(steps), `${ctx}: ${items}`).toEqual([]);
+      const repeated = "a CALL, END or CANCEL send has no repeat above 1";
+      if (client) expect(repeatedSends(steps), `${ctx}: ${repeated}`).toEqual([]);
       steps.forEach((step, i) => {
         const [verb, body] = Object.entries(step)[0] as [string, Json];
         if (verb !== "send" && verb !== "expect") return;

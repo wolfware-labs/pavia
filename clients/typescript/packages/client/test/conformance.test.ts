@@ -393,6 +393,20 @@ describe("the client runner", () => {
       await expect(runClientScript(script([hello, welcome(), call, item]))).rejects.toThrow(refused);
     });
 
+    it("refuses a CALL, END or CANCEL send repeated", async () => {
+      const upload = { send: { ...call.send, header: '{2: "peer/count", 5: 2}' } };
+      const end = { send: { stream: 2, type: 18, header: null, data: null } };
+      const cases: [Json[], string][] = [
+        [[hello, welcome(), { send: { ...call.send, repeat: 2 } }], "step 3: a CALL send on stream 2"],
+        [[hello, welcome(), upload, { send: { ...end.send, repeat: 2 } }], "step 4: an END send on stream 2"],
+        [[hello, welcome(), call, { send: { ...cancel.send, repeat: 2 } }], "step 4: a CANCEL send on stream 2"],
+      ];
+      for (const [steps, refused] of cases) {
+        const repeated = `${refused} has a repeat above 1: the client sends it once`;
+        await expect(runClientScript(script(steps))).rejects.toThrow(repeated);
+      }
+    });
+
     it("refuses a CALL send of a shape it does not drive", async () => {
       const unknown = { send: { ...call.send, header: '{2: "peer/count", 5: 4}' } };
       await expect(runClientScript(script([hello, welcome(), unknown]))).rejects.toThrow("step 3 (send): shape 4");
