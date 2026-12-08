@@ -393,16 +393,18 @@ describe("the client runner", () => {
       await expect(runClientScript(script([hello, welcome(), call, item]))).rejects.toThrow(refused);
     });
 
-    it("refuses a CALL, END or CANCEL send repeated", async () => {
+    it("refuses a CALL, END or CANCEL send repeated, and a second END or CANCEL on its stream", async () => {
       const upload = { send: { ...call.send, header: '{2: "peer/count", 5: 2}' } };
       const end = { send: { stream: 2, type: 18, header: null, data: null } };
       const cases: [Json[], string][] = [
         [[hello, welcome(), { send: { ...call.send, repeat: 2 } }], "step 3: a CALL send on stream 2"],
         [[hello, welcome(), upload, { send: { ...end.send, repeat: 2 } }], "step 4: an END send on stream 2"],
         [[hello, welcome(), call, { send: { ...cancel.send, repeat: 2 } }], "step 4: a CANCEL send on stream 2"],
+        [[hello, welcome(), upload, end, end], "step 5: an END send on stream 2"],
+        [[hello, welcome(), call, cancel, cancel], "step 5: a CANCEL send on stream 2"],
       ];
       for (const [steps, refused] of cases) {
-        const repeated = `${refused} has a repeat above 1: the client sends it once`;
+        const repeated = `${refused} is repeated: the client sends it once`;
         await expect(runClientScript(script(steps))).rejects.toThrow(repeated);
       }
     });

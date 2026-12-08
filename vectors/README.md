@@ -157,7 +157,7 @@ Frames in scripts use the same fields as frame vectors, with `stream` always pre
 - A `send` of CALL is concrete, header and data.
 - A `send` of CREDIT is on the stream of a `send` of CALL with shape 1 or 3 (key 5) earlier on the transport: a client grants credit only where ITEMs come back to it ([spec 6.4](../spec/pavia-protocol.md#64-flow-control)).
 - A `send` of ITEM or END is on the stream of a `send` of CALL with shape 2 or 3 earlier on the transport: a client sends ITEMs and END only on a stream it opened as a client stream or a bidirectional stream ([spec 8.3](../spec/pavia-protocol.md#83-item-0x11-and-end-0x12)). It is concrete like every `send` of a CALL, with no `*` or `...` in its data.
-- A `send` of CALL, END or CANCEL has no `repeat` above 1: the client sends each of them once for its call.
+- A `send` of CALL, END or CANCEL has no `repeat` above 1, and a stream gets at most one `send` of END and one of CANCEL on a transport: the client sends each of them once for its call.
 - A `send` on a server stream (odd ID) is the client's RESULT or ERROR answering an `expect` of CALL on that stream earlier in the script. Each such CALL gets at most one answer, and only a CALL on a stream above every earlier server stream of the transport can be answered ([spec 6.1](../spec/pavia-protocol.md#61-stream-identifiers-websocket)); stream numbering starts again after `close_transport`, and a CALL still open there can no longer be answered.
 - `handlers`, `disclose_internal_errors` and `notify_queue` appear only in client scripts. Each `handlers` key is a `service/method` path ([spec 8.1](../spec/pavia-protocol.md#81-methods-and-shapes)), and a handler's `returns` is concrete.
 

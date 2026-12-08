@@ -319,7 +319,7 @@ function refuseUnansweredSends(steps: readonly Json[], id: string): void {
   if (repeated === undefined) return;
   const body = Object.values(steps[repeated] as Json)[0] as Json;
   const send = `${ONCE_SENDS.get(body["type"] as number)} on stream ${streamOf(repeated)}`;
-  throw new Error(`${id}: step ${repeated + 1}: ${send} has a repeat above 1: the client sends it once`);
+  throw new Error(`${id}: step ${repeated + 1}: ${send} is repeated: the client sends it once`);
 }
 
 type ScriptOptions = "discloseInternalErrors" | "maxPendingNotifications" | "maxPendingNotifyBytes";

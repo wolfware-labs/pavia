@@ -67,15 +67,23 @@ export function strayItems(steps: readonly Step[]): number[] {
 }
 
 /**
- * The indexes of the `send` steps of a client script that send CALL, END or CANCEL with `repeat` above 1: a
- * client sends each of them once for its call.
+ * The indexes of the `send` steps of a client script that send CALL, END or CANCEL with `repeat` above 1, or a
+ * second END or CANCEL on one stream of the transport: a client sends each of them once for its call.
+ * `close_transport` ends the calls still open.
  */
 export function repeatedSends(steps: readonly Step[]): number[] {
-  return steps.flatMap((step, i) => {
+  const sent = new Set<string>();
+  const repeated: number[] = [];
+  steps.forEach((step, i) => {
     const [verb, body] = Object.entries(step)[0] as [string, Step];
-    const once = verb !== "send" || sentOnce(body) || ![CALL, END, CANCEL].includes(body.type as number);
-    return once ? [] : [i];
+    if (verb === "close_transport") return sent.clear();
+    if (verb !== "send" || ![CALL, END, CANCEL].includes(body.type as number)) return;
+    const key = `${String(body.type)} ${String(body.stream)}`;
+    const again = body.type !== CALL && sent.has(key);
+    sent.add(key);
+    if (again || !sentOnce(body)) repeated.push(i);
   });
+  return repeated;
 }
 
 function sentOnce(body: Step): boolean {

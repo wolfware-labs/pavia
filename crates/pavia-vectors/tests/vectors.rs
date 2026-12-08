@@ -815,7 +815,7 @@ fn scripts_parse_and_captures_resolve() {
       let repeated = repeated_sends(steps);
       assert!(
         repeated.is_empty(),
-        "{ctx} steps {repeated:?}: a CALL, END or CANCEL send has no repeat above 1"
+        "{ctx} steps {repeated:?}: a CALL, END or CANCEL send is repeated: the client sends it once"
       );
     }
     for (i, step) in steps.iter().enumerate() {
@@ -942,19 +942,29 @@ fn stray_items(steps: &[Json]) -> Vec<usize> {
   stray_on(steps, &[17, 18], &[2, 3])
 }
 
-/// The indexes of the client script `steps` that send CALL, END or CANCEL with `repeat` above 1: a client
-/// sends each of them once for its call.
+/// The indexes of the client script `steps` that send CALL, END or CANCEL with `repeat` above 1, or a second
+/// END or CANCEL on one stream of the transport: a client sends each of them once for its call.
+/// `close_transport` ends the calls still open.
 fn repeated_sends(steps: &[Json]) -> Vec<usize> {
-  steps
-    .iter()
-    .enumerate()
-    .filter(|(_, step)| {
-      step
-        .get("send")
-        .is_some_and(|body| !sent_once(body) && matches!(body["type"].as_u64(), Some(16 | 18 | 21)))
-    })
-    .map(|(i, _)| i)
-    .collect()
+  let mut sent: HashSet<(u64, u64)> = HashSet::new();
+  let mut repeated = Vec::new();
+  for (i, step) in steps.iter().enumerate() {
+    if step.get("close_transport").is_some() {
+      sent.clear();
+      continue;
+    }
+    let Some(body) = step.get("send") else {
+      continue;
+    };
+    let Some(kind) = body["type"].as_u64().filter(|kind| matches!(kind, 16 | 18 | 21)) else {
+      continue;
+    };
+    let again = kind != 16 && !sent.insert((kind, body["stream"].as_u64().unwrap_or_default()));
+    if again || !sent_once(body) {
+      repeated.push(i);
+    }
+  }
+  repeated
 }
 
 /// Whether the step `body` carries no `repeat` above 1.
@@ -1062,20 +1072,40 @@ fn an_item_or_end_send_without_a_client_stream_or_bidi_call_before_it_is_refused
 
 #[test]
 fn a_call_end_or_cancel_send_repeated_is_refused() {
-  let send = |kind: u64, repeat: u64| serde_json::json!({"send": {"stream": 2, "type": kind, "repeat": repeat}});
+  let send =
+    |stream: u64, kind: u64, repeat: u64| serde_json::json!({"send": {"stream": stream, "type": kind, "repeat": repeat}});
   let steps = [
-    send(16, 2),
-    send(18, 2),
-    send(21, 2),
-    send(16, 1),
-    send(18, 1),
-    send(21, 1),
-    send(17, 2),
-    send(22, 2),
-    serde_json::json!({"send": {"stream": 2, "type": 18}}),
-    serde_json::json!({"expect": {"stream": 2, "type": 18, "repeat": 2}}),
+    send(2, 16, 2),
+    send(4, 18, 2),
+    send(6, 21, 2),
+    send(8, 16, 1),
+    send(10, 18, 1),
+    send(12, 21, 1),
+    send(14, 17, 2),
+    send(16, 22, 2),
+    serde_json::json!({"send": {"stream": 18, "type": 18}}),
+    serde_json::json!({"expect": {"stream": 20, "type": 18, "repeat": 2}}),
   ];
   assert_eq!(repeated_sends(&steps), [0, 1, 2]);
+}
+
+#[test]
+fn a_second_end_or_cancel_send_on_one_stream_of_the_transport_is_refused() {
+  let send = |stream: u64, kind: u64| serde_json::json!({"send": {"stream": stream, "type": kind}});
+  let steps = [
+    send(2, 18),
+    send(2, 18),
+    send(2, 21),
+    send(2, 21),
+    send(4, 18),
+    send(4, 21),
+    serde_json::json!({"expect": {"stream": 6, "type": 18}}),
+    send(6, 18),
+    serde_json::json!({"close_transport": {}}),
+    send(2, 18),
+    send(2, 21),
+  ];
+  assert_eq!(repeated_sends(&steps), [1, 3]);
 }
 
 #[test]

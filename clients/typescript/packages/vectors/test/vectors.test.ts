@@ -836,20 +836,38 @@ describe("scripts", () => {
   });
 
   it("refuse a CALL, END or CANCEL send repeated", () => {
-    const send = (type: number, repeat: number) => ({ send: { stream: 2, type, repeat } });
+    const send = (stream: number, type: number, repeat: number) => ({ send: { stream, type, repeat } });
     const steps = [
-      send(16, 2),
-      send(18, 2),
-      send(21, 2),
-      send(16, 1),
-      send(18, 1),
-      send(21, 1),
-      send(17, 2),
-      send(22, 2),
-      { send: { stream: 2, type: 18 } },
-      { expect: { stream: 2, type: 18, repeat: 2 } },
+      send(2, 16, 2),
+      send(4, 18, 2),
+      send(6, 21, 2),
+      send(8, 16, 1),
+      send(10, 18, 1),
+      send(12, 21, 1),
+      send(14, 17, 2),
+      send(16, 22, 2),
+      { send: { stream: 18, type: 18 } },
+      { expect: { stream: 20, type: 18, repeat: 2 } },
     ];
     expect(repeatedSends(steps)).toEqual([0, 1, 2]);
+  });
+
+  it("refuse a second END or CANCEL send on one stream of the transport", () => {
+    const send = (stream: number, type: number) => ({ send: { stream, type } });
+    const steps = [
+      send(2, 18),
+      send(2, 18),
+      send(2, 21),
+      send(2, 21),
+      send(4, 18),
+      send(4, 21),
+      { expect: { stream: 6, type: 18 } },
+      send(6, 18),
+      { close_transport: {} },
+      send(2, 18),
+      send(2, 21),
+    ];
+    expect(repeatedSends(steps)).toEqual([1, 3]);
   });
 
   it("include client scripts", () => {
@@ -870,7 +888,7 @@ describe("scripts", () => {
       if (client) expect(strayCredits(steps), `${ctx}: ${credits}`).toEqual([]);
       const items = "an ITEM or END send follows a client-stream or bidi CALL send on its stream";
       if (client) expect(strayItems(steps), `${ctx}: ${items}`).toEqual([]);
-      const repeated = "a CALL, END or CANCEL send has no repeat above 1";
+      const repeated = "a CALL, END or CANCEL send is repeated: the client sends it once";
       if (client) expect(repeatedSends(steps), `${ctx}: ${repeated}`).toEqual([]);
       steps.forEach((step, i) => {
         const [verb, body] = Object.entries(step)[0] as [string, Json];
