@@ -973,10 +973,33 @@ const ANSWERS: [(u64, Send); 2] = [
   ),
 ];
 
+/// The server's frames that end a client's call on its stream, each with the CALL shapes it ends (all when
+/// none are named): after them the client sends nothing more there. A bidi callee's END leaves CREDIT open.
+const ENDINGS: [(u64, &str, Option<&[u64]>); 3] = [
+  (19, "the server's RESULT", None),
+  (20, "the server's ERROR", None),
+  (18, "the server's END", Some(&[1])),
+];
+
+/// Moves the client's call `open` to done when the `expect` of `body` is the server's frame that ends it.
+fn end_call(body: &Json, open: Option<&mut Stream>) {
+  let kind = uint(&body["type"]);
+  let Some((_, name, shapes)) = ENDINGS.iter().find(|(code, ..)| Some(*code) == kind) else {
+    return;
+  };
+  let Some(open) = open.filter(|open| open.phase != Phase::Done) else {
+    return;
+  };
+  if shapes.is_none_or(|shapes| open.shape.is_some_and(|shape| shapes.contains(&shape))) {
+    open.phase = Phase::Done;
+    open.after = (*name).to_owned();
+  }
+}
+
 struct Stream {
   shape: Option<u64>,
   phase: Phase,
-  after: &'static str,
+  after: String,
 }
 
 struct Transport {
@@ -996,12 +1019,13 @@ impl Transport {
 }
 
 /// The client script `steps` that break the client's send rule, per stream of a transport, each with the rule
-/// it breaks: a `send` of CALL opens the next even stream, from 2 (spec 6.1); then come ITEMs and at most one
-/// END on a client or bidirectional stream, and CREDIT on a server or bidirectional stream (spec 6.4, 8.3);
-/// CANCEL may follow END, and nothing follows CANCEL. An `expect` of CALL opens a server stream only above
-/// every server stream before it, and the client answers it with one RESULT or ERROR. A CALL, END, CANCEL,
-/// RESULT or ERROR with `repeat` above 1 is sent twice. `close_transport` ends the calls still open and starts
-/// the numbering again.
+/// it breaks: a `send` of CALL opens the next even stream, 2 and then 2 above the last, as the client numbers
+/// them (spec 6.1 asks only for rising even IDs); then come ITEMs and at most one END on a client or
+/// bidirectional stream, and CREDIT on a server or bidirectional stream (spec 6.4, 8.3); CANCEL may follow END.
+/// Nothing follows CANCEL, nor an `expect` of the server's RESULT or ERROR, or of its END on a server stream.
+/// An `expect` of CALL opens a server stream only above every server stream before it, and the client answers
+/// it with one RESULT or ERROR. A CALL, END, CANCEL, RESULT or ERROR with `repeat` above 1 is sent twice.
+/// `close_transport` ends the calls still open and starts the numbering again.
 fn send_problems(steps: &[Json]) -> Vec<(usize, String)> {
   let mut transport = Transport::new();
   let mut problems = Vec::new();
@@ -1024,9 +1048,12 @@ fn send_problems(steps: &[Json]) -> Vec<(usize, String)> {
         Stream {
           shape: None,
           phase: Phase::Open,
-          after: "",
+          after: String::new(),
         },
       );
+    }
+    if verb == "expect" && stream.is_multiple_of(2) {
+      end_call(body, transport.streams.get_mut(&stream));
     }
     if verb == "send"
       && let Some(problem) = judge(body, stream, &mut transport)
@@ -1059,7 +1086,7 @@ fn judge(body: &Json, stream: u64, transport: &mut Transport) -> Option<String> 
       Stream {
         shape,
         phase: Phase::Open,
-        after: "a CALL",
+        after: "a CALL send".to_owned(),
       },
     );
     return repeated.then(|| format!("a CALL send on stream {stream} is repeated: the client sends it once"));
@@ -1079,11 +1106,11 @@ fn judge(body: &Json, stream: u64, transport: &mut Transport) -> Option<String> 
     return Some(format!("{place} follows no {}", send.opener));
   };
   if !send.from.contains(&open.phase) {
-    return Some(format!("{place} comes after {} send", open.after));
+    return Some(format!("{place} comes after {}", open.after));
   }
   if let Some(to) = send.to {
     open.phase = to;
-    open.after = send.name;
+    open.after = format!("{} send", send.name);
   }
   (send.once && repeated).then(|| format!("{place} is repeated: the client sends it once"))
 }
@@ -1128,9 +1155,14 @@ fn repeat(mut step: Json, times: u64) -> Json {
   step
 }
 
+/// A client script's `expect` of frame `kind` on `stream`.
+fn expect(stream: u64, kind: u64) -> Json {
+  serde_json::json!({"expect": {"stream": stream, "type": kind}})
+}
+
 /// A client script's `expect` of a CALL on server stream `stream`.
 fn expect_call(stream: u64) -> Json {
-  serde_json::json!({"expect": {"stream": stream, "type": 16}})
+  expect(stream, 16)
 }
 
 /// The client-script cases of the send rule, each with the indexes of the steps it refuses; the TypeScript
@@ -1235,6 +1267,32 @@ fn send_cases() -> Vec<(&'static str, Vec<Json>, Vec<usize>)> {
         call_send(3, 0),
       ],
       vec![1, 2, 7],
+    ),
+    (
+      "a send after the server ended the call",
+      vec![
+        call_send(2, 0),
+        expect(2, 19),
+        cancel(2),
+        call_send(4, 0),
+        expect(4, 20),
+        cancel(4),
+        call_send(6, 1),
+        expect(6, 18),
+        cancel(6),
+        call_send(8, 1),
+        expect(8, 18),
+        credit(8),
+        call_send(10, 2),
+        expect(10, 19),
+        item(10),
+      ],
+      vec![2, 5, 8, 11, 14],
+    ),
+    (
+      "a CREDIT or CANCEL send after a bidi callee's END",
+      vec![call_send(2, 3), expect(2, 18), credit(2), cancel(2)],
+      vec![],
     ),
     (
       "a frame a client does not send on the stream",

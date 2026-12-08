@@ -411,6 +411,20 @@ describe("the client runner", () => {
       }
     });
 
+    it("refuses a CANCEL or CREDIT send after the server ended the call", async () => {
+      const unary = { send: { ...call.send, header: '{2: "peer/count", 5: 0}' } };
+      const result = { expect: { stream: 2, type: 19, header: null, data: "1" } };
+      const end = { expect: { stream: 2, type: 18, header: null, data: null } };
+      const cases: [Json[], string][] = [
+        [[unary, result, cancel], "step 5: a CANCEL send on stream 2 comes after the server's RESULT"],
+        [[call, item(1), end, cancel], "step 6: a CANCEL send on stream 2 comes after the server's END"],
+        [[call, item(1), end, credit], "step 6: a CREDIT send on stream 2 comes after the server's END"],
+      ];
+      for (const [steps, refused] of cases) {
+        await expect(runClientScript(script([hello, streams, ...steps]))).rejects.toThrow(refused);
+      }
+    });
+
     it("refuses a CALL send of a shape it does not drive", async () => {
       const unknown = { send: { ...call.send, header: '{2: "peer/count", 5: 4}' } };
       await expect(runClientScript(script([hello, welcome(), unknown]))).rejects.toThrow("step 3 (send): shape 4");

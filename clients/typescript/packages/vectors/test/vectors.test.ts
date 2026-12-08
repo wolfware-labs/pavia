@@ -10,7 +10,8 @@ type Json = Record<string, unknown>;
 const send = (stream: number, type: number) => ({ send: { stream, type } });
 const repeat = (step: { send: Json }, times: number) => ({ send: { ...step.send, repeat: times } });
 const call = (stream: number, shape: number) => ({ send: { stream, type: 16, header: `{2: "a/b", 5: ${shape}}` } });
-const expectCall = (stream: number) => ({ expect: { stream, type: 16 } });
+const expectFrame = (stream: number, type: number) => ({ expect: { stream, type } });
+const expectCall = (stream: number) => expectFrame(stream, 16);
 const item = (stream: number) => send(stream, 17);
 const end = (stream: number) => send(stream, 18);
 const cancel = (stream: number) => send(stream, 21);
@@ -90,6 +91,28 @@ const SEND_CASES: [string, Json[], number[]][] = [
     [call(2, 0), call(2, 0), call(6, 0), call(4, 0), close, call(2, 0), call(4, 0), call(3, 0)],
     [1, 2, 7],
   ],
+  [
+    "a send after the server ended the call",
+    [
+      call(2, 0),
+      expectFrame(2, 19),
+      cancel(2),
+      call(4, 0),
+      expectFrame(4, 20),
+      cancel(4),
+      call(6, 1),
+      expectFrame(6, 18),
+      cancel(6),
+      call(8, 1),
+      expectFrame(8, 18),
+      credit(8),
+      call(10, 2),
+      expectFrame(10, 19),
+      item(10),
+    ],
+    [2, 5, 8, 11, 14],
+  ],
+  ["a CREDIT or CANCEL send after a bidi callee's END", [call(2, 3), expectFrame(2, 18), credit(2), cancel(2)], []],
   ["a frame a client does not send on the stream", [call(2, 0), send(2, 19), expectCall(1), send(1, 21)], [1, 3]],
   [
     "a server-stream send before its CALL",
