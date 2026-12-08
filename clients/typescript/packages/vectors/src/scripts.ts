@@ -20,54 +20,70 @@ const SERVER_STREAM = 1n;
 const CLIENT_STREAM = 2n;
 const BIDI_STREAM = 3n;
 
-type Phase = "open" | "ended" | "done";
+/**
+ * The two halves of a call: the client's request items, open on a client or bidirectional stream until its
+ * END, and the server's answer, open until its END, RESULT or ERROR. The call is done when both have ended.
+ */
+type Half = "client" | "server";
+
+const BOTH: readonly Half[] = ["client", "server"];
 
 /**
- * A frame a client sends on an open stream: the CALL shapes (header key 5) that allow it, the phases of the
- * stream it may follow, the phase it moves the stream to, and whether it goes only once.
+ * A frame a client sends on an open stream: the CALL shapes (header key 5) that allow it, what must still be
+ * open for it (its client half, or the call), the halves it ends, and whether it goes only once.
  */
 interface Send {
   readonly name: string;
   readonly opener: string;
   readonly shapes?: readonly bigint[];
-  readonly from: readonly Phase[];
-  readonly to?: Phase;
+  readonly needs: Half | "call";
+  readonly ends: readonly Half[];
   readonly once: boolean;
 }
 
+const UNARY = 0n;
 const UPLOADS = [CLIENT_STREAM, BIDI_STREAM];
 const DOWNLOADS = [SERVER_STREAM, BIDI_STREAM];
 const UPLOAD_CALL = "client-stream or bidi CALL send";
 const DOWNLOAD_CALL = "server-stream or bidi CALL send";
 
-/** The frames a client sends on its own (even) stream after its CALL; the Rust suite holds the same table. */
+/** The frames a client sends on its own (even) stream after its CALL; the Rust suite holds the same tables. */
 const CLIENT_SENDS = new Map<number, Send>([
-  [ITEM, { name: "an ITEM", opener: UPLOAD_CALL, shapes: UPLOADS, from: ["open"], once: false }],
-  [END, { name: "an END", opener: UPLOAD_CALL, shapes: UPLOADS, from: ["open"], to: "ended", once: true }],
-  [CANCEL, { name: "a CANCEL", opener: "CALL send", from: ["open", "ended"], to: "done", once: true }],
-  [CREDIT, { name: "a CREDIT", opener: DOWNLOAD_CALL, shapes: DOWNLOADS, from: ["open", "ended"], once: false }],
+  [ITEM, { name: "an ITEM", opener: UPLOAD_CALL, shapes: UPLOADS, needs: "client", ends: [], once: false }],
+  [END, { name: "an END", opener: UPLOAD_CALL, shapes: UPLOADS, needs: "client", ends: ["client"], once: true }],
+  [CANCEL, { name: "a CANCEL", opener: "CALL send", needs: "call", ends: BOTH, once: true }],
+  [CREDIT, { name: "a CREDIT", opener: DOWNLOAD_CALL, shapes: DOWNLOADS, needs: "call", ends: [], once: false }],
 ]);
 
 /** The frames a client sends on a server (odd) stream after the server's CALL. */
 const ANSWERS = new Map<number, Send>([
-  [RESULT, { name: "a RESULT", opener: "CALL expected on it", from: ["open"], to: "done", once: true }],
-  [ERROR, { name: "an ERROR", opener: "CALL expected on it", from: ["open"], to: "done", once: true }],
+  [RESULT, { name: "a RESULT", opener: "CALL expected on it", needs: "call", ends: BOTH, once: true }],
+  [ERROR, { name: "an ERROR", opener: "CALL expected on it", needs: "call", ends: BOTH, once: true }],
 ]);
+
+interface Ending {
+  readonly name: string;
+  readonly shapes?: readonly bigint[];
+  readonly ends: readonly Half[];
+}
 
 /**
- * The server's frames that end a client's call on its stream, each with the CALL shapes it ends (all when
- * none are named): after them the client sends nothing more there. A bidi callee's END leaves CREDIT open.
+ * The server's frames on a client's stream that end halves of its call, each with the CALL shapes it does so
+ * on (all when none are named): RESULT answers a unary call or a client stream, END a server or bidirectional
+ * stream, and ERROR any call.
  */
-const ENDINGS = new Map<number, { readonly name: string; readonly shapes?: readonly bigint[] }>([
-  [RESULT, { name: "the server's RESULT" }],
-  [ERROR, { name: "the server's ERROR" }],
-  [END, { name: "the server's END", shapes: [SERVER_STREAM] }],
+const ENDINGS = new Map<number, Ending>([
+  [RESULT, { name: "the server's RESULT", shapes: [UNARY, CLIENT_STREAM], ends: BOTH }],
+  [ERROR, { name: "the server's ERROR", ends: BOTH }],
+  [END, { name: "the server's END", shapes: DOWNLOADS, ends: ["server"] }],
 ]);
 
+/** A call on a stream: its shape, the halves still open, what ended each half, and what ended one last. */
 interface Stream {
   readonly shape: bigint | undefined;
-  phase: Phase;
-  after: string;
+  readonly open: Set<Half>;
+  readonly endedBy: Map<Half, string>;
+  last: string;
 }
 
 interface Transport {
@@ -76,15 +92,31 @@ interface Transport {
   highestServer: number;
 }
 
+/** A call opened with `shape`: a client half only when the client sends items on it. */
+function opened(shape: bigint | undefined): Stream {
+  const halves: Half[] = shape !== undefined && UPLOADS.includes(shape) ? [...BOTH] : ["server"];
+  return { shape, open: new Set(halves), endedBy: new Map(), last: "" };
+}
+
+/** Ends the `halves` of `call` still open, by `what`. */
+function end(call: Stream, halves: readonly Half[], what: string): void {
+  for (const half of halves) {
+    if (!call.open.delete(half)) continue;
+    call.endedBy.set(half, what);
+    call.last = what;
+  }
+}
+
 /**
  * The `send` steps of a client script that break the client's send rule, per stream of a transport: a `send`
  * of CALL opens the next even stream, 2 and then 2 above the last, as the client numbers them (spec 6.1 asks
- * only for rising even IDs); then come ITEMs and at most one END on a client or bidirectional stream, and
- * CREDIT on a server or bidirectional stream (spec 6.4, 8.3); CANCEL may follow END. Nothing follows CANCEL,
- * nor an `expect` of the server's RESULT or ERROR, or of its END on a server stream. An `expect` of CALL opens
- * a server stream only above every server stream before it, and the client answers it with one RESULT or
- * ERROR. A CALL, END, CANCEL, RESULT or ERROR with `repeat` above 1 is sent twice. `close_transport` ends the
- * calls still open and starts the numbering again.
+ * only for rising even IDs). Each call has a server half and, on a client or bidirectional stream, a client
+ * half: ITEMs and at most one END go while the client half is open, and END ends it (spec 8.3); the server's
+ * END ends the server half of a server or bidirectional stream, and its RESULT or ERROR, or the client's
+ * CANCEL, ends both. CREDIT (on a server or bidirectional stream, spec 6.4) and CANCEL go while either half
+ * is open. An `expect` of CALL opens a server stream only above every server stream before it, and the client
+ * answers it with one RESULT or ERROR. A CALL, END, CANCEL, RESULT or ERROR with `repeat` above 1 is sent
+ * twice. `close_transport` ends the calls still open and starts the numbering again.
  */
 export function sendProblems(steps: readonly Step[]): SendProblem[] {
   const transport: Transport = { streams: new Map(), nextCall: 2, highestServer: 0 };
@@ -101,7 +133,7 @@ export function sendProblems(steps: readonly Step[]): SendProblem[] {
     if (typeof stream !== "number" || stream === 0) return;
     if (verb === "expect" && body.type === CALL && stream % 2 === 1 && stream > transport.highestServer) {
       transport.highestServer = stream;
-      transport.streams.set(stream, { shape: undefined, phase: "open", after: "" });
+      transport.streams.set(stream, opened(undefined));
     }
     if (verb === "expect" && stream % 2 === 0) endCall(body, transport.streams.get(stream));
     if (verb !== "send") return;
@@ -111,7 +143,7 @@ export function sendProblems(steps: readonly Step[]): SendProblem[] {
   return problems;
 }
 
-/** Why the `send` of `body` on `stream` breaks the send rule, if it does; moves the stream on as it allows. */
+/** Why the `send` of `body` on `stream` breaks the send rule, if it does; ends the halves it ends. */
 function judge(body: Step, stream: number, transport: Transport): string | undefined {
   const repeated = body.repeat !== undefined && body.repeat !== 1;
   if (body.type === CALL) {
@@ -120,30 +152,33 @@ function judge(body: Step, stream: number, transport: Transport): string | undef
     }
     transport.nextCall += 2;
     const shape = typeof body.header === "string" ? shapeOf(parse(body.header)) : undefined;
-    transport.streams.set(stream, { shape, phase: "open", after: "a CALL send" });
+    transport.streams.set(stream, opened(shape));
     return repeated ? `a CALL send on stream ${stream} is repeated: the client sends it once` : undefined;
   }
   const send = (stream % 2 === 0 ? CLIENT_SENDS : ANSWERS).get(body.type as number);
   if (send === undefined) return `a client sends no frame type ${String(body.type)} on stream ${stream}`;
   const where = `${send.name} send on stream ${stream}`;
-  const open = transport.streams.get(stream);
-  const shaped = send.shapes === undefined || (open?.shape !== undefined && send.shapes.includes(open.shape));
-  if (open === undefined || !shaped) return `${where} follows no ${send.opener}`;
-  if (!send.from.includes(open.phase)) return `${where} comes after ${open.after}`;
-  if (send.to !== undefined) {
-    open.phase = send.to;
-    open.after = `${send.name} send`;
-  }
+  const call = transport.streams.get(stream);
+  const shaped = send.shapes === undefined || (call?.shape !== undefined && send.shapes.includes(call.shape));
+  if (call === undefined || !shaped) return `${where} follows no ${send.opener}`;
+  const closed = endedFor(call, send.needs);
+  if (closed !== undefined) return `${where} comes after ${closed}`;
+  end(call, send.ends, `${send.name} send`);
   return send.once && repeated ? `${where} is repeated: the client sends it once` : undefined;
 }
 
-/** Moves the client's call `open` to done when the `expect` of `body` is the server's frame that ends it. */
-function endCall(body: Step, open: Stream | undefined): void {
+/** What ended what a send `needs` on `call`, if it has ended: its client half, or the whole call. */
+function endedFor(call: Stream, needs: Half | "call"): string | undefined {
+  if (needs !== "call") return call.open.has(needs) ? undefined : call.endedBy.get(needs);
+  return call.open.size === 0 ? call.last : undefined;
+}
+
+/** Ends the halves of the client's `call` that the server's frame in the `expect` of `body` ends. */
+function endCall(body: Step, call: Stream | undefined): void {
   const ending = ENDINGS.get(body.type as number);
-  if (open === undefined || ending === undefined || open.phase === "done") return;
-  if (ending.shapes !== undefined && (open.shape === undefined || !ending.shapes.includes(open.shape))) return;
-  open.phase = "done";
-  open.after = ending.name;
+  if (call === undefined || ending === undefined) return;
+  if (ending.shapes !== undefined && (call.shape === undefined || !ending.shapes.includes(call.shape))) return;
+  end(call, ending.ends, ending.name);
 }
 
 function shapeOf(header: Diag): bigint | undefined {

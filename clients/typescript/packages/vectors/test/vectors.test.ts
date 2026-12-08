@@ -113,6 +113,22 @@ const SEND_CASES: [string, Json[], number[]][] = [
     [2, 5, 8, 11, 14],
   ],
   ["a CREDIT or CANCEL send after a bidi callee's END", [call(2, 3), expectFrame(2, 18), credit(2), cancel(2)], []],
+  [
+    "a CREDIT or CANCEL send once both ENDs of a bidi stream are in, in either order",
+    [
+      call(2, 3),
+      end(2),
+      expectFrame(2, 18),
+      cancel(2),
+      call(4, 3),
+      item(4),
+      expectFrame(4, 18),
+      end(4),
+      credit(4),
+      cancel(4),
+    ],
+    [3, 8, 9],
+  ],
   ["a frame a client does not send on the stream", [call(2, 0), send(2, 19), expectCall(1), send(1, 21)], [1, 3]],
   [
     "a server-stream send before its CALL",

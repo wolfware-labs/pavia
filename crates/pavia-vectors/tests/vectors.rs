@@ -875,21 +875,31 @@ fn handler_problems(case: &Json) -> Vec<String> {
   problems
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Phase {
-  Open,
-  Ended,
-  Done,
+/// The two halves of a call: the client's request items, open on a client or bidirectional stream until its
+/// END, and the server's answer, open until its END, RESULT or ERROR. The call is done when both have ended.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Half {
+  Client,
+  Server,
 }
 
-/// A frame a client sends on an open stream: the CALL shapes (header key 5) that allow it, the phases of the
-/// stream it may follow, the phase it moves the stream to, and whether it goes only once.
+/// What a client send needs still open: its client half, or the call (either half).
+#[derive(Clone, Copy)]
+enum Needs {
+  Half(Half),
+  Call,
+}
+
+const BOTH: &[Half] = &[Half::Client, Half::Server];
+
+/// A frame a client sends on an open stream: the CALL shapes (header key 5) that allow it, what must still be
+/// open for it, the halves it ends, and whether it goes only once.
 struct Send {
   name: &'static str,
   opener: &'static str,
   shapes: Option<&'static [u64]>,
-  from: &'static [Phase],
-  to: Option<Phase>,
+  needs: Needs,
+  ends: &'static [Half],
   once: bool,
 }
 
@@ -899,7 +909,7 @@ const UPLOAD_CALL: &str = "client-stream or bidi CALL send";
 const DOWNLOAD_CALL: &str = "server-stream or bidi CALL send";
 
 /// The frames a client sends on its own (even) stream after its CALL; the TypeScript suite holds the same
-/// table.
+/// tables.
 const CLIENT_SENDS: [(u64, Send); 4] = [
   (
     17,
@@ -907,8 +917,8 @@ const CLIENT_SENDS: [(u64, Send); 4] = [
       name: "an ITEM",
       opener: UPLOAD_CALL,
       shapes: Some(UPLOADS),
-      from: &[Phase::Open],
-      to: None,
+      needs: Needs::Half(Half::Client),
+      ends: &[],
       once: false,
     },
   ),
@@ -918,8 +928,8 @@ const CLIENT_SENDS: [(u64, Send); 4] = [
       name: "an END",
       opener: UPLOAD_CALL,
       shapes: Some(UPLOADS),
-      from: &[Phase::Open],
-      to: Some(Phase::Ended),
+      needs: Needs::Half(Half::Client),
+      ends: &[Half::Client],
       once: true,
     },
   ),
@@ -929,8 +939,8 @@ const CLIENT_SENDS: [(u64, Send); 4] = [
       name: "a CANCEL",
       opener: "CALL send",
       shapes: None,
-      from: &[Phase::Open, Phase::Ended],
-      to: Some(Phase::Done),
+      needs: Needs::Call,
+      ends: BOTH,
       once: true,
     },
   ),
@@ -940,8 +950,8 @@ const CLIENT_SENDS: [(u64, Send); 4] = [
       name: "a CREDIT",
       opener: DOWNLOAD_CALL,
       shapes: Some(DOWNLOADS),
-      from: &[Phase::Open, Phase::Ended],
-      to: None,
+      needs: Needs::Call,
+      ends: &[],
       once: false,
     },
   ),
@@ -955,8 +965,8 @@ const ANSWERS: [(u64, Send); 2] = [
       name: "a RESULT",
       opener: "CALL expected on it",
       shapes: None,
-      from: &[Phase::Open],
-      to: Some(Phase::Done),
+      needs: Needs::Call,
+      ends: BOTH,
       once: true,
     },
   ),
@@ -966,40 +976,92 @@ const ANSWERS: [(u64, Send); 2] = [
       name: "an ERROR",
       opener: "CALL expected on it",
       shapes: None,
-      from: &[Phase::Open],
-      to: Some(Phase::Done),
+      needs: Needs::Call,
+      ends: BOTH,
       once: true,
     },
   ),
 ];
 
-/// The server's frames that end a client's call on its stream, each with the CALL shapes it ends (all when
-/// none are named): after them the client sends nothing more there. A bidi callee's END leaves CREDIT open.
-const ENDINGS: [(u64, &str, Option<&[u64]>); 3] = [
-  (19, "the server's RESULT", None),
-  (20, "the server's ERROR", None),
-  (18, "the server's END", Some(&[1])),
-];
-
-/// Moves the client's call `open` to done when the `expect` of `body` is the server's frame that ends it.
-fn end_call(body: &Json, open: Option<&mut Stream>) {
-  let kind = uint(&body["type"]);
-  let Some((_, name, shapes)) = ENDINGS.iter().find(|(code, ..)| Some(*code) == kind) else {
-    return;
-  };
-  let Some(open) = open.filter(|open| open.phase != Phase::Done) else {
-    return;
-  };
-  if shapes.is_none_or(|shapes| open.shape.is_some_and(|shape| shapes.contains(&shape))) {
-    open.phase = Phase::Done;
-    open.after = (*name).to_owned();
-  }
+/// A server frame that ends halves of a client's call: its name, the CALL shapes it does so on, and the halves.
+struct Ending {
+  name: &'static str,
+  shapes: Option<&'static [u64]>,
+  ends: &'static [Half],
 }
 
+/// The server's frames on a client's stream that end halves of its call, each with the CALL shapes it does so
+/// on (all when none are named): RESULT answers a unary call or a client stream, END a server or bidirectional
+/// stream, and ERROR any call.
+const ENDINGS: [(u64, Ending); 3] = [
+  (
+    19,
+    Ending {
+      name: "the server's RESULT",
+      shapes: Some(&[0, 2]),
+      ends: BOTH,
+    },
+  ),
+  (
+    20,
+    Ending {
+      name: "the server's ERROR",
+      shapes: None,
+      ends: BOTH,
+    },
+  ),
+  (
+    18,
+    Ending {
+      name: "the server's END",
+      shapes: Some(DOWNLOADS),
+      ends: &[Half::Server],
+    },
+  ),
+];
+
+/// A call on a stream: its shape, the halves still open, what ended each half, and what ended one last.
 struct Stream {
   shape: Option<u64>,
-  phase: Phase,
-  after: String,
+  open: HashSet<Half>,
+  ended_by: HashMap<Half, String>,
+  last: String,
+}
+
+impl Stream {
+  /// A call opened with `shape`: a client half only when the client sends items on it.
+  fn opened(shape: Option<u64>) -> Self {
+    let halves: &[Half] = if shape.is_some_and(|shape| UPLOADS.contains(&shape)) {
+      BOTH
+    } else {
+      &[Half::Server]
+    };
+    Self {
+      shape,
+      open: halves.iter().copied().collect(),
+      ended_by: HashMap::new(),
+      last: String::new(),
+    }
+  }
+
+  /// Ends the `halves` of this call still open, by `what`.
+  fn end(&mut self, halves: &[Half], what: &str) {
+    for half in halves {
+      if self.open.remove(half) {
+        self.ended_by.insert(*half, what.to_owned());
+        self.last = what.to_owned();
+      }
+    }
+  }
+
+  /// What ended what a send `needs`, if it has ended: its client half, or the whole call.
+  fn ended_for(&self, needs: Needs) -> Option<&str> {
+    match needs {
+      Needs::Half(half) if !self.open.contains(&half) => self.ended_by.get(&half).map(String::as_str),
+      Needs::Call if self.open.is_empty() => Some(&self.last),
+      _ => None,
+    }
+  }
 }
 
 struct Transport {
@@ -1020,12 +1082,14 @@ impl Transport {
 
 /// The client script `steps` that break the client's send rule, per stream of a transport, each with the rule
 /// it breaks: a `send` of CALL opens the next even stream, 2 and then 2 above the last, as the client numbers
-/// them (spec 6.1 asks only for rising even IDs); then come ITEMs and at most one END on a client or
-/// bidirectional stream, and CREDIT on a server or bidirectional stream (spec 6.4, 8.3); CANCEL may follow END.
-/// Nothing follows CANCEL, nor an `expect` of the server's RESULT or ERROR, or of its END on a server stream.
-/// An `expect` of CALL opens a server stream only above every server stream before it, and the client answers
-/// it with one RESULT or ERROR. A CALL, END, CANCEL, RESULT or ERROR with `repeat` above 1 is sent twice.
-/// `close_transport` ends the calls still open and starts the numbering again.
+/// them (spec 6.1 asks only for rising even IDs). Each call has a server half and, on a client or
+/// bidirectional stream, a client half: ITEMs and at most one END go while the client half is open, and END
+/// ends it (spec 8.3); the server's END ends the server half of a server or bidirectional stream, and its
+/// RESULT or ERROR, or the client's CANCEL, ends both. CREDIT (on a server or bidirectional stream, spec 6.4)
+/// and CANCEL go while either half is open. An `expect` of CALL opens a server stream only above every server
+/// stream before it, and the client answers it with one RESULT or ERROR. A CALL, END, CANCEL, RESULT or ERROR
+/// with `repeat` above 1 is sent twice. `close_transport` ends the calls still open and starts the numbering
+/// again.
 fn send_problems(steps: &[Json]) -> Vec<(usize, String)> {
   let mut transport = Transport::new();
   let mut problems = Vec::new();
@@ -1043,14 +1107,7 @@ fn send_problems(steps: &[Json]) -> Vec<(usize, String)> {
     let call = uint(&body["type"]) == Some(16);
     if verb == "expect" && call && !stream.is_multiple_of(2) && stream > transport.highest_server {
       transport.highest_server = stream;
-      transport.streams.insert(
-        stream,
-        Stream {
-          shape: None,
-          phase: Phase::Open,
-          after: String::new(),
-        },
-      );
+      transport.streams.insert(stream, Stream::opened(None));
     }
     if verb == "expect" && stream.is_multiple_of(2) {
       end_call(body, transport.streams.get_mut(&stream));
@@ -1064,7 +1121,7 @@ fn send_problems(steps: &[Json]) -> Vec<(usize, String)> {
   problems
 }
 
-/// Why the `send` of `body` on `stream` breaks the send rule, if it does; moves the stream on as it allows.
+/// Why the `send` of `body` on `stream` breaks the send rule, if it does; ends the halves it ends.
 fn judge(body: &Json, stream: u64, transport: &mut Transport) -> Option<String> {
   let repeated = body.get("repeat").is_some_and(|times| uint(times) != Some(1));
   let kind = uint(&body["type"]);
@@ -1080,15 +1137,9 @@ fn judge(body: &Json, stream: u64, transport: &mut Transport) -> Option<String> 
       .get("header")
       .and_then(Json::as_str)
       .and_then(|text| diag::parse(text).ok());
-    let shape = header.as_ref().and_then(shape_of);
-    transport.streams.insert(
-      stream,
-      Stream {
-        shape,
-        phase: Phase::Open,
-        after: "a CALL send".to_owned(),
-      },
-    );
+    transport
+      .streams
+      .insert(stream, Stream::opened(header.as_ref().and_then(shape_of)));
     return repeated.then(|| format!("a CALL send on stream {stream} is repeated: the client sends it once"));
   }
   let table: &[(u64, Send)] = if stream.is_multiple_of(2) { &CLIENT_SENDS } else { &ANSWERS };
@@ -1097,22 +1148,36 @@ fn judge(body: &Json, stream: u64, transport: &mut Transport) -> Option<String> 
     return Some(format!("a client sends no frame type {kind} on stream {stream}"));
   };
   let place = format!("{} send on stream {stream}", send.name);
-  let open = transport.streams.get_mut(&stream).filter(|open| {
+  let call = transport.streams.get_mut(&stream).filter(|call| {
     send
       .shapes
-      .is_none_or(|shapes| open.shape.is_some_and(|shape| shapes.contains(&shape)))
+      .is_none_or(|shapes| call.shape.is_some_and(|shape| shapes.contains(&shape)))
   });
-  let Some(open) = open else {
+  let Some(call) = call else {
     return Some(format!("{place} follows no {}", send.opener));
   };
-  if !send.from.contains(&open.phase) {
-    return Some(format!("{place} comes after {}", open.after));
+  if let Some(closed) = call.ended_for(send.needs) {
+    return Some(format!("{place} comes after {closed}"));
   }
-  if let Some(to) = send.to {
-    open.phase = to;
-    open.after = format!("{} send", send.name);
-  }
+  call.end(send.ends, &format!("{} send", send.name));
   (send.once && repeated).then(|| format!("{place} is repeated: the client sends it once"))
+}
+
+/// Ends the halves of the client's `call` that the server's frame in the `expect` of `body` ends.
+fn end_call(body: &Json, call: Option<&mut Stream>) {
+  let kind = uint(&body["type"]);
+  let Some((_, ending)) = ENDINGS.iter().find(|(code, _)| Some(*code) == kind) else {
+    return;
+  };
+  let Some(call) = call else {
+    return;
+  };
+  if ending
+    .shapes
+    .is_none_or(|shapes| call.shape.is_some_and(|shape| shapes.contains(&shape)))
+  {
+    call.end(ending.ends, ending.name);
+  }
 }
 
 /// `value` as an unsigned integer, an integral float included: JSON does not tell `2.0` from `2`, and the
@@ -1293,6 +1358,22 @@ fn send_cases() -> Vec<(&'static str, Vec<Json>, Vec<usize>)> {
       "a CREDIT or CANCEL send after a bidi callee's END",
       vec![call_send(2, 3), expect(2, 18), credit(2), cancel(2)],
       vec![],
+    ),
+    (
+      "a CREDIT or CANCEL send once both ENDs of a bidi stream are in, in either order",
+      vec![
+        call_send(2, 3),
+        end(2),
+        expect(2, 18),
+        cancel(2),
+        call_send(4, 3),
+        item(4),
+        expect(4, 18),
+        end(4),
+        credit(4),
+        cancel(4),
+      ],
+      vec![3, 8, 9],
     ),
     (
       "a frame a client does not send on the stream",
