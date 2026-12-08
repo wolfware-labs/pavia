@@ -3,9 +3,136 @@ import { decode, encode, same } from "../src/cbor.js";
 import { type Diag, hexToBytes, parse, patternCount, refs } from "../src/diag.js";
 import { files } from "../src/files.js";
 import { render } from "../src/json.js";
-import { repeatedSends, strayCredits, strayItems, straySends } from "../src/scripts.js";
+import { sendProblems } from "../src/scripts.js";
 
 type Json = Record<string, unknown>;
+
+const send = (stream: number, type: number) => ({ send: { stream, type } });
+const repeat = (step: { send: Json }, times: number) => ({ send: { ...step.send, repeat: times } });
+const call = (stream: number, shape: number) => ({ send: { stream, type: 16, header: `{2: "a/b", 5: ${shape}}` } });
+const expectCall = (stream: number) => ({ expect: { stream, type: 16 } });
+const item = (stream: number) => send(stream, 17);
+const end = (stream: number) => send(stream, 18);
+const cancel = (stream: number) => send(stream, 21);
+const credit = (stream: number) => send(stream, 22);
+const close = { close_transport: {} };
+
+/**
+ * The client-script cases of the send rule, each with the indexes of the steps it refuses; the Rust suite holds
+ * the same list.
+ */
+const SEND_CASES: [string, Json[], number[]][] = [
+  [
+    "a CREDIT send without a server-stream or bidi CALL before it",
+    [credit(2), call(2, 0), credit(2), call(4, 1), credit(4), credit(6), close, credit(2)],
+    [0, 2, 5, 7],
+  ],
+  ["a CREDIT send on a bidi stream but not on a client stream", [call(2, 3), credit(2), call(4, 2), credit(4)], [3]],
+  [
+    "an ITEM or END send without a client-stream or bidi CALL before it",
+    [
+      item(2),
+      end(2),
+      call(2, 0),
+      item(2),
+      call(4, 1),
+      end(4),
+      call(6, 2),
+      item(6),
+      end(6),
+      call(8, 3),
+      item(8),
+      end(8),
+      item(10),
+      close,
+      item(6),
+      end(8),
+    ],
+    [0, 1, 3, 5, 12, 14, 15],
+  ],
+  [
+    "a CALL, END or CANCEL send with repeat above 1",
+    [
+      repeat(call(2, 3), 2),
+      repeat(item(2), 2),
+      repeat(credit(2), 2),
+      repeat(end(2), 2),
+      repeat(cancel(2), 2),
+      repeat(call(4, 2), 1),
+      repeat(end(4), 1),
+      repeat(cancel(4), 1),
+      { expect: { stream: 6, type: 18, repeat: 2 } },
+    ],
+    [0, 3, 4],
+  ],
+  [
+    "a second END or CANCEL send on one stream of the transport",
+    [
+      call(2, 2),
+      end(2),
+      end(2),
+      cancel(2),
+      cancel(2),
+      call(4, 3),
+      end(4),
+      cancel(4),
+      { expect: { stream: 6, type: 18 } },
+      close,
+      call(2, 2),
+      end(2),
+      cancel(2),
+    ],
+    [2, 4],
+  ],
+  ["a send after the CANCEL on its stream", [call(2, 3), cancel(2), end(2), item(2), credit(2)], [2, 3, 4]],
+  [
+    "a CALL send on a stream other than the next client stream of the transport",
+    [call(2, 0), call(2, 0), call(6, 0), call(4, 0), close, call(2, 0), call(4, 0), call(3, 0)],
+    [1, 2, 7],
+  ],
+  ["a frame a client does not send on the stream", [call(2, 0), send(2, 19), expectCall(1), send(1, 21)], [1, 3]],
+  [
+    "a server-stream send before its CALL",
+    [send(0, 1), send(1, 19), expectCall(1), send(1, 19), send(3, 20), close],
+    [1, 4],
+  ],
+  [
+    "an answer sent more than once through repeat",
+    [expectCall(1), repeat(send(1, 19), 2), expectCall(3), repeat(send(3, 20), 1)],
+    [1],
+  ],
+  [
+    "a second answer on a server stream",
+    [expectCall(1), send(1, 19), send(1, 20), expectCall(3), send(3, 20), send(3, 19)],
+    [2, 5],
+  ],
+  [
+    "an answer to a CALL on a used or lower server stream or of an earlier transport",
+    [
+      expectCall(3),
+      send(3, 19),
+      expectCall(3),
+      send(3, 19),
+      expectCall(1),
+      send(1, 19),
+      close,
+      expectCall(1),
+      send(1, 20),
+      expectCall(3),
+      close,
+      send(3, 19),
+    ],
+    [3, 5, 11],
+  ],
+  [
+    "integral floats read as integers",
+    JSON.parse(
+      '[{"send": {"stream": 2.0, "type": 16.0, "header": "{2: \\"a/b\\", 5: 2}", "repeat": 1.0}},' +
+        ' {"send": {"stream": 2.0, "type": 18.0, "repeat": 1.0}}]',
+    ) as Json[],
+    [],
+  ],
+];
 type Case = { ctx: string; c: Json; types: Record<string, string | Json>; client: boolean };
 
 function cases(kind: string): Case[] {
@@ -731,143 +858,10 @@ describe("scripts", () => {
     expect(handlerProblems(c)).toEqual(["handler chat is not a service/method path", "chat/confirm returns a pattern"]);
   });
 
-  it("refuse an answer sent more than once through repeat", () => {
-    const steps = [
-      { expect: { stream: 1, type: 16 } },
-      { send: { stream: 1, type: 19, repeat: 2 } },
-      { expect: { stream: 3, type: 16 } },
-      { send: { stream: 3, type: 20, repeat: 1 } },
-    ];
-    expect(straySends(steps)).toEqual([1]);
-  });
-
-  it("refuse a send on a server stream before its CALL", () => {
-    const steps = [
-      { send: { stream: 0, type: 1 } },
-      { send: { stream: 1, type: 19 } },
-      { expect: { stream: 1, type: 16 } },
-      { send: { stream: 1, type: 19 } },
-      { send: { stream: 3, type: 20 } },
-      { close_transport: {} },
-    ];
-    expect(straySends(steps)).toEqual([1, 4]);
-  });
-
-  it("refuse a second answer on a server stream", () => {
-    const steps = [
-      { expect: { stream: 1, type: 16 } },
-      { send: { stream: 1, type: 19 } },
-      { send: { stream: 1, type: 20 } },
-      { expect: { stream: 3, type: 16 } },
-      { send: { stream: 3, type: 20 } },
-      { send: { stream: 3, type: 19 } },
-    ];
-    expect(straySends(steps)).toEqual([2, 5]);
-  });
-
-  it("refuse an answer to a CALL on a used or lower server stream or of an earlier transport", () => {
-    const steps = [
-      { expect: { stream: 3, type: 16 } },
-      { send: { stream: 3, type: 19 } },
-      { expect: { stream: 3, type: 16 } },
-      { send: { stream: 3, type: 19 } },
-      { expect: { stream: 1, type: 16 } },
-      { send: { stream: 1, type: 19 } },
-      { close_transport: {} },
-      { expect: { stream: 1, type: 16 } },
-      { send: { stream: 1, type: 20 } },
-      { expect: { stream: 3, type: 16 } },
-      { close_transport: {} },
-      { send: { stream: 3, type: 19 } },
-    ];
-    expect(straySends(steps)).toEqual([3, 5, 11]);
-  });
-
-  it("refuse a CREDIT send on a stream with no server-stream CALL sent before it on the transport", () => {
-    const stream = (shape: number) => ({ send: { stream: 2, type: 16, header: `{2: "a/b", 5: ${shape}}` } });
-    const credit = { send: { stream: 2, type: 22, header: "{25: 1}" } };
-    const steps = [
-      credit,
-      stream(0),
-      credit,
-      stream(1),
-      credit,
-      { send: { stream: 4, type: 22, header: "{25: 1}" } },
-      { close_transport: {} },
-      credit,
-    ];
-    expect(strayCredits(steps)).toEqual([0, 2, 5, 7]);
-  });
-
-  it("take a CREDIT send on a bidirectional stream but not on a client stream", () => {
-    const call = (stream: number, shape: number) => ({
-      send: { stream, type: 16, header: `{2: "a/b", 5: ${shape}}` },
-    });
-    const credit = (stream: number) => ({ send: { stream, type: 22, header: "{25: 1}" } });
-    const steps = [call(2, 3), credit(2), call(4, 2), credit(4)];
-    expect(strayCredits(steps)).toEqual([3]);
-  });
-
-  it("refuse an ITEM or END send on a stream with no client-stream or bidi CALL before it on the transport", () => {
-    const call = (stream: number, shape: number) => ({
-      send: { stream, type: 16, header: `{2: "a/b", 5: ${shape}}` },
-    });
-    const item = (stream: number) => ({ send: { stream, type: 17, data: "1" } });
-    const end = (stream: number) => ({ send: { stream, type: 18 } });
-    const steps = [
-      item(2),
-      end(2),
-      call(2, 0),
-      item(2),
-      call(4, 1),
-      end(4),
-      call(6, 2),
-      item(6),
-      end(6),
-      call(8, 3),
-      item(8),
-      end(8),
-      item(10),
-      { close_transport: {} },
-      item(6),
-      end(8),
-    ];
-    expect(strayItems(steps)).toEqual([0, 1, 3, 5, 12, 14, 15]);
-  });
-
-  it("refuse a CALL, END or CANCEL send repeated", () => {
-    const send = (stream: number, type: number, repeat: number) => ({ send: { stream, type, repeat } });
-    const steps = [
-      send(2, 16, 2),
-      send(4, 18, 2),
-      send(6, 21, 2),
-      send(8, 16, 1),
-      send(10, 18, 1),
-      send(12, 21, 1),
-      send(14, 17, 2),
-      send(16, 22, 2),
-      { send: { stream: 18, type: 18 } },
-      { expect: { stream: 20, type: 18, repeat: 2 } },
-    ];
-    expect(repeatedSends(steps)).toEqual([0, 1, 2]);
-  });
-
-  it("refuse a second END or CANCEL send on one stream of the transport", () => {
-    const send = (stream: number, type: number) => ({ send: { stream, type } });
-    const steps = [
-      send(2, 18),
-      send(2, 18),
-      send(2, 21),
-      send(2, 21),
-      send(4, 18),
-      send(4, 21),
-      { expect: { stream: 6, type: 18 } },
-      send(6, 18),
-      { close_transport: {} },
-      send(2, 18),
-      send(2, 21),
-    ];
-    expect(repeatedSends(steps)).toEqual([1, 3]);
+  it("refuse each send case at its steps", () => {
+    for (const [name, steps, refused] of SEND_CASES) {
+      expect(sendProblems(steps).map(({ step }) => step), name).toEqual(refused);
+    }
   });
 
   it("include client scripts", () => {
@@ -882,14 +876,6 @@ describe("scripts", () => {
       if (client) expect(hello?.type, `${ctx}: the first step is a send of HELLO`).toBe(1);
       expect(misplacedClientKeys(c, client), `${ctx}: these belong to client scripts`).toEqual([]);
       expect(handlerProblems(c), `${ctx}: handlers`).toEqual([]);
-      const rule = "a send on a server stream answers a CALL expected before it";
-      if (client) expect(straySends(steps), `${ctx}: ${rule}`).toEqual([]);
-      const credits = "a CREDIT send follows a server-stream CALL send on its stream";
-      if (client) expect(strayCredits(steps), `${ctx}: ${credits}`).toEqual([]);
-      const items = "an ITEM or END send follows a client-stream or bidi CALL send on its stream";
-      if (client) expect(strayItems(steps), `${ctx}: ${items}`).toEqual([]);
-      const repeated = "a CALL, END or CANCEL send is repeated: the client sends it once";
-      if (client) expect(repeatedSends(steps), `${ctx}: ${repeated}`).toEqual([]);
       steps.forEach((step, i) => {
         const [verb, body] = Object.entries(step)[0] as [string, Json];
         if (verb !== "send" && verb !== "expect") return;
@@ -909,6 +895,7 @@ describe("scripts", () => {
         }
         if (body.capture) Object.keys(body.capture as Json).forEach((k) => captured.add(k));
       });
+      if (client) expect(sendProblems(steps), `${ctx}: the client's send rule`).toEqual([]);
       if (ctx.includes("abuse")) expect(Object.keys(steps.at(-1) ?? {})).toEqual(["expect_close"]);
     });
   }

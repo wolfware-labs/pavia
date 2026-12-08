@@ -1,6 +1,6 @@
 import { decode, encode, same } from "@pavia/vectors/cbor";
 import { type Diag, hexToBytes, parse, patternCount, refs } from "@pavia/vectors/diag";
-import { repeatedSends, strayCredits, strayItems, straySends } from "@pavia/vectors/scripts";
+import { sendProblems } from "@pavia/vectors/scripts";
 import { vi } from "vitest";
 import {
   type BidiStreamSignature,
@@ -33,11 +33,6 @@ const SEND_WITHIN = 5000;
 const CONCRETE_SENDS = new Map<number, string>([
   [CALL, "a CALL send"],
   [ITEM, "an ITEM send"],
-]);
-const ONCE_SENDS = new Map<number, string>([
-  [CALL, "a CALL send"],
-  [END, "an END send"],
-  [CANCEL, "a CANCEL send"],
 ]);
 const ABNORMAL_CLOSURE = 1006;
 const ENDED = "the transport is already closed";
@@ -211,7 +206,7 @@ export async function runClientScript(c: Json, hooks: RunHooks = {}): Promise<Ru
   if (hello?.verb !== "send" || hello.frame.type !== HELLO) {
     throw new Error(`${id}: the first step is not a send of HELLO`);
   }
-  refuseUnansweredSends(c["steps"] as Json[], id);
+  refuseStraySends(c["steps"] as Json[], id);
   const handled: HandlerEvent[] = [];
   const handlers = handlersOf(c["handlers"] as Json | undefined, handled, id);
   const server = new ScriptServer();
@@ -290,36 +285,10 @@ function itemsOf(steps: readonly Step[], id: string): Map<FrameSpec, Items> {
   return found;
 }
 
-/**
- * Throws at the first `send` of the script that {@link straySends}, {@link strayCredits}, {@link strayItems} or
- * {@link repeatedSends} refuses.
- */
-function refuseUnansweredSends(steps: readonly Json[], id: string): void {
-  const streamOf = (index: number) => String((Object.values(steps[index] as Json)[0] as Json)["stream"]);
-  const [stray] = straySends(steps);
-  if (stray !== undefined) {
-    const stream = streamOf(stray);
-    throw new Error(`${id}: step ${stray + 1}: a send on server stream ${stream} answers a CALL expected before it`);
-  }
-  const [item] = strayItems(steps);
-  if (item !== undefined) {
-    const stream = streamOf(item);
-    throw new Error(
-      `${id}: step ${item + 1}: an ITEM or END send follows a client-stream or bidi CALL send on stream ${stream}`,
-    );
-  }
-  const [credit] = strayCredits(steps);
-  if (credit !== undefined) {
-    const stream = streamOf(credit);
-    throw new Error(
-      `${id}: step ${credit + 1}: a CREDIT send follows a server-stream or bidi CALL send on stream ${stream}`,
-    );
-  }
-  const [repeated] = repeatedSends(steps);
-  if (repeated === undefined) return;
-  const body = Object.values(steps[repeated] as Json)[0] as Json;
-  const send = `${ONCE_SENDS.get(body["type"] as number)} on stream ${streamOf(repeated)}`;
-  throw new Error(`${id}: step ${repeated + 1}: ${send} is repeated: the client sends it once`);
+/** Throws at the first `send` of the script that {@link sendProblems} refuses. */
+function refuseStraySends(steps: readonly Json[], id: string): void {
+  const [first] = sendProblems(steps);
+  if (first !== undefined) throw new Error(`${id}: step ${first.step + 1}: ${first.problem}`);
 }
 
 type ScriptOptions = "discloseInternalErrors" | "maxPendingNotifications" | "maxPendingNotifyBytes";

@@ -1,6 +1,6 @@
 //! Checks every file under `vectors/` against an independent CBOR implementation (`ciborium`).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use ciborium::Value;
 use pavia_vectors::diag::{self, Diag};
@@ -788,7 +788,7 @@ fn scripts_parse_and_captures_resolve() {
     if concrete == "expect" {
       let hello = steps.first().and_then(|step| step.get("send"));
       assert!(
-        hello.is_some_and(|send| send["type"] == 1),
+        hello.is_some_and(|send| uint(&send["type"]) == Some(1)),
         "{ctx}: the first step is a send of HELLO"
       );
     }
@@ -796,34 +796,12 @@ fn scripts_parse_and_captures_resolve() {
     assert!(misplaced.is_empty(), "{ctx}: {misplaced:?} belong to client scripts");
     let problems = handler_problems(&case);
     assert!(problems.is_empty(), "{ctx}: {problems:?}");
-    if concrete == "expect" {
-      let stray = stray_server_sends(steps);
-      assert!(
-        stray.is_empty(),
-        "{ctx} steps {stray:?}: a send on a server stream answers a CALL expected before it"
-      );
-      let credits = stray_credits(steps);
-      assert!(
-        credits.is_empty(),
-        "{ctx} steps {credits:?}: a CREDIT send follows a server-stream CALL send on its stream"
-      );
-      let items = stray_items(steps);
-      assert!(
-        items.is_empty(),
-        "{ctx} steps {items:?}: an ITEM or END send follows a client-stream or bidi CALL send on its stream"
-      );
-      let repeated = repeated_sends(steps);
-      assert!(
-        repeated.is_empty(),
-        "{ctx} steps {repeated:?}: a CALL, END or CANCEL send is repeated: the client sends it once"
-      );
-    }
     for (i, step) in steps.iter().enumerate() {
       let (verb, body) = step.as_object().and_then(|o| o.iter().next()).expect("one verb");
       if verb != "send" && verb != "expect" {
         continue;
       }
-      assert!(body["stream"].is_u64(), "{ctx} step {i}: {verb} names its stream");
+      assert!(uint(&body["stream"]).is_some(), "{ctx} step {i}: {verb} names its stream");
       if concrete == "expect" {
         assert!(
           body.get("capture").is_none(),
@@ -842,7 +820,7 @@ fn scripts_parse_and_captures_resolve() {
             "{ctx} step {i}: {verb} may use $name but not * or ..."
           );
         }
-        if concrete == "expect" && verb == "send" && matches!(body["type"].as_u64(), Some(16 | 17)) {
+        if concrete == "expect" && verb == "send" && matches!(uint(&body["type"]), Some(16 | 17)) {
           assert_eq!(count_patterns(&d), 0, "{ctx} step {i}: a CALL or ITEM send is concrete");
         }
         if concrete == "expect" {
@@ -855,6 +833,10 @@ fn scripts_parse_and_captures_resolve() {
       if let Some(capture) = body["capture"].as_object() {
         captured.extend(capture.keys().cloned());
       }
+    }
+    if concrete == "expect" {
+      let problems = send_problems(steps);
+      assert!(problems.is_empty(), "{ctx}: the client's send rule: {problems:?}");
     }
     if ctx.contains("abuse") {
       let last = steps.last().and_then(|s| s.as_object()).expect("steps");
@@ -893,117 +875,231 @@ fn handler_problems(case: &Json) -> Vec<String> {
   problems
 }
 
-/// The indexes of the client script `steps` that send on a server stream without answering, with
-/// one RESULT or ERROR sent once (no `repeat` above 1), a CALL expected on that stream before them
-/// and not answered yet. A CALL opens a stream only above every server stream before it on the
-/// transport (spec 6.1); stream numbering starts again after `close_transport`, which also ends the
-/// calls still open.
-fn stray_server_sends(steps: &[Json]) -> Vec<usize> {
-  let mut called: HashSet<u64> = HashSet::new();
-  let mut highest = 0;
-  let mut stray = Vec::new();
+#[derive(Clone, Copy, PartialEq)]
+enum Phase {
+  Open,
+  Ended,
+  Done,
+}
+
+/// A frame a client sends on an open stream: the CALL shapes (header key 5) that allow it, the phases of the
+/// stream it may follow, the phase it moves the stream to, and whether it goes only once.
+struct Send {
+  name: &'static str,
+  opener: &'static str,
+  shapes: Option<&'static [u64]>,
+  from: &'static [Phase],
+  to: Option<Phase>,
+  once: bool,
+}
+
+const UPLOADS: &[u64] = &[2, 3];
+const DOWNLOADS: &[u64] = &[1, 3];
+const UPLOAD_CALL: &str = "client-stream or bidi CALL send";
+const DOWNLOAD_CALL: &str = "server-stream or bidi CALL send";
+
+/// The frames a client sends on its own (even) stream after its CALL; the TypeScript suite holds the same
+/// table.
+const CLIENT_SENDS: [(u64, Send); 4] = [
+  (
+    17,
+    Send {
+      name: "an ITEM",
+      opener: UPLOAD_CALL,
+      shapes: Some(UPLOADS),
+      from: &[Phase::Open],
+      to: None,
+      once: false,
+    },
+  ),
+  (
+    18,
+    Send {
+      name: "an END",
+      opener: UPLOAD_CALL,
+      shapes: Some(UPLOADS),
+      from: &[Phase::Open],
+      to: Some(Phase::Ended),
+      once: true,
+    },
+  ),
+  (
+    21,
+    Send {
+      name: "a CANCEL",
+      opener: "CALL send",
+      shapes: None,
+      from: &[Phase::Open, Phase::Ended],
+      to: Some(Phase::Done),
+      once: true,
+    },
+  ),
+  (
+    22,
+    Send {
+      name: "a CREDIT",
+      opener: DOWNLOAD_CALL,
+      shapes: Some(DOWNLOADS),
+      from: &[Phase::Open, Phase::Ended],
+      to: None,
+      once: false,
+    },
+  ),
+];
+
+/// The frames a client sends on a server (odd) stream after the server's CALL.
+const ANSWERS: [(u64, Send); 2] = [
+  (
+    19,
+    Send {
+      name: "a RESULT",
+      opener: "CALL expected on it",
+      shapes: None,
+      from: &[Phase::Open],
+      to: Some(Phase::Done),
+      once: true,
+    },
+  ),
+  (
+    20,
+    Send {
+      name: "an ERROR",
+      opener: "CALL expected on it",
+      shapes: None,
+      from: &[Phase::Open],
+      to: Some(Phase::Done),
+      once: true,
+    },
+  ),
+];
+
+struct Stream {
+  shape: Option<u64>,
+  phase: Phase,
+  after: &'static str,
+}
+
+struct Transport {
+  streams: HashMap<u64, Stream>,
+  next_call: u64,
+  highest_server: u64,
+}
+
+impl Transport {
+  fn new() -> Self {
+    Self {
+      streams: HashMap::new(),
+      next_call: 2,
+      highest_server: 0,
+    }
+  }
+}
+
+/// The client script `steps` that break the client's send rule, per stream of a transport, each with the rule
+/// it breaks: a `send` of CALL opens the next even stream, from 2 (spec 6.1); then come ITEMs and at most one
+/// END on a client or bidirectional stream, and CREDIT on a server or bidirectional stream (spec 6.4, 8.3);
+/// CANCEL may follow END, and nothing follows CANCEL. An `expect` of CALL opens a server stream only above
+/// every server stream before it, and the client answers it with one RESULT or ERROR. A CALL, END, CANCEL,
+/// RESULT or ERROR with `repeat` above 1 is sent twice. `close_transport` ends the calls still open and starts
+/// the numbering again.
+fn send_problems(steps: &[Json]) -> Vec<(usize, String)> {
+  let mut transport = Transport::new();
+  let mut problems = Vec::new();
   for (i, step) in steps.iter().enumerate() {
     let Some((verb, body)) = step.as_object().and_then(|o| o.iter().next()) else {
       continue;
     };
     if verb == "close_transport" {
-      called.clear();
-      highest = 0;
+      transport = Transport::new();
       continue;
     }
-    let Some(stream) = body.get("stream").and_then(Json::as_u64).filter(|stream| stream % 2 == 1) else {
+    let Some(stream) = uint(&body["stream"]).filter(|&stream| stream != 0) else {
       continue;
     };
-    if verb == "expect" && body["type"] == 16 && stream > highest {
-      highest = stream;
-      called.insert(stream);
+    let call = uint(&body["type"]) == Some(16);
+    if verb == "expect" && call && !stream.is_multiple_of(2) && stream > transport.highest_server {
+      transport.highest_server = stream;
+      transport.streams.insert(
+        stream,
+        Stream {
+          shape: None,
+          phase: Phase::Open,
+          after: "",
+        },
+      );
     }
-    let answer = (body["type"] == 19 || body["type"] == 20) && sent_once(body);
-    if verb == "send" && !(answer && called.remove(&stream)) {
-      stray.push(i);
+    if verb == "send"
+      && let Some(problem) = judge(body, stream, &mut transport)
+    {
+      problems.push((i, problem));
     }
   }
-  stray
+  problems
 }
 
-/// The indexes of the client script `steps` that send CREDIT on a stream whose items do not come back to
-/// the client: a client grants credit only where ITEMs come back to it (spec 6.4), so each CREDIT `send`
-/// follows a `send` of CALL with shape 1 or 3 (header key 5) on the same stream, earlier on the
-/// transport. `close_transport` ends the calls still open.
-fn stray_credits(steps: &[Json]) -> Vec<usize> {
-  stray_on(steps, &[22], &[1, 3])
-}
-
-/// The indexes of the client script `steps` that send ITEM or END on a stream that is not the client's own
-/// request stream: a client sends ITEMs and END only for a client or bidirectional stream (spec 8.3), so
-/// each one follows a `send` of CALL with shape 2 or 3 (header key 5) on the same stream, earlier on the
-/// transport. `close_transport` ends the calls still open.
-fn stray_items(steps: &[Json]) -> Vec<usize> {
-  stray_on(steps, &[17, 18], &[2, 3])
-}
-
-/// The indexes of the client script `steps` that send CALL, END or CANCEL with `repeat` above 1, or a second
-/// END or CANCEL on one stream of the transport: a client sends each of them once for its call.
-/// `close_transport` ends the calls still open.
-fn repeated_sends(steps: &[Json]) -> Vec<usize> {
-  let mut sent: HashSet<(u64, u64)> = HashSet::new();
-  let mut repeated = Vec::new();
-  for (i, step) in steps.iter().enumerate() {
-    if step.get("close_transport").is_some() {
-      sent.clear();
-      continue;
+/// Why the `send` of `body` on `stream` breaks the send rule, if it does; moves the stream on as it allows.
+fn judge(body: &Json, stream: u64, transport: &mut Transport) -> Option<String> {
+  let repeated = body.get("repeat").is_some_and(|times| uint(times) != Some(1));
+  let kind = uint(&body["type"]);
+  if kind == Some(16) {
+    if stream != transport.next_call {
+      return Some(format!(
+        "a CALL send opens stream {stream}, not the next client stream {}",
+        transport.next_call
+      ));
     }
-    let Some(body) = step.get("send") else {
-      continue;
-    };
-    let Some(kind) = body["type"].as_u64().filter(|kind| matches!(kind, 16 | 18 | 21)) else {
-      continue;
-    };
-    let again = kind != 16 && !sent.insert((kind, body["stream"].as_u64().unwrap_or_default()));
-    if again || !sent_once(body) {
-      repeated.push(i);
-    }
-  }
-  repeated
-}
-
-/// Whether the step `body` carries no `repeat` above 1.
-fn sent_once(body: &Json) -> bool {
-  body.get("repeat").is_none_or(|repeat| repeat == 1)
-}
-
-fn stray_on(steps: &[Json], types: &[u64], shapes: &[u64]) -> Vec<usize> {
-  let mut open: HashSet<u64> = HashSet::new();
-  let mut stray = Vec::new();
-  for (i, step) in steps.iter().enumerate() {
-    let Some((verb, body)) = step.as_object().and_then(|o| o.iter().next()) else {
-      continue;
-    };
-    if verb == "close_transport" {
-      open.clear();
-      continue;
-    }
-    let Some(stream) = body.get("stream").and_then(Json::as_u64).filter(|_| verb == "send") else {
-      continue;
-    };
+    transport.next_call += 2;
     let header = body
       .get("header")
       .and_then(Json::as_str)
       .and_then(|text| diag::parse(text).ok());
-    if body["type"] == 16
-      && header
-        .as_ref()
-        .and_then(shape_of)
-        .is_some_and(|shape| shapes.contains(&shape))
-    {
-      open.insert(stream);
-    }
-    if body["type"].as_u64().is_some_and(|kind| types.contains(&kind)) && !open.contains(&stream) {
-      stray.push(i);
-    }
+    let shape = header.as_ref().and_then(shape_of);
+    transport.streams.insert(
+      stream,
+      Stream {
+        shape,
+        phase: Phase::Open,
+        after: "a CALL",
+      },
+    );
+    return repeated.then(|| format!("a CALL send on stream {stream} is repeated: the client sends it once"));
   }
-  stray
+  let table: &[(u64, Send)] = if stream.is_multiple_of(2) { &CLIENT_SENDS } else { &ANSWERS };
+  let Some((_, send)) = table.iter().find(|(code, _)| Some(*code) == kind) else {
+    let kind = kind.map_or_else(|| body["type"].to_string(), |kind| kind.to_string());
+    return Some(format!("a client sends no frame type {kind} on stream {stream}"));
+  };
+  let place = format!("{} send on stream {stream}", send.name);
+  let open = transport.streams.get_mut(&stream).filter(|open| {
+    send
+      .shapes
+      .is_none_or(|shapes| open.shape.is_some_and(|shape| shapes.contains(&shape)))
+  });
+  let Some(open) = open else {
+    return Some(format!("{place} follows no {}", send.opener));
+  };
+  if !send.from.contains(&open.phase) {
+    return Some(format!("{place} comes after {} send", open.after));
+  }
+  if let Some(to) = send.to {
+    open.phase = to;
+    open.after = send.name;
+  }
+  (send.once && repeated).then(|| format!("{place} is repeated: the client sends it once"))
 }
+
+/// `value` as an unsigned integer, an integral float included: JSON does not tell `2.0` from `2`, and the
+/// schema and the TypeScript suite read both as the integer.
+fn uint(value: &Json) -> Option<u64> {
+  value.as_u64().or_else(|| {
+    let float = value.as_f64()?;
+    let integral = float.fract() == 0.0 && (0.0..=MAX_SAFE_INTEGER).contains(&float);
+    integral.then_some(float as u64)
+  })
+}
+
+/// The largest integer a JSON number holds exactly, as JavaScript's `Number.MAX_SAFE_INTEGER`.
+const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 
 /// The shape (key 5) of a CALL header, when it is an unsigned integer.
 fn shape_of(header: &Diag) -> Option<u64> {
@@ -1021,91 +1117,187 @@ fn call_send(stream: u64, shape: u64) -> Json {
   serde_json::json!({"send": {"stream": stream, "type": 16, "header": format!("{{2: \"a/b\", 5: {shape}}}")}})
 }
 
-#[test]
-fn a_credit_send_without_a_server_stream_call_before_it_is_refused() {
-  let stream = |shape: u64| call_send(2, shape);
-  let credit = serde_json::json!({"send": {"stream": 2, "type": 22, "header": "{25: 1}"}});
-  let steps = [
-    credit.clone(),
-    stream(0),
-    credit.clone(),
-    stream(1),
-    credit.clone(),
-    serde_json::json!({"send": {"stream": 4, "type": 22, "header": "{25: 1}"}}),
-    serde_json::json!({"close_transport": {}}),
-    credit,
-  ];
-  assert_eq!(stray_credits(&steps), [0, 2, 5, 7]);
+/// A client script's `send` of frame `kind` on `stream`.
+fn send(stream: u64, kind: u64) -> Json {
+  serde_json::json!({"send": {"stream": stream, "type": kind}})
+}
+
+/// `step` with `repeat` set to `times`.
+fn repeat(mut step: Json, times: u64) -> Json {
+  step["send"]["repeat"] = times.into();
+  step
+}
+
+/// A client script's `expect` of a CALL on server stream `stream`.
+fn expect_call(stream: u64) -> Json {
+  serde_json::json!({"expect": {"stream": stream, "type": 16}})
+}
+
+/// The client-script cases of the send rule, each with the indexes of the steps it refuses; the TypeScript
+/// suite holds the same list.
+fn send_cases() -> Vec<(&'static str, Vec<Json>, Vec<usize>)> {
+  let close = || serde_json::json!({"close_transport": {}});
+  let item = |stream| send(stream, 17);
+  let end = |stream| send(stream, 18);
+  let cancel = |stream| send(stream, 21);
+  let credit = |stream| send(stream, 22);
+  vec![
+    (
+      "a CREDIT send without a server-stream or bidi CALL before it",
+      vec![
+        credit(2),
+        call_send(2, 0),
+        credit(2),
+        call_send(4, 1),
+        credit(4),
+        credit(6),
+        close(),
+        credit(2),
+      ],
+      vec![0, 2, 5, 7],
+    ),
+    (
+      "a CREDIT send on a bidi stream but not on a client stream",
+      vec![call_send(2, 3), credit(2), call_send(4, 2), credit(4)],
+      vec![3],
+    ),
+    (
+      "an ITEM or END send without a client-stream or bidi CALL before it",
+      vec![
+        item(2),
+        end(2),
+        call_send(2, 0),
+        item(2),
+        call_send(4, 1),
+        end(4),
+        call_send(6, 2),
+        item(6),
+        end(6),
+        call_send(8, 3),
+        item(8),
+        end(8),
+        item(10),
+        close(),
+        item(6),
+        end(8),
+      ],
+      vec![0, 1, 3, 5, 12, 14, 15],
+    ),
+    (
+      "a CALL, END or CANCEL send with repeat above 1",
+      vec![
+        repeat(call_send(2, 3), 2),
+        repeat(item(2), 2),
+        repeat(credit(2), 2),
+        repeat(end(2), 2),
+        repeat(cancel(2), 2),
+        repeat(call_send(4, 2), 1),
+        repeat(end(4), 1),
+        repeat(cancel(4), 1),
+        serde_json::json!({"expect": {"stream": 6, "type": 18, "repeat": 2}}),
+      ],
+      vec![0, 3, 4],
+    ),
+    (
+      "a second END or CANCEL send on one stream of the transport",
+      vec![
+        call_send(2, 2),
+        end(2),
+        end(2),
+        cancel(2),
+        cancel(2),
+        call_send(4, 3),
+        end(4),
+        cancel(4),
+        serde_json::json!({"expect": {"stream": 6, "type": 18}}),
+        close(),
+        call_send(2, 2),
+        end(2),
+        cancel(2),
+      ],
+      vec![2, 4],
+    ),
+    (
+      "a send after the CANCEL on its stream",
+      vec![call_send(2, 3), cancel(2), end(2), item(2), credit(2)],
+      vec![2, 3, 4],
+    ),
+    (
+      "a CALL send on a stream other than the next client stream of the transport",
+      vec![
+        call_send(2, 0),
+        call_send(2, 0),
+        call_send(6, 0),
+        call_send(4, 0),
+        close(),
+        call_send(2, 0),
+        call_send(4, 0),
+        call_send(3, 0),
+      ],
+      vec![1, 2, 7],
+    ),
+    (
+      "a frame a client does not send on the stream",
+      vec![call_send(2, 0), send(2, 19), expect_call(1), send(1, 21)],
+      vec![1, 3],
+    ),
+    (
+      "a server-stream send before its CALL",
+      vec![send(0, 1), send(1, 19), expect_call(1), send(1, 19), send(3, 20), close()],
+      vec![1, 4],
+    ),
+    (
+      "an answer sent more than once through repeat",
+      vec![expect_call(1), repeat(send(1, 19), 2), expect_call(3), repeat(send(3, 20), 1)],
+      vec![1],
+    ),
+    (
+      "a second answer on a server stream",
+      vec![
+        expect_call(1),
+        send(1, 19),
+        send(1, 20),
+        expect_call(3),
+        send(3, 20),
+        send(3, 19),
+      ],
+      vec![2, 5],
+    ),
+    (
+      "an answer to a CALL on a used or lower server stream or of an earlier transport",
+      vec![
+        expect_call(3),
+        send(3, 19),
+        expect_call(3),
+        send(3, 19),
+        expect_call(1),
+        send(1, 19),
+        close(),
+        expect_call(1),
+        send(1, 20),
+        expect_call(3),
+        close(),
+        send(3, 19),
+      ],
+      vec![3, 5, 11],
+    ),
+    (
+      "integral floats read as integers",
+      vec![
+        serde_json::json!({"send": {"stream": 2.0, "type": 16.0, "header": "{2: \"a/b\", 5: 2}", "repeat": 1.0}}),
+        serde_json::json!({"send": {"stream": 2.0, "type": 18.0, "repeat": 1.0}}),
+      ],
+      vec![],
+    ),
+  ]
 }
 
 #[test]
-fn a_credit_send_on_a_bidirectional_stream_is_taken_but_not_on_a_client_stream() {
-  let credit = |stream: u64| serde_json::json!({"send": {"stream": stream, "type": 22, "header": "{25: 1}"}});
-  let steps = [call_send(2, 3), credit(2), call_send(4, 2), credit(4)];
-  assert_eq!(stray_credits(&steps), [3]);
-}
-
-#[test]
-fn an_item_or_end_send_without_a_client_stream_or_bidi_call_before_it_is_refused() {
-  let item = |stream: u64| serde_json::json!({"send": {"stream": stream, "type": 17, "data": "1"}});
-  let end = |stream: u64| serde_json::json!({"send": {"stream": stream, "type": 18}});
-  let steps = [
-    item(2),
-    end(2),
-    call_send(2, 0),
-    item(2),
-    call_send(4, 1),
-    end(4),
-    call_send(6, 2),
-    item(6),
-    end(6),
-    call_send(8, 3),
-    item(8),
-    end(8),
-    item(10),
-    serde_json::json!({"close_transport": {}}),
-    item(6),
-    end(8),
-  ];
-  assert_eq!(stray_items(&steps), [0, 1, 3, 5, 12, 14, 15]);
-}
-
-#[test]
-fn a_call_end_or_cancel_send_repeated_is_refused() {
-  let send =
-    |stream: u64, kind: u64, repeat: u64| serde_json::json!({"send": {"stream": stream, "type": kind, "repeat": repeat}});
-  let steps = [
-    send(2, 16, 2),
-    send(4, 18, 2),
-    send(6, 21, 2),
-    send(8, 16, 1),
-    send(10, 18, 1),
-    send(12, 21, 1),
-    send(14, 17, 2),
-    send(16, 22, 2),
-    serde_json::json!({"send": {"stream": 18, "type": 18}}),
-    serde_json::json!({"expect": {"stream": 20, "type": 18, "repeat": 2}}),
-  ];
-  assert_eq!(repeated_sends(&steps), [0, 1, 2]);
-}
-
-#[test]
-fn a_second_end_or_cancel_send_on_one_stream_of_the_transport_is_refused() {
-  let send = |stream: u64, kind: u64| serde_json::json!({"send": {"stream": stream, "type": kind}});
-  let steps = [
-    send(2, 18),
-    send(2, 18),
-    send(2, 21),
-    send(2, 21),
-    send(4, 18),
-    send(4, 21),
-    serde_json::json!({"expect": {"stream": 6, "type": 18}}),
-    send(6, 18),
-    serde_json::json!({"close_transport": {}}),
-    send(2, 18),
-    send(2, 21),
-  ];
-  assert_eq!(repeated_sends(&steps), [1, 3]);
+fn each_send_case_is_refused_at_its_steps() {
+  for (name, steps, refused) in send_cases() {
+    let got: Vec<usize> = send_problems(&steps).into_iter().map(|(i, _)| i).collect();
+    assert_eq!(got, refused, "{name}");
+  }
 }
 
 #[test]
@@ -1149,62 +1341,6 @@ fn a_handler_with_a_bad_path_or_a_pattern_return_is_refused() {
     handler_problems(&case),
     ["handler chat is not a service/method path", "chat/confirm returns a pattern"]
   );
-}
-
-#[test]
-fn a_server_stream_send_before_its_call_is_refused() {
-  let steps = serde_json::json!([
-    {"send": {"stream": 0, "type": 1}},
-    {"send": {"stream": 1, "type": 19}},
-    {"expect": {"stream": 1, "type": 16}},
-    {"send": {"stream": 1, "type": 19}},
-    {"send": {"stream": 3, "type": 20}},
-    {"close_transport": {}},
-  ]);
-  assert_eq!(stray_server_sends(steps.as_array().unwrap()), [1, 4]);
-}
-
-#[test]
-fn an_answer_sent_more_than_once_through_repeat_is_refused() {
-  let steps = serde_json::json!([
-    {"expect": {"stream": 1, "type": 16}},
-    {"send": {"stream": 1, "type": 19, "repeat": 2}},
-    {"expect": {"stream": 3, "type": 16}},
-    {"send": {"stream": 3, "type": 20, "repeat": 1}},
-  ]);
-  assert_eq!(stray_server_sends(steps.as_array().unwrap()), [1]);
-}
-
-#[test]
-fn a_second_answer_on_a_server_stream_is_refused() {
-  let steps = serde_json::json!([
-    {"expect": {"stream": 1, "type": 16}},
-    {"send": {"stream": 1, "type": 19}},
-    {"send": {"stream": 1, "type": 20}},
-    {"expect": {"stream": 3, "type": 16}},
-    {"send": {"stream": 3, "type": 20}},
-    {"send": {"stream": 3, "type": 19}},
-  ]);
-  assert_eq!(stray_server_sends(steps.as_array().unwrap()), [2, 5]);
-}
-
-#[test]
-fn an_answer_to_a_call_on_a_used_or_lower_server_stream_or_of_an_earlier_transport_is_refused() {
-  let steps = serde_json::json!([
-    {"expect": {"stream": 3, "type": 16}},
-    {"send": {"stream": 3, "type": 19}},
-    {"expect": {"stream": 3, "type": 16}},
-    {"send": {"stream": 3, "type": 19}},
-    {"expect": {"stream": 1, "type": 16}},
-    {"send": {"stream": 1, "type": 19}},
-    {"close_transport": {}},
-    {"expect": {"stream": 1, "type": 16}},
-    {"send": {"stream": 1, "type": 20}},
-    {"expect": {"stream": 3, "type": 16}},
-    {"close_transport": {}},
-    {"send": {"stream": 3, "type": 19}},
-  ]);
-  assert_eq!(stray_server_sends(steps.as_array().unwrap()), [3, 5, 11]);
 }
 
 /// The longest service or method name, in bytes (spec 8.1, 12.2).

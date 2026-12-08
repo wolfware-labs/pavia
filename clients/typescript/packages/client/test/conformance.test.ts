@@ -383,29 +383,31 @@ describe("the client runner", () => {
 
     it("refuses a CREDIT send on a stream with no server or bidi stream CALL sent before it", async () => {
       const unary = { send: { ...call.send, header: '{2: "peer/count", 5: 0}' } };
-      const refused = "step 4: a CREDIT send follows a server-stream or bidi CALL send on stream 2";
+      const refused = "step 4: a CREDIT send on stream 2 follows no server-stream or bidi CALL send";
       await expect(runClientScript(script([hello, welcome(), unary, credit]))).rejects.toThrow(refused);
     });
 
     it("refuses an ITEM or END send on a stream with no client-stream or bidi CALL sent before it", async () => {
       const item = { send: { stream: 2, type: 17, header: null, data: "1" } };
-      const refused = "step 4: an ITEM or END send follows a client-stream or bidi CALL send on stream 2";
+      const refused = "step 4: an ITEM send on stream 2 follows no client-stream or bidi CALL send";
       await expect(runClientScript(script([hello, welcome(), call, item]))).rejects.toThrow(refused);
     });
 
-    it("refuses a CALL, END or CANCEL send repeated, and a second END or CANCEL on its stream", async () => {
+    it("refuses a repeated CALL, END or CANCEL, a send after END or CANCEL, a CALL off the next stream", async () => {
       const upload = { send: { ...call.send, header: '{2: "peer/count", 5: 2}' } };
       const end = { send: { stream: 2, type: 18, header: null, data: null } };
+      const repeated = "is repeated: the client sends it once";
       const cases: [Json[], string][] = [
-        [[hello, welcome(), { send: { ...call.send, repeat: 2 } }], "step 3: a CALL send on stream 2"],
-        [[hello, welcome(), upload, { send: { ...end.send, repeat: 2 } }], "step 4: an END send on stream 2"],
-        [[hello, welcome(), call, { send: { ...cancel.send, repeat: 2 } }], "step 4: a CANCEL send on stream 2"],
-        [[hello, welcome(), upload, end, end], "step 5: an END send on stream 2"],
-        [[hello, welcome(), call, cancel, cancel], "step 5: a CANCEL send on stream 2"],
+        [[{ send: { ...call.send, repeat: 2 } }], `step 3: a CALL send on stream 2 ${repeated}`],
+        [[upload, { send: { ...end.send, repeat: 2 } }], `step 4: an END send on stream 2 ${repeated}`],
+        [[call, { send: { ...cancel.send, repeat: 2 } }], `step 4: a CANCEL send on stream 2 ${repeated}`],
+        [[upload, end, end], "step 5: an END send on stream 2 comes after an END send"],
+        [[call, cancel, cancel], "step 5: a CANCEL send on stream 2 comes after a CANCEL send"],
+        [[upload, cancel, end], "step 5: an END send on stream 2 comes after a CANCEL send"],
+        [[call, call], "step 4: a CALL send opens stream 2, not the next client stream 4"],
       ];
       for (const [steps, refused] of cases) {
-        const repeated = `${refused} is repeated: the client sends it once`;
-        await expect(runClientScript(script(steps))).rejects.toThrow(repeated);
+        await expect(runClientScript(script([hello, welcome(), ...steps]))).rejects.toThrow(refused);
       }
     });
 
@@ -463,12 +465,14 @@ describe("the client runner", () => {
   it("refuses a send on a server stream that answers no CALL expected before it", async () => {
     const call = { expect: { stream: 1, type: 16, header: '{2: "chat/confirm", 5: 0}', data: "[]" } };
     const result = { send: { stream: 1, type: 19, header: null, data: "true" } };
-    const answer = "a send on server stream 1 answers a CALL expected before it";
-    for (const steps of [[HELLO, result], [HELLO, welcome(), call, { send: { ...result.send, type: 21 } }]]) {
-      await expect(runClientScript(script(steps))).rejects.toThrow(answer);
+    const cases: [Json[], string][] = [
+      [[HELLO, result], "step 2: a RESULT send on stream 1 follows no CALL expected on it"],
+      [[HELLO, welcome(), call, { send: { ...result.send, type: 21 } }], "step 4: a client sends no frame type 21"],
+      [[HELLO, welcome(), call, { send: { ...result.send, stream: 3 } }], "step 4: a RESULT send on stream 3"],
+    ];
+    for (const [steps, refused] of cases) {
+      await expect(runClientScript(script(steps))).rejects.toThrow(refused);
     }
-    const other = script([HELLO, welcome(), call, { send: { ...result.send, stream: 3 } }]);
-    await expect(runClientScript(other)).rejects.toThrow("step 4: a send on server stream 3 answers a CALL");
   });
 
   it("refuses a second answer, one on a used or lower server stream, and one of an earlier transport", async () => {
@@ -477,12 +481,12 @@ describe("the client runner", () => {
     });
     const answer = (stream: number) => ({ send: { stream, type: 19, header: null, data: "true" } });
     const cases: [Json[], string][] = [
-      [[call(1), answer(1), answer(1)], "step 5: a send on server stream 1"],
-      [[call(3), answer(3), call(3), answer(3)], "step 6: a send on server stream 3"],
-      [[call(3), answer(3), call(1), answer(1)], "step 6: a send on server stream 1"],
+      [[call(1), answer(1), answer(1)], "step 5: a RESULT send on stream 1 comes after a RESULT send"],
+      [[call(3), answer(3), call(3), answer(3)], "step 6: a RESULT send on stream 3 comes after a RESULT send"],
+      [[call(3), answer(3), call(1), answer(1)], "step 6: a RESULT send on stream 1 follows no CALL expected on it"],
       [
         [call(3), { close_transport: {} }, HELLO, welcome(), call(1), answer(1), answer(3)],
-        "step 9: a send on server stream 3",
+        "step 9: a RESULT send on stream 3 follows no CALL expected on it",
       ],
     ];
     for (const [steps, refusal] of cases) {

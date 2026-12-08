@@ -2,11 +2,17 @@ import { type Diag, parse } from "./diag.js";
 
 type Step = Record<string, unknown>;
 
+/** A `send` step of a client script that {@link sendProblems} refuses: its index and the rule it breaks. */
+export interface SendProblem {
+  readonly step: number;
+  readonly problem: string;
+}
+
 const CALL = 16;
-const RESULT = 19;
-const ERROR = 20;
 const ITEM = 17;
 const END = 18;
+const RESULT = 19;
+const ERROR = 20;
 const CANCEL = 21;
 const CREDIT = 22;
 const SHAPE = 5n;
@@ -14,96 +20,108 @@ const SERVER_STREAM = 1n;
 const CLIENT_STREAM = 2n;
 const BIDI_STREAM = 3n;
 
+type Phase = "open" | "ended" | "done";
+
 /**
- * The indexes of the `send` steps of a client script that break the rule for server streams: each `send` on
- * an odd stream is the client's one RESULT or ERROR, sent once (no `repeat` above 1), to an earlier server
- * CALL not answered yet. An `expect` of a CALL opens a server stream only above the highest server stream
- * seen before it on the transport (spec 6.1); `close_transport` ends the calls still open and starts the
- * stream numbering again.
+ * A frame a client sends on an open stream: the CALL shapes (header key 5) that allow it, the phases of the
+ * stream it may follow, the phase it moves the stream to, and whether it goes only once.
  */
-export function straySends(steps: readonly Step[]): number[] {
-  const called = new Set<number>();
-  let highest = 0;
-  const stray: number[] = [];
+interface Send {
+  readonly name: string;
+  readonly opener: string;
+  readonly shapes?: readonly bigint[];
+  readonly from: readonly Phase[];
+  readonly to?: Phase;
+  readonly once: boolean;
+}
+
+const UPLOADS = [CLIENT_STREAM, BIDI_STREAM];
+const DOWNLOADS = [SERVER_STREAM, BIDI_STREAM];
+const UPLOAD_CALL = "client-stream or bidi CALL send";
+const DOWNLOAD_CALL = "server-stream or bidi CALL send";
+
+/** The frames a client sends on its own (even) stream after its CALL; the Rust suite holds the same table. */
+const CLIENT_SENDS = new Map<number, Send>([
+  [ITEM, { name: "an ITEM", opener: UPLOAD_CALL, shapes: UPLOADS, from: ["open"], once: false }],
+  [END, { name: "an END", opener: UPLOAD_CALL, shapes: UPLOADS, from: ["open"], to: "ended", once: true }],
+  [CANCEL, { name: "a CANCEL", opener: "CALL send", from: ["open", "ended"], to: "done", once: true }],
+  [CREDIT, { name: "a CREDIT", opener: DOWNLOAD_CALL, shapes: DOWNLOADS, from: ["open", "ended"], once: false }],
+]);
+
+/** The frames a client sends on a server (odd) stream after the server's CALL. */
+const ANSWERS = new Map<number, Send>([
+  [RESULT, { name: "a RESULT", opener: "CALL expected on it", from: ["open"], to: "done", once: true }],
+  [ERROR, { name: "an ERROR", opener: "CALL expected on it", from: ["open"], to: "done", once: true }],
+]);
+
+interface Stream {
+  readonly shape: bigint | undefined;
+  phase: Phase;
+  after: string;
+}
+
+interface Transport {
+  readonly streams: Map<number, Stream>;
+  nextCall: number;
+  highestServer: number;
+}
+
+/**
+ * The `send` steps of a client script that break the client's send rule, per stream of a transport: a `send`
+ * of CALL opens the next even stream, from 2 (spec 6.1); then come ITEMs and at most one END on a client or
+ * bidirectional stream, and CREDIT on a server or bidirectional stream (spec 6.4, 8.3); CANCEL may follow
+ * END, and nothing follows CANCEL. An `expect` of CALL opens a server stream only above every server stream
+ * before it, and the client answers it with one RESULT or ERROR. A CALL, END, CANCEL, RESULT or ERROR with
+ * `repeat` above 1 is sent twice. `close_transport` ends the calls still open and starts the numbering again.
+ */
+export function sendProblems(steps: readonly Step[]): SendProblem[] {
+  const transport: Transport = { streams: new Map(), nextCall: 2, highestServer: 0 };
+  const problems: SendProblem[] = [];
   steps.forEach((step, i) => {
     const [verb, body] = Object.entries(step)[0] as [string, Step];
     if (verb === "close_transport") {
-      called.clear();
-      highest = 0;
+      transport.streams.clear();
+      transport.nextCall = 2;
+      transport.highestServer = 0;
       return;
     }
     const stream = body.stream;
-    if (typeof stream !== "number" || stream % 2 !== 1) return;
-    if (verb === "expect" && body.type === CALL && stream > highest) {
-      highest = stream;
-      called.add(stream);
+    if (typeof stream !== "number" || stream === 0) return;
+    if (verb === "expect" && body.type === CALL && stream % 2 === 1 && stream > transport.highestServer) {
+      transport.highestServer = stream;
+      transport.streams.set(stream, { shape: undefined, phase: "open", after: "" });
     }
-    const answer = (body.type === RESULT || body.type === ERROR) && sentOnce(body);
-    if (verb === "send" && !(answer && called.delete(stream))) {
-      stray.push(i);
+    if (verb !== "send") return;
+    const problem = judge(body, stream, transport);
+    if (problem !== undefined) problems.push({ step: i, problem });
+  });
+  return problems;
+}
+
+/** Why the `send` of `body` on `stream` breaks the send rule, if it does; moves the stream on as it allows. */
+function judge(body: Step, stream: number, transport: Transport): string | undefined {
+  const repeated = body.repeat !== undefined && body.repeat !== 1;
+  if (body.type === CALL) {
+    if (stream !== transport.nextCall) {
+      return `a CALL send opens stream ${stream}, not the next client stream ${transport.nextCall}`;
     }
-  });
-  return stray;
-}
-
-/**
- * The indexes of the `send` steps of a client script that send CREDIT on a stream whose items do not come
- * back to the client: a client grants credit only where ITEMs come back to it (spec 6.4), so each CREDIT
- * `send` follows a `send` of CALL with shape 1 or 3 (header key 5) on the same stream, earlier on the
- * transport. `close_transport` ends the calls still open.
- */
-export function strayCredits(steps: readonly Step[]): number[] {
-  return strayOn(steps, [CREDIT], [SERVER_STREAM, BIDI_STREAM]);
-}
-
-/**
- * The indexes of the `send` steps of a client script that send ITEM or END on a stream that is not the
- * client's own request stream: a client sends ITEMs and END only for a client or bidirectional stream (spec
- * 8.3), so each one follows a `send` of CALL with shape 2 or 3 (header key 5) on the same stream, earlier on
- * the transport. `close_transport` ends the calls still open.
- */
-export function strayItems(steps: readonly Step[]): number[] {
-  return strayOn(steps, [ITEM, END], [CLIENT_STREAM, BIDI_STREAM]);
-}
-
-/**
- * The indexes of the `send` steps of a client script that send CALL, END or CANCEL with `repeat` above 1, or a
- * second END or CANCEL on one stream of the transport: a client sends each of them once for its call.
- * `close_transport` ends the calls still open.
- */
-export function repeatedSends(steps: readonly Step[]): number[] {
-  const sent = new Set<string>();
-  const repeated: number[] = [];
-  steps.forEach((step, i) => {
-    const [verb, body] = Object.entries(step)[0] as [string, Step];
-    if (verb === "close_transport") return sent.clear();
-    if (verb !== "send" || ![CALL, END, CANCEL].includes(body.type as number)) return;
-    const key = `${String(body.type)} ${String(body.stream)}`;
-    const again = body.type !== CALL && sent.has(key);
-    sent.add(key);
-    if (again || !sentOnce(body)) repeated.push(i);
-  });
-  return repeated;
-}
-
-function sentOnce(body: Step): boolean {
-  return body.repeat === undefined || body.repeat === 1;
-}
-
-function strayOn(steps: readonly Step[], wanted: readonly number[], shapes: readonly bigint[]): number[] {
-  const open = new Set<number>();
-  const stray: number[] = [];
-  steps.forEach((step, i) => {
-    const [verb, body] = Object.entries(step)[0] as [string, Step];
-    if (verb === "close_transport") return open.clear();
-    if (verb !== "send" || typeof body.stream !== "number") return;
-    if (body.type === CALL && typeof body.header === "string") {
-      const shape = shapeOf(parse(body.header));
-      if (shape !== undefined && shapes.includes(shape)) open.add(body.stream);
-    }
-    if (typeof body.type === "number" && wanted.includes(body.type) && !open.has(body.stream)) stray.push(i);
-  });
-  return stray;
+    transport.nextCall += 2;
+    const shape = typeof body.header === "string" ? shapeOf(parse(body.header)) : undefined;
+    transport.streams.set(stream, { shape, phase: "open", after: "a CALL" });
+    return repeated ? `a CALL send on stream ${stream} is repeated: the client sends it once` : undefined;
+  }
+  const send = (stream % 2 === 0 ? CLIENT_SENDS : ANSWERS).get(body.type as number);
+  if (send === undefined) return `a client sends no frame type ${String(body.type)} on stream ${stream}`;
+  const where = `${send.name} send on stream ${stream}`;
+  const open = transport.streams.get(stream);
+  const shaped = send.shapes === undefined || (open?.shape !== undefined && send.shapes.includes(open.shape));
+  if (open === undefined || !shaped) return `${where} follows no ${send.opener}`;
+  if (!send.from.includes(open.phase)) return `${where} comes after ${open.after} send`;
+  if (send.to !== undefined) {
+    open.phase = send.to;
+    open.after = send.name;
+  }
+  return send.once && repeated ? `${where} is repeated: the client sends it once` : undefined;
 }
 
 function shapeOf(header: Diag): bigint | undefined {
