@@ -18,9 +18,9 @@
  * the run that the work was done. `server` yields the items of a server stream to END; `client`
  * takes the items of a client stream, grants each one's byte back and answers RESULT; `bidi` echoes
  * the items it reads; `drain` is a bidirectional handler that ends before it reads, so the caller's
- * 100 later ITEMs are granted back at arrival and its END frees the call; `stopped-reading` is a
- * client-stream handler that takes one item and stops, so the other 99 are granted back and the
- * call is answered at the END; `cancel` stops a server stream whose handler waits, to the ERROR
+ * 100 later ITEMs, delivered in one turn, are granted back in one CREDIT and its END then frees
+ * the call; `stopped-reading` is a client-stream handler that takes one item and stops, so the
+ * other 99 are granted back and the call is answered at the END; `cancel` stops a server stream whose handler waits, to the ERROR
  * sent after its iterator's `return()` settled; `undecodable` answers an ITEM that does not decode
  * with INVALID_ARGUMENT. `inbound/handlers/register` registers the three streaming kinds on a fresh
  * registry.
@@ -459,6 +459,7 @@ test("inbound/stream/drain", async ({ bench }) => {
     streams.receive(stream, call);
     await until(() => wire.ends === runs);
     deliverItems(stream);
+    await until(() => wire.credited === runs * STREAMED);
     streams.receive(stream, { type: "END" });
   }).run();
   expected({ items: 1, ends: 1, credited: STREAMED }, runs);

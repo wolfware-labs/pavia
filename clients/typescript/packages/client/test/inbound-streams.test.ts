@@ -466,7 +466,7 @@ describe("a client-stream handler", () => {
   };
 
   it.each(Object.entries(stoppers))(
-    "drains the items it will not read after %s: one CREDIT of their bytes, one per later ITEM, and still answers",
+    "drains the items it will not read after %s: one CREDIT of their bytes, one per later message, and still answers",
     async (name, stopReading) => {
       const before = gate();
       const after = gate();
@@ -487,7 +487,7 @@ describe("a client-stream handler", () => {
       inbound.receive(1, item(9));
       inbound.receive(1, item("not a number", "string"));
       await flush();
-      expect(credits(sent)).toEqual([...taken, 1n, 13n]);
+      expect(credits(sent)).toEqual([...taken, 14n]);
       expect(resultOf(sent)).toBeUndefined();
       after.open();
       await flush();
@@ -627,7 +627,7 @@ describe("a bidirectional handler", () => {
     return opened;
   }
 
-  it("grants the bytes it holds in one CREDIT at its own END, then each later ITEM at once", async () => {
+  it("grants the bytes it holds in one CREDIT at its own END, then a later message's ITEMs in one", async () => {
     const { inbound, sent } = await ended();
     expect(types(sent)).toEqual(["ITEM", "END", "CREDIT"]);
     expect(credits(sent)).toEqual([3n]);
@@ -636,8 +636,31 @@ describe("a bidirectional handler", () => {
     inbound.receive(1, item(11));
     inbound.receive(1, item("not a number", "string"));
     await flush();
-    expect(credits(sent)).toEqual([3n, 1n, 1n, 13n]);
+    expect(credits(sent)).toEqual([3n, 15n]);
     expect(sent.some(({ frame }) => frame.type === "ERROR")).toBe(false);
+  });
+
+  it("grants the ITEMs of one message after its END in one CREDIT, and each later message its own", async () => {
+    const { inbound, sent } = await ended();
+    for (const value of [10, 11, 12]) inbound.receive(1, item(value));
+    await flush();
+    expect(credits(sent)).toEqual([3n, 3n]);
+    inbound.receive(1, item(13));
+    await flush();
+    expect(credits(sent)).toEqual([3n, 3n, 1n]);
+  });
+
+  it("grants nothing for ITEMs that come with the caller's END in one message after its own END", async () => {
+    const { inbound, sent } = await ended({ maxCalls: 1n });
+    const before = sent.length;
+    inbound.receive(1, item(10));
+    inbound.receive(1, item(11));
+    inbound.receive(1, { type: "END" });
+    await flush();
+    expect(sent).toHaveLength(before);
+    inbound.receive(3, talkCall());
+    await flush();
+    expect(sent.slice(before).map(({ stream, frame }) => [stream, frame.type])).toEqual([[3, "ITEM"]]);
   });
 
   it("keeps its max_calls place until the caller's END, which sends nothing", async () => {

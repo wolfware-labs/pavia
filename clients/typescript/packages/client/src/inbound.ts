@@ -162,6 +162,7 @@ interface Running {
   inflow: Inflow | undefined;
   requestEnded: boolean;
   responded: boolean;
+  granting: number;
 }
 
 /** The CALL `shape` each answering kind of method takes (spec 8.1). */
@@ -201,9 +202,10 @@ type Outcome = { readonly ok: true; readonly value: unknown } | { readonly ok: f
  * A streaming call runs as the caller of spec 6.3 and 6.4 does, with the halves swapped. The values
  * a server-stream or bidirectional handler returns are pulled one at a time, each once the ITEM
  * before it has left (see {@link Inbound.left}), and END follows the last. The items of a
- * client-stream or bidirectional call reach the handler as `items`, each granted back with CREDIT
- * as the handler takes it. A handler that stops reading them, or a bidirectional one that has
- * sent END, has the rest granted back, queued and arriving later, and still answers; a
+ * client-stream or bidirectional call reach the handler as `items`, granted back with CREDIT as
+ * the handler takes them. A handler that stops reading them, or a bidirectional one that has
+ * sent END, has the rest granted back, queued and arriving later, and still answers. The bytes
+ * granted on a call in one turn, such as the ITEMs of one message, leave in one CREDIT; a
  * bidirectional call keeps its `max_calls` place until the caller's END or CANCEL, and its deadline
  * stops after the handler's END. A stopped streaming call is answered once its handler has settled,
  * the iterator's `return()` included, after the stream's unsent ITEM and END are dropped.
@@ -374,6 +376,7 @@ export class Inbound {
       inflow: undefined,
       requestEnded: false,
       responded: false,
+      granting: 0,
     };
     if (method.kind === "clientStream" || method.kind === "bidiStream") {
       call.inflow = new Inflow(this.inflowHost(stream, call), method.signature.accepts, method.signature.types);
@@ -435,7 +438,8 @@ export class Inbound {
       drains: true,
       grant: (bytes) => {
         if (this.running.get(stream) !== call || host.ended) return;
-        host.send(stream, { type: "CREDIT", credit: BigInt(bytes) });
+        call.granting += bytes;
+        if (call.granting === bytes) host.defer(() => this.flushGrant(stream, call));
       },
       undecodable: (cause) => {
         this.stop(stream, call, StatusCode.INVALID_ARGUMENT, `an ITEM does not decode: ${cause.message}`);
@@ -444,6 +448,17 @@ export class Inbound {
       trailers: () => {},
       stop: () => {},
     };
+  }
+
+  /**
+   * Sends the bytes granted on `call` since its last CREDIT as one CREDIT: the grants of one message's
+   * ITEMs, and of the items taken in the same turn, leave together, once per call (spec 6.4).
+   */
+  private flushGrant(stream: number, call: Running): void {
+    const credit = call.granting;
+    call.granting = 0;
+    if (this.running.get(stream) !== call || this.host.ended) return;
+    this.host.send(stream, { type: "CREDIT", credit: BigInt(credit) });
   }
 
   private outflowHost(stream: number, call: Running): OutflowHost {

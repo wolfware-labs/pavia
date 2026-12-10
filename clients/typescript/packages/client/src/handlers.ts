@@ -70,9 +70,10 @@ export type ServerStreamHandler = (
  * as {@link CallHandler} does. `items` is single use. Taking an item grants its bytes back with
  * CREDIT (spec 6.4), and the caller's END makes it `done`. A handler that stops reading before END
  * (`break`, `return`, a throw in the loop body, `items.return()` or `items.throw()`) is not
- * cancelled: every item not taken, and each one that arrives later, is granted back undecoded
- * (spec 6.3), and it still answers when it settles. An ITEM that does not decode rejects the pull
- * with a {@link StatusError} and answers INVALID_ARGUMENT, without `nx`. A handler that resolves
+ * cancelled: every item not taken, and each one that arrives later, is granted back undecoded,
+ * one CREDIT for the items of each message (spec 6.3), and it still answers when it settles. An
+ * ITEM that does not decode rejects the pull with a {@link StatusError} and answers
+ * INVALID_ARGUMENT, without `nx`. A handler that resolves
  * before END answers at once, and the caller's later frames are ignored (spec 6.3). The CALL's
  * `deadline` covers the whole call.
  */
@@ -87,9 +88,10 @@ export type ClientStreamHandler = (
  * order, `items` as {@link ClientStreamHandler} gets it, and the values to send, which it returns
  * synchronously as {@link ServerStreamHandler} does. The two directions are independent. When the
  * returned iterable ends the handler's END is sent, the items it has not taken are granted back in
- * one CREDIT and each later ITEM at once, undecoded, and the call keeps its `max_calls` place until
- * the caller's END or CANCEL (spec 6.3). Its `deadline` stops covering the call from that END. An
- * ERROR before the caller's END completes the call, and the caller's later frames are ignored.
+ * one CREDIT and the later ITEMs of each message in one more, undecoded, and the call keeps its
+ * `max_calls` place until the caller's END or CANCEL (spec 6.3). Its `deadline` stops covering
+ * the call from that END. An ERROR before the caller's END completes the call, and the caller's
+ * later frames are ignored.
  */
 export type BidiStreamHandler = (
   args: readonly unknown[],
