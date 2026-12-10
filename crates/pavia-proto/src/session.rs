@@ -1073,7 +1073,9 @@ impl Session {
   }
 
   /// Counts an ITEM the client sent on `stream` against the credit this side gave, then queues
-  /// its data for [`take_item`](Self::take_item) (§6.4). Nothing is queued once the count failed.
+  /// its data for [`take_item`](Self::take_item) (§6.4), or, behind a queue's cut, grants its
+  /// credit back once this side has sent END (`grant_dropped`). Nothing is queued once the count
+  /// failed.
   /// Only the client's ITEMs reach here: a server call is unary, so the shape refuses the
   /// client's ITEM on it before this runs.
   fn received(&mut self, stream: u64, item: &Item) {
@@ -1084,22 +1086,41 @@ impl Session {
       .get_mut(&stream)
       .map_or(Ok(()), |open| open.receive.receive(length));
     match counted {
-      Ok(()) => self.queued(stream, |queue| queue.push(&item.data)),
+      Ok(()) => {
+        if self.queued(stream, |queue| queue.push(&item.data)) == Some(false) {
+          self.grant_dropped(stream);
+        }
+      }
       Err(error) => self.fail(&error),
     }
   }
 
-  /// Applies `change` to the queue of `stream`, and raises [`Output::Readable`] when it took the
-  /// call from nothing to take to something.
-  fn queued(&mut self, stream: u64, change: impl FnOnce(&mut ItemQueue)) {
-    let Some(open) = self.calls.open.get_mut(&stream) else {
+  /// Grants back the credit of the items the queue's cut dropped on `stream`, once this side has
+  /// closed the response half with END: nothing will take them, and a caller still sending must
+  /// not stall (§6.3, §6.4). While the response half is open they stay owed, as on a client
+  /// stream, whose cut item fails the call when it is taken. After RESULT or ERROR nothing is
+  /// granted: the call is complete, so the caller sends no more ITEMs and no credit applies.
+  fn grant_dropped(&mut self, stream: u64) {
+    let Some(open) = self.calls.open.get_mut(&stream).filter(|open| !open.call.response_open()) else {
       return;
     };
+    let dropped = open.queue.take_dropped();
+    if dropped > 0 {
+      self.consumed(stream, dropped, self.now);
+    }
+  }
+
+  /// Applies `change` to the queue of `stream`, and raises [`Output::Readable`] when it took the
+  /// call from nothing to take to something. Answers what `change` did, or `None` for a stream
+  /// with no open call.
+  fn queued<R>(&mut self, stream: u64, change: impl FnOnce(&mut ItemQueue) -> R) -> Option<R> {
+    let open = self.calls.open.get_mut(&stream)?;
     let waiting = open.queue.is_pending();
-    change(&mut open.queue);
+    let changed = change(&mut open.queue);
     if waiting && !open.queue.is_pending() {
       self.outputs.push_back(Output::Readable { stream });
     }
+    Some(changed)
   }
 
   /// The client's role on `stream`: the sender of every frame this side receives there.
@@ -1181,6 +1202,7 @@ impl Session {
     if let (Some(open), Some(frame_type)) = (self.calls.open.get_mut(&stream), frame.frame_type())
       && open.call.on_frame(Role::Callee, frame_type).is_ok()
     {
+      self.grant_dropped(stream);
       self.calls.settle(stream);
       self.transmit_on(stream, frame);
     }

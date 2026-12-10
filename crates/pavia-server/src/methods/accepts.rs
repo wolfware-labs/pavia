@@ -26,9 +26,9 @@ use super::HandlerError;
 ///
 /// A client-stream handler may answer before the stream ends: its return value or error is the
 /// call's answer, and the caller's remaining items and END are ignored (§8.3). A bidirectional
-/// handler's `Ok(())` ends only its own half: the session then discards the caller's later items,
-/// granting their credit back, until the caller's END (§6.3); its error is answered as a
-/// client-stream handler's is. Dropping the `Accepts` takes
+/// handler's `Ok(())` ends only its own half: the session then discards every item of the caller's
+/// it did not take, queued or still to come, granting their credit back, until the caller's END
+/// (§6.3); its error is answered as a client-stream handler's is. Dropping the `Accepts` takes
 /// nothing more; items already sent stay queued in the session up to the caller's credit.
 #[derive(Debug)]
 pub struct Accepts {

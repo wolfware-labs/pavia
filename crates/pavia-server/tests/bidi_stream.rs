@@ -32,6 +32,8 @@ use serde_json::json;
 use tokio::sync::Notify;
 
 const NESTED_PAST_THE_LIMIT: usize = 17;
+/// `max(window, max_frame - 1)` of the default limits, 256 KiB and 1 MiB (§6.4, §16).
+const DEFAULT_INITIAL_CREDIT: u64 = 1_048_575;
 
 fn bidi_entry(handler: Handler) -> MethodEntry<Handler> {
   MethodEntry::call(handler)
@@ -104,6 +106,39 @@ fn drops_accepts(gate: Arc<Notify>) -> MethodEntry<Handler> {
   }))
 }
 
+fn holds_accepts(gate: Arc<Notify>) -> MethodEntry<Handler> {
+  bidi_entry(Handler::bidi(0, move |_, _: Yields, accepts: Accepts, _| {
+    let gate = Arc::clone(&gate);
+    async move {
+      gate.notified().await;
+      drop(accepts);
+      Ok(())
+    }
+  }))
+}
+
+fn echo_then_wait() -> MethodEntry<Handler> {
+  bidi_entry(Handler::bidi(
+    0,
+    |_, mut yields: Yields, mut accepts: Accepts, _| async move {
+      echo_all(&mut yields, &mut accepts).await?;
+      std::future::pending::<()>().await;
+      Ok(())
+    },
+  ))
+}
+
+fn fail_at_the_callers_end() -> MethodEntry<Handler> {
+  bidi_entry(Handler::bidi(
+    0,
+    |_, mut yields: Yields, mut accepts: Accepts, _| async move {
+      echo_all(&mut yields, &mut accepts).await?;
+      let code = ErrorStatus::try_from(StatusCode::OutOfRange).unwrap();
+      Err(StatusError::new(code, "enough").into())
+    },
+  ))
+}
+
 fn nested(depth: usize) -> Value {
   (0..depth).fold(Value::Unsigned(0), |inner, _| Value::Array(vec![inner]))
 }
@@ -126,9 +161,13 @@ fn refuses_then_echoes() -> MethodEntry<Handler> {
 
 fn methods() -> Arc<MethodRegistry<Handler>> {
   let mut methods = MethodRegistry::new();
-  let gate = Arc::new(Notify::new());
+  let (gate, hold) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
   let entries = [
     ("peer/echo", echo()),
+    ("peer/holds_accepts", holds_accepts(Arc::clone(&hold))),
+    ("peer/release_hold", MethodEntry::notify(releases(hold))),
+    ("peer/echo_then_wait", echo_then_wait()),
+    ("peer/fail_at_the_callers_end", fail_at_the_callers_end()),
     ("peer/end_after_first", end_after_first()),
     ("peer/drops_accepts", drops_accepts(Arc::clone(&gate))),
     ("peer/open_gate", MethodEntry::notify(releases(gate))),
@@ -152,6 +191,18 @@ fn run(codec: &str, max_calls: u64, steps: Vec<serde_json::Value>) -> Verdict {
   }))
   .unwrap();
   served::play(&script, config, methods()).unwrap()
+}
+
+/// A `peer/echo` call on `stream` served to its end: proof that a `max_calls` slot was free.
+fn echo_served(stream: u64, codec: &str) -> Vec<serde_json::Value> {
+  vec![
+    send_call(stream, "peer/echo", "[]", 3, codec),
+    send_item(stream, "1", codec),
+    expect_credit(stream, 1),
+    expect_item(stream, "1", codec),
+    send_end(stream),
+    expect_end(stream),
+  ]
 }
 
 #[test]
@@ -266,9 +317,12 @@ fn answers_an_item_that_does_not_decode_invalid_argument_after_its_echoes() {
         expect_credit(2, 1),
         expect_error(2, "{6: 3, 7: \"item does not decode\"}"),
         nothing_more(),
-      ],
+      ]
+      .into_iter()
+      .chain(echo_served(4, codec))
+      .chain([nothing_more()]),
     );
-    assert_eq!(run(codec, 100, steps), Verdict::Passed, "{codec}");
+    assert_eq!(run(codec, 1, steps), Verdict::Passed, "{codec}");
   }
 }
 
@@ -286,9 +340,60 @@ fn answers_a_cancel_before_its_own_end_with_cancelled() {
         send_cancel(2),
         expect_error(2, "{6: 1, 7: \"cancelled\"}"),
         nothing_more(),
-      ],
+      ]
+      .into_iter()
+      .chain(echo_served(4, codec))
+      .chain([nothing_more()]),
     );
-    assert_eq!(run(codec, 100, steps), Verdict::Passed, "{codec}");
+    assert_eq!(run(codec, 1, steps), Verdict::Passed, "{codec}");
+  }
+}
+
+#[test]
+fn answers_a_cancel_after_the_callers_end_with_cancelled_while_it_still_sends() {
+  for codec in ["cbor", "json"] {
+    let steps = steps::script(
+      codec,
+      MAX_CALLS_ONE,
+      [
+        send_call(2, "peer/echo_then_wait", "[]", 3, codec),
+        send_item(2, "1", codec),
+        expect_credit(2, 1),
+        expect_item(2, "1", codec),
+        send_end(2),
+        nothing_more(),
+        send_cancel(2),
+        expect_error(2, "{6: 1, 7: \"cancelled\"}"),
+        nothing_more(),
+      ]
+      .into_iter()
+      .chain(echo_served(4, codec))
+      .chain([nothing_more()]),
+    );
+    assert_eq!(run(codec, 1, steps), Verdict::Passed, "{codec}");
+  }
+}
+
+#[test]
+fn answers_the_handlers_error_after_the_callers_end_and_frees_the_slot() {
+  for codec in ["cbor", "json"] {
+    let steps = steps::script(
+      codec,
+      MAX_CALLS_ONE,
+      [
+        send_call(2, "peer/fail_at_the_callers_end", "[]", 3, codec),
+        send_item(2, "1", codec),
+        expect_credit(2, 1),
+        expect_item(2, "1", codec),
+        send_end(2),
+        expect_error(2, "{6: 11, 7: \"enough\"}"),
+        nothing_more(),
+      ]
+      .into_iter()
+      .chain(echo_served(4, codec))
+      .chain([nothing_more()]),
+    );
+    assert_eq!(run(codec, 1, steps), Verdict::Passed, "{codec}");
   }
 }
 
@@ -314,16 +419,7 @@ fn keeps_the_call_until_the_callers_end_after_its_own() {
   for codec in ["cbor", "json"] {
     let steps = held_slot_steps(
       codec,
-      vec![
-        send_end(2),
-        send_call(6, "peer/echo", "[]", 3, codec),
-        send_item(6, "1", codec),
-        expect_credit(6, 1),
-        expect_item(6, "1", codec),
-        send_end(6),
-        expect_end(6),
-        nothing_more(),
-      ],
+      [vec![send_end(2)], echo_served(6, codec), vec![nothing_more()]].concat(),
     );
     assert_eq!(run(codec, 1, steps), Verdict::Passed, "{codec}");
   }
@@ -334,20 +430,81 @@ fn frees_the_slot_at_a_cancel_after_its_own_end() {
   for codec in ["cbor", "json"] {
     let steps = held_slot_steps(
       codec,
-      vec![
-        send_cancel(2),
-        nothing_more(),
-        send_call(6, "peer/echo", "[]", 3, codec),
-        send_item(6, "1", codec),
-        expect_credit(6, 1),
-        expect_item(6, "1", codec),
-        send_end(6),
-        expect_end(6),
-        nothing_more(),
-      ],
+      [
+        vec![send_cancel(2), nothing_more()],
+        echo_served(6, codec),
+        vec![nothing_more()],
+      ]
+      .concat(),
     );
     assert_eq!(run(codec, 1, steps), Verdict::Passed, "{codec}");
   }
+}
+
+#[test]
+fn grants_the_credit_of_an_undecodable_item_after_its_own_end_and_answers_no_error() {
+  for codec in ["cbor", "json"] {
+    let steps = held_slot_steps(
+      codec,
+      [
+        vec![send_item_hex(2, "ff"), expect_credit(2, 1), nothing_more(), send_end(2)],
+        echo_served(6, codec),
+        vec![nothing_more()],
+      ]
+      .concat(),
+    );
+    assert_eq!(run(codec, 1, steps), Verdict::Passed, "{codec}");
+  }
+}
+
+#[test]
+fn grants_the_credit_of_items_behind_an_empty_item_after_its_own_end() {
+  for codec in ["cbor", "json"] {
+    let steps = held_slot_steps(
+      codec,
+      [
+        vec![
+          send_item_hex(2, ""),
+          nothing_more(),
+          send_item(2, "2", codec),
+          expect_credit(2, 1),
+          send_end(2),
+        ],
+        echo_served(6, codec),
+        vec![nothing_more()],
+      ]
+      .concat(),
+    );
+    assert_eq!(run(codec, 1, steps), Verdict::Passed, "{codec}");
+  }
+}
+
+/// With the default limits the initial credit is 1048575 bytes, odd, so half of it is 524287: the
+/// items taken after the handler's end earn a CREDIT at each half and one for the rest, three in
+/// all, never one per ITEM.
+#[test]
+fn grants_what_a_handler_held_untaken_in_at_most_three_credits_at_its_end() {
+  let half = DEFAULT_INITIAL_CREDIT / 2;
+  let zeros = |bytes: u64| "00".repeat(usize::try_from(bytes).unwrap());
+  let steps = steps::script(
+    "cbor",
+    "",
+    [
+      send_call(2, "peer/holds_accepts", "[]", 3, "cbor"),
+      send_item_hex(2, &zeros(half)),
+      send_item_hex(2, &zeros(half)),
+      send_item_hex(2, &zeros(1)),
+      nothing_more(),
+      send_notify("peer/release_hold", "[]", "cbor"),
+      expect_credit(2, half),
+      expect_credit(2, half),
+      expect_credit(2, 1),
+      expect_end(2),
+      send_end(2),
+      nothing_more(),
+    ],
+  );
+  assert_eq!(run("cbor", 1, steps), Verdict::Passed);
 }
 
 #[test]
@@ -364,14 +521,10 @@ fn stalls_the_caller_while_a_running_handler_holds_no_accepts() {
         expect_credit(2, BIG_ITEM_BYTES as u64 + 3),
         expect_end(2),
         send_end(2),
-        send_call(4, "peer/echo", "[]", 3, codec),
-        send_item(4, "1", codec),
-        expect_credit(4, 1),
-        expect_item(4, "1", codec),
-        send_end(4),
-        expect_end(4),
-        nothing_more(),
-      ],
+      ]
+      .into_iter()
+      .chain(echo_served(4, codec))
+      .chain([nothing_more()]),
     );
     assert_eq!(run(codec, 1, steps), Verdict::Passed, "{codec}");
   }

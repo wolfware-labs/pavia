@@ -15,7 +15,8 @@
 //!
 //! A zero-byte item costs no credit, so a caller could send any number of them. The first one is
 //! stored, since it fails to decode wherever it is taken, and cuts the queue: every later item is
-//! dropped.
+//! dropped, and its data length counted for [`ItemQueue::take_dropped`], so a receiver that will
+//! never take them can still grant their credit back.
 //!
 //! ```text
 //!   push(a) push(b) push(empty) push(c) end()
@@ -51,6 +52,9 @@ pub(crate) struct ItemQueue {
   ended: bool,
   /// A zero-byte item was stored; later items are dropped.
   cut: bool,
+  /// The data bytes of the items the cut dropped, not yet handed out by
+  /// [`take_dropped`](Self::take_dropped).
+  dropped: u64,
 }
 
 impl ItemQueue {
@@ -62,16 +66,19 @@ impl ItemQueue {
       items: VecDeque::new(),
       ended: false,
       cut: false,
+      dropped: 0,
     }
   }
 
-  /// Copies `data` in as the next item, unless an earlier zero-byte item cut the queue. A
-  /// zero-byte `data` is stored and cuts it.
-  pub(crate) fn push(&mut self, data: &[u8]) {
-    if self.cut {
-      return;
-    }
+  /// Copies `data` in as the next item and answers `true`, unless an earlier zero-byte item cut
+  /// the queue, which drops it, counts its length instead and answers `false`. A zero-byte `data`
+  /// is stored and cuts it.
+  pub(crate) fn push(&mut self, data: &[u8]) -> bool {
     let length = u64::try_from(data.len()).expect("a slice length fits u64");
+    if self.cut {
+      self.dropped += length;
+      return false;
+    }
     let mut prefix = [0; 8];
     let mut out = &mut prefix[..];
     varint::encode(length, &mut out).expect("an item is far below 2^62 bytes");
@@ -80,6 +87,7 @@ impl ItemQueue {
     self.items.extend(&prefix[..prefix_length]);
     self.items.extend(data);
     self.cut = data.is_empty();
+    true
   }
 
   /// Makes room for `additional` more bytes: the buffer doubles, but never past the bound, unless
@@ -91,6 +99,11 @@ impl ItemQueue {
       let grown = needed.max(capacity.saturating_mul(2)).min(self.limit.max(needed));
       self.items.reserve_exact(grown - self.items.len());
     }
+  }
+
+  /// The data bytes the cut dropped since the last call, which nothing will take.
+  pub(crate) const fn take_dropped(&mut self) -> u64 {
+    std::mem::replace(&mut self.dropped, 0)
   }
 
   /// Records the caller's END: [`take`](Self::take) answers [`Take::Ended`] once the items are

@@ -511,7 +511,8 @@ impl Handler {
   ///
   /// A handler that drops its [`Accepts`] while it runs takes nothing more, and the caller stalls
   /// at its starting credit until the handler returns (§6.4); once it has returned, the session
-  /// discards the caller's later items and grants their credit back.
+  /// discards the caller's items it did not take, queued or still to come, and grants their credit
+  /// back.
   ///
   /// ```
   /// use pavia_proto::stream::Shape;
