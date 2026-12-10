@@ -979,6 +979,21 @@ fn prices_a_definite_cbor_map_with_composite_keys_above_the_protocol_unit() {
 }
 
 #[test]
+fn charges_the_old_entries_and_digests_while_an_indefinite_map_with_composite_keys_grows() {
+  let mut data = hex("bf");
+  for key in 0..5_u8 {
+    data.extend([0x81, key, 0x00]);
+  }
+  data.push(0xff);
+  let filled = 32 + 32 + 32;
+  let before = 32 + 4 * (ENTRY_COST + DIGEST_COST) + 4 * (filled - ENTRY_COST);
+  let peak = before + 4 * (ENTRY_COST + DIGEST_COST) + 4 * (ENTRY_COST + DIGEST_COST);
+  let held = 32 + 8 * (ENTRY_COST + DIGEST_COST) + 5 * (filled - ENTRY_COST);
+  assert_eq!((before, peak, held), (448, 1024, 768));
+  assert_boundary(&data, Codec::Cbor, peak);
+}
+
+#[test]
 fn prices_each_cbor_value_at_the_bytes_it_holds() {
   let cases = [
     ("f6", 0),
