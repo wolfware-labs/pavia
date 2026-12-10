@@ -6,7 +6,11 @@
 //! one node per item would hold tens of bytes for each of the `CALLS × WINDOW` items, far above
 //! `2 × CALLS × WINDOW`, so the bound fails on it. The second case sends zero-byte ITEMs, which spend no
 //! credit: code that queued a node per item would keep growing with every message, so the retained
-//! growth would pass `ZERO_BYTE_SLACK` after a few of them.
+//! growth would pass `ZERO_BYTE_SLACK` after a few of them. The third case keeps the queues of
+//! `SLOW_CALLS` streams near full: a handler takes one item at a time, yielding after each, and the
+//! client sends the credit that comes back as 16-byte ITEMs at once, until each stream has carried
+//! `SLOW_WINDOWS` windows. The heap is sampled after every frame the server sends, and its highest
+//! growth stays within the same bound as the first case.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -38,6 +42,9 @@ const PER_STREAM: usize = 4 << 10;
 /// The message buffer a session keeps, measured at one message cap, and a few calls' worth of margin.
 const SESSION_BUFFERS: usize = MESSAGE_CAP + 4 * PER_STREAM;
 const ZERO_BYTE_MESSAGES: usize = 8;
+const SLOW_CALLS: u64 = 3;
+const SLOW_WINDOWS: u64 = 4;
+const SLOW_ITEM_BYTES: u64 = 16;
 const WAIT: Duration = Duration::from_secs(120);
 
 const HELLO: u8 = 0x01;
@@ -45,7 +52,11 @@ const PING: u8 = 0x04;
 const PONG: u8 = 0x05;
 const CALL: u8 = 0x10;
 const ITEM: u8 = 0x11;
+const END: u8 = 0x12;
+const RESULT: u8 = 0x13;
+const CREDIT: u8 = 0x16;
 const WELCOME: u8 = 0x02;
+const CREDIT_KEY: u64 = 25;
 
 fn varint(value: u64, out: &mut Vec<u8>) {
   match value {
@@ -100,8 +111,8 @@ fn hello() -> Vec<u8> {
   wire(0, HELLO, &cbor(&header), &[])
 }
 
-fn call(stream: u64) -> Vec<u8> {
-  let header = Cbor::Map(vec![(key(2), "peer/hold".into()), (key(5), key(2))]);
+fn call(stream: u64, method: &str) -> Vec<u8> {
+  let header = Cbor::Map(vec![(key(2), method.into()), (key(5), key(2))]);
   wire(stream, CALL, &cbor(&header), &cbor(&Cbor::Array(vec![])))
 }
 
@@ -118,6 +129,27 @@ fn held() -> MethodEntry<Handler> {
     .returns::<u64>()
 }
 
+fn slow_item() -> Vec<u8> {
+  let mut item = vec![0x4f];
+  item.extend([0; SLOW_ITEM_BYTES as usize - 1]);
+  item
+}
+
+fn slow() -> MethodEntry<Handler> {
+  let handler = Handler::client_stream(0, |_, mut accepts: Accepts, _| async move {
+    let mut count = 0;
+    while accepts.next().await?.is_some() {
+      count += 1;
+      tokio::task::yield_now().await;
+    }
+    Ok(Value::Unsigned(count))
+  });
+  MethodEntry::call(handler)
+    .with_shape(Shape::ClientStream)
+    .accepts::<u64>()
+    .returns::<u64>()
+}
+
 async fn listen() -> SocketAddr {
   let mut config = SessionConfig::default();
   config.max_frame = MAX_FRAME;
@@ -126,6 +158,7 @@ async fn listen() -> SocketAddr {
   let config = config.validate().unwrap();
   let mut methods = MethodRegistry::new();
   methods.register_server_method("peer/hold", held()).unwrap();
+  methods.register_server_method("peer/slow", slow()).unwrap();
   let methods = Arc::new(methods);
   let registry = Registry::new();
   let endpoint = Endpoint::new(Config::new("/rt", &config), move |transport: Transport| {
@@ -196,6 +229,22 @@ async fn send(stream: &mut TcpStream, message: &[u8]) {
 }
 
 async fn receive(stream: &mut TcpStream) -> Vec<(u64, u8)> {
+  let frames = receive_frames(stream).await;
+  frames.into_iter().map(|(id, kind, _)| (id, kind)).collect()
+}
+
+fn credit_of(header: &[u8]) -> u64 {
+  let Cbor::Map(entries) = ciborium::from_reader::<Cbor, _>(header).unwrap() else {
+    panic!("a CREDIT header is a map");
+  };
+  let (_, credit) = entries
+    .into_iter()
+    .find(|(name, _)| *name == key(CREDIT_KEY))
+    .expect("a credit");
+  u64::try_from(credit.as_integer().expect("an integer")).unwrap()
+}
+
+async fn receive_frames(stream: &mut TcpStream) -> Vec<(u64, u8, Vec<u8>)> {
   let mut prefix = [0u8; 2];
   stream.read_exact(&mut prefix).await.unwrap();
   let length = match prefix[1] & 0x7f {
@@ -212,8 +261,15 @@ async fn receive(stream: &mut TcpStream) -> Vec<(u64, u8)> {
     let kind = rest[0];
     rest = &rest[2..];
     let length = usize::try_from(take_varint(&mut rest)).unwrap();
-    rest = &rest[length..];
-    kinds.push((id, kind));
+    let (payload, after) = rest.split_at(length);
+    rest = after;
+    let mut body = payload;
+    let header_length = if body.is_empty() {
+      0
+    } else {
+      usize::try_from(take_varint(&mut body)).unwrap()
+    };
+    kinds.push((id, kind, body[..header_length].to_vec()));
   }
   kinds
 }
@@ -251,23 +307,66 @@ fn item_stream(index: u64) -> u64 {
 }
 
 async fn spend_credit(stream: &mut TcpStream) {
-  let calls: Vec<u8> = (0..CALLS).flat_map(|index| call(item_stream(index))).collect();
+  let calls: Vec<u8> = (0..CALLS).flat_map(|index| call(item_stream(index), "peer/hold")).collect();
   send(stream, &calls).await;
   for index in 0..CALLS {
-    let one = wire(item_stream(index), ITEM, &[], &[0x00]);
-    let per_message = MESSAGE_CAP / one.len();
-    let mut left = WINDOW as usize;
-    while left > 0 {
-      let now = left.min(per_message);
-      send(stream, &one.repeat(now)).await;
-      left -= now;
-    }
+    send_items(stream, item_stream(index), WINDOW as usize, &[0x00]).await;
   }
   round_trip(stream).await;
 }
 
+async fn send_items(stream: &mut TcpStream, on: u64, count: usize, data: &[u8]) {
+  let one = wire(on, ITEM, &[], data);
+  let per_message = MESSAGE_CAP / one.len();
+  let mut left = count;
+  while left > 0 {
+    let now = left.min(per_message);
+    send(stream, &one.repeat(now)).await;
+    left -= now;
+  }
+}
+
+async fn refill_as_credit_returns(stream: &mut TcpStream) -> usize {
+  let calls: Vec<u8> = (0..SLOW_CALLS)
+    .flat_map(|index| call(item_stream(index), "peer/slow"))
+    .collect();
+  send(stream, &calls).await;
+  let before = heap();
+  let per_window = (WINDOW / SLOW_ITEM_BYTES) as usize;
+  let mut left = vec![(SLOW_WINDOWS - 1) as usize * per_window; SLOW_CALLS as usize];
+  for index in 0..SLOW_CALLS {
+    send_items(stream, item_stream(index), per_window, &slow_item()).await;
+  }
+  let mut peak = 0;
+  let mut ended = false;
+  let mut results = 0;
+  while results < SLOW_CALLS {
+    for (id, kind, header) in receive_frames(stream).await {
+      peak = peak.max(heap().saturating_sub(before));
+      match kind {
+        CREDIT => {
+          let index = ((id - FIRST_STREAM) / 2) as usize;
+          let now = ((credit_of(&header) / SLOW_ITEM_BYTES) as usize).min(left[index]);
+          left[index] -= now;
+          send_items(stream, id, now, &slow_item()).await;
+        }
+        RESULT => results += 1,
+        _ => {}
+      }
+    }
+    if !ended && left.iter().all(|left| *left == 0) {
+      ended = true;
+      for index in 0..SLOW_CALLS {
+        send(stream, &wire(item_stream(index), END, &[], &[])).await;
+      }
+    }
+  }
+  round_trip(stream).await;
+  peak
+}
+
 async fn flood_zero_bytes(stream: &mut TcpStream) {
-  send(stream, &call(FIRST_STREAM)).await;
+  send(stream, &call(FIRST_STREAM, "peer/hold")).await;
   let one = wire(FIRST_STREAM, ITEM, &[], &[]);
   let message = one.repeat(MESSAGE_CAP / one.len());
   for _ in 0..ZERO_BYTE_MESSAGES {
@@ -292,6 +391,13 @@ fn holds_what_client_streams_were_granted_in_credit_whatever_the_item_count() {
     let before = heap();
     flood_zero_bytes(&mut zero).await;
     let zero_growth = heap().saturating_sub(before);
+    let mut slow = session(address).await;
+    let slow_peak = tokio::time::timeout(WAIT, refill_as_credit_returns(&mut slow))
+      .await
+      .expect("the slow calls to be answered");
+    let slow_bound = 2 * SLOW_CALLS as usize * WINDOW as usize + SLOW_CALLS as usize * PER_STREAM + SESSION_BUFFERS;
+    eprintln!("held at most {slow_peak} of {slow_bound} while the handlers took items as credit came back");
+    assert!(slow_peak <= slow_bound, "{slow_peak} bytes held, bound {slow_bound}");
     assert!(credit_growth <= bound, "{credit_growth} bytes held, bound {bound}");
     let slack = SESSION_BUFFERS;
     eprintln!("held {credit_growth} of {bound} after the credit, {zero_growth} of {slack} after zero-byte ITEMs");
