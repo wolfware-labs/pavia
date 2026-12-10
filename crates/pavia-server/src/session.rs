@@ -63,8 +63,7 @@ type Authenticating<'a> = Pin<Box<dyn Future<Output = Result<Principal, AuthFail
 /// `pavia-idempotency-key` above 128 bytes (INVALID_ARGUMENT), and last `authorizer`, on the
 /// call's task (UNAUTHENTICATED for an anonymous session, PERMISSION_DENIED otherwise). A call
 /// whose shape the method's handler does not serve is answered UNIMPLEMENTED with `nx` right after
-/// the shape check: bidi calls until their handlers exist (#87), and a client-stream call to a
-/// handler of another body. A client-stream handler ([`Handler::client_stream`]) takes each item
+/// the shape check. A client-stream handler ([`Handler::client_stream`]) takes each item
 /// the caller sent through its [`Accepts`]: each [`Accepts::next`] asks the session for the next
 /// item, which the session takes out of the call's queue and grants the caller's credit back for
 /// (§6.4), so a handler that stops taking items stops the caller once its starting credit is spent.
@@ -90,6 +89,17 @@ type Authenticating<'a> = Pin<Box<dyn Future<Output = Result<Principal, AuthFail
 /// the client decodes, §12.3) is answered INTERNAL with the configured generic message, or its own
 /// text cut to `MAX_INTERNAL_ERROR_MESSAGE` bytes in development mode, and logged in full with
 /// `tracing` either way (§8.4, §14).
+/// A bidirectional handler ([`Handler::bidi`]) has both: it takes the caller's items and sends its
+/// own, and the two halves of the call close independently. Its `Ok(())` sends END and closes only
+/// the response half; the call stays open, holding its `max_calls` slot, until the caller's END or
+/// CANCEL (§6.3). The caller's items after that END are discarded and their credit granted back as
+/// the session takes them, at most two CREDITs for a run of them, so a caller that is still sending
+/// is never stalled; the CREDIT goes out before the END. An error ends the call with ERROR at once,
+/// frees its slot and its queue, and the caller's items and END still in flight are ignored. A
+/// handler that dropped its [`Accepts`] while it runs takes nothing more, and the caller stalls at
+/// its starting credit until the handler returns (§6.4). An item that does not decode answers
+/// ERROR INVALID_ARGUMENT after the items the handler already sent, and a CANCEL before the
+/// handler's END answers CANCELLED.
 /// A handler made with [`Handler::with_context`] can notify the client through its
 /// [`HandlerContext`] while it runs: each NOTIFY goes out on the control stream in the order the
 /// handler sent it, with nothing ordering it against the call's answer (§8.9, §9.1). The
@@ -213,7 +223,8 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
         None
       }
       Some(joined) = calls.running.join_next_with_id(), if !calls.running.is_empty() => {
-        Some(calls.answered(joined, codec(&session)))
+        let codec = codec(&session);
+        Some(calls.answered(joined, &mut session, codec))
       }
       Some(joined) = calls.lane.join() => {
         calls.lane.finished(joined);
@@ -628,12 +639,23 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     }
   }
 
-  /// Gives the handler waiting on `stream` the item that now can be taken.
+  /// Gives the handler waiting on `stream` the item that now can be taken. A call with no slot and
+  /// no running handler is one whose handler has returned END while the caller still sends: its
+  /// items are drained.
   fn readable(&mut self, session: &mut Session, stream: u64) {
     if let Some(slot) = self.slots.get_mut(&stream).filter(|slot| slot.waiting) {
       slot.waiting = false;
       self.take(session, stream);
+    } else if !self.slots.contains_key(&stream) && !self.tasks.contains_key(&stream) {
+      Self::drain(session, stream);
     }
+  }
+
+  /// Takes and drops every item the call on `stream` holds, so the session grants their credit
+  /// back (§6.3, §6.4): the call's handler has returned and takes no more. Taking stops at the first
+  /// answer that is not an item, and the session sends at most two CREDITs for the lot.
+  fn drain(session: &mut Session, stream: u64) {
+    while let Taken::Item(_) = session.take_item(stream, Instant::now().into_std()) {}
   }
 
   /// Hands one item a handler sent to the session and answers the handler with what the session
@@ -663,7 +685,12 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     }
   }
 
-  fn answered(&mut self, joined: Result<(task::Id, Result<Finished, Failed>), JoinError>, codec: Codec) -> Input {
+  fn answered(
+    &mut self,
+    joined: Result<(task::Id, Result<Finished, Failed>), JoinError>,
+    session: &mut Session,
+    codec: Codec,
+  ) -> Input {
     let (id, answer) = match joined {
       Ok((id, answer)) => (id, Ok(answer)),
       Err(error) => (error.id(), Err(error)),
@@ -687,7 +714,10 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
         Ok(data) => Command::Result { stream, data },
         Err(error) => self.disclosure.internal(stream, &method, &error),
       },
-      Ok(Ok(Finished::End)) => Command::End { stream },
+      Ok(Ok(Finished::End)) => {
+        Self::drain(session, stream);
+        Command::End { stream }
+      }
       Ok(Err(Failed::Refused(refusal))) => refusal.answering(stream),
       Ok(Err(Failed::Handler(HandlerError::Status(status)))) => {
         let (code, msg, mut detail, meta) = status.into_parts();

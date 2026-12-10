@@ -5,6 +5,11 @@
 //!
 //! Items are the integers 1 to 9, one data byte each in both codecs, so the CREDIT the server grants
 //! for each item it takes is `{25: 1}`. `peer/echo` is declared with `u64` items for those integers.
+//! `peer/end_after_first` is declared with `String` items, which the shared case
+//! `client-bidi-credit-after-end` of `vectors/scripts/client.json` sends; its handler is untyped and
+//! never decodes past its first item, so the tests that send it integers match it as well. Each
+//! registry declares the items its own suite sends, the TypeScript peer's `peer/echo` in
+//! `examples/ts-peer.rs` being declared with byte strings for the same reason.
 
 mod runner;
 mod support;
@@ -23,12 +28,15 @@ use pavia_server::sessions::Registry;
 use pavia_server::websocket::{Config, Endpoint, Transport};
 use runner::steps::{
   self, expect_credit, expect_end, expect_error, expect_item, nothing_more, send_call, send_cancel, send_end, send_item_hex,
-  send_items,
+  send_items, send_notify,
 };
 use runner::{Failure, Script, Verdict};
 use serde_json::json;
+use tokio::sync::Notify;
 
 const MAX_CALLS_ONE: &str = ", 21: {48: 1}";
+const WINDOW_64_KIB: &str = ", 21: {40: 65536, 49: 65536}";
+const ITEM_BYTES: usize = 40_000;
 const NESTED_PAST_THE_LIMIT: usize = 17;
 
 fn bidi_entry(handler: Handler) -> MethodEntry<Handler> {
@@ -81,6 +89,40 @@ fn fail_after_two() -> MethodEntry<Handler> {
   ))
 }
 
+fn end_after_first() -> MethodEntry<Handler> {
+  MethodEntry::call(Handler::bidi(0, |_, _: Yields, mut accepts: Accepts, _| async move {
+    accepts.next().await?;
+    Ok(())
+  }))
+  .with_shape(Shape::Bidirectional)
+  .accepts::<String>()
+  .yields::<String>()
+}
+
+fn drops_accepts(gate: Arc<Notify>) -> MethodEntry<Handler> {
+  bidi_entry(Handler::bidi(0, move |_, _: Yields, accepts: Accepts, _| {
+    let gate = Arc::clone(&gate);
+    async move {
+      drop(accepts);
+      gate.notified().await;
+      Ok(())
+    }
+  }))
+}
+
+fn releases(signal: Arc<Notify>) -> Handler {
+  Handler::new(0, move |_| {
+    signal.notify_one();
+    async { Value::Null }
+  })
+}
+
+fn big_item_hex() -> String {
+  let mut item = vec![0x59, 0x9c, 0x40];
+  item.extend(vec![0; ITEM_BYTES]);
+  item.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 fn nested(depth: usize) -> Value {
   (0..depth).fold(Value::Unsigned(0), |inner, _| Value::Array(vec![inner]))
 }
@@ -103,8 +145,12 @@ fn refuses_then_echoes() -> MethodEntry<Handler> {
 
 fn methods() -> Arc<MethodRegistry<Handler>> {
   let mut methods = MethodRegistry::new();
+  let gate = Arc::new(Notify::new());
   let entries = [
     ("peer/echo", echo()),
+    ("peer/end_after_first", end_after_first()),
+    ("peer/drops_accepts", drops_accepts(Arc::clone(&gate))),
+    ("peer/open_gate", MethodEntry::notify(releases(gate))),
     ("peer/three_after_end", three_after_end()),
     ("peer/fail_after_two", fail_after_two()),
     ("peer/refuses_then_echoes", refuses_then_echoes()),
@@ -281,8 +327,95 @@ fn answers_a_cancel_before_its_own_end_with_cancelled() {
   }
 }
 
+fn held_slot_steps(codec: &str, then: Vec<serde_json::Value>) -> Vec<serde_json::Value> {
+  let mut steps = vec![
+    send_call(2, "peer/end_after_first", "[]", 3, codec),
+    item(2, "1", codec),
+    expect_credit(2, 1),
+    expect_end(2),
+    item(2, "2", codec),
+    expect_credit(2, 1),
+    item(2, "3", codec),
+    expect_credit(2, 1),
+    send_call(4, "peer/echo", "[]", 3, codec),
+    expect_error(4, "{6: 8, 45: true, ...}"),
+  ];
+  steps.extend(then);
+  steps::script(codec, MAX_CALLS_ONE, steps)
+}
+
 #[test]
-fn plays_the_shared_bidi_echo_case() {
-  let (script, config) = runner::client::shared_case("client-bidi-echo");
-  assert_eq!(play(&script, config), Ok(Verdict::Passed));
+fn keeps_the_call_until_the_callers_end_after_its_own() {
+  for codec in ["cbor", "json"] {
+    let steps = held_slot_steps(
+      codec,
+      vec![
+        send_end(2),
+        send_call(6, "peer/echo", "[]", 3, codec),
+        item(6, "1", codec),
+        expect_credit(6, 1),
+        expect_item(6, "1", codec),
+        send_end(6),
+        expect_end(6),
+        nothing_more(),
+      ],
+    );
+    assert_eq!(run(codec, 1, steps), Verdict::Passed, "{codec}");
+  }
+}
+
+#[test]
+fn frees_the_slot_at_a_cancel_after_its_own_end() {
+  for codec in ["cbor", "json"] {
+    let steps = held_slot_steps(
+      codec,
+      vec![
+        send_cancel(2),
+        nothing_more(),
+        send_call(6, "peer/echo", "[]", 3, codec),
+        item(6, "1", codec),
+        expect_credit(6, 1),
+        expect_item(6, "1", codec),
+        send_end(6),
+        expect_end(6),
+        nothing_more(),
+      ],
+    );
+    assert_eq!(run(codec, 1, steps), Verdict::Passed, "{codec}");
+  }
+}
+
+#[test]
+fn stalls_the_caller_while_a_running_handler_holds_no_accepts() {
+  for codec in ["cbor", "json"] {
+    let steps = steps::script(
+      codec,
+      WINDOW_64_KIB,
+      [
+        send_call(2, "peer/drops_accepts", "[]", 3, codec),
+        send_item_hex(2, &big_item_hex()),
+        nothing_more(),
+        send_notify("peer/open_gate", "[]", codec),
+        expect_credit(2, ITEM_BYTES as u64 + 3),
+        expect_end(2),
+        send_end(2),
+        send_call(4, "peer/echo", "[]", 3, codec),
+        item(4, "1", codec),
+        expect_credit(4, 1),
+        expect_item(4, "1", codec),
+        send_end(4),
+        expect_end(4),
+        nothing_more(),
+      ],
+    );
+    assert_eq!(run(codec, 1, steps), Verdict::Passed, "{codec}");
+  }
+}
+
+#[test]
+fn plays_the_shared_bidi_cases() {
+  for id in ["client-bidi-echo", "client-bidi-credit-after-end"] {
+    let (script, config) = runner::client::shared_case(id);
+    assert_eq!(play(&script, config), Ok(Verdict::Passed), "{id}");
+  }
 }
