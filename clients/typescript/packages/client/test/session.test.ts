@@ -2224,6 +2224,51 @@ describe("what the driver holds back (spec 4.3)", () => {
       expect(session.queuedBulk).toBe(false);
     });
 
+    describe("discard on a server call stream", () => {
+      const SERVER_STREAM = { ...CALL, shape: 1n } as Frame;
+
+      function serving(): ClientSession {
+        const session = streaming();
+        session.handleInput({ kind: "message", data: message(SERVER_STREAM, 1) }, 10);
+        drain(session);
+        return session;
+      }
+
+      it("drops the waiting ITEM, so the ERROR after it leaves alone", () => {
+        const session = serving();
+        session.send(1, item, 20);
+        expect(session.queuedBulk).toBe(true);
+        session.discard(1);
+        expect(session.queuedBulk).toBe(false);
+        session.send(1, ERROR, 20);
+        expect(typesOnStreams(drain(session))).toEqual([[1, "ERROR"]]);
+      });
+
+      it("lets the ERROR leave under backpressure while the ITEM is still queued", () => {
+        const session = serving();
+        session.send(1, item, 20);
+        session.discard(1);
+        session.send(1, ERROR, 20);
+        expect(typesOnStreams(drainHeld(session))).toEqual([[1, "ERROR"]]);
+        expect(session.queuedBulk).toBe(false);
+        expect(drain(session)).toEqual([]);
+      });
+
+      it("sends frames queued after a discard in order, and counts them as bulk", () => {
+        const session = serving();
+        session.send(1, item, 20);
+        session.discard(1);
+        session.send(1, item, 20);
+        expect(session.queuedBulk).toBe(true);
+        session.send(1, END, 20);
+        expect(typesOnStreams(drain(session))).toEqual([
+          [1, "ITEM"],
+          [1, "END"],
+        ]);
+        expect(session.queuedBulk).toBe(false);
+      });
+    });
+
     it("reports no bulk while only the first and second classes wait", () => {
       const session = streaming();
       const stream = opened(session, CLIENT_STREAM);
