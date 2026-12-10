@@ -14,8 +14,9 @@
 //! bidirectional streams whose handlers take nothing, within the first case's bound. The fifth is the
 //! third on bidirectional streams whose handlers return at once: the caller's END is withheld until
 //! every window has been sent and its CREDIT has come back, so the flood finishes only if the session
-//! discards the items it no longer has a handler for and grants their credit back. The heap is bounded
-//! as in the third case, plus the capacity a drained queue keeps.
+//! discards the items it no longer has a handler for and grants their credit back. The heap stays
+//! within the third case's bound, whose factor 2 already counts the capacity a drained queue keeps
+//! (the session's item queue is a `VecDeque`, which does not shrink as it drains).
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -448,12 +449,12 @@ fn holds_what_client_streams_were_granted_in_credit_whatever_the_item_count() {
     let drained_peak = tokio::time::timeout(WAIT, refill_as_credit_returns(&mut drained, "peer/ends_at_once", BIDI))
       .await
       .expect("the credit of the items after the handlers' END to come back");
-    eprintln!("held {bidi_growth} of {bound} by bidi handlers that take nothing");
-    eprintln!("held at most {drained_peak} of {slow_bound} while the items after the handlers' END were discarded");
-    assert!(bidi_growth <= bound, "{bidi_growth} bytes held, bound {bound}");
-    assert!(drained_peak <= slow_bound, "{drained_peak} bytes held, bound {slow_bound}");
     eprintln!("held at most {slow_peak} of {slow_bound} while the handlers took items as credit came back");
     assert!(slow_peak <= slow_bound, "{slow_peak} bytes held, bound {slow_bound}");
+    eprintln!("held {bidi_growth} of {bound} by bidi handlers that take nothing");
+    assert!(bidi_growth <= bound, "{bidi_growth} bytes held, bound {bound}");
+    eprintln!("held at most {drained_peak} of {slow_bound} while the items after the handlers' END were discarded");
+    assert!(drained_peak <= slow_bound, "{drained_peak} bytes held, bound {slow_bound}");
     assert!(credit_growth <= bound, "{credit_growth} bytes held, bound {bound}");
     let slack = SESSION_BUFFERS;
     eprintln!("held {credit_growth} of {bound} after the credit, {zero_growth} of {slack} after zero-byte ITEMs");

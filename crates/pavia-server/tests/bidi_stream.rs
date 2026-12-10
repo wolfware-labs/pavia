@@ -21,22 +21,16 @@ use pavia_proto::error::ErrorStatus;
 use pavia_proto::registry::StatusCode;
 use pavia_proto::session::Config as SessionConfig;
 use pavia_proto::stream::Shape;
-use pavia_server::auth::{AllowAll, Permissive};
 use pavia_server::methods::{Accepts, Handler, HandlerError, ItemError, MethodEntry, MethodRegistry, StatusError, Yields};
-use pavia_server::session;
-use pavia_server::sessions::Registry;
-use pavia_server::websocket::{Config, Endpoint, Transport};
+use runner::served::{self, releases};
 use runner::steps::{
-  self, expect_credit, expect_end, expect_error, expect_item, nothing_more, send_call, send_cancel, send_end, send_item_hex,
-  send_items, send_notify,
+  self, BIG_ITEM_BYTES, MAX_CALLS_ONE, WINDOW_64_KIB, big_item_hex, expect_credit, expect_end, expect_error, expect_item,
+  nothing_more, send_call, send_cancel, send_end, send_item, send_item_hex, send_notify,
 };
-use runner::{Failure, Script, Verdict};
+use runner::{Script, Verdict};
 use serde_json::json;
 use tokio::sync::Notify;
 
-const MAX_CALLS_ONE: &str = ", 21: {48: 1}";
-const WINDOW_64_KIB: &str = ", 21: {40: 65536, 49: 65536}";
-const ITEM_BYTES: usize = 40_000;
 const NESTED_PAST_THE_LIMIT: usize = 17;
 
 fn bidi_entry(handler: Handler) -> MethodEntry<Handler> {
@@ -110,19 +104,6 @@ fn drops_accepts(gate: Arc<Notify>) -> MethodEntry<Handler> {
   }))
 }
 
-fn releases(signal: Arc<Notify>) -> Handler {
-  Handler::new(0, move |_| {
-    signal.notify_one();
-    async { Value::Null }
-  })
-}
-
-fn big_item_hex() -> String {
-  let mut item = vec![0x59, 0x9c, 0x40];
-  item.extend(vec![0; ITEM_BYTES]);
-  item.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
 fn nested(depth: usize) -> Value {
   (0..depth).fold(Value::Unsigned(0), |inner, _| Value::Array(vec![inner]))
 }
@@ -161,18 +142,6 @@ fn methods() -> Arc<MethodRegistry<Handler>> {
   Arc::new(methods)
 }
 
-fn play(script: &Script, config: SessionConfig) -> Result<Verdict, Failure> {
-  let config = config.validate().unwrap();
-  let methods = methods();
-  let endpoint = Endpoint::new(Config::new("/rt", &config), move |transport: Transport| {
-    let methods = Arc::clone(&methods);
-    async move {
-      session::run(transport, &Registry::new(), &methods, &Permissive, &Arc::new(AllowAll)).await;
-    }
-  });
-  runner::run_in_both_modes(script, endpoint)
-}
-
 fn run(codec: &str, max_calls: u64, steps: Vec<serde_json::Value>) -> Verdict {
   let mut config = SessionConfig::default();
   config.codecs = vec![Codec::Cbor, Codec::Json];
@@ -182,11 +151,7 @@ fn run(codec: &str, max_calls: u64, steps: Vec<serde_json::Value>) -> Verdict {
     "steps": steps,
   }))
   .unwrap();
-  play(&script, config).unwrap()
-}
-
-fn item(stream: u64, number: &str, codec: &str) -> serde_json::Value {
-  send_items(stream, number, 1, codec)
+  served::play(&script, config, methods()).unwrap()
 }
 
 #[test]
@@ -197,10 +162,10 @@ fn echoes_each_item_before_the_callers_end() {
       "",
       [
         send_call(2, "peer/echo", "[]", 3, codec),
-        item(2, "1", codec),
+        send_item(2, "1", codec),
         expect_credit(2, 1),
         expect_item(2, "1", codec),
-        item(2, "2", codec),
+        send_item(2, "2", codec),
         expect_credit(2, 1),
         expect_item(2, "2", codec),
         send_end(2),
@@ -220,7 +185,7 @@ fn goes_on_sending_after_the_callers_end() {
       "",
       [
         send_call(2, "peer/three_after_end", "[]", 3, codec),
-        item(2, "1", codec),
+        send_item(2, "1", codec),
         expect_credit(2, 1),
         expect_item(2, "1", codec),
         send_end(2),
@@ -243,16 +208,16 @@ fn frees_the_slot_at_an_error_while_the_caller_still_sends() {
       MAX_CALLS_ONE,
       [
         send_call(2, "peer/fail_after_two", "[]", 3, codec),
-        item(2, "1", codec),
+        send_item(2, "1", codec),
         expect_credit(2, 1),
         expect_item(2, "1", codec),
-        item(2, "2", codec),
+        send_item(2, "2", codec),
         expect_credit(2, 1),
         expect_item(2, "2", codec),
         expect_error(2, "{6: 11, 7: \"enough\"}"),
-        item(2, "3", codec),
+        send_item(2, "3", codec),
         send_call(4, "peer/echo", "[]", 3, codec),
-        item(4, "1", codec),
+        send_item(4, "1", codec),
         expect_credit(4, 1),
         expect_item(4, "1", codec),
         send_end(2),
@@ -273,7 +238,7 @@ fn sends_nothing_for_an_item_that_does_not_encode_and_goes_on() {
       "",
       [
         send_call(2, "peer/refuses_then_echoes", "[]", 3, codec),
-        item(2, "1", codec),
+        send_item(2, "1", codec),
         expect_credit(2, 1),
         expect_item(2, "1", codec),
         nothing_more(),
@@ -294,7 +259,7 @@ fn answers_an_item_that_does_not_decode_invalid_argument_after_its_echoes() {
       "",
       [
         send_call(2, "peer/echo", "[]", 3, codec),
-        item(2, "1", codec),
+        send_item(2, "1", codec),
         expect_credit(2, 1),
         expect_item(2, "1", codec),
         send_item_hex(2, "ff"),
@@ -315,7 +280,7 @@ fn answers_a_cancel_before_its_own_end_with_cancelled() {
       "",
       [
         send_call(2, "peer/echo", "[]", 3, codec),
-        item(2, "1", codec),
+        send_item(2, "1", codec),
         expect_credit(2, 1),
         expect_item(2, "1", codec),
         send_cancel(2),
@@ -330,12 +295,12 @@ fn answers_a_cancel_before_its_own_end_with_cancelled() {
 fn held_slot_steps(codec: &str, then: Vec<serde_json::Value>) -> Vec<serde_json::Value> {
   let mut steps = vec![
     send_call(2, "peer/end_after_first", "[]", 3, codec),
-    item(2, "1", codec),
+    send_item(2, "1", codec),
     expect_credit(2, 1),
     expect_end(2),
-    item(2, "2", codec),
+    send_item(2, "2", codec),
     expect_credit(2, 1),
-    item(2, "3", codec),
+    send_item(2, "3", codec),
     expect_credit(2, 1),
     send_call(4, "peer/echo", "[]", 3, codec),
     expect_error(4, "{6: 8, 45: true, ...}"),
@@ -352,7 +317,7 @@ fn keeps_the_call_until_the_callers_end_after_its_own() {
       vec![
         send_end(2),
         send_call(6, "peer/echo", "[]", 3, codec),
-        item(6, "1", codec),
+        send_item(6, "1", codec),
         expect_credit(6, 1),
         expect_item(6, "1", codec),
         send_end(6),
@@ -373,7 +338,7 @@ fn frees_the_slot_at_a_cancel_after_its_own_end() {
         send_cancel(2),
         nothing_more(),
         send_call(6, "peer/echo", "[]", 3, codec),
-        item(6, "1", codec),
+        send_item(6, "1", codec),
         expect_credit(6, 1),
         expect_item(6, "1", codec),
         send_end(6),
@@ -396,11 +361,11 @@ fn stalls_the_caller_while_a_running_handler_holds_no_accepts() {
         send_item_hex(2, &big_item_hex()),
         nothing_more(),
         send_notify("peer/open_gate", "[]", codec),
-        expect_credit(2, ITEM_BYTES as u64 + 3),
+        expect_credit(2, BIG_ITEM_BYTES as u64 + 3),
         expect_end(2),
         send_end(2),
         send_call(4, "peer/echo", "[]", 3, codec),
-        item(4, "1", codec),
+        send_item(4, "1", codec),
         expect_credit(4, 1),
         expect_item(4, "1", codec),
         send_end(4),
@@ -416,6 +381,6 @@ fn stalls_the_caller_while_a_running_handler_holds_no_accepts() {
 fn plays_the_shared_bidi_cases() {
   for id in ["client-bidi-echo", "client-bidi-credit-after-end"] {
     let (script, config) = runner::client::shared_case(id);
-    assert_eq!(play(&script, config), Ok(Verdict::Passed), "{id}");
+    assert_eq!(served::play(&script, config, methods()), Ok(Verdict::Passed), "{id}");
   }
 }

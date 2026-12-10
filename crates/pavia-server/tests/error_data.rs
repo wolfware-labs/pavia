@@ -8,11 +8,8 @@ use pavia_proto::data::{Codec, Value};
 use pavia_proto::error::ErrorStatus;
 use pavia_proto::registry::StatusCode;
 use pavia_proto::session::Config as SessionConfig;
-use pavia_server::auth::{AllowAll, Permissive};
 use pavia_server::methods::{Handler, MethodEntry, MethodRegistry, StatusError};
-use pavia_server::session;
-use pavia_server::sessions::Registry;
-use pavia_server::websocket::{Config, Endpoint, Transport};
+use runner::served;
 use runner::steps::{self, send_call};
 use runner::{Script, Verdict};
 use serde_json::json;
@@ -42,20 +39,12 @@ fn methods() -> Arc<MethodRegistry<Handler>> {
 fn run(codec: &str, steps: Vec<serde_json::Value>) -> Verdict {
   let mut config = SessionConfig::default();
   config.codecs = vec![Codec::Cbor, Codec::Json];
-  let config = config.validate().unwrap();
-  let methods = methods();
-  let endpoint = Endpoint::new(Config::new("/rt", &config), move |transport: Transport| {
-    let methods = Arc::clone(&methods);
-    async move {
-      session::run(transport, &Registry::new(), &methods, &Permissive, &Arc::new(AllowAll)).await;
-    }
-  });
   let script = Script::parse(&json!({
     "id": format!("error-data-{codec}"), "spec": ["8.4"], "note": "", "binding": "ws", "codec": codec,
     "steps": steps,
   }))
   .unwrap();
-  runner::run_in_both_modes(&script, endpoint).unwrap()
+  served::play(&script, config, methods()).unwrap()
 }
 
 #[test]

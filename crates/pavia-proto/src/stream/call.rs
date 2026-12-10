@@ -29,6 +29,7 @@ impl Shape {
   /// assert!(Shape::ClientStream.caller_streams());
   /// assert!(Shape::Bidirectional.caller_streams());
   /// ```
+  #[must_use]
   pub const fn caller_streams(self) -> bool {
     matches!(self, Self::ClientStream | Self::Bidirectional)
   }
@@ -43,6 +44,7 @@ impl Shape {
   /// assert!(!Shape::ClientStream.callee_streams());
   /// assert!(Shape::Bidirectional.callee_streams());
   /// ```
+  #[must_use]
   pub const fn callee_streams(self) -> bool {
     matches!(self, Self::ServerStream | Self::Bidirectional)
   }

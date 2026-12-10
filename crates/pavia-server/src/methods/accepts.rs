@@ -1,6 +1,6 @@
-//! The source of a client-stream or bidirectional handler (§8.3): the session's task takes each item the caller
-//! sent out of the session when the handler asks for it, and the handler decodes it on its own
-//! task.
+//! The source of a client-stream or bidirectional handler (§8.3): the session's task takes each
+//! item the caller sent out of the session when the handler asks for it, and the handler decodes it
+//! on its own task.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,20 +12,23 @@ use tokio::sync::mpsc;
 
 use super::HandlerError;
 
-/// Where a client-stream or bidirectional handler takes the caller's items from, made by the session
-/// for each call of a handler made with [`Handler::client_stream`](super::Handler::client_stream) or
-/// [`Handler::bidi`](super::Handler::bidi). Items come
-/// in the order the caller sent them, and the caller's END ends the stream after the last one
-/// (§8.3). Each item is decoded in the session codec within the session's depth and decoded-size limits, untyped, as
-/// CALL arguments are.
+/// Where a client-stream or bidirectional handler takes the caller's items from, made by the
+/// session for each call of a handler made with
+/// [`Handler::client_stream`](super::Handler::client_stream) or
+/// [`Handler::bidi`](super::Handler::bidi). Items come in the order the caller sent them, and the
+/// caller's END ends the stream after the last one (§8.3). Each item is decoded in the session codec
+/// within the session's depth and decoded-size limits, untyped, as CALL arguments are.
 ///
 /// The session grants the caller credit back for an item as it takes it for the handler, so a
 /// handler that stops taking items stops the caller once its starting credit is spent (§6.4). A
-/// handler registered for a NOTIFY method, or one that serves neither shape, has no
-/// stream to take from: every take answers [`AcceptError::Closed`].
+/// handler registered for a NOTIFY method, or one that serves neither shape, has no stream to take
+/// from: every take answers [`AcceptError::Closed`].
 ///
-/// The handler may answer before the stream ends: its return value or error is the call's answer,
-/// and the caller's remaining items and END are ignored (§8.3). Dropping the `Accepts` takes
+/// A client-stream handler may answer before the stream ends: its return value or error is the
+/// call's answer, and the caller's remaining items and END are ignored (§8.3). A bidirectional
+/// handler's `Ok(())` ends only its own half: the session then discards the caller's later items,
+/// granting their credit back, until the caller's END (§6.3); its error is answered as a
+/// client-stream handler's is. Dropping the `Accepts` takes
 /// nothing more; items already sent stay queued in the session up to the caller's credit.
 #[derive(Debug)]
 pub struct Accepts {

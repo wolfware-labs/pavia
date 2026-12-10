@@ -58,9 +58,9 @@
 //! call stays open (§6.4). ITEMs are held to per-stream credit (§6.4): each direction of a call
 //! starts at `max(window, max_frame - 1)` of the receiver's limits; [`Session::send_item`] refuses
 //! an ITEM the client's credit does not cover, and [`Output::Unblocked`] says when its CREDIT does.
-//! An ITEM from the client beyond this server's credit closes with PROTOCOL_ERROR. On a
-//! call the client streams on the data of each accepted ITEM stays in the session, packed per call beside
-//! its receive window, until the driver takes it: [`Output::Readable`] says when a call has
+//! An ITEM from the client beyond this server's credit closes with PROTOCOL_ERROR. On a call the
+//! client streams on (client-stream and bidirectional), the data of each accepted ITEM stays in the
+//! session, packed per call beside its receive window, until the driver takes it: [`Output::Readable`] says when a call has
 //! something to take, [`Session::take_item`] hands the items out in order and then the client's
 //! END, and grants each item's data back with CREDIT (§6.3, §6.4). A CREDIT on a call where this
 //! side sends no more ITEMs is ignored; one on the control stream closes with PROTOCOL_ERROR
@@ -299,11 +299,11 @@ pub enum Output {
     /// The call stream.
     stream: u64,
   },
-  /// The call the client streams on, on `stream`, went from nothing to take to something: its first item
-  /// since the last [`Taken::Pending`], or its END. The driver takes with
-  /// [`Session::take_item`] until that answers [`Taken::Pending`] or [`Taken::Ended`]. One message
-  /// raises at most one per call, however many ITEM frames it holds, and a call raises no more
-  /// until [`Session::take_item`] has answered [`Taken::Pending`] (§8.3).
+  /// A call the client streams on, on `stream`, went from nothing to take to something: its first
+  /// item since the last [`Taken::Pending`], or its END. The driver takes with [`Session::take_item`]
+  /// until that answers [`Taken::Pending`] or [`Taken::Ended`]. One message raises at most one per
+  /// call, however many ITEM frames it holds, and a call raises no more until
+  /// [`Session::take_item`] has answered [`Taken::Pending`] (§8.3).
   Readable {
     /// The call stream, from [`Output::Call`].
     stream: u64,
@@ -665,8 +665,8 @@ impl Session {
   }
 
   /// Takes the next item the client sent on the call on `stream`, at `now` (§8.3). The drivers of
-  /// the calls the client streams on call it when [`Output::Readable`] says the call has something to take,
-  /// and again until it answers [`Taken::Pending`].
+  /// the calls the client streams on call it when [`Output::Readable`] says the call has something
+  /// to take, and again until it answers [`Taken::Pending`].
   ///
   /// The item's data length is granted back with CREDIT once half the stream's initial credit is
   /// owed or nothing received is left untaken, never as ITEMs arrive, so a handler that stops

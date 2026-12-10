@@ -639,14 +639,14 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     }
   }
 
-  /// Gives the handler waiting on `stream` the item that now can be taken. A call with no slot and
-  /// no running handler is one whose handler has returned END while the caller still sends: its
-  /// items are drained.
+  /// Gives the handler waiting on `stream` the item that now can be taken. A call with no running
+  /// handler, and so no slot either, is one whose handler has returned END while the caller still
+  /// sends: its items are drained.
   fn readable(&mut self, session: &mut Session, stream: u64) {
     if let Some(slot) = self.slots.get_mut(&stream).filter(|slot| slot.waiting) {
       slot.waiting = false;
       self.take(session, stream);
-    } else if !self.slots.contains_key(&stream) && !self.tasks.contains_key(&stream) {
+    } else if !self.tasks.contains_key(&stream) {
       Self::drain(session, stream);
     }
   }

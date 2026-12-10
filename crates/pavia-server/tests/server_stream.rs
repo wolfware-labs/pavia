@@ -12,12 +12,9 @@ use pavia_proto::error::ErrorStatus;
 use pavia_proto::registry::StatusCode;
 use pavia_proto::session::{Config as SessionConfig, ItemRefused};
 use pavia_proto::stream::Shape;
-use pavia_server::auth::{AllowAll, Permissive};
 use pavia_server::methods::{Handler, HandlerError, ItemError, MethodEntry, MethodRegistry, StatusError, Yields};
-use pavia_server::session;
-use pavia_server::sessions::Registry;
-use pavia_server::websocket::{Config, Endpoint, Transport};
-use runner::steps::{self, expect_end, expect_error, expect_item, nothing_more, send_call, send_credit};
+use runner::served::{self, releases};
+use runner::steps::{self, WINDOW_64_KIB, expect_end, expect_error, expect_item, nothing_more, send_call, send_credit};
 use runner::{Script, Verdict};
 use serde_json::json;
 use tokio::sync::Notify;
@@ -28,7 +25,6 @@ const THIRTY_TWO_KIB: usize = 32_765;
 const LARGEST_FRAMABLE: usize = 131_066;
 const ABOVE_MAX_FRAME: usize = 131_067;
 const ONE_KIB: usize = 1_021;
-const WINDOW_64_KIB: &str = ", 21: {40: 65536, 49: 65536}";
 
 fn feed<F, Fut>(run: F) -> MethodEntry<Handler>
 where
@@ -184,13 +180,7 @@ fn methods() -> Arc<MethodRegistry<Handler>> {
     ("feed/settles", settles_for_less(release, Arc::clone(&abandoned))),
     ("feed/retries", retries(Arc::clone(&abandoned))),
     ("feed/abandoned", waits_for(abandoned)),
-    (
-      "feed/release",
-      MethodEntry::call(Handler::new(0, move |_| {
-        releasing.notify_one();
-        async { Value::Null }
-      })),
-    ),
+    ("feed/release", MethodEntry::call(releases(releasing))),
     (
       "feed/upload",
       MethodEntry::call(Handler::new(0, |_| async { Value::Null }))
@@ -208,20 +198,12 @@ fn run(codec: &str, max_calls: u64, steps: Vec<serde_json::Value>) -> Verdict {
   let mut config = SessionConfig::default();
   config.codecs = vec![Codec::Cbor, Codec::Json];
   config.max_calls = max_calls;
-  let config = config.validate().unwrap();
-  let methods = methods();
-  let endpoint = Endpoint::new(Config::new("/rt", &config), move |transport: Transport| {
-    let methods = Arc::clone(&methods);
-    async move {
-      session::run(transport, &Registry::new(), &methods, &Permissive, &Arc::new(AllowAll)).await;
-    }
-  });
   let script = Script::parse(&json!({
     "id": format!("server-stream-{codec}"), "spec": ["8.3"], "note": "", "binding": "ws", "codec": codec,
     "steps": steps,
   }))
   .unwrap();
-  runner::run_in_both_modes(&script, endpoint).unwrap()
+  served::play(&script, config, methods()).unwrap()
 }
 
 fn call(stream: u64, method: &str, codec: &str) -> serde_json::Value {

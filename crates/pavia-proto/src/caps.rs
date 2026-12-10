@@ -3,9 +3,10 @@
 //! The server grants the requested capabilities it implements, plus `calls`, which v1 always
 //! grants. [`IMPLEMENTED`] is the only source of "implements": a capability joins it in the same
 //! change that implements its feature, so a grant can never name missing code. `streams` joined
-//! with the server-stream shape (#85). The client-stream shape (#86) and the bidirectional shape (#87) are served too: the driver
-//! answers a CALL whose handler has another body UNIMPLEMENTED with `nx`, per call. The ITEMs the server sends stay
-//! within the client's credit (§6.4). After WELCOME, [`check`] gates every inbound frame against the granted set.
+//! with the server-stream shape (#85). The client-stream shape (#86) and the bidirectional shape
+//! (#87) are served too: the driver answers a CALL whose handler has another body UNIMPLEMENTED
+//! with `nx`, per call. The ITEMs the server sends stay within the client's credit (§6.4). After
+//! WELCOME, [`check`] gates every inbound frame against the granted set.
 
 use std::collections::BTreeSet;
 

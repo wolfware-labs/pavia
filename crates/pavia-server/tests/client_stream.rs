@@ -23,22 +23,15 @@ use pavia_proto::error::ErrorStatus;
 use pavia_proto::registry::StatusCode;
 use pavia_proto::session::Config as SessionConfig;
 use pavia_proto::stream::Shape;
-use pavia_server::auth::{AllowAll, Permissive};
 use pavia_server::methods::{AcceptError, Accepts, Handler, HandlerError, MethodEntry, MethodRegistry, StatusError};
-use pavia_server::session;
-use pavia_server::sessions::Registry;
-use pavia_server::websocket::{Config, Endpoint, Transport};
+use runner::served::{self, releases};
 use runner::steps::{
-  self, expect_credit, expect_error, expect_result, nothing_more, send_call, send_cancel, send_end, send_item_hex, send_items,
-  send_notify,
+  self, BIG_ITEM_BYTES, MAX_CALLS_ONE, WINDOW_64_KIB, big_item_hex, expect_credit, expect_error, expect_result, nothing_more,
+  send_call, send_cancel, send_end, send_item, send_item_hex, send_items, send_notify,
 };
-use runner::{Failure, Script, Verdict};
+use runner::{Script, Verdict};
 use serde_json::json;
 use tokio::sync::Notify;
-
-const WINDOW_64_KIB: &str = ", 21: {40: 65536, 49: 65536}";
-const MAX_CALLS_ONE: &str = ", 21: {48: 1}";
-const ITEM_BYTES: usize = 40_000;
 
 fn upload_entry(handler: Handler) -> MethodEntry<Handler> {
   MethodEntry::call(handler)
@@ -133,13 +126,6 @@ fn panics_on_an_undecodable_item() -> MethodEntry<Handler> {
   }))
 }
 
-fn releases(signal: Arc<Notify>) -> Handler {
-  Handler::new(0, move |_| {
-    signal.notify_one();
-    async { Value::Null }
-  })
-}
-
 fn methods() -> Arc<MethodRegistry<Handler>> {
   let (gate, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
   let mut methods = MethodRegistry::new();
@@ -162,18 +148,6 @@ fn methods() -> Arc<MethodRegistry<Handler>> {
   Arc::new(methods)
 }
 
-fn play(script: &Script, config: SessionConfig) -> Result<Verdict, Failure> {
-  let config = config.validate().unwrap();
-  let methods = methods();
-  let endpoint = Endpoint::new(Config::new("/rt", &config), move |transport: Transport| {
-    let methods = Arc::clone(&methods);
-    async move {
-      session::run(transport, &Registry::new(), &methods, &Permissive, &Arc::new(AllowAll)).await;
-    }
-  });
-  runner::run_in_both_modes(script, endpoint)
-}
-
 fn run(codec: &str, max_calls: u64, steps: Vec<serde_json::Value>) -> Verdict {
   run_with(codec, SessionConfig::default(), max_calls, steps)
 }
@@ -186,7 +160,7 @@ fn run_with(codec: &str, mut config: SessionConfig, max_calls: u64, steps: Vec<s
     "steps": steps,
   }))
   .unwrap();
-  play(&script, config).unwrap()
+  served::play(&script, config, methods()).unwrap()
 }
 
 fn upload_call(stream: u64, method: &str, codec: &str) -> serde_json::Value {
@@ -199,12 +173,6 @@ fn open_gate(codec: &str) -> serde_json::Value {
 
 fn text_hex(text: &str) -> String {
   text.bytes().map(|byte| format!("{byte:02x}")).collect()
-}
-
-fn big_item_hex() -> String {
-  let mut item = vec![0x59, 0x9c, 0x40];
-  item.extend(vec![0; ITEM_BYTES]);
-  item.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// A hundred ITEMs and END reach `peer/upload_gated` before it takes any, because its gate opens
@@ -260,7 +228,7 @@ fn answers_an_early_error_and_ignores_the_items_and_end_behind_it() {
         send_end(2),
         open_gate(codec),
         expect_error(2, "{6: 11, 7: \"more items than allowed\"}"),
-        send_items(2, "1", 1, codec),
+        send_item(2, "1", codec),
         send_end(2),
         nothing_more(),
         upload_call(4, "peer/upload", codec),
@@ -472,7 +440,7 @@ fn grants_credit_for_an_item_the_handler_takes() {
   let steps = [
     upload_call(2, "peer/upload", "cbor"),
     send_item_hex(2, &big_item_hex()),
-    expect_credit(2, ITEM_BYTES as u64 + 3),
+    expect_credit(2, BIG_ITEM_BYTES as u64 + 3),
     nothing_more(),
   ];
   assert_eq!(run("cbor", 100, steps::script("cbor", WINDOW_64_KIB, steps)), Verdict::Passed);
@@ -512,6 +480,6 @@ const PLAYED: [&str; 5] = [
 fn plays_the_shared_client_stream_cases() {
   for id in PLAYED {
     let (script, config) = runner::client::shared_case(id);
-    assert_eq!(play(&script, config), Ok(Verdict::Passed), "{id}");
+    assert_eq!(served::play(&script, config, methods()), Ok(Verdict::Passed), "{id}");
   }
 }
