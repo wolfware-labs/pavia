@@ -10,7 +10,12 @@
 //! `SLOW_CALLS` streams near full: a handler takes one item at a time, yielding after each, and the
 //! client sends the credit that comes back as 16-byte ITEMs at once, until each stream has carried
 //! `SLOW_WINDOWS` windows. The heap is sampled after every frame the server sends, and its highest
-//! growth stays within the same bound as the first case.
+//! growth stays within the same bound as the first case. The fourth case is the first on `max_calls`
+//! bidirectional streams whose handlers take nothing, within the first case's bound. The fifth is the
+//! third on bidirectional streams whose handlers return at once: the caller's END is withheld until
+//! every window has been sent and its CREDIT has come back, so the flood finishes only if the session
+//! discards the items it no longer has a handler for and grants their credit back. The heap is bounded
+//! as in the third case, plus the capacity a drained queue keeps.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -22,7 +27,7 @@ use pavia_proto::frame::Limits;
 use pavia_proto::session::Config as SessionConfig;
 use pavia_proto::stream::Shape;
 use pavia_server::auth::{AllowAll, Permissive};
-use pavia_server::methods::{Accepts, Handler, HandlerError, MethodEntry, MethodRegistry};
+use pavia_server::methods::{Accepts, Handler, HandlerError, MethodEntry, MethodRegistry, Yields};
 use pavia_server::session::run;
 use pavia_server::sessions::Registry;
 use pavia_server::websocket::{Config, Endpoint, Transport};
@@ -45,6 +50,8 @@ const ZERO_BYTE_MESSAGES: usize = 8;
 const SLOW_CALLS: u64 = 3;
 const SLOW_WINDOWS: u64 = 4;
 const SLOW_ITEM_BYTES: u64 = 16;
+const CLIENT: u64 = 2;
+const BIDI: u64 = 3;
 const WAIT: Duration = Duration::from_secs(120);
 
 const HELLO: u8 = 0x01;
@@ -111,8 +118,8 @@ fn hello() -> Vec<u8> {
   wire(0, HELLO, &cbor(&header), &[])
 }
 
-fn call(stream: u64, method: &str) -> Vec<u8> {
-  let header = Cbor::Map(vec![(key(2), method.into()), (key(5), key(2))]);
+fn call(stream: u64, method: &str, shape: u64) -> Vec<u8> {
+  let header = Cbor::Map(vec![(key(2), method.into()), (key(5), key(shape))]);
   wire(stream, CALL, &cbor(&header), &cbor(&Cbor::Array(vec![])))
 }
 
@@ -127,6 +134,27 @@ fn held() -> MethodEntry<Handler> {
     .with_shape(Shape::ClientStream)
     .accepts::<u64>()
     .returns::<u64>()
+}
+
+fn held_bidi() -> MethodEntry<Handler> {
+  let handler = Handler::bidi(0, |_, yields: Yields, accepts: Accepts, _| async move {
+    let held = (yields, accepts);
+    std::future::pending::<Result<(), HandlerError>>()
+      .await
+      .inspect(|()| drop(held))
+  });
+  MethodEntry::call(handler)
+    .with_shape(Shape::Bidirectional)
+    .accepts::<u64>()
+    .yields::<u64>()
+}
+
+fn returns_at_once() -> MethodEntry<Handler> {
+  let handler = Handler::bidi(0, |_, _: Yields, _: Accepts, _| async { Ok(()) });
+  MethodEntry::call(handler)
+    .with_shape(Shape::Bidirectional)
+    .accepts::<u64>()
+    .yields::<u64>()
 }
 
 fn slow_item() -> Vec<u8> {
@@ -159,6 +187,10 @@ async fn listen() -> SocketAddr {
   let mut methods = MethodRegistry::new();
   methods.register_server_method("peer/hold", held()).unwrap();
   methods.register_server_method("peer/slow", slow()).unwrap();
+  methods.register_server_method("peer/hold_bidi", held_bidi()).unwrap();
+  methods
+    .register_server_method("peer/ends_at_once", returns_at_once())
+    .unwrap();
   let methods = Arc::new(methods);
   let registry = Registry::new();
   let endpoint = Endpoint::new(Config::new("/rt", &config), move |transport: Transport| {
@@ -306,8 +338,8 @@ fn item_stream(index: u64) -> u64 {
   FIRST_STREAM + 2 * index
 }
 
-async fn spend_credit(stream: &mut TcpStream) {
-  let calls: Vec<u8> = (0..CALLS).flat_map(|index| call(item_stream(index), "peer/hold")).collect();
+async fn spend_credit(stream: &mut TcpStream, method: &str, shape: u64) {
+  let calls: Vec<u8> = (0..CALLS).flat_map(|index| call(item_stream(index), method, shape)).collect();
   send(stream, &calls).await;
   for index in 0..CALLS {
     send_items(stream, item_stream(index), WINDOW as usize, &[0x00]).await;
@@ -326,38 +358,50 @@ async fn send_items(stream: &mut TcpStream, on: u64, count: usize, data: &[u8]) 
   }
 }
 
-async fn refill_as_credit_returns(stream: &mut TcpStream) -> usize {
+async fn refill_as_credit_returns(stream: &mut TcpStream, method: &str, shape: u64) -> usize {
   let calls: Vec<u8> = (0..SLOW_CALLS)
-    .flat_map(|index| call(item_stream(index), "peer/slow"))
+    .flat_map(|index| call(item_stream(index), method, shape))
     .collect();
   send(stream, &calls).await;
   let before = heap();
   let per_window = (WINDOW / SLOW_ITEM_BYTES) as usize;
   let mut left = vec![(SLOW_WINDOWS - 1) as usize * per_window; SLOW_CALLS as usize];
+  let mut credited = vec![0u64; SLOW_CALLS as usize];
+  let sent = SLOW_WINDOWS * WINDOW;
   for index in 0..SLOW_CALLS {
     send_items(stream, item_stream(index), per_window, &slow_item()).await;
   }
   let mut peak = 0;
   let mut ended = false;
   let mut results = 0;
-  while results < SLOW_CALLS {
+  while shape == BIDI || results < SLOW_CALLS {
     for (id, kind, header) in receive_frames(stream).await {
       peak = peak.max(heap().saturating_sub(before));
       match kind {
         CREDIT => {
           let index = ((id - FIRST_STREAM) / 2) as usize;
+          credited[index] += credit_of(&header);
           let now = ((credit_of(&header) / SLOW_ITEM_BYTES) as usize).min(left[index]);
           left[index] -= now;
           send_items(stream, id, now, &slow_item()).await;
         }
         RESULT => results += 1,
+        PING => send(stream, &wire(0, PONG, &[], &[])).await,
         _ => {}
       }
     }
-    if !ended && left.iter().all(|left| *left == 0) {
+    let ends = if shape == BIDI {
+      credited.iter().all(|credited| *credited == sent)
+    } else {
+      left.iter().all(|left| *left == 0)
+    };
+    if !ended && ends {
       ended = true;
       for index in 0..SLOW_CALLS {
         send(stream, &wire(item_stream(index), END, &[], &[])).await;
+      }
+      if shape == BIDI {
+        break;
       }
     }
   }
@@ -366,7 +410,7 @@ async fn refill_as_credit_returns(stream: &mut TcpStream) -> usize {
 }
 
 async fn flood_zero_bytes(stream: &mut TcpStream) {
-  send(stream, &call(FIRST_STREAM, "peer/hold")).await;
+  send(stream, &call(FIRST_STREAM, "peer/hold", CLIENT)).await;
   let one = wire(FIRST_STREAM, ITEM, &[], &[]);
   let message = one.repeat(MESSAGE_CAP / one.len());
   for _ in 0..ZERO_BYTE_MESSAGES {
@@ -383,7 +427,7 @@ fn holds_what_client_streams_were_granted_in_credit_whatever_the_item_count() {
     let address = listen().await;
     let mut credit = session(address).await;
     let before = heap();
-    spend_credit(&mut credit).await;
+    spend_credit(&mut credit, "peer/hold", CLIENT).await;
     let credit_growth = heap().saturating_sub(before);
     let bound = 2 * CALLS as usize * WINDOW as usize + CALLS as usize * PER_STREAM + SESSION_BUFFERS;
 
@@ -392,10 +436,22 @@ fn holds_what_client_streams_were_granted_in_credit_whatever_the_item_count() {
     flood_zero_bytes(&mut zero).await;
     let zero_growth = heap().saturating_sub(before);
     let mut slow = session(address).await;
-    let slow_peak = tokio::time::timeout(WAIT, refill_as_credit_returns(&mut slow))
+    let slow_peak = tokio::time::timeout(WAIT, refill_as_credit_returns(&mut slow, "peer/slow", CLIENT))
       .await
       .expect("the slow calls to be answered");
     let slow_bound = 2 * SLOW_CALLS as usize * WINDOW as usize + SLOW_CALLS as usize * PER_STREAM + SESSION_BUFFERS;
+    let mut bidi = session(address).await;
+    let before = heap();
+    spend_credit(&mut bidi, "peer/hold_bidi", BIDI).await;
+    let bidi_growth = heap().saturating_sub(before);
+    let mut drained = session(address).await;
+    let drained_peak = tokio::time::timeout(WAIT, refill_as_credit_returns(&mut drained, "peer/ends_at_once", BIDI))
+      .await
+      .expect("the credit of the items after the handlers' END to come back");
+    eprintln!("held {bidi_growth} of {bound} by bidi handlers that take nothing");
+    eprintln!("held at most {drained_peak} of {slow_bound} while the items after the handlers' END were discarded");
+    assert!(bidi_growth <= bound, "{bidi_growth} bytes held, bound {bound}");
+    assert!(drained_peak <= slow_bound, "{drained_peak} bytes held, bound {slow_bound}");
     eprintln!("held at most {slow_peak} of {slow_bound} while the handlers took items as credit came back");
     assert!(slow_peak <= slow_bound, "{slow_peak} bytes held, bound {slow_bound}");
     assert!(credit_growth <= bound, "{credit_growth} bytes held, bound {bound}");
