@@ -331,8 +331,8 @@ function queueOptions(c: Json): Pick<ConnectOptions, ScriptOptions> {
 }
 
 /**
- * The case's `handlers` as a registry, each method taking its `params` and returning `any`, and
- * recording when it starts, settles and sees its signal abort.
+ * The case's `handlers` as a registry, each method taking its `params` and answering with values of
+ * type `any`, and recording when it starts, settles (unary and notify kinds) and sees its signal abort.
  */
 function handlersOf(
   table: Json | undefined,
@@ -385,7 +385,10 @@ function listed(body: Json, field: string, where: string): unknown[] {
   return ((body[field] as string[] | undefined) ?? []).map((text) => value(scriptDiag(text, `${where} ${field}`)));
 }
 
-/** Registers the script handler `body` of a streaming kind: what it yields, returns or stops reading is the script's. */
+/**
+ * Registers the script handler `body` of a streaming kind: what it yields, returns or stops reading
+ * is the script's.
+ */
 function streamHandler(
   handlers: Handlers,
   method: string,
@@ -414,7 +417,8 @@ function streamHandler(
   }
   if (body["kind"] === "bidi_stream") {
     const yields = listed(body, "yields", where);
-    handlers.bidiStream({ method, params, accepts: "any", yields: "any", error: "any", types: {} }, (_, items, { signal }) => {
+    const signature = { method, params, accepts: "any", yields: "any", error: "any", types: {} } as const;
+    handlers.bidiStream(signature, (_, items, { signal }) => {
       watching(signal);
       if (body["echo"] !== true) return yields;
       return (async function* () {

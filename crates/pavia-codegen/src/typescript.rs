@@ -742,10 +742,7 @@ impl<'f, 'm> Writer<'f, 'm> {
       ("type BidiStreamSignature", tables.bidi_streams),
       (
         "type CallContext",
-        services
-          .iter()
-          .flat_map(Service::client_methods)
-          .any(|method| method.as_call().is_some()),
+        services.iter().flat_map(registered).any(|method| method.as_call().is_some()),
       ),
       ("type CallOptions", calls),
       ("type CallSignature", tables.calls),
@@ -1234,9 +1231,9 @@ impl<'f, 'm> Writer<'f, 'm> {
         params.push(format!("{}: {ty}", self.naming.local(param.name())));
         args.push(format!("args[{index}] as {ty}"));
       }
-      let streams = method.as_call().filter(|call| call.shape() != Shape::Unary);
-      if let Some(call) = streams.filter(|call| call.accepts().is_some()) {
-        let accepts = self.ty(call.accepts().expect("a request stream accepts items"), false)?;
+      let accepts = method.as_call().and_then(Call::accepts);
+      if let Some(accepts) = accepts {
+        let accepts = self.ty(accepts, false)?;
         params.push(format!("items: AsyncIterable<{accepts}>"));
         args.push(format!("items as AsyncIterable<{accepts}>"));
       }
@@ -1249,28 +1246,21 @@ impl<'f, 'm> Writer<'f, 'm> {
           "CLIENT_NOTIFICATIONS",
         ),
         Some(call) => {
-          let (returns, register, table) = match call.shape() {
-            Shape::Unary => {
-              let returns = self.result(call.returns().expect("a unary call has a result type"), true)?;
-              (format!("{returns} | Promise<{returns}>"), "call", "CLIENT_CALLS")
+          let returns = match call.returns() {
+            Some(result) => {
+              let returns = self.result(result, true)?;
+              format!("{returns} | Promise<{returns}>")
             }
-            Shape::ClientStream => {
-              let returns = self.result(call.returns().expect("a client stream has a result type"), true)?;
-              (
-                format!("{returns} | Promise<{returns}>"),
-                "clientStream",
-                "CLIENT_REQUEST_STREAMS",
-              )
+            None => {
+              let yields = self.ty(call.yields().expect("a call with no result type yields items"), true)?;
+              format!("AsyncIterable<{yields}> | Iterable<{yields}>")
             }
-            shape => {
-              let yields = self.ty(call.yields().expect("a server stream yields items"), true)?;
-              let (register, table) = if shape == Shape::ServerStream {
-                ("serverStream", "CLIENT_SERVER_STREAMS")
-              } else {
-                ("bidiStream", "CLIENT_BIDI_STREAMS")
-              };
-              (format!("AsyncIterable<{yields}> | Iterable<{yields}>"), register, table)
-            }
+          };
+          let (register, table) = match call.shape() {
+            Shape::Unary => ("call", "CLIENT_CALLS"),
+            Shape::ServerStream => ("serverStream", "CLIENT_SERVER_STREAMS"),
+            Shape::ClientStream => ("clientStream", "CLIENT_REQUEST_STREAMS"),
+            Shape::Bidi => ("bidiStream", "CLIENT_BIDI_STREAMS"),
           };
           ("CallContext", returns, register, table)
         }
@@ -1282,11 +1272,7 @@ impl<'f, 'm> Writer<'f, 'm> {
         format!(
           "    .{register}({table}[{}], ({first}, {}context) =>",
           quoted(&method_path(service, method)),
-          if streams.is_some_and(|call| call.accepts().is_some()) {
-            "items, "
-          } else {
-            ""
-          }
+          if accepts.is_some() { "items, " } else { "" }
         ),
         format!("impl.{local}({})", args.join(", ")),
       ));

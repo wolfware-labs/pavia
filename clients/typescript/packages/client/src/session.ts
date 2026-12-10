@@ -1314,7 +1314,10 @@ export class ClientSession {
     this.transmits[lagging.priority].push({ raw, stream, type, lagging });
   }
 
-  /** The record of the order-bound frames waiting on `stream` that a frame queued now joins, whose `priority` is its class. */
+  /**
+   * The record of the order-bound frames waiting on `stream` that a frame queued now joins, whose
+   * `priority` is its class.
+   */
   private joined(stream: number, natural: QueuedPriority): Lagging {
     const waiting = this.lagging.get(stream);
     if (waiting === undefined) {

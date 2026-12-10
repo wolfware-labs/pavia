@@ -161,7 +161,7 @@ interface Running {
   outflow: Outflow | undefined;
   inflow: Inflow | undefined;
   requestEnded: boolean;
-  ended: boolean;
+  responded: boolean;
 }
 
 /** The CALL `shape` each answering kind of method takes (spec 8.1). */
@@ -251,14 +251,16 @@ export class Inbound {
 
   /** Stops, with DEADLINE_EXCEEDED, every server call whose deadline has passed (spec 8.6). */
   expire(now: number): void {
-    for (const call of this.running.values()) this.expireCall(call, now);
+    for (const [stream, call] of this.running) this.expireCall(stream, call, now);
   }
 
   /**
    * Hands a frame received on server call stream `stream` to its call. The session has already
    * kept spec 6.1's order, so CALL opens a call on a new ID and another frame names a stream the
    * server opened: one that holds no running call any more is ignored. On a running call, CANCEL
-   * stops it, CREDIT is ignored, and any other frame breaks the protocol.
+   * stops it, or forgets a bidirectional call whose handler has sent END; CREDIT goes to the
+   * handler's outgoing items and ITEM and END to its `items`, where the shape has them, and is
+   * ignored or breaks the protocol where it has not; any other frame breaks the protocol.
    */
   receive(stream: number, frame: Frame): Delivery {
     if (frame.type === "CALL") {
@@ -269,8 +271,8 @@ export class Inbound {
     if (call === undefined) return "ignored";
     switch (frame.type) {
       case "CANCEL":
-        if (call.ended) this.running.delete(stream);
-        else this.stop(call, StatusCode.CANCELLED, "cancelled");
+        if (call.responded) this.running.delete(stream);
+        else this.stop(stream, call, StatusCode.CANCELLED, "cancelled");
         return "handled";
       case "CREDIT":
         if (call.outflow === undefined) return "ignored";
@@ -283,7 +285,7 @@ export class Inbound {
       case "END":
         if (call.inflow === undefined) return "protocol_error";
         call.requestEnded = true;
-        if (call.ended) this.running.delete(stream);
+        if (call.responded) this.running.delete(stream);
         else call.inflow.end(frame.meta);
         return "handled";
       default:
@@ -339,7 +341,9 @@ export class Inbound {
     }
     const method = findMethod(methods, frame.method);
     if (method === undefined) return this.refuse(stream, StatusCode.UNIMPLEMENTED, "no handler for this method");
-    if (method.kind === "notify") return this.refuse(stream, StatusCode.INVALID_ARGUMENT, "the method is a notification");
+    if (method.kind === "notify") {
+      return this.refuse(stream, StatusCode.INVALID_ARGUMENT, "the method is a notification");
+    }
     if (frame.shape !== SHAPES[method.kind]) {
       const shape = method.kind === "call" ? "unary" : `shape ${SHAPES[method.kind]}`;
       return this.refuse(stream, StatusCode.INVALID_ARGUMENT, `the method is ${shape}, not shape ${frame.shape}`);
@@ -369,7 +373,7 @@ export class Inbound {
       outflow: undefined,
       inflow: undefined,
       requestEnded: false,
-      ended: false,
+      responded: false,
     };
     if (method.kind === "clientStream" || method.kind === "bidiStream") {
       call.inflow = new Inflow(this.inflowHost(stream, call), method.signature.accepts, method.signature.types);
@@ -382,14 +386,15 @@ export class Inbound {
   private start(stream: number, call: Running, args: readonly unknown[], meta: Meta | undefined): void {
     if (this.running.get(stream) !== call) return;
     const now = this.host.now();
-    this.expireCall(call, now);
+    this.expireCall(stream, call, now);
     if (call.stopped !== undefined) return this.answer(stream, call, { ok: true, value: undefined });
     const deadline = call.deadlineAt === undefined ? undefined : call.deadlineAt - now;
     const context = { signal: call.controller.signal, meta, deadline };
     const { method } = call;
     if (method.kind === "call" || method.kind === "clientStream") {
       const { inflow } = call;
-      const run = () => (method.kind === "call" ? method.run(args, context) : method.run(args, inflow as Inflow, context));
+      const run = () =>
+        method.kind === "call" ? method.run(args, context) : method.run(args, inflow as Inflow, context);
       new Promise((resolve) => resolve(run())).then(
         (value) => this.answer(stream, call, { ok: true, value }),
         (error: unknown) => this.answer(stream, call, { ok: false, error }),
@@ -429,10 +434,11 @@ export class Inbound {
       },
       drains: true,
       grant: (bytes) => {
-        if (this.running.get(stream) === call && !host.ended) host.send(stream, { type: "CREDIT", credit: BigInt(bytes) });
+        if (this.running.get(stream) !== call || host.ended) return;
+        host.send(stream, { type: "CREDIT", credit: BigInt(bytes) });
       },
       undecodable: (cause) => {
-        this.stop(call, StatusCode.INVALID_ARGUMENT, `an ITEM does not decode: ${cause.message}`);
+        this.stop(stream, call, StatusCode.INVALID_ARGUMENT, `an ITEM does not decode: ${cause.message}`);
         return call.stopped;
       },
       trailers: () => {},
@@ -452,7 +458,7 @@ export class Inbound {
         if (this.running.get(stream) !== call) return;
         if (call.inflow === undefined || call.requestEnded) return void this.running.delete(stream);
         call.deadlineAt = undefined;
-        call.ended = true;
+        call.responded = true;
         void call.inflow.return();
       },
       sendWindow: () => host.sendWindow(stream),
@@ -461,25 +467,19 @@ export class Inbound {
     };
   }
 
-  private expireCall(call: Running, now: number): void {
+  private expireCall(stream: number, call: Running, now: number): void {
     if (call.deadlineAt !== undefined && now >= call.deadlineAt) {
-      this.stop(call, StatusCode.DEADLINE_EXCEEDED, "deadline exceeded");
+      this.stop(stream, call, StatusCode.DEADLINE_EXCEEDED, "deadline exceeded");
     }
   }
 
-  private stop(call: Running, code: StatusCode, message: string): void {
+  private stop(stream: number, call: Running, code: StatusCode, message: string): void {
     call.deadlineAt = undefined;
     if (call.stopped !== undefined) return;
     call.stopped = runtimeFailure(new StatusError(code, message));
     call.controller.abort(call.stopped);
     call.inflow?.fail(call.stopped);
-    void call.outflow?.stop().then(() => this.answerStopped(call));
-  }
-
-  private answerStopped(call: Running): void {
-    for (const [stream, running] of this.running) {
-      if (running === call) return this.answer(stream, call, { ok: true, value: undefined });
-    }
+    void call.outflow?.stop().then(() => this.answer(stream, call, { ok: true, value: undefined }));
   }
 
   private answer(stream: number, call: Running, outcome: Outcome): void {

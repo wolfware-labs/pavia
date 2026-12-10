@@ -68,7 +68,10 @@ const EXPECTED_UPLOAD = "client-stream or bidi CALL expected on it";
  */
 const ANSWERS = new Map<number, Send>([
   [ITEM, { name: "an ITEM", opener: EXPECTED_DOWNLOAD, shapes: DOWNLOADS, needs: "client", ends: [], once: false }],
-  [END, { name: "an END", opener: EXPECTED_DOWNLOAD, shapes: DOWNLOADS, needs: "client", ends: ["client"], once: true }],
+  [
+    END,
+    { name: "an END", opener: EXPECTED_DOWNLOAD, shapes: DOWNLOADS, needs: "client", ends: ["client"], once: true },
+  ],
   [CREDIT, { name: "a CREDIT", opener: EXPECTED_UPLOAD, shapes: UPLOADS, needs: "call", ends: [], once: false }],
   [
     RESULT,

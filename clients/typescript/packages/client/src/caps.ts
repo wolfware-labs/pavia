@@ -20,7 +20,10 @@ export function grantedCaps(welcomeCaps: readonly string[]): ReadonlySet<string>
   return new Set(["calls", ...welcomeCaps]);
 }
 
-/** `requested` with `capability` added once, for a client whose handlers need it (`server-calls`, spec 8.8; `streams`). */
+/**
+ * `requested` with `capability` added once, for a client whose handlers need it: `server-calls`
+ * (spec 8.8), or `streams` for a streaming one.
+ */
 export function withCapability(requested: readonly string[] | undefined, capability: Capability): readonly string[] {
   const caps = requested ?? [];
   return caps.includes(capability) ? caps : [...caps, capability];

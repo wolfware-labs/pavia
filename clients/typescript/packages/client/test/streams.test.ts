@@ -1106,4 +1106,22 @@ describe("Outflow with a producer that throws at an ending", () => {
     await settle(h);
     expect([h.failures, h.sent, flow.open]).toEqual([[], [], false]);
   });
+
+  it("reads the iterator's return getter only through defer, after stop() has returned", async () => {
+    let reads = 0;
+    const parts = {
+      next: () => new Promise(() => {}),
+      get return() {
+        reads++;
+        return undefined;
+      },
+    };
+    const { flow, host: h } = outflow(producer(parts, probe()));
+    flow.start();
+    await settle(h);
+    flow.stop();
+    expect([reads, h.tasks.length]).toEqual([0, 1]);
+    await settle(h);
+    expect([reads, h.failures, h.sent]).toEqual([1, [], []]);
+  });
 });

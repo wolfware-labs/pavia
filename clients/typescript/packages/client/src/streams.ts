@@ -129,6 +129,12 @@ type StreamEnd =
   | { readonly kind: "failed"; readonly failure: unknown }
   | { readonly kind: "empty" };
 
+/**
+ * Whether an {@link Inflow} is still read: `reading`; `closed` once its end was taken or it was
+ * stopped; `draining` once its owner's reader stopped and every item is granted back unread.
+ */
+type InflowPhase = "reading" | "closed" | "draining";
+
 interface Waiter {
   readonly resolve: (result: IteratorResult<unknown>) => void;
   readonly reject: (error: unknown) => void;
@@ -150,8 +156,7 @@ export class Inflow implements AsyncIterableIterator<unknown> {
   private readonly queue = new ItemQueue();
   private readonly waiters = new Fifo<Waiter>();
   private ending: StreamEnd | undefined;
-  private closed = false;
-  private draining = false;
+  private phase: InflowPhase = "reading";
   private dropped = 0;
 
   constructor(
@@ -166,11 +171,11 @@ export class Inflow implements AsyncIterableIterator<unknown> {
    * at once and an empty one grants nothing.
    */
   item(data: Uint8Array): void {
-    if (this.draining) {
+    if (this.phase === "draining") {
       if (data.length !== 0) this.host.grant(data.length);
       return;
     }
-    if (this.closed) return;
+    if (this.phase === "closed") return;
     if (this.ending !== undefined) {
       this.dropped += data.length;
       return;
@@ -193,14 +198,14 @@ export class Inflow implements AsyncIterableIterator<unknown> {
    * in place of an END it has not taken yet.
    */
   error(failure: unknown): void {
-    if (this.closed) return;
+    if (this.phase !== "reading") return;
     if (this.ending?.kind === "end") this.ending = undefined;
     this.endWith({ kind: "failed", failure });
   }
 
   /** The call failed here and now: the items still waiting are dropped and the application gets `failure`. */
   fail(failure: unknown): void {
-    if (this.closed) return;
+    if (this.phase !== "reading") return;
     this.queue.clear();
     this.ending = { kind: "failed", failure };
     this.serve();
@@ -213,7 +218,7 @@ export class Inflow implements AsyncIterableIterator<unknown> {
 
   /** The next item, `done` after END, or a rejection with the call's failure. */
   next(): Promise<IteratorResult<unknown>> {
-    if (this.closed) return Promise.resolve(DONE);
+    if (this.phase !== "reading") return Promise.resolve(DONE);
     const pending = new Promise<IteratorResult<unknown>>((resolve, reject) => this.waiters.push({ resolve, reject }));
     this.serve();
     return pending;
@@ -235,13 +240,13 @@ export class Inflow implements AsyncIterableIterator<unknown> {
   }
 
   private endWith(ending: StreamEnd): void {
-    if (this.closed || this.ending !== undefined) return;
+    if (this.phase !== "reading" || this.ending !== undefined) return;
     this.ending = ending;
     this.serve();
   }
 
   private close(): void {
-    if (this.closed) return;
+    if (this.phase !== "reading") return;
     const failed = this.ending?.kind === "failed";
     if (this.host.drains && !failed) return this.drain();
     this.finish();
@@ -251,13 +256,13 @@ export class Inflow implements AsyncIterableIterator<unknown> {
   private drain(): void {
     const bytes = this.queue.bytes + this.dropped;
     this.dropped = 0;
-    this.draining = true;
     this.finish();
+    this.phase = "draining";
     if (bytes !== 0) this.host.grant(bytes);
   }
 
   private finish(): void {
-    this.closed = true;
+    this.phase = "closed";
     this.queue.clear();
     for (let waiter = this.waiters.shift(); waiter !== undefined; waiter = this.waiters.shift()) waiter.resolve(DONE);
   }
@@ -456,8 +461,9 @@ export class Outflow {
    * Ends the flow: nothing more is pulled or sent, a parked ITEM and the result of a pull in flight
    * are dropped, and the iterator's `return()` runs once, unless the iterable already finished.
    * Returns a promise, the same one every time, that resolves once the producer has settled: the
-   * pull in flight and `return()`, each settled or rejected. It resolves at once when none of them
-   * is pending, and never rejects. The caller of a call may ignore it.
+   * pull in flight and `return()`, each settled or rejected. It never rejects, and waits on nothing
+   * when the iterable finished or the flow ended; `return()` is looked up and called through the
+   * host's `defer`, never inside this call. The caller of a call may ignore it.
    */
   stop(): Promise<void> {
     if (this.phase === "stopped") return this.settled;
@@ -536,23 +542,16 @@ export class Outflow {
 
   private failed(cause: unknown): void {
     if (this.phase === "stopped" || this.phase === "ended") return;
-    this.phase = "stopped";
-    this.parked = undefined;
-    this.settled = Promise.allSettled([this.running, this.finished ? undefined : this.giveBack()]).then(() => undefined);
+    void this.stop();
     this.host.fail(cause);
   }
 
-  private giveBack(): Promise<void> | undefined {
-    let stop: AsyncIterator<unknown>["return"];
-    try {
-      stop = this.iterator.return;
-    } catch {
-      return undefined;
-    }
-    if (stop === undefined) return undefined;
+  private giveBack(): Promise<void> {
     return new Promise((resolve) => {
       this.host.defer(() => {
         try {
+          const stop = this.iterator.return;
+          if (stop === undefined) return resolve();
           Promise.resolve(stop.call(this.iterator)).then(
             () => resolve(),
             () => resolve(),

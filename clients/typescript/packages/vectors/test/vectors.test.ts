@@ -1025,7 +1025,7 @@ function handlerProblems(c: Json): string[] {
     for (const [field, text] of values) {
       if (typeof text !== "string") continue;
       try {
-        if (patternCount(parse(text)) > 0) problems.push(`${method} ${field === "returns" ? "returns" : "yields"} a pattern`);
+        if (patternCount(parse(text)) > 0) problems.push(`${method} ${field} a pattern`);
       } catch (error) {
         problems.push(`${method} ${field}: ${String(error)}`);
       }

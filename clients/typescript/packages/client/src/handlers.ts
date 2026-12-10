@@ -76,7 +76,11 @@ export type ServerStreamHandler = (
  * before END answers at once, and the caller's later frames are ignored (spec 6.3). The CALL's
  * `deadline` covers the whole call.
  */
-export type ClientStreamHandler = (args: readonly unknown[], items: AsyncIterable<unknown>, context: CallContext) => unknown;
+export type ClientStreamHandler = (
+  args: readonly unknown[],
+  items: AsyncIterable<unknown>,
+  context: CallContext,
+) => unknown;
 
 /**
  * Answers a server call of a bidirectional method (shape 3): the arguments decoded in contract
