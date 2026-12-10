@@ -629,6 +629,27 @@ describe("a bidirectional handler", () => {
     expect(sent.map(({ stream, frame }) => [stream, frame.type])).toEqual([[1, "END"]]);
   });
 
+  it("discards the ITEMs it never read when its own END completes the call, granting nothing", async () => {
+    const kept: AsyncIterable<unknown>[] = [];
+    const handlers = new Handlers().bidiStream(CHAT, async function* (_args, items) {
+      kept.push(items);
+      yield 1;
+    });
+    const { inbound, sent } = harness(handlers, { maxCalls: 1n });
+    inbound.receive(1, talkCall());
+    await flush();
+    inbound.receive(1, item(7));
+    inbound.receive(1, item(8));
+    inbound.receive(1, { type: "END" });
+    await pump(inbound);
+    expect(types(sent)).toEqual(["ITEM", "END"]);
+    const unread = kept[0]?.[Symbol.asyncIterator]();
+    await expect(unread?.next()).resolves.toEqual({ done: true, value: undefined });
+    inbound.receive(3, talkCall());
+    await flush();
+    expect(sent.slice(2).map(({ stream, frame }) => [stream, frame.type])).toEqual([[3, "ITEM"]]);
+  });
+
   function ending(): Handlers {
     return new Handlers().bidiStream(CHAT, async function* () {
       yield 1;

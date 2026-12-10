@@ -166,8 +166,7 @@ interface Script {
   readonly connection: () => Connection | undefined;
   readonly calls: Map<number, Started>;
   readonly items: ReadonlyMap<FrameSpec, Items>;
-  readonly requestEnds: ReadonlyMap<string, Latch>;
-  readonly served: Map<number, string>;
+  readonly requestEnds: RequestEnds;
 }
 
 /** Opens once, for good: the caller's END has reached the handler's call. */
@@ -183,6 +182,43 @@ class Latch {
 
   release(): void {
     this.open();
+  }
+}
+
+/**
+ * The caller's END of each server call to a client-stream method the script registers: one
+ * {@link Latch} per server stream whose CALL the client accepted. The client starts handlers in the
+ * order it accepted their CALLs, so each handler claims the oldest unclaimed latch of its method.
+ */
+class RequestEnds {
+  private readonly methods = new Set<string>();
+  private readonly byStream = new Map<number, Latch>();
+  private readonly unclaimed = new Map<string, Latch[]>();
+
+  /** Tracks the calls to `method`. */
+  watch(method: string): void {
+    this.methods.add(method);
+    this.unclaimed.set(method, []);
+  }
+
+  /** The client accepted a CALL of `method` on server stream `stream`. */
+  accepted(stream: number, method: string): void {
+    if (!this.methods.has(method)) return;
+    const latch = new Latch();
+    this.byStream.set(stream, latch);
+    this.unclaimed.get(method)?.push(latch);
+  }
+
+  /** The caller's END arrived on server stream `stream`. */
+  ended(stream: number): void {
+    this.byStream.get(stream)?.release();
+  }
+
+  /** The latch of the call whose handler of `method` starts now. */
+  claim(method: string): Latch {
+    const latch = this.unclaimed.get(method)?.shift();
+    if (latch === undefined) throw new Error(`no accepted CALL of ${method} waits for its handler`);
+    return latch;
   }
 }
 
@@ -226,7 +262,7 @@ export async function runClientScript(c: Json, hooks: RunHooks = {}): Promise<Ru
   }
   refuseStraySends(c["steps"] as Json[], id);
   const handled: HandlerEvent[] = [];
-  const requestEnds = new Map<string, Latch>();
+  const requestEnds = new RequestEnds();
   const handlers = handlersOf(c["handlers"] as Json | undefined, handled, id, requestEnds);
   const server = new ScriptServer();
   const warnings: string[] = [];
@@ -262,7 +298,6 @@ export async function runClientScript(c: Json, hooks: RunHooks = {}): Promise<Ru
     calls,
     items: itemsOf(steps, id),
     requestEnds,
-    served: new Map(),
   };
   for (const [index, step] of steps.entries()) {
     const where = `${id}: step ${index + 1} (${step.verb})`;
@@ -338,7 +373,7 @@ function handlersOf(
   table: Json | undefined,
   handled: HandlerEvent[],
   id: string,
-  requestEnds: Map<string, Latch>,
+  requestEnds: RequestEnds,
 ): Handlers | undefined {
   if (table === undefined) return undefined;
   const handlers = new Handlers();
@@ -377,7 +412,7 @@ function handlersOf(
 
 interface StreamHooks {
   readonly record: (event: HandlerEvent["event"]) => void;
-  readonly requestEnds: Map<string, Latch>;
+  readonly requestEnds: RequestEnds;
   readonly id: string;
 }
 
@@ -430,11 +465,11 @@ function streamHandler(
   const [result] = listed({ returns: [body["returns"]] }, "returns", where);
   const returnsAfter = body["returns_after"] as number | undefined;
   const stopsAfter = body["stops_after"] as number | undefined;
-  const latch = new Latch();
-  requestEnds.set(method, latch);
+  requestEnds.watch(method);
   const signature = { method, params, accepts: "any", returns: "any", error: "any", types: {} } as const;
   handlers.clientStream(signature, async (_, items, { signal }) => {
     watching(signal);
+    const latch = requestEnds.claim(method);
     let taken = 0;
     if (returnsAfter === 0) return result;
     for await (const item of items) {
@@ -511,10 +546,10 @@ function serveStep(frame: FrameSpec, script: Script): void {
   if (frame.stream % 2 === 0) return;
   if (frame.type === CALL) {
     const method = entry(frame.header, Key.METHOD);
-    if (method?.kind === "text") script.served.set(frame.stream, method.value);
+    const refused = script.server.socket().has(frame.stream, ERROR);
+    if (method?.kind === "text" && !refused) script.requestEnds.accepted(frame.stream, method.value);
   } else if (frame.type === END) {
-    const method = script.served.get(frame.stream);
-    if (method !== undefined) script.requestEnds.get(method)?.release();
+    script.requestEnds.ended(frame.stream);
   }
 }
 

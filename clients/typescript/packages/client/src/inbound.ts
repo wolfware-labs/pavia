@@ -479,7 +479,10 @@ export class Inbound {
       end: () => {
         host.send(stream, { type: "END" });
         if (this.running.get(stream) !== call) return;
-        if (call.inflow === undefined || call.requestEnded) return void this.running.delete(stream);
+        if (call.inflow === undefined || call.requestEnded) {
+          this.running.delete(stream);
+          return void call.inflow?.return();
+        }
         call.deadlineAt = undefined;
         call.responded = true;
         void call.inflow.return();
