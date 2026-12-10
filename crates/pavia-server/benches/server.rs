@@ -53,6 +53,7 @@ const METHODS: usize = 20;
 const CALL: u8 = 0x10;
 const ITEM: u8 = 0x11;
 const END: u8 = 0x12;
+const CANCEL: u8 = 0x15;
 const RESULT: u8 = 0x13;
 const ERROR: u8 = 0x14;
 const NOTIFY: u8 = 0x20;
@@ -719,7 +720,8 @@ const UPLOADED: usize = 64;
 
 /// A current-thread runtime and a client, granted `streams` through `hello`, of a registry with
 /// the client-stream methods `bench/upload` (counts the items), `bench/at_most` (takes at most its
-/// argument's items, then fails OUT_OF_RANGE) and `bench/large` (the same counter, which polls its
+/// argument's items, then fails OUT_OF_RANGE), `bench/hold` (takes nothing and never returns) and
+/// `bench/large` (the same counter, which polls its
 /// first `next()` once and reports on the returned receiver whether it was left waiting, with its
 /// request sent and nothing yet to take, before it waits on it).
 fn client_stream_loopback(hello: Vec<u8>) -> (Runtime, Client, mpsc::UnboundedReceiver<bool>) {
@@ -780,6 +782,15 @@ fn client_stream_loopback(hello: Vec<u8>) -> (Runtime, Client, mpsc::UnboundedRe
     .expect("a new name");
   methods
     .register_server_method("bench/at_most", counting(at_most).param::<u64>("max"))
+    .expect("a new name");
+  let hold = Handler::client_stream(0, |_, accepts: Accepts, _| async move {
+    let held = accepts;
+    std::future::pending::<Result<Value, HandlerError>>()
+      .await
+      .inspect(|_| drop(held))
+  });
+  methods
+    .register_server_method("bench/hold", counting(hold))
     .expect("a new name");
   let registry = Registry::new();
   let endpoint = endpoint(Arc::new(methods), registry.clone());
@@ -889,6 +900,25 @@ fn session_loopback_client_stream_undecodable(c: &mut Criterion) {
   });
 }
 
+async fn client_stream_cancel_round(client: &mut Client) -> Reply {
+  let stream = client
+    .upload("bench/hold", black_box(&[0x80]), &[&[0x00], &[0x00]], false)
+    .await;
+  client.send(frame(stream, CANCEL, &[], &[])).await;
+  client.reply(stream).await
+}
+
+fn session_loopback_client_stream_cancel(c: &mut Criterion) {
+  let (runtime, mut client, _) = client_stream_loopback(hello_streams());
+  let reply = runtime.block_on(client_stream_cancel_round(&mut client));
+  assert_eq!((reply.frame_type, reply.status()), (ERROR, Some(1)), "ERROR CANCELLED");
+  let reply = runtime.block_on(client_stream_round(&mut client));
+  assert_eq!(reply.frame_type, RESULT, "the session serves the next call");
+  c.bench_function("session/loopback/client_stream_cancel", |b| {
+    b.iter(|| runtime.block_on(client_stream_cancel_round(&mut client)));
+  });
+}
+
 fn session_loopback_connect(c: &mut Criterion) {
   let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
   let (methods, _ticks) = declared_methods();
@@ -918,6 +948,7 @@ criterion_group!(
   session_loopback_client_stream_credit,
   session_loopback_client_stream_early,
   session_loopback_client_stream_undecodable,
+  session_loopback_client_stream_cancel,
   session_loopback_connect
 );
 criterion_main!(benches);
