@@ -343,8 +343,10 @@ for (const { name, value, length, maxDepth, encodes } of KEY_SHAPES) {
 
 /**
  * The items of an array of one-byte zeros that, with the array's own value, cost exactly the default
- * decoded-size limit: 262,143 at 8 MiB, the input of the Rust `data/decode/{cbor,json}_budget`
- * benchmarks.
+ * decoded-size limit: 262,143 at 8 MiB. These decoders charge each value its protocol unit and
+ * nothing for the room an array reserves, so this count fits in both codecs; the Rust
+ * `data/decode/{cbor,json}_budget` benchmarks of the same shape hold 131,072, since `pavia-proto`
+ * also charges the slots an array doubles into (spec 12.3 lets a receiver charge them).
  */
 const BUDGET_ITEMS = DEFAULT_DATA_LIMITS.maxDecoded / VALUE_COST - 1;
 

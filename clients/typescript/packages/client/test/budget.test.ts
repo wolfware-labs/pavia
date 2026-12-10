@@ -292,6 +292,21 @@ describe("a decoded size past the limit", () => {
     expect(() => json(text, VALUE_COST * (count + 1) - 1)).toThrow("over_budget");
   });
 
+  it("takes an array of 262,143 one-byte items in either codec at the default limit, and refuses one more", () => {
+    const items = DEFAULT_DATA_LIMITS.maxDecoded / VALUE_COST - 1;
+    expect(items).toBe(262_143);
+    const jsonZeros = (count: number): Uint8Array => TEXT.encode(`[${"0,".repeat(count - 1)}0]`);
+    const cborZeros = (count: number): Uint8Array => Uint8Array.from([0x9f, ...new Uint8Array(count), 0xff]);
+    for (const [codec, zeros] of [
+      ["json", jsonZeros],
+      ["cbor", cborZeros],
+    ] as const) {
+      const within = decodeData("any", {}, zeros(items), codec);
+      expect((within as { items?: unknown[] }).items?.length, codec).toBe(items);
+      expect(dataError(() => decodeData("any", {}, zeros(items + 1), codec)).reason, codec).toBe("over_budget");
+    }
+  });
+
   it("refuses an object with many keys in json, each key a value of its own", () => {
     const count = 500;
     const text = `{${Array.from({ length: count }, (_, i) => `"k${String(i).padStart(3, "0")}":0`).join(",")}}`;
