@@ -693,7 +693,7 @@ class Reader {
       return { kind: "array", items };
     }
     const item = this.value(depth, tags) as Leaf;
-    keys.item(leafToken(item));
+    keys.leaf(item);
     return item;
   }
 
@@ -1046,9 +1046,9 @@ function leafToken(leaf: Leaf): string {
     case "nint":
       return `n${leaf.value.toString(16)},`;
     case "text":
-      return `t${leaf.value.length}:${leaf.value}`;
+      return `${lengthMark("t", leaf.value.length)}${leaf.value}`;
     case "bytes":
-      return `b${leaf.value.length}:${bytesId(leaf.value)}`;
+      return `${lengthMark("b", leaf.value.length)}${bytesId(leaf.value)}`;
     case "float":
       return `f${floatBits(leaf.value)},`;
     case "bool":
@@ -1060,6 +1060,11 @@ function leafToken(leaf: Leaf): string {
     case "simple":
       return `s${leaf.value},`;
   }
+}
+
+/** The start of the token of a text or byte string: its kind's mark and its length. */
+function lengthMark(mark: "t" | "b", length: number): string {
+  return `${mark}${length}:`;
 }
 
 function tagToken(tag: bigint): string {
@@ -1098,6 +1103,21 @@ export class KeyTokens {
   item(token: string): void {
     this.spend(token.length);
     this.tokens += token;
+  }
+
+  /**
+   * Appends the token of a leaf, as {@link leafToken} writes it. A text or byte string, whose token
+   * grows with it, is spent for before its token is built; another leaf's token is at most 18
+   * characters, built and then spent for.
+   */
+  leaf(leaf: Leaf): void {
+    if (leaf.kind !== "text" && leaf.kind !== "bytes") {
+      this.item(leafToken(leaf));
+      return;
+    }
+    const mark = lengthMark(leaf.kind === "text" ? "t" : "b", leaf.value.length);
+    this.spend(mark.length + leaf.value.length);
+    this.tokens += mark + (leaf.kind === "text" ? leaf.value : bytesId(leaf.value));
   }
 
   /** Appends the end of an array or a map. */

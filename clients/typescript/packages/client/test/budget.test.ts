@@ -427,6 +427,46 @@ describe("the check of a cbor map for a repeated key", () => {
     const after = `79 07d0 ${"78".repeat(2000)}`;
     expectPrice(`82 ${map} ${after}`, VALUE_COST + values + VALUE_COST + 2000, "the map, then a long text");
   });
+
+  it("charges no copies for 16 byte-string keys, which are compared in place", () => {
+    const keys = Array.from({ length: PAIRWISE_KEYS }, (_, key) => `41 ${key.toString(16).padStart(2, "0")}`);
+    const price = VALUE_COST + PAIRWISE_KEYS * (ENTRY + 1);
+    expect(price).toBe(1072);
+    expectPrice(cborMap(keys), price, "16 one-byte keys");
+  });
+
+  it("charges the copy of a byte-string key in a small map that also has a composite key", () => {
+    const values = VALUE_COST + (VALUE_COST + 1) + VALUE_COST + 2 * VALUE_COST + VALUE_COST;
+    const tokens = "[u1,]".length;
+    expect([values, tokens]).toEqual([193, 5]);
+    expectPrice("a2 41 01 00 81 01 00", values + tokens + 1, "{h'01': 0, [1]: 0}");
+  });
+
+  it("charges the number a composite key leaves in the key that holds it", () => {
+    const inner = "a2 81 01 00 81 02 00";
+    const values = VALUE_COST + VALUE_COST + 2 * (2 * VALUE_COST + VALUE_COST) + VALUE_COST + 2 * VALUE_COST;
+    const tokens = "{k0,u0,k1,u0,}".length + "[u1,]".length + "[u2,]".length;
+    expect([values, tokens]).toEqual([352, 24]);
+    expectPrice(`a2 ${inner} 00 01 00`, values + tokens, "{ {[1]: 0, [2]: 0}: 0, 1: 0 }");
+  });
+
+  it("spends a byte-string leaf's token in a composite key before it builds it", () => {
+    const bytes = `58 c8 ${"07".repeat(200)}`;
+    const beforeToken = VALUE_COST + VALUE_COST + "[".length + VALUE_COST + 200;
+    const token = "b200:".length + 200;
+    const decode = TextDecoder.prototype.decode;
+    let latin1 = 0;
+    const spy = vi.spyOn(TextDecoder.prototype, "decode").mockImplementation(function (this: TextDecoder, ...args) {
+      if (this.encoding === "windows-1252") latin1++;
+      return decode.apply(this, args);
+    });
+    try {
+      expect(() => cbor(`a2 81 ${bytes} 00 01 00`, beforeToken + token - 1)).toThrow("over_budget");
+    } finally {
+      spy.mockRestore();
+    }
+    expect(latin1).toBe(0);
+  });
 });
 
 describe("the check of a json object for a repeated key", () => {
