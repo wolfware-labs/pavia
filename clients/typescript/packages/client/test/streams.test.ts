@@ -12,6 +12,7 @@ import {
   StatusCode,
   StatusError,
 } from "../src/index.js";
+import { isRuntimeFailure } from "../src/errors.js";
 import { type InflowHost, Inflow, ItemQueue, Outflow, type OutflowHost, iteratorOf } from "../src/streams.js";
 
 function bytesOf(...values: number[]): Uint8Array {
@@ -846,6 +847,175 @@ describe("Outflow", () => {
     resolve({ done: false, value: 1 });
     await settle(h);
     expect([h.sent, seen.returns]).toEqual([[], 1]);
+  });
+
+  describe("stop()'s promise", () => {
+    interface Gate {
+      readonly iterable: AsyncIterable<unknown>;
+      next: ((result: IteratorResult<unknown>) => void) | undefined;
+      nextFails: ((error: unknown) => void) | undefined;
+      returned: (() => void) | undefined;
+      returnFails: ((error: unknown) => void) | undefined;
+    }
+
+    function gate(): Gate {
+      const state: Gate = {
+        next: undefined,
+        nextFails: undefined,
+        returned: undefined,
+        returnFails: undefined,
+        iterable: {
+          [Symbol.asyncIterator]: () => ({
+            next: () =>
+              new Promise<IteratorResult<unknown>>((resolve, reject) => {
+                state.next = resolve;
+                state.nextFails = reject;
+              }),
+            return: () =>
+              new Promise<IteratorResult<unknown>>((resolve, reject) => {
+                state.returned = () => resolve({ done: true, value: undefined });
+                state.returnFails = reject;
+              }),
+          }),
+        },
+      };
+      return state;
+    }
+
+    function watched(promise: Promise<void>): { readonly settled: () => boolean } {
+      let done = false;
+      void promise.then(() => {
+        done = true;
+      });
+      return { settled: () => done };
+    }
+
+    it("stays pending while the pull in flight is, and resolves once it settles", async () => {
+      const source = gate();
+      const { flow, host: h } = outflow(source.iterable);
+      flow.start();
+      await settle(h);
+      const stopped = watched(flow.stop());
+      await settle(h);
+      source.returned?.();
+      await settle(h);
+      expect(stopped.settled()).toBe(false);
+      source.next?.({ done: false, value: 1 });
+      await settle(h);
+      expect(stopped.settled()).toBe(true);
+    });
+
+    it("resolves once the pull in flight rejects", async () => {
+      const source = gate();
+      const { flow, host: h } = outflow(source.iterable);
+      flow.start();
+      await settle(h);
+      const stopped = watched(flow.stop());
+      await settle(h);
+      source.returned?.();
+      source.nextFails?.(new Error("next"));
+      await settle(h);
+      expect([stopped.settled(), h.failures]).toEqual([true, []]);
+    });
+
+    it("stays pending while return() is, and resolves once it settles", async () => {
+      const source = gate();
+      const { flow, host: h } = outflow(source.iterable);
+      flow.start();
+      await settle(h);
+      source.next?.({ done: false, value: 1 });
+      await settle(h);
+      const stopped = watched(flow.stop());
+      await settle(h);
+      expect(stopped.settled()).toBe(false);
+      source.returned?.();
+      await settle(h);
+      expect(stopped.settled()).toBe(true);
+    });
+
+    it("resolves once return() rejects", async () => {
+      const source = gate();
+      const { flow, host: h } = outflow(source.iterable);
+      flow.start();
+      await settle(h);
+      source.next?.({ done: false, value: 1 });
+      await settle(h);
+      const stopped = watched(flow.stop());
+      await settle(h);
+      source.returnFails?.(new Error("return"));
+      await settle(h);
+      expect(stopped.settled()).toBe(true);
+    });
+
+    it("resolves at once after the iterable finished", async () => {
+      const seen = probe();
+      const { flow, host: h } = outflow(counting([], seen));
+      flow.start();
+      await settle(h);
+      const stopped = watched(flow.stop());
+      await settle(h);
+      expect([stopped.settled(), seen.returns]).toEqual([true, 0]);
+    });
+
+    it("resolves at once after the flow ended", async () => {
+      const seen = probe();
+      const { flow, host: h } = outflow(counting([1], seen));
+      flow.start();
+      await settle(h);
+      flow.left();
+      await settle(h);
+      const stopped = watched(flow.stop());
+      await settle(h);
+      expect([numbers(h), stopped.settled(), seen.returns]).toEqual([[1, "END"], true, 0]);
+    });
+
+    it("resolves at once for an iterator with no return() and no pull in flight", async () => {
+      const { flow, host: h } = outflow([1], outHost());
+      const stopped = watched(flow.stop());
+      await settle(h);
+      expect(stopped.settled()).toBe(true);
+    });
+
+    it("waits for the pull in flight of an iterator with no return()", async () => {
+      const iterable: AsyncIterable<unknown> = {
+        [Symbol.asyncIterator]: () => ({ next: () => new Promise<IteratorResult<unknown>>(() => {}) }),
+      };
+      const { flow, host: h } = outflow(iterable);
+      flow.start();
+      await settle(h);
+      const stopped = watched(flow.stop());
+      await settle(h);
+      expect(stopped.settled()).toBe(false);
+    });
+
+    it("resolves with the same promise for a second stop()", async () => {
+      const source = gate();
+      const { flow, host: h } = outflow(source.iterable);
+      flow.start();
+      await settle(h);
+      source.next?.({ done: false, value: 1 });
+      await settle(h);
+      expect(flow.stop()).toBe(flow.stop());
+    });
+  });
+
+  it("marks the refusal it throws into the producer as built by this runtime", async () => {
+    const caught: unknown[] = [];
+    async function* producer(): AsyncGenerator<unknown> {
+      try {
+        yield "x";
+      } catch (error) {
+        caught.push(error);
+      }
+    }
+    const { flow, host: h } = outflow(producer());
+    flow.start();
+    await settle(h);
+    const ending = outflow(["x"]);
+    ending.flow.start();
+    await settle(ending.host);
+    expect([isRuntimeFailure(caught[0]), isRuntimeFailure(ending.host.failures[0])]).toEqual([true, true]);
+    expect(isRuntimeFailure(new StatusError(StatusCode.INVALID_ARGUMENT, "mine"))).toBe(false);
   });
 
   it("does not stop an iterable that already finished by calling return()", async () => {

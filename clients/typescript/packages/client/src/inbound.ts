@@ -1,6 +1,6 @@
-import { type Delivery, deadlineAt, earliestDeadline, isOutgoingFailure, UNARY } from "./calls.js";
+import { type Delivery, deadlineAt, earliestDeadline, UNARY } from "./calls.js";
 import { type Codec, type DataLimits, decodeData, encodeData, isUnit } from "./data.js";
-import { DataError, EncodeError, isErrorCode, StatusCode, StatusError } from "./errors.js";
+import { DataError, EncodeError, isErrorCode, isRuntimeFailure, StatusCode, StatusError } from "./errors.js";
 import type { Call, CallError, Frame, Limits, Meta, Notify } from "./frames.js";
 import { Fifo } from "./fifo.js";
 import { type ClientMethod, findMethod, type Handlers, isMethodPath } from "./handlers.js";
@@ -361,7 +361,7 @@ export class Inbound {
       }
     }
     const { error } = outcome;
-    if (!(error instanceof StatusError) || isOutgoingFailure(error)) return this.internal(method, error);
+    if (!(error instanceof StatusError) || isRuntimeFailure(error)) return this.internal(method, error);
     let data: Uint8Array = new Uint8Array();
     if (error.detail !== undefined) {
       if (signature.error === undefined) return this.internal(method, error);

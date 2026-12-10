@@ -363,3 +363,25 @@ export class DataError extends Error {
     super(`${reason}${detail === undefined ? "" : `: ${detail}`} at ${path}`);
   }
 }
+
+/**
+ * The {@link StatusError}s this runtime built: for an outgoing call or notification (a received
+ * ERROR, a refusal before sending, a cancel, a passed deadline, an ended session, an answer that
+ * does not decode), or a refusal of a value a producer yields. A WeakSet, not a field, so an
+ * application cannot mark or unmark an error by hand.
+ */
+const RUNTIME_FAILURES = new WeakSet<StatusError>();
+
+/**
+ * Whether `error` is a {@link StatusError} this runtime built, not one the application made: a
+ * server-call handler that lets it through answers INTERNAL.
+ */
+export function isRuntimeFailure(error: unknown): boolean {
+  return error instanceof StatusError && RUNTIME_FAILURES.has(error);
+}
+
+/** Marks `error` as built by this runtime, and returns it. */
+export function runtimeFailure(error: StatusError): StatusError {
+  RUNTIME_FAILURES.add(error);
+  return error;
+}

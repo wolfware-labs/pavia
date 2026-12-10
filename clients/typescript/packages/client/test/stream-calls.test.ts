@@ -698,7 +698,7 @@ describe("server streams in the call table", () => {
     const { calls } = host();
     const refused = await failure(iterate(calls.serverStream(COUNT, ["x"])).next());
     expect(refused).toBeInstanceOf(StatusError);
-    const { isOutgoingFailure } = await import("../src/calls.js");
-    expect(isOutgoingFailure(refused)).toBe(true);
+    const { isRuntimeFailure } = await import("../src/errors.js");
+    expect(isRuntimeFailure(refused)).toBe(true);
   });
 });

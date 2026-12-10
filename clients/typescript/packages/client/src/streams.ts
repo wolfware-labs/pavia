@@ -1,5 +1,5 @@
 import { type Codec, type DataLimits, decodeData, encodeData } from "./data.js";
-import { DataError, EncodeError, StatusCode, StatusError } from "./errors.js";
+import { DataError, EncodeError, runtimeFailure, StatusCode, StatusError } from "./errors.js";
 import { Fifo } from "./fifo.js";
 import type { Meta } from "./frames.js";
 import type { ContractType, Types } from "./types.js";
@@ -411,6 +411,8 @@ export class Outflow {
   private phase: OutflowPhase = "idle";
   private parked: Uint8Array | undefined;
   private finished = false;
+  private running: Promise<void> | undefined;
+  private settled: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly host: OutflowHost,
@@ -452,20 +454,26 @@ export class Outflow {
 
   /**
    * Ends the flow: nothing more is pulled or sent, a parked ITEM and the result of a pull in flight
-   * are dropped, and the iterator's `return()` runs once, unless the iterable already finished. Its
-   * result is not awaited and its rejection is ignored.
+   * are dropped, and the iterator's `return()` runs once, unless the iterable already finished.
+   * Returns a promise, the same one every time, that resolves once the producer has settled: the
+   * pull in flight and `return()`, each settled or rejected. It resolves at once when none of them
+   * is pending, and never rejects. The caller of a call may ignore it.
    */
-  stop(): void {
-    if (this.phase === "stopped") return;
+  stop(): Promise<void> {
+    if (this.phase === "stopped") return this.settled;
     const ended = this.phase === "ended";
     this.phase = "stopped";
     this.parked = undefined;
-    if (!ended && !this.finished) this.giveBack();
+    const returned = !ended && !this.finished ? this.giveBack() : undefined;
+    this.settled = Promise.allSettled([this.running, returned]).then(() => undefined);
+    return this.settled;
   }
 
   private pull(call: () => Promise<IteratorResult<unknown>> | IteratorResult<unknown>): void {
     this.phase = "pulling";
-    this.host.defer(() => void this.advance(call));
+    this.host.defer(() => {
+      this.running = this.advance(call);
+    });
   }
 
   private async advance(call: () => Promise<IteratorResult<unknown>> | IteratorResult<unknown>): Promise<void> {
@@ -520,7 +528,7 @@ export class Outflow {
   }
 
   private refuse(code: StatusCode, message: string, cause: EncodeError): void {
-    const refusal = new StatusError(code, message, { cause });
+    const refusal = runtimeFailure(new StatusError(code, message, { cause }));
     const thrower = this.iterator.throw;
     if (thrower === undefined) return this.failed(refusal);
     this.pull(() => thrower.call(this.iterator, refusal));
@@ -530,17 +538,29 @@ export class Outflow {
     if (this.phase === "stopped" || this.phase === "ended") return;
     this.phase = "stopped";
     this.parked = undefined;
-    if (!this.finished) this.giveBack();
+    this.settled = Promise.allSettled([this.running, this.finished ? undefined : this.giveBack()]).then(() => undefined);
     this.host.fail(cause);
   }
 
-  private giveBack(): void {
-    this.host.defer(() => {
-      try {
-        Promise.resolve(this.iterator.return?.()).catch(() => undefined);
-      } catch {
-        return;
-      }
+  private giveBack(): Promise<void> | undefined {
+    let stop: AsyncIterator<unknown>["return"];
+    try {
+      stop = this.iterator.return;
+    } catch {
+      return undefined;
+    }
+    if (stop === undefined) return undefined;
+    return new Promise((resolve) => {
+      this.host.defer(() => {
+        try {
+          Promise.resolve(stop.call(this.iterator)).then(
+            () => resolve(),
+            () => resolve(),
+          );
+        } catch {
+          resolve();
+        }
+      });
     });
   }
 }
