@@ -1,6 +1,14 @@
 //! The `json` codec of data sections (§12.3). [`decode`] reads through serde_json with a seed
-//! that counts depth and the bytes the values take, and refuses duplicate object keys; [`encode`] writes compact RFC 8785 text,
-//! after [`check`] has run the same writer with no output to find a value that has no `json` form.
+//! that counts depth and the bytes the values take; [`encode`] writes compact RFC 8785 text, after
+//! [`check`] has run the same writer with no output to find a value that has no `json` form.
+//!
+//! A repeated object key is refused when its object has been read, by the check `cbor` maps use:
+//! the keys are compared in place up to 16 of them, and a larger object sorts a record for each,
+//! `key_records` bytes charged while it runs. No key is copied, so the decoder holds nothing that
+//! is not charged: a `HashSet` of the keys held 54 to 57 bytes a key past a growth step, and
+//! 25 more than the 32 a key was charged beyond its bytes, even when full, and twice its table
+//! while it grew (`tests/json_key_set_memory.rs`). A fault later in the object is reported before a
+//! repeat in it, since the repeat is found at the object's end.
 
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -9,7 +17,8 @@ use std::fmt;
 use bytes::BufMut;
 use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 
-use super::{DecodeError, ENTRY_COST, EncodeError, VALUE_COST, Value, growth};
+use super::cbor::repeats_a_plain_key;
+use super::{DecodeError, ENTRY_COST, EncodeError, VALUE_COST, Value, growth, key_records};
 
 const DUPLICATE_KEY: &str = "duplicate object key";
 const TOO_DEEP: &str = "nested deeper than the depth limit";
@@ -213,8 +222,6 @@ impl<'de> Visitor<'de> for JsonVisitor<'_> {
   fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
     let seed = self.0.nested()?;
     self.0.charge(VALUE_COST)?;
-    let mut keys = HashSet::new();
-    let mut copies = 0_usize;
     let mut entries = Vec::new();
     loop {
       let spare = seed.before(&entries, ENTRY_COST);
@@ -222,17 +229,17 @@ impl<'de> Visitor<'de> for JsonVisitor<'_> {
         seed.after(&mut entries, spare, false, ENTRY_COST)?;
         break;
       };
-      let copy = key.len().saturating_add(VALUE_COST);
-      seed.charge(copy)?;
-      copies = copies.saturating_add(copy);
-      if !keys.insert(key.clone()) {
-        return Err(de::Error::custom(DUPLICATE_KEY));
-      }
       let value = map.next_value_seed(seed)?;
       seed.after(&mut entries, spare, true, ENTRY_COST)?;
       entries.push((Value::Text(key), value));
     }
-    seed.release(copies);
+    let records = key_records(entries.len());
+    seed.charge(records)?;
+    let repeats = repeats_a_plain_key(&entries);
+    seed.release(records);
+    if repeats {
+      return Err(de::Error::custom(DUPLICATE_KEY));
+    }
     Ok(Value::Map(entries))
   }
 }

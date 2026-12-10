@@ -17,7 +17,7 @@ mod json;
 
 use crate::session::DEFAULT_MAX_FRAME;
 pub use crate::wire::header::DEPTH_CEILING;
-use crate::wire::header::capped;
+use crate::wire::header::{Key, PAIRWISE_KEYS, capped};
 
 /// Limits a data-section decoder enforces on input from the peer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,10 +35,10 @@ pub struct DataLimits {
   /// an array or map costs the slots it reserves, not only those it fills: all of a definite
   /// length, and an indefinite `cbor` or any `json` one, whose length is not known, from 4 slots
   /// doubling as it grows. The total is what [`decode`] holds for the result, whatever the encoded
-  /// form was, and while it checks a map for a key twice it also holds each key it copies and a
-  /// record for each key of a large map. [`decode`] counts as it reads and refuses at the first
-  /// value or reservation that would pass the limit, before it allocates what that needs. The limit
-  /// is local: no handshake field carries it.
+  /// form was, and while it checks a map of more than 16 keys for a key twice it also holds a
+  /// sorted record for each key, exactly that many and no copy of any key. [`decode`] counts as it
+  /// reads and refuses at the first value or reservation that would pass the limit, before it
+  /// allocates what that needs. The limit is local: no handshake field carries it.
   pub max_decoded: usize,
 }
 
@@ -74,6 +74,22 @@ pub(crate) const ENTRY_COST: usize = 2 * VALUE_COST;
 
 const _: () = assert!(std::mem::size_of::<Value>() <= VALUE_COST);
 const _: () = assert!(std::mem::size_of::<(Value, Value)>() <= ENTRY_COST);
+
+/// The bytes of one record that [`repeats_a_key`](crate::wire::header::repeats_a_key) sorts for a
+/// key of a map past [`PAIRWISE_KEYS`] keys.
+pub(crate) const KEY_RECORD: usize = std::mem::size_of::<(Key<'static>, usize)>();
+
+/// What the check for a repeated key of a map of `keys` keys holds while it runs: a sorted record
+/// for each key when the map is past [`PAIRWISE_KEYS`], which allocates exactly that many, and
+/// nothing otherwise, since a smaller map compares its keys in place. Both codecs charge it for
+/// that long and copy no key.
+pub(crate) fn key_records(keys: usize) -> usize {
+  if keys > PAIRWISE_KEYS {
+    keys.saturating_mul(KEY_RECORD)
+  } else {
+    0
+  }
+}
 
 /// The slots an array or a map reserves first when its length is not known in advance.
 const FIRST_SLOTS: usize = 4;
@@ -242,7 +258,9 @@ pub enum EncodeError {
 /// Returns a [`DecodeError`] for input that is not exactly one value of `codec` within `limits`,
 /// or `json` that breaks the rules of §12.3. A value that would decode to more than
 /// [`DataLimits::max_decoded`] bytes is [`DecodeError::OverBudget`], found as it is read: nothing
-/// past the limit is allocated, however long the input.
+/// past the limit is allocated, however long the input. A `json` object with a repeated key is
+/// [`DecodeError::DuplicateKey`] once the whole object is read, so a fault later in the same object
+/// (malformed text, too deep, over the limit) is reported instead.
 pub fn decode(data: &[u8], codec: Codec, limits: &DataLimits) -> Result<Value, DecodeError> {
   match codec {
     Codec::Cbor => cbor::decode(data, capped(limits.max_depth), limits.max_decoded),

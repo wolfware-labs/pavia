@@ -115,6 +115,23 @@ fn data_codecs(c: &mut Criterion) {
   }
 }
 
+/// A `json` object of 100 distinct keys, past the 16 the repeat check compares in place, so the
+/// decode sorts a record for each.
+fn data_json_keys_sorted(c: &mut Criterion) {
+  let limits = ValidConfig::default().data_limits();
+  let object = Value::Map(
+    (0..100_u64)
+      .map(|key| (Value::Text(format!("key{key:03}")), Value::Unsigned(key)))
+      .collect(),
+  );
+  let mut encoded = Vec::new();
+  data::encode(&object, Codec::Json, &mut encoded).expect("the value encodes");
+  assert_eq!(data::decode(&encoded, Codec::Json, &limits).as_ref(), Ok(&object));
+  c.bench_function("data/decode/json_keys_sorted", |b| {
+    b.iter(|| data::decode(black_box(&encoded), Codec::Json, &limits).expect("the bytes decode"));
+  });
+}
+
 /// An array of `items` zeros in `codec`, the cheapest input to write that decodes to the most
 /// values: one byte each in `cbor` (an array of indefinite length), two in `json`.
 fn zeros(items: usize, codec: Codec) -> Vec<u8> {
@@ -1244,6 +1261,7 @@ fn config_validate(c: &mut Criterion) {
 criterion_group!(
   benches,
   data_codecs,
+  data_json_keys_sorted,
   data_decode_budget,
   data_decode_nested_budget,
   data_decode_tags,

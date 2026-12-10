@@ -1,8 +1,9 @@
 use pavia_vectors::hex;
 use proptest::prelude::*;
 
-use super::cbor::KEY_RECORD;
-use super::{Codec, DEPTH_CEILING, DataLimits, DecodeError, ENTRY_COST, EncodeError, VALUE_COST, Value, check, encode};
+use super::{
+  Codec, DEPTH_CEILING, DataLimits, DecodeError, ENTRY_COST, EncodeError, KEY_RECORD, VALUE_COST, Value, check, encode,
+};
 use crate::error::{DataSection, ErrorStatus, Outcome, ProtocolError};
 use crate::registry::StatusCode;
 use crate::wire::header::key_encodings::{Rules, key_pair};
@@ -881,17 +882,18 @@ fn held(value: &Value) -> usize {
   VALUE_COST + heap(value)
 }
 
-fn key_copies(value: &Value) -> usize {
+fn json_records(value: &Value) -> usize {
   match value {
-    Value::Map(entries) => entries
-      .iter()
-      .map(|(key, _)| match key {
-        Value::Text(text) => text.len() + VALUE_COST,
-        _ => 0,
-      })
-      .sum(),
+    Value::Map(entries) if entries.len() > PAIRWISE_KEYS => entries.len() * KEY_RECORD,
     _ => 0,
   }
+}
+
+fn json_object(count: usize) -> String {
+  format!(
+    "{{{}}}",
+    (0..count).map(|key| format!("\"k{key:03}\":0")).collect::<Vec<_>>().join(",")
+  )
 }
 
 fn assert_boundary(data: &[u8], codec: Codec, price: usize) -> Value {
@@ -911,9 +913,9 @@ fn assert_priced(data: &[u8], codec: Codec) {
 
 fn assert_priced_plus(data: &[u8], codec: Codec, aside: usize) {
   let value = decode(data, codec).unwrap();
-  let copies = if codec == Codec::Json { key_copies(&value) } else { 0 };
+  let records = if codec == Codec::Json { json_records(&value) } else { 0 };
   assert_eq!(
-    assert_boundary(data, codec, held(&value) + copies + aside),
+    assert_boundary(data, codec, held(&value) + records + aside),
     value,
     "{data:02x?}"
   );
@@ -1226,32 +1228,80 @@ fn moves_the_boundary_of_a_growing_map_at_each_power_of_two() {
       "{{{}}}",
       (0..count).map(|key| format!("\"{key}\":0")).collect::<Vec<_>>().join(",")
     );
-    let copies = count * (1 + VALUE_COST);
-    let price = VALUE_COST + slots(count) * ENTRY_COST + count + copies;
+    let price = VALUE_COST + slots(count) * ENTRY_COST + count;
     assert_boundary(json.as_bytes(), Codec::Json, price);
   }
 }
 
 #[test]
-fn charges_the_keys_a_json_object_copies_to_find_a_repeat() {
-  let keys = 100;
-  let data = format!(
-    "{{{}}}",
-    (0..keys).map(|key| format!("\"k{key:03}\":0")).collect::<Vec<_>>().join(",")
-  );
-  let copies = keys * (4 + VALUE_COST);
-  let price = VALUE_COST + slots(keys) * ENTRY_COST + keys * 4 + copies;
-  let value = assert_boundary(data.as_bytes(), Codec::Json, price);
-  assert_eq!(held(&value) + copies, price);
+fn moves_the_boundary_of_a_growing_json_object_just_past_each_power_of_two() {
+  for count in [4_usize, 5, 8, 9, 16, 17, 32, 33, 64, 65] {
+    let data = json_object(count);
+    let records = if count > PAIRWISE_KEYS { count * KEY_RECORD } else { 0 };
+    let price = VALUE_COST + slots(count) * ENTRY_COST + count * 4 + records;
+    let value = assert_boundary(data.as_bytes(), Codec::Json, price);
+    assert_eq!(held(&value) + records, price, "{count} keys");
+  }
 }
 
 #[test]
-fn releases_the_charge_of_the_key_copies_once_the_object_is_read() {
-  let object = r#"{"a":0,"b":0}"#;
+fn charges_the_records_that_check_a_large_json_object_for_repeats() {
+  let pairwise = PAIRWISE_KEYS;
+  let price = |count: usize| VALUE_COST + slots(count) * ENTRY_COST + count * 4;
+  assert_boundary(json_object(pairwise).as_bytes(), Codec::Json, price(pairwise));
+  let sorted = pairwise + 1;
+  assert_boundary(
+    json_object(sorted).as_bytes(),
+    Codec::Json,
+    price(sorted) + sorted * KEY_RECORD,
+  );
+}
+
+#[test]
+fn releases_the_records_of_a_json_object_once_it_is_read() {
+  let object = json_object(PAIRWISE_KEYS + 1);
   let data = format!("[{object},{object}]");
   let value = decode(data.as_bytes(), Codec::Json).unwrap();
-  let one_object = 2 * (1 + VALUE_COST);
-  assert_boundary(data.as_bytes(), Codec::Json, held(&value) + one_object);
+  assert_boundary(data.as_bytes(), Codec::Json, held(&value) + (PAIRWISE_KEYS + 1) * KEY_RECORD);
+}
+
+#[test]
+fn finds_a_repeated_json_key_in_a_small_and_a_large_object() {
+  for count in [2_usize, PAIRWISE_KEYS, PAIRWISE_KEYS + 1, 100] {
+    let mut keys: Vec<String> = (0..count - 1).map(|key| format!("\"k{key:03}\":0")).collect();
+    keys.push("\"k000\":1".to_owned());
+    let data = format!("{{{}}}", keys.join(","));
+    assert_eq!(
+      decode(data.as_bytes(), Codec::Json),
+      Err(DecodeError::DuplicateKey),
+      "{count} keys"
+    );
+  }
+}
+
+#[test]
+fn reports_a_repeated_json_key_when_its_object_ends() {
+  assert_eq!(decode(br#"{"a":1,"a":2,"b":}"#, Codec::Json), Err(DecodeError::Malformed));
+  assert_eq!(decode(br#"{"a":1,"a":2} 3"#, Codec::Json), Err(DecodeError::DuplicateKey));
+  assert_eq!(decode(br#"[{"a":1,"a":2},}"#, Codec::Json), Err(DecodeError::DuplicateKey));
+  let data = br#"{"a":1,"a":2,"b":[[[0]]]}"#;
+  assert_eq!(
+    super::decode(
+      data,
+      Codec::Json,
+      &DataLimits {
+        max_depth: 2,
+        ..DataLimits::default()
+      }
+    ),
+    Err(DecodeError::TooDeep)
+  );
+  let long = format!(r#"{{"a":1,"a":2,"b":"{}"}}"#, "x".repeat(200));
+  assert_eq!(decode_within(long.as_bytes(), Codec::Json, 400), Err(DecodeError::OverBudget));
+  assert_eq!(
+    decode_within(br#"{"a":1,"a":2}"#, Codec::Json, 400),
+    Err(DecodeError::DuplicateKey)
+  );
 }
 
 #[test]

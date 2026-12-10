@@ -16,13 +16,12 @@ use bytes::BufMut;
 use minicbor::Decoder;
 use minicbor::data::Type;
 
-use super::{DecodeError, ENTRY_COST, EncodeError, VALUE_COST, Value, growth};
+use super::{DecodeError, ENTRY_COST, EncodeError, VALUE_COST, Value, growth, key_records};
 use crate::wire::header::{
   Absorb, Key, KeyHasher, NEGATIVE, Out, PAIRWISE_KEYS, SIMPLE, Sink, Skip, TAG, Token, plain_key_type, repeats_a_key,
 };
 
 const BREAK: u8 = 0xff;
-pub(super) const KEY_RECORD: usize = std::mem::size_of::<(Key<'static>, usize)>();
 const DIGEST_COST: usize = std::mem::size_of::<u64>();
 const KEYED_ENTRY_COST: usize = ENTRY_COST + DIGEST_COST;
 
@@ -98,17 +97,13 @@ fn take_entry(entries: &mut Vec<(Value, Value)>, digests: &mut Vec<u64>, budget:
 
 /// Whether `entries` repeat a key, as [`repeats_a_plain_key`] decides it, or as
 /// [`repeats_a_key_of`] does with `digests`. A map past [`PAIRWISE_KEYS`] sorts a record for each
-/// key, [`KEY_RECORD`] bytes each, while it checks; they are charged for that long.
+/// key while it checks; [`key_records`] are charged for that long.
 fn repeats_a_key_charged(
   entries: &[(Value, Value)],
   digests: Option<&[u64]>,
   budget: &mut Budget,
 ) -> Result<bool, DecodeError> {
-  let records = if entries.len() > PAIRWISE_KEYS {
-    entries.len().saturating_mul(KEY_RECORD)
-  } else {
-    0
-  };
+  let records = key_records(entries.len());
   budget.charge(records)?;
   let repeats = match digests {
     Some(digests) => repeats_a_key_of(entries, digests),
@@ -626,7 +621,7 @@ fn plain_key(key: &Value) -> bool {
 /// [`PAIRWISE_KEYS`] keys compares each pair by value in place, as [`repeats_a_key`] does, without
 /// building a [`Key`] for each comparison, which cost `data/decode/cbor` 1.87% more instructions;
 /// a larger one goes through [`repeats_a_key_of`].
-fn repeats_a_plain_key(entries: &[(Value, Value)]) -> bool {
+pub(super) fn repeats_a_plain_key(entries: &[(Value, Value)]) -> bool {
   if entries.len() > PAIRWISE_KEYS {
     return repeats_a_key_of(entries, &[]);
   }
