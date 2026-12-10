@@ -7,8 +7,10 @@
 export const VALUE_COST = 32;
 
 /**
- * The most keys of an object whose repeated keys are found by comparing each pair in place (spec
- * 12.3); an object past it is checked by sorting its keys.
+ * The most keys of an object or a map whose repeated keys are found by comparing each pair in place
+ * (spec 12.3), 120 comparisons at most; a `json` object past it is checked by sorting its keys, and a
+ * `cbor` map by a set per kind of key. A set per map made `data/decode/cbor_map_any` about 2.7 times
+ * as slow as with no check.
  */
 export const PAIRWISE_KEYS = 16;
 

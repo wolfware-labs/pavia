@@ -171,10 +171,19 @@ function costOfJson(value: JsonValue): number {
   }
 }
 
+const KEY_TOKENS: ReadonlyMap<string, number> = new Map([
+  ["a2 82 01 02 01 83 01 02 03 02", "[u1,u2,]".length + "[u1,u2,u3,]".length],
+  ["a2 01 02 a1 01 02 03", "{u1,u2,}".length],
+  ["a2 61 61 01 82 01 02 02", "[u1,u2,]".length],
+  ["bf 82 01 02 01 ff", "[u1,u2,]".length],
+  ["a2 f6 01 f5 02", "N".length + "T".length],
+]);
+
 describe("the cost of the cases pavia-proto prices", () => {
   for (const hex of RUST_CBOR_CASES) {
     it(`takes cbor ${hex} at its cost and refuses it one byte below`, () => {
-      const cost = costOfCbor(decodeCborItem(hexToBytes(hex), DEPTH, Number.MAX_SAFE_INTEGER, fail));
+      const unit = costOfCbor(decodeCborItem(hexToBytes(hex), DEPTH, Number.MAX_SAFE_INTEGER, fail));
+      const cost = unit + (KEY_TOKENS.get(hex) ?? 0);
       expect(() => cbor(hex, cost)).not.toThrow();
       expect(() => cbor(hex, cost - 1)).toThrow("over_budget");
     });
@@ -217,7 +226,7 @@ describe("a decoded size past the limit", () => {
     for (const bytes of [indefinite, definiteMap, indefiniteMap]) {
       expect(() => decodeCborItem(bytes, DEPTH, budget, fail)).toThrow("over_budget");
     }
-    const total = VALUE_COST * (1 + 2 * count);
+    const total = VALUE_COST * (1 + 2 * count) + count * KEY_RECORD;
     expect(() => decodeCborItem(indefiniteMap, DEPTH, total, fail)).not.toThrow();
     expect(() => decodeCborItem(indefiniteMap, DEPTH, total - 1, fail)).toThrow("over_budget");
   });
@@ -373,6 +382,52 @@ const KEY_AND_VALUE = VALUE_COST + 4 + VALUE_COST;
 function objectPrice(count: number): number {
   return VALUE_COST + count * KEY_AND_VALUE;
 }
+
+function cborMap(keys: readonly string[]): string {
+  return `b8 ${keys.length.toString(16).padStart(2, "0")} ${keys.map((key) => `${key} 00`).join(" ")}`;
+}
+
+function intKeys(count: number): string[] {
+  return Array.from({ length: count }, (_, key) => `18 ${key.toString(16).padStart(2, "0")}`);
+}
+
+function expectPrice(hex: string, price: number, label: string): void {
+  expect(() => cbor(hex, price), label).not.toThrow();
+  expect(() => cbor(hex, price - 1), label).toThrow("over_budget");
+}
+
+describe("the check of a cbor map for a repeated key", () => {
+  const ENTRY = VALUE_COST + VALUE_COST;
+
+  it("charges a 32-byte record for each key of a map past 16 keys while it runs, as pavia-proto does", () => {
+    expectPrice(cborMap(intKeys(PAIRWISE_KEYS)), VALUE_COST + PAIRWISE_KEYS * ENTRY, "16 keys");
+    for (const count of [17, 100]) {
+      expectPrice(cborMap(intKeys(count)), VALUE_COST + count * ENTRY + count * KEY_RECORD, `${count} keys`);
+    }
+    expect(VALUE_COST + 17 * ENTRY + 17 * KEY_RECORD).toBe(1120 + 544);
+  });
+
+  it("gives the records back once the map is read, so a sibling is not charged for them", () => {
+    const map = cborMap(intKeys(17));
+    expectPrice(`82 ${map} ${map}`, VALUE_COST + 2 * (VALUE_COST + 17 * ENTRY) + 17 * KEY_RECORD, "two maps");
+  });
+
+  it("charges the copy of each byte-string key it sets aside to compare them", () => {
+    const keys = Array.from({ length: 17 }, (_, key) => `41 ${key.toString(16).padStart(2, "0")}`);
+    expectPrice(cborMap(keys), VALUE_COST + 17 * (ENTRY + 1) + 17 * KEY_RECORD + 17, "17 one-byte keys");
+  });
+
+  it("charges the tokens of each composite key while its map is read, and gives them back after", () => {
+    const text = `79 03e8 ${"78".repeat(1000)}`;
+    const map = `a2 81 ${text} 00 81 01 00`;
+    const values = VALUE_COST + (VALUE_COST + VALUE_COST + 1000) + VALUE_COST + 2 * VALUE_COST + VALUE_COST;
+    const tokens = 1 + "t1000:".length + 1000 + 1 + 1 + "u1,".length + 1;
+    expect([values, tokens]).toEqual([1224, 1013]);
+    expectPrice(map, values + tokens, "a map keyed by [text] and [1]");
+    const after = `79 07d0 ${"78".repeat(2000)}`;
+    expectPrice(`82 ${map} ${after}`, VALUE_COST + values + VALUE_COST + 2000, "the map, then a long text");
+  });
+});
 
 describe("the check of a json object for a repeated key", () => {
   it("charges a 32-byte record for each key of an object past 16 keys while it runs", () => {

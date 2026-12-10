@@ -1,4 +1,4 @@
-import { VALUE_COST } from "./budget.js";
+import { keyRecords, PAIRWISE_KEYS, VALUE_COST } from "./budget.js";
 import { ByteWriter, compareBytes, isByte } from "./bytes.js";
 import { EncodeError, type HeaderErrorReason, ProtocolError } from "./errors.js";
 import { isBytes } from "./realm.js";
@@ -477,11 +477,17 @@ export function decodeHeader(bytes: Uint8Array, limits: HeaderLimits = DEFAULT_H
  * Each value, a map key and each tag in a run of tags included, costs {@link VALUE_COST}, and a
  * text or byte string costs its length in bytes on top of that, chunk by chunk when its length is
  * indefinite. The 32 bytes are spec 12.3's accounting unit for each value, map key and tag, not
- * the size of a JavaScript object, and `pavia-proto` asserts that its `Value` fits in it; so a
- * data section costs the same here as there, and both refuse the same ones. A definite-length
- * array or map whose declared length cannot fit in what is left is refused at its header, before
- * one of its elements is read, after the check that the remaining bytes can hold that many
- * elements.
+ * the size of a JavaScript object, and `pavia-proto` asserts that its `Value` fits in it; so the
+ * shapes spec 12.3 prices exactly for every receiver cost the same here as there. The check for a
+ * repeated key is charged while it runs, as spec 12.3 lets a receiver: a 32-byte record for each
+ * key of a map past 16 keys, as `pavia-proto` charges, the copy of each byte-string key it compares
+ * through a set, and the tokens of each key that is not an integer, text or a byte string, held
+ * until the map that holds the key has been read. So a map whose byte-string keys go through a
+ * set, or that has such keys, may be refused here at a smaller limit than in `pavia-proto`, which
+ * copies no key and charges an 8-byte digest for each such key instead of its tokens. A
+ * definite-length array or map whose declared length cannot fit in what is left is refused at its
+ * header, before one of its elements is read, after the check that the remaining bytes can hold
+ * that many elements.
  *
  * @throws the error `fail` returns for the first rule that fails, with the same reasons as
  * {@link decodeHeader} but `not_a_map`, `too_large`, `tag` and `indefinite_length`, and
@@ -568,9 +574,37 @@ class Reader {
       }
       entries.push([this.value(depth, tags), this.value(depth, tags)]);
     }
-    if (repeatsPlainKey(entries)) throw this.fail("duplicate_key");
+    this.checkKeys(entries);
     return entries;
   }
+
+  /**
+   * Refuses `entries` when two of their keys are one key (spec 12.3). What the check sets aside is
+   * charged while it runs and given back after: the {@link keyRecords} of a map past
+   * {@link PAIRWISE_KEYS} keys, as `pavia-proto` charges them, and, when the keys go into a
+   * {@link KeySet}, the copy of each byte-string key it compares by. `ids` holds the numbers of a
+   * map's composite keys, and is left out for a map with none.
+   */
+  private checkKeys(entries: CborMap, ids?: readonly (number | undefined)[]): void {
+    const pooled = ids !== undefined || entries.length > PAIRWISE_KEYS;
+    const held = keyRecords(entries.length) + (pooled ? byteKeyLengths(entries) : 0);
+    this.charge(held);
+    const repeated = ids === undefined ? repeatsPlainKey(entries) : repeatsKey(entries, ids);
+    this.remaining += held;
+    if (repeated) throw this.fail("duplicate_key");
+  }
+
+  /** What the tokens of the composite keys read so far hold, charged until their table goes. */
+  private keyTokenBytes = 0;
+
+  /**
+   * Charges the tokens a {@link KeyTokens} appends for a composite key: its table keeps them until
+   * the outermost map that owns the table has been read.
+   */
+  private readonly spendOnKeys = (bytes: number): void => {
+    this.charge(bytes);
+    this.keyTokenBytes += bytes;
+  };
 
   /** Whether the item at the reader's position is a map key that is not an integer, text or a byte string. */
   private atCompositeKey(): boolean {
@@ -592,11 +626,12 @@ class Reader {
     parent?: KeyTokens,
   ): CborMap {
     const table = parent?.table ?? new Map<string, number>();
+    const tokensBefore = this.keyTokenBytes;
     const ids: (number | undefined)[] = new Array<number | undefined>(entries.length).fill(undefined);
     for (let i = 0n; remaining === undefined ? !this.atBreak() : i < remaining; i++) {
       let key: CborItem;
       if (this.atCompositeKey()) {
-        const tokens = new KeyTokens(table);
+        const tokens = new KeyTokens(table, this.spendOnKeys);
         key = this.key(depth, tags, tokens);
         const id = tokens.id();
         parent?.key(id);
@@ -607,7 +642,11 @@ class Reader {
       }
       entries.push([key, this.entryItem(depth, tags, parent)]);
     }
-    if (repeatsKey(entries, ids)) throw this.fail("duplicate_key");
+    this.checkKeys(entries, ids);
+    if (parent === undefined) {
+      this.remaining += this.keyTokenBytes - tokensBefore;
+      this.keyTokenBytes = tokensBefore;
+    }
     return entries;
   }
 
@@ -696,7 +735,7 @@ class Reader {
           }
           entries.push([this.value(inner, tags), this.value(inner, tags)]);
         }
-        if (repeatsPlainKey(entries)) throw this.fail("duplicate_key");
+        this.checkKeys(entries);
         return { kind: "map", entries };
       }
     }
@@ -840,12 +879,14 @@ class Reader {
   }
 }
 
-/**
- * The most keys {@link repeatsPlainKey} and a {@link KeySet} compare one by one, 120 comparisons at
- * most, before a map's keys go into sets. A set per map made `data/decode/cbor_map_any` about 2.7
- * times as slow as with no check.
- */
-const PAIRWISE_KEYS = 16;
+/** The bytes of the byte-string keys of `entries`, which a {@link KeySet} copies to compare them. */
+function byteKeyLengths(entries: CborMap): number {
+  let length = 0;
+  for (const [key] of entries) {
+    if (key.kind === "bytes") length += key.value.length;
+  }
+  return length;
+}
 
 /** Whether `key` is an integer, text or a byte string, a key compared by value. */
 function isPlainKey(key: CborItem): boolean {
@@ -1049,21 +1090,27 @@ export class KeyTokens {
   constructor(
     /** The numbers of the keys of one decode or write, shared by every key nested in them. */
     readonly table: Map<string, number>,
+    /** Pays for each token, in its UTF-16 length, before it is appended: a decoder's budget. */
+    private readonly spend: (length: number) => void = () => {},
   ) {}
 
   /** Appends the token of the next item of the key. */
   item(token: string): void {
+    this.spend(token.length);
     this.tokens += token;
   }
 
   /** Appends the end of an array or a map. */
   close(token: string): void {
+    this.spend(token.length);
     this.tokens += token;
   }
 
   /** Appends the number of a key nested in this one. */
   key(id: number): void {
-    this.tokens += `k${id},`;
+    const token = `k${id},`;
+    this.spend(token.length);
+    this.tokens += token;
   }
 
   /** The number of the key: the same for two keys exactly when their tokens are equal. */
