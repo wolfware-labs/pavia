@@ -274,6 +274,39 @@ fn json_cost(item: &Json) -> u64 {
   }
 }
 
+/// How many keys a `cbor` map may have, with integer, text or byte-string keys, to cost exactly the
+/// protocol unit in every receiver (spec 12.3).
+const EXACT_MAP_KEYS: usize = 16;
+
+/// Whether every map in `item`, at any depth, has at most [`EXACT_MAP_KEYS`] keys, all integers,
+/// text or byte strings, so its cost is the protocol unit whatever a receiver keeps to check keys.
+fn exact_maps(item: &Value) -> bool {
+  match item {
+    Value::Array(items) => items.iter().all(exact_maps),
+    Value::Map(entries) => {
+      entries.len() <= EXACT_MAP_KEYS
+        && entries
+          .iter()
+          .all(|(key, item)| matches!(key, Value::Integer(_) | Value::Text(_) | Value::Bytes(_)) && exact_maps(item))
+    }
+    Value::Tag(_, inner) => exact_maps(inner),
+    _ => true,
+  }
+}
+
+#[test]
+fn exact_maps_stop_at_16_keys_and_at_a_composite_key() {
+  let map = |keys: Vec<Value>| Value::Map(keys.into_iter().map(|key| (key, Value::Null)).collect());
+  let integers = |count: u64| (0..count).map(|key| Value::Integer(key.into())).collect::<Vec<_>>();
+  assert!(exact_maps(&map(integers(16))));
+  assert!(!exact_maps(&map(integers(17))));
+  assert!(!exact_maps(&map(vec![Value::Array(vec![Value::Null])])));
+  assert!(!exact_maps(&map(vec![Value::Float(1.5)])));
+  assert!(exact_maps(&map(vec![Value::Text("a".into()), Value::Bytes(vec![1])])));
+  let nested = Value::Array(vec![Value::Tag(1, Box::new(map(integers(17))))]);
+  assert!(!exact_maps(&nested));
+}
+
 /// A case with `max_decoded` is accepted at exactly the cost of its value and of each input it
 /// gives, and a refusal is for going one unit over: its input costs `max_decoded` plus one. The
 /// cost is computed here from the diagnostic value and from the inputs, not by `pavia-proto`.
@@ -288,6 +321,18 @@ fn assert_decoded_budget(case: &Json, ctx: &str) {
     return;
   };
   assert_eq!(case["direction"], "decode", "{ctx}: max_decoded is on decode cases only");
+  if let Some(text) = case["cbor"].as_str() {
+    assert!(
+      exact_maps(&decode(&hex(text))),
+      "{ctx}: a max_decoded case has no map past {EXACT_MAP_KEYS} keys or with a key that is not an integer, text or bytes"
+    );
+  }
+  if let Some(text) = case["value"].as_str() {
+    assert!(
+      exact_maps(&plain(text, ctx)),
+      "{ctx}: the value of a max_decoded case has a map outside the exact class"
+    );
+  }
   let cbor_input = case["cbor"].as_str().map(|text| cbor_cost(&decode(&hex(text))));
   let json_input = case["json"]
     .as_str()

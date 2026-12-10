@@ -1,7 +1,7 @@
 {
   "$schema": "../schema/codecs.schema.json",
   "group": "decoded-size",
-  "note": "The decoded-size bound of a data section (spec 12.3): each case runs with the receiver's max_decoded, accepted at exactly the protocol cost of its value (32 per value, map key and tag, plus the bytes of each string) and refused one below it. Only shapes whose cost no receiver raises: scalars, strings, tags and definite-length cbor arrays and maps.",
+  "note": "The decoded-size bound of a data section (spec 12.3): each case runs with the receiver's max_decoded, accepted at exactly the protocol cost of its value (32 per value, map key and tag, plus the bytes of each string) and refused one below it. Only shapes whose cost no receiver raises: scalars, strings, tags, definite-length cbor arrays and definite-length cbor maps of at most 16 integer, text or byte-string keys.",
   "cases": [
     {
       "id": "cost-null",

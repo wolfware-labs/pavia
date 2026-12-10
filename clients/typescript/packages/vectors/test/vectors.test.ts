@@ -512,6 +512,46 @@ function diagCost(d: Diag): number {
   }
 }
 
+const EXACT_MAP_KEYS = 16;
+
+/**
+ * Whether every map in `d`, at any depth, has at most 16 keys, all integers, text or byte strings, so its cost is the
+ * protocol unit whatever a receiver keeps to check the keys (spec 12.3).
+ */
+function exactMaps(d: Diag): boolean {
+  switch (d.kind) {
+    case "array":
+      return d.items.every(exactMaps);
+    case "map":
+      return (
+        d.entries.length <= EXACT_MAP_KEYS &&
+        d.entries.every(([key, item]) => ["uint", "nint", "text", "bytes"].includes(key.kind) && exactMaps(item))
+      );
+    case "tag":
+      return exactMaps(d.value);
+    default:
+      return true;
+  }
+}
+
+describe("exact maps", () => {
+  const map = (keys: Diag[]): Diag => ({
+    kind: "map",
+    entries: keys.map((key) => [key, { kind: "null" }]),
+    open: false,
+  });
+  const integers = (count: number): Diag[] =>
+    Array.from({ length: count }, (_, key) => ({ kind: "uint", value: BigInt(key) }));
+  it("stop at 16 keys and at a composite key", () => {
+    expect(exactMaps(map(integers(16)))).toBe(true);
+    expect(exactMaps(map(integers(17)))).toBe(false);
+    expect(exactMaps(map([{ kind: "array", items: [] }]))).toBe(false);
+    expect(exactMaps(map([{ kind: "float", value: 1.5 }]))).toBe(false);
+    expect(exactMaps(map([{ kind: "text", value: "a" }, { kind: "bytes", value: new Uint8Array([1]) }]))).toBe(true);
+    expect(exactMaps({ kind: "array", items: [{ kind: "tag", tag: 1n, value: map(integers(17)) }] })).toBe(false);
+  });
+});
+
 function jsonCost(v: unknown): number {
   if (typeof v === "string") return COST_UNIT + UTF8.encode(v).length;
   if (Array.isArray(v)) return COST_UNIT + v.reduce((sum: number, item) => sum + jsonCost(item), 0);
@@ -536,6 +576,12 @@ function checkDecodedBudget(c: Json): void {
   }
   const budget = c.max_decoded as number;
   expect(c.direction, "max_decoded is on decode cases only").toBe("decode");
+  if (typeof c.cbor === "string") {
+    expect(exactMaps(decode(hexToBytes(c.cbor))), "a max_decoded case has no map outside the exact class").toBe(true);
+  }
+  if (typeof c.value === "string") {
+    expect(exactMaps(parse(c.value)), "the value of a max_decoded case has a map outside the exact class").toBe(true);
+  }
   const cbor = typeof c.cbor === "string" ? diagCost(decode(hexToBytes(c.cbor))) : undefined;
   const json = typeof c.json === "string" ? jsonCost(JSON.parse(c.json)) : undefined;
   if (c.error !== undefined) {
