@@ -144,7 +144,10 @@ export interface InboundHost {
    * that must not queue behind them (spec 4.3).
    */
   discard(stream: number): void;
-  /** Runs `task` later, never inside the call that hands a frame in. */
+  /**
+   * Runs `task` later: never inside the call that hands a frame in, and only once every frame of the
+   * message being handed in has been handed in, so grants deferred from one message leave together.
+   */
   defer(task: () => void): void;
   /** The monotonic clock, in milliseconds. */
   now(): number;
@@ -207,7 +210,8 @@ type Outcome = { readonly ok: true; readonly value: unknown } | { readonly ok: f
  * client-stream or bidirectional call reach the handler as `items`, granted back with CREDIT as
  * the handler takes them. A handler that stops reading them, or a bidirectional one that has
  * sent END, has the rest granted back, queued and arriving later, and still answers. The bytes
- * granted on a call in one turn, such as the ITEMs of one message, leave in one CREDIT; a
+ * granted on a call before the host's deferred tasks run, at least every ITEM of one message,
+ * leave in one CREDIT; a
  * bidirectional call keeps its `max_calls` place until the caller's END or CANCEL, and its deadline
  * stops after the handler's END. A stopped streaming call is answered once its handler has settled,
  * the iterator's `return()` included, after the stream's unsent ITEM and END are dropped.
@@ -454,8 +458,9 @@ export class Inbound {
   }
 
   /**
-   * Sends the bytes granted on `call` since its last CREDIT as one CREDIT: the grants of one message's
-   * ITEMs, and of the items taken in the same turn, leave together, once per call (spec 6.4).
+   * Sends the bytes granted on `call` since its last CREDIT as one CREDIT, from a task of the host's
+   * `defer`: every grant made before it runs, the ITEMs of one message at least, leaves together,
+   * once per call (spec 6.4).
    */
   private flushGrant(stream: number, call: Running): void {
     const credit = call.granting;
