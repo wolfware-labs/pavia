@@ -1,4 +1,4 @@
-import type { CallSignature, NotifySignature } from "./calls.js";
+import type { CallSignature, NotifySignature, ServerStreamSignature } from "./calls.js";
 import { MAX_NAME_BYTES, NAME } from "./data.js";
 import type { Meta } from "./frames.js";
 
@@ -41,10 +41,33 @@ export type CallHandler = (args: readonly unknown[], context: CallContext) => un
 /** Handles a notification from the server; what it returns, or the promise it returns, is awaited and dropped. */
 export type NotifyHandler = (args: readonly unknown[], context: NotifyContext) => unknown;
 
+/**
+ * Answers a server call of a server-stream method (shape 1): the arguments decoded in contract
+ * order, and the values to send, which it returns synchronously as an iterable, async or not (an
+ * `async function*` covers asynchronous set-up). A promise, or any value that is not iterable,
+ * answers INTERNAL, logged. Each value is encoded as the method's `yields` type and sent as an ITEM
+ * once the one before it has left; END follows the last. A value that does not encode, or whose
+ * frame is above the server's `max_frame`, is thrown into the iterator as a {@link StatusError},
+ * which the generator may catch to go on; an array, or an iterator with no `throw()`, ends the call
+ * with INTERNAL instead, and so does a generator that lets the refusal through. What the iterator
+ * throws answers as {@link CallHandler} does, after the ITEMs already sent. The CALL's `deadline`
+ * covers the whole call.
+ */
+export type ServerStreamHandler = (
+  args: readonly unknown[],
+  context: CallContext,
+) => AsyncIterable<unknown> | Iterable<unknown>;
+
 /** One registered client method. */
 export type ClientMethod =
   | { readonly kind: "call"; readonly signature: CallSignature; readonly run: CallHandler }
-  | { readonly kind: "notify"; readonly signature: NotifySignature; readonly run: NotifyHandler };
+  | { readonly kind: "notify"; readonly signature: NotifySignature; readonly run: NotifyHandler }
+  | { readonly kind: "serverStream"; readonly signature: ServerStreamSignature; readonly run: ServerStreamHandler };
+
+/** Whether `method` answers a call of a streaming shape (1 to 3), which HELLO needs `streams` for (spec 7.10). */
+export function isStreamingMethod(method: ClientMethod): boolean {
+  return method.kind !== "call" && method.kind !== "notify";
+}
 
 /**
  * The client methods this client answers (spec 8.8, 9.1), keyed by their full `service/method`
@@ -77,6 +100,16 @@ export class Handlers {
    */
   notify(signature: NotifySignature, run: NotifyHandler): this {
     return this.add({ kind: "notify", signature, run });
+  }
+
+  /**
+   * Registers `run` for server calls of shape 1 of `signature.method`.
+   *
+   * @throws RangeError for a method that is not a `service/method` path of names of at most 255
+   * bytes (spec 8.1, 12.2), and Error for a path that already has a handler.
+   */
+  serverStream(signature: ServerStreamSignature, run: ServerStreamHandler): this {
+    return this.add({ kind: "serverStream", signature, run });
   }
 
   /** @internal A copy of the registered methods, taken when a connection starts. */

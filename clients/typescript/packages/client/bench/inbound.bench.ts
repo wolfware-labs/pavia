@@ -94,6 +94,7 @@ const inbound = new Inbound(
     send: (_stream: number, frame: Frame) => {
       if (frame.type === "RESULT" || frame.type === "ERROR") answered(frame);
     },
+    sendWindow: () => undefined,
     defer: (task) => task(),
     now: () => 0,
     warn: () => {},
@@ -185,6 +186,7 @@ const late = new Inbound(
     dataLimits: DEFAULT_DATA_LIMITS,
     ended: false,
     send: (_stream: number, frame: Frame) => answered(frame),
+    sendWindow: () => undefined,
     defer: (task) => queueMicrotask(task),
     now: () => lateClock,
     warn: () => {},
@@ -272,6 +274,7 @@ const queued = new Inbound(
     dataLimits: DEFAULT_DATA_LIMITS,
     ended: false,
     send: () => {},
+    sendWindow: () => undefined,
     defer: (task) => queueMicrotask(task),
     now: () => 0,
     warn: () => {},

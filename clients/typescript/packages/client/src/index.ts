@@ -31,6 +31,7 @@ export {
 export {
   type CallContext,
   type CallHandler,
+  type ServerStreamHandler,
   type ClientMethod,
   Handlers,
   type NotifyContext,

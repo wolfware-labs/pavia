@@ -26,7 +26,12 @@ export function harness(
 ) {
   const sent: Sent[] = [];
   const warnings: string[] = [];
-  const state = { clock: 0, ended: false, refuse: undefined as Refuser | undefined };
+  const state = {
+    clock: 0,
+    ended: false,
+    refuse: undefined as Refuser | undefined,
+    window: 1 << 20 as number | undefined,
+  };
   const host: InboundHost = {
     codec,
     dataLimits,
@@ -38,6 +43,7 @@ export function harness(
       if (refused !== undefined) throw refused;
       sent.push({ stream, frame });
     },
+    sendWindow: () => state.window,
     defer: (task) => queueMicrotask(task),
     now: () => state.clock,
     warn: (message) => warnings.push(message),

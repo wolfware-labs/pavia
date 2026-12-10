@@ -15,7 +15,7 @@ import { type Codec, type DataLimits, DEFAULT_DATA_LIMITS } from "./data.js";
 import { CloseCode } from "./errors.js";
 import { Fifo } from "./fifo.js";
 import type { Frame, Notify, Welcome } from "./frames.js";
-import type { ClientMethod } from "./handlers.js";
+import { type ClientMethod, isStreamingMethod } from "./handlers.js";
 import { type ClientMethodOptions, Inbound, type InboundOptions, inboundOptions } from "./inbound.js";
 import { isArrayBuffer } from "./realm.js";
 import {
@@ -102,7 +102,7 @@ function requestedCaps(
 ): readonly string[] | undefined {
   if (methods.size === 0) return caps;
   const answering = withCapability(caps, "server-calls");
-  const streaming = [...methods.values()].some(({ kind }) => kind !== "call" && kind !== "notify");
+  const streaming = [...methods.values()].some(isStreamingMethod);
   return streaming ? withCapability(answering, "streams") : answering;
 }
 
@@ -216,6 +216,7 @@ export class Connection extends EventTarget {
           return session.ended;
         },
         send: (stream, frame) => this.send(stream, frame),
+        sendWindow: (stream) => session.sendWindow(stream),
         defer: (task) => this.defer(task),
         now,
         warn,

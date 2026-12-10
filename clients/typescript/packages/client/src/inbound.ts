@@ -4,6 +4,7 @@ import { DataError, EncodeError, isErrorCode, isRuntimeFailure, StatusCode, Stat
 import type { Call, CallError, Frame, Limits, Meta, Notify } from "./frames.js";
 import { Fifo } from "./fifo.js";
 import { type ClientMethod, findMethod, type Handlers, isMethodPath } from "./handlers.js";
+import { iteratorOf, Outflow, type OutflowHost } from "./streams.js";
 import { DEFAULT_MAX_CALLS } from "./session.js";
 import { cutUtf8, utf8Length } from "./utf8.js";
 
@@ -119,6 +120,11 @@ export interface InboundHost {
   readonly ended: boolean;
   /** Sends `frame` on server stream `stream`. */
   send(stream: number, frame: Frame): void;
+  /**
+   * The bytes of ITEM data the call on server stream `stream` may still send before the caller's
+   * next CREDIT, or `undefined` when it sends no more (spec 6.4).
+   */
+  sendWindow(stream: number): number | undefined;
   /** Runs `task` later, never inside the call that hands a frame in. */
   defer(task: () => void): void;
   /** The monotonic clock, in milliseconds. */
@@ -131,11 +137,15 @@ export interface InboundHost {
 export type NotifyDelivery = "handled" | "ignored" | "limit_exceeded";
 
 interface Running {
-  readonly method: Extract<ClientMethod, { kind: "call" }>;
+  readonly method: Exclude<ClientMethod, { kind: "notify" }>;
   readonly controller: AbortController;
   deadlineAt: number | undefined;
   stopped: StatusError | undefined;
+  outflow: Outflow | undefined;
 }
+
+/** The CALL `shape` each answering kind of method takes (spec 8.1). */
+const SHAPES = { call: UNARY, serverStream: 1n } as const;
 
 interface Queued {
   readonly method: Extract<ClientMethod, { kind: "notify" }>;
@@ -231,7 +241,9 @@ export class Inbound {
         this.stop(call, StatusCode.CANCELLED, "cancelled");
         return "handled";
       case "CREDIT":
-        return "ignored";
+        if (call.outflow === undefined) return "ignored";
+        call.outflow.credited();
+        return "handled";
       default:
         return "protocol_error";
     }
@@ -258,6 +270,11 @@ export class Inbound {
     return "handled";
   }
 
+  /** The ITEM sent last on server stream `stream` has left the session: its handler may be pulled for the next. */
+  left(stream: number): void {
+    this.running.get(stream)?.outflow?.left();
+  }
+
   /** Aborts every running handler and drops the waiting notifications: the session ended. */
   end(): void {
     this.closed = true;
@@ -276,9 +293,10 @@ export class Inbound {
     }
     const method = findMethod(methods, frame.method);
     if (method === undefined) return this.refuse(stream, StatusCode.UNIMPLEMENTED, "no handler for this method");
-    if (method.kind !== "call") return this.refuse(stream, StatusCode.INVALID_ARGUMENT, "the method is a notification");
-    if (frame.shape !== UNARY) {
-      return this.refuse(stream, StatusCode.INVALID_ARGUMENT, `the method is unary, not shape ${frame.shape}`);
+    if (method.kind === "notify") return this.refuse(stream, StatusCode.INVALID_ARGUMENT, "the method is a notification");
+    if (frame.shape !== SHAPES[method.kind]) {
+      const shape = method.kind === "call" ? "unary" : `shape ${SHAPES[method.kind]}`;
+      return this.refuse(stream, StatusCode.INVALID_ARGUMENT, `the method is ${shape}, not shape ${frame.shape}`);
     }
     const { signature } = method;
     let args: readonly unknown[];
@@ -302,6 +320,7 @@ export class Inbound {
       controller: new AbortController(),
       deadlineAt: frame.deadline === undefined ? undefined : deadlineAt(this.host.now(), frame.deadline),
       stopped: undefined,
+      outflow: undefined,
     };
     this.running.set(stream, call);
     const meta = ownMeta(frame.meta);
@@ -315,10 +334,50 @@ export class Inbound {
     if (call.stopped !== undefined) return this.answer(stream, call, { ok: true, value: undefined });
     const deadline = call.deadlineAt === undefined ? undefined : call.deadlineAt - now;
     const context = { signal: call.controller.signal, meta, deadline };
-    new Promise((resolve) => resolve(call.method.run(args, context))).then(
-      (value) => this.answer(stream, call, { ok: true, value }),
-      (error: unknown) => this.answer(stream, call, { ok: false, error }),
-    );
+    const { method } = call;
+    if (method.kind === "call") {
+      new Promise((resolve) => resolve(method.run(args, context))).then(
+        (value) => this.answer(stream, call, { ok: true, value }),
+        (error: unknown) => this.answer(stream, call, { ok: false, error }),
+      );
+      return;
+    }
+    this.startItems(stream, call, method, () => method.run(args, context));
+  }
+
+  private startItems(
+    stream: number,
+    call: Running,
+    method: Extract<ClientMethod, { kind: "serverStream" }>,
+    run: () => AsyncIterable<unknown> | Iterable<unknown>,
+  ): void {
+    let iterator: AsyncIterator<unknown> | undefined;
+    try {
+      iterator = iteratorOf(run());
+      if (iterator === undefined) throw new TypeError("the handler did not return an iterable");
+    } catch (error) {
+      return this.answer(stream, call, { ok: false, error });
+    }
+    const { yields, types } = method.signature;
+    call.outflow = new Outflow(this.outflowHost(stream, call), iterator, yields, types);
+    call.outflow.start();
+  }
+
+  private outflowHost(stream: number, call: Running): OutflowHost {
+    const host = this.host;
+    return {
+      get codec() {
+        return host.codec;
+      },
+      item: (data) => host.send(stream, { type: "ITEM", data }),
+      end: () => {
+        host.send(stream, { type: "END" });
+        if (this.running.get(stream) === call) this.running.delete(stream);
+      },
+      sendWindow: () => host.sendWindow(stream),
+      defer: (task) => host.defer(task),
+      fail: (cause) => this.answer(stream, call, { ok: false, error: cause }),
+    };
   }
 
   private expireCall(call: Running, now: number): void {
@@ -353,6 +412,7 @@ export class Inbound {
     const { signature } = call.method;
     const { method } = signature;
     if (outcome.ok) {
+      if (!("returns" in signature)) return this.internal(method, new TypeError("a stream answers with END"));
       try {
         const value = outcome.value === undefined && isUnit(signature.returns, signature.types) ? null : outcome.value;
         return { type: "RESULT", data: encodeData(signature.returns, signature.types, value, this.host.codec) };

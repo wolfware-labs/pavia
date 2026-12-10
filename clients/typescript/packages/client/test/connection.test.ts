@@ -131,12 +131,11 @@ describe("connect", () => {
 
 describe("the capabilities HELLO requests for client methods", () => {
   const ECHO: CallSignature = { method: "chat/echo", params: [], returns: "unit", types: {} };
+  const FEED: ServerStreamSignature = { method: "chat/feed", params: [], yields: "u32", types: {} };
 
-  function handlersOf(kind: "call" | "bidiStream"): Handlers {
+  function handlersOf(kind: "call" | "serverStream"): Handlers {
     const handlers = new Handlers();
-    const method = { kind, signature: ECHO, run: () => undefined };
-    handlers.methods = () => new Map([[ECHO.method, method]]) as unknown as ReturnType<Handlers["methods"]>;
-    return handlers;
+    return kind === "call" ? handlers.call(ECHO, () => undefined) : handlers.serverStream(FEED, () => []);
   }
 
   async function requested(extra: Partial<ConnectOptions>): Promise<readonly string[] | undefined> {
@@ -146,12 +145,12 @@ describe("the capabilities HELLO requests for client methods", () => {
 
   it("asks for server-calls with any handler, and for streams only with a streaming one", async () => {
     expect(await requested({ handlers: handlersOf("call") })).toEqual(["server-calls"]);
-    expect(await requested({ handlers: handlersOf("bidiStream") })).toEqual(["server-calls", "streams"]);
+    expect(await requested({ handlers: handlersOf("serverStream") })).toEqual(["server-calls", "streams"]);
   });
 
   it("asks for each once when the application already listed it", async () => {
     const caps = ["streams", "calls", "server-calls"];
-    expect(await requested({ handlers: handlersOf("bidiStream"), caps })).toEqual(caps);
+    expect(await requested({ handlers: handlersOf("serverStream"), caps })).toEqual(caps);
     expect(await requested({ handlers: handlersOf("call"), caps: ["streams"] })).toEqual(["streams", "server-calls"]);
   });
 

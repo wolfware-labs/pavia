@@ -245,7 +245,8 @@ describe("the generated registration of the corpus", () => {
       ["_2fa/static", []],
     ] as const) {
       const method = registered(handlers, path);
-      await (method.kind === "call" ? method.run(args, CALL) : method.run(args, NOTIFY));
+      if (method.kind === "call") await method.run(args, CALL);
+      else if (method.kind === "notify") await method.run(args, NOTIFY);
     }
     expect(seen).toEqual([
       ["get", "a", NOTIFY],
