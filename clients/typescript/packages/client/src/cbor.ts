@@ -1,3 +1,4 @@
+import { VALUE_COST } from "./budget.js";
 import { ByteWriter, compareBytes, isByte } from "./bytes.js";
 import { EncodeError, type HeaderErrorReason, ProtocolError } from "./errors.js";
 import { isBytes } from "./realm.js";
@@ -471,16 +472,29 @@ export function decodeHeader(bytes: Uint8Array, limits: HeaderLimits = DEFAULT_H
  * `maxDepth` tags, in one run or spread between arrays and maps, as `pavia-proto` reads them.
  * A `maxDepth` above {@link DEPTH_CEILING} counts as the ceiling.
  *
+ * The values it builds cost, in all, at most `maxDecoded` bytes (spec 12.3), counted as it reads
+ * and refused as `over_budget` at the first value that would pass it, before that value is built.
+ * Each value, a map key and each tag in a run of tags included, costs {@link VALUE_COST}, and a
+ * text or byte string costs its length in bytes on top of that, chunk by chunk when its length is
+ * indefinite. The 32 bytes are the protocol's accounting unit, the `size_of` of `pavia-proto`'s
+ * `Value`, not the size of a JavaScript object; so a data section costs the same here as there,
+ * and both refuse the same ones. A definite-length array or map whose declared length cannot fit
+ * in what is left is refused at its header, before one of its elements is read, after the check
+ * that the remaining bytes can hold that many elements.
+ *
  * @throws the error `fail` returns for the first rule that fails, with the same reasons as
- * {@link decodeHeader} but `not_a_map`, `too_large`, `tag` and `indefinite_length`.
- * @throws RangeError when `maxDepth` is not a non-negative integer.
+ * {@link decodeHeader} but `not_a_map`, `too_large`, `tag` and `indefinite_length`, and
+ * `over_budget` besides.
+ * @throws RangeError when `maxDepth` or `maxDecoded` is not a non-negative integer.
  */
 export function decodeCborItem(
   bytes: Uint8Array,
   maxDepth: number,
+  maxDecoded: number,
   fail: (reason: HeaderErrorReason) => Error,
 ): CborItem {
-  const reader = new Reader(bytes, depthLimit(maxDepth), true, fail);
+  checkLimit("maxDecoded", maxDecoded);
+  const reader = new Reader(bytes, depthLimit(maxDepth), true, fail, maxDecoded);
   const item = reader.value(0);
   if (reader.pos < bytes.length) throw fail("trailing_bytes");
   return item;
@@ -508,7 +522,29 @@ class Reader {
     private readonly maxDepth: number,
     private readonly data: boolean,
     private readonly fail: (reason: HeaderErrorReason) => Error,
+    private remaining = Number.POSITIVE_INFINITY,
   ) {}
+
+  /**
+   * Spends `bytes` of what a data section may still decode to, refusing when they are more than
+   * is left. A header has no limit, and its `remaining` stays infinite.
+   */
+  private charge(bytes: number): void {
+    this.remaining -= bytes;
+    if (this.remaining < 0) throw this.fail("over_budget");
+  }
+
+  /**
+   * After the head of a definite array or map of `length` entries, of `values` items each: refuses
+   * a length the bytes left cannot hold as `malformed`, as for a header, then one that the limit
+   * cannot hold as `over_budget`, before any entry is read. A header is not counted.
+   */
+  private declared(length: bigint, values: number): void {
+    if (!this.data) return;
+    const left = this.bytes.length - this.pos;
+    if (length > BigInt(Math.floor(left / values))) throw this.fail("malformed");
+    if (Number(length) * values * VALUE_COST > this.remaining) throw this.fail("over_budget");
+  }
 
   deeper(depth: number): number {
     if (depth + 1 > this.maxDepth) throw this.fail("too_deep");
@@ -523,6 +559,7 @@ class Reader {
    */
   map(depth: number, tags = 0): CborMap {
     const length = this.head();
+    this.declared(length, 2);
     const entries: (readonly [CborItem, CborItem])[] = [];
     for (let i = 0n; i < length; i++) {
       if (this.atCompositeKey() && length !== 1n) {
@@ -590,14 +627,17 @@ class Reader {
     if (major === TAG && info < 28) {
       if (!this.data) throw this.fail("tag");
       if (tags === this.maxDepth) throw this.fail("too_deep");
+      this.charge(VALUE_COST);
       const tag = this.head();
       keys.item(tagToken(tag));
       return { kind: "tag", tag, item: this.key(depth, tags + 1, keys) };
     }
     if ((major === ARRAY || major === MAP) && (info < 28 || info === 31)) {
       if (info === 31 && !this.data) throw this.fail("indefinite_length");
+      this.charge(VALUE_COST);
       const inner = this.deeper(depth);
       const length = info === 31 ? this.skipIndefinite() : this.head();
+      if (length !== undefined) this.declared(length, major === MAP ? 2 : 1);
       if (major === MAP) {
         keys.item(OPEN_MAP);
         const entries = this.entriesWithCompositeKeys(inner, tags, length, [], keys);
@@ -624,16 +664,17 @@ class Reader {
 
   private indefinite(major: number, depth: number, tags: number): CborItem {
     this.pos++;
+    this.charge(VALUE_COST);
     switch (major) {
       case BYTES: {
         const out = new ByteWriter();
-        while (!this.atBreak()) out.bytes(this.chunk(BYTES));
+        while (!this.atBreak()) out.bytes(this.chunked(BYTES));
         return { kind: "bytes", value: out.finish() };
       }
       case TEXT: {
         let text = "";
         while (!this.atBreak()) {
-          const part = textOfUtf8(this.chunk(TEXT));
+          const part = textOfUtf8(this.chunked(TEXT));
           if (part === undefined) throw this.fail("malformed");
           text += part;
         }
@@ -666,6 +707,13 @@ class Reader {
     return this.take(this.head());
   }
 
+  /** The next chunk of an indefinite string, its length spent before it is copied. */
+  private chunked(major: number): Uint8Array {
+    const chunk = this.chunk(major);
+    this.charge(chunk.length);
+    return chunk;
+  }
+
   private atBreak(): boolean {
     const next = this.bytes[this.pos];
     if (next === undefined) throw this.fail("malformed");
@@ -692,26 +740,29 @@ class Reader {
     if (major === TAG) {
       if (!this.data) throw this.fail("tag");
       if (tags === this.maxDepth) throw this.fail("too_deep");
+      this.charge(VALUE_COST);
       const tag = this.head();
       return { kind: "tag", tag, item: this.value(depth, tags + 1) };
     }
+    this.charge(VALUE_COST);
     switch (major) {
       case UNSIGNED:
         return { kind: "uint", value: this.head() };
       case NEGATIVE:
         return { kind: "nint", value: this.head() };
       case BYTES: {
-        const value = this.take(this.head());
+        const value = this.take(this.spent(this.head()));
         return { kind: "bytes", value: this.data ? value.slice() : value };
       }
       case TEXT: {
-        const value = textOfUtf8(this.take(this.head()));
+        const value = textOfUtf8(this.take(this.spent(this.head())));
         if (value === undefined) throw this.fail("malformed");
         return { kind: "text", value };
       }
       case ARRAY: {
         const inner = this.deeper(depth);
         const length = this.head();
+        this.declared(length, 1);
         const items: CborItem[] = [];
         for (let i = 0n; i < length; i++) items.push(this.value(inner, tags));
         return { kind: "array", items };
@@ -765,6 +816,17 @@ class Reader {
     for (let i = 0; i < width; i++) n = n * 256n + BigInt(this.bytes[this.pos + i] as number);
     this.pos += width;
     return n;
+  }
+
+  /**
+   * Spends the `length` of a string's head, after the check `take` makes that the bytes hold it, so
+   * a length the bytes cannot hold stays `malformed`. A header is not counted.
+   */
+  private spent(length: bigint): bigint {
+    if (!this.data) return length;
+    if (length > BigInt(this.bytes.length - this.pos)) throw this.fail("malformed");
+    this.charge(Number(length));
+    return length;
   }
 
   private take(length: bigint, skip = 0): Uint8Array {

@@ -3,6 +3,7 @@ import {
   type Codec,
   type ContractType,
   DataError,
+  DEFAULT_DATA_LIMITS,
   EncodeError,
   type EncodeErrorKind,
   encodeData,
@@ -83,6 +84,7 @@ function host(codec: Codec = "cbor"): TestHost {
   const handed: Meta[] = [];
   const test: TestHost = {
     codec,
+    dataLimits: DEFAULT_DATA_LIMITS,
     grants,
     refused,
     handed,

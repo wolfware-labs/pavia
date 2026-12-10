@@ -1,6 +1,7 @@
+import { decodedBudget, decodedFloor } from "./budget.js";
 import { compareBytes } from "./bytes.js";
 import { grantedCaps, grantsOnlyRequested, serverFrameAllowed } from "./caps.js";
-import { PEER_HEADER_SIZE } from "./cbor.js";
+import { checkLimit, PEER_HEADER_SIZE } from "./cbor.js";
 import type { Codec } from "./data.js";
 import { CloseCode, closeCodeFromWire, EncodeError, ProtocolError } from "./errors.js";
 import { Fifo } from "./fifo.js";
@@ -24,6 +25,7 @@ import { MAX_VARINT, varintLength } from "./varint.js";
 import {
   checkStreamId,
   CONTROL_STREAM,
+  DEFAULT_MAX_FRAME,
   decodeMessage,
   encodeMessages,
   MAX_FRAME_FLOOR,
@@ -31,8 +33,7 @@ import {
   refuseLargeFrame,
 } from "./wire.js";
 
-/** The `max_frame` this runtime accepts when the options set none (spec 16). */
-export const DEFAULT_MAX_FRAME = 1_048_576;
+export { DEFAULT_MAX_FRAME };
 
 /** The `window` the server assumes when HELLO sets none (spec 16). */
 export const DEFAULT_WINDOW = 262_144;
@@ -59,6 +60,15 @@ export interface SessionOptions {
    * before a CREDIT, `window` default {@link DEFAULT_WINDOW} (spec 6.4).
    */
   readonly limits?: Limits | undefined;
+  /**
+   * How many bytes a data section the client receives may decode to, as {@link DataLimits.maxDecoded}
+   * counts them (spec 12.3, 14): a RESULT, an ERROR detail, an ITEM, and the arguments of a server
+   * CALL or a NOTIFY. One past it is undecodable, answered as any undecodable data is. A local
+   * setting: no HELLO field carries it. Default 8 × `limits.maxFrame`, 8 MiB at the default, and
+   * it follows a raised `max_frame`; a value set may not be below `maxFrame - 1 + 32`, so that one
+   * text string a frame can carry always decodes (spec 16).
+   */
+  readonly maxDecoded?: number | undefined;
   /** The fingerprint of the manifest the client was generated from (key 24, spec 12.5). */
   readonly contract?: Uint8Array | undefined;
   /** Credentials (key 33). */
@@ -716,7 +726,10 @@ export class ClientSession {
    * for `max_frame` or `window` below 64 KiB, `invalid_field` for a fingerprint that is not 32 bytes,
    * `frame_too_large` for a HELLO whose header is above 16 KiB (a long `auth` token). HELLO has no
    * data section, so such a HELLO also stays under the 64 KiB a server reads before WELCOME.
-   * @throws RangeError when `handshakeTimeout` is not a positive finite number of milliseconds.
+   * `limits_below_floor` also for a `maxDecoded` below what one text string of `max_frame` less one
+   * byte costs.
+   * @throws RangeError when `handshakeTimeout` is not a positive finite number of milliseconds, or
+   * `maxDecoded` is not a non-negative integer.
    */
   constructor(options: SessionOptions, now: number) {
     const handshakeTimeout = options.handshakeTimeout ?? DEFAULT_HANDSHAKE_TIMEOUT;
@@ -729,8 +742,12 @@ export class ClientSession {
     refuseLargeHeader(this.helloFrame);
     this.maxFrame = safeNumber(options.limits?.maxFrame ?? BigInt(DEFAULT_MAX_FRAME));
     this.startingCredit = Math.max(safeNumber(options.limits?.window ?? BigInt(DEFAULT_WINDOW)), this.maxFrame - 1);
+    this.maxDecoded = decodedLimit(options.maxDecoded, this.maxFrame);
     this.state = { kind: "connecting", deadline: now + handshakeTimeout };
   }
+
+  /** What a data section the session receives may decode to, in bytes (spec 12.3). */
+  readonly maxDecoded: number;
 
   /** The WELCOME, once the session is established. */
   get welcome(): Welcome | undefined {
@@ -1376,6 +1393,24 @@ function helloOf(options: SessionOptions): Hello {
     ...(options.auth === undefined ? {} : { auth: { ...options.auth } }),
     client: { ...(options.client ?? CLIENT_INFO) },
   };
+}
+
+/**
+ * The decoded-size limit of a session whose `max_frame` is `maxFrame`: `set`, or 8 × `maxFrame`
+ * when it is unset.
+ *
+ * @throws {@link EncodeError} `limits_below_floor` for a `set` below {@link decodedFloor}.
+ * @throws RangeError when `set` is not a non-negative integer.
+ */
+function decodedLimit(set: number | undefined, maxFrame: number): number {
+  if (set === undefined) return decodedBudget(maxFrame);
+  checkLimit("maxDecoded", set);
+  const floor = decodedFloor(maxFrame);
+  if (set < floor) {
+    const why = `maxDecoded ${set} is below ${floor}, one text string of max_frame - 1 bytes`;
+    throw new EncodeError("limits_below_floor", why);
+  }
+  return set;
 }
 
 /**

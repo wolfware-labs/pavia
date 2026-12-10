@@ -11,7 +11,7 @@ import {
   type ServerStreamSignature,
 } from "./calls.js";
 import { withServerCalls } from "./caps.js";
-import type { Codec } from "./data.js";
+import { type Codec, type DataLimits, DEFAULT_DATA_LIMITS } from "./data.js";
 import { CloseCode } from "./errors.js";
 import { Fifo } from "./fifo.js";
 import type { Frame, Notify, Welcome } from "./frames.js";
@@ -100,9 +100,11 @@ export class ConnectError extends Error {
  * lost transport before WELCOME, and on the handshake timeout.
  *
  * @throws {@link EncodeError} synchronously, before any socket opens, when the options make a HELLO
- * no server accepts, such as `max_frame` below 64 KiB.
+ * no server accepts, such as `max_frame` below 64 KiB, or `maxDecoded` below what one text string of
+ * `max_frame` less one byte costs (`limits_below_floor`).
  * @throws RangeError synchronously, before any socket opens, for notification queue bounds that
- * {@link ClientMethodOptions} does not allow.
+ * {@link ClientMethodOptions} does not allow, and for a `maxDecoded` that is not a non-negative
+ * integer.
  */
 export function connect(url: string | URL, options: ConnectOptions = {}): Promise<Connection> {
   const now = options.now ?? (() => performance.now());
@@ -166,10 +168,12 @@ export class Connection extends EventTarget {
     socket.onclose = (event) => this.feed({ kind: "transport_closed", code: event.code });
     socket.onerror = () => this.feed({ kind: "transport_closed" });
     const welcome = () => this.welcome;
+    const dataLimits: DataLimits = { ...DEFAULT_DATA_LIMITS, maxDecoded: session.maxDecoded };
     this.calls = new Calls({
       get codec() {
         return welcome().codec as Codec;
       },
+      dataLimits,
       get maxCalls() {
         return welcome().limits.maxCalls;
       },
@@ -195,6 +199,7 @@ export class Connection extends EventTarget {
         get codec() {
           return welcome().codec as Codec;
         },
+        dataLimits,
         get ended() {
           return session.ended;
         },

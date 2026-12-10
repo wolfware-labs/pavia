@@ -1,9 +1,11 @@
+import { decodedBudget } from "./budget.js";
 import { ByteWriter, compareBytes } from "./bytes.js";
 import {
   ARRAY,
   BYTES,
   type CborItem,
   checkArgument,
+  checkLimit,
   decodeCborItem,
   depthLimit,
   hasCborItemShape,
@@ -37,6 +39,7 @@ import {
 } from "./scalars.js";
 import type { ContractType, EnumValue, Field, NamedType, Primitive, Types, Variant } from "./types.js";
 import { utf8Of } from "./utf8.js";
+import { DEFAULT_MAX_FRAME } from "./wire.js";
 
 /** The data codec of a session (spec 6.1): `cbor` or `json`. */
 export type Codec = "cbor" | "json";
@@ -49,6 +52,16 @@ export interface DataLimits {
    * the deepest the decoders read, so no limit lets input overflow the stack.
    */
   readonly maxDepth: number;
+  /**
+   * How many bytes the decoded value may take (spec 12.3, 14): each value in it, an object or map
+   * key included, costs 32 bytes ({@link VALUE_COST}, the protocol's accounting unit, not the size
+   * of a JavaScript object) plus the UTF-8 length of its text or the length of its byte string, so
+   * the cost of a section is the same in every runtime, whatever the encoded form was. The decoders
+   * count as they read and refuse at the first value that would pass the limit, before they build
+   * it, as `over_budget`. A local setting: no handshake field carries it. Default 8 MiB, 8 × the
+   * default `max_frame`.
+   */
+  readonly maxDecoded: number;
 }
 
 /**
@@ -61,7 +74,10 @@ const PEER_DEPTH = 16;
  * The default of spec 12.3: depth 16, as for headers. Every receiver accepts it, and
  * {@link encodeData} checks every value against it.
  */
-export const DEFAULT_DATA_LIMITS: DataLimits = { maxDepth: PEER_DEPTH };
+export const DEFAULT_DATA_LIMITS: DataLimits = {
+  maxDepth: PEER_DEPTH,
+  maxDecoded: decodedBudget(DEFAULT_MAX_FRAME),
+};
 
 const TIMESTAMP_TAG = 1n;
 const UUID_TAG = 37n;
@@ -123,7 +139,7 @@ export function encodeData(type: ContractType, types: Types, value: unknown, cod
  * becomes `{ kind: "Unknown", name }`.
  *
  * @throws {@link DataError} for bytes that are not one valid item of `type` within `limits`.
- * @throws RangeError when `limits.maxDepth` is not a non-negative integer.
+ * @throws RangeError when `limits.maxDepth` or `limits.maxDecoded` is not a non-negative integer.
  */
 export function decodeData(
   type: ContractType,
@@ -133,12 +149,13 @@ export function decodeData(
   limits: DataLimits = DEFAULT_DATA_LIMITS,
 ): unknown {
   const maxDepth = depthLimit(limits.maxDepth);
+  checkLimit("maxDecoded", limits.maxDecoded);
   try {
     if (codec === "cbor") {
-      const item = decodeCborItem(bytes, maxDepth, cborRefusal);
+      const item = decodeCborItem(bytes, maxDepth, limits.maxDecoded, cborRefusal);
       return new CborDecoder(types).read(type, item);
     }
-    const json = parseJson(bytes, maxDepth, jsonRefusal);
+    const json = parseJson(bytes, maxDepth, limits.maxDecoded, jsonRefusal);
     return new JsonDecoder(types).read(type, json);
   } catch (error) {
     if (error instanceof UnknownType) throw new DataError(codec, "unknown_type", error.message, error.path);
@@ -150,6 +167,7 @@ function cborRefusal(reason: HeaderErrorReason): DataError {
   switch (reason) {
     case "too_deep":
     case "duplicate_key":
+    case "over_budget":
       return new DataError("cbor", reason);
     default:
       return new DataError("cbor", "malformed", reason);

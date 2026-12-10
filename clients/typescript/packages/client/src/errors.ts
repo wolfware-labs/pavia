@@ -116,7 +116,8 @@ export class StatusError extends Error {
 
 /**
  * Why a header section was refused (spec 5.4.1). The names match the `error` field of the header
- * vectors; `key_not_unsigned` is a frame header with a key other than an unsigned integer.
+ * vectors; `key_not_unsigned` is a frame header with a key other than an unsigned integer. The
+ * data-section reader reports the same reasons, and `over_budget` besides, which no header gives.
  */
 export type HeaderErrorReason =
   | "not_a_map"
@@ -127,7 +128,8 @@ export type HeaderErrorReason =
   | "duplicate_key"
   | "too_deep"
   | "too_large"
-  | "key_not_unsigned";
+  | "key_not_unsigned"
+  | "over_budget";
 
 /** What is wrong with a header field of a typed frame. */
 export type FieldProblem = "missing" | "wrong_type" | "unexpected" | "out_of_range";
@@ -241,7 +243,8 @@ function describe(field: FieldError): string {
  * - `frame_too_large`: a frame above the peer's `max_frame`, or a message above `2 x max_frame`.
  * - `stream_id_out_of_range`: a stream ID that is not a non-negative safe integer.
  * - `not_an_extension_type`: an extension frame with a type byte below `0x80`.
- * - `limits_below_floor`: HELLO or WELCOME `limits` with `max_frame` or `window` below 64 KiB.
+ * - `limits_below_floor`: HELLO or WELCOME `limits` with `max_frame` or `window` below 64 KiB, or a
+ *   `maxDecoded` below one text string of `max_frame` less one byte (spec 12.3).
  * - `limits_above_max`: HELLO or WELCOME `limits` with `window` above 2^31 - 1 or `max_frame`
  *   above 2^31 (spec 6.4).
  * - `invalid_field`: a typed field value the decoder would refuse, such as a metadata name
@@ -310,6 +313,8 @@ export class EncodeError extends Error {
  * - `malformed`: bytes that are not one complete CBOR item or JSON text, with the CBOR rule that
  *   failed, such as `trailing_bytes`, as `detail`.
  * - `too_deep`: arrays and maps nested deeper than the depth limit.
+ * - `over_budget`: a value that would decode to more than the decoded-size limit, found as it is
+ *   read (spec 12.3): see {@link DataLimits.maxDecoded}.
  * - `duplicate_key`: a map or object with a key twice, at any depth, `any` values included.
  * - `undeclared_tag`: a CBOR tag where the type declares none, or another tag than the one a
  *   `timestamp` or `uuid` declares (spec 12.3).
@@ -330,6 +335,7 @@ export class EncodeError extends Error {
 export type DataErrorReason =
   | "malformed"
   | "too_deep"
+  | "over_budget"
   | "duplicate_key"
   | "undeclared_tag"
   | "wrong_type"

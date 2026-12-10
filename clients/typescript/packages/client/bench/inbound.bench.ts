@@ -19,6 +19,7 @@
 import { test } from "vitest";
 import {
   type CallSignature,
+  DEFAULT_DATA_LIMITS,
   encodeData,
   type Frame,
   Handlers,
@@ -41,6 +42,7 @@ const LEAVE: CallSignature = { method: "chat/leave", params: ["string"], returns
 
 const ended = new Calls({
   codec: "cbor",
+  dataLimits: DEFAULT_DATA_LIMITS,
   maxCalls: 1n,
   ended: true,
   sequenced: false,
@@ -87,6 +89,7 @@ const handlers = new Handlers()
 const inbound = new Inbound(
   {
     codec: "cbor",
+    dataLimits: DEFAULT_DATA_LIMITS,
     ended: false,
     send: (_stream: number, frame: Frame) => {
       if (frame.type === "RESULT" || frame.type === "ERROR") answered(frame);
@@ -179,6 +182,7 @@ let lateClock = 0;
 const late = new Inbound(
   {
     codec: "cbor",
+    dataLimits: DEFAULT_DATA_LIMITS,
     ended: false,
     send: (_stream: number, frame: Frame) => answered(frame),
     defer: (task) => queueMicrotask(task),
@@ -265,6 +269,7 @@ const BURST = 10_000;
 const queued = new Inbound(
   {
     codec: "cbor",
+    dataLimits: DEFAULT_DATA_LIMITS,
     ended: false,
     send: () => {},
     defer: (task) => queueMicrotask(task),

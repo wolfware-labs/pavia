@@ -2,6 +2,8 @@ import {
   type Call,
   type Codec,
   type ContractType,
+  type DataLimits,
+  DEFAULT_DATA_LIMITS,
   type EncodeError,
   encodeData,
   type Frame,
@@ -16,12 +18,18 @@ export interface Sent {
   readonly frame: Frame;
 }
 
-export function harness(handlers: Handlers, extra: Partial<InboundOptions> = {}, codec: Codec = "cbor") {
+export function harness(
+  handlers: Handlers,
+  extra: Partial<InboundOptions> = {},
+  codec: Codec = "cbor",
+  dataLimits: DataLimits = DEFAULT_DATA_LIMITS,
+) {
   const sent: Sent[] = [];
   const warnings: string[] = [];
   const state = { clock: 0, ended: false, refuse: undefined as Refuser | undefined };
   const host: InboundHost = {
     codec,
+    dataLimits,
     get ended() {
       return state.ended;
     },

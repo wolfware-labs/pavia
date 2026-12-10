@@ -123,7 +123,8 @@ describe("codec vectors", () => {
           return;
         }
         expect(hasBytes && (c.value === undefined) !== (c.error === undefined), "unknown case shape").toBe(true);
-        const limits = c.max_depth === undefined ? DEFAULT_DATA_LIMITS : { maxDepth: c.max_depth };
+        const limits =
+          c.max_depth === undefined ? DEFAULT_DATA_LIMITS : { ...DEFAULT_DATA_LIMITS, maxDepth: c.max_depth };
         if (c.error !== undefined) {
           const input = c.error.codec === "cbor" ? hexToBytes(c.cbor as string) : TEXT.encode(c.json as string);
           const codec = c.error.codec;
@@ -356,7 +357,7 @@ describe("typed codec", () => {
       expect(decodeData("unit", TYPES, encodeData("unit", TYPES, null, codec), codec)).toBeNull();
       const one = hexToBytes(codec === "cbor" ? "01" : "31");
       for (const maxDepth of [Number.NaN, Number.POSITIVE_INFINITY, -1, 1.5]) {
-        expect(() => decodeData("u8", TYPES, one, codec, { maxDepth })).toThrow(RangeError);
+        expect(() => decodeData("u8", TYPES, one, codec, { ...DEFAULT_DATA_LIMITS, maxDepth })).toThrow(RangeError);
       }
     }
   });
@@ -424,7 +425,7 @@ describe("typed codec", () => {
     expect(encodeError(() => encodeData(type, TYPES, value, "cbor")).kind).toBe("too_deep");
     expect(encodeError(() => encodeData(type, TYPES, value, "json")).kind).toBe("too_deep");
     const bytes = hexToBytes(`${"81 ".repeat(17)}01`);
-    expect(decodeData(type, TYPES, bytes, "cbor", { maxDepth: 17 })).toEqual(value);
+    expect(decodeData(type, TYPES, bytes, "cbor", { ...DEFAULT_DATA_LIMITS, maxDepth: 17 })).toEqual(value);
     // @ts-expect-error encodeData takes no depth limit
     expect(encodeError(() => encodeData(type, TYPES, value, "cbor", { maxDepth: 17 })).kind).toBe("too_deep");
   });
@@ -517,14 +518,15 @@ describe("typed codec", () => {
     const fail = (reason: string): Error => new Error(reason);
     const nested = (depth: number): Uint8Array => hexToBytes(`${"81 ".repeat(depth - 1)}80`);
     for (const bad of [Number.NaN, -1, 1.5, Number.POSITIVE_INFINITY]) {
-      expect(() => decodeCborItem(nested(1), bad, fail), String(bad)).toThrow(RangeError);
+      const read = () => decodeCborItem(nested(1), bad, DEFAULT_DATA_LIMITS.maxDecoded, fail);
+      expect(read, String(bad)).toThrow(RangeError);
     }
-    expect(() => decodeCborItem(nested(127), 1_000_000, fail)).not.toThrow();
-    expect(() => decodeCborItem(nested(128), 1_000_000, fail)).toThrow("too_deep");
+    expect(() => decodeCborItem(nested(127), 1_000_000, DEFAULT_DATA_LIMITS.maxDecoded, fail)).not.toThrow();
+    expect(() => decodeCborItem(nested(128), 1_000_000, DEFAULT_DATA_LIMITS.maxDecoded, fail)).toThrow("too_deep");
   });
 
   it("caps a larger maxDepth at the ceiling of 127", () => {
-    const limits = { maxDepth: 1_000_000 };
+    const limits = { ...DEFAULT_DATA_LIMITS, maxDepth: 1_000_000 };
     const nested = (depth: number): Uint8Array => hexToBytes(`${"81 ".repeat(depth - 1)}80`);
     expect(() => decodeData("any", TYPES, nested(127), "cbor", limits)).not.toThrow();
     expect(dataError(() => decodeData("any", TYPES, nested(128), "cbor", limits)).reason).toBe("too_deep");

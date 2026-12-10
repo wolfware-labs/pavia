@@ -1,5 +1,6 @@
+import { VALUE_COST } from "./budget.js";
 import { EncodeError } from "./errors.js";
-import { refuseLoneSurrogate, textOfUtf8 } from "./utf8.js";
+import { refuseLoneSurrogate, textOfUtf8, utf8Length } from "./utf8.js";
 
 /**
  * One JSON value as read from a data section (spec 12.3). A number keeps its text, so the typed
@@ -14,25 +15,29 @@ export type JsonValue =
   | { readonly kind: "object"; readonly entries: readonly (readonly [string, JsonValue])[] };
 
 /** Why a JSON data section was refused. */
-export type JsonErrorReason = "malformed" | "too_deep" | "duplicate_key";
+export type JsonErrorReason = "malformed" | "too_deep" | "duplicate_key" | "over_budget";
 
 const NUMBER = /-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/y;
 
 /**
  * Parses `bytes` as one JSON text (RFC 8259) in UTF-8, refusing invalid UTF-8, a byte order mark,
  * NaN and Infinity, duplicate object keys, lone surrogate escapes and nesting deeper than
- * `maxDepth`, where a top-level array or object has depth 1.
+ * `maxDepth`, where a top-level array or object has depth 1. The values it builds cost, in all,
+ * at most `maxDecoded`, counted as it reads: each value, an object key included, costs
+ * {@link VALUE_COST} and the UTF-8 length of its text, and the first value that would pass
+ * `maxDecoded` is refused as `over_budget`, before it is built (spec 12.3).
  *
  * @throws the error `fail` returns for the first rule that fails.
  */
 export function parseJson(
   bytes: Uint8Array,
   maxDepth: number,
+  maxDecoded: number,
   fail: (reason: JsonErrorReason) => Error,
 ): JsonValue {
   const text = textOfUtf8(bytes);
   if (text === undefined) throw fail("malformed");
-  const parser = new Parser(text, maxDepth, fail);
+  const parser = new Parser(text, maxDepth, maxDecoded, fail);
   parser.space();
   const value = parser.value(0);
   parser.space();
@@ -46,8 +51,15 @@ class Parser {
   constructor(
     private readonly text: string,
     private readonly maxDepth: number,
+    private remaining: number,
     private readonly fail: (reason: JsonErrorReason) => Error,
   ) {}
+
+  /** Spends `bytes` of what the value may still decode to, refusing when they are more than is left. */
+  private charge(bytes: number): void {
+    this.remaining -= bytes;
+    if (this.remaining < 0) throw this.fail("over_budget");
+  }
 
   space(): void {
     for (;;) {
@@ -65,7 +77,7 @@ class Parser {
       case "[":
         return this.array(this.deeper(depth));
       case '"':
-        return { kind: "string", value: this.string() };
+        return { kind: "string", value: this.valueText() };
       case "t":
         return this.literal("true", { kind: "bool", value: true });
       case "f":
@@ -76,6 +88,7 @@ class Parser {
         NUMBER.lastIndex = this.pos;
         const match = NUMBER.exec(this.text);
         if (match === null) throw this.fail("malformed");
+        this.charge(VALUE_COST);
         this.pos += match[0].length;
         return { kind: "number", text: match[0] };
       }
@@ -89,11 +102,13 @@ class Parser {
 
   private literal(word: string, value: JsonValue): JsonValue {
     if (!this.text.startsWith(word, this.pos)) throw this.fail("malformed");
+    this.charge(VALUE_COST);
     this.pos += word.length;
     return value;
   }
 
   private array(depth: number): JsonValue {
+    this.charge(VALUE_COST);
     this.pos++;
     const items: JsonValue[] = [];
     this.space();
@@ -112,6 +127,7 @@ class Parser {
   }
 
   private object(depth: number): JsonValue {
+    this.charge(VALUE_COST);
     this.pos++;
     const entries: (readonly [string, JsonValue])[] = [];
     const keys = new Set<string>();
@@ -123,7 +139,7 @@ class Parser {
     for (;;) {
       this.space();
       if (this.text[this.pos] !== '"') throw this.fail("malformed");
-      const key = this.string();
+      const key = this.valueText();
       if (keys.has(key)) throw this.fail("duplicate_key");
       keys.add(key);
       this.space();
@@ -135,6 +151,14 @@ class Parser {
       if (c === "}") return { kind: "object", entries };
       if (c !== ",") throw this.fail("malformed");
     }
+  }
+
+  /** A string read as a value of its own, as a value and as an object key: its cost, then its text. */
+  private valueText(): string {
+    this.charge(VALUE_COST);
+    const text = this.string();
+    this.charge(utf8Length(text));
+    return text;
   }
 
   private string(): string {

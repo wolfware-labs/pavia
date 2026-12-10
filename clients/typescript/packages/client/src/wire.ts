@@ -6,6 +6,9 @@ import { decodeVarint, MAX_VARINT, varintLength, writeVarint } from "./varint.js
 /** The lowest `max_frame` a peer may advertise, and the one assumed before WELCOME (spec 4.1). */
 export const MAX_FRAME_FLOOR = 65_536;
 
+/** The `max_frame` this runtime accepts when the options set none (spec 16). */
+export const DEFAULT_MAX_FRAME = 1_048_576;
+
 /** The control stream's ID (spec 6.1). */
 export const CONTROL_STREAM = 0;
 

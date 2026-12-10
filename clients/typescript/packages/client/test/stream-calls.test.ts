@@ -3,6 +3,7 @@ import { Calls } from "../src/calls.js";
 import {
   type CallOptions,
   type Connection,
+  DEFAULT_DATA_LIMITS,
   encodeData,
   type Frame,
   type ServerStreamSignature,
@@ -643,6 +644,7 @@ describe("server streams in the call table", () => {
     let flushed = 0;
     const calls = new Calls({
       codec: "cbor",
+      dataLimits: DEFAULT_DATA_LIMITS,
       maxCalls: 100n,
       ended: false,
       sequenced: false,

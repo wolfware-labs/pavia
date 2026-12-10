@@ -111,7 +111,7 @@ describe("the work of the duplicate-key check", () => {
 
   it("takes each item in key position once, decoding and encoding", () => {
     for (const { name, value, maxDepth } of shapes) {
-      const limits = { maxDepth };
+      const limits = { ...DEFAULT_DATA_LIMITS, maxDepth };
       const expected = itemsInKeys(value);
       expect(expected, name).toBeGreaterThan(0);
       let bytes: Uint8Array = new Uint8Array();
