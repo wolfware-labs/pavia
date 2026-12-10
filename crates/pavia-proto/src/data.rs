@@ -15,6 +15,7 @@ use thiserror::Error;
 mod cbor;
 mod json;
 
+use crate::session::DEFAULT_MAX_FRAME;
 pub use crate::wire::header::DEPTH_CEILING;
 use crate::wire::header::capped;
 
@@ -29,19 +30,44 @@ pub struct DataLimits {
   /// [`admits`](Self::admits) apply at most 127, so no limit makes the decoder recurse past what
   /// a 2 MiB stack holds.
   pub max_depth: usize,
+  /// How many bytes the decoded value may take (§12.3, §14): each value in it, a map key included,
+  /// costs `size_of::<Value>()` plus the bytes of its text or byte string, so the total is the
+  /// memory [`decode`] holds for the result, whatever the encoded form was. [`decode`] counts as
+  /// it reads and refuses at the first value that would pass the limit, before it allocates what
+  /// that value needs. The limit is local: no handshake field carries it.
+  pub max_decoded: usize,
 }
 
 impl Default for DataLimits {
-  /// A depth of 16, the protocol default.
+  /// A depth of 16, the protocol default, and a decoded size of 8 × the default `max_frame`,
+  /// 8 MiB (§16).
   fn default() -> Self {
-    Self { max_depth: 16 }
+    Self {
+      max_depth: 16,
+      max_decoded: decoded_budget(DEFAULT_MAX_FRAME),
+    }
   }
 }
+
+/// How many bytes a receiver lets a data section decode to, in frames: 8 × its `max_frame`.
+const DECODED_PER_FRAME: u64 = 8;
+
+/// The default decoded-size limit of a receiver with this `max_frame`, 8 × `max_frame` (§16),
+/// saturating where a `usize` is narrower.
+pub(crate) fn decoded_budget(max_frame: u64) -> usize {
+  usize::try_from(max_frame.saturating_mul(DECODED_PER_FRAME)).unwrap_or(usize::MAX)
+}
+
+/// What one decoded value takes in memory before its own text or bytes: `size_of::<Value>()`.
+pub(crate) const VALUE_COST: usize = std::mem::size_of::<Value>();
 
 impl DataLimits {
   /// The limits a peer decodes data sections with. HELLO and WELCOME carry no depth limit, so
   /// every peer is assumed to take the protocol default (§5.4.1, §16), and [`encode`] and
-  /// [`check`] check every value against these.
+  /// [`check`] check every value against these. The decoded-size limit is 8 × the default
+  /// `max_frame`, 8 MiB, the same as [`default`](Self::default): a data section decoded with
+  /// these limits, such as a client's answer to a server call when no session configuration
+  /// applies, is held to what a default session accepts.
   #[must_use]
   pub fn peer() -> Self {
     Self::default()
@@ -158,6 +184,9 @@ pub enum DecodeError {
   /// encoding, at any depth (§12.3, RFC 8949 §5.6).
   #[error("data section has a duplicate map key")]
   DuplicateKey,
+  /// The value would decode to more than [`DataLimits::max_decoded`] bytes (§12.3, §14).
+  #[error("data section decodes to more than the size limit")]
+  OverBudget,
 }
 
 /// A [`Value`] the codec cannot carry.
@@ -187,11 +216,13 @@ pub enum EncodeError {
 /// # Errors
 ///
 /// Returns a [`DecodeError`] for input that is not exactly one value of `codec` within `limits`,
-/// or `json` that breaks the rules of §12.3.
+/// or `json` that breaks the rules of §12.3. A value that would decode to more than
+/// [`DataLimits::max_decoded`] bytes is [`DecodeError::OverBudget`], found as it is read: nothing
+/// past the limit is allocated, however long the input.
 pub fn decode(data: &[u8], codec: Codec, limits: &DataLimits) -> Result<Value, DecodeError> {
   match codec {
-    Codec::Cbor => cbor::decode(data, capped(limits.max_depth)),
-    Codec::Json => json::decode(data, capped(limits.max_depth)),
+    Codec::Cbor => cbor::decode(data, capped(limits.max_depth), limits.max_decoded),
+    Codec::Json => json::decode(data, capped(limits.max_depth), limits.max_decoded),
   }
 }
 

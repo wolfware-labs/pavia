@@ -1,4 +1,6 @@
 //! Benchmarks of the public API: the data-section codecs (§5.5) on a 100-item value, `cbor`
+//! decoding of an array of the most one-byte items the decoded-size limit admits and of one more
+//! (`data/decode/{cbor,json}_{budget,past_budget}`; §12.3, §14), `cbor`
 //! decoding of 100 items each under tag runs split around an array (§12.3), `cbor` decoding and
 //! encoding of one map of 100 entries with keys of every kind the duplicate-key check compares
 //! (§12.3), `cbor` decoding of small maps whose keys are maps (§12.3), `cbor` decoding and encoding
@@ -30,7 +32,7 @@ use std::time::Instant;
 
 use bytes::Bytes;
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
-use pavia_proto::data::{self, Codec, DataLimits, Value};
+use pavia_proto::data::{self, Codec, DataLimits, DecodeError, Value};
 use pavia_proto::registry::CloseCode;
 use pavia_proto::session::{Command, Config, Input, Output, Session, Taken, ValidConfig};
 use pavia_proto::session_id::SessionId;
@@ -108,6 +110,41 @@ fn data_codecs(c: &mut Criterion) {
     });
     c.bench_function(&format!("data/decode/{}", codec.name()), |b| {
       b.iter(|| data::decode(black_box(&encoded), codec, &limits).expect("the bytes decode"));
+    });
+  }
+}
+
+/// An array of `items` zeros in `codec`, the cheapest input to write that decodes to the most
+/// values: one byte each in `cbor` (an array of indefinite length), two in `json`.
+fn zeros(items: usize, codec: Codec) -> Vec<u8> {
+  match codec {
+    Codec::Cbor => [&[0x9f][..], &vec![0x00; items], &[0xff]].concat(),
+    Codec::Json => format!("[{}]", vec!["0"; items].join(",")).into_bytes(),
+  }
+}
+
+fn data_decode_budget(c: &mut Criterion) {
+  let limits = DataLimits::default();
+  let items = limits.max_decoded / std::mem::size_of::<Value>() - 1;
+  for codec in [Codec::Cbor, Codec::Json] {
+    let within = zeros(items, codec);
+    let past = zeros(items + 1, codec);
+    assert!(
+      matches!(data::decode(&within, codec, &limits), Ok(Value::Array(array)) if array.len() == items),
+      "the input of data/decode/{}_budget decodes within the budget",
+      codec.name()
+    );
+    assert_eq!(
+      data::decode(&past, codec, &limits),
+      Err(DecodeError::OverBudget),
+      "the input of data/decode/{}_past_budget is refused",
+      codec.name()
+    );
+    c.bench_function(&format!("data/decode/{}_budget", codec.name()), |b| {
+      b.iter(|| data::decode(black_box(&within), codec, &limits).expect("the bytes decode"));
+    });
+    c.bench_function(&format!("data/decode/{}_past_budget", codec.name()), |b| {
+      b.iter(|| data::decode(black_box(&past), codec, &limits).expect_err("the bytes are refused"));
     });
   }
 }
@@ -383,7 +420,10 @@ fn data_keyed_keys(c: &mut Criterion) {
   data::encode(&ladder, Codec::Cbor, &mut by_encoder).expect("the ladder encodes");
   assert_eq!(by_hand, by_encoder, "written writes what the encoder writes");
   for (name, value, length, max_depth, encodes) in keyed_key_shapes() {
-    let limits = DataLimits { max_depth };
+    let limits = DataLimits {
+      max_depth,
+      ..DataLimits::peer()
+    };
     let mut encoded = Vec::new();
     if max_depth > DataLimits::peer().max_depth {
       written(&value, &mut encoded);
@@ -1172,6 +1212,7 @@ fn config_validate(c: &mut Criterion) {
 criterion_group!(
   benches,
   data_codecs,
+  data_decode_budget,
   data_decode_tags,
   data_decode_map,
   data_decode_map_keys,

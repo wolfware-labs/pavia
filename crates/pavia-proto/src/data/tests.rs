@@ -1,7 +1,7 @@
 use pavia_vectors::hex;
 use proptest::prelude::*;
 
-use super::{Codec, DEPTH_CEILING, DataLimits, DecodeError, EncodeError, Value, check, encode};
+use super::{Codec, DEPTH_CEILING, DataLimits, DecodeError, EncodeError, VALUE_COST, Value, check, encode};
 use crate::error::{DataSection, ErrorStatus, Outcome, ProtocolError};
 use crate::registry::StatusCode;
 use crate::wire::header::key_encodings::{Rules, key_pair};
@@ -822,7 +822,10 @@ fn limits_nesting_depth_in_both_codecs() {
 
 #[test]
 fn takes_the_depth_limit_from_the_caller() {
-  let limits = DataLimits { max_depth: 2 };
+  let limits = DataLimits {
+    max_depth: 2,
+    ..DataLimits::default()
+  };
   assert!(super::decode(&nested_cbor(2), Codec::Cbor, &limits).is_ok());
   assert_eq!(
     super::decode(&nested_cbor(3), Codec::Cbor, &limits),
@@ -836,10 +839,251 @@ fn takes_the_depth_limit_from_the_caller() {
   assert_eq!(DataLimits::default().max_depth, MAX_DEPTH);
 }
 
+fn cost(value: &Value) -> usize {
+  VALUE_COST
+    + match value {
+      Value::Text(text) => text.len(),
+      Value::Bytes(bytes) => bytes.len(),
+      Value::Array(items) => items.iter().map(cost).sum(),
+      Value::Map(entries) => entries.iter().map(|(key, item)| cost(key) + cost(item)).sum(),
+      Value::Tag(_, content) => cost(content),
+      _ => 0,
+    }
+}
+
+fn decode_within(data: &[u8], codec: Codec, max_decoded: usize) -> Result<Value, DecodeError> {
+  let limits = DataLimits {
+    max_decoded,
+    ..DataLimits::default()
+  };
+  super::decode(data, codec, &limits)
+}
+
+fn assert_priced(data: &[u8], codec: Codec) {
+  let value = decode(data, codec).unwrap();
+  let price = cost(&value);
+  assert_eq!(
+    decode_within(data, codec, price).as_ref(),
+    Ok(&value),
+    "{data:02x?} at {price}"
+  );
+  assert_eq!(
+    decode_within(data, codec, price - 1),
+    Err(DecodeError::OverBudget),
+    "{data:02x?} at {}",
+    price - 1
+  );
+}
+
+fn hex_cases(cases: &[&str]) -> Vec<Vec<u8>> {
+  cases.iter().map(|case| hex(case)).collect()
+}
+
+#[test]
+fn prices_each_cbor_value_at_its_size_plus_its_heap_bytes() {
+  let cases = hex_cases(&[
+    "f6",
+    "f5",
+    "18 ff",
+    "20",
+    "f9 3e 00",
+    "f8 20",
+    "64 74 65 78 74",
+    "7f 62 61 62 62 63 63 ff",
+    "42 01 02",
+    "5f 41 01 42 02 03 ff",
+    "82 01 82 02 63 61 62 63",
+    "9f 01 02 ff",
+    "a2 61 61 01 61 62 02",
+    "bf 61 61 01 ff",
+    "a1 61 61 a1 62 62 62 01",
+    "c1 c2 63 61 62 63",
+    "81 c1 18 2a",
+    "a1 82 01 02 63 61 62 63",
+    "a2 82 01 02 01 83 01 02 03 02",
+    "a1 a1 01 02 03",
+    "a2 01 02 a1 01 02 03",
+    "a1 c1 61 61 01",
+    "a2 61 61 01 82 01 02 02",
+    "bf 82 01 02 01 ff",
+    "a2 f6 01 f5 02",
+  ]);
+  for data in &cases {
+    assert_priced(data, Codec::Cbor);
+  }
+}
+
+#[test]
+fn prices_each_json_value_at_its_size_plus_its_heap_bytes() {
+  let cases = [
+    "null",
+    "true",
+    "255",
+    "-1",
+    "1.5",
+    r#""text""#,
+    r#""a\nb""#,
+    "[1,[2,\"abc\"]]",
+    r#"{"a":1,"bc":[2,3]}"#,
+    r#"{"a":{"b":"c"}}"#,
+    "[]",
+    "{}",
+  ];
+  for data in cases {
+    assert_priced(data.as_bytes(), Codec::Json);
+  }
+}
+
+#[test]
+fn takes_the_decoded_size_limit_from_the_caller_and_defaults_it_to_eight_frames() {
+  assert_eq!(DataLimits::default().max_decoded, 8 << 20);
+  assert_eq!(DataLimits::peer().max_decoded, 8 << 20);
+  assert_eq!(DataLimits::peer(), DataLimits::default());
+  assert_eq!(decode_within(&[0xf6], Codec::Cbor, VALUE_COST), Ok(Value::Null));
+  assert_eq!(
+    decode_within(&[0xf6], Codec::Cbor, VALUE_COST - 1),
+    Err(DecodeError::OverBudget)
+  );
+  assert_eq!(decode_within(&[0xf6], Codec::Cbor, 0), Err(DecodeError::OverBudget));
+  assert_eq!(decode_within(b"null", Codec::Json, 0), Err(DecodeError::OverBudget));
+  assert_eq!(
+    DecodeError::OverBudget.to_string(),
+    "data section decodes to more than the size limit"
+  );
+}
+
+#[test]
+fn refuses_a_string_past_the_limit_by_its_length_alone() {
+  let long = "x".repeat(1000);
+  let mut cbor = vec![0x79, 0x03, 0xe8];
+  cbor.extend(long.as_bytes());
+  let json = format!("\"{long}\"");
+  assert_eq!(
+    decode_within(&cbor, Codec::Cbor, VALUE_COST + 1000).map(|v| cost(&v)),
+    Ok(VALUE_COST + 1000)
+  );
+  assert_eq!(
+    decode_within(&cbor, Codec::Cbor, VALUE_COST + 999),
+    Err(DecodeError::OverBudget)
+  );
+  assert_eq!(
+    decode_within(json.as_bytes(), Codec::Json, VALUE_COST + 1000).map(|v| cost(&v)),
+    Ok(VALUE_COST + 1000)
+  );
+  assert_eq!(
+    decode_within(json.as_bytes(), Codec::Json, VALUE_COST + 999),
+    Err(DecodeError::OverBudget)
+  );
+  let mut bytes = vec![0x59, 0x03, 0xe8];
+  bytes.extend([0; 1000]);
+  assert_eq!(
+    decode_within(&bytes, Codec::Cbor, VALUE_COST + 999),
+    Err(DecodeError::OverBudget)
+  );
+  let mut chunked = vec![0x5f];
+  for _ in 0..4 {
+    chunked.extend([0x58, 250]);
+    chunked.extend([0; 250]);
+  }
+  chunked.push(0xff);
+  assert_eq!(
+    decode_within(&chunked, Codec::Cbor, VALUE_COST + 999),
+    Err(DecodeError::OverBudget)
+  );
+  assert!(decode_within(&chunked, Codec::Cbor, VALUE_COST + 1000).is_ok());
+}
+
+#[test]
+fn refuses_a_cbor_array_of_one_byte_elements_past_the_limit() {
+  let count = (1 << 20) - 2;
+  let limits = DataLimits::default();
+  let mut definite = vec![0x9a, 0x00, 0x0f, 0xff, 0xfe];
+  definite.extend(vec![0x00; count]);
+  assert_eq!(definite.len(), (1 << 20) - 1 + 4);
+  let mut indefinite = vec![0x9f];
+  indefinite.extend(vec![0x00; count]);
+  indefinite.push(0xff);
+  let mut map = vec![0xbf];
+  map.extend(vec![0x00; count]);
+  map.push(0xff);
+  for (data, name) in [(&definite, "definite"), (&indefinite, "indefinite"), (&map, "map")] {
+    let small = DataLimits {
+      max_decoded: 100 * VALUE_COST,
+      ..limits
+    };
+    assert_eq!(
+      super::decode(data, Codec::Cbor, &small),
+      Err(DecodeError::OverBudget),
+      "{name}"
+    );
+  }
+  let all = VALUE_COST * (count + 1);
+  let at = DataLimits {
+    max_decoded: all,
+    ..limits
+  };
+  assert_eq!(super::decode(&definite, Codec::Cbor, &at).map(|v| cost(&v)), Ok(all));
+  let below = DataLimits {
+    max_decoded: all - 1,
+    ..limits
+  };
+  assert_eq!(super::decode(&definite, Codec::Cbor, &below), Err(DecodeError::OverBudget));
+  assert_eq!(super::decode(&indefinite, Codec::Cbor, &below), Err(DecodeError::OverBudget));
+}
+
+#[test]
+fn refuses_a_json_array_of_one_byte_elements_past_the_limit() {
+  let count = 100_000;
+  let data = format!("[{}0]", "0,".repeat(count));
+  let all = VALUE_COST * (count + 2);
+  let limits = DataLimits {
+    max_decoded: all,
+    ..DataLimits::default()
+  };
+  assert_eq!(
+    super::decode(data.as_bytes(), Codec::Json, &limits).map(|v| cost(&v)),
+    Ok(all)
+  );
+  let below = DataLimits {
+    max_decoded: all - 1,
+    ..limits
+  };
+  assert_eq!(
+    super::decode(data.as_bytes(), Codec::Json, &below),
+    Err(DecodeError::OverBudget)
+  );
+  let object = format!("{{{}\"z\":0}}", (0..count).map(|n| format!("\"{n}\":0,")).collect::<String>());
+  assert_eq!(
+    super::decode(
+      object.as_bytes(),
+      Codec::Json,
+      &DataLimits {
+        max_decoded: 1 << 20,
+        ..limits
+      }
+    ),
+    Err(DecodeError::OverBudget)
+  );
+}
+
+#[test]
+fn counts_the_decoded_size_of_keys_that_are_values() {
+  let key = hex("82 61 61 61 62");
+  let mut one = vec![0xa1];
+  one.extend(&key);
+  one.push(0x01);
+  let value = decode(&one, Codec::Cbor).unwrap();
+  assert_eq!(cost(&value), VALUE_COST * 5 + 2);
+  assert_priced(&one, Codec::Cbor);
+}
+
 #[test]
 fn decodes_data_nested_to_the_depth_ceiling_on_a_two_mib_stack() {
   let depth = crate::session::Config::DEPTH_CEILING;
-  let limits = DataLimits { max_depth: depth };
+  let limits = DataLimits {
+    max_depth: depth,
+    ..DataLimits::default()
+  };
   let mut worst = Vec::new();
   for _ in 0..depth {
     worst.extend([0xc1, 0x81]);
@@ -1029,7 +1273,10 @@ fn finds_no_json_form_at_a_tag_whatever_it_holds() {
 
 #[test]
 fn caps_a_larger_max_depth_at_the_ceiling() {
-  let limits = DataLimits { max_depth: 1_000_000 };
+  let limits = DataLimits {
+    max_depth: 1_000_000,
+    ..DataLimits::default()
+  };
   let mut chain = vec![0xc1; 10_000];
   chain.push(0x00);
   let checked = std::thread::Builder::new()
@@ -1095,7 +1342,13 @@ fn counts_the_tags_along_a_path_against_the_depth_limit() {
 
 #[test]
 fn assumes_the_protocol_default_depth_for_the_peer() {
-  assert_eq!(DataLimits::peer(), DataLimits { max_depth: MAX_DEPTH });
+  assert_eq!(
+    DataLimits::peer(),
+    DataLimits {
+      max_depth: MAX_DEPTH,
+      ..DataLimits::default()
+    }
+  );
 }
 
 fn nested_values() -> Vec<Value> {
@@ -1113,7 +1366,10 @@ fn nested_values() -> Vec<Value> {
 #[test]
 fn admits_exactly_what_the_decoders_accept() {
   for max_depth in 0..=3 {
-    let limits = DataLimits { max_depth };
+    let limits = DataLimits {
+      max_depth,
+      ..DataLimits::default()
+    };
     for value in nested_values() {
       for codec in [Codec::Cbor, Codec::Json] {
         let mut out = Vec::new();

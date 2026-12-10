@@ -1,6 +1,7 @@
 //! The `cbor` codec of data sections (§12.3). [`decode`] reads any valid encoding, indefinite
 //! lengths included, counting the arrays and maps and, apart, the tags along each path from the
-//! root against `max_depth`, refusing a declared length the remaining bytes cannot hold before
+//! root against `max_depth`, counting the bytes the values take against `max_decoded` before
+//! it allocates for each, refusing a declared length the remaining bytes cannot hold before
 //! it allocates, and refusing a map with a key twice; [`encode`] writes the shortest forms
 //! through the header layer's [`Sink`], after [`check`] has refused the reserved simple values and
 //! maps with a key twice.
@@ -15,7 +16,7 @@ use bytes::BufMut;
 use minicbor::Decoder;
 use minicbor::data::Type;
 
-use super::{DecodeError, EncodeError, Value};
+use super::{DecodeError, EncodeError, VALUE_COST, Value};
 use crate::wire::header::{
   Absorb, Key, KeyHasher, NEGATIVE, Out, PAIRWISE_KEYS, SIMPLE, Sink, Skip, TAG, Token, plain_key_type, repeats_a_key,
 };
@@ -23,9 +24,13 @@ use crate::wire::header::{
 const BREAK: u8 = 0xff;
 const MAX_PREALLOCATED: u64 = 1024;
 
-pub(super) fn decode(data: &[u8], max_depth: usize) -> Result<Value, DecodeError> {
+pub(super) fn decode(data: &[u8], max_depth: usize, max_decoded: usize) -> Result<Value, DecodeError> {
   let mut decoder = Decoder::new(data);
-  let value = item(&mut decoder, Path::default(), max_depth, &mut Skip)?;
+  let mut budget = Budget {
+    max_depth,
+    remaining: max_decoded,
+  };
+  let value = item(&mut decoder, Path::default(), &mut budget, &mut Skip)?;
   if decoder.position() < data.len() {
     return Err(DecodeError::TrailingBytes);
   }
@@ -36,6 +41,35 @@ pub(super) fn encode(value: &Value, max_depth: usize, out: &mut impl BufMut) -> 
   check(value, max_depth, 0)?;
   write(value, &mut Out(out));
   Ok(())
+}
+
+/// What a decode may still spend: the depth limit and the bytes the values it holds may take,
+/// `size_of::<Value>()` for each value and the bytes of its text or byte string (§12.3, §14).
+/// Each charge is made before the allocation it pays for, so a refusal leaves nothing allocated
+/// past the limit.
+struct Budget {
+  max_depth: usize,
+  remaining: usize,
+}
+
+impl Budget {
+  fn charge(&mut self, bytes: usize) -> Result<(), DecodeError> {
+    self.remaining = self.remaining.checked_sub(bytes).ok_or(DecodeError::OverBudget)?;
+    Ok(())
+  }
+
+  fn admit(&self, length: Option<u64>, values_per_entry: usize) -> Result<(), DecodeError> {
+    let Some(length) = length else {
+      return Ok(());
+    };
+    let least = usize::try_from(length)
+      .ok()
+      .and_then(|entries| entries.checked_mul(values_per_entry * VALUE_COST));
+    match least {
+      Some(least) if least <= self.remaining => Ok(()),
+      _ => Err(DecodeError::OverBudget),
+    }
+  }
 }
 
 /// Where an item sits: inside `depth` arrays and maps and `tags` tags, counted from the root.
@@ -56,9 +90,14 @@ fn nested(parent: Path, max_depth: usize) -> Result<Path, DecodeError> {
 }
 
 /// The item next in `decoder`, fed into `absorber`.
-fn item<A: Absorb>(decoder: &mut Decoder<'_>, parent: Path, max_depth: usize, absorber: &mut A) -> Result<Value, DecodeError> {
+fn item<A: Absorb>(
+  decoder: &mut Decoder<'_>,
+  parent: Path,
+  budget: &mut Budget,
+  absorber: &mut A,
+) -> Result<Value, DecodeError> {
   let kind = decoder.datatype().map_err(|_| DecodeError::Malformed)?;
-  item_of(decoder, kind, parent, max_depth, absorber)
+  item_of(decoder, kind, parent, budget, absorber)
 }
 
 /// The item next in `decoder`, whose type `kind` was read, fed into `absorber`.
@@ -66,10 +105,13 @@ fn item_of<A: Absorb>(
   decoder: &mut Decoder<'_>,
   kind: Type,
   parent: Path,
-  max_depth: usize,
+  budget: &mut Budget,
   absorber: &mut A,
 ) -> Result<Value, DecodeError> {
   let malformed = |_| DecodeError::Malformed;
+  if kind != Type::Tag {
+    budget.charge(VALUE_COST)?;
+  }
   match kind {
     Type::U8
     | Type::U16
@@ -83,7 +125,7 @@ fn item_of<A: Absorb>(
     | Type::Bytes
     | Type::BytesIndef
     | Type::String
-    | Type::StringIndef => plain(decoder, kind, absorber),
+    | Type::StringIndef => plain(decoder, kind, budget, absorber),
     Type::F16 => absorbed(absorber, Value::Float(f64::from(decoder.f16().map_err(malformed)?))),
     Type::F32 => absorbed(absorber, Value::Float(f64::from(decoder.f32().map_err(malformed)?))),
     Type::F64 => absorbed(absorber, Value::Float(decoder.f64().map_err(malformed)?)),
@@ -92,19 +134,21 @@ fn item_of<A: Absorb>(
     Type::Undefined => absorbed(absorber, decoder.undefined().map(|()| Value::Undefined).map_err(malformed)?),
     Type::Simple => absorbed(absorber, simple(decoder)?),
     Type::Array | Type::ArrayIndef => {
-      let depth = nested(parent, max_depth)?;
+      let depth = nested(parent, budget.max_depth)?;
       let length = decoder.array().map_err(malformed)?;
-      let mut items = Vec::with_capacity(capacity_for(decoder, length, 1)?);
+      let capacity = capacity_for(decoder, length, 1)?;
+      budget.admit(length, 1)?;
+      let mut items = Vec::with_capacity(capacity);
       absorber.absorb(Token::Array);
       while more(decoder, length, items.len())? {
-        items.push(item(decoder, depth, max_depth, absorber)?);
+        items.push(item(decoder, depth, budget, absorber)?);
       }
       absorber.absorb(Token::End(items.len()));
       Ok(Value::Array(items))
     }
-    Type::Map | Type::MapIndef if absorber.key_state().is_some() => map_in_key(decoder, parent, max_depth, absorber),
-    Type::Map | Type::MapIndef => map(decoder, parent, max_depth),
-    Type::Tag => tagged(decoder, parent, max_depth, absorber),
+    Type::Map | Type::MapIndef if absorber.key_state().is_some() => map_in_key(decoder, parent, budget, absorber),
+    Type::Map | Type::MapIndef => map(decoder, parent, budget),
+    Type::Tag => tagged(decoder, parent, budget, absorber),
     Type::Break | Type::Unknown(_) => Err(DecodeError::Malformed),
   }
 }
@@ -119,22 +163,39 @@ fn item_of<A: Absorb>(
 /// Each arm hands [`absorbed`] a value of a known variant, so [`leaf`] folds away in each copy;
 /// returning the value for one call to [`absorbed`] in [`item_of`] cost `data/decode/cbor_key_ladder`
 /// 19% more.
-fn plain<A: Absorb>(decoder: &mut Decoder<'_>, kind: Type, absorber: &mut A) -> Result<Value, DecodeError> {
+fn plain<A: Absorb>(
+  decoder: &mut Decoder<'_>,
+  kind: Type,
+  budget: &mut Budget,
+  absorber: &mut A,
+) -> Result<Value, DecodeError> {
   let malformed = |_| DecodeError::Malformed;
   match kind {
-    Type::Bytes => absorbed(absorber, Value::Bytes(decoder.bytes().map_err(malformed)?.to_vec())),
+    Type::Bytes => {
+      let bytes = decoder.bytes().map_err(malformed)?;
+      budget.charge(bytes.len())?;
+      absorbed(absorber, Value::Bytes(bytes.to_vec()))
+    }
     Type::BytesIndef => {
       let mut bytes = Vec::new();
       for chunk in decoder.bytes_iter().map_err(malformed)? {
-        bytes.extend_from_slice(chunk.map_err(malformed)?);
+        let chunk = chunk.map_err(malformed)?;
+        budget.charge(chunk.len())?;
+        bytes.extend_from_slice(chunk);
       }
       absorbed(absorber, Value::Bytes(bytes))
     }
-    Type::String => absorbed(absorber, Value::Text(decoder.str().map_err(malformed)?.to_owned())),
+    Type::String => {
+      let text = decoder.str().map_err(malformed)?;
+      budget.charge(text.len())?;
+      absorbed(absorber, Value::Text(text.to_owned()))
+    }
     Type::StringIndef => {
       let mut text = String::new();
       for chunk in decoder.str_iter().map_err(malformed)? {
-        text.push_str(chunk.map_err(malformed)?);
+        let chunk = chunk.map_err(malformed)?;
+        budget.charge(chunk.len())?;
+        text.push_str(chunk);
       }
       absorbed(absorber, Value::Text(text))
     }
@@ -169,21 +230,24 @@ fn absorbed<A: Absorb>(absorber: &mut A, value: Value) -> Result<Value, DecodeEr
 /// compares them by value, until a key of another kind hands the rest of the map to
 /// [`map_with_composite_keys`]. A map of a definite length of one entry cannot repeat a key and
 /// no stream reads its key's digest, so its key, of any kind, is read without hashing.
-fn map(decoder: &mut Decoder<'_>, parent: Path, max_depth: usize) -> Result<Value, DecodeError> {
+fn map(decoder: &mut Decoder<'_>, parent: Path, budget: &mut Budget) -> Result<Value, DecodeError> {
   let malformed = |_| DecodeError::Malformed;
-  let depth = nested(parent, max_depth)?;
+  let depth = nested(parent, budget.max_depth)?;
   let length = decoder.map().map_err(malformed)?;
-  let mut entries = Vec::with_capacity(capacity_for(decoder, length, 2)?);
+  let capacity = capacity_for(decoder, length, 2)?;
+  budget.admit(length, 2)?;
+  let mut entries = Vec::with_capacity(capacity);
   while more(decoder, length, entries.len())? {
     let kind = decoder.datatype().map_err(malformed)?;
     let key = if plain_key_type(kind) {
-      plain(decoder, kind, &mut Skip)?
+      budget.charge(VALUE_COST)?;
+      plain(decoder, kind, budget, &mut Skip)?
     } else if length != Some(1) {
-      return map_with_composite_keys(decoder, kind, depth, max_depth, length, entries);
+      return map_with_composite_keys(decoder, kind, depth, budget, length, entries);
     } else {
-      item_of(decoder, kind, depth, max_depth, &mut Skip)?
+      item_of(decoder, kind, depth, budget, &mut Skip)?
     };
-    let value = item(decoder, depth, max_depth, &mut Skip)?;
+    let value = item(decoder, depth, budget, &mut Skip)?;
     entries.push((key, value));
   }
   if repeats_a_plain_key(&entries) {
@@ -213,12 +277,14 @@ fn map(decoder: &mut Decoder<'_>, parent: Path, max_depth: usize) -> Result<Valu
 fn map_in_key<A: Absorb>(
   decoder: &mut Decoder<'_>,
   parent: Path,
-  max_depth: usize,
+  budget: &mut Budget,
   absorber: &mut A,
 ) -> Result<Value, DecodeError> {
-  let depth = nested(parent, max_depth)?;
+  let depth = nested(parent, budget.max_depth)?;
   let length = decoder.map().map_err(|_| DecodeError::Malformed)?;
-  let mut entries = Vec::with_capacity(capacity_for(decoder, length, 2)?);
+  let capacity = capacity_for(decoder, length, 2)?;
+  budget.admit(length, 2)?;
+  let mut entries = Vec::with_capacity(capacity);
   let state = absorber
     .key_state()
     .cloned()
@@ -229,16 +295,16 @@ fn map_in_key<A: Absorb>(
     let kind = decoder.datatype().map_err(|_| DecodeError::Malformed)?;
     let key = if plain_key_type(kind) {
       digests.push(0);
-      item_of(decoder, kind, depth, max_depth, absorber)?
+      item_of(decoder, kind, depth, budget, absorber)?
     } else {
       let mut hasher = KeyHasher::new(&state);
-      let key = item_of(decoder, kind, depth, max_depth, &mut hasher)?;
+      let key = item_of(decoder, kind, depth, budget, &mut hasher)?;
       let digest = hasher.finish();
       absorber.absorb(Token::Key(digest));
       digests.push(digest);
       key
     };
-    let value = item(decoder, depth, max_depth, absorber)?;
+    let value = item(decoder, depth, budget, absorber)?;
     entries.push((key, value));
   }
   if repeats_a_key_of(&entries, &digests) {
@@ -257,7 +323,7 @@ fn map_with_composite_keys(
   decoder: &mut Decoder<'_>,
   mut kind: Type,
   depth: Path,
-  max_depth: usize,
+  budget: &mut Budget,
   length: Option<u64>,
   mut entries: Vec<(Value, Value)>,
 ) -> Result<Value, DecodeError> {
@@ -266,14 +332,14 @@ fn map_with_composite_keys(
   loop {
     let key = if plain_key_type(kind) {
       digests.push(0);
-      item_of(decoder, kind, depth, max_depth, &mut Skip)?
+      item_of(decoder, kind, depth, budget, &mut Skip)?
     } else {
       let mut hasher = KeyHasher::new(&state);
-      let key = item_of(decoder, kind, depth, max_depth, &mut hasher)?;
+      let key = item_of(decoder, kind, depth, budget, &mut hasher)?;
       digests.push(hasher.finish());
       key
     };
-    let value = item(decoder, depth, max_depth, &mut Skip)?;
+    let value = item(decoder, depth, budget, &mut Skip)?;
     entries.push((key, value));
     if !more(decoder, length, entries.len())? {
       break;
@@ -292,22 +358,23 @@ fn map_with_composite_keys(
 fn tagged<A: Absorb>(
   decoder: &mut Decoder<'_>,
   parent: Path,
-  max_depth: usize,
+  budget: &mut Budget,
   absorber: &mut A,
 ) -> Result<Value, DecodeError> {
   let malformed = |_| DecodeError::Malformed;
   let mut path = parent;
   let mut run = Vec::new();
   while decoder.datatype().map_err(malformed)? == Type::Tag {
-    if path.tags == max_depth {
+    if path.tags == budget.max_depth {
       return Err(DecodeError::TooDeep);
     }
     path.tags += 1;
+    budget.charge(VALUE_COST)?;
     let tag = decoder.tag().map_err(malformed)?.as_u64();
     absorber.absorb(Token::Tag(tag));
     run.push(tag);
   }
-  let content = item(decoder, path, max_depth, absorber)?;
+  let content = item(decoder, path, budget, absorber)?;
   Ok(
     run
       .into_iter()

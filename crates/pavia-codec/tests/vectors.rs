@@ -135,6 +135,7 @@ fn cases() -> Vec<(Types, Case)> {
             .as_u64()
             .map_or_else(DataLimits::default, |depth| DataLimits {
               max_depth: usize::try_from(depth).expect("a max_depth that fits usize"),
+              ..DataLimits::default()
             }),
         },
       ));

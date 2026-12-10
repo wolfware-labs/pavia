@@ -1,28 +1,37 @@
 //! The `json` codec of data sections (§12.3). [`decode`] reads through serde_json with a seed
-//! that counts depth and refuses duplicate object keys; [`encode`] writes compact RFC 8785 text,
+//! that counts depth and the bytes the values take, and refuses duplicate object keys; [`encode`] writes compact RFC 8785 text,
 //! after [`check`] has run the same writer with no output to find a value that has no `json` form.
 
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::fmt;
 
 use bytes::BufMut;
 use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 
-use super::{DecodeError, EncodeError, Value};
+use super::{DecodeError, EncodeError, VALUE_COST, Value};
 
 const DUPLICATE_KEY: &str = "duplicate object key";
 const TOO_DEEP: &str = "nested deeper than the depth limit";
+const OVER_BUDGET: &str = "decoded past the size limit";
 
-pub(super) fn decode(data: &[u8], max_depth: usize) -> Result<Value, DecodeError> {
+pub(super) fn decode(data: &[u8], max_depth: usize, max_decoded: usize) -> Result<Value, DecodeError> {
   let text = std::str::from_utf8(data).map_err(|_| DecodeError::InvalidUtf8)?;
   let mut deserializer = serde_json::Deserializer::from_str(text);
-  let seed = Seed { parent: 0, max_depth };
+  let remaining = Cell::new(max_decoded);
+  let seed = Seed {
+    parent: 0,
+    max_depth,
+    remaining: &remaining,
+  };
   let value = seed.deserialize(&mut deserializer).map_err(|error| {
     let message = error.to_string();
     if message.starts_with(DUPLICATE_KEY) {
       DecodeError::DuplicateKey
     } else if message.starts_with(TOO_DEEP) {
       DecodeError::TooDeep
+    } else if message.starts_with(OVER_BUDGET) {
+      DecodeError::OverBudget
     } else {
       DecodeError::Malformed
     }
@@ -64,27 +73,37 @@ impl<B: BufMut> JsonSink for JsonOut<'_, B> {
   }
 }
 
+/// The state of one decode: how deep the value being read sits, the depth limit, and what the
+/// values read so far leave of the decoded-size limit, shared by every seed of the decode.
 #[derive(Clone, Copy)]
-struct Seed {
+struct Seed<'a> {
   parent: usize,
   max_depth: usize,
+  remaining: &'a Cell<usize>,
 }
 
-impl Seed {
+impl Seed<'_> {
   fn nested<E: de::Error>(self) -> Result<Self, E> {
     let depth = self.parent + 1;
     if depth > self.max_depth {
       Err(E::custom(TOO_DEEP))
     } else {
-      Ok(Self {
-        parent: depth,
-        max_depth: self.max_depth,
-      })
+      Ok(Self { parent: depth, ..self })
     }
+  }
+
+  fn charge<E: de::Error>(self, bytes: usize) -> Result<(), E> {
+    let left = self
+      .remaining
+      .get()
+      .checked_sub(bytes)
+      .ok_or_else(|| E::custom(OVER_BUDGET))?;
+    self.remaining.set(left);
+    Ok(())
   }
 }
 
-impl<'de> DeserializeSeed<'de> for Seed {
+impl<'de> DeserializeSeed<'de> for Seed<'_> {
   type Value = Value;
 
   fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Value, D::Error> {
@@ -92,9 +111,9 @@ impl<'de> DeserializeSeed<'de> for Seed {
   }
 }
 
-struct JsonVisitor(Seed);
+struct JsonVisitor<'a>(Seed<'a>);
 
-impl<'de> Visitor<'de> for JsonVisitor {
+impl<'de> Visitor<'de> for JsonVisitor<'_> {
   type Value = Value;
 
   fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -102,18 +121,22 @@ impl<'de> Visitor<'de> for JsonVisitor {
   }
 
   fn visit_unit<E: de::Error>(self) -> Result<Value, E> {
+    self.0.charge(VALUE_COST)?;
     Ok(Value::Null)
   }
 
   fn visit_bool<E: de::Error>(self, b: bool) -> Result<Value, E> {
+    self.0.charge(VALUE_COST)?;
     Ok(Value::Bool(b))
   }
 
   fn visit_u64<E: de::Error>(self, n: u64) -> Result<Value, E> {
+    self.0.charge(VALUE_COST)?;
     Ok(Value::Unsigned(n))
   }
 
   fn visit_i64<E: de::Error>(self, n: i64) -> Result<Value, E> {
+    self.0.charge(VALUE_COST)?;
     Ok(match u64::try_from(n) {
       Ok(n) => Value::Unsigned(n),
       Err(_) => Value::Negative(!n as u64),
@@ -121,19 +144,25 @@ impl<'de> Visitor<'de> for JsonVisitor {
   }
 
   fn visit_f64<E: de::Error>(self, x: f64) -> Result<Value, E> {
+    self.0.charge(VALUE_COST)?;
     Ok(Value::Float(x))
   }
 
   fn visit_str<E: de::Error>(self, text: &str) -> Result<Value, E> {
+    self.0.charge(VALUE_COST)?;
+    self.0.charge(text.len())?;
     Ok(Value::Text(text.to_owned()))
   }
 
   fn visit_string<E: de::Error>(self, text: String) -> Result<Value, E> {
+    self.0.charge(VALUE_COST)?;
+    self.0.charge(text.len())?;
     Ok(Value::Text(text))
   }
 
   fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
     let seed = self.0.nested()?;
+    self.0.charge(VALUE_COST)?;
     let mut items = Vec::new();
     while let Some(item) = seq.next_element_seed(seed)? {
       items.push(item);
@@ -143,9 +172,10 @@ impl<'de> Visitor<'de> for JsonVisitor {
 
   fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
     let seed = self.0.nested()?;
+    self.0.charge(VALUE_COST)?;
     let mut keys = HashSet::new();
     let mut entries = Vec::new();
-    while let Some(key) = map.next_key::<String>()? {
+    while let Some(key) = map.next_key_seed(KeySeed(seed))? {
       if !keys.insert(key.clone()) {
         return Err(de::Error::custom(DUPLICATE_KEY));
       }
@@ -153,6 +183,31 @@ impl<'de> Visitor<'de> for JsonVisitor {
       entries.push((Value::Text(key), value));
     }
     Ok(Value::Map(entries))
+  }
+}
+
+/// Reads an object key as text, charging it as a value of its own, before it is copied.
+struct KeySeed<'a>(Seed<'a>);
+
+impl<'de> DeserializeSeed<'de> for KeySeed<'_> {
+  type Value = String;
+
+  fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<String, D::Error> {
+    deserializer.deserialize_str(self)
+  }
+}
+
+impl<'de> Visitor<'de> for KeySeed<'_> {
+  type Value = String;
+
+  fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    formatter.write_str("a string key")
+  }
+
+  fn visit_str<E: de::Error>(self, key: &str) -> Result<String, E> {
+    self.0.charge(VALUE_COST)?;
+    self.0.charge(key.len())?;
+    Ok(key.to_owned())
   }
 }
 
@@ -231,29 +286,36 @@ impl<T: JsonSink> std::io::Write for JsonWriter<'_, T> {
 mod tests {
   use serde::de::{Error as _, Visitor};
 
+  use std::cell::Cell;
   use std::io::Write as _;
 
-  use super::{Discard, JsonVisitor, JsonWriter, Seed, Value};
+  use super::{Discard, JsonVisitor, JsonWriter, Seed, VALUE_COST, Value};
 
-  const SEED: Seed = Seed {
-    parent: 0,
-    max_depth: 16,
-  };
+  fn seed(remaining: &Cell<usize>) -> Seed<'_> {
+    Seed {
+      parent: 0,
+      max_depth: 16,
+      remaining,
+    }
+  }
 
   #[test]
   fn handles_the_calls_serde_json_does_not_make() {
+    let remaining = Cell::new(1 << 10);
+    let seed = seed(&remaining);
     assert_eq!(
-      JsonVisitor(SEED).visit_i64::<serde_json::Error>(5).ok(),
+      JsonVisitor(seed).visit_i64::<serde_json::Error>(5).ok(),
       Some(Value::Unsigned(5))
     );
     assert_eq!(
-      JsonVisitor(SEED).visit_string::<serde_json::Error>("a".to_owned()).ok(),
+      JsonVisitor(seed).visit_string::<serde_json::Error>("a".to_owned()).ok(),
       Some(Value::Text("a".to_owned()))
     );
-    let error = JsonVisitor(SEED).visit_bytes::<serde_json::Error>(b"a").unwrap_err();
+    assert_eq!(remaining.get(), (1 << 10) - 2 * VALUE_COST - 1);
+    let error = JsonVisitor(seed).visit_bytes::<serde_json::Error>(b"a").unwrap_err();
     assert_eq!(
       error.to_string(),
-      serde_json::Error::invalid_type(serde::de::Unexpected::Bytes(b"a"), &JsonVisitor(SEED)).to_string()
+      serde_json::Error::invalid_type(serde::de::Unexpected::Bytes(b"a"), &JsonVisitor(seed)).to_string()
     );
     assert!(error.to_string().contains("a JSON value"));
     assert!(JsonWriter(&mut Discard).flush().is_ok());

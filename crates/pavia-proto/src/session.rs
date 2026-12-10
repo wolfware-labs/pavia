@@ -108,6 +108,7 @@ use crate::wire::varint;
 
 mod config;
 
+pub(crate) use config::DEFAULT_MAX_FRAME;
 pub use config::{Config, ConfigError, ValidConfig};
 
 /// What the driver tells the session.

@@ -1290,7 +1290,64 @@ fn floors_the_header_and_depth_limits_at_the_protocol_defaults() {
       max_depth: 20,
     }
   );
-  assert_eq!(valid.data_limits(), DataLimits { max_depth: 20 });
+  assert_eq!(
+    valid.data_limits(),
+    DataLimits {
+      max_depth: 20,
+      ..DataLimits::default()
+    }
+  );
+}
+
+#[test]
+fn defaults_the_decoded_size_to_eight_frames() {
+  let default = Config::default();
+  assert_eq!(default.max_decoded, None);
+  let valid = default.validate().unwrap();
+  assert_eq!(valid.data_limits().max_decoded, 8 << 20);
+  assert_eq!(valid.data_limits(), DataLimits::default());
+  let raised = Config {
+    max_frame: 2 << 20,
+    ..Config::default()
+  };
+  assert_eq!(raised.validate().unwrap().data_limits().max_decoded, 16 << 20);
+  let set = Config {
+    max_decoded: Some(3 << 20),
+    max_frame: 2 << 20,
+    ..Config::default()
+  };
+  assert_eq!(set.validate().unwrap().data_limits().max_decoded, 3 << 20);
+}
+
+#[test]
+fn refuses_a_decoded_size_below_one_frame_of_text() {
+  for max_frame in [Limits::FLOOR, 1 << 20, 3 << 19] {
+    let floor = crate::data::VALUE_COST + usize::try_from(max_frame).unwrap() - 1;
+    let at = Config {
+      max_frame,
+      max_decoded: Some(floor),
+      ..Config::default()
+    };
+    assert_eq!(at.validate().unwrap().data_limits().max_decoded, floor, "{max_frame}");
+    let below = Config {
+      max_frame,
+      max_decoded: Some(floor - 1),
+      ..Config::default()
+    };
+    let refused = ConfigError::BelowFrame {
+      setting: "max_decoded",
+      floor,
+    };
+    assert_eq!(below.validate().err(), Some(refused), "{max_frame}");
+  }
+  let refused = ConfigError::BelowFrame {
+    setting: "max_decoded",
+    floor: 64 * 1024,
+  };
+  assert_eq!(
+    refused.to_string(),
+    "max_decoded must be at least 65536 bytes, what decoding one frame of text takes"
+  );
 }
 
 fn padded_hello(header_size: usize) -> Bytes {
