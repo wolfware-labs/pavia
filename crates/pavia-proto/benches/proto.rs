@@ -17,7 +17,9 @@
 //! that fills the header (`session/hello_key_{near_duplicates,chain,ladder}`), and with the last
 //! two of those array keys made one key (`session/hello_key_repeated`), answering it with WELCOME
 //! (§7.2), and answering the unary CALL vector with RESULT (§8.2, §8.4), taking a CALL tracked as a
-//! client stream with its ITEMs and END (§6.3, §8.3), sending 8 ITEMs and END on a server-stream call
+//! client stream with its ITEMs and END (§6.3, §8.3), taking a client stream's items and END with
+//! `Session::take_item` (`session/client_stream_take`) and cutting one at an empty ITEM
+//! (`session/client_stream_cut`; §6.4, §8.3), sending 8 ITEMs and END on a server-stream call
 //! (`session/server_stream`, §8.3), refusing a CALL beyond `max_calls` (§6.5),
 //! ending on the peer's CLOSE (§7.7, §15.1), session-ID parsing, and validating a session
 //! configuration (§16).
@@ -29,7 +31,7 @@ use bytes::Bytes;
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use pavia_proto::data::{self, Codec, DataLimits, Value};
 use pavia_proto::registry::CloseCode;
-use pavia_proto::session::{Command, Config, Input, Output, Session, ValidConfig};
+use pavia_proto::session::{Command, Config, Input, Output, Session, Taken, ValidConfig};
 use pavia_proto::session_id::SessionId;
 
 fn handshake_case(id: &str) -> Bytes {
@@ -671,7 +673,13 @@ fn session_call_stream(c: &mut Criterion) {
   session.handle_input(Input::Message(call.clone()), now);
   session.handle_input(Input::Message(items.clone()), now);
   let outputs: Vec<Output> = std::iter::from_fn(|| session.poll_output()).collect();
-  assert!(matches!(outputs.as_slice(), [Output::Call { stream: 2, .. }]), "{outputs:?}");
+  assert!(
+    matches!(
+      outputs.as_slice(),
+      [Output::Call { stream: 2, .. }, Output::Readable { stream: 2 }]
+    ),
+    "{outputs:?}"
+  );
   assert!(!session.is_ended(), "the caller's ITEMs and END are accepted");
   assert_eq!(session.open_calls(), 1, "the call waits for its RESULT");
   session.handle_input(Input::Message(Bytes::from(pavia_vectors::hex(ITEM))), now);
@@ -912,7 +920,7 @@ fn take_items(session: &mut Session, items: &Bytes, now: Instant) -> usize {
   session.handle_input(Input::Message(black_box(items.clone())), now);
   drain(session);
   for _ in 0..4 {
-    session.consumed(2, black_box(16_384), now);
+    black_box(session.take_item(2, now));
   }
   std::iter::from_fn(|| session.poll_output())
     .filter(|output| matches!(output, Output::Transmit(_)))
@@ -939,6 +947,103 @@ fn session_client_stream_credit(c: &mut Criterion) {
       || one_call_open(&config, &hello, &call, now),
       |mut session| {
         take_items(&mut session, &items, now);
+        session
+      },
+      BatchSize::SmallInput,
+    );
+  });
+}
+
+/// How many one-byte ITEMs `session/client_stream_take` sends before END.
+const TAKEN_ITEMS: usize = 64;
+
+/// How many ITEMs follow the first, empty one in `session/client_stream_cut`.
+const CUT_ITEMS: usize = 10_000;
+
+/// ITEM on stream 2 with no header and an empty data section.
+const EMPTY_ITEM: &str = "02 11 00 01 00";
+
+/// One message with 64 one-byte ITEMs on stream 2 and the END that closes its request half.
+fn one_byte_items() -> Bytes {
+  let mut message = Vec::new();
+  for _ in 0..TAKEN_ITEMS {
+    message.extend(pavia_vectors::hex(ITEM));
+  }
+  message.extend(pavia_vectors::hex(END));
+  Bytes::from(message)
+}
+
+/// One message with an empty ITEM on stream 2 and 10,000 more behind it.
+fn empty_items() -> Bytes {
+  let mut message = Vec::new();
+  for _ in 0..=CUT_ITEMS {
+    message.extend(pavia_vectors::hex(EMPTY_ITEM));
+  }
+  Bytes::from(message)
+}
+
+/// Receives the items of `message` on the open client stream, then takes every item and the END;
+/// returns how many items it took.
+fn take_all(session: &mut Session, message: &Bytes, now: Instant) -> usize {
+  session.handle_input(Input::Message(black_box(message.clone())), now);
+  drain(session);
+  let mut taken = 0;
+  while let Taken::Item(item) = session.take_item(2, now) {
+    black_box(item);
+    taken += 1;
+  }
+  taken
+}
+
+fn session_client_stream_take(c: &mut Criterion) {
+  let config = Config::default().validate().expect("the default config is valid");
+  let hello = Bytes::from(pavia_vectors::hex(HELLO_STREAMS));
+  let call = Bytes::from(pavia_vectors::hex(CLIENT_STREAM_SHAPED_CALL));
+  let items = one_byte_items();
+  let now = Instant::now();
+  let mut session = one_call_open(&config, &hello, &call, now);
+  session.handle_input(Input::Message(items.clone()), now);
+  let outputs: Vec<Output> = std::iter::from_fn(|| session.poll_output()).collect();
+  assert_eq!(outputs, [Output::Readable { stream: 2 }], "one Readable for 64 ITEMs and END");
+  for _ in 0..TAKEN_ITEMS {
+    assert!(matches!(session.take_item(2, now), Taken::Item(item) if item.len() == 1));
+  }
+  assert_eq!(session.take_item(2, now), Taken::Ended, "END follows the last item");
+  assert!(!session.is_ended());
+  c.bench_function("session/client_stream_take", |b| {
+    b.iter_batched(
+      || one_call_open(&config, &hello, &call, now),
+      |mut session| {
+        take_all(&mut session, &items, now);
+        session
+      },
+      BatchSize::SmallInput,
+    );
+  });
+}
+
+fn session_client_stream_cut(c: &mut Criterion) {
+  let config = Config::default().validate().expect("the default config is valid");
+  let hello = Bytes::from(pavia_vectors::hex(HELLO_STREAMS));
+  let call = Bytes::from(pavia_vectors::hex(CLIENT_STREAM_SHAPED_CALL));
+  let items = empty_items();
+  let now = Instant::now();
+  let mut session = one_call_open(&config, &hello, &call, now);
+  session.handle_input(Input::Message(items.clone()), now);
+  let outputs: Vec<Output> = std::iter::from_fn(|| session.poll_output()).collect();
+  assert_eq!(outputs, [Output::Readable { stream: 2 }], "one Readable for the cut");
+  assert_eq!(
+    session.take_item(2, now),
+    Taken::Item(Bytes::new()),
+    "the empty ITEM is stored"
+  );
+  assert_eq!(session.take_item(2, now), Taken::Pending, "the ITEMs behind it were dropped");
+  assert!(!session.is_ended());
+  c.bench_function("session/client_stream_cut", |b| {
+    b.iter_batched(
+      || one_call_open(&config, &hello, &call, now),
+      |mut session| {
+        take_all(&mut session, &items, now);
         session
       },
       BatchSize::SmallInput,
@@ -1035,6 +1140,8 @@ criterion_group!(
   session_server_stream_credit,
   session_credit_flood,
   session_client_stream_credit,
+  session_client_stream_take,
+  session_client_stream_cut,
   session_call_refused,
   session_close,
   session_ids,
