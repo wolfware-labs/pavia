@@ -341,9 +341,9 @@ fn refuses_a_value_far_too_deep_on_a_small_stack() {
 fn refuses_a_data_section_past_the_decoded_size_limit_whatever_its_type() {
   let list = Type::List(Box::new(primitive(Primitive::U8)));
   let value = Value::Array(vec![Value::Unsigned(1); 100]);
-  let size = 101 * std::mem::size_of::<Value>();
   for codec in [Codec::Cbor, Codec::Json] {
     let data = encode(&list, &types(), &value, codec).unwrap();
+    let size = 32 * if codec == Codec::Json { 1 + 128 } else { 1 + 100 };
     let at = DataLimits {
       max_decoded: size,
       ..DataLimits::default()

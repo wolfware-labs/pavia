@@ -30,11 +30,15 @@ pub struct DataLimits {
   /// [`admits`](Self::admits) apply at most 127, so no limit makes the decoder recurse past what
   /// a 2 MiB stack holds.
   pub max_depth: usize,
-  /// How many bytes the decoded value may take (§12.3, §14): each value in it, a map key included,
-  /// costs `size_of::<Value>()` plus the bytes of its text or byte string, so the total is the
-  /// memory [`decode`] holds for the result, whatever the encoded form was. [`decode`] counts as
-  /// it reads and refuses at the first value that would pass the limit, before it allocates what
-  /// that value needs. The limit is local: no handshake field carries it.
+  /// How many bytes the decoded value may take (§12.3, §14): each value in it, a map key and a tag
+  /// included, costs 32 bytes, the protocol's unit, plus the bytes of its text or byte string, and
+  /// an array or map costs the slots it reserves, not only those it fills: all of a definite
+  /// length, and an indefinite `cbor` or any `json` one, whose length is not known, from 4 slots
+  /// doubling as it grows. The total is what [`decode`] holds for the result, whatever the encoded
+  /// form was, and while it checks a map for a key twice it also holds each key it copies and a
+  /// record for each key of a large map. [`decode`] counts as it reads and refuses at the first
+  /// value or reservation that would pass the limit, before it allocates what that needs. The limit
+  /// is local: no handshake field carries it.
   pub max_decoded: usize,
 }
 
@@ -58,8 +62,28 @@ pub(crate) fn decoded_budget(max_frame: u64) -> usize {
   usize::try_from(max_frame.saturating_mul(DECODED_PER_FRAME)).unwrap_or(usize::MAX)
 }
 
-/// What one decoded value takes in memory before its own text or bytes: `size_of::<Value>()`.
-pub(crate) const VALUE_COST: usize = std::mem::size_of::<Value>();
+/// What one value costs a decoder against `max_decoded`, whatever it is and wherever the decoder
+/// keeps it: the protocol's unit of §12.3, 32 bytes, for each value, map key and tag, apart from the
+/// bytes of its text or byte string. It is a number of the protocol, not the size of [`Value`], so a
+/// receiver in any language charges the same; the assertion below fails the build when a layout of
+/// [`Value`] outgrows it, since the charge would then be less than what is held.
+pub(crate) const VALUE_COST: usize = 32;
+
+/// What a map entry costs: the key and the value it holds.
+pub(crate) const ENTRY_COST: usize = 2 * VALUE_COST;
+
+const _: () = assert!(std::mem::size_of::<Value>() <= VALUE_COST);
+const _: () = assert!(std::mem::size_of::<(Value, Value)>() <= ENTRY_COST);
+
+/// The slots an array or a map reserves first when its length is not known in advance.
+const FIRST_SLOTS: usize = 4;
+
+/// How many slots a full array or map of `capacity` slots grows by, which doubles it: the decoders
+/// of `cbor` with an indefinite length and of `json` charge exactly these before reserving them,
+/// from `FIRST_SLOTS` slots on, so what they hold is what they charged.
+pub(crate) fn growth(capacity: usize) -> usize {
+  capacity.max(FIRST_SLOTS)
+}
 
 impl DataLimits {
   /// The limits a peer decodes data sections with. HELLO and WELCOME carry no depth limit, so

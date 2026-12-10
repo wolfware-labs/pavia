@@ -536,7 +536,7 @@ async fn stops_at_an_item_that_does_not_decode_and_answers_closed_after_it() {
 
 #[tokio::test]
 async fn stops_at_an_item_past_the_decoded_size_limit() {
-  let three_values = 3 * std::mem::size_of::<Value>();
+  let three_values = 3 * 32;
   let at = DataLimits {
     max_decoded: three_values,
     ..DataLimits::default()

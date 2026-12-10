@@ -1,6 +1,7 @@
 //! Benchmarks of the public API: the data-section codecs (§5.5) on a 100-item value, `cbor`
 //! decoding of an array of the most one-byte items the decoded-size limit admits and of one more
-//! (`data/decode/{cbor,json}_{budget,past_budget}`; §12.3, §14), `cbor`
+//! (`data/decode/{cbor,json}_{budget,past_budget}`; §12.3, §14), `cbor` decoding of arrays of 1025
+//! one-byte items under that limit (`data/decode/cbor_nested_budget`; §12.3, §14), `cbor`
 //! decoding of 100 items each under tag runs split around an array (§12.3), `cbor` decoding and
 //! encoding of one map of 100 entries with keys of every kind the duplicate-key check compares
 //! (§12.3), `cbor` decoding of small maps whose keys are maps (§12.3), `cbor` decoding and encoding
@@ -123,9 +124,18 @@ fn zeros(items: usize, codec: Codec) -> Vec<u8> {
   }
 }
 
+const VALUE_COST: usize = 32;
+
+/// The most items an array of indefinite length, or in `json`, can hold within `max_decoded`: it
+/// reserves 4 slots, then doubles, and each slot costs 32 bytes besides the array's own.
+fn most_items(max_decoded: usize) -> usize {
+  let slots = max_decoded / VALUE_COST - 1;
+  1 << slots.ilog2()
+}
+
 fn data_decode_budget(c: &mut Criterion) {
   let limits = DataLimits::default();
-  let items = limits.max_decoded / std::mem::size_of::<Value>() - 1;
+  let items = most_items(limits.max_decoded);
   for codec in [Codec::Cbor, Codec::Json] {
     let within = zeros(items, codec);
     let past = zeros(items + 1, codec);
@@ -147,6 +157,28 @@ fn data_decode_budget(c: &mut Criterion) {
       b.iter(|| data::decode(black_box(&past), codec, &limits).expect_err("the bytes are refused"));
     });
   }
+}
+
+/// 127 definite arrays, each of 1025 one-byte items of indefinite length, which reserve 2048 slots
+/// each: the most that decode within the default decoded-size limit, as the first of 128 does not.
+fn data_decode_nested_budget(c: &mut Criterion) {
+  let limits = DataLimits::default();
+  let (outer, inner) = (127, 1025);
+  let member = [&[0x9f][..], &vec![0x00; inner], &[0xff]].concat();
+  let data = [&[0x98, outer][..], &member.repeat(usize::from(outer))].concat();
+  assert!(
+    matches!(data::decode(&data, Codec::Cbor, &limits), Ok(Value::Array(array)) if array.len() == usize::from(outer)),
+    "the input of data/decode/cbor_nested_budget decodes within the budget"
+  );
+  let past = [&[0x98, outer + 1][..], &member.repeat(usize::from(outer) + 1)].concat();
+  assert_eq!(
+    data::decode(&past, Codec::Cbor, &limits),
+    Err(DecodeError::OverBudget),
+    "one more array is past the budget"
+  );
+  c.bench_function("data/decode/cbor_nested_budget", |b| {
+    b.iter(|| data::decode(black_box(&data), Codec::Cbor, &limits).expect("the bytes decode"));
+  });
 }
 
 /// 100 items, each 8 tags around an array that holds 8 tags around an integer: 16 tags on every
@@ -1213,6 +1245,7 @@ criterion_group!(
   benches,
   data_codecs,
   data_decode_budget,
+  data_decode_nested_budget,
   data_decode_tags,
   data_decode_map,
   data_decode_map_keys,

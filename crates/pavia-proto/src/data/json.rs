@@ -9,7 +9,7 @@ use std::fmt;
 use bytes::BufMut;
 use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 
-use super::{DecodeError, EncodeError, VALUE_COST, Value};
+use super::{DecodeError, ENTRY_COST, EncodeError, VALUE_COST, Value, growth};
 
 const DUPLICATE_KEY: &str = "duplicate object key";
 const TOO_DEEP: &str = "nested deeper than the depth limit";
@@ -101,6 +101,40 @@ impl Seed<'_> {
     self.remaining.set(left);
     Ok(())
   }
+
+  fn release(self, bytes: usize) {
+    self.remaining.set(self.remaining.get().saturating_add(bytes));
+  }
+
+  /// Before the next element or entry of `items` is read: when `items` has a reserved slot left,
+  /// gives back the charge of that slot, which the element's own charge then replaces, and says so.
+  /// A decoder that is given no length cannot grow `items` before it knows there is an element.
+  fn before<T>(self, items: &Vec<T>, size: usize) -> bool {
+    let spare = items.len() < items.capacity();
+    if spare {
+      self.release(size);
+    }
+    spare
+  }
+
+  /// After the element or entry was read, or found missing, as `found` says, in a slot that was
+  /// `spare` before it: a missing one takes back the charge of the slot given back; one that has
+  /// no slot, because `items` was full, gives back the charge it made for its own value, pays for
+  /// the slots that [`growth`] adds, before they are reserved, and reserves them, so an array is
+  /// charged `max(elements, capacity)` slots of `size` bytes whichever way it grew.
+  fn after<T, E: de::Error>(self, items: &mut Vec<T>, spare: bool, found: bool, size: usize) -> Result<(), E> {
+    match (found, spare) {
+      (false, true) => self.charge(size),
+      (true, false) => {
+        self.release(size);
+        let more = growth(items.capacity());
+        self.charge(more.saturating_mul(size))?;
+        items.reserve_exact(more);
+        Ok(())
+      }
+      _ => Ok(()),
+    }
+  }
 }
 
 impl<'de> DeserializeSeed<'de> for Seed<'_> {
@@ -164,7 +198,13 @@ impl<'de> Visitor<'de> for JsonVisitor<'_> {
     let seed = self.0.nested()?;
     self.0.charge(VALUE_COST)?;
     let mut items = Vec::new();
-    while let Some(item) = seq.next_element_seed(seed)? {
+    loop {
+      let spare = seed.before(&items, VALUE_COST);
+      let next = seq.next_element_seed(seed)?;
+      seed.after(&mut items, spare, next.is_some(), VALUE_COST)?;
+      let Some(item) = next else {
+        break;
+      };
       items.push(item);
     }
     Ok(Value::Array(items))
@@ -174,14 +214,25 @@ impl<'de> Visitor<'de> for JsonVisitor<'_> {
     let seed = self.0.nested()?;
     self.0.charge(VALUE_COST)?;
     let mut keys = HashSet::new();
+    let mut copies = 0_usize;
     let mut entries = Vec::new();
-    while let Some(key) = map.next_key_seed(KeySeed(seed))? {
+    loop {
+      let spare = seed.before(&entries, ENTRY_COST);
+      let Some(key) = map.next_key_seed(KeySeed(seed))? else {
+        seed.after(&mut entries, spare, false, ENTRY_COST)?;
+        break;
+      };
+      let copy = key.len().saturating_add(VALUE_COST);
+      seed.charge(copy)?;
+      copies = copies.saturating_add(copy);
       if !keys.insert(key.clone()) {
         return Err(de::Error::custom(DUPLICATE_KEY));
       }
       let value = map.next_value_seed(seed)?;
+      seed.after(&mut entries, spare, true, ENTRY_COST)?;
       entries.push((Value::Text(key), value));
     }
+    seed.release(copies);
     Ok(Value::Map(entries))
   }
 }

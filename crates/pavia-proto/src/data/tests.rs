@@ -1,11 +1,12 @@
 use pavia_vectors::hex;
 use proptest::prelude::*;
 
-use super::{Codec, DEPTH_CEILING, DataLimits, DecodeError, EncodeError, VALUE_COST, Value, check, encode};
+use super::cbor::KEY_RECORD;
+use super::{Codec, DEPTH_CEILING, DataLimits, DecodeError, ENTRY_COST, EncodeError, VALUE_COST, Value, check, encode};
 use crate::error::{DataSection, ErrorStatus, Outcome, ProtocolError};
 use crate::registry::StatusCode;
 use crate::wire::header::key_encodings::{Rules, key_pair};
-use crate::wire::header::{ABSORBED, COLLIDING, EXACT_CHECKS, KEYS_BUILT, Out, Sink};
+use crate::wire::header::{ABSORBED, COLLIDING, EXACT_CHECKS, KEYS_BUILT, Out, PAIRWISE_KEYS, Sink};
 
 const MAX_DEPTH: usize = 16;
 
@@ -859,62 +860,103 @@ fn decode_within(data: &[u8], codec: Codec, max_decoded: usize) -> Result<Value,
   super::decode(data, codec, &limits)
 }
 
-fn assert_priced(data: &[u8], codec: Codec) {
-  let value = decode(data, codec).unwrap();
-  let price = cost(&value);
-  assert_eq!(
-    decode_within(data, codec, price).as_ref(),
-    Ok(&value),
-    "{data:02x?} at {price}"
-  );
+fn slots(count: usize) -> usize {
+  if count == 0 { 0 } else { count.next_power_of_two().max(4) }
+}
+
+fn heap(value: &Value) -> usize {
+  match value {
+    Value::Text(text) => text.capacity(),
+    Value::Bytes(bytes) => bytes.capacity(),
+    Value::Array(items) => items.capacity() * VALUE_COST + items.iter().map(heap).sum::<usize>(),
+    Value::Map(entries) => {
+      entries.capacity() * ENTRY_COST + entries.iter().map(|(key, item)| heap(key) + heap(item)).sum::<usize>()
+    }
+    Value::Tag(_, content) => VALUE_COST + heap(content),
+    _ => 0,
+  }
+}
+
+fn held(value: &Value) -> usize {
+  VALUE_COST + heap(value)
+}
+
+fn key_copies(value: &Value) -> usize {
+  match value {
+    Value::Map(entries) => entries
+      .iter()
+      .map(|(key, _)| match key {
+        Value::Text(text) => text.len() + VALUE_COST,
+        _ => 0,
+      })
+      .sum(),
+    _ => 0,
+  }
+}
+
+fn assert_boundary(data: &[u8], codec: Codec, price: usize) -> Value {
+  let value = decode_within(data, codec, price).unwrap_or_else(|error| panic!("refused at {price}: {error:?}"));
   assert_eq!(
     decode_within(data, codec, price - 1),
     Err(DecodeError::OverBudget),
-    "{data:02x?} at {}",
+    "accepted at {}",
     price - 1
+  );
+  value
+}
+
+fn assert_priced(data: &[u8], codec: Codec) {
+  assert_priced_plus(data, codec, 0);
+}
+
+fn assert_priced_plus(data: &[u8], codec: Codec, aside: usize) {
+  let value = decode(data, codec).unwrap();
+  let copies = if codec == Codec::Json { key_copies(&value) } else { 0 };
+  assert_eq!(
+    assert_boundary(data, codec, held(&value) + copies + aside),
+    value,
+    "{data:02x?}"
   );
 }
 
-fn hex_cases(cases: &[&str]) -> Vec<Vec<u8>> {
-  cases.iter().map(|case| hex(case)).collect()
-}
+const DIGEST_COST: usize = 8;
 
 #[test]
-fn prices_each_cbor_value_at_its_size_plus_its_heap_bytes() {
-  let cases = hex_cases(&[
-    "f6",
-    "f5",
-    "18 ff",
-    "20",
-    "f9 3e 00",
-    "f8 20",
-    "64 74 65 78 74",
-    "7f 62 61 62 62 63 63 ff",
-    "42 01 02",
-    "5f 41 01 42 02 03 ff",
-    "82 01 82 02 63 61 62 63",
-    "9f 01 02 ff",
-    "a2 61 61 01 61 62 02",
-    "bf 61 61 01 ff",
-    "a1 61 61 a1 62 62 62 01",
-    "c1 c2 63 61 62 63",
-    "81 c1 18 2a",
-    "a1 82 01 02 63 61 62 63",
-    "a2 82 01 02 01 83 01 02 03 02",
-    "a1 a1 01 02 03",
-    "a2 01 02 a1 01 02 03",
-    "a1 c1 61 61 01",
-    "a2 61 61 01 82 01 02 02",
-    "bf 82 01 02 01 ff",
-    "a2 f6 01 f5 02",
-  ]);
-  for data in &cases {
-    assert_priced(data, Codec::Cbor);
+fn prices_each_cbor_value_at_the_bytes_it_holds() {
+  let cases = [
+    ("f6", 0),
+    ("f5", 0),
+    ("18 ff", 0),
+    ("20", 0),
+    ("f9 3e 00", 0),
+    ("f8 20", 0),
+    ("64 74 65 78 74", 0),
+    ("7f 62 61 62 62 63 63 ff", 0),
+    ("42 01 02", 0),
+    ("5f 41 01 42 02 03 ff", 0),
+    ("82 01 82 02 63 61 62 63", 0),
+    ("9f 01 02 ff", 0),
+    ("a2 61 61 01 61 62 02", 0),
+    ("bf 61 61 01 ff", 0),
+    ("a1 61 61 a1 62 62 62 01", 0),
+    ("c1 c2 63 61 62 63", 0),
+    ("81 c1 18 2a", 0),
+    ("a1 82 01 02 63 61 62 63", 0),
+    ("a2 82 01 02 01 83 01 02 03 02", 2 * DIGEST_COST),
+    ("a1 a1 01 02 03", 0),
+    ("a2 01 02 a1 01 02 03", 2 * DIGEST_COST),
+    ("a1 c1 61 61 01", 0),
+    ("a2 61 61 01 82 01 02 02", 2 * DIGEST_COST),
+    ("bf 82 01 02 01 ff", 4 * DIGEST_COST),
+    ("a2 f6 01 f5 02", 2 * DIGEST_COST),
+  ];
+  for (data, aside) in cases {
+    assert_priced_plus(&hex(data), Codec::Cbor, aside);
   }
 }
 
 #[test]
-fn prices_each_json_value_at_its_size_plus_its_heap_bytes() {
+fn prices_each_json_value_at_the_bytes_it_holds() {
   let cases = [
     "null",
     "true",
@@ -1035,13 +1077,13 @@ fn refuses_a_cbor_array_of_one_byte_elements_past_the_limit() {
 fn refuses_a_json_array_of_one_byte_elements_past_the_limit() {
   let count = 100_000;
   let data = format!("[{}0]", "0,".repeat(count));
-  let all = VALUE_COST * (count + 2);
+  let all = VALUE_COST * (1 + slots(count + 1));
   let limits = DataLimits {
     max_decoded: all,
     ..DataLimits::default()
   };
   assert_eq!(
-    super::decode(data.as_bytes(), Codec::Json, &limits).map(|v| cost(&v)),
+    super::decode(data.as_bytes(), Codec::Json, &limits).map(|v| held(&v)),
     Ok(all)
   );
   let below = DataLimits {
@@ -1075,6 +1117,173 @@ fn counts_the_decoded_size_of_keys_that_are_values() {
   let value = decode(&one, Codec::Cbor).unwrap();
   assert_eq!(cost(&value), VALUE_COST * 5 + 2);
   assert_priced(&one, Codec::Cbor);
+}
+
+fn cbor_head(major: u8, length: usize) -> Vec<u8> {
+  let major = major << 5;
+  match length {
+    0..24 => vec![major | u8::try_from(length).unwrap()],
+    24..256 => vec![major | 24, u8::try_from(length).unwrap()],
+    _ => [vec![major | 25], u16::try_from(length).unwrap().to_be_bytes().to_vec()].concat(),
+  }
+}
+
+fn cbor_zeros(count: usize, indefinite: bool) -> Vec<u8> {
+  let mut data = if indefinite { vec![0x9f] } else { cbor_head(4, count) };
+  data.extend(vec![0x00; count]);
+  if indefinite {
+    data.push(0xff);
+  }
+  data
+}
+
+fn cbor_arrays_of_zeros(inner: usize, outer: usize, indefinite: bool) -> Vec<u8> {
+  let mut data = cbor_head(4, outer);
+  for _ in 0..outer {
+    data.extend(cbor_zeros(inner, indefinite));
+  }
+  data
+}
+
+fn json_zeros(count: usize) -> String {
+  format!("[{}]", vec!["0"; count].join(","))
+}
+
+fn capacities(value: &Value) -> Vec<usize> {
+  let Value::Array(arrays) = value else {
+    panic!("not an array: {value:?}");
+  };
+  arrays
+    .iter()
+    .map(|array| match array {
+      Value::Array(items) => items.capacity(),
+      other => panic!("not an array: {other:?}"),
+    })
+    .collect()
+}
+
+#[test]
+fn takes_the_protocol_unit_as_the_cost_of_a_value_whatever_the_layout() {
+  assert_eq!(VALUE_COST, 32);
+  assert_eq!(ENTRY_COST, 64);
+  assert!(std::mem::size_of::<Value>() <= VALUE_COST);
+}
+
+#[test]
+fn allocates_a_definite_cbor_array_exactly_and_charges_its_length() {
+  let (inner, outer) = (1025, 2);
+  let data = cbor_arrays_of_zeros(inner, outer, false);
+  let price = VALUE_COST * (1 + outer + outer * inner);
+  let value = assert_boundary(&data, Codec::Cbor, price);
+  assert_eq!(capacities(&value), vec![inner; outer]);
+  assert_eq!(held(&value), price);
+}
+
+#[test]
+fn charges_the_capacity_an_indefinite_cbor_array_grows_to() {
+  let (inner, outer) = (1025, 2);
+  let data = cbor_arrays_of_zeros(inner, outer, true);
+  assert_eq!(slots(inner), 2048);
+  let price = VALUE_COST * (1 + outer + outer * slots(inner));
+  let value = assert_boundary(&data, Codec::Cbor, price);
+  assert_eq!(capacities(&value), vec![slots(inner); outer]);
+  assert_eq!(held(&value), price);
+}
+
+#[test]
+fn charges_the_capacity_a_json_array_grows_to() {
+  let (inner, outer) = (1025, 2);
+  let data = format!("[{}]", vec![json_zeros(inner); outer].join(","));
+  let price = VALUE_COST * (1 + slots(outer) + outer * slots(inner));
+  let value = assert_boundary(data.as_bytes(), Codec::Json, price);
+  assert_eq!(capacities(&value), vec![slots(inner); outer]);
+  assert_eq!(held(&value), price);
+}
+
+#[test]
+fn moves_the_boundary_of_a_growing_array_at_each_power_of_two() {
+  for count in [1, 3, 4, 5, 8, 9, 1024, 1025] {
+    let growing = VALUE_COST * (1 + slots(count));
+    assert_boundary(&cbor_zeros(count, true), Codec::Cbor, growing);
+    assert_boundary(json_zeros(count).as_bytes(), Codec::Json, growing);
+    assert_boundary(&cbor_zeros(count, false), Codec::Cbor, VALUE_COST * (1 + count));
+  }
+}
+
+#[test]
+fn moves_the_boundary_of_a_growing_map_at_each_power_of_two() {
+  for count in [1_usize, 3, 4, 5, 8, 9] {
+    let mut indefinite = vec![0xbf];
+    let mut definite = cbor_head(5, count);
+    for key in 0..u8::try_from(count).unwrap() {
+      indefinite.extend([key, 0x00]);
+      definite.extend([key, 0x00]);
+    }
+    indefinite.push(0xff);
+    assert_boundary(&indefinite, Codec::Cbor, VALUE_COST + slots(count) * ENTRY_COST);
+    assert_boundary(&definite, Codec::Cbor, VALUE_COST + count * ENTRY_COST);
+    let json = format!(
+      "{{{}}}",
+      (0..count).map(|key| format!("\"{key}\":0")).collect::<Vec<_>>().join(",")
+    );
+    let copies = count * (1 + VALUE_COST);
+    let price = VALUE_COST + slots(count) * ENTRY_COST + count + copies;
+    assert_boundary(json.as_bytes(), Codec::Json, price);
+  }
+}
+
+#[test]
+fn charges_the_keys_a_json_object_copies_to_find_a_repeat() {
+  let keys = 100;
+  let data = format!(
+    "{{{}}}",
+    (0..keys).map(|key| format!("\"k{key:03}\":0")).collect::<Vec<_>>().join(",")
+  );
+  let copies = keys * (4 + VALUE_COST);
+  let price = VALUE_COST + slots(keys) * ENTRY_COST + keys * 4 + copies;
+  let value = assert_boundary(data.as_bytes(), Codec::Json, price);
+  assert_eq!(held(&value) + copies, price);
+}
+
+#[test]
+fn releases_the_charge_of_the_key_copies_once_the_object_is_read() {
+  let object = r#"{"a":0,"b":0}"#;
+  let data = format!("[{object},{object}]");
+  let value = decode(data.as_bytes(), Codec::Json).unwrap();
+  let one_object = 2 * (1 + VALUE_COST);
+  assert_boundary(data.as_bytes(), Codec::Json, held(&value) + one_object);
+}
+
+#[test]
+fn charges_the_records_that_check_a_large_cbor_map_for_repeats() {
+  let map = |count: usize| {
+    let mut data = cbor_head(5, count);
+    for key in 0..u8::try_from(count).unwrap() {
+      data.extend([key, 0x00]);
+    }
+    data
+  };
+  let pairwise = PAIRWISE_KEYS;
+  assert_boundary(&map(pairwise), Codec::Cbor, VALUE_COST + pairwise * ENTRY_COST);
+  let sorted = pairwise + 1;
+  let price = VALUE_COST + sorted * ENTRY_COST + sorted * KEY_RECORD;
+  assert_boundary(&map(sorted), Codec::Cbor, price);
+}
+
+#[test]
+fn allocates_an_indefinite_string_exactly_once_it_is_charged() {
+  let bytes = decode(&hex("5f 43 01 02 03 43 04 05 06 43 07 08 09 ff"), Codec::Cbor).unwrap();
+  let Value::Bytes(bytes) = bytes else {
+    panic!("not bytes");
+  };
+  assert_eq!((bytes.len(), bytes.capacity()), (9, 9));
+  let text = decode(&hex("7f 63 61 62 63 63 64 65 66 63 67 68 69 ff"), Codec::Cbor).unwrap();
+  let Value::Text(text) = text else {
+    panic!("not text");
+  };
+  assert_eq!((text.len(), text.capacity()), (9, 9));
+  let data = hex("5f 43 01 02 03 43 04 05 06 43 07 08 09 ff");
+  assert_boundary(&data, Codec::Cbor, VALUE_COST + 9);
 }
 
 #[test]
