@@ -168,6 +168,7 @@ interface Running {
   requestEnded: boolean;
   responded: boolean;
   granting: number;
+  answered: boolean;
 }
 
 /** The CALL `shape` each answering kind of method takes (spec 8.1). */
@@ -213,8 +214,11 @@ type Outcome = { readonly ok: true; readonly value: unknown } | { readonly ok: f
  * granted on a call before the host's deferred tasks run, at least every ITEM of one message,
  * leave in one CREDIT; a
  * bidirectional call keeps its `max_calls` place until the caller's END or CANCEL, and its deadline
- * stops after the handler's END. A stopped streaming call is answered once its handler has settled,
- * the iterator's `return()` included, after the stream's unsent ITEM and END are dropped.
+ * stops after the handler's END. A streaming call stopped by CANCEL or its deadline is answered
+ * once its handler has settled, the iterator's `return()` included, after the stream's unsent ITEM
+ * and END are dropped. One stopped by an ITEM that does not decode is answered INVALID_ARGUMENT at
+ * once, those frames dropped first, since the caller waits on that answer (spec 8.10); it still
+ * keeps its `max_calls` place until the handler settles, and nothing more is sent then.
  * Every ERROR message is cut to 1024 UTF-8 bytes, and one with a lone surrogate, which has no
  * UTF-8 form, is sent empty, so text a refusal echoes or a handler throws never costs the code.
  *
@@ -383,6 +387,7 @@ export class Inbound {
       requestEnded: false,
       responded: false,
       granting: 0,
+      answered: false,
     };
     if (method.kind === "clientStream" || method.kind === "bidiStream") {
       call.inflow = new Inflow(this.inflowHost(stream, call), method.signature.accepts, method.signature.types);
@@ -449,7 +454,9 @@ export class Inbound {
         if (call.granting === bytes) host.defer(() => this.flushGrant(stream, call));
       },
       undecodable: (cause) => {
+        if (call.stopped !== undefined) return call.stopped;
         this.stop(stream, call, StatusCode.INVALID_ARGUMENT, `an ITEM does not decode: ${cause.message}`);
+        this.answerNow(stream, call);
         return call.stopped;
       },
       trailers: () => {},
@@ -508,10 +515,24 @@ export class Inbound {
     void call.outflow?.stop().then(() => this.answer(stream, call, { ok: true, value: undefined }));
   }
 
+  /**
+   * Answers a stopped call at once, before its handler settles: an ITEM that does not decode
+   * leaves the caller waiting on the answer (spec 8.10). The call keeps its `max_calls` place until
+   * the handler settles, and {@link answer} then sends nothing more.
+   */
+  private answerNow(stream: number, call: Running): void {
+    const { stopped } = call;
+    if (stopped === undefined || call.answered || this.running.get(stream) !== call) return;
+    call.answered = true;
+    if (call.outflow !== undefined) this.host.discard(stream);
+    this.transmit(stream, errorFrame(stopped.code, stopped.message), call.method.signature.method);
+  }
+
   private answer(stream: number, call: Running, outcome: Outcome): void {
     if (this.running.get(stream) !== call) return;
     this.running.delete(stream);
     void call.inflow?.return();
+    if (call.answered) return;
     const { method } = call.method.signature;
     let frame: Frame;
     try {

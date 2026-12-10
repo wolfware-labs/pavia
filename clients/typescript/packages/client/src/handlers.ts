@@ -72,10 +72,11 @@ export type ServerStreamHandler = (
  * (`break`, `return`, a throw in the loop body, `items.return()` or `items.throw()`) is not
  * cancelled: every item not taken, and each one that arrives later, is granted back undecoded,
  * one CREDIT for the items of each message (spec 6.3), and it still answers when it settles. An
- * ITEM that does not decode rejects the pull with a {@link StatusError} and answers
- * INVALID_ARGUMENT, without `nx`. A handler that resolves
- * before END answers at once, and the caller's later frames are ignored (spec 6.3). The CALL's
- * `deadline` covers the whole call.
+ * ITEM that does not decode rejects the pull with a {@link StatusError}, aborts the signal and
+ * answers INVALID_ARGUMENT, without `nx`, at once, whatever the handler does next (spec 8.10); the
+ * call keeps its `max_calls` place until the handler settles, and what it returns is dropped. A
+ * handler that resolves before END answers at once, and the caller's later frames are ignored
+ * (spec 6.3). The CALL's `deadline` covers the whole call.
  */
 export type ClientStreamHandler = (
   args: readonly unknown[],

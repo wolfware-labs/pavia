@@ -868,3 +868,48 @@ describe("a streaming call answered while the handler waits on items", () => {
     expect(settled).toEqual({ done: true, value: undefined });
   });
 });
+
+describe("an ITEM that does not decode, under a handler that swallows the failure", () => {
+  function swallowing(hold: Promise<void>) {
+    return new Handlers()
+      .clientStream(UPLOAD, async (_args, items) => {
+        try {
+          for await (const value of items) void value;
+        } catch {
+          await hold;
+        }
+        return 0;
+      })
+      .bidiStream(CHAT, async function* (_args, items) {
+        try {
+          for await (const value of items) yield value;
+        } catch {
+          await hold;
+        }
+      });
+  }
+
+  it.each([
+    ["a client-stream call", () => uploadCall()],
+    ["a bidirectional call", () => talkCall()],
+  ])("answers %s at once and holds its place until the handler settles, sending nothing more", async (_, opening) => {
+    const hold = gate();
+    const { inbound, sent, discards } = harness(swallowing(hold.passed), { maxCalls: 1n });
+    inbound.receive(1, opening());
+    await flush();
+    inbound.receive(1, item("no", "string"));
+    await flush();
+    expect(sent).toHaveLength(1);
+    expect(errorOf(sent[0])).toEqual({ code: StatusCode.INVALID_ARGUMENT, msg: expect.any(String), nx: false });
+    expect(discards.map(({ stream }) => stream)).toEqual(opening().shape === 3n ? [1] : []);
+    inbound.receive(3, opening());
+    await flush();
+    expect(errorOf(sent[1])).toMatchObject({ code: StatusCode.RESOURCE_EXHAUSTED, nx: true });
+    hold.open();
+    await flush();
+    expect(sent).toHaveLength(2);
+    inbound.receive(5, opening());
+    await flush();
+    expect(sent.slice(2).filter(({ frame }) => frame.type === "ERROR")).toEqual([]);
+  });
+});
