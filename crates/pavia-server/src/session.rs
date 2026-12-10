@@ -490,9 +490,9 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
   }
 
   /// The sink of the call on `stream` that `handler` serves: one that reaches the session for a
-  /// server-stream handler, a closed one for any other, so a unary call holds no sender.
+  /// server-stream or bidirectional handler, a closed one for any other, so a unary call holds no sender.
   fn yields(&self, stream: u64, handler: &Handler, codec: Codec) -> Yields {
-    if handler.serves(Shape::ServerStream) {
+    if handler.shape().callee_streams() {
       Yields::new(stream, codec, self.items.clone())
     } else {
       Yields::closed(codec)
@@ -508,10 +508,10 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
   }
 
   /// The source of the call on `stream` that `handler` serves, and the flag its task reads once the
-  /// handler returns: a real one with a slot in `slots` for a client-stream handler, a closed one
+  /// handler returns: a real one with a slot in `slots` for a client-stream or bidirectional handler, a closed one
   /// for any other, so a call that takes no items holds no channel.
   fn accepts(&mut self, stream: u64, handler: &Handler, codec: Codec) -> (Accepts, Option<Arc<AtomicBool>>) {
-    if !handler.serves(Shape::ClientStream) {
+    if !handler.shape().caller_streams() {
       return (Accepts::closed(codec), None);
     }
     let (delivery, delivered) = mpsc::channel(1);

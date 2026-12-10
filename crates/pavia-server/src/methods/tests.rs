@@ -436,6 +436,45 @@ fn serves_only_the_shape_of_a_client_stream_body() {
   }
 }
 
+fn bidiing() -> Handler {
+  Handler::bidi(0, |_, mut yields: Yields, mut accepts: Accepts, _| async move {
+    yields.send(Value::Unsigned(5)).await?;
+    let taken = accepts.next().await?;
+    yields.send(taken.unwrap_or(Value::Null)).await?;
+    Ok(())
+  })
+}
+
+#[test]
+fn serves_only_the_shape_of_a_bidi_body() {
+  let handler = bidiing();
+  for shape in [Shape::Unary, Shape::ServerStream, Shape::ClientStream, Shape::Bidirectional] {
+    assert_eq!(handler.serves(shape), shape == Shape::Bidirectional, "{shape:?}");
+  }
+}
+
+#[tokio::test]
+async fn runs_a_bidi_body_with_its_sink_and_its_source() {
+  let (yields, mut session) = yields(Codec::Cbor);
+  let Source {
+    accepts,
+    mut pulls,
+    delivery,
+    ..
+  } = source();
+  let (context, _) = context(Codec::Cbor);
+  let running = tokio::spawn(bidiing().run(context, yields, accepts, Vec::new()));
+  let first = session.recv().await.unwrap();
+  assert_eq!((first.stream, first.data.as_ref()), (2, &[0x05][..]));
+  first.reply.send(Ok(())).unwrap();
+  assert_eq!(pulls.recv().await, Some(Pull::Next(2)));
+  delivery.send(item(1)).await.unwrap();
+  let second = session.recv().await.unwrap();
+  assert_eq!(second.data.as_ref(), &[0x01][..]);
+  second.reply.send(Ok(())).unwrap();
+  assert!(matches!(running.await.unwrap(), Ok(Finished::End)));
+}
+
 #[tokio::test]
 async fn answers_closed_to_every_take_of_an_accepts_with_no_call() {
   let mut accepts = Accepts::closed(Codec::Cbor);

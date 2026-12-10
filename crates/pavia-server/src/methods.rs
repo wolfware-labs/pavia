@@ -12,7 +12,9 @@
 //! handler made with [`Handler::server_stream`] serves a server-stream method: it sends each item
 //! through its [`Yields`], and its return ends the call with END or ERROR (§8.3). A handler made
 //! with [`Handler::client_stream`] serves a client-stream method: it takes each item the caller sent
-//! through its [`Accepts`], and its return value answers the call with RESULT (§8.3).
+//! through its [`Accepts`], and its return value answers the call with RESULT (§8.3). A handler made
+//! with [`Handler::bidi`] serves a bidirectional method: it takes the caller's items through its
+//! [`Accepts`] and sends its own through its [`Yields`], in any interleaving (§8.3).
 //!
 //! ```text
 //!  register_server_method("chat/send") ─▶ name rule ─▶ not on the server side yet ─▶ stored
@@ -340,6 +342,8 @@ type RunServerStream = dyn Fn(HandlerContext, Yields, Vec<Value>) -> Running + S
 
 type RunClientStream = dyn Fn(HandlerContext, Accepts, Vec<Value>) -> Running + Send + Sync;
 
+type RunBidi = dyn Fn(HandlerContext, Yields, Accepts, Vec<Value>) -> Running + Send + Sync;
+
 /// The code behind a method: it takes the CALL arguments as dynamic values (§8.2, §12.3) and
 /// returns the RESULT value, or with [`fallible`](Self::fallible) a [`HandlerError`]. A method
 /// with no return value returns [`Value::Null`], the codec's unit value. A handler made with
@@ -347,7 +351,8 @@ type RunClientStream = dyn Fn(HandlerContext, Accepts, Vec<Value>) -> Running + 
 /// called it. A handler made with [`server_stream`](Self::server_stream) serves a server-stream
 /// method instead: it sends its items and returns no value. A handler made with
 /// [`client_stream`](Self::client_stream) serves a client-stream method: it takes the caller's items
-/// and returns the RESULT value. A handler serves the shape of its body
+/// and returns the RESULT value. A handler made with [`bidi`](Self::bidi) serves a bidirectional
+/// method: it takes the caller's items and sends its own. A handler serves the shape of its body
 /// only; a CALL of another shape is answered UNIMPLEMENTED with `nx`. Typed handlers arrive with
 /// the service macros (#218).
 #[derive(Clone)]
@@ -361,10 +366,11 @@ enum Body {
   Unary(Arc<Run>),
   ServerStream(Arc<RunServerStream>),
   ClientStream(Arc<RunClientStream>),
+  Bidi(Arc<RunBidi>),
 }
 
 /// How a handler's run ended without an error: the RESULT value of a unary or client-stream call, or
-/// the END of a server-stream call.
+/// the END of a server-stream or bidirectional call.
 #[derive(Debug)]
 pub(crate) enum Finished {
   Result(Value),
@@ -488,21 +494,75 @@ impl Handler {
     }
   }
 
+  /// A handler for a bidirectional method with `params` parameters (§8.3). It takes each item the
+  /// caller sent through its [`Accepts`] and sends its own through its [`Yields`], in any
+  /// interleaving: an echo reads one item and sends it back on one task, and a handler that reads
+  /// and writes independently moves either value to a task it spawns. `Ok(())` ends the response
+  /// half with END; the call stays open until the caller's END or CANCEL. An error ends the call
+  /// with ERROR as a unary handler's would (§8.4), whatever the caller still sends. An item that
+  /// does not decode answers the call ERROR INVALID_ARGUMENT whatever the handler returns (§8.10). A
+  /// handler that does not need its [`HandlerContext`] names it `_`.
+  ///
+  /// A `tokio::select!` may race [`Accepts::next`], which is cancel safe, but never
+  /// [`Yields::send`]: a dropped `send` leaves its item sent or not, and the handler cannot tell
+  /// which. A handler that waits in `send` for the caller's credit takes no item meanwhile, so a
+  /// caller that reads nothing until it has sent everything can stall both once the credits run
+  /// out; read and write on separate tasks to avoid it.
+  ///
+  /// A handler that drops its [`Accepts`] while it runs takes nothing more, and the caller stalls
+  /// at its starting credit until the handler returns (§6.4); once it has returned, the session
+  /// discards the caller's later items and grants their credit back.
+  ///
+  /// ```
+  /// use pavia_proto::stream::Shape;
+  /// use pavia_server::methods::{Accepts, Handler, MethodEntry, Yields};
+  ///
+  /// let echo = Handler::bidi(0, |_, mut yields: Yields, mut accepts: Accepts, _| async move {
+  ///   while let Some(item) = accepts.next().await? {
+  ///     yields.send(item).await?;
+  ///   }
+  ///   Ok(())
+  /// });
+  /// let entry = MethodEntry::call(echo)
+  ///   .with_shape(Shape::Bidirectional)
+  ///   .accepts::<u64>()
+  ///   .yields::<u64>();
+  /// # let _ = entry;
+  /// ```
+  #[must_use]
+  pub fn bidi<F, Fut>(params: usize, run: F) -> Self
+  where
+    F: Fn(HandlerContext, Yields, Accepts, Vec<Value>) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<(), HandlerError>> + Send + 'static,
+  {
+    Self {
+      params,
+      body: Body::Bidi(Arc::new(move |context, yields, accepts, arguments| {
+        let running = run(context, yields, accepts, arguments);
+        Box::pin(async move { running.await.map(|()| Finished::End) })
+      })),
+    }
+  }
+
   /// How many arguments the method takes.
   #[must_use]
   pub const fn params(&self) -> usize {
     self.params
   }
 
-  /// Whether the handler's body serves calls of `shape`: a unary body unary calls, a server-stream
-  /// body server-stream calls and a client-stream body client-stream calls.
-  pub(crate) const fn serves(&self, shape: Shape) -> bool {
-    matches!(
-      (&self.body, shape),
-      (Body::Unary(_), Shape::Unary)
-        | (Body::ServerStream(_), Shape::ServerStream)
-        | (Body::ClientStream(_), Shape::ClientStream)
-    )
+  /// The shape of the calls the handler's body serves.
+  pub(crate) const fn shape(&self) -> Shape {
+    match &self.body {
+      Body::Unary(_) => Shape::Unary,
+      Body::ServerStream(_) => Shape::ServerStream,
+      Body::ClientStream(_) => Shape::ClientStream,
+      Body::Bidi(_) => Shape::Bidirectional,
+    }
+  }
+
+  /// Whether the handler's body serves calls of `shape`.
+  pub(crate) fn serves(&self, shape: Shape) -> bool {
+    self.shape() == shape
   }
 
   /// Runs the handler. Each body takes the sink or source of its own shape and drops the other.
@@ -511,6 +571,7 @@ impl Handler {
       Body::Unary(run) => run(context, arguments),
       Body::ServerStream(run) => run(context, yields, arguments),
       Body::ClientStream(run) => run(context, accepts, arguments),
+      Body::Bidi(run) => run(context, yields, accepts, arguments),
     }
   }
 }
