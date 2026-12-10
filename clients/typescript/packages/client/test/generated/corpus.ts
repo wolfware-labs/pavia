@@ -18,8 +18,8 @@ import {
 } from "@pavia/client";
 
 export const CONTRACT: Uint8Array = Uint8Array.from([
-  80, 179, 40, 36, 68, 43, 38, 31, 12, 136, 101, 83, 232, 11, 41, 120,
-  161, 148, 160, 55, 227, 152, 29, 53, 76, 7, 169, 91, 138, 45, 242, 242,
+  194, 20, 136, 45, 110, 134, 252, 215, 216, 248, 104, 73, 218, 79, 45, 101,
+  83, 39, 175, 44, 163, 169, 111, 153, 10, 29, 250, 93, 113, 197, 83, 87,
 ]);
 
 export type Chain = Holder;
@@ -230,6 +230,36 @@ const BIDI_STREAMS = {
   },
 } satisfies Record<string, BidiStreamSignature>;
 
+const CLIENT_SERVER_STREAMS = {
+  "_2fa/tail": {
+    method: "_2fa/tail",
+    params: [{"ref":"Holder"}],
+    yields: {"ref":"Status"},
+    error: {"ref":"Status"},
+    types: TYPES,
+  },
+} satisfies Record<string, ServerStreamSignature>;
+
+const CLIENT_REQUEST_STREAMS = {
+  "_2fa/collect": {
+    method: "_2fa/collect",
+    params: [],
+    accepts: {"ref":"Status"},
+    returns: {"ref":"Done"},
+    types: TYPES,
+  },
+} satisfies Record<string, ClientStreamSignature>;
+
+const CLIENT_BIDI_STREAMS = {
+  "_2fa/feed": {
+    method: "_2fa/feed",
+    params: [],
+    accepts: {"ref":"Status"},
+    yields: {"ref":"Status"},
+    types: TYPES,
+  },
+} satisfies Record<string, BidiStreamSignature>;
+
 /** _2fa/verify failed, with the detail of the server's ERROR typed as the method's error type. */
 export class _2faVerifyError extends StatusError {
   override readonly name = "_2faVerifyError";
@@ -350,6 +380,9 @@ export interface _2faHandlers {
   static(context: CallContext): void | Promise<void>;
   echo(value: CborItem, context: CallContext): CborItem | Promise<CborItem>;
   done(context: CallContext): void | Promise<void>;
+  feed(items: AsyncIterable<Status>, context: CallContext): AsyncIterable<StatusInput> | Iterable<StatusInput>;
+  tail(holder: Holder, context: CallContext): AsyncIterable<StatusInput> | Iterable<StatusInput>;
+  collect(items: AsyncIterable<Status>, context: CallContext): void | Promise<void>;
 }
 
 /** Registers the client methods of service `_2fa` with `impl`, in `handlers` or a new registry. */
@@ -360,7 +393,14 @@ export function register_2faHandlers(impl: _2faHandlers, handlers: Handlers = ne
     .notify(CLIENT_NOTIFICATIONS["_2fa/delete"], (_args, context) => impl.delete(context))
     .call(CLIENT_CALLS["_2fa/static"], (_args, context) => impl.static(context))
     .call(CLIENT_CALLS["_2fa/echo"], (args, context) => impl.echo(args[0] as CborItem, context))
-    .call(CLIENT_CALLS["_2fa/done"], (_args, context) => impl.done(context));
+    .call(CLIENT_CALLS["_2fa/done"], (_args, context) => impl.done(context))
+    .bidiStream(CLIENT_BIDI_STREAMS["_2fa/feed"], (_args, items, context) =>
+      impl.feed(items as AsyncIterable<Status>, context),
+    )
+    .serverStream(CLIENT_SERVER_STREAMS["_2fa/tail"], (args, context) => impl.tail(args[0] as Holder, context))
+    .clientStream(CLIENT_REQUEST_STREAMS["_2fa/collect"], (_args, items, context) =>
+      impl.collect(items as AsyncIterable<Status>, context),
+    );
 }
 
 export class FeedClient {

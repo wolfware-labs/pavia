@@ -53,6 +53,23 @@ describe("the generated corpus", () => {
     expectTypeOf<Parameters<_2faHandlers["get"]>[0]>().toEqualTypeOf<Holder>();
   });
 
+  it("types the streaming handlers: items decoded, values and results in the input form, returned synchronously", () => {
+    expectTypeOf<Parameters<_2faHandlers["feed"]>[0]>().toEqualTypeOf<AsyncIterable<Status>>();
+    expectTypeOf<Parameters<_2faHandlers["collect"]>[0]>().toEqualTypeOf<AsyncIterable<Status>>();
+    expectTypeOf<Parameters<_2faHandlers["tail"]>[0]>().toEqualTypeOf<Holder>();
+    expectTypeOf<ReturnType<_2faHandlers["tail"]>>().toEqualTypeOf<AsyncIterable<StatusInput> | Iterable<StatusInput>>();
+    expectTypeOf<ReturnType<_2faHandlers["feed"]>>().toEqualTypeOf<AsyncIterable<StatusInput> | Iterable<StatusInput>>();
+    expectTypeOf<ReturnType<_2faHandlers["collect"]>>().toEqualTypeOf<void | Promise<void>>();
+    expectTypeOf<Parameters<_2faHandlers["tail"]>[1]>().toEqualTypeOf<CallContext>();
+    expectTypeOf<Parameters<_2faHandlers["feed"]>[1]>().toEqualTypeOf<CallContext>();
+    expectTypeOf<Parameters<_2faHandlers["collect"]>[1]>().toEqualTypeOf<CallContext>();
+    // @ts-expect-error a streaming handler returns its iterable synchronously, not a promise of it
+    const promised: _2faHandlers["tail"] = async () => [] as StatusInput[];
+    // @ts-expect-error the values are in the input form, which has no catch-all
+    const catchAll: _2faHandlers["tail"] = () => [{ kind: "Unknown", name: "x" } satisfies CatchAll];
+    expect([typeof promised, typeof catchAll]).toEqual(["function", "function"]);
+  });
+
   it("passes each handler its context last", () => {
     expectTypeOf<Parameters<_2faHandlers["new"]>[1]>().toEqualTypeOf<CallContext>();
     expectTypeOf<Parameters<_2faHandlers["get"]>[1]>().toEqualTypeOf<NotifyContext>();
@@ -205,6 +222,18 @@ function corpusApp() {
     done(context) {
       seen.push(["done", context]);
     },
+    async *feed(items, context) {
+      seen.push(["feed", context]);
+      for await (const item of items) yield item.kind === "Unknown" ? { kind: "Idle" } : item;
+    },
+    tail(holder, context) {
+      seen.push(["tail", holder.class, context]);
+      return [{ kind: "Idle" }, { kind: "Busy", value: 2 }];
+    },
+    async collect(items, context) {
+      seen.push(["collect", context]);
+      for await (const item of items) seen.push(["collected", item]);
+    },
   };
   return { seen, handlers: register_2faHandlers(impl) };
 }
@@ -216,7 +245,7 @@ function registered(handlers: Handlers, path: string) {
 }
 
 describe("the generated registration of the corpus", () => {
-  it("registers every unary call and notification of _2fa by its path and kind, and no streaming method", () => {
+  it("registers every client method of _2fa by its path and kind", () => {
     const { handlers } = corpusApp();
     const kinds = [...handlers.methods()].map(([path, { kind }]) => [path, kind]);
     expect(kinds).toEqual([
@@ -226,6 +255,36 @@ describe("the generated registration of the corpus", () => {
       ["_2fa/static", "call"],
       ["_2fa/echo", "call"],
       ["_2fa/done", "call"],
+      ["_2fa/feed", "bidiStream"],
+      ["_2fa/tail", "serverStream"],
+      ["_2fa/collect", "clientStream"],
+    ]);
+  });
+
+  it("runs each streaming handler through the registry with its arguments, items and context", async () => {
+    const { seen, handlers } = corpusApp();
+    const holder = { status: { kind: "Idle" }, new: 1, class: "a", default: true } satisfies Holder;
+    const tail = registered(handlers, "_2fa/tail");
+    expect(tail.kind === "serverStream" && [...(tail.run([holder], CALL) as Iterable<unknown>)]).toEqual([
+      { kind: "Idle" },
+      { kind: "Busy", value: 2 },
+    ]);
+    async function* sent(): AsyncGenerator<unknown> {
+      yield { kind: "Busy", value: 1 };
+      yield { kind: "Unknown", name: "Away" };
+    }
+    const collect = registered(handlers, "_2fa/collect");
+    if (collect.kind === "clientStream") await collect.run([], sent(), CALL);
+    const feed = registered(handlers, "_2fa/feed");
+    const echoed: unknown[] = [];
+    if (feed.kind === "bidiStream") for await (const item of feed.run([], sent(), CALL)) echoed.push(item);
+    expect(echoed).toEqual([{ kind: "Busy", value: 1 }, { kind: "Idle" }]);
+    expect(seen).toEqual([
+      ["tail", "a", CALL],
+      ["collect", CALL],
+      ["collected", { kind: "Busy", value: 1 }],
+      ["collected", { kind: "Unknown", name: "Away" }],
+      ["feed", CALL],
     ]);
   });
 
@@ -315,6 +374,9 @@ describe("the generated registration of the corpus", () => {
       "_2fa/static",
       "_2fa/echo",
       "_2fa/done",
+      "_2fa/feed",
+      "_2fa/tail",
+      "_2fa/collect",
       "prompts/show",
     ]);
   });

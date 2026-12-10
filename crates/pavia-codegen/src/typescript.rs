@@ -206,6 +206,13 @@ const STREAM_TABLES: [(&str, Shape, &str); 3] = [
   ("BIDI_STREAMS", Shape::Bidi, "BidiStreamSignature"),
 ];
 
+/// The signature tables of the streaming client methods, as [`STREAM_TABLES`] holds the server's.
+const CLIENT_STREAM_TABLES: [(&str, Shape, &str); 3] = [
+  ("CLIENT_SERVER_STREAMS", Shape::ServerStream, "ServerStreamSignature"),
+  ("CLIENT_REQUEST_STREAMS", Shape::ClientStream, "ClientStreamSignature"),
+  ("CLIENT_BIDI_STREAMS", Shape::Bidi, "BidiStreamSignature"),
+];
+
 /// The two sides of a service (§8.8): the methods the client calls on the server, and the client
 /// methods the server calls or notifies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -473,13 +480,9 @@ fn has_client_class(service: &Service) -> bool {
   !service.server_methods().is_empty()
 }
 
-/// The client methods of `service` the generated code registers: notifications and unary calls.
-/// Streaming client methods wait for streaming server calls (#94).
+/// The client methods of `service` the generated code registers: every one, of any shape.
 fn registered(service: &Service) -> impl Iterator<Item = &Method> {
-  service
-    .client_methods()
-    .iter()
-    .filter(|method| method.as_call().is_none_or(|call| call.shape() == Shape::Unary))
+  service.client_methods().iter()
 }
 
 /// Whether `service` gets a handler interface and its registration function: it has client
@@ -635,6 +638,13 @@ impl<'f, 'm> Writer<'f, 'm> {
       .collect()
   }
 
+  /// Whether either side of any service has a call of `shape`.
+  fn has_calls(&self, shape: Shape) -> bool {
+    [Side::Server, Side::Client]
+      .into_iter()
+      .any(|side| !self.calls(side, shape).is_empty())
+  }
+
   fn notifications(&self, side: Side) -> Vec<(&'m Service, &'m Method)> {
     self
       .manifest()
@@ -706,9 +716,9 @@ impl<'f, 'm> Writer<'f, 'm> {
     Tables {
       calls: !self.calls(Side::Server, Shape::Unary).is_empty() || !self.calls(Side::Client, Shape::Unary).is_empty(),
       notifications: !self.notifications(Side::Server).is_empty() || !self.notifications(Side::Client).is_empty(),
-      server_streams: !self.calls(Side::Server, Shape::ServerStream).is_empty(),
-      request_streams: !self.calls(Side::Server, Shape::ClientStream).is_empty(),
-      bidi_streams: !self.calls(Side::Server, Shape::Bidi).is_empty(),
+      server_streams: self.has_calls(Shape::ServerStream),
+      request_streams: self.has_calls(Shape::ClientStream),
+      bidi_streams: self.has_calls(Shape::Bidi),
     }
   }
 
@@ -730,7 +740,13 @@ impl<'f, 'm> Writer<'f, 'm> {
     let tables = self.tables();
     let used = [
       ("type BidiStreamSignature", tables.bidi_streams),
-      ("type CallContext", !self.calls(Side::Client, Shape::Unary).is_empty()),
+      (
+        "type CallContext",
+        services
+          .iter()
+          .flat_map(Service::client_methods)
+          .any(|method| method.as_call().is_some()),
+      ),
       ("type CallOptions", calls),
       ("type CallSignature", tables.calls),
       ("type CborItem", self.writes_any.get()),
@@ -908,6 +924,9 @@ impl<'f, 'm> Writer<'f, 'm> {
     self.notify_table("CLIENT_NOTIFICATIONS", Side::Client);
     for (name, shape, signature) in STREAM_TABLES {
       self.stream_table(name, Side::Server, shape, signature);
+    }
+    for (name, shape, signature) in CLIENT_STREAM_TABLES {
+      self.stream_table(name, Side::Client, shape, signature);
     }
   }
 
@@ -1215,6 +1234,12 @@ impl<'f, 'm> Writer<'f, 'm> {
         params.push(format!("{}: {ty}", self.naming.local(param.name())));
         args.push(format!("args[{index}] as {ty}"));
       }
+      let streams = method.as_call().filter(|call| call.shape() != Shape::Unary);
+      if let Some(call) = streams.filter(|call| call.accepts().is_some()) {
+        let accepts = self.ty(call.accepts().expect("a request stream accepts items"), false)?;
+        params.push(format!("items: AsyncIterable<{accepts}>"));
+        args.push(format!("items as AsyncIterable<{accepts}>"));
+      }
       args.push("context".to_owned());
       let (context, returns, register, table) = match method.as_call() {
         None => (
@@ -1224,14 +1249,30 @@ impl<'f, 'm> Writer<'f, 'm> {
           "CLIENT_NOTIFICATIONS",
         ),
         Some(call) => {
-          let result = call.returns().expect("a registered call is unary");
-          let returns = self.result(result, true)?;
-          (
-            "CallContext",
-            format!("{returns} | Promise<{returns}>"),
-            "call",
-            "CLIENT_CALLS",
-          )
+          let (returns, register, table) = match call.shape() {
+            Shape::Unary => {
+              let returns = self.result(call.returns().expect("a unary call has a result type"), true)?;
+              (format!("{returns} | Promise<{returns}>"), "call", "CLIENT_CALLS")
+            }
+            Shape::ClientStream => {
+              let returns = self.result(call.returns().expect("a client stream has a result type"), true)?;
+              (
+                format!("{returns} | Promise<{returns}>"),
+                "clientStream",
+                "CLIENT_REQUEST_STREAMS",
+              )
+            }
+            shape => {
+              let yields = self.ty(call.yields().expect("a server stream yields items"), true)?;
+              let (register, table) = if shape == Shape::ServerStream {
+                ("serverStream", "CLIENT_SERVER_STREAMS")
+              } else {
+                ("bidiStream", "CLIENT_BIDI_STREAMS")
+              };
+              (format!("AsyncIterable<{yields}> | Iterable<{yields}>"), register, table)
+            }
+          };
+          ("CallContext", returns, register, table)
         }
       };
       params.push(format!("context: {context}"));
@@ -1239,8 +1280,13 @@ impl<'f, 'm> Writer<'f, 'm> {
       let first = if method.params().is_empty() { "_args" } else { "args" };
       closures.push((
         format!(
-          "    .{register}({table}[{}], ({first}, context) =>",
-          quoted(&method_path(service, method))
+          "    .{register}({table}[{}], ({first}, {}context) =>",
+          quoted(&method_path(service, method)),
+          if streams.is_some_and(|call| call.accepts().is_some()) {
+            "items, "
+          } else {
+            ""
+          }
         ),
         format!("impl.{local}({})", args.join(", ")),
       ));

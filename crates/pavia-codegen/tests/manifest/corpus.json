@@ -111,6 +111,22 @@
           "shape": "bidi",
           "accepts": { "ref": "Status" },
           "yields": { "ref": "Status" }
+        },
+        {
+          "kind": "call",
+          "name": "tail",
+          "params": [{ "name": "holder", "type": { "ref": "Holder" } }],
+          "shape": "server_stream",
+          "yields": { "ref": "Status" },
+          "error": { "ref": "Status" }
+        },
+        {
+          "kind": "call",
+          "name": "collect",
+          "params": [],
+          "shape": "client_stream",
+          "accepts": { "ref": "Status" },
+          "returns": { "ref": "Done" }
         }
       ]
     },
