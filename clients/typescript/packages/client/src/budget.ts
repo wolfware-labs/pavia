@@ -1,9 +1,30 @@
 /**
- * What one decoded value costs before its own text or bytes (spec 12.3). It is pavia-proto's
- * `size_of::<Value>()`, 32 bytes, and an accounting unit of the protocol, not the size of a
- * JavaScript object: every runtime charges it alike, so all of them refuse the same data sections.
+ * What one decoded value costs before its own text or bytes (spec 12.3): 32 bytes for each value,
+ * map key and tag. It is the protocol's accounting unit, not the size of a JavaScript object, and
+ * every runtime charges it alike, so all of them refuse the same data sections; `pavia-proto`
+ * asserts that its `Value` fits in it.
  */
 export const VALUE_COST = 32;
+
+/**
+ * The most keys of an object whose repeated keys are found by comparing each pair in place (spec
+ * 12.3); an object past it is checked by sorting its keys.
+ */
+export const PAIRWISE_KEYS = 16;
+
+/**
+ * What the check for a repeated key holds for each key of an object past {@link PAIRWISE_KEYS}
+ * keys while it runs (spec 12.3): one sorted record, 32 bytes, as `pavia-proto` charges.
+ */
+export const KEY_RECORD = 32;
+
+/**
+ * What the check for a repeated key of an object of `keys` keys holds while it runs: a record for
+ * each key past {@link PAIRWISE_KEYS}, and nothing for fewer, which are compared in place.
+ */
+export function keyRecords(keys: number): number {
+  return keys > PAIRWISE_KEYS ? keys * KEY_RECORD : 0;
+}
 
 /** How many frames of decoded data a receiver holds by default: 8 × its `max_frame` (spec 16). */
 export const DECODED_PER_FRAME = 8;

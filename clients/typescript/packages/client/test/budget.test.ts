@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { decodedBudget, decodedFloor, VALUE_COST } from "../src/budget.js";
+import { decodedBudget, decodedFloor, KEY_RECORD, PAIRWISE_KEYS, VALUE_COST } from "../src/budget.js";
 import { type CborItem, decodeCborItem } from "../src/cbor.js";
 import {
   ClientSession,
@@ -262,7 +262,7 @@ describe("a decoded size past the limit", () => {
   it("refuses an object with many keys in json, each key a value of its own", () => {
     const count = 500;
     const text = `{${Array.from({ length: count }, (_, i) => `"k${String(i).padStart(3, "0")}":0`).join(",")}}`;
-    const cost = VALUE_COST + count * (VALUE_COST + 4 + VALUE_COST);
+    const cost = VALUE_COST + count * (VALUE_COST + 4 + VALUE_COST + KEY_RECORD);
     expect(() => json(text, cost)).not.toThrow();
     expect(() => json(text, cost - 1)).toThrow("over_budget");
   });
@@ -336,5 +336,67 @@ describe("the decoded-size limit of a session", () => {
     for (const bad of [Number.NaN, 1.5, Number.POSITIVE_INFINITY, -1]) {
       expect(() => new ClientSession({ maxDecoded: bad }, 0), String(bad)).toThrow(RangeError);
     }
+  });
+});
+
+function jsonObject(count: number): string {
+  const entries = Array.from({ length: count }, (_, key) => `"k${String(key).padStart(3, "0")}":0`);
+  return `{${entries.join(",")}}`;
+}
+
+const KEY_AND_VALUE = VALUE_COST + 4 + VALUE_COST;
+
+function objectPrice(count: number): number {
+  return VALUE_COST + count * KEY_AND_VALUE;
+}
+
+describe("the check of a json object for a repeated key", () => {
+  it("charges a 32-byte record for each key of an object past 16 keys while it runs", () => {
+    expect(KEY_RECORD).toBe(32);
+    expect(PAIRWISE_KEYS).toBe(16);
+    for (const count of [1, 2, 15, 16]) {
+      const price = objectPrice(count);
+      expect(() => json(jsonObject(count), price), `${count} keys`).not.toThrow();
+      expect(() => json(jsonObject(count), price - 1), `${count} keys`).toThrow("over_budget");
+    }
+    for (const count of [17, 18, 100]) {
+      const price = objectPrice(count) + count * KEY_RECORD;
+      expect(() => json(jsonObject(count), price), `${count} keys`).not.toThrow();
+      expect(() => json(jsonObject(count), price - 1), `${count} keys`).toThrow("over_budget");
+    }
+  });
+
+  it("gives the records back once the object is read, so a sibling is not charged for them twice", () => {
+    const object = jsonObject(PAIRWISE_KEYS + 1);
+    const price = VALUE_COST + 2 * objectPrice(PAIRWISE_KEYS + 1) + (PAIRWISE_KEYS + 1) * KEY_RECORD;
+    expect(() => json(`[${object},${object}]`, price)).not.toThrow();
+    expect(() => json(`[${object},${object}]`, price - 1)).toThrow("over_budget");
+  });
+
+  it("finds a repeated key in an object of 2, 16, 17 and 100 keys", () => {
+    for (const count of [2, PAIRWISE_KEYS, PAIRWISE_KEYS + 1, 100]) {
+      const entries = Array.from({ length: count - 1 }, (_, key) => `"k${String(key).padStart(3, "0")}":0`);
+      entries.push('"k000":1');
+      expect(() => json(`{${entries.join(",")}}`, 1 << 20), `${count} keys`).toThrow("duplicate_key");
+    }
+  });
+
+  it("finds a repeated key written two ways", () => {
+    expect(() => json('{"a":1,"\u0061":2}', 1 << 20)).toThrow("duplicate_key");
+    expect(() => json('{"\ud83d\ude00":1,"\ud83d\ude00":2}', 1 << 20)).toThrow("duplicate_key");
+    expect(() => json('{"\ud83d\ude00":1,"\uffff":2,"\ue000":3}', 1 << 20)).not.toThrow();
+  });
+
+  it("reports a repeated key when its object ends, so a later fault in the same object wins", () => {
+    expect(() => json('{"a":1,"a":2,"b":}', 1 << 20)).toThrow("malformed");
+    expect(() => parseJson(TEXT.encode('{"a":1,"a":2,"b":[[[0]]]}'), 2, 1 << 20, fail)).toThrow("too_deep");
+    const long = `{"a":1,"a":2,"b":"${"x".repeat(200)}"}`;
+    expect(() => json(long, 400)).toThrow("over_budget");
+  });
+
+  it("reports a repeated key of an inner object before what follows that object", () => {
+    expect(() => json('[{"a":1,"a":2},}', 1 << 20)).toThrow("duplicate_key");
+    expect(() => json('{"a":1,"a":2} 3', 1 << 20)).toThrow("duplicate_key");
+    expect(() => json('{"a":1,"a":2}', 400)).toThrow("duplicate_key");
   });
 });

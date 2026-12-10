@@ -392,3 +392,22 @@ for (const { codec, within, past } of BUDGET_CASES) {
     }
   });
 }
+
+/**
+ * A json object of 100 distinct keys, past the 16 the repeat check compares in place, so the decode
+ * sorts a record for each: the input of the Rust `data/decode/json_keys_sorted` benchmark.
+ */
+const SORTED_KEYS = new TextEncoder().encode(
+  `{${Array.from({ length: 100 }, (_, key) => `"key${String(key).padStart(3, "0")}":${key}`).join(",")}}`,
+);
+
+test("data/decode/json_keys_sorted", async ({ bench }) => {
+  let object: unknown;
+  await bench("data/decode/json_keys_sorted", () => {
+    object = decodeData("any", TYPES, SORTED_KEYS, "json");
+  }).run();
+  const decodedObject = object as { kind: string; entries?: readonly unknown[] };
+  if (decodedObject.kind !== "map" || decodedObject.entries?.length !== 100) {
+    throw new Error("json_keys_sorted did not decode its 100 keys as a map");
+  }
+});

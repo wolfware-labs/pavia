@@ -1,4 +1,4 @@
-import { VALUE_COST } from "./budget.js";
+import { keyRecords, PAIRWISE_KEYS, VALUE_COST } from "./budget.js";
 import { EncodeError } from "./errors.js";
 import { refuseLoneSurrogate, textOfUtf8, utf8Length } from "./utf8.js";
 
@@ -130,7 +130,6 @@ class Parser {
     this.charge(VALUE_COST);
     this.pos++;
     const entries: (readonly [string, JsonValue])[] = [];
-    const keys = new Set<string>();
     this.space();
     if (this.text[this.pos] === "}") {
       this.pos++;
@@ -140,17 +139,31 @@ class Parser {
       this.space();
       if (this.text[this.pos] !== '"') throw this.fail("malformed");
       const key = this.valueText();
-      if (keys.has(key)) throw this.fail("duplicate_key");
-      keys.add(key);
       this.space();
       if (this.text[this.pos++] !== ":") throw this.fail("malformed");
       this.space();
       entries.push([key, this.value(depth)]);
       this.space();
       const c = this.text[this.pos++];
-      if (c === "}") return { kind: "object", entries };
+      if (c === "}") {
+        this.checkKeys(entries);
+        return { kind: "object", entries };
+      }
       if (c !== ",") throw this.fail("malformed");
     }
+  }
+
+  /**
+   * Refuses an object that repeats a key, once it is read (spec 12.3): an object of at most
+   * {@link PAIRWISE_KEYS} keys compares them pairwise, a larger one sorts its keys, charged
+   * {@link keyRecords} while the sort runs and given back after.
+   */
+  private checkKeys(entries: readonly (readonly [string, JsonValue])[]): void {
+    const records = keyRecords(entries.length);
+    this.charge(records);
+    const repeated = entries.length > PAIRWISE_KEYS ? repeatsAfterSort(entries) : repeatsPairwise(entries);
+    this.remaining += records;
+    if (repeated) throw this.fail("duplicate_key");
   }
 
   /** A string read as a value of its own, as a value and as an object key: its cost, then its text. */
@@ -222,6 +235,24 @@ class Parser {
     this.pos += 4;
     return Number.parseInt(digits, 16);
   }
+}
+
+function repeatsPairwise(entries: readonly (readonly [string, JsonValue])[]): boolean {
+  for (let i = 1; i < entries.length; i++) {
+    for (let j = 0; j < i; j++) if (entries[j]?.[0] === entries[i]?.[0]) return true;
+  }
+  return false;
+}
+
+function repeatsAfterSort(entries: readonly (readonly [string, JsonValue])[]): boolean {
+  const keys = entries.map(([key]) => key).sort(compareKeys);
+  for (let i = 1; i < keys.length; i++) if (keys[i] === keys[i - 1]) return true;
+  return false;
+}
+
+function compareKeys(a: string, b: string): number {
+  if (a === b) return 0;
+  return a < b ? -1 : 1;
 }
 
 const SHORT_ESCAPES: Readonly<Record<number, string>> = {

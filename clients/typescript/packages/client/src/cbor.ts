@@ -476,11 +476,12 @@ export function decodeHeader(bytes: Uint8Array, limits: HeaderLimits = DEFAULT_H
  * and refused as `over_budget` at the first value that would pass it, before that value is built.
  * Each value, a map key and each tag in a run of tags included, costs {@link VALUE_COST}, and a
  * text or byte string costs its length in bytes on top of that, chunk by chunk when its length is
- * indefinite. The 32 bytes are the protocol's accounting unit, the `size_of` of `pavia-proto`'s
- * `Value`, not the size of a JavaScript object; so a data section costs the same here as there,
- * and both refuse the same ones. A definite-length array or map whose declared length cannot fit
- * in what is left is refused at its header, before one of its elements is read, after the check
- * that the remaining bytes can hold that many elements.
+ * indefinite. The 32 bytes are spec 12.3's accounting unit for each value, map key and tag, not
+ * the size of a JavaScript object, and `pavia-proto` asserts that its `Value` fits in it; so a
+ * data section costs the same here as there, and both refuse the same ones. A definite-length
+ * array or map whose declared length cannot fit in what is left is refused at its header, before
+ * one of its elements is read, after the check that the remaining bytes can hold that many
+ * elements.
  *
  * @throws the error `fail` returns for the first rule that fails, with the same reasons as
  * {@link decodeHeader} but `not_a_map`, `too_large`, `tag` and `indefinite_length`, and
