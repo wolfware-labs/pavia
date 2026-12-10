@@ -5,7 +5,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
-use pavia_proto::data::{Codec, DataLimits, DecodeError, decode};
+use pavia_proto::data::{Codec, DataLimits, DecodeError, Value, decode};
 
 struct Counting;
 
@@ -125,6 +125,35 @@ fn refused_below(data: &[u8], codec: Codec, charge: usize) {
     ..DataLimits::default()
   };
   assert_eq!(decode(data, codec, &limits), Err(DecodeError::OverBudget));
+}
+
+#[test]
+fn refuses_an_escaped_json_string_past_the_budget_before_it_copies_the_text() {
+  let escapes = 3500;
+  let data = format!("\"{}\"", "\\n".repeat(escapes)).into_bytes();
+  let charge = 32 + escapes;
+  let limits = DataLimits {
+    max_decoded: charge - 1,
+    ..DataLimits::default()
+  };
+  let before = held();
+  restart_peak();
+  let refused = decode(&data, Codec::Json, &limits);
+  let reached = peak() - before;
+  println!("escaped string of {} bytes refused at peak {reached}", data.len());
+  assert_eq!(refused, Err(DecodeError::OverBudget));
+  assert!(reached < data.len(), "peak {reached} past the {} encoded bytes", data.len());
+  assert_eq!(
+    decode(
+      &data,
+      Codec::Json,
+      &DataLimits {
+        max_decoded: charge,
+        ..limits
+      }
+    ),
+    Ok(Value::Text("\n".repeat(escapes)))
+  );
 }
 
 #[test]
