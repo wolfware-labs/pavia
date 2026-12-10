@@ -13,6 +13,7 @@ use std::future::Future;
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use bytes::Bytes;
 use futures_util::FutureExt;
@@ -20,7 +21,7 @@ use pavia_proto::caps::Capability;
 use pavia_proto::data::{self, Codec, DataLimits, Value};
 use pavia_proto::frame::{Auth, Call, MetaValue};
 use pavia_proto::registry::{CloseCode, StatusCode};
-use pavia_proto::session::{Command, Config as SessionConfig, Ending, Input, ItemRefused, Output, Session};
+use pavia_proto::session::{Command, Config as SessionConfig, Ending, Input, ItemRefused, Output, Session, Taken};
 use pavia_proto::session_id::SessionId;
 use pavia_proto::stream::Shape;
 use tokio::sync::mpsc;
@@ -30,8 +31,8 @@ use tokio::time::{Instant, sleep_until};
 use crate::auth::{AuthFailure, Authenticator, Authorizer, Principal};
 use crate::manifest::manifest_shape;
 use crate::methods::{
-  ClientMethods, Finished, Handler, HandlerContext, HandlerError, Kind, MethodEntry, MethodName, MethodRegistry, Undeclared,
-  Yielded, Yields, encode,
+  Accepts, ClientMethods, Delivered, Finished, Handler, HandlerContext, HandlerError, Kind, MethodEntry, MethodName,
+  MethodRegistry, Pull, Undeclared, Yielded, Yields, encode,
 };
 use crate::session_id;
 use crate::sessions::{self, Handle, Inbox, Queued, Registration, Registry};
@@ -62,8 +63,17 @@ type Authenticating<'a> = Pin<Box<dyn Future<Output = Result<Principal, AuthFail
 /// `pavia-idempotency-key` above 128 bytes (INVALID_ARGUMENT), and last `authorizer`, on the
 /// call's task (UNAUTHENTICATED for an anonymous session, PERMISSION_DENIED otherwise). A call
 /// whose shape the method's handler does not serve is answered UNIMPLEMENTED with `nx` right after
-/// the shape check: client-stream and bidi calls until their handlers exist (#86, #87). A
-/// server-stream handler ([`Handler::server_stream`]) sends each item through its
+/// the shape check: bidi calls until their handlers exist (#87), and a client-stream call to a
+/// handler of another body. A client-stream handler ([`Handler::client_stream`]) takes each item
+/// the caller sent through its [`Accepts`]: each [`Accepts::next`] asks the session for the next
+/// item, which the session takes out of the call's queue and grants the caller's credit back for
+/// (§6.4), so a handler that stops taking items stops the caller once its starting credit is spent.
+/// The item is decoded on the handler's task in the session codec within the configured
+/// `max_depth`. The handler's return answers the call, early or not: an early RESULT or ERROR frees
+/// the call's `max_calls` slot and its queue, and the ITEMs and END still in flight are ignored. An
+/// ITEM that does not decode answers ERROR INVALID_ARGUMENT, without `nx` and not logged, whatever
+/// the handler returns or does next, and stops the handler (§8.10); a CANCEL that comes first is
+/// answered CANCELLED instead. A server-stream handler ([`Handler::server_stream`]) sends each item through its
 /// [`Yields`]: the session sends it as ITEM, in order, or refuses it to the
 /// handler, sending nothing, when it does not encode or is above the client's `max_frame` (§6.4,
 /// §12.3), and the call stays open. Its return ends the call with END after the last item, or with
@@ -133,6 +143,7 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
 ) -> Ending {
   let (handle, mut inbox) = Handle::channel();
   let (items, item_inbox) = mpsc::channel(sessions::QUEUE);
+  let (pulls, pull_inbox) = mpsc::channel(sessions::QUEUE);
   let mut membership = Membership {
     registry,
     handle: handle.clone(),
@@ -157,6 +168,9 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
     items,
     item_inbox,
     parked: HashMap::new(),
+    pulls,
+    pull_inbox,
+    slots: HashMap::new(),
   };
   let mut session = Session::server(transport.session(), transport.accepted().into_std());
   let context = transport.context().clone();
@@ -192,6 +206,10 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
       }
       Some(yielded) = calls.item_inbox.recv(), if calls.yielding() => {
         calls.send_item(&mut session, yielded);
+        None
+      }
+      Some(pull) = calls.pull_inbox.recv(), if calls.accepting() => {
+        calls.pulled(&mut session, pull);
         None
       }
       Some(joined) = calls.running.join_next_with_id(), if !calls.running.is_empty() => {
@@ -276,18 +294,37 @@ struct Calls<'a, Z> {
   items: mpsc::Sender<Yielded>,
   item_inbox: mpsc::Receiver<Yielded>,
   parked: HashMap<u64, Yielded>,
+  pulls: mpsc::Sender<Pull>,
+  pull_inbox: mpsc::Receiver<Pull>,
+  slots: HashMap<u64, Slot>,
+}
+
+/// Where a client-stream call's next item goes: the sender of the one-slot channel its
+/// [`Accepts`] reads, and whether the handler asked for an item the session did not have yet.
+struct Slot {
+  delivery: mpsc::Sender<Delivered>,
+  waiting: bool,
+}
+
+/// Why a running call is answered by the session and not by what its handler returns: the answer
+/// that overrides the handler's.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stop {
+  Cancelled,
+  Undecodable,
 }
 
 struct RunningCall {
   stream: u64,
   method: MethodName,
   declares_error: bool,
-  cancelled: bool,
+  stop: Option<Stop>,
 }
 
 enum Failed {
   Refused(Refusal),
   Handler(HandlerError),
+  Undecodable,
 }
 
 struct Disclosure {
@@ -473,6 +510,39 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     self.item_inbox.sender_strong_count() > 1 || !self.item_inbox.is_empty()
   }
 
+  /// The source of the call on `stream` that `handler` serves, and the flag its task reads once the
+  /// handler returns: a real one with a slot in `slots` for a client-stream handler, a closed one
+  /// for any other, so a call that takes no items holds no channel.
+  fn accepts(&mut self, stream: u64, handler: &Handler, codec: Codec) -> (Accepts, Option<Arc<AtomicBool>>) {
+    if !handler.serves(Shape::ClientStream) {
+      return (Accepts::closed(codec), None);
+    }
+    let (delivery, delivered) = mpsc::channel(1);
+    let undecodable = Arc::new(AtomicBool::new(false));
+    self.slots.insert(
+      stream,
+      Slot {
+        delivery,
+        waiting: false,
+      },
+    );
+    let accepts = Accepts::new(
+      stream,
+      codec,
+      self.limits,
+      self.pulls.clone(),
+      delivered,
+      Arc::clone(&undecodable),
+    );
+    (accepts, Some(undecodable))
+  }
+
+  /// Whether an [`Accepts`] can still pull, or a pull is still queued: the loop listens for pulls
+  /// only then, so a session with no client-stream call open polls nothing more for them.
+  fn accepting(&self) -> bool {
+    self.pull_inbox.sender_strong_count() > 1 || !self.pull_inbox.is_empty()
+  }
+
   fn dispatch(&mut self, stream: u64, call: &Call, session: &Session) -> Option<Command> {
     let idempotency = session
       .negotiated()
@@ -485,9 +555,15 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     let (authorizer, principal) = (Arc::clone(&self.authorizer), Arc::clone(&self.principal));
     let context = self.context(session);
     let yields = self.yields(stream, &entry.handler, codec(session));
+    let (accepts, undecodable) = self.accepts(stream, &entry.handler, codec(session));
     let task = self.running.spawn(async move {
       if authorizer.authorize(&principal, &method).await {
-        handler.run(context, yields, arguments).await.map_err(Failed::Handler)
+        let finished = handler.run(context, yields, accepts, arguments).await;
+        if undecodable.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+          Err(Failed::Undecodable)
+        } else {
+          finished.map_err(Failed::Handler)
+        }
       } else {
         Err(Failed::Refused(Refusal::denied(&principal)))
       }
@@ -496,7 +572,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
       stream,
       method: name.clone(),
       declares_error: entry.declares_error(),
-      cancelled: false,
+      stop: None,
     };
     self.streams.insert(task.id(), running);
     self.tasks.insert(stream, task);
@@ -505,13 +581,64 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
 
   fn cancel(&mut self, stream: u64) {
     self.parked.remove(&stream);
+    self.slots.remove(&stream);
+    self.stop(stream, Stop::Cancelled);
+  }
+
+  /// Aborts the handler of the call on `stream` and records why. A CANCEL wins over an item that did
+  /// not decode (§8.5), and nothing replaces a reason already recorded by the other.
+  fn stop(&mut self, stream: u64, why: Stop) {
     if let Some(task) = self.tasks.get(&stream) {
       task.abort();
-      self
-        .streams
-        .get_mut(&task.id())
-        .expect("every running call has a stream")
-        .cancelled = true;
+      let call = self.streams.get_mut(&task.id()).expect("every running call has a stream");
+      if why == Stop::Cancelled || call.stop.is_none() {
+        call.stop = Some(why);
+      }
+    }
+  }
+
+  /// Carries out a request of a handler's [`Accepts`]: gives it the next item of its call, or stops
+  /// it for an item that did not decode.
+  fn pulled(&mut self, session: &mut Session, pull: Pull) {
+    match pull {
+      Pull::Next(stream) => {
+        if self.slots.get(&stream).is_some_and(|slot| !slot.waiting) {
+          self.take(session, stream);
+        }
+      }
+      Pull::Undecodable(stream) => self.stop(stream, Stop::Undecodable),
+    }
+  }
+
+  /// Takes the call's next item and the credit it earns, and gives it to the handler waiting on it:
+  /// `Pending` leaves the slot waiting for [`Output::Readable`], and a call that takes no more items
+  /// loses its slot, so a handler still pulling sees its channel close.
+  fn take(&mut self, session: &mut Session, stream: u64) {
+    let Some(slot) = self.slots.get_mut(&stream) else {
+      return;
+    };
+    let delivered = match session.take_item(stream, Instant::now().into_std()) {
+      Taken::Item(item) => Delivered::Item(item),
+      Taken::Ended => Delivered::Ended,
+      Taken::Pending => {
+        slot.waiting = true;
+        return;
+      }
+      _ => {
+        self.slots.remove(&stream);
+        return;
+      }
+    };
+    if slot.delivery.try_send(delivered).is_err() {
+      self.slots.remove(&stream);
+    }
+  }
+
+  /// Gives the handler waiting on `stream` the item that now can be taken.
+  fn readable(&mut self, session: &mut Session, stream: u64) {
+    if let Some(slot) = self.slots.get_mut(&stream).filter(|slot| slot.waiting) {
+      slot.waiting = false;
+      self.take(session, stream);
     }
   }
 
@@ -551,10 +678,14 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
       stream,
       method,
       declares_error,
-      cancelled,
+      stop,
     } = self.streams.remove(&id).expect("every running call has a stream");
     self.tasks.remove(&stream);
     self.parked.remove(&stream);
+    self.slots.remove(&stream);
+    if stop == Some(Stop::Undecodable) {
+      return Input::Command(undecodable_answer(stream));
+    }
     let command = match answer {
       Err(error) if error.is_cancelled() => cancelled_answer(stream),
       Ok(Ok(Finished::Result(value))) => match encode(&value, codec) {
@@ -563,6 +694,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
       },
       Ok(Ok(Finished::End)) => Command::End { stream },
       Ok(Err(Failed::Refused(refusal))) => refusal.answering(stream),
+      Ok(Err(Failed::Undecodable)) => undecodable_answer(stream),
       Ok(Err(Failed::Handler(HandlerError::Status(status)))) => {
         let (code, msg, mut detail, meta) = status.into_parts();
         if detail.is_some() && !declares_error {
@@ -589,7 +721,24 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
       Ok(Err(Failed::Handler(HandlerError::Closed))) => self.disclosure.closed(stream),
       Err(error) => self.disclosure.internal(stream, &method, &error),
     };
-    Input::Command(if cancelled { cancelled_answer(stream) } else { command })
+    Input::Command(if stop == Some(Stop::Cancelled) {
+      cancelled_answer(stream)
+    } else {
+      command
+    })
+  }
+}
+
+/// The answer to a call whose caller sent an ITEM that does not decode (§8.10): not `nx`, since the
+/// method exists, and not logged, since the peer's data is not a server failure.
+fn undecodable_answer(stream: u64) -> Command {
+  Command::Error {
+    stream,
+    code: StatusCode::InvalidArgument,
+    msg: "item does not decode".to_owned(),
+    nx: false,
+    meta: None,
+    detail: Bytes::new(),
   }
 }
 
@@ -684,6 +833,7 @@ async fn carry_out<Z: Authorizer + 'static>(
         }
       }
       Output::Cancelled { stream } => calls.cancel(stream),
+      Output::Readable { stream } => calls.readable(session, stream),
       Output::Unblocked { stream } => calls.unblocked(session, stream),
       Output::Answered { stream, answer } => calls.outgoing.answered(stream, answer, codec(session), &calls.limits),
       Output::Ended(ending) => return Step::Ended(ending),

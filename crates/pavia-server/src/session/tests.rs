@@ -34,10 +34,11 @@ use tracing::Dispatch;
 use tracing::dispatcher::DefaultGuard;
 use tracing::subscriber::NoSubscriber;
 
-use super::{Calls, Disclosure, Failed, Lane, Outgoing, Refusal, RunningCall, authenticated, run, validate_call};
+use super::{Calls, Disclosure, Failed, Lane, Outgoing, Refusal, RunningCall, Stop, authenticated, run, validate_call};
 use crate::auth::{AllowAll, AuthFailure, Authenticator, Authorizer, Permissive, Principal, RequestContext};
 use crate::methods::{
-  Finished, Handler, HandlerContext, HandlerError, ItemError, MethodEntry, MethodName, MethodRegistry, StatusError, Yielded,
+  Finished, Handler, HandlerContext, HandlerError, ItemError, MethodEntry, MethodName, MethodRegistry, Pull, StatusError,
+  Yielded,
 };
 use crate::sessions::{CallError, CallOptions, Calling, Claim, Handle, Queued, Registry};
 use crate::test_support::{EXPECT_WITHIN, confirm, floor_frame, has_ws_close, send, serve_on_loopback, upgraded};
@@ -2220,6 +2221,7 @@ async fn answers_a_refused_call_cancelled_in_the_same_message_once() {
 
 fn bare_calls(methods: &MethodRegistry<Handler>) -> Calls<'_, AllowAll> {
   let (items, item_inbox) = mpsc::channel(1);
+  let (pulls, pull_inbox) = mpsc::channel(1);
   Calls {
     methods,
     authorizer: Arc::new(AllowAll),
@@ -2238,6 +2240,9 @@ fn bare_calls(methods: &MethodRegistry<Handler>) -> Calls<'_, AllowAll> {
     items,
     item_inbox,
     parked: HashMap::new(),
+    pulls,
+    pull_inbox,
+    slots: HashMap::new(),
   }
 }
 
@@ -2280,7 +2285,7 @@ async fn cancelled_after_it_finished(outcome: Result<Finished, Failed>) -> Comma
     stream: 2,
     method: MethodName::parse("chat/done").unwrap(),
     declares_error: false,
-    cancelled: false,
+    stop: None,
   };
   calls.streams.insert(task.id(), running);
   calls.tasks.insert(2, task.clone());
@@ -2313,6 +2318,57 @@ async fn answers_cancelled_for_a_handler_that_finished_before_the_cancel() {
   let failed = Failed::Handler(HandlerError::unexpected("disk full"));
   assert!(cancelled(&cancelled_after_it_finished(Err(failed)).await));
   assert!(log.text().contains("call failed unexpectedly"), "{}", log.text());
+}
+
+async fn stopped_after_it_finished(outcome: Result<Finished, Failed>, stops: &[Stop]) -> Command {
+  let methods = MethodRegistry::new();
+  let mut calls = bare_calls(&methods);
+  let task = calls.running.spawn(async move { outcome });
+  let running = RunningCall {
+    stream: 2,
+    method: MethodName::parse("chat/upload").unwrap(),
+    declares_error: false,
+    stop: None,
+  };
+  calls.streams.insert(task.id(), running);
+  calls.tasks.insert(2, task.clone());
+  eventually(|| task.is_finished(), "the handler to finish").await;
+  for stop in stops {
+    match stop {
+      Stop::Cancelled => calls.cancel(2),
+      Stop::Undecodable => calls.pulled(&mut established_for_calls(), Pull::Undecodable(2)),
+    }
+  }
+  let joined = calls.running.join_next_with_id().await.unwrap();
+  let Input::Command(command) = calls.answered(joined, Codec::Cbor) else {
+    panic!("expected a command");
+  };
+  command
+}
+
+fn answers(command: &Command, code: StatusCode) -> bool {
+  matches!(command, Command::Error { stream: 2, code: answered, nx: false, .. } if *answered == code)
+}
+
+#[tokio::test]
+async fn answers_invalid_argument_for_an_item_that_did_not_decode_whatever_the_handler_returned() {
+  let (log, _logging) = capture_log();
+  let returned = stopped_after_it_finished(Ok(Finished::Result(Arg::Null)), &[Stop::Undecodable]).await;
+  assert!(answers(&returned, StatusCode::InvalidArgument), "{returned:?}");
+  let failed = Failed::Handler(HandlerError::unexpected("the item does not decode"));
+  let failing = stopped_after_it_finished(Err(failed), &[Stop::Undecodable]).await;
+  assert!(answers(&failing, StatusCode::InvalidArgument), "{failing:?}");
+  let flagged = stopped_after_it_finished(Err(Failed::Undecodable), &[]).await;
+  assert!(answers(&flagged, StatusCode::InvalidArgument), "{flagged:?}");
+  assert!(!log.text().contains("call failed unexpectedly"), "{}", log.text());
+}
+
+#[tokio::test]
+async fn answers_cancelled_when_the_cancel_comes_before_or_after_an_item_that_did_not_decode() {
+  for stops in [[Stop::Undecodable, Stop::Cancelled], [Stop::Cancelled, Stop::Undecodable]] {
+    let command = stopped_after_it_finished(Ok(Finished::Result(Arg::Null)), &stops).await;
+    assert!(answers(&command, StatusCode::Cancelled), "{command:?}");
+  }
 }
 
 fn notification_frame(method: &str, data: &[u8]) -> Vec<u8> {
@@ -3647,7 +3703,7 @@ fn running_feed(calls: &mut Calls<'_, AllowAll>, stream: u64, outcome: Result<Fi
     stream,
     method: MethodName::parse("chat/feed").unwrap(),
     declares_error: false,
-    cancelled: false,
+    stop: None,
   };
   calls.streams.insert(task.id(), running);
   calls.tasks.insert(stream, task);

@@ -19,7 +19,7 @@ use tokio::task::{JoinError, JoinSet};
 
 use super::{Failed, Refusal, arguments};
 use crate::auth::{Authorizer, Principal};
-use crate::methods::{Handler, HandlerContext, HandlerError, Kind, MethodName, MethodRegistry, Yields};
+use crate::methods::{Accepts, Handler, HandlerContext, HandlerError, Kind, MethodName, MethodRegistry, Yields};
 
 type Notifying = Pin<Box<dyn Future<Output = Result<(), Failed>> + Send>>;
 
@@ -80,9 +80,9 @@ impl Lane {
       if !authorizer.authorize(&principal, &method_name).await {
         return Err(Failed::Refused(Refusal::denied(&principal)));
       }
-      let yields = Yields::closed(context.codec());
+      let (yields, accepts) = (Yields::closed(context.codec()), Accepts::closed(context.codec()));
       handler
-        .run(context, yields, arguments)
+        .run(context, yields, accepts, arguments)
         .await
         .map(drop)
         .map_err(Failed::Handler)
@@ -114,7 +114,7 @@ impl Lane {
         );
       }
       Ok(Err(Failed::Handler(HandlerError::Unexpected(error)))) => unexpected(session, method, &*error),
-      Ok(Err(Failed::Handler(HandlerError::Closed))) => {}
+      Ok(Err(Failed::Handler(HandlerError::Closed) | Failed::Undecodable)) => {}
       Err(error) => unexpected(session, method, &error),
     }
     self.start_next();

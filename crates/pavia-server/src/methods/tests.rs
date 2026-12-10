@@ -10,8 +10,8 @@ use pavia_proto::stream::Shape;
 use tokio::sync::mpsc;
 
 use super::{
-  Finished, Handler, HandlerContext, HandlerError, InvalidMethodName, ItemError, Kind, MethodEntry, MethodName, MethodRegistry,
-  RegisterError, StatusError, Undeclared, Yielded, Yields,
+  AcceptError, Accepts, Finished, Handler, HandlerContext, HandlerError, InvalidMethodName, ItemError, Kind, MethodEntry,
+  MethodName, MethodRegistry, RegisterError, StatusError, Undeclared, Yielded, Yields,
 };
 use crate::sessions::{Handle, Queued};
 
@@ -258,7 +258,7 @@ async fn returns_false_and_sends_nothing_once_the_session_has_ended() {
   });
   let (yields, _) = yields(Codec::Cbor);
   assert!(matches!(
-    handler.run(context, yields, Vec::new()).await,
+    handler.run(context, yields, Accepts::closed(Codec::Cbor), Vec::new()).await,
     Ok(Finished::Result(Value::Bool(false)))
   ));
 }
@@ -417,6 +417,42 @@ fn streaming(count: u64) -> Handler {
   })
 }
 
+fn accepting() -> Handler {
+  Handler::client_stream(0, |_, mut accepts: Accepts, _| async move {
+    let mut count = 0;
+    while accepts.next().await?.is_some() {
+      count += 1;
+    }
+    Ok(Value::Unsigned(count))
+  })
+}
+
+#[test]
+fn serves_only_the_shape_of_a_client_stream_body() {
+  let handler = accepting();
+  for shape in [Shape::Unary, Shape::ServerStream, Shape::ClientStream, Shape::Bidirectional] {
+    assert_eq!(handler.serves(shape), shape == Shape::ClientStream, "{shape:?}");
+  }
+}
+
+#[tokio::test]
+async fn answers_closed_to_every_take_of_an_accepts_with_no_call() {
+  let mut accepts = Accepts::closed(Codec::Cbor);
+  for _ in 0..2 {
+    assert!(matches!(accepts.next().await, Err(AcceptError::Closed)));
+  }
+}
+
+#[tokio::test]
+async fn makes_a_handler_stop_at_closed_with_the_question_mark() {
+  assert!(matches!(HandlerError::from(AcceptError::Closed), HandlerError::Closed));
+  let (context, _) = context(Codec::Cbor);
+  let finished = accepting()
+    .run(context, Yields::closed(Codec::Cbor), Accepts::closed(Codec::Cbor), Vec::new())
+    .await;
+  assert!(matches!(finished, Err(HandlerError::Closed)));
+}
+
 #[test]
 fn serves_only_the_shape_of_its_body() {
   let unary = Handler::new(0, |_| async { Value::Null });
@@ -520,7 +556,9 @@ async fn ends_a_server_stream_with_end_after_its_items() {
     }
     streams
   });
-  let finished = streaming(3).run(context, yields, Vec::new()).await;
+  let finished = streaming(3)
+    .run(context, yields, Accepts::closed(Codec::Cbor), Vec::new())
+    .await;
   assert!(matches!(finished, Ok(Finished::End)));
   assert_eq!(answering.await.unwrap(), [2, 2, 2]);
 }
