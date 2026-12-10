@@ -1,7 +1,9 @@
 import { toHex } from "./bytes.js";
 import {
+  type BidiStreamSignature,
   type CallOptions,
   Calls,
+  type ClientStreamSignature,
   type CallSignature,
   type Delivery,
   type NotifyOptions,
@@ -19,6 +21,7 @@ import {
   ClientSession,
   type Ending,
   type SessionInput,
+  type SessionOutput,
   type SessionOptions,
   type StreamHandle,
   type StreamKind,
@@ -30,10 +33,25 @@ export const SUBPROTOCOL = "pavia.1";
 /** The longest `setTimeout` delay that does not overflow, in ms. */
 const MAX_TIMER_DELAY = 2 ** 31 - 1;
 
+/**
+ * The socket's own send buffer at which the driver writes only the frames of the first two priority
+ * classes: 1 MiB (spec 4.3, 16).
+ */
+const SEND_HIGH_WATER = 1_048_576;
+
+/**
+ * How long the driver waits before it reads the socket's `bufferedAmount` again while frames are held
+ * back, in ms: a WebSocket fires no event when its buffer drains, so the driver asks. 16 ms is one
+ * frame of a 60 Hz display.
+ */
+const BACKPRESSURE_POLL_MS = 16;
+
 /** The part of the WebSocket API the driver uses, as browsers and Node 22 provide it. */
 export interface WebSocketLike {
   binaryType: string;
   readonly protocol: string;
+  /** The bytes {@link send} queued that the socket has not yet handed to the network. */
+  readonly bufferedAmount: number;
   onopen: ((event: unknown) => void) | null;
   onmessage: ((event: { readonly data: unknown }) => void) | null;
   onclose: ((event: { readonly code: number }) => void) | null;
@@ -169,6 +187,8 @@ export class Connection extends EventTarget {
       withdraw: (stream) => session.withdraw(stream),
       flush: () => this.drain(),
       now,
+      sendWindow: (stream) => session.sendWindow(stream),
+      defer: (task) => this.defer(task),
     });
     this.inbound = new Inbound(
       {
@@ -269,6 +289,59 @@ export class Connection extends EventTarget {
   }
 
   /**
+   * Calls a bidirectional-stream method (spec 8.1, shape 3) and returns the server's items as an async
+   * iterable, while each value `items` yields goes out as an ITEM. Nothing is sent until the first
+   * `next()`, which sends CALL; from then `options.deadline` runs, and `items` is pulled once the
+   * CALL has left, as {@link clientStream} pulls it. The server's items, the iterable's failures and
+   * the refusals are those of {@link serverStream}, and the producer's those of {@link clientStream}.
+   * The server's END ends the iterable only: the call stays open, and counts toward WELCOME
+   * `max_calls`, until `items` is done and its END sent, or until a cancel (which frees the place
+   * at once), the deadline, an ERROR or the session's end. A cancel, the deadline, a failure of
+   * `items` or the session's end after the server's END still yields the items the server sent,
+   * then rejects in place of the END, but only until the iterable has handed out that END. A
+   * failure of the request half after that is reported nowhere: the iterable is already done, and
+   * `items` sees only its `return()`. Leaving a `for await` loop early sends CANCEL and stops
+   * `items`, the server's END already received or not. A request iterable that never ends keeps
+   * the call open after the server's END. As for {@link clientStream}, a value of `items` that does
+   * not encode is thrown into `items` through its `throw()`, and an iterator with no `throw()`, as
+   * an array's, ends the call with that refusal as the cause. The iterable is single use.
+   */
+  bidiStream<Y = unknown>(
+    signature: BidiStreamSignature,
+    args: readonly unknown[],
+    items: AsyncIterable<unknown> | Iterable<unknown>,
+    options?: CallOptions,
+  ): AsyncIterable<Y> {
+    return this.calls.bidiStream(signature, args, items, options) as AsyncIterable<Y>;
+  }
+
+  /**
+   * Calls a client-stream method (spec 8.1, shape 2): sends CALL at once, then each value `items`
+   * yields as an ITEM encoded as `signature.accepts`, one at a time, and END after the last. The
+   * promise resolves with the decoded RESULT, and rejects as {@link call} does; with
+   * FAILED_PRECONDITION and `nx: true` when WELCOME did not grant `streams`, so connect with
+   * `caps: ["streams"]` (spec 7.10); with INVALID_ARGUMENT and `nx: true` when `items` is neither an
+   * async iterable nor an iterable; and with CANCELLED, the producer's error as `cause`, when
+   * `items` fails or cannot be sent on. A value that does not encode, or whose ITEM is above the
+   * server's `max_frame`, is thrown into `items` through its `throw()`, as a {@link StatusError}
+   * with no `nx` (INVALID_ARGUMENT, or RESOURCE_EXHAUSTED): a generator that catches it and yields
+   * again goes on. An iterator with no `throw()`, as an array's, ends the call instead with that
+   * refusal as the cause. An ITEM past the credit the server granted waits for its CREDIT. A RESULT
+   * or an ERROR before END, an abort, the deadline and the session's end stop `items` and call its
+   * `return()`, which is not awaited.
+   */
+  clientStream<R = unknown>(
+    signature: ClientStreamSignature,
+    args: readonly unknown[],
+    items: AsyncIterable<unknown> | Iterable<unknown>,
+    options?: CallOptions,
+  ): Promise<R> {
+    const pending = this.calls.clientStream(signature, args, items, options);
+    this.drain();
+    return pending as Promise<R>;
+  }
+
+  /**
    * Sends a notification to a server method (spec 9.1): NOTIFY with the arguments encoded as
    * `signature` says. Nothing answers it, so it returns nothing. A NOTIFY a `frame` listener sends
    * leaves once the listener returns; a {@link close} before that drops it unsent (spec 9.1, at most
@@ -317,11 +390,12 @@ export class Connection extends EventTarget {
   }
 
   private drainOutputs(): void {
-    for (let output = this.session.pollOutput(); output !== undefined; output = this.session.pollOutput()) {
+    for (let output = this.polled(); output !== undefined; output = this.polled()) {
       switch (output.kind) {
         case "transmit":
           if (output.opens !== undefined) this.calls.opened(output.opens);
           this.socket.send(output.data);
+          if (output.carries !== undefined) this.calls.left(output.carries);
           break;
         case "close_transport":
           this.socket.close(output.code, output.reason);
@@ -356,6 +430,15 @@ export class Connection extends EventTarget {
           break;
       }
     }
+  }
+
+  /**
+   * The session's next output. While the socket's buffer is at or above {@link SEND_HIGH_WATER} only
+   * the frames spec 4.3 says are always written, and the outputs that are no frame to send, come out;
+   * the buffer is read before each output, since every `send` adds to it.
+   */
+  private polled(): SessionOutput | undefined {
+    return this.session.pollOutput({ backpressure: this.socket.bufferedAmount >= SEND_HIGH_WATER });
   }
 
   /**
@@ -416,6 +499,9 @@ export class Connection extends EventTarget {
   private arm(): void {
     clearTimeout(this.timer);
     const times = [this.session.pollTimeout(), this.calls.pollTimeout(), this.inbound.pollTimeout()];
+    if (this.socket.bufferedAmount >= SEND_HIGH_WATER && this.session.queuedBulk) {
+      times.push(this.now() + BACKPRESSURE_POLL_MS);
+    }
     const due = times.filter((time) => time !== undefined);
     if (due.length === 0) return;
     const at = Math.min(...due);

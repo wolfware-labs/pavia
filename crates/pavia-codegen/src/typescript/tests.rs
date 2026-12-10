@@ -234,9 +234,10 @@ fn writes_a_client_class_per_service_with_a_method_per_server_method() {
     "    await this.#connection.call(CALLS[\"chat/clear\"], [], options);",
     "  history(room: RoomId, options?: CallOptions): AsyncIterable<Message> {",
     "    return this.#connection.serverStream<Message>(SERVER_STREAMS[\"chat/history\"], [room], options);",
-    "  upload(items: AsyncIterable<Uint8Array>, options?: CallOptions): Promise<bigint> {",
-    "    return Promise.reject(new Error(\"chat/upload: streaming is not implemented until M5\"));",
+    "  async upload(items: AsyncIterable<Uint8Array>, options?: CallOptions): Promise<bigint> {",
+    "    return this.#connection.clientStream<bigint>(REQUEST_STREAMS[\"chat/upload\"], [], items, options);",
     "  relay(items: AsyncIterable<string>, options?: CallOptions): AsyncIterable<string> {",
+    "    return this.#connection.bidiStream<string>(BIDI_STREAMS[\"chat/relay\"], [], items, options);",
   ] {
     has(&code, line);
   }
@@ -263,6 +264,102 @@ fn rethrows_a_typed_error_for_a_method_with_an_error_type() {
   for absent in ["ChatClearError", "ChatHistoryError", "ChatUploadError", "ChatRelayError"] {
     assert!(!code.contains(absent), "{absent}");
   }
+}
+
+fn streaming() -> Manifest {
+  let room = || Param::new("room", reference("RoomId"));
+  let service = Service::new("chat")
+    .server_method(
+      Method::call(
+        "upload",
+        Call::client_stream(prim(Primitive::Bytes), reference("MessageId"))
+          .error(reference("SendError"))
+          .idempotent(),
+      )
+      .param(room()),
+    )
+    .server_method(Method::call(
+      "ingest",
+      Call::client_stream(prim(Primitive::Bytes), prim(Primitive::Unit)),
+    ))
+    .server_method(
+      Method::call(
+        "relay",
+        Call::bidi(prim(Primitive::String), reference("Message")).error(reference("SendError")),
+      )
+      .param(room()),
+    );
+  Manifest::new("app").service(service).types(BTreeMap::from([
+    ("RoomId".into(), Definition::Alias(prim(Primitive::String))),
+    ("MessageId".into(), Definition::Alias(prim(Primitive::Uuid))),
+    (
+      "Message".into(),
+      Definition::Struct(Struct::new(vec![Field::new("text", prim(Primitive::String))])),
+    ),
+    (
+      "SendError".into(),
+      Definition::Enum(Enum::new(vec![Variant::unit("RoomNotFound")])),
+    ),
+  ]))
+}
+
+#[test]
+fn rethrows_a_typed_error_from_a_client_stream_and_maps_the_failures_of_a_bidi_stream() {
+  let code = code(&streaming());
+  assert!(code.contains(
+    "  async upload(room: RoomId, items: AsyncIterable<Uint8Array>, options?: CallOptions): Promise<MessageId> {\n    \
+     try {\n      return await this.#connection.clientStream<MessageId>(REQUEST_STREAMS[\"chat/upload\"], [room], items, \
+     options);\n    } catch (error) {\n      if (error instanceof StatusError) throw ChatUploadError.from(error);\n      \
+     throw error;\n    }\n  }"
+  ));
+  assert!(code.contains(
+    "  relay(room: RoomId, items: AsyncIterable<string>, options?: CallOptions): AsyncIterable<Message> {\n    return \
+     mapFailures(\n      this.#connection.bidiStream<Message>(BIDI_STREAMS[\"chat/relay\"], [room], items, options),\n      \
+     (error) => ChatRelayError.from(error),\n    );\n  }"
+  ));
+  has(&code, "export class ChatUploadError extends StatusError {");
+  has(&code, "  declare readonly detail: SendError | undefined;");
+  has(&code, "export class ChatRelayError extends StatusError {");
+  assert!(!code.contains("ChatIngestError"), "{code}");
+  has(
+    &code,
+    "  async ingest(items: AsyncIterable<Uint8Array>, options?: CallOptions): Promise<void> {",
+  );
+  has(
+    &code,
+    "    await this.#connection.clientStream(REQUEST_STREAMS[\"chat/ingest\"], [], items, options);",
+  );
+}
+
+#[test]
+fn writes_the_signatures_of_client_streams_and_bidi_streams() {
+  let code = code(&streaming());
+  let table = |name: &str| {
+    let start = code.find(&format!("const {name} = {{")).unwrap_or_else(|| panic!("{name}"));
+    let end = code[start..].find("} satisfies").expect("the end of the table");
+    &code[start..start + end]
+  };
+  let uploads = table("REQUEST_STREAMS");
+  assert!(uploads.contains(
+    "  \"chat/upload\": {\n    method: \"chat/upload\",\n    params: [{\"ref\":\"RoomId\"}],\n    accepts: \"bytes\",\n    returns: \
+     {\"ref\":\"MessageId\"},\n    error: {\"ref\":\"SendError\"},\n    idempotent: true,\n    types: TYPES,\n  },"
+  ));
+  assert!(uploads.contains(
+    "  \"chat/ingest\": {\n    method: \"chat/ingest\",\n    params: [],\n    accepts: \"bytes\",\n    returns: \"unit\",\n    \
+     types: TYPES,\n  },"
+  ));
+  assert!(!uploads.contains("chat/relay"));
+  assert!(table("BIDI_STREAMS").contains(
+    "  \"chat/relay\": {\n    method: \"chat/relay\",\n    params: [{\"ref\":\"RoomId\"}],\n    accepts: \"string\",\n    \
+     yields: {\"ref\":\"Message\"},\n    error: {\"ref\":\"SendError\"},\n    types: TYPES,\n  },"
+  ));
+  assert!(code.contains("} satisfies Record<string, ClientStreamSignature>;"));
+  assert!(code.contains("} satisfies Record<string, BidiStreamSignature>;"));
+  assert!(!code.contains("SERVER_STREAMS"), "{code}");
+  assert!(code.contains(
+    "import {\n  type BidiStreamSignature,\n  type CallOptions,\n  type ClientStreamSignature,\n  type Connection,\n  \
+     mapFailures,\n  StatusError,\n  type Types,\n} from \"@pavia/client\";"
+  ));
 }
 
 #[test]
@@ -305,7 +402,20 @@ fn writes_the_signatures_of_a_module_with_only_calls_or_only_notifications() {
 }
 
 #[test]
-fn gives_an_error_class_only_to_a_unary_call_with_an_error_type() {
+fn writes_the_signatures_of_a_module_with_only_a_client_stream_or_only_a_bidi_stream() {
+  let module = |call: Call| code(&Manifest::new("app").service(Service::new("s").server_method(Method::call("m", call))));
+  let uploads = module(Call::client_stream(prim(Primitive::Bytes), prim(Primitive::U8)));
+  assert!(uploads.contains("const TYPES: Types = {};"), "{uploads}");
+  assert!(uploads.contains("const REQUEST_STREAMS = {"), "{uploads}");
+  assert!(!uploads.contains("const BIDI_STREAMS"), "{uploads}");
+  let relays = module(Call::bidi(prim(Primitive::String), prim(Primitive::U8)));
+  assert!(relays.contains("const TYPES: Types = {};"), "{relays}");
+  assert!(relays.contains("const BIDI_STREAMS = {"), "{relays}");
+  assert!(!relays.contains("const REQUEST_STREAMS"), "{relays}");
+}
+
+#[test]
+fn gives_an_error_class_to_a_call_of_any_shape_with_an_error_type() {
   let manifest = Manifest::new("app")
     .service(
       Service::new("chat")
@@ -318,10 +428,23 @@ fn gives_an_error_class_only_to_a_unary_call_with_an_error_type() {
     .types(BTreeMap::from([
       ("Failure".into(), Definition::Alias(prim(Primitive::String))),
       ("ChatTypingError".into(), Definition::Alias(prim(Primitive::U8))),
-      ("ChatUploadError".into(), Definition::Alias(prim(Primitive::U8))),
     ]));
   let code = code(&manifest);
-  assert!(!code.contains("class ChatUploadError"), "{code}");
+  assert!(code.contains("export class ChatUploadError extends StatusError {"), "{code}");
+  assert!(!code.contains("class ChatTypingError"), "{code}");
+  let taken = Manifest::new("app")
+    .service(Service::new("chat").server_method(Method::call(
+      "upload",
+      Call::client_stream(prim(Primitive::Bytes), prim(Primitive::U64)).error(reference("Failure")),
+    )))
+    .types(BTreeMap::from([
+      ("Failure".into(), Definition::Alias(prim(Primitive::String))),
+      ("ChatUploadError".into(), Definition::Alias(prim(Primitive::U8))),
+    ]));
+  match generate(&taken) {
+    Err(GenerateError::Collision { name, .. }) => assert_eq!(name, "ChatUploadError"),
+    other => panic!("expected a collision, got {other:?}"),
+  }
 }
 
 #[test]
@@ -363,8 +486,8 @@ fn imports_only_what_the_code_uses() {
     "import { type Connection, type NotifyOptions, type NotifySignature, type Types } from \"@pavia/client\";",
   );
   assert!(generate(&chat()).unwrap().contains(
-    "import {\n  type CallContext,\n  type CallOptions,\n  type CallSignature,\n  type Connection,\n  Handlers,\n  \
-     mapFailures,\n  type NotifyContext,\n  type NotifyOptions,\n  type NotifySignature,\n  type ServerStreamSignature,\n  \
+    "import {\n  type BidiStreamSignature,\n  type CallContext,\n  type CallOptions,\n  type CallSignature,\n  \
+     type ClientStreamSignature,\n  type Connection,\n  Handlers,\n  mapFailures,\n  type NotifyContext,\n  type NotifyOptions,\n  type NotifySignature,\n  type ServerStreamSignature,\n  \
      StatusError,\n  type Types,\n} from \"@pavia/client\";"
   ));
 }
@@ -433,6 +556,13 @@ fn refuses_names_typescript_reserves_or_the_generated_code_uses() {
     "CLIENT_CALLS",
     "CLIENT_NOTIFICATIONS",
     "mapFailures",
+    "REQUEST_STREAMS",
+    "BIDI_STREAMS",
+    "CLIENT_SERVER_STREAMS",
+    "CLIENT_REQUEST_STREAMS",
+    "CLIENT_BIDI_STREAMS",
+    "ClientStreamSignature",
+    "BidiStreamSignature",
   ] {
     assert_eq!(reserved(alias(name)), name);
   }
@@ -597,7 +727,7 @@ fn types_what_the_client_sends_in_the_input_form_and_what_it_receives_as_decoded
     "  async set(value: StatusInput, options?: CallOptions): Promise<Status> {",
     "  declare readonly detail: Status | undefined;",
     "  tell(value: StatusInput, options?: NotifyOptions): void {",
-    "  push(items: AsyncIterable<StatusInput>, options?: CallOptions): Promise<Status> {",
+    "  async push(items: AsyncIterable<StatusInput>, options?: CallOptions): Promise<Status> {",
     "  watch(options?: CallOptions): AsyncIterable<Status> {",
     "  ask(value: Status, context: CallContext): StatusInput | Promise<StatusInput>;",
     "    .call(CLIENT_CALLS[\"s/ask\"], (args, context) => impl.ask(args[0] as Status, context));",
@@ -655,11 +785,15 @@ fn writes_no_client_class_for_a_service_without_server_methods() {
 }
 
 #[test]
-fn reads_the_connection_in_a_streaming_stub() {
+fn passes_the_items_of_a_streaming_method_to_the_connection() {
   let call = Call::client_stream(prim(Primitive::String), prim(Primitive::String));
   let service = Service::new("s").server_method(Method::call("follow", call));
   let code = code(&Manifest::new("app").service(service));
-  has(&code, "    void [this.#connection, items, options];");
+  has(
+    &code,
+    "    return this.#connection.clientStream<string>(REQUEST_STREAMS[\"s/follow\"], [], items, options);",
+  );
+  assert!(!code.contains("not implemented"), "{code}");
 }
 
 fn generate_camel(manifest: &Manifest) -> Result<String, GenerateError> {

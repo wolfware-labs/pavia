@@ -140,10 +140,12 @@ const GLOBALS: &[&str] = &[
 ];
 
 const RUNTIME: &[&str] = &[
+  "BidiStreamSignature",
   "CallContext",
   "CallOptions",
   "CallSignature",
   "CborItem",
+  "ClientStreamSignature",
   "Connection",
   "Handlers",
   "mapFailures",
@@ -156,11 +158,16 @@ const RUNTIME: &[&str] = &[
 ];
 
 const CONSTANTS: &[&str] = &[
+  "BIDI_STREAMS",
   "CALLS",
+  "CLIENT_BIDI_STREAMS",
   "CLIENT_CALLS",
   "CLIENT_NOTIFICATIONS",
+  "CLIENT_REQUEST_STREAMS",
+  "CLIENT_SERVER_STREAMS",
   "CONTRACT",
   "NOTIFICATIONS",
+  "REQUEST_STREAMS",
   "SERVER_STREAMS",
   "TYPES",
 ];
@@ -190,6 +197,14 @@ const MEMBERS: &[&str] = &[
 const EMPTY: &str = "Record<string, never>";
 
 const LOCALS: &[&str] = &["arguments", "error", "eval", "items", "options"];
+
+/// The signature tables of the streaming calls: each table's name, the shape of the calls it holds,
+/// and the runtime type each of its signatures satisfies.
+const STREAM_TABLES: [(&str, Shape, &str); 3] = [
+  ("SERVER_STREAMS", Shape::ServerStream, "ServerStreamSignature"),
+  ("REQUEST_STREAMS", Shape::ClientStream, "ClientStreamSignature"),
+  ("BIDI_STREAMS", Shape::Bidi, "BidiStreamSignature"),
+];
 
 /// The two sides of a service (§8.8): the methods the client calls on the server, and the client
 /// methods the server calls or notifies.
@@ -443,12 +458,9 @@ fn check_members(manifest: &Manifest, names: &Names, naming: Naming) -> Result<(
   Ok(())
 }
 
-/// Whether `method` gets an error class: a unary or server-stream call with an error type. The
-/// other streaming shapes get theirs with their proxies.
+/// Whether `method` gets an error class: a call of any shape with an error type.
 fn has_error_class(method: &Method) -> bool {
-  method
-    .as_call()
-    .is_some_and(|call| matches!(call.shape(), Shape::Unary | Shape::ServerStream) && call.error_type().is_some())
+  method.as_call().is_some_and(|call| call.error_type().is_some())
 }
 
 /// The method's path (§8.1): `chat/send`.
@@ -564,16 +576,19 @@ struct Tables {
   calls: bool,
   notifications: bool,
   server_streams: bool,
+  request_streams: bool,
+  bidi_streams: bool,
 }
 
 impl Tables {
   const fn any(self) -> bool {
-    self.calls || self.notifications || self.server_streams
+    self.calls || self.notifications || self.server_streams || self.request_streams || self.bidi_streams
   }
 }
 
-/// The parts of a proxy method's call: its parameter list, its signature's key and its arguments.
+/// The parts of a proxy method's call: its name, its parameter list, its signature's key and its arguments.
 struct Invocation<'a> {
+  name: &'a str,
   params: &'a str,
   key: &'a str,
   args: &'a str,
@@ -692,6 +707,8 @@ impl<'f, 'm> Writer<'f, 'm> {
       calls: !self.calls(Side::Server, Shape::Unary).is_empty() || !self.calls(Side::Client, Shape::Unary).is_empty(),
       notifications: !self.notifications(Side::Server).is_empty() || !self.notifications(Side::Client).is_empty(),
       server_streams: !self.calls(Side::Server, Shape::ServerStream).is_empty(),
+      request_streams: !self.calls(Side::Server, Shape::ClientStream).is_empty(),
+      bidi_streams: !self.calls(Side::Server, Shape::Bidi).is_empty(),
     }
   }
 
@@ -704,16 +721,20 @@ impl<'f, 'm> Writer<'f, 'm> {
       .flat_map(Service::server_methods)
       .any(|method| method.as_call().is_some());
     let errors = services.iter().flat_map(Service::server_methods).any(has_error_class);
-    let mapped = self
-      .calls(Side::Server, Shape::ServerStream)
-      .iter()
-      .any(|(_, _, call)| call.error_type().is_some());
+    let mapped = [Shape::ServerStream, Shape::Bidi].into_iter().any(|shape| {
+      self
+        .calls(Side::Server, shape)
+        .iter()
+        .any(|(_, _, call)| call.error_type().is_some())
+    });
     let tables = self.tables();
     let used = [
+      ("type BidiStreamSignature", tables.bidi_streams),
       ("type CallContext", !self.calls(Side::Client, Shape::Unary).is_empty()),
       ("type CallOptions", calls),
       ("type CallSignature", tables.calls),
       ("type CborItem", self.writes_any.get()),
+      ("type ClientStreamSignature", tables.request_streams),
       ("type Connection", services.iter().any(has_client_class)),
       ("Handlers", services.iter().any(has_registration)),
       ("mapFailures", mapped),
@@ -885,24 +906,34 @@ impl<'f, 'm> Writer<'f, 'm> {
     self.notify_table("NOTIFICATIONS", Side::Server);
     self.call_table("CLIENT_CALLS", Side::Client);
     self.notify_table("CLIENT_NOTIFICATIONS", Side::Client);
-    self.server_stream_table();
+    for (name, shape, signature) in STREAM_TABLES {
+      self.stream_table(name, Side::Server, shape, signature);
+    }
   }
 
-  /// The table `SERVER_STREAMS` of the signatures of the server's server-stream calls, unless it
-  /// has none.
-  fn server_stream_table(&mut self) {
-    let streams = self.calls(Side::Server, Shape::ServerStream);
-    if streams.is_empty() {
+  /// The table `name` of the signatures of the calls of `side` with the streaming `shape`, each a
+  /// `signature`, unless it has none. Beside the parameters, a signature holds the types its shape
+  /// streams or returns.
+  fn stream_table(&mut self, name: &str, side: Side, shape: Shape, signature: &str) {
+    let calls = self.calls(side, shape);
+    if calls.is_empty() {
       return;
     }
-    self.out.push_str("\nconst SERVER_STREAMS = {\n");
-    for (service, method, call) in streams {
-      let yields = call.yields().expect("a server-stream call yields");
+    emit!(self.out, "\nconst {name} = {{");
+    for (service, method, call) in calls {
       self.signature_start(service, method);
-      emit!(self.out, "    yields: {},", self.json(yields.to_json()));
+      for (field, ty) in [
+        ("accepts", call.accepts()),
+        ("returns", call.returns()),
+        ("yields", call.yields()),
+      ] {
+        if let Some(ty) = ty {
+          emit!(self.out, "    {field}: {},", self.json(ty.to_json()));
+        }
+      }
       self.signature_end(call);
     }
-    self.out.push_str("} satisfies Record<string, ServerStreamSignature>;\n");
+    emit!(self.out, "}} satisfies Record<string, {signature}>;");
   }
 
   /// The end of a call's signature: its error type and idempotent flag when it has them.
@@ -1023,59 +1054,72 @@ impl<'f, 'm> Writer<'f, 'm> {
     }
     params.push("options?: CallOptions".to_owned());
     let params = params.join(", ");
-    let stub = quoted(&format!("{path}: streaming is not implemented until M5"));
-    let mut used = vec!["this.#connection"];
-    used.extend(locals.iter().map(String::as_str));
-    if call.accepts().is_some() {
-      used.push("items");
-    }
-    used.push("options");
-    let used = used.join(", ");
     let invocation = Invocation {
+      name: &name,
       params: &params,
       key: &key,
       args: &args,
     };
-    match (call.shape(), call.returns()) {
-      (Shape::Unary, Some(returns)) => self.unary_proxy(service, method, &name, call, returns, &invocation)?,
-      (Shape::ServerStream, _) => self.server_stream_proxy(service, method, &name, call, &invocation)?,
-      (_, Some(returns)) => emit!(
-        self.out,
-        "  {name}({params}): Promise<{}> {{\n    void [{used}];\n    return Promise.reject(new Error({stub}));\n  }}",
-        self.result(returns, false)?
-      ),
-      (_, None) => {
-        let yields = self.ty(call.yields().expect("a call without a result type yields"), false)?;
-        emit!(
-          self.out,
-          "  {name}({params}): AsyncIterable<{yields}> {{\n    void [{used}];\n    throw new Error({stub});\n  }}"
-        );
-      }
+    match call.shape() {
+      Shape::Unary => self.unary_proxy(service, method, call, &invocation)?,
+      Shape::ClientStream => self.client_stream_proxy(service, method, call, &invocation)?,
+      Shape::ServerStream => self.server_stream_proxy(service, method, call, &invocation)?,
+      Shape::Bidi => self.bidi_proxy(service, method, call, &invocation)?,
     }
     Ok(())
   }
 
-  /// A server-stream proxy: the connection's lazy stream, or, for a method with an error type, the
-  /// stream through `mapFailures`, which rethrows each failure as the method's error class and
-  /// passes `return()` and `throw()` straight to the call. The wrapped form never fits on one line
-  /// within [`WIDTH`], so it is always broken.
+  /// A server-stream proxy: the connection's lazy stream of the items the callee sends.
   fn server_stream_proxy(
     &mut self,
     service: &Service,
     method: &Method,
-    name: &str,
     call: &Call,
     invocation: &Invocation<'_>,
   ) -> Result<(), GenerateError> {
-    let Invocation { params, key, args } = invocation;
+    let Invocation { key, args, .. } = invocation;
     let yields = self.ty(call.yields().expect("a server-stream call yields"), false)?;
     let stream = format!("this.#connection.serverStream<{yields}>(SERVER_STREAMS[{key}], [{args}], options)");
+    self.iterable_proxy(service, method, call, invocation, &yields, &stream);
+    Ok(())
+  }
+
+  /// A bidirectional-stream proxy: the connection's lazy stream of the items the callee sends, fed
+  /// the caller's `items`.
+  fn bidi_proxy(
+    &mut self,
+    service: &Service,
+    method: &Method,
+    call: &Call,
+    invocation: &Invocation<'_>,
+  ) -> Result<(), GenerateError> {
+    let Invocation { key, args, .. } = invocation;
+    let yields = self.ty(call.yields().expect("a bidi call yields"), false)?;
+    let stream = format!("this.#connection.bidiStream<{yields}>(BIDI_STREAMS[{key}], [{args}], items, options)");
+    self.iterable_proxy(service, method, call, invocation, &yields, &stream);
+    Ok(())
+  }
+
+  /// A proxy that returns the `stream` of `yields` items: as it is, or, for a method with an error
+  /// type, through `mapFailures`, which rethrows each failure as the method's error class and
+  /// passes `return()` and `throw()` straight to the call. The wrapped form never fits on one line
+  /// within [`WIDTH`], so it is always broken.
+  fn iterable_proxy(
+    &mut self,
+    service: &Service,
+    method: &Method,
+    call: &Call,
+    invocation: &Invocation<'_>,
+    yields: &str,
+    stream: &str,
+  ) {
+    let Invocation { name, params, .. } = invocation;
     if call.error_type().is_none() {
       emit!(
         self.out,
         "  {name}({params}): AsyncIterable<{yields}> {{\n    return {stream};\n  }}"
       );
-      return Ok(());
+      return;
     }
     let class = error_class(service, method);
     emit!(
@@ -1083,27 +1127,58 @@ impl<'f, 'm> Writer<'f, 'm> {
       "  {name}({params}): AsyncIterable<{yields}> {{\n    return mapFailures(\n      {stream},\n      (error) => \
        {class}.from(error),\n    );\n  }}"
     );
-    Ok(())
   }
 
   fn unary_proxy(
     &mut self,
     service: &Service,
     method: &Method,
-    name: &str,
     call: &Call,
-    returns: &Type,
     invocation: &Invocation<'_>,
   ) -> Result<(), GenerateError> {
-    let Invocation { params, key, args } = invocation;
+    let Invocation { key, args, .. } = invocation;
+    let returns = call.returns().expect("a unary call has a result type");
+    self.promise_proxy(service, method, call, invocation, returns, |generic| {
+      format!("this.#connection.call{generic}(CALLS[{key}], [{args}], options)")
+    })
+  }
+
+  /// A client-stream proxy: the connection's call that sends the caller's `items` and settles with
+  /// the result.
+  fn client_stream_proxy(
+    &mut self,
+    service: &Service,
+    method: &Method,
+    call: &Call,
+    invocation: &Invocation<'_>,
+  ) -> Result<(), GenerateError> {
+    let Invocation { key, args, .. } = invocation;
+    let returns = call.returns().expect("a client-stream call has a result type");
+    self.promise_proxy(service, method, call, invocation, returns, |generic| {
+      format!("this.#connection.clientStream{generic}(REQUEST_STREAMS[{key}], [{args}], items, options)")
+    })
+  }
+
+  /// A proxy that returns a promise of the result of the connection call `start` writes, given the
+  /// call's generic argument: none for a call that returns `unit`. A method with an error type
+  /// rethrows a failure as the method's error class.
+  fn promise_proxy(
+    &mut self,
+    service: &Service,
+    method: &Method,
+    call: &Call,
+    invocation: &Invocation<'_>,
+    returns: &Type,
+    start: impl Fn(&str) -> String,
+  ) -> Result<(), GenerateError> {
+    let Invocation { name, params, .. } = invocation;
     let result = self.result(returns, false)?;
-    let unit = self.is_unit(returns);
-    let invoke = if unit {
-      format!("await this.#connection.call(CALLS[{key}], [{args}], options);")
+    let invoke = if self.is_unit(returns) {
+      format!("await {};", start(""))
     } else if call.error_type().is_some() {
-      format!("return await this.#connection.call<{result}>(CALLS[{key}], [{args}], options);")
+      format!("return await {};", start(&format!("<{result}>")))
     } else {
-      format!("return this.#connection.call<{result}>(CALLS[{key}], [{args}], options);")
+      format!("return {};", start(&format!("<{result}>")))
     };
     emit!(self.out, "  async {name}({params}): Promise<{result}> {{");
     if call.error_type().is_some() {

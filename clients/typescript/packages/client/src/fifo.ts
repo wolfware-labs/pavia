@@ -29,6 +29,14 @@ export class Fifo<T> {
     return item;
   }
 
+  /** Whether any waiting item satisfies `test`. */
+  some(test: (item: T) => boolean): boolean {
+    for (let index = this.head; index < this.items.length; index++) {
+      if (test(this.items[index] as T)) return true;
+    }
+    return false;
+  }
+
   /** Keeps only the waiting items `keep` returns true for, in their order. */
   retain(keep: (item: T) => boolean): void {
     let kept = 0;

@@ -52,12 +52,22 @@
  * window returns to 65536; it checks after the run that all 10000 CREDITs were handed on, the
  * window is back and the session is open.
  *
+ * `session/send/ordered` opens 1000 client-stream calls, polls their CALLs out, then queues an ITEM
+ * and an END on each and polls them out, so the END of each stream waits behind its ITEM in the
+ * stream's order (spec 8.9); it checks after the run that every stream's ITEM left before its END.
+ * `session/send/cancel-dropped` queues the same ITEM and END, then a CANCEL on each stream, which
+ * drops both (spec 6.3): it checks after the run that one frame per stream left, each a CANCEL.
+ * `session/poll/backpressure` queues 1000 each of ITEM, NOTIFY and CALL and a CANCEL on 1000 other
+ * streams, and polls with `backpressure`, so only the CANCELs (class 2) come out; it checks after the
+ * run that each stream's CANCEL left, that the other 3000 frames wait (`queuedBulk`) and that a
+ * poll without `backpressure` then hands out all of them.
+ *
  * They run from source under Vite's module runner, so the timings include its export getters (see
  * `data.bench.ts`). Use them to compare one branch with another on the same machine.
  */
 import { test } from "vitest";
 import { ClientSession, EncodeError, type Frame, type StreamHandle } from "../src/index.js";
-import { concat, message, welcome } from "../test/support.js";
+import { concat, framesOnStreams, message, welcome } from "../test/support.js";
 
 const WELCOME = message(welcome({ hb: 600_000n, idle: 6_000_000n }));
 const SERVER_CALLS_WELCOME = message(welcome({ caps: ["server-calls"], hb: 600_000n, idle: 6_000_000n }));
@@ -382,4 +392,89 @@ test("session/receive/credit", async ({ bench }) => {
   if (frames !== CREDITS.length || left !== SEND_WINDOW || uploader.ended) {
     throw new Error(`${frames} CREDITs handed on, window ${left}, ended ${uploader.ended}`);
   }
+});
+
+const END: Frame = { type: "END" };
+const CANCEL: Frame = { type: "CANCEL" };
+
+function transmitted(from: ClientSession, backpressure = false): Uint8Array[] {
+  const out: Uint8Array[] = [];
+  const options = { backpressure };
+  for (let output = from.pollOutput(options); output !== undefined; output = from.pollOutput(options)) {
+    if (output.kind === "transmit") out.push(output.data);
+  }
+  return out;
+}
+
+function uploads(from: ClientSession, count: number): StreamHandle[] {
+  const streams = Array.from({ length: count }, () => from.open(UPLOAD, 1));
+  while (from.pollOutput() !== undefined);
+  return streams;
+}
+
+test("session/send/ordered", async ({ bench }) => {
+  let out: Uint8Array[] = [];
+  await bench("session/send/ordered", () => {
+    const sending = established();
+    for (const stream of uploads(sending, OPENED)) {
+      sending.send(stream, ITEM, 1);
+      sending.send(stream, END, 1);
+    }
+    out = transmitted(sending);
+  }).run();
+  const seen = new Map<number, string[]>();
+  for (const data of out) {
+    for (const { stream, frame } of framesOnStreams(data)) seen.set(stream, [...(seen.get(stream) ?? []), frame.type]);
+  }
+  const ordered = [...seen.values()].filter((types) => types.join() === "ITEM,END");
+  if (seen.size !== OPENED || ordered.length !== OPENED) {
+    throw new Error(`${ordered.length} of ${seen.size} streams sent ITEM then END, not ${OPENED}`);
+  }
+});
+
+test("session/send/cancel-dropped", async ({ bench }) => {
+  let out: Uint8Array[] = [];
+  await bench("session/send/cancel-dropped", () => {
+    const sending = established();
+    for (const stream of uploads(sending, OPENED)) {
+      sending.send(stream, ITEM, 1);
+      sending.send(stream, END, 1);
+      sending.send(stream, CANCEL, 1);
+    }
+    out = transmitted(sending);
+  }).run();
+  const frames = out.flatMap((data) => framesOnStreams(data));
+  const streams = new Set(frames.map(({ stream }) => stream));
+  if (frames.length !== OPENED || streams.size !== OPENED || frames.some(({ frame }) => frame.type !== "CANCEL")) {
+    throw new Error(`${frames.length} frames on ${streams.size} streams left, not ${OPENED} CANCELs`);
+  }
+});
+
+test("session/poll/backpressure", async ({ bench }) => {
+  let urgent: Uint8Array[] = [];
+  let waiting = false;
+  const queue = (): ClientSession => {
+    const holding = established();
+    const [sending, cancelling] = [uploads(holding, OPENED), uploads(holding, OPENED)];
+    for (const [index, stream] of sending.entries()) {
+      holding.send(stream, ITEM, 1);
+      holding.send(0, NOTIFY, 1);
+      holding.open(CALL, 1);
+      holding.send(cancelling[index] as StreamHandle, CANCEL, 1);
+    }
+    return holding;
+  };
+  await bench("session/poll/backpressure", () => {
+    const holding = queue();
+    urgent = transmitted(holding, true);
+    waiting = holding.queuedBulk;
+  }).run();
+  const held = queue();
+  const first = transmitted(held, true);
+  const rest = transmitted(held);
+  const cancels = first.flatMap((data) => framesOnStreams(data)).filter(({ frame }) => frame.type === "CANCEL");
+  if (urgent.length !== OPENED || first.length !== OPENED || cancels.length !== OPENED || !waiting) {
+    throw new Error(`${urgent.length} frames under backpressure, ${cancels.length} CANCELs, waiting ${waiting}`);
+  }
+  if (rest.length !== 3 * OPENED) throw new Error(`${rest.length} frames waited, not ${3 * OPENED}`);
 });

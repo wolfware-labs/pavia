@@ -30,7 +30,8 @@
           "params": [],
           "shape": "client_stream",
           "accepts": { "ref": "Status" },
-          "returns": { "ref": "Status" }
+          "returns": { "ref": "Status" },
+          "error": { "ref": "Status" }
         },
         {
           "kind": "call",
@@ -46,7 +47,8 @@
           "params": [],
           "shape": "bidi",
           "accepts": { "ref": "Shapes" },
-          "yields": { "ref": "Shapes" }
+          "yields": { "ref": "Shapes" },
+          "error": { "ref": "Status" }
         },
         {
           "kind": "call",

@@ -1,11 +1,13 @@
 import { decode, encode, same } from "@pavia/vectors/cbor";
 import { type Diag, hexToBytes, parse, patternCount, refs } from "@pavia/vectors/diag";
-import { strayCredits, straySends } from "@pavia/vectors/scripts";
+import { sendProblems } from "@pavia/vectors/scripts";
 import { vi } from "vitest";
 import {
+  type BidiStreamSignature,
   type CallOptions,
   type CallSignature,
   CloseCode,
+  type ClientStreamSignature,
   type Codec,
   type Connection,
   type ConnectOptions,
@@ -25,9 +27,13 @@ import {
 } from "../src/index.js";
 import { arrayBufferOf, files, type Json, value } from "./support.js";
 
-const { HELLO, PING, PONG, CLOSE, CALL, CANCEL, CREDIT, END, ERROR } = FrameType;
+const { HELLO, PING, PONG, CLOSE, CALL, ITEM, CANCEL, CREDIT, END, ERROR } = FrameType;
 const HEARTBEATS = new Set<number>([PING, PONG]);
 const SEND_WITHIN = 5000;
+const CONCRETE_SENDS = new Map<number, string>([
+  [CALL, "a CALL send"],
+  [ITEM, "an ITEM send"],
+]);
 const ABNORMAL_CLOSURE = 1006;
 const ENDED = "the transport is already closed";
 
@@ -69,6 +75,8 @@ export interface Run {
   readonly calls: ReadonlyMap<number, Promise<CallOutcome>>;
   /** What the case's handlers did, in order. */
   readonly handled: readonly HandlerEvent[];
+  /** The iterable each client or bidi stream call was given, by its stream. */
+  readonly feeds: ReadonlyMap<number, { readonly returned: boolean }>;
 }
 
 interface Started {
@@ -77,6 +85,48 @@ interface Started {
   readonly deadline: boolean;
   /** A server stream's loop, between the items it takes. */
   readonly gate?: Gate | undefined;
+  /** The iterable a client or bidi stream call sends its items from. */
+  readonly feed?: Feed | undefined;
+}
+
+/**
+ * The iterable a client or bidi stream call is given: the data of each ITEM send the script holds for
+ * the stream, in order, then the end of the iteration when the script sends END, else it stays open. It
+ * records whether the client called `return()`, which a client does when it stops pulling early.
+ */
+class Feed implements AsyncIterableIterator<unknown> {
+  returned = false;
+  private taken = 0;
+
+  constructor(
+    private readonly items: readonly unknown[],
+    private readonly ends: boolean,
+  ) {}
+
+  [Symbol.asyncIterator](): this {
+    return this;
+  }
+
+  next(): Promise<IteratorResult<unknown>> {
+    const item = this.items[this.taken];
+    if (this.taken < this.items.length) {
+      this.taken += 1;
+      return Promise.resolve({ done: false, value: item });
+    }
+    if (this.ends) return Promise.resolve({ done: true, value: undefined });
+    return new Promise(() => {});
+  }
+
+  return(): Promise<IteratorResult<unknown>> {
+    this.returned = true;
+    return Promise.resolve({ done: true, value: undefined });
+  }
+}
+
+/** What a CALL send of shape 2 or 3 passes as its iterable, read from the script's later steps. */
+interface Items {
+  readonly values: readonly unknown[];
+  readonly ends: boolean;
 }
 
 /**
@@ -115,6 +165,7 @@ interface Script {
   readonly server: ScriptServer;
   readonly connection: () => Connection | undefined;
   readonly calls: Map<number, Started>;
+  readonly items: ReadonlyMap<FrameSpec, Items>;
 }
 
 /** Hooks a test passes to {@link runClientScript}. */
@@ -155,7 +206,7 @@ export async function runClientScript(c: Json, hooks: RunHooks = {}): Promise<Ru
   if (hello?.verb !== "send" || hello.frame.type !== HELLO) {
     throw new Error(`${id}: the first step is not a send of HELLO`);
   }
-  refuseUnansweredSends(c["steps"] as Json[], id);
+  refuseStraySends(c["steps"] as Json[], id);
   const handled: HandlerEvent[] = [];
   const handlers = handlersOf(c["handlers"] as Json | undefined, handled, id);
   const server = new ScriptServer();
@@ -186,7 +237,7 @@ export async function runClientScript(c: Json, hooks: RunHooks = {}): Promise<Ru
   server.socket().open(SUBPROTOCOL);
   await settle();
   let explained = false;
-  const script: Script = { server, connection: () => connection, calls };
+  const script: Script = { server, connection: () => connection, calls, items: itemsOf(steps, id) };
   for (const [index, step] of steps.entries()) {
     const where = `${id}: step ${index + 1} (${step.verb})`;
     const problem = await play(step, script);
@@ -197,21 +248,47 @@ export async function runClientScript(c: Json, hooks: RunHooks = {}): Promise<Ru
     throw new Error(`${id}: connect() failed and no step expects it: ${failure.message}`);
   }
   const outcomes = new Map([...calls].map(([stream, started]) => [stream, started.outcome]));
-  return { connection, warnings, calls: outcomes, handled };
+  const feeds = new Map(
+    [...calls].flatMap(([stream, { feed }]) => (feed === undefined ? [] : [[stream, feed] as const])),
+  );
+  return { connection, warnings, calls: outcomes, handled, feeds };
 }
 
-/** Throws at the first `send` of the script that {@link straySends} or {@link strayCredits} refuses. */
-function refuseUnansweredSends(steps: readonly Json[], id: string): void {
-  const streamOf = (index: number) => String((Object.values(steps[index] as Json)[0] as Json)["stream"]);
-  const [stray] = straySends(steps);
-  if (stray !== undefined) {
-    const stream = streamOf(stray);
-    throw new Error(`${id}: step ${stray + 1}: a send on server stream ${stream} answers a CALL expected before it`);
-  }
-  const [credit] = strayCredits(steps);
-  if (credit === undefined) return;
-  const stream = streamOf(credit);
-  throw new Error(`${id}: step ${credit + 1}: a CREDIT send follows a server-stream CALL send on stream ${stream}`);
+/**
+ * For each CALL send of shape 2 or 3, the data of the ITEM sends on its stream after it, once for each
+ * repeat of the send, and whether an END
+ * send on that stream follows, up to the next `close_transport`.
+ */
+function itemsOf(steps: readonly Step[], id: string): Map<FrameSpec, Items> {
+  const found = new Map<FrameSpec, Items>();
+  steps.forEach((step, index) => {
+    if (step.verb !== "send" || step.frame.type !== CALL) return;
+    const shape = entry(step.frame.header, Key.SHAPE);
+    if (shape?.kind !== "uint" || (shape.value !== 2n && shape.value !== 3n)) return;
+    const values: unknown[] = [];
+    let ends = false;
+    for (const [at, later] of steps.entries()) {
+      if (at <= index) continue;
+      if (later.verb === "close_transport") break;
+      if (later.verb !== "send" || later.frame.stream !== step.frame.stream) continue;
+      if (later.frame.type === END) {
+        ends = true;
+        break;
+      }
+      if (later.frame.type !== ITEM) continue;
+      const data = argumentsOf(later.frame.data, later.frame.codec);
+      if (data === undefined) throw new Error(`${id}: step ${at + 1}: an ITEM send needs concrete data`);
+      for (let n = 0; n < later.repeat; n++) values.push(value(data));
+    }
+    found.set(step.frame, { values, ends });
+  });
+  return found;
+}
+
+/** Throws at the first `send` of the script that {@link sendProblems} refuses. */
+function refuseStraySends(steps: readonly Json[], id: string): void {
+  const [first] = sendProblems(steps);
+  if (first !== undefined) throw new Error(`${id}: step ${first.step + 1}: ${first.problem}`);
 }
 
 type ScriptOptions = "discloseInternalErrors" | "maxPendingNotifications" | "maxPendingNotifyBytes";
@@ -382,7 +459,14 @@ function askToCall(frame: FrameSpec, script: Script): Problem {
   const request = callRequest(frame);
   if (typeof request === "string") return request;
   if (request.shape === 1n) return askToStream(frame.stream, request, connection, script);
-  if (request.shape !== 0n) return `shape ${request.shape}: the runner drives CALL sends of shapes 0 and 1`;
+  const items = script.items.get(frame);
+  if (items !== undefined) {
+    const feed = new Feed(items.values, items.ends);
+    return request.shape === 3n
+      ? askToStream(frame.stream, request, connection, script, feed)
+      : askToUpload(frame.stream, request, connection, script, feed);
+  }
+  if (request.shape !== 0n) return `shape ${request.shape}: the runner drives CALL sends of shapes 0 to 3`;
   const signature: CallSignature = {
     method: request.method,
     params: request.params,
@@ -405,23 +489,44 @@ function askToCall(frame: FrameSpec, script: Script): Problem {
 /**
  * Calls a server-stream method in a `for await` loop, which takes the first item at once and waits
  * at a {@link Gate} after each one: a later CREDIT send lets it take the next, a CANCEL send makes it
- * leave with `break`.
+ * leave with `break`. With a `feed` it calls a bidirectional-stream method the same way, sending the
+ * feed's items.
  */
-function askToStream(stream: number, request: CallRequest, connection: Connection, script: Script): Problem {
-  const signature: ServerStreamSignature = {
-    method: request.method,
-    params: request.params,
-    yields: "any",
-    error: "any",
-    types: {},
-  };
+function askToStream(
+  stream: number,
+  request: CallRequest,
+  connection: Connection,
+  script: Script,
+  feed?: Feed,
+): Problem {
   const abort = new AbortController();
   const gate = new Gate();
   let trailers: unknown;
   const items: unknown[] = [];
   const options = { ...callOptions(request, abort), onTrailers: (received: unknown) => (trailers = received) };
+  const received = (): AsyncIterable<unknown> => {
+    if (feed === undefined) {
+      const signature: ServerStreamSignature = {
+        method: request.method,
+        params: request.params,
+        yields: "any",
+        error: "any",
+        types: {},
+      };
+      return connection.serverStream(signature, request.args, options);
+    }
+    const signature: BidiStreamSignature = {
+      method: request.method,
+      params: request.params,
+      accepts: "any",
+      yields: "any",
+      error: "any",
+      types: {},
+    };
+    return connection.bidiStream(signature, request.args, feed, options);
+  };
   const outcome = (async () => {
-    for await (const item of connection.serverStream(signature, request.args, options)) {
+    for await (const item of received()) {
       items.push(item);
       if (!(await gate.wait())) break;
     }
@@ -430,7 +535,34 @@ function askToStream(stream: number, request: CallRequest, connection: Connectio
     (taken): CallOutcome => ({ ok: true, value: taken, trailers }),
     (error: unknown): CallOutcome => ({ ok: false, error }),
   );
-  script.calls.set(stream, { outcome, abort, deadline: request.deadline !== undefined, gate });
+  script.calls.set(stream, { outcome, abort, deadline: request.deadline !== undefined, gate, feed });
+  return undefined;
+}
+
+/** Calls a client-stream method with the `feed` as its items, which resolves with the RESULT. */
+function askToUpload(
+  stream: number,
+  request: CallRequest,
+  connection: Connection,
+  script: Script,
+  feed: Feed,
+): Problem {
+  const signature: ClientStreamSignature = {
+    method: request.method,
+    params: request.params,
+    accepts: "any",
+    returns: "any",
+    error: "any",
+    types: {},
+  };
+  const abort = new AbortController();
+  let trailers: unknown;
+  const options = { ...callOptions(request, abort), onTrailers: (received: unknown) => (trailers = received) };
+  const outcome = connection.clientStream(signature, request.args, feed, options).then(
+    (result): CallOutcome => ({ ok: true, value: result, trailers }),
+    (error: unknown): CallOutcome => ({ ok: false, error }),
+  );
+  script.calls.set(stream, { outcome, abort, deadline: request.deadline !== undefined, feed });
   return undefined;
 }
 
@@ -613,7 +745,7 @@ function parseStep(step: Json, codec: string, where: string): Step {
 
 function parseFrame(body: Json, caseCodec: string, where: string, patterns: boolean): FrameSpec {
   if (body["capture"] !== undefined) throw new Error(`${where}: a client script captures nothing`);
-  const concrete = patterns ? (body["type"] === CALL ? "a CALL send" : undefined) : "an expect";
+  const concrete = patterns ? CONCRETE_SENDS.get(body["type"] as number) : "an expect";
   const diag = (text: string): Diag => {
     const d = parse(text);
     if (concrete !== undefined && patternCount(d) !== 0) {
@@ -670,6 +802,7 @@ class ScriptServer {
 class ScriptSocket implements WebSocketLike {
   binaryType = "blob";
   protocol = "";
+  bufferedAmount = 0;
   onopen: ((event: unknown) => void) | null = null;
   onmessage: ((event: { readonly data: unknown }) => void) | null = null;
   onclose: ((event: { readonly code: number }) => void) | null = null;

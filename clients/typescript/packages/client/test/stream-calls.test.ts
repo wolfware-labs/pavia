@@ -3,18 +3,16 @@ import { Calls } from "../src/calls.js";
 import {
   type CallOptions,
   type Connection,
-  type ContractType,
   encodeData,
   type Frame,
   type ServerStreamSignature,
   StatusCode,
   StatusError,
 } from "../src/index.js";
+import { data, END, error, item, iterate, TYPES } from "./call-frames.js";
 import { establishedQuietly, establishedStreaming, FakeSocket } from "./fake-socket.js";
 import { _2faClient, type HolderInput } from "./generated/corpus.js";
 import { failure, listening, welcome } from "./support.js";
-
-const TYPES = { Problem: { struct: { fields: [{ name: "reason", type: "string" as const }] } } };
 
 const COUNT: ServerStreamSignature = {
   method: "peer/count",
@@ -24,27 +22,9 @@ const COUNT: ServerStreamSignature = {
   types: TYPES,
 };
 
-function data(type: ContractType, value: unknown): Uint8Array {
-  return encodeData(type, TYPES, value, "cbor");
-}
-
-function item(value: unknown, type: ContractType = "u32"): Frame {
-  return { type: "ITEM", data: data(type, value) };
-}
-
-function error(code: StatusCode, fields: Partial<Extract<Frame, { type: "ERROR" }>> = {}): Frame {
-  return { type: "ERROR", code: BigInt(code), msg: "no", data: new Uint8Array(), ...fields };
-}
-
-const END: Frame = { type: "END" };
-
 function streamFrames(ws: FakeSocket): { stream: number; frame: Frame }[] {
   const types = new Set(["CALL", "CANCEL", "CREDIT"]);
   return ws.sentOn.filter(({ frame }) => types.has(frame.type));
-}
-
-function iterate<T>(iterable: AsyncIterable<T>): AsyncIterator<T> {
-  return iterable[Symbol.asyncIterator]();
 }
 
 beforeEach(() => {
@@ -403,6 +383,8 @@ describe("serverStream", () => {
     const next = items.next();
     ws.receive({ type: "END", meta: new Map([["x-n", "3"]]) }, 2);
     await expect(next).rejects.toBe(thrown);
+    expect(streamFrames(ws).map(({ frame }) => frame.type)).toEqual(["CALL"]);
+    expect(connection.closedWith).toBeUndefined();
   });
 
   it("rejects open streams UNAVAILABLE when the session ends, and later first pulls with nx", async () => {
@@ -670,6 +652,8 @@ describe("server streams in the call table", () => {
       withdraw: () => false,
       flush: () => void flushed++,
       now: () => 0,
+      sendWindow: () => undefined,
+      defer: (task) => task(),
     });
     return { calls, handle, sent, flushed: () => flushed };
   }

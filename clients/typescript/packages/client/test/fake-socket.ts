@@ -7,6 +7,7 @@ export class FakeSocket implements WebSocketLike {
   static count = 0;
   binaryType = "blob";
   protocol = "";
+  bufferedAmount = 0;
   onopen: ((event: unknown) => void) | null = null;
   onmessage: ((event: { readonly data: unknown }) => void) | null = null;
   onclose: ((event: { readonly code: number }) => void) | null = null;

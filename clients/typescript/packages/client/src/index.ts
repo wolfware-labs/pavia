@@ -1,7 +1,9 @@
 export { ByteWriter } from "./bytes.js";
 export {
+  type BidiStreamSignature,
   type CallOptions,
   type CallSignature,
+  type ClientStreamSignature,
   type MetaInput,
   type NotifyOptions,
   type NotifySignature,
@@ -85,6 +87,7 @@ export {
   DEFAULT_MAX_FRAME,
   DEFAULT_WINDOW,
   type Ending,
+  type PollOptions,
   type SessionInput,
   type SessionOptions,
   type SessionOutput,

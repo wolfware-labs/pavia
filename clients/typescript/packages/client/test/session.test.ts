@@ -1220,11 +1220,14 @@ describe("client session", () => {
   it("sends each frame type the client sends through send and open in its spec 6.6 class", () => {
     const session = servingCalls(3, 5);
     const left = opened(session, BIDI);
+    const ending = opened(session, BIDI);
+    const cancelling = opened(session, BIDI);
+    const handles = { left, ending, cancelling };
     const empty = new Uint8Array(0);
-    const table: [number, number | "left" | "open", Frame][] = [
+    const table: [number, number | keyof typeof handles | "open", Frame][] = [
       [1, 0, { type: "PING", data: empty }],
-      [2, "left", { type: "END" } as Frame],
-      [2, "left", CANCEL],
+      [2, "ending", { type: "END" } as Frame],
+      [2, "cancelling", CANCEL],
       [2, "left", { type: "CREDIT", credit: 65_536n }],
       [2, 3, RESULT],
       [2, 5, ERROR],
@@ -1243,11 +1246,11 @@ describe("client session", () => {
     const streams = new Map<Frame, StreamHandle>();
     for (const [, stream, frame] of [...table].sort(([a], [b]) => b - a)) {
       if (stream === "open") streams.set(frame, session.open(frame, 20));
-      else session.send(stream === "left" ? left : stream, frame, 20);
+      else session.send(typeof stream === "string" ? handles[stream] : stream, frame, 20);
     }
     const out = typesOnStreams(drain(session));
-    const streamOf = (stream: number | "left" | "open", frame: Frame) =>
-      stream === "open" ? streams.get(frame)?.id : stream === "left" ? left.id : stream;
+    const streamOf = (stream: number | keyof typeof handles | "open", frame: Frame) =>
+      stream === "open" ? streams.get(frame)?.id : typeof stream === "string" ? handles[stream].id : stream;
     expect(out).toEqual(table.map(([, stream, frame]) => [streamOf(stream, frame), frame.type]));
   });
 
@@ -1782,6 +1785,19 @@ describe("send window (spec 6.4)", () => {
       expect(sent(drain(session)).map((f) => f.type)).toEqual(["ITEM"]);
     });
 
+    it("queues nothing for an ITEM past the window, then sends ITEM and END in order once CREDIT comes", () => {
+      const { session, stream } = spent();
+      expect(encodeError(() => session.send(stream, item(8_000), 20)).kind).toBe("no_credit");
+      expect(drain(session)).toEqual([]);
+      receive(session, [credit(8_000n)], 2);
+      session.send(stream, item(8_000), 20);
+      session.send(stream, END, 20);
+      expect(typesOnStreams(drain(session))).toEqual([
+        [2, "ITEM"],
+        [2, "END"],
+      ]);
+    });
+
     it("takes a CREDIT up to 2^31 - 1 and closes on one byte more, without handing it on", () => {
       const { session } = sending();
       const up = credit(MAX_WINDOW - 65_536n);
@@ -1944,6 +1960,277 @@ describe("send window (spec 6.4)", () => {
       const { session, stream } = sending();
       session.close(CloseCode.NORMAL, undefined, 30);
       expect(session.sendWindow(stream)).toBeUndefined();
+    });
+  });
+});
+
+describe("order within a stream (spec 8.9)", () => {
+  const caps = ["server-calls", "streams"];
+  const CLIENT_STREAM = { ...CALL, shape: 2n } as Frame;
+  const SERVER_STREAM = { ...CALL, shape: 1n } as Frame;
+  const END: Frame = { type: "END" };
+  const item = (bytes = 1): Frame => ({ type: "ITEM", data: new Uint8Array(bytes) });
+
+  function streaming(): ClientSession {
+    return established({ caps }, grant(caps));
+  }
+
+  function servingStreams(): ClientSession {
+    const session = streaming();
+    session.handleInput({ kind: "message", data: message(SERVER_STREAM, 1) }, 10);
+    drain(session);
+    return session;
+  }
+
+  function types(session: ClientSession): [number, Frame["type"]][] {
+    return typesOnStreams(drain(session));
+  }
+
+  function receive(session: ClientSession, frame: Frame, stream: number): SessionOutput[] {
+    session.handleInput({ kind: "message", data: message(frame, stream) }, 20);
+    return drain(session);
+  }
+
+  it("sends ITEM, then END, on an opened stream in that order", () => {
+    const session = streaming();
+    const stream = opened(session, CLIENT_STREAM);
+    session.send(stream, item(), 20);
+    session.send(stream, END, 20);
+    expect(types(session)).toEqual([
+      [2, "ITEM"],
+      [2, "END"],
+    ]);
+  });
+
+  it("sends ITEM, then END, held on a stream whose CALL has not left, in that order", () => {
+    const session = streaming();
+    const stream = session.open(CLIENT_STREAM, 20);
+    session.send(stream, item(), 20);
+    session.send(stream, END, 20);
+    expect(types(session)).toEqual([
+      [2, "CALL"],
+      [2, "ITEM"],
+      [2, "END"],
+    ]);
+  });
+
+  it("keeps other streams' frames apart from a waiting ITEM's order", () => {
+    const session = streaming();
+    const first = opened(session, CLIENT_STREAM);
+    const second = opened(session, CLIENT_STREAM);
+    session.send(first, item(), 20);
+    session.send(second, END, 20);
+    session.send(first, END, 20);
+    expect(types(session)).toEqual([
+      [4, "END"],
+      [2, "ITEM"],
+      [2, "END"],
+    ]);
+  });
+
+  it("sends a callee's ITEM, then END, in that order", () => {
+    const session = servingStreams();
+    session.send(1, item(), 20);
+    session.send(1, END, 20);
+    expect(types(session)).toEqual([
+      [1, "ITEM"],
+      [1, "END"],
+    ]);
+  });
+
+  it("sends a callee's ITEM, then ERROR, in that order", () => {
+    const session = servingStreams();
+    session.send(1, item(), 20);
+    session.send(1, ERROR, 20);
+    expect(types(session)).toEqual([
+      [1, "ITEM"],
+      [1, "ERROR"],
+    ]);
+  });
+
+  it("lets a CREDIT queued after a bidi stream's waiting ITEM leave before it", () => {
+    const session = streaming();
+    const stream = opened(session, BIDI);
+    session.send(stream, item(), 20);
+    session.send(stream, { type: "CREDIT", credit: 10n }, 20);
+    expect(types(session)).toEqual([
+      [2, "CREDIT"],
+      [2, "ITEM"],
+    ]);
+  });
+
+  it("sends a CANCEL alone when the stream's ITEM and END have not left", () => {
+    const session = streaming();
+    const stream = opened(session, CLIENT_STREAM);
+    session.send(stream, item(), 20);
+    session.send(stream, END, 20);
+    session.send(stream, CANCEL, 20);
+    expect(types(session)).toEqual([[2, "CANCEL"]]);
+  });
+
+  it("sends a CANCEL alone when the ITEM and END were held behind a CALL", () => {
+    const session = streaming();
+    const stream = session.open(CLIENT_STREAM, 20);
+    session.send(stream, item(), 20);
+    session.send(stream, END, 20);
+    session.send(stream, CANCEL, 20);
+    expect(types(session)).toEqual([
+      [2, "CALL"],
+      [2, "CANCEL"],
+    ]);
+  });
+
+  it("drops only the cancelled stream's frames", () => {
+    const session = streaming();
+    const first = opened(session, CLIENT_STREAM);
+    const second = opened(session, CLIENT_STREAM);
+    session.send(first, item(), 20);
+    session.send(second, item(), 20);
+    session.send(first, CANCEL, 20);
+    expect(types(session)).toEqual([
+      [2, "CANCEL"],
+      [4, "ITEM"],
+    ]);
+  });
+
+  it("drops the unsent ITEM and END when the callee's RESULT completes a client stream", () => {
+    const session = streaming();
+    const stream = opened(session, CLIENT_STREAM);
+    session.send(stream, item(), 20);
+    session.send(stream, END, 20);
+    expect(kinds(receive(session, RESULT, 2))).toEqual(["frame"]);
+  });
+
+  it("drops the unsent ITEM when the callee's ERROR ends a bidi stream", () => {
+    const session = streaming();
+    const stream = opened(session, BIDI);
+    session.send(stream, item(), 20);
+    expect(kinds(receive(session, ERROR, 2))).toEqual(["frame"]);
+  });
+
+  it("keeps the unsent ITEM when the callee's END closes only a bidi stream's response half", () => {
+    const session = streaming();
+    const stream = opened(session, BIDI);
+    session.send(stream, item(), 20);
+    expect(kinds(receive(session, END, 2))).toEqual(["transmit ITEM", "frame"]);
+  });
+
+  it("leaves nothing behind once the session ends", () => {
+    const session = streaming();
+    const stream = opened(session, CLIENT_STREAM);
+    session.send(stream, item(), 20);
+    session.send(stream, END, 20);
+    session.close(CloseCode.NORMAL, undefined, 30);
+    expect(kinds(drain(session))).toEqual(["transmit CLOSE", "close_transport", "ended"]);
+    expect(session.pollOutput()).toBeUndefined();
+  });
+});
+
+describe("what the driver holds back (spec 4.3)", () => {
+  const caps = ["server-calls", "streams"];
+  const CLIENT_STREAM = { ...CALL, shape: 2n } as Frame;
+  const END: Frame = { type: "END" };
+  const item: Frame = { type: "ITEM", data: new Uint8Array(1) };
+
+  function streaming(): ClientSession {
+    return established({ caps }, grant(caps));
+  }
+
+  function drainHeld(session: ClientSession): SessionOutput[] {
+    const out: SessionOutput[] = [];
+    const held = { backpressure: true };
+    for (let o = session.pollOutput(held); o !== undefined; o = session.pollOutput(held)) out.push(o);
+    return out;
+  }
+
+  it("names the stream of an ITEM in `carries`, and no other output", () => {
+    const session = streaming();
+    const stream = session.open(CLIENT_STREAM, 20);
+    session.send(stream, item, 20);
+    session.send(stream, END, 20);
+    session.send(0, NOTIFY, 20);
+    session.send(0, { type: "PING", data: NOTHING }, 20);
+    const carried = drain(session).flatMap((o) => (o.kind === "transmit" ? [[sent([o])[0]?.type, o.carries]] : []));
+    expect(carried).toEqual([
+      ["PING", undefined],
+      ["NOTIFY", undefined],
+      ["CALL", undefined],
+      ["ITEM", 2],
+      ["END", undefined],
+    ]);
+  });
+
+  describe("pollOutput with backpressure", () => {
+    function queued() {
+      const session = streaming();
+      const bidi = opened(session, BIDI);
+      const ending = opened(session, CLIENT_STREAM);
+      const waiting = opened(session, CLIENT_STREAM);
+      const unary = opened(session);
+      session.send(bidi, item, 20);
+      session.send(bidi, { type: "CREDIT", credit: 10n }, 20);
+      session.send(unary, CANCEL, 20);
+      session.send(ending, END, 20);
+      session.send(waiting, item, 20);
+      session.send(waiting, END, 20);
+      session.send(0, NOTIFY, 20);
+      session.open(CALL, 20);
+      session.handleInput({ kind: "timeout" }, 20 + HB);
+      return session;
+    }
+
+    it("returns the first and second classes and the received frames, and leaves the rest queued", () => {
+      const session = queued();
+      session.handleInput({ kind: "message", data: message({ type: "CREDIT", credit: 5n }, 2) }, 20 + HB);
+      expect(kinds(drainHeld(session))).toEqual([
+        "transmit PING",
+        "transmit CREDIT",
+        "transmit CANCEL",
+        "transmit END",
+        "frame",
+      ]);
+      expect(session.queuedBulk).toBe(true);
+      expect(typesOnStreams(drain(session))).toEqual([
+        [0, "NOTIFY"],
+        [2, "ITEM"],
+        [6, "ITEM"],
+        [6, "END"],
+        [10, "CALL"],
+      ]);
+      expect(session.queuedBulk).toBe(false);
+    });
+
+    it("keeps an END behind its stream's waiting ITEM", () => {
+      const session = streaming();
+      const stream = opened(session, CLIENT_STREAM);
+      session.send(stream, item, 20);
+      session.send(stream, END, 20);
+      expect(drainHeld(session)).toEqual([]);
+      expect(session.queuedBulk).toBe(true);
+    });
+
+    it("reports no bulk while only dropped frames wait in the third to fifth classes", () => {
+      const session = streaming();
+      const cancelled = opened(session, CLIENT_STREAM);
+      const answered = opened(session, CLIENT_STREAM);
+      session.send(cancelled, item, 20);
+      session.send(cancelled, END, 20);
+      session.send(cancelled, CANCEL, 20);
+      session.send(answered, item, 20);
+      session.handleInput({ kind: "message", data: message(RESULT, 4) }, 20);
+      const withdrawn = session.open(CALL, 20);
+      expect(session.withdraw(withdrawn)).toBe(true);
+      expect(kinds(drainHeld(session))).toEqual(["transmit CANCEL", "frame"]);
+      expect(session.queuedBulk).toBe(false);
+    });
+
+    it("reports no bulk while only the first and second classes wait", () => {
+      const session = streaming();
+      const stream = opened(session, CLIENT_STREAM);
+      expect(session.queuedBulk).toBe(false);
+      session.send(stream, END, 20);
+      expect(session.queuedBulk).toBe(false);
+      expect(typesOnStreams(drainHeld(session))).toEqual([[2, "END"]]);
     });
   });
 });
