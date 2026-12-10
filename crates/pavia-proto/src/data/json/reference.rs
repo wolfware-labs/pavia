@@ -117,7 +117,7 @@ impl<'de> Visitor<'de> for JsonVisitor<'_> {
 
   fn visit_i64<E: de::Error>(self, n: i64) -> Result<Value, E> {
     self.0.charge(VALUE_COST)?;
-    Ok(Value::Negative(!n as u64))
+    Ok(u64::try_from(n).map_or(Value::Negative(!n as u64), Value::Unsigned))
   }
 
   fn visit_f64<E: de::Error>(self, x: f64) -> Result<Value, E> {
