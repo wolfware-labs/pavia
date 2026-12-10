@@ -3456,6 +3456,35 @@ fn grants_the_credit_of_items_a_cut_dropped_before_its_own_end_ahead_of_the_end(
 }
 
 #[test]
+fn grants_items_drained_at_its_end_and_items_its_cut_dropped_in_one_credit_ahead_of_the_end() {
+  let mut session = welcomed_for_client_streams_within(65_536, 65_536);
+  called_shaped_at(&mut session, 2, 3, Instant::now());
+  session.feed(Input::Message(message(&[
+    (2, yielded(&[0; 10])),
+    (2, yielded(&[0; 20])),
+    (2, yielded(&[])),
+    (2, yielded(&[0; 30])),
+    (2, yielded(&[0; 40])),
+  ])));
+  assert_eq!(
+    drain(&mut session),
+    [Output::Readable { stream: 2 }],
+    "the handler is still running"
+  );
+  assert!(matches!(take(&mut session, 2), Taken::Item(data) if data.len() == 10));
+  assert!(matches!(take(&mut session, 2), Taken::Item(data) if data.len() == 20));
+  assert_eq!(take(&mut session, 2), Taken::Item(Bytes::new()));
+  assert_eq!(take(&mut session, 2), Taken::Pending);
+  assert_eq!(drain(&mut session), [], "the dropped 70 bytes keep the drained 30 owed");
+  session.feed(Input::Command(Command::End { stream: 2 }));
+  assert_eq!(
+    sent_frames(&mut session),
+    [(2, Frame::Credit(crate::frame::Credit { credit: 100 })), (2, end())],
+    "END closes the response half before the dropped bytes are granted, and their CREDIT leaves first"
+  );
+}
+
+#[test]
 fn grants_nothing_for_items_a_cut_drops_on_a_client_stream() {
   let mut session = welcomed_for_client_streams_within(65_536, 65_536);
   client_streaming(&mut session, 2);
