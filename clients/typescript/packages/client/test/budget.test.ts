@@ -382,8 +382,8 @@ describe("the check of a json object for a repeated key", () => {
   });
 
   it("finds a repeated key written two ways", () => {
-    expect(() => json('{"a":1,"\u0061":2}', 1 << 20)).toThrow("duplicate_key");
-    expect(() => json('{"\ud83d\ude00":1,"\ud83d\ude00":2}', 1 << 20)).toThrow("duplicate_key");
+    expect(() => json(String.raw`{"a":1,"\u0061":2}`, 1 << 20)).toThrow("duplicate_key");
+    expect(() => json(String.raw`{"\ud83d\ude00":1,"😀":2}`, 1 << 20)).toThrow("duplicate_key");
     expect(() => json('{"\ud83d\ude00":1,"\uffff":2,"\ue000":3}', 1 << 20)).not.toThrow();
   });
 
