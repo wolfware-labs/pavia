@@ -129,6 +129,12 @@ describe("outbound streams in client scripts", () => {
     expect(outcome).toEqual({ ok: true, value: [uint(1n), uint(2n)], trailers: undefined });
   });
 
+  it("send a bidirectional stream's second item after the server's END and read the CREDIT for it", async () => {
+    const { ran, outcome } = await run("client-bidi-credit-after-end");
+    expect(outcome).toEqual({ ok: true, value: [], trailers: undefined });
+    expect(ran.feeds.get(2)?.returned).toBe(false);
+  });
+
   it("hold a client stream's second item until the server's CREDIT", async () => {
     const { outcome } = await run("client-stream-waits-for-credit");
     expect(outcome).toEqual({ ok: true, value: uint(2n), trailers: undefined });
