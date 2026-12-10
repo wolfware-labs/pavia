@@ -90,9 +90,9 @@ export type ClientStreamHandler = (
  * synchronously as {@link ServerStreamHandler} does. The two directions are independent. When the
  * returned iterable ends the handler's END is sent, the items it has not taken are granted back in
  * one CREDIT and the later ITEMs of each message in one more, undecoded, and the call keeps its
- * `max_calls` place until the caller's END or CANCEL (spec 6.3). Its `deadline` stops covering
- * the call from that END. An ERROR before the caller's END completes the call, and the caller's
- * later frames are ignored.
+ * `max_calls` place until the caller's END or CANCEL (spec 6.3), or until its `deadline`, which
+ * covers the whole call, passes: nothing is sent then, and the call is forgotten. An ERROR before
+ * the caller's END completes the call, and the caller's later frames are ignored.
  */
 export type BidiStreamHandler = (
   args: readonly unknown[],

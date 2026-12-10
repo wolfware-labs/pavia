@@ -140,8 +140,8 @@ export interface InboundHost {
    */
   sendWindow(stream: number): number | undefined;
   /**
-   * Drops the ITEM and END of server stream `stream` that wait to leave, before a locally made ERROR
-   * that must not queue behind them (spec 4.3).
+   * Drops the ITEM and END of server stream `stream` that wait to leave: the call was stopped, so
+   * nothing more goes on it before its ERROR, which must not queue behind them (spec 4.3, 8.5).
    */
   discard(stream: number): void;
   /**
@@ -220,12 +220,14 @@ type Outcome = { readonly ok: true; readonly value: unknown } | { readonly ok: f
  * sent END, has the rest granted back, queued and arriving later, and still answers. The bytes
  * granted on a call before the host's deferred tasks run, at least every ITEM of one message,
  * leave in one CREDIT; a
- * bidirectional call keeps its `max_calls` place until the caller's END or CANCEL, and its deadline
- * stops after the handler's END. A streaming call stopped by CANCEL or its deadline is answered
- * once its handler has settled, the iterator's `return()` included, after the stream's unsent ITEM
- * and END are dropped. One stopped by an ITEM that does not decode is answered INVALID_ARGUMENT at
- * once, those frames dropped first, since the caller waits on that answer (spec 8.10); it still
- * keeps its `max_calls` place until the handler settles, and nothing more is sent then.
+ * bidirectional call keeps its `max_calls` place until the caller's END or CANCEL, or until its
+ * deadline passes, which covers the whole call (spec 8.6): after the handler's END nothing may be
+ * sent (spec 6.3), so the call is forgotten silently and the caller's later frames are ignored. A
+ * stopped streaming call has the stream's unsent ITEM and END dropped at once (spec 8.5). Stopped
+ * by CANCEL or its deadline, it is answered once its handler has settled, the iterator's
+ * `return()` included; stopped by an ITEM that does not decode, it is
+ * answered INVALID_ARGUMENT at once, since the caller waits on that answer (spec 8.10), and still
+ * keeps its `max_calls` place until the handler settles, when nothing more is sent.
  * Every ERROR message is cut to 1024 UTF-8 bytes, and one with a lone surrogate, which has no
  * UTF-8 form, is sent empty, so text a refusal echoes or a handler throws never costs the code.
  *
@@ -268,7 +270,10 @@ export class Inbound {
     return earliestDeadline(this.running.values());
   }
 
-  /** Stops, with DEADLINE_EXCEEDED, every server call whose deadline has passed (spec 8.6). */
+  /**
+   * Stops, with DEADLINE_EXCEEDED, every server call whose deadline has passed (spec 8.6), and
+   * forgets, sending nothing, a bidirectional call whose handler has already sent END.
+   */
   expire(now: number): void {
     for (const [stream, call] of this.running) this.expireCall(stream, call, now);
   }
@@ -498,7 +503,6 @@ export class Inbound {
           this.running.delete(stream);
           return void call.inflow?.return();
         }
-        call.deadlineAt = undefined;
         call.response = "responded";
         void call.inflow.return();
       },
@@ -509,9 +513,12 @@ export class Inbound {
   }
 
   private expireCall(stream: number, call: Running, now: number): void {
-    if (call.deadlineAt !== undefined && now >= call.deadlineAt) {
-      this.stop(stream, call, StatusCode.DEADLINE_EXCEEDED, "deadline exceeded");
+    if (call.deadlineAt === undefined || now < call.deadlineAt) return;
+    if (call.response !== "responded") {
+      return this.stop(stream, call, StatusCode.DEADLINE_EXCEEDED, "deadline exceeded");
     }
+    this.running.delete(stream);
+    call.controller.abort(runtimeFailure(new StatusError(StatusCode.DEADLINE_EXCEEDED, "deadline exceeded")));
   }
 
   private stop(stream: number, call: Running, code: StatusCode, message: string): void {
@@ -520,7 +527,9 @@ export class Inbound {
     call.stopped = runtimeFailure(new StatusError(code, message));
     call.controller.abort(call.stopped);
     call.inflow?.fail(call.stopped);
-    void call.outflow?.stop().then(() => this.answer(stream, call, { ok: true, value: undefined }));
+    if (call.outflow === undefined) return;
+    this.host.discard(stream);
+    void call.outflow.stop().then(() => this.answer(stream, call, { ok: true, value: undefined }));
   }
 
   /**
@@ -532,7 +541,6 @@ export class Inbound {
     const { stopped } = call;
     if (stopped === undefined || call.response !== "open" || this.running.get(stream) !== call) return;
     call.response = "answered";
-    if (call.outflow !== undefined) this.host.discard(stream);
     this.transmit(stream, errorFrame(stopped.code, stopped.message), call.method.signature.method);
   }
 
@@ -549,7 +557,6 @@ export class Inbound {
       this.logFailure(this.callFailures, `pavia: CALL ${method} failed`, outcome.ok ? undefined : outcome.error);
       frame = errorFrame(StatusCode.INTERNAL, GENERIC);
     }
-    if (call.stopped !== undefined && call.outflow !== undefined) this.host.discard(stream);
     this.transmit(stream, frame, method);
   }
 

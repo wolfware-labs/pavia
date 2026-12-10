@@ -263,7 +263,7 @@ describe("a server-stream call that is stopped", () => {
     return { source, ...harness(handlers, extra) };
   }
 
-  it("aborts the signal on CANCEL and answers CANCELLED once return() has settled, after a discard", async () => {
+  it("aborts and drops its unsent frames at a CANCEL, answering CANCELLED once return() settles", async () => {
     const { source, inbound, sent, discards } = stoppable({ maxCalls: 1n });
     inbound.receive(1, feedCall());
     await flush();
@@ -280,7 +280,7 @@ describe("a server-stream call that is stopped", () => {
     expect(sent).toHaveLength(2);
     expect(errorOf(sent[1])).toEqual({ code: StatusCode.CANCELLED, msg: "cancelled", nx: false });
     expect(sent[1]?.stream).toBe(1);
-    expect(discards).toEqual([{ stream: 1, sentBefore: 1 }]);
+    expect(discards).toEqual([{ stream: 1, sentBefore: 0 }]);
   });
 
   it("waits for the pull in flight as well as return(), then frees the slot", async () => {
@@ -725,21 +725,24 @@ describe("a bidirectional handler", () => {
     expect(sent.slice(before).map(({ stream, frame }) => [stream, frame.type])).toEqual([[3, "ITEM"]]);
   });
 
-  it("sends nothing when the deadline passes after its own END, and keeps the place", async () => {
+  it("frees the place when the deadline passes after its own END, sending nothing", async () => {
     const { inbound, sent, state } = harness(ending(), { maxCalls: 1n });
     inbound.receive(1, call("chat/talk", [], [], { shape: 3n, deadline: 100n }));
     await flush();
     inbound.left(1);
     await flush();
+    inbound.receive(1, item(7));
     const before = sent.length;
-    expect(inbound.pollTimeout()).toBeUndefined();
+    expect(inbound.pollTimeout()).toBe(100);
     state.clock = 500;
     inbound.expire(500);
     await flush();
     expect(sent).toHaveLength(before);
+    expect(inbound.pollTimeout()).toBeUndefined();
+    expect([inbound.receive(1, item(8)), inbound.receive(1, { type: "END" })]).toEqual(["ignored", "ignored"]);
     inbound.receive(3, talkCall());
     await flush();
-    expect(errorOf(sent[before])).toMatchObject({ code: StatusCode.RESOURCE_EXHAUSTED });
+    expect(sent.slice(before).map(({ stream, frame }) => [stream, frame.type])).toEqual([[3, "ITEM"]]);
   });
 
   it("answers an ERROR before the request half ends, completing the call and ignoring the caller's frames", async () => {

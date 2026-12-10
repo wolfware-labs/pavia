@@ -618,6 +618,31 @@ describe("streaming server calls over a connection", () => {
     expect(written(ws)).toEqual(["1 ERROR"]);
   });
 
+  it("drops the held ITEM at a CANCEL, before the handler's return() settles", async () => {
+    let finish: () => void = () => {};
+    const returned = new Promise<IteratorResult<unknown>>((resolve) => {
+      finish = () => resolve({ done: true, value: undefined });
+    });
+    const handlers = new Handlers().serverStream(FEED, () => ({
+      [Symbol.asyncIterator]: () => ({
+        next: async (): Promise<IteratorResult<unknown>> => ({ done: false, value: 1 }),
+        return: () => returned,
+      }),
+    }));
+    const { ws } = await establishedQuietly(caps, { handlers });
+    ws.bufferedAmount = HIGH_WATER;
+    ws.receive(feedCall(), 1);
+    await vi.advanceTimersByTimeAsync(0);
+    ws.receive({ type: "CANCEL" }, 1);
+    await vi.advanceTimersByTimeAsync(0);
+    ws.bufferedAmount = 0;
+    await vi.advanceTimersByTimeAsync(64);
+    expect(written(ws)).toEqual([]);
+    finish();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(written(ws)).toEqual(["1 ERROR"]);
+  });
+
   it("goes on with the next item once the held ITEM leaves", async () => {
     const handlers = new Handlers().serverStream(FEED, () => [1, 2]);
     const { ws } = await establishedQuietly(caps, { handlers });
