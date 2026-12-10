@@ -13,18 +13,33 @@
  * burst of 10000 NOTIFYs queued at once and drained in order. The registry is built with closures
  * in the form generated code uses.
  *
+ * The `inbound/stream/*` benches run a streaming client method on a host that counts what it is
+ * sent and reports each ITEM as left, as the driver does, over 100 items each, and check after
+ * the run that the work was done. `server` yields the items of a server stream to END; `client`
+ * takes the items of a client stream, grants each one's byte back and answers RESULT; `bidi` echoes
+ * the items it reads; `drain` is a bidirectional handler that ends before it reads, so the caller's
+ * 100 later ITEMs are granted back at arrival and its END frees the call; `stopped-reading` is a
+ * client-stream handler that takes one item and stops, so the other 99 are granted back and the
+ * call is answered at the END; `cancel` stops a server stream whose handler waits, to the ERROR
+ * sent after its iterator's `return()` settled; `undecodable` answers an ITEM that does not decode
+ * with INVALID_ARGUMENT. `inbound/handlers/register` registers the three streaming kinds on a fresh
+ * registry.
+ *
  * They run from source under Vite's module runner, so the timings include its export getters (see
  * `data.bench.ts`). Use them to compare one branch with another on the same machine.
  */
 import { test } from "vitest";
 import {
+  type BidiStreamSignature,
   type CallSignature,
+  type ClientStreamSignature,
   DEFAULT_DATA_LIMITS,
   encodeData,
   type Frame,
   Handlers,
   type Notify,
   type NotifySignature,
+  type ServerStreamSignature,
   StatusCode,
   StatusError,
 } from "../src/index.js";
@@ -293,3 +308,211 @@ test("inbound/notify/burst", async ({ bench }) => {
     await done;
   }).run();
 });
+
+const STREAMED = 100;
+const FEED: ServerStreamSignature = { method: "chat/feed", params: [], yields: "u32", types: {} };
+const UPLOAD: ClientStreamSignature = { method: "chat/upload", params: [], accepts: "u32", returns: "u32", types: {} };
+const SKIM: ClientStreamSignature = { method: "chat/skim", params: [], accepts: "u32", returns: "u32", types: {} };
+const TALK: BidiStreamSignature = { method: "chat/talk", params: [], accepts: "u32", yields: "u32", types: {} };
+const LEAD: BidiStreamSignature = { method: "chat/lead", params: [], accepts: "u32", yields: "u32", types: {} };
+const HANG: ServerStreamSignature = { method: "chat/hang", params: [], yields: "u32", types: {} };
+const NUMBERS = Array.from({ length: STREAMED }, (_, n) => n % 24);
+
+const wire = { items: 0, ends: 0, credited: 0, results: 0, errors: 0, invalid: 0 };
+let wake: () => void = () => {};
+
+function resetWire(): void {
+  Object.assign(wire, { items: 0, ends: 0, credited: 0, results: 0, errors: 0, invalid: 0 });
+}
+
+async function until(done: () => boolean): Promise<void> {
+  while (!done()) await new Promise<void>((resolve) => (wake = resolve));
+}
+
+const streaming = new Handlers()
+  .serverStream(FEED, () => NUMBERS)
+  .clientStream(UPLOAD, async (_, items) => {
+    let sum = 0;
+    for await (const item of items) sum += item as number;
+    return sum;
+  })
+  .clientStream(SKIM, async (_, items) => {
+    for await (const item of items) {
+      void item;
+      break;
+    }
+    return 1;
+  })
+  .bidiStream(TALK, async function* (_, items) {
+    for await (const item of items) yield item;
+  })
+  .bidiStream(LEAD, () => [1])
+  .serverStream(HANG, (_, { signal }) =>
+    (async function* () {
+      yield 1;
+      await new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+    })(),
+  );
+
+const streams = new Inbound(
+  {
+    codec: "cbor",
+    dataLimits: DEFAULT_DATA_LIMITS,
+    ended: false,
+    send: (callStream: number, frame: Frame) => {
+      switch (frame.type) {
+        case "ITEM":
+          wire.items++;
+          streams.left(callStream);
+          break;
+        case "END":
+          wire.ends++;
+          break;
+        case "CREDIT":
+          wire.credited += Number(frame.credit);
+          break;
+        case "RESULT":
+          wire.results++;
+          break;
+        case "ERROR":
+          wire.errors++;
+          if (frame.code === BigInt(StatusCode.INVALID_ARGUMENT)) wire.invalid++;
+          break;
+        default:
+          break;
+      }
+      wake();
+    },
+    sendWindow: () => 1 << 20,
+    discard: () => {},
+    defer: (task) => queueMicrotask(task),
+    now: () => 0,
+    warn: () => {},
+  },
+  { ...inboundOptions({ handlers: streaming }, undefined), maxCalls: 1_000_000n },
+);
+
+let streamed = -1;
+
+function opening(method: string, shape: bigint): { stream: number; call: Frame } {
+  streamed += 2;
+  return { stream: streamed, call: { type: "CALL", method, shape, data: encodeData({ tuple: [] }, {}, [], "cbor") } };
+}
+
+function deliverItems(callStream: number): void {
+  for (const n of NUMBERS) streams.receive(callStream, { type: "ITEM", data: encodeData("u32", {}, n, "cbor") });
+}
+
+function expected(counts: Partial<typeof wire>, runs: number): void {
+  const wrong = Object.entries(counts).filter(([name, each]) => wire[name as keyof typeof wire] !== each * runs);
+  if (runs === 0 || wrong.length !== 0) {
+    throw new Error(`${runs} runs counted ${JSON.stringify(wire)}, not ${JSON.stringify(counts)} each`);
+  }
+}
+
+test("inbound/stream/server", async ({ bench }) => {
+  resetWire();
+  let runs = 0;
+  await bench("inbound/stream/server", async () => {
+    const { stream, call } = opening("chat/feed", 1n);
+    runs++;
+    streams.receive(stream, call);
+    await until(() => wire.ends === runs);
+  }).run();
+  expected({ items: STREAMED, ends: 1 }, runs);
+});
+
+test("inbound/stream/client", async ({ bench }) => {
+  resetWire();
+  let runs = 0;
+  await bench("inbound/stream/client", async () => {
+    const { stream, call } = opening("chat/upload", 2n);
+    runs++;
+    streams.receive(stream, call);
+    deliverItems(stream);
+    streams.receive(stream, { type: "END" });
+    await until(() => wire.results === runs);
+  }).run();
+  expected({ credited: STREAMED, results: 1 }, runs);
+});
+
+test("inbound/stream/bidi", async ({ bench }) => {
+  resetWire();
+  let runs = 0;
+  await bench("inbound/stream/bidi", async () => {
+    const { stream, call } = opening("chat/talk", 3n);
+    runs++;
+    streams.receive(stream, call);
+    deliverItems(stream);
+    streams.receive(stream, { type: "END" });
+    await until(() => wire.ends === runs);
+  }).run();
+  expected({ items: STREAMED, credited: STREAMED, ends: 1 }, runs);
+});
+
+test("inbound/stream/drain", async ({ bench }) => {
+  resetWire();
+  let runs = 0;
+  await bench("inbound/stream/drain", async () => {
+    const { stream, call } = opening("chat/lead", 3n);
+    runs++;
+    streams.receive(stream, call);
+    await until(() => wire.ends === runs);
+    deliverItems(stream);
+    streams.receive(stream, { type: "END" });
+  }).run();
+  expected({ items: 1, ends: 1, credited: STREAMED }, runs);
+});
+
+test("inbound/stream/stopped-reading", async ({ bench }) => {
+  resetWire();
+  let runs = 0;
+  await bench("inbound/stream/stopped-reading", async () => {
+    const { stream, call } = opening("chat/skim", 2n);
+    runs++;
+    streams.receive(stream, call);
+    deliverItems(stream);
+    streams.receive(stream, { type: "END" });
+    await until(() => wire.results === runs);
+  }).run();
+  expected({ credited: STREAMED, results: 1 }, runs);
+});
+
+test("inbound/stream/cancel", async ({ bench }) => {
+  resetWire();
+  let runs = 0;
+  await bench("inbound/stream/cancel", async () => {
+    const { stream, call } = opening("chat/hang", 1n);
+    runs++;
+    streams.receive(stream, call);
+    await until(() => wire.items === runs);
+    streams.receive(stream, { type: "CANCEL" });
+    await until(() => wire.errors === runs);
+  }).run();
+  expected({ items: 1, errors: 1 }, runs);
+});
+
+test("inbound/stream/undecodable", async ({ bench }) => {
+  resetWire();
+  let runs = 0;
+  await bench("inbound/stream/undecodable", async () => {
+    const { stream, call } = opening("chat/upload", 2n);
+    runs++;
+    streams.receive(stream, call);
+    streams.receive(stream, { type: "ITEM", data: new Uint8Array([0xff]) });
+    await until(() => wire.invalid === runs);
+  }).run();
+  expected({ errors: 1, invalid: 1 }, runs);
+});
+
+test("inbound/handlers/register", async ({ bench }) => {
+  let registered = 0;
+  await bench("inbound/handlers/register", () => {
+    registered = new Handlers()
+      .serverStream(FEED, () => [])
+      .clientStream(UPLOAD, () => 0)
+      .bidiStream(TALK, () => []).size;
+  }).run();
+  if (registered !== 3) throw new Error(`${registered} methods registered, not 3`);
+});
+

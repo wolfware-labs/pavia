@@ -26,6 +26,11 @@
  * for each stream; the socket decodes what it is sent to count them, inside the run.
  * `connection/stream/server-typed` is the same stream through {@link mapFailures}, as the proxy of a
  * method with an error type reads it.
+ * `connection/stream/callee` delivers a server CALL of shape 1 to a handler that yields 100 items, to
+ * the END sent: each ITEM leaves through the socket, which reports it to the handler's call so the
+ * next is pulled; it checks after the run that 100 ITEMs and one END were written for each call.
+ * `connection/connect/stream-handlers` connects with a streaming handler registered, so HELLO adds
+ * `server-calls` and `streams` itself, and checks after the run that HELLO listed each once.
  * `connection/stream/cancel` reads the first item of a server stream and leaves with `break`, to
  * the CANCEL sent, then delivers the ERROR CANCELLED that frees the stream.
  * `connection/stream/client` calls a client-stream method with 100 items and delivers the RESULT
@@ -112,8 +117,9 @@ const handlers = new Handlers()
 async function established(
   caps: string[] = [],
   limits: Partial<Welcome["limits"]> = {},
+  registry: Handlers = handlers,
 ): Promise<{ connection: Connection; socket: MemorySocket }> {
-  const pending = connect("ws://bench.test/rt", { WebSocket: MemorySocket, handlers, caps });
+  const pending = connect("ws://bench.test/rt", { WebSocket: MemorySocket, handlers: registry, caps });
   const socket = MemorySocket.last as MemorySocket;
   socket.protocol = "pavia.1";
   socket.onopen?.({});
@@ -588,6 +594,41 @@ test("connection/stream/bidi-break", async ({ bench }) => {
   wired({ items: 0, ends: 0, credits: 1, cancels: 1 }, runs);
   if (firsts !== runs || returned !== runs) throw new Error(`${firsts} first items, ${returned} return(), not ${runs}`);
   void connection.close();
+});
+
+const FEED: ServerStreamSignature = { method: "peer/feed", params: [], yields: "u32", types: {} };
+const FED = new Handlers().serverStream(FEED, () => NUMBERS);
+
+test("connection/stream/callee", async ({ bench }) => {
+  const { connection, socket } = await established(["streams"], {}, FED);
+  const call: Frame = { type: "CALL", method: "peer/feed", shape: 1n, data: encodeData({ tuple: [] }, {}, [], "cbor") };
+  let stream = -1;
+  let runs = 0;
+  counting();
+  await bench("connection/stream/callee", async () => {
+    stream += 2;
+    runs++;
+    socket.deliver(message(call, stream));
+    await until(() => wire.ends === runs);
+  }).run();
+  wired({ items: SENT, ends: 1 }, runs);
+  void connection.close();
+});
+
+test("connection/connect/stream-handlers", async ({ bench }) => {
+  let hello: readonly string[] | undefined;
+  sink = (data) => {
+    for (const { frame } of framesOnStreams(data)) if (frame.type === "HELLO") hello = frame.caps;
+  };
+  await bench("connection/connect/stream-handlers", async () => {
+    const { connection } = await established([], {}, FED);
+    void connection.close();
+  }).run();
+  sink = undefined;
+  const listed = (name: string) => hello?.filter((cap) => cap === name).length;
+  if (listed("server-calls") !== 1 || listed("streams") !== 1) {
+    throw new Error(`HELLO listed ${JSON.stringify(hello)}, not server-calls and streams once each`);
+  }
 });
 
 const FULL = 2 * 1024 * 1024;

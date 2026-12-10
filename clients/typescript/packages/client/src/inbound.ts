@@ -56,7 +56,11 @@ const MAX_FAILURE_KINDS = 100;
 
 /** How the application sets up the client methods it answers (spec 8.8, 9.1). */
 export interface ClientMethodOptions {
-  /** The client methods to answer. With at least one, HELLO requests `server-calls`. */
+  /**
+   * The client methods to answer. With at least one, HELLO requests `server-calls`, and `streams`
+   * when one of them is a streaming handler ({@link Handlers.serverStream}, {@link Handlers.clientStream}
+   * or {@link Handlers.bidiStream}).
+   */
   readonly handlers?: Handlers | undefined;
   /**
    * Send an unexpected exception's text, cut to 1024 bytes, as the INTERNAL message instead of
@@ -183,8 +187,9 @@ type Outcome = { readonly ok: true; readonly value: unknown } | { readonly ok: f
  * stream 0, dispatched to the registered {@link Handlers}. {@link Calls} is the other direction.
  *
  * A CALL is checked as spec 8.2 orders it: past HELLO `max_calls`, RESOURCE_EXHAUSTED; no handler,
- * UNIMPLEMENTED; a notification method or a shape other than unary, INVALID_ARGUMENT; arguments
- * that do not decode, INVALID_ARGUMENT. After these, a CALL whose `deadline` is 0, which leaves
+ * UNIMPLEMENTED; a notification method or a shape other than the registered kind's (unary for a
+ * call handler, 1 to 3 for a streaming one), INVALID_ARGUMENT; arguments that do not decode,
+ * INVALID_ARGUMENT. After these, a CALL whose `deadline` is 0, which leaves
  * no time on receipt (spec 8.6), is answered DEADLINE_EXCEEDED and its handler never starts. Each
  * of these is sent with `nx`. A CANCEL or the CALL's deadline aborts the handler's signal, and
  * CANCELLED or DEADLINE_EXCEEDED is answered once the handler has settled; until the answer the
@@ -192,6 +197,16 @@ type Outcome = { readonly ok: true; readonly value: unknown } | { readonly ok: f
  * by then included, is answered at once and its handler never starts. A call answered INTERNAL on
  * the handler's behalf is logged with the method and the error class, never the text, limited as
  * failed notifications are.
+ *
+ * A streaming call runs as the caller of spec 6.3 and 6.4 does, with the halves swapped. The values
+ * a server-stream or bidirectional handler returns are pulled one at a time, each once the ITEM
+ * before it has left (see {@link Inbound.left}), and END follows the last. The items of a
+ * client-stream or bidirectional call reach the handler as `items`, each granted back with CREDIT
+ * as the handler takes it. A handler that stops reading them, or a bidirectional one that has
+ * sent END, has the rest granted back, queued and arriving later, and still answers; a
+ * bidirectional call keeps its `max_calls` place until the caller's END or CANCEL, and its deadline
+ * stops after the handler's END. A stopped streaming call is answered once its handler has settled,
+ * the iterator's `return()` included, after the stream's unsent ITEM and END are dropped.
  * Every ERROR message is cut to 1024 UTF-8 bytes, and one with a lone surrogate, which has no
  * UTF-8 form, is sent empty, so text a refusal echoes or a handler throws never costs the code.
  *
