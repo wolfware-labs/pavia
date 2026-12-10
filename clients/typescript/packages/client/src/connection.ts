@@ -414,7 +414,10 @@ export class Connection extends EventTarget {
         case "transmit":
           if (output.opens !== undefined) this.calls.opened(output.opens);
           this.socket.send(output.data);
-          if (output.carries !== undefined) this.calls.left(output.carries);
+          if (output.carries !== undefined) {
+            if (output.carries % 2 === 0) this.calls.left(output.carries);
+            else this.inbound.left(output.carries);
+          }
           break;
         case "close_transport":
           this.socket.close(output.code, output.reason);
