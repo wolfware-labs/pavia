@@ -2266,6 +2266,24 @@ fn hands_its_sender_only_to_a_server_stream_call_and_listens_while_one_holds_it(
   drop(unary);
 }
 
+#[test]
+fn listens_for_pulls_while_an_accepts_holds_the_sender_or_a_pull_is_queued() {
+  let methods = MethodRegistry::new();
+  let mut calls = bare_calls(&methods);
+  assert!(!calls.accepting());
+  let unary = calls.accepts(2, &Handler::new(0, |_| async { Arg::Null }), Codec::Cbor);
+  assert!(!calls.accepting());
+  let upload = Handler::client_stream(0, |_, _, _| async { Ok(Arg::Null) });
+  let (mut accepts, _) = calls.accepts(4, &upload, Codec::Cbor);
+  assert!(calls.accepting());
+  assert!(accepts.next().now_or_never().is_none());
+  drop(accepts);
+  assert!(calls.accepting(), "the pull the dropped source left is still read");
+  assert_eq!(calls.pull_inbox.recv().now_or_never(), Some(Some(Pull::Next(4))));
+  assert!(!calls.accepting());
+  drop(unary);
+}
+
 #[tokio::test]
 async fn keeps_listening_until_the_items_of_a_dropped_sink_are_drained() {
   let methods = MethodRegistry::new();

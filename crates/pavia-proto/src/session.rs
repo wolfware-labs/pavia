@@ -1020,7 +1020,7 @@ impl Session {
           }
           (Ok(Step::Accepted), Frame::Credit(credit)) => self.credit(stream, credit.credit),
           (Ok(Step::Accepted), Frame::Item(item)) => self.received(stream, &item),
-          (Ok(Step::Accepted), Frame::End(_)) if sender == Role::Caller => {
+          (Ok(Step::Accepted), Frame::End(_)) => {
             self.queued(stream, ItemQueue::end);
           }
           (Ok(_), _) => {}

@@ -978,6 +978,18 @@ fn prices_a_definite_cbor_map_with_composite_keys_above_the_protocol_unit() {
 }
 
 #[test]
+fn gives_back_the_digests_of_a_map_with_composite_keys_before_the_next_sibling() {
+  let map = hex("a2 82 01 02 01 83 01 02 03 02");
+  let mut text = hex("79 03 e8");
+  text.extend([b'x'; 1000]);
+  let text_cost = 32 + 1000;
+  let map_first = [&hex("82")[..], &map, &text].concat();
+  let text_first = [&hex("82")[..], &text, &map].concat();
+  assert_boundary(&map_first, Codec::Cbor, 32 + 320 + text_cost);
+  assert_boundary(&text_first, Codec::Cbor, 32 + text_cost + 320 + 2 * DIGEST_COST);
+}
+
+#[test]
 fn charges_the_old_entries_and_digests_while_an_indefinite_map_with_composite_keys_grows() {
   let mut data = hex("bf");
   for key in 0..5_u8 {

@@ -82,7 +82,7 @@ fn take_entry(entries: &mut Vec<(Value, Value)>, digests: &mut Vec<u64>, limits:
       .saturating_add(digests.capacity().saturating_mul(DIGEST_COST));
     limits.budget.grow(capacity, KEYED_ENTRY_COST, held, |more| {
       entries.reserve_exact(more);
-      digests.reserve_exact(entries.capacity() - digests.len());
+      digests.reserve_exact(more);
     })?;
   }
   limits.budget.release(ENTRY_COST);

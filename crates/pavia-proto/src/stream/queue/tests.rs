@@ -159,3 +159,15 @@ fn gives_items_back_intact_while_the_ring_wraps_around_its_end() {
   }
   assert!(queue.capacity() <= 2 * 4_096);
 }
+
+#[test]
+fn grows_its_buffer_only_when_an_item_does_not_fit_doubling_up_to_what_it_needs() {
+  let mut queue = ItemQueue::new(LARGEST_DEFAULT_ITEM as u64);
+  let mut capacities = Vec::new();
+  for _ in 0..4 {
+    queue.push(&[1]);
+    capacities.push(queue.capacity());
+  }
+  let within = capacities.iter().zip([2, 4, 8, 8]).all(|(capacity, most)| *capacity <= most);
+  assert!(within, "capacity after each one-byte item: {capacities:?}");
+}

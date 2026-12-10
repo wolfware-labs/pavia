@@ -92,9 +92,15 @@ impl Reader<'_> {
   }
 
   fn space(&mut self) {
-    while matches!(self.peek(), Some(b' ' | b'\n' | b'\t' | b'\r')) {
-      self.pos += 1;
-    }
+    self.pos += self.run(|byte| matches!(byte, b' ' | b'\n' | b'\t' | b'\r'));
+  }
+
+  /// How many bytes from `pos` on `kind` takes, counted without moving `pos`.
+  fn run(&self, kind: impl Fn(u8) -> bool) -> usize {
+    self.text.as_bytes()[self.pos..]
+      .iter()
+      .take_while(|byte| kind(**byte))
+      .count()
   }
 
   fn charge(&self, bytes: usize) -> Result<(), DecodeError> {
@@ -171,9 +177,7 @@ impl Reader<'_> {
   }
 
   fn digits(&mut self) {
-    while matches!(self.peek(), Some(b'0'..=b'9')) {
-      self.pos += 1;
-    }
+    self.pos += self.run(|byte| byte.is_ascii_digit());
   }
 
   fn some_digits(&mut self) -> Result<(), DecodeError> {
@@ -187,14 +191,18 @@ impl Reader<'_> {
 
   /// The string whose opening quote is at `pos`, as a value or an object key: its text is checked
   /// up to the closing quote and its unescaped UTF-8 length counted, then the value and that length
-  /// are charged, and only then is the text built, in one allocation of the length charged.
+  /// are charged, and only then is the text built, in one allocation of the length charged. Each
+  /// step of the check reads at least one byte, so it takes at most one step for each byte of the
+  /// text.
   fn string(&mut self) -> Result<String, DecodeError> {
     let bytes = self.text.as_bytes();
     let start = self.pos + 1;
     let mut at = start;
     let mut length = 0;
     let mut escaped = false;
+    let mut steps = bytes.len();
     loop {
+      steps = steps.checked_sub(1).ok_or(DecodeError::Malformed)?;
       match bytes.get(at) {
         Some(b'"') => break,
         Some(b'\\') => {
@@ -356,21 +364,21 @@ fn escape(bytes: &[u8], at: usize) -> Result<(char, usize), DecodeError> {
   Ok((unescaped, at + 2))
 }
 
+/// The character of the `\u` escape whose hex digits start at `at`, and where the text goes on
+/// after it. A low surrogate on its own names no character, so `char::from_u32` refuses it.
 fn unicode_escape(bytes: &[u8], at: usize) -> Result<(char, usize), DecodeError> {
   let unit = hex4(bytes, at)?;
-  let (point, next) = match unit {
-    0xDC00..=0xDFFF => return Err(DecodeError::Malformed),
-    0xD800..=0xDBFF => {
-      if bytes.get(at + 4..at + 6) != Some(b"\\u") {
-        return Err(DecodeError::Malformed);
-      }
-      let low = hex4(bytes, at + 6)?;
-      if !(0xDC00..=0xDFFF).contains(&low) {
-        return Err(DecodeError::Malformed);
-      }
-      (0x1_0000 + ((unit - 0xD800) << 10 | (low - 0xDC00)), at + 10)
+  let (point, next) = if (0xD800..=0xDBFF).contains(&unit) {
+    if bytes.get(at + 4..at + 6) != Some(b"\\u") {
+      return Err(DecodeError::Malformed);
     }
-    _ => (unit, at + 4),
+    let low = hex4(bytes, at + 6)?;
+    if !(0xDC00..=0xDFFF).contains(&low) {
+      return Err(DecodeError::Malformed);
+    }
+    (0x1_0000 + (unit - 0xD800) * 0x400 + (low - 0xDC00), at + 10)
+  } else {
+    (unit, at + 4)
   };
   Ok((char::from_u32(point).ok_or(DecodeError::Malformed)?, next))
 }
@@ -379,16 +387,19 @@ fn hex4(bytes: &[u8], at: usize) -> Result<u32, DecodeError> {
   let digits = bytes.get(at..at + 4).ok_or(DecodeError::Malformed)?;
   digits.iter().try_fold(0, |unit, digit| {
     let value = char::from(*digit).to_digit(16).ok_or(DecodeError::Malformed)?;
-    Ok(unit << 4 | value)
+    Ok(unit * 16 + value)
   })
 }
 
-/// The text of the checked string body `raw`, its escapes replaced, built in `length` bytes.
+/// The text of the checked string body `raw`, its escapes replaced, built in `length` bytes. Each
+/// escape it replaces takes at least two bytes, so it takes at most one step for each byte.
 fn unescape(raw: &str, length: usize) -> Result<String, DecodeError> {
   let bytes = raw.as_bytes();
   let mut text = String::with_capacity(length);
   let mut at = 0;
+  let mut steps = bytes.len();
   while let Some(offset) = bytes[at..].iter().position(|byte| *byte == b'\\') {
+    steps = steps.checked_sub(1).ok_or(DecodeError::Malformed)?;
     text.push_str(&raw[at..at + offset]);
     let (unescaped, next) = escape(bytes, at + offset)?;
     text.push(unescaped);

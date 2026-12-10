@@ -97,7 +97,7 @@ fn assemble(content: &[u8], value_length: usize) -> u64 {
   content[1..value_length]
     .iter()
     .fold(u64::from(content[0]) & 0x3F, |value, partial_value| {
-      (value << 8) | u64::from(*partial_value)
+      (value << 8) + u64::from(*partial_value)
     })
 }
 
