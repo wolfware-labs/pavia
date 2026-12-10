@@ -15,9 +15,11 @@
 //! its data limits and the control lane its session ID (§7.1, §7.2, §13.4).
 
 use std::future::Future;
+use std::future::poll_fn;
 use std::hint::black_box;
-use std::pin::Pin;
+use std::pin::{Pin, pin};
 use std::sync::Arc;
+use std::task::Poll;
 
 use bytes::Bytes;
 use criterion::{Criterion, criterion_group, criterion_main};
@@ -717,8 +719,10 @@ const UPLOADED: usize = 64;
 
 /// A current-thread runtime and a client, granted `streams` through `hello`, of a registry with
 /// the client-stream methods `bench/upload` (counts the items), `bench/at_most` (takes at most its
-/// argument's items, then fails OUT_OF_RANGE) and `bench/large` (the same counter).
-fn client_stream_loopback(hello: Vec<u8>) -> (Runtime, Client) {
+/// argument's items, then fails OUT_OF_RANGE) and `bench/large` (the same counter, which polls its
+/// first `next()` once and reports on the returned receiver whether it was left waiting, with its
+/// request sent and nothing yet to take, before it waits on it).
+fn client_stream_loopback(hello: Vec<u8>) -> (Runtime, Client, mpsc::UnboundedReceiver<bool>) {
   let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
   let mut methods = MethodRegistry::new();
   let counting = |handler: Handler| {
@@ -751,8 +755,28 @@ fn client_stream_loopback(hello: Vec<u8>) -> (Runtime, Client) {
   methods
     .register_server_method("bench/upload", counting(upload.clone()))
     .expect("a new name");
+  let (waits, waiting) = mpsc::unbounded_channel();
+  let large = Handler::client_stream(0, move |_, mut accepts: Accepts, _| {
+    let waits = waits.clone();
+    async move {
+      let first = {
+        let mut next = pin!(accepts.next());
+        let polled = poll_fn(|context| Poll::Ready(next.as_mut().poll(context))).await;
+        let _ = waits.send(polled.is_pending());
+        match polled {
+          Poll::Ready(item) => item,
+          Poll::Pending => next.await,
+        }
+      }?;
+      let mut count = u64::from(first.is_some());
+      while accepts.next().await?.is_some() {
+        count += 1;
+      }
+      Ok(Value::Unsigned(count))
+    }
+  });
   methods
-    .register_server_method("bench/large", counting(upload))
+    .register_server_method("bench/large", counting(large))
     .expect("a new name");
   methods
     .register_server_method("bench/at_most", counting(at_most).param::<u64>("max"))
@@ -760,7 +784,7 @@ fn client_stream_loopback(hello: Vec<u8>) -> (Runtime, Client) {
   let registry = Registry::new();
   let endpoint = endpoint(Arc::new(methods), registry.clone());
   let client = runtime.block_on(connect_with(&endpoint, &registry, hello));
-  (runtime, client)
+  (runtime, client, waiting)
 }
 
 async fn client_stream_round(client: &mut Client) -> Reply {
@@ -770,7 +794,7 @@ async fn client_stream_round(client: &mut Client) -> Reply {
 }
 
 fn session_loopback_client_stream(c: &mut Criterion) {
-  let (runtime, mut client) = client_stream_loopback(hello_streams());
+  let (runtime, mut client, _) = client_stream_loopback(hello_streams());
   let reply = runtime.block_on(client_stream_round(&mut client));
   assert_eq!(
     (reply.frame_type, reply.data.as_slice()),
@@ -789,16 +813,25 @@ fn large_item() -> Vec<u8> {
   item
 }
 
-async fn client_stream_credit_round(client: &mut Client, item: &[u8]) -> Reply {
+/// One upload of eight 16 KiB items to `bench/large` at a 64 KiB window. The items go out only once
+/// the handler reported that its first `next()` was left waiting, and a PING has come back as PONG,
+/// so the session has handled the handler's request before the first ITEM arrives and fills the
+/// waiting slot on `Output::Readable`. Returns whether the handler was waiting, and the reply.
+async fn client_stream_credit_round(
+  client: &mut Client,
+  waiting: &mut mpsc::UnboundedReceiver<bool>,
+  item: &[u8],
+) -> (bool, Reply) {
   let items = vec![item; 4];
   let stream = client.upload("bench/large", black_box(&[0x80]), &[], false).await;
-  for _ in 0..8 {
-    tokio::task::yield_now().await;
-  }
+  let waited = waiting.recv().await.expect("the handler reports its first next()");
+  client.send(frame(0, PING, &[], &[0; 8])).await;
+  let (from, frame_type, _, _) = client.read().await;
+  assert_eq!((from, frame_type), (0, PONG), "the PING comes back before any item is sent");
   client.send(frame_items(stream, &items, false)).await;
   client.await_credit(stream, 4 * 16_384).await;
   client.send(frame_items(stream, &items, true)).await;
-  client.reply(stream).await
+  (waited, client.reply(stream).await)
 }
 
 /// ITEMs of `items` on `stream`, and END behind them when `end`, as one message.
@@ -814,12 +847,13 @@ fn frame_items(stream: u64, items: &[&[u8]], end: bool) -> Vec<u8> {
 }
 
 fn session_loopback_client_stream_credit(c: &mut Criterion) {
-  let (runtime, mut client) = client_stream_loopback(hello_streams_64_kib());
+  let (runtime, mut client, mut waiting) = client_stream_loopback(hello_streams_64_kib());
   let item = large_item();
-  let reply = runtime.block_on(client_stream_credit_round(&mut client, &item));
+  let (waited, reply) = runtime.block_on(client_stream_credit_round(&mut client, &mut waiting, &item));
+  assert!(waited, "the handler waits for its first item before any is sent");
   assert_eq!((reply.frame_type, reply.data.as_slice()), (RESULT, &[0x08][..]), "RESULT 8");
   c.bench_function("session/loopback/client_stream_credit", |b| {
-    b.iter(|| runtime.block_on(client_stream_credit_round(&mut client, black_box(&item))));
+    b.iter(|| runtime.block_on(client_stream_credit_round(&mut client, &mut waiting, black_box(&item))));
   });
 }
 
@@ -830,7 +864,7 @@ async fn client_stream_early_round(client: &mut Client) -> Reply {
 }
 
 fn session_loopback_client_stream_early(c: &mut Criterion) {
-  let (runtime, mut client) = client_stream_loopback(hello_streams());
+  let (runtime, mut client, _) = client_stream_loopback(hello_streams());
   let reply = runtime.block_on(client_stream_early_round(&mut client));
   assert_eq!((reply.frame_type, reply.status()), (ERROR, Some(11)), "ERROR OUT_OF_RANGE");
   let reply = runtime.block_on(client_stream_round(&mut client));
@@ -846,7 +880,7 @@ async fn client_stream_undecodable_round(client: &mut Client) -> Reply {
 }
 
 fn session_loopback_client_stream_undecodable(c: &mut Criterion) {
-  let (runtime, mut client) = client_stream_loopback(hello_streams());
+  let (runtime, mut client, _) = client_stream_loopback(hello_streams());
   let reply = runtime.block_on(client_stream_undecodable_round(&mut client));
   assert_eq!((reply.frame_type, reply.status()), (ERROR, Some(3)), "ERROR INVALID_ARGUMENT");
   assert_eq!(integer_at(&reply.header, 45), None, "the handler ran, so no nx");
