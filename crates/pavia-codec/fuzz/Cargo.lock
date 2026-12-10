@@ -223,7 +223,6 @@ dependencies = [
  "half",
  "minicbor",
  "ryu-js",
- "serde",
  "serde_json",
  "thiserror",
 ]

@@ -124,8 +124,7 @@ impl Config {
   /// The highest [`max_depth`](Self::max_depth) a server may configure: a data section at this
   /// limit, 127 arrays and maps and 127 tags along one path, decodes and drops within a 2 MiB
   /// thread stack, and deeper input would recurse past it. It is also the deepest `json` data
-  /// section the `json` decoder reads at all: serde_json's own recursion limit refuses a 128th
-  /// level, which the decoder reports as malformed input, not as
+  /// section the `json` decoder reads at all: it refuses a 128th level as malformed input, not as
   /// [`DecodeError::TooDeep`](crate::data::DecodeError::TooDeep).
   pub const DEPTH_CEILING: usize = crate::data::DEPTH_CEILING;
 

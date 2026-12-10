@@ -217,26 +217,27 @@ fn holds_no_more_than_the_charge_when_a_full_container_cannot_grow_for_a_large_e
   cbor_map.extend(cbor_large_text());
   cbor_map.push(0xff);
   let cases = [
-    ("json array", format!("[0,0,0,0,\"{text}\"]").into_bytes(), Codec::Json, true),
+    (
+      "json array",
+      format!("[0,0,0,0,\"{text}\"]").into_bytes(),
+      Codec::Json,
+      true,
+      2 * 4 * 32,
+    ),
     (
       "json object",
       format!("{{\"a\":0,\"b\":0,\"c\":0,\"d\":0,\"e\":\"{text}\"}}").into_bytes(),
       Codec::Json,
       true,
+      2 * 4 * 64,
     ),
-    ("cbor array", cbor_array, Codec::Cbor, false),
-    ("cbor map", cbor_map, Codec::Cbor, false),
+    ("cbor array", cbor_array, Codec::Cbor, false, 2 * 4 * 32),
+    ("cbor map", cbor_map, Codec::Cbor, false, 2 * 4 * (64 + 8)),
   ];
-  for (name, data, codec, read_first) in cases {
-    let max_decoded = least_budget(&data, codec) - 1;
-    let limits = DataLimits {
-      max_decoded,
-      ..DataLimits::default()
-    };
-    let before = held();
-    restart_peak();
-    let refused = decode(&data, codec, &limits);
-    let reached = peak() - before;
+  for (name, data, codec, read_first, growth) in cases {
+    let least = least_budget(&data, codec);
+    let max_decoded = least - 1;
+    let (refused, reached) = refused_peak(&data, codec, max_decoded);
     println!("{name} refused at max_decoded {max_decoded} with peak {reached}");
     assert_eq!(refused, Err(DecodeError::OverBudget), "{name}");
     assert_eq!(
@@ -248,5 +249,67 @@ fn holds_no_more_than_the_charge_when_a_full_container_cannot_grow_for_a_large_e
       reached <= max_decoded,
       "{name}: peak {reached} past max_decoded {max_decoded}"
     );
+    let below_growth = least - growth;
+    let (refused, reached) = refused_peak(&data, codec, below_growth);
+    println!("{name} refused at max_decoded {below_growth}, below the growth step, with peak {reached}");
+    assert_eq!(refused, Err(DecodeError::OverBudget), "{name} below the growth step");
+    assert!(
+      reached <= below_growth,
+      "{name}: peak {reached} past max_decoded {below_growth} below the growth step"
+    );
+  }
+}
+
+fn refused_peak(data: &[u8], codec: Codec, max_decoded: usize) -> (Result<Value, DecodeError>, usize) {
+  let limits = DataLimits {
+    max_decoded,
+    ..DataLimits::default()
+  };
+  let before = held();
+  restart_peak();
+  let refused = decode(data, codec, &limits);
+  (refused, peak() - before)
+}
+
+#[test]
+fn holds_an_escaped_json_string_within_max_decoded_at_the_least_budget() {
+  for escapes in [3_500, 100_000, 500_000] {
+    let data = format!("\"{}\"", "\\n".repeat(escapes)).into_bytes();
+    let max_decoded = 32 + escapes;
+    let limits = DataLimits {
+      max_decoded,
+      ..DataLimits::default()
+    };
+    let before = held();
+    restart_peak();
+    let value = decode(&data, Codec::Json, &limits);
+    let reached = peak() - before;
+    println!("{escapes} escapes decoded at max_decoded {max_decoded} with peak {reached}");
+    assert_eq!(value, Ok(Value::Text("\n".repeat(escapes))), "{escapes} escapes");
+    assert!(
+      reached <= max_decoded,
+      "{escapes} escapes: peak {reached} past max_decoded {max_decoded}"
+    );
+  }
+}
+
+#[test]
+fn holds_no_more_than_the_charge_below_the_growth_step_of_a_large_array() {
+  let items = 1025;
+  let growth = 2 * 1024 * 32;
+  for (name, data, codec) in [
+    ("json", json_zeros(items), Codec::Json),
+    ("cbor", cbor_indefinite_zeros(items), Codec::Cbor),
+  ] {
+    let least = least_budget(&data, codec);
+    for max_decoded in [least - 1, least - growth / 2, least - growth] {
+      let (refused, reached) = refused_peak(&data, codec, max_decoded);
+      println!("{name} array of {items} refused at max_decoded {max_decoded} with peak {reached}");
+      assert_eq!(refused, Err(DecodeError::OverBudget), "{name} at {max_decoded}");
+      assert!(
+        reached <= max_decoded,
+        "{name}: peak {reached} past max_decoded {max_decoded}"
+      );
+    }
   }
 }

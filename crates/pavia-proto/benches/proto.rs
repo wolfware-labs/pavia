@@ -1,4 +1,5 @@
-//! Benchmarks of the public API: the data-section codecs (§5.5) on a 100-item value, `cbor`
+//! Benchmarks of the public API: the data-section codecs (§5.5) on a 100-item value, `json`
+//! decoding of 100 long strings, plain and escaped (`data/decode/json_strings_{plain,escaped}`; §12.3), `cbor`
 //! decoding of an array of the most one-byte items the decoded-size limit admits and of one more
 //! (`data/decode/{cbor,json}_{budget,past_budget}`; §12.3, §14), `cbor` decoding of arrays of 1025
 //! one-byte items under that limit (`data/decode/cbor_nested_budget`; §12.3, §14), `cbor`
@@ -130,6 +131,23 @@ fn data_json_keys_sorted(c: &mut Criterion) {
   c.bench_function("data/decode/json_keys_sorted", |b| {
     b.iter(|| data::decode(black_box(&encoded), Codec::Json, &limits).expect("the bytes decode"));
   });
+}
+
+/// A `json` array of 100 strings of 1000 characters, plain and with an escape every 10 characters:
+/// each string is checked to its closing quote and charged before its text is built.
+fn data_json_strings(c: &mut Criterion) {
+  let limits = ValidConfig::default().data_limits();
+  for (name, piece, text) in [
+    ("plain", "abcdefghij", "abcdefghij"),
+    ("escaped", "abcdefgh\\n", "abcdefgh\n"),
+  ] {
+    let input = format!("[{}]", vec![format!("\"{}\"", piece.repeat(100)); 100].join(",")).into_bytes();
+    let expected = Value::Array(vec![Value::Text(text.repeat(100)); 100]);
+    assert_eq!(data::decode(&input, Codec::Json, &limits).as_ref(), Ok(&expected));
+    c.bench_function(&format!("data/decode/json_strings_{name}"), |b| {
+      b.iter(|| data::decode(black_box(&input), Codec::Json, &limits).expect("the bytes decode"));
+    });
+  }
 }
 
 /// An array of `items` zeros in `codec`, the cheapest input to write that decodes to the most
@@ -1262,6 +1280,7 @@ criterion_group!(
   benches,
   data_codecs,
   data_json_keys_sorted,
+  data_json_strings,
   data_decode_budget,
   data_decode_nested_budget,
   data_decode_tags,

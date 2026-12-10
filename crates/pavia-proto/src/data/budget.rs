@@ -119,11 +119,6 @@ impl Budget {
     Ok(())
   }
 
-  #[cfg(test)]
-  pub(super) fn remaining(&self) -> usize {
-    self.remaining.get()
-  }
-
   /// Gives `bytes` back, saturating.
   pub(super) fn release(&self, bytes: usize) {
     self.remaining.set(self.remaining.get().saturating_add(bytes));
