@@ -1,0 +1,38 @@
+{
+  "$schema": "../scripts.schema.json",
+  "group": "broken",
+  "runner": "client",
+  "note": "Deliberately invalid fixture: a client-stream handler returns after N items or stops after N items, never both. CI checks that schema validation rejects it.",
+  "cases": [
+    {
+      "id": "handler-stream-two-stops",
+      "spec": [
+        "8.8",
+        "6.3"
+      ],
+      "note": "returns_after and stops_after together",
+      "binding": "ws",
+      "codec": "cbor",
+      "handlers": {
+        "chat/upload": {
+          "kind": "client_stream",
+          "params": [],
+          "returns": "1",
+          "returns_after": 2,
+          "stops_after": 1
+        }
+      },
+      "steps": [
+        {
+          "send": {
+            "stream": 0,
+            "type": 1,
+            "name": "HELLO",
+            "header": "{14: [1], ...}",
+            "data": null
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -56,10 +56,25 @@ const CLIENT_SENDS = new Map<number, Send>([
   [CREDIT, { name: "a CREDIT", opener: DOWNLOAD_CALL, shapes: DOWNLOADS, needs: "call", ends: [], once: false }],
 ]);
 
-/** The frames a client sends on a server (odd) stream after the server's CALL. */
+const EXPECTED_CALL = "CALL expected on it";
+const EXPECTED_DOWNLOAD = "server-stream or bidi CALL expected on it";
+const EXPECTED_UPLOAD = "client-stream or bidi CALL expected on it";
+
+/**
+ * The frames a client sends on a server (odd) stream after the server's CALL, where it is the callee: its ITEMs
+ * and END on a server or bidirectional stream, its CREDIT where the server's ITEMs come (client-stream and
+ * bidirectional), its RESULT on a unary call or a client stream, and its ERROR on any call. Its own half of
+ * the call is the `client` half here, the server's request items the `server` half.
+ */
 const ANSWERS = new Map<number, Send>([
-  [RESULT, { name: "a RESULT", opener: "CALL expected on it", needs: "call", ends: BOTH, once: true }],
-  [ERROR, { name: "an ERROR", opener: "CALL expected on it", needs: "call", ends: BOTH, once: true }],
+  [ITEM, { name: "an ITEM", opener: EXPECTED_DOWNLOAD, shapes: DOWNLOADS, needs: "client", ends: [], once: false }],
+  [END, { name: "an END", opener: EXPECTED_DOWNLOAD, shapes: DOWNLOADS, needs: "client", ends: ["client"], once: true }],
+  [CREDIT, { name: "a CREDIT", opener: EXPECTED_UPLOAD, shapes: UPLOADS, needs: "call", ends: [], once: false }],
+  [
+    RESULT,
+    { name: "a RESULT", opener: EXPECTED_CALL, shapes: [UNARY, CLIENT_STREAM], needs: "call", ends: BOTH, once: true },
+  ],
+  [ERROR, { name: "an ERROR", opener: EXPECTED_CALL, needs: "call", ends: BOTH, once: true }],
 ]);
 
 interface Ending {
@@ -91,6 +106,15 @@ interface Transport {
   readonly streams: Map<number, Stream>;
   nextCall: number;
   highestServer: number;
+}
+
+/**
+ * A call the server made with `shape`, which the client answers: its own half is open, and the server's request
+ * half too when the server sends items (client-stream and bidirectional).
+ */
+function answering(shape: bigint): Stream {
+  const halves: Half[] = UPLOADS.includes(shape) ? [...BOTH] : ["client"];
+  return { shape, open: new Set(halves), endedBy: new Map(), last: "" };
 }
 
 /** A call opened with `shape`: a client half only when the client sends items on it. */
@@ -135,9 +159,14 @@ export function sendProblems(steps: readonly Step[]): SendProblem[] {
     if (typeof stream !== "number" || stream === 0) return;
     if (verb === "expect" && body.type === CALL && stream % 2 === 1 && stream > transport.highestServer) {
       transport.highestServer = stream;
-      transport.streams.set(stream, opened(undefined));
+      const header = typeof body.header === "string" ? parse(body.header) : undefined;
+      transport.streams.set(stream, answering((header && shapeOf(header)) ?? UNARY));
     }
     if (verb === "expect" && stream % 2 === 0) endCall(body, transport.streams.get(stream));
+    if (verb === "expect" && stream % 2 === 1 && body.type === END) {
+      const call = transport.streams.get(stream);
+      if (call?.shape !== undefined && UPLOADS.includes(call.shape)) end(call, ["server"], "the server's END");
+    }
     if (verb !== "send") return;
     const problem = judge(body, stream, transport);
     if (problem !== undefined) problems.push({ step: i, problem });

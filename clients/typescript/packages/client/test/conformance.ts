@@ -166,6 +166,24 @@ interface Script {
   readonly connection: () => Connection | undefined;
   readonly calls: Map<number, Started>;
   readonly items: ReadonlyMap<FrameSpec, Items>;
+  readonly requestEnds: ReadonlyMap<string, Latch>;
+  readonly served: Map<number, string>;
+}
+
+/** Opens once, for good: the caller's END has reached the handler's call. */
+class Latch {
+  readonly opened: Promise<void>;
+  private open: () => void = () => {};
+
+  constructor() {
+    this.opened = new Promise((resolve) => {
+      this.open = resolve;
+    });
+  }
+
+  release(): void {
+    this.open();
+  }
 }
 
 /** Hooks a test passes to {@link runClientScript}. */
@@ -208,7 +226,8 @@ export async function runClientScript(c: Json, hooks: RunHooks = {}): Promise<Ru
   }
   refuseStraySends(c["steps"] as Json[], id);
   const handled: HandlerEvent[] = [];
-  const handlers = handlersOf(c["handlers"] as Json | undefined, handled, id);
+  const requestEnds = new Map<string, Latch>();
+  const handlers = handlersOf(c["handlers"] as Json | undefined, handled, id, requestEnds);
   const server = new ScriptServer();
   const warnings: string[] = [];
   let connection: Connection | undefined;
@@ -237,7 +256,14 @@ export async function runClientScript(c: Json, hooks: RunHooks = {}): Promise<Ru
   server.socket().open(SUBPROTOCOL);
   await settle();
   let explained = false;
-  const script: Script = { server, connection: () => connection, calls, items: itemsOf(steps, id) };
+  const script: Script = {
+    server,
+    connection: () => connection,
+    calls,
+    items: itemsOf(steps, id),
+    requestEnds,
+    served: new Map(),
+  };
   for (const [index, step] of steps.entries()) {
     const where = `${id}: step ${index + 1} (${step.verb})`;
     const problem = await play(step, script);
@@ -308,13 +334,22 @@ function queueOptions(c: Json): Pick<ConnectOptions, ScriptOptions> {
  * The case's `handlers` as a registry, each method taking its `params` and returning `any`, and
  * recording when it starts, settles and sees its signal abort.
  */
-function handlersOf(table: Json | undefined, handled: HandlerEvent[], id: string): Handlers | undefined {
+function handlersOf(
+  table: Json | undefined,
+  handled: HandlerEvent[],
+  id: string,
+  requestEnds: Map<string, Latch>,
+): Handlers | undefined {
   if (table === undefined) return undefined;
   const handlers = new Handlers();
   for (const [method, body] of Object.entries(table) as [string, Json][]) {
     const params = body["params"] as ContractType[];
     const record = (event: HandlerEvent["event"]) => handled.push({ method, event, at: Date.now() });
     const settled = <T>(promise: Promise<T>) => promise.finally(() => record("settle"));
+    if (body["kind"] === "server_stream" || body["kind"] === "client_stream" || body["kind"] === "bidi_stream") {
+      streamHandler(handlers, method, params, body, { record, requestEnds, id });
+      continue;
+    }
     if (body["kind"] === "notify") {
       const ms = body["settles_after_ms"] as number | undefined;
       handlers.notify({ method, params, types: {} }, () => {
@@ -338,6 +373,75 @@ function handlersOf(table: Json | undefined, handled: HandlerEvent[], id: string
     });
   }
   return handlers;
+}
+
+interface StreamHooks {
+  readonly record: (event: HandlerEvent["event"]) => void;
+  readonly requestEnds: Map<string, Latch>;
+  readonly id: string;
+}
+
+function listed(body: Json, field: string, where: string): unknown[] {
+  return ((body[field] as string[] | undefined) ?? []).map((text) => value(scriptDiag(text, `${where} ${field}`)));
+}
+
+/** Registers the script handler `body` of a streaming kind: what it yields, returns or stops reading is the script's. */
+function streamHandler(
+  handlers: Handlers,
+  method: string,
+  params: ContractType[],
+  body: Json,
+  { record, requestEnds, id }: StreamHooks,
+): void {
+  const where = `${id}: ${method}`;
+  const watching = (signal: AbortSignal) => {
+    record("start");
+    signal.addEventListener("abort", () => record("abort"), { once: true });
+  };
+  if (body["kind"] === "server_stream") {
+    const yields = listed(body, "yields", where);
+    handlers.serverStream({ method, params, yields: "any", error: "any", types: {} }, (_, { signal }) => {
+      watching(signal);
+      return (async function* () {
+        yield* yields;
+        if (typeof body["throws"] === "string") throw new Error(body["throws"]);
+        if (body["hangs"] === true) {
+          await new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+        }
+      })();
+    });
+    return;
+  }
+  if (body["kind"] === "bidi_stream") {
+    const yields = listed(body, "yields", where);
+    handlers.bidiStream({ method, params, accepts: "any", yields: "any", error: "any", types: {} }, (_, items, { signal }) => {
+      watching(signal);
+      if (body["echo"] !== true) return yields;
+      return (async function* () {
+        for await (const item of items) yield item;
+      })();
+    });
+    return;
+  }
+  const [result] = listed({ returns: [body["returns"]] }, "returns", where);
+  const returnsAfter = body["returns_after"] as number | undefined;
+  const stopsAfter = body["stops_after"] as number | undefined;
+  const latch = new Latch();
+  requestEnds.set(method, latch);
+  const signature = { method, params, accepts: "any", returns: "any", error: "any", types: {} } as const;
+  handlers.clientStream(signature, async (_, items, { signal }) => {
+    watching(signal);
+    let taken = 0;
+    if (returnsAfter === 0) return result;
+    for await (const item of items) {
+      void item;
+      taken++;
+      if (returnsAfter !== undefined && taken >= returnsAfter) return result;
+      if (stopsAfter !== undefined && taken >= stopsAfter) break;
+    }
+    if (stopsAfter !== undefined) await latch.opened;
+    return result;
+  });
 }
 
 function scriptDiag(text: string, where: string): Diag {
@@ -373,6 +477,7 @@ async function play(step: Step, script: Script): Promise<Problem> {
     case "expect":
       if (!socket.deliver(step.frame)) return ENDED;
       if (step.frame.type === END || step.frame.type === ERROR) script.calls.get(step.frame.stream)?.gate?.open();
+      serveStep(step.frame, script);
       await settle();
       return undefined;
     case "wait":
@@ -395,6 +500,17 @@ async function play(step: Step, script: Script): Promise<Problem> {
       }
       return socket.closedWith === wanted ? undefined : `closed with ${socket.closedWith}, not ${wanted}`;
     }
+  }
+}
+
+function serveStep(frame: FrameSpec, script: Script): void {
+  if (frame.stream % 2 === 0) return;
+  if (frame.type === CALL) {
+    const method = entry(frame.header, Key.METHOD);
+    if (method?.kind === "text") script.served.set(frame.stream, method.value);
+  } else if (frame.type === END) {
+    const method = script.served.get(frame.stream);
+    if (method !== undefined) script.requestEnds.get(method)?.release();
   }
 }
 

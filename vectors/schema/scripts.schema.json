@@ -110,7 +110,53 @@
       "type": "object",
       "minProperties": 1,
       "propertyNames": {"pattern": "^[A-Za-z_][A-Za-z0-9_]{0,254}/[A-Za-z_][A-Za-z0-9_]{0,254}$"},
-      "additionalProperties": {"oneOf": [{"$ref": "#/$defs/callHandler"}, {"$ref": "#/$defs/notifyHandler"}]}
+      "additionalProperties": {
+        "oneOf": [
+          {"$ref": "#/$defs/callHandler"},
+          {"$ref": "#/$defs/notifyHandler"},
+          {"$ref": "#/$defs/serverStreamHandler"},
+          {"$ref": "#/$defs/clientStreamHandler"},
+          {"$ref": "#/$defs/bidiStreamHandler"}
+        ]
+      }
+    },
+    "serverStreamHandler": {
+      "type": "object",
+      "required": ["kind", "params", "yields"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"const": "server_stream"},
+        "params": {"$ref": "#/$defs/params"},
+        "yields": {"type": "array", "items": {"type": "string"}},
+        "throws": {"type": "string"},
+        "hangs": {"const": true}
+      },
+      "not": {"required": ["throws", "hangs"]}
+    },
+    "clientStreamHandler": {
+      "type": "object",
+      "required": ["kind", "params", "returns"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"const": "client_stream"},
+        "params": {"$ref": "#/$defs/params"},
+        "returns": {"type": "string"},
+        "returns_after": {"type": "integer", "minimum": 0},
+        "stops_after": {"type": "integer", "minimum": 1}
+      },
+      "not": {"required": ["returns_after", "stops_after"]}
+    },
+    "bidiStreamHandler": {
+      "type": "object",
+      "required": ["kind", "params"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"const": "bidi_stream"},
+        "params": {"$ref": "#/$defs/params"},
+        "echo": {"const": true},
+        "yields": {"type": "array", "items": {"type": "string"}}
+      },
+      "oneOf": [{"required": ["echo"]}, {"required": ["yields"]}]
     },
     "callHandler": {
       "type": "object",
