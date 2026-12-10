@@ -666,15 +666,18 @@ describe("server streams in the call table", () => {
     const credit = 65_535;
     const { calls, handle } = host(credit);
     const flows = vi.spyOn(Inflow.prototype, "item");
-    const items = iterate(calls.serverStream(COUNT, [1]));
-    void items.next();
-    handle.id = 2;
-    calls.opened(handle);
-    const one: Frame = { type: "ITEM", data: new Uint8Array([1]) };
-    for (let n = 0; n < credit; n++) calls.receive(2, one);
-    const flow = flows.mock.contexts[0] as Inflow;
-    flows.mockRestore();
-    expect(flow.reserved).toBeLessThanOrEqual(2 * credit);
+    try {
+      const items = iterate(calls.serverStream(COUNT, [1]));
+      void items.next();
+      handle.id = 2;
+      calls.opened(handle);
+      const one: Frame = { type: "ITEM", data: new Uint8Array([1]) };
+      for (let n = 0; n < credit; n++) calls.receive(2, one);
+      const flow = flows.mock.contexts[0] as Inflow;
+      expect(flow.reserved).toBeLessThanOrEqual(2 * credit);
+    } finally {
+      flows.mockRestore();
+    }
   });
 
   it("flushes once the stream is recorded, and closes the session for a RESULT on it", async () => {
