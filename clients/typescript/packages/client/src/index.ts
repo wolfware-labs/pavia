@@ -30,6 +30,7 @@ export {
 } from "./cbor.js";
 export {
   type CallContext,
+  type BidiStreamHandler,
   type CallHandler,
   type ClientStreamHandler,
   type ServerStreamHandler,

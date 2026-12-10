@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  type BidiStreamSignature,
   type CallSignature,
   type ClientStreamSignature,
   Handlers,
@@ -11,6 +12,7 @@ import { findMethod, isStreamingMethod } from "../src/handlers.js";
 const CONFIRM: CallSignature = { method: "chat/confirm", params: ["string"], returns: "bool", types: {} };
 const FEED: ServerStreamSignature = { method: "chat/feed", params: ["string"], yields: "u32", types: {} };
 const UPLOAD: ClientStreamSignature = { method: "chat/upload", params: [], accepts: "u32", returns: "u32", types: {} };
+const TALK: BidiStreamSignature = { method: "chat/talk", params: [], accepts: "u32", yields: "u32", types: {} };
 const NOTICE: NotifySignature = { method: "chat/system_notice", params: ["string"], types: {} };
 
 describe("Handlers", () => {
@@ -46,6 +48,14 @@ describe("Handlers", () => {
     expect(() => new Handlers().serverStream(FEED, () => []).clientStream({ ...UPLOAD, method: "chat/feed" }, upload)).toThrow(
       "already has a handler",
     );
+  });
+
+  it("registers a bidirectional handler by its own kind", () => {
+    const talk = () => [1];
+    const methods = new Handlers().bidiStream(TALK, talk).methods();
+    expect(findMethod(methods, "chat/talk")).toEqual({ kind: "bidiStream", signature: TALK, run: talk });
+    expect(() => new Handlers().bidiStream({ ...TALK, method: "chat" }, talk)).toThrow(RangeError);
+    expect(() => new Handlers().bidiStream(TALK, talk).bidiStream(TALK, talk)).toThrow("already has a handler");
   });
 
   it("refuses a second handler for the same path, whatever its kind", () => {

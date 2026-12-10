@@ -156,10 +156,12 @@ interface Running {
   stopped: StatusError | undefined;
   outflow: Outflow | undefined;
   inflow: Inflow | undefined;
+  requestEnded: boolean;
+  ended: boolean;
 }
 
 /** The CALL `shape` each answering kind of method takes (spec 8.1). */
-const SHAPES = { call: UNARY, serverStream: 1n, clientStream: 2n } as const;
+const SHAPES = { call: UNARY, serverStream: 1n, clientStream: 2n, bidiStream: 3n } as const;
 
 interface Queued {
   readonly method: Extract<ClientMethod, { kind: "notify" }>;
@@ -252,7 +254,8 @@ export class Inbound {
     if (call === undefined) return "ignored";
     switch (frame.type) {
       case "CANCEL":
-        this.stop(call, StatusCode.CANCELLED, "cancelled");
+        if (call.ended) this.running.delete(stream);
+        else this.stop(call, StatusCode.CANCELLED, "cancelled");
         return "handled";
       case "CREDIT":
         if (call.outflow === undefined) return "ignored";
@@ -264,7 +267,9 @@ export class Inbound {
         return "handled";
       case "END":
         if (call.inflow === undefined) return "protocol_error";
-        call.inflow.end(frame.meta);
+        call.requestEnded = true;
+        if (call.ended) this.running.delete(stream);
+        else call.inflow.end(frame.meta);
         return "handled";
       default:
         return "protocol_error";
@@ -348,8 +353,10 @@ export class Inbound {
       stopped: undefined,
       outflow: undefined,
       inflow: undefined,
+      requestEnded: false,
+      ended: false,
     };
-    if (method.kind === "clientStream") {
+    if (method.kind === "clientStream" || method.kind === "bidiStream") {
       call.inflow = new Inflow(this.inflowHost(stream, call), method.signature.accepts, method.signature.types);
     }
     this.running.set(stream, call);
@@ -374,13 +381,14 @@ export class Inbound {
       );
       return;
     }
-    this.startItems(stream, call, method, () => method.run(args, context));
+    if (method.kind === "serverStream") this.startItems(stream, call, method, () => method.run(args, context));
+    else this.startItems(stream, call, method, () => method.run(args, call.inflow as Inflow, context));
   }
 
   private startItems(
     stream: number,
     call: Running,
-    method: Extract<ClientMethod, { kind: "serverStream" }>,
+    method: Extract<ClientMethod, { kind: "serverStream" | "bidiStream" }>,
     run: () => AsyncIterable<unknown> | Iterable<unknown>,
   ): void {
     let iterator: AsyncIterator<unknown> | undefined;
@@ -426,7 +434,11 @@ export class Inbound {
       item: (data) => host.send(stream, { type: "ITEM", data }),
       end: () => {
         host.send(stream, { type: "END" });
-        if (this.running.get(stream) === call) this.running.delete(stream);
+        if (this.running.get(stream) !== call) return;
+        if (call.inflow === undefined || call.requestEnded) return void this.running.delete(stream);
+        call.deadlineAt = undefined;
+        call.ended = true;
+        void call.inflow.return();
       },
       sendWindow: () => host.sendWindow(stream),
       defer: (task) => host.defer(task),

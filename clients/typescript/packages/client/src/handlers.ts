@@ -1,4 +1,10 @@
-import type { CallSignature, ClientStreamSignature, NotifySignature, ServerStreamSignature } from "./calls.js";
+import type {
+  BidiStreamSignature,
+  CallSignature,
+  ClientStreamSignature,
+  NotifySignature,
+  ServerStreamSignature,
+} from "./calls.js";
 import { MAX_NAME_BYTES, NAME } from "./data.js";
 import type { Meta } from "./frames.js";
 
@@ -72,12 +78,28 @@ export type ServerStreamHandler = (
  */
 export type ClientStreamHandler = (args: readonly unknown[], items: AsyncIterable<unknown>, context: CallContext) => unknown;
 
+/**
+ * Answers a server call of a bidirectional method (shape 3): the arguments decoded in contract
+ * order, `items` as {@link ClientStreamHandler} gets it, and the values to send, which it returns
+ * synchronously as {@link ServerStreamHandler} does. The two directions are independent. When the
+ * returned iterable ends the handler's END is sent, the items it has not taken are granted back in
+ * one CREDIT and each later ITEM at once, undecoded, and the call keeps its `max_calls` place until
+ * the caller's END or CANCEL (spec 6.3). Its `deadline` stops covering the call from that END. An
+ * ERROR before the caller's END completes the call, and the caller's later frames are ignored.
+ */
+export type BidiStreamHandler = (
+  args: readonly unknown[],
+  items: AsyncIterable<unknown>,
+  context: CallContext,
+) => AsyncIterable<unknown> | Iterable<unknown>;
+
 /** One registered client method. */
 export type ClientMethod =
   | { readonly kind: "call"; readonly signature: CallSignature; readonly run: CallHandler }
   | { readonly kind: "notify"; readonly signature: NotifySignature; readonly run: NotifyHandler }
   | { readonly kind: "serverStream"; readonly signature: ServerStreamSignature; readonly run: ServerStreamHandler }
-  | { readonly kind: "clientStream"; readonly signature: ClientStreamSignature; readonly run: ClientStreamHandler };
+  | { readonly kind: "clientStream"; readonly signature: ClientStreamSignature; readonly run: ClientStreamHandler }
+  | { readonly kind: "bidiStream"; readonly signature: BidiStreamSignature; readonly run: BidiStreamHandler };
 
 /** Whether `method` answers a call of a streaming shape (1 to 3), which HELLO needs `streams` for (spec 7.10). */
 export function isStreamingMethod(method: ClientMethod): boolean {
@@ -135,6 +157,16 @@ export class Handlers {
    */
   clientStream(signature: ClientStreamSignature, run: ClientStreamHandler): this {
     return this.add({ kind: "clientStream", signature, run });
+  }
+
+  /**
+   * Registers `run` for server calls of shape 3 of `signature.method`.
+   *
+   * @throws RangeError for a method that is not a `service/method` path of names of at most 255
+   * bytes (spec 8.1, 12.2), and Error for a path that already has a handler.
+   */
+  bidiStream(signature: BidiStreamSignature, run: BidiStreamHandler): this {
+    return this.add({ kind: "bidiStream", signature, run });
   }
 
   /** @internal A copy of the registered methods, taken when a connection starts. */

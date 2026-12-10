@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  type BidiStreamSignature,
   type CallSignature,
   type ClientStreamSignature,
   decodeData,
@@ -559,6 +560,180 @@ describe("a client-stream handler", () => {
   it("refuses a CALL of another shape with INVALID_ARGUMENT and nx", async () => {
     const { inbound, sent } = harness(new Handlers().clientStream(UPLOAD, () => 0));
     for (const [at, shape] of [0n, 1n, 3n].entries()) inbound.receive(1 + at * 2, uploadCall(shape));
+    await flush();
+    expect(sent).toHaveLength(3);
+    for (const entry of sent) expect(errorOf(entry)).toMatchObject({ code: StatusCode.INVALID_ARGUMENT, nx: true });
+  });
+});
+
+const CHAT: BidiStreamSignature = { method: "chat/talk", params: [], accepts: "u32", yields: "u32", types: {} };
+
+function talkCall(shape = 3n) {
+  return call("chat/talk", [], [], { shape });
+}
+
+async function pump(inbound: { left(stream: number): void }, rounds = 12): Promise<void> {
+  for (let round = 0; round < rounds; round++) {
+    await flush();
+    inbound.left(1);
+  }
+  await flush();
+}
+
+function echo(): Handlers {
+  return new Handlers().bidiStream(CHAT, async function* (_args, items) {
+    for await (const value of items) yield value;
+  });
+}
+
+describe("a bidirectional handler", () => {
+  it("echoes the items it reads, granting CREDIT for each and ending with END", async () => {
+    const { inbound, sent } = harness(echo());
+    inbound.receive(1, talkCall());
+    await flush();
+    for (const value of [4, 5, 6]) inbound.receive(1, item(value));
+    inbound.receive(1, { type: "END" });
+    await pump(inbound);
+    expect(items(sent)).toEqual([4, 5, 6]);
+    expect(credits(sent)).toEqual([1n, 1n, 1n]);
+    expect(types(sent).at(-1)).toBe("END");
+    expect(types(sent).filter((type) => type === "END")).toHaveLength(1);
+  });
+
+  it("frees the call once the caller's END came before its own", async () => {
+    const { inbound, sent } = harness(echo(), { maxCalls: 1n });
+    inbound.receive(1, talkCall());
+    await flush();
+    inbound.receive(1, { type: "END" });
+    await pump(inbound);
+    inbound.receive(3, talkCall());
+    await flush();
+    expect(sent.map(({ stream, frame }) => [stream, frame.type])).toEqual([[1, "END"]]);
+  });
+
+  function ending(): Handlers {
+    return new Handlers().bidiStream(CHAT, async function* () {
+      yield 1;
+    });
+  }
+
+  async function ended(extra: Parameters<typeof harness>[1] = {}) {
+    const opened = harness(ending(), extra);
+    opened.inbound.receive(1, talkCall());
+    await flush();
+    for (const value of [7, 8, 9]) opened.inbound.receive(1, item(value));
+    opened.inbound.left(1);
+    await flush();
+    return opened;
+  }
+
+  it("grants the bytes it holds in one CREDIT at its own END, then each later ITEM at once", async () => {
+    const { inbound, sent } = await ended();
+    expect(types(sent)).toEqual(["ITEM", "END", "CREDIT"]);
+    expect(credits(sent)).toEqual([3n]);
+    inbound.receive(1, item(10));
+    inbound.receive(1, { type: "ITEM", data: new Uint8Array() });
+    inbound.receive(1, item(11));
+    inbound.receive(1, item("not a number", "string"));
+    await flush();
+    expect(credits(sent)).toEqual([3n, 1n, 1n, 13n]);
+    expect(sent.some(({ frame }) => frame.type === "ERROR")).toBe(false);
+  });
+
+  it("keeps its max_calls place until the caller's END, which sends nothing", async () => {
+    const { inbound, sent } = await ended({ maxCalls: 1n });
+    const before = sent.length;
+    inbound.receive(3, talkCall());
+    await flush();
+    expect(errorOf(sent[before])).toMatchObject({ code: StatusCode.RESOURCE_EXHAUSTED, nx: true });
+    expect(inbound.receive(1, { type: "END" })).toBe("handled");
+    await flush();
+    expect(sent).toHaveLength(before + 1);
+    inbound.receive(5, talkCall());
+    await flush();
+    expect(sent.slice(before + 1).map(({ stream, frame }) => [stream, frame.type])).toEqual([[5, "ITEM"]]);
+  });
+
+  it("frees its place on the caller's CANCEL after its own END, sending nothing", async () => {
+    const { inbound, sent } = await ended({ maxCalls: 1n });
+    const before = sent.length;
+    inbound.receive(1, { type: "CANCEL" });
+    inbound.receive(3, talkCall());
+    await flush();
+    expect(sent.slice(before).map(({ stream, frame }) => [stream, frame.type])).toEqual([[3, "ITEM"]]);
+  });
+
+  it("sends nothing when the deadline passes after its own END, and keeps the place", async () => {
+    const { inbound, sent, state } = harness(ending(), { maxCalls: 1n });
+    inbound.receive(1, call("chat/talk", [], [], { shape: 3n, deadline: 100n }));
+    await flush();
+    inbound.left(1);
+    await flush();
+    const before = sent.length;
+    expect(inbound.pollTimeout()).toBeUndefined();
+    state.clock = 500;
+    inbound.expire(500);
+    await flush();
+    expect(sent).toHaveLength(before);
+    inbound.receive(3, talkCall());
+    await flush();
+    expect(errorOf(sent[before])).toMatchObject({ code: StatusCode.RESOURCE_EXHAUSTED });
+  });
+
+  it("answers an ERROR before the request half ends, completing the call and ignoring the caller's frames", async () => {
+    const handlers = new Handlers().bidiStream(CHAT, async function* () {
+      yield 1;
+      throw new StatusError(StatusCode.ABORTED, "stop");
+    });
+    const { inbound, sent } = harness(handlers, { maxCalls: 1n });
+    inbound.receive(1, talkCall());
+    await pump(inbound, 4);
+    expect(types(sent)).toEqual(["ITEM", "ERROR"]);
+    expect(inbound.receive(1, item(1))).toBe("ignored");
+    expect(inbound.receive(1, { type: "END" })).toBe("ignored");
+    inbound.receive(3, talkCall());
+    await flush();
+    expect(sent.at(-1)?.stream).toBe(3);
+  });
+
+  it("answers INVALID_ARGUMENT without nx for an undecodable ITEM before its own END", async () => {
+    const { inbound, sent } = harness(echo());
+    inbound.receive(1, talkCall());
+    await flush();
+    inbound.receive(1, item("no", "string"));
+    await pump(inbound, 4);
+    expect(errorOf(sent.at(-1))).toMatchObject({ code: StatusCode.INVALID_ARGUMENT, nx: false });
+  });
+
+  it("answers CANCELLED after a discard on CANCEL mid-stream, once the iterator settled", async () => {
+    const { inbound, sent, discards } = harness(echo());
+    inbound.receive(1, talkCall());
+    await flush();
+    inbound.receive(1, item(1));
+    await flush();
+    inbound.receive(1, { type: "CANCEL" });
+    await flush();
+    expect(errorOf(sent.at(-1))).toMatchObject({ code: StatusCode.CANCELLED, nx: false });
+    expect(discards).toHaveLength(1);
+  });
+
+  it("refuses a CALL of another shape with INVALID_ARGUMENT and nx", async () => {
+    const { inbound, sent } = harness(echo());
+    for (const [at, shape] of [0n, 1n, 2n].entries()) inbound.receive(1 + at * 2, talkCall(shape));
+    await flush();
+    expect(sent).toHaveLength(3);
+    for (const entry of sent) expect(errorOf(entry)).toMatchObject({ code: StatusCode.INVALID_ARGUMENT, nx: true });
+  });
+
+  it("is refused a CALL of shape 3 by every other kind", async () => {
+    const handlers = new Handlers()
+      .call(CONFIRM, () => true)
+      .serverStream(FEED, () => [])
+      .clientStream(UPLOAD, () => 0);
+    const { inbound, sent } = harness(handlers);
+    inbound.receive(1, call("chat/confirm", ["string"], ["x"], { shape: 3n }));
+    inbound.receive(3, feedCall(3n));
+    inbound.receive(5, uploadCall(3n));
     await flush();
     expect(sent).toHaveLength(3);
     for (const entry of sent) expect(errorOf(entry)).toMatchObject({ code: StatusCode.INVALID_ARGUMENT, nx: true });
