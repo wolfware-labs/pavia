@@ -93,13 +93,14 @@ type Authenticating<'a> = Pin<Box<dyn Future<Output = Result<Principal, AuthFail
 /// own, and the two halves of the call close independently. Its `Ok(())` sends END and closes only
 /// the response half; the call stays open, holding its `max_calls` slot, until the caller's END or
 /// CANCEL (§6.3). The caller's items the handler did not take, those queued at that END and those
-/// arriving later, are discarded and their credit granted back, at most three CREDITs for a run of
-/// them and never one per ITEM, so a caller that is still sending is never stalled; the CREDIT for
-/// the queued ones goes out before the END. Items behind an empty ITEM, which the session drops,
-/// are granted back the same way. An error ends the call with ERROR at once,
-/// frees its slot and its queue, and the caller's items and END still in flight are ignored. A
-/// handler that dropped its [`Accepts`] while it runs takes nothing more, and the caller stalls at
-/// its starting credit until the handler returns (§6.4). An item that does not decode answers
+/// arriving later, are discarded and their credit granted back, so a caller that is still sending
+/// is never stalled: at most three CREDITs for those queued at the END, which go out before it, and
+/// at most three for each later message, never more than one per ITEM. A caller that sends one
+/// ITEM per message gets one CREDIT per message. Items behind an empty ITEM, which the session
+/// drops, are granted back the same way. An error ends the call with ERROR at once, frees its slot
+/// and its queue, and the caller's items and END still in flight are ignored. A handler that
+/// dropped its [`Accepts`] while it runs takes nothing more, and the caller stalls at its starting
+/// credit until the handler returns (§6.4). An item that does not decode answers
 /// ERROR INVALID_ARGUMENT after the items the handler already sent, and a CANCEL before the
 /// handler's END answers CANCELLED.
 /// A handler made with [`Handler::with_context`] can notify the client through its
@@ -655,8 +656,10 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
 
   /// Takes and drops every item the call on `stream` holds, so the session grants their credit
   /// back (§6.3, §6.4): the call's handler has returned and takes no more. Taking stops at the first
-  /// answer that is not an item, and the session sends at most three CREDITs for the lot, never one
-  /// per ITEM: one each time half the initial credit is owed, and one for the rest.
+  /// answer that is not an item, and the session sends at most three CREDITs for the lot: one each
+  /// time half the initial credit is owed, and one for the rest. The driver drains once at the
+  /// handler's END and then once per received message that brings items, so one ITEM per message
+  /// earns one CREDIT per message.
   fn drain(session: &mut Session, stream: u64) {
     while let Taken::Item(_) = session.take_item(stream, Instant::now().into_std()) {}
   }

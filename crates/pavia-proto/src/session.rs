@@ -391,6 +391,9 @@ enum State {
 struct Calls {
   ids: StreamIds,
   open: HashMap<u64, OpenCall>,
+  /// The streams whose queue's cut dropped an ITEM of the message being received, in the order
+  /// they first did, so their credit is granted once per message (`grant_dropped_of_message`).
+  dropped: Vec<u64>,
 }
 
 /// An open call: its state, and the credit of each direction (§6.4).
@@ -407,6 +410,14 @@ struct OpenCall {
 }
 
 impl Calls {
+  /// Records that the queue's cut on `stream` dropped an ITEM of the message being received, once
+  /// per stream and message.
+  fn dropped_on(&mut self, stream: u64) {
+    if !self.dropped.contains(&stream) {
+      self.dropped.push(stream);
+    }
+  }
+
   fn opened_by(&self, side: Side) -> u64 {
     let opened = self.open.keys().filter(|&&stream| ids::initiator(stream) == side).count();
     u64::try_from(opened).unwrap_or(u64::MAX)
@@ -545,6 +556,7 @@ impl Session {
       calls: Calls {
         ids: StreamIds::new(Side::Server),
         open: HashMap::new(),
+        dropped: Vec::new(),
       },
       state: State::AwaitHello {
         deadline: now + config.0.handshake_timeout,
@@ -797,6 +809,11 @@ impl Session {
   }
 
   fn receive(&mut self, message: Bytes) {
+    self.receive_frames(message);
+    self.grant_dropped_of_message();
+  }
+
+  fn receive_frames(&mut self, message: Bytes) {
     if let State::Established { idle_at, .. } = &mut self.state {
       *idle_at = self.now + self.config.0.idle_timeout;
     }
@@ -1073,9 +1090,9 @@ impl Session {
   }
 
   /// Counts an ITEM the client sent on `stream` against the credit this side gave, then queues
-  /// its data for [`take_item`](Self::take_item) (§6.4), or, behind a queue's cut, grants its
-  /// credit back once this side has sent END (`grant_dropped`). Nothing is queued once the count
-  /// failed.
+  /// its data for [`take_item`](Self::take_item) (§6.4), or, behind a queue's cut, records the
+  /// stream so the message's dropped bytes are granted back together once it is applied
+  /// (`grant_dropped_of_message`). Nothing is queued once the count failed.
   /// Only the client's ITEMs reach here: a server call is unary, so the shape refuses the
   /// client's ITEM on it before this runs.
   fn received(&mut self, stream: u64, item: &Item) {
@@ -1088,11 +1105,22 @@ impl Session {
     match counted {
       Ok(()) => {
         if self.queued(stream, |queue| queue.push(&item.data)) == Some(false) {
-          self.grant_dropped(stream);
+          self.calls.dropped_on(stream);
         }
       }
       Err(error) => self.fail(&error),
     }
+  }
+
+  /// Grants back, once per call, the credit of the items the queue's cut dropped in the message
+  /// just applied (`grant_dropped`), so a message of N dropped ITEMs earns one CREDIT, not N.
+  fn grant_dropped_of_message(&mut self) {
+    let mut streams = std::mem::take(&mut self.calls.dropped);
+    for &stream in &streams {
+      self.grant_dropped(stream);
+    }
+    streams.clear();
+    self.calls.dropped = streams;
   }
 
   /// Grants back the credit of the items the queue's cut dropped on `stream`, once this side has

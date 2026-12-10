@@ -481,7 +481,7 @@ fn grants_the_credit_of_items_behind_an_empty_item_after_its_own_end() {
 
 /// With the default limits the initial credit is 1048575 bytes, odd, so half of it is 524287: the
 /// items taken after the handler's end earn a CREDIT at each half and one for the rest, three in
-/// all, never one per ITEM.
+/// all, the most one drain sends.
 #[test]
 fn grants_what_a_handler_held_untaken_in_at_most_three_credits_at_its_end() {
   let half = DEFAULT_INITIAL_CREDIT / 2;

@@ -3294,25 +3294,50 @@ fn takes_and_grants_items_after_its_own_end_on_a_bidirectional_call() {
 }
 
 #[test]
-fn grants_the_credit_of_items_a_cut_drops_after_its_own_end() {
+fn grants_the_credit_of_items_a_cut_drops_after_its_own_end_once_per_message() {
   let mut session = welcomed_for_client_streams_within(65_536, 65_536);
-  called_shaped_at(&mut session, 2, 3, Instant::now());
-  session.feed(Input::Command(Command::End { stream: 2 }));
-  assert_eq!(sent_frames(&mut session), [(2, end())]);
-  session.feed(Input::Message(message(&[(2, yielded(&[])), (2, yielded(&[0; 100]))])));
+  for stream in [2, 4] {
+    called_shaped_at(&mut session, stream, 3, Instant::now());
+  }
+  for stream in [2, 4] {
+    session.feed(Input::Command(Command::End { stream }));
+  }
+  assert_eq!(sent_frames(&mut session), [(2, end()), (4, end())]);
+  session.feed(Input::Message(message(&[
+    (2, yielded(&[])),
+    (4, yielded(&[])),
+    (2, yielded(&[0; 100])),
+    (4, yielded(&[0; 7])),
+    (2, yielded(&[0; 50])),
+    (2, yielded(&[0; 1])),
+    (4, yielded(&[0; 3])),
+  ])));
   let outputs = drain(&mut session);
-  assert!(matches!(outputs[0], Output::Readable { stream: 2 }), "{outputs:?}");
-  let [_, Output::Transmit(credit)] = &outputs[..] else {
-    panic!("expected Readable then one CREDIT: {outputs:?}");
+  let [Output::Readable { stream: 2 }, Output::Readable { stream: 4 }, credits @ ..] = &outputs[..] else {
+    panic!("expected two Readable then the CREDITs: {outputs:?}");
   };
+  let credits: Vec<_> = credits
+    .iter()
+    .flat_map(|output| match output {
+      Output::Transmit(message) => frames(message),
+      other => panic!("{other:?}"),
+    })
+    .collect();
   assert_eq!(
-    frames(credit),
-    [(2, Frame::Credit(crate::frame::Credit { credit: 100 }))],
-    "the item behind the cut is dropped and its credit granted"
+    credits,
+    [
+      (2, Frame::Credit(crate::frame::Credit { credit: 151 })),
+      (4, Frame::Credit(crate::frame::Credit { credit: 10 }))
+    ],
+    "one CREDIT per call for every item of the message behind its cut"
   );
-  assert_eq!(take(&mut session, 2), Taken::Item(Bytes::new()));
-  assert_eq!(take(&mut session, 2), Taken::Pending);
+  for stream in [2, 4] {
+    assert_eq!(take(&mut session, stream), Taken::Item(Bytes::new()));
+    assert_eq!(take(&mut session, stream), Taken::Pending);
+  }
   assert_eq!(drain(&mut session), []);
+  session.feed(Input::Message(message(&[(2, yielded(&[0; 9]))])));
+  assert_eq!(credits_sent(&mut session), [(2, 9)], "a later message gets its own CREDIT");
 }
 
 #[test]
