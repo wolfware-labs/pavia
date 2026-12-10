@@ -15,13 +15,33 @@ import {
 import { isRuntimeFailure } from "../src/errors.js";
 import { type InflowHost, Inflow, ItemQueue, Outflow, type OutflowHost, iteratorOf } from "../src/streams.js";
 
+const CREDIT = 1_048_575;
+
 function bytesOf(...values: number[]): Uint8Array {
   return new Uint8Array(values);
 }
 
 describe("ItemQueue", () => {
+  it("allocates at most twice the credit, filled with one-byte items and refilled as they are taken", () => {
+    const credit = 65_535;
+    const queue = new ItemQueue(credit);
+    let peak = 0;
+    const one = bytesOf(1);
+    for (let n = 0; n < credit; n++) queue.push(one);
+    peak = Math.max(peak, queue.reserved);
+    for (let round = 0; round < 4 * credit; round++) {
+      queue.shift();
+      if (round % 1000 === 999) for (let n = 0; n < 500; n++) queue.shift();
+      queue.push(one);
+      if (round % 1000 === 999) for (let n = 0; n < 500; n++) queue.push(one);
+      peak = Math.max(peak, queue.reserved);
+    }
+    expect(queue.length).toBe(credit);
+    expect(peak).toBeLessThanOrEqual(2 * credit + 1);
+  });
+
   it("gives the items back in order, each with its own length", () => {
-    const queue = new ItemQueue();
+    const queue = new ItemQueue(CREDIT);
     queue.push(bytesOf(1));
     queue.push(bytesOf(2, 3));
     queue.push(bytesOf(4, 5, 6));
@@ -34,7 +54,7 @@ describe("ItemQueue", () => {
   });
 
   it("keeps every byte while it grows and reuses its space, whatever the mix of pushes and shifts", () => {
-    const queue = new ItemQueue();
+    const queue = new ItemQueue(CREDIT);
     const expected: number[][] = [];
     let next = 0;
     for (let round = 0; round < 2000; round++) {
@@ -52,8 +72,25 @@ describe("ItemQueue", () => {
     expect(queue.shift()).toBeUndefined();
   });
 
+  it("gives back items and length prefixes that wrap round the end of its ring, within twice the credit", () => {
+    const credit = 200;
+    const queue = new ItemQueue(credit);
+    const waiting: number[][] = [];
+    let next = 0;
+    for (let round = 0; round < 3000; round++) {
+      const item = Array.from({ length: ((round * 37) % 150) + 1 }, () => next++ & 0xff);
+      queue.push(new Uint8Array(item));
+      waiting.push(item);
+      while (waiting.length > 1 && waiting.reduce((sum, entry) => sum + entry.length, 0) > credit) {
+        expect([...(queue.shift() ?? [])]).toEqual(waiting.shift());
+      }
+      expect(queue.reserved).toBeLessThanOrEqual(2 * credit);
+    }
+    expect(queue.bytes).toBe(waiting.reduce((sum, entry) => sum + entry.length, 0));
+  });
+
   it("copies what it is given, so a later change to the source does not reach the item", () => {
-    const queue = new ItemQueue();
+    const queue = new ItemQueue(CREDIT);
     const source = bytesOf(7, 8, 9);
     queue.push(source.subarray(1));
     source.fill(0);
@@ -61,7 +98,7 @@ describe("ItemQueue", () => {
   });
 
   it("drops every waiting item on clear and takes new ones after", () => {
-    const queue = new ItemQueue();
+    const queue = new ItemQueue(CREDIT);
     queue.push(bytesOf(1));
     queue.push(bytesOf(2));
     queue.clear();
@@ -71,7 +108,7 @@ describe("ItemQueue", () => {
   });
 
   it("counts the bytes of the items that wait, through pushes, shifts and clear", () => {
-    const queue = new ItemQueue();
+    const queue = new ItemQueue(CREDIT);
     expect(queue.bytes).toBe(0);
     queue.push(bytesOf(1));
     queue.push(bytesOf(2, 3));
@@ -106,6 +143,7 @@ function host(codec: Codec = "cbor", drains = false): TestHost {
     codec,
     drains,
     dataLimits: DEFAULT_DATA_LIMITS,
+    credit: 1_048_575,
     grants,
     refused,
     handed,

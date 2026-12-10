@@ -58,6 +58,7 @@ const LEAVE: CallSignature = { method: "chat/leave", params: ["string"], returns
 const ended = new Calls({
   codec: "cbor",
   dataLimits: DEFAULT_DATA_LIMITS,
+  startingCredit: 1_048_575,
   maxCalls: 1n,
   ended: true,
   sequenced: false,
@@ -105,6 +106,7 @@ const inbound = new Inbound(
   {
     codec: "cbor",
     dataLimits: DEFAULT_DATA_LIMITS,
+    startingCredit: 1_048_575,
     ended: false,
     send: (_stream: number, frame: Frame) => {
       if (frame.type === "RESULT" || frame.type === "ERROR") answered(frame);
@@ -200,6 +202,7 @@ const late = new Inbound(
   {
     codec: "cbor",
     dataLimits: DEFAULT_DATA_LIMITS,
+    startingCredit: 1_048_575,
     ended: false,
     send: (_stream: number, frame: Frame) => answered(frame),
     sendWindow: () => undefined,
@@ -289,6 +292,7 @@ const queued = new Inbound(
   {
     codec: "cbor",
     dataLimits: DEFAULT_DATA_LIMITS,
+    startingCredit: 1_048_575,
     ended: false,
     send: () => {},
     sendWindow: () => undefined,
@@ -358,6 +362,7 @@ const streams = new Inbound(
   {
     codec: "cbor",
     dataLimits: DEFAULT_DATA_LIMITS,
+    startingCredit: 1_048_575,
     ended: false,
     send: (callStream: number, frame: Frame) => {
       switch (frame.type) {

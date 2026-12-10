@@ -448,6 +448,7 @@ describe("local deadline on a fractional clock", () => {
     const calls = new Calls({
       codec: "cbor",
       dataLimits: DEFAULT_DATA_LIMITS,
+      startingCredit: 1_048_575,
       maxCalls: 100n,
       ended: false,
       sequenced: false,
@@ -497,6 +498,7 @@ describe("calls and their streams", () => {
     const calls = new Calls({
       codec: "cbor",
       dataLimits: DEFAULT_DATA_LIMITS,
+      startingCredit: 1_048_575,
       maxCalls,
       ended: false,
       sequenced: false,
@@ -553,6 +555,7 @@ describe("calls and their streams", () => {
     const calls = new Calls({
       codec: "cbor",
       dataLimits: DEFAULT_DATA_LIMITS,
+      startingCredit: 1_048_575,
       maxCalls: 1n,
       get ended() {
         return state.ended;

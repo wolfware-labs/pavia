@@ -762,3 +762,70 @@ describe("a bidirectional handler", () => {
     for (const entry of sent) expect(errorOf(entry)).toMatchObject({ code: StatusCode.INVALID_ARGUMENT, nx: true });
   });
 });
+
+describe("a streaming call cancelled after the caller's END", () => {
+  function hanging(signals: AbortSignal[], hold: Promise<void>) {
+    const aborted = (signal: AbortSignal) =>
+      new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve()));
+    return new Handlers()
+      .clientStream(UPLOAD, async (_args, _items, { signal }) => {
+        signals.push(signal);
+        await aborted(signal);
+        await hold;
+        return 1;
+      })
+      .bidiStream(CHAT, (_args, _items, { signal }) => {
+        signals.push(signal);
+        const next = async (): Promise<IteratorResult<unknown>> => {
+          await aborted(signal);
+          await hold;
+          return { done: true, value: undefined };
+        };
+        return { [Symbol.asyncIterator]: () => ({ next }) };
+      });
+  }
+
+  it.each([
+    ["a client-stream call", () => uploadCall()],
+    ["a bidirectional call", () => talkCall()],
+  ])("stops %s, answers CANCELLED without nx once the handler settles and frees its place", async (_, opening) => {
+    const signals: AbortSignal[] = [];
+    const hold = gate();
+    const { inbound, sent } = harness(hanging(signals, hold.passed), { maxCalls: 1n });
+    inbound.receive(1, opening());
+    await flush();
+    inbound.receive(1, { type: "END" });
+    await flush();
+    inbound.receive(1, { type: "CANCEL" });
+    await flush();
+    expect([signals.map((signal) => signal.aborted), sent]).toEqual([[true], []]);
+    hold.open();
+    await flush();
+    expect(sent).toHaveLength(1);
+    expect(errorOf(sent[0])).toEqual({ code: StatusCode.CANCELLED, msg: "cancelled", nx: false });
+    inbound.receive(3, opening());
+    await flush();
+    expect(sent.filter(({ stream }) => stream === 3)).toEqual([]);
+  });
+});
+
+describe("a streaming call answered while the handler waits on items", () => {
+  it("ends the handler's waiting items.next() with done once the ERROR is sent", async () => {
+    let pending: Promise<IteratorResult<unknown>> | undefined;
+    const handlers = new Handlers().bidiStream(CHAT, (_args, items) => ({
+      [Symbol.asyncIterator]: () => ({
+        next: async (): Promise<IteratorResult<unknown>> => {
+          pending = items[Symbol.asyncIterator]().next();
+          throw new StatusError(StatusCode.FAILED_PRECONDITION, "not now");
+        },
+      }),
+    }));
+    const { inbound, sent } = harness(handlers);
+    inbound.receive(1, talkCall());
+    await flush();
+    expect(errorOf(sent.at(-1))).toEqual({ code: StatusCode.FAILED_PRECONDITION, msg: "not now", nx: false });
+    const unsettled = Symbol("unsettled");
+    const settled = await Promise.race([pending, flush().then(() => unsettled)]);
+    expect(settled).toEqual({ done: true, value: undefined });
+  });
+});

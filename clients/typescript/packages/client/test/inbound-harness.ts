@@ -36,6 +36,7 @@ export function harness(
   const host: InboundHost = {
     codec,
     dataLimits,
+    startingCredit: 1_048_575,
     get ended() {
       return state.ended;
     },

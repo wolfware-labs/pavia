@@ -128,6 +128,8 @@ export interface InboundHost {
   readonly codec: Codec;
   /** What the arguments of a server CALL or a NOTIFY may decode to (spec 12.3). */
   readonly dataLimits: DataLimits;
+  /** The ITEM data each call stream toward the client starts with before a CREDIT (spec 6.4). */
+  readonly startingCredit: number;
   /** Whether the session has ended. */
   readonly ended: boolean;
   /** Sends `frame` on server stream `stream`. */
@@ -435,6 +437,7 @@ export class Inbound {
       get dataLimits() {
         return host.dataLimits;
       },
+      credit: host.startingCredit,
       drains: true,
       grant: (bytes) => {
         if (this.running.get(stream) !== call || host.ended) return;

@@ -645,6 +645,7 @@ describe("server streams in the call table", () => {
     const calls = new Calls({
       codec: "cbor",
       dataLimits: DEFAULT_DATA_LIMITS,
+      startingCredit: 1_048_575,
       maxCalls: 100n,
       ended: false,
       sequenced: false,

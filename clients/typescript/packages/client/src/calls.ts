@@ -129,6 +129,8 @@ export interface CallHost {
   readonly codec: Codec;
   /** What a RESULT, an ERROR detail or an ITEM may decode to (spec 12.3). */
   readonly dataLimits: DataLimits;
+  /** The ITEM data each call stream toward the client starts with before a CREDIT (spec 6.4). */
+  readonly startingCredit: number;
   /** WELCOME `limits.max_calls`. */
   readonly maxCalls: bigint;
   /** Whether the session has ended. */
@@ -372,6 +374,7 @@ export class Calls {
         get dataLimits() {
           return host.dataLimits;
         },
+        credit: host.startingCredit,
         drains: false,
         grant: (bytes) => {
           if (entry === undefined || entry.settled || host.ended) return;

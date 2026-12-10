@@ -7,22 +7,35 @@ import type { ContractType, Types } from "./types.js";
 /** The bytes an {@link ItemQueue} starts with, before its first item makes it grow. */
 const INITIAL_BYTES = 256;
 
-/** The item lengths an {@link ItemQueue} starts with room for. */
-const INITIAL_ITEMS = 16;
+/** How many bytes the length prefix of an item of `length` data bytes takes: 7 bits per byte. */
+function prefixLength(length: number): number {
+  let bytes = 1;
+  for (let rest = length; rest >= 0x80; rest = Math.floor(rest / 0x80)) bytes++;
+  return bytes;
+}
 
 /**
- * Data sections waiting in arrival order, packed: one byte buffer that holds them back to back and
- * one 32-bit length per item, so a one-byte item costs 5 bytes. A queue of one copied `Uint8Array`
+ * Data sections waiting in arrival order, packed in one ring of bytes: each item's length, 7 bits
+ * per byte, then its data, so a one-byte item costs 2 bytes. A queue of one copied `Uint8Array`
  * per item costs about 234 bytes for each one-byte item (node 24, measured for #94), and a peer
- * may send over a million of them within one stream's starting credit.
+ * may send over a million of them within one stream's starting credit. Since a prefix is never
+ * longer than its data, what waits never passes twice the credit, and the ring grows only when it
+ * is full, by doubling up to that bound, as pavia-proto's `ItemQueue` reserves at most twice the
+ * call's credit (spec 6.4).
  */
 export class ItemQueue {
-  private buffer = new Uint8Array(INITIAL_BYTES);
-  private lengths = new Uint32Array(INITIAL_ITEMS);
-  private start = 0;
-  private end = 0;
-  private first = 0;
+  private buffer: Uint8Array;
+  private readonly limit: number;
+  private head = 0;
+  private used = 0;
+  private data = 0;
   private count = 0;
+
+  /** An empty queue for a stream whose receiver granted `credit` bytes of ITEM data. */
+  constructor(credit: number) {
+    this.limit = 2 * credit;
+    this.buffer = new Uint8Array(Math.min(INITIAL_BYTES, Math.max(this.limit, 1)));
+  }
 
   /** How many items wait. */
   get length(): number {
@@ -31,58 +44,90 @@ export class ItemQueue {
 
   /** How many bytes the waiting items hold. */
   get bytes(): number {
-    return this.end - this.start;
+    return this.data;
+  }
+
+  /** How many bytes the queue has allocated for its items and their lengths. */
+  get reserved(): number {
+    return this.buffer.byteLength;
   }
 
   /** Adds a copy of `data` at the back. */
   push(data: Uint8Array): void {
-    if (this.first + this.count === this.lengths.length) this.roomForLength();
-    this.lengths[this.first + this.count] = data.length;
+    const { length } = data;
+    const needed = prefixLength(length) + length;
+    if (this.used + needed > this.buffer.length) this.grow(needed);
+    const { buffer } = this;
+    let at = (this.head + this.used) % buffer.length;
+    let rest = length;
+    do {
+      const low = rest % 0x80;
+      rest = Math.floor(rest / 0x80);
+      buffer[at] = rest === 0 ? low : low | 0x80;
+      at = at + 1 === buffer.length ? 0 : at + 1;
+    } while (rest !== 0);
+    const before = Math.min(length, buffer.length - at);
+    buffer.set(data.subarray(0, before), at);
+    if (before < length) buffer.set(data.subarray(before), 0);
+    this.used += needed;
+    this.data += length;
     this.count++;
-    if (this.end + data.length > this.buffer.length) this.roomForBytes(data.length);
-    this.buffer.set(data, this.end);
-    this.end += data.length;
   }
 
   /**
    * Takes the front item, or `undefined` when none waits. The item is a view into the queue's own
-   * buffer, valid until the next {@link push}: read it before then.
+   * buffer, or a copy when it wraps round the ring's end, valid until the next {@link push}: read it
+   * before then.
    */
   shift(): Uint8Array | undefined {
     if (this.count === 0) return undefined;
-    const length = this.lengths[this.first] as number;
-    const item = this.buffer.subarray(this.start, this.start + length);
-    this.start += length;
-    this.first++;
+    const { buffer } = this;
+    let at = this.head;
+    let length = 0;
+    let scale = 1;
+    let prefix = 0;
+    for (;;) {
+      const byte = buffer[at] as number;
+      at = at + 1 === buffer.length ? 0 : at + 1;
+      prefix++;
+      length += (byte & 0x7f) * scale;
+      if (byte < 0x80) break;
+      scale *= 0x80;
+    }
+    let item: Uint8Array;
+    if (at + length <= buffer.length) item = buffer.subarray(at, at + length);
+    else {
+      item = new Uint8Array(length);
+      const before = buffer.length - at;
+      item.set(buffer.subarray(at));
+      item.set(buffer.subarray(0, length - before), before);
+    }
+    this.head = (at + length) % buffer.length;
+    this.used -= prefix + length;
+    this.data -= length;
     this.count--;
-    if (this.count === 0) this.start = this.end = this.first = 0;
+    if (this.count === 0) this.head = 0;
     return item;
   }
 
   /** Drops every item that waits. */
   clear(): void {
-    this.start = this.end = this.first = this.count = 0;
-  }
-
-  /** Moves the waiting lengths to the front, into a buffer twice as long unless half of it was taken. */
-  private roomForLength(): void {
-    const { lengths, first, count } = this;
-    if (first * 2 >= lengths.length) lengths.copyWithin(0, first, first + count);
-    else (this.lengths = new Uint32Array(lengths.length * 2)).set(lengths.subarray(first, first + count));
-    this.first = 0;
+    this.head = this.used = this.data = this.count = 0;
   }
 
   /**
-   * Moves the waiting bytes to the front, in place when they and `extra` more fill at most half of
-   * the buffer, else into one twice as long, or as long as they need.
+   * Moves the waiting bytes to the front of a new ring, twice as long, but no longer than twice the
+   * credit unless `needed` more bytes than that wait, and at least as long as they need.
    */
-  private roomForBytes(extra: number): void {
-    const { buffer, start, end } = this;
-    const needed = end - start + extra;
-    if (needed * 2 <= buffer.length) buffer.copyWithin(0, start, end);
-    else (this.buffer = new Uint8Array(Math.max(needed, buffer.length * 2))).set(buffer.subarray(start, end));
-    this.start = 0;
-    this.end = end - start;
+  private grow(needed: number): void {
+    const { buffer, head, used } = this;
+    const wanted = used + needed;
+    const next = new Uint8Array(Math.max(wanted, Math.min(buffer.length * 2, this.limit)));
+    const before = Math.min(used, buffer.length - head);
+    next.set(buffer.subarray(head, head + before));
+    next.set(buffer.subarray(0, used - before), before);
+    this.buffer = next;
+    this.head = 0;
   }
 }
 
@@ -92,6 +137,8 @@ export interface InflowHost {
   readonly codec: Codec;
   /** What an ITEM may decode to (spec 12.3). */
   readonly dataLimits: DataLimits;
+  /** The ITEM data the stream may hold before the owner's first CREDIT: its starting credit (spec 6.4). */
+  readonly credit: number;
   /**
    * What the application stopping reads before the stream's end means to the owner. `false`: the
    * owner cancels the call, through {@link stop}. `true`: the owner answers the call itself and
@@ -153,7 +200,7 @@ const DONE: IteratorResult<unknown> = Object.freeze({ done: true, value: undefin
  * keeps them and replaces an END not yet taken.
  */
 export class Inflow implements AsyncIterableIterator<unknown> {
-  private readonly queue = new ItemQueue();
+  private readonly queue: ItemQueue;
   private readonly waiters = new Fifo<Waiter>();
   private ending: StreamEnd | undefined;
   private phase: InflowPhase = "reading";
@@ -163,7 +210,9 @@ export class Inflow implements AsyncIterableIterator<unknown> {
     private readonly host: InflowHost,
     private readonly type: ContractType,
     private readonly types: Types,
-  ) {}
+  ) {
+    this.queue = new ItemQueue(host.credit);
+  }
 
   /**
    * An ITEM arrived with `data`. Nothing is taken after END, a failure or an empty ITEM; the bytes of

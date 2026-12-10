@@ -186,6 +186,7 @@ export class Connection extends EventTarget {
         return welcome().codec as Codec;
       },
       dataLimits,
+      startingCredit: session.startingCredit,
       get maxCalls() {
         return welcome().limits.maxCalls;
       },
@@ -212,6 +213,7 @@ export class Connection extends EventTarget {
           return welcome().codec as Codec;
         },
         dataLimits,
+        startingCredit: session.startingCredit,
         get ended() {
           return session.ended;
         },

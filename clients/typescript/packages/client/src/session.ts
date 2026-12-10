@@ -723,7 +723,7 @@ export class ClientSession {
    * the client's `window` and its `max_frame` less one, so the largest ITEM that fits a frame fits
    * the starting credit too (spec 6.4, draft 0.14).
    */
-  private readonly startingCredit: number;
+  readonly startingCredit: number;
 
   /**
    * Starts a session at `now`, before its transport is open; the handshake deadline runs from here.
