@@ -3341,6 +3341,104 @@ fn grants_the_credit_of_items_a_cut_drops_after_its_own_end_once_per_message() {
 }
 
 #[test]
+fn records_each_call_once_however_many_items_its_cut_drops_in_a_message() {
+  let mut session = welcomed_for_client_streams_within(65_536, 65_536);
+  let streams = [2, 4, 6];
+  for stream in streams {
+    called_shaped_at(&mut session, stream, 3, Instant::now());
+  }
+  for stream in streams {
+    session.feed(Input::Command(Command::End { stream }));
+  }
+  drain(&mut session);
+  let cuts = streams.map(|stream| (stream, yielded(&[])));
+  let flood = (0..300).flat_map(|round| {
+    let data: &[u8] = if round % 2 == 0 { &[0] } else { &[] };
+    streams.map(|stream| (stream, yielded(data)))
+  });
+  let items: Vec<_> = cuts.into_iter().chain(flood).collect();
+  session.feed(Input::Message(message(&items)));
+  assert!(
+    session.calls.dropped.capacity() <= 4,
+    "the record held a stream more than once: capacity {}",
+    session.calls.dropped.capacity()
+  );
+  assert!(session.calls.dropped.is_empty());
+  let credits: Vec<_> = drain(&mut session)
+    .iter()
+    .filter_map(|output| match output {
+      Output::Transmit(message) => Some(frames(message)),
+      _ => None,
+    })
+    .flatten()
+    .collect();
+  assert_eq!(
+    credits,
+    streams.map(|stream| (stream, Frame::Credit(crate::frame::Credit { credit: 150 }))),
+    "one CREDIT per call for its 150 one-byte items, the 150 empty ones earning nothing"
+  );
+  session.feed(Input::Message(message(&[(4, yielded(&[0; 2])), (4, yielded(&[]))])));
+  assert_eq!(
+    credits_sent(&mut session),
+    [(4, 2)],
+    "each call is recorded again in a later message"
+  );
+}
+
+#[test]
+fn grants_nothing_for_items_a_cut_drops_in_the_message_that_completes_the_call() {
+  for closing in [end(), caller_cancel()] {
+    let mut session = welcomed_for_client_streams_within(65_536, 65_536);
+    called_shaped_at(&mut session, 2, 3, Instant::now());
+    session.feed(Input::Command(Command::End { stream: 2 }));
+    assert_eq!(sent_frames(&mut session), [(2, end())]);
+    session.feed(Input::Message(message(&[
+      (2, yielded(&[])),
+      (2, yielded(&[0; 100])),
+      (2, closing.clone()),
+    ])));
+    let outputs = drain(&mut session);
+    assert!(
+      !outputs.iter().any(|output| matches!(output, Output::Transmit(_))),
+      "{closing:?}: {outputs:?}"
+    );
+    assert_eq!(session.open_calls(), 0, "{closing:?}");
+  }
+}
+
+#[test]
+fn closes_before_any_credit_for_items_past_the_window_behind_a_cut_after_its_own_end() {
+  let mut session = welcomed_for_client_streams_within(65_536, 65_536);
+  called_shaped_at(&mut session, 2, 3, Instant::now());
+  session.feed(Input::Command(Command::End { stream: 2 }));
+  assert_eq!(sent_frames(&mut session), [(2, end())]);
+  let mut items = vec![(2, yielded(&[])), (2, yielded(&[0; 100]))];
+  items.extend((0..5).map(|_| (2, yielded(&[0; SIXTEEN_KIB]))));
+  session.feed(Input::Message(message(&items)));
+  let outputs = drain(&mut session);
+  let sent: Vec<_> = outputs
+    .iter()
+    .filter_map(|output| match output {
+      Output::Transmit(message) => Some(frames(message)),
+      _ => None,
+    })
+    .flatten()
+    .collect();
+  assert!(
+    matches!(sent.as_slice(), [(0, Frame::Close(close))] if close.code == u64::from(CloseCode::ProtocolError)),
+    "only the CLOSE goes out, no CREDIT: {sent:?}"
+  );
+  assert!(matches!(
+    outputs.last(),
+    Some(Output::Ended(Ending::Closed {
+      code: CloseCode::ProtocolError,
+      by: Side::Server,
+      ..
+    }))
+  ));
+}
+
+#[test]
 fn grants_the_credit_of_items_a_cut_dropped_before_its_own_end_ahead_of_the_end() {
   let mut session = welcomed_for_client_streams_within(65_536, 65_536);
   called_shaped_at(&mut session, 2, 3, Instant::now());

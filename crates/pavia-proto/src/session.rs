@@ -391,8 +391,9 @@ enum State {
 struct Calls {
   ids: StreamIds,
   open: HashMap<u64, OpenCall>,
-  /// The streams whose queue's cut dropped an ITEM of the message being received, in the order
-  /// they first did, so their credit is granted once per message (`grant_dropped_of_message`).
+  /// The streams whose queue's cut dropped an ITEM of the message being received, each once, in
+  /// the order they first did, so their credit is granted once per message
+  /// (`grant_dropped_of_message`). [`OpenCall::recorded`] says which calls are in it.
   dropped: Vec<u64>,
 }
 
@@ -407,13 +408,18 @@ struct OpenCall {
   receive: ReceiveWindow,
   /// The ITEM data received and not yet taken, and the caller's END.
   queue: ItemQueue,
+  /// The call is in [`Calls::dropped`] for the message being received: set when its cut first
+  /// drops an ITEM there, cleared when the message's grants are made.
+  recorded: bool,
 }
 
 impl Calls {
   /// Records that the queue's cut on `stream` dropped an ITEM of the message being received, once
-  /// per stream and message.
+  /// per stream and message, at the cost of one lookup however many calls are recorded.
   fn dropped_on(&mut self, stream: u64) {
-    if !self.dropped.contains(&stream) {
+    if let Some(open) = self.open.get_mut(&stream)
+      && !std::mem::replace(&mut open.recorded, true)
+    {
       self.dropped.push(stream);
     }
   }
@@ -1071,6 +1077,7 @@ impl Session {
       send: SendWindow::new(initial_credit(self.peer_window(), self.peer_max_frame())),
       receive: ReceiveWindow::new(credit),
       queue: ItemQueue::new(credit),
+      recorded: false,
     };
     self.calls.open.insert(stream, open);
   }
@@ -1117,6 +1124,9 @@ impl Session {
   fn grant_dropped_of_message(&mut self) {
     let mut streams = std::mem::take(&mut self.calls.dropped);
     for &stream in &streams {
+      if let Some(open) = self.calls.open.get_mut(&stream) {
+        open.recorded = false;
+      }
       self.grant_dropped(stream);
     }
     streams.clear();
