@@ -15,7 +15,7 @@ use super::HandlerError;
 /// Where a client-stream handler takes the caller's items from, made by the session for each call
 /// of a handler made with [`Handler::client_stream`](super::Handler::client_stream). Items come
 /// in the order the caller sent them, and the caller's END ends the stream after the last one
-/// (§8.3). Each item is decoded in the session codec within the session's depth limit, untyped, as
+/// (§8.3). Each item is decoded in the session codec within the session's depth and decoded-size limits, untyped, as
 /// CALL arguments are.
 ///
 /// The session grants the caller credit back for an item as it takes it for the handler, so a
@@ -96,7 +96,7 @@ impl Accepts {
   /// # Errors
   ///
   /// - [`AcceptError::Undecodable`] when the item does not decode in the session codec within the
-  ///   depth limit (§12.3). The call is then answered ERROR INVALID_ARGUMENT without `nx`, whatever
+  ///   depth and decoded-size limits (§12.3). The call is then answered ERROR INVALID_ARGUMENT without `nx`, whatever
   ///   the handler does next or returns (§8.10), and the handler is stopped: every later call
   ///   answers [`AcceptError::Closed`].
   /// - [`AcceptError::Closed`] when the call takes no more items: it was cancelled or answered, or
@@ -171,8 +171,8 @@ pub(crate) enum Delivered {
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum AcceptError {
-  /// The item does not decode in the session codec, or nests deeper than the depth limit
-  /// (§12.3).
+  /// The item does not decode in the session codec, nests deeper than the depth limit, or decodes
+  /// to more than the decoded-size limit (§12.3).
   #[error("the item does not decode")]
   Undecodable(#[source] DecodeError),
   /// The call takes no more items: it was cancelled or answered, or its session has ended.

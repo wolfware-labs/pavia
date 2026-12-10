@@ -1179,7 +1179,12 @@ fn method_frame(stream: u8, frame_type: u8, header: &[u8], data: &[u8]) -> Vec<u
   let mut payload = vec![u8::try_from(header.len()).unwrap()];
   payload.extend(header);
   payload.extend(data);
-  let mut frame = vec![stream, frame_type, 0x00, 0x40, u8::try_from(payload.len()).unwrap()];
+  let length = u32::try_from(payload.len()).unwrap();
+  let mut frame = vec![stream, frame_type, 0x00];
+  match u8::try_from(length) {
+    Ok(short) => frame.extend([0x40, short]),
+    Err(_) => frame.extend((0x8000_0000 | length).to_be_bytes()),
+  }
   frame.extend(payload);
   frame
 }
@@ -3836,6 +3841,97 @@ async fn takes_notification_arguments_as_deep_as_the_configured_max_depth() {
   assert!(log.text().contains("arguments do not decode"), "{}", log.text());
   assert!(log.text().contains(session.as_str()), "{}", log.text());
   assert_eq!(runs.load(Ordering::SeqCst), 1);
+}
+
+const BUDGET_ITEMS: usize = 40_000;
+
+fn budgeted() -> SessionConfig {
+  let mut config = SessionConfig::default();
+  config.max_decoded = Some((BUDGET_ITEMS + 2) * std::mem::size_of::<Arg>());
+  config
+}
+
+fn zeros(items: usize) -> Vec<u8> {
+  let length = u16::try_from(items).unwrap().to_be_bytes();
+  [&[0x99, length[0], length[1]][..], &vec![0; items]].concat()
+}
+
+fn zeros_argument(items: usize) -> Vec<u8> {
+  [&[0x81][..], &zeros(items)].concat()
+}
+
+#[tokio::test]
+async fn takes_call_arguments_up_to_the_configured_max_decoded() {
+  let (methods, runs) = nesting();
+  let mut socket = serving_with(Arc::clone(&methods), budgeted()).await;
+  send(&mut socket, call_frame(2, "test/nested", &zeros_argument(BUDGET_ITEMS))).await;
+  let answer = next_answer(&mut socket).await;
+  assert_eq!((answer.stream, answer.frame_type), (2, 0x13));
+  assert_eq!(runs.load(Ordering::SeqCst), 1);
+  send(&mut socket, call_frame(4, "test/nested", &zeros_argument(BUDGET_ITEMS + 1))).await;
+  assert_refused(&next_answer(&mut socket).await, 4, 3);
+  assert_eq!(runs.load(Ordering::SeqCst), 1);
+  let mut socket = serving(methods).await;
+  send(&mut socket, call_frame(2, "test/nested", &zeros_argument(BUDGET_ITEMS + 1))).await;
+  assert_eq!(next_answer(&mut socket).await.frame_type, 0x13);
+  assert_eq!(runs.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn drops_notification_arguments_past_the_configured_max_decoded() {
+  let (log, _logging) = capture_log();
+  let (methods, runs) = nesting();
+  let (mut socket, session) = serving_as(methods, budgeted(), Arc::new(AllowAll)).await;
+  send(&mut socket, notification_frame("test/noted", &zeros_argument(BUDGET_ITEMS))).await;
+  pinged(&mut socket, 2).await;
+  eventually(|| runs.load(Ordering::SeqCst) == 1, "the notification handler to run").await;
+  assert_eq!(lines_naming(&log, "test/noted"), 0, "{}", log.text());
+  send(
+    &mut socket,
+    notification_frame("test/noted", &zeros_argument(BUDGET_ITEMS + 1)),
+  )
+  .await;
+  pinged(&mut socket, 4).await;
+  assert_eq!(lines_naming(&log, "test/noted"), 1, "{}", log.text());
+  assert!(log.text().contains("arguments do not decode"), "{}", log.text());
+  assert!(log.text().contains(session.as_str()), "{}", log.text());
+  assert_eq!(runs.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn fails_a_server_call_whose_answer_passes_the_configured_max_decoded() {
+  let registry = Registry::new();
+  let hello = hello_for_server_calls(4);
+  let (mut socket, welcome) = welcoming(registry.clone(), Arc::new(declared()), budgeted(), hello).await;
+  let id = welcome_id(&welcome);
+  let sent = BUDGET_ITEMS + 1;
+  let call = call_in_background(&registry, &id, CallOptions::default());
+  next_server_call(&mut socket, 1).await;
+  send(&mut socket, method_frame(1, 0x13, &[], &zeros(sent))).await;
+  assert_eq!(
+    call
+      .await
+      .unwrap()
+      .map(|value| value == Arg::Array(vec![Arg::Unsigned(0); sent])),
+    Ok(true)
+  );
+  let call = call_in_background(&registry, &id, CallOptions::default());
+  next_server_call(&mut socket, 3).await;
+  send(&mut socket, method_frame(3, 0x13, &[], &zeros(sent + 1))).await;
+  let failed = call.await.unwrap().unwrap_err();
+  assert_eq!(
+    (failed.code(), failed.msg(), failed.nx()),
+    (StatusCode::Internal, "the client's RESULT does not decode", false)
+  );
+  let call = call_in_background(&registry, &id, CallOptions::default());
+  next_server_call(&mut socket, 5).await;
+  let header = [0xa2, 0x06, 0x0c, 0x07, 0x62, b'n', b'o'];
+  send(&mut socket, method_frame(5, 0x14, &header, &zeros(sent + 1))).await;
+  let error = call.await.unwrap().unwrap_err();
+  assert_eq!(
+    (error.code(), error.msg(), error.detail()),
+    (StatusCode::Internal, "the client's ERROR detail does not decode", None)
+  );
 }
 
 #[tokio::test]

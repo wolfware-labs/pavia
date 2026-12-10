@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
-use pavia_proto::data::{Codec, DataLimits, EncodeError, Value};
+use pavia_proto::data::{Codec, DataLimits, DecodeError, EncodeError, Value};
 use pavia_proto::error::ErrorStatus;
 use pavia_proto::registry::StatusCode;
 use pavia_proto::session::ItemRefused;
@@ -452,17 +452,14 @@ struct Source {
 }
 
 fn source() -> Source {
+  source_within(DataLimits::default())
+}
+
+fn source_within(limits: DataLimits) -> Source {
   let (asking, pulls) = mpsc::channel(4);
   let (delivery, delivered) = mpsc::channel(1);
   let undecodable = Arc::new(AtomicBool::new(false));
-  let accepts = Accepts::new(
-    2,
-    Codec::Cbor,
-    DataLimits::default(),
-    asking,
-    delivered,
-    Arc::clone(&undecodable),
-  );
+  let accepts = Accepts::new(2, Codec::Cbor, limits, asking, delivered, Arc::clone(&undecodable));
   Source {
     accepts,
     pulls,
@@ -535,6 +532,45 @@ async fn stops_at_an_item_that_does_not_decode_and_answers_closed_after_it() {
     assert!(matches!(accepts.next().await, Err(AcceptError::Closed)));
   }
   assert_eq!(pulls.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+}
+
+#[tokio::test]
+async fn stops_at_an_item_past_the_decoded_size_limit() {
+  let three_values = 3 * std::mem::size_of::<Value>();
+  let at = DataLimits {
+    max_decoded: three_values,
+    ..DataLimits::default()
+  };
+  let two_items = Delivered::Item(Bytes::from_static(&[0x82, 0x00, 0x00]));
+  let Source {
+    mut accepts,
+    delivery,
+    pulls: _pulls,
+    ..
+  } = source_within(at);
+  delivery.try_send(two_items).unwrap();
+  assert_eq!(
+    accepts.next().await.unwrap(),
+    Some(Value::Array(vec![Value::Unsigned(0), Value::Unsigned(0)]))
+  );
+  let below = DataLimits {
+    max_decoded: three_values - 1,
+    ..DataLimits::default()
+  };
+  let Source {
+    mut accepts,
+    delivery,
+    undecodable,
+    pulls: _pulls,
+  } = source_within(below);
+  delivery
+    .try_send(Delivered::Item(Bytes::from_static(&[0x82, 0x00, 0x00])))
+    .unwrap();
+  assert!(matches!(
+    accepts.next().await,
+    Err(AcceptError::Undecodable(DecodeError::OverBudget))
+  ));
+  assert!(undecodable.load(Ordering::Acquire));
 }
 
 #[tokio::test]

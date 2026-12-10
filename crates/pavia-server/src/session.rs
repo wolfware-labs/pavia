@@ -59,7 +59,7 @@ type Authenticating<'a> = Pin<Box<dyn Future<Output = Result<Principal, AuthFail
 /// answers ERROR with `nx`: more than `max_calls` calls open (RESOURCE_EXHAUSTED, checked by the
 /// session), an unknown method (UNIMPLEMENTED), a NOTIFY method or a shape other than the method's
 /// (INVALID_ARGUMENT), arguments that are not an array in the session codec within the
-/// configured `max_depth`, a wrong argument count or, with capability `idempotency`, a
+/// configured `max_depth` and `max_decoded`, a wrong argument count or, with capability `idempotency`, a
 /// `pavia-idempotency-key` above 128 bytes (INVALID_ARGUMENT), and last `authorizer`, on the
 /// call's task (UNAUTHENTICATED for an anonymous session, PERMISSION_DENIED otherwise). A call
 /// whose shape the method's handler does not serve is answered UNIMPLEMENTED with `nx` right after
@@ -69,7 +69,7 @@ type Authenticating<'a> = Pin<Box<dyn Future<Output = Result<Principal, AuthFail
 /// item, which the session takes out of the call's queue and grants the caller's credit back for
 /// (§6.4), so a handler that stops taking items stops the caller once its starting credit is spent.
 /// The item is decoded on the handler's task in the session codec within the configured
-/// `max_depth`. The handler's return answers the call, early or not: an early RESULT or ERROR frees
+/// `max_depth` and `max_decoded`. The handler's return answers the call, early or not: an early RESULT or ERROR frees
 /// the call's `max_calls` slot and its queue, and the ITEMs and END still in flight are ignored. An
 /// ITEM that does not decode answers ERROR INVALID_ARGUMENT, without `nx` and not logged, whatever
 /// the handler returns or does next, and stops the handler (§8.10); a CANCEL that comes first is

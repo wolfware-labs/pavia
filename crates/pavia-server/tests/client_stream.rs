@@ -343,6 +343,20 @@ fn frees_the_call_slot_at_an_early_error() {
   }
 }
 
+/// An array of one-byte zeros, one more than the default `max_decoded`, 8 MiB, holds in
+/// `size_of::<Value>()` bytes each, and short of the 1 MiB `max_frame`.
+fn past_the_decoded_size(codec: &str) -> (String, u64) {
+  let items = (8 << 20) / std::mem::size_of::<Value>();
+  let bytes = if codec == "cbor" {
+    let count = u32::try_from(items).unwrap().to_be_bytes();
+    [&[0x9a][..], &count, &vec![0x00; items]].concat()
+  } else {
+    format!("[{}]", vec!["0"; items].join(",")).into_bytes()
+  };
+  let length = bytes.len() as u64;
+  (bytes.iter().map(|byte| format!("{byte:02x}")).collect(), length)
+}
+
 fn undecodable_items(codec: &str) -> Vec<(&'static str, serde_json::Value, u64)> {
   let (deep, length) = if codec == "cbor" {
     let hex = format!("{}00", "81".repeat(17));
@@ -353,9 +367,11 @@ fn undecodable_items(codec: &str) -> Vec<(&'static str, serde_json::Value, u64)>
     let length = hex.len() as u64 / 2;
     (hex, length)
   };
+  let (wide, wide_length) = past_the_decoded_size(codec);
   vec![
     ("truncated", item_hex(2, "ff"), 1),
     ("too deep", item_hex(2, &deep), length),
+    ("past the decoded size", item_hex(2, &wide), wide_length),
     (
       "empty",
       json!({"send": {"stream": 2, "type": 17, "header": null, "data": null}}),
