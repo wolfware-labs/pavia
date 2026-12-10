@@ -1005,6 +1005,22 @@ fn charges_the_old_entries_and_digests_while_an_indefinite_map_with_composite_ke
 }
 
 #[test]
+fn charges_the_digests_grown_with_the_entries_at_each_growth_of_a_map_with_composite_keys() {
+  let mut data = hex("bf");
+  for key in 0..9_u8 {
+    data.extend([0x81, key, 0x00]);
+  }
+  data.push(0xff);
+  let filled = 32 + 32 + 32;
+  let slot = ENTRY_COST + DIGEST_COST;
+  let before = 32 + 8 * slot + 8 * (filled - ENTRY_COST);
+  let peak = before + 8 * slot + 8 * slot;
+  let held = 32 + 16 * slot + 9 * (filled - ENTRY_COST);
+  assert_eq!((before, peak, held), (864, 2016, 1472));
+  assert_boundary(&data, Codec::Cbor, peak);
+}
+
+#[test]
 fn prices_each_cbor_value_at_the_bytes_it_holds() {
   let cases = [
     ("f6", 0),
