@@ -68,6 +68,25 @@ describe("ItemQueue", () => {
     queue.push(bytesOf(3));
     expect([...(queue.shift() ?? [])]).toEqual([3]);
   });
+
+  it("counts the bytes of the items that wait, through pushes, shifts and clear", () => {
+    const queue = new ItemQueue();
+    expect(queue.bytes).toBe(0);
+    queue.push(bytesOf(1));
+    queue.push(bytesOf(2, 3));
+    queue.push(bytesOf(4, 5, 6));
+    expect(queue.bytes).toBe(6);
+    queue.shift();
+    expect(queue.bytes).toBe(5);
+    queue.push(new Uint8Array(1000));
+    expect(queue.bytes).toBe(1005);
+    queue.clear();
+    expect(queue.bytes).toBe(0);
+    queue.push(bytesOf(7));
+    expect(queue.bytes).toBe(1);
+    queue.shift();
+    expect(queue.bytes).toBe(0);
+  });
 });
 
 interface TestHost extends InflowHost {
@@ -78,12 +97,13 @@ interface TestHost extends InflowHost {
   stops: number;
 }
 
-function host(codec: Codec = "cbor"): TestHost {
+function host(codec: Codec = "cbor", drains = false): TestHost {
   const grants: number[] = [];
   const refused: DataError[] = [];
   const handed: Meta[] = [];
   const test: TestHost = {
     codec,
+    drains,
     dataLimits: DEFAULT_DATA_LIMITS,
     grants,
     refused,
@@ -325,6 +345,96 @@ describe("Inflow", () => {
     const { flow } = inflow("u32", host("json"));
     flow.item(new TextEncoder().encode("12"));
     await expect(flow.next()).resolves.toEqual({ done: false, value: 12 });
+  });
+
+  it("is its own async iterator, so the same object serves as the items of a handler", () => {
+    const { flow } = inflow();
+    expect(flow[Symbol.asyncIterator]()).toBe(flow);
+  });
+});
+
+describe("Inflow whose owner drains", () => {
+  const draining = () => inflow("u32", host("cbor", true));
+  const pushed = (flow: Inflow, ...values: number[]) => values.forEach((value) => flow.item(data("u32", value)));
+
+  it("grants the bytes waiting in one grant on return(), without stopping the call", async () => {
+    const { flow, host: h } = draining();
+    pushed(flow, 1, 2, 3);
+    const waiting = h.grants.length;
+    await expect(flow.return()).resolves.toEqual({ done: true, value: undefined });
+    expect([waiting, h.grants, h.stops]).toEqual([0, [3], 0]);
+    await expect(flow.next()).resolves.toEqual({ done: true, value: undefined });
+  });
+
+  it("grants the bytes waiting in one grant on throw(), and still rejects with its error", async () => {
+    const { flow, host: h } = draining();
+    pushed(flow, 1, 2, 3);
+    const reason = new Error("stop");
+    expect(await rejection(flow.throw(reason))).toBe(reason);
+    expect([h.grants, h.stops]).toEqual([[3], 0]);
+  });
+
+  it("grants each later item's bytes at arrival, undecoded", async () => {
+    const { flow, host: h } = draining();
+    pushed(flow, 1, 2, 3);
+    await flow.return();
+    flow.item(data("string", "no longer read"));
+    flow.item(data("u32", 4));
+    flow.end();
+    flow.item(data("u32", 5));
+    expect(h.grants).toEqual([3, data("string", "no longer read").length, 1, 1]);
+    expect(h.refused).toEqual([]);
+  });
+
+  it("ends every waiting next() with done and grants nothing when nothing waits", async () => {
+    const { flow, host: h } = draining();
+    const waiting = [flow.next(), flow.next()];
+    await flow.return();
+    await expect(Promise.all(waiting)).resolves.toEqual([
+      { done: true, value: undefined },
+      { done: true, value: undefined },
+    ]);
+    expect([h.grants, h.stops]).toEqual([[], 0]);
+  });
+
+  it("grants the bytes of the items an empty ITEM dropped, and of the later ones", async () => {
+    const { flow, host: h } = draining();
+    pushed(flow, 1, 2);
+    flow.item(new Uint8Array());
+    pushed(flow, 3, 4);
+    await flow.return();
+    expect(h.grants).toEqual([4]);
+    pushed(flow, 5);
+    expect(h.grants).toEqual([4, 1]);
+  });
+
+  it("grants nothing for an empty ITEM after the drain, and still grants the ones behind it", async () => {
+    const { flow, host: h } = draining();
+    await flow.return();
+    flow.item(new Uint8Array());
+    pushed(flow, 1);
+    expect(h.grants).toEqual([1]);
+  });
+
+  it("does not drain after a failure, and a local failure after the drain changes nothing", async () => {
+    const failed = draining();
+    pushed(failed.flow, 1);
+    failed.flow.error(new StatusError(StatusCode.ABORTED, "x"));
+    await failed.flow.return();
+    expect([failed.host.grants, failed.host.stops]).toEqual([[], 0]);
+    const drained = draining();
+    await drained.flow.return();
+    drained.flow.fail(new StatusError(StatusCode.CANCELLED, "x"));
+    await expect(drained.flow.next()).resolves.toEqual({ done: true, value: undefined });
+  });
+
+  it("does not drain after it handed out the END", async () => {
+    const { flow, host: h } = draining();
+    flow.end();
+    await expect(flow.next()).resolves.toEqual({ done: true, value: undefined });
+    await flow.return();
+    flow.item(data("u32", 1));
+    expect([h.grants, h.stops]).toEqual([[], 0]);
   });
 });
 

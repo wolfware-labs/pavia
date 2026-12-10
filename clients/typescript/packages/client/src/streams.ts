@@ -17,7 +17,7 @@ const INITIAL_ITEMS = 16;
  * may send over a million of them within one stream's starting credit.
  */
 export class ItemQueue {
-  private bytes = new Uint8Array(INITIAL_BYTES);
+  private buffer = new Uint8Array(INITIAL_BYTES);
   private lengths = new Uint32Array(INITIAL_ITEMS);
   private start = 0;
   private end = 0;
@@ -29,13 +29,18 @@ export class ItemQueue {
     return this.count;
   }
 
+  /** How many bytes the waiting items hold. */
+  get bytes(): number {
+    return this.end - this.start;
+  }
+
   /** Adds a copy of `data` at the back. */
   push(data: Uint8Array): void {
     if (this.first + this.count === this.lengths.length) this.roomForLength();
     this.lengths[this.first + this.count] = data.length;
     this.count++;
-    if (this.end + data.length > this.bytes.length) this.roomForBytes(data.length);
-    this.bytes.set(data, this.end);
+    if (this.end + data.length > this.buffer.length) this.roomForBytes(data.length);
+    this.buffer.set(data, this.end);
     this.end += data.length;
   }
 
@@ -46,7 +51,7 @@ export class ItemQueue {
   shift(): Uint8Array | undefined {
     if (this.count === 0) return undefined;
     const length = this.lengths[this.first] as number;
-    const item = this.bytes.subarray(this.start, this.start + length);
+    const item = this.buffer.subarray(this.start, this.start + length);
     this.start += length;
     this.first++;
     this.count--;
@@ -72,10 +77,10 @@ export class ItemQueue {
    * the buffer, else into one twice as long, or as long as they need.
    */
   private roomForBytes(extra: number): void {
-    const { bytes, start, end } = this;
+    const { buffer, start, end } = this;
     const needed = end - start + extra;
-    if (needed * 2 <= bytes.length) bytes.copyWithin(0, start, end);
-    else (this.bytes = new Uint8Array(Math.max(needed, bytes.length * 2))).set(bytes.subarray(start, end));
+    if (needed * 2 <= buffer.length) buffer.copyWithin(0, start, end);
+    else (this.buffer = new Uint8Array(Math.max(needed, buffer.length * 2))).set(buffer.subarray(start, end));
     this.start = 0;
     this.end = end - start;
   }
@@ -87,6 +92,13 @@ export interface InflowHost {
   readonly codec: Codec;
   /** What an ITEM may decode to (spec 12.3). */
   readonly dataLimits: DataLimits;
+  /**
+   * What the application stopping reads before the stream's end means to the owner. `false`: the
+   * owner cancels the call, through {@link stop}. `true`: the owner answers the call itself and
+   * takes no more items, so the flow drains: it grants back the bytes of every item it holds and of
+   * each one that arrives later, undecoded, and never calls {@link stop} (spec 6.3).
+   */
+  readonly drains: boolean;
   /**
    * The application took an item whose data section held `bytes` bytes: the owner grants them back
    * with CREDIT while the stream is open (spec 6.4). Never called with 0.
@@ -134,11 +146,13 @@ const DONE: IteratorResult<unknown> = Object.freeze({ done: true, value: undefin
  * once and drops the items still waiting, unless the owner hands it over as {@link error}, which
  * keeps them and replaces an END not yet taken.
  */
-export class Inflow implements AsyncIterator<unknown> {
+export class Inflow implements AsyncIterableIterator<unknown> {
   private readonly queue = new ItemQueue();
   private readonly waiters = new Fifo<Waiter>();
   private ending: StreamEnd | undefined;
   private closed = false;
+  private draining = false;
+  private dropped = 0;
 
   constructor(
     private readonly host: InflowHost,
@@ -146,9 +160,21 @@ export class Inflow implements AsyncIterator<unknown> {
     private readonly types: Types,
   ) {}
 
-  /** An ITEM arrived with `data`. Nothing is taken after END, a failure or an empty ITEM. */
+  /**
+   * An ITEM arrived with `data`. Nothing is taken after END, a failure or an empty ITEM; the bytes of
+   * an item dropped behind one are counted, for {@link drain}. Once drained, its bytes are granted back
+   * at once and an empty one grants nothing.
+   */
   item(data: Uint8Array): void {
-    if (this.closed || this.ending !== undefined) return;
+    if (this.draining) {
+      if (data.length !== 0) this.host.grant(data.length);
+      return;
+    }
+    if (this.closed) return;
+    if (this.ending !== undefined) {
+      this.dropped += data.length;
+      return;
+    }
     if (data.length === 0) this.ending = { kind: "empty" };
     else this.queue.push(data);
     this.serve();
@@ -180,6 +206,11 @@ export class Inflow implements AsyncIterator<unknown> {
     this.serve();
   }
 
+  /** Returns itself: the flow is single use. */
+  [Symbol.asyncIterator](): this {
+    return this;
+  }
+
   /** The next item, `done` after END, or a rejection with the call's failure. */
   next(): Promise<IteratorResult<unknown>> {
     if (this.closed) return Promise.resolve(DONE);
@@ -190,7 +221,7 @@ export class Inflow implements AsyncIterator<unknown> {
 
   /**
    * Stops reading: cancels the call unless the application took its end or a failure ended it, and
-   * ends every waiting {@link next}.
+   * ends every waiting {@link next}. When the owner {@link InflowHost.drains}, it drains instead.
    */
   return(): Promise<IteratorResult<unknown>> {
     this.close();
@@ -212,8 +243,17 @@ export class Inflow implements AsyncIterator<unknown> {
   private close(): void {
     if (this.closed) return;
     const failed = this.ending?.kind === "failed";
+    if (this.host.drains && !failed) return this.drain();
     this.finish();
     if (!failed) this.host.stop();
+  }
+
+  private drain(): void {
+    const bytes = this.queue.bytes + this.dropped;
+    this.dropped = 0;
+    this.draining = true;
+    this.finish();
+    if (bytes !== 0) this.host.grant(bytes);
   }
 
   private finish(): void {

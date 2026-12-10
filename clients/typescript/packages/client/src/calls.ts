@@ -392,6 +392,7 @@ export class Calls {
         get dataLimits() {
           return host.dataLimits;
         },
+        drains: false,
         grant: (bytes) => {
           if (entry === undefined || entry.settled || host.ended) return;
           host.send(entry.stream, { type: "CREDIT", credit: BigInt(bytes) });
