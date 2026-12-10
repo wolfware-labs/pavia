@@ -1579,6 +1579,14 @@ describe("receive window (spec 6.4)", () => {
     return { session, stream: opened(session, opening) };
   }
 
+  it.each([
+    ["the defaults", undefined, 1_048_575],
+    ["a window above max_frame", { window: 200_000n, maxFrame: 65_536n }, 200_000],
+    ["a max_frame above the window", { window: 65_536n, maxFrame: 300_000n }, 299_999],
+  ])("tells the starting credit of a stream toward the client for %s", (_, limits, credit) => {
+    expect(new ClientSession({ limits }, 0).startingCredit).toBe(credit);
+  });
+
   it("starts at max(window, max_frame - 1), so a first ITEM above window is taken", () => {
     const { session } = streaming();
     expect(kinds(receive(session, [item(102_400), item(28_671)]))).toEqual(["frame", "frame"]);

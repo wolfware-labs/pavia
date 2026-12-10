@@ -89,6 +89,20 @@ describe("ItemQueue", () => {
     expect(queue.bytes).toBe(waiting.reduce((sum, entry) => sum + entry.length, 0));
   });
 
+  it("reads a two-byte length prefix split across the end of its ring", () => {
+    const queue = new ItemQueue(200);
+    const filler = new Uint8Array(251).fill(7);
+    const item = Uint8Array.from({ length: 130 }, (_, n) => n);
+    queue.push(filler);
+    queue.push(bytesOf(9));
+    expect([...(queue.shift() ?? [])]).toEqual([...filler]);
+    queue.push(item);
+    expect(queue.reserved).toBe(256);
+    expect([...(queue.shift() ?? [])]).toEqual([9]);
+    expect([...(queue.shift() ?? [])]).toEqual([...item]);
+    expect(queue.length).toBe(0);
+  });
+
   it("copies what it is given, so a later change to the source does not reach the item", () => {
     const queue = new ItemQueue(CREDIT);
     const source = bytesOf(7, 8, 9);
@@ -167,6 +181,16 @@ function host(codec: Codec = "cbor", drains = false): TestHost {
 function data(type: ContractType, value: unknown): Uint8Array {
   return encodeData(type, {}, value, "cbor");
 }
+
+describe("Inflow's queue", () => {
+  it("is sized from the host's credit: that many one-byte ITEMs left unread take at most twice it", () => {
+    const credit = 65_535;
+    const flow = new Inflow({ ...host(), credit }, "u32", {});
+    const one = bytesOf(1);
+    for (let n = 0; n < credit; n++) flow.item(one);
+    expect(flow.reserved).toBeLessThanOrEqual(2 * credit);
+  });
+});
 
 function inflow(type: ContractType = "u32", flowHost: TestHost = host()): { flow: Inflow; host: TestHost } {
   return { flow: new Inflow(flowHost, type, {}), host: flowHost };

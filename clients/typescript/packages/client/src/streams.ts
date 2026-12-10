@@ -260,6 +260,11 @@ export class Inflow implements AsyncIterableIterator<unknown> {
     this.serve();
   }
 
+  /** @internal How many bytes its queue has allocated, at most twice the host's credit. */
+  get reserved(): number {
+    return this.queue.reserved;
+  }
+
   /** Returns itself: the flow is single use. */
   [Symbol.asyncIterator](): this {
     return this;
