@@ -178,3 +178,75 @@ fn peaks_within_the_charge_while_a_container_reallocates() {
     refused_below(&data, codec, charge);
   }
 }
+
+const LARGE: usize = 100_000;
+
+fn cbor_large_text() -> Vec<u8> {
+  let mut text = vec![0x7a];
+  text.extend(u32::try_from(LARGE).unwrap().to_be_bytes());
+  text.extend(vec![b'x'; LARGE]);
+  text
+}
+
+fn least_budget(data: &[u8], codec: Codec) -> usize {
+  let (mut refused, mut accepted) = (0, 4 * LARGE);
+  while accepted - refused > 1 {
+    let middle = usize::midpoint(refused, accepted);
+    let limits = DataLimits {
+      max_decoded: middle,
+      ..DataLimits::default()
+    };
+    match decode(data, codec, &limits) {
+      Ok(_) => accepted = middle,
+      Err(DecodeError::OverBudget) => refused = middle,
+      Err(error) => panic!("{error:?} at {middle}"),
+    }
+  }
+  accepted
+}
+
+#[test]
+fn holds_no_more_than_the_charge_when_a_full_container_cannot_grow_for_a_large_element() {
+  let text = "x".repeat(LARGE);
+  let mut cbor_array = vec![0x9f, 0x00, 0x00, 0x00, 0x00];
+  cbor_array.extend(cbor_large_text());
+  cbor_array.push(0xff);
+  let mut cbor_map = vec![
+    0xbf, 0x61, b'a', 0x00, 0x61, b'b', 0x00, 0x61, b'c', 0x00, 0x61, b'd', 0x00, 0x61, b'e',
+  ];
+  cbor_map.extend(cbor_large_text());
+  cbor_map.push(0xff);
+  let cases = [
+    ("json array", format!("[0,0,0,0,\"{text}\"]").into_bytes(), Codec::Json, true),
+    (
+      "json object",
+      format!("{{\"a\":0,\"b\":0,\"c\":0,\"d\":0,\"e\":\"{text}\"}}").into_bytes(),
+      Codec::Json,
+      true,
+    ),
+    ("cbor array", cbor_array, Codec::Cbor, false),
+    ("cbor map", cbor_map, Codec::Cbor, false),
+  ];
+  for (name, data, codec, read_first) in cases {
+    let max_decoded = least_budget(&data, codec) - 1;
+    let limits = DataLimits {
+      max_decoded,
+      ..DataLimits::default()
+    };
+    let before = held();
+    restart_peak();
+    let refused = decode(&data, codec, &limits);
+    let reached = peak() - before;
+    println!("{name} refused at max_decoded {max_decoded} with peak {reached}");
+    assert_eq!(refused, Err(DecodeError::OverBudget), "{name}");
+    assert_eq!(
+      reached >= LARGE,
+      read_first,
+      "{name}: peak {reached}, the element read before the growth"
+    );
+    assert!(
+      reached <= max_decoded,
+      "{name}: peak {reached} past max_decoded {max_decoded}"
+    );
+  }
+}
