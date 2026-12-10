@@ -59,7 +59,7 @@
 //! starts at `max(window, max_frame - 1)` of the receiver's limits; [`Session::send_item`] refuses
 //! an ITEM the client's credit does not cover, and [`Output::Unblocked`] says when its CREDIT does.
 //! An ITEM from the client beyond this server's credit closes with PROTOCOL_ERROR. On a
-//! client-stream call the data of each accepted ITEM stays in the session, packed per call beside
+//! call the client streams on the data of each accepted ITEM stays in the session, packed per call beside
 //! its receive window, until the driver takes it: [`Output::Readable`] says when a call has
 //! something to take, [`Session::take_item`] hands the items out in order and then the client's
 //! END, and grants each item's data back with CREDIT (§6.3, §6.4). A CREDIT on a call where this
@@ -238,8 +238,8 @@ pub enum Output {
   /// `call.shape` is the value the client sent, known or not. A shape the session does not know
   /// is tracked as a client stream, so ITEMs and END the client sent behind it are taken as
   /// frames of that call, until the driver refuses it at step 3, which frees what it queued. A
-  /// client-stream call gets its items through [`Session::take_item`] once [`Output::Readable`]
-  /// says there is one (§8.3).
+  /// call the client streams on gets its items through [`Session::take_item`] once
+  /// [`Output::Readable`] says there is one (§8.3).
   Call {
     /// The call stream.
     stream: u64,
@@ -299,7 +299,7 @@ pub enum Output {
     /// The call stream.
     stream: u64,
   },
-  /// The client-stream call on `stream` went from nothing to take to something: its first item
+  /// The call the client streams on, on `stream`, went from nothing to take to something: its first item
   /// since the last [`Taken::Pending`], or its END. The driver takes with
   /// [`Session::take_item`] until that answers [`Taken::Pending`] or [`Taken::Ended`]. One message
   /// raises at most one per call, however many ITEM frames it holds, and a call raises no more
@@ -664,8 +664,8 @@ impl Session {
     }
   }
 
-  /// Takes the next item the client sent on the call on `stream`, at `now` (§8.3). The client
-  /// streams of #86 and #87 call it when [`Output::Readable`] says the call has something to take,
+  /// Takes the next item the client sent on the call on `stream`, at `now` (§8.3). The drivers of
+  /// the calls the client streams on call it when [`Output::Readable`] says the call has something to take,
   /// and again until it answers [`Taken::Pending`].
   ///
   /// The item's data length is granted back with CREDIT once half the stream's initial credit is

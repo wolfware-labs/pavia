@@ -3280,6 +3280,20 @@ fn reports_no_cancel_for_a_bidirectional_call_the_cancel_completes_after_the_ser
 }
 
 #[test]
+fn takes_and_grants_items_after_its_own_end_on_a_bidirectional_call() {
+  let mut session = welcomed_for_client_streams_within(65_536, 65_536);
+  called_shaped_at(&mut session, 2, 3, Instant::now());
+  session.feed(Input::Command(Command::End { stream: 2 }));
+  assert_eq!(sent_frames(&mut session), [(2, end())]);
+  session.feed(Input::Message(message(&[(2, yielded(&[0; 100]))])));
+  assert_eq!(drain(&mut session), [Output::Readable { stream: 2 }]);
+  assert!(matches!(take(&mut session, 2), Taken::Item(data) if data.len() == 100));
+  assert_eq!(credits_sent(&mut session), [(2, 100)]);
+  assert_eq!(take(&mut session, 2), Taken::Pending);
+  assert_eq!(session.open_calls(), 1, "the call stays open until the caller's END");
+}
+
+#[test]
 fn takes_an_item_and_grants_credit_at_half_the_initial_credit() {
   let mut session = welcomed_for_client_streams_within(65_536, 65_536);
   client_streaming(&mut session, 2);
