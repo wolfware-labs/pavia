@@ -158,6 +158,14 @@ export interface InboundHost {
 /** What a NOTIFY did to the queue: queued, dropped and logged, or one too many. */
 export type NotifyDelivery = "handled" | "ignored" | "limit_exceeded";
 
+/**
+ * Where a running server call's response stands: `open` until its handler is answered; `responded`
+ * once a bidirectional handler's END is queued while the caller's request half is still open;
+ * `answered` once an ERROR for an ITEM that did not decode went out before the handler settled.
+ * The call stays in the running table, holding its `max_calls` place, in the last two.
+ */
+type ResponsePhase = "open" | "responded" | "answered";
+
 interface Running {
   readonly method: Exclude<ClientMethod, { kind: "notify" }>;
   readonly controller: AbortController;
@@ -166,9 +174,8 @@ interface Running {
   outflow: Outflow | undefined;
   inflow: Inflow | undefined;
   requestEnded: boolean;
-  responded: boolean;
+  response: ResponsePhase;
   granting: number;
-  answered: boolean;
 }
 
 /** The CALL `shape` each answering kind of method takes (spec 8.1). */
@@ -283,7 +290,7 @@ export class Inbound {
     if (call === undefined) return "ignored";
     switch (frame.type) {
       case "CANCEL":
-        if (call.responded) this.running.delete(stream);
+        if (call.response === "responded") this.running.delete(stream);
         else this.stop(stream, call, StatusCode.CANCELLED, "cancelled");
         return "handled";
       case "CREDIT":
@@ -297,7 +304,7 @@ export class Inbound {
       case "END":
         if (call.inflow === undefined) return "protocol_error";
         call.requestEnded = true;
-        if (call.responded) this.running.delete(stream);
+        if (call.response === "responded") this.running.delete(stream);
         else call.inflow.end(frame.meta);
         return "handled";
       default:
@@ -385,9 +392,8 @@ export class Inbound {
       outflow: undefined,
       inflow: undefined,
       requestEnded: false,
-      responded: false,
+      response: "open",
       granting: 0,
-      answered: false,
     };
     if (method.kind === "clientStream" || method.kind === "bidiStream") {
       call.inflow = new Inflow(this.inflowHost(stream, call), method.signature.accepts, method.signature.types);
@@ -434,7 +440,8 @@ export class Inbound {
     }
     const { yields, types } = method.signature;
     call.outflow = new Outflow(this.outflowHost(stream, call), iterator, yields, types);
-    call.outflow.start();
+    if (call.stopped === undefined) return call.outflow.start();
+    void call.outflow.stop().then(() => this.answer(stream, call, { ok: true, value: undefined }));
   }
 
   private inflowHost(stream: number, call: Running): InflowHost {
@@ -467,12 +474,13 @@ export class Inbound {
   /**
    * Sends the bytes granted on `call` since its last CREDIT as one CREDIT, from a task of the host's
    * `defer`: every grant made before it runs, the ITEMs of one message at least, leaves together,
-   * once per call (spec 6.4).
+   * once per call (spec 6.4). Nothing goes once the call is forgotten or answered: its ERROR has
+   * completed the call in the session, which takes no CREDIT on it any more.
    */
   private flushGrant(stream: number, call: Running): void {
     const credit = call.granting;
     call.granting = 0;
-    if (this.running.get(stream) !== call || this.host.ended) return;
+    if (this.running.get(stream) !== call || call.response === "answered" || this.host.ended) return;
     this.host.send(stream, { type: "CREDIT", credit: BigInt(credit) });
   }
 
@@ -491,7 +499,7 @@ export class Inbound {
           return void call.inflow?.return();
         }
         call.deadlineAt = undefined;
-        call.responded = true;
+        call.response = "responded";
         void call.inflow.return();
       },
       sendWindow: () => host.sendWindow(stream),
@@ -522,8 +530,8 @@ export class Inbound {
    */
   private answerNow(stream: number, call: Running): void {
     const { stopped } = call;
-    if (stopped === undefined || call.answered || this.running.get(stream) !== call) return;
-    call.answered = true;
+    if (stopped === undefined || call.response !== "open" || this.running.get(stream) !== call) return;
+    call.response = "answered";
     if (call.outflow !== undefined) this.host.discard(stream);
     this.transmit(stream, errorFrame(stopped.code, stopped.message), call.method.signature.method);
   }
@@ -532,7 +540,7 @@ export class Inbound {
     if (this.running.get(stream) !== call) return;
     this.running.delete(stream);
     void call.inflow?.return();
-    if (call.answered) return;
+    if (call.response === "answered") return;
     const { method } = call.method.signature;
     let frame: Frame;
     try {

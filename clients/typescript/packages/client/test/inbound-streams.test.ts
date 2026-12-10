@@ -913,3 +913,67 @@ describe("an ITEM that does not decode, under a handler that swallows the failur
     expect(sent.slice(2).filter(({ frame }) => frame.type === "ERROR")).toEqual([]);
   });
 });
+
+describe("a call answered at once for an ITEM that does not decode", () => {
+  it("sends no CREDIT a take deferred before the ERROR, and throws nothing", async () => {
+    const hold = gate();
+    const handlers = new Handlers().clientStream(UPLOAD, async (_args, items) => {
+      const iterator = items[Symbol.asyncIterator]();
+      await Promise.allSettled([iterator.next(), iterator.next()]);
+      await hold.passed;
+      return 0;
+    });
+    const { inbound, sent, state } = harness(handlers);
+    const thrown: unknown[] = [];
+    const record = (error: unknown) => void thrown.push(error);
+    process.on("uncaughtException", record);
+    try {
+      inbound.receive(1, uploadCall());
+      await flush();
+      state.refuse = (frame) =>
+        frame.type === "CREDIT" && sent.some(({ frame: before }) => before.type === "ERROR")
+          ? new EncodeError("invalid_value", "the session holds no open call on this stream")
+          : undefined;
+      inbound.receive(1, item(1));
+      inbound.receive(1, item("no", "string"));
+      await flush();
+      hold.open();
+      await flush();
+    } finally {
+      process.off("uncaughtException", record);
+    }
+    expect(types(sent)).toEqual(["ERROR"]);
+    expect(errorOf(sent[0])).toMatchObject({ code: StatusCode.INVALID_ARGUMENT, nx: false });
+    expect(thrown).toEqual([]);
+  });
+});
+
+describe("a bidirectional handler that reads an undecodable ITEM before it returns", () => {
+  it("is answered once, starts no pull, and gives the returned iterator back before freeing its place", async () => {
+    let returned = 0;
+    const handlers = new Handlers().bidiStream(CHAT, (_args, items) => {
+      void items[Symbol.asyncIterator]()
+        .next()
+        .catch(() => undefined);
+      return {
+        [Symbol.asyncIterator]: () => ({
+          next: async (): Promise<IteratorResult<unknown>> => ({ done: false, value: 5 }),
+          return: async (): Promise<IteratorResult<unknown>> => {
+            returned++;
+            return { done: true, value: undefined };
+          },
+        }),
+      };
+    });
+    const { inbound, sent } = harness(handlers, { maxCalls: 1n });
+    inbound.receive(1, talkCall());
+    inbound.receive(1, item("no", "string"));
+    await pump(inbound);
+    expect(types(sent)).toEqual(["ERROR"]);
+    expect(errorOf(sent[0])).toMatchObject({ code: StatusCode.INVALID_ARGUMENT, nx: false });
+    expect(returned).toBe(1);
+    inbound.receive(3, talkCall());
+    await flush();
+    expect(sent.slice(1).filter(({ frame }) => frame.type === "ERROR")).toEqual([]);
+  });
+});
