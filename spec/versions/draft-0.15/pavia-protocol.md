@@ -618,7 +618,7 @@ Callee checks, in order (each failure answers with ERROR and closes the call):
 
 ### 8.10 Undecodable data sections
 A data section that fails to decode against its contract type is usually contract skew (§7.2), so its outcome is scoped to the call or message; the session and every other call continue.
-- A data section that passes the receiver's decoded-size bound (§12.3) is undecodable here, whatever its encoded length: an ITEM, a CALL's arguments, a NOTIFY's arguments, a RESULT or an ERROR detail follow the rules of this section like any other.
+- A data section past the receiver's decoded-size bound (§12.3) is undecodable here, whatever its encoded length: an ITEM, a CALL's arguments, a NOTIFY's arguments, a RESULT or an ERROR detail follow the rules of this section like any other.
 - A callee that cannot decode an ITEM answers ERROR INVALID_ARGUMENT without `nx` (the handler is already running).
 - A caller that cannot decode a RESULT, an ITEM or an ERROR detail completes the call locally with INTERNAL and sends CANCEL if the call is still open.
 - An undecodable PUBLICATION, PRESENCE entry, SUBSCRIBED snapshot or DATAGRAM value is dropped and surfaced to the application as a local error event.
@@ -1279,7 +1279,7 @@ S→C  sid=0  PUBLICATION {9: "room:general", 11: 45, 12: 5}  data: {...}   ← 
 ## Changelog
 
 ### draft 0.15
-- A receiver bounds the memory a data section takes once decoded, counting values as it decodes and refusing at the first value that would pass its bound, before it allocates for it. The bound is a local setting, not advertised, defaulting to 8 × the receiver's `max_frame`, and never below the cost of one text string of `max_frame` less one byte, 32 + `max_frame` - 1. The cost is the protocol unit of §12.3, 32 per value, map key and tag plus the bytes of each string, which a receiver may exceed for memory its decoder reserves beyond the values; the cost is exactly the unit for scalars, strings, tags, definite-length `cbor` arrays and definite-length `cbor` maps of at most 16 integer, text or byte-string keys (§12.3, §14, §16).
+- A receiver bounds the memory a data section takes once decoded, counting values as it decodes and refusing at the first value that would take the total past its bound, before it allocates for it. The bound is a local setting, not advertised, defaulting to 8 × the receiver's `max_frame`, and never below the cost of one text string of `max_frame` less one byte, 32 + `max_frame` - 1. The cost is the protocol unit of §12.3, 32 per value, map key and tag plus the bytes of each string, which a receiver may exceed for memory its decoder reserves beyond the values; the cost is exactly the unit for scalars, strings, tags, definite-length `cbor` arrays and definite-length `cbor` maps of at most 16 integer, text or byte-string keys (§12.3, §14, §16).
 - A data section past the bound is undecodable: an ITEM is answered ERROR INVALID_ARGUMENT without `nx`, CALL arguments with `nx`, NOTIFY arguments are dropped, and a RESULT or an ERROR detail fails the call INTERNAL (§8.2, §8.10, §9.1).
 
 ### draft 0.14
