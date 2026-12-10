@@ -3,7 +3,7 @@
  * 12.3), on small maps, on maps of an indefinite length and on maps keyed by large and nested keys,
  * of typed decoding of a page of structs, and of the decoded-size limit (spec 12.3): an array of
  * one-byte items that decodes to exactly the default limit and one that passes it by one item, in
- * `cbor` and `json`. Run with `pnpm run bench`.
+ * `cbor` and `json`, and of `json` strings, plain and escaped. Run with `pnpm run bench`.
  *
  * They run from source under Vite's module runner, which turns every call between the library's
  * modules into an export getter call, so the timings include that overhead (the warning about it is
@@ -411,3 +411,26 @@ test("data/decode/json_keys_sorted", async ({ bench }) => {
     throw new Error("json_keys_sorted did not decode its 100 keys as a map");
   }
 });
+
+/**
+ * A json array of 100 strings of 1000 characters, each charged by its UTF-8 length before its text is
+ * built: plain text, and text with an escape every 10 characters.
+ */
+const STRING_CASES = [
+  { name: "plain", piece: "abcdefghij", text: "abcdefghij" },
+  { name: "escaped", piece: String.raw`abcdefgh\n`, text: "abcdefgh\n" },
+] as const;
+
+for (const { name, piece, text } of STRING_CASES) {
+  const input = new TextEncoder().encode(`[${Array.from({ length: 100 }, () => `"${piece.repeat(100)}"`).join(",")}]`);
+  test(`data/decode/json_strings_${name}`, async ({ bench }) => {
+    let array: unknown;
+    await bench(`data/decode/json_strings_${name}`, () => {
+      array = decodeData("any", TYPES, input, "json");
+    }).run();
+    const items = (array as { kind: string; items?: readonly { kind: string; value?: unknown }[] }).items ?? [];
+    if (items.length !== 100 || items.some((item) => item.value !== text.repeat(100))) {
+      throw new Error(`json_strings_${name} did not decode its 100 strings`);
+    }
+  });
+}

@@ -44,16 +44,17 @@ export function cutUtf8(text: string, max: number): string | undefined {
 }
 
 /**
- * How many UTF-8 bytes `text` takes, without encoding it. A lone surrogate counts 3, as the
- * U+FFFD that `TextEncoder` would write for it.
+ * How many UTF-8 bytes `text`, or its code units from `start` up to `end`, take, without encoding
+ * or slicing it. A lone surrogate counts 3, as the U+FFFD that `TextEncoder` would write for it, and
+ * so does half of a pair the range cuts.
  */
-export function utf8Length(text: string): number {
+export function utf8Length(text: string, start = 0, end = text.length): number {
   let length = 0;
-  for (let i = 0; i < text.length; i++) {
+  for (let i = start; i < end; i++) {
     const unit = text.charCodeAt(i);
     if (unit < 0x80) length += 1;
     else if (unit < 0x800) length += 2;
-    else if (unit >= 0xd800 && unit <= 0xdbff && isLowSurrogate(text.charCodeAt(i + 1))) {
+    else if (unit >= 0xd800 && unit <= 0xdbff && i + 1 < end && isLowSurrogate(text.charCodeAt(i + 1))) {
       length += 4;
       i++;
     } else length += 3;

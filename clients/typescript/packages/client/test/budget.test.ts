@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { decodedBudget, decodedFloor, KEY_RECORD, PAIRWISE_KEYS, VALUE_COST } from "../src/budget.js";
 import { type CborItem, decodeCborItem } from "../src/cbor.js";
 import {
@@ -249,6 +249,30 @@ describe("a decoded size past the limit", () => {
       const bytes = hexToBytes(`${head} 4000 ${"61".repeat(0x4000)}`);
       expect(() => decodeCborItem(bytes, DEPTH, VALUE_COST + 0x4000, fail), head).not.toThrow();
       expect(() => decodeCborItem(bytes, DEPTH, VALUE_COST + 0x3fff, fail), head).toThrow("over_budget");
+    }
+  });
+
+  it("refuses a long json string by its UTF-8 length before it builds the text, escaped or not", () => {
+    for (const body of ["a".repeat(0x4000), "a".repeat(0x3fff) + String.raw`\n`]) {
+      const text = `"${body}"`;
+      expect(() => json(text, VALUE_COST + 0x4000)).not.toThrow();
+      const slice = String.prototype.slice;
+      let longest = 0;
+      const spy = vi.spyOn(String.prototype, "slice").mockImplementation(function (this: string, ...args) {
+        const part = slice.apply(this, args);
+        longest = Math.max(longest, part.length);
+        return part;
+      });
+      let refused: unknown;
+      try {
+        json(text, VALUE_COST + 0x3fff);
+      } catch (error) {
+        refused = error;
+      } finally {
+        spy.mockRestore();
+      }
+      expect((refused as Error | undefined)?.message).toBe("over_budget");
+      expect(longest).toBeLessThan(0x100);
     }
   });
 

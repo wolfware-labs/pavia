@@ -166,12 +166,38 @@ class Parser {
     if (repeated) throw this.fail("duplicate_key");
   }
 
-  /** A string read as a value of its own, as a value and as an object key: its cost, then its text. */
+  /**
+   * A string read as a value of its own, as a value and as an object key: its cost, counted over the
+   * input up to its closing quote, then its text, built only once the cost is charged (spec 12.3).
+   */
   private valueText(): string {
     this.charge(VALUE_COST);
-    const text = this.string();
-    this.charge(utf8Length(text));
-    return text;
+    const open = this.pos;
+    this.charge(this.stringLength());
+    this.pos = open;
+    return this.string();
+  }
+
+  /** The UTF-8 length of the string that starts at `pos` once unescaped, read past its closing quote. */
+  private stringLength(): number {
+    this.pos++;
+    let length = 0;
+    let start = this.pos;
+    for (;;) {
+      const c = this.text.charCodeAt(this.pos);
+      if (Number.isNaN(c) || c < 0x20) throw this.fail("malformed");
+      if (c === 0x22) {
+        length += utf8Length(this.text, start, this.pos);
+        this.pos++;
+        return length;
+      }
+      if (c !== 0x5c) {
+        this.pos++;
+        continue;
+      }
+      length += utf8Length(this.text, start, this.pos) + utf8Length(this.escape());
+      start = this.pos;
+    }
   }
 
   private string(): string {
