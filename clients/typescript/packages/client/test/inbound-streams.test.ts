@@ -213,3 +213,144 @@ describe("a server-stream handler", () => {
     expect(inbound.receive(1, { type: "CREDIT", credit: 1n })).toBe("ignored");
   });
 });
+
+interface Held {
+  readonly iterable: AsyncIterable<unknown>;
+  readonly signals: AbortSignal[];
+  pulls: number;
+  returns: number;
+  yields(value: unknown): void;
+  finishReturn(): void;
+}
+
+function held(): Held {
+  const state: Held = {
+    signals: [],
+    pulls: 0,
+    returns: 0,
+    yields: () => {},
+    finishReturn: () => {},
+    iterable: {
+      [Symbol.asyncIterator]: () => ({
+        next: () =>
+          new Promise<IteratorResult<unknown>>((resolve) => {
+            state.pulls++;
+            state.yields = (value) => resolve({ done: false, value });
+          }),
+        return: () =>
+          new Promise<IteratorResult<unknown>>((resolve) => {
+            state.returns++;
+            state.finishReturn = () => resolve({ done: true, value: undefined });
+          }),
+      }),
+    },
+  };
+  return state;
+}
+
+describe("a server-stream call that is stopped", () => {
+  function stoppable(extra: Parameters<typeof harness>[1] = {}) {
+    const source = held();
+    const handlers = new Handlers().serverStream(FEED, (_args, context) => {
+      source.signals.push(context.signal);
+      return source.iterable;
+    });
+    return { source, ...harness(handlers, extra) };
+  }
+
+  it("aborts the signal on CANCEL and answers CANCELLED once return() has settled, after a discard", async () => {
+    const { source, inbound, sent, discards } = stoppable({ maxCalls: 1n });
+    inbound.receive(1, feedCall());
+    await flush();
+    expect(source.pulls).toBe(1);
+    inbound.receive(1, { type: "CANCEL" });
+    source.yields(1);
+    await flush();
+    expect([source.signals[0]?.aborted, source.returns, sent]).toEqual([true, 1, []]);
+    inbound.receive(3, feedCall());
+    await flush();
+    expect(errorOf(sent[0])).toMatchObject({ code: StatusCode.RESOURCE_EXHAUSTED, nx: true });
+    source.finishReturn();
+    await flush();
+    expect(sent).toHaveLength(2);
+    expect(errorOf(sent[1])).toEqual({ code: StatusCode.CANCELLED, msg: "cancelled", nx: false });
+    expect(sent[1]?.stream).toBe(1);
+    expect(discards).toEqual([{ stream: 1, sentBefore: 1 }]);
+  });
+
+  it("waits for the pull in flight as well as return(), then frees the slot", async () => {
+    const { source, inbound, sent } = stoppable({ maxCalls: 1n });
+    inbound.receive(1, feedCall());
+    await flush();
+    inbound.receive(1, { type: "CANCEL" });
+    await flush();
+    source.finishReturn();
+    await flush();
+    expect(sent).toEqual([]);
+    source.yields(1);
+    await flush();
+    expect(types(sent)).toEqual(["ERROR"]);
+    inbound.receive(3, feedCall());
+    await flush();
+    expect(sent.map(({ stream }) => stream)).toEqual([1]);
+  });
+
+  it("answers DEADLINE_EXCEEDED once the call's deadline passes", async () => {
+    const { source, inbound, sent, state } = stoppable();
+    inbound.receive(1, call("chat/feed", ["u32"], [0], { shape: 1n, deadline: 100n }));
+    await flush();
+    expect(inbound.pollTimeout()).toBe(100);
+    state.clock = 100;
+    inbound.expire(100);
+    source.yields(1);
+    await flush();
+    source.finishReturn();
+    await flush();
+    expect(source.signals[0]?.aborted).toBe(true);
+    expect(errorOf(sent[0])).toEqual({ code: StatusCode.DEADLINE_EXCEEDED, msg: "deadline exceeded", nx: false });
+  });
+
+  it("answers at once, and never starts the handler, for a CANCEL before it started", async () => {
+    let started = 0;
+    const { inbound, sent, discards } = harness(
+      new Handlers().serverStream(FEED, () => {
+        started++;
+        return [];
+      }),
+    );
+    inbound.receive(1, feedCall());
+    inbound.receive(1, { type: "CANCEL" });
+    await flush();
+    expect([started, types(sent), discards]).toEqual([0, ["ERROR"], []]);
+    expect(errorOf(sent[0])).toMatchObject({ code: StatusCode.CANCELLED });
+  });
+
+  it("aborts the signal with UNAVAILABLE and stops the iterator when the session ends, sending nothing", async () => {
+    const { source, inbound, sent } = stoppable();
+    inbound.receive(1, feedCall());
+    await flush();
+    inbound.end();
+    await flush();
+    expect(source.signals[0]?.aborted).toBe(true);
+    expect((source.signals[0]?.reason as StatusError).code).toBe(StatusCode.UNAVAILABLE);
+    expect(source.returns).toBe(1);
+    source.finishReturn();
+    source.yields(1);
+    await flush();
+    expect(sent).toEqual([]);
+  });
+
+  it("ignores a CREDIT and a second CANCEL while it waits to be answered", async () => {
+    const { source, inbound, sent } = stoppable();
+    inbound.receive(1, feedCall());
+    await flush();
+    inbound.receive(1, { type: "CANCEL" });
+    expect(inbound.receive(1, { type: "CREDIT", credit: 1n })).toBe("handled");
+    inbound.receive(1, { type: "CANCEL" });
+    await flush();
+    source.finishReturn();
+    source.yields(1);
+    await flush();
+    expect(types(sent)).toEqual(["ERROR"]);
+  });
+});

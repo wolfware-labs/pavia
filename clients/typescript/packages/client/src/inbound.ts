@@ -125,6 +125,11 @@ export interface InboundHost {
    * next CREDIT, or `undefined` when it sends no more (spec 6.4).
    */
   sendWindow(stream: number): number | undefined;
+  /**
+   * Drops the ITEM and END of server stream `stream` that wait to leave, before a locally made ERROR
+   * that must not queue behind them (spec 4.3).
+   */
+  discard(stream: number): void;
   /** Runs `task` later, never inside the call that hands a frame in. */
   defer(task: () => void): void;
   /** The monotonic clock, in milliseconds. */
@@ -279,7 +284,10 @@ export class Inbound {
   end(): void {
     this.closed = true;
     const ended = new StatusError(StatusCode.UNAVAILABLE, "the session ended");
-    for (const call of this.running.values()) call.controller.abort(ended);
+    for (const call of this.running.values()) {
+      call.controller.abort(ended);
+      void call.outflow?.stop();
+    }
     this.running.clear();
     this.queue.clear();
     this.queuedBytes = 0;
@@ -391,6 +399,13 @@ export class Inbound {
     if (call.stopped !== undefined) return;
     call.stopped = new StatusError(code, message);
     call.controller.abort(call.stopped);
+    void call.outflow?.stop().then(() => this.answerStopped(call));
+  }
+
+  private answerStopped(call: Running): void {
+    for (const [stream, running] of this.running) {
+      if (running === call) return this.answer(stream, call, { ok: true, value: undefined });
+    }
   }
 
   private answer(stream: number, call: Running, outcome: Outcome): void {
@@ -404,6 +419,7 @@ export class Inbound {
       this.logFailure(this.callFailures, `pavia: CALL ${method} failed`, outcome.ok ? undefined : outcome.error);
       frame = errorFrame(StatusCode.INTERNAL, GENERIC);
     }
+    if (call.stopped !== undefined && call.outflow !== undefined) this.host.discard(stream);
     this.transmit(stream, frame, method);
   }
 

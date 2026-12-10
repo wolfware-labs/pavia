@@ -95,6 +95,7 @@ const inbound = new Inbound(
       if (frame.type === "RESULT" || frame.type === "ERROR") answered(frame);
     },
     sendWindow: () => undefined,
+    discard: () => {},
     defer: (task) => task(),
     now: () => 0,
     warn: () => {},
@@ -187,6 +188,7 @@ const late = new Inbound(
     ended: false,
     send: (_stream: number, frame: Frame) => answered(frame),
     sendWindow: () => undefined,
+    discard: () => {},
     defer: (task) => queueMicrotask(task),
     now: () => lateClock,
     warn: () => {},
@@ -275,6 +277,7 @@ const queued = new Inbound(
     ended: false,
     send: () => {},
     sendWindow: () => undefined,
+    discard: () => {},
     defer: (task) => queueMicrotask(task),
     now: () => 0,
     warn: () => {},
