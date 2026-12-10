@@ -46,8 +46,8 @@ struct Live {
 
 impl Accepts {
   /// The source of the call on `stream`, which asks the session's task for each item through
-  /// `pulls` and reads it from `delivery`. `undecodable` is the call's flag, which the task
-  /// that runs the handler reads once the handler returns.
+  /// `pulls` and reads it from `delivery`. `undecodable` is the call's flag, which the
+  /// session reads when it answers the call, however the handler ended.
   ///
   /// It is `Release` on the write here and `Acquire` on the read there, since a handler may move
   /// its `Accepts` to a task it spawned and the answer of the call reads the flag after joining

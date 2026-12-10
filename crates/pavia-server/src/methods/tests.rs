@@ -1,8 +1,9 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
-use pavia_proto::data::{Codec, EncodeError, Value};
+use pavia_proto::data::{Codec, DataLimits, EncodeError, Value};
 use pavia_proto::error::ErrorStatus;
 use pavia_proto::registry::StatusCode;
 use pavia_proto::session::ItemRefused;
@@ -10,8 +11,8 @@ use pavia_proto::stream::Shape;
 use tokio::sync::mpsc;
 
 use super::{
-  AcceptError, Accepts, Finished, Handler, HandlerContext, HandlerError, InvalidMethodName, ItemError, Kind, MethodEntry,
-  MethodName, MethodRegistry, RegisterError, StatusError, Undeclared, Yielded, Yields,
+  AcceptError, Accepts, Delivered, Finished, Handler, HandlerContext, HandlerError, InvalidMethodName, ItemError, Kind,
+  MethodEntry, MethodName, MethodRegistry, Pull, RegisterError, StatusError, Undeclared, Yielded, Yields,
 };
 use crate::sessions::{Handle, Queued};
 
@@ -441,6 +442,119 @@ async fn answers_closed_to_every_take_of_an_accepts_with_no_call() {
   for _ in 0..2 {
     assert!(matches!(accepts.next().await, Err(AcceptError::Closed)));
   }
+}
+
+struct Source {
+  accepts: Accepts,
+  pulls: mpsc::Receiver<Pull>,
+  delivery: mpsc::Sender<Delivered>,
+  undecodable: Arc<AtomicBool>,
+}
+
+fn source() -> Source {
+  let (asking, pulls) = mpsc::channel(4);
+  let (delivery, delivered) = mpsc::channel(1);
+  let undecodable = Arc::new(AtomicBool::new(false));
+  let accepts = Accepts::new(
+    2,
+    Codec::Cbor,
+    DataLimits::default(),
+    asking,
+    delivered,
+    Arc::clone(&undecodable),
+  );
+  Source {
+    accepts,
+    pulls,
+    delivery,
+    undecodable,
+  }
+}
+
+fn item(number: u8) -> Delivered {
+  Delivered::Item(Bytes::from(vec![number]))
+}
+
+#[tokio::test]
+async fn keeps_the_item_the_session_delivered_to_a_take_that_was_dropped() {
+  let Source {
+    mut accepts,
+    mut pulls,
+    delivery,
+    ..
+  } = source();
+  tokio::select! {
+    biased;
+    _ = accepts.next() => panic!("nothing was delivered yet"),
+    () = std::future::ready(()) => {}
+  }
+  assert_eq!(pulls.try_recv(), Ok(Pull::Next(2)));
+  delivery.try_send(item(1)).unwrap();
+  assert_eq!(accepts.next().await.unwrap(), Some(Value::Unsigned(1)));
+  assert_eq!(pulls.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+  for number in [2, 3] {
+    delivery.try_send(item(number)).unwrap();
+    assert_eq!(accepts.next().await.unwrap(), Some(Value::Unsigned(u64::from(number))));
+    assert_eq!(pulls.try_recv(), Ok(Pull::Next(2)));
+  }
+  delivery.try_send(Delivered::Ended).unwrap();
+  assert_eq!(accepts.next().await.unwrap(), None);
+  assert_eq!(pulls.try_recv(), Ok(Pull::Next(2)));
+}
+
+#[tokio::test]
+async fn answers_none_to_every_take_after_the_end() {
+  let Source {
+    mut accepts,
+    mut pulls,
+    delivery,
+    ..
+  } = source();
+  delivery.try_send(Delivered::Ended).unwrap();
+  for _ in 0..3 {
+    assert_eq!(accepts.next().await.unwrap(), None);
+  }
+  assert_eq!(pulls.try_recv(), Ok(Pull::Next(2)));
+  assert_eq!(pulls.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+}
+
+#[tokio::test]
+async fn stops_at_an_item_that_does_not_decode_and_answers_closed_after_it() {
+  let Source {
+    mut accepts,
+    mut pulls,
+    delivery,
+    undecodable,
+  } = source();
+  delivery.try_send(item(0xff)).unwrap();
+  assert!(matches!(accepts.next().await, Err(AcceptError::Undecodable(_))));
+  assert!(undecodable.load(Ordering::Acquire));
+  assert_eq!(pulls.try_recv(), Ok(Pull::Next(2)));
+  assert_eq!(pulls.try_recv(), Ok(Pull::Undecodable(2)));
+  for _ in 0..2 {
+    assert!(matches!(accepts.next().await, Err(AcceptError::Closed)));
+  }
+  assert_eq!(pulls.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+}
+
+#[tokio::test]
+async fn answers_closed_when_the_session_stopped_listening_for_pulls() {
+  let Source { mut accepts, pulls, .. } = source();
+  drop(pulls);
+  assert!(matches!(accepts.next().await, Err(AcceptError::Closed)));
+}
+
+#[tokio::test]
+async fn answers_closed_when_the_session_dropped_the_slot_of_the_call() {
+  let Source {
+    mut accepts,
+    mut pulls,
+    delivery,
+    ..
+  } = source();
+  drop(delivery);
+  assert!(matches!(accepts.next().await, Err(AcceptError::Closed)));
+  assert_eq!(pulls.try_recv(), Ok(Pull::Next(2)));
 }
 
 #[tokio::test]

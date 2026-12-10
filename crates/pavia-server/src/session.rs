@@ -319,12 +319,12 @@ struct RunningCall {
   method: MethodName,
   declares_error: bool,
   stop: Option<Stop>,
+  undecodable: Option<Arc<AtomicBool>>,
 }
 
 enum Failed {
   Refused(Refusal),
   Handler(HandlerError),
-  Undecodable,
 }
 
 struct Disclosure {
@@ -558,12 +558,10 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     let (accepts, undecodable) = self.accepts(stream, &entry.handler, codec(session));
     let task = self.running.spawn(async move {
       if authorizer.authorize(&principal, &method).await {
-        let finished = handler.run(context, yields, accepts, arguments).await;
-        if undecodable.is_some_and(|flag| flag.load(Ordering::Acquire)) {
-          Err(Failed::Undecodable)
-        } else {
-          finished.map_err(Failed::Handler)
-        }
+        handler
+          .run(context, yields, accepts, arguments)
+          .await
+          .map_err(Failed::Handler)
       } else {
         Err(Failed::Refused(Refusal::denied(&principal)))
       }
@@ -573,6 +571,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
       method: name.clone(),
       declares_error: entry.declares_error(),
       stop: None,
+      undecodable,
     };
     self.streams.insert(task.id(), running);
     self.tasks.insert(stream, task);
@@ -601,20 +600,17 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
   /// it for an item that did not decode.
   fn pulled(&mut self, session: &mut Session, pull: Pull) {
     match pull {
-      Pull::Next(stream) => {
-        if self.slots.get(&stream).is_some_and(|slot| !slot.waiting) {
-          self.take(session, stream);
-        }
-      }
+      Pull::Next(stream) => self.take(session, stream),
       Pull::Undecodable(stream) => self.stop(stream, Stop::Undecodable),
     }
   }
 
-  /// Takes the call's next item and the credit it earns, and gives it to the handler waiting on it:
-  /// `Pending` leaves the slot waiting for [`Output::Readable`], and a call that takes no more items
-  /// loses its slot, so a handler still pulling sees its channel close.
+  /// Takes the call's next item and the credit it earns, and gives it to the handler waiting on it,
+  /// unless the call has no slot or its slot already waits for [`Output::Readable`]: `Pending`
+  /// leaves the slot waiting, and a call that takes no more items loses its slot, so a handler still
+  /// pulling sees its channel close.
   fn take(&mut self, session: &mut Session, stream: u64) {
-    let Some(slot) = self.slots.get_mut(&stream) else {
+    let Some(slot) = self.slots.get_mut(&stream).filter(|slot| !slot.waiting) else {
       return;
     };
     let delivered = match session.take_item(stream, Instant::now().into_std()) {
@@ -679,10 +675,16 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
       method,
       declares_error,
       stop,
+      undecodable,
     } = self.streams.remove(&id).expect("every running call has a stream");
     self.tasks.remove(&stream);
     self.parked.remove(&stream);
     self.slots.remove(&stream);
+    let stop = if stop != Some(Stop::Cancelled) && undecodable.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+      Some(Stop::Undecodable)
+    } else {
+      stop
+    };
     if stop == Some(Stop::Undecodable) {
       return Input::Command(undecodable_answer(stream));
     }
@@ -694,7 +696,6 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
       },
       Ok(Ok(Finished::End)) => Command::End { stream },
       Ok(Err(Failed::Refused(refusal))) => refusal.answering(stream),
-      Ok(Err(Failed::Undecodable)) => undecodable_answer(stream),
       Ok(Err(Failed::Handler(HandlerError::Status(status)))) => {
         let (code, msg, mut detail, meta) = status.into_parts();
         if detail.is_some() && !declares_error {

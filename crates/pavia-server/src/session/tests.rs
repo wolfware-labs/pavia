@@ -34,11 +34,11 @@ use tracing::Dispatch;
 use tracing::dispatcher::DefaultGuard;
 use tracing::subscriber::NoSubscriber;
 
-use super::{Calls, Disclosure, Failed, Lane, Outgoing, Refusal, RunningCall, Stop, authenticated, run, validate_call};
+use super::{Calls, Disclosure, Failed, Lane, Outgoing, Refusal, RunningCall, Slot, Stop, authenticated, run, validate_call};
 use crate::auth::{AllowAll, AuthFailure, Authenticator, Authorizer, Permissive, Principal, RequestContext};
 use crate::methods::{
-  Finished, Handler, HandlerContext, HandlerError, ItemError, MethodEntry, MethodName, MethodRegistry, Pull, StatusError,
-  Yielded,
+  Delivered, Finished, Handler, HandlerContext, HandlerError, ItemError, MethodEntry, MethodName, MethodRegistry, Pull,
+  StatusError, Yielded,
 };
 use crate::sessions::{CallError, CallOptions, Calling, Claim, Handle, Queued, Registry};
 use crate::test_support::{EXPECT_WITHIN, confirm, floor_frame, has_ws_close, send, serve_on_loopback, upgraded};
@@ -2286,6 +2286,7 @@ async fn cancelled_after_it_finished(outcome: Result<Finished, Failed>) -> Comma
     method: MethodName::parse("chat/done").unwrap(),
     declares_error: false,
     stop: None,
+    undecodable: None,
   };
   calls.streams.insert(task.id(), running);
   calls.tasks.insert(2, task.clone());
@@ -2329,6 +2330,7 @@ async fn stopped_after_it_finished(outcome: Result<Finished, Failed>, stops: &[S
     method: MethodName::parse("chat/upload").unwrap(),
     declares_error: false,
     stop: None,
+    undecodable: None,
   };
   calls.streams.insert(task.id(), running);
   calls.tasks.insert(2, task.clone());
@@ -2358,8 +2360,6 @@ async fn answers_invalid_argument_for_an_item_that_did_not_decode_whatever_the_h
   let failed = Failed::Handler(HandlerError::unexpected("the item does not decode"));
   let failing = stopped_after_it_finished(Err(failed), &[Stop::Undecodable]).await;
   assert!(answers(&failing, StatusCode::InvalidArgument), "{failing:?}");
-  let flagged = stopped_after_it_finished(Err(Failed::Undecodable), &[]).await;
-  assert!(answers(&flagged, StatusCode::InvalidArgument), "{flagged:?}");
   assert!(!log.text().contains("call failed unexpectedly"), "{}", log.text());
 }
 
@@ -2369,6 +2369,230 @@ async fn answers_cancelled_when_the_cancel_comes_before_or_after_an_item_that_di
     let command = stopped_after_it_finished(Ok(Finished::Result(Arg::Null)), &stops).await;
     assert!(answers(&command, StatusCode::Cancelled), "{command:?}");
   }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Act {
+  Cancel,
+  Undecodable,
+  Abort,
+}
+
+struct Settled {
+  command: Command,
+  slots: usize,
+}
+
+async fn settled<F>(body: F, flagged: bool, acts: &[Act]) -> Settled
+where
+  F: Future<Output = Result<Finished, Failed>> + Send + 'static,
+{
+  let methods = MethodRegistry::new();
+  let mut calls = bare_calls(&methods);
+  let task = calls.running.spawn(body);
+  let flag = Arc::new(AtomicBool::new(flagged));
+  let running = RunningCall {
+    stream: 2,
+    method: MethodName::parse("chat/upload").unwrap(),
+    declares_error: false,
+    stop: None,
+    undecodable: Some(flag),
+  };
+  calls.streams.insert(task.id(), running);
+  calls.tasks.insert(2, task.clone());
+  let (delivery, _delivered) = mpsc::channel::<Delivered>(1);
+  calls.slots.insert(
+    2,
+    Slot {
+      delivery,
+      waiting: false,
+    },
+  );
+  if !acts.contains(&Act::Abort) {
+    eventually(|| task.is_finished(), "the handler to finish").await;
+  }
+  for act in acts {
+    match act {
+      Act::Cancel => calls.cancel(2),
+      Act::Undecodable => calls.pulled(&mut established_for_calls(), Pull::Undecodable(2)),
+      Act::Abort => task.abort(),
+    }
+  }
+  let joined = calls.running.join_next_with_id().await.unwrap();
+  let Input::Command(command) = calls.answered(joined, Codec::Cbor) else {
+    panic!("expected a command");
+  };
+  Settled {
+    command,
+    slots: calls.slots.len(),
+  }
+}
+
+async fn panics() -> Result<Finished, Failed> {
+  panic!("the handler panicked on the decode error")
+}
+
+async fn hangs() -> Result<Finished, Failed> {
+  std::future::pending().await
+}
+
+#[tokio::test]
+async fn reads_the_undecodable_flag_on_every_way_a_handler_ends() {
+  let (log, _logging) = capture_log();
+  let returned = settled(async { Ok(Finished::Result(Arg::Null)) }, true, &[]).await;
+  let failed = settled(async { Err(Failed::Handler(HandlerError::unexpected("decode"))) }, true, &[]).await;
+  let closed = settled(async { Err(Failed::Handler(HandlerError::Closed)) }, true, &[]).await;
+  let panicked = settled(panics(), true, &[]).await;
+  let aborted = settled(hangs(), true, &[Act::Abort]).await;
+  for (how, outcome) in [
+    ("a return", returned),
+    ("an error", failed),
+    ("a closed source", closed),
+    ("a panic", panicked),
+    ("an abort", aborted),
+  ] {
+    assert!(
+      answers(&outcome.command, StatusCode::InvalidArgument),
+      "{how}: {:?}",
+      outcome.command
+    );
+  }
+  assert!(!log.text().contains("call failed unexpectedly"), "{}", log.text());
+}
+
+#[tokio::test]
+async fn answers_internal_for_a_panic_when_no_item_failed_to_decode() {
+  let panicked = settled(panics(), false, &[]).await;
+  assert!(answers(&panicked.command, StatusCode::Internal), "{:?}", panicked.command);
+}
+
+#[tokio::test]
+async fn answers_cancelled_over_the_undecodable_flag_whatever_the_handler_did() {
+  let returned = settled(async { Ok(Finished::Result(Arg::Null)) }, true, &[Act::Cancel]).await;
+  let panicked = settled(panics(), true, &[Act::Cancel]).await;
+  let both = settled(panics(), true, &[Act::Undecodable, Act::Cancel]).await;
+  for outcome in [returned, panicked, both] {
+    assert!(answers(&outcome.command, StatusCode::Cancelled), "{:?}", outcome.command);
+  }
+}
+
+#[tokio::test]
+async fn removes_the_slot_of_a_call_once_it_is_answered() {
+  let returned = settled(async { Ok(Finished::Result(Arg::Null)) }, false, &[]).await;
+  let failed = settled(
+    async { Err(Failed::Handler(HandlerError::unexpected("disk full"))) },
+    false,
+    &[],
+  )
+  .await;
+  let cancelled = settled(async { Ok(Finished::Result(Arg::Null)) }, false, &[Act::Cancel]).await;
+  let undecodable = settled(async { Ok(Finished::Result(Arg::Null)) }, false, &[Act::Undecodable]).await;
+  let flagged = settled(panics(), true, &[]).await;
+  for (how, outcome) in [
+    ("a result", returned),
+    ("a handler error", failed),
+    ("a cancel", cancelled),
+    ("an undecodable item", undecodable),
+    ("a panic on an undecodable item", flagged),
+  ] {
+    assert_eq!(outcome.slots, 0, "{how}");
+  }
+}
+
+fn session_with_upload(frames: Vec<Vec<u8>>) -> Session {
+  let now = std::time::Instant::now();
+  let mut session = Session::server(&SessionConfig::default().validate().unwrap(), now);
+  session.handle_input(Input::Message(Bytes::from(hello_with_streams())), now);
+  session.handle_input(
+    Input::Authenticated {
+      session: SessionId::parse("AAAAAAAAAAAAAAAAAAAAAA").unwrap(),
+      user: None,
+    },
+    now,
+  );
+  while session.poll_output().is_some() {}
+  for frame in std::iter::once(call_frame_shaped(2, "chat/upload", 2, &[0x80])).chain(frames) {
+    session.handle_input(Input::Message(Bytes::from(frame)), now);
+  }
+  while session.poll_output().is_some() {}
+  session
+}
+
+fn slot_on(calls: &mut Calls<'_, AllowAll>, stream: u64) -> mpsc::Receiver<Delivered> {
+  let (delivery, delivered) = mpsc::channel(1);
+  calls.slots.insert(
+    stream,
+    Slot {
+      delivery,
+      waiting: false,
+    },
+  );
+  delivered
+}
+
+#[test]
+fn gives_a_handler_that_asked_the_item_the_session_holds() {
+  let methods = MethodRegistry::new();
+  let mut calls = bare_calls(&methods);
+  let mut session = session_with_upload(vec![method_frame(2, 0x11, &[], &[0x01]), method_frame(2, 0x12, &[], &[])]);
+  let mut delivered = slot_on(&mut calls, 2);
+  calls.pulled(&mut session, Pull::Next(2));
+  assert_eq!(delivered.try_recv(), Ok(Delivered::Item(Bytes::from_static(&[0x01]))));
+  calls.pulled(&mut session, Pull::Next(2));
+  assert_eq!(delivered.try_recv(), Ok(Delivered::Ended));
+  assert!(calls.slots.contains_key(&2));
+}
+
+#[test]
+fn leaves_a_handler_waiting_until_the_session_has_an_item_for_it() {
+  let methods = MethodRegistry::new();
+  let mut calls = bare_calls(&methods);
+  let mut session = session_with_upload(Vec::new());
+  let mut delivered = slot_on(&mut calls, 2);
+  calls.pulled(&mut session, Pull::Next(2));
+  assert!(calls.slots.get(&2).is_some_and(|slot| slot.waiting));
+  assert_eq!(delivered.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+  calls.pulled(&mut session, Pull::Next(2));
+  assert_eq!(delivered.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+  session.handle_input(
+    Input::Message(Bytes::from(method_frame(2, 0x11, &[], &[0x02]))),
+    std::time::Instant::now(),
+  );
+  calls.readable(&mut session, 2);
+  assert_eq!(delivered.try_recv(), Ok(Delivered::Item(Bytes::from_static(&[0x02]))));
+  assert!(calls.slots.get(&2).is_some_and(|slot| !slot.waiting));
+}
+
+#[test]
+fn ignores_a_pull_for_a_call_with_no_slot() {
+  let methods = MethodRegistry::new();
+  let mut calls = bare_calls(&methods);
+  let mut session = session_with_upload(vec![method_frame(2, 0x11, &[], &[0x01])]);
+  calls.pulled(&mut session, Pull::Next(2));
+  assert!(calls.slots.is_empty());
+  let taken = session.take_item(2, std::time::Instant::now());
+  assert_eq!(taken, pavia_proto::session::Taken::Item(Bytes::from_static(&[0x01])));
+}
+
+#[test]
+fn drops_the_slot_of_a_call_that_takes_no_more_items() {
+  let methods = MethodRegistry::new();
+  let mut calls = bare_calls(&methods);
+  let mut session = session_with_upload(Vec::new());
+  let mut delivered = slot_on(&mut calls, 4);
+  calls.pulled(&mut session, Pull::Next(4));
+  assert!(calls.slots.is_empty());
+  assert_eq!(delivered.try_recv(), Err(mpsc::error::TryRecvError::Disconnected));
+}
+
+#[test]
+fn drops_the_slot_of_a_handler_that_dropped_its_source() {
+  let methods = MethodRegistry::new();
+  let mut calls = bare_calls(&methods);
+  let mut session = session_with_upload(vec![method_frame(2, 0x11, &[], &[0x01])]);
+  drop(slot_on(&mut calls, 2));
+  calls.pulled(&mut session, Pull::Next(2));
+  assert!(calls.slots.is_empty());
 }
 
 fn notification_frame(method: &str, data: &[u8]) -> Vec<u8> {
@@ -3704,6 +3928,7 @@ fn running_feed(calls: &mut Calls<'_, AllowAll>, stream: u64, outcome: Result<Fi
     method: MethodName::parse("chat/feed").unwrap(),
     declares_error: false,
     stop: None,
+    undecodable: None,
   };
   calls.streams.insert(task.id(), running);
   calls.tasks.insert(stream, task);

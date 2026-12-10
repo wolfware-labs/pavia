@@ -124,6 +124,13 @@ fn carries_on() -> MethodEntry<Handler> {
   }))
 }
 
+fn panics_on_an_undecodable_item() -> MethodEntry<Handler> {
+  upload_entry(Handler::client_stream(0, |_, mut accepts: Accepts, _| async move {
+    while accepts.next().await.expect("a decodable item").is_some() {}
+    Ok(Value::Null)
+  }))
+}
+
 fn releases(signal: Arc<Notify>) -> Handler {
   Handler::new(0, move |_| {
     signal.notify_one();
@@ -145,6 +152,7 @@ fn methods() -> Arc<MethodRegistry<Handler>> {
     ("peer/upload_question", question()),
     ("peer/upload_swallows", swallows()),
     ("peer/upload_carries_on", carries_on()),
+    ("peer/upload_panics", panics_on_an_undecodable_item()),
   ];
   for (name, entry) in entries {
     methods.register_server_method(name, entry).unwrap();
@@ -382,6 +390,26 @@ fn answers_an_item_that_does_not_decode_invalid_argument_without_nx_for_every_ha
         );
       }
     }
+  }
+}
+
+/// A handler that panics on the decode error is still answered INVALID_ARGUMENT, in every round: the
+/// panic and the request to stop reach the session at the same moment, and neither may win.
+#[test]
+fn answers_an_item_that_does_not_decode_invalid_argument_when_the_handler_panics_on_it() {
+  let codec = "cbor";
+  for round in 0..50 {
+    let steps = script(
+      codec,
+      "",
+      [
+        upload_call(2, "peer/upload_panics", codec),
+        item_hex(2, "ff"),
+        credit(2, 1),
+        error(2, "{6: 3, 7: \"item does not decode\"}"),
+      ],
+    );
+    assert_eq!(run(codec, 100, steps), Verdict::Passed, "round {round}");
   }
 }
 

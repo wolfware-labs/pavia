@@ -114,7 +114,7 @@ impl Lane {
         );
       }
       Ok(Err(Failed::Handler(HandlerError::Unexpected(error)))) => unexpected(session, method, &*error),
-      Ok(Err(Failed::Handler(HandlerError::Closed) | Failed::Undecodable)) => {}
+      Ok(Err(Failed::Handler(HandlerError::Closed))) => {}
       Err(error) => unexpected(session, method, &error),
     }
     self.start_next();
