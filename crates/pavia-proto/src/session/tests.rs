@@ -3208,6 +3208,21 @@ fn forgets_a_bidirectional_call_the_clients_end_completes_after_the_servers() {
 }
 
 #[test]
+fn reports_no_cancel_for_a_bidirectional_call_the_cancel_completes_after_the_servers_end() {
+  let mut session = welcomed_for_client_streams_within(65_536, 65_536);
+  called_shaped_at(&mut session, 2, 3, Instant::now());
+  session.feed(Input::Command(Command::End { stream: 2 }));
+  assert_eq!(sent_frames(&mut session), [(2, end())]);
+  session.feed(Input::Message(message(&[(2, caller_cancel())])));
+  assert_eq!(
+    drain(&mut session),
+    [],
+    "the call is complete, so the driver has nothing to stop"
+  );
+  assert_eq!(session.open_calls(), 0);
+}
+
+#[test]
 fn takes_an_item_and_grants_credit_at_half_the_initial_credit() {
   let mut session = welcomed_for_client_streams_within(65_536, 65_536);
   client_streaming(&mut session, 2);
