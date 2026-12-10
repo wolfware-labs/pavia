@@ -19,7 +19,8 @@
 //! (§7.2), and answering the unary CALL vector with RESULT (§8.2, §8.4), taking a CALL tracked as a
 //! client stream with its ITEMs and END (§6.3, §8.3), taking a client stream's items and END with
 //! `Session::take_item` (`session/client_stream_take`) and cutting one at an empty ITEM
-//! (`session/client_stream_cut`; §6.4, §8.3), sending 8 ITEMs and END on a server-stream call
+//! (`session/client_stream_cut`; §6.4, §8.3), cancelling one behind its ITEMs
+//! (`session/client_stream_cancel`; §6.3, §8.5), sending 8 ITEMs and END on a server-stream call
 //! (`session/server_stream`, §8.3), refusing a CALL beyond `max_calls` (§6.5),
 //! ending on the peer's CLOSE (§7.7, §15.1), session-ID parsing, and validating a session
 //! configuration (§16).
@@ -650,6 +651,9 @@ const ITEM: &str = "02 11 00 02 00 f6";
 /// END on stream 2 with no header.
 const END: &str = "02 12 00 01 00";
 
+/// CANCEL on stream 2 with no header.
+const CANCEL: &str = "02 15 00 01 00";
+
 /// How many ITEMs the caller sends before END.
 const ITEMS: usize = 8;
 
@@ -1051,6 +1055,51 @@ fn session_client_stream_cut(c: &mut Criterion) {
   });
 }
 
+/// One message with 64 one-byte ITEMs on stream 2 and the CANCEL that ends the call behind them.
+fn items_then_cancel() -> Bytes {
+  let mut message = Vec::new();
+  for _ in 0..TAKEN_ITEMS {
+    message.extend(pavia_vectors::hex(ITEM));
+  }
+  message.extend(pavia_vectors::hex(CANCEL));
+  Bytes::from(message)
+}
+
+fn session_client_stream_cancel(c: &mut Criterion) {
+  let config = Config::default().validate().expect("the default config is valid");
+  let hello = Bytes::from(pavia_vectors::hex(HELLO_STREAMS));
+  let call = Bytes::from(pavia_vectors::hex(CLIENT_STREAM_SHAPED_CALL));
+  let cancel = items_then_cancel();
+  let now = Instant::now();
+  let mut session = one_call_open(&config, &hello, &call, now);
+  session.handle_input(Input::Message(cancel.clone()), now);
+  let outputs: Vec<Output> = std::iter::from_fn(|| session.poll_output()).collect();
+  assert_eq!(
+    outputs,
+    [Output::Readable { stream: 2 }, Output::Cancelled { stream: 2 }],
+    "the ITEMs are readable, then the call is cancelled"
+  );
+  assert_eq!(
+    session.take_item(2, now),
+    Taken::Closed,
+    "the cancel dropped the queued ITEMs"
+  );
+  assert_eq!(session.open_calls(), 1, "the call waits for its answer");
+  assert!(!session.is_ended());
+  c.bench_function("session/client_stream_cancel", |b| {
+    b.iter_batched(
+      || one_call_open(&config, &hello, &call, now),
+      |mut session| {
+        session.handle_input(Input::Message(black_box(cancel.clone())), now);
+        drain(&mut session);
+        black_box(session.take_item(2, now));
+        session
+      },
+      BatchSize::SmallInput,
+    );
+  });
+}
+
 fn close_message(config: &ValidConfig, hello: &Bytes, now: Instant) -> Bytes {
   let mut session = established(config, hello, now);
   session.handle_input(
@@ -1142,6 +1191,7 @@ criterion_group!(
   session_client_stream_credit,
   session_client_stream_take,
   session_client_stream_cut,
+  session_client_stream_cancel,
   session_call_refused,
   session_close,
   session_ids,
