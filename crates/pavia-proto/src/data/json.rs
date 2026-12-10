@@ -4,21 +4,20 @@
 //!
 //! A repeated object key is refused when its object has been read, by the check `cbor` maps use:
 //! the keys are compared in place up to 16 of them, and a larger object sorts a record for each,
-//! `key_records` bytes charged while it runs. No key is copied, so the decoder holds nothing that
-//! is not charged: a `HashSet` of the keys held 54 to 57 bytes a key past a growth step, and
-//! 25 more than the 32 a key was charged beyond its bytes, even when full, and twice its table
-//! while it grew (`tests/json_key_set_memory.rs`). A fault later in the object is reported before a
+//! [`key_records`](super::budget::key_records) bytes charged while it runs. No key is copied, so the decoder holds nothing that
+//! is not charged: a `HashSet` of the keys held 54 to 57 bytes a key past a growth step, more than
+//! the 32 a key is charged beyond its bytes, and twice its table while it grew. The allocator peaks
+//! of the budget are checked in `tests/decoded_memory.rs`. A fault later in the object is reported before a
 //! repeat in it, since the repeat is found at the object's end.
 
-use std::cell::Cell;
 use std::collections::HashSet;
 use std::fmt;
 
 use bytes::BufMut;
 use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 
-use super::cbor::repeats_a_plain_key;
-use super::{DecodeError, ENTRY_COST, EncodeError, VALUE_COST, Value, growth, key_records};
+use super::budget::{Budget, ENTRY_COST, OverBudget, VALUE_COST, repeats_a_plain_key};
+use super::{DecodeError, EncodeError, Value};
 
 const DUPLICATE_KEY: &str = "duplicate object key";
 const TOO_DEEP: &str = "nested deeper than the depth limit";
@@ -27,11 +26,11 @@ const OVER_BUDGET: &str = "decoded past the size limit";
 pub(super) fn decode(data: &[u8], max_depth: usize, max_decoded: usize) -> Result<Value, DecodeError> {
   let text = std::str::from_utf8(data).map_err(|_| DecodeError::InvalidUtf8)?;
   let mut deserializer = serde_json::Deserializer::from_str(text);
-  let remaining = Cell::new(max_decoded);
+  let budget = Budget::new(max_decoded);
   let seed = Seed {
     parent: 0,
     max_depth,
-    remaining: &remaining,
+    budget: &budget,
   };
   let value = seed.deserialize(&mut deserializer).map_err(|error| {
     let message = error.to_string();
@@ -82,13 +81,13 @@ impl<B: BufMut> JsonSink for JsonOut<'_, B> {
   }
 }
 
-/// The state of one decode: how deep the value being read sits, the depth limit, and what the
-/// values read so far leave of the decoded-size limit, shared by every seed of the decode.
+/// The state of one decode: how deep the value being read sits, the depth limit, and the
+/// [`Budget`] of decoded bytes, shared by every seed of the decode.
 #[derive(Clone, Copy)]
 struct Seed<'a> {
   parent: usize,
   max_depth: usize,
-  remaining: &'a Cell<usize>,
+  budget: &'a Budget,
 }
 
 impl Seed<'_> {
@@ -102,17 +101,11 @@ impl Seed<'_> {
   }
 
   fn charge<E: de::Error>(self, bytes: usize) -> Result<(), E> {
-    let left = self
-      .remaining
-      .get()
-      .checked_sub(bytes)
-      .ok_or_else(|| E::custom(OVER_BUDGET))?;
-    self.remaining.set(left);
-    Ok(())
+    self.budget.charge(bytes).map_err(over_budget)
   }
 
   fn release(self, bytes: usize) {
-    self.remaining.set(self.remaining.get().saturating_add(bytes));
+    self.budget.release(bytes);
   }
 
   /// Before the next element or entry of `items` is read: when `items` has a reserved slot left,
@@ -128,25 +121,23 @@ impl Seed<'_> {
 
   /// After the element or entry was read, or found missing, as `found` says, in a slot that was
   /// `spare` before it: a missing one takes back the charge of the slot given back; one that has
-  /// no slot, because `items` was full, gives back the charge it made for its own value, pays for
-  /// the slots that [`growth`] adds, and for the block they replace, which stays held while its
-  /// contents move, before they are reserved, reserves them, and gives the old block's charge back,
-  /// so an array is charged `max(elements, capacity)` slots of `size` bytes whichever way it grew.
+  /// no slot, because `items` was full, gives back the charge it made for its own value and grows
+  /// through [`Budget::grow_slots`], so an array is charged `max(elements, capacity)` slots of
+  /// `size` bytes whichever way it grew.
   fn after<T, E: de::Error>(self, items: &mut Vec<T>, spare: bool, found: bool, size: usize) -> Result<(), E> {
     match (found, spare) {
       (false, true) => self.charge(size),
       (true, false) => {
         self.release(size);
-        let old = items.capacity().saturating_mul(size);
-        let more = growth(items.capacity());
-        self.charge(more.saturating_mul(size).saturating_add(old))?;
-        items.reserve_exact(more);
-        self.release(old);
-        Ok(())
+        self.budget.grow_slots(items, size).map_err(over_budget)
       }
       _ => Ok(()),
     }
   }
+}
+
+fn over_budget<E: de::Error>(_: OverBudget) -> E {
+  E::custom(OVER_BUDGET)
 }
 
 impl<'de> DeserializeSeed<'de> for Seed<'_> {
@@ -236,10 +227,10 @@ impl<'de> Visitor<'de> for JsonVisitor<'_> {
       seed.after(&mut entries, spare, true, ENTRY_COST)?;
       entries.push((Value::Text(key), value));
     }
-    let records = key_records(entries.len());
-    seed.charge(records)?;
-    let repeats = repeats_a_plain_key(&entries);
-    seed.release(records);
+    let repeats = seed
+      .budget
+      .check_keys(entries.len(), || repeats_a_plain_key(&entries))
+      .map_err(over_budget)?;
     if repeats {
       return Err(de::Error::custom(DUPLICATE_KEY));
     }
@@ -347,23 +338,22 @@ impl<T: JsonSink> std::io::Write for JsonWriter<'_, T> {
 mod tests {
   use serde::de::{Error as _, Visitor};
 
-  use std::cell::Cell;
   use std::io::Write as _;
 
-  use super::{Discard, JsonVisitor, JsonWriter, KeySeed, Seed, VALUE_COST, Value};
+  use super::{Budget, Discard, JsonVisitor, JsonWriter, KeySeed, Seed, VALUE_COST, Value};
 
-  fn seed(remaining: &Cell<usize>) -> Seed<'_> {
+  fn seed(budget: &Budget) -> Seed<'_> {
     Seed {
       parent: 0,
       max_depth: 16,
-      remaining,
+      budget,
     }
   }
 
   #[test]
   fn handles_the_calls_serde_json_does_not_make() {
-    let remaining = Cell::new(1 << 10);
-    let seed = seed(&remaining);
+    let budget = Budget::new(1 << 10);
+    let seed = seed(&budget);
     assert_eq!(
       JsonVisitor(seed).visit_i64::<serde_json::Error>(5).ok(),
       Some(Value::Unsigned(5))
@@ -372,7 +362,7 @@ mod tests {
       JsonVisitor(seed).visit_string::<serde_json::Error>("a".to_owned()).ok(),
       Some(Value::Text("a".to_owned()))
     );
-    assert_eq!(remaining.get(), (1 << 10) - 2 * VALUE_COST - 1);
+    assert_eq!(budget.remaining(), (1 << 10) - 2 * VALUE_COST - 1);
     let error = JsonVisitor(seed).visit_bytes::<serde_json::Error>(b"a").unwrap_err();
     assert_eq!(
       error.to_string(),

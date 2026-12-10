@@ -5,6 +5,10 @@
 //! forms in `cbor`, compact RFC 8785 strings and numbers in `json`, and map entries in the order the
 //! [`Value`] holds them. Putting struct fields and map keys in order is the typed layer's job.
 //!
+//! Both codecs count what a decode holds against [`DataLimits::max_decoded`] through one private
+//! module, `budget`: the protocol's unit for each value, the slots an array or map reserves, the
+//! growth step that holds the old block beside the new one, and the check for a repeated key.
+//!
 //! A decode failure is never session-fatal. The receive path wraps it in
 //! [`ProtocolError::UndecodableData`](crate::error::ProtocolError::UndecodableData) for the data
 //! section at hand, which decides the outcome (§8.10).
@@ -12,12 +16,15 @@
 use bytes::BufMut;
 use thiserror::Error;
 
+mod budget;
 mod cbor;
 mod json;
 
 use crate::wire::envelope::DEFAULT_MAX_FRAME;
 pub use crate::wire::header::DEPTH_CEILING;
-use crate::wire::header::{Key, PAIRWISE_KEYS, capped};
+use crate::wire::header::capped;
+
+pub(crate) use budget::{decoded_budget, frame_text_cost};
 
 /// Limits a data-section decoder enforces on input from the peer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,62 +64,13 @@ impl Default for DataLimits {
   }
 }
 
-/// How many bytes a receiver lets a data section decode to, in frames: 8 × its `max_frame`.
-const DECODED_PER_FRAME: u64 = 8;
-
-/// The default decoded-size limit of a receiver with this `max_frame`, 8 × `max_frame` (§16),
-/// saturating where a `usize` is narrower.
-pub(crate) fn decoded_budget(max_frame: u64) -> usize {
-  usize::try_from(max_frame.saturating_mul(DECODED_PER_FRAME)).unwrap_or(usize::MAX)
-}
-
-/// What one value costs a decoder against `max_decoded`, whatever it is and wherever the decoder
-/// keeps it: the protocol's unit of §12.3, 32 bytes, for each value, map key and tag, apart from the
-/// bytes of its text or byte string. It is a number of the protocol, not the size of [`Value`], so a
-/// receiver in any language charges the same; the assertion below fails the build when a layout of
-/// [`Value`] outgrows it, since the charge would then be less than what is held.
-pub(crate) const VALUE_COST: usize = 32;
-
-/// What a map entry costs: the key and the value it holds.
-pub(crate) const ENTRY_COST: usize = 2 * VALUE_COST;
-
-const _: () = assert!(std::mem::size_of::<Value>() <= VALUE_COST);
-const _: () = assert!(std::mem::size_of::<(Value, Value)>() <= ENTRY_COST);
-
-/// The bytes of one record that [`repeats_a_key`](crate::wire::header::repeats_a_key) sorts for a
-/// key of a map past [`PAIRWISE_KEYS`] keys.
-pub(crate) const KEY_RECORD: usize = std::mem::size_of::<(Key<'static>, usize)>();
-
-/// What the check for a repeated key of a map of `keys` keys holds while it runs: a sorted record
-/// for each key when the map is past [`PAIRWISE_KEYS`], which allocates exactly that many, and
-/// nothing otherwise, since a smaller map compares its keys in place. Both codecs charge it for
-/// that long and copy no key.
-pub(crate) fn key_records(keys: usize) -> usize {
-  if keys > PAIRWISE_KEYS {
-    keys.saturating_mul(KEY_RECORD)
-  } else {
-    0
-  }
-}
-
-/// The slots an array or a map reserves first when its length is not known in advance.
-const FIRST_SLOTS: usize = 4;
-
-/// How many slots a full array or map of `capacity` slots grows by, which doubles it: the decoders
-/// of `cbor` with an indefinite length and of `json` charge exactly these before reserving them,
-/// from `FIRST_SLOTS` slots on, so what they hold is what they charged, and the capacity they
-/// replace, for the time it takes to move the contents.
-pub(crate) fn growth(capacity: usize) -> usize {
-  capacity.max(FIRST_SLOTS)
-}
-
 impl DataLimits {
   /// The limits a peer decodes data sections with. HELLO and WELCOME carry no depth limit, so
   /// every peer is assumed to take the protocol default (§5.4.1, §16), and [`encode`] and
   /// [`check`] check every value against these. The decoded-size limit is 8 × the default
-  /// `max_frame`, 8 MiB, the same as [`default`](Self::default): a data section decoded with
-  /// these limits, such as a client's answer to a server call when no session configuration
-  /// applies, is held to what a default session accepts.
+  /// `max_frame`, 8 MiB, the same as [`default`](Self::default). It is a receiver's own limit and
+  /// no handshake field carries it (§12.3), so a sender that decodes its own data to check it
+  /// sets `max_decoded` itself rather than hold that data to this one.
   #[must_use]
   pub fn peer() -> Self {
     Self::default()

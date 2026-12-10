@@ -6,7 +6,7 @@ use std::time::Duration;
 use thiserror::Error;
 
 use crate::contract::{ContractPolicy, Fingerprint};
-use crate::data::{Codec, DataLimits, VALUE_COST, decoded_budget};
+use crate::data::{Codec, DataLimits, decoded_budget, frame_text_cost};
 use crate::frame::{Limits, ServerLimits};
 
 use crate::wire::envelope::{self, DEFAULT_MAX_FRAME};
@@ -342,12 +342,6 @@ pub enum ConfigError {
   /// An `internal_error_message` above [`Config::MAX_INTERNAL_ERROR_MESSAGE`] bytes.
   #[error("{0} must be at most {max} bytes", max = Config::MAX_INTERNAL_ERROR_MESSAGE)]
   TooLarge(&'static str),
-}
-
-fn frame_text_cost(max_frame: u64) -> usize {
-  usize::try_from(max_frame - 1)
-    .unwrap_or(usize::MAX)
-    .saturating_add(VALUE_COST)
 }
 
 pub(super) fn millis(duration: Duration) -> u64 {

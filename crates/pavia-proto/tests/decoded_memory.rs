@@ -1,11 +1,9 @@
-//! What a `HashSet<String>` holds as keys go in, measured with a counting global allocator, so a
-//! test binary of its own. The set is std's, which is hashbrown 0.17.1 in the library lock of the
-//! toolchain that builds this crate; the json decoder kept one per object to find a repeated key.
-//! The same binary measures what the decoder holds now, against what it charges.
+//! What the decoders hold as a value is decoded, measured with a counting global allocator, so a
+//! test binary of its own: the peak and the bytes kept against what the decoded-size budget
+//! charges, for the `json` and the `cbor` codec.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
-use std::collections::HashSet;
 
 use pavia_proto::data::{Codec, DataLimits, DecodeError, decode};
 
@@ -55,41 +53,7 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static ALLOC: Counting = Counting;
 
-const JUST_PAST_GROWTH: [usize; 8] = [1, 4, 8, 15, 29, 57, 1000, 60000];
-const SIZES: [usize; 13] = [1, 3, 4, 7, 8, 14, 15, 28, 29, 56, 57, 1000, 60000];
 const KEY_LEN: usize = 8;
-const CHARGED_PER_KEY: usize = KEY_LEN + 32;
-
-fn keys(count: usize) -> Vec<String> {
-  (0..count).map(|index| format!("{index:08}")).collect()
-}
-
-#[test]
-fn holds_a_key_set_beyond_the_bytes_a_key_and_a_slot_cover() {
-  let mut worst = 0_usize;
-  for count in SIZES {
-    let mut strings = keys(count);
-    let before = held();
-    restart_peak();
-    let mut set = HashSet::new();
-    for key in strings.drain(..) {
-      set.insert(key);
-    }
-    let table = held() - before;
-    let transient = peak() - before;
-    println!(
-      "keys {count:>6} capacity {:>6} table {table:>9} per_key {:>7.2} transient_peak {transient:>9}",
-      set.capacity(),
-      table as f64 / count as f64
-    );
-    assert!(table >= count * 25, "{count} keys: {table}");
-    if JUST_PAST_GROWTH.contains(&count) {
-      assert!(table > count * (CHARGED_PER_KEY - KEY_LEN), "{count} keys: {table}");
-    }
-    worst = worst.max(table.div_ceil(count));
-  }
-  assert!(worst >= 116, "{worst}");
-}
 
 #[test]
 fn holds_a_decoded_json_object_within_what_it_charges() {

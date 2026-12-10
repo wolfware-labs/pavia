@@ -1,9 +1,8 @@
 use pavia_vectors::hex;
 use proptest::prelude::*;
 
-use super::{
-  Codec, DEPTH_CEILING, DataLimits, DecodeError, ENTRY_COST, EncodeError, KEY_RECORD, VALUE_COST, Value, check, encode,
-};
+use super::budget::{ENTRY_COST, KEY_RECORD, VALUE_COST};
+use super::{Codec, DEPTH_CEILING, DataLimits, DecodeError, EncodeError, Value, check, encode};
 use crate::error::{DataSection, ErrorStatus, Outcome, ProtocolError};
 use crate::registry::StatusCode;
 use crate::wire::header::key_encodings::{Rules, key_pair};

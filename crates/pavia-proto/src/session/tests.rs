@@ -1322,7 +1322,7 @@ fn defaults_the_decoded_size_to_eight_frames() {
 #[test]
 fn refuses_a_decoded_size_below_one_frame_of_text() {
   for max_frame in [Limits::FLOOR, 1 << 20, 3 << 19] {
-    let floor = crate::data::VALUE_COST + usize::try_from(max_frame).unwrap() - 1;
+    let floor = 32 + usize::try_from(max_frame).unwrap() - 1;
     let at = Config {
       max_frame,
       max_decoded: Some(floor),
