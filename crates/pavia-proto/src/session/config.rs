@@ -65,8 +65,9 @@ pub struct Config {
   pub max_depth: usize,
   /// How many bytes a data section from the client may decode to: the sum, over every value in it,
   /// of the protocol's 32 bytes and the bytes of its text or byte string, with the slots an array
-  /// or map reserves counted as values (§12.3, §14, [`DataLimits::max_decoded`]). `None`, the default, is 8 × [`max_frame`](Self::max_frame),
-  /// 8 MiB at the default `max_frame`, and follows it when it is raised; `Some(bytes)` sets it,
+  /// or map reserves counted as values (§12.3, §14, [`DataLimits::max_decoded`]). `None`, the
+  /// default, is 8 × [`max_frame`](Self::max_frame), 8 MiB at the default `max_frame`, and follows
+  /// it when it is raised; `Some(bytes)` sets it,
   /// at least what a string of `max_frame` less one bytes decodes to, so that any string a frame
   /// can carry decodes. A local setting: no handshake field advertises it.
   pub max_decoded: Option<usize>,

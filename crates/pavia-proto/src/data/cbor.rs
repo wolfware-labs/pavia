@@ -2,9 +2,9 @@
 //! lengths included, counting the arrays and maps and, apart, the tags along each path from the
 //! root against `max_depth`, counting the bytes the values take, the capacity of each array and
 //! map included, against `max_decoded` before it allocates for each, refusing a declared length
-//! the remaining bytes cannot hold before it allocates, and refusing a map with a key twice; [`encode`] writes the shortest forms
-//! through the header layer's [`Sink`], after [`check`] has refused the reserved simple values and
-//! maps with a key twice.
+//! the remaining bytes cannot hold before it allocates, and refusing a map with a key twice;
+//! [`encode`] writes the shortest forms through the header layer's [`Sink`], after [`check`] has
+//! refused the reserved simple values and maps with a key twice.
 //!
 //! Both walk each item once, generic over an [`Absorb`]er, as the header decoder does: [`Skip`]
 //! outside map keys, and inside a key that is not an integer, text or a byte string the
