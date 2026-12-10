@@ -4,6 +4,7 @@ import {
   type CallSignature,
   type ClientStreamSignature,
   decodeData,
+  DEFAULT_DATA_LIMITS,
   EncodeError,
   encodeData,
   type Frame,
@@ -12,6 +13,7 @@ import {
   StatusCode,
   StatusError,
 } from "../src/index.js";
+import type { Inflow } from "../src/streams.js";
 import { call, flush, harness, type Sent } from "./inbound-harness.js";
 
 const FEED: ServerStreamSignature = { method: "chat/feed", params: ["u32"], yields: "u32", types: {} };
@@ -386,6 +388,22 @@ function gate() {
 }
 
 describe("a client-stream handler", () => {
+  it("holds unread ITEMs in at most twice the host's starting credit", async () => {
+    const credit = 65_535;
+    const seen: Inflow[] = [];
+    const handlers = new Handlers().clientStream(UPLOAD, (_args, items) => {
+      seen.push(items as Inflow);
+      return new Promise(() => {});
+    });
+    const { inbound } = harness(handlers, {}, "cbor", DEFAULT_DATA_LIMITS, credit);
+    inbound.receive(1, uploadCall());
+    await flush();
+    const one: Frame = { type: "ITEM", data: new Uint8Array([1]) };
+    for (let n = 0; n < credit; n++) inbound.receive(1, one);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.reserved).toBeLessThanOrEqual(2 * credit);
+  });
+
   it("reads the items in order and grants one CREDIT per item it takes, then answers RESULT after END", async () => {
     const seen: unknown[] = [];
     const handlers = new Handlers().clientStream(UPLOAD, async (_args, items) => {

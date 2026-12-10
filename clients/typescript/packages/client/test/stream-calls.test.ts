@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Calls } from "../src/calls.js";
+import { Inflow } from "../src/streams.js";
 import {
   type CallOptions,
   type Connection,
@@ -638,14 +639,14 @@ describe("user code that a server stream's first next() runs", () => {
 });
 
 describe("server streams in the call table", () => {
-  function host() {
+  function host(startingCredit = 1_048_575) {
     const handle: { id: number | undefined } = { id: undefined };
     const sent: Frame[] = [];
     let flushed = 0;
     const calls = new Calls({
       codec: "cbor",
       dataLimits: DEFAULT_DATA_LIMITS,
-      startingCredit: 1_048_575,
+      startingCredit,
       maxCalls: 100n,
       ended: false,
       sequenced: false,
@@ -660,6 +661,21 @@ describe("server streams in the call table", () => {
     });
     return { calls, handle, sent, flushed: () => flushed };
   }
+
+  it("holds the server's unread ITEMs in at most twice the host's starting credit", async () => {
+    const credit = 65_535;
+    const { calls, handle } = host(credit);
+    const flows = vi.spyOn(Inflow.prototype, "item");
+    const items = iterate(calls.serverStream(COUNT, [1]));
+    void items.next();
+    handle.id = 2;
+    calls.opened(handle);
+    const one: Frame = { type: "ITEM", data: new Uint8Array([1]) };
+    for (let n = 0; n < credit; n++) calls.receive(2, one);
+    const flow = flows.mock.contexts[0] as Inflow;
+    flows.mockRestore();
+    expect(flow.reserved).toBeLessThanOrEqual(2 * credit);
+  });
 
   it("flushes once the stream is recorded, and closes the session for a RESULT on it", async () => {
     const { calls, handle, flushed } = host();

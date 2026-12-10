@@ -23,6 +23,7 @@ export function harness(
   extra: Partial<InboundOptions> = {},
   codec: Codec = "cbor",
   dataLimits: DataLimits = DEFAULT_DATA_LIMITS,
+  startingCredit = 1_048_575,
 ) {
   const sent: Sent[] = [];
   const warnings: string[] = [];
@@ -36,7 +37,7 @@ export function harness(
   const host: InboundHost = {
     codec,
     dataLimits,
-    startingCredit: 1_048_575,
+    startingCredit,
     get ended() {
       return state.ended;
     },
