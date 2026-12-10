@@ -289,7 +289,7 @@ mod tests {
   use std::cell::Cell;
   use std::io::Write as _;
 
-  use super::{Discard, JsonVisitor, JsonWriter, Seed, VALUE_COST, Value};
+  use super::{Discard, JsonVisitor, JsonWriter, KeySeed, Seed, VALUE_COST, Value};
 
   fn seed(remaining: &Cell<usize>) -> Seed<'_> {
     Seed {
@@ -318,6 +318,8 @@ mod tests {
       serde_json::Error::invalid_type(serde::de::Unexpected::Bytes(b"a"), &JsonVisitor(seed)).to_string()
     );
     assert!(error.to_string().contains("a JSON value"));
+    let key = KeySeed(seed).visit_bytes::<serde_json::Error>(b"a").unwrap_err();
+    assert!(key.to_string().contains("a string key"), "{key}");
     assert!(JsonWriter(&mut Discard).flush().is_ok());
   }
 }
