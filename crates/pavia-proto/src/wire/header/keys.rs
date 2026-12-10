@@ -294,5 +294,10 @@ fn exactly(exact: &impl Fn(usize, usize) -> bool, first: usize, second: usize) -
   exact(first, second)
 }
 
-/// The most keys [`repeats_a_key`] compares pair by pair, 120 comparisons at most.
+/// The most keys [`repeats_a_key`] compares pair by pair, 120 comparisons at most. It also bounds
+/// the exact class of the decoded-size rule (§12.3): a definite `cbor` map of at most this many
+/// integer, text or byte-string keys costs exactly the protocol's unit for each value, because it
+/// sorts no key records, so the rule holds only while this stays at 16 or more.
 pub(crate) const PAIRWISE_KEYS: usize = 16;
+
+const _: () = assert!(PAIRWISE_KEYS >= 16);
