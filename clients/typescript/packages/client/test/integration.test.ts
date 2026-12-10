@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   type CallSignature,
   CloseCode,
+  type ClientStreamSignature,
   type Connection,
   connect,
   type Ending,
@@ -16,6 +17,13 @@ const ASK: CallSignature = { method: "peer/ask", params: ["string"], returns: "b
 const CONFIRM: CallSignature = { method: "peer/confirm", params: ["string"], returns: "bool", types: {} };
 const TOLD: NotifySignature = { method: "peer/told", params: ["string"], types: {} };
 const COUNT: ServerStreamSignature = { method: "peer/count", params: ["u64"], yields: "u64", types: {} };
+const UPLOAD: ClientStreamSignature = {
+  method: "peer/upload",
+  params: [],
+  accepts: "bytes",
+  returns: "u64",
+  types: {},
+};
 
 function after(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -86,6 +94,17 @@ describe.skipIf(URL === undefined)("against the Rust server (crates/pavia-server
     const again: bigint[] = [];
     for await (const n of connection.serverStream<bigint>(COUNT, [2n])) again.push(n);
     expect(again).toEqual([1n, 2n]);
+    const ending = await connection.close(CloseCode.NORMAL, "done");
+    expect(ending).toMatchObject({ kind: "closed", by: "local", code: CloseCode.NORMAL });
+  }, 20_000);
+
+  it("uploads past the server's starting credit on CREDIT grants, then uploads again", async () => {
+    const connection = await connect(URL as string, { codecs: ["cbor"], caps: ["streams"] });
+    function* chunks(count: number): Generator<Uint8Array> {
+      for (let index = 0; index < count; index += 1) yield new Uint8Array(8_192).fill(index % 256);
+    }
+    expect(await connection.clientStream(UPLOAD, [], chunks(300))).toBe(300n);
+    expect(await connection.clientStream(UPLOAD, [], chunks(3))).toBe(3n);
     const ending = await connection.close(CloseCode.NORMAL, "done");
     expect(ending).toMatchObject({ kind: "closed", by: "local", code: CloseCode.NORMAL });
   }, 20_000);

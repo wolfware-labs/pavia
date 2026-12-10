@@ -7,6 +7,8 @@
 //! `peer/confirm(prompt: string) -> bool` and answers with what the client answered (§8.8, §9.1).
 //! Nothing orders the notification against the server call on the wire. `peer/count(to: u64)` is a
 //! server stream: it yields the numbers from 1 to `to` as `u64` items, then ends (§8.3).
+//! `peer/upload() -> u64` is a client stream: it takes the caller's `bytes` items until the caller
+//! ends them and answers with how many it took (§8.4).
 //!
 //! It listens on `PAVIA_ADDR` (default `127.0.0.1:0`) and prints `listening ws://<addr>/rt`
 //! once it accepts connections. `PAVIA_IDLE_MS` replaces the 600 ms idle timeout, for runs on a
@@ -21,11 +23,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
+use pavia_contract::Bytes;
 use pavia_proto::data::Value;
 use pavia_proto::session::Config as SessionConfig;
 use pavia_proto::stream::Shape;
 use pavia_server::auth::{AllowAll, Permissive};
-use pavia_server::methods::{Handler, HandlerContext, HandlerError, MethodEntry, MethodName, MethodRegistry, Yields};
+use pavia_server::methods::{Accepts, Handler, HandlerContext, HandlerError, MethodEntry, MethodName, MethodRegistry, Yields};
 use pavia_server::session;
 use pavia_server::sessions::{CallOptions, Registry};
 use pavia_server::websocket::{Config, Endpoint, Transport};
@@ -75,6 +78,14 @@ async fn count(_: HandlerContext, mut yields: Yields, arguments: Vec<Value>) -> 
   Ok(())
 }
 
+async fn upload(_: HandlerContext, mut accepts: Accepts, _: Vec<Value>) -> Result<Value, HandlerError> {
+  let mut taken = 0_u64;
+  while accepts.next().await?.is_some() {
+    taken += 1;
+  }
+  Ok(Value::Unsigned(taken))
+}
+
 fn methods() -> anyhow::Result<MethodRegistry<Handler>> {
   let mut methods = MethodRegistry::new();
   methods.register_server_method(
@@ -89,6 +100,13 @@ fn methods() -> anyhow::Result<MethodRegistry<Handler>> {
       .with_shape(Shape::ServerStream)
       .param::<u64>("to")
       .yields::<u64>(),
+  )?;
+  methods.register_server_method(
+    "peer/upload",
+    MethodEntry::call(Handler::client_stream(0, upload))
+      .with_shape(Shape::ClientStream)
+      .accepts::<Bytes>()
+      .returns::<u64>(),
   )?;
   methods.register_client_method(
     "peer/confirm",
