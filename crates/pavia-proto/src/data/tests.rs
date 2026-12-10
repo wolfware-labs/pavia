@@ -865,6 +865,16 @@ fn slots(count: usize) -> usize {
   if count == 0 { 0 } else { count.next_power_of_two().max(4) }
 }
 
+fn overlap(count: usize) -> usize {
+  if slots(count) > 4 { slots(count) / 2 } else { 0 }
+}
+
+fn flat_peak(count: usize, size: usize, extra: usize, records: usize) -> usize {
+  let held = VALUE_COST + slots(count) * size + count * extra + records;
+  let growing = VALUE_COST + (slots(count) + overlap(count)) * size + (overlap(count) + 1) * extra;
+  if overlap(count) == 0 { held } else { held.max(growing) }
+}
+
 fn heap(value: &Value) -> usize {
   match value {
     Value::Text(text) => text.capacity(),
@@ -922,6 +932,51 @@ fn assert_priced_plus(data: &[u8], codec: Codec, aside: usize) {
 }
 
 const DIGEST_COST: usize = 8;
+
+fn cbor_int_map(count: u8) -> Vec<u8> {
+  let mut data = cbor_head(5, usize::from(count));
+  for key in 0..count {
+    data.extend([key, 0x00]);
+  }
+  data
+}
+
+#[test]
+fn prices_a_definite_cbor_map_of_16_plain_keys_at_the_protocol_unit() {
+  let data = cbor_int_map(16);
+  let unit = 32 + 16 * (32 + 32);
+  assert_eq!(unit, 1056);
+  assert_eq!(cost(&decode(&data, Codec::Cbor).unwrap()), unit);
+  assert_boundary(&data, Codec::Cbor, unit);
+}
+
+#[test]
+fn prices_a_definite_cbor_map_of_17_keys_above_the_protocol_unit() {
+  let data = cbor_int_map(17);
+  let unit = 32 + 17 * (32 + 32);
+  let records = 17 * 32;
+  assert_eq!((unit, records), (1120, 544));
+  assert_eq!(cost(&decode(&data, Codec::Cbor).unwrap()), unit);
+  assert_boundary(&data, Codec::Cbor, unit + records);
+}
+
+#[test]
+fn prices_a_definite_cbor_map_with_composite_keys_above_the_protocol_unit() {
+  let two = hex("a2 82 01 02 01 83 01 02 03 02");
+  let unit = 32 + (32 + 2 * 32) + 32 + (32 + 3 * 32) + 32;
+  assert_eq!(unit, 320);
+  assert_eq!(cost(&decode(&two, Codec::Cbor).unwrap()), unit);
+  assert_boundary(&two, Codec::Cbor, unit + 2 * 8);
+  let mut many = cbor_head(5, 17);
+  for key in 0..17_u8 {
+    many.extend([0x81, key, 0x00]);
+  }
+  let unit = 32 + 17 * ((32 + 32) + 32);
+  let aside = 17 * 8 + 17 * 32;
+  assert_eq!((unit, aside), (1664, 680));
+  assert_eq!(cost(&decode(&many, Codec::Cbor).unwrap()), unit);
+  assert_boundary(&many, Codec::Cbor, unit + aside);
+}
 
 #[test]
 fn prices_each_cbor_value_at_the_bytes_it_holds() {
@@ -1079,13 +1134,13 @@ fn refuses_a_cbor_array_of_one_byte_elements_past_the_limit() {
 fn refuses_a_json_array_of_one_byte_elements_past_the_limit() {
   let count = 100_000;
   let data = format!("[{}0]", "0,".repeat(count));
-  let all = VALUE_COST * (1 + slots(count + 1));
+  let all = VALUE_COST * (1 + slots(count + 1) + overlap(count + 1));
   let limits = DataLimits {
     max_decoded: all,
     ..DataLimits::default()
   };
   assert_eq!(
-    super::decode(data.as_bytes(), Codec::Json, &limits).map(|v| held(&v)),
+    super::decode(data.as_bytes(), Codec::Json, &limits).map(|v| held(&v) + overlap(count + 1) * VALUE_COST),
     Ok(all)
   );
   let below = DataLimits {
@@ -1186,26 +1241,26 @@ fn charges_the_capacity_an_indefinite_cbor_array_grows_to() {
   let (inner, outer) = (1025, 2);
   let data = cbor_arrays_of_zeros(inner, outer, true);
   assert_eq!(slots(inner), 2048);
-  let price = VALUE_COST * (1 + outer + outer * slots(inner));
+  let price = VALUE_COST * (1 + outer + outer * slots(inner) + overlap(inner));
   let value = assert_boundary(&data, Codec::Cbor, price);
   assert_eq!(capacities(&value), vec![slots(inner); outer]);
-  assert_eq!(held(&value), price);
+  assert_eq!(held(&value) + overlap(inner) * VALUE_COST, price);
 }
 
 #[test]
 fn charges_the_capacity_a_json_array_grows_to() {
   let (inner, outer) = (1025, 2);
   let data = format!("[{}]", vec![json_zeros(inner); outer].join(","));
-  let price = VALUE_COST * (1 + slots(outer) + outer * slots(inner));
+  let price = VALUE_COST * (1 + slots(outer) + outer * slots(inner) + overlap(inner));
   let value = assert_boundary(data.as_bytes(), Codec::Json, price);
   assert_eq!(capacities(&value), vec![slots(inner); outer]);
-  assert_eq!(held(&value), price);
+  assert_eq!(held(&value) + overlap(inner) * VALUE_COST, price);
 }
 
 #[test]
 fn moves_the_boundary_of_a_growing_array_at_each_power_of_two() {
   for count in [1, 3, 4, 5, 8, 9, 1024, 1025] {
-    let growing = VALUE_COST * (1 + slots(count));
+    let growing = VALUE_COST * (1 + slots(count) + overlap(count));
     assert_boundary(&cbor_zeros(count, true), Codec::Cbor, growing);
     assert_boundary(json_zeros(count).as_bytes(), Codec::Json, growing);
     assert_boundary(&cbor_zeros(count, false), Codec::Cbor, VALUE_COST * (1 + count));
@@ -1222,14 +1277,13 @@ fn moves_the_boundary_of_a_growing_map_at_each_power_of_two() {
       definite.extend([key, 0x00]);
     }
     indefinite.push(0xff);
-    assert_boundary(&indefinite, Codec::Cbor, VALUE_COST + slots(count) * ENTRY_COST);
+    assert_boundary(&indefinite, Codec::Cbor, flat_peak(count, ENTRY_COST, 0, 0));
     assert_boundary(&definite, Codec::Cbor, VALUE_COST + count * ENTRY_COST);
     let json = format!(
       "{{{}}}",
       (0..count).map(|key| format!("\"{key}\":0")).collect::<Vec<_>>().join(",")
     );
-    let price = VALUE_COST + slots(count) * ENTRY_COST + count;
-    assert_boundary(json.as_bytes(), Codec::Json, price);
+    assert_boundary(json.as_bytes(), Codec::Json, flat_peak(count, ENTRY_COST, 1, 0));
   }
 }
 
@@ -1238,22 +1292,25 @@ fn moves_the_boundary_of_a_growing_json_object_just_past_each_power_of_two() {
   for count in [4_usize, 5, 8, 9, 16, 17, 32, 33, 64, 65] {
     let data = json_object(count);
     let records = if count > PAIRWISE_KEYS { count * KEY_RECORD } else { 0 };
-    let price = VALUE_COST + slots(count) * ENTRY_COST + count * 4 + records;
+    let price = flat_peak(count, ENTRY_COST, 4, records);
     let value = assert_boundary(data.as_bytes(), Codec::Json, price);
-    assert_eq!(held(&value) + records, price, "{count} keys");
+    assert!(held(&value) + records <= price, "{count} keys");
   }
 }
 
 #[test]
 fn charges_the_records_that_check_a_large_json_object_for_repeats() {
   let pairwise = PAIRWISE_KEYS;
-  let price = |count: usize| VALUE_COST + slots(count) * ENTRY_COST + count * 4;
-  assert_boundary(json_object(pairwise).as_bytes(), Codec::Json, price(pairwise));
+  assert_boundary(
+    json_object(pairwise).as_bytes(),
+    Codec::Json,
+    flat_peak(pairwise, ENTRY_COST, 4, 0),
+  );
   let sorted = pairwise + 1;
   assert_boundary(
     json_object(sorted).as_bytes(),
     Codec::Json,
-    price(sorted) + sorted * KEY_RECORD,
+    flat_peak(sorted, ENTRY_COST, 4, sorted * KEY_RECORD),
   );
 }
 
@@ -1262,7 +1319,11 @@ fn releases_the_records_of_a_json_object_once_it_is_read() {
   let object = json_object(PAIRWISE_KEYS + 1);
   let data = format!("[{object},{object}]");
   let value = decode(data.as_bytes(), Codec::Json).unwrap();
-  assert_boundary(data.as_bytes(), Codec::Json, held(&value) + (PAIRWISE_KEYS + 1) * KEY_RECORD);
+  assert_boundary(
+    data.as_bytes(),
+    Codec::Json,
+    held(&value) + overlap(PAIRWISE_KEYS + 1) * ENTRY_COST,
+  );
 }
 
 #[test]

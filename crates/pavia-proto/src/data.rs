@@ -38,7 +38,11 @@ pub struct DataLimits {
   /// form was, and while it checks a map of more than 16 keys for a key twice it also holds a
   /// sorted record for each key, exactly that many and no copy of any key. [`decode`] counts as it
   /// reads and refuses at the first value or reservation that would pass the limit, before it
-  /// allocates what that needs. The limit is local: no handshake field carries it.
+  /// allocates what that needs. While an indefinite `cbor` or a `json` array or map grows from `c`
+  /// slots to `c` plus `growth(c)`, which doubles it, the old block and the new one are held
+  /// together, so the charge for that step is the old `c` slots as well, `3 c` slots in all, given
+  /// back once the contents have moved. The limit counts the bytes [`decode`] requests, not what an
+  /// allocator reserves for them. The limit is local: no handshake field carries it.
   pub max_decoded: usize,
 }
 
@@ -96,7 +100,8 @@ const FIRST_SLOTS: usize = 4;
 
 /// How many slots a full array or map of `capacity` slots grows by, which doubles it: the decoders
 /// of `cbor` with an indefinite length and of `json` charge exactly these before reserving them,
-/// from `FIRST_SLOTS` slots on, so what they hold is what they charged.
+/// from `FIRST_SLOTS` slots on, so what they hold is what they charged, and the capacity they
+/// replace, for the time it takes to move the contents.
 pub(crate) fn growth(capacity: usize) -> usize {
   capacity.max(FIRST_SLOTS)
 }

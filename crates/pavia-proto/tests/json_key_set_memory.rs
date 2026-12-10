@@ -100,7 +100,9 @@ fn holds_a_decoded_json_object_within_what_it_charges() {
     );
     let slots = if count == 0 { 0 } else { count.next_power_of_two().max(4) };
     let records = if count > 16 { count * 32 } else { 0 };
-    let charge = 32 + slots * 64 + count * KEY_LEN + records;
+    let settled = 32 + slots * 64 + count * KEY_LEN + records;
+    let growing = 32 + (slots + slots / 2) * 64 + (slots / 2 + 1) * KEY_LEN;
+    let charge = if slots > 4 { settled.max(growing) } else { settled };
     let limits = |max_decoded| DataLimits {
       max_decoded,
       ..DataLimits::default()
@@ -111,11 +113,71 @@ fn holds_a_decoded_json_object_within_what_it_charges() {
     let reached = peak() - before;
     let kept = held() - before;
     println!("keys {count:>6} charged {charge:>9} peak {reached:>9} held {kept:>9}");
-    assert!(kept <= charge, "{count} keys: held {kept} past the charge {charge}");
+    assert!(kept <= settled, "{count} keys: held {kept} past the charge {settled}");
+    assert!(reached <= charge, "{count} keys: peak {reached} past the charge {charge}");
     drop(value);
     assert_eq!(
       decode(data.as_bytes(), Codec::Json, &limits(charge - 1)),
       Err(DecodeError::OverBudget)
     );
+  }
+}
+
+fn cbor_indefinite_zeros(count: usize) -> Vec<u8> {
+  let mut data = vec![0x9f];
+  data.extend(vec![0x00; count]);
+  data.push(0xff);
+  data
+}
+
+fn json_zeros(count: usize) -> Vec<u8> {
+  format!("[{}]", vec!["0"; count].join(",")).into_bytes()
+}
+
+fn json_object(count: usize) -> Vec<u8> {
+  format!(
+    "{{{}}}",
+    (0..count).map(|key| format!("\"k{key:03}\":0")).collect::<Vec<_>>().join(",")
+  )
+  .into_bytes()
+}
+
+fn peak_decoding(data: &[u8], codec: Codec, charge: usize) -> usize {
+  let limits = |max_decoded| DataLimits {
+    max_decoded,
+    ..DataLimits::default()
+  };
+  let before = held();
+  restart_peak();
+  let value = decode(data, codec, &limits(charge)).unwrap();
+  let reached = peak() - before;
+  drop(value);
+  reached
+}
+
+fn refused_below(data: &[u8], codec: Codec, charge: usize) {
+  let limits = DataLimits {
+    max_decoded: charge - 1,
+    ..DataLimits::default()
+  };
+  assert_eq!(decode(data, codec, &limits), Err(DecodeError::OverBudget));
+}
+
+#[test]
+fn peaks_within_the_charge_while_a_container_reallocates() {
+  let count = (1_usize << 17) + 1;
+  let slots = count.next_power_of_two();
+  let array_charge = 32 * (1 + slots + slots / 2);
+  let object_charge = 32 + 64 * (8 + 4) + 5 * 4;
+  let cases = [
+    ("cbor array", cbor_indefinite_zeros(count), Codec::Cbor, array_charge),
+    ("json array", json_zeros(count), Codec::Json, array_charge),
+    ("json object", json_object(5), Codec::Json, object_charge),
+  ];
+  for (name, data, codec, charge) in cases {
+    let reached = peak_decoding(&data, codec, charge);
+    println!("{name} charged {charge} peak {reached}");
+    assert!(reached <= charge, "{name}: peak {reached} past the charge {charge}");
+    refused_below(&data, codec, charge);
   }
 }

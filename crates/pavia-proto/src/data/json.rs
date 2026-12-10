@@ -129,16 +129,19 @@ impl Seed<'_> {
   /// After the element or entry was read, or found missing, as `found` says, in a slot that was
   /// `spare` before it: a missing one takes back the charge of the slot given back; one that has
   /// no slot, because `items` was full, gives back the charge it made for its own value, pays for
-  /// the slots that [`growth`] adds, before they are reserved, and reserves them, so an array is
-  /// charged `max(elements, capacity)` slots of `size` bytes whichever way it grew.
+  /// the slots that [`growth`] adds, and for the block they replace, which stays held while its
+  /// contents move, before they are reserved, reserves them, and gives the old block's charge back,
+  /// so an array is charged `max(elements, capacity)` slots of `size` bytes whichever way it grew.
   fn after<T, E: de::Error>(self, items: &mut Vec<T>, spare: bool, found: bool, size: usize) -> Result<(), E> {
     match (found, spare) {
       (false, true) => self.charge(size),
       (true, false) => {
         self.release(size);
+        let old = items.capacity().saturating_mul(size);
         let more = growth(items.capacity());
-        self.charge(more.saturating_mul(size))?;
+        self.charge(more.saturating_mul(size).saturating_add(old))?;
         items.reserve_exact(more);
+        self.release(old);
         Ok(())
       }
       _ => Ok(()),

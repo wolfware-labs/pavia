@@ -418,15 +418,17 @@ fn answers_an_item_that_does_not_decode_invalid_argument_without_nx_for_every_ha
   }
 }
 
-/// A server that sets `max_decoded` below the default holds ITEMs to it: an array of 2^15 items,
-/// whose slots a `json` array reserves exactly, decodes to exactly the limit and is taken and
-/// counted, and one item more, which a definite `cbor` array adds to the limit and a `json` one
-/// doubles its slots for, is answered INVALID_ARGUMENT without `nx`.
+/// A server that sets `max_decoded` below the default holds ITEMs to it: an array of 2^15 items
+/// decodes to exactly the limit and is taken and counted, the limit of a `json` array adding the
+/// old block of its last growth, 2^14 slots, to the 2^15 it reserves, and one item more, which a
+/// definite `cbor` array adds to the limit and a `json` one doubles its slots for, is answered
+/// INVALID_ARGUMENT without `nx`.
 #[test]
 fn holds_an_item_to_the_max_decoded_the_server_sets() {
   let at_the_limit = 1 << 15;
-  let limit = VALUE_COST * (1 + at_the_limit);
   for codec in ["cbor", "json"] {
+    let overlap = if codec == "json" { at_the_limit / 2 } else { 0 };
+    let limit = VALUE_COST * (1 + at_the_limit + overlap);
     let mut config = SessionConfig::default();
     config.max_decoded = Some(limit);
     let (fits, fits_length) = zeros_item(codec, at_the_limit);

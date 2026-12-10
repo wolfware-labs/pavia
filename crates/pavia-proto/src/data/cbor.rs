@@ -48,10 +48,11 @@ pub(super) fn encode(value: &Value, max_depth: usize, out: &mut impl BufMut) -> 
 /// the protocol's [`VALUE_COST`] for each value and the bytes of its text or byte string (§12.3,
 /// §14), and the capacity each array and map reserves, charged as a whole when it is reserved: a
 /// definite length once, from its header; an indefinite one in the steps of [`growth`], each before
-/// the reservation it pays for. An element or entry that lands in a reserved slot is paid for by
-/// that slot (see [`take_slot`]), so an array is charged `max(elements, capacity)` slots. Each
-/// charge is made before the allocation it pays for, so a refusal leaves nothing allocated past the
-/// limit.
+/// the reservation it pays for, together with the block it replaces, which is held until the
+/// contents have moved, so the charge covers the old and the new block for that long. An element or
+/// entry that lands in a reserved slot is paid for by that slot (see [`take_slot`]), so an array is
+/// charged `max(elements, capacity)` slots. Each charge is made before the allocation it pays for,
+/// so a refusal leaves nothing allocated past the limit.
 struct Budget {
   max_depth: usize,
   remaining: usize,
@@ -69,15 +70,18 @@ impl Budget {
 }
 
 /// Makes room in `items` for the element about to be read and pays for it. A full vector grows by
-/// [`growth`] slots of `size` bytes each, charged before they are reserved, and the element then
+/// [`growth`] slots of `size` bytes each, charged before they are reserved together with the
+/// capacity it has now, which stays held while its contents move, and given back after; the element then
 /// takes a slot that is already paid for, so the charge for the element's own value, made when it is
 /// read, is given back here first. A definite length reserves all its slots at the header, so it
 /// never grows; an indefinite one starts empty.
 fn take_slot<T>(items: &mut Vec<T>, budget: &mut Budget, size: usize) -> Result<(), DecodeError> {
   if items.len() == items.capacity() {
+    let old = items.capacity().saturating_mul(size);
     let more = growth(items.capacity());
-    budget.charge(more.saturating_mul(size))?;
+    budget.charge(more.saturating_mul(size).saturating_add(old))?;
     items.reserve_exact(more);
+    budget.release(old);
   }
   budget.release(size);
   Ok(())
@@ -86,10 +90,15 @@ fn take_slot<T>(items: &mut Vec<T>, budget: &mut Budget, size: usize) -> Result<
 /// [`take_slot`] for the entries of a map and the digest of each, which grow together.
 fn take_entry(entries: &mut Vec<(Value, Value)>, digests: &mut Vec<u64>, budget: &mut Budget) -> Result<(), DecodeError> {
   if entries.len() == entries.capacity() {
+    let old = entries
+      .capacity()
+      .saturating_mul(ENTRY_COST)
+      .saturating_add(digests.capacity().saturating_mul(DIGEST_COST));
     let more = growth(entries.capacity());
-    budget.charge(more.saturating_mul(KEYED_ENTRY_COST))?;
+    budget.charge(more.saturating_mul(KEYED_ENTRY_COST).saturating_add(old))?;
     entries.reserve_exact(more);
     digests.reserve_exact(entries.capacity() - digests.len());
+    budget.release(old);
   }
   budget.release(ENTRY_COST);
   Ok(())
