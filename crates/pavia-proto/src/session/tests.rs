@@ -2397,6 +2397,18 @@ fn cancels_a_server_call_once_and_only_while_it_waits_for_its_answer() {
 }
 
 #[test]
+fn refuses_an_end_from_the_client_on_a_unary_server_call() {
+  let mut session = welcomed_for_server_calls(None, None);
+  assert_eq!(confirm(&mut session), Ok(1));
+  drain(&mut session);
+  session.feed(Input::Message(message(&[(1, end())])));
+  assert!(
+    ended_with(&mut session, CloseCode::ProtocolError),
+    "a callee END never reaches the item queue: the server opens unary calls only"
+  );
+}
+
+#[test]
 fn bounds_client_calls_by_the_server_max_calls_apart_from_server_calls() {
   let config = Config {
     max_calls: 1,
