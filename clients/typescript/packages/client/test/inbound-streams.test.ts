@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   type CallSignature,
+  type ClientStreamSignature,
   decodeData,
   EncodeError,
+  encodeData,
   type Frame,
   Handlers,
   type ServerStreamSignature,
@@ -352,5 +354,213 @@ describe("a server-stream call that is stopped", () => {
     source.yields(1);
     await flush();
     expect(types(sent)).toEqual(["ERROR"]);
+  });
+});
+
+const UPLOAD: ClientStreamSignature = { method: "chat/upload", params: [], accepts: "u32", returns: "u32", types: {} };
+
+function uploadCall(shape = 2n) {
+  return call("chat/upload", [], [], { shape });
+}
+
+function item(value: unknown, type: "u32" | "string" = "u32"): Frame {
+  return { type: "ITEM", data: encodeData(type, {}, value, "cbor") };
+}
+
+function credits(sent: readonly Sent[]): bigint[] {
+  return sent.flatMap(({ frame }) => (frame.type === "CREDIT" ? [frame.credit] : []));
+}
+
+function resultOf(sent: readonly Sent[]): unknown {
+  const frame = sent.find((entry) => entry.frame.type === "RESULT")?.frame;
+  return frame?.type === "RESULT" ? decodeData("u32", {}, frame.data, "cbor") : undefined;
+}
+
+function gate() {
+  let open: () => void = () => {};
+  const passed = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return { passed, open };
+}
+
+describe("a client-stream handler", () => {
+  it("reads the items in order and grants one CREDIT per item it takes, then answers RESULT after END", async () => {
+    const seen: unknown[] = [];
+    const handlers = new Handlers().clientStream(UPLOAD, async (_args, items) => {
+      for await (const value of items) seen.push(value);
+      return seen.length;
+    });
+    const { inbound, sent } = harness(handlers);
+    inbound.receive(1, uploadCall());
+    await flush();
+    for (let n = 0; n < 10; n++) inbound.receive(1, item(n));
+    inbound.receive(1, { type: "END" });
+    for (let round = 0; round < 5; round++) await flush();
+    expect(seen).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    expect(credits(sent)).toEqual(Array.from({ length: 10 }, () => 1n));
+    expect([types(sent).at(-1), resultOf(sent)]).toEqual(["RESULT", 10]);
+  });
+
+  it("grants nothing for items it has not taken", async () => {
+    const hold = gate();
+    const handlers = new Handlers().clientStream(UPLOAD, async (_args, items) => {
+      const iterator = items[Symbol.asyncIterator]();
+      await iterator.next();
+      await iterator.next();
+      await hold.passed;
+      return 0;
+    });
+    const { inbound, sent } = harness(handlers);
+    inbound.receive(1, uploadCall());
+    await flush();
+    for (let n = 0; n < 5; n++) inbound.receive(1, item(n));
+    await flush();
+    expect(credits(sent)).toEqual([1n, 1n]);
+  });
+
+  it("holds the items that arrive before the handler has started", async () => {
+    const seen: unknown[] = [];
+    const handlers = new Handlers().clientStream(UPLOAD, async (_args, items) => {
+      for await (const value of items) seen.push(value);
+      return 1;
+    });
+    const { inbound, sent } = harness(handlers);
+    inbound.receive(1, uploadCall());
+    inbound.receive(1, item(4));
+    inbound.receive(1, item(5));
+    inbound.receive(1, { type: "END" });
+    expect(sent).toEqual([]);
+    await flush();
+    expect([seen, credits(sent)]).toEqual([[4, 5], [1n, 1n]]);
+    expect(resultOf(sent)).toBe(1);
+  });
+
+  it("answers RESULT at once when the handler resolves before END, and ignores the frames after it", async () => {
+    const handlers = new Handlers().clientStream(UPLOAD, () => 7);
+    const { inbound, sent } = harness(handlers, { maxCalls: 1n });
+    inbound.receive(1, uploadCall());
+    inbound.receive(1, item(1));
+    await flush();
+    expect([types(sent), resultOf(sent)]).toEqual([["RESULT"], 7]);
+    expect(inbound.receive(1, item(2))).toBe("ignored");
+    expect(inbound.receive(1, { type: "END" })).toBe("ignored");
+    expect(types(sent)).toEqual(["RESULT"]);
+    inbound.receive(3, uploadCall());
+    await flush();
+    expect(sent.map(({ stream }) => stream)).toEqual([1, 3]);
+  });
+
+  const stoppers = {
+    "break after one item": async (items: AsyncIterator<unknown>) => {
+      await items.next();
+      await items.return?.();
+    },
+    "items.return()": async (items: AsyncIterator<unknown>) => {
+      await items.return?.();
+    },
+    "items.throw()": async (items: AsyncIterator<unknown>) => {
+      await items.throw?.(new Error("stop")).catch(() => undefined);
+    },
+  };
+
+  it.each(Object.entries(stoppers))(
+    "drains the items it will not read after %s: one CREDIT of their bytes, one per later ITEM, and still answers",
+    async (name, stopReading) => {
+      const before = gate();
+      const after = gate();
+      const handlers = new Handlers().clientStream(UPLOAD, async (_args, items) => {
+        await before.passed;
+        await stopReading(items[Symbol.asyncIterator]());
+        await after.passed;
+        return 5;
+      });
+      const { inbound, sent } = harness(handlers);
+      inbound.receive(1, uploadCall());
+      await flush();
+      for (let n = 0; n < 3; n++) inbound.receive(1, item(n));
+      before.open();
+      await flush();
+      const taken = name === "break after one item" ? [1n, 2n] : [3n];
+      expect(credits(sent)).toEqual(taken);
+      inbound.receive(1, item(9));
+      inbound.receive(1, item("not a number", "string"));
+      await flush();
+      expect(credits(sent)).toEqual([...taken, 1n, 13n]);
+      expect(resultOf(sent)).toBeUndefined();
+      after.open();
+      await flush();
+      expect([types(sent).at(-1), resultOf(sent)]).toEqual(["RESULT", 5]);
+    },
+  );
+
+  it("answers INVALID_ARGUMENT without nx for an ITEM that does not decode, rejecting the handler's pull", async () => {
+    const outcome: unknown[] = [];
+    const handlers = new Handlers().clientStream(UPLOAD, async (_args, items) => {
+      try {
+        for await (const value of items) outcome.push(value);
+      } catch (error) {
+        outcome.push(error);
+        throw error;
+      }
+      return 0;
+    });
+    const { inbound, sent } = harness(handlers);
+    inbound.receive(1, uploadCall());
+    await flush();
+    inbound.receive(1, item(1));
+    inbound.receive(1, item("no", "string"));
+    inbound.receive(1, item(3));
+    await flush();
+    expect(outcome[0]).toBe(1);
+    expect(outcome[1]).toBeInstanceOf(StatusError);
+    expect(types(sent).at(-1)).toBe("ERROR");
+    expect(errorOf(sent.at(-1))).toMatchObject({ code: StatusCode.INVALID_ARGUMENT, nx: false });
+  });
+
+  it("rejects a waiting items.next() on CANCEL and answers CANCELLED once the handler settles", async () => {
+    const outcome: unknown[] = [];
+    const handlers = new Handlers().clientStream(UPLOAD, async (_args, items) => {
+      try {
+        for await (const value of items) outcome.push(value);
+      } catch (error) {
+        outcome.push(error);
+      }
+      return 0;
+    });
+    const { inbound, sent } = harness(handlers);
+    inbound.receive(1, uploadCall());
+    await flush();
+    inbound.receive(1, { type: "CANCEL" });
+    await flush();
+    expect((outcome[0] as StatusError).code).toBe(StatusCode.CANCELLED);
+    expect(errorOf(sent[0])).toMatchObject({ code: StatusCode.CANCELLED, nx: false });
+  });
+
+  it("rejects a waiting items.next() with UNAVAILABLE when the session ends, sending nothing", async () => {
+    const outcome: unknown[] = [];
+    const handlers = new Handlers().clientStream(UPLOAD, async (_args, items) => {
+      try {
+        for await (const value of items) outcome.push(value);
+      } catch (error) {
+        outcome.push(error);
+      }
+      return 0;
+    });
+    const { inbound, sent } = harness(handlers);
+    inbound.receive(1, uploadCall());
+    await flush();
+    inbound.end();
+    await flush();
+    expect((outcome[0] as StatusError).code).toBe(StatusCode.UNAVAILABLE);
+    expect(sent).toEqual([]);
+  });
+
+  it("refuses a CALL of another shape with INVALID_ARGUMENT and nx", async () => {
+    const { inbound, sent } = harness(new Handlers().clientStream(UPLOAD, () => 0));
+    for (const [at, shape] of [0n, 1n, 3n].entries()) inbound.receive(1 + at * 2, uploadCall(shape));
+    await flush();
+    expect(sent).toHaveLength(3);
+    for (const entry of sent) expect(errorOf(entry)).toMatchObject({ code: StatusCode.INVALID_ARGUMENT, nx: true });
   });
 });

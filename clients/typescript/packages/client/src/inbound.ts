@@ -1,10 +1,18 @@
 import { type Delivery, deadlineAt, earliestDeadline, UNARY } from "./calls.js";
 import { type Codec, type DataLimits, decodeData, encodeData, isUnit } from "./data.js";
-import { DataError, EncodeError, isErrorCode, isRuntimeFailure, StatusCode, StatusError } from "./errors.js";
+import {
+  DataError,
+  EncodeError,
+  isErrorCode,
+  isRuntimeFailure,
+  runtimeFailure,
+  StatusCode,
+  StatusError,
+} from "./errors.js";
 import type { Call, CallError, Frame, Limits, Meta, Notify } from "./frames.js";
 import { Fifo } from "./fifo.js";
 import { type ClientMethod, findMethod, type Handlers, isMethodPath } from "./handlers.js";
-import { iteratorOf, Outflow, type OutflowHost } from "./streams.js";
+import { Inflow, type InflowHost, iteratorOf, Outflow, type OutflowHost } from "./streams.js";
 import { DEFAULT_MAX_CALLS } from "./session.js";
 import { cutUtf8, utf8Length } from "./utf8.js";
 
@@ -147,10 +155,11 @@ interface Running {
   deadlineAt: number | undefined;
   stopped: StatusError | undefined;
   outflow: Outflow | undefined;
+  inflow: Inflow | undefined;
 }
 
 /** The CALL `shape` each answering kind of method takes (spec 8.1). */
-const SHAPES = { call: UNARY, serverStream: 1n } as const;
+const SHAPES = { call: UNARY, serverStream: 1n, clientStream: 2n } as const;
 
 interface Queued {
   readonly method: Extract<ClientMethod, { kind: "notify" }>;
@@ -249,6 +258,14 @@ export class Inbound {
         if (call.outflow === undefined) return "ignored";
         call.outflow.credited();
         return "handled";
+      case "ITEM":
+        if (call.inflow === undefined) return "protocol_error";
+        call.inflow.item(frame.data);
+        return "handled";
+      case "END":
+        if (call.inflow === undefined) return "protocol_error";
+        call.inflow.end(frame.meta);
+        return "handled";
       default:
         return "protocol_error";
     }
@@ -286,6 +303,7 @@ export class Inbound {
     const ended = new StatusError(StatusCode.UNAVAILABLE, "the session ended");
     for (const call of this.running.values()) {
       call.controller.abort(ended);
+      call.inflow?.fail(ended);
       void call.outflow?.stop();
     }
     this.running.clear();
@@ -329,7 +347,11 @@ export class Inbound {
       deadlineAt: frame.deadline === undefined ? undefined : deadlineAt(this.host.now(), frame.deadline),
       stopped: undefined,
       outflow: undefined,
+      inflow: undefined,
     };
+    if (method.kind === "clientStream") {
+      call.inflow = new Inflow(this.inflowHost(stream, call), method.signature.accepts, method.signature.types);
+    }
     this.running.set(stream, call);
     const meta = ownMeta(frame.meta);
     this.host.defer(() => this.start(stream, call, args, meta));
@@ -343,8 +365,10 @@ export class Inbound {
     const deadline = call.deadlineAt === undefined ? undefined : call.deadlineAt - now;
     const context = { signal: call.controller.signal, meta, deadline };
     const { method } = call;
-    if (method.kind === "call") {
-      new Promise((resolve) => resolve(method.run(args, context))).then(
+    if (method.kind === "call" || method.kind === "clientStream") {
+      const { inflow } = call;
+      const run = () => (method.kind === "call" ? method.run(args, context) : method.run(args, inflow as Inflow, context));
+      new Promise((resolve) => resolve(run())).then(
         (value) => this.answer(stream, call, { ok: true, value }),
         (error: unknown) => this.answer(stream, call, { ok: false, error }),
       );
@@ -369,6 +393,28 @@ export class Inbound {
     const { yields, types } = method.signature;
     call.outflow = new Outflow(this.outflowHost(stream, call), iterator, yields, types);
     call.outflow.start();
+  }
+
+  private inflowHost(stream: number, call: Running): InflowHost {
+    const host = this.host;
+    return {
+      get codec() {
+        return host.codec;
+      },
+      get dataLimits() {
+        return host.dataLimits;
+      },
+      drains: true,
+      grant: (bytes) => {
+        if (this.running.get(stream) === call && !host.ended) host.send(stream, { type: "CREDIT", credit: BigInt(bytes) });
+      },
+      undecodable: (cause) => {
+        this.stop(call, StatusCode.INVALID_ARGUMENT, `an ITEM does not decode: ${cause.message}`);
+        return call.stopped;
+      },
+      trailers: () => {},
+      stop: () => {},
+    };
   }
 
   private outflowHost(stream: number, call: Running): OutflowHost {
@@ -397,8 +443,9 @@ export class Inbound {
   private stop(call: Running, code: StatusCode, message: string): void {
     call.deadlineAt = undefined;
     if (call.stopped !== undefined) return;
-    call.stopped = new StatusError(code, message);
+    call.stopped = runtimeFailure(new StatusError(code, message));
     call.controller.abort(call.stopped);
+    call.inflow?.fail(call.stopped);
     void call.outflow?.stop().then(() => this.answerStopped(call));
   }
 
@@ -411,6 +458,7 @@ export class Inbound {
   private answer(stream: number, call: Running, outcome: Outcome): void {
     if (this.running.get(stream) !== call) return;
     this.running.delete(stream);
+    void call.inflow?.return();
     const { method } = call.method.signature;
     let frame: Frame;
     try {
