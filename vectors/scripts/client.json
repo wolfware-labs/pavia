@@ -273,10 +273,78 @@
       "steps": [
         {"send": {"stream": 0, "type": 1, "name": "HELLO", "header": "{14: [1], 16: [\"cbor\"], 18: [\"calls\", \"streams\"], ...}", "data": null}},
         {"expect": {"stream": 0, "type": 2, "name": "WELCOME", "header": "{15: 1, 17: \"cbor\", 18: [\"calls\", \"streams\"], 19: \"s_test\", 21: {40: 262144, 48: 100, 49: 1048576, 50: 256, 51: 1100}, 22: 15000, 23: 45000}", "data": null}},
-        {"send": {"stream": 2, "type": 16, "name": "CALL", "header": "{2: \"peer/upload\", 5: 2}", "data": "[]"}},
+        {"send": {"stream": 2, "type": 16, "name": "CALL", "header": "{2: \"peer/upload_denied\", 5: 2}", "data": "[]"}},
         {"send": {"stream": 2, "type": 17, "name": "ITEM", "header": null, "data": "1"}},
         {"send": {"stream": 2, "type": 17, "name": "ITEM", "header": null, "data": "2"}},
         {"expect": {"stream": 2, "type": 20, "name": "ERROR", "header": "{6: 7, 7: \"denied\"}", "data": null}},
+        {"expect_nothing_within": {"ms": 100}}
+      ]
+    },
+    {
+      "id": "client-stream-hundred",
+      "spec": ["8.3", "6.4"],
+      "note": "The client sends CALL with shape 2, 100 ITEMs of 1 and END, and the RESULT 100 settles the call. The server method peer/upload counts its items.",
+      "binding": "ws",
+      "codec": "cbor",
+      "steps": [
+        {"send": {"stream": 0, "type": 1, "name": "HELLO", "header": "{14: [1], 16: [\"cbor\"], 18: [\"calls\", \"streams\"], ...}", "data": null}},
+        {"expect": {"stream": 0, "type": 2, "name": "WELCOME", "header": "{15: 1, 17: \"cbor\", 18: [\"calls\", \"streams\"], 19: \"s_test\", 21: {40: 262144, 48: 100, 49: 1048576, 50: 256, 51: 1100}, 22: 15000, 23: 45000}", "data": null}},
+        {"send": {"stream": 2, "type": 16, "name": "CALL", "header": "{2: \"peer/upload\", 5: 2}", "data": "[]"}},
+        {"send": {"stream": 2, "type": 17, "name": "ITEM", "header": null, "data": "1", "repeat": 100}},
+        {"send": {"stream": 2, "type": 18, "name": "END", "header": null, "data": null}},
+        {"expect": {"stream": 2, "type": 19, "name": "RESULT", "header": null, "data": "100"}},
+        {"expect_nothing_within": {"ms": 100}}
+      ]
+    },
+    {
+      "id": "client-stream-empty",
+      "spec": ["8.3"],
+      "note": "The client calls a client-stream method with an empty iterable: it sends CALL with shape 2 and END, no ITEM, and the RESULT 0 settles the call. The server method peer/upload counts its items.",
+      "binding": "ws",
+      "codec": "cbor",
+      "steps": [
+        {"send": {"stream": 0, "type": 1, "name": "HELLO", "header": "{14: [1], 16: [\"cbor\"], 18: [\"calls\", \"streams\"], ...}", "data": null}},
+        {"expect": {"stream": 0, "type": 2, "name": "WELCOME", "header": "{15: 1, 17: \"cbor\", 18: [\"calls\", \"streams\"], 19: \"s_test\", 21: {40: 262144, 48: 100, 49: 1048576, 50: 256, 51: 1100}, 22: 15000, 23: 45000}", "data": null}},
+        {"send": {"stream": 2, "type": 16, "name": "CALL", "header": "{2: \"peer/upload\", 5: 2}", "data": "[]"}},
+        {"send": {"stream": 2, "type": 18, "name": "END", "header": null, "data": null}},
+        {"expect": {"stream": 2, "type": 19, "name": "RESULT", "header": null, "data": "0"}},
+        {"expect_nothing_within": {"ms": 100}}
+      ]
+    },
+    {
+      "id": "client-stream-fails-at-fifth",
+      "spec": ["6.3", "8.3", "8.4"],
+      "note": "The client sends 10 ITEMs and END to peer/upload_at_most with the argument 4, whose server method counts its items and fails OUT_OF_RANGE on the fifth. The ERROR ends that call, and a second call on stream 4 to peer/upload counts no item and gets RESULT 0.",
+      "binding": "ws",
+      "codec": "cbor",
+      "steps": [
+        {"send": {"stream": 0, "type": 1, "name": "HELLO", "header": "{14: [1], 16: [\"cbor\"], 18: [\"calls\", \"streams\"], ...}", "data": null}},
+        {"expect": {"stream": 0, "type": 2, "name": "WELCOME", "header": "{15: 1, 17: \"cbor\", 18: [\"calls\", \"streams\"], 19: \"s_test\", 21: {40: 262144, 48: 100, 49: 1048576, 50: 256, 51: 1100}, 22: 15000, 23: 45000}", "data": null}},
+        {"send": {"stream": 2, "type": 16, "name": "CALL", "header": "{2: \"peer/upload_at_most\", 5: 2}", "data": "[4]"}},
+        {"send": {"stream": 2, "type": 17, "name": "ITEM", "header": null, "data": "1", "repeat": 10}},
+        {"send": {"stream": 2, "type": 18, "name": "END", "header": null, "data": null}},
+        {"expect": {"stream": 2, "type": 20, "name": "ERROR", "header": "{6: 11, 7: \"more items than allowed\"}", "data": null}},
+        {"send": {"stream": 4, "type": 16, "name": "CALL", "header": "{2: \"peer/upload\", 5: 2}", "data": "[]"}},
+        {"send": {"stream": 4, "type": 18, "name": "END", "header": null, "data": null}},
+        {"expect": {"stream": 4, "type": 19, "name": "RESULT", "header": null, "data": "0"}},
+        {"expect_nothing_within": {"ms": 100}}
+      ]
+    },
+    {
+      "id": "client-stream-frees-its-slot",
+      "spec": ["6.3", "8.3", "8.4"],
+      "note": "WELCOME sets max_calls to 1. The client sends 6 ITEMs and no END to peer/upload_at_most with the argument 4, whose server method fails OUT_OF_RANGE on the fifth. The ERROR frees the only call slot, so a call on stream 4 to peer/upload, whose server method counts its items, is served: END, RESULT 0.",
+      "binding": "ws",
+      "codec": "cbor",
+      "steps": [
+        {"send": {"stream": 0, "type": 1, "name": "HELLO", "header": "{14: [1], 16: [\"cbor\"], 18: [\"calls\", \"streams\"], ...}", "data": null}},
+        {"expect": {"stream": 0, "type": 2, "name": "WELCOME", "header": "{15: 1, 17: \"cbor\", 18: [\"calls\", \"streams\"], 19: \"s_test\", 21: {40: 262144, 48: 1, 49: 1048576, 50: 256, 51: 1100}, 22: 15000, 23: 45000}", "data": null}},
+        {"send": {"stream": 2, "type": 16, "name": "CALL", "header": "{2: \"peer/upload_at_most\", 5: 2}", "data": "[4]"}},
+        {"send": {"stream": 2, "type": 17, "name": "ITEM", "header": null, "data": "1", "repeat": 6}},
+        {"expect": {"stream": 2, "type": 20, "name": "ERROR", "header": "{6: 11, 7: \"more items than allowed\"}", "data": null}},
+        {"send": {"stream": 4, "type": 16, "name": "CALL", "header": "{2: \"peer/upload\", 5: 2}", "data": "[]"}},
+        {"send": {"stream": 4, "type": 18, "name": "END", "header": null, "data": null}},
+        {"expect": {"stream": 4, "type": 19, "name": "RESULT", "header": null, "data": "0"}},
         {"expect_nothing_within": {"ms": 100}}
       ]
     },

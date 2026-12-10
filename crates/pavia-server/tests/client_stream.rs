@@ -9,12 +9,15 @@
 //! the handler takes nothing until a NOTIFY `peer/open_gate` behind the last ITEM, after which END
 //! has come or an untaken ITEM stays behind the failing one (no CREDIT is granted after END), it uses
 //! `peer/hold`, which takes nothing, it sends no ITEM, or it expects the CREDIT the one item taken
-//! earns.
+//! earns. The shared cases of `vectors/scripts/client.json` need none of these: `from_client_case`
+//! sends a run of consecutive sends as one message, so their END or their untaken ITEM keeps CREDIT
+//! out, and `plays_the_shared_client_stream_cases` plays them.
 
 mod runner;
 mod support;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use pavia_proto::data::{Codec, Value};
 use pavia_proto::error::ErrorStatus;
@@ -26,7 +29,8 @@ use pavia_server::methods::{AcceptError, Accepts, Handler, HandlerError, MethodE
 use pavia_server::session;
 use pavia_server::sessions::Registry;
 use pavia_server::websocket::{Config, Endpoint, Transport};
-use runner::{Script, Verdict};
+use pavia_vectors::diag::{self, Diag};
+use runner::{Failure, Script, Verdict};
 use serde_json::json;
 use tokio::sync::Notify;
 
@@ -55,14 +59,16 @@ fn upload() -> MethodEntry<Handler> {
   }))
 }
 
-fn upload_at_most(gate: Arc<Notify>) -> MethodEntry<Handler> {
+fn upload_at_most(gate: Option<Arc<Notify>>) -> MethodEntry<Handler> {
   let handler = Handler::client_stream(1, move |_, mut accepts: Accepts, arguments| {
-    let gate = Arc::clone(&gate);
+    let gate = gate.clone();
     async move {
       let Some(Value::Unsigned(max)) = arguments.first() else {
         return Err(HandlerError::unexpected("max is not a number"));
       };
-      gate.notified().await;
+      if let Some(gate) = gate {
+        gate.notified().await;
+      }
       let mut count = 0;
       while accepts.next().await?.is_some() {
         if count == *max {
@@ -130,7 +136,8 @@ fn methods() -> Arc<MethodRegistry<Handler>> {
   let mut methods = MethodRegistry::new();
   let entries = [
     ("peer/upload", upload()),
-    ("peer/upload_at_most", upload_at_most(Arc::clone(&gate))),
+    ("peer/upload_at_most", upload_at_most(None)),
+    ("peer/upload_at_most_gated", upload_at_most(Some(Arc::clone(&gate)))),
     ("peer/upload_gated", gated(Arc::clone(&gate))),
     ("peer/open_gate", MethodEntry::notify(releases(gate))),
     ("peer/hold", hold(Arc::clone(&release))),
@@ -145,10 +152,7 @@ fn methods() -> Arc<MethodRegistry<Handler>> {
   Arc::new(methods)
 }
 
-fn run(codec: &str, max_calls: u64, steps: Vec<serde_json::Value>) -> Verdict {
-  let mut config = SessionConfig::default();
-  config.codecs = vec![Codec::Cbor, Codec::Json];
-  config.max_calls = max_calls;
+fn play(script: &Script, config: SessionConfig) -> Result<Verdict, Failure> {
   let config = config.validate().unwrap();
   let methods = methods();
   let endpoint = Endpoint::new(Config::new("/rt", &config), move |transport: Transport| {
@@ -157,12 +161,19 @@ fn run(codec: &str, max_calls: u64, steps: Vec<serde_json::Value>) -> Verdict {
       session::run(transport, &Registry::new(), &methods, &Permissive, &Arc::new(AllowAll)).await;
     }
   });
+  runner::run_in_both_modes(script, endpoint)
+}
+
+fn run(codec: &str, max_calls: u64, steps: Vec<serde_json::Value>) -> Verdict {
+  let mut config = SessionConfig::default();
+  config.codecs = vec![Codec::Cbor, Codec::Json];
+  config.max_calls = max_calls;
   let script = Script::parse(&json!({
     "id": format!("client-stream-{codec}"), "spec": ["8.3"], "note": "", "binding": "ws", "codec": codec,
     "steps": steps,
   }))
   .unwrap();
-  runner::run_in_both_modes(&script, endpoint).unwrap()
+  play(&script, config).unwrap()
 }
 
 fn handshake(codec: &str, limits: &str) -> Vec<serde_json::Value> {
@@ -283,7 +294,7 @@ fn answers_an_early_error_and_ignores_the_items_and_end_behind_it() {
       codec,
       "",
       [
-        call(2, "peer/upload_at_most", "[4]", 2, codec),
+        call(2, "peer/upload_at_most_gated", "[4]", 2, codec),
         items(2, "1", 10, codec),
         end(2),
         open_gate(codec),
@@ -310,7 +321,7 @@ fn frees_the_call_slot_at_an_early_error() {
       codec,
       MAX_CALLS_ONE,
       [
-        call(2, "peer/upload_at_most", "[4]", 2, codec),
+        call(2, "peer/upload_at_most_gated", "[4]", 2, codec),
         items(2, "1", 6, codec),
         open_gate(codec),
         error(2, "{6: 11, 7: \"more items than allowed\"}"),
@@ -418,4 +429,83 @@ fn grants_no_credit_for_an_item_the_handler_does_not_take() {
     nothing_more(),
   ];
   assert_eq!(run("cbor", 100, script("cbor", WINDOW_64_KIB, steps)), Verdict::Passed);
+}
+
+const PLAYED: [&str; 5] = [
+  "client-stream-result",
+  "client-stream-hundred",
+  "client-stream-empty",
+  "client-stream-fails-at-fifth",
+  "client-stream-frees-its-slot",
+];
+
+fn entry(map: &Diag, key: u64) -> Option<&Diag> {
+  let Diag::Map { entries, .. } = map else {
+    return None;
+  };
+  entries
+    .iter()
+    .find(|(name, _)| matches!(name, Diag::Uint(name) if *name == key))
+    .map(|(_, value)| value)
+}
+
+fn number(map: &Diag, key: u64) -> u64 {
+  match entry(map, key) {
+    Some(Diag::Uint(number)) => *number,
+    other => panic!("key {key} of the expected WELCOME is {other:?}, not a number"),
+  }
+}
+
+fn config_of(case: &serde_json::Value) -> SessionConfig {
+  let welcome = case["steps"]
+    .as_array()
+    .unwrap()
+    .iter()
+    .filter_map(|step| step.get("expect"))
+    .find(|frame| frame["stream"] == 0 && frame["type"] == 2)
+    .and_then(|frame| frame["header"].as_str())
+    .expect("the case expects a WELCOME");
+  let welcome = diag::parse(welcome).unwrap();
+  let limits = entry(&welcome, 21).expect("WELCOME key 21 holds the limits");
+  let mut config = SessionConfig::default();
+  config.codecs = vec![match case["codec"].as_str() {
+    Some("cbor") => Codec::Cbor,
+    Some("json") => Codec::Json,
+    other => panic!("unknown codec {other:?}"),
+  }];
+  config.window = number(limits, 40);
+  config.max_calls = number(limits, 48);
+  config.max_frame = number(limits, 49);
+  config.heartbeat = Duration::from_millis(number(&welcome, 22));
+  config.idle_timeout = Duration::from_millis(number(&welcome, 23));
+  config
+}
+
+/// Plays the client-stream cases of `vectors/scripts/client.json` that `PLAYED` lists, the ones the
+/// TypeScript client conformance runner plays too, through `Script::from_client_case`. Each case's
+/// endpoint is configured from its own expected WELCOME (`window`, `max_calls`, `max_frame`, `hb` and
+/// `idle`), so the WELCOME the server sends is checked against it. The test fails when a listed id is
+/// not in the file.
+///
+/// Two client-stream cases of the file are not played. `client-stream-early-error` sends two ITEMs
+/// and no END: a server that takes the second ITEM has nothing buffered and grants CREDIT 2 before
+/// its ERROR (`stream/credit.rs`), a frame the client script leaves out. `client-stream-waits-for-credit`
+/// expects nothing within 100 ms after its first ITEM, which the server's CREDIT breaks; the server's
+/// side of it is `grants_credit_for_an_item_the_handler_takes`.
+#[test]
+fn plays_the_shared_client_stream_cases() {
+  let path = pavia_vectors::files("scripts")
+    .into_iter()
+    .find(|path| path.ends_with("client.json"))
+    .expect("vectors/scripts/client.json");
+  let doc = pavia_vectors::load(&path);
+  let cases = doc["cases"].as_array().unwrap();
+  for id in PLAYED {
+    let case = cases
+      .iter()
+      .find(|case| case["id"] == id)
+      .unwrap_or_else(|| panic!("{id} is not in {}", path.display()));
+    let script = Script::from_client_case(case).unwrap();
+    assert_eq!(play(&script, config_of(case)), Ok(Verdict::Passed), "{id}");
+  }
 }
