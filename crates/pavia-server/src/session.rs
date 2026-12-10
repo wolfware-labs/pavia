@@ -306,19 +306,11 @@ struct Slot {
   waiting: bool,
 }
 
-/// Why a running call is answered by the session and not by what its handler returns: the answer
-/// that overrides the handler's.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Stop {
-  Cancelled,
-  Undecodable,
-}
-
 struct RunningCall {
   stream: u64,
   method: MethodName,
   declares_error: bool,
-  stop: Option<Stop>,
+  cancelled: bool,
   undecodable: Option<Arc<AtomicBool>>,
 }
 
@@ -452,9 +444,14 @@ fn idempotency_key_length(call: &Call) -> Option<usize> {
 
 /// Why a NOTIFY for the client with `data` in `codec` is refused, if it is: its method is not a
 /// declared client `notify` method, or its data is not an array, within the client's limits, of
-/// that method's declared params.
+/// that method's declared params. The decoded-size limit is a receiver's own and no sender knows
+/// it (§12.3), so the server's data is counted with none.
 fn refused_notification(client: &ClientMethods, method: &str, data: &[u8], codec: Codec) -> Option<String> {
-  let given = match data::decode(data, codec, &DataLimits::peer()) {
+  let unbudgeted = DataLimits {
+    max_decoded: usize::MAX,
+    ..DataLimits::peer()
+  };
+  let given = match data::decode(data, codec, &unbudgeted) {
     Ok(Value::Array(arguments)) => arguments.len(),
     Ok(_) => return Some("arguments are not an array".to_owned()),
     Err(_) => return Some("arguments do not decode".to_owned()),
@@ -570,7 +567,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
       stream,
       method: name.clone(),
       declares_error: entry.declares_error(),
-      stop: None,
+      cancelled: false,
       undecodable,
     };
     self.streams.insert(task.id(), running);
@@ -581,18 +578,19 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
   fn cancel(&mut self, stream: u64) {
     self.parked.remove(&stream);
     self.slots.remove(&stream);
-    self.stop(stream, Stop::Cancelled);
-  }
-
-  /// Aborts the handler of the call on `stream` and records why. A CANCEL wins over an item that did
-  /// not decode (§8.5), and nothing replaces a reason already recorded by the other.
-  fn stop(&mut self, stream: u64, why: Stop) {
     if let Some(task) = self.tasks.get(&stream) {
       task.abort();
       let call = self.streams.get_mut(&task.id()).expect("every running call has a stream");
-      if why == Stop::Cancelled || call.stop.is_none() {
-        call.stop = Some(why);
-      }
+      call.cancelled = true;
+    }
+  }
+
+  /// Aborts the handler of the call on `stream`, which an item that did not decode stops. What
+  /// the session answers for it is the undecodable flag's to say when the call is joined, and a
+  /// CANCEL wins over it (§8.5).
+  fn abort(&self, stream: u64) {
+    if let Some(task) = self.tasks.get(&stream) {
+      task.abort();
     }
   }
 
@@ -601,7 +599,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
   fn pulled(&mut self, session: &mut Session, pull: Pull) {
     match pull {
       Pull::Next(stream) => self.take(session, stream),
-      Pull::Undecodable(stream) => self.stop(stream, Stop::Undecodable),
+      Pull::Undecodable(stream) => self.abort(stream),
     }
   }
 
@@ -674,18 +672,13 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
       stream,
       method,
       declares_error,
-      stop,
+      cancelled,
       undecodable,
     } = self.streams.remove(&id).expect("every running call has a stream");
     self.tasks.remove(&stream);
     self.parked.remove(&stream);
     self.slots.remove(&stream);
-    let stop = if stop != Some(Stop::Cancelled) && undecodable.is_some_and(|flag| flag.load(Ordering::Acquire)) {
-      Some(Stop::Undecodable)
-    } else {
-      stop
-    };
-    if stop == Some(Stop::Undecodable) {
+    if !cancelled && undecodable.is_some_and(|flag| flag.load(Ordering::Acquire)) {
       return Input::Command(undecodable_answer(stream));
     }
     let command = match answer {
@@ -722,11 +715,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
       Ok(Err(Failed::Handler(HandlerError::Closed))) => self.disclosure.closed(stream),
       Err(error) => self.disclosure.internal(stream, &method, &error),
     };
-    Input::Command(if stop == Some(Stop::Cancelled) {
-      cancelled_answer(stream)
-    } else {
-      command
-    })
+    Input::Command(if cancelled { cancelled_answer(stream) } else { command })
   }
 }
 

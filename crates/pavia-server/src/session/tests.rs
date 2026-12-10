@@ -34,7 +34,7 @@ use tracing::Dispatch;
 use tracing::dispatcher::DefaultGuard;
 use tracing::subscriber::NoSubscriber;
 
-use super::{Calls, Disclosure, Failed, Lane, Outgoing, Refusal, RunningCall, Slot, Stop, authenticated, run, validate_call};
+use super::{Calls, Disclosure, Failed, Lane, Outgoing, Refusal, RunningCall, Slot, authenticated, run, validate_call};
 use crate::auth::{AllowAll, AuthFailure, Authenticator, Authorizer, Permissive, Principal, RequestContext};
 use crate::methods::{
   Delivered, Finished, Handler, HandlerContext, HandlerError, ItemError, MethodEntry, MethodName, MethodRegistry, Pull,
@@ -2290,7 +2290,7 @@ async fn cancelled_after_it_finished(outcome: Result<Finished, Failed>) -> Comma
     stream: 2,
     method: MethodName::parse("chat/done").unwrap(),
     declares_error: false,
-    stop: None,
+    cancelled: false,
     undecodable: None,
   };
   calls.streams.insert(task.id(), running);
@@ -2326,16 +2326,23 @@ async fn answers_cancelled_for_a_handler_that_finished_before_the_cancel() {
   assert!(log.text().contains("call failed unexpectedly"), "{}", log.text());
 }
 
+#[derive(Clone, Copy)]
+enum Stop {
+  Cancelled,
+  Undecodable,
+}
+
 async fn stopped_after_it_finished(outcome: Result<Finished, Failed>, stops: &[Stop]) -> Command {
   let methods = MethodRegistry::new();
   let mut calls = bare_calls(&methods);
   let task = calls.running.spawn(async move { outcome });
+  let flag = Arc::new(AtomicBool::new(false));
   let running = RunningCall {
     stream: 2,
     method: MethodName::parse("chat/upload").unwrap(),
     declares_error: false,
-    stop: None,
-    undecodable: None,
+    cancelled: false,
+    undecodable: Some(Arc::clone(&flag)),
   };
   calls.streams.insert(task.id(), running);
   calls.tasks.insert(2, task.clone());
@@ -2343,7 +2350,10 @@ async fn stopped_after_it_finished(outcome: Result<Finished, Failed>, stops: &[S
   for stop in stops {
     match stop {
       Stop::Cancelled => calls.cancel(2),
-      Stop::Undecodable => calls.pulled(&mut established_for_calls(), Pull::Undecodable(2)),
+      Stop::Undecodable => {
+        flag.store(true, Ordering::Release);
+        calls.pulled(&mut established_for_calls(), Pull::Undecodable(2));
+      }
     }
   }
   let joined = calls.running.join_next_with_id().await.unwrap();
@@ -2400,7 +2410,7 @@ where
     stream: 2,
     method: MethodName::parse("chat/upload").unwrap(),
     declares_error: false,
-    stop: None,
+    cancelled: false,
     undecodable: Some(flag),
   };
   calls.streams.insert(task.id(), running);
@@ -3432,6 +3442,30 @@ async fn drops_and_logs_a_notify_command_the_client_does_not_declare() {
 }
 
 #[tokio::test]
+async fn passes_a_notify_command_of_many_small_values_that_the_local_budget_would_refuse() {
+  let count = 262_145_usize;
+  let mut data = vec![0x81, 0x9a];
+  data.extend(u32::try_from(count).unwrap().to_be_bytes());
+  data.extend(std::iter::repeat_n(0x01, count));
+  let price = 3 * 32 + count * 32;
+  assert!(price > DataLimits::default().max_decoded, "{price}");
+  assert!(data.len() < 1 << 19, "{}", data.len());
+  let registry = Registry::new();
+  let (mut socket, id) = calling(&registry, hello_frame()).await;
+  eventually(|| registry.get(&id).is_some(), "the session to be registered").await;
+  let handle = registry.get(&id).unwrap();
+  let notify = Command::Notify {
+    method: "ui/progress".to_owned(),
+    data: Bytes::from(data.clone()),
+  };
+  handle.send(notify).await.unwrap();
+  let notified = next_answer(&mut socket).await;
+  assert_eq!((notified.stream, notified.frame_type), (0, 0x20));
+  assert_eq!(notified.header[&2], Value::Text("ui/progress".to_owned()));
+  assert_eq!(notified.data, data);
+}
+
+#[tokio::test]
 async fn delivers_an_answer_that_arrives_with_the_end_of_the_session() {
   let registry = Registry::new();
   let (mut socket, id) = calling(&registry, hello_for_server_calls(4)).await;
@@ -4023,7 +4057,7 @@ fn running_feed(calls: &mut Calls<'_, AllowAll>, stream: u64, outcome: Result<Fi
     stream,
     method: MethodName::parse("chat/feed").unwrap(),
     declares_error: false,
-    stop: None,
+    cancelled: false,
     undecodable: None,
   };
   calls.streams.insert(task.id(), running);
