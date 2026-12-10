@@ -173,7 +173,10 @@ fn play(script: &Script, config: SessionConfig) -> Result<Verdict, Failure> {
 }
 
 fn run(codec: &str, max_calls: u64, steps: Vec<serde_json::Value>) -> Verdict {
-  let mut config = SessionConfig::default();
+  run_with(codec, SessionConfig::default(), max_calls, steps)
+}
+
+fn run_with(codec: &str, mut config: SessionConfig, max_calls: u64, steps: Vec<serde_json::Value>) -> Verdict {
   config.codecs = vec![Codec::Cbor, Codec::Json];
   config.max_calls = max_calls;
   let script = Script::parse(&json!({
@@ -343,10 +346,16 @@ fn frees_the_call_slot_at_an_early_error() {
   }
 }
 
-/// An array of one-byte zeros, one more than the default `max_decoded`, 8 MiB, holds in
-/// `size_of::<Value>()` bytes each, and short of the 1 MiB `max_frame`.
+const VALUE_COST: usize = 32;
+
+/// An array of one-byte zeros, one more than the default `max_decoded`, 8 MiB, holds in 32 bytes
+/// each, and short of the 1 MiB `max_frame`.
 fn past_the_decoded_size(codec: &str) -> (String, u64) {
-  let items = (8 << 20) / std::mem::size_of::<Value>();
+  zeros_item(codec, (8 << 20) / VALUE_COST)
+}
+
+/// An ITEM of `items` one-byte zeros in `codec`, as hex, and the length of its data.
+fn zeros_item(codec: &str, items: usize) -> (String, u64) {
   let bytes = if codec == "cbor" {
     let count = u32::try_from(items).unwrap().to_be_bytes();
     [&[0x9a][..], &count, &vec![0x00; items]].concat()
@@ -406,6 +415,59 @@ fn answers_an_item_that_does_not_decode_invalid_argument_without_nx_for_every_ha
         );
       }
     }
+  }
+}
+
+/// A server that sets `max_decoded` below the default holds ITEMs to it: an array of 2^15 items,
+/// whose slots a `json` array reserves exactly, decodes to exactly the limit and is taken and
+/// counted, and one item more, which a definite `cbor` array adds to the limit and a `json` one
+/// doubles its slots for, is answered INVALID_ARGUMENT without `nx`.
+#[test]
+fn holds_an_item_to_the_max_decoded_the_server_sets() {
+  let at_the_limit = 1 << 15;
+  let limit = VALUE_COST * (1 + at_the_limit);
+  for codec in ["cbor", "json"] {
+    let mut config = SessionConfig::default();
+    config.max_decoded = Some(limit);
+    let (fits, fits_length) = zeros_item(codec, at_the_limit);
+    let taken = script(
+      codec,
+      "",
+      [
+        upload_call(2, "peer/upload", codec),
+        item_hex(2, &fits),
+        credit(2, fits_length),
+        end(2),
+        result(2, "1", codec),
+        nothing_more(),
+      ],
+    );
+    assert_eq!(
+      run_with(codec, config.clone(), 100, taken),
+      Verdict::Passed,
+      "{codec} at the limit"
+    );
+    let (over, over_length) = zeros_item(codec, at_the_limit + 1);
+    let refused = script(
+      codec,
+      "",
+      [
+        upload_call(2, "peer/upload", codec),
+        item_hex(2, &over),
+        credit(2, over_length),
+        error(2, "{6: 3, 7: \"item does not decode\"}"),
+        nothing_more(),
+        upload_call(4, "peer/upload", codec),
+        end(4),
+        result(4, "0", codec),
+        nothing_more(),
+      ],
+    );
+    assert_eq!(
+      run_with(codec, config, 100, refused),
+      Verdict::Passed,
+      "{codec} one value over"
+    );
   }
 }
 
