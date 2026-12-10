@@ -1440,7 +1440,7 @@ fn decodes_data_nested_to_the_depth_ceiling_on_a_two_mib_stack() {
     .stack_size(2 << 20)
     .spawn(move || {
       let deepest = super::decode(&worst, Codec::Cbor, &limits);
-      let admitted = deepest.as_ref().is_ok_and(|value| limits.admits(value));
+      let admitted = deepest.as_ref().is_ok_and(|value| limits.admits_depth(value));
       drop(deepest);
       [
         super::decode(&maps_and_tags, Codec::Cbor, &limits).is_ok(),
@@ -1621,8 +1621,8 @@ fn caps_a_larger_max_depth_at_the_ceiling() {
         super::decode(&nested_cbor(DEPTH_CEILING + 1), Codec::Cbor, &limits) == Err(DecodeError::TooDeep),
         super::decode(nested_json(DEPTH_CEILING + 1).as_bytes(), Codec::Json, &limits).is_err(),
         super::decode(&chain, Codec::Cbor, &limits) == Err(DecodeError::TooDeep),
-        limits.admits(&tagged(DEPTH_CEILING, Value::Null)),
-        !limits.admits(&tagged(DEPTH_CEILING + 1, Value::Null)),
+        limits.admits_depth(&tagged(DEPTH_CEILING, Value::Null)),
+        !limits.admits_depth(&tagged(DEPTH_CEILING + 1, Value::Null)),
       ]
     })
     .unwrap()
@@ -1670,8 +1670,27 @@ fn counts_the_tags_along_a_path_against_the_depth_limit() {
       assert_eq!(decoded, Err(DecodeError::TooDeep), "case {index}");
       assert_eq!(encodes, Err(EncodeError::TooDeep), "case {index}");
     }
-    assert_eq!(DataLimits::default().admits(&value), accepted, "case {index}");
+    assert_eq!(DataLimits::default().admits_depth(&value), accepted, "case {index}");
   }
+}
+
+#[test]
+fn admits_by_depth_alone_a_value_past_the_decoded_size_limit() {
+  let items = 100;
+  let value = Value::Array(vec![Value::Null; items]);
+  let limits = DataLimits {
+    max_decoded: VALUE_COST * (items + 1) - 1,
+    ..DataLimits::default()
+  };
+  let mut written = Vec::new();
+  encode(&value, Codec::Cbor, &mut written).unwrap();
+  assert!(limits.admits_depth(&value));
+  assert_eq!(super::decode(&written, Codec::Cbor, &limits), Err(DecodeError::OverBudget));
+  let at_cost = DataLimits {
+    max_decoded: VALUE_COST * (items + 1),
+    ..limits
+  };
+  assert_eq!(super::decode(&written, Codec::Cbor, &at_cost), Ok(value));
 }
 
 #[test]
@@ -1711,7 +1730,11 @@ fn admits_exactly_what_the_decoders_accept() {
           continue;
         }
         let accepted = super::decode(&out, codec, &limits).is_ok();
-        assert_eq!(limits.admits(&value), accepted, "max_depth {max_depth}, {codec:?}, {value:?}");
+        assert_eq!(
+          limits.admits_depth(&value),
+          accepted,
+          "max_depth {max_depth}, {codec:?}, {value:?}"
+        );
       }
     }
   }

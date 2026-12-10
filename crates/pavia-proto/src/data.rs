@@ -34,7 +34,7 @@ pub struct DataLimits {
   /// Tags are counted apart: the path from the root to any item holds at most this many tags, in
   /// one run or spread between arrays and maps, so a decoder recurses at most twice this deep.
   /// A value above [`DEPTH_CEILING`] counts as the ceiling: [`decode`] and
-  /// [`admits`](Self::admits) apply at most 127, so no limit makes the decoder recurse past what
+  /// [`admits_depth`](Self::admits_depth) apply at most 127, so no limit makes the decoder recurse past what
   /// a 2 MiB stack holds.
   pub max_depth: usize,
   /// How many bytes the decoded value may take (§12.3, §14): each value in it, a map key and a tag
@@ -76,16 +76,19 @@ impl DataLimits {
     Self::default()
   }
 
-  /// Whether a decoder with these limits accepts `value`: it nests at most `max_depth` deep and no
-  /// path from its root holds more than `max_depth` tags, the rules [`decode`] applies. [`encode`]
-  /// and [`check`] refuse every value [`peer`](Self::peer) does not admit, in the walk that checks
-  /// the value's form, so an encoder needs no separate call to this.
+  /// Whether `value` is within `max_depth`: it nests at most that deep and no path from its root
+  /// holds more tags than that, the depth rules [`decode`] applies. It does not check
+  /// `max_decoded`: what a decoder charges depends on the codec and the encoded form, not on the
+  /// value alone, and a sender cannot read a receiver's bound (§12.3), so [`decode`] is the one
+  /// check of the decoded size. [`encode`] and [`check`] refuse every value
+  /// [`peer`](Self::peer) does not admit by depth, in the walk that checks the value's form, so an
+  /// encoder needs no separate call to this.
   #[must_use]
-  pub fn admits(&self, value: &Value) -> bool {
+  pub fn admits_depth(&self, value: &Value) -> bool {
     self.admits_under(value, 0, 0)
   }
 
-  /// [`admits`](Self::admits) for `value` inside `parent` arrays and maps and `tags` tags. It
+  /// [`admits_depth`](Self::admits_depth) for `value` inside `parent` arrays and maps and `tags` tags. It
   /// stops at the first level past the limit, so it recurses no deeper than a decoder.
   fn admits_under(&self, value: &Value, parent: usize, tags: usize) -> bool {
     let max_depth = capped(self.max_depth);

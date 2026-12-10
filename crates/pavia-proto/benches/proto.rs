@@ -514,11 +514,11 @@ fn data_keyed_keys(c: &mut Criterion) {
   }
 }
 
-fn data_admits(c: &mut Criterion) {
+fn data_admits_depth(c: &mut Criterion) {
   let value = orders();
   let limits = DataLimits::peer();
-  assert!(limits.admits(&value), "the value is within the peer's limits");
-  c.bench_function("data/admits", |b| b.iter(|| limits.admits(black_box(&value))));
+  assert!(limits.admits_depth(&value), "the value is within the peer's limits");
+  c.bench_function("data/admits", |b| b.iter(|| limits.admits_depth(black_box(&value))));
 }
 
 fn session_hello(c: &mut Criterion) {
@@ -1289,7 +1289,7 @@ criterion_group!(
   data_large_keys,
   data_repeated_key,
   data_keyed_keys,
-  data_admits,
+  data_admits_depth,
   session_hello,
   session_hello_map_keys,
   session_hello_large_keys,
