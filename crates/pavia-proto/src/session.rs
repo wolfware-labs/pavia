@@ -1044,11 +1044,12 @@ impl Session {
   /// Opens `call` on `stream` with the starting credit of each direction: toward the client from
   /// its HELLO `window` and `max_frame`, toward this server from its own (§6.4).
   fn track(&mut self, stream: u64, call: CallState) {
+    let credit = initial_credit(self.config.0.window, self.config.0.max_frame);
     let open = OpenCall {
       call,
       send: SendWindow::new(initial_credit(self.peer_window(), self.peer_max_frame())),
-      receive: ReceiveWindow::new(initial_credit(self.config.0.window, self.config.0.max_frame)),
-      queue: ItemQueue::new(),
+      receive: ReceiveWindow::new(credit),
+      queue: ItemQueue::new(credit),
     };
     self.calls.open.insert(stream, open);
   }
