@@ -1414,7 +1414,7 @@ fn allocates_an_indefinite_string_exactly_once_it_is_charged() {
 
 #[test]
 fn decodes_data_nested_to_the_depth_ceiling_on_a_two_mib_stack() {
-  let depth = crate::session::Config::DEPTH_CEILING;
+  let depth = DEPTH_CEILING;
   let limits = DataLimits {
     max_depth: depth,
     ..DataLimits::default()

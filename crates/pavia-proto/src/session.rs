@@ -108,7 +108,6 @@ use crate::wire::varint;
 
 mod config;
 
-pub(crate) use config::DEFAULT_MAX_FRAME;
 pub use config::{Config, ConfigError, ValidConfig};
 
 /// What the driver tells the session.
@@ -1192,7 +1191,7 @@ impl Session {
       .hello()
       .and_then(|hello| hello.limits.as_ref())
       .and_then(|limits| limits.max_frame)
-      .unwrap_or(config::DEFAULT_MAX_FRAME)
+      .unwrap_or(envelope::DEFAULT_MAX_FRAME)
   }
 
   fn peer_window(&self) -> u64 {

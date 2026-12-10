@@ -21,6 +21,9 @@ use crate::error::ProtocolError;
 /// peer's value, so it assumes this one.
 pub const MAX_FRAME_FLOOR: u64 = 65_536;
 
+/// The `max_frame` a peer that advertises none accepts, and a server's default (§16).
+pub(crate) const DEFAULT_MAX_FRAME: u64 = 1 << 20;
+
 /// One frame with the stream it belongs to (§5.4).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WsFrame {

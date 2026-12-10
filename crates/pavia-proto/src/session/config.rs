@@ -9,11 +9,9 @@ use crate::contract::{ContractPolicy, Fingerprint};
 use crate::data::{Codec, DataLimits, VALUE_COST, decoded_budget};
 use crate::frame::{Limits, ServerLimits};
 
-use crate::wire::envelope;
+use crate::wire::envelope::{self, DEFAULT_MAX_FRAME};
 use crate::wire::header::HeaderLimits;
 
-/// The `max_frame` a peer that advertises none accepts, and this server's default (§16).
-pub(crate) const DEFAULT_MAX_FRAME: u64 = 1 << 20;
 /// The `max_calls` a peer that advertises none accepts, and this server's default (§16).
 pub(super) const DEFAULT_MAX_CALLS: u64 = 100;
 /// The `window` a peer that advertises none grants, and this server's default (§16).

@@ -15,7 +15,7 @@ use thiserror::Error;
 mod cbor;
 mod json;
 
-use crate::session::DEFAULT_MAX_FRAME;
+use crate::wire::envelope::DEFAULT_MAX_FRAME;
 pub use crate::wire::header::DEPTH_CEILING;
 use crate::wire::header::{Key, PAIRWISE_KEYS, capped};
 
