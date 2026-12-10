@@ -23,12 +23,16 @@ use bytes::Bytes;
 use criterion::{Criterion, criterion_group, criterion_main};
 use futures_util::{SinkExt, StreamExt};
 use pavia_proto::data::Value;
+use pavia_proto::error::ErrorStatus;
+use pavia_proto::registry::StatusCode;
 use pavia_proto::session::{Command, Config as SessionConfig};
 use pavia_proto::session_id::SessionId;
 use pavia_proto::stream::Shape;
 use pavia_server::auth::{AllowAll, Permissive};
 use pavia_server::manifest;
-use pavia_server::methods::{Handler, HandlerContext, MethodEntry, MethodName, MethodRegistry, Yields};
+use pavia_server::methods::{
+  Accepts, Handler, HandlerContext, HandlerError, MethodEntry, MethodName, MethodRegistry, StatusError, Yields,
+};
 use pavia_server::session;
 use pavia_server::sessions::{CallOptions, Handle, Registry};
 use pavia_server::websocket::{Config, Endpoint, SUBPROTOCOL, Transport};
@@ -618,6 +622,239 @@ fn session_loopback_server_stream_credit(c: &mut Criterion) {
   });
 }
 
+/// What a client-stream call was answered with: the answer's type, header and data.
+struct Reply {
+  frame_type: u8,
+  header: ciborium::Value,
+  data: Vec<u8>,
+}
+
+impl Reply {
+  fn status(&self) -> Option<i128> {
+    integer_at(&self.header, 6)
+  }
+}
+
+/// The integer a header map holds under `key`.
+fn integer_at(header: &ciborium::Value, key: i128) -> Option<i128> {
+  let entries = header.as_map()?;
+  let (_, value) = entries
+    .iter()
+    .find(|(name, _)| name.as_integer().map(i128::from) == Some(key))?;
+  value.as_integer().map(i128::from)
+}
+
+impl Client {
+  /// The next frame of the server with its header decoded, answering PINGs.
+  async fn read(&mut self) -> (u64, u8, ciborium::Value, Vec<u8>) {
+    loop {
+      let Some(Ok(Message::Binary(message))) = self.socket.next().await else {
+        panic!("the session ended");
+      };
+      let (stream, frame_type, header, data) = split(&message);
+      if frame_type == PING {
+        self.send(frame(0, PONG, &[], data)).await;
+        continue;
+      }
+      let header = if header.is_empty() {
+        ciborium::Value::Null
+      } else {
+        ciborium::from_reader(header).expect("a CBOR header")
+      };
+      return (stream, frame_type, header, data.to_vec());
+    }
+  }
+
+  /// Reads CREDIT frames of `stream` until they add up to `bytes`.
+  async fn await_credit(&mut self, stream: u64, bytes: u64) {
+    let mut credited = 0;
+    while credited < bytes {
+      let (from, frame_type, header, _) = self.read().await;
+      assert_eq!((from, frame_type), (stream, CREDIT), "only CREDIT until the items are taken");
+      credited += u64::try_from(integer_at(&header, 25).expect("a credit")).expect("a small credit");
+    }
+    assert_eq!(credited, bytes, "the items earn exactly their length back");
+  }
+
+  /// The frames of `stream` up to its RESULT or ERROR, skipping the CREDIT before it.
+  async fn reply(&mut self, stream: u64) -> Reply {
+    loop {
+      let (from, frame_type, header, data) = self.read().await;
+      assert_eq!(from, stream, "only this call is open");
+      match frame_type {
+        CREDIT => {}
+        RESULT | ERROR => {
+          return Reply {
+            frame_type,
+            header,
+            data,
+          };
+        }
+        other => panic!("frame type {other:#x} on a client-stream call"),
+      }
+    }
+  }
+
+  /// Opens a client-stream call of `method` with the CBOR arguments `args`, sends `items` and, when
+  /// `end`, END behind them, in one message, and returns its stream.
+  async fn upload(&mut self, method: &str, args: &[u8], items: &[&[u8]], end: bool) -> u64 {
+    self.stream += 2;
+    let stream = self.stream;
+    let mut message = shaped_call(stream, method, 0x02, args);
+    for data in items {
+      message.extend(frame(stream, ITEM, &[], data));
+    }
+    if end {
+      message.extend(frame(stream, END, &[], &[]));
+    }
+    self.send(message).await;
+    stream
+  }
+}
+
+/// How many items the client-stream benchmarks send.
+const UPLOADED: usize = 64;
+
+/// A current-thread runtime and a client, granted `streams` through `hello`, of a registry with
+/// the client-stream methods `bench/upload` (counts the items), `bench/at_most` (takes at most its
+/// argument's items, then fails OUT_OF_RANGE) and `bench/large` (the same counter).
+fn client_stream_loopback(hello: Vec<u8>) -> (Runtime, Client) {
+  let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
+  let mut methods = MethodRegistry::new();
+  let counting = |handler: Handler| {
+    MethodEntry::call(handler)
+      .with_shape(Shape::ClientStream)
+      .accepts::<u64>()
+      .returns::<u64>()
+  };
+  let upload = Handler::client_stream(0, |_, mut accepts: Accepts, _| async move {
+    let mut count = 0;
+    while accepts.next().await?.is_some() {
+      count += 1;
+    }
+    Ok(Value::Unsigned(count))
+  });
+  let at_most = Handler::client_stream(1, |_, mut accepts: Accepts, arguments| async move {
+    let Some(Value::Unsigned(max)) = arguments.first() else {
+      return Err(HandlerError::unexpected("max is not a number"));
+    };
+    let mut count = 0;
+    while accepts.next().await?.is_some() {
+      if count == *max {
+        let code = ErrorStatus::try_from(StatusCode::OutOfRange).expect("a status an error carries");
+        return Err(StatusError::new(code, "more items than allowed").into());
+      }
+      count += 1;
+    }
+    Ok(Value::Unsigned(count))
+  });
+  methods
+    .register_server_method("bench/upload", counting(upload.clone()))
+    .expect("a new name");
+  methods
+    .register_server_method("bench/large", counting(upload))
+    .expect("a new name");
+  methods
+    .register_server_method("bench/at_most", counting(at_most).param::<u64>("max"))
+    .expect("a new name");
+  let registry = Registry::new();
+  let endpoint = endpoint(Arc::new(methods), registry.clone());
+  let client = runtime.block_on(connect_with(&endpoint, &registry, hello));
+  (runtime, client)
+}
+
+async fn client_stream_round(client: &mut Client) -> Reply {
+  let items = vec![&[0x00][..]; UPLOADED];
+  let stream = client.upload("bench/upload", black_box(&[0x80]), &items, true).await;
+  client.reply(stream).await
+}
+
+fn session_loopback_client_stream(c: &mut Criterion) {
+  let (runtime, mut client) = client_stream_loopback(hello_streams());
+  let reply = runtime.block_on(client_stream_round(&mut client));
+  assert_eq!(
+    (reply.frame_type, reply.data.as_slice()),
+    (RESULT, &[0x18, 64][..]),
+    "RESULT 64"
+  );
+  c.bench_function("session/loopback/client_stream", |b| {
+    b.iter(|| runtime.block_on(client_stream_round(&mut client)));
+  });
+}
+
+/// The CBOR byte string of 16,381 bytes: an item of 16,384 data bytes.
+fn large_item() -> Vec<u8> {
+  let mut item = vec![0x59, 0x3f, 0xfd];
+  item.extend(vec![0; SIXTEEN_KIB]);
+  item
+}
+
+async fn client_stream_credit_round(client: &mut Client, item: &[u8]) -> Reply {
+  let items = vec![item; 4];
+  let stream = client.upload("bench/large", black_box(&[0x80]), &[], false).await;
+  for _ in 0..8 {
+    tokio::task::yield_now().await;
+  }
+  client.send(frame_items(stream, &items, false)).await;
+  client.await_credit(stream, 4 * 16_384).await;
+  client.send(frame_items(stream, &items, true)).await;
+  client.reply(stream).await
+}
+
+/// ITEMs of `items` on `stream`, and END behind them when `end`, as one message.
+fn frame_items(stream: u64, items: &[&[u8]], end: bool) -> Vec<u8> {
+  let mut message = Vec::new();
+  for data in items {
+    message.extend(frame(stream, ITEM, &[], data));
+  }
+  if end {
+    message.extend(frame(stream, END, &[], &[]));
+  }
+  message
+}
+
+fn session_loopback_client_stream_credit(c: &mut Criterion) {
+  let (runtime, mut client) = client_stream_loopback(hello_streams_64_kib());
+  let item = large_item();
+  let reply = runtime.block_on(client_stream_credit_round(&mut client, &item));
+  assert_eq!((reply.frame_type, reply.data.as_slice()), (RESULT, &[0x08][..]), "RESULT 8");
+  c.bench_function("session/loopback/client_stream_credit", |b| {
+    b.iter(|| runtime.block_on(client_stream_credit_round(&mut client, black_box(&item))));
+  });
+}
+
+async fn client_stream_early_round(client: &mut Client) -> Reply {
+  let items = vec![&[0x00][..]; UPLOADED];
+  let stream = client.upload("bench/at_most", black_box(&[0x81, 0x04]), &items, true).await;
+  client.reply(stream).await
+}
+
+fn session_loopback_client_stream_early(c: &mut Criterion) {
+  let (runtime, mut client) = client_stream_loopback(hello_streams());
+  let reply = runtime.block_on(client_stream_early_round(&mut client));
+  assert_eq!((reply.frame_type, reply.status()), (ERROR, Some(11)), "ERROR OUT_OF_RANGE");
+  let reply = runtime.block_on(client_stream_round(&mut client));
+  assert_eq!(reply.frame_type, RESULT, "the session serves the next call");
+  c.bench_function("session/loopback/client_stream_early", |b| {
+    b.iter(|| runtime.block_on(client_stream_early_round(&mut client)));
+  });
+}
+
+async fn client_stream_undecodable_round(client: &mut Client) -> Reply {
+  let stream = client.upload("bench/upload", black_box(&[0x80]), &[&[0xff]], false).await;
+  client.reply(stream).await
+}
+
+fn session_loopback_client_stream_undecodable(c: &mut Criterion) {
+  let (runtime, mut client) = client_stream_loopback(hello_streams());
+  let reply = runtime.block_on(client_stream_undecodable_round(&mut client));
+  assert_eq!((reply.frame_type, reply.status()), (ERROR, Some(3)), "ERROR INVALID_ARGUMENT");
+  assert_eq!(integer_at(&reply.header, 45), None, "the handler ran, so no nx");
+  c.bench_function("session/loopback/client_stream_undecodable", |b| {
+    b.iter(|| runtime.block_on(client_stream_undecodable_round(&mut client)));
+  });
+}
+
 fn session_loopback_connect(c: &mut Criterion) {
   let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
   let (methods, _ticks) = declared_methods();
@@ -643,6 +880,10 @@ criterion_group!(
   session_loopback_client_notify,
   session_loopback_server_stream,
   session_loopback_server_stream_credit,
+  session_loopback_client_stream,
+  session_loopback_client_stream_credit,
+  session_loopback_client_stream_early,
+  session_loopback_client_stream_undecodable,
   session_loopback_connect
 );
 criterion_main!(benches);
