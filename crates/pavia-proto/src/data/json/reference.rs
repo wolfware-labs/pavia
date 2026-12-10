@@ -117,10 +117,7 @@ impl<'de> Visitor<'de> for JsonVisitor<'_> {
 
   fn visit_i64<E: de::Error>(self, n: i64) -> Result<Value, E> {
     self.0.charge(VALUE_COST)?;
-    Ok(match u64::try_from(n) {
-      Ok(n) => Value::Unsigned(n),
-      Err(_) => Value::Negative(!n as u64),
-    })
+    Ok(Value::Negative(!n as u64))
   }
 
   fn visit_f64<E: de::Error>(self, x: f64) -> Result<Value, E> {
@@ -156,13 +153,13 @@ impl<'de> Visitor<'de> for JsonVisitor<'_> {
     let mut entries = Vec::new();
     loop {
       let spare = seed.before(&entries, ENTRY_COST);
-      let Some(key) = map.next_key_seed(KeySeed(seed))? else {
+      let Some(key) = map.next_key_seed(seed)? else {
         seed.after(&mut entries, spare, false, ENTRY_COST)?;
         break;
       };
       let value = map.next_value_seed(seed)?;
       seed.after(&mut entries, spare, true, ENTRY_COST)?;
-      entries.push((Value::Text(key), value));
+      entries.push((key, value));
     }
     let repeats = seed
       .budget
@@ -172,30 +169,6 @@ impl<'de> Visitor<'de> for JsonVisitor<'_> {
       return Err(de::Error::custom(DUPLICATE_KEY));
     }
     Ok(Value::Map(entries))
-  }
-}
-
-struct KeySeed<'a>(Seed<'a>);
-
-impl<'de> DeserializeSeed<'de> for KeySeed<'_> {
-  type Value = String;
-
-  fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<String, D::Error> {
-    deserializer.deserialize_str(self)
-  }
-}
-
-impl<'de> Visitor<'de> for KeySeed<'_> {
-  type Value = String;
-
-  fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-    formatter.write_str("a string key")
-  }
-
-  fn visit_str<E: de::Error>(self, key: &str) -> Result<String, E> {
-    self.0.charge(VALUE_COST)?;
-    self.0.charge(key.len())?;
-    Ok(key.to_owned())
   }
 }
 
@@ -441,17 +414,28 @@ mod tests {
         b"[,1]",
         b"{\"a\" 1}",
         b"1 2",
+        b"{\"a\":1,\"a\":2}",
+        b"[0,{\"x\":{\"k\":0,\"k\":[1]}}]",
+        b"{\"1\":0,\"\\u0031\":1}",
+        b"{\"a\":[1,2],\"b\":{\"c\":0},\"a\":{\"d\":0}}",
       ]
       .into_iter()
       .map(|input| (input.to_vec(), 16)),
     );
+    let sorted = (0..20)
+      .map(|key| format!("\"k{key:02}\":{key}"))
+      .collect::<Vec<_>>()
+      .join(",");
+    inputs.push((format!("{{{sorted},\"k07\":0}}").into_bytes(), 16));
     let mut errors = 0;
+    let mut repeats = 0;
     for (data, max_depth) in &inputs {
       let label = String::from_utf8_lossy(data);
       let full = data.len() * 64 + 4096;
       let old = outcome(super::decode, data, *max_depth, full);
       assert_eq!(outcome(crate::data::json::decode, data, *max_depth, full), old, "{label}");
       errors += usize::from(old.starts_with("Err"));
+      repeats += usize::from(old == "Err(DuplicateKey)");
       let least = least_budget(super::decode, data, *max_depth);
       assert_eq!(least_budget(crate::data::json::decode, data, *max_depth), least, "{label}");
       for budget in [least.saturating_sub(1), least] {
@@ -462,11 +446,26 @@ mod tests {
         );
       }
     }
-    println!("{} inputs, {errors} refused", inputs.len());
+    println!("{} inputs, {errors} refused, {repeats} for a repeated key", inputs.len());
+    assert!(repeats >= 5, "{repeats} repeated keys");
     assert!(
       errors > inputs.len() / 10 && errors < inputs.len() * 9 / 10,
       "{errors} of {}",
       inputs.len()
     );
+  }
+
+  #[test]
+  fn names_what_it_expects_when_serde_reports_a_wrong_type() {
+    use serde::de::Error as _;
+
+    let budget = crate::data::budget::Budget::new(0);
+    let seed = super::Seed {
+      parent: 0,
+      max_depth: 16,
+      budget: &budget,
+    };
+    let error = serde_json::Error::invalid_type(serde::de::Unexpected::Bytes(b"a"), &super::JsonVisitor(seed));
+    assert!(error.to_string().contains("a JSON value"), "{error}");
   }
 }
