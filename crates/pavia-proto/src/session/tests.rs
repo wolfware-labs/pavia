@@ -3194,6 +3194,20 @@ fn answers_closed_after_a_cancel_that_left_items_behind() {
 }
 
 #[test]
+fn forgets_a_bidirectional_call_the_clients_end_completes_after_the_servers() {
+  let mut session = welcomed_for_client_streams_within(65_536, 65_536);
+  called_shaped_at(&mut session, 2, 3, Instant::now());
+  session.feed(Input::Message(message(&[(2, yielded(&[1]))])));
+  assert_eq!(drain(&mut session), [Output::Readable { stream: 2 }]);
+  session.feed(Input::Command(Command::End { stream: 2 }));
+  assert_eq!(sent_frames(&mut session), [(2, end())]);
+  session.feed(Input::Message(message(&[(2, end())])));
+  assert_eq!(drain(&mut session), [], "no Readable for a call that is gone");
+  assert_eq!(session.open_calls(), 0);
+  assert_eq!(take(&mut session, 2), Taken::Closed);
+}
+
+#[test]
 fn takes_an_item_and_grants_credit_at_half_the_initial_credit() {
   let mut session = welcomed_for_client_streams_within(65_536, 65_536);
   client_streaming(&mut session, 2);

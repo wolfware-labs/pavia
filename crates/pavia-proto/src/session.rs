@@ -1009,12 +1009,7 @@ impl Session {
           .map_or(Ok(Step::Ignored), |open| open.call.on_frame(sender, frame_type));
         self.calls.settle(stream);
         match (step, frame) {
-          (Ok(Step::Accepted), _) if frame_type == FrameType::Cancel && self.calls.open.contains_key(&stream) => {
-            if let Some(open) = self.calls.open.get_mut(&stream) {
-              open.queue.clear();
-            }
-            self.outputs.push_back(Output::Cancelled { stream });
-          }
+          (Ok(Step::Accepted), _) if frame_type == FrameType::Cancel => self.cancelled(stream),
           (Ok(Step::Accepted), Frame::Result(result)) => {
             let answer = Answer::Result(result);
             self.outputs.push_back(Output::Answered { stream, answer });
@@ -1032,6 +1027,15 @@ impl Session {
           (Err(error), _) => self.fail(&error),
         }
       }
+    }
+  }
+
+  /// Drops what the caller left queued on `stream` and tells the driver, unless the CANCEL also
+  /// completed the call, which is gone then (§6.3).
+  fn cancelled(&mut self, stream: u64) {
+    if let Some(open) = self.calls.open.get_mut(&stream) {
+      open.queue.clear();
+      self.outputs.push_back(Output::Cancelled { stream });
     }
   }
 
@@ -1070,6 +1074,8 @@ impl Session {
 
   /// Counts an ITEM the client sent on `stream` against the credit this side gave, then queues
   /// its data for [`take_item`](Self::take_item) (§6.4). Nothing is queued once the count failed.
+  /// Only the client's ITEMs reach here: a server call is unary, so the shape refuses the
+  /// client's ITEM on it before this runs.
   fn received(&mut self, stream: u64, item: &Item) {
     let length = u64::try_from(item.data.len()).unwrap_or(u64::MAX);
     let counted = self
@@ -1078,8 +1084,7 @@ impl Session {
       .get_mut(&stream)
       .map_or(Ok(()), |open| open.receive.receive(length));
     match counted {
-      Ok(()) if self.peer_role(stream) == Role::Caller => self.queued(stream, |queue| queue.push(&item.data)),
-      Ok(()) => {}
+      Ok(()) => self.queued(stream, |queue| queue.push(&item.data)),
       Err(error) => self.fail(&error),
     }
   }
