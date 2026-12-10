@@ -142,7 +142,11 @@ fn refuses_an_escaped_json_string_past_the_budget_before_it_copies_the_text() {
   let reached = peak() - before;
   println!("escaped string of {} bytes refused at peak {reached}", data.len());
   assert_eq!(refused, Err(DecodeError::OverBudget));
-  assert!(reached < data.len(), "peak {reached} past the {} encoded bytes", data.len());
+  assert!(
+    reached < 2 * escapes,
+    "peak {reached} reaches {}: the unescaped text and a copy of it held at once",
+    2 * escapes
+  );
   assert_eq!(
     decode(
       &data,
