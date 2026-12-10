@@ -1,0 +1,22 @@
+{
+  "$schema": "../codecs.schema.json",
+  "group": "broken",
+  "note": "Deliberately invalid fixture: max_decoded is a receiver's bound, and an encode case runs no receiver. CI checks that schema validation rejects it.",
+  "cases": [
+    {
+      "id": "encode-with-max-decoded",
+      "spec": [
+        "12.3"
+      ],
+      "note": "an encode case that sets max_decoded",
+      "type": "any",
+      "direction": "encode",
+      "max_decoded": 64,
+      "error": {
+        "codec": "json",
+        "reason": "not json"
+      },
+      "value": "h'00'"
+    }
+  ]
+}

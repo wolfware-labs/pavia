@@ -1,0 +1,22 @@
+{
+  "$schema": "../codecs.schema.json",
+  "group": "broken",
+  "note": "Deliberately invalid fixture: a decode refusal under a max_decoded is for going over it. CI checks that schema validation rejects it.",
+  "cases": [
+    {
+      "id": "max-decoded-wrong-reason",
+      "spec": [
+        "12.3"
+      ],
+      "note": "a refusal with max_decoded and another reason",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 31,
+      "error": {
+        "codec": "cbor",
+        "reason": "too deep"
+      },
+      "cbor": "01"
+    }
+  ]
+}

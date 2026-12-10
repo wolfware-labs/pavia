@@ -1,0 +1,19 @@
+{
+  "$schema": "../codecs.schema.json",
+  "group": "broken",
+  "note": "Deliberately invalid fixture: max_decoded is an integer count of protocol units. CI checks that schema validation rejects it.",
+  "cases": [
+    {
+      "id": "max-decoded-not-an-integer",
+      "spec": [
+        "12.3"
+      ],
+      "note": "a decode case whose max_decoded is a string",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": "64",
+      "value": "1",
+      "cbor": "01"
+    }
+  ]
+}

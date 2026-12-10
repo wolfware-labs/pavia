@@ -26,6 +26,7 @@ interface CodecCase {
   readonly json?: string;
   readonly error?: { readonly codec: Codec; readonly reason?: string };
   readonly max_depth?: number;
+  readonly max_decoded?: number;
 }
 
 const ENCODE_KINDS: Readonly<Record<string, string>> = {
@@ -123,8 +124,10 @@ describe("codec vectors", () => {
           return;
         }
         expect(hasBytes && (c.value === undefined) !== (c.error === undefined), "unknown case shape").toBe(true);
-        const limits =
-          c.max_depth === undefined ? DEFAULT_DATA_LIMITS : { ...DEFAULT_DATA_LIMITS, maxDepth: c.max_depth };
+        const limits = {
+          maxDepth: c.max_depth ?? DEFAULT_DATA_LIMITS.maxDepth,
+          maxDecoded: c.max_decoded ?? DEFAULT_DATA_LIMITS.maxDecoded,
+        };
         if (c.error !== undefined) {
           const input = c.error.codec === "cbor" ? hexToBytes(c.cbor as string) : TEXT.encode(c.json as string);
           const codec = c.error.codec;
@@ -147,7 +150,7 @@ describe("codec vectors", () => {
   }
 
   it("covers every case", () => {
-    expect(FILES.reduce((n, f) => n + f.cases.length, 0)).toBe(179);
+    expect(FILES.reduce((n, f) => n + f.cases.length, 0)).toBe(242);
   });
 });
 

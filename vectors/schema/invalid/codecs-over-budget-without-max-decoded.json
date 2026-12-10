@@ -1,0 +1,21 @@
+{
+  "$schema": "../codecs.schema.json",
+  "group": "broken",
+  "note": "Deliberately invalid fixture: the reason over budget names the max_decoded the case sets. CI checks that schema validation rejects it.",
+  "cases": [
+    {
+      "id": "over-budget-without-max-decoded",
+      "spec": [
+        "12.3"
+      ],
+      "note": "a refusal for going over a budget the case does not set",
+      "type": "any",
+      "direction": "decode",
+      "error": {
+        "codec": "cbor",
+        "reason": "over budget"
+      },
+      "cbor": "01"
+    }
+  ]
+}
