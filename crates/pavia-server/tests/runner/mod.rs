@@ -13,8 +13,18 @@
   dead_code,
   reason = "only the binaries that play a client script use it; this module is compiled into each test binary"
 )]
-mod client;
+pub mod client;
 pub mod pattern;
+#[allow(
+  dead_code,
+  reason = "only the binaries that play scripts against session::run use it; this module is compiled into each one"
+)]
+pub mod served;
+#[allow(
+  dead_code,
+  reason = "each test binary uses the builders it needs; this module is compiled into each one"
+)]
+pub mod steps;
 pub mod wire;
 
 use std::collections::{HashSet, VecDeque};

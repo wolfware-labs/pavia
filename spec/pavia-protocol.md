@@ -1,6 +1,6 @@
 # Pavia Wire Protocol Specification
 
-**Version:** 1 (draft 0.15; see the Changelog at the end)
+**Version:** 1 (draft 0.16; see the Changelog at the end)
 **Status:** Working draft. Nothing here is frozen until the 1.0 milestone.
 
 ---
@@ -356,6 +356,7 @@ Each call stream has two halves: **caller → callee** (request half) and **call
 - **Terminal frames:** RESULT, ERROR and callee-side END close the response half. END and CANCEL close the request half. For unary and server-stream calls CALL itself closes the request half, so CALL counts as the request half's terminal frame for the FIN rule below.
 - A call is **complete** when both halves are closed, or when the callee sends RESULT or ERROR before the request half closed. On WebTransport, each side also FINs its QUIC send side after its terminal frame.
 - On a bidirectional call, a callee END sent while the request half is open closes only the response half. The call completes when the caller closes the request half with END or cancels it (CANCEL, or a reset on WebTransport). Only RESULT or ERROR completes a call before the request half closes.
+- A callee that has sent END on a bidirectional call and takes no more of the caller's ITEMs SHOULD discard every ITEM it has not taken, both those queued when it sent END and those that arrive later, and grant their credit back (§6.4), so a caller that is still sending is never stalled.
 - The callee MAY close the response half (RESULT/ERROR) before the request half is closed, e.g. rejecting a client stream early. The request half is then closed implicitly: the callee frees the stream when it sends the terminal frame, the caller MUST stop sending ITEMs, and ITEMs or END already in flight are handled as frames on a closed stream (§6.1). On WebTransport the callee SHOULD send STOP_SENDING and the caller resets its send side.
 - Any frame after a terminal frame in the same half is a PROTOCOL_ERROR while the stream is open, except CANCEL, which the caller MAY send after END until the response half closes (§8.5). Once the call is complete, §6.1 applies.
 - On WebTransport, a QUIC stream reset (RESET_STREAM) by the caller MUST be treated as CANCEL; by the callee, as ERROR with code UNAVAILABLE unless a Pavia terminal frame was already received. A FIN on a half before its terminal frame (at a frame boundary, §5.3) is handled like RESET_STREAM on that half. A reset or FIN that arrives after the call is complete is ignored.
@@ -1277,6 +1278,9 @@ S→C  sid=0  PUBLICATION {9: "room:general", 11: 45, 12: 5}  data: {...}   ← 
 ---
 
 ## Changelog
+
+### draft 0.16
+- A callee that has sent END on a bidirectional call and takes no more of the caller's ITEMs SHOULD discard every ITEM it has not taken, both those queued when it sent END and those that arrive later, and grant their credit back, so a caller that is still sending is never stalled (§6.3, §6.4).
 
 ### draft 0.15
 - A receiver bounds the memory a data section takes once decoded, counting values as it decodes and refusing at the first value that would take the total past its bound, before it allocates for it. The bound is a local setting, not advertised, defaulting to 8 × the receiver's `max_frame`, and never below the cost of one text string of `max_frame` less one byte, 32 + `max_frame` - 1. The cost is the protocol unit of §12.3, 32 per value, map key and tag plus the bytes of each string, which a receiver may exceed for memory its decoder reserves beyond the values; the cost is exactly the unit for scalars, strings, tags, definite-length `cbor` arrays and definite-length `cbor` maps of at most 16 integer, text or byte-string keys (§12.3, §14, §16).

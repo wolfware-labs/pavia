@@ -10,7 +10,10 @@
 //! `streams` (`session/loopback/server_stream`, §8.3), the same with eight 16 KiB items toward a
 //! client whose HELLO sets `window` and `max_frame` to 64 KiB and which grants each item back as
 //! it reads it, so every item past the fourth waits for credit in the driver
-//! (`session/loopback/server_stream_credit`, §6.4), and connecting: the
+//! (`session/loopback/server_stream_credit`, §6.4), a bidirectional call whose handler echoes eight
+//! items before the caller's END (`session/loopback/bidi_echo`) and one whose handler returns at
+//! once, so the session discards the eight items the caller sends behind its END and grants their
+//! credit back (`session/loopback/bidi_end_first`, §6.3, §6.4), and connecting: the
 //! upgrade, HELLO, WELCOME and the session's registration, which is where `session::run` takes
 //! its data limits and the control lane its session ID (§7.1, §7.2, §13.4).
 
@@ -919,6 +922,99 @@ fn session_loopback_client_stream_cancel(c: &mut Criterion) {
   });
 }
 
+/// How many items the bidirectional benchmarks send.
+const BIDI_ITEMS: usize = 8;
+
+/// A current-thread runtime and a client, granted `streams`, of a registry with the bidirectional
+/// methods `bench/echo` (sends back each item it takes, then returns) and `bench/end_first` (returns
+/// at once).
+fn bidi_loopback() -> (Runtime, Client) {
+  let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
+  let mut methods = MethodRegistry::new();
+  let bidirectional = |handler: Handler| {
+    MethodEntry::call(handler)
+      .with_shape(Shape::Bidirectional)
+      .accepts::<u64>()
+      .yields::<u64>()
+  };
+  let echo = Handler::bidi(0, |_, mut yields: Yields, mut accepts: Accepts, _| async move {
+    while let Some(item) = accepts.next().await? {
+      yields.send(item).await?;
+    }
+    Ok(())
+  });
+  methods
+    .register_server_method("bench/echo", bidirectional(echo))
+    .expect("a new name");
+  let end_first = Handler::bidi(0, |_, _: Yields, _: Accepts, _| async { Ok(()) });
+  methods
+    .register_server_method("bench/end_first", bidirectional(end_first))
+    .expect("a new name");
+  let registry = Registry::new();
+  let endpoint = endpoint(Arc::new(methods), registry.clone());
+  let client = runtime.block_on(connect_with(&endpoint, &registry, hello_streams()));
+  (runtime, client)
+}
+
+/// One bidirectional call to `bench/echo`: each item goes out after the echo of the one before, and
+/// END from the caller ends the call after the handler's own END. Returns the echoed items.
+async fn bidi_echo_round(client: &mut Client) -> usize {
+  client.stream += 2;
+  let stream = client.stream;
+  client.send(shaped_call(stream, "bench/echo", 0x03, black_box(&[0x80]))).await;
+  let mut echoed = 0;
+  for _ in 0..BIDI_ITEMS {
+    client.send(frame(stream, ITEM, &[], &[0x01])).await;
+    loop {
+      let (from, frame_type, _, _) = client.read().await;
+      assert_eq!(from, stream, "only this call is open");
+      match frame_type {
+        CREDIT => {}
+        ITEM => break,
+        other => panic!("frame type {other:#x} before the echo"),
+      }
+    }
+    echoed += 1;
+  }
+  client.send(frame(stream, END, &[], &[])).await;
+  let (from, frame_type, _, _) = client.read().await;
+  assert_eq!((from, frame_type), (stream, END), "the handler's END follows the caller's");
+  echoed
+}
+
+fn session_loopback_bidi_echo(c: &mut Criterion) {
+  let (runtime, mut client) = bidi_loopback();
+  let echoed = runtime.block_on(bidi_echo_round(&mut client));
+  assert_eq!(echoed, BIDI_ITEMS, "every item comes back");
+  c.bench_function("session/loopback/bidi_echo", |b| {
+    b.iter(|| runtime.block_on(bidi_echo_round(&mut client)));
+  });
+}
+
+/// One bidirectional call to `bench/end_first`: the handler returns at once, the caller then sends
+/// its items in one message and reads the CREDIT the session grants for them before it ends.
+async fn bidi_end_first_round(client: &mut Client) {
+  client.stream += 2;
+  let stream = client.stream;
+  client
+    .send(shaped_call(stream, "bench/end_first", 0x03, black_box(&[0x80])))
+    .await;
+  let (from, frame_type, _, _) = client.read().await;
+  assert_eq!((from, frame_type), (stream, END), "the handler ends at once");
+  let items = vec![&[0x01][..]; BIDI_ITEMS];
+  client.send(frame_items(stream, &items, false)).await;
+  client.await_credit(stream, BIDI_ITEMS as u64).await;
+  client.send(frame(stream, END, &[], &[])).await;
+}
+
+fn session_loopback_bidi_end_first(c: &mut Criterion) {
+  let (runtime, mut client) = bidi_loopback();
+  runtime.block_on(bidi_end_first_round(&mut client));
+  c.bench_function("session/loopback/bidi_end_first", |b| {
+    b.iter(|| runtime.block_on(bidi_end_first_round(&mut client)));
+  });
+}
+
 fn session_loopback_connect(c: &mut Criterion) {
   let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
   let (methods, _ticks) = declared_methods();
@@ -949,6 +1045,8 @@ criterion_group!(
   session_loopback_client_stream_early,
   session_loopback_client_stream_undecodable,
   session_loopback_client_stream_cancel,
+  session_loopback_bidi_echo,
+  session_loopback_bidi_end_first,
   session_loopback_connect
 );
 criterion_main!(benches);

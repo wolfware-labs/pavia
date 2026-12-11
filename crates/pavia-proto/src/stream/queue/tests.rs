@@ -41,11 +41,12 @@ fn answers_pending_until_something_arrives() {
 #[test]
 fn stores_the_first_empty_item_and_drops_every_later_one() {
   let mut queue = ItemQueue::new(LARGEST_DEFAULT_ITEM as u64);
-  queue.push(&[1]);
-  queue.push(&[2, 2]);
-  queue.push(&[]);
-  queue.push(&[3]);
-  queue.push(&[]);
+  let pushed = [&[1][..], &[2, 2], &[], &[3], &[]].map(|data| queue.push(data));
+  assert_eq!(
+    pushed,
+    [true, true, true, false, false],
+    "the empty item is stored, the rest dropped"
+  );
   assert_eq!(queue.stored(), 2 + 3 + 1);
   assert_eq!(queue.take(), item(&[1]));
   assert_eq!(queue.take(), item(&[2, 2]));
@@ -53,6 +54,21 @@ fn stores_the_first_empty_item_and_drops_every_later_one() {
   assert_eq!(queue.take(), Take::Pending);
   queue.push(&[4]);
   assert_eq!(queue.take(), Take::Pending, "the cut stays after the empty item was taken");
+}
+
+#[test]
+fn counts_the_bytes_the_cut_drops_until_they_are_taken() {
+  let mut queue = ItemQueue::new(LARGEST_DEFAULT_ITEM as u64);
+  queue.push(&[1]);
+  assert_eq!(queue.take_dropped(), 0, "nothing is dropped before the cut");
+  queue.push(&[]);
+  queue.push(&[3, 3, 3]);
+  queue.push(&[]);
+  queue.push(&[4, 4]);
+  assert_eq!(queue.take_dropped(), 5);
+  assert_eq!(queue.take_dropped(), 0, "the count is handed out once");
+  queue.push(&[5]);
+  assert_eq!(queue.take_dropped(), 1);
 }
 
 #[test]

@@ -20,12 +20,32 @@ pub enum Shape {
 
 impl Shape {
   /// The caller streams ITEMs and closes the request half with END.
-  const fn caller_streams(self) -> bool {
+  ///
+  /// ```
+  /// use pavia_proto::stream::Shape;
+  ///
+  /// assert!(!Shape::Unary.caller_streams());
+  /// assert!(!Shape::ServerStream.caller_streams());
+  /// assert!(Shape::ClientStream.caller_streams());
+  /// assert!(Shape::Bidirectional.caller_streams());
+  /// ```
+  #[must_use]
+  pub const fn caller_streams(self) -> bool {
     matches!(self, Self::ClientStream | Self::Bidirectional)
   }
 
   /// The callee streams ITEMs and closes the response half with END instead of RESULT.
-  const fn callee_streams(self) -> bool {
+  ///
+  /// ```
+  /// use pavia_proto::stream::Shape;
+  ///
+  /// assert!(!Shape::Unary.callee_streams());
+  /// assert!(Shape::ServerStream.callee_streams());
+  /// assert!(!Shape::ClientStream.callee_streams());
+  /// assert!(Shape::Bidirectional.callee_streams());
+  /// ```
+  #[must_use]
+  pub const fn callee_streams(self) -> bool {
     matches!(self, Self::ServerStream | Self::Bidirectional)
   }
 }

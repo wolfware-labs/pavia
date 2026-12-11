@@ -1,8 +1,11 @@
 //! Reads a case of a client script (`"runner": "client"`, `vectors/README.md`) as a server script.
 
 use std::collections::HashSet;
+use std::time::Duration;
 
-use pavia_vectors::diag::Diag;
+use pavia_proto::data::Codec;
+use pavia_proto::session::Config as SessionConfig;
+use pavia_vectors::diag::{self, Diag};
 use serde_json::Value as Json;
 
 use super::{FrameSpec, Script, Step, holds_wildcard, parse_send, parse_step, text};
@@ -97,4 +100,61 @@ fn forget_session_id(frame: &mut FrameSpec) {
       }
     }
   }
+}
+
+fn entry(map: &Diag, key: u64) -> Option<&Diag> {
+  let Diag::Map { entries, .. } = map else {
+    return None;
+  };
+  entries
+    .iter()
+    .find(|(name, _)| matches!(name, Diag::Uint(name) if *name == key))
+    .map(|(_, value)| value)
+}
+
+fn number(map: &Diag, key: u64) -> u64 {
+  match entry(map, key) {
+    Some(Diag::Uint(number)) => *number,
+    other => panic!("key {key} of the expected WELCOME is {other:?}, not a number"),
+  }
+}
+
+fn config_of(case: &Json) -> SessionConfig {
+  let welcome = case["steps"]
+    .as_array()
+    .unwrap()
+    .iter()
+    .filter_map(|step| step.get("expect"))
+    .find(|frame| frame["stream"] == 0 && frame["type"] == 2)
+    .and_then(|frame| frame["header"].as_str())
+    .expect("the case expects a WELCOME");
+  let welcome = diag::parse(welcome).unwrap();
+  let limits = entry(&welcome, 21).expect("WELCOME key 21 holds the limits");
+  let mut config = SessionConfig::default();
+  config.codecs = vec![match case["codec"].as_str() {
+    Some("cbor") => Codec::Cbor,
+    Some("json") => Codec::Json,
+    other => panic!("unknown codec {other:?}"),
+  }];
+  config.window = number(limits, 40);
+  config.max_calls = number(limits, 48);
+  config.max_frame = number(limits, 49);
+  config.heartbeat = Duration::from_millis(number(&welcome, 22));
+  config.idle_timeout = Duration::from_millis(number(&welcome, 23));
+  config
+}
+
+pub fn shared_case(id: &str) -> (Script, SessionConfig) {
+  let path = pavia_vectors::files("scripts")
+    .into_iter()
+    .find(|path| path.ends_with("client.json"))
+    .expect("vectors/scripts/client.json");
+  let doc = pavia_vectors::load(&path);
+  let case = doc["cases"]
+    .as_array()
+    .unwrap()
+    .iter()
+    .find(|case| case["id"] == id)
+    .unwrap_or_else(|| panic!("{id} is not in {}", path.display()));
+  (Script::from_client_case(case).unwrap(), config_of(case))
 }

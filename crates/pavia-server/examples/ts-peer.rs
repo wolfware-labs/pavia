@@ -8,7 +8,11 @@
 //! Nothing orders the notification against the server call on the wire. `peer/count(to: u64)` is a
 //! server stream: it yields the numbers from 1 to `to` as `u64` items, then ends (§8.3).
 //! `peer/upload() -> u64` is a client stream: it takes the caller's `bytes` items until the caller
-//! ends them and answers with how many it took (§8.4).
+//! ends them and answers with how many it took (§8.4). `peer/echo` is a bidirectional stream: it sends
+//! back each `bytes` item it takes, and ends when the caller does (§8.3). Its registry entry differs on
+//! purpose from the `u64` `peer/echo` of `tests/bidi_stream.rs`: the handler bodies are the same untyped
+//! echo, and each registry declares the items its own suite sends, which here are the byte strings of
+//! `clients/typescript/packages/client/test/integration.test.ts`.
 //!
 //! It listens on `PAVIA_ADDR` (default `127.0.0.1:0`) and prints `listening ws://<addr>/rt`
 //! once it accepts connections. `PAVIA_IDLE_MS` replaces the 600 ms idle timeout, for runs on a
@@ -86,6 +90,13 @@ async fn upload(_: HandlerContext, mut accepts: Accepts, _: Vec<Value>) -> Resul
   Ok(Value::Unsigned(taken))
 }
 
+async fn echo(_: HandlerContext, mut yields: Yields, mut accepts: Accepts, _: Vec<Value>) -> Result<(), HandlerError> {
+  while let Some(item) = accepts.next().await? {
+    yields.send(item).await?;
+  }
+  Ok(())
+}
+
 fn methods() -> anyhow::Result<MethodRegistry<Handler>> {
   let mut methods = MethodRegistry::new();
   methods.register_server_method(
@@ -107,6 +118,13 @@ fn methods() -> anyhow::Result<MethodRegistry<Handler>> {
       .with_shape(Shape::ClientStream)
       .accepts::<Bytes>()
       .returns::<u64>(),
+  )?;
+  methods.register_server_method(
+    "peer/echo",
+    MethodEntry::call(Handler::bidi(0, echo))
+      .with_shape(Shape::Bidirectional)
+      .accepts::<Bytes>()
+      .yields::<Bytes>(),
   )?;
   methods.register_client_method(
     "peer/confirm",

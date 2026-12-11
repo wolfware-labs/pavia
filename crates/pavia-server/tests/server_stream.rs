@@ -12,11 +12,9 @@ use pavia_proto::error::ErrorStatus;
 use pavia_proto::registry::StatusCode;
 use pavia_proto::session::{Config as SessionConfig, ItemRefused};
 use pavia_proto::stream::Shape;
-use pavia_server::auth::{AllowAll, Permissive};
 use pavia_server::methods::{Handler, HandlerError, ItemError, MethodEntry, MethodRegistry, StatusError, Yields};
-use pavia_server::session;
-use pavia_server::sessions::Registry;
-use pavia_server::websocket::{Config, Endpoint, Transport};
+use runner::served::{self, releases};
+use runner::steps::{self, WINDOW_64_KIB, expect_end, expect_error, expect_item, nothing_more, send_call, send_credit};
 use runner::{Script, Verdict};
 use serde_json::json;
 use tokio::sync::Notify;
@@ -27,7 +25,6 @@ const THIRTY_TWO_KIB: usize = 32_765;
 const LARGEST_FRAMABLE: usize = 131_066;
 const ABOVE_MAX_FRAME: usize = 131_067;
 const ONE_KIB: usize = 1_021;
-const WINDOW_64_KIB: &str = ", 21: {40: 65536, 49: 65536}";
 
 fn feed<F, Fut>(run: F) -> MethodEntry<Handler>
 where
@@ -183,13 +180,7 @@ fn methods() -> Arc<MethodRegistry<Handler>> {
     ("feed/settles", settles_for_less(release, Arc::clone(&abandoned))),
     ("feed/retries", retries(Arc::clone(&abandoned))),
     ("feed/abandoned", waits_for(abandoned)),
-    (
-      "feed/release",
-      MethodEntry::call(Handler::new(0, move |_| {
-        releasing.notify_one();
-        async { Value::Null }
-      })),
-    ),
+    ("feed/release", MethodEntry::call(releases(releasing))),
     (
       "feed/upload",
       MethodEntry::call(Handler::new(0, |_| async { Value::Null }))
@@ -207,54 +198,20 @@ fn run(codec: &str, max_calls: u64, steps: Vec<serde_json::Value>) -> Verdict {
   let mut config = SessionConfig::default();
   config.codecs = vec![Codec::Cbor, Codec::Json];
   config.max_calls = max_calls;
-  let config = config.validate().unwrap();
-  let methods = methods();
-  let endpoint = Endpoint::new(Config::new("/rt", &config), move |transport: Transport| {
-    let methods = Arc::clone(&methods);
-    async move {
-      session::run(transport, &Registry::new(), &methods, &Permissive, &Arc::new(AllowAll)).await;
-    }
-  });
   let script = Script::parse(&json!({
     "id": format!("server-stream-{codec}"), "spec": ["8.3"], "note": "", "binding": "ws", "codec": codec,
     "steps": steps,
   }))
   .unwrap();
-  runner::run_in_both_modes(&script, endpoint).unwrap()
-}
-
-fn handshake(codec: &str, limits: &str) -> Vec<serde_json::Value> {
-  let header = format!("{{14: [1], 16: [\"{codec}\"], 18: [\"calls\", \"streams\"]{limits}}}");
-  vec![
-    json!({"send": {"stream": 0, "type": 1, "header": header, "data": null}}),
-    json!({"expect": {"stream": 0, "type": 2, "header": "{...}", "data": null}}),
-  ]
+  served::play(&script, config, methods()).unwrap()
 }
 
 fn call(stream: u64, method: &str, codec: &str) -> serde_json::Value {
-  shaped_call(stream, method, 1, codec)
-}
-
-fn shaped_call(stream: u64, method: &str, shape: u64, codec: &str) -> serde_json::Value {
-  json!({"send": {
-    "stream": stream, "type": 16, "header": format!("{{2: \"{method}\", 5: {shape}}}"), "data": "[]", "codec": codec,
-  }})
-}
-
-fn item(stream: u64, data: &str, codec: &str) -> serde_json::Value {
-  json!({"expect": {"stream": stream, "type": 17, "header": null, "data": data, "codec": codec}})
-}
-
-fn end(stream: u64) -> serde_json::Value {
-  json!({"expect": {"stream": stream, "type": 18, "header": null, "data": null}})
+  send_call(stream, method, "[]", 1, codec)
 }
 
 fn null_result(stream: u64) -> serde_json::Value {
   json!({"expect": {"stream": stream, "type": 19, "header": null, "data": "null"}})
-}
-
-fn error(stream: u64, header: &str) -> serde_json::Value {
-  json!({"expect": {"stream": stream, "type": 20, "header": header, "data": null}})
 }
 
 fn blob_item(stream: u64, marker: u8, length: usize) -> serde_json::Value {
@@ -267,32 +224,18 @@ fn blob_item(stream: u64, marker: u8, length: usize) -> serde_json::Value {
   json!({"expect": {"stream": stream, "type": 17, "header": null, "data": null, "data_hex": data_hex}})
 }
 
-fn credit(stream: u64, credit: u64) -> serde_json::Value {
-  json!({"send": {"stream": stream, "type": 22, "header": format!("{{25: {credit}}}"), "data": null}})
-}
-
-fn nothing_more() -> serde_json::Value {
-  json!({"expect_nothing_within": {"ms": 200}})
-}
-
-fn script(codec: &str, limits: &str, steps: impl IntoIterator<Item = serde_json::Value>) -> Vec<serde_json::Value> {
-  let mut all = handshake(codec, limits);
-  all.extend(steps);
-  all
-}
-
 #[test]
 fn sends_each_item_then_end() {
   for codec in ["cbor", "json"] {
-    let steps = script(
+    let steps = steps::script(
       codec,
       "",
       [
         call(2, "feed/three", codec),
-        item(2, "1", codec),
-        item(2, "2", codec),
-        item(2, "3", codec),
-        end(2),
+        expect_item(2, "1", codec),
+        expect_item(2, "2", codec),
+        expect_item(2, "3", codec),
+        expect_end(2),
         nothing_more(),
       ],
     );
@@ -303,14 +246,14 @@ fn sends_each_item_then_end() {
 #[test]
 fn ends_with_the_handler_error_after_the_items_it_sent() {
   for codec in ["cbor", "json"] {
-    let steps = script(
+    let steps = steps::script(
       codec,
       "",
       [
         call(2, "feed/fails", codec),
-        item(2, "1", codec),
-        item(2, "2", codec),
-        error(2, "{6: 5, 7: \"no such feed\"}"),
+        expect_item(2, "1", codec),
+        expect_item(2, "2", codec),
+        expect_error(2, "{6: 5, 7: \"no such feed\"}"),
         nothing_more(),
       ],
     );
@@ -321,7 +264,7 @@ fn ends_with_the_handler_error_after_the_items_it_sent() {
 #[test]
 fn ends_an_empty_stream_with_end_alone() {
   for codec in ["cbor", "json"] {
-    let steps = script(codec, "", [call(2, "feed/empty", codec), end(2), nothing_more()]);
+    let steps = steps::script(codec, "", [call(2, "feed/empty", codec), expect_end(2), nothing_more()]);
     assert_eq!(run(codec, 100, steps), Verdict::Passed, "{codec}");
   }
 }
@@ -329,17 +272,17 @@ fn ends_an_empty_stream_with_end_alone() {
 #[test]
 fn frees_the_call_slot_at_end() {
   for codec in ["cbor", "json"] {
-    let steps = script(
+    let steps = steps::script(
       codec,
       "",
       [
         call(2, "feed/empty", codec),
-        end(2),
+        expect_end(2),
         call(4, "feed/three", codec),
-        item(4, "1", codec),
-        item(4, "2", codec),
-        item(4, "3", codec),
-        end(4),
+        expect_item(4, "1", codec),
+        expect_item(4, "2", codec),
+        expect_item(4, "3", codec),
+        expect_end(4),
         nothing_more(),
       ],
     );
@@ -350,13 +293,13 @@ fn frees_the_call_slot_at_end() {
 #[test]
 fn sends_nothing_for_an_item_that_does_not_encode_and_goes_on() {
   for codec in ["cbor", "json"] {
-    let steps = script(
+    let steps = steps::script(
       codec,
       "",
       [
         call(2, "feed/deep", codec),
-        item(2, "\"after\"", codec),
-        end(2),
+        expect_item(2, "\"after\"", codec),
+        expect_end(2),
         nothing_more(),
       ],
     );
@@ -367,13 +310,13 @@ fn sends_nothing_for_an_item_that_does_not_encode_and_goes_on() {
 #[test]
 fn sends_nothing_for_an_item_above_the_client_max_frame_and_goes_on() {
   for codec in ["cbor", "json"] {
-    let steps = script(
+    let steps = steps::script(
       codec,
       ", 21: {49: 65536}",
       [
         call(2, "feed/large", codec),
-        item(2, "\"small\"", codec),
-        end(2),
+        expect_item(2, "\"small\"", codec),
+        expect_end(2),
         nothing_more(),
       ],
     );
@@ -384,14 +327,14 @@ fn sends_nothing_for_an_item_above_the_client_max_frame_and_goes_on() {
 #[test]
 fn answers_a_cancel_after_the_first_item_with_cancelled_and_nothing_after() {
   for codec in ["cbor", "json"] {
-    let steps = script(
+    let steps = steps::script(
       codec,
       "",
       [
         call(2, "feed/forever", codec),
-        item(2, "1", codec),
+        expect_item(2, "1", codec),
         json!({"send": {"stream": 2, "type": 21, "header": null, "data": null}}),
-        error(2, "{6: 1, 7: \"cancelled\"}"),
+        expect_error(2, "{6: 1, 7: \"cancelled\"}"),
         nothing_more(),
       ],
     );
@@ -402,18 +345,18 @@ fn answers_a_cancel_after_the_first_item_with_cancelled_and_nothing_after() {
 #[test]
 fn answers_a_client_stream_call_unimplemented_ignores_its_items_and_serves_the_next_call() {
   for codec in ["cbor", "json"] {
-    let steps = script(
+    let steps = steps::script(
       codec,
       "",
       [
-        shaped_call(2, "feed/upload", 2, codec),
-        error(2, "{6: 12, 7: \"the handler does not serve client_stream calls\", 45: true}"),
+        send_call(2, "feed/upload", "[]", 2, codec),
+        expect_error(2, "{6: 12, 7: \"the handler does not serve client_stream calls\", 45: true}"),
         json!({"send": {"stream": 2, "type": 17, "header": null, "data": "1", "codec": codec}}),
         call(4, "feed/three", codec),
-        item(4, "1", codec),
-        item(4, "2", codec),
-        item(4, "3", codec),
-        end(4),
+        expect_item(4, "1", codec),
+        expect_item(4, "2", codec),
+        expect_item(4, "3", codec),
+        expect_end(4),
         nothing_more(),
       ],
     );
@@ -427,11 +370,11 @@ fn waits_for_credit_after_the_initial_window_and_sends_one_item_per_grant() {
   steps.extend((0..4).map(|marker| blob_item(2, marker, SIXTEEN_KIB)));
   steps.extend([
     nothing_more(),
-    credit(2, 16_384),
+    send_credit(2, 16_384),
     blob_item(2, 4, SIXTEEN_KIB),
     nothing_more(),
   ]);
-  assert_eq!(run("cbor", 100, script("cbor", WINDOW_64_KIB, steps)), Verdict::Passed);
+  assert_eq!(run("cbor", 100, steps::script("cbor", WINDOW_64_KIB, steps)), Verdict::Passed);
 }
 
 #[test]
@@ -440,16 +383,16 @@ fn sends_the_largest_framable_item_once_credit_covers_it_and_spends_none_on_one_
     call(2, "feed/edges", "cbor"),
     blob_item(2, 0, SIXTEEN_KIB),
     nothing_more(),
-    credit(2, 16_384),
+    send_credit(2, 16_384),
     blob_item(2, 1, LARGEST_FRAMABLE),
     nothing_more(),
-    credit(2, 1_024),
+    send_credit(2, 1_024),
     blob_item(2, 1, ONE_KIB),
-    end(2),
+    expect_end(2),
     nothing_more(),
   ];
   assert_eq!(
-    run("cbor", 100, script("cbor", ", 21: {40: 65536, 49: 131072}", steps)),
+    run("cbor", 100, steps::script("cbor", ", 21: {40: 65536, 49: 131072}", steps)),
     Verdict::Passed
   );
 }
@@ -460,10 +403,10 @@ fn answers_a_cancel_while_an_item_waits_for_credit_with_cancelled_and_nothing_af
   steps.extend((0..4).map(|marker| blob_item(2, marker, SIXTEEN_KIB)));
   steps.extend([
     json!({"send": {"stream": 2, "type": 21, "header": null, "data": null}}),
-    error(2, "{6: 1, 7: \"cancelled\"}"),
+    expect_error(2, "{6: 1, 7: \"cancelled\"}"),
     nothing_more(),
   ]);
-  assert_eq!(run("cbor", 100, script("cbor", WINDOW_64_KIB, steps)), Verdict::Passed);
+  assert_eq!(run("cbor", 100, steps::script("cbor", WINDOW_64_KIB, steps)), Verdict::Passed);
 }
 
 #[test]
@@ -471,16 +414,16 @@ fn drops_an_item_whose_send_was_dropped_while_it_waited_for_credit() {
   let mut steps = vec![call(2, "feed/impatient", "cbor")];
   steps.extend((0..4).map(|marker| blob_item(2, marker, SIXTEEN_KIB)));
   steps.extend([
-    shaped_call(4, "feed/abandoned", 0, "cbor"),
+    send_call(4, "feed/abandoned", "[]", 0, "cbor"),
     null_result(4),
-    credit(2, 16_384),
+    send_credit(2, 16_384),
     nothing_more(),
-    shaped_call(6, "feed/release", 0, "cbor"),
+    send_call(6, "feed/release", "[]", 0, "cbor"),
     null_result(6),
-    end(2),
+    expect_end(2),
     nothing_more(),
   ]);
-  assert_eq!(run("cbor", 100, script("cbor", WINDOW_64_KIB, steps)), Verdict::Passed);
+  assert_eq!(run("cbor", 100, steps::script("cbor", WINDOW_64_KIB, steps)), Verdict::Passed);
 }
 
 #[test]
@@ -489,16 +432,16 @@ fn never_sends_an_abandoned_item_after_a_smaller_one_that_fit_the_credit_left() 
   steps.extend((0..3).map(|marker| blob_item(2, marker, SIXTEEN_KIB)));
   steps.extend([
     blob_item(2, 4, ONE_KIB),
-    shaped_call(4, "feed/abandoned", 0, "cbor"),
+    send_call(4, "feed/abandoned", "[]", 0, "cbor"),
     null_result(4),
-    credit(2, 17_408),
+    send_credit(2, 17_408),
     nothing_more(),
-    shaped_call(6, "feed/release", 0, "cbor"),
+    send_call(6, "feed/release", "[]", 0, "cbor"),
     null_result(6),
-    end(2),
+    expect_end(2),
     nothing_more(),
   ]);
-  assert_eq!(run("cbor", 100, script("cbor", WINDOW_64_KIB, steps)), Verdict::Passed);
+  assert_eq!(run("cbor", 100, steps::script("cbor", WINDOW_64_KIB, steps)), Verdict::Passed);
 }
 
 #[test]
@@ -506,14 +449,14 @@ fn sends_the_newer_item_of_a_handler_that_sent_again_while_its_first_waited_for_
   let mut steps = vec![call(2, "feed/retries", "cbor")];
   steps.extend((0..4).map(|marker| blob_item(2, marker, SIXTEEN_KIB)));
   steps.extend([
-    shaped_call(4, "feed/abandoned", 0, "cbor"),
+    send_call(4, "feed/abandoned", "[]", 0, "cbor"),
     null_result(4),
-    credit(2, 16_384),
+    send_credit(2, 16_384),
     blob_item(2, 5, SIXTEEN_KIB),
-    end(2),
+    expect_end(2),
     nothing_more(),
   ]);
-  assert_eq!(run("cbor", 100, script("cbor", WINDOW_64_KIB, steps)), Verdict::Passed);
+  assert_eq!(run("cbor", 100, steps::script("cbor", WINDOW_64_KIB, steps)), Verdict::Passed);
 }
 
 #[test]
@@ -523,27 +466,27 @@ fn serves_other_streams_while_one_waits_for_credit() {
   steps.extend([
     nothing_more(),
     call(4, "feed/three", "cbor"),
-    item(4, "1", "cbor"),
-    item(4, "2", "cbor"),
-    item(4, "3", "cbor"),
-    end(4),
+    expect_item(4, "1", "cbor"),
+    expect_item(4, "2", "cbor"),
+    expect_item(4, "3", "cbor"),
+    expect_end(4),
     nothing_more(),
-    credit(2, 16_384),
+    send_credit(2, 16_384),
     blob_item(2, 4, SIXTEEN_KIB),
     nothing_more(),
   ]);
-  assert_eq!(run("cbor", 100, script("cbor", WINDOW_64_KIB, steps)), Verdict::Passed);
+  assert_eq!(run("cbor", 100, steps::script("cbor", WINDOW_64_KIB, steps)), Verdict::Passed);
 }
 
 #[test]
 fn accepts_credit_up_to_the_window_cap_and_closes_with_protocol_error_past_it() {
   let steps = [
     call(2, "feed/forever", "cbor"),
-    item(2, "1", "cbor"),
-    credit(2, 2_146_435_073),
+    expect_item(2, "1", "cbor"),
+    send_credit(2, 2_146_435_073),
     nothing_more(),
-    credit(2, 1),
+    send_credit(2, 1),
     json!({"expect_close": {"code": "PROTOCOL_ERROR", "within_ms": 1000}}),
   ];
-  assert_eq!(run("cbor", 100, script("cbor", "", steps)), Verdict::Passed);
+  assert_eq!(run("cbor", 100, steps::script("cbor", "", steps)), Verdict::Passed);
 }

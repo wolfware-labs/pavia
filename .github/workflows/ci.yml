@@ -203,7 +203,7 @@ jobs:
           PAVIA_TS_PEER_URL="$url" pnpm -C clients/typescript/packages/client exec vitest run test/integration.test.ts \
             --reporter=default --reporter=json --outputFile="$report" || { cat "$log"; exit 1; }
           passed=$(node -p 'require(process.argv[1]).numPassedTests' "$report")
-          if [ "$passed" != 5 ]; then echo "expected 5 passed tests, got $passed"; exit 1; fi
+          if [ "$passed" != 6 ]; then echo "expected 6 passed tests, got $passed"; exit 1; fi
           kill "$peer" || { cat "$log"; exit 1; }
 
   ts-e2e:

@@ -16,7 +16,7 @@ use pavia_proto::data::{Codec, DataLimits, EncodeError, Value as Arg};
 use pavia_proto::error::ErrorStatus;
 use pavia_proto::frame::{Auth, Call, Meta, MetaName, MetaValue};
 use pavia_proto::registry::{CloseCode, StatusCode};
-use pavia_proto::session::{Command, Config as SessionConfig, Ending, Input, ItemRefused, Session};
+use pavia_proto::session::{Command, Config as SessionConfig, Ending, Input, ItemRefused, Output, Session};
 use pavia_proto::session_id::SessionId;
 use pavia_proto::stream::{Shape, Side};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf};
@@ -2316,7 +2316,7 @@ async fn cancelled_after_it_finished(outcome: Result<Finished, Failed>) -> Comma
   eventually(|| task.is_finished(), "the handler to finish").await;
   calls.cancel(2);
   let joined = calls.running.join_next_with_id().await.unwrap();
-  let Input::Command(command) = calls.answered(joined, Codec::Cbor) else {
+  let Input::Command(command) = calls.answered(joined, &mut unestablished(), Codec::Cbor) else {
     panic!("expected a command");
   };
   assert!(calls.streams.is_empty() && calls.tasks.is_empty());
@@ -2375,7 +2375,7 @@ async fn stopped_after_it_finished(outcome: Result<Finished, Failed>, stops: &[S
     }
   }
   let joined = calls.running.join_next_with_id().await.unwrap();
-  let Input::Command(command) = calls.answered(joined, Codec::Cbor) else {
+  let Input::Command(command) = calls.answered(joined, &mut unestablished(), Codec::Cbor) else {
     panic!("expected a command");
   };
   command
@@ -2452,7 +2452,7 @@ where
     }
   }
   let joined = calls.running.join_next_with_id().await.unwrap();
-  let Input::Command(command) = calls.answered(joined, Codec::Cbor) else {
+  let Input::Command(command) = calls.answered(joined, &mut unestablished(), Codec::Cbor) else {
     panic!("expected a command");
   };
   Settled {
@@ -2532,7 +2532,15 @@ async fn removes_the_slot_of_a_call_once_it_is_answered() {
   }
 }
 
+fn unestablished() -> Session {
+  Session::server(&SessionConfig::default().validate().unwrap(), std::time::Instant::now())
+}
+
 fn session_with_upload(frames: Vec<Vec<u8>>) -> Session {
+  session_with_call(2, "chat/upload", frames)
+}
+
+fn session_with_call(shape: u8, method: &str, frames: Vec<Vec<u8>>) -> Session {
   let now = std::time::Instant::now();
   let mut session = Session::server(&SessionConfig::default().validate().unwrap(), now);
   session.handle_input(Input::Message(Bytes::from(hello_with_streams())), now);
@@ -2544,7 +2552,7 @@ fn session_with_upload(frames: Vec<Vec<u8>>) -> Session {
     now,
   );
   while session.poll_output().is_some() {}
-  for frame in std::iter::once(call_frame_shaped(2, "chat/upload", 2, &[0x80])).chain(frames) {
+  for frame in std::iter::once(call_frame_shaped(2, method, shape, &[0x80])).chain(frames) {
     session.handle_input(Input::Message(Bytes::from(frame)), now);
   }
   while session.poll_output().is_some() {}
@@ -2561,6 +2569,33 @@ fn slot_on(calls: &mut Calls<'_, AllowAll>, stream: u64) -> mpsc::Receiver<Deliv
     },
   );
   delivered
+}
+
+#[tokio::test]
+async fn drains_a_bidi_call_at_its_end_before_answering() {
+  let methods = MethodRegistry::new();
+  let mut calls = bare_calls(&methods);
+  let mut session = session_with_call(
+    3,
+    "chat/echo",
+    vec![method_frame(2, 0x11, &[], &[0x01]), method_frame(2, 0x11, &[], &[0x02])],
+  );
+  running_feed(&mut calls, 2, Ok(Finished::End));
+  let joined = calls.running.join_next_with_id().await.unwrap();
+  let answer = calls.answered(joined, &mut session, Codec::Cbor);
+  assert!(matches!(answer, Input::Command(Command::End { stream: 2 })));
+  let credit = vec![2, 0x16, 0, 5, 4, 0xa1, 0x18, 0x19, 2];
+  let mut sent = Vec::new();
+  while let Some(output) = session.poll_output() {
+    if let Output::Transmit(message) = output {
+      sent.push(message.to_vec());
+    }
+  }
+  assert_eq!(sent, [credit], "one CREDIT for both items");
+  assert_eq!(
+    session.take_item(2, std::time::Instant::now()),
+    pavia_proto::session::Taken::Pending
+  );
 }
 
 #[test]
@@ -4089,7 +4124,7 @@ async fn forgets_an_item_waiting_for_credit_once_its_handler_has_joined() {
   running_feed(&mut calls, 2, Ok(Finished::End));
   let answer = parked_on(&mut calls, 2);
   let joined = calls.running.join_next_with_id().await.unwrap();
-  let _ = calls.answered(joined, Codec::Cbor);
+  let _ = calls.answered(joined, &mut unestablished(), Codec::Cbor);
   assert!(!calls.parked.contains_key(&2));
   assert!(answer.await.is_err(), "the parked reply is dropped unanswered");
 }
