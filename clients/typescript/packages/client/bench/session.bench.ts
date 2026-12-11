@@ -70,8 +70,8 @@
  * each sample, outside the timed function; the others reuse one session that every sample returns
  * to its starting state, or build one inside the sample. Each bench checks after its run, through
  * `ClientSession.openCalls`, how many calls the session of its last sample holds, so a count that
- * grows with the number of samples fails the run. `pnpm run bench:check` runs every bench three
- * times without warmup and does not measure: it exists for those checks, and CI runs it.
+ * grows with the number of samples fails the run. `pnpm run bench:check` takes three samples of
+ * every bench without warmup and does not measure: it exists for those checks, and CI runs it.
  */
 import { test } from "vitest";
 import { ClientSession, EncodeError, type Frame, type SessionOptions, type StreamHandle } from "../src/index.js";
@@ -213,12 +213,13 @@ const RESULT: Frame = { type: "RESULT", data: new Uint8Array([0x80]) };
 const SERVER_CALLS = concat(Array.from({ length: OPENED }, (_, index) => message(CALL, 2 * index + 1)));
 
 test("session/send/classes", async ({ bench }) => {
-  let serving = established();
+  const serve = (): ClientSession => established({ caps: ["server-calls"] }, SERVER_CALLS_WELCOME);
+  let serving = serve();
   await bench(
     "session/send/classes",
     {
       beforeEach: () => {
-        serving = established({ caps: ["server-calls"] }, SERVER_CALLS_WELCOME);
+        serving = serve();
       },
     },
     () => {
