@@ -694,7 +694,7 @@ export class ClientSession {
    * CALL, whose shape says whether a request half follows, and stays open until the frames sent
    * and received on it complete it (spec 6.1, 6.3).
    */
-  private readonly openCalls = new Map<number, Halves>();
+  private readonly calls = new Map<number, Halves>();
   /**
    * The lane of each client stream opened with LANE_OPEN, on which the server sends nothing. With
    * {@link queuedLanes}, at most {@link MAX_LANE} entries: lanes count per direction, and
@@ -861,6 +861,16 @@ export class ClientSession {
   }
 
   /**
+   * How many call streams are open now, client and server: a client call counts once its CALL has
+   * left {@link pollOutput}, a server call from its CALL's arrival, and each stops counting when
+   * the frames sent and received on it complete it (spec 6.1, 6.3). An ended session keeps the
+   * count it ended with.
+   */
+  get openCalls(): number {
+    return this.calls.size;
+  }
+
+  /**
    * Starts a client stream with `frame`, CALL or LANE_OPEN (spec 6.1), at `now`, and returns its
    * handle. The frame waits in its class of spec 6.6 like any other, and the stream takes the next
    * even ID, from 2, never reused on this transport, only when the frame leaves {@link pollOutput}.
@@ -929,7 +939,7 @@ export class ClientSession {
     }
     if (frame.type === "DGRAM_BIND") this.bind(frame.key);
     if (frame.type === "DATAGRAM") this.fitDatagram(frame);
-    const call = own === undefined ? this.openCalls.get(stream as number) : own.call;
+    const call = own === undefined ? this.calls.get(stream as number) : own.call;
     if (call !== undefined && frame.type !== "EXTENSION") {
       const step = sentOn(call, frame.type);
       if (step === "refused") {
@@ -938,7 +948,7 @@ export class ClientSession {
       if (step === "ignored") return;
       if (frame.type === "CREDIT") granted(call, frame.credit);
       if (frame.type === "ITEM") spend(call, raw.data.length);
-      if (complete(call) && typeof target === "number") this.openCalls.delete(target);
+      if (complete(call) && typeof target === "number") this.calls.delete(target);
     }
     if (typeof target === "number") this.enqueue(target, raw, frame.type);
     else target.push({ raw, type: frame.type });
@@ -1005,7 +1015,7 @@ export class ClientSession {
     if (this.state.kind !== "established") return undefined;
     let call: Halves | undefined;
     if (typeof stream === "number") {
-      call = stream % 2 === 1 ? this.openCalls.get(stream) : undefined;
+      call = stream % 2 === 1 ? this.calls.get(stream) : undefined;
     } else if (this.owns(stream) && stream.phase.kind !== "withdrawn") {
       call = stream.call;
     }
@@ -1107,7 +1117,7 @@ export class ClientSession {
     if (kind === "new") return this.serverOpened(stream, frame);
     if (kind === "closed") return isOpening(frame) ? undefined : "closed";
     if (kind === undefined || !receivable(frame, kind)) return undefined;
-    const call = this.openCalls.get(stream);
+    const call = this.calls.get(stream);
     if (call === undefined) return kind;
     switch (onFrame(call, frame.type, call.local === "caller" ? "callee" : "caller")) {
       case "refused":
@@ -1116,7 +1126,7 @@ export class ClientSession {
         if (frame.type === "ITEM" && !received(call, frame.data.length)) return undefined;
         if (frame.type === "CREDIT" && !credited(call, frame.credit)) return undefined;
         if (call.local === "caller" && (frame.type === "RESULT" || frame.type === "ERROR")) this.drop(stream);
-        if (complete(call)) this.openCalls.delete(stream);
+        if (complete(call)) this.calls.delete(stream);
         return kind;
       default:
         return "closed";
@@ -1133,7 +1143,7 @@ export class ClientSession {
     const own = stream % 2 === 0;
     if (stream > (own ? this.lastOpened : this.lastServerOpened)) return own ? undefined : "new";
     if ((own ? this.clientLanes : this.serverLanes).has(stream)) return own ? "client_lane" : "server_lane";
-    if (!this.openCalls.has(stream)) return "closed";
+    if (!this.calls.has(stream)) return "closed";
     return own ? "client_call" : "server_call";
   }
 
@@ -1145,7 +1155,7 @@ export class ClientSession {
   private serverOpened(stream: number, frame: Frame): StreamKind | undefined {
     if (frame.type === "CALL") {
       this.lastServerOpened = stream;
-      this.openCalls.set(stream, opened(frame.shape, "callee", this.startingCredit, this.peerCredit()));
+      this.calls.set(stream, opened(frame.shape, "callee", this.startingCredit, this.peerCredit()));
       return "server_call";
     }
     if (frame.type !== "LANE_OPEN" || !laneFree(frame.lane, this.serverLanes.values())) return undefined;
@@ -1251,7 +1261,7 @@ export class ClientSession {
    */
   private sendsOn(stream: number): Sends {
     if (stream === CONTROL_STREAM) return ON_CONTROL;
-    return this.openCalls.has(stream) ? AS_CALLEE : ON_SERVER_LANE;
+    return this.calls.has(stream) ? AS_CALLEE : ON_SERVER_LANE;
   }
 
   /** Whether `stream` is a handle {@link open} of this session returned. */
@@ -1272,7 +1282,7 @@ export class ClientSession {
     if (lane !== undefined) {
       this.queuedLanes.delete(stream);
       this.clientLanes.set(id, lane);
-    } else if (stream.call !== undefined) this.openCalls.set(id, stream.call);
+    } else if (stream.call !== undefined) this.calls.set(id, stream.call);
     for (const { raw, type } of held) this.enqueue(id, raw, type);
     return id;
   }
