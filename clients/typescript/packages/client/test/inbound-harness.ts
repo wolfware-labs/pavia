@@ -28,6 +28,7 @@ export function harness(
   const sent: Sent[] = [];
   const warnings: string[] = [];
   const discards: { readonly stream: number; readonly sentBefore: number }[] = [];
+  const forgotten: number[] = [];
   const state = {
     clock: 0,
     ended: false,
@@ -47,6 +48,9 @@ export function harness(
       sent.push({ stream, frame });
     },
     sendWindow: () => state.window,
+    forget: (stream) => {
+      forgotten.push(stream);
+    },
     discard: (stream) => {
       discards.push({ stream, sentBefore: sent.length });
     },
@@ -62,7 +66,7 @@ export function harness(
     maxPendingNotifyBytes: 4 << 20,
     ...extra,
   };
-  return { inbound: new Inbound(host, options), sent, warnings, discards, state };
+  return { inbound: new Inbound(host, options), sent, warnings, discards, forgotten, state };
 }
 
 export function call(

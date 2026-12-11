@@ -524,3 +524,41 @@ test("session/send/discard", async ({ bench }) => {
     throw new Error(`a frame other than an ERROR left, bulk ${bulk}, ${rest.length} frames left after`);
   }
 });
+
+const BIDI_CALL: Frame = { ...CALL, shape: 3n } as Frame;
+
+test("session/receive/forgotten", async ({ bench }) => {
+  const forgotten = (): ClientSession => {
+    const serving = new ClientSession({ caps: ["server-calls", "streams"] }, 0);
+    serving.handleInput({ kind: "open" }, 0);
+    serving.handleInput({ kind: "message", data: STREAMS_SERVER_CALLS_WELCOME }, 0);
+    while (serving.pollOutput() !== undefined);
+    const calls = Array.from({ length: OPENED }, (_, index) => message(BIDI_CALL, 1 + 2 * index));
+    serving.handleInput({ kind: "message", data: concat(calls) }, 1);
+    for (let index = 0; index < OPENED; index++) {
+      const stream = 1 + 2 * index;
+      serving.send(stream, { type: "END" }, 1);
+      serving.forget(stream);
+    }
+    while (serving.pollOutput() !== undefined);
+    return serving;
+  };
+  const late = concat(Array.from({ length: OPENED }, (_, index) => message(ITEM, 1 + 2 * index)));
+  const received = (serving: ClientSession): number => {
+    serving.handleInput({ kind: "message", data: late }, 2);
+    let frames = 0;
+    for (let output = serving.pollOutput(); output !== undefined; output = serving.pollOutput()) {
+      if (output.kind === "frame" || output.kind === "ended") frames++;
+    }
+    return frames;
+  };
+  let delivered = 0;
+  await bench("session/receive/forgotten", () => {
+    delivered += received(forgotten());
+  }).run();
+  const checked = forgotten();
+  const after = received(checked);
+  if (delivered !== 0 || after !== 0 || checked.ended) {
+    throw new Error(`${delivered} frames handed on in the run, ${after} after, ended ${checked.ended}`);
+  }
+});

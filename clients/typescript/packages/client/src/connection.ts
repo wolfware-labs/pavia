@@ -220,6 +220,7 @@ export class Connection extends EventTarget {
         send: (stream, frame) => this.send(stream, frame),
         sendWindow: (stream) => session.sendWindow(stream),
         discard: (stream) => session.discard(stream),
+        forget: (stream) => session.forget(stream),
         defer: (task) => this.defer(task),
         now,
         warn,

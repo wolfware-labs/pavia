@@ -145,6 +145,11 @@ export interface InboundHost {
    */
   discard(stream: number): void;
   /**
+   * Forgets server call `stream` in the session, as complete: a call whose deadline passed after the
+   * handler's END, on which nothing more is sent; the server's later frames on it are ignored.
+   */
+  forget(stream: number): void;
+  /**
    * Runs `task` later: never inside the call that hands a frame in, and only once every frame of the
    * message being handed in has been handed in, so grants deferred from one message leave together.
    */
@@ -518,6 +523,7 @@ export class Inbound {
       return this.stop(stream, call, StatusCode.DEADLINE_EXCEEDED, "deadline exceeded");
     }
     this.running.delete(stream);
+    this.host.forget(stream);
     call.controller.abort(runtimeFailure(new StatusError(StatusCode.DEADLINE_EXCEEDED, "deadline exceeded")));
   }
 

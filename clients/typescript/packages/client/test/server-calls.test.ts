@@ -9,6 +9,7 @@ import {
   encodeData,
   type Frame,
   Handlers,
+  type BidiStreamSignature,
   type ServerStreamSignature,
   StatusCode,
   StatusError,
@@ -641,6 +642,30 @@ describe("streaming server calls over a connection", () => {
     finish();
     await vi.advanceTimersByTimeAsync(0);
     expect(written(ws)).toEqual(["1 ERROR"]);
+  });
+
+  it("forgets a bidi call in the session when its deadline passes after its END, bounding open calls", async () => {
+    const TALK: BidiStreamSignature = { method: "chat/talk", params: [], accepts: "u32", yields: "u32", types: {} };
+    const handlers = new Handlers().bidiStream(TALK, () => [1]);
+    const { connection, ws } = await establishedQuietly(caps, { handlers, limits: { maxCalls: 1n } });
+    const { session } = connection as unknown as { session: { openCalls: Map<number, unknown> } };
+    const openCalls = () => session.openCalls;
+    const data = encodeData({ tuple: [] }, {}, [], "cbor");
+    const talk = (stream: number): void =>
+      ws.receive({ type: "CALL", method: "chat/talk", shape: 3n, deadline: 100n, data }, stream);
+    for (const stream of [1, 3, 5]) {
+      talk(stream);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(written(ws).filter((line) => line.startsWith(`${stream} `))).toEqual([`${stream} ITEM`, `${stream} END`]);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(openCalls().size).toBe(0);
+    }
+    ws.receive({ type: "ITEM", data: encodeData("u32", {}, 9, "cbor") }, 1);
+    ws.receive({ type: "END" }, 3);
+    ws.receive({ type: "CANCEL" }, 5);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(connection.closedWith).toBeUndefined();
+    expect(written(ws)).toEqual(["1 ITEM", "1 END", "3 ITEM", "3 END", "5 ITEM", "5 END"]);
   });
 
   it("goes on with the next item once the held ITEM leaves", async () => {

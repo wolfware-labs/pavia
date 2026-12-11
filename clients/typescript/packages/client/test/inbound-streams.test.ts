@@ -726,7 +726,7 @@ describe("a bidirectional handler", () => {
   });
 
   it("frees the place when the deadline passes after its own END, sending nothing", async () => {
-    const { inbound, sent, state } = harness(ending(), { maxCalls: 1n });
+    const { inbound, sent, state, forgotten } = harness(ending(), { maxCalls: 1n });
     inbound.receive(1, call("chat/talk", [], [], { shape: 3n, deadline: 100n }));
     await flush();
     inbound.left(1);
@@ -737,7 +737,7 @@ describe("a bidirectional handler", () => {
     state.clock = 500;
     inbound.expire(500);
     await flush();
-    expect(sent).toHaveLength(before);
+    expect([sent.length, forgotten]).toEqual([before, [1]]);
     expect(inbound.pollTimeout()).toBeUndefined();
     expect([inbound.receive(1, item(8)), inbound.receive(1, { type: "END" })]).toEqual(["ignored", "ignored"]);
     inbound.receive(3, talkCall());

@@ -1000,6 +1000,16 @@ export class ClientSession {
   }
 
   /**
+   * Forgets the server call on `stream` as this client's callee, as if it were complete: the frames
+   * the server sends on it later find a closed stream and are ignored (spec 6.1). For a call whose
+   * deadline passed after the client's END, which leaves nothing to send on it (spec 6.3, 8.6), so
+   * the calls the server holds open stay within HELLO `max_calls`. Frames already queued still leave.
+   */
+  forget(stream: number): void {
+    this.openCalls.delete(stream);
+  }
+
+  /**
    * Marks the ITEM and END frames {@link send} queued on the server call `stream` and the driver has
    * not taken as not to leave, as the client's own CANCEL does on a call it made, so a locally made
    * ERROR sent next leaves in the second class alone, also under backpressure (spec 4.3). Frames
