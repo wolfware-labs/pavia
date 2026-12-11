@@ -74,6 +74,7 @@ import {
   type Welcome,
 } from "../src/index.js";
 import { arrayBufferOf, concat, framesOnStreams, message, welcome } from "../test/support.js";
+import { RUN } from "./options.js";
 
 const CONFIRM: CallSignature = { method: "chat/confirm", params: ["string"], returns: "bool", types: {} };
 const NOTICE: NotifySignature = { method: "chat/systemNotice", params: ["string"], types: {} };
@@ -152,7 +153,7 @@ test("connection/release/burst", async ({ bench }) => {
     let left = HELD;
     await new Promise<void>((resolve) => connection.addEventListener("frame", () => void (--left === 0 && resolve())));
     void connection.close();
-  }).run();
+  }).run(RUN);
 });
 
 test("connection/receive/call", async ({ bench }) => {
@@ -163,7 +164,7 @@ test("connection/receive/call", async ({ bench }) => {
     stream += 2;
     socket.deliver(message(CALL, stream));
     await done;
-  }).run();
+  }).run(RUN);
   void connection.close();
 });
 
@@ -177,7 +178,7 @@ test("connection/call/unary", async ({ bench }) => {
     stream += 2;
     socket.deliver(message(RESULT, stream));
     await pending;
-  }).run();
+  }).run(RUN);
   void connection.close();
 });
 
@@ -189,7 +190,7 @@ test("connection/call/deadline", async ({ bench }) => {
     stream += 2;
     socket.deliver(message(RESULT, stream));
     await pending;
-  }).run();
+  }).run(RUN);
   void connection.close();
 });
 
@@ -204,7 +205,7 @@ test("connection/notify", async ({ bench }) => {
   await bench("connection/notify", () => {
     notified++;
     connection.notify(TYPING, ["Ada is typing"], { meta: TYPING_META });
-  }).run();
+  }).run(RUN);
   sent = () => {};
   if (notified === 0 || out !== notified) throw new Error(`${notified} notifications sent ${out} frames`);
   void connection.close();
@@ -234,7 +235,7 @@ test("connection/call/cancelled", async ({ bench }) => {
     controller.abort();
     socket.deliver(message(CANCELLED, stream));
     await pending;
-  }).run();
+  }).run(RUN);
   failedWith(StatusCode.CANCELLED, false);
   void connection.close();
 });
@@ -252,7 +253,7 @@ test("connection/call/withdrawn", async ({ bench }) => {
   await bench("connection/call/withdrawn", async () => {
     socket.deliver(GOAWAY);
     await pending;
-  }).run();
+  }).run(RUN);
   failedWith(StatusCode.CANCELLED, true);
   void connection.close();
 });
@@ -273,7 +274,7 @@ test("connection/end/calls", async ({ bench }) => {
     const calls = Array.from({ length: IN_FLIGHT }, () => connection.call(CONFIRM, ["Delete the room?"]).catch(fail));
     void connection.close();
     await Promise.all(calls);
-  }).run();
+  }).run(RUN);
   failedWith(StatusCode.UNAVAILABLE, false);
 });
 
@@ -289,7 +290,7 @@ test("connection/receive/refused-burst", async ({ bench }) => {
     const burst = Array.from({ length: REFUSED }, () => message(MISSING, (stream += 2)));
     socket.deliver(concat(burst));
     await done;
-  }).run();
+  }).run(RUN);
   void connection.close();
 });
 
@@ -299,7 +300,7 @@ test("connection/receive/notify", async ({ bench }) => {
     const done = new Promise<void>((resolve) => (noticed = resolve));
     socket.deliver(NOTIFY);
     await done;
-  }).run();
+  }).run(RUN);
   void connection.close();
 });
 
@@ -311,7 +312,7 @@ test("connection/receive/lane-notify", async ({ bench }) => {
     const done = new Promise<void>((resolve) => (noticed = resolve));
     socket.deliver(onLane);
     await done;
-  }).run();
+  }).run(RUN);
   if (connection.closedWith !== undefined) throw new Error("the lane NOTIFY closed the connection");
   void connection.close();
 });
@@ -347,7 +348,7 @@ const readStreams = (name: string, open: (connection: Connection) => AsyncIterab
       })();
       socket.deliver(concat(ITEMS.map((item) => message(item, stream))));
       await reading;
-    }).run();
+    }).run(RUN);
     sink = undefined;
     if (credits !== runs * STREAMED) throw new Error(`${credits} CREDITs sent, not ${runs * STREAMED}`);
     const each = ITEMS.reduce((total, _, n) => total + (n % 24), 0);
@@ -382,7 +383,7 @@ test("connection/stream/cancel", async ({ bench }) => {
     socket.deliver(message(FIRST, stream));
     await reading;
     socket.deliver(message(CANCELLED, stream));
-  }).run();
+  }).run(RUN);
   sink = undefined;
   if (cancels !== runs || firsts !== runs) throw new Error(`${cancels} CANCELs, ${firsts} first items, not ${runs}`);
   void connection.close();
@@ -438,7 +439,7 @@ test("connection/stream/client", async ({ bench }) => {
     await until(() => wire.ends === runs);
     socket.deliver(message(TOTAL, stream));
     answered += await pending;
-  }).run();
+  }).run(RUN);
   wired({ items: SENT, ends: 1 }, runs);
   if (answered !== runs * SENT) throw new Error(`the RESULTs add up to ${answered}, not ${runs * SENT}`);
   void connection.close();
@@ -469,7 +470,7 @@ test("connection/stream/client-credit", async ({ bench }) => {
     await until(() => wire.ends === runs);
     socket.deliver(message(TOTAL, stream));
     await pending;
-  }).run();
+  }).run(RUN);
   wired({ items: SENT, ends: 1 }, runs);
   if (held !== runs) throw new Error(`${held} of ${runs} runs held the producer after ${FITS} items`);
   void connection.close();
@@ -499,7 +500,7 @@ test("connection/stream/client-early", async ({ bench }) => {
     await until(() => wire.items >= runs);
     socket.deliver(message(refused, stream));
     await pending;
-  }).run();
+  }).run(RUN);
   await new Promise((resolve) => setTimeout(resolve, 5));
   if (returned !== runs || rejected !== runs || wire.ends !== 0 || wire.cancels !== 0) {
     throw new Error(`${runs} runs: ${returned} return(), ${rejected} rejections, ${JSON.stringify(wire)}`);
@@ -530,7 +531,7 @@ test("connection/stream/client-refused", async ({ bench }) => {
     await until(() => wire.ends === runs);
     socket.deliver(message(TOTAL, stream));
     await pending;
-  }).run();
+  }).run(RUN);
   wired({ items: SENT - 1, ends: 1 }, runs);
   if (refusals !== runs) throw new Error(`${refusals} values refused in ${runs} runs`);
   void connection.close();
@@ -555,7 +556,7 @@ test("connection/stream/bidi", async ({ bench }) => {
     socket.deliver(concat(ITEMS.map((item) => message(item, stream))));
     await reading;
     await until(() => wire.ends === runs);
-  }).run();
+  }).run(RUN);
   wired({ items: SENT, ends: 1, credits: SENT }, runs);
   const each = NUMBERS.reduce((total, n) => total + n, 0);
   if (sum !== runs * each) throw new Error(`the items read add up to ${sum}, not ${runs * each}`);
@@ -589,7 +590,7 @@ test("connection/stream/bidi-break", async ({ bench }) => {
     })();
     socket.deliver(concat([message(FIRST, stream), message(FIRST, stream), message({ type: "END" }, stream)]));
     await reading;
-  }).run();
+  }).run(RUN);
   await new Promise((resolve) => setTimeout(resolve, 1));
   wired({ items: 0, ends: 0, credits: 1, cancels: 1 }, runs);
   if (firsts !== runs || returned !== runs) throw new Error(`${firsts} first items, ${returned} return(), not ${runs}`);
@@ -663,7 +664,7 @@ test("connection/send/backpressure", async ({ bench }) => {
     await until(() => wire.items === runs && wire.ends === runs);
     socket.deliver(message(TOTAL, uploading));
     await pending;
-  }).run();
+  }).run(RUN);
   if (early !== 0 || firsts !== runs) {
     throw new Error(`${early} frames written while full, ${firsts} first items in ${runs} runs`);
   }

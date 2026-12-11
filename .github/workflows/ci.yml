@@ -155,6 +155,8 @@ jobs:
         run: pnpm lint
       - name: Test
         run: pnpm test
+      - name: Benches, three samples each with their checks
+        run: pnpm --filter @pavia/client --fail-if-no-match run bench:check
       - name: Build
         run: pnpm build
 

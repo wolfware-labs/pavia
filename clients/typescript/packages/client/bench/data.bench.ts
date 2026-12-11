@@ -21,6 +21,7 @@ import {
   type Types,
 } from "../src/index.js";
 import { chainedKey, ladderKey, nearDuplicateKeys, residues, treeKey, written } from "../test/support.js";
+import { RUN } from "./options.js";
 
 const TYPES: Types = {};
 
@@ -49,13 +50,13 @@ if (decoded.kind !== "array" || decoded.items.length !== 100) throw new Error("t
 test("data/decode/cbor_tags", async ({ bench }) => {
   await bench("data/decode/cbor_tags", () => {
     decodeData("any", TYPES, ENCODED, "cbor");
-  }).run();
+  }).run(RUN);
 });
 
 test("data/encode/cbor_tags", async ({ bench }) => {
   await bench("data/encode/cbor_tags", () => {
     encodeData("any", TYPES, TAG_RUNS, "cbor");
-  }).run();
+  }).run(RUN);
 });
 
 const ALLOWED_SIMPLE = [...Array.from({ length: 20 }, (_, n) => n), ...Array.from({ length: 224 }, (_, n) => n + 32)];
@@ -74,7 +75,7 @@ if (encodeData("any", TYPES, SIMPLE_RUN, "cbor").length !== 182) throw new Error
 test("data/encode/cbor_simple", async ({ bench }) => {
   await bench("data/encode/cbor_simple", () => {
     encodeData("any", TYPES, SIMPLE_RUN, "cbor");
-  }).run();
+  }).run(RUN);
 });
 
 /**
@@ -109,13 +110,13 @@ if (mapDecoded.kind !== "map" || mapDecoded.entries.length !== 100) {
 test("data/decode/cbor_map_any", async ({ bench }) => {
   await bench("data/decode/cbor_map_any", () => {
     decodeData("any", TYPES, MAP_ENCODED, "cbor");
-  }).run();
+  }).run(RUN);
 });
 
 test("data/encode/cbor_map_any", async ({ bench }) => {
   await bench("data/encode/cbor_map_any", () => {
     encodeData("any", TYPES, MIXED_KEY_MAP, "cbor");
-  }).run();
+  }).run(RUN);
 });
 
 /**
@@ -140,7 +141,7 @@ if (MAP_KEYS_ENCODED.length !== 1802) throw new Error("the map-keyed maps are no
 test("data/decode/cbor_map_keys", async ({ bench }) => {
   await bench("data/decode/cbor_map_keys", () => {
     decodeData("any", TYPES, MAP_KEYS_ENCODED, "cbor");
-  }).run();
+  }).run(RUN);
 });
 
 /** The Rust `order` value: one map of six text keys. */
@@ -174,13 +175,13 @@ const ORDERS_ENCODED = encodeData("any", TYPES, ORDERS, "cbor");
 test("data/decode/cbor_orders", async ({ bench }) => {
   await bench("data/decode/cbor_orders", () => {
     decodeData("any", TYPES, ORDERS_ENCODED, "cbor");
-  }).run();
+  }).run(RUN);
 });
 
 test("data/encode/cbor_orders", async ({ bench }) => {
   await bench("data/encode/cbor_orders", () => {
     encodeData("any", TYPES, ORDERS, "cbor");
-  }).run();
+  }).run(RUN);
 });
 
 /** The head of an array of `length` items, below 65536. */
@@ -240,7 +241,7 @@ for (const { name, value, maps, length, compositeKeys } of INDEFINITE_SHAPES) {
   test(`data/decode/cbor_${name}`, async ({ bench }) => {
     await bench(`data/decode/cbor_${name}`, () => {
       decodeData("any", TYPES, encoded, "cbor");
-    }).run();
+    }).run(RUN);
   });
 }
 
@@ -274,7 +275,7 @@ if (typedPage.items.length !== 100) throw new Error("the orders do not decode as
 test("data/decode/cbor_orders_typed", async ({ bench }) => {
   await bench("data/decode/cbor_orders_typed", () => {
     decodeData({ ref: "Page" }, ORDER_TYPES, ORDERS_ENCODED, "cbor");
-  }).run();
+  }).run(RUN);
 });
 
 /** An array of `count` {@link residues}. */
@@ -329,14 +330,14 @@ for (const { name, value, length, maxDepth, encodes } of KEY_SHAPES) {
   test(`data/decode/cbor_key_${name}`, async ({ bench }) => {
     await bench(`data/decode/cbor_key_${name}`, () => {
       decodeData("any", TYPES, encoded, "cbor", limits);
-    }).run();
+    }).run(RUN);
   });
 
   if (encodes) {
     test(`data/encode/cbor_key_${name}`, async ({ bench }) => {
       await bench(`data/encode/cbor_key_${name}`, () => {
         encodeData("any", TYPES, value, "cbor");
-      }).run();
+      }).run(RUN);
     });
   }
 }
@@ -373,7 +374,7 @@ for (const { codec, within, past } of BUDGET_CASES) {
     let decodedWithin: unknown;
     await bench(`data/decode/${codec}_budget`, () => {
       decodedWithin = decodeData("any", TYPES, within, codec);
-    }).run();
+    }).run(RUN);
     const array = decodedWithin as CborItem & { kind: "array" };
     if (array.kind !== "array" || array.items.length !== BUDGET_ITEMS) {
       throw new Error(`${codec}_budget did not decode its ${BUDGET_ITEMS} items`);
@@ -388,7 +389,7 @@ for (const { codec, within, past } of BUDGET_CASES) {
       } catch (error) {
         refused = error;
       }
-    }).run();
+    }).run(RUN);
     if (!(refused instanceof DataError) || refused.reason !== "over_budget") {
       throw new Error(`${codec}_past_budget was not refused as over_budget`);
     }
@@ -407,7 +408,7 @@ test("data/decode/json_keys_sorted", async ({ bench }) => {
   let object: unknown;
   await bench("data/decode/json_keys_sorted", () => {
     object = decodeData("any", TYPES, SORTED_KEYS, "json");
-  }).run();
+  }).run(RUN);
   const decodedObject = object as { kind: string; entries?: readonly unknown[] };
   if (decodedObject.kind !== "map" || decodedObject.entries?.length !== 100) {
     throw new Error("json_keys_sorted did not decode its 100 keys as a map");
@@ -429,7 +430,7 @@ for (const { name, piece, text } of STRING_CASES) {
     let array: unknown;
     await bench(`data/decode/json_strings_${name}`, () => {
       array = decodeData("any", TYPES, input, "json");
-    }).run();
+    }).run(RUN);
     const items = (array as { kind: string; items?: readonly { kind: string; value?: unknown }[] }).items ?? [];
     if (items.length !== 100 || items.some((item) => item.value !== text.repeat(100))) {
       throw new Error(`json_strings_${name} did not decode its 100 strings`);

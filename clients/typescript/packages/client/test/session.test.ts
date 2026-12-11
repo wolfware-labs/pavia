@@ -1558,6 +1558,53 @@ describe("client session", () => {
       }
     }
   });
+
+  describe("openCalls", () => {
+    it("is 0 on an established session", () => {
+      expect(established().openCalls).toBe(0);
+    });
+
+    it("counts a client call once its CALL has left and not before", () => {
+      const session = established();
+      session.open(CALL, 20);
+      expect(session.openCalls).toBe(0);
+      drain(session);
+      expect(session.openCalls).toBe(1);
+    });
+
+    it("takes a client call back when the server's RESULT completes it", () => {
+      const session = established();
+      opened(session);
+      expect(session.openCalls).toBe(1);
+      session.handleInput({ kind: "message", data: message(RESULT, 2) }, 20);
+      drain(session);
+      expect(session.openCalls).toBe(0);
+    });
+
+    it("counts a server call and takes it back when the client's RESULT completes it", () => {
+      const session = servingCalls(3);
+      expect(session.openCalls).toBe(1);
+      session.send(3, RESULT, 20);
+      drain(session);
+      expect(session.openCalls).toBe(0);
+    });
+
+    it("never counts a call withdrawn before its CALL left", () => {
+      const session = established();
+      expect(session.withdraw(session.open(CALL, 20))).toBe(true);
+      drain(session);
+      expect(session.openCalls).toBe(0);
+    });
+
+    it("keeps the count an ended session ended with", () => {
+      const session = established();
+      opened(session);
+      session.handleInput({ kind: "transport_closed", code: 1006 }, 20);
+      drain(session);
+      expect(session.ended).toBe(true);
+      expect(session.openCalls).toBe(1);
+    });
+  });
 });
 
 describe("receive window (spec 6.4)", () => {
