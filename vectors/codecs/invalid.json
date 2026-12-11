@@ -132,6 +132,38 @@
       "json": "{\"a\":1,\"a\":2}"
     },
     {
+      "id": "json-duplicate-map-key-escaped",
+      "spec": [
+        "12.3"
+      ],
+      "note": "A map with the key a written once as is and once as the escape \\u0061: keys compare after unescaping, so both are one key.",
+      "type": {
+        "map": "u8"
+      },
+      "direction": "decode",
+      "error": {
+        "codec": "json",
+        "reason": "duplicate key"
+      },
+      "json": "{\"a\":1,\"\\u0061\":2}"
+    },
+    {
+      "id": "json-duplicate-map-key-surrogate-pair",
+      "spec": [
+        "12.3"
+      ],
+      "note": "A map with the key 😀 written once as the surrogate pair escape \\ud83d\\ude00 and once as UTF-8: both are one key.",
+      "type": {
+        "map": "u8"
+      },
+      "direction": "decode",
+      "error": {
+        "codec": "json",
+        "reason": "duplicate key"
+      },
+      "json": "{\"\\ud83d\\ude00\":1,\"😀\":2}"
+    },
+    {
       "id": "cbor-duplicate-map-key",
       "spec": [
         "12.3"

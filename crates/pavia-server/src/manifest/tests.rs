@@ -37,11 +37,15 @@ fn streaming(params: usize) -> Handler {
   Handler::server_stream(params, |_, _, _| async { Ok(()) })
 }
 
+fn accepting(params: usize) -> Handler {
+  Handler::client_stream(params, |_, _, _| async { Ok(Value::Null) })
+}
+
 fn call(shape: Shape) -> MethodEntry<Handler> {
-  let handler = if shape == Shape::ServerStream {
-    streaming(0)
-  } else {
-    handler(0)
+  let handler = match shape {
+    Shape::ServerStream => streaming(0),
+    Shape::ClientStream => accepting(0),
+    _ => handler(0),
   };
   MethodEntry::call(handler).with_shape(shape)
 }
@@ -91,6 +95,18 @@ fn refuses_a_handler_that_does_not_serve_the_shape_of_its_method() {
         .accepts::<u8>()
         .yields::<u8>(),
     ),
+    (
+      "s/upload",
+      MethodEntry::call(handler(0)).with_shape(Shape::ClientStream).accepts::<u8>(),
+    ),
+    (
+      "s/echo",
+      MethodEntry::call(accepting(0))
+        .with_shape(Shape::Bidirectional)
+        .accepts::<u8>()
+        .yields::<u8>(),
+    ),
+    ("s/ping", MethodEntry::notify(accepting(0))),
   ]);
   assert_eq!(
     problems(&methods),
@@ -98,10 +114,13 @@ fn refuses_a_handler_that_does_not_serve_the_shape_of_its_method() {
       "server method s/both: the signature declares 1 params, the handler takes 2",
       "server method s/both: the handler does not serve unary calls",
       "server method s/drain: the handler does not serve client_stream calls",
+      "server method s/echo: the handler does not serve bidi calls",
       "server method s/feed: the signature declares 0 params, the handler takes 1",
       "server method s/feed: the handler does not serve server_stream calls",
       "server method s/get: the handler does not serve unary calls",
+      "server method s/ping: a notify method takes a unary handler",
       "server method s/relay: the handler does not serve bidi calls",
+      "server method s/upload: the handler does not serve client_stream calls",
     ]
   );
   let Err(ExportError::Signatures(errors)) = manifest("app", &methods) else {

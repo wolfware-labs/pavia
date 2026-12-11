@@ -1,6 +1,6 @@
 # Pavia Wire Protocol Specification
 
-**Version:** 1 (draft 0.14; see the Changelog at the end)
+**Version:** 1 (draft 0.15; see the Changelog at the end)
 **Status:** Working draft. Nothing here is frozen until the 1.0 milestone.
 
 ---
@@ -565,7 +565,7 @@ Callee checks, in order (each failure answers with ERROR and closes the call):
 1. Concurrency limit exceeded (WS, §6.5) → RESOURCE_EXHAUSTED. This check runs before the frame's header and data are inspected any further.
 2. Unknown method → UNIMPLEMENTED.
 3. Shape mismatch, or the method is a notification → INVALID_ARGUMENT.
-4. Arguments fail to decode or have the wrong count, or capability `idempotency` is granted and the `pavia-idempotency-key` exceeds 128 bytes (§8.7) → INVALID_ARGUMENT.
+4. Arguments fail to decode (arguments past the receiver's decoded-size bound included, §12.3) or have the wrong count, or capability `idempotency` is granted and the `pavia-idempotency-key` exceeds 128 bytes (§8.7) → INVALID_ARGUMENT.
 5. Authorization fails → PERMISSION_DENIED (or UNAUTHENTICATED for an anonymous session).
 
 ### 8.3 ITEM (0x11) and END (0x12)
@@ -618,6 +618,7 @@ Callee checks, in order (each failure answers with ERROR and closes the call):
 
 ### 8.10 Undecodable data sections
 A data section that fails to decode against its contract type is usually contract skew (§7.2), so its outcome is scoped to the call or message; the session and every other call continue.
+- A data section past the receiver's decoded-size bound (§12.3) is undecodable here, whatever its encoded length: an ITEM, a CALL's arguments, a NOTIFY's arguments, a RESULT or an ERROR detail follow the rules of this section like any other.
 - A callee that cannot decode an ITEM answers ERROR INVALID_ARGUMENT without `nx` (the handler is already running).
 - A caller that cannot decode a RESULT, an ITEM or an ERROR detail completes the call locally with INTERNAL and sends CANCEL if the call is still open.
 - An undecodable PUBLICATION, PRESENCE entry, SUBSCRIBED snapshot or DATAGRAM value is dropped and surfaced to the application as a local error event.
@@ -631,7 +632,7 @@ A data section that fails to decode against its contract type is usually contrac
 A fire-and-forget method invocation, in either direction.
 - Header: `method` (MUST), `meta` (MAY), `seq` (MUST when `resume` is granted). The lane is implied by the stream the frame travels on (§9.2).
 - Data section: arguments as a codec array, as in CALL. Each argument sits inside the array, so it nests at most 15 deep, and since the array holds no tags, an argument may hold up to 16 tags on a path, counted over the whole data section (§12.3).
-- The receiver never replies. Errors (unknown method, bad arguments, handler failure) are logged by the receiver and otherwise ignored. A NOTIFY naming a `call` method is handled like a NOTIFY to an unknown method; undecodable arguments follow §8.10.
+- The receiver never replies. Errors (unknown method, bad arguments, handler failure) are logged by the receiver and otherwise ignored. A NOTIFY naming a `call` method is handled like a NOTIFY to an unknown method; undecodable arguments, arguments past the receiver's decoded-size bound (§12.3) included, follow §8.10.
 - The server authorizes each client NOTIFY like a CALL (§8.2, check 5); an unauthorized NOTIFY is dropped and logged.
 - **Delivery:** at-most-once without resumption; with resumption, in-order and exactly-once within a lane for the lifetime of the session.
 - Server → client notifications are the result of server-side targeting (§13). Client → server notifications invoke server methods declared with notification semantics in the contract.
@@ -936,6 +937,7 @@ Field rules:
 - Field and variant names on the wire are **exactly** the manifest names. Generators MAY expose idiomatic names in the target language but MUST map them back.
 - Decoders MUST ignore unknown struct fields (forward compatibility). Unknown variants of a closed enum are a decode error; open enums map them to the catch-all (§12.1).
 - JSON decoders MUST reject NaN/Infinity, duplicate object keys, and invalid UTF-8. CBOR decoders MUST accept only the tags the contract type declares (1 for `timestamp`, 37 for `uuid`); other tags inside typed values are a decode error, while `any` values pass tags through untouched. Data sections are subject to a depth limit and to `max_frame`. Every receiver MUST accept data sections nested 16 deep, and MAY accept deeper ones for its own reads. Encoders check against 16, whatever depth they accept themselves: a value nested deeper than 16, or with more than 16 tags along a path, does not encode, since a receiver may refuse it. Tags count separately from that nesting: the path from the root of a data section to any item holds at most as many tags as the depth limit, in one run or spread between arrays and maps, and a decoder MUST refuse a data section past it as one nested too deep.
+- **Decoded size:** a receiver MUST bound the memory a data section takes once decoded, whatever its encoded length: a `cbor` array of a million one-byte items or a `json` array of a million zeros is a megabyte on the wire and many times that as values in memory. The receiver counts as it decodes, adds each value to a running total, a map key as a value of its own, and refuses the data section at the first value that would take the total past its bound, before it allocates for that value, never after it has decoded the whole. The measure is the protocol unit: every value costs 32, a map key counts as a value, each tag costs 32 beside the value it wraps, and a text string adds its length in UTF-8 bytes and a byte string its length. A scalar, a string, an array or a map costs 32 whatever it holds; the items an array or a map holds are charged as values of their own. So `[1, "ab"]` costs 32 + 32 + 32 + 2 = 98, `{"a": 1}` costs 32 + 32 + 1 + 32 = 97 and `1(5)` costs 32 + 32 = 64. This is the least a receiver charges: a receiver MAY charge more for memory its decoder reserves beyond the values themselves, such as room reserved for an array or map whose length is not given in advance (any `json` array or object, an indefinite-length `cbor` one), the old and the new room while such a container grows, and structures it keeps while decoding, such as the records that find a repeated map key, so it may refuse such a section earlier than its protocol cost alone says. The cost of a scalar, a string, a tag, a definite-length `cbor` array and a definite-length `cbor` map of at most 16 keys that are integers, text or byte strings is exactly the unit for every receiver. A larger map, and a map with a key of any other kind, join the containers above: the structures a receiver keeps to check their keys may be charged beyond the unit. The budget counts the bytes a decoder requests, not the bytes an allocator reserves for them, so an allocator's own overhead for each allocation can add up to about twice the charge for a data section of very many tiny strings. When a data section holds more than one decode fault, which of them a receiver reports is not specified. The bound is a local setting, not advertised in HELLO or WELCOME. Its default is 8 × the receiver's `max_frame`, 8 MiB at the default `max_frame` (§16), and a receiver MUST NOT set it so low that one text string a frame can carry, `max_frame` less one byte, does not decode: its cost is 32 + `max_frame` - 1. A data section past the bound is undecodable (§8.10, §8.2 check 4, §9.1), as one nested too deep is. A sender cannot read the bound, so an application that sends values of very many small items MAY find a receiver refuses them.
 - CBOR decoders MUST reject invalid UTF-8 in text strings (RFC 8949 §5.3.1) and a map that holds a key twice (RFC 8949 §5.6), anywhere in a data section, `any` values included. Encoders of either codec MUST NOT write a map that holds a key twice. Two integer keys, two text keys or two byte-string keys are one key when their values are equal; two keys of any other kind are one key when a `cbor` encoder writes the same bytes for them, in the forms given under Encoding order, with map entries in the order held and a NaN as `f9 7e 00`. So 1.0 written as a half or a single float is one key, two NaN keys are one key, and 0.0 and -0.0 are two keys.
 - When the session codec is `json`, encoding an `any` value that has no JSON form is a local error. Such a value holds a byte string; a tag; a simple value other than `true`, `false` and `null`, `undefined` included; a NaN or infinite float; a map key that is not text; or a map that holds a key twice. An `any` value that holds a simple value from 20 to 31 has no form in either codec: 20 to 23 are the encodings of `false`, `true`, `null` and `undefined`, and 24 to 31 are reserved (RFC 8949 §3.3).
 - **Values that do not encode:** a value does not encode in a codec when it is not a value of its contract type (§12.1), or when the rules of this section give it no form there: the codec table, the rule on repeated map keys, the depth limit, or the CBOR data model. For example: an integer outside its type; an `f32` with no exact single-precision form, such as 0.1; an `any` value with no form in that codec; the catch-all of an open enum (§12.1); a simple value from 20 to 31; a NaN or infinite `f32` or `f64` in `json`; a map that holds a key twice; a value nested deeper than 16; a timestamp outside the range the codec table gives. A value with more than one of these problems does not encode either, and which of them an implementation reports is not specified. Such a value is never sent. Frames without a data section, and PING and PONG, are outside this rule and the table below.
@@ -1081,7 +1083,7 @@ A message sent to many sessions SHOULD be encoded once per codec, with only the 
 - **Origin validation:** servers MUST check `Origin` on WebSocket upgrades and WebTransport CONNECT requests to prevent cross-site hijacking, especially when cookies authenticate. A request without `Origin` comes from a non-browser client and is not subject to the allow-list (§4.1); refusals use the statuses of §4.1.
 - **Credentials:** only in HELLO/AUTH_REFRESH or cookies; never in URLs, never logged. Resume tokens are secrets with the same handling.
 - **Unauthenticated exposure:** before WELCOME the server sends nothing but WELCOME, REJECT or CLOSE. The handshake timeout, which runs until WELCOME or REJECT (§7.1), bounds resource use.
-- **Resource limits:** servers MUST bound header size, header nesting depth, frame size (`max_frame`), concurrent calls, lanes, datagram bindings, subscriptions, replay buffers and outbound queues, and MUST check lengths before allocating. Manifest readers, such as code generators reading a published manifest, MUST enforce the manifest's size, type depth and name length limits (§12.2).
+- **Resource limits:** servers MUST bound header size, header nesting depth, frame size (`max_frame`), the memory a decoded data section takes (§12.3), concurrent calls, lanes, datagram bindings, subscriptions, replay buffers and outbound queues, and MUST check lengths before allocating. Manifest readers, such as code generators reading a published manifest, MUST enforce the manifest's size, type depth and name length limits (§12.2).
 - **Parsers:** varint, frame, CBOR and JSON decoders MUST be fuzzed (§17).
 - **Channel and method authorization** is per request; authorization at connect time alone is insufficient for channels and methods with finer-grained rules.
 - **Error disclosure:** internal error details are not sent to clients by default (§8.4).
@@ -1158,6 +1160,7 @@ Used by ERROR, REQUEST_ERROR and AUTH_RESULT. Values and meanings follow gRPC st
 | `max_frame` | 1 MiB (minimum 64 KiB, maximum 2^31, binds both peers) | §5, §7.1, §7.2, §4.1 |
 | Header size limit | 16 KiB | §5.4.1 |
 | Header and data-section nesting depth; tags on a data-section path | 16 (data sections: every receiver accepts at least 16, and encoders check against 16) | §5.4.1, §12.3 |
+| Decoded size of a data section | 8 × `max_frame`, 8 MiB at the default `max_frame` (a local setting of the receiver, not advertised; at least 32 + `max_frame` - 1, the cost of one text string of `max_frame` less one byte) | §12.3, §14 |
 | Manifest size | 4 MiB (fixed protocol value) | §12.2 |
 | Manifest type depth | 32 (fixed protocol value) | §12.2 |
 | Manifest name length | 255 bytes (fixed protocol value) | §12.2 |
@@ -1274,6 +1277,10 @@ S→C  sid=0  PUBLICATION {9: "room:general", 11: 45, 12: 5}  data: {...}   ← 
 ---
 
 ## Changelog
+
+### draft 0.15
+- A receiver bounds the memory a data section takes once decoded, counting values as it decodes and refusing at the first value that would take the total past its bound, before it allocates for it. The bound is a local setting, not advertised, defaulting to 8 × the receiver's `max_frame`, and never below the cost of one text string of `max_frame` less one byte, 32 + `max_frame` - 1. The cost is the protocol unit of §12.3, 32 per value, map key and tag plus the bytes of each string, which a receiver may exceed for memory its decoder reserves beyond the values; the cost is exactly the unit for scalars, strings, tags, definite-length `cbor` arrays and definite-length `cbor` maps of at most 16 integer, text or byte-string keys (§12.3, §14, §16).
+- A data section past the bound is undecodable: an ITEM is answered ERROR INVALID_ARGUMENT without `nx`, CALL arguments with `nx`, NOTIFY arguments are dropped, and a RESULT or an ERROR detail fails the call INTERNAL (§8.2, §8.10, §9.1).
 
 ### draft 0.14
 - Each call stream's initial credit toward a receiver is `max(window, max_frame - 1)` of that receiver's values, so the initial credit admits any ITEM that can be framed, and a receiver meets the grant obligation by granting back the credit of the items the application consumes (§6.4, §16).

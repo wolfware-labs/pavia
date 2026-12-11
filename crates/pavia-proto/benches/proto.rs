@@ -1,4 +1,8 @@
-//! Benchmarks of the public API: the data-section codecs (§5.5) on a 100-item value, `cbor`
+//! Benchmarks of the public API: the data-section codecs (§5.5) on a 100-item value, `json`
+//! decoding of 100 long strings, plain and escaped (`data/decode/json_strings_{plain,escaped}`; §12.3), `cbor`
+//! decoding of an array of the most one-byte items the decoded-size limit admits and of one more
+//! (`data/decode/{cbor,json}_{budget,past_budget}`; §12.3, §14), `cbor` decoding of arrays of 1025
+//! one-byte items under that limit (`data/decode/cbor_nested_budget`; §12.3, §14), `cbor`
 //! decoding of 100 items each under tag runs split around an array (§12.3), `cbor` decoding and
 //! encoding of one map of 100 entries with keys of every kind the duplicate-key check compares
 //! (§12.3), `cbor` decoding of small maps whose keys are maps (§12.3), `cbor` decoding and encoding
@@ -17,7 +21,10 @@
 //! that fills the header (`session/hello_key_{near_duplicates,chain,ladder}`), and with the last
 //! two of those array keys made one key (`session/hello_key_repeated`), answering it with WELCOME
 //! (§7.2), and answering the unary CALL vector with RESULT (§8.2, §8.4), taking a CALL tracked as a
-//! client stream with its ITEMs and END (§6.3, §8.3), sending 8 ITEMs and END on a server-stream call
+//! client stream with its ITEMs and END (§6.3, §8.3), taking a client stream's items and END with
+//! `Session::take_item` (`session/client_stream_take`) and cutting one at an empty ITEM
+//! (`session/client_stream_cut`; §6.4, §8.3), cancelling one behind its ITEMs
+//! (`session/client_stream_cancel`; §6.3, §8.5), sending 8 ITEMs and END on a server-stream call
 //! (`session/server_stream`, §8.3), refusing a CALL beyond `max_calls` (§6.5),
 //! ending on the peer's CLOSE (§7.7, §15.1), session-ID parsing, and validating a session
 //! configuration (§16).
@@ -27,9 +34,9 @@ use std::time::Instant;
 
 use bytes::Bytes;
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
-use pavia_proto::data::{self, Codec, DataLimits, Value};
+use pavia_proto::data::{self, Codec, DataLimits, DecodeError, Value};
 use pavia_proto::registry::CloseCode;
-use pavia_proto::session::{Command, Config, Input, Output, Session, ValidConfig};
+use pavia_proto::session::{Command, Config, Input, Output, Session, Taken, ValidConfig};
 use pavia_proto::session_id::SessionId;
 
 fn handshake_case(id: &str) -> Bytes {
@@ -107,6 +114,106 @@ fn data_codecs(c: &mut Criterion) {
       b.iter(|| data::decode(black_box(&encoded), codec, &limits).expect("the bytes decode"));
     });
   }
+}
+
+/// A `json` object of 100 distinct keys, past the 16 the repeat check compares in place, so the
+/// decode sorts a record for each.
+fn data_json_keys_sorted(c: &mut Criterion) {
+  let limits = ValidConfig::default().data_limits();
+  let object = Value::Map(
+    (0..100_u64)
+      .map(|key| (Value::Text(format!("key{key:03}")), Value::Unsigned(key)))
+      .collect(),
+  );
+  let mut encoded = Vec::new();
+  data::encode(&object, Codec::Json, &mut encoded).expect("the value encodes");
+  assert_eq!(data::decode(&encoded, Codec::Json, &limits).as_ref(), Ok(&object));
+  c.bench_function("data/decode/json_keys_sorted", |b| {
+    b.iter(|| data::decode(black_box(&encoded), Codec::Json, &limits).expect("the bytes decode"));
+  });
+}
+
+/// A `json` array of 100 strings of 1000 characters, plain and with an escape every 10 characters:
+/// each string is checked to its closing quote and charged before its text is built.
+fn data_json_strings(c: &mut Criterion) {
+  let limits = ValidConfig::default().data_limits();
+  for (name, piece, text) in [
+    ("plain", "abcdefghij", "abcdefghij"),
+    ("escaped", "abcdefgh\\n", "abcdefgh\n"),
+  ] {
+    let input = format!("[{}]", vec![format!("\"{}\"", piece.repeat(100)); 100].join(",")).into_bytes();
+    let expected = Value::Array(vec![Value::Text(text.repeat(100)); 100]);
+    assert_eq!(data::decode(&input, Codec::Json, &limits).as_ref(), Ok(&expected));
+    c.bench_function(&format!("data/decode/json_strings_{name}"), |b| {
+      b.iter(|| data::decode(black_box(&input), Codec::Json, &limits).expect("the bytes decode"));
+    });
+  }
+}
+
+/// An array of `items` zeros in `codec`, the cheapest input to write that decodes to the most
+/// values: one byte each in `cbor` (an array of indefinite length), two in `json`.
+fn zeros(items: usize, codec: Codec) -> Vec<u8> {
+  match codec {
+    Codec::Cbor => [&[0x9f][..], &vec![0x00; items], &[0xff]].concat(),
+    Codec::Json => format!("[{}]", vec!["0"; items].join(",")).into_bytes(),
+  }
+}
+
+const VALUE_COST: usize = 32;
+
+/// The most items an array of indefinite length, or in `json`, can hold within `max_decoded`: it
+/// reserves 4 slots, then doubles, and each slot costs 32 bytes besides the array's own.
+fn most_items(max_decoded: usize) -> usize {
+  let slots = max_decoded / VALUE_COST - 1;
+  1 << slots.ilog2()
+}
+
+fn data_decode_budget(c: &mut Criterion) {
+  let limits = DataLimits::default();
+  let items = most_items(limits.max_decoded);
+  for codec in [Codec::Cbor, Codec::Json] {
+    let within = zeros(items, codec);
+    let past = zeros(items + 1, codec);
+    assert!(
+      matches!(data::decode(&within, codec, &limits), Ok(Value::Array(array)) if array.len() == items),
+      "the input of data/decode/{}_budget decodes within the budget",
+      codec.name()
+    );
+    assert_eq!(
+      data::decode(&past, codec, &limits),
+      Err(DecodeError::OverBudget),
+      "the input of data/decode/{}_past_budget is refused",
+      codec.name()
+    );
+    c.bench_function(&format!("data/decode/{}_budget", codec.name()), |b| {
+      b.iter(|| data::decode(black_box(&within), codec, &limits).expect("the bytes decode"));
+    });
+    c.bench_function(&format!("data/decode/{}_past_budget", codec.name()), |b| {
+      b.iter(|| data::decode(black_box(&past), codec, &limits).expect_err("the bytes are refused"));
+    });
+  }
+}
+
+/// 127 definite arrays, each of 1025 one-byte items of indefinite length, which reserve 2048 slots
+/// each: the most that decode within the default decoded-size limit, as the first of 128 does not.
+fn data_decode_nested_budget(c: &mut Criterion) {
+  let limits = DataLimits::default();
+  let (outer, inner) = (127, 1025);
+  let member = [&[0x9f][..], &vec![0x00; inner], &[0xff]].concat();
+  let data = [&[0x98, outer][..], &member.repeat(usize::from(outer))].concat();
+  assert!(
+    matches!(data::decode(&data, Codec::Cbor, &limits), Ok(Value::Array(array)) if array.len() == usize::from(outer)),
+    "the input of data/decode/cbor_nested_budget decodes within the budget"
+  );
+  let past = [&[0x98, outer + 1][..], &member.repeat(usize::from(outer) + 1)].concat();
+  assert_eq!(
+    data::decode(&past, Codec::Cbor, &limits),
+    Err(DecodeError::OverBudget),
+    "one more array is past the budget"
+  );
+  c.bench_function("data/decode/cbor_nested_budget", |b| {
+    b.iter(|| data::decode(black_box(&data), Codec::Cbor, &limits).expect("the bytes decode"));
+  });
 }
 
 /// 100 items, each 8 tags around an array that holds 8 tags around an integer: 16 tags on every
@@ -380,7 +487,10 @@ fn data_keyed_keys(c: &mut Criterion) {
   data::encode(&ladder, Codec::Cbor, &mut by_encoder).expect("the ladder encodes");
   assert_eq!(by_hand, by_encoder, "written writes what the encoder writes");
   for (name, value, length, max_depth, encodes) in keyed_key_shapes() {
-    let limits = DataLimits { max_depth };
+    let limits = DataLimits {
+      max_depth,
+      ..DataLimits::peer()
+    };
     let mut encoded = Vec::new();
     if max_depth > DataLimits::peer().max_depth {
       written(&value, &mut encoded);
@@ -404,11 +514,11 @@ fn data_keyed_keys(c: &mut Criterion) {
   }
 }
 
-fn data_admits(c: &mut Criterion) {
+fn data_admits_depth(c: &mut Criterion) {
   let value = orders();
   let limits = DataLimits::peer();
-  assert!(limits.admits(&value), "the value is within the peer's limits");
-  c.bench_function("data/admits", |b| b.iter(|| limits.admits(black_box(&value))));
+  assert!(limits.admits_depth(&value), "the value is within the peer's limits");
+  c.bench_function("data/admits", |b| b.iter(|| limits.admits_depth(black_box(&value))));
 }
 
 fn session_hello(c: &mut Criterion) {
@@ -648,6 +758,9 @@ const ITEM: &str = "02 11 00 02 00 f6";
 /// END on stream 2 with no header.
 const END: &str = "02 12 00 01 00";
 
+/// CANCEL on stream 2 with no header.
+const CANCEL: &str = "02 15 00 01 00";
+
 /// How many ITEMs the caller sends before END.
 const ITEMS: usize = 8;
 
@@ -671,7 +784,13 @@ fn session_call_stream(c: &mut Criterion) {
   session.handle_input(Input::Message(call.clone()), now);
   session.handle_input(Input::Message(items.clone()), now);
   let outputs: Vec<Output> = std::iter::from_fn(|| session.poll_output()).collect();
-  assert!(matches!(outputs.as_slice(), [Output::Call { stream: 2, .. }]), "{outputs:?}");
+  assert!(
+    matches!(
+      outputs.as_slice(),
+      [Output::Call { stream: 2, .. }, Output::Readable { stream: 2 }]
+    ),
+    "{outputs:?}"
+  );
   assert!(!session.is_ended(), "the caller's ITEMs and END are accepted");
   assert_eq!(session.open_calls(), 1, "the call waits for its RESULT");
   session.handle_input(Input::Message(Bytes::from(pavia_vectors::hex(ITEM))), now);
@@ -912,7 +1031,7 @@ fn take_items(session: &mut Session, items: &Bytes, now: Instant) -> usize {
   session.handle_input(Input::Message(black_box(items.clone())), now);
   drain(session);
   for _ in 0..4 {
-    session.consumed(2, black_box(16_384), now);
+    black_box(session.take_item(2, now));
   }
   std::iter::from_fn(|| session.poll_output())
     .filter(|output| matches!(output, Output::Transmit(_)))
@@ -939,6 +1058,148 @@ fn session_client_stream_credit(c: &mut Criterion) {
       || one_call_open(&config, &hello, &call, now),
       |mut session| {
         take_items(&mut session, &items, now);
+        session
+      },
+      BatchSize::SmallInput,
+    );
+  });
+}
+
+/// How many one-byte ITEMs `session/client_stream_take` sends before END.
+const TAKEN_ITEMS: usize = 64;
+
+/// How many ITEMs follow the first, empty one in `session/client_stream_cut`.
+const CUT_ITEMS: usize = 10_000;
+
+/// ITEM on stream 2 with no header and an empty data section.
+const EMPTY_ITEM: &str = "02 11 00 01 00";
+
+/// One message with 64 one-byte ITEMs on stream 2 and the END that closes its request half.
+fn one_byte_items() -> Bytes {
+  let mut message = Vec::new();
+  for _ in 0..TAKEN_ITEMS {
+    message.extend(pavia_vectors::hex(ITEM));
+  }
+  message.extend(pavia_vectors::hex(END));
+  Bytes::from(message)
+}
+
+/// One message with an empty ITEM on stream 2 and 10,000 more behind it.
+fn empty_items() -> Bytes {
+  let mut message = Vec::new();
+  for _ in 0..=CUT_ITEMS {
+    message.extend(pavia_vectors::hex(EMPTY_ITEM));
+  }
+  Bytes::from(message)
+}
+
+/// Receives the items of `message` on the open client stream, then takes every item and the END;
+/// returns how many items it took.
+fn take_all(session: &mut Session, message: &Bytes, now: Instant) -> usize {
+  session.handle_input(Input::Message(black_box(message.clone())), now);
+  drain(session);
+  let mut taken = 0;
+  while let Taken::Item(item) = session.take_item(2, now) {
+    black_box(item);
+    taken += 1;
+  }
+  taken
+}
+
+fn session_client_stream_take(c: &mut Criterion) {
+  let config = Config::default().validate().expect("the default config is valid");
+  let hello = Bytes::from(pavia_vectors::hex(HELLO_STREAMS));
+  let call = Bytes::from(pavia_vectors::hex(CLIENT_STREAM_SHAPED_CALL));
+  let items = one_byte_items();
+  let now = Instant::now();
+  let mut session = one_call_open(&config, &hello, &call, now);
+  session.handle_input(Input::Message(items.clone()), now);
+  let outputs: Vec<Output> = std::iter::from_fn(|| session.poll_output()).collect();
+  assert_eq!(outputs, [Output::Readable { stream: 2 }], "one Readable for 64 ITEMs and END");
+  for _ in 0..TAKEN_ITEMS {
+    assert!(matches!(session.take_item(2, now), Taken::Item(item) if item.len() == 1));
+  }
+  assert_eq!(session.take_item(2, now), Taken::Ended, "END follows the last item");
+  assert!(!session.is_ended());
+  c.bench_function("session/client_stream_take", |b| {
+    b.iter_batched(
+      || one_call_open(&config, &hello, &call, now),
+      |mut session| {
+        take_all(&mut session, &items, now);
+        session
+      },
+      BatchSize::SmallInput,
+    );
+  });
+}
+
+fn session_client_stream_cut(c: &mut Criterion) {
+  let config = Config::default().validate().expect("the default config is valid");
+  let hello = Bytes::from(pavia_vectors::hex(HELLO_STREAMS));
+  let call = Bytes::from(pavia_vectors::hex(CLIENT_STREAM_SHAPED_CALL));
+  let items = empty_items();
+  let now = Instant::now();
+  let mut session = one_call_open(&config, &hello, &call, now);
+  session.handle_input(Input::Message(items.clone()), now);
+  let outputs: Vec<Output> = std::iter::from_fn(|| session.poll_output()).collect();
+  assert_eq!(outputs, [Output::Readable { stream: 2 }], "one Readable for the cut");
+  assert_eq!(
+    session.take_item(2, now),
+    Taken::Item(Bytes::new()),
+    "the empty ITEM is stored"
+  );
+  assert_eq!(session.take_item(2, now), Taken::Pending, "the ITEMs behind it were dropped");
+  assert!(!session.is_ended());
+  c.bench_function("session/client_stream_cut", |b| {
+    b.iter_batched(
+      || one_call_open(&config, &hello, &call, now),
+      |mut session| {
+        take_all(&mut session, &items, now);
+        session
+      },
+      BatchSize::SmallInput,
+    );
+  });
+}
+
+/// One message with 64 one-byte ITEMs on stream 2 and the CANCEL that ends the call behind them.
+fn items_then_cancel() -> Bytes {
+  let mut message = Vec::new();
+  for _ in 0..TAKEN_ITEMS {
+    message.extend(pavia_vectors::hex(ITEM));
+  }
+  message.extend(pavia_vectors::hex(CANCEL));
+  Bytes::from(message)
+}
+
+fn session_client_stream_cancel(c: &mut Criterion) {
+  let config = Config::default().validate().expect("the default config is valid");
+  let hello = Bytes::from(pavia_vectors::hex(HELLO_STREAMS));
+  let call = Bytes::from(pavia_vectors::hex(CLIENT_STREAM_SHAPED_CALL));
+  let cancel = items_then_cancel();
+  let now = Instant::now();
+  let mut session = one_call_open(&config, &hello, &call, now);
+  session.handle_input(Input::Message(cancel.clone()), now);
+  let outputs: Vec<Output> = std::iter::from_fn(|| session.poll_output()).collect();
+  assert_eq!(
+    outputs,
+    [Output::Readable { stream: 2 }, Output::Cancelled { stream: 2 }],
+    "the ITEMs are readable, then the call is cancelled"
+  );
+  assert_eq!(
+    session.take_item(2, now),
+    Taken::Closed,
+    "the cancel dropped the queued ITEMs"
+  );
+  assert_eq!(session.open_calls(), 1, "the call waits for its answer");
+  assert!(!session.is_ended());
+  c.bench_function("session/client_stream_cancel", |b| {
+    b.iter_batched(
+      || one_call_open(&config, &hello, &call, now),
+      |mut session| {
+        session.handle_input(Input::Message(black_box(cancel.clone())), now);
+        drain(&mut session);
+        black_box(session.take_item(2, now));
         session
       },
       BatchSize::SmallInput,
@@ -1018,13 +1279,17 @@ fn config_validate(c: &mut Criterion) {
 criterion_group!(
   benches,
   data_codecs,
+  data_json_keys_sorted,
+  data_json_strings,
+  data_decode_budget,
+  data_decode_nested_budget,
   data_decode_tags,
   data_decode_map,
   data_decode_map_keys,
   data_large_keys,
   data_repeated_key,
   data_keyed_keys,
-  data_admits,
+  data_admits_depth,
   session_hello,
   session_hello_map_keys,
   session_hello_large_keys,
@@ -1035,6 +1300,9 @@ criterion_group!(
   session_server_stream_credit,
   session_credit_flood,
   session_client_stream_credit,
+  session_client_stream_take,
+  session_client_stream_cut,
+  session_client_stream_cancel,
   session_call_refused,
   session_close,
   session_ids,

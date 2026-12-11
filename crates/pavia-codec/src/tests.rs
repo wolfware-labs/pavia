@@ -338,6 +338,28 @@ fn refuses_a_value_far_too_deep_on_a_small_stack() {
 }
 
 #[test]
+fn refuses_a_data_section_past_the_decoded_size_limit_whatever_its_type() {
+  let list = Type::List(Box::new(primitive(Primitive::U8)));
+  let value = Value::Array(vec![Value::Unsigned(1); 100]);
+  for codec in [Codec::Cbor, Codec::Json] {
+    let data = encode(&list, &types(), &value, codec).unwrap();
+    let size = 32 * if codec == Codec::Json { 1 + 128 + 64 } else { 1 + 100 };
+    let at = DataLimits {
+      max_decoded: size,
+      ..DataLimits::default()
+    };
+    assert_eq!(decode(&list, &types(), &data, codec, &at), Ok(value.clone()));
+    let below = DataLimits {
+      max_decoded: size - 1,
+      ..DataLimits::default()
+    };
+    let error = decode(&list, &types(), &data, codec, &below).unwrap_err();
+    assert_eq!(error.at(), "$");
+    assert_eq!(error.problem(), &Problem::Decode(DecodeError::OverBudget));
+  }
+}
+
+#[test]
 fn passes_any_through_and_refuses_it_where_the_codec_has_no_form() {
   let any = Type::from(Primitive::Any);
   let tagged = Value::Map(vec![(Value::Unsigned(1), Value::Tag(2, Box::new(Value::Bytes(vec![1]))))]);
@@ -595,7 +617,10 @@ fn refuses_to_encode_a_value_deeper_than_sixteen_whatever_this_side_reads() {
     value = map(&[("kids", Value::Array(vec![value]))]);
   }
   let deeper = map(&[("kids", Value::Array(vec![value.clone()]))]);
-  let reads_deeper = DataLimits { max_depth: 18 };
+  let reads_deeper = DataLimits {
+    max_depth: 18,
+    ..DataLimits::default()
+  };
   let timestamps = (0..16).fold(primitive(Primitive::Timestamp), |ty, _| Type::List(Box::new(ty)));
   let stamped = (0..16).fold(Value::Tag(1, Box::new(Value::Unsigned(0))), |item, _| {
     Value::Array(vec![item])

@@ -529,3 +529,161 @@ fn fails_data_nested_deeper_than_16() {
     assert_eq!(both(&script(steps)).is_ok(), verdict, "depth {depth}");
   }
 }
+
+const RESULT: u8 = 19;
+
+async fn count_frames(mut transport: Transport) {
+  while let Some(Ok(Received::Binary(message))) = transport.recv().await {
+    let Ok(frames) = runner::wire::decode(&message) else {
+      return;
+    };
+    let reply = runner::wire::Frame {
+      stream: 2,
+      frame_type: RESULT,
+      flags: 0,
+      header: None,
+      data: vec![u8::try_from(frames.len()).unwrap()],
+    };
+    if transport.send(runner::wire::encode(&reply).unwrap().into()).await.is_err() {
+      return;
+    }
+  }
+}
+
+fn counting_endpoint() -> Endpoint<fn(Transport) -> Session> {
+  Endpoint::new(Config::new("/rt", &ValidConfig::default()), |transport| {
+    Box::pin(count_frames(transport))
+  })
+}
+
+fn client_case(steps: Value) -> Value {
+  json!({"id": "client-self-test", "spec": ["17.2"], "note": "", "binding": "ws", "codec": "cbor", "steps": steps})
+}
+
+fn from_client(steps: Value) -> Script {
+  Script::from_client_case(&client_case(steps)).unwrap()
+}
+
+fn refusal(case: &Value) -> String {
+  Script::from_client_case(case).unwrap_err()
+}
+
+#[test]
+fn sends_a_client_cases_hello_with_its_open_map_closed() {
+  let steps = json!([
+    {"send": frame(0, 1, Some("{14: [1], 16: [\"cbor\"], ...}"), None)},
+    {"expect": frame(0, 1, Some("{14: [1], 16: [\"cbor\"]}"), None)},
+  ]);
+  assert_eq!(both(&from_client(steps)), Ok(Verdict::Passed));
+}
+
+#[test]
+fn matches_the_session_id_of_a_client_cases_welcome_by_any_text() {
+  let steps = json!([
+    {"send": frame(0, 2, Some("{15: 1, 19: \"another\"}"), None)},
+    {"expect": frame(0, 2, Some("{15: 1, 19: \"s_test\"}"), None)},
+  ]);
+  assert_eq!(both(&from_client(steps)), Ok(Verdict::Passed));
+}
+
+#[test]
+fn keeps_every_other_value_of_a_client_cases_welcome_concrete() {
+  let steps = json!([
+    {"send": frame(0, 2, Some("{15: 1, 19: \"another\"}"), None)},
+    {"expect": frame(0, 2, Some("{15: 2, 19: \"s_test\"}"), None)},
+  ]);
+  let failure = both(&from_client(steps)).unwrap_err();
+  assert_eq!(failure.step, 2);
+  assert!(failure.message.starts_with("header does not match"), "{failure}");
+}
+
+#[test]
+fn packs_the_consecutive_sends_of_a_client_case_into_one_message() {
+  let mut items = frame(2, 17, None, Some("1"));
+  items["repeat"] = json!(3);
+  let steps = json!([
+    {"send": frame(2, 16, Some("{2: \"peer/upload\", 5: 2}"), Some("[]"))},
+    {"send": items},
+    {"send": frame(2, 18, None, None)},
+    {"expect": frame(2, 19, None, Some("5"))},
+    {"expect_nothing_within": {"ms": 200}},
+  ]);
+  assert_eq!(
+    runner::run_in_both_modes(&from_client(steps), counting_endpoint()),
+    Ok(Verdict::Passed)
+  );
+}
+
+#[test]
+fn sends_a_run_of_a_client_case_after_an_expect_as_a_message_of_its_own() {
+  let steps = json!([
+    {"send": frame(2, 16, None, None)},
+    {"expect": frame(2, 19, None, Some("1"))},
+    {"send": frame(2, 17, None, Some("1"))},
+    {"send": frame(2, 18, None, None)},
+    {"expect": frame(2, 19, None, Some("2"))},
+    {"expect_nothing_within": {"ms": 200}},
+  ]);
+  assert_eq!(
+    runner::run_in_both_modes(&from_client(steps), counting_endpoint()),
+    Ok(Verdict::Passed)
+  );
+}
+
+#[test]
+fn does_not_pack_the_sends_of_a_server_case() {
+  let mut items = frame(2, 17, None, Some("1"));
+  items["repeat"] = json!(2);
+  let steps = json!([
+    {"send": frame(2, 16, None, None)},
+    {"send": items},
+    {"expect": frame(2, 19, None, Some("1"))},
+    {"expect": frame(2, 19, None, Some("1"))},
+    {"expect": frame(2, 19, None, Some("1"))},
+    {"expect_nothing_within": {"ms": 200}},
+  ]);
+  assert_eq!(
+    runner::run_in_both_modes(&script(steps), counting_endpoint()),
+    Ok(Verdict::Passed)
+  );
+}
+
+#[test]
+fn refuses_a_client_cases_send_other_than_hello_with_a_wildcard() {
+  for (header, data, reason) in [
+    (Some("{2: *}"), None, "*"),
+    (Some("{2: \"a\", ...}"), None, "..."),
+    (None, Some("[*]"), "*"),
+    (None, Some("[$name]"), "$name"),
+  ] {
+    let case = client_case(json!([{"send": frame(2, 16, header, data)}]));
+    let message = refusal(&case);
+    assert!(message.starts_with("client-self-test: step 1: "), "{message}");
+    assert!(message.contains(reason), "{reason}: {message}");
+  }
+}
+
+#[test]
+fn refuses_a_client_cases_hello_with_a_wildcard_beyond_its_open_map() {
+  let case = client_case(json!([{"send": frame(0, 1, Some("{14: [*], ...}"), None)}]));
+  assert!(refusal(&case).contains('*'));
+}
+
+#[test]
+fn refuses_the_client_setup_a_server_cannot_play() {
+  for key in ["handlers", "disclose_internal_errors", "notify_queue"] {
+    let mut case = client_case(json!([]));
+    case[key] = json!({});
+    let message = refusal(&case);
+    assert!(message.starts_with("client-self-test: "), "{message}");
+    assert!(message.contains(key), "{key}: {message}");
+  }
+}
+
+#[test]
+fn refuses_a_client_cases_send_on_a_stream_the_server_opened() {
+  let case = client_case(json!([{"send": frame(1, 19, None, Some("1"))}]));
+  let message = refusal(&case);
+  assert!(message.starts_with("client-self-test: step 1: "), "{message}");
+  assert!(message.contains("stream 1"), "{message}");
+}

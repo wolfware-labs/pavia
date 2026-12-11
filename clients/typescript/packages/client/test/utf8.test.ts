@@ -9,4 +9,15 @@ describe("utf8Length", () => {
       expect(utf8Length(text), JSON.stringify(text)).toBe(encoder.encode(text).length);
     }
   });
+
+  it("counts a range as the slice it names, a pair cut at either end as lone surrogates", () => {
+    const encoder = new TextEncoder();
+    const text = "aé😀€😀b";
+    for (let start = 0; start <= text.length; start++) {
+      for (let end = start; end <= text.length; end++) {
+        const label = `${start}..${end}`;
+        expect(utf8Length(text, start, end), label).toBe(encoder.encode(text.slice(start, end)).length);
+      }
+    }
+  });
 });

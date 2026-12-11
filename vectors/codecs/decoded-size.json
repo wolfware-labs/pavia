@@ -1,0 +1,885 @@
+{
+  "$schema": "../schema/codecs.schema.json",
+  "group": "decoded-size",
+  "note": "The decoded-size bound of a data section (spec 12.3): each case runs with the receiver's max_decoded, accepted at exactly the protocol cost of its value (32 per value, map key and tag, plus the bytes of each string) and refused one below it. Only shapes whose cost no receiver raises: scalars, strings, tags, definite-length cbor arrays and definite-length cbor maps of at most 16 integer, text or byte-string keys.",
+  "cases": [
+    {
+      "id": "cost-null",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Decoded at max_decoded 32, exactly its protocol cost (cbor and json): null costs 32.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 32,
+      "value": "null",
+      "cbor": "f6",
+      "json": "null"
+    },
+    {
+      "id": "cost-null-one-short-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Refused at max_decoded 31, one below its protocol cost of 32 (cbor): null costs 32.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 31,
+      "error": {
+        "codec": "cbor",
+        "reason": "over budget"
+      },
+      "cbor": "f6"
+    },
+    {
+      "id": "cost-null-one-short-json",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Refused at max_decoded 31, one below its protocol cost of 32 (json): null costs 32.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 31,
+      "error": {
+        "codec": "json",
+        "reason": "over budget"
+      },
+      "json": "null"
+    },
+    {
+      "id": "cost-true",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Decoded at max_decoded 32, exactly its protocol cost (cbor and json): a boolean costs 32.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 32,
+      "value": "true",
+      "cbor": "f5",
+      "json": "true"
+    },
+    {
+      "id": "cost-true-one-short-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Refused at max_decoded 31, one below its protocol cost of 32 (cbor): a boolean costs 32.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 31,
+      "error": {
+        "codec": "cbor",
+        "reason": "over budget"
+      },
+      "cbor": "f5"
+    },
+    {
+      "id": "cost-true-one-short-json",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Refused at max_decoded 31, one below its protocol cost of 32 (json): a boolean costs 32.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 31,
+      "error": {
+        "codec": "json",
+        "reason": "over budget"
+      },
+      "json": "true"
+    },
+    {
+      "id": "cost-small-integer",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Decoded at max_decoded 32, exactly its protocol cost (cbor and json): an integer costs 32.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 32,
+      "value": "1",
+      "cbor": "01",
+      "json": "1"
+    },
+    {
+      "id": "cost-small-integer-one-short-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Refused at max_decoded 31, one below its protocol cost of 32 (cbor): an integer costs 32.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 31,
+      "error": {
+        "codec": "cbor",
+        "reason": "over budget"
+      },
+      "cbor": "01"
+    },
+    {
+      "id": "cost-small-integer-one-short-json",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Refused at max_decoded 31, one below its protocol cost of 32 (json): an integer costs 32.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 31,
+      "error": {
+        "codec": "json",
+        "reason": "over budget"
+      },
+      "json": "1"
+    },
+    {
+      "id": "cost-largest-unsigned",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Decoded at max_decoded 32, exactly its protocol cost (cbor and json): an integer costs 32 whatever its width.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 32,
+      "value": "18446744073709551615",
+      "cbor": "1b ff ff ff ff ff ff ff ff",
+      "json": "18446744073709551615"
+    },
+    {
+      "id": "cost-largest-unsigned-one-short-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Refused at max_decoded 31, one below its protocol cost of 32 (cbor): an integer costs 32 whatever its width.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 31,
+      "error": {
+        "codec": "cbor",
+        "reason": "over budget"
+      },
+      "cbor": "1b ff ff ff ff ff ff ff ff"
+    },
+    {
+      "id": "cost-largest-unsigned-one-short-json",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Refused at max_decoded 31, one below its protocol cost of 32 (json): an integer costs 32 whatever its width.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 31,
+      "error": {
+        "codec": "json",
+        "reason": "over budget"
+      },
+      "json": "18446744073709551615"
+    },
+    {
+      "id": "cost-negative-integer",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Decoded at max_decoded 32, exactly its protocol cost (cbor and json): a negative integer costs 32.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 32,
+      "value": "-1",
+      "cbor": "20",
+      "json": "-1"
+    },
+    {
+      "id": "cost-negative-integer-one-short-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Refused at max_decoded 31, one below its protocol cost of 32 (cbor): a negative integer costs 32.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 31,
+      "error": {
+        "codec": "cbor",
+        "reason": "over budget"
+      },
+      "cbor": "20"
+    },
+    {
+      "id": "cost-negative-integer-one-short-json",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Refused at max_decoded 31, one below its protocol cost of 32 (json): a negative integer costs 32.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 31,
+      "error": {
+        "codec": "json",
+        "reason": "over budget"
+      },
+      "json": "-1"
+    },
+    {
+      "id": "cost-float",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Decoded at max_decoded 32, exactly its protocol cost (cbor and json): a float costs 32.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 32,
+      "value": "1.5",
+      "cbor": "f9 3e 00",
+      "json": "1.5"
+    },
+    {
+      "id": "cost-float-one-short-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Refused at max_decoded 31, one below its protocol cost of 32 (cbor): a float costs 32.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 31,
+      "error": {
+        "codec": "cbor",
+        "reason": "over budget"
+      },
+      "cbor": "f9 3e 00"
+    },
+    {
+      "id": "cost-float-one-short-json",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Refused at max_decoded 31, one below its protocol cost of 32 (json): a float costs 32.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 31,
+      "error": {
+        "codec": "json",
+        "reason": "over budget"
+      },
+      "json": "1.5"
+    },
+    {
+      "id": "cost-empty-text",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Decoded at max_decoded 32, exactly its protocol cost (cbor and json): the empty string costs 32 + 0.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 32,
+      "value": "\"\"",
+      "cbor": "60",
+      "json": "\"\""
+    },
+    {
+      "id": "cost-empty-text-one-short-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Refused at max_decoded 31, one below its protocol cost of 32 (cbor): the empty string costs 32 + 0.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 31,
+      "error": {
+        "codec": "cbor",
+        "reason": "over budget"
+      },
+      "cbor": "60"
+    },
+    {
+      "id": "cost-empty-text-one-short-json",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Refused at max_decoded 31, one below its protocol cost of 32 (json): the empty string costs 32 + 0.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 31,
+      "error": {
+        "codec": "json",
+        "reason": "over budget"
+      },
+      "json": "\"\""
+    },
+    {
+      "id": "cost-ascii-text",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Decoded at max_decoded 34, exactly its protocol cost (cbor and json): the text \"ab\" costs 32 + 2 = 34.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 34,
+      "value": "\"ab\"",
+      "cbor": "62 61 62",
+      "json": "\"ab\""
+    },
+    {
+      "id": "cost-ascii-text-one-short-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Refused at max_decoded 33, one below its protocol cost of 34 (cbor): the text \"ab\" costs 32 + 2 = 34.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 33,
+      "error": {
+        "codec": "cbor",
+        "reason": "over budget"
+      },
+      "cbor": "62 61 62"
+    },
+    {
+      "id": "cost-ascii-text-one-short-json",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Refused at max_decoded 33, one below its protocol cost of 34 (json): the text \"ab\" costs 32 + 2 = 34.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 33,
+      "error": {
+        "codec": "json",
+        "reason": "over budget"
+      },
+      "json": "\"ab\""
+    },
+    {
+      "id": "cost-two-byte-text",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Decoded at max_decoded 34, exactly its protocol cost (cbor and json): the text \"é\" is 2 bytes of UTF-8, so it costs 32 + 2 = 34.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 34,
+      "value": "\"é\"",
+      "cbor": "62 c3 a9",
+      "json": "\"é\""
+    },
+    {
+      "id": "cost-two-byte-text-one-short-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Refused at max_decoded 33, one below its protocol cost of 34 (cbor): the text \"é\" is 2 bytes of UTF-8, so it costs 32 + 2 = 34.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 33,
+      "error": {
+        "codec": "cbor",
+        "reason": "over budget"
+      },
+      "cbor": "62 c3 a9"
+    },
+    {
+      "id": "cost-two-byte-text-one-short-json",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Refused at max_decoded 33, one below its protocol cost of 34 (json): the text \"é\" is 2 bytes of UTF-8, so it costs 32 + 2 = 34.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 33,
+      "error": {
+        "codec": "json",
+        "reason": "over budget"
+      },
+      "json": "\"é\""
+    },
+    {
+      "id": "cost-three-byte-text",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Decoded at max_decoded 35, exactly its protocol cost (cbor and json): the text \"€\" is 3 bytes of UTF-8, so it costs 32 + 3 = 35.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 35,
+      "value": "\"€\"",
+      "cbor": "63 e2 82 ac",
+      "json": "\"€\""
+    },
+    {
+      "id": "cost-three-byte-text-one-short-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Refused at max_decoded 34, one below its protocol cost of 35 (cbor): the text \"€\" is 3 bytes of UTF-8, so it costs 32 + 3 = 35.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 34,
+      "error": {
+        "codec": "cbor",
+        "reason": "over budget"
+      },
+      "cbor": "63 e2 82 ac"
+    },
+    {
+      "id": "cost-three-byte-text-one-short-json",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Refused at max_decoded 34, one below its protocol cost of 35 (json): the text \"€\" is 3 bytes of UTF-8, so it costs 32 + 3 = 35.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 34,
+      "error": {
+        "codec": "json",
+        "reason": "over budget"
+      },
+      "json": "\"€\""
+    },
+    {
+      "id": "cost-four-byte-text",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Decoded at max_decoded 36, exactly its protocol cost (cbor and json): the text \"😀\" is 4 bytes of UTF-8, so it costs 32 + 4 = 36.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 36,
+      "value": "\"😀\"",
+      "cbor": "64 f0 9f 98 80",
+      "json": "\"😀\""
+    },
+    {
+      "id": "cost-four-byte-text-one-short-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Refused at max_decoded 35, one below its protocol cost of 36 (cbor): the text \"😀\" is 4 bytes of UTF-8, so it costs 32 + 4 = 36.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 35,
+      "error": {
+        "codec": "cbor",
+        "reason": "over budget"
+      },
+      "cbor": "64 f0 9f 98 80"
+    },
+    {
+      "id": "cost-four-byte-text-one-short-json",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Refused at max_decoded 35, one below its protocol cost of 36 (json): the text \"😀\" is 4 bytes of UTF-8, so it costs 32 + 4 = 36.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 35,
+      "error": {
+        "codec": "json",
+        "reason": "over budget"
+      },
+      "json": "\"😀\""
+    },
+    {
+      "id": "cost-escaped-text",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Decoded at max_decoded 34, exactly its protocol cost (json): the text \"é\" written as the json escape \\u00e9 costs 32 + 2 = 34: the cost counts the decoded UTF-8 bytes, not the 6 characters written.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 34,
+      "value": "\"é\"",
+      "json": "\"\\u00e9\""
+    },
+    {
+      "id": "cost-escaped-text-one-short-json",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Refused at max_decoded 33, one below its protocol cost of 34 (json): the text \"é\" written as the json escape \\u00e9 costs 32 + 2 = 34: the cost counts the decoded UTF-8 bytes, not the 6 characters written.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 33,
+      "error": {
+        "codec": "json",
+        "reason": "over budget"
+      },
+      "json": "\"\\u00e9\""
+    },
+    {
+      "id": "cost-escaped-pair-text",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Decoded at max_decoded 36, exactly its protocol cost (json): the text \"😀\" written as a json surrogate pair costs 32 + 4 = 36: the cost counts the decoded UTF-8 bytes.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 36,
+      "value": "\"😀\"",
+      "json": "\"\\ud83d\\ude00\""
+    },
+    {
+      "id": "cost-escaped-pair-text-one-short-json",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Refused at max_decoded 35, one below its protocol cost of 36 (json): the text \"😀\" written as a json surrogate pair costs 32 + 4 = 36: the cost counts the decoded UTF-8 bytes.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 35,
+      "error": {
+        "codec": "json",
+        "reason": "over budget"
+      },
+      "json": "\"\\ud83d\\ude00\""
+    },
+    {
+      "id": "cost-byte-string",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Decoded at max_decoded 34, exactly its protocol cost (cbor): a byte string of 2 bytes costs 32 + 2 = 34.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 34,
+      "value": "h'0102'",
+      "cbor": "42 01 02"
+    },
+    {
+      "id": "cost-byte-string-one-short-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Refused at max_decoded 33, one below its protocol cost of 34 (cbor): a byte string of 2 bytes costs 32 + 2 = 34.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 33,
+      "error": {
+        "codec": "cbor",
+        "reason": "over budget"
+      },
+      "cbor": "42 01 02"
+    },
+    {
+      "id": "cost-tag",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Decoded at max_decoded 64, exactly its protocol cost (cbor): a tag costs 32 beside the value it wraps: 32 + 32 = 64.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 64,
+      "value": "1(5)",
+      "cbor": "c1 05"
+    },
+    {
+      "id": "cost-tag-one-short-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Refused at max_decoded 63, one below its protocol cost of 64 (cbor): a tag costs 32 beside the value it wraps: 32 + 32 = 64.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 63,
+      "error": {
+        "codec": "cbor",
+        "reason": "over budget"
+      },
+      "cbor": "c1 05"
+    },
+    {
+      "id": "cost-tagged-text",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Decoded at max_decoded 66, exactly its protocol cost (cbor): a tag over the text \"ab\" costs 32 + (32 + 2) = 66.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 66,
+      "value": "1(\"ab\")",
+      "cbor": "c1 62 61 62"
+    },
+    {
+      "id": "cost-tagged-text-one-short-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Refused at max_decoded 65, one below its protocol cost of 66 (cbor): a tag over the text \"ab\" costs 32 + (32 + 2) = 66.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 65,
+      "error": {
+        "codec": "cbor",
+        "reason": "over budget"
+      },
+      "cbor": "c1 62 61 62"
+    },
+    {
+      "id": "cost-two-tags",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Decoded at max_decoded 96, exactly its protocol cost (cbor): two tags over an integer cost 32 + 32 + 32 = 96.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 96,
+      "value": "1(2(5))",
+      "cbor": "c1 c2 05"
+    },
+    {
+      "id": "cost-two-tags-one-short-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Refused at max_decoded 95, one below its protocol cost of 96 (cbor): two tags over an integer cost 32 + 32 + 32 = 96.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 95,
+      "error": {
+        "codec": "cbor",
+        "reason": "over budget"
+      },
+      "cbor": "c1 c2 05"
+    },
+    {
+      "id": "cost-empty-array",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Decoded at max_decoded 32, exactly its protocol cost (cbor): an empty definite-length array costs 32.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 32,
+      "value": "[]",
+      "cbor": "80"
+    },
+    {
+      "id": "cost-empty-array-one-short-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Refused at max_decoded 31, one below its protocol cost of 32 (cbor): an empty definite-length array costs 32.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 31,
+      "error": {
+        "codec": "cbor",
+        "reason": "over budget"
+      },
+      "cbor": "80"
+    },
+    {
+      "id": "cost-array",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Decoded at max_decoded 98, exactly its protocol cost (cbor): [1, \"ab\"] costs 32 + 32 + (32 + 2) = 98.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 98,
+      "value": "[1, \"ab\"]",
+      "cbor": "82 01 62 61 62"
+    },
+    {
+      "id": "cost-array-one-short-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Refused at max_decoded 97, one below its protocol cost of 98 (cbor): [1, \"ab\"] costs 32 + 32 + (32 + 2) = 98.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 97,
+      "error": {
+        "codec": "cbor",
+        "reason": "over budget"
+      },
+      "cbor": "82 01 62 61 62"
+    },
+    {
+      "id": "cost-array-of-bytes",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Decoded at max_decoded 65, exactly its protocol cost (cbor): [h'01'] costs 32 + (32 + 1) = 65.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 65,
+      "value": "[h'01']",
+      "cbor": "81 41 01"
+    },
+    {
+      "id": "cost-array-of-bytes-one-short-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Refused at max_decoded 64, one below its protocol cost of 65 (cbor): [h'01'] costs 32 + (32 + 1) = 65.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 64,
+      "error": {
+        "codec": "cbor",
+        "reason": "over budget"
+      },
+      "cbor": "81 41 01"
+    },
+    {
+      "id": "cost-nested-arrays",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Decoded at max_decoded 192, exactly its protocol cost (cbor): [[1], [2, 3]] costs 32 + (32 + 32) + (32 + 32 + 32) = 192.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 192,
+      "value": "[[1], [2, 3]]",
+      "cbor": "82 81 01 82 02 03"
+    },
+    {
+      "id": "cost-nested-arrays-one-short-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Refused at max_decoded 191, one below its protocol cost of 192 (cbor): [[1], [2, 3]] costs 32 + (32 + 32) + (32 + 32 + 32) = 192.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 191,
+      "error": {
+        "codec": "cbor",
+        "reason": "over budget"
+      },
+      "cbor": "82 81 01 82 02 03"
+    },
+    {
+      "id": "cost-empty-map",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Decoded at max_decoded 32, exactly its protocol cost (cbor): an empty definite-length map costs 32.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 32,
+      "value": "{}",
+      "cbor": "a0"
+    },
+    {
+      "id": "cost-empty-map-one-short-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Refused at max_decoded 31, one below its protocol cost of 32 (cbor): an empty definite-length map costs 32.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 31,
+      "error": {
+        "codec": "cbor",
+        "reason": "over budget"
+      },
+      "cbor": "a0"
+    },
+    {
+      "id": "cost-map",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Decoded at max_decoded 97, exactly its protocol cost (cbor): {\"a\": 1} costs 32 + (32 + 1) + 32 = 97.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 97,
+      "value": "{\"a\": 1}",
+      "cbor": "a1 61 61 01"
+    },
+    {
+      "id": "cost-map-one-short-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Refused at max_decoded 96, one below its protocol cost of 97 (cbor): {\"a\": 1} costs 32 + (32 + 1) + 32 = 97.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 96,
+      "error": {
+        "codec": "cbor",
+        "reason": "over budget"
+      },
+      "cbor": "a1 61 61 01"
+    },
+    {
+      "id": "cost-integer-keys",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Decoded at max_decoded 160, exactly its protocol cost (cbor): {1: 2, 3: 4} costs 32 + 4 x 32 = 160.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 160,
+      "value": "{1: 2, 3: 4}",
+      "cbor": "a2 01 02 03 04"
+    },
+    {
+      "id": "cost-integer-keys-one-short-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Refused at max_decoded 159, one below its protocol cost of 160 (cbor): {1: 2, 3: 4} costs 32 + 4 x 32 = 160.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 159,
+      "error": {
+        "codec": "cbor",
+        "reason": "over budget"
+      },
+      "cbor": "a2 01 02 03 04"
+    },
+    {
+      "id": "cost-map-of-array",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Decoded at max_decoded 161, exactly its protocol cost (cbor): {\"a\": [1, 2]} costs 32 + (32 + 1) + (32 + 32 + 32) = 161.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 161,
+      "value": "{\"a\": [1, 2]}",
+      "cbor": "a1 61 61 82 01 02"
+    },
+    {
+      "id": "cost-map-of-array-one-short-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Refused at max_decoded 160, one below its protocol cost of 161 (cbor): {\"a\": [1, 2]} costs 32 + (32 + 1) + (32 + 32 + 32) = 161.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 160,
+      "error": {
+        "codec": "cbor",
+        "reason": "over budget"
+      },
+      "cbor": "a1 61 61 82 01 02"
+    },
+    {
+      "id": "cost-map-of-tag",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Decoded at max_decoded 129, exactly its protocol cost (cbor): {\"a\": 1(5)} costs 32 + (32 + 1) + (32 + 32) = 129.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 129,
+      "value": "{\"a\": 1(5)}",
+      "cbor": "a1 61 61 c1 05"
+    },
+    {
+      "id": "cost-map-of-tag-one-short-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Refused at max_decoded 128, one below its protocol cost of 129 (cbor): {\"a\": 1(5)} costs 32 + (32 + 1) + (32 + 32) = 129.",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 128,
+      "error": {
+        "codec": "cbor",
+        "reason": "over budget"
+      },
+      "cbor": "a1 61 61 c1 05"
+    }
+  ]
+}

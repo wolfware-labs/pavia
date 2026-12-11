@@ -482,9 +482,122 @@ describe("cbor oracle", () => {
   });
 });
 
+const COST_UNIT = 32;
+const UTF8 = new TextEncoder();
+
+/**
+ * What a decoder charges for a value at least, by the protocol unit of spec 12.3: 32 for each value, map key and tag,
+ * plus the bytes of each text or byte string.
+ */
+function diagCost(d: Diag): number {
+  switch (d.kind) {
+    case "text":
+      return COST_UNIT + UTF8.encode(d.value).length;
+    case "bytes":
+      return COST_UNIT + d.value.length;
+    case "array":
+      return COST_UNIT + d.items.reduce((sum, item) => sum + diagCost(item), 0);
+    case "map":
+      return COST_UNIT + d.entries.reduce((sum, [key, item]) => sum + diagCost(key) + diagCost(item), 0);
+    case "tag":
+      return COST_UNIT + diagCost(d.value);
+    case "uint":
+    case "nint":
+    case "float":
+    case "bool":
+    case "null":
+      return COST_UNIT;
+    default:
+      throw new Error(`${d.kind} has no cost here`);
+  }
+}
+
+const EXACT_MAP_KEYS = 16;
+
+/**
+ * Whether every map in `d`, at any depth, has at most 16 keys, all integers, text or byte strings, so its cost is the
+ * protocol unit whatever a receiver keeps to check the keys (spec 12.3).
+ */
+function exactMaps(d: Diag): boolean {
+  switch (d.kind) {
+    case "array":
+      return d.items.every(exactMaps);
+    case "map":
+      return (
+        d.entries.length <= EXACT_MAP_KEYS &&
+        d.entries.every(([key, item]) => ["uint", "nint", "text", "bytes"].includes(key.kind) && exactMaps(item))
+      );
+    case "tag":
+      return exactMaps(d.value);
+    default:
+      return true;
+  }
+}
+
+describe("exact maps", () => {
+  const map = (keys: Diag[]): Diag => ({
+    kind: "map",
+    entries: keys.map((key) => [key, { kind: "null" }]),
+    open: false,
+  });
+  const integers = (count: number): Diag[] =>
+    Array.from({ length: count }, (_, key) => ({ kind: "uint", value: BigInt(key) }));
+  it("stop at 16 keys and at a composite key", () => {
+    expect(exactMaps(map(integers(16)))).toBe(true);
+    expect(exactMaps(map(integers(17)))).toBe(false);
+    expect(exactMaps(map([{ kind: "array", items: [] }]))).toBe(false);
+    expect(exactMaps(map([{ kind: "float", value: 1.5 }]))).toBe(false);
+    expect(exactMaps(map([{ kind: "text", value: "a" }, { kind: "bytes", value: new Uint8Array([1]) }]))).toBe(true);
+    expect(exactMaps({ kind: "array", items: [{ kind: "tag", tag: 1n, value: map(integers(17)) }] })).toBe(false);
+  });
+});
+
+function jsonCost(v: unknown): number {
+  if (typeof v === "string") return COST_UNIT + UTF8.encode(v).length;
+  if (Array.isArray(v)) return COST_UNIT + v.reduce((sum: number, item) => sum + jsonCost(item), 0);
+  if (v !== null && typeof v === "object") {
+    return (
+      COST_UNIT +
+      Object.entries(v).reduce((sum, [key, item]) => sum + COST_UNIT + UTF8.encode(key).length + jsonCost(item), 0)
+    );
+  }
+  return COST_UNIT;
+}
+
+/**
+ * A case with `max_decoded` is accepted at exactly the cost of its value and of each input it gives, and a refusal is
+ * for going one unit over. The cost is computed here from the diagnostic value and the inputs, as the Rust suite does.
+ */
+function checkDecodedBudget(c: Json): void {
+  const reason = (c.error as Json | undefined)?.reason;
+  if (c.max_decoded === undefined) {
+    expect(reason, "a refusal for the budget sets max_decoded").not.toBe("over budget");
+    return;
+  }
+  const budget = c.max_decoded as number;
+  expect(c.direction, "max_decoded is on decode cases only").toBe("decode");
+  if (typeof c.cbor === "string") {
+    expect(exactMaps(decode(hexToBytes(c.cbor))), "a max_decoded case has no map outside the exact class").toBe(true);
+  }
+  if (typeof c.value === "string") {
+    expect(exactMaps(parse(c.value)), "the value of a max_decoded case has a map outside the exact class").toBe(true);
+  }
+  const cbor = typeof c.cbor === "string" ? diagCost(decode(hexToBytes(c.cbor))) : undefined;
+  const json = typeof c.json === "string" ? jsonCost(JSON.parse(c.json)) : undefined;
+  if (c.error !== undefined) {
+    expect(reason, "the refusal is for the budget").toBe("over budget");
+    const refused = (c.error as Json).codec === "cbor" ? cbor : json;
+    expect(refused, "the refused input costs one more than max_decoded").toBe(budget + 1);
+    return;
+  }
+  expect(diagCost(parse(c.value as string)), "the value costs max_decoded").toBe(budget);
+  for (const cost of [cbor, json]) if (cost !== undefined) expect(cost, "an input costs max_decoded").toBe(budget);
+}
+
 describe("codec vectors", () => {
   for (const { ctx, c, types } of cases("codecs")) {
     it(ctx, () => {
+      checkDecodedBudget(c);
       if (typeof c.json === "string" && c.error === undefined) expect(() => JSON.parse(c.json as string)).not.toThrow();
       const hasValue = typeof c.value === "string";
       const hasError = c.error !== undefined;

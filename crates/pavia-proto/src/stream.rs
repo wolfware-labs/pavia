@@ -13,6 +13,8 @@ pub(crate) mod ids;
 
 pub(crate) mod credit;
 
+pub(crate) mod queue;
+
 #[cfg_attr(not(test), expect(dead_code, reason = "peer events wait for WebTransport (#250)"))]
 pub(crate) mod call;
 

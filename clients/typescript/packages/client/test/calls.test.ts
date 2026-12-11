@@ -5,6 +5,7 @@ import {
   type CallSignature,
   CloseCode,
   type Connection,
+  DEFAULT_DATA_LIMITS,
   encodeData,
   type Frame,
   Handlers,
@@ -446,6 +447,7 @@ describe("local deadline on a fractional clock", () => {
     const opened: Frame[] = [];
     const calls = new Calls({
       codec: "cbor",
+      dataLimits: DEFAULT_DATA_LIMITS,
       maxCalls: 100n,
       ended: false,
       sequenced: false,
@@ -494,6 +496,7 @@ describe("calls and their streams", () => {
     const sentOn: [Handle | number, Frame][] = [];
     const calls = new Calls({
       codec: "cbor",
+      dataLimits: DEFAULT_DATA_LIMITS,
       maxCalls,
       ended: false,
       sequenced: false,
@@ -549,6 +552,7 @@ describe("calls and their streams", () => {
     const state = { ended: false };
     const calls = new Calls({
       codec: "cbor",
+      dataLimits: DEFAULT_DATA_LIMITS,
       maxCalls: 1n,
       get ended() {
         return state.ended;

@@ -1,0 +1,19 @@
+{
+  "$schema": "../codecs.schema.json",
+  "group": "broken",
+  "note": "Deliberately invalid fixture: max_decoded is at least 1. CI checks that schema validation rejects it.",
+  "cases": [
+    {
+      "id": "max-decoded-zero",
+      "spec": [
+        "12.3"
+      ],
+      "note": "a decode case whose max_decoded is 0",
+      "type": "any",
+      "direction": "decode",
+      "max_decoded": 0,
+      "value": "1",
+      "cbor": "01"
+    }
+  ]
+}

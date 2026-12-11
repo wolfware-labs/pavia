@@ -1,0 +1,20 @@
+{
+  "$schema": "../codecs.schema.json",
+  "group": "broken",
+  "note": "Deliberately invalid fixture: max_decoded is the bound of a receiver that decodes a decode case, and a both case is also encoded. CI checks that schema validation rejects it.",
+  "cases": [
+    {
+      "id": "both-with-max-decoded",
+      "spec": [
+        "12.3"
+      ],
+      "note": "a both case that sets max_decoded",
+      "type": "any",
+      "direction": "both",
+      "max_decoded": 64,
+      "value": "1",
+      "cbor": "01",
+      "json": "1"
+    }
+  ]
+}

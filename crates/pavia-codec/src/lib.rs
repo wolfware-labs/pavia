@@ -179,7 +179,7 @@ pub enum Problem {
   #[error("type {0:?} is not defined")]
   UnknownType(String),
   /// A value to encode that nests deeper than the receiver's depth limit, or holds more tags on a
-  /// path from its root than that limit (§12.3, §5.4.1, [`DataLimits::admits`]).
+  /// path from its root than that limit (§12.3, §5.4.1, [`DataLimits::admits_depth`]).
   #[error("value nests deeper than the depth limit")]
   TooDeep,
 }

@@ -1,9 +1,13 @@
 //! The `cbor` codec of data sections (§12.3). [`decode`] reads any valid encoding, indefinite
 //! lengths included, counting the arrays and maps and, apart, the tags along each path from the
-//! root against `max_depth`, refusing a declared length the remaining bytes cannot hold before
-//! it allocates, and refusing a map with a key twice; [`encode`] writes the shortest forms
-//! through the header layer's [`Sink`], after [`check`] has refused the reserved simple values and
-//! maps with a key twice.
+//! root against `max_depth`, counting the bytes the values take, the capacity of each array and
+//! map included, against `max_decoded` before it allocates for each, refusing a declared length
+//! the remaining bytes cannot hold before it allocates, and refusing a map with a key twice;
+//! [`encode`] writes the shortest forms through the header layer's [`Sink`], after [`check`] has
+//! refused the reserved simple values and maps with a key twice.
+//!
+//! The decoded-size charges are the shared `budget` module's: the [`Limits`] of a decode hold its
+//! [`Budget`] and the depth limit.
 //!
 //! Both walk each item once, generic over an [`Absorb`]er, as the header decoder does: [`Skip`]
 //! outside map keys, and inside a key that is not an integer, text or a byte string the
@@ -15,17 +19,23 @@ use bytes::BufMut;
 use minicbor::Decoder;
 use minicbor::data::Type;
 
+use super::budget::{Budget, ENTRY_COST, VALUE_COST, repeats_a_plain_key};
 use super::{DecodeError, EncodeError, Value};
 use crate::wire::header::{
-  Absorb, Key, KeyHasher, NEGATIVE, Out, PAIRWISE_KEYS, SIMPLE, Sink, Skip, TAG, Token, plain_key_type, repeats_a_key,
+  Absorb, Key, KeyHasher, NEGATIVE, Out, SIMPLE, Sink, Skip, TAG, Token, plain_key_type, repeats_a_key,
 };
 
 const BREAK: u8 = 0xff;
-const MAX_PREALLOCATED: u64 = 1024;
+const DIGEST_COST: usize = std::mem::size_of::<u64>();
+const KEYED_ENTRY_COST: usize = ENTRY_COST + DIGEST_COST;
 
-pub(super) fn decode(data: &[u8], max_depth: usize) -> Result<Value, DecodeError> {
+pub(super) fn decode(data: &[u8], max_depth: usize, max_decoded: usize) -> Result<Value, DecodeError> {
   let mut decoder = Decoder::new(data);
-  let value = item(&mut decoder, Path::default(), max_depth, &mut Skip)?;
+  let limits = Limits {
+    max_depth,
+    budget: Budget::new(max_decoded),
+  };
+  let value = item(&mut decoder, Path::default(), &limits, &mut Skip)?;
   if decoder.position() < data.len() {
     return Err(DecodeError::TrailingBytes);
   }
@@ -35,6 +45,47 @@ pub(super) fn decode(data: &[u8], max_depth: usize) -> Result<Value, DecodeError
 pub(super) fn encode(value: &Value, max_depth: usize, out: &mut impl BufMut) -> Result<(), EncodeError> {
   check(value, max_depth, 0)?;
   write(value, &mut Out(out));
+  Ok(())
+}
+
+/// What a decode is held to: the depth limit and the [`Budget`] of decoded bytes. The budget
+/// charges the protocol's [`VALUE_COST`] for each value and the bytes of its text or byte string
+/// (§12.3, §14), and the capacity each array and map reserves, as a whole when it is reserved: a
+/// definite length once, from its header; an indefinite one in the steps of
+/// [`growth`](super::budget::growth), each before the reservation it pays for, together with the
+/// block it replaces, which is held until the contents have moved. An element or entry that lands
+/// in a reserved slot is paid for by that slot (see [`take_slot`]), so an array is charged
+/// `max(elements, capacity)` slots.
+struct Limits {
+  max_depth: usize,
+  budget: Budget,
+}
+
+/// Makes room in `items` for the element about to be read and pays for it. A full vector grows by
+/// [`Budget::grow_slots`]; the element then takes a slot that is already paid for, so the charge
+/// for the element's own value, made when it is read, is given back here. A definite length
+/// reserves all its slots at the header, so it never grows; an indefinite one starts empty.
+fn take_slot<T>(items: &mut Vec<T>, limits: &Limits, size: usize) -> Result<(), DecodeError> {
+  if items.len() == items.capacity() {
+    limits.budget.grow_slots(items, size)?;
+  }
+  limits.budget.release(size);
+  Ok(())
+}
+
+/// [`take_slot`] for the entries of a map and the digest of each, which grow together.
+fn take_entry(entries: &mut Vec<(Value, Value)>, digests: &mut Vec<u64>, limits: &Limits) -> Result<(), DecodeError> {
+  if entries.len() == entries.capacity() {
+    let capacity = entries.capacity();
+    let held = capacity
+      .saturating_mul(ENTRY_COST)
+      .saturating_add(digests.capacity().saturating_mul(DIGEST_COST));
+    limits.budget.grow(capacity, KEYED_ENTRY_COST, held, |more| {
+      entries.reserve_exact(more);
+      digests.reserve_exact(more);
+    })?;
+  }
+  limits.budget.release(ENTRY_COST);
   Ok(())
 }
 
@@ -56,9 +107,9 @@ fn nested(parent: Path, max_depth: usize) -> Result<Path, DecodeError> {
 }
 
 /// The item next in `decoder`, fed into `absorber`.
-fn item<A: Absorb>(decoder: &mut Decoder<'_>, parent: Path, max_depth: usize, absorber: &mut A) -> Result<Value, DecodeError> {
+fn item<A: Absorb>(decoder: &mut Decoder<'_>, parent: Path, limits: &Limits, absorber: &mut A) -> Result<Value, DecodeError> {
   let kind = decoder.datatype().map_err(|_| DecodeError::Malformed)?;
-  item_of(decoder, kind, parent, max_depth, absorber)
+  item_of(decoder, kind, parent, limits, absorber)
 }
 
 /// The item next in `decoder`, whose type `kind` was read, fed into `absorber`.
@@ -66,10 +117,13 @@ fn item_of<A: Absorb>(
   decoder: &mut Decoder<'_>,
   kind: Type,
   parent: Path,
-  max_depth: usize,
+  limits: &Limits,
   absorber: &mut A,
 ) -> Result<Value, DecodeError> {
   let malformed = |_| DecodeError::Malformed;
+  if kind != Type::Tag {
+    limits.budget.charge(VALUE_COST)?;
+  }
   match kind {
     Type::U8
     | Type::U16
@@ -83,7 +137,7 @@ fn item_of<A: Absorb>(
     | Type::Bytes
     | Type::BytesIndef
     | Type::String
-    | Type::StringIndef => plain(decoder, kind, absorber),
+    | Type::StringIndef => plain(decoder, kind, limits, absorber),
     Type::F16 => absorbed(absorber, Value::Float(f64::from(decoder.f16().map_err(malformed)?))),
     Type::F32 => absorbed(absorber, Value::Float(f64::from(decoder.f32().map_err(malformed)?))),
     Type::F64 => absorbed(absorber, Value::Float(decoder.f64().map_err(malformed)?)),
@@ -92,19 +146,21 @@ fn item_of<A: Absorb>(
     Type::Undefined => absorbed(absorber, decoder.undefined().map(|()| Value::Undefined).map_err(malformed)?),
     Type::Simple => absorbed(absorber, simple(decoder)?),
     Type::Array | Type::ArrayIndef => {
-      let depth = nested(parent, max_depth)?;
+      let depth = nested(parent, limits.max_depth)?;
       let length = decoder.array().map_err(malformed)?;
-      let mut items = Vec::with_capacity(capacity_for(decoder, length, 1)?);
+      let capacity = reserved(decoder, length, 1, limits, VALUE_COST)?;
+      let mut items = Vec::with_capacity(capacity);
       absorber.absorb(Token::Array);
       while more(decoder, length, items.len())? {
-        items.push(item(decoder, depth, max_depth, absorber)?);
+        take_slot(&mut items, limits, VALUE_COST)?;
+        items.push(item(decoder, depth, limits, absorber)?);
       }
       absorber.absorb(Token::End(items.len()));
       Ok(Value::Array(items))
     }
-    Type::Map | Type::MapIndef if absorber.key_state().is_some() => map_in_key(decoder, parent, max_depth, absorber),
-    Type::Map | Type::MapIndef => map(decoder, parent, max_depth),
-    Type::Tag => tagged(decoder, parent, max_depth, absorber),
+    Type::Map | Type::MapIndef if absorber.key_state().is_some() => map_in_key(decoder, parent, limits, absorber),
+    Type::Map | Type::MapIndef => map(decoder, parent, limits),
+    Type::Tag => tagged(decoder, parent, limits, absorber),
     Type::Break | Type::Unknown(_) => Err(DecodeError::Malformed),
   }
 }
@@ -114,25 +170,47 @@ fn item_of<A: Absorb>(
 /// item as malformed.
 ///
 /// [`map`] reads its integer, text and byte-string keys here rather than through [`item_of`]; with
-/// [`same_bytes`], that cut `data/decode/cbor` by 3.9% of its instructions per pass, measured as
+/// `same_bytes`, that cut `data/decode/cbor` by 3.9% of its instructions per pass, measured as
 /// [`map_in_key`] says.
 /// Each arm hands [`absorbed`] a value of a known variant, so [`leaf`] folds away in each copy;
 /// returning the value for one call to [`absorbed`] in [`item_of`] cost `data/decode/cbor_key_ladder`
 /// 19% more.
-fn plain<A: Absorb>(decoder: &mut Decoder<'_>, kind: Type, absorber: &mut A) -> Result<Value, DecodeError> {
+fn plain<A: Absorb>(decoder: &mut Decoder<'_>, kind: Type, limits: &Limits, absorber: &mut A) -> Result<Value, DecodeError> {
   let malformed = |_| DecodeError::Malformed;
   match kind {
-    Type::Bytes => absorbed(absorber, Value::Bytes(decoder.bytes().map_err(malformed)?.to_vec())),
+    Type::Bytes => {
+      let bytes = decoder.bytes().map_err(malformed)?;
+      limits.budget.charge(bytes.len())?;
+      absorbed(absorber, Value::Bytes(bytes.to_vec()))
+    }
     Type::BytesIndef => {
-      let mut bytes = Vec::new();
+      let mut scan = decoder.clone();
+      let mut length = 0_usize;
+      for chunk in scan.bytes_iter().map_err(malformed)? {
+        let chunk = chunk.map_err(malformed)?;
+        limits.budget.charge(chunk.len())?;
+        length += chunk.len();
+      }
+      let mut bytes = Vec::with_capacity(length);
       for chunk in decoder.bytes_iter().map_err(malformed)? {
         bytes.extend_from_slice(chunk.map_err(malformed)?);
       }
       absorbed(absorber, Value::Bytes(bytes))
     }
-    Type::String => absorbed(absorber, Value::Text(decoder.str().map_err(malformed)?.to_owned())),
+    Type::String => {
+      let text = decoder.str().map_err(malformed)?;
+      limits.budget.charge(text.len())?;
+      absorbed(absorber, Value::Text(text.to_owned()))
+    }
     Type::StringIndef => {
-      let mut text = String::new();
+      let mut scan = decoder.clone();
+      let mut length = 0_usize;
+      for chunk in scan.str_iter().map_err(malformed)? {
+        let chunk = chunk.map_err(malformed)?;
+        limits.budget.charge(chunk.len())?;
+        length += chunk.len();
+      }
+      let mut text = String::with_capacity(length);
       for chunk in decoder.str_iter().map_err(malformed)? {
         text.push_str(chunk.map_err(malformed)?);
       }
@@ -169,24 +247,27 @@ fn absorbed<A: Absorb>(absorber: &mut A, value: Value) -> Result<Value, DecodeEr
 /// compares them by value, until a key of another kind hands the rest of the map to
 /// [`map_with_composite_keys`]. A map of a definite length of one entry cannot repeat a key and
 /// no stream reads its key's digest, so its key, of any kind, is read without hashing.
-fn map(decoder: &mut Decoder<'_>, parent: Path, max_depth: usize) -> Result<Value, DecodeError> {
+fn map(decoder: &mut Decoder<'_>, parent: Path, limits: &Limits) -> Result<Value, DecodeError> {
   let malformed = |_| DecodeError::Malformed;
-  let depth = nested(parent, max_depth)?;
+  let depth = nested(parent, limits.max_depth)?;
   let length = decoder.map().map_err(malformed)?;
-  let mut entries = Vec::with_capacity(capacity_for(decoder, length, 2)?);
+  let capacity = reserved(decoder, length, 2, limits, ENTRY_COST)?;
+  let mut entries = Vec::with_capacity(capacity);
   while more(decoder, length, entries.len())? {
+    take_slot(&mut entries, limits, ENTRY_COST)?;
     let kind = decoder.datatype().map_err(malformed)?;
     let key = if plain_key_type(kind) {
-      plain(decoder, kind, &mut Skip)?
+      limits.budget.charge(VALUE_COST)?;
+      plain(decoder, kind, limits, &mut Skip)?
     } else if length != Some(1) {
-      return map_with_composite_keys(decoder, kind, depth, max_depth, length, entries);
+      return map_with_composite_keys(decoder, kind, depth, limits, length, entries);
     } else {
-      item_of(decoder, kind, depth, max_depth, &mut Skip)?
+      item_of(decoder, kind, depth, limits, &mut Skip)?
     };
-    let value = item(decoder, depth, max_depth, &mut Skip)?;
+    let value = item(decoder, depth, limits, &mut Skip)?;
     entries.push((key, value));
   }
-  if repeats_a_plain_key(&entries) {
+  if limits.budget.check_keys(entries.len(), || repeats_a_plain_key(&entries))? {
     return Err(DecodeError::DuplicateKey);
   }
   Ok(Value::Map(entries))
@@ -213,12 +294,13 @@ fn map(decoder: &mut Decoder<'_>, parent: Path, max_depth: usize) -> Result<Valu
 fn map_in_key<A: Absorb>(
   decoder: &mut Decoder<'_>,
   parent: Path,
-  max_depth: usize,
+  limits: &Limits,
   absorber: &mut A,
 ) -> Result<Value, DecodeError> {
-  let depth = nested(parent, max_depth)?;
+  let depth = nested(parent, limits.max_depth)?;
   let length = decoder.map().map_err(|_| DecodeError::Malformed)?;
-  let mut entries = Vec::with_capacity(capacity_for(decoder, length, 2)?);
+  let capacity = reserved(decoder, length, 2, limits, KEYED_ENTRY_COST)?;
+  let mut entries = Vec::with_capacity(capacity);
   let state = absorber
     .key_state()
     .cloned()
@@ -226,88 +308,97 @@ fn map_in_key<A: Absorb>(
   absorber.absorb(Token::Map);
   let mut digests = Vec::with_capacity(entries.capacity());
   while more(decoder, length, entries.len())? {
+    take_entry(&mut entries, &mut digests, limits)?;
     let kind = decoder.datatype().map_err(|_| DecodeError::Malformed)?;
     let key = if plain_key_type(kind) {
       digests.push(0);
-      item_of(decoder, kind, depth, max_depth, absorber)?
+      item_of(decoder, kind, depth, limits, absorber)?
     } else {
       let mut hasher = KeyHasher::new(&state);
-      let key = item_of(decoder, kind, depth, max_depth, &mut hasher)?;
+      let key = item_of(decoder, kind, depth, limits, &mut hasher)?;
       let digest = hasher.finish();
       absorber.absorb(Token::Key(digest));
       digests.push(digest);
       key
     };
-    let value = item(decoder, depth, max_depth, absorber)?;
+    let value = item(decoder, depth, limits, absorber)?;
     entries.push((key, value));
   }
-  if repeats_a_key_of(&entries, &digests) {
+  if limits
+    .budget
+    .check_keys(entries.len(), || repeats_a_key_of(&entries, &digests))?
+  {
     return Err(DecodeError::DuplicateKey);
   }
+  limits.budget.release(digests.capacity() * DIGEST_COST);
   absorber.absorb(Token::End(entries.len()));
   Ok(Value::Map(entries))
 }
 
 /// The rest of a map outside map keys, from its first key that is not an integer, text or a byte
 /// string, of type `kind`, after `entries`: each such key is hashed into a [`KeyHasher`] of its
-/// own, and the others compare by value.
+/// own, and the others compare by value. The slot of the entry at `kind` is taken already, by the
+/// caller; each later one is taken here, and the digests grow with the entries, charged with them.
 #[cold]
 #[inline(never)]
 fn map_with_composite_keys(
   decoder: &mut Decoder<'_>,
   mut kind: Type,
   depth: Path,
-  max_depth: usize,
+  limits: &Limits,
   length: Option<u64>,
   mut entries: Vec<(Value, Value)>,
 ) -> Result<Value, DecodeError> {
   let state = RandomState::new();
-  let mut digests = vec![0; entries.len()];
+  limits.budget.charge(entries.capacity().saturating_mul(DIGEST_COST))?;
+  let mut digests = Vec::with_capacity(entries.capacity());
+  digests.resize(entries.len(), 0);
   loop {
     let key = if plain_key_type(kind) {
       digests.push(0);
-      item_of(decoder, kind, depth, max_depth, &mut Skip)?
+      item_of(decoder, kind, depth, limits, &mut Skip)?
     } else {
       let mut hasher = KeyHasher::new(&state);
-      let key = item_of(decoder, kind, depth, max_depth, &mut hasher)?;
+      let key = item_of(decoder, kind, depth, limits, &mut hasher)?;
       digests.push(hasher.finish());
       key
     };
-    let value = item(decoder, depth, max_depth, &mut Skip)?;
+    let value = item(decoder, depth, limits, &mut Skip)?;
     entries.push((key, value));
     if !more(decoder, length, entries.len())? {
       break;
     }
+    take_entry(&mut entries, &mut digests, limits)?;
     kind = decoder.datatype().map_err(|_| DecodeError::Malformed)?;
   }
-  if repeats_a_key_of(&entries, &digests) {
+  if limits
+    .budget
+    .check_keys(entries.len(), || repeats_a_key_of(&entries, &digests))?
+  {
     return Err(DecodeError::DuplicateKey);
   }
+  limits.budget.release(digests.capacity() * DIGEST_COST);
   Ok(Value::Map(entries))
 }
 
 /// The run of tags next in `decoder` around the item after them, fed into `absorber`. The run is
 /// read in a loop, so it takes no stack frame per tag; each tag counts against `max_depth` along
 /// the path, with the tags above it.
-fn tagged<A: Absorb>(
-  decoder: &mut Decoder<'_>,
-  parent: Path,
-  max_depth: usize,
-  absorber: &mut A,
-) -> Result<Value, DecodeError> {
+fn tagged<A: Absorb>(decoder: &mut Decoder<'_>, parent: Path, limits: &Limits, absorber: &mut A) -> Result<Value, DecodeError> {
   let malformed = |_| DecodeError::Malformed;
   let mut path = parent;
   let mut run = Vec::new();
   while decoder.datatype().map_err(malformed)? == Type::Tag {
-    if path.tags == max_depth {
+    if path.tags == limits.max_depth {
       return Err(DecodeError::TooDeep);
     }
     path.tags += 1;
+    limits.budget.charge(VALUE_COST)?;
     let tag = decoder.tag().map_err(malformed)?.as_u64();
     absorber.absorb(Token::Tag(tag));
     run.push(tag);
   }
-  let content = item(decoder, path, max_depth, absorber)?;
+  let content = item(decoder, path, limits, absorber)?;
   Ok(
     run
       .into_iter()
@@ -340,7 +431,16 @@ fn more(decoder: &mut Decoder<'_>, length: Option<u64>, read: usize) -> Result<b
   }
 }
 
-fn capacity_for(decoder: &Decoder<'_>, length: Option<u64>, bytes_per_item: u64) -> Result<usize, DecodeError> {
+/// The number of slots a definite `length` of items of at least `bytes_per_item` bytes each
+/// reserves, charged now at `slot` bytes each, before they are allocated; 0 for an indefinite one,
+/// which [`take_slot`] grows as it reads. A length the bytes left cannot hold is malformed.
+fn reserved(
+  decoder: &Decoder<'_>,
+  length: Option<u64>,
+  bytes_per_item: u64,
+  limits: &Limits,
+  slot: usize,
+) -> Result<usize, DecodeError> {
   let Some(length) = length else {
     return Ok(0);
   };
@@ -348,7 +448,9 @@ fn capacity_for(decoder: &Decoder<'_>, length: Option<u64>, bytes_per_item: u64)
   if length > remaining / bytes_per_item {
     return Err(DecodeError::Malformed);
   }
-  Ok(usize::try_from(length.min(MAX_PREALLOCATED)).unwrap_or(0))
+  let slots = usize::try_from(length).unwrap_or(usize::MAX);
+  limits.budget.charge(slots.saturating_mul(slot))?;
+  Ok(slots)
 }
 
 /// Refuses a reserved simple value, a map with a key twice, and a value past `max_depth` in arrays
@@ -482,43 +584,10 @@ fn plain_key(key: &Value) -> bool {
   )
 }
 
-/// Whether two keys of `entries`, all integers, text or byte strings, are one key. A map of up to
-/// [`PAIRWISE_KEYS`] keys compares each pair by value in place, as [`repeats_a_key`] does, without
-/// building a [`Key`] for each comparison, which cost `data/decode/cbor` 1.87% more instructions;
-/// a larger one goes through [`repeats_a_key_of`].
-fn repeats_a_plain_key(entries: &[(Value, Value)]) -> bool {
-  if entries.len() > PAIRWISE_KEYS {
-    return repeats_a_key_of(entries, &[]);
-  }
-  entries
-    .iter()
-    .enumerate()
-    .any(|(index, (key, _))| entries[..index].iter().any(|(earlier, _)| same_plain_key(earlier, key)))
-}
-
-fn same_plain_key(a: &Value, b: &Value) -> bool {
-  match (a, b) {
-    (Value::Unsigned(x), Value::Unsigned(y)) | (Value::Negative(x), Value::Negative(y)) => x == y,
-    (Value::Text(x), Value::Text(y)) => same_bytes(x.as_bytes(), y.as_bytes()),
-    (Value::Bytes(x), Value::Bytes(y)) => same_bytes(x, y),
-    _ => false,
-  }
-}
-
-/// Whether `x` and `y` hold the same bytes. Keys of one length that differ in their first byte
-/// are told apart without a call to `memcmp`, which cut `data/encode/cbor` by 1.7% of its
-/// instructions per pass. The last test compares only the bytes after the first: `x == y` there
-/// would decide the result alone, whatever the first-byte test said. Comparing the tail costs 1.3%
-/// of the instructions of `data/encode/cbor` and 0.3% of `data/decode/cbor` against `x == y`, the
-/// median of three counts each.
-fn same_bytes(x: &[u8], y: &[u8]) -> bool {
-  x.len() == y.len() && x.first() == y.first() && x.get(1..) == y.get(1..)
-}
-
 /// Whether two keys of `entries` are one key: integer, text and byte-string keys by value, the
 /// others by `digests`, the digest of each such key by its index, and, when two digests match, by
 /// the bytes [`write()`] gives both.
-fn repeats_a_key_of(entries: &[(Value, Value)], digests: &[u64]) -> bool {
+pub(super) fn repeats_a_key_of(entries: &[(Value, Value)], digests: &[u64]) -> bool {
   let key = |index: usize| match &entries[index].0 {
     Value::Unsigned(n) => Key::Unsigned(*n),
     Value::Negative(n) => Key::Negative(*n),

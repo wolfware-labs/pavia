@@ -1,3 +1,4 @@
+import { keyRecords, PAIRWISE_KEYS, VALUE_COST } from "./budget.js";
 import { ByteWriter, compareBytes, isByte } from "./bytes.js";
 import { EncodeError, type HeaderErrorReason, ProtocolError } from "./errors.js";
 import { isBytes } from "./realm.js";
@@ -471,16 +472,36 @@ export function decodeHeader(bytes: Uint8Array, limits: HeaderLimits = DEFAULT_H
  * `maxDepth` tags, in one run or spread between arrays and maps, as `pavia-proto` reads them.
  * A `maxDepth` above {@link DEPTH_CEILING} counts as the ceiling.
  *
+ * The values it builds cost, in all, at most `maxDecoded` bytes (spec 12.3), counted as it reads
+ * and refused as `over_budget` at the first value that would pass it, before that value is built.
+ * Each value, a map key and each tag in a run of tags included, costs {@link VALUE_COST}, and a
+ * text or byte string costs its length in bytes on top of that, chunk by chunk when its length is
+ * indefinite. The 32 bytes are spec 12.3's accounting unit for each value, map key and tag, not
+ * the size of a JavaScript object, and `pavia-proto` asserts that its `Value` fits in it; so the
+ * shapes spec 12.3 prices exactly for every receiver cost the same here as there. The check for a
+ * repeated key is charged while it runs, as spec 12.3 lets a receiver: a 32-byte record for each
+ * key of a map past 16 keys, as `pavia-proto` charges, the copy of each byte-string key it compares
+ * through a set, and the tokens of each key that is not an integer, text or a byte string, held
+ * until the map that holds the key has been read. So a map whose byte-string keys go through a
+ * set, or that has such keys, may be refused here at a smaller limit than in `pavia-proto`, which
+ * copies no key and charges an 8-byte digest for each such key instead of its tokens. A
+ * definite-length array or map whose declared length cannot fit in what is left is refused at its
+ * header, before one of its elements is read, after the check that the remaining bytes can hold
+ * that many elements.
+ *
  * @throws the error `fail` returns for the first rule that fails, with the same reasons as
- * {@link decodeHeader} but `not_a_map`, `too_large`, `tag` and `indefinite_length`.
- * @throws RangeError when `maxDepth` is not a non-negative integer.
+ * {@link decodeHeader} but `not_a_map`, `too_large`, `tag` and `indefinite_length`, and
+ * `over_budget` besides.
+ * @throws RangeError when `maxDepth` or `maxDecoded` is not a non-negative integer.
  */
 export function decodeCborItem(
   bytes: Uint8Array,
   maxDepth: number,
+  maxDecoded: number,
   fail: (reason: HeaderErrorReason) => Error,
 ): CborItem {
-  const reader = new Reader(bytes, depthLimit(maxDepth), true, fail);
+  checkLimit("maxDecoded", maxDecoded);
+  const reader = new Reader(bytes, depthLimit(maxDepth), true, fail, maxDecoded);
   const item = reader.value(0);
   if (reader.pos < bytes.length) throw fail("trailing_bytes");
   return item;
@@ -508,7 +529,29 @@ class Reader {
     private readonly maxDepth: number,
     private readonly data: boolean,
     private readonly fail: (reason: HeaderErrorReason) => Error,
+    private remaining = Number.POSITIVE_INFINITY,
   ) {}
+
+  /**
+   * Spends `bytes` of what a data section may still decode to, refusing when they are more than
+   * is left. A header has no limit, and its `remaining` stays infinite.
+   */
+  private charge(bytes: number): void {
+    this.remaining -= bytes;
+    if (this.remaining < 0) throw this.fail("over_budget");
+  }
+
+  /**
+   * After the head of a definite array or map of `length` entries, of `values` items each: refuses
+   * a length the bytes left cannot hold as `malformed`, as for a header, then one that the limit
+   * cannot hold as `over_budget`, before any entry is read. A header is not counted.
+   */
+  private declared(length: bigint, values: number): void {
+    if (!this.data) return;
+    const left = this.bytes.length - this.pos;
+    if (length > BigInt(Math.floor(left / values))) throw this.fail("malformed");
+    if (Number(length) * values * VALUE_COST > this.remaining) throw this.fail("over_budget");
+  }
 
   deeper(depth: number): number {
     if (depth + 1 > this.maxDepth) throw this.fail("too_deep");
@@ -523,6 +566,7 @@ class Reader {
    */
   map(depth: number, tags = 0): CborMap {
     const length = this.head();
+    this.declared(length, 2);
     const entries: (readonly [CborItem, CborItem])[] = [];
     for (let i = 0n; i < length; i++) {
       if (this.atCompositeKey() && length !== 1n) {
@@ -530,9 +574,37 @@ class Reader {
       }
       entries.push([this.value(depth, tags), this.value(depth, tags)]);
     }
-    if (repeatsPlainKey(entries)) throw this.fail("duplicate_key");
+    this.checkKeys(entries);
     return entries;
   }
+
+  /**
+   * Refuses `entries` when two of their keys are one key (spec 12.3). What the check sets aside is
+   * charged while it runs and given back after: the {@link keyRecords} of a map past
+   * {@link PAIRWISE_KEYS} keys, as `pavia-proto` charges them, and, when the keys go into a
+   * {@link KeySet}, the copy of each byte-string key it compares by. `ids` holds the numbers of a
+   * map's composite keys, and is left out for a map with none.
+   */
+  private checkKeys(entries: CborMap, ids?: readonly (number | undefined)[]): void {
+    const pooled = ids !== undefined || entries.length > PAIRWISE_KEYS;
+    const held = keyRecords(entries.length) + (pooled ? byteKeyLengths(entries) : 0);
+    this.charge(held);
+    const repeated = ids === undefined ? repeatsPlainKey(entries) : repeatsKey(entries, ids);
+    this.remaining += held;
+    if (repeated) throw this.fail("duplicate_key");
+  }
+
+  /** What the tokens of the composite keys read so far hold, charged until their table goes. */
+  private keyTokenBytes = 0;
+
+  /**
+   * Charges the tokens a {@link KeyTokens} appends for a composite key: its table keeps them until
+   * the outermost map that owns the table has been read.
+   */
+  private readonly spendOnKeys = (bytes: number): void => {
+    this.charge(bytes);
+    this.keyTokenBytes += bytes;
+  };
 
   /** Whether the item at the reader's position is a map key that is not an integer, text or a byte string. */
   private atCompositeKey(): boolean {
@@ -554,11 +626,12 @@ class Reader {
     parent?: KeyTokens,
   ): CborMap {
     const table = parent?.table ?? new Map<string, number>();
+    const tokensBefore = this.keyTokenBytes;
     const ids: (number | undefined)[] = new Array<number | undefined>(entries.length).fill(undefined);
     for (let i = 0n; remaining === undefined ? !this.atBreak() : i < remaining; i++) {
       let key: CborItem;
       if (this.atCompositeKey()) {
-        const tokens = new KeyTokens(table);
+        const tokens = new KeyTokens(table, this.spendOnKeys);
         key = this.key(depth, tags, tokens);
         const id = tokens.id();
         parent?.key(id);
@@ -569,7 +642,11 @@ class Reader {
       }
       entries.push([key, this.entryItem(depth, tags, parent)]);
     }
-    if (repeatsKey(entries, ids)) throw this.fail("duplicate_key");
+    this.checkKeys(entries, ids);
+    if (parent === undefined) {
+      this.remaining += this.keyTokenBytes - tokensBefore;
+      this.keyTokenBytes = tokensBefore;
+    }
     return entries;
   }
 
@@ -590,14 +667,17 @@ class Reader {
     if (major === TAG && info < 28) {
       if (!this.data) throw this.fail("tag");
       if (tags === this.maxDepth) throw this.fail("too_deep");
+      this.charge(VALUE_COST);
       const tag = this.head();
       keys.item(tagToken(tag));
       return { kind: "tag", tag, item: this.key(depth, tags + 1, keys) };
     }
     if ((major === ARRAY || major === MAP) && (info < 28 || info === 31)) {
       if (info === 31 && !this.data) throw this.fail("indefinite_length");
+      this.charge(VALUE_COST);
       const inner = this.deeper(depth);
       const length = info === 31 ? this.skipIndefinite() : this.head();
+      if (length !== undefined) this.declared(length, major === MAP ? 2 : 1);
       if (major === MAP) {
         keys.item(OPEN_MAP);
         const entries = this.entriesWithCompositeKeys(inner, tags, length, [], keys);
@@ -613,7 +693,7 @@ class Reader {
       return { kind: "array", items };
     }
     const item = this.value(depth, tags) as Leaf;
-    keys.item(leafToken(item));
+    keys.leaf(item);
     return item;
   }
 
@@ -624,16 +704,17 @@ class Reader {
 
   private indefinite(major: number, depth: number, tags: number): CborItem {
     this.pos++;
+    this.charge(VALUE_COST);
     switch (major) {
       case BYTES: {
         const out = new ByteWriter();
-        while (!this.atBreak()) out.bytes(this.chunk(BYTES));
+        while (!this.atBreak()) out.bytes(this.chunked(BYTES));
         return { kind: "bytes", value: out.finish() };
       }
       case TEXT: {
         let text = "";
         while (!this.atBreak()) {
-          const part = textOfUtf8(this.chunk(TEXT));
+          const part = textOfUtf8(this.chunked(TEXT));
           if (part === undefined) throw this.fail("malformed");
           text += part;
         }
@@ -654,7 +735,7 @@ class Reader {
           }
           entries.push([this.value(inner, tags), this.value(inner, tags)]);
         }
-        if (repeatsPlainKey(entries)) throw this.fail("duplicate_key");
+        this.checkKeys(entries);
         return { kind: "map", entries };
       }
     }
@@ -664,6 +745,13 @@ class Reader {
     const head = this.bytes[this.pos] as number;
     if (head >> 5 !== major || (head & 0x1f) >= 28) throw this.fail("malformed");
     return this.take(this.head());
+  }
+
+  /** The next chunk of an indefinite string, its length spent before it is copied. */
+  private chunked(major: number): Uint8Array {
+    const chunk = this.chunk(major);
+    this.charge(chunk.length);
+    return chunk;
   }
 
   private atBreak(): boolean {
@@ -692,26 +780,29 @@ class Reader {
     if (major === TAG) {
       if (!this.data) throw this.fail("tag");
       if (tags === this.maxDepth) throw this.fail("too_deep");
+      this.charge(VALUE_COST);
       const tag = this.head();
       return { kind: "tag", tag, item: this.value(depth, tags + 1) };
     }
+    this.charge(VALUE_COST);
     switch (major) {
       case UNSIGNED:
         return { kind: "uint", value: this.head() };
       case NEGATIVE:
         return { kind: "nint", value: this.head() };
       case BYTES: {
-        const value = this.take(this.head());
+        const value = this.take(this.spent(this.head()));
         return { kind: "bytes", value: this.data ? value.slice() : value };
       }
       case TEXT: {
-        const value = textOfUtf8(this.take(this.head()));
+        const value = textOfUtf8(this.take(this.spent(this.head())));
         if (value === undefined) throw this.fail("malformed");
         return { kind: "text", value };
       }
       case ARRAY: {
         const inner = this.deeper(depth);
         const length = this.head();
+        this.declared(length, 1);
         const items: CborItem[] = [];
         for (let i = 0n; i < length; i++) items.push(this.value(inner, tags));
         return { kind: "array", items };
@@ -767,6 +858,17 @@ class Reader {
     return n;
   }
 
+  /**
+   * Spends the `length` of a string's head, after the check `take` makes that the bytes hold it, so
+   * a length the bytes cannot hold stays `malformed`. A header is not counted.
+   */
+  private spent(length: bigint): bigint {
+    if (!this.data) return length;
+    if (length > BigInt(this.bytes.length - this.pos)) throw this.fail("malformed");
+    this.charge(Number(length));
+    return length;
+  }
+
   private take(length: bigint, skip = 0): Uint8Array {
     this.pos += skip;
     if (length > BigInt(this.bytes.length - this.pos)) throw this.fail("malformed");
@@ -777,12 +879,14 @@ class Reader {
   }
 }
 
-/**
- * The most keys {@link repeatsPlainKey} and a {@link KeySet} compare one by one, 120 comparisons at
- * most, before a map's keys go into sets. A set per map made `data/decode/cbor_map_any` about 2.7
- * times as slow as with no check.
- */
-const PAIRWISE_KEYS = 16;
+/** The bytes of the byte-string keys of `entries`, which a {@link KeySet} copies to compare them. */
+function byteKeyLengths(entries: CborMap): number {
+  let length = 0;
+  for (const [key] of entries) {
+    if (key.kind === "bytes") length += key.value.length;
+  }
+  return length;
+}
 
 /** Whether `key` is an integer, text or a byte string, a key compared by value. */
 function isPlainKey(key: CborItem): boolean {
@@ -942,9 +1046,9 @@ function leafToken(leaf: Leaf): string {
     case "nint":
       return `n${leaf.value.toString(16)},`;
     case "text":
-      return `t${leaf.value.length}:${leaf.value}`;
+      return `${lengthMark("t", leaf.value.length)}${leaf.value}`;
     case "bytes":
-      return `b${leaf.value.length}:${bytesId(leaf.value)}`;
+      return `${lengthMark("b", leaf.value.length)}${bytesId(leaf.value)}`;
     case "float":
       return `f${floatBits(leaf.value)},`;
     case "bool":
@@ -956,6 +1060,11 @@ function leafToken(leaf: Leaf): string {
     case "simple":
       return `s${leaf.value},`;
   }
+}
+
+/** The start of the token of a text or byte string: its kind's mark and its length. */
+function lengthMark(mark: "t" | "b", length: number): string {
+  return `${mark}${length}:`;
 }
 
 function tagToken(tag: bigint): string {
@@ -986,21 +1095,42 @@ export class KeyTokens {
   constructor(
     /** The numbers of the keys of one decode or write, shared by every key nested in them. */
     readonly table: Map<string, number>,
+    /** Pays for each token, in its UTF-16 length, before it is appended: a decoder's budget. */
+    private readonly spend: (length: number) => void = () => {},
   ) {}
 
   /** Appends the token of the next item of the key. */
   item(token: string): void {
+    this.spend(token.length);
     this.tokens += token;
+  }
+
+  /**
+   * Appends the token of a leaf, as {@link leafToken} writes it. A text or byte string, whose token
+   * grows with it, is spent for before its token is built; another leaf's token is at most 18
+   * characters, built and then spent for.
+   */
+  leaf(leaf: Leaf): void {
+    if (leaf.kind !== "text" && leaf.kind !== "bytes") {
+      this.item(leafToken(leaf));
+      return;
+    }
+    const mark = lengthMark(leaf.kind === "text" ? "t" : "b", leaf.value.length);
+    this.spend(mark.length + leaf.value.length);
+    this.tokens += mark + (leaf.kind === "text" ? leaf.value : bytesId(leaf.value));
   }
 
   /** Appends the end of an array or a map. */
   close(token: string): void {
+    this.spend(token.length);
     this.tokens += token;
   }
 
   /** Appends the number of a key nested in this one. */
   key(id: number): void {
-    this.tokens += `k${id},`;
+    const token = `k${id},`;
+    this.spend(token.length);
+    this.tokens += token;
   }
 
   /** The number of the key: the same for two keys exactly when their tokens are equal. */

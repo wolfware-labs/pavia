@@ -1,5 +1,6 @@
+import { keyRecords, PAIRWISE_KEYS, VALUE_COST } from "./budget.js";
 import { EncodeError } from "./errors.js";
-import { refuseLoneSurrogate, textOfUtf8 } from "./utf8.js";
+import { refuseLoneSurrogate, textOfUtf8, utf8Length } from "./utf8.js";
 
 /**
  * One JSON value as read from a data section (spec 12.3). A number keeps its text, so the typed
@@ -14,25 +15,29 @@ export type JsonValue =
   | { readonly kind: "object"; readonly entries: readonly (readonly [string, JsonValue])[] };
 
 /** Why a JSON data section was refused. */
-export type JsonErrorReason = "malformed" | "too_deep" | "duplicate_key";
+export type JsonErrorReason = "malformed" | "too_deep" | "duplicate_key" | "over_budget";
 
 const NUMBER = /-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/y;
 
 /**
  * Parses `bytes` as one JSON text (RFC 8259) in UTF-8, refusing invalid UTF-8, a byte order mark,
  * NaN and Infinity, duplicate object keys, lone surrogate escapes and nesting deeper than
- * `maxDepth`, where a top-level array or object has depth 1.
+ * `maxDepth`, where a top-level array or object has depth 1. The values it builds cost, in all,
+ * at most `maxDecoded`, counted as it reads: each value, an object key included, costs
+ * {@link VALUE_COST} and the UTF-8 length of its text, and the first value that would pass
+ * `maxDecoded` is refused as `over_budget`, before it is built (spec 12.3).
  *
  * @throws the error `fail` returns for the first rule that fails.
  */
 export function parseJson(
   bytes: Uint8Array,
   maxDepth: number,
+  maxDecoded: number,
   fail: (reason: JsonErrorReason) => Error,
 ): JsonValue {
   const text = textOfUtf8(bytes);
   if (text === undefined) throw fail("malformed");
-  const parser = new Parser(text, maxDepth, fail);
+  const parser = new Parser(text, maxDepth, maxDecoded, fail);
   parser.space();
   const value = parser.value(0);
   parser.space();
@@ -46,8 +51,15 @@ class Parser {
   constructor(
     private readonly text: string,
     private readonly maxDepth: number,
+    private remaining: number,
     private readonly fail: (reason: JsonErrorReason) => Error,
   ) {}
+
+  /** Spends `bytes` of what the value may still decode to, refusing when they are more than is left. */
+  private charge(bytes: number): void {
+    this.remaining -= bytes;
+    if (this.remaining < 0) throw this.fail("over_budget");
+  }
 
   space(): void {
     for (;;) {
@@ -65,7 +77,7 @@ class Parser {
       case "[":
         return this.array(this.deeper(depth));
       case '"':
-        return { kind: "string", value: this.string() };
+        return { kind: "string", value: this.valueText() };
       case "t":
         return this.literal("true", { kind: "bool", value: true });
       case "f":
@@ -76,6 +88,7 @@ class Parser {
         NUMBER.lastIndex = this.pos;
         const match = NUMBER.exec(this.text);
         if (match === null) throw this.fail("malformed");
+        this.charge(VALUE_COST);
         this.pos += match[0].length;
         return { kind: "number", text: match[0] };
       }
@@ -89,11 +102,13 @@ class Parser {
 
   private literal(word: string, value: JsonValue): JsonValue {
     if (!this.text.startsWith(word, this.pos)) throw this.fail("malformed");
+    this.charge(VALUE_COST);
     this.pos += word.length;
     return value;
   }
 
   private array(depth: number): JsonValue {
+    this.charge(VALUE_COST);
     this.pos++;
     const items: JsonValue[] = [];
     this.space();
@@ -112,9 +127,9 @@ class Parser {
   }
 
   private object(depth: number): JsonValue {
+    this.charge(VALUE_COST);
     this.pos++;
     const entries: (readonly [string, JsonValue])[] = [];
-    const keys = new Set<string>();
     this.space();
     if (this.text[this.pos] === "}") {
       this.pos++;
@@ -123,17 +138,65 @@ class Parser {
     for (;;) {
       this.space();
       if (this.text[this.pos] !== '"') throw this.fail("malformed");
-      const key = this.string();
-      if (keys.has(key)) throw this.fail("duplicate_key");
-      keys.add(key);
+      const key = this.valueText();
       this.space();
       if (this.text[this.pos++] !== ":") throw this.fail("malformed");
       this.space();
       entries.push([key, this.value(depth)]);
       this.space();
       const c = this.text[this.pos++];
-      if (c === "}") return { kind: "object", entries };
+      if (c === "}") {
+        this.checkKeys(entries);
+        return { kind: "object", entries };
+      }
       if (c !== ",") throw this.fail("malformed");
+    }
+  }
+
+  /**
+   * Refuses an object that repeats a key, once it is read (spec 12.3): an object of at most
+   * {@link PAIRWISE_KEYS} keys compares them pairwise, a larger one sorts its keys, charged
+   * {@link keyRecords} while the sort runs and given back after.
+   */
+  private checkKeys(entries: readonly (readonly [string, JsonValue])[]): void {
+    const records = keyRecords(entries.length);
+    this.charge(records);
+    const repeated = entries.length > PAIRWISE_KEYS ? repeatsAfterSort(entries) : repeatsPairwise(entries);
+    this.remaining += records;
+    if (repeated) throw this.fail("duplicate_key");
+  }
+
+  /**
+   * A string read as a value of its own, as a value and as an object key: its cost, counted over the
+   * input up to its closing quote, then its text, built only once the cost is charged (spec 12.3).
+   */
+  private valueText(): string {
+    this.charge(VALUE_COST);
+    const open = this.pos;
+    this.charge(this.stringLength());
+    this.pos = open;
+    return this.string();
+  }
+
+  /** The UTF-8 length of the string that starts at `pos` once unescaped, read past its closing quote. */
+  private stringLength(): number {
+    this.pos++;
+    let length = 0;
+    let start = this.pos;
+    for (;;) {
+      const c = this.text.charCodeAt(this.pos);
+      if (Number.isNaN(c) || c < 0x20) throw this.fail("malformed");
+      if (c === 0x22) {
+        length += utf8Length(this.text, start, this.pos);
+        this.pos++;
+        return length;
+      }
+      if (c !== 0x5c) {
+        this.pos++;
+        continue;
+      }
+      length += utf8Length(this.text, start, this.pos) + utf8Length(this.escape());
+      start = this.pos;
     }
   }
 
@@ -198,6 +261,24 @@ class Parser {
     this.pos += 4;
     return Number.parseInt(digits, 16);
   }
+}
+
+function repeatsPairwise(entries: readonly (readonly [string, JsonValue])[]): boolean {
+  for (let i = 1; i < entries.length; i++) {
+    for (let j = 0; j < i; j++) if (entries[j]?.[0] === entries[i]?.[0]) return true;
+  }
+  return false;
+}
+
+function repeatsAfterSort(entries: readonly (readonly [string, JsonValue])[]): boolean {
+  const keys = entries.map(([key]) => key).sort(compareKeys);
+  for (let i = 1; i < keys.length; i++) if (keys[i] === keys[i - 1]) return true;
+  return false;
+}
+
+function compareKeys(a: string, b: string): number {
+  if (a === b) return 0;
+  return a < b ? -1 : 1;
 }
 
 const SHORT_ESCAPES: Readonly<Record<number, string>> = {

@@ -1,5 +1,5 @@
 import { type Delivery, deadlineAt, earliestDeadline, isOutgoingFailure, UNARY } from "./calls.js";
-import { type Codec, decodeData, encodeData, isUnit } from "./data.js";
+import { type Codec, type DataLimits, decodeData, encodeData, isUnit } from "./data.js";
 import { DataError, EncodeError, isErrorCode, StatusCode, StatusError } from "./errors.js";
 import type { Call, CallError, Frame, Limits, Meta, Notify } from "./frames.js";
 import { Fifo } from "./fifo.js";
@@ -113,6 +113,8 @@ export function inboundOptions(options: ClientMethodOptions, limits: Limits | un
 export interface InboundHost {
   /** The codec WELCOME chose. */
   readonly codec: Codec;
+  /** What the arguments of a server CALL or a NOTIFY may decode to (spec 12.3). */
+  readonly dataLimits: DataLimits;
   /** Whether the session has ended. */
   readonly ended: boolean;
   /** Sends `frame` on server stream `stream`. */
@@ -281,7 +283,13 @@ export class Inbound {
     const { signature } = method;
     let args: readonly unknown[];
     try {
-      args = decodeData({ tuple: signature.params }, signature.types, frame.data, this.host.codec) as unknown[];
+      args = decodeData(
+        { tuple: signature.params },
+        signature.types,
+        frame.data,
+        this.host.codec,
+        this.host.dataLimits,
+      ) as unknown[];
     } catch (error) {
       if (!(error instanceof DataError)) throw error;
       return this.refuse(stream, StatusCode.INVALID_ARGUMENT, `the arguments do not decode: ${error.message}`);
@@ -413,7 +421,13 @@ export class Inbound {
     };
     let args: readonly unknown[];
     try {
-      args = decodeData({ tuple: signature.params }, signature.types, next.data, this.host.codec) as unknown[];
+      args = decodeData(
+        { tuple: signature.params },
+        signature.types,
+        next.data,
+        this.host.codec,
+        this.host.dataLimits,
+      ) as unknown[];
     } catch (error) {
       return failed(error);
     }

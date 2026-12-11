@@ -92,6 +92,15 @@ pub(crate) const fn encoded_length(value: u64) -> usize {
   }
 }
 
+/// The value of the `value_length` bytes at the start of `content`, which holds at least that many.
+fn assemble(content: &[u8], value_length: usize) -> u64 {
+  content[1..value_length]
+    .iter()
+    .fold(u64::from(content[0]) & 0x3F, |value, partial_value| {
+      (value << 8) + u64::from(*partial_value)
+    })
+}
+
 /// Reads one varint from the start of `content`.
 ///
 /// Bytes after the varint are left alone; [`DecodeValue::Value`] reports how many were used.
@@ -113,10 +122,7 @@ pub fn decode(content: &[u8], max: u64) -> Result<DecodeValue, DecodeError> {
     return Ok(DecodeValue::NeedMoreBytes);
   }
 
-  let mut value = u64::from(*first_byte) & 0x3F;
-  for partial_value in &content[1..value_length] {
-    value = (value << 8) | u64::from(*partial_value);
-  }
+  let value = assemble(content, value_length);
 
   if value > max {
     return Err(DecodeError::AboveMax { value, max });
@@ -126,6 +132,14 @@ pub fn decode(content: &[u8], max: u64) -> Result<DecodeValue, DecodeError> {
     value,
     consumed_length: value_length,
   })
+}
+
+/// Reads the varint at the start of eight bytes, which always hold one in full: its value and how
+/// many bytes it took. Bytes after the varint are left alone, so a caller with fewer bytes pads
+/// them.
+pub(crate) fn decode_padded(content: &[u8; 8]) -> (u64, usize) {
+  let value_length = 1 << (content[0] >> 6);
+  (assemble(content, value_length), value_length)
 }
 
 #[cfg(test)]
@@ -171,6 +185,22 @@ mod tests {
       };
       assert_eq!(value, expected_value);
       assert_eq!(consumed_length, encoded_value.len());
+    }
+  }
+
+  #[test]
+  fn reads_a_varint_from_eight_padded_bytes_as_decode_does() {
+    let values = [0u64, 63, 64, 16383, 16384, 2u64.pow(30).sub(1), 2u64.pow(30), MAX];
+
+    for expected_value in values {
+      let encoded_value = encoded(expected_value).unwrap();
+      let mut padded = [0xA5; 8];
+      padded[..encoded_value.len()].copy_from_slice(&encoded_value);
+      assert_eq!(
+        decode_padded(&padded),
+        (expected_value, encoded_value.len()),
+        "value {expected_value}"
+      );
     }
   }
 

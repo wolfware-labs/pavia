@@ -10,7 +10,9 @@
 //! A handler made with [`Handler::with_context`] also gets a [`HandlerContext`], through which it
 //! can notify the client of the session that ran it (§9.1) or call one of its methods (§8.8). A
 //! handler made with [`Handler::server_stream`] serves a server-stream method: it sends each item
-//! through its [`Yields`], and its return ends the call with END or ERROR (§8.3).
+//! through its [`Yields`], and its return ends the call with END or ERROR (§8.3). A handler made
+//! with [`Handler::client_stream`] serves a client-stream method: it takes each item the caller sent
+//! through its [`Accepts`], and its return value answers the call with RESULT (§8.3).
 //!
 //! ```text
 //!  register_server_method("chat/send") ─▶ name rule ─▶ not on the server side yet ─▶ stored
@@ -41,8 +43,11 @@ use thiserror::Error;
 use crate::manifest::manifest_shape;
 use crate::sessions::{CallError, CallOptions, Handle};
 
+mod accepts;
 mod yields;
 
+pub use accepts::{AcceptError, Accepts};
+pub(crate) use accepts::{Delivered, Pull};
 pub(crate) use yields::Yielded;
 pub use yields::{ItemError, Yields};
 
@@ -333,12 +338,16 @@ type Run = dyn Fn(HandlerContext, Vec<Value>) -> Running + Send + Sync;
 
 type RunServerStream = dyn Fn(HandlerContext, Yields, Vec<Value>) -> Running + Send + Sync;
 
+type RunClientStream = dyn Fn(HandlerContext, Accepts, Vec<Value>) -> Running + Send + Sync;
+
 /// The code behind a method: it takes the CALL arguments as dynamic values (§8.2, §12.3) and
 /// returns the RESULT value, or with [`fallible`](Self::fallible) a [`HandlerError`]. A method
 /// with no return value returns [`Value::Null`], the codec's unit value. A handler made with
 /// [`with_context`](Self::with_context) also gets the [`HandlerContext`] of the session that
 /// called it. A handler made with [`server_stream`](Self::server_stream) serves a server-stream
-/// method instead: it sends its items and returns no value. A handler serves the shape of its body
+/// method instead: it sends its items and returns no value. A handler made with
+/// [`client_stream`](Self::client_stream) serves a client-stream method: it takes the caller's items
+/// and returns the RESULT value. A handler serves the shape of its body
 /// only; a CALL of another shape is answered UNIMPLEMENTED with `nx`. Typed handlers arrive with
 /// the service macros (#218).
 #[derive(Clone)]
@@ -351,10 +360,11 @@ pub struct Handler {
 enum Body {
   Unary(Arc<Run>),
   ServerStream(Arc<RunServerStream>),
+  ClientStream(Arc<RunClientStream>),
 }
 
-/// How a handler's run ended without an error: the RESULT value of a unary call, or the END of a
-/// server-stream call.
+/// How a handler's run ended without an error: the RESULT value of a unary or client-stream call, or
+/// the END of a server-stream call.
 #[derive(Debug)]
 pub(crate) enum Finished {
   Result(Value),
@@ -438,26 +448,69 @@ impl Handler {
     }
   }
 
+  /// A handler for a client-stream method with `params` parameters (§8.3). It takes each item the
+  /// caller sent through its [`Accepts`], in order, and returns the call's RESULT value, or an error
+  /// that answers as a unary handler's would (§8.4). It may return before the caller's END: the
+  /// call is answered then, and the items and END still in flight are ignored. An item that does not
+  /// decode answers the call ERROR INVALID_ARGUMENT whatever the handler returns (§8.10). A handler
+  /// that does not need its [`HandlerContext`] names it `_`.
+  ///
+  /// ```
+  /// use pavia_proto::data::Value;
+  /// use pavia_proto::stream::Shape;
+  /// use pavia_server::methods::{Accepts, Handler, MethodEntry};
+  ///
+  /// let count = Handler::client_stream(0, |_, mut accepts: Accepts, _| async move {
+  ///   let mut items = 0u64;
+  ///   while accepts.next().await?.is_some() {
+  ///     items += 1;
+  ///   }
+  ///   Ok(Value::Unsigned(items))
+  /// });
+  /// let entry = MethodEntry::call(count)
+  ///   .with_shape(Shape::ClientStream)
+  ///   .accepts::<u64>()
+  ///   .returns::<u64>();
+  /// # let _ = entry;
+  /// ```
+  #[must_use]
+  pub fn client_stream<F, Fut>(params: usize, run: F) -> Self
+  where
+    F: Fn(HandlerContext, Accepts, Vec<Value>) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<Value, HandlerError>> + Send + 'static,
+  {
+    Self {
+      params,
+      body: Body::ClientStream(Arc::new(move |context, accepts, arguments| {
+        let running = run(context, accepts, arguments);
+        Box::pin(async move { running.await.map(Finished::Result) })
+      })),
+    }
+  }
+
   /// How many arguments the method takes.
   #[must_use]
   pub const fn params(&self) -> usize {
     self.params
   }
 
-  /// Whether the handler's body serves calls of `shape`: a unary body unary calls, and a
-  /// server-stream body server-stream calls.
+  /// Whether the handler's body serves calls of `shape`: a unary body unary calls, a server-stream
+  /// body server-stream calls and a client-stream body client-stream calls.
   pub(crate) const fn serves(&self, shape: Shape) -> bool {
     matches!(
       (&self.body, shape),
-      (Body::Unary(_), Shape::Unary) | (Body::ServerStream(_), Shape::ServerStream)
+      (Body::Unary(_), Shape::Unary)
+        | (Body::ServerStream(_), Shape::ServerStream)
+        | (Body::ClientStream(_), Shape::ClientStream)
     )
   }
 
-  /// Runs the handler. A unary body drops `yields` unused.
-  pub(crate) fn run(&self, context: HandlerContext, yields: Yields, arguments: Vec<Value>) -> Running {
+  /// Runs the handler. Each body takes the sink or source of its own shape and drops the other.
+  pub(crate) fn run(&self, context: HandlerContext, yields: Yields, accepts: Accepts, arguments: Vec<Value>) -> Running {
     match &self.body {
       Body::Unary(run) => run(context, arguments),
       Body::ServerStream(run) => run(context, yields, arguments),
+      Body::ClientStream(run) => run(context, accepts, arguments),
     }
   }
 }

@@ -1,4 +1,4 @@
-import { type Codec, decodeData, encodeData } from "./data.js";
+import { type Codec, type DataLimits, decodeData, encodeData } from "./data.js";
 import { DataError, EncodeError, StatusCode, StatusError } from "./errors.js";
 import { Fifo } from "./fifo.js";
 import type { Meta } from "./frames.js";
@@ -85,6 +85,8 @@ export class ItemQueue {
 export interface InflowHost {
   /** The codec WELCOME chose. */
   readonly codec: Codec;
+  /** What an ITEM may decode to (spec 12.3). */
+  readonly dataLimits: DataLimits;
   /**
    * The application took an item whose data section held `bytes` bytes: the owner grants them back
    * with CREDIT while the stream is open (spec 6.4). Never called with 0.
@@ -232,7 +234,7 @@ export class Inflow implements AsyncIterator<unknown> {
   private take(waiter: Waiter, data: Uint8Array): void {
     let value: unknown;
     try {
-      value = decodeData(this.type, this.types, data, this.host.codec);
+      value = decodeData(this.type, this.types, data, this.host.codec, this.host.dataLimits);
     } catch (error) {
       if (!(error instanceof DataError)) throw error;
       return this.refuse(waiter, error);

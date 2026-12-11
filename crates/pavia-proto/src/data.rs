@@ -5,6 +5,10 @@
 //! forms in `cbor`, compact RFC 8785 strings and numbers in `json`, and map entries in the order the
 //! [`Value`] holds them. Putting struct fields and map keys in order is the typed layer's job.
 //!
+//! Both codecs count what a decode holds against [`DataLimits::max_decoded`] through one private
+//! module, `budget`: the protocol's unit for each value, the slots an array or map reserves, the
+//! growth step that holds the old block beside the new one, and the check for a repeated key.
+//!
 //! A decode failure is never session-fatal. The receive path wraps it in
 //! [`ProtocolError::UndecodableData`](crate::error::ProtocolError::UndecodableData) for the data
 //! section at hand, which decides the outcome (§8.10).
@@ -12,11 +16,15 @@
 use bytes::BufMut;
 use thiserror::Error;
 
+mod budget;
 mod cbor;
 mod json;
 
+use crate::wire::envelope::DEFAULT_MAX_FRAME;
 pub use crate::wire::header::DEPTH_CEILING;
 use crate::wire::header::capped;
+
+pub(crate) use budget::{decoded_budget, frame_text_cost};
 
 /// Limits a data-section decoder enforces on input from the peer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,37 +34,61 @@ pub struct DataLimits {
   /// Tags are counted apart: the path from the root to any item holds at most this many tags, in
   /// one run or spread between arrays and maps, so a decoder recurses at most twice this deep.
   /// A value above [`DEPTH_CEILING`] counts as the ceiling: [`decode`] and
-  /// [`admits`](Self::admits) apply at most 127, so no limit makes the decoder recurse past what
+  /// [`admits_depth`](Self::admits_depth) apply at most 127, so no limit makes the decoder recurse past what
   /// a 2 MiB stack holds.
   pub max_depth: usize,
+  /// How many bytes the decoded value may take (§12.3, §14): each value in it, a map key and a tag
+  /// included, costs 32 bytes, the protocol's unit, plus the bytes of its text or byte string, and
+  /// an array or map costs the slots it reserves, not only those it fills: all of a definite
+  /// length, and an indefinite `cbor` or any `json` one, whose length is not known, from 4 slots
+  /// doubling as it grows. The total is what [`decode`] holds for the result, whatever the encoded
+  /// form was, and while it checks a map of more than 16 keys for a key twice it also holds a
+  /// sorted record for each key, exactly that many and no copy of any key. [`decode`] counts as it
+  /// reads and refuses at the first value or reservation that would pass the limit, before it
+  /// allocates what that needs. While an indefinite `cbor` or a `json` array or map grows from `c`
+  /// slots to `c` plus `growth(c)`, which doubles it, the old block and the new one are held
+  /// together, so the charge for that step is the old `c` slots as well, `3 c` slots in all, given
+  /// back once the contents have moved. The limit counts the bytes [`decode`] requests, not what an
+  /// allocator reserves for them. The limit is local: no handshake field carries it.
+  pub max_decoded: usize,
 }
 
 impl Default for DataLimits {
-  /// A depth of 16, the protocol default.
+  /// A depth of 16, the protocol default, and a decoded size of 8 × the default `max_frame`,
+  /// 8 MiB (§16).
   fn default() -> Self {
-    Self { max_depth: 16 }
+    Self {
+      max_depth: 16,
+      max_decoded: decoded_budget(DEFAULT_MAX_FRAME),
+    }
   }
 }
 
 impl DataLimits {
   /// The limits a peer decodes data sections with. HELLO and WELCOME carry no depth limit, so
   /// every peer is assumed to take the protocol default (§5.4.1, §16), and [`encode`] and
-  /// [`check`] check every value against these.
+  /// [`check`] check every value against these. The decoded-size limit is 8 × the default
+  /// `max_frame`, 8 MiB, the same as [`default`](Self::default). It is a receiver's own limit and
+  /// no handshake field carries it (§12.3), so a sender that decodes its own data to check it
+  /// sets `max_decoded` itself rather than hold that data to this one.
   #[must_use]
   pub fn peer() -> Self {
     Self::default()
   }
 
-  /// Whether a decoder with these limits accepts `value`: it nests at most `max_depth` deep and no
-  /// path from its root holds more than `max_depth` tags, the rules [`decode`] applies. [`encode`]
-  /// and [`check`] refuse every value [`peer`](Self::peer) does not admit, in the walk that checks
-  /// the value's form, so an encoder needs no separate call to this.
+  /// Whether `value` is within `max_depth`: it nests at most that deep and no path from its root
+  /// holds more tags than that, the depth rules [`decode`] applies. It does not check
+  /// `max_decoded`: what a decoder charges depends on the codec and the encoded form, not on the
+  /// value alone, and a sender cannot read a receiver's bound (§12.3), so [`decode`] is the one
+  /// check of the decoded size. [`encode`] and [`check`] refuse every value
+  /// [`peer`](Self::peer) does not admit by depth, in the walk that checks the value's form, so an
+  /// encoder needs no separate call to this.
   #[must_use]
-  pub fn admits(&self, value: &Value) -> bool {
+  pub fn admits_depth(&self, value: &Value) -> bool {
     self.admits_under(value, 0, 0)
   }
 
-  /// [`admits`](Self::admits) for `value` inside `parent` arrays and maps and `tags` tags. It
+  /// [`admits_depth`](Self::admits_depth) for `value` inside `parent` arrays and maps and `tags` tags. It
   /// stops at the first level past the limit, so it recurses no deeper than a decoder.
   fn admits_under(&self, value: &Value, parent: usize, tags: usize) -> bool {
     let max_depth = capped(self.max_depth);
@@ -158,6 +190,9 @@ pub enum DecodeError {
   /// encoding, at any depth (§12.3, RFC 8949 §5.6).
   #[error("data section has a duplicate map key")]
   DuplicateKey,
+  /// The value would decode to more than [`DataLimits::max_decoded`] bytes (§12.3, §14).
+  #[error("data section decodes to more than the size limit")]
+  OverBudget,
 }
 
 /// A [`Value`] the codec cannot carry.
@@ -187,11 +222,15 @@ pub enum EncodeError {
 /// # Errors
 ///
 /// Returns a [`DecodeError`] for input that is not exactly one value of `codec` within `limits`,
-/// or `json` that breaks the rules of §12.3.
+/// or `json` that breaks the rules of §12.3. A value that would decode to more than
+/// [`DataLimits::max_decoded`] bytes is [`DecodeError::OverBudget`], found as it is read: nothing
+/// past the limit is allocated, however long the input. A `json` object with a repeated key is
+/// [`DecodeError::DuplicateKey`] once the whole object is read, so a fault later in the same object
+/// (malformed text, too deep, over the limit) is reported instead.
 pub fn decode(data: &[u8], codec: Codec, limits: &DataLimits) -> Result<Value, DecodeError> {
   match codec {
-    Codec::Cbor => cbor::decode(data, capped(limits.max_depth)),
-    Codec::Json => json::decode(data, capped(limits.max_depth)),
+    Codec::Cbor => cbor::decode(data, capped(limits.max_depth), limits.max_decoded),
+    Codec::Json => json::decode(data, capped(limits.max_depth), limits.max_decoded),
   }
 }
 

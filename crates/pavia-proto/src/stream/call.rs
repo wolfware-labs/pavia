@@ -151,6 +151,14 @@ impl CallState {
     }
   }
 
+  /// Whether the callee may still take ITEMs the caller sent: the shape streams on the request half
+  /// and the caller did not cancel. True after the caller's END, since the items sent before it
+  /// are still to be taken (§6.3, §8.5).
+  #[must_use]
+  pub const fn takes_items(&self) -> bool {
+    self.shape.caller_streams() && !matches!(self.request, Request::Cancelled)
+  }
+
   /// Applies one frame on this stream, sent by `sender`.
   ///
   /// CANCEL is accepted until the call is complete. On a bidirectional call the caller may cancel

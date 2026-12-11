@@ -1,33 +1,46 @@
-//! The `json` codec of data sections (§12.3). [`decode`] reads through serde_json with a seed
-//! that counts depth and refuses duplicate object keys; [`encode`] writes compact RFC 8785 text,
-//! after [`check`] has run the same writer with no output to find a value that has no `json` form.
+//! The `json` codec of data sections (§12.3). [`decode`] reads the text with a reader of its own
+//! that counts depth and the bytes the values take, charging each value before it allocates for
+//! it: a string is checked to its closing quote and its unescaped length charged before its text is
+//! built, once. [`encode`] writes compact RFC 8785 text, after [`check`] has run the same writer
+//! with no output to find a value that has no `json` form.
+//!
+//! A repeated object key is refused when its object has been read, by the check `cbor` maps use:
+//! the keys are compared in place up to 16 of them, and a larger object sorts a record for each,
+//! [`key_records`](super::budget::key_records) bytes charged while it runs. No key is copied, so the decoder holds nothing that
+//! is not charged: a `HashSet` of the keys held 54 to 57 bytes a key past a growth step, more than
+//! the 32 a key is charged beyond its bytes, and twice its table while it grew. The allocator peaks
+//! of the budget are checked in `tests/decoded_memory.rs`. A fault later in the object is reported before a
+//! repeat in it, since the repeat is found at the object's end.
+
+#[cfg(test)]
+mod reference;
 
 use std::collections::HashSet;
-use std::fmt;
 
 use bytes::BufMut;
-use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 
-use super::{DecodeError, EncodeError, Value};
+use super::budget::{Budget, ENTRY_COST, VALUE_COST, repeats_a_plain_key};
+use super::{DEPTH_CEILING, DecodeError, EncodeError, Value};
 
-const DUPLICATE_KEY: &str = "duplicate object key";
-const TOO_DEEP: &str = "nested deeper than the depth limit";
+/// The nesting at which a container is refused as malformed input before the depth limit is
+/// checked: one past [`DEPTH_CEILING`], so a section at the ceiling reads and the next level is
+/// malformed, not [`DecodeError::TooDeep`], as it was when serde_json read data sections
+/// (`Config::DEPTH_CEILING`).
+const NESTING_LIMIT: usize = DEPTH_CEILING + 1;
 
-pub(super) fn decode(data: &[u8], max_depth: usize) -> Result<Value, DecodeError> {
+pub(super) fn decode(data: &[u8], max_depth: usize, max_decoded: usize) -> Result<Value, DecodeError> {
   let text = std::str::from_utf8(data).map_err(|_| DecodeError::InvalidUtf8)?;
-  let mut deserializer = serde_json::Deserializer::from_str(text);
-  let seed = Seed { parent: 0, max_depth };
-  let value = seed.deserialize(&mut deserializer).map_err(|error| {
-    let message = error.to_string();
-    if message.starts_with(DUPLICATE_KEY) {
-      DecodeError::DuplicateKey
-    } else if message.starts_with(TOO_DEEP) {
-      DecodeError::TooDeep
-    } else {
-      DecodeError::Malformed
-    }
-  })?;
-  deserializer.end().map_err(|_| DecodeError::TrailingBytes)?;
+  let mut reader = Reader {
+    text,
+    pos: 0,
+    max_depth,
+    budget: Budget::new(max_decoded),
+  };
+  let value = reader.value(0)?;
+  reader.space();
+  if reader.pos < text.len() {
+    return Err(DecodeError::TrailingBytes);
+  }
   Ok(value)
 }
 
@@ -64,96 +77,336 @@ impl<B: BufMut> JsonSink for JsonOut<'_, B> {
   }
 }
 
-#[derive(Clone, Copy)]
-struct Seed {
-  parent: usize,
+/// One decode: the text, where it has read to, the depth limit and the [`Budget`] of decoded bytes.
+/// Each value is charged once its text is checked and before anything is allocated for it.
+struct Reader<'t> {
+  text: &'t str,
+  pos: usize,
   max_depth: usize,
+  budget: Budget,
 }
 
-impl Seed {
-  fn nested<E: de::Error>(self) -> Result<Self, E> {
-    let depth = self.parent + 1;
-    if depth > self.max_depth {
-      Err(E::custom(TOO_DEEP))
-    } else {
-      Ok(Self {
-        parent: depth,
-        max_depth: self.max_depth,
-      })
+impl Reader<'_> {
+  fn peek(&self) -> Option<u8> {
+    self.text.as_bytes().get(self.pos).copied()
+  }
+
+  fn space(&mut self) {
+    self.pos += self.run(|byte| matches!(byte, b' ' | b'\n' | b'\t' | b'\r'));
+  }
+
+  /// How many bytes from `pos` on `kind` takes, counted without moving `pos`.
+  fn run(&self, kind: impl Fn(u8) -> bool) -> usize {
+    self.text.as_bytes()[self.pos..]
+      .iter()
+      .take_while(|byte| kind(**byte))
+      .count()
+  }
+
+  fn charge(&self, bytes: usize) -> Result<(), DecodeError> {
+    Ok(self.budget.charge(bytes)?)
+  }
+
+  /// The value that starts after any whitespace at `pos`, inside `parent` arrays and objects.
+  fn value(&mut self, parent: usize) -> Result<Value, DecodeError> {
+    self.space();
+    match self.peek() {
+      Some(b'[') => self.array(parent),
+      Some(b'{') => self.object(parent),
+      Some(b'"') => Ok(Value::Text(self.string()?)),
+      Some(b't') => self.literal("true", Value::Bool(true)),
+      Some(b'f') => self.literal("false", Value::Bool(false)),
+      Some(b'n') => self.literal("null", Value::Null),
+      Some(b'-' | b'0'..=b'9') => self.number(),
+      _ => Err(DecodeError::Malformed),
     }
   }
-}
 
-impl<'de> DeserializeSeed<'de> for Seed {
-  type Value = Value;
-
-  fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Value, D::Error> {
-    deserializer.deserialize_any(JsonVisitor(self))
-  }
-}
-
-struct JsonVisitor(Seed);
-
-impl<'de> Visitor<'de> for JsonVisitor {
-  type Value = Value;
-
-  fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-    formatter.write_str("a JSON value")
+  fn literal(&mut self, word: &str, value: Value) -> Result<Value, DecodeError> {
+    if !self.text[self.pos..].starts_with(word) {
+      return Err(DecodeError::Malformed);
+    }
+    self.pos += word.len();
+    self.charge(VALUE_COST)?;
+    Ok(value)
   }
 
-  fn visit_unit<E: de::Error>(self) -> Result<Value, E> {
-    Ok(Value::Null)
+  /// A number as RFC 8259 writes it: an integer that fits `u64`, or a negative one that fits
+  /// `i64`, as an integer, and any other as the nearest `f64`, refusing one past the `f64` range.
+  /// `-0` is a float, negative zero.
+  fn number(&mut self) -> Result<Value, DecodeError> {
+    let start = self.pos;
+    let negative = self.peek() == Some(b'-');
+    if negative {
+      self.pos += 1;
+    }
+    match self.peek() {
+      Some(b'0') => {
+        self.pos += 1;
+        if matches!(self.peek(), Some(b'0'..=b'9')) {
+          return Err(DecodeError::Malformed);
+        }
+      }
+      Some(b'1'..=b'9') => self.digits(),
+      _ => return Err(DecodeError::Malformed),
+    }
+    let integer = self.pos;
+    if self.peek() == Some(b'.') {
+      self.pos += 1;
+      self.some_digits()?;
+    }
+    if matches!(self.peek(), Some(b'e' | b'E')) {
+      self.pos += 1;
+      if matches!(self.peek(), Some(b'+' | b'-')) {
+        self.pos += 1;
+      }
+      self.some_digits()?;
+    }
+    let token = &self.text[start..self.pos];
+    let value = match (self.pos == integer, negative) {
+      (true, false) => token.parse().map_or_else(|_| float(token), |n| Ok(Value::Unsigned(n))),
+      (true, true) => match token.parse::<i64>() {
+        Ok(0) => Ok(Value::Float(-0.0)),
+        Ok(n) => Ok(Value::Negative(!n as u64)),
+        Err(_) => float(token),
+      },
+      (false, _) => float(token),
+    }?;
+    self.charge(VALUE_COST)?;
+    Ok(value)
   }
 
-  fn visit_bool<E: de::Error>(self, b: bool) -> Result<Value, E> {
-    Ok(Value::Bool(b))
+  fn digits(&mut self) {
+    self.pos += self.run(|byte| byte.is_ascii_digit());
   }
 
-  fn visit_u64<E: de::Error>(self, n: u64) -> Result<Value, E> {
-    Ok(Value::Unsigned(n))
+  fn some_digits(&mut self) -> Result<(), DecodeError> {
+    let start = self.pos;
+    self.digits();
+    if self.pos == start {
+      return Err(DecodeError::Malformed);
+    }
+    Ok(())
   }
 
-  fn visit_i64<E: de::Error>(self, n: i64) -> Result<Value, E> {
-    Ok(match u64::try_from(n) {
-      Ok(n) => Value::Unsigned(n),
-      Err(_) => Value::Negative(!n as u64),
-    })
+  /// The string whose opening quote is at `pos`, as a value or an object key: its text is checked
+  /// up to the closing quote and its unescaped UTF-8 length counted, then the value and that length
+  /// are charged, and only then is the text built, in one allocation of the length charged. Each
+  /// step of the check reads at least one byte, so it takes at most one step for each byte of the
+  /// text.
+  fn string(&mut self) -> Result<String, DecodeError> {
+    let bytes = self.text.as_bytes();
+    let start = self.pos + 1;
+    let mut at = start;
+    let mut length = 0;
+    let mut escaped = false;
+    let mut steps = bytes.len();
+    loop {
+      steps = steps.checked_sub(1).ok_or(DecodeError::Malformed)?;
+      match bytes.get(at) {
+        Some(b'"') => break,
+        Some(b'\\') => {
+          let (unescaped, next) = escape(bytes, at)?;
+          length += unescaped.len_utf8();
+          at = next;
+          escaped = true;
+        }
+        Some(byte) if *byte >= 0x20 => {
+          length += 1;
+          at += 1;
+        }
+        _ => return Err(DecodeError::Malformed),
+      }
+    }
+    self.charge(VALUE_COST)?;
+    self.charge(length)?;
+    let raw = &self.text[start..at];
+    self.pos = at + 1;
+    if escaped { unescape(raw, length) } else { Ok(raw.to_owned()) }
   }
 
-  fn visit_f64<E: de::Error>(self, x: f64) -> Result<Value, E> {
-    Ok(Value::Float(x))
+  /// Refuses a container at [`NESTING_LIMIT`] as malformed, and one past `max_depth` as too deep.
+  fn nested(&self, parent: usize) -> Result<usize, DecodeError> {
+    let depth = parent + 1;
+    if depth >= NESTING_LIMIT {
+      Err(DecodeError::Malformed)
+    } else if depth > self.max_depth {
+      Err(DecodeError::TooDeep)
+    } else {
+      Ok(depth)
+    }
   }
 
-  fn visit_str<E: de::Error>(self, text: &str) -> Result<Value, E> {
-    Ok(Value::Text(text.to_owned()))
+  /// Whether another element or entry follows in a container that `close` ends, past the comma
+  /// and the whitespace before it unless it is the `first`; the closing byte is read here when it
+  /// comes. A comma before the closing byte is refused by the read that follows, which finds no
+  /// value or key there.
+  fn next_in(&mut self, close: u8, first: bool) -> Result<bool, DecodeError> {
+    self.space();
+    match self.peek() {
+      Some(byte) if byte == close => {
+        self.pos += 1;
+        Ok(false)
+      }
+      Some(_) if first => Ok(true),
+      Some(b',') => {
+        self.pos += 1;
+        self.space();
+        Ok(true)
+      }
+      _ => Err(DecodeError::Malformed),
+    }
   }
 
-  fn visit_string<E: de::Error>(self, text: String) -> Result<Value, E> {
-    Ok(Value::Text(text))
-  }
-
-  fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
-    let seed = self.0.nested()?;
+  fn array(&mut self, parent: usize) -> Result<Value, DecodeError> {
+    let depth = self.nested(parent)?;
+    self.pos += 1;
+    self.charge(VALUE_COST)?;
     let mut items = Vec::new();
-    while let Some(item) = seq.next_element_seed(seed)? {
+    loop {
+      let spare = self.before(&items, VALUE_COST);
+      let next = if self.next_in(b']', items.is_empty())? {
+        Some(self.value(depth)?)
+      } else {
+        None
+      };
+      self.after(&mut items, spare, next.is_some(), VALUE_COST)?;
+      let Some(item) = next else {
+        break;
+      };
       items.push(item);
     }
     Ok(Value::Array(items))
   }
 
-  fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
-    let seed = self.0.nested()?;
-    let mut keys = HashSet::new();
+  fn object(&mut self, parent: usize) -> Result<Value, DecodeError> {
+    let depth = self.nested(parent)?;
+    self.pos += 1;
+    self.charge(VALUE_COST)?;
     let mut entries = Vec::new();
-    while let Some(key) = map.next_key::<String>()? {
-      if !keys.insert(key.clone()) {
-        return Err(de::Error::custom(DUPLICATE_KEY));
+    loop {
+      let spare = self.before(&entries, ENTRY_COST);
+      if !self.next_in(b'}', entries.is_empty())? {
+        self.after(&mut entries, spare, false, ENTRY_COST)?;
+        break;
       }
-      let value = map.next_value_seed(seed)?;
+      if self.peek() != Some(b'"') {
+        return Err(DecodeError::Malformed);
+      }
+      let key = self.string()?;
+      self.space();
+      if self.peek() != Some(b':') {
+        return Err(DecodeError::Malformed);
+      }
+      self.pos += 1;
+      let value = self.value(depth)?;
+      self.after(&mut entries, spare, true, ENTRY_COST)?;
       entries.push((Value::Text(key), value));
+    }
+    if self.budget.check_keys(entries.len(), || repeats_a_plain_key(&entries))? {
+      return Err(DecodeError::DuplicateKey);
     }
     Ok(Value::Map(entries))
   }
+
+  /// Before the next element or entry of `items` is read: when `items` has a reserved slot left,
+  /// gives back the charge of that slot, which the element's own charge then replaces, and says so.
+  /// A decoder that is given no length cannot grow `items` before it knows there is an element.
+  fn before<T>(&self, items: &Vec<T>, size: usize) -> bool {
+    let spare = items.len() < items.capacity();
+    if spare {
+      self.budget.release(size);
+    }
+    spare
+  }
+
+  /// After the element or entry was read, or found missing, as `found` says, in a slot that was
+  /// `spare` before it: a missing one takes back the charge of the slot given back; one that has
+  /// no slot, because `items` was full, gives back the charge it made for its own value and grows
+  /// through [`Budget::grow_slots`], so an array is charged `max(elements, capacity)` slots of
+  /// `size` bytes whichever way it grew.
+  fn after<T>(&self, items: &mut Vec<T>, spare: bool, found: bool, size: usize) -> Result<(), DecodeError> {
+    match (found, spare) {
+      (false, true) => self.charge(size),
+      (true, false) => {
+        self.budget.release(size);
+        Ok(self.budget.grow_slots(items, size)?)
+      }
+      _ => Ok(()),
+    }
+  }
+}
+
+/// The nearest `f64` to a number `token`, or malformed past the `f64` range.
+fn float(token: &str) -> Result<Value, DecodeError> {
+  match token.parse::<f64>() {
+    Ok(x) if x.is_finite() => Ok(Value::Float(x)),
+    _ => Err(DecodeError::Malformed),
+  }
+}
+
+/// The character of the escape whose backslash is at `at`, and where the text goes on after it. A
+/// `\u` escape of a UTF-16 surrogate is refused unless a high one is followed by a `\u` escape of a
+/// low one, which together name one character.
+fn escape(bytes: &[u8], at: usize) -> Result<(char, usize), DecodeError> {
+  let unescaped = match bytes.get(at + 1) {
+    Some(b'"') => '"',
+    Some(b'\\') => '\\',
+    Some(b'/') => '/',
+    Some(b'b') => '\u{8}',
+    Some(b'f') => '\u{c}',
+    Some(b'n') => '\n',
+    Some(b'r') => '\r',
+    Some(b't') => '\t',
+    Some(b'u') => return unicode_escape(bytes, at + 2),
+    _ => return Err(DecodeError::Malformed),
+  };
+  Ok((unescaped, at + 2))
+}
+
+/// The character of the `\u` escape whose hex digits start at `at`, and where the text goes on
+/// after it. A low surrogate on its own names no character, so `char::from_u32` refuses it.
+fn unicode_escape(bytes: &[u8], at: usize) -> Result<(char, usize), DecodeError> {
+  let unit = hex4(bytes, at)?;
+  let (point, next) = if (0xD800..=0xDBFF).contains(&unit) {
+    if bytes.get(at + 4..at + 6) != Some(b"\\u") {
+      return Err(DecodeError::Malformed);
+    }
+    let low = hex4(bytes, at + 6)?;
+    if !(0xDC00..=0xDFFF).contains(&low) {
+      return Err(DecodeError::Malformed);
+    }
+    (0x1_0000 + (unit - 0xD800) * 0x400 + (low - 0xDC00), at + 10)
+  } else {
+    (unit, at + 4)
+  };
+  Ok((char::from_u32(point).ok_or(DecodeError::Malformed)?, next))
+}
+
+fn hex4(bytes: &[u8], at: usize) -> Result<u32, DecodeError> {
+  let digits = bytes.get(at..at + 4).ok_or(DecodeError::Malformed)?;
+  digits.iter().try_fold(0, |unit, digit| {
+    let value = char::from(*digit).to_digit(16).ok_or(DecodeError::Malformed)?;
+    Ok(unit * 16 + value)
+  })
+}
+
+/// The text of the checked string body `raw`, its escapes replaced, built in `length` bytes. Each
+/// escape it replaces takes at least two bytes, so it takes at most one step for each byte.
+fn unescape(raw: &str, length: usize) -> Result<String, DecodeError> {
+  let bytes = raw.as_bytes();
+  let mut text = String::with_capacity(length);
+  let mut at = 0;
+  let mut steps = bytes.len();
+  while let Some(offset) = bytes[at..].iter().position(|byte| *byte == b'\\') {
+    steps = steps.checked_sub(1).ok_or(DecodeError::Malformed)?;
+    text.push_str(&raw[at..at + offset]);
+    let (unescaped, next) = escape(bytes, at + offset)?;
+    text.push(unescaped);
+    at = next;
+  }
+  text.push_str(&raw[at..]);
+  Ok(text)
 }
 
 /// Writes `value`, inside `parent` arrays and objects, refusing one nested past `max_depth`. Errors
@@ -229,33 +482,12 @@ impl<T: JsonSink> std::io::Write for JsonWriter<'_, T> {
 
 #[cfg(test)]
 mod tests {
-  use serde::de::{Error as _, Visitor};
-
   use std::io::Write as _;
 
-  use super::{Discard, JsonVisitor, JsonWriter, Seed, Value};
-
-  const SEED: Seed = Seed {
-    parent: 0,
-    max_depth: 16,
-  };
+  use super::{Discard, JsonWriter};
 
   #[test]
-  fn handles_the_calls_serde_json_does_not_make() {
-    assert_eq!(
-      JsonVisitor(SEED).visit_i64::<serde_json::Error>(5).ok(),
-      Some(Value::Unsigned(5))
-    );
-    assert_eq!(
-      JsonVisitor(SEED).visit_string::<serde_json::Error>("a".to_owned()).ok(),
-      Some(Value::Text("a".to_owned()))
-    );
-    let error = JsonVisitor(SEED).visit_bytes::<serde_json::Error>(b"a").unwrap_err();
-    assert_eq!(
-      error.to_string(),
-      serde_json::Error::invalid_type(serde::de::Unexpected::Bytes(b"a"), &JsonVisitor(SEED)).to_string()
-    );
-    assert!(error.to_string().contains("a JSON value"));
+  fn flushes_a_json_sink_as_a_writer() {
     assert!(JsonWriter(&mut Discard).flush().is_ok());
   }
 }

@@ -1,8 +1,9 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
-use pavia_proto::data::{Codec, EncodeError, Value};
+use pavia_proto::data::{Codec, DataLimits, DecodeError, EncodeError, Value};
 use pavia_proto::error::ErrorStatus;
 use pavia_proto::registry::StatusCode;
 use pavia_proto::session::ItemRefused;
@@ -10,8 +11,8 @@ use pavia_proto::stream::Shape;
 use tokio::sync::mpsc;
 
 use super::{
-  Finished, Handler, HandlerContext, HandlerError, InvalidMethodName, ItemError, Kind, MethodEntry, MethodName, MethodRegistry,
-  RegisterError, StatusError, Undeclared, Yielded, Yields,
+  AcceptError, Accepts, Delivered, Finished, Handler, HandlerContext, HandlerError, InvalidMethodName, ItemError, Kind,
+  MethodEntry, MethodName, MethodRegistry, Pull, RegisterError, StatusError, Undeclared, Yielded, Yields,
 };
 use crate::sessions::{Handle, Queued};
 
@@ -258,7 +259,7 @@ async fn returns_false_and_sends_nothing_once_the_session_has_ended() {
   });
   let (yields, _) = yields(Codec::Cbor);
   assert!(matches!(
-    handler.run(context, yields, Vec::new()).await,
+    handler.run(context, yields, Accepts::closed(Codec::Cbor), Vec::new()).await,
     Ok(Finished::Result(Value::Bool(false)))
   ));
 }
@@ -417,6 +418,191 @@ fn streaming(count: u64) -> Handler {
   })
 }
 
+fn accepting() -> Handler {
+  Handler::client_stream(0, |_, mut accepts: Accepts, _| async move {
+    let mut count = 0;
+    while accepts.next().await?.is_some() {
+      count += 1;
+    }
+    Ok(Value::Unsigned(count))
+  })
+}
+
+#[test]
+fn serves_only_the_shape_of_a_client_stream_body() {
+  let handler = accepting();
+  for shape in [Shape::Unary, Shape::ServerStream, Shape::ClientStream, Shape::Bidirectional] {
+    assert_eq!(handler.serves(shape), shape == Shape::ClientStream, "{shape:?}");
+  }
+}
+
+#[tokio::test]
+async fn answers_closed_to_every_take_of_an_accepts_with_no_call() {
+  let mut accepts = Accepts::closed(Codec::Cbor);
+  for _ in 0..2 {
+    assert!(matches!(accepts.next().await, Err(AcceptError::Closed)));
+  }
+}
+
+struct Source {
+  accepts: Accepts,
+  pulls: mpsc::Receiver<Pull>,
+  delivery: mpsc::Sender<Delivered>,
+  undecodable: Arc<AtomicBool>,
+}
+
+fn source() -> Source {
+  source_within(DataLimits::default())
+}
+
+fn source_within(limits: DataLimits) -> Source {
+  let (asking, pulls) = mpsc::channel(4);
+  let (delivery, delivered) = mpsc::channel(1);
+  let undecodable = Arc::new(AtomicBool::new(false));
+  let accepts = Accepts::new(2, Codec::Cbor, limits, asking, delivered, Arc::clone(&undecodable));
+  Source {
+    accepts,
+    pulls,
+    delivery,
+    undecodable,
+  }
+}
+
+fn item(number: u8) -> Delivered {
+  Delivered::Item(Bytes::from(vec![number]))
+}
+
+#[tokio::test]
+async fn keeps_the_item_the_session_delivered_to_a_take_that_was_dropped() {
+  let Source {
+    mut accepts,
+    mut pulls,
+    delivery,
+    ..
+  } = source();
+  tokio::select! {
+    biased;
+    _ = accepts.next() => panic!("nothing was delivered yet"),
+    () = std::future::ready(()) => {}
+  }
+  assert_eq!(pulls.try_recv(), Ok(Pull::Next(2)));
+  delivery.try_send(item(1)).unwrap();
+  assert_eq!(accepts.next().await.unwrap(), Some(Value::Unsigned(1)));
+  assert_eq!(pulls.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+  for number in [2, 3] {
+    delivery.try_send(item(number)).unwrap();
+    assert_eq!(accepts.next().await.unwrap(), Some(Value::Unsigned(u64::from(number))));
+    assert_eq!(pulls.try_recv(), Ok(Pull::Next(2)));
+  }
+  delivery.try_send(Delivered::Ended).unwrap();
+  assert_eq!(accepts.next().await.unwrap(), None);
+  assert_eq!(pulls.try_recv(), Ok(Pull::Next(2)));
+}
+
+#[tokio::test]
+async fn answers_none_to_every_take_after_the_end() {
+  let Source {
+    mut accepts,
+    mut pulls,
+    delivery,
+    ..
+  } = source();
+  delivery.try_send(Delivered::Ended).unwrap();
+  for _ in 0..3 {
+    assert_eq!(accepts.next().await.unwrap(), None);
+  }
+  assert_eq!(pulls.try_recv(), Ok(Pull::Next(2)));
+  assert_eq!(pulls.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+}
+
+#[tokio::test]
+async fn stops_at_an_item_that_does_not_decode_and_answers_closed_after_it() {
+  let Source {
+    mut accepts,
+    mut pulls,
+    delivery,
+    undecodable,
+  } = source();
+  delivery.try_send(item(0xff)).unwrap();
+  assert!(matches!(accepts.next().await, Err(AcceptError::Undecodable(_))));
+  assert!(undecodable.load(Ordering::Acquire));
+  assert_eq!(pulls.try_recv(), Ok(Pull::Next(2)));
+  assert_eq!(pulls.try_recv(), Ok(Pull::Undecodable(2)));
+  for _ in 0..2 {
+    assert!(matches!(accepts.next().await, Err(AcceptError::Closed)));
+  }
+  assert_eq!(pulls.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+}
+
+#[tokio::test]
+async fn stops_at_an_item_past_the_decoded_size_limit() {
+  let three_values = 3 * 32;
+  let at = DataLimits {
+    max_decoded: three_values,
+    ..DataLimits::default()
+  };
+  let two_items = Delivered::Item(Bytes::from_static(&[0x82, 0x00, 0x00]));
+  let Source {
+    mut accepts,
+    delivery,
+    pulls: _pulls,
+    ..
+  } = source_within(at);
+  delivery.try_send(two_items).unwrap();
+  assert_eq!(
+    accepts.next().await.unwrap(),
+    Some(Value::Array(vec![Value::Unsigned(0), Value::Unsigned(0)]))
+  );
+  let below = DataLimits {
+    max_decoded: three_values - 1,
+    ..DataLimits::default()
+  };
+  let Source {
+    mut accepts,
+    delivery,
+    undecodable,
+    pulls: _pulls,
+  } = source_within(below);
+  delivery
+    .try_send(Delivered::Item(Bytes::from_static(&[0x82, 0x00, 0x00])))
+    .unwrap();
+  assert!(matches!(
+    accepts.next().await,
+    Err(AcceptError::Undecodable(DecodeError::OverBudget))
+  ));
+  assert!(undecodable.load(Ordering::Acquire));
+}
+
+#[tokio::test]
+async fn answers_closed_when_the_session_stopped_listening_for_pulls() {
+  let Source { mut accepts, pulls, .. } = source();
+  drop(pulls);
+  assert!(matches!(accepts.next().await, Err(AcceptError::Closed)));
+}
+
+#[tokio::test]
+async fn answers_closed_when_the_session_dropped_the_slot_of_the_call() {
+  let Source {
+    mut accepts,
+    mut pulls,
+    delivery,
+    ..
+  } = source();
+  drop(delivery);
+  assert!(matches!(accepts.next().await, Err(AcceptError::Closed)));
+  assert_eq!(pulls.try_recv(), Ok(Pull::Next(2)));
+}
+
+#[tokio::test]
+async fn makes_a_handler_stop_at_closed_with_the_question_mark() {
+  assert!(matches!(HandlerError::from(AcceptError::Closed), HandlerError::Closed));
+  let (context, _) = context(Codec::Cbor);
+  let finished = accepting()
+    .run(context, Yields::closed(Codec::Cbor), Accepts::closed(Codec::Cbor), Vec::new())
+    .await;
+  assert!(matches!(finished, Err(HandlerError::Closed)));
+}
+
 #[test]
 fn serves_only_the_shape_of_its_body() {
   let unary = Handler::new(0, |_| async { Value::Null });
@@ -520,7 +706,9 @@ async fn ends_a_server_stream_with_end_after_its_items() {
     }
     streams
   });
-  let finished = streaming(3).run(context, yields, Vec::new()).await;
+  let finished = streaming(3)
+    .run(context, yields, Accepts::closed(Codec::Cbor), Vec::new())
+    .await;
   assert!(matches!(finished, Ok(Finished::End)));
   assert_eq!(answering.await.unwrap(), [2, 2, 2]);
 }

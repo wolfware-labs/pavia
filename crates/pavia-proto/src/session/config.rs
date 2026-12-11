@@ -6,14 +6,12 @@ use std::time::Duration;
 use thiserror::Error;
 
 use crate::contract::{ContractPolicy, Fingerprint};
-use crate::data::{Codec, DataLimits};
+use crate::data::{Codec, DataLimits, decoded_budget, frame_text_cost};
 use crate::frame::{Limits, ServerLimits};
 
-use crate::wire::envelope;
+use crate::wire::envelope::{self, DEFAULT_MAX_FRAME};
 use crate::wire::header::HeaderLimits;
 
-/// The `max_frame` a peer that advertises none accepts, and this server's default (§16).
-pub(super) const DEFAULT_MAX_FRAME: u64 = 1 << 20;
 /// The `max_calls` a peer that advertises none accepts, and this server's default (§16).
 pub(super) const DEFAULT_MAX_CALLS: u64 = 100;
 /// The `window` a peer that advertises none grants, and this server's default (§16).
@@ -63,6 +61,14 @@ pub struct Config {
   /// 127 of each fit a 2 MiB thread stack, the default of a Rust thread and of a tokio worker. What
   /// the server sends stays within the default.
   pub max_depth: usize,
+  /// How many bytes a data section from the client may decode to: the sum, over every value in it,
+  /// of the protocol's 32 bytes and the bytes of its text or byte string, with the slots an array
+  /// or map reserves counted as values (§12.3, §14, [`DataLimits::max_decoded`]). `None`, the
+  /// default, is 8 × [`max_frame`](Self::max_frame), 8 MiB at the default `max_frame`, and follows
+  /// it when it is raised; `Some(bytes)` sets it,
+  /// at least what a string of `max_frame` less one bytes decodes to, so that any string a frame
+  /// can carry decodes. A local setting: no handshake field advertises it.
+  pub max_decoded: Option<usize>,
   /// The ERROR `msg` sent for an unexpected handler failure, whose own text may hold SQL, paths
   /// or hostnames (§8.4, §14). Default `"internal error"`, at most
   /// [`Config::MAX_INTERNAL_ERROR_MESSAGE`] bytes.
@@ -95,6 +101,7 @@ impl Default for Config {
       window: DEFAULT_WINDOW,
       max_header: header.max_size,
       max_depth: header.max_depth,
+      max_decoded: None,
       internal_error_message: "internal error".to_owned(),
       disclose_internal_errors: false,
       contract: None,
@@ -117,8 +124,7 @@ impl Config {
   /// The highest [`max_depth`](Self::max_depth) a server may configure: a data section at this
   /// limit, 127 arrays and maps and 127 tags along one path, decodes and drops within a 2 MiB
   /// thread stack, and deeper input would recurse past it. It is also the deepest `json` data
-  /// section the `json` decoder reads at all: serde_json's own recursion limit refuses a 128th
-  /// level, which the decoder reports as malformed input, not as
+  /// section the `json` decoder reads at all: it refuses a 128th level as malformed input, not as
   /// [`DecodeError::TooDeep`](crate::data::DecodeError::TooDeep).
   pub const DEPTH_CEILING: usize = crate::data::DEPTH_CEILING;
 
@@ -126,8 +132,9 @@ impl Config {
   /// longer than `heartbeat` in whole milliseconds, no zero limit, no empty version or codec list,
   /// an `internal_error_message` of 1 to [`Self::MAX_INTERNAL_ERROR_MESSAGE`] bytes (§8.4),
   /// `max_frame` and `window` at or above the 64 KiB floor (§4.1, §16), and `max_header` and
-  /// `max_depth` at or above their defaults (§5.4.1, §16), and `max_depth` at most
-  /// [`Self::DEPTH_CEILING`].
+  /// `max_depth` at or above their defaults (§5.4.1, §16), `max_depth` at most
+  /// [`Self::DEPTH_CEILING`], and a `max_decoded` that is unset or holds one string of `max_frame`
+  /// less one bytes.
   ///
   /// ```
   /// use pavia_proto::session::{Config, ConfigError};
@@ -194,6 +201,15 @@ impl Config {
         ceiling: Self::DEPTH_CEILING,
       });
     }
+    if let Some(max_decoded) = self.max_decoded {
+      let floor = frame_text_cost(self.max_frame);
+      if max_decoded < floor {
+        return Err(ConfigError::BelowFrame {
+          setting: "max_decoded",
+          floor,
+        });
+      }
+    }
     if self.versions.is_empty() {
       return Err(ConfigError::Empty("versions"));
     }
@@ -235,11 +251,13 @@ impl ValidConfig {
     self.0.disclose_internal_errors
   }
 
-  /// The limits this session decodes the client's data sections with: `max_depth`.
+  /// The limits this session decodes the client's data sections with: `max_depth`, and
+  /// `max_decoded`, which is 8 × `max_frame` when the setting is unset.
   #[must_use]
-  pub const fn data_limits(&self) -> DataLimits {
+  pub fn data_limits(&self) -> DataLimits {
     DataLimits {
       max_depth: self.0.max_depth,
+      max_decoded: self.0.max_decoded.unwrap_or_else(|| decoded_budget(self.0.max_frame)),
     }
   }
 
@@ -307,6 +325,15 @@ pub enum ConfigError {
     setting: &'static str,
     /// The highest value allowed.
     ceiling: usize,
+  },
+  /// `max_decoded` below what a data section of `max_frame` bytes of text decodes to: a string
+  /// the frame carries would not decode.
+  #[error("{setting} must be at least {floor} bytes, what decoding one frame of text takes")]
+  BelowFrame {
+    /// The setting.
+    setting: &'static str,
+    /// The least it may be: `max_frame` less one byte, plus one decoded value.
+    floor: usize,
   },
   /// No protocol version, no codec, or an empty `internal_error_message`.
   #[error("{0} must not be empty")]

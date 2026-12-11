@@ -1,7 +1,9 @@
 /**
  * Benchmarks of the data codec's tag-path rule, simple-value check and duplicate-key check (spec
  * 12.3), on small maps, on maps of an indefinite length and on maps keyed by large and nested keys,
- * and of typed decoding of a page of structs, run with `pnpm run bench`.
+ * of typed decoding of a page of structs, and of the decoded-size limit (spec 12.3): an array of
+ * one-byte items that decodes to exactly the default limit and one that passes it by one item, in
+ * `cbor` and `json`, and of `json` strings, plain and escaped. Run with `pnpm run bench`.
  *
  * They run from source under Vite's module runner, which turns every call between the library's
  * modules into an export getter call, so the timings include that overhead (the warning about it is
@@ -9,7 +11,15 @@
  * machine, not as absolute timings.
  */
 import { test } from "vitest";
-import { type CborItem, DEFAULT_DATA_LIMITS, decodeData, encodeData, type Types } from "../src/index.js";
+import { VALUE_COST } from "../src/budget.js";
+import {
+  type CborItem,
+  DataError,
+  DEFAULT_DATA_LIMITS,
+  decodeData,
+  encodeData,
+  type Types,
+} from "../src/index.js";
 import { chainedKey, ladderKey, nearDuplicateKeys, residues, treeKey, written } from "../test/support.js";
 
 const TYPES: Types = {};
@@ -306,7 +316,7 @@ const KEY_SHAPES: readonly {
 ];
 
 for (const { name, value, length, maxDepth, encodes } of KEY_SHAPES) {
-  const limits = { maxDepth };
+  const limits = { ...DEFAULT_DATA_LIMITS, maxDepth };
   const write = (item: CborItem): Uint8Array =>
     maxDepth > DEFAULT_DATA_LIMITS.maxDepth ? written(item) : encodeData("any", TYPES, item, "cbor");
   const encoded = write(value);
@@ -329,4 +339,100 @@ for (const { name, value, length, maxDepth, encodes } of KEY_SHAPES) {
       }).run();
     });
   }
+}
+
+/**
+ * The items of an array of one-byte zeros that, with the array's own value, cost exactly the default
+ * decoded-size limit: 262,143 at 8 MiB. These decoders charge each value its protocol unit and
+ * nothing for the room an array reserves, so this count fits in both codecs; the Rust
+ * `data/decode/{cbor,json}_budget` benchmarks of the same shape hold 131,072, since `pavia-proto`
+ * also charges the slots an array doubles into (spec 12.3 lets a receiver charge them).
+ */
+const BUDGET_ITEMS = DEFAULT_DATA_LIMITS.maxDecoded / VALUE_COST - 1;
+
+/** An indefinite-length cbor array of `count` zeros, so that each item is counted as it is read. */
+function indefiniteZeros(count: number): Uint8Array {
+  const bytes = new Uint8Array(count + 2);
+  bytes[0] = 0x9f;
+  bytes[bytes.length - 1] = 0xff;
+  return bytes;
+}
+
+/** A json array of `count` zeros. */
+function jsonZeros(count: number): Uint8Array {
+  return new TextEncoder().encode(`[${Array.from({ length: count }, () => "0").join(",")}]`);
+}
+
+const BUDGET_CASES = [
+  { codec: "cbor", within: indefiniteZeros(BUDGET_ITEMS), past: indefiniteZeros(BUDGET_ITEMS + 1) },
+  { codec: "json", within: jsonZeros(BUDGET_ITEMS), past: jsonZeros(BUDGET_ITEMS + 1) },
+] as const;
+
+for (const { codec, within, past } of BUDGET_CASES) {
+  test(`data/decode/${codec}_budget`, async ({ bench }) => {
+    let decodedWithin: unknown;
+    await bench(`data/decode/${codec}_budget`, () => {
+      decodedWithin = decodeData("any", TYPES, within, codec);
+    }).run();
+    const array = decodedWithin as CborItem & { kind: "array" };
+    if (array.kind !== "array" || array.items.length !== BUDGET_ITEMS) {
+      throw new Error(`${codec}_budget did not decode its ${BUDGET_ITEMS} items`);
+    }
+  });
+
+  test(`data/decode/${codec}_past_budget`, async ({ bench }) => {
+    let refused: unknown;
+    await bench(`data/decode/${codec}_past_budget`, () => {
+      try {
+        decodeData("any", TYPES, past, codec);
+      } catch (error) {
+        refused = error;
+      }
+    }).run();
+    if (!(refused instanceof DataError) || refused.reason !== "over_budget") {
+      throw new Error(`${codec}_past_budget was not refused as over_budget`);
+    }
+  });
+}
+
+/**
+ * A json object of 100 distinct keys, past the 16 the repeat check compares in place, so the decode
+ * sorts a record for each: the input of the Rust `data/decode/json_keys_sorted` benchmark.
+ */
+const SORTED_KEYS = new TextEncoder().encode(
+  `{${Array.from({ length: 100 }, (_, key) => `"key${String(key).padStart(3, "0")}":${key}`).join(",")}}`,
+);
+
+test("data/decode/json_keys_sorted", async ({ bench }) => {
+  let object: unknown;
+  await bench("data/decode/json_keys_sorted", () => {
+    object = decodeData("any", TYPES, SORTED_KEYS, "json");
+  }).run();
+  const decodedObject = object as { kind: string; entries?: readonly unknown[] };
+  if (decodedObject.kind !== "map" || decodedObject.entries?.length !== 100) {
+    throw new Error("json_keys_sorted did not decode its 100 keys as a map");
+  }
+});
+
+/**
+ * A json array of 100 strings of 1000 characters, each charged by its UTF-8 length before its text is
+ * built: plain text, and text with an escape every 10 characters.
+ */
+const STRING_CASES = [
+  { name: "plain", piece: "abcdefghij", text: "abcdefghij" },
+  { name: "escaped", piece: String.raw`abcdefgh\n`, text: "abcdefgh\n" },
+] as const;
+
+for (const { name, piece, text } of STRING_CASES) {
+  const input = new TextEncoder().encode(`[${Array.from({ length: 100 }, () => `"${piece.repeat(100)}"`).join(",")}]`);
+  test(`data/decode/json_strings_${name}`, async ({ bench }) => {
+    let array: unknown;
+    await bench(`data/decode/json_strings_${name}`, () => {
+      array = decodeData("any", TYPES, input, "json");
+    }).run();
+    const items = (array as { kind: string; items?: readonly { kind: string; value?: unknown }[] }).items ?? [];
+    if (items.length !== 100 || items.some((item) => item.value !== text.repeat(100))) {
+      throw new Error(`json_strings_${name} did not decode its 100 strings`);
+    }
+  });
 }

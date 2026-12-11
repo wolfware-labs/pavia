@@ -1,4 +1,4 @@
-import { type Codec, decodeData, encodeData } from "./data.js";
+import { type Codec, type DataLimits, decodeData, encodeData } from "./data.js";
 import { DataError, EncodeError, StatusCode, StatusError, statusCodeFromWire } from "./errors.js";
 import {
   type Call,
@@ -127,6 +127,8 @@ export interface NotifyOptions {
 export interface CallHost {
   /** The codec WELCOME chose. */
   readonly codec: Codec;
+  /** What a RESULT, an ERROR detail or an ITEM may decode to (spec 12.3). */
+  readonly dataLimits: DataLimits;
   /** WELCOME `limits.max_calls`. */
   readonly maxCalls: bigint;
   /** Whether the session has ended. */
@@ -386,6 +388,9 @@ export class Calls {
       {
         get codec() {
           return host.codec;
+        },
+        get dataLimits() {
+          return host.dataLimits;
         },
         grant: (bytes) => {
           if (entry === undefined || entry.settled || host.ended) return;
@@ -747,7 +752,7 @@ export class Calls {
     let value: unknown;
     if (frame.type === "RESULT" && answer.kind === "result") {
       try {
-        value = decodeData(answer.returns, call.signature.types, frame.data, this.host.codec);
+        value = decodeData(answer.returns, call.signature.types, frame.data, this.host.codec, this.host.dataLimits);
       } catch (error) {
         if (!(error instanceof DataError)) throw error;
         return this.settle(call, internal("the RESULT does not decode", error));
@@ -782,7 +787,7 @@ export class Calls {
         return internal("the ERROR has a detail, but the method declares no error type");
       }
       try {
-        detail = decodeData(signature.error, signature.types, frame.data, this.host.codec);
+        detail = decodeData(signature.error, signature.types, frame.data, this.host.codec, this.host.dataLimits);
       } catch (error) {
         if (!(error instanceof DataError)) throw error;
         return internal("the ERROR detail does not decode", error);

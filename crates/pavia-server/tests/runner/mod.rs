@@ -9,6 +9,11 @@
 //! that a server accepts encodings that are valid but not deterministic (§5.4.1, §12.3). What the
 //! server sends is held to the sender rules.
 
+#[allow(
+  dead_code,
+  reason = "only the binaries that play a client script use it; this module is compiled into each test binary"
+)]
+mod client;
 pub mod pattern;
 pub mod wire;
 
@@ -98,6 +103,11 @@ enum Step {
     frame: FrameSpec,
     repeat: u64,
   },
+  #[allow(
+    dead_code,
+    reason = "only Script::from_client_case builds it, which not every test binary calls"
+  )]
+  SendPacked(Vec<(FrameSpec, u64)>),
   Expect {
     frame: FrameSpec,
     capture: Vec<(String, String)>,
@@ -114,7 +124,7 @@ enum Step {
 impl Step {
   const fn verb(&self) -> &'static str {
     match self {
-      Self::Send { .. } => "send",
+      Self::Send { .. } | Self::SendPacked(_) => "send",
       Self::Expect { .. } => "expect",
       Self::ExpectNothingWithin(_) => "expect_nothing_within",
       Self::Wait(_) => "wait",
@@ -167,6 +177,20 @@ impl Script {
   }
 }
 
+fn holds_wildcard(frame: &FrameSpec) -> bool {
+  frame.header.as_ref().is_some_and(has_wildcard) || matches!(&frame.data, Data::Cbor(data) if has_wildcard(data))
+}
+
+fn parse_send(body: &Json, codec: &str, captured: &HashSet<String>) -> Result<(FrameSpec, u64), String> {
+  let frame = parse_frame(body, codec, captured)?;
+  let repeat = body
+    .get("repeat")
+    .map_or(Some(1), Json::as_u64)
+    .filter(|repeat| *repeat > 0)
+    .ok_or("repeat is not a count of at least 1")?;
+  Ok((frame, repeat))
+}
+
 fn parse_step(step: &Json, codec: &str, captured: &mut HashSet<String>) -> Result<Step, String> {
   let Some((verb, body)) = step
     .as_object()
@@ -177,15 +201,10 @@ fn parse_step(step: &Json, codec: &str, captured: &mut HashSet<String>) -> Resul
   };
   Ok(match verb.as_str() {
     "send" => {
-      let frame = parse_frame(body, codec, captured)?;
-      if frame.header.as_ref().is_some_and(has_wildcard) || matches!(&frame.data, Data::Cbor(data) if has_wildcard(data)) {
+      let (frame, repeat) = parse_send(body, codec, captured)?;
+      if holds_wildcard(&frame) {
         return Err("a send may use $name but not * or ...".into());
       }
-      let repeat = body
-        .get("repeat")
-        .map_or(Some(1), Json::as_u64)
-        .filter(|repeat| *repeat > 0)
-        .ok_or("repeat is not a count of at least 1")?;
       Step::Send { frame, repeat }
     }
     "expect" => {
@@ -400,6 +419,7 @@ where
   async fn play(&mut self, step: &Step) -> Result<(), String> {
     match step {
       Step::Send { frame, repeat } => self.send(frame, *repeat).await,
+      Step::SendPacked(run) => self.send_packed(run).await,
       Step::Expect { frame, capture } => self.expect(frame, capture).await,
       Step::ExpectNothingWithin(within) => self.expect_nothing(*within).await,
       Step::Wait(duration) => self.wait(*duration).await,
@@ -413,6 +433,27 @@ where
   }
 
   async fn send(&mut self, spec: &FrameSpec, repeat: u64) -> Result<(), String> {
+    let message = self.encode(spec)?;
+    self.connect().await?;
+    for _ in 0..repeat {
+      self.write(message.clone()).await?;
+    }
+    Ok(())
+  }
+
+  async fn send_packed(&mut self, run: &[(FrameSpec, u64)]) -> Result<(), String> {
+    let mut message = Vec::new();
+    for (spec, repeat) in run {
+      let frame = self.encode(spec)?;
+      for _ in 0..*repeat {
+        message.extend_from_slice(&frame);
+      }
+    }
+    self.connect().await?;
+    self.write(message).await
+  }
+
+  fn encode(&self, spec: &FrameSpec) -> Result<Vec<u8>, String> {
     let frame = Frame {
       stream: spec.stream,
       frame_type: spec.frame_type,
@@ -432,13 +473,13 @@ where
         }
       },
     };
-    let message = wire::encode(&frame)?;
+    wire::encode(&frame)
+  }
+
+  async fn connect(&mut self) -> Result<(), String> {
     if self.socket.is_none() {
       self.socket = Some(self.connector.connect().await?);
       self.inbox.clear();
-    }
-    for _ in 0..repeat {
-      self.write(message.clone()).await?;
     }
     Ok(())
   }

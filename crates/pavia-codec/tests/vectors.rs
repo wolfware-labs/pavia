@@ -1,7 +1,8 @@
 //! Every codec vector under `vectors/codecs/` (§17.2), run through the typed codecs: a `both` case
 //! encodes its value to exactly its `cbor` and `json` and decodes both back to the value; a `decode`
 //! case decodes its input to the value, or fails when it carries an `error`, with the case's
-//! `max_depth` as its depth limit (16 when absent); an `encode` case fails to encode its value in
+//! `max_depth` as its depth limit (16 when absent) and its `max_decoded` as its decoded-size limit
+//! (the default when absent); an `encode` case fails to encode its value in
 //! the codec its `error` names, with the problem its `reason` names.
 
 use pavia_codec::{Problem, decode, encode};
@@ -105,6 +106,19 @@ struct Case {
   limits: DataLimits,
 }
 
+fn limits(case: &Json) -> DataLimits {
+  let defaults = DataLimits::default();
+  let bound = |key: &str, default: usize| {
+    case[key].as_u64().map_or(default, |limit| {
+      usize::try_from(limit).unwrap_or_else(|_| panic!("a {key} that fits usize"))
+    })
+  };
+  DataLimits {
+    max_depth: bound("max_depth", defaults.max_depth),
+    max_decoded: bound("max_decoded", defaults.max_decoded),
+  }
+}
+
 fn cases() -> Vec<(Types, Case)> {
   let mut all = Vec::new();
   for path in pavia_vectors::files("codecs") {
@@ -131,11 +145,7 @@ fn cases() -> Vec<(Types, Case)> {
           json: case["json"].as_str().map(str::to_owned),
           error,
           reason: case["error"]["reason"].as_str().map(str::to_owned),
-          limits: case["max_depth"]
-            .as_u64()
-            .map_or_else(DataLimits::default, |depth| DataLimits {
-              max_depth: usize::try_from(depth).expect("a max_depth that fits usize"),
-            }),
+          limits: limits(case),
         },
       ));
     }
@@ -150,7 +160,7 @@ fn decoded(case: &Case, types: &Types, codec: Codec, input: &[u8]) -> Result<Val
 #[test]
 fn runs_every_codec_vector() {
   let all = cases();
-  assert_eq!(all.len(), 179, "codec vectors");
+  assert_eq!(all.len(), 244, "codec vectors");
   for (types, case) in &all {
     let id = &case.id;
     let bytes = case.cbor.is_some() || case.json.is_some();

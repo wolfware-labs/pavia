@@ -66,7 +66,7 @@ fn server_methods() -> Vec<(&'static str, MethodEntry<Handler>)> {
     ),
     (
       "chat/upload",
-      MethodEntry::call(handler(0))
+      MethodEntry::call(Handler::client_stream(0, |_, _, _| async { Ok(Value::Null) }))
         .with_shape(Shape::ClientStream)
         .accepts::<Bytes>()
         .returns::<u64>(),

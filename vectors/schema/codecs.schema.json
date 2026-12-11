@@ -46,6 +46,11 @@
           "type": "integer",
           "minimum": 16
         },
+        "max_decoded": {
+          "description": "The decoded-size bound of the receiver that decodes a decode case (spec 12.3), in the protocol unit. Absent means the case sets none. Encode and both cases never set it. A decode case with an error and a max_decoded is refused for going over it.",
+          "type": "integer",
+          "minimum": 1
+        },
         "error": {
           "type": "object",
           "required": ["codec"],
@@ -76,7 +81,15 @@
       "allOf": [
         {
           "if": {"properties": {"direction": {"enum": ["encode", "both"]}}},
-          "then": {"not": {"required": ["max_depth"]}}
+          "then": {"not": {"anyOf": [{"required": ["max_depth"]}, {"required": ["max_decoded"]}]}}
+        },
+        {
+          "if": {"required": ["error", "max_decoded"]},
+          "then": {"properties": {"error": {"required": ["reason"], "properties": {"reason": {"const": "over budget"}}}}}
+        },
+        {
+          "if": {"required": ["error"], "properties": {"error": {"required": ["reason"], "properties": {"reason": {"const": "over budget"}}}}},
+          "then": {"required": ["max_decoded"]}
         },
         {
           "if": {"required": ["error"], "properties": {"direction": {"const": "decode"}, "error": {"properties": {"codec": {"const": "cbor"}}}}},

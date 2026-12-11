@@ -179,6 +179,7 @@ fn codec_vectors_match_their_cbor_and_json() {
       }
       let has = |key: &str| case.get(key).is_some();
       let bytes = has("cbor") || has("json");
+      assert_decoded_budget(case, &ctx);
       let max_depth = case["max_depth"].as_u64().map_or(DATA_DEPTH, |n| n as usize);
       match (str_field(case, "direction"), has("value"), has("error")) {
         ("encode", true, true) if !bytes => {
@@ -233,6 +234,127 @@ fn codec_vectors_match_their_cbor_and_json() {
     }
   }
   assert!(!cases.is_empty());
+}
+
+/// What a decoder charges for a `cbor` item at least, by the protocol unit of §12.3: 32 for each
+/// value, map key and tag, plus the bytes of each text or byte string.
+fn cbor_cost(item: &Value) -> u64 {
+  const UNIT: u64 = 32;
+  match item {
+    Value::Text(text) => UNIT + text.len() as u64,
+    Value::Bytes(bytes) => UNIT + bytes.len() as u64,
+    Value::Array(items) => UNIT + items.iter().map(cbor_cost).sum::<u64>(),
+    Value::Map(entries) => {
+      UNIT
+        + entries
+          .iter()
+          .map(|(key, item)| cbor_cost(key) + cbor_cost(item))
+          .sum::<u64>()
+    }
+    Value::Tag(_, inner) => UNIT + cbor_cost(inner),
+    Value::Integer(_) | Value::Float(_) | Value::Bool(_) | Value::Null => UNIT,
+    other => panic!("{other:?} has no cost here"),
+  }
+}
+
+/// What a decoder charges for a `json` value at least, by the same unit: an object key is a value.
+fn json_cost(item: &Json) -> u64 {
+  const UNIT: u64 = 32;
+  match item {
+    Json::String(text) => UNIT + text.len() as u64,
+    Json::Array(items) => UNIT + items.iter().map(json_cost).sum::<u64>(),
+    Json::Object(entries) => {
+      UNIT
+        + entries
+          .iter()
+          .map(|(key, item)| UNIT + key.len() as u64 + json_cost(item))
+          .sum::<u64>()
+    }
+    Json::Null | Json::Bool(_) | Json::Number(_) => UNIT,
+  }
+}
+
+/// How many keys a `cbor` map may have, with integer, text or byte-string keys, to cost exactly the
+/// protocol unit in every receiver (spec 12.3).
+const EXACT_MAP_KEYS: usize = 16;
+
+/// Whether every map in `item`, at any depth, has at most [`EXACT_MAP_KEYS`] keys, all integers,
+/// text or byte strings, so its cost is the protocol unit whatever a receiver keeps to check keys.
+fn exact_maps(item: &Value) -> bool {
+  match item {
+    Value::Array(items) => items.iter().all(exact_maps),
+    Value::Map(entries) => {
+      entries.len() <= EXACT_MAP_KEYS
+        && entries
+          .iter()
+          .all(|(key, item)| matches!(key, Value::Integer(_) | Value::Text(_) | Value::Bytes(_)) && exact_maps(item))
+    }
+    Value::Tag(_, inner) => exact_maps(inner),
+    _ => true,
+  }
+}
+
+#[test]
+fn exact_maps_stop_at_16_keys_and_at_a_composite_key() {
+  let map = |keys: Vec<Value>| Value::Map(keys.into_iter().map(|key| (key, Value::Null)).collect());
+  let integers = |count: u64| (0..count).map(|key| Value::Integer(key.into())).collect::<Vec<_>>();
+  assert!(exact_maps(&map(integers(16))));
+  assert!(!exact_maps(&map(integers(17))));
+  assert!(!exact_maps(&map(vec![Value::Array(vec![Value::Null])])));
+  assert!(!exact_maps(&map(vec![Value::Float(1.5)])));
+  assert!(exact_maps(&map(vec![Value::Text("a".into()), Value::Bytes(vec![1])])));
+  let nested = Value::Array(vec![Value::Tag(1, Box::new(map(integers(17))))]);
+  assert!(!exact_maps(&nested));
+}
+
+/// A case with `max_decoded` is accepted at exactly the cost of its value and of each input it
+/// gives, and a refusal is for going one unit over: its input costs `max_decoded` plus one. The
+/// cost is computed here from the diagnostic value and from the inputs, not by `pavia-proto`.
+fn assert_decoded_budget(case: &Json, ctx: &str) {
+  let reason = case["error"]["reason"].as_str();
+  let Some(budget) = case["max_decoded"].as_u64() else {
+    assert_ne!(
+      reason,
+      Some("over budget"),
+      "{ctx}: a refusal for the budget sets max_decoded"
+    );
+    return;
+  };
+  assert_eq!(case["direction"], "decode", "{ctx}: max_decoded is on decode cases only");
+  if let Some(text) = case["cbor"].as_str() {
+    assert!(
+      exact_maps(&decode(&hex(text))),
+      "{ctx}: a max_decoded case has no map past {EXACT_MAP_KEYS} keys or with a key that is not an integer, text or bytes"
+    );
+  }
+  if let Some(text) = case["value"].as_str() {
+    assert!(
+      exact_maps(&plain(text, ctx)),
+      "{ctx}: the value of a max_decoded case has a map outside the exact class"
+    );
+  }
+  let cbor_input = case["cbor"].as_str().map(|text| cbor_cost(&decode(&hex(text))));
+  let json_input = case["json"]
+    .as_str()
+    .map(|text| json_cost(&serde_json::from_str::<Json>(text).unwrap_or_else(|e| panic!("{ctx}: json {e}"))));
+  if case.get("error").is_some() {
+    assert_eq!(reason, Some("over budget"), "{ctx}: the refusal is for the budget");
+    let cost = match case["error"]["codec"].as_str() {
+      Some("cbor") => cbor_input,
+      _ => json_input,
+    };
+    assert_eq!(
+      cost,
+      Some(budget + 1),
+      "{ctx}: the refused input costs one more than max_decoded"
+    );
+    return;
+  }
+  let value = cbor_cost(&plain(str_field(case, "value"), ctx));
+  assert_eq!(value, budget, "{ctx}: the value costs max_decoded");
+  for cost in [cbor_input, json_input].into_iter().flatten() {
+    assert_eq!(cost, budget, "{ctx}: an input costs max_decoded");
+  }
 }
 
 /// The one encoding of a value that holds a simple value or `undefined` at any depth, which

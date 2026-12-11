@@ -15,7 +15,6 @@ data-encoding.workspace = true
 half.workspace = true
 minicbor.workspace = true
 ryu-js.workspace = true
-serde.workspace = true
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 thiserror.workspace = true
 
@@ -23,6 +22,7 @@ thiserror.workspace = true
 criterion.workspace = true
 pavia-vectors = { path = "../pavia-vectors" }
 proptest.workspace = true
+serde.workspace = true
 
 [[bench]]
 name = "proto"
