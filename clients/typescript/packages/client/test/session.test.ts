@@ -2275,6 +2275,19 @@ describe("what the driver holds back (spec 4.3)", () => {
         ]);
         expect(session.queuedBulk).toBe(false);
       });
+
+      it("forgets only a server call: the client's own call stays open", () => {
+        const session = serving();
+        const own = opened(session);
+        const id = own.id as number;
+        session.forget(id);
+        session.forget(1);
+        session.handleInput({ kind: "message", data: concat([message(RESULT, id), message(item, 1)]) }, 30);
+        const frames = drain(session).flatMap((output) =>
+          output.kind === "frame" ? [[output.stream, output.frame.type]] : [],
+        );
+        expect([frames, session.ended]).toEqual([[[id, "RESULT"]], false]);
+      });
     });
 
     it("reports no bulk while only the first and second classes wait", () => {

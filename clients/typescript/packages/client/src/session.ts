@@ -1004,9 +1004,10 @@ export class ClientSession {
    * the server sends on it later find a closed stream and are ignored (spec 6.1). For a call whose
    * deadline passed after the client's END, which leaves nothing to send on it (spec 6.3, 8.6), so
    * the calls the server holds open stay within HELLO `max_calls`. Frames already queued still leave.
+   * An even `stream`, one of the client's own calls, is left as it is.
    */
   forget(stream: number): void {
-    this.openCalls.delete(stream);
+    if (stream % 2 === 1) this.openCalls.delete(stream);
   }
 
   /**

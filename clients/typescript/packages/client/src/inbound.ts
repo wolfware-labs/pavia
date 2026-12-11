@@ -300,7 +300,7 @@ export class Inbound {
     if (call === undefined) return "ignored";
     switch (frame.type) {
       case "CANCEL":
-        if (call.response === "responded") this.running.delete(stream);
+        if (call.response === "responded") this.forgetResponded(stream, call, StatusCode.CANCELLED);
         else this.stop(stream, call, StatusCode.CANCELLED, "cancelled");
         return "handled";
       case "CREDIT":
@@ -314,7 +314,7 @@ export class Inbound {
       case "END":
         if (call.inflow === undefined) return "protocol_error";
         call.requestEnded = true;
-        if (call.response === "responded") this.running.delete(stream);
+        if (call.response === "responded") this.forgetResponded(stream, call);
         else call.inflow.end(frame.meta);
         return "handled";
       default:
@@ -522,9 +522,24 @@ export class Inbound {
     if (call.response !== "responded") {
       return this.stop(stream, call, StatusCode.DEADLINE_EXCEEDED, "deadline exceeded");
     }
+    this.forgetResponded(stream, call, StatusCode.DEADLINE_EXCEEDED);
+  }
+
+  /**
+   * Forgets a bidirectional call whose handler has sent END, here and in the session, sending
+   * nothing (spec 6.3): the caller's END completes it, while a CANCEL or the deadline, given as
+   * `stop`, also aborts the handler's signal with that code.
+   */
+  private forgetResponded(
+    stream: number,
+    call: Running,
+    stop?: typeof StatusCode.CANCELLED | typeof StatusCode.DEADLINE_EXCEEDED,
+  ): void {
     this.running.delete(stream);
     this.host.forget(stream);
-    call.controller.abort(runtimeFailure(new StatusError(StatusCode.DEADLINE_EXCEEDED, "deadline exceeded")));
+    if (stop === undefined) return;
+    const message = stop === StatusCode.CANCELLED ? "cancelled" : "deadline exceeded";
+    call.controller.abort(runtimeFailure(new StatusError(stop, message)));
   }
 
   private stop(stream: number, call: Running, code: StatusCode, message: string): void {

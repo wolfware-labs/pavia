@@ -725,6 +725,24 @@ describe("a bidirectional handler", () => {
     expect(sent.slice(before).map(({ stream, frame }) => [stream, frame.type])).toEqual([[3, "ITEM"]]);
   });
 
+  it("aborts the handler's signal on the caller's CANCEL after its own END, but not on its END", async () => {
+    const signals: AbortSignal[] = [];
+    const handlers = new Handlers().bidiStream(CHAT, async function* (_args, _items, { signal }) {
+      signals.push(signal);
+      yield 1;
+    });
+    const { inbound } = harness(handlers);
+    for (const stream of [1, 3]) inbound.receive(stream, talkCall());
+    await flush();
+    inbound.left(1);
+    inbound.left(3);
+    await flush();
+    inbound.receive(1, { type: "CANCEL" });
+    inbound.receive(3, { type: "END" });
+    expect(signals.map((signal) => signal.aborted)).toEqual([true, false]);
+    expect((signals[0]?.reason as StatusError).code).toBe(StatusCode.CANCELLED);
+  });
+
   it("frees the place when the deadline passes after its own END, sending nothing", async () => {
     const { inbound, sent, state, forgotten } = harness(ending(), { maxCalls: 1n });
     inbound.receive(1, call("chat/talk", [], [], { shape: 3n, deadline: 100n }));

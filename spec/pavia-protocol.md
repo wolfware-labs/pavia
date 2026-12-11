@@ -594,6 +594,7 @@ Callee checks, in order (each failure answers with ERROR and closes the call):
 - The caller's library SHOULD also enforce the deadline locally (send CANCEL, complete with DEADLINE_EXCEEDED) to cover lost responses.
 - Servers MAY enforce a maximum deadline and a default deadline for calls without one.
 - For streaming shapes, the deadline covers the whole call, not individual items.
+- On a bidirectional call whose callee has already sent END, expiry sends nothing, since no frame may follow a terminal frame (§6.3); the callee MAY then treat the stream as closed (§6.1), which frees its place under `max_calls`.
 
 ### 8.7 Metadata
 - `meta` maps names to text or bytes. Names are lowercase ASCII `[a-z0-9-]`. Total encoded size counts toward the header limit. A name that violates this grammar makes the header malformed (PROTOCOL_ERROR, §5.4.1).
@@ -1282,6 +1283,7 @@ S→C  sid=0  PUBLICATION {9: "room:general", 11: 45, 12: 5}  data: {...}   ← 
 
 ### draft 0.17
 - A callee whose application has stopped taking the caller's ITEMs on a client-stream or bidirectional call before the call completes MAY discard them, every ITEM it has not taken and those that arrive later, and grant their credit back, and it still answers the call (§6.3, §6.4).
+- On a bidirectional call whose callee has already sent END, the deadline's expiry sends nothing, and the callee MAY treat the stream as closed, freeing its `max_calls` place (§8.6).
 
 ### draft 0.16
 - A callee that has sent END on a bidirectional call and takes no more of the caller's ITEMs SHOULD discard every ITEM it has not taken, both those queued when it sent END and those that arrive later, and grant their credit back, so a caller that is still sending is never stalled (§6.3, §6.4).
