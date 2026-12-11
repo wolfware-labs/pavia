@@ -74,17 +74,17 @@
  * times without warmup and does not measure: it exists for those checks, and CI runs it.
  */
 import { test } from "vitest";
-import { ClientSession, EncodeError, type Frame, type StreamHandle } from "../src/index.js";
+import { ClientSession, EncodeError, type Frame, type SessionOptions, type StreamHandle } from "../src/index.js";
 import { concat, framesOnStreams, message, welcome } from "../test/support.js";
 import { RUN } from "./options.js";
 
 const WELCOME = message(welcome({ hb: 600_000n, idle: 6_000_000n }));
 const SERVER_CALLS_WELCOME = message(welcome({ caps: ["server-calls"], hb: 600_000n, idle: 6_000_000n }));
 
-function established(): ClientSession {
-  const session = new ClientSession({}, 0);
+function established(options: SessionOptions = {}, welcomed: Uint8Array = WELCOME): ClientSession {
+  const session = new ClientSession(options, 0);
   session.handleInput({ kind: "open" }, 0);
-  session.handleInput({ kind: "message", data: WELCOME }, 0);
+  session.handleInput({ kind: "message", data: welcomed }, 0);
   while (session.pollOutput() !== undefined);
   return session;
 }
@@ -218,10 +218,7 @@ test("session/send/classes", async ({ bench }) => {
     "session/send/classes",
     {
       beforeEach: () => {
-        serving = new ClientSession({ caps: ["server-calls"] }, 0);
-        serving.handleInput({ kind: "open" }, 0);
-        serving.handleInput({ kind: "message", data: SERVER_CALLS_WELCOME }, 0);
-        while (serving.pollOutput() !== undefined);
+        serving = established({ caps: ["server-calls"] }, SERVER_CALLS_WELCOME);
       },
     },
     () => {
@@ -283,10 +280,7 @@ test("session/receive/server-lanes", async ({ bench }) => {
   let handedOn = 0;
   let lanes = established();
   await bench("session/receive/server-lanes", () => {
-    lanes = new ClientSession({ caps: ["lanes"] }, 0);
-    lanes.handleInput({ kind: "open" }, 0);
-    lanes.handleInput({ kind: "message", data: message(LANES) }, 0);
-    while (lanes.pollOutput() !== undefined);
+    lanes = established({ caps: ["lanes"] }, message(LANES));
     lanes.handleInput({ kind: "message", data: SERVER_LANES }, 1);
     handedOn = 0;
     for (let output = lanes.pollOutput(); output !== undefined; output = lanes.pollOutput()) {
@@ -301,10 +295,7 @@ test("session/open/lanes", async ({ bench }) => {
   let refused = 0;
   let lanes = established();
   await bench("session/open/lanes", () => {
-    lanes = new ClientSession({ caps: ["lanes"] }, 0);
-    lanes.handleInput({ kind: "open" }, 0);
-    lanes.handleInput({ kind: "message", data: message(LANES) }, 0);
-    while (lanes.pollOutput() !== undefined);
+    lanes = established({ caps: ["lanes"] }, message(LANES));
     for (let lane = 1n; lane <= 16n; lane++) lanes.open({ type: "LANE_OPEN", lane }, 1);
     while (lanes.pollOutput() !== undefined);
     refused = 0;
@@ -327,10 +318,7 @@ test("session/send/dgram-bind", async ({ bench }) => {
   let refused = 0;
   let datagrams = established();
   await bench("session/send/dgram-bind", () => {
-    datagrams = new ClientSession({ caps: ["datagrams"] }, 0);
-    datagrams.handleInput({ kind: "open" }, 0);
-    datagrams.handleInput({ kind: "message", data: message(DATAGRAMS) }, 0);
-    while (datagrams.pollOutput() !== undefined);
+    datagrams = established({ caps: ["datagrams"] }, message(DATAGRAMS));
     for (const bind of BINDS) datagrams.send(0, bind, 1);
     while (datagrams.pollOutput() !== undefined);
     refused = 0;
@@ -355,10 +343,7 @@ test("session/send/datagram", async ({ bench }) => {
   let refused = 0;
   let datagrams = established();
   await bench("session/send/datagram", () => {
-    datagrams = new ClientSession({ caps: ["datagrams"] }, 0);
-    datagrams.handleInput({ kind: "open" }, 0);
-    datagrams.handleInput({ kind: "message", data: message(DGRAM_LIMITED) }, 0);
-    while (datagrams.pollOutput() !== undefined);
+    datagrams = established({ caps: ["datagrams"] }, message(DGRAM_LIMITED));
     for (let index = 0; index < OPENED; index++) datagrams.send(0, AT_LIMIT, 1);
     sent = 0;
     for (let output = datagrams.pollOutput(); output !== undefined; output = datagrams.pollOutput()) {
@@ -382,10 +367,7 @@ const ITEMS = 1_000;
 const ITEM_BURST = concat(Array.from({ length: ITEMS }, () => message({ type: "ITEM", data: new Uint8Array([1]) }, 2)));
 
 test("session/receive/items", async ({ bench }) => {
-  const streaming = new ClientSession({ caps: ["streams"] }, 0);
-  streaming.handleInput({ kind: "open" }, 0);
-  streaming.handleInput({ kind: "message", data: STREAMS_WELCOME }, 0);
-  while (streaming.pollOutput() !== undefined);
+  const streaming = established({ caps: ["streams"] }, STREAMS_WELCOME);
   const stream = streaming.open({ ...CALL, shape: 1n } as Frame, 0);
   while (streaming.pollOutput() !== undefined);
   let frames = 0;
@@ -412,10 +394,7 @@ const ITEM_2000: Frame = { type: "ITEM", data: new Uint8Array(2000) };
 const CREDIT_64000 = message({ type: "CREDIT", credit: 64_000n }, 2);
 
 function uploading(): { session: ClientSession; stream: StreamHandle } {
-  const session = new ClientSession({}, 0);
-  session.handleInput({ kind: "open" }, 0);
-  session.handleInput({ kind: "message", data: TIGHT_WELCOME }, 0);
-  while (session.pollOutput() !== undefined);
+  const session = established({}, TIGHT_WELCOME);
   const stream = session.open(UPLOAD, 0);
   while (session.pollOutput() !== undefined);
   return { session, stream };

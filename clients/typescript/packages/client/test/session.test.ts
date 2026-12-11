@@ -1575,6 +1575,7 @@ describe("client session", () => {
     it("takes a client call back when the server's RESULT completes it", () => {
       const session = established();
       opened(session);
+      expect(session.openCalls).toBe(1);
       session.handleInput({ kind: "message", data: message(RESULT, 2) }, 20);
       drain(session);
       expect(session.openCalls).toBe(0);
