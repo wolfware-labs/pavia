@@ -648,7 +648,7 @@ describe("streaming server calls over a connection", () => {
     const TALK: BidiStreamSignature = { method: "chat/talk", params: [], accepts: "u32", yields: "u32", types: {} };
     const handlers = new Handlers().bidiStream(TALK, () => [1]);
     const { connection, ws } = await establishedQuietly(caps, { handlers, limits: { maxCalls: 1n } });
-    const { session } = connection as unknown as { session: { openCalls: number } };
+    const session = connection["session"];
     const data = encodeData({ tuple: [] }, {}, [], "cbor");
     const talk = (stream: number): void =>
       ws.receive({ type: "CALL", method: "chat/talk", shape: 3n, deadline: 100n, data }, stream);

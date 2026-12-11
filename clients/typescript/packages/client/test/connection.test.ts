@@ -683,11 +683,8 @@ describe("the hold while the socket's buffer is full (spec 4.3)", () => {
 describe("the starting credit", () => {
   it("hands the session's starting credit, from HELLO window and max_frame, to the call and callee hosts", async () => {
     const { connection } = await established({ limits: { window: 70_000n, maxFrame: 65_536n } });
-    const hosts = connection as unknown as {
-      readonly calls: { readonly host: { readonly startingCredit: number } };
-      readonly inbound: { readonly host: { readonly startingCredit: number } };
-    };
-    expect([hosts.calls.host.startingCredit, hosts.inbound.host.startingCredit]).toEqual([70_000, 70_000]);
+    const credits = [connection["calls"]["host"].startingCredit, connection["inbound"]["host"].startingCredit];
+    expect(credits).toEqual([70_000, 70_000]);
     connection.close();
   });
 });
