@@ -2330,12 +2330,23 @@ describe("what the driver holds back (spec 4.3)", () => {
         const before = session.openCalls;
         session.forget(id);
         session.forget(1);
+        session.forget(99);
+        session.forget(1);
         expect(session.openCalls).toBe(before - 1);
         session.handleInput({ kind: "message", data: concat([message(RESULT, id), message(item, 1)]) }, 30);
         const frames = drain(session).flatMap((output) =>
           output.kind === "frame" ? [[output.stream, output.frame.type]] : [],
         );
         expect([frames, session.ended]).toEqual([[[id, "RESULT"]], false]);
+      });
+
+      it("forgets nothing once the session has ended: it keeps the count it ended with", () => {
+        const session = serving();
+        session.handleInput({ kind: "transport_closed", code: 1006 }, 20);
+        drain(session);
+        const before = session.openCalls;
+        session.forget(1);
+        expect([session.ended, before, session.openCalls]).toEqual([true, 1, 1]);
       });
     });
 

@@ -545,10 +545,7 @@ const SERVER_STREAM_CALL: Frame = { ...CALL, shape: 1n } as Frame;
 
 test("session/send/discard", async ({ bench }) => {
   const queue = (): ClientSession => {
-    const serving = new ClientSession({ caps: ["server-calls", "streams"] }, 0);
-    serving.handleInput({ kind: "open" }, 0);
-    serving.handleInput({ kind: "message", data: STREAMS_SERVER_CALLS_WELCOME }, 0);
-    while (serving.pollOutput() !== undefined);
+    const serving = established({ caps: ["server-calls", "streams"] }, STREAMS_SERVER_CALLS_WELCOME);
     const calls = Array.from({ length: OPENED }, (_, index) => message(SERVER_STREAM_CALL, 1 + 2 * index));
     serving.handleInput({ kind: "message", data: concat(calls) }, 1);
     while (serving.pollOutput() !== undefined);
@@ -563,7 +560,7 @@ test("session/send/discard", async ({ bench }) => {
   let first: Uint8Array[] = [];
   await bench("session/send/discard", () => {
     first = transmitted(queue(), true);
-  }).run();
+  }).run(RUN);
   const held = queue();
   const sent = transmitted(held, true);
   const bulk = held.queuedBulk;
@@ -576,16 +573,14 @@ test("session/send/discard", async ({ bench }) => {
   if (frames.some(({ frame }) => frame.type !== "ERROR") || bulk || rest.length !== 0) {
     throw new Error(`a frame other than an ERROR left, bulk ${bulk}, ${rest.length} frames left after`);
   }
+  checkOpenCalls(held, 0);
 });
 
 const BIDI_CALL: Frame = { ...CALL, shape: 3n } as Frame;
 
 test("session/receive/forgotten", async ({ bench }) => {
   const forgotten = (): ClientSession => {
-    const serving = new ClientSession({ caps: ["server-calls", "streams"] }, 0);
-    serving.handleInput({ kind: "open" }, 0);
-    serving.handleInput({ kind: "message", data: STREAMS_SERVER_CALLS_WELCOME }, 0);
-    while (serving.pollOutput() !== undefined);
+    const serving = established({ caps: ["server-calls", "streams"] }, STREAMS_SERVER_CALLS_WELCOME);
     const calls = Array.from({ length: OPENED }, (_, index) => message(BIDI_CALL, 1 + 2 * index));
     serving.handleInput({ kind: "message", data: concat(calls) }, 1);
     for (let index = 0; index < OPENED; index++) {
@@ -608,10 +603,11 @@ test("session/receive/forgotten", async ({ bench }) => {
   let delivered = 0;
   await bench("session/receive/forgotten", () => {
     delivered += received(forgotten());
-  }).run();
+  }).run(RUN);
   const checked = forgotten();
   const after = received(checked);
   if (delivered !== 0 || after !== 0 || checked.ended) {
     throw new Error(`${delivered} frames handed on in the run, ${after} after, ended ${checked.ended}`);
   }
+  checkOpenCalls(checked, 0);
 });
