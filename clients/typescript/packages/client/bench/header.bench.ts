@@ -20,6 +20,7 @@ import {
   protocolError,
   residues,
 } from "../test/support.js";
+import { RUN } from "./options.js";
 
 const HELLO_MAP_KEYS = hexToBytes(
   "a4 0e 81 01 10 81 64 63 62 6f 72 12 81 65 63 61 6c 6c 73 18 63 a8 " +
@@ -37,7 +38,7 @@ if (protocolError(() => decodeHeader(REPEATED)).reason !== "duplicate_key") {
 test("header/decode/map_keys", async ({ bench }) => {
   await bench("header/decode/map_keys", () => {
     decodeHeader(HELLO_MAP_KEYS);
-  }).run();
+  }).run(RUN);
 });
 
 const HELLO_THREE_KEYS = "a4 0e 81 01 10 81 64 63 62 6f 72 12 81 65 63 61 6c 6c 73";
@@ -90,6 +91,6 @@ for (const { name, value, length, probe, fromEnd } of HEADER_KEY_SHAPES) {
   test(`header/decode/key_${name}`, async ({ bench }) => {
     await bench(`header/decode/key_${name}`, () => {
       decodeHeader(header);
-    }).run();
+    }).run(RUN);
   });
 }

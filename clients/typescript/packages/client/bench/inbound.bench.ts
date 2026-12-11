@@ -30,6 +30,7 @@ import {
 } from "../src/index.js";
 import { Calls } from "../src/calls.js";
 import { Inbound, inboundOptions } from "../src/inbound.js";
+import { RUN } from "./options.js";
 
 const CONFIRM: CallSignature = { method: "chat/confirm", params: ["string"], returns: "bool", types: {} };
 const DENY: CallSignature = { method: "chat/deny", params: ["string"], returns: "bool", types: {} };
@@ -113,7 +114,7 @@ test("inbound/call/unary", async ({ bench }) => {
     stream += 2;
     inbound.receive(stream, CALL);
     await done;
-  }).run();
+  }).run(RUN);
 });
 
 const LEAVING: Frame = { type: "CALL", method: "chat/leave", shape: 0n, data: ARGS };
@@ -129,7 +130,7 @@ test("inbound/call/unit", async ({ bench }) => {
     stream += 2;
     inbound.receive(stream, LEAVING);
     await done;
-  }).run();
+  }).run(RUN);
 });
 
 const DENIED: Frame = { type: "CALL", method: "chat/deny", shape: 0n, data: ARGS };
@@ -140,7 +141,7 @@ test("inbound/call/error", async ({ bench }) => {
     stream += 2;
     inbound.receive(stream, DENIED);
     await done;
-  }).run();
+  }).run(RUN);
 });
 
 function erred(code: StatusCode): Promise<void> {
@@ -162,7 +163,7 @@ test("inbound/call/cancel", async ({ bench }) => {
     inbound.receive(stream, WAITING);
     inbound.receive(stream, CANCEL);
     await done;
-  }).run();
+  }).run(RUN);
 });
 
 const TIMED: Frame = { ...WAITING, deadline: 10n };
@@ -174,7 +175,7 @@ test("inbound/call/deadline", async ({ bench }) => {
     inbound.receive(stream, TIMED);
     inbound.expire(10);
     await done;
-  }).run();
+  }).run(RUN);
 });
 
 let lateClock = 0;
@@ -202,7 +203,7 @@ test("inbound/call/late", async ({ bench }) => {
     late.receive(stream, LATE);
     lateClock = 10;
     await done;
-  }).run();
+  }).run(RUN);
 });
 
 const MISSING: Frame = { type: "CALL", method: "chat/missing", shape: 0n, data: ARGS };
@@ -213,7 +214,7 @@ test("inbound/call/refused", async ({ bench }) => {
     stream += 2;
     inbound.receive(stream, MISSING);
     await done;
-  }).run();
+  }).run(RUN);
 });
 
 const RELAYED: Frame = { type: "CALL", method: "chat/relay", shape: 0n, data: ARGS };
@@ -224,7 +225,7 @@ test("inbound/call/relayed", async ({ bench }) => {
     stream += 2;
     inbound.receive(stream, RELAYED);
     await done;
-  }).run();
+  }).run(RUN);
 });
 
 test("inbound/notify/lane", async ({ bench }) => {
@@ -232,7 +233,7 @@ test("inbound/notify/lane", async ({ bench }) => {
     const done = new Promise<void>((resolve) => (noticed = resolve));
     inbound.notify(NOTIFY);
     await done;
-  }).run();
+  }).run(RUN);
 });
 
 const META: Notify = { ...NOTIFY, meta: new Map(Array.from({ length: 64 }, (_, i) => [`key-${i}`, "value"])) };
@@ -242,7 +243,7 @@ test("inbound/notify/meta", async ({ bench }) => {
     const done = new Promise<void>((resolve) => (noticed = resolve));
     inbound.notify(META);
     await done;
-  }).run();
+  }).run(RUN);
 });
 
 const UNKNOWN: Notify = { ...NOTIFY, method: "chat/missing" };
@@ -250,7 +251,7 @@ const UNKNOWN: Notify = { ...NOTIFY, method: "chat/missing" };
 test("inbound/notify/unknown", async ({ bench }) => {
   await bench("inbound/notify/unknown", () => {
     inbound.notify(UNKNOWN);
-  }).run();
+  }).run(RUN);
 });
 
 const FAILING: Notify = { ...NOTIFY, method: "chat/fail" };
@@ -261,7 +262,7 @@ test("inbound/notify/failed", async ({ bench }) => {
     inbound.notify(FAILING);
     inbound.notify(NOTIFY);
     await done;
-  }).run();
+  }).run(RUN);
 });
 
 const BURST = 10_000;
@@ -285,5 +286,5 @@ test("inbound/notify/burst", async ({ bench }) => {
     const done = new Promise<void>((resolve) => (noticed = () => --left === 0 && resolve()));
     for (let i = 0; i < BURST; i++) queued.notify(NOTIFY);
     await done;
-  }).run();
+  }).run(RUN);
 });
