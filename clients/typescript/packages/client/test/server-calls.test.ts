@@ -648,8 +648,7 @@ describe("streaming server calls over a connection", () => {
     const TALK: BidiStreamSignature = { method: "chat/talk", params: [], accepts: "u32", yields: "u32", types: {} };
     const handlers = new Handlers().bidiStream(TALK, () => [1]);
     const { connection, ws } = await establishedQuietly(caps, { handlers, limits: { maxCalls: 1n } });
-    const { session } = connection as unknown as { session: { openCalls: Map<number, unknown> } };
-    const openCalls = () => session.openCalls;
+    const { session } = connection as unknown as { session: { openCalls: number } };
     const data = encodeData({ tuple: [] }, {}, [], "cbor");
     const talk = (stream: number): void =>
       ws.receive({ type: "CALL", method: "chat/talk", shape: 3n, deadline: 100n, data }, stream);
@@ -658,7 +657,7 @@ describe("streaming server calls over a connection", () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(written(ws).filter((line) => line.startsWith(`${stream} `))).toEqual([`${stream} ITEM`, `${stream} END`]);
       await vi.advanceTimersByTimeAsync(100);
-      expect(openCalls().size).toBe(0);
+      expect(session.openCalls).toBe(0);
     }
     ws.receive({ type: "ITEM", data: encodeData("u32", {}, 9, "cbor") }, 1);
     ws.receive({ type: "END" }, 3);

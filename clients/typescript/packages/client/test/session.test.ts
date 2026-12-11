@@ -2327,8 +2327,10 @@ describe("what the driver holds back (spec 4.3)", () => {
         const session = serving();
         const own = opened(session);
         const id = own.id as number;
+        const before = session.openCalls;
         session.forget(id);
         session.forget(1);
+        expect(session.openCalls).toBe(before - 1);
         session.handleInput({ kind: "message", data: concat([message(RESULT, id), message(item, 1)]) }, 30);
         const frames = drain(session).flatMap((output) =>
           output.kind === "frame" ? [[output.stream, output.frame.type]] : [],

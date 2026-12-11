@@ -1017,7 +1017,7 @@ export class ClientSession {
    * An even `stream`, one of the client's own calls, is left as it is.
    */
   forget(stream: number): void {
-    if (stream % 2 === 1) this.openCalls.delete(stream);
+    if (stream % 2 === 1) this.calls.delete(stream);
   }
 
   /**
