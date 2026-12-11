@@ -468,6 +468,23 @@ describe("the client runner", () => {
     await expect(runClientScript(script(steps))).rejects.toThrow("an ITEM send is concrete");
   });
 
+  it("holds each stopped client-stream handler until the caller's END of its own call", async () => {
+    const base = byId("client-server-client-stream-stops-reading");
+    const [hello, welcomed] = base["steps"] as Json[];
+    const opened = (stream: number) => ({
+      expect: { stream, type: 16, header: '{2: "chat/upload", 5: 2}', data: "[]" },
+    });
+    const item = (stream: number) => ({ expect: { stream, type: 17, header: null, data: "1" } });
+    const credit = (stream: number) => ({ send: { stream, type: 22, header: "{25: 1}", data: null } });
+    const end = (stream: number) => ({ expect: { stream, type: 18, header: null, data: null } });
+    const result = (stream: number) => ({ send: { stream, type: 19, header: null, data: "5" } });
+    const quiet = { expect_nothing_within: { ms: 100 } };
+    const steps = [hello, welcomed, opened(1), item(1), credit(1), opened(3), item(3), credit(3)];
+    steps.push(end(3), result(3), quiet, end(1), result(1), quiet);
+    const run = await runClientScript({ ...script(steps as Json[]), handlers: base["handlers"] });
+    expect(run).toBeDefined();
+  });
+
   it("yields an ITEM send's data once for each of its repeats", async () => {
     const hello = { send: { stream: 0, type: 1, header: '{18: ["calls", "streams"], ...}', data: null } };
     const upload = { send: { stream: 2, type: 16, header: '{2: "peer/upload", 5: 2}', data: "[]" } };

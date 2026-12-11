@@ -6,10 +6,12 @@ import {
   type ClientStreamSignature,
   CloseCode,
   ConnectError,
+  type ConnectOptions,
   connect,
   type Ending,
   encodeData,
   type Frame,
+  Handlers,
   type NotifySignature,
   type ServerStreamSignature,
   StatusCode,
@@ -124,6 +126,37 @@ describe("connect", () => {
       vi.advanceTimersByTime(0);
       expect([seen.mock.calls.length, warn.mock.calls.length]).toEqual([0, 0]);
     }
+  });
+});
+
+describe("the capabilities HELLO requests for client methods", () => {
+  const ECHO: CallSignature = { method: "chat/echo", params: [], returns: "unit", types: {} };
+  const FEED: ServerStreamSignature = { method: "chat/feed", params: [], yields: "u32", types: {} };
+
+  function handlersOf(kind: "call" | "serverStream"): Handlers {
+    const handlers = new Handlers();
+    return kind === "call" ? handlers.call(ECHO, () => undefined) : handlers.serverStream(FEED, () => []);
+  }
+
+  async function requested(extra: Partial<ConnectOptions>): Promise<readonly string[] | undefined> {
+    const { ws } = await established(extra);
+    return (ws.sent[0] as Extract<Frame, { type: "HELLO" }>).caps;
+  }
+
+  it("asks for server-calls with any handler, and for streams only with a streaming one", async () => {
+    expect(await requested({ handlers: handlersOf("call") })).toEqual(["server-calls"]);
+    expect(await requested({ handlers: handlersOf("serverStream") })).toEqual(["server-calls", "streams"]);
+  });
+
+  it("asks for each once when the application already listed it", async () => {
+    const caps = ["streams", "calls", "server-calls"];
+    expect(await requested({ handlers: handlersOf("serverStream"), caps })).toEqual(caps);
+    expect(await requested({ handlers: handlersOf("call"), caps: ["streams"] })).toEqual(["streams", "server-calls"]);
+  });
+
+  it("asks for neither without handlers", async () => {
+    expect(await requested({})).toBeUndefined();
+    expect(await requested({ handlers: new Handlers() })).toBeUndefined();
   });
 });
 
@@ -644,5 +677,17 @@ describe("the hold while the socket's buffer is full (spec 4.3)", () => {
     const held = reads;
     await vi.advanceTimersByTimeAsync(160);
     expect(reads - held).toBeGreaterThanOrEqual(10);
+  });
+});
+
+describe("the starting credit", () => {
+  it("hands the session's starting credit, from HELLO window and max_frame, to the call and callee hosts", async () => {
+    const { connection } = await established({ limits: { window: 70_000n, maxFrame: 65_536n } });
+    const hosts = connection as unknown as {
+      readonly calls: { readonly host: { readonly startingCredit: number } };
+      readonly inbound: { readonly host: { readonly startingCredit: number } };
+    };
+    expect([hosts.calls.host.startingCredit, hosts.inbound.host.startingCredit]).toEqual([70_000, 70_000]);
+    connection.close();
   });
 });

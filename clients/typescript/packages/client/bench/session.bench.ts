@@ -61,7 +61,12 @@
  * streams, and polls with `backpressure`, so only the CANCELs (class 2) come out; it checks after the
  * run that each stream's CANCEL left, that the other 3000 frames wait (`queuedBulk`) and that a
  * poll without `backpressure` then hands out all of them.
- *
+ * `session/send/discard` reads a server-stream CALL on each of 1000 streams, queues an ITEM on each,
+ * discards the stream's waiting frames with `ClientSession.discard` and queues the ERROR a callee
+ * answers with, then polls with `backpressure`: it checks after the run that each stream's ERROR
+ * left alone, that the 1000 ITEMs no longer count as waiting (`queuedBulk`) and that polling
+ * without `backpressure` then sends nothing.
+ * *
  * They run from source under Vite's module runner, so the timings include its export getters (see
  * `data.bench.ts`). Use them to compare one branch with another on the same machine.
  */
@@ -71,6 +76,9 @@ import { concat, framesOnStreams, message, welcome } from "../test/support.js";
 
 const WELCOME = message(welcome({ hb: 600_000n, idle: 6_000_000n }));
 const SERVER_CALLS_WELCOME = message(welcome({ caps: ["server-calls"], hb: 600_000n, idle: 6_000_000n }));
+const STREAMS_SERVER_CALLS_WELCOME = message(
+  welcome({ caps: ["server-calls", "streams"], hb: 600_000n, idle: 6_000_000n }),
+);
 
 function established(): ClientSession {
   const session = new ClientSession({}, 0);
@@ -477,4 +485,80 @@ test("session/poll/backpressure", async ({ bench }) => {
     throw new Error(`${urgent.length} frames under backpressure, ${cancels.length} CANCELs, waiting ${waiting}`);
   }
   if (rest.length !== 3 * OPENED) throw new Error(`${rest.length} frames waited, not ${3 * OPENED}`);
+});
+
+const ERROR: Frame = { type: "ERROR", code: 1n, msg: "cancelled", data: new Uint8Array(0) };
+const SERVER_STREAM_CALL: Frame = { ...CALL, shape: 1n } as Frame;
+
+test("session/send/discard", async ({ bench }) => {
+  const queue = (): ClientSession => {
+    const serving = new ClientSession({ caps: ["server-calls", "streams"] }, 0);
+    serving.handleInput({ kind: "open" }, 0);
+    serving.handleInput({ kind: "message", data: STREAMS_SERVER_CALLS_WELCOME }, 0);
+    while (serving.pollOutput() !== undefined);
+    const calls = Array.from({ length: OPENED }, (_, index) => message(SERVER_STREAM_CALL, 1 + 2 * index));
+    serving.handleInput({ kind: "message", data: concat(calls) }, 1);
+    while (serving.pollOutput() !== undefined);
+    for (let index = 0; index < OPENED; index++) {
+      const stream = 1 + 2 * index;
+      serving.send(stream, ITEM, 1);
+      serving.discard(stream);
+      serving.send(stream, ERROR, 1);
+    }
+    return serving;
+  };
+  let first: Uint8Array[] = [];
+  await bench("session/send/discard", () => {
+    first = transmitted(queue(), true);
+  }).run();
+  const held = queue();
+  const sent = transmitted(held, true);
+  const bulk = held.queuedBulk;
+  const rest = transmitted(held);
+  const frames = sent.flatMap((data) => framesOnStreams(data));
+  const left = new Set(frames.map(({ stream }) => stream));
+  if (first.length !== OPENED || frames.length !== OPENED || left.size !== OPENED) {
+    throw new Error(`${first.length} frames, ${frames.length} polled, ${left.size} streams, not ${OPENED}`);
+  }
+  if (frames.some(({ frame }) => frame.type !== "ERROR") || bulk || rest.length !== 0) {
+    throw new Error(`a frame other than an ERROR left, bulk ${bulk}, ${rest.length} frames left after`);
+  }
+});
+
+const BIDI_CALL: Frame = { ...CALL, shape: 3n } as Frame;
+
+test("session/receive/forgotten", async ({ bench }) => {
+  const forgotten = (): ClientSession => {
+    const serving = new ClientSession({ caps: ["server-calls", "streams"] }, 0);
+    serving.handleInput({ kind: "open" }, 0);
+    serving.handleInput({ kind: "message", data: STREAMS_SERVER_CALLS_WELCOME }, 0);
+    while (serving.pollOutput() !== undefined);
+    const calls = Array.from({ length: OPENED }, (_, index) => message(BIDI_CALL, 1 + 2 * index));
+    serving.handleInput({ kind: "message", data: concat(calls) }, 1);
+    for (let index = 0; index < OPENED; index++) {
+      const stream = 1 + 2 * index;
+      serving.send(stream, { type: "END" }, 1);
+      serving.forget(stream);
+    }
+    while (serving.pollOutput() !== undefined);
+    return serving;
+  };
+  const late = concat(Array.from({ length: OPENED }, (_, index) => message(ITEM, 1 + 2 * index)));
+  const received = (serving: ClientSession): number => {
+    serving.handleInput({ kind: "message", data: late }, 2);
+    let frames = 0;
+    for (let output = serving.pollOutput(); output !== undefined; output = serving.pollOutput()) {
+      if (output.kind === "frame" || output.kind === "ended") frames++;
+    }
+    return frames;
+  };
+  let delivered = 0;
+  await bench("session/receive/forgotten", () => {
+    delivered += received(forgotten());
+  }).run();
+  const checked = forgotten();
+  const after = received(checked);
+  if (delivered !== 0 || after !== 0 || checked.ended) {
+    throw new Error(`${delivered} frames handed on in the run, ${after} after, ended ${checked.ended}`);
+  }
 });

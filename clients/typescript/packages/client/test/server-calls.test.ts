@@ -9,6 +9,8 @@ import {
   encodeData,
   type Frame,
   Handlers,
+  type BidiStreamSignature,
+  type ServerStreamSignature,
   StatusCode,
   StatusError,
   type Welcome,
@@ -578,5 +580,102 @@ describe("errors a server-call handler lets through", () => {
   it("disclose only the received message, with no metadata or detail, under discloseInternalErrors", async () => {
     const { answer } = await relay((connection) => connection.call(LOOKUP, []), { discloseInternalErrors: true });
     expect(answer).toEqual([{ type: "ERROR", code: BigInt(StatusCode.INTERNAL), msg: SECRET, data: new Uint8Array() }]);
+  });
+});
+
+describe("streaming server calls over a connection", () => {
+  const FEED: ServerStreamSignature = { method: "chat/feed", params: [], yields: "u32", types: {} };
+  const HIGH_WATER = 1_048_576;
+  const caps = { caps: ["server-calls", "streams"] };
+
+  function feedCall(): Frame {
+    return { type: "CALL", method: "chat/feed", shape: 1n, data: encodeData({ tuple: [] }, {}, [], "cbor") };
+  }
+
+  function written(ws: FakeSocket): string[] {
+    return ws.sentOn.filter(({ stream }) => stream !== 0).map(({ stream, frame }) => `${stream} ${frame.type}`);
+  }
+
+  it("sends every item of a server-stream handler, each pulled once the one before it has left, then END", async () => {
+    const handlers = new Handlers().serverStream(FEED, () => [1, 2, 3]);
+    const { ws } = await establishedQuietly(caps, { handlers });
+    ws.receive(feedCall(), 1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(written(ws)).toEqual(["1 ITEM", "1 ITEM", "1 ITEM", "1 END"]);
+  });
+
+  it("holds the ITEM while the socket's buffer is full, and answers a CANCEL ahead of it", async () => {
+    const handlers = new Handlers().serverStream(FEED, () => [1, 2, 3]);
+    const { ws } = await establishedQuietly(caps, { handlers });
+    ws.bufferedAmount = HIGH_WATER;
+    ws.receive(feedCall(), 1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(written(ws)).toEqual([]);
+    ws.receive({ type: "CANCEL" }, 1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(written(ws)).toEqual(["1 ERROR"]);
+    ws.bufferedAmount = 0;
+    await vi.advanceTimersByTimeAsync(64);
+    expect(written(ws)).toEqual(["1 ERROR"]);
+  });
+
+  it("drops the held ITEM at a CANCEL, before the handler's return() settles", async () => {
+    let finish: () => void = () => {};
+    const returned = new Promise<IteratorResult<unknown>>((resolve) => {
+      finish = () => resolve({ done: true, value: undefined });
+    });
+    const handlers = new Handlers().serverStream(FEED, () => ({
+      [Symbol.asyncIterator]: () => ({
+        next: async (): Promise<IteratorResult<unknown>> => ({ done: false, value: 1 }),
+        return: () => returned,
+      }),
+    }));
+    const { ws } = await establishedQuietly(caps, { handlers });
+    ws.bufferedAmount = HIGH_WATER;
+    ws.receive(feedCall(), 1);
+    await vi.advanceTimersByTimeAsync(0);
+    ws.receive({ type: "CANCEL" }, 1);
+    await vi.advanceTimersByTimeAsync(0);
+    ws.bufferedAmount = 0;
+    await vi.advanceTimersByTimeAsync(64);
+    expect(written(ws)).toEqual([]);
+    finish();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(written(ws)).toEqual(["1 ERROR"]);
+  });
+
+  it("forgets a bidi call in the session when its deadline passes after its END, bounding open calls", async () => {
+    const TALK: BidiStreamSignature = { method: "chat/talk", params: [], accepts: "u32", yields: "u32", types: {} };
+    const handlers = new Handlers().bidiStream(TALK, () => [1]);
+    const { connection, ws } = await establishedQuietly(caps, { handlers, limits: { maxCalls: 1n } });
+    const { session } = connection as unknown as { session: { openCalls: Map<number, unknown> } };
+    const openCalls = () => session.openCalls;
+    const data = encodeData({ tuple: [] }, {}, [], "cbor");
+    const talk = (stream: number): void =>
+      ws.receive({ type: "CALL", method: "chat/talk", shape: 3n, deadline: 100n, data }, stream);
+    for (const stream of [1, 3, 5]) {
+      talk(stream);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(written(ws).filter((line) => line.startsWith(`${stream} `))).toEqual([`${stream} ITEM`, `${stream} END`]);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(openCalls().size).toBe(0);
+    }
+    ws.receive({ type: "ITEM", data: encodeData("u32", {}, 9, "cbor") }, 1);
+    ws.receive({ type: "END" }, 3);
+    ws.receive({ type: "CANCEL" }, 5);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(connection.closedWith).toBeUndefined();
+    expect(written(ws)).toEqual(["1 ITEM", "1 END", "3 ITEM", "3 END", "5 ITEM", "5 END"]);
+  });
+
+  it("goes on with the next item once the held ITEM leaves", async () => {
+    const handlers = new Handlers().serverStream(FEED, () => [1, 2]);
+    const { ws } = await establishedQuietly(caps, { handlers });
+    ws.bufferedAmount = HIGH_WATER;
+    ws.receive(feedCall(), 1);
+    await vi.advanceTimersByTimeAsync(0);
+    ws.bufferedAmount = 0;
+    await vi.advanceTimersByTimeAsync(64);
+    expect(written(ws)).toEqual(["1 ITEM", "1 ITEM", "1 END"]);
   });
 });

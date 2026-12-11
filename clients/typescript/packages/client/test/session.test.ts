@@ -1579,6 +1579,14 @@ describe("receive window (spec 6.4)", () => {
     return { session, stream: opened(session, opening) };
   }
 
+  it.each([
+    ["the defaults", undefined, 1_048_575],
+    ["a window above max_frame", { window: 200_000n, maxFrame: 65_536n }, 200_000],
+    ["a max_frame above the window", { window: 65_536n, maxFrame: 300_000n }, 299_999],
+  ])("tells the starting credit of a stream toward the client for %s", (_, limits, credit) => {
+    expect(new ClientSession({ limits }, 0).startingCredit).toBe(credit);
+  });
+
   it("starts at max(window, max_frame - 1), so a first ITEM above window is taken", () => {
     const { session } = streaming();
     expect(kinds(receive(session, [item(102_400), item(28_671)]))).toEqual(["frame", "frame"]);
@@ -2222,6 +2230,64 @@ describe("what the driver holds back (spec 4.3)", () => {
       expect(session.withdraw(withdrawn)).toBe(true);
       expect(kinds(drainHeld(session))).toEqual(["transmit CANCEL", "frame"]);
       expect(session.queuedBulk).toBe(false);
+    });
+
+    describe("discard on a server call stream", () => {
+      const SERVER_STREAM = { ...CALL, shape: 1n } as Frame;
+
+      function serving(): ClientSession {
+        const session = streaming();
+        session.handleInput({ kind: "message", data: message(SERVER_STREAM, 1) }, 10);
+        drain(session);
+        return session;
+      }
+
+      it("drops the waiting ITEM, so the ERROR after it leaves alone", () => {
+        const session = serving();
+        session.send(1, item, 20);
+        expect(session.queuedBulk).toBe(true);
+        session.discard(1);
+        expect(session.queuedBulk).toBe(false);
+        session.send(1, ERROR, 20);
+        expect(typesOnStreams(drain(session))).toEqual([[1, "ERROR"]]);
+      });
+
+      it("lets the ERROR leave under backpressure while the ITEM is still queued", () => {
+        const session = serving();
+        session.send(1, item, 20);
+        session.discard(1);
+        session.send(1, ERROR, 20);
+        expect(typesOnStreams(drainHeld(session))).toEqual([[1, "ERROR"]]);
+        expect(session.queuedBulk).toBe(false);
+        expect(drain(session)).toEqual([]);
+      });
+
+      it("sends frames queued after a discard in order, and counts them as bulk", () => {
+        const session = serving();
+        session.send(1, item, 20);
+        session.discard(1);
+        session.send(1, item, 20);
+        expect(session.queuedBulk).toBe(true);
+        session.send(1, END, 20);
+        expect(typesOnStreams(drain(session))).toEqual([
+          [1, "ITEM"],
+          [1, "END"],
+        ]);
+        expect(session.queuedBulk).toBe(false);
+      });
+
+      it("forgets only a server call: the client's own call stays open", () => {
+        const session = serving();
+        const own = opened(session);
+        const id = own.id as number;
+        session.forget(id);
+        session.forget(1);
+        session.handleInput({ kind: "message", data: concat([message(RESULT, id), message(item, 1)]) }, 30);
+        const frames = drain(session).flatMap((output) =>
+          output.kind === "frame" ? [[output.stream, output.frame.type]] : [],
+        );
+        expect([frames, session.ended]).toEqual([[[id, "RESULT"]], false]);
+      });
     });
 
     it("reports no bulk while only the first and second classes wait", () => {

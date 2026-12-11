@@ -1,8 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { type CallSignature, Handlers, type NotifySignature } from "../src/index.js";
-import { findMethod } from "../src/handlers.js";
+import {
+  type BidiStreamSignature,
+  type CallSignature,
+  type ClientStreamSignature,
+  Handlers,
+  type NotifySignature,
+  type ServerStreamSignature,
+} from "../src/index.js";
+import { findMethod, isStreamingMethod } from "../src/handlers.js";
 
 const CONFIRM: CallSignature = { method: "chat/confirm", params: ["string"], returns: "bool", types: {} };
+const FEED: ServerStreamSignature = { method: "chat/feed", params: ["string"], yields: "u32", types: {} };
+const UPLOAD: ClientStreamSignature = { method: "chat/upload", params: [], accepts: "u32", returns: "u32", types: {} };
+const TALK: BidiStreamSignature = { method: "chat/talk", params: [], accepts: "u32", yields: "u32", types: {} };
 const NOTICE: NotifySignature = { method: "chat/system_notice", params: ["string"], types: {} };
 
 describe("Handlers", () => {
@@ -16,10 +26,43 @@ describe("Handlers", () => {
     expect(findMethod(methods, "chat/system_notice")).toEqual({ kind: "notify", signature: NOTICE, run: notice });
   });
 
+  it("registers a server-stream handler by its own kind, and says which kinds stream", () => {
+    const feed = () => [1];
+    const handlers = new Handlers().call(CONFIRM, () => true).notify(NOTICE, () => {}).serverStream(FEED, feed);
+    const methods = handlers.methods();
+    expect(findMethod(methods, "chat/feed")).toEqual({ kind: "serverStream", signature: FEED, run: feed });
+    const streaming = [...methods.values()].map((method) => [method.kind, isStreamingMethod(method)]);
+    expect(streaming).toEqual([
+      ["call", false],
+      ["notify", false],
+      ["serverStream", true],
+    ]);
+  });
+
+  it("registers a client-stream handler by its own kind", () => {
+    const upload = () => 1;
+    const methods = new Handlers().clientStream(UPLOAD, upload).methods();
+    expect(findMethod(methods, "chat/upload")).toEqual({ kind: "clientStream", signature: UPLOAD, run: upload });
+    expect(isStreamingMethod(findMethod(methods, "chat/upload") as never)).toBe(true);
+    expect(() => new Handlers().clientStream({ ...UPLOAD, method: "chat" }, upload)).toThrow(RangeError);
+    expect(() => new Handlers().serverStream(FEED, () => []).clientStream({ ...UPLOAD, method: "chat/feed" }, upload)).toThrow(
+      "already has a handler",
+    );
+  });
+
+  it("registers a bidirectional handler by its own kind", () => {
+    const talk = () => [1];
+    const methods = new Handlers().bidiStream(TALK, talk).methods();
+    expect(findMethod(methods, "chat/talk")).toEqual({ kind: "bidiStream", signature: TALK, run: talk });
+    expect(() => new Handlers().bidiStream({ ...TALK, method: "chat" }, talk)).toThrow(RangeError);
+    expect(() => new Handlers().bidiStream(TALK, talk).bidiStream(TALK, talk)).toThrow("already has a handler");
+  });
+
   it("refuses a second handler for the same path, whatever its kind", () => {
     const handlers = new Handlers().call(CONFIRM, () => true);
     expect(() => handlers.call(CONFIRM, () => false)).toThrow("chat/confirm already has a handler");
     expect(() => handlers.notify({ ...NOTICE, method: "chat/confirm" }, () => {})).toThrow("already has a handler");
+    expect(() => handlers.serverStream({ ...FEED, method: "chat/confirm" }, () => [])).toThrow("already has a handler");
     expect(handlers.size).toBe(1);
   });
 
@@ -28,6 +71,7 @@ describe("Handlers", () => {
     for (const method of ["chat", "chat/", "/confirm", "chat/con-firm", "a/b/c", "1chat/confirm", `chat/${long}`]) {
       expect(() => new Handlers().call({ ...CONFIRM, method }, () => true), method).toThrow(RangeError);
       expect(() => new Handlers().notify({ ...NOTICE, method }, () => {}), method).toThrow(RangeError);
+      expect(() => new Handlers().serverStream({ ...FEED, method }, () => []), method).toThrow(RangeError);
     }
   });
 

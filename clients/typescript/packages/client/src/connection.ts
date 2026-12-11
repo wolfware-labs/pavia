@@ -10,11 +10,12 @@ import {
   type NotifySignature,
   type ServerStreamSignature,
 } from "./calls.js";
-import { withServerCalls } from "./caps.js";
+import { withCapability } from "./caps.js";
 import { type Codec, type DataLimits, DEFAULT_DATA_LIMITS } from "./data.js";
 import { CloseCode } from "./errors.js";
 import { Fifo } from "./fifo.js";
 import type { Frame, Notify, Welcome } from "./frames.js";
+import { type ClientMethod, isStreamingMethod } from "./handlers.js";
 import { type ClientMethodOptions, Inbound, type InboundOptions, inboundOptions } from "./inbound.js";
 import { isArrayBuffer } from "./realm.js";
 import {
@@ -94,6 +95,17 @@ export class ConnectError extends Error {
   }
 }
 
+/** The capabilities HELLO requests: `caps`, plus `server-calls` with any handler and `streams` with a streaming one. */
+function requestedCaps(
+  caps: readonly string[] | undefined,
+  methods: ReadonlyMap<string, ClientMethod>,
+): readonly string[] | undefined {
+  if (methods.size === 0) return caps;
+  const answering = withCapability(caps, "server-calls");
+  const streaming = [...methods.values()].some(isStreamingMethod);
+  return streaming ? withCapability(answering, "streams") : answering;
+}
+
 /**
  * Opens a session over WebSocket (spec 4.3, 7): requests the `pavia.1` subprotocol, sends HELLO
  * and resolves once WELCOME arrives. It rejects with {@link ConnectError} on REJECT, on CLOSE or a
@@ -109,7 +121,7 @@ export class ConnectError extends Error {
 export function connect(url: string | URL, options: ConnectOptions = {}): Promise<Connection> {
   const now = options.now ?? (() => performance.now());
   const inbound = inboundOptions(options, options.limits);
-  const caps = inbound.methods.size === 0 ? options.caps : withServerCalls(options.caps);
+  const caps = requestedCaps(options.caps, inbound.methods);
   const session = new ClientSession({ ...options, caps }, now());
   const WebSocket = options.WebSocket ?? (globalThis as { WebSocket?: WebSocketConstructor }).WebSocket;
   if (WebSocket === undefined) throw new TypeError("no WebSocket implementation; pass options.WebSocket");
@@ -174,6 +186,7 @@ export class Connection extends EventTarget {
         return welcome().codec as Codec;
       },
       dataLimits,
+      startingCredit: session.startingCredit,
       get maxCalls() {
         return welcome().limits.maxCalls;
       },
@@ -200,10 +213,14 @@ export class Connection extends EventTarget {
           return welcome().codec as Codec;
         },
         dataLimits,
+        startingCredit: session.startingCredit,
         get ended() {
           return session.ended;
         },
         send: (stream, frame) => this.send(stream, frame),
+        sendWindow: (stream) => session.sendWindow(stream),
+        discard: (stream) => session.discard(stream),
+        forget: (stream) => session.forget(stream),
         defer: (task) => this.defer(task),
         now,
         warn,
@@ -400,7 +417,10 @@ export class Connection extends EventTarget {
         case "transmit":
           if (output.opens !== undefined) this.calls.opened(output.opens);
           this.socket.send(output.data);
-          if (output.carries !== undefined) this.calls.left(output.carries);
+          if (output.carries !== undefined) {
+            if (output.carries % 2 === 0) this.calls.left(output.carries);
+            else this.inbound.left(output.carries);
+          }
           break;
         case "close_transport":
           this.socket.close(output.code, output.reason);

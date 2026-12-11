@@ -12,15 +12,36 @@ import {
   StatusCode,
   StatusError,
 } from "../src/index.js";
+import { isRuntimeFailure } from "../src/errors.js";
 import { type InflowHost, Inflow, ItemQueue, Outflow, type OutflowHost, iteratorOf } from "../src/streams.js";
+
+const CREDIT = 1_048_575;
 
 function bytesOf(...values: number[]): Uint8Array {
   return new Uint8Array(values);
 }
 
 describe("ItemQueue", () => {
+  it("allocates at most twice the credit, filled with one-byte items and refilled as they are taken", () => {
+    const credit = 65_535;
+    const queue = new ItemQueue(credit);
+    let peak = 0;
+    const one = bytesOf(1);
+    for (let n = 0; n < credit; n++) queue.push(one);
+    peak = Math.max(peak, queue.reserved);
+    for (let round = 0; round < 4 * credit; round++) {
+      queue.shift();
+      if (round % 1000 === 999) for (let n = 0; n < 500; n++) queue.shift();
+      queue.push(one);
+      if (round % 1000 === 999) for (let n = 0; n < 500; n++) queue.push(one);
+      peak = Math.max(peak, queue.reserved);
+    }
+    expect(queue.length).toBe(credit);
+    expect(peak).toBeLessThanOrEqual(2 * credit + 1);
+  });
+
   it("gives the items back in order, each with its own length", () => {
-    const queue = new ItemQueue();
+    const queue = new ItemQueue(CREDIT);
     queue.push(bytesOf(1));
     queue.push(bytesOf(2, 3));
     queue.push(bytesOf(4, 5, 6));
@@ -33,7 +54,7 @@ describe("ItemQueue", () => {
   });
 
   it("keeps every byte while it grows and reuses its space, whatever the mix of pushes and shifts", () => {
-    const queue = new ItemQueue();
+    const queue = new ItemQueue(CREDIT);
     const expected: number[][] = [];
     let next = 0;
     for (let round = 0; round < 2000; round++) {
@@ -51,8 +72,39 @@ describe("ItemQueue", () => {
     expect(queue.shift()).toBeUndefined();
   });
 
+  it("gives back items and length prefixes that wrap round the end of its ring, within twice the credit", () => {
+    const credit = 200;
+    const queue = new ItemQueue(credit);
+    const waiting: number[][] = [];
+    let next = 0;
+    for (let round = 0; round < 3000; round++) {
+      const item = Array.from({ length: ((round * 37) % 150) + 1 }, () => next++ & 0xff);
+      queue.push(new Uint8Array(item));
+      waiting.push(item);
+      while (waiting.length > 1 && waiting.reduce((sum, entry) => sum + entry.length, 0) > credit) {
+        expect([...(queue.shift() ?? [])]).toEqual(waiting.shift());
+      }
+      expect(queue.reserved).toBeLessThanOrEqual(2 * credit);
+    }
+    expect(queue.bytes).toBe(waiting.reduce((sum, entry) => sum + entry.length, 0));
+  });
+
+  it("reads a two-byte length prefix split across the end of its ring", () => {
+    const queue = new ItemQueue(200);
+    const filler = new Uint8Array(251).fill(7);
+    const item = Uint8Array.from({ length: 130 }, (_, n) => n);
+    queue.push(filler);
+    queue.push(bytesOf(9));
+    expect([...(queue.shift() ?? [])]).toEqual([...filler]);
+    queue.push(item);
+    expect(queue.reserved).toBe(256);
+    expect([...(queue.shift() ?? [])]).toEqual([9]);
+    expect([...(queue.shift() ?? [])]).toEqual([...item]);
+    expect(queue.length).toBe(0);
+  });
+
   it("copies what it is given, so a later change to the source does not reach the item", () => {
-    const queue = new ItemQueue();
+    const queue = new ItemQueue(CREDIT);
     const source = bytesOf(7, 8, 9);
     queue.push(source.subarray(1));
     source.fill(0);
@@ -60,13 +112,32 @@ describe("ItemQueue", () => {
   });
 
   it("drops every waiting item on clear and takes new ones after", () => {
-    const queue = new ItemQueue();
+    const queue = new ItemQueue(CREDIT);
     queue.push(bytesOf(1));
     queue.push(bytesOf(2));
     queue.clear();
     expect([queue.length, queue.shift()]).toEqual([0, undefined]);
     queue.push(bytesOf(3));
     expect([...(queue.shift() ?? [])]).toEqual([3]);
+  });
+
+  it("counts the bytes of the items that wait, through pushes, shifts and clear", () => {
+    const queue = new ItemQueue(CREDIT);
+    expect(queue.bytes).toBe(0);
+    queue.push(bytesOf(1));
+    queue.push(bytesOf(2, 3));
+    queue.push(bytesOf(4, 5, 6));
+    expect(queue.bytes).toBe(6);
+    queue.shift();
+    expect(queue.bytes).toBe(5);
+    queue.push(new Uint8Array(1000));
+    expect(queue.bytes).toBe(1005);
+    queue.clear();
+    expect(queue.bytes).toBe(0);
+    queue.push(bytesOf(7));
+    expect(queue.bytes).toBe(1);
+    queue.shift();
+    expect(queue.bytes).toBe(0);
   });
 });
 
@@ -78,13 +149,15 @@ interface TestHost extends InflowHost {
   stops: number;
 }
 
-function host(codec: Codec = "cbor"): TestHost {
+function host(codec: Codec = "cbor", drains = false): TestHost {
   const grants: number[] = [];
   const refused: DataError[] = [];
   const handed: Meta[] = [];
   const test: TestHost = {
     codec,
+    drains,
     dataLimits: DEFAULT_DATA_LIMITS,
+    credit: 1_048_575,
     grants,
     refused,
     handed,
@@ -108,6 +181,16 @@ function host(codec: Codec = "cbor"): TestHost {
 function data(type: ContractType, value: unknown): Uint8Array {
   return encodeData(type, {}, value, "cbor");
 }
+
+describe("Inflow's queue", () => {
+  it("is sized from the host's credit: that many one-byte ITEMs left unread take at most twice it", () => {
+    const credit = 65_535;
+    const flow = new Inflow({ ...host(), credit }, "u32", {});
+    const one = bytesOf(1);
+    for (let n = 0; n < credit; n++) flow.item(one);
+    expect(flow.reserved).toBeLessThanOrEqual(2 * credit);
+  });
+});
 
 function inflow(type: ContractType = "u32", flowHost: TestHost = host()): { flow: Inflow; host: TestHost } {
   return { flow: new Inflow(flowHost, type, {}), host: flowHost };
@@ -325,6 +408,96 @@ describe("Inflow", () => {
     const { flow } = inflow("u32", host("json"));
     flow.item(new TextEncoder().encode("12"));
     await expect(flow.next()).resolves.toEqual({ done: false, value: 12 });
+  });
+
+  it("is its own async iterator, so the same object serves as the items of a handler", () => {
+    const { flow } = inflow();
+    expect(flow[Symbol.asyncIterator]()).toBe(flow);
+  });
+});
+
+describe("Inflow whose owner drains", () => {
+  const draining = () => inflow("u32", host("cbor", true));
+  const pushed = (flow: Inflow, ...values: number[]) => values.forEach((value) => flow.item(data("u32", value)));
+
+  it("grants the bytes waiting in one grant on return(), without stopping the call", async () => {
+    const { flow, host: h } = draining();
+    pushed(flow, 1, 2, 3);
+    const waiting = h.grants.length;
+    await expect(flow.return()).resolves.toEqual({ done: true, value: undefined });
+    expect([waiting, h.grants, h.stops]).toEqual([0, [3], 0]);
+    await expect(flow.next()).resolves.toEqual({ done: true, value: undefined });
+  });
+
+  it("grants the bytes waiting in one grant on throw(), and still rejects with its error", async () => {
+    const { flow, host: h } = draining();
+    pushed(flow, 1, 2, 3);
+    const reason = new Error("stop");
+    expect(await rejection(flow.throw(reason))).toBe(reason);
+    expect([h.grants, h.stops]).toEqual([[3], 0]);
+  });
+
+  it("grants each later item's bytes at arrival, undecoded", async () => {
+    const { flow, host: h } = draining();
+    pushed(flow, 1, 2, 3);
+    await flow.return();
+    flow.item(data("string", "no longer read"));
+    flow.item(data("u32", 4));
+    flow.end();
+    flow.item(data("u32", 5));
+    expect(h.grants).toEqual([3, data("string", "no longer read").length, 1, 1]);
+    expect(h.refused).toEqual([]);
+  });
+
+  it("ends every waiting next() with done and grants nothing when nothing waits", async () => {
+    const { flow, host: h } = draining();
+    const waiting = [flow.next(), flow.next()];
+    await flow.return();
+    await expect(Promise.all(waiting)).resolves.toEqual([
+      { done: true, value: undefined },
+      { done: true, value: undefined },
+    ]);
+    expect([h.grants, h.stops]).toEqual([[], 0]);
+  });
+
+  it("grants the bytes of the items an empty ITEM dropped, and of the later ones", async () => {
+    const { flow, host: h } = draining();
+    pushed(flow, 1, 2);
+    flow.item(new Uint8Array());
+    pushed(flow, 3, 4);
+    await flow.return();
+    expect(h.grants).toEqual([4]);
+    pushed(flow, 5);
+    expect(h.grants).toEqual([4, 1]);
+  });
+
+  it("grants nothing for an empty ITEM after the drain, and still grants the ones behind it", async () => {
+    const { flow, host: h } = draining();
+    await flow.return();
+    flow.item(new Uint8Array());
+    pushed(flow, 1);
+    expect(h.grants).toEqual([1]);
+  });
+
+  it("does not drain after a failure, and a local failure after the drain changes nothing", async () => {
+    const failed = draining();
+    pushed(failed.flow, 1);
+    failed.flow.error(new StatusError(StatusCode.ABORTED, "x"));
+    await failed.flow.return();
+    expect([failed.host.grants, failed.host.stops]).toEqual([[], 0]);
+    const drained = draining();
+    await drained.flow.return();
+    drained.flow.fail(new StatusError(StatusCode.CANCELLED, "x"));
+    await expect(drained.flow.next()).resolves.toEqual({ done: true, value: undefined });
+  });
+
+  it("does not drain after it handed out the END", async () => {
+    const { flow, host: h } = draining();
+    flow.end();
+    await expect(flow.next()).resolves.toEqual({ done: true, value: undefined });
+    await flow.return();
+    flow.item(data("u32", 1));
+    expect([h.grants, h.stops]).toEqual([[], 0]);
   });
 });
 
@@ -738,6 +911,175 @@ describe("Outflow", () => {
     expect([h.sent, seen.returns]).toEqual([[], 1]);
   });
 
+  describe("stop()'s promise", () => {
+    interface Gate {
+      readonly iterable: AsyncIterable<unknown>;
+      next: ((result: IteratorResult<unknown>) => void) | undefined;
+      nextFails: ((error: unknown) => void) | undefined;
+      returned: (() => void) | undefined;
+      returnFails: ((error: unknown) => void) | undefined;
+    }
+
+    function gate(): Gate {
+      const state: Gate = {
+        next: undefined,
+        nextFails: undefined,
+        returned: undefined,
+        returnFails: undefined,
+        iterable: {
+          [Symbol.asyncIterator]: () => ({
+            next: () =>
+              new Promise<IteratorResult<unknown>>((resolve, reject) => {
+                state.next = resolve;
+                state.nextFails = reject;
+              }),
+            return: () =>
+              new Promise<IteratorResult<unknown>>((resolve, reject) => {
+                state.returned = () => resolve({ done: true, value: undefined });
+                state.returnFails = reject;
+              }),
+          }),
+        },
+      };
+      return state;
+    }
+
+    function watched(promise: Promise<void>): { readonly settled: () => boolean } {
+      let done = false;
+      void promise.then(() => {
+        done = true;
+      });
+      return { settled: () => done };
+    }
+
+    it("stays pending while the pull in flight is, and resolves once it settles", async () => {
+      const source = gate();
+      const { flow, host: h } = outflow(source.iterable);
+      flow.start();
+      await settle(h);
+      const stopped = watched(flow.stop());
+      await settle(h);
+      source.returned?.();
+      await settle(h);
+      expect(stopped.settled()).toBe(false);
+      source.next?.({ done: false, value: 1 });
+      await settle(h);
+      expect(stopped.settled()).toBe(true);
+    });
+
+    it("resolves once the pull in flight rejects", async () => {
+      const source = gate();
+      const { flow, host: h } = outflow(source.iterable);
+      flow.start();
+      await settle(h);
+      const stopped = watched(flow.stop());
+      await settle(h);
+      source.returned?.();
+      source.nextFails?.(new Error("next"));
+      await settle(h);
+      expect([stopped.settled(), h.failures]).toEqual([true, []]);
+    });
+
+    it("stays pending while return() is, and resolves once it settles", async () => {
+      const source = gate();
+      const { flow, host: h } = outflow(source.iterable);
+      flow.start();
+      await settle(h);
+      source.next?.({ done: false, value: 1 });
+      await settle(h);
+      const stopped = watched(flow.stop());
+      await settle(h);
+      expect(stopped.settled()).toBe(false);
+      source.returned?.();
+      await settle(h);
+      expect(stopped.settled()).toBe(true);
+    });
+
+    it("resolves once return() rejects", async () => {
+      const source = gate();
+      const { flow, host: h } = outflow(source.iterable);
+      flow.start();
+      await settle(h);
+      source.next?.({ done: false, value: 1 });
+      await settle(h);
+      const stopped = watched(flow.stop());
+      await settle(h);
+      source.returnFails?.(new Error("return"));
+      await settle(h);
+      expect(stopped.settled()).toBe(true);
+    });
+
+    it("resolves at once after the iterable finished", async () => {
+      const seen = probe();
+      const { flow, host: h } = outflow(counting([], seen));
+      flow.start();
+      await settle(h);
+      const stopped = watched(flow.stop());
+      await settle(h);
+      expect([stopped.settled(), seen.returns]).toEqual([true, 0]);
+    });
+
+    it("resolves at once after the flow ended", async () => {
+      const seen = probe();
+      const { flow, host: h } = outflow(counting([1], seen));
+      flow.start();
+      await settle(h);
+      flow.left();
+      await settle(h);
+      const stopped = watched(flow.stop());
+      await settle(h);
+      expect([numbers(h), stopped.settled(), seen.returns]).toEqual([[1, "END"], true, 0]);
+    });
+
+    it("resolves at once for an iterator with no return() and no pull in flight", async () => {
+      const { flow, host: h } = outflow([1], outHost());
+      const stopped = watched(flow.stop());
+      await settle(h);
+      expect(stopped.settled()).toBe(true);
+    });
+
+    it("waits for the pull in flight of an iterator with no return()", async () => {
+      const iterable: AsyncIterable<unknown> = {
+        [Symbol.asyncIterator]: () => ({ next: () => new Promise<IteratorResult<unknown>>(() => {}) }),
+      };
+      const { flow, host: h } = outflow(iterable);
+      flow.start();
+      await settle(h);
+      const stopped = watched(flow.stop());
+      await settle(h);
+      expect(stopped.settled()).toBe(false);
+    });
+
+    it("resolves with the same promise for a second stop()", async () => {
+      const source = gate();
+      const { flow, host: h } = outflow(source.iterable);
+      flow.start();
+      await settle(h);
+      source.next?.({ done: false, value: 1 });
+      await settle(h);
+      expect(flow.stop()).toBe(flow.stop());
+    });
+  });
+
+  it("marks the refusal it throws into the producer as built by this runtime", async () => {
+    const caught: unknown[] = [];
+    async function* producer(): AsyncGenerator<unknown> {
+      try {
+        yield "x";
+      } catch (error) {
+        caught.push(error);
+      }
+    }
+    const { flow, host: h } = outflow(producer());
+    flow.start();
+    await settle(h);
+    const ending = outflow(["x"]);
+    ending.flow.start();
+    await settle(ending.host);
+    expect([isRuntimeFailure(caught[0]), isRuntimeFailure(ending.host.failures[0])]).toEqual([true, true]);
+    expect(isRuntimeFailure(new StatusError(StatusCode.INVALID_ARGUMENT, "mine"))).toBe(false);
+  });
+
   it("does not stop an iterable that already finished by calling return()", async () => {
     const seen = probe();
     const { flow, host: h } = outflow(counting([], seen));
@@ -825,5 +1167,23 @@ describe("Outflow with a producer that throws at an ending", () => {
     expect(() => flow.stop()).not.toThrow();
     await settle(h);
     expect([h.failures, h.sent, flow.open]).toEqual([[], [], false]);
+  });
+
+  it("reads the iterator's return getter only through defer, after stop() has returned", async () => {
+    let reads = 0;
+    const parts = {
+      next: () => new Promise(() => {}),
+      get return() {
+        reads++;
+        return undefined;
+      },
+    };
+    const { flow, host: h } = outflow(producer(parts, probe()));
+    flow.start();
+    await settle(h);
+    flow.stop();
+    expect([reads, h.tasks.length]).toEqual([0, 1]);
+    await settle(h);
+    expect([reads, h.failures, h.sent]).toEqual([1, [], []]);
   });
 });

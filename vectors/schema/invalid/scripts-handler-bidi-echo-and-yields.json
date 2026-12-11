@@ -1,0 +1,39 @@
+{
+  "$schema": "../scripts.schema.json",
+  "group": "broken",
+  "runner": "client",
+  "note": "Deliberately invalid fixture: a bidi handler echoes or yields a list, never both. CI checks that schema validation rejects it.",
+  "cases": [
+    {
+      "id": "handler-bidi-echo-and-yields",
+      "spec": [
+        "8.8",
+        "6.3"
+      ],
+      "note": "echo and yields together",
+      "binding": "ws",
+      "codec": "cbor",
+      "handlers": {
+        "chat/talk": {
+          "kind": "bidi_stream",
+          "params": [],
+          "echo": true,
+          "yields": [
+            "1"
+          ]
+        }
+      },
+      "steps": [
+        {
+          "send": {
+            "stream": 0,
+            "type": 1,
+            "name": "HELLO",
+            "header": "{14: [1], ...}",
+            "data": null
+          }
+        }
+      ]
+    }
+  ]
+}

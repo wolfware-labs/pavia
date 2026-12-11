@@ -730,11 +730,14 @@ fn types_what_the_client_sends_in_the_input_form_and_what_it_receives_as_decoded
     "  async push(items: AsyncIterable<StatusInput>, options?: CallOptions): Promise<Status> {",
     "  watch(options?: CallOptions): AsyncIterable<Status> {",
     "  ask(value: Status, context: CallContext): StatusInput | Promise<StatusInput>;",
-    "    .call(CLIENT_CALLS[\"s/ask\"], (args, context) => impl.ask(args[0] as Status, context));",
+    "    .call(CLIENT_CALLS[\"s/ask\"], (args, context) => impl.ask(args[0] as Status, context))",
   ] {
     has(&code, line);
   }
-  assert!(!code.contains("feed"), "{code}");
+  has(
+    &code,
+    "  feed(items: AsyncIterable<Status>, context: CallContext): AsyncIterable<StatusInput> | Iterable<StatusInput>;",
+  );
 }
 
 #[test]
@@ -1201,24 +1204,103 @@ fn writes_the_tables_and_imports_of_a_module_with_only_client_methods() {
   );
 }
 
-#[test]
-fn leaves_streaming_client_methods_out_of_the_interface_the_tables_and_the_registration() {
-  let streaming = Service::new("s")
+fn streaming_client() -> Manifest {
+  let service = Service::new("s")
     .server_method(Method::notify("n"))
-    .client_method(Method::call("feed", Call::bidi(prim(Primitive::U8), prim(Primitive::U8))))
-    .client_method(Method::call("watch", Call::server_stream(prim(Primitive::U8))));
-  let code = code(&Manifest::new("app").service(streaming));
-  for absent in [
-    "SHandlers",
-    "registerS",
-    "CLIENT_",
-    "CallContext",
-    "Handlers",
-    "feed",
-    "watch",
-  ] {
-    assert!(!code.contains(absent), "{absent} in:\n{code}");
+    .client_method(
+      Method::call("watch", Call::server_stream(prim(Primitive::U8))).param(Param::new("room", prim(Primitive::String))),
+    )
+    .client_method(Method::call(
+      "upload",
+      Call::client_stream(prim(Primitive::Bytes), prim(Primitive::Bool)).error(prim(Primitive::String)),
+    ))
+    .client_method(Method::call(
+      "ingest",
+      Call::client_stream(prim(Primitive::Bytes), prim(Primitive::Unit)),
+    ))
+    .client_method(Method::call(
+      "feed",
+      Call::bidi(prim(Primitive::String), prim(Primitive::U64)),
+    ));
+  Manifest::new("app").service(service)
+}
+
+#[test]
+fn types_the_streaming_client_methods_as_handlers() {
+  let code = code(&streaming_client());
+  has(&code, "export interface SHandlers {");
+  has(
+    &code,
+    "  watch(room: string, context: CallContext): AsyncIterable<number> | Iterable<number>;",
+  );
+  has(
+    &code,
+    "  upload(items: AsyncIterable<Uint8Array>, context: CallContext): boolean | Promise<boolean>;",
+  );
+  has(
+    &code,
+    "  ingest(items: AsyncIterable<Uint8Array>, context: CallContext): void | Promise<void>;",
+  );
+  has(
+    &code,
+    "  feed(items: AsyncIterable<string>, context: CallContext): AsyncIterable<bigint> | Iterable<bigint>;",
+  );
+}
+
+#[test]
+fn registers_each_streaming_client_method_by_its_shape() {
+  let code = code(&streaming_client());
+  let start = code
+    .find("export function registerSHandlers")
+    .expect("the registration function");
+  let function: Vec<&str> = code[start..].lines().take(10).collect();
+  assert_eq!(
+    function,
+    [
+      "export function registerSHandlers(impl: SHandlers, handlers: Handlers = new Handlers()): Handlers {",
+      "  return handlers",
+      "    .serverStream(CLIENT_SERVER_STREAMS[\"s/watch\"], (args, context) => impl.watch(args[0] as string, context))",
+      "    .clientStream(CLIENT_REQUEST_STREAMS[\"s/upload\"], (_args, items, context) =>",
+      "      impl.upload(items as AsyncIterable<Uint8Array>, context),",
+      "    )",
+      "    .clientStream(CLIENT_REQUEST_STREAMS[\"s/ingest\"], (_args, items, context) =>",
+      "      impl.ingest(items as AsyncIterable<Uint8Array>, context),",
+      "    )",
+      "    .bidiStream(CLIENT_BIDI_STREAMS[\"s/feed\"], (_args, items, context) =>",
+    ]
+  );
+}
+
+#[test]
+fn writes_and_imports_the_client_tables_of_the_streaming_client_methods() {
+  let code = code(&streaming_client());
+  let table = |name: &str| {
+    let start = code.find(&format!("const {name} = {{")).unwrap_or_else(|| panic!("{name}"));
+    let end = code[start..].find("} satisfies").expect("the end of the table");
+    &code[start..start + end]
+  };
+  assert!(table("CLIENT_SERVER_STREAMS").contains(
+    "  \"s/watch\": {\n    method: \"s/watch\",\n    params: [\"string\"],\n    yields: \"u8\",\n    types: TYPES,\n  },"
+  ));
+  assert!(table("CLIENT_REQUEST_STREAMS").contains(
+    "  \"s/upload\": {\n    method: \"s/upload\",\n    params: [],\n    accepts: \"bytes\",\n    returns: \"bool\",\n    \
+     error: \"string\",\n    types: TYPES,\n  },"
+  ));
+  assert!(table("CLIENT_BIDI_STREAMS").contains("    accepts: \"string\",\n    yields: \"u64\",\n"));
+  for name in ["SERVER_STREAMS", "REQUEST_STREAMS", "BIDI_STREAMS"] {
+    assert!(!code.contains(&format!("const {name} = ")), "{name} in:\n{code}");
   }
+  has(&code, "} satisfies Record<string, ServerStreamSignature>;");
+  has(&code, "} satisfies Record<string, ClientStreamSignature>;");
+  has(&code, "} satisfies Record<string, BidiStreamSignature>;");
+  assert!(
+    code.contains(
+      "import {\n  type BidiStreamSignature,\n  type CallContext,\n  type ClientStreamSignature,\n  type \
+       Connection,\n  Handlers,\n  type NotifyOptions,\n  type NotifySignature,\n  type ServerStreamSignature,\n  \
+       type Types,\n} from \"@pavia/client\";"
+    ),
+    "{code}"
+  );
 }
 
 #[test]
@@ -1333,7 +1415,11 @@ fn imports_the_cbor_item_type_only_where_the_module_writes_it() {
     .server_method(Method::notify("n"))
     .client_method(Method::call("feed", Call::bidi(prim(Primitive::Any), prim(Primitive::Any))));
   let code = code(&Manifest::new("app").service(streaming));
-  assert!(!code.contains("CborItem"), "{code}");
+  has(&code, "  type CborItem,");
+  has(
+    &code,
+    "  feed(items: AsyncIterable<CborItem>, context: CallContext): AsyncIterable<CborItem> | Iterable<CborItem>;",
+  );
 }
 
 #[test]

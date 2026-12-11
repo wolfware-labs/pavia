@@ -1,9 +1,18 @@
-import { type Delivery, deadlineAt, earliestDeadline, isOutgoingFailure, UNARY } from "./calls.js";
+import { type Delivery, deadlineAt, earliestDeadline, UNARY } from "./calls.js";
 import { type Codec, type DataLimits, decodeData, encodeData, isUnit } from "./data.js";
-import { DataError, EncodeError, isErrorCode, StatusCode, StatusError } from "./errors.js";
+import {
+  DataError,
+  EncodeError,
+  isErrorCode,
+  isRuntimeFailure,
+  runtimeFailure,
+  StatusCode,
+  StatusError,
+} from "./errors.js";
 import type { Call, CallError, Frame, Limits, Meta, Notify } from "./frames.js";
 import { Fifo } from "./fifo.js";
 import { type ClientMethod, findMethod, type Handlers, isMethodPath } from "./handlers.js";
+import { Inflow, type InflowHost, iteratorOf, Outflow, type OutflowHost } from "./streams.js";
 import { DEFAULT_MAX_CALLS } from "./session.js";
 import { cutUtf8, utf8Length } from "./utf8.js";
 
@@ -47,7 +56,11 @@ const MAX_FAILURE_KINDS = 100;
 
 /** How the application sets up the client methods it answers (spec 8.8, 9.1). */
 export interface ClientMethodOptions {
-  /** The client methods to answer. With at least one, HELLO requests `server-calls`. */
+  /**
+   * The client methods to answer. With at least one, HELLO requests `server-calls`, and `streams`
+   * when one of them is a streaming handler ({@link Handlers.serverStream}, {@link Handlers.clientStream}
+   * or {@link Handlers.bidiStream}).
+   */
   readonly handlers?: Handlers | undefined;
   /**
    * Send an unexpected exception's text, cut to 1024 bytes, as the INTERNAL message instead of
@@ -115,11 +128,31 @@ export interface InboundHost {
   readonly codec: Codec;
   /** What the arguments of a server CALL or a NOTIFY may decode to (spec 12.3). */
   readonly dataLimits: DataLimits;
+  /** The ITEM data each call stream toward the client starts with before a CREDIT (spec 6.4). */
+  readonly startingCredit: number;
   /** Whether the session has ended. */
   readonly ended: boolean;
   /** Sends `frame` on server stream `stream`. */
   send(stream: number, frame: Frame): void;
-  /** Runs `task` later, never inside the call that hands a frame in. */
+  /**
+   * The bytes of ITEM data the call on server stream `stream` may still send before the caller's
+   * next CREDIT, or `undefined` when it sends no more (spec 6.4).
+   */
+  sendWindow(stream: number): number | undefined;
+  /**
+   * Drops the ITEM and END of server stream `stream` that wait to leave: the call was stopped, so
+   * nothing more goes on it before its ERROR, which must not queue behind them (spec 4.3, 8.5).
+   */
+  discard(stream: number): void;
+  /**
+   * Forgets server call `stream` in the session, as complete: a call whose deadline passed after the
+   * handler's END, on which nothing more is sent; the server's later frames on it are ignored.
+   */
+  forget(stream: number): void;
+  /**
+   * Runs `task` later: never inside the call that hands a frame in, and only once every frame of the
+   * message being handed in has been handed in, so grants deferred from one message leave together.
+   */
   defer(task: () => void): void;
   /** The monotonic clock, in milliseconds. */
   now(): number;
@@ -130,12 +163,28 @@ export interface InboundHost {
 /** What a NOTIFY did to the queue: queued, dropped and logged, or one too many. */
 export type NotifyDelivery = "handled" | "ignored" | "limit_exceeded";
 
+/**
+ * Where a running server call's response stands: `open` until its handler is answered; `responded`
+ * once a bidirectional handler's END is queued while the caller's request half is still open;
+ * `answered` once an ERROR for an ITEM that did not decode went out before the handler settled.
+ * The call stays in the running table, holding its `max_calls` place, in the last two.
+ */
+type ResponsePhase = "open" | "responded" | "answered";
+
 interface Running {
-  readonly method: Extract<ClientMethod, { kind: "call" }>;
+  readonly method: Exclude<ClientMethod, { kind: "notify" }>;
   readonly controller: AbortController;
   deadlineAt: number | undefined;
   stopped: StatusError | undefined;
+  outflow: Outflow | undefined;
+  inflow: Inflow | undefined;
+  requestEnded: boolean;
+  response: ResponsePhase;
+  granting: number;
 }
+
+/** The CALL `shape` each answering kind of method takes (spec 8.1). */
+const SHAPES = { call: UNARY, serverStream: 1n, clientStream: 2n, bidiStream: 3n } as const;
 
 interface Queued {
   readonly method: Extract<ClientMethod, { kind: "notify" }>;
@@ -157,8 +206,9 @@ type Outcome = { readonly ok: true; readonly value: unknown } | { readonly ok: f
  * stream 0, dispatched to the registered {@link Handlers}. {@link Calls} is the other direction.
  *
  * A CALL is checked as spec 8.2 orders it: past HELLO `max_calls`, RESOURCE_EXHAUSTED; no handler,
- * UNIMPLEMENTED; a notification method or a shape other than unary, INVALID_ARGUMENT; arguments
- * that do not decode, INVALID_ARGUMENT. After these, a CALL whose `deadline` is 0, which leaves
+ * UNIMPLEMENTED; a notification method or a shape other than the registered kind's (unary for a
+ * call handler, 1 to 3 for a streaming one), INVALID_ARGUMENT; arguments that do not decode,
+ * INVALID_ARGUMENT. After these, a CALL whose `deadline` is 0, which leaves
  * no time on receipt (spec 8.6), is answered DEADLINE_EXCEEDED and its handler never starts. Each
  * of these is sent with `nx`. A CANCEL or the CALL's deadline aborts the handler's signal, and
  * CANCELLED or DEADLINE_EXCEEDED is answered once the handler has settled; until the answer the
@@ -166,6 +216,23 @@ type Outcome = { readonly ok: true; readonly value: unknown } | { readonly ok: f
  * by then included, is answered at once and its handler never starts. A call answered INTERNAL on
  * the handler's behalf is logged with the method and the error class, never the text, limited as
  * failed notifications are.
+ *
+ * A streaming call runs as the caller of spec 6.3 and 6.4 does, with the halves swapped. The values
+ * a server-stream or bidirectional handler returns are pulled one at a time, each once the ITEM
+ * before it has left (see {@link Inbound.left}), and END follows the last. The items of a
+ * client-stream or bidirectional call reach the handler as `items`, granted back with CREDIT as
+ * the handler takes them. A handler that stops reading them, or a bidirectional one that has
+ * sent END, has the rest granted back, queued and arriving later, and still answers. The bytes
+ * granted on a call before the host's deferred tasks run, at least every ITEM of one message,
+ * leave in one CREDIT; a
+ * bidirectional call keeps its `max_calls` place until the caller's END or CANCEL, or until its
+ * deadline passes, which covers the whole call (spec 8.6): after the handler's END nothing may be
+ * sent (spec 6.3), so the call is forgotten silently and the caller's later frames are ignored. A
+ * stopped streaming call has the stream's unsent ITEM and END dropped at once (spec 8.5). Stopped
+ * by CANCEL or its deadline, it is answered once its handler has settled, the iterator's
+ * `return()` included; stopped by an ITEM that does not decode, it is
+ * answered INVALID_ARGUMENT at once, since the caller waits on that answer (spec 8.10), and still
+ * keeps its `max_calls` place until the handler settles, when nothing more is sent.
  * Every ERROR message is cut to 1024 UTF-8 bytes, and one with a lone surrogate, which has no
  * UTF-8 form, is sent empty, so text a refusal echoes or a handler throws never costs the code.
  *
@@ -208,16 +275,21 @@ export class Inbound {
     return earliestDeadline(this.running.values());
   }
 
-  /** Stops, with DEADLINE_EXCEEDED, every server call whose deadline has passed (spec 8.6). */
+  /**
+   * Stops, with DEADLINE_EXCEEDED, every server call whose deadline has passed (spec 8.6), and
+   * forgets, sending nothing, a bidirectional call whose handler has already sent END.
+   */
   expire(now: number): void {
-    for (const call of this.running.values()) this.expireCall(call, now);
+    for (const [stream, call] of this.running) this.expireCall(stream, call, now);
   }
 
   /**
    * Hands a frame received on server call stream `stream` to its call. The session has already
    * kept spec 6.1's order, so CALL opens a call on a new ID and another frame names a stream the
    * server opened: one that holds no running call any more is ignored. On a running call, CANCEL
-   * stops it, CREDIT is ignored, and any other frame breaks the protocol.
+   * stops it, or forgets a bidirectional call whose handler has sent END; CREDIT goes to the
+   * handler's outgoing items and ITEM and END to its `items`, where the shape has them, and is
+   * ignored or breaks the protocol where it has not; any other frame breaks the protocol.
    */
   receive(stream: number, frame: Frame): Delivery {
     if (frame.type === "CALL") {
@@ -228,10 +300,23 @@ export class Inbound {
     if (call === undefined) return "ignored";
     switch (frame.type) {
       case "CANCEL":
-        this.stop(call, StatusCode.CANCELLED, "cancelled");
+        if (call.response === "responded") this.forgetResponded(stream, call, StatusCode.CANCELLED);
+        else this.stop(stream, call, StatusCode.CANCELLED, "cancelled");
         return "handled";
       case "CREDIT":
-        return "ignored";
+        if (call.outflow === undefined) return "ignored";
+        call.outflow.credited();
+        return "handled";
+      case "ITEM":
+        if (call.inflow === undefined) return "protocol_error";
+        call.inflow.item(frame.data);
+        return "handled";
+      case "END":
+        if (call.inflow === undefined) return "protocol_error";
+        call.requestEnded = true;
+        if (call.response === "responded") this.forgetResponded(stream, call);
+        else call.inflow.end(frame.meta);
+        return "handled";
       default:
         return "protocol_error";
     }
@@ -258,11 +343,20 @@ export class Inbound {
     return "handled";
   }
 
+  /** The ITEM sent last on server stream `stream` has left the session: its handler may be pulled for the next. */
+  left(stream: number): void {
+    this.running.get(stream)?.outflow?.left();
+  }
+
   /** Aborts every running handler and drops the waiting notifications: the session ended. */
   end(): void {
     this.closed = true;
     const ended = new StatusError(StatusCode.UNAVAILABLE, "the session ended");
-    for (const call of this.running.values()) call.controller.abort(ended);
+    for (const call of this.running.values()) {
+      call.controller.abort(ended);
+      call.inflow?.fail(ended);
+      void call.outflow?.stop();
+    }
     this.running.clear();
     this.queue.clear();
     this.queuedBytes = 0;
@@ -276,9 +370,12 @@ export class Inbound {
     }
     const method = findMethod(methods, frame.method);
     if (method === undefined) return this.refuse(stream, StatusCode.UNIMPLEMENTED, "no handler for this method");
-    if (method.kind !== "call") return this.refuse(stream, StatusCode.INVALID_ARGUMENT, "the method is a notification");
-    if (frame.shape !== UNARY) {
-      return this.refuse(stream, StatusCode.INVALID_ARGUMENT, `the method is unary, not shape ${frame.shape}`);
+    if (method.kind === "notify") {
+      return this.refuse(stream, StatusCode.INVALID_ARGUMENT, "the method is a notification");
+    }
+    if (frame.shape !== SHAPES[method.kind]) {
+      const shape = method.kind === "call" ? "unary" : `shape ${SHAPES[method.kind]}`;
+      return this.refuse(stream, StatusCode.INVALID_ARGUMENT, `the method is ${shape}, not shape ${frame.shape}`);
     }
     const { signature } = method;
     let args: readonly unknown[];
@@ -302,7 +399,15 @@ export class Inbound {
       controller: new AbortController(),
       deadlineAt: frame.deadline === undefined ? undefined : deadlineAt(this.host.now(), frame.deadline),
       stopped: undefined,
+      outflow: undefined,
+      inflow: undefined,
+      requestEnded: false,
+      response: "open",
+      granting: 0,
     };
+    if (method.kind === "clientStream" || method.kind === "bidiStream") {
+      call.inflow = new Inflow(this.inflowHost(stream, call), method.signature.accepts, method.signature.types);
+    }
     this.running.set(stream, call);
     const meta = ownMeta(frame.meta);
     this.host.defer(() => this.start(stream, call, args, meta));
@@ -311,32 +416,160 @@ export class Inbound {
   private start(stream: number, call: Running, args: readonly unknown[], meta: Meta | undefined): void {
     if (this.running.get(stream) !== call) return;
     const now = this.host.now();
-    this.expireCall(call, now);
+    this.expireCall(stream, call, now);
     if (call.stopped !== undefined) return this.answer(stream, call, { ok: true, value: undefined });
     const deadline = call.deadlineAt === undefined ? undefined : call.deadlineAt - now;
     const context = { signal: call.controller.signal, meta, deadline };
-    new Promise((resolve) => resolve(call.method.run(args, context))).then(
-      (value) => this.answer(stream, call, { ok: true, value }),
-      (error: unknown) => this.answer(stream, call, { ok: false, error }),
-    );
-  }
-
-  private expireCall(call: Running, now: number): void {
-    if (call.deadlineAt !== undefined && now >= call.deadlineAt) {
-      this.stop(call, StatusCode.DEADLINE_EXCEEDED, "deadline exceeded");
+    const { method } = call;
+    if (method.kind === "call" || method.kind === "clientStream") {
+      const { inflow } = call;
+      const run = () =>
+        method.kind === "call" ? method.run(args, context) : method.run(args, inflow as Inflow, context);
+      new Promise((resolve) => resolve(run())).then(
+        (value) => this.answer(stream, call, { ok: true, value }),
+        (error: unknown) => this.answer(stream, call, { ok: false, error }),
+      );
+      return;
     }
+    if (method.kind === "serverStream") this.startItems(stream, call, method, () => method.run(args, context));
+    else this.startItems(stream, call, method, () => method.run(args, call.inflow as Inflow, context));
   }
 
-  private stop(call: Running, code: StatusCode, message: string): void {
+  private startItems(
+    stream: number,
+    call: Running,
+    method: Extract<ClientMethod, { kind: "serverStream" | "bidiStream" }>,
+    run: () => AsyncIterable<unknown> | Iterable<unknown>,
+  ): void {
+    let iterator: AsyncIterator<unknown> | undefined;
+    try {
+      iterator = iteratorOf(run());
+      if (iterator === undefined) throw new TypeError("the handler did not return an iterable");
+    } catch (error) {
+      return this.answer(stream, call, { ok: false, error });
+    }
+    const { yields, types } = method.signature;
+    call.outflow = new Outflow(this.outflowHost(stream, call), iterator, yields, types);
+    if (call.stopped === undefined) return call.outflow.start();
+    void call.outflow.stop().then(() => this.answer(stream, call, { ok: true, value: undefined }));
+  }
+
+  private inflowHost(stream: number, call: Running): InflowHost {
+    const host = this.host;
+    return {
+      get codec() {
+        return host.codec;
+      },
+      get dataLimits() {
+        return host.dataLimits;
+      },
+      credit: host.startingCredit,
+      drains: true,
+      grant: (bytes) => {
+        if (this.running.get(stream) !== call || host.ended) return;
+        call.granting += bytes;
+        if (call.granting === bytes) host.defer(() => this.flushGrant(stream, call));
+      },
+      undecodable: (cause) => {
+        if (call.stopped !== undefined) return call.stopped;
+        this.stop(stream, call, StatusCode.INVALID_ARGUMENT, `an ITEM does not decode: ${cause.message}`);
+        this.answerNow(stream, call);
+        return call.stopped;
+      },
+      trailers: () => {},
+      stop: () => {},
+    };
+  }
+
+  /**
+   * Sends the bytes granted on `call` since its last CREDIT as one CREDIT, from a task of the host's
+   * `defer`: every grant made before it runs, the ITEMs of one message at least, leaves together,
+   * once per call (spec 6.4). Nothing goes once the call is forgotten or answered: its ERROR has
+   * completed the call in the session, which takes no CREDIT on it any more.
+   */
+  private flushGrant(stream: number, call: Running): void {
+    const credit = call.granting;
+    call.granting = 0;
+    if (this.running.get(stream) !== call || call.response === "answered" || this.host.ended) return;
+    this.host.send(stream, { type: "CREDIT", credit: BigInt(credit) });
+  }
+
+  private outflowHost(stream: number, call: Running): OutflowHost {
+    const host = this.host;
+    return {
+      get codec() {
+        return host.codec;
+      },
+      item: (data) => host.send(stream, { type: "ITEM", data }),
+      end: () => {
+        host.send(stream, { type: "END" });
+        if (this.running.get(stream) !== call) return;
+        if (call.inflow === undefined || call.requestEnded) {
+          this.running.delete(stream);
+          return void call.inflow?.return();
+        }
+        call.response = "responded";
+        void call.inflow.return();
+      },
+      sendWindow: () => host.sendWindow(stream),
+      defer: (task) => host.defer(task),
+      fail: (cause) => this.answer(stream, call, { ok: false, error: cause }),
+    };
+  }
+
+  private expireCall(stream: number, call: Running, now: number): void {
+    if (call.deadlineAt === undefined || now < call.deadlineAt) return;
+    if (call.response !== "responded") {
+      return this.stop(stream, call, StatusCode.DEADLINE_EXCEEDED, "deadline exceeded");
+    }
+    this.forgetResponded(stream, call, StatusCode.DEADLINE_EXCEEDED);
+  }
+
+  /**
+   * Forgets a bidirectional call whose handler has sent END, here and in the session, sending
+   * nothing (spec 6.3): the caller's END completes it, while a CANCEL or the deadline, given as
+   * `stop`, also aborts the handler's signal with that code.
+   */
+  private forgetResponded(
+    stream: number,
+    call: Running,
+    stop?: typeof StatusCode.CANCELLED | typeof StatusCode.DEADLINE_EXCEEDED,
+  ): void {
+    this.running.delete(stream);
+    this.host.forget(stream);
+    if (stop === undefined) return;
+    const message = stop === StatusCode.CANCELLED ? "cancelled" : "deadline exceeded";
+    call.controller.abort(runtimeFailure(new StatusError(stop, message)));
+  }
+
+  private stop(stream: number, call: Running, code: StatusCode, message: string): void {
     call.deadlineAt = undefined;
     if (call.stopped !== undefined) return;
-    call.stopped = new StatusError(code, message);
+    call.stopped = runtimeFailure(new StatusError(code, message));
     call.controller.abort(call.stopped);
+    call.inflow?.fail(call.stopped);
+    if (call.outflow === undefined) return;
+    this.host.discard(stream);
+    void call.outflow.stop().then(() => this.answer(stream, call, { ok: true, value: undefined }));
+  }
+
+  /**
+   * Answers a stopped call at once, before its handler settles: an ITEM that does not decode
+   * leaves the caller waiting on the answer (spec 8.10). The call keeps its `max_calls` place until
+   * the handler settles, and {@link answer} then sends nothing more.
+   */
+  private answerNow(stream: number, call: Running): void {
+    const { stopped } = call;
+    if (stopped === undefined || call.response !== "open" || this.running.get(stream) !== call) return;
+    call.response = "answered";
+    this.transmit(stream, errorFrame(stopped.code, stopped.message), call.method.signature.method);
   }
 
   private answer(stream: number, call: Running, outcome: Outcome): void {
     if (this.running.get(stream) !== call) return;
     this.running.delete(stream);
+    void call.inflow?.return();
+    if (call.response === "answered") return;
     const { method } = call.method.signature;
     let frame: Frame;
     try {
@@ -353,6 +586,7 @@ export class Inbound {
     const { signature } = call.method;
     const { method } = signature;
     if (outcome.ok) {
+      if (!("returns" in signature)) return this.internal(method, new TypeError("a stream answers with END"));
       try {
         const value = outcome.value === undefined && isUnit(signature.returns, signature.types) ? null : outcome.value;
         return { type: "RESULT", data: encodeData(signature.returns, signature.types, value, this.host.codec) };
@@ -361,7 +595,7 @@ export class Inbound {
       }
     }
     const { error } = outcome;
-    if (!(error instanceof StatusError) || isOutgoingFailure(error)) return this.internal(method, error);
+    if (!(error instanceof StatusError) || isRuntimeFailure(error)) return this.internal(method, error);
     let data: Uint8Array = new Uint8Array();
     if (error.detail !== undefined) {
       if (signature.error === undefined) return this.internal(method, error);

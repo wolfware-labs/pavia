@@ -51,7 +51,8 @@ Protocol
   - [x] Client streams and bidirectional streams in the TypeScript client, as caller
   - [x] Client streams in the Rust server
   - [x] Bidirectional streams in the Rust server
-  - [ ] Client and bidi streams in the TypeScript client as callee
+  - [x] Server, client and bidi streams in the TypeScript client, as callee
+  - [ ] Streaming server-initiated calls in the Rust server
   - [ ] Stream cancellation and deadlines that cover a whole stream
 - [ ] Targeting: sessions, users, groups, lifecycle hooks, slow-consumer handling
 - [ ] WebTransport over HTTP/3 with automatic WebSocket fallback

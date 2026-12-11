@@ -1,5 +1,5 @@
 import { type Codec, type DataLimits, decodeData, encodeData } from "./data.js";
-import { DataError, EncodeError, StatusCode, StatusError, statusCodeFromWire } from "./errors.js";
+import { DataError, EncodeError, runtimeFailure, StatusCode, StatusError, statusCodeFromWire } from "./errors.js";
 import {
   type Call,
   type CallError,
@@ -129,6 +129,8 @@ export interface CallHost {
   readonly codec: Codec;
   /** What a RESULT, an ERROR detail or an ITEM may decode to (spec 12.3). */
   readonly dataLimits: DataLimits;
+  /** The ITEM data each call stream toward the client starts with before a CREDIT (spec 6.4). */
+  readonly startingCredit: number;
   /** WELCOME `limits.max_calls`. */
   readonly maxCalls: bigint;
   /** Whether the session has ended. */
@@ -199,26 +201,6 @@ export function earliestDeadline(calls: Iterable<{ readonly deadlineAt: number |
 export function deadlineAt(now: number, deadline: bigint): number | undefined {
   const from = Math.ceil(now);
   return deadline > BigInt(Number.MAX_SAFE_INTEGER - from) ? undefined : from + Number(deadline);
-}
-
-/**
- * The {@link StatusError}s this runtime built for an outgoing call or notification: a received
- * ERROR, a refusal before sending, a cancel, a passed deadline, an ended session, an answer that
- * does not decode. A WeakSet, not a field, so an application cannot mark or unmark an error by hand.
- */
-const OUTGOING_FAILURES = new WeakSet<StatusError>();
-
-/**
- * Whether `error` is a {@link StatusError} this runtime built for an outgoing call or notification,
- * not one the application made: a server-call handler that lets it through answers INTERNAL.
- */
-export function isOutgoingFailure(error: unknown): boolean {
-  return error instanceof StatusError && OUTGOING_FAILURES.has(error);
-}
-
-function outgoingFailure(error: StatusError): StatusError {
-  OUTGOING_FAILURES.add(error);
-  return error;
 }
 
 /**
@@ -392,6 +374,8 @@ export class Calls {
         get dataLimits() {
           return host.dataLimits;
         },
+        credit: host.startingCredit,
+        drains: false,
         grant: (bytes) => {
           if (entry === undefined || entry.settled || host.ended) return;
           host.send(entry.stream, { type: "CREDIT", credit: BigInt(bytes) });
@@ -747,7 +731,7 @@ export class Calls {
     const { answer } = call;
     if (frame.type === "ERROR") {
       call.settled = true;
-      return failAfterItems(answer, outgoingFailure(this.failureOf(call, frame)));
+      return failAfterItems(answer, runtimeFailure(this.failureOf(call, frame)));
     }
     let value: unknown;
     if (frame.type === "RESULT" && answer.kind === "result") {
@@ -775,7 +759,7 @@ export class Calls {
   private undecodable(call: Pending, cause: DataError): StatusError {
     this.finish(call);
     if (!call.settled) this.abandon(call);
-    return outgoingFailure(internal("an ITEM does not decode", cause));
+    return runtimeFailure(internal("an ITEM does not decode", cause));
   }
 
   /** The failure the server's ERROR on `call` stands for: INTERNAL when its detail is not the declared one. */
@@ -818,7 +802,7 @@ export class Calls {
    */
   private settle(call: Pending, error: StatusError): void {
     call.settled = true;
-    const failure = outgoingFailure(error);
+    const failure = runtimeFailure(error);
     const { answer } = call;
     if (call.responded) failAfterItems(answer, failure);
     else if (answer.kind === "result") answer.reject(failure);
@@ -846,7 +830,7 @@ function nameText(name: unknown): string {
 
 /** A call or notification refused before anything was sent: `nx` is true. */
 function refusal(code: StatusCode, message: string, cause?: unknown): StatusError {
-  return outgoingFailure(new StatusError(code, message, { nx: true, cause }));
+  return runtimeFailure(new StatusError(code, message, { nx: true, cause }));
 }
 
 /** `input` as a {@link Meta}, `undefined` when absent, or why it is not metadata. */

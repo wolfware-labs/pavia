@@ -312,7 +312,12 @@ function complete(call: Halves): boolean {
  * opening frame of a client stream, which takes its ID when it leaves.
  */
 type Queued =
-  | { readonly raw: RawFrame; readonly stream: number; readonly type: Frame["type"] }
+  | {
+      readonly raw: RawFrame;
+      readonly stream: number;
+      readonly type: Frame["type"];
+      readonly lagging?: Lagging;
+    }
   | { readonly raw: RawFrame; readonly opens: OwnStream };
 
 /**
@@ -320,7 +325,8 @@ type Queued =
  * ERROR leave in the order they were queued, whatever class their type has (spec 8.9). `priority` is
  * the lowest class any of them waits in, where the next one joins; `count` how many wait; `dropped`
  * says they are not to leave, as a CANCEL the client sent or the callee's answer to its call ended
- * the stream's request half.
+ * the stream's request half. Each queued frame keeps the record it joined, and a drop takes the
+ * record off the stream, so a frame queued after it starts a record of its own and leaves.
  */
 interface Lagging {
   priority: QueuedPriority;
@@ -717,7 +723,7 @@ export class ClientSession {
    * the client's `window` and its `max_frame` less one, so the largest ITEM that fits a frame fits
    * the starting credit too (spec 6.4, draft 0.14).
    */
-  private readonly startingCredit: number;
+  readonly startingCredit: number;
 
   /**
    * Starts a session at `now`, before its transport is open; the handshake deadline runs from here.
@@ -801,7 +807,7 @@ export class ClientSession {
       for (let queued = transmits.shift(); queued !== undefined; queued = transmits.shift()) {
         if (!("opens" in queued)) {
           const { stream, type, raw } = queued;
-          if (orderedOn(stream, type) && !this.leaves(stream)) continue;
+          if (!this.leaves(stream, queued.lagging)) continue;
           const transmit = this.encoded(stream, raw);
           return type === "ITEM" ? { ...transmit, carries: stream } : transmit;
         }
@@ -825,7 +831,7 @@ export class ClientSession {
   /** Whether `queued` will leave {@link pollOutput}, and not be skipped. */
   private live(queued: Queued): boolean {
     if ("opens" in queued) return queued.opens.phase.kind === "queued";
-    return !(orderedOn(queued.stream, queued.type) && this.lagging.get(queued.stream)?.dropped === true);
+    return queued.lagging?.dropped !== true;
   }
 
   /** Applies one input that arrived at `now`. Drain {@link pollOutput} afterwards. */
@@ -991,6 +997,27 @@ export class ClientSession {
     this.queuedLanes.delete(stream);
     this.waiting--;
     return true;
+  }
+
+  /**
+   * Forgets the server call on `stream` as this client's callee, as if it were complete: the frames
+   * the server sends on it later find a closed stream and are ignored (spec 6.1). For a call whose
+   * deadline passed after the client's END, which leaves nothing to send on it (spec 6.3, 8.6), so
+   * the calls the server holds open stay within HELLO `max_calls`. Frames already queued still leave.
+   * An even `stream`, one of the client's own calls, is left as it is.
+   */
+  forget(stream: number): void {
+    if (stream % 2 === 1) this.openCalls.delete(stream);
+  }
+
+  /**
+   * Marks the ITEM and END frames {@link send} queued on the server call `stream` and the driver has
+   * not taken as not to leave, as the client's own CANCEL does on a call it made, so a locally made
+   * ERROR sent next leaves in the second class alone, also under backpressure (spec 4.3). Frames
+   * sent on `stream` afterwards leave as usual.
+   */
+  discard(stream: number): void {
+    this.drop(stream);
   }
 
   /**
@@ -1293,32 +1320,39 @@ export class ClientSession {
     const priority = priorityOf(type);
     if (priority === 1) return this.urgent.push(this.encoded(stream, raw));
     if (type === "CANCEL") this.drop(stream);
-    this.transmits[orderedOn(stream, type) ? this.joined(stream, priority) : priority].push({ raw, stream, type });
+    if (!orderedOn(stream, type)) return this.transmits[priority].push({ raw, stream, type });
+    const lagging = this.joined(stream, priority);
+    this.transmits[lagging.priority].push({ raw, stream, type, lagging });
   }
 
-  /** The class an order-bound frame queued on `stream` goes in, recording it among the stream's waiting ones. */
-  private joined(stream: number, natural: QueuedPriority): QueuedPriority {
+  /**
+   * The record of the order-bound frames waiting on `stream` that a frame queued now joins, whose
+   * `priority` is its class.
+   */
+  private joined(stream: number, natural: QueuedPriority): Lagging {
     const waiting = this.lagging.get(stream);
     if (waiting === undefined) {
-      this.lagging.set(stream, { priority: natural, count: 1, dropped: false });
-      return natural;
+      const created: Lagging = { priority: natural, count: 1, dropped: false };
+      this.lagging.set(stream, created);
+      return created;
     }
     waiting.count++;
     waiting.priority = Math.max(waiting.priority, natural) as QueuedPriority;
-    return waiting.priority;
+    return waiting;
   }
 
-  /** Marks the order-bound frames waiting on `stream` as not to leave. */
+  /** Marks the order-bound frames waiting on `stream` as not to leave, and takes their record off the stream. */
   private drop(stream: number): void {
     const waiting = this.lagging.get(stream);
-    if (waiting !== undefined) waiting.dropped = true;
+    if (waiting === undefined) return;
+    waiting.dropped = true;
+    this.lagging.delete(stream);
   }
 
-  /** Takes one order-bound frame of `stream` off the waiting count, and says whether it may leave. */
-  private leaves(stream: number): boolean {
-    const waiting = this.lagging.get(stream);
+  /** Takes one frame of `stream` off the waiting count of its record `waiting`, and says whether it may leave. */
+  private leaves(stream: number, waiting: Lagging | undefined): boolean {
     if (waiting === undefined) return true;
-    if (--waiting.count === 0) this.lagging.delete(stream);
+    if (--waiting.count === 0 && this.lagging.get(stream) === waiting) this.lagging.delete(stream);
     return !waiting.dropped;
   }
 

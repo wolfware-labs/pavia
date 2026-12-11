@@ -1,6 +1,6 @@
 # Pavia Wire Protocol Specification
 
-**Version:** 1 (draft 0.16; see the Changelog at the end)
+**Version:** 1 (draft 0.17; see the Changelog at the end)
 **Status:** Working draft. Nothing here is frozen until the 1.0 milestone.
 
 ---
@@ -357,6 +357,7 @@ Each call stream has two halves: **caller → callee** (request half) and **call
 - A call is **complete** when both halves are closed, or when the callee sends RESULT or ERROR before the request half closed. On WebTransport, each side also FINs its QUIC send side after its terminal frame.
 - On a bidirectional call, a callee END sent while the request half is open closes only the response half. The call completes when the caller closes the request half with END or cancels it (CANCEL, or a reset on WebTransport). Only RESULT or ERROR completes a call before the request half closes.
 - A callee that has sent END on a bidirectional call and takes no more of the caller's ITEMs SHOULD discard every ITEM it has not taken, both those queued when it sent END and those that arrive later, and grant their credit back (§6.4), so a caller that is still sending is never stalled.
+- A callee whose application has stopped taking the caller's ITEMs on a client-stream or bidirectional call before the call completes MAY discard them in the same way, every ITEM it has not taken and those that arrive later, granting their credit back; it still answers the call.
 - The callee MAY close the response half (RESULT/ERROR) before the request half is closed, e.g. rejecting a client stream early. The request half is then closed implicitly: the callee frees the stream when it sends the terminal frame, the caller MUST stop sending ITEMs, and ITEMs or END already in flight are handled as frames on a closed stream (§6.1). On WebTransport the callee SHOULD send STOP_SENDING and the caller resets its send side.
 - Any frame after a terminal frame in the same half is a PROTOCOL_ERROR while the stream is open, except CANCEL, which the caller MAY send after END until the response half closes (§8.5). Once the call is complete, §6.1 applies.
 - On WebTransport, a QUIC stream reset (RESET_STREAM) by the caller MUST be treated as CANCEL; by the callee, as ERROR with code UNAVAILABLE unless a Pavia terminal frame was already received. A FIN on a half before its terminal frame (at a frame boundary, §5.3) is handled like RESET_STREAM on that half. A reset or FIN that arrives after the call is complete is ignored.
@@ -369,7 +370,7 @@ Each call stream has two halves: **caller → callee** (request half) and **call
 - Each call stream starts with a send window in each direction, its **initial credit**: `max(window, max_frame - 1)` of the receiver's advertised values. Frames sent **to the server** use the server's `window` and `max_frame` (WELCOME `limits`), frames sent **to the client** use the client's (HELLO `limits`, defaults 256 KiB and 1 MiB, §16). The same rule applies to `max_frame` itself: each side's advertised value bounds frames sent to it. `max_frame - 1` is the largest data section whose frame fits in `max_frame` (an ITEM with an empty header has a payload one byte larger than its data section, §5.2), so the initial credit admits any ITEM that can be framed. Both peers compute the same initial credit from HELLO and WELCOME. With the defaults it is 1,048,575 bytes.
 - Only **ITEM data sections** consume credit. CALL, RESULT, ERROR, END, CANCEL and CREDIT do not.
 - A sender MUST NOT send an ITEM whose data section exceeds its remaining window. It waits for CREDIT.
-- A receiver grants more window with `CREDIT {25: increment}` on the same stream ID. Receivers SHOULD grant credit as the application consumes items, not as bytes arrive, so that backpressure reaches the sender.
+- A receiver grants more window with `CREDIT {25: increment}` on the same stream ID. Receivers SHOULD grant credit as the application consumes items, or as a callee discards them (§6.3), not as bytes arrive, so that backpressure reaches the sender.
 - An ITEM larger than the sender's current window waits for CREDIT like any other. A receiver MUST eventually grant back, as the application consumes items, the credit those items used. Since the initial credit covers the largest data section whose frame fits in `max_frame`, a blocked stream then always regains enough credit for any ITEM that can be framed. An ITEM whose frame payload (Length, §5.2) would exceed the receiver's `max_frame` is rejected locally with RESOURCE_EXHAUSTED and never sent. The rejection is reported only to the producing code; the call stays open.
 - A CREDIT increment of 0 is a PROTOCOL_ERROR.
 - A send window above 2^31 - 1 bytes is a PROTOCOL_ERROR, whether CREDIT frames raise it there or HELLO or WELCOME advertise a `window` above it (§7.1, §7.2). The peer receiving CREDIT adds each increment without overflow and closes with PROTOCOL_ERROR once its window passes the ceiling.
@@ -593,6 +594,7 @@ Callee checks, in order (each failure answers with ERROR and closes the call):
 - The caller's library SHOULD also enforce the deadline locally (send CANCEL, complete with DEADLINE_EXCEEDED) to cover lost responses.
 - Servers MAY enforce a maximum deadline and a default deadline for calls without one.
 - For streaming shapes, the deadline covers the whole call, not individual items.
+- On a bidirectional call whose callee has already sent END, expiry sends nothing, since no frame may follow a terminal frame (§6.3); the callee MAY then treat the stream as closed (§6.1), which frees its place under `max_calls`.
 
 ### 8.7 Metadata
 - `meta` maps names to text or bytes. Names are lowercase ASCII `[a-z0-9-]`. Total encoded size counts toward the header limit. A name that violates this grammar makes the header malformed (PROTOCOL_ERROR, §5.4.1).
@@ -1278,6 +1280,10 @@ S→C  sid=0  PUBLICATION {9: "room:general", 11: 45, 12: 5}  data: {...}   ← 
 ---
 
 ## Changelog
+
+### draft 0.17
+- A callee whose application has stopped taking the caller's ITEMs on a client-stream or bidirectional call before the call completes MAY discard them, every ITEM it has not taken and those that arrive later, and grant their credit back, and it still answers the call (§6.3, §6.4).
+- On a bidirectional call whose callee has already sent END, the deadline's expiry sends nothing, and the callee MAY treat the stream as closed, freeing its `max_calls` place (§8.6).
 
 ### draft 0.16
 - A callee that has sent END on a bidirectional call and takes no more of the caller's ITEMs SHOULD discard every ITEM it has not taken, both those queued when it sent END and those that arrive later, and grant their credit back, so a caller that is still sending is never stalled (§6.3, §6.4).

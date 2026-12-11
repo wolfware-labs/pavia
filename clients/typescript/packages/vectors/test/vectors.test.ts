@@ -12,6 +12,9 @@ const repeat = (step: { send: Json }, times: number) => ({ send: { ...step.send,
 const call = (stream: number, shape: number) => ({ send: { stream, type: 16, header: `{2: "a/b", 5: ${shape}}` } });
 const expectFrame = (stream: number, type: number) => ({ expect: { stream, type } });
 const expectCall = (stream: number) => expectFrame(stream, 16);
+const expectShaped = (stream: number, shape: number) => ({
+  expect: { stream, type: 16, header: `{2: "a/b", 5: ${shape}}` },
+});
 const item = (stream: number) => send(stream, 17);
 const end = (stream: number) => send(stream, 18);
 const cancel = (stream: number) => send(stream, 21);
@@ -162,6 +165,50 @@ const SEND_CASES: [string, Json[], number[]][] = [
       send(3, 19),
     ],
     [3, 5, 11],
+  ],
+  [
+    "an ITEM, END or CREDIT send on a server stream whose shape does not take it, or a RESULT on a server stream",
+    [
+      expectShaped(1, 0),
+      item(1),
+      end(1),
+      credit(1),
+      expectShaped(3, 1),
+      credit(3),
+      send(3, 19),
+      expectShaped(5, 2),
+      item(5),
+      end(5),
+    ],
+    [1, 2, 3, 5, 6, 8, 9],
+  ],
+  [
+    "the callee's ITEMs and END on a server stream, then nothing",
+    [expectShaped(1, 1), item(1), item(1), end(1), item(1), send(1, 20)],
+    [4, 5],
+  ],
+  [
+    "a callee's CREDITs on a client-stream call until its RESULT",
+    [expectShaped(1, 2), credit(1), credit(1), send(1, 19), credit(1), send(1, 19)],
+    [4, 5],
+  ],
+  [
+    "a bidi callee's ITEM, CREDIT and END, and its ERROR, ended by both ENDs or the answer",
+    [
+      expectShaped(1, 3),
+      item(1),
+      credit(1),
+      end(1),
+      credit(1),
+      expectFrame(1, 18),
+      credit(1),
+      item(1),
+      expectShaped(3, 3),
+      item(3),
+      send(3, 20),
+      item(3),
+    ],
+    [6, 7, 11],
   ],
   [
     "integral floats read as integers",
@@ -971,11 +1018,17 @@ function handlerProblems(c: Json): string[] {
   const problems: string[] = [];
   for (const [method, handler] of Object.entries((c.handlers ?? {}) as Record<string, Json>)) {
     if (!METHOD_PATH.test(method)) problems.push(`handler ${method} is not a service/method path`);
-    if (typeof handler.returns !== "string") continue;
-    try {
-      if (patternCount(parse(handler.returns)) > 0) problems.push(`${method} returns a pattern`);
-    } catch (error) {
-      problems.push(`${method} returns: ${String(error)}`);
+    const values: [string, unknown][] = [
+      ["returns", handler.returns],
+      ...((handler.yields ?? []) as unknown[]).map((text): [string, unknown] => ["yields", text]),
+    ];
+    for (const [field, text] of values) {
+      if (typeof text !== "string") continue;
+      try {
+        if (patternCount(parse(text)) > 0) problems.push(`${method} ${field} a pattern`);
+      } catch (error) {
+        problems.push(`${method} ${field}: ${String(error)}`);
+      }
     }
   }
   return problems;
@@ -1008,6 +1061,16 @@ describe("scripts", () => {
       },
     };
     expect(handlerProblems(c)).toEqual(["handler chat is not a service/method path", "chat/confirm returns a pattern"]);
+  });
+
+  it("refuse a stream handler that yields a pattern", () => {
+    const c = {
+      handlers: {
+        "chat/feed": { kind: "server_stream", params: [], yields: ["1", "*", "{1: 2, ...}"] },
+        "chat/talk": { kind: "bidi_stream", params: [], yields: ["3"] },
+      },
+    };
+    expect(handlerProblems(c)).toEqual(["chat/feed yields a pattern", "chat/feed yields a pattern"]);
   });
 
   it("refuse each send case at its steps", () => {

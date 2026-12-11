@@ -20,10 +20,13 @@ export function grantedCaps(welcomeCaps: readonly string[]): ReadonlySet<string>
   return new Set(["calls", ...welcomeCaps]);
 }
 
-/** `requested` with `server-calls` added once, for a client that answers client methods (spec 8.8). */
-export function withServerCalls(requested: readonly string[] | undefined): readonly string[] {
+/**
+ * `requested` with `capability` added once, for a client whose handlers need it: `server-calls`
+ * (spec 8.8), or `streams` for a streaming one.
+ */
+export function withCapability(requested: readonly string[] | undefined, capability: Capability): readonly string[] {
   const caps = requested ?? [];
-  return caps.includes("server-calls") ? caps : [...caps, "server-calls"];
+  return caps.includes(capability) ? caps : [...caps, capability];
 }
 
 /** Whether WELCOME's `granted` names only `calls` and capabilities HELLO's `requested` asked for (spec 7.10). */

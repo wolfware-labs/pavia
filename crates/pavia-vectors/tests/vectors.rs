@@ -986,11 +986,19 @@ fn handler_problems(case: &Json) -> Vec<String> {
     if !is_method_path(method) {
       problems.push(format!("handler {method} is not a service/method path"));
     }
-    if let Some(text) = handler.get("returns").and_then(Json::as_str) {
+    let returns = handler.get("returns").and_then(Json::as_str).map(|text| ("returns", text));
+    let yields = handler
+      .get("yields")
+      .and_then(Json::as_array)
+      .into_iter()
+      .flatten()
+      .filter_map(Json::as_str)
+      .map(|text| ("yields", text));
+    for (field, text) in returns.into_iter().chain(yields) {
       match diag::parse(text) {
-        Ok(d) if count_patterns(&d) > 0 => problems.push(format!("{method} returns a pattern")),
+        Ok(d) if count_patterns(&d) > 0 => problems.push(format!("{method} {field} a pattern")),
         Ok(_) => {}
-        Err(e) => problems.push(format!("{method} returns: {e}")),
+        Err(e) => problems.push(format!("{method} {field}: {e}")),
       }
     }
   }
@@ -1080,14 +1088,54 @@ const CLIENT_SENDS: [(u64, Send); 4] = [
   ),
 ];
 
-/// The frames a client sends on a server (odd) stream after the server's CALL.
-const ANSWERS: [(u64, Send); 2] = [
+const EXPECTED_CALL: &str = "CALL expected on it";
+const EXPECTED_DOWNLOAD: &str = "server-stream or bidi CALL expected on it";
+const EXPECTED_UPLOAD: &str = "client-stream or bidi CALL expected on it";
+
+/// The frames a client sends on a server (odd) stream after the server's CALL, where it is the callee: its ITEMs
+/// and END on a server or bidirectional stream, its CREDIT where the server's ITEMs come (client-stream and
+/// bidirectional), its RESULT on a unary call or a client stream, and its ERROR on any call. Its own half of the
+/// call is the client half here, the server's request items the server half.
+const ANSWERS: [(u64, Send); 5] = [
+  (
+    17,
+    Send {
+      name: "an ITEM",
+      opener: EXPECTED_DOWNLOAD,
+      shapes: Some(DOWNLOADS),
+      needs: Needs::Half(Half::Client),
+      ends: &[],
+      once: false,
+    },
+  ),
+  (
+    18,
+    Send {
+      name: "an END",
+      opener: EXPECTED_DOWNLOAD,
+      shapes: Some(DOWNLOADS),
+      needs: Needs::Half(Half::Client),
+      ends: &[Half::Client],
+      once: true,
+    },
+  ),
+  (
+    22,
+    Send {
+      name: "a CREDIT",
+      opener: EXPECTED_UPLOAD,
+      shapes: Some(UPLOADS),
+      needs: Needs::Call,
+      ends: &[],
+      once: false,
+    },
+  ),
   (
     19,
     Send {
       name: "a RESULT",
-      opener: "CALL expected on it",
-      shapes: None,
+      opener: EXPECTED_CALL,
+      shapes: Some(&[0, 2]),
       needs: Needs::Call,
       ends: BOTH,
       once: true,
@@ -1097,7 +1145,7 @@ const ANSWERS: [(u64, Send); 2] = [
     20,
     Send {
       name: "an ERROR",
-      opener: "CALL expected on it",
+      opener: EXPECTED_CALL,
       shapes: None,
       needs: Needs::Call,
       ends: BOTH,
@@ -1152,6 +1200,18 @@ struct Stream {
 }
 
 impl Stream {
+  /// A call the server made with `shape`, which the client answers: its own half is open, and the server's
+  /// request half too when the server sends items (client-stream and bidirectional).
+  fn answering(shape: u64) -> Self {
+    let halves: &[Half] = if UPLOADS.contains(&shape) { BOTH } else { &[Half::Client] };
+    Self {
+      shape: Some(shape),
+      open: halves.iter().copied().collect(),
+      ended_by: HashMap::new(),
+      last: String::new(),
+    }
+  }
+
   /// A call opened with `shape`: a client half only when the client sends items on it.
   fn opened(shape: Option<u64>) -> Self {
     let halves: &[Half] = if shape.is_some_and(|shape| UPLOADS.contains(&shape)) {
@@ -1230,7 +1290,20 @@ fn send_problems(steps: &[Json]) -> Vec<(usize, String)> {
     let call = uint(&body["type"]) == Some(16);
     if verb == "expect" && call && !stream.is_multiple_of(2) && stream > transport.highest_server {
       transport.highest_server = stream;
-      transport.streams.insert(stream, Stream::opened(None));
+      let header = body
+        .get("header")
+        .and_then(Json::as_str)
+        .and_then(|text| diag::parse(text).ok());
+      let shape = header.as_ref().and_then(shape_of).unwrap_or(0);
+      transport.streams.insert(stream, Stream::answering(shape));
+    }
+    if verb == "expect"
+      && uint(&body["type"]) == Some(18)
+      && !stream.is_multiple_of(2)
+      && let Some(call) = transport.streams.get_mut(&stream)
+      && call.shape.is_some_and(|shape| UPLOADS.contains(&shape))
+    {
+      call.end(&[Half::Server], "the server's END");
     }
     if verb == "expect" && stream.is_multiple_of(2) {
       end_call(body, transport.streams.get_mut(&stream));
@@ -1351,6 +1424,11 @@ fn expect(stream: u64, kind: u64) -> Json {
 /// A client script's `expect` of a CALL on server stream `stream`.
 fn expect_call(stream: u64) -> Json {
   expect(stream, 16)
+}
+
+/// A client script's `expect` of a CALL of shape `shape` on server stream `stream`.
+fn expect_shaped(stream: u64, shape: u64) -> Json {
+  serde_json::json!({"expect": {"stream": stream, "type": 16, "header": format!("{{2: \"a/b\", 5: {shape}}}")}})
 }
 
 /// The client-script cases of the send rule, each with the indexes of the steps it refuses; the TypeScript
@@ -1544,6 +1622,50 @@ fn send_cases() -> Vec<(&'static str, Vec<Json>, Vec<usize>)> {
       vec![3, 5, 11],
     ),
     (
+      "an ITEM, END or CREDIT send on a server stream whose shape does not take it, or a RESULT on a server stream",
+      vec![
+        expect_shaped(1, 0),
+        item(1),
+        end(1),
+        credit(1),
+        expect_shaped(3, 1),
+        credit(3),
+        send(3, 19),
+        expect_shaped(5, 2),
+        item(5),
+        end(5),
+      ],
+      vec![1, 2, 3, 5, 6, 8, 9],
+    ),
+    (
+      "the callee's ITEMs and END on a server stream, then nothing",
+      vec![expect_shaped(1, 1), item(1), item(1), end(1), item(1), send(1, 20)],
+      vec![4, 5],
+    ),
+    (
+      "a callee's CREDITs on a client-stream call until its RESULT",
+      vec![expect_shaped(1, 2), credit(1), credit(1), send(1, 19), credit(1), send(1, 19)],
+      vec![4, 5],
+    ),
+    (
+      "a bidi callee's ITEM, CREDIT and END, and its ERROR, ended by both ENDs or the answer",
+      vec![
+        expect_shaped(1, 3),
+        item(1),
+        credit(1),
+        end(1),
+        credit(1),
+        expect(1, 18),
+        credit(1),
+        item(1),
+        expect_shaped(3, 3),
+        item(3),
+        send(3, 20),
+        item(3),
+      ],
+      vec![6, 7, 11],
+    ),
+    (
       "integral floats read as integers",
       vec![
         serde_json::json!({"send": {"stream": 2.0, "type": 16.0, "header": "{2: \"a/b\", 5: 2}", "repeat": 1.0}}),
@@ -1602,6 +1724,20 @@ fn a_handler_with_a_bad_path_or_a_pattern_return_is_refused() {
   assert_eq!(
     handler_problems(&case),
     ["handler chat is not a service/method path", "chat/confirm returns a pattern"]
+  );
+}
+
+#[test]
+fn a_stream_handler_that_yields_a_pattern_is_refused() {
+  let case = serde_json::json!({
+    "handlers": {
+      "chat/feed": {"kind": "server_stream", "params": [], "yields": ["1", "*", "{1: 2, ...}"]},
+      "chat/talk": {"kind": "bidi_stream", "params": [], "yields": ["3"]},
+    },
+  });
+  assert_eq!(
+    handler_problems(&case),
+    ["chat/feed yields a pattern", "chat/feed yields a pattern"]
   );
 }
 

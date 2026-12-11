@@ -23,13 +23,22 @@ export function harness(
   extra: Partial<InboundOptions> = {},
   codec: Codec = "cbor",
   dataLimits: DataLimits = DEFAULT_DATA_LIMITS,
+  startingCredit = 1_048_575,
 ) {
   const sent: Sent[] = [];
   const warnings: string[] = [];
-  const state = { clock: 0, ended: false, refuse: undefined as Refuser | undefined };
+  const discards: { readonly stream: number; readonly sentBefore: number }[] = [];
+  const forgotten: number[] = [];
+  const state = {
+    clock: 0,
+    ended: false,
+    refuse: undefined as Refuser | undefined,
+    window: 1 << 20 as number | undefined,
+  };
   const host: InboundHost = {
     codec,
     dataLimits,
+    startingCredit,
     get ended() {
       return state.ended;
     },
@@ -37,6 +46,13 @@ export function harness(
       const refused = state.refuse?.(frame);
       if (refused !== undefined) throw refused;
       sent.push({ stream, frame });
+    },
+    sendWindow: () => state.window,
+    forget: (stream) => {
+      forgotten.push(stream);
+    },
+    discard: (stream) => {
+      discards.push({ stream, sentBefore: sent.length });
     },
     defer: (task) => queueMicrotask(task),
     now: () => state.clock,
@@ -50,7 +66,7 @@ export function harness(
     maxPendingNotifyBytes: 4 << 20,
     ...extra,
   };
-  return { inbound: new Inbound(host, options), sent, warnings, state };
+  return { inbound: new Inbound(host, options), sent, warnings, discards, forgotten, state };
 }
 
 export function call(
