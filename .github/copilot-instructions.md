@@ -14,7 +14,7 @@ Pavia is a real-time RPC and messaging protocol (spec in `spec/pavia-protocol.md
 ## Commands
 
 - Rust: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `scripts/check-deps.sh` (crate dependency rules).
-- TypeScript, from `clients/typescript`: `pnpm install`, `pnpm typecheck`, `pnpm lint`, `pnpm test`.
+- TypeScript, from `clients/typescript`: `pnpm install`, `pnpm typecheck`, `pnpm lint`, `pnpm test`. The pnpm in `packageManager` must come first on `PATH` (corepack's shims, or pnpm 12 or later). Dependency build scripts are refused, and a new `allowBuilds` entry needs a reason in the PR.
 - Spec: `scripts/spec-guard.sh <base> <head>` (versioning rules).
 - Vectors: `uvx check-jsonschema --schemafile vectors/schema/<kind>.schema.json vectors/<kind>/*.json`.
 
