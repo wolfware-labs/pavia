@@ -41,11 +41,16 @@ fn accepting(params: usize) -> Handler {
   Handler::client_stream(params, |_, _, _| async { Ok(Value::Null) })
 }
 
+fn bidirectional(params: usize) -> Handler {
+  Handler::bidi(params, |_, _, _, _| async { Ok(()) })
+}
+
 fn call(shape: Shape) -> MethodEntry<Handler> {
   let handler = match shape {
     Shape::ServerStream => streaming(0),
     Shape::ClientStream => accepting(0),
-    _ => handler(0),
+    Shape::Bidirectional => bidirectional(0),
+    Shape::Unary => handler(0),
   };
   MethodEntry::call(handler).with_shape(shape)
 }
@@ -83,7 +88,7 @@ fn refuses_a_handler_that_does_not_serve_the_shape_of_its_method() {
     ),
     (
       "s/chat",
-      MethodEntry::call(handler(0))
+      MethodEntry::call(bidirectional(0))
         .with_shape(Shape::Bidirectional)
         .accepts::<u8>()
         .yields::<u8>(),
@@ -233,6 +238,21 @@ fn refuses_a_streaming_call_without_its_item_types() {
       "server method s/server: a server_stream call needs `yields`",
       "client method s/half: a bidi call needs `yields`",
     ]
+  );
+}
+
+#[test]
+fn refuses_a_unary_handler_on_a_bidi_method() {
+  let methods = server(vec![(
+    "s/x",
+    MethodEntry::call(handler(0))
+      .with_shape(Shape::Bidirectional)
+      .accepts::<u8>()
+      .yields::<u8>(),
+  )]);
+  assert_eq!(
+    problems(&methods),
+    ["server method s/x: the handler does not serve bidi calls"]
   );
 }
 

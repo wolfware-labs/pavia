@@ -16,5 +16,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Check spec versioning rules
-        run: scripts/spec-guard.sh "origin/${{ github.base_ref }}" "${{ github.sha }}"
+        run: |
+          git rev-parse --verify --quiet "${GITHUB_SHA}^2" > /dev/null \
+            || { echo "spec-guard: ${GITHUB_SHA} is not the pull request's merge commit" >&2; exit 1; }
+          scripts/spec-guard.sh "${GITHUB_SHA}^1" "${GITHUB_SHA}"

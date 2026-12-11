@@ -4,7 +4,8 @@
 //! as ITEM after END, is the call state machine's question; capabilities and the handshake are
 //! session checks.
 //!
-//! [`Shape`], who streams in a call (§8.1), is public so method registries can record it.
+//! [`Shape`], who streams in a call (§8.1), is public so method registries can record it and
+//! drivers can ask which side of a call sends ITEMs.
 
 use crate::error::ProtocolError;
 use crate::frame::FrameType;

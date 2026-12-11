@@ -50,7 +50,8 @@ Protocol
   - [x] Server-stream calls in the Rust server and the TypeScript client, with per-stream credit on WebSocket
   - [x] Client streams and bidirectional streams in the TypeScript client, as caller
   - [x] Client streams in the Rust server
-  - [ ] Bidirectional streams in the Rust server, and client and bidi streams in the TypeScript client as callee
+  - [x] Bidirectional streams in the Rust server
+  - [ ] Client and bidi streams in the TypeScript client as callee
   - [ ] Stream cancellation and deadlines that cover a whole stream
 - [ ] Targeting: sessions, users, groups, lifecycle hooks, slow-consumer handling
 - [ ] WebTransport over HTTP/3 with automatic WebSocket fallback

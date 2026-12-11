@@ -8,11 +8,8 @@ use std::sync::Arc;
 
 use pavia_proto::contract::{ContractPolicy, Fingerprint};
 use pavia_proto::session::Config as SessionConfig;
-use pavia_server::auth::{AllowAll, Permissive};
 use pavia_server::methods::MethodRegistry;
-use pavia_server::session;
-use pavia_server::sessions::Registry;
-use pavia_server::websocket::{Config, Endpoint, Transport};
+use runner::served;
 use runner::{Script, Verdict};
 use serde_json::{Value, json};
 
@@ -22,19 +19,11 @@ fn run(contract: Option<[u8; 32]>, policy: ContractPolicy, steps: Value) -> Verd
   let mut config = SessionConfig::default();
   config.contract = contract.map(Fingerprint::new);
   config.contract_policy = policy;
-  let config = config.validate().unwrap();
-  let methods = Arc::new(MethodRegistry::new());
-  let endpoint = Endpoint::new(Config::new("/rt", &config), move |transport: Transport| {
-    let methods = Arc::clone(&methods);
-    async move {
-      session::run(transport, &Registry::new(), &methods, &Permissive, &Arc::new(AllowAll)).await;
-    }
-  });
   let script = Script::parse(&json!({
     "id": "contract", "spec": ["7.2", "12.5"], "note": "", "binding": "ws", "codec": "cbor", "steps": steps,
   }))
   .unwrap();
-  runner::run_in_both_modes(&script, endpoint).unwrap()
+  served::play(&script, config, Arc::new(MethodRegistry::new())).unwrap()
 }
 
 fn hello(contract: Option<&str>) -> Value {

@@ -1,5 +1,6 @@
-//! The sink of a server-stream handler (§8.3): each item it sends is encoded in the handler's task
-//! and handed to the session's task, which puts it on the wire as ITEM and answers whether it did.
+//! The sink of a server-stream or bidirectional handler (§8.3): each item it sends is encoded in the
+//! handler's task and handed to the session's task, which puts it on the wire as ITEM and answers
+//! whether it did.
 
 use bytes::Bytes;
 use pavia_proto::data::{Codec, EncodeError, Value};
@@ -9,9 +10,10 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::{HandlerError, encode};
 
-/// Where a server-stream handler sends its items, made by the session for each call of a handler
-/// made with [`Handler::server_stream`](super::Handler::server_stream). Items reach the client in
-/// the order they are sent, and the call's END or ERROR follows the last one (§8.3, §8.9). Such a
+/// Where a server-stream or bidirectional handler sends its items, made by the session for each
+/// call of a handler made with [`Handler::server_stream`](super::Handler::server_stream) or
+/// [`Handler::bidi`](super::Handler::bidi). Items reach the client in the order they are sent, and
+/// the call's END or ERROR follows the last one (§8.3, §8.9). Such a
 /// handler registered for a NOTIFY method has no call to stream on: the manifest export refuses
 /// it, and when it runs anyway every item it sends is refused with [`ItemRefused::Closed`].
 #[derive(Debug)]

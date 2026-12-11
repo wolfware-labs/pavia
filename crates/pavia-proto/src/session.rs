@@ -58,9 +58,9 @@
 //! call stays open (§6.4). ITEMs are held to per-stream credit (§6.4): each direction of a call
 //! starts at `max(window, max_frame - 1)` of the receiver's limits; [`Session::send_item`] refuses
 //! an ITEM the client's credit does not cover, and [`Output::Unblocked`] says when its CREDIT does.
-//! An ITEM from the client beyond this server's credit closes with PROTOCOL_ERROR. On a
-//! client-stream call the data of each accepted ITEM stays in the session, packed per call beside
-//! its receive window, until the driver takes it: [`Output::Readable`] says when a call has
+//! An ITEM from the client beyond this server's credit closes with PROTOCOL_ERROR. On a call the
+//! client streams on (client-stream and bidirectional), the data of each accepted ITEM stays in the
+//! session, packed per call beside its receive window, until the driver takes it: [`Output::Readable`] says when a call has
 //! something to take, [`Session::take_item`] hands the items out in order and then the client's
 //! END, and grants each item's data back with CREDIT (§6.3, §6.4). A CREDIT on a call where this
 //! side sends no more ITEMs is ignored; one on the control stream closes with PROTOCOL_ERROR
@@ -238,8 +238,8 @@ pub enum Output {
   /// `call.shape` is the value the client sent, known or not. A shape the session does not know
   /// is tracked as a client stream, so ITEMs and END the client sent behind it are taken as
   /// frames of that call, until the driver refuses it at step 3, which frees what it queued. A
-  /// client-stream call gets its items through [`Session::take_item`] once [`Output::Readable`]
-  /// says there is one (§8.3).
+  /// call the client streams on gets its items through [`Session::take_item`] once
+  /// [`Output::Readable`] says there is one (§8.3).
   Call {
     /// The call stream.
     stream: u64,
@@ -299,11 +299,11 @@ pub enum Output {
     /// The call stream.
     stream: u64,
   },
-  /// The client-stream call on `stream` went from nothing to take to something: its first item
-  /// since the last [`Taken::Pending`], or its END. The driver takes with
-  /// [`Session::take_item`] until that answers [`Taken::Pending`] or [`Taken::Ended`]. One message
-  /// raises at most one per call, however many ITEM frames it holds, and a call raises no more
-  /// until [`Session::take_item`] has answered [`Taken::Pending`] (§8.3).
+  /// A call the client streams on, on `stream`, went from nothing to take to something: its first
+  /// item since the last [`Taken::Pending`], or its END. The driver takes with [`Session::take_item`]
+  /// until that answers [`Taken::Pending`] or [`Taken::Ended`]. One message raises at most one per
+  /// call, however many ITEM frames it holds, and a call raises no more until
+  /// [`Session::take_item`] has answered [`Taken::Pending`] (§8.3).
   Readable {
     /// The call stream, from [`Output::Call`].
     stream: u64,
@@ -391,6 +391,10 @@ enum State {
 struct Calls {
   ids: StreamIds,
   open: HashMap<u64, OpenCall>,
+  /// The streams whose queue's cut dropped an ITEM of the message being received, each once, in
+  /// the order they first did, so their credit is granted once per message
+  /// (`grant_dropped_of_message`). [`OpenCall::recorded`] says which calls are in it.
+  dropped: Vec<u64>,
 }
 
 /// An open call: its state, and the credit of each direction (§6.4).
@@ -404,9 +408,22 @@ struct OpenCall {
   receive: ReceiveWindow,
   /// The ITEM data received and not yet taken, and the caller's END.
   queue: ItemQueue,
+  /// The call is in [`Calls::dropped`] for the message being received: set when its cut first
+  /// drops an ITEM there, cleared when the message's grants are made.
+  recorded: bool,
 }
 
 impl Calls {
+  /// Records that the queue's cut on `stream` dropped an ITEM of the message being received, once
+  /// per stream and message, at the cost of one lookup however many calls are recorded.
+  fn dropped_on(&mut self, stream: u64) {
+    if let Some(open) = self.open.get_mut(&stream)
+      && !std::mem::replace(&mut open.recorded, true)
+    {
+      self.dropped.push(stream);
+    }
+  }
+
   fn opened_by(&self, side: Side) -> u64 {
     let opened = self.open.keys().filter(|&&stream| ids::initiator(stream) == side).count();
     u64::try_from(opened).unwrap_or(u64::MAX)
@@ -545,6 +562,7 @@ impl Session {
       calls: Calls {
         ids: StreamIds::new(Side::Server),
         open: HashMap::new(),
+        dropped: Vec::new(),
       },
       state: State::AwaitHello {
         deadline: now + config.0.handshake_timeout,
@@ -664,9 +682,9 @@ impl Session {
     }
   }
 
-  /// Takes the next item the client sent on the call on `stream`, at `now` (§8.3). The client
-  /// streams of #86 and #87 call it when [`Output::Readable`] says the call has something to take,
-  /// and again until it answers [`Taken::Pending`].
+  /// Takes the next item the client sent on the call on `stream`, at `now` (§8.3). The drivers of
+  /// the calls the client streams on call it when [`Output::Readable`] says the call has something
+  /// to take, and again until it answers [`Taken::Pending`].
   ///
   /// The item's data length is granted back with CREDIT once half the stream's initial credit is
   /// owed or nothing received is left untaken, never as ITEMs arrive, so a handler that stops
@@ -797,6 +815,11 @@ impl Session {
   }
 
   fn receive(&mut self, message: Bytes) {
+    self.receive_frames(message);
+    self.grant_dropped_of_message();
+  }
+
+  fn receive_frames(&mut self, message: Bytes) {
     if let State::Established { idle_at, .. } = &mut self.state {
       *idle_at = self.now + self.config.0.idle_timeout;
     }
@@ -1054,6 +1077,7 @@ impl Session {
       send: SendWindow::new(initial_credit(self.peer_window(), self.peer_max_frame())),
       receive: ReceiveWindow::new(credit),
       queue: ItemQueue::new(credit),
+      recorded: false,
     };
     self.calls.open.insert(stream, open);
   }
@@ -1073,7 +1097,9 @@ impl Session {
   }
 
   /// Counts an ITEM the client sent on `stream` against the credit this side gave, then queues
-  /// its data for [`take_item`](Self::take_item) (§6.4). Nothing is queued once the count failed.
+  /// its data for [`take_item`](Self::take_item) (§6.4), or, behind a queue's cut, records the
+  /// stream so the message's dropped bytes are granted back together once it is applied
+  /// (`grant_dropped_of_message`). Nothing is queued once the count failed.
   /// Only the client's ITEMs reach here: a server call is unary, so the shape refuses the
   /// client's ITEM on it before this runs.
   fn received(&mut self, stream: u64, item: &Item) {
@@ -1084,22 +1110,53 @@ impl Session {
       .get_mut(&stream)
       .map_or(Ok(()), |open| open.receive.receive(length));
     match counted {
-      Ok(()) => self.queued(stream, |queue| queue.push(&item.data)),
+      Ok(()) => {
+        if self.queued(stream, |queue| queue.push(&item.data)) == Some(false) {
+          self.calls.dropped_on(stream);
+        }
+      }
       Err(error) => self.fail(&error),
     }
   }
 
-  /// Applies `change` to the queue of `stream`, and raises [`Output::Readable`] when it took the
-  /// call from nothing to take to something.
-  fn queued(&mut self, stream: u64, change: impl FnOnce(&mut ItemQueue)) {
-    let Some(open) = self.calls.open.get_mut(&stream) else {
+  /// Grants back, once per call, the credit of the items the queue's cut dropped in the message
+  /// just applied (`grant_dropped`), so a message of N dropped ITEMs earns one CREDIT, not N.
+  fn grant_dropped_of_message(&mut self) {
+    let mut streams = std::mem::take(&mut self.calls.dropped);
+    for &stream in &streams {
+      if let Some(open) = self.calls.open.get_mut(&stream) {
+        open.recorded = false;
+      }
+      self.grant_dropped(stream);
+    }
+    streams.clear();
+    self.calls.dropped = streams;
+  }
+
+  /// Grants back the credit of the items the queue's cut dropped on `stream`, once this side has
+  /// closed the response half with END: nothing will take them, and a caller still sending must
+  /// not stall (§6.3, §6.4). While the response half is open they stay owed, as on a client
+  /// stream, whose cut item fails the call when it is taken. After RESULT or ERROR nothing is
+  /// granted: the call is complete, so the caller sends no more ITEMs and no credit applies.
+  fn grant_dropped(&mut self, stream: u64) {
+    let Some(open) = self.calls.open.get_mut(&stream).filter(|open| !open.call.response_open()) else {
       return;
     };
+    let dropped = open.queue.take_dropped();
+    self.consumed(stream, dropped, self.now);
+  }
+
+  /// Applies `change` to the queue of `stream`, and raises [`Output::Readable`] when it took the
+  /// call from nothing to take to something. Answers what `change` did, or `None` for a stream
+  /// with no open call.
+  fn queued<R>(&mut self, stream: u64, change: impl FnOnce(&mut ItemQueue) -> R) -> Option<R> {
+    let open = self.calls.open.get_mut(&stream)?;
     let waiting = open.queue.is_pending();
-    change(&mut open.queue);
+    let changed = change(&mut open.queue);
     if waiting && !open.queue.is_pending() {
       self.outputs.push_back(Output::Readable { stream });
     }
+    Some(changed)
   }
 
   /// The client's role on `stream`: the sender of every frame this side receives there.
@@ -1181,6 +1238,7 @@ impl Session {
     if let (Some(open), Some(frame_type)) = (self.calls.open.get_mut(&stream), frame.frame_type())
       && open.call.on_frame(Role::Callee, frame_type).is_ok()
     {
+      self.grant_dropped(stream);
       self.calls.settle(stream);
       self.transmit_on(stream, frame);
     }

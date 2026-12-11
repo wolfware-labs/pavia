@@ -224,6 +224,27 @@ proptest! {
   }
 
   #[test]
+  fn never_grants_on_a_zero_byte_consumption(
+    initial in Limits::FLOOR..=Limits::MAX_WINDOW,
+    steps in prop::collection::vec(any_step(), 0..64),
+  ) {
+    let mut window = ReceiveWindow::new(initial);
+    for step in steps {
+      match step {
+        Step::Receive(bytes) => {
+          let _ = window.receive(bytes);
+        }
+        Step::Consume(bytes) => {
+          window.consumed(bytes);
+        }
+      }
+      let before = window;
+      prop_assert_eq!(window.consumed(0), None);
+      prop_assert_eq!(window, before);
+    }
+  }
+
+  #[test]
   fn never_lets_the_send_window_pass_its_ceiling(
     initial in Limits::FLOOR..=Limits::MAX_WINDOW,
     grants in prop::collection::vec(prop_oneof![1u64..1 << 20, Just(varint::MAX)], 0..32),

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  type BidiStreamSignature,
   type CallSignature,
   CloseCode,
   type ClientStreamSignature,
@@ -22,6 +23,14 @@ const UPLOAD: ClientStreamSignature = {
   params: [],
   accepts: "bytes",
   returns: "u64",
+  types: {},
+};
+
+const ECHO: BidiStreamSignature = {
+  method: "peer/echo",
+  params: [],
+  accepts: "bytes",
+  yields: "bytes",
   types: {},
 };
 
@@ -105,6 +114,24 @@ describe.skipIf(URL === undefined)("against the Rust server (crates/pavia-server
     }
     expect(await connection.clientStream(UPLOAD, [], chunks(300))).toBe(300n);
     expect(await connection.clientStream(UPLOAD, [], chunks(3))).toBe(3n);
+    const ending = await connection.close(CloseCode.NORMAL, "done");
+    expect(ending).toMatchObject({ kind: "closed", by: "local", code: CloseCode.NORMAL });
+  }, 20_000);
+
+  it("echoes past both starting credits, then echoes again", async () => {
+    const connection = await connect(URL as string, { codecs: ["cbor"], caps: ["streams"] });
+    const chunk = (index: number) => new Uint8Array(8_192).fill(index % 256);
+    function* chunks(count: number): Generator<Uint8Array> {
+      for (let index = 0; index < count; index += 1) yield chunk(index);
+    }
+    for (const count of [300, 3]) {
+      let index = 0;
+      for await (const echoed of connection.bidiStream<Uint8Array>(ECHO, [], chunks(count))) {
+        expect(echoed).toEqual(chunk(index));
+        index += 1;
+      }
+      expect(index).toBe(count);
+    }
     const ending = await connection.close(CloseCode.NORMAL, "done");
     expect(ending).toMatchObject({ kind: "closed", by: "local", code: CloseCode.NORMAL });
   }, 20_000);
