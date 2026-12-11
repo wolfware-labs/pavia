@@ -525,4 +525,3 @@ test("inbound/handlers/register", async ({ bench }) => {
   }).run();
   if (registered !== 3) throw new Error(`${registered} methods registered, not 3`);
 });
-
