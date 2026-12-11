@@ -336,7 +336,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Audit the workflows and the Dependabot config with zizmor
-        run: pipx run --spec "$ZIZMOR" zizmor --offline --strict-collection --format=github .
+        run: pipx run --spec "$ZIZMOR" zizmor --offline --strict-collection --collect=all --format=github .
 
   fuzz:
     name: fuzz
