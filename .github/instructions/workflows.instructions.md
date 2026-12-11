@@ -1,5 +1,5 @@
 ---
-applyTo: ".github/workflows/**,.github/dependabot.yml,scripts/**"
+applyTo: ".github/workflows/**,.github/dependabot.yml,.github/zizmor.yml,scripts/**"
 ---
 
 Reviewing CI and scripts:
