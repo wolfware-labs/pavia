@@ -88,7 +88,7 @@ regenerate() {
 }
 
 typecheck() {
-  pnpm --dir "$package" exec tsc -p tsconfig.json --noEmit --pretty false
+  (cd "$package" && pnpm exec tsc -p tsconfig.json --noEmit --pretty false)
 }
 
 echo "check-exit-criterion: export and generate from the committed contract"
