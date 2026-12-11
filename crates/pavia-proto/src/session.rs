@@ -1143,9 +1143,7 @@ impl Session {
       return;
     };
     let dropped = open.queue.take_dropped();
-    if dropped > 0 {
-      self.consumed(stream, dropped, self.now);
-    }
+    self.consumed(stream, dropped, self.now);
   }
 
   /// Applies `change` to the queue of `stream`, and raises [`Output::Readable`] when it took the
