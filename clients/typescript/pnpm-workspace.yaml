@@ -1,2 +1,5 @@
 packages:
   - "packages/*"
+allowBuilds: {}
+strictDepBuilds: true
+dangerouslyAllowAllBuilds: false
