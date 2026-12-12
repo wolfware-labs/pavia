@@ -611,7 +611,7 @@ test("connection/stream/callee", async ({ bench }) => {
     runs++;
     socket.deliver(message(call, stream));
     await until(() => wire.ends === runs);
-  }).run();
+  }).run(RUN);
   wired({ items: SENT, ends: 1 }, runs);
   void connection.close();
 });
@@ -624,7 +624,7 @@ test("connection/connect/stream-handlers", async ({ bench }) => {
   await bench("connection/connect/stream-handlers", async () => {
     const { connection } = await established([], {}, FED);
     void connection.close();
-  }).run();
+  }).run(RUN);
   sink = undefined;
   const listed = (name: string) => hello?.filter((cap) => cap === name).length;
   if (listed("server-calls") !== 1 || listed("streams") !== 1) {

@@ -54,7 +54,7 @@ describe("Fifo", () => {
 
   it("keeps at most twice its length of backing items while it drains", () => {
     const fifo = new Fifo<number>();
-    const backing = () => (fifo as unknown as { items: unknown[] }).items.length;
+    const backing = () => fifo["items"].length;
     for (let n = 0; n < 10_000; n++) fifo.push(n);
     let widest = 0;
     while (fifo.length > 0) {
