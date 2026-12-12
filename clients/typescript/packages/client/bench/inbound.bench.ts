@@ -428,7 +428,7 @@ test("inbound/stream/server", async ({ bench }) => {
     runs++;
     streams.receive(stream, call);
     await until(() => wire.ends === runs);
-  }).run();
+  }).run(RUN);
   expected({ items: STREAMED, ends: 1 }, runs);
 });
 
@@ -442,7 +442,7 @@ test("inbound/stream/client", async ({ bench }) => {
     deliverItems(stream);
     streams.receive(stream, { type: "END" });
     await until(() => wire.results === runs);
-  }).run();
+  }).run(RUN);
   expected({ credited: STREAMED, results: 1 }, runs);
 });
 
@@ -456,7 +456,7 @@ test("inbound/stream/bidi", async ({ bench }) => {
     deliverItems(stream);
     streams.receive(stream, { type: "END" });
     await until(() => wire.ends === runs);
-  }).run();
+  }).run(RUN);
   expected({ items: STREAMED, credited: STREAMED, ends: 1 }, runs);
 });
 
@@ -471,7 +471,7 @@ test("inbound/stream/drain", async ({ bench }) => {
     deliverItems(stream);
     await until(() => wire.credited === runs * STREAMED);
     streams.receive(stream, { type: "END" });
-  }).run();
+  }).run(RUN);
   expected({ items: 1, ends: 1, credited: STREAMED }, runs);
 });
 
@@ -485,7 +485,7 @@ test("inbound/stream/stopped-reading", async ({ bench }) => {
     deliverItems(stream);
     streams.receive(stream, { type: "END" });
     await until(() => wire.results === runs);
-  }).run();
+  }).run(RUN);
   expected({ credited: STREAMED, results: 1 }, runs);
 });
 
@@ -499,7 +499,7 @@ test("inbound/stream/cancel", async ({ bench }) => {
     await until(() => wire.items === runs);
     streams.receive(stream, { type: "CANCEL" });
     await until(() => wire.errors === runs);
-  }).run();
+  }).run(RUN);
   expected({ items: 1, errors: 1 }, runs);
 });
 
@@ -512,7 +512,7 @@ test("inbound/stream/undecodable", async ({ bench }) => {
     streams.receive(stream, call);
     streams.receive(stream, { type: "ITEM", data: new Uint8Array([0xff]) });
     await until(() => wire.invalid === runs);
-  }).run();
+  }).run(RUN);
   expected({ errors: 1, invalid: 1 }, runs);
 });
 
@@ -523,6 +523,6 @@ test("inbound/handlers/register", async ({ bench }) => {
       .serverStream(FEED, () => [])
       .clientStream(UPLOAD, () => 0)
       .bidiStream(TALK, () => []).size;
-  }).run();
+  }).run(RUN);
   if (registered !== 3) throw new Error(`${registered} methods registered, not 3`);
 });
