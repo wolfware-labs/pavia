@@ -16,9 +16,10 @@
 //! `peer/flood(tag: string, count: u64, size: u64)` is a server stream that yields `count` byte strings
 //! of `size` bytes as fast as the client's credit lets it, and counts under `tag` each item the session
 //! admitted; `peer/admitted(tag: string) -> u64` answers that count, or NOT_FOUND for a tag no flood
-//! started. Together they let a spec that pulls slowly read how far the server ran ahead of it. A flood
-//! of more than 1,000 items, of items above 65,532 bytes (the largest that frames as one ITEM at the
-//! 64 KiB `max_frame` floor), or under a 65th tag is refused INVALID_ARGUMENT before the stream starts.
+//! started. Together they let a spec that pulls slowly read how far the server ran ahead of it. The server
+//! keeps the 64 newest tags: a 65th tag makes it forget the oldest, and a tag it knows restarts at 0 and
+//! keeps its place. A flood of more than 1,000 items, or of items above 65,532 bytes (the largest that
+//! frames as one ITEM at the 64 KiB `max_frame` floor), is refused INVALID_ARGUMENT before the stream starts.
 //!
 //! It listens on `PAVIA_ADDR` (default `127.0.0.1:0`) and prints `listening ws://<addr>/rt`
 //! once it accepts connections. `PAVIA_IDLE_MS` replaces the 600 ms idle timeout, for runs on a
@@ -29,7 +30,7 @@
 //! cargo run -p pavia-server --example ts-peer
 //! ```
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -97,29 +98,39 @@ async fn count(_: HandlerContext, mut yields: Yields, arguments: Vec<Value>) -> 
 }
 
 #[derive(Default)]
-struct Floods(Mutex<HashMap<String, u64>>);
+struct FloodCounts {
+  admitted: HashMap<String, u64>,
+  oldest_first: VecDeque<String>,
+}
+
+#[derive(Default)]
+struct Floods(Mutex<FloodCounts>);
 
 impl Floods {
-  fn start(&self, tag: &str) -> bool {
+  fn start(&self, tag: &str) {
     let mut floods = self.lock();
-    if !floods.contains_key(tag) && floods.len() >= MAX_FLOOD_TAGS {
-      return false;
+    if floods.admitted.insert(tag.to_owned(), 0).is_some() {
+      return;
     }
-    floods.insert(tag.to_owned(), 0);
-    true
+    floods.oldest_first.push_back(tag.to_owned());
+    if floods.oldest_first.len() > MAX_FLOOD_TAGS
+      && let Some(forgotten) = floods.oldest_first.pop_front()
+    {
+      floods.admitted.remove(&forgotten);
+    }
   }
 
   fn record(&self, tag: &str) {
-    if let Some(admitted) = self.lock().get_mut(tag) {
+    if let Some(admitted) = self.lock().admitted.get_mut(tag) {
       *admitted += 1;
     }
   }
 
   fn admitted(&self, tag: &str) -> Option<u64> {
-    self.lock().get(tag).copied()
+    self.lock().admitted.get(tag).copied()
   }
 
-  fn lock(&self) -> MutexGuard<'_, HashMap<String, u64>> {
+  fn lock(&self) -> MutexGuard<'_, FloodCounts> {
     self.0.lock().unwrap_or_else(PoisonError::into_inner)
   }
 }
@@ -137,9 +148,7 @@ fn admit_flood(floods: &Floods, tag: &str, count: u64, size: u64) -> Result<usiz
     return Err(invalid_argument("peer/flood size is above 65532"));
   }
   let size = usize::try_from(size).map_err(HandlerError::unexpected)?;
-  if !floods.start(tag) {
-    return Err(invalid_argument("peer/flood already counts 64 tags"));
-  }
+  floods.start(tag);
   Ok(size)
 }
 
@@ -416,14 +425,15 @@ mod tests {
   }
 
   #[test]
-  fn refuses_a_sixty_fifth_tag() {
+  fn admits_a_sixty_fifth_tag_and_forgets_the_oldest() {
     let floods = Floods::default();
     for tag in 0..64 {
       admit_flood(&floods, &tag.to_string(), 1, 1).unwrap();
     }
-    let error = refusal(admit_flood(&floods, "extra", 1, 1));
-    assert_eq!(error, invalid_argument("peer/flood already counts 64 tags"));
-    assert_eq!(floods.admitted("extra"), None);
+    admit_flood(&floods, "extra", 1, 1).unwrap();
+    assert_eq!(floods.admitted("extra"), Some(0));
+    assert_eq!(floods.admitted("0"), None);
+    assert_eq!(floods.admitted("1"), Some(0));
   }
 
   #[test]
@@ -435,6 +445,32 @@ mod tests {
     floods.record("0");
     admit_flood(&floods, "0", 1, 1).unwrap();
     assert_eq!(floods.admitted("0"), Some(0));
+    assert_eq!(floods.admitted("1"), Some(0));
+  }
+
+  #[test]
+  fn a_restarted_tag_keeps_its_place_in_the_order() {
+    let floods = Floods::default();
+    for tag in 0..64 {
+      admit_flood(&floods, &tag.to_string(), 1, 1).unwrap();
+    }
+    admit_flood(&floods, "0", 1, 1).unwrap();
+    admit_flood(&floods, "extra", 1, 1).unwrap();
+    assert_eq!(floods.admitted("0"), None);
+    assert_eq!(floods.admitted("1"), Some(0));
+  }
+
+  #[test]
+  fn never_holds_more_than_sixty_four_tags() {
+    let floods = Floods::default();
+    for tag in 0..200 {
+      admit_flood(&floods, &tag.to_string(), 1, 1).unwrap();
+    }
+    let held = (0..200).filter(|tag| floods.admitted(&tag.to_string()).is_some()).count();
+    assert_eq!(held, 64);
+    assert_eq!(floods.admitted("199"), Some(0));
+    assert_eq!(floods.admitted("135"), None);
+    assert_eq!(floods.admitted("136"), Some(0));
   }
 
   #[test]
