@@ -2,7 +2,7 @@
 //! the `ts-integration` and `ts-e2e` CI jobs): a WebSocket endpoint at `/rt` with a short heartbeat (`hb` 200 ms,
 //! `idle` 600 ms), so a session that stays open for a second has lived on PING and PONG alone.
 //!
-//! It has two server methods. `peer/ask(prompt: string) -> bool` sends the client the notification
+//! It has these server methods. `peer/ask(prompt: string) -> bool` sends the client the notification
 //! `peer/told(text: string)` with the prompt, then calls the client method
 //! `peer/confirm(prompt: string) -> bool` and answers with what the client answered (§8.8, §9.1).
 //! Nothing orders the notification against the server call on the wire. `peer/count(to: u64)` is a
@@ -13,6 +13,10 @@
 //! purpose from the `u64` `peer/echo` of `tests/bidi_stream.rs`: the handler bodies are the same untyped
 //! echo, and each registry declares the items its own suite sends, which here are the byte strings of
 //! `clients/typescript/packages/client/test/integration.test.ts`.
+//! `peer/flood(tag: string, count: u64, size: u64)` is a server stream that yields `count` byte strings
+//! of `size` bytes as fast as the client's credit lets it, and counts under `tag` each item the session
+//! admitted; `peer/admitted(tag: string) -> u64` answers that count, or NOT_FOUND for a tag no flood
+//! started. Together they let a spec that pulls slowly read how far the server ran ahead of it.
 //!
 //! It listens on `PAVIA_ADDR` (default `127.0.0.1:0`) and prints `listening ws://<addr>/rt`
 //! once it accepts connections. `PAVIA_IDLE_MS` replaces the 600 ms idle timeout, for runs on a
@@ -23,16 +27,21 @@
 //! cargo run -p pavia-server --example ts-peer
 //! ```
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::Context;
 use pavia_contract::Bytes;
 use pavia_proto::data::Value;
+use pavia_proto::error::ErrorStatus;
+use pavia_proto::registry::StatusCode;
 use pavia_proto::session::Config as SessionConfig;
 use pavia_proto::stream::Shape;
 use pavia_server::auth::{AllowAll, Permissive};
-use pavia_server::methods::{Accepts, Handler, HandlerContext, HandlerError, MethodEntry, MethodName, MethodRegistry, Yields};
+use pavia_server::methods::{
+  Accepts, Handler, HandlerContext, HandlerError, MethodEntry, MethodName, MethodRegistry, StatusError, Yields,
+};
 use pavia_server::session;
 use pavia_server::sessions::{CallOptions, Registry};
 use pavia_server::websocket::{Config, Endpoint, Transport};
@@ -82,6 +91,55 @@ async fn count(_: HandlerContext, mut yields: Yields, arguments: Vec<Value>) -> 
   Ok(())
 }
 
+#[derive(Default)]
+struct Floods(Mutex<HashMap<String, u64>>);
+
+impl Floods {
+  fn start(&self, tag: &str) {
+    self.lock().insert(tag.to_owned(), 0);
+  }
+
+  fn record(&self, tag: &str) {
+    if let Some(admitted) = self.lock().get_mut(tag) {
+      *admitted += 1;
+    }
+  }
+
+  fn admitted(&self, tag: &str) -> Option<u64> {
+    self.lock().get(tag).copied()
+  }
+
+  fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, u64>> {
+    self.0.lock().expect("no code panics while it holds the lock")
+  }
+}
+
+async fn flood(floods: Arc<Floods>, mut yields: Yields, arguments: Vec<Value>) -> Result<(), HandlerError> {
+  let [Value::Text(tag), Value::Unsigned(count), Value::Unsigned(size)] = arguments.as_slice() else {
+    return Err(HandlerError::unexpected("peer/flood takes a string and two u64"));
+  };
+  let size = usize::try_from(*size).map_err(HandlerError::unexpected)?;
+  floods.start(tag);
+  for _ in 0..*count {
+    yields.send(Value::Bytes(vec![0; size])).await?;
+    floods.record(tag);
+  }
+  Ok(())
+}
+
+async fn admitted(floods: Arc<Floods>, arguments: Vec<Value>) -> Result<Value, HandlerError> {
+  let [Value::Text(tag)] = arguments.as_slice() else {
+    return Err(HandlerError::unexpected("peer/admitted takes one string"));
+  };
+  match floods.admitted(tag) {
+    Some(admitted) => Ok(Value::Unsigned(admitted)),
+    None => {
+      let not_found = ErrorStatus::try_from(StatusCode::NotFound).map_err(HandlerError::unexpected)?;
+      Err(StatusError::new(not_found, "no flood started with that tag").into())
+    }
+  }
+}
+
 async fn upload(_: HandlerContext, mut accepts: Accepts, _: Vec<Value>) -> Result<Value, HandlerError> {
   let mut taken = 0_u64;
   while accepts.next().await?.is_some() {
@@ -98,6 +156,7 @@ async fn echo(_: HandlerContext, mut yields: Yields, mut accepts: Accepts, _: Ve
 }
 
 fn methods() -> anyhow::Result<MethodRegistry<Handler>> {
+  let floods = Arc::new(Floods::default());
   let mut methods = MethodRegistry::new();
   methods.register_server_method(
     "peer/ask",
@@ -111,6 +170,26 @@ fn methods() -> anyhow::Result<MethodRegistry<Handler>> {
       .with_shape(Shape::ServerStream)
       .param::<u64>("to")
       .yields::<u64>(),
+  )?;
+  let flooding = Arc::clone(&floods);
+  methods.register_server_method(
+    "peer/flood",
+    MethodEntry::call(Handler::server_stream(3, move |_, yields, arguments| {
+      flood(Arc::clone(&flooding), yields, arguments)
+    }))
+    .with_shape(Shape::ServerStream)
+    .param::<String>("tag")
+    .param::<u64>("count")
+    .param::<u64>("size")
+    .yields::<Bytes>(),
+  )?;
+  methods.register_server_method(
+    "peer/admitted",
+    MethodEntry::call(Handler::fallible(1, move |arguments| {
+      admitted(Arc::clone(&floods), arguments)
+    }))
+    .param::<String>("tag")
+    .returns::<u64>(),
   )?;
   methods.register_server_method(
     "peer/upload",
@@ -160,7 +239,13 @@ async fn main() -> anyhow::Result<()> {
 mod tests {
   use std::time::Duration;
 
-  use super::{IDLE, idle_from};
+  use std::env;
+  use std::fs;
+  use std::path::PathBuf;
+
+  use pavia_server::manifest;
+
+  use super::{Floods, IDLE, idle_from, methods};
 
   #[test]
   fn idle_defaults_when_unset() {
@@ -170,6 +255,58 @@ mod tests {
   #[test]
   fn idle_reads_milliseconds() {
     assert_eq!(idle_from(Some("5000")).unwrap(), Duration::from_millis(5000));
+  }
+
+  #[test]
+  fn starts_a_flood_at_zero() {
+    let floods = Floods::default();
+    floods.start("a");
+    assert_eq!(floods.admitted("a"), Some(0));
+  }
+
+  #[test]
+  fn counts_each_admitted_item_of_its_own_flood() {
+    let floods = Floods::default();
+    floods.start("a");
+    floods.start("b");
+    floods.record("a");
+    floods.record("a");
+    floods.record("b");
+    assert_eq!([floods.admitted("a"), floods.admitted("b")], [Some(2), Some(1)]);
+  }
+
+  #[test]
+  fn knows_no_flood_nobody_started() {
+    let floods = Floods::default();
+    assert_eq!(floods.admitted("a"), None);
+    floods.record("a");
+    assert_eq!(floods.admitted("a"), None);
+  }
+
+  #[test]
+  fn restarts_a_flood_at_zero() {
+    let floods = Floods::default();
+    floods.start("a");
+    floods.record("a");
+    floods.start("a");
+    assert_eq!(floods.admitted("a"), Some(0));
+  }
+
+  fn committed() -> PathBuf {
+    PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()).join("tests/manifest/ts-peer.json")
+  }
+
+  #[test]
+  fn keeps_the_committed_manifest_current() {
+    let methods = methods().unwrap();
+    if env::var_os("PAVIA_UPDATE_MANIFEST").is_some() {
+      manifest::export("ts-peer", &methods, committed()).unwrap();
+    }
+    let committed = fs::read_to_string(committed()).unwrap_or_default();
+    assert!(
+      manifest::render("ts-peer", &methods).unwrap() == committed,
+      "tests/manifest/ts-peer.json is out of date: run PAVIA_UPDATE_MANIFEST=1 cargo test -p pavia-server --example ts-peer"
+    );
   }
 
   #[test]
