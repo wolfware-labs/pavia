@@ -16,10 +16,11 @@
 //! `peer/flood(tag: string, count: u64, size: u64)` is a server stream that yields `count` byte strings
 //! of `size` bytes as fast as the client's credit lets it, and counts under `tag` each item the session
 //! admitted; `peer/admitted(tag: string) -> u64` answers that count, or NOT_FOUND for a tag no flood
-//! started. Together they let a spec that pulls slowly read how far the server ran ahead of it. The server
-//! keeps the 64 newest tags: a 65th tag makes it forget the oldest, and a tag it knows restarts at 0 and
-//! keeps its place. A flood of more than 1,000 items, or of items above 65,532 bytes (the largest that
-//! frames as one ITEM at the 64 KiB `max_frame` floor), is refused INVALID_ARGUMENT before the stream starts.
+//! started or the server has forgotten. Together they let a spec that pulls slowly read how far the
+//! server ran ahead of it. The server keeps the 64 newest tags: a 65th tag makes it forget the oldest,
+//! and a tag it knows restarts at 0 and keeps its place. A flood is refused INVALID_ARGUMENT before the
+//! stream starts when its tag is longer than 64 bytes, when it has more than 1,000 items, or when its
+//! items are above 65,532 bytes (the largest that frames as one ITEM at the 64 KiB `max_frame` floor).
 //!
 //! It listens on `PAVIA_ADDR` (default `127.0.0.1:0`) and prints `listening ws://<addr>/rt`
 //! once it accepts connections. `PAVIA_IDLE_MS` replaces the 600 ms idle timeout, for runs on a
@@ -55,6 +56,7 @@ const IDLE: Duration = Duration::from_millis(600);
 const MAX_FLOOD_COUNT: u64 = 1_000;
 const MAX_FLOOD_ITEM_BYTES: u64 = 65_532;
 const MAX_FLOOD_TAGS: usize = 64;
+const MAX_FLOOD_TAG_BYTES: usize = 64;
 
 fn idle_from(value: Option<&str>) -> anyhow::Result<Duration> {
   match value {
@@ -147,6 +149,9 @@ fn admit_flood(floods: &Floods, tag: &str, count: u64, size: u64) -> Result<usiz
   if size > MAX_FLOOD_ITEM_BYTES {
     return Err(invalid_argument("peer/flood size is above 65532"));
   }
+  if tag.len() > MAX_FLOOD_TAG_BYTES {
+    return Err(invalid_argument("peer/flood tag is longer than 64 bytes"));
+  }
   let size = usize::try_from(size).map_err(HandlerError::unexpected)?;
   floods.start(tag);
   Ok(size)
@@ -172,7 +177,7 @@ async fn admitted(floods: Arc<Floods>, arguments: Vec<Value>) -> Result<Value, H
     Some(admitted) => Ok(Value::Unsigned(admitted)),
     None => {
       let not_found = ErrorStatus::try_from(StatusCode::NotFound).expect("NOT_FOUND is an error status");
-      Err(StatusError::new(not_found, "no flood started with that tag").into())
+      Err(StatusError::new(not_found, "no flood started with that tag, or the server has forgotten it").into())
     }
   }
 }
@@ -358,14 +363,17 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn answers_not_found_for_a_tag_no_flood_started() {
+  async fn answers_not_found_for_a_tag_no_flood_started_or_forgotten() {
     let floods = Arc::new(Floods::default());
     floods.start("a");
     let Err(HandlerError::Status(error)) = admitted(floods, tag("b")).await else {
       panic!("expected a deliberate error");
     };
     let not_found = ErrorStatus::try_from(StatusCode::NotFound).unwrap();
-    assert_eq!(error, StatusError::new(not_found, "no flood started with that tag"));
+    assert_eq!(
+      error,
+      StatusError::new(not_found, "no flood started with that tag, or the server has forgotten it")
+    );
   }
 
   fn invalid_argument(message: &str) -> StatusError {
@@ -481,6 +489,42 @@ mod tests {
     }
     let error = refusal(admit_flood(&floods, "extra", 1, u64::MAX));
     assert_eq!(error, invalid_argument("peer/flood size is above 65532"));
+    assert_eq!(floods.admitted("extra"), None);
+    assert_eq!(floods.admitted("0"), Some(0));
+  }
+
+  #[test]
+  fn admits_a_tag_of_sixty_four_bytes_and_refuses_one_of_sixty_five() {
+    let floods = Floods::default();
+    for tag in 0..64 {
+      admit_flood(&floods, &tag.to_string(), 1, 1).unwrap();
+    }
+    let longest = "t".repeat(64);
+    admit_flood(&floods, &longest, 1, 1).unwrap();
+    assert_eq!(floods.admitted(&longest), Some(0));
+    assert_eq!(floods.admitted("0"), None);
+    let too_long = "u".repeat(65);
+    let error = refusal(admit_flood(&floods, &too_long, 1, 1));
+    assert_eq!(error, invalid_argument("peer/flood tag is longer than 64 bytes"));
+    assert_eq!(floods.admitted(&too_long), None);
+    assert_eq!(floods.admitted("1"), Some(0));
+  }
+
+  #[test]
+  fn a_forgotten_tag_started_again_comes_back_at_zero_at_the_back() {
+    let floods = Floods::default();
+    for tag in 0..64 {
+      admit_flood(&floods, &tag.to_string(), 1, 1).unwrap();
+    }
+    admit_flood(&floods, "extra", 1, 1).unwrap();
+    assert_eq!(floods.admitted("0"), None);
+    admit_flood(&floods, "0", 1, 1).unwrap();
+    assert_eq!(floods.admitted("0"), Some(0));
+    assert_eq!(floods.admitted("1"), None);
+    for tag in 100..163 {
+      admit_flood(&floods, &tag.to_string(), 1, 1).unwrap();
+    }
+    assert_eq!(floods.admitted("0"), Some(0));
   }
 
   fn committed() -> PathBuf {
