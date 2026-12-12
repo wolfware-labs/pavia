@@ -169,6 +169,39 @@ fn ends_on_transport_loss() {
 }
 
 #[test]
+fn forgets_every_open_call_when_the_session_ends() {
+  for ending in [
+    Input::TransportLost,
+    Input::Message(message(&[(0, close(0, None))])),
+    Input::Command(Command::Close {
+      code: CloseCode::Normal,
+      msg: None,
+    }),
+    Input::Timeout,
+  ] {
+    let mut session = welcomed_by(Hello {
+      caps: Some(vec!["streams".into(), "server-calls".into()]),
+      ..hello()
+    });
+    let now = Instant::now();
+    for (stream, shape) in [(2, 1), (4, 2), (6, 3)] {
+      called_shaped_at(&mut session, stream, shape, now);
+    }
+    session.handle_input(Input::Message(message(&[(4, item_frame()), (4, item_frame())])), now);
+    assert_eq!(confirm(&mut session), Ok(1));
+    assert_eq!(session.open_calls(), 4);
+
+    session.handle_input(ending, now + DEFAULT_IDLE);
+    assert!(session.is_ended());
+    assert_eq!(session.open_calls(), 0);
+    assert!(session.calls.dropped.is_empty());
+    for stream in [1, 2, 4, 6] {
+      assert!(!session.calls.ids.is_open(stream), "stream {stream} is still open");
+    }
+  }
+}
+
+#[test]
 fn ends_once_when_close_and_transport_loss_arrive_together() {
   let mut session = greeted();
   session.feed(Input::Message(message(&[(0, close(0, None))])));

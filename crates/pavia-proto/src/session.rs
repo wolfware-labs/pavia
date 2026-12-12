@@ -414,6 +414,14 @@ struct OpenCall {
 }
 
 impl Calls {
+  fn new(local: Side) -> Self {
+    Self {
+      ids: StreamIds::new(local),
+      open: HashMap::new(),
+      dropped: Vec::new(),
+    }
+  }
+
   /// Records that the queue's cut on `stream` dropped an ITEM of the message being received, once
   /// per stream and message, at the cost of one lookup however many calls are recorded.
   fn dropped_on(&mut self, stream: u64) {
@@ -559,11 +567,7 @@ impl Session {
       now,
       config: config.clone(),
       limits: config.header_limits(),
-      calls: Calls {
-        ids: StreamIds::new(Side::Server),
-        open: HashMap::new(),
-        dropped: Vec::new(),
-      },
+      calls: Calls::new(Side::Server),
       state: State::AwaitHello {
         deadline: now + config.0.handshake_timeout,
       },
@@ -572,7 +576,7 @@ impl Session {
     }
   }
 
-  /// How many calls are open: opened by CALL and not complete yet (§6.3).
+  /// How many calls are open: opened by CALL and not complete yet (§6.3). Zero once the session ends.
   #[must_use]
   pub fn open_calls(&self) -> usize {
     self.calls.open.len()
@@ -1290,6 +1294,7 @@ impl Session {
   }
 
   fn end(&mut self, ending: Ending) {
+    self.calls = Calls::new(self.local);
     self.state = State::Ended;
     self.outputs.push_back(Output::Ended(ending));
   }
