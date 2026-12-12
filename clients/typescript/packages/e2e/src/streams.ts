@@ -2,6 +2,8 @@ import { CloseCode, connect, type Ending } from "@pavia/client";
 import { PeerClient } from "./contract.js";
 
 const HALF_WAY = 500n;
+/** The 64 KiB floor of both limits, so a stream runs out of credit after a few items. */
+const FLOOR_LIMITS = { window: 65_536n, maxFrame: 65_536n };
 
 /** How a session ended, with the fields JSON can carry. */
 export interface EndingSummary {
@@ -98,8 +100,7 @@ export async function countAndBreak(url: string): Promise<CountAndBreakRun> {
  * @param url The `ws://` URL of the peer's `/rt` endpoint.
  */
 export async function pastCredit(url: string): Promise<PastCreditRun> {
-  const limits = { window: 65_536n, maxFrame: 65_536n };
-  const connection = await connect(url, { codecs: ["cbor"], caps: ["streams"], limits });
+  const connection = await connect(url, { codecs: ["cbor"], caps: ["streams"], limits: FLOOR_LIMITS });
   const peer = new PeerClient(connection);
   let count = 0;
   let last = "";
@@ -172,8 +173,7 @@ function pause(milliseconds: number): Promise<void> {
  * @param tag The tag the server counts this flood under; it must be unique among the floods the server runs.
  */
 export async function slowConsumer(url: string, tag: string): Promise<SlowConsumerRun> {
-  const limits = { window: 65_536n, maxFrame: 65_536n };
-  const connection = await connect(url, { codecs: ["cbor"], caps: ["streams"], limits });
+  const connection = await connect(url, { codecs: ["cbor"], caps: ["streams"], limits: FLOOR_LIMITS });
   const peer = new PeerClient(connection);
   const samples: number[] = [];
   const sizes = new Set<number>();

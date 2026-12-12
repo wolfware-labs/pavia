@@ -28,7 +28,7 @@
 //! ```
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use anyhow::Context;
@@ -109,8 +109,8 @@ impl Floods {
     self.lock().get(tag).copied()
   }
 
-  fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, u64>> {
-    self.0.lock().expect("no code panics while it holds the lock")
+  fn lock(&self) -> MutexGuard<'_, HashMap<String, u64>> {
+    self.0.lock().unwrap_or_else(PoisonError::into_inner)
   }
 }
 
@@ -134,7 +134,7 @@ async fn admitted(floods: Arc<Floods>, arguments: Vec<Value>) -> Result<Value, H
   match floods.admitted(tag) {
     Some(admitted) => Ok(Value::Unsigned(admitted)),
     None => {
-      let not_found = ErrorStatus::try_from(StatusCode::NotFound).map_err(HandlerError::unexpected)?;
+      let not_found = ErrorStatus::try_from(StatusCode::NotFound).expect("NOT_FOUND is an error status");
       Err(StatusError::new(not_found, "no flood started with that tag").into())
     }
   }
@@ -237,15 +237,18 @@ async fn main() -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
-  use std::time::Duration;
-
-  use std::env;
-  use std::fs;
   use std::path::PathBuf;
+  use std::sync::Arc;
+  use std::time::Duration;
+  use std::{env, fs};
 
+  use pavia_proto::data::Value;
+  use pavia_proto::error::ErrorStatus;
+  use pavia_proto::registry::StatusCode;
   use pavia_server::manifest;
+  use pavia_server::methods::{HandlerError, StatusError};
 
-  use super::{Floods, IDLE, idle_from, methods};
+  use super::{Floods, IDLE, admitted, idle_from, methods};
 
   #[test]
   fn idle_defaults_when_unset() {
@@ -255,6 +258,18 @@ mod tests {
   #[test]
   fn idle_reads_milliseconds() {
     assert_eq!(idle_from(Some("5000")).unwrap(), Duration::from_millis(5000));
+  }
+
+  #[test]
+  fn idle_refuses_what_is_not_a_number() {
+    for text in ["soon", ""] {
+      let error = idle_from(Some(text)).unwrap_err();
+      assert_eq!(
+        error.to_string(),
+        format!("PAVIA_IDLE_MS is {text:?}, not a whole number of milliseconds"),
+        "{text:?}"
+      );
+    }
   }
 
   #[test]
@@ -292,6 +307,29 @@ mod tests {
     assert_eq!(floods.admitted("a"), Some(0));
   }
 
+  fn tag(text: &str) -> Vec<Value> {
+    vec![Value::Text(text.to_owned())]
+  }
+
+  #[tokio::test]
+  async fn answers_how_many_items_a_flood_has_had_admitted() {
+    let floods = Arc::new(Floods::default());
+    floods.start("a");
+    floods.record("a");
+    assert_eq!(admitted(floods, tag("a")).await.unwrap(), Value::Unsigned(1));
+  }
+
+  #[tokio::test]
+  async fn answers_not_found_for_a_tag_no_flood_started() {
+    let floods = Arc::new(Floods::default());
+    floods.start("a");
+    let Err(HandlerError::Status(error)) = admitted(floods, tag("b")).await else {
+      panic!("expected a deliberate error");
+    };
+    let not_found = ErrorStatus::try_from(StatusCode::NotFound).unwrap();
+    assert_eq!(error, StatusError::new(not_found, "no flood started with that tag"));
+  }
+
   fn committed() -> PathBuf {
     PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()).join("tests/manifest/ts-peer.json")
   }
@@ -307,17 +345,5 @@ mod tests {
       manifest::render("ts-peer", &methods).unwrap() == committed,
       "tests/manifest/ts-peer.json is out of date: run PAVIA_UPDATE_MANIFEST=1 cargo test -p pavia-server --example ts-peer"
     );
-  }
-
-  #[test]
-  fn idle_refuses_what_is_not_a_number() {
-    for text in ["soon", ""] {
-      let error = idle_from(Some(text)).unwrap_err();
-      assert_eq!(
-        error.to_string(),
-        format!("PAVIA_IDLE_MS is {text:?}, not a whole number of milliseconds"),
-        "{text:?}"
-      );
-    }
   }
 }
