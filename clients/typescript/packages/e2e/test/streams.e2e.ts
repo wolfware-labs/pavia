@@ -12,7 +12,7 @@ function required(name: string): string {
   return value;
 }
 
-test.describe("server streams against the Rust server (crates/pavia-server/examples/ts-peer.rs)", () => {
+test.describe("streams against the Rust server (crates/pavia-server/examples/ts-peer.rs)", () => {
   const pageErrors: string[] = [];
   let peerUrl = "";
 
@@ -42,6 +42,19 @@ test.describe("server streams against the Rust server (crates/pavia-server/examp
     const run = await page.evaluate((url) => window.e2e.pastCredit(url), peerUrl);
     expect([run.count, run.last]).toEqual([25_000, "25000"]);
     expect(run.again).toEqual(["1", "2"]);
+    expect(run.ending).toEqual(NORMAL_CLOSE);
+  });
+
+  test("uploads past the server's starting credit, then uploads again", async ({ page }) => {
+    const run = await page.evaluate((url) => window.e2e.upload(url), peerUrl);
+    expect([run.taken, run.again]).toEqual(["300", "3"]);
+    expect(run.ending).toEqual(NORMAL_CLOSE);
+  });
+
+  test("echoes past both starting credits, then echoes again", async ({ page }) => {
+    const run = await page.evaluate((url) => window.e2e.echo(url), peerUrl);
+    expect([run.echoed, run.again]).toEqual([300, 3]);
+    expect(run.mismatches).toEqual([]);
     expect(run.ending).toEqual(NORMAL_CLOSE);
   });
 });

@@ -27,6 +27,25 @@ export interface PastCreditRun {
   ending: EndingSummary;
 }
 
+/** Result of {@link upload}; counts are decimal strings. */
+export interface UploadRun {
+  taken: string;
+  again: string;
+  ending: EndingSummary;
+}
+
+/** Result of {@link echo}; `mismatches` holds the index of each chunk that came back different. */
+export interface EchoRun {
+  echoed: number;
+  again: number;
+  mismatches: number[];
+  ending: EndingSummary;
+}
+
+const CHUNK_BYTES = 8_192;
+const CHUNKS_PAST_CREDIT = 300;
+const CHUNKS_AFTER = 3;
+
 function summarize(ending: Ending): EndingSummary {
   return ending.kind === "closed" ? { kind: ending.kind, by: ending.by, code: ending.code } : { kind: ending.kind };
 }
@@ -77,4 +96,51 @@ export async function pastCredit(url: string): Promise<PastCreditRun> {
   const again = await collect(peer, 2n);
   const ending = await connection.close(CloseCode.NORMAL, "done");
   return { count, last, again, ending: summarize(ending) };
+}
+
+async function* chunks(count: number): AsyncGenerator<Uint8Array> {
+  for (let index = 0; index < count; index += 1) yield new Uint8Array(CHUNK_BYTES).fill(index % 256);
+}
+
+/**
+ * Uploads 300 chunks of 8 KiB, past the server's starting credit, so the
+ * client waits for CREDIT grants, uploads 3 more on the same connection, then
+ * closes it.
+ *
+ * @param url The `ws://` URL of the peer's `/rt` endpoint.
+ */
+export async function upload(url: string): Promise<UploadRun> {
+  const connection = await connect(url, { codecs: ["cbor"], caps: ["streams"] });
+  const peer = new PeerClient(connection);
+  const taken = await peer.upload(chunks(CHUNKS_PAST_CREDIT));
+  const again = await peer.upload(chunks(CHUNKS_AFTER));
+  const ending = await connection.close(CloseCode.NORMAL, "done");
+  return { taken: taken.toString(), again: again.toString(), ending: summarize(ending) };
+}
+
+async function echoed(peer: PeerClient, count: number, mismatches: number[]): Promise<number> {
+  let index = 0;
+  for await (const item of peer.echo(chunks(count))) {
+    const expected = index % 256;
+    if (item.length !== CHUNK_BYTES || item.some((byte) => byte !== expected)) mismatches.push(index);
+    index += 1;
+  }
+  return index;
+}
+
+/**
+ * Echoes 300 chunks of 8 KiB, past both starting credits, checks each chunk
+ * that comes back against the one sent, echoes 3 more on the same connection,
+ * then closes it.
+ *
+ * @param url The `ws://` URL of the peer's `/rt` endpoint.
+ */
+export async function echo(url: string): Promise<EchoRun> {
+  const connection = await connect(url, { codecs: ["cbor"], caps: ["streams"] });
+  const peer = new PeerClient(connection);
+  const mismatches: number[] = [];
+  const first = await echoed(peer, CHUNKS_PAST_CREDIT, mismatches);
+  const again = await echoed(peer, CHUNKS_AFTER, mismatches);
+  const ending = await connection.close(CloseCode.NORMAL, "done");
+  return { echoed: first, again, mismatches, ending: summarize(ending) };
 }
