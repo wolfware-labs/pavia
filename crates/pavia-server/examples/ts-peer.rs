@@ -16,7 +16,9 @@
 //! `peer/flood(tag: string, count: u64, size: u64)` is a server stream that yields `count` byte strings
 //! of `size` bytes as fast as the client's credit lets it, and counts under `tag` each item the session
 //! admitted; `peer/admitted(tag: string) -> u64` answers that count, or NOT_FOUND for a tag no flood
-//! started. Together they let a spec that pulls slowly read how far the server ran ahead of it.
+//! started. Together they let a spec that pulls slowly read how far the server ran ahead of it. A flood
+//! of more than 1,000 items, of items above the 64 KiB frame floor, or under a 65th tag is refused
+//! INVALID_ARGUMENT before the stream starts.
 //!
 //! It listens on `PAVIA_ADDR` (default `127.0.0.1:0`) and prints `listening ws://<addr>/rt`
 //! once it accepts connections. `PAVIA_IDLE_MS` replaces the 600 ms idle timeout, for runs on a
@@ -35,6 +37,7 @@ use anyhow::Context;
 use pavia_contract::Bytes;
 use pavia_proto::data::Value;
 use pavia_proto::error::ErrorStatus;
+use pavia_proto::frame::Limits;
 use pavia_proto::registry::StatusCode;
 use pavia_proto::session::Config as SessionConfig;
 use pavia_proto::stream::Shape;
@@ -49,6 +52,9 @@ use tokio::net::TcpListener;
 
 const HEARTBEAT: Duration = Duration::from_millis(200);
 const IDLE: Duration = Duration::from_millis(600);
+const MAX_FLOOD_COUNT: u64 = 1_000;
+const MAX_FLOOD_ITEM_BYTES: u64 = Limits::FLOOR;
+const MAX_FLOOD_TAGS: usize = 64;
 
 fn idle_from(value: Option<&str>) -> anyhow::Result<Duration> {
   match value {
@@ -95,8 +101,13 @@ async fn count(_: HandlerContext, mut yields: Yields, arguments: Vec<Value>) -> 
 struct Floods(Mutex<HashMap<String, u64>>);
 
 impl Floods {
-  fn start(&self, tag: &str) {
-    self.lock().insert(tag.to_owned(), 0);
+  fn start(&self, tag: &str) -> bool {
+    let mut floods = self.lock();
+    if !floods.contains_key(tag) && floods.len() >= MAX_FLOOD_TAGS {
+      return false;
+    }
+    floods.insert(tag.to_owned(), 0);
+    true
   }
 
   fn record(&self, tag: &str) {
@@ -114,12 +125,29 @@ impl Floods {
   }
 }
 
+fn invalid_argument(message: &'static str) -> HandlerError {
+  let invalid = ErrorStatus::try_from(StatusCode::InvalidArgument).expect("INVALID_ARGUMENT is an error status");
+  StatusError::new(invalid, message).into()
+}
+
+fn admit_flood(floods: &Floods, tag: &str, count: u64, size: u64) -> Result<usize, HandlerError> {
+  if count > MAX_FLOOD_COUNT {
+    return Err(invalid_argument("peer/flood count is above 1000"));
+  }
+  if size > MAX_FLOOD_ITEM_BYTES {
+    return Err(invalid_argument("peer/flood size is above 65536"));
+  }
+  if !floods.start(tag) {
+    return Err(invalid_argument("peer/flood already counts 64 tags"));
+  }
+  usize::try_from(size).map_err(HandlerError::unexpected)
+}
+
 async fn flood(floods: Arc<Floods>, mut yields: Yields, arguments: Vec<Value>) -> Result<(), HandlerError> {
   let [Value::Text(tag), Value::Unsigned(count), Value::Unsigned(size)] = arguments.as_slice() else {
     return Err(HandlerError::unexpected("peer/flood takes a string and two u64"));
   };
-  let size = usize::try_from(*size).map_err(HandlerError::unexpected)?;
-  floods.start(tag);
+  let size = admit_flood(&floods, tag, *count, *size)?;
   for _ in 0..*count {
     yields.send(Value::Bytes(vec![0; size])).await?;
     floods.record(tag);
@@ -248,7 +276,7 @@ mod tests {
   use pavia_server::manifest;
   use pavia_server::methods::{HandlerError, StatusError};
 
-  use super::{Floods, IDLE, admitted, idle_from, methods};
+  use super::{Floods, IDLE, admit_flood, admitted, idle_from, methods};
 
   #[test]
   fn idle_defaults_when_unset() {
@@ -328,6 +356,83 @@ mod tests {
     };
     let not_found = ErrorStatus::try_from(StatusCode::NotFound).unwrap();
     assert_eq!(error, StatusError::new(not_found, "no flood started with that tag"));
+  }
+
+  fn invalid_argument(message: &str) -> StatusError {
+    let invalid = ErrorStatus::try_from(StatusCode::InvalidArgument).unwrap();
+    StatusError::new(invalid, message)
+  }
+
+  fn refusal(result: Result<usize, HandlerError>) -> StatusError {
+    let Err(HandlerError::Status(error)) = result else {
+      panic!("expected a deliberate error");
+    };
+    error
+  }
+
+  #[test]
+  fn admits_the_flood_the_specs_run() {
+    let floods = Floods::default();
+    assert_eq!(admit_flood(&floods, "a", 40, 16_381).unwrap(), 16_381);
+    assert_eq!(floods.admitted("a"), Some(0));
+  }
+
+  #[test]
+  fn admits_the_largest_flood() {
+    let floods = Floods::default();
+    assert_eq!(admit_flood(&floods, "a", 1_000, 65_536).unwrap(), 65_536);
+  }
+
+  #[test]
+  fn refuses_a_size_above_one_frame_at_the_floor() {
+    let floods = Floods::default();
+    for size in [65_537, 1 << 46, u64::MAX] {
+      let error = refusal(admit_flood(&floods, "a", 1, size));
+      assert_eq!(error, invalid_argument("peer/flood size is above 65536"), "{size}");
+    }
+    assert_eq!(floods.admitted("a"), None);
+  }
+
+  #[test]
+  fn refuses_a_count_above_a_thousand() {
+    let floods = Floods::default();
+    for count in [1_001, u64::MAX] {
+      let error = refusal(admit_flood(&floods, "a", count, 1));
+      assert_eq!(error, invalid_argument("peer/flood count is above 1000"), "{count}");
+    }
+    assert_eq!(floods.admitted("a"), None);
+  }
+
+  #[test]
+  fn refuses_a_sixty_fifth_tag() {
+    let floods = Floods::default();
+    for tag in 0..64 {
+      admit_flood(&floods, &tag.to_string(), 1, 1).unwrap();
+    }
+    let error = refusal(admit_flood(&floods, "extra", 1, 1));
+    assert_eq!(error, invalid_argument("peer/flood already counts 64 tags"));
+    assert_eq!(floods.admitted("extra"), None);
+  }
+
+  #[test]
+  fn restarts_a_known_tag_when_the_tags_are_full() {
+    let floods = Floods::default();
+    for tag in 0..64 {
+      admit_flood(&floods, &tag.to_string(), 1, 1).unwrap();
+    }
+    floods.record("0");
+    admit_flood(&floods, "0", 1, 1).unwrap();
+    assert_eq!(floods.admitted("0"), Some(0));
+  }
+
+  #[test]
+  fn refuses_a_bad_size_before_taking_a_tag() {
+    let floods = Floods::default();
+    for tag in 0..64 {
+      admit_flood(&floods, &tag.to_string(), 1, 1).unwrap();
+    }
+    let error = refusal(admit_flood(&floods, "extra", 1, u64::MAX));
+    assert_eq!(error, invalid_argument("peer/flood size is above 65536"));
   }
 
   fn committed() -> PathBuf {
