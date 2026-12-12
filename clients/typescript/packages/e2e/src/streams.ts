@@ -42,6 +42,20 @@ export interface EchoRun {
   ending: EndingSummary;
 }
 
+/**
+ * Result of {@link slowConsumer}; `samples` holds, per pulled item, the items the server admitted and the page had
+ * not pulled.
+ */
+export interface SlowConsumerRun {
+  samples: number[];
+  items: number;
+  sizes: number[];
+  ending: EndingSummary;
+}
+
+const SLOW_ITEMS = 40n;
+const SLOW_ITEM_BYTES = 16_381n;
+const SLOW_PAUSE_MS = 100;
 const CHUNK_BYTES = 8_192;
 const CHUNKS_PAST_CREDIT = 300;
 const CHUNKS_AFTER = 3;
@@ -143,4 +157,33 @@ export async function echo(url: string): Promise<EchoRun> {
   const again = await echoed(peer, CHUNKS_AFTER, mismatches);
   const ending = await connection.close(CloseCode.NORMAL, "done");
   return { echoed: first, again, mismatches, ending: summarize(ending) };
+}
+
+function pause(milliseconds: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, milliseconds));
+}
+
+/**
+ * Pulls 40 items of 16,381 bytes under a 64 KiB window, pausing 100 ms after each, and after each pause asks the
+ * server how many items the flood has had admitted. A sample is that count less the items pulled so far. The
+ * server holds at most one more item for the stream than the count shows, the latest one parked for credit.
+ *
+ * @param url The `ws://` URL of the peer's `/rt` endpoint.
+ * @param tag The tag the server counts this flood under; it must be unique among the floods the server runs.
+ */
+export async function slowConsumer(url: string, tag: string): Promise<SlowConsumerRun> {
+  const limits = { window: 65_536n, maxFrame: 65_536n };
+  const connection = await connect(url, { codecs: ["cbor"], caps: ["streams"], limits });
+  const peer = new PeerClient(connection);
+  const samples: number[] = [];
+  const sizes = new Set<number>();
+  let pulled = 0;
+  for await (const item of peer.flood(tag, SLOW_ITEMS, SLOW_ITEM_BYTES)) {
+    pulled += 1;
+    sizes.add(item.length);
+    await pause(SLOW_PAUSE_MS);
+    samples.push(Number(await peer.admitted(tag)) - pulled);
+  }
+  const ending = await connection.close(CloseCode.NORMAL, "done");
+  return { samples, items: pulled, sizes: [...sizes], ending: summarize(ending) };
 }

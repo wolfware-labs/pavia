@@ -1,8 +1,13 @@
+import { randomUUID } from "node:crypto";
 import process from "node:process";
 import { expect, test } from "@playwright/test";
 
 const NORMAL_CLOSE = { kind: "closed", by: "local", code: 0 };
 const PEER_IDLE_MS = "10000";
+const WINDOW_BYTES = 65_536;
+const ITEM_DATA_BYTES = 16_384;
+const ITEMS = 40;
+const ITEM_BYTES = 16_381;
 
 function required(name: string): string {
   const value = process.env[name];
@@ -55,6 +60,22 @@ test.describe("streams against the Rust server (crates/pavia-server/examples/ts-
     const run = await page.evaluate((url) => window.e2e.echo(url), peerUrl);
     expect([run.echoed, run.again]).toEqual([300, 3]);
     expect(run.mismatches).toEqual([]);
+    expect(run.ending).toEqual(NORMAL_CLOSE);
+  });
+
+  /**
+   * The server may hold one more ITEM per stream than this counts: the latest one short of credit, parked until a
+   * CREDIT covers it. The probe counts only the ITEMs the session admitted under credit.
+   */
+  const SLOW_CONSUMER =
+    "keeps what the server admitted and a 100 ms per item consumer has not pulled at or below the 64 KiB window";
+
+  test(SLOW_CONSUMER, async ({ page }) => {
+    const tag = randomUUID();
+    const run = await page.evaluate(([url, flood]) => window.e2e.slowConsumer(url, flood), [peerUrl, tag] as const);
+    expect([run.samples.length, run.items, run.sizes]).toEqual([ITEMS, ITEMS, [ITEM_BYTES]]);
+    expect(run.samples.filter((ahead) => ahead * ITEM_DATA_BYTES > WINDOW_BYTES)).toEqual([]);
+    expect(Math.max(...run.samples)).toBe(WINDOW_BYTES / ITEM_DATA_BYTES);
     expect(run.ending).toEqual(NORMAL_CLOSE);
   });
 });
