@@ -165,6 +165,7 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
   };
   let mut calls = Calls {
     methods,
+    codec: Codec::Cbor,
     authorizer: Arc::clone(authorizer),
     principal: Arc::new(Principal::anonymous()),
     disclosure: Disclosure {
@@ -208,10 +209,9 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
         })
       },
       received = transport.recv() => Some(received_input(received)),
-      Some(queued) = inbox.commands.recv() => calls.admitted(queued, codec(&session)).map(Input::Command),
+      Some(queued) = inbox.commands.recv() => calls.admitted(queued).map(Input::Command),
       Some(calling) = inbox.calls.recv() => {
-        let codec = codec(&session);
-        calls.outgoing.open(&mut session, calling, codec, calls.methods);
+        calls.outgoing.open(&mut session, calling, calls.codec, calls.methods);
         None
       }
       Some(token) = inbox.abandoned.recv() => {
@@ -226,8 +226,7 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
         None
       }
       Some(joined) = calls.running.join_next_with_id(), if !calls.running.is_empty() => {
-        let codec = codec(&session);
-        Some(calls.answered(joined, &mut session, codec))
+        Some(calls.answered(joined, &mut session))
       }
       Some(joined) = calls.lane.join() => {
         calls.lane.finished(joined);
@@ -249,7 +248,6 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
         ));
       }
       Step::Ended(ending) => {
-        inbox.refuse_queued_calls();
         drop(membership);
         tokio::spawn(transport.linger());
         return ending;
@@ -295,6 +293,7 @@ impl Membership<'_> {
 
 struct Calls<'a, Z> {
   methods: &'a MethodRegistry<Handler>,
+  codec: Codec,
   authorizer: Arc<Z>,
   principal: Arc<Principal>,
   disclosure: Disclosure,
@@ -476,16 +475,50 @@ fn refused_notification(client: &ClientMethods, method: &str, data: &[u8], codec
 }
 
 impl<Z: Authorizer + 'static> Calls<'_, Z> {
+  fn end(&mut self) {
+    let Self {
+      methods: _,
+      codec: _,
+      authorizer: _,
+      principal: _,
+      disclosure: _,
+      limits: _,
+      running,
+      streams,
+      tasks,
+      lane,
+      outgoing,
+      handle: _,
+      items: _,
+      item_inbox,
+      parked,
+      pulls: _,
+      pull_inbox,
+      slots,
+    } = self;
+    drop(std::mem::take(running));
+    lane.end();
+    drop(std::mem::take(streams));
+    drop(std::mem::take(tasks));
+    drop(std::mem::take(outgoing));
+    drop(std::mem::take(parked));
+    drop(std::mem::take(slots));
+    item_inbox.close();
+    pull_inbox.close();
+    while item_inbox.try_recv().is_ok() {}
+    while pull_inbox.try_recv().is_ok() {}
+  }
+
   /// The command, unless it is a raw NOTIFY the client declarations refuse: that one is logged and
   /// dropped, as [`HandlerContext::notify`] refuses it, so a [`Command::Notify`] sent through the
   /// session's [`Handle`] is checked too. A NOTIFY the context already checked passes as it is.
-  fn admitted(&self, queued: Queued, codec: Codec) -> Option<Command> {
+  fn admitted(&self, queued: Queued) -> Option<Command> {
     let command = match queued {
       Queued::Raw(command) => command,
       checked @ Queued::CheckedNotify { .. } => return Some(checked.into_command()),
     };
     if let Command::Notify { method, data } = &command
-      && let Some(reason) = refused_notification(self.methods.client_declarations(), method, data, codec)
+      && let Some(reason) = refused_notification(self.methods.client_declarations(), method, data, self.codec)
     {
       let session = self.lane.session();
       tracing::warn!(session, method, reason, "notification to the client dropped");
@@ -494,10 +527,10 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     Some(command)
   }
 
-  fn context(&self, session: &Session) -> HandlerContext {
+  fn context(&self) -> HandlerContext {
     HandlerContext::new(
       self.handle.clone(),
-      codec(session),
+      self.codec,
       Arc::clone(self.methods.client_declarations()),
       self.lane.id(),
     )
@@ -505,11 +538,11 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
 
   /// The sink of the call on `stream` that `handler` serves: one that reaches the session for a
   /// server-stream or bidirectional handler, a closed one for any other, so a unary call holds no sender.
-  fn yields(&self, stream: u64, handler: &Handler, codec: Codec) -> Yields {
+  fn yields(&self, stream: u64, handler: &Handler) -> Yields {
     if handler.shape().callee_streams() {
-      Yields::new(stream, codec, self.items.clone())
+      Yields::new(stream, self.codec, self.items.clone())
     } else {
-      Yields::closed(codec)
+      Yields::closed(self.codec)
     }
   }
 
@@ -524,9 +557,9 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
   /// The source of the call on `stream` that `handler` serves, and the flag its task reads once the
   /// handler returns: a real one with a slot in `slots` for a client-stream or bidirectional handler, a closed one
   /// for any other, so a call that takes no items holds no channel.
-  fn accepts(&mut self, stream: u64, handler: &Handler, codec: Codec) -> (Accepts, Option<Arc<AtomicBool>>) {
+  fn accepts(&mut self, stream: u64, handler: &Handler) -> (Accepts, Option<Arc<AtomicBool>>) {
     if !handler.shape().caller_streams() {
-      return (Accepts::closed(codec), None);
+      return (Accepts::closed(self.codec), None);
     }
     let (delivery, delivered) = mpsc::channel(1);
     let undecodable = Arc::new(AtomicBool::new(false));
@@ -539,7 +572,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     );
     let accepts = Accepts::new(
       stream,
-      codec,
+      self.codec,
       self.limits,
       self.pulls.clone(),
       delivered,
@@ -558,15 +591,15 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     let idempotency = session
       .negotiated()
       .is_some_and(|negotiated| negotiated.caps.contains(Capability::Idempotency));
-    let (name, entry, arguments) = match validate_call(call, self.methods, codec(session), &self.limits, idempotency) {
+    let (name, entry, arguments) = match validate_call(call, self.methods, self.codec, &self.limits, idempotency) {
       Ok(approved) => approved,
       Err(refusal) => return Some(refusal.answering(stream)),
     };
     let (method, handler) = (name.clone(), entry.handler.clone());
     let (authorizer, principal) = (Arc::clone(&self.authorizer), Arc::clone(&self.principal));
-    let context = self.context(session);
-    let yields = self.yields(stream, &entry.handler, codec(session));
-    let (accepts, undecodable) = self.accepts(stream, &entry.handler, codec(session));
+    let context = self.context();
+    let yields = self.yields(stream, &entry.handler);
+    let (accepts, undecodable) = self.accepts(stream, &entry.handler);
     let task = self.running.spawn(async move {
       if authorizer.authorize(&principal, &method).await {
         handler
@@ -691,12 +724,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     }
   }
 
-  fn answered(
-    &mut self,
-    joined: Result<(task::Id, Result<Finished, Failed>), JoinError>,
-    session: &mut Session,
-    codec: Codec,
-  ) -> Input {
+  fn answered(&mut self, joined: Result<(task::Id, Result<Finished, Failed>), JoinError>, session: &mut Session) -> Input {
     let (id, answer) = match joined {
       Ok((id, answer)) => (id, Ok(answer)),
       Err(error) => (error.id(), Err(error)),
@@ -716,7 +744,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     }
     let command = match answer {
       Err(error) if error.is_cancelled() => cancelled_answer(stream),
-      Ok(Ok(Finished::Result(value))) => match encode(&value, codec) {
+      Ok(Ok(Finished::Result(value))) => match encode(&value, self.codec) {
         Ok(data) => Command::Result { stream, data },
         Err(error) => self.disclosure.internal(stream, &method, &error),
       },
@@ -735,7 +763,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
           );
           detail = None;
         }
-        match detail.map_or(Ok(Bytes::new()), |detail| encode(&detail, codec)) {
+        match detail.map_or(Ok(Bytes::new()), |detail| encode(&detail, self.codec)) {
           Ok(detail) => Command::Error {
             stream,
             code: code.into(),
@@ -779,60 +807,18 @@ fn cancelled_answer(stream: u64) -> Command {
   }
 }
 
-fn codec(session: &Session) -> Codec {
-  session.negotiated().map_or(Codec::Cbor, |negotiated| negotiated.codec)
-}
-
 enum Step {
   Continue,
   Authenticate(Option<Auth>),
   Ended(Ending),
 }
 
-async fn carry_out<Z: Authorizer + 'static>(
-  session: &mut Session,
-  transport: &mut Transport,
-  membership: &mut Membership<'_>,
-  calls: &mut Calls<'_, Z>,
-  inbox: &mut Inbox,
-) -> Step {
-  let mut step = Step::Continue;
+fn next_action<Z>(session: &mut Session, calls: &mut Calls<'_, Z>, registry: &Registry) -> Option<Output> {
   while let Some(output) = session.poll_output() {
-    if session.is_ended() {
-      inbox.close();
-    }
     match output {
-      Output::Transmit(message) => {
-        let welcoming = membership.welcoming.take();
-        if transport.send(message).await.is_ok() {
-          if let Some(id) = welcoming {
-            membership.join(id);
-          }
-        } else {
-          session.handle_input(Input::TransportLost, Instant::now().into_std());
-        }
-      }
-      Output::CloseTransport { code, reason } => {
-        let _ = transport.close(code, &reason).await;
-      }
-      Output::Authenticate { auth } => step = Step::Authenticate(auth),
-      Output::Established { session } => {
-        calls.lane.established(&session);
-        membership.welcoming = Some(session);
-      }
-      Output::Notify { notify } => {
-        let context = calls.context(session);
-        calls.lane.receive(
-          &notify,
-          calls.methods,
-          context,
-          &calls.limits,
-          &calls.authorizer,
-          &calls.principal,
-        );
-      }
+      Output::Answered { stream, answer } => calls.outgoing.answered(stream, answer, calls.codec, &calls.limits),
       Output::ContractMismatch { client, server } => {
-        let mismatches = membership.registry.count_contract_mismatch();
+        let mismatches = registry.count_contract_mismatch();
         if mismatches.is_power_of_two() {
           let session = calls.lane.session();
           match client {
@@ -853,6 +839,81 @@ async fn carry_out<Z: Authorizer + 'static>(
           "notification to the client above its limit dropped"
         );
       }
+      action => return Some(action),
+    }
+  }
+  None
+}
+
+async fn finish<Z: Authorizer + 'static>(
+  session: &mut Session,
+  transport: &mut Transport,
+  registry: &Registry,
+  calls: &mut Calls<'_, Z>,
+  inbox: &mut Inbox,
+) -> Ending {
+  let mut messages = Vec::new();
+  let mut close = None;
+  let ending = loop {
+    match next_action(session, calls, registry).expect("an ended session has a final Ending") {
+      Output::Transmit(message) => messages.push(message),
+      Output::CloseTransport { code, reason } => close = Some((code, reason)),
+      Output::Ended(ending) => break ending,
+      _ => {}
+    }
+  };
+  inbox.close();
+  inbox.refuse_queued_calls();
+  calls.end();
+  for message in messages {
+    let _ = transport.send(message).await;
+  }
+  if let Some((code, reason)) = close {
+    let _ = transport.close(code, &reason).await;
+  }
+  ending
+}
+
+async fn carry_out<Z: Authorizer + 'static>(
+  session: &mut Session,
+  transport: &mut Transport,
+  membership: &mut Membership<'_>,
+  calls: &mut Calls<'_, Z>,
+  inbox: &mut Inbox,
+) -> Step {
+  let mut step = Step::Continue;
+  while !session.is_ended() {
+    let Some(output) = next_action(session, calls, membership.registry) else {
+      return step;
+    };
+    match output {
+      Output::Transmit(message) => {
+        let welcoming = membership.welcoming.take();
+        if transport.send(message).await.is_ok() {
+          if let Some(id) = welcoming {
+            membership.join(id);
+          }
+        } else {
+          session.handle_input(Input::TransportLost, Instant::now().into_std());
+        }
+      }
+      Output::Authenticate { auth } => step = Step::Authenticate(auth),
+      Output::Established { session: id } => {
+        calls.codec = session.negotiated().expect("an established session has a codec").codec;
+        calls.lane.established(&id);
+        membership.welcoming = Some(id);
+      }
+      Output::Notify { notify } => {
+        let context = calls.context();
+        calls.lane.receive(
+          &notify,
+          calls.methods,
+          context,
+          &calls.limits,
+          &calls.authorizer,
+          &calls.principal,
+        );
+      }
       Output::Call { stream, call } => {
         if let Some(refusal) = calls.dispatch(stream, &call, session) {
           session.handle_input(Input::Command(refusal), Instant::now().into_std());
@@ -861,12 +922,10 @@ async fn carry_out<Z: Authorizer + 'static>(
       Output::Cancelled { stream } => calls.cancel(stream),
       Output::Readable { stream } => calls.readable(session, stream),
       Output::Unblocked { stream } => calls.unblocked(session, stream),
-      Output::Answered { stream, answer } => calls.outgoing.answered(stream, answer, codec(session), &calls.limits),
-      Output::Ended(ending) => return Step::Ended(ending),
       _ => {}
     }
   }
-  step
+  Step::Ended(finish(session, transport, membership.registry, calls, inbox).await)
 }
 
 #[cfg(test)]
