@@ -1,7 +1,10 @@
 version: 2
 updates:
   - package-ecosystem: cargo
-    directory: /
+    directories:
+      - /
+      - /crates/pavia-codec/fuzz
+      - /crates/pavia-proto/fuzz
     schedule:
       interval: weekly
     cooldown:
