@@ -1,5 +1,7 @@
+use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -8,8 +10,9 @@ use hyper::StatusCode;
 use hyper::header::{self, HeaderValue};
 use pavia_proto::registry::CloseCode;
 use pavia_proto::session::ValidConfig;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf};
 use tokio::net::TcpStream;
+use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::handshake::client::Response;
 use tokio_tungstenite::tungstenite::protocol::frame::Frame;
@@ -267,6 +270,62 @@ async fn reads_a_peer_close_while_the_reply_cannot_be_written() {
   filled.recv().await.unwrap();
   socket.close(None).await.unwrap();
   assert_eq!(read.recv().await.unwrap(), Some(true));
+}
+
+struct StalledShutdown {
+  inner: DuplexStream,
+  started: Option<oneshot::Sender<()>>,
+}
+
+impl AsyncRead for StalledShutdown {
+  fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+    Pin::new(&mut self.inner).poll_read(cx, buf)
+  }
+}
+
+impl AsyncWrite for StalledShutdown {
+  fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+    Pin::new(&mut self.inner).poll_write(cx, buf)
+  }
+
+  fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+    Pin::new(&mut self.inner).poll_flush(cx)
+  }
+
+  fn poll_shutdown(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+    if let Some(started) = self.started.take() {
+      started.send(()).unwrap();
+    }
+    Poll::Pending
+  }
+}
+
+#[tokio::test(start_paused = true)]
+async fn lingers_at_most_a_second_when_shutdown_never_completes() {
+  let (done, mut finished) = mpsc::channel(1);
+  let endpoint = Endpoint::new(Config::new(PATH, &ValidConfig::default()), move |transport: Transport| {
+    let done = done.clone();
+    async move {
+      transport.linger().await;
+      done.send(()).await.unwrap();
+    }
+  });
+  let (client, inner) = tokio::io::duplex(4096);
+  let (started, shutdown) = oneshot::channel();
+  let server = StalledShutdown {
+    inner,
+    started: Some(started),
+  };
+  tokio::spawn(async move { endpoint.serve_connection(server, None).await });
+  let (_socket, _) = upgrade(client, PATH, &[SUBPROTOCOL]).await.unwrap();
+  tokio::time::timeout(EXPECT_WITHIN, shutdown)
+    .await
+    .expect("shutdown starts")
+    .unwrap();
+  let signal = tokio::time::timeout(Duration::from_secs(3), finished.recv())
+    .await
+    .expect("linger bounds shutdown");
+  assert_eq!(signal, Some(()));
 }
 
 #[tokio::test]
