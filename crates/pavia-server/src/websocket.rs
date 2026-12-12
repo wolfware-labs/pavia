@@ -49,6 +49,8 @@ pub const SUBPROTOCOL: &str = "pavia.1";
 const WEBSOCKET_VERSION: &str = "13";
 const CLOSE_CODE_OFFSET: u16 = 4000;
 const MAX_CLOSE_REASON: usize = 123;
+/// Total time for a closing session's final messages and WebSocket close.
+pub(crate) const CLOSE_FLUSH: Duration = Duration::from_secs(1);
 const LINGER: Duration = Duration::from_secs(1);
 
 /// Where the endpoint listens.

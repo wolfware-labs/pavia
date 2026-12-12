@@ -249,7 +249,7 @@ impl Handle {
 }
 
 /// Waits for `future`, or gives `None` once `deadline` passes.
-async fn before<F: Future>(deadline: Option<Instant>, future: F) -> Option<F::Output> {
+pub(crate) async fn before<F: Future>(deadline: Option<Instant>, future: F) -> Option<F::Output> {
   match deadline {
     Some(deadline) => timeout_at(deadline, future).await.ok(),
     None => Some(future.await),

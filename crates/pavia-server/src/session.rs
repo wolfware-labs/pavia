@@ -36,7 +36,7 @@ use crate::methods::{
 };
 use crate::session_id;
 use crate::sessions::{self, Handle, Inbox, Queued, Registration, Registry};
-use crate::websocket::{Received, Transport, TransportError};
+use crate::websocket::{CLOSE_FLUSH, Received, Transport, TransportError};
 
 mod lane;
 mod outgoing;
@@ -865,11 +865,16 @@ async fn finish<Z: Authorizer + 'static>(
   inbox.close();
   inbox.refuse_queued_calls();
   calls.end();
+  let deadline = Instant::now() + CLOSE_FLUSH;
   for message in messages {
-    let _ = transport.send(message).await;
+    if Instant::now() >= deadline || sessions::before(Some(deadline), transport.send(message)).await.is_none() {
+      return ending;
+    }
   }
-  if let Some((code, reason)) = close {
-    let _ = transport.close(code, &reason).await;
+  if let Some((code, reason)) = close
+    && Instant::now() < deadline
+  {
+    let _ = sessions::before(Some(deadline), transport.close(code, &reason)).await;
   }
   ending
 }

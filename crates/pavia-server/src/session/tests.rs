@@ -3826,6 +3826,79 @@ async fn cancels_calls_before_writing_the_idle_close() {
   check_calls_at_close(short_idle(), CloseCode::IdleTimeout, 50).await;
 }
 
+async fn stall_normal_close(registry: &Registry, id: &SessionId, gate: &Mutex<Gate>) {
+  *gate.lock().unwrap() = Gate::Stalled(None);
+  registry
+    .get(id)
+    .unwrap()
+    .send(Command::Close {
+      code: CloseCode::Normal,
+      msg: None,
+    })
+    .await
+    .unwrap();
+  eventually(
+    || matches!(*gate.lock().unwrap(), Gate::Stalled(Some(_))),
+    "the CLOSE write stalls",
+  )
+  .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn ends_within_the_close_bound_when_the_peer_never_reads_the_close() {
+  let metrics = tokio::runtime::Handle::current().metrics();
+  let baseline = metrics.num_alive_tasks();
+  let registry = Registry::new();
+  let (endpoint, mut endings) = recording(&registry, MethodRegistry::new(), SessionConfig::default());
+  let gate = Arc::new(Mutex::new(Gate::Open));
+  let mut socket = gated_socket(endpoint, &gate).await;
+  let id = established(&mut socket).await;
+  stall_normal_close(&registry, &id, &gate).await;
+  let ending = tokio::time::timeout(Duration::from_secs(3), endings.recv())
+    .await
+    .expect("the closing writes are bounded");
+  assert!(matches!(
+    ending,
+    Some(Ending::Closed {
+      code: CloseCode::Normal,
+      by: Side::Server,
+      ..
+    })
+  ));
+  eventually(|| metrics.num_alive_tasks() == baseline, "all session tasks exit").await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn shares_the_close_bound_with_the_websocket_close() {
+  let registry = Registry::new();
+  let (endpoint, mut endings) = recording(&registry, MethodRegistry::new(), SessionConfig::default());
+  let gate = Arc::new(Mutex::new(Gate::Open));
+  let mut socket = gated_socket(endpoint, &gate).await;
+  let id = established(&mut socket).await;
+  stall_normal_close(&registry, &id, &gate).await;
+  tokio::time::sleep(Duration::from_millis(600)).await;
+  let stall_handshake = Gate::StallWhen(Box::new(|bytes| has_ws_close(bytes, 4000)));
+  let Gate::Stalled(Some(waker)) = std::mem::replace(&mut *gate.lock().unwrap(), stall_handshake) else {
+    panic!("the CLOSE write was released early");
+  };
+  waker.wake();
+  eventually(
+    || matches!(*gate.lock().unwrap(), Gate::Stalled(Some(_))),
+    "the WebSocket close stalls",
+  )
+  .await;
+  let ending = tokio::time::timeout(Duration::from_millis(450), endings.recv())
+    .await
+    .expect("the handshake gets the remaining time");
+  assert!(matches!(
+    ending,
+    Some(Ending::Closed {
+      code: CloseCode::Normal,
+      ..
+    })
+  ));
+}
+
 #[tokio::test(start_paused = true)]
 async fn starts_no_handler_for_a_call_that_arrives_with_the_close() {
   let (methods, started, _) = forever();
