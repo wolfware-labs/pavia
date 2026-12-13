@@ -1,4 +1,4 @@
-import { type CallContext, StatusError } from "@pavia/client";
+import { StatusError } from "@pavia/client";
 import { CallbackClient, registerCallbackHandlers } from "./contract.js";
 import { openPanel, part, showResult } from "./panel.js";
 
@@ -6,37 +6,49 @@ const SENT = "The server called you, then sent you a notification.";
 const NOTHING_SENT = "The server called you. You did not say yes, so it sent nothing.";
 
 /**
+ * Shows `question` in `box` with Yes and No, moves focus to Yes, and resolves to the answer. An abort of `signal`
+ * counts as No. The question and the answers are cleared when it resolves.
+ */
+function ask(box: HTMLElement, question: string, signal: AbortSignal): Promise<boolean> {
+  const text = part(box, "[data-question]");
+  const answers = part(box, "[data-answers]");
+  const yes = part(box, "[name=yes]", HTMLButtonElement);
+  const no = part(box, "[name=no]", HTMLButtonElement);
+  return new Promise((resolve) => {
+    const answered = new AbortController();
+    const answer = (given: boolean) => {
+      answered.abort();
+      text.textContent = "";
+      answers.hidden = true;
+      resolve(given);
+    };
+    text.textContent = question;
+    answers.hidden = false;
+    yes.focus();
+    yes.addEventListener("click", () => answer(true), { signal: answered.signal });
+    no.addEventListener("click", () => answer(false), { signal: answered.signal });
+    signal.addEventListener("abort", () => answer(false), { once: true, signal: answered.signal });
+    if (signal.aborted) answer(false);
+  });
+}
+
+/**
  * The server calls and notifications: Call me sends `callback/request`. The server calls back with
  * `callback/confirm`, which the page answers with Yes or No, and on Yes sends `callback/notice`.
  */
 export async function mountCallback(section: HTMLElement): Promise<void> {
   const box = part(section, "[data-confirm]");
-  const yes = part(box, "[name=yes]");
-  const no = part(box, "[name=no]");
   const notice = part(section, "[data-notice]");
-
-  function confirm(question: string, { signal }: CallContext): Promise<boolean> {
-    return new Promise((resolve) => {
-      const answered = new AbortController();
-      const answer = (given: boolean) => {
-        answered.abort();
-        box.hidden = true;
-        resolve(given);
-      };
-      part(box, "[data-question]").textContent = question;
-      box.hidden = false;
-      yes.addEventListener("click", () => answer(true), { signal: answered.signal });
-      no.addEventListener("click", () => answer(false), { signal: answered.signal });
-      signal.addEventListener("abort", () => answer(false), { once: true, signal: answered.signal });
-      if (signal.aborted) answer(false);
-    });
-  }
 
   const showNotice = (text: string): void => {
     notice.textContent = `Notification from the server: ${text}`;
   };
 
-  const connection = await openPanel(section, { handlers: registerCallbackHandlers({ confirm, notice: showNotice }) });
+  const handlers = registerCallbackHandlers({
+    confirm: (question, { signal }) => ask(box, question, signal),
+    notice: showNotice,
+  });
+  const connection = await openPanel(section, { handlers });
   if (connection === undefined) return;
   const callback = new CallbackClient(connection);
   const callMe = part(section, "button[name=call-me]", HTMLButtonElement);
@@ -50,6 +62,8 @@ export async function mountCallback(section: HTMLElement): Promise<void> {
       showResult(section, error.message);
     } finally {
       callMe.disabled = false;
+      const focused = document.activeElement;
+      if (focused === null || focused === document.body || box.contains(focused)) callMe.focus();
     }
   });
 }

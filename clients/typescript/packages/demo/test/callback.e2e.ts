@@ -1,6 +1,7 @@
 import { expect, frames, openDemo, panel, test } from "./demo-page.js";
 
 const TITLE = "Server calls and notifications";
+const CHAT = "Bidirectional stream";
 const QUESTION = "May I send you a notification?";
 const SENT = "The server called you, then sent you a notification.";
 const NOTHING_SENT = "The server called you. You did not say yes, so it sent nothing.";
@@ -23,6 +24,25 @@ test("calls the tab back with a question, and on Yes sends it a notification", a
   await expect(frames(callback).filter({ hasText: /^received RESULT #\d+/ })).toHaveCount(1);
 });
 
+test("a keyboard user answers the question: focus moves to Yes, the question is announced, and focus returns to Call me", async ({
+  page,
+}) => {
+  await openDemo(page);
+  const callback = panel(page, TITLE);
+  const live = callback.locator('[aria-live="polite"]');
+  await expect(live).toBeAttached();
+  await expect(live).toBeEmpty();
+  const callMe = callback.getByRole("button", { name: "Call me" });
+  await expect(callMe).toBeEnabled();
+  await callMe.focus();
+  await page.keyboard.press("Enter");
+  await expect(live).toHaveText(QUESTION);
+  await expect(callback.getByRole("button", { name: "Yes" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(callback.getByRole("status")).toHaveText(SENT);
+  await expect(callMe).toBeFocused();
+});
+
 test("sends nothing when the answer is No", async ({ page }) => {
   await openDemo(page);
   const callback = panel(page, TITLE);
@@ -42,7 +62,11 @@ test("closes the question and sends nothing when the answer does not come before
   const callback = panel(page, TITLE);
   await callback.getByRole("button", { name: "Call me" }).click();
   await expect(callback.getByText(QUESTION)).toBeVisible();
+  const message = panel(page, CHAT).getByLabel("Message");
+  await expect(message).toBeEnabled();
+  await message.focus();
   await expect(callback.getByText(QUESTION)).toBeHidden({ timeout: TIMEOUT_MS });
+  await expect(message).toBeFocused();
   await expect(callback.getByRole("status")).toHaveText(NOTHING_SENT);
   await expect(frames(callback).filter({ hasText: /^received CANCEL #\d+/ })).toHaveCount(1);
   await expect(frames(callback).filter({ hasText: /^received NOTIFY #\d+ callback\/notice/ })).toHaveCount(0);
