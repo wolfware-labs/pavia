@@ -15,8 +15,9 @@
 //! once, so the session discards the eight items the caller sends behind its END and grants their
 //! credit back (`session/loopback/bidi_end_first`, §6.3, §6.4), the same echo through a session
 //! accepted on a loopback TCP socket, where `Endpoint::serve` sets the socket options
-//! (`session/tcp/bidi_echo`), and connecting: the upgrade, HELLO, WELCOME and the session's registration, which is where `session::run` takes
-//! its data limits and the control lane its session ID (§7.1, §7.2, §13.4).
+//! (`session/tcp/bidi_echo`), and connecting: the upgrade, HELLO, WELCOME and the session's
+//! registration, which is where `session::run` takes its data limits and the control lane its
+//! session ID (§7.1, §7.2, §13.4).
 
 use std::future::Future;
 use std::future::poll_fn;
@@ -381,7 +382,7 @@ fn declared_methods() -> (Arc<MethodRegistry<Handler>>, mpsc::UnboundedReceiver<
   (Arc::new(methods), ticks)
 }
 
-/// A current-thread runtime and a client whose session is welcomed and served on it.
+/// The future of one session that [`endpoint`] runs.
 type Serving = Pin<Box<dyn Future<Output = ()> + Send>>;
 
 /// An endpoint that runs each session with `methods`, registered in `registry`.
@@ -417,26 +418,22 @@ where
   let (client, server) = tokio::io::duplex(1 << 16);
   let endpoint = endpoint.clone();
   tokio::spawn(async move { endpoint.serve_connection(server, None).await });
+  client_over(client, sessions, hello).await
+}
+
+/// The client of a session served over `io`, once the upgrade is done, `hello` is answered with its WELCOME, and the
+/// session registers in `sessions`.
+async fn client_over<S: AsyncRead + AsyncWrite + Unpin>(io: S, sessions: &Registry, hello: Vec<u8>) -> Client<S> {
   let mut request = "ws://localhost/rt".into_client_request().expect("a valid URL");
   request
     .headers_mut()
     .insert(SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static(SUBPROTOCOL));
-  let (socket, _) = client_async(request, client).await.expect("the upgrade succeeds");
-  welcome(socket, sessions, hello).await
-}
-
-/// The client of `socket`, an upgraded connection to a session, once it answers `hello` with its WELCOME and
-/// registers in `sessions`.
-async fn welcome<S: AsyncRead + AsyncWrite + Unpin>(
-  mut socket: WebSocketStream<S>,
-  sessions: &Registry,
-  hello: Vec<u8>,
-) -> Client<S> {
+  let (mut socket, _) = client_async(request, io).await.expect("the upgrade succeeds");
   socket.send(Message::binary(hello)).await.expect("the pipe is open");
-  let Some(Ok(Message::Binary(welcome))) = socket.next().await else {
+  let Some(Ok(Message::Binary(message))) = socket.next().await else {
     panic!("no WELCOME");
   };
-  let id = welcome_session(&welcome);
+  let id = welcome_session(&message);
   let mut handle = sessions.get(&id);
   for _ in 0..1_000 {
     if handle.is_some() {
@@ -984,12 +981,7 @@ fn bidi_tcp() -> (Runtime, Client<TcpStream>) {
     tokio::spawn(endpoint(Arc::new(bidi_methods()), registry.clone()).serve(listener));
     let stream = TcpStream::connect(address).await.expect("the listener accepts");
     stream.set_nodelay(true).expect("the socket takes the option");
-    let mut request = "ws://localhost/rt".into_client_request().expect("a valid URL");
-    request
-      .headers_mut()
-      .insert(SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static(SUBPROTOCOL));
-    let (socket, _) = client_async(request, stream).await.expect("the upgrade succeeds");
-    welcome(socket, &registry, hello_streams()).await
+    client_over(stream, &registry, hello_streams()).await
   });
   (runtime, client)
 }
