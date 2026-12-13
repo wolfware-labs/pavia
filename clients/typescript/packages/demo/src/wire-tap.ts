@@ -32,8 +32,8 @@ export type ReportFrame = (frame: TappedFrame) => void;
 
 /**
  * Times the ITEMs a page sends against the ITEMs that come back, from what the tap reports: the wire time of an
- * item is the `at` of the received ITEM minus the `at` of the sent ITEM it answers, and `take` gives the times in
- * the order the replies arrived. Each stream answers in the order it was sent, as `chat/echo` does.
+ * item is the `at` of the received ITEM minus the `at` of the sent ITEM it answers. Each stream answers in the order
+ * it was sent, as `chat/echo` does.
  *
  * The time runs from the page's `send` call to its message event for the reply. On this machine the server and the
  * proxy take under 1 ms, and Chromium adds about 13 ms after a real click. Times come out in reply order, which fits
@@ -43,7 +43,7 @@ export class RoundTrips {
   readonly #sent = new Map<number, number[]>();
   readonly #times: number[] = [];
 
-  /** Keeps the `at` of a sent ITEM, or queues the wire time of a received ITEM it answers. Any other frame is ignored. */
+  /** Keeps the `at` of a sent ITEM, or queues the wire time of a received ITEM it answers. Ignores other frames. */
   observe({ direction, at, stream, type }: TappedFrame): void {
     if (type !== "ITEM" || stream === undefined) return;
     if (direction === "sent") {
