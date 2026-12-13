@@ -11,7 +11,7 @@ export function describeFrame({ direction, stream, type, bytes, method }: Tapped
 }
 
 /** The newest `max` of `lines`. */
-export function capLines(lines: readonly string[], max: number = MAX_LOG_LINES): string[] {
+export function capLines<T>(lines: readonly T[], max: number = MAX_LOG_LINES): T[] {
   return lines.slice(-max);
 }
 
@@ -19,7 +19,7 @@ export function capLines(lines: readonly string[], max: number = MAX_LOG_LINES):
 export function showFrames(list: HTMLOListElement): ReportFrame {
   let lines: { direction: string; text: string }[] = [];
   return (frame) => {
-    lines = lines.concat({ direction: frame.direction, text: describeFrame(frame) }).slice(-MAX_LOG_LINES);
+    lines = capLines([...lines, { direction: frame.direction, text: describeFrame(frame) }]);
     list.replaceChildren(
       ...lines.map(({ direction, text }) => {
         const item = document.createElement("li");

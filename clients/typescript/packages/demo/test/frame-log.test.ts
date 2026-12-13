@@ -29,6 +29,11 @@ describe("capLines", () => {
     expect(capLines(["a", "b"], 2)).toEqual(["a", "b"]);
   });
 
+  it("keeps the newest items of any type", () => {
+    const items = [{ direction: "sent" }, { direction: "received" }, { direction: "sent" }];
+    expect(capLines(items, 2)).toEqual([{ direction: "received" }, { direction: "sent" }]);
+  });
+
   it("caps at 200 lines by default", () => {
     const lines = Array.from({ length: 250 }, (_, index) => String(index));
     const kept = capLines(lines);

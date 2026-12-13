@@ -8,7 +8,9 @@ export function reason(error: { readonly detail: NameError | undefined; readonly
       return "Type a name first: the name is empty.";
     case "TooLong":
       return `That name is too long: at most ${detail.value.max} characters.`;
-    default:
+    case undefined:
       return error.message;
+    default:
+      return detail satisfies never;
   }
 }

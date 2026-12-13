@@ -16,8 +16,8 @@ function drawBar(bars: HTMLElement, value: number): void {
  * signal, which sends CANCEL.
  */
 export async function mountDashboard(section: HTMLElement): Promise<void> {
-  const start = part<HTMLButtonElement>(section, "[name=start]");
-  const stop = part<HTMLButtonElement>(section, "[name=stop]");
+  const start = part(section, "[name=start]", HTMLButtonElement);
+  const stop = part(section, "[name=stop]", HTMLButtonElement);
   const bars = part(section, "[data-bars]");
   const connection = await openPanel(section);
   if (connection === undefined) return;

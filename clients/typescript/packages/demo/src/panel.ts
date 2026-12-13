@@ -2,10 +2,18 @@ import { ConnectError, type Connection, connect, type ConnectOptions } from "@pa
 import { showFrames } from "./frame-log.js";
 import { tappedWebSocket } from "./wire-tap.js";
 
-/** The element of `root` that `selector` names. It throws when index.html has none, naming what is missing. */
-export function part<T extends Element = HTMLElement>(root: ParentNode, selector: string): T {
-  const found = root.querySelector<T>(selector);
+type ElementClass<T extends Element> = abstract new (...args: never[]) => T;
+
+/**
+ * The element of `root` that `selector` names, as an instance of `type`. It throws when index.html has none, or one
+ * of another class, naming the selector and the class.
+ */
+export function part(root: ParentNode, selector: string): HTMLElement;
+export function part<T extends Element>(root: ParentNode, selector: string, type: ElementClass<T>): T;
+export function part(root: ParentNode, selector: string, type: ElementClass<Element> = HTMLElement): Element {
+  const found = root.querySelector(selector);
   if (found === null) throw new Error(`index.html has no element matching "${selector}" where the page looks for it`);
+  if (!(found instanceof type)) throw new Error(`the element matching "${selector}" is not a ${type.name}`);
   return found;
 }
 
@@ -23,7 +31,7 @@ export function showResult(section: HTMLElement, text: string): void {
 export async function openPanel(section: HTMLElement, options: ConnectOptions = {}): Promise<Connection | undefined> {
   const url = new URL("/rt", location.href);
   url.protocol = url.protocol.replace("http", "ws");
-  const log = showFrames(part<HTMLOListElement>(section, "[data-log]"));
+  const log = showFrames(part(section, "[data-log]", HTMLOListElement));
   showResult(section, "Connecting to the server...");
   try {
     const connection = await connect(url, {
@@ -32,7 +40,7 @@ export async function openPanel(section: HTMLElement, options: ConnectOptions = 
       WebSocket: tappedWebSocket(log),
     });
     connection.addEventListener("close", () => endSession(section));
-    part<HTMLFieldSetElement>(section, "fieldset").disabled = false;
+    part(section, "fieldset", HTMLFieldSetElement).disabled = false;
     showResult(section, "Connected.");
     return connection;
   } catch (error) {
@@ -43,6 +51,6 @@ export async function openPanel(section: HTMLElement, options: ConnectOptions = 
 }
 
 function endSession(section: HTMLElement): void {
-  part<HTMLFieldSetElement>(section, "fieldset").disabled = true;
+  part(section, "fieldset", HTMLFieldSetElement).disabled = true;
   showResult(section, "Session ended, reload the page");
 }

@@ -7,8 +7,8 @@ export async function mountGreeting(section: HTMLElement): Promise<void> {
   const connection = await openPanel(section);
   if (connection === undefined) return;
   const greeting = new GreetingClient(connection);
-  const name = part<HTMLInputElement>(section, "input");
-  part<HTMLFormElement>(section, "form").addEventListener("submit", async (event) => {
+  const name = part(section, "input", HTMLInputElement);
+  part(section, "form", HTMLFormElement).addEventListener("submit", async (event) => {
     event.preventDefault();
     try {
       showResult(section, await greeting.hello(name.value));

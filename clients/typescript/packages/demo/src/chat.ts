@@ -15,7 +15,7 @@ export async function mountChat(section: HTMLElement): Promise<void> {
   const connection = await openPanel(section);
   if (connection === undefined) return;
   const chat = new ChatClient(connection);
-  const message = part<HTMLInputElement>(section, "input");
+  const message = part(section, "input", HTMLInputElement);
   const conversation = part(section, "[data-lines]");
   let open: Lines | undefined;
   const sentAt: number[] = [];
@@ -35,7 +35,7 @@ export async function mountChat(section: HTMLElement): Promise<void> {
     }
   }
 
-  part<HTMLFormElement>(section, "form").addEventListener("submit", (event) => {
+  part(section, "form", HTMLFormElement).addEventListener("submit", (event) => {
     event.preventDefault();
     if (open === undefined) {
       open = new Lines();

@@ -30,7 +30,7 @@ export async function mountVisitors(section: HTMLElement): Promise<void> {
       box.hidden = false;
       yes.addEventListener("click", () => answer(true), { signal: answered.signal });
       no.addEventListener("click", () => answer(false), { signal: answered.signal });
-      signal.addEventListener("abort", () => answer(false), { once: true });
+      signal.addEventListener("abort", () => answer(false), { once: true, signal: answered.signal });
       if (signal.aborted) answer(false);
     });
   }
@@ -45,9 +45,9 @@ export async function mountVisitors(section: HTMLElement): Promise<void> {
   const connection = await openPanel(section, { handlers: registerVisitorsHandlers({ confirm, joined }) });
   if (connection === undefined) return;
   const visitors = new VisitorsClient(connection);
-  const name = part<HTMLInputElement>(section, "input");
-  const join = part<HTMLButtonElement>(section, "form button");
-  part<HTMLFormElement>(section, "form").addEventListener("submit", async (event) => {
+  const name = part(section, "input", HTMLInputElement);
+  const join = part(section, "form button", HTMLButtonElement);
+  part(section, "form", HTMLFormElement).addEventListener("submit", async (event) => {
     event.preventDefault();
     join.disabled = true;
     try {
