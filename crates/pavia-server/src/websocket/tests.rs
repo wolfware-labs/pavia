@@ -47,6 +47,16 @@ async fn session(mut transport: Transport) {
   }
 }
 
+async fn echo_twice(mut transport: Transport) {
+  while let Some(Ok(received)) = transport.recv().await {
+    if let Received::Binary(message) = received
+      && (transport.send(message.clone()).await.is_err() || transport.send(message).await.is_err())
+    {
+      return;
+    }
+  }
+}
+
 type Session = Pin<Box<dyn Future<Output = ()> + Send>>;
 
 fn endpoint() -> Endpoint<fn(Transport) -> Session> {
@@ -337,6 +347,44 @@ async fn drops_a_connection_that_stalls_before_the_request_head() {
   let read = tokio::time::timeout(EXPECT_WITHIN, stream.read_to_end(&mut rest)).await;
   assert!(read.is_ok(), "the connection stayed open");
   assert!(started.elapsed() >= Duration::from_millis(200));
+}
+
+/// Round trips the test below makes.
+const ROUND_TRIPS: u32 = 100;
+
+/// A round trip this slow or slower counts as stalled: the delayed ACK that Nagle's algorithm waits for is
+/// about 40 ms on Linux, so 30 ms separates a stalled round trip from a fast one.
+const SLOW_ROUND_TRIP: Duration = Duration::from_millis(30);
+
+#[tokio::test]
+async fn answers_back_to_back_messages_without_waiting_for_an_ack() {
+  let endpoint: Endpoint<fn(Transport) -> Session> = Endpoint::new(Config::new(PATH, &ValidConfig::default()), |transport| {
+    Box::pin(echo_twice(transport))
+  });
+  let address = serve_on_loopback(endpoint).await;
+  let stream = TcpStream::connect(address).await.unwrap();
+  stream.set_nodelay(true).unwrap();
+  let (mut socket, _) = upgrade(stream, PATH, &[SUBPROTOCOL]).await.unwrap();
+  let mut slow = 0;
+  let started = std::time::Instant::now();
+  for _ in 0..ROUND_TRIPS {
+    let round_trip = std::time::Instant::now();
+    tokio::time::timeout(EXPECT_WITHIN, async {
+      send(&mut socket, &b"x"[..]).await;
+      socket.next().await.unwrap().unwrap();
+      socket.next().await.unwrap().unwrap();
+    })
+    .await
+    .expect("the round trip finished");
+    if round_trip.elapsed() >= SLOW_ROUND_TRIP {
+      slow += 1;
+    }
+  }
+  let total = started.elapsed();
+  assert!(
+    slow < ROUND_TRIPS / 2,
+    "{slow} of {ROUND_TRIPS} round trips took {SLOW_ROUND_TRIP:?} or more, {total:?} in all"
+  );
 }
 
 #[tokio::test]
