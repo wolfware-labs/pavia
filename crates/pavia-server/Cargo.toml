@@ -37,6 +37,10 @@ tracing-subscriber.workspace = true
 name = "ts-peer"
 test = true
 
+[[example]]
+name = "demo"
+test = true
+
 [[bench]]
 name = "server"
 harness = false

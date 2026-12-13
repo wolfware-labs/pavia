@@ -1,0 +1,53 @@
+{
+  "channels": [],
+  "datagrams": [],
+  "name": "demo",
+  "pavia": 1,
+  "services": [
+    {
+      "client_methods": [],
+      "name": "greeting",
+      "server_methods": [
+        {
+          "error": {
+            "ref": "NameError"
+          },
+          "kind": "call",
+          "name": "hello",
+          "params": [
+            {
+              "name": "name",
+              "type": "string"
+            }
+          ],
+          "returns": "string",
+          "shape": "unary"
+        }
+      ]
+    }
+  ],
+  "types": {
+    "NameError": {
+      "enum": {
+        "variants": [
+          {
+            "name": "Empty"
+          },
+          {
+            "name": "TooLong",
+            "type": {
+              "struct": {
+                "fields": [
+                  {
+                    "name": "max",
+                    "type": "u32"
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
+}
