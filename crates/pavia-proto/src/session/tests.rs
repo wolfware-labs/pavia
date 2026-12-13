@@ -129,6 +129,42 @@ fn mirrors_every_code_the_peer_closes_with() {
   }
 }
 
+#[test]
+fn peer_close_drops_a_pong_queued_by_the_same_message() {
+  let (mut session, _) = welcomed(None);
+  session.feed(Input::Message(message(&[(0, ping(&[1])), (0, close(0, None))])));
+  assert_eq!(drain(&mut session), mirrored_close(CloseCode::Normal));
+}
+
+#[test]
+fn peer_close_drops_a_call_refusal_queued_by_the_same_message() {
+  let config = Config {
+    max_calls: 1,
+    ..Config::default()
+  };
+  let (mut session, _) = welcomed_with(config, None);
+  called(&mut session, 2);
+  session.feed(Input::Message(message(&[(4, call(7)), (0, close(0, None))])));
+  assert_eq!(drain(&mut session), mirrored_close(CloseCode::Normal));
+}
+
+#[test]
+fn peer_close_keeps_the_answer_received_in_the_same_message() {
+  let mut session = welcomed_for_server_calls(None, None);
+  let stream = confirm(&mut session).unwrap();
+  drain(&mut session);
+  session.feed(Input::Message(message(&[(stream, result(&[0xf5])), (0, close(0, None))])));
+  let answer = Output::Answered {
+    stream,
+    answer: Answer::Result(CallResult {
+      meta: None,
+      data: Bytes::from_static(&[0xf5]),
+    }),
+  };
+  let [close, ended] = mirrored_close(CloseCode::Normal);
+  assert_eq!(drain(&mut session), [answer, close, ended]);
+}
+
 fn mirrored_close(code: CloseCode) -> [Output; 2] {
   [
     Output::CloseTransport {
