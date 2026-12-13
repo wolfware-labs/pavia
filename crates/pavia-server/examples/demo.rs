@@ -772,6 +772,11 @@ mod tests {
   }
 
   #[test]
+  fn spaces_joins_a_second_apart() {
+    assert_eq!(JOIN_SPACING, Duration::from_secs(1));
+  }
+
+  #[test]
   fn admits_the_first_join_of_a_session() {
     assert!(Arc::new(JoinGate::default()).enter(Instant::now()).is_ok());
   }
