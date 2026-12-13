@@ -1,0 +1,72 @@
+name: soak
+
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+    inputs:
+      sessions:
+        description: Number of concurrent sessions (50 or more; smaller runs can fail the residual check on noise)
+        type: number
+        required: true
+        default: 50
+      seconds:
+        description: Duration of the measured load in seconds
+        type: number
+        required: true
+        default: 120
+  pull_request:
+    paths:
+      - crates/pavia-server/tests/soak.rs
+      - .github/workflows/soak.yml
+
+permissions: {}
+
+concurrency:
+  group: soak-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  soak:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Soak bidirectional sessions
+        env:
+          PAVIA_SOAK_SESSIONS: ${{ github.event_name == 'schedule' && '1000' || github.event.inputs.sessions || '50' }}
+          PAVIA_SOAK_SECONDS: ${{ github.event_name == 'schedule' && '3600' || github.event.inputs.seconds || '120' }}
+        run: |
+          set -euo pipefail
+          ulimit -n 8192
+          cargo test -p pavia-server --locked --release --test soak -- --ignored --nocapture
+
+  report-failure:
+    needs: soak
+    if: always() && github.event_name != 'pull_request' && contains(fromJSON('["failure","cancelled"]'), needs.soak.result)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency: nightly-soak-failure-issue
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Open or update the nightly soak issue
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          SOAK_RESULT: ${{ needs.soak.result }}
+        with:
+          script: |
+            const report = require("./scripts/report-soak-failure.cjs");
+            console.log(await report({ github, context, result: process.env.SOAK_RESULT }));
