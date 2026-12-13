@@ -195,66 +195,69 @@ describe("tappedWebSocket", () => {
 });
 
 describe("RoundTrips", () => {
-  const sent = (stream: number, type = "ITEM"): TappedFrame => ({ direction: "sent", at: 0, stream, type, bytes: 1 });
-  const received = (stream: number, type = "ITEM"): TappedFrame => ({ direction: "received", at: 0, stream, type, bytes: 1 });
+  const sent = (stream: number | undefined, at: number, type = "ITEM"): TappedFrame => ({
+    direction: "sent",
+    at,
+    stream,
+    type,
+    bytes: 1,
+  });
+  const received = (stream: number | undefined, at: number, type = "ITEM"): TappedFrame => ({
+    direction: "received",
+    at,
+    stream,
+    type,
+    bytes: 1,
+  });
 
-  function clock(): { now: () => number; at: (time: number) => void } {
-    let time = 0;
-    return { now: () => time, at: (next) => void (time = next) };
-  }
-
-  it("times a received ITEM from the sent ITEM on the same stream", () => {
-    const { now, at } = clock();
-    const trips = new RoundTrips(now);
-    at(100);
-    expect(trips.observe(sent(4))).toBeUndefined();
-    at(112.5);
-    expect(trips.observe(received(4))).toBe(12.5);
+  it("times a received ITEM from the sent ITEM on the same stream, once", () => {
+    const trips = new RoundTrips();
+    trips.observe(sent(4, 100));
+    trips.observe(received(4, 112.5));
+    expect(trips.take()).toBe(12.5);
+    expect(trips.take()).toBeUndefined();
   });
 
   it("pairs the items of a stream in the order they were sent", () => {
-    const { now, at } = clock();
-    const trips = new RoundTrips(now);
-    at(0);
-    trips.observe(sent(4));
-    at(10);
-    trips.observe(sent(4));
-    at(15);
-    expect(trips.observe(received(4))).toBe(15);
-    at(40);
-    expect(trips.observe(received(4))).toBe(30);
+    const trips = new RoundTrips();
+    trips.observe(sent(4, 0));
+    trips.observe(sent(4, 10));
+    trips.observe(received(4, 15));
+    trips.observe(received(4, 40));
+    expect(trips.take()).toBe(15);
+    expect(trips.take()).toBe(30);
+    expect(trips.take()).toBeUndefined();
   });
 
-  it("keeps the streams apart", () => {
-    const { now, at } = clock();
-    const trips = new RoundTrips(now);
-    at(0);
-    trips.observe(sent(4));
-    at(5);
-    trips.observe(sent(6));
-    at(9);
-    expect(trips.observe(received(6))).toBe(4);
-    expect(trips.observe(received(4))).toBe(9);
+  it("keeps the streams apart and gives the times in the order received", () => {
+    const trips = new RoundTrips();
+    trips.observe(sent(4, 0));
+    trips.observe(sent(6, 5));
+    trips.observe(received(6, 9));
+    trips.observe(received(4, 18));
+    expect(trips.take()).toBe(4);
+    expect(trips.take()).toBe(18);
   });
 
   it("times only ITEM frames", () => {
-    const { now, at } = clock();
-    const trips = new RoundTrips(now);
-    at(0);
-    trips.observe(sent(4, "CALL"));
-    trips.observe(sent(4, "END"));
-    at(7);
-    expect(trips.observe(received(4, "RESULT"))).toBeUndefined();
-    expect(trips.observe(received(4))).toBeUndefined();
+    const trips = new RoundTrips();
+    trips.observe(sent(4, 0, "CALL"));
+    trips.observe(sent(4, 1, "END"));
+    trips.observe(received(4, 7, "RESULT"));
+    trips.observe(received(4, 8));
+    expect(trips.take()).toBeUndefined();
   });
 
   it("has no time for a received ITEM nothing was sent for", () => {
-    expect(new RoundTrips(() => 3).observe(received(8))).toBeUndefined();
+    const trips = new RoundTrips();
+    trips.observe(received(8, 3));
+    expect(trips.take()).toBeUndefined();
   });
 
   it("has no time for a message that did not split", () => {
-    const trips = new RoundTrips(() => 3);
-    expect(trips.observe({ direction: "sent", at: 0, stream: undefined, type: "ITEM", bytes: 1 })).toBeUndefined();
-    expect(trips.observe({ direction: "received", at: 0, stream: undefined, type: "ITEM", bytes: 1 })).toBeUndefined();
+    const trips = new RoundTrips();
+    trips.observe(sent(undefined, 1));
+    trips.observe(received(undefined, 3));
+    expect(trips.take()).toBeUndefined();
   });
 });

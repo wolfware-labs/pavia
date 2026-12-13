@@ -11,11 +11,7 @@ import { RoundTrips } from "./wire-tap.js";
  */
 export async function mountChat(section: HTMLElement): Promise<void> {
   const trips = new RoundTrips();
-  const wireTimes: number[] = [];
-  const connection = await openPanel(section, {}, (frame) => {
-    const wireTime = trips.observe(frame);
-    if (wireTime !== undefined) wireTimes.push(wireTime);
-  });
+  const connection = await openPanel(section, {}, (frame) => trips.observe(frame));
   if (connection === undefined) return;
   const chat = new ChatClient(connection);
   const message = part(section, "input", HTMLInputElement);
@@ -25,7 +21,7 @@ export async function mountChat(section: HTMLElement): Promise<void> {
   async function converse(lines: Lines): Promise<void> {
     try {
       for await (const echoed of chat.echo(lines)) {
-        const wireTime = wireTimes.shift();
+        const wireTime = trips.take();
         addLine(wireTime === undefined ? `Server: ${echoed}` : `Server: ${echoed} (${wireTime.toFixed(1)} ms)`);
       }
     } catch (error) {
@@ -42,7 +38,6 @@ export async function mountChat(section: HTMLElement): Promise<void> {
     if (message.value === "") return;
     if (open === undefined) {
       open = new Lines();
-      wireTimes.length = 0;
       showResult(section, "The echo call is open.");
       void converse(open);
     }

@@ -32,29 +32,33 @@ export type ReportFrame = (frame: TappedFrame) => void;
 
 /**
  * Times the ITEMs a page sends against the ITEMs that come back, from what the tap reports: the wire time of an
- * item is the clock's reading at the received ITEM minus its reading at the sent ITEM it answers. Each stream
- * answers in the order it was sent, as `chat/echo` does. It measures from the page's `send` to the page's
- * `onmessage`, so it includes the browser's socket and the proxy, not the server's handler alone.
+ * item is the `at` of the received ITEM minus the `at` of the sent ITEM it answers, and `take` gives the times in
+ * the order the replies arrived. Each stream answers in the order it was sent, as `chat/echo` does.
+ *
+ * The time runs from the page's `send` call to its message event for the reply. On this machine the server and the
+ * proxy take under 1 ms, and Chromium adds about 13 ms after a real click. Times come out in reply order, which fits
+ * one call open at a time.
  */
 export class RoundTrips {
   readonly #sent = new Map<number, number[]>();
-  readonly #now: () => number;
+  readonly #times: number[] = [];
 
-  constructor(now: () => number = () => performance.now()) {
-    this.#now = now;
-  }
-
-  /** The wire time of a received ITEM in milliseconds, or `undefined` for any other frame or an unmatched ITEM. */
-  observe({ direction, stream, type }: TappedFrame): number | undefined {
-    if (type !== "ITEM" || stream === undefined) return undefined;
+  /** Keeps the `at` of a sent ITEM, or queues the wire time of a received ITEM it answers. Any other frame is ignored. */
+  observe({ direction, at, stream, type }: TappedFrame): void {
+    if (type !== "ITEM" || stream === undefined) return;
     if (direction === "sent") {
       const times = this.#sent.get(stream);
-      if (times === undefined) this.#sent.set(stream, [this.#now()]);
-      else times.push(this.#now());
-      return undefined;
+      if (times === undefined) this.#sent.set(stream, [at]);
+      else times.push(at);
+      return;
     }
     const sentAt = this.#sent.get(stream)?.shift();
-    return sentAt === undefined ? undefined : this.#now() - sentAt;
+    if (sentAt !== undefined) this.#times.push(at - sentAt);
+  }
+
+  /** The oldest wire time in milliseconds that has not been taken, or `undefined` when there is none. */
+  take(): number | undefined {
+    return this.#times.shift();
   }
 }
 

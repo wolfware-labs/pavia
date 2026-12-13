@@ -24,8 +24,9 @@ takes a few minutes.
 - Server stream: Start shows a bar for each reading the server sends. Stop sends CANCEL and the stream ends with
   ERROR CANCELLED.
 - Bidirectional stream: each line sent comes back from the server on the same call, with its wire time: the time from
-  the ITEM the page sent to the ITEM that came back, measured at the WebSocket, so it includes the proxy and not only
-  the server. ITEM frames go both ways.
+  the page's send call to its message event for the reply. On this machine the server and the proxy take under 1 ms,
+  and Chromium adds about 13 ms after a real click. Times come out in reply order, which fits one call open at a
+  time. ITEM frames go both ways.
 - Server calls and notifications: Call me asks the server to call the page back. The server asks a question with a
   call, and on Yes sends a notification, which the page shows as a line of its own. The log shows the CALL both ways
   and the NOTIFY.
