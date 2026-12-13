@@ -40,3 +40,16 @@ test("sends nothing for an empty line", async ({ page }) => {
   await expect(frames(chat).filter({ hasText: /^sent CALL #\d+ chat\/echo/ })).toHaveCount(0);
   await expect(chat.getByRole("status")).toHaveText("Connected.");
 });
+
+test("keeps the newest 200 lines of a long conversation", async ({ page }) => {
+  await openDemo(page);
+  const chat = panel(page, "Bidirectional stream");
+  const conversation = chat.getByRole("list", { name: "Conversation" }).getByRole("listitem");
+  for (let line = 0; line < 101; line++) {
+    await chat.getByLabel("Message").fill(`line ${line}`);
+    await chat.getByRole("button", { name: "Send" }).click();
+  }
+  await expect(conversation.filter({ hasText: /^Server: line 100 / })).toHaveCount(1);
+  await expect(conversation).toHaveCount(200);
+  await expect(conversation.filter({ hasText: /^You: line 0$/ })).toHaveCount(0);
+});

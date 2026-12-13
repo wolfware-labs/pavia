@@ -30,3 +30,19 @@ export function showFrames(list: HTMLOListElement): ReportFrame {
     );
   };
 }
+
+/** Shows each text as a line of `list`, the newest at the bottom, and keeps only the newest `MAX_LOG_LINES`. */
+export function showList(list: HTMLElement): (text: string) => void {
+  let lines: string[] = [];
+  return (text) => {
+    lines = capLines([...lines, text]);
+    list.replaceChildren(
+      ...lines.map((line) => {
+        const item = document.createElement("li");
+        item.textContent = line;
+        return item;
+      }),
+    );
+    list.lastElementChild?.scrollIntoView({ block: "nearest" });
+  };
+}

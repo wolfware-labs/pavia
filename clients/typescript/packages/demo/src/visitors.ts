@@ -1,5 +1,6 @@
 import type { CallContext } from "@pavia/client";
 import { registerVisitorsHandlers, VisitorsClient, VisitorsJoinError } from "./contract.js";
+import { showList } from "./frame-log.js";
 import { reason } from "./name-error.js";
 import { openPanel, part, showResult } from "./panel.js";
 
@@ -35,12 +36,8 @@ export async function mountVisitors(section: HTMLElement): Promise<void> {
     });
   }
 
-  function joined(name: string): void {
-    const notice = document.createElement("li");
-    notice.textContent = `${name} joined`;
-    notices.append(notice);
-    notice.scrollIntoView({ block: "nearest" });
-  }
+  const addNotice = showList(notices);
+  const joined = (name: string): void => addNotice(`${name} joined`);
 
   const handlers = registerVisitorsHandlers({ confirm, joined, ping: () => undefined });
   const connection = await openPanel(section, { handlers });
