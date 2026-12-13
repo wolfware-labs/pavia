@@ -140,7 +140,7 @@ type Authenticating<'a> = Pin<Box<dyn Future<Output = Result<Principal, AuthFail
 /// first: a late poll of this task is not the peer's silence. Past the idle deadline, a waiting
 /// message moves it instead of ending the session with IDLE_TIMEOUT, and a waiting CLOSE is
 /// mirrored. Past the handshake deadline the session still closes with HANDSHAKE_TIMEOUT
-/// (§7.1). A write while the session is running has no time limit, and time spent blocked on it
+/// (§7.1). A write while the session is running has no time limit (#105), and time spent blocked on it
 /// counts as the peer's silence. Once the session decides to end, its final frames and the
 /// WebSocket close share a one-second deadline.
 ///
@@ -476,6 +476,7 @@ fn refused_notification(client: &ClientMethods, method: &str, data: &[u8], codec
 }
 
 impl<Z: Authorizer + 'static> Calls<'_, Z> {
+  /// Names every field so additions require a teardown decision, and leaves both task sets empty.
   fn end(&mut self) {
     let Self {
       methods: _,
@@ -814,6 +815,7 @@ enum Step {
   Ended(Ending),
 }
 
+/// Delivers answers and logs diagnostics until the next output that needs action.
 fn next_action<Z>(session: &mut Session, calls: &mut Calls<'_, Z>, registry: &Registry) -> Option<Output> {
   while let Some(output) = session.poll_output() {
     match output {
@@ -853,6 +855,7 @@ async fn closing_write<F: Future>(deadline: Instant, write: F) -> Option<F::Outp
   sessions::before(Some(deadline), write).await
 }
 
+/// Delivers answers, closes the inbox, refuses queued calls and ends active calls before writing under one deadline.
 async fn finish<Z: Authorizer + 'static>(
   session: &mut Session,
   transport: &mut Transport,
