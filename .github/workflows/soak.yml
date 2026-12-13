@@ -51,7 +51,7 @@ jobs:
 
   report-failure:
     needs: soak
-    if: failure() && github.event_name == 'schedule' && needs.soak.result == 'failure'
+    if: always() && github.event_name != 'pull_request' && contains(fromJSON('["failure","cancelled"]'), needs.soak.result)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     concurrency: nightly-soak-failure-issue
@@ -62,14 +62,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          TITLE: Nightly soak failed
+          SOAK_RESULT: ${{ needs.soak.result }}
         run: |
           set -euo pipefail
-          issue=$(gh api --paginate --slurp "repos/$GH_REPO/issues?state=open&per_page=100" \
-            --jq 'first(.[][] | select(.pull_request == null and .title == "Nightly soak failed") | .number) // empty')
+          issue=$(gh issue list --state open --author app/github-actions --limit 100 --json number,title \
+            --jq 'first(.[] | select(.title == env.TITLE) | .number) // empty')
           run_url="$GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
-          body="The [scheduled soak run]($run_url) failed."
+          body="The [soak run]($run_url) ended with status $SOAK_RESULT."
           if [[ -n "$issue" ]]; then
             gh issue comment "$issue" --body "$body"
           else
-            gh issue create --title 'Nightly soak failed' --body "$body"
+            gh issue create --title "$TITLE" --body "$body"
           fi
