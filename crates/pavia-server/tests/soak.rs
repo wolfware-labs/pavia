@@ -17,6 +17,7 @@ mod support;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::collections::VecDeque;
 use std::ffi::OsStr;
+use std::io::{Write, stdout};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering::Relaxed};
@@ -415,6 +416,8 @@ async fn soak() {
   times.dedup();
   let mut samples = Vec::with_capacity(times.len());
   warm_up(count).await;
+  let stdout = stdout();
+  stdout.lock().flush().unwrap();
   let baseline = LIVE_BYTES.load(Relaxed);
 
   let server = Server::start().await;
@@ -441,27 +444,40 @@ async fn soak() {
   assert!(counts.iter().all(|&(items, cancels)| items > 0 && cancels > 0));
   drop(counts);
   let peak = server.handlers.peak.load(Relaxed);
+  let trend = heap_trend(&samples, duration, count);
+  {
+    let mut out = stdout.lock();
+    writeln!(
+      out,
+      "sessions={count} seconds={} seed={seed} baseline_bytes={baseline}",
+      duration.as_secs()
+    )
+    .unwrap();
+    for sample in &samples {
+      writeln!(
+        out,
+        "elapsed_s={:.3} live_bytes={} live_handlers={} rss_pages={:?}",
+        sample.elapsed.as_secs_f64(),
+        sample.live_bytes,
+        sample.live_handlers,
+        sample.rss_pages
+      )
+      .unwrap();
+    }
+    let growth = match &trend {
+      Ok(bytes) => format!("{bytes:.0}"),
+      Err(error) => error.to_owned(),
+    };
+    writeln!(
+      out,
+      "items={items} cancels={cancels} peak_handlers={peak} second_half_growth_bytes={growth}"
+    )
+    .unwrap();
+    out.flush().unwrap();
+  }
   server.stop().await;
   let residual = LIVE_BYTES.load(Relaxed) - baseline;
-  println!(
-    "sessions={count} seconds={} seed={seed} baseline_bytes={baseline}",
-    duration.as_secs()
-  );
-  for sample in &samples {
-    println!(
-      "elapsed_s={:.3} live_bytes={} live_handlers={} rss_pages={:?}",
-      sample.elapsed.as_secs_f64(),
-      sample.live_bytes,
-      sample.live_handlers,
-      sample.rss_pages
-    );
-  }
-  let trend = heap_trend(&samples, duration, count);
-  let growth = match &trend {
-    Ok(bytes) => format!("{bytes:.0}"),
-    Err(error) => error.to_owned(),
-  };
-  println!("items={items} cancels={cancels} peak_handlers={peak} second_half_growth_bytes={growth} residual_bytes={residual}");
+  writeln!(stdout.lock(), "residual_bytes={residual}").unwrap();
   trend.unwrap();
   assert_eq!(peak, count);
   assert!(
