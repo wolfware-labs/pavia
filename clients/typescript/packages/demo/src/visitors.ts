@@ -54,10 +54,9 @@ export async function mountVisitors(section: HTMLElement): Promise<void> {
     try {
       showResult(section, outcome(await visitors.join(name.value)));
     } catch (error) {
+      join.disabled = false;
       if (!(error instanceof VisitorsJoinError)) throw error;
       showResult(section, reason(error));
-    } finally {
-      join.disabled = false;
     }
   });
 }

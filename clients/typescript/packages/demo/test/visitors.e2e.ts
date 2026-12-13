@@ -47,3 +47,16 @@ test("counts only the tabs that are still open when a tab reloads and joins agai
   await reloaded.getByRole("button", { name: "Yes" }).click();
   await expect(reloaded.getByRole("status")).toHaveText("Joined. Told 1 other visitor.");
 });
+
+test("lets a tab join once, and offers Join again after a refused name", async ({ page }) => {
+  await openDemo(page);
+  const visitors = panel(page, TITLE);
+  const join = visitors.getByRole("button", { name: "Join" });
+  await join.click();
+  await expect(visitors.getByRole("status")).toHaveText("Type a name first: the name is empty.");
+  await expect(join).toBeEnabled();
+  await visitors.getByLabel("Name").fill("Ana");
+  await join.click();
+  await expect(visitors.getByRole("status")).toHaveText("Joined. Nobody was told.");
+  await expect(join).toBeDisabled();
+});
