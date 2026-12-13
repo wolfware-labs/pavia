@@ -37,6 +37,7 @@ export async function mountChat(section: HTMLElement): Promise<void> {
 
   part(section, "form", HTMLFormElement).addEventListener("submit", (event) => {
     event.preventDefault();
+    if (message.value === "") return;
     if (open === undefined) {
       open = new Lines();
       sentAt.length = 0;
