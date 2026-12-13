@@ -1,0 +1,108 @@
+{
+  "channels": [],
+  "datagrams": [],
+  "name": "ts-peer",
+  "pavia": 1,
+  "services": [
+    {
+      "client_methods": [
+        {
+          "kind": "call",
+          "name": "confirm",
+          "params": [
+            {
+              "name": "prompt",
+              "type": "string"
+            }
+          ],
+          "returns": "bool",
+          "shape": "unary"
+        },
+        {
+          "kind": "notify",
+          "name": "told",
+          "params": [
+            {
+              "name": "text",
+              "type": "string"
+            }
+          ]
+        }
+      ],
+      "name": "peer",
+      "server_methods": [
+        {
+          "kind": "call",
+          "name": "admitted",
+          "params": [
+            {
+              "name": "tag",
+              "type": "string"
+            }
+          ],
+          "returns": "u64",
+          "shape": "unary"
+        },
+        {
+          "kind": "call",
+          "name": "ask",
+          "params": [
+            {
+              "name": "prompt",
+              "type": "string"
+            }
+          ],
+          "returns": "bool",
+          "shape": "unary"
+        },
+        {
+          "kind": "call",
+          "name": "count",
+          "params": [
+            {
+              "name": "to",
+              "type": "u64"
+            }
+          ],
+          "shape": "server_stream",
+          "yields": "u64"
+        },
+        {
+          "accepts": "bytes",
+          "kind": "call",
+          "name": "echo",
+          "shape": "bidi",
+          "yields": "bytes"
+        },
+        {
+          "kind": "call",
+          "name": "flood",
+          "params": [
+            {
+              "name": "tag",
+              "type": "string"
+            },
+            {
+              "name": "count",
+              "type": "u64"
+            },
+            {
+              "name": "size",
+              "type": "u64"
+            }
+          ],
+          "shape": "server_stream",
+          "yields": "bytes"
+        },
+        {
+          "accepts": "bytes",
+          "kind": "call",
+          "name": "upload",
+          "returns": "u64",
+          "shape": "client_stream"
+        }
+      ]
+    }
+  ],
+  "types": {}
+}
