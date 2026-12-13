@@ -28,6 +28,34 @@ export interface TappedFrame {
 export type ReportFrame = (frame: TappedFrame) => void;
 
 /**
+ * Times the ITEMs a page sends against the ITEMs that come back, from what the tap reports: the wire time of an
+ * item is the clock's reading at the received ITEM minus its reading at the sent ITEM it answers. Each stream
+ * answers in the order it was sent, as `chat/echo` does. It measures from the page's `send` to the page's
+ * `onmessage`, so it includes the browser's socket and the proxy, not the server's handler alone.
+ */
+export class RoundTrips {
+  readonly #sent = new Map<number, number[]>();
+  readonly #now: () => number;
+
+  constructor(now: () => number = () => performance.now()) {
+    this.#now = now;
+  }
+
+  /** The wire time of a received ITEM in milliseconds, or `undefined` for any other frame or an unmatched ITEM. */
+  observe({ direction, stream, type }: TappedFrame): number | undefined {
+    if (type !== "ITEM" || stream === undefined) return undefined;
+    if (direction === "sent") {
+      const times = this.#sent.get(stream);
+      if (times === undefined) this.#sent.set(stream, [this.#now()]);
+      else times.push(this.#now());
+      return undefined;
+    }
+    const sentAt = this.#sent.get(stream)?.shift();
+    return sentAt === undefined ? undefined : this.#now() - sentAt;
+  }
+}
+
+/**
  * A WebSocket class that tells `report` about every frame it sends and receives, for `connect`'s
  * `WebSocket` option. It extends `Base` and overrides only `send` and `onmessage`, so everything else the
  * client reads and sets (`binaryType`, `protocol`, `bufferedAmount`) is the real socket's. A message that

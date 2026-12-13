@@ -1,6 +1,6 @@
 import { encodeMessages, FrameType, payloadLength, type RawFrame, toRawFrame, type WsFrame } from "@pavia/client";
 import { describe, expect, it } from "vitest";
-import { type TappedFrame, tappedWebSocket } from "../src/wire-tap.js";
+import { RoundTrips, type TappedFrame, tappedWebSocket } from "../src/wire-tap.js";
 
 type Listener = ((event: { readonly data: unknown }) => void) | null;
 
@@ -167,5 +167,70 @@ describe("tappedWebSocket", () => {
     socket.send(garbage);
     expect(socket.sent).toEqual([garbage]);
     expect(seen).toEqual([{ direction: "sent", stream: undefined, type: "undecodable", bytes: 3 }]);
+  });
+});
+
+describe("RoundTrips", () => {
+  const sent = (stream: number, type = "ITEM"): TappedFrame => ({ direction: "sent", stream, type, bytes: 1 });
+  const received = (stream: number, type = "ITEM"): TappedFrame => ({ direction: "received", stream, type, bytes: 1 });
+
+  function clock(): { now: () => number; at: (time: number) => void } {
+    let time = 0;
+    return { now: () => time, at: (next) => void (time = next) };
+  }
+
+  it("times a received ITEM from the sent ITEM on the same stream", () => {
+    const { now, at } = clock();
+    const trips = new RoundTrips(now);
+    at(100);
+    expect(trips.observe(sent(4))).toBeUndefined();
+    at(112.5);
+    expect(trips.observe(received(4))).toBe(12.5);
+  });
+
+  it("pairs the items of a stream in the order they were sent", () => {
+    const { now, at } = clock();
+    const trips = new RoundTrips(now);
+    at(0);
+    trips.observe(sent(4));
+    at(10);
+    trips.observe(sent(4));
+    at(15);
+    expect(trips.observe(received(4))).toBe(15);
+    at(40);
+    expect(trips.observe(received(4))).toBe(30);
+  });
+
+  it("keeps the streams apart", () => {
+    const { now, at } = clock();
+    const trips = new RoundTrips(now);
+    at(0);
+    trips.observe(sent(4));
+    at(5);
+    trips.observe(sent(6));
+    at(9);
+    expect(trips.observe(received(6))).toBe(4);
+    expect(trips.observe(received(4))).toBe(9);
+  });
+
+  it("times only ITEM frames", () => {
+    const { now, at } = clock();
+    const trips = new RoundTrips(now);
+    at(0);
+    trips.observe(sent(4, "CALL"));
+    trips.observe(sent(4, "END"));
+    at(7);
+    expect(trips.observe(received(4, "RESULT"))).toBeUndefined();
+    expect(trips.observe(received(4))).toBeUndefined();
+  });
+
+  it("has no time for a received ITEM nothing was sent for", () => {
+    expect(new RoundTrips(() => 3).observe(received(8))).toBeUndefined();
+  });
+
+  it("has no time for a message that did not split", () => {
+    const trips = new RoundTrips(() => 3);
+    expect(trips.observe({ direction: "sent", stream: undefined, type: "ITEM", bytes: 1 })).toBeUndefined();
+    expect(trips.observe({ direction: "received", stream: undefined, type: "ITEM", bytes: 1 })).toBeUndefined();
   });
 });

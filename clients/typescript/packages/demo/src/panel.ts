@@ -1,6 +1,6 @@
 import { ConnectError, type Connection, connect, type ConnectOptions } from "@pavia/client";
 import { showFrames } from "./frame-log.js";
-import { tappedWebSocket } from "./wire-tap.js";
+import { type ReportFrame, tappedWebSocket } from "./wire-tap.js";
 
 type ElementClass<T extends Element> = abstract new (...args: never[]) => T;
 
@@ -35,9 +35,13 @@ export function showResult(section: HTMLElement, text: string): void {
  * Opens the panel's own connection to the server on the page's origin, logs every frame it sends and
  * receives in the panel's list, and enables the panel's controls. It resolves to `undefined` when the
  * server cannot be reached, and the panel then says the session ended. Its controls are disabled again
- * when the session ends later.
+ * when the session ends later. `observe` hears each frame too, after the log.
  */
-export async function openPanel(section: HTMLElement, options: ConnectOptions = {}): Promise<Connection | undefined> {
+export async function openPanel(
+  section: HTMLElement,
+  options: ConnectOptions = {},
+  observe: ReportFrame = () => undefined,
+): Promise<Connection | undefined> {
   const url = new URL("/rt", location.href);
   url.protocol = url.protocol.replace("http", "ws");
   const log = showFrames(part(section, "[data-log]", HTMLOListElement));
@@ -46,7 +50,10 @@ export async function openPanel(section: HTMLElement, options: ConnectOptions = 
     const connection = await connect(url, {
       caps: ["streams"],
       ...options,
-      WebSocket: tappedWebSocket(log),
+      WebSocket: tappedWebSocket((frame) => {
+        log(frame);
+        observe(frame);
+      }),
     });
     connection.addEventListener("close", () => endSession(section));
     part(section, "fieldset", HTMLFieldSetElement).disabled = false;

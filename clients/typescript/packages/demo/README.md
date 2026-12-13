@@ -23,8 +23,9 @@ takes a few minutes.
   in the log.
 - Server stream: Start shows a bar for each reading the server sends. Stop sends CANCEL and the stream ends with
   ERROR CANCELLED.
-- Bidirectional stream: each line sent comes back from the server on the same call, with its round trip. ITEM frames
-  go both ways.
+- Bidirectional stream: each line sent comes back from the server on the same call, with its wire time: the time from
+  the ITEM the page sent to the ITEM that came back, measured at the WebSocket, so it includes the proxy and not only
+  the server. ITEM frames go both ways.
 - Server calls and notifications: open the page in a second tab and join in both. The server asks the newer visitor,
   with a call, whether to tell the others; on Yes, the other tab shows "<name> joined" from a NOTIFY.
 

@@ -3,22 +3,30 @@ import { ChatClient } from "./contract.js";
 import { Lines } from "./lines.js";
 import { showList } from "./list.js";
 import { openPanel, part, showResult } from "./panel.js";
+import { RoundTrips } from "./wire-tap.js";
 
-/** The bidirectional stream: each submitted line is pushed into one `chat/echo` call and comes back on it. */
+/**
+ * The bidirectional stream: each submitted line is pushed into one `chat/echo` call and comes back on it, with the
+ * wire time the tap measured from the sent ITEM to the received one.
+ */
 export async function mountChat(section: HTMLElement): Promise<void> {
-  const connection = await openPanel(section);
+  const trips = new RoundTrips();
+  const wireTimes: number[] = [];
+  const connection = await openPanel(section, {}, (frame) => {
+    const wireTime = trips.observe(frame);
+    if (wireTime !== undefined) wireTimes.push(wireTime);
+  });
   if (connection === undefined) return;
   const chat = new ChatClient(connection);
   const message = part(section, "input", HTMLInputElement);
   const addLine = showList(part(section, "[data-lines]"));
   let open: Lines | undefined;
-  const sentAt: number[] = [];
 
   async function converse(lines: Lines): Promise<void> {
     try {
       for await (const echoed of chat.echo(lines)) {
-        const sent = sentAt.shift() ?? performance.now();
-        addLine(`Server: ${echoed} (${Math.round(performance.now() - sent)} ms)`);
+        const wireTime = wireTimes.shift();
+        addLine(wireTime === undefined ? `Server: ${echoed}` : `Server: ${echoed} (${wireTime.toFixed(1)} ms)`);
       }
     } catch (error) {
       if (!(error instanceof StatusError)) throw error;
@@ -34,11 +42,10 @@ export async function mountChat(section: HTMLElement): Promise<void> {
     if (message.value === "") return;
     if (open === undefined) {
       open = new Lines();
-      sentAt.length = 0;
+      wireTimes.length = 0;
       showResult(section, "The echo call is open.");
       void converse(open);
     }
-    sentAt.push(performance.now());
     addLine(`You: ${message.value}`);
     open.push(message.value);
     message.value = "";
