@@ -14,7 +14,10 @@ const FRAME_NAMES: ReadonlyMap<number, string> = new Map(Object.entries(FrameTyp
 
 /** One frame that crossed the socket, as the page shows it in a log. */
 export interface TappedFrame {
+  /** Whether the page sent the frame or received it. */
   readonly direction: "sent" | "received";
+  /** The time in milliseconds when the tap saw the message, read once per message before it is decoded or reported. */
+  readonly at: number;
   /** The stream the frame belongs to; `undefined` for a message that did not split into frames. */
   readonly stream: number | undefined;
   /** The frame type's name, its number when it is not registered, or `undecodable`. */
@@ -60,17 +63,18 @@ export class RoundTrips {
  * `WebSocket` option. It extends `Base` and overrides only `send` and `onmessage`, so everything else the
  * client reads and sets (`binaryType`, `protocol`, `bufferedAmount`) is the real socket's. A message that
  * does not split into frames is reported once as `undecodable` and still passed on, so the client's own
- * checks decide what to do with it.
+ * checks decide what to do with it. `now` is read once per message, first, and stamps all its frames.
  */
 export function tappedWebSocket(
   report: ReportFrame,
   Base: WebSocketConstructor = (globalThis as { WebSocket: WebSocketConstructor }).WebSocket,
+  now: () => number = () => performance.now(),
 ): WebSocketConstructor {
   return class TappedWebSocket extends Base {
     #handler: ((event: { readonly data: unknown }) => void) | null = null;
 
     override send(data: Uint8Array): void {
-      reportMessage("sent", data, report);
+      reportMessage("sent", data, report, now);
       super.send(data);
     }
 
@@ -84,22 +88,28 @@ export function tappedWebSocket(
         handler === null
           ? null
           : (event) => {
-              reportMessage("received", event.data, report);
+              reportMessage("received", event.data, report, now);
               handler(event);
             };
     }
   };
 }
 
-function reportMessage(direction: TappedFrame["direction"], data: unknown, report: ReportFrame): void {
+function reportMessage(
+  direction: TappedFrame["direction"],
+  data: unknown,
+  report: ReportFrame,
+  now: () => number,
+): void {
+  const at = now();
   const frames = split(data);
   if (frames === undefined) {
-    report({ direction, stream: undefined, type: "undecodable", bytes: lengthOf(data) });
+    report({ direction, at, stream: undefined, type: "undecodable", bytes: lengthOf(data) });
     return;
   }
   for (const { stream, frame } of frames) {
     const type = FRAME_NAMES.get(frame.type) ?? String(frame.type);
-    report({ direction, stream, type, bytes: payloadLength(frame), method: methodOf(frame) });
+    report({ direction, at, stream, type, bytes: payloadLength(frame), method: methodOf(frame) });
   }
 }
 

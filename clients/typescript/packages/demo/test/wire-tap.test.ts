@@ -50,9 +50,11 @@ function message(...frames: WsFrame[]): Uint8Array {
   return only;
 }
 
-function tapped(): { socket: FakeSocket; seen: TappedFrame[] } {
+const READING = 7;
+
+function tapped(now: () => number = () => READING): { socket: FakeSocket; seen: TappedFrame[] } {
   const seen: TappedFrame[] = [];
-  const Socket = tappedWebSocket((frame) => seen.push(frame), FakeSocket);
+  const Socket = tappedWebSocket((frame) => seen.push(frame), FakeSocket, now);
   const socket = new Socket("ws://host/rt", "pavia.1") as FakeSocket;
   socket.onmessage = () => {};
   return { socket, seen };
@@ -78,6 +80,7 @@ describe("tappedWebSocket", () => {
     expect(seen).toEqual([
       {
         direction: "sent",
+        at: READING,
         stream: 4,
         type: "CALL",
         bytes: payloadLength(call("greeting/hello")),
@@ -109,7 +112,24 @@ describe("tappedWebSocket", () => {
     socket.deliver(bytes);
     expect(order).toEqual(["handler after 1 reported"]);
     expect(received).toEqual([bytes]);
-    expect(seen).toEqual([{ direction: "received", stream: 4, type: "END", bytes: payloadLength(end) }]);
+    expect(seen).toEqual([
+      { direction: "received", at: READING, stream: 4, type: "END", bytes: payloadLength(end) },
+    ]);
+  });
+
+  it("stamps every frame of one message with one reading of the clock", () => {
+    let readings = 0;
+    const { socket, seen } = tapped(() => ++readings);
+    const end = toRawFrame({ type: "END" });
+    socket.send(message({ stream: 2, frame: call("a/b") }, { stream: 2, frame: end }));
+    expect(seen.map(({ at }) => at)).toEqual([1, 1]);
+    expect(readings).toBe(1);
+    socket.deliver(message({ stream: 2, frame: end }, { stream: 4, frame: end }));
+    expect(seen.map(({ at }) => at)).toEqual([1, 1, 2, 2]);
+    expect(readings).toBe(2);
+    socket.deliver(Uint8Array.from([0, 1, 2]));
+    expect(seen.map(({ at }) => at)).toEqual([1, 1, 2, 2, 3]);
+    expect(readings).toBe(3);
   });
 
   it("gives back the handler the client set, and clears it with null", () => {
@@ -127,7 +147,9 @@ describe("tappedWebSocket", () => {
     const unknown: RawFrame = { type: 0x7f, flags: 0, header: new Uint8Array(0), data: DATA };
     expect(Object.values(FrameType)).not.toContain(0x7f);
     socket.deliver(message({ stream: 6, frame: unknown }));
-    expect(seen).toEqual([{ direction: "received", stream: 6, type: "127", bytes: payloadLength(unknown) }]);
+    expect(seen).toEqual([
+      { direction: "received", at: READING, stream: 6, type: "127", bytes: payloadLength(unknown) },
+    ]);
   });
 
   it("shows a frame whose header does not parse without its method and still reports the others", () => {
@@ -156,8 +178,8 @@ describe("tappedWebSocket", () => {
     socket.deliver("text");
     expect(delivered).toEqual([garbage, "text"]);
     expect(seen).toEqual([
-      { direction: "received", stream: undefined, type: "undecodable", bytes: 3 },
-      { direction: "received", stream: undefined, type: "undecodable", bytes: 4 },
+      { direction: "received", at: READING, stream: undefined, type: "undecodable", bytes: 3 },
+      { direction: "received", at: READING, stream: undefined, type: "undecodable", bytes: 4 },
     ]);
   });
 
@@ -166,13 +188,15 @@ describe("tappedWebSocket", () => {
     const garbage = Uint8Array.from([0, 1, 2]);
     socket.send(garbage);
     expect(socket.sent).toEqual([garbage]);
-    expect(seen).toEqual([{ direction: "sent", stream: undefined, type: "undecodable", bytes: 3 }]);
+    expect(seen).toEqual([
+      { direction: "sent", at: READING, stream: undefined, type: "undecodable", bytes: 3 },
+    ]);
   });
 });
 
 describe("RoundTrips", () => {
-  const sent = (stream: number, type = "ITEM"): TappedFrame => ({ direction: "sent", stream, type, bytes: 1 });
-  const received = (stream: number, type = "ITEM"): TappedFrame => ({ direction: "received", stream, type, bytes: 1 });
+  const sent = (stream: number, type = "ITEM"): TappedFrame => ({ direction: "sent", at: 0, stream, type, bytes: 1 });
+  const received = (stream: number, type = "ITEM"): TappedFrame => ({ direction: "received", at: 0, stream, type, bytes: 1 });
 
   function clock(): { now: () => number; at: (time: number) => void } {
     let time = 0;
@@ -230,7 +254,7 @@ describe("RoundTrips", () => {
 
   it("has no time for a message that did not split", () => {
     const trips = new RoundTrips(() => 3);
-    expect(trips.observe({ direction: "sent", stream: undefined, type: "ITEM", bytes: 1 })).toBeUndefined();
-    expect(trips.observe({ direction: "received", stream: undefined, type: "ITEM", bytes: 1 })).toBeUndefined();
+    expect(trips.observe({ direction: "sent", at: 0, stream: undefined, type: "ITEM", bytes: 1 })).toBeUndefined();
+    expect(trips.observe({ direction: "received", at: 0, stream: undefined, type: "ITEM", bytes: 1 })).toBeUndefined();
   });
 });
