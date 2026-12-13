@@ -1,0 +1,78 @@
+:root {
+  color-scheme: light dark;
+  font-family: system-ui, sans-serif;
+  line-height: 1.5;
+}
+
+body {
+  margin: 0 auto;
+  max-width: 72rem;
+  padding: 1rem;
+}
+
+main {
+  display: grid;
+  gap: 1.5rem;
+  grid-template-columns: repeat(auto-fit, minmax(22rem, 1fr));
+}
+
+section {
+  border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+  border-radius: 0.5rem;
+  min-width: 0;
+  padding: 0 1rem 1rem;
+}
+
+fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+
+form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+[data-result] {
+  font-weight: 600;
+  min-height: 1.5rem;
+}
+
+[data-log],
+[data-lines] {
+  font-family: ui-monospace, monospace;
+  font-size: 0.8rem;
+  list-style: none;
+  margin: 0;
+  max-height: 14rem;
+  overflow-y: auto;
+  padding: 0;
+}
+
+[data-log] li {
+  border-left: 0.25rem solid;
+  padding-left: 0.5rem;
+}
+
+[data-log] .sent {
+  border-color: royalblue;
+}
+
+[data-log] .received {
+  border-color: seagreen;
+}
+
+[data-bars] {
+  align-items: flex-end;
+  display: flex;
+  gap: 2px;
+  height: 6rem;
+}
+
+[data-bars] span {
+  background: royalblue;
+  flex: 1;
+  min-width: 0;
+}

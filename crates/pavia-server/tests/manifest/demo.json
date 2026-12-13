@@ -1,0 +1,129 @@
+{
+  "channels": [],
+  "datagrams": [],
+  "name": "demo",
+  "pavia": 1,
+  "services": [
+    {
+      "client_methods": [
+        {
+          "kind": "call",
+          "name": "confirm",
+          "params": [
+            {
+              "name": "question",
+              "type": "string"
+            }
+          ],
+          "returns": "bool",
+          "shape": "unary"
+        },
+        {
+          "kind": "notify",
+          "name": "notice",
+          "params": [
+            {
+              "name": "text",
+              "type": "string"
+            }
+          ]
+        }
+      ],
+      "name": "callback",
+      "server_methods": [
+        {
+          "kind": "call",
+          "name": "request",
+          "returns": "bool",
+          "shape": "unary"
+        }
+      ]
+    },
+    {
+      "client_methods": [],
+      "name": "chat",
+      "server_methods": [
+        {
+          "accepts": "string",
+          "kind": "call",
+          "name": "echo",
+          "shape": "bidi",
+          "yields": "string"
+        }
+      ]
+    },
+    {
+      "client_methods": [],
+      "name": "dashboard",
+      "server_methods": [
+        {
+          "kind": "call",
+          "name": "readings",
+          "shape": "server_stream",
+          "yields": {
+            "ref": "Reading"
+          }
+        }
+      ]
+    },
+    {
+      "client_methods": [],
+      "name": "greeting",
+      "server_methods": [
+        {
+          "error": {
+            "ref": "NameError"
+          },
+          "kind": "call",
+          "name": "hello",
+          "params": [
+            {
+              "name": "name",
+              "type": "string"
+            }
+          ],
+          "returns": "string",
+          "shape": "unary"
+        }
+      ]
+    }
+  ],
+  "types": {
+    "NameError": {
+      "enum": {
+        "variants": [
+          {
+            "name": "Empty"
+          },
+          {
+            "name": "TooLong",
+            "type": {
+              "struct": {
+                "fields": [
+                  {
+                    "name": "max",
+                    "type": "u32"
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      }
+    },
+    "Reading": {
+      "struct": {
+        "fields": [
+          {
+            "name": "tick",
+            "type": "u32"
+          },
+          {
+            "name": "value",
+            "type": "u32"
+          }
+        ]
+      }
+    }
+  }
+}

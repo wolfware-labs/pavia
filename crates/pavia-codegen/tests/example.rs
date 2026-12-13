@@ -1,9 +1,9 @@
 //! The TypeScript modules of the committed manifests, kept where the client package's typecheck and
 //! tests and the browser specs read them, and compared here with what the generator writes now: the
 //! example app's, a corpus with every type form, every place a client sends or receives a value, and
-//! names TypeScript treats apart, and the manifest of the `ts-peer` example server. The example app's
-//! module has a second copy in the `@pavia/example-chat` package, the one the exit-criterion job
-//! regenerates, and a third generated under the camelCase naming policy.
+//! names TypeScript treats apart, and the manifests of the `ts-peer` and `demo` example servers. The
+//! example app's module has a second copy in the `@pavia/example-chat` package, the one the
+//! exit-criterion job regenerates, and a third generated under the camelCase naming policy.
 //!
 //! After a deliberate change to the generator or a manifest, regenerate the files with
 //! `PAVIA_UPDATE_GENERATED=1 cargo test -p pavia-codegen --test example`.
@@ -70,5 +70,14 @@ fn keeps_the_committed_ts_peer_module_current() {
     "crates/pavia-server/tests/manifest/ts-peer.json",
     Naming::Identity,
     &["clients/typescript/packages/e2e/src/contract.ts"],
+  );
+}
+
+#[test]
+fn keeps_the_committed_demo_module_current() {
+  keeps_current(
+    "crates/pavia-server/tests/manifest/demo.json",
+    Naming::Identity,
+    &["clients/typescript/packages/demo/src/contract.ts"],
   );
 }

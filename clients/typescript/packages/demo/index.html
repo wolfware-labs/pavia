@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Pavia demo</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <header>
+      <h1>Pavia demo</h1>
+      <p>
+        Four calls from this page to a Rust server, one panel each. Every panel has its own connection and lists the
+        frames it sends and receives.
+      </p>
+    </header>
+    <main>
+      <section id="greeting" aria-labelledby="greeting-title">
+        <h2 id="greeting-title">Unary call</h2>
+        <p>Send a name, get a greeting back. Try an empty name to see the server refuse it.</p>
+        <fieldset disabled>
+          <form>
+            <label>Name <input name="name" autocomplete="off" /></label>
+            <button type="submit">Greet</button>
+          </form>
+        </fieldset>
+        <p data-result role="status"></p>
+        <h3 id="greeting-frames">Frames</h3>
+        <ol data-log aria-labelledby="greeting-frames"></ol>
+      </section>
+
+      <section id="dashboard" aria-labelledby="dashboard-title">
+        <h2 id="dashboard-title">Server stream</h2>
+        <p>Start a stream of readings from the server, then stop it and watch the cancel go out.</p>
+        <fieldset disabled>
+          <button type="button" name="start">Start</button>
+          <button type="button" name="stop">Stop</button>
+        </fieldset>
+        <div data-bars role="img" aria-label="Latest readings"></div>
+        <p data-result role="status"></p>
+        <h3 id="dashboard-frames">Frames</h3>
+        <ol data-log aria-labelledby="dashboard-frames"></ol>
+      </section>
+
+      <section id="chat" aria-labelledby="chat-title">
+        <h2 id="chat-title">Bidirectional stream</h2>
+        <p>Send lines to the server, which sends each one back on the same call.</p>
+        <fieldset disabled>
+          <form>
+            <label>Message <input name="line" autocomplete="off" /></label>
+            <button type="submit">Send</button>
+          </form>
+        </fieldset>
+        <ol data-lines aria-label="Conversation"></ol>
+        <p data-result role="status"></p>
+        <h3 id="chat-frames">Frames</h3>
+        <ol data-log aria-labelledby="chat-frames"></ol>
+      </section>
+
+      <section id="callback" aria-labelledby="callback-title">
+        <h2 id="callback-title">Server calls and notifications</h2>
+        <p>Ask the server to call you. It asks you a question with a call, and on Yes sends you a notification.</p>
+        <fieldset disabled>
+          <button type="button" name="call-me">Call me</button>
+          <div data-confirm>
+            <p data-question aria-live="polite"></p>
+            <div data-answers hidden>
+              <button type="button" name="yes">Yes</button>
+              <button type="button" name="no">No</button>
+            </div>
+          </div>
+        </fieldset>
+        <p data-notice></p>
+        <p data-result role="status"></p>
+        <h3 id="callback-frames">Frames</h3>
+        <ol data-log aria-labelledby="callback-frames"></ol>
+      </section>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

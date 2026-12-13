@@ -120,7 +120,8 @@ crates/               Rust workspace members
 clients/              one directory per client platform, each with its own tooling
   rust/                 the `pavia-client` crate (a workspace member)
   typescript/           pnpm workspace with `@pavia/client`, the test-only `@pavia/vectors` and `@pavia/e2e`
-                        (browser specs), and the private example app `@pavia/example-chat`
+                        (browser specs), the private example app `@pavia/example-chat`, and the private
+                        demo page `@pavia/demo` (`bash scripts/demo.sh`)
 examples/             runnable example applications (from M7)
 scripts/              repository checks used by CI
 ```
