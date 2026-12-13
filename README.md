@@ -52,6 +52,7 @@ Protocol
   - [x] Client streams in the Rust server
   - [x] Bidirectional streams in the Rust server
   - [x] Server, client and bidi streams in the TypeScript client, as callee
+  - [x] Session end cancels every call in both directions in the Rust server, with UNAVAILABLE for its pending server calls
   - [ ] Streaming server-initiated calls in the Rust server
   - [ ] Stream cancellation and deadlines that cover a whole stream
 - [ ] Targeting: sessions, users, groups, lifecycle hooks, slow-consumer handling

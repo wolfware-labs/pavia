@@ -117,9 +117,9 @@ type Authenticating<'a> = Pin<Box<dyn Future<Output = Result<Principal, AuthFail
 /// with a warning with the session ID, the method and the reason. That holds for a
 /// [`Command::Notify`] sent through the [`Handle`] too, and for one whose data is not an array in
 /// the session codec within the client's limits.
-/// Handlers still running when the session ends are dropped with it, and from that moment the
-/// session's [`Handle`] refuses commands, even while its last frames are still being written. A
-/// CANCEL from the client on a call not answered yet drops that call's handler, and once it is
+/// When the session decides to end, it aborts its running handlers, releases queued items and
+/// refuses new commands through its [`Handle`] before it writes its final frames.
+/// A CANCEL from the client on a call not answered yet drops that call's handler, and once it is
 /// dropped the call is answered ERROR CANCELLED in place of whatever the handler returned; a
 /// failure it had already hit is still logged (§8.5).
 /// A NOTIFY on the control stream runs its `notify` method and is never answered: an unknown
@@ -140,8 +140,9 @@ type Authenticating<'a> = Pin<Box<dyn Future<Output = Result<Principal, AuthFail
 /// first: a late poll of this task is not the peer's silence. Past the idle deadline, a waiting
 /// message moves it instead of ending the session with IDLE_TIMEOUT, and a waiting CLOSE is
 /// mirrored. Past the handshake deadline the session still closes with HANDSHAKE_TIMEOUT
-/// (§7.1). Time this task spends blocked on a write still counts as the peer's silence, and
-/// nothing bounds a write to a peer that stops reading.
+/// (§7.1). A write while the session is running has no time limit, and time spent blocked on it
+/// counts as the peer's silence. Once the session decides to end, its final frames and the
+/// WebSocket close share a one-second deadline.
 ///
 /// The session is built from the configuration of the transport's endpoint
 /// ([`Config::session`](crate::websocket::Config::session)), so its limits and the transport's
