@@ -20,7 +20,9 @@
 //! waits up to 30 seconds. On `true` it sends each other visitor the notification `visitors/joined(name: string)`,
 //! one after another, waiting at most 500 ms for each, forgets a visitor it cannot reach, and answers how many it
 //! told. It answers 0 when nobody else is there, when the newcomer answers `false`, and when the confirm fails or
-//! times out. A name is checked as in `greeting/hello`.
+//! times out. A name is checked as in `greeting/hello`. A session has one join at a time: a join that comes while
+//! the session's previous one is still running, or less than 1 second after it ended, is refused with
+//! RESOURCE_EXHAUSTED.
 //!
 //! The wait for the confirm is 30 seconds unless `PAVIA_DEMO_CONFIRM_MS` holds another number of milliseconds, which
 //! the page's browser specs use to test the timeout without waiting for it.
@@ -37,7 +39,7 @@ use std::collections::VecDeque;
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use pavia_contract::Contract;
@@ -97,6 +99,11 @@ fn refusal(error: NameError) -> HandlerError {
 fn invalid_argument(message: String) -> StatusError {
   let invalid = ErrorStatus::try_from(StatusCode::InvalidArgument).expect("INVALID_ARGUMENT is an error status");
   StatusError::new(invalid, message)
+}
+
+fn resource_exhausted(message: &str) -> StatusError {
+  let exhausted = ErrorStatus::try_from(StatusCode::ResourceExhausted).expect("RESOURCE_EXHAUSTED is an error status");
+  StatusError::new(exhausted, message.to_owned())
 }
 
 async fn hello(arguments: Vec<Value>) -> Result<Value, HandlerError> {
@@ -170,6 +177,7 @@ async fn echo(_: HandlerContext, mut yields: Yields, mut accepts: Accepts, _: Ve
 const MAX_VISITORS: usize = 64;
 const CONFIRM_DEADLINE: Duration = Duration::from_secs(30);
 const NOTIFY_WAIT: Duration = Duration::from_millis(500);
+const JOIN_SPACING: Duration = Duration::from_secs(1);
 const CONFIRM_DEADLINE_ENV: &str = "PAVIA_DEMO_CONFIRM_MS";
 
 fn confirm_deadline(setting: Option<&str>) -> anyhow::Result<Duration> {
@@ -243,6 +251,68 @@ where
   live
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum JoinRefusal {
+  Running,
+  TooSoon,
+}
+
+fn refuse_join(refusal: JoinRefusal) -> HandlerError {
+  let message = match refusal {
+    JoinRefusal::Running => "the previous visitors/join of this session is still running",
+    JoinRefusal::TooSoon => "this session joined less than 1 second ago",
+  };
+  resource_exhausted(message).into()
+}
+
+#[derive(Default)]
+struct JoinState {
+  running: bool,
+  ended: Option<Instant>,
+}
+
+/// Lets one `visitors/join` of a session run at a time, and the next start at least `JOIN_SPACING` after the last
+/// one ended. A session joins once, so a second join while one runs, or right after, is a client that loops. `now`
+/// is a parameter so that the tests can move the clock.
+#[derive(Default)]
+struct JoinGate(Mutex<JoinState>);
+
+impl JoinGate {
+  fn enter(self: &Arc<Self>, now: Instant) -> Result<JoinTurn, JoinRefusal> {
+    let mut state = self.lock();
+    if state.running {
+      return Err(JoinRefusal::Running);
+    }
+    if state
+      .ended
+      .is_some_and(|ended| now.saturating_duration_since(ended) < JOIN_SPACING)
+    {
+      return Err(JoinRefusal::TooSoon);
+    }
+    state.running = true;
+    Ok(JoinTurn(Arc::clone(self)))
+  }
+
+  fn finish(&self, at: Instant) {
+    let mut state = self.lock();
+    state.running = false;
+    state.ended = Some(at);
+  }
+
+  fn lock(&self) -> MutexGuard<'_, JoinState> {
+    self.0.lock().unwrap_or_else(PoisonError::into_inner)
+  }
+}
+
+/// A join that is running. Dropping it, when the join answers or when its call is cancelled, ends the join.
+struct JoinTurn(Arc<JoinGate>);
+
+impl Drop for JoinTurn {
+  fn drop(&mut self) {
+    self.0.finish(Instant::now());
+  }
+}
+
 fn question(others: usize, name: &str) -> String {
   let noun = if others == 1 { "visitor" } else { "visitors" };
   format!("Tell the {others} other {noun} that {name} joined?")
@@ -258,6 +328,7 @@ async fn ping(visitor: HandlerContext) -> bool {
 
 async fn join(
   visitors: Arc<Visitors<HandlerContext>>,
+  gate: Arc<JoinGate>,
   session: u64,
   confirm_within: Duration,
   context: HandlerContext,
@@ -267,6 +338,7 @@ async fn join(
     return Err(HandlerError::unexpected("visitors/join takes one string"));
   };
   let name = check_name(name).map_err(refusal)?;
+  let _turn = gate.enter(Instant::now()).map_err(refuse_join)?;
   visitors.add(session, context.clone());
   let others = live_others(&visitors, session, ping).await;
   if others.is_empty() {
@@ -300,6 +372,7 @@ fn methods(
   confirm_within: Duration,
 ) -> anyhow::Result<MethodRegistry<Handler>> {
   let mut methods = MethodRegistry::new();
+  let gate = Arc::new(JoinGate::default());
   methods.register_server_method(
     "greeting/hello",
     MethodEntry::call(Handler::fallible(1, hello))
@@ -323,7 +396,14 @@ fn methods(
   methods.register_server_method(
     "visitors/join",
     MethodEntry::call(Handler::with_context(1, move |context, arguments| {
-      join(Arc::clone(&visitors), session, confirm_within, context, arguments)
+      join(
+        Arc::clone(&visitors),
+        Arc::clone(&gate),
+        session,
+        confirm_within,
+        context,
+        arguments,
+      )
     }))
     .param::<String>("name")
     .returns::<u64>()
@@ -365,16 +445,18 @@ async fn main() -> anyhow::Result<()> {
 mod tests {
   use std::path::PathBuf;
   use std::sync::Arc;
-  use std::time::Duration;
+  use std::time::{Duration, Instant};
   use std::{env, fs};
 
   use pavia_proto::data::Value;
+  use pavia_proto::error::ErrorStatus;
+  use pavia_proto::registry::StatusCode;
   use pavia_server::manifest;
   use pavia_server::methods::{HandlerError, StatusError};
 
   use super::{
-    CONFIRM_DEADLINE, MAX_READINGS, MAX_VISITORS, NameError, Visitors, check_line, check_name, confirm_deadline, hello,
-    invalid_argument, live_others, methods, question, reading, refusal,
+    CONFIRM_DEADLINE, JOIN_SPACING, JoinGate, JoinRefusal, MAX_READINGS, MAX_VISITORS, NameError, Visitors, check_line,
+    check_name, confirm_deadline, hello, invalid_argument, live_others, methods, question, reading, refusal, refuse_join,
   };
 
   #[test]
@@ -680,6 +762,91 @@ mod tests {
   #[test]
   fn asks_about_several_other_visitors_in_the_plural() {
     assert_eq!(question(3, "Ana"), "Tell the 3 other visitors that Ana joined?");
+  }
+
+  fn exhausted(message: &str) -> StatusError {
+    let status = ErrorStatus::try_from(StatusCode::ResourceExhausted).unwrap();
+    StatusError::new(status, message.to_owned())
+  }
+
+  #[test]
+  fn admits_the_first_join_of_a_session() {
+    assert!(Arc::new(JoinGate::default()).enter(Instant::now()).is_ok());
+  }
+
+  #[test]
+  fn refuses_a_join_while_the_previous_one_runs() {
+    let gate = Arc::new(JoinGate::default());
+    let now = Instant::now();
+    let _running = gate.enter(now).unwrap();
+    assert!(matches!(
+      gate.enter(now + Duration::from_secs(600)),
+      Err(JoinRefusal::Running)
+    ));
+  }
+
+  #[test]
+  fn refuses_a_join_less_than_a_second_after_the_last_one_ended() {
+    let gate = Arc::new(JoinGate::default());
+    let ended = Instant::now();
+    gate.finish(ended);
+    assert!(matches!(gate.enter(ended), Err(JoinRefusal::TooSoon)));
+    assert!(matches!(
+      gate.enter(ended + JOIN_SPACING - Duration::from_millis(1)),
+      Err(JoinRefusal::TooSoon)
+    ));
+  }
+
+  #[test]
+  fn admits_a_join_a_second_after_the_last_one_ended() {
+    let gate = Arc::new(JoinGate::default());
+    let ended = Instant::now();
+    gate.finish(ended);
+    assert!(gate.enter(ended + JOIN_SPACING).is_ok());
+  }
+
+  #[test]
+  fn a_refused_join_changes_nothing() {
+    let gate = Arc::new(JoinGate::default());
+    let ended = Instant::now();
+    gate.finish(ended);
+    let early = ended + Duration::from_millis(999);
+    assert!(gate.enter(early).is_err());
+    assert!(gate.enter(early).is_err());
+    assert!(gate.enter(ended + JOIN_SPACING).is_ok());
+  }
+
+  #[test]
+  fn frees_the_session_when_its_join_is_dropped() {
+    let gate = Arc::new(JoinGate::default());
+    let turn = gate.enter(Instant::now()).unwrap();
+    drop(turn);
+    assert!(matches!(gate.enter(Instant::now()), Err(JoinRefusal::TooSoon)));
+    assert!(gate.enter(Instant::now() + JOIN_SPACING).is_ok());
+  }
+
+  #[test]
+  fn keeps_the_sessions_apart() {
+    let (ana, ben) = (Arc::new(JoinGate::default()), Arc::new(JoinGate::default()));
+    let now = Instant::now();
+    let _running = ana.enter(now).unwrap();
+    assert!(ben.enter(now).is_ok());
+  }
+
+  #[test]
+  fn answers_a_running_join_with_resource_exhausted() {
+    assert_eq!(
+      status(refuse_join(JoinRefusal::Running)),
+      exhausted("the previous visitors/join of this session is still running")
+    );
+  }
+
+  #[test]
+  fn answers_a_join_that_comes_too_soon_with_resource_exhausted() {
+    assert_eq!(
+      status(refuse_join(JoinRefusal::TooSoon)),
+      exhausted("this session joined less than 1 second ago")
+    );
   }
 
   fn committed() -> PathBuf {
