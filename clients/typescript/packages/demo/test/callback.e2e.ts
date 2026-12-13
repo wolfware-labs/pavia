@@ -1,3 +1,4 @@
+import { performance } from "node:perf_hooks";
 import { expect, frames, openDemo, panel, test } from "./demo-page.js";
 
 const TITLE = "Server calls and notifications";
@@ -7,6 +8,7 @@ const SENT = "The server called you, then sent you a notification.";
 const NOTHING_SENT = "The server called you. You did not say yes, so it sent nothing.";
 const NOTICE = /^Notification from the server: You answered yes after \d+ ms\.$/;
 const QUIET_MS = 1_000;
+const THINK_MS = 300;
 const TIMEOUT_MS = 10_000;
 
 test("calls the tab back with a question, and on Yes sends it a notification", async ({ page }) => {
@@ -14,10 +16,15 @@ test("calls the tab back with a question, and on Yes sends it a notification", a
   const callback = panel(page, TITLE);
   await callback.getByRole("button", { name: "Call me" }).click();
   await expect(callback.getByText(QUESTION)).toBeVisible();
+  const shown = performance.now();
   await expect(frames(callback).filter({ hasText: /^sent CALL #\d+ callback\/request/ })).toHaveCount(1);
   await expect(frames(callback).filter({ hasText: /^received CALL #\d+ callback\/confirm/ })).toHaveCount(1);
+  await page.waitForTimeout(THINK_MS);
+  const waited = Math.floor(performance.now() - shown);
   await callback.getByRole("button", { name: "Yes" }).click();
   await expect(callback.getByText(NOTICE)).toBeVisible();
+  const told = await callback.getByText(NOTICE).textContent();
+  expect(Number(/(\d+) ms/.exec(told ?? "")?.[1])).toBeGreaterThanOrEqual(waited);
   await expect(callback.getByRole("status")).toHaveText(SENT);
   await expect(frames(callback).filter({ hasText: /^sent RESULT #\d+/ })).toHaveCount(1);
   await expect(frames(callback).filter({ hasText: /^received NOTIFY #\d+ callback\/notice/ })).toHaveCount(1);
@@ -55,6 +62,30 @@ test("sends nothing when the answer is No", async ({ page }) => {
   await page.waitForTimeout(QUIET_MS);
   await expect(frames(callback).filter({ hasText: /^received NOTIFY #\d+ callback\/notice/ })).toHaveCount(0);
   await expect(callback.getByText(/^Notification from the server:/)).toHaveCount(0);
+});
+
+test("a No after a Yes clears the notice", async ({ page }) => {
+  await openDemo(page);
+  const callback = panel(page, TITLE);
+  const callMe = callback.getByRole("button", { name: "Call me" });
+  await callMe.click();
+  await callback.getByRole("button", { name: "Yes" }).click();
+  await expect(callback.getByText(NOTICE)).toBeVisible();
+  await expect(callMe).toBeEnabled();
+  await callMe.click();
+  await callback.getByRole("button", { name: "No" }).click();
+  await expect(callback.getByRole("status")).toHaveText(NOTHING_SENT);
+  await expect(callback.getByText(/^Notification from the server:/)).toHaveCount(0);
+});
+
+test("a double click sends one request", async ({ page }) => {
+  await openDemo(page);
+  const callback = panel(page, TITLE);
+  await callback.getByRole("button", { name: "Call me" }).dblclick();
+  await callback.getByRole("button", { name: "No" }).click();
+  await expect(callback.getByRole("status")).toHaveText(NOTHING_SENT);
+  await expect(frames(callback).filter({ hasText: /^sent CALL #\d+ callback\/request/ })).toHaveCount(1);
+  await expect(frames(callback).filter({ hasText: /^received CALL #\d+ callback\/confirm/ })).toHaveCount(1);
 });
 
 test("closes the question and sends nothing when the answer does not come before the deadline", async ({ page }) => {
