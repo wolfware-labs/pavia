@@ -1,12 +1,10 @@
 import { execFileSync } from "node:child_process";
 
-import { commandLine } from "./cli.mjs";
+import { BRANCH, RELEASE_TAG, commandLine } from "./cli.mjs";
 
 export const SIGNERS = ".github/release-signers";
 
-const RELEASE_TAG = /^v\d+\.\d+\.\d+$/;
 const COMMIT = /^[0-9a-f]{40}$/;
-const BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
 
 export function verifyTagArgs(signers, tag) {
   return ["-c", `gpg.ssh.allowedSignersFile=${signers}`, "verify-tag", `refs/tags/${tag}`];

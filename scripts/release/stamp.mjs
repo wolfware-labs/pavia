@@ -1,9 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 
-import { commandLine, usageError } from "./cli.mjs";
-
-export const VERSION = /^\d+\.\d+\.\d+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$/;
+import { VERSION, commandLine, usageError } from "./cli.mjs";
 
 const PLACEHOLDER = "0.0.0";
 const PIN_PLACEHOLDER = `=${PLACEHOLDER}`;
@@ -44,11 +42,12 @@ function sectionRange(lines, header) {
   return [start, length === -1 ? lines.length : start + length];
 }
 
-export function workspaceMembers(cwd) {
+export function workspaceMembers(cwd, env = process.env) {
   let output;
   try {
     output = execFileSync("cargo", ["metadata", "--no-deps", "--format-version", "1"], {
       cwd,
+      env,
       encoding: "utf8",
       maxBuffer: METADATA_MAX_BYTES,
       stdio: ["ignore", "pipe", "pipe"],

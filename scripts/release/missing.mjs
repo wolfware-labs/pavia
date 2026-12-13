@@ -1,14 +1,11 @@
-import { execFileSync } from "node:child_process";
-
-import { commandLine, usageError } from "./cli.mjs";
-import { VERSION } from "./stamp.mjs";
+import { VERSION, commandLine, usageError } from "./cli.mjs";
+import { workspaceMembers } from "./stamp.mjs";
 
 export const CRATES_INDEX = "https://index.crates.io";
 export const NPM_REGISTRY = "https://registry.npmjs.org";
 export const NPM_PACKAGE = "@pavia/client";
 
 const TIMEOUT_MS = 30_000;
-const METADATA_MAX_BYTES = 64 * 1024 * 1024;
 
 export class RegistryError extends Error {
   name = "RegistryError";
@@ -100,15 +97,9 @@ export async function npmMissing({ version, fetch = globalThis.fetch, registry =
 }
 
 export function publishableCrates(cwd, env = process.env) {
-  const output = execFileSync("cargo", ["metadata", "--no-deps", "--format-version", "1"], {
-    cwd,
-    env,
-    encoding: "utf8",
-    maxBuffer: METADATA_MAX_BYTES,
-  });
-  return JSON.parse(output)
-    .packages.filter((p) => p.publish === null || p.publish.length > 0)
-    .map((p) => p.name)
+  return workspaceMembers(cwd, env)
+    .filter((member) => member.publishable)
+    .map((member) => member.name)
     .sort();
 }
 

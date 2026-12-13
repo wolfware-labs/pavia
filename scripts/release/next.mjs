@@ -2,15 +2,12 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import semanticRelease from "semantic-release";
 
-import { commandLine, usageError } from "./cli.mjs";
+import { BRANCH, RELEASE_TAG, VERSION, commandLine, usageError } from "./cli.mjs";
 import { isPublished } from "./missing.mjs";
-import { VERSION } from "./stamp.mjs";
 
 export const ABANDONED = "scripts/release/abandoned.txt";
 
 const SEED = "v0.0.0";
-const RELEASE_TAG = /^v\d+\.\d+\.\d+$/;
-const BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
 const SIGNATURE_START = /^-----BEGIN (SSH|PGP) SIGNATURE-----$/m;
 
 function git(cwd, env, ...args) {

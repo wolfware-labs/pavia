@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 
-import { VERSION } from "./stamp.mjs";
+import { VERSION } from "./cli.mjs";
 import { runScript } from "./testing.mjs";
 
 const CARGO = "Cargo.toml";

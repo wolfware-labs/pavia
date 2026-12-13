@@ -1,5 +1,9 @@
 import { parseArgs } from "node:util";
 
+export const VERSION = /^\d+\.\d+\.\d+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$/;
+export const RELEASE_TAG = /^v\d+\.\d+\.\d+$/;
+export const BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
+
 export function commandLine(usage, options, positionals = 0) {
   let parsed;
   try {
