@@ -13,11 +13,11 @@
 //! (`session/loopback/server_stream_credit`, §6.4), a bidirectional call whose handler echoes eight
 //! items before the caller's END (`session/loopback/bidi_echo`) and one whose handler returns at
 //! once, so the session discards the eight items the caller sends behind its END and grants their
-//! credit back (`session/loopback/bidi_end_first`, §6.3, §6.4), the same echo through a session
-//! accepted on a loopback TCP socket, where `Endpoint::serve` sets the socket options
-//! (`session/tcp/bidi_echo`), and connecting: the upgrade, HELLO, WELCOME and the session's
-//! registration, which is where `session::run` takes its data limits and the control lane its
-//! session ID (§7.1, §7.2, §13.4).
+//! credit back (`session/loopback/bidi_end_first`, §6.3, §6.4). The TCP echo benchmark uses a
+//! loopback socket accepted by `Endpoint::serve`, which sets the socket options
+//! (`session/tcp/bidi_echo`). The connection benchmarks cover
+//! the upgrade, HELLO, WELCOME and registration (§7.1, §7.2, §13.4), and connecting and closing
+//! with 25 bidirectional handlers waiting for items (`session/loopback/end_open_calls`, §7.7).
 
 use std::future::Future;
 use std::future::poll_fn;
@@ -31,7 +31,7 @@ use criterion::{Criterion, criterion_group, criterion_main};
 use futures_util::{SinkExt, StreamExt};
 use pavia_proto::data::Value;
 use pavia_proto::error::ErrorStatus;
-use pavia_proto::registry::StatusCode;
+use pavia_proto::registry::{CloseCode, StatusCode};
 use pavia_proto::session::{Command, Config as SessionConfig};
 use pavia_proto::session_id::SessionId;
 use pavia_proto::stream::Shape;
@@ -1067,6 +1067,60 @@ fn session_loopback_connect(c: &mut Criterion) {
   });
 }
 
+fn session_loopback_end_open_calls(c: &mut Criterion) {
+  const CALLS: u64 = 25;
+  let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
+  let (starting, mut started) = mpsc::unbounded_channel();
+  let hold = Handler::bidi(0, move |_, _, mut accepts, _| {
+    let starting = starting.clone();
+    async move {
+      starting.send(()).expect("the benchmark is waiting");
+      accepts.next().await?;
+      Ok(())
+    }
+  });
+  let mut methods = MethodRegistry::new();
+  methods
+    .register_server_method(
+      "bench/hold",
+      MethodEntry::call(hold)
+        .with_shape(Shape::Bidirectional)
+        .accepts::<u64>()
+        .yields::<u64>(),
+    )
+    .expect("a new name");
+  let registry = Registry::new();
+  let endpoint = endpoint(Arc::new(methods), registry.clone());
+  c.bench_function("session/loopback/end_open_calls", |b| {
+    b.iter(|| {
+      runtime.block_on(async {
+        let mut client = connect_with(&endpoint, &registry, hello_streams()).await;
+        for index in 1..=CALLS {
+          client.send(shaped_call(2 * index, "bench/hold", 3, &[0x80])).await;
+        }
+        for _ in 0..CALLS {
+          started.recv().await.expect("a handler started");
+        }
+        client
+          .handle
+          .send(Command::Close {
+            code: CloseCode::Normal,
+            msg: None,
+          })
+          .await
+          .expect("the session is open");
+        let (stream, frame_type, _) = client.next().await;
+        assert_eq!((stream, frame_type), (0, 0x07), "the session sends CLOSE");
+        assert!(matches!(client.socket.next().await, Some(Ok(Message::Close(Some(close)))) if u16::from(close.code) == 4000));
+        drop(client);
+        while !registry.is_empty() {
+          tokio::task::yield_now().await;
+        }
+      })
+    });
+  });
+}
+
 criterion_group!(
   benches,
   methods_register,
@@ -1087,6 +1141,7 @@ criterion_group!(
   session_loopback_bidi_echo,
   session_tcp_bidi_echo,
   session_loopback_bidi_end_first,
-  session_loopback_connect
+  session_loopback_connect,
+  session_loopback_end_open_calls
 );
 criterion_main!(benches);

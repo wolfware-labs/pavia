@@ -32,6 +32,18 @@ pub(super) struct Lane {
 }
 
 impl Lane {
+  pub(super) fn end(&mut self) {
+    let Self {
+      session: _,
+      waiting,
+      running,
+      current,
+    } = self;
+    drop(std::mem::take(running));
+    drop(std::mem::take(waiting));
+    current.take();
+  }
+
   pub(super) fn established(&mut self, session: &SessionId) {
     self.session = Some(session.as_str().into());
   }

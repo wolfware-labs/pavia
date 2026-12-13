@@ -77,7 +77,8 @@
 //! the control stream other than these are otherwise ignored until their feature lands.
 //! PING, PONG and CLOSE skip ahead of other queued outputs, in the order they were made (§6.6,
 //! §13.5), but never ahead of WELCOME, the server's first frame (§6.2). Sending CLOSE drops what is
-//! still queued behind it, since nothing follows CLOSE on the transport (§7.7).
+//! still queued behind it, since nothing follows CLOSE on the transport (§7.7). Receiving CLOSE
+//! drops every frame still queued for transmission, including PING and PONG (§4.1).
 //! Only the WebSocket binding exists so far: one [`Output::Transmit`] is one binary message.
 
 use std::collections::{HashMap, VecDeque};
@@ -414,6 +415,14 @@ struct OpenCall {
 }
 
 impl Calls {
+  fn new(local: Side) -> Self {
+    Self {
+      ids: StreamIds::new(local),
+      open: HashMap::new(),
+      dropped: Vec::new(),
+    }
+  }
+
   /// Records that the queue's cut on `stream` dropped an ITEM of the message being received, once
   /// per stream and message, at the cost of one lookup however many calls are recorded.
   fn dropped_on(&mut self, stream: u64) {
@@ -559,11 +568,7 @@ impl Session {
       now,
       config: config.clone(),
       limits: config.header_limits(),
-      calls: Calls {
-        ids: StreamIds::new(Side::Server),
-        open: HashMap::new(),
-        dropped: Vec::new(),
-      },
+      calls: Calls::new(Side::Server),
       state: State::AwaitHello {
         deadline: now + config.0.handshake_timeout,
       },
@@ -572,7 +577,7 @@ impl Session {
     }
   }
 
-  /// How many calls are open: opened by CALL and not complete yet (§6.3).
+  /// How many calls are open: opened by CALL and not complete yet (§6.3). Zero once the session ends.
   #[must_use]
   pub fn open_calls(&self) -> usize {
     self.calls.open.len()
@@ -969,6 +974,8 @@ impl Session {
   }
 
   fn peer_closed(&mut self, close: Close) {
+    self.outputs.retain(|output| !matches!(output, Output::Transmit(_)));
+    self.urgent = 0;
     let code = CloseCode::from_u64_lossy(close.code);
     self.outputs.push_back(Output::CloseTransport {
       code,
@@ -1290,6 +1297,7 @@ impl Session {
   }
 
   fn end(&mut self, ending: Ending) {
+    self.calls = Calls::new(self.local);
     self.state = State::Ended;
     self.outputs.push_back(Output::Ended(ending));
   }
