@@ -1,6 +1,6 @@
 [package]
 name = "pavia-codegen"
-description = "Client code generation from a Pavia manifest"
+description = "TypeScript client code generation from a Pavia manifest"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

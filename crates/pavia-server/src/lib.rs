@@ -1,4 +1,5 @@
-//! Pavia server runtime: session tasks, the session and method registries, targeting, hooks.
+//! Pavia server runtime: a WebSocket endpoint, one task per session, the session and method registries and
+//! authentication hooks.
 //!
 //! See the crate README for its place in the workspace.
 #![forbid(unsafe_code)]

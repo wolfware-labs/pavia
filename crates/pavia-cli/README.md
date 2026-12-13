@@ -1,7 +1,7 @@
 # pavia-cli
 
-The `pavia` binary: frame decoder and encoder in diagnostic notation (built on the `wire` layer of `pavia-proto`), `contract diff` and `contract fetch` over manifest files and the well-known contract URL, development certificates, and the code generation entry point. Manifest export is not a CLI command: applications export through `pavia-server`, so the CLI never links application code.
+The `pavia` binary. Its one command is `pavia codegen ts <manifest.json> --out <dir> [--names identity|camel]`, which reads a manifest file and writes the TypeScript module for it to `<dir>/contract.ts`. Exit status 2 means a wrong command line, 1 a failure.
 
 Rules: Must not pull a runtime into `pavia-proto` or `pavia-contract`; it links them as libraries.
 
-Part of the Pavia workspace; see the repository README for the layout and `docs/design/sans-io.md` for the crate boundaries.
+Part of the [Pavia workspace](https://github.com/wolfware-labs/pavia); see the repository README for the layout and [`docs/design/sans-io.md`](https://github.com/wolfware-labs/pavia/blob/main/docs/design/sans-io.md) for the crate boundaries.

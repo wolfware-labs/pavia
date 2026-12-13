@@ -1,7 +1,7 @@
 {
   "name": "@pavia/client",
   "version": "0.1.0-alpha.0",
-  "description": "TypeScript runtime for the Pavia protocol",
+  "description": "TypeScript runtime for the Pavia protocol: WebSocket sessions, calls, streams and typed codecs",
   "license": "MIT OR Apache-2.0",
   "type": "module",
   "main": "./dist/index.js",

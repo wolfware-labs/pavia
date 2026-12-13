@@ -1,6 +1,6 @@
 [package]
 name = "pavia-server"
-description = "Pavia server runtime: session tasks, registry, targeting, hooks"
+description = "Pavia server runtime: WebSocket endpoint, session tasks, registries, auth hooks, manifest export"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

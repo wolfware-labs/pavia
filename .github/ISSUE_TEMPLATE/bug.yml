@@ -8,7 +8,7 @@ body:
     id: version
     attributes:
       label: Version
-      placeholder: "pavia-server 0.1.0-alpha.0, @pavia/client 0.1.0-alpha.0, spec draft 0.7"
+      placeholder: "pavia-server 0.1.0, @pavia/client 0.1.0, spec draft 0.17"
     validations:
       required: true
   - type: dropdown

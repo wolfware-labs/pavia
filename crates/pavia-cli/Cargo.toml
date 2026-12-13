@@ -1,6 +1,6 @@
 [package]
 name = "pavia-cli"
-description = "The pavia command-line tool"
+description = "The pavia command-line tool: TypeScript code generation from a manifest"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

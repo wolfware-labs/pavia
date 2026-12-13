@@ -30,6 +30,19 @@ User guides live in the separate `wolfware-labs/pavia-docs` repository (created 
 
 Decisions that shape more than one issue are recorded under `docs/design/` and linked from the issues they affect. Decisions local to one issue are recorded in that issue.
 
+## Releasing
+
+A release is started by hand. Nothing merges into a release on its own.
+
+- **Starting it.** Run the `release` workflow (`.github/workflows/release.yml`) on `main`. It computes the version from the Conventional Commits since the last `v*` tag: a `fix:` makes a patch release, a `feat:` a minor one, and a breaking change a minor one too while the major version is 0. A `docs:`, `ci:` or `chore:` change alone makes no release. Run on any other branch, or on a pull request that touches the release files, the workflow is a dry run: it computes and stamps the version and checks the packages, and tags and publishes nothing.
+- **Approving it.** The publish job waits for approval in the `release` environment. One approval covers one release.
+- **The recheck.** After the approval the job computes the version again. If `main` moved while it waited, the version or the commit differs and the job fails with both values; start a new run.
+- **What it publishes.** It signs the tag `vX.Y.Z` with the release key, checks that signature against `.github/release-signers`, stamps the version into the crates and `@pavia/client`, then publishes the crates in dependency order, `@pavia/client` with npm provenance, and a GitHub release. The version is `0.0.0` on `main` and exists only in the tag and the published packages.
+- **The seed tag.** The first release counts from a signed `v0.0.0` tag on an existing `main` commit. Without a `v*` tag the workflow fails and says so.
+- **After a failure or a rate limit.** The tag is pushed first and the publish steps list only what is still missing, so run the failed workflow again with "Re-run failed jobs". crates.io limits how fast new crate names can be published, so the first release is expected to stop with an HTTP 429 part way; wait for the time the error gives, then re-run. If `main` has moved on, the next run resumes the tagged release before it starts a new one.
+- **Giving a version up.** Tags are protected and cannot be moved. To abandon a tagged version that will not be finished, add its version on a line of its own to `scripts/release/abandoned.txt` in a pull request. The next release then counts from the commits after that tag.
+- **The signing key.** The release key is an SSH key kept as the `RELEASE_SIGNING_KEY` secret of the `release` environment. Its public half is listed in `.github/release-signers` in `ssh-keygen`'s `allowed_signers` format; changing the key is a pull request to that file.
+
 ## License
 
 Contributions are accepted under MIT OR Apache-2.0, the project's license.

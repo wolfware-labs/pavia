@@ -1,6 +1,6 @@
 [package]
 name = "pavia-contract-derive"
-description = "Derive macros for Pavia contract types"
+description = "The derive macro for Pavia contract types"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
