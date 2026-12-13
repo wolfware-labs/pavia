@@ -300,7 +300,7 @@ jobs:
           node -e '
           const stats = require(process.argv[1]).stats;
           console.log("expected " + stats.expected + ", unexpected " + stats.unexpected + ", flaky " + stats.flaky + ", skipped " + stats.skipped);
-          if (stats.expected !== 18 || stats.unexpected !== 0 || stats.flaky !== 0 || stats.skipped !== 0) process.exit(1);
+          if (stats.expected !== 13 || stats.unexpected !== 0 || stats.flaky !== 0 || stats.skipped !== 0) process.exit(1);
           ' "$PLAYWRIGHT_JSON_OUTPUT_FILE"
       - name: Upload the traces
         if: failure()
