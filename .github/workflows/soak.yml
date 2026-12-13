@@ -68,5 +68,5 @@ jobs:
           SOAK_RESULT: ${{ needs.soak.result }}
         with:
           script: |
-            const report = require('./scripts/report-soak-failure.cjs')
-            await report({ github, context, result: process.env.SOAK_RESULT })
+            const report = require("./scripts/report-soak-failure.cjs");
+            console.log(await report({ github, context, result: process.env.SOAK_RESULT }));
