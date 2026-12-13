@@ -1,6 +1,6 @@
 import { ConnectError, type Connection, connect, type ConnectOptions } from "@pavia/client";
 import { showFrames } from "./frame-log.js";
-import { type ReportFrame, tappedWebSocket } from "./wire-tap.js";
+import { tappedWebSocket } from "./wire-tap.js";
 
 /** The element of `root` that `selector` names. It throws when index.html has none, naming what is missing. */
 export function part<T extends Element = HTMLElement>(root: ParentNode, selector: string): T {
@@ -14,21 +14,13 @@ export function showResult(section: HTMLElement, text: string): void {
   part(section, "[data-result]").textContent = text;
 }
 
-/** What a panel adds to the client's connect options: a hook that sees each frame after the panel's log does. */
-export interface PanelOptions extends ConnectOptions {
-  readonly onFrame?: ReportFrame | undefined;
-}
-
 /**
  * Opens the panel's own connection to the server on the page's origin, logs every frame it sends and
  * receives in the panel's list, and enables the panel's controls. It resolves to `undefined` when the
  * server cannot be reached, and the panel then says the session ended. Its controls are disabled again
  * when the session ends later.
  */
-export async function openPanel(
-  section: HTMLElement,
-  { onFrame, ...options }: PanelOptions = {},
-): Promise<Connection | undefined> {
+export async function openPanel(section: HTMLElement, options: ConnectOptions = {}): Promise<Connection | undefined> {
   const url = new URL("/rt", location.href);
   url.protocol = url.protocol.replace("http", "ws");
   const log = showFrames(part<HTMLOListElement>(section, "[data-log]"));
@@ -37,10 +29,7 @@ export async function openPanel(
     const connection = await connect(url, {
       caps: ["streams"],
       ...options,
-      WebSocket: tappedWebSocket((frame) => {
-        log(frame);
-        onFrame?.(frame);
-      }),
+      WebSocket: tappedWebSocket(log),
     });
     connection.addEventListener("close", () => endSession(section));
     part<HTMLFieldSetElement>(section, "fieldset").disabled = false;

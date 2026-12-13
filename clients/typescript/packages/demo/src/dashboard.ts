@@ -1,4 +1,4 @@
-import { StatusError } from "@pavia/client";
+import { StatusCode, StatusError } from "@pavia/client";
 import { DashboardClient } from "./contract.js";
 import { openPanel, part, showResult } from "./panel.js";
 
@@ -11,46 +11,45 @@ function drawBar(bars: HTMLElement, value: number): void {
   while (bars.childElementCount > MAX_BARS) bars.firstElementChild?.remove();
 }
 
-/** The server stream: Start opens `dashboard/readings` and draws a bar for each reading; Stop leaves the loop, which cancels the call. */
+/**
+ * The server stream: Start opens `dashboard/readings` and draws a bar for each reading; Stop aborts the call's
+ * signal, which sends CANCEL.
+ */
 export async function mountDashboard(section: HTMLElement): Promise<void> {
   const start = part<HTMLButtonElement>(section, "[name=start]");
   const stop = part<HTMLButtonElement>(section, "[name=stop]");
   const bars = part(section, "[data-bars]");
-  let stopped = false;
-  const connection = await openPanel(section, {
-    onFrame: ({ direction, type }) => {
-      if (!stopped || direction !== "received" || type !== "ERROR") return;
-      showResult(section, "Stopped: the server confirmed the cancel");
-      start.disabled = false;
-    },
-  });
+  const connection = await openPanel(section);
   if (connection === undefined) return;
   const dashboard = new DashboardClient(connection);
   stop.disabled = true;
+  let reading: AbortController | undefined;
   start.addEventListener("click", async () => {
-    stopped = false;
+    const stopping = new AbortController();
+    reading = stopping;
     start.disabled = true;
     stop.disabled = false;
     bars.replaceChildren();
     showResult(section, "Receiving readings.");
     try {
-      for await (const { value } of dashboard.readings()) {
-        if (stopped) break;
-        drawBar(bars, value);
-      }
+      for await (const { value } of dashboard.readings({ signal: stopping.signal })) drawBar(bars, value);
+      showResult(section, "The server ended the stream.");
     } catch (error) {
       if (!(error instanceof StatusError)) throw error;
-      showResult(section, error.message);
-    }
-    if (!stopped) {
-      showResult(section, "The server ended the stream.");
+      showResult(
+        section,
+        error.code === StatusCode.CANCELLED
+          ? "Stopped: the CANCEL went out and the server answered ERROR CANCELLED (see the frames)"
+          : error.message,
+      );
+    } finally {
+      reading = undefined;
       start.disabled = false;
       stop.disabled = true;
     }
   });
   stop.addEventListener("click", () => {
-    stopped = true;
     stop.disabled = true;
-    showResult(section, "Stopping: the loop ends at the next reading and cancels the call.");
+    reading?.abort();
   });
 }
