@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       sessions:
-        description: Number of concurrent sessions
+        description: Number of concurrent sessions (50 or more; smaller runs can fail the residual check on noise)
         type: number
         required: true
         default: 50

@@ -17,7 +17,8 @@ mod support;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::collections::VecDeque;
 use std::ffi::OsStr;
-use std::io::{Write, stdout};
+use std::fmt;
+use std::io::{Stdout, Write, stdout};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering::Relaxed};
@@ -47,8 +48,8 @@ struct Counting;
 #[global_allocator]
 static ALLOC: Counting = Counting;
 static LIVE_BYTES: AtomicIsize = AtomicIsize::new(0);
-/// Two-minute release runs left at most 288 extra bytes at 50 sessions. At 1,000 sessions,
-/// three runs left 64, -224 and 64 bytes, and two independent runs left 288 and 352 bytes.
+/// This limit is calibrated for 50 or more sessions. Smaller runs can exceed it from noise:
+/// a two-second run with four sessions retained 1,296 bytes.
 const RESIDUAL_TOLERANCE: isize = 1024;
 /// Second-half heap sample standard deviations were 3,820, 3,089 and 3,199 bytes at
 /// 50 sessions, and 33,376, 35,249 and 32,214 at 1,000. The per-session averages were
@@ -388,15 +389,32 @@ async fn warm_up(count: usize) {
   server.stop().await;
 }
 
-fn sample(start: Instant, handlers: &Handlers) -> Sample {
-  Sample {
+fn write_line(stdout: &Stdout, line: fmt::Arguments<'_>) {
+  let mut out = stdout.lock();
+  writeln!(out, "{line}").unwrap();
+  out.flush().unwrap();
+}
+
+fn sample(start: Instant, handlers: &Handlers, stdout: &Stdout) -> Sample {
+  let sample = Sample {
     elapsed: start.elapsed(),
     live_bytes: LIVE_BYTES.load(Relaxed),
     live_handlers: handlers.live.load(Relaxed),
     rss_pages: std::fs::read_to_string("/proc/self/statm")
       .ok()
       .and_then(|line| line.split_whitespace().nth(1)?.parse::<usize>().ok()),
-  }
+  };
+  write_line(
+    stdout,
+    format_args!(
+      "elapsed_s={:.3} live_bytes={} live_handlers={} rss_pages={:?}",
+      sample.elapsed.as_secs_f64(),
+      sample.live_bytes,
+      sample.live_handlers,
+      sample.rss_pages
+    ),
+  );
+  sample
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -417,8 +435,14 @@ async fn soak() {
   let mut samples = Vec::with_capacity(times.len());
   warm_up(count).await;
   let stdout = stdout();
-  stdout.lock().flush().unwrap();
   let baseline = LIVE_BYTES.load(Relaxed);
+  write_line(
+    &stdout,
+    format_args!(
+      "sessions={count} seconds={} seed={seed} baseline_bytes={baseline}",
+      duration.as_secs()
+    ),
+  );
 
   let server = Server::start().await;
   let ready = clients(server.address, count).await;
@@ -431,7 +455,7 @@ async fn soak() {
   let start = Instant::now();
   for &at in &times {
     tokio::select! {
-      () = sleep_until(start + at) => samples.push(sample(start, &server.handlers)),
+      () = sleep_until(start + at) => samples.push(sample(start, &server.handlers, &stdout)),
       done = running.join_next() => panic!("client exited during the load: {done:?}"),
     }
   }
@@ -440,44 +464,24 @@ async fn soak() {
   let counts = timeout(EXPECT_WITHIN, running.join_all()).await.expect("all clients finish");
   let items = counts.iter().map(|&(items, _)| items).sum::<u64>();
   let cancels = counts.iter().map(|&(_, cancels)| cancels).sum::<u64>();
-  assert_eq!(counts.len(), count);
-  assert!(counts.iter().all(|&(items, cancels)| items > 0 && cancels > 0));
-  drop(counts);
   let peak = server.handlers.peak.load(Relaxed);
   let trend = heap_trend(&samples, duration, count);
   {
-    let mut out = stdout.lock();
-    writeln!(
-      out,
-      "sessions={count} seconds={} seed={seed} baseline_bytes={baseline}",
-      duration.as_secs()
-    )
-    .unwrap();
-    for sample in &samples {
-      writeln!(
-        out,
-        "elapsed_s={:.3} live_bytes={} live_handlers={} rss_pages={:?}",
-        sample.elapsed.as_secs_f64(),
-        sample.live_bytes,
-        sample.live_handlers,
-        sample.rss_pages
-      )
-      .unwrap();
-    }
     let growth = match &trend {
       Ok(bytes) => format!("{bytes:.0}"),
       Err(error) => error.to_owned(),
     };
-    writeln!(
-      out,
-      "items={items} cancels={cancels} peak_handlers={peak} second_half_growth_bytes={growth}"
-    )
-    .unwrap();
-    out.flush().unwrap();
+    write_line(
+      &stdout,
+      format_args!("items={items} cancels={cancels} peak_handlers={peak} second_half_growth_bytes={growth}"),
+    );
   }
+  assert_eq!(counts.len(), count);
+  assert!(counts.iter().all(|&(items, cancels)| items > 0 && cancels > 0));
+  drop(counts);
   server.stop().await;
   let residual = LIVE_BYTES.load(Relaxed) - baseline;
-  writeln!(stdout.lock(), "residual_bytes={residual}").unwrap();
+  write_line(&stdout, format_args!("residual_bytes={residual}"));
   trend.unwrap();
   assert_eq!(peak, count);
   assert!(
