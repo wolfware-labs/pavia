@@ -124,7 +124,7 @@ export function publishableCratesAt(cwd, env, ref) {
 
 export async function isPublished({ cwd, env, version, ref, fetch = globalThis.fetch }) {
   const { index, registry } = registriesFrom(env);
-  const names = ref === undefined ? publishableCrates(cwd, env) : publishableCratesAt(cwd, env, ref);
+  const names = publishableCratesAt(cwd, env, ref);
   const crates = await missingCrates({ names, version, fetch, index });
   return crates.length === 0 && !(await npmMissing({ version, fetch, registry }));
 }
