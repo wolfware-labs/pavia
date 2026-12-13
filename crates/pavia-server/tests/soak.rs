@@ -50,8 +50,11 @@ static LIVE_BYTES: AtomicIsize = AtomicIsize::new(0);
 /// three runs left 64, -224 and 64 bytes, and two independent runs left 288 and 352 bytes.
 const RESIDUAL_TOLERANCE: isize = 1024;
 /// Second-half heap sample standard deviations were 3,820, 3,089 and 3,199 bytes at
-/// 50 sessions, and 33,376, 35,249 and 32,214 at 1,000. Allow 20 × 70 bytes per session.
+/// 50 sessions, and 33,376, 35,249 and 32,214 at 1,000. The per-session averages were
+/// about 67 and 34 bytes. Round the larger to 70 bytes and allow a 20-fold margin.
 const TREND_BYTES_PER_SESSION: f64 = 20.0 * 70.0;
+/// Keeps runs with fewer than three sessions from failing on allocator noise.
+const TREND_FLOOR_BYTES: f64 = 4096.0;
 
 unsafe impl GlobalAlloc for Counting {
   unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
@@ -119,7 +122,7 @@ fn heap_trend(samples: &[Sample], duration: Duration, sessions: usize) -> Result
     return Err("second-half samples cover no time".to_owned());
   }
   let growth = (covariance / variance) * (duration - halfway).as_secs_f64();
-  let tolerance = (sessions as f64 * TREND_BYTES_PER_SESSION).max(4096.0);
+  let tolerance = (sessions as f64 * TREND_BYTES_PER_SESSION).max(TREND_FLOOR_BYTES);
   if growth > tolerance {
     return Err(format!("second-half heap growth {growth:.0} bytes exceeds {tolerance:.0}"));
   }
