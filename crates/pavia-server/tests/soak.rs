@@ -93,19 +93,26 @@ fn positive(name: &str, value: Option<&OsStr>, default: u64) -> Result<u64, Stri
     .ok_or_else(|| format!("{name} must be a positive integer"))
 }
 
-fn heap_trend(samples: &[(Duration, isize)], duration: Duration, sessions: usize) -> Result<f64, String> {
+struct Sample {
+  elapsed: Duration,
+  live_bytes: isize,
+  live_handlers: usize,
+  rss_pages: Option<usize>,
+}
+
+fn heap_trend(samples: &[Sample], duration: Duration, sessions: usize) -> Result<f64, String> {
   let halfway = duration / 2;
-  let samples = &samples[samples.partition_point(|(time, _)| *time < halfway)..];
+  let samples = &samples[samples.partition_point(|sample| sample.elapsed < halfway)..];
   if samples.len() < 2 {
     return Err("need two heap samples in the second half".to_owned());
   }
-  let mean_time = samples.iter().map(|(time, _)| time.as_secs_f64()).sum::<f64>() / samples.len() as f64;
-  let mean_bytes = samples.iter().map(|(_, bytes)| *bytes as f64).sum::<f64>() / samples.len() as f64;
+  let mean_time = samples.iter().map(|s| s.elapsed.as_secs_f64()).sum::<f64>() / samples.len() as f64;
+  let mean_bytes = samples.iter().map(|s| s.live_bytes as f64).sum::<f64>() / samples.len() as f64;
   let mut covariance = 0.0;
   let mut variance = 0.0;
-  for &(time, bytes) in samples {
-    let dt = time.as_secs_f64() - mean_time;
-    covariance += dt * (bytes as f64 - mean_bytes);
+  for sample in samples {
+    let dt = sample.elapsed.as_secs_f64() - mean_time;
+    covariance += dt * (sample.live_bytes as f64 - mean_bytes);
     variance += dt * dt;
   }
   if variance == 0.0 {
@@ -377,18 +384,15 @@ async fn warm_up(count: usize) {
   server.stop().await;
 }
 
-fn sample(start: Instant, handlers: &Handlers) -> (Duration, isize) {
-  let elapsed = start.elapsed();
-  let live = LIVE_BYTES.load(Relaxed);
-  let rss_pages = std::fs::read_to_string("/proc/self/statm")
-    .ok()
-    .and_then(|line| line.split_whitespace().nth(1)?.parse::<usize>().ok());
-  println!(
-    "elapsed_s={:.3} live_bytes={live} live_handlers={} rss_pages={rss_pages:?}",
-    elapsed.as_secs_f64(),
-    handlers.live.load(Relaxed)
-  );
-  (elapsed, live)
+fn sample(start: Instant, handlers: &Handlers) -> Sample {
+  Sample {
+    elapsed: start.elapsed(),
+    live_bytes: LIVE_BYTES.load(Relaxed),
+    live_handlers: handlers.live.load(Relaxed),
+    rss_pages: std::fs::read_to_string("/proc/self/statm")
+      .ok()
+      .and_then(|line| line.split_whitespace().nth(1)?.parse::<usize>().ok()),
+  }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -398,12 +402,17 @@ async fn soak() {
   let count = usize::try_from(setting("PAVIA_SOAK_SESSIONS", 50)).expect("PAVIA_SOAK_SESSIONS fits usize");
   let duration = Duration::from_secs(setting("PAVIA_SOAK_SECONDS", 120));
   let seed = setting("PAVIA_SOAK_SEED", 0x51a7_e001);
+  let step = (duration.as_secs() / 60).max(1);
+  let mut times: Vec<_> = (0..duration.as_secs())
+    .step_by(usize::try_from(step).unwrap())
+    .map(Duration::from_secs)
+    .collect();
+  times.extend([duration / 2, duration]);
+  times.sort_unstable();
+  times.dedup();
+  let mut samples = Vec::with_capacity(times.len());
   warm_up(count).await;
   let baseline = LIVE_BYTES.load(Relaxed);
-  println!(
-    "sessions={count} seconds={} seed={seed} baseline_bytes={baseline}",
-    duration.as_secs()
-  );
 
   let server = Server::start().await;
   let ready = clients(server.address, count).await;
@@ -414,16 +423,7 @@ async fn soak() {
     running.spawn(client.exercise(seed, Arc::clone(&stop)));
   }
   let start = Instant::now();
-  let step = (duration.as_secs() / 60).max(1);
-  let mut times: Vec<_> = (0..duration.as_secs())
-    .step_by(usize::try_from(step).unwrap())
-    .map(Duration::from_secs)
-    .collect();
-  times.extend([duration / 2, duration]);
-  times.sort_unstable();
-  times.dedup();
-  let mut samples = Vec::with_capacity(times.len());
-  for at in times {
+  for &at in &times {
     tokio::select! {
       () = sleep_until(start + at) => samples.push(sample(start, &server.handlers)),
       done = running.join_next() => panic!("client exited during the load: {done:?}"),
@@ -437,11 +437,23 @@ async fn soak() {
   assert_eq!(counts.len(), count);
   assert!(counts.iter().all(|&(items, cancels)| items > 0 && cancels > 0));
   drop(counts);
-  let growth = heap_trend(&samples, duration, count).unwrap();
-  drop(samples);
   let peak = server.handlers.peak.load(Relaxed);
   server.stop().await;
   let residual = LIVE_BYTES.load(Relaxed) - baseline;
+  println!(
+    "sessions={count} seconds={} seed={seed} baseline_bytes={baseline}",
+    duration.as_secs()
+  );
+  for sample in &samples {
+    println!(
+      "elapsed_s={:.3} live_bytes={} live_handlers={} rss_pages={:?}",
+      sample.elapsed.as_secs_f64(),
+      sample.live_bytes,
+      sample.live_handlers,
+      sample.rss_pages
+    );
+  }
+  let growth = heap_trend(&samples, duration, count).unwrap();
   println!(
     "items={items} cancels={cancels} peak_handlers={peak} second_half_growth_bytes={growth:.0} residual_bytes={residual}"
   );
@@ -473,7 +485,12 @@ mod unit {
     let samples = bytes
       .into_iter()
       .enumerate()
-      .map(|(i, live)| (Duration::from_secs(i as u64), live))
+      .map(|(i, live_bytes)| Sample {
+        elapsed: Duration::from_secs(i as u64),
+        live_bytes,
+        live_handlers: sessions,
+        rss_pages: None,
+      })
       .collect::<Vec<_>>();
     heap_trend(&samples, Duration::from_secs(4), sessions)
   }
