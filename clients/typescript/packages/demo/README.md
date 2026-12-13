@@ -38,9 +38,13 @@ pnpm exec playwright install chromium
 pnpm run e2e
 ```
 
-`pnpm test` runs the unit tests with vitest. `pnpm run e2e` runs the six Chromium specs in `test/*.e2e.ts`;
-Playwright starts the demo through `scripts/demo.sh`. The CI job `ts-demo` expects exactly six passed tests: raise the
-number in `.github/workflows/ci.yml` with each spec you add.
+`pnpm test` runs the unit tests with vitest. `pnpm run e2e` runs the fourteen Chromium specs in `test/*.e2e.ts`;
+Playwright starts the demo through `scripts/demo.sh`. The CI job `ts-demo` expects exactly fourteen passed tests:
+raise the number in `.github/workflows/ci.yml` with each spec you add.
+
+The specs run on one worker, since they share one server and its visitors list. The Playwright config sets
+`PAVIA_DEMO_CONFIRM_MS` to 2000, so the server waits 2 seconds, not 30, for the answer to a confirm: that is how a
+spec reaches the timeout.
 
 ## The generated client
 
