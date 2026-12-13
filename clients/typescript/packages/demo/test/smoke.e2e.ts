@@ -1,6 +1,6 @@
 import { expect, frames, openDemo, panel, test } from "./demo-page.js";
 
-const PANELS = ["Unary call", "Server stream"];
+const PANELS = ["Unary call", "Server stream", "Bidirectional stream"];
 
 test("every panel connects and logs the handshake", async ({ page }) => {
   await openDemo(page);

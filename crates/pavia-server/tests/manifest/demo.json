@@ -6,6 +6,19 @@
   "services": [
     {
       "client_methods": [],
+      "name": "chat",
+      "server_methods": [
+        {
+          "accepts": "string",
+          "kind": "call",
+          "name": "echo",
+          "shape": "bidi",
+          "yields": "string"
+        }
+      ]
+    },
+    {
+      "client_methods": [],
       "name": "dashboard",
       "server_methods": [
         {

@@ -9,6 +9,9 @@
 //! 300 ms, `value` a triangle wave between 10 and 90 that repeats every 40 ticks, and ends by itself after 1000
 //! readings (5 minutes). The client's CANCEL stops it, and the server answers the call ERROR CANCELLED (§8.5).
 //!
+//! `chat/echo(stream string) -> stream string` is a bidirectional stream: it sends back each line it takes and
+//! ends when the caller does. A line of more than 500 characters ends the call with INVALID_ARGUMENT.
+//!
 //! It listens on `PAVIA_ADDR` (default `127.0.0.1:0`) and prints `listening ws://<addr>/rt` once it accepts
 //! connections.
 //!
@@ -26,13 +29,14 @@ use pavia_proto::registry::StatusCode;
 use pavia_proto::session::Config as SessionConfig;
 use pavia_proto::stream::Shape;
 use pavia_server::auth::{AllowAll, Permissive};
-use pavia_server::methods::{Handler, HandlerContext, HandlerError, MethodEntry, MethodRegistry, StatusError, Yields};
+use pavia_server::methods::{Accepts, Handler, HandlerContext, HandlerError, MethodEntry, MethodRegistry, StatusError, Yields};
 use pavia_server::session;
 use pavia_server::sessions::Registry;
 use pavia_server::websocket::{Config, Endpoint, Transport};
 use tokio::net::TcpListener;
 
 const MAX_NAME_CHARS: u32 = 40;
+const MAX_LINE_CHARS: usize = 500;
 const TICK: Duration = Duration::from_millis(300);
 const MAX_READINGS: u32 = 1000;
 const WAVE_PERIOD: u32 = 40;
@@ -67,8 +71,12 @@ fn refusal(error: NameError) -> HandlerError {
       )]),
     ),
   };
+  invalid_argument(message).with_detail(detail).into()
+}
+
+fn invalid_argument(message: String) -> StatusError {
   let invalid = ErrorStatus::try_from(StatusCode::InvalidArgument).expect("INVALID_ARGUMENT is an error status");
-  StatusError::new(invalid, message).with_detail(detail).into()
+  StatusError::new(invalid, message)
 }
 
 async fn hello(arguments: Vec<Value>) -> Result<Value, HandlerError> {
@@ -77,6 +85,24 @@ async fn hello(arguments: Vec<Value>) -> Result<Value, HandlerError> {
   };
   let name = check_name(name).map_err(refusal)?;
   Ok(Value::Text(format!("Hello, {name}!")))
+}
+
+fn check_line(line: &str) -> Result<(), HandlerError> {
+  if line.chars().nth(MAX_LINE_CHARS).is_some() {
+    return Err(invalid_argument(format!("the line is longer than {MAX_LINE_CHARS} characters")).into());
+  }
+  Ok(())
+}
+
+async fn echo(_: HandlerContext, mut yields: Yields, mut accepts: Accepts, _: Vec<Value>) -> Result<(), HandlerError> {
+  while let Some(item) = accepts.next().await? {
+    let Value::Text(line) = &item else {
+      return Err(HandlerError::unexpected("chat/echo takes strings"));
+    };
+    check_line(line)?;
+    yields.send(item).await?;
+  }
+  Ok(())
 }
 
 #[derive(Debug, Contract)]
@@ -128,6 +154,13 @@ fn methods() -> anyhow::Result<MethodRegistry<Handler>> {
       .with_shape(Shape::ServerStream)
       .yields::<Reading>(),
   )?;
+  methods.register_server_method(
+    "chat/echo",
+    MethodEntry::call(Handler::bidi(0, echo))
+      .with_shape(Shape::Bidirectional)
+      .accepts::<String>()
+      .yields::<String>(),
+  )?;
   Ok(methods)
 }
 
@@ -161,7 +194,7 @@ mod tests {
   use pavia_server::manifest;
   use pavia_server::methods::{HandlerError, StatusError};
 
-  use super::{MAX_READINGS, NameError, check_name, hello, methods, reading, refusal};
+  use super::{MAX_READINGS, NameError, check_line, check_name, hello, methods, reading, refusal};
 
   #[test]
   fn trims_a_name() {
@@ -285,6 +318,30 @@ mod tests {
   fn ends_after_a_thousand_readings() {
     assert_eq!(MAX_READINGS, 1000);
     assert_eq!(reading(MAX_READINGS - 1), expected_reading(999, 14));
+  }
+
+  #[test]
+  fn admits_a_line_of_five_hundred_characters() {
+    for character in ["a", "é"] {
+      assert!(check_line(&character.repeat(500)).is_ok(), "{character}");
+    }
+  }
+
+  #[test]
+  fn refuses_a_line_of_five_hundred_and_one_characters() {
+    for character in ["a", "é"] {
+      let error = status(check_line(&character.repeat(501)).unwrap_err());
+      assert_eq!(
+        error,
+        invalid_argument("the line is longer than 500 characters"),
+        "{character}"
+      );
+    }
+  }
+
+  #[test]
+  fn admits_an_empty_line() {
+    assert!(check_line("").is_ok());
   }
 
   fn committed() -> PathBuf {
