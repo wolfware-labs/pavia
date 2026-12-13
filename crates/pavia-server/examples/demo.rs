@@ -266,37 +266,35 @@ fn refuse_join(refusal: JoinRefusal) -> HandlerError {
 }
 
 #[derive(Default)]
-struct JoinState {
-  running: bool,
-  ended: Option<Instant>,
+enum JoinState {
+  #[default]
+  Idle,
+  Running,
+  Ended(Instant),
 }
 
 /// Lets one `visitors/join` of a session run at a time, and the next start at least `JOIN_SPACING` after the last
-/// one ended. A session joins once, so a second join while one runs, or right after, is a client that loops. `now`
-/// is a parameter so that the tests can move the clock.
+/// one ended. The page joins once per session, so a second join while one runs, or right after, is a client that
+/// loops. `now` is a parameter so that the tests can move the clock.
 #[derive(Default)]
 struct JoinGate(Mutex<JoinState>);
 
 impl JoinGate {
   fn enter(self: &Arc<Self>, now: Instant) -> Result<JoinTurn, JoinRefusal> {
     let mut state = self.lock();
-    if state.running {
-      return Err(JoinRefusal::Running);
+    match *state {
+      JoinState::Running => return Err(JoinRefusal::Running),
+      JoinState::Ended(ended) if now.saturating_duration_since(ended) < JOIN_SPACING => {
+        return Err(JoinRefusal::TooSoon);
+      }
+      JoinState::Idle | JoinState::Ended(_) => {}
     }
-    if state
-      .ended
-      .is_some_and(|ended| now.saturating_duration_since(ended) < JOIN_SPACING)
-    {
-      return Err(JoinRefusal::TooSoon);
-    }
-    state.running = true;
+    *state = JoinState::Running;
     Ok(JoinTurn(Arc::clone(self)))
   }
 
   fn finish(&self, at: Instant) {
-    let mut state = self.lock();
-    state.running = false;
-    state.ended = Some(at);
+    *self.lock() = JoinState::Ended(at);
   }
 
   fn lock(&self) -> MutexGuard<'_, JoinState> {
@@ -305,6 +303,7 @@ impl JoinGate {
 }
 
 /// A join that is running. Dropping it, when the join answers or when its call is cancelled, ends the join.
+#[must_use = "dropping the turn ends the join"]
 struct JoinTurn(Arc<JoinGate>);
 
 impl Drop for JoinTurn {
@@ -443,6 +442,7 @@ async fn main() -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
+  use std::num::{IntErrorKind, ParseIntError};
   use std::path::PathBuf;
   use std::sync::Arc;
   use std::time::{Duration, Instant};
@@ -728,17 +728,19 @@ mod tests {
 
   #[test]
   fn refuses_a_confirm_deadline_that_is_not_a_number() {
-    for (text, cause) in [
-      ("soon", "invalid digit found in string"),
-      ("", "cannot parse integer from empty string"),
-      ("-5", "invalid digit found in string"),
+    for (text, kind) in [
+      ("soon", IntErrorKind::InvalidDigit),
+      ("", IntErrorKind::Empty),
+      ("-5", IntErrorKind::InvalidDigit),
     ] {
       let error = confirm_deadline(Some(text)).unwrap_err();
       assert_eq!(
-        format!("{error:#}"),
-        format!("PAVIA_DEMO_CONFIRM_MS is {text:?}, not a whole number of milliseconds: {cause}"),
+        error.to_string(),
+        format!("PAVIA_DEMO_CONFIRM_MS is {text:?}, not a whole number of milliseconds"),
         "{text:?}"
       );
+      let cause = error.downcast_ref::<ParseIntError>().expect("the cause is a ParseIntError");
+      assert_eq!(cause.kind(), &kind, "{text:?}");
     }
   }
 
@@ -779,10 +781,7 @@ mod tests {
     let gate = Arc::new(JoinGate::default());
     let now = Instant::now();
     let _running = gate.enter(now).unwrap();
-    assert!(matches!(
-      gate.enter(now + Duration::from_secs(600)),
-      Err(JoinRefusal::Running)
-    ));
+    assert_eq!(gate.enter(now + Duration::from_secs(600)).err(), Some(JoinRefusal::Running));
   }
 
   #[test]
@@ -790,11 +789,11 @@ mod tests {
     let gate = Arc::new(JoinGate::default());
     let ended = Instant::now();
     gate.finish(ended);
-    assert!(matches!(gate.enter(ended), Err(JoinRefusal::TooSoon)));
-    assert!(matches!(
-      gate.enter(ended + JOIN_SPACING - Duration::from_millis(1)),
-      Err(JoinRefusal::TooSoon)
-    ));
+    assert_eq!(gate.enter(ended).err(), Some(JoinRefusal::TooSoon));
+    assert_eq!(
+      gate.enter(ended + JOIN_SPACING - Duration::from_millis(1)).err(),
+      Some(JoinRefusal::TooSoon)
+    );
   }
 
   #[test]
@@ -811,8 +810,8 @@ mod tests {
     let ended = Instant::now();
     gate.finish(ended);
     let early = ended + Duration::from_millis(999);
-    assert!(gate.enter(early).is_err());
-    assert!(gate.enter(early).is_err());
+    assert_eq!(gate.enter(early).err(), Some(JoinRefusal::TooSoon));
+    assert_eq!(gate.enter(early).err(), Some(JoinRefusal::TooSoon));
     assert!(gate.enter(ended + JOIN_SPACING).is_ok());
   }
 
@@ -821,7 +820,7 @@ mod tests {
     let gate = Arc::new(JoinGate::default());
     let turn = gate.enter(Instant::now()).unwrap();
     drop(turn);
-    assert!(matches!(gate.enter(Instant::now()), Err(JoinRefusal::TooSoon)));
+    assert_eq!(gate.enter(Instant::now()).err(), Some(JoinRefusal::TooSoon));
     assert!(gate.enter(Instant::now() + JOIN_SPACING).is_ok());
   }
 
