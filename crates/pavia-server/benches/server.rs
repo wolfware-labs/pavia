@@ -13,8 +13,9 @@
 //! (`session/loopback/server_stream_credit`, §6.4), a bidirectional call whose handler echoes eight
 //! items before the caller's END (`session/loopback/bidi_echo`) and one whose handler returns at
 //! once, so the session discards the eight items the caller sends behind its END and grants their
-//! credit back (`session/loopback/bidi_end_first`, §6.3, §6.4), and connecting: the
-//! upgrade, HELLO, WELCOME and the session's registration, which is where `session::run` takes
+//! credit back (`session/loopback/bidi_end_first`, §6.3, §6.4), the same echo through a session
+//! accepted on a loopback TCP socket, where `Endpoint::serve` sets the socket options
+//! (`session/tcp/bidi_echo`), and connecting: the upgrade, HELLO, WELCOME and the session's registration, which is where `session::run` takes
 //! its data limits and the control lane its session ID (§7.1, §7.2, §13.4).
 
 use std::future::Future;
@@ -41,7 +42,8 @@ use pavia_server::methods::{
 use pavia_server::session;
 use pavia_server::sessions::{CallOptions, Handle, Registry};
 use pavia_server::websocket::{Config, Endpoint, SUBPROTOCOL, Transport};
-use tokio::io::DuplexStream;
+use tokio::io::{AsyncRead, AsyncWrite, DuplexStream};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
@@ -240,13 +242,13 @@ fn shaped_call(stream: u64, method: &str, shape: u8, data: &[u8]) -> Vec<u8> {
 }
 
 /// The client of a loopback session: it numbers its calls, answers PINGs and server calls.
-struct Client {
-  socket: WebSocketStream<DuplexStream>,
+struct Client<S = DuplexStream> {
+  socket: WebSocketStream<S>,
   stream: u64,
   handle: Handle,
 }
 
-impl Client {
+impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
   async fn send(&mut self, frame: Vec<u8>) {
     self.socket.send(Message::binary(frame)).await.expect("the pipe is open");
   }
@@ -419,7 +421,17 @@ where
   request
     .headers_mut()
     .insert(SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static(SUBPROTOCOL));
-  let (mut socket, _) = client_async(request, client).await.expect("the upgrade succeeds");
+  let (socket, _) = client_async(request, client).await.expect("the upgrade succeeds");
+  welcome(socket, sessions, hello).await
+}
+
+/// The client of `socket`, an upgraded connection to a session, once it answers `hello` with its WELCOME and
+/// registers in `sessions`.
+async fn welcome<S: AsyncRead + AsyncWrite + Unpin>(
+  mut socket: WebSocketStream<S>,
+  sessions: &Registry,
+  hello: Vec<u8>,
+) -> Client<S> {
   socket.send(Message::binary(hello)).await.expect("the pipe is open");
   let Some(Ok(Message::Binary(welcome))) = socket.next().await else {
     panic!("no WELCOME");
@@ -650,7 +662,7 @@ fn integer_at(header: &ciborium::Value, key: i128) -> Option<i128> {
   value.as_integer().map(i128::from)
 }
 
-impl Client {
+impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
   /// The next frame of the server with its header decoded, answering PINGs.
   async fn read(&mut self) -> (u64, u8, ciborium::Value, Vec<u8>) {
     loop {
@@ -930,6 +942,14 @@ const BIDI_ITEMS: usize = 8;
 /// at once).
 fn bidi_loopback() -> (Runtime, Client) {
   let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
+  let registry = Registry::new();
+  let endpoint = endpoint(Arc::new(bidi_methods()), registry.clone());
+  let client = runtime.block_on(connect_with(&endpoint, &registry, hello_streams()));
+  (runtime, client)
+}
+
+/// The registry of the bidirectional methods `bench/echo` and `bench/end_first`.
+fn bidi_methods() -> MethodRegistry<Handler> {
   let mut methods = MethodRegistry::new();
   let bidirectional = |handler: Handler| {
     MethodEntry::call(handler)
@@ -950,15 +970,33 @@ fn bidi_loopback() -> (Runtime, Client) {
   methods
     .register_server_method("bench/end_first", bidirectional(end_first))
     .expect("a new name");
+  methods
+}
+
+/// A current-thread runtime and a client, granted `streams`, of the [`bidi_methods`] session that
+/// [`Endpoint::serve`] accepted on a loopback TCP listener.
+fn bidi_tcp() -> (Runtime, Client<TcpStream>) {
+  let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
   let registry = Registry::new();
-  let endpoint = endpoint(Arc::new(methods), registry.clone());
-  let client = runtime.block_on(connect_with(&endpoint, &registry, hello_streams()));
+  let client = runtime.block_on(async {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a free port");
+    let address = listener.local_addr().expect("a bound address");
+    tokio::spawn(endpoint(Arc::new(bidi_methods()), registry.clone()).serve(listener));
+    let stream = TcpStream::connect(address).await.expect("the listener accepts");
+    stream.set_nodelay(true).expect("the socket takes the option");
+    let mut request = "ws://localhost/rt".into_client_request().expect("a valid URL");
+    request
+      .headers_mut()
+      .insert(SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static(SUBPROTOCOL));
+    let (socket, _) = client_async(request, stream).await.expect("the upgrade succeeds");
+    welcome(socket, &registry, hello_streams()).await
+  });
   (runtime, client)
 }
 
 /// One bidirectional call to `bench/echo`: each item goes out after the echo of the one before, and
 /// END from the caller ends the call after the handler's own END. Returns the echoed items.
-async fn bidi_echo_round(client: &mut Client) -> usize {
+async fn bidi_echo_round<S: AsyncRead + AsyncWrite + Unpin>(client: &mut Client<S>) -> usize {
   client.stream += 2;
   let stream = client.stream;
   client.send(shaped_call(stream, "bench/echo", 0x03, black_box(&[0x80]))).await;
@@ -987,6 +1025,15 @@ fn session_loopback_bidi_echo(c: &mut Criterion) {
   let echoed = runtime.block_on(bidi_echo_round(&mut client));
   assert_eq!(echoed, BIDI_ITEMS, "every item comes back");
   c.bench_function("session/loopback/bidi_echo", |b| {
+    b.iter(|| runtime.block_on(bidi_echo_round(&mut client)));
+  });
+}
+
+fn session_tcp_bidi_echo(c: &mut Criterion) {
+  let (runtime, mut client) = bidi_tcp();
+  let echoed = runtime.block_on(bidi_echo_round(&mut client));
+  assert_eq!(echoed, BIDI_ITEMS, "every item comes back");
+  c.bench_function("session/tcp/bidi_echo", |b| {
     b.iter(|| runtime.block_on(bidi_echo_round(&mut client)));
   });
 }
@@ -1046,6 +1093,7 @@ criterion_group!(
   session_loopback_client_stream_undecodable,
   session_loopback_client_stream_cancel,
   session_loopback_bidi_echo,
+  session_tcp_bidi_echo,
   session_loopback_bidi_end_first,
   session_loopback_connect
 );
