@@ -152,12 +152,18 @@ where
   /// else, terminate TLS in front of it or pass TLS streams to
   /// [`serve_connection`](Self::serve_connection).
   ///
+  /// It turns off Nagle's algorithm on each accepted socket and ignores a failure to do so, so one bad
+  /// socket never stops the accept loop. The session writes small messages back to back (on a
+  /// bidirectional echo, the CREDIT for the caller's item and then the echoed ITEM), and with Nagle on
+  /// the second one waits for the peer's delayed ACK, about 40 ms on Linux.
+  ///
   /// # Errors
   ///
   /// The error from [`TcpListener::accept`].
   pub async fn serve(self, listener: TcpListener) -> io::Result<()> {
     loop {
       let (stream, peer) = listener.accept().await?;
+      let _ = stream.set_nodelay(true);
       let endpoint = self.clone();
       tokio::spawn(async move {
         let _ = endpoint.serve_connection(stream, Some(peer)).await;
@@ -167,6 +173,9 @@ where
 
   /// Serves HTTP/1.1 on one connection: a TCP stream, a TLS stream, or an in-memory pipe.
   /// `peer` is the remote address the authenticator sees, when the connection has one.
+  ///
+  /// A caller that passes a TCP stream, or a TLS stream over one, calls `TcpStream::set_nodelay(true)` on
+  /// the socket first, as [`serve`](Self::serve) does.
   ///
   /// # Errors
   ///
