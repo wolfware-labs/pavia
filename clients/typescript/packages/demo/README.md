@@ -41,8 +41,8 @@ pnpm exec playwright install chromium
 pnpm run e2e
 ```
 
-`pnpm test` runs the unit tests with vitest. `pnpm run e2e` runs the sixteen Chromium specs in `test/*.e2e.ts`;
-Playwright starts the demo through `scripts/demo.sh`. The CI job `ts-demo` expects exactly sixteen passed tests:
+`pnpm test` runs the unit tests with vitest. `pnpm run e2e` runs the seventeen Chromium specs in `test/*.e2e.ts`;
+Playwright starts the demo through `scripts/demo.sh`. The CI job `ts-demo` expects exactly seventeen passed tests:
 raise the number in `.github/workflows/ci.yml` with each spec you add.
 
 The specs run on one worker, since they share one server process. The Playwright config sets
