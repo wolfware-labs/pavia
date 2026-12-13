@@ -46,13 +46,24 @@ struct Counting;
 #[global_allocator]
 static ALLOC: Counting = Counting;
 static LIVE_BYTES: AtomicIsize = AtomicIsize::new(0);
-/// Three two-minute release runs left at most 288 extra bytes at 50 sessions and 64 at 1,000.
-/// Allow 4 KiB for variation in runtime bookkeeping after both registries are gone.
-const RESIDUAL_TOLERANCE: isize = 4 * 1024;
+/// Two-minute release runs left at most 288 extra bytes at 50 sessions. At 1,000 sessions,
+/// three runs left 64, -224 and 64 bytes, and two independent runs left 288 and 352 bytes.
+const RESIDUAL_TOLERANCE: isize = 1024;
+/// Second-half heap sample standard deviations were 3,820, 3,089 and 3,199 bytes at
+/// 50 sessions, and 33,376, 35,249 and 32,214 at 1,000. Allow 20 × 70 bytes per session.
+const TREND_BYTES_PER_SESSION: f64 = 20.0 * 70.0;
 
 unsafe impl GlobalAlloc for Counting {
   unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
     let ptr = unsafe { System.alloc(layout) };
+    if !ptr.is_null() {
+      LIVE_BYTES.fetch_add(layout.size().cast_signed(), Relaxed);
+    }
+    ptr
+  }
+
+  unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+    let ptr = unsafe { System.alloc_zeroed(layout) };
     if !ptr.is_null() {
       LIVE_BYTES.fetch_add(layout.size().cast_signed(), Relaxed);
     }
@@ -82,7 +93,7 @@ fn positive(name: &str, value: Option<&OsStr>, default: u64) -> Result<u64, Stri
     .ok_or_else(|| format!("{name} must be a positive integer"))
 }
 
-fn heap_trend(samples: &[(Duration, isize)], duration: Duration) -> Result<f64, String> {
+fn heap_trend(samples: &[(Duration, isize)], duration: Duration, sessions: usize) -> Result<f64, String> {
   let halfway = duration / 2;
   let samples = &samples[samples.partition_point(|(time, _)| *time < halfway)..];
   if samples.len() < 2 {
@@ -101,7 +112,7 @@ fn heap_trend(samples: &[(Duration, isize)], duration: Duration) -> Result<f64, 
     return Err("second-half samples cover no time".to_owned());
   }
   let growth = (covariance / variance) * (duration - halfway).as_secs_f64();
-  let tolerance = (0.05 * mean_bytes).max(1_048_576.0);
+  let tolerance = (sessions as f64 * TREND_BYTES_PER_SESSION).max(4096.0);
   if growth > tolerance {
     return Err(format!("second-half heap growth {growth:.0} bytes exceeds {tolerance:.0}"));
   }
@@ -426,7 +437,7 @@ async fn soak() {
   assert_eq!(counts.len(), count);
   assert!(counts.iter().all(|&(items, cancels)| items > 0 && cancels > 0));
   drop(counts);
-  let growth = heap_trend(&samples, duration).unwrap();
+  let growth = heap_trend(&samples, duration, count).unwrap();
   drop(samples);
   let peak = server.handlers.peak.load(Relaxed);
   server.stop().await;
@@ -458,28 +469,27 @@ mod unit {
     }
   }
 
-  fn trend(bytes: [isize; 5]) -> Result<f64, String> {
+  fn trend(bytes: [isize; 5], sessions: usize) -> Result<f64, String> {
     let samples = bytes
       .into_iter()
       .enumerate()
       .map(|(i, live)| (Duration::from_secs(i as u64), live))
       .collect::<Vec<_>>();
-    heap_trend(&samples, Duration::from_secs(4))
+    heap_trend(&samples, Duration::from_secs(4), sessions)
   }
 
   #[test]
   fn accepts_flat_heap_after_initial_growth() {
-    assert_eq!(trend([0, 4 << 20, 8 << 20, 8 << 20, 8 << 20]), Ok(0.0));
+    assert_eq!(trend([0, 4 << 20, 8 << 20, 8 << 20, 8 << 20], 50), Ok(0.0));
   }
 
   #[test]
-  fn accepts_growth_inside_the_absolute_or_relative_tolerance() {
-    assert_eq!(trend([0, 0, 2 << 20, 2 << 20, 3 << 20]), Ok((1 << 20) as f64));
-    assert_eq!(trend([0, 0, 100 << 20, 102 << 20, 104 << 20]), Ok((4 << 20) as f64));
-  }
-
-  #[test]
-  fn rejects_growth_above_both_tolerances() {
-    assert!(trend([0, 0, 8 << 20, 10 << 20, 12 << 20]).is_err());
+  fn caps_growth_by_session_count_with_a_floor_for_small_runs() {
+    let baseline = 15_000_000;
+    for (sessions, limit) in [(1, 4096), (50, 70_000), (1000, 1_400_000)] {
+      let growth = |delta| trend([0, 0, baseline, baseline, baseline + delta], sessions);
+      assert_eq!(growth(limit), Ok(limit as f64));
+      assert!(growth(limit + 1).is_err());
+    }
   }
 }
