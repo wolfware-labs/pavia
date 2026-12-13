@@ -1,0 +1,181 @@
+import assert from "node:assert/strict";
+import { after, before, describe, it } from "node:test";
+
+import { NPM_PACKAGE, indexPath, missingCrates, npmMissing } from "./missing.mjs";
+import { runScript, sandbox } from "./testing.mjs";
+
+const box = sandbox();
+let env;
+
+before(() => {
+  ({ env } = box.identity("release"));
+});
+
+after(box.cleanup);
+
+const line = (name, vers, yanked = false) => JSON.stringify({ name, vers, yanked, deps: [], cksum: "0" });
+
+function answering(responses) {
+  const calls = [];
+  const fetch = async (url, options) => {
+    calls.push({ url: String(url), options });
+    const answer = responses[String(url)];
+    if (answer instanceof Error) {
+      throw answer;
+    }
+    return answer ? answer.clone() : new Response("", { status: 404 });
+  };
+  return { fetch, calls };
+}
+
+describe("indexPath", () => {
+  it("follows the sparse index layout", () => {
+    assert.equal(indexPath("a"), "1/a");
+    assert.equal(indexPath("ab"), "2/ab");
+    assert.equal(indexPath("abc"), "3/a/abc");
+    assert.equal(indexPath("pavia-proto"), "pa/vi/pavia-proto");
+    assert.equal(indexPath("Pavia-Proto"), "pa/vi/pavia-proto");
+  });
+});
+
+describe("missingCrates", () => {
+  const index = "https://index.example";
+
+  it("lists the crates whose index lacks the version, in order", async () => {
+    const { fetch, calls } = answering({
+      [`${index}/pa/vi/pavia-proto`]: new Response(`${line("pavia-proto", "0.1.0")}\n${line("pavia-proto", "0.2.0")}\n`),
+      [`${index}/pa/vi/pavia-codec`]: new Response(`${line("pavia-codec", "0.2.0")}\n`),
+    });
+    const names = ["pavia-proto", "pavia-codec", "pavia-server"];
+    assert.deepEqual(await missingCrates({ names, version: "0.1.0", fetch, index }), ["pavia-codec", "pavia-server"]);
+    assert.deepEqual(
+      calls.map((call) => call.url),
+      names.map((name) => `${index}/${indexPath(name)}`),
+    );
+    for (const call of calls) {
+      assert.ok(call.options.signal instanceof AbortSignal);
+    }
+  });
+
+  it("counts a yanked version as present", async () => {
+    const { fetch } = answering({ [`${index}/pa/vi/pavia-proto`]: new Response(`${line("pavia-proto", "0.1.0", true)}\n`) });
+    assert.deepEqual(await missingCrates({ names: ["pavia-proto"], version: "0.1.0", fetch, index }), []);
+  });
+
+  it("compares the whole version, not a prefix", async () => {
+    const { fetch } = answering({ [`${index}/pa/vi/pavia-proto`]: new Response(`${line("pavia-proto", "0.1.01")}\n${line("pavia-proto", "10.1.0")}\n`) });
+    assert.deepEqual(await missingCrates({ names: ["pavia-proto"], version: "0.1.0", fetch, index }), ["pavia-proto"]);
+  });
+
+  it("reads a line that holds the version as a text, not as the version", async () => {
+    const trap = JSON.stringify({ name: "pavia-proto", vers: "0.0.9", yanked: false, features: { x: ['"vers":"0.1.0"'] } });
+    const { fetch } = answering({ [`${index}/pa/vi/pavia-proto`]: new Response(`${trap}\n`) });
+    assert.deepEqual(await missingCrates({ names: ["pavia-proto"], version: "0.1.0", fetch, index }), ["pavia-proto"]);
+  });
+
+  it("reads a 404 as missing", async () => {
+    const { fetch } = answering({});
+    assert.deepEqual(await missingCrates({ names: ["pavia-proto"], version: "0.1.0", fetch, index }), ["pavia-proto"]);
+  });
+
+  for (const status of [429, 500, 502, 403]) {
+    it(`throws on a ${status}`, async () => {
+      const { fetch } = answering({ [`${index}/pa/vi/pavia-proto`]: new Response("", { status }) });
+      await assert.rejects(missingCrates({ names: ["pavia-proto"], version: "0.1.0", fetch, index }), new RegExp(String(status)));
+    });
+  }
+
+  it("throws on a network error, keeping its cause", async () => {
+    const cause = new Error("connection reset");
+    const { fetch } = answering({ [`${index}/pa/vi/pavia-proto`]: cause });
+    await assert.rejects(missingCrates({ names: ["pavia-proto"], version: "0.1.0", fetch, index }), (error) => error.cause === cause);
+  });
+
+  it("throws on a line that is not JSON, and on a line with no version", async () => {
+    for (const body of ["not json\n", `${JSON.stringify({ name: "pavia-proto" })}\n`]) {
+      const { fetch } = answering({ [`${index}/pa/vi/pavia-proto`]: new Response(body) });
+      await assert.rejects(missingCrates({ names: ["pavia-proto"], version: "0.1.0", fetch, index }));
+    }
+  });
+});
+
+describe("npmMissing", () => {
+  const registry = "https://registry.example";
+  const url = `${registry}/@pavia%2fclient`;
+
+  it("is false when the package lists the version, and true when it does not", async () => {
+    const body = JSON.stringify({ name: NPM_PACKAGE, versions: { "0.1.0": {}, "0.2.0": {} } });
+    const { fetch, calls } = answering({ [url]: new Response(body) });
+    assert.equal(await npmMissing({ version: "0.1.0", fetch, registry }), false);
+    assert.equal(await npmMissing({ version: "0.3.0", fetch, registry }), true);
+    assert.deepEqual(
+      calls.map((call) => call.url),
+      [url, url],
+    );
+    assert.ok(calls[0].options.signal instanceof AbortSignal);
+  });
+
+  it("escapes the slash of the scoped name", async () => {
+    const { fetch, calls } = answering({});
+    await npmMissing({ version: "0.1.0", fetch, registry });
+    assert.equal(calls[0].url, "https://registry.example/@pavia%2fclient");
+  });
+
+  it("reads a 404 as missing", async () => {
+    const { fetch } = answering({});
+    assert.equal(await npmMissing({ version: "0.1.0", fetch, registry }), true);
+  });
+
+  for (const status of [429, 500, 401]) {
+    it(`throws on a ${status}`, async () => {
+      const { fetch } = answering({ [url]: new Response("", { status }) });
+      await assert.rejects(npmMissing({ version: "0.1.0", fetch, registry }), new RegExp(String(status)));
+    });
+  }
+
+  it("throws on a network error, a body that is not JSON, and a body with no versions", async () => {
+    for (const answer of [new Error("reset"), new Response("not json"), new Response(JSON.stringify({ name: NPM_PACKAGE }))]) {
+      const { fetch } = answering({ [url]: answer });
+      await assert.rejects(npmMissing({ version: "0.1.0", fetch, registry }));
+    }
+  });
+});
+
+describe("missing.mjs", () => {
+  async function cli(repo, fake, ...args) {
+    const { stdout } = await runScript("missing.mjs", args, { cwd: repo.cwd, env: { ...env, ...fake.env } });
+    return stdout;
+  }
+
+  it("prints the publishable crates the index lacks, one to a line", async () => {
+    const repo = box.repository(env);
+    const fake = await box.registry();
+    assert.equal(await cli(repo, fake, "crates", "0.1.0"), "pavia-proto\n");
+    fake.publish("0.1.0");
+    assert.equal(await cli(repo, fake, "crates", "0.1.0"), "");
+  });
+
+  it("prints the npm package when the registry lacks the version", async () => {
+    const repo = box.repository(env);
+    const fake = await box.registry();
+    assert.equal(await cli(repo, fake, "npm", "0.1.0"), "@pavia/client\n");
+    fake.publish("0.1.0");
+    assert.equal(await cli(repo, fake, "npm", "0.1.0"), "");
+  });
+
+  it("fails when a registry cannot be read", async () => {
+    const repo = box.repository(env);
+    await assert.rejects(
+      runScript("missing.mjs", ["crates", "0.1.0"], { cwd: repo.cwd, env: { ...env, PAVIA_CRATES_INDEX: "http://127.0.0.1:9" } }),
+      (error) => error.code === 1 && error.stdout === "",
+    );
+  });
+
+  it("refuses a command or a version it does not know", async () => {
+    const repo = box.repository(env);
+    const fake = await box.registry();
+    await assert.rejects(cli(repo, fake, "docker", "0.1.0"), (error) => error.code === 2);
+    await assert.rejects(cli(repo, fake, "crates", "v0.1.0"), (error) => error.code === 2);
+    await assert.rejects(cli(repo, fake, "crates"), (error) => error.code === 2);
+  });
+});

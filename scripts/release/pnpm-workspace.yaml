@@ -1,0 +1,3 @@
+allowBuilds: {}
+strictDepBuilds: true
+dangerouslyAllowAllBuilds: false

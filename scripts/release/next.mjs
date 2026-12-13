@@ -1,0 +1,157 @@
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import semanticRelease from "semantic-release";
+
+import { commandLine, usageError } from "./cli.mjs";
+import { isPublished } from "./missing.mjs";
+import { VERSION } from "./stamp.mjs";
+
+export const ABANDONED = "scripts/release/abandoned.txt";
+
+const SEED = "v0.0.0";
+const RELEASE_TAG = /^v\d+\.\d+\.\d+$/;
+const BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
+const SIGNATURE_START = /^-----BEGIN (SSH|PGP) SIGNATURE-----$/m;
+
+function git(cwd, env, ...args) {
+  return execFileSync("git", args, { cwd, env, encoding: "utf8" });
+}
+
+function releaseTags(cwd, env) {
+  return git(cwd, env, "tag", "--list", "v*", "--merged", "HEAD", "--sort=-v:refname")
+    .split("\n")
+    .filter((name) => RELEASE_TAG.test(name));
+}
+
+function endLine(text) {
+  return `${text.trimEnd()}\n`;
+}
+
+export function isPrerelease(version) {
+  return Number(version.split(".")[0]) === 0;
+}
+
+export function releaseRules(version) {
+  return isPrerelease(version) ? [{ breaking: true, release: "minor" }] : [];
+}
+
+export function parseAbandoned(text, path) {
+  if (text === "") {
+    return [];
+  }
+  const lines = text.split("\n");
+  if (lines.pop() !== "") {
+    throw new Error(`${path}: the last line must end with a newline`);
+  }
+  lines.forEach((line, index) => {
+    if (!VERSION.test(line)) {
+      throw new Error(`${path} line ${index + 1}: ${JSON.stringify(line)} is not a version`);
+    }
+  });
+  return lines;
+}
+
+export function readAbandoned(cwd, path = ABANDONED) {
+  try {
+    return parseAbandoned(readFileSync(`${cwd}/${path}`, "utf8"), path);
+  } catch (error) {
+    if (error.code === "ENOENT") {
+      return [];
+    }
+    throw error;
+  }
+}
+
+function tagNotes(cwd, env, tag) {
+  const message = git(cwd, env, "for-each-ref", `refs/tags/${tag}`, "--format=%(contents)");
+  const signature = SIGNATURE_START.exec(message);
+  return endLine(signature ? message.slice(0, signature.index) : message);
+}
+
+function resumed({ cwd, env, tag, previous }) {
+  const version = tag.slice(1);
+  return {
+    version,
+    notes: tagNotes(cwd, env, tag),
+    prerelease: isPrerelease(version),
+    resume: true,
+    sha: git(cwd, env, "rev-parse", "--verify", `refs/tags/${tag}^{commit}`).trim(),
+    previous,
+  };
+}
+
+export async function nextRelease({ cwd, env, repositoryUrl, branch, abandoned, published }) {
+  const reachable = releaseTags(cwd, env);
+  if (reachable.length === 0) {
+    throw new Error(
+      `no v* tag is reachable from HEAD; push the signed seed tag ${SEED} on a commit of main first (CONTRIBUTING.md, "Releasing"), so the first release is 0.1.0`,
+    );
+  }
+  for (const version of abandoned) {
+    if (git(cwd, env, "tag", "--list", `v${version}`).trim() === "") {
+      throw new Error(`${ABANDONED}: ${version} has no tag v${version}`);
+    }
+  }
+  const [newest, before] = reachable.filter((tag) => tag !== SEED && !abandoned.includes(tag.slice(1)));
+
+  if (newest && !(await published(newest.slice(1)))) {
+    if (before && !(await published(before.slice(1)))) {
+      throw new Error(
+        `${before} is tagged but not published: run the release again from its commit to finish it, or add ${before.slice(1)} to ${ABANDONED} in a pull request to give it up`,
+      );
+    }
+    return resumed({ cwd, env, tag: newest, previous: before ? before.slice(1) : null });
+  }
+
+  const preset = "conventionalcommits";
+  const result = await semanticRelease(
+    {
+      branches: [branch],
+      repositoryUrl,
+      tagFormat: "v${version}",
+      dryRun: true,
+      ci: false,
+      plugins: [
+        ["@semantic-release/commit-analyzer", { preset, releaseRules: releaseRules(reachable[0].slice(1)) }],
+        ["@semantic-release/release-notes-generator", { preset }],
+      ],
+    },
+    { cwd, env, stdout: process.stderr, stderr: process.stderr },
+  );
+  if (!result || !result.nextRelease) {
+    return null;
+  }
+  const { version, notes } = result.nextRelease;
+  return {
+    version,
+    notes: endLine(notes),
+    prerelease: isPrerelease(version),
+    resume: false,
+    sha: git(cwd, env, "rev-parse", "--verify", "HEAD").trim(),
+    previous: newest ? newest.slice(1) : null,
+  };
+}
+
+if (import.meta.main) {
+  const usage = "next.mjs [--branch <name>]";
+  const { values } = commandLine(usage, { branch: { type: "string", default: "main" } });
+  if (!BRANCH.test(values.branch)) {
+    usageError(usage, `${JSON.stringify(values.branch)} is not a branch name`);
+  }
+  const cwd = process.cwd();
+  const env = process.env;
+  try {
+    const release = await nextRelease({
+      cwd,
+      env,
+      repositoryUrl: git(cwd, env, "remote", "get-url", "origin").trim(),
+      branch: values.branch,
+      abandoned: readAbandoned(cwd),
+      published: (version) => isPublished({ cwd, env, version }),
+    });
+    process.stdout.write(`${JSON.stringify(release)}\n`);
+  } catch (error) {
+    console.error(`next: ${error.message}`);
+    process.exit(1);
+  }
+}

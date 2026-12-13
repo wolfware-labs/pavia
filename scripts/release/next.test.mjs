@@ -1,0 +1,198 @@
+import assert from "node:assert/strict";
+import { after, before, describe, it } from "node:test";
+
+import { isPrerelease, releaseRules } from "./next.mjs";
+import { runScript, sandbox } from "./testing.mjs";
+
+const box = sandbox();
+let env;
+
+before(() => {
+  ({ env } = box.identity("release"));
+});
+
+after(box.cleanup);
+
+const repository = () => box.repository(env);
+
+async function registry(...versions) {
+  const fake = await box.registry();
+  fake.publish(...versions);
+  return fake;
+}
+
+async function next(repo, fake, ...args) {
+  const { stdout } = await runScript("next.mjs", args, { cwd: repo.cwd, env: { ...env, ...fake.env } });
+  return JSON.parse(stdout);
+}
+
+const abandon = (repo, ...versions) => repo.write("scripts/release/abandoned.txt", versions.map((v) => `${v}\n`).join(""));
+
+describe("releaseRules and isPrerelease", () => {
+  it("make a breaking change a minor release before 1.0 only", () => {
+    assert.deepEqual(releaseRules("0.4.2"), [{ breaking: true, release: "minor" }]);
+    assert.deepEqual(releaseRules("1.0.0"), []);
+    assert.deepEqual(releaseRules("10.2.0"), []);
+  });
+
+  it("mark every version below 1.0.0 as a pre-release", () => {
+    assert.equal(isPrerelease("0.0.1"), true);
+    assert.equal(isPrerelease("0.9.9"), true);
+    assert.equal(isPrerelease("1.0.0"), false);
+  });
+});
+
+describe("next.mjs", { concurrency: true }, () => {
+  it("refuses a repository with no v* tag, naming the seed step", async () => {
+    const repo = repository().commit("feat: a").push();
+    await assert.rejects(next(repo, await registry()), /seed tag v0\.0\.0/);
+  });
+
+  for (const [from, message, version, previous, text] of [
+    ["v0.0.0", "fix: repair the frame", "0.0.1", null, "repair the frame"],
+    ["v0.0.0", "feat: add a flag", "0.1.0", null, "add a flag"],
+    ["v0.0.0", "feat!: drop a flag", "0.1.0", null, "drop a flag"],
+    ["v0.1.0", "fix: repair the frame", "0.1.1", "0.1.0", "repair the frame"],
+    ["v0.1.0", "feat!: drop a flag", "0.2.0", "0.1.0", "drop a flag"],
+    ["v0.1.0", "fix: repair the frame\n\nBREAKING CHANGE: the frame is new", "0.2.0", "0.1.0", "repair the frame"],
+    ["v0.1.0", "feat(cli): add a flag (#12)", "0.2.0", "0.1.0", "add a flag"],
+    ["v1.0.0", "feat: add a flag", "1.1.0", "1.0.0", "add a flag"],
+    ["v1.0.0", "feat!: drop a flag", "2.0.0", "1.0.0", "drop a flag"],
+  ]) {
+    it(`makes ${JSON.stringify(message.split("\n")[0])} after ${from} ${version}`, async () => {
+      const repo = repository().tag(from).commit(message).push();
+      const release = await next(repo, await registry(from.slice(1)));
+      assert.equal(release.version, version);
+      assert.equal(release.prerelease, isPrerelease(version));
+      assert.equal(release.resume, false);
+      assert.equal(release.previous, previous);
+      assert.equal(release.sha, repo.head());
+      assert.ok(release.notes.includes(text), release.notes);
+      assert.ok(release.notes.endsWith("\n"));
+    });
+  }
+
+  it("is null when nothing since the last release is releasable", async () => {
+    const repo = repository().tag("v0.3.0").commit("chore: a").commit("docs: b").commit("ci: c").push();
+    assert.equal(await next(repo, await registry("0.3.0")), null);
+  });
+
+  it("is null with nothing since a published tag on HEAD", async () => {
+    const repo = repository().commit("feat: a").tag("v0.1.0").push();
+    assert.equal(await next(repo, await registry("0.1.0")), null);
+  });
+
+  it("computes a version on a feature branch named with --branch", async () => {
+    const repo = repository().tag("v0.0.0").push();
+    repo.git("checkout", "-q", "-b", "feature-x");
+    repo.commit("feat: on the branch").push("feature-x");
+    const release = await next(repo, await registry(), "--branch", "feature-x");
+    assert.equal(release.version, "0.1.0");
+    assert.equal(release.resume, false);
+    assert.equal(release.sha, repo.head());
+  });
+
+  it("ignores tags that are not plain versions", async () => {
+    const repo = repository().tag("v0.0.0").tag("vnext").tag("v0.9.0-rc.1").commit("feat: a").push();
+    const release = await next(repo, await registry());
+    assert.equal(release.version, "0.1.0");
+    assert.equal(release.previous, null);
+  });
+
+  it("counts from the highest of two tags on one commit", async () => {
+    const repo = repository().commit("feat: a").tag("v0.1.0").tag("v0.1.1").commit("fix: b").push();
+    const release = await next(repo, await registry("0.1.0", "0.1.1"));
+    assert.equal(release.version, "0.1.2");
+    assert.equal(release.previous, "0.1.1");
+  });
+
+  it("resumes a tagged release the registries lack, at the tag's commit and with its notes", async () => {
+    const repo = repository().tag("v0.0.0").commit("feat: a").push();
+    const fake = await registry();
+    const first = await next(repo, fake);
+    const tagged = repo.head();
+    repo.tag(`v${first.version}`, first.notes).commit("feat: b").push();
+    assert.deepEqual(await next(repo, fake), {
+      version: "0.1.0",
+      notes: first.notes,
+      prerelease: true,
+      resume: true,
+      sha: tagged,
+      previous: null,
+    });
+  });
+
+  it("starts the next release once the tagged one is published", async () => {
+    const repo = repository().tag("v0.0.0").commit("feat: a").tag("v0.1.0").commit("feat: b").push();
+    const release = await next(repo, await registry("0.1.0"));
+    assert.equal(release.version, "0.2.0");
+    assert.equal(release.resume, false);
+    assert.equal(release.previous, "0.1.0");
+  });
+
+  it("gives the next release when the unpublished tag is listed in abandoned.txt", async () => {
+    const repo = repository().tag("v0.0.0").commit("feat: a").tag("v0.1.0").commit("feat: b");
+    abandon(repo, "0.1.0").commit("chore: abandon 0.1.0").push();
+    const release = await next(repo, await registry());
+    assert.equal(release.version, "0.2.0");
+    assert.equal(release.resume, false);
+    assert.equal(release.previous, null);
+  });
+
+  it("fails on an unpublished previous release that is not abandoned, naming the ways out", async () => {
+    const repo = repository().tag("v0.0.0").commit("feat: a").tag("v0.1.0").commit("feat: b").tag("v0.2.0").push();
+    await assert.rejects(next(repo, await registry()), (error) => {
+      assert.match(error.stderr, /v0\.1\.0 is tagged but not published/);
+      assert.match(error.stderr, /run the release again/);
+      assert.match(error.stderr, /scripts\/release\/abandoned\.txt/);
+      return true;
+    });
+  });
+
+  it("resumes the newest tag when the one before it is abandoned", async () => {
+    const repo = repository().tag("v0.0.0").commit("feat: a").tag("v0.1.0").commit("feat: b").tag("v0.2.0");
+    abandon(repo, "0.1.0").commit("chore: abandon 0.1.0").push();
+    const release = await next(repo, await registry());
+    assert.equal(release.version, "0.2.0");
+    assert.equal(release.resume, true);
+    assert.equal(release.previous, null);
+  });
+
+  for (const [name, content, problem] of [
+    ["a line that is not a version", "v0.1.0\n", /abandoned\.txt.*line 1/],
+    ["a blank line", "0.1.0\n\n", /abandoned\.txt.*line 2/],
+    ["a version with metadata", "0.1.0+build\n", /abandoned\.txt.*line 1/],
+    ["a version with no tag", "0.7.0\n", /abandoned\.txt.*0\.7\.0.*no tag/],
+  ]) {
+    it(`fails on ${name} in abandoned.txt`, async () => {
+      const repo = repository().tag("v0.0.0");
+      repo.write("scripts/release/abandoned.txt", content).commit("feat: a").push();
+      await assert.rejects(next(repo, await registry()), (error) => problem.test(error.stderr));
+    });
+  }
+
+  it("fails when the registry cannot be read", async () => {
+    const repo = repository().tag("v0.0.0").commit("feat: a").tag("v0.1.0").push();
+    const fake = await registry();
+    await assert.rejects(runScript("next.mjs", [], { cwd: repo.cwd, env: { ...env, PAVIA_CRATES_INDEX: "http://127.0.0.1:9", PAVIA_NPM_REGISTRY: fake.url } }));
+  });
+
+  it("creates no tag and pushes nothing", async () => {
+    const repo = repository().tag("v0.0.0").commit("feat: a").push();
+    const before = repo.git("ls-remote", "--tags", repo.origin);
+    await next(repo, await registry());
+    assert.equal(repo.git("tag", "--list"), "v0.0.0\n");
+    assert.equal(repo.git("ls-remote", "--tags", repo.origin), before);
+  });
+
+  it("signs every commit and tag the tests make", () => {
+    const repo = repository().tag("v0.0.0").commit("feat: a");
+    const unsigned = repo
+      .git("rev-list", "--all")
+      .trim()
+      .split("\n")
+      .filter((sha) => !repo.git("cat-file", "commit", sha).includes("-----BEGIN SSH SIGNATURE-----"));
+    assert.deepEqual(unsigned, []);
+    assert.match(repo.git("cat-file", "tag", "v0.0.0"), /-----BEGIN SSH SIGNATURE-----/);
+  });
+});

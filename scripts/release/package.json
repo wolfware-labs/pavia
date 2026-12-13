@@ -1,0 +1,14 @@
+{
+  "name": "pavia-release-scripts",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.24.0",
+  "engines": {
+    "node": ">=24",
+    "pnpm": ">=12"
+  },
+  "devDependencies": {
+    "conventional-changelog-conventionalcommits": "9.3.1",
+    "semantic-release": "25.0.9"
+  }
+}
