@@ -51,5 +51,6 @@ test("keeps the newest 200 lines of a long conversation", async ({ page }) => {
   }
   await expect(conversation.filter({ hasText: /^Server: line 100 / })).toHaveCount(1);
   await expect(conversation).toHaveCount(200);
+  await expect(frames(chat)).toHaveCount(200);
   await expect(conversation.filter({ hasText: /^You: line 0$/ })).toHaveCount(0);
 });
