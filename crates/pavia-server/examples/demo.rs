@@ -46,15 +46,6 @@ use pavia_server::websocket::{Config, Endpoint, Transport};
 use tokio::net::TcpListener;
 
 const MAX_NAME_CHARS: u32 = 40;
-const MAX_LINE_CHARS: usize = 500;
-const MAX_VISITORS: usize = 64;
-const CONFIRM_DEADLINE: Duration = Duration::from_secs(30);
-const NOTIFY_WAIT: Duration = Duration::from_millis(500);
-const TICK: Duration = Duration::from_millis(300);
-const MAX_READINGS: u32 = 1000;
-const WAVE_PERIOD: u32 = 40;
-const WAVE_FLOOR: u32 = 10;
-const WAVE_STEP: u32 = 4;
 
 #[derive(Debug, Contract)]
 enum NameError {
@@ -73,18 +64,24 @@ fn check_name(name: &str) -> Result<&str, NameError> {
   Ok(name)
 }
 
-fn refusal(error: NameError) -> HandlerError {
-  let (message, detail) = match error {
-    NameError::Empty => ("the name is empty".to_owned(), Value::Text("Empty".to_owned())),
-    NameError::TooLong { max } => (
-      format!("the name is longer than {max} characters"),
-      Value::Map(vec![(
-        Value::Text("TooLong".to_owned()),
-        Value::Map(vec![(Value::Text("max".to_owned()), Value::Unsigned(max.into()))]),
+impl From<NameError> for Value {
+  fn from(error: NameError) -> Self {
+    match error {
+      NameError::Empty => Self::Text("Empty".to_owned()),
+      NameError::TooLong { max } => Self::Map(vec![(
+        Self::Text("TooLong".to_owned()),
+        Self::Map(vec![(Self::Text("max".to_owned()), Self::Unsigned(max.into()))]),
       )]),
-    ),
+    }
+  }
+}
+
+fn refusal(error: NameError) -> HandlerError {
+  let message = match error {
+    NameError::Empty => "the name is empty".to_owned(),
+    NameError::TooLong { max } => format!("the name is longer than {max} characters"),
   };
-  invalid_argument(message).with_detail(detail).into()
+  invalid_argument(message).with_detail(error.into()).into()
 }
 
 fn invalid_argument(message: String) -> StatusError {
@@ -99,6 +96,48 @@ async fn hello(arguments: Vec<Value>) -> Result<Value, HandlerError> {
   let name = check_name(name).map_err(refusal)?;
   Ok(Value::Text(format!("Hello, {name}!")))
 }
+
+const TICK: Duration = Duration::from_millis(300);
+const MAX_READINGS: u32 = 1000;
+const WAVE_PERIOD: u32 = 40;
+const WAVE_FLOOR: u32 = 10;
+const WAVE_STEP: u32 = 4;
+
+#[derive(Debug, Contract)]
+struct Reading {
+  tick: u32,
+  value: u32,
+}
+
+impl From<Reading> for Value {
+  fn from(reading: Reading) -> Self {
+    Self::Map(vec![
+      (Self::Text("tick".to_owned()), Self::Unsigned(reading.tick.into())),
+      (Self::Text("value".to_owned()), Self::Unsigned(reading.value.into())),
+    ])
+  }
+}
+
+fn reading(tick: u32) -> Value {
+  let phase = tick % WAVE_PERIOD;
+  let height = phase.min(WAVE_PERIOD - phase);
+  Reading {
+    tick,
+    value: WAVE_FLOOR + height * WAVE_STEP,
+  }
+  .into()
+}
+
+async fn readings(_: HandlerContext, mut yields: Yields, _: Vec<Value>) -> Result<(), HandlerError> {
+  let mut ticker = tokio::time::interval(TICK);
+  for tick in 0..MAX_READINGS {
+    ticker.tick().await;
+    yields.send(reading(tick)).await?;
+  }
+  Ok(())
+}
+
+const MAX_LINE_CHARS: usize = 500;
 
 fn check_line(line: &str) -> Result<(), HandlerError> {
   if line.chars().nth(MAX_LINE_CHARS).is_some() {
@@ -118,11 +157,18 @@ async fn echo(_: HandlerContext, mut yields: Yields, mut accepts: Accepts, _: Ve
   Ok(())
 }
 
+const MAX_VISITORS: usize = 64;
+const CONFIRM_DEADLINE: Duration = Duration::from_secs(30);
+const NOTIFY_WAIT: Duration = Duration::from_millis(500);
+
 struct Roster<T> {
   next: u64,
   visitors: VecDeque<(u64, T)>,
 }
 
+/// The sessions that joined, oldest first, each under the number it was given. It keeps at most
+/// `MAX_VISITORS` and forgets the oldest. It is generic so that the tests can hold plain names: a
+/// `HandlerContext` cannot be built outside `pavia-server`.
 struct Visitors<T>(Mutex<Roster<T>>);
 
 impl<T: Clone> Visitors<T> {
@@ -206,40 +252,6 @@ async fn join(
   Ok(Value::Unsigned(told))
 }
 
-#[derive(Debug, Contract)]
-struct Reading {
-  tick: u32,
-  value: u32,
-}
-
-impl From<Reading> for Value {
-  fn from(reading: Reading) -> Self {
-    Self::Map(vec![
-      (Self::Text("tick".to_owned()), Self::Unsigned(reading.tick.into())),
-      (Self::Text("value".to_owned()), Self::Unsigned(reading.value.into())),
-    ])
-  }
-}
-
-fn reading(tick: u32) -> Value {
-  let phase = tick % WAVE_PERIOD;
-  let height = phase.min(WAVE_PERIOD - phase);
-  Reading {
-    tick,
-    value: WAVE_FLOOR + height * WAVE_STEP,
-  }
-  .into()
-}
-
-async fn readings(_: HandlerContext, mut yields: Yields, _: Vec<Value>) -> Result<(), HandlerError> {
-  let mut ticker = tokio::time::interval(TICK);
-  for tick in 0..MAX_READINGS {
-    ticker.tick().await;
-    yields.send(reading(tick)).await?;
-  }
-  Ok(())
-}
-
 fn methods() -> anyhow::Result<MethodRegistry<Handler>> {
   let visitors = Arc::new(Visitors::new());
   let mut methods = MethodRegistry::new();
@@ -305,13 +317,12 @@ mod tests {
   use std::{env, fs};
 
   use pavia_proto::data::Value;
-  use pavia_proto::error::ErrorStatus;
-  use pavia_proto::registry::StatusCode;
   use pavia_server::manifest;
   use pavia_server::methods::{HandlerError, StatusError};
 
   use super::{
-    MAX_READINGS, MAX_VISITORS, NameError, Visitors, check_line, check_name, hello, methods, question, reading, refusal,
+    MAX_READINGS, MAX_VISITORS, NameError, Visitors, check_line, check_name, hello, invalid_argument, methods, question,
+    reading, refusal,
   };
 
   #[test]
@@ -353,20 +364,26 @@ mod tests {
     error
   }
 
-  fn invalid_argument(message: &str) -> StatusError {
-    let invalid = ErrorStatus::try_from(StatusCode::InvalidArgument).unwrap();
-    StatusError::new(invalid, message)
-  }
-
   fn text(value: &str) -> Value {
     Value::Text(value.to_owned())
+  }
+
+  #[test]
+  fn writes_a_unit_variant_as_its_name() {
+    assert_eq!(Value::from(NameError::Empty), text("Empty"));
+  }
+
+  #[test]
+  fn writes_a_struct_variant_as_a_single_entry_map() {
+    let expected = Value::Map(vec![(text("TooLong"), Value::Map(vec![(text("max"), Value::Unsigned(40))]))]);
+    assert_eq!(Value::from(NameError::TooLong { max: 40 }), expected);
   }
 
   #[test]
   fn refuses_an_empty_name_with_its_variant_as_the_detail() {
     assert_eq!(
       status(refusal(NameError::Empty)),
-      invalid_argument("the name is empty").with_detail(text("Empty"))
+      invalid_argument("the name is empty".to_owned()).with_detail(text("Empty"))
     );
   }
 
@@ -375,7 +392,7 @@ mod tests {
     let detail = Value::Map(vec![(text("TooLong"), Value::Map(vec![(text("max"), Value::Unsigned(40))]))]);
     assert_eq!(
       status(refusal(NameError::TooLong { max: 40 })),
-      invalid_argument("the name is longer than 40 characters").with_detail(detail)
+      invalid_argument("the name is longer than 40 characters".to_owned()).with_detail(detail)
     );
   }
 
@@ -451,7 +468,7 @@ mod tests {
       let error = status(check_line(&character.repeat(501)).unwrap_err());
       assert_eq!(
         error,
-        invalid_argument("the line is longer than 500 characters"),
+        invalid_argument("the line is longer than 500 characters".to_owned()),
         "{character}"
       );
     }
