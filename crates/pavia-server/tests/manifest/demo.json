@@ -6,6 +6,20 @@
   "services": [
     {
       "client_methods": [],
+      "name": "dashboard",
+      "server_methods": [
+        {
+          "kind": "call",
+          "name": "readings",
+          "shape": "server_stream",
+          "yields": {
+            "ref": "Reading"
+          }
+        }
+      ]
+    },
+    {
+      "client_methods": [],
       "name": "greeting",
       "server_methods": [
         {
@@ -45,6 +59,20 @@
                 ]
               }
             }
+          }
+        ]
+      }
+    },
+    "Reading": {
+      "struct": {
+        "fields": [
+          {
+            "name": "tick",
+            "type": "u32"
+          },
+          {
+            "name": "value",
+            "type": "u32"
           }
         ]
       }

@@ -5,6 +5,10 @@
 //! than 40 characters with INVALID_ARGUMENT, and carries the reason as the typed detail `NameError` (§8.4, §12.3),
 //! which the generated client turns into an error a page can read.
 //!
+//! `dashboard/readings() -> stream Reading` is a server stream: it yields one `Reading { tick, value }` every
+//! 300 ms, `value` a triangle wave between 10 and 90 that repeats every 40 ticks, and ends by itself after 1000
+//! readings (5 minutes). The client's CANCEL stops it, and the server answers the call ERROR CANCELLED (§8.5).
+//!
 //! It listens on `PAVIA_ADDR` (default `127.0.0.1:0`) and prints `listening ws://<addr>/rt` once it accepts
 //! connections.
 //!
@@ -13,20 +17,27 @@
 //! ```
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use pavia_contract::Contract;
 use pavia_proto::data::Value;
 use pavia_proto::error::ErrorStatus;
 use pavia_proto::registry::StatusCode;
 use pavia_proto::session::Config as SessionConfig;
+use pavia_proto::stream::Shape;
 use pavia_server::auth::{AllowAll, Permissive};
-use pavia_server::methods::{Handler, HandlerError, MethodEntry, MethodRegistry, StatusError};
+use pavia_server::methods::{Handler, HandlerContext, HandlerError, MethodEntry, MethodRegistry, StatusError, Yields};
 use pavia_server::session;
 use pavia_server::sessions::Registry;
 use pavia_server::websocket::{Config, Endpoint, Transport};
 use tokio::net::TcpListener;
 
 const MAX_NAME_CHARS: u32 = 40;
+const TICK: Duration = Duration::from_millis(300);
+const MAX_READINGS: u32 = 1000;
+const WAVE_PERIOD: u32 = 40;
+const WAVE_FLOOR: u32 = 10;
+const WAVE_STEP: u32 = 4;
 
 #[derive(Debug, Contract)]
 enum NameError {
@@ -68,6 +79,40 @@ async fn hello(arguments: Vec<Value>) -> Result<Value, HandlerError> {
   Ok(Value::Text(format!("Hello, {name}!")))
 }
 
+#[derive(Debug, Contract)]
+struct Reading {
+  tick: u32,
+  value: u32,
+}
+
+impl From<Reading> for Value {
+  fn from(reading: Reading) -> Self {
+    Self::Map(vec![
+      (Self::Text("tick".to_owned()), Self::Unsigned(reading.tick.into())),
+      (Self::Text("value".to_owned()), Self::Unsigned(reading.value.into())),
+    ])
+  }
+}
+
+fn reading(tick: u32) -> Value {
+  let phase = tick % WAVE_PERIOD;
+  let height = phase.min(WAVE_PERIOD - phase);
+  Reading {
+    tick,
+    value: WAVE_FLOOR + height * WAVE_STEP,
+  }
+  .into()
+}
+
+async fn readings(_: HandlerContext, mut yields: Yields, _: Vec<Value>) -> Result<(), HandlerError> {
+  let mut ticker = tokio::time::interval(TICK);
+  for tick in 0..MAX_READINGS {
+    ticker.tick().await;
+    yields.send(reading(tick)).await?;
+  }
+  Ok(())
+}
+
 fn methods() -> anyhow::Result<MethodRegistry<Handler>> {
   let mut methods = MethodRegistry::new();
   methods.register_server_method(
@@ -76,6 +121,12 @@ fn methods() -> anyhow::Result<MethodRegistry<Handler>> {
       .param::<String>("name")
       .returns::<String>()
       .error::<NameError>(),
+  )?;
+  methods.register_server_method(
+    "dashboard/readings",
+    MethodEntry::call(Handler::server_stream(0, readings))
+      .with_shape(Shape::ServerStream)
+      .yields::<Reading>(),
   )?;
   Ok(methods)
 }
@@ -110,7 +161,7 @@ mod tests {
   use pavia_server::manifest;
   use pavia_server::methods::{HandlerError, StatusError};
 
-  use super::{NameError, check_name, hello, methods, refusal};
+  use super::{MAX_READINGS, NameError, check_name, hello, methods, reading, refusal};
 
   #[test]
   fn trims_a_name() {
@@ -191,6 +242,49 @@ mod tests {
   async fn refuses_to_greet_nobody() {
     let error = status(hello(vec![text(" ")]).await.unwrap_err());
     assert_eq!(error, status(refusal(NameError::Empty)));
+  }
+
+  fn expected_reading(tick: u64, value: u64) -> Value {
+    Value::Map(vec![
+      (text("tick"), Value::Unsigned(tick)),
+      (text("value"), Value::Unsigned(value)),
+    ])
+  }
+
+  #[test]
+  fn starts_the_wave_at_its_floor() {
+    assert_eq!(reading(0), expected_reading(0, 10));
+  }
+
+  #[test]
+  fn raises_the_wave_with_each_tick() {
+    assert_eq!(reading(1), expected_reading(1, 14));
+    assert_eq!(reading(20), expected_reading(20, 90));
+  }
+
+  #[test]
+  fn brings_the_wave_back_down_after_its_peak() {
+    assert_eq!(reading(21), expected_reading(21, 86));
+    assert_eq!(reading(40), expected_reading(40, 10));
+  }
+
+  #[test]
+  fn keeps_every_reading_between_ten_and_ninety() {
+    for tick in 0..MAX_READINGS {
+      let Value::Map(fields) = reading(tick) else {
+        panic!("a reading is a map");
+      };
+      let [_, (_, Value::Unsigned(value))] = fields.as_slice() else {
+        panic!("a reading has a tick and a value");
+      };
+      assert!((10..=90).contains(value), "tick {tick}: {value}");
+    }
+  }
+
+  #[test]
+  fn ends_after_a_thousand_readings() {
+    assert_eq!(MAX_READINGS, 1000);
+    assert_eq!(reading(MAX_READINGS - 1), expected_reading(999, 14));
   }
 
   fn committed() -> PathBuf {

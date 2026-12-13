@@ -71,3 +71,9 @@ form {
   gap: 2px;
   height: 6rem;
 }
+
+[data-bars] span {
+  background: royalblue;
+  flex: 1;
+  min-width: 0;
+}
