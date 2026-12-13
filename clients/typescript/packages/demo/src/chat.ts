@@ -1,7 +1,7 @@
 import { StatusError } from "@pavia/client";
 import { ChatClient } from "./contract.js";
-import { showList } from "./frame-log.js";
 import { Lines } from "./lines.js";
+import { showList } from "./list.js";
 import { openPanel, part, showResult } from "./panel.js";
 
 /** The bidirectional stream: each submitted line is pushed into one `chat/echo` call and comes back on it. */

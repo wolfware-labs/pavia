@@ -1,6 +1,6 @@
 import type { CallContext } from "@pavia/client";
 import { registerVisitorsHandlers, VisitorsClient, VisitorsJoinError } from "./contract.js";
-import { showList } from "./frame-log.js";
+import { showList } from "./list.js";
 import { reason } from "./name-error.js";
 import { openPanel, part, showResult } from "./panel.js";
 
