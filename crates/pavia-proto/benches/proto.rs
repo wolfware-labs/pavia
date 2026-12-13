@@ -26,7 +26,7 @@
 //! (`session/client_stream_cut`; §6.4, §8.3), cancelling one behind its ITEMs
 //! (`session/client_stream_cancel`; §6.3, §8.5), sending 8 ITEMs and END on a server-stream call
 //! (`session/server_stream`, §8.3), refusing a CALL beyond `max_calls` (§6.5),
-//! ending on the peer's CLOSE (§7.7, §15.1), session-ID parsing, and validating a session
+//! ending on the peer's CLOSE with zero or 25 open calls (§7.7, §15.1), session-ID parsing, and validating a session
 //! configuration (§16).
 
 use std::hint::black_box;
@@ -1256,6 +1256,45 @@ fn session_close(c: &mut Criterion) {
   });
 }
 
+fn session_close_open_calls(c: &mut Criterion) {
+  let config = ValidConfig::default();
+  let hello = Bytes::from(pavia_vectors::hex(HELLO_STREAMS));
+  let now = Instant::now();
+  let close = close_message(&config, &hello, now);
+  let mut call = pavia_vectors::hex(CLIENT_STREAM_SHAPED_CALL);
+  let mut item = pavia_vectors::hex(ITEM);
+  let mut frames = Vec::new();
+  for stream in (2..=50).step_by(2) {
+    call[0] = stream;
+    item[0] = stream;
+    frames.extend_from_slice(&call);
+    frames.extend_from_slice(&item);
+  }
+  let frames = Bytes::from(frames);
+  let setup = || {
+    let mut session = established(&config, &hello, now);
+    session.handle_input(Input::Message(frames.clone()), now);
+    drain(&mut session);
+    session
+  };
+  let mut session = setup();
+  assert_eq!(session.open_calls(), 25);
+  session.handle_input(Input::Message(close.clone()), now);
+  assert!(session.is_ended());
+  assert_eq!(session.open_calls(), 0);
+  c.bench_function("session/close_open_calls", |b| {
+    b.iter_batched(
+      setup,
+      |mut session| {
+        session.handle_input(Input::Message(black_box(close.clone())), now);
+        drain(&mut session);
+        session
+      },
+      BatchSize::LargeInput,
+    );
+  });
+}
+
 fn session_ids(c: &mut Criterion) {
   let id = SessionId::from_random([0x5a; 16]).to_string();
   c.bench_function("session_id/parse", |b| {
@@ -1305,6 +1344,7 @@ criterion_group!(
   session_client_stream_cancel,
   session_call_refused,
   session_close,
+  session_close_open_calls,
   session_ids,
   config_validate
 );

@@ -49,6 +49,8 @@ pub const SUBPROTOCOL: &str = "pavia.1";
 const WEBSOCKET_VERSION: &str = "13";
 const CLOSE_CODE_OFFSET: u16 = 4000;
 const MAX_CLOSE_REASON: usize = 123;
+/// Total time for a closing session's final messages and WebSocket close.
+pub(crate) const CLOSE_FLUSH: Duration = Duration::from_secs(1);
 const LINGER: Duration = Duration::from_secs(1);
 
 /// Where the endpoint listens.
@@ -407,16 +409,19 @@ impl Transport {
     Ok(self.socket.close(Some(frame)).await?)
   }
 
-  /// Ends the connection: shuts down the write side, so the peer reads everything sent and then
-  /// end of stream, and reads and drops what the peer still sends until it closes, for at most one
-  /// second. Dropping a TCP connection with unread bytes makes the operating system reset it,
+  /// Shuts down the write side so the peer reads everything sent and then end of stream, then
+  /// reads and drops what the peer still sends until it closes. Shutdown and draining together
+  /// have at most one second. Dropping a TCP connection with unread bytes makes the operating system reset it,
   /// and the peer can lose a close frame it has not read yet, as after a message refused for
   /// its size.
   pub async fn linger(mut self) {
     let io = self.socket.get_mut();
-    let _ = io.shutdown().await;
-    let mut discarded = [0; 4096];
-    let _ = tokio::time::timeout(LINGER, async { while matches!(io.read(&mut discarded).await, Ok(1..)) {} }).await;
+    let _ = tokio::time::timeout(LINGER, async {
+      let _ = io.shutdown().await;
+      let mut discarded = [0; 4096];
+      while matches!(io.read(&mut discarded).await, Ok(1..)) {}
+    })
+    .await;
   }
 }
 

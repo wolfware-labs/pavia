@@ -881,19 +881,22 @@ type Boxed = Pin<Box<dyn Future<Output = ()> + Send>>;
 
 fn recording(
   registry: &Registry,
+  methods: MethodRegistry<Handler>,
   config: SessionConfig,
 ) -> (
   Endpoint<impl Fn(Transport) -> Boxed + Clone + Send + Sync + 'static>,
   mpsc::UnboundedReceiver<Ending>,
 ) {
   let (ended, endings) = mpsc::unbounded_channel();
+  let methods = Arc::new(methods);
   let registry = registry.clone();
   let config = config.validate().unwrap();
   let endpoint = Endpoint::new(Config::new("/rt", &config), move |transport: Transport| -> Boxed {
     let registry = registry.clone();
     let ended = ended.clone();
+    let methods = Arc::clone(&methods);
     Box::pin(async move {
-      let _ = ended.send(run(transport, &registry, &MethodRegistry::new(), &Permissive, &Arc::new(AllowAll)).await);
+      let _ = ended.send(run(transport, &registry, &methods, &Permissive, &Arc::new(AllowAll)).await);
     })
   });
   (endpoint, endings)
@@ -937,7 +940,7 @@ fn closed_with(endings: &[Ending], code: CloseCode, by: Side) -> usize {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn leaves_the_registry_empty_after_ten_thousand_sessions() {
   let registry = Registry::new();
-  let (endpoint, mut endings) = recording(&registry, SessionConfig::default());
+  let (endpoint, mut endings) = recording(&registry, MethodRegistry::new(), SessionConfig::default());
   let mut clients = tokio::task::JoinSet::new();
   for client in 0..50 {
     let endpoint = endpoint.clone();
@@ -970,7 +973,7 @@ async fn removes_a_session_once_when_its_close_meets_the_idle_timeout() {
   let mut config = SessionConfig::default();
   config.heartbeat = Duration::from_millis(5);
   config.idle_timeout = Duration::from_millis(20);
-  let (endpoint, mut endings) = recording(&registry, config);
+  let (endpoint, mut endings) = recording(&registry, MethodRegistry::new(), config);
   for cycle in 0..200 {
     let (mut socket, _) = welcomed_over_duplex(&endpoint).await;
     tokio::time::sleep(Duration::from_micros(cycle * 200)).await;
@@ -1081,7 +1084,7 @@ async fn never_registers_a_session_whose_welcome_cannot_be_written() {
 #[tokio::test]
 async fn refuses_commands_while_the_closing_frame_is_written() {
   let registry = Registry::new();
-  let (endpoint, mut endings) = recording(&registry, SessionConfig::default());
+  let (endpoint, mut endings) = recording(&registry, MethodRegistry::new(), SessionConfig::default());
   let armed: Arc<Mutex<Option<SessionId>>> = Arc::default();
   let refused = Arc::new(Mutex::new(None));
   let (probed, probe_armed, probe_refused) = (registry.clone(), Arc::clone(&armed), Arc::clone(&refused));
@@ -1117,7 +1120,7 @@ async fn refuses_commands_while_the_closing_frame_is_written() {
 #[tokio::test]
 async fn refuses_commands_once_a_failed_write_ends_the_session() {
   let registry = Registry::new();
-  let (endpoint, mut endings) = recording(&registry, SessionConfig::default());
+  let (endpoint, mut endings) = recording(&registry, MethodRegistry::new(), SessionConfig::default());
   let armed: Arc<Mutex<Option<(SessionId, bool)>>> = Arc::default();
   let refused = Arc::new(Mutex::new(None));
   let (probed, probe_armed, probe_refused) = (registry.clone(), Arc::clone(&armed), Arc::clone(&refused));
@@ -1180,7 +1183,11 @@ fn method_frame(stream: u8, frame_type: u8, header: &[u8], data: &[u8]) -> Vec<u
   payload.extend(header);
   payload.extend(data);
   let length = u32::try_from(payload.len()).unwrap();
-  let mut frame = vec![stream, frame_type, 0x00];
+  let mut frame = Vec::new();
+  if stream >= 64 {
+    frame.push(0x40);
+  }
+  frame.extend([stream, frame_type, 0x00]);
   match u8::try_from(length) {
     Ok(short) => frame.extend([0x40, short]),
     Err(_) => frame.extend((0x8000_0000 | length).to_be_bytes()),
@@ -1196,7 +1203,7 @@ struct Answer {
   data: Vec<u8>,
 }
 
-async fn next_answer(socket: &mut Socket) -> Answer {
+async fn next_answer<S: AsyncRead + AsyncWrite + Unpin>(socket: &mut WebSocketStream<S>) -> Answer {
   let Message::Binary(message) = tokio::time::timeout(EXPECT_WITHIN, socket.next())
     .await
     .expect("an answer")
@@ -2229,6 +2236,7 @@ fn bare_calls(methods: &MethodRegistry<Handler>) -> Calls<'_, AllowAll> {
   let (pulls, pull_inbox) = mpsc::channel(1);
   Calls {
     methods,
+    codec: Codec::Cbor,
     authorizer: Arc::new(AllowAll),
     principal: Arc::new(Principal::anonymous()),
     disclosure: Disclosure {
@@ -2256,10 +2264,10 @@ fn hands_its_sender_only_to_a_server_stream_call_and_listens_while_one_holds_it(
   let methods = MethodRegistry::new();
   let calls = bare_calls(&methods);
   assert!(!calls.yielding());
-  let unary = calls.yields(2, &Handler::new(0, |_| async { Arg::Null }), Codec::Cbor);
+  let unary = calls.yields(2, &Handler::new(0, |_| async { Arg::Null }));
   assert!(!calls.yielding());
   let stream = Handler::server_stream(0, |_, _, _| async { Ok(()) });
-  let streaming = calls.yields(4, &stream, Codec::Cbor);
+  let streaming = calls.yields(4, &stream);
   assert!(calls.yielding());
   drop(streaming);
   assert!(!calls.yielding());
@@ -2271,10 +2279,10 @@ fn listens_for_pulls_while_an_accepts_holds_the_sender_or_a_pull_is_queued() {
   let methods = MethodRegistry::new();
   let mut calls = bare_calls(&methods);
   assert!(!calls.accepting());
-  let unary = calls.accepts(2, &Handler::new(0, |_| async { Arg::Null }), Codec::Cbor);
+  let unary = calls.accepts(2, &Handler::new(0, |_| async { Arg::Null }));
   assert!(!calls.accepting());
   let upload = Handler::client_stream(0, |_, _, _| async { Ok(Arg::Null) });
-  let (mut accepts, _) = calls.accepts(4, &upload, Codec::Cbor);
+  let (mut accepts, _) = calls.accepts(4, &upload);
   assert!(calls.accepting());
   assert!(accepts.next().now_or_never().is_none());
   drop(accepts);
@@ -2289,7 +2297,7 @@ async fn keeps_listening_until_the_items_of_a_dropped_sink_are_drained() {
   let methods = MethodRegistry::new();
   let mut calls = bare_calls(&methods);
   let stream = Handler::server_stream(0, |_, _, _| async { Ok(()) });
-  let mut sink = calls.yields(2, &stream, Codec::Cbor);
+  let mut sink = calls.yields(2, &stream);
   assert!(sink.send(Arg::Null).now_or_never().is_none());
   drop(sink);
   assert!(calls.yielding());
@@ -2316,7 +2324,7 @@ async fn cancelled_after_it_finished(outcome: Result<Finished, Failed>) -> Comma
   eventually(|| task.is_finished(), "the handler to finish").await;
   calls.cancel(2);
   let joined = calls.running.join_next_with_id().await.unwrap();
-  let Input::Command(command) = calls.answered(joined, &mut unestablished(), Codec::Cbor) else {
+  let Input::Command(command) = calls.answered(joined, &mut unestablished()) else {
     panic!("expected a command");
   };
   assert!(calls.streams.is_empty() && calls.tasks.is_empty());
@@ -2375,7 +2383,7 @@ async fn stopped_after_it_finished(outcome: Result<Finished, Failed>, stops: &[S
     }
   }
   let joined = calls.running.join_next_with_id().await.unwrap();
-  let Input::Command(command) = calls.answered(joined, &mut unestablished(), Codec::Cbor) else {
+  let Input::Command(command) = calls.answered(joined, &mut unestablished()) else {
     panic!("expected a command");
   };
   command
@@ -2452,7 +2460,7 @@ where
     }
   }
   let joined = calls.running.join_next_with_id().await.unwrap();
-  let Input::Command(command) = calls.answered(joined, &mut unestablished(), Codec::Cbor) else {
+  let Input::Command(command) = calls.answered(joined, &mut unestablished()) else {
     panic!("expected a command");
   };
   Settled {
@@ -2580,9 +2588,9 @@ async fn drains_a_bidi_call_at_its_end_before_answering() {
     "chat/echo",
     vec![method_frame(2, 0x11, &[], &[0x01]), method_frame(2, 0x11, &[], &[0x02])],
   );
-  running_feed(&mut calls, 2, Ok(Finished::End));
+  running_feed(&mut calls, 2, async { Ok(Finished::End) });
   let joined = calls.running.join_next_with_id().await.unwrap();
-  let answer = calls.answered(joined, &mut session, Codec::Cbor);
+  let answer = calls.answered(joined, &mut session);
   assert!(matches!(answer, Input::Command(Command::End { stream: 2 })));
   let credit = vec![2, 0x16, 0, 5, 4, 0xa1, 0x18, 0x19, 2];
   let mut sent = Vec::new();
@@ -3063,7 +3071,7 @@ fn call_in_background(
   tokio::spawn(async move { registry.call(&id, &confirm(), Vec::new(), options).await })
 }
 
-async fn next_server_call(socket: &mut Socket, stream: u64) -> Answer {
+async fn next_server_call<S: AsyncRead + AsyncWrite + Unpin>(socket: &mut WebSocketStream<S>, stream: u64) -> Answer {
   let call = next_answer(socket).await;
   assert_eq!((call.stream, call.frame_type), (stream, 0x10));
   assert_eq!(call.header[&2], Value::Text("ui/confirm".to_owned()));
@@ -3444,13 +3452,13 @@ fn passes_a_checked_notification_on_and_checks_a_raw_one() {
     method: "ui/progress".to_owned(),
     data: Bytes::from_static(&[0xff]),
   };
-  assert_eq!(calls.admitted(checked, Codec::Cbor), Some(undecodable()));
-  assert_eq!(calls.admitted(Queued::Raw(undecodable()), Codec::Cbor), None);
+  assert_eq!(calls.admitted(checked), Some(undecodable()));
+  assert_eq!(calls.admitted(Queued::Raw(undecodable())), None);
   let close = Command::Close {
     code: CloseCode::Normal,
     msg: None,
   };
-  assert_eq!(calls.admitted(Queued::Raw(close.clone()), Codec::Cbor), Some(close));
+  assert_eq!(calls.admitted(Queued::Raw(close.clone())), Some(close));
 }
 
 #[tokio::test]
@@ -3518,14 +3526,23 @@ async fn passes_a_notify_command_of_many_small_values_that_the_local_budget_woul
   assert_eq!(notified.data, data);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn delivers_an_answer_that_arrives_with_the_end_of_the_session() {
-  let registry = Registry::new();
-  let (mut socket, id) = calling(&registry, hello_for_server_calls(4)).await;
-  let call = call_in_background(&registry, &id, CallOptions::default());
-  next_server_call(&mut socket, 1).await;
-  send(&mut socket, [method_frame(1, 0x13, &[], &[0xf5]), close_frame(0)].concat()).await;
-  assert_eq!(call.await.unwrap(), Ok(Arg::Bool(true)));
+  for (codec, name, result) in [(Codec::Cbor, b"cbor", &[0xf5][..]), (Codec::Json, b"json", &b"true"[..])] {
+    let registry = Registry::new();
+    let mut config = SessionConfig::default();
+    config.codecs = vec![codec];
+    let (endpoint, _) = recording(&registry, declared(), config);
+    let gate = Arc::new(Mutex::new(Gate::Open));
+    let mut socket = gated_socket(endpoint, &gate).await;
+    send(&mut socket, hello_for_server_calls_in(name, 4)).await;
+    let id = welcome_id(&next_welcome(&mut socket).await);
+    let call = call_in_background(&registry, &id, CallOptions::default());
+    let sent = next_answer(&mut socket).await;
+    assert_eq!((sent.stream, sent.frame_type), (1, 0x10));
+    send(&mut socket, [method_frame(1, 0x13, &[], result), close_frame(0)].concat()).await;
+    assert_eq!(call.await.unwrap(), Ok(Arg::Bool(true)), "{codec:?}");
+  }
 }
 
 #[tokio::test]
@@ -3625,10 +3642,13 @@ async fn forgets_a_server_call_once_it_is_answered_or_abandoned() {
   assert_eq!(outgoing.abandon(8), None);
 }
 
+type WritePredicate = dyn Fn(&[u8]) -> bool + Send;
+
 #[derive(Default)]
 enum Gate {
   #[default]
   Open,
+  StallWhen(Box<WritePredicate>),
   Stalled(Option<Waker>),
   Broken,
 }
@@ -3646,13 +3666,17 @@ impl AsyncRead for GatedWrites {
 
 impl AsyncWrite for GatedWrites {
   fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
-    match &mut *self.gate.lock().unwrap() {
-      Gate::Open => {}
-      Gate::Stalled(waker) => {
-        *waker = Some(cx.waker().clone());
-        return Poll::Pending;
+    {
+      let mut gate = self.gate.lock().unwrap();
+      match &*gate {
+        Gate::Open => {}
+        Gate::StallWhen(stall) if !stall(buf) => {}
+        Gate::StallWhen(_) | Gate::Stalled(_) => {
+          *gate = Gate::Stalled(Some(cx.waker().clone()));
+          return Poll::Pending;
+        }
+        Gate::Broken => return Poll::Ready(Err(io::Error::from(io::ErrorKind::BrokenPipe))),
       }
-      Gate::Broken => return Poll::Ready(Err(io::Error::from(io::ErrorKind::BrokenPipe))),
     }
     Pin::new(&mut self.inner).poll_write(cx, buf)
   }
@@ -3666,18 +3690,355 @@ impl AsyncWrite for GatedWrites {
   }
 }
 
-#[tokio::test]
-async fn refuses_calls_still_queued_when_the_session_ends() {
-  let registry = Registry::new();
-  let (endpoint, mut endings) = recording(&registry, SessionConfig::default());
-  let gate = Arc::new(Mutex::new(Gate::Open));
+async fn gated_socket<H, F>(endpoint: Endpoint<H>, gate: &Arc<Mutex<Gate>>) -> WebSocketStream<DuplexStream>
+where
+  H: Fn(Transport) -> F + Clone + Send + Sync + 'static,
+  F: Future<Output = ()> + Send + 'static,
+{
   let (client, server) = tokio::io::duplex(4096);
   let server = GatedWrites {
     inner: server,
-    gate: Arc::clone(&gate),
+    gate: Arc::clone(gate),
   };
   tokio::spawn(async move { endpoint.serve_connection(server, None).await });
-  let mut socket = open(client).await;
+  open(client).await
+}
+
+struct LiveHandler(Arc<AtomicUsize>);
+
+impl LiveHandler {
+  fn start(count: &Arc<AtomicUsize>) -> Self {
+    count.fetch_add(1, Ordering::SeqCst);
+    Self(Arc::clone(count))
+  }
+}
+
+impl Drop for LiveHandler {
+  fn drop(&mut self) {
+    self.0.fetch_sub(1, Ordering::SeqCst);
+  }
+}
+
+fn pending_methods(live: &Arc<AtomicUsize>) -> MethodRegistry<Handler> {
+  let (feed, upload, echo, notice) = (Arc::clone(live), Arc::clone(live), Arc::clone(live), Arc::clone(live));
+  let mut methods = declared();
+  let feed = Handler::server_stream(0, move |_, _, _| {
+    let guard = LiveHandler::start(&feed);
+    async move {
+      let _guard = guard;
+      std::future::pending().await
+    }
+  });
+  let upload = Handler::client_stream(0, move |_, mut accepts, _| {
+    let guard = LiveHandler::start(&upload);
+    async move {
+      let _guard = guard;
+      Ok(accepts.next().await?.unwrap_or(Arg::Null))
+    }
+  });
+  let echo = Handler::bidi(0, move |_, _, mut accepts, _| {
+    let guard = LiveHandler::start(&echo);
+    async move {
+      let _guard = guard;
+      accepts.next().await?;
+      Ok(())
+    }
+  });
+  let notice = Handler::new(0, move |_| {
+    let guard = LiveHandler::start(&notice);
+    async move {
+      let _guard = guard;
+      std::future::pending::<Arg>().await
+    }
+  });
+  for (name, entry) in [
+    ("test/feed", MethodEntry::call(feed).with_shape(Shape::ServerStream)),
+    ("test/upload", MethodEntry::call(upload).with_shape(Shape::ClientStream)),
+    ("test/echo", MethodEntry::call(echo).with_shape(Shape::Bidirectional)),
+    ("test/notice", MethodEntry::notify(notice)),
+  ] {
+    methods.register_server_method(name, entry).unwrap();
+  }
+  methods
+}
+
+async fn check_calls_at_close(config: SessionConfig, code: CloseCode, count: u8) {
+  let registry = Registry::new();
+  let live = Arc::new(AtomicUsize::new(0));
+  let (endpoint, mut endings) = recording(&registry, pending_methods(&live), config);
+  let close = close_frame(u8::try_from(u64::from(code)).unwrap());
+  let gate = Arc::new(Mutex::new(Gate::StallWhen(Box::new(move |bytes| {
+    bytes.windows(close.len()).any(|w| w == close)
+  }))));
+  let mut socket = gated_socket(endpoint, &gate).await;
+  let mut hello = hello_header(4, b"cbor");
+  hello.extend(b"\x12\x82\x67streams\x6cserver-calls");
+  hello.extend([0x15, 0xa1, 0x18, 0x30, 4]);
+  send(&mut socket, raw_frame(0x01, &hello)).await;
+  let id = welcome_id(&next_welcome(&mut socket).await);
+  for i in 0..count {
+    let (method, shape) = [("test/feed", 1), ("test/upload", 2), ("test/echo", 3)][usize::from(i % 3)];
+    send(&mut socket, call_frame_shaped(2 * (i + 1), method, shape, &[0x80])).await;
+  }
+  send(&mut socket, notification_frame("test/notice", &[0x80])).await;
+  eventually(
+    || live.load(Ordering::SeqCst) == usize::from(count) + 1,
+    "every handler starts",
+  )
+  .await;
+  let first = call_in_background(&registry, &id, CallOptions::default());
+  next_server_call(&mut socket, 1).await;
+  let second = call_in_background(&registry, &id, CallOptions::default());
+  next_server_call(&mut socket, 3).await;
+  if code == CloseCode::Normal {
+    registry
+      .get(&id)
+      .unwrap()
+      .send(Command::Close { code, msg: None })
+      .await
+      .unwrap();
+  }
+  eventually(
+    || matches!(*gate.lock().unwrap(), Gate::Stalled(Some(_))),
+    "the CLOSE write stalls",
+  )
+  .await;
+  eventually(
+    || live.load(Ordering::SeqCst) == 0,
+    "the handler futures drop while CLOSE is stalled",
+  )
+  .await;
+  for call in [first, second] {
+    let error = tokio::time::timeout(EXPECT_WITHIN, call).await.unwrap().unwrap().unwrap_err();
+    assert_eq!((error.code(), error.nx()), (StatusCode::Unavailable, false));
+  }
+  assert!(matches!(*gate.lock().unwrap(), Gate::Stalled(Some(_))));
+  assert_eq!(endings.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancels_calls_before_writing_the_close() {
+  check_calls_at_close(SessionConfig::default(), CloseCode::Normal, 3).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancels_calls_before_writing_the_idle_close() {
+  check_calls_at_close(short_idle(), CloseCode::IdleTimeout, 50).await;
+}
+
+async fn stall_normal_close(registry: &Registry, id: &SessionId, gate: &Mutex<Gate>) {
+  *gate.lock().unwrap() = Gate::Stalled(None);
+  registry
+    .get(id)
+    .unwrap()
+    .send(Command::Close {
+      code: CloseCode::Normal,
+      msg: None,
+    })
+    .await
+    .unwrap();
+  eventually(
+    || matches!(*gate.lock().unwrap(), Gate::Stalled(Some(_))),
+    "the CLOSE write stalls",
+  )
+  .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn ends_within_the_close_bound_when_the_peer_never_reads_the_close() {
+  let metrics = tokio::runtime::Handle::current().metrics();
+  let baseline = metrics.num_alive_tasks();
+  let registry = Registry::new();
+  let (endpoint, mut endings) = recording(&registry, MethodRegistry::new(), SessionConfig::default());
+  let gate = Arc::new(Mutex::new(Gate::Open));
+  let mut socket = gated_socket(endpoint, &gate).await;
+  let id = established(&mut socket).await;
+  stall_normal_close(&registry, &id, &gate).await;
+  let ending = tokio::time::timeout(Duration::from_secs(3), endings.recv())
+    .await
+    .expect("the closing writes are bounded");
+  assert!(matches!(
+    ending,
+    Some(Ending::Closed {
+      code: CloseCode::Normal,
+      by: Side::Server,
+      ..
+    })
+  ));
+  eventually(|| metrics.num_alive_tasks() == baseline, "all session tasks exit").await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn shares_the_close_bound_with_the_websocket_close() {
+  let registry = Registry::new();
+  let (endpoint, mut endings) = recording(&registry, MethodRegistry::new(), SessionConfig::default());
+  let gate = Arc::new(Mutex::new(Gate::Open));
+  let mut socket = gated_socket(endpoint, &gate).await;
+  let id = established(&mut socket).await;
+  stall_normal_close(&registry, &id, &gate).await;
+  tokio::time::sleep(Duration::from_millis(600)).await;
+  let stall_handshake = Gate::StallWhen(Box::new(|bytes| has_ws_close(bytes, 4000)));
+  let Gate::Stalled(Some(waker)) = std::mem::replace(&mut *gate.lock().unwrap(), stall_handshake) else {
+    panic!("the CLOSE write was released early");
+  };
+  waker.wake();
+  eventually(
+    || matches!(*gate.lock().unwrap(), Gate::Stalled(Some(_))),
+    "the WebSocket close stalls",
+  )
+  .await;
+  let ending = tokio::time::timeout(Duration::from_millis(450), endings.recv())
+    .await
+    .expect("the handshake gets the remaining time");
+  assert!(matches!(
+    ending,
+    Some(Ending::Closed {
+      code: CloseCode::Normal,
+      ..
+    })
+  ));
+}
+
+async fn only_first_closing_write_is_sent(message: Vec<u8>, first_frame: Vec<u8>) {
+  for late_by in [Duration::ZERO, Duration::from_millis(1)] {
+    let (endpoint, mut endings) = recording(&Registry::new(), MethodRegistry::new(), SessionConfig::default());
+    let gate = Arc::new(Mutex::new(Gate::Open));
+    let mut socket = gated_socket(endpoint, &gate).await;
+    established(&mut socket).await;
+    let stalled = Arc::new(tokio::sync::Notify::new());
+    let first_write = Arc::clone(&stalled);
+    *gate.lock().unwrap() = Gate::StallWhen(Box::new(move |_| {
+      first_write.notify_one();
+      true
+    }));
+    send(&mut socket, message.clone()).await;
+    tokio::time::timeout(EXPECT_WITHIN, stalled.notified())
+      .await
+      .expect("the first closing write stalls");
+    let Gate::Stalled(Some(waker)) = std::mem::replace(&mut *gate.lock().unwrap(), Gate::Open) else {
+      panic!("the first closing write was released early");
+    };
+    waker.wake();
+    tokio::time::advance(crate::websocket::CLOSE_FLUSH + late_by).await;
+    assert!(matches!(
+      endings.recv().await,
+      Some(Ending::Closed {
+        code: CloseCode::ProtocolError,
+        by: Side::Server,
+        ..
+      })
+    ));
+    assert_eq!(socket.next().await.unwrap().unwrap(), Message::binary(first_frame.clone()));
+    let next = socket.next().await;
+    assert!(!matches!(next, Some(Ok(_))), "another write after the deadline: {next:?}");
+  }
+}
+
+#[tokio::test(start_paused = true)]
+async fn skips_the_websocket_close_at_the_close_bound() {
+  only_first_closing_write_is_sent(hello_frame(), close_frame(1)).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn skips_the_next_transmit_at_the_close_bound() {
+  let message = [heartbeat_frame(0x04, &[1]), hello_frame()].concat();
+  only_first_closing_write_is_sent(message, heartbeat_frame(0x05, &[1])).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn starts_no_handler_for_a_call_that_arrives_with_the_close() {
+  let (methods, started, _) = forever();
+  let (endpoint, _) = recording(&Registry::new(), methods, SessionConfig::default());
+  let gate = Arc::new(Mutex::new(Gate::StallWhen(Box::new(|bytes| has_ws_close(bytes, 4000)))));
+  let mut socket = gated_socket(endpoint, &gate).await;
+  established(&mut socket).await;
+  send(&mut socket, [call_frame(2, "chat/forever", &[0x80]), close_frame(0)].concat()).await;
+  eventually(
+    || matches!(*gate.lock().unwrap(), Gate::Stalled(Some(_))),
+    "the WebSocket close stalls",
+  )
+  .await;
+  tokio::task::yield_now().await;
+  assert!(!started.load(Ordering::SeqCst), "a handler started for an ended session");
+}
+
+#[tokio::test(start_paused = true)]
+async fn drops_the_notification_waiting_behind_a_running_handler_at_session_end() {
+  let live = Arc::new(AtomicUsize::new(0));
+  let methods = pending_methods(&live);
+  let mut calls = bare_calls(&methods);
+  let queued_principal = Arc::new(Principal::anonymous());
+  let notice = pavia_proto::frame::Notify {
+    method: "test/notice".to_owned(),
+    meta: None,
+    sequencing: Default::default(),
+    data: Bytes::from_static(&[0x80]),
+  };
+  for principal in [&calls.principal, &queued_principal] {
+    let context = calls.context();
+    calls
+      .lane
+      .receive(&notice, &methods, context, &calls.limits, &calls.authorizer, principal);
+  }
+  eventually(|| live.load(Ordering::SeqCst) == 1, "the first handler starts").await;
+  assert_eq!(
+    Arc::strong_count(&queued_principal),
+    2,
+    "the queued notification owns its principal"
+  );
+  calls.end();
+  assert_eq!(
+    Arc::strong_count(&queued_principal),
+    1,
+    "the queued notification was retained"
+  );
+}
+
+#[tokio::test(start_paused = true)]
+async fn ends_every_call_it_holds() {
+  let methods = declared();
+  let mut calls = bare_calls(&methods);
+  running_feed(&mut calls, 2, hangs());
+  let mut delivery = slot_on(&mut calls, 2);
+  let parked = parked_on(&mut calls, 2);
+  let (reply, item) = oneshot::channel();
+  calls
+    .items
+    .try_send(Yielded {
+      stream: 2,
+      data: Bytes::new(),
+      reply,
+    })
+    .unwrap();
+  calls.pulls.try_send(Pull::Next(2)).unwrap();
+  let (calling, answer) = queued_call(1, None);
+  calls
+    .outgoing
+    .open(&mut established_for_calls(), calling, Codec::Cbor, &methods);
+  assert_eq!(calls.outgoing.sizes(), (1, 1));
+
+  calls.end();
+  assert!(calls.running.is_empty());
+  assert!(calls.streams.is_empty());
+  assert!(calls.tasks.is_empty());
+  assert!(calls.slots.is_empty());
+  assert!(calls.parked.is_empty());
+  assert_eq!(calls.outgoing.sizes(), (0, 0));
+  assert!(calls.running.join_next().await.is_none());
+  assert!(answer.await.is_err());
+  assert!(parked.await.is_err());
+  assert_eq!(delivery.recv().await, None);
+  assert!(calls.pulls.is_closed() && calls.pull_inbox.is_empty());
+  assert!(calls.items.is_closed() && calls.item_inbox.is_empty());
+  assert!(item.await.is_err());
+}
+
+#[tokio::test]
+async fn refuses_calls_still_queued_when_the_session_ends() {
+  let registry = Registry::new();
+  let (endpoint, mut endings) = recording(&registry, MethodRegistry::new(), SessionConfig::default());
+  let gate = Arc::new(Mutex::new(Gate::Open));
+  let mut socket = gated_socket(endpoint, &gate).await;
   send(&mut socket, hello_for_server_calls(4)).await;
   let id = welcome_id(&next_welcome(&mut socket).await);
   *gate.lock().unwrap() = Gate::Stalled(None);
@@ -4104,8 +4465,12 @@ fn parked_on(calls: &mut Calls<'_, AllowAll>, stream: u64) -> oneshot::Receiver<
   answer
 }
 
-fn running_feed(calls: &mut Calls<'_, AllowAll>, stream: u64, outcome: Result<Finished, Failed>) {
-  let task = calls.running.spawn(async move { outcome });
+fn running_feed(
+  calls: &mut Calls<'_, AllowAll>,
+  stream: u64,
+  handler: impl Future<Output = Result<Finished, Failed>> + Send + 'static,
+) {
+  let task = calls.running.spawn(handler);
   let running = RunningCall {
     stream,
     method: MethodName::parse("chat/feed").unwrap(),
@@ -4121,10 +4486,10 @@ fn running_feed(calls: &mut Calls<'_, AllowAll>, stream: u64, outcome: Result<Fi
 async fn forgets_an_item_waiting_for_credit_once_its_handler_has_joined() {
   let methods = MethodRegistry::new();
   let mut calls = bare_calls(&methods);
-  running_feed(&mut calls, 2, Ok(Finished::End));
+  running_feed(&mut calls, 2, async { Ok(Finished::End) });
   let answer = parked_on(&mut calls, 2);
   let joined = calls.running.join_next_with_id().await.unwrap();
-  let _ = calls.answered(joined, &mut unestablished(), Codec::Cbor);
+  let _ = calls.answered(joined, &mut unestablished());
   assert!(!calls.parked.contains_key(&2));
   assert!(answer.await.is_err(), "the parked reply is dropped unanswered");
 }
@@ -4153,7 +4518,7 @@ fn forgets_an_item_waiting_for_credit_once_its_stream_sends_another() {
 async fn forgets_an_item_waiting_for_credit_once_its_call_is_cancelled() {
   let methods = MethodRegistry::new();
   let mut calls = bare_calls(&methods);
-  running_feed(&mut calls, 2, Ok(Finished::End));
+  running_feed(&mut calls, 2, async { Ok(Finished::End) });
   let answer = parked_on(&mut calls, 2);
   let other = parked_on(&mut calls, 4);
   calls.cancel(2);

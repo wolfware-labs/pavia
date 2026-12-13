@@ -129,6 +129,42 @@ fn mirrors_every_code_the_peer_closes_with() {
   }
 }
 
+#[test]
+fn peer_close_drops_a_pong_queued_by_the_same_message() {
+  let (mut session, _) = welcomed(None);
+  session.feed(Input::Message(message(&[(0, ping(&[1])), (0, close(0, None))])));
+  assert_eq!(drain(&mut session), mirrored_close(CloseCode::Normal));
+}
+
+#[test]
+fn peer_close_drops_a_call_refusal_queued_by_the_same_message() {
+  let config = Config {
+    max_calls: 1,
+    ..Config::default()
+  };
+  let (mut session, _) = welcomed_with(config, None);
+  called(&mut session, 2);
+  session.feed(Input::Message(message(&[(4, call(7)), (0, close(0, None))])));
+  assert_eq!(drain(&mut session), mirrored_close(CloseCode::Normal));
+}
+
+#[test]
+fn peer_close_keeps_the_answer_received_in_the_same_message() {
+  let mut session = welcomed_for_server_calls(None, None);
+  let stream = confirm(&mut session).unwrap();
+  drain(&mut session);
+  session.feed(Input::Message(message(&[(stream, result(&[0xf5])), (0, close(0, None))])));
+  let answer = Output::Answered {
+    stream,
+    answer: Answer::Result(CallResult {
+      meta: None,
+      data: Bytes::from_static(&[0xf5]),
+    }),
+  };
+  let [close, ended] = mirrored_close(CloseCode::Normal);
+  assert_eq!(drain(&mut session), [answer, close, ended]);
+}
+
 fn mirrored_close(code: CloseCode) -> [Output; 2] {
   [
     Output::CloseTransport {
@@ -166,6 +202,39 @@ fn ends_on_transport_loss() {
   session.feed(Input::TransportLost);
   assert_eq!(drain(&mut session), [Output::Ended(Ending::TransportLost)]);
   assert!(session.is_ended());
+}
+
+#[test]
+fn forgets_every_open_call_when_the_session_ends() {
+  for ending in [
+    Input::TransportLost,
+    Input::Message(message(&[(0, close(0, None))])),
+    Input::Command(Command::Close {
+      code: CloseCode::Normal,
+      msg: None,
+    }),
+    Input::Timeout,
+  ] {
+    let mut session = welcomed_by(Hello {
+      caps: Some(vec!["streams".into(), "server-calls".into()]),
+      ..hello()
+    });
+    let now = Instant::now();
+    for (stream, shape) in [(2, 1), (4, 2), (6, 3)] {
+      called_shaped_at(&mut session, stream, shape, now);
+    }
+    session.handle_input(Input::Message(message(&[(4, item_frame()), (4, item_frame())])), now);
+    assert_eq!(confirm(&mut session), Ok(1));
+    assert_eq!(session.open_calls(), 4);
+
+    session.handle_input(ending, now + DEFAULT_IDLE);
+    assert!(session.is_ended());
+    assert_eq!(session.open_calls(), 0);
+    assert!(session.calls.dropped.is_empty());
+    for stream in [1, 2, 4, 6] {
+      assert!(!session.calls.ids.is_open(stream), "stream {stream} is still open");
+    }
+  }
 }
 
 #[test]
