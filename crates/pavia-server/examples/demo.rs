@@ -292,6 +292,8 @@ async fn join(
   Ok(Value::Unsigned(told))
 }
 
+/// The registry of one connection, under the key `session` gives it in `visitors`. `main` builds it once, with the
+/// key 0, to fail at start; 0 is never a connection key, which count from 1.
 fn methods(
   visitors: Arc<Visitors<HandlerContext>>,
   session: u64,
@@ -346,10 +348,9 @@ async fn main() -> anyhow::Result<()> {
   let sessions = Arc::new(Registry::new());
   let endpoint = Endpoint::new(Config::new("/rt", &config), move |transport: Transport| {
     let session_key = connections.fetch_add(1, Ordering::Relaxed);
-    let methods = methods(Arc::clone(&visitors), session_key, confirm_within);
+    let methods = methods(Arc::clone(&visitors), session_key, confirm_within).expect("the registry main built at start");
     let sessions = Arc::clone(&sessions);
     async move {
-      let Ok(methods) = methods else { return };
       session::run(transport, &sessions, &methods, &Permissive, &Arc::new(AllowAll)).await;
     }
   });
