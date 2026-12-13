@@ -3967,6 +3967,38 @@ async fn starts_no_handler_for_a_call_that_arrives_with_the_close() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn drops_the_notification_waiting_behind_a_running_handler_at_session_end() {
+  let live = Arc::new(AtomicUsize::new(0));
+  let methods = pending_methods(&live);
+  let mut calls = bare_calls(&methods);
+  let queued_principal = Arc::new(Principal::anonymous());
+  let notice = pavia_proto::frame::Notify {
+    method: "test/notice".to_owned(),
+    meta: None,
+    sequencing: Default::default(),
+    data: Bytes::from_static(&[0x80]),
+  };
+  for principal in [&calls.principal, &queued_principal] {
+    let context = calls.context();
+    calls
+      .lane
+      .receive(&notice, &methods, context, &calls.limits, &calls.authorizer, principal);
+  }
+  eventually(|| live.load(Ordering::SeqCst) == 1, "the first handler starts").await;
+  assert_eq!(
+    Arc::strong_count(&queued_principal),
+    2,
+    "the queued notification owns its principal"
+  );
+  calls.end();
+  assert_eq!(
+    Arc::strong_count(&queued_principal),
+    1,
+    "the queued notification was retained"
+  );
+}
+
+#[tokio::test(start_paused = true)]
 async fn ends_every_call_it_holds() {
   let methods = declared();
   let mut calls = bare_calls(&methods);
