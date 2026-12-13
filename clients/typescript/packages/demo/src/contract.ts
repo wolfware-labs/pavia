@@ -14,8 +14,8 @@ import {
 } from "@pavia/client";
 
 export const CONTRACT: Uint8Array = Uint8Array.from([
-  0, 193, 184, 235, 130, 40, 121, 31, 198, 225, 238, 89, 232, 250, 147, 16,
-  40, 183, 141, 238, 150, 6, 143, 37, 222, 16, 127, 19, 169, 170, 159, 242,
+  74, 125, 241, 38, 13, 50, 135, 33, 3, 30, 49, 161, 132, 218, 0, 137,
+  188, 122, 168, 181, 62, 34, 106, 36, 147, 236, 40, 50, 150, 131, 205, 194,
 ]);
 
 export type NameError = { kind: "Empty" } | { kind: "TooLong"; value: { max: number } };
@@ -31,6 +31,12 @@ const TYPES: Types = {
 };
 
 const CALLS = {
+  "callback/request": {
+    method: "callback/request",
+    params: [],
+    returns: "bool",
+    types: TYPES,
+  },
   "greeting/hello": {
     method: "greeting/hello",
     params: ["string"],
@@ -38,18 +44,11 @@ const CALLS = {
     error: {"ref":"NameError"},
     types: TYPES,
   },
-  "visitors/join": {
-    method: "visitors/join",
-    params: ["string"],
-    returns: "u64",
-    error: {"ref":"NameError"},
-    types: TYPES,
-  },
 } satisfies Record<string, CallSignature>;
 
 const CLIENT_CALLS = {
-  "visitors/confirm": {
-    method: "visitors/confirm",
+  "callback/confirm": {
+    method: "callback/confirm",
     params: ["string"],
     returns: "bool",
     types: TYPES,
@@ -57,14 +56,9 @@ const CLIENT_CALLS = {
 } satisfies Record<string, CallSignature>;
 
 const CLIENT_NOTIFICATIONS = {
-  "visitors/joined": {
-    method: "visitors/joined",
+  "callback/notice": {
+    method: "callback/notice",
     params: ["string"],
-    types: TYPES,
-  },
-  "visitors/ping": {
-    method: "visitors/ping",
-    params: [],
     types: TYPES,
   },
 } satisfies Record<string, NotifySignature>;
@@ -103,19 +97,29 @@ export class GreetingHelloError extends StatusError {
   }
 }
 
-/** visitors/join failed, with the detail of the server's ERROR typed as the method's error type. */
-export class VisitorsJoinError extends StatusError {
-  override readonly name = "VisitorsJoinError";
-  declare readonly detail: NameError | undefined;
+export class CallbackClient {
+  readonly #connection: Connection;
 
-  static from(error: StatusError): VisitorsJoinError {
-    return new VisitorsJoinError(error.code, error.message, {
-      detail: error.detail,
-      nx: error.nx,
-      meta: error.meta,
-      cause: error.cause,
-    });
+  constructor(connection: Connection) {
+    this.#connection = connection;
   }
+
+  async request(options?: CallOptions): Promise<boolean> {
+    return this.#connection.call<boolean>(CALLS["callback/request"], [], options);
+  }
+}
+
+/** The client methods of service `callback`: what the server may call on this client. */
+export interface CallbackHandlers {
+  confirm(question: string, context: CallContext): boolean | Promise<boolean>;
+  notice(text: string, context: NotifyContext): void | Promise<void>;
+}
+
+/** Registers the client methods of service `callback` with `impl`, in `handlers` or a new registry. */
+export function registerCallbackHandlers(impl: CallbackHandlers, handlers: Handlers = new Handlers()): Handlers {
+  return handlers
+    .call(CLIENT_CALLS["callback/confirm"], (args, context) => impl.confirm(args[0] as string, context))
+    .notify(CLIENT_NOTIFICATIONS["callback/notice"], (args, context) => impl.notice(args[0] as string, context));
 }
 
 export class ChatClient {
@@ -157,36 +161,4 @@ export class GreetingClient {
       throw error;
     }
   }
-}
-
-export class VisitorsClient {
-  readonly #connection: Connection;
-
-  constructor(connection: Connection) {
-    this.#connection = connection;
-  }
-
-  async join(name: string, options?: CallOptions): Promise<bigint> {
-    try {
-      return await this.#connection.call<bigint>(CALLS["visitors/join"], [name], options);
-    } catch (error) {
-      if (error instanceof StatusError) throw VisitorsJoinError.from(error);
-      throw error;
-    }
-  }
-}
-
-/** The client methods of service `visitors`: what the server may call on this client. */
-export interface VisitorsHandlers {
-  confirm(question: string, context: CallContext): boolean | Promise<boolean>;
-  joined(name: string, context: NotifyContext): void | Promise<void>;
-  ping(context: NotifyContext): void | Promise<void>;
-}
-
-/** Registers the client methods of service `visitors` with `impl`, in `handlers` or a new registry. */
-export function registerVisitorsHandlers(impl: VisitorsHandlers, handlers: Handlers = new Handlers()): Handlers {
-  return handlers
-    .call(CLIENT_CALLS["visitors/confirm"], (args, context) => impl.confirm(args[0] as string, context))
-    .notify(CLIENT_NOTIFICATIONS["visitors/joined"], (args, context) => impl.joined(args[0] as string, context))
-    .notify(CLIENT_NOTIFICATIONS["visitors/ping"], (_args, context) => impl.ping(context));
 }

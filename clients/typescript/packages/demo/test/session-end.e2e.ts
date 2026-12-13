@@ -5,19 +5,12 @@ const QUIET_MS = 1_000;
 const GREETING = "Unary call";
 const DASHBOARD = "Server stream";
 const CHAT = "Bidirectional stream";
-const VISITORS = "Server calls and notifications";
-const TITLES = [GREETING, DASHBOARD, CHAT, VISITORS];
+const CALLBACK = "Server calls and notifications";
+const TITLES = [GREETING, DASHBOARD, CHAT, CALLBACK];
 
 test("keeps the session-ended line on every panel when the server closes the sockets with calls pending", async ({
   page,
 }) => {
-  const first = await page.context().newPage();
-  await openDemo(first);
-  const earlier = panel(first, VISITORS);
-  await earlier.getByLabel("Name").fill("Ana");
-  await earlier.getByRole("button", { name: "Join" }).click();
-  await expect(earlier.getByRole("status")).toHaveText("Joined. Nobody was told.");
-
   const sockets: { close(): Promise<void> }[] = [];
   await page.routeWebSocket(/\/rt$/, (socket) => {
     socket.connectToServer();
@@ -34,10 +27,9 @@ test("keeps the session-ended line on every panel when the server closes the soc
   await chat.getByRole("button", { name: "Send" }).click();
   await expect(chat.getByRole("list", { name: "Conversation" }).getByText(/^Server: hello/)).toBeVisible();
 
-  const visitors = panel(page, VISITORS);
-  await visitors.getByLabel("Name").fill("Ben");
-  await visitors.getByRole("button", { name: "Join" }).click();
-  await expect(visitors.getByText("Tell the 1 other visitor that Ben joined?")).toBeVisible();
+  const callback = panel(page, CALLBACK);
+  await callback.getByRole("button", { name: "Call me" }).click();
+  await expect(callback.getByText("May I send you a notification?")).toBeVisible();
 
   expect(sockets).toHaveLength(4);
   await Promise.all(sockets.map((socket) => socket.close()));

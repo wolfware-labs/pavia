@@ -26,8 +26,9 @@ takes a few minutes.
 - Bidirectional stream: each line sent comes back from the server on the same call, with its wire time: the time from
   the ITEM the page sent to the ITEM that came back, measured at the WebSocket, so it includes the proxy and not only
   the server. ITEM frames go both ways.
-- Server calls and notifications: open the page in a second tab and join in both. The server asks the newer visitor,
-  with a call, whether to tell the others; on Yes, the other tab shows "<name> joined" from a NOTIFY.
+- Server calls and notifications: Call me asks the server to call the page back. The server asks a question with a
+  call, and on Yes sends a notification, which the page shows as a line of its own. The log shows the CALL both ways
+  and the NOTIFY.
 
 ## Tests
 
@@ -39,11 +40,11 @@ pnpm exec playwright install chromium
 pnpm run e2e
 ```
 
-`pnpm test` runs the unit tests with vitest. `pnpm run e2e` runs the eighteen Chromium specs in `test/*.e2e.ts`;
-Playwright starts the demo through `scripts/demo.sh`. The CI job `ts-demo` expects exactly eighteen passed tests:
+`pnpm test` runs the unit tests with vitest. `pnpm run e2e` runs the thirteen Chromium specs in `test/*.e2e.ts`;
+Playwright starts the demo through `scripts/demo.sh`. The CI job `ts-demo` expects exactly thirteen passed tests:
 raise the number in `.github/workflows/ci.yml` with each spec you add.
 
-The specs run on one worker, since they share one server and its visitors list. The Playwright config sets
+The specs run on one worker, since they share one server process. The Playwright config sets
 `PAVIA_DEMO_CONFIRM_MS` to 2000, so the server waits 2 seconds, not 30, for the answer to a confirm: that is how a
 spec reaches the timeout.
 

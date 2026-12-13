@@ -57,27 +57,21 @@
         <ol data-log aria-labelledby="chat-frames"></ol>
       </section>
 
-      <section id="visitors" aria-labelledby="visitors-title">
-        <h2 id="visitors-title">Server calls and notifications</h2>
-        <p>
-          Open this page in a second tab. Join in both: the server asks the newer visitor, with a call, whether to tell
-          the others, and the other tab hears about it with a notification.
-        </p>
+      <section id="callback" aria-labelledby="callback-title">
+        <h2 id="callback-title">Server calls and notifications</h2>
+        <p>Ask the server to call you. It asks you a question with a call, and on Yes sends you a notification.</p>
         <fieldset disabled>
-          <form>
-            <label>Name <input name="name" autocomplete="off" /></label>
-            <button type="submit">Join</button>
-          </form>
+          <button type="button" name="call-me">Call me</button>
           <div data-confirm hidden>
             <p data-question></p>
             <button type="button" name="yes">Yes</button>
             <button type="button" name="no">No</button>
           </div>
         </fieldset>
-        <ol data-notices aria-label="Notifications"></ol>
+        <p data-notice></p>
         <p data-result role="status"></p>
-        <h3 id="visitors-frames">Frames</h3>
-        <ol data-log aria-labelledby="visitors-frames"></ol>
+        <h3 id="callback-frames">Frames</h3>
+        <ol data-log aria-labelledby="callback-frames"></ol>
       </section>
     </main>
     <script type="module" src="/src/main.ts"></script>

@@ -5,6 +5,41 @@
   "pavia": 1,
   "services": [
     {
+      "client_methods": [
+        {
+          "kind": "call",
+          "name": "confirm",
+          "params": [
+            {
+              "name": "question",
+              "type": "string"
+            }
+          ],
+          "returns": "bool",
+          "shape": "unary"
+        },
+        {
+          "kind": "notify",
+          "name": "notice",
+          "params": [
+            {
+              "name": "text",
+              "type": "string"
+            }
+          ]
+        }
+      ],
+      "name": "callback",
+      "server_methods": [
+        {
+          "kind": "call",
+          "name": "request",
+          "returns": "bool",
+          "shape": "unary"
+        }
+      ]
+    },
+    {
       "client_methods": [],
       "name": "chat",
       "server_methods": [
@@ -48,54 +83,6 @@
             }
           ],
           "returns": "string",
-          "shape": "unary"
-        }
-      ]
-    },
-    {
-      "client_methods": [
-        {
-          "kind": "call",
-          "name": "confirm",
-          "params": [
-            {
-              "name": "question",
-              "type": "string"
-            }
-          ],
-          "returns": "bool",
-          "shape": "unary"
-        },
-        {
-          "kind": "notify",
-          "name": "joined",
-          "params": [
-            {
-              "name": "name",
-              "type": "string"
-            }
-          ]
-        },
-        {
-          "kind": "notify",
-          "name": "ping"
-        }
-      ],
-      "name": "visitors",
-      "server_methods": [
-        {
-          "error": {
-            "ref": "NameError"
-          },
-          "kind": "call",
-          "name": "join",
-          "params": [
-            {
-              "name": "name",
-              "type": "string"
-            }
-          ],
-          "returns": "u64",
           "shape": "unary"
         }
       ]

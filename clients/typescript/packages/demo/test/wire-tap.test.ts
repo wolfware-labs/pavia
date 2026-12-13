@@ -142,9 +142,9 @@ describe("tappedWebSocket", () => {
 
   it("names the method of a NOTIFY", () => {
     const { socket, seen } = tapped();
-    const notify = toRawFrame({ type: "NOTIFY", method: "visitors/joined", data: DATA });
+    const notify = toRawFrame({ type: "NOTIFY", method: "callback/notice", data: DATA });
     socket.deliver(message({ stream: 0, frame: notify }));
-    expect(seen.map(({ type, method }) => [type, method])).toEqual([["NOTIFY", "visitors/joined"]]);
+    expect(seen.map(({ type, method }) => [type, method])).toEqual([["NOTIFY", "callback/notice"]]);
   });
 
   it("reports a message that does not split once as undecodable and still delivers it", () => {
