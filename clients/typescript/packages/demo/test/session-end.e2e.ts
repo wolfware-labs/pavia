@@ -20,7 +20,7 @@ test("keeps the session-ended line on every panel when the server closes the soc
 
   const dashboard = panel(page, DASHBOARD);
   await dashboard.getByRole("button", { name: "Start" }).click();
-  await expect(dashboard.getByRole("img", { name: "Latest readings" }).locator(":scope > *").nth(1)).toBeVisible();
+  await expect(dashboard.getByRole("img", { name: /^Latest reading/ }).locator(":scope > *").nth(1)).toBeVisible();
 
   const chat = panel(page, CHAT);
   await chat.getByLabel("Message").fill("hello");
