@@ -366,14 +366,17 @@ mod tests {
   async fn answers_not_found_for_a_tag_no_flood_started_or_forgotten() {
     let floods = Arc::new(Floods::default());
     floods.start("a");
-    let Err(HandlerError::Status(error)) = admitted(floods, tag("b")).await else {
-      panic!("expected a deliberate error");
-    };
+    for other in 0..64 {
+      floods.start(&other.to_string());
+    }
     let not_found = ErrorStatus::try_from(StatusCode::NotFound).unwrap();
-    assert_eq!(
-      error,
-      StatusError::new(not_found, "no flood started with that tag, or the server has forgotten it")
-    );
+    let expected = StatusError::new(not_found, "no flood started with that tag, or the server has forgotten it");
+    for unknown in ["a", "b"] {
+      let Err(HandlerError::Status(error)) = admitted(Arc::clone(&floods), tag(unknown)).await else {
+        panic!("expected a deliberate error for {unknown:?}");
+      };
+      assert_eq!(error, expected, "{unknown:?}");
+    }
   }
 
   fn invalid_argument(message: &str) -> StatusError {
@@ -508,6 +511,21 @@ mod tests {
     assert_eq!(error, invalid_argument("peer/flood tag is longer than 64 bytes"));
     assert_eq!(floods.admitted(&too_long), None);
     assert_eq!(floods.admitted("1"), Some(0));
+    for multi_byte in ["é".repeat(32), "😀".repeat(16)] {
+      assert_eq!(multi_byte.len(), 64);
+      admit_flood(&floods, &multi_byte, 1, 1).unwrap();
+      assert_eq!(floods.admitted(&multi_byte), Some(0), "{multi_byte:?}");
+    }
+    for multi_byte in ["é".repeat(33), format!("{}€", "t".repeat(62))] {
+      assert!(multi_byte.len() > 64);
+      let error = refusal(admit_flood(&floods, &multi_byte, 1, 1));
+      assert_eq!(
+        error,
+        invalid_argument("peer/flood tag is longer than 64 bytes"),
+        "{multi_byte:?}"
+      );
+      assert_eq!(floods.admitted(&multi_byte), None, "{multi_byte:?}");
+    }
   }
 
   #[test]
@@ -516,6 +534,8 @@ mod tests {
     for tag in 0..64 {
       admit_flood(&floods, &tag.to_string(), 1, 1).unwrap();
     }
+    floods.record("0");
+    assert_eq!(floods.admitted("0"), Some(1));
     admit_flood(&floods, "extra", 1, 1).unwrap();
     assert_eq!(floods.admitted("0"), None);
     admit_flood(&floods, "0", 1, 1).unwrap();
