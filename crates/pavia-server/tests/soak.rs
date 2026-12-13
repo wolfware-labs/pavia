@@ -456,10 +456,13 @@ async fn soak() {
       sample.rss_pages
     );
   }
-  let growth = heap_trend(&samples, duration, count).unwrap();
-  println!(
-    "items={items} cancels={cancels} peak_handlers={peak} second_half_growth_bytes={growth:.0} residual_bytes={residual}"
-  );
+  let trend = heap_trend(&samples, duration, count);
+  let growth = match &trend {
+    Ok(bytes) => format!("{bytes:.0}"),
+    Err(error) => error.to_owned(),
+  };
+  println!("items={items} cancels={cancels} peak_handlers={peak} second_half_growth_bytes={growth} residual_bytes={residual}");
+  trend.unwrap();
   assert_eq!(peak, count);
   assert!(
     residual <= RESIDUAL_TOLERANCE,
@@ -491,7 +494,7 @@ mod unit {
       .map(|(i, live_bytes)| Sample {
         elapsed: Duration::from_secs(i as u64),
         live_bytes,
-        live_handlers: sessions,
+        live_handlers: 0,
         rss_pages: None,
       })
       .collect::<Vec<_>>();
