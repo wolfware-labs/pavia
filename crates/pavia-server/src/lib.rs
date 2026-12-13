@@ -3,6 +3,13 @@
 //! See the crate README for its place in the workspace.
 #![forbid(unsafe_code)]
 
+/// The contract crate, re-exported so that a server depends on `pavia-server` alone: `#[derive(Contract)]`, the type
+/// system and the manifest.
+pub use pavia_contract as contract;
+/// The protocol crate, re-exported so that a server depends on `pavia-server` alone: values, errors, status codes,
+/// stream shapes and the session configuration.
+pub use pavia_proto as proto;
+
 pub mod auth;
 pub mod manifest;
 pub mod methods;
