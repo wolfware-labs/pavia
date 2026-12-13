@@ -73,7 +73,7 @@ while :; do
 done
 
 cd "$package"
-pnpm exec vite build >&2 || fail "vite build failed"
-PAVIA_DEMO_SERVER=$address pnpm exec vite preview --host 127.0.0.1 --port "${PAVIA_DEMO_PORT:-0}" --strictPort &
+pnpm exec vite build --outDir "$work/dist" --emptyOutDir >&2 || fail "vite build failed"
+PAVIA_DEMO_SERVER=$address pnpm exec vite preview --outDir "$work/dist" --host 127.0.0.1 --port "${PAVIA_DEMO_PORT:-0}" --strictPort &
 preview_pid=$!
 wait "$preview_pid"
