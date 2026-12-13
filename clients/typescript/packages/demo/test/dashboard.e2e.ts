@@ -1,7 +1,7 @@
 import { expect, frames, openDemo, panel, test } from "./demo-page.js";
 
 const QUIET_MS = 1_000;
-const STOPPED = "Stopped: the CANCEL went out and the server answered ERROR CANCELLED (see the frames)";
+const STOPPED = "Stopped: the page sent CANCEL, which the server answers with ERROR CANCELLED (see the frames)";
 
 test("draws the readings, and Stop sends a CANCEL that the server answers with ERROR and no ITEM after it", async ({
   page,

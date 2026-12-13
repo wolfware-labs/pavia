@@ -39,7 +39,7 @@ export async function mountDashboard(section: HTMLElement): Promise<void> {
       showResult(
         section,
         error.code === StatusCode.CANCELLED
-          ? "Stopped: the CANCEL went out and the server answered ERROR CANCELLED (see the frames)"
+          ? "Stopped: the page sent CANCEL, which the server answers with ERROR CANCELLED (see the frames)"
           : error.message,
       );
     } finally {
