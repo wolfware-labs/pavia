@@ -57,6 +57,8 @@ export function sandbox() {
         HOME: dir,
         GIT_CONFIG_GLOBAL: gitconfig,
         GIT_CONFIG_NOSYSTEM: "1",
+        PAVIA_CRATES_INDEX: "http://127.0.0.1:9",
+        PAVIA_NPM_REGISTRY: "http://127.0.0.1:9",
         RUSTUP_HOME: process.env.RUSTUP_HOME ?? join(homedir(), ".rustup"),
         CARGO_HOME: process.env.CARGO_HOME ?? join(homedir(), ".cargo"),
       },

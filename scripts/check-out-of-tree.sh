@@ -108,6 +108,10 @@ while [ "$#" -gt 0 ]; do
 done
 
 [ -n "$mode" ] || usage_error "choose --from-package or --from-registry"
+version_pattern='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
+if [ "$mode" = registry ] && ! [[ $version =~ $version_pattern ]]; then
+  usage_error "\"$version\" is not a version"
+fi
 if [ "$mode" = package ] && [ -z "$client" ]; then
   usage_error "--from-package needs --client <tarball>"
 fi

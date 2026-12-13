@@ -234,6 +234,13 @@ run --from-registry
 stderr=$(head -n 1 "$work/stderr")
 expect "--from-registry without a version is a usage error" 2 "" "check-out-of-tree: --from-registry needs a version"
 
+for bad in 1.0 v0.1.0 0.1.0+meta "" "0.1.0 -x"; do
+  run --from-registry "$bad"
+  stderr=$(head -n 1 "$work/stderr")
+  expect "--from-registry $(printf '%q' "$bad") is a usage error" 2 "" "check-out-of-tree: \"$bad\" is not a version"
+  grep -q '^usage: scripts/check-out-of-tree.sh' "$work/stderr" || failures=$((failures + 1))
+done
+
 run --frobnicate
 stderr=$(head -n 1 "$work/stderr")
 expect "an unknown option is a usage error" 2 "" "check-out-of-tree: unknown option --frobnicate"
