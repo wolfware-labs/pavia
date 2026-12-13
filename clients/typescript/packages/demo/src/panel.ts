@@ -17,9 +17,18 @@ export function part(root: ParentNode, selector: string, type: ElementClass<Elem
   return found;
 }
 
-/** Writes `text` to the panel's result line, which a screen reader announces. */
-export function showResult(section: HTMLElement, text: string): void {
+const ended = new WeakSet<HTMLElement>();
+
+function writeResult(section: HTMLElement, text: string): void {
   part(section, "[data-result]").textContent = text;
+}
+
+/**
+ * Writes `text` to the panel's result line, which a screen reader announces. It writes nothing once the panel's
+ * session has ended, so a call that fails with it cannot overwrite the line that says so.
+ */
+export function showResult(section: HTMLElement, text: string): void {
+  if (!ended.has(section)) writeResult(section, text);
 }
 
 /**
@@ -51,6 +60,7 @@ export async function openPanel(section: HTMLElement, options: ConnectOptions = 
 }
 
 function endSession(section: HTMLElement): void {
+  ended.add(section);
   part(section, "fieldset", HTMLFieldSetElement).disabled = true;
-  showResult(section, "Session ended, reload the page");
+  writeResult(section, "Session ended, reload the page");
 }

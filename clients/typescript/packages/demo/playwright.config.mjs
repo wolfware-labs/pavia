@@ -12,6 +12,7 @@ export default defineConfig({
   testMatch: "**/*.e2e.ts",
   forbidOnly: Boolean(process.env.CI),
   retries: 0,
+  workers: 1,
   timeout: TEST_TIMEOUT_MS,
   reporter: "list",
   use: { trace: "retain-on-failure" },
