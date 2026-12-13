@@ -4,6 +4,14 @@ import { after, before, describe, it } from "node:test";
 import { isPrerelease, releaseRules } from "./next.mjs";
 import { runScript, sandbox } from "./testing.mjs";
 
+const CODEC = `[package]
+name = "pavia-codec"
+version = "0.0.0"
+edition = "2024"
+description = "A crate of the throwaway repository"
+license = "MIT"
+`;
+
 const box = sandbox();
 let env;
 
@@ -25,6 +33,11 @@ async function next(repo, fake, ...args) {
   const { stdout } = await runScript("next.mjs", args, { cwd: repo.cwd, env: { ...env, ...fake.env } });
   return JSON.parse(stdout);
 }
+
+const addCodec = (repo) =>
+  repo
+    .write("crates/pavia-codec/Cargo.toml", CODEC)
+    .write("crates/pavia-codec/src/lib.rs", "");
 
 const abandon = (repo, ...versions) => repo.write("scripts/release/abandoned.txt", versions.map((v) => `${v}\n`).join(""));
 
@@ -128,6 +141,25 @@ describe("next.mjs", { concurrency: true }, () => {
     assert.equal(release.version, "0.2.0");
     assert.equal(release.resume, false);
     assert.equal(release.previous, "0.1.0");
+  });
+
+  it("judges a tagged release by the crates of the tagged commit, not of HEAD", async () => {
+    const repo = repository().tag("v0.0.0").commit("feat: a").tag("v0.1.0");
+    addCodec(repo).commit("feat: add the codec").push();
+    const release = await next(repo, await registry("0.1.0"));
+    assert.equal(release.version, "0.2.0");
+    assert.equal(release.resume, false);
+    assert.equal(release.previous, "0.1.0");
+  });
+
+  it("still counts a crate removed after an unpublished tag as missing", async () => {
+    const repo = repository().tag("v0.0.0");
+    addCodec(repo).commit("feat: add the codec").tag("v0.1.0");
+    repo.git("rm", "-q", "-r", "crates/pavia-codec");
+    repo.commit("feat: drop the codec").push();
+    const release = await next(repo, await registry("0.1.0"));
+    assert.equal(release.version, "0.1.0");
+    assert.equal(release.resume, true);
   });
 
   it("gives the next release when the unpublished tag is listed in abandoned.txt", async () => {

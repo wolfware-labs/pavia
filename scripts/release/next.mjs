@@ -91,8 +91,8 @@ export async function nextRelease({ cwd, env, repositoryUrl, branch, abandoned, 
   }
   const [newest, before] = reachable.filter((tag) => tag !== SEED && !abandoned.includes(tag.slice(1)));
 
-  if (newest && !(await published(newest.slice(1)))) {
-    if (before && !(await published(before.slice(1)))) {
+  if (newest && !(await published(newest))) {
+    if (before && !(await published(before))) {
       throw new Error(
         `${before} is tagged but not published: run the release again from its commit to finish it, or add ${before.slice(1)} to ${ABANDONED} in a pull request to give it up`,
       );
@@ -144,7 +144,7 @@ if (import.meta.main) {
       repositoryUrl: git(cwd, env, "remote", "get-url", "origin").trim(),
       branch: values.branch,
       abandoned: readAbandoned(cwd),
-      published: (version) => isPublished({ cwd, env, version }),
+      published: (tag) => isPublished({ cwd, env, version: tag.slice(1), ref: `refs/tags/${tag}` }),
     });
     process.stdout.write(`${JSON.stringify(release)}\n`);
   } catch (error) {

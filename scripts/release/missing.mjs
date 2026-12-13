@@ -1,3 +1,8 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import { VERSION, commandLine, usageError } from "./cli.mjs";
 import { workspaceMembers } from "./stamp.mjs";
 
@@ -103,9 +108,24 @@ export function publishableCrates(cwd, env = process.env) {
     .sort();
 }
 
-export async function isPublished({ cwd, env, version, fetch = globalThis.fetch }) {
+export function publishableCratesAt(cwd, env, ref) {
+  const dir = mkdtempSync(join(tmpdir(), "pavia-tree-"));
+  try {
+    const archive = join(dir, "tree.tar");
+    const tree = join(dir, "tree");
+    execFileSync("git", ["archive", "--format=tar", "-o", archive, ref], { cwd, env });
+    mkdirSync(tree);
+    execFileSync("tar", ["-xf", archive, "-C", tree]);
+    return publishableCrates(tree, env);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+export async function isPublished({ cwd, env, version, ref, fetch = globalThis.fetch }) {
   const { index, registry } = registriesFrom(env);
-  const crates = await missingCrates({ names: publishableCrates(cwd, env), version, fetch, index });
+  const names = ref === undefined ? publishableCrates(cwd, env) : publishableCratesAt(cwd, env, ref);
+  const crates = await missingCrates({ names, version, fetch, index });
   return crates.length === 0 && !(await npmMissing({ version, fetch, registry }));
 }
 
