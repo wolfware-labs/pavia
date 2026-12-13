@@ -24,6 +24,7 @@
 //!
 //! The wait for the confirm is 30 seconds unless `PAVIA_DEMO_CONFIRM_MS` holds another number of milliseconds, which
 //! the page's browser specs use to test the timeout without waiting for it.
+//! A value that is not a whole number above 0 stops the server at start.
 //!
 //! It listens on `PAVIA_ADDR` (default `127.0.0.1:0`) and prints `listening ws://<addr>/rt` once it accepts
 //! connections.
@@ -38,6 +39,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use anyhow::Context;
 use pavia_contract::Contract;
 use pavia_proto::data::Value;
 use pavia_proto::error::ErrorStatus;
@@ -170,11 +172,21 @@ const CONFIRM_DEADLINE: Duration = Duration::from_secs(30);
 const NOTIFY_WAIT: Duration = Duration::from_millis(500);
 const CONFIRM_DEADLINE_ENV: &str = "PAVIA_DEMO_CONFIRM_MS";
 
-fn confirm_deadline(setting: Option<&str>) -> Duration {
-  setting
-    .and_then(|milliseconds| milliseconds.trim().parse().ok())
-    .filter(|milliseconds| *milliseconds > 0)
-    .map_or(CONFIRM_DEADLINE, Duration::from_millis)
+fn confirm_deadline(setting: Option<&str>) -> anyhow::Result<Duration> {
+  match setting {
+    None => Ok(CONFIRM_DEADLINE),
+    Some(text) => {
+      let milliseconds: u64 = text
+        .trim()
+        .parse()
+        .with_context(|| format!("{CONFIRM_DEADLINE_ENV} is {text:?}, not a whole number of milliseconds"))?;
+      anyhow::ensure!(
+        milliseconds > 0,
+        "{CONFIRM_DEADLINE_ENV} is {text:?}, not above 0 milliseconds"
+      );
+      Ok(Duration::from_millis(milliseconds))
+    }
+  }
 }
 
 /// The sessions that joined, oldest first, each under the key its connection was given, so a session that joins
@@ -328,7 +340,7 @@ fn methods(
 async fn main() -> anyhow::Result<()> {
   let config = SessionConfig::default().validate()?;
   let visitors = Arc::new(Visitors::new());
-  let confirm_within = confirm_deadline(std::env::var(CONFIRM_DEADLINE_ENV).ok().as_deref());
+  let confirm_within = confirm_deadline(std::env::var(CONFIRM_DEADLINE_ENV).ok().as_deref())?;
   methods(Arc::clone(&visitors), 0, confirm_within)?;
   let connections = Arc::new(AtomicU64::new(1));
   let sessions = Arc::new(Registry::new());
@@ -622,15 +634,41 @@ mod tests {
 
   #[test]
   fn waits_thirty_seconds_for_the_confirm_unless_told_otherwise() {
-    assert_eq!(confirm_deadline(None), Duration::from_secs(30));
-    assert_eq!(confirm_deadline(Some("soon")), Duration::from_secs(30));
-    assert_eq!(confirm_deadline(Some("0")), Duration::from_secs(30));
+    assert_eq!(confirm_deadline(None).unwrap(), Duration::from_secs(30));
   }
 
   #[test]
   fn reads_the_confirm_deadline_in_milliseconds() {
-    assert_eq!(confirm_deadline(Some("2000")), Duration::from_secs(2));
-    assert_eq!(confirm_deadline(Some(" 250 ")), Duration::from_millis(250));
+    assert_eq!(confirm_deadline(Some("2000")).unwrap(), Duration::from_secs(2));
+    assert_eq!(confirm_deadline(Some(" 250 ")).unwrap(), Duration::from_millis(250));
+  }
+
+  #[test]
+  fn refuses_a_confirm_deadline_that_is_not_a_number() {
+    for (text, cause) in [
+      ("soon", "invalid digit found in string"),
+      ("", "cannot parse integer from empty string"),
+      ("-5", "invalid digit found in string"),
+    ] {
+      let error = confirm_deadline(Some(text)).unwrap_err();
+      assert_eq!(
+        format!("{error:#}"),
+        format!("PAVIA_DEMO_CONFIRM_MS is {text:?}, not a whole number of milliseconds: {cause}"),
+        "{text:?}"
+      );
+    }
+  }
+
+  #[test]
+  fn refuses_a_confirm_deadline_of_zero() {
+    for text in ["0", " 0 "] {
+      let error = confirm_deadline(Some(text)).unwrap_err();
+      assert_eq!(
+        format!("{error:#}"),
+        format!("PAVIA_DEMO_CONFIRM_MS is {text:?}, not above 0 milliseconds"),
+        "{text:?}"
+      );
+    }
   }
 
   #[test]
