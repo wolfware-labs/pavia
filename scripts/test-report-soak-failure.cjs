@@ -1,4 +1,6 @@
 const assert = require('node:assert/strict')
+const { readFileSync } = require('node:fs')
+const path = require('node:path')
 const { beforeEach, mock, test } = require('node:test')
 
 const context = {
@@ -93,4 +95,49 @@ test('rejects unsupported results before any request', async () => {
   assert.equal(github.paginate.mock.callCount(), 0)
   assert.equal(issues.create.mock.callCount(), 0)
   assert.equal(issues.createComment.mock.callCount(), 0)
+})
+
+test('the report-failure workflow runs the reporter with the soak result', async () => {
+  const root = path.resolve(__dirname, '..')
+  const lines = readFileSync(path.join(root, '.github/workflows/soak.yml'), 'utf8').split(/\r?\n/)
+  const jobStart = lines.findIndex(line => /^  report-failure:\s*$/.test(line))
+  assert.notEqual(jobStart, -1, 'missing report-failure job')
+  const rest = lines.slice(jobStart + 1)
+  const nextJob = rest.findIndex(line => /^  \S/.test(line))
+  const job = nextJob === -1 ? rest : rest.slice(0, nextJob)
+
+  const script = job.findIndex(line => /^\s+script: \|\s*$/.test(line))
+  assert.notEqual(script, -1, 'missing script: | block in report-failure')
+  const indent = line => line.length - line.trimStart().length
+  const block = []
+  for (const line of job.slice(script + 1)) {
+    if (line.trim() && indent(line) <= indent(job[script])) break
+    block.push(line)
+  }
+  const common = Math.min(...block.filter(line => line.trim()).map(indent))
+  const body = block.map(line => line.slice(common)).join('\n')
+  assert.ok(body.trim(), 'empty script: | block in report-failure')
+  assert.ok(job.some(line => line.trim() === 'SOAK_RESULT: ${{ needs.soak.result }}'), 'missing SOAK_RESULT binding')
+  assert.doesNotMatch(job.join('\n'), /gh issue/)
+  const checkout = job.findIndex(line => line.includes('uses: actions/checkout@'))
+  const githubScript = job.findIndex(line => line.includes('uses: actions/github-script@'))
+  assert.notEqual(checkout, -1, 'missing uses: actions/checkout@')
+  assert.notEqual(githubScript, -1, 'missing uses: actions/github-script@')
+  assert.ok(checkout < githubScript, 'checkout must precede github-script')
+
+  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
+  const run = new AsyncFunction('require', 'github', 'context', body)
+  const workflowRequire = name => require(name.startsWith('.') ? path.resolve(root, name) : name)
+  const { github, issues } = fixture()
+  const previous = process.env.SOAK_RESULT
+  try {
+    process.env.SOAK_RESULT = 'cancelled'
+    await run(workflowRequire, github, context)
+  } finally {
+    if (previous === undefined) delete process.env.SOAK_RESULT
+    else process.env.SOAK_RESULT = previous
+  }
+  assert.equal(github.paginate.mock.callCount(), 1)
+  assert.equal(issues.create.mock.callCount(), 1)
+  assert.match(issues.create.mock.calls[0].arguments[0].body, /status cancelled\.$/)
 })
