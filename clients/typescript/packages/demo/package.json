@@ -1,0 +1,19 @@
+{
+  "name": "@pavia/demo",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Demo page: four panels that call the Rust demo server through the generated client, each with a live log of the frames it sends and receives",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@pavia/client": "workspace:*"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1",
+    "@types/node": "^26.6.6"
+  }
+}
