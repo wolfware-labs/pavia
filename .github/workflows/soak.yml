@@ -48,3 +48,28 @@ jobs:
           set -euo pipefail
           ulimit -n 8192
           cargo test -p pavia-server --locked --release --test soak -- --ignored --nocapture
+
+  report-failure:
+    needs: soak
+    if: failure() && github.event_name == 'schedule' && needs.soak.result == 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency: nightly-soak-failure-issue
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update the nightly soak issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          issue=$(gh api --paginate --slurp "repos/$GH_REPO/issues?state=open&per_page=100" \
+            --jq 'first(.[][] | select(.pull_request == null and .title == "Nightly soak failed") | .number) // empty')
+          run_url="$GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
+          body="The [scheduled soak run]($run_url) failed."
+          if [[ -n "$issue" ]]; then
+            gh issue comment "$issue" --body "$body"
+          else
+            gh issue create --title 'Nightly soak failed' --body "$body"
+          fi
