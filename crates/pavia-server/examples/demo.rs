@@ -22,6 +22,9 @@
 //! told. It answers 0 when nobody else is there, when the newcomer answers `false`, and when the confirm fails or
 //! times out. A name is checked as in `greeting/hello`.
 //!
+//! The wait for the confirm is 30 seconds unless `PAVIA_DEMO_CONFIRM_MS` holds another number of milliseconds, which
+//! the page's browser specs use to test the timeout without waiting for it.
+//!
 //! It listens on `PAVIA_ADDR` (default `127.0.0.1:0`) and prints `listening ws://<addr>/rt` once it accepts
 //! connections.
 //!
@@ -165,6 +168,14 @@ async fn echo(_: HandlerContext, mut yields: Yields, mut accepts: Accepts, _: Ve
 const MAX_VISITORS: usize = 64;
 const CONFIRM_DEADLINE: Duration = Duration::from_secs(30);
 const NOTIFY_WAIT: Duration = Duration::from_millis(500);
+const CONFIRM_DEADLINE_ENV: &str = "PAVIA_DEMO_CONFIRM_MS";
+
+fn confirm_deadline(setting: Option<&str>) -> Duration {
+  setting
+    .and_then(|milliseconds| milliseconds.trim().parse().ok())
+    .filter(|milliseconds| *milliseconds > 0)
+    .map_or(CONFIRM_DEADLINE, Duration::from_millis)
+}
 
 /// The sessions that joined, oldest first, each under the key its connection was given, so a session that joins
 /// again replaces its entry. It keeps at most `MAX_VISITORS` and forgets the oldest. It is generic so that the tests
@@ -236,6 +247,7 @@ async fn ping(visitor: HandlerContext) -> bool {
 async fn join(
   visitors: Arc<Visitors<HandlerContext>>,
   session: u64,
+  confirm_within: Duration,
   context: HandlerContext,
   arguments: Vec<Value>,
 ) -> Result<Value, HandlerError> {
@@ -248,7 +260,7 @@ async fn join(
   if others.is_empty() {
     return Ok(Value::Unsigned(0));
   }
-  let options = CallOptions::default().with_deadline(CONFIRM_DEADLINE);
+  let options = CallOptions::default().with_deadline(confirm_within);
   let asked = vec![Value::Text(question(others.len(), name))];
   if !matches!(
     context.call(&method("visitors/confirm"), asked, options).await,
@@ -268,7 +280,11 @@ async fn join(
   Ok(Value::Unsigned(told))
 }
 
-fn methods(visitors: Arc<Visitors<HandlerContext>>, session: u64) -> anyhow::Result<MethodRegistry<Handler>> {
+fn methods(
+  visitors: Arc<Visitors<HandlerContext>>,
+  session: u64,
+  confirm_within: Duration,
+) -> anyhow::Result<MethodRegistry<Handler>> {
   let mut methods = MethodRegistry::new();
   methods.register_server_method(
     "greeting/hello",
@@ -293,7 +309,7 @@ fn methods(visitors: Arc<Visitors<HandlerContext>>, session: u64) -> anyhow::Res
   methods.register_server_method(
     "visitors/join",
     MethodEntry::call(Handler::with_context(1, move |context, arguments| {
-      join(Arc::clone(&visitors), session, context, arguments)
+      join(Arc::clone(&visitors), session, confirm_within, context, arguments)
     }))
     .param::<String>("name")
     .returns::<u64>()
@@ -312,12 +328,13 @@ fn methods(visitors: Arc<Visitors<HandlerContext>>, session: u64) -> anyhow::Res
 async fn main() -> anyhow::Result<()> {
   let config = SessionConfig::default().validate()?;
   let visitors = Arc::new(Visitors::new());
-  methods(Arc::clone(&visitors), 0)?;
+  let confirm_within = confirm_deadline(std::env::var(CONFIRM_DEADLINE_ENV).ok().as_deref());
+  methods(Arc::clone(&visitors), 0, confirm_within)?;
   let connections = Arc::new(AtomicU64::new(1));
   let sessions = Arc::new(Registry::new());
   let endpoint = Endpoint::new(Config::new("/rt", &config), move |transport: Transport| {
     let session_key = connections.fetch_add(1, Ordering::Relaxed);
-    let methods = methods(Arc::clone(&visitors), session_key);
+    let methods = methods(Arc::clone(&visitors), session_key, confirm_within);
     let sessions = Arc::clone(&sessions);
     async move {
       let Ok(methods) = methods else { return };
@@ -335,6 +352,7 @@ async fn main() -> anyhow::Result<()> {
 mod tests {
   use std::path::PathBuf;
   use std::sync::Arc;
+  use std::time::Duration;
   use std::{env, fs};
 
   use pavia_proto::data::Value;
@@ -342,8 +360,8 @@ mod tests {
   use pavia_server::methods::{HandlerError, StatusError};
 
   use super::{
-    MAX_READINGS, MAX_VISITORS, NameError, Visitors, check_line, check_name, hello, invalid_argument, live_others, methods,
-    question, reading, refusal,
+    CONFIRM_DEADLINE, MAX_READINGS, MAX_VISITORS, NameError, Visitors, check_line, check_name, confirm_deadline, hello,
+    invalid_argument, live_others, methods, question, reading, refusal,
   };
 
   #[test]
@@ -603,6 +621,19 @@ mod tests {
   }
 
   #[test]
+  fn waits_thirty_seconds_for_the_confirm_unless_told_otherwise() {
+    assert_eq!(confirm_deadline(None), Duration::from_secs(30));
+    assert_eq!(confirm_deadline(Some("soon")), Duration::from_secs(30));
+    assert_eq!(confirm_deadline(Some("0")), Duration::from_secs(30));
+  }
+
+  #[test]
+  fn reads_the_confirm_deadline_in_milliseconds() {
+    assert_eq!(confirm_deadline(Some("2000")), Duration::from_secs(2));
+    assert_eq!(confirm_deadline(Some(" 250 ")), Duration::from_millis(250));
+  }
+
+  #[test]
   fn asks_about_one_other_visitor_in_the_singular() {
     assert_eq!(question(1, "Ana"), "Tell the 1 other visitor that Ana joined?");
   }
@@ -618,7 +649,7 @@ mod tests {
 
   #[test]
   fn keeps_the_committed_manifest_current() {
-    let methods = methods(Arc::new(Visitors::new()), 0).unwrap();
+    let methods = methods(Arc::new(Visitors::new()), 0, CONFIRM_DEADLINE).unwrap();
     if env::var_os("PAVIA_UPDATE_MANIFEST").is_some() {
       manifest::export("demo", &methods, committed()).unwrap();
     }

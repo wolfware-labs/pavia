@@ -14,3 +14,20 @@ test("echoes each line on one call: ITEMs go out and come back, with the round t
   await expect(frames(chat).filter({ hasText: /^sent ITEM #\d+/ })).toHaveCount(2);
   await expect(frames(chat).filter({ hasText: /^received ITEM #\d+/ })).toHaveCount(2);
 });
+
+test("ends the call on a line of 501 characters, then opens a new call for the next line", async ({ page }) => {
+  await openDemo(page);
+  const chat = panel(page, "Bidirectional stream");
+  const conversation = chat.getByRole("list", { name: "Conversation" }).getByRole("listitem");
+  await chat.getByLabel("Message").fill("a".repeat(501));
+  await chat.getByRole("button", { name: "Send" }).click();
+  await expect(chat.getByRole("status")).toHaveText(
+    "The server ended the call: the line is longer than 500 characters. Send another line to start a new one.",
+  );
+  await expect(frames(chat).filter({ hasText: /^received ERROR #\d+/ })).toHaveCount(1);
+
+  await chat.getByLabel("Message").fill("next");
+  await chat.getByRole("button", { name: "Send" }).click();
+  await expect(conversation.filter({ hasText: /^Server: next \(\d+ ms\)$/ })).toHaveCount(1);
+  await expect(frames(chat).filter({ hasText: /^sent CALL #\d+ chat\/echo/ })).toHaveCount(2);
+});
