@@ -1,4 +1,4 @@
-/** How many lines the frame log, the conversation and the notices each keep; the oldest are dropped. */
+/** How many lines the frame log and the conversation each keep; the oldest are dropped. */
 export const MAX_LINES = 200;
 
 /** The part of an element that `dropOldest` uses. */

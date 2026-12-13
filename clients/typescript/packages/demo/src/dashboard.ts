@@ -1,5 +1,6 @@
 import { StatusCode, StatusError } from "@pavia/client";
 import { DashboardClient } from "./contract.js";
+import { dropOldest } from "./list.js";
 import { openPanel, part, showResult } from "./panel.js";
 
 const MAX_BARS = 40;
@@ -8,7 +9,7 @@ function drawBar(bars: HTMLElement, value: number): void {
   const bar = document.createElement("span");
   bar.style.height = `${value}%`;
   bars.append(bar);
-  while (bars.childElementCount > MAX_BARS) bars.firstElementChild?.remove();
+  dropOldest(bars, MAX_BARS);
 }
 
 /**
