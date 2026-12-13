@@ -23,3 +23,27 @@ test("asks the newcomer with a server call, then notifies the visitor who was th
   await expect(first.getByRole("list", { name: "Notifications" }).getByRole("listitem")).toHaveText("Ben joined");
   await expect(frames(first).filter({ hasText: /^received NOTIFY #\d+ visitors\/joined/ })).toHaveCount(1);
 });
+
+test("counts only the tabs that are still open when a tab reloads and joins again", async ({ page }) => {
+  await openDemo(page);
+  const first = panel(page, TITLE);
+  await first.getByLabel("Name").fill("Ana");
+  await first.getByRole("button", { name: "Join" }).click();
+  await expect(first.getByRole("status")).toHaveText("Joined. Nobody was told.");
+
+  const otherPage = await page.context().newPage();
+  await openDemo(otherPage);
+  const second = panel(otherPage, TITLE);
+  await second.getByLabel("Name").fill("Ben");
+  await second.getByRole("button", { name: "Join" }).click();
+  await second.getByRole("button", { name: "Yes" }).click();
+  await expect(second.getByRole("status")).toHaveText("Joined. Told 1 other visitor.");
+
+  await otherPage.reload();
+  const reloaded = panel(otherPage, TITLE);
+  await reloaded.getByLabel("Name").fill("Ben");
+  await reloaded.getByRole("button", { name: "Join" }).click();
+  await expect(reloaded.getByText("Tell the 1 other visitor that Ben joined?")).toBeVisible();
+  await reloaded.getByRole("button", { name: "Yes" }).click();
+  await expect(reloaded.getByRole("status")).toHaveText("Joined. Told 1 other visitor.");
+});

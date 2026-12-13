@@ -13,11 +13,14 @@
 //! ends when the caller does. A line of more than 500 characters ends the call with INVALID_ARGUMENT.
 //!
 //! `visitors/join(name: string) -> u64` is the flow of server calls and notifications. The server keeps the
-//! sessions that joined. When others are there, it calls the newcomer's client method
-//! `visitors/confirm(question: string) -> bool` and waits up to 30 seconds. On `true` it sends each other
-//! visitor the notification `visitors/joined(name: string)`, one after another, waiting at most 500 ms for each,
-//! forgets a visitor it cannot reach, and answers how many it told. It answers 0 when nobody else is there, when
-//! the newcomer answers `false`, and when the confirm fails or times out. A name is checked as in `greeting/hello`.
+//! sessions that joined, one entry for each, so a session that joins again replaces its entry. Before it counts the
+//! others, it sends each of them the notification `visitors/ping`, which the page ignores, waiting at most 500 ms
+//! for each, and forgets the ones it cannot reach: a tab that was closed or reloaded does not stay in the count.
+//! When others are left, it calls the newcomer's client method `visitors/confirm(question: string) -> bool` and
+//! waits up to 30 seconds. On `true` it sends each other visitor the notification `visitors/joined(name: string)`,
+//! one after another, waiting at most 500 ms for each, forgets a visitor it cannot reach, and answers how many it
+//! told. It answers 0 when nobody else is there, when the newcomer answers `false`, and when the confirm fails or
+//! times out. A name is checked as in `greeting/hello`.
 //!
 //! It listens on `PAVIA_ADDR` (default `127.0.0.1:0`) and prints `listening ws://<addr>/rt` once it accepts
 //! connections.
@@ -27,6 +30,8 @@
 //! ```
 
 use std::collections::VecDeque;
+use std::future::Future;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -161,52 +166,58 @@ const MAX_VISITORS: usize = 64;
 const CONFIRM_DEADLINE: Duration = Duration::from_secs(30);
 const NOTIFY_WAIT: Duration = Duration::from_millis(500);
 
-struct Roster<T> {
-  next: u64,
-  visitors: VecDeque<(u64, T)>,
-}
-
-/// The sessions that joined, oldest first, each under the number it was given. It keeps at most
-/// `MAX_VISITORS` and forgets the oldest. It is generic so that the tests can hold plain names: a
-/// `HandlerContext` cannot be built outside `pavia-server`.
-struct Visitors<T>(Mutex<Roster<T>>);
+/// The sessions that joined, oldest first, each under the key its connection was given, so a session that joins
+/// again replaces its entry. It keeps at most `MAX_VISITORS` and forgets the oldest. It is generic so that the tests
+/// can hold plain names: a `HandlerContext` cannot be built outside `pavia-server`.
+struct Visitors<T>(Mutex<VecDeque<(u64, T)>>);
 
 impl<T: Clone> Visitors<T> {
   const fn new() -> Self {
-    Self(Mutex::new(Roster {
-      next: 1,
-      visitors: VecDeque::new(),
-    }))
+    Self(Mutex::new(VecDeque::new()))
   }
 
-  fn add(&self, visitor: T) -> u64 {
-    let mut roster = self.lock();
-    let number = roster.next;
-    roster.next += 1;
-    roster.visitors.push_back((number, visitor));
-    if roster.visitors.len() > MAX_VISITORS {
-      roster.visitors.pop_front();
+  fn add(&self, session: u64, visitor: T) {
+    let mut visitors = self.lock();
+    visitors.retain(|(other, _)| *other != session);
+    visitors.push_back((session, visitor));
+    if visitors.len() > MAX_VISITORS {
+      visitors.pop_front();
     }
-    number
   }
 
-  fn others(&self, number: u64) -> Vec<(u64, T)> {
-    let roster = self.lock();
-    roster
-      .visitors
-      .iter()
-      .filter(|(other, _)| *other != number)
-      .cloned()
-      .collect()
+  fn others(&self, session: u64) -> Vec<(u64, T)> {
+    self.lock().iter().filter(|(other, _)| *other != session).cloned().collect()
   }
 
-  fn forget(&self, number: u64) {
-    self.lock().visitors.retain(|(other, _)| *other != number);
+  fn forget(&self, session: u64) {
+    self.lock().retain(|(other, _)| *other != session);
   }
 
-  fn lock(&self) -> MutexGuard<'_, Roster<T>> {
+  fn lock(&self) -> MutexGuard<'_, VecDeque<(u64, T)>> {
     self.0.lock().unwrap_or_else(PoisonError::into_inner)
   }
+}
+
+/// The visitors other than `session` that `reach` answers `true` for within `NOTIFY_WAIT`. The others are forgotten,
+/// so the tabs that were closed or reloaded since they joined are not counted.
+async fn live_others<T, R, Fut>(visitors: &Visitors<T>, session: u64, reach: R) -> Vec<(u64, T)>
+where
+  T: Clone,
+  R: Fn(T) -> Fut,
+  Fut: Future<Output = bool>,
+{
+  let mut live = Vec::new();
+  for (other, visitor) in visitors.others(session) {
+    if tokio::time::timeout(NOTIFY_WAIT, reach(visitor.clone()))
+      .await
+      .unwrap_or(false)
+    {
+      live.push((other, visitor));
+    } else {
+      visitors.forget(other);
+    }
+  }
+  live
 }
 
 fn question(others: usize, name: &str) -> String {
@@ -218,8 +229,13 @@ fn method(name: &str) -> MethodName {
   MethodName::parse(name).expect("a valid method name")
 }
 
+async fn ping(visitor: HandlerContext) -> bool {
+  !matches!(visitor.notify(&method("visitors/ping"), Vec::new()).await, Ok(false))
+}
+
 async fn join(
   visitors: Arc<Visitors<HandlerContext>>,
+  session: u64,
   context: HandlerContext,
   arguments: Vec<Value>,
 ) -> Result<Value, HandlerError> {
@@ -227,8 +243,8 @@ async fn join(
     return Err(HandlerError::unexpected("visitors/join takes one string"));
   };
   let name = check_name(name).map_err(refusal)?;
-  let number = visitors.add(context.clone());
-  let others = visitors.others(number);
+  visitors.add(session, context.clone());
+  let others = live_others(&visitors, session, ping).await;
   if others.is_empty() {
     return Ok(Value::Unsigned(0));
   }
@@ -252,8 +268,7 @@ async fn join(
   Ok(Value::Unsigned(told))
 }
 
-fn methods() -> anyhow::Result<MethodRegistry<Handler>> {
-  let visitors = Arc::new(Visitors::new());
+fn methods(visitors: Arc<Visitors<HandlerContext>>, session: u64) -> anyhow::Result<MethodRegistry<Handler>> {
   let mut methods = MethodRegistry::new();
   methods.register_server_method(
     "greeting/hello",
@@ -278,7 +293,7 @@ fn methods() -> anyhow::Result<MethodRegistry<Handler>> {
   methods.register_server_method(
     "visitors/join",
     MethodEntry::call(Handler::with_context(1, move |context, arguments| {
-      join(Arc::clone(&visitors), context, arguments)
+      join(Arc::clone(&visitors), session, context, arguments)
     }))
     .param::<String>("name")
     .returns::<u64>()
@@ -288,6 +303,7 @@ fn methods() -> anyhow::Result<MethodRegistry<Handler>> {
     "visitors/confirm",
     MethodEntry::call(()).param::<String>("question").returns::<bool>(),
   )?;
+  methods.register_client_method("visitors/ping", MethodEntry::notify(()))?;
   methods.register_client_method("visitors/joined", MethodEntry::notify(()).param::<String>("name"))?;
   Ok(methods)
 }
@@ -295,12 +311,16 @@ fn methods() -> anyhow::Result<MethodRegistry<Handler>> {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
   let config = SessionConfig::default().validate()?;
-  let methods = Arc::new(methods()?);
+  let visitors = Arc::new(Visitors::new());
+  methods(Arc::clone(&visitors), 0)?;
+  let connections = Arc::new(AtomicU64::new(1));
   let sessions = Arc::new(Registry::new());
   let endpoint = Endpoint::new(Config::new("/rt", &config), move |transport: Transport| {
-    let methods = Arc::clone(&methods);
+    let session_key = connections.fetch_add(1, Ordering::Relaxed);
+    let methods = methods(Arc::clone(&visitors), session_key);
     let sessions = Arc::clone(&sessions);
     async move {
+      let Ok(methods) = methods else { return };
       session::run(transport, &sessions, &methods, &Permissive, &Arc::new(AllowAll)).await;
     }
   });
@@ -314,6 +334,7 @@ async fn main() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
   use std::path::PathBuf;
+  use std::sync::Arc;
   use std::{env, fs};
 
   use pavia_proto::data::Value;
@@ -321,8 +342,8 @@ mod tests {
   use pavia_server::methods::{HandlerError, StatusError};
 
   use super::{
-    MAX_READINGS, MAX_VISITORS, NameError, Visitors, check_line, check_name, hello, invalid_argument, methods, question,
-    reading, refusal,
+    MAX_READINGS, MAX_VISITORS, NameError, Visitors, check_line, check_name, hello, invalid_argument, live_others, methods,
+    question, reading, refusal,
   };
 
   #[test]
@@ -479,63 +500,106 @@ mod tests {
     assert!(check_line("").is_ok());
   }
 
-  fn numbers(others: Vec<(u64, &'static str)>) -> Vec<u64> {
-    others.into_iter().map(|(number, _)| number).collect()
+  fn sessions(others: Vec<(u64, &'static str)>) -> Vec<u64> {
+    others.into_iter().map(|(session, _)| session).collect()
   }
 
   #[test]
-  fn numbers_visitors_from_one_and_lists_the_others() {
+  fn lists_the_others_in_the_order_they_joined() {
     let visitors = Visitors::new();
-    assert_eq!(visitors.add("ana"), 1);
-    assert_eq!(visitors.add("ben"), 2);
-    assert_eq!(visitors.add("cy"), 3);
+    visitors.add(1, "ana");
+    visitors.add(2, "ben");
+    visitors.add(3, "cy");
     assert_eq!(visitors.others(2), vec![(1, "ana"), (3, "cy")]);
   }
 
   #[test]
   fn lists_nobody_for_the_only_visitor() {
     let visitors = Visitors::new();
-    let only = visitors.add("ana");
-    assert!(visitors.others(only).is_empty());
+    visitors.add(7, "ana");
+    assert!(visitors.others(7).is_empty());
+  }
+
+  #[test]
+  fn replaces_the_entry_of_a_session_that_joins_again() {
+    let visitors = Visitors::new();
+    visitors.add(1, "ana");
+    visitors.add(2, "ben");
+    visitors.add(1, "ana again");
+    assert_eq!(visitors.others(3), vec![(2, "ben"), (1, "ana again")]);
+    assert!(visitors.others(1).iter().all(|(session, _)| *session != 1));
   }
 
   #[test]
   fn forgets_only_the_visitor_it_is_told_to() {
     let visitors = Visitors::new();
-    for visitor in ["ana", "ben", "cy"] {
-      visitors.add(visitor);
+    for (session, visitor) in [(1, "ana"), (2, "ben"), (3, "cy")] {
+      visitors.add(session, visitor);
     }
     visitors.forget(2);
-    assert_eq!(numbers(visitors.others(3)), vec![1]);
-    assert_eq!(numbers(visitors.others(1)), vec![3]);
+    assert_eq!(sessions(visitors.others(3)), vec![1]);
+    assert_eq!(sessions(visitors.others(1)), vec![3]);
   }
 
   #[test]
-  fn forgetting_a_number_nobody_has_changes_nothing() {
+  fn forgetting_a_session_nobody_has_changes_nothing() {
     let visitors = Visitors::new();
-    visitors.add("ana");
-    visitors.add("ben");
+    visitors.add(1, "ana");
+    visitors.add(2, "ben");
     visitors.forget(9);
-    assert_eq!(numbers(visitors.others(2)), vec![1]);
+    assert_eq!(sessions(visitors.others(2)), vec![1]);
   }
 
   #[test]
   fn keeps_the_newest_sixty_four_and_forgets_the_oldest() {
     let visitors = Visitors::new();
-    let last = (0..=MAX_VISITORS).map(|_| visitors.add("v")).last().unwrap();
-    assert_eq!(last, 65);
-    let others = numbers(visitors.others(last));
+    for session in 1..=65 {
+      visitors.add(session, "v");
+    }
+    let others = sessions(visitors.others(65));
     assert_eq!(others.len(), 63);
     assert_eq!(others.first(), Some(&2));
     assert_eq!(others.last(), Some(&64));
+    assert_eq!(MAX_VISITORS, 64);
   }
 
   #[test]
-  fn never_hands_a_number_out_twice() {
+  fn keeps_one_session_from_filling_the_roster() {
     let visitors = Visitors::new();
-    visitors.add("ana");
-    visitors.forget(1);
-    assert_eq!(visitors.add("ben"), 2);
+    visitors.add(1, "ana");
+    for _ in 0..=MAX_VISITORS * 2 {
+      visitors.add(2, "mallory");
+    }
+    assert_eq!(visitors.others(3), vec![(1, "ana"), (2, "mallory")]);
+  }
+
+  #[tokio::test]
+  async fn drops_the_visitors_that_do_not_answer_the_ping() {
+    let visitors = Visitors::new();
+    for (session, visitor) in [(1, "ana"), (2, "ghost"), (3, "cy"), (4, "ben")] {
+      visitors.add(session, visitor);
+    }
+    let alive = live_others(&visitors, 4, |visitor| async move { visitor != "ghost" }).await;
+    assert_eq!(alive, vec![(1, "ana"), (3, "cy")]);
+    assert_eq!(sessions(visitors.others(4)), vec![1, 3]);
+  }
+
+  #[tokio::test]
+  async fn never_pings_the_session_that_asks() {
+    let visitors = Visitors::new();
+    visitors.add(1, "ana");
+    let alive = live_others(&visitors, 1, |_| async { panic!("pinged the asker") }).await;
+    assert!(alive.is_empty());
+  }
+
+  #[tokio::test(start_paused = true)]
+  async fn drops_a_visitor_that_answers_too_late() {
+    let visitors = Visitors::new();
+    visitors.add(1, "slow");
+    visitors.add(2, "ben");
+    let alive = live_others(&visitors, 2, |_| std::future::pending::<bool>()).await;
+    assert!(alive.is_empty());
+    assert!(visitors.others(2).is_empty());
   }
 
   #[test]
@@ -554,7 +618,7 @@ mod tests {
 
   #[test]
   fn keeps_the_committed_manifest_current() {
-    let methods = methods().unwrap();
+    let methods = methods(Arc::new(Visitors::new()), 0).unwrap();
     if env::var_os("PAVIA_UPDATE_MANIFEST").is_some() {
       manifest::export("demo", &methods, committed()).unwrap();
     }

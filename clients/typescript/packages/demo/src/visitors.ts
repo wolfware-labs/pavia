@@ -42,7 +42,8 @@ export async function mountVisitors(section: HTMLElement): Promise<void> {
     notice.scrollIntoView({ block: "nearest" });
   }
 
-  const connection = await openPanel(section, { handlers: registerVisitorsHandlers({ confirm, joined }) });
+  const handlers = registerVisitorsHandlers({ confirm, joined, ping: () => undefined });
+  const connection = await openPanel(section, { handlers });
   if (connection === undefined) return;
   const visitors = new VisitorsClient(connection);
   const name = part(section, "input", HTMLInputElement);

@@ -14,8 +14,8 @@ import {
 } from "@pavia/client";
 
 export const CONTRACT: Uint8Array = Uint8Array.from([
-  130, 146, 154, 86, 109, 140, 169, 3, 137, 143, 22, 77, 44, 173, 37, 144,
-  73, 36, 186, 229, 19, 69, 27, 20, 30, 174, 36, 135, 140, 166, 186, 119,
+  0, 193, 184, 235, 130, 40, 121, 31, 198, 225, 238, 89, 232, 250, 147, 16,
+  40, 183, 141, 238, 150, 6, 143, 37, 222, 16, 127, 19, 169, 170, 159, 242,
 ]);
 
 export type NameError = { kind: "Empty" } | { kind: "TooLong"; value: { max: number } };
@@ -60,6 +60,11 @@ const CLIENT_NOTIFICATIONS = {
   "visitors/joined": {
     method: "visitors/joined",
     params: ["string"],
+    types: TYPES,
+  },
+  "visitors/ping": {
+    method: "visitors/ping",
+    params: [],
     types: TYPES,
   },
 } satisfies Record<string, NotifySignature>;
@@ -175,11 +180,13 @@ export class VisitorsClient {
 export interface VisitorsHandlers {
   confirm(question: string, context: CallContext): boolean | Promise<boolean>;
   joined(name: string, context: NotifyContext): void | Promise<void>;
+  ping(context: NotifyContext): void | Promise<void>;
 }
 
 /** Registers the client methods of service `visitors` with `impl`, in `handlers` or a new registry. */
 export function registerVisitorsHandlers(impl: VisitorsHandlers, handlers: Handlers = new Handlers()): Handlers {
   return handlers
     .call(CLIENT_CALLS["visitors/confirm"], (args, context) => impl.confirm(args[0] as string, context))
-    .notify(CLIENT_NOTIFICATIONS["visitors/joined"], (args, context) => impl.joined(args[0] as string, context));
+    .notify(CLIENT_NOTIFICATIONS["visitors/joined"], (args, context) => impl.joined(args[0] as string, context))
+    .notify(CLIENT_NOTIFICATIONS["visitors/ping"], (_args, context) => impl.ping(context));
 }

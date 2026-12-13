@@ -75,6 +75,10 @@
               "type": "string"
             }
           ]
+        },
+        {
+          "kind": "notify",
+          "name": "ping"
         }
       ],
       "name": "visitors",
