@@ -48,6 +48,8 @@ struct Counting;
 #[global_allocator]
 static ALLOC: Counting = Counting;
 static LIVE_BYTES: AtomicIsize = AtomicIsize::new(0);
+/// The original two-minute release runs left at most 288 extra bytes at 50 sessions.
+/// At 1,000 sessions, three runs left 64, -224 and 64 bytes, and two more left 288 and 352 bytes.
 /// This limit is calibrated for 50 or more sessions. Smaller runs can exceed it from noise:
 /// a two-second run with four sessions retained 1,296 bytes.
 const RESIDUAL_TOLERANCE: isize = 1024;
@@ -466,16 +468,15 @@ async fn soak() {
   let cancels = counts.iter().map(|&(_, cancels)| cancels).sum::<u64>();
   let peak = server.handlers.peak.load(Relaxed);
   let trend = heap_trend(&samples, duration, count);
-  {
-    let growth = match &trend {
-      Ok(bytes) => format!("{bytes:.0}"),
-      Err(error) => error.to_owned(),
-    };
-    write_line(
-      &stdout,
-      format_args!("items={items} cancels={cancels} peak_handlers={peak} second_half_growth_bytes={growth}"),
-    );
-  }
+  let growth = match &trend {
+    Ok(bytes) => format!("{bytes:.0}"),
+    Err(error) => error.to_owned(),
+  };
+  write_line(
+    &stdout,
+    format_args!("items={items} cancels={cancels} peak_handlers={peak} second_half_growth_bytes={growth}"),
+  );
+  drop(growth);
   assert_eq!(counts.len(), count);
   assert!(counts.iter().all(|&(items, cancels)| items > 0 && cancels > 0));
   drop(counts);
