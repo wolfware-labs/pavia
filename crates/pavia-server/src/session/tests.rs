@@ -3899,7 +3899,7 @@ async fn shares_the_close_bound_with_the_websocket_close() {
   ));
 }
 
-async fn only_first_pong_is_written(ping_count: u8) {
+async fn only_first_closing_write_is_sent(message: Vec<u8>, first_frame: Vec<u8>) {
   for late_by in [Duration::ZERO, Duration::from_millis(1)] {
     let (endpoint, mut endings) = recording(&Registry::new(), MethodRegistry::new(), SessionConfig::default());
     let gate = Arc::new(Mutex::new(Gate::Open));
@@ -3911,42 +3911,38 @@ async fn only_first_pong_is_written(ping_count: u8) {
       first_write.notify_one();
       true
     }));
-    let mut message: Vec<u8> = (1..=ping_count).flat_map(|id| heartbeat_frame(0x04, &[id])).collect();
-    message.extend(close_frame(0));
-    send(&mut socket, message).await;
+    send(&mut socket, message.clone()).await;
     tokio::time::timeout(EXPECT_WITHIN, stalled.notified())
       .await
-      .expect("the first PONG stalls");
+      .expect("the first closing write stalls");
     let Gate::Stalled(Some(waker)) = std::mem::replace(&mut *gate.lock().unwrap(), Gate::Open) else {
-      panic!("the first PONG was released early");
+      panic!("the first closing write was released early");
     };
     waker.wake();
     tokio::time::advance(crate::websocket::CLOSE_FLUSH + late_by).await;
     assert!(matches!(
       endings.recv().await,
       Some(Ending::Closed {
-        code: CloseCode::Normal,
-        by: Side::Client,
+        code: CloseCode::ProtocolError,
+        by: Side::Server,
         ..
       })
     ));
-    assert_eq!(
-      socket.next().await.unwrap().unwrap(),
-      Message::binary(heartbeat_frame(0x05, &[1]))
-    );
+    assert_eq!(socket.next().await.unwrap().unwrap(), Message::binary(first_frame.clone()));
     let next = socket.next().await;
-    assert!(!matches!(next, Some(Ok(_))), "another write after the first PONG: {next:?}");
+    assert!(!matches!(next, Some(Ok(_))), "another write after the deadline: {next:?}");
   }
 }
 
 #[tokio::test(start_paused = true)]
 async fn skips_the_websocket_close_at_the_close_bound() {
-  only_first_pong_is_written(1).await;
+  only_first_closing_write_is_sent(hello_frame(), close_frame(1)).await;
 }
 
 #[tokio::test(start_paused = true)]
 async fn skips_the_next_transmit_at_the_close_bound() {
-  only_first_pong_is_written(2).await;
+  let message = [heartbeat_frame(0x04, &[1]), hello_frame()].concat();
+  only_first_closing_write_is_sent(message, heartbeat_frame(0x05, &[1])).await;
 }
 
 #[tokio::test(start_paused = true)]

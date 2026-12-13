@@ -77,7 +77,8 @@
 //! the control stream other than these are otherwise ignored until their feature lands.
 //! PING, PONG and CLOSE skip ahead of other queued outputs, in the order they were made (§6.6,
 //! §13.5), but never ahead of WELCOME, the server's first frame (§6.2). Sending CLOSE drops what is
-//! still queued behind it, since nothing follows CLOSE on the transport (§7.7).
+//! still queued behind it, since nothing follows CLOSE on the transport (§7.7). Receiving CLOSE
+//! drops every frame still queued for transmission, including PING and PONG (§4.1).
 //! Only the WebSocket binding exists so far: one [`Output::Transmit`] is one binary message.
 
 use std::collections::{HashMap, VecDeque};
@@ -973,6 +974,8 @@ impl Session {
   }
 
   fn peer_closed(&mut self, close: Close) {
+    self.outputs.retain(|output| !matches!(output, Output::Transmit(_)));
+    self.urgent = 0;
     let code = CloseCode::from_u64_lossy(close.code);
     self.outputs.push_back(Output::CloseTransport {
       code,
