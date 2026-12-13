@@ -39,6 +39,7 @@ package=$root/clients/typescript/packages/demo
 
 work=$(mktemp -d)
 server_log=$work/server.log
+: >"$server_log"
 server_pid=""
 preview_pid=""
 
