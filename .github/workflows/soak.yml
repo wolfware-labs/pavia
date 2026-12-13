@@ -47,4 +47,4 @@ jobs:
         run: |
           set -euo pipefail
           ulimit -n 8192
-          env -u CARGO_TARGET_DIR cargo test -p pavia-server --locked --release --test soak -- --ignored --nocapture
+          cargo test -p pavia-server --locked --release --test soak -- --ignored --nocapture

@@ -7,6 +7,8 @@
 //! of 50 sessions on one registry left 4,160 extra bytes in its empty table. Each wave gets its
 //! own listener and registry on the same runtime. The trend includes the live measurement registry.
 //! The final heap comparison follows teardown and release of each wave's registry.
+//! The run holds about two file descriptors per session, so 1,000 sessions need the raised
+//! `ulimit -n` set in soak.yml.
 
 #[allow(dead_code, reason = "the soak client uses only the script runner's wire codec")]
 mod runner;
@@ -182,20 +184,17 @@ impl Server {
     }
   }
 
-  async fn stop(self) -> (usize, usize) {
+  async fn stop(self) {
     timeout(EXPECT_WITHIN, async {
       while !self.registry.is_empty() || self.handlers.live.load(Relaxed) != 0 {
         sleep(Duration::from_millis(5)).await;
       }
-      let remaining = (self.handlers.live.load(Relaxed), self.registry.len());
-      assert_eq!(remaining, (0, 0));
       self.listener.abort();
       assert!(self.listener.await.unwrap_err().is_cancelled());
       let metrics = tokio::runtime::Handle::current().metrics();
       while metrics.num_alive_tasks() != self.baseline_tasks {
         sleep(Duration::from_millis(5)).await;
       }
-      remaining
     })
     .await
     .expect("the registry, handlers and runtime tasks return to baseline")
@@ -212,6 +211,8 @@ const ITEM: u8 = 0x11;
 const ERROR: u8 = 0x14;
 const CANCEL: u8 = 0x15;
 const CREDIT: u8 = 0x16;
+/// CBOR writes 0 to 23 as one byte equal to the value (RFC 8949 §3.1), so each item's data is that byte.
+const ONE_BYTE_UINTS: u64 = 24;
 
 struct Client {
   socket: WebSocketStream<TcpStream>,
@@ -331,7 +332,7 @@ impl Client {
       state ^= state >> 7;
       state ^= state << 17;
       for _ in 0..1 + state % 64 {
-        self.echo((items % 24) as u8).await;
+        self.echo((items % ONE_BYTE_UINTS) as u8).await;
         items += 1;
         if cancels > 0 && stop.load(Relaxed) {
           self.finish().await;
@@ -428,10 +429,10 @@ async fn soak() {
   let growth = heap_trend(&samples, duration).unwrap();
   drop(samples);
   let peak = server.handlers.peak.load(Relaxed);
-  let (final_handlers, final_sessions) = server.stop().await;
+  server.stop().await;
   let residual = LIVE_BYTES.load(Relaxed) - baseline;
   println!(
-    "items={items} cancels={cancels} peak_handlers={peak} final_handlers={final_handlers} final_sessions={final_sessions} second_half_growth_bytes={growth:.0} residual_bytes={residual}"
+    "items={items} cancels={cancels} peak_handlers={peak} second_half_growth_bytes={growth:.0} residual_bytes={residual}"
   );
   assert_eq!(peak, count);
   assert!(
@@ -440,7 +441,6 @@ async fn soak() {
   );
 }
 
-#[cfg(test)]
 mod unit {
   use super::*;
 
