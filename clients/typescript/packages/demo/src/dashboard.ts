@@ -9,6 +9,7 @@ function drawBar(bars: HTMLElement, value: number): void {
   const bar = document.createElement("span");
   bar.style.height = `${value}%`;
   bars.append(bar);
+  bars.setAttribute("aria-label", `Latest reading: ${value}`);
   dropOldest(bars, MAX_BARS);
 }
 

@@ -9,7 +9,9 @@ test("draws the readings, and Stop sends a CANCEL that the server answers with E
   await openDemo(page);
   const dashboard = panel(page, "Server stream");
   await dashboard.getByRole("button", { name: "Start" }).click();
-  await expect(dashboard.getByRole("img", { name: "Latest readings" }).locator(":scope > *").nth(2)).toBeVisible();
+  const chart = dashboard.getByRole("img", { name: /^Latest reading/ });
+  await expect(chart.locator(":scope > *").nth(2)).toBeVisible();
+  await expect(chart).toHaveAccessibleName(/^Latest reading: \d+$/);
   await expect(frames(dashboard).filter({ hasText: /^sent CALL #\d+ dashboard\/readings/ })).toHaveCount(1);
   await expect(frames(dashboard).filter({ hasText: /^received ITEM #\d+/ }).nth(2)).toBeVisible();
   await dashboard.getByRole("button", { name: "Stop" }).click();
