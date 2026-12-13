@@ -51,6 +51,50 @@
           "shape": "unary"
         }
       ]
+    },
+    {
+      "client_methods": [
+        {
+          "kind": "call",
+          "name": "confirm",
+          "params": [
+            {
+              "name": "question",
+              "type": "string"
+            }
+          ],
+          "returns": "bool",
+          "shape": "unary"
+        },
+        {
+          "kind": "notify",
+          "name": "joined",
+          "params": [
+            {
+              "name": "name",
+              "type": "string"
+            }
+          ]
+        }
+      ],
+      "name": "visitors",
+      "server_methods": [
+        {
+          "error": {
+            "ref": "NameError"
+          },
+          "kind": "call",
+          "name": "join",
+          "params": [
+            {
+              "name": "name",
+              "type": "string"
+            }
+          ],
+          "returns": "u64",
+          "shape": "unary"
+        }
+      ]
     }
   ],
   "types": {

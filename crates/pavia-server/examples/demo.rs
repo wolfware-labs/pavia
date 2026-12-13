@@ -12,6 +12,13 @@
 //! `chat/echo(stream string) -> stream string` is a bidirectional stream: it sends back each line it takes and
 //! ends when the caller does. A line of more than 500 characters ends the call with INVALID_ARGUMENT.
 //!
+//! `visitors/join(name: string) -> u64` is the flow of server calls and notifications. The server keeps the
+//! sessions that joined. When others are there, it calls the newcomer's client method
+//! `visitors/confirm(question: string) -> bool` and waits up to 30 seconds. On `true` it sends each other
+//! visitor the notification `visitors/joined(name: string)`, one after another, waiting at most 500 ms for each,
+//! forgets a visitor it cannot reach, and answers how many it told. It answers 0 when nobody else is there, when
+//! the newcomer answers `false`, and when the confirm fails or times out. A name is checked as in `greeting/hello`.
+//!
 //! It listens on `PAVIA_ADDR` (default `127.0.0.1:0`) and prints `listening ws://<addr>/rt` once it accepts
 //! connections.
 //!
@@ -19,7 +26,8 @@
 //! cargo run -p pavia-server --example demo
 //! ```
 
-use std::sync::Arc;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use pavia_contract::Contract;
@@ -29,14 +37,19 @@ use pavia_proto::registry::StatusCode;
 use pavia_proto::session::Config as SessionConfig;
 use pavia_proto::stream::Shape;
 use pavia_server::auth::{AllowAll, Permissive};
-use pavia_server::methods::{Accepts, Handler, HandlerContext, HandlerError, MethodEntry, MethodRegistry, StatusError, Yields};
+use pavia_server::methods::{
+  Accepts, Handler, HandlerContext, HandlerError, MethodEntry, MethodName, MethodRegistry, StatusError, Yields,
+};
 use pavia_server::session;
-use pavia_server::sessions::Registry;
+use pavia_server::sessions::{CallOptions, Registry};
 use pavia_server::websocket::{Config, Endpoint, Transport};
 use tokio::net::TcpListener;
 
 const MAX_NAME_CHARS: u32 = 40;
 const MAX_LINE_CHARS: usize = 500;
+const MAX_VISITORS: usize = 64;
+const CONFIRM_DEADLINE: Duration = Duration::from_secs(30);
+const NOTIFY_WAIT: Duration = Duration::from_millis(500);
 const TICK: Duration = Duration::from_millis(300);
 const MAX_READINGS: u32 = 1000;
 const WAVE_PERIOD: u32 = 40;
@@ -105,6 +118,94 @@ async fn echo(_: HandlerContext, mut yields: Yields, mut accepts: Accepts, _: Ve
   Ok(())
 }
 
+struct Roster<T> {
+  next: u64,
+  visitors: VecDeque<(u64, T)>,
+}
+
+struct Visitors<T>(Mutex<Roster<T>>);
+
+impl<T: Clone> Visitors<T> {
+  const fn new() -> Self {
+    Self(Mutex::new(Roster {
+      next: 1,
+      visitors: VecDeque::new(),
+    }))
+  }
+
+  fn add(&self, visitor: T) -> u64 {
+    let mut roster = self.lock();
+    let number = roster.next;
+    roster.next += 1;
+    roster.visitors.push_back((number, visitor));
+    if roster.visitors.len() > MAX_VISITORS {
+      roster.visitors.pop_front();
+    }
+    number
+  }
+
+  fn others(&self, number: u64) -> Vec<(u64, T)> {
+    let roster = self.lock();
+    roster
+      .visitors
+      .iter()
+      .filter(|(other, _)| *other != number)
+      .cloned()
+      .collect()
+  }
+
+  fn forget(&self, number: u64) {
+    self.lock().visitors.retain(|(other, _)| *other != number);
+  }
+
+  fn lock(&self) -> MutexGuard<'_, Roster<T>> {
+    self.0.lock().unwrap_or_else(PoisonError::into_inner)
+  }
+}
+
+fn question(others: usize, name: &str) -> String {
+  let noun = if others == 1 { "visitor" } else { "visitors" };
+  format!("Tell the {others} other {noun} that {name} joined?")
+}
+
+fn method(name: &str) -> MethodName {
+  MethodName::parse(name).expect("a valid method name")
+}
+
+async fn join(
+  visitors: Arc<Visitors<HandlerContext>>,
+  context: HandlerContext,
+  arguments: Vec<Value>,
+) -> Result<Value, HandlerError> {
+  let [Value::Text(name)] = arguments.as_slice() else {
+    return Err(HandlerError::unexpected("visitors/join takes one string"));
+  };
+  let name = check_name(name).map_err(refusal)?;
+  let number = visitors.add(context.clone());
+  let others = visitors.others(number);
+  if others.is_empty() {
+    return Ok(Value::Unsigned(0));
+  }
+  let options = CallOptions::default().with_deadline(CONFIRM_DEADLINE);
+  let asked = vec![Value::Text(question(others.len(), name))];
+  if !matches!(
+    context.call(&method("visitors/confirm"), asked, options).await,
+    Ok(Value::Bool(true))
+  ) {
+    return Ok(Value::Unsigned(0));
+  }
+  let mut told = 0;
+  for (other, visitor) in others {
+    let joined = vec![Value::Text(name.to_owned())];
+    match tokio::time::timeout(NOTIFY_WAIT, visitor.notify(&method("visitors/joined"), joined)).await {
+      Ok(Ok(true)) => told += 1,
+      Ok(Ok(false)) | Err(_) => visitors.forget(other),
+      Ok(Err(_)) => {}
+    }
+  }
+  Ok(Value::Unsigned(told))
+}
+
 #[derive(Debug, Contract)]
 struct Reading {
   tick: u32,
@@ -140,6 +241,7 @@ async fn readings(_: HandlerContext, mut yields: Yields, _: Vec<Value>) -> Resul
 }
 
 fn methods() -> anyhow::Result<MethodRegistry<Handler>> {
+  let visitors = Arc::new(Visitors::new());
   let mut methods = MethodRegistry::new();
   methods.register_server_method(
     "greeting/hello",
@@ -161,6 +263,20 @@ fn methods() -> anyhow::Result<MethodRegistry<Handler>> {
       .accepts::<String>()
       .yields::<String>(),
   )?;
+  methods.register_server_method(
+    "visitors/join",
+    MethodEntry::call(Handler::with_context(1, move |context, arguments| {
+      join(Arc::clone(&visitors), context, arguments)
+    }))
+    .param::<String>("name")
+    .returns::<u64>()
+    .error::<NameError>(),
+  )?;
+  methods.register_client_method(
+    "visitors/confirm",
+    MethodEntry::call(()).param::<String>("question").returns::<bool>(),
+  )?;
+  methods.register_client_method("visitors/joined", MethodEntry::notify(()).param::<String>("name"))?;
   Ok(methods)
 }
 
@@ -194,7 +310,9 @@ mod tests {
   use pavia_server::manifest;
   use pavia_server::methods::{HandlerError, StatusError};
 
-  use super::{MAX_READINGS, NameError, check_line, check_name, hello, methods, reading, refusal};
+  use super::{
+    MAX_READINGS, MAX_VISITORS, NameError, Visitors, check_line, check_name, hello, methods, question, reading, refusal,
+  };
 
   #[test]
   fn trims_a_name() {
@@ -342,6 +460,75 @@ mod tests {
   #[test]
   fn admits_an_empty_line() {
     assert!(check_line("").is_ok());
+  }
+
+  fn numbers(others: Vec<(u64, &'static str)>) -> Vec<u64> {
+    others.into_iter().map(|(number, _)| number).collect()
+  }
+
+  #[test]
+  fn numbers_visitors_from_one_and_lists_the_others() {
+    let visitors = Visitors::new();
+    assert_eq!(visitors.add("ana"), 1);
+    assert_eq!(visitors.add("ben"), 2);
+    assert_eq!(visitors.add("cy"), 3);
+    assert_eq!(visitors.others(2), vec![(1, "ana"), (3, "cy")]);
+  }
+
+  #[test]
+  fn lists_nobody_for_the_only_visitor() {
+    let visitors = Visitors::new();
+    let only = visitors.add("ana");
+    assert!(visitors.others(only).is_empty());
+  }
+
+  #[test]
+  fn forgets_only_the_visitor_it_is_told_to() {
+    let visitors = Visitors::new();
+    for visitor in ["ana", "ben", "cy"] {
+      visitors.add(visitor);
+    }
+    visitors.forget(2);
+    assert_eq!(numbers(visitors.others(3)), vec![1]);
+    assert_eq!(numbers(visitors.others(1)), vec![3]);
+  }
+
+  #[test]
+  fn forgetting_a_number_nobody_has_changes_nothing() {
+    let visitors = Visitors::new();
+    visitors.add("ana");
+    visitors.add("ben");
+    visitors.forget(9);
+    assert_eq!(numbers(visitors.others(2)), vec![1]);
+  }
+
+  #[test]
+  fn keeps_the_newest_sixty_four_and_forgets_the_oldest() {
+    let visitors = Visitors::new();
+    let last = (0..=MAX_VISITORS).map(|_| visitors.add("v")).last().unwrap();
+    assert_eq!(last, 65);
+    let others = numbers(visitors.others(last));
+    assert_eq!(others.len(), 63);
+    assert_eq!(others.first(), Some(&2));
+    assert_eq!(others.last(), Some(&64));
+  }
+
+  #[test]
+  fn never_hands_a_number_out_twice() {
+    let visitors = Visitors::new();
+    visitors.add("ana");
+    visitors.forget(1);
+    assert_eq!(visitors.add("ben"), 2);
+  }
+
+  #[test]
+  fn asks_about_one_other_visitor_in_the_singular() {
+    assert_eq!(question(1, "Ana"), "Tell the 1 other visitor that Ana joined?");
+  }
+
+  #[test]
+  fn asks_about_several_other_visitors_in_the_plural() {
+    assert_eq!(question(3, "Ana"), "Tell the 3 other visitors that Ana joined?");
   }
 
   fn committed() -> PathBuf {

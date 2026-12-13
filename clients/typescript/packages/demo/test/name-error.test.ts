@@ -1,7 +1,7 @@
 import { StatusCode } from "@pavia/client";
 import { describe, expect, it } from "vitest";
 import { GreetingHelloError, type NameError } from "../src/contract.js";
-import { reason } from "../src/greeting.js";
+import { reason } from "../src/name-error.js";
 
 function refusal(detail: NameError | undefined, message = "refused"): GreetingHelloError {
   return new GreetingHelloError(StatusCode.INVALID_ARGUMENT, message, { detail });
