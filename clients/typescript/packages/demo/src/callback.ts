@@ -5,15 +5,21 @@ import { openPanel, part, showResult } from "./panel.js";
 const SENT = "The server called you, then sent you a notification.";
 const NOTHING_SENT = "The server called you. You did not say yes, so it sent nothing.";
 
+/** Whether focus may move into the panel: nothing has it, or it is already inside `panel`. */
+function mayMoveFocus(panel: HTMLElement): boolean {
+  const focused = document.activeElement;
+  return focused === null || focused === document.body || panel.contains(focused);
+}
+
 /**
- * Shows `question` in `box` with Yes and No, moves focus to Yes, and resolves to the answer. An abort of `signal`
+ * Shows `question` in `section` with Yes and No, moves focus to Yes, and resolves to the answer. An abort of `signal`
  * counts as No. The question and the answers are cleared when it resolves.
  */
-function ask(box: HTMLElement, question: string, signal: AbortSignal): Promise<boolean> {
-  const text = part(box, "[data-question]");
-  const answers = part(box, "[data-answers]");
-  const yes = part(box, "[name=yes]", HTMLButtonElement);
-  const no = part(box, "[name=no]", HTMLButtonElement);
+function ask(section: HTMLElement, question: string, signal: AbortSignal): Promise<boolean> {
+  const text = part(section, "[data-question]");
+  const answers = part(section, "[data-answers]");
+  const yes = part(section, "[name=yes]", HTMLButtonElement);
+  const no = part(section, "[name=no]", HTMLButtonElement);
   return new Promise((resolve) => {
     const answered = new AbortController();
     const answer = (given: boolean) => {
@@ -24,7 +30,7 @@ function ask(box: HTMLElement, question: string, signal: AbortSignal): Promise<b
     };
     text.textContent = question;
     answers.hidden = false;
-    yes.focus();
+    if (mayMoveFocus(section)) yes.focus();
     yes.addEventListener("click", () => answer(true), { signal: answered.signal });
     no.addEventListener("click", () => answer(false), { signal: answered.signal });
     signal.addEventListener("abort", () => answer(false), { once: true, signal: answered.signal });
@@ -37,7 +43,6 @@ function ask(box: HTMLElement, question: string, signal: AbortSignal): Promise<b
  * `callback/confirm`, which the page answers with Yes or No, and on Yes sends `callback/notice`.
  */
 export async function mountCallback(section: HTMLElement): Promise<void> {
-  const box = part(section, "[data-confirm]");
   const notice = part(section, "[data-notice]");
 
   const showNotice = (text: string): void => {
@@ -45,7 +50,7 @@ export async function mountCallback(section: HTMLElement): Promise<void> {
   };
 
   const handlers = registerCallbackHandlers({
-    confirm: (question, { signal }) => ask(box, question, signal),
+    confirm: (question, { signal }) => ask(section, question, signal),
     notice: showNotice,
   });
   const connection = await openPanel(section, { handlers });
@@ -62,8 +67,7 @@ export async function mountCallback(section: HTMLElement): Promise<void> {
       showResult(section, error.message);
     } finally {
       callMe.disabled = false;
-      const focused = document.activeElement;
-      if (focused === null || focused === document.body || box.contains(focused)) callMe.focus();
+      if (mayMoveFocus(section)) callMe.focus();
     }
   });
 }

@@ -31,9 +31,7 @@ test("calls the tab back with a question, and on Yes sends it a notification", a
   await expect(frames(callback).filter({ hasText: /^received RESULT #\d+/ })).toHaveCount(1);
 });
 
-test("a keyboard user answers the question: focus moves to Yes, the question is announced, and focus returns to Call me", async ({
-  page,
-}) => {
+test("a keyboard user answers: focus moves to Yes, the question is announced, focus returns", async ({ page }) => {
   await openDemo(page);
   const callback = panel(page, TITLE);
   const live = callback.locator('[aria-live="polite"]');
@@ -48,6 +46,27 @@ test("a keyboard user answers the question: focus moves to Yes, the question is 
   await page.keyboard.press("Enter");
   await expect(callback.getByRole("status")).toHaveText(SENT);
   await expect(callMe).toBeFocused();
+});
+
+test("a question that arrives while you type elsewhere leaves your focus alone", async ({ page }) => {
+  await openDemo(page);
+  const callback = panel(page, TITLE);
+  const callMe = callback.getByRole("button", { name: "Call me" });
+  const message = panel(page, CHAT).getByLabel("Message");
+  await expect(callMe).toBeEnabled();
+  await expect(message).toBeEnabled();
+  const handles = [await callMe.elementHandle(), await message.elementHandle()];
+  await page.evaluate(([call, field]) => {
+    (call as HTMLElement).click();
+    (field as HTMLElement).focus();
+  }, handles);
+  await expect(callback.getByText(QUESTION)).toBeVisible();
+  await page.keyboard.type("hello");
+  await expect(message).toBeFocused();
+  await expect(message).toHaveValue("hello");
+  await expect(callback.getByRole("button", { name: "Yes" })).not.toBeFocused();
+  await callback.getByRole("button", { name: "No" }).click();
+  await expect(callback.getByRole("status")).toHaveText(NOTHING_SENT);
 });
 
 test("sends nothing when the answer is No", async ({ page }) => {
