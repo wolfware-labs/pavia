@@ -3899,6 +3899,56 @@ async fn shares_the_close_bound_with_the_websocket_close() {
   ));
 }
 
+async fn only_first_pong_is_written(ping_count: u8) {
+  for late_by in [Duration::ZERO, Duration::from_millis(1)] {
+    let (endpoint, mut endings) = recording(&Registry::new(), MethodRegistry::new(), SessionConfig::default());
+    let gate = Arc::new(Mutex::new(Gate::Open));
+    let mut socket = gated_socket(endpoint, &gate).await;
+    established(&mut socket).await;
+    let stalled = Arc::new(tokio::sync::Notify::new());
+    let first_write = Arc::clone(&stalled);
+    *gate.lock().unwrap() = Gate::StallWhen(Box::new(move |_| {
+      first_write.notify_one();
+      true
+    }));
+    let mut message: Vec<u8> = (1..=ping_count).flat_map(|id| heartbeat_frame(0x04, &[id])).collect();
+    message.extend(close_frame(0));
+    send(&mut socket, message).await;
+    tokio::time::timeout(EXPECT_WITHIN, stalled.notified())
+      .await
+      .expect("the first PONG stalls");
+    let Gate::Stalled(Some(waker)) = std::mem::replace(&mut *gate.lock().unwrap(), Gate::Open) else {
+      panic!("the first PONG was released early");
+    };
+    waker.wake();
+    tokio::time::advance(crate::websocket::CLOSE_FLUSH + late_by).await;
+    assert!(matches!(
+      endings.recv().await,
+      Some(Ending::Closed {
+        code: CloseCode::Normal,
+        by: Side::Client,
+        ..
+      })
+    ));
+    assert_eq!(
+      socket.next().await.unwrap().unwrap(),
+      Message::binary(heartbeat_frame(0x05, &[1]))
+    );
+    let next = socket.next().await;
+    assert!(!matches!(next, Some(Ok(_))), "another write after the first PONG: {next:?}");
+  }
+}
+
+#[tokio::test(start_paused = true)]
+async fn skips_the_websocket_close_at_the_close_bound() {
+  only_first_pong_is_written(1).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn skips_the_next_transmit_at_the_close_bound() {
+  only_first_pong_is_written(2).await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn starts_no_handler_for_a_call_that_arrives_with_the_close() {
   let (methods, started, _) = forever();
