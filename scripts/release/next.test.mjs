@@ -206,15 +206,25 @@ describe("next.mjs", { concurrency: true }, () => {
     assert.equal(release.previous, null);
   });
 
-  it("fails on an unpublished previous release that is not abandoned, naming the ways out", async () => {
-    const repo = repository().tag("v0.0.0").commit("feat: a").tag("v0.1.0").commit("feat: b").tag("v0.2.0").push();
-    await assert.rejects(next(repo, await registry()), (error) => {
-      assert.match(error.stderr, /v0\.1\.0 is tagged but not published/);
-      assert.match(error.stderr, /run the release again/);
-      assert.match(error.stderr, /scripts\/release\/abandoned\.txt/);
-      return true;
+  for (const [packagesPresent, releasePresent, missing] of [
+    [true, false, "GitHub release v0.1.0"],
+    [false, true, "pavia-proto, @pavia/client"],
+    [false, false, "pavia-proto, @pavia/client, GitHub release v0.1.0"],
+  ]) {
+    it(`names the missing items and recovery steps when the previous tag lacks ${missing}`, async () => {
+      const repo = repository().tag("v0.0.0").commit("feat: a").tag("v0.1.0").commit("feat: b").tag("v0.2.0").push();
+      const fake = await registry();
+      if (packagesPresent) fake.publish("0.1.0");
+      if (releasePresent) fake.release("0.1.0");
+      await assert.rejects(next(repo, fake), (error) => {
+        assert.ok(error.stderr.includes(`v0.1.0 is missing ${missing}.`), error.stderr);
+        assert.equal(error.stderr.includes("gh release create v0.1.0 --verify-tag"), !releasePresent);
+        assert.equal(error.stderr.includes("publish the missing packages"), !packagesPresent);
+        assert.match(error.stderr, /add 0\.1\.0 to scripts\/release\/abandoned\.txt/);
+        return true;
+      });
     });
-  });
+  }
 
   it("resumes the newest tag when the one before it is abandoned", async () => {
     const repo = repository().tag("v0.0.0").commit("feat: a").tag("v0.1.0").commit("feat: b").tag("v0.2.0");

@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
 import { BRANCH, RELEASE_TAG, VERSION, commandLine, usageError } from "./cli.mjs";
-import { isPublished } from "./missing.mjs";
+import { missingForTag } from "./missing.mjs";
 
 export const ABANDONED = "scripts/release/abandoned.txt";
 
@@ -76,7 +76,7 @@ function resumed({ cwd, env, tag, previous }) {
   };
 }
 
-export async function nextRelease({ cwd, env, repositoryUrl, branch, abandoned, published }) {
+export async function nextRelease({ cwd, env, repositoryUrl, branch, abandoned, missing }) {
   const reachable = releaseTags(cwd, env);
   if (reachable.length === 0) {
     throw new Error(
@@ -90,10 +90,16 @@ export async function nextRelease({ cwd, env, repositoryUrl, branch, abandoned, 
   }
   const [newest, before] = reachable.filter((tag) => tag !== SEED && !abandoned.includes(tag.slice(1)));
 
-  if (newest && !(await published(newest))) {
-    if (before && !(await published(before))) {
+  if (newest && (await missing(newest)).length > 0) {
+    const unfinished = before ? await missing(before) : [];
+    if (unfinished.length > 0) {
+      const items = unfinished.map((item) => item === before ? `GitHub release ${before}` : item);
+      const steps = [];
+      if (unfinished.some((item) => item !== before)) steps.push("publish the missing packages from the tagged commit");
+      if (unfinished.includes(before)) steps.push(`run gh release create ${before} --verify-tag`);
       throw new Error(
-        `${before} is tagged but not published: run the release again from its commit to finish it, or add ${before.slice(1)} to ${ABANDONED} in a pull request to give it up`,
+        `${before} is missing ${items.join(", ")}. To finish it by hand, ${steps.join(", then ")}. ` +
+        `To abandon it, add ${before.slice(1)} to ${ABANDONED} in a pull request.`,
       );
     }
     return resumed({ cwd, env, tag: newest, previous: before ? before.slice(1) : null });
@@ -147,7 +153,7 @@ if (import.meta.main) {
       repositoryUrl: git(cwd, env, "remote", "get-url", "origin").trim(),
       branch: values.branch,
       abandoned: readAbandoned(cwd),
-      published: (tag) => isPublished({ cwd, env, version: tag.slice(1), ref: `refs/tags/${tag}` }),
+      missing: (tag) => missingForTag({ cwd, env, version: tag.slice(1), ref: `refs/tags/${tag}` }),
     });
     process.stdout.write(`${JSON.stringify(release)}\n`);
   } catch (error) {

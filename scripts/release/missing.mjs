@@ -137,13 +137,13 @@ export function publishableCratesAt(cwd, env, ref) {
   }
 }
 
-export async function isPublished({ cwd, env, version, ref, fetch = globalThis.fetch }) {
+export async function missingForTag({ cwd, env, version, ref, fetch = globalThis.fetch }) {
   const { index, registry } = registriesFrom(env);
   const names = publishableCratesAt(cwd, env, ref);
-  const crates = await missingCrates({ names, version, fetch, index });
-  return crates.length === 0
-    && !(await npmMissing({ version, fetch, registry }))
-    && !(await githubMissing({ env, version, fetch }));
+  const missing = await missingCrates({ names, version, fetch, index });
+  if (await npmMissing({ version, fetch, registry })) missing.push(NPM_PACKAGE);
+  if (await githubMissing({ env, version, fetch })) missing.push(`v${version}`);
+  return missing;
 }
 
 if (import.meta.main) {
