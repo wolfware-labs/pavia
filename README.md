@@ -16,6 +16,18 @@ Pavia is a real-time RPC and messaging protocol between browsers or apps and ser
 
 The wire format is binary CBOR framed so that routers and backplanes can read envelopes without decoding payloads, which lets a broadcast be encoded once per codec.
 
+## Install
+
+Pavia is at 0.x: any release can change anything, so pin an exact version. The first release is 0.1.0.
+
+```sh
+cargo add pavia-server@=0.1.0
+cargo install pavia-cli --version 0.1.0
+npm install @pavia/client@0.1.0
+```
+
+`pavia-server` re-exports `pavia-proto` and `pavia-contract` as `pavia_server::proto` and `pavia_server::contract`, so a server needs that one dependency line. Releases and how they are made are in [CONTRIBUTING.md](CONTRIBUTING.md#releasing).
+
 ## Features
 
 A checked item is implemented and covered by the conformance suite; the rest is planned, in roadmap order. Under an item, a checked sub-item is a part that already works on `main`, an unchecked one a part still open, and the milestone linked on the item tracks everything else.
@@ -107,11 +119,11 @@ spec/                 the specification: editor's draft and every frozen version
 vectors/              test vectors and conformance scripts shared by all implementations
 docs/design/          decision records that shape more than one issue
 crates/               Rust workspace members
-  pavia-proto/          sans-IO core: framing, streams, session state, sequencing
+  pavia-proto/          sans-IO core: framing, streams, session state
   pavia-contract/       type system, manifest, fingerprint
   pavia-codec/          typed codecs: contract values in the cbor and json data sections
   pavia-contract-derive/ derive macros for contract types
-  pavia-server/         tokio runtime: session tasks, registry, targeting, hooks
+  pavia-server/         tokio runtime: session tasks, registries, auth hooks
   pavia-axum/           axum adapter
   pavia-webtransport/   HTTP/3 subset and WebTransport session layer on quinn
   pavia-codegen/        client code generation from a manifest

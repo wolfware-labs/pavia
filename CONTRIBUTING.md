@@ -13,7 +13,7 @@ Dependencies between issues are GitHub relationships, not text: a capability lis
 - One capability or one spec change per PR, referencing its issue.
 - A behavior change lands in the spec and in `vectors/` with the code. Editing `spec/pavia-protocol.md` means cutting a new version; `spec/README.md` explains how and CI checks it.
 - Commits follow Conventional Commits and are signed.
-- Before pushing: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked`, `scripts/check-deps.sh`; in `clients/typescript`: `pnpm typecheck`, `pnpm lint`, `pnpm test`, and, when you changed the client's behaviour, the browser specs (`packages/e2e/README.md`).
+- Before pushing: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked`, `scripts/check-deps.sh`; in `clients/typescript`: `pnpm typecheck`, `pnpm lint`, `pnpm test`, and, when you changed the client's behavior, the browser specs (`packages/e2e/README.md`).
 - The TypeScript client uses the pnpm version in `packageManager` (`clients/typescript/package.json`). The package scripts call `pnpm` again, so that version has to come first on your `PATH`: run `corepack enable` (add `--install-directory <dir>` when corepack's default folder is not writable or not first on `PATH`; the folder must already exist), or install pnpm 12 or later yourself. In `clients/typescript`, `pnpm --version` prints the pinned version. An older pnpm fails with `ERR_PNPM_UNSUPPORTED_ENGINE`. Dependency build scripts are refused unless the package is listed under `allowBuilds` in `pnpm-workspace.yaml`, and a PR that adds an entry says why the package needs its script.
 - The fuzz crates under `crates/*/fuzz` keep lockfiles of their own, and CI fails when one is stale. After changing a crate's dependencies, refresh each fuzz lockfile:
   1. In the fuzz folder, run `cargo metadata --format-version 1 > /dev/null`. It adds what is missing, at the newest versions.
@@ -29,6 +29,20 @@ User guides live in the separate `wolfware-labs/pavia-docs` repository (created 
 ## Design decisions
 
 Decisions that shape more than one issue are recorded under `docs/design/` and linked from the issues they affect. Decisions local to one issue are recorded in that issue.
+
+## Releasing
+
+A release is started by hand. Nothing merges into a release on its own.
+
+- **Starting it.** Run the `release` workflow on `main`. It computes the version from Conventional Commits since the last release tag. A `fix:` increments the patch version and a `feat:` increments the minor version. A breaking change also increments the minor version while the major version is 0. Changes that only update docs, CI, or chores do not start a release.
+- **Checking the packages.** A pull request that touches the release files runs the same `build` job as a release. It stamps the version, verifies the Rust crates, builds the npm client, and checks the packed tarball. A dispatch on another branch also runs this dry run.
+- **Approving it.** After the build succeeds, approve the job in the `release` environment. The approved job builds nothing. It checks the remote head of `main` and the release tags against the plan. If either changed, start a new run. A retry can reuse the signed tag for the planned commit when that tag is the only change.
+- **What it publishes.** The job signs and verifies the tag, checks the npm tarball against the build's SHA-256 digest, and publishes `@pavia/client` with npm provenance. It then publishes missing crates in dependency order and creates the GitHub release. The workspace version on `main` stays at `0.0.0`.
+- **The seed tag.** The first release counts from a signed `v0.0.0` tag on an existing `main` commit. Without a `v*` tag the workflow fails and says so.
+- **After a failure or a rate limit.** Choose **Re-run failed jobs** to reuse the original plan and build. If crates.io returns HTTP 429, wait for the time in its response before retrying. npm publishes first, so this retry can skip npm and finish the crates. A version is complete when its crates, npm package, and published GitHub release all exist.
+- **Resuming from a fresh dispatch.** If `main` moved, dispatch the workflow again to finish the tagged version. It builds the tagged commit. If npm still needs publishing, the package carries provenance from the new run. When the dispatch commit differs from the tagged commit, the provenance identifies the dispatch commit even though the package was built from the tagged commit.
+- **Giving a version up.** Tags are protected and cannot be moved. To abandon a tagged version that will not be finished, add its version on a line of its own to `scripts/release/abandoned.txt` in a pull request. The next release then counts from the commits after that tag.
+- **The signing key.** The company keeps the release tag signing key in 1Password. The release workflow uses the private key from the `RELEASE_SIGNING_KEY` secret of the `release` environment. Before rotating the key, finish any incomplete release with **Re-run failed jobs**, or abandon it by adding its version on a line of its own to `scripts/release/abandoned.txt` in a pull request. Then update the `RELEASE_SIGNING_KEY` secret. Finally, open a pull request to replace the public key in `.github/release-signers` using OpenSSH's `allowed_signers` format.
 
 ## License
 

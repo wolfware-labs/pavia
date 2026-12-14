@@ -33,16 +33,16 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
-use pavia_contract::Contract;
-use pavia_proto::data::Value;
-use pavia_proto::error::ErrorStatus;
-use pavia_proto::registry::StatusCode;
-use pavia_proto::session::Config as SessionConfig;
-use pavia_proto::stream::Shape;
 use pavia_server::auth::{AllowAll, Permissive};
+use pavia_server::contract::Contract;
 use pavia_server::methods::{
   Accepts, Handler, HandlerContext, HandlerError, MethodEntry, MethodName, MethodRegistry, StatusError, Yields,
 };
+use pavia_server::proto::data::Value;
+use pavia_server::proto::error::ErrorStatus;
+use pavia_server::proto::registry::StatusCode;
+use pavia_server::proto::session::Config as SessionConfig;
+use pavia_server::proto::stream::Shape;
 use pavia_server::session;
 use pavia_server::sessions::{CallOptions, Registry};
 use pavia_server::websocket::{Config, Endpoint, Transport};
@@ -266,9 +266,9 @@ mod tests {
   use std::time::Duration;
   use std::{env, fs};
 
-  use pavia_proto::data::Value;
   use pavia_server::manifest;
   use pavia_server::methods::{HandlerError, StatusError};
+  use pavia_server::proto::data::Value;
 
   use super::{
     CONFIRM_DEADLINE, MAX_READINGS, NameError, check_line, check_name, confirm_deadline, hello, invalid_argument, methods,

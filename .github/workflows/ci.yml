@@ -57,6 +57,51 @@ jobs:
       - name: Crate dependency rules self-test
         run: scripts/test-check-deps.sh
 
+  package:
+    name: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: package
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: clients/typescript/package.json
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: clients/typescript/pnpm-lock.yaml
+      - name: Install client dependencies
+        working-directory: clients/typescript
+        run: pnpm install --frozen-lockfile
+      - name: Test the package checkers
+        run: |
+          scripts/test-check-package.sh
+          scripts/test-check-npm-pack.sh
+          scripts/test-check-out-of-tree.sh
+      - name: Package the publishable crates
+        run: scripts/check-package.sh
+      - name: Build the TypeScript client
+        working-directory: clients/typescript
+        run: pnpm --filter @pavia/client --fail-if-no-match run build
+      - name: Pack the TypeScript client
+        working-directory: clients/typescript/packages/client
+        run: pnpm pack --out "$RUNNER_TEMP/pavia-client.tgz"
+      - name: Check the npm package
+        run: scripts/check-npm-pack.sh "$RUNNER_TEMP/pavia-client.tgz" 0.0.0
+      - name: Build the demo and typecheck the generated client from packages
+        run: scripts/check-out-of-tree.sh --from-package --client "$RUNNER_TEMP/pavia-client.tgz"
+
   coverage:
     name: coverage
     runs-on: ubuntu-latest
@@ -386,11 +431,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: scripts/release/package.json
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
-      - name: Test the soak failure reporter
-        run: node --test scripts/test-report-soak-failure.cjs
+          cache: pnpm
+          cache-dependency-path: scripts/release/pnpm-lock.yaml
+      - name: Install release script dependencies
+        working-directory: scripts/release
+        run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Test the soak failure reporter and release scripts
+        run: node --test scripts/test-*.cjs scripts/release/*.test.mjs
       - name: Audit the workflows and the Dependabot config with zizmor
         run: pipx run --spec "$ZIZMOR" zizmor --offline --strict-collection --collect=all --format=github .
 

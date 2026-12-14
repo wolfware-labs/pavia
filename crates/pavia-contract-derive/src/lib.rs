@@ -12,12 +12,20 @@
 //! - `rename = "name"` on the type, a field or a variant: the name in the manifest;
 //! - `optional` on a named field of type `Option<T>`: the key may be missing on the wire;
 //! - `open` on an enum: decoders accept unknown variants (§12.1);
-//! - `crate = "path"` on the type: the path the generated code reaches `pavia_contract` by, for a crate
-//!   that renames the dependency or uses the derive through a re-export.
+//! - `crate = "path"` on the type selects the path used in the generated code.
 //!
 //! Every name, after any rename, must match `[A-Za-z_][A-Za-z0-9_]*` (§12.2). A generic type's name is
-//! monomorphized: `Page<Message>` is `Page_Message` (§12.1). The generated code refers to the
-//! `pavia_contract` crate as `::pavia_contract` unless `crate` says otherwise.
+//! monomorphized: `Page<Message>` is `Page_Message` (§12.1).
+//!
+//! An explicit `#[pavia(crate = "path")]` takes precedence. Otherwise the derive looks for a
+//! `pavia-contract` dependency and uses its local name, including a Cargo rename. Next it looks for
+//! `pavia-server` and uses that dependency's `contract` re-export. If neither lookup succeeds,
+//! the generated path is `::pavia_contract`.
+//!
+//! Set `crate` to the public path when a facade re-exports the contract crate. The lookup also reads
+//! `[dev-dependencies]`. If a library depends on `pavia-server` and lists `pavia-contract` only under
+//! `[dev-dependencies]`, Cargo makes the latter available to tests but the library build fails with E0433.
+//! Use `#[pavia(crate = "pavia_server::contract")]` on the type so both builds use the server's re-export.
 //!
 //! See the crate README for its place in the workspace.
 #![forbid(unsafe_code)]

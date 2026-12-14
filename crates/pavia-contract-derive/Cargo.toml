@@ -1,23 +1,25 @@
 [package]
 name = "pavia-contract-derive"
-description = "Derive macros for Pavia contract types"
+description = "The derive macro for Pavia contract types"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true
-homepage.workspace = true
 authors.workspace = true
 license.workspace = true
+keywords = ["pavia", "rpc", "derive"]
+categories = ["development-tools::procedural-macro-helpers"]
 
 [lib]
 proc-macro = true
 
 [dependencies]
+proc-macro-crate.workspace = true
 proc-macro2.workspace = true
 quote.workspace = true
 syn.workspace = true
 
 [dev-dependencies]
-pavia-contract.workspace = true
+pavia-contract = { path = "../pavia-contract" }
 serde_json.workspace = true
 trybuild.workspace = true

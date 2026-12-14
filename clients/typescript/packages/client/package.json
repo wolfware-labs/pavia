@@ -1,7 +1,7 @@
 {
   "name": "@pavia/client",
-  "version": "0.1.0-alpha.0",
-  "description": "TypeScript runtime for the Pavia protocol",
+  "version": "0.0.0",
+  "description": "TypeScript runtime for the Pavia protocol: WebSocket sessions, calls, streams and typed codecs",
   "license": "MIT OR Apache-2.0",
   "type": "module",
   "main": "./dist/index.js",
@@ -13,7 +13,10 @@
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "LICENSE-MIT",
+    "LICENSE-APACHE",
+    "NOTICE"
   ],
   "sideEffects": false,
   "scripts": {
@@ -21,7 +24,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json && tsc -p tsconfig.generated.json",
     "test": "vitest run --passWithNoTests",
     "bench": "vitest bench --run --reporter=verbose",
-    "bench:check": "PAVIA_BENCH_CHECK=1 vitest bench --run --reporter=verbose"
+    "bench:check": "PAVIA_BENCH_CHECK=1 vitest bench --run --reporter=verbose",
+    "prepack": "node --input-type=module -e \"import { copyFileSync } from 'node:fs'; for (const name of ['LICENSE-MIT', 'LICENSE-APACHE', 'NOTICE']) copyFileSync('../../../../' + name, name)\""
   },
   "repository": {
     "type": "git",
@@ -30,6 +34,23 @@
   },
   "devDependencies": {
     "@pavia/vectors": "workspace:*",
-    "@types/node": "^26.6.11"
+    "@types/node": "^24"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "keywords": [
+    "pavia",
+    "rpc",
+    "websocket",
+    "typescript"
+  ],
+  "homepage": "https://github.com/wolfware-labs/pavia#readme",
+  "bugs": {
+    "url": "https://github.com/wolfware-labs/pavia/issues"
   }
 }
