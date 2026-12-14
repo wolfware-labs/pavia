@@ -120,7 +120,7 @@ describe("client session", () => {
       type: "HELLO",
       versions: [1n],
       codecs: ["cbor", "json"],
-      client: { name: "pavia-ts" },
+      client: CLIENT_INFO,
     });
     session.handleInput({ kind: "message", data: message(welcome()) }, 5);
     expect(kinds(drain(session))).toEqual(["established"]);

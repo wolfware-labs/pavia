@@ -45,7 +45,7 @@ export const DEFAULT_MAX_CALLS = 100n;
 export const DEFAULT_HANDSHAKE_TIMEOUT = 10_000;
 
 /** The `client` map sent in HELLO when the options set none. */
-export const CLIENT_INFO: ClientInfo = { name: "pavia-ts", version: "0.1.0-alpha.0" };
+export const CLIENT_INFO: ClientInfo = { name: "pavia-ts", version: "0.0.0" };
 
 /** What the session offers in HELLO and how it bounds what it receives. */
 export interface SessionOptions {
