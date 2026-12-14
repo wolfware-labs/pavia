@@ -16,14 +16,15 @@ license = "MIT"
 
 const box = sandbox();
 let env;
+let signer;
 
 before(() => {
-  ({ env } = box.identity("release"));
+  ({ env, signer } = box.identity("release"));
 });
 
 after(box.cleanup);
 
-const repository = () => box.repository(env);
+const repository = () => box.repository(env).write(".github/release-signers", signer + "\n").commit("chore: add signer");
 
 async function registry(...versions) {
   const fake = await box.registry();
@@ -73,7 +74,7 @@ describe("next.mjs", { concurrency: true }, () => {
         return false;
       }
     `);
-    for (const name of ["next.mjs", "cli.mjs", "missing.mjs", "crates.mjs", "stamp.mjs"]) {
+    for (const name of ["next.mjs", "cli.mjs", "missing.mjs", "check-tag.mjs", "crates.mjs", "stamp.mjs"]) {
       copyFileSync(new URL(name, import.meta.url), join(repo.cwd, name));
     }
     await runScript(join(repo.cwd, "next.mjs"), [], { cwd: repo.cwd, env: { ...env, ...fake.env } });
@@ -82,6 +83,25 @@ describe("next.mjs", { concurrency: true }, () => {
       { atImport: false, atCall: false },
     );
   });
+
+  for (const kind of ["lightweight", "unlisted signer"]) {
+    it(`requires an admin to delete a reachable ${kind} tag`, async () => {
+      const repo = repository().tag("v0.0.0").commit("feat: add a flag");
+      if (kind === "lightweight") {
+        repo.git("update-ref", "refs/tags/v0.1.0", repo.head());
+      } else {
+        const other = box.identity("other-release");
+        const key = join(other.env.HOME, "other-release-key.pub");
+        repo.git("-c", `user.signingkey=${key}`, "tag", "-s", "-m", "v", "v0.1.0");
+      }
+      repo.push();
+      await assert.rejects(next(repo, await registry()), (error) => {
+        assert.match(error.stderr, /v0\.1\.0 was never a release/);
+        assert.match(error.stderr, /repository admin must delete/);
+        return true;
+      });
+    });
+  }
 
   it("refuses a repository with no v* tag, naming the seed step", async () => {
     const repo = repository().commit("feat: a").push();

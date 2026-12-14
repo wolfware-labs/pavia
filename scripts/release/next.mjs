@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
+import { SIGNERS, tagProblem } from "./check-tag.mjs";
 import { BRANCH, RELEASE_TAG, VERSION, commandLine, usageError } from "./cli.mjs";
 import { NPM_PACKAGE, missingForTag } from "./missing.mjs";
 
@@ -80,13 +81,21 @@ function hasMissing({ crates, npm, githubRelease }) {
   return crates.length > 0 || npm || githubRelease;
 }
 
-export async function nextRelease({ cwd, env, repositoryUrl, branch, abandoned, missing }) {
+export async function nextRelease({ cwd, env, repositoryUrl, branch, abandoned, missing, signers = SIGNERS }) {
   const reachable = releaseTags(cwd, env);
   if (reachable.length === 0) {
     throw new Error(
       `no v* tag is reachable from HEAD; push the signed seed tag ${SEED} on a commit of main first ` +
       `(CONTRIBUTING.md, "Releasing"), so the first release is 0.1.0`,
     );
+  }
+  for (const tag of reachable) {
+    if (tag === SEED) continue;
+    const commit = git(cwd, env, "rev-parse", "--verify", `refs/tags/${tag}^{commit}`).trim();
+    const problem = tagProblem({ cwd, env, tag, commit, signers, branch });
+    if (problem) {
+      throw new Error(`${tag} was never a release: ${problem}. A repository admin must delete the protected tag.`);
+    }
   }
   for (const version of abandoned) {
     if (git(cwd, env, "tag", "--list", `v${version}`).trim() === "") {
