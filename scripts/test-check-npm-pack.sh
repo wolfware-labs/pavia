@@ -22,9 +22,8 @@ esac
 checker=$(realpath "$(dirname "$0")")/check-npm-pack.sh
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-export npm_config_cache="$work/cache"
 template="$work/template"
-mkdir -p "$template"/{src,test,dist}
+mkdir -p "$template/dist"
 cat > "$template/package.json" <<'JSON'
 {
   "name": "@pavia/client",
@@ -35,13 +34,14 @@ cat > "$template/package.json" <<'JSON'
 }
 JSON
 printf '%s\n' 'export const CLIENT_INFO = { name: "pavia-ts", version: "0.1.0" };' > "$template/dist/session.js"
-for name in LICENSE-MIT LICENSE-APACHE NOTICE src/index.ts test/index.ts; do
+for name in LICENSE-MIT LICENSE-APACHE NOTICE; do
   echo fixture > "$template/$name"
 done
 
 expect() {
   local label=$1 expected=$2 detail=$3 actual=0
-  "$checker" "$package" 0.1.0 > "$work/output" 2>&1 || actual=$?
+  tar -czf "$work/client.tgz" -C "$(dirname "$package")" package
+  "$checker" "$work/client.tgz" 0.1.0 > "$work/output" 2>&1 || actual=$?
   if [[ $actual != "$expected" ]] || ! grep -Fq -- "$detail" "$work/output"; then
     echo "test-check-npm-pack: $label expected exit $expected and '$detail', got exit $actual" >&2
     cat "$work/output" >&2
@@ -51,7 +51,8 @@ expect() {
 }
 
 fixture() {
-  package="$work/$1"
+  mkdir -p "$work/$1"
+  package="$work/$1/package"
   cp -R "$template" "$package"
 }
 
@@ -71,7 +72,8 @@ expect "clean package" 0 "check-npm-pack: ok"
 
 for dir in src test; do
   fixture "$dir"
-  manifest ".files += [\"$dir\"]"
+  mkdir -p "$package/$dir"
+  echo fixture >"$package/$dir/index.ts"
   expect "packed $dir file" 1 "$dir/index.ts"
 done
 

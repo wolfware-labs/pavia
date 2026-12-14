@@ -105,8 +105,11 @@ jobs:
         run: |
           corepack pnpm install --frozen-lockfile
           corepack pnpm --filter @pavia/client --fail-if-no-match run build
+      - name: Pack the client
+        working-directory: clients/typescript/packages/client
+        run: corepack pnpm pack --out "$RUNNER_TEMP/pavia-client.tgz"
       - name: Check the npm package
-        run: scripts/check-npm-pack.sh clients/typescript/packages/client "$VERSION"
+        run: scripts/check-npm-pack.sh "$RUNNER_TEMP/pavia-client.tgz" "$VERSION"
 
   publish:
     needs: plan
@@ -234,13 +237,13 @@ jobs:
         run: |
           corepack pnpm install --frozen-lockfile
           corepack pnpm --filter @pavia/client --fail-if-no-match run build
-      - name: Verify the npm package
-        if: steps.missing.outputs.npm == 'true'
-        run: scripts/check-npm-pack.sh clients/typescript/packages/client "$VERSION"
       - name: Pack the npm client
         if: steps.missing.outputs.npm == 'true'
         working-directory: clients/typescript/packages/client
         run: corepack pnpm pack --out "$RUNNER_TEMP/pavia-client.tgz"
+      - name: Verify the npm package
+        if: steps.missing.outputs.npm == 'true'
+        run: scripts/check-npm-pack.sh "$RUNNER_TEMP/pavia-client.tgz" "$VERSION"
       - name: Publish the npm client
         if: steps.missing.outputs.npm == 'true'
         env:

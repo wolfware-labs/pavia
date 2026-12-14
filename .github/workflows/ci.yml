@@ -94,11 +94,11 @@ jobs:
       - name: Build the TypeScript client
         working-directory: clients/typescript
         run: pnpm --filter @pavia/client --fail-if-no-match run build
-      - name: Check the npm package
-        run: scripts/check-npm-pack.sh clients/typescript/packages/client 0.0.0
       - name: Pack the TypeScript client
         working-directory: clients/typescript/packages/client
         run: pnpm pack --out "$RUNNER_TEMP/pavia-client.tgz"
+      - name: Check the npm package
+        run: scripts/check-npm-pack.sh "$RUNNER_TEMP/pavia-client.tgz" 0.0.0
       - name: Build the demo and typecheck the generated client from packages
         run: scripts/check-out-of-tree.sh --from-package --client "$RUNNER_TEMP/pavia-client.tgz"
 
