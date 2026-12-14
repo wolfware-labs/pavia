@@ -1,6 +1,5 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import semanticRelease from "semantic-release";
 
 import { BRANCH, RELEASE_TAG, VERSION, commandLine, usageError } from "./cli.mjs";
 import { isPublished } from "./missing.mjs";
@@ -100,6 +99,10 @@ export async function nextRelease({ cwd, env, repositoryUrl, branch, abandoned, 
     return resumed({ cwd, env, tag: newest, previous: before ? before.slice(1) : null });
   }
 
+  delete process.env.GH_TOKEN;
+  const releaseEnv = { ...env };
+  delete releaseEnv.GH_TOKEN;
+  const { default: semanticRelease } = await import("semantic-release");
   const preset = "conventionalcommits";
   const result = await semanticRelease(
     {
@@ -113,7 +116,7 @@ export async function nextRelease({ cwd, env, repositoryUrl, branch, abandoned, 
         ["@semantic-release/release-notes-generator", { preset }],
       ],
     },
-    { cwd, env, stdout: process.stderr, stderr: process.stderr },
+    { cwd, env: releaseEnv, stdout: process.stderr, stderr: process.stderr },
   );
   if (!result || !result.nextRelease) {
     return null;

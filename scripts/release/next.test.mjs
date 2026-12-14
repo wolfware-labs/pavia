@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { copyFileSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 
 import { isPrerelease, releaseRules } from "./next.mjs";
@@ -57,6 +59,26 @@ describe("releaseRules and isPrerelease", () => {
 });
 
 describe("next.mjs", { concurrency: true }, () => {
+  it("removes the job token before loading and calling semantic-release", async () => {
+    const repo = repository().tag("v0.1.0").commit("feat: add a flag").push();
+    const fake = await registry("0.1.0");
+    const module = "node_modules/semantic-release";
+    repo.write(`${module}/package.json`, JSON.stringify({ type: "module", exports: "./index.js" }));
+    repo.write(`${module}/index.js`, `
+      import { writeFileSync } from "node:fs";
+      const atImport = Object.hasOwn(process.env, "GH_TOKEN");
+      export default function (options, { env }) {
+        writeFileSync("observed.json", JSON.stringify({ atImport, atCall: Object.hasOwn(env, "GH_TOKEN") }));
+        return false;
+      }
+    `);
+    for (const name of ["next.mjs", "cli.mjs", "missing.mjs", "stamp.mjs"]) {
+      copyFileSync(new URL(name, import.meta.url), join(repo.cwd, name));
+    }
+    await runScript(join(repo.cwd, "next.mjs"), [], { cwd: repo.cwd, env: { ...env, ...fake.env } });
+    assert.deepEqual(JSON.parse(readFileSync(join(repo.cwd, "observed.json"), "utf8")), { atImport: false, atCall: false });
+  });
+
   it("refuses a repository with no v* tag, naming the seed step", async () => {
     const repo = repository().commit("feat: a").push();
     await assert.rejects(next(repo, await registry()), /seed tag v0\.0\.0/);
