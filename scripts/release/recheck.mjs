@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 
 import { SIGNERS, tagProblem } from "./check-tag.mjs";
 import { RELEASE_TAG, commandLine } from "./cli.mjs";
+import { releaseRules, releaseTags } from "./next.mjs";
 
 function git(...args) {
   return execFileSync("git", args, { encoding: "utf8", timeout: 60_000 }).trimEnd();
@@ -28,6 +29,16 @@ function requireEqual(what, planned, current) {
   if (planned !== current) throw new Error(`${what}: planned ${planned}, found ${current}. Start a new run.`);
 }
 
+function requireNextVersion(baseTag, version) {
+  if (!baseTag) throw new Error("no release tag is reachable from the planned commit");
+  const base = baseTag.slice(1);
+  const [major, minor, patch] = base.split(".").map(BigInt);
+  const steps = [`${major}.${minor}.${patch + 1n}`, `${major}.${minor + 1n}.0`];
+  const breaking = releaseRules(base).find((rule) => rule.breaking)?.release ?? "major";
+  if (breaking === "major") steps.push(`${major + 1n}.0.0`);
+  if (!steps.includes(version)) throw new Error(`${version} is not a next release step from ${baseTag}`);
+}
+
 function recheck(remote, env) {
   const { PLANNED_HEAD, PLANNED_TAGS, PLANNED_SHA, PLANNED_RESUME, VERSION } = env;
   const tag = `v${VERSION}`;
@@ -38,6 +49,10 @@ function recheck(remote, env) {
   const ref = `refs/tags/${tag}`;
   const object = remote.get(ref);
   const resume = PLANNED_RESUME === "true";
+  if (!resume) {
+    requireEqual("release commit", PLANNED_HEAD, PLANNED_SHA);
+    requireEqual("checkout tag digest", tagDigest(remote), tagDigest(refs(".")));
+  }
   if (resume && !object) throw new Error(`planned tag ${tag} at ${PLANNED_SHA} is missing from origin`);
   if (object) {
     const target = remote.get(`${ref}^{}`);
@@ -54,6 +69,10 @@ function recheck(remote, env) {
     }
   }
   requireEqual("tag digest", PLANNED_TAGS, tagDigest(remote));
+  if (!resume) {
+    const base = releaseTags(process.cwd(), env, PLANNED_SHA).find((name) => name !== tag);
+    requireNextVersion(base, VERSION);
+  }
   return Boolean(object);
 }
 

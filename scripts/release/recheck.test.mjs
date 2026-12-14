@@ -16,9 +16,12 @@ before(() => {
 });
 after(box.cleanup);
 
-async function planned({ resume = false } = {}) {
+async function planned({ resume = false, base = "0.0.0", abandoned = false } = {}) {
   const repo = box.repository(signer.env).write(".github/release-signers", signer.signer + "\n");
-  repo.commit("chore: add signer").tag("v0.0.0").commit("feat: example");
+  repo.commit("chore: add signer").tag("v0.0.0");
+  if (base !== "0.0.0") repo.commit("feat: prior release").tag(`v${base}`);
+  if (abandoned) repo.write("scripts/release/abandoned.txt", base + "\n");
+  repo.commit("feat: example");
   if (resume) repo.tag(tag);
   repo.push();
   const digest = (await repo.run("recheck.mjs", "--snapshot")).trim();
@@ -42,6 +45,47 @@ describe("recheck.mjs", () => {
       assert.equal(await check(), `tagged=${resume}`);
     });
   }
+
+  it("requires a fresh release to use the planned main head", async () => {
+    const { repo, env, check } = await planned();
+    env.PLANNED_SHA = repo.git("rev-parse", "HEAD^").trim();
+    await assert.rejects(check(), /release commit/);
+  });
+
+  it("accepts a resumed release at its signed commit behind main", async () => {
+    const { repo, env, check } = await planned({ resume: true });
+    repo.commit("docs: add example").push();
+    env.PLANNED_HEAD = repo.head();
+    assert.equal(await check(), "tagged=true");
+  });
+
+  for (const [base, allowed, refused] of [
+    ["0.0.0", ["0.0.1", "0.1.0"], ["1.0.0", "99.0.0"]],
+    ["0.1.0", ["0.1.1", "0.2.0"], ["0.1.0", "0.0.9", "0.3.0", "1.0.0"]],
+    ["1.2.3", ["1.2.4", "1.3.0", "2.0.0"], ["1.2.5", "2.0.1"]],
+  ]) {
+    it(`accepts only the next release steps from v${base}`, async () => {
+      const { env, check } = await planned({ base });
+      for (const version of allowed) {
+        env.VERSION = version;
+        assert.equal(await check(), "tagged=false");
+      }
+      for (const version of refused) {
+        env.VERSION = version;
+        await assert.rejects(check(), /next release step|different commit/, version);
+      }
+    });
+  }
+
+  it("counts an abandoned tag as an occupied version", async () => {
+    const { env, check } = await planned({ base: "0.1.0", abandoned: true });
+    env.VERSION = "0.2.0";
+    assert.equal(await check(), "tagged=false");
+    for (const version of ["0.1.0", "0.3.0"]) {
+      env.VERSION = version;
+      await assert.rejects(check(), /next release step|different commit/, version);
+    }
+  });
 
   it("refuses a change to main", async () => {
     const { repo, check, env } = await planned();

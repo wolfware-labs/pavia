@@ -14,8 +14,8 @@ function git(cwd, env, ...args) {
   return execFileSync("git", args, { cwd, env, encoding: "utf8" });
 }
 
-function releaseTags(cwd, env) {
-  return git(cwd, env, "tag", "--list", "v*", "--merged", "HEAD", "--sort=-v:refname")
+export function releaseTags(cwd, env, commit = "HEAD") {
+  return git(cwd, env, "tag", "--list", "v*", "--merged", commit, "--sort=-v:refname")
     .split("\n")
     .filter((name) => RELEASE_TAG.test(name));
 }
