@@ -19,13 +19,13 @@
 //!
 //! An explicit `#[pavia(crate = "path")]` takes precedence. Otherwise the derive looks for a
 //! `pavia-contract` dependency and uses its local name, including a Cargo rename. Next it looks for
-//! `pavia-server` and uses that dependency’s `contract` re-export. If neither lookup succeeds,
+//! `pavia-server` and uses that dependency's `contract` re-export. If neither lookup succeeds,
 //! the generated path is `::pavia_contract`.
 //!
 //! Set `crate` to the public path when a facade re-exports the contract crate. The lookup also reads
 //! `[dev-dependencies]`. If a library depends on `pavia-server` and lists `pavia-contract` only under
 //! `[dev-dependencies]`, Cargo makes the latter available to tests but the library build fails with E0433.
-//! Use `#[pavia(crate = "pavia_server::contract")]` on the type so both builds use the server’s re-export.
+//! Use `#[pavia(crate = "pavia_server::contract")]` on the type so both builds use the server's re-export.
 //!
 //! See the crate README for its place in the workspace.
 #![forbid(unsafe_code)]
