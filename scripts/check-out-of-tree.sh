@@ -159,9 +159,10 @@ done
 : >"$work/config.toml"
 
 if [ "$mode" = package ]; then
-  mapfile -t published < <(jq -r '
+  mapfile -t published < <(jq -L "$root/scripts" -r '
+    include "publishable";
     .packages | sort_by(.name)[]
-    | select(.publish == null or (.publish | length) > 0)
+    | select(publishable)
     | "\(.name) \(.version)"
   ' "$work/metadata.json")
   [ "${#published[@]}" -gt 0 ] || fail "the workspace has no publishable crate"

@@ -33,6 +33,7 @@ case "${1:-}" in
     ;;
 esac
 
+scripts_dir=$(cd "$(dirname "$0")" && pwd)
 manifest=()
 if [ -n "${CHECK_PACKAGE_MANIFEST:-}" ]; then
   manifest=(--manifest-path "$CHECK_PACKAGE_MANIFEST")
@@ -47,8 +48,8 @@ if ! cargo metadata "${manifest[@]}" --no-deps --format-version 1 >"$work/metada
   exit 1
 fi
 
-problems=$(jq -r '
-  def publishable: .publish == null or (.publish | length) > 0;
+problems=$(jq -L "$scripts_dir" -r '
+  include "publishable";
   def blank: . == null or . == "";
   . as $metadata
   | ($metadata.packages | map({ key: .name, value: . }) | from_entries) as $by
@@ -108,10 +109,11 @@ while IFS=$'\t' read -r name directory; do
       fail=1
     fi
   done
-done < <(jq -r '
+done < <(jq -L "$scripts_dir" -r '
+  include "publishable";
   .packages
   | sort_by(.name)[]
-  | select(.publish == null or (.publish | length) > 0)
+  | select(publishable)
   | [.name, (.manifest_path | sub("/Cargo.toml$"; ""))]
   | @tsv
 ' "$work/metadata.json")

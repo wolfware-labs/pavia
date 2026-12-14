@@ -124,6 +124,11 @@ clean=$(copy clean)
 run "$clean/Cargo.toml"
 expect "a publishable pair and an unpublished member pass" 0 "check-package: ok" ""
 
+empty_list=$(copy empty-list)
+sed -i 's/publish = false/publish = []/' "$empty_list/crates/internal/Cargo.toml"
+run "$empty_list/Cargo.toml"
+expect "a crate with an empty publish list is skipped" 0 "check-package: ok" ""
+
 cycle=$(copy cycle)
 sed -i '/^beta = /d' "$cycle/crates/alpha/Cargo.toml"
 printf '\n[dev-dependencies]\nbeta = { path = "../beta", version = "0.0.0" }\n' >>"$cycle/crates/alpha/Cargo.toml"

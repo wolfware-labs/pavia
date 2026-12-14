@@ -196,6 +196,14 @@ clean=$(copy clean)
 check_args "$clean" "$examples/good.rs" "$contracts/good.ts"
 expect "a server crate that builds and a client that typechecks pass" 0 "check-out-of-tree: ok" ""
 
+empty_list=$(copy empty-list)
+mkdir -p "$empty_list/crates/internal/src"
+manifest internal "" | sed '/^edition = /a publish = []\nreadme = "missing.md"' >"$empty_list/crates/internal/Cargo.toml"
+: >"$empty_list/crates/internal/src/lib.rs"
+cargo generate-lockfile --offline --manifest-path "$empty_list/Cargo.toml"
+check_args "$empty_list" "$examples/good.rs" "$contracts/good.ts"
+expect "a crate with an empty publish list is skipped" 0 "check-out-of-tree: ok" ""
+
 unlisted=$(copy unlisted)
 check_args "$unlisted" "$examples/unlisted.rs" "$contracts/good.ts"
 expect_failure "an example that imports an unlisted crate fails naming it" \

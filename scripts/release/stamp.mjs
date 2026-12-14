@@ -1,11 +1,11 @@
-import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 
 import { VERSION, commandLine, usageError } from "./cli.mjs";
 
+import { CargoMetadataError, workspaceMembers } from "./crates.mjs";
+
 const PLACEHOLDER = "0.0.0";
 const PIN_PLACEHOLDER = `=${PLACEHOLDER}`;
-const METADATA_MAX_BYTES = 64 * 1024 * 1024;
 
 export const CARGO = "Cargo.toml";
 export const PACKAGE = "clients/typescript/packages/client/package.json";
@@ -40,22 +40,6 @@ function sectionRange(lines, header) {
   const start = starts[0] + 1;
   const length = lines.slice(start).findIndex((line) => line.startsWith("["));
   return [start, length === -1 ? lines.length : start + length];
-}
-
-export function workspaceMembers(cwd, env = process.env) {
-  let output;
-  try {
-    output = execFileSync("cargo", ["metadata", "--no-deps", "--format-version", "1"], {
-      cwd,
-      env,
-      encoding: "utf8",
-      maxBuffer: METADATA_MAX_BYTES,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-  } catch (error) {
-    throw new StampError(`cargo metadata failed:\n${error.stderr ?? error.message}`, { cause: error });
-  }
-  return JSON.parse(output).packages.map((p) => ({ name: p.name, publishable: p.publish === null || p.publish.length > 0 }));
 }
 
 export function stampCargo(text, version, listMembers) {
@@ -146,7 +130,7 @@ if (import.meta.main) {
     const paths = stamp(process.cwd(), version);
     console.log(`stamped ${version}: ${paths.join(", ")}`);
   } catch (error) {
-    if (!(error instanceof StampError)) {
+    if (!(error instanceof StampError || error instanceof CargoMetadataError)) {
       throw error;
     }
     console.error(`stamp: ${error.message}`);

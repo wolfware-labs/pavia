@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { VERSION, commandLine, usageError } from "./cli.mjs";
-import { workspaceMembers } from "./stamp.mjs";
+import { workspaceMembers } from "./crates.mjs";
 
 export const CRATES_INDEX = "https://index.crates.io";
 export const NPM_REGISTRY = "https://registry.npmjs.org";
