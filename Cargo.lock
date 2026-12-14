@@ -757,6 +757,7 @@ name = "pavia-contract-derive"
 version = "0.0.0"
 dependencies = [
  "pavia-contract",
+ "proc-macro-crate",
  "proc-macro2",
  "quote",
  "serde_json",

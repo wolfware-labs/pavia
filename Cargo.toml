@@ -33,6 +33,7 @@ http-body-util = "0.1.5"
 hyper = "1.13.0"
 hyper-util = "0.1.21"
 minicbor = { version = "2.3.0", features = ["half"] }
+proc-macro-crate = "3.5.0"
 proc-macro2 = "1.0.107"
 proptest = "1.12.0"
 quote = "1.0.47"
