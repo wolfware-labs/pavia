@@ -84,7 +84,8 @@ export async function nextRelease({ cwd, env, repositoryUrl, branch, abandoned, 
   const reachable = releaseTags(cwd, env);
   if (reachable.length === 0) {
     throw new Error(
-      `no v* tag is reachable from HEAD; push the signed seed tag ${SEED} on a commit of main first (CONTRIBUTING.md, "Releasing"), so the first release is 0.1.0`,
+      `no v* tag is reachable from HEAD; push the signed seed tag ${SEED} on a commit of main first ` +
+      `(CONTRIBUTING.md, "Releasing"), so the first release is 0.1.0`,
     );
   }
   for (const version of abandoned) {

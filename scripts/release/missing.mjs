@@ -108,7 +108,8 @@ async function githubMissing({ env, version, fetch = globalThis.fetch }) {
   }
   const tag = `v${version}`;
   const url = `${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/releases/tags/${tag}`;
-  const body = await read(fetch, url, { accept: "application/vnd.github+json", authorization: `Bearer ${GH_TOKEN}` }, "error");
+  const headers = { accept: "application/vnd.github+json", authorization: `Bearer ${GH_TOKEN}` };
+  const body = await read(fetch, url, headers, "error");
   if (body === null) return true;
   if (parseJson(body, url, "a release").tag_name !== tag) {
     throw new RegistryError(`${url} did not return the release for ${tag}`);

@@ -106,7 +106,12 @@ describe("stamp.mjs", () => {
     const { stdout } = await stamp(root, "1.2.3");
     const files = snapshot(root);
     assert.match(stdout, /1\.2\.3/);
-    assert.equal(files[CARGO], TREE[CARGO].replace('version = "0.0.0"\nedition', 'version = "1.2.3"\nedition').replaceAll('version = "=0.0.0"', 'version = "=1.2.3"'));
+    assert.equal(
+      files[CARGO],
+      TREE[CARGO]
+        .replace('version = "0.0.0"\nedition', 'version = "1.2.3"\nedition')
+        .replaceAll('version = "=0.0.0"', 'version = "=1.2.3"'),
+    );
     assert.equal(files[PACKAGE], TREE[PACKAGE].replace('"version": "0.0.0"', '"version": "1.2.3"'));
     assert.equal(files[SESSION], TREE[SESSION].replace('version: "0.0.0"', 'version: "1.2.3"'));
     assert.equal(files["crates/pavia-a/Cargo.toml"], TREE["crates/pavia-a/Cargo.toml"]);
@@ -154,20 +159,44 @@ describe("stamp.mjs", () => {
 
   const cargo = (edit) => ({ [CARGO]: edit(TREE[CARGO]) });
   const refusals = [
-    ["no workspace version", cargo((t) => t.replace('version = "0.0.0"\nedition', "edition")), /Cargo\.toml.*\[workspace\.package\] version/],
+    [
+      "no workspace version",
+      cargo((t) => t.replace('version = "0.0.0"\nedition', "edition")),
+      /Cargo\.toml.*\[workspace\.package\] version/,
+    ],
     [
       "two workspace versions",
       cargo((t) => t.replace('version = "0.0.0"\nedition', 'version = "0.0.0"\nversion = "0.0.0"\nedition')),
       /Cargo\.toml.*\[workspace\.package\] version/,
     ],
-    ["a workspace version that is not 0.0.0", cargo((t) => t.replace('version = "0.0.0"\nedition', 'version = "0.1.0"\nedition')), /Cargo\.toml.*0\.1\.0/],
+    [
+      "a workspace version that is not 0.0.0",
+      cargo((t) => t.replace('version = "0.0.0"\nedition', 'version = "0.1.0"\nedition')),
+      /Cargo\.toml.*0\.1\.0/,
+    ],
     ["no pin for a publishable crate", cargo((t) => t.replace(/^pavia-b = .*\n/m, "")), /Cargo\.toml.*pavia-b/],
-    ["a pin that is not =0.0.0", cargo((t) => t.replace(/^(pavia-b = .*)=0\.0\.0/m, "$1=0.3.0")), /Cargo\.toml.*pavia-b.*=0\.3\.0/],
-    ["a pin of an unpublished member that is not =0.0.0", cargo((t) => t.replace(/^(pavia-stub = .*)=0\.0\.0/m, "$1=0.3.0")), /Cargo\.toml.*pavia-stub/],
+    [
+      "a pin that is not =0.0.0",
+      cargo((t) => t.replace(/^(pavia-b = .*)=0\.0\.0/m, "$1=0.3.0")),
+      /Cargo\.toml.*pavia-b.*=0\.3\.0/,
+    ],
+    [
+      "a pin of an unpublished member that is not =0.0.0",
+      cargo((t) => t.replace(/^(pavia-stub = .*)=0\.0\.0/m, "$1=0.3.0")),
+      /Cargo\.toml.*pavia-stub/,
+    ],
     ["no Cargo.toml", { [CARGO]: null }, /Cargo\.toml/],
     ["no package.json", { [PACKAGE]: null }, /package\.json/],
-    ["no version in package.json", { [PACKAGE]: TREE[PACKAGE].replace('  "version": "0.0.0",\n', "") }, /package\.json.*"version"/],
-    ["a package.json version that is not 0.0.0", { [PACKAGE]: TREE[PACKAGE].replace("0.0.0", "0.4.0") }, /package\.json.*0\.4\.0/],
+    [
+      "no version in package.json",
+      { [PACKAGE]: TREE[PACKAGE].replace('  "version": "0.0.0",\n', "") },
+      /package\.json.*"version"/,
+    ],
+    [
+      "a package.json version that is not 0.0.0",
+      { [PACKAGE]: TREE[PACKAGE].replace("0.0.0", "0.4.0") },
+      /package\.json.*0\.4\.0/,
+    ],
     [
       "a second version field with the same value in package.json",
       { [PACKAGE]: TREE[PACKAGE].replace('"files"', '"nested": { "version": "0.0.0" },\n  "files"') },
@@ -175,7 +204,11 @@ describe("stamp.mjs", () => {
     ],
     ["no CLIENT_INFO", { [SESSION]: "export const OTHER = 1;\n" }, /session\.ts.*CLIENT_INFO/],
     ["two CLIENT_INFO lines", { [SESSION]: TREE[SESSION] + TREE[SESSION] }, /session\.ts.*CLIENT_INFO/],
-    ["a CLIENT_INFO version that is not 0.0.0", { [SESSION]: TREE[SESSION].replace("0.0.0", "0.5.0") }, /session\.ts.*0\.5\.0/],
+    [
+      "a CLIENT_INFO version that is not 0.0.0",
+      { [SESSION]: TREE[SESSION].replace("0.0.0", "0.5.0") },
+      /session\.ts.*0\.5\.0/,
+    ],
   ];
   for (const [name, overrides, message] of refusals) {
     it(`refuses ${name} and writes nothing`, async () => {

@@ -134,7 +134,8 @@ export function sandbox() {
         );
       }
       if (request.url === "/@pavia%2fclient") {
-        return send(200, JSON.stringify({ name: "@pavia/client", versions: Object.fromEntries([...published].map((vers) => [vers, {}])) }));
+        const versions = Object.fromEntries([...published].map((vers) => [vers, {}]));
+        return send(200, JSON.stringify({ name: "@pavia/client", versions }));
       }
       return send(404);
     });

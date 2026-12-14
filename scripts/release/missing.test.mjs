@@ -43,7 +43,9 @@ describe("missingCrates", () => {
 
   it("lists the crates whose index lacks the version, in order", async () => {
     const { fetch, calls } = answering({
-      [`${index}/pa/vi/pavia-proto`]: new Response(`${line("pavia-proto", "0.1.0")}\n${line("pavia-proto", "0.2.0")}\n`),
+      [`${index}/pa/vi/pavia-proto`]: new Response(
+        `${line("pavia-proto", "0.1.0")}\n${line("pavia-proto", "0.2.0")}\n`,
+      ),
       [`${index}/pa/vi/pavia-codec`]: new Response(`${line("pavia-codec", "0.2.0")}\n`),
     });
     const names = ["pavia-proto", "pavia-codec", "pavia-server"];
@@ -58,17 +60,30 @@ describe("missingCrates", () => {
   });
 
   it("counts a yanked version as present", async () => {
-    const { fetch } = answering({ [`${index}/pa/vi/pavia-proto`]: new Response(`${line("pavia-proto", "0.1.0", true)}\n`) });
+    const { fetch } = answering({
+      [`${index}/pa/vi/pavia-proto`]: new Response(
+        `${line("pavia-proto", "0.1.0", true)}\n`,
+      ),
+    });
     assert.deepEqual(await missingCrates({ names: ["pavia-proto"], version: "0.1.0", fetch, index }), []);
   });
 
   it("compares the whole version, not a prefix", async () => {
-    const { fetch } = answering({ [`${index}/pa/vi/pavia-proto`]: new Response(`${line("pavia-proto", "0.1.01")}\n${line("pavia-proto", "10.1.0")}\n`) });
+    const { fetch } = answering({
+      [`${index}/pa/vi/pavia-proto`]: new Response(
+        `${line("pavia-proto", "0.1.01")}\n${line("pavia-proto", "10.1.0")}\n`,
+      ),
+    });
     assert.deepEqual(await missingCrates({ names: ["pavia-proto"], version: "0.1.0", fetch, index }), ["pavia-proto"]);
   });
 
   it("reads a line that holds the version as a text, not as the version", async () => {
-    const trap = JSON.stringify({ name: "pavia-proto", vers: "0.0.9", yanked: false, features: { x: ['"vers":"0.1.0"'] } });
+    const trap = JSON.stringify({
+      name: "pavia-proto",
+      vers: "0.0.9",
+      yanked: false,
+      features: { x: ['"vers":"0.1.0"'] },
+    });
     const { fetch } = answering({ [`${index}/pa/vi/pavia-proto`]: new Response(`${trap}\n`) });
     assert.deepEqual(await missingCrates({ names: ["pavia-proto"], version: "0.1.0", fetch, index }), ["pavia-proto"]);
   });
@@ -81,14 +96,20 @@ describe("missingCrates", () => {
   for (const status of [429, 500, 502, 403]) {
     it(`throws on a ${status}`, async () => {
       const { fetch } = answering({ [`${index}/pa/vi/pavia-proto`]: new Response("", { status }) });
-      await assert.rejects(missingCrates({ names: ["pavia-proto"], version: "0.1.0", fetch, index }), new RegExp(String(status)));
+      await assert.rejects(
+        missingCrates({ names: ["pavia-proto"], version: "0.1.0", fetch, index }),
+        new RegExp(String(status)),
+      );
     });
   }
 
   it("throws on a network error, keeping its cause", async () => {
     const cause = new Error("connection reset");
     const { fetch } = answering({ [`${index}/pa/vi/pavia-proto`]: cause });
-    await assert.rejects(missingCrates({ names: ["pavia-proto"], version: "0.1.0", fetch, index }), (error) => error.cause === cause);
+    await assert.rejects(
+      missingCrates({ names: ["pavia-proto"], version: "0.1.0", fetch, index }),
+      (error) => error.cause === cause,
+    );
   });
 
   it("throws on a line that is not JSON, and on a line with no version", async () => {
@@ -134,7 +155,12 @@ describe("npmMissing", () => {
   }
 
   it("throws on a network error, a body that is not JSON, and a body with no versions", async () => {
-    for (const answer of [new Error("reset"), new Response("not json"), new Response(JSON.stringify({ name: NPM_PACKAGE }))]) {
+    const answers = [
+      new Error("reset"),
+      new Response("not json"),
+      new Response(JSON.stringify({ name: NPM_PACKAGE })),
+    ];
+    for (const answer of answers) {
       const { fetch } = answering({ [url]: answer });
       await assert.rejects(npmMissing({ version: "0.1.0", fetch, registry }));
     }
@@ -196,7 +222,10 @@ describe("missing.mjs", () => {
   it("fails when a registry cannot be read", async () => {
     const repo = box.repository(env);
     await assert.rejects(
-      runScript("missing.mjs", ["crates", "0.1.0"], { cwd: repo.cwd, env: { ...env, PAVIA_CRATES_INDEX: "http://127.0.0.1:9" } }),
+      runScript("missing.mjs", ["crates", "0.1.0"], {
+        cwd: repo.cwd,
+        env: { ...env, PAVIA_CRATES_INDEX: "http://127.0.0.1:9" },
+      }),
       (error) => error.code === 1 && error.stdout === "",
     );
   });

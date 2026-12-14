@@ -42,7 +42,8 @@ const addCodec = (repo) =>
     .write("crates/pavia-codec/Cargo.toml", CODEC)
     .write("crates/pavia-codec/src/lib.rs", "");
 
-const abandon = (repo, ...versions) => repo.write("scripts/release/abandoned.txt", versions.map((v) => `${v}\n`).join(""));
+const abandon = (repo, ...versions) =>
+  repo.write("scripts/release/abandoned.txt", versions.map((v) => `${v}\n`).join(""));
 
 describe("releaseRules and isPrerelease", () => {
   it("make a breaking change a minor release before 1.0 only", () => {
@@ -76,7 +77,10 @@ describe("next.mjs", { concurrency: true }, () => {
       copyFileSync(new URL(name, import.meta.url), join(repo.cwd, name));
     }
     await runScript(join(repo.cwd, "next.mjs"), [], { cwd: repo.cwd, env: { ...env, ...fake.env } });
-    assert.deepEqual(JSON.parse(readFileSync(join(repo.cwd, "observed.json"), "utf8")), { atImport: false, atCall: false });
+    assert.deepEqual(
+      JSON.parse(readFileSync(join(repo.cwd, "observed.json"), "utf8")),
+      { atImport: false, atCall: false },
+    );
   });
 
   it("refuses a repository with no v* tag, naming the seed step", async () => {
@@ -251,7 +255,10 @@ describe("next.mjs", { concurrency: true }, () => {
   it("fails when the registry cannot be read", async () => {
     const repo = repository().tag("v0.0.0").commit("feat: a").tag("v0.1.0").push();
     const fake = await registry();
-    await assert.rejects(runScript("next.mjs", [], { cwd: repo.cwd, env: { ...env, PAVIA_CRATES_INDEX: "http://127.0.0.1:9", PAVIA_NPM_REGISTRY: fake.url } }));
+    await assert.rejects(runScript("next.mjs", [], {
+      cwd: repo.cwd,
+      env: { ...env, PAVIA_CRATES_INDEX: "http://127.0.0.1:9", PAVIA_NPM_REGISTRY: fake.url },
+    }));
   });
 
   it("creates no tag and pushes nothing", async () => {
