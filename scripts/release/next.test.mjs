@@ -26,6 +26,7 @@ const repository = () => box.repository(env);
 async function registry(...versions) {
   const fake = await box.registry();
   fake.publish(...versions);
+  fake.release(...versions);
   return fake;
 }
 
@@ -88,6 +89,18 @@ describe("next.mjs", { concurrency: true }, () => {
   it("is null when nothing since the last release is releasable", async () => {
     const repo = repository().tag("v0.3.0").commit("chore: a").commit("docs: b").commit("ci: c").push();
     assert.equal(await next(repo, await registry("0.3.0")), null);
+  });
+
+  it("resumes a tag when its registry packages exist but its GitHub release is missing", async () => {
+    const repo = repository().tag("v0.0.0").commit("feat: add calls").tag("v0.1.0").push();
+    const fake = await registry();
+    fake.publish("0.1.0");
+    const release = await next(repo, fake);
+    assert.equal(release?.version, "0.1.0");
+    assert.equal(release.resume, true);
+    assert.equal(release.sha, repo.head());
+    fake.release("0.1.0");
+    assert.equal(await next(repo, fake), null);
   });
 
   it("is null with nothing since a published tag on HEAD", async () => {

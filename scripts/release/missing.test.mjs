@@ -163,6 +163,23 @@ describe("missing.mjs", () => {
     assert.equal(await cli(repo, fake, "npm", "0.1.0"), "");
   });
 
+  it("refuses a GitHub authorization error when checking the release", async () => {
+    const repo = box.repository(env);
+    const fake = await box.registry();
+    await assert.rejects(
+      runScript("missing.mjs", ["github", "0.1.0"], { cwd: repo.cwd, env: { ...env, ...fake.env, GH_TOKEN: "wrong" } }),
+      (error) => error.code === 1 && error.stderr.includes("403"),
+    );
+  });
+
+  it("lists a missing GitHub release and skips one that exists", async () => {
+    const repo = box.repository(env);
+    const fake = await box.registry();
+    assert.equal(await cli(repo, fake, "github", "0.1.0"), "v0.1.0\n");
+    fake.release("0.1.0");
+    assert.equal(await cli(repo, fake, "github", "0.1.0"), "");
+  });
+
   it("fails when a registry cannot be read", async () => {
     const repo = box.repository(env);
     await assert.rejects(

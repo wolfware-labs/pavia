@@ -113,11 +113,17 @@ export function sandbox() {
 
   async function registry() {
     const published = new Set();
+    const releases = new Set();
     const server = createServer((request, response) => {
       const send = (status, body = "") => {
         response.writeHead(status, { "content-type": "application/json" });
         response.end(body);
       };
+      if (request.url.startsWith("/repos/pavia-test/pavia/releases/tags/v")) {
+        const tag = request.url.split("/").at(-1);
+        if (request.method !== "GET" || request.headers.authorization !== "Bearer fixture") return send(403);
+        return releases.has(tag.slice(1)) ? send(200, JSON.stringify({ tag_name: tag })) : send(404);
+      }
       if (published.size === 0) {
         return send(404);
       }
@@ -137,7 +143,16 @@ export function sandbox() {
     const url = `http://127.0.0.1:${server.address().port}`;
     return {
       url,
-      env: { PAVIA_CRATES_INDEX: url, PAVIA_NPM_REGISTRY: url },
+      env: {
+        PAVIA_CRATES_INDEX: url,
+        PAVIA_NPM_REGISTRY: url,
+        GITHUB_API_URL: url,
+        GITHUB_REPOSITORY: "pavia-test/pavia",
+        GH_TOKEN: "fixture",
+      },
+      release(...versions) {
+        for (const version of versions) releases.add(version);
+      },
       publish(...versions) {
         for (const version of versions) {
           published.add(version);

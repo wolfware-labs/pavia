@@ -37,10 +37,10 @@ export function indexPath(name) {
   }
 }
 
-async function read(fetch, url, headers = {}) {
+async function read(fetch, url, headers = {}, redirect = "follow") {
   let response;
   try {
-    response = await fetch(url, { headers, signal: AbortSignal.timeout(TIMEOUT_MS) });
+    response = await fetch(url, { headers, redirect, signal: AbortSignal.timeout(TIMEOUT_MS) });
   } catch (error) {
     throw new RegistryError(`${url} could not be read: ${error.message}`, { cause: error });
   }
@@ -101,6 +101,21 @@ export async function npmMissing({ version, fetch = globalThis.fetch, registry =
   return !Object.hasOwn(versions, version);
 }
 
+async function githubMissing({ env, version, fetch = globalThis.fetch }) {
+  const { GITHUB_API_URL = "https://api.github.com", GITHUB_REPOSITORY, GH_TOKEN } = env;
+  if (!GITHUB_REPOSITORY || !GH_TOKEN) {
+    throw new RegistryError("GITHUB_REPOSITORY and GH_TOKEN are required to check the GitHub release");
+  }
+  const tag = `v${version}`;
+  const url = `${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/releases/tags/${tag}`;
+  const body = await read(fetch, url, { accept: "application/vnd.github+json", authorization: `Bearer ${GH_TOKEN}` }, "error");
+  if (body === null) return true;
+  if (parseJson(body, url, "a release").tag_name !== tag) {
+    throw new RegistryError(`${url} did not return the release for ${tag}`);
+  }
+  return false;
+}
+
 export function publishableCrates(cwd, env = process.env) {
   return workspaceMembers(cwd, env)
     .filter((member) => member.publishable)
@@ -126,25 +141,31 @@ export async function isPublished({ cwd, env, version, ref, fetch = globalThis.f
   const { index, registry } = registriesFrom(env);
   const names = publishableCratesAt(cwd, env, ref);
   const crates = await missingCrates({ names, version, fetch, index });
-  return crates.length === 0 && !(await npmMissing({ version, fetch, registry }));
+  return crates.length === 0
+    && !(await npmMissing({ version, fetch, registry }))
+    && !(await githubMissing({ env, version, fetch }));
 }
 
 if (import.meta.main) {
-  const usage = "missing.mjs <crates|npm> <version>";
+  const usage = "missing.mjs <crates|npm|github> <version>";
   const { positionals } = commandLine(usage, {}, 2);
   const [kind, version] = positionals;
-  if (kind !== "crates" && kind !== "npm") {
-    usageError(usage, `${JSON.stringify(kind)} is not crates or npm`);
+  if (!["crates", "npm", "github"].includes(kind)) {
+    usageError(usage, `${JSON.stringify(kind)} is not crates, npm or github`);
   }
   if (!VERSION.test(version)) {
     usageError(usage, `${JSON.stringify(version)} is not a version`);
   }
   const { index, registry } = registriesFrom(process.env);
   try {
-    const missing =
-      kind === "crates"
-        ? await missingCrates({ names: publishableCrates(process.cwd()), version, index })
-        : (await npmMissing({ version, registry })) ? [NPM_PACKAGE] : [];
+    let missing = [];
+    if (kind === "crates") {
+      missing = await missingCrates({ names: publishableCrates(process.cwd()), version, index });
+    } else if (kind === "npm") {
+      if (await npmMissing({ version, registry })) missing.push(NPM_PACKAGE);
+    } else if (await githubMissing({ env: process.env, version })) {
+      missing.push(`v${version}`);
+    }
     process.stdout.write(missing.map((name) => `${name}\n`).join(""));
   } catch (error) {
     console.error(`missing: ${error.message}`);
