@@ -1,0 +1,19 @@
+[package]
+name = "derive-dev-contract"
+version = "0.0.0"
+edition.workspace = true
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[[test]]
+name = "lookup"
+path = "lookup.rs"
+
+[dependencies]
+pavia-server.workspace = true
+
+[dev-dependencies]
+pavia-contract.workspace = true
+trybuild.workspace = true

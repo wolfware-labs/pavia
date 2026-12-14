@@ -1,0 +1,15 @@
+[package]
+name = "derive-only"
+version = "0.0.0"
+edition.workspace = true
+publish = false
+
+[[test]]
+name = "lookup"
+path = "lookup.rs"
+
+[dependencies]
+pavia-contract-derive.workspace = true
+
+[dev-dependencies]
+trybuild.workspace = true

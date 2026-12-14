@@ -1,6 +1,11 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "clients/rust"]
+members = [
+  "crates/*",
+  "clients/rust",
+  "crates/pavia-contract-derive/tests/derive-only",
+  "crates/pavia-contract-derive/tests/dev-contract",
+]
 
 [workspace.package]
 version = "0.0.0"
