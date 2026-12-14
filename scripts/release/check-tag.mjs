@@ -4,7 +4,7 @@ import { BRANCH, RELEASE_TAG, commandLine } from "./cli.mjs";
 
 export const SIGNERS = ".github/release-signers";
 
-const COMMIT = /^[0-9a-f]{40}$/;
+export const COMMIT = /^[0-9a-f]{40}$/;
 
 export function verifyTagArgs(signers, tag) {
   return ["-c", `gpg.ssh.allowedSignersFile=${signers}`, "verify-tag", `refs/tags/${tag}`];
