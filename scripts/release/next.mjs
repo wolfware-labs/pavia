@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
 import { BRANCH, RELEASE_TAG, VERSION, commandLine, usageError } from "./cli.mjs";
-import { missingForTag } from "./missing.mjs";
+import { NPM_PACKAGE, missingForTag } from "./missing.mjs";
 
 export const ABANDONED = "scripts/release/abandoned.txt";
 
@@ -76,6 +76,10 @@ function resumed({ cwd, env, tag, previous }) {
   };
 }
 
+function hasMissing({ crates, npm, githubRelease }) {
+  return crates.length > 0 || npm || githubRelease;
+}
+
 export async function nextRelease({ cwd, env, repositoryUrl, branch, abandoned, missing }) {
   const reachable = releaseTags(cwd, env);
   if (reachable.length === 0) {
@@ -90,13 +94,17 @@ export async function nextRelease({ cwd, env, repositoryUrl, branch, abandoned, 
   }
   const [newest, before] = reachable.filter((tag) => tag !== SEED && !abandoned.includes(tag.slice(1)));
 
-  if (newest && (await missing(newest)).length > 0) {
-    const unfinished = before ? await missing(before) : [];
-    if (unfinished.length > 0) {
-      const items = unfinished.map((item) => item === before ? `GitHub release ${before}` : item);
+  if (newest && hasMissing(await missing(newest))) {
+    const unfinished = before && await missing(before);
+    if (unfinished && hasMissing(unfinished)) {
+      const items = [...unfinished.crates];
+      if (unfinished.npm) items.push(NPM_PACKAGE);
       const steps = [];
-      if (unfinished.some((item) => item !== before)) steps.push("publish the missing packages from the tagged commit");
-      if (unfinished.includes(before)) steps.push(`run gh release create ${before} --verify-tag`);
+      if (items.length > 0) steps.push("publish the missing packages from the tagged commit");
+      if (unfinished.githubRelease) {
+        items.push(`GitHub release ${before}`);
+        steps.push(`run gh release create ${before} --verify-tag`);
+      }
       throw new Error(
         `${before} is missing ${items.join(", ")}. To finish it by hand, ${steps.join(", then ")}. ` +
         `To abandon it, add ${before.slice(1)} to ${ABANDONED} in a pull request.`,

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 
-import { NPM_PACKAGE, indexPath, missingCrates, npmMissing } from "./missing.mjs";
+import { NPM_PACKAGE, indexPath, missingCrates, missingForTag, npmMissing } from "./missing.mjs";
 import { runScript, sandbox } from "./testing.mjs";
 
 const box = sandbox();
@@ -138,6 +138,19 @@ describe("npmMissing", () => {
       const { fetch } = answering({ [url]: answer });
       await assert.rejects(npmMissing({ version: "0.1.0", fetch, registry }));
     }
+  });
+});
+
+describe("missingForTag", () => {
+  it("reports missing crates, npm and GitHub release separately", async () => {
+    const repo = box.repository(env).tag("v0.1.0");
+    const fake = await box.registry();
+    const check = () => missingForTag({ cwd: repo.cwd, env: { ...env, ...fake.env }, version: "0.1.0", ref: "v0.1.0" });
+    assert.deepEqual(await check(), { crates: ["pavia-proto"], npm: true, githubRelease: true });
+    fake.publish("0.1.0");
+    assert.deepEqual(await check(), { crates: [], npm: false, githubRelease: true });
+    fake.release("0.1.0");
+    assert.deepEqual(await check(), { crates: [], npm: false, githubRelease: false });
   });
 });
 

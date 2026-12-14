@@ -140,10 +140,11 @@ export function publishableCratesAt(cwd, env, ref) {
 export async function missingForTag({ cwd, env, version, ref, fetch = globalThis.fetch }) {
   const { index, registry } = registriesFrom(env);
   const names = publishableCratesAt(cwd, env, ref);
-  const missing = await missingCrates({ names, version, fetch, index });
-  if (await npmMissing({ version, fetch, registry })) missing.push(NPM_PACKAGE);
-  if (await githubMissing({ env, version, fetch })) missing.push(`v${version}`);
-  return missing;
+  return {
+    crates: await missingCrates({ names, version, fetch, index }),
+    npm: await npmMissing({ version, fetch, registry }),
+    githubRelease: await githubMissing({ env, version, fetch }),
+  };
 }
 
 if (import.meta.main) {
