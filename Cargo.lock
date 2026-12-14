@@ -700,11 +700,11 @@ dependencies = [
 
 [[package]]
 name = "pavia-axum"
-version = "0.1.0-alpha.0"
+version = "0.0.0"
 
 [[package]]
 name = "pavia-cli"
-version = "0.1.0-alpha.0"
+version = "0.0.0"
 dependencies = [
  "pavia-codegen",
  "pavia-contract",
@@ -712,11 +712,11 @@ dependencies = [
 
 [[package]]
 name = "pavia-client"
-version = "0.1.0-alpha.0"
+version = "0.0.0"
 
 [[package]]
 name = "pavia-codec"
-version = "0.1.0-alpha.0"
+version = "0.0.0"
 dependencies = [
  "criterion",
  "data-encoding",
@@ -731,7 +731,7 @@ dependencies = [
 
 [[package]]
 name = "pavia-codegen"
-version = "0.1.0-alpha.0"
+version = "0.0.0"
 dependencies = [
  "pavia-contract",
  "serde_json",
@@ -740,7 +740,7 @@ dependencies = [
 
 [[package]]
 name = "pavia-contract"
-version = "0.1.0-alpha.0"
+version = "0.0.0"
 dependencies = [
  "criterion",
  "pavia-contract-derive",
@@ -754,7 +754,7 @@ dependencies = [
 
 [[package]]
 name = "pavia-contract-derive"
-version = "0.1.0-alpha.0"
+version = "0.0.0"
 dependencies = [
  "pavia-contract",
  "proc-macro2",
@@ -766,7 +766,7 @@ dependencies = [
 
 [[package]]
 name = "pavia-proto"
-version = "0.1.0-alpha.0"
+version = "0.0.0"
 dependencies = [
  "bytes",
  "criterion",
@@ -783,7 +783,7 @@ dependencies = [
 
 [[package]]
 name = "pavia-server"
-version = "0.1.0-alpha.0"
+version = "0.0.0"
 dependencies = [
  "anyhow",
  "bytes",
@@ -808,7 +808,7 @@ dependencies = [
 
 [[package]]
 name = "pavia-vectors"
-version = "0.1.0-alpha.0"
+version = "0.0.0"
 dependencies = [
  "ciborium",
  "serde_json",
@@ -816,7 +816,7 @@ dependencies = [
 
 [[package]]
 name = "pavia-webtransport"
-version = "0.1.0-alpha.0"
+version = "0.0.0"
 
 [[package]]
 name = "pin-project-lite"

@@ -3,24 +3,24 @@ resolver = "3"
 members = ["crates/*", "clients/rust"]
 
 [workspace.package]
-version = "0.1.0-alpha.0"
+version = "0.0.0"
 edition = "2024"
 rust-version = "1.96"
 repository = "https://github.com/wolfware-labs/pavia"
-homepage = "https://github.com/wolfware-labs/pavia"
 authors = ["Wolfware LLC"]
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
-pavia-proto = { path = "crates/pavia-proto", version = "0.1.0-alpha.0" }
-pavia-contract = { path = "crates/pavia-contract", version = "0.1.0-alpha.0" }
-pavia-codec = { path = "crates/pavia-codec", version = "0.1.0-alpha.0" }
-pavia-contract-derive = { path = "crates/pavia-contract-derive", version = "0.1.0-alpha.0" }
-pavia-server = { path = "crates/pavia-server", version = "0.1.0-alpha.0" }
-pavia-axum = { path = "crates/pavia-axum", version = "0.1.0-alpha.0" }
-pavia-webtransport = { path = "crates/pavia-webtransport", version = "0.1.0-alpha.0" }
-pavia-codegen = { path = "crates/pavia-codegen", version = "0.1.0-alpha.0" }
-pavia-client = { path = "clients/rust", version = "0.1.0-alpha.0" }
+pavia-cli = { path = "crates/pavia-cli", version = "=0.0.0" }
+pavia-proto = { path = "crates/pavia-proto", version = "=0.0.0" }
+pavia-contract = { path = "crates/pavia-contract", version = "=0.0.0" }
+pavia-codec = { path = "crates/pavia-codec", version = "=0.0.0" }
+pavia-contract-derive = { path = "crates/pavia-contract-derive", version = "=0.0.0" }
+pavia-server = { path = "crates/pavia-server", version = "=0.0.0" }
+pavia-axum = { path = "crates/pavia-axum", version = "=0.0.0" }
+pavia-webtransport = { path = "crates/pavia-webtransport", version = "=0.0.0" }
+pavia-codegen = { path = "crates/pavia-codegen", version = "=0.0.0" }
+pavia-client = { path = "clients/rust", version = "=0.0.0" }
 
 anyhow = "1.0.105"
 bytes = "1.12.2"

@@ -174,7 +174,7 @@ dependencies = [
 
 [[package]]
 name = "pavia-codec"
-version = "0.1.0-alpha.0"
+version = "0.0.0"
 dependencies = [
  "data-encoding",
  "half",
@@ -195,7 +195,7 @@ dependencies = [
 
 [[package]]
 name = "pavia-contract"
-version = "0.1.0-alpha.0"
+version = "0.0.0"
 dependencies = [
  "pavia-contract-derive",
  "ryu-js",
@@ -207,7 +207,7 @@ dependencies = [
 
 [[package]]
 name = "pavia-contract-derive"
-version = "0.1.0-alpha.0"
+version = "0.0.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -216,7 +216,7 @@ dependencies = [
 
 [[package]]
 name = "pavia-proto"
-version = "0.1.0-alpha.0"
+version = "0.0.0"
 dependencies = [
  "bytes",
  "data-encoding",
