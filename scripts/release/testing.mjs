@@ -178,3 +178,14 @@ export function sandbox() {
     },
   };
 }
+
+export function writeTag(repo, name, commit) {
+  const object = `object ${commit}\ntype commit\ntag ${name}\n` +
+    "tagger release <release@example.com> 0 +0000\n\nunsigned\n";
+  return execFileSync("git", ["hash-object", "-t", "tag", "-w", "--stdin"], {
+    cwd: repo.cwd,
+    env: repo.env,
+    input: object,
+    encoding: "utf8",
+  }).trim();
+}

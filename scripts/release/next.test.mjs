@@ -24,7 +24,8 @@ before(() => {
 
 after(box.cleanup);
 
-const repository = () => box.repository(env).write(".github/release-signers", signer + "\n").commit("chore: add signer");
+const repository = () =>
+  box.repository(env).write(".github/release-signers", signer + "\n").commit("chore: add signer");
 
 async function registry(...versions) {
   const fake = await box.registry();

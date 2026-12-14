@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 
 import { SIGNERS, tagProblem } from "./check-tag.mjs";
-import { sandbox } from "./testing.mjs";
+import { sandbox, writeTag } from "./testing.mjs";
 
 const box = sandbox();
 let release;
@@ -133,15 +133,3 @@ describe("check-tag.mjs", () => {
     await assert.rejects(repo.run("check-tag.mjs", "v0.1.0"), (error) => error.code === 2);
   });
 });
-
-function writeTag(repo, name, commit) {
-  const object = `object ${commit}\ntype commit\ntag ${name}\n` +
-    "tagger release <release@example.com> 0 +0000\n\nunsigned\n";
-  return execFileSync("git", ["hash-object", "-t", "tag", "-w", "--stdin"], {
-    cwd: repo.cwd,
-    env: release.env,
-    input: object,
-    encoding: "utf8",
-  }).trim();
-}
-
