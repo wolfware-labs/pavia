@@ -1,4 +1,3 @@
-# These unpublished packages test the derive macro in downstream crates.
 .github/copilot-instructions.md derive-dev-contract derive-only
 README.md derive-dev-contract derive-only
 docs/design/sans-io.md derive-dev-contract derive-only
