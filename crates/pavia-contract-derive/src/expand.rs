@@ -7,6 +7,7 @@
 //! as `struct Nothing(())`, is an `OptionValue` too: a bound on the aliased type would loop on a recursive
 //! alias (`struct Chain(Option<Box<Chain>>)`), so `TypeTable::finish` reports an `Option` of it instead.
 
+use proc_macro_crate::{Error, FoundCrate, crate_name};
 use proc_macro2::{Span, TokenStream};
 use quote::{ToTokens, quote, quote_spanned};
 use syn::spanned::Spanned;
@@ -20,10 +21,11 @@ pub fn contract(input: &DeriveInput) -> syn::Result<TokenStream> {
   let attrs = Attrs::parse(&input.attrs)?;
   attrs.refuse_optional("a type")?;
   let name = name::of(&input.ident, attrs.rename.as_ref())?;
-  let krate: Path = attrs
-    .krate
-    .as_ref()
-    .map_or_else(|| parse_quote!(::pavia_contract), |krate| krate.path.clone());
+  let krate = contract_path(
+    attrs.krate.as_ref().map(|krate| &krate.path),
+    crate_name("pavia-contract"),
+    crate_name("pavia-server"),
+  );
   let definition = match &input.data {
     Data::Struct(data) => {
       attrs.refuse_open("a struct")?;
@@ -84,6 +86,28 @@ pub fn contract(input: &DeriveInput) -> syn::Result<TokenStream> {
     #[automatically_derived]
     impl #impl_generics #krate::OptionValue for #ident #type_generics #where_clause {}
   })
+}
+
+fn contract_path(explicit: Option<&Path>, contract: Result<FoundCrate, Error>, server: Result<FoundCrate, Error>) -> Path {
+  if let Some(path) = explicit {
+    return path.clone();
+  }
+  match (contract, server) {
+    (Ok(FoundCrate::Name(name)), _) => {
+      let ident = dependency_ident(&name);
+      parse_quote!(::#ident)
+    }
+    (Err(_), Ok(FoundCrate::Name(name))) => {
+      let ident = dependency_ident(&name);
+      parse_quote!(::#ident::contract)
+    }
+    (Err(_), Ok(FoundCrate::Itself)) => parse_quote!(::pavia_server::contract),
+    (Ok(FoundCrate::Itself), _) | (Err(_), Err(_)) => parse_quote!(::pavia_contract),
+  }
+}
+
+fn dependency_ident(name: &str) -> Ident {
+  syn::parse_str(name).unwrap_or_else(|_| Ident::new_raw(name, Span::call_site()))
 }
 
 fn monomorphized(krate: &Path, name: &str, arguments: &[Ident]) -> TokenStream {
