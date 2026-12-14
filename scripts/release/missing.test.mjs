@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 
-import { NPM_PACKAGE, indexPath, missingCrates, missingForTag, npmMissing } from "./missing.mjs";
+import { RegistryError, NPM_PACKAGE, indexPath, missingCrates, missingForTag, npmMissing } from "./missing.mjs";
 import { runScript, sandbox } from "./testing.mjs";
 
 const box = sandbox();
@@ -178,6 +178,49 @@ describe("missingForTag", () => {
     fake.release("0.1.0");
     assert.deepEqual(await check(), { crates: [], npm: false, githubRelease: false });
   });
+});
+
+describe("GitHub release lookup", () => {
+  const version = "0.1.0";
+  const tag = "v0.1.0";
+  const github = { GITHUB_API_URL: "https://api.example", GITHUB_REPOSITORY: "example/project", GH_TOKEN: "fixture" };
+  const url = `${github.GITHUB_API_URL}/repos/${github.GITHUB_REPOSITORY}/releases/tags/${tag}`;
+  let repo;
+  before(() => { repo = box.repository(env).tag(tag); });
+
+  function check(fetch, settings = github) {
+    return missingForTag({ cwd: repo.cwd, env: { ...env, ...settings }, version, ref: tag, fetch });
+  }
+
+  for (const status of [500, 429]) {
+    it(`refuses GitHub status ${status}`, async () => {
+      const { fetch } = answering({ [url]: new Response("", { status }) });
+      await assert.rejects(check(fetch), (error) => error instanceof RegistryError && error.message.includes(status));
+    });
+  }
+
+  it("refuses a GitHub redirect", async () => {
+    const { fetch, calls } = answering({ [url]: new Response(null, { status: 302 }) });
+    await assert.rejects(check(fetch), RegistryError);
+    assert.equal(calls.find((call) => call.url === url).options.redirect, "error");
+  });
+
+  it("refuses a release with a different tag name", async () => {
+    const { fetch } = answering({ [url]: Response.json({ tag_name: "v9.0.0" }) });
+    await assert.rejects(check(fetch), (error) => error instanceof RegistryError && error.message.includes(tag));
+  });
+
+  for (const key of ["GITHUB_REPOSITORY", "GH_TOKEN"]) {
+    it(`refuses a lookup without ${key}`, async () => {
+      const { fetch, calls } = answering({});
+      const settings = { ...github };
+      delete settings[key];
+      await assert.rejects(check(fetch, settings), (error) => {
+        return error instanceof RegistryError && error.message.includes(key);
+      });
+      assert.equal(calls.some((call) => call.url.startsWith(github.GITHUB_API_URL)), false);
+    });
+  }
 });
 
 describe("missing.mjs", () => {
