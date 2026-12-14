@@ -24,6 +24,12 @@ updates:
     groups:
       typescript:
         patterns: ["*"]
+  - package-ecosystem: npm
+    directory: /scripts/release
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 14
   - package-ecosystem: github-actions
     directory: /
     schedule:
