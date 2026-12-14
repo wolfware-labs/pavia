@@ -42,7 +42,7 @@ A release is started by hand. Nothing merges into a release on its own.
 - **After a failure or a rate limit.** Choose **Re-run failed jobs** to reuse the original plan and build. If crates.io returns HTTP 429, wait for the time in its response before retrying. npm publishes first, so this retry can skip npm and finish the crates. A version is complete when its crates, npm package, and published GitHub release all exist.
 - **Resuming from a fresh dispatch.** If `main` moved, dispatch the workflow again to finish the tagged version. It builds the tagged commit. If npm still needs publishing, the package carries provenance from the new run. When the dispatch commit differs from the tagged commit, the provenance identifies the dispatch commit even though the package was built from the tagged commit.
 - **Giving a version up.** Tags are protected and cannot be moved. To abandon a tagged version that will not be finished, add its version on a line of its own to `scripts/release/abandoned.txt` in a pull request. The next release then counts from the commits after that tag.
-- **The signing key.** The release key is an SSH key kept as the `RELEASE_SIGNING_KEY` secret of the `release` environment. Its public half is listed in `.github/release-signers` in `ssh-keygen`'s `allowed_signers` format; changing the key is a pull request to that file.
+- **The signing key.** The company keeps the release tag signing key in 1Password. The release workflow uses the private key from the `RELEASE_SIGNING_KEY` secret of the `release` environment. To rotate the key, update that secret and submit the new public key in `.github/release-signers` using OpenSSH's `allowed_signers` format.
 
 ## License
 
