@@ -104,6 +104,49 @@ describe("next.mjs", { concurrency: true }, () => {
     });
   }
 
+  describe("after a signing key rotation", () => {
+    let retired;
+    before(() => { retired = box.identity("retired"); });
+
+    function rotatedRepository() {
+      const repo = box.repository(env).write(".github/release-signers", retired.signer + "\n");
+      repo.commit("feat: add calls");
+      const key = join(retired.env.HOME, "retired-key.pub");
+      repo.git("-c", `user.signingkey=${key}`, "tag", "-s", "-m", "first release", "v0.1.0");
+      return repo.write(".github/release-signers", signer + "\n")
+        .commit("chore: rotate signer").commit("feat: add flag");
+    }
+
+    it("plans past a completed release signed by the retired key", async () => {
+      const repo = rotatedRepository().push();
+      const fake = await registry("0.1.0");
+      const planned = await next(repo, fake);
+      assert.equal(planned.version, "0.2.0");
+      assert.equal(planned.resume, false);
+      repo.tag("v0.2.0").push();
+      const resumed = await next(repo, fake);
+      assert.equal(resumed.version, "0.2.0");
+      assert.equal(resumed.resume, true);
+    });
+
+    for (const [item, setting] of [
+      ["crate", "PAVIA_CRATES_INDEX"],
+      ["npm package", "PAVIA_NPM_REGISTRY"],
+      ["GitHub release", "GITHUB_API_URL"],
+    ]) {
+      it(`refuses the retired signer while the ${item} is missing`, async () => {
+        const repo = rotatedRepository().push();
+        const fake = await registry("0.1.0");
+        const empty = await registry();
+        fake.env[setting] = empty.url;
+        const refused = (error) => /v0\.1\.0 was never a release: .*no signature from a key in/.test(error.stderr);
+        await assert.rejects(next(repo, fake), refused);
+        repo.tag("v0.2.0").push();
+        await assert.rejects(next(repo, fake), refused);
+      });
+    }
+  });
+
   it("refuses a repository with no v* tag, naming the seed step", async () => {
     const repo = repository().commit("feat: a").push();
     await assert.rejects(next(repo, await registry()), /seed tag v0\.0\.0/);

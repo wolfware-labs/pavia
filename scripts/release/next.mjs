@@ -89,14 +89,14 @@ export async function nextRelease({ cwd, env, repositoryUrl, branch, abandoned, 
       `(CONTRIBUTING.md, "Releasing"), so the first release is 0.1.0`,
     );
   }
-  for (const tag of reachable) {
-    if (tag === SEED) continue;
+  function verifyIncompleteTag(tag) {
     const commit = git(cwd, env, "rev-parse", "--verify", `refs/tags/${tag}^{commit}`).trim();
     const problem = tagProblem({ cwd, env, tag, commit, signers, branch });
     if (problem) {
       throw new Error(`${tag} was never a release: ${problem}. A repository admin must delete the protected tag.`);
     }
   }
+
   for (const version of abandoned) {
     if (git(cwd, env, "tag", "--list", `v${version}`).trim() === "") {
       throw new Error(`${ABANDONED}: ${version} has no tag v${version}`);
@@ -105,8 +105,10 @@ export async function nextRelease({ cwd, env, repositoryUrl, branch, abandoned, 
   const [newest, before] = reachable.filter((tag) => tag !== SEED && !abandoned.includes(tag.slice(1)));
 
   if (newest && hasMissing(await missing(newest))) {
+    verifyIncompleteTag(newest);
     const unfinished = before && await missing(before);
     if (unfinished && hasMissing(unfinished)) {
+      verifyIncompleteTag(before);
       const items = [...unfinished.crates];
       if (unfinished.npm) items.push(NPM_PACKAGE);
       const steps = [];
