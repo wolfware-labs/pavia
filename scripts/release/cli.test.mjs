@@ -1,9 +1,21 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { describe, it } from "node:test";
 
 import { runScript } from "./testing.mjs";
 
 describe("the release scripts' command line", () => {
+  it("prints planner usage when no branch is supplied", async () => {
+    const script = fileURLToPath(new URL("./plan.sh", import.meta.url));
+    await assert.rejects(promisify(execFile)(script, []), (error) => {
+      assert.equal(error.code, 2);
+      assert.match(error.stderr, /usage: scripts\/release\/plan\.sh/);
+      return true;
+    });
+  });
+
   for (const [script, ...args] of [
     ["next.mjs", "--bogus"],
     ["next.mjs", "extra"],

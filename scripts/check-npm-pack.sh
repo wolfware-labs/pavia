@@ -1,12 +1,26 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# != 2 || -z $2 ]]; then
-  echo 'usage: scripts/check-npm-pack.sh <package-directory> <version>' >&2
-  exit 2
-fi
+usage() {
+  cat >&2 <<'EOF'
+usage: scripts/check-npm-pack.sh <package-directory> <version>
 
-cd -- "$1"
+Check the contents and version of the client package.
+EOF
+}
+
+fail() {
+  echo "check-npm-pack: $*" >&2
+  exit 1
+}
+
+case "${1:-}" in
+  -h | --help) usage; exit 0 ;;
+esac
+[ "$#" -eq 2 ] || { usage; exit 2; }
+
+[ -n "$2" ] || { usage; exit 2; }
+cd -- "$1" || fail "cannot enter $1"
 report=$(mktemp)
 trap 'rm -f "$report"' EXIT
 npm pack --dry-run --json > "$report"

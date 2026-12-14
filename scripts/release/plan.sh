@@ -1,6 +1,25 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+usage() {
+  cat >&2 <<'EOF'
+usage: scripts/release/plan.sh <branch>
+
+Compute the next release with pushes redirected to a local mirror.
+EOF
+}
+
+fail() {
+  echo "plan: $*" >&2
+  exit 1
+}
+
+case "${1:-}" in
+  -h | --help) usage; exit 0 ;;
+esac
+[ "$#" -eq 1 ] || { usage; exit 2; }
+
+[ -d "${RUNNER_TEMP:-}" ] || fail "RUNNER_TEMP must name a directory"
 mirror=$(mktemp -d "$RUNNER_TEMP/release-plan.XXXXXX")
 trap 'rm -rf "$mirror"' EXIT
 git clone --quiet --bare . "$mirror"

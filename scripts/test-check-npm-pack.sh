@@ -1,6 +1,24 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+usage() {
+  cat >&2 <<'EOF'
+usage: scripts/test-check-npm-pack.sh
+
+Run the client package checker against local fixtures.
+EOF
+}
+
+fail() {
+  echo "test-check-npm-pack: $*" >&2
+  exit 1
+}
+
+case "${1:-}" in
+  -h | --help) usage; exit 0 ;;
+esac
+[ "$#" -eq 0 ] || { usage; exit 2; }
+
 checker=$(realpath "$(dirname "$0")")/check-npm-pack.sh
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -41,6 +59,12 @@ manifest() {
   jq "$1" "$package/package.json" > "$work/manifest.json"
   mv "$work/manifest.json" "$package/package.json"
 }
+
+actual=0
+"$checker" "$template" >"$work/output" 2>&1 || actual=$?
+if [[ $actual != 2 ]] || ! grep -q '^usage:' "$work/output"; then
+  fail "expected usage and exit 2 with one argument"
+fi
 
 fixture clean
 expect "clean package" 0 "check-npm-pack: ok"
