@@ -101,8 +101,7 @@ fn contract_path(explicit: Option<&Path>, contract: Result<FoundCrate, Error>, s
       let ident = dependency_ident(&name);
       parse_quote!(::#ident::contract)
     }
-    (Err(_), Ok(FoundCrate::Itself)) => parse_quote!(::pavia_server::contract),
-    (Ok(FoundCrate::Itself), _) | (Err(_), Err(_)) => parse_quote!(::pavia_contract),
+    _ => parse_quote!(::pavia_contract),
   }
 }
 

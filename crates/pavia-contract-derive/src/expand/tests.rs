@@ -84,6 +84,18 @@ fn a_server_dependency_alone_is_reached_through_its_contract_reexport() {
 }
 
 #[test]
+fn a_dependency_named_with_a_rust_keyword_uses_a_raw_identifier() {
+  let path = contract_path(None, found("type"), not_found());
+  assert_eq!(shown(&path), ":: r#type");
+}
+
+#[test]
+fn the_server_package_without_a_contract_dependency_uses_the_default_path() {
+  let path = contract_path(None, not_found(), itself());
+  assert_eq!(shown(&path), ":: pavia_contract");
+}
+
+#[test]
 fn the_contract_crate_wins_when_both_are_found() {
   let path = contract_path(None, found("contracts"), found("app_server"));
   assert_eq!(shown(&path), ":: contracts");
