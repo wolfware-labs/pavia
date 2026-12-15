@@ -1,0 +1,83 @@
+//! The sessions selected by one target (§13.1).
+
+use std::collections::HashSet;
+
+use pavia_proto::session_id::SessionId;
+
+use super::GroupName;
+
+/// A set of notification recipients, resolved against the live registry at send time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Target {
+  /// The sessions or memberships to include.
+  pub(super) route: Route,
+  /// The sessions to remove from the combined membership.
+  pub(super) except: HashSet<SessionId>,
+}
+
+/// The selection to resolve before removing excluded sessions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Route {
+  /// Every live session.
+  All,
+  /// One session, checked in its own codec.
+  Session(SessionId),
+  /// A set of sessions, checked in every offered codec.
+  Sessions(HashSet<SessionId>),
+  /// The union of the members of these groups.
+  Groups(HashSet<GroupName>),
+}
+
+impl Target {
+  /// Selects every live session.
+  #[must_use]
+  pub fn all() -> Self {
+    Self {
+      route: Route::All,
+      except: HashSet::new(),
+    }
+  }
+
+  /// Selects one session. An unknown or ended session receives nothing.
+  #[must_use]
+  pub fn session(id: SessionId) -> Self {
+    Self {
+      route: Route::Session(id),
+      except: HashSet::new(),
+    }
+  }
+
+  /// Selects each distinct live session in `ids`.
+  #[must_use]
+  pub fn sessions(ids: impl IntoIterator<Item = SessionId>) -> Self {
+    Self {
+      route: Route::Sessions(ids.into_iter().collect()),
+      except: HashSet::new(),
+    }
+  }
+
+  /// Selects every live member of one group.
+  #[must_use]
+  pub fn group(name: GroupName) -> Self {
+    Self::groups([name])
+  }
+
+  /// Selects each live session in any of the groups once.
+  #[must_use]
+  pub fn groups(names: impl IntoIterator<Item = GroupName>) -> Self {
+    Self {
+      route: Route::Groups(names.into_iter().collect()),
+      except: HashSet::new(),
+    }
+  }
+
+  /// Excludes these sessions as well as any previously excluded.
+  #[must_use]
+  pub fn except(mut self, ids: impl IntoIterator<Item = SessionId>) -> Self {
+    self.except.extend(ids);
+    self
+  }
+}
+
+#[cfg(test)]
+mod tests;
