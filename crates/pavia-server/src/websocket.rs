@@ -5,9 +5,12 @@
 //! what [`Transport::recv`] returns and hands [`Transport::send`] messages it already built.
 //!
 //! ```text
+//!  {path}/.well-known/pavia/contract, publication disabled          ──▶ 404
+//!  upgrade or CONNECT on {path} with Early-Data                     ──▶ 425
+//!  HTTP/2 or HTTP/3 on {path}, any method except CONNECT            ──▶ 405, Allow: CONNECT
 //!  GET {path}, Upgrade: websocket, Sec-WebSocket-Protocol: pavia.1  ──▶ 101, pavia.1 echoed
 //!  GET {path}, upgrade without pavia.1                              ──▶ 400
-//!  GET {path}, no upgrade                                           ──▶ 426, Upgrade: websocket
+//!  no valid upgrade on {path}                                       ──▶ 426, Upgrade: websocket
 //!  any other path                                                   ──▶ 404
 //! ```
 
@@ -154,7 +157,7 @@ where
   ///
   /// This serves plain `ws://`. Spec §4.1 allows that only on loopback for development; anywhere
   /// else, terminate TLS in front of it or pass TLS streams to
-  /// [`serve_connection`](Self::serve_connection).
+  /// [`serve_connection`](Self::serve_connection). Its early-data requirements apply in either case.
   ///
   /// It turns off Nagle's algorithm on each accepted socket and ignores a failure to do so, so one bad
   /// socket never stops the accept loop. The session writes small messages back to back (on a
@@ -177,6 +180,10 @@ where
 
   /// Serves HTTP/1.1 on one connection: a TCP stream, a TLS stream, or an in-memory pipe.
   /// `peer` is the remote address the authenticator sees, when the connection has one.
+  ///
+  /// A TLS stream must deliver application data only after the TLS handshake completes. Disable
+  /// TLS 1.3 early data at the listener. A TLS-terminating proxy must reject early requests or
+  /// forward them with `Early-Data: 1` so the endpoint can answer 425 before accepting the upgrade.
   ///
   /// A caller that passes a TCP stream, or a TLS stream over one, calls `TcpStream::set_nodelay(true)` on
   /// the socket first, as [`serve`](Self::serve) does.
@@ -237,6 +244,7 @@ where
 #[derive(Debug, PartialEq, Eq)]
 enum Route {
   Endpoint,
+  /// The well-known manifest path (§12.6), which returns 404 while publication is disabled.
   Contract,
 }
 
@@ -329,6 +337,7 @@ fn status_with(code: StatusCode, name: HeaderName, value: &'static str) -> Respo
   response
 }
 
+/// Builds the 101 response without `Sec-WebSocket-Extensions`, regardless of the client's offer (§4.3).
 fn switching_protocols(accept: &str) -> Response<Empty<Bytes>> {
   let mut response = status(StatusCode::SWITCHING_PROTOCOLS);
   let headers = response.headers_mut();
