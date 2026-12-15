@@ -8,7 +8,9 @@ usage: scripts/check-package.sh
 Checks that the publishable crates of the workspace can be packaged for crates.io. A crate is
 publishable unless its manifest says publish = false. Every publishable crate must have:
 
-  - a description, a license, keywords and categories, and no homepage that repeats its repository;
+  - a description, a license, categories and a homepage distinct from its repository;
+  - documentation at https://docs.rs/<name> for a library or proc macro, and no docs.rs link for a binary-only crate;
+  - one to five keywords, each at most 20 characters long;
   - the files LICENSE-MIT, LICENSE-APACHE and NOTICE in its folder (a symlink must resolve);
   - a version on each normal or build dependency on a workspace crate, and no such dependency on
     a crate that is not published;
@@ -70,11 +72,18 @@ problems=$(jq -L "$scripts_dir" -r '
   | sort_by(.name)
   | map(select(publishable))[]
   | . as $package
+  | ([.targets[].kind[]] | any(. == "lib" or . == "rlib" or . == "proc-macro")) as $library
   | (
       (if .description | blank then "\(.name) has no description" else empty end),
       (if (.license | blank) and (.license_file | blank) then "\(.name) has no license" else empty end),
       (if (.keywords | length) == 0 then "\(.name) has no keywords" else empty end),
+      (if (.keywords | length) > 5 then "\(.name) has more than 5 keywords" else empty end),
+      (if any(.keywords[]; length > 20) then "\(.name) has a keyword longer than 20 characters" else empty end),
       (if (.categories | length) == 0 then "\(.name) has no categories" else empty end),
+      (if .homepage | blank then "\(.name) has no homepage" else empty end),
+      (if $library and .documentation != "https://docs.rs/\(.name)" then "\(.name) needs documentation https://docs.rs/\(.name)" else empty end),
+      (if ($library | not) and ((.documentation // "") | test("^https?://docs\\.rs([/:?#]|$)"; "i"))
+       then "\(.name) has no library, so docs.rs has no page for it" else empty end),
       (if .homepage != null and .homepage == .repository then "\(.name) has a homepage that repeats its repository" else empty end),
       (
         .dependencies[]

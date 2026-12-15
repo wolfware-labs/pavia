@@ -5,7 +5,7 @@ usage() {
   cat >&2 <<'EOF'
 usage: scripts/check-npm-pack.sh <tarball> <version>
 
-Check the contents and version of the client package.
+Check the contents, version, homepage and author of the packed client.
 EOF
 }
 
@@ -44,6 +44,9 @@ function problem(message) {
   process.exitCode = 1;
 }
 
+for (const field of ["homepage", "author"]) {
+  if (typeof manifest[field] !== "string" || !manifest[field].trim()) problem(`${field} must be set`);
+}
 if (manifest.private) problem("package is private");
 if (manifest.publishConfig?.access !== "public") problem("publishConfig.access must be public");
 if (manifest.publishConfig?.provenance !== true) problem("publishConfig.provenance must be true");
