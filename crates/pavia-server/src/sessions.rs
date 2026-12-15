@@ -513,7 +513,11 @@ impl Registry {
     handle.call(method, arguments, options).await
   }
 
-  /// Registers the session `id`, reachable through `handle`, until the returned guard is dropped.
+  /// Registers `welcomed.id` with `handle` until the returned guard drops. A session with a
+  /// `welcomed.user` is also indexed under that user.
+  ///
+  /// Registering an existing ID replaces its handle and keeps its user and groups. Resumption
+  /// requires an equal principal (§7.5), which has the same user ID (§13.3).
   pub(crate) fn register(&self, Welcomed { id, user }: Welcomed, handle: Handle) -> Registration {
     let mut inner = self.lock();
     inner.registrations += 1;
