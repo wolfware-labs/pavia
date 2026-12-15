@@ -1174,7 +1174,7 @@ fn session_loopback_user(c: &mut Criterion) {
     FixedUser(Principal::for_user(user)),
   );
   let client = runtime.block_on(connect(&endpoint, &registry));
-  assert_eq!(registry.user_sessions(user), [client.id.clone()]);
+  assert_eq!(registry.user_sessions(user), std::slice::from_ref(&client.id));
   runtime.block_on(client.close(&registry));
   c.bench_function("session/loopback/connect_user", |b| {
     b.iter(|| runtime.block_on(connect(&endpoint, &registry)));

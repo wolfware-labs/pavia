@@ -1,9 +1,9 @@
 //! Session teardown (§7.7, §7.8, §8.8): a dropped socket, a client CLOSE and an idle timeout
 //! release the handlers, pending server calls and session tasks. A retained handle refuses new calls.
 
-#[allow(dead_code, reason = "this binary uses only the script runner's wire codec")]
 #[path = "support/fixed_user.rs"]
 mod fixed_user;
+#[allow(dead_code, reason = "this binary uses only the script runner's wire codec")]
 mod runner;
 mod support;
 
@@ -203,7 +203,7 @@ async fn check_end(trigger: Trigger) {
     id,
     mut ended,
   } = connect(&live).await;
-  assert_eq!(registry.user_sessions(USER), [id.clone()]);
+  assert_eq!(registry.user_sessions(USER), std::slice::from_ref(&id));
   let groups = ["lobby", "room:42"].map(|name| GroupName::parse(name).unwrap());
   for group in &groups {
     assert_eq!(registry.add_to_group(&id, group), Ok(true));

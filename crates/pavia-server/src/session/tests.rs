@@ -683,7 +683,7 @@ async fn welcomes_and_indexes_a_user_at_the_byte_limit() {
   assert_eq!(header.get(&36), Some(&Value::Text(user.clone())));
   let id = welcome_id(&header);
   eventually(
-    || registry.user_sessions(&user) == [id.clone()],
+    || registry.user_sessions(&user) == std::slice::from_ref(&id),
     "the user is registered after WELCOME",
   )
   .await;
