@@ -29,8 +29,10 @@ use tokio::time::{Instant, timeout_at};
 use crate::methods::MethodName;
 
 mod call;
+mod groups;
 
 pub use call::{CallError, CallOptions};
+pub use groups::{GroupName, InvalidGroupName};
 
 /// How many messages each channel into a session's task holds before its senders wait: the
 /// commands and server calls of a [`Handle`], and the items of the session's server-stream calls.
