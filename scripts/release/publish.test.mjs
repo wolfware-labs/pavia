@@ -92,27 +92,39 @@ describe("runPublish", () => {
   });
 
   const cap = 8 * 1024 * 1024;
-  for (const [label, size, chunkSize] of [
-    ["a partial chunk", cap + 37, cap / 2 + 37],
-    ["whole pipe chunks", 20 * 1024 * 1024, 64 * 1024],
+  const pipeSize = 64 * 1024;
+  for (const [label, sizes] of [
+    ["when dropping a partial chunk", [cap / 2 + 37, cap / 2]],
+    ["when dropping whole pipe chunks", Array(20 * 1024 * 1024 / pipeSize).fill(pipeSize)],
+    ["with small chunks followed by a pipe chunk", [...Array(83_887).fill(100), pipeSize]],
+    ["at the cap", Array(cap / pipeSize).fill(pipeSize)],
+    ["at twice the cap", Array(2 * cap / pipeSize).fill(pipeSize)],
+    ["with one chunk larger than twice the cap", [2 * cap + 37]],
+    ["with empty chunks before, between and after data", [0, cap, 0, 37, 0]],
   ]) {
-    it(`streams stderr and retains the exact tail when dropping ${label}`, async (t) => {
+    it(`streams stderr and retains the exact tail ${label}`, async (t) => {
       const child = fakeChild();
       const write = t.mock.method(process.stderr, "write", () => true);
       const result = runPublish("npm", [], () => child);
-      const input = Buffer.alloc(size);
-      for (let i = 0; i < input.length; i++) input[i] = i % 127;
-      const chunks = [];
-      for (let offset = 0; offset < input.length; offset += chunkSize) {
-        const chunk = input.subarray(offset, offset + chunkSize);
-        chunks.push(chunk);
-        child.stderr.write(chunk);
+      const input = Buffer.alloc(sizes.reduce((total, size) => total + size, 0));
+      for (let i = 0; i < input.length; i++) {
+        const mixed = Math.imul(i ^ (i >>> 16), 0x45d9f3b);
+        input[i] = (mixed ^ (mixed >>> 16)) & 0x7f;
       }
-      assert.equal(write.mock.calls.length, chunks.length);
-      for (const [i, call] of write.mock.calls.entries()) assert.equal(call.arguments[0], chunks[i]);
+      const chunks = [];
+      let offset = 0;
+      for (const size of sizes) {
+        const chunk = size === 0 ? Buffer.alloc(0) : input.subarray(offset, offset + size);
+        chunks.push(chunk);
+        child.stderr.emit("data", chunk);
+        offset += size;
+      }
+      const calls = write.mock.calls;
+      assert.equal(calls.length, chunks.length);
+      for (const [i, call] of calls.entries()) assert.equal(call.arguments[0], chunks[i]);
       child.emit("close", 1, null);
       await assert.rejects(result, (error) => {
-        assert.match(error.message, /stderr.*truncated/);
+        assert.equal(error.message.includes(`(stderr truncated to the last ${cap} bytes)`), input.length > cap);
         assert.equal(error.status, 1);
         assert.equal(error.timedOut, false);
         assert.equal(Buffer.compare(Buffer.from(error.stderr), input.subarray(-cap)), 0);
