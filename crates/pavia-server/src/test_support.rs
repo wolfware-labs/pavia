@@ -32,12 +32,19 @@ pub(crate) async fn upgraded(address: SocketAddr) -> TcpStream {
   stream
 }
 
+pub(crate) fn upgrade_request(extra_headers: &str) -> String {
+  format!(
+    concat!(
+      "GET /rt HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n",
+      "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n",
+      "{}\r\n",
+    ),
+    extra_headers,
+  )
+}
+
 pub(crate) async fn upgrade_raw(stream: &mut TcpStream) {
-  let request = concat!(
-    "GET /rt HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n",
-    "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n",
-    "Sec-WebSocket-Protocol: pavia.1\r\n\r\n",
-  );
+  let request = upgrade_request("Sec-WebSocket-Protocol: pavia.1\r\n");
   stream.write_all(request.as_bytes()).await.unwrap();
   let head = tokio::time::timeout(EXPECT_WITHIN, async {
     let mut head = Vec::new();

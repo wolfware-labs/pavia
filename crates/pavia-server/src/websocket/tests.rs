@@ -21,7 +21,9 @@ use tokio_tungstenite::tungstenite::{self, Message};
 use tokio_tungstenite::{WebSocketStream, client_async};
 
 use super::{Config, Endpoint, Received, SUBPROTOCOL, Transport, is_key};
-use crate::test_support::{EXPECT_WITHIN, floor_frame, has_ws_close, send, serve_on_loopback, upgrade_raw, upgraded};
+use crate::test_support::{
+  EXPECT_WITHIN, floor_frame, has_ws_close, send, serve_on_loopback, upgrade_raw, upgrade_request, upgraded,
+};
 
 const PATH: &str = "/rt";
 
@@ -112,16 +114,8 @@ async fn raw(request: &str) -> String {
   head(&mut stream, request).await
 }
 
-async fn raw_upgrade(headers: &str) -> String {
-  raw(&format!(
-    concat!(
-      "GET /rt HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n",
-      "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n",
-      "{}\r\n",
-    ),
-    headers,
-  ))
-  .await
+async fn answer_to_upgrade(headers: &str) -> String {
+  raw(&upgrade_request(headers)).await
 }
 
 async fn head(stream: &mut TcpStream, request: &str) -> String {
@@ -149,7 +143,7 @@ async fn selects_pavia_1_from_a_list() {
 
 #[tokio::test]
 async fn selects_pavia_1_from_several_header_lines() {
-  let response = raw_upgrade("Sec-WebSocket-Protocol: pavia.2\r\nSec-WebSocket-Protocol: pavia.3, pavia.1\r\n").await;
+  let response = answer_to_upgrade("Sec-WebSocket-Protocol: pavia.2\r\nSec-WebSocket-Protocol: pavia.3, pavia.1\r\n").await;
   assert!(response.starts_with("HTTP/1.1 101 Switching Protocols\r\n"), "{response}");
   let lower = response.to_ascii_lowercase();
   assert!(lower.contains("\r\nsec-websocket-protocol: pavia.1\r\n"), "{response}");
@@ -161,7 +155,7 @@ async fn selects_pavia_1_from_several_header_lines() {
 
 #[tokio::test]
 async fn ignores_all_offered_websocket_extensions() {
-  let response = raw_upgrade(concat!(
+  let response = answer_to_upgrade(concat!(
     "Sec-WebSocket-Protocol: pavia.1\r\n",
     "Sec-WebSocket-Extensions: x-webkit-deflate-frame, permessage-deflate; client_max_window_bits\r\n",
     "Sec-WebSocket-Extensions: foo\r\n",
@@ -492,7 +486,7 @@ fn refuses_early_data_before_any_upgrade() {
 
 #[tokio::test]
 async fn answers_an_early_upgrade_with_425() {
-  let response = raw_upgrade("Sec-WebSocket-Protocol: pavia.1\r\nEarly-Data: 1\r\n").await;
+  let response = answer_to_upgrade("Sec-WebSocket-Protocol: pavia.1\r\nEarly-Data: 1\r\n").await;
   assert!(response.starts_with("HTTP/1.1 425 Too Early\r\n"), "{response}");
   assert!(!response.contains("101 Switching Protocols"), "{response}");
 }
