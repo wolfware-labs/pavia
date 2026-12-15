@@ -10,14 +10,14 @@ use super::{GroupName, UserId};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
   /// The sessions or memberships to include.
-  pub(super) route: Route,
+  pub(super) selection: Selection,
   /// The sessions to remove from the combined membership.
   pub(super) except: HashSet<SessionId>,
 }
 
 /// The selection to resolve before removing excluded sessions.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Route {
+pub(super) enum Selection {
   /// Every live session.
   All,
   /// One session, checked in its own codec.
@@ -33,14 +33,14 @@ pub(super) enum Route {
 impl Target {
   /// Whether admission uses only the selected session's negotiated codec.
   pub(crate) fn is_single_session(&self) -> bool {
-    matches!(self.route, Route::Session(_))
+    matches!(self.selection, Selection::Session(_))
   }
 
   /// Selects every live session.
   #[must_use]
   pub fn all() -> Self {
     Self {
-      route: Route::All,
+      selection: Selection::All,
       except: HashSet::new(),
     }
   }
@@ -49,7 +49,7 @@ impl Target {
   #[must_use]
   pub fn session(id: SessionId) -> Self {
     Self {
-      route: Route::Session(id),
+      selection: Selection::Session(id),
       except: HashSet::new(),
     }
   }
@@ -58,7 +58,7 @@ impl Target {
   #[must_use]
   pub fn sessions(ids: impl IntoIterator<Item = SessionId>) -> Self {
     Self {
-      route: Route::Sessions(ids.into_iter().collect()),
+      selection: Selection::Sessions(ids.into_iter().collect()),
       except: HashSet::new(),
     }
   }
@@ -73,7 +73,7 @@ impl Target {
   #[must_use]
   pub fn groups(names: impl IntoIterator<Item = GroupName>) -> Self {
     Self {
-      route: Route::Groups(names.into_iter().collect()),
+      selection: Selection::Groups(names.into_iter().collect()),
       except: HashSet::new(),
     }
   }
@@ -89,7 +89,7 @@ impl Target {
   #[must_use]
   pub fn users(ids: impl IntoIterator<Item = UserId>) -> Self {
     Self {
-      route: Route::Users(ids.into_iter().collect()),
+      selection: Selection::Users(ids.into_iter().collect()),
       except: HashSet::new(),
     }
   }

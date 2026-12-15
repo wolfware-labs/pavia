@@ -368,12 +368,12 @@ impl Default for Inner {
 impl Inner {
   /// Resolves live memberships, then applies exclusions and clones each remaining recipient.
   fn resolve(&self, target: &Target) -> Vec<Recipient> {
-    let ids: HashSet<&SessionId> = match &target.route {
-      target::Route::All => self.sessions.keys().collect(),
-      target::Route::Session(id) => HashSet::from([id]),
-      target::Route::Sessions(ids) => ids.iter().collect(),
-      target::Route::Groups(names) => names.iter().filter_map(|name| self.groups.get(name)).flatten().collect(),
-      target::Route::Users(users) => users.iter().filter_map(|user| self.users.get(user)).flatten().collect(),
+    let ids: HashSet<&SessionId> = match &target.selection {
+      target::Selection::All => self.sessions.keys().collect(),
+      target::Selection::Session(id) => HashSet::from([id]),
+      target::Selection::Sessions(ids) => ids.iter().collect(),
+      target::Selection::Groups(names) => names.iter().filter_map(|name| self.groups.get(name)).flatten().collect(),
+      target::Selection::Users(users) => users.iter().filter_map(|user| self.users.get(user)).flatten().collect(),
     };
     ids
       .into_iter()
