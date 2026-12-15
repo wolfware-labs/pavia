@@ -44,8 +44,8 @@ pub(super) fn decode(data: &[u8], max_depth: usize, max_decoded: usize) -> Resul
   Ok(value)
 }
 
+/// Writes the JSON bytes at the same framing depth used by [`super::check`].
 pub(super) fn encode(value: &Value, max_depth: usize, parent: usize, out: &mut impl BufMut) -> Result<(), EncodeError> {
-  check(value, max_depth, parent)?;
   write(value, &mut JsonOut(out), parent, max_depth)
 }
 

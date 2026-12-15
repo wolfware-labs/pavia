@@ -258,8 +258,7 @@ pub fn check(value: &Value, codec: Codec, parent: usize) -> Result<(), EncodeErr
 /// Encodes `value` as a data section in `codec`, for any receiver: a value nested deeper than
 /// [`DataLimits::peer`], 16, in arrays and maps, or with more tags than that on a path, is refused,
 /// since a receiver may refuse it (§12.3), whatever depth this side accepts for its own reads. The
-/// depth is counted in the walk that checks the value has a form, which stops at the first level
-/// past it, before anything is written, so encoding never recurses deeper.
+/// call to [`encode_at`] checks the value once through [`check`] at parent depth zero before writing.
 ///
 /// # Errors
 ///
@@ -273,20 +272,21 @@ pub fn encode(value: &Value, codec: Codec, out: &mut impl BufMut) -> Result<(), 
   encode_at(value, codec, 0, out)
 }
 
-/// Encodes `value` inside the `parent` arrays and maps of its framing.
+/// Encodes `value` inside the `parent` arrays and maps of its framing. Runs [`check`] once at that
+/// depth before writing any bytes.
 ///
 /// # Errors
 ///
 /// Returns the errors of [`encode`], including [`EncodeError::TooDeep`] if the framing alone
 /// or the value inside it exceeds the peer depth limit. An error leaves `out` untouched.
 pub fn encode_at(value: &Value, codec: Codec, parent: usize, out: &mut impl BufMut) -> Result<(), EncodeError> {
-  let max_depth = DataLimits::peer().max_depth;
-  if parent > max_depth {
-    return Err(EncodeError::TooDeep);
-  }
+  check(value, codec, parent)?;
   match codec {
-    Codec::Cbor => cbor::encode(value, max_depth, parent, out),
-    Codec::Json => json::encode(value, max_depth, parent, out),
+    Codec::Cbor => {
+      cbor::encode(value, out);
+      Ok(())
+    }
+    Codec::Json => json::encode(value, DataLimits::peer().max_depth, parent, out),
   }
 }
 

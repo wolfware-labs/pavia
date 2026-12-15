@@ -42,10 +42,9 @@ pub(super) fn decode(data: &[u8], max_depth: usize, max_decoded: usize) -> Resul
   Ok(value)
 }
 
-pub(super) fn encode(value: &Value, max_depth: usize, parent: usize, out: &mut impl BufMut) -> Result<(), EncodeError> {
-  check(value, max_depth, parent)?;
+/// Writes the CBOR bytes of a value already admitted by [`super::check`].
+pub(super) fn encode(value: &Value, out: &mut impl BufMut) {
   write(value, &mut Out(out));
-  Ok(())
 }
 
 /// What a decode is held to: the depth limit and the [`Budget`] of decoded bytes. The budget
