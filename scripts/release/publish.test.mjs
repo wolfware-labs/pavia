@@ -58,6 +58,24 @@ describe("runPublish", () => {
     assert.deepEqual(signals, ["SIGTERM", "SIGKILL"]);
   });
 
+  for (const status of [0, 1]) {
+    it(`settles exit ${status} when a grandchild holds stderr open`, async (t) => {
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      t.mock.method(process.stderr, "write", () => true);
+      const child = fakeChild();
+      const result = runPublish("cargo", [], () => child);
+      child.emit("exit", status, null);
+      child.stderr.write("final output");
+      t.mock.timers.tick(999);
+      assert.equal(child.stderr.destroyed, false);
+      t.mock.timers.tick(1);
+      assert.equal(child.stderr.destroyed, true);
+      if (status === 0) await result;
+      else await assert.rejects(result, (error) =>
+        error.status === 1 && error.stderr === "final output" && /stderr.*still open/.test(error.message));
+    });
+  }
+
   it("streams stderr and retains the tail when the child exceeds the cap", async (t) => {
     const child = fakeChild();
     const write = t.mock.method(process.stderr, "write", () => true);
