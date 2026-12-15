@@ -46,6 +46,7 @@ mod members;
 pub use call::{CallError, CallOptions};
 pub use groups::{GroupName, InvalidGroupName, TooManyGroups};
 use members::Members;
+pub use pavia_proto::user_id::{InvalidUserId, MAX_USER_ID_BYTES, UserId};
 
 /// The default number of distinct groups a session may join (§16).
 pub const DEFAULT_MAX_GROUPS: usize = 256;
