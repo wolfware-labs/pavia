@@ -63,5 +63,13 @@ impl fmt::Display for GroupName {
 #[error("group name must be 1 to 255 bytes from [A-Za-z0-9:_-./@]")]
 pub struct InvalidGroupName;
 
+/// A new membership would exceed the per-session group limit (§13.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error("session group limit of {limit} reached")]
+pub struct TooManyGroups {
+  /// The registry's configured maximum number of distinct groups per session.
+  pub limit: usize,
+}
+
 #[cfg(test)]
 mod tests;

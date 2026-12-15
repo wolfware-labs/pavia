@@ -6,7 +6,7 @@ use pavia_proto::session::Command;
 use pavia_proto::session_id::SessionId;
 use tokio::sync::mpsc;
 
-use super::{CallOptions, Handle, QUEUE, Queued, Registry};
+use super::{CallOptions, GroupName, Handle, QUEUE, Queued, Registry, TooManyGroups};
 use crate::test_support::{EXPECT_WITHIN, confirm};
 
 fn id(text: &str) -> SessionId {
@@ -53,9 +53,14 @@ fn keeps_a_later_registration_under_the_same_id() {
   let registry = Registry::new();
   let earlier = registry.register(id("s_a"), handle().0);
   let (later_handle, _commands) = handle();
-  let _later = registry.register(id("s_a"), later_handle);
+  registry.add_to_group(&id("s_a"), &group("g")).unwrap();
+  let later = registry.register(id("s_a"), later_handle);
   drop(earlier);
   assert_eq!(registry.len(), 1);
+  assert_eq!(registry.group_members("g"), [id("s_a")]);
+  check_group_index(&registry);
+  drop(later);
+  assert_eq!(registry.group_count(), 0);
 }
 
 #[test]
@@ -161,4 +166,135 @@ async fn refuses_a_deadline_too_far_away_to_count_down_to() {
   let error = handle.call(&confirm(), Vec::new(), options).await.unwrap_err();
   assert_eq!((error.code(), error.nx()), (StatusCode::InvalidArgument, true));
   assert!(inbox.calls.try_recv().is_err());
+}
+
+fn group(name: &str) -> GroupName {
+  GroupName::parse(name).unwrap()
+}
+
+fn check_group_index(registry: &Registry) {
+  let inner = registry.lock();
+  let mut expected = std::collections::HashMap::<_, std::collections::HashSet<_>>::new();
+  for (id, entry) in &inner.sessions {
+    for name in &entry.groups {
+      expected.entry(name).or_default().insert(id.clone());
+    }
+  }
+  assert_eq!(expected.len(), inner.groups.len());
+  for (name, sessions) in expected {
+    assert_eq!(inner.groups.get(name), Some(&sessions));
+  }
+}
+
+#[test]
+fn adding_twice_and_removing_once_drops_the_group() {
+  let registry = Registry::new();
+  let session = id("s_a");
+  let _registration = registry.register(session.clone(), handle().0);
+  let lobby = group("lobby");
+  assert_eq!(registry.add_to_group(&session, &lobby), Ok(true));
+  assert_eq!(registry.add_to_group(&session, &lobby), Ok(true));
+  assert_eq!(registry.group_members("lobby"), std::slice::from_ref(&session));
+  assert!(registry.remove_from_group(&session, "lobby"));
+  assert!(!registry.remove_from_group(&session, "lobby"));
+  assert!(registry.group_members("lobby").is_empty());
+  assert_eq!(registry.group_count(), 0);
+  check_group_index(&registry);
+}
+
+#[test]
+fn ending_a_session_removes_only_its_memberships() {
+  let registry = Registry::new();
+  let first = id("s_a");
+  let second = id("s_b");
+  let registration = registry.register(first.clone(), handle().0);
+  let _other = registry.register(second.clone(), handle().0);
+  for name in ["lobby", "Lobby", "shared"] {
+    assert_eq!(registry.add_to_group(&first, &group(name)), Ok(true));
+    assert_eq!(registry.group_members(name), std::slice::from_ref(&first));
+  }
+  assert_eq!(registry.group_count(), 3);
+  assert_eq!(registry.add_to_group(&second, &group("shared")), Ok(true));
+  drop(registration);
+  assert!(registry.get(&first).is_none());
+  assert!(registry.group_members("Lobby").is_empty());
+  assert!(registry.group_members("lobby").is_empty());
+  assert_eq!(registry.group_members("shared"), [second]);
+  assert_eq!(registry.group_count(), 1);
+  assert_eq!(registry.add_to_group(&first, &group("new")), Ok(false));
+  check_group_index(&registry);
+}
+
+#[test]
+fn the_default_cap_accepts_256_distinct_groups() {
+  let registry = Registry::new();
+  let session = id("s_a");
+  let _registration = registry.register(session.clone(), handle().0);
+  for number in 0..256 {
+    assert_eq!(registry.add_to_group(&session, &group(&number.to_string())), Ok(true));
+  }
+  assert_eq!(
+    registry.add_to_group(&session, &group("more")),
+    Err(TooManyGroups { limit: 256 })
+  );
+  assert_eq!(registry.group_count(), 256);
+  check_group_index(&registry);
+}
+
+#[test]
+fn refuses_new_memberships_at_the_cap_without_changing_either_index() {
+  for limit in [0, 2] {
+    let registry = Registry::with_max_groups(limit);
+    let session = id("s_a");
+    assert_eq!(registry.add_to_group(&session, &group("g")), Ok(false));
+    assert!(!registry.remove_from_group(&session, "g"));
+    assert_eq!(registry.group_count(), 0);
+    let _registration = registry.register(session.clone(), handle().0);
+    for number in 0..limit {
+      assert_eq!(registry.add_to_group(&session, &group(&number.to_string())), Ok(true));
+    }
+    assert_eq!(registry.add_to_group(&session, &group("more")), Err(TooManyGroups { limit }));
+    if limit > 0 {
+      assert_eq!(registry.add_to_group(&session, &group("0")), Ok(true));
+    }
+    assert!(registry.group_members("more").is_empty());
+    assert_eq!(registry.group_count(), limit);
+    check_group_index(&registry);
+  }
+}
+
+#[test]
+fn group_changes_are_visible_to_the_next_reader() {
+  let registry = Registry::new();
+  let session = id("s_a");
+  let _registration = registry.register(session.clone(), handle().0);
+  let read = || std::thread::scope(|scope| scope.spawn(|| registry.group_members("g")).join().unwrap());
+  assert_eq!(registry.add_to_group(&session, &group("g")), Ok(true));
+  assert_eq!(read(), std::slice::from_ref(&session));
+  assert!(registry.remove_from_group(&session, "g"));
+  assert!(read().is_empty());
+}
+
+#[test]
+fn concurrent_joins_and_session_ends_leave_no_memberships() {
+  let registry = Registry::new();
+  let sessions: Vec<_> = (0..1000).map(|n| id(&format!("s_{n}"))).collect();
+  let registrations: Vec<_> = sessions.iter().map(|id| registry.register(id.clone(), handle().0)).collect();
+  let start = std::sync::Barrier::new(2);
+  std::thread::scope(|scope| {
+    scope.spawn(|| {
+      start.wait();
+      for registration in registrations {
+        drop(registration);
+      }
+    });
+    start.wait();
+    let shared = group("g");
+    for session in &sessions {
+      registry.add_to_group(session, &shared).unwrap();
+    }
+  });
+  assert!(registry.is_empty());
+  assert_eq!(registry.group_count(), 0);
+  check_group_index(&registry);
 }

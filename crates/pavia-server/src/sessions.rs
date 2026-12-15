@@ -14,7 +14,8 @@
 //! Group joins staged by the on-connect hook will commit under the same lock as the registration
 //! (§13.4, #100, #104), so no observer sees one without the other.
 
-use std::collections::HashMap;
+use std::collections::hash_map::Entry as MapEntry;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -30,11 +31,14 @@ use crate::methods::MethodName;
 
 mod call;
 mod groups;
-#[cfg(test)]
 mod members;
 
 pub use call::{CallError, CallOptions};
-pub use groups::{GroupName, InvalidGroupName};
+pub use groups::{GroupName, InvalidGroupName, TooManyGroups};
+use members::Members;
+
+/// The default number of distinct groups a session may join (§16).
+pub const DEFAULT_MAX_GROUPS: usize = 256;
 
 /// How many messages each channel into a session's task holds before its senders wait: the
 /// commands and server calls of a [`Handle`], and the items of the session's server-stream calls.
@@ -295,17 +299,52 @@ pub struct Registry {
   inner: Arc<Mutex<Inner>>,
 }
 
-#[derive(Debug, Default)]
+/// Both directions of the membership index change under the registry lock. Each group's nonempty set
+/// contains a session exactly when its entry contains that group. Updates call no application code
+/// between index writes, so recovering the lock after a panic preserves this invariant.
+#[derive(Debug)]
 struct Inner {
   sessions: HashMap<SessionId, Entry>,
   registrations: u64,
   contract_mismatches: u64,
+  /// The live sessions in each group.
+  groups: Members<GroupName>,
+  /// The maximum number of distinct groups one session can join.
+  max_groups: usize,
+}
+
+impl Default for Inner {
+  fn default() -> Self {
+    Self {
+      sessions: HashMap::new(),
+      registrations: 0,
+      contract_mismatches: 0,
+      groups: Members::default(),
+      max_groups: DEFAULT_MAX_GROUPS,
+    }
+  }
+}
+
+impl Inner {
+  /// Removes the registration still current for this ID and all of its group memberships.
+  fn remove(&mut self, id: &SessionId, registration: u64) {
+    if let Some(entry) = self.sessions.get(id)
+      && entry.registration == registration
+      && let Some(removed) = self.sessions.remove(id)
+    {
+      for name in removed.groups {
+        self.groups.remove(name, id);
+      }
+    }
+  }
 }
 
 #[derive(Debug)]
 struct Entry {
   handle: Handle,
   registration: u64,
+  /// The groups to leave when this session ends.
+  groups: HashSet<GroupName>,
 }
 
 impl Registry {
@@ -313,6 +352,66 @@ impl Registry {
   #[must_use]
   pub fn new() -> Self {
     Self::default()
+  }
+
+  /// An empty registry allowing at most `max` distinct groups per session. Zero disables joins.
+  #[must_use]
+  pub fn with_max_groups(max: usize) -> Self {
+    Self {
+      inner: Arc::new(Mutex::new(Inner {
+        max_groups: max,
+        ..Inner::default()
+      })),
+    }
+  }
+
+  /// Adds a live session to a group. Returns true if it is now a member, including a repeated join.
+  /// Returns false if the session is unknown or has ended.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`TooManyGroups`] if a new membership would exceed the cap. Existing memberships stay intact.
+  pub fn add_to_group(&self, id: &SessionId, group: &GroupName) -> Result<bool, TooManyGroups> {
+    let mut inner = self.lock();
+    let max = inner.max_groups;
+    let Some(entry) = inner.sessions.get_mut(id) else {
+      return Ok(false);
+    };
+    if entry.groups.contains(group) {
+      return Ok(true);
+    }
+    if entry.groups.len() >= max {
+      return Err(TooManyGroups { limit: max });
+    }
+    entry.groups.insert(group.clone());
+    inner.groups.insert(group.clone(), id.clone());
+    Ok(true)
+  }
+
+  /// Removes the session from a group. Returns true if it was a member.
+  pub fn remove_from_group(&self, id: &SessionId, group: &str) -> bool {
+    let mut inner = self.lock();
+    let Some(name) = inner.sessions.get_mut(id).and_then(|entry| entry.groups.take(group)) else {
+      return false;
+    };
+    inner.groups.remove(name, id)
+  }
+
+  /// The group's current sessions, in no particular order. An unknown group has no members.
+  #[must_use]
+  pub fn group_members(&self, group: &str) -> Vec<SessionId> {
+    self
+      .lock()
+      .groups
+      .get(group)
+      .map(|members| members.iter().cloned().collect())
+      .unwrap_or_default()
+  }
+
+  /// Counts the groups that currently have at least one session.
+  #[cfg(test)]
+  pub(crate) fn group_count(&self) -> usize {
+    self.lock().groups.len()
   }
 
   /// Counts one more HELLO whose contract fingerprint differs from this endpoint's, or is missing, and
@@ -364,7 +463,20 @@ impl Registry {
     let mut inner = self.lock();
     inner.registrations += 1;
     let registration = inner.registrations;
-    inner.sessions.insert(id.clone(), Entry { handle, registration });
+    match inner.sessions.entry(id.clone()) {
+      MapEntry::Occupied(mut slot) => {
+        let current = slot.get_mut();
+        current.handle = handle;
+        current.registration = registration;
+      }
+      MapEntry::Vacant(slot) => {
+        slot.insert(Entry {
+          handle,
+          registration,
+          groups: HashSet::new(),
+        });
+      }
+    }
     Registration {
       registry: self.clone(),
       id,
@@ -389,14 +501,7 @@ pub(crate) struct Registration {
 
 impl Drop for Registration {
   fn drop(&mut self) {
-    let mut inner = self.registry.lock();
-    if inner
-      .sessions
-      .get(&self.id)
-      .is_some_and(|entry| entry.registration == self.registration)
-    {
-      inner.sessions.remove(&self.id);
-    }
+    self.registry.lock().remove(&self.id, self.registration);
   }
 }
 
