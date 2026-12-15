@@ -46,6 +46,8 @@ use crate::auth::RequestContext;
 /// The WebSocket subprotocol of framing version 1 (§4.3).
 pub const SUBPROTOCOL: &str = "pavia.1";
 
+const CONTRACT_PATH: &str = "/.well-known/pavia/contract";
+const EARLY_DATA: HeaderName = HeaderName::from_static("early-data");
 const WEBSOCKET_VERSION: &str = "13";
 const CLOSE_CODE_OFFSET: u16 = 4000;
 const MAX_CLOSE_REASON: usize = 123;
@@ -201,7 +203,11 @@ where
   }
 
   fn respond(&self, mut request: Request<Incoming>, accepted: Instant, peer: Option<SocketAddr>) -> Response<Empty<Bytes>> {
-    let accept = match answer(&self.config, &request) {
+    match route(&self.config, request.uri().path()) {
+      Some(Route::Endpoint) => {}
+      Some(Route::Contract) | None => return status(StatusCode::NOT_FOUND),
+    }
+    let accept = match answer(&request) {
       Ok(accept) => accept,
       Err(refusal) => return refusal,
     };
@@ -228,13 +234,34 @@ where
   }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum Route {
+  Endpoint,
+  Contract,
+}
+
+fn route(config: &Config, path: &str) -> Option<Route> {
+  match path.strip_prefix(config.path.as_str())? {
+    "" => Some(Route::Endpoint),
+    CONTRACT_PATH => Some(Route::Contract),
+    _ => None,
+  }
+}
+
 /// Decides the response to `request`: `Ok` with the `Sec-WebSocket-Accept` value for an upgrade
 /// that offers `pavia.1`, `Err` with the refusal otherwise. Nothing is upgraded before this runs.
-fn answer<B>(config: &Config, request: &Request<B>) -> Result<String, Response<Empty<Bytes>>> {
-  let headers = request.headers();
-  if request.uri().path() != config.path {
-    return Err(status(StatusCode::NOT_FOUND));
+fn answer<B>(request: &Request<B>) -> Result<String, Response<Empty<Bytes>>> {
+  if request.headers().contains_key(EARLY_DATA) {
+    return Err(status(StatusCode::TOO_EARLY));
   }
+  if matches!(request.version(), Version::HTTP_2 | Version::HTTP_3) && request.method() != Method::CONNECT {
+    return Err(status_with(StatusCode::METHOD_NOT_ALLOWED, header::ALLOW, "CONNECT"));
+  }
+  http1_upgrade(request)
+}
+
+fn http1_upgrade<B>(request: &Request<B>) -> Result<String, Response<Empty<Bytes>>> {
+  let headers = request.headers();
   if !is_upgrade(request) {
     return Err(status_with(StatusCode::UPGRADE_REQUIRED, header::UPGRADE, "websocket"));
   }

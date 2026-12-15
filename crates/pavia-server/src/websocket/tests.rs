@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
-use hyper::StatusCode;
 use hyper::header::{self, HeaderValue};
+use hyper::{Method, Request, StatusCode, Version};
 use pavia_proto::registry::CloseCode;
 use pavia_proto::session::ValidConfig;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf};
@@ -349,6 +349,87 @@ async fn serves_an_in_memory_connection() {
     socket.next().await.unwrap().unwrap(),
     Message::binary(&b"\x00\x04\x00\x00\x00"[..])
   );
+}
+
+#[test]
+fn selects_only_the_endpoint_and_the_exact_contract_path() {
+  let config = Config::new(PATH, &ValidConfig::default());
+  assert_eq!(super::route(&config, PATH), Some(super::Route::Endpoint));
+  assert_eq!(
+    super::route(&config, "/rt/.well-known/pavia/contract"),
+    Some(super::Route::Contract)
+  );
+  for path in [
+    "/rt/",
+    "/rt/.well-known/pavia/contract/",
+    "/rt/.well-known/pavia/Contract",
+    "/rt/%2Ewell-known/pavia/contract",
+    "/rtx",
+    "/rt/.well-known/pavia/contractx",
+    "/other",
+  ] {
+    assert_eq!(super::route(&config, path), None, "{path}");
+  }
+}
+
+#[test]
+fn requires_connect_on_http2_and_http3() {
+  for (version, method) in [(Version::HTTP_2, Method::GET), (Version::HTTP_3, Method::POST)] {
+    let request = Request::builder().uri(PATH).version(version).method(method).body(()).unwrap();
+    let refusal = super::answer(&request).unwrap_err();
+    assert_eq!(refusal.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(refusal.headers().len(), 1);
+    assert_eq!(refusal.headers()[header::ALLOW], "CONNECT");
+  }
+}
+
+#[test]
+fn answers_plain_http1_and_unimplemented_extended_connect_with_426() {
+  for (version, method) in [
+    (Version::HTTP_10, Method::GET),
+    (Version::HTTP_11, Method::GET),
+    (Version::HTTP_2, Method::CONNECT),
+    (Version::HTTP_3, Method::CONNECT),
+  ] {
+    let request = Request::builder().uri(PATH).version(version).method(method).body(()).unwrap();
+    let refusal = super::answer(&request).unwrap_err();
+    assert_eq!(refusal.status(), StatusCode::UPGRADE_REQUIRED);
+    assert_eq!(refusal.headers()[header::UPGRADE], "websocket");
+  }
+}
+
+#[test]
+fn refuses_early_data_before_any_upgrade() {
+  for values in [&["1"][..], &["0"], &["1", "1"]] {
+    let mut request = "ws://localhost/rt".into_client_request().unwrap();
+    request
+      .headers_mut()
+      .insert(header::SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static(SUBPROTOCOL));
+    for value in values {
+      request.headers_mut().append("early-data", HeaderValue::from_static(value));
+    }
+    assert_eq!(super::answer(&request).unwrap_err().status(), StatusCode::TOO_EARLY);
+  }
+  let request = Request::builder()
+    .uri(PATH)
+    .version(Version::HTTP_2)
+    .method(Method::CONNECT)
+    .header("early-data", "1")
+    .body(())
+    .unwrap();
+  assert_eq!(super::answer(&request).unwrap_err().status(), StatusCode::TOO_EARLY);
+}
+
+#[tokio::test]
+async fn answers_an_early_upgrade_with_425() {
+  let response = raw(concat!(
+    "GET /rt HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n",
+    "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n",
+    "Sec-WebSocket-Protocol: pavia.1\r\nEarly-Data: 1\r\n\r\n",
+  ))
+  .await;
+  assert!(response.starts_with("HTTP/1.1 425 Too Early\r\n"), "{response}");
+  assert!(!response.contains("101 Switching Protocols"), "{response}");
 }
 
 #[test]
