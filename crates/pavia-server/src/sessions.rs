@@ -11,6 +11,12 @@
 //!                          ╰─▶ REJECT or close: never registered
 //! ```
 //!
+//! Use one [`Registry`] per endpoint so each target uses the same client declarations and offered
+//! codecs as its sender. A [`Target`] selects all sessions, one session, a set of sessions, or the
+//! union of group memberships. [`Target::except`] removes sessions after that union. Resolution
+//! skips unknown names and ended sessions. A handler sends through
+//! [`HandlerContext::notify_target`](crate::methods::HandlerContext::notify_target).
+//!
 //! The registry indexes group memberships under the same lock as registrations (§13.2).
 //! [`GroupName`] accepts 1 to 255 bytes from the channel name character set (§10.1).
 //! Names compare byte for byte. The default limit is 256 groups per session ([`DEFAULT_MAX_GROUPS`]).
@@ -310,7 +316,7 @@ impl Drop for Pending<'_> {
   }
 }
 
-/// Every established session on this server. Cloning it gives another view of the same sessions.
+/// Every established session of one endpoint. Cloning it gives another view of the same sessions.
 #[derive(Debug, Clone, Default)]
 pub struct Registry {
   inner: Arc<Mutex<Inner>>,

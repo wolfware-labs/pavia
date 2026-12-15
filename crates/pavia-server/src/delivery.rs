@@ -1,5 +1,9 @@
 //! Notification delivery across the sessions of an endpoint (§13.1, §13.8).
 //!
+//! Each endpoint has one registry, one set of client declarations and one list of offered codecs.
+//! A handler uses its endpoint's values for every recipient. A single-session notification uses
+//! the target session's negotiated codec. All other routes must pass the endpoint's full codec list.
+//!
 //! Resolution takes a snapshot under the registry lock. Admission checks the complete value
 //! before any session is queued. Each codec in use shares one encoded data section.
 
