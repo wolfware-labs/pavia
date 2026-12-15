@@ -1721,6 +1721,31 @@ fn admits_by_depth_alone_a_value_past_the_decoded_size_limit() {
   assert_eq!(super::decode(&written, Codec::Cbor, &at_cost), Ok(value));
 }
 
+/// Encoding accounts for the containers supplied by its framing.
+#[test]
+fn encodes_within_the_depth_left_by_its_framing() {
+  let boundary = arrays(16, Value::Null);
+  let inner = arrays(15, Value::Null);
+  for codec in [Codec::Cbor, Codec::Json] {
+    let mut out = Vec::new();
+    super::encode_at(&boundary, codec, 0, &mut out).unwrap();
+    assert_eq!(out, encoded(&boundary, codec));
+
+    out.clear();
+    assert_eq!(super::encode_at(&boundary, codec, 1, &mut out), Err(EncodeError::TooDeep));
+    assert!(out.is_empty());
+    super::encode_at(&inner, codec, 1, &mut out).unwrap();
+    assert_eq!(out, encoded(&inner, codec));
+
+    out.clear();
+    assert_eq!(
+      super::encode_at(&Value::Null, codec, usize::MAX, &mut out),
+      Err(EncodeError::TooDeep)
+    );
+    assert!(out.is_empty());
+  }
+}
+
 #[test]
 fn assumes_the_protocol_default_depth_for_the_peer() {
   assert_eq!(

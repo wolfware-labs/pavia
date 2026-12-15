@@ -42,8 +42,8 @@ pub(super) fn decode(data: &[u8], max_depth: usize, max_decoded: usize) -> Resul
   Ok(value)
 }
 
-pub(super) fn encode(value: &Value, max_depth: usize, out: &mut impl BufMut) -> Result<(), EncodeError> {
-  check(value, max_depth, 0)?;
+pub(super) fn encode(value: &Value, max_depth: usize, parent: usize, out: &mut impl BufMut) -> Result<(), EncodeError> {
+  check(value, max_depth, parent)?;
   write(value, &mut Out(out));
   Ok(())
 }

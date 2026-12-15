@@ -270,10 +270,23 @@ pub fn check(value: &Value, codec: Codec, parent: usize) -> Result<(), EncodeErr
 /// these problems is refused with one of them, and which one is not specified (§12.3). Nothing is
 /// written to `out` in any case.
 pub fn encode(value: &Value, codec: Codec, out: &mut impl BufMut) -> Result<(), EncodeError> {
+  encode_at(value, codec, 0, out)
+}
+
+/// Encodes `value` inside the `parent` arrays and maps of its framing.
+///
+/// # Errors
+///
+/// Returns the errors of [`encode`], including [`EncodeError::TooDeep`] if the framing alone
+/// or the value inside it exceeds the peer depth limit. An error leaves `out` untouched.
+pub fn encode_at(value: &Value, codec: Codec, parent: usize, out: &mut impl BufMut) -> Result<(), EncodeError> {
   let max_depth = DataLimits::peer().max_depth;
+  if parent > max_depth {
+    return Err(EncodeError::TooDeep);
+  }
   match codec {
-    Codec::Cbor => cbor::encode(value, max_depth, out),
-    Codec::Json => json::encode(value, max_depth, out),
+    Codec::Cbor => cbor::encode(value, max_depth, parent, out),
+    Codec::Json => json::encode(value, max_depth, parent, out),
   }
 }
 
