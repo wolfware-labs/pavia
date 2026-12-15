@@ -162,7 +162,7 @@ describe("publishNpm", () => {
   });
 
   for (const message of ["npm error code E403\nnpm error access denied", duplicate.replace("E403", "E401")]) {
-    it("surfaces a failed publish when the registry lacks the version", async () => {
+    it(`surfaces ${message} when the registry lacks the version`, async () => {
       const error = failure(message);
       await assert.rejects(publishNpm({ version, tarball, run: () => { throw error; }, fetch: absent }),
         (caught) => caught === error);
