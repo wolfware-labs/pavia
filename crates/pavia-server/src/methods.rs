@@ -686,8 +686,8 @@ impl HandlerContext {
   /// (#342) and non-blocking enqueue (#105) address that wait. Limit how often a client can start
   /// a fan-out: selecting more recipients creates more queue work. A client NOTIFY handler occupies
   /// the session's notification lane while its send waits, delaying every later notification from that client.
-  /// Bound [`Target::sessions`] and [`Target::except`] lists built from client arguments: resolution makes
-  /// one lookup per listed ID while it holds the registry lock.
+  /// Bound [`Target::sessions`] and [`Target::except`] lists built from client arguments. The target builds
+  /// its exclusion set before locking. Resolution checks each candidate against that set under the registry lock.
   ///
   /// # Cancel safety
   ///
