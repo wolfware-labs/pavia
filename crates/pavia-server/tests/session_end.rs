@@ -1,17 +1,16 @@
 //! Session teardown (§7.7, §7.8, §8.8): a dropped socket, a client CLOSE and an idle timeout
 //! release the handlers, pending server calls and session tasks. A retained handle refuses new calls.
 
-#[path = "support/fixed_user.rs"]
-mod fixed_user;
 #[allow(dead_code, reason = "this binary uses only the script runner's wire codec")]
 mod runner;
 mod support;
+#[path = "support/test_user.rs"]
+mod test_user;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use fixed_user::FixedUser;
 use pavia_proto::registry::{CloseCode, StatusCode};
 use pavia_proto::session::{Config as SessionConfig, Ending};
 use pavia_proto::session_id::SessionId;
@@ -22,6 +21,7 @@ use pavia_server::session;
 use pavia_server::sessions::{CallOptions, GroupName, Registry};
 use pavia_server::websocket::{Config, Endpoint, Transport};
 use support::{EXPECT_WITHIN, Socket, receive, send, until, welcomed};
+use test_user::TestUser;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
@@ -107,7 +107,7 @@ async fn connect(live: &Arc<AtomicUsize>) -> Peer {
         transport,
         &sessions,
         &methods,
-        &FixedUser(Principal::for_user(USER)),
+        &TestUser::Fixed(Principal::for_user(USER)),
         &Arc::new(AllowAll),
       )
       .await;

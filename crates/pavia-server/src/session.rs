@@ -946,7 +946,11 @@ async fn carry_out<Z: Authorizer + 'static>(
       Output::Established { session: id, user } => {
         calls.codec = session.negotiated().expect("an established session has a codec").codec;
         calls.id = Some(Arc::new(id.clone()));
-        membership.welcoming = Some(Welcomed { id, user, codec: calls.codec });
+        membership.welcoming = Some(Welcomed {
+          id,
+          user,
+          codec: calls.codec,
+        });
       }
       Output::Notify { notify } => {
         let context = calls.context();

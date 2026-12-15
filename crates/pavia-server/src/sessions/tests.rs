@@ -431,3 +431,19 @@ fn resolve_unions_live_members_before_applying_exclusions() {
   assert_recipients(&registry, Target::group(x), &all[1..2]);
   assert_recipients(&registry, groups, &all[1..]);
 }
+
+#[test]
+fn target_users_resolve_each_known_session_and_skip_anonymous_or_missing_users() {
+  let registry = Registry::new();
+  let (a, b, c, anonymous) = (handle().0, handle().0, handle().0, handle().0);
+  let _a = registry.register(welcomed(id("s_a"), Some("ana"), Codec::Cbor), a.clone());
+  let _b = registry.register(welcomed(id("s_b"), Some("ana"), Codec::Json), b.clone());
+  let _c = registry.register(welcomed(id("s_c"), Some("bo"), Codec::Cbor), c.clone());
+  let _anonymous = registry.register(welcomed(id("s_anon"), None, Codec::Cbor), anonymous);
+  let user = |name| UserId::parse(name).unwrap();
+  let expected = [(&a, Codec::Cbor), (&b, Codec::Json), (&c, Codec::Cbor)];
+  assert_recipients(&registry, Target::user(user("ghost")), &[]);
+  assert_recipients(&registry, Target::user(user("ana")), &expected[..2]);
+  assert_recipients(&registry, Target::users([user("bo"), user("ana"), user("bo")]), &expected);
+  assert_recipients(&registry, Target::user(user("ana")).except([id("s_a")]), &expected[1..2]);
+}

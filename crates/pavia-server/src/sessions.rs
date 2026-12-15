@@ -373,6 +373,7 @@ impl Inner {
       target::Route::Session(id) => HashSet::from([id]),
       target::Route::Sessions(ids) => ids.iter().collect(),
       target::Route::Groups(names) => names.iter().filter_map(|name| self.groups.get(name)).flatten().collect(),
+      target::Route::Users(users) => users.iter().filter_map(|user| self.users.get(user)).flatten().collect(),
     };
     ids
       .into_iter()

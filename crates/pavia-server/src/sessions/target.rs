@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use pavia_proto::session_id::SessionId;
 
-use super::GroupName;
+use super::{GroupName, UserId};
 
 /// A set of notification recipients, resolved against the live registry at send time.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,6 +26,8 @@ pub(super) enum Route {
   Sessions(HashSet<SessionId>),
   /// The union of the members of these groups.
   Groups(HashSet<GroupName>),
+  /// The union of the authenticated sessions of these users.
+  Users(HashSet<UserId>),
 }
 
 impl Target {
@@ -72,6 +74,21 @@ impl Target {
   pub fn groups(names: impl IntoIterator<Item = GroupName>) -> Self {
     Self {
       route: Route::Groups(names.into_iter().collect()),
+      except: HashSet::new(),
+    }
+  }
+
+  /// Selects the live sessions of one authenticated user.
+  #[must_use]
+  pub fn user(id: UserId) -> Self {
+    Self::users([id])
+  }
+
+  /// Selects each live session belonging to any of the users once.
+  #[must_use]
+  pub fn users(ids: impl IntoIterator<Item = UserId>) -> Self {
+    Self {
+      route: Route::Users(ids.into_iter().collect()),
       except: HashSet::new(),
     }
   }

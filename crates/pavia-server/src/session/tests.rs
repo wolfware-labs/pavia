@@ -4865,7 +4865,14 @@ async fn target_sends_to_both_live_sessions_while_another_queue_is_full() {
   let (mut other, _) = welcomed_over_duplex(&endpoint, b"cbor").await;
   let (slow, inbox) = Handle::channel();
   let id = SessionId::parse("s_slow").unwrap();
-  let _registration = registry.register(Welcomed { id, user: None, codec: Codec::Cbor }, slow.clone());
+  let _registration = registry.register(
+    Welcomed {
+      id,
+      user: None,
+      codec: Codec::Cbor,
+    },
+    slow.clone(),
+  );
   for _ in 0..QUEUE {
     slow
       .send_checked("ui/progress".to_owned(), Bytes::from_static(&[0x81, 0xf6]))

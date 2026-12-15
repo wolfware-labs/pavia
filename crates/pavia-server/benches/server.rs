@@ -31,12 +31,11 @@ use std::pin::{Pin, pin};
 use std::sync::{Arc, OnceLock};
 use std::task::Poll;
 
-#[path = "../tests/support/fixed_user.rs"]
-mod fixed_user;
+#[path = "../tests/support/test_user.rs"]
+mod test_user;
 
 use bytes::Bytes;
 use criterion::{Criterion, criterion_group, criterion_main};
-use fixed_user::FixedUser;
 use futures_util::{SinkExt, StreamExt};
 use pavia_proto::data::{Codec, EncodeError, Value};
 use pavia_proto::error::ErrorStatus;
@@ -52,6 +51,7 @@ use pavia_server::methods::{
 use pavia_server::session;
 use pavia_server::sessions::{CallOptions, GroupName, Handle, MAX_USER_ID_BYTES, Registry, Target};
 use pavia_server::websocket::{Config, Endpoint, SUBPROTOCOL, Transport};
+use test_user::TestUser;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, DuplexStream};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::{Builder, Runtime};
@@ -1205,7 +1205,7 @@ fn session_loopback_user(c: &mut Criterion) {
     "/rt",
     Arc::new(MethodRegistry::new()),
     registry.clone(),
-    FixedUser(Principal::for_user(user)),
+    TestUser::Fixed(Principal::for_user(user)),
     SessionConfig::default(),
   );
   let client = runtime.block_on(connect(&endpoint, &registry));
@@ -1234,7 +1234,7 @@ fn session_loopback_user(c: &mut Criterion) {
 fn session_loopback_user_refused(c: &mut Criterion) {
   let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
   let registry = Registry::new();
-  let auth = FixedUser(Principal::for_user("x".repeat(MAX_USER_ID_BYTES + 1)));
+  let auth = TestUser::Fixed(Principal::for_user("x".repeat(MAX_USER_ID_BYTES + 1)));
   let endpoint = endpoint(
     "/rt",
     Arc::new(MethodRegistry::new()),
@@ -1266,7 +1266,7 @@ fn registry_users(c: &mut Criterion) {
     "/rt",
     Arc::new(MethodRegistry::new()),
     registry.clone(),
-    FixedUser(Principal::for_user(user)),
+    TestUser::Fixed(Principal::for_user(user)),
     SessionConfig::default(),
   );
   let clients: Vec<_> = (0..64).map(|_| runtime.block_on(connect(&endpoint, &registry))).collect();
