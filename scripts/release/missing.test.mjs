@@ -221,18 +221,6 @@ describe("missing.mjs", () => {
     assert.equal(await cli(repo, fake, "crates", "0.1.0"), "");
   });
 
-  it("lists missing crates after their workspace dependencies", async () => {
-    const repo = box.repository(env);
-    repo.write("crates/client/Cargo.toml", [
-      "[package]", 'name = "client"', 'version = "0.0.0"', 'edition = "2024"',
-      "[build-dependencies]", 'wire = { package = "pavia-proto", path = "../pavia-proto", version = "0.0.0" }',
-    ].join("\n")).write("crates/client/src/lib.rs", "");
-    const fake = await box.registry();
-    assert.equal(await cli(repo, fake, "crates", "0.1.0"), "pavia-proto\nclient\n");
-    fake.publish("0.1.0");
-    assert.equal(await cli(repo, fake, "crates", "0.1.0"), "client\n");
-  });
-
   it("prints the npm package when the registry lacks the version", async () => {
     const repo = box.repository(env);
     const fake = await box.registry();

@@ -4,8 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { VERSION, commandLine, usageError } from "./cli.mjs";
-import { publishOrder, workspaceMembers } from "./crates.mjs";
+import { workspaceMembers } from "./crates.mjs";
 
+const CRATES_API = "https://crates.io/api/v1";
 export const CRATES_INDEX = "https://index.crates.io";
 export const NPM_REGISTRY = "https://registry.npmjs.org";
 export const NPM_PACKAGE = "@pavia/client";
@@ -18,6 +19,7 @@ export class RegistryError extends Error {
 
 export function registriesFrom(env) {
   return {
+    api: env.PAVIA_CRATES_API ?? CRATES_API,
     index: env.PAVIA_CRATES_INDEX ?? CRATES_INDEX,
     registry: env.PAVIA_NPM_REGISTRY ?? NPM_REGISTRY,
   };
@@ -88,6 +90,15 @@ export async function missingCrates({ names, version, fetch = globalThis.fetch, 
   return missing;
 }
 
+export async function crateVersionsMissing({ names, version, api = CRATES_API, fetch = globalThis.fetch }) {
+  const missing = [];
+  for (const name of names) {
+    const url = `${api}/crates/${encodeURIComponent(name)}/${encodeURIComponent(version)}`;
+    if (await read(fetch, url, { "user-agent": "release-publisher/1.0" }) === null) missing.push(name);
+  }
+  return missing;
+}
+
 export async function npmMissing({ version, fetch = globalThis.fetch, registry = NPM_REGISTRY, name = NPM_PACKAGE }) {
   const url = `${registry}/${name.replace("/", "%2f")}/${encodeURIComponent(version)}`;
   return (await read(fetch, url)) === null;
@@ -154,7 +165,7 @@ if (import.meta.main) {
   try {
     let missing = [];
     if (kind === "crates") {
-      const names = publishOrder(workspaceMembers(process.cwd()));
+      const names = publishableCrates(process.cwd());
       missing = await missingCrates({ names, version, index });
     } else if (kind === "npm") {
       if (await npmMissing({ version, registry })) missing.push(NPM_PACKAGE);

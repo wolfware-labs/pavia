@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { setTimeout } from "node:timers/promises";
 
 import { VERSION, commandLine, usageError } from "./cli.mjs";
-import { missingCrates, npmMissing, registriesFrom } from "./missing.mjs";
+import { crateVersionsMissing, npmMissing, registriesFrom } from "./missing.mjs";
 
 const MAX_WAIT_MS = 10 * 60_000;
 const GRACE_MS = 5_000;
@@ -28,22 +28,22 @@ function retryTime(stderr) {
   return new Date(time).toUTCString() === date ? time : null;
 }
 
-export async function publishCrates({ names, version, index, fetch, run = runPublish, now = Date.now, sleep = setTimeout }) {
+export async function publishCrates({ names, version, api, fetch, run = runPublish, now = Date.now, sleep = setTimeout }) {
   let remaining = MAX_WAIT_MS;
-  for (const name of names) {
-    while ((await missingCrates({ names: [name], version, index, fetch })).length) {
-      try {
-        run("cargo", ["publish", "--no-verify", "--locked", "--allow-dirty", "-p", name]);
-        break;
-      } catch (error) {
-        const retryAt = error.status > 0 ? retryTime(error.stderr) : null;
-        if (retryAt === null) throw error;
-        const delay = Math.max(0, retryAt - now()) + GRACE_MS;
-        if (delay > remaining) throw new Error(`${name}: crates.io retry exceeds the 10-minute total wait limit`, { cause: error });
-        remaining -= delay;
-        console.log(`${name}: waiting ${delay / 1000}s before retrying crates.io`);
-        await sleep(delay);
-      }
+  while (true) {
+    const missing = await crateVersionsMissing({ names, version, api, fetch });
+    if (!missing.length) return;
+    try {
+      run("cargo", ["publish", "--no-verify", "--locked", "--allow-dirty", ...missing.flatMap((name) => ["-p", name])]);
+      return;
+    } catch (error) {
+      const retryAt = error.status > 0 ? retryTime(error.stderr) : null;
+      if (retryAt === null) throw error;
+      const delay = Math.max(0, retryAt - now()) + GRACE_MS;
+      if (delay > remaining) throw new Error(`${missing.join(", ")}: crates.io retry exceeds the 10-minute total wait limit`, { cause: error });
+      remaining -= delay;
+      console.log(`waiting ${delay / 1000}s before retrying crates.io`);
+      await sleep(delay);
     }
   }
 }
@@ -63,11 +63,11 @@ if (import.meta.main) {
   const usage = "publish.mjs <crates|npm> <version> <missing-crates-file|tarball>";
   const { positionals: [kind, version, file] } = commandLine(usage, {}, 3);
   if (!["crates", "npm"].includes(kind) || !VERSION.test(version)) usageError(usage, "invalid package kind or version");
-  const { index, registry } = registriesFrom(process.env);
+  const { api, registry } = registriesFrom(process.env);
   try {
     if (kind === "crates") {
       const names = readFileSync(file, "utf8").split("\n").filter(Boolean);
-      await publishCrates({ names, version, index });
+      await publishCrates({ names, version, api });
     } else {
       await publishNpm({ version, tarball: file, registry });
     }

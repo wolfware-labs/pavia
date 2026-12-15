@@ -15,21 +15,21 @@ function failure(stderr) {
 }
 
 describe("publishCrates", () => {
-  it("waits through the registry deadline and retries only the missing crate", async () => {
+  it("retries the missing remainder of a partially published cargo batch", async () => {
     const names = ["a", "b", "c"];
     let time = Date.parse("Mon, 14 Dec 2026 23:34:01 GMT");
     const waits = [];
-    const args = [];
+    const calls = [];
     await publishCrates({ names, version, now: () => time, sleep: (ms) => { waits.push(ms); time += ms; },
-      fetch: (url) => url.endsWith("/a") ? present() : absent(),
+      fetch: (url) => calls.length && url.endsWith(`/a/${version}`) ? present() : absent(),
       run: (tool, argv) => {
-        args.push([tool, ...argv]);
-        if (args.length === 1) throw failure(rateLimit);
+        calls.push([tool, ...argv]);
+        if (calls.length === 1) throw failure("the remote server responded with an error (status 429 Too Many Requests): Please try again after Mon, 14 Dec 2026 23:34:22 GMT");
       },
     });
+    const command = ["cargo", "publish", "--no-verify", "--locked", "--allow-dirty"];
     assert.deepEqual(waits, [26_000]);
-    assert.deepEqual(args, ["b", "b", "c"].map((name) =>
-      ["cargo", "publish", "--no-verify", "--locked", "--allow-dirty", "-p", name]));
+    assert.deepEqual(calls, [[...command, "-p", "a", "-p", "b", "-p", "c"], [...command, "-p", "b", "-p", "c"]]);
   });
 
   it("skips a version that appears during the wait", async () => {
@@ -49,13 +49,12 @@ describe("publishCrates", () => {
     await assert.rejects(publishCrates({ names: ["a", "b"], version, fetch: absent, now: () => time,
       sleep: (ms) => { waits.push(ms); time += ms; },
       run: (_, args) => {
-        const name = args.at(-1);
-        attempts.push(name);
+        attempts.push(args.slice(4));
         if (attempts.length === 1) throw failure(rateLimit);
-        if (name === "b") throw failure(rateLimit.replace("23:34:22", "23:40:23"));
+        throw failure(rateLimit.replace("23:34:22", "23:40:23"));
       },
     }), /b.*wait.*limit/i);
-    assert.deepEqual(attempts, ["a", "a", "b"]);
+    assert.deepEqual(attempts, [["-p", "a", "-p", "b"], ["-p", "a", "-p", "b"]]);
     assert.deepEqual(waits, [245_000]);
   });
 
