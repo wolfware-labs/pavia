@@ -80,17 +80,19 @@ describe("runPublish", () => {
     const child = fakeChild();
     const write = t.mock.method(process.stderr, "write", () => true);
     const result = runPublish("npm", [], () => child);
-    const chunk = Buffer.alloc(8 * 1024 * 1024, 97);
-    child.stderr.write(chunk);
-    child.stderr.write("end");
-    assert.deepEqual(write.mock.calls.map(({ arguments: [data] }) => data.length), [chunk.length, 3]);
+    const cap = 8 * 1024 * 1024;
+    const input = Buffer.alloc(cap + 37);
+    for (let i = 0; i < input.length; i++) input[i] = i % 127;
+    const chunks = [input.subarray(0, cap / 2), input.subarray(cap / 2)];
+    for (const chunk of chunks) child.stderr.write(chunk);
+    assert.equal(write.mock.calls.length, chunks.length);
+    for (const [i, call] of write.mock.calls.entries()) assert.equal(call.arguments[0], chunks[i]);
     child.emit("close", 1, null);
     await assert.rejects(result, (error) => {
       assert.match(error.message, /stderr.*truncated/);
       assert.equal(error.status, 1);
       assert.equal(error.timedOut, false);
-      assert.equal(Buffer.byteLength(error.stderr), chunk.length);
-      assert.ok(error.stderr.endsWith("end"));
+      assert.equal(Buffer.compare(Buffer.from(error.stderr), input.subarray(-cap)), 0);
       return true;
     });
   });
