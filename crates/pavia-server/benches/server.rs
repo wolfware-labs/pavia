@@ -15,7 +15,9 @@
 //! once, so the session discards the eight items the caller sends behind its END and grants their
 //! credit back (`session/loopback/bidi_end_first`, §6.3, §6.4). The TCP echo benchmark uses a
 //! loopback socket accepted by `Endpoint::serve`, which sets the socket options
-//! (`session/tcp/bidi_echo`). The connection benchmarks cover
+//! (`session/tcp/bidi_echo`). The endpoint refusal benchmarks cover a 425 for early data and a 426 for a
+//! plain GET (`endpoint/loopback/too_early`, `endpoint/loopback/upgrade_required`, §4.1, §4.3).
+//! The connection benchmarks cover
 //! the upgrade, HELLO, WELCOME and registration (§7.1, §7.2, §13.4), and connecting and closing
 //! with 25 bidirectional handlers waiting for items (`session/loopback/end_open_calls`, §7.7).
 
@@ -43,7 +45,7 @@ use pavia_server::methods::{
 use pavia_server::session;
 use pavia_server::sessions::{CallOptions, Handle, Registry};
 use pavia_server::websocket::{Config, Endpoint, SUBPROTOCOL, Transport};
-use tokio::io::{AsyncRead, AsyncWrite, DuplexStream};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, DuplexStream};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::mpsc;
@@ -415,10 +417,18 @@ where
   H: Fn(Transport) -> F + Clone + Send + Sync + 'static,
   F: Future<Output = ()> + Send + 'static,
 {
+  client_over(endpoint_pipe(endpoint), sessions, hello).await
+}
+
+fn endpoint_pipe<H, F>(endpoint: &Endpoint<H>) -> DuplexStream
+where
+  H: Fn(Transport) -> F + Clone + Send + Sync + 'static,
+  F: Future<Output = ()> + Send + 'static,
+{
   let (client, server) = tokio::io::duplex(1 << 16);
   let endpoint = endpoint.clone();
   tokio::spawn(async move { endpoint.serve_connection(server, None).await });
-  client_over(client, sessions, hello).await
+  client
 }
 
 /// The client of a session served over `io`, once the upgrade is done, `hello` is answered with its WELCOME, and the
@@ -1054,6 +1064,45 @@ fn session_loopback_bidi_end_first(c: &mut Criterion) {
   });
 }
 
+fn endpoint_loopback_refusals(c: &mut Criterion) {
+  let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
+  let (methods, _ticks) = declared_methods();
+  let endpoint = endpoint(methods, Registry::new());
+  let mut group = c.benchmark_group("endpoint/loopback");
+  for (name, request, expected) in [
+    (
+      "too_early",
+      concat!(
+        "GET /rt HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n",
+        "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n",
+        "Sec-WebSocket-Protocol: pavia.1\r\nEarly-Data: 1\r\n\r\n",
+      ),
+      "HTTP/1.1 425 Too Early\r\n",
+    ),
+    (
+      "upgrade_required",
+      "GET /rt HTTP/1.1\r\nHost: localhost\r\n\r\n",
+      "HTTP/1.1 426 Upgrade Required\r\n",
+    ),
+  ] {
+    group.bench_function(name, |b| {
+      b.iter(|| {
+        runtime.block_on(async {
+          let mut client = endpoint_pipe(&endpoint);
+          client.write_all(request.as_bytes()).await.expect("the pipe is open");
+          let mut status = String::new();
+          BufReader::new(client)
+            .read_line(&mut status)
+            .await
+            .expect("an HTTP status line");
+          assert_eq!(status, expected);
+        })
+      })
+    });
+  }
+  group.finish();
+}
+
 fn session_loopback_connect(c: &mut Criterion) {
   let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
   let (methods, _ticks) = declared_methods();
@@ -1141,6 +1190,7 @@ criterion_group!(
   session_loopback_bidi_echo,
   session_tcp_bidi_echo,
   session_loopback_bidi_end_first,
+  endpoint_loopback_refusals,
   session_loopback_connect,
   session_loopback_end_open_calls
 );
