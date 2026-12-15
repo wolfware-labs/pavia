@@ -848,7 +848,10 @@ fn sends_welcome_with_every_required_field_after_authentication() {
 
 #[test]
 fn echoes_the_user_id_only_when_the_principal_has_one() {
-  assert_eq!(welcomed(Some("ana")).1.user.as_deref(), Some("ana"));
+  let longest = "a".repeat(crate::user_id::MAX_USER_ID_BYTES);
+  for user in ["ana", longest.as_str()] {
+    assert_eq!(welcomed(Some(user)).1.user.as_deref(), Some(user));
+  }
   assert_eq!(welcomed(None).1.user, None);
 }
 

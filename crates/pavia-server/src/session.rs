@@ -24,7 +24,7 @@ use pavia_proto::registry::{CloseCode, StatusCode};
 use pavia_proto::session::{Command, Config as SessionConfig, Ending, Input, ItemRefused, Output, Session, Taken};
 use pavia_proto::session_id::SessionId;
 use pavia_proto::stream::Shape;
-use pavia_proto::user_id::UserId;
+use pavia_proto::user_id::{MAX_USER_ID_BYTES, UserId};
 use tokio::sync::mpsc;
 use tokio::task::{self, AbortHandle, JoinError, JoinSet};
 use tokio::time::{Instant, sleep_until};
@@ -269,13 +269,32 @@ fn received_input(received: Option<Result<Received, TransportError>>) -> Input {
 }
 
 fn authenticated(principal: &Principal, id: io::Result<SessionId>) -> Input {
-  match (id, principal.user().map(UserId::parse).transpose()) {
-    (Ok(session), Ok(user)) => Input::Authenticated { session, user },
-    _ => Input::Command(Command::Close {
-      code: CloseCode::Internal,
-      msg: None,
-    }),
-  }
+  let close = Input::Command(Command::Close {
+    code: CloseCode::Internal,
+    msg: None,
+  });
+  let session = match id {
+    Ok(session) => session,
+    Err(error) => {
+      tracing::error!(%error, "session ID could not be generated");
+      return close;
+    }
+  };
+  let user = match principal.user() {
+    None => None,
+    Some(text) => match UserId::parse(text) {
+      Ok(user) => Some(user),
+      Err(_) => {
+        tracing::error!(
+          length = text.len(),
+          limit = MAX_USER_ID_BYTES,
+          "user ID outside the protocol byte bounds"
+        );
+        return close;
+      }
+    },
+  };
+  Input::Authenticated { session, user }
 }
 
 struct Membership<'a> {

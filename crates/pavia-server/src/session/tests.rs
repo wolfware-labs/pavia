@@ -643,8 +643,9 @@ async fn closes_before_welcome_when_the_authenticator_returns_an_invalid_user_id
     "x".repeat(MAX_USER_ID_BYTES + 1),
     "é".repeat(MAX_USER_ID_BYTES / 2 + 1),
   ] {
+    let (log, _logging) = capture_log();
     let registry = Registry::new();
-    let auth = Recording::answering(Some(Ok(Principal::for_user(user))));
+    let auth = Recording::answering(Some(Ok(Principal::for_user(&user))));
     let (mut socket, _, ending) = connect_to(registry.clone(), auth, SessionConfig::default()).await;
     send(&mut socket, bearer_hello()).await;
     assert_eq!(socket.next().await.unwrap().unwrap(), Message::Binary(close_frame(8).into()));
@@ -660,13 +661,47 @@ async fn closes_before_welcome_when_the_authenticator_returns_an_invalid_user_id
       }
     );
     assert!(registry.is_empty());
+    let text = log.text();
+    let errors: Vec<_> = text.lines().filter(|line| line.contains("ERROR")).collect();
+    assert_eq!(errors.len(), 1, "{text}");
+    assert!(errors[0].contains(&format!("length={}", user.len())), "{text}");
+    assert!(errors[0].contains(&format!("limit={MAX_USER_ID_BYTES}")), "{text}");
+    if !user.is_empty() {
+      assert!(!text.contains(&user));
+    }
   }
+}
+
+#[tokio::test]
+async fn welcomes_and_indexes_a_user_at_the_byte_limit() {
+  let user = "x".repeat(pavia_proto::user_id::MAX_USER_ID_BYTES);
+  let registry = Registry::new();
+  let auth = Recording::answering(Some(Ok(Principal::for_user(&user))));
+  let (mut socket, _, ending) = connect_to(registry.clone(), auth, SessionConfig::default()).await;
+  send(&mut socket, bearer_hello()).await;
+  let header = next_welcome(&mut socket).await;
+  assert_eq!(header.get(&36), Some(&Value::Text(user.clone())));
+  let id = welcome_id(&header);
+  eventually(
+    || registry.user_sessions(&user) == [id.clone()],
+    "the user is registered after WELCOME",
+  )
+  .await;
+  send(&mut socket, close_frame(0)).await;
+  assert!(mirrored_client_close(&mut socket, ending).await.is_empty());
 }
 
 #[test]
 fn closes_with_internal_when_the_session_id_cannot_be_generated() {
+  let (log, _logging) = capture_log();
   let failed = std::io::Error::other("no entropy");
   let input = authenticated(&Principal::for_user("ada"), Err(failed));
+  let text = log.text();
+  let errors: Vec<_> = text.lines().filter(|line| line.contains("ERROR")).collect();
+  assert_eq!(errors.len(), 1, "{text}");
+  assert!(errors[0].contains("session ID could not be generated"), "{text}");
+  assert!(errors[0].contains("no entropy"), "{text}");
+  assert!(!text.contains("ada"));
   assert!(matches!(
     input,
     Input::Command(Command::Close {
