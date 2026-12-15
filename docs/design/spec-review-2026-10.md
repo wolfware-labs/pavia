@@ -248,7 +248,7 @@ Rejected: exempting anonymous sessions, because one address could fill the total
 
 ### Failed resume attempts and principal equality
 7.8 did not say whether a failed attempt spends the token, and 7.5 did not define principal equality.
-Rule: only a successful resume spends the token. Principals are equal when the authenticator's stable principal ID is equal (the user ID by default); an anonymous session resumes only from an anonymous HELLO.
+Rule: only a successful resume spends the token. Principals are equal when the authenticator's stable principal ID is equal (the user ID by default); an anonymous session resumes only from an anonymous HELLO. (Amended in draft 0.20: the user IDs must be equal too, §7.5, §13.3.)
 Rejected: spending the token on any attempt, because a token thief could then end the victim's detached session.
 
 ## Auth
