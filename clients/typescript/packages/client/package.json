@@ -2,6 +2,7 @@
   "name": "@pavia/client",
   "version": "0.0.0",
   "description": "TypeScript runtime for the Pavia protocol: WebSocket sessions, calls, streams and typed codecs",
+  "author": "Wolfware LLC",
   "license": "MIT OR Apache-2.0",
   "type": "module",
   "main": "./dist/index.js",
@@ -47,9 +48,11 @@
     "pavia",
     "rpc",
     "websocket",
-    "typescript"
+    "typescript",
+    "realtime",
+    "messaging"
   ],
-  "homepage": "https://github.com/wolfware-labs/pavia#readme",
+  "homepage": "https://pavia.sh",
   "bugs": {
     "url": "https://github.com/wolfware-labs/pavia/issues"
   }

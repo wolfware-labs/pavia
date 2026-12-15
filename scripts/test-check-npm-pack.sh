@@ -20,6 +20,13 @@ esac
 [ "$#" -eq 0 ] || { usage; exit 2; }
 
 checker=$(realpath "$(dirname "$0")")/check-npm-pack.sh
+manifest_dir=$(dirname "$checker")/../clients/typescript/packages/client
+jq -e '
+  .homepage == "https://pavia.sh" and .author == "Wolfware LLC" and
+  (.keywords | contains(["realtime", "messaging"]))
+' "$manifest_dir/package.json" > /dev/null || fail "check the client homepage, author and messaging keywords"
+echo "test-check-npm-pack: ok: client homepage, author and messaging keywords"
+
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 template="$work/template"

@@ -9,7 +9,7 @@ homepage.workspace = true
 documentation = "https://docs.rs/pavia-proto"
 authors.workspace = true
 license.workspace = true
-keywords = ["pavia", "rpc", "protocol"]
+keywords = ["pavia", "rpc", "protocol", "realtime", "messaging"]
 categories = ["network-programming"]
 
 [dependencies]

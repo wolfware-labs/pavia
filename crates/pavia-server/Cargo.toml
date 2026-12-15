@@ -9,7 +9,7 @@ homepage.workspace = true
 documentation = "https://docs.rs/pavia-server"
 authors.workspace = true
 license.workspace = true
-keywords = ["pavia", "rpc", "websocket"]
+keywords = ["pavia", "rpc", "websocket", "realtime", "messaging"]
 categories = ["network-programming", "web-programming::websocket", "asynchronous"]
 
 [dependencies]

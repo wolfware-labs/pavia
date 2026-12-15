@@ -5,7 +5,7 @@ usage() {
   cat >&2 <<'EOF'
 usage: scripts/test-check-package.sh
 
-Checks the homepage and documentation links of every publishable workspace crate.
+Checks links and keywords in the workspace package metadata.
 Tests scripts/check-package.sh against throwaway workspaces, without the network.
 
   1. builds a workspace in a temporary folder with two publishable crates that depend on each
@@ -43,15 +43,17 @@ script=$(realpath "$(dirname "$0")/check-package.sh")
 export CARGO_NET_OFFLINE=true
 
 scripts_dir=$(dirname "$script")
-link_errors=$(cargo metadata --manifest-path "$scripts_dir/../Cargo.toml" --locked --no-deps --format-version 1 |
+metadata_errors=$(cargo metadata --manifest-path "$scripts_dir/../Cargo.toml" --locked --no-deps --format-version 1 |
   jq -L "$scripts_dir" -r '
     include "publishable";
     .packages[] | select(publishable) |
     (select(.homepage != "https://pavia.sh") | "\(.name) needs homepage https://pavia.sh"),
-    (select(.documentation != "https://docs.rs/\(.name)") | "\(.name) needs documentation https://docs.rs/\(.name)")
+    (select(.documentation != "https://docs.rs/\(.name)") | "\(.name) needs documentation https://docs.rs/\(.name)"),
+    (select(.name == "pavia-server" or .name == "pavia-proto") |
+      select(.keywords | contains(["realtime", "messaging"]) | not) | "\(.name) needs realtime and messaging keywords")
   ')
-[ -z "$link_errors" ] || fail "$link_errors"
-echo "test-check-package: ok: publishable crates link to the homepage and their documentation"
+[ -z "$metadata_errors" ] || fail "$metadata_errors"
+echo "test-check-package: ok: publishable crates have the expected links and keywords"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
