@@ -1064,43 +1064,43 @@ fn session_loopback_bidi_end_first(c: &mut Criterion) {
   });
 }
 
-fn endpoint_loopback_refusals(c: &mut Criterion) {
+fn refusal_bench(c: &mut Criterion, name: &str, request: &str, expected: &str) {
   let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
   let (methods, _ticks) = declared_methods();
   let endpoint = endpoint(methods, Registry::new());
-  let mut group = c.benchmark_group("endpoint/loopback");
-  for (name, request, expected) in [
-    (
-      "too_early",
-      concat!(
-        "GET /rt HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n",
-        "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n",
-        "Sec-WebSocket-Protocol: pavia.1\r\nEarly-Data: 1\r\n\r\n",
-      ),
-      "HTTP/1.1 425 Too Early\r\n",
+  let read_status = || {
+    runtime.block_on(async {
+      let mut client = endpoint_pipe(&endpoint);
+      client.write_all(request.as_bytes()).await.expect("the pipe is open");
+      let mut status = String::new();
+      BufReader::new(client)
+        .read_line(&mut status)
+        .await
+        .expect("an HTTP status line");
+      status
+    })
+  };
+  assert_eq!(read_status(), expected);
+  c.bench_function(name, |b| b.iter(read_status));
+}
+
+fn endpoint_loopback_refusals(c: &mut Criterion) {
+  refusal_bench(
+    c,
+    "endpoint/loopback/too_early",
+    concat!(
+      "GET /rt HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n",
+      "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n",
+      "Sec-WebSocket-Protocol: pavia.1\r\nEarly-Data: 1\r\n\r\n",
     ),
-    (
-      "upgrade_required",
-      "GET /rt HTTP/1.1\r\nHost: localhost\r\n\r\n",
-      "HTTP/1.1 426 Upgrade Required\r\n",
-    ),
-  ] {
-    group.bench_function(name, |b| {
-      b.iter(|| {
-        runtime.block_on(async {
-          let mut client = endpoint_pipe(&endpoint);
-          client.write_all(request.as_bytes()).await.expect("the pipe is open");
-          let mut status = String::new();
-          BufReader::new(client)
-            .read_line(&mut status)
-            .await
-            .expect("an HTTP status line");
-          assert_eq!(status, expected);
-        })
-      })
-    });
-  }
-  group.finish();
+    "HTTP/1.1 425 Too Early\r\n",
+  );
+  refusal_bench(
+    c,
+    "endpoint/loopback/upgrade_required",
+    "GET /rt HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    "HTTP/1.1 426 Upgrade Required\r\n",
+  );
 }
 
 fn session_loopback_connect(c: &mut Criterion) {
