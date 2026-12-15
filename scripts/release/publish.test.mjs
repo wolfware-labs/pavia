@@ -7,7 +7,14 @@ const version = "0.1.0";
 const tarball = "/tmp/pavia-client.tgz";
 const absent = () => new Response(null, { status: 404 });
 const present = () => Response.json({ vers: version });
-const rateLimit = "got 429 Too Many Requests: Please try again after Mon, 14 Dec 2026 23:34:22 GMT";
+const rateLimit = [
+  "error: failed to publish a crate",
+  "",
+  "Caused by:",
+  "  the remote server responded with an error (status 429 Too Many Requests):",
+  "  You have published too many new crates in a short period of time.",
+  "  Please try again after Mon, 14 Dec 2026 23:34:22 GMT",
+].join("\n");
 const duplicate = "npm error code E403\nnpm error 403 You cannot publish over the previously published versions: 0.1.0.";
 
 function failure(stderr) {
@@ -46,7 +53,7 @@ describe("publishCrates", () => {
       fetch: (url) => calls.length && url.endsWith(`/a/${version}`) ? present() : absent(),
       run: (tool, argv) => {
         calls.push([tool, ...argv]);
-        if (calls.length === 1) throw failure("the remote server responded with an error (status 429 Too Many Requests): Please try again after Mon, 14 Dec 2026 23:34:22 GMT");
+        if (calls.length === 1) throw failure(rateLimit);
       },
     });
     const command = ["cargo", "publish", "--no-verify", "--locked", "--allow-dirty"];
@@ -106,7 +113,7 @@ describe("publishCrates", () => {
     assert.deepEqual(waits, [245_000]);
   });
 
-  for (const message of [rateLimit.replace("429", "403"), "429 Too Many Requests: try again after nonsense"]) {
+  for (const message of [rateLimit.replace("429", "403"), rateLimit.replace("status ", ""), rateLimit.replace("Mon, 14 Dec 2026 23:34:22 GMT", "nonsense")]) {
     it(`surfaces ${message} without retrying`, async () => {
       const error = failure(message);
       await assert.rejects(publishCrates({ names: ["a"], version, fetch: absent,

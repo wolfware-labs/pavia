@@ -45,7 +45,7 @@ async function reread(error, lookup) {
 }
 
 function retryTime(stderr) {
-  if (!/\b(?:got\s+429|429\s+Too Many Requests)\b/i.test(stderr)) return null;
+  if (!/\(status 429 Too Many Requests\)/i.test(stderr)) return null;
   const date = /\btry again after (\w{3}, \d{2} \w{3} \d{4} \d{2}:\d{2}:\d{2} GMT)\b/i.exec(stderr)?.[1];
   if (!date) return null;
   const time = Date.parse(date);
