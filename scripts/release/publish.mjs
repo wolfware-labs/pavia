@@ -9,12 +9,25 @@ const MAX_WAIT_MS = 10 * 60_000;
 const REREAD_TIMEOUT_MS = 30_000;
 const GRACE_MS = 5_000;
 
-function runPublish(tool, args) {
-  const result = spawnSync(tool, args, { encoding: "utf8", stdio: ["ignore", "inherit", "pipe"] });
+const CHILD_TIMEOUT_MS = 10 * 60_000;
+const MAX_STDERR_BYTES = 8 * 1024 * 1024;
+
+export function runPublish(tool, args, spawn = spawnSync) {
+  const result = spawn(tool, args, {
+    encoding: "utf8",
+    stdio: ["ignore", "inherit", "pipe"],
+    timeout: CHILD_TIMEOUT_MS,
+    killSignal: "SIGKILL",
+    maxBuffer: MAX_STDERR_BYTES,
+  });
   if (result.stderr) process.stderr.write(result.stderr);
-  if (result.error) throw result.error;
+  if (result.error || result.signal) {
+    const reason = result.error?.code === "ETIMEDOUT" ? "timed out" : result.error?.code ?? "terminated";
+    const signal = result.signal ? ` (${result.signal})` : "";
+    throw new Error(`${tool} publish ${reason}${signal}`, { cause: result.error });
+  }
   if (result.status !== 0) {
-    const error = new Error(`${tool} publish failed (${result.signal ?? result.status})`);
+    const error = new Error(`${tool} publish failed (${result.status})`);
     error.stderr = result.stderr;
     error.status = result.status;
     throw error;
@@ -22,6 +35,7 @@ function runPublish(tool, args) {
 }
 
 async function reread(error, lookup) {
+  if (!(error.status > 0)) throw error;
   try {
     return await lookup(AbortSignal.timeout(REREAD_TIMEOUT_MS));
   } catch (cause) {
@@ -50,7 +64,7 @@ export async function publishCrates({ names, version, api, fetch, run = runPubli
       const outstanding = await reread(error, (signal) =>
         crateVersionsMissing({ names: missing, version, api, fetch, signal }));
       if (!outstanding.length) return;
-      const retryAt = error.status > 0 ? retryTime(error.stderr) : null;
+      const retryAt = retryTime(error.stderr);
       if (retryAt === null) throw error;
       const delay = Math.max(0, retryAt - now()) + GRACE_MS;
       if (delay > remaining) throw new Error(`${outstanding.join(", ")}: crates.io retry exceeds the 10-minute total wait limit`, { cause: error });

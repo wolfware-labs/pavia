@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { publishCrates, publishNpm } from "./publish.mjs";
+import { publishCrates, publishNpm, runPublish } from "./publish.mjs";
 
 const version = "0.1.0";
 const tarball = "/tmp/pavia-client.tgz";
@@ -13,6 +13,28 @@ const duplicate = "npm error code E403\nnpm error 403 You cannot publish over th
 function failure(stderr) {
   return Object.assign(new Error("publish failed"), { status: 1, stderr });
 }
+
+describe("runPublish", () => {
+  for (const [tool, result, expected] of [
+    ["cargo", { signal: "SIGKILL", error: Object.assign(new Error("expired"), { code: "ETIMEDOUT" }) }, /cargo.*timed out.*SIGKILL/],
+    ["npm", { signal: "SIGTERM" }, /npm.*SIGTERM/],
+    ["cargo", { signal: "SIGKILL", error: Object.assign(new Error("overflow"), { code: "ENOBUFS" }) }, /cargo.*ENOBUFS.*SIGKILL/],
+  ]) {
+    it(`reports ${result.error?.code ?? result.signal} from ${tool} without resuming the upload`, async () => {
+      let reads = 0;
+      const fetch = () => { reads++; return reads === 1 ? absent() : present(); };
+      const run = (command, args) => runPublish(command, args, (_, __, options) => {
+        assert.ok(options.timeout > 60_000);
+        assert.ok(options.maxBuffer > 0);
+        return { status: null, ...result };
+      });
+      const attempt = tool === "cargo" ? publishCrates({ names: ["a"], version, run, fetch })
+        : publishNpm({ version, tarball, run, fetch });
+      await assert.rejects(attempt, expected);
+      assert.equal(reads, tool === "cargo" ? 1 : 0);
+    });
+  }
+});
 
 describe("publishCrates", () => {
   it("retries the missing remainder of a partially published cargo batch", async () => {
