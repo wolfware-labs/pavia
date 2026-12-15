@@ -125,6 +125,29 @@ describe("runPublish", () => {
     return Object.assign(new EventEmitter(), { stderr: new PassThrough() });
   }
 
+  it("compacts the publish child's stderr at the production chunk limit", async (t) => {
+    const push = t.mock.method(TailBuffer.prototype, "push");
+    t.mock.method(process.stderr, "write", () => true);
+    const child = fakeChild();
+    const done = assert.rejects(runPublish("npm", [], () => child), /npm publish failed/);
+    const chunk = Buffer.alloc(1);
+    let tail;
+    try {
+      for (let i = 0; i < 16_384; i++) {
+        child.stderr.emit("data", chunk);
+        tail ??= push.mock.calls[0].this;
+        assert.ok(tail.retained <= 16_777_216);
+      }
+      assert.equal(tail.chunkCount, 16_384);
+      child.stderr.emit("data", chunk);
+      assert.equal(tail.chunkCount, 1);
+      assert.ok(tail.retained <= 16_777_216);
+    } finally {
+      child.emit("close", 1, null);
+      await done;
+    }
+  });
+
   it("sends SIGTERM at the timeout and SIGKILL after the grace", async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     const child = fakeChild();
