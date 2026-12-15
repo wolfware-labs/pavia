@@ -242,21 +242,27 @@ describe("publishCrates", () => {
     });
   }
 
-  it("bounds the combined wait and names all outstanding crates", async () => {
-    let time = Date.parse("Mon, 14 Dec 2026 23:30:22 GMT");
-    const attempts = [];
-    const waits = [];
-    await assert.rejects(publishCrates({ names: ["a", "b"], version, fetch: absent, now: () => time,
-      sleep: (ms) => { waits.push(ms); time += ms; },
-      run: (_, args) => {
-        attempts.push(args.slice(4));
-        if (attempts.length === 1) throw failure(rateLimit);
-        throw failure(rateLimit.replace("23:34:22", "23:41:23"));
-      },
-    }), (error) => error.message.startsWith(`a, b: crates.io retry exceeds the total wait limit of ${MAX_WAIT_MS / 1000}s`));
-    assert.deepEqual(attempts, [["-p", "a", "-p", "b"], ["-p", "a", "-p", "b"]]);
-    assert.deepEqual(waits, [1_000, 244_000, 1_000]);
-  });
+  for (const [label, appeared, outstanding] of [
+    ["names both missing crates", false, "a, b"],
+    ["names only the crate still missing after the retry", true, "b"],
+  ]) {
+    it(`bounds the combined wait and ${label}`, async () => {
+      let time = Date.parse("Mon, 14 Dec 2026 23:30:22 GMT");
+      const attempts = [];
+      const waits = [];
+      await assert.rejects(publishCrates({ names: ["a", "b"], version, now: () => time,
+        fetch: (url) => appeared && attempts.length === 2 && url.endsWith(`/a/${version}`) ? present() : absent(),
+        sleep: (ms) => { waits.push(ms); time += ms; },
+        run: (_, args) => {
+          attempts.push(args.slice(4));
+          if (attempts.length === 1) throw failure(rateLimit);
+          throw failure(rateLimit.replace("23:34:22", "23:41:23"));
+        },
+      }), (error) => error.message.startsWith(`${outstanding}: crates.io retry exceeds the total wait limit of ${MAX_WAIT_MS / 1000}s`));
+      assert.deepEqual(attempts, [["-p", "a", "-p", "b"], ["-p", "a", "-p", "b"]]);
+      assert.deepEqual(waits, [1_000, 244_000, 1_000]);
+    });
+  }
 
   for (const message of [rateLimit.replace("429", "403"), rateLimit.replace("status ", ""), rateLimit.replace("Mon, 14 Dec 2026 23:34:22 GMT", "nonsense")]) {
     it(`surfaces ${message} without retrying`, async () => {
