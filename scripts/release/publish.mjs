@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { setTimeout as sleepFor } from "node:timers/promises";
 
 import { VERSION, commandLine, usageError } from "./cli.mjs";
-import { crateVersionsMissing, npmMissing, registriesFrom } from "./missing.mjs";
+import { CRATES_READ_INTERVAL_MS, crateVersionsMissing, npmMissing, registriesFrom } from "./missing.mjs";
 
 export const MAX_WAIT_MS = 10 * 60_000;
 const REREAD_TIMEOUT_MS = 30_000;
@@ -57,12 +57,11 @@ export async function runPublish(tool, args, spawn = spawnChild) {
   });
 }
 
-async function reread(error, lookup) {
-  if (!(error.status > 0)) throw error;
+async function reread(error, lookup, timeout = REREAD_TIMEOUT_MS) {
   try {
-    return await lookup(AbortSignal.timeout(REREAD_TIMEOUT_MS));
+    return await lookup(AbortSignal.timeout(timeout));
   } catch (cause) {
-    error.cause = cause;
+    error.cause = error.cause ? new AggregateError([error.cause, cause], "publish and registry errors") : cause;
     throw error;
   }
 }
@@ -77,21 +76,22 @@ function retryTime(stderr) {
 
 export async function publishCrates({ names, version, api, fetch, run = runPublish, now = Date.now, sleep = sleepFor }) {
   let remaining = MAX_WAIT_MS;
-  while (true) {
-    const missing = await crateVersionsMissing({ names, version, api, fetch });
-    if (!missing.length) return;
+  let missing = names;
+  while (missing.length) {
     try {
       await run("cargo", ["publish", "--no-verify", "--locked", "--allow-dirty", ...missing.flatMap((name) => ["-p", name])]);
       return;
     } catch (error) {
-      const outstanding = await reread(error, (signal) =>
-        crateVersionsMissing({ names: missing, version, api, fetch, signal }));
-      if (!outstanding.length) return;
+      const timeout = REREAD_TIMEOUT_MS + missing.length * CRATES_READ_INTERVAL_MS;
+      missing = await reread(error, (signal) =>
+        crateVersionsMissing({ names: missing, version, api, fetch, signal, sleep }), timeout);
+      if (!missing.length) return;
+      if (!(error.status > 0) || error.timedOut || error.signal) throw error;
       const retryAt = retryTime(error.stderr);
       if (retryAt === null) throw error;
       const delay = Math.max(0, retryAt - now()) + GRACE_MS;
       if (delay > remaining) {
-        throw new Error(`${outstanding.join(", ")}: crates.io retry exceeds the total wait limit of ${MAX_WAIT_MS / 1000}s`,
+        throw new Error(`${missing.join(", ")}: crates.io retry exceeds the total wait limit of ${MAX_WAIT_MS / 1000}s`,
           { cause: error });
       }
       remaining -= delay;

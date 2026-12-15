@@ -85,58 +85,97 @@ describe("runPublish", () => {
   });
 });
 
+for (const [tool, publish] of [
+  ["cargo", (options) => publishCrates({ names: ["a"], version, ...options })],
+  ["npm", (options) => publishNpm({ version, tarball, ...options })],
+]) {
+  for (const [kind, fields] of [
+    ["timeout", { timedOut: true, signal: "SIGKILL" }],
+    ["signal", { signal: "SIGTERM" }],
+    ["spawn failure", { cause: new Error("executable missing") }],
+  ]) {
+    for (const listed of [true, false]) {
+      it(`${tool} confirms a ${kind} when the version is ${listed ? "listed" : "missing"}`, async () => {
+        const error = Object.assign(new Error(kind), fields, { status: null, stderr: rateLimit });
+        const calls = [];
+        const attempt = publish({
+          run: async () => { calls.push("publish"); throw error; },
+          fetch: () => { calls.push("read"); return listed ? present() : absent(); },
+          sleep: () => assert.fail("unexpected retry"),
+        });
+        if (listed) await attempt;
+        else await assert.rejects(attempt, (caught) => caught === error);
+        assert.deepEqual(calls, ["publish", "read"]);
+      });
+    }
+  }
+}
+
 describe("publishCrates", () => {
+  it("uploads the file list before a registry can refuse a read", async () => {
+    const calls = [];
+    await publishCrates({ names: ["b", "a"], version,
+      fetch: () => { calls.push("read"); return new Response(null, { status: 403 }); },
+      run: (tool, args) => calls.push([tool, ...args.slice(4)]),
+    });
+    assert.deepEqual(calls, [["cargo", "-p", "b", "-p", "a"]]);
+  });
+
   it("retries the missing remainder of a partially published cargo batch", async () => {
     const names = ["a", "b", "c"];
     let time = Date.parse("Mon, 14 Dec 2026 23:34:01 GMT");
     const waits = [];
     const calls = [];
     await publishCrates({ names, version, now: () => time, sleep: (ms) => { waits.push(ms); time += ms; },
-      fetch: (url) => calls.length && url.endsWith(`/a/${version}`) ? present() : absent(),
+      fetch: (url) => url.endsWith(`/a/${version}`) ? present() : absent(),
       run: (tool, argv) => {
         calls.push([tool, ...argv]);
         if (calls.length === 1) throw failure(rateLimit);
       },
     });
     const command = ["cargo", "publish", "--no-verify", "--locked", "--allow-dirty"];
-    assert.deepEqual(waits, [26_000]);
+    assert.deepEqual(waits, [1_000, 1_000, 24_000]);
     assert.deepEqual(calls, [[...command, "-p", "a", "-p", "b", "-p", "c"], [...command, "-p", "b", "-p", "c"]]);
   });
 
   it("accepts a failed cargo upload when the reread lists every requested version", async () => {
-    let uploaded = false;
+    const events = [];
     const rereads = [];
     await publishCrates({ names: ["a", "b"], version,
       fetch: (url, { headers, signal }) => {
         assert.ok(signal instanceof AbortSignal);
         assert.deepEqual(Object.keys(headers), ["user-agent"]);
-        if (uploaded) rereads.push({ url, signal });
-        return uploaded ? present() : absent();
+        events.push("read");
+        rereads.push({ url, signal });
+        return present();
       },
-      run: () => { uploaded = true; throw failure("already exists"); },
+      sleep: (ms) => events.push(ms),
+      run: () => { events.push("publish"); throw failure("already exists"); },
     });
     assert.deepEqual(rereads.map(({ url }) => url), ["a", "b"].map((name) =>
       `https://crates.io/api/v1/crates/${name}/${version}`));
     assert.equal(rereads[0].signal, rereads[1].signal);
+    assert.deepEqual(events, ["publish", "read", 1_000, "read"]);
   });
 
   it("keeps both the cargo publish error and the registry reread error", async () => {
-    let attempted = false;
-    const error = failure("cargo upload failed");
+    const original = new Error("executable missing");
+    const error = new Error("cargo upload failed", { cause: original });
     await assert.rejects(publishCrates({ names: ["a"], version,
-      fetch: () => attempted ? new Response(null, { status: 500 }) : absent(),
-      run: () => { attempted = true; throw error; },
-    }), (caught) => caught === error && caught.cause.message.includes("500"));
+      fetch: () => new Response(null, { status: 500 }),
+      run: () => { throw error; },
+    }), (caught) => caught === error && caught.cause instanceof AggregateError &&
+      caught.cause.errors[0] === original && /500/.test(caught.cause.errors[1].message));
   });
 
-  it("skips a version that appears during the wait", async () => {
+  it("accepts a duplicate when the version appears during the wait", async () => {
     let visible = false;
     let attempts = 0;
     await publishCrates({ names: ["a"], version, now: () => Date.parse("Mon, 14 Dec 2026 23:34:22 GMT"),
       fetch: () => visible ? present() : absent(), sleep: () => { visible = true; },
-      run: () => { attempts++; throw failure(rateLimit); },
+      run: () => { attempts++; throw failure(visible ? "already exists" : rateLimit); },
     });
-    assert.equal(attempts, 1);
+    assert.equal(attempts, 2);
   });
 
   it("bounds the combined wait across crates and names the crate that exhausted it", async () => {
@@ -152,7 +191,7 @@ describe("publishCrates", () => {
       },
     }), (error) => error.message.includes(`b: crates.io retry exceeds the total wait limit of ${MAX_WAIT_MS / 1000}s`));
     assert.deepEqual(attempts, [["-p", "a", "-p", "b"], ["-p", "a", "-p", "b"]]);
-    assert.deepEqual(waits, [245_000]);
+    assert.deepEqual(waits, [1_000, 244_000, 1_000]);
   });
 
   for (const message of [rateLimit.replace("429", "403"), rateLimit.replace("status ", ""), rateLimit.replace("Mon, 14 Dec 2026 23:34:22 GMT", "nonsense")]) {
