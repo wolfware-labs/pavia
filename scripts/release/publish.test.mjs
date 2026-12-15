@@ -76,26 +76,35 @@ describe("runPublish", () => {
     });
   }
 
-  it("streams stderr and retains the tail when the child exceeds the cap", async (t) => {
-    const child = fakeChild();
-    const write = t.mock.method(process.stderr, "write", () => true);
-    const result = runPublish("npm", [], () => child);
-    const cap = 8 * 1024 * 1024;
-    const input = Buffer.alloc(cap + 37);
-    for (let i = 0; i < input.length; i++) input[i] = i % 127;
-    const chunks = [input.subarray(0, cap / 2), input.subarray(cap / 2)];
-    for (const chunk of chunks) child.stderr.write(chunk);
-    assert.equal(write.mock.calls.length, chunks.length);
-    for (const [i, call] of write.mock.calls.entries()) assert.equal(call.arguments[0], chunks[i]);
-    child.emit("close", 1, null);
-    await assert.rejects(result, (error) => {
-      assert.match(error.message, /stderr.*truncated/);
-      assert.equal(error.status, 1);
-      assert.equal(error.timedOut, false);
-      assert.equal(Buffer.compare(Buffer.from(error.stderr), input.subarray(-cap)), 0);
-      return true;
+  const cap = 8 * 1024 * 1024;
+  for (const [label, size, chunkSize] of [
+    ["a partial chunk", cap + 37, cap / 2 + 37],
+    ["whole pipe chunks", 20 * 1024 * 1024, 64 * 1024],
+  ]) {
+    it(`streams stderr and retains the exact tail when dropping ${label}`, async (t) => {
+      const child = fakeChild();
+      const write = t.mock.method(process.stderr, "write", () => true);
+      const result = runPublish("npm", [], () => child);
+      const input = Buffer.alloc(size);
+      for (let i = 0; i < input.length; i++) input[i] = i % 127;
+      const chunks = [];
+      for (let offset = 0; offset < input.length; offset += chunkSize) {
+        const chunk = input.subarray(offset, offset + chunkSize);
+        chunks.push(chunk);
+        child.stderr.write(chunk);
+      }
+      assert.equal(write.mock.calls.length, chunks.length);
+      for (const [i, call] of write.mock.calls.entries()) assert.equal(call.arguments[0], chunks[i]);
+      child.emit("close", 1, null);
+      await assert.rejects(result, (error) => {
+        assert.match(error.message, /stderr.*truncated/);
+        assert.equal(error.status, 1);
+        assert.equal(error.timedOut, false);
+        assert.equal(Buffer.compare(Buffer.from(error.stderr), input.subarray(-cap)), 0);
+        return true;
+      });
     });
-  });
+  }
 
   it("reports an external signal separately from a timeout", async () => {
     const child = fakeChild();
