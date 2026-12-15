@@ -6,11 +6,11 @@
 //!
 //! ```text
 //!  {path}/.well-known/pavia/contract, publication disabled          ──▶ 404
-//!  upgrade or CONNECT on {path} with Early-Data                     ──▶ 425
+//!  request on {path} with Early-Data                                ──▶ 425
 //!  HTTP/2 or HTTP/3 on {path}, any method except CONNECT            ──▶ 405, Allow: CONNECT
 //!  GET {path}, Upgrade: websocket, Sec-WebSocket-Protocol: pavia.1  ──▶ 101, pavia.1 echoed
 //!  GET {path}, upgrade without pavia.1                              ──▶ 400
-//!  no valid upgrade on {path}                                       ──▶ 426, Upgrade: websocket
+//!  {path}, no upgrade, HTTP/1.0, or HTTP/2 or HTTP/3 CONNECT        ──▶ 426, Upgrade: websocket
 //!  any other path                                                   ──▶ 404
 //! ```
 
@@ -156,8 +156,8 @@ where
   /// Accepts connections on `listener` until accepting fails, serving each on its own task.
   ///
   /// This serves plain `ws://`. Spec §4.1 allows that only on loopback for development; anywhere
-  /// else, terminate TLS in front of it or pass TLS streams to
-  /// [`serve_connection`](Self::serve_connection). Its early-data requirements apply in either case.
+  /// else, terminate TLS in front of it or pass TLS streams to this endpoint. The early-data rules of
+  /// [`serve_connection`](Self::serve_connection) apply in either case.
   ///
   /// It turns off Nagle's algorithm on each accepted socket and ignores a failure to do so, so one bad
   /// socket never stops the accept loop. The session writes small messages back to back (on a
@@ -243,6 +243,7 @@ where
 
 #[derive(Debug, PartialEq, Eq)]
 enum Route {
+  /// The endpoint path itself, [`Config::path`].
   Endpoint,
   /// The well-known manifest path (§12.6), which returns 404 while publication is disabled.
   Contract,
@@ -256,6 +257,7 @@ fn route(config: &Config, path: &str) -> Option<Route> {
   }
 }
 
+/// Expects a request that [`route`] already matched to the endpoint. It does not read the path.
 /// Decides the response to `request`: `Ok` with the `Sec-WebSocket-Accept` value for an upgrade
 /// that offers `pavia.1`, `Err` with the refusal otherwise. Nothing is upgraded before this runs.
 fn answer<B>(request: &Request<B>) -> Result<String, Response<Empty<Bytes>>> {
