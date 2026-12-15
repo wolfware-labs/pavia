@@ -1,7 +1,73 @@
 # pavia-server
 
-The tokio runtime around `pavia-proto`: a WebSocket endpoint, one task per session, the session and method registries, authentication hooks, calls and notifications the server sends to a session, and the export of the contract manifest from the registered methods. It re-exports `pavia-proto` as `pavia_server::proto` and `pavia-contract` as `pavia_server::contract`, so a server depends on this crate alone.
+The tokio runtime for a Pavia server: a WebSocket endpoint, one task per session, the session and method registries, authentication hooks, calls and notifications the server sends to a session, and the export of the contract manifest from the registered methods. It runs the session state machine of [`pavia-proto`](https://crates.io/crates/pavia-proto) and checks values against the types of [`pavia-contract`](https://crates.io/crates/pavia-contract).
 
-Rules: Must not depend on axum.
+It re-exports both as `pavia_server::proto` and `pavia_server::contract`, so a server depends on this crate alone.
 
-Part of the [Pavia workspace](https://github.com/wolfware-labs/pavia); see the repository README for the layout and [`docs/design/sans-io.md`](https://github.com/wolfware-labs/pavia/blob/main/docs/design/sans-io.md) for the crate boundaries.
+## Install
+
+```sh
+cargo add pavia-server
+cargo add tokio --features rt-multi-thread,macros,net
+```
+
+## Example
+
+A server with one call, `greeting/hello(name: string) -> string`, at `ws://127.0.0.1:8080/rt`:
+
+```rust
+use std::sync::Arc;
+
+use pavia_server::auth::{AllowAll, Permissive};
+use pavia_server::methods::{Handler, HandlerError, MethodEntry, MethodRegistry};
+use pavia_server::proto::data::Value;
+use pavia_server::proto::session::Config as SessionConfig;
+use pavia_server::session;
+use pavia_server::sessions::Registry;
+use pavia_server::websocket::{Config, Endpoint, Transport};
+use tokio::net::TcpListener;
+
+async fn hello(arguments: Vec<Value>) -> Result<Value, HandlerError> {
+  let [Value::Text(name)] = arguments.as_slice() else {
+    return Err(HandlerError::unexpected("greeting/hello takes one string"));
+  };
+  Ok(Value::Text(format!("Hello, {name}!")))
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+  let mut methods = MethodRegistry::new();
+  methods.register_server_method(
+    "greeting/hello",
+    MethodEntry::call(Handler::fallible(1, hello)).param::<String>("name").returns::<String>(),
+  )?;
+  let methods = Arc::new(methods);
+  let sessions = Arc::new(Registry::new());
+  let config = SessionConfig::default().validate()?;
+  let endpoint = Endpoint::new(Config::new("/rt", &config), move |transport: Transport| {
+    let methods = Arc::clone(&methods);
+    let sessions = Arc::clone(&sessions);
+    async move {
+      session::run(transport, &sessions, &methods, &Permissive, &Arc::new(AllowAll)).await;
+    }
+  });
+  let listener = TcpListener::bind("127.0.0.1:8080").await?;
+  endpoint.serve(listener).await?;
+  Ok(())
+}
+```
+
+`Permissive` and `AllowAll` accept every client and are meant for examples and tests; replace them with your own authentication hooks before you expose the endpoint. The endpoint does not check the `Origin` header yet. An authenticator that trusts cookies must compare `context.header("origin")` on the `RequestContext` it receives against the application's allowed origins, and refuse the request otherwise. The `pavia_server::manifest` module exports the manifest of the registered methods, which [`pavia-cli`](https://crates.io/crates/pavia-cli) turns into a TypeScript client for [`@pavia/client`](https://www.npmjs.com/package/@pavia/client). A larger server with streams and server-initiated calls is the [`demo` example](https://github.com/wolfware-labs/pavia/blob/main/crates/pavia-server/examples/demo.rs).
+
+## Status
+
+This is an early 0.x release: the API can change between releases.
+
+- Website: [pavia.sh](https://pavia.sh)
+- Repository: [wolfware-labs/pavia](https://github.com/wolfware-labs/pavia)
+- Protocol spec: [spec/pavia-protocol.md](https://github.com/wolfware-labs/pavia/blob/main/spec/pavia-protocol.md)
+- Roadmap: [ROADMAP.md](https://github.com/wolfware-labs/pavia/blob/main/ROADMAP.md)
+
+## License
+
+MIT OR Apache-2.0.
