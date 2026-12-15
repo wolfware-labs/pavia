@@ -1582,26 +1582,31 @@ fn encodes_and_checks_against_sixteen_whatever_a_receiver_takes() {
   }
 }
 
+/// Values at their framing depths and their expected admission results.
+fn parent_rows() -> Vec<(usize, Value, Result<(), EncodeError>)> {
+  vec![
+    (1, arrays(15, Value::Null), Ok(())),
+    (1, arrays(16, Value::Null), Err(EncodeError::TooDeep)),
+    (16, Value::Null, Ok(())),
+    (16, arrays(1, Value::Null), Err(EncodeError::TooDeep)),
+    (15, Value::Map(vec![(text("k"), Value::Null)]), Ok(())),
+    (16, Value::Map(vec![(text("k"), Value::Null)]), Err(EncodeError::TooDeep)),
+    (17, Value::Null, Err(EncodeError::TooDeep)),
+    (17, Value::Unsigned(7), Err(EncodeError::TooDeep)),
+    (usize::MAX, Value::Unsigned(7), Err(EncodeError::TooDeep)),
+    (usize::MAX, arrays(1, Value::Null), Err(EncodeError::TooDeep)),
+    (
+      usize::MAX,
+      Value::Map(vec![(text("k"), Value::Null)]),
+      Err(EncodeError::TooDeep),
+    ),
+  ]
+}
+
 #[test]
 fn checks_a_value_as_it_sits_inside_its_parent_arrays_and_maps() {
   for codec in [Codec::Cbor, Codec::Json] {
-    for (parent, value, checked) in [
-      (1, arrays(15, Value::Null), Ok(())),
-      (1, arrays(16, Value::Null), Err(EncodeError::TooDeep)),
-      (16, Value::Null, Ok(())),
-      (16, arrays(1, Value::Null), Err(EncodeError::TooDeep)),
-      (15, Value::Map(vec![(text("k"), Value::Null)]), Ok(())),
-      (16, Value::Map(vec![(text("k"), Value::Null)]), Err(EncodeError::TooDeep)),
-      (17, Value::Null, Err(EncodeError::TooDeep)),
-      (17, Value::Unsigned(7), Err(EncodeError::TooDeep)),
-      (usize::MAX, Value::Unsigned(7), Err(EncodeError::TooDeep)),
-      (usize::MAX, arrays(1, Value::Null), Err(EncodeError::TooDeep)),
-      (
-        usize::MAX,
-        Value::Map(vec![(text("k"), Value::Null)]),
-        Err(EncodeError::TooDeep),
-      ),
-    ] {
+    for (parent, value, checked) in parent_rows() {
       assert_eq!(check(&value, codec, parent), checked, "{codec:?}, inside {parent}, {value:?}");
     }
   }
@@ -1614,6 +1619,24 @@ fn checks_a_value_as_it_sits_inside_its_parent_arrays_and_maps() {
     check(&arrays(1, tagged(1, Value::Null)), Codec::Json, 15),
     Err(EncodeError::NotJson)
   );
+}
+
+/// Encoding and checking agree at the framing boundary for both codecs.
+#[test]
+fn encodes_at_each_parent_depth_as_check_admits_it() {
+  for codec in [Codec::Cbor, Codec::Json] {
+    for (parent, value, checked) in parent_rows() {
+      let mut out = Vec::new();
+      let result = super::encode_at(&value, codec, parent, &mut out);
+      assert_eq!(result, checked, "{codec:?}, inside {parent}, {value:?}");
+      assert_eq!(result, check(&value, codec, parent));
+      if result.is_ok() {
+        assert_eq!(out, encoded(&value, codec));
+      } else {
+        assert!(out.is_empty());
+      }
+    }
+  }
 }
 
 #[test]
