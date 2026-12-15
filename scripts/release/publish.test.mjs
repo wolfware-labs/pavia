@@ -9,6 +9,10 @@ import { runScript, sandbox } from "./testing.mjs";
 
 import { MAX_WAIT_MS, TailBuffer, publishCrates, publishNpm, runPublish } from "./publish.mjs";
 
+const cap = 8 * 1024 * 1024;
+const pipeSize = 64 * 1024;
+const longStreamSize = 20 * 1024 * 1024;
+
 const version = "0.1.0";
 const tarball = "/tmp/pavia-client.tgz";
 const absent = () => new Response(null, { status: 404 });
@@ -28,7 +32,6 @@ function failure(stderr) {
 }
 
 describe("TailBuffer", () => {
-  const cap = 8 * 1024 * 1024;
   const maxChunks = cap / 512;
 
   it("bounds the number of chunks and retained bytes after every one-byte push", () => {
@@ -61,9 +64,9 @@ describe("TailBuffer", () => {
 
   it("bounds retained bytes after every pipe chunk and compacts to the cap", () => {
     const tail = new TailBuffer(cap, maxChunks);
-    const chunk = Buffer.alloc(64 * 1024);
+    const chunk = Buffer.alloc(pipeSize);
     let compacted = false;
-    for (let total = 0; total < 20 * 1024 * 1024; total += chunk.length) {
+    for (let total = 0; total < longStreamSize; total += chunk.length) {
       const previous = tail.retained;
       tail.push(chunk);
       assert.ok(tail.retained <= 2 * cap);
@@ -181,11 +184,9 @@ describe("runPublish", () => {
     assert.equal(child.stderr.destroyed, false);
   });
 
-  const cap = 8 * 1024 * 1024;
-  const pipeSize = 64 * 1024;
   for (const [label, sizes] of [
     ["when dropping a partial chunk", [cap / 2 + 37, cap / 2]],
-    ["when dropping whole pipe chunks", Array(20 * 1024 * 1024 / pipeSize).fill(pipeSize)],
+    ["when dropping whole pipe chunks", Array(longStreamSize / pipeSize).fill(pipeSize)],
     ["with small chunks followed by a pipe chunk", [...Array(83_887).fill(100), pipeSize]],
     ["at the cap", Array(cap / pipeSize).fill(pipeSize)],
     ["at twice the cap", Array(2 * cap / pipeSize).fill(pipeSize)],
@@ -204,7 +205,7 @@ describe("runPublish", () => {
       const chunks = [];
       let offset = 0;
       for (const size of sizes) {
-        const chunk = size === 0 ? Buffer.alloc(0) : input.subarray(offset, offset + size);
+        const chunk = input.subarray(offset, offset + size);
         chunks.push(chunk);
         child.stderr.emit("data", chunk);
         offset += size;
