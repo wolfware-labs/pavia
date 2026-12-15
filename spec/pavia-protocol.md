@@ -982,7 +982,7 @@ A conforming generator MUST produce:
 The fingerprint is SHA-256 over the manifest serialized with JSON Canonicalization Scheme (RFC 8785) **after removing every `docs` field and the top-level `name`**. Only normative content (services, methods, channels, datagram topics, types) affects it, so editing documentation never invalidates generated clients. It identifies an exact contract version; it says nothing about compatibility. The canonicalization step MUST reject a manifest that contains `null` or a default value for an optional field, including an empty `params` list, or an array of named entries that is not sorted by name (§12.2). Sorting makes the fingerprint independent of the order in which the source declares services, methods, channels and datagram topics.
 
 ### 12.6 Publication
-Servers MAY serve the manifest at `GET {path}/.well-known/pavia/contract` (JSON, with the fingerprint in an `ETag`). The `ETag` is the fingerprint in lowercase hex as a strong entity tag (in double quotes). Servers SHOULD allow disabling this in production; when publication is disabled the server answers 404 Not Found on every HTTP version.
+Servers MAY serve the manifest at `GET {path}/.well-known/pavia/contract` (JSON, with the fingerprint in an `ETag`). The path and the suffix join with one slash: an endpoint at `/` publishes at `/.well-known/pavia/contract`, and one at `/rt/` at `/rt/.well-known/pavia/contract`. The `ETag` is the fingerprint in lowercase hex as a strong entity tag (in double quotes). Servers SHOULD allow disabling this in production; when publication is disabled the server answers 404 Not Found on every HTTP version.
 
 ### 12.7 Compatibility rules
 | Change | Compatible? |
@@ -1285,6 +1285,7 @@ S→C  sid=0  PUBLICATION {9: "room:general", 11: 45, 12: 5}  data: {...}   ← 
 
 ### draft 0.18
 - A request on the endpoint path that carries `Early-Data`, other than the well-known sub-path, is answered 425 Too Early on either transport binding, before any other refusal on the endpoint path (§4.1, §4.3, §14).
+- The well-known contract path joins the endpoint path and `/.well-known/pavia/contract` with one slash, so a root endpoint publishes at `/.well-known/pavia/contract` (§12.6).
 
 ### draft 0.17
 - A callee whose application has stopped taking the caller's ITEMs on a client-stream or bidirectional call before the call completes MAY discard them, every ITEM it has not taken and those that arrive later, and grant their credit back, and it still answers the call (§6.3, §6.4).
