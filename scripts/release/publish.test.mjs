@@ -29,9 +29,38 @@ function failure(stderr) {
 
 describe("TailBuffer", () => {
   const cap = 8 * 1024 * 1024;
+  const maxChunks = cap / 512;
+
+  it("bounds the number of chunks and retained bytes after every one-byte push", () => {
+    const tail = new TailBuffer(cap, maxChunks);
+    const chunk = Buffer.alloc(1);
+    assert.equal(tail.chunkCount, 0);
+    let compacted = false;
+    for (let i = 0; i < 1_000_000; i++) {
+      const previous = tail.chunkCount;
+      tail.push(chunk);
+      assert.ok(tail.chunkCount <= maxChunks);
+      assert.ok(tail.retained <= 2 * cap);
+      if (tail.chunkCount < previous) compacted = true;
+    }
+    assert.equal(tail.retained, 1_000_000);
+    assert.equal(tail.truncated, false);
+    assert.equal(compacted, true);
+  });
+
+  it("compacts only after the chunk limit and keeps the real byte length", () => {
+    const tail = new TailBuffer(8, 4);
+    for (const letter of "abcd") tail.push(Buffer.from(letter));
+    assert.equal(tail.chunkCount, 4);
+    tail.push(Buffer.from("e"));
+    assert.equal(tail.chunkCount, 1);
+    assert.equal(tail.retained, 5);
+    assert.equal(tail.toString(), "abcde");
+    assert.equal(tail.truncated, false);
+  });
 
   it("bounds retained bytes after every pipe chunk and compacts to the cap", () => {
-    const tail = new TailBuffer(cap);
+    const tail = new TailBuffer(cap, maxChunks);
     const chunk = Buffer.alloc(64 * 1024);
     let compacted = false;
     for (let total = 0; total < 20 * 1024 * 1024; total += chunk.length) {
@@ -47,7 +76,7 @@ describe("TailBuffer", () => {
   });
 
   it("retains a tail between half the cap and the cap", () => {
-    const tail = new TailBuffer(3);
+    const tail = new TailBuffer(3, maxChunks);
     tail.push(Buffer.from("ab"));
     assert.equal(tail.toString(), "ab");
     assert.equal(tail.truncated, false);
@@ -55,7 +84,7 @@ describe("TailBuffer", () => {
   });
 
   it("keeps twice the cap and returns the last cap bytes", () => {
-    const tail = new TailBuffer(3);
+    const tail = new TailBuffer(3, maxChunks);
     tail.push(Buffer.from("abc"));
     tail.push(Buffer.from("def"));
     assert.equal(tail.retained, 6);
@@ -64,7 +93,7 @@ describe("TailBuffer", () => {
   });
 
   it("reports the full tail at exactly the cap", () => {
-    const tail = new TailBuffer(3);
+    const tail = new TailBuffer(3, maxChunks);
     tail.push(Buffer.from("abc"));
     assert.equal(tail.retained, 3);
     assert.equal(tail.truncated, false);
@@ -72,14 +101,14 @@ describe("TailBuffer", () => {
   });
 
   it("compacts a single oversized chunk to the cap", () => {
-    const tail = new TailBuffer(cap);
+    const tail = new TailBuffer(cap, maxChunks);
     tail.push(Buffer.alloc(2 * cap + 37));
     assert.equal(tail.retained, cap);
   });
 
   for (const [label, chunks] of [["without input", []], ["after an empty chunk", [Buffer.alloc(0)]]]) {
     it(`is empty ${label}`, () => {
-      const tail = new TailBuffer(3);
+      const tail = new TailBuffer(3, maxChunks);
       for (const chunk of chunks) tail.push(chunk);
       assert.equal(tail.toString(), "");
       assert.equal(tail.truncated, false);
