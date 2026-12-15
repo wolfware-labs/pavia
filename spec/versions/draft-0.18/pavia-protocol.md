@@ -113,7 +113,7 @@ A Pavia **endpoint** is a single URL path (e.g. `https://example.com/rt`). One s
 | `Origin` present and not allowed | 403 Forbidden |
 | Per-address rate limit (§14) | 429 Too Many Requests, with `Retry-After` |
 
-**Early data.** A request on the endpoint path, other than the well-known sub-path (§12.6), that carries an `Early-Data` header field (RFC 8470 §5.1) is answered `425 Too Early` on HTTP/1.1, HTTP/2 and HTTP/3, for both bindings, whatever its method and whether or not it is an upgrade or CONNECT. This answer takes precedence over the `426` and `405` rules of §4.3.
+**Early data.** A request on the endpoint path, other than the well-known sub-path (§12.6), that carries an `Early-Data` header field (RFC 8470 §5.1) is answered `425 Too Early` on HTTP/1.1, HTTP/2 and HTTP/3, for both bindings, whatever its method and whether or not it is an upgrade or CONNECT. This answer takes precedence over every other refusal on the endpoint path: the statuses in the table above and the `426` and `405` rules of §4.3.
 
 ### 4.2 WebTransport binding
 - The client establishes a WebTransport session to `https://host{path}` (HTTP/3 extended CONNECT, `:protocol = webtransport`).
@@ -1094,7 +1094,7 @@ A message sent to many sessions SHOULD be encoded once per codec, with only the 
 - **Error disclosure:** internal error details are not sent to clients by default (§8.4).
 - **Presence privacy:** presence reveals who is subscribed; channel authorization must account for it. Session IDs appear in presence entries; they are public identifiers, never credentials (§7.2), and cannot be used to target or resume a session from the client side.
 - **Rate limits (normative):** per source address: handshakes and resume attempts. Per session: stream opens and CANCELs (§6.5), PINGs (§7.4), notifications, datagrams, control requests. Defaults in §16; every rate is a token bucket (§16). Every inbound datagram counts, including datagrams dropped as unbound or malformed (§11.2, §11.3). Frames retransmitted after resumption (§7.8) do not count against per-session rate limits. Exceeding a per-session limit closes with LIMIT_EXCEEDED; per-address limits reject at the transport layer with 429 (§4.1).
-- **Replay:** no frame from TLS/QUIC 0-RTT early data is processed (§4.1); resume tokens are single-use (§7.8). Except on the well-known sub-path (§12.6), a server MUST answer a request on the endpoint path that carries `Early-Data` with 425 Too Early, before the 426 and 405 rules and before it starts a session (§4.1, §4.3).
+- **Replay:** no frame from TLS/QUIC 0-RTT early data is processed (§4.1); resume tokens are single-use (§7.8). Except on the well-known sub-path (§12.6), a server MUST answer a request on the endpoint path that carries `Early-Data` with 425 Too Early, before any other refusal and before it starts a session (§4.1, §4.3).
 - **Compression:** none in v1 and `permessage-deflate` is not negotiated (§4.3). Any future compression MUST never compress credential-bearing frames (HELLO, AUTH_REFRESH) together with attacker-influenced data.
 - **CBOR:** headers contain no tags and MUST be rejected if they do; typed data accepts only declared tags (§12.3). Depth, size and length checks precede allocation everywhere.
 
@@ -1284,7 +1284,7 @@ S→C  sid=0  PUBLICATION {9: "room:general", 11: 45, 12: 5}  data: {...}   ← 
 ## Changelog
 
 ### draft 0.18
-- A request on the endpoint path that carries `Early-Data`, other than the well-known sub-path, is answered 425 Too Early on either transport binding, before the 426 and 405 rules (§4.1, §4.3, §14).
+- A request on the endpoint path that carries `Early-Data`, other than the well-known sub-path, is answered 425 Too Early on either transport binding, before any other refusal on the endpoint path (§4.1, §4.3, §14).
 
 ### draft 0.17
 - A callee whose application has stopped taking the caller's ITEMs on a client-stream or bidirectional call before the call completes MAY discard them, every ITEM it has not taken and those that arrive later, and grant their credit back, and it still answers the call (§6.3, §6.4).
