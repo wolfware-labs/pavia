@@ -156,8 +156,8 @@ where
   /// Accepts connections on `listener` until accepting fails, serving each on its own task.
   ///
   /// This serves plain `ws://`. Spec §4.1 allows that only on loopback for development; anywhere
-  /// else, terminate TLS in front of it or pass TLS streams to this endpoint. The early-data rules of
-  /// [`serve_connection`](Self::serve_connection) apply in either case.
+  /// else, terminate TLS in front of it or pass TLS streams to
+  /// [`serve_connection`](Self::serve_connection), whose early-data rules apply in either case.
   ///
   /// It turns off Nagle's algorithm on each accepted socket and ignores a failure to do so, so one bad
   /// socket never stops the accept loop. The session writes small messages back to back (on a
@@ -183,7 +183,8 @@ where
   ///
   /// A TLS stream must deliver application data only after the TLS handshake completes. Disable
   /// TLS 1.3 early data at the listener. A TLS-terminating proxy must reject early requests or
-  /// forward them with `Early-Data: 1` so the endpoint can answer 425 before accepting the upgrade.
+  /// forward them with `Early-Data: 1`. The endpoint answers 425 for any request on its path that
+  /// carries the header.
   ///
   /// A caller that passes a TCP stream, or a TLS stream over one, calls `TcpStream::set_nodelay(true)` on
   /// the socket first, as [`serve`](Self::serve) does.
@@ -257,9 +258,10 @@ fn route(config: &Config, path: &str) -> Option<Route> {
   }
 }
 
-/// Expects a request that [`route`] already matched to the endpoint. It does not read the path.
 /// Decides the response to `request`: `Ok` with the `Sec-WebSocket-Accept` value for an upgrade
 /// that offers `pavia.1`, `Err` with the refusal otherwise. Nothing is upgraded before this runs.
+///
+/// Expects a request that [`route`] already matched to the endpoint. It does not read the path.
 fn answer<B>(request: &Request<B>) -> Result<String, Response<Empty<Bytes>>> {
   if request.headers().contains_key(EARLY_DATA) {
     return Err(status(StatusCode::TOO_EARLY));
