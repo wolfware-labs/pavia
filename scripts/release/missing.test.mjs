@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 
-import { RegistryError, NPM_PACKAGE, indexPath, missingCrates, missingForTag, npmMissing } from "./missing.mjs";
+import { RegistryError, NPM_PACKAGE, crateVersionsMissing, indexPath, missingCrates, missingForTag, npmMissing } from "./missing.mjs";
 import { runScript, sandbox } from "./testing.mjs";
 
 const box = sandbox();
@@ -120,31 +120,60 @@ describe("missingCrates", () => {
   });
 });
 
+describe("crateVersionsMissing", () => {
+  const api = "https://api.example";
+  const version = "0.1.0";
+  const url = `${api}/crates/a/${version}`;
+
+  it("keeps the crates.io request interval private", async () => {
+    assert.equal("CRATES_READ_INTERVAL_MS" in await import("./missing.mjs"), false);
+  });
+
+  it("uses one deadline for the read budget and the gaps between requests", async (t) => {
+    const signal = new AbortController().signal;
+    const timeout = t.mock.method(AbortSignal, "timeout", () => signal);
+    const reads = [];
+    const gaps = [];
+    await crateVersionsMissing({
+      names: ["a", "b", "c"], version, api, timeoutMs: 50,
+      fetch: (_, options) => { reads.push(options.signal); return new Response(null, { status: 404 }); },
+      sleep: (ms, _, options) => gaps.push([ms, options.signal]),
+    });
+    assert.deepEqual(timeout.mock.calls.map((call) => call.arguments), [[2_050]]);
+    assert.equal(reads.length, 3);
+    for (const received of reads) assert.equal(received, signal);
+    assert.deepEqual(gaps.map(([ms]) => ms), [1_000, 1_000]);
+    for (const [, received] of gaps) assert.equal(received, signal);
+  });
+
+  for (const status of [200, 404, 500]) {
+    it(`refuses redirects and handles API status ${status}`, async () => {
+      const { fetch, calls } = answering({ [url]: new Response("", { status }) });
+      const result = crateVersionsMissing({ names: ["a"], version, api, fetch });
+      if (status === 500) await assert.rejects(result, /answered 500/);
+      else assert.deepEqual(await result, status === 404 ? ["a"] : []);
+      assert.deepEqual(calls.map((call) => call.url), [url]);
+      assert.equal(calls[0].options.redirect, "error");
+    });
+  }
+});
+
 describe("npmMissing", () => {
   const registry = "https://registry.example";
-  const url = `${registry}/@pavia%2fclient`;
+  const url = `${registry}/@pavia%2fclient/0.1.0`;
 
-  it("is false when the package lists the version, and true when it does not", async () => {
-    const body = JSON.stringify({ name: NPM_PACKAGE, versions: { "0.1.0": {}, "0.2.0": {} } });
-    const { fetch, calls } = answering({ [url]: new Response(body) });
+  it("finds the version while the package document still returns 404", async () => {
+    const { fetch, calls } = answering({ [url]: Response.json({ name: NPM_PACKAGE, version: "0.1.0" }) });
     assert.equal(await npmMissing({ version: "0.1.0", fetch, registry }), false);
-    assert.equal(await npmMissing({ version: "0.3.0", fetch, registry }), true);
-    assert.deepEqual(
-      calls.map((call) => call.url),
-      [url, url],
-    );
+    assert.deepEqual(calls.map((call) => call.url), [url]);
     assert.ok(calls[0].options.signal instanceof AbortSignal);
+    assert.equal(calls[0].options.redirect, "error");
   });
 
-  it("escapes the slash of the scoped name", async () => {
-    const { fetch, calls } = answering({});
-    await npmMissing({ version: "0.1.0", fetch, registry });
-    assert.equal(calls[0].url, "https://registry.example/@pavia%2fclient");
-  });
-
-  it("reads a 404 as missing", async () => {
-    const { fetch } = answering({});
+  it("reads a missing version as 404 even when the package exists", async () => {
+    const { fetch, calls } = answering({ [`${registry}/@pavia%2fclient`]: Response.json({ versions: {} }) });
     assert.equal(await npmMissing({ version: "0.1.0", fetch, registry }), true);
+    assert.deepEqual(calls.map((call) => call.url), [url]);
   });
 
   for (const status of [429, 500, 401]) {
@@ -154,16 +183,10 @@ describe("npmMissing", () => {
     });
   }
 
-  it("throws on a network error, a body that is not JSON, and a body with no versions", async () => {
-    const answers = [
-      new Error("reset"),
-      new Response("not json"),
-      new Response(JSON.stringify({ name: NPM_PACKAGE })),
-    ];
-    for (const answer of answers) {
-      const { fetch } = answering({ [url]: answer });
-      await assert.rejects(npmMissing({ version: "0.1.0", fetch, registry }));
-    }
+  it("throws on a network error", async () => {
+    const cause = new Error("reset");
+    const { fetch } = answering({ [url]: cause });
+    await assert.rejects(npmMissing({ version: "0.1.0", fetch, registry }), (error) => error.cause === cause);
   });
 });
 

@@ -2,10 +2,13 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as sleepFor } from "node:timers/promises";
 
 import { VERSION, commandLine, usageError } from "./cli.mjs";
 import { workspaceMembers } from "./crates.mjs";
 
+const CRATES_READ_INTERVAL_MS = 1_000;
+const CRATES_API = "https://crates.io/api/v1";
 export const CRATES_INDEX = "https://index.crates.io";
 export const NPM_REGISTRY = "https://registry.npmjs.org";
 export const NPM_PACKAGE = "@pavia/client";
@@ -18,6 +21,7 @@ export class RegistryError extends Error {
 
 export function registriesFrom(env) {
   return {
+    api: env.PAVIA_CRATES_API ?? CRATES_API,
     index: env.PAVIA_CRATES_INDEX ?? CRATES_INDEX,
     registry: env.PAVIA_NPM_REGISTRY ?? NPM_REGISTRY,
   };
@@ -37,10 +41,10 @@ export function indexPath(name) {
   }
 }
 
-async function read(fetch, url, headers = {}, redirect = "follow") {
+async function read(fetch, url, headers = {}, redirect = "follow", signal = AbortSignal.timeout(TIMEOUT_MS)) {
   let response;
   try {
-    response = await fetch(url, { headers, redirect, signal: AbortSignal.timeout(TIMEOUT_MS) });
+    response = await fetch(url, { headers, redirect, signal });
   } catch (error) {
     throw new RegistryError(`${url} could not be read: ${error.message}`, { cause: error });
   }
@@ -88,17 +92,22 @@ export async function missingCrates({ names, version, fetch = globalThis.fetch, 
   return missing;
 }
 
-export async function npmMissing({ version, fetch = globalThis.fetch, registry = NPM_REGISTRY, name = NPM_PACKAGE }) {
-  const url = `${registry}/${name.replace("/", "%2f")}`;
-  const body = await read(fetch, url, { accept: "application/vnd.npm.install-v1+json" });
-  if (body === null) {
-    return true;
+export async function crateVersionsMissing({
+  names, version, api = CRATES_API, fetch = globalThis.fetch, timeoutMs = TIMEOUT_MS, sleep = sleepFor,
+}) {
+  const signal = AbortSignal.timeout(timeoutMs + Math.max(0, names.length - 1) * CRATES_READ_INTERVAL_MS);
+  const missing = [];
+  for (const [index, name] of names.entries()) {
+    if (index > 0) await sleep(CRATES_READ_INTERVAL_MS, undefined, { signal });
+    const url = `${api}/crates/${encodeURIComponent(name)}/${encodeURIComponent(version)}`;
+    if (await read(fetch, url, { "user-agent": "release-publisher/1.0" }, "error", signal) === null) missing.push(name);
   }
-  const { versions } = parseJson(body, url, "the package");
-  if (typeof versions !== "object" || versions === null) {
-    throw new RegistryError(`${url} lists no versions object`);
-  }
-  return !Object.hasOwn(versions, version);
+  return missing;
+}
+
+export async function npmMissing({ version, fetch = globalThis.fetch, registry = NPM_REGISTRY, name = NPM_PACKAGE, signal }) {
+  const url = `${registry}/${name.replace("/", "%2f")}/${encodeURIComponent(version)}`;
+  return (await read(fetch, url, {}, "error", signal)) === null;
 }
 
 async function githubMissing({ env, version, fetch = globalThis.fetch }) {
@@ -162,7 +171,8 @@ if (import.meta.main) {
   try {
     let missing = [];
     if (kind === "crates") {
-      missing = await missingCrates({ names: publishableCrates(process.cwd()), version, index });
+      const names = publishableCrates(process.cwd());
+      missing = await missingCrates({ names, version, index });
     } else if (kind === "npm") {
       if (await npmMissing({ version, registry })) missing.push(NPM_PACKAGE);
     } else if (await githubMissing({ env: process.env, version })) {
