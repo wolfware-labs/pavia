@@ -985,7 +985,17 @@ fn recording_with<A: Authenticator + 'static>(
   (endpoint, endings)
 }
 
-async fn welcomed_over_duplex<H, F>(endpoint: &Endpoint<H>, codec: &[u8; 4]) -> (WebSocketStream<DuplexStream>, SessionId)
+/// Opens a duplex client using the default CBOR codec.
+async fn welcomed_over_duplex<H, F>(endpoint: &Endpoint<H>) -> (WebSocketStream<DuplexStream>, SessionId)
+where
+  H: Fn(Transport) -> F + Clone + Send + Sync + 'static,
+  F: Future<Output = ()> + Send + 'static,
+{
+  welcomed_over_duplex_with(endpoint, b"cbor").await
+}
+
+/// Opens a duplex client using the given codec.
+async fn welcomed_over_duplex_with<H, F>(endpoint: &Endpoint<H>, codec: &[u8; 4]) -> (WebSocketStream<DuplexStream>, SessionId)
 where
   H: Fn(Transport) -> F + Clone + Send + Sync + 'static,
   F: Future<Output = ()> + Send + 'static,
@@ -1017,8 +1027,8 @@ async fn handlers_change_only_their_own_sessions_group_membership() {
     .register_server_method("room/leave", MethodEntry::call(leave))
     .unwrap();
   let (endpoint, mut endings) = recording(&registry, methods, SessionConfig::default());
-  let (mut first, first_id) = welcomed_over_duplex(&endpoint, b"cbor").await;
-  let (mut second, second_id) = welcomed_over_duplex(&endpoint, b"cbor").await;
+  let (mut first, first_id) = welcomed_over_duplex(&endpoint).await;
+  let (mut second, second_id) = welcomed_over_duplex(&endpoint).await;
   for socket in [&mut first, &mut second] {
     send(socket, call_frame(2, "room/join", &[0x80])).await;
     let answer = next_answer(socket).await;
@@ -1075,7 +1085,7 @@ async fn leaves_the_registry_empty_after_ten_thousand_sessions() {
     let registry = registry.clone();
     clients.spawn(async move {
       for cycle in 0..200 {
-        let (mut socket, id) = welcomed_over_duplex(&endpoint, b"cbor").await;
+        let (mut socket, id) = welcomed_over_duplex(&endpoint).await;
         eventually(|| registry.get(&id).is_some(), "the session is registered after WELCOME").await;
         assert!(registry.user_sessions("shared").contains(&id));
         assert_eq!(registry.add_to_group(&id, &shared), Ok(true));
@@ -1109,7 +1119,7 @@ async fn removes_a_session_once_when_its_close_meets_the_idle_timeout() {
   config.idle_timeout = Duration::from_millis(20);
   let (endpoint, mut endings) = recording(&registry, MethodRegistry::new(), config);
   for cycle in 0..200 {
-    let (mut socket, _) = welcomed_over_duplex(&endpoint, b"cbor").await;
+    let (mut socket, _) = welcomed_over_duplex(&endpoint).await;
     tokio::time::sleep(Duration::from_micros(cycle * 200)).await;
     let _ = socket.send(Message::binary(close_frame(0))).await;
     drop(socket);
@@ -2898,7 +2908,7 @@ async fn logs_the_welcome_session_id_when_dropping_an_unknown_notification() {
   let (log, _logging) = capture_log();
   let registry = Registry::new();
   let (endpoint, mut endings) = recording(&registry, MethodRegistry::new(), SessionConfig::default());
-  let (mut socket, id) = welcomed_over_duplex(&endpoint, b"cbor").await;
+  let (mut socket, id) = welcomed_over_duplex(&endpoint).await;
   send(&mut socket, notification_frame("nope/nope", GENERAL)).await;
   send(&mut socket, close_frame(0)).await;
   collect(&mut endings, 1).await;
@@ -4827,7 +4837,7 @@ async fn target_admission_distinguishes_single_session_from_fanout() {
   let mut config = SessionConfig::default();
   config.codecs = vec![Codec::Cbor, Codec::Json];
   let (endpoint, _endings) = recording(&registry, target_methods(), config);
-  let (mut socket, id) = welcomed_over_duplex(&endpoint, b"cbor").await;
+  let (mut socket, id) = welcomed_over_duplex(&endpoint).await;
   eventually(|| registry.get(&id).is_some(), "sender to register").await;
   for (index, (route, payload, result, notification)) in [
     ("all", "bytes", "not json", None),
@@ -4847,7 +4857,7 @@ async fn target_admission_distinguishes_single_session_from_fanout() {
     target_frames(&mut socket, stream, Codec::Cbor, result, notification.as_ref()).await;
   }
   assert_eq!(lines_naming(&log, "notification to the client refused"), 1);
-  let (mut json, id) = welcomed_over_duplex(&endpoint, b"json").await;
+  let (mut json, id) = welcomed_over_duplex_with(&endpoint, b"json").await;
   eventually(|| registry.get(&id).is_some(), "json session to register").await;
   send_target(&mut json, 2, Codec::Json, "self", "bytes").await;
   target_frames(&mut json, 2, Codec::Json, "not json", None).await;
@@ -4857,8 +4867,8 @@ async fn target_admission_distinguishes_single_session_from_fanout() {
 async fn target_sends_to_both_live_sessions_while_another_queue_is_full() {
   let registry = Registry::new();
   let (endpoint, _endings) = recording(&registry, target_methods(), SessionConfig::default());
-  let (mut sender, _) = welcomed_over_duplex(&endpoint, b"cbor").await;
-  let (mut other, _) = welcomed_over_duplex(&endpoint, b"cbor").await;
+  let (mut sender, _) = welcomed_over_duplex(&endpoint).await;
+  let (mut other, _) = welcomed_over_duplex(&endpoint).await;
   let (slow, inbox) = Handle::channel();
   let id = SessionId::parse("s_slow").unwrap();
   let _registration = registry.register(

@@ -2,19 +2,21 @@
 
 #![allow(dead_code, reason = "integration binaries share the peer helpers they need")]
 
-use crate::runner::wire::{self, Frame};
+use std::time::Duration;
+
 use ciborium::Value as Cbor;
 use futures_util::{SinkExt, StreamExt};
 use hyper::header::{HeaderValue, SEC_WEBSOCKET_PROTOCOL};
 use pavia_proto::session_id::SessionId;
 use pavia_server::sessions::Registry;
 use pavia_server::websocket::{Endpoint, SUBPROTOCOL, Transport};
-use std::time::Duration;
 use tokio::io::DuplexStream;
 use tokio::time::{sleep, timeout};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::{WebSocketStream, client_async};
+
+use crate::runner::wire::{self, Frame};
 
 /// A client's in-memory WebSocket connection to a test endpoint.
 pub type Socket = WebSocketStream<DuplexStream>;
