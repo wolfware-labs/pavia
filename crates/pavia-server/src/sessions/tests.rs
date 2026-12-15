@@ -6,11 +6,18 @@ use pavia_proto::session::Command;
 use pavia_proto::session_id::SessionId;
 use tokio::sync::mpsc;
 
-use super::{CallOptions, GroupName, Handle, QUEUE, Queued, Registered, Registry, TooManyGroups};
+use super::{CallOptions, GroupName, Handle, QUEUE, Queued, Registered, Registry, TooManyGroups, UserId, Welcomed};
 use crate::test_support::{EXPECT_WITHIN, confirm};
 
 fn id(text: &str) -> SessionId {
   SessionId::parse(text).unwrap()
+}
+
+fn welcomed(id: SessionId, user: Option<&str>) -> Welcomed {
+  Welcomed {
+    id,
+    user: user.map(|text| UserId::parse(text).unwrap()),
+  }
 }
 
 fn handle() -> (Handle, mpsc::Receiver<Queued>) {
@@ -27,7 +34,7 @@ const CLOSE: Command = Command::Close {
 async fn reaches_a_registered_session_until_its_registration_drops() {
   let registry = Registry::new();
   let (handle, mut commands) = handle();
-  let registration = registry.register(id("s_a"), handle);
+  let registration = registry.register(welcomed(id("s_a"), None), handle);
   assert_eq!(registry.len(), 1);
   assert!(!registry.is_empty());
   registry.get(&id("s_a")).unwrap().send(CLOSE).await.unwrap();
@@ -43,16 +50,16 @@ async fn reaches_a_registered_session_until_its_registration_drops() {
 fn shares_the_sessions_between_clones() {
   let registry = Registry::new();
   let view = registry.clone();
-  let _first = registry.register(id("s_a"), handle().0);
-  let _second = registry.register(id("s_b"), handle().0);
+  let _first = registry.register(welcomed(id("s_a"), None), handle().0);
+  let _second = registry.register(welcomed(id("s_b"), None), handle().0);
   assert_eq!(view.len(), 2);
 }
 
 #[test]
 fn registered_debug_shows_only_the_calling_session() {
   let registry = Registry::new();
-  let _first = registry.register(id("s_a"), handle().0);
-  let _second = registry.register(id("s_b"), handle().0);
+  let _first = registry.register(welcomed(id("s_a"), None), handle().0);
+  let _second = registry.register(welcomed(id("s_b"), None), handle().0);
   assert!(registry.add_to_group(&id("s_b"), &group("secret")).unwrap());
   let registered = Registered {
     registry: registry.clone(),
@@ -67,15 +74,18 @@ fn registered_debug_shows_only_the_calling_session() {
 #[test]
 fn keeps_a_later_registration_under_the_same_id() {
   let registry = Registry::new();
-  let earlier = registry.register(id("s_a"), handle().0);
+  let earlier = registry.register(welcomed(id("s_a"), Some("ana")), handle().0);
   let (later_handle, _commands) = handle();
   registry.add_to_group(&id("s_a"), &group("g")).unwrap();
-  let later = registry.register(id("s_a"), later_handle);
+  let later = registry.register(welcomed(id("s_a"), Some("bo")), later_handle);
   drop(earlier);
   assert_eq!(registry.len(), 1);
   assert_eq!(registry.group_members("g"), [id("s_a")]);
+  assert_eq!(registry.user_sessions("ana"), [id("s_a")]);
+  assert!(registry.user_sessions("bo").is_empty());
   check_group_index(&registry);
   drop(later);
+  assert_eq!(registry.user_count(), 0);
   assert_eq!(registry.group_count(), 0);
 }
 
@@ -83,8 +93,8 @@ fn keeps_a_later_registration_under_the_same_id() {
 fn keeps_a_later_registration_of_the_same_handle() {
   let registry = Registry::new();
   let (handle, _commands) = handle();
-  let earlier = registry.register(id("s_a"), handle.clone());
-  let _later = registry.register(id("s_a"), handle);
+  let earlier = registry.register(welcomed(id("s_a"), None), handle.clone());
+  let _later = registry.register(welcomed(id("s_a"), None), handle);
   drop(earlier);
   assert_eq!(registry.len(), 1);
 }
@@ -93,7 +103,7 @@ fn keeps_a_later_registration_of_the_same_handle() {
 async fn gives_the_command_back_once_the_session_has_ended() {
   let registry = Registry::new();
   let (handle, commands) = handle();
-  let _registration = registry.register(id("s_a"), handle);
+  let _registration = registry.register(welcomed(id("s_a"), None), handle);
   let kept = registry.get(&id("s_a")).unwrap();
   drop(commands);
   assert_eq!(kept.send(CLOSE).await.unwrap_err().0, CLOSE);
@@ -102,7 +112,7 @@ async fn gives_the_command_back_once_the_session_has_ended() {
 #[test]
 fn removes_an_entry_even_after_a_panic_poisoned_the_lock() {
   let registry = Registry::new();
-  let registration = registry.register(id("s_a"), handle().0);
+  let registration = registry.register(welcomed(id("s_a"), None), handle().0);
   let poisoner = registry.clone();
   let _ = std::thread::spawn(move || {
     let _guard = poisoner.inner.lock().unwrap();
@@ -206,7 +216,7 @@ fn check_group_index(registry: &Registry) {
 fn adding_twice_and_removing_once_drops_the_group() {
   let registry = Registry::new();
   let session = id("s_a");
-  let _registration = registry.register(session.clone(), handle().0);
+  let _registration = registry.register(welcomed(session.clone(), None), handle().0);
   let lobby = group("lobby");
   assert_eq!(registry.add_to_group(&session, &lobby), Ok(true));
   assert_eq!(registry.add_to_group(&session, &lobby), Ok(true));
@@ -223,8 +233,8 @@ fn ending_a_session_removes_only_its_memberships() {
   let registry = Registry::new();
   let first = id("s_a");
   let second = id("s_b");
-  let registration = registry.register(first.clone(), handle().0);
-  let _other = registry.register(second.clone(), handle().0);
+  let registration = registry.register(welcomed(first.clone(), None), handle().0);
+  let _other = registry.register(welcomed(second.clone(), None), handle().0);
   for name in ["lobby", "Lobby", "shared"] {
     assert_eq!(registry.add_to_group(&first, &group(name)), Ok(true));
     assert_eq!(registry.group_members(name), std::slice::from_ref(&first));
@@ -245,7 +255,7 @@ fn ending_a_session_removes_only_its_memberships() {
 fn the_default_cap_accepts_256_distinct_groups() {
   let registry = Registry::new();
   let session = id("s_a");
-  let _registration = registry.register(session.clone(), handle().0);
+  let _registration = registry.register(welcomed(session.clone(), None), handle().0);
   for number in 0..256 {
     assert_eq!(registry.add_to_group(&session, &group(&number.to_string())), Ok(true));
   }
@@ -265,7 +275,7 @@ fn refuses_new_memberships_at_the_cap_without_changing_either_index() {
     assert_eq!(registry.add_to_group(&session, &group("g")), Ok(false));
     assert!(!registry.remove_from_group(&session, "g"));
     assert_eq!(registry.group_count(), 0);
-    let _registration = registry.register(session.clone(), handle().0);
+    let _registration = registry.register(welcomed(session.clone(), None), handle().0);
     for number in 0..limit {
       assert_eq!(registry.add_to_group(&session, &group(&number.to_string())), Ok(true));
     }
@@ -283,7 +293,7 @@ fn refuses_new_memberships_at_the_cap_without_changing_either_index() {
 fn group_changes_are_visible_to_the_next_reader() {
   let registry = Registry::new();
   let session = id("s_a");
-  let _registration = registry.register(session.clone(), handle().0);
+  let _registration = registry.register(welcomed(session.clone(), None), handle().0);
   let read = || std::thread::scope(|scope| scope.spawn(|| registry.group_members("g")).join().unwrap());
   assert_eq!(registry.add_to_group(&session, &group("g")), Ok(true));
   assert_eq!(read(), std::slice::from_ref(&session));
@@ -295,7 +305,11 @@ fn group_changes_are_visible_to_the_next_reader() {
 fn concurrent_joins_and_session_ends_leave_no_memberships() {
   let registry = Registry::new();
   let sessions: Vec<_> = (0..1000).map(|n| id(&format!("s_{n}"))).collect();
-  let registrations: Vec<_> = sessions.iter().map(|id| registry.register(id.clone(), handle().0)).collect();
+  let registrations: Vec<_> = sessions
+    .iter()
+    .map(|id| registry.register(welcomed(id.clone(), Some("ana")), handle().0))
+    .collect();
+  assert_eq!(registry.user_sessions("ana").len(), sessions.len());
   let start = std::sync::Barrier::new(2);
   std::thread::scope(|scope| {
     scope.spawn(|| {
@@ -313,4 +327,41 @@ fn concurrent_joins_and_session_ends_leave_no_memberships() {
   assert!(registry.is_empty());
   assert_eq!(registry.group_count(), 0);
   check_group_index(&registry);
+  assert_eq!(registry.user_count(), 0);
+}
+
+#[test]
+fn indexes_each_session_under_its_user_and_removes_the_last_key() {
+  let registry = Registry::new();
+  let register = |name, user| registry.register(welcomed(id(name), user), handle().0);
+  let first = register("a", Some("ana"));
+  let second = register("b", Some("ana"));
+  let _bo = register("c", Some("bo"));
+  let _anonymous = register("d", None);
+  let expected = std::collections::HashSet::from([id("a"), id("b")]);
+  assert_eq!(
+    registry
+      .user_sessions("ana")
+      .into_iter()
+      .collect::<std::collections::HashSet<_>>(),
+    expected
+  );
+  assert_eq!(registry.user_sessions("bo"), [id("c")]);
+  assert_eq!(registry.user_count(), 2);
+  assert!(registry.user_sessions("").is_empty());
+  drop(first);
+  assert_eq!(registry.user_sessions("ana"), [id("b")]);
+  drop(second);
+  assert!(registry.user_sessions("ana").is_empty());
+  assert_eq!(registry.user_count(), 1);
+}
+
+#[test]
+fn indexes_case_distinct_users_separately() {
+  let registry = Registry::new();
+  let _lower = registry.register(welcomed(id("a"), Some("ana")), handle().0);
+  let _upper = registry.register(welcomed(id("b"), Some("Ana")), handle().0);
+  assert_eq!(registry.user_sessions("ana"), [id("a")]);
+  assert_eq!(registry.user_sessions("Ana"), [id("b")]);
+  assert_eq!(registry.user_count(), 2);
 }

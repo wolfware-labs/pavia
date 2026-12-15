@@ -36,7 +36,7 @@ use crate::methods::{
   MethodRegistry, Pull, Undeclared, Yielded, Yields, encode,
 };
 use crate::session_id;
-use crate::sessions::{self, Handle, Inbox, Queued, Registered, Registration, Registry};
+use crate::sessions::{self, Handle, Inbox, Queued, Registered, Registration, Registry, Welcomed};
 use crate::websocket::{CLOSE_FLUSH, Received, Transport, TransportError};
 
 mod lane;
@@ -281,13 +281,13 @@ fn authenticated(principal: &Principal, id: io::Result<SessionId>) -> Input {
 struct Membership<'a> {
   registry: &'a Registry,
   handle: Handle,
-  welcoming: Option<SessionId>,
+  welcoming: Option<Welcomed>,
   registration: Option<Registration>,
 }
 
 impl Membership<'_> {
-  fn join(&mut self, id: SessionId) {
-    self.registration = Some(self.registry.register(id, self.handle.clone()));
+  fn join(&mut self, welcomed: Welcomed) {
+    self.registration = Some(self.registry.register(welcomed, self.handle.clone()));
   }
 }
 
@@ -915,21 +915,21 @@ async fn carry_out<Z: Authorizer + 'static>(
       Output::Transmit(message) => {
         let welcoming = membership.welcoming.take();
         if transport.send(message).await.is_ok() {
-          if let Some(id) = welcoming {
-            membership.join(id);
+          if let Some(welcomed) = welcoming {
+            membership.join(welcomed);
           }
         } else {
           session.handle_input(Input::TransportLost, Instant::now().into_std());
         }
       }
       Output::Authenticate { auth } => step = Step::Authenticate(auth),
-      Output::Established { session: id, .. } => {
+      Output::Established { session: id, user } => {
         calls.codec = session.negotiated().expect("an established session has a codec").codec;
         calls.registered = Some(Arc::new(Registered {
           registry: membership.registry.clone(),
           id: id.clone(),
         }));
-        membership.welcoming = Some(id);
+        membership.welcoming = Some(Welcomed { id, user });
       }
       Output::Notify { notify } => {
         let context = calls.context();

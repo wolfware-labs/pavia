@@ -310,8 +310,17 @@ pub struct Registry {
   inner: Arc<Mutex<Inner>>,
 }
 
-/// Both directions of the membership index change under the registry lock. Each group's nonempty set
-/// contains a session exactly when its entry contains that group. Updates call no application code
+/// Registration data from the WELCOME that the driver is about to write.
+pub(crate) struct Welcomed {
+  /// The established session's ID.
+  pub(crate) id: SessionId,
+  /// The user named in WELCOME, if any.
+  pub(crate) user: Option<UserId>,
+}
+
+/// Both directions of each membership index change under the registry lock. Each group's nonempty
+/// set contains a session exactly when its entry contains that group. Each user's nonempty set
+/// contains a session exactly when its entry names that user. Updates call no application code
 /// between index writes, so recovering the lock after a panic preserves this invariant.
 #[derive(Debug)]
 struct Inner {
@@ -323,6 +332,8 @@ struct Inner {
   contract_mismatches: u64,
   /// The live sessions in each group.
   groups: Members<GroupName>,
+  /// The live sessions of each authenticated user.
+  users: Members<UserId>,
   /// The maximum number of distinct groups one session can join.
   max_groups: usize,
 }
@@ -334,18 +345,22 @@ impl Default for Inner {
       registrations: 0,
       contract_mismatches: 0,
       groups: Members::default(),
+      users: Members::default(),
       max_groups: DEFAULT_MAX_GROUPS,
     }
   }
 }
 
 impl Inner {
-  /// Removes the registration still current for this ID and all of its group memberships.
+  /// Removes the registration still current for this ID and all of its group and user memberships.
   fn remove(&mut self, id: &SessionId, registration: u64) {
     if let Some(entry) = self.sessions.get(id)
       && entry.registration == registration
       && let Some(removed) = self.sessions.remove(id)
     {
+      if let Some(user) = removed.user {
+        self.users.remove(user, id);
+      }
       for name in removed.groups {
         self.groups.remove(name, id);
       }
@@ -361,6 +376,8 @@ struct Entry {
   registration: u64,
   /// The groups to leave when this session ends.
   groups: HashSet<GroupName>,
+  /// The user whose index entry to clear when this session ends.
+  user: Option<UserId>,
 }
 
 impl Registry {
@@ -424,6 +441,23 @@ impl Registry {
       .unwrap_or_default()
   }
 
+  /// The user's current sessions, in no particular order. An unknown user has no sessions.
+  #[must_use]
+  pub fn user_sessions(&self, user: &str) -> Vec<SessionId> {
+    self
+      .lock()
+      .users
+      .get(user)
+      .map(|sessions| sessions.iter().cloned().collect())
+      .unwrap_or_default()
+  }
+
+  /// Counts users with at least one session.
+  #[cfg(test)]
+  pub(crate) fn user_count(&self) -> usize {
+    self.lock().users.len()
+  }
+
   /// Counts the groups that currently have at least one session.
   #[cfg(test)]
   pub(crate) fn group_count(&self) -> usize {
@@ -475,7 +509,7 @@ impl Registry {
   }
 
   /// Registers the session `id`, reachable through `handle`, until the returned guard is dropped.
-  pub(crate) fn register(&self, id: SessionId, handle: Handle) -> Registration {
+  pub(crate) fn register(&self, Welcomed { id, user }: Welcomed, handle: Handle) -> Registration {
     let mut inner = self.lock();
     inner.registrations += 1;
     let registration = inner.registrations;
@@ -490,7 +524,11 @@ impl Registry {
           handle,
           registration,
           groups: HashSet::new(),
+          user: user.clone(),
         });
+        if let Some(user) = user {
+          inner.users.insert(user, id.clone());
+        }
       }
     }
     Registration {
