@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { VERSION, commandLine, usageError } from "./cli.mjs";
-import { workspaceMembers } from "./crates.mjs";
+import { publishOrder, workspaceMembers } from "./crates.mjs";
 
 export const CRATES_INDEX = "https://index.crates.io";
 export const NPM_REGISTRY = "https://registry.npmjs.org";
@@ -89,16 +89,8 @@ export async function missingCrates({ names, version, fetch = globalThis.fetch, 
 }
 
 export async function npmMissing({ version, fetch = globalThis.fetch, registry = NPM_REGISTRY, name = NPM_PACKAGE }) {
-  const url = `${registry}/${name.replace("/", "%2f")}`;
-  const body = await read(fetch, url, { accept: "application/vnd.npm.install-v1+json" });
-  if (body === null) {
-    return true;
-  }
-  const { versions } = parseJson(body, url, "the package");
-  if (typeof versions !== "object" || versions === null) {
-    throw new RegistryError(`${url} lists no versions object`);
-  }
-  return !Object.hasOwn(versions, version);
+  const url = `${registry}/${name.replace("/", "%2f")}/${encodeURIComponent(version)}`;
+  return (await read(fetch, url)) === null;
 }
 
 async function githubMissing({ env, version, fetch = globalThis.fetch }) {
@@ -162,7 +154,8 @@ if (import.meta.main) {
   try {
     let missing = [];
     if (kind === "crates") {
-      missing = await missingCrates({ names: publishableCrates(process.cwd()), version, index });
+      const names = publishOrder(workspaceMembers(process.cwd()));
+      missing = await missingCrates({ names, version, index });
     } else if (kind === "npm") {
       if (await npmMissing({ version, registry })) missing.push(NPM_PACKAGE);
     } else if (await githubMissing({ env: process.env, version })) {

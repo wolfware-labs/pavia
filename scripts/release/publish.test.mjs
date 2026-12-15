@@ -1,0 +1,100 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+import { publishCrates, publishNpm } from "./publish.mjs";
+
+const version = "0.1.0";
+const tarball = "/tmp/pavia-client.tgz";
+const absent = () => new Response(null, { status: 404 });
+const present = () => Response.json({ vers: version });
+const rateLimit = "got 429 Too Many Requests: Please try again after Mon, 14 Dec 2026 23:34:22 GMT";
+const duplicate = "npm error code E403\nnpm error 403 You cannot publish over the previously published versions: 0.1.0.";
+
+function failure(stderr) {
+  return Object.assign(new Error("publish failed"), { status: 1, stderr });
+}
+
+describe("publishCrates", () => {
+  it("waits through the registry deadline and retries only the missing crate", async () => {
+    const names = ["a", "b", "c"];
+    let time = Date.parse("Mon, 14 Dec 2026 23:34:01 GMT");
+    const waits = [];
+    const args = [];
+    await publishCrates({ names, version, now: () => time, sleep: (ms) => { waits.push(ms); time += ms; },
+      fetch: (url) => url.endsWith("/a") ? present() : absent(),
+      run: (tool, argv) => {
+        args.push([tool, ...argv]);
+        if (args.length === 1) throw failure(rateLimit);
+      },
+    });
+    assert.deepEqual(waits, [26_000]);
+    assert.deepEqual(args, ["b", "b", "c"].map((name) =>
+      ["cargo", "publish", "--no-verify", "--locked", "--allow-dirty", "-p", name]));
+  });
+
+  it("skips a version that appears during the wait", async () => {
+    let visible = false;
+    let attempts = 0;
+    await publishCrates({ names: ["a"], version, now: () => Date.parse("Mon, 14 Dec 2026 23:34:22 GMT"),
+      fetch: () => visible ? present() : absent(), sleep: () => { visible = true; },
+      run: () => { attempts++; throw failure(rateLimit); },
+    });
+    assert.equal(attempts, 1);
+  });
+
+  it("bounds the combined wait across crates and names the crate that exhausted it", async () => {
+    let time = Date.parse("Mon, 14 Dec 2026 23:30:22 GMT");
+    const attempts = [];
+    const waits = [];
+    await assert.rejects(publishCrates({ names: ["a", "b"], version, fetch: absent, now: () => time,
+      sleep: (ms) => { waits.push(ms); time += ms; },
+      run: (_, args) => {
+        const name = args.at(-1);
+        attempts.push(name);
+        if (attempts.length === 1) throw failure(rateLimit);
+        if (name === "b") throw failure(rateLimit.replace("23:34:22", "23:40:23"));
+      },
+    }), /b.*wait.*limit/i);
+    assert.deepEqual(attempts, ["a", "a", "b"]);
+    assert.deepEqual(waits, [245_000]);
+  });
+
+  for (const message of [rateLimit.replace("429", "403"), "429 Too Many Requests: try again after nonsense"]) {
+    it(`surfaces ${message} without retrying`, async () => {
+      const error = failure(message);
+      await assert.rejects(publishCrates({ names: ["a"], version, fetch: absent,
+        run: () => { throw error; }, sleep: () => assert.fail("unexpected wait"),
+      }), (caught) => caught === error);
+    });
+  }
+});
+
+describe("publishNpm", () => {
+  it("preserves provenance, access, tag and lifecycle options", async () => {
+    const calls = [];
+    await publishNpm({ version, tarball, run: (...args) => calls.push(args), fetch: () => assert.fail() });
+    assert.deepEqual(calls, [["npm", ["publish", tarball, "--tag", "latest", "--access", "public", "--provenance", "--ignore-scripts"]]]);
+  });
+
+  it("accepts the overwrite E403 after the version document becomes visible", async () => {
+    const urls = [];
+    await publishNpm({ version, tarball, run: () => { throw failure(duplicate); },
+      fetch: (url) => { urls.push(url); return Response.json({ version }); },
+    });
+    assert.deepEqual(urls, ["https://registry.npmjs.org/@pavia%2fclient/0.1.0"]);
+  });
+
+  it("preserves the overwrite error if the version is missing", async () => {
+    const error = failure(duplicate);
+    await assert.rejects(publishNpm({ version, tarball, run: () => { throw error; }, fetch: absent }),
+      (caught) => caught === error);
+  });
+
+  for (const message of ["npm error code E403\nnpm error access denied", duplicate.replace("E403", "E401")]) {
+    it("surfaces other publish errors without consulting the registry", async () => {
+      const error = failure(message);
+      await assert.rejects(publishNpm({ version, tarball, run: () => { throw error; }, fetch: () => assert.fail() }),
+        (caught) => caught === error);
+    });
+  }
+});

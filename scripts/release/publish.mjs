@@ -1,0 +1,78 @@
+import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { setTimeout } from "node:timers/promises";
+
+import { VERSION, commandLine, usageError } from "./cli.mjs";
+import { missingCrates, npmMissing, registriesFrom } from "./missing.mjs";
+
+const MAX_WAIT_MS = 10 * 60_000;
+const GRACE_MS = 5_000;
+
+function runPublish(tool, args) {
+  const result = spawnSync(tool, args, { encoding: "utf8", stdio: ["ignore", "inherit", "pipe"] });
+  if (result.stderr) process.stderr.write(result.stderr);
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    const error = new Error(`${tool} publish failed (${result.signal ?? result.status})`);
+    error.stderr = result.stderr;
+    error.status = result.status;
+    throw error;
+  }
+}
+
+function retryTime(stderr) {
+  if (!/\b(?:got\s+429|429\s+Too Many Requests)\b/i.test(stderr)) return null;
+  const date = /\btry again after (\w{3}, \d{2} \w{3} \d{4} \d{2}:\d{2}:\d{2} GMT)\b/i.exec(stderr)?.[1];
+  if (!date) return null;
+  const time = Date.parse(date);
+  return new Date(time).toUTCString() === date ? time : null;
+}
+
+export async function publishCrates({ names, version, index, fetch, run = runPublish, now = Date.now, sleep = setTimeout }) {
+  let remaining = MAX_WAIT_MS;
+  for (const name of names) {
+    while ((await missingCrates({ names: [name], version, index, fetch })).length) {
+      try {
+        run("cargo", ["publish", "--no-verify", "--locked", "--allow-dirty", "-p", name]);
+        break;
+      } catch (error) {
+        const retryAt = error.status > 0 ? retryTime(error.stderr) : null;
+        if (retryAt === null) throw error;
+        const delay = Math.max(0, retryAt - now()) + GRACE_MS;
+        if (delay > remaining) throw new Error(`${name}: crates.io retry exceeds the 10-minute total wait limit`, { cause: error });
+        remaining -= delay;
+        console.log(`${name}: waiting ${delay / 1000}s before retrying crates.io`);
+        await sleep(delay);
+      }
+    }
+  }
+}
+
+export async function publishNpm({ version, tarball, registry, fetch, run = runPublish }) {
+  try {
+    run("npm", ["publish", tarball, "--tag", "latest", "--access", "public", "--provenance", "--ignore-scripts"]);
+  } catch (error) {
+    if (!(error.status > 0) || !/\bcode E403\b/.test(error.stderr) ||
+        !/cannot publish over the previously published versions/i.test(error.stderr)) throw error;
+    if (await npmMissing({ version, registry, fetch })) throw error;
+    console.log(`npm already has version ${version}`);
+  }
+}
+
+if (import.meta.main) {
+  const usage = "publish.mjs <crates|npm> <version> <missing-crates-file|tarball>";
+  const { positionals: [kind, version, file] } = commandLine(usage, {}, 3);
+  if (!["crates", "npm"].includes(kind) || !VERSION.test(version)) usageError(usage, "invalid package kind or version");
+  const { index, registry } = registriesFrom(process.env);
+  try {
+    if (kind === "crates") {
+      const names = readFileSync(file, "utf8").split("\n").filter(Boolean);
+      await publishCrates({ names, version, index });
+    } else {
+      await publishNpm({ version, tarball: file, registry });
+    }
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+  }
+}

@@ -133,9 +133,10 @@ export function sandbox() {
           [...published].map((vers) => JSON.stringify({ name: "pavia-proto", vers, yanked: false })).join("\n") + "\n",
         );
       }
-      if (request.url === "/@pavia%2fclient") {
-        const versions = Object.fromEntries([...published].map((vers) => [vers, {}]));
-        return send(200, JSON.stringify({ name: "@pavia/client", versions }));
+      const versionPath = "/@pavia%2fclient/";
+      if (request.url.startsWith(versionPath)) {
+        const version = request.url.slice(versionPath.length);
+        if (published.has(version)) return send(200, JSON.stringify({ name: "@pavia/client", version }));
       }
       return send(404);
     });

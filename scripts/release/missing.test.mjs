@@ -122,29 +122,19 @@ describe("missingCrates", () => {
 
 describe("npmMissing", () => {
   const registry = "https://registry.example";
-  const url = `${registry}/@pavia%2fclient`;
+  const url = `${registry}/@pavia%2fclient/0.1.0`;
 
-  it("is false when the package lists the version, and true when it does not", async () => {
-    const body = JSON.stringify({ name: NPM_PACKAGE, versions: { "0.1.0": {}, "0.2.0": {} } });
-    const { fetch, calls } = answering({ [url]: new Response(body) });
+  it("finds the version while the package document still returns 404", async () => {
+    const { fetch, calls } = answering({ [url]: Response.json({ name: NPM_PACKAGE, version: "0.1.0" }) });
     assert.equal(await npmMissing({ version: "0.1.0", fetch, registry }), false);
-    assert.equal(await npmMissing({ version: "0.3.0", fetch, registry }), true);
-    assert.deepEqual(
-      calls.map((call) => call.url),
-      [url, url],
-    );
+    assert.deepEqual(calls.map((call) => call.url), [url]);
     assert.ok(calls[0].options.signal instanceof AbortSignal);
   });
 
-  it("escapes the slash of the scoped name", async () => {
-    const { fetch, calls } = answering({});
-    await npmMissing({ version: "0.1.0", fetch, registry });
-    assert.equal(calls[0].url, "https://registry.example/@pavia%2fclient");
-  });
-
-  it("reads a 404 as missing", async () => {
-    const { fetch } = answering({});
+  it("reads a missing version as 404 even when the package exists", async () => {
+    const { fetch, calls } = answering({ [`${registry}/@pavia%2fclient`]: Response.json({ versions: {} }) });
     assert.equal(await npmMissing({ version: "0.1.0", fetch, registry }), true);
+    assert.deepEqual(calls.map((call) => call.url), [url]);
   });
 
   for (const status of [429, 500, 401]) {
@@ -154,16 +144,10 @@ describe("npmMissing", () => {
     });
   }
 
-  it("throws on a network error, a body that is not JSON, and a body with no versions", async () => {
-    const answers = [
-      new Error("reset"),
-      new Response("not json"),
-      new Response(JSON.stringify({ name: NPM_PACKAGE })),
-    ];
-    for (const answer of answers) {
-      const { fetch } = answering({ [url]: answer });
-      await assert.rejects(npmMissing({ version: "0.1.0", fetch, registry }));
-    }
+  it("throws on a network error", async () => {
+    const cause = new Error("reset");
+    const { fetch } = answering({ [url]: cause });
+    await assert.rejects(npmMissing({ version: "0.1.0", fetch, registry }), (error) => error.cause === cause);
   });
 });
 
@@ -235,6 +219,18 @@ describe("missing.mjs", () => {
     assert.equal(await cli(repo, fake, "crates", "0.1.0"), "pavia-proto\n");
     fake.publish("0.1.0");
     assert.equal(await cli(repo, fake, "crates", "0.1.0"), "");
+  });
+
+  it("lists missing crates after their workspace dependencies", async () => {
+    const repo = box.repository(env);
+    repo.write("crates/client/Cargo.toml", [
+      "[package]", 'name = "client"', 'version = "0.0.0"', 'edition = "2024"',
+      "[build-dependencies]", 'wire = { package = "pavia-proto", path = "../pavia-proto", version = "0.0.0" }',
+    ].join("\n")).write("crates/client/src/lib.rs", "");
+    const fake = await box.registry();
+    assert.equal(await cli(repo, fake, "crates", "0.1.0"), "pavia-proto\nclient\n");
+    fake.publish("0.1.0");
+    assert.equal(await cli(repo, fake, "crates", "0.1.0"), "client\n");
   });
 
   it("prints the npm package when the registry lacks the version", async () => {
