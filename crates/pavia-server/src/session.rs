@@ -30,13 +30,14 @@ use tokio::task::{self, AbortHandle, JoinError, JoinSet};
 use tokio::time::{Instant, sleep_until};
 
 use crate::auth::{AuthFailure, Authenticator, Authorizer, Principal};
+use crate::delivery::Delivery;
 use crate::manifest::manifest_shape;
 use crate::methods::{
   Accepts, ClientMethods, Delivered, Finished, Handler, HandlerContext, HandlerError, Kind, MethodEntry, MethodName,
   MethodRegistry, Pull, Undeclared, Yielded, Yields, encode,
 };
 use crate::session_id;
-use crate::sessions::{self, Handle, Inbox, Queued, Registered, Registration, Registry, Welcomed};
+use crate::sessions::{self, Handle, Inbox, Queued, Registration, Registry, Welcomed};
 use crate::websocket::{CLOSE_FLUSH, Received, Transport, TransportError};
 
 mod lane;
@@ -178,7 +179,12 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
     running: JoinSet::new(),
     streams: HashMap::new(),
     tasks: HashMap::new(),
-    registered: None,
+    delivery: Arc::new(Delivery {
+      registry: registry.clone(),
+      client: Arc::clone(methods.client_declarations()),
+      codecs: transport.session().codecs().to_vec(),
+    }),
+    id: None,
     lane: Lane::default(),
     outgoing: Outgoing::default(),
     handle,
@@ -232,7 +238,7 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
         Some(calls.answered(joined, &mut session))
       }
       Some(joined) = calls.lane.join() => {
-        calls.lane.finished(registered_id(calls.registered.as_deref()), joined);
+        calls.lane.finished(calls.id.as_deref().map(SessionId::as_str), joined);
         continue;
       }
     };
@@ -320,7 +326,10 @@ struct Calls<'a, Z> {
   running: JoinSet<Result<Finished, Failed>>,
   streams: HashMap<task::Id, RunningCall>,
   tasks: HashMap<u64, AbortHandle>,
-  registered: Option<Arc<Registered>>,
+  /// The endpoint's delivery state shared with every handler.
+  delivery: Arc<Delivery>,
+  /// The session identity shared with every handler context after establishment.
+  id: Option<Arc<SessionId>>,
   lane: Lane,
   outgoing: Outgoing,
   handle: Handle,
@@ -494,13 +503,9 @@ fn refused_notification(client: &ClientMethods, method: &str, data: &[u8], codec
     .map(|undeclared| undeclared.to_string())
 }
 
-fn registered_id(registered: Option<&Registered>) -> Option<&str> {
-  registered.map(|registered| registered.id.as_str())
-}
-
 impl<Z> Calls<'_, Z> {
   fn session_id(&self) -> Option<&str> {
-    registered_id(self.registered.as_deref())
+    self.id.as_deref().map(SessionId::as_str)
   }
 }
 
@@ -517,7 +522,8 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
       running,
       streams,
       tasks,
-      registered: _,
+      delivery: _,
+      id: _,
       lane,
       outgoing,
       handle: _,
@@ -560,12 +566,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
   }
 
   fn context(&self) -> HandlerContext {
-    HandlerContext::new(
-      self.handle.clone(),
-      self.codec,
-      Arc::clone(self.methods.client_declarations()),
-      self.registered.clone(),
-    )
+    HandlerContext::new(self.handle.clone(), self.codec, Arc::clone(&self.delivery), self.id.clone())
   }
 
   /// The sink of the call on `stream` that `handler` serves: one that reaches the session for a
@@ -944,10 +945,7 @@ async fn carry_out<Z: Authorizer + 'static>(
       Output::Authenticate { auth } => step = Step::Authenticate(auth),
       Output::Established { session: id, user } => {
         calls.codec = session.negotiated().expect("an established session has a codec").codec;
-        calls.registered = Some(Arc::new(Registered {
-          registry: membership.registry.clone(),
-          id: id.clone(),
-        }));
+        calls.id = Some(Arc::new(id.clone()));
         membership.welcoming = Some(Welcomed { id, user, codec: calls.codec });
       }
       Output::Notify { notify } => {

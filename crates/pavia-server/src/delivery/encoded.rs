@@ -1,0 +1,35 @@
+//! Admission of a value for local or forwarded delivery (§12.3).
+
+use bytes::Bytes;
+use pavia_proto::data::{self, Codec, EncodeError, Value};
+
+use crate::methods::encode;
+
+/// A shared data section for each codec used by the recipients.
+#[derive(Debug)]
+pub(crate) struct Encoded {
+  /// Encodings in the order requested.
+  by_codec: Vec<(Codec, Bytes)>,
+}
+
+impl Encoded {
+  /// The data section for a recipient using `codec`, when requested.
+  pub(crate) fn get(&self, codec: Codec) -> Option<&Bytes> {
+    self.by_codec.iter().find(|(key, _)| *key == codec).map(|(_, bytes)| bytes)
+  }
+}
+
+/// Checks `value` in all offered codecs at its framing depth, then encodes the distinct codecs needed.
+pub(crate) fn admit(value: &Value, offered: &[Codec], needed: &[Codec], parent: usize) -> Result<Encoded, EncodeError> {
+  for &codec in offered {
+    data::check(value, codec, parent)?;
+  }
+  let by_codec = needed
+    .iter()
+    .map(|&codec| Ok((codec, encode(value, codec)?)))
+    .collect::<Result<_, EncodeError>>()?;
+  Ok(Encoded { by_codec })
+}
+
+#[cfg(test)]
+mod tests;

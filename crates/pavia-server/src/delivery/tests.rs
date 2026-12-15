@@ -17,12 +17,27 @@ async fn enqueue_polls_healthy_recipients_with_the_full_queue_first_or_last() {
     }
     let (left, mut left_inbox) = Handle::channel();
     let (right, mut right_inbox) = Handle::channel();
-    let handles = if full_first { [full, left, right] } else { [left, right, full] };
-    let recipients = handles.map(|handle| Recipient { handle, codec: Codec::Cbor }).into();
+    let handles = if full_first {
+      [full, left, right]
+    } else {
+      [left, right, full]
+    };
+    let recipients = handles
+      .map(|handle| Recipient {
+        handle,
+        codec: Codec::Cbor,
+      })
+      .into();
     let mut send = std::pin::pin!(enqueue(recipients, &method, &data));
     assert!(send.as_mut().now_or_never().is_none());
     for inbox in [&mut left_inbox, &mut right_inbox] {
-      assert_eq!(inbox.commands.try_recv().unwrap(), Queued::CheckedNotify { method: method.as_str().to_owned(), data: Bytes::from_static(&[0x81, 0xf6]) });
+      assert_eq!(
+        inbox.commands.try_recv().unwrap(),
+        Queued::CheckedNotify {
+          method: method.as_str().to_owned(),
+          data: Bytes::from_static(&[0x81, 0xf6])
+        }
+      );
     }
     drop(full_inbox);
     assert!(send.now_or_never().is_some());

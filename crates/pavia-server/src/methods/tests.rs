@@ -235,7 +235,12 @@ fn context(codec: Codec) -> (HandlerContext, mpsc::Receiver<Queued>) {
     .unwrap();
   let (handle, inbox) = Handle::channel();
   let client = Arc::clone(methods.client_declarations());
-  (HandlerContext::new(handle, codec, client, None), inbox.commands)
+  let delivery = Arc::new(crate::delivery::Delivery {
+    registry: crate::sessions::Registry::new(),
+    client,
+    codecs: vec![codec],
+  });
+  (HandlerContext::new(handle, codec, delivery, None), inbox.commands)
 }
 
 fn progress() -> MethodName {
@@ -822,16 +827,29 @@ async fn refuses_an_item_that_does_not_encode_once_the_session_is_gone() {
 fn notify_declared_logs_each_refusal_and_accepts_a_matching_notification() {
   let mut methods = MethodRegistry::<()>::new();
   methods.register_client_method("ui/ask", MethodEntry::call(())).unwrap();
-  methods.register_client_method("ui/show", MethodEntry::notify(()).param::<String>("text")).unwrap();
-  for (name, count, accepted) in [("ui/missing", 0, false), ("ui/ask", 0, false), ("ui/show", 0, false), ("ui/show", 1, true)] {
+  methods
+    .register_client_method("ui/show", MethodEntry::notify(()).param::<String>("text"))
+    .unwrap();
+  for (name, count, accepted) in [
+    ("ui/missing", 0, false),
+    ("ui/ask", 0, false),
+    ("ui/show", 0, false),
+    ("ui/show", 1, true),
+  ] {
     let (log, _guard) = crate::test_support::capture_log();
     let method = MethodName::parse(name).unwrap();
-    assert_eq!(super::notify_declared(methods.client_declarations(), &method, count, None), accepted);
+    assert_eq!(
+      super::notify_declared(methods.client_declarations(), &method, count, None),
+      accepted
+    );
     let text = log.text();
-    assert_eq!(text.lines().filter(|line| line.contains("notification to the client refused") && line.contains(name)).count(), usize::from(!accepted), "{text}");
+    assert_eq!(
+      text
+        .lines()
+        .filter(|line| line.contains("notification to the client refused") && line.contains(name))
+        .count(),
+      usize::from(!accepted),
+      "{text}"
+    );
   }
-}
-
-mod encoded_tests {
-  include!("../delivery/encoded/tests.rs");
 }

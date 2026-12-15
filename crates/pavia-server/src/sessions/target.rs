@@ -29,6 +29,11 @@ pub(super) enum Route {
 }
 
 impl Target {
+  /// Whether admission uses only the selected session's negotiated codec.
+  pub(crate) fn is_single_session(&self) -> bool {
+    matches!(self.route, Route::Session(_))
+  }
+
   /// Selects every live session.
   #[must_use]
   pub fn all() -> Self {

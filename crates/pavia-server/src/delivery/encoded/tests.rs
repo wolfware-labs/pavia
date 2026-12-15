@@ -7,7 +7,10 @@ use crate::methods::encode;
 fn admit_checks_offered_codecs_even_when_only_cbor_is_needed() {
   let value = Value::Array(vec![Value::Bytes(vec![1])]);
   for needed in [&[Codec::Cbor][..], &[]] {
-    assert_eq!(admit(&value, &[Codec::Cbor, Codec::Json], needed, 0).unwrap_err(), EncodeError::NotJson);
+    assert_eq!(
+      admit(&value, &[Codec::Cbor, Codec::Json], needed, 0).unwrap_err(),
+      EncodeError::NotJson
+    );
   }
 }
 

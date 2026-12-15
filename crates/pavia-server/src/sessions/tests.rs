@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::FutureExt;
@@ -7,7 +8,9 @@ use pavia_proto::session::Command;
 use pavia_proto::session_id::SessionId;
 use tokio::sync::mpsc;
 
-use super::{CallOptions, GroupName, Handle, QUEUE, Queued, Registered, Registry, Target, TooManyGroups, UserId, Welcomed};
+use super::{CallOptions, GroupName, Handle, QUEUE, Queued, Registry, Target, TooManyGroups, UserId, Welcomed};
+use crate::delivery::Delivery;
+use crate::methods::HandlerContext;
 use crate::test_support::{EXPECT_WITHIN, confirm};
 
 fn id(text: &str) -> SessionId {
@@ -58,16 +61,18 @@ fn shares_the_sessions_between_clones() {
 }
 
 #[test]
-fn registered_debug_shows_only_the_calling_session() {
+fn handler_context_debug_shows_only_the_calling_session() {
   let registry = Registry::new();
   let _first = registry.register(welcomed(id("s_a"), None, Codec::Cbor), handle().0);
   let _second = registry.register(welcomed(id("s_b"), None, Codec::Cbor), handle().0);
   assert!(registry.add_to_group(&id("s_b"), &group("secret")).unwrap());
-  let registered = Registered {
-    registry: registry.clone(),
-    id: id("s_a"),
-  };
-  let text = format!("{registered:?}");
+  let delivery = Arc::new(Delivery {
+    registry,
+    client: Arc::default(),
+    codecs: vec![Codec::Cbor],
+  });
+  let context = HandlerContext::new(handle().0, Codec::Cbor, delivery, Some(Arc::new(id("s_a"))));
+  let text = format!("{context:?}");
   assert!(text.contains("s_a"), "{text}");
   assert!(!text.contains("s_b"), "{text}");
   assert!(!text.contains("secret"), "{text}");

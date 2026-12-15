@@ -30,7 +30,6 @@
 
 use std::collections::hash_map::Entry as MapEntry;
 use std::collections::{HashMap, HashSet};
-use std::fmt;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -590,23 +589,6 @@ impl Registry {
 
   fn lock(&self) -> MutexGuard<'_, Inner> {
     self.inner.lock().unwrap_or_else(PoisonError::into_inner)
-  }
-}
-
-/// The registry and ID that let a handler act on its own session.
-pub(crate) struct Registered {
-  /// The registry that owns the session.
-  pub(crate) registry: Registry,
-  /// The session that invoked the handler.
-  pub(crate) id: SessionId,
-}
-
-impl fmt::Debug for Registered {
-  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-    formatter
-      .debug_struct("Registered")
-      .field("id", &self.id)
-      .finish_non_exhaustive()
   }
 }
 
