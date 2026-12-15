@@ -1,6 +1,7 @@
 //! The authenticated user ID carried by WELCOME and used for user targeting (§7.2, §13.3).
 //!
-//! IDs compare byte for byte. Anonymous sessions have no user ID.
+//! A user ID contains 1 to 255 UTF-8 bytes, inclusive. IDs retain their original bytes and compare
+//! byte for byte, including case. Anonymous sessions have no user ID.
 
 use std::borrow::Borrow;
 use std::fmt;

@@ -94,7 +94,12 @@ impl Principal {
     Self { id: None, user: None }
   }
 
-  /// The principal of user `user`, whose stable ID is the user ID.
+  /// The principal of user `user`, whose stable principal ID defaults to the user ID.
+  ///
+  /// An authenticator calls this constructor to set the session's user ID. Supply a unique,
+  /// stable ID for each account. IDs compare byte for byte, including case. An empty ID or one
+  /// longer than [`MAX_USER_ID_BYTES`](crate::sessions::MAX_USER_ID_BYTES) UTF-8 bytes causes
+  /// the session to close with INTERNAL before WELCOME.
   #[must_use]
   pub fn for_user(user: impl Into<String>) -> Self {
     let user = user.into();
@@ -113,13 +118,14 @@ impl Principal {
     }
   }
 
-  /// The stable ID that principal equality compares.
+  /// The stable principal ID. Equality compares this ID and the user ID.
   #[must_use]
   pub fn id(&self) -> Option<&str> {
     self.id.as_deref()
   }
 
-  /// The user ID, which targeting by user uses (§13.3). `None` for an anonymous session.
+  /// The user ID set by [`Self::for_user`], or `None` for an anonymous principal (§13.3).
+  /// After WELCOME, [`Registry::user_sessions`](crate::sessions::Registry::user_sessions) can look it up.
   #[must_use]
   pub fn user(&self) -> Option<&str> {
     self.user.as_deref()

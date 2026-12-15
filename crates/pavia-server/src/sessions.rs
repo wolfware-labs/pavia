@@ -17,6 +17,11 @@
 //! [`Registry::with_max_groups`] sets a different cap, and a repeated join succeeds even at the cap.
 //! A successful change is visible to the next [`Registry::group_members`] call.
 //!
+//! [`Registry::user_sessions`] returns the live sessions of an authenticated user (§13.3).
+//! The registry indexes the [`UserId`] from the principal as soon as WELCOME is written.
+//! IDs contain 1 to 255 UTF-8 bytes and compare byte for byte. Anonymous sessions have no user entry.
+//! Ending a session removes its ID from the user's set and drops the set when it becomes empty.
+//!
 //! A session stays registered while its closing frames are written. Once it leaves the registry,
 //! its memberships disappear and later joins or leaves for that session return false.
 //!
