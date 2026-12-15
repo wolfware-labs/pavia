@@ -30,6 +30,8 @@ use crate::methods::MethodName;
 
 mod call;
 mod groups;
+#[cfg(test)]
+mod members;
 
 pub use call::{CallError, CallOptions};
 pub use groups::{GroupName, InvalidGroupName};
