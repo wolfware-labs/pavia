@@ -32,6 +32,32 @@ describe("publishCrates", () => {
     assert.deepEqual(calls, [[...command, "-p", "a", "-p", "b", "-p", "c"], [...command, "-p", "b", "-p", "c"]]);
   });
 
+  it("accepts a failed cargo upload when the reread lists every requested version", async () => {
+    let uploaded = false;
+    const rereads = [];
+    await publishCrates({ names: ["a", "b"], version,
+      fetch: (url, { headers, signal }) => {
+        assert.ok(signal instanceof AbortSignal);
+        assert.deepEqual(Object.keys(headers), ["user-agent"]);
+        if (uploaded) rereads.push({ url, signal });
+        return uploaded ? present() : absent();
+      },
+      run: () => { uploaded = true; throw failure("already exists"); },
+    });
+    assert.deepEqual(rereads.map(({ url }) => url), ["a", "b"].map((name) =>
+      `https://crates.io/api/v1/crates/${name}/${version}`));
+    assert.equal(rereads[0].signal, rereads[1].signal);
+  });
+
+  it("keeps both the cargo publish error and the registry reread error", async () => {
+    let attempted = false;
+    const error = failure("cargo upload failed");
+    await assert.rejects(publishCrates({ names: ["a"], version,
+      fetch: () => attempted ? new Response(null, { status: 500 }) : absent(),
+      run: () => { attempted = true; throw error; },
+    }), (caught) => caught === error && caught.cause.message.includes("500"));
+  });
+
   it("skips a version that appears during the wait", async () => {
     let visible = false;
     let attempts = 0;
@@ -83,6 +109,23 @@ describe("publishNpm", () => {
     assert.deepEqual(urls, ["https://registry.npmjs.org/@pavia%2fclient/0.1.0"]);
   });
 
+  it("accepts a failed npm authorization when the version is already present", async () => {
+    await publishNpm({ version, tarball, run: () => { throw failure("npm error code E401"); },
+      fetch: (_, { headers, signal }) => {
+        assert.deepEqual(headers, {});
+        assert.ok(signal instanceof AbortSignal);
+        return present();
+      },
+    });
+  });
+
+  it("keeps the npm publish error when the version reread fails", async () => {
+    const error = failure(duplicate);
+    await assert.rejects(publishNpm({ version, tarball, run: () => { throw error; },
+      fetch: () => new Response(null, { status: 500 }),
+    }), (caught) => caught === error && caught.cause.message.includes("500"));
+  });
+
   it("preserves the overwrite error if the version is missing", async () => {
     const error = failure(duplicate);
     await assert.rejects(publishNpm({ version, tarball, run: () => { throw error; }, fetch: absent }),
@@ -90,9 +133,9 @@ describe("publishNpm", () => {
   });
 
   for (const message of ["npm error code E403\nnpm error access denied", duplicate.replace("E403", "E401")]) {
-    it("surfaces other publish errors without consulting the registry", async () => {
+    it("surfaces a failed publish when the registry lacks the version", async () => {
       const error = failure(message);
-      await assert.rejects(publishNpm({ version, tarball, run: () => { throw error; }, fetch: () => assert.fail() }),
+      await assert.rejects(publishNpm({ version, tarball, run: () => { throw error; }, fetch: absent }),
         (caught) => caught === error);
     });
   }

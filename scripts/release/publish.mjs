@@ -6,6 +6,7 @@ import { VERSION, commandLine, usageError } from "./cli.mjs";
 import { crateVersionsMissing, npmMissing, registriesFrom } from "./missing.mjs";
 
 const MAX_WAIT_MS = 10 * 60_000;
+const REREAD_TIMEOUT_MS = 30_000;
 const GRACE_MS = 5_000;
 
 function runPublish(tool, args) {
@@ -16,6 +17,15 @@ function runPublish(tool, args) {
     const error = new Error(`${tool} publish failed (${result.signal ?? result.status})`);
     error.stderr = result.stderr;
     error.status = result.status;
+    throw error;
+  }
+}
+
+async function reread(error, lookup) {
+  try {
+    return await lookup(AbortSignal.timeout(REREAD_TIMEOUT_MS));
+  } catch (cause) {
+    error.cause = cause;
     throw error;
   }
 }
@@ -37,10 +47,13 @@ export async function publishCrates({ names, version, api, fetch, run = runPubli
       run("cargo", ["publish", "--no-verify", "--locked", "--allow-dirty", ...missing.flatMap((name) => ["-p", name])]);
       return;
     } catch (error) {
+      const outstanding = await reread(error, (signal) =>
+        crateVersionsMissing({ names: missing, version, api, fetch, signal }));
+      if (!outstanding.length) return;
       const retryAt = error.status > 0 ? retryTime(error.stderr) : null;
       if (retryAt === null) throw error;
       const delay = Math.max(0, retryAt - now()) + GRACE_MS;
-      if (delay > remaining) throw new Error(`${missing.join(", ")}: crates.io retry exceeds the 10-minute total wait limit`, { cause: error });
+      if (delay > remaining) throw new Error(`${outstanding.join(", ")}: crates.io retry exceeds the 10-minute total wait limit`, { cause: error });
       remaining -= delay;
       console.log(`waiting ${delay / 1000}s before retrying crates.io`);
       await sleep(delay);
@@ -52,9 +65,7 @@ export async function publishNpm({ version, tarball, registry, fetch, run = runP
   try {
     run("npm", ["publish", tarball, "--tag", "latest", "--access", "public", "--provenance", "--ignore-scripts"]);
   } catch (error) {
-    if (!(error.status > 0) || !/\bcode E403\b/.test(error.stderr) ||
-        !/cannot publish over the previously published versions/i.test(error.stderr)) throw error;
-    if (await npmMissing({ version, registry, fetch })) throw error;
+    if (await reread(error, (signal) => npmMissing({ version, registry, fetch, signal }))) throw error;
     console.log(`npm already has version ${version}`);
   }
 }
@@ -73,6 +84,7 @@ if (import.meta.main) {
     }
   } catch (error) {
     console.error(error.message);
+    if (error.cause) console.error(error.cause.message);
     process.exitCode = 1;
   }
 }

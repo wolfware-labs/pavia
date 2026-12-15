@@ -39,10 +39,10 @@ export function indexPath(name) {
   }
 }
 
-async function read(fetch, url, headers = {}, redirect = "follow") {
+async function read(fetch, url, headers = {}, redirect = "follow", signal = AbortSignal.timeout(TIMEOUT_MS)) {
   let response;
   try {
-    response = await fetch(url, { headers, redirect, signal: AbortSignal.timeout(TIMEOUT_MS) });
+    response = await fetch(url, { headers, redirect, signal });
   } catch (error) {
     throw new RegistryError(`${url} could not be read: ${error.message}`, { cause: error });
   }
@@ -90,18 +90,18 @@ export async function missingCrates({ names, version, fetch = globalThis.fetch, 
   return missing;
 }
 
-export async function crateVersionsMissing({ names, version, api = CRATES_API, fetch = globalThis.fetch }) {
+export async function crateVersionsMissing({ names, version, api = CRATES_API, fetch = globalThis.fetch, signal }) {
   const missing = [];
   for (const name of names) {
     const url = `${api}/crates/${encodeURIComponent(name)}/${encodeURIComponent(version)}`;
-    if (await read(fetch, url, { "user-agent": "release-publisher/1.0" }) === null) missing.push(name);
+    if (await read(fetch, url, { "user-agent": "release-publisher/1.0" }, "error", signal) === null) missing.push(name);
   }
   return missing;
 }
 
-export async function npmMissing({ version, fetch = globalThis.fetch, registry = NPM_REGISTRY, name = NPM_PACKAGE }) {
+export async function npmMissing({ version, fetch = globalThis.fetch, registry = NPM_REGISTRY, name = NPM_PACKAGE, signal }) {
   const url = `${registry}/${name.replace("/", "%2f")}/${encodeURIComponent(version)}`;
-  return (await read(fetch, url)) === null;
+  return (await read(fetch, url, {}, "error", signal)) === null;
 }
 
 async function githubMissing({ env, version, fetch = globalThis.fetch }) {
