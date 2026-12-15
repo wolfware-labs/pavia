@@ -16,6 +16,7 @@ use crate::frame::{
 use crate::registry::{CloseCode, StatusCode};
 use crate::session_id::SessionId;
 use crate::stream::{Role, Side};
+use crate::user_id::UserId;
 use crate::wire::envelope::{self, MAX_FRAME_FLOOR};
 use crate::wire::header::HeaderLimits;
 use crate::wire::varint;
@@ -721,7 +722,7 @@ fn session_id() -> SessionId {
 fn authenticated(user: Option<&str>) -> Input {
   Input::Authenticated {
     session: session_id(),
-    user: user.map(str::to_owned),
+    user: user.map(|text| UserId::parse(text).unwrap()),
   }
 }
 
@@ -740,7 +741,14 @@ fn welcomed_under(config: Config, hello: Hello, user: Option<&str>) -> (Session,
 
 fn welcomed_with(config: Config, user: Option<&str>) -> (Session, Welcome) {
   let (session, outputs) = welcomed_under(config, hello(), user);
-  let [Output::Established { session: id }, Output::Transmit(sent)] = outputs.as_slice() else {
+  let [
+    Output::Established {
+      session: id,
+      user: established_user,
+    },
+    Output::Transmit(sent),
+  ] = outputs.as_slice()
+  else {
     panic!("{outputs:?}");
   };
   assert_eq!(*id, session_id());
@@ -748,6 +756,7 @@ fn welcomed_with(config: Config, user: Option<&str>) -> (Session, Welcome) {
   let [(0, Frame::Welcome(welcome))] = decoded.as_slice() else {
     panic!("{sent:02x?}");
   };
+  assert_eq!(established_user.as_ref().map(UserId::as_str), welcome.user.as_deref());
   let welcome = welcome.clone();
   (session, welcome)
 }
@@ -839,7 +848,7 @@ fn sends_welcome_with_every_required_field_after_authentication() {
 
 #[test]
 fn echoes_the_user_id_only_when_the_principal_has_one() {
-  assert_eq!(welcomed(Some("u1")).1.user.as_deref(), Some("u1"));
+  assert_eq!(welcomed(Some("ana")).1.user.as_deref(), Some("ana"));
   assert_eq!(welcomed(None).1.user, None);
 }
 
@@ -930,7 +939,13 @@ fn sends_welcome_before_a_heartbeat_queued_behind_it() {
   let mut session = greeted();
   let welcome_sent = Instant::now();
   session.handle_input(authenticated(None), welcome_sent);
-  assert_eq!(session.poll_output(), Some(Output::Established { session: session_id() }));
+  assert_eq!(
+    session.poll_output(),
+    Some(Output::Established {
+      session: session_id(),
+      user: None
+    })
+  );
   session.handle_input(Input::Message(message(&[(0, ping(b"1"))])), welcome_sent);
   session.handle_input(Input::Timeout, welcome_sent + DEFAULT_HB + Duration::from_secs(1));
   let sent = sent_frames(&mut session);
@@ -1479,7 +1494,10 @@ fn sends_the_default_welcome_vector() {
   assert_eq!(
     drain(&mut session),
     [
-      Output::Established { session: session_id() },
+      Output::Established {
+        session: session_id(),
+        user: None
+      },
       Output::Transmit(Bytes::from(expected))
     ]
   );

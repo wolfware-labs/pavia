@@ -55,7 +55,7 @@ fn hello_ws() -> Bytes {
 fn authenticated() -> Input {
   Input::Authenticated {
     session: SessionId::from_random([0x5a; 16]),
-    user: Some("user-1".into()),
+    user: Some(pavia_proto::user_id::UserId::parse("user-1").unwrap()),
   }
 }
 

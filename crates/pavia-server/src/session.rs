@@ -24,6 +24,7 @@ use pavia_proto::registry::{CloseCode, StatusCode};
 use pavia_proto::session::{Command, Config as SessionConfig, Ending, Input, ItemRefused, Output, Session, Taken};
 use pavia_proto::session_id::SessionId;
 use pavia_proto::stream::Shape;
+use pavia_proto::user_id::UserId;
 use tokio::sync::mpsc;
 use tokio::task::{self, AbortHandle, JoinError, JoinSet};
 use tokio::time::{Instant, sleep_until};
@@ -268,12 +269,9 @@ fn received_input(received: Option<Result<Received, TransportError>>) -> Input {
 }
 
 fn authenticated(principal: &Principal, id: io::Result<SessionId>) -> Input {
-  match id {
-    Ok(session) => Input::Authenticated {
-      session,
-      user: principal.user().map(str::to_owned),
-    },
-    Err(_) => Input::Command(Command::Close {
+  match (id, principal.user().map(UserId::parse).transpose()) {
+    (Ok(session), Ok(user)) => Input::Authenticated { session, user },
+    _ => Input::Command(Command::Close {
       code: CloseCode::Internal,
       msg: None,
     }),
@@ -925,7 +923,7 @@ async fn carry_out<Z: Authorizer + 'static>(
         }
       }
       Output::Authenticate { auth } => step = Step::Authenticate(auth),
-      Output::Established { session: id } => {
+      Output::Established { session: id, .. } => {
         calls.codec = session.negotiated().expect("an established session has a codec").codec;
         calls.registered = Some(Arc::new(Registered {
           registry: membership.registry.clone(),

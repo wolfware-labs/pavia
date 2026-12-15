@@ -634,6 +634,35 @@ async fn closes_a_slow_authenticator_with_handshake_timeout() {
   ));
 }
 
+#[tokio::test]
+async fn closes_before_welcome_when_the_authenticator_returns_an_invalid_user_id() {
+  use pavia_proto::user_id::MAX_USER_ID_BYTES;
+
+  for user in [
+    String::new(),
+    "x".repeat(MAX_USER_ID_BYTES + 1),
+    "é".repeat(MAX_USER_ID_BYTES / 2 + 1),
+  ] {
+    let registry = Registry::new();
+    let auth = Recording::answering(Some(Ok(Principal::for_user(user))));
+    let (mut socket, _, ending) = connect_to(registry.clone(), auth, SessionConfig::default()).await;
+    send(&mut socket, bearer_hello()).await;
+    assert_eq!(socket.next().await.unwrap().unwrap(), Message::Binary(close_frame(8).into()));
+    let (remaining, code, _) = closed(&mut socket).await;
+    assert!(remaining.is_empty());
+    assert_eq!(code, WsCloseCode::from(4008));
+    assert_eq!(
+      ending.await.unwrap(),
+      Ending::Closed {
+        code: CloseCode::Internal,
+        msg: None,
+        by: Side::Server
+      }
+    );
+    assert!(registry.is_empty());
+  }
+}
+
 #[test]
 fn closes_with_internal_when_the_session_id_cannot_be_generated() {
   let failed = std::io::Error::other("no entropy");
@@ -653,7 +682,7 @@ fn hands_the_generated_id_and_user_to_the_session() {
   let input = authenticated(&Principal::for_user("ada"), Ok(id.clone()));
   assert!(matches!(
     input,
-    Input::Authenticated { session, user: Some(user) } if session == id && user == "ada"
+    Input::Authenticated { session, user: Some(user) } if session == id && user.as_str() == "ada"
   ));
 }
 
