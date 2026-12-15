@@ -4750,13 +4750,6 @@ fn target_methods() -> MethodRegistry<Handler> {
     let [Arg::Text(route), Arg::Text(payload)] = arguments.as_slice() else {
       panic!("expected route and payload");
     };
-    let id = context.session_id().unwrap();
-    let target = match route.as_str() {
-      "all" => Target::all(),
-      "self" => Target::session(id.clone()),
-      "sessions" => Target::sessions([id.clone()]),
-      _ => panic!("unknown test route {route}"),
-    };
     let method = if payload == "undeclared" {
       "ui/missing"
     } else {
@@ -4769,11 +4762,24 @@ fn target_methods() -> MethodRegistry<Handler> {
       "null" => Arg::Null,
       _ => panic!("unknown test payload {payload}"),
     };
-    let result = context
-      .notify_target(&target, &MethodName::parse(method).unwrap(), vec![arg])
-      .await;
+    let method = MethodName::parse(method).unwrap();
+    let result = if route == "own" {
+      context.notify(&method, vec![arg]).await
+    } else {
+      let id = context.session_id().unwrap();
+      let target = match route.as_str() {
+        "all" => Target::all(),
+        "self" => Target::session(id.clone()),
+        "sessions" => Target::sessions([id.clone()]),
+        "nobody" => Target::group(GroupName::parse("nobody").unwrap()),
+        "missing" => Target::session(SessionId::parse("s_missing").unwrap()),
+        _ => panic!("unknown test route {route}"),
+      };
+      context.notify_target(&target, &method, vec![arg]).await.map(|()| true)
+    };
     let answer = match result {
-      Ok(()) => "sent",
+      Ok(true) => "sent",
+      Ok(false) => "not sent",
       Err(EncodeError::TooDeep) => "too deep",
       Err(EncodeError::NotJson) => "not json",
       other => panic!("unexpected admission result {other:?}"),
@@ -4849,6 +4855,9 @@ async fn target_admission_distinguishes_single_session_from_fanout() {
     ("all", "depth16", "too deep", None),
     ("self", "depth15", "sent", Some(nested(15))),
     ("self", "depth16", "too deep", None),
+    ("nobody", "bytes", "not json", None),
+    ("missing", "bytes", "sent", None),
+    ("own", "bytes", "sent", Some(Arg::Bytes(vec![1]))),
     ("all", "undeclared", "sent", None),
   ]
   .into_iter()
@@ -4858,7 +4867,14 @@ async fn target_admission_distinguishes_single_session_from_fanout() {
     send_target(&mut socket, stream, Codec::Cbor, route, payload).await;
     target_frames(&mut socket, stream, Codec::Cbor, result, notification.as_ref()).await;
   }
-  assert_eq!(lines_naming(&log, "notification to the client refused"), 1);
+  let text = log.text();
+  let mut refused = text
+    .lines()
+    .filter(|line| line.contains("notification to the client refused"));
+  let line = refused.next().expect("one refusal was logged");
+  let sender = format!("session=\"{}\"", id.as_str());
+  assert!(line.split_whitespace().any(|field| field == sender), "{line}");
+  assert!(refused.next().is_none(), "{text}");
   let (mut json, id) = welcomed_over_duplex_with(&endpoint, b"json").await;
   eventually(|| registry.get(&id).is_some(), "json session to register").await;
   send_target(&mut json, 2, Codec::Json, "self", "bytes").await;
