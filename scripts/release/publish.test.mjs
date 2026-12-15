@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { publishCrates, publishNpm, runPublish } from "./publish.mjs";
+import { MAX_WAIT_MS, publishCrates, publishNpm, runPublish } from "./publish.mjs";
 
 const version = "0.1.0";
 const tarball = "/tmp/pavia-client.tgz";
@@ -101,7 +101,7 @@ describe("publishCrates", () => {
         if (attempts.length === 1) throw failure(rateLimit);
         throw failure(rateLimit.replace("23:34:22", "23:40:23"));
       },
-    }), /b.*wait.*limit/i);
+    }), (error) => error.message.includes(`b: crates.io retry exceeds the total wait limit of ${MAX_WAIT_MS / 1000}s`));
     assert.deepEqual(attempts, [["-p", "a", "-p", "b"], ["-p", "a", "-p", "b"]]);
     assert.deepEqual(waits, [245_000]);
   });
