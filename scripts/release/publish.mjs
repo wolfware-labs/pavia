@@ -7,7 +7,7 @@ import { crateVersionsMissing, npmMissing, registriesFrom } from "./missing.mjs"
 
 export const MAX_WAIT_MS = 11 * 60_000;
 const REREAD_TIMEOUT_MS = 30_000;
-const GRACE_MS = 5_000;
+const RETRY_GRACE_MS = 5_000;
 
 const CHILD_TIMEOUT_MS = 10 * 60_000;
 const MAX_STDERR_BYTES = 8 * 1024 * 1024;
@@ -100,7 +100,7 @@ export async function publishCrates({ names, version, api, fetch, run = runPubli
       if (!(error.status > 0) || error.timedOut || error.signal) throw error;
       const retryAt = retryTime(error.stderr);
       if (retryAt === null) throw error;
-      const delay = Math.max(0, retryAt - now()) + GRACE_MS;
+      const delay = Math.max(0, retryAt - now()) + RETRY_GRACE_MS;
       if (delay > remaining) {
         throw new Error(`${missing.join(", ")}: crates.io retry exceeds the total wait limit of ${MAX_WAIT_MS / 1000}s`,
           { cause: error });
