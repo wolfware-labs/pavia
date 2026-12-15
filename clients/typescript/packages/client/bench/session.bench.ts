@@ -6,6 +6,8 @@
  * ignored as one on a stream no longer open (spec 6.1), checked to hand on none
  * (`session/receive/closed`); and a message of 10000 CREDITs followed by 10000 PINGs, whose
  * PONGs are polled ahead of the frames.
+ * `session/receive/welcome-user` reads a WELCOME with a 255-byte user ID on each new session
+ * and checks that every session became established.
  * `session/open/burst` opens 1000 call streams with CALL and polls the CALLs out;
  * `session/open/withdrawn` opens as many and takes each CALL back with `ClientSession.withdraw`
  * before polling, as an abort before the CALL left does; `session/open/withdrawn-held` opens
@@ -124,6 +126,21 @@ function handedOn(target: ClientSession, data: Uint8Array): number {
 function checkOpenCalls(target: ClientSession, expected: number): void {
   if (target.openCalls !== expected) throw new Error(`${target.openCalls} calls open after the run, not ${expected}`);
 }
+
+test("session/receive/welcome-user", async ({ bench }) => {
+  const welcomed = message(welcome({ user: "x".repeat(255) }));
+  let attempts = 0;
+  let accepted = 0;
+  await bench("session/receive/welcome-user", () => {
+    const session = new ClientSession({}, 0);
+    session.handleInput({ kind: "open" }, 0);
+    while (session.pollOutput() !== undefined);
+    session.handleInput({ kind: "message", data: welcomed }, 1);
+    attempts++;
+    if (session.welcome !== undefined) accepted++;
+  }).run(RUN);
+  if (attempts === 0 || accepted !== attempts) throw new Error(`${accepted} of ${attempts} sessions established`);
+});
 
 test("session/receive/burst", async ({ bench }) => {
   const session = calling();

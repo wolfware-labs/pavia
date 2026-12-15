@@ -396,6 +396,27 @@ describe("client session", () => {
     }
   });
 
+  it("closes with PROTOCOL_ERROR on a WELCOME user outside spec 7.2's bounds", () => {
+    const users: [string | undefined, boolean][] = [
+      ["", false],
+      ["x".repeat(256), false],
+      ["é".repeat(128), false],
+      ["x".repeat(255), true],
+      ["é".repeat(127) + "a", true],
+      ["ana", true],
+      [undefined, true],
+    ];
+    for (const [user, ok] of users) {
+      const session = new ClientSession({}, 0);
+      session.handleInput({ kind: "open" }, 0);
+      drain(session);
+      session.handleInput({ kind: "message", data: message(user === undefined ? welcome() : welcome({ user })) }, 1);
+      const outputs = drain(session);
+      expect.soft(kinds(outputs)[0], JSON.stringify(user)).toBe(ok ? "established" : "transmit CLOSE");
+      expect.soft(closeOf(outputs)?.code, JSON.stringify(user)).toBe(ok ? undefined : 4000 + CloseCode.PROTOCOL_ERROR);
+    }
+  });
+
   it("closes with PROTOCOL_ERROR on resume granted without token and resume_window", () => {
     const token = Uint8Array.of(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16);
     const cases: [Partial<Welcome>, boolean][] = [
