@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 
-import { RegistryError, NPM_PACKAGE, indexPath, missingCrates, missingForTag, npmMissing } from "./missing.mjs";
+import { RegistryError, NPM_PACKAGE, crateVersionsMissing, indexPath, missingCrates, missingForTag, npmMissing } from "./missing.mjs";
 import { runScript, sandbox } from "./testing.mjs";
 
 const box = sandbox();
@@ -120,6 +120,23 @@ describe("missingCrates", () => {
   });
 });
 
+describe("crateVersionsMissing", () => {
+  const api = "https://api.example";
+  const version = "0.1.0";
+  const url = `${api}/crates/a/${version}`;
+
+  for (const status of [200, 404, 500]) {
+    it(`refuses redirects and handles API status ${status}`, async () => {
+      const { fetch, calls } = answering({ [url]: new Response("", { status }) });
+      const result = crateVersionsMissing({ names: ["a"], version, api, fetch });
+      if (status === 500) await assert.rejects(result, /answered 500/);
+      else assert.deepEqual(await result, status === 404 ? ["a"] : []);
+      assert.deepEqual(calls.map((call) => call.url), [url]);
+      assert.equal(calls[0].options.redirect, "error");
+    });
+  }
+});
+
 describe("npmMissing", () => {
   const registry = "https://registry.example";
   const url = `${registry}/@pavia%2fclient/0.1.0`;
@@ -129,6 +146,7 @@ describe("npmMissing", () => {
     assert.equal(await npmMissing({ version: "0.1.0", fetch, registry }), false);
     assert.deepEqual(calls.map((call) => call.url), [url]);
     assert.ok(calls[0].options.signal instanceof AbortSignal);
+    assert.equal(calls[0].options.redirect, "error");
   });
 
   it("reads a missing version as 404 even when the package exists", async () => {
