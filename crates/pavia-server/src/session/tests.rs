@@ -4865,6 +4865,34 @@ async fn target_admission_distinguishes_single_session_from_fanout() {
   target_frames(&mut json, 2, Codec::Json, "not json", None).await;
 }
 
+/// A fan-out encodes each recipient's notification in its negotiated codec.
+#[tokio::test]
+async fn target_encodes_each_recipient_in_its_own_codec() {
+  let registry = Registry::new();
+  let mut config = SessionConfig::default();
+  config.codecs = vec![Codec::Cbor, Codec::Json];
+  let (endpoint, _endings) = recording(&registry, target_methods(), config);
+  let (mut cbor, cbor_id) = welcomed_over_duplex(&endpoint).await;
+  let (mut json, json_id) = welcomed_over_duplex_with(&endpoint, b"json").await;
+  eventually(
+    || registry.get(&cbor_id).is_some() && registry.get(&json_id).is_some(),
+    "both recipients to register",
+  )
+  .await;
+
+  send_target(&mut cbor, 2, Codec::Cbor, "all", "null").await;
+  target_frames(&mut cbor, 2, Codec::Cbor, "sent", Some(&Arg::Null)).await;
+  let notify = next_answer(&mut json).await;
+  assert_eq!((notify.stream, notify.frame_type), (0, 0x20));
+  assert_eq!(notify.header[&2], Value::Text("ui/progress".to_owned()));
+  assert_eq!(
+    notify.data,
+    crate::methods::encode(&Arg::Array(vec![Arg::Null]), Codec::Json, 0)
+      .unwrap()
+      .as_ref()
+  );
+}
+
 #[tokio::test]
 async fn target_sends_to_both_live_sessions_while_another_queue_is_full() {
   let registry = Registry::new();
