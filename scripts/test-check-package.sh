@@ -5,7 +5,6 @@ usage() {
   cat >&2 <<'EOF'
 usage: scripts/test-check-package.sh
 
-Checks links and keywords in the workspace package metadata.
 Tests scripts/check-package.sh against throwaway workspaces, without the network.
 
   1. builds a workspace in a temporary folder with two publishable crates that depend on each
@@ -13,8 +12,9 @@ Tests scripts/check-package.sh against throwaway workspaces, without the network
      with publish = false, and expects check-package.sh to pass with "check-package: ok";
   2. changes one thing at a time in a copy (a versioned dev-dependency cycle, a normal
      dependency on an unpublished crate or without a version, a missing description, licence,
-     keywords, categories or licence file, a homepage that repeats the repository, a crate
-     that cargo cannot package) and expects exit 1 with exactly that message;
+     keywords, categories or licence file, a missing or repeated homepage, incorrect documentation
+     for a library or binary, too many keywords, an overlong keyword, a crate that cargo cannot
+     package) and expects exit 1 with exactly that message;
   3. points check-package.sh at a manifest that does not exist and expects exit 1.
 
 The temporary folder is removed on exit.
@@ -42,19 +42,6 @@ esac
 script=$(realpath "$(dirname "$0")/check-package.sh")
 export CARGO_NET_OFFLINE=true
 
-scripts_dir=$(dirname "$script")
-metadata_errors=$(cargo metadata --manifest-path "$scripts_dir/../Cargo.toml" --locked --no-deps --format-version 1 |
-  jq -L "$scripts_dir" -r '
-    include "publishable";
-    .packages[] | select(publishable) |
-    (select(.homepage != "https://pavia.sh") | "\(.name) needs homepage https://pavia.sh"),
-    (select(.documentation != "https://docs.rs/\(.name)") | "\(.name) needs documentation https://docs.rs/\(.name)"),
-    (select(.name == "pavia-server" or .name == "pavia-proto") |
-      select(.keywords | contains(["realtime", "messaging"]) | not) | "\(.name) needs realtime and messaging keywords")
-  ')
-[ -z "$metadata_errors" ] || fail "$metadata_errors"
-echo "test-check-package: ok: publishable crates have the expected links and keywords"
-
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$work/target}
@@ -71,6 +58,8 @@ edition = "2024"
 description = "A crate of the throwaway workspace"
 license = "MIT OR Apache-2.0"
 repository = "https://example.com/repository"
+homepage = "https://example.com"
+documentation = "https://docs.rs/$name"
 keywords = ["example"]
 categories = ["encoding"]
 
@@ -186,6 +175,16 @@ sed -i '/^keywords = /d' "$no_keywords/crates/beta/Cargo.toml"
 run "$no_keywords/Cargo.toml"
 expect "a crate with no keywords fails" 1 "" "check-package: beta has no keywords"
 
+many_keywords=$(copy many-keywords)
+sed -i 's/^keywords = .*/keywords = ["a", "b", "c", "d", "e", "f"]/' "$many_keywords/crates/beta/Cargo.toml"
+run "$many_keywords/Cargo.toml"
+expect "six keywords fail" 1 "" "check-package: beta has more than 5 keywords"
+
+long_keyword=$(copy long-keyword)
+sed -i 's/^keywords = .*/keywords = ["abcdefghijklmnopqrstu"]/' "$long_keyword/crates/beta/Cargo.toml"
+run "$long_keyword/Cargo.toml"
+expect "a 21-character keyword fails" 1 "" "check-package: beta has a keyword longer than 20 characters"
+
 no_categories=$(copy no-categories)
 sed -i '/^categories = /d' "$no_categories/crates/beta/Cargo.toml"
 run "$no_categories/Cargo.toml"
@@ -210,8 +209,34 @@ expect "a licence symlink that points nowhere fails" 1 "" \
   "check-package: alpha lacks LICENSE-MIT
 check-package: beta lacks LICENSE-MIT"
 
+no_homepage=$(copy no-homepage)
+sed -i '/^homepage = /d' "$no_homepage/crates/beta/Cargo.toml"
+run "$no_homepage/Cargo.toml"
+expect "a crate with no homepage fails" 1 "" "check-package: beta has no homepage"
+
+no_docs=$(copy no-docs)
+sed -i '/^documentation = /d' "$no_docs/crates/beta/Cargo.toml"
+run "$no_docs/Cargo.toml"
+expect "a library with no documentation fails" 1 "" "check-package: beta needs documentation https://docs.rs/beta"
+
+wrong_docs=$(copy wrong-docs)
+sed -i 's|^documentation = .*|documentation = "https://docs.rs/alpha"|' "$wrong_docs/crates/beta/Cargo.toml"
+run "$wrong_docs/Cargo.toml"
+expect "a library with another crate's documentation fails" 1 "" "check-package: beta needs documentation https://docs.rs/beta"
+
+binary=$(copy binary)
+sed -i '/^beta = /d' "$binary/crates/alpha/Cargo.toml"
+mv "$binary/crates/beta/src/lib.rs" "$binary/crates/beta/src/main.rs"
+printf '%s\n' 'fn main() {}' > "$binary/crates/beta/src/main.rs"
+printf '\n[[bin]]\nname = "beta"\npath = "src/main.rs"\n' >> "$binary/crates/beta/Cargo.toml"
+run "$binary/Cargo.toml"
+expect "a binary-only crate with docs.rs documentation fails" 1 "" "check-package: beta has no library, so docs.rs has no page for it"
+sed -i '/^documentation = /d' "$binary/crates/beta/Cargo.toml"
+run "$binary/Cargo.toml"
+expect "a binary-only crate without documentation passes" 0 "check-package: ok" ""
+
 homepage=$(copy homepage)
-sed -i 's|^repository = .*|&\nhomepage = "https://example.com/repository"|' "$homepage/crates/beta/Cargo.toml"
+sed -i 's|^homepage = .*|homepage = "https://example.com/repository"|' "$homepage/crates/beta/Cargo.toml"
 run "$homepage/Cargo.toml"
 expect "a homepage that repeats the repository fails" 1 "" \
   "check-package: beta has a homepage that repeats its repository"

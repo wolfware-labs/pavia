@@ -20,13 +20,6 @@ esac
 [ "$#" -eq 0 ] || { usage; exit 2; }
 
 checker=$(realpath "$(dirname "$0")")/check-npm-pack.sh
-manifest_dir=$(dirname "$checker")/../clients/typescript/packages/client
-jq -e '
-  .homepage == "https://pavia.sh" and .author == "Wolfware LLC" and
-  (.keywords | contains(["realtime", "messaging"]))
-' "$manifest_dir/package.json" > /dev/null || fail "check the client homepage, author and messaging keywords"
-echo "test-check-npm-pack: ok: client homepage, author and messaging keywords"
-
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 template="$work/template"
@@ -36,6 +29,8 @@ cat > "$template/package.json" <<'JSON'
   "name": "@pavia/client",
   "version": "0.1.0",
   "type": "module",
+  "homepage": "https://pavia.sh",
+  "author": "Wolfware LLC",
   "files": ["dist", "LICENSE-MIT", "LICENSE-APACHE", "NOTICE"],
   "publishConfig": { "access": "public", "provenance": true }
 }
@@ -88,6 +83,16 @@ for name in LICENSE-MIT LICENSE-APACHE NOTICE dist/session.js; do
   fixture "missing-${name##*/}"
   rm "$package/$name"
   expect "missing $name" 1 "$name"
+done
+
+for field in homepage author; do
+  fixture "missing-$field"
+  manifest "del(.$field)"
+  expect "missing $field" 1 "$field must be set"
+
+  fixture "blank-$field"
+  manifest ".$field = \"  \""
+  expect "blank $field" 1 "$field must be set"
 done
 
 fixture private
