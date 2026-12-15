@@ -37,7 +37,7 @@ use crate::methods::{
   Delivered, Finished, Handler, HandlerContext, HandlerError, ItemError, MethodEntry, MethodName, MethodRegistry, Pull,
   StatusError, Yielded,
 };
-use crate::sessions::{CallError, CallOptions, Calling, Claim, GroupName, Handle, Queued, Registry};
+use crate::sessions::{CallError, CallOptions, Calling, Claim, GroupName, Handle, QUEUE, Queued, Registry, Target, Welcomed};
 use crate::test_support::{Captured, EXPECT_WITHIN, capture_log, confirm, floor_frame, has_ws_close, send, serve_on_loopback, upgraded};
 use crate::websocket::{Config, Endpoint, SUBPROTOCOL, Transport};
 
@@ -983,7 +983,7 @@ fn recording_with<A: Authenticator + 'static>(
   (endpoint, endings)
 }
 
-async fn welcomed_over_duplex<H, F>(endpoint: &Endpoint<H>) -> (WebSocketStream<DuplexStream>, SessionId)
+async fn welcomed_over_duplex<H, F>(endpoint: &Endpoint<H>, codec: &[u8; 4]) -> (WebSocketStream<DuplexStream>, SessionId)
 where
   H: Fn(Transport) -> F + Clone + Send + Sync + 'static,
   F: Future<Output = ()> + Send + 'static,
@@ -992,7 +992,7 @@ where
   let endpoint = endpoint.clone();
   tokio::spawn(async move { endpoint.serve_connection(server, None).await });
   let mut socket = open(client).await;
-  send(&mut socket, hello_frame()).await;
+  send(&mut socket, hello_frame_with(codec)).await;
   let id = welcome_id(&next_welcome(&mut socket).await);
   (socket, id)
 }
@@ -1015,8 +1015,8 @@ async fn handlers_change_only_their_own_sessions_group_membership() {
     .register_server_method("room/leave", MethodEntry::call(leave))
     .unwrap();
   let (endpoint, mut endings) = recording(&registry, methods, SessionConfig::default());
-  let (mut first, first_id) = welcomed_over_duplex(&endpoint).await;
-  let (mut second, second_id) = welcomed_over_duplex(&endpoint).await;
+  let (mut first, first_id) = welcomed_over_duplex(&endpoint, b"cbor").await;
+  let (mut second, second_id) = welcomed_over_duplex(&endpoint, b"cbor").await;
   for socket in [&mut first, &mut second] {
     send(socket, call_frame(2, "room/join", &[0x80])).await;
     let answer = next_answer(socket).await;
@@ -1073,7 +1073,7 @@ async fn leaves_the_registry_empty_after_ten_thousand_sessions() {
     let registry = registry.clone();
     clients.spawn(async move {
       for cycle in 0..200 {
-        let (mut socket, id) = welcomed_over_duplex(&endpoint).await;
+        let (mut socket, id) = welcomed_over_duplex(&endpoint, b"cbor").await;
         eventually(|| registry.get(&id).is_some(), "the session is registered after WELCOME").await;
         assert!(registry.user_sessions("shared").contains(&id));
         assert_eq!(registry.add_to_group(&id, &shared), Ok(true));
@@ -1107,7 +1107,7 @@ async fn removes_a_session_once_when_its_close_meets_the_idle_timeout() {
   config.idle_timeout = Duration::from_millis(20);
   let (endpoint, mut endings) = recording(&registry, MethodRegistry::new(), config);
   for cycle in 0..200 {
-    let (mut socket, _) = welcomed_over_duplex(&endpoint).await;
+    let (mut socket, _) = welcomed_over_duplex(&endpoint, b"cbor").await;
     tokio::time::sleep(Duration::from_micros(cycle * 200)).await;
     let _ = socket.send(Message::binary(close_frame(0))).await;
     drop(socket);
@@ -4729,4 +4729,117 @@ async fn bounds_the_items_a_handler_sends_to_a_client_that_stops_reading_whateve
     "{late} sends completed toward a client that reads nothing"
   );
   drop(socket);
+}
+
+fn target_methods() -> MethodRegistry<Handler> {
+  let mut methods = declared();
+  let handler = Handler::with_context(2, |context: HandlerContext, arguments| async move {
+    let [Arg::Text(route), Arg::Text(payload)] = arguments.as_slice() else { panic!("expected route and payload"); };
+    let id = context.session_id().unwrap();
+    let target = match route.as_str() {
+      "all" => Target::all(),
+      "self" => Target::session(id.clone()),
+      "sessions" => Target::sessions([id.clone()]),
+      _ => panic!("unknown test route {route}"),
+    };
+    let method = if payload == "undeclared" { "ui/missing" } else { "ui/progress" };
+    let arg = match payload.as_str() {
+      "bytes" | "undeclared" => Arg::Bytes(vec![1]),
+      "depth15" => nested(15),
+      "depth16" => nested(16),
+      "null" => Arg::Null,
+      _ => panic!("unknown test payload {payload}"),
+    };
+    let result = context.notify_target(&target, &MethodName::parse(method).unwrap(), vec![arg]).await;
+    let answer = match result {
+      Ok(()) => "sent",
+      Err(EncodeError::TooDeep) => "too deep",
+      Err(EncodeError::NotJson) => "not json",
+      other => panic!("unexpected admission result {other:?}"),
+    };
+    Ok(Arg::Text(answer.to_owned()))
+  });
+  methods.register_server_method("room/send", MethodEntry::call(handler).param::<String>("route").param::<String>("payload").returns::<String>()).unwrap();
+  methods
+}
+
+async fn send_target(socket: &mut WebSocketStream<DuplexStream>, stream: u8, codec: Codec, route: &str, payload: &str) {
+  let args = Arg::Array(vec![Arg::Text(route.to_owned()), Arg::Text(payload.to_owned())]);
+  let data = crate::methods::encode(&args, codec).unwrap();
+  send(socket, call_frame(stream, "room/send", &data)).await;
+}
+
+async fn target_frames(socket: &mut WebSocketStream<DuplexStream>, stream: u8, codec: Codec, status: &str, notification: Option<&Arg>) {
+  let mut frames = vec![next_answer(socket).await];
+  if notification.is_some() {
+    frames.push(next_answer(socket).await);
+    frames.sort_by_key(|frame| frame.stream);
+  }
+  let result = frames.pop().unwrap();
+  assert_eq!((result.stream, result.frame_type), (u64::from(stream), 0x13));
+  assert_eq!(result.data, crate::methods::encode(&Arg::Text(status.to_owned()), codec).unwrap().as_ref());
+  if let Some(arg) = notification {
+    let notify = frames.pop().unwrap();
+    assert_eq!((notify.stream, notify.frame_type), (0, 0x20));
+    assert_eq!(notify.header[&2], Value::Text("ui/progress".to_owned()));
+    assert_eq!(notify.data, crate::methods::encode(&Arg::Array(vec![arg.clone()]), codec).unwrap().as_ref());
+  }
+  assert!(tokio::time::timeout(Duration::from_millis(20), socket.next()).await.is_err());
+}
+
+#[tokio::test]
+async fn target_admission_distinguishes_single_session_from_fanout() {
+  let (log, _guard) = capture_log();
+  let registry = Registry::new();
+  let mut config = SessionConfig::default();
+  config.codecs = vec![Codec::Cbor, Codec::Json];
+  let (endpoint, _endings) = recording(&registry, target_methods(), config);
+  let (mut socket, id) = welcomed_over_duplex(&endpoint, b"cbor").await;
+  eventually(|| registry.get(&id).is_some(), "sender to register").await;
+  for (index, (route, payload, result, notification)) in [
+    ("all", "bytes", "not json", None),
+    ("sessions", "bytes", "not json", None),
+    ("self", "bytes", "sent", Some(Arg::Bytes(vec![1]))),
+    ("all", "depth15", "sent", Some(nested(15))),
+    ("all", "depth16", "too deep", None),
+    ("self", "depth15", "sent", Some(nested(15))),
+    ("self", "depth16", "too deep", None),
+    ("all", "undeclared", "sent", None),
+  ].into_iter().enumerate() {
+    let stream = u8::try_from(2 * (index + 1)).unwrap();
+    send_target(&mut socket, stream, Codec::Cbor, route, payload).await;
+    target_frames(&mut socket, stream, Codec::Cbor, result, notification.as_ref()).await;
+  }
+  assert_eq!(lines_naming(&log, "notification to the client refused"), 1);
+  let (mut json, id) = welcomed_over_duplex(&endpoint, b"json").await;
+  eventually(|| registry.get(&id).is_some(), "json session to register").await;
+  send_target(&mut json, 2, Codec::Json, "self", "bytes").await;
+  target_frames(&mut json, 2, Codec::Json, "not json", None).await;
+}
+
+#[tokio::test]
+async fn target_sends_to_both_live_sessions_while_another_queue_is_full() {
+  let registry = Registry::new();
+  let (endpoint, _endings) = recording(&registry, target_methods(), SessionConfig::default());
+  let (mut sender, _) = welcomed_over_duplex(&endpoint, b"cbor").await;
+  let (mut other, _) = welcomed_over_duplex(&endpoint, b"cbor").await;
+  let (slow, inbox) = Handle::channel();
+  let id = SessionId::parse("s_slow").unwrap();
+  let _registration = registry.register(Welcomed { id, user: None, codec: Codec::Cbor }, slow.clone());
+  for _ in 0..QUEUE {
+    slow.send_checked("ui/progress".to_owned(), Bytes::from_static(&[0x81, 0xf6])).await.unwrap();
+  }
+  eventually(|| registry.len() == 3, "all recipients to register").await;
+  send_target(&mut sender, 2, Codec::Cbor, "all", "null").await;
+  for socket in [&mut sender, &mut other] {
+    let frame = next_answer(socket).await;
+    assert_eq!((frame.stream, frame.frame_type, frame.data), (0, 0x20, vec![0x81, 0xf6]));
+  }
+  assert!(tokio::time::timeout(Duration::from_millis(20), sender.next()).await.is_err());
+  drop(inbox);
+  target_frames(&mut sender, 2, Codec::Cbor, "sent", None).await;
+}
+
+mod enqueue_tests {
+  include!("../delivery/tests.rs");
 }
