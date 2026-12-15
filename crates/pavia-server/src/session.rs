@@ -317,27 +317,45 @@ impl Membership<'_> {
 }
 
 struct Calls<'a, Z> {
+  /// The methods declared for this endpoint.
   methods: &'a MethodRegistry<Handler>,
+  /// The codec negotiated for this session.
   codec: Codec,
+  /// The policy that authorizes incoming method calls.
   authorizer: Arc<Z>,
+  /// The principal associated with the session.
   principal: Arc<Principal>,
+  /// The policy for disclosing unexpected handler errors.
   disclosure: Disclosure,
+  /// The limits for decoding data sections.
   limits: DataLimits,
+  /// The tasks running incoming calls.
   running: JoinSet<Result<Finished, Failed>>,
+  /// The call state for each running task.
   streams: HashMap<task::Id, RunningCall>,
+  /// The task to abort for each active stream.
   tasks: HashMap<u64, AbortHandle>,
   /// The endpoint's delivery state shared with every handler.
   delivery: Arc<Delivery>,
   /// The session identity shared with every handler context after establishment.
   id: Option<Arc<SessionId>>,
+  /// The lane that runs incoming notification handlers in order.
   lane: Lane,
+  /// The pending server-initiated calls to the client.
   outgoing: Outgoing,
+  /// The handle through which handlers send commands to this session.
   handle: Handle,
+  /// The channel handlers use to yield outgoing stream items.
   items: mpsc::Sender<Yielded>,
+  /// The receiving end for yielded items.
   item_inbox: mpsc::Receiver<Yielded>,
+  /// The yielded item waiting for credit on each blocked stream.
   parked: HashMap<u64, Yielded>,
+  /// The channel handlers use to request incoming stream items.
   pulls: mpsc::Sender<Pull>,
+  /// The receiving end for item requests.
   pull_inbox: mpsc::Receiver<Pull>,
+  /// The delivery slot for each incoming item stream.
   slots: HashMap<u64, Slot>,
 }
 
