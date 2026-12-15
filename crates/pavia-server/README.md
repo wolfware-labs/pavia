@@ -57,7 +57,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-`Permissive` and `AllowAll` accept every client and are meant for examples and tests; replace them with your own authentication hooks before you expose the endpoint. The `pavia_server::manifest` module exports the manifest of the registered methods, which [`pavia-cli`](https://crates.io/crates/pavia-cli) turns into a TypeScript client for [`@pavia/client`](https://www.npmjs.com/package/@pavia/client). A larger server with streams and server-initiated calls is the [`demo` example](https://github.com/wolfware-labs/pavia/blob/main/crates/pavia-server/examples/demo.rs).
+`Permissive` and `AllowAll` accept every client and are meant for examples and tests; replace them with your own authentication hooks before you expose the endpoint. The endpoint does not check the `Origin` header yet. An authenticator that trusts cookies must compare `context.header("origin")` on the `RequestContext` it receives against the application's allowed origins, and refuse the request otherwise. The `pavia_server::manifest` module exports the manifest of the registered methods, which [`pavia-cli`](https://crates.io/crates/pavia-cli) turns into a TypeScript client for [`@pavia/client`](https://www.npmjs.com/package/@pavia/client). A larger server with streams and server-initiated calls is the [`demo` example](https://github.com/wolfware-labs/pavia/blob/main/crates/pavia-server/examples/demo.rs).
 
 ## Status
 
