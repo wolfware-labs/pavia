@@ -433,24 +433,46 @@ fn answers_plain_http1_and_unimplemented_extended_connect_with_426() {
 
 #[test]
 fn refuses_early_data_before_any_upgrade() {
-  for values in [&["1"][..], &["0"], &["1", "1"]] {
+  for values in [
+    &[HeaderValue::from_static("1")][..],
+    &[HeaderValue::from_static("0")],
+    &[HeaderValue::from_static("1"), HeaderValue::from_static("1")],
+    &[HeaderValue::from_static("")],
+    &[HeaderValue::from_bytes(b"\xff").unwrap()],
+  ] {
     let mut request = "ws://localhost/rt".into_client_request().unwrap();
     request
       .headers_mut()
       .insert(header::SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static(SUBPROTOCOL));
     for value in values {
-      request.headers_mut().append("early-data", HeaderValue::from_static(value));
+      request.headers_mut().append("early-data", value.clone());
     }
-    assert_eq!(super::answer(&request).unwrap_err().status(), StatusCode::TOO_EARLY);
+    assert_eq!(
+      super::answer(&request).unwrap_err().status(),
+      StatusCode::TOO_EARLY,
+      "{values:?}"
+    );
   }
-  let request = Request::builder()
-    .uri(PATH)
-    .version(Version::HTTP_2)
-    .method(Method::CONNECT)
-    .header("early-data", "1")
-    .body(())
-    .unwrap();
-  assert_eq!(super::answer(&request).unwrap_err().status(), StatusCode::TOO_EARLY);
+  for (version, method) in [
+    (Version::HTTP_11, Method::GET),
+    (Version::HTTP_2, Method::GET),
+    (Version::HTTP_2, Method::CONNECT),
+  ] {
+    let request = Request::builder()
+      .uri(PATH)
+      .version(version)
+      .method(method)
+      .header("early-data", "1")
+      .body(())
+      .unwrap();
+    assert_eq!(
+      super::answer(&request).unwrap_err().status(),
+      StatusCode::TOO_EARLY,
+      "{} {:?}",
+      request.method(),
+      request.version()
+    );
+  }
 }
 
 #[tokio::test]
