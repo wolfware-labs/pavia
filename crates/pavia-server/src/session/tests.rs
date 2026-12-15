@@ -40,7 +40,7 @@ use crate::methods::{
   Delivered, Finished, Handler, HandlerContext, HandlerError, ItemError, MethodEntry, MethodName, MethodRegistry, Pull,
   StatusError, Yielded,
 };
-use crate::sessions::{CallError, CallOptions, Calling, Claim, Handle, Queued, Registry};
+use crate::sessions::{CallError, CallOptions, Calling, Claim, GroupName, Handle, Queued, Registry};
 use crate::test_support::{EXPECT_WITHIN, confirm, floor_frame, has_ws_close, send, serve_on_loopback, upgraded};
 use crate::websocket::{Config, Endpoint, SUBPROTOCOL, Transport};
 
@@ -913,6 +913,47 @@ where
   let mut socket = open(client).await;
   let id = established(&mut socket).await;
   (socket, id)
+}
+
+#[tokio::test]
+async fn handlers_change_only_their_own_sessions_group_membership() {
+  let registry = Registry::new();
+  let mut methods = MethodRegistry::new();
+  let join = Handler::with_context(0, |context: HandlerContext, _| async move {
+    context
+      .join_group(&GroupName::parse("room:42").unwrap())
+      .map(Arg::Bool)
+      .map_err(HandlerError::unexpected)
+  });
+  let leave = Handler::with_context(0, |context: HandlerContext, _| async move {
+    Ok(Arg::Bool(context.leave_group("room:42")))
+  });
+  methods.register_server_method("room/join", MethodEntry::call(join)).unwrap();
+  methods
+    .register_server_method("room/leave", MethodEntry::call(leave))
+    .unwrap();
+  let (endpoint, mut endings) = recording(&registry, methods, SessionConfig::default());
+  let (mut first, first_id) = welcomed_over_duplex(&endpoint).await;
+  let (mut second, second_id) = welcomed_over_duplex(&endpoint).await;
+  for socket in [&mut first, &mut second] {
+    send(socket, call_frame(2, "room/join", &[0x80])).await;
+    let answer = next_answer(socket).await;
+    assert_eq!((answer.stream, answer.frame_type, answer.data), (2, 0x13, vec![0xf5]));
+  }
+  let members = registry.group_members("room:42");
+  assert_eq!(members.len(), 2);
+  assert!(members.contains(&first_id));
+  assert!(members.contains(&second_id));
+  send(&mut first, close_frame(0)).await;
+  assert_eq!(
+    closed_with(&collect(&mut endings, 1).await, CloseCode::Normal, Side::Client),
+    1
+  );
+  assert_eq!(registry.group_members("room:42"), [second_id]);
+  send(&mut second, call_frame(4, "room/leave", &[0x80])).await;
+  let answer = next_answer(&mut second).await;
+  assert_eq!((answer.stream, answer.frame_type, answer.data), (4, 0x13, vec![0xf5]));
+  assert!(registry.group_members("room:42").is_empty());
 }
 
 async fn collect(endings: &mut mpsc::UnboundedReceiver<Ending>, count: usize) -> Vec<Ending> {
@@ -2247,6 +2288,7 @@ fn bare_calls(methods: &MethodRegistry<Handler>) -> Calls<'_, AllowAll> {
     running: JoinSet::new(),
     streams: HashMap::new(),
     tasks: HashMap::new(),
+    registered: None,
     lane: Lane::default(),
     outgoing: Outgoing::default(),
     handle: Handle::channel().0,

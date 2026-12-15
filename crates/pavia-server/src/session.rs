@@ -35,7 +35,7 @@ use crate::methods::{
   MethodRegistry, Pull, Undeclared, Yielded, Yields, encode,
 };
 use crate::session_id;
-use crate::sessions::{self, Handle, Inbox, Queued, Registration, Registry};
+use crate::sessions::{self, Handle, Inbox, Queued, Registered, Registration, Registry};
 use crate::websocket::{CLOSE_FLUSH, Received, Transport, TransportError};
 
 mod lane;
@@ -177,6 +177,7 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
     running: JoinSet::new(),
     streams: HashMap::new(),
     tasks: HashMap::new(),
+    registered: None,
     lane: Lane::default(),
     outgoing: Outgoing::default(),
     handle,
@@ -302,6 +303,8 @@ struct Calls<'a, Z> {
   running: JoinSet<Result<Finished, Failed>>,
   streams: HashMap<task::Id, RunningCall>,
   tasks: HashMap<u64, AbortHandle>,
+  /// The session identity shared with every handler context after establishment.
+  registered: Option<Arc<Registered>>,
   lane: Lane,
   outgoing: Outgoing,
   handle: Handle,
@@ -488,6 +491,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
       running,
       streams,
       tasks,
+      registered: _,
       lane,
       outgoing,
       handle: _,
@@ -534,7 +538,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
       self.handle.clone(),
       self.codec,
       Arc::clone(self.methods.client_declarations()),
-      self.lane.id(),
+      self.registered.clone(),
     )
   }
 
@@ -915,6 +919,10 @@ async fn carry_out<Z: Authorizer + 'static>(
       Output::Established { session: id } => {
         calls.codec = session.negotiated().expect("an established session has a codec").codec;
         calls.lane.established(&id);
+        calls.registered = Some(Arc::new(Registered {
+          registry: membership.registry.clone(),
+          id: id.clone(),
+        }));
         membership.welcoming = Some(id);
       }
       Output::Notify { notify } => {

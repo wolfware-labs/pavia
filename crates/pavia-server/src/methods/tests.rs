@@ -14,7 +14,7 @@ use super::{
   AcceptError, Accepts, Delivered, Finished, Handler, HandlerContext, HandlerError, InvalidMethodName, ItemError, Kind,
   MethodEntry, MethodName, MethodRegistry, Pull, RegisterError, StatusError, Undeclared, Yielded, Yields,
 };
-use crate::sessions::{Handle, Queued};
+use crate::sessions::{GroupName, Handle, Queued};
 
 #[test]
 fn accepts_names_that_follow_the_rule() {
@@ -215,6 +215,14 @@ fn takes_an_anyhow_error_as_unexpected_with_its_chain() {
   };
   assert_eq!(boxed.to_string(), "saving the user");
   assert_eq!(boxed.source().map(ToString::to_string).as_deref(), Some("connection reset"));
+}
+
+#[test]
+fn group_changes_without_a_registered_session_are_no_ops() {
+  let (context, _) = context(Codec::Cbor);
+  let name = GroupName::parse("g").unwrap();
+  assert_eq!(context.join_group(&name), Ok(false));
+  assert!(!context.leave_group(name.as_str()));
 }
 
 fn context(codec: Codec) -> (HandlerContext, mpsc::Receiver<Queued>) {

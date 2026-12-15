@@ -52,11 +52,6 @@ impl Lane {
     self.session.as_deref()
   }
 
-  /// The session ID once the session is established, shared with each handler's context.
-  pub(super) fn id(&self) -> Option<Arc<str>> {
-    self.session.clone()
-  }
-
   pub(super) fn receive<Z: Authorizer + 'static>(
     &mut self,
     notify: &Notify,

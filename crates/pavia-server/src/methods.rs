@@ -43,7 +43,7 @@ use pavia_proto::stream::Shape;
 use thiserror::Error;
 
 use crate::manifest::manifest_shape;
-use crate::sessions::{CallError, CallOptions, Handle};
+use crate::sessions::{CallError, CallOptions, GroupName, Handle, Registered, TooManyGroups};
 
 mod accepts;
 mod yields;
@@ -592,21 +592,48 @@ pub struct HandlerContext {
   session: Handle,
   codec: Codec,
   client: Arc<ClientMethods>,
-  id: Option<Arc<str>>,
+  /// The established session that invoked the handler.
+  registered: Option<Arc<Registered>>,
 }
 
 impl HandlerContext {
-  pub(crate) const fn new(session: Handle, codec: Codec, client: Arc<ClientMethods>, id: Option<Arc<str>>) -> Self {
+  pub(crate) const fn new(
+    session: Handle,
+    codec: Codec,
+    client: Arc<ClientMethods>,
+    registered: Option<Arc<Registered>>,
+  ) -> Self {
     Self {
       session,
       codec,
       client,
-      id,
+      registered,
     }
   }
 
   pub(crate) const fn codec(&self) -> Codec {
     self.codec
+  }
+
+  /// Adds the calling session to `group`. Returns true for an existing membership
+  /// and false if this context has no registered session.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`TooManyGroups`] if the new membership would exceed the registry's per-session limit.
+  pub fn join_group(&self, group: &GroupName) -> Result<bool, TooManyGroups> {
+    let Some(session) = &self.registered else {
+      return Ok(false);
+    };
+    session.registry.add_to_group(&session.id, group)
+  }
+
+  /// Removes the calling session from `group`. Returns true if it was a member.
+  pub fn leave_group(&self, group: &str) -> bool {
+    self
+      .registered
+      .as_ref()
+      .is_some_and(|session| session.registry.remove_from_group(&session.id, group))
   }
 
   /// Sends NOTIFY to the session's client, calling its client method `method` with `arguments`
@@ -637,7 +664,7 @@ impl HandlerContext {
   pub async fn notify(&self, method: &MethodName, arguments: Vec<Value>) -> Result<bool, EncodeError> {
     if let Err(undeclared) = Undeclared::check_notify(&self.client, method.as_str(), arguments.len()) {
       tracing::warn!(
-        session = self.id.as_deref(),
+        session = self.registered.as_ref().map(|session| session.id.as_str()),
         method = method.as_str(),
         reason = %undeclared,
         "notification to the client refused"

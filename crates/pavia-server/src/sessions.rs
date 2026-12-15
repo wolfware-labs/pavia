@@ -489,6 +489,15 @@ impl Registry {
   }
 }
 
+/// The registry and ID that let a handler act on its own session.
+#[derive(Debug)]
+pub(crate) struct Registered {
+  /// The registry that owns the session.
+  pub(crate) registry: Registry,
+  /// The session that invoked the handler.
+  pub(crate) id: SessionId,
+}
+
 /// A registered session. Dropping it removes the session, once, and only the entry this
 /// registration made: a later registration under the same ID stays, even with the same handle.
 #[derive(Debug)]
