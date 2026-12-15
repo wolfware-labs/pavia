@@ -1,7 +1,43 @@
 # pavia-codec
 
-Typed data sections: a value of a contract type ([spec](https://github.com/wolfware-labs/pavia/blob/main/spec/pavia-protocol.md) section 12.1) encoded and decoded in the `cbor` and `json` codecs as spec section 12.3 maps them, on top of the untyped data-section codec of `pavia-proto`.
+Typed data sections for Pavia: a value of a contract type is checked against its type, encoded and decoded in the `cbor` and `json` codecs. It sits on the untyped data-section codec of [`pavia-proto`](https://crates.io/crates/pavia-proto) and the type system of [`pavia-contract`](https://crates.io/crates/pavia-contract), and performs no IO.
 
-Rules: Must not perform IO. It depends on `pavia-proto` and `pavia-contract`; `pavia-contract` stays free of `pavia-proto`, so code generation and the CLI never link the protocol crate.
+## Install
 
-Part of the [Pavia workspace](https://github.com/wolfware-labs/pavia); see the repository README for the layout and [`docs/design/sans-io.md`](https://github.com/wolfware-labs/pavia/blob/main/docs/design/sans-io.md) for the crate boundaries.
+```sh
+cargo add pavia-codec pavia-contract pavia-proto
+```
+
+## Example
+
+Encode a `u64` in the `json` codec. The codec writes 64-bit integers as decimal strings, so the whole range survives JavaScript numbers:
+
+```rust
+use pavia_codec::{decode, encode};
+use pavia_contract::schema::{Primitive, Type, Types};
+use pavia_proto::data::{Codec, DataLimits, Value};
+
+fn main() {
+  let ty = Type::from(Primitive::U64);
+  let types = Types::new();
+  let json = encode(&ty, &types, &Value::Unsigned(u64::MAX), Codec::Json).unwrap();
+  println!("{}", String::from_utf8_lossy(&json));
+  let back = decode(&ty, &types, &json, Codec::Json, &DataLimits::default()).unwrap();
+  assert_eq!(back, Value::Unsigned(u64::MAX));
+}
+```
+
+It prints `"18446744073709551615"`. `encode` refuses a value that does not fit its type, and `decode` refuses an encoding the type does not allow, such as an integer out of range or a duplicate key.
+
+## Status
+
+This is an early 0.x release: the API can change between releases.
+
+- Website: [pavia.sh](https://pavia.sh)
+- Repository: [wolfware-labs/pavia](https://github.com/wolfware-labs/pavia)
+- Protocol spec: [spec/pavia-protocol.md](https://github.com/wolfware-labs/pavia/blob/main/spec/pavia-protocol.md)
+- Roadmap: [ROADMAP.md](https://github.com/wolfware-labs/pavia/blob/main/ROADMAP.md)
+
+## License
+
+MIT OR Apache-2.0.
