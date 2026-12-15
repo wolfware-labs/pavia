@@ -817,3 +817,21 @@ async fn refuses_an_item_that_does_not_encode_once_the_session_is_gone() {
     Err(ItemError::Refused(ItemRefused::Closed))
   ));
 }
+
+#[test]
+fn notify_declared_logs_each_refusal_and_accepts_a_matching_notification() {
+  let mut methods = MethodRegistry::<()>::new();
+  methods.register_client_method("ui/ask", MethodEntry::call(())).unwrap();
+  methods.register_client_method("ui/show", MethodEntry::notify(()).param::<String>("text")).unwrap();
+  for (name, count, accepted) in [("ui/missing", 0, false), ("ui/ask", 0, false), ("ui/show", 0, false), ("ui/show", 1, true)] {
+    let (log, _guard) = crate::test_support::capture_log();
+    let method = MethodName::parse(name).unwrap();
+    assert_eq!(super::notify_declared(methods.client_declarations(), &method, count, None), accepted);
+    let text = log.text();
+    assert_eq!(text.lines().filter(|line| line.contains("notification to the client refused") && line.contains(name)).count(), usize::from(!accepted), "{text}");
+  }
+}
+
+mod encoded_tests {
+  include!("../delivery/encoded/tests.rs");
+}

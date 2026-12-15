@@ -1,4 +1,6 @@
+use std::io;
 use std::net::SocketAddr;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -9,6 +11,10 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
+
+use tracing::Dispatch;
+use tracing::dispatcher::DefaultGuard;
+use tracing::subscriber::NoSubscriber;
 
 use crate::methods::MethodName;
 use crate::websocket::{Endpoint, Transport};
@@ -75,4 +81,42 @@ pub(crate) fn has_ws_close(bytes: &[u8], code: u16) -> bool {
 
 pub(crate) async fn send<S: AsyncRead + AsyncWrite + Unpin>(socket: &mut WebSocketStream<S>, message: impl Into<Bytes>) {
   socket.send(Message::binary(message)).await.unwrap();
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct Captured(Arc<Mutex<Vec<u8>>>);
+
+impl Captured {
+  pub(crate) fn text(&self) -> String {
+    String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+  }
+}
+
+impl io::Write for Captured {
+  fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+    self.0.lock().unwrap().extend_from_slice(bytes);
+    Ok(bytes.len())
+  }
+
+  fn flush(&mut self) -> io::Result<()> {
+    Ok(())
+  }
+}
+
+/// Captures this thread's log until the guard drops.
+///
+/// tracing-core asks only the current thread's subscriber for a new callsite's
+/// interest while one dispatcher is registered, so a test without a subscriber
+/// that reaches a callsite first would disable it for every test. The idle
+/// dispatcher kept in `OTHER` makes it ask every registered subscriber instead.
+pub(crate) fn capture_log() -> (Captured, DefaultGuard) {
+  static OTHER: OnceLock<Dispatch> = OnceLock::new();
+  OTHER.get_or_init(|| Dispatch::new(NoSubscriber::default()));
+  let log = Captured::default();
+  let writer = log.clone();
+  let subscriber = tracing_subscriber::fmt()
+    .with_ansi(false)
+    .with_writer(move || writer.clone())
+    .finish();
+  (log, tracing::subscriber::set_default(subscriber))
 }

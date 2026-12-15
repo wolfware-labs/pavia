@@ -3,7 +3,7 @@ use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
@@ -30,9 +30,6 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode as WsClos
 use tokio_tungstenite::tungstenite::protocol::frame::coding::{Data, OpCode};
 use tokio_tungstenite::tungstenite::{Message, Utf8Bytes};
 use tokio_tungstenite::{WebSocketStream, client_async};
-use tracing::Dispatch;
-use tracing::dispatcher::DefaultGuard;
-use tracing::subscriber::NoSubscriber;
 
 use super::{Calls, Disclosure, Failed, Lane, Outgoing, Refusal, RunningCall, Slot, authenticated, run, validate_call};
 use crate::auth::{AllowAll, AuthFailure, Authenticator, Authorizer, Permissive, Principal, RequestContext};
@@ -41,7 +38,7 @@ use crate::methods::{
   StatusError, Yielded,
 };
 use crate::sessions::{CallError, CallOptions, Calling, Claim, GroupName, Handle, Queued, Registry};
-use crate::test_support::{EXPECT_WITHIN, confirm, floor_frame, has_ws_close, send, serve_on_loopback, upgraded};
+use crate::test_support::{Captured, EXPECT_WITHIN, capture_log, confirm, floor_frame, has_ws_close, send, serve_on_loopback, upgraded};
 use crate::websocket::{Config, Endpoint, SUBPROTOCOL, Transport};
 
 type Socket = WebSocketStream<TcpStream>;
@@ -2033,26 +2030,6 @@ async fn shares_one_authorizer_between_the_calls_of_a_session() {
   assert_eq!((runs.load(Ordering::SeqCst), authorizer.0.load(Ordering::SeqCst)), (1, 2));
 }
 
-#[derive(Clone, Default)]
-struct Captured(Arc<Mutex<Vec<u8>>>);
-
-impl Captured {
-  fn text(&self) -> String {
-    String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
-  }
-}
-
-impl io::Write for Captured {
-  fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-    self.0.lock().unwrap().extend_from_slice(bytes);
-    Ok(bytes.len())
-  }
-
-  fn flush(&mut self) -> io::Result<()> {
-    Ok(())
-  }
-}
-
 fn failing() -> Arc<MethodRegistry<Handler>> {
   let mut methods = MethodRegistry::new();
   methods
@@ -2131,24 +2108,6 @@ fn failing() -> Arc<MethodRegistry<Handler>> {
 #[derive(Debug, thiserror::Error)]
 #[error("loading the user failed")]
 struct LoadFailed(#[source] io::Error);
-
-/// Captures this thread's log until the guard drops.
-///
-/// tracing-core asks only the current thread's subscriber for a new callsite's
-/// interest while one dispatcher is registered, so a test without a subscriber
-/// that reaches a callsite first would disable it for every test. The idle
-/// dispatcher kept in `OTHER` makes it ask every registered subscriber instead.
-fn capture_log() -> (Captured, DefaultGuard) {
-  static OTHER: OnceLock<Dispatch> = OnceLock::new();
-  OTHER.get_or_init(|| Dispatch::new(NoSubscriber::default()));
-  let log = Captured::default();
-  let writer = log.clone();
-  let subscriber = tracing_subscriber::fmt()
-    .with_ansi(false)
-    .with_writer(move || writer.clone())
-    .finish();
-  (log, tracing::subscriber::set_default(subscriber))
-}
 
 async fn logged_answer(method: &str) -> (Answer, String) {
   let (log, _logging) = capture_log();
