@@ -11,10 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use ciborium::Value as Cbor;
 use fixed_user::FixedUser;
-use futures_util::{SinkExt, StreamExt};
-use hyper::header::{HeaderValue, SEC_WEBSOCKET_PROTOCOL};
 use pavia_proto::registry::{CloseCode, StatusCode};
 use pavia_proto::session::{Config as SessionConfig, Ending};
 use pavia_proto::session_id::SessionId;
@@ -23,20 +20,14 @@ use pavia_server::auth::{AllowAll, Principal};
 use pavia_server::methods::{Handler, HandlerError, MethodEntry, MethodName, MethodRegistry};
 use pavia_server::session;
 use pavia_server::sessions::{CallOptions, GroupName, Registry};
-use pavia_server::websocket::{Config, Endpoint, SUBPROTOCOL, Transport};
-use runner::wire::{self, Frame};
-use support::EXPECT_WITHIN;
-use tokio::io::DuplexStream;
+use pavia_server::websocket::{Config, Endpoint, Transport};
+use support::{EXPECT_WITHIN, Socket, receive, send, until, welcomed};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
-use tokio::time::{sleep, timeout};
-use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::{WebSocketStream, client_async};
+use tokio::time::timeout;
 
 const CALLS: usize = 25;
 const CONFIRM: &str = "peer/confirm";
-type Socket = WebSocketStream<DuplexStream>;
 
 struct LiveHandler(Arc<AtomicUsize>);
 
@@ -90,30 +81,6 @@ fn methods(live: &Arc<AtomicUsize>) -> MethodRegistry<Handler> {
   methods
 }
 
-async fn send(socket: &mut Socket, stream: u64, frame_type: u8, fields: Vec<(Cbor, Cbor)>, data: Vec<u8>) {
-  let frame = Frame {
-    stream,
-    frame_type,
-    flags: 0,
-    header: Some(Cbor::Map(fields)),
-    data,
-  };
-  socket.send(Message::binary(wire::encode(&frame).unwrap())).await.unwrap();
-}
-
-async fn receive(socket: &mut Socket) -> Vec<Frame> {
-  let Some(Ok(Message::Binary(message))) = socket.next().await else {
-    panic!("expected a binary message");
-  };
-  wire::decode(&message).unwrap()
-}
-
-async fn until(condition: impl Fn() -> bool) {
-  while !condition() {
-    sleep(Duration::from_millis(1)).await;
-  }
-}
-
 struct Peer {
   socket: Socket,
   registry: Registry,
@@ -147,38 +114,7 @@ async fn connect(live: &Arc<AtomicUsize>) -> Peer {
       report.send(ending).unwrap();
     }
   });
-  let (client, server) = tokio::io::duplex(1 << 16);
-  tokio::spawn(async move { endpoint.serve_connection(server, None).await.unwrap() });
-  let mut request = "ws://localhost/rt".into_client_request().unwrap();
-  request
-    .headers_mut()
-    .insert(SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static(SUBPROTOCOL));
-  let (mut socket, _) = client_async(request, client).await.unwrap();
-  send(
-    &mut socket,
-    0,
-    0x01,
-    vec![
-      (14.into(), Cbor::Array(vec![1.into()])),
-      (16.into(), Cbor::Array(vec!["cbor".into()])),
-      (
-        18.into(),
-        Cbor::Array(vec!["calls".into(), "streams".into(), "server-calls".into()]),
-      ),
-      (21.into(), Cbor::Map(vec![(48.into(), (CALLS as u64).into())])),
-    ],
-    vec![],
-  )
-  .await;
-  let frames = receive(&mut socket).await;
-  let [welcome] = frames.as_slice() else {
-    panic!("expected one WELCOME: {frames:?}")
-  };
-  assert_eq!((welcome.stream, welcome.frame_type), (0, 0x02));
-  let fields = welcome.header.as_ref().unwrap().as_map().unwrap();
-  let (_, id) = fields.iter().find(|(key, _)| *key == Cbor::from(19)).expect("session ID");
-  let id = SessionId::parse(id.as_text().unwrap()).unwrap();
-  until(|| registry.get(&id).is_some()).await;
+  let (socket, id) = welcomed(&endpoint, &registry, CALLS as u64, None).await;
   Peer {
     socket,
     registry,
