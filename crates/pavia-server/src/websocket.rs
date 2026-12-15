@@ -184,7 +184,7 @@ where
   /// A TLS stream must deliver application data only after the TLS handshake completes. Disable
   /// TLS 1.3 early data at the listener. A TLS-terminating proxy must reject early requests or
   /// forward them with `Early-Data: 1`. The endpoint answers 425 for any request on its path that
-  /// carries the header.
+  /// carries the header, before the 426 and 405 rules of §4.3. The well-known sub-path is exempt.
   ///
   /// A caller that passes a TCP stream, or a TLS stream over one, calls `TcpStream::set_nodelay(true)` on
   /// the socket first, as [`serve`](Self::serve) does.

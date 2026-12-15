@@ -105,14 +105,15 @@ A Pavia **endpoint** is a single URL path (e.g. `https://example.com/rt`). One s
 - **TLS early data (0-RTT):** servers MUST NOT process HELLO or any other frame received in TLS 1.3 / QUIC 0-RTT early data, because early data can be replayed. Servers either disable 0-RTT or defer reading until the handshake completes.
 - **Pre-WELCOME pipelining:** after sending HELLO, a client MAY send further frames without waiting for WELCOME (this saves one round trip on every connect and resume). Before WELCOME a client MUST NOT send more than 64 KiB of frames after HELLO. The server MUST NOT process them before authentication succeeds; it buffers them subject to a **pre-authentication buffer limit** (default and minimum 64 KiB) and closes with LIMIT_EXCEEDED if it is exceeded. Servers MUST accept at least 64 KiB of pipelined frames. The 64 KiB floor on `max_frame` and `window` binds both peers: a server MUST NOT advertise either below 64 KiB in WELCOME, so a client that knows no server limits yet can always pipeline within them, and a client MUST NOT advertise either below 64 KiB in HELLO; a HELLO that does is malformed (§7.1). Pipelined frames carry `seq` when the client requested `resume` (§7.8); a server that does not grant `resume` ignores `seq`. On REJECT, or CLOSE received before WELCOME, everything pipelined is discarded and the client library fails pending calls locally with UNAVAILABLE (§8.4, `nx: true`). A transport loss before WELCOME arrives is not proof of that (the server may already have sent WELCOME and processed the frames). Servers MUST NOT send anything but WELCOME, REJECT or CLOSE before WELCOME.
 
-**HTTP refusals.** A server that refuses a request on the endpoint path answers with these statuses on HTTP/1.1, HTTP/2 and HTTP/3, for both bindings:
+**HTTP refusals.** A server that refuses an upgrade or CONNECT request answers with these statuses on HTTP/1.1, HTTP/2 and HTTP/3, for both bindings:
 
 | Condition | Status |
 |---|---|
 | `pavia.1` not offered (§4.2, §4.3) | 400 Bad Request |
 | `Origin` present and not allowed | 403 Forbidden |
-| A request on the endpoint path, other than the well-known sub-path (§12.6), with an `Early-Data` header field (RFC 8470 §5.1) | 425 Too Early |
 | Per-address rate limit (§14) | 429 Too Many Requests, with `Retry-After` |
+
+**Early data.** A request on the endpoint path, other than the well-known sub-path (§12.6), that carries an `Early-Data` header field (RFC 8470 §5.1) is answered `425 Too Early` on HTTP/1.1, HTTP/2 and HTTP/3, for both bindings, whatever its method and whether or not it is an upgrade or CONNECT. This answer takes precedence over the `426` and `405` rules of §4.3.
 
 ### 4.2 WebTransport binding
 - The client establishes a WebTransport session to `https://host{path}` (HTTP/3 extended CONNECT, `:protocol = webtransport`).
@@ -1093,7 +1094,7 @@ A message sent to many sessions SHOULD be encoded once per codec, with only the 
 - **Error disclosure:** internal error details are not sent to clients by default (§8.4).
 - **Presence privacy:** presence reveals who is subscribed; channel authorization must account for it. Session IDs appear in presence entries; they are public identifiers, never credentials (§7.2), and cannot be used to target or resume a session from the client side.
 - **Rate limits (normative):** per source address: handshakes and resume attempts. Per session: stream opens and CANCELs (§6.5), PINGs (§7.4), notifications, datagrams, control requests. Defaults in §16; every rate is a token bucket (§16). Every inbound datagram counts, including datagrams dropped as unbound or malformed (§11.2, §11.3). Frames retransmitted after resumption (§7.8) do not count against per-session rate limits. Exceeding a per-session limit closes with LIMIT_EXCEEDED; per-address limits reject at the transport layer with 429 (§4.1).
-- **Replay:** no frame from TLS/QUIC 0-RTT early data is processed (§4.1); resume tokens are single-use (§7.8). A server MUST answer a request on the endpoint path that carries `Early-Data` with 425 Too Early, before the 426 and 405 rules and before it starts a session (§4.1, §4.3).
+- **Replay:** no frame from TLS/QUIC 0-RTT early data is processed (§4.1); resume tokens are single-use (§7.8). Except on the well-known sub-path (§12.6), a server MUST answer a request on the endpoint path that carries `Early-Data` with 425 Too Early, before the 426 and 405 rules and before it starts a session (§4.1, §4.3).
 - **Compression:** none in v1 and `permessage-deflate` is not negotiated (§4.3). Any future compression MUST never compress credential-bearing frames (HELLO, AUTH_REFRESH) together with attacker-influenced data.
 - **CBOR:** headers contain no tags and MUST be rejected if they do; typed data accepts only declared tags (§12.3). Depth, size and length checks precede allocation everywhere.
 
