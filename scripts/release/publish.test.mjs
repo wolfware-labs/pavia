@@ -46,6 +46,14 @@ describe("TailBuffer", () => {
     assert.equal(compacted, true);
   });
 
+  it("retains a tail between half the cap and the cap", () => {
+    const tail = new TailBuffer(3);
+    tail.push(Buffer.from("ab"));
+    assert.equal(tail.toString(), "ab");
+    assert.equal(tail.truncated, false);
+    assert.equal(tail.retained, 2);
+  });
+
   it("keeps twice the cap and returns the last cap bytes", () => {
     const tail = new TailBuffer(3);
     tail.push(Buffer.from("abc"));
