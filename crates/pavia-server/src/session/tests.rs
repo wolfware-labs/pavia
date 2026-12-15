@@ -951,6 +951,19 @@ fn recording(
   Endpoint<impl Fn(Transport) -> Boxed + Clone + Send + Sync + 'static>,
   mpsc::UnboundedReceiver<Ending>,
 ) {
+  recording_with(registry, methods, config, Arc::new(Permissive))
+}
+
+/// Records every ending while authenticating connections with the supplied policy.
+fn recording_with<A: Authenticator + 'static>(
+  registry: &Registry,
+  methods: MethodRegistry<Handler>,
+  config: SessionConfig,
+  auth: Arc<A>,
+) -> (
+  Endpoint<impl Fn(Transport) -> Boxed + Clone + Send + Sync + 'static>,
+  mpsc::UnboundedReceiver<Ending>,
+) {
   let (ended, endings) = mpsc::unbounded_channel();
   let methods = Arc::new(methods);
   let registry = registry.clone();
@@ -959,8 +972,9 @@ fn recording(
     let registry = registry.clone();
     let ended = ended.clone();
     let methods = Arc::clone(&methods);
+    let auth = Arc::clone(&auth);
     Box::pin(async move {
-      let _ = ended.send(run(transport, &registry, &methods, &Permissive, &Arc::new(AllowAll)).await);
+      let _ = ended.send(run(transport, &registry, &methods, &*auth, &Arc::new(AllowAll)).await);
     })
   });
   (endpoint, endings)
@@ -975,7 +989,8 @@ where
   let endpoint = endpoint.clone();
   tokio::spawn(async move { endpoint.serve_connection(server, None).await });
   let mut socket = open(client).await;
-  let id = established(&mut socket).await;
+  send(&mut socket, hello_frame()).await;
+  let id = welcome_id(&next_welcome(&mut socket).await);
   (socket, id)
 }
 
@@ -1045,7 +1060,8 @@ fn closed_with(endings: &[Ending], code: CloseCode, by: Side) -> usize {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn leaves_the_registry_empty_after_ten_thousand_sessions() {
   let registry = Registry::new();
-  let (endpoint, mut endings) = recording(&registry, MethodRegistry::new(), SessionConfig::default());
+  let auth = Recording::answering(Some(Ok(Principal::for_user("shared"))));
+  let (endpoint, mut endings) = recording_with(&registry, MethodRegistry::new(), SessionConfig::default(), auth);
   let mut clients = tokio::task::JoinSet::new();
   let shared = GroupName::parse("g").unwrap();
   for client in 0..50 {
@@ -1056,6 +1072,7 @@ async fn leaves_the_registry_empty_after_ten_thousand_sessions() {
       for cycle in 0..200 {
         let (mut socket, id) = welcomed_over_duplex(&endpoint).await;
         eventually(|| registry.get(&id).is_some(), "the session is registered after WELCOME").await;
+        assert!(registry.user_sessions("shared").contains(&id));
         assert_eq!(registry.add_to_group(&id, &shared), Ok(true));
         let personal = GroupName::parse(id.as_str()).unwrap();
         assert_eq!(registry.add_to_group(&id, &personal), Ok(true));
@@ -1076,6 +1093,7 @@ async fn leaves_the_registry_empty_after_ten_thousand_sessions() {
   collect(&mut endings, 10_000).await;
   eventually(|| registry.is_empty(), "every session leaves the registry").await;
   assert_eq!(registry.group_count(), 0);
+  assert_eq!(registry.user_count(), 0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

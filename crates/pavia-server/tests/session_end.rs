@@ -2,6 +2,8 @@
 //! release the handlers, pending server calls and session tasks. A retained handle refuses new calls.
 
 #[allow(dead_code, reason = "this binary uses only the script runner's wire codec")]
+#[path = "support/fixed_user.rs"]
+mod fixed_user;
 mod runner;
 mod support;
 
@@ -10,13 +12,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use ciborium::Value as Cbor;
+use fixed_user::FixedUser;
 use futures_util::{SinkExt, StreamExt};
 use hyper::header::{HeaderValue, SEC_WEBSOCKET_PROTOCOL};
 use pavia_proto::registry::{CloseCode, StatusCode};
 use pavia_proto::session::{Config as SessionConfig, Ending};
 use pavia_proto::session_id::SessionId;
 use pavia_proto::stream::{Shape, Side};
-use pavia_server::auth::{AllowAll, Permissive};
+use pavia_server::auth::{AllowAll, Principal};
 use pavia_server::methods::{Handler, HandlerError, MethodEntry, MethodName, MethodRegistry};
 use pavia_server::session;
 use pavia_server::sessions::{CallOptions, GroupName, Registry};
@@ -118,6 +121,9 @@ struct Peer {
   ended: mpsc::UnboundedReceiver<Ending>,
 }
 
+/// The account whose registry membership each ending must clear.
+const USER: &str = "end-test";
+
 async fn connect(live: &Arc<AtomicUsize>) -> Peer {
   let mut config = SessionConfig::default();
   config.heartbeat = Duration::from_millis(100);
@@ -130,7 +136,14 @@ async fn connect(live: &Arc<AtomicUsize>) -> Peer {
   let endpoint = Endpoint::new(Config::new("/rt", &config), move |transport: Transport| {
     let (sessions, methods, report) = (sessions.clone(), Arc::clone(&methods), report.clone());
     async move {
-      let ending = session::run(transport, &sessions, &methods, &Permissive, &Arc::new(AllowAll)).await;
+      let ending = session::run(
+        transport,
+        &sessions,
+        &methods,
+        &FixedUser(Principal::for_user(USER)),
+        &Arc::new(AllowAll),
+      )
+      .await;
       report.send(ending).unwrap();
     }
   });
@@ -190,6 +203,7 @@ async fn check_end(trigger: Trigger) {
     id,
     mut ended,
   } = connect(&live).await;
+  assert_eq!(registry.user_sessions(USER), [id.clone()]);
   let groups = ["lobby", "room:42"].map(|name| GroupName::parse(name).unwrap());
   for group in &groups {
     assert_eq!(registry.add_to_group(&id, group), Ok(true));
@@ -251,6 +265,7 @@ async fn check_end(trigger: Trigger) {
   until(|| metrics.num_alive_tasks() == baseline).await;
   assert_eq!(live.load(Ordering::SeqCst), 0);
   assert!(registry.is_empty());
+  assert!(registry.user_sessions(USER).is_empty());
   for group in &groups {
     assert!(registry.group_members(group.as_str()).is_empty(), "{group}");
   }
