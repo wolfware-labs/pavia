@@ -19,7 +19,7 @@ use pavia_proto::stream::{Shape, Side};
 use pavia_server::auth::{AllowAll, Permissive};
 use pavia_server::methods::{Handler, HandlerError, MethodEntry, MethodName, MethodRegistry};
 use pavia_server::session;
-use pavia_server::sessions::{CallOptions, Registry};
+use pavia_server::sessions::{CallOptions, GroupName, Registry};
 use pavia_server::websocket::{Config, Endpoint, SUBPROTOCOL, Transport};
 use runner::wire::{self, Frame};
 use support::EXPECT_WITHIN;
@@ -190,6 +190,10 @@ async fn check_end(trigger: Trigger) {
     id,
     mut ended,
   } = connect(&live).await;
+  let groups = ["lobby", "room:42"].map(|name| GroupName::parse(name).unwrap());
+  for group in &groups {
+    assert_eq!(registry.add_to_group(&id, group), Ok(true));
+  }
   for index in 0..CALLS {
     let (method, shape) = [("peer/stream", 1), ("peer/collect", 2), ("peer/bidi", 3)][index % 3];
     send(
@@ -247,6 +251,9 @@ async fn check_end(trigger: Trigger) {
   until(|| metrics.num_alive_tasks() == baseline).await;
   assert_eq!(live.load(Ordering::SeqCst), 0);
   assert!(registry.is_empty());
+  for group in &groups {
+    assert!(registry.group_members(group.as_str()).is_empty(), "{group}");
+  }
 }
 
 #[tokio::test(start_paused = true)]

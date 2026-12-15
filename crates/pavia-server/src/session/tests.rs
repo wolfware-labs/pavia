@@ -983,13 +983,18 @@ async fn leaves_the_registry_empty_after_ten_thousand_sessions() {
   let registry = Registry::new();
   let (endpoint, mut endings) = recording(&registry, MethodRegistry::new(), SessionConfig::default());
   let mut clients = tokio::task::JoinSet::new();
+  let shared = GroupName::parse("g").unwrap();
   for client in 0..50 {
+    let shared = shared.clone();
     let endpoint = endpoint.clone();
     let registry = registry.clone();
     clients.spawn(async move {
       for cycle in 0..200 {
         let (mut socket, id) = welcomed_over_duplex(&endpoint).await;
         eventually(|| registry.get(&id).is_some(), "the session is registered after WELCOME").await;
+        assert_eq!(registry.add_to_group(&id, &shared), Ok(true));
+        let personal = GroupName::parse(id.as_str()).unwrap();
+        assert_eq!(registry.add_to_group(&id, &personal), Ok(true));
         if (client + cycle) % 2 == 0 {
           send(&mut socket, close_frame(0)).await;
           while let Some(Ok(message)) = socket.next().await {
@@ -1006,6 +1011,7 @@ async fn leaves_the_registry_empty_after_ten_thousand_sessions() {
   }
   collect(&mut endings, 10_000).await;
   eventually(|| registry.is_empty(), "every session leaves the registry").await;
+  assert_eq!(registry.group_count(), 0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
