@@ -236,18 +236,14 @@ fn answer<B>(config: &Config, request: &Request<B>) -> Result<String, Response<E
     return Err(status(StatusCode::NOT_FOUND));
   }
   if !is_upgrade(request) {
-    let mut response = status(StatusCode::UPGRADE_REQUIRED);
-    response
-      .headers_mut()
-      .insert(header::UPGRADE, HeaderValue::from_static("websocket"));
-    return Err(response);
+    return Err(status_with(StatusCode::UPGRADE_REQUIRED, header::UPGRADE, "websocket"));
   }
   if headers.get(header::SEC_WEBSOCKET_VERSION).map(HeaderValue::as_bytes) != Some(WEBSOCKET_VERSION.as_bytes()) {
-    let mut response = status(StatusCode::UPGRADE_REQUIRED);
-    response
-      .headers_mut()
-      .insert(header::SEC_WEBSOCKET_VERSION, HeaderValue::from_static(WEBSOCKET_VERSION));
-    return Err(response);
+    return Err(status_with(
+      StatusCode::UPGRADE_REQUIRED,
+      header::SEC_WEBSOCKET_VERSION,
+      WEBSOCKET_VERSION,
+    ));
   }
   let Some(key) = headers.get(header::SEC_WEBSOCKET_KEY).filter(|key| is_key(key.as_bytes())) else {
     return Err(status(StatusCode::BAD_REQUEST));
@@ -297,6 +293,12 @@ fn is_key(key: &[u8]) -> bool {
 fn status(code: StatusCode) -> Response<Empty<Bytes>> {
   let mut response = Response::new(Empty::new());
   *response.status_mut() = code;
+  response
+}
+
+fn status_with(code: StatusCode, name: HeaderName, value: &'static str) -> Response<Empty<Bytes>> {
+  let mut response = status(code);
+  response.headers_mut().insert(name, HeaderValue::from_static(value));
   response
 }
 
