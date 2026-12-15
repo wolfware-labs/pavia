@@ -39,7 +39,7 @@ fn main() {
 }
 ```
 
-It prints the contract type of each name, in the manifest's JSON form. `Message` becomes a struct with the fields `author`, `sentAt` and an optional `reply_to`, and `Status` an enum that decoders accept unknown variants of:
+It prints the contract type of each name, in the manifest's JSON form. `Message` becomes a struct with the fields `author`, `sentAt` and an optional `reply_to`, and `Status` an enum that the manifest marks `open`:
 
 ```text
 Message: {"struct":{"fields":[{"name":"author","type":"string"},{"name":"sentAt","type":"timestamp"},{"name":"reply_to","optional":true,"type":{"option":"string"}}]}}
