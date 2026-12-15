@@ -81,7 +81,7 @@ impl Authorizer for AllowAll {
 /// assert_ne!(Principal::for_user("u-42"), Principal::anonymous());
 /// assert_ne!(Principal::for_user("u-42").with_id("key-7"), Principal::for_user("u-9").with_id("key-7"));
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Principal {
   id: Option<String>,
   user: Option<String>,
@@ -137,14 +137,6 @@ impl Principal {
     self.user.is_none()
   }
 }
-
-impl PartialEq for Principal {
-  fn eq(&self, other: &Self) -> bool {
-    self.id == other.id && self.user == other.user
-  }
-}
-
-impl Eq for Principal {}
 
 /// The WebSocket upgrade request a session arrived on: its headers, cookies and peer address.
 #[derive(Clone)]

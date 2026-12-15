@@ -16,7 +16,7 @@ fn context(cookies: &[&'static str]) -> RequestContext {
 }
 
 #[test]
-fn compares_principals_by_stable_id() {
+fn compares_principals_by_stable_id_and_user() {
   let equal = [
     (Principal::for_user("u-42"), Principal::for_user("u-42")),
     (
