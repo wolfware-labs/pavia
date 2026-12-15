@@ -1,4 +1,4 @@
-//! The session registry (§13.2, §13.3, §13.4): every established session on this server, by session ID.
+//! The session registry (§13.2, §13.3, §13.4): every established session of one endpoint, by session ID.
 //!
 //! [`session::run`](crate::session::run) registers a session once the WELCOME that establishes
 //! it is written, and the session leaves the registry when `run` returns, whatever ended it.
@@ -13,8 +13,8 @@
 //!
 //! Use one [`Registry`] per endpoint so each target uses the same client declarations and offered
 //! codecs as its sender. A [`Target`] selects all sessions, one session, a set of sessions, or the
-//! union of group memberships, or the sessions of one or more authenticated users. [`Target::except`] removes sessions after that union. Resolution
-//! skips unknown names and ended sessions. A handler sends through
+//! union of group memberships, or the sessions of one or more authenticated users. [`Target::except`]
+//! removes sessions after that union. Resolution skips unknown names and ended sessions. A handler sends through
 //! [`HandlerContext::notify_target`](crate::methods::HandlerContext::notify_target).
 //!
 //! The registry indexes group memberships under the same lock as registrations (§13.2).

@@ -8,8 +8,9 @@
 //! with the CALL arguments as dynamic values. A handler that fails returns a [`HandlerError`]: a
 //! deliberate [`StatusError`], answered as given, or an unexpected error, answered INTERNAL (§8.4).
 //! A handler made with [`Handler::with_context`] also gets a [`HandlerContext`], through which it
-//! can notify the client of the session that ran it (§9.1) or call one of its methods (§8.8). A
-//! handler made with [`Handler::server_stream`] serves a server-stream method: it sends each item
+//! can notify the client of the session that ran it (§9.1), call one of its methods (§8.8), or
+//! notify a target of sessions through [`HandlerContext::notify_target`] (§13.1).
+//! A handler made with [`Handler::server_stream`] serves a server-stream method: it sends each item
 //! through its [`Yields`], and its return ends the call with END or ERROR (§8.3). A handler made
 //! with [`Handler::client_stream`] serves a client-stream method: it takes each item the caller sent
 //! through its [`Accepts`], and its return value answers the call with RESULT (§8.3). A handler made
@@ -774,7 +775,12 @@ impl Undeclared {
 /// Checks the client declaration and logs a single warning when the notification is refused.
 pub(crate) fn notify_declared(client: &ClientMethods, method: &MethodName, count: usize, sender: Option<&SessionId>) -> bool {
   if let Err(undeclared) = Undeclared::check_notify(client, method.as_str(), count) {
-    tracing::warn!(session = sender.map(SessionId::as_str), method = method.as_str(), reason = %undeclared, "notification to the client refused");
+    tracing::warn!(
+      session = sender.map(SessionId::as_str),
+      method = method.as_str(),
+      reason = %undeclared,
+      "notification to the client refused"
+    );
     return false;
   }
   true
