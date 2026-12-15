@@ -15,8 +15,9 @@
 //! once, so the session discards the eight items the caller sends behind its END and grants their
 //! credit back (`session/loopback/bidi_end_first`, §6.3, §6.4). The TCP echo benchmark uses a
 //! loopback socket accepted by `Endpoint::serve`, which sets the socket options
-//! (`session/tcp/bidi_echo`). The endpoint refusal benchmarks cover a 425 for early data and a 426 for a
-//! plain GET (`endpoint/loopback/too_early`, `endpoint/loopback/upgrade_required`, §4.1, §4.3).
+//! (`session/tcp/bidi_echo`). The endpoint refusal benchmarks cover a 425 for early data, a 426 for a
+//! plain GET (`endpoint/loopback/too_early`, `endpoint/loopback/upgrade_required`, §4.1, §4.3), and a 404 for
+//! the disabled contract path on an endpoint ending in a slash (`endpoint/loopback/contract_path`, §12.6).
 //! The connection benchmarks cover
 //! the upgrade, HELLO, WELCOME and registration (§7.1, §7.2, §13.4), and connecting and closing
 //! with 25 bidirectional handlers waiting for items (`session/loopback/end_open_calls`, §7.7).
@@ -389,11 +390,12 @@ type Serving = Pin<Box<dyn Future<Output = ()> + Send>>;
 
 /// An endpoint that runs each session with `methods`, registered in `registry`.
 fn endpoint(
+  path: &str,
   methods: Arc<MethodRegistry<Handler>>,
   registry: Registry,
 ) -> Endpoint<impl Fn(Transport) -> Serving + Clone + Send + Sync + 'static> {
   let config = SessionConfig::default().validate().expect("the default config is valid");
-  Endpoint::new(Config::new("/rt", &config), move |transport: Transport| -> Serving {
+  Endpoint::new(Config::new(path, &config), move |transport: Transport| -> Serving {
     let (methods, registry) = (Arc::clone(&methods), registry.clone());
     Box::pin(async move {
       session::run(transport, &registry, &methods, &Permissive, &Arc::new(AllowAll)).await;
@@ -466,7 +468,7 @@ fn loopback() -> (Runtime, Client, mpsc::UnboundedReceiver<()>) {
   let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
   let (methods, ticks) = declared_methods();
   let registry = Registry::new();
-  let endpoint = endpoint(methods, registry.clone());
+  let endpoint = endpoint("/rt", methods, registry.clone());
   let client = runtime.block_on(connect(&endpoint, &registry));
   (runtime, client, ticks)
 }
@@ -599,7 +601,7 @@ fn session_loopback_server_stream(c: &mut Criterion) {
     )
     .expect("a new name");
   let registry = Registry::new();
-  let endpoint = endpoint(Arc::new(methods), registry.clone());
+  let endpoint = endpoint("/rt", Arc::new(methods), registry.clone());
   let mut client = runtime.block_on(connect_with(&endpoint, &registry, hello_streams()));
   let received = runtime.block_on(client.stream("bench/count"));
   let frames: Vec<(u8, Vec<u8>)> = received.into_iter().map(|(_, frame_type, data)| (frame_type, data)).collect();
@@ -632,7 +634,7 @@ fn session_loopback_server_stream_credit(c: &mut Criterion) {
     )
     .expect("a new name");
   let registry = Registry::new();
-  let endpoint = endpoint(Arc::new(methods), registry.clone());
+  let endpoint = endpoint("/rt", Arc::new(methods), registry.clone());
   let mut client = runtime.block_on(connect_with(&endpoint, &registry, hello_streams_64_kib()));
   let received = runtime.block_on(client.credited_stream("bench/large"));
   let frames: Vec<(u8, usize)> = received
@@ -815,7 +817,7 @@ fn client_stream_loopback(hello: Vec<u8>) -> (Runtime, Client, mpsc::UnboundedRe
     .register_server_method("bench/hold", counting(hold))
     .expect("a new name");
   let registry = Registry::new();
-  let endpoint = endpoint(Arc::new(methods), registry.clone());
+  let endpoint = endpoint("/rt", Arc::new(methods), registry.clone());
   let client = runtime.block_on(connect_with(&endpoint, &registry, hello));
   (runtime, client, waiting)
 }
@@ -950,7 +952,7 @@ const BIDI_ITEMS: usize = 8;
 fn bidi_loopback() -> (Runtime, Client) {
   let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
   let registry = Registry::new();
-  let endpoint = endpoint(Arc::new(bidi_methods()), registry.clone());
+  let endpoint = endpoint("/rt", Arc::new(bidi_methods()), registry.clone());
   let client = runtime.block_on(connect_with(&endpoint, &registry, hello_streams()));
   (runtime, client)
 }
@@ -988,7 +990,7 @@ fn bidi_tcp() -> (Runtime, Client<TcpStream>) {
   let client = runtime.block_on(async {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("a free port");
     let address = listener.local_addr().expect("a bound address");
-    tokio::spawn(endpoint(Arc::new(bidi_methods()), registry.clone()).serve(listener));
+    tokio::spawn(endpoint("/rt", Arc::new(bidi_methods()), registry.clone()).serve(listener));
     let stream = TcpStream::connect(address).await.expect("the listener accepts");
     stream.set_nodelay(true).expect("the socket takes the option");
     client_over(stream, &registry, hello_streams()).await
@@ -1064,10 +1066,10 @@ fn session_loopback_bidi_end_first(c: &mut Criterion) {
   });
 }
 
-fn refusal_bench(c: &mut Criterion, name: &str, request: &str, expected: &str) {
+fn refusal_bench(c: &mut Criterion, name: &str, path: &str, request: &str, expected: &str) {
   let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
   let (methods, _ticks) = declared_methods();
-  let endpoint = endpoint(methods, Registry::new());
+  let endpoint = endpoint(path, methods, Registry::new());
   let read_status = || {
     runtime.block_on(async {
       let mut client = endpoint_pipe(&endpoint);
@@ -1088,6 +1090,7 @@ fn endpoint_loopback_refusals(c: &mut Criterion) {
   refusal_bench(
     c,
     "endpoint/loopback/too_early",
+    "/rt",
     concat!(
       "GET /rt HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n",
       "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n",
@@ -1098,8 +1101,16 @@ fn endpoint_loopback_refusals(c: &mut Criterion) {
   refusal_bench(
     c,
     "endpoint/loopback/upgrade_required",
+    "/rt",
     "GET /rt HTTP/1.1\r\nHost: localhost\r\n\r\n",
     "HTTP/1.1 426 Upgrade Required\r\n",
+  );
+  refusal_bench(
+    c,
+    "endpoint/loopback/contract_path",
+    "/rt/",
+    "GET /rt/.well-known/pavia/contract HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    "HTTP/1.1 404 Not Found\r\n",
   );
 }
 
@@ -1107,7 +1118,7 @@ fn session_loopback_connect(c: &mut Criterion) {
   let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
   let (methods, _ticks) = declared_methods();
   let registry = Registry::new();
-  let endpoint = endpoint(methods, registry.clone());
+  let endpoint = endpoint("/rt", methods, registry.clone());
   let client = runtime.block_on(connect(&endpoint, &registry));
   assert_eq!(registry.len(), 1, "the session is registered");
   drop(client);
@@ -1139,7 +1150,7 @@ fn session_loopback_end_open_calls(c: &mut Criterion) {
     )
     .expect("a new name");
   let registry = Registry::new();
-  let endpoint = endpoint(Arc::new(methods), registry.clone());
+  let endpoint = endpoint("/rt", Arc::new(methods), registry.clone());
   c.bench_function("session/loopback/end_open_calls", |b| {
     b.iter(|| {
       runtime.block_on(async {

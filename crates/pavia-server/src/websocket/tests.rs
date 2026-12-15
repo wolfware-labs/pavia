@@ -400,6 +400,53 @@ fn selects_only_the_endpoint_and_the_exact_contract_path() {
 }
 
 #[test]
+fn joins_a_root_endpoint_and_the_contract_path_with_one_slash() {
+  let config = Config::new("/", &ValidConfig::default());
+  assert_eq!(super::route(&config, "/"), Some(super::Route::Endpoint));
+  assert_eq!(
+    super::route(&config, "/.well-known/pavia/contract"),
+    Some(super::Route::Contract)
+  );
+  let unexpected: Vec<_> = [
+    "//.well-known/pavia/contract",
+    "/.well-known/pavia/contract/",
+    "/.well-known/pavia/Contract",
+    "/%2Ewell-known/pavia/contract",
+    "/.well-known/pavia/contractx",
+    "/rt",
+    "//",
+    "/x/.well-known/pavia/contract",
+  ]
+  .into_iter()
+  .filter(|path| super::route(&config, path).is_some())
+  .collect();
+  assert!(unexpected.is_empty(), "{unexpected:?}");
+}
+
+#[test]
+fn joins_a_trailing_slash_endpoint_and_the_contract_path_with_one_slash() {
+  let config = Config::new("/rt/", &ValidConfig::default());
+  assert_eq!(super::route(&config, "/rt/"), Some(super::Route::Endpoint));
+  assert_eq!(
+    super::route(&config, "/rt/.well-known/pavia/contract"),
+    Some(super::Route::Contract)
+  );
+  for path in ["/rt", "/rt//.well-known/pavia/contract", "/rt/.well-known/pavia/contract/"] {
+    assert_eq!(super::route(&config, path), None, "{path}");
+  }
+}
+
+#[test]
+fn keeps_the_extra_slash_in_a_double_slash_endpoint() {
+  let config = Config::new("/rt//", &ValidConfig::default());
+  assert_eq!(super::route(&config, "/rt/.well-known/pavia/contract"), None);
+  assert_eq!(
+    super::route(&config, "/rt//.well-known/pavia/contract"),
+    Some(super::Route::Contract)
+  );
+}
+
+#[test]
 fn requires_connect_on_http2_and_http3() {
   for (version, method) in [(Version::HTTP_2, Method::GET), (Version::HTTP_3, Method::POST)] {
     let request = Request::builder().uri(PATH).version(version).method(method).body(()).unwrap();

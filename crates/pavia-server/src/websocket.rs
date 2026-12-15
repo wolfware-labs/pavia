@@ -246,16 +246,17 @@ where
 enum Route {
   /// The endpoint path itself, [`Config::path`].
   Endpoint,
-  /// The well-known manifest path (§12.6), which returns 404 while publication is disabled.
+  /// The manifest path (§12.6) joins [`Config::path`] and `/.well-known/pavia/contract` with one slash.
+  /// It returns 404 while publication is disabled.
   Contract,
 }
 
 fn route(config: &Config, path: &str) -> Option<Route> {
-  match path.strip_prefix(config.path.as_str())? {
-    "" => Some(Route::Endpoint),
-    CONTRACT_PATH => Some(Route::Contract),
-    _ => None,
+  if path == config.path {
+    return Some(Route::Endpoint);
   }
+  let base = config.path.strip_suffix('/').unwrap_or(&config.path);
+  (path.strip_prefix(base) == Some(CONTRACT_PATH)).then_some(Route::Contract)
 }
 
 /// Decides the response to `request`: `Ok` with the `Sec-WebSocket-Accept` value for an upgrade
