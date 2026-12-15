@@ -15,6 +15,43 @@ const MAX_STDERR_BYTES = 8 * 1024 * 1024;
 const CHILD_GRACE_MS = 5_000;
 const STDERR_DRAIN_GRACE_MS = 1_000;
 
+export class TailBuffer {
+  #cap;
+  #chunks = [];
+  #held = 0;
+  #seen = 0;
+
+  constructor(cap) {
+    this.#cap = cap;
+  }
+
+  push(chunk) {
+    this.#chunks.push(chunk);
+    this.#held += chunk.length;
+    this.#seen += chunk.length;
+    if (this.#held > 2 * this.#cap) {
+      this.#chunks = [Buffer.from(this.#tail())];
+      this.#held = this.#cap;
+    }
+  }
+
+  get truncated() {
+    return this.#seen > this.#cap;
+  }
+
+  get retained() {
+    return this.#held;
+  }
+
+  #tail() {
+    return Buffer.concat(this.#chunks, this.#held).subarray(Math.max(0, this.#held - this.#cap));
+  }
+
+  toString() {
+    return this.#tail().toString();
+  }
+}
+
 export async function runPublish(tool, args, spawn = spawnChild) {
   return new Promise((resolve, reject) => {
     const child = spawn(tool, args, { stdio: ["ignore", "inherit", "pipe"] });
@@ -22,9 +59,7 @@ export async function runPublish(tool, args, spawn = spawnChild) {
     child.on("error", (error) => { cause ??= error; });
     let settled = false;
     let timedOut = false;
-    let truncated = false;
-    let size = 0;
-    const chunks = [];
+    const stderr = new TailBuffer(MAX_STDERR_BYTES);
     let killTimer;
     let drainTimer;
     const timeout = setTimeout(() => {
@@ -35,13 +70,7 @@ export async function runPublish(tool, args, spawn = spawnChild) {
 
     child.stderr.on("data", (data) => {
       process.stderr.write(data);
-      chunks.push(data);
-      size += data.length;
-      if (size <= MAX_STDERR_BYTES) return;
-      truncated = true;
-      while (size - chunks[0].length >= MAX_STDERR_BYTES) size -= chunks.shift().length;
-      chunks[0] = chunks[0].subarray(size - MAX_STDERR_BYTES);
-      size = MAX_STDERR_BYTES;
+      stderr.push(data);
     });
 
     child.once("exit", (status, signal) => {
@@ -61,9 +90,9 @@ export async function runPublish(tool, args, spawn = spawnChild) {
       clearTimeout(killTimer);
       if (status === 0 && !timedOut && !signal && !cause) return resolve();
       const reason = timedOut ? "timed out" : cause?.code ?? (signal ? "terminated" : `failed (${status})`);
-      const cut = truncated ? ` (stderr truncated to the last ${MAX_STDERR_BYTES} bytes)` : "";
+      const cut = stderr.truncated ? ` (stderr truncated to the last ${MAX_STDERR_BYTES} bytes)` : "";
       const error = new Error(`${tool} publish ${reason}${signal ? ` (${signal})` : ""}${cut}${drainNote}`, { cause });
-      reject(Object.assign(error, { status, signal, timedOut, stderr: Buffer.concat(chunks, size).toString() }));
+      reject(Object.assign(error, { status, signal, timedOut, stderr: stderr.toString() }));
     }
     child.once("close", finish);
   });

@@ -7,7 +7,7 @@ import { after, describe, it } from "node:test";
 
 import { runScript, sandbox } from "./testing.mjs";
 
-import { MAX_WAIT_MS, publishCrates, publishNpm, runPublish } from "./publish.mjs";
+import { MAX_WAIT_MS, TailBuffer, publishCrates, publishNpm, runPublish } from "./publish.mjs";
 
 const version = "0.1.0";
 const tarball = "/tmp/pavia-client.tgz";
@@ -26,6 +26,59 @@ const duplicate = "npm error code E403\nnpm error 403 You cannot publish over th
 function failure(stderr) {
   return Object.assign(new Error("publish failed"), { status: 1, stderr });
 }
+
+describe("TailBuffer", () => {
+  const cap = 8 * 1024 * 1024;
+
+  it("bounds retained bytes after every pipe chunk and compacts to the cap", () => {
+    const tail = new TailBuffer(cap);
+    const chunk = Buffer.alloc(64 * 1024);
+    let compacted = false;
+    for (let total = 0; total < 20 * 1024 * 1024; total += chunk.length) {
+      const previous = tail.retained;
+      tail.push(chunk);
+      assert.ok(tail.retained <= 2 * cap);
+      if (tail.retained < previous) {
+        assert.equal(tail.retained, cap);
+        compacted = true;
+      }
+    }
+    assert.equal(compacted, true);
+  });
+
+  it("keeps twice the cap and returns the last cap bytes", () => {
+    const tail = new TailBuffer(3);
+    tail.push(Buffer.from("abc"));
+    tail.push(Buffer.from("def"));
+    assert.equal(tail.retained, 6);
+    assert.equal(tail.truncated, true);
+    assert.equal(tail.toString(), "def");
+  });
+
+  it("reports the full tail at exactly the cap", () => {
+    const tail = new TailBuffer(3);
+    tail.push(Buffer.from("abc"));
+    assert.equal(tail.retained, 3);
+    assert.equal(tail.truncated, false);
+    assert.equal(tail.toString(), "abc");
+  });
+
+  it("compacts a single oversized chunk to the cap", () => {
+    const tail = new TailBuffer(cap);
+    tail.push(Buffer.alloc(2 * cap + 37));
+    assert.equal(tail.retained, cap);
+  });
+
+  for (const [label, chunks] of [["without input", []], ["after an empty chunk", [Buffer.alloc(0)]]]) {
+    it(`is empty ${label}`, () => {
+      const tail = new TailBuffer(3);
+      for (const chunk of chunks) tail.push(chunk);
+      assert.equal(tail.toString(), "");
+      assert.equal(tail.truncated, false);
+      assert.equal(tail.retained, 0);
+    });
+  }
+});
 
 describe("runPublish", () => {
   function fakeChild() {
