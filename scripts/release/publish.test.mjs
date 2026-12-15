@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { after, describe, it } from "node:test";
 
 import { runScript, sandbox } from "./testing.mjs";
@@ -26,25 +28,61 @@ function failure(stderr) {
 }
 
 describe("runPublish", () => {
-  for (const [tool, result, expected] of [
-    ["cargo", { signal: "SIGKILL", error: Object.assign(new Error("expired"), { code: "ETIMEDOUT" }) }, /cargo.*timed out.*SIGKILL/],
-    ["npm", { signal: "SIGTERM" }, /npm.*SIGTERM/],
-    ["cargo", { signal: "SIGKILL", error: Object.assign(new Error("overflow"), { code: "ENOBUFS" }) }, /cargo.*ENOBUFS.*SIGKILL/],
-  ]) {
-    it(`reports ${result.error?.code ?? result.signal} from ${tool} without resuming the upload`, async () => {
-      let reads = 0;
-      const fetch = () => { reads++; return reads === 1 ? absent() : present(); };
-      const run = (command, args) => runPublish(command, args, (_, __, options) => {
-        assert.ok(options.timeout > 60_000);
-        assert.ok(options.maxBuffer > 0);
-        return { status: null, ...result };
-      });
-      const attempt = tool === "cargo" ? publishCrates({ names: ["a"], version, run, fetch })
-        : publishNpm({ version, tarball, run, fetch });
-      await assert.rejects(attempt, expected);
-      assert.equal(reads, tool === "cargo" ? 1 : 0);
-    });
+  function fakeChild() {
+    return Object.assign(new EventEmitter(), { stderr: new PassThrough() });
   }
+
+  it("sends SIGTERM at the timeout and SIGKILL after the grace", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const child = fakeChild();
+    const signals = [];
+    child.kill = (signal) => {
+      signals.push(signal);
+      if (signal === "SIGKILL") child.emit("close", null, signal);
+    };
+    const done = assert.rejects(runPublish("cargo", [], () => child), (error) => {
+      assert.match(error.message, /cargo.*timed out.*SIGKILL/);
+      assert.equal(error.timedOut, true);
+      assert.equal(error.signal, "SIGKILL");
+      assert.equal(error.status, null);
+      return true;
+    });
+    t.mock.timers.tick(600_000 - 1);
+    assert.deepEqual(signals, []);
+    t.mock.timers.tick(1);
+    assert.deepEqual(signals, ["SIGTERM"]);
+    t.mock.timers.tick(5_000 - 1);
+    assert.deepEqual(signals, ["SIGTERM"]);
+    t.mock.timers.tick(1);
+    await done;
+    assert.deepEqual(signals, ["SIGTERM", "SIGKILL"]);
+  });
+
+  it("streams stderr and retains the tail when the child exceeds the cap", async (t) => {
+    const child = fakeChild();
+    const write = t.mock.method(process.stderr, "write", () => true);
+    const result = runPublish("npm", [], () => child);
+    const chunk = Buffer.alloc(8 * 1024 * 1024, 97);
+    child.stderr.write(chunk);
+    child.stderr.write("end");
+    assert.deepEqual(write.mock.calls.map(({ arguments: [data] }) => data.length), [chunk.length, 3]);
+    child.emit("close", 1, null);
+    await assert.rejects(result, (error) => {
+      assert.match(error.message, /stderr.*truncated/);
+      assert.equal(error.status, 1);
+      assert.equal(error.timedOut, false);
+      assert.equal(Buffer.byteLength(error.stderr), chunk.length);
+      assert.ok(error.stderr.endsWith("end"));
+      return true;
+    });
+  });
+
+  it("reports an external signal separately from a timeout", async () => {
+    const child = fakeChild();
+    const result = runPublish("npm", [], () => child);
+    child.emit("close", null, "SIGTERM");
+    await assert.rejects(result, (error) => !error.timedOut && error.signal === "SIGTERM" && /npm.*SIGTERM/.test(error.message));
+  });
 });
 
 describe("publishCrates", () => {

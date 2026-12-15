@@ -1,6 +1,6 @@
-import { spawnSync } from "node:child_process";
+import { spawn as spawnChild } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { setTimeout } from "node:timers/promises";
+import { setTimeout as sleepFor } from "node:timers/promises";
 
 import { VERSION, commandLine, usageError } from "./cli.mjs";
 import { crateVersionsMissing, npmMissing, registriesFrom } from "./missing.mjs";
@@ -12,26 +12,49 @@ const GRACE_MS = 5_000;
 const CHILD_TIMEOUT_MS = 10 * 60_000;
 const MAX_STDERR_BYTES = 8 * 1024 * 1024;
 
-export function runPublish(tool, args, spawn = spawnSync) {
-  const result = spawn(tool, args, {
-    encoding: "utf8",
-    stdio: ["ignore", "inherit", "pipe"],
-    timeout: CHILD_TIMEOUT_MS,
-    killSignal: "SIGKILL",
-    maxBuffer: MAX_STDERR_BYTES,
+const CHILD_GRACE_MS = 5_000;
+
+export async function runPublish(tool, args, spawn = spawnChild) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(tool, args, { stdio: ["ignore", "inherit", "pipe"] });
+    let cause;
+    child.on("error", (error) => { cause ??= error; });
+    let settled = false;
+    let timedOut = false;
+    let truncated = false;
+    let size = 0;
+    const chunks = [];
+    let killTimer;
+    const timeout = setTimeout(() => {
+      timedOut = true;
+      killTimer = setTimeout(() => child.kill("SIGKILL"), CHILD_GRACE_MS);
+      child.kill("SIGTERM");
+    }, CHILD_TIMEOUT_MS);
+
+    child.stderr.on("data", (data) => {
+      process.stderr.write(data);
+      chunks.push(data);
+      size += data.length;
+      if (size <= MAX_STDERR_BYTES) return;
+      truncated = true;
+      while (size - chunks[0].length >= MAX_STDERR_BYTES) size -= chunks.shift().length;
+      chunks[0] = chunks[0].subarray(size - MAX_STDERR_BYTES);
+      size = MAX_STDERR_BYTES;
+    });
+
+    function finish(status, signal) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      clearTimeout(killTimer);
+      if (status === 0 && !timedOut && !signal && !cause) return resolve();
+      const reason = timedOut ? "timed out" : cause?.code ?? (signal ? "terminated" : `failed (${status})`);
+      const cut = truncated ? ` (stderr truncated to the last ${MAX_STDERR_BYTES} bytes)` : "";
+      const error = new Error(`${tool} publish ${reason}${signal ? ` (${signal})` : ""}${cut}`, { cause });
+      reject(Object.assign(error, { status, signal, timedOut, stderr: Buffer.concat(chunks, size).toString() }));
+    }
+    child.once("close", finish);
   });
-  if (result.stderr) process.stderr.write(result.stderr);
-  if (result.error || result.signal) {
-    const reason = result.error?.code === "ETIMEDOUT" ? "timed out" : result.error?.code ?? "terminated";
-    const signal = result.signal ? ` (${result.signal})` : "";
-    throw new Error(`${tool} publish ${reason}${signal}`, { cause: result.error });
-  }
-  if (result.status !== 0) {
-    const error = new Error(`${tool} publish failed (${result.status})`);
-    error.stderr = result.stderr;
-    error.status = result.status;
-    throw error;
-  }
 }
 
 async function reread(error, lookup) {
@@ -52,13 +75,13 @@ function retryTime(stderr) {
   return new Date(time).toUTCString() === date ? time : null;
 }
 
-export async function publishCrates({ names, version, api, fetch, run = runPublish, now = Date.now, sleep = setTimeout }) {
+export async function publishCrates({ names, version, api, fetch, run = runPublish, now = Date.now, sleep = sleepFor }) {
   let remaining = MAX_WAIT_MS;
   while (true) {
     const missing = await crateVersionsMissing({ names, version, api, fetch });
     if (!missing.length) return;
     try {
-      run("cargo", ["publish", "--no-verify", "--locked", "--allow-dirty", ...missing.flatMap((name) => ["-p", name])]);
+      await run("cargo", ["publish", "--no-verify", "--locked", "--allow-dirty", ...missing.flatMap((name) => ["-p", name])]);
       return;
     } catch (error) {
       const outstanding = await reread(error, (signal) =>
@@ -80,7 +103,7 @@ export async function publishCrates({ names, version, api, fetch, run = runPubli
 
 export async function publishNpm({ version, tarball, registry, fetch, run = runPublish }) {
   try {
-    run("npm", ["publish", tarball, "--tag", "latest", "--access", "public", "--provenance", "--ignore-scripts"]);
+    await run("npm", ["publish", tarball, "--tag", "latest", "--access", "public", "--provenance", "--ignore-scripts"]);
   } catch (error) {
     if (await reread(error, (signal) => npmMissing({ version, registry, fetch, signal }))) throw error;
     console.log(`npm already has version ${version}`);
