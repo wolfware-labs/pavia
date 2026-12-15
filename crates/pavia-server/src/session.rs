@@ -795,7 +795,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     }
     let command = match answer {
       Err(error) if error.is_cancelled() => cancelled_answer(stream),
-      Ok(Ok(Finished::Result(value))) => match encode(&value, self.codec) {
+      Ok(Ok(Finished::Result(value))) => match encode(&value, self.codec, 0) {
         Ok(data) => Command::Result { stream, data },
         Err(error) => self.disclosure.internal(stream, &method, &error),
       },
@@ -814,7 +814,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
           );
           detail = None;
         }
-        match detail.map_or(Ok(Bytes::new()), |detail| encode(&detail, self.codec)) {
+        match detail.map_or(Ok(Bytes::new()), |detail| encode(&detail, self.codec, 0)) {
           Ok(detail) => Command::Error {
             stream,
             code: code.into(),

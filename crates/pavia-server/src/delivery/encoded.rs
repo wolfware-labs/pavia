@@ -20,14 +20,15 @@ impl Encoded {
   }
 }
 
-/// Checks `value` in all offered codecs at its framing depth, then encodes the distinct codecs needed.
+/// Admits `value` in all offered codecs at its framing depth and encodes the codecs in `needed`.
+/// Each codec in `needed` must be distinct and present in `offered`.
 pub(crate) fn admit(value: &Value, offered: &[Codec], needed: &[Codec], parent: usize) -> Result<Encoded, EncodeError> {
-  for &codec in offered {
+  for &codec in offered.iter().filter(|codec| !needed.contains(codec)) {
     data::check(value, codec, parent)?;
   }
   let by_codec = needed
     .iter()
-    .map(|&codec| Ok((codec, encode(value, codec)?)))
+    .map(|&codec| Ok((codec, encode(value, codec, parent)?)))
     .collect::<Result<_, EncodeError>>()?;
   Ok(Encoded { by_codec })
 }

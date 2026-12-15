@@ -39,7 +39,7 @@ impl Outgoing {
       let _ = reply.send(Err(CallError::new(code, undeclared.to_string(), true, None)));
       return;
     }
-    let data = match encode(&Value::Array(arguments), codec) {
+    let data = match encode(&Value::Array(arguments), codec, 0) {
       Ok(data) => data,
       Err(error) => {
         let refusal = CallError::new(

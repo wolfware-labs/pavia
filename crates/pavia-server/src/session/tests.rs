@@ -4794,7 +4794,7 @@ fn target_methods() -> MethodRegistry<Handler> {
 
 async fn send_target(socket: &mut WebSocketStream<DuplexStream>, stream: u8, codec: Codec, route: &str, payload: &str) {
   let args = Arg::Array(vec![Arg::Text(route.to_owned()), Arg::Text(payload.to_owned())]);
-  let data = crate::methods::encode(&args, codec).unwrap();
+  let data = crate::methods::encode(&args, codec, 0).unwrap();
   send(socket, call_frame(stream, "room/send", &data)).await;
 }
 
@@ -4814,7 +4814,9 @@ async fn target_frames(
   assert_eq!((result.stream, result.frame_type), (u64::from(stream), 0x13));
   assert_eq!(
     result.data,
-    crate::methods::encode(&Arg::Text(status.to_owned()), codec).unwrap().as_ref()
+    crate::methods::encode(&Arg::Text(status.to_owned()), codec, 0)
+      .unwrap()
+      .as_ref()
   );
   if let Some(arg) = notification {
     let notify = frames.pop().unwrap();
@@ -4822,7 +4824,7 @@ async fn target_frames(
     assert_eq!(notify.header[&2], Value::Text("ui/progress".to_owned()));
     assert_eq!(
       notify.data,
-      crate::methods::encode(&Arg::Array(vec![arg.clone()]), codec)
+      crate::methods::encode(&Arg::Array(vec![arg.clone()]), codec, 0)
         .unwrap()
         .as_ref()
     );

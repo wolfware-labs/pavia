@@ -21,9 +21,10 @@ fn admit_returns_only_the_requested_encoding_and_accounts_for_parent_depth() {
   let needed = [Codec::Cbor];
   let boundary = nested(16);
   let encoded = admit(&boundary, &offered, &needed, 0).unwrap();
-  assert_eq!(encoded.get(Codec::Cbor), Some(&encode(&boundary, Codec::Cbor).unwrap()));
+  assert_eq!(encoded.get(Codec::Cbor), Some(&encode(&boundary, Codec::Cbor, 0).unwrap()));
   assert_eq!(encoded.get(Codec::Json), None);
   assert_eq!(admit(&boundary, &offered, &needed, 1).unwrap_err(), EncodeError::TooDeep);
+  assert_eq!(admit(&boundary, &needed, &needed, 1).unwrap_err(), EncodeError::TooDeep);
   let too_deep = Value::Array(vec![boundary]);
   assert_eq!(admit(&too_deep, &offered, &needed, 0).unwrap_err(), EncodeError::TooDeep);
 }

@@ -790,10 +790,10 @@ pub(crate) fn notify_declared(client: &ClientMethods, method: &MethodName, count
 }
 
 /// Encodes `value` in `codec` as a data section for the client, refusing a value nested deeper
-/// than 16, which a client may refuse (§12.3).
-pub(crate) fn encode(value: &Value, codec: Codec) -> Result<Bytes, EncodeError> {
+/// than 16 including the `parent` framing containers, which a client may refuse (§12.3).
+pub(crate) fn encode(value: &Value, codec: Codec, parent: usize) -> Result<Bytes, EncodeError> {
   let mut encoded = BytesMut::new();
-  data::encode(value, codec, &mut encoded)?;
+  data::encode_at(value, codec, parent, &mut encoded)?;
   Ok(encoded.freeze())
 }
 

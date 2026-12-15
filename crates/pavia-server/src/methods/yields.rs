@@ -74,7 +74,7 @@ impl Yields {
     let Ok(slot) = session.reserve().await else {
       return Err(ItemError::Refused(ItemRefused::Closed));
     };
-    let data = encode(&item, self.codec).map_err(ItemError::Encode)?;
+    let data = encode(&item, self.codec, 0).map_err(ItemError::Encode)?;
     let (reply, answer) = oneshot::channel();
     slot.send(Yielded {
       stream: *stream,
