@@ -35,7 +35,7 @@ describe("TailBuffer", () => {
   const maxChunks = cap / 512;
 
   it("bounds the number of chunks and retained bytes after every one-byte push", () => {
-    const tail = new TailBuffer(cap, maxChunks);
+    const tail = new TailBuffer(cap);
     const chunk = Buffer.alloc(1);
     assert.equal(tail.chunkCount, 0);
     let compacted = false;
@@ -60,6 +60,16 @@ describe("TailBuffer", () => {
     assert.equal(tail.retained, 5);
     assert.equal(tail.toString(), "abcde");
     assert.equal(tail.truncated, false);
+  });
+
+  it("bounds retained bytes in the production stderr buffer", () => {
+    const tail = TailBuffer.forStderr();
+    const chunk = Buffer.alloc(pipeSize);
+    for (let total = 0; total <= 16_777_216; total += chunk.length) {
+      tail.push(chunk);
+      assert.ok(tail.retained <= 16_777_216);
+    }
+    assert.equal(tail.retained, 8_388_608);
   });
 
   it("bounds retained bytes after every pipe chunk and compacts to the cap", () => {
@@ -126,18 +136,20 @@ describe("runPublish", () => {
   }
 
   it("compacts the publish child's stderr at the production chunk limit", async (t) => {
+    const factory = t.mock.method(TailBuffer, "forStderr");
     const push = t.mock.method(TailBuffer.prototype, "push");
     t.mock.method(process.stderr, "write", () => true);
     const child = fakeChild();
     const done = assert.rejects(runPublish("npm", [], () => child), /npm publish failed/);
     const chunk = Buffer.alloc(1);
-    let tail;
     try {
+      assert.equal(factory.mock.callCount(), 1);
+      const tail = factory.mock.calls[0].result;
       for (let i = 0; i < 16_384; i++) {
         child.stderr.emit("data", chunk);
-        tail ??= push.mock.calls[0].this;
         assert.ok(tail.retained <= 16_777_216);
       }
+      assert.equal(push.mock.calls[0].this, tail);
       assert.equal(tail.chunkCount, 16_384);
       child.stderr.emit("data", chunk);
       assert.equal(tail.chunkCount, 1);

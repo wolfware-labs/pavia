@@ -11,7 +11,7 @@ const RETRY_GRACE_MS = 5_000;
 
 const CHILD_TIMEOUT_MS = 10 * 60_000;
 const MAX_STDERR_BYTES = 8 * 1024 * 1024;
-const MAX_STDERR_CHUNKS = MAX_STDERR_BYTES / 512;
+const CHUNK_OVERHEAD_BYTES = 512;
 
 const CHILD_GRACE_MS = 5_000;
 const STDERR_DRAIN_GRACE_MS = 1_000;
@@ -23,7 +23,11 @@ export class TailBuffer {
   #held = 0;
   #seen = 0;
 
-  constructor(cap, maxChunks) {
+  static forStderr() {
+    return new TailBuffer(MAX_STDERR_BYTES);
+  }
+
+  constructor(cap, maxChunks = cap / CHUNK_OVERHEAD_BYTES) {
     this.#cap = cap;
     this.#maxChunks = maxChunks;
   }
@@ -67,7 +71,7 @@ export async function runPublish(tool, args, spawn = spawnChild) {
     child.on("error", (error) => { cause ??= error; });
     let settled = false;
     let timedOut = false;
-    const stderr = new TailBuffer(MAX_STDERR_BYTES, MAX_STDERR_CHUNKS);
+    const stderr = TailBuffer.forStderr();
     let killTimer;
     let drainTimer;
     const timeout = setTimeout(() => {
