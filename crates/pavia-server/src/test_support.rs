@@ -109,6 +109,18 @@ impl io::Write for Captured {
   }
 }
 
+/// Flushing a log writer preserves the text written through its clone.
+#[test]
+fn flushing_keeps_the_captured_text() {
+  use std::io::Write;
+
+  let captured = Captured::default();
+  let mut writer = captured.clone();
+  writer.write_all(b"one log line\n").unwrap();
+  writer.flush().unwrap();
+  assert_eq!(captured.text(), "one log line\n");
+}
+
 /// Captures this thread's log until the guard drops.
 ///
 /// tracing-core asks only the current thread's subscriber for a new callsite's
