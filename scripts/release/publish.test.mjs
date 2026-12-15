@@ -218,7 +218,7 @@ describe("publishCrates", () => {
     });
   }
 
-  it("bounds the combined wait across crates and names the crate that exhausted it", async () => {
+  it("bounds the combined wait and names all outstanding crates", async () => {
     let time = Date.parse("Mon, 14 Dec 2026 23:30:22 GMT");
     const attempts = [];
     const waits = [];
@@ -229,7 +229,7 @@ describe("publishCrates", () => {
         if (attempts.length === 1) throw failure(rateLimit);
         throw failure(rateLimit.replace("23:34:22", "23:41:23"));
       },
-    }), (error) => error.message.includes(`b: crates.io retry exceeds the total wait limit of ${MAX_WAIT_MS / 1000}s`));
+    }), (error) => error.message.startsWith(`a, b: crates.io retry exceeds the total wait limit of ${MAX_WAIT_MS / 1000}s`));
     assert.deepEqual(attempts, [["-p", "a", "-p", "b"], ["-p", "a", "-p", "b"]]);
     assert.deepEqual(waits, [1_000, 244_000, 1_000]);
   });
