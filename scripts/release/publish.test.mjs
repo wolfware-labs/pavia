@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { after, describe, it } from "node:test";
+
+import { runScript, sandbox } from "./testing.mjs";
 
 import { MAX_WAIT_MS, publishCrates, publishNpm, runPublish } from "./publish.mjs";
 
@@ -168,4 +172,39 @@ describe("publishNpm", () => {
         (caught) => caught === error);
     });
   }
+});
+
+describe("publish.mjs", () => {
+  const box = sandbox();
+  after(box.cleanup);
+
+  async function fixture(tool, body) {
+    const fake = await box.registry();
+    const dir = join(box.dir, tool + "-" + new URL(fake.url).port);
+    mkdirSync(dir);
+    writeFileSync(join(dir, tool), "#!/bin/sh\n" + body + "\n", { mode: 0o755 });
+    const file = join(dir, "input");
+    writeFileSync(file, "beta\nalpha\n");
+    const env = { ...process.env, ...fake.env, PAVIA_CRATES_API: fake.url, PATH: dir + ":" + process.env.PATH };
+    return { dir, file, options: { cwd: dir, env } };
+  }
+
+  it("exits 1 and names the missing crates when the requested wait exceeds the budget", async () => {
+    const diagnostic = rateLimit.replace("Mon, 14 Dec 2026 23:34:22 GMT", new Date(Date.now() + 2 * MAX_WAIT_MS).toUTCString());
+    const { file, options } = await fixture("cargo", `cat >&2 <<'END'\n${diagnostic}\nEND\nexit 1`);
+    await assert.rejects(runScript("publish.mjs", ["crates", version, file], options), (error) =>
+      error.code === 1 && /beta, alpha: crates.io retry exceeds/.test(error.stderr));
+  });
+
+  it("passes the listed crates to cargo in a single invocation", async () => {
+    const { dir, file, options } = await fixture("cargo", 'echo "$*" >> calls');
+    await runScript("publish.mjs", ["crates", version, file], options);
+    assert.equal(readFileSync(join(dir, "calls"), "utf8"), "publish --no-verify --locked --allow-dirty -p beta -p alpha\n");
+  });
+
+  it("publishes the provided tarball with npm provenance", async () => {
+    const { dir, file, options } = await fixture("npm", 'echo "$*" >> calls');
+    await runScript("publish.mjs", ["npm", version, file], options);
+    assert.equal(readFileSync(join(dir, "calls"), "utf8"), `publish ${file} --tag latest --access public --provenance --ignore-scripts\n`);
+  });
 });
