@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::SinkExt;
+use pavia_proto::data::Value;
 use pavia_proto::frame::Limits;
 use pavia_proto::session::Config as SessionConfig;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -20,6 +21,11 @@ use crate::methods::MethodName;
 use crate::websocket::{Endpoint, Transport};
 
 pub(crate) const EXPECT_WITHIN: Duration = Duration::from_secs(5);
+
+/// An array `depth` levels deep around a null.
+pub(crate) fn nested(depth: usize) -> Value {
+  (0..depth).fold(Value::Null, |item, _| Value::Array(vec![item]))
+}
 
 pub(crate) async fn serve_on_loopback<H, F>(endpoint: Endpoint<H>) -> SocketAddr
 where

@@ -39,7 +39,7 @@ use crate::methods::{
 };
 use crate::sessions::{CallError, CallOptions, Calling, Claim, GroupName, Handle, QUEUE, Queued, Registry, Target, Welcomed};
 use crate::test_support::{
-  Captured, EXPECT_WITHIN, capture_log, confirm, floor_frame, has_ws_close, send, serve_on_loopback, upgraded,
+  Captured, EXPECT_WITHIN, capture_log, confirm, floor_frame, has_ws_close, nested, send, serve_on_loopback, upgraded,
 };
 use crate::websocket::{Config, Endpoint, SUBPROTOCOL, Transport};
 
@@ -4340,10 +4340,6 @@ fn nested_arrays(depth: usize) -> Vec<u8> {
   data
 }
 
-fn nested(depth: u64) -> Arg {
-  (0..depth).fold(Arg::Null, |item, _| Arg::Array(vec![item]))
-}
-
 fn nesting() -> (Arc<MethodRegistry<Handler>>, Arc<AtomicUsize>) {
   let runs = Arc::new(AtomicUsize::new(0));
   let mut methods = MethodRegistry::new();
@@ -4367,7 +4363,7 @@ fn nesting() -> (Arc<MethodRegistry<Handler>>, Arc<AtomicUsize>) {
         let [Arg::Unsigned(depth)] = arguments.as_slice() else {
           return Arg::Null;
         };
-        nested(*depth)
+        nested(usize::try_from(*depth).expect("the test depth fits usize"))
       })),
     )
     .unwrap();

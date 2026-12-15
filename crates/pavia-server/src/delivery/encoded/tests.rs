@@ -2,6 +2,7 @@ use pavia_proto::data::{Codec, EncodeError, Value};
 
 use crate::delivery::admit;
 use crate::methods::encode;
+use crate::test_support::nested;
 
 #[test]
 fn admit_checks_offered_codecs_even_when_only_cbor_is_needed() {
@@ -18,7 +19,7 @@ fn admit_checks_offered_codecs_even_when_only_cbor_is_needed() {
 fn admit_returns_only_the_requested_encoding_and_accounts_for_parent_depth() {
   let offered = [Codec::Cbor, Codec::Json];
   let needed = [Codec::Cbor];
-  let boundary = (0..16).fold(Value::Null, |item, _| Value::Array(vec![item]));
+  let boundary = nested(16);
   let encoded = admit(&boundary, &offered, &needed, 0).unwrap();
   assert_eq!(encoded.get(Codec::Cbor), Some(&encode(&boundary, Codec::Cbor).unwrap()));
   assert_eq!(encoded.get(Codec::Json), None);

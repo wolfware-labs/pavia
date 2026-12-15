@@ -15,6 +15,7 @@ use super::{
   MethodEntry, MethodName, MethodRegistry, Pull, RegisterError, StatusError, Undeclared, Yielded, Yields,
 };
 use crate::sessions::{GroupName, Handle, Queued};
+use crate::test_support::nested;
 
 #[test]
 fn accepts_names_that_follow_the_rule() {
@@ -411,10 +412,6 @@ fn says_whether_a_method_declares_an_error_type() {
   assert!(!MethodEntry::call(1).declares_error());
   assert!(MethodEntry::call(1).error::<String>().declares_error());
   assert!(MethodEntry::notify(1).error::<String>().declares_error());
-}
-
-fn nested(depth: usize) -> Value {
-  (0..depth).fold(Value::Null, |item, _| Value::Array(vec![item]))
 }
 
 fn yields(codec: Codec) -> (Yields, mpsc::Receiver<Yielded>) {
