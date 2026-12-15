@@ -417,14 +417,29 @@ fn requires_connect_on_http2_and_http3() {
 }
 
 #[test]
-fn answers_plain_http1_and_unimplemented_extended_connect_with_426() {
-  for (version, method) in [
-    (Version::HTTP_10, Method::GET),
-    (Version::HTTP_11, Method::GET),
-    (Version::HTTP_2, Method::CONNECT),
-    (Version::HTTP_3, Method::CONNECT),
-  ] {
-    let request = Request::builder().uri(PATH).version(version).method(method).body(()).unwrap();
+fn answers_plain_http1_with_426() {
+  for version in [Version::HTTP_10, Version::HTTP_11] {
+    let request = Request::builder()
+      .uri(PATH)
+      .version(version)
+      .method(Method::GET)
+      .body(())
+      .unwrap();
+    let refusal = super::answer(&request).unwrap_err();
+    assert_eq!(refusal.status(), StatusCode::UPGRADE_REQUIRED);
+    assert_eq!(refusal.headers()[header::UPGRADE], "websocket");
+  }
+}
+
+#[test]
+fn answers_an_http2_or_http3_connect_with_426_until_rfc8441() {
+  for version in [Version::HTTP_2, Version::HTTP_3] {
+    let request = Request::builder()
+      .uri(PATH)
+      .version(version)
+      .method(Method::CONNECT)
+      .body(())
+      .unwrap();
     let refusal = super::answer(&request).unwrap_err();
     assert_eq!(refusal.status(), StatusCode::UPGRADE_REQUIRED);
     assert_eq!(refusal.headers()[header::UPGRADE], "websocket");
