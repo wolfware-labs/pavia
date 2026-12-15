@@ -21,7 +21,7 @@ fn compares_principals_by_stable_id() {
     (Principal::for_user("u-42"), Principal::for_user("u-42")),
     (
       Principal::for_user("u-1").with_id("key-7"),
-      Principal::for_user("u-2").with_id("key-7"),
+      Principal::for_user("u-1").with_id("key-7"),
     ),
     (Principal::anonymous(), Principal::anonymous()),
   ];
@@ -29,6 +29,10 @@ fn compares_principals_by_stable_id() {
     assert_eq!(left, right);
   }
   let different = [
+    (
+      Principal::for_user("u-1").with_id("key-7"),
+      Principal::for_user("u-2").with_id("key-7"),
+    ),
     (Principal::for_user("u-42"), Principal::for_user("u-43")),
     (Principal::for_user("u-42"), Principal::anonymous()),
     (

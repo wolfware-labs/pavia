@@ -70,16 +70,16 @@ impl Authorizer for AllowAll {
 
 /// The authenticated identity of a session, fixed for its life (§7.5).
 ///
-/// Two principals are equal when their stable IDs are, which by default is the user ID. A
-/// principal without a user ID makes an anonymous session (§2), and an anonymous principal never
-/// equals one with a user ID.
+/// Two principals are equal when both their stable IDs and their user IDs are equal (§7.5,
+/// §13.3). The user ID is also the default stable ID. A principal without a user ID makes an
+/// anonymous session (§2).
 ///
 /// ```
 /// use pavia_server::auth::Principal;
 ///
 /// assert_eq!(Principal::for_user("u-42"), Principal::for_user("u-42"));
 /// assert_ne!(Principal::for_user("u-42"), Principal::anonymous());
-/// assert_eq!(Principal::for_user("u-42").with_id("key-7"), Principal::for_user("u-9").with_id("key-7"));
+/// assert_ne!(Principal::for_user("u-42").with_id("key-7"), Principal::for_user("u-9").with_id("key-7"));
 /// ```
 #[derive(Debug, Clone)]
 pub struct Principal {
@@ -134,7 +134,7 @@ impl Principal {
 
 impl PartialEq for Principal {
   fn eq(&self, other: &Self) -> bool {
-    self.id == other.id && self.is_anonymous() == other.is_anonymous()
+    self.id == other.id && self.user == other.user
   }
 }
 
