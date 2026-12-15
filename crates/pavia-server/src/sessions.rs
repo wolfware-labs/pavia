@@ -537,6 +537,7 @@ impl Registry {
 
   /// Takes a snapshot of the live recipients under the registry lock (§13.1).
   /// Detached sessions will use the replay buffer when resumption is implemented (#153).
+  #[must_use]
   pub(crate) fn resolve(&self, target: &Target) -> Vec<Recipient> {
     self.lock().resolve(target)
   }

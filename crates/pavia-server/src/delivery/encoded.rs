@@ -14,6 +14,7 @@ pub(crate) struct Encoded {
 
 impl Encoded {
   /// The data section for a recipient using `codec`, when requested.
+  #[must_use]
   pub(crate) fn get(&self, codec: Codec) -> Option<&Bytes> {
     self.by_codec.iter().find(|(key, _)| *key == codec).map(|(_, bytes)| bytes)
   }

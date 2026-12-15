@@ -32,6 +32,7 @@ pub(super) enum Selection {
 
 impl Target {
   /// Whether admission uses only the selected session's negotiated codec.
+  #[must_use]
   pub(crate) fn is_single_session(&self) -> bool {
     matches!(self.selection, Selection::Session(_))
   }
