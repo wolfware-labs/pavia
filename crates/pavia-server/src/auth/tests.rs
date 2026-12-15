@@ -31,6 +31,11 @@ fn compares_principals_by_stable_id() {
   let different = [
     (
       Principal::for_user("u-1").with_id("key-7"),
+      Principal::for_user("u-1").with_id("key-8"),
+    ),
+    (Principal::anonymous().with_id("a"), Principal::anonymous().with_id("b")),
+    (
+      Principal::for_user("u-1").with_id("key-7"),
       Principal::for_user("u-2").with_id("key-7"),
     ),
     (Principal::for_user("u-42"), Principal::for_user("u-43")),
