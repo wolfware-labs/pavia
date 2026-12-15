@@ -1,6 +1,6 @@
 # Pavia Wire Protocol Specification
 
-**Version:** 1 (draft 0.18; see the Changelog at the end)
+**Version:** 1 (draft 0.19; see the Changelog at the end)
 **Status:** Working draft. Nothing here is frozen until the 1.0 milestone.
 
 ---
@@ -1028,7 +1028,9 @@ Servers MUST support sending notifications (NOTIFY) and datagrams to:
 - Server-initiated **calls** (§8.8) target exactly one session; a call to an unknown or ended session fails with NOT_FOUND (§8.8). Servers MAY offer a fan-out helper that issues one call per session and aggregates results; on the wire these are independent calls.
 
 ### 13.2 Groups
-- Add/remove a session to/from a named group; both idempotent. Names are case-sensitive. A successful add or remove is visible to every send issued after it returns.
+- A group name MUST contain 1 to 255 bytes from the channel name character set (§10.1), including `:`. Servers MUST compare names byte for byte.
+- Add/remove a session to/from a named group; both idempotent. A successful add or remove is visible to every send issued after it returns.
+- A server MUST bound the number of groups each session belongs to (§16). If adding a new membership would exceed that bound, the server MUST report the refusal to the calling application and leave the session's memberships unchanged.
 - Membership is per session, non-durable, and cleared when the session ends (not when it detaches).
 - Group operations MUST work for sessions on other nodes in multi-node deployments.
 
@@ -1088,7 +1090,7 @@ A message sent to many sessions SHOULD be encoded once per codec, with only the 
 - **Origin validation:** servers MUST check `Origin` on WebSocket upgrades and WebTransport CONNECT requests to prevent cross-site hijacking, especially when cookies authenticate. A request without `Origin` comes from a non-browser client and is not subject to the allow-list (§4.1); refusals use the statuses of §4.1.
 - **Credentials:** only in HELLO/AUTH_REFRESH or cookies; never in URLs, never logged. Resume tokens are secrets with the same handling.
 - **Unauthenticated exposure:** before WELCOME the server sends nothing but WELCOME, REJECT or CLOSE. The handshake timeout, which runs until WELCOME or REJECT (§7.1), bounds resource use.
-- **Resource limits:** servers MUST bound header size, header nesting depth, frame size (`max_frame`), the memory a decoded data section takes (§12.3), concurrent calls, lanes, datagram bindings, subscriptions, replay buffers and outbound queues, and MUST check lengths before allocating. Manifest readers, such as code generators reading a published manifest, MUST enforce the manifest's size, type depth and name length limits (§12.2).
+- **Resource limits:** servers MUST bound header size, header nesting depth, frame size (`max_frame`), the memory a decoded data section takes (§12.3), concurrent calls, lanes, datagram bindings, subscriptions, group memberships per session, replay buffers and outbound queues, and MUST check lengths before allocating. Manifest readers, such as code generators reading a published manifest, MUST enforce the manifest's size, type depth and name length limits (§12.2).
 - **Parsers:** varint, frame, CBOR and JSON decoders MUST be fuzzed (§17).
 - **Channel and method authorization** is per request; authorization at connect time alone is insufficient for channels and methods with finer-grained rules.
 - **Error disclosure:** internal error details are not sent to clients by default (§8.4).
@@ -1172,6 +1174,7 @@ Used by ERROR, REQUEST_ERROR and AUTH_RESULT. Values and meanings follow gRPC st
 | Initial stream credit `window` (WS) | 256 KiB (minimum 64 KiB, maximum 2^31 - 1, binds both peers); a stream's initial credit is `max(window, max_frame - 1)` | §6.4, §7.1, §4.1 |
 | `max_calls` (each direction) | 100 | §6.5 |
 | `max_subs` | 256 | §10.2 |
+| Groups per session | 256 | §13.2 |
 | `max_dgram` | 1,100 bytes | §11.3 |
 | Datagram bindings per direction | 256 (fixed protocol value) | §11.2 |
 | Lanes per direction | 16, lane numbers 1 to 16 (fixed protocol value) | §9.2 |
@@ -1282,6 +1285,11 @@ S→C  sid=0  PUBLICATION {9: "room:general", 11: 45, 12: 5}  data: {...}   ← 
 ---
 
 ## Changelog
+
+### draft 0.19
+- Group names follow the channel name grammar and compare byte for byte (§13.2).
+- Servers bound group memberships per session and report an add that would exceed the bound without changing membership (§13.2, §14).
+- The default limit is 256 groups per session (§16).
 
 ### draft 0.18
 - A request on the endpoint path that carries `Early-Data`, other than the well-known sub-path, is answered 425 Too Early on either transport binding, before any other refusal on the endpoint path (§4.1, §4.3, §14).
