@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { setTimeout as sleepFor } from "node:timers/promises";
 
 import { VERSION, commandLine, usageError } from "./cli.mjs";
-import { CRATES_READ_INTERVAL_MS, crateVersionsMissing, npmMissing, registriesFrom } from "./missing.mjs";
+import { crateVersionsMissing, npmMissing, registriesFrom } from "./missing.mjs";
 
 export const MAX_WAIT_MS = 11 * 60_000;
 const REREAD_TIMEOUT_MS = 30_000;
@@ -69,9 +69,9 @@ export async function runPublish(tool, args, spawn = spawnChild) {
   });
 }
 
-async function reread(error, lookup, timeout = REREAD_TIMEOUT_MS) {
+async function reread(error, lookup) {
   try {
-    return await lookup(AbortSignal.timeout(timeout));
+    return await lookup();
   } catch (cause) {
     error.cause = error.cause ? new AggregateError([error.cause, cause], "publish and registry errors") : cause;
     throw error;
@@ -94,9 +94,8 @@ export async function publishCrates({ names, version, api, fetch, run = runPubli
       await run("cargo", ["publish", "--no-verify", "--locked", "--allow-dirty", ...missing.flatMap((name) => ["-p", name])]);
       return;
     } catch (error) {
-      const timeout = REREAD_TIMEOUT_MS + missing.length * CRATES_READ_INTERVAL_MS;
-      missing = await reread(error, (signal) =>
-        crateVersionsMissing({ names: missing, version, api, fetch, signal, sleep }), timeout);
+      missing = await reread(error, () =>
+        crateVersionsMissing({ names: missing, version, api, fetch, timeoutMs: REREAD_TIMEOUT_MS, sleep }));
       if (!missing.length) return;
       if (!(error.status > 0) || error.timedOut || error.signal) throw error;
       const retryAt = retryTime(error.stderr);
@@ -117,7 +116,9 @@ export async function publishNpm({ version, tarball, registry, fetch, run = runP
   try {
     await run("npm", ["publish", tarball, "--tag", "latest", "--access", "public", "--provenance", "--ignore-scripts"]);
   } catch (error) {
-    if (await reread(error, (signal) => npmMissing({ version, registry, fetch, signal }))) throw error;
+    const missing = await reread(error, () =>
+      npmMissing({ version, registry, fetch, signal: AbortSignal.timeout(REREAD_TIMEOUT_MS) }));
+    if (missing) throw error;
     console.log(`npm already has version ${version}`);
   }
 }

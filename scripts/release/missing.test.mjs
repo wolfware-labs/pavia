@@ -125,6 +125,27 @@ describe("crateVersionsMissing", () => {
   const version = "0.1.0";
   const url = `${api}/crates/a/${version}`;
 
+  it("keeps the crates.io request interval private", async () => {
+    assert.equal("CRATES_READ_INTERVAL_MS" in await import("./missing.mjs"), false);
+  });
+
+  it("uses one deadline for the read budget and the gaps between requests", async (t) => {
+    const signal = new AbortController().signal;
+    const timeout = t.mock.method(AbortSignal, "timeout", () => signal);
+    const reads = [];
+    const gaps = [];
+    await crateVersionsMissing({
+      names: ["a", "b", "c"], version, api, timeoutMs: 50,
+      fetch: (_, options) => { reads.push(options.signal); return new Response(null, { status: 404 }); },
+      sleep: (ms, _, options) => gaps.push([ms, options.signal]),
+    });
+    assert.deepEqual(timeout.mock.calls.map((call) => call.arguments), [[2_050]]);
+    assert.equal(reads.length, 3);
+    for (const received of reads) assert.equal(received, signal);
+    assert.deepEqual(gaps.map(([ms]) => ms), [1_000, 1_000]);
+    for (const [, received] of gaps) assert.equal(received, signal);
+  });
+
   for (const status of [200, 404, 500]) {
     it(`refuses redirects and handles API status ${status}`, async () => {
       const { fetch, calls } = answering({ [url]: new Response("", { status }) });

@@ -7,7 +7,7 @@ import { setTimeout as sleepFor } from "node:timers/promises";
 import { VERSION, commandLine, usageError } from "./cli.mjs";
 import { workspaceMembers } from "./crates.mjs";
 
-export const CRATES_READ_INTERVAL_MS = 1_000;
+const CRATES_READ_INTERVAL_MS = 1_000;
 const CRATES_API = "https://crates.io/api/v1";
 export const CRATES_INDEX = "https://index.crates.io";
 export const NPM_REGISTRY = "https://registry.npmjs.org";
@@ -92,7 +92,10 @@ export async function missingCrates({ names, version, fetch = globalThis.fetch, 
   return missing;
 }
 
-export async function crateVersionsMissing({ names, version, api = CRATES_API, fetch = globalThis.fetch, signal, sleep = sleepFor }) {
+export async function crateVersionsMissing({
+  names, version, api = CRATES_API, fetch = globalThis.fetch, timeoutMs = TIMEOUT_MS, sleep = sleepFor,
+}) {
+  const signal = AbortSignal.timeout(timeoutMs + Math.max(0, names.length - 1) * CRATES_READ_INTERVAL_MS);
   const missing = [];
   for (const [index, name] of names.entries()) {
     if (index > 0) await sleep(CRATES_READ_INTERVAL_MS, undefined, { signal });
