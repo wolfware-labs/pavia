@@ -1,4 +1,4 @@
-//! The session registry (§13.3, §13.4): every established session on this server, by session ID.
+//! The session registry (§13.2, §13.3, §13.4): every established session on this server, by session ID.
 //!
 //! [`session::run`](crate::session::run) registers a session once the WELCOME that establishes
 //! it is written, and the session leaves the registry when `run` returns, whatever ended it.
@@ -10,6 +10,15 @@
 //!  HELLO ─▶ authenticator ─▶ WELCOME written: register ─▶ … ─▶ run returns: removed
 //!                          ╰─▶ REJECT or close: never registered
 //! ```
+//!
+//! The registry indexes group memberships under the same lock as registrations (§13.2).
+//! [`GroupName`] accepts 1 to 255 bytes from the channel name character set (§10.1).
+//! Names compare byte for byte. The default limit is 256 groups per session ([`DEFAULT_MAX_GROUPS`]).
+//! [`Registry::with_max_groups`] sets a different cap, and a repeated join succeeds even at the cap.
+//! A successful change is visible to the next [`Registry::group_members`] call.
+//!
+//! A session stays registered while its closing frames are written. Once it leaves the registry,
+//! its memberships disappear and later joins or leaves for that session return false.
 //!
 //! Group joins staged by the on-connect hook will commit under the same lock as the registration
 //! (§13.4, #100, #104), so no observer sees one without the other.
