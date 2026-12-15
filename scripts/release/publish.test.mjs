@@ -292,8 +292,8 @@ describe("publish.mjs", () => {
   const box = sandbox();
   after(box.cleanup);
 
-  async function fixture(tool, body) {
-    const fake = await box.registry();
+  async function fixture(tool, body, errors) {
+    const fake = await box.registry(errors);
     const dir = join(box.dir, tool + "-" + new URL(fake.url).port);
     mkdirSync(dir);
     writeFileSync(join(dir, tool), "#!/bin/sh\n" + body + "\n", { mode: 0o755 });
@@ -301,6 +301,24 @@ describe("publish.mjs", () => {
     writeFileSync(file, "beta\nalpha\n");
     const env = { ...process.env, ...fake.env, PAVIA_CRATES_API: fake.url, PATH: dir + ":" + process.env.PATH };
     return { dir, file, options: { cwd: dir, env } };
+  }
+
+  for (const spawnFailure of [false, true]) {
+    it(`prints the registry error after a cargo ${spawnFailure ? "spawn failure" : "nonzero exit"}`, async () => {
+      const path = `/crates/beta/${version}`;
+      const { dir, file, options } = await fixture("cargo", "exit 1", { [path]: 500 });
+      if (spawnFailure) {
+        options.env.PATH = dir;
+        writeFileSync(join(dir, "cargo"), "#!/missing-pavia-interpreter\n");
+      }
+      await assert.rejects(runScript("publish.mjs", ["crates", version, file], options), (error) => {
+        assert.equal(error.code, 1);
+        assert.match(error.stderr, spawnFailure ? /cargo publish ENOENT/ : /cargo publish failed \(1\)/);
+        assert.ok(error.stderr.includes(`${path} answered 500`), error.stderr);
+        if (spawnFailure) assert.match(error.stderr, /spawn cargo ENOENT/);
+        return true;
+      });
+    });
   }
 
   it("exits 1 and names the missing crates when the requested wait exceeds the budget", async () => {

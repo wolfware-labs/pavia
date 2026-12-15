@@ -124,7 +124,11 @@ if (import.meta.main) {
     }
   } catch (error) {
     console.error(error.message);
-    if (error.cause) console.error(error.cause.message);
+    if (error.cause instanceof AggregateError) {
+      for (const cause of error.cause.errors) console.error(cause.message);
+    } else if (error.cause) {
+      console.error(error.cause.message);
+    }
     process.exitCode = 1;
   }
 }

@@ -111,7 +111,7 @@ export function sandbox() {
     return repo.commit("chore: start");
   }
 
-  async function registry() {
+  async function registry(errors = {}) {
     const published = new Set();
     const releases = new Set();
     const server = createServer((request, response) => {
@@ -119,6 +119,7 @@ export function sandbox() {
         response.writeHead(status, { "content-type": "application/json" });
         response.end(body);
       };
+      if (Object.hasOwn(errors, request.url)) return send(errors[request.url]);
       if (request.url.startsWith("/repos/pavia-test/pavia/releases/tags/v")) {
         const tag = request.url.split("/").at(-1);
         if (request.method !== "GET" || request.headers.authorization !== "Bearer fixture") return send(403);
