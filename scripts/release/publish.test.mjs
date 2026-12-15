@@ -76,6 +76,21 @@ describe("runPublish", () => {
     });
   }
 
+  it("cancels the stderr drain timer when close follows exit", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const child = fakeChild();
+    const result = runPublish("cargo", [], () => child);
+    child.emit("exit", 1, null);
+    child.emit("close", 1, null);
+    await assert.rejects(result, (error) => {
+      assert.equal(error.status, 1);
+      assert.doesNotMatch(error.message, /stderr still open/);
+      return true;
+    });
+    t.mock.timers.tick(1_000);
+    assert.equal(child.stderr.destroyed, false);
+  });
+
   const cap = 8 * 1024 * 1024;
   for (const [label, size, chunkSize] of [
     ["a partial chunk", cap + 37, cap / 2 + 37],
