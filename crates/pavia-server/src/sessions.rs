@@ -35,7 +35,7 @@ use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use bytes::Bytes;
-use pavia_proto::data::Value;
+use pavia_proto::data::{Codec, Value};
 use pavia_proto::session::Command;
 use pavia_proto::session_id::SessionId;
 use tokio::sync::mpsc::error::SendError;
@@ -323,6 +323,8 @@ pub(crate) struct Welcomed {
   pub(crate) id: SessionId,
   /// The user named in WELCOME, if any.
   pub(crate) user: Option<UserId>,
+  /// The negotiated data-section codec.
+  pub(crate) codec: Codec,
 }
 
 /// Both directions of each membership index change under the registry lock. Each group's nonempty
@@ -359,6 +361,25 @@ impl Default for Inner {
 }
 
 impl Inner {
+  /// Resolves live memberships, then applies exclusions and clones each remaining recipient.
+  fn resolve(&self, target: &Target) -> Vec<Recipient> {
+    let ids: HashSet<&SessionId> = match &target.route {
+      target::Route::All => self.sessions.keys().collect(),
+      target::Route::Session(id) => HashSet::from([id]),
+      target::Route::Sessions(ids) => ids.iter().collect(),
+      target::Route::Groups(names) => names.iter().filter_map(|name| self.groups.get(name)).flatten().collect(),
+    };
+    ids
+      .into_iter()
+      .filter(|id| !target.except.contains(*id))
+      .filter_map(|id| self.sessions.get(id))
+      .map(|entry| Recipient {
+        handle: entry.handle.clone(),
+        codec: entry.codec,
+      })
+      .collect()
+  }
+
   /// Removes the registration still current for this ID and all of its group and user memberships.
   fn remove(&mut self, id: &SessionId, registration: u64) {
     if let Some(entry) = self.sessions.get(id)
@@ -375,8 +396,19 @@ impl Inner {
   }
 }
 
+/// A live session selected for a notification.
+#[derive(Debug)]
+pub(crate) struct Recipient {
+  /// The session's command queue.
+  pub(crate) handle: Handle,
+  /// The codec for data sent through this handle.
+  pub(crate) codec: Codec,
+}
+
 #[derive(Debug)]
 struct Entry {
+  /// The codec negotiated by the original session.
+  codec: Codec,
   /// The handle for commands sent to this session.
   handle: Handle,
   /// The number that distinguishes this registration from an earlier one under the same ID.
@@ -497,6 +529,12 @@ impl Registry {
     self.lock().sessions.get(id).map(|entry| entry.handle.clone())
   }
 
+  /// Takes a snapshot of the live recipients under the registry lock (§13.1).
+  /// Detached sessions will use the replay buffer when resumption is implemented (#153).
+  pub(crate) fn resolve(&self, target: &Target) -> Vec<Recipient> {
+    self.lock().resolve(target)
+  }
+
   /// Calls the client method `method` of the established session `id`, as
   /// [`Handle::call`] does.
   ///
@@ -518,9 +556,9 @@ impl Registry {
   /// Registers `welcomed.id` with `handle` until the returned guard drops. A session with a
   /// `welcomed.user` is also indexed under that user.
   ///
-  /// Registering an existing ID replaces its handle and keeps its user and groups. Resumption
+  /// Registering an existing ID replaces its handle and keeps its user, groups and negotiated codec. Resumption
   /// requires an equal principal (§7.5), which has the same user ID (§13.3).
-  pub(crate) fn register(&self, Welcomed { id, user }: Welcomed, handle: Handle) -> Registration {
+  pub(crate) fn register(&self, Welcomed { id, user, codec }: Welcomed, handle: Handle) -> Registration {
     let mut inner = self.lock();
     inner.registrations += 1;
     let registration = inner.registrations;
@@ -532,6 +570,7 @@ impl Registry {
       }
       MapEntry::Vacant(slot) => {
         slot.insert(Entry {
+          codec,
           handle,
           registration,
           groups: HashSet::new(),

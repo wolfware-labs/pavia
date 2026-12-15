@@ -948,7 +948,7 @@ async fn carry_out<Z: Authorizer + 'static>(
           registry: membership.registry.clone(),
           id: id.clone(),
         }));
-        membership.welcoming = Some(Welcomed { id, user });
+        membership.welcoming = Some(Welcomed { id, user, codec: calls.codec });
       }
       Output::Notify { notify } => {
         let context = calls.context();
