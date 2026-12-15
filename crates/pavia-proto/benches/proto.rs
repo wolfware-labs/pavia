@@ -38,6 +38,7 @@ use pavia_proto::data::{self, Codec, DataLimits, DecodeError, Value};
 use pavia_proto::registry::CloseCode;
 use pavia_proto::session::{Command, Config, Input, Output, Session, Taken, ValidConfig};
 use pavia_proto::session_id::SessionId;
+use pavia_proto::user_id::{MAX_USER_ID_BYTES, UserId};
 
 fn handshake_case(id: &str) -> Bytes {
   let doc = pavia_vectors::load(&pavia_vectors::vectors_dir().join("frames/handshake.json"));
@@ -55,7 +56,7 @@ fn hello_ws() -> Bytes {
 fn authenticated() -> Input {
   Input::Authenticated {
     session: SessionId::from_random([0x5a; 16]),
-    user: Some(pavia_proto::user_id::UserId::parse("user-1").unwrap()),
+    user: Some(UserId::parse("user-1").expect("a valid user ID")),
   }
 }
 
@@ -1302,6 +1303,14 @@ fn session_ids(c: &mut Criterion) {
   });
 }
 
+/// Parses an authenticated user's ID at the protocol byte limit.
+fn user_ids(c: &mut Criterion) {
+  let id = "x".repeat(MAX_USER_ID_BYTES);
+  c.bench_function("user_id/parse", |b| {
+    b.iter(|| UserId::parse(black_box(&id)).expect("the ID parses"));
+  });
+}
+
 fn config_validate(c: &mut Criterion) {
   let mut config = Config::default();
   config.max_depth = Config::DEPTH_CEILING;
@@ -1346,6 +1355,7 @@ criterion_group!(
   session_close,
   session_close_open_calls,
   session_ids,
+  user_ids,
   config_validate
 );
 criterion_main!(benches);
