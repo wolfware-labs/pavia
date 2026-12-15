@@ -1,4 +1,4 @@
-//! The name grammar every manifest name follows (§12.2): `[A-Za-z_][A-Za-z0-9_]*`.
+//! The name grammars for manifests (§12.2), channels (§10.1), datagrams (§11.2) and groups (§13.2).
 
 /// Whether `name` matches `[A-Za-z_][A-Za-z0-9_]*`, the grammar of type, field, variant, service, method,
 /// param and datagram topic names (§12.2).
@@ -29,10 +29,26 @@ pub fn is_valid(name: &str) -> bool {
 /// ```
 #[must_use]
 pub fn is_valid_namespace(namespace: &str) -> bool {
-  (1..=255).contains(&namespace.len())
-    && namespace
-      .bytes()
-      .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b'/' | b'@'))
+  (1..=255).contains(&namespace.len()) && namespace.bytes().all(is_name_byte)
+}
+
+/// Checks the length and characters shared by channel, datagram and group names (§10.1, §11.2, §13.2).
+/// Channel namespaces and datagram topics have additional rules.
+///
+/// ```
+/// use pavia_contract::name::is_valid_routing_name;
+///
+/// assert!(is_valid_routing_name("room:42"));
+/// assert!(!is_valid_routing_name("room 42"));
+/// ```
+#[must_use]
+pub fn is_valid_routing_name(name: &str) -> bool {
+  (1..=255).contains(&name.len()) && name.bytes().all(|byte| byte == b':' || is_name_byte(byte))
+}
+
+/// Whether `byte` belongs to the channel name character set apart from the namespace separator.
+fn is_name_byte(byte: u8) -> bool {
+  byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b'/' | b'@')
 }
 
 #[cfg(test)]
