@@ -1,6 +1,6 @@
 # Pavia Wire Protocol Specification
 
-**Version:** 1 (draft 0.19; see the Changelog at the end)
+**Version:** 1 (draft 0.20; see the Changelog at the end)
 **Status:** Working draft. Nothing here is frozen until the 1.0 milestone.
 
 ---
@@ -340,7 +340,7 @@ Keys 1-1023 are reserved for this specification. Keys ≥ 1024 are available for
 - On resumption over a new transport, stream ID numbering restarts; streams do not survive transport loss (§7.8).
 
 ### 6.2 Control stream rules
-- The first frame from the client MUST be HELLO; the first frame from the server MUST be WELCOME or REJECT.
+- The first frame from the client MUST be HELLO; the first frame from the server MUST be WELCOME, REJECT or CLOSE.
 - The server sends no frame other than WELCOME, REJECT or CLOSE before the handshake completes. The client MAY pipeline frames after HELLO (§4.1); they are processed only after WELCOME, in order.
 - On WebTransport, a FIN or reset of the control stream that was not preceded by CLOSE is a transport loss (§7.7): the session detaches if resumption is enabled and ends otherwise. Only CLOSE ends a session with no possibility of resumption.
 
@@ -435,7 +435,7 @@ The server MUST complete the handshake (send WELCOME or REJECT) within the **han
 | 23 | `idle` | MUST | Idle timeout in ms |
 | 37 | `resume_window` | MUST if `resume` granted | How long the server keeps a detached session |
 | 24 | `contract` | SHOULD | Server's manifest fingerprint |
-| 36 | `user` | MAY | Authenticated user ID, if any |
+| 36 | `user` | MAY | Authenticated user ID, if any: text, 1 to 255 bytes (§13.3) |
 | 43 | `resumed` | MUST when resuming | `true` if HELLO.resume succeeded |
 | 44 | `ack` | MUST when resumed | Per-lane highest contiguous seq the server received from the client (§7.8) |
 | 53 | `lost` | MUST when resumed and a gap was recorded for frames toward the client | Lanes with a gap (§7.8) |
@@ -463,7 +463,7 @@ A client receiving REJECT with RESUME_FAILED MUST start a new session (HELLO wit
 
 ### 7.5 Authentication
 - **Initial:** credentials in HELLO `auth`, or cookies on the upgrade request. The server validates them before WELCOME. Failure → REJECT UNAUTHENTICATED or FORBIDDEN.
-- **Principal:** the authenticated principal is fixed for the session. On resumption, the resumed transport's credentials (if any) MUST resolve to the same principal, or the server MUST REJECT with RESUME_FAILED. Two principals are the same when the authenticator's stable principal ID is equal (by default the user ID). An anonymous session can be resumed only by an anonymous HELLO.
+- **Principal:** the authenticated principal is fixed for the session. On resumption, the resumed transport's credentials (if any) MUST resolve to the same principal, or the server MUST REJECT with RESUME_FAILED. Two principals are the same when their stable principal IDs (by default the user IDs) are equal and their user IDs are equal (§13.3). An anonymous session can be resumed only by an anonymous HELLO.
 - **Expiry notice:** the server MAY send `AUTH_EXPIRING {38: ms_until_expiry}` before the credential expires.
 - **Refresh:** `AUTH_REFRESH {1: rid, 33: auth}` replaces the credential in-band. The server answers `AUTH_RESULT {1: rid, 6: code, 38: expires?}` where code 0 = accepted. A malformed AUTH_REFRESH (missing or ill-typed fields, or a scheme the server's authenticator does not accept) is answered with REQUEST_ERROR INVALID_ARGUMENT (§7.9); the authenticator declares the schemes it accepts, and unknown header keys are ignored (§5.4.1). A credential the authenticator evaluated and refused is answered with AUTH_RESULT carrying UNAUTHENTICATED (invalid or expired) or PERMISSION_DENIED (a **different** principal); in both cases the session continues with the old credential until it expires.
 - **Expiry without refresh:** the server MUST close the session with UNAUTHENTICATED. Servers MAY allow a grace period; the default is 0 s (§16). An AUTH_REFRESH received before the session is closed is processed first, and if it is accepted the session continues. A detached session (§7.8) runs no expiry timer; its credential is checked at resume: if it has expired and HELLO carries no fresh `auth`, the server answers REJECT RESUME_FAILED.
@@ -1036,6 +1036,8 @@ Servers MUST support sending notifications (NOTIFY) and datagrams to:
 
 ### 13.3 Sessions and users
 - A session has at most one user ID, derived from its principal. Anonymous sessions have none and are never matched by User targets.
+- A user ID is 1 to 255 bytes of UTF-8 and is compared byte for byte. If authentication yields a user ID outside that bound, the server MUST close the session with INTERNAL before sending WELCOME.
+- Two principals that are the same (§7.5) have the same user ID. Credentials that yield a different user ID on refresh or resumption yield a different principal.
 - A user may have any number of sessions.
 
 ### 13.4 Lifecycle hooks
@@ -1285,6 +1287,13 @@ S→C  sid=0  PUBLICATION {9: "room:general", 11: 45, 12: 5}  data: {...}   ← 
 ---
 
 ## Changelog
+
+### draft 0.20
+- User IDs are 1 to 255 bytes of UTF-8 and compare byte for byte. An out-of-bounds user ID closes the session with INTERNAL before WELCOME (§13.3).
+- Credentials that yield a different user ID on refresh or resumption yield a different principal (§13.3).
+- Principal equality requires equal user IDs as well as equal stable principal IDs (§7.5).
+- The WELCOME `user` field states the user ID bound (§7.2).
+- The server's first frame may be WELCOME, REJECT or CLOSE (§6.2).
 
 ### draft 0.19
 - Group names follow the channel name grammar and compare byte for byte (§13.2).
