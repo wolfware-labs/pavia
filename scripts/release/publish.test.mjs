@@ -174,6 +174,23 @@ describe("publishNpm", () => {
   }
 });
 
+it("runs the registry commands from the reviewed release tools after checking the tag", () => {
+  const workflow = readFileSync(new URL("../../.github/workflows/release.yml", import.meta.url), "utf8");
+  const release = workflow.slice(workflow.indexOf("\n  release:\n"));
+  const recheck = release.indexOf("node scripts/release/recheck.mjs");
+  const verify = release.indexOf("node scripts/release/check-tag.mjs");
+  const archive = release.indexOf('git archive --format=tar -o "$RUNNER_TEMP/publish-tools.tar" "$PLANNED_HEAD" scripts/release');
+  const extract = release.indexOf('tar -xf "$RUNNER_TEMP/publish-tools.tar" -C "$RUNNER_TEMP/publish-tools"');
+  const detach = release.indexOf('git switch --detach "$PLANNED_SHA"');
+  assert.ok(recheck >= 0 && recheck < verify && verify < archive && archive < extract && extract < detach);
+  const scripts = Array.from(release.slice(detach).matchAll(/\bnode\s+"?([^\s"]+)/g), (match) => match[1]);
+  assert.ok(scripts.includes("scripts/release/stamp.mjs"));
+  assert.ok(scripts.includes("$RUNNER_TEMP/publish-tools/scripts/release/missing.mjs"));
+  for (const script of scripts) {
+    if (script !== "scripts/release/stamp.mjs") assert.ok(script.startsWith("$RUNNER_TEMP/publish-tools/scripts/release/"), script);
+  }
+});
+
 describe("publish.mjs", () => {
   const box = sandbox();
   after(box.cleanup);
