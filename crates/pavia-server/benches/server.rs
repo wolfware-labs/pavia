@@ -49,7 +49,7 @@ use pavia_server::methods::{
   Accepts, Handler, HandlerContext, HandlerError, MethodEntry, MethodName, MethodRegistry, StatusError, Yields,
 };
 use pavia_server::session;
-use pavia_server::sessions::{CallOptions, GroupName, Handle, MAX_USER_ID_BYTES, Registry, Target};
+use pavia_server::sessions::{CallOptions, GroupName, Handle, MAX_USER_ID_BYTES, Registry, Target, UserId};
 use pavia_server::websocket::{Config, Endpoint, SUBPROTOCOL, Transport};
 use test_user::TestUser;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, DuplexStream};
@@ -198,11 +198,23 @@ fn welcome_session(message: &[u8]) -> SessionId {
 
 /// HELLO for CBOR, version 1, granting `server-calls` with `max_calls` 16 (§7.1, §6.5).
 fn hello() -> Vec<u8> {
+  hello_as(None)
+}
+
+/// A HELLO carrying the named test account as its bearer token, or an anonymous HELLO.
+fn hello_as(user: Option<&str>) -> Vec<u8> {
   let mut header = vec![0xa4, 0x0e, 0x81, 0x01, 0x10, 0x81, 0x64];
   header.extend(b"cbor");
   header.extend([0x12, 0x81, 0x6c]);
   header.extend(b"server-calls");
   header.extend([0x15, 0xa1, 0x18, 0x30, 0x10]);
+  if let Some(user) = user {
+    header[0] = 0xa5;
+    header.extend([0x18, 33, 0xa2, 13]);
+    ciborium::ser::into_writer(user, &mut header).expect("a text token");
+    header.extend([0x18, 35, 0x66]);
+    header.extend(b"bearer");
+  }
   frame(0, 0x01, &header, &[])
 }
 
@@ -1413,6 +1425,7 @@ fn targets_loopback(c: &mut Criterion) {
     ("session", 2, vec![1]),
     ("except", 16, (1..16).collect()),
     ("refused", 16, vec![]),
+    ("users", 4, vec![0, 1]),
   ] {
     let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
     let registry = Registry::new();
@@ -1453,11 +1466,17 @@ fn targets_loopback(c: &mut Criterion) {
     if refused {
       config.codecs = vec![Codec::Cbor, Codec::Json];
     }
-    let endpoint = endpoint("/rt", methods, registry.clone(), Permissive, config);
+    let endpoint = endpoint("/rt", methods, registry.clone(), TestUser::Bearer, config);
     let mut clients = runtime.block_on(async {
       let mut clients = Vec::new();
-      for _ in 0..count {
-        clients.push(connect(&endpoint, &registry).await);
+      for index in 0..count {
+        let client = if name == "users" {
+          let user = [Some("ana"), Some("ana"), Some("bo"), None][index];
+          connect_with(&endpoint, &registry, hello_as(user)).await
+        } else {
+          connect(&endpoint, &registry).await
+        };
+        clients.push(client);
       }
       clients
     });
@@ -1474,6 +1493,14 @@ fn targets_loopback(c: &mut Criterion) {
         Target::sessions(ids.chain([SessionId::parse("s_missing").expect("a session ID")]))
       }
       "session" => Target::session(clients[1].id.clone()),
+      "users" => {
+        assert_eq!(
+          registry.user_sessions("ana").len(),
+          2,
+          "both benchmark sessions registered as ana"
+        );
+        Target::user(UserId::parse("ana").expect("a user ID"))
+      }
       _ => Target::all(),
     };
     selected.set(target).expect("set once after WELCOME");

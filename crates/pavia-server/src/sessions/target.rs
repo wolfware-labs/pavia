@@ -78,13 +78,14 @@ impl Target {
     }
   }
 
-  /// Selects the live sessions of one authenticated user.
+  /// Selects the live sessions of one authenticated user (§13.3). An unknown user selects none.
   #[must_use]
   pub fn user(id: UserId) -> Self {
     Self::users([id])
   }
 
-  /// Selects each live session belonging to any of the users once.
+  /// Selects each live session belonging to any of the users once. Anonymous sessions are skipped.
+  /// [`Self::except`] can exclude individual sessions of a selected user.
   #[must_use]
   pub fn users(ids: impl IntoIterator<Item = UserId>) -> Self {
     Self {
