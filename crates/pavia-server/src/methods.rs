@@ -684,7 +684,10 @@ impl HandlerContext {
   /// the notification or closed. While #342 is open, a stalled transport write can keep a queue
   /// full indefinitely, holding the handler and its caller's `max_calls` slot. The write deadline
   /// (#342) and non-blocking enqueue (#105) address that wait. Limit how often a client can start
-  /// a fan-out: selecting more recipients creates more queue work.
+  /// a fan-out: selecting more recipients creates more queue work. A client NOTIFY handler occupies
+  /// the session's notification lane while its send waits, delaying every later notification from that client.
+  /// Bound [`Target::sessions`] and [`Target::except`] lists built from client arguments: resolution makes
+  /// one lookup per listed ID while it holds the registry lock.
   ///
   /// # Cancel safety
   ///
