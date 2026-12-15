@@ -5,7 +5,7 @@ import { setTimeout as sleepFor } from "node:timers/promises";
 import { VERSION, commandLine, usageError } from "./cli.mjs";
 import { CRATES_READ_INTERVAL_MS, crateVersionsMissing, npmMissing, registriesFrom } from "./missing.mjs";
 
-export const MAX_WAIT_MS = 10 * 60_000;
+export const MAX_WAIT_MS = 11 * 60_000;
 const REREAD_TIMEOUT_MS = 30_000;
 const GRACE_MS = 5_000;
 

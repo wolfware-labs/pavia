@@ -178,6 +178,26 @@ describe("publishCrates", () => {
     assert.equal(attempts, 2);
   });
 
+  for (const [label, dates, expected] of [
+    ["a full new-name refill", ["23:34:22"], [605_000]],
+    ["a delay equal to the remaining budget", ["23:34:22", "23:35:17"], [605_000, 55_000]],
+  ]) {
+    it(`waits out ${label}`, async () => {
+      let time = Date.parse("Mon, 14 Dec 2026 23:24:22 GMT");
+      let runs = 0;
+      const waits = [];
+      await publishCrates({ names: ["a"], version, fetch: absent, now: () => time,
+        sleep: (ms) => { waits.push(ms); time += ms; },
+        run: () => {
+          const date = dates[runs++];
+          if (date) throw failure(rateLimit.replace("23:34:22", date));
+        },
+      });
+      assert.deepEqual(waits, expected);
+      assert.equal(runs, dates.length + 1);
+    });
+  }
+
   it("bounds the combined wait across crates and names the crate that exhausted it", async () => {
     let time = Date.parse("Mon, 14 Dec 2026 23:30:22 GMT");
     const attempts = [];
@@ -187,7 +207,7 @@ describe("publishCrates", () => {
       run: (_, args) => {
         attempts.push(args.slice(4));
         if (attempts.length === 1) throw failure(rateLimit);
-        throw failure(rateLimit.replace("23:34:22", "23:40:23"));
+        throw failure(rateLimit.replace("23:34:22", "23:41:23"));
       },
     }), (error) => error.message.includes(`b: crates.io retry exceeds the total wait limit of ${MAX_WAIT_MS / 1000}s`));
     assert.deepEqual(attempts, [["-p", "a", "-p", "b"], ["-p", "a", "-p", "b"]]);
