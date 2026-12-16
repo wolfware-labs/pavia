@@ -4,6 +4,8 @@ Pavia’s procedural macros live here. `#[derive(Contract)]` describes structs a
 
 ## Install
 
+Starting with 0.2.0, `pavia-contract` uses `pavia-macros` in place of `pavia-contract-derive`, whose final release is 0.1.1.
+
 Use the re-export from [`pavia-contract`](https://crates.io/crates/pavia-contract) or [`pavia-server`](https://crates.io/crates/pavia-server). Existing imports of `pavia_contract::Contract` and `pavia_server::contract::Contract` still work. If you depend on the macro crate directly, use `pavia-macros` in `Cargo.toml` and `pavia_macros::Contract` in Rust.
 
 ```sh
