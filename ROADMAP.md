@@ -17,9 +17,9 @@
 | Line | Milestones | Meaning |
 |---|---|---|
 | **MVP** | M0-M7 | WebSocket binding, typed unary/streaming calls both directions, generated TypeScript client, targeting, axum integration. Usable, not announced. |
-| **Headline 0.x** | M8-M9 | WebTransport binding, transport racing, datagrams, lanes. **Announce here.** |
-| **Feature complete** | M10-M15 | Resumption, auth lifecycle, channels with history, presence, client extras, multi-node. |
-| **1.0** | M16-M18 | Hardening, ergonomics, spec freeze, public conformance suite. |
+| **Headline 0.x** | M9-M10 | WebTransport binding, transport racing, datagrams, lanes. **Announce here.** |
+| **Feature complete** | M11-M16 | Resumption, auth lifecycle, channels with history, presence, client extras, multi-node. |
+| **1.0** | M17-M19 | Hardening, ergonomics, spec freeze, public conformance suite. |
 
 ---
 
@@ -31,9 +31,9 @@
 | **2. Property + fuzz** | `proptest` round-trips for every frame type and contract type; `cargo-fuzz` targets for varint, frame, CBOR header, codec decoders, WS envelope, datagram decoder. | M1 |
 | **3. Script conformance** | Scenario scripts (`send` / `expect` / `expect_nothing_within` / `close_transport` / `wait`) per spec §17.2. A **server runner** plays the client side against your server over a real socket. A **client runner** (fake server) plays the server side against a client under test. | M2 (server), M4 (client) |
 | **4. Browser end-to-end** | Generated TS client in real browsers via Playwright: Chromium, Firefox, WebKit. Same scenarios as layer 3, at the API level. | M4 |
-| **5. Binding matrix** | Every layer-3/4 scenario runs on WebSocket **and** WebTransport; results must be identical except for documented binding differences (spec §4.5). | M8 |
+| **5. Binding matrix** | Every layer-3/4 scenario runs on WebSocket **and** WebTransport; results must be identical except for documented binding differences (spec §4.5). | M9 |
 | **6. Abuse suite** | Scripts that trigger every limit in spec §16 (rapid reset, ping flood, handshake flood, slow HELLO, varint/CBOR bombs, datagram floods) and assert the specified close code within a bounded time. Grows with every milestone that adds a limit. | M2 |
-| **7. Fault + soak** | TCP faults via toxiproxy; UDP/QUIC faults via `tc netem` or a UDP proxy (loss, reorder, blackhole to simulate UDP-blocked networks); long runs with churn to catch leaks. | M5 (soak), M8 (UDP) |
+| **7. Fault + soak** | TCP faults via toxiproxy; UDP/QUIC faults via `tc netem` or a UDP proxy (loss, reorder, blackhole to simulate UDP-blocked networks); long runs with churn to catch leaks. | M5 (soak), M9 (UDP) |
 
 CI runs layers 1-6 on every PR once they exist; layer 7 nightly.
 
@@ -47,7 +47,7 @@ CI runs layers 1-6 on every PR once they exist; layer 7 nightly.
 
 ### Deliverables
 - [ ] **C0.1 Spec review pass.** Read the whole spec; resolve or explicitly defer every item in §18 that affects M1-M7 (at least #2 method interning, #7 WS session flow control). Record decisions in the spec.
-- [ ] **C0.7 Minimal Rust client from day one.** Plan the sans-IO crate so a Rust client (used as the raw test client, the load generator and later the real client of M14) is the same code as the server's protocol side. It appears in M2 as the script runner and grows with each milestone.
+- [ ] **C0.7 Minimal Rust client from day one.** Plan the sans-IO crate so a Rust client (used as the raw test client, the load generator and later the real client of M15) is the same code as the server's protocol side. It appears in M2 as the script runner and grows with each milestone.
 - [ ] **C0.2 Repository layout.** Rust workspace and a TypeScript workspace (monorepo or two repos; decide). At minimum: a sans-IO protocol crate, a server crate, an axum adapter crate, a TS runtime package, and a codegen entry point (cargo subcommand or standalone binary).
 - [ ] **C0.3 CI.** Rust: fmt, clippy `-D warnings`, tests. TS: typecheck, lint, tests. Both on every PR.
 - [ ] **C0.4 Vector format.** Define the file format for frame vectors, codec vectors and scripts (spec §17.2), with a README. Write 5 hand-made vectors to validate the format.
@@ -81,7 +81,7 @@ CI runs layers 1-6 on every PR once they exist; layer 7 nightly.
 - [ ] **C1.10 Dynamic codec values:** encode/decode data sections for `cbor` and `json` as untyped values (typed mapping comes in M4). JSON: UTF-8 validation.
 - [ ] **C1.11 WT datagram encoding** (§11.3) and DATAGRAM/DGRAM_BIND frames, even though they're used much later.
 - [ ] **C1.12 Error model** that distinguishes: session-fatal (PROTOCOL_ERROR, FRAME_TOO_LARGE), ignorable, and per-call errors. An undecodable data section outside CALL and NOTIFY is per call or per message, never session-fatal (§8.10): ITEM at the callee → ERROR INVALID_ARGUMENT; RESULT, ITEM or ERROR detail at the caller → local INTERNAL plus CANCEL if open; PUBLICATION, PRESENCE, snapshot or DATAGRAM value → dropped with a local error event.
-- [ ] **C1.13 Sequencing model** (§7.8): per-lane, per-direction counters and `ack` maps as pure data structures with a bounded replay buffer, testable without IO. `seq` is assigned when a frame is first written to a transport; a sequenced frame without `seq`, or one that skips ahead on a lane not listed in `lost`, is a PROTOCOL_ERROR. Used from M10 but designed now so frame types carry `seq`/`ack` from the start.
+- [ ] **C1.13 Sequencing model** (§7.8): per-lane, per-direction counters and `ack` maps as pure data structures with a bounded replay buffer, testable without IO. `seq` is assigned when a frame is first written to a transport; a sequenced frame without `seq`, or one that skips ahead on a lane not listed in `lost`, is a PROTOCOL_ERROR. Used from M11 but designed now so frame types carry `seq`/`ack` from the start.
 - [ ] **C1.14 Tag and depth strictness** (§12.3, §14): headers reject tags; typed data accepts only declared tags; depth limits on data sections.
 
 ### Tests
@@ -147,7 +147,7 @@ CI runs layers 1-6 on every PR once they exist; layer 7 nightly.
 **Spec:** §6.3 (unary), §6.5, §8 (except streaming shapes), §9.1, §15.2.
 
 ### Capabilities
-- [ ] **C3.1 Method registry** keyed by `"service/method"`, case-sensitive, separate namespaces for server and client methods (§8.1). Hand-written registration is fine; macros come in M17.
+- [ ] **C3.1 Method registry** keyed by `"service/method"`, case-sensitive, separate namespaces for server and client methods (§8.1). Hand-written registration is fine; macros come in M18.
 - [ ] **C3.2 Unary calls** (client → server): CALL → handler → RESULT; argument array decoding into handler parameters.
 - [ ] **C3.3 Callee validation order** (§8.2): RESOURCE_EXHAUSTED (concurrency, first), UNIMPLEMENTED, INVALID_ARGUMENT (shape), INVALID_ARGUMENT (args), then authorization (hook placeholder).
 - [ ] **C3.4 Structured errors** (§8.4): status code + message + optional typed detail; unexpected failures and panics → INTERNAL with a generic message unless development mode is on.
@@ -202,7 +202,7 @@ CI runs layers 1-6 on every PR once they exist; layer 7 nightly.
 - [ ] **C4.10 WebSocket binding** (§4.3): framing, stream IDs, handshake, heartbeat, idle detection, close codes.
 - [ ] **C4.11 Call API:** promises, `AbortSignal` → CANCEL, client-side deadline enforcement, metadata.
 - [ ] **C4.12 Server-initiated calls and notifications** dispatched to registered handlers; missing handler → ERROR UNIMPLEMENTED.
-- [ ] **C4.13 Reconnect policy** (new session on loss; resumption is M10) with backoff and jitter, surfaced as connection state events.
+- [ ] **C4.13 Reconnect policy** (new session on loss; resumption is M11) with backoff and jitter, surfaced as connection state events.
 - [ ] **C4.14 Bundle size budget** declared and tracked in CI (pick a number and hold it).
 - [ ] **C4.15 Background-tab liveness** (§7.4): PONG from the receive path, no timer-based server-death verdict without a probing PING; `bufferedAmount` high-water mark as send backpressure (§4.3).
 - [ ] **C4.16 Pipelining in the client:** SUBSCRIBEs and CALLs issued right after HELLO are sent before WELCOME arrives, up to 64 KiB of frames, and failed locally with `nx: true` on REJECT or on a CLOSE before WELCOME.
@@ -269,7 +269,7 @@ CI runs layers 1-6 on every PR once they exist; layer 7 nightly.
 - [ ] **C6.3 Groups** (§13.2): add/remove idempotent, case-sensitive, per-session, cleared on session end.
 - [ ] **C6.4 Users** (§13.3): user ID from the principal (`Principal::for_user`), 1 to 255 bytes of UTF-8 compared byte for byte; anonymous sessions never matched.
 - [ ] **C6.5 Context handle:** a cloneable handle usable from any task (background jobs, plain HTTP handlers) supporting every target, group operations, and server-initiated calls to a single session (unknown or ended session → local NOT_FOUND `nx: true`).
-- [ ] **C6.6 Broker boundary:** a trait/abstraction for "deliver to targets, group membership, session lookup" with an in-memory implementation. The multi-node implementation (M15) plugs in here; design it now.
+- [ ] **C6.6 Broker boundary:** a trait/abstraction for "deliver to targets, group membership, session lookup" with an in-memory implementation. The multi-node implementation (M16) plugs in here; design it now.
 - [ ] **C6.7 Lifecycle hooks** (§13.4): on-connect (before WELCOME, may reject, may join groups; joins take effect when WELCOME is sent and are discarded on REJECT) and on-disconnect (exactly once, at session end).
 - [ ] **C6.8 Outbound queue and slow consumers** (§13.5): bounded stream-0 queue; over the bound, datagrams are dropped and history publications replaced by UNSUBSCRIBED code 2 while other frames queue up to a hard cap (default 2 × the bound); CLOSE SLOW_CONSUMER at the hard cap or after the grace period; PING/PONG/CLOSE bypass; one slow session never delays others.
 - [ ] **C6.9 Encode once** (§13.6): a broadcast encodes its data section once per codec.
@@ -295,15 +295,15 @@ CI runs layers 1-6 on every PR once they exist; layer 7 nightly.
 
 ### Capabilities
 - [ ] **C7.1 Mounting:** one call mounts an endpoint at a path; multiple endpoints per app.
-- [ ] **C7.2 App state** reachable from handlers without depending on axum's `State`.
+- [ ] **C8.8 App state** reachable from handlers without depending on axum's `State`.
 - [ ] **C7.3 Request context:** headers, cookies and extensions of the upgrade request available to the authenticator and on-connect hook.
 - [ ] **C7.4 Coexistence** with user tower middleware (tracing, CORS for the well-known endpoint, compression that must not break upgrades).
 - [ ] **C7.5 GOAWAY and drain** (§7.6): on shutdown, GOAWAY spread over a drain window (default 60 s) with jittered `retry`, reject new calls with UNAVAILABLE `nx: true`, finish calls up to a drain deadline (default 5 min), then CLOSE GOING_AWAY. The TS client waits at least `retry` plus up to 20 % jitter and migrates to a new session.
 - [ ] **C6.11 Maximum session age** with jitter → GOAWAY through the C7.5 drain path (§7.6); configurable, on by default.
 - [ ] **C7.6 Tracing:** spans per session and per call; method, status, duration; no payloads by default.
-- [ ] **C7.7 Public API review:** no axum types in service-facing APIs; everything public documented.
+- [ ] **C8.9 Public API review:** no axum types in service-facing APIs; everything public documented.
 - [ ] **C7.8 Examples:** chat, a live dashboard fed by a background task, a file upload via client streaming.
-- [ ] **C7.9 Docs:** getting started (Rust + TS), codegen workflow, binding and codec notes, known limitations.
+- [ ] **C8.10 Docs:** getting started (Rust + TS), codegen workflow, binding and codec notes, known limitations.
 
 ### Tests
 - Full layer 1-4 suite against the examples mounted in a realistic router.
@@ -316,32 +316,32 @@ CI runs layers 1-6 on every PR once they exist; layer 7 nightly.
 
 ---
 
-## M8: WebTransport binding
+## M9: WebTransport binding
 
 **Goal:** the modern transport, with automatic fallback, and identical behavior on both bindings.
 
 **Spec:** §4.2, §4.4, §4.5, §5.3, §6.3 (QUIC stream mapping), §6.5.
 
 ### Capabilities
-- [ ] **C8.1 HTTP/3 and WebTransport layer on quinn** (decision #120): a `pavia-webtransport` crate owning the HTTP/3 subset and the WebTransport session layer, so the same port can also answer ordinary HTTP/3 requests. Split into C8.1a and C8.1b.
-- [ ] **C8.1a Minimal HTTP/3 on quinn:** control streams and SETTINGS (including the WebTransport settings), QPACK with the static table only, extended CONNECT parsing and response, `405` with `Allow: CONNECT` for any other request on the endpoint path, the well-known contract endpoint (§12.6) over HTTP/3, HTTP/3 GOAWAY on drain, 0-RTT never accepted.
-- [ ] **C8.1b WebTransport session layer:** session establishment on the CONNECT stream, at most one WebTransport session per QUIC connection (SETTINGS advertise one; a second CONNECT is refused), tagging of bidi and uni streams and datagrams with the session ID, CLOSE_WEBTRANSPORT_SESSION and DRAIN_WEBTRANSPORT_SESSION capsules, draft version negotiation (C8.2), per-session stream and datagram routing into the Pavia driver.
-- [ ] **C8.2 Draft compatibility** `[verify]`: accept the WebTransport draft versions used by current Chromium, Firefox and Safari. Build a small compatibility table in the docs and keep it current.
-- [ ] **C8.3 Control stream** = lowest-numbered client bidi stream; HELLO first; streams opened before WELCOME are parked unread, released after WELCOME and reset on REJECT; a stream arriving before the control stream waits up to the handshake timeout.
-- [ ] **C8.4 Call streams** = one QUIC bidi stream per call, both directions; FIN after terminal frames; RESET_STREAM ↔ CANCEL/UNAVAILABLE mapping (§6.3), also applied to a FIN before the half's terminal frame; STOP_SENDING on early callee termination.
-- [ ] **C8.5 Limits:** QUIC bidi `MAX_STREAMS` = `max_calls` + 1 for the control stream; the server enforces the client's `max_calls` on server-initiated calls (beyond it: local RESOURCE_EXHAUSTED `nx: true`); QUIC flow control windows configured sensibly; no Pavia CREDIT frames on this binding.
-- [ ] **C8.6 Session close** with Pavia close code and reason.
-- [ ] **C8.7 Origin validation** on the CONNECT request, with the same refusal statuses as WebSocket (400, 403, 429).
-- [ ] **C8.8 Development certificates:** a dev mode that generates a certificate meeting the browser constraints for `serverCertificateHashes` and prints the hash `[verify constraints]`.
-- [ ] **C8.9 TS runtime WebTransport binding** with the same public API as WebSocket.
-- [ ] **C8.10 Transport race** (§4.4): WebTransport first, WebSocket after the head-start or on failure; while more than one attempt is in flight only HELLO is sent, and application frames are pipelined only on a lone attempt; first WELCOME wins; loser closed; failure cache per origin.
-- [ ] **C8.11 Binding independence:** application code is unaware of the binding; the active binding is observable for diagnostics.
-- [ ] **C8.12 Deployment notes:** UDP exposure, load balancers that handle QUIC, container/ingress caveats, `Alt-Svc` not required for WebTransport.
-- [ ] **C8.13 Pre-auth QUIC windows** (§4.2): small connection/stream flow-control limits until WELCOME, raised afterwards; pipelined streams are not read before WELCOME and are reset on REJECT.
-- [ ] **C8.14 Stream priorities:** `sendOrder` on the client for control > lanes > calls `[verify]`; equivalent server-side priorities in the QUIC stack.
-- [ ] **C8.15 QUIC idle alignment** (§4.2): `max_idle_timeout` > `idle`; when the client's value leaves less than 15 s of margin, the server lowers WELCOME `idle` (and `hb`) to 15 s below the effective QUIC timeout, or to half of it when the effective timeout is 30 s or less.
-- [ ] **C8.16 `transports` hint** in WELCOME; client failure-cache shortening (§4.4).
-- [ ] **C8.17 Connection migration:** verify what browsers actually do on a network change over WebTransport `[verify]`; document whether the session survives at the QUIC layer or falls to resumption (M10).
+- [ ] **C9.1 HTTP/3 and WebTransport layer on quinn** (decision #120): a `pavia-webtransport` crate owning the HTTP/3 subset and the WebTransport session layer, so the same port can also answer ordinary HTTP/3 requests. Split into C9.1a and C9.1b.
+- [ ] **C9.1a Minimal HTTP/3 on quinn:** control streams and SETTINGS (including the WebTransport settings), QPACK with the static table only, extended CONNECT parsing and response, `405` with `Allow: CONNECT` for any other request on the endpoint path, the well-known contract endpoint (§12.6) over HTTP/3, HTTP/3 GOAWAY on drain, 0-RTT never accepted.
+- [ ] **C9.1b WebTransport session layer:** session establishment on the CONNECT stream, at most one WebTransport session per QUIC connection (SETTINGS advertise one; a second CONNECT is refused), tagging of bidi and uni streams and datagrams with the session ID, CLOSE_WEBTRANSPORT_SESSION and DRAIN_WEBTRANSPORT_SESSION capsules, draft version negotiation (C9.2), per-session stream and datagram routing into the Pavia driver.
+- [ ] **C9.2 Draft compatibility** `[verify]`: accept the WebTransport draft versions used by current Chromium, Firefox and Safari. Build a small compatibility table in the docs and keep it current.
+- [ ] **C9.3 Control stream** = lowest-numbered client bidi stream; HELLO first; streams opened before WELCOME are parked unread, released after WELCOME and reset on REJECT; a stream arriving before the control stream waits up to the handshake timeout.
+- [ ] **C9.4 Call streams** = one QUIC bidi stream per call, both directions; FIN after terminal frames; RESET_STREAM ↔ CANCEL/UNAVAILABLE mapping (§6.3), also applied to a FIN before the half's terminal frame; STOP_SENDING on early callee termination.
+- [ ] **C9.5 Limits:** QUIC bidi `MAX_STREAMS` = `max_calls` + 1 for the control stream; the server enforces the client's `max_calls` on server-initiated calls (beyond it: local RESOURCE_EXHAUSTED `nx: true`); QUIC flow control windows configured sensibly; no Pavia CREDIT frames on this binding.
+- [ ] **C9.6 Session close** with Pavia close code and reason.
+- [ ] **C9.7 Origin validation** on the CONNECT request, with the same refusal statuses as WebSocket (400, 403, 429).
+- [ ] **C9.8 Development certificates:** a dev mode that generates a certificate meeting the browser constraints for `serverCertificateHashes` and prints the hash `[verify constraints]`.
+- [ ] **C9.9 TS runtime WebTransport binding** with the same public API as WebSocket.
+- [ ] **C9.10 Transport race** (§4.4): WebTransport first, WebSocket after the head-start or on failure; while more than one attempt is in flight only HELLO is sent, and application frames are pipelined only on a lone attempt; first WELCOME wins; loser closed; failure cache per origin.
+- [ ] **C9.11 Binding independence:** application code is unaware of the binding; the active binding is observable for diagnostics.
+- [ ] **C9.12 Deployment notes:** UDP exposure, load balancers that handle QUIC, container/ingress caveats, `Alt-Svc` not required for WebTransport.
+- [ ] **C9.13 Pre-auth QUIC windows** (§4.2): small connection/stream flow-control limits until WELCOME, raised afterwards; pipelined streams are not read before WELCOME and are reset on REJECT.
+- [ ] **C9.14 Stream priorities:** `sendOrder` on the client for control > lanes > calls `[verify]`; equivalent server-side priorities in the QUIC stack.
+- [ ] **C9.15 QUIC idle alignment** (§4.2): `max_idle_timeout` > `idle`; when the client's value leaves less than 15 s of margin, the server lowers WELCOME `idle` (and `hb`) to 15 s below the effective QUIC timeout, or to half of it when the effective timeout is 30 s or less.
+- [ ] **C9.16 `transports` hint** in WELCOME; client failure-cache shortening (§4.4).
+- [ ] **C9.17 Connection migration:** verify what browsers actually do on a network change over WebTransport `[verify]`; document whether the session survives at the QUIC layer or falls to resumption (M11).
 
 ### Tests
 - **Binding matrix:** the entire layer-3/4 suite runs on WebTransport; differences allowed only where spec §4.5 lists them.
@@ -359,32 +359,32 @@ CI runs layers 1-6 on every PR once they exist; layer 7 nightly.
 
 ---
 
-## M9: Datagrams and lanes
+## M10: Datagrams and lanes
 
 **Goal:** the features WebSocket-era protocols can't offer, with graceful emulation on WebSocket.
 
 **Spec:** §9.2, §11.
 
 ### Capabilities: datagrams
-- [ ] **C9.1 Topics from the contract** (§12.2): typed payloads, direction, mode `latest`/`all`.
-- [ ] **C9.2 DGRAM_BIND** key spaces per direction; at most 256 keys per direction (fixed); rebinding a bound key or a 257th key → PROTOCOL_ERROR; topic = the name before the first `:`; a bind for an undeclared topic or a forbidden direction is ignored; unbound-key datagrams dropped silently.
-- [ ] **C9.3 WebTransport datagrams** (§11.3) with per-key seq; `latest` receivers drop stale seq; both sides reset seq to 1 per key on resumption.
-- [ ] **C9.4 Size limits:** min(`max_dgram`, transport `maxDatagramSize`); oversized rejected locally, never fragmented. Received WebTransport datagrams that fail to decode or exceed `max_dgram` are dropped; a WebSocket DATAGRAM frame over `max_dgram` is a PROTOCOL_ERROR.
-- [ ] **C9.5 WebSocket emulation** (§11.4): coalescing for `latest` (one pending per key), low priority, drop `all`-mode under pressure.
-- [ ] **C9.6 Server handlers** for inbound topics; server-side targeting (§13.1) for outbound; inbound rate limit per session → LIMIT_EXCEEDED, counting every inbound datagram, including dropped ones.
-- [ ] **C9.7 TS API:** typed `send` per topic; typed subscription to inbound topics.
+- [ ] **C10.1 Topics from the contract** (§12.2): typed payloads, direction, mode `latest`/`all`.
+- [ ] **C10.2 DGRAM_BIND** key spaces per direction; at most 256 keys per direction (fixed); rebinding a bound key or a 257th key → PROTOCOL_ERROR; topic = the name before the first `:`; a bind for an undeclared topic or a forbidden direction is ignored; unbound-key datagrams dropped silently.
+- [ ] **C10.3 WebTransport datagrams** (§11.3) with per-key seq; `latest` receivers drop stale seq; both sides reset seq to 1 per key on resumption.
+- [ ] **C10.4 Size limits:** min(`max_dgram`, transport `maxDatagramSize`); oversized rejected locally, never fragmented. Received WebTransport datagrams that fail to decode or exceed `max_dgram` are dropped; a WebSocket DATAGRAM frame over `max_dgram` is a PROTOCOL_ERROR.
+- [ ] **C10.5 WebSocket emulation** (§11.4): coalescing for `latest` (one pending per key), low priority, drop `all`-mode under pressure.
+- [ ] **C10.6 Server handlers** for inbound topics; server-side targeting (§13.1) for outbound; inbound rate limit per session → LIMIT_EXCEEDED, counting every inbound datagram, including dropped ones.
+- [ ] **C10.7 TS API:** typed `send` per topic; typed subscription to inbound topics.
 
 ### Capabilities: lanes
-- [ ] **C9.8 LANE_OPEN** and lane streams on both bindings: unidirectional QUIC streams on WebTransport, lane stream IDs on WebSocket (§9.2). LANE_OPEN is not sequenced; the first NOTIFY on a lane has seq 1. A FIN or reset of a lane stream is transport loss (§7.7), as for the control stream.
-- [ ] **C9.9 Lane selection API** on the server's send path and in the TS client (e.g. lane from a key hash).
-- [ ] **C9.10 Lane limits:** lane numbers 1 to 16 (fixed); LANE_OPEN for lane 0, above 16, or for a lane already open on the transport → PROTOCOL_ERROR.
+- [ ] **C10.8 LANE_OPEN** and lane streams on both bindings: unidirectional QUIC streams on WebTransport, lane stream IDs on WebSocket (§9.2). LANE_OPEN is not sequenced; the first NOTIFY on a lane has seq 1. A FIN or reset of a lane stream is transport loss (§7.7), as for the control stream.
+- [ ] **C10.9 Lane selection API** on the server's send path and in the TS client (e.g. lane from a key hash).
+- [ ] **C10.10 Lane limits:** lane numbers 1 to 16 (fixed); LANE_OPEN for lane 0, above 16, or for a lane already open on the transport → PROTOCOL_ERROR.
 
 ### Tests
 - **Loss and reorder** (UDP faults): `latest` never regresses; `all` loses but never corrupts.
 - **Coalescing on WebSocket:** a burst of 1,000 cursor updates on a slow link delivers the final value promptly with bounded queue size.
 - **Lane independence on WebTransport:** a stalled lane doesn't delay another lane; handlers within a lane run one at a time in seq order (§9.2).
 - **Abuse:** datagram flood → CLOSE LIMIT_EXCEEDED; bind-table exhaustion → PROTOCOL_ERROR.
-- **Demo:** collaborative cursors example (datagrams over channels in M12 later; for now server-relayed to a group).
+- **Demo:** collaborative cursors example (datagrams over channels in M13 later; for now server-relayed to a group).
 
 ### Exit criteria (Headline 0.x)
 - Conformance levels **Lanes** and **Datagrams** pass on both bindings; the cursors demo runs smoothly in all three browsers.
@@ -392,25 +392,25 @@ CI runs layers 1-6 on every PR once they exist; layer 7 nightly.
 
 ---
 
-## M10: Session resumption
+## M11: Session resumption
 
 **Goal:** short transport interruptions (tunnels, Wi-Fi hiccups, WebSocket↔WebTransport switches) lose nothing.
 
 **Spec:** §7.8, §13.4 (hooks don't run on resume).
 
 ### Capabilities
-- [ ] **C10.1 Capability `resume`**; resume token issuance and rotation on every WELCOME.
-- [ ] **C10.2 Sequenced frames** (§7.8): every control-stream and lane frame except the exempt list (which includes LANE_OPEN) carries `seq`, assigned when first written to a transport; counters are **per lane, per direction**; client control requests (SUBSCRIBE, AUTH_REFRESH, DGRAM_BIND...) are sequenced too.
-- [ ] **C10.3 Acknowledgment** via `ack` maps, as ACK frames and piggybacked on sequenced frames; cadence 1 s / 64 frames; replay-buffer trimming per lane, both sides.
-- [ ] **C10.4 Replay buffer bounds** (§7.8, decision #152): recoverable-first eviction (history publications, then presence, then the rest; never control requests, their replies SUBSCRIBED, REQUEST_ERROR and AUTH_RESULT, or DGRAM_BIND), one UNSUBSCRIBED code 2 per evicted channel, a gap recorded for every non-recoverable eviction and for a sent, unacknowledged recoverable frame (unsent frames have no seq yet, so no seq is skipped), `lost` in the resuming WELCOME and in the client's `resume` map, receiver re-anchoring; the sender never blocks. A sequenced frame that does not fit once every evictable frame is gone, including one larger than an empty buffer, is rejected locally with RESOURCE_EXHAUSTED.
-- [ ] **C10.5 Detached state:** transport loss without CLOSE detaches the session; targeted sends buffer; groups and subscriptions persist; `resume_window` expiry ends the session (on-disconnect runs, groups cleared).
-- [ ] **C10.6 Resume handshake:** HELLO `resume` with the session ID (key 19) → WELCOME `resumed: true` + `ack`; retransmission from the peer's position, which the client may start before WELCOME from its last known ack; duplicate discard. Pipelined frames carry `seq` when `resume` was requested. Datagram key bindings persist; datagram seq restarts at 1.
-- [ ] **C10.7 Principal binding:** different principal (compared by the authenticator's stable principal ID and the user ID; anonymous resumes only anonymous) or expired token → REJECT RESUME_FAILED; different codec or version, or caps not covering the original grant → RESUME_FAILED; the resumed WELCOME grants exactly the original caps; an expired credential without fresh `auth` in HELLO → RESUME_FAILED; only a successful resume spends the token; authorization re-evaluated after resume (§7.5).
-- [ ] **C10.7a Detached limits:** per-principal (default 8) and total (default 10,000) caps on detached sessions, per node; anonymous sessions grouped by source address; resume-attempt rate limit per address.
-- [ ] **C10.7b Server calls to detached sessions** fail immediately with UNAVAILABLE `nx: true`.
-- [ ] **C10.8 Calls at transport loss** complete locally with UNAVAILABLE; handlers cancelled; TS client retries calls marked `idempotent`, on the resumed session or on a new one.
-- [ ] **C10.9 Cross-binding resume:** start on WebTransport, resume on WebSocket, and the reverse.
-- [ ] **C10.10 TS runtime:** transparent resumption with state events (`reconnecting`, `resumed`, `new-session`) and a `gap` event per lane listed in `lost`; its own replay buffer applies the same eviction order and reports `lost` in `resume`.
+- [ ] **C11.1 Capability `resume`**; resume token issuance and rotation on every WELCOME.
+- [ ] **C11.2 Sequenced frames** (§7.8): every control-stream and lane frame except the exempt list (which includes LANE_OPEN) carries `seq`, assigned when first written to a transport; counters are **per lane, per direction**; client control requests (SUBSCRIBE, AUTH_REFRESH, DGRAM_BIND...) are sequenced too.
+- [ ] **C11.3 Acknowledgment** via `ack` maps, as ACK frames and piggybacked on sequenced frames; cadence 1 s / 64 frames; replay-buffer trimming per lane, both sides.
+- [ ] **C11.4 Replay buffer bounds** (§7.8, decision #152): recoverable-first eviction (history publications, then presence, then the rest; never control requests, their replies SUBSCRIBED, REQUEST_ERROR and AUTH_RESULT, or DGRAM_BIND), one UNSUBSCRIBED code 2 per evicted channel, a gap recorded for every non-recoverable eviction and for a sent, unacknowledged recoverable frame (unsent frames have no seq yet, so no seq is skipped), `lost` in the resuming WELCOME and in the client's `resume` map, receiver re-anchoring; the sender never blocks. A sequenced frame that does not fit once every evictable frame is gone, including one larger than an empty buffer, is rejected locally with RESOURCE_EXHAUSTED.
+- [ ] **C11.5 Detached state:** transport loss without CLOSE detaches the session; targeted sends buffer; groups and subscriptions persist; `resume_window` expiry ends the session (on-disconnect runs, groups cleared).
+- [ ] **C11.6 Resume handshake:** HELLO `resume` with the session ID (key 19) → WELCOME `resumed: true` + `ack`; retransmission from the peer's position, which the client may start before WELCOME from its last known ack; duplicate discard. Pipelined frames carry `seq` when `resume` was requested. Datagram key bindings persist; datagram seq restarts at 1.
+- [ ] **C11.7 Principal binding:** different principal (compared by the authenticator's stable principal ID and the user ID; anonymous resumes only anonymous) or expired token → REJECT RESUME_FAILED; different codec or version, or caps not covering the original grant → RESUME_FAILED; the resumed WELCOME grants exactly the original caps; an expired credential without fresh `auth` in HELLO → RESUME_FAILED; only a successful resume spends the token; authorization re-evaluated after resume (§7.5).
+- [ ] **C11.7a Detached limits:** per-principal (default 8) and total (default 10,000) caps on detached sessions, per node; anonymous sessions grouped by source address; resume-attempt rate limit per address.
+- [ ] **C11.7b Server calls to detached sessions** fail immediately with UNAVAILABLE `nx: true`.
+- [ ] **C11.8 Calls at transport loss** complete locally with UNAVAILABLE; handlers cancelled; TS client retries calls marked `idempotent`, on the resumed session or on a new one.
+- [ ] **C11.9 Cross-binding resume:** start on WebTransport, resume on WebSocket, and the reverse.
+- [ ] **C11.10 TS runtime:** transparent resumption with state events (`reconnecting`, `resumed`, `new-session`) and a `gap` event per lane listed in `lost`; its own replay buffer applies the same eviction order and reports `lost` in `resume`.
 
 ### Tests
 - **Fault injection:** kill the transport during a notification burst at random points, 1,000 iterations; zero loss, zero duplicates, order preserved per lane.
@@ -427,19 +427,19 @@ CI runs layers 1-6 on every PR once they exist; layer 7 nightly.
 
 ---
 
-## M11: Authentication lifecycle, authorization and interceptors
+## M12: Authentication lifecycle, authorization and interceptors
 
 **Spec:** §7.5, §7.9, §8.2 step 5, §9.1, §10.2 step 5, §14.
 
 ### Capabilities
-- [ ] **C11.1 AUTH_EXPIRING** notices driven by credential expiry reported by the authenticator.
-- [ ] **C11.2 AUTH_REFRESH / AUTH_RESULT** in-band; different principal → AUTH_RESULT PERMISSION_DENIED; invalid or expired → AUTH_RESULT UNAUTHENTICATED; malformed → REQUEST_ERROR INVALID_ARGUMENT; session continues with old credential until expiry.
-- [ ] **C11.3 Expiry enforcement:** no refresh → CLOSE UNAUTHENTICATED (configurable grace, default 0 s); an AUTH_REFRESH received before the close is processed first; detached sessions run no expiry timer and are checked at resume.
-- [ ] **C11.4 Authorization hooks** per method (with access to principal, method, metadata, and decoded arguments), applied to calls and to every inbound NOTIFY (denied → dropped and logged), and per channel subscription.
-- [ ] **C11.5 Interceptor pipeline** around calls, notifications and session lifecycle: global and per-service, deterministic order, can short-circuit with a status, can observe/transform errors, applies to streaming calls at call start (document whether items are intercepted).
-- [ ] **C11.6 TS runtime:** token provider callback; automatic refresh on AUTH_EXPIRING.
-- [ ] **C11.7 Authorization re-evaluation** on AUTH_REFRESH, on resume, and on an optional interval or policy signal (§7.5); revoked channels get UNSUBSCRIBED code 1.
-- [ ] **C11.8 Per-session rate limits** completed: control requests, notifications, datagrams (§16), all token buckets closing with LIMIT_EXCEEDED and each covered by the abuse suite; frames retransmitted after resumption do not count.
+- [ ] **C12.1 AUTH_EXPIRING** notices driven by credential expiry reported by the authenticator.
+- [ ] **C12.2 AUTH_REFRESH / AUTH_RESULT** in-band; different principal → AUTH_RESULT PERMISSION_DENIED; invalid or expired → AUTH_RESULT UNAUTHENTICATED; malformed → REQUEST_ERROR INVALID_ARGUMENT; session continues with old credential until expiry.
+- [ ] **C12.3 Expiry enforcement:** no refresh → CLOSE UNAUTHENTICATED (configurable grace, default 0 s); an AUTH_REFRESH received before the close is processed first; detached sessions run no expiry timer and are checked at resume.
+- [ ] **C12.4 Authorization hooks** per method (with access to principal, method, metadata, and decoded arguments), applied to calls and to every inbound NOTIFY (denied → dropped and logged), and per channel subscription.
+- [ ] **C12.5 Interceptor pipeline** around calls, notifications and session lifecycle: global and per-service, deterministic order, can short-circuit with a status, can observe/transform errors, applies to streaming calls at call start (document whether items are intercepted).
+- [ ] **C12.6 TS runtime:** token provider callback; automatic refresh on AUTH_EXPIRING.
+- [ ] **C12.7 Authorization re-evaluation** on AUTH_REFRESH, on resume, and on an optional interval or policy signal (§7.5); revoked channels get UNSUBSCRIBED code 1.
+- [ ] **C12.8 Per-session rate limits** completed: control requests, notifications, datagrams (§16), all token buckets closing with LIMIT_EXCEEDED and each covered by the abuse suite; frames retransmitted after resumption do not count.
 
 ### Tests
 - Expiring JWTs in browser e2e (short lifetimes); refresh keeps a long-running stream alive; refresh with another user's token is refused; per-method denial codes; interceptor ordering table tests.
@@ -450,24 +450,24 @@ CI runs layers 1-6 on every PR once they exist; layer 7 nightly.
 
 ---
 
-## M12: Channels, history and recovery
+## M13: Channels, history and recovery
 
 **Spec:** §10.1-10.5.
 
 ### Capabilities
-- [ ] **C12.1 Channel namespaces** from the contract with typed publications and a `subscribe` type for subscription params. Names are 1 to 255 bytes; a name without `:` is its own namespace; an empty namespace or empty part after `:` is invalid.
-- [ ] **C12.2 SUBSCRIBE processing order** (§10.2): validation, duplicates, limits, authorization.
-- [ ] **C12.3 UNSUBSCRIBE** (client) and server-initiated UNSUBSCRIBED with reason codes (§10.3).
-- [ ] **C12.4 Publishing API** from handlers and the context handle; publications encoded once per codec.
-- [ ] **C12.5 History store abstraction** with an in-memory implementation: bounded by count and age; epochs; offsets +1 per publication.
-- [ ] **C12.6 Recovery** (§10.5): `since` → `recovered: true` + replay, or `recovered: false`.
-- [ ] **C12.7 Replay/live handoff without gaps or duplicates** (§10.2 last paragraph).
-- [ ] **C12.8 Continuity loss** → UNSUBSCRIBED code 2 to subscribers; new epoch.
-- [ ] **C12.9 Resumption interplay:** channel frames are sequenced (M10); a resumed session receives exactly what it missed.
-- [ ] **C12.10 TS runtime:** typed subscriptions, automatic resubscribe with `since` after new sessions, a "stale state" callback when `recovered: false`.
-- [ ] **C12.11 Snapshot-on-subscribe** (§10.2): per-namespace `snapshot` type; with a snapshot, SUBSCRIBED `offset` is the snapshot's offset, no `since` replay is sent and every publication above `offset` follows without gaps; a snapshot older than retained history → REQUEST_ERROR UNAVAILABLE; mandatory when `recovered: false` and the namespace declares a snapshot.
-- [ ] **C12.12 Lossy-with-recovery** (§13.5): sessions over the queue bound drop pending history-channel publications and receive UNSUBSCRIBED code 2 before any SLOW_CONSUMER decision.
-- [ ] **C12.13 Single sequencer per channel** (§10.5), with or without history: the history-store abstraction assigns offsets atomically; document the invariant so M15 doesn't break it.
+- [ ] **C13.1 Channel namespaces** from the contract with typed publications and a `subscribe` type for subscription params. Names are 1 to 255 bytes; a name without `:` is its own namespace; an empty namespace or empty part after `:` is invalid.
+- [ ] **C13.2 SUBSCRIBE processing order** (§10.2): validation, duplicates, limits, authorization.
+- [ ] **C13.3 UNSUBSCRIBE** (client) and server-initiated UNSUBSCRIBED with reason codes (§10.3).
+- [ ] **C13.4 Publishing API** from handlers and the context handle; publications encoded once per codec.
+- [ ] **C13.5 History store abstraction** with an in-memory implementation: bounded by count and age; epochs; offsets +1 per publication.
+- [ ] **C13.6 Recovery** (§10.5): `since` → `recovered: true` + replay, or `recovered: false`.
+- [ ] **C13.7 Replay/live handoff without gaps or duplicates** (§10.2 last paragraph).
+- [ ] **C13.8 Continuity loss** → UNSUBSCRIBED code 2 to subscribers; new epoch.
+- [ ] **C13.9 Resumption interplay:** channel frames are sequenced (M11); a resumed session receives exactly what it missed.
+- [ ] **C13.10 TS runtime:** typed subscriptions, automatic resubscribe with `since` after new sessions, a "stale state" callback when `recovered: false`.
+- [ ] **C13.11 Snapshot-on-subscribe** (§10.2): per-namespace `snapshot` type; with a snapshot, SUBSCRIBED `offset` is the snapshot's offset, no `since` replay is sent and every publication above `offset` follows without gaps; a snapshot older than retained history → REQUEST_ERROR UNAVAILABLE; mandatory when `recovered: false` and the namespace declares a snapshot.
+- [ ] **C13.12 Lossy-with-recovery** (§13.5): sessions over the queue bound drop pending history-channel publications and receive UNSUBSCRIBED code 2 before any SLOW_CONSUMER decision.
+- [ ] **C13.13 Single sequencer per channel** (§10.5), with or without history: the history-store abstraction assigns offsets atomically; document the invariant so M16 doesn't break it.
 
 ### Tests
 - Recovery matrix: within history, beyond history, wrong epoch, after server restart with a persistent store stub.
@@ -481,18 +481,18 @@ CI runs layers 1-6 on every PR once they exist; layer 7 nightly.
 
 ---
 
-## M13: Presence
+## M14: Presence
 
 **Spec:** §10.6.
 
 ### Capabilities
-- [ ] **C13.1 Membership tracking** per channel with server-supplied presence info.
-- [ ] **C13.2 Snapshot on subscribe** (when requested), before replayed publications.
-- [ ] **C13.3 Join/leave deltas**, batched where possible.
-- [ ] **C13.4 Leave on session end** (including `resume_window` expiry), not on transport loss that resumes.
-- [ ] **C13.5 Presence limits** (large channels): configurable cap on presence size or presence disabled per namespace; SUBSCRIBE with `presence: true` over the cap → REQUEST_ERROR RESOURCE_EXHAUSTED, on a namespace without presence → FAILED_PRECONDITION.
-- [ ] **C13.6 TS runtime:** reactive member list per channel, grouped by user if requested; a leave for an unknown member is ignored and a join for a present member is an update.
-- [ ] **C13.7 Presence `update`** (kind 3) when a member's info changes without leaving.
+- [ ] **C14.1 Membership tracking** per channel with server-supplied presence info.
+- [ ] **C14.2 Snapshot on subscribe** (when requested), before replayed publications.
+- [ ] **C14.3 Join/leave deltas**, batched where possible.
+- [ ] **C14.4 Leave on session end** (including `resume_window` expiry), not on transport loss that resumes.
+- [ ] **C14.5 Presence limits** (large channels): configurable cap on presence size or presence disabled per namespace; SUBSCRIBE with `presence: true` over the cap → REQUEST_ERROR RESOURCE_EXHAUSTED, on a namespace without presence → FAILED_PRECONDITION.
+- [ ] **C14.6 TS runtime:** reactive member list per channel, grouped by user if requested; a leave for an unknown member is ignored and a join for a present member is an update.
+- [ ] **C14.7 Presence `update`** (kind 3) when a member's info changes without leaving.
 
 ### Tests
 - Join/leave storms with 1,000 sessions; final membership exact; resumed sessions don't flap; expired sessions leave exactly once.
@@ -502,36 +502,36 @@ CI runs layers 1-6 on every PR once they exist; layer 7 nightly.
 
 ---
 
-## M14: Clients: Rust client and TypeScript extras
+## M15: Clients: Rust client and TypeScript extras
 
 ### Capabilities
-- [ ] **C14.1 Rust client** reusing the sans-IO protocol crate: WebSocket and WebTransport, typed via the same Rust definitions (Rust ↔ Rust with no codegen step).
-- [ ] **C14.2 Client conformance:** the Rust client passes the client-runner scripts.
-- [ ] **C14.3 TS multi-tab sharing** via SharedWorker where available (one session per origin shared by tabs), falling back to per-tab sessions `[verify SharedWorker availability per browser, notably mobile]`.
-- [ ] **C14.4 Offline queue** for notifications (bounded, opt-in) flushed on reconnect.
-- [ ] **C14.5 Retry policy** with backoff for idempotent calls, calls failed with `nx: true`, and calls with an idempotency key on a session that granted `idempotency`; never for other non-idempotent calls.
-- [ ] **C14.6 Framework adapters** (optional): thin React/Svelte/Vue bindings for connection state, subscriptions and presence.
+- [ ] **C15.1 Rust client** reusing the sans-IO protocol crate: WebSocket and WebTransport, typed via the same Rust definitions (Rust ↔ Rust with no codegen step).
+- [ ] **C15.2 Client conformance:** the Rust client passes the client-runner scripts.
+- [ ] **C15.3 TS multi-tab sharing** via SharedWorker where available (one session per origin shared by tabs), falling back to per-tab sessions `[verify SharedWorker availability per browser, notably mobile]`.
+- [ ] **C15.4 Offline queue** for notifications (bounded, opt-in) flushed on reconnect.
+- [ ] **C15.5 Retry policy** with backoff for idempotent calls, calls failed with `nx: true`, and calls with an idempotency key on a session that granted `idempotency`; never for other non-idempotent calls.
+- [ ] **C15.6 Framework adapters** (optional): thin React/Svelte/Vue bindings for connection state, subscriptions and presence.
 
 ### Tests
 - Rust client ↔ server full scenario suite; multi-tab e2e (open 5 tabs → 1 session; close the owning tab → another tab takes over).
 
 ---
 
-## M15: Multi-node
+## M16: Multi-node
 
 **Goal:** many server nodes behave as one endpoint.
 
 ### Capabilities
-- [ ] **C15.1 Distributed broker** implementing the M6 boundary over a message system (choose NATS or Redis; record why). Every target type works across nodes, delivered once.
-- [ ] **C15.2 Remote group operations:** adding a session that lives on another node to a group is forwarded to its node and acknowledged.
-- [ ] **C15.3 Session directory:** which node owns which session, for server-initiated calls across nodes, remote group operations and resume takeover.
-- [ ] **C15.4 Resumption across nodes** (§7.8, §13.8, decision #203): clients append `?session=<id>` on resume so balancers can route to the owner; a resume landing elsewhere finds the owner by the session ID in the `resume` map and triggers a takeover request to the owner over the broker (state handed over once, old owner forwards late arrivals); an unreachable owner means RESUME_FAILED. Deployment guide documents the balancer rule.
-- [ ] **C15.5 Shared history store** (e.g. Redis streams, NATS JetStream) implementing the M12 abstraction; epochs survive node restarts.
-- [ ] **C15.6 Distributed presence** with eventual consistency and guaranteed leave on node death (heartbeated node leases); an outage longer than the lease reports the node's members as left, then joined again on re-announce.
-- [ ] **C15.7 Backplane outage** (§13.8, decision #206): local sessions keep working; a send that may include remote sessions fails with UNAVAILABLE and reaches no session; publications on channels sequenced elsewhere, remote calls, remote group operations, keyed calls (`nx: true`), SUBSCRIBE with `since` and any SUBSCRIBE to a channel sequenced elsewhere fail fast with UNAVAILABLE; on reconnect every local subscriber of a channel sequenced elsewhere gets UNSUBSCRIBED code 2 and presence is re-announced. Tested by cutting the broker mid-run.
-- [ ] **C15.8 Deployment guide:** load balancing for WebSocket and QUIC (QUIC connection-ID-aware balancing for migration), affinity requirements, sizing.
-- [ ] **C15.9 Sequencer across nodes:** offsets assigned atomically by the shared history store (decision #175), for every channel with or without history; no channel owner or failover; an epoch changes only when the store loses a channel's continuity.
-- [ ] **C15.10 Distributed idempotency store** for `pavia-idempotency-key` (§8.7).
+- [ ] **C16.1 Distributed broker** implementing the M6 boundary over a message system (choose NATS or Redis; record why). Every target type works across nodes, delivered once.
+- [ ] **C16.2 Remote group operations:** adding a session that lives on another node to a group is forwarded to its node and acknowledged.
+- [ ] **C16.3 Session directory:** which node owns which session, for server-initiated calls across nodes, remote group operations and resume takeover.
+- [ ] **C16.4 Resumption across nodes** (§7.8, §13.8, decision #203): clients append `?session=<id>` on resume so balancers can route to the owner; a resume landing elsewhere finds the owner by the session ID in the `resume` map and triggers a takeover request to the owner over the broker (state handed over once, old owner forwards late arrivals); an unreachable owner means RESUME_FAILED. Deployment guide documents the balancer rule.
+- [ ] **C16.5 Shared history store** (e.g. Redis streams, NATS JetStream) implementing the M13 abstraction; epochs survive node restarts.
+- [ ] **C16.6 Distributed presence** with eventual consistency and guaranteed leave on node death (heartbeated node leases); an outage longer than the lease reports the node's members as left, then joined again on re-announce.
+- [ ] **C16.7 Backplane outage** (§13.8, decision #206): local sessions keep working; a send that may include remote sessions fails with UNAVAILABLE and reaches no session; publications on channels sequenced elsewhere, remote calls, remote group operations, keyed calls (`nx: true`), SUBSCRIBE with `since` and any SUBSCRIBE to a channel sequenced elsewhere fail fast with UNAVAILABLE; on reconnect every local subscriber of a channel sequenced elsewhere gets UNSUBSCRIBED code 2 and presence is re-announced. Tested by cutting the broker mid-run.
+- [ ] **C16.8 Deployment guide:** load balancing for WebSocket and QUIC (QUIC connection-ID-aware balancing for migration), affinity requirements, sizing.
+- [ ] **C16.9 Sequencer across nodes:** offsets assigned atomically by the shared history store (decision #175), for every channel with or without history; no channel owner or failover; an epoch changes only when the store loses a channel's continuity.
+- [ ] **C16.10 Distributed idempotency store** for `pavia-idempotency-key` (§8.7).
 
 ### Tests
 - 3 nodes + broker in docker compose: every target type across nodes; kill a node mid-broadcast; restart the broker; resume onto another node; presence converges after node death.
@@ -542,36 +542,36 @@ CI runs layers 1-6 on every PR once they exist; layer 7 nightly.
 
 ---
 
-## M16: Production hardening
+## M17: Production hardening
 
 ### Capabilities
-- [ ] **C16.1 Metrics:** sessions (by binding, codec), calls (by method, status, latency), notifications, publications, datagrams (sent, dropped, coalesced), queue depths, resumptions, slow-consumer closes.
-- [ ] **C16.2 OpenTelemetry:** trace context from `meta.traceparent` into server spans; client-side spans in the TS runtime (optional).
-- [ ] **C16.3 Limits review:** every limit in spec §16 configurable, enforced and covered by a test.
-- [ ] **C16.4 Security review** against spec §14: token handling, Origin checks, DoS surfaces (handshake flooding, varint and CBOR bombs, stream and lane exhaustion, datagram floods, presence enumeration).
-- [ ] **C16.5 Continuous fuzzing** in CI for all decoders; the abuse suite runs against every limit with the limit set to its default.
-- [ ] **C16.6 Benchmarks** with published methodology: memory per idle session, broadcast latency at 10k/50k sessions, unary call throughput, stream throughput, on both bindings, compared with ASP.NET Core SignalR, socketioxide and Centrifugo on the same hardware.
+- [ ] **C17.1 Metrics:** sessions (by binding, codec), calls (by method, status, latency), notifications, publications, datagrams (sent, dropped, coalesced), queue depths, resumptions, slow-consumer closes.
+- [ ] **C17.2 OpenTelemetry:** trace context from `meta.traceparent` into server spans; client-side spans in the TS runtime (optional).
+- [ ] **C17.3 Limits review:** every limit in spec §16 configurable, enforced and covered by a test.
+- [ ] **C17.4 Security review** against spec §14: token handling, Origin checks, DoS surfaces (handshake flooding, varint and CBOR bombs, stream and lane exhaustion, datagram floods, presence enumeration).
+- [ ] **C17.5 Continuous fuzzing** in CI for all decoders; the abuse suite runs against every limit with the limit set to its default.
+- [ ] **C17.6 Benchmarks** with published methodology: memory per idle session, broadcast latency at 10k/50k sessions, unary call throughput, stream throughput, on both bindings, compared with ASP.NET Core SignalR, socketioxide and Centrifugo on the same hardware.
 
 ---
 
-## M17: Ergonomics
+## M18: Ergonomics
 
 ### Capabilities
-- [ ] **C17.1 `#[service]` / `#[client]` macros** turning Rust traits into registrations and manifest entries; hand-written registration remains available.
-- [ ] **C17.2 Typed server-side client proxies:** calling a client method or sending a notification is a typed Rust call, not a string.
-- [ ] **C17.3 Typed channel and datagram handles** on the server side.
-- [ ] **C17.4 Error ergonomics:** `?`-friendly mapping from user error types to status codes and typed details.
-- [ ] **C17.5 Documentation site:** guides for each feature, a migration guide from other real-time frameworks (concept mapping table), deployment guide, spec rendered alongside.
+- [ ] **C8.2 `#[service]` / `#[client]` macros** turning Rust traits into registrations and manifest entries; hand-written registration remains available.
+- [ ] **C18.2 Typed server-side client proxies:** calling a client method or sending a notification is a typed Rust call, not a string.
+- [ ] **C18.3 Typed channel and datagram handles** on the server side.
+- [ ] **C8.3 Error ergonomics:** `?`-friendly mapping from user error types to status codes and typed details.
+- [ ] **C18.5 Documentation site:** guides for each feature, a migration guide from other real-time frameworks (concept mapping table), deployment guide, spec rendered alongside.
 
 ---
 
-## M18: 1.0
+## M19: 1.0
 
 ### Capabilities
-- [ ] **C18.1 Spec freeze:** resolve or explicitly defer every §18 open question; tag protocol version 1 as stable. Compatible revisions keep `versions` at `1`; their additions are negotiated as capabilities (§7.10).
-- [ ] **C18.2 Public conformance suite:** vectors and scripts packaged so third parties can test their own clients and servers (e.g. Swift, Kotlin, .NET clients).
-- [ ] **C18.3 Semver and MSRV policy** for crates; versioning policy for the TS packages; compatibility guarantees between client and server versions.
-- [ ] **C18.4 Compatibility matrix** published (below), all green.
+- [ ] **C19.1 Spec freeze:** resolve or explicitly defer every §18 open question; tag protocol version 1 as stable. Compatible revisions keep `versions` at `1`; their additions are negotiated as capabilities (§7.10).
+- [ ] **C19.2 Public conformance suite:** vectors and scripts packaged so third parties can test their own clients and servers (e.g. Swift, Kotlin, .NET clients).
+- [ ] **C19.3 Semver and MSRV policy** for crates; versioning policy for the TS packages; compatibility guarantees between client and server versions.
+- [ ] **C19.4 Compatibility matrix** published (below), all green.
 
 ### Exit criteria (1.0)
 - Every conformance level passes on both bindings, both codecs, with the TS and Rust clients, on single-node and multi-node deployments.
@@ -606,9 +606,9 @@ Each cell is run with the TS client (three browser engines) and the Rust client.
 - **PING/PONG must bypass every queue and limit**, or healthy sessions time out under load.
 - **`i64` in JavaScript** is `bigint`; any code path that turns it into `number` is a bug.
 - **Replay/live handoff** in channel recovery is where gaps and duplicates hide; test it under load.
-- **Resumption across nodes** decides your load-balancer story; don't postpone thinking about it past M10.
+- **Resumption across nodes** decides your load-balancer story; don't postpone thinking about it past M11.
 - **Every `[verify]` item** about browsers or WebTransport drafts gets a test before you rely on it.
 - **`nx` discipline:** the moment a handler starts, `nx` can never be `true` for that call. Any code path that forgets this turns safe retries into duplicate side effects.
 - **Per-lane sequencing** is not optional once lanes exist; a single counter looks fine on WebSocket and silently breaks on WebTransport.
 - **Pre-auth is where DoS lives:** every buffer that exists before WELCOME needs a small hard cap.
-- **Scope:** every milestone after M9 is optional for a useful library. If motivation dips, ship what you have.
+- **Scope:** every milestone after M10 is optional for a useful library. If motivation dips, ship what you have.
