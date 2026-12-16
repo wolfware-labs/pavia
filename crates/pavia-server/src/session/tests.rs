@@ -4102,14 +4102,14 @@ async fn gives_each_write_its_own_grace() {
   config.slow_consumer_grace = WRITE_GRACE;
   config.heartbeat = WRITE_GRACE * 2;
   config.idle_timeout = WRITE_GRACE * 3;
-  let (endpoint, _endings) = recording(&registry, declared(), config);
+  let (endpoint, mut endings) = recording(&registry, declared(), config);
   let gate = Arc::default();
   let mut socket = timeout(EXPECT_WITHIN, gated_socket(endpoint, &gate)).await.unwrap();
   let id = timeout(EXPECT_WITHIN, established(&mut socket)).await.unwrap();
   let handle = registry.get(&id).unwrap();
   for _ in 0..2 {
     stall_progress(&handle, &gate).await;
-    tokio::time::advance(WRITE_GRACE * 3 / 5).await;
+    assert!(timeout(WRITE_GRACE * 3 / 5, endings.recv()).await.is_err());
     Gate::release(&gate);
     assert_eq!(next_answer(&mut socket).await.frame_type, 0x20);
   }
