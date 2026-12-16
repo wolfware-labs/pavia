@@ -7,6 +7,7 @@ use pavia_proto::data::{Codec, DataLimits, DecodeError, EncodeError, Value};
 use pavia_proto::error::ErrorStatus;
 use pavia_proto::registry::StatusCode;
 use pavia_proto::session::ItemRefused;
+use pavia_proto::session_id::SessionId;
 use pavia_proto::stream::Shape;
 use tokio::sync::mpsc;
 
@@ -14,7 +15,7 @@ use super::{
   AcceptError, Accepts, Delivered, Finished, Handler, HandlerContext, HandlerError, InvalidMethodName, ItemError, Kind,
   MethodEntry, MethodName, MethodRegistry, Pull, RegisterError, StatusError, Undeclared, Yielded, Yields,
 };
-use crate::sessions::{GroupName, Handle, Queued};
+use crate::sessions::{GroupName, Handle, Queued, Registry, Welcomed};
 use crate::test_support::nested;
 
 #[test]
@@ -226,7 +227,41 @@ fn group_changes_without_a_registered_session_are_no_ops() {
   assert!(!context.leave_group(name.as_str()));
 }
 
+#[test]
+fn handler_context_debug_shows_only_the_calling_session() {
+  let registry = Registry::new();
+  let codec = Codec::Cbor;
+  let caller = SessionId::parse("s_a").unwrap();
+  let other = SessionId::parse("s_b").unwrap();
+  let _first = registry.register(
+    Welcomed {
+      id: caller.clone(),
+      user: None,
+      codec,
+    },
+    Handle::channel().0,
+  );
+  let _second = registry.register(
+    Welcomed {
+      id: other.clone(),
+      user: None,
+      codec,
+    },
+    Handle::channel().0,
+  );
+  assert!(registry.add_to_group(&other, &GroupName::parse("secret").unwrap()).unwrap());
+  let (context, _) = context_in(codec, registry, Some(caller));
+  let text = format!("{context:?}");
+  assert!(text.contains("s_a"), "{text}");
+  assert!(!text.contains("s_b"), "{text}");
+  assert!(!text.contains("secret"), "{text}");
+}
+
 fn context(codec: Codec) -> (HandlerContext, mpsc::Receiver<Queued>) {
+  context_in(codec, Registry::new(), None)
+}
+
+fn context_in(codec: Codec, registry: Registry, id: Option<SessionId>) -> (HandlerContext, mpsc::Receiver<Queued>) {
   let mut methods = MethodRegistry::<()>::new();
   methods
     .register_client_method("ui/progress", MethodEntry::notify(()).param::<u64>("percent"))
@@ -237,11 +272,11 @@ fn context(codec: Codec) -> (HandlerContext, mpsc::Receiver<Queued>) {
   let (handle, inbox) = Handle::channel();
   let client = Arc::clone(methods.client_declarations());
   let delivery = Arc::new(crate::delivery::Delivery {
-    registry: crate::sessions::Registry::new(),
+    registry,
     client,
     codecs: vec![codec],
   });
-  (HandlerContext::new(handle, codec, delivery, None), inbox.commands)
+  (HandlerContext::new(handle, codec, delivery, id.map(Arc::new)), inbox.commands)
 }
 
 fn progress() -> MethodName {
