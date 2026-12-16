@@ -75,7 +75,7 @@ describe("next.mjs", { concurrency: true }, () => {
         return false;
       }
     `);
-    for (const name of ["next.mjs", "cli.mjs", "missing.mjs", "check-tag.mjs", "crates.mjs", "stamp.mjs"]) {
+    for (const name of ["next.mjs", "cli.mjs", "missing.mjs", "owners.txt", "check-tag.mjs", "crates.mjs", "stamp.mjs"]) {
       copyFileSync(new URL(name, import.meta.url), join(repo.cwd, name));
     }
     await runScript(join(repo.cwd, "next.mjs"), [], { cwd: repo.cwd, env: { ...env, ...fake.env } });

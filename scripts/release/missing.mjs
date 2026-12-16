@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleepFor } from "node:timers/promises";
@@ -8,6 +8,8 @@ import { VERSION, commandLine, usageError } from "./cli.mjs";
 import { workspaceMembers } from "./crates.mjs";
 
 const CRATES_READ_INTERVAL_MS = 1_000;
+const CRATES_HEADERS = { "user-agent": "release-publisher/1.0" };
+const LOGIN = /^[a-zA-Z0-9_-]+(?::[a-zA-Z0-9_-]+)*$/;
 const CRATES_API = "https://crates.io/api/v1";
 export const CRATES_INDEX = "https://index.crates.io";
 export const NPM_REGISTRY = "https://registry.npmjs.org";
@@ -45,18 +47,13 @@ async function read(fetch, url, headers = {}, redirect = "follow", signal = Abor
   let response;
   try {
     response = await fetch(url, { headers, redirect, signal });
+    if (response.status === 200) return await response.text();
   } catch (error) {
     throw new RegistryError(`${url} could not be read: ${error.message}`, { cause: error });
   }
-  if (response.status === 404) {
-    response.body?.cancel().catch(() => {});
-    return null;
-  }
-  if (response.status !== 200) {
-    response.body?.cancel().catch(() => {});
-    throw new RegistryError(`${url} answered ${response.status}`);
-  }
-  return response.text();
+  response.body?.cancel().catch(() => {});
+  if (response.status === 404) return null;
+  throw new RegistryError(`${url} answered ${response.status}`);
 }
 
 function parseJson(text, url, what) {
@@ -92,17 +89,61 @@ export async function missingCrates({ names, version, fetch = globalThis.fetch, 
   return missing;
 }
 
-export async function crateVersionsMissing({
-  names, version, api = CRATES_API, fetch = globalThis.fetch, timeoutMs = TIMEOUT_MS, sleep = sleepFor,
-}) {
+async function* crateReads({
+  names, api = CRATES_API, fetch = globalThis.fetch, timeoutMs = TIMEOUT_MS, sleep = sleepFor,
+}, endpoint) {
   const signal = AbortSignal.timeout(timeoutMs + Math.max(0, names.length - 1) * CRATES_READ_INTERVAL_MS);
-  const missing = [];
   for (const [index, name] of names.entries()) {
     if (index > 0) await sleep(CRATES_READ_INTERVAL_MS, undefined, { signal });
-    const url = `${api}/crates/${encodeURIComponent(name)}/${encodeURIComponent(version)}`;
-    if (await read(fetch, url, { "user-agent": "release-publisher/1.0" }, "error", signal) === null) missing.push(name);
+    const url = `${api}/crates/${encodeURIComponent(name)}/${endpoint}`;
+    yield { name, url, body: await read(fetch, url, CRATES_HEADERS, "error", signal) };
+  }
+}
+
+export async function crateVersionsMissing({ version, ...options }) {
+  const missing = [];
+  for await (const { name, body } of crateReads(options, encodeURIComponent(version))) {
+    if (body === null) missing.push(name);
   }
   return missing;
+}
+
+export function parseOwners(text) {
+  const lines = text.split("\n");
+  if (lines.pop() !== "" || !lines.length) {
+    throw new Error("owners.txt must contain at least one login and end with a newline");
+  }
+  lines.forEach((line, index) => {
+    if (!LOGIN.test(line)) throw new Error(`owners.txt line ${index + 1}: expected one login`);
+  });
+  return lines;
+}
+
+function readOwners() {
+  return parseOwners(readFileSync(new URL("./owners.txt", import.meta.url), "utf8"));
+}
+
+export async function foreignOwners({ expected = readOwners(), ...options }) {
+  const foreign = [];
+  for await (const { name, url, body } of crateReads(options, "owners")) {
+    if (body === null) continue;
+    const users = parseJson(body, url, "an owner list")?.users;
+    if (!Array.isArray(users) || users.length === 0 ||
+        users.some((user) => typeof user?.login !== "string" || !LOGIN.test(user.login))) {
+      throw new RegistryError(`${url} did not return a nonempty list of owner logins`);
+    }
+    const logins = users.map((user) => user.login).filter((login) => !expected.includes(login));
+    if (logins.length) foreign.push({ name, logins });
+  }
+  return foreign;
+}
+
+export async function checkOwners(options) {
+  const foreign = await foreignOwners(options);
+  if (foreign.length) {
+    const details = foreign.map(({ name, logins }) => `${name}: ${logins.join(", ")}`);
+    throw new RegistryError(`Unexpected crates.io owners for ${details.join("; ")}`);
+  }
 }
 
 export async function npmMissing({ version, fetch = globalThis.fetch, registry = NPM_REGISTRY, name = NPM_PACKAGE, signal }) {
@@ -148,10 +189,12 @@ export function publishableCratesAt(cwd, env, ref) {
 }
 
 export async function missingForTag({ cwd, env, version, ref, fetch = globalThis.fetch }) {
-  const { index, registry } = registriesFrom(env);
+  const { api, index, registry } = registriesFrom(env);
   const names = publishableCratesAt(cwd, env, ref);
+  const crates = await missingCrates({ names, version, fetch, index });
+  await checkOwners({ names, api, fetch });
   return {
-    crates: await missingCrates({ names, version, fetch, index }),
+    crates,
     npm: await npmMissing({ version, fetch, registry }),
     githubRelease: await githubMissing({ env, version, fetch }),
   };
@@ -167,12 +210,13 @@ if (import.meta.main) {
   if (!VERSION.test(version)) {
     usageError(usage, `${JSON.stringify(version)} is not a version`);
   }
-  const { index, registry } = registriesFrom(process.env);
+  const { api, index, registry } = registriesFrom(process.env);
   try {
     let missing = [];
     if (kind === "crates") {
       const names = publishableCrates(process.cwd());
       missing = await missingCrates({ names, version, index });
+      await checkOwners({ names, api });
     } else if (kind === "npm") {
       if (await npmMissing({ version, registry })) missing.push(NPM_PACKAGE);
     } else if (await githubMissing({ env: process.env, version })) {
