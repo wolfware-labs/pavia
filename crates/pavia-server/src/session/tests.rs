@@ -5070,6 +5070,7 @@ async fn bounds_a_fan_out_to_a_stalled_recipient_by_the_grace() {
 }
 
 const FLOOD_LIMIT: usize = 32 << 20;
+const FLOOD_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
 
 fn masked_ping() -> Vec<u8> {
   let mut frame = vec![0x89, 0x80 | 125, 0, 0, 0, 0];
@@ -5085,7 +5086,8 @@ fn masked_binary(payload: &[u8]) -> Vec<u8> {
 
 async fn ends_at_the_handshake_timeout_under_a_ping_flood_that_is_never_read(hello_after_the_flood: bool) {
   let registry = Registry::new();
-  let config = short_timeout();
+  let mut config = SessionConfig::default();
+  config.handshake_timeout = FLOOD_HANDSHAKE_TIMEOUT;
   let bound = config.handshake_timeout + CLOSE_FLUSH + EXPECT_WITHIN;
   let (endpoint, mut endings) = recording(&registry, declared(), config);
   let address = serve_on_loopback(endpoint).await;
