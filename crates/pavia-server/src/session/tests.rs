@@ -40,7 +40,8 @@ use crate::methods::{
 };
 use crate::sessions::{CallError, CallOptions, Calling, Claim, GroupName, Handle, QUEUE, Queued, Registry, Target, Welcomed};
 use crate::test_support::{
-  Captured, EXPECT_WITHIN, capture_log, confirm, floor_frame, has_ws_close, nested, send, serve_on_loopback, upgraded,
+  Captured, EXPECT_WITHIN, capture_log, confirm, floor_frame, has_ws_close, nested, send, serve_on_loopback, upgrade_raw,
+  upgraded,
 };
 use crate::websocket::{CLOSE_FLUSH, Config, Endpoint, SUBPROTOCOL, Transport};
 
@@ -5066,6 +5067,69 @@ async fn bounds_a_fan_out_to_a_stalled_recipient_by_the_grace() {
       .unwrap()
       .as_ref()
   );
+}
+
+const FLOOD_LIMIT: usize = 32 << 20;
+
+fn masked_ping() -> Vec<u8> {
+  let mut frame = vec![0x89, 0x80 | 125, 0, 0, 0, 0];
+  frame.resize(frame.len() + 125, 0);
+  frame
+}
+
+fn masked_binary(payload: &[u8]) -> Vec<u8> {
+  let mut frame = vec![0x82, 0x80 | u8::try_from(payload.len()).unwrap(), 0, 0, 0, 0];
+  frame.extend(payload);
+  frame
+}
+
+async fn ends_at_the_handshake_timeout_under_a_ping_flood_that_is_never_read(hello_after_the_flood: bool) {
+  let registry = Registry::new();
+  let config = short_timeout();
+  let bound = config.handshake_timeout + CLOSE_FLUSH + EXPECT_WITHIN;
+  let (endpoint, mut endings) = recording(&registry, declared(), config);
+  let address = serve_on_loopback(endpoint).await;
+  let socket = tokio::net::TcpSocket::new_v4().unwrap();
+  socket.set_recv_buffer_size(4096).unwrap();
+  let mut stream = timeout(EXPECT_WITHIN, socket.connect(address)).await.unwrap().unwrap();
+  upgrade_raw(&mut stream).await;
+  let (_unread, mut writer) = stream.into_split();
+
+  let flood = tokio::spawn(async move {
+    let ping = masked_ping();
+    let mut written = 0;
+    while written < FLOOD_LIMIT {
+      if writer.write_all(&ping).await.is_err() {
+        break;
+      }
+      written += ping.len();
+    }
+    if hello_after_the_flood {
+      let _ = writer.write_all(&masked_binary(&hello_frame())).await;
+    }
+    std::future::pending::<()>().await;
+  });
+
+  let ending = timeout(bound, endings.recv()).await;
+  flood.abort();
+  assert!(matches!(
+    ending.expect("run returned within the handshake timeout and the close bound"),
+    Some(Ending::Closed {
+      code: CloseCode::HandshakeTimeout,
+      by: Side::Server,
+      ..
+    })
+  ));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ends_a_ping_flood_without_hello_that_is_never_read_at_the_handshake_timeout() {
+  ends_at_the_handshake_timeout_under_a_ping_flood_that_is_never_read(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ends_a_ping_flood_with_a_late_hello_that_is_never_read_at_the_handshake_timeout() {
+  ends_at_the_handshake_timeout_under_a_ping_flood_that_is_never_read(true).await;
 }
 
 #[tokio::test]
