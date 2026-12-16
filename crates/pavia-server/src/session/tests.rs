@@ -5022,6 +5022,52 @@ async fn target_frames(
   assert!(tokio::time::timeout(Duration::from_millis(20), socket.next()).await.is_err());
 }
 
+#[tokio::test(start_paused = true)]
+async fn bounds_a_fan_out_to_a_stalled_recipient_by_the_grace() {
+  let registry = Registry::new();
+  let mut config = SessionConfig::default();
+  config.slow_consumer_grace = WRITE_GRACE;
+  config.heartbeat = WRITE_GRACE * 2;
+  config.idle_timeout = WRITE_GRACE * 3;
+  let (endpoint, _endings) = recording(&registry, target_methods(), config);
+  let gate = Arc::default();
+  let mut stalled = timeout(EXPECT_WITHIN, gated_socket(endpoint.clone(), &gate)).await.unwrap();
+  let id = timeout(EXPECT_WITHIN, established(&mut stalled)).await.unwrap();
+  let (mut ready, _) = timeout(EXPECT_WITHIN, welcomed_over_duplex(&endpoint)).await.unwrap();
+  let (mut sender, _) = timeout(EXPECT_WITHIN, welcomed_over_duplex(&endpoint)).await.unwrap();
+
+  let handle = registry.get(&id).unwrap();
+  stall_progress(&handle, &gate).await;
+  let deadline = tokio::time::Instant::now() + WRITE_GRACE;
+  for _ in 0..QUEUE {
+    handle.send(progress_command()).now_or_never().unwrap().unwrap();
+  }
+
+  timeout(EXPECT_WITHIN, async {
+    send_target(&mut sender, 2, Codec::Cbor, "all", "null").await;
+    for recipient in [&mut ready, &mut sender] {
+      let frame = next_answer(recipient).await;
+      assert_eq!((frame.stream, frame.frame_type), (0, 0x20));
+      assert_eq!(frame.header[&2], Value::Text("ui/progress".to_owned()));
+    }
+  })
+  .await
+  .expect("other recipients get the notification while one queue is full");
+
+  assert!(tokio::time::timeout_at(deadline - TICK, sender.next()).await.is_err());
+  let result = tokio::time::timeout_at(deadline + CLOSE_FLUSH, next_answer(&mut sender))
+    .await
+    .expect("the sender receives its result before the closing flush expires");
+  assert!((deadline..deadline + CLOSE_FLUSH).contains(&tokio::time::Instant::now()));
+  assert_eq!((result.stream, result.frame_type), (2, 0x13));
+  assert_eq!(
+    result.data,
+    crate::methods::encode(&Arg::Text("sent".to_owned()), Codec::Cbor, 0)
+      .unwrap()
+      .as_ref()
+  );
+}
+
 #[tokio::test]
 async fn target_admission_distinguishes_single_session_from_fanout() {
   let (log, _guard) = capture_log();

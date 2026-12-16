@@ -681,10 +681,11 @@ impl HandlerContext {
   /// log a warning and return success without sending.
   ///
   /// Every recipient queue is polled together. The call returns once all queues have accepted
-  /// the notification or closed. While #342 is open, a stalled transport write can keep a queue
-  /// full indefinitely, holding the handler and its caller's `max_calls` slot. The write deadline
-  /// (#342) and non-blocking enqueue (#105) address that wait. Limit how often a client can start
-  /// a fan-out: selecting more recipients creates more queue work. A client NOTIFY handler occupies
+  /// the notification or closed. If a recipient stops reading, its queue closes one slow-consumer
+  /// grace period after the stalled WebSocket write began. A slow reader that keeps making progress
+  /// can take several grace periods to free a slot for this send if other sends are ahead of it.
+  /// The wait holds the handler and its caller's `max_calls` slot. Limit how often a client can start
+  /// a fan-out since each recipient adds queue work. A client NOTIFY handler occupies
   /// the session's notification lane while its send waits, delaying every later notification from that client.
   /// Bound [`Target::sessions`] and [`Target::except`] lists built from client arguments. The target builds
   /// its exclusion set before locking. Resolution checks each candidate against that set under the registry lock.
