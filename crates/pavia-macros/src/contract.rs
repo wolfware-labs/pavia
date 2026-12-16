@@ -8,7 +8,6 @@
 //! alias (`struct Chain(Option<Box<Chain>>)`), so `TypeTable::finish` reports an `Option` of it instead.
 
 mod attr;
-mod name;
 
 use proc_macro_crate::{Error, FoundCrate, crate_name};
 use proc_macro2::{Span, TokenStream};
@@ -17,6 +16,7 @@ use syn::spanned::Spanned;
 use syn::{Data, DataEnum, DeriveInput, Fields, FieldsNamed, FieldsUnnamed, GenericParam, Ident, Path, Type, parse_quote};
 
 use self::attr::Attrs;
+use crate::name;
 
 /// The impls for `input`, or the first thing that keeps it from being a contract type.
 pub(super) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {

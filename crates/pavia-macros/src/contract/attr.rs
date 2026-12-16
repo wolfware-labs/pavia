@@ -5,11 +5,7 @@ use syn::meta::ParseNestedMeta;
 use syn::spanned::Spanned;
 use syn::{Attribute, LitStr, Path};
 
-/// A `rename = "..."`: the name, and where it was written.
-pub struct Rename {
-  pub value: String,
-  pub span: Span,
-}
+use crate::name::Rename;
 
 /// A `crate = "..."`: the path the generated code reaches `pavia_contract` by, and where it was written.
 pub struct Krate {

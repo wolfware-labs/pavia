@@ -7,7 +7,11 @@ use proc_macro2::Span;
 use syn::Ident;
 use syn::ext::IdentExt;
 
-use super::attr::Rename;
+/// A `rename = "..."`: the name, and where it was written.
+pub struct Rename {
+  pub value: String,
+  pub span: Span,
+}
 
 /// The manifest name of `ident`: its rename if it has one, else the identifier without any `r#`.
 pub fn of(ident: &Ident, rename: Option<&Rename>) -> syn::Result<String> {
