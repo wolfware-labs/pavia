@@ -231,6 +231,7 @@ where
         let socket = WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Server, Some(limits)).await;
         handler(Transport {
           socket,
+          pong_owed: false,
           accepted,
           context,
           config,
@@ -378,6 +379,7 @@ pub struct TransportError(#[from] tungstenite::Error);
 #[derive(Debug)]
 pub struct Transport {
   socket: WebSocketStream<TokioIo<Upgraded>>,
+  pong_owed: bool,
   accepted: Instant,
   context: RequestContext,
   config: Arc<Config>,
@@ -406,15 +408,28 @@ impl Transport {
   /// The next data message, or `None` once the peer closed the WebSocket or the connection ended.
   /// The reply to a peer's close goes out at once when the socket can take it. When the send buffer
   /// is full at that moment, the reply and anything still queued are dropped with the transport,
-  /// even if the peer would read them a moment later. Nothing is awaited after a message is taken off
-  /// the socket, so dropping this future loses no message. WebSocket PING and PONG are answered and
-  /// skipped here; they are not Pavia's (§7.4). The PONG goes out when the loop reads again.
+  /// even if the peer would read them a moment later.
+  ///
+  /// A WebSocket PING must get its PONG before the next read. The peer is slow to read in this
+  /// case, so the idle timer keeps running. Only backpressure from unprocessed input pauses
+  /// that timer (§4.3). WebSocket PING and PONG are separate from Pavia's heartbeat (§7.4).
+  ///
+  /// # Cancel safety
+  ///
+  /// Dropping this future loses no data message or close. A pending PONG stays with the
+  /// transport so the next call finishes flushing it before reading.
   ///
   /// # Errors
   ///
   /// A [`TransportError`] when the connection fails or the peer breaks RFC 6455.
   pub async fn recv(&mut self) -> Option<Result<Received, TransportError>> {
     loop {
+      if self.pong_owed {
+        if let Err(error) = self.socket.flush().await {
+          return Some(Err(error.into()));
+        }
+        self.pong_owed = false;
+      }
       match self.socket.next().await? {
         Ok(Message::Binary(message)) => return Some(Ok(Received::Binary(message))),
         Ok(Message::Text(_)) => return Some(Ok(Received::Text)),
@@ -422,7 +437,8 @@ impl Transport {
           let _ = self.socket.flush().now_or_never();
           return None;
         }
-        Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_)) => {}
+        Ok(Message::Ping(_)) => self.pong_owed = true,
+        Ok(Message::Pong(_) | Message::Frame(_)) => {}
         Err(tungstenite::Error::Capacity(CapacityError::MessageTooLong { .. })) => return Some(Ok(Received::TooLarge)),
         Err(error) => return Some(Err(error.into())),
       }

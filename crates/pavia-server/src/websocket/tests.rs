@@ -1,11 +1,13 @@
 use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
 use bytes::Bytes;
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{FutureExt, SinkExt, StreamExt};
 use hyper::header::{self, HeaderValue};
 use hyper::{Method, Request, StatusCode, Version};
 use pavia_proto::registry::CloseCode;
@@ -275,6 +277,89 @@ async fn truncates_the_close_reason_on_a_character_boundary() {
   };
   assert_eq!(frame.code, WsCloseCode::from(4008));
   assert_eq!(frame.reason, "é".repeat(61));
+}
+
+#[derive(Default)]
+struct PingTraffic {
+  received: AtomicUsize,
+  stalled_at: OnceLock<usize>,
+}
+
+struct StalledPongs {
+  inner: DuplexStream,
+  traffic: Arc<PingTraffic>,
+}
+
+impl AsyncRead for StalledPongs {
+  fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+    let before = buf.filled().len();
+    let result = Pin::new(&mut self.inner).poll_read(cx, buf);
+    self
+      .traffic
+      .received
+      .fetch_add(buf.filled().len() - before, Ordering::Relaxed);
+    result
+  }
+}
+
+impl AsyncWrite for StalledPongs {
+  fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+    if buf.first() == Some(&0x8a) {
+      self
+        .traffic
+        .stalled_at
+        .get_or_init(|| self.traffic.received.load(Ordering::Relaxed));
+      return Poll::Pending;
+    }
+    Pin::new(&mut self.inner).poll_write(cx, buf)
+  }
+
+  fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+    Pin::new(&mut self.inner).poll_flush(cx)
+  }
+
+  fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+    Pin::new(&mut self.inner).poll_shutdown(cx)
+  }
+}
+
+async fn check_stalled_pong(drop_recv: bool) {
+  let (accepted, mut transports) = mpsc::channel(1);
+  let endpoint = Endpoint::new(Config::new(PATH, &ValidConfig::default()), move |transport| {
+    accepted.try_send(transport).unwrap();
+    std::future::ready(())
+  });
+  let traffic = Arc::new(PingTraffic::default());
+  let (client, inner) = tokio::io::duplex(16 * 1024);
+  let server = StalledPongs {
+    inner,
+    traffic: Arc::clone(&traffic),
+  };
+  tokio::spawn(async move { endpoint.serve_connection(server, None).await });
+  let (mut socket, _) = upgrade(client, PATH, &[SUBPROTOCOL]).await.unwrap();
+  let mut transport = transports.recv().await.unwrap();
+  let mut recv = Box::pin(transport.recv());
+  for _ in 0..1_000 {
+    socket.send(Message::Ping(Bytes::from_static(b"p"))).await.unwrap();
+    assert!(recv.as_mut().now_or_never().is_none());
+    if drop_recv {
+      drop(recv);
+      recv = Box::pin(transport.recv());
+    }
+  }
+  let stalled_at = *traffic.stalled_at.get().expect("the server attempted a PONG");
+  let ping_size = 2 + 4 + 1;
+  assert!(traffic.received.load(Ordering::Relaxed) <= stalled_at + ping_size);
+}
+
+#[tokio::test]
+async fn stops_reading_after_a_ping_whose_pong_cannot_be_written() {
+  tokio::time::timeout(EXPECT_WITHIN, check_stalled_pong(false)).await.unwrap();
+}
+
+#[tokio::test]
+async fn keeps_the_owed_pong_across_a_dropped_recv() {
+  tokio::time::timeout(EXPECT_WITHIN, check_stalled_pong(true)).await.unwrap();
 }
 
 #[tokio::test]
