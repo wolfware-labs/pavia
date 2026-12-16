@@ -6,7 +6,7 @@
 
 ## How to use this document
 
-- Work milestones **in order**; each builds on the previous ones.
+- Work milestones **in order**; each builds on the previous ones. The one exception is M8, which may start in parallel with the end of M6 and M7: each of its capabilities names what blocks it.
 - Every capability has an ID (`C4.7`) for tests, issues and commits. Spec references look like `§8.4`.
 - A milestone is **done** only when its *Exit criteria* pass in CI.
 - **Spec-first rule:** there is no reference implementation to diff against, so the spec and its test vectors are the oracle. Any behavior change updates `spec/pavia-protocol.md` and `vectors/` **in the same change**, before or with the code. If you find yourself deciding behavior in code, stop and write it into the spec first.
@@ -16,10 +16,31 @@
 
 | Line | Milestones | Meaning |
 |---|---|---|
-| **MVP** | M0-M7 | WebSocket binding, typed unary/streaming calls both directions, generated TypeScript client, targeting, axum integration. Usable, not announced. |
+| **MVP** | M0-M8 | WebSocket binding, typed unary/streaming calls both directions, generated TypeScript client, targeting, axum integration, the typed Rust API with macros, and `pavia new` project templates. Usable, not announced. |
 | **Headline 0.x** | M9-M10 | WebTransport binding, transport racing, datagrams, lanes. **Announce here.** |
 | **Feature complete** | M11-M16 | Resumption, auth lifecycle, channels with history, presence, client extras, multi-node. |
 | **1.0** | M17-M19 | Hardening, ergonomics, spec freeze, public conformance suite. |
+
+### Renumbering note
+
+M8 (the typed API, macros and scaffolding) was added after M7, and the milestones that followed moved up by one. Commits, issues and comments written before that change use the old numbers; this table maps them. The numbers of the GitHub milestones did not change, only their titles. Section anchors in this file follow the new headings.
+
+| Old milestone | New milestone | Old codes | New codes |
+|---|---|---|---|
+| none | M8: Typed API, macros and scaffolding | moved in: C17.1, C17.4, C7.2, C7.7, C7.9 | C8.2, C8.3, C8.8, C8.9, C8.10; new: C8.1, C8.4-C8.7 |
+| M8 (WebTransport binding) | M9: WebTransport binding | C8.1-C8.17 | C9.1-C9.17 |
+| M9 (Datagrams and lanes) | M10: Datagrams and lanes | C9.1-C9.10 | C10.1-C10.10 |
+| M10 (Session resumption) | M11: Session resumption | C10.1-C10.10 | C11.1-C11.10 |
+| M11 (Authentication lifecycle, authorization and interceptors) | M12: same name | C11.1-C11.8 | C12.1-C12.8 |
+| M12 (Channels, history and recovery) | M13: same name | C12.1-C12.13 | C13.1-C13.13 |
+| M13 (Presence) | M14: Presence | C13.1-C13.7 | C14.1-C14.7 |
+| M14 (Clients: Rust client and TypeScript extras) | M15: same name | C14.1-C14.6 | C15.1-C15.6 |
+| M15 (Multi-node) | M16: Multi-node | C15.1-C15.10 | C16.1-C16.10 |
+| M16 (Production hardening) | M17: Production hardening | C16.1-C16.6 | C17.1-C17.6 |
+| M17 (Ergonomics) | M18: Ergonomics | C17.2, C17.3, C17.5 | C18.2, C18.3, C18.5 |
+| M18 (1.0) | M19: 1.0 | C18.1-C18.4 | C19.1-C19.4 |
+
+Lettered capabilities (the sub-items of old C8.1, C10.7) keep their letters under the new number. C17.1 and C17.4 (macros and error ergonomics) moved to M8 as C8.2 and C8.3, so the new C17.1 and C17.4 are other capabilities (Metrics, Security review). C7.2, C7.7 and C7.9 moved to M8 as C8.8, C8.9 and C8.10.
 
 ---
 
@@ -147,7 +168,7 @@ CI runs layers 1-6 on every PR once they exist; layer 7 nightly.
 **Spec:** §6.3 (unary), §6.5, §8 (except streaming shapes), §9.1, §15.2.
 
 ### Capabilities
-- [ ] **C3.1 Method registry** keyed by `"service/method"`, case-sensitive, separate namespaces for server and client methods (§8.1). Hand-written registration is fine; macros come in M18.
+- [ ] **C3.1 Method registry** keyed by `"service/method"`, case-sensitive, separate namespaces for server and client methods (§8.1). Hand-written registration is fine; macros come in M8.
 - [ ] **C3.2 Unary calls** (client → server): CALL → handler → RESULT; argument array decoding into handler parameters.
 - [ ] **C3.3 Callee validation order** (§8.2): RESOURCE_EXHAUSTED (concurrency, first), UNIMPLEMENTED, INVALID_ARGUMENT (shape), INVALID_ARGUMENT (args), then authorization (hook placeholder).
 - [ ] **C3.4 Structured errors** (§8.4): status code + message + optional typed detail; unexpected failures and panics → INTERNAL with a generic message unless development mode is on.
@@ -291,28 +312,65 @@ CI runs layers 1-6 on every PR once they exist; layer 7 nightly.
 
 ## M7: Axum integration and MVP hardening
 
-**Goal:** something another Rust developer can drop into an axum app.
+**Goal:** something another Rust developer can drop into an axum app. Application state, the public API review and the MVP documentation moved to M8, which closes the MVP, because they build on the macros and templates added there.
 
 ### Capabilities
 - [ ] **C7.1 Mounting:** one call mounts an endpoint at a path; multiple endpoints per app.
-- [ ] **C8.8 App state** reachable from handlers without depending on axum's `State`.
+- **C7.2 App state:** moved to M8 as C8.8.
 - [ ] **C7.3 Request context:** headers, cookies and extensions of the upgrade request available to the authenticator and on-connect hook.
 - [ ] **C7.4 Coexistence** with user tower middleware (tracing, CORS for the well-known endpoint, compression that must not break upgrades).
 - [ ] **C7.5 GOAWAY and drain** (§7.6): on shutdown, GOAWAY spread over a drain window (default 60 s) with jittered `retry`, reject new calls with UNAVAILABLE `nx: true`, finish calls up to a drain deadline (default 5 min), then CLOSE GOING_AWAY. The TS client waits at least `retry` plus up to 20 % jitter and migrates to a new session.
 - [ ] **C6.11 Maximum session age** with jitter → GOAWAY through the C7.5 drain path (§7.6); configurable, on by default.
 - [ ] **C7.6 Tracing:** spans per session and per call; method, status, duration; no payloads by default.
-- [ ] **C8.9 Public API review:** no axum types in service-facing APIs; everything public documented.
+- **C7.7 Public API review:** moved to M8 as C8.9.
 - [ ] **C7.8 Examples:** chat, a live dashboard fed by a background task, a file upload via client streaming.
-- [ ] **C8.10 Docs:** getting started (Rust + TS), codegen workflow, binding and codec notes, known limitations.
+- **C7.9 Docs:** moved to M8 as C8.10.
 
 ### Tests
 - Full layer 1-4 suite against the examples mounted in a realistic router.
 - Graceful shutdown with calls in flight: clients observe GOAWAY, finish or retry, and reconnect.
 - **Thundering herd:** drain 5,000 sessions; reconnect arrivals at the replacement server are spread across the drain window, not clustered.
 
+### Exit criteria
+- All M7 tests pass and the examples (C7.8) run mounted in a realistic router.
+- The MVP exit criteria moved to M8.
+
+---
+
+## M8: Typed API, macros and scaffolding
+
+**Goal:** something a Rust developer can start with one command and write without strings or hand-built values. M8 closes the MVP release line. It may start in parallel with the end of M6 and M7: each capability names what blocks it, and C8.5 and C8.6 have no blocker.
+
+**Spec:** §8.4, §12.1-12.3, §12.6.
+
+None of this changes the wire. The typed path produces the frames and the manifest that the untyped path produces, wire names always come from the manifest, and misuse fails at compile time.
+
+### Capabilities
+- [ ] **C8.1 Typed values:** a data-model trait in `pavia-contract`, implemented by `#[derive(Contract)]`, turns Rust values into typed values and back, with `pavia-codec` as the format. Every §12.3 row round-trips with the bytes of the untyped path. Needs the unknown-field rule of C4.6.
+- [ ] **C8.2 `#[service]` / `#[client]` macros** (moved from Ergonomics, old code C17.1; after C8.1) in the `pavia-macros` crate, turning Rust traits into registrations and manifest entries. The macros are the one documented way to register services; the registry types move under a hidden internal module.
+- [ ] **C8.3 Error ergonomics** (moved from Ergonomics, old code C17.4; after C8.2): `?`-friendly mapping from user error types to status codes and typed details.
+- [ ] **C8.4 Typed client proxies for the current session** (after C8.2): calling a client method or notifying the caller of a handler is a typed Rust call, not a string. The proxy carries a target parameter; the other target kinds are C18.2.
+- [ ] **C8.5 Committed manifest kept current with one call:** one function in `pavia_server::manifest` renders the registry, compares it with the committed file and rewrites it on request, replacing the three copies of that test. States how the committed file relates to the served manifest of §12.6.
+- [ ] **C8.6 Client package entries:** `@pavia/client` splits into an app entry, a generated-code entry (`@pavia/client/generated`) and a wire entry (`@pavia/client/wire`), each export in exactly one.
+- [ ] **C8.7 `pavia new`:** `pavia new server <name>` and `pavia new client <name>` write a greeter server on the axum mount and a Node client that each run right after generation, with safe defaults. The templates are the one source of the getting-started code.
+- [ ] **C8.8 App state** (moved from M7, old code C7.2): reachable from handlers as the `&self` of the service impl; the axum side mounts the service values the app built, so handlers never depend on axum's `State`.
+- [ ] **C8.9 Public API review** (moved from M7, old code C7.7): no axum types in service-facing APIs; everything public documented, except `#[doc(hidden)]` macro support. The review covers the APIs added in M2 to M8, the macros and typed values included.
+- [ ] **C8.10 MVP documentation** (moved from M7, old code C7.9): getting started (Rust + TS) from the `pavia new` templates, codegen workflow, binding and codec notes, known limitations.
+
+### Tests
+- The typed path produces what the untyped path produces: the typed values of C8.1 round-trip the codec vectors with the same bytes, and a service declared with the macros exports the same manifest as the registry it replaces.
+- Compile-fail suites for the macros, the typed proxy (C8.4) and the error mapping (C8.3).
+- The exit-criterion script of M4 runs with its patches changed to edit a trait method.
+- The projects `pavia new` writes build and run in CI against the workspace.
+- The keep-current function of C8.5 replaces the three copies of its test with their committed manifests unchanged.
+
 ### Exit criteria (MVP)
 - Conformance levels **Core**, **Streaming** and **Server calls** (spec §17.1) pass on WebSocket.
+- Changing a method signature in a service trait and regenerating produces a TypeScript **compile error** at the call site in the example app.
+- The projects `pavia new server` and `pavia new client` write build and run in CI.
 - Browser e2e green in three engines; soak clean; docs published in the repo.
+
+**Rust focus:** procedural macros (parsing traits, emitting code, good compile errors), traits across crates and what each crate may depend on, making invalid calls fail to compile, error conversion with `?`, public API design and rustdoc.
 
 ---
 
@@ -556,11 +614,11 @@ CI runs layers 1-6 on every PR once they exist; layer 7 nightly.
 
 ## M18: Ergonomics
 
+C18.1 and C18.4 retired: they moved to M8 as C8.2 and C8.3.
+
 ### Capabilities
-- [ ] **C8.2 `#[service]` / `#[client]` macros** turning Rust traits into registrations and manifest entries; hand-written registration remains available.
-- [ ] **C18.2 Typed server-side client proxies:** calling a client method or sending a notification is a typed Rust call, not a string.
+- [ ] **C18.2 Typed server-side client proxies:** calling a client method or sending a notification is a typed Rust call, not a string. The proxy for the current session is C8.4; this adds the other target kinds to it.
 - [ ] **C18.3 Typed channel and datagram handles** on the server side.
-- [ ] **C8.3 Error ergonomics:** `?`-friendly mapping from user error types to status codes and typed details.
 - [ ] **C18.5 Documentation site:** guides for each feature, a migration guide from other real-time frameworks (concept mapping table), deployment guide, spec rendered alongside.
 
 ---
