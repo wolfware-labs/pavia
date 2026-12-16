@@ -1,6 +1,6 @@
 # Pavia Wire Protocol Specification
 
-**Version:** 1 (draft 0.17; see the Changelog at the end)
+**Version:** 1 (draft 0.18; see the Changelog at the end)
 **Status:** Working draft. Nothing here is frozen until the 1.0 milestone.
 
 ---
@@ -113,6 +113,8 @@ A Pavia **endpoint** is a single URL path (e.g. `https://example.com/rt`). One s
 | `Origin` present and not allowed | 403 Forbidden |
 | Per-address rate limit (§14) | 429 Too Many Requests, with `Retry-After` |
 
+**Early data.** A request on the endpoint path, other than the well-known sub-path (§12.6), that carries an `Early-Data` header field (RFC 8470 §5.1) is answered `425 Too Early` on HTTP/1.1, HTTP/2 and HTTP/3, for both bindings, whatever its method and whether or not it is an upgrade or CONNECT. This answer takes precedence over every other refusal on the endpoint path: the statuses in the table above and the `426` and `405` rules of §4.3.
+
 ### 4.2 WebTransport binding
 - The client establishes a WebTransport session to `https://host{path}` (HTTP/3 extended CONNECT, `:protocol = webtransport`).
 - **Draft divergence [verify]:** as of 2026, browsers do not all speak the same WebTransport draft (Chromium and Firefox have used an early draft; Safari and the current IETF draft a later one). A conforming server MUST accept every draft version used by the browsers it claims to support. This is a transport-library concern; the Pavia protocol is identical across drafts.
@@ -133,7 +135,7 @@ A Pavia **endpoint** is a single URL path (e.g. `https://example.com/rt`). One s
 - The client connects to `wss://host{path}` with `Sec-WebSocket-Protocol: pavia.1`. The server MUST select `pavia.1` or refuse the upgrade with 400 (§4.1).
 - HTTP/1.1 upgrade MUST be supported by servers. WebSockets over HTTP/2 (RFC 8441) and HTTP/3 (RFC 9220) MAY be supported.
 - The subprotocol name identifies the **framing** version (§5); protocol semantics within that framing are negotiated by `versions` in HELLO (§7.1). A new framing would be `pavia.2`.
-- An HTTP/1.1 request on the endpoint path that is not a WebSocket upgrade MUST be answered `426 Upgrade Required` (with `Upgrade: websocket`). Over HTTP/2 and HTTP/3, a request on the path that is not an extended CONNECT MUST be answered `405 Method Not Allowed` (with `Allow: CONNECT`). The well-known sub-path (§12.6) is exempt from both rules.
+- An HTTP/1.1 request on the endpoint path that is not a WebSocket upgrade MUST be answered `426 Upgrade Required` (with `Upgrade: websocket`). Over HTTP/2 and HTTP/3, a request on the path that is not an extended CONNECT MUST be answered `405 Method Not Allowed` (with `Allow: CONNECT`). The well-known sub-path (§12.6) is exempt from both rules. A request on the endpoint path that carries an `Early-Data` header field is answered `425 Too Early` instead, whatever its version or method (§4.1); the well-known sub-path is exempt from this rule too.
 - Servers MUST NOT negotiate `permessage-deflate` in v1 (compression of credential-bearing frames alongside attacker-influenced data enables CRIME/BREACH-class attacks; see §18 for future compression).
 - Only **binary** WebSocket messages are allowed. A text message is a PROTOCOL_ERROR.
 - A WebSocket message contains **one or more complete frames**, each prefixed by its stream ID (§5.4). A frame MUST NOT be split across WebSocket messages. Senders MAY batch frames of different streams into one message. A WebSocket message MUST NOT exceed `2 × max_frame` bytes; receivers enforce this before buffering (PROTOCOL_ERROR).
@@ -980,7 +982,7 @@ A conforming generator MUST produce:
 The fingerprint is SHA-256 over the manifest serialized with JSON Canonicalization Scheme (RFC 8785) **after removing every `docs` field and the top-level `name`**. Only normative content (services, methods, channels, datagram topics, types) affects it, so editing documentation never invalidates generated clients. It identifies an exact contract version; it says nothing about compatibility. The canonicalization step MUST reject a manifest that contains `null` or a default value for an optional field, including an empty `params` list, or an array of named entries that is not sorted by name (§12.2). Sorting makes the fingerprint independent of the order in which the source declares services, methods, channels and datagram topics.
 
 ### 12.6 Publication
-Servers MAY serve the manifest at `GET {path}/.well-known/pavia/contract` (JSON, with the fingerprint in an `ETag`). The `ETag` is the fingerprint in lowercase hex as a strong entity tag (in double quotes). Servers SHOULD allow disabling this in production; when publication is disabled the server answers 404 Not Found on every HTTP version.
+Servers MAY serve the manifest at `GET {path}/.well-known/pavia/contract` (JSON, with the fingerprint in an `ETag`). The path and the suffix join with one slash: an endpoint at `/` publishes at `/.well-known/pavia/contract`, and one at `/rt/` at `/rt/.well-known/pavia/contract`. The `ETag` is the fingerprint in lowercase hex as a strong entity tag (in double quotes). Servers SHOULD allow disabling this in production; when publication is disabled the server answers 404 Not Found on every HTTP version.
 
 ### 12.7 Compatibility rules
 | Change | Compatible? |
@@ -1092,7 +1094,7 @@ A message sent to many sessions SHOULD be encoded once per codec, with only the 
 - **Error disclosure:** internal error details are not sent to clients by default (§8.4).
 - **Presence privacy:** presence reveals who is subscribed; channel authorization must account for it. Session IDs appear in presence entries; they are public identifiers, never credentials (§7.2), and cannot be used to target or resume a session from the client side.
 - **Rate limits (normative):** per source address: handshakes and resume attempts. Per session: stream opens and CANCELs (§6.5), PINGs (§7.4), notifications, datagrams, control requests. Defaults in §16; every rate is a token bucket (§16). Every inbound datagram counts, including datagrams dropped as unbound or malformed (§11.2, §11.3). Frames retransmitted after resumption (§7.8) do not count against per-session rate limits. Exceeding a per-session limit closes with LIMIT_EXCEEDED; per-address limits reject at the transport layer with 429 (§4.1).
-- **Replay:** no frame from TLS/QUIC 0-RTT early data is processed (§4.1); resume tokens are single-use (§7.8).
+- **Replay:** no frame from TLS/QUIC 0-RTT early data is processed (§4.1); resume tokens are single-use (§7.8). Except on the well-known sub-path (§12.6), a server MUST answer a request on the endpoint path that carries `Early-Data` with 425 Too Early, before any other refusal and before it starts a session (§4.1, §4.3).
 - **Compression:** none in v1 and `permessage-deflate` is not negotiated (§4.3). Any future compression MUST never compress credential-bearing frames (HELLO, AUTH_REFRESH) together with attacker-influenced data.
 - **CBOR:** headers contain no tags and MUST be rejected if they do; typed data accepts only declared tags (§12.3). Depth, size and length checks precede allocation everywhere.
 
@@ -1280,6 +1282,10 @@ S→C  sid=0  PUBLICATION {9: "room:general", 11: 45, 12: 5}  data: {...}   ← 
 ---
 
 ## Changelog
+
+### draft 0.18
+- A request on the endpoint path that carries `Early-Data`, other than the well-known sub-path, is answered 425 Too Early on either transport binding, before any other refusal on the endpoint path (§4.1, §4.3, §14).
+- The well-known contract path joins the endpoint path and `/.well-known/pavia/contract` with one slash, so a root endpoint publishes at `/.well-known/pavia/contract` (§12.6).
 
 ### draft 0.17
 - A callee whose application has stopped taking the caller's ITEMs on a client-stream or bidirectional call before the call completes MAY discard them, every ITEM it has not taken and those that arrive later, and grant their credit back, and it still answers the call (§6.3, §6.4).

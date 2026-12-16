@@ -5,9 +5,12 @@
 //! what [`Transport::recv`] returns and hands [`Transport::send`] messages it already built.
 //!
 //! ```text
+//!  {path}/.well-known/pavia/contract, publication disabled          ──▶ 404
+//!  request on {path} with Early-Data                                ──▶ 425
+//!  HTTP/2 or HTTP/3 on {path}, any method except CONNECT            ──▶ 405, Allow: CONNECT
 //!  GET {path}, Upgrade: websocket, Sec-WebSocket-Protocol: pavia.1  ──▶ 101, pavia.1 echoed
 //!  GET {path}, upgrade without pavia.1                              ──▶ 400
-//!  GET {path}, no upgrade                                           ──▶ 426, Upgrade: websocket
+//!  {path}, no upgrade, HTTP/1.0, or HTTP/2 or HTTP/3 CONNECT        ──▶ 426, Upgrade: websocket
 //!  any other path                                                   ──▶ 404
 //! ```
 
@@ -46,6 +49,8 @@ use crate::auth::RequestContext;
 /// The WebSocket subprotocol of framing version 1 (§4.3).
 pub const SUBPROTOCOL: &str = "pavia.1";
 
+const CONTRACT_PATH: &str = "/.well-known/pavia/contract";
+const EARLY_DATA: HeaderName = HeaderName::from_static("early-data");
 const WEBSOCKET_VERSION: &str = "13";
 const CLOSE_CODE_OFFSET: u16 = 4000;
 const MAX_CLOSE_REASON: usize = 123;
@@ -152,7 +157,7 @@ where
   ///
   /// This serves plain `ws://`. Spec §4.1 allows that only on loopback for development; anywhere
   /// else, terminate TLS in front of it or pass TLS streams to
-  /// [`serve_connection`](Self::serve_connection).
+  /// [`serve_connection`](Self::serve_connection), whose early-data rules apply in either case.
   ///
   /// It turns off Nagle's algorithm on each accepted socket and ignores a failure to do so, so one bad
   /// socket never stops the accept loop. The session writes small messages back to back (on a
@@ -175,6 +180,11 @@ where
 
   /// Serves HTTP/1.1 on one connection: a TCP stream, a TLS stream, or an in-memory pipe.
   /// `peer` is the remote address the authenticator sees, when the connection has one.
+  ///
+  /// A TLS stream must deliver application data only after the TLS handshake completes. Disable
+  /// TLS 1.3 early data at the listener. A TLS-terminating proxy must reject early requests or
+  /// forward them with `Early-Data: 1`. The endpoint answers 425 for any request on its path that
+  /// carries the header, before any other refusal. The well-known sub-path is exempt.
   ///
   /// A caller that passes a TCP stream, or a TLS stream over one, calls `TcpStream::set_nodelay(true)` on
   /// the socket first, as [`serve`](Self::serve) does.
@@ -201,7 +211,11 @@ where
   }
 
   fn respond(&self, mut request: Request<Incoming>, accepted: Instant, peer: Option<SocketAddr>) -> Response<Empty<Bytes>> {
-    let accept = match answer(&self.config, &request) {
+    match route(&self.config, request.uri().path()) {
+      Some(Route::Endpoint) => {}
+      Some(Route::Contract) | None => return status(StatusCode::NOT_FOUND),
+    }
+    let accept = match answer(&request) {
       Ok(accept) => accept,
       Err(refusal) => return refusal,
     };
@@ -228,26 +242,48 @@ where
   }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum Route {
+  /// The endpoint path itself, [`Config::path`].
+  Endpoint,
+  /// The manifest path (§12.6) joins [`Config::path`] and `/.well-known/pavia/contract` with one slash.
+  /// It returns 404 while publication is disabled.
+  Contract,
+}
+
+fn route(config: &Config, path: &str) -> Option<Route> {
+  if path == config.path {
+    return Some(Route::Endpoint);
+  }
+  let base = config.path.strip_suffix('/').unwrap_or(&config.path);
+  (path.strip_prefix(base) == Some(CONTRACT_PATH)).then_some(Route::Contract)
+}
+
 /// Decides the response to `request`: `Ok` with the `Sec-WebSocket-Accept` value for an upgrade
 /// that offers `pavia.1`, `Err` with the refusal otherwise. Nothing is upgraded before this runs.
-fn answer<B>(config: &Config, request: &Request<B>) -> Result<String, Response<Empty<Bytes>>> {
-  let headers = request.headers();
-  if request.uri().path() != config.path {
-    return Err(status(StatusCode::NOT_FOUND));
+///
+/// Expects a request that [`route`] already matched to the endpoint. It does not read the path.
+fn answer<B>(request: &Request<B>) -> Result<String, Response<Empty<Bytes>>> {
+  if request.headers().contains_key(EARLY_DATA) {
+    return Err(status(StatusCode::TOO_EARLY));
   }
+  if matches!(request.version(), Version::HTTP_2 | Version::HTTP_3) && request.method() != Method::CONNECT {
+    return Err(status_with(StatusCode::METHOD_NOT_ALLOWED, header::ALLOW, "CONNECT"));
+  }
+  http1_upgrade(request)
+}
+
+fn http1_upgrade<B>(request: &Request<B>) -> Result<String, Response<Empty<Bytes>>> {
+  let headers = request.headers();
   if !is_upgrade(request) {
-    let mut response = status(StatusCode::UPGRADE_REQUIRED);
-    response
-      .headers_mut()
-      .insert(header::UPGRADE, HeaderValue::from_static("websocket"));
-    return Err(response);
+    return Err(status_with(StatusCode::UPGRADE_REQUIRED, header::UPGRADE, "websocket"));
   }
   if headers.get(header::SEC_WEBSOCKET_VERSION).map(HeaderValue::as_bytes) != Some(WEBSOCKET_VERSION.as_bytes()) {
-    let mut response = status(StatusCode::UPGRADE_REQUIRED);
-    response
-      .headers_mut()
-      .insert(header::SEC_WEBSOCKET_VERSION, HeaderValue::from_static(WEBSOCKET_VERSION));
-    return Err(response);
+    return Err(status_with(
+      StatusCode::UPGRADE_REQUIRED,
+      header::SEC_WEBSOCKET_VERSION,
+      WEBSOCKET_VERSION,
+    ));
   }
   let Some(key) = headers.get(header::SEC_WEBSOCKET_KEY).filter(|key| is_key(key.as_bytes())) else {
     return Err(status(StatusCode::BAD_REQUEST));
@@ -300,6 +336,13 @@ fn status(code: StatusCode) -> Response<Empty<Bytes>> {
   response
 }
 
+fn status_with(code: StatusCode, name: HeaderName, value: &'static str) -> Response<Empty<Bytes>> {
+  let mut response = status(code);
+  response.headers_mut().insert(name, HeaderValue::from_static(value));
+  response
+}
+
+/// Builds the 101 response without `Sec-WebSocket-Extensions`, regardless of the client's offer (§4.3).
 fn switching_protocols(accept: &str) -> Response<Empty<Bytes>> {
   let mut response = status(StatusCode::SWITCHING_PROTOCOLS);
   let headers = response.headers_mut();

@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
-use hyper::StatusCode;
 use hyper::header::{self, HeaderValue};
+use hyper::{Method, Request, StatusCode, Version};
 use pavia_proto::registry::CloseCode;
 use pavia_proto::session::ValidConfig;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf};
@@ -21,7 +21,9 @@ use tokio_tungstenite::tungstenite::{self, Message};
 use tokio_tungstenite::{WebSocketStream, client_async};
 
 use super::{Config, Endpoint, Received, SUBPROTOCOL, Transport, is_key};
-use crate::test_support::{EXPECT_WITHIN, floor_frame, has_ws_close, send, serve_on_loopback, upgrade_raw, upgraded};
+use crate::test_support::{
+  EXPECT_WITHIN, floor_frame, has_ws_close, send, serve_on_loopback, upgrade_raw, upgrade_request, upgraded,
+};
 
 const PATH: &str = "/rt";
 
@@ -112,6 +114,10 @@ async fn raw(request: &str) -> String {
   head(&mut stream, request).await
 }
 
+async fn answer_to_upgrade(headers: &str) -> String {
+  raw(&upgrade_request(headers)).await
+}
+
 async fn head(stream: &mut TcpStream, request: &str) -> String {
   stream.write_all(request.as_bytes()).await.unwrap();
   let mut response = Vec::new();
@@ -137,12 +143,7 @@ async fn selects_pavia_1_from_a_list() {
 
 #[tokio::test]
 async fn selects_pavia_1_from_several_header_lines() {
-  let response = raw(concat!(
-    "GET /rt HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n",
-    "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n",
-    "Sec-WebSocket-Protocol: pavia.2\r\nSec-WebSocket-Protocol: pavia.3, pavia.1\r\n\r\n",
-  ))
-  .await;
+  let response = answer_to_upgrade("Sec-WebSocket-Protocol: pavia.2\r\nSec-WebSocket-Protocol: pavia.3, pavia.1\r\n").await;
   assert!(response.starts_with("HTTP/1.1 101 Switching Protocols\r\n"), "{response}");
   let lower = response.to_ascii_lowercase();
   assert!(lower.contains("\r\nsec-websocket-protocol: pavia.1\r\n"), "{response}");
@@ -150,6 +151,32 @@ async fn selects_pavia_1_from_several_header_lines() {
     lower.contains("\r\nsec-websocket-accept: s3pplmbitxaq9kygzzhzrbk+xoo=\r\n"),
     "{response}"
   );
+}
+
+#[tokio::test]
+async fn ignores_all_offered_websocket_extensions() {
+  let response = answer_to_upgrade(concat!(
+    "Sec-WebSocket-Protocol: pavia.1\r\n",
+    "Sec-WebSocket-Extensions: x-webkit-deflate-frame, permessage-deflate; client_max_window_bits\r\n",
+    "Sec-WebSocket-Extensions: foo\r\n",
+  ))
+  .await;
+  assert!(response.starts_with("HTTP/1.1 101 Switching Protocols\r\n"), "{response}");
+  assert!(
+    !response.to_ascii_lowercase().contains("\r\nsec-websocket-extensions:"),
+    "{response}"
+  );
+}
+
+#[tokio::test]
+async fn leaves_the_contract_path_outside_the_upgrade_rules() {
+  for early_data in ["", "Early-Data: 1\r\n"] {
+    let response = raw(&format!(
+      "GET /rt/.well-known/pavia/contract HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n{early_data}\r\n",
+    ))
+    .await;
+    assert!(response.starts_with("HTTP/1.1 404 Not Found\r\n"), "{response}");
+  }
 }
 
 #[tokio::test]
@@ -352,6 +379,166 @@ async fn serves_an_in_memory_connection() {
 }
 
 #[test]
+fn selects_only_the_endpoint_and_the_exact_contract_path() {
+  let config = Config::new(PATH, &ValidConfig::default());
+  assert_eq!(super::route(&config, PATH), Some(super::Route::Endpoint));
+  assert_eq!(
+    super::route(&config, "/rt/.well-known/pavia/contract"),
+    Some(super::Route::Contract)
+  );
+  for path in [
+    "/rt/",
+    "/rt/.well-known/pavia/contract/",
+    "/rt/.well-known/pavia/Contract",
+    "/rt/%2Ewell-known/pavia/contract",
+    "/rtx",
+    "/rt/.well-known/pavia/contractx",
+    "/other",
+  ] {
+    assert_eq!(super::route(&config, path), None, "{path}");
+  }
+}
+
+#[test]
+fn joins_a_root_endpoint_and_the_contract_path_with_one_slash() {
+  let config = Config::new("/", &ValidConfig::default());
+  assert_eq!(super::route(&config, "/"), Some(super::Route::Endpoint));
+  assert_eq!(
+    super::route(&config, "/.well-known/pavia/contract"),
+    Some(super::Route::Contract)
+  );
+  let unexpected: Vec<_> = [
+    "//.well-known/pavia/contract",
+    "/.well-known/pavia/contract/",
+    "/.well-known/pavia/Contract",
+    "/%2Ewell-known/pavia/contract",
+    "/.well-known/pavia/contractx",
+    "/rt",
+    "//",
+    "/x/.well-known/pavia/contract",
+  ]
+  .into_iter()
+  .filter(|path| super::route(&config, path).is_some())
+  .collect();
+  assert!(unexpected.is_empty(), "{unexpected:?}");
+}
+
+#[test]
+fn joins_a_trailing_slash_endpoint_and_the_contract_path_with_one_slash() {
+  let config = Config::new("/rt/", &ValidConfig::default());
+  assert_eq!(super::route(&config, "/rt/"), Some(super::Route::Endpoint));
+  assert_eq!(
+    super::route(&config, "/rt/.well-known/pavia/contract"),
+    Some(super::Route::Contract)
+  );
+  for path in ["/rt", "/rt//.well-known/pavia/contract", "/rt/.well-known/pavia/contract/"] {
+    assert_eq!(super::route(&config, path), None, "{path}");
+  }
+}
+
+#[test]
+fn keeps_the_extra_slash_in_a_double_slash_endpoint() {
+  let config = Config::new("/rt//", &ValidConfig::default());
+  assert_eq!(super::route(&config, "/rt/.well-known/pavia/contract"), None);
+  assert_eq!(
+    super::route(&config, "/rt//.well-known/pavia/contract"),
+    Some(super::Route::Contract)
+  );
+}
+
+#[test]
+fn requires_connect_on_http2_and_http3() {
+  for (version, method) in [(Version::HTTP_2, Method::GET), (Version::HTTP_3, Method::POST)] {
+    let request = Request::builder().uri(PATH).version(version).method(method).body(()).unwrap();
+    let refusal = super::answer(&request).unwrap_err();
+    assert_eq!(refusal.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(refusal.headers().len(), 1);
+    assert_eq!(refusal.headers()[header::ALLOW], "CONNECT");
+  }
+}
+
+#[test]
+fn answers_plain_http1_with_426() {
+  for version in [Version::HTTP_10, Version::HTTP_11] {
+    let request = Request::builder()
+      .uri(PATH)
+      .version(version)
+      .method(Method::GET)
+      .body(())
+      .unwrap();
+    let refusal = super::answer(&request).unwrap_err();
+    assert_eq!(refusal.status(), StatusCode::UPGRADE_REQUIRED);
+    assert_eq!(refusal.headers()[header::UPGRADE], "websocket");
+  }
+}
+
+#[test]
+fn answers_an_http2_or_http3_connect_with_426_until_rfc8441() {
+  for version in [Version::HTTP_2, Version::HTTP_3] {
+    let request = Request::builder()
+      .uri(PATH)
+      .version(version)
+      .method(Method::CONNECT)
+      .body(())
+      .unwrap();
+    let refusal = super::answer(&request).unwrap_err();
+    assert_eq!(refusal.status(), StatusCode::UPGRADE_REQUIRED);
+    assert_eq!(refusal.headers()[header::UPGRADE], "websocket");
+  }
+}
+
+#[test]
+fn refuses_early_data_before_any_upgrade() {
+  for values in [
+    &[HeaderValue::from_static("1")][..],
+    &[HeaderValue::from_static("0")],
+    &[HeaderValue::from_static("1"), HeaderValue::from_static("1")],
+    &[HeaderValue::from_static("")],
+    &[HeaderValue::from_bytes(b"\xff").unwrap()],
+  ] {
+    let mut request = "ws://localhost/rt".into_client_request().unwrap();
+    request
+      .headers_mut()
+      .insert(header::SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static(SUBPROTOCOL));
+    for value in values {
+      request.headers_mut().append("early-data", value.clone());
+    }
+    assert_eq!(
+      super::answer(&request).unwrap_err().status(),
+      StatusCode::TOO_EARLY,
+      "{values:?}"
+    );
+  }
+  for (version, method) in [
+    (Version::HTTP_11, Method::GET),
+    (Version::HTTP_2, Method::GET),
+    (Version::HTTP_2, Method::CONNECT),
+  ] {
+    let request = Request::builder()
+      .uri(PATH)
+      .version(version)
+      .method(method)
+      .header("early-data", "1")
+      .body(())
+      .unwrap();
+    assert_eq!(
+      super::answer(&request).unwrap_err().status(),
+      StatusCode::TOO_EARLY,
+      "{} {:?}",
+      request.method(),
+      request.version()
+    );
+  }
+}
+
+#[tokio::test]
+async fn answers_an_early_upgrade_with_425() {
+  let response = answer_to_upgrade("Sec-WebSocket-Protocol: pavia.1\r\nEarly-Data: 1\r\n").await;
+  assert!(response.starts_with("HTTP/1.1 425 Too Early\r\n"), "{response}");
+  assert!(!response.contains("101 Switching Protocols"), "{response}");
+}
+
+#[test]
 fn checks_the_key_shape() {
   assert!(is_key(b"dGhlIHNhbXBsZSBub25jZQ=="));
   assert!(!is_key(b"dGhlIHNhbXBsZSBub25jZQ="));
@@ -381,6 +568,19 @@ async fn ends_when_the_peer_closes() {
   })
   .await;
   assert_eq!(received, None);
+}
+
+#[tokio::test]
+async fn rejects_a_binary_frame_with_an_unnegotiated_reserved_bit() {
+  let received = first_recv(async |address| {
+    let stream = TcpStream::connect(address).await.unwrap();
+    let (mut socket, _) = upgrade(stream, PATH, &[SUBPROTOCOL]).await.unwrap();
+    let mut frame = Frame::message(Bytes::new(), OpCode::Data(Data::Binary), true);
+    frame.header_mut().rsv1 = true;
+    socket.send(Message::Frame(frame)).await.unwrap();
+  })
+  .await;
+  assert_eq!(received, Some(false));
 }
 
 #[tokio::test]
