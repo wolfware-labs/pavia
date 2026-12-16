@@ -41,7 +41,7 @@ export const DEFAULT_WINDOW = 262_144;
 /** HELLO `limits.max_calls` when the options set none: server calls this client runs at once (spec 6.5, 16). */
 export const DEFAULT_MAX_CALLS = 100n;
 
-/** How long the transport and HELLO may take to reach WELCOME or REJECT, in ms (spec 7.1, 16). */
+/** How long the transport and HELLO may take to reach WELCOME, REJECT or CLOSE, in ms (spec 7.1, 16). */
 export const DEFAULT_HANDSHAKE_TIMEOUT = 10_000;
 
 /** The `client` map sent in HELLO when the options set none. */

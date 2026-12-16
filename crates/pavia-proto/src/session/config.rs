@@ -23,7 +23,7 @@ pub(super) const DEFAULT_WINDOW: u64 = 256 << 10;
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Config {
-  /// How long the handshake may take, from transport accept until WELCOME or REJECT is sent
+  /// How long the handshake may take, from transport accept until WELCOME, REJECT or CLOSE is sent
   /// (§7.1). Default 10 s.
   pub handshake_timeout: Duration,
   /// The protocol major versions this server speaks. Default `[1]`.

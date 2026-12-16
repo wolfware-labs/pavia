@@ -419,7 +419,7 @@ Data section: empty in v1.
 
 A HELLO whose `limits` advertise `max_frame` or `window` below 64 KiB violates the floor of §4.1. It is a malformed frame, handled like any other malformed frame as a PROTOCOL_ERROR (§5.4.1, §15.1). So is a HELLO whose `limits` advertise `window` above 2^31 - 1 or `max_frame` above 2^31: the ceiling keeps every send window, `max_frame - 1` included, within 2^31 - 1 (§6.4).
 
-The server MUST complete the handshake (send WELCOME or REJECT) within the **handshake timeout** (default 10 s) from transport establishment, or close with HANDSHAKE_TIMEOUT. The timeout covers receiving HELLO, authentication and the on-connect hook (§13.4), and so bounds the lifetime of all pre-authentication state (§4.1).
+The server MUST end the handshake by sending WELCOME, REJECT or CLOSE within the **handshake timeout** (default 10 s) from transport establishment. If the timeout expires first, the server MUST close with HANDSHAKE_TIMEOUT. A CLOSE with INTERNAL for an out-of-bounds user ID (§13.3) ends the handshake. The timeout covers receiving HELLO, authentication and the on-connect hook (§13.4), and so bounds the lifetime of all pre-authentication state (§4.1).
 
 ### 7.2 WELCOME (0x02, S→C)
 
@@ -1091,7 +1091,7 @@ A message sent to many sessions SHOULD be encoded once per codec, with only the 
 - **Transport security:** TLS required outside loopback development.
 - **Origin validation:** servers MUST check `Origin` on WebSocket upgrades and WebTransport CONNECT requests to prevent cross-site hijacking, especially when cookies authenticate. A request without `Origin` comes from a non-browser client and is not subject to the allow-list (§4.1); refusals use the statuses of §4.1.
 - **Credentials:** only in HELLO/AUTH_REFRESH or cookies; never in URLs, never logged. Resume tokens are secrets with the same handling.
-- **Unauthenticated exposure:** before WELCOME the server sends nothing but WELCOME, REJECT or CLOSE. The handshake timeout, which runs until WELCOME or REJECT (§7.1), bounds resource use.
+- **Unauthenticated exposure:** before WELCOME the server sends nothing but WELCOME, REJECT or CLOSE. The handshake timeout, which runs until WELCOME, REJECT or CLOSE (§7.1), bounds resource use.
 - **Resource limits:** servers MUST bound header size, header nesting depth, frame size (`max_frame`), the memory a decoded data section takes (§12.3), concurrent calls, lanes, datagram bindings, subscriptions, group memberships per session, replay buffers and outbound queues, and MUST check lengths before allocating. Manifest readers, such as code generators reading a published manifest, MUST enforce the manifest's size, type depth and name length limits (§12.2).
 - **Parsers:** varint, frame, CBOR and JSON decoders MUST be fuzzed (§17).
 - **Channel and method authorization** is per request; authorization at connect time alone is insufficient for channels and methods with finer-grained rules.
@@ -1163,7 +1163,7 @@ Used by ERROR, REQUEST_ERROR and AUTH_RESULT. Values and meanings follow gRPC st
 
 | Parameter | Default | Where |
 |---|---|---|
-| Handshake timeout (transport accept to WELCOME or REJECT) | 10 s | §7.1 |
+| Handshake timeout (transport accept to WELCOME, REJECT or CLOSE) | 10 s | §7.1 |
 | Heartbeat `hb` | 15 s | §7.4 |
 | Idle timeout `idle` | 45 s | §7.4 |
 | `max_frame` | 1 MiB (minimum 64 KiB, maximum 2^31, binds both peers) | §5, §7.1, §7.2, §4.1 |
@@ -1294,6 +1294,7 @@ S→C  sid=0  PUBLICATION {9: "room:general", 11: 45, 12: 5}  data: {...}   ← 
 - Principal equality requires equal user IDs as well as equal stable principal IDs (§7.5).
 - The WELCOME `user` field states the user ID bound (§7.2).
 - The server's first frame may be WELCOME, REJECT or CLOSE (§6.2).
+- The handshake ends when the server sends WELCOME, REJECT or CLOSE, and the handshake timeout runs until then (§7.1, §14, §16).
 
 ### draft 0.19
 - Group names follow the channel name grammar and compare byte for byte (§13.2).

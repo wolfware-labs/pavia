@@ -108,7 +108,7 @@ CI runs layers 1-6 on every PR once they exist; layer 7 nightly.
 - [ ] **C2.1 Endpoint** accepts WebSocket upgrades on the configured path with subprotocol `pavia.1`; refuses upgrades without it with 400.
 - [ ] **C2.2 Origin validation** against an allow-list (403 when not allowed); requests without `Origin` are not subject to it; loopback exemption for development.
 - [ ] **C2.3 Binary-only:** a text message → CLOSE PROTOCOL_ERROR.
-- [ ] **C2.4 HELLO parsing and handshake timeout** (default 10 s from transport accept until WELCOME or REJECT is sent, covering authentication and the on-connect hook → HANDSHAKE_TIMEOUT).
+- [ ] **C2.4 HELLO parsing and handshake timeout** (default 10 s from transport accept until WELCOME, REJECT or CLOSE is sent, covering authentication and the on-connect hook → HANDSHAKE_TIMEOUT).
 - [ ] **C2.5 Version and codec negotiation;** no overlap → REJECT UNSUPPORTED_VERSION.
 - [ ] **C2.6 Capability negotiation:** grant the subset implemented so far; reject later use of ungranted capabilities with PROTOCOL_ERROR.
 - [ ] **C2.7 Authentication hook:** HELLO `auth` (and upgrade-request cookies) passed to a user-supplied authenticator; failure → REJECT UNAUTHENTICATED/FORBIDDEN; success → principal attached to the session.

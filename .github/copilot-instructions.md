@@ -38,7 +38,7 @@ Limits and decoding
 
 Handshake and session
 
-- The handshake timeout runs from transport accept until WELCOME or REJECT is sent, covering authentication and the on-connect hook (7.1).
+- The handshake timeout runs from transport accept until WELCOME, REJECT or CLOSE is sent, covering authentication and the on-connect hook (7.1).
 - Group joins made by the on-connect hook take effect when WELCOME is queued; nothing but WELCOME, REJECT or CLOSE is sent before WELCOME (4.1, 13.4).
 - PING, PONG and CLOSE bypass every queue and limit; PINGs are rate-limited by a token bucket that any other frame refills (7.4).
 - One WebTransport session per QUIC connection (4.2).
