@@ -1,10 +1,34 @@
+use std::sync::Arc;
+
 use bytes::Bytes;
 use futures_util::FutureExt;
 use pavia_proto::data::{Codec, Value};
+use pavia_proto::session_id::SessionId;
 
-use crate::delivery::{admit, enqueue};
+use crate::delivery::{Delivery, admit, enqueue};
 use crate::methods::MethodName;
-use crate::sessions::{Handle, QUEUE, Queued, Recipient};
+use crate::sessions::{GroupName, Handle, QUEUE, Queued, Recipient, Registry, Welcomed};
+
+#[test]
+fn debug_shows_the_client_declarations_and_codecs_but_not_the_registry() {
+  let registry = Registry::new();
+  let id = SessionId::parse("s_a").unwrap();
+  let _registration = registry.register(
+    Welcomed {
+      id: id.clone(),
+      user: None,
+      codec: Codec::Cbor,
+    },
+    Handle::channel().0,
+  );
+  assert!(registry.add_to_group(&id, &GroupName::parse("secret").unwrap()).unwrap());
+  let delivery = Delivery {
+    registry,
+    client: Arc::default(),
+    codecs: vec![Codec::Cbor, Codec::Json],
+  };
+  assert_eq!(format!("{delivery:?}"), "Delivery { client: {}, codecs: [Cbor, Json], .. }");
+}
 
 #[tokio::test]
 async fn enqueue_polls_healthy_recipients_with_the_full_queue_first_or_last() {
