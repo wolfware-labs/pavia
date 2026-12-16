@@ -90,11 +90,12 @@ export async function missingCrates({ names, version, fetch = globalThis.fetch, 
 }
 
 async function* crateReads({
-  names, api = CRATES_API, fetch = globalThis.fetch, timeoutMs = TIMEOUT_MS, sleep = sleepFor,
+  names, api = CRATES_API, fetch = globalThis.fetch, timeoutMs = TIMEOUT_MS, sleep = sleepFor, waitFirst = false,
 }, endpoint) {
-  const signal = AbortSignal.timeout(timeoutMs + Math.max(0, names.length - 1) * CRATES_READ_INTERVAL_MS);
+  const gaps = waitFirst ? names.length : Math.max(0, names.length - 1);
+  const signal = AbortSignal.timeout(timeoutMs + gaps * CRATES_READ_INTERVAL_MS);
   for (const [index, name] of names.entries()) {
-    if (index > 0) await sleep(CRATES_READ_INTERVAL_MS, undefined, { signal });
+    if (waitFirst || index > 0) await sleep(CRATES_READ_INTERVAL_MS, undefined, { signal });
     const url = `${api}/crates/${encodeURIComponent(name)}/${endpoint}`;
     yield { name, url, body: await read(fetch, url, CRATES_HEADERS, "error", signal) };
   }

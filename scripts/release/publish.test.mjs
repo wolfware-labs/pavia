@@ -17,6 +17,8 @@ const version = "0.1.0";
 const tarball = "/tmp/pavia-client.tgz";
 const absent = () => new Response(null, { status: 404 });
 const present = () => Response.json({ vers: version });
+const published = (url, login = "santoro-mariano") =>
+  url.endsWith("/owners") ? Response.json({ users: [{ login }] }) : present();
 const rateLimit = [
   "error: failed to publish a crate",
   "",
@@ -282,12 +284,14 @@ for (const [tool, publish] of [
         const calls = [];
         const attempt = publish({
           run: async () => { calls.push("publish"); throw error; },
-          fetch: () => { calls.push("read"); return listed ? present() : absent(); },
-          sleep: () => assert.fail("unexpected retry"),
+          fetch: (url) => { calls.push("read"); return listed ? published(url) : absent(); },
+          sleep: (ms) => calls.push(ms),
         });
         if (listed) await attempt;
         else await assert.rejects(attempt, (caught) => caught === error);
-        assert.deepEqual(calls, ["publish", "read"]);
+        assert.deepEqual(calls, tool === "cargo" && listed
+          ? ["publish", "read", 1_000, "read"]
+          : ["publish", "read"]);
       });
     }
   }
@@ -309,18 +313,27 @@ describe("publishCrates", () => {
     const waits = [];
     const calls = [];
     await publishCrates({ names, version, now: () => time, sleep: (ms) => { waits.push(ms); time += ms; },
-      fetch: (url) => url.endsWith(`/a/${version}`) ? present() : absent(),
+      fetch: (url) => url.includes("/crates/a/") ? published(url) : absent(),
       run: (tool, argv) => {
         calls.push([tool, ...argv]);
         if (calls.length === 1) throw failure(rateLimit);
       },
     });
     const command = ["cargo", "publish", "--no-verify", "--locked", "--allow-dirty"];
-    assert.deepEqual(waits, [1_000, 1_000, 24_000]);
+    assert.deepEqual(waits, [1_000, 1_000, 1_000, 23_000]);
     assert.deepEqual(calls, [[...command, "-p", "a", "-p", "b", "-p", "c"], [...command, "-p", "b", "-p", "c"]]);
   });
 
-  it("accepts a failed cargo upload when the reread lists every requested version", async () => {
+  it("rejects a listed version with an unexpected owner after a failed upload", async () => {
+    const error = failure("already exists");
+    await assert.rejects(publishCrates({ names: ["pavia-proto"], version,
+      fetch: (url) => published(url, "other"),
+      sleep: () => {},
+      run: async () => { throw error; },
+    }), (caught) => caught === error && /pavia-proto.*other/.test(caught.cause?.message));
+  });
+
+  it("accepts a failed cargo upload when every version is listed and its owners are expected", async () => {
     const events = [];
     const rereads = [];
     await publishCrates({ names: ["a", "b"], version,
@@ -329,15 +342,18 @@ describe("publishCrates", () => {
         assert.deepEqual(Object.keys(headers), ["user-agent"]);
         events.push("read");
         rereads.push({ url, signal });
-        return present();
+        return published(url);
       },
       sleep: (ms) => events.push(ms),
       run: () => { events.push("publish"); throw failure("already exists"); },
     });
-    assert.deepEqual(rereads.map(({ url }) => url), ["a", "b"].map((name) =>
-      `https://crates.io/api/v1/crates/${name}/${version}`));
+    const api = "https://crates.io/api/v1/crates";
+    assert.deepEqual(rereads.map(({ url }) => url), [
+      `${api}/a/${version}`, `${api}/b/${version}`, `${api}/a/owners`, `${api}/b/owners`,
+    ]);
     assert.equal(rereads[0].signal, rereads[1].signal);
-    assert.deepEqual(events, ["publish", "read", 1_000, "read"]);
+    assert.equal(rereads[2].signal, rereads[3].signal);
+    assert.deepEqual(events, ["publish", "read", 1_000, "read", 1_000, "read", 1_000, "read"]);
   });
 
   it("keeps both the cargo publish error and the registry reread error", async () => {
@@ -354,7 +370,7 @@ describe("publishCrates", () => {
     let visible = false;
     let attempts = 0;
     await publishCrates({ names: ["a"], version, now: () => Date.parse("Mon, 14 Dec 2026 23:34:22 GMT"),
-      fetch: () => visible ? present() : absent(), sleep: () => { visible = true; },
+      fetch: (url) => visible ? published(url) : absent(), sleep: () => { visible = true; },
       run: () => { attempts++; throw failure(visible ? "already exists" : rateLimit); },
     });
     assert.equal(attempts, 2);
@@ -389,7 +405,7 @@ describe("publishCrates", () => {
       const attempts = [];
       const waits = [];
       await assert.rejects(publishCrates({ names: ["a", "b"], version, now: () => time,
-        fetch: (url) => appeared && attempts.length === 2 && url.endsWith(`/a/${version}`) ? present() : absent(),
+        fetch: (url) => appeared && attempts.length === 2 && url.includes("/crates/a/") ? published(url) : absent(),
         sleep: (ms) => { waits.push(ms); time += ms; },
         run: (_, args) => {
           attempts.push(args.slice(4));
@@ -398,7 +414,7 @@ describe("publishCrates", () => {
         },
       }), (error) => error.message.startsWith(`${outstanding}: crates.io retry exceeds the total wait limit of ${MAX_WAIT_MS / 1000}s`));
       assert.deepEqual(attempts, [["-p", "a", "-p", "b"], ["-p", "a", "-p", "b"]]);
-      assert.deepEqual(waits, [1_000, 244_000, 1_000]);
+      assert.deepEqual(waits, appeared ? [1_000, 244_000, 1_000, 1_000] : [1_000, 244_000, 1_000]);
     });
   }
 
@@ -487,7 +503,7 @@ describe("publish.mjs", () => {
     writeFileSync(join(dir, tool), "#!/bin/sh\n" + body + "\n", { mode: 0o755 });
     const file = join(dir, "input");
     writeFileSync(file, "beta\nalpha\n");
-    const env = { ...process.env, ...fake.env, PAVIA_CRATES_API: fake.url, PATH: dir + ":" + process.env.PATH };
+    const env = { ...process.env, ...fake.env, PATH: dir + ":" + process.env.PATH };
     return { dir, file, options: { cwd: dir, env } };
   }
 
