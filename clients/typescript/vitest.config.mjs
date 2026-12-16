@@ -4,10 +4,5 @@ export default defineConfig({
   test: {
     projects: ["packages/*"],
     passWithNoTests: true,
-    coverage: {
-      provider: "v8",
-      reporter: ["cobertura"],
-      reportsDirectory: "coverage",
-    },
   },
 });

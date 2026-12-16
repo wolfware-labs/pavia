@@ -6,7 +6,6 @@ clients/typescript/**/test-results/
 crates/*/fuzz/corpus/
 crates/*/fuzz/artifacts/
 crates/*/fuzz/coverage/
-clients/typescript/coverage/
 /clients/typescript/packages/client/LICENSE-MIT
 /clients/typescript/packages/client/LICENSE-APACHE
 /clients/typescript/packages/client/NOTICE
