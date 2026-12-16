@@ -16,3 +16,6 @@ comment:
 
 ignore:
   - "crates/pavia-vectors"
+
+fixes:
+  - "packages/client/::clients/typescript/packages/client/"

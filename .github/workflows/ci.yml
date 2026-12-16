@@ -132,7 +132,7 @@ jobs:
 
   codecov:
     name: codecov
-    needs: coverage
+    needs: [coverage, typescript]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -153,6 +153,19 @@ jobs:
           flags: rust
           use_oidc: true
           fail_ci_if_error: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: lcov-typescript
+          path: typescript
+      - name: Upload the TypeScript client's coverage to Codecov
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          files: typescript/lcov.info
+          disable_search: true
+          flags: typescript
+          use_oidc: true
+          fail_ci_if_error: true
+          version: v11.3.2
 
   benchmarks:
     name: benchmarks
@@ -203,11 +216,17 @@ jobs:
       - name: Lint
         run: pnpm lint
       - name: Test
-        run: pnpm test
+        run: pnpm test --coverage
       - name: Benches, three samples each with their checks
         run: pnpm --filter @pavia/client --fail-if-no-match run bench:check
       - name: Build
         run: pnpm build
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lcov-typescript
+          path: clients/typescript/coverage/lcov.info
+          retention-days: 1
+          if-no-files-found: error
 
   ts-integration:
     name: ts-integration

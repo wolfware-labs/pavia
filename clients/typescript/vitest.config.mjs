@@ -4,5 +4,11 @@ export default defineConfig({
   test: {
     projects: ["packages/*"],
     passWithNoTests: true,
+    coverage: {
+      provider: "v8",
+      reporter: ["lcovonly"],
+      reportsDirectory: "coverage",
+      include: ["packages/client/src/**/*.ts"],
+    },
   },
 });
