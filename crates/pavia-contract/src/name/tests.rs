@@ -31,6 +31,17 @@ fn refuses_namespaces_with_a_colon_or_other_characters() {
 }
 
 #[test]
+fn checks_every_ascii_byte_in_routing_names_and_namespaces() {
+  let shared = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-./@";
+  for byte in 0..=127 {
+    let name = char::from(byte).to_string();
+    let allowed = shared.contains(&byte);
+    assert_eq!(is_valid_routing_name(&name), allowed || byte == b':', "{byte:#04x}");
+    assert_eq!(is_valid_namespace(&name), allowed, "{byte:#04x}");
+  }
+}
+
+#[test]
 fn accepts_routing_names_with_channel_characters() {
   let longest = "n".repeat(255);
   for name in ["a", "room:42", "team.ops-1@eu", "_a/b", ":", longest.as_str()] {
