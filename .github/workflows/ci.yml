@@ -165,6 +165,7 @@ jobs:
           flags: typescript
           use_oidc: true
           fail_ci_if_error: true
+          version: v11.3.2
 
   benchmarks:
     name: benchmarks
