@@ -92,7 +92,7 @@ Implementations
 - [ ] Rust client
 - [ ] Multi-node deployment over NATS with JetStream
 - [ ] Metrics, tracing and OpenTelemetry
-- [ ] Public conformance suite for third-party implementations ([M18](https://github.com/wolfware-labs/pavia/milestone/19))
+- [ ] Public conformance suite for third-party implementations ([M19](https://github.com/wolfware-labs/pavia/milestone/19))
   - [x] Test vectors and scripts under `vectors/`, checked by the Rust and TypeScript test suites
   - [ ] Packaging them for third parties and a published compatibility matrix
 
