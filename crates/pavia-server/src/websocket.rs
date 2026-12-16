@@ -431,6 +431,11 @@ impl Transport {
 
   /// Sends one binary message, built by the session with the `WsFrame` envelope applied.
   ///
+  /// # Cancel safety
+  ///
+  /// If this future is dropped, the WebSocket may still flush the entire buffered message.
+  /// The session sends only its closing frames after it cancels a send.
+  ///
   /// # Errors
   ///
   /// A [`TransportError`] when the connection fails or is already closed.
