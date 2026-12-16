@@ -25,7 +25,6 @@ type Notifying = Pin<Box<dyn Future<Output = Result<(), Failed>> + Send>>;
 
 #[derive(Default)]
 pub(super) struct Lane {
-  session: Option<Arc<str>>,
   waiting: VecDeque<(MethodName, Notifying)>,
   running: JoinSet<Result<(), Failed>>,
   current: Option<MethodName>,
@@ -34,7 +33,6 @@ pub(super) struct Lane {
 impl Lane {
   pub(super) fn end(&mut self) {
     let Self {
-      session: _,
       waiting,
       running,
       current,
@@ -42,19 +40,6 @@ impl Lane {
     drop(std::mem::take(running));
     drop(std::mem::take(waiting));
     current.take();
-  }
-
-  pub(super) fn established(&mut self, session: &SessionId) {
-    self.session = Some(session.as_str().into());
-  }
-
-  pub(super) fn session(&self) -> Option<&str> {
-    self.session.as_deref()
-  }
-
-  /// The session ID once the session is established, shared with each handler's context.
-  pub(super) fn id(&self) -> Option<Arc<str>> {
-    self.session.clone()
   }
 
   pub(super) fn receive<Z: Authorizer + 'static>(
@@ -66,7 +51,7 @@ impl Lane {
     authorizer: &Arc<Z>,
     principal: &Arc<Principal>,
   ) {
-    let session = self.session();
+    let session = context.session_id().map(SessionId::as_str);
     let Some((name, method)) = methods
       .server_entry(&notify.method)
       .filter(|(_, method)| matches!(method.kind, Kind::Notify))
@@ -107,9 +92,9 @@ impl Lane {
     self.running.join_next().await
   }
 
-  pub(super) fn finished(&mut self, joined: Result<Result<(), Failed>, JoinError>) {
+  pub(super) fn finished(&mut self, session: Option<&str>, joined: Result<Result<(), Failed>, JoinError>) {
     let method = self.current.take().expect("a joined notification was started");
-    let (session, method) = (self.session(), method.as_str());
+    let method = method.as_str();
     match joined {
       Ok(Ok(())) => {}
       Ok(Err(Failed::Refused(refusal))) => {

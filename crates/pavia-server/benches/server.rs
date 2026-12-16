@@ -21,6 +21,8 @@
 //! The connection benchmarks cover
 //! the upgrade, HELLO, WELCOME and registration (§7.1, §7.2, §13.4), and connecting and closing
 //! with 25 bidirectional handlers waiting for items (`session/loopback/end_open_calls`, §7.7).
+//! Group benchmarks measure adding and removing a membership, reading 64 members, and ending a
+//! session that belongs to 64 groups (§13.2).
 
 use std::future::Future;
 use std::future::poll_fn;
@@ -44,7 +46,7 @@ use pavia_server::methods::{
   Accepts, Handler, HandlerContext, HandlerError, MethodEntry, MethodName, MethodRegistry, StatusError, Yields,
 };
 use pavia_server::session;
-use pavia_server::sessions::{CallOptions, Handle, Registry};
+use pavia_server::sessions::{CallOptions, GroupName, Handle, Registry};
 use pavia_server::websocket::{Config, Endpoint, SUBPROTOCOL, Transport};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, DuplexStream};
 use tokio::net::{TcpListener, TcpStream};
@@ -247,12 +249,32 @@ fn shaped_call(stream: u64, method: &str, shape: u8, data: &[u8]) -> Vec<u8> {
 
 /// The client of a loopback session: it numbers its calls, answers PINGs and server calls.
 struct Client<S = DuplexStream> {
+  id: SessionId,
   socket: WebSocketStream<S>,
   stream: u64,
   handle: Handle,
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
+  /// Closes the only live session and waits for its final frames and registration cleanup.
+  async fn close(mut self, registry: &Registry) {
+    self
+      .handle
+      .send(Command::Close {
+        code: CloseCode::Normal,
+        msg: None,
+      })
+      .await
+      .expect("the session is open");
+    let (stream, frame_type, _) = self.next().await;
+    assert_eq!((stream, frame_type), (0, 0x07), "the session sends CLOSE");
+    assert!(matches!(self.socket.next().await, Some(Ok(Message::Close(Some(close)))) if u16::from(close.code) == 4000));
+    drop(self);
+    while !registry.is_empty() {
+      tokio::task::yield_now().await;
+    }
+  }
+
   async fn send(&mut self, frame: Vec<u8>) {
     self.socket.send(Message::binary(frame)).await.expect("the pipe is open");
   }
@@ -456,6 +478,7 @@ async fn client_over<S: AsyncRead + AsyncWrite + Unpin>(io: S, sessions: &Regist
   }
   let handle = handle.expect("the session registers after its WELCOME");
   Client {
+    id,
     socket,
     stream: 0,
     handle,
@@ -1127,6 +1150,57 @@ fn session_loopback_connect(c: &mut Criterion) {
   });
 }
 
+/// Adds and removes a session from one group and reads a group of 64 live sessions.
+fn registry_groups(c: &mut Criterion) {
+  let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
+  let registry = Registry::new();
+  let endpoint = endpoint("/rt", Arc::new(MethodRegistry::new()), registry.clone());
+  let client = runtime.block_on(connect(&endpoint, &registry));
+  let add_remove = || {
+    let group = GroupName::parse(black_box("room:42")).expect("a valid group");
+    let joined = registry.add_to_group(&client.id, &group).expect("below the group limit");
+    (joined, registry.remove_from_group(&client.id, group.as_str()))
+  };
+  assert_eq!(add_remove(), (true, true));
+  c.bench_function("registry/groups/add_remove", |b| b.iter(add_remove));
+
+  let group = GroupName::parse("members").expect("a valid group");
+  let mut clients = vec![client];
+  for _ in 1..64 {
+    clients.push(runtime.block_on(connect(&endpoint, &registry)));
+  }
+  for client in &clients {
+    assert!(registry.add_to_group(&client.id, &group).expect("below the group limit"));
+  }
+  assert_eq!(registry.group_members(group.as_str()).len(), 64);
+  c.bench_function("registry/groups/members", |b| {
+    b.iter(|| registry.group_members(black_box(group.as_str())));
+  });
+}
+
+/// Connects a session, adds it to 64 groups and waits for registration and group cleanup after CLOSE.
+fn session_loopback_end_with_groups(c: &mut Criterion) {
+  let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
+  let registry = Registry::new();
+  let endpoint = endpoint("/rt", Arc::new(MethodRegistry::new()), registry.clone());
+  let groups: Vec<_> = (0..64)
+    .map(|number| GroupName::parse(&format!("room:{number}")).expect("a valid group"))
+    .collect();
+  let last = groups.last().expect("64 groups").as_str();
+  c.bench_function("session/loopback/end_with_groups", |b| {
+    b.iter(|| {
+      runtime.block_on(async {
+        let client = connect(&endpoint, &registry).await;
+        for group in &groups {
+          assert!(registry.add_to_group(&client.id, group).expect("below the group limit"));
+        }
+        client.close(&registry).await;
+        assert!(registry.group_members(last).is_empty());
+      });
+    });
+  });
+}
+
 fn session_loopback_end_open_calls(c: &mut Criterion) {
   const CALLS: u64 = 25;
   let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
@@ -1161,21 +1235,7 @@ fn session_loopback_end_open_calls(c: &mut Criterion) {
         for _ in 0..CALLS {
           started.recv().await.expect("a handler started");
         }
-        client
-          .handle
-          .send(Command::Close {
-            code: CloseCode::Normal,
-            msg: None,
-          })
-          .await
-          .expect("the session is open");
-        let (stream, frame_type, _) = client.next().await;
-        assert_eq!((stream, frame_type), (0, 0x07), "the session sends CLOSE");
-        assert!(matches!(client.socket.next().await, Some(Ok(Message::Close(Some(close)))) if u16::from(close.code) == 4000));
-        drop(client);
-        while !registry.is_empty() {
-          tokio::task::yield_now().await;
-        }
+        client.close(&registry).await;
       })
     });
   });
@@ -1203,6 +1263,8 @@ criterion_group!(
   session_loopback_bidi_end_first,
   endpoint_loopback_refusals,
   session_loopback_connect,
-  session_loopback_end_open_calls
+  session_loopback_end_open_calls,
+  registry_groups,
+  session_loopback_end_with_groups
 );
 criterion_main!(benches);

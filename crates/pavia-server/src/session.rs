@@ -35,7 +35,7 @@ use crate::methods::{
   MethodRegistry, Pull, Undeclared, Yielded, Yields, encode,
 };
 use crate::session_id;
-use crate::sessions::{self, Handle, Inbox, Queued, Registration, Registry};
+use crate::sessions::{self, Handle, Inbox, Queued, Registered, Registration, Registry};
 use crate::websocket::{CLOSE_FLUSH, Received, Transport, TransportError};
 
 mod lane;
@@ -177,6 +177,7 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
     running: JoinSet::new(),
     streams: HashMap::new(),
     tasks: HashMap::new(),
+    registered: None,
     lane: Lane::default(),
     outgoing: Outgoing::default(),
     handle,
@@ -230,7 +231,7 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
         Some(calls.answered(joined, &mut session))
       }
       Some(joined) = calls.lane.join() => {
-        calls.lane.finished(joined);
+        calls.lane.finished(registered_id(calls.registered.as_deref()), joined);
         continue;
       }
     };
@@ -302,6 +303,7 @@ struct Calls<'a, Z> {
   running: JoinSet<Result<Finished, Failed>>,
   streams: HashMap<task::Id, RunningCall>,
   tasks: HashMap<u64, AbortHandle>,
+  registered: Option<Arc<Registered>>,
   lane: Lane,
   outgoing: Outgoing,
   handle: Handle,
@@ -475,6 +477,16 @@ fn refused_notification(client: &ClientMethods, method: &str, data: &[u8], codec
     .map(|undeclared| undeclared.to_string())
 }
 
+fn registered_id(registered: Option<&Registered>) -> Option<&str> {
+  registered.map(|registered| registered.id.as_str())
+}
+
+impl<Z> Calls<'_, Z> {
+  fn session_id(&self) -> Option<&str> {
+    registered_id(self.registered.as_deref())
+  }
+}
+
 impl<Z: Authorizer + 'static> Calls<'_, Z> {
   /// Names every field so additions require a teardown decision, and leaves both task sets empty.
   fn end(&mut self) {
@@ -488,6 +500,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
       running,
       streams,
       tasks,
+      registered: _,
       lane,
       outgoing,
       handle: _,
@@ -522,7 +535,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     if let Command::Notify { method, data } = &command
       && let Some(reason) = refused_notification(self.methods.client_declarations(), method, data, self.codec)
     {
-      let session = self.lane.session();
+      let session = self.session_id();
       tracing::warn!(session, method, reason, "notification to the client dropped");
       return None;
     }
@@ -534,7 +547,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
       self.handle.clone(),
       self.codec,
       Arc::clone(self.methods.client_declarations()),
-      self.lane.id(),
+      self.registered.clone(),
     )
   }
 
@@ -823,7 +836,7 @@ fn next_action<Z>(session: &mut Session, calls: &mut Calls<'_, Z>, registry: &Re
       Output::ContractMismatch { client, server } => {
         let mismatches = registry.count_contract_mismatch();
         if mismatches.is_power_of_two() {
-          let session = calls.lane.session();
+          let session = calls.session_id();
           match client {
             Some(client) => {
               tracing::warn!(session, %client, %server, mismatches, "contract fingerprint differs from the server's");
@@ -833,7 +846,7 @@ fn next_action<Z>(session: &mut Session, calls: &mut Calls<'_, Z>, registry: &Re
         }
       }
       Output::NotifyTooLarge { method, length, limit } => {
-        let session = calls.lane.session();
+        let session = calls.session_id();
         tracing::warn!(
           session,
           method,
@@ -914,7 +927,10 @@ async fn carry_out<Z: Authorizer + 'static>(
       Output::Authenticate { auth } => step = Step::Authenticate(auth),
       Output::Established { session: id } => {
         calls.codec = session.negotiated().expect("an established session has a codec").codec;
-        calls.lane.established(&id);
+        calls.registered = Some(Arc::new(Registered {
+          registry: membership.registry.clone(),
+          id: id.clone(),
+        }));
         membership.welcoming = Some(id);
       }
       Output::Notify { notify } => {
