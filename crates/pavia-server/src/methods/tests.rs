@@ -16,7 +16,7 @@ use super::{
   MethodEntry, MethodName, MethodRegistry, Pull, RegisterError, StatusError, Undeclared, Yielded, Yields,
 };
 use crate::sessions::{GroupName, Handle, Queued, Registry, Welcomed};
-use crate::test_support::nested;
+use crate::test_support::{EXPECT_WITHIN, nested};
 
 #[test]
 fn accepts_names_that_follow_the_rule() {
@@ -509,15 +509,27 @@ async fn runs_a_bidi_body_with_its_sink_and_its_source() {
   } = source();
   let (context, _) = context(Codec::Cbor);
   let running = tokio::spawn(bidiing().run(context, yields, accepts, Vec::new()));
-  let first = session.recv().await.unwrap();
+  let first = tokio::time::timeout(EXPECT_WITHIN, session.recv())
+    .await
+    .expect("the first item from the bidi body")
+    .unwrap();
   assert_eq!((first.stream, first.data.as_ref()), (2, &[0x05][..]));
   first.reply.send(Ok(())).unwrap();
-  assert_eq!(pulls.recv().await, Some(Pull::Next(2)));
+  let pull = tokio::time::timeout(EXPECT_WITHIN, pulls.recv())
+    .await
+    .expect("a request for the next item");
+  assert_eq!(pull, Some(Pull::Next(2)));
   delivery.send(item(1)).await.unwrap();
-  let second = session.recv().await.unwrap();
+  let second = tokio::time::timeout(EXPECT_WITHIN, session.recv())
+    .await
+    .expect("the second item from the bidi body")
+    .unwrap();
   assert_eq!(second.data.as_ref(), &[0x01][..]);
   second.reply.send(Ok(())).unwrap();
-  assert!(matches!(running.await.unwrap(), Ok(Finished::End)));
+  let finished = tokio::time::timeout(EXPECT_WITHIN, running)
+    .await
+    .expect("the bidi body to finish");
+  assert!(matches!(finished.unwrap(), Ok(Finished::End)));
 }
 
 #[tokio::test]
@@ -728,12 +740,15 @@ async fn hands_each_item_to_the_session_encoded_and_returns_its_answer() {
 async fn refuses_an_item_that_does_not_encode_and_hands_nothing_to_the_session() {
   let (mut yields, mut session) = yields(Codec::Cbor);
   let too_deep = nested(17);
-  assert!(matches!(
-    yields.send(too_deep).await,
-    Err(ItemError::Encode(EncodeError::TooDeep))
-  ));
+  let sent = tokio::time::timeout(EXPECT_WITHIN, yields.send(too_deep))
+    .await
+    .expect("a depth error for the nested item");
+  assert!(matches!(sent, Err(ItemError::Encode(EncodeError::TooDeep))));
   let (mut yields, mut json_session) = self::yields(Codec::Json);
-  assert!(matches!(yields.send(Value::Float(f64::NAN)).await, Err(ItemError::Encode(_))));
+  let sent = tokio::time::timeout(EXPECT_WITHIN, yields.send(Value::Float(f64::NAN)))
+    .await
+    .expect("a JSON encoding error for NaN");
+  assert!(matches!(sent, Err(ItemError::Encode(_))));
   assert!(session.try_recv().is_err());
   assert!(json_session.try_recv().is_err());
 }
@@ -815,7 +830,10 @@ async fn keeps_an_answer_the_session_gave_before_it_ended() {
   for _ in 0..32 {
     let (mut yields, mut session) = yields(Codec::Cbor);
     let answering = tokio::spawn(async move {
-      let yielded = session.recv().await.unwrap();
+      let yielded = tokio::time::timeout(EXPECT_WITHIN, session.recv())
+        .await
+        .expect("an item for the session to answer")
+        .unwrap();
       yielded.reply.send(Ok(())).unwrap();
     });
     let sending = yields.send(Value::Null);
