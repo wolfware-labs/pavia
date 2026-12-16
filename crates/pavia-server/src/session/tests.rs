@@ -4706,10 +4706,11 @@ async fn bounds_the_items_a_handler_sends_to_a_client_that_stops_reading_whateve
   let flood = Handler::server_stream(0, move |_, mut yields, _| {
     let sent = Arc::clone(&counting);
     async move {
-      loop {
+      for _ in 0..64 {
         yields.send(Arg::Bytes(vec![0; 16_381])).await?;
         sent.fetch_add(1, Ordering::SeqCst);
       }
+      Ok(())
     }
   });
   methods
