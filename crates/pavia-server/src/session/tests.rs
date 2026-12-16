@@ -152,7 +152,7 @@ fn close_frame(code: u8) -> Vec<u8> {
 async fn closed(socket: &mut Socket) -> (Vec<Vec<u8>>, WsCloseCode, Utf8Bytes) {
   let mut binary = Vec::new();
   loop {
-    match socket.next().await.unwrap().unwrap() {
+    match next_message(socket, "a binary message or WebSocket close").await {
       Message::Binary(message) => binary.push(message.to_vec()),
       Message::Close(Some(frame)) => return (binary, frame.code, frame.reason),
       other => panic!("unexpected {other:?}"),
@@ -280,7 +280,10 @@ async fn ends_on_an_abrupt_drop() {
 async fn ends_on_a_websocket_close_without_close_frame() {
   let (mut socket, ending) = connect().await;
   socket.close(None).await.unwrap();
-  assert!(matches!(socket.next().await, Some(Ok(Message::Close(_)))));
+  assert!(matches!(
+    next_message(&mut socket, "a WebSocket close").await,
+    Message::Close(_)
+  ));
   assert_eq!(ending.await.unwrap(), Ending::TransportLost);
 }
 
@@ -365,7 +368,7 @@ async fn sends_welcome_and_stops_the_handshake_timer() {
 }
 
 async fn next_welcome<S: AsyncRead + AsyncWrite + Unpin>(socket: &mut WebSocketStream<S>) -> BTreeMap<u64, Value> {
-  match socket.next().await.unwrap().unwrap() {
+  match next_message(socket, "WELCOME").await {
     Message::Binary(message) => welcome(&message),
     other => panic!("expected WELCOME, got {other:?}"),
   }
@@ -648,7 +651,10 @@ async fn closes_before_welcome_when_the_authenticator_returns_an_invalid_user_id
     let auth = Recording::answering(Some(Ok(Principal::for_user(&user))));
     let (mut socket, _, ending) = connect_to(registry.clone(), auth, SessionConfig::default()).await;
     send(&mut socket, bearer_hello()).await;
-    assert_eq!(socket.next().await.unwrap().unwrap(), Message::Binary(close_frame(8).into()));
+    assert_eq!(
+      next_message(&mut socket, "CLOSE").await,
+      Message::Binary(close_frame(8).into())
+    );
     let (remaining, code, _) = closed(&mut socket).await;
     assert!(remaining.is_empty());
     assert_eq!(code, WsCloseCode::from(4008));
@@ -1332,13 +1338,16 @@ struct Answer {
   data: Vec<u8>,
 }
 
-async fn next_answer<S: AsyncRead + AsyncWrite + Unpin>(socket: &mut WebSocketStream<S>) -> Answer {
-  let Message::Binary(message) = tokio::time::timeout(EXPECT_WITHIN, socket.next())
+async fn next_message<S: AsyncRead + AsyncWrite + Unpin>(socket: &mut WebSocketStream<S>, what: &str) -> Message {
+  tokio::time::timeout(EXPECT_WITHIN, socket.next())
     .await
-    .expect("an answer")
+    .expect(what)
     .unwrap()
     .unwrap()
-  else {
+}
+
+async fn next_answer<S: AsyncRead + AsyncWrite + Unpin>(socket: &mut WebSocketStream<S>) -> Answer {
+  let Message::Binary(message) = next_message(socket, "an answer").await else {
     panic!("expected a binary message");
   };
   answer_in(&message)
