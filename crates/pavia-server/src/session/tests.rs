@@ -2837,6 +2837,25 @@ async fn runs_a_notification_once_and_sends_nothing_back() {
 }
 
 #[tokio::test]
+async fn logs_the_welcome_session_id_when_dropping_an_unknown_notification() {
+  let (log, _logging) = capture_log();
+  let registry = Registry::new();
+  let (endpoint, mut endings) = recording(&registry, MethodRegistry::new(), SessionConfig::default());
+  let (mut socket, id) = welcomed_over_duplex(&endpoint).await;
+  send(&mut socket, notification_frame("nope/nope", GENERAL)).await;
+  send(&mut socket, close_frame(0)).await;
+  collect(&mut endings, 1).await;
+  let text = log.text();
+  let session = format!("session={:?}", id.as_str());
+  assert!(
+    text
+      .lines()
+      .any(|line| line.contains("notification to an unknown method dropped") && line.contains(&session)),
+    "{text}"
+  );
+}
+
+#[tokio::test]
 async fn drops_and_logs_once_a_notification_to_an_unknown_or_a_call_method() {
   let (log, _logging) = capture_log();
   let (methods, record, _) = notified();
@@ -4024,9 +4043,14 @@ async fn drops_the_notification_waiting_behind_a_running_handler_at_session_end(
   };
   for principal in [&calls.principal, &queued_principal] {
     let context = calls.context();
-    calls
-      .lane
-      .receive(&notice, &methods, context, &calls.limits, &calls.authorizer, principal);
+    calls.lane.receive(
+      None,
+      &notice,
+      &methods,
+      context,
+      &calls.limits,
+      (&calls.authorizer, principal),
+    );
   }
   eventually(|| live.load(Ordering::SeqCst) == 1, "the first handler starts").await;
   assert_eq!(

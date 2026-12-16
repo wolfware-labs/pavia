@@ -14,7 +14,6 @@ use std::sync::Arc;
 use pavia_proto::data::DataLimits;
 use pavia_proto::frame::Notify;
 use pavia_proto::registry::StatusCode;
-use pavia_proto::session_id::SessionId;
 use tokio::task::{JoinError, JoinSet};
 
 use super::{Failed, Refusal, arguments};
@@ -25,7 +24,6 @@ type Notifying = Pin<Box<dyn Future<Output = Result<(), Failed>> + Send>>;
 
 #[derive(Default)]
 pub(super) struct Lane {
-  session: Option<Arc<str>>,
   waiting: VecDeque<(MethodName, Notifying)>,
   running: JoinSet<Result<(), Failed>>,
   current: Option<MethodName>,
@@ -34,7 +32,6 @@ pub(super) struct Lane {
 impl Lane {
   pub(super) fn end(&mut self) {
     let Self {
-      session: _,
       waiting,
       running,
       current,
@@ -44,24 +41,15 @@ impl Lane {
     current.take();
   }
 
-  pub(super) fn established(&mut self, session: &SessionId) {
-    self.session = Some(session.as_str().into());
-  }
-
-  pub(super) fn session(&self) -> Option<&str> {
-    self.session.as_deref()
-  }
-
   pub(super) fn receive<Z: Authorizer + 'static>(
     &mut self,
+    session: Option<&str>,
     notify: &Notify,
     methods: &MethodRegistry<Handler>,
     context: HandlerContext,
     limits: &DataLimits,
-    authorizer: &Arc<Z>,
-    principal: &Arc<Principal>,
+    (authorizer, principal): (&Arc<Z>, &Arc<Principal>),
   ) {
-    let session = self.session();
     let Some((name, method)) = methods
       .server_entry(&notify.method)
       .filter(|(_, method)| matches!(method.kind, Kind::Notify))
@@ -102,9 +90,9 @@ impl Lane {
     self.running.join_next().await
   }
 
-  pub(super) fn finished(&mut self, joined: Result<Result<(), Failed>, JoinError>) {
+  pub(super) fn finished(&mut self, session: Option<&str>, joined: Result<Result<(), Failed>, JoinError>) {
     let method = self.current.take().expect("a joined notification was started");
-    let (session, method) = (self.session(), method.as_str());
+    let method = method.as_str();
     match joined {
       Ok(Ok(())) => {}
       Ok(Err(Failed::Refused(refusal))) => {
