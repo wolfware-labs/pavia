@@ -1233,6 +1233,32 @@ fn refuses_hello_and_closes_on_close_after_welcome() {
   );
 }
 
+#[test]
+fn defaults_the_slow_consumer_grace_to_five_seconds() {
+  assert_eq!(
+    Config::default().validate().unwrap().slow_consumer_grace(),
+    Duration::from_secs(5)
+  );
+}
+
+#[test]
+fn rejects_a_slow_consumer_grace_below_one_millisecond() {
+  for grace in [Duration::ZERO, Duration::from_micros(500)] {
+    let mut config = Config::default();
+    config.slow_consumer_grace = grace;
+    assert_eq!(config.validate(), Err(ConfigError::TooShort("slow_consumer_grace")));
+  }
+}
+
+#[test]
+fn caps_the_slow_consumer_grace_at_the_duration_limit() {
+  let mut config = Config::default();
+  config.slow_consumer_grace = Config::MAX_DURATION;
+  assert_eq!(config.clone().validate().unwrap().slow_consumer_grace(), Config::MAX_DURATION);
+  config.slow_consumer_grace += Duration::from_millis(1);
+  assert_eq!(config.validate(), Err(ConfigError::TooLong("slow_consumer_grace")));
+}
+
 type Change = fn(&mut Config);
 
 #[test]

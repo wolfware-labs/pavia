@@ -35,6 +35,13 @@ pub struct Config {
   pub heartbeat: Duration,
   /// WELCOME `idle`, the idle timeout (§7.4). Default 45 s.
   pub idle_timeout: Duration,
+  /// How long a WebSocket write may take after WELCOME (§4.3, §13.5). Default 5 s. The same
+  /// grace applies to inbound pauses and the outbound queue. This setting is local to the server.
+  ///
+  /// Once the send buffer fills, the peer must read at least the message size divided by the
+  /// grace per second. At the default, a 1 MiB message requires about 1.68 Mbit/s and a message
+  /// twice the largest allowed `max_frame` (2^31 bytes) requires about 6.87 Gbit/s.
+  pub slow_consumer_grace: Duration,
   /// WELCOME `max_calls`: concurrent calls the client may open. Default 100.
   pub max_calls: u64,
   /// WELCOME `max_frame`: the largest frame payload this server accepts, in bytes, at least
@@ -94,6 +101,7 @@ impl Default for Config {
       codecs: vec![Codec::Cbor],
       heartbeat: Duration::from_secs(15),
       idle_timeout: Duration::from_secs(45),
+      slow_consumer_grace: Duration::from_secs(5),
       max_calls: DEFAULT_MAX_CALLS,
       max_frame: DEFAULT_MAX_FRAME,
       max_subs: 256,
@@ -152,6 +160,7 @@ impl Config {
       ("handshake_timeout", self.handshake_timeout),
       ("heartbeat", self.heartbeat),
       ("idle_timeout", self.idle_timeout),
+      ("slow_consumer_grace", self.slow_consumer_grace),
     ];
     if let Some((name, _)) = durations.iter().find(|(_, duration)| millis(*duration) == 0) {
       return Err(ConfigError::TooShort(name));
@@ -249,6 +258,12 @@ impl ValidConfig {
   #[must_use]
   pub const fn disclose_internal_errors(&self) -> bool {
     self.0.disclose_internal_errors
+  }
+
+  /// The grace period for a slow consumer (§13.5).
+  #[must_use]
+  pub const fn slow_consumer_grace(&self) -> Duration {
+    self.0.slow_consumer_grace
   }
 
   /// The data-section codecs this server offers, in its order of preference.
