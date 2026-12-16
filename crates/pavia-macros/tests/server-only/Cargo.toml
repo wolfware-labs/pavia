@@ -1,0 +1,15 @@
+[package]
+name = "derive-server-only"
+version = "0.0.0"
+edition.workspace = true
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[[test]]
+name = "lookup"
+path = "lookup.rs"
+
+[dependencies]
+pavia-server.workspace = true

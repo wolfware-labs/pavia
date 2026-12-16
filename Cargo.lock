@@ -328,6 +328,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "derive-renamed-contract"
+version = "0.0.0"
+dependencies = [
+ "pavia-contract",
+]
+
+[[package]]
+name = "derive-server-only"
+version = "0.0.0"
+dependencies = [
+ "pavia-server",
+]
+
+[[package]]
 name = "dhat"
 version = "0.3.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
