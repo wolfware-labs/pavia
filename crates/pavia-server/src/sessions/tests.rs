@@ -6,7 +6,7 @@ use pavia_proto::session::Command;
 use pavia_proto::session_id::SessionId;
 use tokio::sync::mpsc;
 
-use super::{CallOptions, GroupName, Handle, QUEUE, Queued, Registry, TooManyGroups};
+use super::{CallOptions, GroupName, Handle, QUEUE, Queued, Registered, Registry, TooManyGroups};
 use crate::test_support::{EXPECT_WITHIN, confirm};
 
 fn id(text: &str) -> SessionId {
@@ -46,6 +46,22 @@ fn shares_the_sessions_between_clones() {
   let _first = registry.register(id("s_a"), handle().0);
   let _second = registry.register(id("s_b"), handle().0);
   assert_eq!(view.len(), 2);
+}
+
+#[test]
+fn registered_debug_shows_only_the_calling_session() {
+  let registry = Registry::new();
+  let _first = registry.register(id("s_a"), handle().0);
+  let _second = registry.register(id("s_b"), handle().0);
+  assert!(registry.add_to_group(&id("s_b"), &group("secret")).unwrap());
+  let registered = Registered {
+    registry: registry.clone(),
+    id: id("s_a"),
+  };
+  let text = format!("{registered:?}");
+  assert!(text.contains("s_a"), "{text}");
+  assert!(!text.contains("s_b"), "{text}");
+  assert!(!text.contains("secret"), "{text}");
 }
 
 #[test]
