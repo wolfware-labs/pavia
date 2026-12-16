@@ -33,7 +33,7 @@ Rejected: a sliding window, because it needs a timestamp ring per limit; a fixed
 
 ### The stream-0 outbound queue over its bound
 13.5 speaks of a threshold and of a full queue without defining either, and does not say what happens to a notification that does not fit during the grace period.
-Rule: the threshold is the bound. Over it, datagrams are dropped and history publications are replaced by UNSUBSCRIBED code 2; other frames queue up to a hard cap of 2 x the bound. Reaching the hard cap, or staying over the bound past the grace period, closes with SLOW_CONSUMER.
+Rule: the threshold is the bound. Over it, datagrams are dropped and history publications are replaced by UNSUBSCRIBED code 2; other frames queue up to a hard cap of 2 x the bound. Reaching the hard cap, or staying over the bound past the grace period, closes with SLOW_CONSUMER. (Amended in draft 0.21: on WebSocket, a write that exceeds the grace period also closes the session with SLOW_CONSUMER, §4.3.)
 Rejected: dropping notifications that do not fit, because it breaks the exactly-once promise of 9.1 silently; closing as soon as one does not fit, because short bursts would then disconnect sessions.
 
 ## Session and handshake

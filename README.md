@@ -71,6 +71,7 @@ Protocol
   - [x] Targets in the Rust server: All, sessions, users, groups, with Except
   - [x] Groups in the Rust server: idempotent add and remove, case-sensitive names, cleared at session end
   - [x] Users in the Rust server: user ID from the principal, bounded, indexed, cleared at session end
+  - [x] The Rust server bounds each WebSocket write when a peer stops reading (HANDSHAKE_TIMEOUT through WELCOME, then SLOW_CONSUMER after the grace period)
 - [ ] WebTransport over HTTP/3 with automatic WebSocket fallback
 - [ ] Datagrams and notification lanes
 - [ ] Session resumption across transport loss
