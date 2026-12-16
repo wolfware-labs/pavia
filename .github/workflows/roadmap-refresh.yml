@@ -23,9 +23,11 @@ jobs:
     environment: docs-dispatch
     concurrency:
       group: roadmap-refresh
-      cancel-in-progress: false
+      cancel-in-progress: true
     permissions: {}
     steps:
+      - name: Wait for a quiet period
+        run: sleep 120
       - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: token
         with:
