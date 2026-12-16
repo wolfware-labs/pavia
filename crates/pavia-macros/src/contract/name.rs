@@ -7,7 +7,7 @@ use proc_macro2::Span;
 use syn::Ident;
 use syn::ext::IdentExt;
 
-use crate::attr::Rename;
+use super::attr::Rename;
 
 /// The manifest name of `ident`: its rename if it has one, else the identifier without any `r#`.
 pub fn of(ident: &Ident, rename: Option<&Rename>) -> syn::Result<String> {

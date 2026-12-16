@@ -63,7 +63,7 @@ forbid pavia-codegen         pavia-proto pavia-server tokio
 forbid pavia-server          axum
 forbid pavia-client          pavia-server axum
 forbid pavia-cli             pavia-server pavia-axum axum
-forbid pavia-contract-derive pavia-axum pavia-cli pavia-client pavia-codec pavia-codegen pavia-contract pavia-proto pavia-server pavia-vectors pavia-webtransport
+forbid pavia-macros          pavia-axum pavia-cli pavia-client pavia-codec pavia-codegen pavia-contract pavia-proto pavia-server pavia-vectors pavia-webtransport
 
 if [ "$fail" -ne 0 ]; then exit 1; fi
 echo "check-deps: ok"

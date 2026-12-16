@@ -10,7 +10,7 @@ Tests scripts/check-deps.sh against throwaway workspaces, without the network.
   1. builds a workspace in a temporary folder with one empty path crate for every crate
      named on a forbid line of check-deps.sh, and no dependency between them;
   2. expects check-deps.sh to pass on it with "check-deps: ok";
-  3. adds one forbidden edge at a time (a runtime crate, a workspace crate, the derive
+  3. adds one forbidden edge at a time (a runtime crate, a workspace crate, the macro
      crate) to a copy and expects exit 1 with exactly that edge's message;
   4. removes one crate from a copy and expects exit 1 with "check-deps: no package";
   5. points check-deps.sh at a manifest that does not exist and expects exit 1, with
@@ -105,10 +105,11 @@ expect "a workspace with no forbidden edge passes" 0 "check-deps: ok" ""
 edges=(
   "pavia-proto tokio"
   "pavia-cli pavia-server"
-  "pavia-contract-derive pavia-proto"
+  "pavia-macros pavia-proto"
 )
 for edge in "${edges[@]}"; do
   read -r crate dep <<<"$edge"
+  [ -f "$template/crates/$crate/Cargo.toml" ] || fail "no dependency rule for $crate"
   dir=$(copy "edge-$crate-$dep")
   printf '%s = { path = "../%s" }\n' "$dep" "$dep" >>"$dir/crates/$crate/Cargo.toml"
   run "$dir/Cargo.toml"

@@ -1,0 +1,7 @@
+error[E0433]: cannot find `pavia_contract` in the list of imported crates
+ --> missing_contract.rs:1:10
+  |
+1 | #[derive(pavia_macros::Contract)]
+  |          ^^^^^^^^^^^^^^^^^^^^^^ could not find `pavia_contract` in the list of imported crates
+  |
+  = note: this error originates in the derive macro `pavia_macros::Contract` (in Nightly builds, run with -Z macro-backtrace for more info)

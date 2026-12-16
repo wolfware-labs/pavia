@@ -9,7 +9,7 @@ name = "lookup"
 path = "lookup.rs"
 
 [dependencies]
-pavia-contract-derive.workspace = true
+pavia-macros.workspace = true
 
 [dev-dependencies]
 trybuild.workspace = true

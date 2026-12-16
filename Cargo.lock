@@ -323,7 +323,7 @@ dependencies = [
 name = "derive-only"
 version = "0.0.0"
 dependencies = [
- "pavia-contract-derive",
+ "pavia-macros",
  "trybuild",
 ]
 
@@ -760,7 +760,7 @@ name = "pavia-contract"
 version = "0.0.0"
 dependencies = [
  "criterion",
- "pavia-contract-derive",
+ "pavia-macros",
  "pavia-vectors",
  "ryu-js",
  "serde",
@@ -770,7 +770,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "pavia-contract-derive"
+name = "pavia-macros"
 version = "0.0.0"
 dependencies = [
  "pavia-contract",

@@ -1,12 +1,12 @@
 [package]
-name = "pavia-contract-derive"
-description = "The derive macro for Pavia contract types"
+name = "pavia-macros"
+description = "Procedural macros for Pavia, including the Contract derive"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 homepage.workspace = true
-documentation = "https://docs.rs/pavia-contract-derive"
+documentation = "https://docs.rs/pavia-macros"
 authors.workspace = true
 license.workspace = true
 keywords = ["pavia", "rpc", "derive"]
