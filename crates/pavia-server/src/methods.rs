@@ -589,8 +589,11 @@ impl fmt::Debug for Handler {
 /// What a running handler knows of the session that called it. Cloning it is cheap.
 #[derive(Debug, Clone)]
 pub struct HandlerContext {
+  /// The handle for commands sent to the calling session.
   session: Handle,
+  /// The codec negotiated for this session.
   codec: Codec,
+  /// The client methods declared for this endpoint.
   client: Arc<ClientMethods>,
   /// The established session that invoked the handler.
   registered: Option<Arc<Registered>>,
@@ -615,8 +618,8 @@ impl HandlerContext {
     self.codec
   }
 
-  /// Adds the calling session to `group`. Returns true for an existing membership
-  /// and false if this context has no registered session.
+  /// Adds the calling session to `group`. Returns true if the calling session is now a member,
+  /// a repeated join included, and false if the context has no registered session or the session has ended.
   ///
   /// # Errors
   ///

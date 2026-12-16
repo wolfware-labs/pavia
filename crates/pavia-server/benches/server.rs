@@ -249,7 +249,6 @@ fn shaped_call(stream: u64, method: &str, shape: u8, data: &[u8]) -> Vec<u8> {
 
 /// The client of a loopback session: it numbers its calls, answers PINGs and server calls.
 struct Client<S = DuplexStream> {
-  /// The session ID received in WELCOME.
   id: SessionId,
   socket: WebSocketStream<S>,
   stream: u64,

@@ -303,7 +303,6 @@ struct Calls<'a, Z> {
   running: JoinSet<Result<Finished, Failed>>,
   streams: HashMap<task::Id, RunningCall>,
   tasks: HashMap<u64, AbortHandle>,
-  /// The session identity shared with every handler context after establishment.
   registered: Option<Arc<Registered>>,
   lane: Lane,
   outgoing: Outgoing,

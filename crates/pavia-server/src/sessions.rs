@@ -21,7 +21,7 @@
 //! its memberships disappear and later joins or leaves for that session return false.
 //!
 //! Group joins staged by the on-connect hook will commit under the same lock as the registration
-//! (§13.4, #100, #104), so no observer sees one without the other.
+//! (§13.4, #104), so no observer sees one without the other.
 
 use std::collections::hash_map::Entry as MapEntry;
 use std::collections::{HashMap, HashSet};
@@ -314,8 +314,11 @@ pub struct Registry {
 /// between index writes, so recovering the lock after a panic preserves this invariant.
 #[derive(Debug)]
 struct Inner {
+  /// The current registration for each established session.
   sessions: HashMap<SessionId, Entry>,
+  /// The last registration number assigned by this registry.
   registrations: u64,
+  /// The number of contract mismatches seen by this registry.
   contract_mismatches: u64,
   /// The live sessions in each group.
   groups: Members<GroupName>,
@@ -351,7 +354,9 @@ impl Inner {
 
 #[derive(Debug)]
 struct Entry {
+  /// The handle for commands sent to this session.
   handle: Handle,
+  /// The number that distinguishes this registration from an earlier one under the same ID.
   registration: u64,
   /// The groups to leave when this session ends.
   groups: HashSet<GroupName>,
