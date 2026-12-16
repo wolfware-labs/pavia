@@ -39,6 +39,7 @@ use pavia_contract::{Contract, TypeTable};
 use pavia_proto::data::{self, Codec, EncodeError, Value};
 use pavia_proto::error::ErrorStatus;
 use pavia_proto::frame::Meta;
+use pavia_proto::session_id::SessionId;
 use pavia_proto::stream::Shape;
 use thiserror::Error;
 
@@ -618,6 +619,11 @@ impl HandlerContext {
     self.codec
   }
 
+  /// The calling session's ID, once the session is established.
+  pub(crate) fn session_id(&self) -> Option<&SessionId> {
+    self.registered.as_deref().map(|registered| &registered.id)
+  }
+
   /// Adds the calling session to `group`. Returns true if the calling session is now a member,
   /// a repeated join included, and false if the context has no registered session or the session has ended.
   ///
@@ -667,7 +673,7 @@ impl HandlerContext {
   pub async fn notify(&self, method: &MethodName, arguments: Vec<Value>) -> Result<bool, EncodeError> {
     if let Err(undeclared) = Undeclared::check_notify(&self.client, method.as_str(), arguments.len()) {
       tracing::warn!(
-        session = self.registered.as_ref().map(|session| session.id.as_str()),
+        session = self.session_id().map(SessionId::as_str),
         method = method.as_str(),
         reason = %undeclared,
         "notification to the client refused"

@@ -14,6 +14,7 @@ use std::sync::Arc;
 use pavia_proto::data::DataLimits;
 use pavia_proto::frame::Notify;
 use pavia_proto::registry::StatusCode;
+use pavia_proto::session_id::SessionId;
 use tokio::task::{JoinError, JoinSet};
 
 use super::{Failed, Refusal, arguments};
@@ -43,13 +44,14 @@ impl Lane {
 
   pub(super) fn receive<Z: Authorizer + 'static>(
     &mut self,
-    session: Option<&str>,
     notify: &Notify,
     methods: &MethodRegistry<Handler>,
     context: HandlerContext,
     limits: &DataLimits,
-    (authorizer, principal): (&Arc<Z>, &Arc<Principal>),
+    authorizer: &Arc<Z>,
+    principal: &Arc<Principal>,
   ) {
+    let session = context.session_id().map(SessionId::as_str);
     let Some((name, method)) = methods
       .server_entry(&notify.method)
       .filter(|(_, method)| matches!(method.kind, Kind::Notify))

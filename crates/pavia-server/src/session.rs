@@ -936,12 +936,12 @@ async fn carry_out<Z: Authorizer + 'static>(
       Output::Notify { notify } => {
         let context = calls.context();
         calls.lane.receive(
-          registered_id(calls.registered.as_deref()),
           &notify,
           calls.methods,
           context,
           &calls.limits,
-          (&calls.authorizer, &calls.principal),
+          &calls.authorizer,
+          &calls.principal,
         );
       }
       Output::Call { stream, call } => {

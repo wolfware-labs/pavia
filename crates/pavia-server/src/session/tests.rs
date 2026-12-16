@@ -4043,14 +4043,9 @@ async fn drops_the_notification_waiting_behind_a_running_handler_at_session_end(
   };
   for principal in [&calls.principal, &queued_principal] {
     let context = calls.context();
-    calls.lane.receive(
-      None,
-      &notice,
-      &methods,
-      context,
-      &calls.limits,
-      (&calls.authorizer, principal),
-    );
+    calls
+      .lane
+      .receive(&notice, &methods, context, &calls.limits, &calls.authorizer, principal);
   }
   eventually(|| live.load(Ordering::SeqCst) == 1, "the first handler starts").await;
   assert_eq!(
