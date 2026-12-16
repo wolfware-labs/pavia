@@ -13,7 +13,8 @@ Tests scripts/check-deps.sh against throwaway workspaces, without the network.
   3. adds one forbidden edge at a time (a runtime crate, a workspace crate, the macro
      crate) to a copy and expects exit 1 with exactly that edge's message;
   4. removes one crate from a copy and expects exit 1 with "check-deps: no package";
-  5. points check-deps.sh at a manifest that does not exist and expects exit 1, with
+  5. adds a pavia- crate missing from the pavia-macros forbid line and expects exit 1;
+  6. points check-deps.sh at a manifest that does not exist and expects exit 1, with
      cargo's error followed by "check-deps: cargo tree failed for <crate>".
 
 The temporary folder is removed on exit.
@@ -54,10 +55,12 @@ cat >"$template/Cargo.toml" <<'EOF'
 resolver = "3"
 members = ["crates/*"]
 EOF
-for crate in "${crates[@]}"; do
-  mkdir -p "$template/crates/$crate/src"
-  : >"$template/crates/$crate/src/lib.rs"
-  cat >"$template/crates/$crate/Cargo.toml" <<EOF
+
+add_crate() {
+  local workspace="$1" crate="$2"
+  mkdir -p "$workspace/crates/$crate/src"
+  : >"$workspace/crates/$crate/src/lib.rs"
+  cat >"$workspace/crates/$crate/Cargo.toml" <<EOF
 [package]
 name = "$crate"
 version = "0.0.0"
@@ -66,6 +69,10 @@ publish = false
 
 [dependencies]
 EOF
+}
+
+for crate in "${crates[@]}"; do
+  add_crate "$template" "$crate"
 done
 
 copy() {
@@ -120,6 +127,11 @@ missing=$(copy missing)
 rm -rf "$missing/crates/pavia-cli"
 run "$missing/Cargo.toml"
 expect "a forbid line naming a missing crate fails" 1 "" "check-deps: no package pavia-cli"
+
+extra=$(copy extra)
+add_crate "$extra" pavia-extra
+run "$extra/Cargo.toml"
+expect "a workspace crate missing from the macro forbid line fails" 1 "" "check-deps: pavia-macros forbid line misses pavia-extra"
 
 run "$work/absent/Cargo.toml"
 stderr=$(tail -n 1 "$work/stderr")
