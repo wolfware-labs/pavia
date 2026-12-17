@@ -31,7 +31,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use futures_util::{FutureExt, SinkExt, StreamExt};
 use http_body_util::Full;
-use hyper::body::Incoming;
+use hyper::body::Body;
 use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
@@ -298,7 +298,7 @@ where
     };
     let endpoint = self.clone();
     let service = service_fn(move |request| {
-      let response = endpoint.respond(request, accepted, peer, &handover);
+      let response = endpoint.respond_with_upgrade_flag(request, accepted, peer, Some(&handover));
       std::future::ready(Ok::<_, Infallible>(response))
     });
     let mut connection = pin!(
@@ -319,12 +319,33 @@ where
     }
   }
 
-  fn respond(
+  /// Answers a request from an HTTP server without reading its body.
+  ///
+  /// Pass the instant the server accepted the connection and its remote address, if available.
+  /// The handshake deadline counts from `accepted`. The server must support upgrades and enforce
+  /// its own request head timeout. The TLS and early data rules of [`Self::serve_connection`] apply.
+  ///
+  /// The response table in [`crate::websocket`] covers the endpoint, the contract
+  /// and other paths. A successful upgrade starts the transport handler on a separate task.
+  ///
+  /// # Panics
+  ///
+  /// Panics if called outside a Tokio runtime for a successful upgrade.
+  pub fn respond<B>(
     &self,
-    mut request: Request<Incoming>,
+    request: Request<B>,
     accepted: Instant,
     peer: Option<SocketAddr>,
-    handover: &Arc<Handover>,
+  ) -> Response<impl Body<Data = Bytes, Error = Infallible> + Send + 'static + use<B, H, F>> {
+    self.respond_with_upgrade_flag(request, accepted, peer, None)
+  }
+
+  fn respond_with_upgrade_flag<B>(
+    &self,
+    mut request: Request<B>,
+    accepted: Instant,
+    peer: Option<SocketAddr>,
+    handover: Option<&Arc<Handover>>,
   ) -> Response<Full<Bytes>> {
     match route(&self.config, request.uri().path()) {
       Some(Route::Endpoint) => {}
@@ -335,8 +356,8 @@ where
       Ok(accept) => accept,
       Err(refusal) => return refusal.map(|()| Full::default()),
     };
-    let task_handover = Arc::clone(handover);
     let upgrade = hyper::upgrade::on(&mut request);
+    let task_handover = handover.cloned();
     let context = RequestContext::new(request.headers().clone(), peer);
     let handler = self.handler.clone();
     let config = Arc::clone(&self.config);
@@ -345,7 +366,9 @@ where
       .max_frame_size(Some(self.config.max_message()));
     tokio::spawn(async move {
       if let Ok(io) = upgrade.await {
-        task_handover.upgraded.store(true, Ordering::Release);
+        if let Some(handover) = task_handover {
+          handover.upgraded.store(true, Ordering::Release);
+        }
         let socket = WebSocketStream::from_raw_socket(TokioIo::new(io), Role::Server, Some(limits)).await;
         handler(Transport {
           socket,
@@ -357,7 +380,9 @@ where
         .await;
       }
     });
-    handover.switching.store(true, Ordering::Release);
+    if let Some(handover) = handover {
+      handover.switching.store(true, Ordering::Release);
+    }
     switching_protocols(&accept)
   }
 }

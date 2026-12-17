@@ -1509,3 +1509,19 @@ fn takes_the_message_cap_from_the_session() {
   assert_eq!(config.max_message(), 200_000);
   assert_eq!(config.session(), &session);
 }
+
+#[tokio::test]
+async fn responds_to_a_request_of_any_body_type() {
+  let manifest = manifest();
+  let endpoint = Endpoint::new(published(&manifest), session);
+  let accepted = tokio::time::Instant::now();
+  let plain = endpoint.respond(Request::get(PATH).body(()).unwrap(), accepted, None);
+  assert_eq!(plain.status(), StatusCode::UPGRADE_REQUIRED);
+  assert_eq!(plain.headers()[header::UPGRADE], "websocket");
+
+  let contract = endpoint.respond(Request::get(CONTRACT).body(()).unwrap(), accepted, None);
+  drop(endpoint);
+  assert_eq!(contract.status(), StatusCode::OK);
+  let body = contract.into_body().collect().await.unwrap().to_bytes();
+  assert_eq!(body, manifest.render().unwrap());
+}
