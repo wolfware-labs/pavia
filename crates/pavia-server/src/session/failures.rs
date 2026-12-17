@@ -1,5 +1,10 @@
 use std::any::Any;
 use std::collections::HashMap;
+use std::error::Error;
+use std::fmt::{self, Write};
+
+use pavia_contract::manifest::escaped_within;
+use pavia_proto::session::Config as SessionConfig;
 
 use crate::methods::MethodName;
 
@@ -30,6 +35,22 @@ impl FailureLog {
     }
     false
   }
+}
+
+pub(super) fn log_text(text: &str) -> impl fmt::Display + '_ {
+  escaped_within(text, SessionConfig::MAX_INTERNAL_ERROR_MESSAGE)
+}
+
+pub(super) fn error_chain(error: &(dyn Error + 'static)) -> String {
+  let mut text = error.to_string();
+  let mut current = error;
+  while text.len() <= SessionConfig::MAX_INTERNAL_ERROR_MESSAGE
+    && let Some(cause) = current.source()
+  {
+    write!(text, ": {cause}").expect("writing to a string cannot fail");
+    current = cause;
+  }
+  text
 }
 
 pub(super) fn panic_message(payload: &(dyn Any + Send)) -> &str {

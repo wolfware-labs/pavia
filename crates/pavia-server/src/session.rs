@@ -20,7 +20,6 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::FutureExt;
-use pavia_contract::manifest::escaped_within;
 use pavia_proto::caps::Capability;
 use pavia_proto::data::{self, Codec, DataLimits, Value};
 use pavia_proto::frame::{Auth, Call, MetaValue};
@@ -48,7 +47,7 @@ mod failures;
 mod lane;
 mod outgoing;
 
-use failures::{Failure, FailureLog, panic_message};
+use failures::{Failure, FailureLog, error_chain, log_text, panic_message};
 use lane::Lane;
 use outgoing::Outgoing;
 
@@ -248,7 +247,7 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
           Ok(Err(failure)) => Input::AuthFailed(failure),
           Err(payload) => {
             tracing::error!(
-              panic = %escaped_within(panic_message(&*payload), SessionConfig::MAX_INTERNAL_ERROR_MESSAGE),
+              panic = %log_text(panic_message(&*payload)),
               "authenticator panicked"
             );
             internal_close()
@@ -444,7 +443,7 @@ impl Disclosure {
     error: &(dyn Error + 'static),
   ) -> Command {
     if self.failures.admit(session, method, failure, "call") {
-      tracing::error!(session, stream, method = method.as_str(), error, "call failed unexpectedly");
+      tracing::error!(session, stream, method = method.as_str(), error = %log_text(&error_chain(error)), "call failed unexpectedly");
     }
     self.answer(stream, || error.to_string())
   }
@@ -456,7 +455,7 @@ impl Disclosure {
         session,
         stream,
         method = method.as_str(),
-        panic = %escaped_within(message, SessionConfig::MAX_INTERNAL_ERROR_MESSAGE),
+        panic = %log_text(message),
         "call handler panicked"
       );
     }

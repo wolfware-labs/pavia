@@ -14,15 +14,13 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use pavia_contract::manifest::escaped_within;
 use pavia_proto::data::DataLimits;
 use pavia_proto::frame::Notify;
 use pavia_proto::registry::StatusCode;
-use pavia_proto::session::Config as SessionConfig;
 use pavia_proto::session_id::SessionId;
 use tokio::task::{JoinError, JoinSet};
 
-use super::failures::{Failure, FailureLog, panic_message};
+use super::failures::{Failure, FailureLog, error_chain, log_text, panic_message};
 use super::{Failed, Refusal, arguments};
 use crate::auth::Authorizer;
 use crate::methods::{Accepts, Handler, HandlerContext, HandlerError, Kind, MethodName, MethodRegistry, Yields};
@@ -131,7 +129,7 @@ impl Lane {
           tracing::error!(
             session,
             method,
-            panic = %escaped_within(panic_message(&*payload), SessionConfig::MAX_INTERNAL_ERROR_MESSAGE),
+            panic = %log_text(panic_message(&*payload)),
             "notification handler panicked"
           );
         }
@@ -151,5 +149,5 @@ impl Lane {
 }
 
 fn unexpected(session: Option<&str>, method: &str, error: &(dyn Error + 'static)) {
-  tracing::error!(session, method, error, "notification failed unexpectedly");
+  tracing::error!(session, method, error = %log_text(&error_chain(error)), "notification failed unexpectedly");
 }

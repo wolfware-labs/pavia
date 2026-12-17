@@ -2313,6 +2313,58 @@ async fn logs_the_source_chain_of_an_unexpected_error() {
   assert!(logged.contains("disk full"), "{logged}");
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("request\nfailed\u{1b}")]
+struct RequestFailed(#[source] LoadFailed);
+
+fn failing_with_sources() -> Handler {
+  Handler::fallible(0, |_| async {
+    let cause = format!("disk\nfull\u{1b}{}private tail", "x".repeat(1100));
+    Err(HandlerError::unexpected(RequestFailed(LoadFailed(io::Error::other(cause)))))
+  })
+}
+
+fn assert_cut_error(log: &Captured) {
+  let text = log.text();
+  let prefix = "request\nfailed\u{1b}: loading the user failed: disk\nfull\u{1b}";
+  let padding = "x".repeat(SessionConfig::MAX_INTERNAL_ERROR_MESSAGE - prefix.len());
+  let expected = format!("error={}{padding}…", prefix.escape_debug());
+  assert_eq!(text.lines().count(), 1);
+  assert!(text.contains(&expected), "{text}");
+  assert!(!text.contains('\u{1b}'));
+  assert!(!text.contains("private tail"));
+}
+
+#[tokio::test]
+async fn cuts_and_escapes_the_unexpected_call_error_chain() {
+  let (log, _logging) = capture_log();
+  let mut methods = MethodRegistry::new();
+  methods
+    .register_server_method("test/load", MethodEntry::call(failing_with_sources()))
+    .unwrap();
+  let mut socket = serving(Arc::new(methods)).await;
+  send(&mut socket, call_frame(2, "test/load", &[0x80])).await;
+  assert_hidden(&next_answer(&mut socket).await);
+  assert_cut_error(&log);
+}
+
+#[tokio::test]
+async fn cuts_and_escapes_the_unexpected_notification_error_chain() {
+  let (log, _logging) = capture_log();
+  let mut methods = MethodRegistry::new();
+  methods
+    .register_server_method("test/notify", MethodEntry::notify(failing_with_sources()))
+    .unwrap();
+  let (mut socket, _) = serving_notified(Arc::new(methods)).await;
+  send(&mut socket, notification_frame("test/notify", &[0x80])).await;
+  eventually(
+    || log.text().contains("notification failed unexpectedly"),
+    "the error to be logged",
+  )
+  .await;
+  assert_cut_error(&log);
+}
+
 #[tokio::test]
 async fn answers_internal_when_a_deliberate_detail_does_not_encode() {
   let (answer, logged) = logged_answer("users/odd").await;
