@@ -1701,7 +1701,7 @@ async fn logs_an_authorizer_panic_even_when_cancel_wins() {
 }
 
 #[tokio::test]
-async fn panic_isolation_runs_the_next_notification_after_an_authorizer_panics() {
+async fn logs_a_notification_authorizer_panic_as_the_authorizer() {
   let (log, _logging) = capture_log();
   let (methods, record, _) = notified();
   let (mut socket, id) = serving_as(methods, SessionConfig::default(), Arc::new(PanicOn("chat/typing"))).await;
@@ -1710,7 +1710,10 @@ async fn panic_isolation_runs_the_next_notification_after_an_authorizer_panics()
   eventually(|| !record.lock().unwrap().is_empty(), "the next notification to run").await;
   assert_eq!(*record.lock().unwrap(), ["b"]);
   assert_eq!(lines_naming(&log, "the authorizer fails"), 1);
+  assert_eq!(lines_naming(&log, "notification authorizer panicked"), 1, "{}", log.text());
+  assert_eq!(lines_naming(&log, "notification handler panicked"), 0);
   assert_every_line_names(&log, &id);
+  nothing_sent(&mut socket).await;
   pinged(&mut socket, 2).await;
 }
 
