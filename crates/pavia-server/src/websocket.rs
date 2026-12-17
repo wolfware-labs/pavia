@@ -143,7 +143,9 @@ impl Config {
   }
 
   /// Publishes `manifest` as JSON at `{path}/.well-known/pavia/contract` (§12.6).
-  /// The endpoint renders it once and uses its fingerprint as the ETag.
+  /// The endpoint renders it once. The ETag is the contract fingerprint, which leaves out docs
+  /// and the contract name, so a change to those alone keeps the tag and a client that
+  /// revalidates keeps its cached docs.
   ///
   /// Publication is off by default. Enabling it makes every `docs` string public. Requests
   /// to this path bypass the authenticator, Origin checks and handshake rate limits.
