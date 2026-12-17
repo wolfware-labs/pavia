@@ -34,11 +34,10 @@ use tokio::task::{self, AbortHandle, JoinError, JoinSet};
 use tokio::time::{Instant, sleep_until};
 
 use crate::auth::{AuthFailure, Authenticator, Authorizer, Principal};
-use crate::delivery::Delivery;
 use crate::manifest::manifest_shape;
 use crate::methods::{
-  Accepts, ClientMethods, Delivered, Finished, Handler, HandlerContext, HandlerError, Kind, MethodEntry, MethodName,
-  MethodRegistry, Pull, Running, Undeclared, Yielded, Yields, encode,
+  Accepts, ClientMethods, Delivered, EndpointContext, Finished, Handler, HandlerContext, HandlerError, Kind, MethodEntry,
+  MethodName, MethodRegistry, Pull, Running, Undeclared, Yielded, Yields, encode,
 };
 use crate::session_id;
 use crate::sessions::{self, Handle, Inbox, Queued, Registration, Registry, Welcomed};
@@ -218,11 +217,7 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
     running: JoinSet::new(),
     streams: HashMap::new(),
     tasks: HashMap::new(),
-    delivery: Arc::new(Delivery::new(
-      registry.clone(),
-      Arc::clone(methods.client_declarations()),
-      transport.session().codecs(),
-    )),
+    endpoint: EndpointContext::new(registry.clone(), methods, transport.config()),
     id: None,
     lane: Lane::default(),
     outgoing: Outgoing::default(),
@@ -399,7 +394,7 @@ struct Calls<'a, Z> {
   /// The task to abort for each active stream.
   tasks: HashMap<u64, AbortHandle>,
   /// The endpoint's delivery state shared with every handler.
-  delivery: Arc<Delivery>,
+  endpoint: EndpointContext,
   /// The session identity shared with every handler context after establishment.
   id: Option<Arc<SessionId>>,
   /// The lane that runs incoming notification handlers in order.
@@ -683,7 +678,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
       running,
       streams,
       tasks,
-      delivery: _,
+      endpoint: _,
       id: _,
       lane,
       outgoing,
@@ -730,7 +725,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     HandlerContext::new(
       self.handle.clone(),
       self.codec,
-      Arc::clone(&self.delivery),
+      self.endpoint.clone(),
       self.id.clone(),
       Arc::clone(&self.principal),
     )

@@ -568,6 +568,7 @@ impl Registry {
 
   /// Adds a live session to a group. Returns true if it is now a member, including a repeated join.
   /// Returns false if the session is unknown or has ended.
+  /// Session IDs are public and grant no authority. Authorize the caller before using a client-supplied ID.
   ///
   /// # Errors
   ///
@@ -592,6 +593,7 @@ impl Registry {
   }
 
   /// Removes the session from a group. Returns true if it was a member.
+  /// Session IDs are public and grant no authority. Authorize the caller before using a client-supplied ID.
   pub fn remove_from_group(&self, id: &SessionId, group: &str) -> bool {
     let mut inner = self.lock();
     let Some(name) = inner.sessions.get_mut(id).and_then(|entry| entry.groups.take(group)) else {
@@ -678,6 +680,7 @@ impl Registry {
 
   /// Calls the client method `method` of the established session `id`, as
   /// [`Handle::call`] does.
+  /// Session IDs are public and grant no authority. Authorize the caller before using a client-supplied ID.
   ///
   /// # Errors
   ///

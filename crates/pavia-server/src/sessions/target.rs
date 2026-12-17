@@ -54,6 +54,7 @@ impl Target {
   }
 
   /// Selects one session. An unknown or ended session receives nothing.
+  /// Session IDs are public and grant no authority. Authorize the caller before using a client-supplied ID.
   #[must_use]
   pub fn session(id: SessionId) -> Self {
     Self {
@@ -63,6 +64,7 @@ impl Target {
   }
 
   /// Selects each distinct live session in `ids`.
+  /// Session IDs are public and grant no authority. Authorize the caller before using a client-supplied ID.
   #[must_use]
   pub fn sessions(ids: impl IntoIterator<Item = SessionId>) -> Self {
     Self {

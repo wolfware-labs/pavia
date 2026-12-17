@@ -37,8 +37,8 @@ use super::{
 };
 use crate::auth::{AllowAll, AuthFailure, Authenticator, Authorizer, Permissive, Principal, RequestContext};
 use crate::methods::{
-  Delivered, Finished, Handler, HandlerContext, HandlerError, ItemError, MethodEntry, MethodName, MethodRegistry, Pull,
-  StatusError, Yielded,
+  Delivered, EndpointContext, Finished, Handler, HandlerContext, HandlerError, ItemError, MethodEntry, MethodName,
+  MethodRegistry, Pull, StatusError, Yielded,
 };
 use crate::sessions::{CallError, CallOptions, Calling, Claim, GroupName, Handle, QUEUE, Queued, Registry, Target, Welcomed};
 use crate::test_support::{
@@ -3052,11 +3052,11 @@ fn bare_calls_with<Z: Authorizer>(methods: &MethodRegistry<Handler>, authorizer:
     running: JoinSet::new(),
     streams: HashMap::new(),
     tasks: HashMap::new(),
-    delivery: Arc::new(crate::delivery::Delivery::new(
+    endpoint: EndpointContext::new(
       Registry::new(),
-      Arc::clone(methods.client_declarations()),
-      &[Codec::Cbor],
-    )),
+      methods,
+      &Config::new("/rt", &SessionConfig::default().validate().unwrap()),
+    ),
     id: None,
     lane: Lane::default(),
     outgoing: Outgoing::default(),

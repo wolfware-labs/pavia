@@ -7,6 +7,7 @@ use std::time::Duration;
 use ciborium::Value as Cbor;
 use futures_util::{SinkExt, StreamExt};
 use hyper::header::{HeaderValue, SEC_WEBSOCKET_PROTOCOL};
+use pavia_proto::data::Codec;
 use pavia_proto::session_id::SessionId;
 use pavia_server::sessions::Registry;
 use pavia_server::websocket::{Endpoint, SUBPROTOCOL, Transport};
@@ -62,6 +63,20 @@ where
   H: Fn(Transport) -> F + Clone + Send + Sync + 'static,
   F: Future<Output = ()> + Send + 'static,
 {
+  welcomed_with_codec(endpoint, registry, max_calls, bearer, Codec::Cbor).await
+}
+
+pub async fn welcomed_with_codec<H, F>(
+  endpoint: &Endpoint<H>,
+  registry: &Registry,
+  max_calls: u64,
+  bearer: Option<&str>,
+  codec: Codec,
+) -> (Socket, SessionId)
+where
+  H: Fn(Transport) -> F + Clone + Send + Sync + 'static,
+  F: Future<Output = ()> + Send + 'static,
+{
   let endpoint = endpoint.clone();
   let (client, server) = tokio::io::duplex(1 << 16);
   tokio::spawn(async move { endpoint.serve_connection(server, None).await.unwrap() });
@@ -72,7 +87,7 @@ where
   let (mut socket, _) = client_async(request, client).await.unwrap();
   let mut fields = vec![
     (14.into(), Cbor::Array(vec![1.into()])),
-    (16.into(), Cbor::Array(vec!["cbor".into()])),
+    (16.into(), Cbor::Array(vec![codec.name().into()])),
     (
       18.into(),
       Cbor::Array(vec!["calls".into(), "streams".into(), "server-calls".into()]),
