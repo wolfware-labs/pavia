@@ -340,7 +340,7 @@ impl<H> MethodEntry<H> {
   }
 }
 
-type Running = Pin<Box<dyn Future<Output = Result<Finished, HandlerError>> + Send>>;
+pub(crate) type Running = Pin<Box<dyn Future<Output = Result<Finished, HandlerError>> + Send>>;
 
 type Run = dyn Fn(HandlerContext, Vec<Value>) -> Running + Send + Sync;
 

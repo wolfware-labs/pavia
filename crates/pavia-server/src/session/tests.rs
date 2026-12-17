@@ -32,7 +32,9 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::{Data, OpCode};
 use tokio_tungstenite::tungstenite::{Message, Utf8Bytes};
 use tokio_tungstenite::{WebSocketStream, client_async};
 
-use super::{Calls, Disclosure, Failed, Lane, Outgoing, Refusal, RunningCall, Slot, Stop, authenticated, run, validate_call};
+use super::{
+  CallRefusal, Calls, Disclosure, Failed, Lane, Outgoing, Refusal, RunningCall, Slot, Stop, authenticated, run, validate_call,
+};
 use crate::auth::{AllowAll, AuthFailure, Authenticator, Authorizer, Permissive, Principal, RequestContext};
 use crate::methods::{
   Delivered, Finished, Handler, HandlerContext, HandlerError, ItemError, MethodEntry, MethodName, MethodRegistry, Pull,
@@ -3005,7 +3007,7 @@ async fn keeps_listening_until_the_items_of_a_dropped_sink_are_drained() {
   assert!(!calls.yielding());
 }
 
-async fn cancelled_after_it_finished(outcome: Result<Finished, Failed>) -> Command {
+async fn cancelled_after_it_finished(outcome: Result<Finished, Failed<CallRefusal>>) -> Command {
   let methods = MethodRegistry::new();
   let mut calls = bare_calls(&methods);
   let task = calls.running.spawn(async move { outcome });
@@ -3021,7 +3023,7 @@ async fn cancelled_after_it_finished(outcome: Result<Finished, Failed>) -> Comma
   eventually(|| task.is_finished(), "the handler to finish").await;
   calls.stop(2, Stop::Cancelled);
   let joined = calls.running.join_next_with_id().await.unwrap();
-  let Input::Command(command) = calls.answered(joined, &mut unestablished()) else {
+  let Some(Input::Command(command)) = calls.answered(joined, &mut unestablished()) else {
     panic!("expected a command");
   };
   assert!(calls.streams.is_empty() && calls.tasks.is_empty());
@@ -3056,7 +3058,7 @@ enum Interrupt {
   Undecodable,
 }
 
-async fn stopped_after_it_finished(outcome: Result<Finished, Failed>, stops: &[Interrupt]) -> Command {
+async fn stopped_after_it_finished(outcome: Result<Finished, Failed<CallRefusal>>, stops: &[Interrupt]) -> Command {
   let methods = MethodRegistry::new();
   let mut calls = bare_calls(&methods);
   let task = calls.running.spawn(async move { outcome });
@@ -3082,7 +3084,7 @@ async fn stopped_after_it_finished(outcome: Result<Finished, Failed>, stops: &[I
     }
   }
   let joined = calls.running.join_next_with_id().await.unwrap();
-  let Input::Command(command) = calls.answered(joined, &mut unestablished()) else {
+  let Some(Input::Command(command)) = calls.answered(joined, &mut unestablished()) else {
     panic!("expected a command");
   };
   command
@@ -3144,7 +3146,7 @@ struct Settled {
 
 async fn settled<F>(body: F, flagged: bool, acts: &[Act]) -> Settled
 where
-  F: Future<Output = Result<Finished, Failed>> + Send + 'static,
+  F: Future<Output = Result<Finished, Failed<CallRefusal>>> + Send + 'static,
 {
   let methods = MethodRegistry::new();
   let mut calls = bare_calls(&methods);
@@ -3178,7 +3180,7 @@ where
     }
   }
   let joined = calls.running.join_next_with_id().await.unwrap();
-  let Input::Command(command) = calls.answered(joined, &mut unestablished()) else {
+  let Some(Input::Command(command)) = calls.answered(joined, &mut unestablished()) else {
     panic!("expected a command");
   };
   Settled {
@@ -3187,11 +3189,11 @@ where
   }
 }
 
-async fn panics() -> Result<Finished, Failed> {
+async fn panics() -> Result<Finished, Failed<CallRefusal>> {
   panic!("the handler panicked on the decode error")
 }
 
-async fn hangs() -> Result<Finished, Failed> {
+async fn hangs() -> Result<Finished, Failed<CallRefusal>> {
   std::future::pending().await
 }
 
@@ -3328,7 +3330,7 @@ async fn drains_a_bidi_call_at_its_end_before_answering() {
   running_feed(&mut calls, 2, async { Ok(Finished::End) });
   let joined = calls.running.join_next_with_id().await.unwrap();
   let answer = calls.answered(joined, &mut session);
-  assert!(matches!(answer, Input::Command(Command::End { stream: 2 })));
+  assert!(matches!(answer, Some(Input::Command(Command::End { stream: 2 }))));
   let credit = vec![2, 0x16, 0, 5, 4, 0xa1, 0x18, 0x19, 2];
   let mut sent = Vec::new();
   while let Some(output) = session.poll_output() {
@@ -5799,7 +5801,7 @@ fn parked_on(calls: &mut Calls<'_, AllowAll>, stream: u64) -> oneshot::Receiver<
 fn running_feed(
   calls: &mut Calls<'_, AllowAll>,
   stream: u64,
-  handler: impl Future<Output = Result<Finished, Failed>> + Send + 'static,
+  handler: impl Future<Output = Result<Finished, Failed<CallRefusal>>> + Send + 'static,
 ) {
   let task = calls.running.spawn(handler);
   let running = RunningCall {

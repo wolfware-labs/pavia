@@ -22,9 +22,10 @@ use bytes::Bytes;
 use futures_util::FutureExt;
 use pavia_proto::caps::Capability;
 use pavia_proto::data::{self, Codec, DataLimits, Value};
+use pavia_proto::error::ErrorStatus;
 use pavia_proto::frame::{Auth, Call, MetaValue};
 use pavia_proto::registry::{CloseCode, StatusCode};
-use pavia_proto::session::{Command, Config as SessionConfig, Ending, Input, ItemRefused, Output, Session, Taken};
+use pavia_proto::session::{Admission, Command, Config as SessionConfig, Ending, Input, ItemRefused, Output, Session, Taken};
 use pavia_proto::session_id::SessionId;
 use pavia_proto::stream::Shape;
 use pavia_proto::user_id::{MAX_USER_ID_BYTES, UserId};
@@ -37,7 +38,7 @@ use crate::delivery::Delivery;
 use crate::manifest::manifest_shape;
 use crate::methods::{
   Accepts, ClientMethods, Delivered, Finished, Handler, HandlerContext, HandlerError, Kind, MethodEntry, MethodName,
-  MethodRegistry, Pull, Undeclared, Yielded, Yields, encode,
+  MethodRegistry, Pull, Running, Undeclared, Yielded, Yields, encode,
 };
 use crate::session_id;
 use crate::sessions::{self, Handle, Inbox, Queued, Registration, Registry, Welcomed};
@@ -284,7 +285,7 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
         None
       }
       Some(joined) = calls.running.join_next_with_id(), if !calls.running.is_empty() => {
-        Some(calls.answered(joined, &mut session))
+        calls.answered(joined, &mut session)
       }
       Some(joined) = calls.lane.join() => {
         calls.lane.finished(calls.id.as_deref().map(SessionId::as_str), joined);
@@ -389,7 +390,7 @@ struct Calls<'a, Z> {
   /// The limits for decoding data sections.
   limits: DataLimits,
   /// The tasks running incoming calls.
-  running: JoinSet<Result<Finished, Failed>>,
+  running: JoinSet<Result<Finished, Failed<CallRefusal>>>,
   /// The call state for each running task.
   streams: HashMap<task::Id, RunningCall>,
   /// The task to abort for each active stream.
@@ -433,8 +434,8 @@ struct RunningCall {
   undecodable: Option<Arc<AtomicBool>>,
 }
 
-enum Failed {
-  Refused(Refusal),
+enum Failed<R> {
+  Refused(R),
   Handler(HandlerError),
 }
 
@@ -510,13 +511,16 @@ fn internal_error(stream: u64, msg: String) -> Command {
 
 #[derive(Debug, PartialEq, Eq)]
 struct Refusal {
-  code: StatusCode,
+  status: ErrorStatus,
   msg: String,
 }
 
 impl Refusal {
   fn new(code: StatusCode, msg: impl Into<String>) -> Self {
-    Self { code, msg: msg.into() }
+    Self {
+      status: ErrorStatus::try_from(code).expect("a refusal cannot be OK"),
+      msg: msg.into(),
+    }
   }
 
   fn denied(principal: &Principal) -> Self {
@@ -527,17 +531,27 @@ impl Refusal {
     };
     Self::new(code, "not allowed to call this method")
   }
+}
 
-  fn answering(self, stream: u64) -> Command {
-    Command::Error {
-      stream,
-      code: self.code,
-      msg: self.msg,
-      nx: true,
-      meta: None,
-      detail: Bytes::new(),
-    }
-  }
+struct CallRefusal {
+  admission: Admission,
+  reason: Refused,
+}
+
+enum Refused {
+  Denied(Refusal),
+}
+
+fn dispatched(
+  admission: Admission,
+  handler: &Handler,
+  context: HandlerContext,
+  yields: Yields,
+  accepts: Accepts,
+  arguments: Vec<Value>,
+) -> Running {
+  admission.dispatch();
+  handler.run(context, yields, accepts, arguments)
 }
 
 const IDEMPOTENCY_KEY: &str = "pavia-idempotency-key";
@@ -737,13 +751,13 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     self.pull_inbox.sender_strong_count() > 1 || !self.pull_inbox.is_empty()
   }
 
-  fn dispatch(&mut self, stream: u64, call: &Call, session: &Session) -> Option<Command> {
+  fn dispatch(&mut self, stream: u64, call: &Call, admission: Admission, session: &mut Session) {
     let idempotency = session
       .negotiated()
       .is_some_and(|negotiated| negotiated.caps.contains(Capability::Idempotency));
     let (name, entry, arguments) = match validate_call(call, self.methods, self.codec, &self.limits, idempotency) {
       Ok(approved) => approved,
-      Err(refusal) => return Some(refusal.answering(stream)),
+      Err(refusal) => return session.refuse(admission, refusal.status, refusal.msg, Instant::now().into_std()),
     };
     let (method, handler) = (name.clone(), entry.handler.clone());
     let authorizer = Arc::clone(&self.authorizer);
@@ -752,12 +766,14 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     let (accepts, undecodable) = self.accepts(stream, &entry.handler);
     let task = self.running.spawn(async move {
       if authorizer.authorize(context.principal(), &method).await {
-        handler
-          .run(context, yields, accepts, arguments)
+        dispatched(admission, &handler, context, yields, accepts, arguments)
           .await
           .map_err(Failed::Handler)
       } else {
-        Err(Failed::Refused(Refusal::denied(context.principal())))
+        Err(Failed::Refused(CallRefusal {
+          admission,
+          reason: Refused::Denied(Refusal::denied(context.principal())),
+        }))
       }
     });
     let running = RunningCall {
@@ -769,7 +785,6 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     };
     self.streams.insert(task.id(), running);
     self.tasks.insert(stream, task);
-    None
   }
 
   fn stop(&mut self, stream: u64, stop: Stop) {
@@ -876,7 +891,11 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     }
   }
 
-  fn answered(&mut self, joined: Result<(task::Id, Result<Finished, Failed>), JoinError>, session: &mut Session) -> Input {
+  fn answered(
+    &mut self,
+    joined: Result<(task::Id, Result<Finished, Failed<CallRefusal>>), JoinError>,
+    session: &mut Session,
+  ) -> Option<Input> {
     let (id, answer) = match joined {
       Ok((id, answer)) => (id, Ok(answer)),
       Err(error) => (error.id(), Err(error)),
@@ -892,7 +911,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     self.parked.remove(&stream);
     self.slots.remove(&stream);
     if stop.is_none() && undecodable.is_some_and(|flag| flag.load(Ordering::Acquire)) {
-      return Input::Command(undecodable_answer(stream));
+      return Some(Input::Command(undecodable_answer(stream)));
     }
     let id = self.id.as_deref().map(SessionId::as_str);
     let command = match answer {
@@ -904,7 +923,16 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
         Self::drain(session, stream);
         Command::End { stream }
       }
-      Ok(Err(Failed::Refused(refusal))) => refusal.answering(stream),
+      Ok(Err(Failed::Refused(CallRefusal {
+        admission,
+        reason: Refused::Denied(refusal),
+      }))) => {
+        if let Some(stop) = stop {
+          return Some(Input::Command(stop.answer(stream)));
+        }
+        session.refuse(admission, refusal.status, refusal.msg, Instant::now().into_std());
+        return None;
+      }
       Ok(Err(Failed::Handler(HandlerError::Status(status)))) => {
         let (code, msg, mut detail, meta) = status.into_parts();
         if detail.is_some() && !declares_error {
@@ -936,7 +964,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
         Err(_) => Stop::Cancelled.answer(stream),
       },
     };
-    Input::Command(stop.map_or(command, |stop| stop.answer(stream)))
+    Some(Input::Command(stop.map_or(command, |stop| stop.answer(stream))))
   }
 }
 
@@ -1129,15 +1157,7 @@ async fn carry_out<Z: Authorizer + 'static>(
           .lane
           .receive(&notify, calls.methods, context, &calls.limits, &calls.authorizer);
       }
-      Output::Call {
-        stream,
-        call,
-        admission: _,
-      } => {
-        if let Some(refusal) = calls.dispatch(stream, &call, session) {
-          session.handle_input(Input::Command(refusal), Instant::now().into_std());
-        }
-      }
+      Output::Call { stream, call, admission } => calls.dispatch(stream, &call, admission, session),
       Output::Cancelled { stream } => calls.stop(stream, Stop::Cancelled),
       Output::DeadlineExceeded { stream } => calls.stop(stream, Stop::DeadlineExceeded),
       Output::Readable { stream } => calls.readable(session, stream),

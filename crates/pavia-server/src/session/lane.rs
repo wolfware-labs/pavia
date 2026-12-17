@@ -26,12 +26,12 @@ use super::{Failed, Refusal, arguments};
 use crate::auth::Authorizer;
 use crate::methods::{Accepts, Handler, HandlerContext, HandlerError, Kind, MethodName, MethodRegistry, Yields};
 
-type Notifying = Pin<Box<dyn Future<Output = Result<(), Failed>> + Send>>;
+type Notifying = Pin<Box<dyn Future<Output = Result<(), Failed<Refusal>>> + Send>>;
 
 #[derive(Default)]
 pub(super) struct Lane {
   waiting: VecDeque<(MethodName, Notifying)>,
-  running: JoinSet<Result<(), Failed>>,
+  running: JoinSet<Result<(), Failed<Refusal>>>,
   current: Option<MethodName>,
   failures: FailureLog,
 }
@@ -95,11 +95,11 @@ impl Lane {
     self.start_next();
   }
 
-  pub(super) async fn join(&mut self) -> Option<Result<Result<(), Failed>, JoinError>> {
+  pub(super) async fn join(&mut self) -> Option<Result<Result<(), Failed<Refusal>>, JoinError>> {
     self.running.join_next().await
   }
 
-  pub(super) fn finished(&mut self, session: Option<&str>, joined: Result<Result<(), Failed>, JoinError>) {
+  pub(super) fn finished(&mut self, session: Option<&str>, joined: Result<Result<(), Failed<Refusal>>, JoinError>) {
     let name = self.current.take().expect("a joined notification was started");
     let method = name.as_str();
     match joined {
