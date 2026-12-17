@@ -1,6 +1,8 @@
 #[allow(dead_code, reason = "this binary uses only the script runner's wire codec")]
 mod runner;
 mod support;
+#[path = "support/test_user.rs"]
+mod test_user;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,10 +12,11 @@ use pavia_proto::data::{Codec, Value};
 use pavia_proto::registry::StatusCode;
 use pavia_proto::session::Config as SessionConfig;
 use pavia_proto::session_id::SessionId;
-use pavia_server::auth::{AllowAll, Permissive};
+use pavia_server::auth::AllowAll;
 use pavia_server::methods::{EndpointContext, Handler, MethodEntry, MethodName, MethodRegistry};
-use pavia_server::sessions::{CallOptions, GroupName, Registry, Target};
+use pavia_server::sessions::{CallOptions, GroupName, Registry, Target, UserId};
 use pavia_server::websocket::{Config, Endpoint, Transport};
+use test_user::TestUser;
 use tokio::time::timeout;
 
 use support::{EXPECT_WITHIN, Socket, receive, send, until, welcomed, welcomed_with_codec};
@@ -40,12 +43,12 @@ async fn peers(first: Codec) -> (Registry, EndpointContext, [(Socket, SessionId)
       let sessions = sessions.clone();
       let methods = Arc::clone(&methods);
       async move {
-        pavia_server::session::run(transport, &sessions, &methods, &Permissive, &Arc::new(AllowAll)).await;
+        pavia_server::session::run(transport, &sessions, &methods, &TestUser::Bearer, &Arc::new(AllowAll)).await;
       }
     },
   );
   let context = EndpointContext::new(registry.clone(), &declarations, endpoint.config());
-  let a = welcomed_with_codec(&endpoint, &registry, 1, None, first).await;
+  let a = welcomed_with_codec(&endpoint, &registry, 1, Some("ana"), first).await;
   let b = welcomed(&endpoint, &registry, 1, None).await;
   (registry, context, [a, b])
 }
@@ -64,12 +67,9 @@ async fn expect_frame(socket: &mut Socket, stream: u64, kind: u8, method: &str, 
   assert!(header.contains(&(2.into(), method.into())));
 }
 
-async fn notify(context: &EndpointContext, group: GroupName) {
+async fn notify(context: &EndpointContext, target: Target) {
   let method = MethodName::parse("ui/value").unwrap();
-  context
-    .notify(&Target::group(group), &method, vec![Value::Unsigned(7)])
-    .await
-    .unwrap();
+  context.notify(&target, &method, vec![Value::Unsigned(7)]).await.unwrap();
 }
 
 async fn notify_both(first: Codec, first_data: &[u8]) {
@@ -78,12 +78,55 @@ async fn notify_both(first: Codec, first_data: &[u8]) {
   for (_, id) in &clients {
     assert_eq!(context.add_to_group(id, &group), Ok(true));
   }
+  check_target(
+    &context,
+    &mut clients,
+    Target::group(group),
+    [Some(first_data), Some(&[0x81, 7])],
+  )
+  .await;
+}
+
+async fn check_target(
+  context: &EndpointContext,
+  clients: &mut [(Socket, SessionId); 2],
+  target: Target,
+  expected: [Option<&[u8]>; 2],
+) {
   let sender = context.clone();
-  let task = tokio::spawn(async move { notify(&sender, group).await });
+  let task = tokio::spawn(async move { notify(&sender, target).await });
   timeout(EXPECT_WITHIN, task).await.unwrap().unwrap();
-  for ((socket, _), data) in clients.iter_mut().zip([first_data, &[0x81, 7]]) {
-    expect_frame(socket, 0, 0x20, "ui/value", data).await;
+  for ((socket, _), data) in clients.iter_mut().zip(expected) {
+    if let Some(data) = data {
+      expect_frame(socket, 0, 0x20, "ui/value", data).await;
+    }
     quiet(socket).await;
+  }
+}
+
+#[tokio::test]
+async fn a_spawned_task_notifies_exactly_the_sessions_selected_by_each_target() {
+  let (_, context, mut clients) = peers(Codec::Json).await;
+  let a = clients[0].1.clone();
+  let b = clients[1].1.clone();
+  let x = GroupName::parse("x").unwrap();
+  let y = GroupName::parse("y").unwrap();
+  assert_eq!(context.add_to_group(&a, &x), Ok(true));
+  assert_eq!(context.add_to_group(&a, &y), Ok(true));
+  assert_eq!(context.add_to_group(&b, &y), Ok(true));
+  let ana = UserId::parse("ana").unwrap();
+  let json = Some(b"[7]".as_slice());
+  let cbor = Some([0x81, 7].as_slice());
+  for (target, expected) in [
+    (Target::all(), [json, cbor]),
+    (Target::session(a.clone()), [json, None]),
+    (Target::sessions([b.clone(), b]), [None, cbor]),
+    (Target::groups([x, y]), [json, cbor]),
+    (Target::user(ana.clone()), [json, None]),
+    (Target::users([ana, UserId::parse("missing").unwrap()]), [json, None]),
+    (Target::all().except([a]), [None, cbor]),
+  ] {
+    check_target(&context, &mut clients, target, expected).await;
   }
 }
 
@@ -114,7 +157,7 @@ async fn a_spawned_task_adds_a_session_to_a_group_and_its_notify_reaches_it() {
     assert_eq!(context.add_to_group(&id, &group), Ok(true));
     assert_eq!(context.add_to_group(&other, &group), Ok(true));
     assert!(context.remove_from_group(&other, "g"));
-    notify(&context, group).await;
+    notify(&context, Target::group(group)).await;
   });
   timeout(EXPECT_WITHIN, task).await.unwrap().unwrap();
   expect_frame(&mut member, 0, 0x20, "ui/value", &[0x81, 7]).await;
