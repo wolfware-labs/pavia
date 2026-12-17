@@ -7,13 +7,15 @@ usage: scripts/check-deps.sh
 
 Checks the crate dependency rules of docs/design/sans-io.md and .github/copilot-instructions.md:
 for each forbid line, the normal dependency tree of the crate (cargo tree -e normal) must not
-hold any of the crates listed after it.
+hold any of the crates listed after it. The pavia-macros forbid line must list every other
+workspace crate whose name starts with pavia-.
 
 Run it from the repository root. CHECK_DEPS_MANIFEST, when set, names the Cargo.toml of the
-workspace to check (passed to cargo tree as --manifest-path); scripts/test-check-deps.sh uses it.
+workspace to check (passed to cargo tree and cargo metadata as --manifest-path).
+scripts/test-check-deps.sh uses it.
 
 Exit status: 0 when every rule holds; 1 when a rule is broken, a crate on a forbid line is not
-in the workspace, or cargo tree fails.
+in the workspace, or Cargo fails.
 EOF
 }
 
@@ -33,9 +35,13 @@ errors=$(mktemp)
 trap 'rm -f "$errors"' EXIT
 
 fail=0
+macro_bans=()
 forbid() {
   local crate="$1"; shift
   local tree deps
+  if [ "$crate" = pavia-macros ]; then
+    macro_bans=("$@")
+  fi
   if ! tree=$(cargo tree "${manifest[@]}" -p "$crate" -e normal --prefix none 2>"$errors"); then
     if grep -q "did not match any packages" "$errors"; then
       echo "check-deps: no package $crate" >&2
@@ -63,7 +69,17 @@ forbid pavia-codegen         pavia-proto pavia-server tokio
 forbid pavia-server          axum
 forbid pavia-client          pavia-server axum
 forbid pavia-cli             pavia-server pavia-axum axum
-forbid pavia-contract-derive pavia-axum pavia-cli pavia-client pavia-codec pavia-codegen pavia-contract pavia-proto pavia-server pavia-vectors pavia-webtransport
+forbid pavia-macros          pavia-axum pavia-cli pavia-client pavia-codec pavia-codegen pavia-contract pavia-proto pavia-server pavia-vectors pavia-webtransport
+
+missing=$(cargo metadata "${manifest[@]}" --no-deps --format-version 1 | jq -r --args '
+  ([.packages[].name | select(startswith("pavia-"))] - ["pavia-macros"] - $ARGS.positional)[]
+' "${macro_bans[@]}")
+if [ -n "$missing" ]; then
+  while IFS= read -r name; do
+    echo "check-deps: pavia-macros forbid line misses $name" >&2
+  done <<<"$missing"
+  fail=1
+fi
 
 if [ "$fail" -ne 0 ]; then exit 1; fi
 echo "check-deps: ok"

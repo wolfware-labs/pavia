@@ -1,4 +1,4 @@
-//! Derive macros for Pavia contract types.
+//! Procedural macros for Pavia.
 //!
 //! `#[derive(Contract)]` implements `pavia_contract::Contract` for a struct or an enum (§12.1):
 //!
@@ -30,8 +30,7 @@
 //! See the crate README for its place in the workspace.
 #![forbid(unsafe_code)]
 
-mod attr;
-mod expand;
+mod contract;
 mod name;
 
 use proc_macro::TokenStream;
@@ -41,5 +40,5 @@ use syn::{DeriveInput, parse_macro_input};
 #[proc_macro_derive(Contract, attributes(pavia))]
 pub fn derive_contract(input: TokenStream) -> TokenStream {
   let input = parse_macro_input!(input as DeriveInput);
-  expand::contract(&input).unwrap_or_else(syn::Error::into_compile_error).into()
+  contract::expand(&input).unwrap_or_else(syn::Error::into_compile_error).into()
 }

@@ -4,7 +4,7 @@ use proc_macro_crate::{Error, FoundCrate};
 use quote::ToTokens;
 use syn::{DeriveInput, Path, parse_quote};
 
-use super::{contract, contract_path};
+use super::{contract_path, expand};
 
 #[test]
 fn reaches_the_contract_crate_only_through_the_given_path() {
@@ -36,7 +36,7 @@ fn reaches_the_contract_crate_only_through_the_given_path() {
     },
   ];
   for input in &inputs {
-    let output = contract(input).unwrap().to_string();
+    let output = expand(input).unwrap().to_string();
     assert!(output.contains("relay :: Contract"), "{output}");
     assert!(!output.contains("pavia_contract"), "{output}");
   }

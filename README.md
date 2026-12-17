@@ -126,7 +126,7 @@ crates/               Rust workspace members
   pavia-proto/          sans-IO core: framing, streams, session state
   pavia-contract/       type system, manifest, fingerprint
   pavia-codec/          typed codecs: contract values in the cbor and json data sections
-  pavia-contract-derive/ derive macros for contract types
+  pavia-macros/         procedural macros, including #[derive(Contract)]
   pavia-server/         tokio runtime: session tasks, registries, auth hooks
   pavia-axum/           axum adapter
   pavia-webtransport/   HTTP/3 subset and WebTransport session layer on quinn

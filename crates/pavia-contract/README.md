@@ -1,6 +1,6 @@
 # pavia-contract
 
-The contract type system of Pavia and its manifest. `#[derive(Contract)]` maps a Rust type to a contract type, a `TypeTable` collects the named types, and `manifest::Manifest` reads, validates and renders the manifest document and computes its fingerprint. The derive comes from [`pavia-contract-derive`](https://crates.io/crates/pavia-contract-derive) and is re-exported here. The typed `cbor` and `json` mappings live in [`pavia-codec`](https://crates.io/crates/pavia-codec).
+The contract type system of Pavia and its manifest. `#[derive(Contract)]` maps a Rust type to a contract type, a `TypeTable` collects the named types, and `manifest::Manifest` reads, validates and renders the manifest document and computes its fingerprint. The derive comes from [`pavia-macros`](https://crates.io/crates/pavia-macros) and is re-exported here. The typed `cbor` and `json` mappings live in [`pavia-codec`](https://crates.io/crates/pavia-codec).
 
 It depends on neither `pavia-proto` nor any IO crate. [`pavia-codegen`](https://crates.io/crates/pavia-codegen) reads manifests through it, and [`pavia-server`](https://crates.io/crates/pavia-server) re-exports it as `pavia_server::contract`.
 

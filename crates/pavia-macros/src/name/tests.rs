@@ -1,8 +1,7 @@
 use proc_macro2::Span;
 use syn::Ident;
 
-use super::{is_valid, of};
-use crate::attr::Rename;
+use super::{Rename, is_valid, of};
 
 #[test]
 fn checks_the_grammar() {

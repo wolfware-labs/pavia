@@ -7,17 +7,19 @@
 //! as `struct Nothing(())`, is an `OptionValue` too: a bound on the aliased type would loop on a recursive
 //! alias (`struct Chain(Option<Box<Chain>>)`), so `TypeTable::finish` reports an `Option` of it instead.
 
+mod attr;
+
 use proc_macro_crate::{Error, FoundCrate, crate_name};
 use proc_macro2::{Span, TokenStream};
 use quote::{ToTokens, quote, quote_spanned};
 use syn::spanned::Spanned;
 use syn::{Data, DataEnum, DeriveInput, Fields, FieldsNamed, FieldsUnnamed, GenericParam, Ident, Path, Type, parse_quote};
 
-use crate::attr::Attrs;
+use self::attr::Attrs;
 use crate::name;
 
 /// The impls for `input`, or the first thing that keeps it from being a contract type.
-pub fn contract(input: &DeriveInput) -> syn::Result<TokenStream> {
+pub(super) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
   let attrs = Attrs::parse(&input.attrs)?;
   attrs.refuse_optional("a type")?;
   let name = name::of(&input.ident, attrs.rename.as_ref())?;

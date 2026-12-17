@@ -1,8 +1,12 @@
-# pavia-contract-derive
+# pavia-macros
 
-`#[derive(Contract)]` for structs and enums, with the `rename`, `optional`, `open` and `crate` attributes. It is the derive macro behind [`pavia-contract`](https://crates.io/crates/pavia-contract), which re-exports it, so most code imports it from there or from [`pavia-server`](https://crates.io/crates/pavia-server).
+Pavia’s procedural macros live here. `#[derive(Contract)]` describes structs and enums in the contract manifest. It accepts the `rename`, `optional`, `open` and `crate` attributes.
 
 ## Install
+
+Starting with 0.2.0, `pavia-contract` uses `pavia-macros` in place of `pavia-contract-derive`, whose final release is 0.1.1.
+
+Use the re-export from [`pavia-contract`](https://crates.io/crates/pavia-contract) or [`pavia-server`](https://crates.io/crates/pavia-server). Existing imports of `pavia_contract::Contract` and `pavia_server::contract::Contract` still work. If you depend on the macro crate directly, use `pavia-macros` in `Cargo.toml` and `pavia_macros::Contract` in Rust.
 
 ```sh
 cargo add pavia-contract

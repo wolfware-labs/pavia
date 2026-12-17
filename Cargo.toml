@@ -3,8 +3,10 @@ resolver = "3"
 members = [
   "crates/*",
   "clients/rust",
-  "crates/pavia-contract-derive/tests/derive-only",
-  "crates/pavia-contract-derive/tests/dev-contract",
+  "crates/pavia-macros/tests/derive-only",
+  "crates/pavia-macros/tests/dev-contract",
+  "crates/pavia-macros/tests/renamed-contract",
+  "crates/pavia-macros/tests/server-only",
 ]
 
 [workspace.package]
@@ -21,7 +23,7 @@ pavia-cli = { path = "crates/pavia-cli", version = "=0.0.0" }
 pavia-proto = { path = "crates/pavia-proto", version = "=0.0.0" }
 pavia-contract = { path = "crates/pavia-contract", version = "=0.0.0" }
 pavia-codec = { path = "crates/pavia-codec", version = "=0.0.0" }
-pavia-contract-derive = { path = "crates/pavia-contract-derive", version = "=0.0.0" }
+pavia-macros = { path = "crates/pavia-macros", version = "=0.0.0" }
 pavia-server = { path = "crates/pavia-server", version = "=0.0.0" }
 pavia-axum = { path = "crates/pavia-axum", version = "=0.0.0" }
 pavia-webtransport = { path = "crates/pavia-webtransport", version = "=0.0.0" }

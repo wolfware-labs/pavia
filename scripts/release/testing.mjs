@@ -57,6 +57,7 @@ export function sandbox() {
         HOME: dir,
         GIT_CONFIG_GLOBAL: gitconfig,
         GIT_CONFIG_NOSYSTEM: "1",
+        PAVIA_CRATES_API: "http://127.0.0.1:9",
         PAVIA_CRATES_INDEX: "http://127.0.0.1:9",
         PAVIA_NPM_REGISTRY: "http://127.0.0.1:9",
         RUSTUP_HOME: process.env.RUSTUP_HOME ?? join(homedir(), ".rustup"),
@@ -111,7 +112,7 @@ export function sandbox() {
     return repo.commit("chore: start");
   }
 
-  async function registry(errors = {}) {
+  async function registry(errors = {}, owners = ["santoro-mariano"]) {
     const published = new Set();
     const releases = new Set();
     const server = createServer((request, response) => {
@@ -127,6 +128,9 @@ export function sandbox() {
       }
       if (published.size === 0) {
         return send(404);
+      }
+      if (request.url === "/crates/pavia-proto/owners") {
+        return send(200, JSON.stringify({ users: owners.map((login) => ({ login })) }));
       }
       if (request.url === "/pa/vi/pavia-proto") {
         return send(
@@ -147,6 +151,7 @@ export function sandbox() {
     return {
       url,
       env: {
+        PAVIA_CRATES_API: url,
         PAVIA_CRATES_INDEX: url,
         PAVIA_NPM_REGISTRY: url,
         GITHUB_API_URL: url,

@@ -43,6 +43,6 @@ pub mod schema;
 mod table;
 
 pub use mapping::{Contract, MapKey, OptionField, OptionValue};
-pub use pavia_contract_derive::Contract;
+pub use pavia_macros::Contract;
 pub use scalar::{Bytes, Timestamp, Uuid};
 pub use table::{TypeError, TypeTable};

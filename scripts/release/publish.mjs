@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { setTimeout as sleepFor } from "node:timers/promises";
 
 import { VERSION, commandLine, usageError } from "./cli.mjs";
-import { crateVersionsMissing, npmMissing, registriesFrom } from "./missing.mjs";
+import { checkOwners, crateVersionsMissing, npmMissing, registriesFrom } from "./missing.mjs";
 
 export const MAX_WAIT_MS = 11 * 60_000;
 const REREAD_TIMEOUT_MS = 30_000;
@@ -135,8 +135,15 @@ export async function publishCrates({ names, version, api, fetch, run = runPubli
       await run("cargo", ["publish", "--no-verify", "--locked", "--allow-dirty", ...missing.flatMap((name) => ["-p", name])]);
       return;
     } catch (error) {
-      missing = await reread(error, () =>
-        crateVersionsMissing({ names: missing, version, api, fetch, timeoutMs: REREAD_TIMEOUT_MS, sleep }));
+      missing = await reread(error, async () => {
+        const options = { api, fetch, timeoutMs: REREAD_TIMEOUT_MS, sleep };
+        const pending = await crateVersionsMissing({ ...options, names: missing, version });
+        const published = missing.filter((name) => !pending.includes(name));
+        if (published.length) {
+          await checkOwners({ ...options, names: published, listed: new Set(published), waitFirst: true });
+        }
+        return pending;
+      });
       if (!missing.length) return;
       if (!(error.status > 0) || error.timedOut || error.signal) throw error;
       const retryAt = retryTime(error.stderr);
