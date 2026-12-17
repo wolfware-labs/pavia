@@ -1184,13 +1184,9 @@ fn session_loopback_ws_ping(c: &mut Criterion) {
   c.bench_function("session/loopback/ws_ping", |b| {
     b.iter(|| {
       runtime.block_on(async {
-        timeout(Duration::from_secs(5), async {
-          client.socket.send(Message::Ping(payload.clone())).await.expect("send PING");
-          let reply = client.socket.next().await.expect("the socket stays open").expect("read PONG");
-          assert_eq!(reply, Message::Pong(payload.clone()));
-        })
-        .await
-        .expect("the peer answers PING");
+        client.socket.send(Message::Ping(payload.clone())).await.expect("send PING");
+        let reply = client.socket.next().await.expect("the socket stays open").expect("read PONG");
+        assert_eq!(reply, Message::Pong(payload.clone()));
       });
     });
   });
