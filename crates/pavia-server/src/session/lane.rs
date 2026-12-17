@@ -137,7 +137,7 @@ impl Lane {
       Ok(Err(Failed::Handler(HandlerError::Closed))) => {}
       Err(error) => {
         if let Ok(payload) = error.try_into_panic()
-          && self.failures.admit(session, &name, Failure::Panic, "notification")
+          && self.failures.admit(session, &name, Failure::HandlerPanic, "notification")
         {
           tracing::error!(
             session,

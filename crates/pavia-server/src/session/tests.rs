@@ -3681,7 +3681,7 @@ async fn failure_log_gives_each_failure_kind_of_one_method_its_own_limit() {
   let mut notices = text
     .lines()
     .filter(|line| line.contains("no more of these failures are logged"));
-  for kind in ["Panic", "Unexpected", "Unencodable"] {
+  for kind in ["HandlerPanic", "Unexpected", "Unencodable"] {
     let line = notices.next().unwrap();
     assert!(line.contains(&format!("failure={kind}")), "{line}");
   }

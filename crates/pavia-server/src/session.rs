@@ -471,7 +471,7 @@ impl Disclosure {
 
   fn panicked(&mut self, session: Option<&str>, stream: u64, method: &MethodName, payload: &(dyn Any + Send)) -> Command {
     let message = panic_message(payload);
-    if self.failures.admit(session, method, Failure::Panic, "call") {
+    if self.failures.admit(session, method, Failure::HandlerPanic, "call") {
       tracing::error!(
         session,
         stream,
