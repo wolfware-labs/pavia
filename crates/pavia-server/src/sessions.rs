@@ -582,7 +582,7 @@ impl Registry {
     self.lock().sessions.is_empty()
   }
 
-  /// The handle of the established session `id`, if it is still running.
+  /// Returns the handle of the established session `id` until it ends.
   #[must_use]
   pub fn get(&self, id: &SessionId) -> Option<Handle> {
     self.lock().sessions.get(id).map(|entry| entry.handle.clone())
@@ -600,8 +600,8 @@ impl Registry {
   ///
   /// # Errors
   ///
-  /// NOT_FOUND with [`nx`](CallError::nx) when no session `id` is running (§8.8), and the errors
-  /// of [`Handle::call`].
+  /// NOT_FOUND with [`nx`](CallError::nx) unless session `id` is established and not yet ended
+  /// (§8.8), and the errors of [`Handle::call`].
   pub async fn call(
     &self,
     id: &SessionId,
