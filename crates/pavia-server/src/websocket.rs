@@ -370,9 +370,12 @@ pub enum Received {
   TooLarge,
 }
 
+/// What [`Transport::next_inbound`] took from the WebSocket.
 #[derive(Debug)]
 pub(crate) enum Inbound {
+  /// A data message or a refusal of an oversized message.
   Received(Received),
+  /// A WebSocket PING whose PONG the transport owes.
   Ping,
 }
 
@@ -443,12 +446,22 @@ impl Transport {
     }
   }
 
+  /// Flushes everything the WebSocket buffered, including the owed PONG. Only a successful
+  /// flush clears the flag that records the PONG.
   pub(crate) async fn flush_pong(&mut self) -> Result<(), TransportError> {
     self.socket.flush().await?;
     self.pong_owed = false;
     Ok(())
   }
 
+  /// Returns the next data message or WebSocket PING, skipping PONGs and raw frames.
+  /// A PING marks its PONG as owed and returns at once. On Close, the transport tries to
+  /// flush the reply without waiting and returns `None`, as it does at end of stream.
+  ///
+  /// # Cancel safety
+  ///
+  /// The transport awaits nothing after it takes a data message, PING or Close. Dropping
+  /// the future loses no message, and any owed PONG stays with the transport.
   pub(crate) async fn next_inbound(&mut self) -> Option<Result<Inbound, TransportError>> {
     loop {
       match self.socket.next().await? {
