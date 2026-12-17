@@ -24,6 +24,8 @@
 //! with 25 bidirectional handlers waiting for items (`session/loopback/end_open_calls`, §7.7).
 //! Group benchmarks measure adding and removing a membership, reading 64 members, and ending a
 //! session that belongs to 64 groups (§13.2).
+//! `targets/loopback/all_two_codecs` encodes one notification in both CBOR and JSON
+//! and delivers it to 16 CBOR clients.
 
 use std::future::Future;
 use std::future::{poll_fn, ready};
@@ -1557,6 +1559,7 @@ async fn target_round(clients: &mut [Client], expected: &[usize], refused: bool)
 fn targets_loopback(c: &mut Criterion) {
   for (name, count, expected) in [
     ("all", 16, (0..16).collect::<Vec<_>>()),
+    ("all_two_codecs", 16, (0..16).collect()),
     ("group", 32, (0..16).collect()),
     ("sessions", 16, (1..9).collect()),
     ("session", 2, vec![1]),
@@ -1600,7 +1603,7 @@ fn targets_loopback(c: &mut Criterion) {
       .register_server_method("bench/broadcast", MethodEntry::call(handler).returns::<bool>())
       .expect("a new name");
     let mut config = SessionConfig::default();
-    if refused {
+    if refused || name == "all_two_codecs" {
       config.codecs = vec![Codec::Cbor, Codec::Json];
     }
     let endpoint = endpoint_with("/rt", methods, registry.clone(), TestUser::Bearer, config, drop);
