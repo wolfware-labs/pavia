@@ -9,20 +9,34 @@ on:
 permissions: {}
 
 jobs:
+  filter:
+    runs-on: ubuntu-slim
+    timeout-minutes: 2
+    permissions: {}
+    outputs:
+      go: ${{ steps.decide.outputs.go }}
+    steps:
+      - name: Decide whether the event changes the roadmap
+        id: decide
+        env:
+          GO: >-
+            ${{ (github.event_name == 'milestone' ||
+            contains(fromJSON('["milestoned","demilestoned","deleted","transferred"]'), github.event.action) ||
+            ((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name == 'explore') ||
+            (github.event.action == 'edited' && github.event.changes.title != null &&
+            (github.event.issue.milestone != null || contains(github.event.issue.labels.*.name, 'explore'))) ||
+            (contains(fromJSON('["opened","closed","reopened"]'), github.event.action) &&
+            (github.event.issue.milestone != null || contains(github.event.issue.labels.*.name, 'explore')))) && 'true' || 'false' }}
+        run: echo "go=$GO" >> "$GITHUB_OUTPUT"
+
   dispatch:
-    if: >-
-      github.event_name == 'milestone' ||
-      contains(fromJSON('["milestoned","demilestoned","deleted","transferred"]'), github.event.action) ||
-      ((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name == 'explore') ||
-      (github.event.action == 'edited' && github.event.changes.title != null &&
-      (github.event.issue.milestone != null || contains(github.event.issue.labels.*.name, 'explore'))) ||
-      (contains(fromJSON('["opened","closed","reopened"]'), github.event.action) &&
-      (github.event.issue.milestone != null || contains(github.event.issue.labels.*.name, 'explore')))
+    needs: filter
+    if: needs.filter.outputs.go == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     environment: docs-dispatch
     concurrency:
-      group: roadmap-refresh
+      group: ${{ needs.filter.outputs.go == 'true' && 'roadmap-refresh' || github.run_id }}
       cancel-in-progress: true
     permissions: {}
     steps:
