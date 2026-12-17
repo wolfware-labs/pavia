@@ -2670,6 +2670,48 @@ async fn call_deadline_drops_the_handler_before_answering_at_expiry() {
   }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn call_deadline_waits_for_the_handler_to_finish_dropping() {
+  struct SlowDrop(Arc<AtomicBool>);
+
+  impl Drop for SlowDrop {
+    fn drop(&mut self) {
+      let (release, released) = std::sync::mpsc::channel();
+      let worker = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(400));
+        release.send(()).unwrap();
+      });
+      released.recv().unwrap();
+      worker.join().unwrap();
+      self.0.store(true, Ordering::SeqCst);
+    }
+  }
+
+  let dropped = Arc::new(AtomicBool::new(false));
+  let flag = Arc::clone(&dropped);
+  let mut methods = MethodRegistry::new();
+  methods
+    .register_server_method(
+      "chat/slow",
+      MethodEntry::call(Handler::new(0, move |_| {
+        let guard = SlowDrop(Arc::clone(&flag));
+        async move {
+          let _guard = guard;
+          std::future::pending().await
+        }
+      })),
+    )
+    .unwrap();
+  let mut socket = deadline_socket(methods, SessionConfig::default()).await;
+  send(&mut socket, call_with_deadline(2, "chat/slow", 50)).await;
+  let answer = next_answer(&mut socket).await;
+  assert!(
+    dropped.load(Ordering::SeqCst),
+    "the answer arrived before the handler finished dropping"
+  );
+  assert_deadline_exceeded(&answer);
+}
+
 #[tokio::test(start_paused = true)]
 async fn call_deadline_never_answers_a_completed_call_twice() {
   let mut methods = MethodRegistry::new();
