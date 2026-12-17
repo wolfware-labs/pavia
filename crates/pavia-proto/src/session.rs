@@ -1275,9 +1275,10 @@ impl Session {
       Err(error) => self.fail(&error),
       Ok(_) => {
         self.track(stream, CallState::new(Shape::ClientStream, Role::Callee), None);
-        let status = ErrorStatus::try_from(StatusCode::ResourceExhausted).expect("a refusal cannot be OK");
-        let refusal = refusal(status, "too many open calls".to_owned());
-        self.answer(stream, &Frame::Error(refusal));
+        let Outcome::PerCall { status, .. } = ProtocolError::CallAboveMaxCalls.outcome() else {
+          unreachable!("a call above max_calls fails only that call");
+        };
+        self.refuse(Admission::new(stream), status, "too many open calls".to_owned(), self.now);
       }
     }
   }
