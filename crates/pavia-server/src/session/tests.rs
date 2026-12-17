@@ -3791,11 +3791,18 @@ enum Gate {
 
 impl Gate {
   fn arm(gate: &Mutex<Self>) -> Arc<Notify> {
+    Self::arm_when(gate, |_| true)
+  }
+
+  fn arm_when(gate: &Mutex<Self>, predicate: impl Fn(&[u8]) -> bool + Send + 'static) -> Arc<Notify> {
     let stalled = Arc::new(Notify::new());
     let signal = Arc::clone(&stalled);
-    *gate.lock().unwrap() = Gate::StallWhen(Box::new(move |_| {
-      signal.notify_one();
-      true
+    *gate.lock().unwrap() = Gate::StallWhen(Box::new(move |bytes| {
+      let stall = predicate(bytes);
+      if stall {
+        signal.notify_one();
+      }
+      stall
     }));
     stalled
   }
@@ -4067,6 +4074,79 @@ async fn closes_a_stalled_welcome_at_the_handshake_deadline() {
   }
 }
 
+fn slow_writer_config() -> SessionConfig {
+  let mut config = SessionConfig::default();
+  config.slow_consumer_grace = WRITE_GRACE;
+  config.heartbeat = WRITE_GRACE * 2;
+  config.idle_timeout = WRITE_GRACE * 3;
+  config
+}
+
+async fn stall_pong(socket: &mut WebSocketStream<DuplexStream>, gate: &Mutex<Gate>) {
+  let stalled = Gate::arm_when(gate, |bytes| bytes.first() == Some(&0x8a));
+  timeout(EXPECT_WITHIN, socket.send(Message::Ping(Bytes::new())))
+    .await
+    .unwrap()
+    .unwrap();
+  timeout(EXPECT_WITHIN, stalled.notified())
+    .await
+    .expect("the PONG write stalls");
+}
+
+#[tokio::test(start_paused = true)]
+async fn closes_a_session_whose_owed_pong_stalls_past_the_grace() {
+  let (endpoint, mut endings) = recording(&Registry::new(), declared(), slow_writer_config());
+  let gate = Arc::default();
+  let mut socket = timeout(EXPECT_WITHIN, gated_socket(endpoint, &gate)).await.unwrap();
+  timeout(EXPECT_WITHIN, established(&mut socket)).await.unwrap();
+  stall_pong(&mut socket, &gate).await;
+  let started = tokio::time::Instant::now();
+  assert!(timeout(WRITE_GRACE, endings.recv()).await.is_err());
+  check_stalled_ending(&mut endings, CloseCode::SlowConsumer).await;
+  assert_eq!(started.elapsed(), WRITE_GRACE + CLOSE_FLUSH);
+}
+
+#[tokio::test(start_paused = true)]
+async fn keeps_a_session_whose_owed_pong_is_written_within_the_grace() {
+  let registry = Registry::new();
+  let (endpoint, mut endings) = recording(&registry, declared(), slow_writer_config());
+  let gate = Arc::default();
+  let mut socket = timeout(EXPECT_WITHIN, gated_socket(endpoint, &gate)).await.unwrap();
+  let id = timeout(EXPECT_WITHIN, established(&mut socket)).await.unwrap();
+  stall_pong(&mut socket, &gate).await;
+  assert!(timeout(WRITE_GRACE - TICK, endings.recv()).await.is_err());
+  Gate::release(&gate);
+  assert_eq!(next_message(&mut socket, "the owed PONG").await, Message::Pong(Bytes::new()));
+  registry
+    .get(&id)
+    .unwrap()
+    .send(progress_command())
+    .now_or_never()
+    .unwrap()
+    .unwrap();
+  assert_eq!(next_answer(&mut socket).await.frame_type, 0x20);
+  assert!(endings.recv().now_or_never().is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn closes_a_stalled_pong_before_welcome_at_the_handshake_deadline() {
+  let registry = Registry::new();
+  let mut config = short_timeout();
+  config.slow_consumer_grace = WRITE_GRACE;
+  let handshake = config.handshake_timeout;
+  let (endpoint, mut endings) = recording(&registry, declared(), config);
+  let gate = Arc::default();
+  let started = tokio::time::Instant::now();
+  let mut socket = timeout(EXPECT_WITHIN, gated_socket(endpoint, &gate)).await.unwrap();
+  stall_pong(&mut socket, &gate).await;
+  timeout(EXPECT_WITHIN, send(&mut socket, hello_frame())).await.unwrap();
+  assert!(timeout(handshake, endings.recv()).await.is_err());
+  assert!(registry.is_empty());
+  check_stalled_ending(&mut endings, CloseCode::HandshakeTimeout).await;
+  assert_eq!(started.elapsed(), handshake + CLOSE_FLUSH);
+  assert!(registry.is_empty());
+}
+
 #[tokio::test(start_paused = true)]
 async fn closes_a_session_whose_write_stalls_past_the_grace() {
   let metrics = tokio::runtime::Handle::current().metrics();
@@ -4100,10 +4180,7 @@ async fn closes_a_session_whose_write_stalls_past_the_grace() {
 #[tokio::test(start_paused = true)]
 async fn gives_each_write_its_own_grace() {
   let registry = Registry::new();
-  let mut config = SessionConfig::default();
-  config.slow_consumer_grace = WRITE_GRACE;
-  config.heartbeat = WRITE_GRACE * 2;
-  config.idle_timeout = WRITE_GRACE * 3;
+  let config = slow_writer_config();
   let (endpoint, mut endings) = recording(&registry, declared(), config);
   let gate = Arc::default();
   let mut socket = timeout(EXPECT_WITHIN, gated_socket(endpoint, &gate)).await.unwrap();
@@ -5019,10 +5096,7 @@ async fn target_frames(
 #[tokio::test(start_paused = true)]
 async fn bounds_a_fan_out_to_a_stalled_recipient_by_the_grace() {
   let registry = Registry::new();
-  let mut config = SessionConfig::default();
-  config.slow_consumer_grace = WRITE_GRACE;
-  config.heartbeat = WRITE_GRACE * 2;
-  config.idle_timeout = WRITE_GRACE * 3;
+  let config = slow_writer_config();
   let (endpoint, _endings) = recording(&registry, target_methods(), config);
   let gate = Arc::default();
   let mut stalled = timeout(EXPECT_WITHIN, gated_socket(endpoint.clone(), &gate)).await.unwrap();

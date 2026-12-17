@@ -370,6 +370,12 @@ pub enum Received {
   TooLarge,
 }
 
+#[derive(Debug)]
+pub(crate) enum Inbound {
+  Received(Received),
+  Ping,
+}
+
 /// Error from the WebSocket connection under a [`Transport`].
 #[derive(Debug, thiserror::Error)]
 #[error(transparent)]
@@ -424,22 +430,42 @@ impl Transport {
   /// A [`TransportError`] when the connection fails or the peer breaks RFC 6455.
   pub async fn recv(&mut self) -> Option<Result<Received, TransportError>> {
     loop {
-      if self.pong_owed {
-        if let Err(error) = self.socket.flush().await {
-          return Some(Err(error.into()));
-        }
-        self.pong_owed = false;
+      if self.pong_owed
+        && let Err(error) = self.flush_pong().await
+      {
+        return Some(Err(error));
       }
+      match self.next_inbound().await? {
+        Ok(Inbound::Received(message)) => return Some(Ok(message)),
+        Ok(Inbound::Ping) => {}
+        Err(error) => return Some(Err(error)),
+      }
+    }
+  }
+
+  pub(crate) async fn flush_pong(&mut self) -> Result<(), TransportError> {
+    self.socket.flush().await?;
+    self.pong_owed = false;
+    Ok(())
+  }
+
+  pub(crate) async fn next_inbound(&mut self) -> Option<Result<Inbound, TransportError>> {
+    loop {
       match self.socket.next().await? {
-        Ok(Message::Binary(message)) => return Some(Ok(Received::Binary(message))),
-        Ok(Message::Text(_)) => return Some(Ok(Received::Text)),
+        Ok(Message::Binary(message)) => return Some(Ok(Inbound::Received(Received::Binary(message)))),
+        Ok(Message::Text(_)) => return Some(Ok(Inbound::Received(Received::Text))),
         Ok(Message::Close(_)) => {
           let _ = self.socket.flush().now_or_never();
           return None;
         }
-        Ok(Message::Ping(_)) => self.pong_owed = true,
+        Ok(Message::Ping(_)) => {
+          self.pong_owed = true;
+          return Some(Ok(Inbound::Ping));
+        }
         Ok(Message::Pong(_) | Message::Frame(_)) => {}
-        Err(tungstenite::Error::Capacity(CapacityError::MessageTooLong { .. })) => return Some(Ok(Received::TooLarge)),
+        Err(tungstenite::Error::Capacity(CapacityError::MessageTooLong { .. })) => {
+          return Some(Ok(Inbound::Received(Received::TooLarge)));
+        }
         Err(error) => return Some(Err(error.into())),
       }
     }

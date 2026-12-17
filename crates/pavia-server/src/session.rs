@@ -39,7 +39,7 @@ use crate::methods::{
 };
 use crate::session_id;
 use crate::sessions::{self, Handle, Inbox, Queued, Registration, Registry, Welcomed};
-use crate::websocket::{CLOSE_FLUSH, Received, Transport, TransportError};
+use crate::websocket::{CLOSE_FLUSH, Inbound, Received, Transport, TransportError};
 
 mod lane;
 mod outgoing;
@@ -147,9 +147,10 @@ type Authenticating<'a> = Pin<Box<dyn Future<Output = Result<Principal, AuthFail
 /// registers the session. If the socket drains during the closing writes, the peer can still
 /// receive the buffered WELCOME followed by CLOSE HANDSHAKE_TIMEOUT.
 ///
-/// After WELCOME, each write has the slow-consumer grace period to finish (§4.3, §13.5).
-/// A stalled write ends the session with SLOW_CONSUMER. A write can delay the idle check by
-/// at most one grace period. The final frames and WebSocket close then share one second.
+/// After WELCOME, each write gets its own slow-consumer grace period, including the PONG
+/// owed for a WebSocket PING (§4.3, §13.5). A stalled write ends the session with SLOW_CONSUMER.
+/// A batch of writes can delay the idle check by one grace period per write. The final
+/// frames and WebSocket close then share one second.
 ///
 /// The session is built from the configuration of the transport's endpoint
 /// ([`Config::session`](crate::websocket::Config::session)), so its limits and the transport's
@@ -209,10 +210,12 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
   let mut authenticating: Option<Authenticating<'_>> = None;
   loop {
     let mut answered = false;
+    let mut pong = false;
     let deadline = session.poll_timeout().map(Instant::from_std);
     let input = tokio::select! {
       () = sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => {
-        Some(transport.recv().now_or_never().map_or(Input::Timeout, received_input))
+        let input = transport.next_inbound().now_or_never().and_then(|message| received_input(message, &mut pong));
+        Some(input.unwrap_or(Input::Timeout))
       }
       answer = async { authenticating.as_mut().expect("guarded by the branch condition").await },
         if authenticating.is_some() => {
@@ -226,7 +229,7 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
           Err(failure) => Input::AuthFailed(failure),
         })
       },
-      received = transport.recv() => Some(received_input(received)),
+      received = transport.next_inbound() => received_input(received, &mut pong),
       Some(queued) = inbox.commands.recv() => calls.admitted(queued).map(Input::Command),
       Some(calling) = inbox.calls.recv() => {
         calls.outgoing.open(&mut session, calling, calls.codec, calls.methods);
@@ -251,6 +254,10 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
         continue;
       }
     };
+    if pong {
+      let (deadline, code) = writes.next(membership.registration.is_some());
+      live_write(&mut session, deadline, code, transport.flush_pong()).await;
+    }
     if answered {
       authenticating = None;
     }
@@ -274,13 +281,17 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
   }
 }
 
-fn received_input(received: Option<Result<Received, TransportError>>) -> Input {
-  match received {
-    Some(Ok(Received::Binary(message))) => Input::Message(message),
-    Some(Ok(Received::Text)) => Input::TextMessage,
-    Some(Ok(Received::TooLarge)) => Input::MessageTooLarge,
+fn received_input(received: Option<Result<Inbound, TransportError>>, pong: &mut bool) -> Option<Input> {
+  Some(match received {
+    Some(Ok(Inbound::Received(Received::Binary(message)))) => Input::Message(message),
+    Some(Ok(Inbound::Received(Received::Text))) => Input::TextMessage,
+    Some(Ok(Inbound::Received(Received::TooLarge))) => Input::MessageTooLarge,
+    Some(Ok(Inbound::Ping)) => {
+      *pong = true;
+      return None;
+    }
     Some(Err(_)) | None => Input::TransportLost,
-  }
+  })
 }
 
 fn authenticated(principal: &Principal, id: io::Result<SessionId>) -> Input {
@@ -921,6 +932,21 @@ impl WriteDeadline {
   }
 }
 
+async fn live_write(
+  session: &mut Session,
+  deadline: Instant,
+  code: CloseCode,
+  write: impl Future<Output = Result<(), TransportError>>,
+) -> bool {
+  let input = match sessions::before(Some(deadline), write).await {
+    Some(Ok(())) => return true,
+    Some(Err(_)) => Input::TransportLost,
+    None => Input::Command(Command::Close { code, msg: None }),
+  };
+  session.handle_input(input, Instant::now().into_std());
+  false
+}
+
 async fn closing_write<F: Future>(deadline: Instant, write: F) -> Option<F::Output> {
   if Instant::now() >= deadline {
     return None;
@@ -978,14 +1004,10 @@ async fn carry_out<Z: Authorizer + 'static>(
       Output::Transmit(message) => {
         let welcoming = membership.welcoming.take();
         let (deadline, code) = writes.next(membership.registration.is_some());
-        match sessions::before(Some(deadline), transport.send(message)).await {
-          Some(Ok(())) => {
-            if let Some(welcomed) = welcoming {
-              membership.join(welcomed);
-            }
-          }
-          Some(Err(_)) => session.handle_input(Input::TransportLost, Instant::now().into_std()),
-          None => session.handle_input(Input::Command(Command::Close { code, msg: None }), Instant::now().into_std()),
+        if live_write(session, deadline, code, transport.send(message)).await
+          && let Some(welcomed) = welcoming
+        {
+          membership.join(welcomed);
         }
       }
       Output::Authenticate { auth } => step = Step::Authenticate(auth),
