@@ -3258,6 +3258,55 @@ async fn failure_log_gives_each_failure_kind_of_one_method_its_own_limit() {
 }
 
 #[tokio::test]
+async fn failure_log_counts_an_unencodable_detail_apart_from_an_unexpected_error() {
+  let (log, _guard) = capture_log();
+  let count = Arc::new(AtomicUsize::new(0));
+  let handler = Handler::fallible(0, move |_| {
+    let n = count.fetch_add(1, Ordering::Relaxed);
+    async move {
+      if n < 6 {
+        let invalid = ErrorStatus::try_from(StatusCode::InvalidArgument).unwrap();
+        Err(StatusError::new(invalid, "odd detail").with_detail(Arg::Simple(25)).into())
+      } else {
+        Err(HandlerError::unexpected("second kind"))
+      }
+    }
+  });
+  let mut methods = MethodRegistry::new();
+  methods
+    .register_server_method("test/mixed_detail", MethodEntry::call(handler).error::<u32>())
+    .unwrap();
+  let (mut socket, _) = serving_notified(Arc::new(methods)).await;
+  internal_calls(&mut socket, "test/mixed_detail", 2, 12).await;
+  assert_eq!(lines_naming(&log, "test/mixed_detail"), 12, "{}", log.text());
+}
+
+#[tokio::test]
+async fn failure_log_counts_notification_panics_apart_from_unexpected_errors() {
+  let (log, _guard) = capture_log();
+  let count = Arc::new(AtomicUsize::new(0));
+  let handler = Handler::fallible(0, move |_| {
+    let n = count.fetch_add(1, Ordering::Relaxed);
+    async move {
+      if n < 6 {
+        panic!("first kind");
+      }
+      Err(HandlerError::unexpected("second kind"))
+    }
+  });
+  let (mut methods, record, _) = notified();
+  Arc::get_mut(&mut methods)
+    .unwrap()
+    .register_server_method("test/mixed", MethodEntry::notify(handler))
+    .unwrap();
+  let (mut socket, _) = serving_notified(methods).await;
+  send(&mut socket, notification_frame("test/mixed", &[0x80]).repeat(12)).await;
+  send(&mut socket, notification_frame("test/fast", &[0x80])).await;
+  eventually(|| !record.lock().unwrap().is_empty(), "the last notification to run").await;
+  assert_eq!(lines_naming(&log, "test/mixed"), 12, "{}", log.text());
+}
+
+#[tokio::test]
 async fn failure_log_limits_panicking_and_failing_notifications() {
   let (log, _guard) = capture_log();
   let (methods, record, _) = notified();
