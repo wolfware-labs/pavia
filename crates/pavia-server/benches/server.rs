@@ -3,6 +3,8 @@
 //! served over an in-memory pipe, set up once per benchmark, answering a client CALL (§8.2),
 //! reading the caller's user ID and group membership (`session/loopback/caller`, §7.5, §13.2),
 //! isolating panics in calls, notifications and authentication (C3.5),
+//! logging unexpected call and notification errors to a sink with a fresh session per iteration
+//! so the per-session failure limit never suppresses the measured event,
 //! making a server call to a declared client method that the client answers with RESULT or
 //! ERROR (§8.8, §8.4), and notifying the client from a handler, whose context checks it against
 //! the client declarations and queues it as checked, so the session sends it as it is, or by a
@@ -38,7 +40,7 @@ use std::time::Duration;
 mod test_user;
 
 use bytes::Bytes;
-use criterion::{Criterion, criterion_group, criterion_main};
+use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use futures_util::{FutureExt, SinkExt, StreamExt};
 use pavia_proto::data::{Codec, EncodeError, Value};
 use pavia_proto::error::ErrorStatus;
@@ -626,6 +628,59 @@ fn session_loopback_panic_call(c: &mut Criterion) {
     c.bench_function("session/loopback/panic_call", |b| {
       b.iter(|| runtime.block_on(client.call("bench/crash", black_box(&[0x80]), None)));
     });
+  });
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("loading failed")]
+struct LoadFailed(#[source] std::io::Error);
+
+fn session_loopback_log_unexpected(c: &mut Criterion) {
+  let subscriber = tracing_subscriber::fmt().with_writer(std::io::sink).finish();
+  let _guard = tracing::subscriber::set_default(subscriber);
+  let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
+  let (mut methods, mut ticks) = declared_methods();
+  let entries = Arc::get_mut(&mut methods).expect("the registry is still private");
+  let failure = Handler::fallible(0, |_| async {
+    Err(HandlerError::unexpected(LoadFailed(std::io::Error::other(
+      "disk\nfull\u{1b}",
+    ))))
+  });
+  entries
+    .register_server_method("bench/fail", MethodEntry::call(failure.clone()))
+    .expect("a new name");
+  entries
+    .register_server_method("bench/fail_notify", MethodEntry::notify(failure))
+    .expect("a new name");
+  let registry = Registry::new();
+  let endpoint = endpoint("/rt", methods, registry.clone(), Permissive);
+  let fresh = || runtime.block_on(connect(&endpoint, &registry));
+  c.bench_function("session/loopback/log_unexpected_call", |b| {
+    b.iter_batched_ref(
+      fresh,
+      |client| {
+        runtime.block_on(async {
+          client.send(call(2, "bench/fail", black_box(&[0x80]))).await;
+          let reply = client.reply(2).await;
+          assert_eq!((reply.frame_type, reply.status()), (ERROR, Some(13)));
+        });
+      },
+      BatchSize::PerIteration,
+    );
+  });
+  c.bench_function("session/loopback/log_unexpected_notify", |b| {
+    b.iter_batched_ref(
+      fresh,
+      |client| {
+        runtime.block_on(async {
+          client
+            .send(client_notification("bench/fail_notify", black_box(&[0x80])))
+            .await;
+          client_notify_round(client, &mut ticks).await;
+        });
+      },
+      BatchSize::PerIteration,
+    );
   });
 }
 
@@ -1737,6 +1792,7 @@ criterion_group!(
   session_loopback_caller,
   session_loopback_panic_call,
   session_loopback_panic_notify,
+  session_loopback_log_unexpected,
   session_loopback_connect_authenticator_panic,
   session_loopback_server_call,
   session_loopback_notify,
