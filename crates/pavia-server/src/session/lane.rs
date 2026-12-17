@@ -4,7 +4,9 @@
 //! A NOTIFY is checked when it arrives and dropped with a log line when it names no `notify`
 //! method or its arguments do not fit. The rest wait in order; each runs the authorizer and then
 //! the handler, and the next starts only once that has completed. A panic is logged with its
-//! text cut and escaped, and the next notification still runs. Nothing is ever sent back.
+//! text cut and escaped, and the next notification still runs. For each method, panics and
+//! unexpected errors each get five log lines and one final notice per session, counted apart
+//! from calls. Nothing is ever sent back.
 
 use std::collections::VecDeque;
 use std::error::Error;
@@ -20,7 +22,8 @@ use pavia_proto::session::Config as SessionConfig;
 use pavia_proto::session_id::SessionId;
 use tokio::task::{JoinError, JoinSet};
 
-use super::{Failed, Refusal, arguments, panic_message};
+use super::failures::{Failure, FailureLog, panic_message};
+use super::{Failed, Refusal, arguments};
 use crate::auth::Authorizer;
 use crate::methods::{Accepts, Handler, HandlerContext, HandlerError, Kind, MethodName, MethodRegistry, Yields};
 
@@ -31,6 +34,7 @@ pub(super) struct Lane {
   waiting: VecDeque<(MethodName, Notifying)>,
   running: JoinSet<Result<(), Failed>>,
   current: Option<MethodName>,
+  failures: FailureLog,
 }
 
 impl Lane {
@@ -39,7 +43,9 @@ impl Lane {
       waiting,
       running,
       current,
+      failures,
     } = self;
+    drop(std::mem::take(failures));
     drop(std::mem::take(running));
     drop(std::mem::take(waiting));
     current.take();
@@ -95,8 +101,8 @@ impl Lane {
   }
 
   pub(super) fn finished(&mut self, session: Option<&str>, joined: Result<Result<(), Failed>, JoinError>) {
-    let method = self.current.take().expect("a joined notification was started");
-    let method = method.as_str();
+    let name = self.current.take().expect("a joined notification was started");
+    let method = name.as_str();
     match joined {
       Ok(Ok(())) => {}
       Ok(Err(Failed::Refused(refusal))) => {
@@ -112,10 +118,16 @@ impl Lane {
           "notification handler returned an error"
         );
       }
-      Ok(Err(Failed::Handler(HandlerError::Unexpected(error)))) => unexpected(session, method, &*error),
+      Ok(Err(Failed::Handler(HandlerError::Unexpected(error)))) => {
+        if self.failures.admit(session, &name, Failure::Unexpected, "notification") {
+          unexpected(session, method, &*error);
+        }
+      }
       Ok(Err(Failed::Handler(HandlerError::Closed))) => {}
       Err(error) => {
-        if let Ok(payload) = error.try_into_panic() {
+        if let Ok(payload) = error.try_into_panic()
+          && self.failures.admit(session, &name, Failure::Panic, "notification")
+        {
           tracing::error!(
             session,
             method,

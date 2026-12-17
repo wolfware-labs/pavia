@@ -1844,12 +1844,14 @@ fn put_varint(out: &mut Vec<u8>, value: usize) {
   }
 }
 
-fn call_with_header(stream: u8, header: &[u8], data: &[u8]) -> Vec<u8> {
+fn call_with_header(stream: usize, header: &[u8], data: &[u8]) -> Vec<u8> {
   let mut payload = Vec::new();
   put_varint(&mut payload, header.len());
   payload.extend(header);
   payload.extend(data);
-  let mut frame = vec![stream, 0x10, 0x00];
+  let mut frame = Vec::new();
+  put_varint(&mut frame, stream);
+  frame.extend([0x10, 0x00]);
   put_varint(&mut frame, payload.len());
   frame.extend(payload);
   frame
@@ -2501,6 +2503,7 @@ fn bare_calls(methods: &MethodRegistry<Handler>) -> Calls<'_, AllowAll> {
     disclosure: Disclosure {
       generic: "internal error".to_owned(),
       disclose: false,
+      failures: super::FailureLog::default(),
     },
     limits: DataLimits::default(),
     running: JoinSet::new(),
@@ -3027,6 +3030,119 @@ async fn pinged(socket: &mut Socket, stream: u8) {
   send(socket, call_frame(stream, "chat/ping", &[0x80])).await;
   let answer = next_answer(socket).await;
   assert_eq!((answer.stream, answer.frame_type), (u64::from(stream), 0x13));
+}
+
+async fn internal_calls(socket: &mut Socket, method: &str, start: usize, count: usize) {
+  let mut header = method_header(method, 2);
+  header.extend([0x05, 0]);
+  for index in 0..count {
+    let stream = start + 2 * index;
+    send(socket, call_with_header(stream, &header, &[0x80])).await;
+    let answer = next_answer(socket).await;
+    assert_error(&answer, u64::try_from(stream).unwrap(), 13);
+    assert_eq!(answer.header[&7], Value::Text("internal error".into()));
+  }
+}
+
+fn assert_limited(log: &Captured, session: &SessionId, method: &str, message: &str) {
+  let text = log.text();
+  let lines: Vec<_> = text
+    .lines()
+    .filter(|line| line.contains(method) && line.contains(session.as_str()))
+    .collect();
+  assert_eq!(lines.len(), 6, "{method}");
+  for line in &lines[..5] {
+    assert!(line.contains(message), "{line}");
+    assert!(line.contains(&format!("method=\"{method}\"")), "{line}");
+  }
+  assert!(lines[5].contains("no more of these failures are logged"), "{}", lines[5]);
+}
+
+#[tokio::test]
+async fn failure_log_limits_panics_per_method_and_session_without_losing_answers() {
+  let (log, _guard) = capture_log();
+  let (mut methods, _) = chat();
+  Arc::get_mut(&mut methods)
+    .unwrap()
+    .register_server_method(
+      "chat/other",
+      MethodEntry::call(Handler::new(0, |_| async { panic!("another panic") })),
+    )
+    .unwrap();
+  let (mut first, id) = serving_notified(Arc::clone(&methods)).await;
+  internal_calls(&mut first, "chat/crash", 2, 1000).await;
+  assert_eq!(lines_naming(&log, "chat/crash"), 6);
+  assert_limited(&log, &id, "chat/crash", "call handler panicked");
+  internal_calls(&mut first, "chat/other", 2002, 1).await;
+  assert_eq!(lines_naming(&log, "chat/other"), 1);
+  let (mut second, second_id) = serving_notified(methods).await;
+  internal_calls(&mut second, "chat/crash", 2, 1).await;
+  assert_eq!(lines_naming(&log, "chat/crash"), 7);
+  assert!(
+    log
+      .text()
+      .lines()
+      .any(|line| line.contains(second_id.as_str()) && line.contains("chat/crash"))
+  );
+  for line in log.text().lines().filter(|line| line.contains("call handler panicked")) {
+    assert!(line.contains("stream="), "{line}");
+  }
+}
+
+#[tokio::test]
+async fn failure_log_limits_unexpected_errors_and_unencodable_details() {
+  let (log, _guard) = capture_log();
+  let (mut socket, id) = serving_notified(failing()).await;
+  internal_calls(&mut socket, "users/save", 2, 1000).await;
+  assert_eq!(lines_naming(&log, "users/save"), 6);
+  assert_limited(&log, &id, "users/save", "call failed unexpectedly");
+  internal_calls(&mut socket, "users/odd", 2002, 8).await;
+  assert_limited(&log, &id, "users/odd", "call failed unexpectedly");
+  for line in log.text().lines().filter(|line| line.contains("call failed unexpectedly")) {
+    assert!(line.contains("stream="), "{line}");
+  }
+}
+
+#[tokio::test]
+async fn failure_log_gives_each_failure_kind_of_one_method_its_own_limit() {
+  let (log, _guard) = capture_log();
+  let count = Arc::new(AtomicUsize::new(0));
+  let handler = Handler::fallible(0, move |_| {
+    let n = count.fetch_add(1, Ordering::Relaxed);
+    async move {
+      match n {
+        0..6 => panic!("first kind"),
+        6..12 => Err(HandlerError::unexpected("second kind")),
+        _ => Ok(Arg::Simple(25)),
+      }
+    }
+  });
+  let mut methods = MethodRegistry::new();
+  methods
+    .register_server_method("test/mixed", MethodEntry::call(handler))
+    .unwrap();
+  let (mut socket, id) = serving_notified(Arc::new(methods)).await;
+  internal_calls(&mut socket, "test/mixed", 2, 20).await;
+  assert_eq!(lines_naming(&log, "test/mixed"), 18);
+  assert_eq!(lines_naming(&log, "first kind"), 5);
+  assert_eq!(lines_naming(&log, "second kind"), 5);
+  assert_eq!(lines_naming(&log, "no more of these failures are logged"), 3);
+  assert_every_line_names(&log, &id);
+}
+
+#[tokio::test]
+async fn failure_log_limits_panicking_and_failing_notifications() {
+  let (log, _guard) = capture_log();
+  let (methods, record, _) = notified();
+  let (mut socket, id) = serving_notified(methods).await;
+  for (method, count) in [("test/panics", 1000), ("test/broken", 8), ("test/fast", 1)] {
+    send(&mut socket, notification_frame(method, &[0x80]).repeat(count)).await;
+  }
+  eventually(|| !record.lock().unwrap().is_empty(), "the last notification to run").await;
+  assert_eq!(lines_naming(&log, "test/panics"), 6);
+  assert_limited(&log, &id, "test/panics", "notification handler panicked");
+  assert_limited(&log, &id, "test/broken", "notification failed unexpectedly");
+  pinged(&mut socket, 2).await;
 }
 
 fn lines_naming(log: &Captured, method: &str) -> usize {

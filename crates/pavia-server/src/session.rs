@@ -47,7 +47,7 @@ mod failures;
 mod lane;
 mod outgoing;
 
-use failures::panic_message;
+use failures::{Failure, FailureLog, panic_message};
 use lane::Lane;
 use outgoing::Outgoing;
 
@@ -102,6 +102,8 @@ type Authenticating<'a> = Pin<Box<dyn Future<Output = Result<Principal, AuthFail
 /// text cut to `MAX_INTERNAL_ERROR_MESSAGE` bytes in development mode (§8.4, §14). Both modes
 /// log the failure with `tracing`. Panic text is cut to the same byte limit and escaped in the
 /// log. A non-text panic payload is reported as `the panic payload is not text`.
+/// For each method and failure kind (panic, unexpected error or encoding failure), the session
+/// logs five failures and one final notice. Every call still gets its answer.
 /// A bidirectional handler ([`Handler::bidi`]) has both: it takes the caller's items and sends its
 /// own, and the two halves of the call close independently. Its `Ok(())` sends END and closes only
 /// the response half; the call stays open, holding its `max_calls` slot, until the caller's END or
@@ -192,6 +194,7 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
     disclosure: Disclosure {
       generic: transport.session().internal_error_message().to_owned(),
       disclose: transport.session().disclose_internal_errors(),
+      failures: FailureLog::default(),
     },
     limits: transport.session().data_limits(),
     running: JoinSet::new(),
@@ -414,23 +417,35 @@ enum Failed {
 struct Disclosure {
   generic: String,
   disclose: bool,
+  failures: FailureLog,
 }
 
 impl Disclosure {
-  fn internal(&self, stream: u64, method: &MethodName, error: &(dyn Error + 'static)) -> Command {
-    tracing::error!(stream, method = method.as_str(), error, "call failed unexpectedly");
+  fn internal(
+    &mut self,
+    session: Option<&str>,
+    stream: u64,
+    method: &MethodName,
+    failure: Failure,
+    error: &(dyn Error + 'static),
+  ) -> Command {
+    if self.failures.admit(session, method, failure, "call") {
+      tracing::error!(session, stream, method = method.as_str(), error, "call failed unexpectedly");
+    }
     self.answer(stream, || error.to_string())
   }
 
-  fn panicked(&self, session: Option<&str>, stream: u64, method: &MethodName, payload: &(dyn Any + Send)) -> Command {
+  fn panicked(&mut self, session: Option<&str>, stream: u64, method: &MethodName, payload: &(dyn Any + Send)) -> Command {
     let message = panic_message(payload);
-    tracing::error!(
-      session,
-      stream,
-      method = method.as_str(),
-      panic = %escaped_within(message, SessionConfig::MAX_INTERNAL_ERROR_MESSAGE),
-      "call handler panicked"
-    );
+    if self.failures.admit(session, method, Failure::Panic, "call") {
+      tracing::error!(
+        session,
+        stream,
+        method = method.as_str(),
+        panic = %escaped_within(message, SessionConfig::MAX_INTERNAL_ERROR_MESSAGE),
+        "call handler panicked"
+      );
+    }
     self.answer(stream, || message)
   }
 
@@ -847,10 +862,11 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     if !cancelled && undecodable.is_some_and(|flag| flag.load(Ordering::Acquire)) {
       return Input::Command(undecodable_answer(stream));
     }
+    let id = self.id.as_deref().map(SessionId::as_str);
     let command = match answer {
       Ok(Ok(Finished::Result(value))) => match encode(&value, self.codec, 0) {
         Ok(data) => Command::Result { stream, data },
-        Err(error) => self.disclosure.internal(stream, &method, &error),
+        Err(error) => self.disclosure.internal(id, stream, &method, Failure::Unencodable, &error),
       },
       Ok(Ok(Finished::End)) => {
         Self::drain(session, stream);
@@ -876,13 +892,15 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
             meta,
             detail,
           },
-          Err(error) => self.disclosure.internal(stream, &method, &error),
+          Err(error) => self.disclosure.internal(id, stream, &method, Failure::Unencodable, &error),
         }
       }
-      Ok(Err(Failed::Handler(HandlerError::Unexpected(error)))) => self.disclosure.internal(stream, &method, &*error),
+      Ok(Err(Failed::Handler(HandlerError::Unexpected(error)))) => {
+        self.disclosure.internal(id, stream, &method, Failure::Unexpected, &*error)
+      }
       Ok(Err(Failed::Handler(HandlerError::Closed))) => self.disclosure.closed(stream),
       Err(error) => match error.try_into_panic() {
-        Ok(payload) => self.disclosure.panicked(self.session_id(), stream, &method, &*payload),
+        Ok(payload) => self.disclosure.panicked(id, stream, &method, &*payload),
         Err(_) => cancelled_answer(stream),
       },
     };
