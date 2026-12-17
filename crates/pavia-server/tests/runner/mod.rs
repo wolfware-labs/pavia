@@ -222,7 +222,7 @@ fn parse_step(step: &Json, codec: &str, captured: &mut HashSet<String>) -> Resul
     "expect" => {
       let frame = parse_frame(body, codec, captured)?;
       if frame.frame_type == ERROR && frame.header.as_ref().is_some_and(leaves_nx_unstated) {
-        return Err("an ERROR header must be a closed map or name key 45 (nx)".into());
+        return Err("an ERROR header must state the value or absence of key 45 (nx)".into());
       }
       let mut capture = Vec::new();
       for (name, path) in body.get("capture").and_then(Json::as_object).into_iter().flatten() {
@@ -291,7 +291,10 @@ fn pattern(text: &str, captured: &HashSet<String>) -> Result<Diag, String> {
 fn leaves_nx_unstated(header: &Diag) -> bool {
   match header {
     Diag::Any => true,
-    Diag::Map { entries, open: true } => !entries.iter().any(|(key, _)| matches!(key, Diag::Uint(NX))),
+    Diag::Map { entries, open } => {
+      entries.iter().any(|entry| matches!(entry, (Diag::Uint(NX), Diag::Any)))
+        || (*open && !entries.iter().any(|(key, _)| matches!(key, Diag::Uint(NX))))
+    }
     _ => false,
   }
 }
