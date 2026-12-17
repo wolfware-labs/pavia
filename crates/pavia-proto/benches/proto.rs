@@ -30,12 +30,12 @@
 //! configuration (§16).
 
 use std::hint::black_box;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use pavia_proto::data::{self, Codec, DataLimits, DecodeError, Value};
-use pavia_proto::registry::CloseCode;
+use pavia_proto::registry::{CloseCode, StatusCode};
 use pavia_proto::session::{Command, Config, Input, Output, Session, Taken, ValidConfig};
 use pavia_proto::session_id::SessionId;
 use pavia_proto::user_id::{MAX_USER_ID_BYTES, UserId};
@@ -753,6 +753,61 @@ fn session_call(c: &mut Criterion) {
   });
 }
 
+fn session_call_deadline(c: &mut Criterion) {
+  let config = ValidConfig::default();
+  let hello = hello_ws();
+  let call = Bytes::from(pavia_vectors::hex(
+    "02 10 00 21 11 a3 02 69 63 68 61 74 2f 73 65 6e 64 04 18 64 05 00 82 67 67 65 6e 65 72 61 6c 65 68 65 6c 6c 6f",
+  ));
+  let now = Instant::now();
+  let due = now + Duration::from_millis(100);
+  c.bench_function("session/call_deadline", |b| {
+    b.iter_batched(
+      || established(&config, &hello, now),
+      |mut session| {
+        session.handle_input(Input::Message(black_box(call.clone())), now);
+        assert!(matches!(session.poll_output(), Some(Output::Call { stream: 2, .. })));
+        assert_eq!(session.poll_timeout(), Some(due));
+        session.handle_input(Input::Timeout, due);
+        assert_eq!(session.poll_output(), Some(Output::DeadlineExceeded { stream: 2 }));
+        session.handle_input(
+          Input::Command(Command::Error {
+            stream: 2,
+            code: StatusCode::DeadlineExceeded,
+            msg: "deadline exceeded".into(),
+            nx: false,
+            meta: None,
+            detail: Bytes::new(),
+          }),
+          due,
+        );
+        drain(&mut session);
+        assert_eq!(session.open_calls(), 0);
+        session
+      },
+      BatchSize::SmallInput,
+    );
+  });
+}
+
+fn session_poll_timeout_calls(c: &mut Criterion) {
+  let config = ValidConfig::default();
+  let now = Instant::now();
+  let mut session = established(&config, &hello_ws(), now);
+  let call = handshake_case("call-unary-ws");
+  for stream in (2..=200).step_by(2) {
+    let mut frame = varint(stream);
+    frame.extend_from_slice(&call[1..]);
+    session.handle_input(Input::Message(frame.into()), now);
+    drain(&mut session);
+  }
+  assert_eq!(session.open_calls(), 100);
+  assert_eq!(session.poll_timeout(), Some(now + Duration::from_secs(5)));
+  c.bench_function("session/poll_timeout_calls", |b| {
+    b.iter(|| black_box(&session).poll_timeout());
+  });
+}
+
 /// CALL on stream 2 with shape 7: the `call-unary-ws` vector with a shape the session does not know,
 /// which it tracks as a client stream. Shapes 1-3 need the `streams` capability (§7.10), which the
 /// minimal HELLO does not ask for.
@@ -1350,6 +1405,8 @@ criterion_group!(
   session_hello_large_keys,
   session_welcome,
   session_call,
+  session_call_deadline,
+  session_poll_timeout_calls,
   session_call_stream,
   session_server_stream,
   session_server_stream_credit,
