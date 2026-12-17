@@ -944,7 +944,7 @@ fn session_call_refuse(c: &mut Criterion) {
   let call = handshake_case("call-unary-ws");
   let now = Instant::now();
   let status = ErrorStatus::try_from(StatusCode::Unimplemented).expect("an error status");
-  let refuse = |session: &mut Session| {
+  let refuse = |session: &mut Session, msg: &str| {
     session.handle_input(Input::Message(black_box(call.clone())), now);
     let Some(Output::Call {
       stream: 2, admission, ..
@@ -952,10 +952,11 @@ fn session_call_refuse(c: &mut Criterion) {
     else {
       panic!("expected a call on stream 2");
     };
-    session.refuse(admission, status, "unknown method".to_owned(), now);
+    session.refuse(admission, status, msg.to_owned(), now);
   };
   let mut session = established(&config, &hello, now);
-  refuse(&mut session);
+  let unknown = "unknown method";
+  refuse(&mut session, unknown);
   let expected = pavia_vectors::hex("02 14 00 17 16 a3 06 0c 07 6e 75 6e 6b 6e 6f 77 6e 20 6d 65 74 68 6f 64 18 2d f5");
   assert_eq!(
     session.poll_output(),
@@ -964,17 +965,23 @@ fn session_call_refuse(c: &mut Criterion) {
   );
   assert_eq!(session.poll_output(), None);
   assert_eq!(session.open_calls(), 0);
-  c.bench_function("session/call_refuse", |b| {
-    b.iter_batched(
-      || established(&config, &hello, now),
-      |mut session| {
-        refuse(&mut session);
-        drain(&mut session);
-        session
-      },
-      BatchSize::SmallInput,
-    );
-  });
+  let oversized = "m".repeat(SIXTEEN_KIB);
+  for (name, msg) in [
+    ("session/call_refuse", unknown),
+    ("session/call_refuse_oversized", &oversized),
+  ] {
+    c.bench_function(name, |b| {
+      b.iter_batched(
+        || established(&config, &hello, now),
+        |mut session| {
+          refuse(&mut session, msg);
+          drain(&mut session);
+          session
+        },
+        BatchSize::SmallInput,
+      );
+    });
+  }
 }
 
 fn session_call_refused(c: &mut Criterion) {

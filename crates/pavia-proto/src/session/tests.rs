@@ -2196,6 +2196,23 @@ fn refuses_an_admitted_call_with_nx() {
 }
 
 #[test]
+fn keeps_nx_when_a_refusal_exceeds_the_header_or_frame_limit() {
+  for length in [HeaderLimits::default().max_size, usize::try_from(MAX_FRAME_FLOOR).unwrap()] {
+    let mut session = welcomed_by_a_client_with(MAX_FRAME_FLOOR);
+    let admission = admitted_call(&mut session);
+    let status = ErrorStatus::try_from(StatusCode::Internal).unwrap();
+    session.refuse(admission, status, "m".repeat(length), Instant::now());
+    let sent = sent_frames(&mut session);
+    let [(2, Frame::Error(error))] = sent.as_slice() else {
+      panic!("{sent:?}");
+    };
+    assert_eq!((error.code, error.nx), (u64::from(StatusCode::ResourceExhausted), Some(true)));
+    assert_eq!(session.open_calls(), 0);
+    assert!(!session.is_ended());
+  }
+}
+
+#[test]
 fn ignores_a_refusal_after_the_answer() {
   let (mut session, _) = welcomed(None);
   let admission = admitted_call(&mut session);

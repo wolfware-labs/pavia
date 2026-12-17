@@ -681,11 +681,16 @@ impl Session {
   /// from this session. The driver owns one session per connection and never crosses sessions.
   /// An answered call or an ended session gets no further frame.
   ///
-  /// The driver's refusal messages fit the peer's frame and header limits. A larger message
-  /// that exceeds either limit is replaced by RESOURCE_EXHAUSTED without `nx`.
+  /// A refusal above the peer's frame or header limit becomes RESOURCE_EXHAUSTED with
+  /// `nx` still set. The handler never ran.
   pub fn refuse(&mut self, admission: Admission, status: ErrorStatus, msg: String, now: Instant) {
     self.now = now;
-    self.answer(admission.into_stream(), &Frame::Error(refusal(status, msg)));
+    let mut frame = Frame::Error(refusal(status, msg));
+    if !self.fits(&frame) {
+      let status = ErrorStatus::try_from(StatusCode::ResourceExhausted).expect("RESOURCE_EXHAUSTED is an error");
+      frame = Frame::Error(refusal(status, "refusal too large".to_owned()));
+    }
+    self.finish_answer(admission.into_stream(), &frame);
   }
 
   /// Sends `data`, one stream element already encoded in the session codec, as ITEM on the call
@@ -1343,6 +1348,10 @@ impl Session {
       ));
       &too_large
     };
+    self.finish_answer(stream, frame);
+  }
+
+  fn finish_answer(&mut self, stream: u64, frame: &Frame) {
     if let (Some(open), Some(frame_type)) = (self.calls.open.get_mut(&stream), frame.frame_type())
       && open.call.on_frame(Role::Callee, frame_type).is_ok()
     {
