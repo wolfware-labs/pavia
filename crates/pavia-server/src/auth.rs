@@ -50,7 +50,8 @@ impl Authenticator for Permissive {
 
 /// Decides whether a session may call a method: step 5 of the callee checks of §8.2, after the
 /// arguments are known to decode. A refusal is answered UNAUTHENTICATED for an anonymous session
-/// and PERMISSION_DENIED otherwise, with `nx`, and the handler never runs. It runs on the call's
+/// and PERMISSION_DENIED otherwise. A panic in `authorize` answers the call with INTERNAL.
+/// Both outcomes set `nx` because the handler never runs. The authorizer runs on the call's
 /// own task, so a slow decision holds up no other call. Per-method policies with metadata and the
 /// decoded arguments come with #165.
 pub trait Authorizer: Send + Sync {

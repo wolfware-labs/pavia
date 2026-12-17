@@ -111,8 +111,9 @@ type Authenticating<'a> = Pin<Box<dyn Future<Output = std::thread::Result<Result
 /// log the failure with `tracing`. The log joins an error and its sources with `: `, then cuts
 /// and escapes that text or the panic text using the same byte limit. A non-text panic payload
 /// is reported as `the panic payload is not text`.
-/// For each method and failure kind (panic, unexpected error or encoding failure), the session
-/// logs five failures and one final notice. Every call still gets its answer.
+/// For each method and failure kind (authorizer panic, handler panic, unexpected error or
+/// encoding failure), the session logs five failures and one final notice. Every call still
+/// gets its answer.
 /// A bidirectional handler ([`Handler::bidi`]) has both: it takes the caller's items and sends its
 /// own, and the two halves of the call close independently. Its `Ok(())` sends END and closes only
 /// the response half; the call stays open, holding its `max_calls` slot, until the caller's END or
@@ -161,7 +162,8 @@ type Authenticating<'a> = Pin<Box<dyn Future<Output = std::thread::Result<Result
 /// the ID's randomness, the session closes with INTERNAL instead.
 /// An authenticator panic is logged and closes the session with INTERNAL before registration.
 /// The driver uses [`AssertUnwindSafe`] because it drops the failed future without polling it
-/// again. The application remains responsible for any state shared across sessions.
+/// again. The application remains responsible for any state shared across sessions, including
+/// state in the authenticator and authorizer.
 ///
 /// When a deadline has passed and a whole message is already readable, the message goes in
 /// first: a late poll of this task is not the peer's silence. Past the idle deadline, a waiting
@@ -481,14 +483,17 @@ impl Disclosure {
   }
 
   fn answer<T: AsRef<str>>(&self, stream: u64, message: impl FnOnce() -> T) -> Command {
-    let msg = if self.disclose {
+    internal_error(stream, self.message(message))
+  }
+
+  fn message<T: AsRef<str>>(&self, message: impl FnOnce() -> T) -> String {
+    if self.disclose {
       let message = message();
       let text = message.as_ref();
       text[..text.floor_char_boundary(SessionConfig::MAX_INTERNAL_ERROR_MESSAGE)].to_owned()
     } else {
       self.generic.clone()
-    };
-    internal_error(stream, msg)
+    }
   }
 
   /// The answer to a call whose handler stopped at [`HandlerError::Closed`]: nothing is logged, and
@@ -540,6 +545,17 @@ struct CallRefusal {
 
 enum Refused {
   Denied(Refusal),
+  AuthorizerPanicked(Box<dyn Any + Send>),
+}
+
+async fn authorized(
+  authorizer: &impl Authorizer,
+  principal: &Principal,
+  method: &MethodName,
+) -> Result<bool, Box<dyn Any + Send>> {
+  AssertUnwindSafe(async { authorizer.authorize(principal, method).await })
+    .catch_unwind()
+    .await
 }
 
 fn dispatched(
@@ -765,16 +781,16 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     let yields = self.yields(stream, &entry.handler);
     let (accepts, undecodable) = self.accepts(stream, &entry.handler);
     let task = self.running.spawn(async move {
-      if authorizer.authorize(context.principal(), &method).await {
-        dispatched(admission, &handler, context, yields, accepts, arguments)
-          .await
-          .map_err(Failed::Handler)
-      } else {
-        Err(Failed::Refused(CallRefusal {
-          admission,
-          reason: Refused::Denied(Refusal::denied(context.principal())),
-        }))
-      }
+      let reason = match authorized(&*authorizer, context.principal(), &method).await {
+        Ok(true) => {
+          return dispatched(admission, &handler, context, yields, accepts, arguments)
+            .await
+            .map_err(Failed::Handler);
+        }
+        Ok(false) => Refused::Denied(Refusal::denied(context.principal())),
+        Err(payload) => Refused::AuthorizerPanicked(payload),
+      };
+      Err(Failed::Refused(CallRefusal { admission, reason }))
     });
     let running = RunningCall {
       stream,
@@ -923,10 +939,23 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
         Self::drain(session, stream);
         Command::End { stream }
       }
-      Ok(Err(Failed::Refused(CallRefusal {
-        admission,
-        reason: Refused::Denied(refusal),
-      }))) => {
+      Ok(Err(Failed::Refused(CallRefusal { admission, reason }))) => {
+        let refusal = match reason {
+          Refused::Denied(refusal) => refusal,
+          Refused::AuthorizerPanicked(payload) => {
+            let message = panic_message(&*payload);
+            if self.disclosure.failures.admit(id, &method, Failure::AuthorizerPanic, "call") {
+              tracing::error!(
+                session = id,
+                stream,
+                method = method.as_str(),
+                panic = %log_text(message),
+                "call authorizer panicked"
+              );
+            }
+            Refusal::new(StatusCode::Internal, self.disclosure.message(|| message))
+          }
+        };
         if let Some(stop) = stop {
           return Some(Input::Command(stop.answer(stream)));
         }

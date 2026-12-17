@@ -162,6 +162,48 @@ fn refuses_a_call_beyond_max_calls_with_nx() {
   }
 }
 
+#[derive(Clone, Copy)]
+struct Panics;
+
+impl Authorizer for Panics {
+  async fn authorize(&self, _: &Principal, _: &MethodName) -> bool {
+    panic!("authorizer failed")
+  }
+}
+
+#[derive(Clone, Copy)]
+struct PanicsBeforeFuture;
+
+impl Authorizer for PanicsBeforeFuture {
+  fn authorize(&self, _: &Principal, method: &MethodName) -> impl Future<Output = bool> + Send {
+    assert_ne!(method.as_str(), "test/busy", "authorizer failed");
+    std::future::ready(true)
+  }
+}
+
+fn check_authorizer_panic(authorizer: impl Authorizer + Copy + 'static) {
+  for codec in ["cbor", "json"] {
+    let error = expect_error(2, r#"{6: 13, 7: "internal error", 45: true}"#);
+    play(
+      codec,
+      "",
+      [send_call(2, "test/busy", "[]", 0, codec), error],
+      Permissive,
+      authorizer,
+    );
+  }
+}
+
+#[test]
+fn answers_an_authorizer_panic_with_nx() {
+  check_authorizer_panic(Panics);
+}
+
+#[test]
+fn answers_a_synchronous_authorizer_panic_with_nx() {
+  check_authorizer_panic(PanicsBeforeFuture);
+}
+
 #[test]
 fn answers_a_handler_panic_without_nx() {
   check_call("test/crash", 0, r#"{6: 13, 7: "internal error"}"#);

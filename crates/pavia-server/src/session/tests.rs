@@ -1616,11 +1616,88 @@ async fn panic_isolation_keeps_serving_after_an_authorizer_panics() {
   let (methods, runs) = chat();
   let (mut socket, _) = serving_as(methods, SessionConfig::default(), Arc::new(PanicOn("chat/send"))).await;
   send(&mut socket, call_frame(2, "chat/send", GENERAL_HELLO)).await;
-  assert_error(&next_answer(&mut socket).await, 2, 13);
+  assert_refused(&next_answer(&mut socket).await, 2, 13);
   assert_eq!(runs.load(Ordering::SeqCst), 0);
   send(&mut socket, call_frame(4, "chat/ping", &[0x80])).await;
   let answer = next_answer(&mut socket).await;
   assert_eq!((answer.stream, answer.frame_type), (4, 0x13));
+}
+
+struct PanicsBeforeFuture;
+
+impl Authorizer for PanicsBeforeFuture {
+  fn authorize(&self, _: &Principal, method: &MethodName) -> impl Future<Output = bool> + Send {
+    assert_ne!(method.as_str(), "chat/send", "the authorizer fails");
+    std::future::ready(true)
+  }
+}
+
+#[tokio::test]
+async fn refuses_a_call_whose_authorizer_panics_before_its_future() {
+  let (methods, runs) = chat();
+  let (mut socket, _) = serving_as(methods, SessionConfig::default(), Arc::new(PanicsBeforeFuture)).await;
+  send(&mut socket, call_frame(2, "chat/send", GENERAL_HELLO)).await;
+  assert_refused(&next_answer(&mut socket).await, 2, 13);
+  assert_eq!(runs.load(Ordering::SeqCst), 0);
+}
+
+struct PanicsAfterFive(AtomicUsize);
+
+impl Authorizer for PanicsAfterFive {
+  async fn authorize(&self, _: &Principal, _: &MethodName) -> bool {
+    assert!(self.0.fetch_add(1, Ordering::SeqCst) < 5, "the authorizer fails");
+    true
+  }
+}
+
+#[tokio::test]
+async fn logs_an_authorizer_panic_apart_from_handler_panics() {
+  let (log, _logging) = capture_log();
+  let (methods, _) = chat();
+  let authorizer = Arc::new(PanicsAfterFive(AtomicUsize::new(0)));
+  let (mut socket, id) = serving_as(methods, SessionConfig::default(), authorizer).await;
+  internal_calls(&mut socket, "chat/crash", 2, 5).await;
+  let mut answers = Vec::new();
+  for stream in (12..=22).step_by(2) {
+    send(&mut socket, call_frame(stream, "chat/crash", &[0x80])).await;
+    answers.push((stream, next_answer(&mut socket).await));
+  }
+  assert_eq!(lines_naming(&log, "call handler panicked"), 5);
+  assert_eq!(lines_naming(&log, "call authorizer panicked"), 5, "{}", log.text());
+  assert_eq!(lines_naming(&log, "no more of these failures are logged"), 1);
+  assert_eq!(lines_naming(&log, "failure=AuthorizerPanic"), 1);
+  assert_every_line_names(&log, &id);
+  for (stream, answer) in answers {
+    assert_refused(&answer, u64::from(stream), 13);
+  }
+}
+
+#[tokio::test]
+async fn logs_an_authorizer_panic_even_when_cancel_wins() {
+  let (log, _logging) = capture_log();
+  let (methods, runs) = chat();
+  let mut calls = bare_calls_with(&methods, PanicOn("chat/send"));
+  let mut session = established_for_calls();
+  let frame = call_frame(2, "chat/send", GENERAL_HELLO);
+  session.handle_input(Input::Message(frame.into()), std::time::Instant::now());
+  let Some(Output::Call { stream, call, admission }) = session.poll_output() else {
+    panic!("expected an admitted call");
+  };
+  calls.dispatch(stream, &call, admission, &mut session);
+  eventually(|| calls.tasks[&stream].is_finished(), "the authorizer to panic").await;
+  calls.stop(stream, Stop::Cancelled);
+  let joined = calls.running.join_next_with_id().await.unwrap();
+  assert!(matches!(
+    calls.answered(joined, &mut session),
+    Some(Input::Command(Command::Error {
+      stream: 2,
+      code: StatusCode::Cancelled,
+      nx: false,
+      ..
+    }))
+  ));
+  assert_eq!(runs.load(Ordering::SeqCst), 0);
+  assert_eq!(lines_naming(&log, "call authorizer panicked"), 1, "{}", log.text());
 }
 
 #[tokio::test]
@@ -2924,12 +3001,16 @@ async fn answers_a_refused_call_cancelled_in_the_same_message_once() {
 }
 
 fn bare_calls(methods: &MethodRegistry<Handler>) -> Calls<'_, AllowAll> {
+  bare_calls_with(methods, AllowAll)
+}
+
+fn bare_calls_with<Z: Authorizer>(methods: &MethodRegistry<Handler>, authorizer: Z) -> Calls<'_, Z> {
   let (items, item_inbox) = mpsc::channel(1);
   let (pulls, pull_inbox) = mpsc::channel(1);
   Calls {
     methods,
     codec: Codec::Cbor,
-    authorizer: Arc::new(AllowAll),
+    authorizer: Arc::new(authorizer),
     principal: Arc::new(Principal::anonymous()),
     disclosure: Disclosure {
       generic: "internal error".to_owned(),
