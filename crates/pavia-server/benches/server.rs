@@ -1,6 +1,7 @@
 //! Benchmarks of the public API: building a method registry of 20 server and 20 client methods
 //! (§8.1), looking up a declared client method, rendering its manifest (§12.2), and one session
 //! served over an in-memory pipe, set up once per benchmark, answering a client CALL (§8.2),
+//! reading the caller's user ID and group membership (`session/loopback/caller`, §7.5, §13.2),
 //! making a server call to a declared client method that the client answers with RESULT or
 //! ERROR (§8.8, §8.4), and notifying the client from a handler, whose context checks it against
 //! the client declarations and queues it as checked, so the session sends it as it is, or by a
@@ -552,6 +553,7 @@ fn session_loopback_call(c: &mut Criterion) {
   });
 }
 
+/// Measures a handler that reads its caller's user ID and its own session's group membership.
 fn session_loopback_caller(c: &mut Criterion) {
   let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
   let registry = Registry::new();
