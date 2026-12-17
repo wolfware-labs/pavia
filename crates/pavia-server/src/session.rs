@@ -100,8 +100,9 @@ type Authenticating<'a> = Pin<Box<dyn Future<Output = std::thread::Result<Result
 /// (an unexpected handler error, a panic, a value the codec cannot encode or one nested deeper than
 /// the client decodes, §12.3) is answered INTERNAL with the configured generic message, or its own
 /// text cut to `MAX_INTERNAL_ERROR_MESSAGE` bytes in development mode (§8.4, §14). Both modes
-/// log the failure with `tracing`. Panic text is cut to the same byte limit and escaped in the
-/// log. A non-text panic payload is reported as `the panic payload is not text`.
+/// log the failure with `tracing`. The log joins an error and its sources with `: `, then cuts
+/// and escapes that text or the panic text using the same byte limit. A non-text panic payload
+/// is reported as `the panic payload is not text`.
 /// For each method and failure kind (panic, unexpected error or encoding failure), the session
 /// logs five failures and one final notice. Every call still gets its answer.
 /// A bidirectional handler ([`Handler::bidi`]) has both: it takes the caller's items and sends its
@@ -443,7 +444,13 @@ impl Disclosure {
     error: &(dyn Error + 'static),
   ) -> Command {
     if self.failures.admit(session, method, failure, "call") {
-      tracing::error!(session, stream, method = method.as_str(), error = %log_text(&error_chain(error)), "call failed unexpectedly");
+      tracing::error!(
+        session,
+        stream,
+        method = method.as_str(),
+        error = %log_text(&error_chain(error)),
+        "call failed unexpectedly"
+      );
     }
     self.answer(stream, || error.to_string())
   }

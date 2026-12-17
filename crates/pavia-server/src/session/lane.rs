@@ -3,10 +3,11 @@
 //!
 //! A NOTIFY is checked when it arrives and dropped with a log line when it names no `notify`
 //! method or its arguments do not fit. The rest wait in order; each runs the authorizer and then
-//! the handler, and the next starts only once that has completed. A panic is logged with its
-//! text cut and escaped, and the next notification still runs. For each method, panics and
-//! unexpected errors each get five log lines and one final notice per session, counted apart
-//! from calls. Nothing is ever sent back.
+//! the handler, and the next starts only once that has completed. The next notification still
+//! runs after a panic. The log joins an unexpected error and its sources with `: `. It cuts
+//! that text or the panic text to `MAX_INTERNAL_ERROR_MESSAGE` bytes before escaping it.
+//! For each method, panics and unexpected errors each get five log lines and one final notice
+//! per session, counted apart from calls. Nothing is ever sent back.
 
 use std::collections::VecDeque;
 use std::error::Error;

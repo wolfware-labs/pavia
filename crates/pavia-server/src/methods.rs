@@ -836,8 +836,10 @@ pub(crate) fn encode(value: &Value, codec: Codec, parent: usize) -> Result<Bytes
 pub enum HandlerError {
   /// A deliberate error, answered exactly as given.
   Status(StatusError),
-  /// Anything else, such as a database or I/O error. It is answered INTERNAL with the configured
-  /// generic message, or its own text in development mode, and logged in full either way.
+  /// Anything else, such as a database or I/O error. A call gets INTERNAL with the configured
+  /// generic message, or the error's own text in development mode. In both modes the log joins
+  /// the error and its sources with `: `, cuts the text to `MAX_INTERNAL_ERROR_MESSAGE` bytes
+  /// and escapes it. Each session logs five failures and one final notice per method and kind.
   Unexpected(Box<dyn Error + Send + Sync>),
   /// The call takes no more items: it was cancelled or has ended, or its session has, which is
   /// what `?` makes of [`ItemError::Refused`] with
