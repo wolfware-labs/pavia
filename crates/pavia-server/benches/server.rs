@@ -29,6 +29,8 @@
 //! session that belongs to 64 groups (§13.2).
 //! `targets/loopback/all_two_codecs` encodes one notification in both CBOR and JSON
 //! and delivers it to 16 CBOR clients.
+//! From outside any session, `context/loopback/notify_group` notifies a group of 16 clients
+//! and `context/loopback/call` calls one client and waits for its RESULT.
 
 use std::future::Future;
 use std::future::{poll_fn, ready};
@@ -54,7 +56,7 @@ use pavia_proto::stream::Shape;
 use pavia_server::auth::{AllowAll, AuthFailure, Authenticator, Authorizer, Permissive, Principal, RequestContext};
 use pavia_server::manifest;
 use pavia_server::methods::{
-  Accepts, Handler, HandlerContext, HandlerError, MethodEntry, MethodName, MethodRegistry, StatusError, Yields,
+  Accepts, EndpointContext, Handler, HandlerContext, HandlerError, MethodEntry, MethodName, MethodRegistry, StatusError, Yields,
 };
 use pavia_server::session;
 use pavia_server::sessions::{CallOptions, GroupName, Handle, MAX_USER_ID_BYTES, Registry, Target, UserId};
@@ -1911,6 +1913,58 @@ fn targets_loopback(c: &mut Criterion) {
   }
 }
 
+fn context_loopback(c: &mut Criterion) {
+  let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
+  let registry = Registry::new();
+  let (methods, _ticks) = declared_methods();
+  let endpoint = endpoint("/rt", Arc::clone(&methods), registry.clone(), Permissive);
+  let context = EndpointContext::new(registry.clone(), &methods, endpoint.config());
+  let group = GroupName::parse("g").expect("a group name");
+  let mut clients = runtime.block_on(async {
+    let mut clients = Vec::new();
+    for _ in 0..16 {
+      let client = connect(&endpoint, &registry).await;
+      assert_eq!(context.add_to_group(&client.id, &group), Ok(true));
+      clients.push(client);
+    }
+    clients
+  });
+  let target = Target::group(group);
+  let progress = MethodName::parse("ui/progress").expect("a method name");
+  c.bench_function("context/loopback/notify_group", |b| {
+    b.iter(|| {
+      runtime.block_on(async {
+        context
+          .notify(&target, &progress, vec![Value::Unsigned(70)])
+          .await
+          .expect("encodable");
+        for client in &mut clients {
+          let (stream, kind, data) = client.next().await;
+          assert_eq!((stream, kind, data.as_slice()), (0, NOTIFY, PROGRESS));
+        }
+      });
+    });
+  });
+
+  let confirm = MethodName::parse("ui/confirm").expect("a method name");
+  let client = &mut clients[0];
+  let id = client.id.clone();
+  c.bench_function("context/loopback/call", |b| {
+    b.iter(|| {
+      runtime.block_on(async {
+        let call = context.call(&id, &confirm, Vec::new(), CallOptions::default());
+        let answer = async {
+          let (stream, kind, data) = client.next().await;
+          assert_eq!((kind, data.as_slice()), (CALL, &[0x80][..]));
+          client.send(frame(stream, RESULT, &[], &[0xf5])).await;
+        };
+        let (result, ()) = tokio::join!(call, answer);
+        assert_eq!(result, Ok(Value::Bool(true)));
+      });
+    });
+  });
+}
+
 criterion_group!(
   benches,
   methods_register,
@@ -1953,6 +2007,7 @@ criterion_group!(
   session_loopback_end_open_calls,
   registry_groups,
   session_loopback_end_with_groups,
-  targets_loopback
+  targets_loopback,
+  context_loopback
 );
 criterion_main!(benches);
