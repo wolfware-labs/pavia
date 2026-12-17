@@ -9,10 +9,11 @@ use pavia_proto::session_id::SessionId;
 use tokio::sync::mpsc;
 
 use super::{CallOptions, GroupName, Handle, QUEUE, Queued, Registry, Target, TooManyGroups, UserId, Welcomed};
-use crate::broker::{Envelope, Location};
+use crate::broker::{Envelope, Location, Topic};
 use crate::encoded::admit;
 use crate::methods::MethodName;
-use crate::test_support::{EXPECT_WITHIN, confirm, session_channel};
+use crate::test_support::Interest::{Subscribe, Unsubscribe};
+use crate::test_support::{EXPECT_WITHIN, Recorder, confirm, session_channel};
 
 fn id(text: &str) -> SessionId {
   SessionId::parse(text).unwrap()
@@ -508,6 +509,127 @@ fn indexes_case_distinct_users_separately() {
   assert_eq!(registry.user_sessions("ana"), [id("a")]);
   assert_eq!(registry.user_sessions("Ana"), [id("b")]);
   assert_eq!(registry.user_count(), 2);
+}
+
+#[test]
+fn interest_first_join_subscribes_and_last_leave_unsubscribes_a_group() {
+  let (registry, recorder) = Recorder::registry();
+  let (a, b) = (id("s_a"), id("s_b"));
+  let _first = registry.register(welcomed(a.clone(), None, Codec::Cbor), handle().0);
+  let _second = registry.register(welcomed(b.clone(), None, Codec::Cbor), handle().0);
+  recorder.interest();
+  let g = group("g");
+  assert_eq!(registry.add_to_group(&a, &g), Ok(true));
+  assert_eq!(recorder.interest(), [Subscribe(Topic::Group(g.clone()))]);
+  assert_eq!(registry.add_to_group(&a, &g), Ok(true));
+  assert_eq!(registry.add_to_group(&b, &g), Ok(true));
+  assert!(registry.remove_from_group(&a, "g"));
+  assert!(!registry.remove_from_group(&a, "g"));
+  assert!(recorder.interest().is_empty());
+  assert!(registry.remove_from_group(&b, "g"));
+  assert_eq!(recorder.interest(), [Unsubscribe(Topic::Group(g))]);
+}
+
+#[test]
+fn interest_a_users_first_and_last_session_change_its_user_topic() {
+  let (registry, recorder) = Recorder::registry();
+  let user = Topic::User(UserId::parse("ana").unwrap());
+  let a = registry.register(welcomed(id("s_a"), Some("ana"), Codec::Cbor), handle().0);
+  assert_eq!(
+    recorder.interest(),
+    [
+      Subscribe(Topic::Session(id("s_a"))),
+      Subscribe(user.clone()),
+      Subscribe(Topic::All)
+    ]
+  );
+  let b = registry.register(welcomed(id("s_b"), Some("ana"), Codec::Cbor), handle().0);
+  assert_eq!(recorder.interest(), [Subscribe(Topic::Session(id("s_b")))]);
+  drop(a);
+  assert_eq!(recorder.interest(), [Unsubscribe(Topic::Session(id("s_a")))]);
+  drop(b);
+  assert_eq!(
+    recorder.interest(),
+    [
+      Unsubscribe(Topic::Session(id("s_b"))),
+      Unsubscribe(user),
+      Unsubscribe(Topic::All)
+    ]
+  );
+}
+
+#[test]
+fn interest_each_session_and_the_first_and_last_session_change_session_and_all_topics() {
+  let (registry, recorder) = Recorder::registry();
+  let a = Topic::Session(id("s_a"));
+  let b = Topic::Session(id("s_b"));
+  let first = registry.register(welcomed(id("s_a"), None, Codec::Cbor), handle().0);
+  assert_eq!(recorder.interest(), [Subscribe(a.clone()), Subscribe(Topic::All)]);
+  let second = registry.register(welcomed(id("s_b"), None, Codec::Cbor), handle().0);
+  assert_eq!(recorder.interest(), [Subscribe(b.clone())]);
+  let replacement = registry.register(welcomed(id("s_a"), None, Codec::Cbor), handle().0);
+  drop(first);
+  assert!(recorder.interest().is_empty());
+  drop(second);
+  assert_eq!(recorder.interest(), [Unsubscribe(b)]);
+  drop(replacement);
+  assert_eq!(recorder.interest(), [Unsubscribe(a), Unsubscribe(Topic::All)]);
+}
+
+#[test]
+fn interest_ending_a_session_unsubscribes_the_topics_it_held_alone() {
+  let (registry, recorder) = Recorder::registry();
+  let a = registry.register(welcomed(id("s_a"), Some("ana"), Codec::Cbor), handle().0);
+  let _b = registry.register(welcomed(id("s_b"), None, Codec::Cbor), handle().0);
+  for session in [id("s_a"), id("s_b")] {
+    assert_eq!(registry.add_to_group(&session, &group("shared")), Ok(true));
+  }
+  assert_eq!(registry.add_to_group(&id("s_a"), &group("private")), Ok(true));
+  recorder.interest();
+  drop(a);
+  assert_eq!(
+    recorder.interest(),
+    [
+      Unsubscribe(Topic::Session(id("s_a"))),
+      Unsubscribe(Topic::User(UserId::parse("ana").unwrap())),
+      Unsubscribe(Topic::Group(group("private"))),
+    ]
+  );
+}
+
+#[tokio::test]
+async fn interest_lookalike_names_give_distinct_topics() {
+  let (registry, recorder) = Recorder::registry();
+  let mut clients = Vec::new();
+  for (session, user, name) in [("a", "*", "x.y"), ("b", "x.y", "x"), ("c", "a", "a")] {
+    let (handle, commands) = handle();
+    let registration = registry.register(welcomed(id(session), Some(user), Codec::Cbor), handle);
+    assert_eq!(registry.add_to_group(&id(session), &group(name)), Ok(true));
+    clients.push((registration, commands));
+  }
+  let changes = recorder.interest();
+  assert_eq!(changes.len(), 10, "{changes:?}");
+  let mut topics = std::collections::HashSet::new();
+  for change in changes {
+    let Subscribe(topic) = change else {
+      panic!("unexpected change {change:?}");
+    };
+    assert!(topics.insert(topic));
+  }
+  for user in ["*", "x.y", "a"] {
+    assert!(topics.contains(&Topic::User(UserId::parse(user).unwrap())));
+  }
+  for name in ["x.y", "x", "a"] {
+    assert!(topics.contains(&Topic::Group(group(name))));
+  }
+  registry
+    .broker()
+    .publish(notification(&registry, Target::group(group("x.y"))))
+    .await
+    .unwrap();
+  assert!(matches!(clients[0].1.try_recv(), Ok(Queued::CheckedNotify { .. })));
+  assert!(clients[1].1.is_empty());
+  assert!(clients[2].1.is_empty());
 }
 
 #[tokio::test]

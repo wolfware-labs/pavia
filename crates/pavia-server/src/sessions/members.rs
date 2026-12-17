@@ -5,6 +5,14 @@ use std::hash::Hash;
 
 use pavia_proto::session_id::SessionId;
 
+/// Whether a membership change starts or ends local interest in the key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Edge {
+  First,
+  Last,
+  Neither,
+}
+
 /// The sessions under each key. A key exists only while it has members.
 #[derive(Debug)]
 pub(super) struct Members<K> {
@@ -19,21 +27,28 @@ impl<K> Default for Members<K> {
 }
 
 impl<K: Eq + Hash> Members<K> {
-  /// Adds a session and returns whether this membership is new.
-  pub(super) fn insert(&mut self, key: K, id: SessionId) -> bool {
-    self.by_key.entry(key).or_default().insert(id)
+  /// Reports the first member only on the transition from an empty set.
+  pub(super) fn insert(&mut self, key: K, id: SessionId) -> Edge {
+    let members = self.by_key.entry(key).or_default();
+    if members.insert(id) && members.len() == 1 {
+      Edge::First
+    } else {
+      Edge::Neither
+    }
   }
 
   /// Removes a session and drops the key if its last member left.
-  pub(super) fn remove(&mut self, key: K, id: &SessionId) -> bool {
+  pub(super) fn remove(&mut self, key: K, id: &SessionId) -> Edge {
     let Entry::Occupied(mut entry) = self.by_key.entry(key) else {
-      return false;
+      return Edge::Neither;
     };
-    let removed = entry.get_mut().remove(id);
+    entry.get_mut().remove(id);
     if entry.get().is_empty() {
       entry.remove();
+      Edge::Last
+    } else {
+      Edge::Neither
     }
-    removed
   }
 
   /// The sessions under a key, looked up by its borrowed form.

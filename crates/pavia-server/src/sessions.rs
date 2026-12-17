@@ -16,6 +16,8 @@
 //! union of group memberships, or the sessions of one or more authenticated users. [`Target::except`]
 //! removes sessions after that union. Resolution skips unknown names and ended sessions. A handler sends through
 //! [`HandlerContext::notify_target`](crate::methods::HandlerContext::notify_target).
+//! The registry subscribes to a broker topic when its first local member arrives.
+//! It unsubscribes when the last local member leaves.
 //!
 //! The registry indexes group memberships under the same lock as registrations (§13.2).
 //! [`GroupName`] accepts 1 to 255 bytes from the channel name character set (§10.1).
@@ -50,7 +52,7 @@ use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::time::{Instant, timeout_at};
 
 use crate::broker::memory::InMemory;
-use crate::broker::{Broker, Envelope, MessageId, NodeId};
+use crate::broker::{Broker, Envelope, MessageId, NodeId, Topic};
 use crate::methods::MethodName;
 
 mod call;
@@ -60,7 +62,7 @@ mod target;
 
 pub use call::{CallError, CallOptions};
 pub use groups::{GroupName, InvalidGroupName, TooManyGroups};
-use members::Members;
+use members::{Edge, Members};
 pub use pavia_proto::user_id::{InvalidUserId, MAX_USER_ID_BYTES, UserId};
 pub use target::Target;
 
@@ -475,16 +477,24 @@ impl Inner {
   }
 
   /// Removes the registration still current for this ID and all of its group and user memberships.
-  fn remove(&mut self, id: &SessionId, registration: u64) {
+  fn remove(&mut self, id: &SessionId, registration: u64, broker: &dyn Broker) {
     if let Some(entry) = self.sessions.get(id)
       && entry.registration == registration
-      && let Some(removed) = self.sessions.remove(id)
+      && let Some(mut removed) = self.sessions.remove(id)
     {
-      if let Some(user) = removed.user {
-        self.users.remove(user, id);
+      let last_user = removed.user.filter(|user| self.users.remove(user.clone(), id) == Edge::Last);
+      removed
+        .groups
+        .retain(|name| self.groups.remove(name.clone(), id) == Edge::Last);
+      broker.unsubscribe(&Topic::Session(id.clone()));
+      if let Some(user) = last_user {
+        broker.unsubscribe(&Topic::User(user));
       }
       for name in removed.groups {
-        self.groups.remove(name, id);
+        broker.unsubscribe(&Topic::Group(name));
+      }
+      if self.sessions.is_empty() {
+        broker.unsubscribe(&Topic::All);
       }
     }
   }
@@ -562,7 +572,9 @@ impl Registry {
       return Err(TooManyGroups { limit: max });
     }
     entry.groups.insert(group.clone());
-    inner.groups.insert(group.clone(), id.clone());
+    if inner.groups.insert(group.clone(), id.clone()) == Edge::First {
+      self.broker.subscribe(&Topic::Group(group.clone()));
+    }
     Ok(true)
   }
 
@@ -572,7 +584,10 @@ impl Registry {
     let Some(name) = inner.sessions.get_mut(id).and_then(|entry| entry.groups.take(group)) else {
       return false;
     };
-    inner.groups.remove(name, id)
+    if inner.groups.remove(name.clone(), id) == Edge::Last {
+      self.broker.unsubscribe(&Topic::Group(name));
+    }
+    true
   }
 
   /// Returns true if the session is live and belongs to `group`.
@@ -689,8 +704,13 @@ impl Registry {
           groups: HashSet::new(),
           user: user.clone(),
         });
-        if let Some(user) = user {
-          inner.users.insert(user, id.clone());
+        let first_user = user.filter(|user| inner.users.insert(user.clone(), id.clone()) == Edge::First);
+        self.broker.subscribe(&Topic::Session(id.clone()));
+        if let Some(user) = first_user {
+          self.broker.subscribe(&Topic::User(user));
+        }
+        if inner.sessions.len() == 1 {
+          self.broker.subscribe(&Topic::All);
         }
       }
     }
@@ -718,7 +738,10 @@ pub(crate) struct Registration {
 
 impl Drop for Registration {
   fn drop(&mut self) {
-    self.registry.lock().remove(&self.id, self.registration);
+    self
+      .registry
+      .lock()
+      .remove(&self.id, self.registration, self.registry.broker());
   }
 }
 
