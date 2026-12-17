@@ -484,18 +484,22 @@ impl Inner {
   fn remove(&mut self, id: &SessionId, registration: u64, broker: &dyn Broker) {
     if let Some(entry) = self.sessions.get(id)
       && entry.registration == registration
-      && let Some(mut removed) = self.sessions.remove(id)
+      && let Some(removed) = self.sessions.remove(id)
     {
-      let last_user = removed.user.filter(|user| self.users.remove(user.clone(), id) == Edge::Last);
-      removed
-        .groups
-        .retain(|name| self.groups.remove(name.clone(), id) == Edge::Last);
-      broker.unsubscribe(&Topic::Session(id.clone()));
-      if let Some(user) = last_user {
-        broker.unsubscribe(&Topic::User(user));
+      let mut emptied = Vec::new();
+      if let Some(user) = removed.user
+        && self.users.remove(user.clone(), id) == Edge::Last
+      {
+        emptied.push(Topic::User(user));
       }
       for name in removed.groups {
-        broker.unsubscribe(&Topic::Group(name));
+        if self.groups.remove(name.clone(), id) == Edge::Last {
+          emptied.push(Topic::Group(name));
+        }
+      }
+      broker.unsubscribe(&Topic::Session(id.clone()));
+      for topic in emptied {
+        broker.unsubscribe(&topic);
       }
       if self.sessions.is_empty() {
         broker.unsubscribe(&Topic::All);
@@ -708,7 +712,12 @@ impl Registry {
           groups: HashSet::new(),
           user: user.clone(),
         });
-        let first_user = user.filter(|user| inner.users.insert(user.clone(), id.clone()) == Edge::First);
+        let mut first_user = None;
+        if let Some(user) = user
+          && inner.users.insert(user.clone(), id.clone()) == Edge::First
+        {
+          first_user = Some(user);
+        }
         self.broker.subscribe(&Topic::Session(id.clone()));
         if let Some(user) = first_user {
           self.broker.subscribe(&Topic::User(user));
