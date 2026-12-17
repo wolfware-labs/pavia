@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use bytes::Bytes;
 use futures_util::FutureExt;
 use pavia_proto::data::{Codec, Value};
 use pavia_proto::registry::{CloseCode, StatusCode};
@@ -8,6 +9,9 @@ use pavia_proto::session_id::SessionId;
 use tokio::sync::mpsc;
 
 use super::{CallOptions, GroupName, Handle, QUEUE, Queued, Registry, Target, TooManyGroups, UserId, Welcomed};
+use crate::broker::{Envelope, Location};
+use crate::encoded::admit;
+use crate::methods::MethodName;
 use crate::test_support::{EXPECT_WITHIN, confirm, session_channel};
 
 fn id(text: &str) -> SessionId {
@@ -144,7 +148,7 @@ fn removes_an_entry_even_after_a_panic_poisoned_the_lock() {
   let registration = registry.register(welcomed(id("s_a"), None, Codec::Cbor), handle().0);
   let poisoner = registry.clone();
   let _ = std::thread::spawn(move || {
-    let _guard = poisoner.inner.lock().unwrap();
+    let _guard = poisoner.lock();
     panic!("poison the registry lock");
   })
   .join();
@@ -506,8 +510,95 @@ fn indexes_case_distinct_users_separately() {
   assert_eq!(registry.user_count(), 2);
 }
 
+#[tokio::test]
+async fn the_default_broker_locates_every_registered_session_on_this_node() {
+  let registry = Registry::new();
+  let broker = registry.broker();
+  assert_eq!(broker.locate(&id("s_unknown")).await.unwrap(), None);
+  for (session, codec) in [(id("s_a"), Codec::Cbor), (id("s_b"), Codec::Json)] {
+    let registration = registry.register(welcomed(session.clone(), None, codec), handle().0);
+    assert_eq!(
+      broker.locate(&session).await.unwrap(),
+      Some(Location {
+        node: broker.node(),
+        codec
+      })
+    );
+    drop(registration);
+    assert_eq!(broker.locate(&session).await.unwrap(), None);
+  }
+}
+
+fn notification(registry: &Registry, target: Target) -> Envelope {
+  Envelope {
+    origin: registry.broker().node(),
+    id: registry.next_message(),
+    target,
+    method: MethodName::parse("ui/progress").unwrap(),
+    data: admit(&Value::Array(vec![Value::Null]), &[Codec::Cbor], &[Codec::Cbor], 0).unwrap(),
+  }
+}
+
+#[tokio::test]
+async fn local_delivery_skips_a_recipient_whose_codec_the_envelope_lacks() {
+  let registry = Registry::new();
+  let (cbor, mut received) = handle();
+  let (json, skipped) = handle();
+  let _cbor = registry.register(welcomed(id("s_a"), None, Codec::Cbor), cbor);
+  let _json = registry.register(welcomed(id("s_b"), None, Codec::Json), json);
+  registry.local.deliver(&notification(&registry, Target::all())).await;
+  assert!(skipped.is_empty());
+  assert_eq!(
+    received.try_recv().unwrap(),
+    Queued::CheckedNotify {
+      method: "ui/progress".to_owned(),
+      data: Bytes::from_static(&[0x81, 0xf6]),
+    }
+  );
+}
+
+#[tokio::test]
+async fn enqueue_polls_healthy_recipients_with_the_full_queue_first_or_last() {
+  for full_first in [true, false] {
+    let registry = Registry::new();
+    let envelope = notification(&registry, Target::all());
+    let (full, full_inbox) = session_channel();
+    for _ in 0..QUEUE {
+      full
+        .send_checked(envelope.method.as_str().to_owned(), Bytes::new())
+        .await
+        .unwrap();
+    }
+    let (left, mut left_inbox) = handle();
+    let (right, mut right_inbox) = handle();
+    let handles = if full_first {
+      [full, left, right]
+    } else {
+      [left, right, full]
+    };
+    let _registrations: Vec<_> = ["s_a", "s_b", "s_c"]
+      .into_iter()
+      .zip(handles)
+      .map(|(name, handle)| registry.register(welcomed(id(name), None, Codec::Cbor), handle))
+      .collect();
+    let mut send = std::pin::pin!(registry.local.deliver(&envelope));
+    assert!(send.as_mut().now_or_never().is_none());
+    for inbox in [&mut left_inbox, &mut right_inbox] {
+      assert_eq!(
+        inbox.try_recv().unwrap(),
+        Queued::CheckedNotify {
+          method: envelope.method.as_str().to_owned(),
+          data: Bytes::from_static(&[0x81, 0xf6])
+        }
+      );
+    }
+    drop(full_inbox);
+    assert!(send.now_or_never().is_some());
+  }
+}
+
 fn assert_recipients(registry: &Registry, target: Target, expected: &[(&Handle, Codec)]) {
-  let recipients = registry.resolve(&target);
+  let recipients = registry.lock().resolve(&target);
   assert_eq!(recipients.len(), expected.len(), "{target:?}");
   for (handle, codec) in expected {
     assert_eq!(

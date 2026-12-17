@@ -5,8 +5,9 @@ use pavia_proto::data::{self, Codec, EncodeError, Value};
 
 use crate::methods::encode;
 
-/// A shared data section for each codec used by the recipients.
+/// Shared data for every distinct offered codec on a fan-out or the session's codec on a single send.
 #[derive(Debug)]
+#[cfg_attr(test, derive(Clone, PartialEq))]
 pub(crate) struct Encoded {
   /// Encodings in the order requested.
   by_codec: Vec<(Codec, Bytes)>,
@@ -21,7 +22,7 @@ impl Encoded {
 }
 
 /// Admits `value` in all offered codecs at its framing depth and encodes the codecs in `needed`.
-/// Each codec in `needed` must be distinct and present in `offered`.
+/// A fan-out needs every distinct offered codec. A single session needs only its negotiated codec.
 pub(crate) fn admit(value: &Value, offered: &[Codec], needed: &[Codec], parent: usize) -> Result<Encoded, EncodeError> {
   for &codec in offered.iter().filter(|codec| !needed.contains(codec)) {
     data::check(value, codec, parent)?;

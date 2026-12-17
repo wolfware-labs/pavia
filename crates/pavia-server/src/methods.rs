@@ -46,7 +46,8 @@ use pavia_proto::stream::Shape;
 use thiserror::Error;
 
 use crate::auth::Principal;
-use crate::delivery::{Delivery, admit};
+use crate::delivery::Delivery;
+use crate::encoded::admit;
 use crate::manifest::manifest_shape;
 use crate::sessions::{CallError, CallOptions, GroupName, Handle, Target, TooManyGroups};
 

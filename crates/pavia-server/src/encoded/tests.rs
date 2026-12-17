@@ -1,6 +1,6 @@
 use pavia_proto::data::{Codec, EncodeError, Value};
 
-use crate::delivery::admit;
+use crate::encoded::admit;
 use crate::methods::encode;
 use crate::test_support::nested;
 

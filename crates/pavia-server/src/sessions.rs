@@ -41,6 +41,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use bytes::Bytes;
+use futures_util::future::join_all;
 use pavia_proto::data::{Codec, Value};
 use pavia_proto::session::Command;
 use pavia_proto::session_id::SessionId;
@@ -48,6 +49,8 @@ use tokio::sync::mpsc::error::SendError;
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::time::{Instant, timeout_at};
 
+use crate::broker::memory::InMemory;
+use crate::broker::{Broker, Envelope, MessageId, NodeId};
 use crate::methods::MethodName;
 
 mod call;
@@ -365,9 +368,46 @@ impl Drop for Pending<'_> {
 }
 
 /// Every established session of one endpoint. Cloning it gives another view of the same sessions.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Registry {
-  inner: Arc<Mutex<Inner>>,
+  local: Local,
+  broker: Arc<dyn Broker>,
+  messages: Arc<AtomicU64>,
+}
+
+impl Default for Registry {
+  fn default() -> Self {
+    Self::with_max_groups(DEFAULT_MAX_GROUPS)
+  }
+}
+
+/// Sharing only the local index keeps the broker from owning itself.
+#[derive(Debug, Clone)]
+pub(crate) struct Local(Arc<Mutex<Inner>>);
+
+impl Local {
+  fn lock(&self) -> MutexGuard<'_, Inner> {
+    self.0.lock().unwrap_or_else(PoisonError::into_inner)
+  }
+
+  pub(crate) fn codec(&self, id: &SessionId) -> Option<Codec> {
+    self.lock().sessions.get(id).map(|entry| entry.codec)
+  }
+
+  /// Resolves under the lock, then polls all queues together. A closed queue drops its notification.
+  pub(crate) async fn deliver(&self, envelope: &Envelope) {
+    let recipients = self.lock().resolve(&envelope.target);
+    join_all(recipients.into_iter().filter_map(|recipient| {
+      let data = envelope.data.get(recipient.codec)?;
+      Some(async move {
+        let _ = recipient
+          .handle
+          .send_checked(envelope.method.as_str().to_owned(), data.clone())
+          .await;
+      })
+    }))
+    .await;
+  }
 }
 
 /// Registration data from the WELCOME that the driver is about to write.
@@ -425,7 +465,7 @@ impl Inner {
     };
     ids
       .into_iter()
-      .filter(|id| !target.except.contains(*id))
+      .filter(|id| !target.excludes(id))
       .filter_map(|id| self.sessions.get(id))
       .map(|entry| Recipient {
         handle: entry.handle.clone(),
@@ -452,11 +492,11 @@ impl Inner {
 
 /// A live session selected for a notification.
 #[derive(Debug)]
-pub(crate) struct Recipient {
+struct Recipient {
   /// The session's command queue.
-  pub(crate) handle: Handle,
+  handle: Handle,
   /// The codec for data sent through this handle.
-  pub(crate) codec: Codec,
+  codec: Codec,
 }
 
 #[derive(Debug)]
@@ -483,11 +523,23 @@ impl Registry {
   /// An empty registry allowing at most `max` distinct groups per session. Zero disables joins.
   #[must_use]
   pub fn with_max_groups(max: usize) -> Self {
+    Self::build(max, |local| Arc::new(InMemory { node: NodeId(0), local }))
+  }
+
+  #[cfg(test)]
+  pub(crate) fn with_broker(broker: impl FnOnce(Local) -> Arc<dyn Broker>) -> Self {
+    Self::build(DEFAULT_MAX_GROUPS, broker)
+  }
+
+  fn build(max: usize, broker: impl FnOnce(Local) -> Arc<dyn Broker>) -> Self {
+    let local = Local(Arc::new(Mutex::new(Inner {
+      max_groups: max,
+      ..Inner::default()
+    })));
     Self {
-      inner: Arc::new(Mutex::new(Inner {
-        max_groups: max,
-        ..Inner::default()
-      })),
+      broker: broker(local.clone()),
+      local,
+      messages: Arc::new(AtomicU64::new(0)),
     }
   }
 
@@ -588,11 +640,12 @@ impl Registry {
     self.lock().sessions.get(id).map(|entry| entry.handle.clone())
   }
 
-  /// Takes a snapshot of the live recipients under the registry lock (§13.1).
-  /// Detached sessions will use the replay buffer when resumption is implemented (#153).
-  #[must_use]
-  pub(crate) fn resolve(&self, target: &Target) -> Vec<Recipient> {
-    self.lock().resolve(target)
+  pub(crate) fn broker(&self) -> &dyn Broker {
+    self.broker.as_ref()
+  }
+
+  pub(crate) fn next_message(&self) -> MessageId {
+    MessageId(self.messages.fetch_add(1, Ordering::Relaxed))
   }
 
   /// Calls the client method `method` of the established session `id`, as
@@ -649,7 +702,7 @@ impl Registry {
   }
 
   fn lock(&self) -> MutexGuard<'_, Inner> {
-    self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    self.local.lock()
   }
 }
 

@@ -1,5 +1,6 @@
 use std::io;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -8,6 +9,7 @@ use futures_util::SinkExt;
 use pavia_proto::data::Value;
 use pavia_proto::frame::Limits;
 use pavia_proto::session::{Config as SessionConfig, ValidConfig};
+use pavia_proto::session_id::SessionId;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::WebSocketStream;
@@ -17,8 +19,10 @@ use tracing::Dispatch;
 use tracing::dispatcher::DefaultGuard;
 use tracing::subscriber::NoSubscriber;
 
+use crate::broker::memory::InMemory;
+use crate::broker::{Broker, BrokerError, Envelope, Locating, NodeId, Publishing, Topic};
 use crate::methods::MethodName;
-use crate::sessions::{Handle, Inbox};
+use crate::sessions::{Handle, Inbox, Registry};
 use crate::websocket::{Endpoint, Transport};
 
 pub(crate) const EXPECT_WITHIN: Duration = Duration::from_secs(5);
@@ -115,6 +119,78 @@ pub(crate) fn has_ws_close(bytes: &[u8], code: u16) -> bool {
 
 pub(crate) async fn send<S: AsyncRead + AsyncWrite + Unpin>(socket: &mut WebSocketStream<S>, message: impl Into<Bytes>) {
   socket.send(Message::binary(message)).await.unwrap();
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Interest {
+  Subscribe(Topic),
+  Unsubscribe(Topic),
+}
+
+#[derive(Debug)]
+pub(crate) struct Recorder {
+  memory: InMemory,
+  sent: Mutex<Vec<Envelope>>,
+  interest: Mutex<Vec<Interest>>,
+  failed: AtomicBool,
+}
+
+impl Recorder {
+  pub(crate) fn registry() -> (Registry, Arc<Self>) {
+    let mut recorder = None;
+    let registry = Registry::with_broker(|local| {
+      let broker = Arc::new(Self {
+        memory: InMemory { node: NodeId(7), local },
+        sent: Mutex::default(),
+        interest: Mutex::default(),
+        failed: AtomicBool::new(false),
+      });
+      recorder = Some(Arc::clone(&broker));
+      broker
+    });
+    (registry, recorder.unwrap())
+  }
+
+  pub(crate) fn published(&self) -> Vec<Envelope> {
+    std::mem::take(&mut *self.sent.lock().unwrap())
+  }
+
+  pub(crate) fn interest(&self) -> Vec<Interest> {
+    std::mem::take(&mut *self.interest.lock().unwrap())
+  }
+
+  pub(crate) fn fail(&self) {
+    self.failed.store(true, Ordering::Relaxed);
+  }
+}
+
+impl Broker for Recorder {
+  fn node(&self) -> NodeId {
+    self.memory.node()
+  }
+
+  fn subscribe(&self, topic: &Topic) {
+    self.interest.lock().unwrap().push(Interest::Subscribe(topic.clone()));
+  }
+
+  fn unsubscribe(&self, topic: &Topic) {
+    self.interest.lock().unwrap().push(Interest::Unsubscribe(topic.clone()));
+  }
+
+  fn publish(&self, envelope: Envelope) -> Publishing<'_> {
+    if self.failed.load(Ordering::Relaxed) {
+      return Box::pin(std::future::ready(Err(BrokerError::Unavailable)));
+    }
+    self.sent.lock().unwrap().push(envelope.clone());
+    self.memory.publish(envelope)
+  }
+
+  fn locate<'a>(&'a self, session: &'a SessionId) -> Locating<'a> {
+    if self.failed.load(Ordering::Relaxed) {
+      return Box::pin(std::future::ready(Err(BrokerError::Unavailable)));
+    }
+    self.memory.locate(session)
+  }
 }
 
 #[derive(Clone, Default)]
