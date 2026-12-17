@@ -3762,6 +3762,20 @@ async fn failure_log_counts_notification_panics_apart_from_unexpected_errors() {
 }
 
 #[tokio::test]
+async fn failure_log_limits_notification_authorizer_panics() {
+  let (log, _guard) = capture_log();
+  let (methods, record, _) = notified();
+  let (mut socket, id) = serving_as(methods, SessionConfig::default(), Arc::new(PanicOn("chat/typing"))).await;
+  send(&mut socket, notification_frame("chat/typing", GENERAL).repeat(7)).await;
+  send(&mut socket, notification_frame("test/fast", &[0x80])).await;
+  eventually(|| !record.lock().unwrap().is_empty(), "the last notification to run").await;
+  assert_eq!(*record.lock().unwrap(), ["b"]);
+  assert_limited(&log, &id, "chat/typing", "notification", "notification authorizer panicked");
+  assert_eq!(lines_naming(&log, "failure=AuthorizerPanic"), 1);
+  pinged(&mut socket, 2).await;
+}
+
+#[tokio::test]
 async fn failure_log_limits_panicking_and_failing_notifications() {
   let (log, _guard) = capture_log();
   let (methods, record, _) = notified();
