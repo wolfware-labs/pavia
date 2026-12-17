@@ -295,7 +295,7 @@ CI runs layers 1-6 on every PR once they exist; layer 7 nightly.
 - [ ] **C6.8 Outbound queue and slow consumers** (§13.5): bounded stream-0 queue; over the bound, datagrams are dropped and history publications replaced by UNSUBSCRIBED code 2 while other frames queue up to a hard cap (default 2 × the bound); CLOSE SLOW_CONSUMER at the hard cap or after the grace period; PING/PONG/CLOSE bypass; one slow session never delays others.
 - [ ] **C6.9 Encode once** (§13.6): a broadcast encodes its data section once per codec.
 - [ ] **C6.10 Fan-out call helper** (optional): call a client method on many sessions and aggregate results (independent calls on the wire).
-- [ ] **C6.12 Handler reads:** a handler reads the caller's principal and whether its own session is in a group
+- [ ] **C6.12 Handler reads:** a handler reads the caller's principal and whether its own session is in a group.
 
 ### Tests
 - **Scripts with many sessions:** N raw clients; assert exact recipients per target, including "received nothing" assertions.
