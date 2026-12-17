@@ -128,7 +128,7 @@ Ordering and priority (spec 6.6) are decided inside `Session` when outputs are q
 
 ## Backpressure
 
-- Outbound: the session keeps bounded queues (stream 0 queue, per-stream credit, replay buffer). When a bound is hit it emits the spec-mandated behavior (drop datagrams, `UNSUBSCRIBED` code 2, `SLOW_CONSUMER`) rather than growing. Until #105, the WebSocket server driver detects stalled writes and sends the session `Command::Close` with `SLOW_CONSUMER` after WELCOME or `HANDSHAKE_TIMEOUT` before WELCOME finishes. A sender that waits one grace period for room in a session's command queue requests a `SLOW_CONSUMER` close. The driver handles the request when it next polls the inbox, at most one more grace period if a write is in progress.
+- Outbound: the session keeps bounded queues (stream 0 queue, per-stream credit, replay buffer). When a bound is hit it emits the spec-mandated behavior (drop datagrams, `UNSUBSCRIBED` code 2, `SLOW_CONSUMER`) rather than growing. Until #105, the WebSocket server driver detects stalled writes and sends the session `Command::Close` with `SLOW_CONSUMER` after WELCOME or `HANDSHAKE_TIMEOUT` before WELCOME finishes. A sender that waits one grace period for room in a session's command or call queue requests a `SLOW_CONSUMER` close. The driver handles the request when it next polls the inbox, at most one more grace period if a write is in progress.
 - Inbound: the driver decides when to stop reading a socket (spec 4.3). It tells the session with `Command::PauseIdle` / `ResumeIdle` so the idle timer follows the reader.
 
 ## Where multi-session concerns live
