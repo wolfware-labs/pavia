@@ -92,7 +92,7 @@ use thiserror::Error;
 use crate::caps::{self, Capability, Caps};
 use crate::contract::{ContractPolicy, Fingerprint};
 use crate::data::Codec;
-use crate::error::{Outcome, ProtocolError};
+use crate::error::{ErrorStatus, Outcome, ProtocolError};
 use crate::frame::{
   Auth, Call, CallError, CallResult, Cancel, Close, Credit, End, Frame, FrameType, Heartbeat, Hello, Item, Meta, Notify,
   Reject, Sequencing, Welcome,
@@ -110,8 +110,10 @@ use crate::wire::envelope;
 use crate::wire::header::HeaderLimits;
 use crate::wire::varint;
 
+mod admission;
 mod config;
 
+pub use admission::Admission;
 pub use config::{Config, ConfigError, ValidConfig};
 
 /// What the driver tells the session.
@@ -205,7 +207,7 @@ pub enum Command {
 }
 
 /// What the session asks the driver to do, in order.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Output {
   /// Send one binary WebSocket message, already in the `WsFrame` envelope (§5.4).
@@ -253,6 +255,9 @@ pub enum Output {
     stream: u64,
     /// The CALL frame: method, shape, deadline, meta and the encoded arguments.
     call: Call,
+    /// Return to [`Session::refuse`] for a refusal with `nx`, or consume with [`Admission::dispatch`]
+    /// before invoking the handler.
+    admission: Admission,
   },
   /// The client cancelled the call on `stream` before its answer (§8.5). The driver stops the
   /// call's handler and, once it has stopped, answers [`Command::Error`] with
@@ -639,6 +644,17 @@ impl Session {
     self.track(stream, CallState::new(Shape::Unary, Role::Caller), None);
     self.transmit_on(stream, &call);
     Ok(stream)
+  }
+
+  /// Refuses an undispatched CALL with ERROR and `nx: true` (§8.4). The admission must come
+  /// from this session. The driver owns one session per connection and never crosses sessions.
+  /// An answered call or an ended session gets no further frame.
+  ///
+  /// The driver's refusal messages fit the peer's frame and header limits. A larger message
+  /// that exceeds either limit is replaced by RESOURCE_EXHAUSTED without `nx`.
+  pub fn refuse(&mut self, admission: Admission, status: ErrorStatus, msg: String, now: Instant) {
+    self.now = now;
+    self.answer(admission.into_stream(), &Frame::Error(refusal(status, msg)));
   }
 
   /// Sends `data`, one stream element already encoded in the session codec, as ITEM on the call
@@ -1120,7 +1136,11 @@ impl Session {
       self.calls.deadlines.insert((at, stream));
     }
     self.track(stream, CallState::new(shape, Role::Callee), deadline);
-    self.outputs.push_back(Output::Call { stream, call });
+    self.outputs.push_back(Output::Call {
+      stream,
+      call,
+      admission: Admission::new(stream),
+    });
   }
 
   /// Opens `call` on `stream` with the starting credit of each direction: toward the client from
@@ -1356,6 +1376,13 @@ impl Session {
 /// limit this session reads headers with.
 fn peer_max_header() -> usize {
   HeaderLimits::default().max_size
+}
+
+fn refusal(status: ErrorStatus, msg: String) -> CallError {
+  CallError {
+    nx: Some(true),
+    ..call_error(status.into(), msg, false)
+  }
 }
 
 fn call_error(code: StatusCode, msg: String, nx: bool) -> CallError {

@@ -1129,7 +1129,11 @@ async fn carry_out<Z: Authorizer + 'static>(
           .lane
           .receive(&notify, calls.methods, context, &calls.limits, &calls.authorizer);
       }
-      Output::Call { stream, call } => {
+      Output::Call {
+        stream,
+        call,
+        admission: _,
+      } => {
         if let Some(refusal) = calls.dispatch(stream, &call, session) {
           session.handle_input(Input::Command(refusal), Instant::now().into_std());
         }

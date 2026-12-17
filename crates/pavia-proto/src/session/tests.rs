@@ -8,6 +8,7 @@ use super::{
 };
 use crate::contract::{ContractPolicy, Fingerprint};
 use crate::data::{Codec, DataLimits};
+use crate::error::ErrorStatus;
 use crate::frame::Reject;
 use crate::frame::{
   AckMap, Auth, Call, CallError, CallResult, Cancel, Close, End, Frame, FrameType, Heartbeat, Hello, Item, Limits, Meta,
@@ -1979,7 +1980,12 @@ fn called_at(session: &mut Session, stream: u64, at: Instant) -> Call {
 fn called_shaped_at(session: &mut Session, stream: u64, shape: u64, at: Instant) -> Call {
   session.handle_input(Input::Message(message(&[(stream, call(shape))])), at);
   let outputs = drain(session);
-  let [Output::Call { stream: called, call }] = outputs.as_slice() else {
+  let [
+    Output::Call {
+      stream: called, call, ..
+    },
+  ] = outputs.as_slice()
+  else {
     panic!("{outputs:?}");
   };
   assert_eq!(*called, stream);
@@ -2150,10 +2156,50 @@ fn hands_a_call_with_an_unknown_shape_to_the_driver_and_accepts_its_error() {
   let (mut session, _) = welcomed(None);
   session.feed(Input::Message(message(&[(2, call(7))])));
   let outputs = drain(&mut session);
-  assert!(matches!(outputs.as_slice(), [Output::Call { stream: 2, call }] if call.shape == 7));
+  assert!(matches!(outputs.as_slice(), [Output::Call { stream: 2, call, .. }] if call.shape == 7));
   session.feed(shape_refused(2));
   assert!(matches!(sent_frames(&mut session).as_slice(), [(2, Frame::Error(error))] if error.code == 3));
   assert_eq!(session.open_calls(), 0);
+}
+
+fn admitted_call(session: &mut Session) -> super::Admission {
+  session.feed(Input::Message(message(&[(2, call(0))])));
+  let Some(Output::Call {
+    stream: 2, admission, ..
+  }) = session.poll_output()
+  else {
+    panic!("expected a call on stream 2");
+  };
+  admission
+}
+
+#[test]
+fn refuses_an_admitted_call_with_nx() {
+  let (mut session, _) = welcomed(None);
+  let admission = admitted_call(&mut session);
+  assert_eq!(session.open_calls(), 1);
+  let status = ErrorStatus::try_from(StatusCode::Unimplemented).unwrap();
+  session.refuse(admission, status, "unknown method".into(), Instant::now());
+  let expected = Frame::Error(CallError {
+    code: u64::from(StatusCode::Unimplemented),
+    msg: "unknown method".into(),
+    nx: Some(true),
+    meta: None,
+    data: Bytes::new(),
+  });
+  assert_eq!(sent_frames(&mut session), [(2, expected)]);
+  assert_eq!(session.open_calls(), 0);
+}
+
+#[test]
+fn ignores_a_refusal_after_the_answer() {
+  let (mut session, _) = welcomed(None);
+  let admission = admitted_call(&mut session);
+  session.feed(answer(2, &[0xf6]));
+  assert_eq!(sent_frames(&mut session), [(2, result(&[0xf6]))]);
+  let status = ErrorStatus::try_from(StatusCode::Unimplemented).unwrap();
+  session.refuse(admission, status, "too late".into(), Instant::now());
+  assert!(drain(&mut session).is_empty());
 }
 
 #[test]
