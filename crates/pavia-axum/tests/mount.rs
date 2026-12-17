@@ -12,6 +12,7 @@ use std::time::Duration;
 use axum::Router;
 use ciborium::Value as Cbor;
 use futures_util::{SinkExt, StreamExt};
+use hyper::header::{self, HeaderValue};
 use pavia_axum::router;
 use pavia_proto::data::Value;
 use pavia_proto::session::ValidConfig;
@@ -144,6 +145,14 @@ fn observing(path: &str) -> (Router, mpsc::Receiver<Instant>) {
   (router(endpoint), receiver)
 }
 
+async fn refused_upgrade(stream: TcpStream, request: hyper::Request<()>) -> hyper::StatusCode {
+  match timeout(EXPECT_WITHIN, client_async(request, stream)).await.unwrap() {
+    Err(tungstenite::Error::Http(response)) => response.status(),
+    Err(error) => panic!("expected an HTTP refusal, got {error}"),
+    Ok(_) => panic!("expected a refused upgrade"),
+  }
+}
+
 #[tokio::test]
 async fn refuses_every_request_without_peer_info() {
   let (log, _guard) = capture_log();
@@ -154,13 +163,7 @@ async fn refuses_every_request_without_peer_info() {
     axum::serve(listener, app.into_make_service()).await.unwrap();
   });
   let stream = TcpStream::connect(address).await.unwrap();
-  let result = timeout(EXPECT_WITHIN, client_async(upgrade_request(CHAT), stream))
-    .await
-    .unwrap();
-  let Err(tungstenite::Error::Http(response)) = result else {
-    panic!("expected a refused upgrade");
-  };
-  assert_eq!(response.status(), 500);
+  assert_eq!(refused_upgrade(stream, upgrade_request(CHAT)).await, 500);
   assert_eq!(get(address, "/rt/.well-known/pavia/contract").await.0, 500);
   assert_eq!(started.try_recv(), Err(mpsc::error::TryRecvError::Empty));
   let text = String::from_utf8(log.lock().unwrap().clone()).unwrap();
@@ -332,4 +335,52 @@ fn plays_the_abuse_and_handshake_scripts_through_the_mount() {
   for id in ["credit-overflow", "hello-welcome-ping"] {
     assert!(passed.iter().any(|case| case == id), "missing {id}");
   }
+}
+
+#[tokio::test]
+async fn does_not_negotiate_permessage_deflate() {
+  let (app, _started) = observing(CHAT);
+  let address = listen(app).await;
+  let mut request = upgrade_request(CHAT);
+  request.headers_mut().insert(
+    header::SEC_WEBSOCKET_EXTENSIONS,
+    HeaderValue::from_static("permessage-deflate"),
+  );
+  let stream = TcpStream::connect(address).await.unwrap();
+  let (_socket, response) = timeout(EXPECT_WITHIN, client_async(request, stream)).await.unwrap().unwrap();
+  assert_eq!(response.status(), 101);
+  assert!(!response.headers().contains_key(header::SEC_WEBSOCKET_EXTENSIONS));
+}
+
+#[tokio::test]
+async fn refuses_a_message_over_the_cap_from_its_header() {
+  let config = Config::new(CHAT, &ValidConfig::default());
+  let length = u64::try_from(config.max_message()).unwrap() + 1;
+  let address = listen(router(serving(config, MethodRegistry::new()))).await;
+  let mut socket = welcomed(address, CHAT).await;
+  let mut header = vec![0x82, 0xff];
+  header.extend(length.to_be_bytes());
+  header.extend([0; 4]);
+  socket.get_mut().write_all(&header).await.unwrap();
+  let close = timeout(EXPECT_WITHIN, async {
+    while let Some(message) = socket.next().await {
+      if let tungstenite::Message::Close(Some(close)) = message.unwrap() {
+        return close.code;
+      }
+    }
+    panic!("missing WebSocket close");
+  })
+  .await
+  .expect("the server waited for the payload");
+  assert_eq!(u16::from(close), 4001);
+}
+
+#[tokio::test]
+async fn answers_too_early_for_early_data() {
+  let (app, mut started) = observing(CHAT);
+  let stream = TcpStream::connect(listen(app).await).await.unwrap();
+  let mut request = upgrade_request(CHAT);
+  request.headers_mut().insert("early-data", HeaderValue::from_static("1"));
+  assert_eq!(refused_upgrade(stream, request).await, 425);
+  assert_eq!(started.try_recv(), Err(mpsc::error::TryRecvError::Empty));
 }
