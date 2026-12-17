@@ -180,7 +180,7 @@ async fn ignores_all_offered_websocket_extensions() {
 async fn leaves_the_contract_path_outside_the_upgrade_rules() {
   for early_data in ["", "Early-Data: 1\r\n"] {
     let response = raw(&format!(
-      "GET /rt/.well-known/pavia/contract HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n{early_data}\r\n",
+      "GET {CONTRACT} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n{early_data}\r\n",
     ))
     .await;
     assert!(response.starts_with("HTTP/1.1 404 Not Found\r\n"), "{response}");
@@ -267,12 +267,12 @@ fn answers_the_contract_path_alike_on_every_http_version() {
   let tag = etag(&manifest);
   for version in [Version::HTTP_10, Version::HTTP_11, Version::HTTP_2, Version::HTTP_3] {
     let request = Request::get(CONTRACT).version(version).body(()).unwrap();
-    let response = super::contract(config.published.as_ref(), &request);
+    let response = super::contract_response(config.published.as_ref(), &request);
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()[header::ETAG], tag);
     for method in [Method::GET, Method::HEAD, Method::POST, Method::CONNECT] {
       let request = Request::builder().method(method).version(version).body(()).unwrap();
-      let response = super::contract(None, &request);
+      let response = super::contract_response(None, &request);
       assert_eq!(response.status(), StatusCode::NOT_FOUND);
       assert!(response.body().is_end_stream());
       assert!(!response.headers().contains_key(header::ETAG));
@@ -297,7 +297,7 @@ async fn answers_a_matching_if_none_match_with_304() {
       for value in &values {
         request = request.header(header::IF_NONE_MATCH, value);
       }
-      let response = super::contract(config.published.as_ref(), &request.body(()).unwrap());
+      let response = super::contract_response(config.published.as_ref(), &request.body(()).unwrap());
       assert_eq!(response.status(), StatusCode::NOT_MODIFIED, "{values:?}");
       assert_eq!(response.headers()[header::ETAG], tag);
       assert!(response.body().is_end_stream());
@@ -329,7 +329,7 @@ async fn serves_the_manifest_when_no_tag_matches() {
     HeaderValue::from_bytes(b"\xff").unwrap(),
   ] {
     let request = Request::get(CONTRACT).header(header::IF_NONE_MATCH, value).body(()).unwrap();
-    let response = super::contract(config.published.as_ref(), &request);
+    let response = super::contract_response(config.published.as_ref(), &request);
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()[header::ETAG], tag);
     assert_eq!(response.into_body().collect().await.unwrap().to_bytes(), body);
@@ -361,7 +361,7 @@ fn refuses_other_methods_on_a_published_contract_with_405() {
     Method::from_bytes(b"get").unwrap(),
   ] {
     let request = Request::builder().method(method).body(()).unwrap();
-    let response = super::contract(config.published.as_ref(), &request);
+    let response = super::contract_response(config.published.as_ref(), &request);
     assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
     assert_eq!(response.headers()[header::ALLOW], "GET, HEAD");
     assert!(response.body().is_end_stream());
@@ -810,10 +810,7 @@ async fn serves_an_in_memory_connection() {
 fn selects_only_the_endpoint_and_the_exact_contract_path() {
   let config = Config::new(PATH, &ValidConfig::default());
   assert_eq!(super::route(&config, PATH), Some(super::Route::Endpoint));
-  assert_eq!(
-    super::route(&config, "/rt/.well-known/pavia/contract"),
-    Some(super::Route::Contract)
-  );
+  assert_eq!(super::route(&config, CONTRACT), Some(super::Route::Contract));
   for path in [
     "/rt/",
     "/rt/.well-known/pavia/contract/",
@@ -857,10 +854,7 @@ fn joins_a_root_endpoint_and_the_contract_path_with_one_slash() {
 fn joins_a_trailing_slash_endpoint_and_the_contract_path_with_one_slash() {
   let config = Config::new("/rt/", &ValidConfig::default());
   assert_eq!(super::route(&config, "/rt/"), Some(super::Route::Endpoint));
-  assert_eq!(
-    super::route(&config, "/rt/.well-known/pavia/contract"),
-    Some(super::Route::Contract)
-  );
+  assert_eq!(super::route(&config, CONTRACT), Some(super::Route::Contract));
   for path in ["/rt", "/rt//.well-known/pavia/contract", "/rt/.well-known/pavia/contract/"] {
     assert_eq!(super::route(&config, path), None, "{path}");
   }
@@ -869,7 +863,7 @@ fn joins_a_trailing_slash_endpoint_and_the_contract_path_with_one_slash() {
 #[test]
 fn keeps_the_extra_slash_in_a_double_slash_endpoint() {
   let config = Config::new("/rt//", &ValidConfig::default());
-  assert_eq!(super::route(&config, "/rt/.well-known/pavia/contract"), None);
+  assert_eq!(super::route(&config, CONTRACT), None);
   assert_eq!(
     super::route(&config, "/rt//.well-known/pavia/contract"),
     Some(super::Route::Contract)

@@ -284,7 +284,7 @@ where
   fn respond(&self, mut request: Request<Incoming>, accepted: Instant, peer: Option<SocketAddr>) -> Response<Full<Bytes>> {
     match route(&self.config, request.uri().path()) {
       Some(Route::Endpoint) => {}
-      Some(Route::Contract) => return contract(self.config.published.as_ref(), &request),
+      Some(Route::Contract) => return contract_response(self.config.published.as_ref(), &request),
       None => return status(StatusCode::NOT_FOUND),
     }
     let accept = match answer(&request) {
@@ -332,7 +332,7 @@ fn route(config: &Config, path: &str) -> Option<Route> {
   (path.strip_prefix(base) == Some(CONTRACT_PATH)).then_some(Route::Contract)
 }
 
-fn contract<B>(published: Option<&Published>, request: &Request<B>) -> Response<Full<Bytes>> {
+fn contract_response<B>(published: Option<&Published>, request: &Request<B>) -> Response<Full<Bytes>> {
   let Some(published) = published else {
     return status(StatusCode::NOT_FOUND);
   };

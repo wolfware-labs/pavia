@@ -1409,7 +1409,7 @@ fn session_loopback_bidi_end_first(c: &mut Criterion) {
   });
 }
 
-fn refusal_bench<H, F>(c: &mut Criterion, name: &str, endpoint: &Endpoint<H>, request: &str, expected: &str)
+fn status_bench<H, F>(c: &mut Criterion, name: &str, endpoint: &Endpoint<H>, request: &str, expected: &str)
 where
   H: Fn(Transport) -> F + Clone + Send + Sync + 'static,
   F: Future<Output = ()> + Send + 'static,
@@ -1434,7 +1434,7 @@ where
 fn endpoint_loopback_refusals(c: &mut Criterion) {
   let (methods, _ticks) = declared_methods();
   let plain = endpoint("/rt", Arc::clone(&methods), Registry::new(), Permissive);
-  refusal_bench(
+  status_bench(
     c,
     "endpoint/loopback/too_early",
     &plain,
@@ -1445,14 +1445,14 @@ fn endpoint_loopback_refusals(c: &mut Criterion) {
     ),
     "HTTP/1.1 425 Too Early\r\n",
   );
-  refusal_bench(
+  status_bench(
     c,
     "endpoint/loopback/upgrade_required",
     &plain,
     "GET /rt HTTP/1.1\r\nHost: localhost\r\n\r\n",
     "HTTP/1.1 426 Upgrade Required\r\n",
   );
-  refusal_bench(
+  status_bench(
     c,
     "endpoint/loopback/contract_path",
     &endpoint("/rt/", methods, Registry::new(), Permissive),
@@ -1532,14 +1532,14 @@ fn endpoint_loopback_contract(c: &mut Criterion) {
   c.bench_function("endpoint/loopback/contract", |b| b.iter(read_manifest));
 
   let tag = Fingerprint::new(manifest.fingerprint().expect("a valid manifest"));
-  refusal_bench(
+  status_bench(
     c,
     "endpoint/loopback/contract_not_modified",
     &endpoint,
     &format!("{get}If-None-Match: \"{tag}\"\r\n\r\n"),
     "HTTP/1.1 304 Not Modified\r\n",
   );
-  refusal_bench(
+  status_bench(
     c,
     "endpoint/loopback/contract_method",
     &endpoint,
