@@ -146,7 +146,7 @@ A Pavia **endpoint** is a single URL path (e.g. `https://example.com/rt`). One s
 - Lane streams are multiplexed like call streams and provide no independence on WebSocket, because TCP delivers everything in order (§9.2).
 - **Closing:** send CLOSE (§7.7), then a WebSocket close with code `4000 + pavia_close_code` (§15.1).
 - **Inbound backpressure:** a server whose unprocessed inbound bytes for a session exceed a limit (default 1 MiB) stops reading the socket, letting TCP apply backpressure. While it is not reading it MUST pause its own idle timer for that session (it cannot see PONGs), and it MUST resume reading within the slow-consumer grace period (§13.5) or close with SLOW_CONSUMER.
-- **Write stall:** If a WebSocket message write does not complete within the slow-consumer grace period (§13.5), the server MUST close the session with SLOW_CONSUMER (no resumption). It attempts to send CLOSE for a short, bounded time, then drops the transport. The handshake timeout bounds the write of WELCOME instead (§7.1).
+- **Write stall:** if a write to the WebSocket does not complete within the slow-consumer grace period (§13.5), the server MUST close the session with SLOW_CONSUMER (no resumption). This includes the PONG owed for a WebSocket PING. The server attempts to send CLOSE for a short, bounded time, then drops the transport. The handshake timeout bounds all writes through WELCOME instead (§7.1).
 
 ### 4.4 Transport selection (client behavior)
 
@@ -1291,7 +1291,7 @@ S→C  sid=0  PUBLICATION {9: "room:general", 11: 45, 12: 5}  data: {...}   ← 
 ## Changelog
 
 ### draft 0.21
-- After WELCOME, a WebSocket write that exceeds the slow-consumer grace period closes the session with SLOW_CONSUMER without resumption (§4.3, §13.5, §15.1). The handshake timeout still bounds WELCOME (§7.1).
+- After WELCOME, a WebSocket write that exceeds the slow-consumer grace period closes the session with SLOW_CONSUMER without resumption (§4.3, §13.5, §15.1). This includes the PONG owed for a WebSocket PING. The handshake timeout bounds all writes through WELCOME (§7.1).
 
 ### draft 0.20
 - User IDs are 1 to 255 bytes of UTF-8 and compare byte for byte. An out-of-bounds user ID closes the session with INTERNAL before WELCOME (§13.3).

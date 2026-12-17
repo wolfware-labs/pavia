@@ -120,7 +120,7 @@ Rules the driver must keep:
 - On WebSocket, one `Transmit` is one binary message: the session already applied the `WsFrame` envelope, batched frames across streams, and respected the `2 x max_frame` cap. The driver never splits or merges.
 - On WebSocket, the transport reads at most `2 x max_frame` bytes per message (`ValidConfig::max_message`, spec 4.3), checked against each WebSocket frame header before its payload is buffered. A fragmented message is checked as each fragment arrives whole, so at most `2 x max_message` is buffered before the refusal. A longer message is fed as `Input::MessageTooLarge`, and the session closes with PROTOCOL_ERROR. The session checks every frame's Length against `max_frame` itself, from the first message.
 - After `Output::Established`, the server driver makes the session reachable (the session registry, spec 13.4) once it has written the WELCOME that follows; before that nothing outside the session task can reach it (spec 14), and a session whose WELCOME write fails never becomes reachable. The session leaves the registry when the driver returns, whatever ended it.
-- The WebSocket server driver uses the handshake deadline until it finishes writing WELCOME. Each subsequent live write gets its own `slow_consumer_grace` period. Once the session ends, the final frames and WebSocket close share a separate deadline.
+- The WebSocket server driver uses the handshake deadline until it finishes writing WELCOME. Each subsequent live write gets its own `slow_consumer_grace` period, including the PONG owed for a WebSocket PING. The driver flushes the PONG in the same turn it reads the PING. Once the session ends, the final frames and WebSocket close share a separate deadline.
 - After `Output::Ended`, the driver shuts down the connection's write side and reads and drops what the peer still sends, for a bounded time. Dropping a connection with unread bytes resets it, and the peer can lose the close frame.
 - On WebTransport, `Transmit.stream` names a QUIC stream the driver opened on `OpenStream`; the session never writes to a stream before asking for it.
 
@@ -128,7 +128,7 @@ Ordering and priority (spec 6.6) are decided inside `Session` when outputs are q
 
 ## Backpressure
 
-- Outbound: the session keeps bounded queues (stream 0 queue, per-stream credit, replay buffer). When a bound is hit it emits the spec-mandated behavior (drop datagrams, `UNSUBSCRIBED` code 2, `SLOW_CONSUMER`) rather than growing. Until #105, the WebSocket server driver detects stalled writes and sends the session `Command::Close` with `SLOW_CONSUMER` after WELCOME or `HANDSHAKE_TIMEOUT` before WELCOME finishes.
+- Outbound: the session keeps bounded queues (stream 0 queue, per-stream credit, replay buffer). When a bound is hit it emits the spec-mandated behavior (drop datagrams, `UNSUBSCRIBED` code 2, `SLOW_CONSUMER`) rather than growing. Until #105, the WebSocket server driver detects stalled writes and sends the session `Command::Close` with `SLOW_CONSUMER` after WELCOME or `HANDSHAKE_TIMEOUT` before WELCOME finishes. A sender that waits one grace period for room in a session's command queue requests a `SLOW_CONSUMER` close. The driver handles the request when it next polls the inbox, at most one more grace period if a write is in progress.
 - Inbound: the driver decides when to stop reading a socket (spec 4.3). It tells the session with `Command::PauseIdle` / `ResumeIdle` so the idle timer follows the reader.
 
 ## Where multi-session concerns live
