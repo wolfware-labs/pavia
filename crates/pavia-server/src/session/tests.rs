@@ -2320,6 +2320,31 @@ async fn drops_and_logs_the_detail_of_a_method_that_declares_no_error_type() {
   assert!(logged.contains("stream=2"), "{logged}");
 }
 
+async fn handler_status(code: StatusCode) -> Answer {
+  let mut methods = MethodRegistry::new();
+  let status = ErrorStatus::try_from(code).unwrap();
+  let handler = Handler::fallible(
+    0,
+    move |_| async move { Err(StatusError::new(status, "handler failed").into()) },
+  );
+  methods
+    .register_server_method("test/status", MethodEntry::call(handler))
+    .unwrap();
+  let mut socket = serving(Arc::new(methods)).await;
+  send(&mut socket, call_frame(2, "test/status", &[0x80])).await;
+  next_answer(&mut socket).await
+}
+
+#[tokio::test]
+async fn answers_a_handler_resource_exhausted_without_nx() {
+  assert_error(&handler_status(StatusCode::ResourceExhausted).await, 2, 8);
+}
+
+#[tokio::test]
+async fn answers_a_handler_invalid_argument_without_nx() {
+  assert_error(&handler_status(StatusCode::InvalidArgument).await, 2, 3);
+}
+
 #[tokio::test]
 async fn sends_a_deliberate_error_as_given_with_its_detail_and_meta() {
   let mut socket = serving(failing()).await;
