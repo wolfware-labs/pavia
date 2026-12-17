@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -53,6 +54,24 @@ async fn reaches_a_registered_session_until_its_registration_drops() {
   drop(registration);
   assert!(registry.is_empty());
   assert!(registry.get(&id("s_a")).is_none());
+}
+
+#[test]
+fn dropping_the_registry_frees_a_new_session_index() {
+  let registry = Registry::new();
+  let weak = Arc::downgrade(&registry.local.0);
+  drop(registry);
+  assert!(weak.upgrade().is_none());
+}
+
+#[test]
+fn dropping_the_registry_frees_the_index_after_a_session_ends() {
+  let registry = Registry::new();
+  let weak = Arc::downgrade(&registry.local.0);
+  let registration = registry.register(welcomed(id("s_a"), None, Codec::Cbor), handle().0);
+  drop(registration);
+  drop(registry);
+  assert!(weak.upgrade().is_none());
 }
 
 #[test]
