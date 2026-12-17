@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::{FutureExt, SinkExt, StreamExt};
-use http_body_util::Empty;
+use http_body_util::Full;
 use hyper::body::Incoming;
 use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
 use hyper::server::conn::http1;
@@ -210,14 +210,14 @@ where
       .await
   }
 
-  fn respond(&self, mut request: Request<Incoming>, accepted: Instant, peer: Option<SocketAddr>) -> Response<Empty<Bytes>> {
+  fn respond(&self, mut request: Request<Incoming>, accepted: Instant, peer: Option<SocketAddr>) -> Response<Full<Bytes>> {
     match route(&self.config, request.uri().path()) {
       Some(Route::Endpoint) => {}
       Some(Route::Contract) | None => return status(StatusCode::NOT_FOUND),
     }
     let accept = match answer(&request) {
       Ok(accept) => accept,
-      Err(refusal) => return refusal,
+      Err(refusal) => return refusal.map(|()| Full::default()),
     };
     let upgrade = hyper::upgrade::on(&mut request);
     let context = RequestContext::new(request.headers().clone(), peer);
@@ -264,7 +264,7 @@ fn route(config: &Config, path: &str) -> Option<Route> {
 /// that offers `pavia.1`, `Err` with the refusal otherwise. Nothing is upgraded before this runs.
 ///
 /// Expects a request that [`route`] already matched to the endpoint. It does not read the path.
-fn answer<B>(request: &Request<B>) -> Result<String, Response<Empty<Bytes>>> {
+fn answer<B>(request: &Request<B>) -> Result<String, Response<()>> {
   if request.headers().contains_key(EARLY_DATA) {
     return Err(status(StatusCode::TOO_EARLY));
   }
@@ -274,7 +274,7 @@ fn answer<B>(request: &Request<B>) -> Result<String, Response<Empty<Bytes>>> {
   http1_upgrade(request)
 }
 
-fn http1_upgrade<B>(request: &Request<B>) -> Result<String, Response<Empty<Bytes>>> {
+fn http1_upgrade<B>(request: &Request<B>) -> Result<String, Response<()>> {
   let headers = request.headers();
   if !is_upgrade(request) {
     return Err(status_with(StatusCode::UPGRADE_REQUIRED, header::UPGRADE, "websocket"));
@@ -331,20 +331,20 @@ fn is_key(key: &[u8]) -> bool {
       .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/'))
 }
 
-fn status(code: StatusCode) -> Response<Empty<Bytes>> {
-  let mut response = Response::new(Empty::new());
+fn status<B: Default>(code: StatusCode) -> Response<B> {
+  let mut response = Response::new(B::default());
   *response.status_mut() = code;
   response
 }
 
-fn status_with(code: StatusCode, name: HeaderName, value: &'static str) -> Response<Empty<Bytes>> {
+fn status_with<B: Default>(code: StatusCode, name: HeaderName, value: &'static str) -> Response<B> {
   let mut response = status(code);
   response.headers_mut().insert(name, HeaderValue::from_static(value));
   response
 }
 
 /// Builds the 101 response without `Sec-WebSocket-Extensions`, regardless of the client's offer (§4.3).
-fn switching_protocols(accept: &str) -> Response<Empty<Bytes>> {
+fn switching_protocols(accept: &str) -> Response<Full<Bytes>> {
   let mut response = status(StatusCode::SWITCHING_PROTOCOLS);
   let headers = response.headers_mut();
   headers.insert(header::CONNECTION, HeaderValue::from_static("Upgrade"));
