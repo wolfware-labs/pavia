@@ -98,8 +98,8 @@ pub enum PublishError {
 
 /// Where the endpoint listens.
 ///
-/// Contract publication is off by default. [`Config::with_manifest`] makes the manifest and
-/// its documentation public before authentication, Origin checks or handshake rate limits.
+/// Contract publication is off by default. With [`Config::with_manifest`], anyone who can
+/// reach the endpoint can read the manifest and its documentation.
 ///
 /// It carries the session configuration every transport hands to
 /// [`session::run`](crate::session::run), so the transport's message cap and the session's limits
@@ -147,9 +147,10 @@ impl Config {
   /// and the contract name, so a change to those alone keeps the tag and a client that
   /// revalidates keeps its cached docs.
   ///
-  /// Publication is off by default. Enabling it makes every `docs` string public. Requests
-  /// to this path bypass the authenticator, Origin checks and handshake rate limits.
-  /// To keep the manifest private, leave publication off or protect the path with middleware.
+  /// Publication is off by default. When enabled, the endpoint answers this path before
+  /// the WebSocket upgrade and before running the authenticator. Anyone who can reach the
+  /// endpoint can read the manifest, including every `docs` string. To keep it private,
+  /// leave publication off or restrict the path at a reverse proxy.
   ///
   /// # Errors
   ///
