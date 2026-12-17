@@ -3,7 +3,8 @@
 //!
 //! A NOTIFY is checked when it arrives and dropped with a log line when it names no `notify`
 //! method or its arguments do not fit. The rest wait in order; each runs the authorizer and then
-//! the handler, and the next starts only once that has completed. Nothing is ever sent back.
+//! the handler, and the next starts only once that has completed. A panic is logged with its
+//! text cut and escaped, and the next notification still runs. Nothing is ever sent back.
 
 use std::collections::VecDeque;
 use std::error::Error;
@@ -11,13 +12,15 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use pavia_contract::manifest::escaped_within;
 use pavia_proto::data::DataLimits;
 use pavia_proto::frame::Notify;
 use pavia_proto::registry::StatusCode;
+use pavia_proto::session::Config as SessionConfig;
 use pavia_proto::session_id::SessionId;
 use tokio::task::{JoinError, JoinSet};
 
-use super::{Failed, Refusal, arguments};
+use super::{Failed, Refusal, arguments, panic_message};
 use crate::auth::Authorizer;
 use crate::methods::{Accepts, Handler, HandlerContext, HandlerError, Kind, MethodName, MethodRegistry, Yields};
 
@@ -111,7 +114,16 @@ impl Lane {
       }
       Ok(Err(Failed::Handler(HandlerError::Unexpected(error)))) => unexpected(session, method, &*error),
       Ok(Err(Failed::Handler(HandlerError::Closed))) => {}
-      Err(error) => unexpected(session, method, &error),
+      Err(error) => {
+        if let Ok(payload) = error.try_into_panic() {
+          tracing::error!(
+            session,
+            method,
+            panic = %escaped_within(panic_message(&*payload), SessionConfig::MAX_INTERNAL_ERROR_MESSAGE),
+            "notification handler panicked"
+          );
+        }
+      }
     }
     self.start_next();
   }

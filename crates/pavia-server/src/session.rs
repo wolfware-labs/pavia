@@ -7,6 +7,7 @@
 //! to [`Transport::linger`] on a task of its own, so the peer reads the close before the
 //! connection drops.
 
+use std::any::Any;
 use std::collections::HashMap;
 use std::error::Error;
 use std::future::Future;
@@ -18,6 +19,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::FutureExt;
+use pavia_contract::manifest::escaped_within;
 use pavia_proto::caps::Capability;
 use pavia_proto::data::{self, Codec, DataLimits, Value};
 use pavia_proto::frame::{Auth, Call, MetaValue};
@@ -41,9 +43,11 @@ use crate::session_id;
 use crate::sessions::{self, Handle, Inbox, Queued, Registration, Registry, Welcomed};
 use crate::websocket::{CLOSE_FLUSH, Inbound, Received, Transport, TransportError};
 
+mod failures;
 mod lane;
 mod outgoing;
 
+use failures::panic_message;
 use lane::Lane;
 use outgoing::Outgoing;
 
@@ -95,8 +99,9 @@ type Authenticating<'a> = Pin<Box<dyn Future<Output = Result<Principal, AuthFail
 /// detail is dropped and logged, and ERROR carries an empty data section (§8.4). Any other failure
 /// (an unexpected handler error, a panic, a value the codec cannot encode or one nested deeper than
 /// the client decodes, §12.3) is answered INTERNAL with the configured generic message, or its own
-/// text cut to `MAX_INTERNAL_ERROR_MESSAGE` bytes in development mode, and logged in full with
-/// `tracing` either way (§8.4, §14).
+/// text cut to `MAX_INTERNAL_ERROR_MESSAGE` bytes in development mode (§8.4, §14). Both modes
+/// log the failure with `tracing`. Panic text is cut to the same byte limit and escaped in the
+/// log. A non-text panic payload is reported as `the panic payload is not text`.
 /// A bidirectional handler ([`Handler::bidi`]) has both: it takes the caller's items and sends its
 /// own, and the two halves of the call close independently. Its `Ok(())` sends END and closes only
 /// the response half; the call stays open, holding its `max_calls` slot, until the caller's END or
@@ -414,10 +419,26 @@ struct Disclosure {
 impl Disclosure {
   fn internal(&self, stream: u64, method: &MethodName, error: &(dyn Error + 'static)) -> Command {
     tracing::error!(stream, method = method.as_str(), error, "call failed unexpectedly");
+    self.answer(stream, || error.to_string())
+  }
+
+  fn panicked(&self, session: Option<&str>, stream: u64, method: &MethodName, payload: &(dyn Any + Send)) -> Command {
+    let message = panic_message(payload);
+    tracing::error!(
+      session,
+      stream,
+      method = method.as_str(),
+      panic = %escaped_within(message, SessionConfig::MAX_INTERNAL_ERROR_MESSAGE),
+      "call handler panicked"
+    );
+    self.answer(stream, || message)
+  }
+
+  fn answer<T: AsRef<str>>(&self, stream: u64, message: impl FnOnce() -> T) -> Command {
     let msg = if self.disclose {
-      let mut text = error.to_string();
-      text.truncate(text.floor_char_boundary(SessionConfig::MAX_INTERNAL_ERROR_MESSAGE));
-      text
+      let message = message();
+      let text = message.as_ref();
+      text[..text.floor_char_boundary(SessionConfig::MAX_INTERNAL_ERROR_MESSAGE)].to_owned()
     } else {
       self.generic.clone()
     };
@@ -827,7 +848,6 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
       return Input::Command(undecodable_answer(stream));
     }
     let command = match answer {
-      Err(error) if error.is_cancelled() => cancelled_answer(stream),
       Ok(Ok(Finished::Result(value))) => match encode(&value, self.codec, 0) {
         Ok(data) => Command::Result { stream, data },
         Err(error) => self.disclosure.internal(stream, &method, &error),
@@ -861,7 +881,10 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
       }
       Ok(Err(Failed::Handler(HandlerError::Unexpected(error)))) => self.disclosure.internal(stream, &method, &*error),
       Ok(Err(Failed::Handler(HandlerError::Closed))) => self.disclosure.closed(stream),
-      Err(error) => self.disclosure.internal(stream, &method, &error),
+      Err(error) => match error.try_into_panic() {
+        Ok(payload) => self.disclosure.panicked(self.session_id(), stream, &method, &*payload),
+        Err(_) => cancelled_answer(stream),
+      },
     };
     Input::Command(if cancelled { cancelled_answer(stream) } else { command })
   }

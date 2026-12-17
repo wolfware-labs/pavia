@@ -2274,6 +2274,97 @@ async fn cuts_a_long_disclosed_error_on_a_character_boundary() {
   assert_eq!(answer.header[&7], Value::Text(format!("x{}", "é".repeat(511))));
 }
 
+fn long_panic() -> String {
+  format!("{}private tail", "é".repeat(600))
+}
+
+fn panic_methods() -> Arc<MethodRegistry<Handler>> {
+  let mut methods = MethodRegistry::new();
+  let long = Handler::new(0, |_| async { std::panic::panic_any(long_panic()) });
+  methods
+    .register_server_method("test/long", MethodEntry::call(long.clone()))
+    .unwrap();
+  methods
+    .register_server_method("test/notify", MethodEntry::notify(long))
+    .unwrap();
+  methods
+    .register_server_method(
+      "test/escape",
+      MethodEntry::call(Handler::new(0, |_| async { panic!("line\u{1b}\nnext") })),
+    )
+    .unwrap();
+  methods
+    .register_server_method(
+      "test/number",
+      MethodEntry::call(Handler::new(0, |_| async { std::panic::panic_any(7_u32) })),
+    )
+    .unwrap();
+  Arc::new(methods)
+}
+
+fn assert_cut_panic(text: &str) {
+  assert!(text.contains(&format!("panic={}…", "é".repeat(512))));
+  assert!(!text.contains("private tail"));
+}
+
+#[tokio::test]
+async fn panic_text_is_private_in_production_and_cut_and_escaped_in_the_log() {
+  let (log, _logging) = capture_log();
+  let (mut socket, id) = serving_as(panic_methods(), SessionConfig::default(), Arc::new(AllowAll)).await;
+  send(&mut socket, call_frame(2, "test/long", &[0x80])).await;
+  assert_hidden(&next_answer(&mut socket).await);
+  send(&mut socket, call_frame(4, "test/escape", &[0x80])).await;
+  let answer = next_answer(&mut socket).await;
+  assert_error(&answer, 4, 13);
+  assert_eq!(answer.header[&7], Value::Text("internal error".into()));
+  let text = log.text();
+  assert_cut_panic(&text);
+  assert!(text.contains(r"panic=line\u{1b}\nnext"));
+  assert!(!text.contains('\u{1b}'));
+  assert_eq!(lines_naming(&log, "call handler panicked"), 2);
+  assert_every_line_names(&log, &id);
+}
+
+#[tokio::test]
+async fn panic_text_reaches_the_client_without_task_details_in_development() {
+  let mut config = SessionConfig::default();
+  config.disclose_internal_errors = true;
+  let mut socket = serving_with(panic_methods(), config).await;
+  for (stream, method, expected) in [
+    (2, "test/escape", "line\u{1b}\nnext".to_owned()),
+    (4, "test/long", "é".repeat(512)),
+  ] {
+    send(&mut socket, call_frame(stream, method, &[0x80])).await;
+    let answer = next_answer(&mut socket).await;
+    assert_error(&answer, stream.into(), 13);
+    assert_eq!(answer.header[&7], Value::Text(expected));
+  }
+}
+
+#[tokio::test]
+async fn panic_text_has_a_fixed_fallback_for_other_payloads() {
+  let (log, _logging) = capture_log();
+  let mut config = SessionConfig::default();
+  config.disclose_internal_errors = true;
+  let mut socket = serving_with(panic_methods(), config).await;
+  send(&mut socket, call_frame(2, "test/number", &[0x80])).await;
+  let answer = next_answer(&mut socket).await;
+  assert_error(&answer, 2, 13);
+  assert_eq!(answer.header[&7], Value::Text("the panic payload is not text".into()));
+  assert!(log.text().contains("panic=the panic payload is not text"));
+}
+
+#[tokio::test]
+async fn panic_text_is_cut_in_the_notification_log() {
+  let (log, _logging) = capture_log();
+  let (mut socket, id) = serving_notified(panic_methods()).await;
+  send(&mut socket, notification_frame("test/notify", &[0x80])).await;
+  eventually(|| lines_naming(&log, "test/notify") == 1, "the panic to be logged").await;
+  assert_cut_panic(&log.text());
+  assert!(log.text().contains("notification handler panicked"));
+  assert_every_line_names(&log, &id);
+}
+
 #[tokio::test]
 async fn sends_the_configured_generic_message_for_a_panic() {
   let (methods, _) = chat();
@@ -2673,6 +2764,7 @@ async fn reads_the_undecodable_flag_on_every_way_a_handler_ends() {
     );
   }
   assert!(!log.text().contains("call failed unexpectedly"), "{}", log.text());
+  assert_eq!(lines_naming(&log, "call handler panicked"), 0);
 }
 
 #[tokio::test]
@@ -2683,9 +2775,11 @@ async fn answers_internal_for_a_panic_when_no_item_failed_to_decode() {
 
 #[tokio::test]
 async fn answers_cancelled_over_the_undecodable_flag_whatever_the_handler_did() {
+  let (log, _logging) = capture_log();
   let returned = settled(async { Ok(Finished::Result(Arg::Null)) }, true, &[Act::Cancel]).await;
   let panicked = settled(panics(), true, &[Act::Cancel]).await;
   let both = settled(panics(), true, &[Act::Undecodable, Act::Cancel]).await;
+  assert_eq!(lines_naming(&log, "call handler panicked"), 2);
   for outcome in [returned, panicked, both] {
     assert!(answers(&outcome.command, StatusCode::Cancelled), "{:?}", outcome.command);
   }
