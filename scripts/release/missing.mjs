@@ -124,10 +124,13 @@ function readOwners() {
   return parseOwners(readFileSync(new URL("./owners.txt", import.meta.url), "utf8"));
 }
 
-export async function foreignOwners({ expected = readOwners(), ...options }) {
+export async function foreignOwners({ expected = readOwners(), existing = false, ...options }) {
   const foreign = [];
   for await (const { name, url, body } of crateReads(options, "owners")) {
-    if (body === null) continue;
+    if (body === null) {
+      if (existing) throw new RegistryError(`the owners of ${name} are missing though its version is listed`);
+      continue;
+    }
     const users = parseJson(body, url, "an owner list")?.users;
     if (!Array.isArray(users) || users.length === 0 ||
         users.some((user) => typeof user?.login !== "string" || !LOGIN.test(user.login))) {

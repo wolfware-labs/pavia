@@ -7,6 +7,7 @@ import { after, describe, it } from "node:test";
 
 import { runScript, sandbox } from "./testing.mjs";
 
+import { RegistryError } from "./missing.mjs";
 import { MAX_WAIT_MS, TailBuffer, publishCrates, publishNpm, runPublish } from "./publish.mjs";
 
 const cap = 8 * 1024 * 1024;
@@ -331,6 +332,21 @@ describe("publishCrates", () => {
       sleep: () => {},
       run: async () => { throw error; },
     }), (caught) => caught === error && /pavia-proto.*other/.test(caught.cause?.message));
+  });
+
+  it("keeps the publish error when a listed version has missing owners", async () => {
+    const error = failure("already exists");
+    await assert.rejects(publishCrates({ names: ["pavia-proto"], version,
+      fetch: (url) => url.endsWith("/owners") ? absent() : present(),
+      sleep: () => {},
+      run: async () => { throw error; },
+    }), (caught) => {
+      assert.equal(caught, error);
+      assert.equal(caught.message, "publish failed");
+      assert.ok(caught.cause instanceof RegistryError);
+      assert.equal(caught.cause.message, "the owners of pavia-proto are missing though its version is listed");
+      return true;
+    });
   });
 
   it("accepts a failed cargo upload when every version is listed and its owners are expected", async () => {

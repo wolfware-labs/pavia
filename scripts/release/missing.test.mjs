@@ -154,6 +154,12 @@ describe("foreignOwners", () => {
     }
   });
 
+  it("rejects missing owners when the version is listed", async () => {
+    const { fetch } = answering({});
+    await assert.rejects(foreignOwners({ names: ["a"], api, fetch, expected, existing: true }),
+      (error) => error instanceof RegistryError && error.message === "the owners of a are missing though its version is listed");
+  });
+
   it("reports every unexpected login even when an expected owner is present", async () => {
     const { fetch } = answering({
       [url]: owners("other"),
@@ -339,7 +345,7 @@ describe("missing.mjs", () => {
     return stdout;
   }
 
-  it("prints the publishable crates the index lacks, one to a line", async () => {
+  it("allows a missing crate before publishing and prints it until listed", async () => {
     const repo = box.repository(env);
     const fake = await box.registry();
     assert.equal(await cli(repo, fake, "crates", "0.1.0"), "pavia-proto\n");
