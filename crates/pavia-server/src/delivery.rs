@@ -24,8 +24,8 @@ pub(crate) struct Delivery {
   pub(crate) registry: Registry,
   /// The client methods that incoming handlers may notify.
   pub(crate) client: Arc<ClientMethods>,
-  /// The endpoint's offered codecs in preference order.
-  pub(crate) codecs: Vec<Codec>,
+  /// The endpoint's distinct offered codecs in preference order.
+  codecs: Vec<Codec>,
 }
 
 impl fmt::Debug for Delivery {
@@ -39,6 +39,20 @@ impl fmt::Debug for Delivery {
 }
 
 impl Delivery {
+  pub(crate) fn new(registry: Registry, client: Arc<ClientMethods>, offered: &[Codec]) -> Self {
+    let mut codecs = Vec::new();
+    for &codec in offered {
+      if !codecs.contains(&codec) {
+        codecs.push(codec);
+      }
+    }
+    Self {
+      registry,
+      client,
+      codecs,
+    }
+  }
+
   /// Checks a notification and submits it to its live recipients.
   pub(crate) async fn notify(
     &self,
@@ -51,12 +65,13 @@ impl Delivery {
       return Ok(());
     }
     let broker = self.registry.broker();
-    let codecs = if let Some(id) = target.single_session() {
+    let value = Value::Array(arguments);
+    let data = if let Some(id) = target.single_session() {
       if target.excludes(id) {
         return Ok(());
       }
       match broker.locate(id).await {
-        Ok(Some(location)) => vec![location.codec],
+        Ok(Some(location)) => admit(&value, &[location.codec], 0)?,
         Ok(None) => return Ok(()),
         Err(error) => {
           tracing::warn!(%error, "could not locate the notification recipient");
@@ -64,15 +79,8 @@ impl Delivery {
         }
       }
     } else {
-      let mut codecs = Vec::new();
-      for &codec in &self.codecs {
-        if !codecs.contains(&codec) {
-          codecs.push(codec);
-        }
-      }
-      codecs
+      admit(&value, &self.codecs, 0)?
     };
-    let data = admit(&Value::Array(arguments), &codecs, &codecs, 0)?;
     let envelope = Envelope {
       origin: broker.node(),
       id: self.registry.next_message(),

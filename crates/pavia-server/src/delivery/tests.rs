@@ -22,11 +22,7 @@ fn debug_shows_the_client_declarations_and_codecs_but_not_the_registry() {
     session_channel().0,
   );
   assert!(registry.add_to_group(&id, &GroupName::parse("secret").unwrap()).unwrap());
-  let delivery = Delivery {
-    registry,
-    client: Arc::default(),
-    codecs: vec![Codec::Cbor, Codec::Json],
-  };
+  let delivery = Delivery::new(registry, Arc::default(), &[Codec::Cbor, Codec::Json, Codec::Cbor]);
   assert_eq!(format!("{delivery:?}"), "Delivery { client: {}, codecs: [Cbor, Json], .. }");
 }
 
@@ -36,11 +32,11 @@ fn recording() -> (Delivery, Arc<Recorder>, MethodName) {
   methods
     .register_client_method("ui/progress", MethodEntry::notify(()).param::<u64>("percent"))
     .unwrap();
-  let delivery = Delivery {
+  let delivery = Delivery::new(
     registry,
-    client: Arc::clone(methods.client_declarations()),
-    codecs: vec![Codec::Cbor, Codec::Json, Codec::Cbor],
-  };
+    Arc::clone(methods.client_declarations()),
+    &[Codec::Cbor, Codec::Json, Codec::Cbor],
+  );
   (delivery, recorder, MethodName::parse("ui/progress").unwrap())
 }
 
@@ -55,7 +51,7 @@ async fn a_fan_out_publishes_one_envelope_with_its_target_and_every_offered_code
   assert_eq!(envelope.target, target);
   assert_eq!(envelope.method, method);
   let codecs = [Codec::Cbor, Codec::Json];
-  assert_eq!(envelope.data, admit(&Value::Array(arguments), &codecs, &codecs, 0).unwrap());
+  assert_eq!(envelope.data, admit(&Value::Array(arguments), &codecs, 0).unwrap());
 }
 
 #[tokio::test]
@@ -84,11 +80,7 @@ async fn a_single_session_send_carries_only_that_sessions_codec() {
 async fn each_envelope_has_a_new_message_id_and_this_nodes_origin() {
   let (delivery, recorder, method) = recording();
   for registry in [delivery.registry.clone(), delivery.registry.clone()] {
-    let sender = Delivery {
-      registry,
-      client: Arc::clone(&delivery.client),
-      codecs: delivery.codecs.clone(),
-    };
+    let sender = Delivery::new(registry, Arc::clone(&delivery.client), &delivery.codecs);
     sender
       .notify(&Target::all(), &method, vec![Value::Unsigned(42)], None)
       .await

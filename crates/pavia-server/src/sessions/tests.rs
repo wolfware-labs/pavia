@@ -659,7 +659,7 @@ fn notification(registry: &Registry, target: Target) -> Envelope {
     id: registry.next_message(),
     target,
     method: MethodName::parse("ui/progress").unwrap(),
-    data: admit(&Value::Array(vec![Value::Null]), &[Codec::Cbor], &[Codec::Cbor], 0).unwrap(),
+    data: admit(&Value::Array(vec![Value::Null]), &[Codec::Cbor], 0).unwrap(),
   }
 }
 

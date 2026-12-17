@@ -702,7 +702,7 @@ impl HandlerContext {
     if !notify_declared(&self.delivery.client, method, arguments.len(), self.session_id()) {
       return Ok(false);
     }
-    let encoded = admit(&Value::Array(arguments), &[self.codec], &[self.codec], 0)?;
+    let encoded = admit(&Value::Array(arguments), &[self.codec], 0)?;
     let data = encoded.get(self.codec).expect("admitted the session codec").clone();
     Ok(self.session.send_checked(method.as_str().to_owned(), data).await.is_ok())
   }

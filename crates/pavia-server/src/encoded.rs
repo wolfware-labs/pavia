@@ -1,11 +1,11 @@
 //! Admission of a value for local or forwarded delivery (§12.3).
 
 use bytes::Bytes;
-use pavia_proto::data::{self, Codec, EncodeError, Value};
+use pavia_proto::data::{Codec, EncodeError, Value};
 
 use crate::methods::encode;
 
-/// Shared data for every distinct offered codec on a fan-out or the session's codec on a single send.
+/// One shared data section per distinct codec requested by the sender.
 #[derive(Debug)]
 #[cfg_attr(test, derive(Clone, PartialEq))]
 pub(crate) struct Encoded {
@@ -21,13 +21,10 @@ impl Encoded {
   }
 }
 
-/// Admits `value` in all offered codecs at its framing depth and encodes the codecs in `needed`.
-/// A fan-out needs every distinct offered codec. A single session needs only its negotiated codec.
-pub(crate) fn admit(value: &Value, offered: &[Codec], needed: &[Codec], parent: usize) -> Result<Encoded, EncodeError> {
-  for &codec in offered.iter().filter(|codec| !needed.contains(codec)) {
-    data::check(value, codec, parent)?;
-  }
-  let by_codec = needed
+/// Encodes `value` at framing depth `parent` in each of the distinct `codecs`.
+/// A fan-out uses all offered codecs. A single session uses its negotiated codec.
+pub(crate) fn admit(value: &Value, codecs: &[Codec], parent: usize) -> Result<Encoded, EncodeError> {
+  let by_codec = codecs
     .iter()
     .map(|&codec| Ok((codec, encode(value, codec, parent)?)))
     .collect::<Result<_, EncodeError>>()?;

@@ -301,11 +301,7 @@ fn context_in(codec: Codec, registry: Registry, id: Option<SessionId>) -> (Handl
     .unwrap();
   let (handle, inbox) = session_channel();
   let client = Arc::clone(methods.client_declarations());
-  let delivery = Arc::new(crate::delivery::Delivery {
-    registry,
-    client,
-    codecs: vec![codec],
-  });
+  let delivery = Arc::new(crate::delivery::Delivery::new(registry, client, &[codec]));
   (
     HandlerContext::new(handle, codec, delivery, id.map(Arc::new), Arc::new(Principal::anonymous())),
     inbox.commands,
