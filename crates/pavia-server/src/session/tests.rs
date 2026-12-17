@@ -4147,14 +4147,8 @@ async fn closes_a_stalled_pong_before_welcome_at_the_handshake_deadline() {
   assert!(registry.is_empty());
 }
 
-#[tokio::test(start_paused = true)]
-async fn sends_the_heartbeat_through_a_ping_flood() {
+async fn through_pings_at_next_tick(socket: &mut WebSocketStream<DuplexStream>, what: &str) -> Message {
   const FLOOD: usize = 400;
-  let config = short_idle();
-  let heartbeat = config.heartbeat;
-  let (endpoint, _endings) = recording(&Registry::new(), declared(), config);
-  let (mut socket, _) = timeout(EXPECT_WITHIN, welcomed_over_duplex(&endpoint)).await.unwrap();
-  tokio::time::advance(heartbeat - TICK).await;
   let pings = masked_frame(0x89, &[]).repeat(FLOOD);
   timeout(EXPECT_WITHIN, socket.get_mut().write_all(&pings))
     .await
@@ -4163,16 +4157,57 @@ async fn sends_the_heartbeat_through_a_ping_flood() {
   tokio::time::advance(TICK).await;
 
   for pongs in 0..=FLOOD {
-    match next_message(&mut socket, "the heartbeat").await {
+    match next_message(socket, what).await {
       Message::Pong(data) if data.is_empty() => continue,
       message => {
-        assert_eq!(message, Message::binary(heartbeat_frame(0x04, &[])));
-        assert!(pongs < FLOOD / 2, "{pongs} PONGs before the heartbeat");
-        return;
+        assert!(pongs < FLOOD / 2, "{pongs} PONGs before {what}");
+        return message;
       }
     }
   }
-  panic!("expected a heartbeat after {FLOOD} PONGs");
+  panic!("expected {what} after {FLOOD} PONGs");
+}
+
+#[tokio::test(start_paused = true)]
+async fn closes_at_the_handshake_deadline_while_the_client_reads_every_pong() {
+  let config = short_timeout();
+  let handshake = config.handshake_timeout;
+  let (endpoint, mut endings) = recording(&Registry::new(), declared(), config);
+  let started = tokio::time::Instant::now();
+  let (client, server) = tokio::io::duplex(4096);
+  tokio::spawn(async move { endpoint.serve_connection(server, None).await });
+  let mut socket = timeout(EXPECT_WITHIN, open(client)).await.unwrap();
+  while started.elapsed() < handshake - TICK {
+    timeout(EXPECT_WITHIN, socket.send(Message::Ping(Bytes::new())))
+      .await
+      .unwrap()
+      .unwrap();
+    assert_eq!(next_message(&mut socket, "the PONG").await, Message::Pong(Bytes::new()));
+    tokio::time::advance(TICK).await;
+  }
+  let close = through_pings_at_next_tick(&mut socket, "the handshake close").await;
+  assert_eq!(close, Message::binary(close_frame(12)));
+  let ending = timeout(EXPECT_WITHIN, endings.recv()).await.unwrap().unwrap();
+  assert_eq!(started.elapsed(), handshake);
+  assert_eq!(
+    ending,
+    Ending::Closed {
+      code: CloseCode::HandshakeTimeout,
+      msg: None,
+      by: Side::Server
+    }
+  );
+}
+
+#[tokio::test(start_paused = true)]
+async fn sends_the_heartbeat_through_a_ping_flood() {
+  let config = short_idle();
+  let heartbeat = config.heartbeat;
+  let (endpoint, _endings) = recording(&Registry::new(), declared(), config);
+  let (mut socket, _) = timeout(EXPECT_WITHIN, welcomed_over_duplex(&endpoint)).await.unwrap();
+  tokio::time::advance(heartbeat - TICK).await;
+  let ping = through_pings_at_next_tick(&mut socket, "the heartbeat").await;
+  assert_eq!(ping, Message::binary(heartbeat_frame(0x04, &[])));
 }
 
 #[tokio::test(start_paused = true)]
