@@ -40,6 +40,12 @@ pub fn send_call(stream: u64, method: &str, arguments: &str, shape: u64, codec: 
   }})
 }
 
+pub fn send_call_within(stream: u64, method: &str, ms: u64, codec: &str) -> Json {
+  json!({"send": {
+    "stream": stream, "type": 16, "header": format!("{{2: \"{method}\", 4: {ms}, 5: 0}}"), "data": "[]", "codec": codec,
+  }})
+}
+
 pub fn send_notify(method: &str, arguments: &str, codec: &str) -> Json {
   json!({"send": {
     "stream": 0, "type": 32, "header": format!("{{2: \"{method}\"}}"), "data": arguments, "codec": codec,

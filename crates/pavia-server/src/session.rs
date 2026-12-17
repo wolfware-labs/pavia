@@ -67,6 +67,13 @@ type Authenticating<'a> = Pin<Box<dyn Future<Output = std::thread::Result<Result
 ///
 /// Each CALL from the client runs the server method of that name from `methods` on a task of its
 /// own, so a slow handler holds up no other call, and its value goes back as RESULT (§8.2, §8.4).
+/// A unary client call's deadline runs from receipt (§8.6). The server applies
+/// [`SessionConfig::default_deadline`] and [`SessionConfig::max_deadline`]. At expiry the
+/// server aborts the handler task and answers DEADLINE_EXCEEDED once the future has been
+/// dropped. A CANCEL before the answer takes precedence (§8.5). A handler must yield for
+/// the abort to take effect. Work it spawned or moved to a blocking task keeps running
+/// unless the handler ties that work to the call.
+///
 /// Before the handler runs, the callee checks of §8.2 run in order and the first that fails
 /// answers ERROR with `nx`: more than `max_calls` calls open (RESOURCE_EXHAUSTED, checked by the
 /// session), an unknown method (UNIMPLEMENTED), a NOTIFY method or a shape other than the method's
@@ -90,7 +97,7 @@ type Authenticating<'a> = Pin<Box<dyn Future<Output = std::thread::Result<Result
 /// §12.3), and the call stays open. Its return ends the call with END after the last item, or with
 /// ERROR as a unary handler's error would (§8.3). An item the client's credit on the call does not
 /// cover waits in the session, its `send` still pending, and goes out once a CREDIT covers it
-/// (§6.4); nothing times the wait out until a deadline bounds the call (#52, #91), so a handler
+/// (§6.4); nothing times the wait out until a deadline bounds the call (#91), so a handler
 /// should not hold pooled resources across [`Yields::send`]. A waiting item whose call is cancelled
 /// or answered, or whose `send` was already dropped when the credit covers it, is never sent; a
 /// `send` dropped while that credit arrives may still have its item sent. A handler's
@@ -168,6 +175,9 @@ type Authenticating<'a> = Pin<Box<dyn Future<Output = std::thread::Result<Result
 /// A batch of writes can delay the idle check by one grace period per write. A sender that
 /// waits one grace period for command or call queue space requests a SLOW_CONSUMER close.
 /// The final frames and WebSocket close then share one second.
+///
+/// At or past a call deadline the session applies the input before expiring calls,
+/// so an answer the input brings still goes out.
 ///
 /// The session is built from the configuration of the transport's endpoint
 /// ([`Config::session`](crate::websocket::Config::session)), so its limits and the transport's
@@ -419,7 +429,7 @@ struct RunningCall {
   stream: u64,
   method: MethodName,
   declares_error: bool,
-  cancelled: bool,
+  stop: Option<Stop>,
   undecodable: Option<Arc<AtomicBool>>,
 }
 
@@ -754,7 +764,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
       stream,
       method: name.clone(),
       declares_error: entry.declares_error(),
-      cancelled: false,
+      stop: None,
       undecodable,
     };
     self.streams.insert(task.id(), running);
@@ -762,13 +772,15 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     None
   }
 
-  fn cancel(&mut self, stream: u64) {
+  fn stop(&mut self, stream: u64, stop: Stop) {
     self.parked.remove(&stream);
     self.slots.remove(&stream);
     if let Some(task) = self.tasks.get(&stream) {
       task.abort();
       let call = self.streams.get_mut(&task.id()).expect("every running call has a stream");
-      call.cancelled = true;
+      if !matches!(call.stop, Some(Stop::Cancelled)) {
+        call.stop = Some(stop);
+      }
     }
   }
 
@@ -873,13 +885,13 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
       stream,
       method,
       declares_error,
-      cancelled,
+      stop,
       undecodable,
     } = self.streams.remove(&id).expect("every running call has a stream");
     self.tasks.remove(&stream);
     self.parked.remove(&stream);
     self.slots.remove(&stream);
-    if !cancelled && undecodable.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+    if stop.is_none() && undecodable.is_some_and(|flag| flag.load(Ordering::Acquire)) {
       return Input::Command(undecodable_answer(stream));
     }
     let id = self.id.as_deref().map(SessionId::as_str);
@@ -921,10 +933,10 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
       Ok(Err(Failed::Handler(HandlerError::Closed))) => self.disclosure.closed(stream),
       Err(error) => match error.try_into_panic() {
         Ok(payload) => self.disclosure.panicked(id, stream, &method, &*payload),
-        Err(_) => cancelled_answer(stream),
+        Err(_) => return Input::Command(stop.unwrap_or(Stop::Cancelled).answer(stream)),
       },
     };
-    Input::Command(if cancelled { cancelled_answer(stream) } else { command })
+    Input::Command(stop.map_or(command, |stop| stop.answer(stream)))
   }
 }
 
@@ -941,14 +953,26 @@ fn undecodable_answer(stream: u64) -> Command {
   }
 }
 
-fn cancelled_answer(stream: u64) -> Command {
-  Command::Error {
-    stream,
-    code: StatusCode::Cancelled,
-    msg: "cancelled".to_owned(),
-    nx: false,
-    meta: None,
-    detail: Bytes::new(),
+#[derive(Clone, Copy)]
+enum Stop {
+  Cancelled,
+  DeadlineExceeded,
+}
+
+impl Stop {
+  fn answer(self, stream: u64) -> Command {
+    let (code, msg) = match self {
+      Self::Cancelled => (StatusCode::Cancelled, "cancelled"),
+      Self::DeadlineExceeded => (StatusCode::DeadlineExceeded, "deadline exceeded"),
+    };
+    Command::Error {
+      stream,
+      code,
+      msg: msg.to_owned(),
+      nx: false,
+      meta: None,
+      detail: Bytes::new(),
+    }
   }
 }
 
@@ -1110,7 +1134,8 @@ async fn carry_out<Z: Authorizer + 'static>(
           session.handle_input(Input::Command(refusal), Instant::now().into_std());
         }
       }
-      Output::Cancelled { stream } => calls.cancel(stream),
+      Output::Cancelled { stream } => calls.stop(stream, Stop::Cancelled),
+      Output::DeadlineExceeded { stream } => calls.stop(stream, Stop::DeadlineExceeded),
       Output::Readable { stream } => calls.readable(session, stream),
       Output::Unblocked { stream } => calls.unblocked(session, stream),
       _ => {}

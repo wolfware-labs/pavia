@@ -32,7 +32,7 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::{Data, OpCode};
 use tokio_tungstenite::tungstenite::{Message, Utf8Bytes};
 use tokio_tungstenite::{WebSocketStream, client_async};
 
-use super::{Calls, Disclosure, Failed, Lane, Outgoing, Refusal, RunningCall, Slot, authenticated, run, validate_call};
+use super::{Calls, Disclosure, Failed, Lane, Outgoing, Refusal, RunningCall, Slot, Stop, authenticated, run, validate_call};
 use crate::auth::{AllowAll, AuthFailure, Authenticator, Authorizer, Permissive, Principal, RequestContext};
 use crate::methods::{
   Delivered, Finished, Handler, HandlerContext, HandlerError, ItemError, MethodEntry, MethodName, MethodRegistry, Pull,
@@ -2606,6 +2606,136 @@ async fn refuses_a_third_call_beyond_max_calls_two_and_admits_a_fourth_once_a_sl
   assert_eq!(runs.load(Ordering::SeqCst), 3);
 }
 
+fn call_with_deadline(stream: u8, method: &str, ms: u64) -> Vec<u8> {
+  let mut header = method_header(method, 3);
+  header.push(4);
+  ciborium::into_writer(&ms, &mut header).unwrap();
+  header.extend([5, 0]);
+  method_frame(stream, 0x10, &header, &[0x80])
+}
+
+async fn deadline_socket(methods: MethodRegistry<Handler>, config: SessionConfig) -> WebSocketStream<DuplexStream> {
+  let (endpoint, _) = recording(&Registry::new(), methods, config);
+  let mut socket = gated_socket(endpoint, &Arc::new(Mutex::new(Gate::Open))).await;
+  established(&mut socket).await;
+  socket
+}
+
+fn assert_deadline_exceeded(answer: &Answer) {
+  assert_error(answer, 2, 4);
+  assert_eq!(answer.header[&7], Value::Text("deadline exceeded".into()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn call_deadline_drops_the_handler_before_answering_at_expiry() {
+  for (requested, default, maximum, expected_ms) in [
+    (Some(100), None, None, 100),
+    (Some(60_000), None, Some(10), 10_000),
+    (None, Some(1), None, 1_000),
+    (None, None, None, 60_000),
+  ] {
+    let (log, _logging) = capture_log();
+    let (methods, started, dropped) = forever();
+    let mut config = SessionConfig::default();
+    config.default_deadline = default.map(Duration::from_secs);
+    if let Some(maximum) = maximum {
+      config.max_deadline = Some(Duration::from_secs(maximum));
+    }
+    let mut socket = deadline_socket(methods, config).await;
+    let frame = match requested {
+      Some(ms) => call_with_deadline(2, "chat/forever", ms),
+      None => call_frame(2, "chat/forever", &[0x80]),
+    };
+    let start = tokio::time::Instant::now();
+    send(&mut socket, frame).await;
+    let quiet = tokio::time::timeout(Duration::from_millis(expected_ms - 1), async {
+      loop {
+        let message = socket.next().await.unwrap().unwrap();
+        assert_eq!(message, Message::binary(heartbeat_frame(0x04, &[])));
+        send(&mut socket, heartbeat_frame(0x05, &[])).await;
+      }
+    })
+    .await;
+    assert!(quiet.is_err());
+    assert!(started.load(Ordering::SeqCst));
+    assert!(!dropped.load(Ordering::SeqCst));
+    let mut answer = next_answer(&mut socket).await;
+    if answer.frame_type == 0x04 {
+      answer = next_answer(&mut socket).await;
+    }
+    assert_eq!(start.elapsed(), Duration::from_millis(expected_ms));
+    assert!(dropped.load(Ordering::SeqCst));
+    assert_deadline_exceeded(&answer);
+    assert!(!log.text().contains("ERROR"), "{}", log.text());
+  }
+}
+
+#[tokio::test(start_paused = true)]
+async fn call_deadline_never_answers_a_completed_call_twice() {
+  let mut methods = MethodRegistry::new();
+  methods
+    .register_server_method(
+      "chat/quick",
+      MethodEntry::call(Handler::new(0, |_| async {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        Arg::Null
+      })),
+    )
+    .unwrap();
+  let mut socket = deadline_socket(methods, SessionConfig::default()).await;
+  send(&mut socket, call_with_deadline(2, "chat/quick", 1_000)).await;
+  let answer = next_answer(&mut socket).await;
+  assert_eq!((answer.stream, answer.frame_type), (2, 0x13));
+  assert!(
+    tokio::time::timeout(Duration::from_millis(1_500), socket.next())
+      .await
+      .is_err()
+  );
+}
+
+#[tokio::test(start_paused = true)]
+async fn call_deadline_frees_the_only_slot_for_the_next_call() {
+  let (methods, gate, runs) = slow();
+  let mut config = SessionConfig::default();
+  config.max_calls = 1;
+  let mut socket = deadline_socket(methods, config).await;
+  send(&mut socket, call_with_deadline(2, "chat/slow", 100)).await;
+  assert_deadline_exceeded(&next_answer(&mut socket).await);
+  assert_eq!(runs.load(Ordering::SeqCst), 1);
+  gate.add_permits(1);
+  send(&mut socket, call_frame(4, "chat/slow", &[0x80])).await;
+  let answer = next_answer(&mut socket).await;
+  assert_eq!((answer.stream, answer.frame_type), (4, 0x13));
+  assert_eq!(runs.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn call_deadline_logs_a_panic_on_drop_and_still_answers_deadline_exceeded() {
+  struct PanicOnDrop;
+  impl Drop for PanicOnDrop {
+    fn drop(&mut self) {
+      panic!("panic while stopping")
+    }
+  }
+
+  let (log, _logging) = capture_log();
+  let mut methods = MethodRegistry::new();
+  methods
+    .register_server_method(
+      "chat/crash",
+      MethodEntry::call(Handler::new(0, |_| async {
+        let _guard = PanicOnDrop;
+        std::future::pending().await
+      })),
+    )
+    .unwrap();
+  let mut socket = deadline_socket(methods, SessionConfig::default()).await;
+  send(&mut socket, call_with_deadline(2, "chat/crash", 100)).await;
+  assert_deadline_exceeded(&next_answer(&mut socket).await);
+  assert_eq!(lines_naming(&log, "call handler panicked"), 1);
+  assert!(log.text().contains("panic while stopping"), "{}", log.text());
+}
+
 fn cancel_frame(stream: u8, msg: Option<&str>) -> Vec<u8> {
   let header = msg.map_or_else(Vec::new, |msg| {
     let mut header = vec![0xa1, 0x07, 0x60 + u8::try_from(msg.len()).unwrap()];
@@ -2756,13 +2886,13 @@ async fn cancelled_after_it_finished(outcome: Result<Finished, Failed>) -> Comma
     stream: 2,
     method: MethodName::parse("chat/done").unwrap(),
     declares_error: false,
-    cancelled: false,
+    stop: None,
     undecodable: None,
   };
   calls.streams.insert(task.id(), running);
   calls.tasks.insert(2, task.clone());
   eventually(|| task.is_finished(), "the handler to finish").await;
-  calls.cancel(2);
+  calls.stop(2, Stop::Cancelled);
   let joined = calls.running.join_next_with_id().await.unwrap();
   let Input::Command(command) = calls.answered(joined, &mut unestablished()) else {
     panic!("expected a command");
@@ -2793,12 +2923,13 @@ async fn answers_cancelled_for_a_handler_that_finished_before_the_cancel() {
 }
 
 #[derive(Clone, Copy)]
-enum Stop {
+enum Interrupt {
   Cancelled,
+  DeadlineExceeded,
   Undecodable,
 }
 
-async fn stopped_after_it_finished(outcome: Result<Finished, Failed>, stops: &[Stop]) -> Command {
+async fn stopped_after_it_finished(outcome: Result<Finished, Failed>, stops: &[Interrupt]) -> Command {
   let methods = MethodRegistry::new();
   let mut calls = bare_calls(&methods);
   let task = calls.running.spawn(async move { outcome });
@@ -2807,7 +2938,7 @@ async fn stopped_after_it_finished(outcome: Result<Finished, Failed>, stops: &[S
     stream: 2,
     method: MethodName::parse("chat/upload").unwrap(),
     declares_error: false,
-    cancelled: false,
+    stop: None,
     undecodable: Some(Arc::clone(&flag)),
   };
   calls.streams.insert(task.id(), running);
@@ -2815,8 +2946,9 @@ async fn stopped_after_it_finished(outcome: Result<Finished, Failed>, stops: &[S
   eventually(|| task.is_finished(), "the handler to finish").await;
   for stop in stops {
     match stop {
-      Stop::Cancelled => calls.cancel(2),
-      Stop::Undecodable => {
+      Interrupt::Cancelled => calls.stop(2, Stop::Cancelled),
+      Interrupt::DeadlineExceeded => calls.stop(2, Stop::DeadlineExceeded),
+      Interrupt::Undecodable => {
         flag.store(true, Ordering::Release);
         calls.pulled(&mut established_for_calls(), Pull::Undecodable(2));
       }
@@ -2836,19 +2968,38 @@ fn answers(command: &Command, code: StatusCode) -> bool {
 #[tokio::test]
 async fn answers_invalid_argument_for_an_item_that_did_not_decode_whatever_the_handler_returned() {
   let (log, _logging) = capture_log();
-  let returned = stopped_after_it_finished(Ok(Finished::Result(Arg::Null)), &[Stop::Undecodable]).await;
+  let returned = stopped_after_it_finished(Ok(Finished::Result(Arg::Null)), &[Interrupt::Undecodable]).await;
   assert!(answers(&returned, StatusCode::InvalidArgument), "{returned:?}");
   let failed = Failed::Handler(HandlerError::unexpected("the item does not decode"));
-  let failing = stopped_after_it_finished(Err(failed), &[Stop::Undecodable]).await;
+  let failing = stopped_after_it_finished(Err(failed), &[Interrupt::Undecodable]).await;
   assert!(answers(&failing, StatusCode::InvalidArgument), "{failing:?}");
   assert!(!log.text().contains("call failed unexpectedly"), "{}", log.text());
 }
 
 #[tokio::test]
 async fn answers_cancelled_when_the_cancel_comes_before_or_after_an_item_that_did_not_decode() {
-  for stops in [[Stop::Undecodable, Stop::Cancelled], [Stop::Cancelled, Stop::Undecodable]] {
+  for stops in [
+    [Interrupt::Undecodable, Interrupt::Cancelled],
+    [Interrupt::Cancelled, Interrupt::Undecodable],
+  ] {
     let command = stopped_after_it_finished(Ok(Finished::Result(Arg::Null)), &stops).await;
     assert!(answers(&command, StatusCode::Cancelled), "{command:?}");
+  }
+}
+
+#[tokio::test]
+async fn call_deadline_overrides_a_finished_task_and_an_undecodable_item_but_never_cancel() {
+  use Interrupt::{Cancelled, DeadlineExceeded, Undecodable};
+
+  for (stops, expected) in [
+    (&[DeadlineExceeded][..], StatusCode::DeadlineExceeded),
+    (&[DeadlineExceeded, Undecodable], StatusCode::DeadlineExceeded),
+    (&[Undecodable, DeadlineExceeded], StatusCode::DeadlineExceeded),
+    (&[DeadlineExceeded, Cancelled], StatusCode::Cancelled),
+    (&[Cancelled, DeadlineExceeded], StatusCode::Cancelled),
+  ] {
+    let command = stopped_after_it_finished(Ok(Finished::Result(Arg::Null)), stops).await;
+    assert!(answers(&command, expected), "{command:?}");
   }
 }
 
@@ -2876,7 +3027,7 @@ where
     stream: 2,
     method: MethodName::parse("chat/upload").unwrap(),
     declares_error: false,
-    cancelled: false,
+    stop: None,
     undecodable: Some(flag),
   };
   calls.streams.insert(task.id(), running);
@@ -2894,7 +3045,7 @@ where
   }
   for act in acts {
     match act {
-      Act::Cancel => calls.cancel(2),
+      Act::Cancel => calls.stop(2, Stop::Cancelled),
       Act::Undecodable => calls.pulled(&mut established_for_calls(), Pull::Undecodable(2)),
       Act::Abort => task.abort(),
     }
@@ -5528,7 +5679,7 @@ fn running_feed(
     stream,
     method: MethodName::parse("chat/feed").unwrap(),
     declares_error: false,
-    cancelled: false,
+    stop: None,
     undecodable: None,
   };
   calls.streams.insert(task.id(), running);
@@ -5574,7 +5725,7 @@ async fn forgets_an_item_waiting_for_credit_once_its_call_is_cancelled() {
   running_feed(&mut calls, 2, async { Ok(Finished::End) });
   let answer = parked_on(&mut calls, 2);
   let other = parked_on(&mut calls, 4);
-  calls.cancel(2);
+  calls.stop(2, Stop::Cancelled);
   assert!(!calls.parked.contains_key(&2));
   assert!(calls.parked.contains_key(&4));
   assert!(answer.await.is_err(), "the parked reply is dropped unanswered");
