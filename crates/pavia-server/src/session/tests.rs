@@ -4311,6 +4311,21 @@ async fn a_call_without_a_deadline_ends_at_the_default_one() {
   }
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_call_with_an_explicit_none_accepts_an_answer_past_the_default_deadline() {
+  let registry = Registry::new();
+  let (endpoint, _) = recording(&registry, declared(), SessionConfig::default());
+  let gate = Arc::new(Mutex::new(Gate::Open));
+  let mut socket = gated_socket(endpoint, &gate).await;
+  send(&mut socket, hello_for_server_calls(4)).await;
+  let id = welcome_id(&next_welcome(&mut socket).await);
+  let call = call_in_background(&registry, &id, CallOptions { deadline: None });
+  assert_eq!(next_server_call(&mut socket, 1).await.header.get(&4), None);
+  tokio::time::sleep(DEFAULT_CALL_DEADLINE + Duration::from_secs(1)).await;
+  send(&mut socket, method_frame(1, 0x13, &[], &[0xf5])).await;
+  assert_eq!(call.await.unwrap(), Ok(Arg::Bool(true)));
+}
+
 #[tokio::test]
 async fn cancels_a_server_call_past_its_deadline() {
   let registry = Registry::new();
