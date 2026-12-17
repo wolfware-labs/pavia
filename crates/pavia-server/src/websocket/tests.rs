@@ -24,7 +24,8 @@ use tokio_tungstenite::{WebSocketStream, client_async};
 
 use super::{Config, Endpoint, Received, SUBPROTOCOL, Transport, is_key};
 use crate::test_support::{
-  EXPECT_WITHIN, floor_frame, has_ws_close, masked_header, send, serve_on_loopback, upgrade_raw, upgrade_request, upgraded,
+  EXPECT_WITHIN, floor_frame, has_ws_close, masked_frame, masked_header, send, serve_on_loopback, upgrade_raw, upgrade_request,
+  upgraded,
 };
 
 const PATH: &str = "/rt";
@@ -323,21 +324,56 @@ impl AsyncWrite for StalledPongs {
   }
 }
 
-async fn check_stalled_pong(drop_recv: bool) {
+async fn transport_pair(
+  client: DuplexStream,
+  server: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
+) -> (WebSocketStream<DuplexStream>, Transport) {
   let (accepted, mut transports) = mpsc::channel(1);
   let endpoint = Endpoint::new(Config::new(PATH, &ValidConfig::default()), move |transport| {
     accepted.try_send(transport).unwrap();
     std::future::ready(())
   });
+  tokio::spawn(async move { endpoint.serve_connection(server, None).await });
+  let (socket, _) = upgrade(client, PATH, &[SUBPROTOCOL]).await.unwrap();
+  (socket, transports.recv().await.unwrap())
+}
+
+#[tokio::test]
+async fn reads_an_extended_binary_message_after_a_pong() {
+  tokio::time::timeout(EXPECT_WITHIN, async {
+    let (client, server) = tokio::io::duplex(4096);
+    let (mut socket, mut transport) = transport_pair(client, server).await;
+    socket.send(Message::Pong(Bytes::new())).await.unwrap();
+    let payload = Bytes::from_static(&[7; 126]);
+    socket.get_mut().write_all(&masked_frame(0x82, &payload)).await.unwrap();
+    assert_eq!(transport.recv().await.unwrap().unwrap(), Received::Binary(payload));
+  })
+  .await
+  .unwrap();
+}
+
+#[tokio::test]
+async fn reports_a_broken_pipe_when_flushing_an_owed_pong() {
+  tokio::time::timeout(EXPECT_WITHIN, async {
+    let (client, server) = tokio::io::duplex(4096);
+    let (mut socket, mut transport) = transport_pair(client, server).await;
+    socket.send(Message::Ping(Bytes::new())).await.unwrap();
+    drop(socket);
+    let error = transport.recv().await.unwrap().unwrap_err();
+    assert!(matches!(error.0, tungstenite::Error::Io(e) if e.kind() == io::ErrorKind::BrokenPipe));
+  })
+  .await
+  .unwrap();
+}
+
+async fn check_stalled_pong(drop_recv: bool) {
   let traffic = Arc::new(PingTraffic::default());
   let (client, inner) = tokio::io::duplex(16 * 1024);
   let server = StalledPongs {
     inner,
     traffic: Arc::clone(&traffic),
   };
-  tokio::spawn(async move { endpoint.serve_connection(server, None).await });
-  let (mut socket, _) = upgrade(client, PATH, &[SUBPROTOCOL]).await.unwrap();
-  let mut transport = transports.recv().await.unwrap();
+  let (mut socket, mut transport) = transport_pair(client, server).await;
   let mut recv = Box::pin(transport.recv());
   for _ in 0..1_000 {
     socket.send(Message::Ping(Bytes::from_static(b"p"))).await.unwrap();
