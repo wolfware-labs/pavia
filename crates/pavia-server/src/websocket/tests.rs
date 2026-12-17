@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::{FutureExt, SinkExt, StreamExt};
+use http_body_util::BodyExt;
 use hyper::body::Body;
 use hyper::header::{self, HeaderValue};
 use hyper::{Method, Request, StatusCode, Version};
@@ -259,6 +260,59 @@ fn answers_the_contract_path_alike_on_every_http_version() {
       assert!(response.body().is_end_stream());
       assert!(!response.headers().contains_key(header::ETAG));
     }
+  }
+}
+
+#[tokio::test]
+async fn answers_a_matching_if_none_match_with_304() {
+  let manifest = manifest();
+  let config = published(&manifest);
+  let tag = etag(&manifest);
+  for values in [
+    vec![tag.clone()],
+    vec![format!("\"x\", \t{tag}\t , \"y\"")],
+    vec!["\"x\"".to_string(), tag.clone()],
+    vec![format!("W/{tag}")],
+    vec!["*".to_string()],
+  ] {
+    for method in [Method::GET, Method::HEAD] {
+      let mut request = Request::builder().method(method).uri(CONTRACT);
+      for value in &values {
+        request = request.header(header::IF_NONE_MATCH, value);
+      }
+      let response = super::contract(config.published.as_ref(), &request.body(()).unwrap());
+      assert_eq!(response.status(), StatusCode::NOT_MODIFIED, "{values:?}");
+      assert_eq!(response.headers()[header::ETAG], tag);
+      assert!(response.body().is_end_stream());
+    }
+  }
+  let headers = format!("If-None-Match: {tag}\r\n");
+  let (headers, body) = fetch(&mut connection(config), CONTRACT, &headers).await;
+  assert!(headers.starts_with("HTTP/1.1 304 Not Modified\r\n"));
+  assert!(headers.contains(&format!("\r\netag: {tag}\r\n")));
+  assert!(body.is_empty());
+}
+
+#[tokio::test]
+async fn serves_the_manifest_when_no_tag_matches() {
+  let manifest = manifest();
+  let config = published(&manifest);
+  let tag = etag(&manifest);
+  let body = manifest.render().unwrap();
+  for value in [
+    HeaderValue::from_static("\"different\""),
+    HeaderValue::from_str(&tag.to_ascii_uppercase()).unwrap(),
+    HeaderValue::from_str(tag.trim_matches('"')).unwrap(),
+    HeaderValue::from_str(&format!("w/{tag}")).unwrap(),
+    HeaderValue::from_str(&format!("\" {} \"", tag.trim_matches('"'))).unwrap(),
+    HeaderValue::from_static(""),
+    HeaderValue::from_bytes(b"\xff").unwrap(),
+  ] {
+    let request = Request::get(CONTRACT).header(header::IF_NONE_MATCH, value).body(()).unwrap();
+    let response = super::contract(config.published.as_ref(), &request);
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::ETAG], tag);
+    assert_eq!(response.into_body().collect().await.unwrap().to_bytes(), body);
   }
 }
 

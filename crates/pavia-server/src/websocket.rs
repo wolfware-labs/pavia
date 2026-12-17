@@ -325,10 +325,19 @@ fn contract<B>(published: Option<&Published>, request: &Request<B>) -> Response<
   if !matches!(*request.method(), Method::GET | Method::HEAD) {
     return status_with(StatusCode::METHOD_NOT_ALLOWED, header::ALLOW, "GET, HEAD");
   }
-  let mut response = status_with(StatusCode::OK, header::CONTENT_TYPE, "application/json");
-  *response.body_mut() = Full::new(published.body.clone());
+  let mut response = if not_modified(request.headers(), &published.etag) {
+    status(StatusCode::NOT_MODIFIED)
+  } else {
+    let mut response = status_with(StatusCode::OK, header::CONTENT_TYPE, "application/json");
+    *response.body_mut() = Full::new(published.body.clone());
+    response
+  };
   response.headers_mut().insert(header::ETAG, published.etag.clone());
   response
+}
+
+fn not_modified(headers: &HeaderMap, etag: &HeaderValue) -> bool {
+  list(headers, &header::IF_NONE_MATCH).any(|value| value == "*" || value.strip_prefix("W/").unwrap_or(value) == etag)
 }
 
 /// Decides the response to `request`: `Ok` with the `Sec-WebSocket-Accept` value for an upgrade
