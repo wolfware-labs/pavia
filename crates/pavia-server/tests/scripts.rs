@@ -224,6 +224,22 @@ fn rejects_a_capture_used_before_it_is_made() {
 }
 
 #[test]
+fn rejects_an_error_expectation_that_leaves_nx_unstated() {
+  let parse = |header: &str| {
+    Script::parse(&json!({
+      "id": "nx", "binding": "ws", "codec": "cbor",
+      "steps": [{"expect": frame(2, 20, Some(header), None)}],
+    }))
+  };
+  assert_eq!(
+    parse("{6: 3, ...}").unwrap_err(),
+    "nx: step 1: an open ERROR header must name key 45 (nx)"
+  );
+  parse("{6: 3, 45: true, ...}").unwrap();
+  parse("{6: 3, 7: *}").unwrap();
+}
+
+#[test]
 fn rejects_a_wildcard_in_send() {
   let error = Script::parse(&json!({
     "id": "bad", "binding": "ws", "codec": "cbor",

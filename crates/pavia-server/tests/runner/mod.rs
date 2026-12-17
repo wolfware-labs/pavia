@@ -219,6 +219,12 @@ fn parse_step(step: &Json, codec: &str, captured: &mut HashSet<String>) -> Resul
     }
     "expect" => {
       let frame = parse_frame(body, codec, captured)?;
+      if frame.frame_type == 20
+        && let Some(Diag::Map { entries, open: true }) = &frame.header
+        && !entries.iter().any(|(key, _)| matches!(key, Diag::Uint(45)))
+      {
+        return Err("an open ERROR header must name key 45 (nx)".into());
+      }
       let mut capture = Vec::new();
       for (name, path) in body.get("capture").and_then(Json::as_object).into_iter().flatten() {
         let path = path.as_str().ok_or("a capture path is a string")?;
