@@ -423,10 +423,11 @@ impl Transport {
   /// case, so the idle timer keeps running. Only backpressure from unprocessed input pauses
   /// that timer (§4.3). WebSocket PING and PONG are separate from Pavia's heartbeat (§7.4).
   ///
-  /// This call sets no deadline, even when it flushes a PONG. After WELCOME,
-  /// [`session::run`](crate::session::run) limits each live write to one slow-consumer grace
-  /// period (§13.5). A handler driving the transport directly must bound this call itself,
-  /// for example with [`tokio::time::timeout`] and the configured grace period.
+  /// This call sets no deadline, even when it flushes an owed PONG. A timeout around
+  /// [`recv`](Self::recv) cannot distinguish a stalled PONG flush from a quiet peer.
+  /// [`session::run`](crate::session::run) limits each live write after WELCOME to one
+  /// slow-consumer grace period (§13.5). A handler driving the transport directly must
+  /// decide when to end the wait under its own idle policy.
   ///
   /// # Cancel safety
   ///
