@@ -5187,7 +5187,7 @@ async fn queue_two_sends(recipient: &SlowRecipient) {
 
 #[tokio::test(start_paused = true)]
 async fn closes_a_session_whose_queue_keeps_a_send_waiting_past_the_grace() {
-  for round in 1..=16 {
+  for round in 1..=64 {
     let registry = Registry::new();
     let (endpoint, mut endings) = recording(&registry, declared(), slow_writer_config());
     let recipient = SlowRecipient::full(&endpoint, &registry).await;
