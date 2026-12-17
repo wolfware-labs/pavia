@@ -598,10 +598,16 @@ fn session_loopback_caller(c: &mut Criterion) {
 }
 
 fn with_silent_panics(run: impl FnOnce()) {
-  let original = std::panic::take_hook();
-  std::panic::set_hook(Box::new(|_| {}));
+  let original = Arc::new(std::panic::take_hook());
+  let forward = Arc::clone(&original);
+  std::panic::set_hook(Box::new(move |info| {
+    if info.payload_as_str() != Some("benchmark panic") {
+      forward(info);
+    }
+  }));
   let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
-  std::panic::set_hook(original);
+  drop(std::panic::take_hook());
+  std::panic::set_hook(Arc::into_inner(original).expect("the forwarding hook was dropped"));
   if let Err(payload) = result {
     std::panic::resume_unwind(payload);
   }
