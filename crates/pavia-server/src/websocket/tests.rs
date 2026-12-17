@@ -426,6 +426,31 @@ async fn writes_the_manifest_with_vectored_writes_on_any_stream() {
   assert!(vectored.load(Ordering::Relaxed) > 0);
 }
 
+fn with_contract(contract: Option<Fingerprint>) -> Config {
+  let mut session = pavia_proto::session::Config::default();
+  session.contract = contract;
+  Config::new(PATH, &session.validate().unwrap())
+}
+
+#[test]
+fn refuses_a_manifest_whose_fingerprint_differs_from_the_session_contract() {
+  let manifest = manifest();
+  let configured = Fingerprint::new([0; 32]);
+  let published = Fingerprint::new(manifest.fingerprint().unwrap());
+  let error = with_contract(Some(configured)).with_manifest(&manifest).unwrap_err();
+  assert_eq!(error, super::PublishError::Mismatch { configured, published });
+}
+
+#[test]
+fn publishes_a_manifest_that_matches_the_session_contract() {
+  let manifest = manifest();
+  let fingerprint = Fingerprint::new(manifest.fingerprint().unwrap());
+  for contract in [Some(fingerprint), None] {
+    let config = with_contract(contract).with_manifest(&manifest).unwrap();
+    assert_eq!(config.published.unwrap().etag, etag(&manifest));
+  }
+}
+
 #[test]
 fn refuses_to_publish_an_invalid_manifest() {
   let manifest = Manifest::new("test").service(Service::new("bad name"));

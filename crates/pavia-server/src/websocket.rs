@@ -86,6 +86,14 @@ pub enum PublishError {
   /// The manifest is invalid or too large to render.
   #[error("{}", crate::manifest::lines(.0))]
   Manifest(Vec<ManifestError>),
+  /// The published contract would differ from the one announced in WELCOME.
+  #[error("manifest fingerprint {published} differs from the configured fingerprint {configured}")]
+  Mismatch {
+    /// The fingerprint configured for the session.
+    configured: Fingerprint,
+    /// The fingerprint of the supplied manifest.
+    published: Fingerprint,
+  },
 }
 
 /// Where the endpoint listens.
@@ -144,9 +152,15 @@ impl Config {
   /// # Errors
   ///
   /// [`PublishError::Manifest`] if the manifest is invalid or too large to render.
+  /// [`PublishError::Mismatch`] if [`ValidConfig::contract`] specifies a different fingerprint.
   pub fn with_manifest(mut self, manifest: &Manifest) -> Result<Self, PublishError> {
     let body = manifest.render().map_err(PublishError::Manifest)?;
     let published = Fingerprint::new(manifest.fingerprint().map_err(PublishError::Manifest)?);
+    if let Some(configured) = self.session.contract()
+      && configured != published
+    {
+      return Err(PublishError::Mismatch { configured, published });
+    }
     let etag = HeaderValue::from_str(&format!("\"{published}\"")).expect("a quoted hex fingerprint is a valid header value");
     self.published = Some(Published {
       body: Bytes::from(body),

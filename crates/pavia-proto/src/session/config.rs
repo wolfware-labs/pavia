@@ -294,6 +294,12 @@ impl ValidConfig {
     }
   }
 
+  /// The contract fingerprint sent in WELCOME, if configured (§7.2, §12.5).
+  #[must_use]
+  pub const fn contract(&self) -> Option<Fingerprint> {
+    self.0.contract
+  }
+
   pub(super) const fn header_limits(&self) -> HeaderLimits {
     HeaderLimits {
       max_size: self.0.max_header,

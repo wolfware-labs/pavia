@@ -2888,6 +2888,17 @@ fn bounds_client_calls_by_the_server_max_calls_apart_from_server_calls() {
   assert!(matches!(sent_frames(&mut session).as_slice(), [(4, Frame::Error(error))] if error.code == 8));
 }
 
+#[test]
+fn reads_the_configured_contract() {
+  assert_eq!(ValidConfig::default().contract(), None);
+  let contract = Some(Fingerprint::new([42; 32]));
+  let config = Config {
+    contract,
+    ..Config::default()
+  };
+  assert_eq!(config.validate().unwrap().contract(), contract);
+}
+
 fn handshake(contract: Option<[u8; 32]>, client: Option<[u8; 32]>) -> Vec<Output> {
   let config = Config {
     contract: contract.map(Fingerprint::new),
