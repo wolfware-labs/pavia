@@ -5159,14 +5159,16 @@ async fn queue_two_sends(recipient: &SlowRecipient) {
 
 #[tokio::test(start_paused = true)]
 async fn closes_a_session_whose_queue_keeps_a_send_waiting_past_the_grace() {
-  let registry = Registry::new();
-  let (endpoint, mut endings) = recording(&registry, declared(), slow_writer_config());
-  let recipient = SlowRecipient::full(&endpoint, &registry).await;
-  queue_two_sends(&recipient).await;
-  let overflow = tokio::time::Instant::now();
-  recipient.release_until_close().await;
-  check_stalled_ending(&mut endings, CloseCode::SlowConsumer).await;
-  assert_eq!(overflow.elapsed(), CLOSE_FLUSH);
+  for round in 1..=16 {
+    let registry = Registry::new();
+    let (endpoint, mut endings) = recording(&registry, declared(), slow_writer_config());
+    let recipient = SlowRecipient::full(&endpoint, &registry).await;
+    queue_two_sends(&recipient).await;
+    let overflow = tokio::time::Instant::now();
+    recipient.release_until_close().await;
+    check_stalled_ending(&mut endings, CloseCode::SlowConsumer).await;
+    assert_eq!(overflow.elapsed(), CLOSE_FLUSH, "round {round}");
+  }
 }
 
 #[tokio::test(start_paused = true)]
