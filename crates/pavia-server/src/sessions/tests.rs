@@ -8,7 +8,9 @@ use pavia_proto::session::Command;
 use pavia_proto::session_id::SessionId;
 use tokio::sync::mpsc;
 
-use super::{CallOptions, GroupName, Handle, QUEUE, Queued, Registry, Target, TooManyGroups, UserId, Welcomed};
+use super::{
+  CallOptions, GroupName, Handle, QUEUE, Queued, Recipient, Registry, Target, TooManyGroups, UserId, Welcomed, enqueue,
+};
 use crate::broker::{Envelope, Location, Topic};
 use crate::encoded::admit;
 use crate::methods::MethodName;
@@ -679,44 +681,47 @@ async fn local_delivery_skips_a_recipient_whose_codec_the_envelope_lacks() {
   );
 }
 
+fn check_enqueue(full_first: bool) {
+  let envelope = notification(&Registry::new(), Target::all());
+  let (full, _full_inbox) = handle();
+  let (left, mut left_inbox) = handle();
+  let (right, mut right_inbox) = handle();
+  let full_capacity = full.commands.try_reserve_many(QUEUE).unwrap();
+  let left_capacity = left.commands.try_reserve_many(QUEUE).unwrap();
+  let handles = if full_first {
+    [&full, &left, &right]
+  } else {
+    [&left, &right, &full]
+  };
+  let recipients = handles
+    .into_iter()
+    .map(|handle| Recipient {
+      handle: handle.clone(),
+      codec: Codec::Cbor,
+    })
+    .collect();
+  let mut send = std::pin::pin!(enqueue(recipients, &envelope));
+  let expected = Queued::CheckedNotify {
+    method: envelope.method.as_str().to_owned(),
+    data: Bytes::from_static(&[0x81, 0xf6]),
+  };
+  assert!(send.as_mut().now_or_never().is_none());
+  assert_eq!(right_inbox.try_recv().unwrap(), expected);
+  drop(left_capacity);
+  assert!(send.as_mut().now_or_never().is_none());
+  assert_eq!(left_inbox.try_recv().unwrap(), expected);
+  drop(full_capacity);
+  assert!(send.now_or_never().is_some());
+}
+
 #[tokio::test]
-async fn enqueue_polls_healthy_recipients_with_the_full_queue_first_or_last() {
-  for full_first in [true, false] {
-    let registry = Registry::new();
-    let envelope = notification(&registry, Target::all());
-    let (full, full_inbox) = session_channel();
-    for _ in 0..QUEUE {
-      full
-        .send_checked(envelope.method.as_str().to_owned(), Bytes::new())
-        .await
-        .unwrap();
-    }
-    let (left, mut left_inbox) = handle();
-    let (right, mut right_inbox) = handle();
-    let handles = if full_first {
-      [full, left, right]
-    } else {
-      [left, right, full]
-    };
-    let _registrations: Vec<_> = ["s_a", "s_b", "s_c"]
-      .into_iter()
-      .zip(handles)
-      .map(|(name, handle)| registry.register(welcomed(id(name), None, Codec::Cbor), handle))
-      .collect();
-    let mut send = std::pin::pin!(registry.local.deliver(&envelope));
-    assert!(send.as_mut().now_or_never().is_none());
-    for inbox in [&mut left_inbox, &mut right_inbox] {
-      assert_eq!(
-        inbox.try_recv().unwrap(),
-        Queued::CheckedNotify {
-          method: envelope.method.as_str().to_owned(),
-          data: Bytes::from_static(&[0x81, 0xf6])
-        }
-      );
-    }
-    drop(full_inbox);
-    assert!(send.now_or_never().is_some());
-  }
+async fn enqueue_polls_healthy_recipients_with_the_full_queue_first() {
+  check_enqueue(true);
+}
+
+#[tokio::test]
+async fn enqueue_polls_healthy_recipients_with_the_full_queue_last() {
+  check_enqueue(false);
 }
 
 fn assert_recipients(registry: &Registry, target: Target, expected: &[(&Handle, Codec)]) {

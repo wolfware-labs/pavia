@@ -399,17 +399,21 @@ impl Local {
   /// Resolves under the lock, then polls all queues together. A closed queue drops its notification.
   pub(crate) async fn deliver(&self, envelope: &Envelope) {
     let recipients = self.lock().resolve(&envelope.target);
-    join_all(recipients.into_iter().filter_map(|recipient| {
-      let data = envelope.data.get(recipient.codec)?;
-      Some(async move {
-        let _ = recipient
-          .handle
-          .send_checked(envelope.method.as_str().to_owned(), data.clone())
-          .await;
-      })
-    }))
-    .await;
+    enqueue(recipients, envelope).await;
   }
+}
+
+async fn enqueue(recipients: Vec<Recipient>, envelope: &Envelope) {
+  join_all(recipients.into_iter().filter_map(|recipient| {
+    let data = envelope.data.get(recipient.codec)?;
+    Some(async move {
+      let _ = recipient
+        .handle
+        .send_checked(envelope.method.as_str().to_owned(), data.clone())
+        .await;
+    })
+  }))
+  .await;
 }
 
 /// Registration data from the WELCOME that the driver is about to write.
