@@ -1663,7 +1663,18 @@ async fn logs_an_authorizer_panic_apart_from_handler_panics() {
     answers.push((stream, next_answer(&mut socket).await));
   }
   assert_eq!(lines_naming(&log, "call handler panicked"), 5);
-  assert_eq!(lines_naming(&log, "call authorizer panicked"), 5, "{}", log.text());
+  let text = log.text();
+  let panics: Vec<_> = text
+    .lines()
+    .filter(|line| line.contains("call authorizer panicked"))
+    .collect();
+  assert_eq!(panics.len(), 5, "{text}");
+  for (line, (stream, _)) in panics.iter().zip(&answers) {
+    assert!(line.contains("method=\"chat/crash\""), "{line}");
+    let expected = format!("stream={stream}");
+    assert!(line.split_whitespace().any(|field| field == expected), "{line}");
+    assert!(line.contains("panic=the authorizer fails"), "{line}");
+  }
   assert_eq!(lines_naming(&log, "no more of these failures are logged"), 1);
   assert_eq!(lines_naming(&log, "failure=AuthorizerPanic"), 1);
   assert_every_line_names(&log, &id);
