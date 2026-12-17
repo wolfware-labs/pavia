@@ -1227,25 +1227,27 @@ async fn never_registers_a_session_whose_welcome_cannot_be_written() {
   assert!(registry.is_empty());
 }
 
+fn refuses_late_notification(handle: &Handle) -> bool {
+  let late = Command::Notify {
+    method: "late".to_owned(),
+    data: Bytes::new(),
+  };
+  handle.send(late).now_or_never().is_some_and(|sent| sent.is_err())
+}
+
 #[tokio::test]
 async fn refuses_commands_while_the_closing_frame_is_written() {
   let registry = Registry::new();
   let (endpoint, mut endings) = recording(&registry, MethodRegistry::new(), SessionConfig::default());
-  let armed: Arc<Mutex<Option<SessionId>>> = Arc::default();
+  let armed: Arc<Mutex<Option<Handle>>> = Arc::default();
   let refused = Arc::new(Mutex::new(None));
   let (probed, probe_armed, probe_refused) = (registry.clone(), Arc::clone(&armed), Arc::clone(&refused));
   let (client, server) = tokio::io::duplex(4096);
   let server = ProbedWrites {
     inner: server,
     probe: move || {
-      if let Some(id) = probe_armed.lock().unwrap().take() {
-        let late = Command::Notify {
-          method: "late".to_owned(),
-          data: Bytes::new(),
-        };
-        *probe_refused.lock().unwrap() = probed
-          .get(&id)
-          .map(|handle| handle.send(late).now_or_never().is_some_and(|sent| sent.is_err()));
+      if let Some(handle) = probe_armed.lock().unwrap().take() {
+        *probe_refused.lock().unwrap() = Some((probed.is_empty(), refuses_late_notification(&handle)));
       }
       Ok(())
     },
@@ -1253,21 +1255,17 @@ async fn refuses_commands_while_the_closing_frame_is_written() {
   tokio::spawn(async move { endpoint.serve_connection(server, None).await });
   let mut socket = open(client).await;
   let id = established(&mut socket).await;
-  *armed.lock().unwrap() = Some(id);
+  *armed.lock().unwrap() = registry.get(&id);
   send(&mut socket, close_frame(0)).await;
   collect(&mut endings, 1).await;
-  assert_eq!(
-    *refused.lock().unwrap(),
-    Some(true),
-    "the session is still registered while its CLOSE is written, and refuses commands"
-  );
+  assert_eq!(*refused.lock().unwrap(), Some((true, true)));
 }
 
 #[tokio::test]
 async fn refuses_commands_once_a_failed_write_ends_the_session() {
   let registry = Registry::new();
   let (endpoint, mut endings) = recording(&registry, MethodRegistry::new(), SessionConfig::default());
-  let armed: Arc<Mutex<Option<(SessionId, bool)>>> = Arc::default();
+  let armed: Arc<Mutex<Option<(Handle, bool)>>> = Arc::default();
   let refused = Arc::new(Mutex::new(None));
   let (probed, probe_armed, probe_refused) = (registry.clone(), Arc::clone(&armed), Arc::clone(&refused));
   let (client, server) = tokio::io::duplex(4096);
@@ -1276,18 +1274,12 @@ async fn refuses_commands_once_a_failed_write_ends_the_session() {
     probe: move || {
       let mut armed = probe_armed.lock().unwrap();
       match armed.take() {
-        Some((id, false)) => {
-          *armed = Some((id, true));
+        Some((handle, false)) => {
+          *armed = Some((handle, true));
           Err(io::Error::from(io::ErrorKind::BrokenPipe))
         }
-        Some((id, true)) => {
-          let late = Command::Notify {
-            method: "late".to_owned(),
-            data: Bytes::new(),
-          };
-          *probe_refused.lock().unwrap() = probed
-            .get(&id)
-            .map(|handle| handle.send(late).now_or_never().is_some_and(|sent| sent.is_err()));
+        Some((handle, true)) => {
+          *probe_refused.lock().unwrap() = Some((probed.is_empty(), refuses_late_notification(&handle)));
           Ok(())
         }
         None => Ok(()),
@@ -1297,15 +1289,11 @@ async fn refuses_commands_once_a_failed_write_ends_the_session() {
   tokio::spawn(async move { endpoint.serve_connection(server, None).await });
   let mut socket = open(client).await;
   let id = established(&mut socket).await;
-  *armed.lock().unwrap() = Some((id, false));
+  *armed.lock().unwrap() = Some((registry.get(&id).unwrap(), false));
   let pings = [heartbeat_frame(0x04, &[1]), heartbeat_frame(0x04, &[2])].concat();
   send(&mut socket, pings).await;
   collect(&mut endings, 1).await;
-  assert_eq!(
-    *refused.lock().unwrap(),
-    Some(true),
-    "the session is still registered while it writes what was queued behind the failed write"
-  );
+  assert_eq!(*refused.lock().unwrap(), Some((true, true)));
 }
 
 fn call_frame(stream: u8, method: &str, data: &[u8]) -> Vec<u8> {
@@ -4441,6 +4429,52 @@ async fn skips_the_websocket_close_at_the_close_bound() {
 async fn skips_the_next_transmit_at_the_close_bound() {
   let message = [heartbeat_frame(0x04, &[1]), hello_frame()].concat();
   only_first_closing_write_is_sent(message, heartbeat_frame(0x05, &[1])).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn leaves_the_group_before_writing_the_websocket_close() {
+  let registry = Registry::new();
+  let room = GroupName::parse("room:42").unwrap();
+  let (save, mut saved) = mpsc::unbounded_channel();
+  let group = room.clone();
+  let join = Handler::with_context(0, move |context: HandlerContext, _| {
+    let save = save.clone();
+    let group = group.clone();
+    async move {
+      assert_eq!(context.join_group(&group), Ok(true));
+      save.send(context).unwrap();
+      Ok(Arg::Null)
+    }
+  });
+  let mut methods = MethodRegistry::new();
+  methods.register_server_method("room/join", MethodEntry::call(join)).unwrap();
+  let (endpoint, mut endings) = recording(&registry, methods, SessionConfig::default());
+  let gate = Arc::new(Mutex::new(Gate::StallWhen(Box::new(|bytes| has_ws_close(bytes, 4000)))));
+  let mut socket = gated_socket(endpoint, &gate).await;
+  let id = established(&mut socket).await;
+  send(&mut socket, call_frame(2, "room/join", &[0x80])).await;
+  let answer = next_answer(&mut socket).await;
+  assert_eq!((answer.stream, answer.frame_type), (2, 0x13));
+  let context = saved.try_recv().unwrap();
+  assert!(context.is_in_group(&room));
+  assert_eq!(registry.group_members(room.as_str()), std::slice::from_ref(&id));
+
+  send(&mut socket, close_frame(0)).await;
+  eventually(
+    || matches!(*gate.lock().unwrap(), Gate::Stalled(Some(_))),
+    "the WebSocket close stalls",
+  )
+  .await;
+  assert!(!context.is_in_group(&room));
+  assert!(registry.get(&id).is_none());
+  assert!(registry.group_members(room.as_str()).is_empty());
+  assert_eq!(context.join_group(&room), Ok(false));
+  Gate::release(&gate);
+  assert_eq!(
+    closed_with(&collect(&mut endings, 1).await, CloseCode::Normal, Side::Client),
+    1
+  );
+  assert!(!context.is_in_group(&room));
 }
 
 #[tokio::test(start_paused = true)]

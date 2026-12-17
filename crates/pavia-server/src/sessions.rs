@@ -1,13 +1,13 @@
 //! The session registry (§13.2, §13.3, §13.4): every established session of one endpoint, by session ID.
 //!
 //! [`session::run`](crate::session::run) registers a session once the WELCOME that establishes
-//! it is written, and the session leaves the registry when `run` returns, whatever ended it.
+//! it is written. The session leaves the registry when it ends, before the driver writes any final frames.
 //! Before WELCOME a session is not reachable from here (§14), so a command sent to it through the
 //! registry can never arrive ahead of WELCOME. [`Registry::call`] and [`Handle::call`] call a
 //! method of a session's client (§8.8).
 //!
 //! ```text
-//!  HELLO ─▶ authenticator ─▶ WELCOME written: register ─▶ … ─▶ run returns: removed
+//!  HELLO ─▶ authenticator ─▶ WELCOME written: register ─▶ … ─▶ session ends: removed
 //!                          ╰─▶ REJECT or close: never registered
 //! ```
 //!
@@ -28,8 +28,8 @@
 //! IDs contain 1 to 255 UTF-8 bytes and compare byte for byte. Anonymous sessions have no user entry.
 //! Ending a session removes its ID from the user's set and drops the set when it becomes empty.
 //!
-//! A session stays registered while its closing frames are written. Once it leaves the registry,
-//! its memberships disappear and later joins or leaves for that session return false.
+//! When a session leaves the registry, its memberships disappear. Later joins or leaves for
+//! that session return false, even while the driver is still writing the closing frames.
 //!
 //! Group joins staged by the on-connect hook will commit under the same lock as the registration
 //! (§13.4, #104), so no observer sees one without the other.
