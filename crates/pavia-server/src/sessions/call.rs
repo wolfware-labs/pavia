@@ -7,12 +7,26 @@ use pavia_proto::data::Value;
 use pavia_proto::registry::StatusCode;
 use pavia_proto::session::CallRefused;
 
-/// How a server call is made. The default has no deadline.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// The default time allowed for a server call, including the wait for queue space.
+pub const DEFAULT_CALL_DEADLINE: Duration = Duration::from_secs(30);
+
+/// How a server call is made. The default deadline is [`DEFAULT_CALL_DEADLINE`] (30 seconds).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct CallOptions {
-  /// How long the call may take, from when it is made; the CALL carries the time left (§8.6).
+  /// How long the call may take, including time in the queue. The CALL carries the time left (§8.6).
+  /// Defaults to [`DEFAULT_CALL_DEADLINE`]. Set this to `None` to wait without a deadline.
+  /// An open call then holds a `max_calls` slot until the client answers, the session ends
+  /// or the caller cancels the call.
   pub deadline: Option<Duration>,
+}
+
+impl Default for CallOptions {
+  fn default() -> Self {
+    Self {
+      deadline: Some(DEFAULT_CALL_DEADLINE),
+    }
+  }
 }
 
 impl CallOptions {

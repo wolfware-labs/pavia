@@ -722,8 +722,9 @@ impl HandlerContext {
   }
 
   /// Calls the client method `method` of the session that called this handler and returns its
-  /// answer, as [`Handle::call`] does (§8.8). Only the caller's deadline limits the wait for
-  /// the answer, so without one the wait lasts as long as the client takes to answer.
+  /// answer, as [`Handle::call`] does (§8.8).
+  /// With default options, the call fails with DEADLINE_EXCEEDED if it has no answer
+  /// by [`DEFAULT_CALL_DEADLINE`](crate::sessions::DEFAULT_CALL_DEADLINE).
   ///
   /// # Errors
   ///

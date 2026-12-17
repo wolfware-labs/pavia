@@ -40,7 +40,9 @@ use crate::methods::{
   Delivered, EndpointContext, Finished, Handler, HandlerContext, HandlerError, ItemError, MethodEntry, MethodName,
   MethodRegistry, Pull, StatusError, Yielded,
 };
-use crate::sessions::{CallError, CallOptions, Calling, Claim, GroupName, Handle, QUEUE, Queued, Registry, Target, Welcomed};
+use crate::sessions::{
+  CallError, CallOptions, Calling, Claim, DEFAULT_CALL_DEADLINE, GroupName, Handle, QUEUE, Queued, Registry, Target, Welcomed,
+};
 use crate::test_support::{
   Captured, EXPECT_WITHIN, capture_log, confirm, floor_frame, has_ws_close, masked_frame, nested, send, serve_on_loopback,
   session_channel, upgrade_raw, upgraded,
@@ -4189,11 +4191,12 @@ async fn returns_the_client_answers_to_server_calls_on_odd_streams() {
   let registry = Registry::new();
   let (mut socket, id) = calling(&registry, hello_for_server_calls(4)).await;
   let call = call_in_background(&registry, &id, CallOptions::default());
-  assert_eq!(next_server_call(&mut socket, 1).await.header.get(&4), None);
+  assert_call_deadline(&next_server_call(&mut socket, 1).await, DEFAULT_CALL_DEADLINE);
   send(&mut socket, method_frame(1, 0x13, &[], &[0xf5])).await;
   assert_eq!(call.await.unwrap(), Ok(Arg::Bool(true)));
-  let call = call_in_background(&registry, &id, CallOptions::default());
-  next_server_call(&mut socket, 3).await;
+  let options = CallOptions { deadline: None };
+  let call = call_in_background(&registry, &id, options);
+  assert_eq!(next_server_call(&mut socket, 3).await.header.get(&4), None);
   send(
     &mut socket,
     method_frame(3, 0x14, &[0xa3, 0x06, 0x0c, 0x07, 0x60, 0x18, 0x2d, 0xf5], &[]),
@@ -4273,6 +4276,41 @@ async fn refuses_a_server_call_beyond_the_client_max_calls_without_sending_it() 
   assert_eq!(first.await.unwrap(), Ok(Arg::Bool(true)));
 }
 
+fn assert_call_deadline(call: &Answer, limit: Duration) {
+  let Value::Integer(left) = call.header[&4] else {
+    panic!("{:?}", call.header);
+  };
+  let left = Duration::from_millis(u64::try_from(left).unwrap());
+  assert!(!left.is_zero() && left <= limit, "{left:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_without_a_deadline_ends_at_the_default_one() {
+  let registry = Registry::new();
+  let (mut socket, id) = calling(&registry, hello_for_server_calls(4)).await;
+  let config = Config::new("/rt", &SessionConfig::default().validate().unwrap());
+  let context = EndpointContext::new(registry, &declared(), &config);
+  let call = tokio::spawn(async move {
+    let start = tokio::time::Instant::now();
+    let result = context.call(&id, &confirm(), Vec::new(), CallOptions::default()).await;
+    (result, start.elapsed())
+  });
+  let sent = next_server_call(&mut socket, 1).await;
+  let (result, elapsed) = call.await.unwrap();
+  let error = result.unwrap_err();
+  assert_eq!((error.code(), error.nx()), (StatusCode::DeadlineExceeded, false));
+  assert_eq!(DEFAULT_CALL_DEADLINE, Duration::from_secs(30));
+  assert_eq!(elapsed, DEFAULT_CALL_DEADLINE);
+  assert_call_deadline(&sent, DEFAULT_CALL_DEADLINE);
+  loop {
+    let frame = next_answer(&mut socket).await;
+    if frame.frame_type != 0x04 {
+      assert_eq!((frame.stream, frame.frame_type), (1, 0x15));
+      break;
+    }
+  }
+}
+
 #[tokio::test]
 async fn cancels_a_server_call_past_its_deadline() {
   let registry = Registry::new();
@@ -4283,10 +4321,7 @@ async fn cancels_a_server_call_past_its_deadline() {
     CallOptions::default().with_deadline(Duration::from_millis(200)),
   );
   let sent = next_server_call(&mut socket, 1).await;
-  let Value::Integer(left) = sent.header[&4] else {
-    panic!("{:?}", sent.header);
-  };
-  assert!(u64::try_from(left).unwrap() <= 200, "{left:?}");
+  assert_call_deadline(&sent, Duration::from_millis(200));
   let error = call.await.unwrap().unwrap_err();
   assert_eq!((error.code(), error.nx()), (StatusCode::DeadlineExceeded, false));
   let cancel = next_answer(&mut socket).await;

@@ -60,7 +60,7 @@ mod groups;
 mod members;
 mod target;
 
-pub use call::{CallError, CallOptions};
+pub use call::{CallError, CallOptions, DEFAULT_CALL_DEADLINE};
 pub use groups::{GroupName, InvalidGroupName, TooManyGroups};
 use members::{Edge, Members};
 pub use pavia_proto::user_id::{InvalidUserId, MAX_USER_ID_BYTES, UserId};
@@ -276,11 +276,11 @@ impl Handle {
   /// fails with DEADLINE_EXCEEDED. Otherwise, when the grace period expires, the caller requests
   /// a SLOW_CONSUMER close and the call fails as if the session had ended.
   ///
-  /// Only the caller's deadline limits the wait for the answer. Without one, the wait lasts as
-  /// long as the client takes to answer. The CALL carries the time left on any deadline.
-  /// When it expires, the caller sends CANCEL and the call fails with DEADLINE_EXCEEDED (§8.6).
-  /// Dropping the returned future before the answer cancels the call the same way, freeing
-  /// the client's `max_calls` slot.
+  /// A [`deadline`](CallOptions::deadline) covers the wait for queue space and for the answer.
+  /// The CALL carries the time left. At the deadline ([`DEFAULT_CALL_DEADLINE`] by default),
+  /// an unanswered call fails with DEADLINE_EXCEEDED and the server sends CANCEL (§8.6).
+  /// Dropping the future before the answer cancels the call the same way and frees the
+  /// client's `max_calls` slot.
   ///
   /// # Errors
   ///
@@ -680,6 +680,8 @@ impl Registry {
 
   /// Calls the client method `method` of the established session `id`, as
   /// [`Handle::call`] does.
+  /// With default options, the call fails with DEADLINE_EXCEEDED if it has no answer
+  /// by [`DEFAULT_CALL_DEADLINE`].
   /// Session IDs are public and grant no authority. Authorize the caller before using a client-supplied ID.
   ///
   /// # Errors
