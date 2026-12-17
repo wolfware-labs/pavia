@@ -11,14 +11,14 @@ use std::time::Duration;
 
 use axum::Router;
 use ciborium::Value as Cbor;
-use futures_util::StreamExt;
+use futures_util::{SinkExt, StreamExt};
 use pavia_axum::router;
 use pavia_proto::data::Value;
 use pavia_proto::session::ValidConfig;
 use pavia_server::manifest::manifest;
 use pavia_server::methods::{Handler, MethodEntry, MethodName, MethodRegistry};
 use pavia_server::sessions::Target;
-use pavia_server::websocket::{Config, Endpoint, Transport};
+use pavia_server::websocket::{Config, Endpoint, Received, Transport};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
@@ -252,4 +252,41 @@ async fn serves_through_an_accept_loop_with_a_header_timeout() {
     .expect("the connection stayed open")
     .unwrap();
   assert!(started.elapsed() >= limit);
+}
+
+#[tokio::test]
+async fn answers_back_to_back_messages_without_waiting_for_an_ack() {
+  const ROUND_TRIPS: u32 = 100;
+  const SLOW_ROUND_TRIP: Duration = Duration::from_millis(30);
+
+  let config = Config::new(CHAT, &ValidConfig::default());
+  let endpoint = Endpoint::new(config, |mut transport: Transport| async move {
+    while let Some(Ok(Received::Binary(message))) = transport.recv().await {
+      transport.send(message.clone()).await.unwrap();
+      transport.send(message).await.unwrap();
+    }
+  });
+  let stream = TcpStream::connect(listen(router(endpoint)).await).await.unwrap();
+  stream.set_nodelay(true).unwrap();
+  let mut socket = upgrade(stream, CHAT).await;
+  let mut slow = 0;
+  let message = tungstenite::Message::binary(&b"x"[..]);
+  for _ in 0..ROUND_TRIPS {
+    let start = Instant::now();
+    timeout(EXPECT_WITHIN, async {
+      socket.send(message.clone()).await.unwrap();
+      for _ in 0..2 {
+        assert_eq!(socket.next().await.unwrap().unwrap(), message);
+      }
+    })
+    .await
+    .expect("the round trip finished");
+    if start.elapsed() >= SLOW_ROUND_TRIP {
+      slow += 1;
+    }
+  }
+  assert!(
+    slow < ROUND_TRIPS / 2,
+    "{slow} of {ROUND_TRIPS} round trips took {SLOW_ROUND_TRIP:?} or more"
+  );
 }
