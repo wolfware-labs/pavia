@@ -544,9 +544,13 @@ impl Authenticator for Recording {
 }
 
 fn bearer_hello() -> Vec<u8> {
+  hello_with_bearer(b"good")
+}
+
+fn hello_with_bearer(token: &[u8; 4]) -> Vec<u8> {
   let mut hello = hello_header(3, b"cbor");
   hello.extend([0x18, 0x21, 0xa2, 0x0d, 0x64]);
-  hello.extend(b"good");
+  hello.extend(token);
   hello.extend([0x18, 0x23, 0x66]);
   hello.extend(b"bearer");
   raw_frame(0x01, &hello)
@@ -676,6 +680,68 @@ async fn closes_before_welcome_when_the_authenticator_returns_an_invalid_user_id
     if !user.is_empty() {
       assert!(!text.contains(&user));
     }
+  }
+}
+
+enum PanicAt {
+  Construction,
+  FirstPoll,
+  AfterYield,
+}
+
+impl Authenticator for PanicAt {
+  fn schemes(&self) -> &[String] {
+    &[]
+  }
+
+  fn authenticate(
+    &self,
+    auth: Option<&Auth>,
+    _: &RequestContext,
+  ) -> impl Future<Output = Result<Principal, AuthFailure>> + Send {
+    let bad = !matches!(&auth.unwrap().token, pavia_proto::frame::Token::Text(value) if value == "good");
+    if bad && matches!(self, Self::Construction) {
+      std::panic::panic_any(long_panic());
+    }
+    async move {
+      if bad {
+        if matches!(self, Self::AfterYield) {
+          tokio::task::yield_now().await;
+        }
+        std::panic::panic_any(long_panic());
+      }
+      Ok(Principal::anonymous())
+    }
+  }
+}
+
+#[tokio::test]
+async fn authenticator_panic_closes_only_that_session_with_internal() {
+  for when in [PanicAt::Construction, PanicAt::FirstPoll, PanicAt::AfterYield] {
+    let (log, _guard) = capture_log();
+    let registry = Registry::new();
+    let (address, ending) = listen_with(registry.clone(), SessionConfig::default(), Arc::new(when)).await;
+    let mut socket = open(TcpStream::connect(address).await.unwrap()).await;
+    send(&mut socket, hello_with_bearer(b"fail")).await;
+    let (binary, code, reason) = closed(&mut socket).await;
+    assert_eq!(binary, [close_frame(8)]);
+    assert_eq!(code, WsCloseCode::from(4008));
+    assert!(reason.is_empty());
+    assert_eq!(
+      ending.await.unwrap(),
+      Ending::Closed {
+        code: CloseCode::Internal,
+        msg: None,
+        by: Side::Server,
+      }
+    );
+    assert!(registry.is_empty());
+    assert_eq!(lines_naming(&log, "ERROR"), 1);
+    assert_eq!(lines_naming(&log, "authenticator panicked"), 1);
+    assert_cut_panic(&log.text());
+    let mut next = open(TcpStream::connect(address).await.unwrap()).await;
+    send(&mut next, bearer_hello()).await;
+    next_welcome(&mut next).await;
   }
 }
 

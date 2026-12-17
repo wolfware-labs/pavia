@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::error::Error;
 use std::future::Future;
 use std::io;
+use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -56,7 +57,7 @@ const QUEUE_OVERFLOW: Input = Input::Command(Command::Close {
   msg: None,
 });
 
-type Authenticating<'a> = Pin<Box<dyn Future<Output = Result<Principal, AuthFailure>> + Send + 'a>>;
+type Authenticating<'a> = Pin<Box<dyn Future<Output = std::thread::Result<Result<Principal, AuthFailure>>> + Send + 'a>>;
 
 /// Runs a server session on `transport` until it ends.
 ///
@@ -150,6 +151,9 @@ type Authenticating<'a> = Pin<Box<dyn Future<Output = Result<Principal, AuthFail
 /// so a CLOSE, a transport loss or the handshake deadline still ends the session. When it
 /// accepts, the session gets a new ID and sends WELCOME; if the operating system cannot supply
 /// the ID's randomness, the session closes with INTERNAL instead.
+/// An authenticator panic is logged and closes the session with INTERNAL before registration.
+/// The driver uses [`AssertUnwindSafe`] because it drops the failed future without polling it
+/// again. The application remains responsible for any state shared across sessions.
 ///
 /// When a deadline has passed and a whole message is already readable, the message goes in
 /// first: a late poll of this task is not the peer's silence. Past the idle deadline, a waiting
@@ -236,12 +240,19 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
         if authenticating.is_some() => {
         answered = true;
         Some(match answer {
-          Ok(principal) => {
+          Ok(Ok(principal)) => {
             let input = authenticated(&principal, session_id::generate());
             calls.principal = Arc::new(principal);
             input
           }
-          Err(failure) => Input::AuthFailed(failure),
+          Ok(Err(failure)) => Input::AuthFailed(failure),
+          Err(payload) => {
+            tracing::error!(
+              panic = %escaped_within(panic_message(&*payload), SessionConfig::MAX_INTERNAL_ERROR_MESSAGE),
+              "authenticator panicked"
+            );
+            internal_close()
+          }
         })
       },
       received = transport.next_inbound() => received_input(received, &mut pong),
@@ -285,7 +296,7 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
       Step::Authenticate(auth) => {
         let context = &context;
         authenticating = Some(Box::pin(
-          async move { authenticator.authenticate(auth.as_ref(), context).await },
+          AssertUnwindSafe(async move { authenticator.authenticate(auth.as_ref(), context).await }).catch_unwind(),
         ));
       }
       Step::Ended(ending) => {
@@ -309,16 +320,19 @@ fn received_input(received: Option<Result<Inbound, TransportError>>, pong: &mut 
   })
 }
 
-fn authenticated(principal: &Principal, id: io::Result<SessionId>) -> Input {
-  let close = Input::Command(Command::Close {
+fn internal_close() -> Input {
+  Input::Command(Command::Close {
     code: CloseCode::Internal,
     msg: None,
-  });
+  })
+}
+
+fn authenticated(principal: &Principal, id: io::Result<SessionId>) -> Input {
   let session = match id {
     Ok(session) => session,
     Err(error) => {
       tracing::error!(%error, "session ID could not be generated");
-      return close;
+      return internal_close();
     }
   };
   let user = match principal.user() {
@@ -331,7 +345,7 @@ fn authenticated(principal: &Principal, id: io::Result<SessionId>) -> Input {
           limit = MAX_USER_ID_BYTES,
           "user ID outside the protocol byte bounds"
         );
-        return close;
+        return internal_close();
       }
     },
   };

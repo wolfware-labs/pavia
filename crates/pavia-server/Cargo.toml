@@ -14,7 +14,7 @@ categories = ["network-programming", "web-programming::websocket", "asynchronous
 
 [dependencies]
 bytes.workspace = true
-futures-util.workspace = true
+futures-util = { workspace = true, features = ["std"] }
 getrandom = { workspace = true, features = ["std"] }
 http-body-util.workspace = true
 hyper = { workspace = true, features = ["http1", "server"] }
