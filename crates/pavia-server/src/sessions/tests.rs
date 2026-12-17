@@ -218,6 +218,17 @@ const CALL_GRACE: Duration = Duration::from_secs(2);
 const TICK: Duration = Duration::from_millis(1);
 
 #[tokio::test(start_paused = true)]
+async fn queues_a_call_when_the_command_queue_is_full() {
+  let (handle, inbox) = full_queue(CALL_GRACE);
+  let method = confirm();
+  let mut call = Box::pin(handle.call(&method, Vec::new(), CallOptions::default()));
+  assert!((&mut call).now_or_never().is_none(), "the call to wait for its answer");
+  assert_eq!(inbox.commands.len(), QUEUE);
+  assert_eq!(inbox.calls.len(), 1);
+  assert!(inbox.overflowed.notified().now_or_never().is_none());
+}
+
+#[tokio::test(start_paused = true)]
 async fn fails_a_call_kept_waiting_past_the_grace() {
   for options in [CallOptions::default(), CallOptions::default().with_deadline(CALL_GRACE * 2)] {
     let (handle, inbox) = full_call_queue(CALL_GRACE);
