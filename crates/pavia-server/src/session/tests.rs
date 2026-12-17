@@ -1592,11 +1592,11 @@ async fn refuses_an_unknown_method_and_a_notify_method_without_running_anything(
   assert_refused(&next_answer(&mut socket).await, 4, 3);
 }
 
-struct PanicOnSend;
+struct PanicOn(&'static str);
 
-impl Authorizer for PanicOnSend {
+impl Authorizer for PanicOn {
   async fn authorize(&self, _: &Principal, method: &MethodName) -> bool {
-    assert_ne!(method.as_str(), "chat/send", "the authorizer fails");
+    assert_ne!(method.as_str(), self.0, "the authorizer fails");
     true
   }
 }
@@ -1604,13 +1604,27 @@ impl Authorizer for PanicOnSend {
 #[tokio::test]
 async fn panic_isolation_keeps_serving_after_an_authorizer_panics() {
   let (methods, runs) = chat();
-  let (mut socket, _) = serving_as(methods, SessionConfig::default(), Arc::new(PanicOnSend)).await;
+  let (mut socket, _) = serving_as(methods, SessionConfig::default(), Arc::new(PanicOn("chat/send"))).await;
   send(&mut socket, call_frame(2, "chat/send", GENERAL_HELLO)).await;
   assert_error(&next_answer(&mut socket).await, 2, 13);
   assert_eq!(runs.load(Ordering::SeqCst), 0);
   send(&mut socket, call_frame(4, "chat/ping", &[0x80])).await;
   let answer = next_answer(&mut socket).await;
   assert_eq!((answer.stream, answer.frame_type), (4, 0x13));
+}
+
+#[tokio::test]
+async fn panic_isolation_runs_the_next_notification_after_an_authorizer_panics() {
+  let (log, _logging) = capture_log();
+  let (methods, record, _) = notified();
+  let (mut socket, id) = serving_as(methods, SessionConfig::default(), Arc::new(PanicOn("chat/typing"))).await;
+  send(&mut socket, notification_frame("chat/typing", GENERAL)).await;
+  send(&mut socket, notification_frame("test/fast", &[0x80])).await;
+  eventually(|| !record.lock().unwrap().is_empty(), "the next notification to run").await;
+  assert_eq!(*record.lock().unwrap(), ["b"]);
+  assert_eq!(lines_naming(&log, "the authorizer fails"), 1);
+  assert_every_line_names(&log, &id);
+  pinged(&mut socket, 2).await;
 }
 
 #[tokio::test]
@@ -1642,6 +1656,27 @@ fn slow() -> (MethodRegistry<Handler>, Arc<Semaphore>, Arc<AtomicUsize>) {
     )
     .unwrap();
   (methods, gate, runs)
+}
+
+#[tokio::test]
+async fn panic_isolation_keeps_a_call_running_in_another_session() {
+  let (mut methods, gate, runs) = slow();
+  methods
+    .register_server_method(
+      "chat/crash",
+      MethodEntry::call(Handler::new(0, |_| async { panic!("handler failed") })),
+    )
+    .unwrap();
+  let (endpoint, _endings) = recording(&Registry::new(), methods, SessionConfig::default());
+  let (mut first, _) = welcomed_over_duplex(&endpoint).await;
+  let (mut second, _) = welcomed_over_duplex(&endpoint).await;
+  send(&mut first, call_frame(2, "chat/slow", &[0x80])).await;
+  eventually(|| runs.load(Ordering::SeqCst) == 1, "the slow call to start").await;
+  send(&mut second, call_frame(2, "chat/crash", &[0x80])).await;
+  assert_hidden(&next_answer(&mut second).await);
+  gate.add_permits(1);
+  let answer = next_answer(&mut first).await;
+  assert_eq!((answer.stream, answer.frame_type), (2, 0x13));
 }
 
 #[tokio::test]
@@ -2475,6 +2510,25 @@ async fn panic_text_has_a_fixed_fallback_for_other_payloads() {
 }
 
 #[tokio::test]
+async fn cuts_control_characters_before_escaping_them() {
+  let (log, _logging) = capture_log();
+  let mut methods = MethodRegistry::new();
+  methods
+    .register_server_method(
+      "test/escapes",
+      MethodEntry::call(Handler::new(0, |_| async { std::panic::panic_any("\u{1b}".repeat(1100)) })),
+    )
+    .unwrap();
+  let (mut socket, _) = serving_notified(Arc::new(methods)).await;
+  send(&mut socket, call_frame(2, "test/escapes", &[0x80])).await;
+  assert_error(&next_answer(&mut socket).await, 2, 13);
+  let text = log.text();
+  let expected = format!("panic={}…", r"\u{1b}".repeat(1024));
+  assert!(text.contains(&expected), "{}", text.len());
+  assert!(!text.contains(&r"\u{1b}".repeat(1025)));
+}
+
+#[tokio::test]
 async fn panic_text_is_cut_in_the_notification_log() {
   let (log, _logging) = capture_log();
   let (mut socket, id) = serving_notified(panic_methods()).await;
@@ -2861,6 +2915,22 @@ async fn panics() -> Result<Finished, Failed> {
 
 async fn hangs() -> Result<Finished, Failed> {
   std::future::pending().await
+}
+
+#[tokio::test(start_paused = true)]
+async fn panic_after_a_paused_sleep_answers_internal_and_logs_once() {
+  let (log, _logging) = capture_log();
+  let outcome = settled(
+    async {
+      tokio::time::sleep(Duration::from_millis(1)).await;
+      panic!("late panic under paused time")
+    },
+    false,
+    &[],
+  )
+  .await;
+  assert!(answers(&outcome.command, StatusCode::Internal), "{:?}", outcome.command);
+  assert_eq!(lines_naming(&log, "late panic under paused time"), 1);
 }
 
 #[tokio::test]
@@ -3258,6 +3328,29 @@ async fn failure_log_gives_each_failure_kind_of_one_method_its_own_limit() {
 }
 
 #[tokio::test]
+async fn failure_log_counts_an_unencodable_result_apart_from_an_unexpected_error() {
+  let (log, _guard) = capture_log();
+  let count = Arc::new(AtomicUsize::new(0));
+  let handler = Handler::fallible(0, move |_| {
+    let n = count.fetch_add(1, Ordering::Relaxed);
+    async move {
+      if n < 6 {
+        Ok(nested(300))
+      } else {
+        Err(HandlerError::unexpected("second kind"))
+      }
+    }
+  });
+  let mut methods = MethodRegistry::new();
+  methods
+    .register_server_method("test/mixed", MethodEntry::call(handler))
+    .unwrap();
+  let (mut socket, _) = serving_notified(Arc::new(methods)).await;
+  internal_calls(&mut socket, "test/mixed", 2, 12).await;
+  assert_eq!(lines_naming(&log, "test/mixed"), 12, "{}", log.text());
+}
+
+#[tokio::test]
 async fn failure_log_counts_an_unencodable_detail_apart_from_an_unexpected_error() {
   let (log, _guard) = capture_log();
   let count = Arc::new(AtomicUsize::new(0));
@@ -3397,6 +3490,28 @@ async fn drops_and_logs_once_a_notification_with_arguments_that_do_not_fit() {
   assert!(log.text().contains("expected 1 arguments, got 3"));
   assert_every_line_names(&log, &session);
   assert!(record.lock().unwrap().is_empty());
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("notifying failed")]
+struct NotifyFailed(#[source] io::Error);
+
+#[tokio::test]
+async fn logs_the_source_chain_of_an_unexpected_notification_error() {
+  let (log, _logging) = capture_log();
+  let mut methods = MethodRegistry::new();
+  methods
+    .register_server_method(
+      "test/chain",
+      MethodEntry::notify(Handler::fallible(0, |_| async {
+        Err(HandlerError::unexpected(NotifyFailed(io::Error::other("inner cause"))))
+      })),
+    )
+    .unwrap();
+  let (mut socket, _) = serving_notified(Arc::new(methods)).await;
+  send(&mut socket, notification_frame("test/chain", &[0x80])).await;
+  eventually(|| log.text().contains("notifying failed"), "the failure to be logged").await;
+  assert!(log.text().contains("notifying failed: inner cause"), "{}", log.text());
 }
 
 #[tokio::test]
