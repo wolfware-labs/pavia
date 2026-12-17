@@ -1526,6 +1526,27 @@ async fn refuses_an_unknown_method_and_a_notify_method_without_running_anything(
   assert_refused(&next_answer(&mut socket).await, 4, 3);
 }
 
+struct PanicOnSend;
+
+impl Authorizer for PanicOnSend {
+  async fn authorize(&self, _: &Principal, method: &MethodName) -> bool {
+    assert_ne!(method.as_str(), "chat/send", "the authorizer fails");
+    true
+  }
+}
+
+#[tokio::test]
+async fn panic_isolation_keeps_serving_after_an_authorizer_panics() {
+  let (methods, runs) = chat();
+  let (mut socket, _) = serving_as(methods, SessionConfig::default(), Arc::new(PanicOnSend)).await;
+  send(&mut socket, call_frame(2, "chat/send", GENERAL_HELLO)).await;
+  assert_error(&next_answer(&mut socket).await, 2, 13);
+  assert_eq!(runs.load(Ordering::SeqCst), 0);
+  send(&mut socket, call_frame(4, "chat/ping", &[0x80])).await;
+  let answer = next_answer(&mut socket).await;
+  assert_eq!((answer.stream, answer.frame_type), (4, 0x13));
+}
+
 #[tokio::test]
 async fn answers_internal_when_the_handler_panics_and_keeps_the_session() {
   let (methods, _) = chat();
