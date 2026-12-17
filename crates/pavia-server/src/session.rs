@@ -612,7 +612,13 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
   }
 
   fn context(&self) -> HandlerContext {
-    HandlerContext::new(self.handle.clone(), self.codec, Arc::clone(&self.delivery), self.id.clone())
+    HandlerContext::new(
+      self.handle.clone(),
+      self.codec,
+      Arc::clone(&self.delivery),
+      self.id.clone(),
+      Arc::clone(&self.principal),
+    )
   }
 
   /// The sink of the call on `stream` that `handler` serves: one that reaches the session for a
@@ -675,18 +681,18 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
       Err(refusal) => return Some(refusal.answering(stream)),
     };
     let (method, handler) = (name.clone(), entry.handler.clone());
-    let (authorizer, principal) = (Arc::clone(&self.authorizer), Arc::clone(&self.principal));
+    let authorizer = Arc::clone(&self.authorizer);
     let context = self.context();
     let yields = self.yields(stream, &entry.handler);
     let (accepts, undecodable) = self.accepts(stream, &entry.handler);
     let task = self.running.spawn(async move {
-      if authorizer.authorize(&principal, &method).await {
+      if authorizer.authorize(context.principal(), &method).await {
         handler
           .run(context, yields, accepts, arguments)
           .await
           .map_err(Failed::Handler)
       } else {
-        Err(Failed::Refused(Refusal::denied(&principal)))
+        Err(Failed::Refused(Refusal::denied(context.principal())))
       }
     });
     let running = RunningCall {
@@ -1034,14 +1040,9 @@ async fn carry_out<Z: Authorizer + 'static>(
       }
       Output::Notify { notify } => {
         let context = calls.context();
-        calls.lane.receive(
-          &notify,
-          calls.methods,
-          context,
-          &calls.limits,
-          &calls.authorizer,
-          &calls.principal,
-        );
+        calls
+          .lane
+          .receive(&notify, calls.methods, context, &calls.limits, &calls.authorizer);
       }
       Output::Call { stream, call } => {
         if let Some(refusal) = calls.dispatch(stream, &call, session) {

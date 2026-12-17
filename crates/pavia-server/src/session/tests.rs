@@ -1879,6 +1879,54 @@ impl Authorizer for OnlyUserOne {
 }
 
 #[tokio::test]
+async fn hands_a_handler_the_principal_of_its_own_session() {
+  for user in [Some("u-42"), None] {
+    let (sent, mut notices) = mpsc::unbounded_channel();
+    let mut methods = MethodRegistry::new();
+    let who = Handler::with_context(0, |context: HandlerContext, _| async move {
+      Ok(context.principal().user().map_or(Arg::Null, |id| Arg::Text(id.to_owned())))
+    });
+    let notice = Handler::with_context(0, move |context: HandlerContext, _| {
+      let sent = sent.clone();
+      async move {
+        sent.send(context.principal().user().map(str::to_owned)).unwrap();
+        Ok(Arg::Null)
+      }
+    });
+    methods.register_server_method("who/call", MethodEntry::call(who)).unwrap();
+    methods
+      .register_server_method("who/notice", MethodEntry::notify(notice))
+      .unwrap();
+    let registry = Registry::new();
+    let mut socket = if let Some(id) = user {
+      let auth = Recording::answering(Some(Ok(Principal::for_user(id))));
+      let (endpoint, _endings) = recording_with(&registry, methods, SessionConfig::default(), auth);
+      let (client, server) = tokio::io::duplex(4096);
+      tokio::spawn(async move { endpoint.serve_connection(server, None).await });
+      let mut socket = open(client).await;
+      send(&mut socket, bearer_hello()).await;
+      next_welcome(&mut socket).await;
+      socket
+    } else {
+      let (endpoint, _endings) = recording(&registry, methods, SessionConfig::default());
+      welcomed_over_duplex(&endpoint).await.0
+    };
+    send(&mut socket, call_frame(2, "who/call", &[0x80])).await;
+    let answer = next_answer(&mut socket).await;
+    assert_eq!((answer.stream, answer.frame_type), (2, 0x13));
+    assert_eq!(
+      ciborium::de::from_reader::<Option<String>, _>(&answer.data[..])
+        .unwrap()
+        .as_deref(),
+      user
+    );
+    send(&mut socket, notification_frame("who/notice", &[0x80])).await;
+    let received = tokio::time::timeout(EXPECT_WITHIN, notices.recv()).await.unwrap().unwrap();
+    assert_eq!(received.as_deref(), user);
+  }
+}
+
+#[tokio::test]
 async fn hands_the_authorizer_the_session_principal_and_the_method() {
   let authorizer = OnlyUserOne::default();
   let (methods, runs) = chat();
@@ -4424,22 +4472,25 @@ async fn drops_the_notification_waiting_behind_a_running_handler_at_session_end(
     sequencing: Default::default(),
     data: Bytes::from_static(&[0x80]),
   };
-  for principal in [&calls.principal, &queued_principal] {
-    let context = calls.context();
-    calls
-      .lane
-      .receive(&notice, &methods, context, &calls.limits, &calls.authorizer, principal);
-  }
+  let context = calls.context();
+  calls
+    .lane
+    .receive(&notice, &methods, context, &calls.limits, &calls.authorizer);
+  calls.principal = Arc::clone(&queued_principal);
+  let context = calls.context();
+  calls
+    .lane
+    .receive(&notice, &methods, context, &calls.limits, &calls.authorizer);
   eventually(|| live.load(Ordering::SeqCst) == 1, "the first handler starts").await;
   assert_eq!(
     Arc::strong_count(&queued_principal),
-    2,
+    3,
     "the queued notification owns its principal"
   );
   calls.end();
   assert_eq!(
     Arc::strong_count(&queued_principal),
-    1,
+    2,
     "the queued notification was retained"
   );
 }

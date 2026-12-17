@@ -44,6 +44,7 @@ use pavia_proto::session_id::SessionId;
 use pavia_proto::stream::Shape;
 use thiserror::Error;
 
+use crate::auth::Principal;
 use crate::delivery::{Delivery, admit};
 use crate::manifest::manifest_shape;
 use crate::sessions::{CallError, CallOptions, GroupName, Handle, Target, TooManyGroups};
@@ -600,15 +601,24 @@ pub struct HandlerContext {
   delivery: Arc<Delivery>,
   /// The established session that invoked the handler.
   id: Option<Arc<SessionId>>,
+  /// The principal the authenticator returned for the calling session.
+  principal: Arc<Principal>,
 }
 
 impl HandlerContext {
-  pub(crate) const fn new(session: Handle, codec: Codec, delivery: Arc<Delivery>, id: Option<Arc<SessionId>>) -> Self {
+  pub(crate) const fn new(
+    session: Handle,
+    codec: Codec,
+    delivery: Arc<Delivery>,
+    id: Option<Arc<SessionId>>,
+    principal: Arc<Principal>,
+  ) -> Self {
     Self {
       session,
       codec,
       delivery,
       id,
+      principal,
     }
   }
 
@@ -620,6 +630,14 @@ impl HandlerContext {
   #[must_use]
   pub fn session_id(&self) -> Option<&SessionId> {
     self.id.as_deref()
+  }
+
+  /// The principal the authenticator returned for the calling session, fixed for its life
+  /// (§7.5). [`Principal::user`] returns `None` for an anonymous session. Use this principal
+  /// to name the caller. Never take the caller's identity from a method argument.
+  #[must_use]
+  pub fn principal(&self) -> &Principal {
+    &self.principal
   }
 
   /// Adds the calling session to `group`. Returns true if the calling session is now a member,

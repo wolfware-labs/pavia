@@ -15,6 +15,7 @@ use super::{
   AcceptError, Accepts, Delivered, Finished, Handler, HandlerContext, HandlerError, InvalidMethodName, ItemError, Kind,
   MethodEntry, MethodName, MethodRegistry, Pull, RegisterError, StatusError, Undeclared, Yielded, Yields,
 };
+use crate::auth::Principal;
 use crate::sessions::{GroupName, Queued, Registry, Welcomed};
 use crate::test_support::{EXPECT_WITHIN, nested, session_channel};
 
@@ -276,7 +277,10 @@ fn context_in(codec: Codec, registry: Registry, id: Option<SessionId>) -> (Handl
     client,
     codecs: vec![codec],
   });
-  (HandlerContext::new(handle, codec, delivery, id.map(Arc::new)), inbox.commands)
+  (
+    HandlerContext::new(handle, codec, delivery, id.map(Arc::new), Arc::new(Principal::anonymous())),
+    inbox.commands,
+  )
 }
 
 fn progress() -> MethodName {
