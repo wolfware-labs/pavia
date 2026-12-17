@@ -45,9 +45,11 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::{WebSocketStream, client_async};
 
-use crate::support::EXPECT_WITHIN;
 use pattern::Captures;
 use wire::Frame;
+
+/// How long a test waits for something the server should do at once.
+pub const EXPECT_WITHIN: Duration = Duration::from_secs(5);
 
 const PING: u8 = 0x04;
 const PONG: u8 = 0x05;
