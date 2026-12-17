@@ -231,10 +231,9 @@ fn rejects_an_error_expectation_that_leaves_nx_unstated() {
       "steps": [{"expect": frame(2, 20, Some(header), None)}],
     }))
   };
-  assert_eq!(
-    parse("{6: 3, ...}").unwrap_err(),
-    "nx: step 1: an open ERROR header must name key 45 (nx)"
-  );
+  let expected = "nx: step 1: an ERROR header must be a closed map or name key 45 (nx)";
+  assert_eq!(parse("*").unwrap_err(), expected);
+  assert_eq!(parse("{6: 3, ...}").unwrap_err(), expected);
   parse("{6: 3, 45: true, ...}").unwrap();
   parse("{6: 3, 7: *}").unwrap();
 }

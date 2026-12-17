@@ -51,6 +51,8 @@ use wire::Frame;
 
 const PING: u8 = 0x04;
 const PONG: u8 = 0x05;
+const ERROR: u8 = 0x14;
+const NX: u64 = 45;
 const MAX_DATA_DEPTH: usize = 16;
 const CLOSE_CODES: [&str; 14] = [
   "NORMAL",
@@ -219,11 +221,8 @@ fn parse_step(step: &Json, codec: &str, captured: &mut HashSet<String>) -> Resul
     }
     "expect" => {
       let frame = parse_frame(body, codec, captured)?;
-      if frame.frame_type == 20
-        && let Some(Diag::Map { entries, open: true }) = &frame.header
-        && !entries.iter().any(|(key, _)| matches!(key, Diag::Uint(45)))
-      {
-        return Err("an open ERROR header must name key 45 (nx)".into());
+      if frame.frame_type == ERROR && frame.header.as_ref().is_some_and(leaves_nx_unstated) {
+        return Err("an ERROR header must be a closed map or name key 45 (nx)".into());
       }
       let mut capture = Vec::new();
       for (name, path) in body.get("capture").and_then(Json::as_object).into_iter().flatten() {
@@ -287,6 +286,14 @@ fn pattern(text: &str, captured: &HashSet<String>) -> Result<Diag, String> {
     return Err(format!("${name} is used before any step captures it"));
   }
   Ok(parsed)
+}
+
+fn leaves_nx_unstated(header: &Diag) -> bool {
+  match header {
+    Diag::Any => true,
+    Diag::Map { entries, open: true } => !entries.iter().any(|(key, _)| matches!(key, Diag::Uint(NX))),
+    _ => false,
+  }
 }
 
 fn has_wildcard(pattern: &Diag) -> bool {
