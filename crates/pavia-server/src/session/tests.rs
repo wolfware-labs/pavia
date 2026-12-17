@@ -1672,11 +1672,9 @@ async fn logs_an_authorizer_panic_apart_from_handler_panics() {
   }
 }
 
-#[tokio::test]
-async fn logs_an_authorizer_panic_even_when_cancel_wins() {
-  let (log, _logging) = capture_log();
+async fn stopped_after_refusal(authorizer: impl Authorizer + 'static, stop: Stop) -> Command {
   let (methods, runs) = chat();
-  let mut calls = bare_calls_with(&methods, PanicOn("chat/send"));
+  let mut calls = bare_calls_with(&methods, authorizer);
   let mut session = established_for_calls();
   let frame = call_frame(2, "chat/send", GENERAL_HELLO);
   session.handle_input(Input::Message(frame.into()), std::time::Instant::now());
@@ -1684,19 +1682,39 @@ async fn logs_an_authorizer_panic_even_when_cancel_wins() {
     panic!("expected an admitted call");
   };
   calls.dispatch(stream, &call, admission, &mut session);
-  eventually(|| calls.tasks[&stream].is_finished(), "the authorizer to panic").await;
-  calls.stop(stream, Stop::Cancelled);
+  eventually(|| calls.tasks[&stream].is_finished(), "the authorizer to finish").await;
+  calls.stop(stream, stop);
   let joined = calls.running.join_next_with_id().await.unwrap();
-  assert!(matches!(
-    calls.answered(joined, &mut session),
-    Some(Input::Command(Command::Error {
-      stream: 2,
-      code: StatusCode::Cancelled,
-      ..
-    }))
-  ));
+  let Some(Input::Command(command)) = calls.answered(joined, &mut session) else {
+    panic!("expected a stop command");
+  };
+  while let Some(output) = session.poll_output() {
+    assert!(!matches!(output, Output::Transmit(_)), "{output:?}");
+  }
   assert_eq!(runs.load(Ordering::SeqCst), 0);
+  command
+}
+
+#[tokio::test]
+async fn logs_an_authorizer_panic_even_when_cancel_wins() {
+  let (log, _logging) = capture_log();
+  let command = stopped_after_refusal(PanicOn("chat/send"), Stop::Cancelled).await;
+  assert!(answers(&command, StatusCode::Cancelled), "{command:?}");
   assert_eq!(lines_naming(&log, "call authorizer panicked"), 1, "{}", log.text());
+}
+
+#[tokio::test]
+async fn logs_an_authorizer_panic_even_when_the_deadline_wins() {
+  let (log, _logging) = capture_log();
+  let command = stopped_after_refusal(PanicOn("chat/send"), Stop::DeadlineExceeded).await;
+  assert!(answers(&command, StatusCode::DeadlineExceeded), "{command:?}");
+  assert_eq!(lines_naming(&log, "call authorizer panicked"), 1, "{}", log.text());
+}
+
+#[tokio::test]
+async fn answers_cancelled_when_cancel_wins_over_a_denial() {
+  let command = stopped_after_refusal(DenyAll, Stop::Cancelled).await;
+  assert!(answers(&command, StatusCode::Cancelled), "{command:?}");
 }
 
 #[tokio::test]
