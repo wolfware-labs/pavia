@@ -4148,6 +4148,34 @@ async fn closes_a_stalled_pong_before_welcome_at_the_handshake_deadline() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn sends_the_heartbeat_through_a_ping_flood() {
+  const FLOOD: usize = 400;
+  let config = short_idle();
+  let heartbeat = config.heartbeat;
+  let (endpoint, _endings) = recording(&Registry::new(), declared(), config);
+  let (mut socket, _) = timeout(EXPECT_WITHIN, welcomed_over_duplex(&endpoint)).await.unwrap();
+  tokio::time::advance(heartbeat - TICK).await;
+  let pings = masked_frame(0x89, &[]).repeat(FLOOD);
+  timeout(EXPECT_WITHIN, socket.get_mut().write_all(&pings))
+    .await
+    .unwrap()
+    .unwrap();
+  tokio::time::advance(TICK).await;
+
+  for pongs in 0..=FLOOD {
+    match next_message(&mut socket, "the heartbeat").await {
+      Message::Pong(data) if data.is_empty() => continue,
+      message => {
+        assert_eq!(message, Message::binary(heartbeat_frame(0x04, &[])));
+        assert!(pongs < FLOOD / 2, "{pongs} PONGs before the heartbeat");
+        return;
+      }
+    }
+  }
+  panic!("expected a heartbeat after {FLOOD} PONGs");
+}
+
+#[tokio::test(start_paused = true)]
 async fn closes_a_session_whose_write_stalls_past_the_grace() {
   let metrics = tokio::runtime::Handle::current().metrics();
   let baseline = metrics.num_alive_tasks();
