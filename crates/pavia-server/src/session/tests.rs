@@ -4195,7 +4195,7 @@ async fn returns_the_client_answers_to_server_calls_on_odd_streams() {
   assert_call_deadline(&next_server_call(&mut socket, 1).await, DEFAULT_CALL_DEADLINE);
   send(&mut socket, method_frame(1, 0x13, &[], &[0xf5])).await;
   assert_eq!(call.await.unwrap(), Ok(Arg::Bool(true)));
-  let options = CallOptions { deadline: None };
+  let options = CallOptions::default().without_deadline();
   let call = call_in_background(&registry, &id, options);
   assert_eq!(next_server_call(&mut socket, 3).await.header.get(&4), None);
   send(
@@ -4349,7 +4349,7 @@ async fn a_call_with_an_explicit_none_accepts_an_answer_past_the_default_deadlin
   let mut socket = gated_socket(endpoint, &gate).await;
   send(&mut socket, hello_for_server_calls(4)).await;
   let id = welcome_id(&next_welcome(&mut socket).await);
-  let call = call_in_background(&registry, &id, CallOptions { deadline: None });
+  let call = call_in_background(&registry, &id, CallOptions::default().without_deadline());
   assert_eq!(next_server_call(&mut socket, 1).await.header.get(&4), None);
   tokio::time::sleep(DEFAULT_CALL_DEADLINE + Duration::from_secs(1)).await;
   send(&mut socket, method_frame(1, 0x13, &[], &[0xf5])).await;

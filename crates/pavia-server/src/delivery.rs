@@ -102,6 +102,7 @@ impl EndpointContext {
   /// Calls one session's client method and returns its answer (§8.8).
   /// With default options, the call fails with DEADLINE_EXCEEDED if it has no answer
   /// by [`DEFAULT_CALL_DEADLINE`](crate::sessions::DEFAULT_CALL_DEADLINE).
+  /// Use [`CallOptions::without_deadline`] to wait without a deadline.
   /// Session IDs are public and grant no authority. Authorize the caller before using a client-supplied ID.
   ///
   /// # Cancel safety

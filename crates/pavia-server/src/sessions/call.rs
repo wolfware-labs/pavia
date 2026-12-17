@@ -15,7 +15,7 @@ pub const DEFAULT_CALL_DEADLINE: Duration = Duration::from_secs(30);
 #[non_exhaustive]
 pub struct CallOptions {
   /// How long the call may take, including time in the queue. The CALL carries the time left (§8.6).
-  /// Defaults to [`DEFAULT_CALL_DEADLINE`]. Set this to `None` to wait without a deadline.
+  /// Defaults to [`DEFAULT_CALL_DEADLINE`]. Use [`Self::without_deadline`] to set this to `None`.
   /// Even after cancellation, an open call counts toward `max_server_calls` and the client's
   /// `max_calls` until the client sends RESULT or ERROR or the session ends.
   pub deadline: Option<Duration>,
@@ -34,6 +34,13 @@ impl CallOptions {
   #[must_use]
   pub const fn with_deadline(mut self, deadline: Duration) -> Self {
     self.deadline = Some(deadline);
+    self
+  }
+
+  /// Clears the [`deadline`](Self::deadline) so the call can wait indefinitely.
+  #[must_use]
+  pub const fn without_deadline(mut self) -> Self {
+    self.deadline = None;
     self
   }
 }

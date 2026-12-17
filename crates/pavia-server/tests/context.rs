@@ -14,7 +14,7 @@ use pavia_proto::session::Config as SessionConfig;
 use pavia_proto::session_id::SessionId;
 use pavia_server::auth::AllowAll;
 use pavia_server::methods::{EndpointContext, Handler, MethodEntry, MethodName, MethodRegistry};
-use pavia_server::sessions::{CallOptions, GroupName, Registry, Target, UserId};
+use pavia_server::sessions::{CallOptions, DEFAULT_CALL_DEADLINE, GroupName, Registry, Target, UserId};
 use pavia_server::websocket::{Config, Endpoint, Transport};
 use test_user::TestUser;
 use tokio::time::timeout;
@@ -176,6 +176,17 @@ async fn a_spawned_task_calls_one_session_and_gets_its_result() {
   send(&mut client, 1, 0x13, vec![], vec![0xf5]).await;
   assert_eq!(timeout(EXPECT_WITHIN, task).await.unwrap().unwrap(), Ok(Value::Bool(true)));
   quiet(&mut other).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn without_deadline_accepts_a_late_reply_through_the_endpoint() {
+  let (_, context, [(mut client, id), _]) = peers(Codec::Cbor).await;
+  let options = CallOptions::default().without_deadline();
+  let task = tokio::spawn(async move { context.call(&id, &confirm(), Vec::new(), options).await });
+  expect_frame(&mut client, 1, 0x10, "ui/confirm", &[0x80]).await;
+  tokio::time::sleep(DEFAULT_CALL_DEADLINE + Duration::from_secs(1)).await;
+  send(&mut client, 1, 0x13, vec![], vec![0xf5]).await;
+  assert_eq!(timeout(EXPECT_WITHIN, task).await.unwrap().unwrap(), Ok(Value::Bool(true)));
 }
 
 async fn expect_not_found(context: &EndpointContext, id: &SessionId) {

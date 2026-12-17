@@ -1949,20 +1949,28 @@ fn context_loopback(c: &mut Criterion) {
   let confirm = MethodName::parse("ui/confirm").expect("a method name");
   let client = &mut clients[0];
   let id = client.id.clone();
-  c.bench_function("context/loopback/call", |b| {
-    b.iter(|| {
-      runtime.block_on(async {
-        let call = context.call(&id, &confirm, Vec::new(), CallOptions::default());
-        let answer = async {
-          let (stream, kind, data) = client.next().await;
-          assert_eq!((kind, data.as_slice()), (CALL, &[0x80][..]));
-          client.send(frame(stream, RESULT, &[], &[0xf5])).await;
-        };
-        let (result, ()) = tokio::join!(call, answer);
-        assert_eq!(result, Ok(Value::Bool(true)));
+  for (name, options) in [
+    ("context/loopback/call", CallOptions::default()),
+    (
+      "context/loopback/call_without_deadline",
+      CallOptions::default().without_deadline(),
+    ),
+  ] {
+    c.bench_function(name, |b| {
+      b.iter(|| {
+        runtime.block_on(async {
+          let call = context.call(&id, &confirm, Vec::new(), options);
+          let answer = async {
+            let (stream, kind, data) = client.next().await;
+            assert_eq!((kind, data.as_slice()), (CALL, &[0x80][..]));
+            client.send(frame(stream, RESULT, &[], &[0xf5])).await;
+          };
+          let (result, ()) = tokio::join!(call, answer);
+          assert_eq!(result, Ok(Value::Bool(true)));
+        });
       });
     });
-  });
+  }
 }
 
 criterion_group!(

@@ -725,6 +725,7 @@ impl HandlerContext {
   /// answer, as [`Handle::call`] does (§8.8).
   /// With default options, the call fails with DEADLINE_EXCEEDED if it has no answer
   /// by [`DEFAULT_CALL_DEADLINE`](crate::sessions::DEFAULT_CALL_DEADLINE).
+  /// Use [`CallOptions::without_deadline`] to wait without a deadline.
   ///
   /// # Errors
   ///

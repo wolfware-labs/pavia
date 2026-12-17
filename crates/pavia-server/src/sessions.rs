@@ -282,6 +282,7 @@ impl Handle {
   /// an unanswered call fails with DEADLINE_EXCEEDED. At the deadline or when the caller drops
   /// the future, the server sends CANCEL for an open call (§8.6). The call counts toward both
   /// limits until the client sends RESULT or ERROR or the session ends.
+  /// Use [`CallOptions::without_deadline`] to wait without a deadline.
   ///
   /// # Errors
   ///
@@ -683,6 +684,7 @@ impl Registry {
   /// [`Handle::call`] does.
   /// With default options, the call fails with DEADLINE_EXCEEDED if it has no answer
   /// by [`DEFAULT_CALL_DEADLINE`].
+  /// Use [`CallOptions::without_deadline`] to wait without a deadline.
   /// Session IDs are public and grant no authority. Authorize the caller before using a client-supplied ID.
   ///
   /// # Errors
