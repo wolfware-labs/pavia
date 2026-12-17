@@ -126,17 +126,27 @@ async fn a_broker_failure_delivers_nothing_and_logs_one_warning() {
     handle,
   );
   recorder.fail();
+  let sender = SessionId::parse("s_sender").unwrap();
   for (target, operation) in [(Target::session(id), "locate"), (Target::all(), "publish")] {
-    let (log, _guard) = capture_log();
-    delivery
-      .notify(&target, &method, vec![Value::Unsigned(42)], None)
-      .await
-      .unwrap();
-    let text = log.text();
-    let warnings: Vec<_> = text.lines().filter(|line| line.contains("WARN")).collect();
-    assert_eq!(warnings.len(), 1, "{text}");
-    assert!(warnings[0].contains(operation), "{text}");
-    assert!(inbox.commands.is_empty());
+    for source in [Some(&sender), None] {
+      let (log, _guard) = capture_log();
+      delivery
+        .notify(&target, &method, vec![Value::Unsigned(42)], source)
+        .await
+        .unwrap();
+      let text = log.text();
+      let warnings: Vec<_> = text.lines().filter(|line| line.contains("WARN")).collect();
+      assert_eq!(warnings.len(), 1, "{text}");
+      let warning = warnings[0];
+      assert!(warning.contains(operation), "{text}");
+      assert!(warning.contains(r#"method="ui/progress""#), "{text}");
+      if source.is_some() {
+        assert!(warning.contains(r#"session="s_sender""#), "{text}");
+      } else {
+        assert!(!warning.contains("session="), "{text}");
+      }
+      assert!(inbox.commands.is_empty());
+    }
   }
   assert!(recorder.published().is_empty());
 }

@@ -74,7 +74,12 @@ impl Delivery {
         Ok(Some(location)) => admit(&value, &[location.codec], 0)?,
         Ok(None) => return Ok(()),
         Err(error) => {
-          tracing::warn!(%error, "could not locate the notification recipient");
+          tracing::warn!(
+            session = sender.map(SessionId::as_str),
+            method = method.as_str(),
+            %error,
+            "could not locate the notification recipient"
+          );
           return Ok(());
         }
       }
@@ -89,7 +94,12 @@ impl Delivery {
       data,
     };
     if let Err(error) = broker.publish(envelope).await {
-      tracing::warn!(%error, "could not publish the notification");
+      tracing::warn!(
+        session = sender.map(SessionId::as_str),
+        method = method.as_str(),
+        %error,
+        "could not publish the notification"
+      );
     }
     Ok(())
   }
