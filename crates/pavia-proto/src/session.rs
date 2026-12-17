@@ -48,11 +48,12 @@
 //! is read (§5.2), and a message above [`ValidConfig::max_message`] with PROTOCOL_ERROR (§4.3).
 //! A text message is a PROTOCOL_ERROR in every state (§4.3). Frames the client pipelines before
 //! WELCOME are dropped until the pre-authentication buffer exists (#40). After WELCOME every frame
-//! passes [`caps::check`]. A CALL on a new client stream becomes [`Output::Call`], and the
-//! driver's [`Command::Result`] or [`Command::Error`] answers it; every frame on the stream goes
-//! through the call state machine, and the stream is freed once the call is complete (§6.1,
-//! §6.3). On a server-stream call the driver sends each element with [`Session::send_item`] and
-//! ends the call with [`Command::End`] or [`Command::Error`], which leave after the items (§8.3).
+//! passes [`caps::check`]. A CALL on a new client stream becomes [`Output::Call`]. The driver can
+//! refuse it before dispatch with [`Session::refuse`]. The driver can also answer with
+//! [`Command::Result`] or [`Command::Error`]. Every frame on the stream goes through the call state
+//! machine, and the stream is freed once the call is complete (§6.1, §6.3). On a server-stream
+//! call the driver sends each element with [`Session::send_item`] and ends the call with
+//! [`Command::End`] or [`Command::Error`], which leave after the items (§8.3).
 //! An answer above the client's `max_frame` (§5.2) or the default header limit (§5.4.1) is sent as
 //! RESOURCE_EXHAUSTED instead; an ITEM above them is refused to the driver and not sent, and the
 //! call stays open (§6.4). ITEMs are held to per-stream credit (§6.4): each direction of a call
