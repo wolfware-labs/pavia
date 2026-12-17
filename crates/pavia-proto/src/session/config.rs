@@ -43,6 +43,13 @@ pub struct Config {
   /// grace per second. At the default, a 1 MiB message requires about 1.68 Mbit/s and a message
   /// twice the largest allowed `max_frame` (2^31 bytes) requires about 6.87 Gbit/s.
   pub slow_consumer_grace: Duration,
+  /// Deadline for a unary call from the client that carries none (§8.6). Defaults to `None`,
+  /// so the call gets [`Self::max_deadline`] alone. The maximum also clamps this default.
+  pub default_deadline: Option<Duration>,
+  /// Maximum time from receipt of a unary client call, even when neither the client nor
+  /// [`Self::default_deadline`] sets a deadline. Defaults to 60 seconds. Set this to `None`
+  /// to allow calls without a deadline. Explicit deadlines still stop at [`Self::MAX_DURATION`].
+  pub max_deadline: Option<Duration>,
   /// WELCOME `max_calls`: concurrent calls the client may open. Default 100.
   pub max_calls: u64,
   /// WELCOME `max_frame`: the largest frame payload this server accepts, in bytes, at least
@@ -103,6 +110,8 @@ impl Default for Config {
       heartbeat: Duration::from_secs(15),
       idle_timeout: Duration::from_secs(45),
       slow_consumer_grace: Duration::from_secs(5),
+      default_deadline: None,
+      max_deadline: Some(Duration::from_secs(60)),
       max_calls: DEFAULT_MAX_CALLS,
       max_frame: DEFAULT_MAX_FRAME,
       max_subs: 256,
@@ -158,18 +167,20 @@ impl Config {
   /// The first [`ConfigError`] found, naming the setting.
   pub fn validate(self) -> Result<ValidConfig, ConfigError> {
     let durations = [
-      ("handshake_timeout", self.handshake_timeout),
-      ("heartbeat", self.heartbeat),
-      ("idle_timeout", self.idle_timeout),
-      ("slow_consumer_grace", self.slow_consumer_grace),
+      ("handshake_timeout", Some(self.handshake_timeout)),
+      ("heartbeat", Some(self.heartbeat)),
+      ("idle_timeout", Some(self.idle_timeout)),
+      ("slow_consumer_grace", Some(self.slow_consumer_grace)),
+      ("default_deadline", self.default_deadline),
+      ("max_deadline", self.max_deadline),
     ];
-    if let Some((name, _)) = durations.iter().find(|(_, duration)| millis(*duration) == 0) {
+    let mut durations = durations
+      .into_iter()
+      .filter_map(|(name, duration)| duration.map(|d| (name, millis(d))));
+    if let Some((name, _)) = durations.clone().find(|(_, ms)| *ms == 0) {
       return Err(ConfigError::TooShort(name));
     }
-    if let Some((name, _)) = durations
-      .iter()
-      .find(|(_, duration)| millis(*duration) > millis(Self::MAX_DURATION))
-    {
+    if let Some((name, _)) = durations.find(|(_, ms)| *ms > millis(Self::MAX_DURATION)) {
       return Err(ConfigError::TooLong(name));
     }
     if millis(self.idle_timeout) <= millis(self.heartbeat) {
@@ -298,6 +309,15 @@ impl ValidConfig {
       max_dgram: self.0.max_dgram,
       window: Some(self.0.window),
     }
+  }
+
+  pub(super) fn call_deadline(&self, requested: Option<u64>) -> Option<Duration> {
+    let maximum = self.0.max_deadline;
+    requested
+      .map(Duration::from_millis)
+      .or(self.0.default_deadline)
+      .map(|duration| duration.min(maximum.unwrap_or(Config::MAX_DURATION)))
+      .or(maximum)
   }
 
   pub(super) fn heartbeat_ms(&self) -> u64 {

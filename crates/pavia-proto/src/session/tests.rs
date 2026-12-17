@@ -1263,6 +1263,86 @@ fn caps_the_slow_consumer_grace_at_the_duration_limit() {
   assert_eq!(config.validate(), Err(ConfigError::TooLong("slow_consumer_grace")));
 }
 
+#[test]
+fn inbound_calls_have_a_finite_maximum_by_default() {
+  let config = Config::default();
+  assert_eq!(config.default_deadline, None);
+  assert_eq!(config.max_deadline, Some(Duration::from_secs(60)));
+}
+
+#[test]
+fn validates_both_inbound_deadline_settings() {
+  for duration in [
+    Duration::ZERO,
+    Duration::from_micros(500),
+    Duration::from_millis(1),
+    Config::MAX_DURATION,
+    Config::MAX_DURATION + Duration::from_millis(1),
+    Duration::MAX,
+  ] {
+    let expected = |name| {
+      if duration < Duration::from_millis(1) {
+        Some(ConfigError::TooShort(name))
+      } else if duration > Config::MAX_DURATION {
+        Some(ConfigError::TooLong(name))
+      } else {
+        None
+      }
+    };
+    let config = Config {
+      default_deadline: Some(duration),
+      ..Config::default()
+    };
+    assert_eq!(config.validate().err(), expected("default_deadline"), "{duration:?}");
+    let config = Config {
+      max_deadline: Some(duration),
+      ..Config::default()
+    };
+    assert_eq!(config.validate().err(), expected("max_deadline"), "{duration:?}");
+  }
+}
+
+#[test]
+fn clamps_the_requested_or_default_deadline_before_adding_it_to_the_clock() {
+  let one = Some(Duration::from_secs(1));
+  let ten = Some(Duration::from_secs(10));
+  let twenty = Some(Duration::from_secs(20));
+  let zero = Some(Duration::ZERO);
+  let short = Some(Duration::from_millis(100));
+  let minute = Some(Duration::from_secs(60));
+  let ceiling = Some(Config::MAX_DURATION);
+  let requests = [
+    None,
+    Some(0),
+    Some(100),
+    Some(60_000),
+    Some(4_611_686_018_427_387_903),
+    Some(u64::MAX),
+  ];
+  for (default_deadline, max_deadline, expected) in [
+    (None, None, [None, zero, short, minute, ceiling, ceiling]),
+    (None, ten, [ten, zero, short, ten, ten, ten]),
+    (one, ten, [one, zero, short, ten, ten, ten]),
+    (twenty, ten, [ten, zero, short, ten, ten, ten]),
+    (one, None, [one, zero, short, minute, ceiling, ceiling]),
+  ] {
+    let config = Config {
+      default_deadline,
+      max_deadline,
+      ..Config::default()
+    }
+    .validate()
+    .unwrap();
+    for (requested, deadline) in requests.into_iter().zip(expected) {
+      assert_eq!(
+        config.call_deadline(requested),
+        deadline,
+        "{requested:?} {default_deadline:?} {max_deadline:?}"
+      );
+    }
+  }
+}
+
 type Change = fn(&mut Config);
 
 #[test]
