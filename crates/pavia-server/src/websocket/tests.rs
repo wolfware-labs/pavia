@@ -8,8 +8,11 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::{FutureExt, SinkExt, StreamExt};
+use hyper::body::Body;
 use hyper::header::{self, HeaderValue};
 use hyper::{Method, Request, StatusCode, Version};
+use pavia_contract::manifest::{Manifest, Service};
+use pavia_proto::contract::Fingerprint;
 use pavia_proto::registry::CloseCode;
 use pavia_proto::session::ValidConfig;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf};
@@ -23,6 +26,7 @@ use tokio_tungstenite::tungstenite::{self, Message};
 use tokio_tungstenite::{WebSocketStream, client_async};
 
 use super::{Config, Endpoint, Received, SUBPROTOCOL, Transport, is_key};
+use crate::methods::{MethodEntry, MethodRegistry};
 use crate::test_support::{
   EXPECT_WITHIN, floor_frame, has_ws_close, masked_frame, masked_header, send, serve_on_loopback, upgrade_raw, upgrade_request,
   upgraded,
@@ -121,7 +125,7 @@ async fn answer_to_upgrade(headers: &str) -> String {
   raw(&upgrade_request(headers)).await
 }
 
-async fn head(stream: &mut TcpStream, request: &str) -> String {
+async fn head<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S, request: &str) -> String {
   stream.write_all(request.as_bytes()).await.unwrap();
   let mut response = Vec::new();
   while !response.ends_with(b"\r\n\r\n") {
@@ -180,6 +184,210 @@ async fn leaves_the_contract_path_outside_the_upgrade_rules() {
     .await;
     assert!(response.starts_with("HTTP/1.1 404 Not Found\r\n"), "{response}");
   }
+}
+
+const CONTRACT: &str = "/rt/.well-known/pavia/contract";
+
+fn manifest() -> Manifest {
+  let mut methods = MethodRegistry::new();
+  methods
+    .register_client_method("ui/show", MethodEntry::notify(()).param::<String>("text"))
+    .unwrap();
+  crate::manifest::manifest("test", &methods)
+    .unwrap()
+    .docs("Public documentation")
+}
+
+fn etag(manifest: &Manifest) -> String {
+  format!("\"{}\"", Fingerprint::new(manifest.fingerprint().unwrap()))
+}
+
+fn published(manifest: &Manifest) -> Config {
+  Config::new(PATH, &ValidConfig::default()).with_manifest(manifest).unwrap()
+}
+
+async fn fetch(stream: &mut DuplexStream, path: &str, headers: &str) -> (String, String) {
+  let request = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n{headers}\r\n");
+  let response = head(stream, &request).await;
+  let mut body = String::new();
+  stream.read_to_string(&mut body).await.unwrap();
+  (response, body)
+}
+
+fn connection(config: Config) -> DuplexStream {
+  let (client, server) = tokio::io::duplex(65536);
+  tokio::spawn(async move { Endpoint::new(config, session).serve_connection(server, None).await.unwrap() });
+  client
+}
+
+#[tokio::test]
+async fn serves_the_published_manifest_with_its_etag() {
+  let manifest = manifest();
+  let tag = etag(&manifest);
+  let (headers, body) = fetch(&mut connection(published(&manifest)), CONTRACT, "").await;
+  assert!(headers.starts_with("HTTP/1.1 200 OK\r\n"));
+  assert!(headers.contains("\r\ncontent-type: application/json\r\n"));
+  assert!(headers.contains(&format!("\r\netag: {tag}\r\n")));
+  assert_eq!(tag.len(), 66);
+  assert!(
+    tag[1..65]
+      .bytes()
+      .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+  );
+  assert!(headers.contains(&format!("\r\ncontent-length: {}\r\n", body.len())));
+  assert_eq!(body, manifest.render().unwrap());
+  assert_eq!(
+    serde_json::from_str::<serde_json::Value>(&body).unwrap()["docs"],
+    "Public documentation"
+  );
+}
+
+#[test]
+fn answers_the_contract_path_alike_on_every_http_version() {
+  let manifest = manifest();
+  let config = published(&manifest);
+  let tag = etag(&manifest);
+  for version in [Version::HTTP_10, Version::HTTP_11, Version::HTTP_2, Version::HTTP_3] {
+    let request = Request::get(CONTRACT).version(version).body(()).unwrap();
+    let response = super::contract(config.published.as_ref(), &request);
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::ETAG], tag);
+    for method in [Method::GET, Method::HEAD, Method::POST, Method::CONNECT] {
+      let request = Request::builder().method(method).version(version).body(()).unwrap();
+      let response = super::contract(None, &request);
+      assert_eq!(response.status(), StatusCode::NOT_FOUND);
+      assert!(response.body().is_end_stream());
+      assert!(!response.headers().contains_key(header::ETAG));
+    }
+  }
+}
+
+#[tokio::test]
+async fn answers_head_with_the_headers_of_get() {
+  let manifest = manifest();
+  let mut stream = connection(published(&manifest));
+  let headers = head(&mut stream, &format!("HEAD {CONTRACT} HTTP/1.1\r\nHost: localhost\r\n\r\n")).await;
+  assert!(headers.starts_with("HTTP/1.1 200 OK\r\n"));
+  assert!(headers.contains("\r\ncontent-type: application/json\r\n"));
+  assert!(headers.contains(&format!("\r\netag: {}\r\n", etag(&manifest))));
+  assert!(headers.contains(&format!("\r\ncontent-length: {}\r\n", manifest.render().unwrap().len())));
+  let (next, body) = fetch(&mut stream, CONTRACT, "").await;
+  assert!(next.starts_with("HTTP/1.1 200 OK\r\n"));
+  assert_eq!(body, manifest.render().unwrap());
+}
+
+#[test]
+fn refuses_other_methods_on_a_published_contract_with_405() {
+  let config = published(&manifest());
+  for method in [
+    Method::POST,
+    Method::PUT,
+    Method::DELETE,
+    Method::CONNECT,
+    Method::from_bytes(b"get").unwrap(),
+  ] {
+    let request = Request::builder().method(method).body(()).unwrap();
+    let response = super::contract(config.published.as_ref(), &request);
+    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(response.headers()[header::ALLOW], "GET, HEAD");
+    assert!(response.body().is_end_stream());
+  }
+}
+
+#[tokio::test]
+async fn serves_an_early_data_request_on_the_contract_path() {
+  let manifest = manifest();
+  let (headers, body) = fetch(&mut connection(published(&manifest)), CONTRACT, "Early-Data: 1\r\n").await;
+  assert!(headers.starts_with("HTTP/1.1 200 OK\r\n"));
+  assert_eq!(body, manifest.render().unwrap());
+}
+
+#[tokio::test]
+async fn still_answers_a_plain_get_on_the_endpoint_with_426_when_published() {
+  let (headers, body) = fetch(&mut connection(published(&manifest())), PATH, "").await;
+  assert!(headers.starts_with("HTTP/1.1 426 Upgrade Required\r\n"));
+  assert!(headers.contains("\r\nupgrade: websocket\r\n"));
+  assert!(body.is_empty());
+}
+
+#[tokio::test]
+async fn serves_no_body_on_either_unpublished_or_unknown_paths() {
+  for (config, path) in [
+    (Config::new(PATH, &ValidConfig::default()), CONTRACT),
+    (published(&manifest()), "/rt/.well-known/pavia/contract/"),
+  ] {
+    let (headers, body) = fetch(&mut connection(config), path, "").await;
+    assert!(headers.starts_with("HTTP/1.1 404 Not Found\r\n"));
+    assert!(body.is_empty());
+  }
+}
+
+struct WriteProbe {
+  inner: DuplexStream,
+  vectored: Arc<AtomicUsize>,
+}
+
+impl AsyncRead for WriteProbe {
+  fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+    Pin::new(&mut self.inner).poll_read(cx, buf)
+  }
+}
+
+impl AsyncWrite for WriteProbe {
+  fn is_write_vectored(&self) -> bool {
+    false
+  }
+
+  fn poll_write_vectored(mut self: Pin<&mut Self>, cx: &mut Context<'_>, bufs: &[io::IoSlice<'_>]) -> Poll<io::Result<usize>> {
+    self.vectored.fetch_add(1, Ordering::Relaxed);
+    Pin::new(&mut self.inner).poll_write_vectored(cx, bufs)
+  }
+
+  fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+    Pin::new(&mut self.inner).poll_write(cx, buf)
+  }
+
+  fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+    Pin::new(&mut self.inner).poll_flush(cx)
+  }
+
+  fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+    Pin::new(&mut self.inner).poll_shutdown(cx)
+  }
+}
+
+#[tokio::test]
+async fn writes_the_manifest_with_vectored_writes_on_any_stream() {
+  let manifest = manifest();
+  let endpoint = Endpoint::new(published(&manifest), session);
+  let (mut client, inner) = tokio::io::duplex(65536);
+  let vectored = Arc::new(AtomicUsize::new(0));
+  let server = WriteProbe {
+    inner,
+    vectored: Arc::clone(&vectored),
+  };
+  let (result, (_, body)) = tokio::join!(endpoint.serve_connection(server, None), fetch(&mut client, CONTRACT, ""));
+  result.unwrap();
+  assert_eq!(body, manifest.render().unwrap());
+  assert!(vectored.load(Ordering::Relaxed) > 0);
+}
+
+#[test]
+fn refuses_to_publish_an_invalid_manifest() {
+  let manifest = Manifest::new("test").service(Service::new("bad name"));
+  let config = Config::new(PATH, &ValidConfig::default());
+  let error = config.with_manifest(&manifest).unwrap_err();
+  assert_eq!(error, super::PublishError::Manifest(manifest.render().unwrap_err()));
+}
+
+#[test]
+fn shows_only_the_tag_and_length_of_the_published_body_in_debug() {
+  let manifest = manifest();
+  let config = published(&manifest);
+  let debug = format!("{config:?}");
+  assert!(debug.contains(&manifest.render().unwrap().len().to_string()));
+  assert!(debug.contains(&Fingerprint::new(manifest.fingerprint().unwrap()).to_string()));
+  assert!(!debug.contains("Public documentation"));
 }
 
 #[tokio::test]

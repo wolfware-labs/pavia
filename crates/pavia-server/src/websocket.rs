@@ -6,6 +6,9 @@
 //!
 //! ```text
 //!  {path}/.well-known/pavia/contract, publication disabled          ──▶ 404
+//!  GET or HEAD on the published contract path                       ──▶ 200, JSON and ETag
+//!  matching If-None-Match on the published contract path            ──▶ 304, ETag
+//!  other methods on the published contract path                     ──▶ 405, Allow: GET, HEAD
 //!  request on {path} with Early-Data                                ──▶ 425
 //!  HTTP/2 or HTTP/3 on {path}, any method except CONNECT            ──▶ 405, Allow: CONNECT
 //!  GET {path}, Upgrade: websocket, Sec-WebSocket-Protocol: pavia.1  ──▶ 101, pavia.1 echoed
@@ -15,6 +18,7 @@
 //! ```
 
 use std::convert::Infallible;
+use std::fmt;
 use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
@@ -31,6 +35,8 @@ use hyper::service::service_fn;
 use hyper::upgrade::Upgraded;
 use hyper::{Method, Request, Response, StatusCode, Version};
 use hyper_util::rt::{TokioIo, TokioTimer};
+use pavia_contract::manifest::{Manifest, ManifestError};
+use pavia_proto::contract::Fingerprint;
 use pavia_proto::registry::CloseCode;
 use pavia_proto::session::ValidConfig;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -58,7 +64,34 @@ const MAX_CLOSE_REASON: usize = 123;
 pub(crate) const CLOSE_FLUSH: Duration = Duration::from_secs(1);
 const LINGER: Duration = Duration::from_secs(1);
 
+#[derive(Clone, PartialEq, Eq)]
+struct Published {
+  body: Bytes,
+  etag: HeaderValue,
+}
+
+impl fmt::Debug for Published {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.debug_struct("Published")
+      .field("etag", &self.etag)
+      .field("bytes", &self.body.len())
+      .finish()
+  }
+}
+
+/// Why the endpoint cannot publish a manifest.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum PublishError {
+  /// The manifest is invalid or too large to render.
+  #[error("{}", crate::manifest::lines(.0))]
+  Manifest(Vec<ManifestError>),
+}
+
 /// Where the endpoint listens.
+///
+/// Contract publication is off by default. [`Config::with_manifest`] makes the manifest and
+/// its documentation public before authentication, Origin checks or handshake rate limits.
 ///
 /// It carries the session configuration every transport hands to
 /// [`session::run`](crate::session::run), so the transport's message cap and the session's limits
@@ -86,6 +119,7 @@ pub struct Config {
   pub header_read_timeout: Duration,
   /// The configuration of the sessions on this endpoint, read with [`Config::session`].
   session: ValidConfig,
+  published: Option<Published>,
 }
 
 impl Config {
@@ -96,7 +130,29 @@ impl Config {
       path: path.into(),
       header_read_timeout: Duration::from_secs(10),
       session: session.clone(),
+      published: None,
     }
+  }
+
+  /// Publishes `manifest` as JSON at `{path}/.well-known/pavia/contract` (§12.6).
+  /// The endpoint renders it once and uses its fingerprint as the ETag.
+  ///
+  /// Publication is off by default. Enabling it makes every `docs` string public. Requests
+  /// to this path bypass the authenticator, Origin checks and handshake rate limits.
+  /// To keep the manifest private, leave publication off or protect the path with middleware.
+  ///
+  /// # Errors
+  ///
+  /// [`PublishError::Manifest`] if the manifest is invalid or too large to render.
+  pub fn with_manifest(mut self, manifest: &Manifest) -> Result<Self, PublishError> {
+    let body = manifest.render().map_err(PublishError::Manifest)?;
+    let published = Fingerprint::new(manifest.fingerprint().map_err(PublishError::Manifest)?);
+    let etag = HeaderValue::from_str(&format!("\"{published}\"")).expect("a quoted hex fingerprint is a valid header value");
+    self.published = Some(Published {
+      body: Bytes::from(body),
+      etag,
+    });
+    Ok(self)
   }
 
   /// The configuration of the sessions on this endpoint.
@@ -203,6 +259,7 @@ where
       async move { Ok::<_, Infallible>(endpoint.respond(request, accepted, peer)) }
     });
     http1::Builder::new()
+      .writev(true)
       .timer(TokioTimer::new())
       .header_read_timeout(self.config.header_read_timeout)
       .serve_connection(TokioIo::new(io), service)
@@ -213,7 +270,8 @@ where
   fn respond(&self, mut request: Request<Incoming>, accepted: Instant, peer: Option<SocketAddr>) -> Response<Full<Bytes>> {
     match route(&self.config, request.uri().path()) {
       Some(Route::Endpoint) => {}
-      Some(Route::Contract) | None => return status(StatusCode::NOT_FOUND),
+      Some(Route::Contract) => return contract(self.config.published.as_ref(), &request),
+      None => return status(StatusCode::NOT_FOUND),
     }
     let accept = match answer(&request) {
       Ok(accept) => accept,
@@ -258,6 +316,19 @@ fn route(config: &Config, path: &str) -> Option<Route> {
   }
   let base = config.path.strip_suffix('/').unwrap_or(&config.path);
   (path.strip_prefix(base) == Some(CONTRACT_PATH)).then_some(Route::Contract)
+}
+
+fn contract<B>(published: Option<&Published>, request: &Request<B>) -> Response<Full<Bytes>> {
+  let Some(published) = published else {
+    return status(StatusCode::NOT_FOUND);
+  };
+  if !matches!(*request.method(), Method::GET | Method::HEAD) {
+    return status_with(StatusCode::METHOD_NOT_ALLOWED, header::ALLOW, "GET, HEAD");
+  }
+  let mut response = status_with(StatusCode::OK, header::CONTENT_TYPE, "application/json");
+  *response.body_mut() = Full::new(published.body.clone());
+  response.headers_mut().insert(header::ETAG, published.etag.clone());
+  response
 }
 
 /// Decides the response to `request`: `Ok` with the `Sec-WebSocket-Accept` value for an upgrade
