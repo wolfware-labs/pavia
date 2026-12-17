@@ -16,8 +16,8 @@ pub const DEFAULT_CALL_DEADLINE: Duration = Duration::from_secs(30);
 pub struct CallOptions {
   /// How long the call may take, including time in the queue. The CALL carries the time left (§8.6).
   /// Defaults to [`DEFAULT_CALL_DEADLINE`]. Set this to `None` to wait without a deadline.
-  /// An open call then holds a `max_calls` slot until the client answers, the session ends
-  /// or the caller cancels the call.
+  /// Even after cancellation, an open call counts toward `max_server_calls` and the client's
+  /// `max_calls` until the client sends RESULT or ERROR or the session ends.
   pub deadline: Option<Duration>,
 }
 

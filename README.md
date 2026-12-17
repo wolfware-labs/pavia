@@ -45,7 +45,7 @@ Protocol
   - [ ] Inbound backpressure and pipelining before WELCOME
 - [ ] Unary calls and notifications in both directions, deadlines, cancellation, structured errors ([M3](https://github.com/wolfware-labs/pavia/milestone/4))
   - [x] Unary calls and notifications in both directions
-  - [x] CANCEL and `max_calls`
+  - [x] CANCEL and `max_calls`, with a separate `max_server_calls` limit in the Rust server (100 by default)
   - [x] Structured errors with typed detail
   - [x] The Rust server sets `nx` only on calls refused before their handler runs
   - [x] Deadlines on every call the TypeScript client makes or answers, and on the calls the Rust server makes

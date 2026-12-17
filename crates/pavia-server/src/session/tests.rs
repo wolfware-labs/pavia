@@ -4116,15 +4116,16 @@ async fn returns_false_to_a_notification_sent_after_the_session_ended() {
   assert!(!delivered.await.unwrap().unwrap());
 }
 
-fn hello_for_server_calls(max_calls: u8) -> Vec<u8> {
+fn hello_for_server_calls(max_calls: u64) -> Vec<u8> {
   hello_for_server_calls_in(b"cbor", max_calls)
 }
 
-fn hello_for_server_calls_in(codec: &[u8; 4], max_calls: u8) -> Vec<u8> {
+fn hello_for_server_calls_in(codec: &[u8; 4], max_calls: u64) -> Vec<u8> {
   let mut header = hello_header(4, codec);
   header.extend([0x12, 0x81, 0x6c]);
   header.extend(b"server-calls");
-  header.extend([0x15, 0xa1, 0x18, 0x30, max_calls]);
+  header.extend([0x15, 0xa1, 0x18, 0x30]);
+  ciborium::into_writer(&max_calls, &mut header).unwrap();
   raw_frame(0x01, &header)
 }
 
@@ -4181,7 +4182,7 @@ async fn next_server_call<S: AsyncRead + AsyncWrite + Unpin>(socket: &mut WebSoc
   call
 }
 
-async fn nothing_sent(socket: &mut Socket) {
+async fn nothing_sent<S: AsyncRead + AsyncWrite + Unpin>(socket: &mut WebSocketStream<S>) {
   send(socket, heartbeat_frame(0x04, &[9])).await;
   assert_eq!(next_answer(socket).await.frame_type, 0x05);
 }
@@ -4309,6 +4310,35 @@ async fn a_call_without_a_deadline_ends_at_the_default_one() {
       break;
     }
   }
+}
+
+#[tokio::test(start_paused = true)]
+async fn bounds_open_server_calls_after_repeated_deadlines() {
+  let registry = Registry::new();
+  let mut config = SessionConfig::default();
+  config.max_server_calls = 2;
+  let (endpoint, _) = recording(&registry, declared(), config);
+  let gate = Arc::new(Mutex::new(Gate::Open));
+  let mut socket = gated_socket(endpoint, &gate).await;
+  send(&mut socket, hello_for_server_calls(u64::MAX)).await;
+  let id = welcome_id(&next_welcome(&mut socket).await);
+  let options = CallOptions::default().with_deadline(Duration::from_millis(100));
+  for stream in [1, 3] {
+    let call = call_in_background(&registry, &id, options);
+    next_server_call(&mut socket, stream).await;
+    let error = call.await.unwrap().unwrap_err();
+    assert_eq!((error.code(), error.nx()), (StatusCode::DeadlineExceeded, false));
+    let cancel = next_answer(&mut socket).await;
+    assert_eq!((cancel.stream, cancel.frame_type), (stream, 0x15));
+  }
+  let error = registry.call(&id, &confirm(), Vec::new(), options).await.unwrap_err();
+  assert_eq!((error.code(), error.nx()), (StatusCode::ResourceExhausted, true));
+  send(&mut socket, method_frame(1, 0x13, &[], &[0xf5])).await;
+  nothing_sent(&mut socket).await;
+  let call = call_in_background(&registry, &id, options);
+  next_server_call(&mut socket, 5).await;
+  send(&mut socket, method_frame(5, 0x13, &[], &[0xf5])).await;
+  assert_eq!(call.await.unwrap(), Ok(Arg::Bool(true)));
 }
 
 #[tokio::test(start_paused = true)]

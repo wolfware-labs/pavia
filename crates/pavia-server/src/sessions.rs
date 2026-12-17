@@ -269,7 +269,8 @@ impl Handle {
 
   /// Calls the client method `method` of this session with `arguments`, encoded as one array in
   /// the session codec, and returns its RESULT decoded (§8.8). The client must have been granted
-  /// `server-calls`, and at most its HELLO `max_calls` server calls are open at once (§6.5).
+  /// `server-calls`. The lower of the client's HELLO `max_calls` and the server's
+  /// `max_server_calls` limits how many server calls can be open at once (§6.5).
   ///
   /// A full call queue holds the caller for at most one slow-consumer grace period. If the
   /// caller's [`deadline`](CallOptions::deadline) expires first or at the same time, the call
@@ -278,9 +279,9 @@ impl Handle {
   ///
   /// A [`deadline`](CallOptions::deadline) covers the wait for queue space and for the answer.
   /// The CALL carries the time left. At the deadline ([`DEFAULT_CALL_DEADLINE`] by default),
-  /// an unanswered call fails with DEADLINE_EXCEEDED and the server sends CANCEL (§8.6).
-  /// Dropping the future before the answer cancels the call the same way and frees the
-  /// client's `max_calls` slot.
+  /// an unanswered call fails with DEADLINE_EXCEEDED. At the deadline or when the caller drops
+  /// the future, the server sends CANCEL for an open call (§8.6). The call counts toward both
+  /// limits until the client sends RESULT or ERROR or the session ends.
   ///
   /// # Errors
   ///
@@ -289,7 +290,7 @@ impl Handle {
   /// UNIMPLEMENTED for a method the session's method registry does not declare as a client
   /// method or declares with a streaming shape (the server only sends unary calls),
   /// FAILED_PRECONDITION without
-  /// `server-calls`, RESOURCE_EXHAUSTED at the client's `max_calls` or for a CALL above its
+  /// `server-calls`, RESOURCE_EXHAUSTED at either call limit or for a CALL above the client's
   /// `max_frame`, and INVALID_ARGUMENT for a method declared as a notification (§8.2 check 3), for
   /// another number of arguments than the method's declared params, for arguments the session codec
   /// cannot encode or that nest deeper than the client decodes (§12.3), or for a deadline too far
