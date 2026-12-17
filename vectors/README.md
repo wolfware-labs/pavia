@@ -151,6 +151,8 @@ Frames in scripts use the same fields as frame vectors, with `stream` always pre
 
 **Heartbeats.** The runner answers every PING from the peer with PONG on its own ([spec 7.4](../spec/pavia-protocol.md#74-heartbeat-ping-0x04-and-pong-0x05)) and does not pass PING or PONG frames to `expect`, unless the step expects that frame type.
 
+A WebSocket write stall ([spec 4.3](../spec/pavia-protocol.md#43-websocket-binding), [13.5](../spec/pavia-protocol.md#135-backpressure-and-slow-consumers)) has no script because it needs a peer that stops reading, so the server tests it with a paused clock in [session/tests.rs](../crates/pavia-server/src/session/tests.rs) and [sessions/tests.rs](../crates/pavia-server/src/sessions/tests.rs) (even during `wait`, the runner reads its transport and answers every PING).
+
 **Client scripts.** A file with `"runner": "client"` at the top level (`scripts/client.json`) is for the client conformance runner only; the server runner skips it, except the cases a Rust test plays by name (below). A file without `runner` is for the server runner. The steps keep the client's point of view and the same verbs, with the roles of the patterns swapped:
 
 - `send` is a frame the client under test MUST send. Its header and data may use `*` and `...`; the runner checks the frame it receives against them.
