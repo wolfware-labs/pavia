@@ -290,3 +290,46 @@ async fn answers_back_to_back_messages_without_waiting_for_an_ack() {
     "{slow} of {ROUND_TRIPS} round trips took {SLOW_ROUND_TRIP:?} or more"
   );
 }
+
+#[test]
+fn plays_the_abuse_and_handshake_scripts_through_the_mount() {
+  use pavia_proto::stream::Shape;
+  use runner::{Mode, Script, Verdict};
+
+  let endpoint = || {
+    let mut methods = MethodRegistry::new();
+    let hold = Handler::server_stream(0, |_, _, _| std::future::pending());
+    methods
+      .register_server_method("abuse/hold", MethodEntry::call(hold).with_shape(Shape::ServerStream))
+      .unwrap();
+    serving(Config::new(CHAT, &ValidConfig::default()), methods)
+  };
+  let runtime = tokio::runtime::Builder::new_multi_thread()
+    .worker_threads(2)
+    .enable_all()
+    .build()
+    .unwrap();
+  let address = runtime.block_on(listen(router(endpoint())));
+  let granted = ["calls", "streams"];
+  let mut passed = Vec::new();
+  for file in ["abuse.json", "handshake.json"] {
+    let doc = pavia_vectors::load(&pavia_vectors::vectors_dir().join("scripts").join(file));
+    for case in doc["cases"].as_array().unwrap() {
+      let script = Script::parse(case).unwrap();
+      let mounted = runner::run_at(&script, address, CHAT, &granted);
+      let direct = runner::run(&script, Mode::Socket, endpoint(), &granted);
+      match (&mounted, &direct) {
+        (Ok(Verdict::Passed), Ok(Verdict::Passed)) => passed.push(script.id.clone()),
+        (Ok(Verdict::Skipped(a)), Ok(Verdict::Skipped(b))) if a.as_str() == b.as_str() => {}
+        (Err(a), Err(b)) if (a.step, a.verb) == (b.step, b.verb) => {}
+        _ => panic!("{} mounted {mounted:?}, standalone {direct:?}", script.id),
+      }
+      if matches!(script.id.as_str(), "credit-overflow" | "hello-welcome-ping") {
+        assert_eq!(direct, Ok(Verdict::Passed), "{}", script.id);
+      }
+    }
+  }
+  for id in ["credit-overflow", "hello-welcome-ping"] {
+    assert!(passed.iter().any(|case| case == id), "missing {id}");
+  }
+}
