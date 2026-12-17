@@ -6,8 +6,8 @@
 //! authenticator (§7.5), WELCOME, the capability gate on every later frame, the heartbeat
 //! (§7.4), and every way a session ends (§7.3, §7.7, §13.4). Time is an input: the session is
 //! built with the accept time, every [`Session::handle_input`] call takes `now`, and
-//! [`Session::poll_timeout`] gives the handshake deadline, then the earlier of the next heartbeat
-//! PING and the idle deadline.
+//! [`Session::poll_timeout`] gives the handshake deadline, then the earliest of the next heartbeat
+//! PING, the idle deadline and the deadlines of unary calls from the client.
 //!
 //! ```text
 //!  AwaitHello ──HELLO──▶ Handshaking ──Authenticated: WELCOME──▶ Established
@@ -68,7 +68,9 @@
 //! A CALL beyond `max_calls` open calls is answered RESOURCE_EXHAUSTED with `nx` before its header
 //! is read, the first of the callee checks of §8.2; the driver makes the rest. CANCEL on a call
 //! still waiting for its answer yields [`Output::Cancelled`]; the driver answers ERROR CANCELLED
-//! once the handler has stopped, and that answer frees the call's slot (§8.5). A NOTIFY on the
+//! once the handler has stopped, and that answer frees the call's slot (§8.5). A unary call from
+//! the client runs from receipt until its deadline (§8.6). After applying each input, the session
+//! reports due calls through [`Output::DeadlineExceeded`]. A NOTIFY on the
 //! control stream becomes [`Output::Notify`], in arrival order, and is never answered (§9.1); the
 //! driver's [`Command::Notify`] sends one to the client the same way. With `server-calls` granted,
 //! [`Session::call`] opens a unary call to a client method on the next odd stream, bounded by the
@@ -81,7 +83,7 @@
 //! drops every frame still queued for transmission, including PING and PONG (§4.1).
 //! Only the WebSocket binding exists so far: one [`Output::Transmit`] is one binary message.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use bytes::{Bytes, BytesMut};
@@ -243,7 +245,9 @@ pub enum Output {
   /// is tracked as a client stream, so ITEMs and END the client sent behind it are taken as
   /// frames of that call, until the driver refuses it at step 3, which frees what it queued. A
   /// call the client streams on gets its items through [`Session::take_item`] once
-  /// [`Output::Readable`] says there is one (§8.3).
+  /// [`Output::Readable`] says there is one (§8.3). For a unary call, the session applies
+  /// [`Config::default_deadline`] and [`Config::max_deadline`] from receipt and leaves
+  /// the client's original deadline in `call`.
   Call {
     /// The call stream.
     stream: u64,
@@ -255,6 +259,13 @@ pub enum Output {
   /// [`StatusCode::Cancelled`] in place of whatever the handler returned. The call keeps its
   /// `max_calls` slot until that answer, so a handler still stopping is counted.
   Cancelled {
+    /// The call stream, from [`Output::Call`].
+    stream: u64,
+  },
+  /// A unary client call reached its deadline (§8.6). Stop its handler and answer
+  /// [`Command::Error`] with [`StatusCode::DeadlineExceeded`] once it has stopped, unless
+  /// [`Output::Cancelled`] requires CANCELLED instead. The call holds its slot until the answer.
+  DeadlineExceeded {
     /// The call stream, from [`Output::Call`].
     stream: u64,
   },
@@ -395,6 +406,7 @@ enum State {
 struct Calls {
   ids: StreamIds,
   open: HashMap<u64, OpenCall>,
+  deadlines: BTreeSet<(Instant, u64)>,
   /// The streams whose queue's cut dropped an ITEM of the message being received, each once, in
   /// the order they first did, so their credit is granted once per message
   /// (`grant_dropped_of_message`). [`OpenCall::recorded`] says which calls are in it.
@@ -406,6 +418,7 @@ struct Calls {
 struct OpenCall {
   /// The call state machine.
   call: CallState,
+  deadline: Option<Instant>,
   /// The credit this side has for the ITEMs it sends.
   send: SendWindow,
   /// The credit this side gave for the ITEMs it receives.
@@ -422,6 +435,7 @@ impl Calls {
     Self {
       ids: StreamIds::new(local),
       open: HashMap::new(),
+      deadlines: BTreeSet::new(),
       dropped: Vec::new(),
     }
   }
@@ -443,7 +457,9 @@ impl Calls {
 
   fn settle(&mut self, stream: u64) {
     if self.open.get(&stream).is_some_and(|open| open.call.is_complete()) {
-      self.open.remove(&stream);
+      if let Some(at) = self.open.remove(&stream).and_then(|open| open.deadline) {
+        self.deadlines.remove(&(at, stream));
+      }
       self.ids.close(stream);
     }
   }
@@ -615,7 +631,7 @@ impl Session {
       return Err(CallRefused::TooLarge);
     }
     let stream = self.calls.ids.open_next().ok_or(CallRefused::TooManyCalls)?;
-    self.track(stream, CallState::new(Shape::Unary, Role::Caller));
+    self.track(stream, CallState::new(Shape::Unary, Role::Caller), None);
     self.transmit_on(stream, &call);
     Ok(stream)
   }
@@ -749,7 +765,10 @@ impl Session {
   pub fn poll_timeout(&self) -> Option<Instant> {
     match self.state {
       State::AwaitHello { deadline } | State::Handshaking { deadline, .. } => Some(deadline),
-      State::Established { ping_at, idle_at, .. } => Some(ping_at.min(idle_at)),
+      State::Established { ping_at, idle_at, .. } => {
+        let next = ping_at.min(idle_at);
+        Some(self.calls.deadlines.first().map_or(next, |&(at, _)| next.min(at)))
+      }
       State::Ended => None,
     }
   }
@@ -805,6 +824,18 @@ impl Session {
         }
       }
       Input::Timeout => self.send_due_ping(),
+    }
+    if matches!(self.state, State::Established { .. }) {
+      self.expire_calls();
+    }
+  }
+
+  fn expire_calls(&mut self) {
+    while let Some(&(at, stream)) = self.calls.deadlines.first()
+      && at <= self.now
+    {
+      self.calls.deadlines.pop_first();
+      self.outputs.push_back(Output::DeadlineExceeded { stream });
     }
   }
 
@@ -1075,16 +1106,25 @@ impl Session {
 
   fn open_call(&mut self, stream: u64, call: Call) {
     let shape = Shape::try_from(call.shape).unwrap_or(Shape::ClientStream);
-    self.track(stream, CallState::new(shape, Role::Callee));
+    let mut deadline = None;
+    if shape == Shape::Unary
+      && let Some(duration) = self.config.call_deadline(call.deadline)
+      && let Some(at) = self.now.checked_add(duration)
+    {
+      deadline = Some(at);
+      self.calls.deadlines.insert((at, stream));
+    }
+    self.track(stream, CallState::new(shape, Role::Callee), deadline);
     self.outputs.push_back(Output::Call { stream, call });
   }
 
   /// Opens `call` on `stream` with the starting credit of each direction: toward the client from
   /// its HELLO `window` and `max_frame`, toward this server from its own (§6.4).
-  fn track(&mut self, stream: u64, call: CallState) {
+  fn track(&mut self, stream: u64, call: CallState, deadline: Option<Instant>) {
     let credit = initial_credit(self.config.0.window, self.config.0.max_frame);
     let open = OpenCall {
       call,
+      deadline,
       send: SendWindow::new(initial_credit(self.peer_window(), self.peer_max_frame())),
       receive: ReceiveWindow::new(credit),
       queue: ItemQueue::new(credit),
@@ -1196,7 +1236,7 @@ impl Session {
     match self.calls.ids.receive(stream, FrameType::Call) {
       Err(error) => self.fail(&error),
       Ok(_) => {
-        self.track(stream, CallState::new(Shape::ClientStream, Role::Callee));
+        self.track(stream, CallState::new(Shape::ClientStream, Role::Callee), None);
         let refusal = call_error(StatusCode::ResourceExhausted, "too many open calls".to_owned(), true);
         self.answer(stream, &Frame::Error(refusal));
       }
