@@ -2,7 +2,7 @@
 //! `pavia.1` subprotocol, then one task per transport that moves whole binary messages.
 //!
 //! The driver never looks inside a message. The session applies the `WsFrame` envelope (§5.4) to
-//! what [`Transport::recv`] returns and hands [`Transport::send`] messages it already built.
+//! incoming binary messages and hands [`Transport::send`] messages it already built.
 //!
 //! ```text
 //!  {path}/.well-known/pavia/contract, publication disabled          ──▶ 404
@@ -423,6 +423,11 @@ impl Transport {
   /// case, so the idle timer keeps running. Only backpressure from unprocessed input pauses
   /// that timer (§4.3). WebSocket PING and PONG are separate from Pavia's heartbeat (§7.4).
   ///
+  /// This call sets no deadline, even when it flushes a PONG. After WELCOME,
+  /// [`session::run`](crate::session::run) limits each live write to one slow-consumer grace
+  /// period (§13.5). A handler driving the transport directly must bound this call itself,
+  /// for example with [`tokio::time::timeout`] and the configured grace period.
+  ///
   /// # Cancel safety
   ///
   /// Dropping this future loses no data message or close. A pending PONG stays with the
@@ -485,6 +490,11 @@ impl Transport {
   }
 
   /// Sends one binary message, built by the session with the `WsFrame` envelope applied.
+  ///
+  /// This call sets no deadline. [`session::run`](crate::session::run) uses the handshake
+  /// deadline through WELCOME and limits each subsequent live write to one slow-consumer
+  /// grace period (§13.5). A handler driving the transport directly must bound this call
+  /// itself, for example with [`tokio::time::timeout`] and the configured grace period.
   ///
   /// # Cancel safety
   ///
