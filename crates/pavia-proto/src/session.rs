@@ -176,6 +176,22 @@ pub enum Command {
   /// gone. ERROR never carries OK, so [`StatusCode::Ok`] is sent as INTERNAL.
   /// This command cannot set `nx`. To refuse a call before dispatch, use [`Session::refuse`].
   ///
+  /// ```
+  /// use bytes::Bytes;
+  /// use pavia_proto::registry::StatusCode;
+  /// use pavia_proto::session::Command;
+  ///
+  /// let error = Command::Error {
+  ///   stream: 2,
+  ///   code: StatusCode::InvalidArgument,
+  ///   msg: "bad input".into(),
+  ///   meta: None,
+  ///   detail: Bytes::new(),
+  /// };
+  /// ```
+  ///
+  /// Setting `nx` on the same command fails to compile.
+  ///
   /// ```compile_fail,E0559
   /// use bytes::Bytes;
   /// use pavia_proto::registry::StatusCode;
