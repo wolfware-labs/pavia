@@ -91,6 +91,17 @@ fn frames(message: &Bytes) -> Vec<(u64, Frame)> {
 }
 
 #[test]
+fn validated_codecs_preserve_preference_order() {
+  let config = Config {
+    codecs: vec![Codec::Json, Codec::Cbor],
+    ..Config::default()
+  }
+  .validate()
+  .unwrap();
+  assert_eq!(config.codecs(), &[Codec::Json, Codec::Cbor]);
+}
+
+#[test]
 fn closes_with_every_code() {
   for code in CloseCode::ALL {
     let mut session = server();

@@ -7,6 +7,7 @@ use pavia_proto::data::{Codec, DataLimits, DecodeError, EncodeError, Value};
 use pavia_proto::error::ErrorStatus;
 use pavia_proto::registry::StatusCode;
 use pavia_proto::session::ItemRefused;
+use pavia_proto::session_id::SessionId;
 use pavia_proto::stream::Shape;
 use tokio::sync::mpsc;
 
@@ -14,7 +15,8 @@ use super::{
   AcceptError, Accepts, Delivered, Finished, Handler, HandlerContext, HandlerError, InvalidMethodName, ItemError, Kind,
   MethodEntry, MethodName, MethodRegistry, Pull, RegisterError, StatusError, Undeclared, Yielded, Yields,
 };
-use crate::sessions::{GroupName, Handle, Queued};
+use crate::sessions::{GroupName, Handle, Queued, Registry, Welcomed};
+use crate::test_support::{EXPECT_WITHIN, nested};
 
 #[test]
 fn accepts_names_that_follow_the_rule() {
@@ -225,7 +227,41 @@ fn group_changes_without_a_registered_session_are_no_ops() {
   assert!(!context.leave_group(name.as_str()));
 }
 
+#[test]
+fn handler_context_debug_shows_only_the_calling_session() {
+  let registry = Registry::new();
+  let codec = Codec::Cbor;
+  let caller = SessionId::parse("s_a").unwrap();
+  let other = SessionId::parse("s_b").unwrap();
+  let _first = registry.register(
+    Welcomed {
+      id: caller.clone(),
+      user: None,
+      codec,
+    },
+    Handle::channel().0,
+  );
+  let _second = registry.register(
+    Welcomed {
+      id: other.clone(),
+      user: None,
+      codec,
+    },
+    Handle::channel().0,
+  );
+  assert!(registry.add_to_group(&other, &GroupName::parse("secret").unwrap()).unwrap());
+  let (context, _) = context_in(codec, registry, Some(caller));
+  let text = format!("{context:?}");
+  assert!(text.contains("s_a"), "{text}");
+  assert!(!text.contains("s_b"), "{text}");
+  assert!(!text.contains("secret"), "{text}");
+}
+
 fn context(codec: Codec) -> (HandlerContext, mpsc::Receiver<Queued>) {
+  context_in(codec, Registry::new(), None)
+}
+
+fn context_in(codec: Codec, registry: Registry, id: Option<SessionId>) -> (HandlerContext, mpsc::Receiver<Queued>) {
   let mut methods = MethodRegistry::<()>::new();
   methods
     .register_client_method("ui/progress", MethodEntry::notify(()).param::<u64>("percent"))
@@ -235,7 +271,12 @@ fn context(codec: Codec) -> (HandlerContext, mpsc::Receiver<Queued>) {
     .unwrap();
   let (handle, inbox) = Handle::channel();
   let client = Arc::clone(methods.client_declarations());
-  (HandlerContext::new(handle, codec, client, None), inbox.commands)
+  let delivery = Arc::new(crate::delivery::Delivery {
+    registry,
+    client,
+    codecs: vec![codec],
+  });
+  (HandlerContext::new(handle, codec, delivery, id.map(Arc::new)), inbox.commands)
 }
 
 fn progress() -> MethodName {
@@ -408,10 +449,6 @@ fn says_whether_a_method_declares_an_error_type() {
   assert!(MethodEntry::notify(1).error::<String>().declares_error());
 }
 
-fn nested(depth: usize) -> Value {
-  (0..depth).fold(Value::Null, |item, _| Value::Array(vec![item]))
-}
-
 fn yields(codec: Codec) -> (Yields, mpsc::Receiver<Yielded>) {
   let (sender, receiver) = mpsc::channel(1);
   (Yields::new(2, codec, sender), receiver)
@@ -472,15 +509,27 @@ async fn runs_a_bidi_body_with_its_sink_and_its_source() {
   } = source();
   let (context, _) = context(Codec::Cbor);
   let running = tokio::spawn(bidiing().run(context, yields, accepts, Vec::new()));
-  let first = session.recv().await.unwrap();
+  let first = tokio::time::timeout(EXPECT_WITHIN, session.recv())
+    .await
+    .expect("the first item from the bidi body")
+    .unwrap();
   assert_eq!((first.stream, first.data.as_ref()), (2, &[0x05][..]));
   first.reply.send(Ok(())).unwrap();
-  assert_eq!(pulls.recv().await, Some(Pull::Next(2)));
+  let pull = tokio::time::timeout(EXPECT_WITHIN, pulls.recv())
+    .await
+    .expect("a request for the next item");
+  assert_eq!(pull, Some(Pull::Next(2)));
   delivery.send(item(1)).await.unwrap();
-  let second = session.recv().await.unwrap();
+  let second = tokio::time::timeout(EXPECT_WITHIN, session.recv())
+    .await
+    .expect("the second item from the bidi body")
+    .unwrap();
   assert_eq!(second.data.as_ref(), &[0x01][..]);
   second.reply.send(Ok(())).unwrap();
-  assert!(matches!(running.await.unwrap(), Ok(Finished::End)));
+  let finished = tokio::time::timeout(EXPECT_WITHIN, running)
+    .await
+    .expect("the bidi body to finish");
+  assert!(matches!(finished.unwrap(), Ok(Finished::End)));
 }
 
 #[tokio::test]
@@ -691,12 +740,15 @@ async fn hands_each_item_to_the_session_encoded_and_returns_its_answer() {
 async fn refuses_an_item_that_does_not_encode_and_hands_nothing_to_the_session() {
   let (mut yields, mut session) = yields(Codec::Cbor);
   let too_deep = nested(17);
-  assert!(matches!(
-    yields.send(too_deep).await,
-    Err(ItemError::Encode(EncodeError::TooDeep))
-  ));
+  let sent = tokio::time::timeout(EXPECT_WITHIN, yields.send(too_deep))
+    .await
+    .expect("a depth error for the nested item");
+  assert!(matches!(sent, Err(ItemError::Encode(EncodeError::TooDeep))));
   let (mut yields, mut json_session) = self::yields(Codec::Json);
-  assert!(matches!(yields.send(Value::Float(f64::NAN)).await, Err(ItemError::Encode(_))));
+  let sent = tokio::time::timeout(EXPECT_WITHIN, yields.send(Value::Float(f64::NAN)))
+    .await
+    .expect("a JSON encoding error for NaN");
+  assert!(matches!(sent, Err(ItemError::Encode(_))));
   assert!(session.try_recv().is_err());
   assert!(json_session.try_recv().is_err());
 }
@@ -778,7 +830,10 @@ async fn keeps_an_answer_the_session_gave_before_it_ended() {
   for _ in 0..32 {
     let (mut yields, mut session) = yields(Codec::Cbor);
     let answering = tokio::spawn(async move {
-      let yielded = session.recv().await.unwrap();
+      let yielded = tokio::time::timeout(EXPECT_WITHIN, session.recv())
+        .await
+        .expect("an item for the session to answer")
+        .unwrap();
       yielded.reply.send(Ok(())).unwrap();
     });
     let sending = yields.send(Value::Null);
@@ -816,4 +871,35 @@ async fn refuses_an_item_that_does_not_encode_once_the_session_is_gone() {
     yields.send(nested(17)).await,
     Err(ItemError::Refused(ItemRefused::Closed))
   ));
+}
+
+#[test]
+fn notify_declared_logs_each_refusal_and_accepts_a_matching_notification() {
+  let mut methods = MethodRegistry::<()>::new();
+  methods.register_client_method("ui/ask", MethodEntry::call(())).unwrap();
+  methods
+    .register_client_method("ui/show", MethodEntry::notify(()).param::<String>("text"))
+    .unwrap();
+  for (name, count, accepted) in [
+    ("ui/missing", 0, false),
+    ("ui/ask", 0, false),
+    ("ui/show", 0, false),
+    ("ui/show", 1, true),
+  ] {
+    let (log, _guard) = crate::test_support::capture_log();
+    let method = MethodName::parse(name).unwrap();
+    assert_eq!(
+      super::notify_declared(methods.client_declarations(), &method, count, None),
+      accepted
+    );
+    let text = log.text();
+    assert_eq!(
+      text
+        .lines()
+        .filter(|line| line.contains("notification to the client refused") && line.contains(name))
+        .count(),
+      usize::from(!accepted),
+      "{text}"
+    );
+  }
 }

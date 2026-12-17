@@ -28,17 +28,16 @@ use std::future::Future;
 use std::future::poll_fn;
 use std::hint::black_box;
 use std::pin::{Pin, pin};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::task::Poll;
 
-#[path = "../tests/support/fixed_user.rs"]
-mod fixed_user;
+#[path = "../tests/support/test_user.rs"]
+mod test_user;
 
 use bytes::Bytes;
 use criterion::{Criterion, criterion_group, criterion_main};
-use fixed_user::FixedUser;
 use futures_util::{SinkExt, StreamExt};
-use pavia_proto::data::Value;
+use pavia_proto::data::{Codec, EncodeError, Value};
 use pavia_proto::error::ErrorStatus;
 use pavia_proto::registry::{CloseCode, StatusCode};
 use pavia_proto::session::{Command, Config as SessionConfig};
@@ -50,8 +49,9 @@ use pavia_server::methods::{
   Accepts, Handler, HandlerContext, HandlerError, MethodEntry, MethodName, MethodRegistry, StatusError, Yields,
 };
 use pavia_server::session;
-use pavia_server::sessions::{CallOptions, GroupName, Handle, MAX_USER_ID_BYTES, Registry};
+use pavia_server::sessions::{CallOptions, GroupName, Handle, MAX_USER_ID_BYTES, Registry, Target, UserId};
 use pavia_server::websocket::{Config, Endpoint, SUBPROTOCOL, Transport};
+use test_user::TestUser;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, DuplexStream};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::{Builder, Runtime};
@@ -198,11 +198,23 @@ fn welcome_session(message: &[u8]) -> SessionId {
 
 /// HELLO for CBOR, version 1, granting `server-calls` with `max_calls` 16 (§7.1, §6.5).
 fn hello() -> Vec<u8> {
-  let mut header = vec![0xa4, 0x0e, 0x81, 0x01, 0x10, 0x81, 0x64];
+  hello_as(None)
+}
+
+/// A HELLO carrying the named test account as its bearer token, or an anonymous HELLO.
+fn hello_as(user: Option<&str>) -> Vec<u8> {
+  let entries = 4 + u8::from(user.is_some());
+  let mut header = vec![0xa0 | entries, 0x0e, 0x81, 0x01, 0x10, 0x81, 0x64];
   header.extend(b"cbor");
   header.extend([0x12, 0x81, 0x6c]);
   header.extend(b"server-calls");
   header.extend([0x15, 0xa1, 0x18, 0x30, 0x10]);
+  if let Some(user) = user {
+    header.extend([0x18, 0x21, 0xa2, 0x0d]);
+    ciborium::ser::into_writer(user, &mut header).expect("a text token");
+    header.extend([0x18, 0x23, 0x66]);
+    header.extend(b"bearer");
+  }
   frame(0, 0x01, &header, &[])
 }
 
@@ -421,7 +433,18 @@ fn endpoint<A: Authenticator + Clone + 'static>(
   registry: Registry,
   authenticator: A,
 ) -> Endpoint<impl Fn(Transport) -> Serving + Clone + Send + Sync + 'static> {
-  let config = SessionConfig::default().validate().expect("the default config is valid");
+  endpoint_with(path, methods, registry, authenticator, SessionConfig::default())
+}
+
+/// An endpoint with the supplied session configuration.
+fn endpoint_with<A: Authenticator + Clone + 'static>(
+  path: &str,
+  methods: Arc<MethodRegistry<Handler>>,
+  registry: Registry,
+  authenticator: A,
+  config: SessionConfig,
+) -> Endpoint<impl Fn(Transport) -> Serving + Clone + Send + Sync + 'static> {
+  let config = config.validate().expect("the benchmark config is valid");
   Endpoint::new(Config::new(path, &config), move |transport: Transport| -> Serving {
     let (methods, registry) = (Arc::clone(&methods), registry.clone());
     let authenticator = authenticator.clone();
@@ -1171,7 +1194,7 @@ fn session_loopback_user(c: &mut Criterion) {
     "/rt",
     Arc::new(MethodRegistry::new()),
     registry.clone(),
-    FixedUser(Principal::for_user(user)),
+    TestUser::Fixed(Principal::for_user(user)),
   );
   let client = runtime.block_on(connect(&endpoint, &registry));
   assert_eq!(registry.user_sessions(user), std::slice::from_ref(&client.id));
@@ -1199,7 +1222,7 @@ fn session_loopback_user(c: &mut Criterion) {
 fn session_loopback_user_refused(c: &mut Criterion) {
   let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
   let registry = Registry::new();
-  let auth = FixedUser(Principal::for_user("x".repeat(MAX_USER_ID_BYTES + 1)));
+  let auth = TestUser::Fixed(Principal::for_user("x".repeat(MAX_USER_ID_BYTES + 1)));
   let endpoint = endpoint("/rt", Arc::new(MethodRegistry::new()), registry.clone(), auth);
   let close = frame(0, 0x07, &[0xa1, 0x06, 0x08], &[]);
   c.bench_function("session/loopback/connect_user_refused", |b| {
@@ -1225,7 +1248,7 @@ fn registry_users(c: &mut Criterion) {
     "/rt",
     Arc::new(MethodRegistry::new()),
     registry.clone(),
-    FixedUser(Principal::for_user(user)),
+    TestUser::Fixed(Principal::for_user(user)),
   );
   let clients: Vec<_> = (0..64).map(|_| runtime.block_on(connect(&endpoint, &registry))).collect();
   assert_eq!(registry.user_sessions(user).len(), clients.len());
@@ -1325,6 +1348,120 @@ fn session_loopback_end_open_calls(c: &mut Criterion) {
   });
 }
 
+/// Runs the requested target send and drains every expected NOTIFY before the next sample.
+async fn target_round(clients: &mut [Client], expected: &[usize], refused: bool) {
+  let mut frames = clients[0].call("bench/broadcast", black_box(&[0x80]), None).await;
+  let result = frames.pop().expect("the caller's final frame");
+  assert_eq!(
+    (result.1, result.2.as_slice()),
+    (RESULT, if refused { &[0xf4][..] } else { &[0xf5][..] })
+  );
+  for &index in expected {
+    let frame = if index == 0 && !frames.is_empty() {
+      frames.pop().expect("the caller's earlier NOTIFY")
+    } else {
+      clients[index].next().await
+    };
+    assert_eq!((frame.0, frame.1, frame.2.as_slice()), (0, NOTIFY, PROGRESS));
+  }
+  assert!(frames.is_empty());
+}
+
+/// Exercises target resolution, admission and enqueue through the public handler API.
+fn targets_loopback(c: &mut Criterion) {
+  for (name, count, expected) in [
+    ("all", 16, (0..16).collect::<Vec<_>>()),
+    ("group", 32, (0..16).collect()),
+    ("sessions", 16, (1..9).collect()),
+    ("session", 2, vec![1]),
+    ("except", 16, (1..16).collect()),
+    ("refused", 16, vec![]),
+    ("users", 4, vec![0, 1]),
+  ] {
+    let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
+    let registry = Registry::new();
+    let (mut methods, _ticks) = declared_methods();
+    let selected = Arc::new(OnceLock::<Target>::new());
+    let refused = name == "refused";
+    let target = Arc::clone(&selected);
+    let method = MethodName::parse("ui/progress").expect("a method name");
+    let handler = Handler::with_context(0, move |context: HandlerContext, _| {
+      let target = Arc::clone(&target);
+      let method = method.clone();
+      async move {
+        let base = target.get().expect("benchmark clients have connected");
+        let except;
+        let route = if name == "except" {
+          except = base
+            .clone()
+            .except([context.session_id().expect("established caller").clone()]);
+          &except
+        } else {
+          base
+        };
+        let arg = if refused {
+          Value::Bytes(vec![70])
+        } else {
+          Value::Unsigned(70)
+        };
+        let result = context.notify_target(route, &method, vec![arg]).await;
+        assert_eq!(result, if refused { Err(EncodeError::NotJson) } else { Ok(()) });
+        Ok(Value::Bool(result.is_ok()))
+      }
+    });
+    Arc::get_mut(&mut methods)
+      .expect("unshared during setup")
+      .register_server_method("bench/broadcast", MethodEntry::call(handler).returns::<bool>())
+      .expect("a new name");
+    let mut config = SessionConfig::default();
+    if refused {
+      config.codecs = vec![Codec::Cbor, Codec::Json];
+    }
+    let endpoint = endpoint_with("/rt", methods, registry.clone(), TestUser::Bearer, config);
+    let mut clients = runtime.block_on(async {
+      let mut clients = Vec::new();
+      for index in 0..count {
+        let client = if name == "users" {
+          let user = [Some("ana"), Some("ana"), Some("bo"), None][index];
+          connect_with(&endpoint, &registry, hello_as(user)).await
+        } else {
+          connect(&endpoint, &registry).await
+        };
+        clients.push(client);
+      }
+      clients
+    });
+    let target = match name {
+      "group" => {
+        let group = GroupName::parse("g").expect("a group name");
+        for &index in &expected {
+          assert_eq!(registry.add_to_group(&clients[index].id, &group), Ok(true));
+        }
+        Target::group(group)
+      }
+      "sessions" => {
+        let ids = expected.iter().map(|&index| clients[index].id.clone());
+        Target::sessions(ids.chain([SessionId::parse("s_missing").expect("a session ID")]))
+      }
+      "session" => Target::session(clients[1].id.clone()),
+      "users" => {
+        assert_eq!(
+          registry.user_sessions("ana").len(),
+          2,
+          "both benchmark sessions registered as ana"
+        );
+        Target::user(UserId::parse("ana").expect("a user ID"))
+      }
+      _ => Target::all(),
+    };
+    selected.set(target).expect("set once after WELCOME");
+    runtime.block_on(target_round(&mut clients, &expected, refused));
+    c.bench_function(&format!("targets/loopback/{name}"), |b| {
+      b.iter(|| runtime.block_on(target_round(&mut clients, &expected, refused)));
+    });
+  }
+}
+
 criterion_group!(
   benches,
   methods_register,
@@ -1352,6 +1489,7 @@ criterion_group!(
   registry_users,
   session_loopback_end_open_calls,
   registry_groups,
-  session_loopback_end_with_groups
+  session_loopback_end_with_groups,
+  targets_loopback
 );
 criterion_main!(benches);

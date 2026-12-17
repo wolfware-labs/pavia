@@ -3,6 +3,8 @@
 //! The test replaces the global allocator with a counting one, so it runs as a test binary of its
 //! own.
 
+#[allow(dead_code, reason = "shared peer helpers use only the script runner's wire codec")]
+mod runner;
 mod support;
 
 use std::net::SocketAddr;

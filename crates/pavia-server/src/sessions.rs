@@ -1,4 +1,4 @@
-//! The session registry (§13.2, §13.3, §13.4): every established session on this server, by session ID.
+//! The session registry (§13.2, §13.3, §13.4): every established session of one endpoint, by session ID.
 //!
 //! [`session::run`](crate::session::run) registers a session once the WELCOME that establishes
 //! it is written, and the session leaves the registry when `run` returns, whatever ended it.
@@ -10,6 +10,12 @@
 //!  HELLO ─▶ authenticator ─▶ WELCOME written: register ─▶ … ─▶ run returns: removed
 //!                          ╰─▶ REJECT or close: never registered
 //! ```
+//!
+//! Use one [`Registry`] per endpoint so each target uses the same client declarations and offered
+//! codecs as its sender. A [`Target`] selects all sessions, one session, a set of sessions, or the
+//! union of group memberships, or the sessions of one or more authenticated users. [`Target::except`]
+//! removes sessions after that union. Resolution skips unknown names and ended sessions. A handler sends through
+//! [`HandlerContext::notify_target`](crate::methods::HandlerContext::notify_target).
 //!
 //! The registry indexes group memberships under the same lock as registrations (§13.2).
 //! [`GroupName`] accepts 1 to 255 bytes from the channel name character set (§10.1).
@@ -30,12 +36,11 @@
 
 use std::collections::hash_map::Entry as MapEntry;
 use std::collections::{HashMap, HashSet};
-use std::fmt;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use bytes::Bytes;
-use pavia_proto::data::Value;
+use pavia_proto::data::{Codec, Value};
 use pavia_proto::session::Command;
 use pavia_proto::session_id::SessionId;
 use tokio::sync::mpsc::error::SendError;
@@ -47,11 +52,13 @@ use crate::methods::MethodName;
 mod call;
 mod groups;
 mod members;
+mod target;
 
 pub use call::{CallError, CallOptions};
 pub use groups::{GroupName, InvalidGroupName, TooManyGroups};
 use members::Members;
 pub use pavia_proto::user_id::{InvalidUserId, MAX_USER_ID_BYTES, UserId};
+pub use target::Target;
 
 /// The default number of distinct groups a session may join (§16).
 pub const DEFAULT_MAX_GROUPS: usize = 256;
@@ -309,7 +316,7 @@ impl Drop for Pending<'_> {
   }
 }
 
-/// Every established session on this server. Cloning it gives another view of the same sessions.
+/// Every established session of one endpoint. Cloning it gives another view of the same sessions.
 #[derive(Debug, Clone, Default)]
 pub struct Registry {
   inner: Arc<Mutex<Inner>>,
@@ -321,6 +328,8 @@ pub(crate) struct Welcomed {
   pub(crate) id: SessionId,
   /// The user named in WELCOME, if any.
   pub(crate) user: Option<UserId>,
+  /// The negotiated data-section codec.
+  pub(crate) codec: Codec,
 }
 
 /// Both directions of each membership index change under the registry lock. Each group's nonempty
@@ -357,6 +366,26 @@ impl Default for Inner {
 }
 
 impl Inner {
+  /// Resolves live memberships, then applies exclusions and clones each remaining recipient.
+  fn resolve(&self, target: &Target) -> Vec<Recipient> {
+    let ids: HashSet<&SessionId> = match &target.selection {
+      target::Selection::All => self.sessions.keys().collect(),
+      target::Selection::Session(id) => HashSet::from([id]),
+      target::Selection::Sessions(ids) => ids.iter().collect(),
+      target::Selection::Groups(names) => names.iter().filter_map(|name| self.groups.get(name)).flatten().collect(),
+      target::Selection::Users(users) => users.iter().filter_map(|user| self.users.get(user)).flatten().collect(),
+    };
+    ids
+      .into_iter()
+      .filter(|id| !target.except.contains(*id))
+      .filter_map(|id| self.sessions.get(id))
+      .map(|entry| Recipient {
+        handle: entry.handle.clone(),
+        codec: entry.codec,
+      })
+      .collect()
+  }
+
   /// Removes the registration still current for this ID and all of its group and user memberships.
   fn remove(&mut self, id: &SessionId, registration: u64) {
     if let Some(entry) = self.sessions.get(id)
@@ -373,8 +402,19 @@ impl Inner {
   }
 }
 
+/// A live session selected for a notification.
+#[derive(Debug)]
+pub(crate) struct Recipient {
+  /// The session's command queue.
+  pub(crate) handle: Handle,
+  /// The codec for data sent through this handle.
+  pub(crate) codec: Codec,
+}
+
 #[derive(Debug)]
 struct Entry {
+  /// The codec negotiated by the original session.
+  codec: Codec,
   /// The handle for commands sent to this session.
   handle: Handle,
   /// The number that distinguishes this registration from an earlier one under the same ID.
@@ -495,6 +535,13 @@ impl Registry {
     self.lock().sessions.get(id).map(|entry| entry.handle.clone())
   }
 
+  /// Takes a snapshot of the live recipients under the registry lock (§13.1).
+  /// Detached sessions will use the replay buffer when resumption is implemented (#153).
+  #[must_use]
+  pub(crate) fn resolve(&self, target: &Target) -> Vec<Recipient> {
+    self.lock().resolve(target)
+  }
+
   /// Calls the client method `method` of the established session `id`, as
   /// [`Handle::call`] does.
   ///
@@ -516,9 +563,9 @@ impl Registry {
   /// Registers `welcomed.id` with `handle` until the returned guard drops. A session with a
   /// `welcomed.user` is also indexed under that user.
   ///
-  /// Registering an existing ID replaces its handle and keeps its user and groups. Resumption
+  /// Registering an existing ID replaces its handle and keeps its user, groups and negotiated codec. Resumption
   /// requires an equal principal (§7.5), which has the same user ID (§13.3).
-  pub(crate) fn register(&self, Welcomed { id, user }: Welcomed, handle: Handle) -> Registration {
+  pub(crate) fn register(&self, Welcomed { id, user, codec }: Welcomed, handle: Handle) -> Registration {
     let mut inner = self.lock();
     inner.registrations += 1;
     let registration = inner.registrations;
@@ -530,6 +577,7 @@ impl Registry {
       }
       MapEntry::Vacant(slot) => {
         slot.insert(Entry {
+          codec,
           handle,
           registration,
           groups: HashSet::new(),
@@ -549,23 +597,6 @@ impl Registry {
 
   fn lock(&self) -> MutexGuard<'_, Inner> {
     self.inner.lock().unwrap_or_else(PoisonError::into_inner)
-  }
-}
-
-/// The registry and ID that let a handler act on its own session.
-pub(crate) struct Registered {
-  /// The registry that owns the session.
-  pub(crate) registry: Registry,
-  /// The session that invoked the handler.
-  pub(crate) id: SessionId,
-}
-
-impl fmt::Debug for Registered {
-  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-    formatter
-      .debug_struct("Registered")
-      .field("id", &self.id)
-      .finish_non_exhaustive()
   }
 }
 

@@ -251,6 +251,12 @@ impl ValidConfig {
     self.0.disclose_internal_errors
   }
 
+  /// The data-section codecs this server offers, in its order of preference.
+  #[must_use]
+  pub fn codecs(&self) -> &[Codec] {
+    &self.0.codecs
+  }
+
   /// The limits this session decodes the client's data sections with: `max_depth`, and
   /// `max_decoded`, which is 8 × `max_frame` when the setting is unset.
   #[must_use]

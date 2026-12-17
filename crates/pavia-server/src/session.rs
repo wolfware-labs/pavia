@@ -30,13 +30,14 @@ use tokio::task::{self, AbortHandle, JoinError, JoinSet};
 use tokio::time::{Instant, sleep_until};
 
 use crate::auth::{AuthFailure, Authenticator, Authorizer, Principal};
+use crate::delivery::Delivery;
 use crate::manifest::manifest_shape;
 use crate::methods::{
   Accepts, ClientMethods, Delivered, Finished, Handler, HandlerContext, HandlerError, Kind, MethodEntry, MethodName,
   MethodRegistry, Pull, Undeclared, Yielded, Yields, encode,
 };
 use crate::session_id;
-use crate::sessions::{self, Handle, Inbox, Queued, Registered, Registration, Registry, Welcomed};
+use crate::sessions::{self, Handle, Inbox, Queued, Registration, Registry, Welcomed};
 use crate::websocket::{CLOSE_FLUSH, Received, Transport, TransportError};
 
 mod lane;
@@ -178,7 +179,12 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
     running: JoinSet::new(),
     streams: HashMap::new(),
     tasks: HashMap::new(),
-    registered: None,
+    delivery: Arc::new(Delivery {
+      registry: registry.clone(),
+      client: Arc::clone(methods.client_declarations()),
+      codecs: transport.session().codecs().to_vec(),
+    }),
+    id: None,
     lane: Lane::default(),
     outgoing: Outgoing::default(),
     handle,
@@ -232,7 +238,7 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
         Some(calls.answered(joined, &mut session))
       }
       Some(joined) = calls.lane.join() => {
-        calls.lane.finished(registered_id(calls.registered.as_deref()), joined);
+        calls.lane.finished(calls.id.as_deref().map(SessionId::as_str), joined);
         continue;
       }
     };
@@ -311,24 +317,45 @@ impl Membership<'_> {
 }
 
 struct Calls<'a, Z> {
+  /// The methods declared for this endpoint.
   methods: &'a MethodRegistry<Handler>,
+  /// The codec negotiated for this session.
   codec: Codec,
+  /// The policy that authorizes incoming method calls.
   authorizer: Arc<Z>,
+  /// The principal associated with the session.
   principal: Arc<Principal>,
+  /// The policy for disclosing unexpected handler errors.
   disclosure: Disclosure,
+  /// The limits for decoding data sections.
   limits: DataLimits,
+  /// The tasks running incoming calls.
   running: JoinSet<Result<Finished, Failed>>,
+  /// The call state for each running task.
   streams: HashMap<task::Id, RunningCall>,
+  /// The task to abort for each active stream.
   tasks: HashMap<u64, AbortHandle>,
-  registered: Option<Arc<Registered>>,
+  /// The endpoint's delivery state shared with every handler.
+  delivery: Arc<Delivery>,
+  /// The session identity shared with every handler context after establishment.
+  id: Option<Arc<SessionId>>,
+  /// The lane that runs incoming notification handlers in order.
   lane: Lane,
+  /// The pending server-initiated calls to the client.
   outgoing: Outgoing,
+  /// The handle through which handlers send commands to this session.
   handle: Handle,
+  /// The channel handlers use to yield outgoing stream items.
   items: mpsc::Sender<Yielded>,
+  /// The receiving end for yielded items.
   item_inbox: mpsc::Receiver<Yielded>,
+  /// The yielded item waiting for credit on each blocked stream.
   parked: HashMap<u64, Yielded>,
+  /// The channel handlers use to request incoming stream items.
   pulls: mpsc::Sender<Pull>,
+  /// The receiving end for item requests.
   pull_inbox: mpsc::Receiver<Pull>,
+  /// The delivery slot for each incoming item stream.
   slots: HashMap<u64, Slot>,
 }
 
@@ -494,13 +521,9 @@ fn refused_notification(client: &ClientMethods, method: &str, data: &[u8], codec
     .map(|undeclared| undeclared.to_string())
 }
 
-fn registered_id(registered: Option<&Registered>) -> Option<&str> {
-  registered.map(|registered| registered.id.as_str())
-}
-
 impl<Z> Calls<'_, Z> {
   fn session_id(&self) -> Option<&str> {
-    registered_id(self.registered.as_deref())
+    self.id.as_deref().map(SessionId::as_str)
   }
 }
 
@@ -517,7 +540,8 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
       running,
       streams,
       tasks,
-      registered: _,
+      delivery: _,
+      id: _,
       lane,
       outgoing,
       handle: _,
@@ -560,12 +584,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
   }
 
   fn context(&self) -> HandlerContext {
-    HandlerContext::new(
-      self.handle.clone(),
-      self.codec,
-      Arc::clone(self.methods.client_declarations()),
-      self.registered.clone(),
-    )
+    HandlerContext::new(self.handle.clone(), self.codec, Arc::clone(&self.delivery), self.id.clone())
   }
 
   /// The sink of the call on `stream` that `handler` serves: one that reaches the session for a
@@ -776,7 +795,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     }
     let command = match answer {
       Err(error) if error.is_cancelled() => cancelled_answer(stream),
-      Ok(Ok(Finished::Result(value))) => match encode(&value, self.codec) {
+      Ok(Ok(Finished::Result(value))) => match encode(&value, self.codec, 0) {
         Ok(data) => Command::Result { stream, data },
         Err(error) => self.disclosure.internal(stream, &method, &error),
       },
@@ -795,7 +814,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
           );
           detail = None;
         }
-        match detail.map_or(Ok(Bytes::new()), |detail| encode(&detail, self.codec)) {
+        match detail.map_or(Ok(Bytes::new()), |detail| encode(&detail, self.codec, 0)) {
           Ok(detail) => Command::Error {
             stream,
             code: code.into(),
@@ -944,11 +963,12 @@ async fn carry_out<Z: Authorizer + 'static>(
       Output::Authenticate { auth } => step = Step::Authenticate(auth),
       Output::Established { session: id, user } => {
         calls.codec = session.negotiated().expect("an established session has a codec").codec;
-        calls.registered = Some(Arc::new(Registered {
-          registry: membership.registry.clone(),
-          id: id.clone(),
-        }));
-        membership.welcoming = Some(Welcomed { id, user });
+        calls.id = Some(Arc::new(id.clone()));
+        membership.welcoming = Some(Welcomed {
+          id,
+          user,
+          codec: calls.codec,
+        });
       }
       Output::Notify { notify } => {
         let context = calls.context();
