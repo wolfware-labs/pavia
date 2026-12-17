@@ -75,6 +75,7 @@ Protocol
   - [x] Users in the Rust server: user ID from the principal, bounded, indexed, cleared at session end
   - [x] Write deadlines in the Rust server: HANDSHAKE_TIMEOUT through WELCOME, then SLOW_CONSUMER after one grace period for a stalled write, an unwritten PONG or a sender waiting on a full command or call queue
   - [x] Handler context in the Rust server: the caller's principal, and whether its own session is in a group
+  - [x] Context handle in the Rust server: notify any target, add and remove group members, and call one session from any task
 - [ ] WebTransport over HTTP/3 with automatic WebSocket fallback
 - [ ] Datagrams and notification lanes
 - [ ] Session resumption across transport loss
