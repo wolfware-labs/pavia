@@ -51,7 +51,7 @@ use pavia_proto::registry::{CloseCode, StatusCode};
 use pavia_proto::session::{Command, Config as SessionConfig, Ending};
 use pavia_proto::session_id::SessionId;
 use pavia_proto::stream::Shape;
-use pavia_server::auth::{AllowAll, AuthFailure, Authenticator, Permissive, Principal, RequestContext};
+use pavia_server::auth::{AllowAll, AuthFailure, Authenticator, Authorizer, Permissive, Principal, RequestContext};
 use pavia_server::manifest;
 use pavia_server::methods::{
   Accepts, Handler, HandlerContext, HandlerError, MethodEntry, MethodName, MethodRegistry, StatusError, Yields,
@@ -465,7 +465,15 @@ fn endpoint<A: Authenticator + Clone + 'static>(
   registry: Registry,
   authenticator: A,
 ) -> Endpoint<impl Fn(Transport) -> Serving + Clone + Send + Sync + 'static> {
-  endpoint_with(path, methods, registry, authenticator, SessionConfig::default(), drop)
+  endpoint_with(
+    path,
+    methods,
+    registry,
+    authenticator,
+    AllowAll,
+    SessionConfig::default(),
+    drop,
+  )
 }
 
 /// An endpoint with the supplied session configuration.
@@ -474,16 +482,19 @@ fn endpoint_with<A: Authenticator + Clone + 'static>(
   methods: Arc<MethodRegistry<Handler>>,
   registry: Registry,
   authenticator: A,
+  authorizer: impl Authorizer + 'static,
   config: SessionConfig,
   on_end: impl FnOnce(Ending) + Clone + Send + Sync + 'static,
 ) -> Endpoint<impl Fn(Transport) -> Serving + Clone + Send + Sync + 'static> {
   let config = config.validate().expect("the benchmark config is valid");
+  let authorizer = Arc::new(authorizer);
   Endpoint::new(Config::new(path, &config), move |transport: Transport| -> Serving {
     let (methods, registry) = (Arc::clone(&methods), registry.clone());
     let authenticator = authenticator.clone();
+    let authorizer = Arc::clone(&authorizer);
     let on_end = on_end.clone();
     Box::pin(async move {
-      let ending = session::run(transport, &registry, &methods, &authenticator, &Arc::new(AllowAll)).await;
+      let ending = session::run(transport, &registry, &methods, &authenticator, &authorizer).await;
       on_end(ending);
     })
   })
@@ -558,10 +569,22 @@ async fn client_over<S: AsyncRead + AsyncWrite + Unpin>(io: S, sessions: &Regist
 /// A current-thread runtime, a client whose session is welcomed and served on it, and the
 /// receiver of the `bench/tick` notifications that ran.
 fn loopback() -> (Runtime, Client, mpsc::UnboundedReceiver<()>) {
+  loopback_with(AllowAll)
+}
+
+fn loopback_with(authorizer: impl Authorizer + 'static) -> (Runtime, Client, mpsc::UnboundedReceiver<()>) {
   let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
   let (methods, ticks) = declared_methods();
   let registry = Registry::new();
-  let endpoint = endpoint("/rt", methods, registry.clone(), Permissive);
+  let endpoint = endpoint_with(
+    "/rt",
+    methods,
+    registry.clone(),
+    Permissive,
+    authorizer,
+    SessionConfig::default(),
+    drop,
+  );
   let client = runtime.block_on(connect(&endpoint, &registry));
   (runtime, client, ticks)
 }
@@ -613,6 +636,60 @@ fn session_loopback_caller(c: &mut Criterion) {
   assert_eq!(data, b"\x82\x6abench-user\xf5");
   c.bench_function("session/loopback/caller", |b| {
     b.iter(|| runtime.block_on(client.call("bench/caller", black_box(&[0x80]), None)));
+  });
+}
+
+struct Deny;
+
+impl Authorizer for Deny {
+  async fn authorize(&self, _: &Principal, _: &MethodName) -> bool {
+    false
+  }
+}
+
+struct PanickingAuthorizer;
+
+impl Authorizer for PanickingAuthorizer {
+  async fn authorize(&self, _: &Principal, method: &MethodName) -> bool {
+    if method.as_str() == "bench/tick" {
+      return true;
+    }
+    panic!("benchmark panic")
+  }
+}
+
+fn call_refusal_bench(c: &mut Criterion, name: &str, method: &str, authorizer: impl Authorizer + 'static, status: i128) {
+  let (runtime, mut client, _ticks) = loopback_with(authorizer);
+  let reply = runtime.block_on(async {
+    client.stream += 2;
+    let stream = client.stream;
+    client.send(call(stream, method, HELLO_ARGUMENT)).await;
+    client.reply(stream).await
+  });
+  assert_eq!((reply.frame_type, reply.status()), (ERROR, Some(status)));
+  assert_eq!(value_at(&reply.header, 45), Some(&ciborium::Value::Bool(true)));
+  c.bench_function(name, |b| {
+    b.iter(|| runtime.block_on(client.call(method, black_box(HELLO_ARGUMENT), None)));
+  });
+}
+
+fn session_loopback_call_unknown(c: &mut Criterion) {
+  call_refusal_bench(c, "session/loopback/call_unknown", "bench/unknown", AllowAll, 12);
+}
+
+fn session_loopback_call_denied(c: &mut Criterion) {
+  call_refusal_bench(c, "session/loopback/call_denied", "bench/echo", Deny, 16);
+}
+
+fn session_loopback_call_authorizer_panic(c: &mut Criterion) {
+  with_silent_panics(|| {
+    call_refusal_bench(
+      c,
+      "session/loopback/call_authorizer_panic",
+      "bench/echo",
+      PanickingAuthorizer,
+      13,
+    );
   });
 }
 
@@ -821,11 +898,19 @@ async fn panic_notify_round(client: &mut Client, ticks: &mut mpsc::UnboundedRece
 }
 
 fn session_loopback_panic_notify(c: &mut Criterion) {
+  notify_panic_bench(c, "session/loopback/panic_notify", AllowAll);
+}
+
+fn session_loopback_notify_authorizer_panic(c: &mut Criterion) {
+  notify_panic_bench(c, "session/loopback/notify_authorizer_panic", PanickingAuthorizer);
+}
+
+fn notify_panic_bench(c: &mut Criterion, name: &str, authorizer: impl Authorizer + 'static) {
   with_silent_panics(|| {
-    let (runtime, mut client, mut ticks) = loopback();
+    let (runtime, mut client, mut ticks) = loopback_with(authorizer);
     runtime.block_on(panic_notify_round(&mut client, &mut ticks));
     assert!(ticks.try_recv().is_err(), "only the following tick ran");
-    c.bench_function("session/loopback/panic_notify", |b| {
+    c.bench_function(name, |b| {
       b.iter(|| runtime.block_on(panic_notify_round(&mut client, &mut ticks)));
     });
   });
@@ -911,13 +996,17 @@ impl Reply {
   }
 }
 
-/// The integer a header map holds under `key`.
-fn integer_at(header: &ciborium::Value, key: i128) -> Option<i128> {
+fn value_at(header: &ciborium::Value, key: i128) -> Option<&ciborium::Value> {
   let entries = header.as_map()?;
   let (_, value) = entries
     .iter()
     .find(|(name, _)| name.as_integer().map(i128::from) == Some(key))?;
-  value.as_integer().map(i128::from)
+  Some(value)
+}
+
+/// The integer a header map holds under `key`.
+fn integer_at(header: &ciborium::Value, key: i128) -> Option<i128> {
+  value_at(header, key)?.as_integer().map(i128::from)
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
@@ -1167,7 +1256,7 @@ fn session_loopback_client_stream_undecodable(c: &mut Criterion) {
   let (runtime, mut client, _) = client_stream_loopback(hello_streams());
   let reply = runtime.block_on(client_stream_undecodable_round(&mut client));
   assert_eq!((reply.frame_type, reply.status()), (ERROR, Some(3)), "ERROR INVALID_ARGUMENT");
-  assert_eq!(integer_at(&reply.header, 45), None, "the handler ran, so no nx");
+  assert_eq!(value_at(&reply.header, 45), None, "the handler ran, so no nx");
   c.bench_function("session/loopback/client_stream_undecodable", |b| {
     b.iter(|| runtime.block_on(client_stream_undecodable_round(&mut client)));
   });
@@ -1559,6 +1648,7 @@ fn slow_consumer(c: &mut Criterion, name: &str, size: usize, send: impl AsyncFn(
     Arc::new(methods),
     registry.clone(),
     Permissive,
+    AllowAll,
     config,
     move |ending| {
       ended.try_send(ending).expect("one ending per connection");
@@ -1776,7 +1866,7 @@ fn targets_loopback(c: &mut Criterion) {
     if refused || name == "all_two_codecs" {
       config.codecs = vec![Codec::Cbor, Codec::Json];
     }
-    let endpoint = endpoint_with("/rt", methods, registry.clone(), TestUser::Bearer, config, drop);
+    let endpoint = endpoint_with("/rt", methods, registry.clone(), TestUser::Bearer, AllowAll, config, drop);
     let mut clients = runtime.block_on(async {
       let mut clients = Vec::new();
       for index in 0..count {
@@ -1828,6 +1918,10 @@ criterion_group!(
   manifest_render,
   session_loopback_call,
   session_loopback_caller,
+  session_loopback_call_unknown,
+  session_loopback_call_denied,
+  session_loopback_call_authorizer_panic,
+  session_loopback_notify_authorizer_panic,
   session_loopback_call_deadline,
   session_loopback_panic_call,
   session_loopback_panic_notify,
