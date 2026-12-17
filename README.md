@@ -89,6 +89,8 @@ Implementations
 - [ ] Rust server with an axum adapter ([M7](https://github.com/wolfware-labs/pavia/milestone/8))
   - [x] `pavia-server` with its own WebSocket endpoint
   - [ ] The axum adapter
+    - [x] [Mount WebSocket endpoints and serve their contracts](crates/pavia-axum/README.md)
+    - [ ] Application state, request context fields and tower middleware
   - [ ] GOAWAY with graceful drain, and tracing spans per session and per call
 - [ ] Typed Rust API: service and client macros, typed values, error mapping, and `pavia new` project templates ([M8](https://github.com/wolfware-labs/pavia/milestone/20))
 - [ ] TypeScript client generated from the manifest, tested in Chromium, Firefox and WebKit ([M4](https://github.com/wolfware-labs/pavia/milestone/5))
