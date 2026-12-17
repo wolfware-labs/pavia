@@ -37,7 +37,7 @@ mod test_user;
 
 use bytes::Bytes;
 use criterion::{Criterion, criterion_group, criterion_main};
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{FutureExt, SinkExt, StreamExt};
 use pavia_proto::data::{Codec, EncodeError, Value};
 use pavia_proto::error::ErrorStatus;
 use pavia_proto::registry::{CloseCode, StatusCode};
@@ -1332,7 +1332,7 @@ fn session_loopback_end_with_groups(c: &mut Criterion) {
   });
 }
 
-fn session_loopback_stalled_write(c: &mut Criterion) {
+fn slow_consumer(c: &mut Criterion, name: &str, size: usize, send: impl AsyncFn(&mut Client, &Command, Duration)) {
   let runtime = Builder::new_current_thread()
     .enable_all()
     .start_paused(true)
@@ -1345,7 +1345,8 @@ fn session_loopback_stalled_write(c: &mut Criterion) {
   let registry = Registry::new();
   let (ended, mut endings) = mpsc::channel(1);
   let config = SessionConfig::default();
-  let bound = config.slow_consumer_grace + Duration::from_secs(5);
+  let grace = config.slow_consumer_grace;
+  let bound = grace + Duration::from_secs(5);
   let endpoint = endpoint_with(
     "/rt",
     Arc::new(methods),
@@ -1357,20 +1358,17 @@ fn session_loopback_stalled_write(c: &mut Criterion) {
     },
   );
   let mut data = Vec::new();
-  ciborium::ser::into_writer(&["x".repeat(PIPE_SIZE / 2)], &mut data).expect("a CBOR text argument");
-  let data = Bytes::from(data);
-  c.bench_function("session/loopback/stalled_write", |b| {
+  ciborium::ser::into_writer(&["x".repeat(size)], &mut data).expect("a CBOR text argument");
+  let notify = Command::Notify {
+    method: "ui/text".to_owned(),
+    data: Bytes::from(data),
+  };
+  c.bench_function(name, |b| {
     b.iter(|| {
       runtime.block_on(async {
         timeout(bound, async {
-          let client = connect(&endpoint, &registry).await;
-          for _ in 0..2 {
-            let notify = Command::Notify {
-              method: "ui/text".to_owned(),
-              data: data.clone(),
-            };
-            client.handle.send(notify).await.expect("the session runs");
-          }
+          let mut client = connect(&endpoint, &registry).await;
+          send(&mut client, &notify, grace).await;
           let ending = endings.recv().await.expect("the session ends");
           assert!(matches!(
             ending,
@@ -1381,10 +1379,58 @@ fn session_loopback_stalled_write(c: &mut Criterion) {
           ));
         })
         .await
-        .expect("the write expires and the session returns");
+        .expect("the slow session ends within the bound");
       });
     });
   });
+}
+
+fn session_loopback_stalled_write(c: &mut Criterion) {
+  slow_consumer(
+    c,
+    "session/loopback/stalled_write",
+    PIPE_SIZE / 2,
+    async |client, notify, _| {
+      for _ in 0..2 {
+        client.handle.send(notify.clone()).await.expect("the session runs");
+      }
+    },
+  );
+}
+
+fn session_loopback_queue_overflow(c: &mut Criterion) {
+  slow_consumer(
+    c,
+    "session/loopback/queue_overflow",
+    2 * PIPE_SIZE,
+    async |client, notify, grace| {
+      let handle = client.handle.clone();
+      while let Some(sent) = handle.send(notify.clone()).now_or_never() {
+        sent.expect("the queue takes a notification");
+      }
+      assert_eq!(client.next().await.1, NOTIFY);
+      for _ in 0..2 {
+        handle.send(notify.clone()).await.expect("refill the queue");
+      }
+
+      let mut ahead = pin!(handle.send(notify.clone()));
+      assert!(ahead.as_mut().now_or_never().is_none());
+      let started = tokio::time::Instant::now();
+      let waiting = async {
+        let returned = handle.send(notify.clone()).await.expect_err("the queue stays full");
+        assert_eq!(&returned.0, notify);
+        assert_eq!(started.elapsed(), grace);
+      };
+      let reading = async {
+        for _ in 0..2 {
+          tokio::time::sleep(grace - Duration::from_millis(1)).await;
+          assert_eq!(client.next().await.1, NOTIFY);
+        }
+      };
+      let (sent, (), ()) = tokio::join!(ahead, waiting, reading);
+      sent.expect("the first waiter gets the slot");
+    },
+  );
 }
 
 fn session_loopback_end_open_calls(c: &mut Criterion) {
@@ -1568,6 +1614,7 @@ criterion_group!(
   session_loopback_user_refused,
   registry_users,
   session_loopback_stalled_write,
+  session_loopback_queue_overflow,
   session_loopback_end_open_calls,
   registry_groups,
   session_loopback_end_with_groups,
