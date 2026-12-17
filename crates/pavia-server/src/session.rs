@@ -933,7 +933,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
       Ok(Err(Failed::Handler(HandlerError::Closed))) => self.disclosure.closed(stream),
       Err(error) => match error.try_into_panic() {
         Ok(payload) => self.disclosure.panicked(id, stream, &method, &*payload),
-        Err(_) => return Input::Command(stop.unwrap_or(Stop::Cancelled).answer(stream)),
+        Err(_) => Stop::Cancelled.answer(stream),
       },
     };
     Input::Command(stop.map_or(command, |stop| stop.answer(stream)))
