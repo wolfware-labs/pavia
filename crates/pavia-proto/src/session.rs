@@ -404,8 +404,11 @@ enum State {
 
 #[derive(Debug)]
 struct Calls {
+  /// The stream IDs for this session.
   ids: StreamIds,
+  /// The open calls by stream ID.
   open: HashMap<u64, OpenCall>,
+  /// Armed unary call timers, earliest first. Each leaves the set when its call settles or expires.
   deadlines: BTreeSet<(Instant, u64)>,
   /// The streams whose queue's cut dropped an ITEM of the message being received, each once, in
   /// the order they first did, so their credit is granted once per message
@@ -418,6 +421,8 @@ struct Calls {
 struct OpenCall {
   /// The call state machine.
   call: CallState,
+  /// When this call expires, or `None` if no timer was armed. Together with the stream ID,
+  /// this instant is the key in [`Calls::deadlines`].
   deadline: Option<Instant>,
   /// The credit this side has for the ITEMs it sends.
   send: SendWindow,
