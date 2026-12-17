@@ -70,6 +70,23 @@ pub(crate) async fn upgrade_raw(stream: &mut TcpStream) {
   assert!(head.starts_with(b"HTTP/1.1 101 "), "{}", String::from_utf8_lossy(&head));
 }
 
+pub(crate) fn masked_header(first: u8, length: u64) -> Vec<u8> {
+  let mut header = vec![first];
+  match length {
+    0..=125 => header.push(0x80 | u8::try_from(length).unwrap()),
+    126..=65_535 => {
+      header.push(0xfe);
+      header.extend(u16::try_from(length).unwrap().to_be_bytes());
+    }
+    _ => {
+      header.push(0xff);
+      header.extend(length.to_be_bytes());
+    }
+  }
+  header.extend([0x00; 4]);
+  header
+}
+
 pub(crate) fn confirm() -> MethodName {
   MethodName::parse("ui/confirm").unwrap()
 }

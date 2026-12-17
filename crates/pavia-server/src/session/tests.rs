@@ -3789,6 +3789,25 @@ enum Gate {
   Broken,
 }
 
+impl Gate {
+  fn arm(gate: &Mutex<Self>) -> Arc<Notify> {
+    let stalled = Arc::new(Notify::new());
+    let signal = Arc::clone(&stalled);
+    *gate.lock().unwrap() = Gate::StallWhen(Box::new(move |_| {
+      signal.notify_one();
+      true
+    }));
+    stalled
+  }
+
+  fn release(gate: &Mutex<Self>) {
+    let Gate::Stalled(Some(waker)) = std::mem::take(&mut *gate.lock().unwrap()) else {
+      panic!("expected a stalled write");
+    };
+    waker.wake();
+  }
+}
+
 struct GatedWrites {
   inner: DuplexStream,
   gate: Arc<Mutex<Gate>>,
@@ -3982,25 +4001,6 @@ async fn stall_normal_close(registry: &Registry, id: &SessionId, gate: &Mutex<Ga
 
 const WRITE_GRACE: Duration = Duration::from_secs(30);
 const TICK: Duration = Duration::from_millis(1);
-
-impl Gate {
-  fn arm(gate: &Mutex<Self>) -> Arc<Notify> {
-    let stalled = Arc::new(Notify::new());
-    let signal = Arc::clone(&stalled);
-    *gate.lock().unwrap() = Gate::StallWhen(Box::new(move |_| {
-      signal.notify_one();
-      true
-    }));
-    stalled
-  }
-
-  fn release(gate: &Mutex<Self>) {
-    let Gate::Stalled(Some(waker)) = std::mem::take(&mut *gate.lock().unwrap()) else {
-      panic!("expected a stalled write");
-    };
-    waker.wake();
-  }
-}
 
 fn progress_command() -> Command {
   Command::Notify {
@@ -4222,20 +4222,12 @@ async fn only_first_closing_write_is_sent(message: Vec<u8>, first_frame: Vec<u8>
     let gate = Arc::new(Mutex::new(Gate::Open));
     let mut socket = gated_socket(endpoint, &gate).await;
     established(&mut socket).await;
-    let stalled = Arc::new(tokio::sync::Notify::new());
-    let first_write = Arc::clone(&stalled);
-    *gate.lock().unwrap() = Gate::StallWhen(Box::new(move |_| {
-      first_write.notify_one();
-      true
-    }));
+    let stalled = Gate::arm(&gate);
     send(&mut socket, message.clone()).await;
     tokio::time::timeout(EXPECT_WITHIN, stalled.notified())
       .await
       .expect("the first closing write stalls");
-    let Gate::Stalled(Some(waker)) = std::mem::replace(&mut *gate.lock().unwrap(), Gate::Open) else {
-      panic!("the first closing write was released early");
-    };
-    waker.wake();
+    Gate::release(&gate);
     tokio::time::advance(crate::websocket::CLOSE_FLUSH + late_by).await;
     assert!(matches!(
       endings.recv().await,

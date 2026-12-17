@@ -24,7 +24,7 @@ use tokio_tungstenite::{WebSocketStream, client_async};
 
 use super::{Config, Endpoint, Received, SUBPROTOCOL, Transport, is_key};
 use crate::test_support::{
-  EXPECT_WITHIN, floor_frame, has_ws_close, send, serve_on_loopback, upgrade_raw, upgrade_request, upgraded,
+  EXPECT_WITHIN, floor_frame, has_ws_close, masked_header, send, serve_on_loopback, upgrade_raw, upgrade_request, upgraded,
 };
 
 const PATH: &str = "/rt";
@@ -789,9 +789,7 @@ async fn reads_a_message_at_the_cap_and_refuses_one_byte_more() {
 async fn refuses_a_frame_above_the_cap_from_its_header() {
   let socket = capped().await;
   let mut stream = socket.into_inner();
-  let mut header = vec![0x82, 0xff];
-  header.extend((CAP as u64 + 1).to_be_bytes());
-  header.extend([0x00; 4]);
+  let header = masked_header(0x82, CAP as u64 + 1);
   stream.write_all(&header).await.unwrap();
   let mut rest = Vec::new();
   let read = tokio::time::timeout(EXPECT_WITHIN, stream.read_to_end(&mut rest)).await;
