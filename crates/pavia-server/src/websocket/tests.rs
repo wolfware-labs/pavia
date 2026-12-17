@@ -1525,3 +1525,20 @@ async fn responds_to_a_request_of_any_body_type() {
   let body = contract.into_body().collect().await.unwrap().to_bytes();
   assert_eq!(body, manifest.render().unwrap());
 }
+
+#[tokio::test]
+async fn refuses_an_upgrade_without_an_upgrade_handle() {
+  let (started, mut starts) = mpsc::channel(1);
+  let endpoint = Endpoint::new(Config::new(PATH, &ValidConfig::default()), move |_| {
+    let started = started.clone();
+    async move { started.send(()).await.unwrap() }
+  });
+  let mut request = "ws://localhost/rt".into_client_request().unwrap();
+  request
+    .headers_mut()
+    .insert(header::SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static(SUBPROTOCOL));
+  let response = endpoint.respond(request, tokio::time::Instant::now(), None);
+  assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+  drop(endpoint);
+  assert_eq!(starts.try_recv(), Err(mpsc::error::TryRecvError::Disconnected));
+}

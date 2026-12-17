@@ -11,6 +11,7 @@
 //!  other methods on the published contract path                     ──▶ 405, Allow: GET, HEAD
 //!  request on {path} with Early-Data                                ──▶ 425
 //!  HTTP/2 or HTTP/3 on {path}, any method except CONNECT            ──▶ 405, Allow: CONNECT
+//!  valid upgrade without a server upgrade handle                    ──▶ 500
 //!  GET {path}, Upgrade: websocket, Sec-WebSocket-Protocol: pavia.1  ──▶ 101, pavia.1 echoed
 //!  GET {path}, upgrade without pavia.1                              ──▶ 400
 //!  {path}, no upgrade, HTTP/1.0, or HTTP/2 or HTTP/3 CONNECT        ──▶ 426, Upgrade: websocket
@@ -35,7 +36,7 @@ use hyper::body::Body;
 use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
-use hyper::upgrade::Upgraded;
+use hyper::upgrade::{OnUpgrade, Upgraded};
 use hyper::{Method, Request, Response, StatusCode, Version};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use pavia_contract::manifest::{Manifest, ManifestError};
@@ -326,7 +327,8 @@ where
   /// its own request head timeout. The TLS and early data rules of [`Self::serve_connection`] apply.
   ///
   /// The response table in [`crate::websocket`] covers the endpoint, the contract
-  /// and other paths. A successful upgrade starts the transport handler on a separate task.
+  /// and other paths. An otherwise valid upgrade without an [`OnUpgrade`] extension gets 500.
+  /// A successful upgrade starts the transport handler on a separate task.
   ///
   /// # Panics
   ///
@@ -356,7 +358,9 @@ where
       Ok(accept) => accept,
       Err(refusal) => return refusal.map(|()| Full::default()),
     };
-    let upgrade = hyper::upgrade::on(&mut request);
+    let Some(upgrade) = request.extensions_mut().remove::<OnUpgrade>() else {
+      return status(StatusCode::INTERNAL_SERVER_ERROR);
+    };
     let task_handover = handover.cloned();
     let context = RequestContext::new(request.headers().clone(), peer);
     let handler = self.handler.clone();
