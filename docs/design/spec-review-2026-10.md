@@ -60,7 +60,7 @@ Rejected: refusing requests without Origin unless configured, because cross-site
 
 ### What the handshake timeout covers
 7.1 bounds only the arrival of HELLO, leaving the authenticator and the on-connect hook unbounded while pipelined frames sit in the pre-authentication buffer.
-Rule: one timer runs from transport establishment until WELCOME or REJECT is sent (default 10 s), ending in HANDSHAKE_TIMEOUT.
+Rule: one timer runs from transport establishment until WELCOME or REJECT is sent (default 10 s), ending in HANDSHAKE_TIMEOUT. (Amended in draft 0.20: the timer also ends when the server sends CLOSE, §7.1.)
 Rejected: a separate authentication timeout, because it adds a timer and a close code for little gain; leaving the time after HELLO unbounded, because a hanging authenticator would hold pre-authentication buffers forever.
 
 ### Group joins made by the on-connect hook
@@ -248,7 +248,7 @@ Rejected: exempting anonymous sessions, because one address could fill the total
 
 ### Failed resume attempts and principal equality
 7.8 did not say whether a failed attempt spends the token, and 7.5 did not define principal equality.
-Rule: only a successful resume spends the token. Principals are equal when the authenticator's stable principal ID is equal (the user ID by default); an anonymous session resumes only from an anonymous HELLO.
+Rule: only a successful resume spends the token. Principals are equal when the authenticator's stable principal ID is equal (the user ID by default); an anonymous session resumes only from an anonymous HELLO. (Amended in draft 0.20: the user IDs must be equal too, §7.5, §13.3.)
 Rejected: spending the token on any attempt, because a token thief could then end the victim's detached session.
 
 ## Auth

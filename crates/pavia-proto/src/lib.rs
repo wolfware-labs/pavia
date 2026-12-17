@@ -9,8 +9,8 @@
 //! method's [`stream::Shape`]. [`session`] is the state machine every driver runs, and
 //! [`negotiate`] and [`caps`] hold its version, codec and capability selection, which clients
 //! share. [`session_id`] is the format of the public session ID. [`contract`] holds the contract
-//! fingerprint a server configures and a driver reports on a mismatch. The wire layer stays
-//! private.
+//! fingerprint a server configures and a driver reports on a mismatch. [`user_id`] validates
+//! the authenticated user ID a driver supplies. The wire layer stays private.
 #![forbid(unsafe_code)]
 
 pub mod caps;
@@ -23,6 +23,7 @@ pub mod registry;
 pub mod session;
 pub mod session_id;
 pub mod stream;
+pub mod user_id;
 
 #[cfg(not(fuzzing))]
 mod wire;

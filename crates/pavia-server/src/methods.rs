@@ -8,8 +8,9 @@
 //! with the CALL arguments as dynamic values. A handler that fails returns a [`HandlerError`]: a
 //! deliberate [`StatusError`], answered as given, or an unexpected error, answered INTERNAL (§8.4).
 //! A handler made with [`Handler::with_context`] also gets a [`HandlerContext`], through which it
-//! can notify the client of the session that ran it (§9.1) or call one of its methods (§8.8). A
-//! handler made with [`Handler::server_stream`] serves a server-stream method: it sends each item
+//! can notify the client of the session that ran it (§9.1), call one of its methods (§8.8), or
+//! notify a target of sessions through [`HandlerContext::notify_target`] (§13.1).
+//! A handler made with [`Handler::server_stream`] serves a server-stream method: it sends each item
 //! through its [`Yields`], and its return ends the call with END or ERROR (§8.3). A handler made
 //! with [`Handler::client_stream`] serves a client-stream method: it takes each item the caller sent
 //! through its [`Accepts`], and its return value answers the call with RESULT (§8.3). A handler made
@@ -43,8 +44,9 @@ use pavia_proto::session_id::SessionId;
 use pavia_proto::stream::Shape;
 use thiserror::Error;
 
+use crate::delivery::{Delivery, admit};
 use crate::manifest::manifest_shape;
-use crate::sessions::{CallError, CallOptions, GroupName, Handle, Registered, TooManyGroups};
+use crate::sessions::{CallError, CallOptions, GroupName, Handle, Target, TooManyGroups};
 
 mod accepts;
 mod yields;
@@ -594,24 +596,19 @@ pub struct HandlerContext {
   session: Handle,
   /// The codec negotiated for this session.
   codec: Codec,
-  /// The client methods declared for this endpoint.
-  client: Arc<ClientMethods>,
+  /// The endpoint's notification delivery state.
+  delivery: Arc<Delivery>,
   /// The established session that invoked the handler.
-  registered: Option<Arc<Registered>>,
+  id: Option<Arc<SessionId>>,
 }
 
 impl HandlerContext {
-  pub(crate) const fn new(
-    session: Handle,
-    codec: Codec,
-    client: Arc<ClientMethods>,
-    registered: Option<Arc<Registered>>,
-  ) -> Self {
+  pub(crate) const fn new(session: Handle, codec: Codec, delivery: Arc<Delivery>, id: Option<Arc<SessionId>>) -> Self {
     Self {
       session,
       codec,
-      client,
-      registered,
+      delivery,
+      id,
     }
   }
 
@@ -619,9 +616,10 @@ impl HandlerContext {
     self.codec
   }
 
-  /// The calling session's ID, once the session is established.
-  pub(crate) fn session_id(&self) -> Option<&SessionId> {
-    self.registered.as_deref().map(|registered| &registered.id)
+  /// The public session ID from WELCOME, when established. The ID grants no authority.
+  #[must_use]
+  pub fn session_id(&self) -> Option<&SessionId> {
+    self.id.as_deref()
   }
 
   /// Adds the calling session to `group`. Returns true if the calling session is now a member,
@@ -631,18 +629,17 @@ impl HandlerContext {
   ///
   /// Returns [`TooManyGroups`] if the new membership would exceed the registry's per-session limit.
   pub fn join_group(&self, group: &GroupName) -> Result<bool, TooManyGroups> {
-    let Some(session) = &self.registered else {
+    let Some(id) = self.session_id() else {
       return Ok(false);
     };
-    session.registry.add_to_group(&session.id, group)
+    self.delivery.registry.add_to_group(id, group)
   }
 
   /// Removes the calling session from `group`. Returns true if it was a member.
   pub fn leave_group(&self, group: &str) -> bool {
     self
-      .registered
-      .as_ref()
-      .is_some_and(|session| session.registry.remove_from_group(&session.id, group))
+      .session_id()
+      .is_some_and(|id| self.delivery.registry.remove_from_group(id, group))
   }
 
   /// Sends NOTIFY to the session's client, calling its client method `method` with `arguments`
@@ -671,17 +668,37 @@ impl HandlerContext {
   /// not the session has ended: the arguments are the handler's mistake, so they are checked
   /// before the notification is queued. Nothing is sent.
   pub async fn notify(&self, method: &MethodName, arguments: Vec<Value>) -> Result<bool, EncodeError> {
-    if let Err(undeclared) = Undeclared::check_notify(&self.client, method.as_str(), arguments.len()) {
-      tracing::warn!(
-        session = self.session_id().map(SessionId::as_str),
-        method = method.as_str(),
-        reason = %undeclared,
-        "notification to the client refused"
-      );
+    if !notify_declared(&self.delivery.client, method, arguments.len(), self.session_id()) {
       return Ok(false);
     }
-    let data = encode(&Value::Array(arguments), self.codec)?;
+    let encoded = admit(&Value::Array(arguments), &[self.codec], &[self.codec], 0)?;
+    let data = encoded.get(self.codec).expect("admitted the session codec").clone();
     Ok(self.session.send_checked(method.as_str().to_owned(), data).await.is_ok())
+  }
+
+  /// Sends a NOTIFY to the live sessions selected by `target` (§13.1). Each receives it once.
+  /// A missing or ended session receives nothing. Undeclared methods and wrong argument counts
+  /// log a warning and return success without sending.
+  ///
+  /// Every recipient queue is polled together. The call returns once all queues have accepted
+  /// the notification or closed. While #342 is open, a stalled transport write can keep a queue
+  /// full indefinitely, holding the handler and its caller's `max_calls` slot. The write deadline
+  /// (#342) and non-blocking enqueue (#105) address that wait. Limit how often a client can start
+  /// a fan-out: selecting more recipients creates more queue work. A client NOTIFY handler occupies
+  /// the session's notification lane while its send waits, delaying every later notification from that client.
+  /// Bound [`Target::sessions`] and [`Target::except`] lists built from client arguments. The target builds
+  /// its exclusion set before locking. Resolution checks each candidate against that set under the registry lock.
+  ///
+  /// # Cancel safety
+  ///
+  /// Dropping this future leaves the notification queued for recipients already reached.
+  ///
+  /// # Errors
+  ///
+  /// [`EncodeError`] if any offered codec cannot represent the arguments within the peer depth
+  /// limit (§12.3). A [single session](Target::session) uses its own codec. A refusal queues nothing.
+  pub async fn notify_target(&self, target: &Target, method: &MethodName, arguments: Vec<Value>) -> Result<(), EncodeError> {
+    self.delivery.notify(target, method, arguments, self.session_id()).await
   }
 
   /// Calls the client method `method` of the session that called this handler and returns its
@@ -758,11 +775,25 @@ impl Undeclared {
   }
 }
 
+/// Checks the client declaration and logs a single warning when the notification is refused.
+pub(crate) fn notify_declared(client: &ClientMethods, method: &MethodName, count: usize, sender: Option<&SessionId>) -> bool {
+  if let Err(undeclared) = Undeclared::check_notify(client, method.as_str(), count) {
+    tracing::warn!(
+      session = sender.map(SessionId::as_str),
+      method = method.as_str(),
+      reason = %undeclared,
+      "notification to the client refused"
+    );
+    return false;
+  }
+  true
+}
+
 /// Encodes `value` in `codec` as a data section for the client, refusing a value nested deeper
-/// than 16, which a client may refuse (§12.3).
-pub(crate) fn encode(value: &Value, codec: Codec) -> Result<Bytes, EncodeError> {
+/// than 16 including the `parent` framing containers, which a client may refuse (§12.3).
+pub(crate) fn encode(value: &Value, codec: Codec, parent: usize) -> Result<Bytes, EncodeError> {
   let mut encoded = BytesMut::new();
-  data::encode(value, codec, &mut encoded)?;
+  data::encode_at(value, codec, parent, &mut encoded)?;
   Ok(encoded.freeze())
 }
 

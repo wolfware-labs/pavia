@@ -20,7 +20,7 @@ import {
   toRawFrame,
   type Welcome,
 } from "./frames.js";
-import { cutUtf8 } from "./utf8.js";
+import { cutUtf8, utf8Length } from "./utf8.js";
 import { MAX_VARINT, varintLength } from "./varint.js";
 import {
   checkStreamId,
@@ -41,7 +41,7 @@ export const DEFAULT_WINDOW = 262_144;
 /** HELLO `limits.max_calls` when the options set none: server calls this client runs at once (spec 6.5, 16). */
 export const DEFAULT_MAX_CALLS = 100n;
 
-/** How long the transport and HELLO may take to reach WELCOME or REJECT, in ms (spec 7.1, 16). */
+/** How long the transport and HELLO may take to reach WELCOME, REJECT or CLOSE, in ms (spec 7.1, 16). */
 export const DEFAULT_HANDSHAKE_TIMEOUT = 10_000;
 
 /** The `client` map sent in HELLO when the options set none. */
@@ -617,6 +617,8 @@ const VERSION = 1n;
 
 /** A session ID as spec 7.2 writes it: URL-safe text of 1 to 64 characters. */
 const SESSION_ID = /^[A-Za-z0-9_-]{1,64}$/;
+/** The longest WELCOME `user` spec 7.2 and 13.3 allow, in UTF-8 bytes. */
+const MAX_USER_ID_BYTES = 255;
 const WEBSOCKET_CLOSE_BASE = 4000;
 const CLOSE_REASON_BYTES = 123;
 
@@ -637,6 +639,7 @@ const CLOSE_REASON_BYTES = 123;
  *                            or an unrequested capability,
  *                            or without `limits.window`,
  *                            a session ID outside 7.2's form,
+ *                            a user ID outside 7.2's byte bounds,
  *                            or `resume` granted without
  *                            `token` and `resume_window`
  *  handshaking               any frame but WELCOME,      ▶ CLOSE PROTOCOL_ERROR
@@ -1407,8 +1410,8 @@ export class ClientSession {
 /**
  * Whether `welcome` is a WELCOME this client can use for `hello`: our version, a codec and only
  * capabilities HELLO offered (spec 7.2, 7.10), `limits.window` present (spec 4.3), a session ID
- * in spec 7.2's form, nonzero `hb` and `idle`, and `token` and `resume_window` when `resume` is
- * granted (spec 7.8).
+ * in spec 7.2's form, a `user`, when present, of 1 to 255 UTF-8 bytes (spec 7.2, 13.3), nonzero
+ * `hb` and `idle`, and `token` and `resume_window` when `resume` is granted (spec 7.8).
  */
 function answers(hello: Hello, welcome: Welcome): welcome is Welcome & { limits: { window: bigint } } {
   const resumeFields = welcome.token !== undefined && welcome.resumeWindow !== undefined;
@@ -1418,6 +1421,7 @@ function answers(hello: Hello, welcome: Welcome): welcome is Welcome & { limits:
     grantsOnlyRequested(hello.caps, welcome.caps) &&
     welcome.limits.window !== undefined &&
     SESSION_ID.test(welcome.session) &&
+    (welcome.user === undefined || (welcome.user !== "" && utf8Length(welcome.user) <= MAX_USER_ID_BYTES)) &&
     welcome.hb !== 0n &&
     welcome.idle !== 0n &&
     (resumeFields || !welcome.caps.includes("resume"))

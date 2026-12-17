@@ -4,36 +4,30 @@
 #[allow(dead_code, reason = "this binary uses only the script runner's wire codec")]
 mod runner;
 mod support;
+#[path = "support/test_user.rs"]
+mod test_user;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use ciborium::Value as Cbor;
-use futures_util::{SinkExt, StreamExt};
-use hyper::header::{HeaderValue, SEC_WEBSOCKET_PROTOCOL};
 use pavia_proto::registry::{CloseCode, StatusCode};
 use pavia_proto::session::{Config as SessionConfig, Ending};
 use pavia_proto::session_id::SessionId;
 use pavia_proto::stream::{Shape, Side};
-use pavia_server::auth::{AllowAll, Permissive};
+use pavia_server::auth::{AllowAll, Principal};
 use pavia_server::methods::{Handler, HandlerError, MethodEntry, MethodName, MethodRegistry};
 use pavia_server::session;
 use pavia_server::sessions::{CallOptions, GroupName, Registry};
-use pavia_server::websocket::{Config, Endpoint, SUBPROTOCOL, Transport};
-use runner::wire::{self, Frame};
-use support::EXPECT_WITHIN;
-use tokio::io::DuplexStream;
+use pavia_server::websocket::{Config, Endpoint, Transport};
+use support::{EXPECT_WITHIN, Socket, receive, send, until, welcomed};
+use test_user::TestUser;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
-use tokio::time::{sleep, timeout};
-use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::{WebSocketStream, client_async};
+use tokio::time::timeout;
 
 const CALLS: usize = 25;
 const CONFIRM: &str = "peer/confirm";
-type Socket = WebSocketStream<DuplexStream>;
 
 struct LiveHandler(Arc<AtomicUsize>);
 
@@ -87,36 +81,15 @@ fn methods(live: &Arc<AtomicUsize>) -> MethodRegistry<Handler> {
   methods
 }
 
-async fn send(socket: &mut Socket, stream: u64, frame_type: u8, fields: Vec<(Cbor, Cbor)>, data: Vec<u8>) {
-  let frame = Frame {
-    stream,
-    frame_type,
-    flags: 0,
-    header: Some(Cbor::Map(fields)),
-    data,
-  };
-  socket.send(Message::binary(wire::encode(&frame).unwrap())).await.unwrap();
-}
-
-async fn receive(socket: &mut Socket) -> Vec<Frame> {
-  let Some(Ok(Message::Binary(message))) = socket.next().await else {
-    panic!("expected a binary message");
-  };
-  wire::decode(&message).unwrap()
-}
-
-async fn until(condition: impl Fn() -> bool) {
-  while !condition() {
-    sleep(Duration::from_millis(1)).await;
-  }
-}
-
 struct Peer {
   socket: Socket,
   registry: Registry,
   id: SessionId,
   ended: mpsc::UnboundedReceiver<Ending>,
 }
+
+/// The account whose registry membership each ending must clear.
+const USER: &str = "end-test";
 
 async fn connect(live: &Arc<AtomicUsize>) -> Peer {
   let mut config = SessionConfig::default();
@@ -130,42 +103,18 @@ async fn connect(live: &Arc<AtomicUsize>) -> Peer {
   let endpoint = Endpoint::new(Config::new("/rt", &config), move |transport: Transport| {
     let (sessions, methods, report) = (sessions.clone(), Arc::clone(&methods), report.clone());
     async move {
-      let ending = session::run(transport, &sessions, &methods, &Permissive, &Arc::new(AllowAll)).await;
+      let ending = session::run(
+        transport,
+        &sessions,
+        &methods,
+        &TestUser::Fixed(Principal::for_user(USER)),
+        &Arc::new(AllowAll),
+      )
+      .await;
       report.send(ending).unwrap();
     }
   });
-  let (client, server) = tokio::io::duplex(1 << 16);
-  tokio::spawn(async move { endpoint.serve_connection(server, None).await.unwrap() });
-  let mut request = "ws://localhost/rt".into_client_request().unwrap();
-  request
-    .headers_mut()
-    .insert(SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static(SUBPROTOCOL));
-  let (mut socket, _) = client_async(request, client).await.unwrap();
-  send(
-    &mut socket,
-    0,
-    0x01,
-    vec![
-      (14.into(), Cbor::Array(vec![1.into()])),
-      (16.into(), Cbor::Array(vec!["cbor".into()])),
-      (
-        18.into(),
-        Cbor::Array(vec!["calls".into(), "streams".into(), "server-calls".into()]),
-      ),
-      (21.into(), Cbor::Map(vec![(48.into(), (CALLS as u64).into())])),
-    ],
-    vec![],
-  )
-  .await;
-  let frames = receive(&mut socket).await;
-  let [welcome] = frames.as_slice() else {
-    panic!("expected one WELCOME: {frames:?}")
-  };
-  assert_eq!((welcome.stream, welcome.frame_type), (0, 0x02));
-  let fields = welcome.header.as_ref().unwrap().as_map().unwrap();
-  let (_, id) = fields.iter().find(|(key, _)| *key == Cbor::from(19)).expect("session ID");
-  let id = SessionId::parse(id.as_text().unwrap()).unwrap();
-  until(|| registry.get(&id).is_some()).await;
+  let (socket, id) = welcomed(&endpoint, &registry, CALLS as u64, None).await;
   Peer {
     socket,
     registry,
@@ -190,6 +139,7 @@ async fn check_end(trigger: Trigger) {
     id,
     mut ended,
   } = connect(&live).await;
+  assert_eq!(registry.user_sessions(USER), std::slice::from_ref(&id));
   let groups = ["lobby", "room:42"].map(|name| GroupName::parse(name).unwrap());
   for group in &groups {
     assert_eq!(registry.add_to_group(&id, group), Ok(true));
@@ -251,6 +201,7 @@ async fn check_end(trigger: Trigger) {
   until(|| metrics.num_alive_tasks() == baseline).await;
   assert_eq!(live.load(Ordering::SeqCst), 0);
   assert!(registry.is_empty());
+  assert!(registry.user_sessions(USER).is_empty());
   for group in &groups {
     assert!(registry.group_members(group.as_str()).is_empty(), "{group}");
   }

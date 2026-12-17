@@ -68,7 +68,9 @@ Protocol
   - [ ] Streaming server-initiated calls in the Rust server
   - [ ] Stream cancellation and deadlines that cover a whole stream
 - [ ] Targeting: sessions, users, groups, lifecycle hooks, slow-consumer handling
+  - [x] Targets in the Rust server: All, sessions, users, groups, with Except
   - [x] Groups in the Rust server: idempotent add and remove, case-sensitive names, cleared at session end
+  - [x] Users in the Rust server: user ID from the principal, bounded, indexed, cleared at session end
 - [ ] WebTransport over HTTP/3 with automatic WebSocket fallback
 - [ ] Datagrams and notification lanes
 - [ ] Session resumption across transport loss

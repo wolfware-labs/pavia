@@ -28,26 +28,30 @@ use std::future::Future;
 use std::future::poll_fn;
 use std::hint::black_box;
 use std::pin::{Pin, pin};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::task::Poll;
+
+#[path = "../tests/support/test_user.rs"]
+mod test_user;
 
 use bytes::Bytes;
 use criterion::{Criterion, criterion_group, criterion_main};
 use futures_util::{SinkExt, StreamExt};
-use pavia_proto::data::Value;
+use pavia_proto::data::{Codec, EncodeError, Value};
 use pavia_proto::error::ErrorStatus;
 use pavia_proto::registry::{CloseCode, StatusCode};
 use pavia_proto::session::{Command, Config as SessionConfig};
 use pavia_proto::session_id::SessionId;
 use pavia_proto::stream::Shape;
-use pavia_server::auth::{AllowAll, Permissive};
+use pavia_server::auth::{AllowAll, Authenticator, Permissive, Principal};
 use pavia_server::manifest;
 use pavia_server::methods::{
   Accepts, Handler, HandlerContext, HandlerError, MethodEntry, MethodName, MethodRegistry, StatusError, Yields,
 };
 use pavia_server::session;
-use pavia_server::sessions::{CallOptions, GroupName, Handle, Registry};
+use pavia_server::sessions::{CallOptions, GroupName, Handle, MAX_USER_ID_BYTES, Registry, Target, UserId};
 use pavia_server::websocket::{Config, Endpoint, SUBPROTOCOL, Transport};
+use test_user::TestUser;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, DuplexStream};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::{Builder, Runtime};
@@ -194,11 +198,23 @@ fn welcome_session(message: &[u8]) -> SessionId {
 
 /// HELLO for CBOR, version 1, granting `server-calls` with `max_calls` 16 (§7.1, §6.5).
 fn hello() -> Vec<u8> {
-  let mut header = vec![0xa4, 0x0e, 0x81, 0x01, 0x10, 0x81, 0x64];
+  hello_as(None)
+}
+
+/// A HELLO carrying the named test account as its bearer token, or an anonymous HELLO.
+fn hello_as(user: Option<&str>) -> Vec<u8> {
+  let entries = 4 + u8::from(user.is_some());
+  let mut header = vec![0xa0 | entries, 0x0e, 0x81, 0x01, 0x10, 0x81, 0x64];
   header.extend(b"cbor");
   header.extend([0x12, 0x81, 0x6c]);
   header.extend(b"server-calls");
   header.extend([0x15, 0xa1, 0x18, 0x30, 0x10]);
+  if let Some(user) = user {
+    header.extend([0x18, 0x21, 0xa2, 0x0d]);
+    ciborium::ser::into_writer(user, &mut header).expect("a text token");
+    header.extend([0x18, 0x23, 0x66]);
+    header.extend(b"bearer");
+  }
   frame(0, 0x01, &header, &[])
 }
 
@@ -411,16 +427,29 @@ fn declared_methods() -> (Arc<MethodRegistry<Handler>>, mpsc::UnboundedReceiver<
 type Serving = Pin<Box<dyn Future<Output = ()> + Send>>;
 
 /// An endpoint that runs each session with `methods`, registered in `registry`.
-fn endpoint(
+fn endpoint<A: Authenticator + Clone + 'static>(
   path: &str,
   methods: Arc<MethodRegistry<Handler>>,
   registry: Registry,
+  authenticator: A,
 ) -> Endpoint<impl Fn(Transport) -> Serving + Clone + Send + Sync + 'static> {
-  let config = SessionConfig::default().validate().expect("the default config is valid");
+  endpoint_with(path, methods, registry, authenticator, SessionConfig::default())
+}
+
+/// An endpoint with the supplied session configuration.
+fn endpoint_with<A: Authenticator + Clone + 'static>(
+  path: &str,
+  methods: Arc<MethodRegistry<Handler>>,
+  registry: Registry,
+  authenticator: A,
+  config: SessionConfig,
+) -> Endpoint<impl Fn(Transport) -> Serving + Clone + Send + Sync + 'static> {
+  let config = config.validate().expect("the benchmark config is valid");
   Endpoint::new(Config::new(path, &config), move |transport: Transport| -> Serving {
     let (methods, registry) = (Arc::clone(&methods), registry.clone());
+    let authenticator = authenticator.clone();
     Box::pin(async move {
-      session::run(transport, &registry, &methods, &Permissive, &Arc::new(AllowAll)).await;
+      session::run(transport, &registry, &methods, &authenticator, &Arc::new(AllowAll)).await;
     })
   })
 }
@@ -455,15 +484,21 @@ where
   client
 }
 
-/// The client of a session served over `io`, once the upgrade is done, `hello` is answered with its WELCOME, and the
-/// session registers in `sessions`.
-async fn client_over<S: AsyncRead + AsyncWrite + Unpin>(io: S, sessions: &Registry, hello: Vec<u8>) -> Client<S> {
+/// Upgrades the transport and sends HELLO before the server accepts or refuses the session.
+async fn send_hello<S: AsyncRead + AsyncWrite + Unpin>(io: S, hello: Vec<u8>) -> WebSocketStream<S> {
   let mut request = "ws://localhost/rt".into_client_request().expect("a valid URL");
   request
     .headers_mut()
     .insert(SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static(SUBPROTOCOL));
   let (mut socket, _) = client_async(request, io).await.expect("the upgrade succeeds");
   socket.send(Message::binary(hello)).await.expect("the pipe is open");
+  socket
+}
+
+/// The client of a session served over `io`, once the upgrade is done, `hello` is answered with its WELCOME, and the
+/// session registers in `sessions`.
+async fn client_over<S: AsyncRead + AsyncWrite + Unpin>(io: S, sessions: &Registry, hello: Vec<u8>) -> Client<S> {
+  let mut socket = send_hello(io, hello).await;
   let Some(Ok(Message::Binary(message))) = socket.next().await else {
     panic!("no WELCOME");
   };
@@ -491,7 +526,7 @@ fn loopback() -> (Runtime, Client, mpsc::UnboundedReceiver<()>) {
   let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
   let (methods, ticks) = declared_methods();
   let registry = Registry::new();
-  let endpoint = endpoint("/rt", methods, registry.clone());
+  let endpoint = endpoint("/rt", methods, registry.clone(), Permissive);
   let client = runtime.block_on(connect(&endpoint, &registry));
   (runtime, client, ticks)
 }
@@ -624,7 +659,7 @@ fn session_loopback_server_stream(c: &mut Criterion) {
     )
     .expect("a new name");
   let registry = Registry::new();
-  let endpoint = endpoint("/rt", Arc::new(methods), registry.clone());
+  let endpoint = endpoint("/rt", Arc::new(methods), registry.clone(), Permissive);
   let mut client = runtime.block_on(connect_with(&endpoint, &registry, hello_streams()));
   let received = runtime.block_on(client.stream("bench/count"));
   let frames: Vec<(u8, Vec<u8>)> = received.into_iter().map(|(_, frame_type, data)| (frame_type, data)).collect();
@@ -657,7 +692,7 @@ fn session_loopback_server_stream_credit(c: &mut Criterion) {
     )
     .expect("a new name");
   let registry = Registry::new();
-  let endpoint = endpoint("/rt", Arc::new(methods), registry.clone());
+  let endpoint = endpoint("/rt", Arc::new(methods), registry.clone(), Permissive);
   let mut client = runtime.block_on(connect_with(&endpoint, &registry, hello_streams_64_kib()));
   let received = runtime.block_on(client.credited_stream("bench/large"));
   let frames: Vec<(u8, usize)> = received
@@ -840,7 +875,7 @@ fn client_stream_loopback(hello: Vec<u8>) -> (Runtime, Client, mpsc::UnboundedRe
     .register_server_method("bench/hold", counting(hold))
     .expect("a new name");
   let registry = Registry::new();
-  let endpoint = endpoint("/rt", Arc::new(methods), registry.clone());
+  let endpoint = endpoint("/rt", Arc::new(methods), registry.clone(), Permissive);
   let client = runtime.block_on(connect_with(&endpoint, &registry, hello));
   (runtime, client, waiting)
 }
@@ -975,7 +1010,7 @@ const BIDI_ITEMS: usize = 8;
 fn bidi_loopback() -> (Runtime, Client) {
   let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
   let registry = Registry::new();
-  let endpoint = endpoint("/rt", Arc::new(bidi_methods()), registry.clone());
+  let endpoint = endpoint("/rt", Arc::new(bidi_methods()), registry.clone(), Permissive);
   let client = runtime.block_on(connect_with(&endpoint, &registry, hello_streams()));
   (runtime, client)
 }
@@ -1013,7 +1048,7 @@ fn bidi_tcp() -> (Runtime, Client<TcpStream>) {
   let client = runtime.block_on(async {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("a free port");
     let address = listener.local_addr().expect("a bound address");
-    tokio::spawn(endpoint("/rt", Arc::new(bidi_methods()), registry.clone()).serve(listener));
+    tokio::spawn(endpoint("/rt", Arc::new(bidi_methods()), registry.clone(), Permissive).serve(listener));
     let stream = TcpStream::connect(address).await.expect("the listener accepts");
     stream.set_nodelay(true).expect("the socket takes the option");
     client_over(stream, &registry, hello_streams()).await
@@ -1092,7 +1127,7 @@ fn session_loopback_bidi_end_first(c: &mut Criterion) {
 fn refusal_bench(c: &mut Criterion, name: &str, path: &str, request: &str, expected: &str) {
   let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
   let (methods, _ticks) = declared_methods();
-  let endpoint = endpoint(path, methods, Registry::new());
+  let endpoint = endpoint(path, methods, Registry::new(), Permissive);
   let read_status = || {
     runtime.block_on(async {
       let mut client = endpoint_pipe(&endpoint);
@@ -1141,7 +1176,7 @@ fn session_loopback_connect(c: &mut Criterion) {
   let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
   let (methods, _ticks) = declared_methods();
   let registry = Registry::new();
-  let endpoint = endpoint("/rt", methods, registry.clone());
+  let endpoint = endpoint("/rt", methods, registry.clone(), Permissive);
   let client = runtime.block_on(connect(&endpoint, &registry));
   assert_eq!(registry.len(), 1, "the session is registered");
   drop(client);
@@ -1150,11 +1185,83 @@ fn session_loopback_connect(c: &mut Criterion) {
   });
 }
 
+/// Measures registration and cleanup for an authenticated user.
+fn session_loopback_user(c: &mut Criterion) {
+  let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
+  let registry = Registry::new();
+  let user = "bench-user";
+  let endpoint = endpoint(
+    "/rt",
+    Arc::new(MethodRegistry::new()),
+    registry.clone(),
+    TestUser::Fixed(Principal::for_user(user)),
+  );
+  let client = runtime.block_on(connect(&endpoint, &registry));
+  assert_eq!(registry.user_sessions(user), std::slice::from_ref(&client.id));
+  runtime.block_on(client.close(&registry));
+  c.bench_function("session/loopback/connect_user", |b| {
+    b.iter(|| runtime.block_on(connect(&endpoint, &registry)));
+  });
+  runtime.block_on(async {
+    while !registry.is_empty() {
+      tokio::task::yield_now().await;
+    }
+  });
+  c.bench_function("session/loopback/end_with_user", |b| {
+    b.iter(|| {
+      runtime.block_on(async {
+        let client = connect(&endpoint, &registry).await;
+        client.close(&registry).await;
+        assert!(registry.user_sessions(user).is_empty());
+      })
+    });
+  });
+}
+
+/// Measures an application's out-of-bounds user ID through the protocol CLOSE response.
+fn session_loopback_user_refused(c: &mut Criterion) {
+  let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
+  let registry = Registry::new();
+  let auth = TestUser::Fixed(Principal::for_user("x".repeat(MAX_USER_ID_BYTES + 1)));
+  let endpoint = endpoint("/rt", Arc::new(MethodRegistry::new()), registry.clone(), auth);
+  let close = frame(0, 0x07, &[0xa1, 0x06, 0x08], &[]);
+  c.bench_function("session/loopback/connect_user_refused", |b| {
+    b.iter(|| {
+      runtime.block_on(async {
+        let mut socket = send_hello(endpoint_pipe(&endpoint), hello()).await;
+        let Some(Ok(Message::Binary(message))) = socket.next().await else {
+          panic!("no protocol CLOSE");
+        };
+        assert_eq!(message.as_ref(), close.as_slice());
+      })
+    });
+  });
+  assert!(registry.is_empty());
+}
+
+/// Reads one user's set of 64 live sessions.
+fn registry_users(c: &mut Criterion) {
+  let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
+  let registry = Registry::new();
+  let user = "bench-user";
+  let endpoint = endpoint(
+    "/rt",
+    Arc::new(MethodRegistry::new()),
+    registry.clone(),
+    TestUser::Fixed(Principal::for_user(user)),
+  );
+  let clients: Vec<_> = (0..64).map(|_| runtime.block_on(connect(&endpoint, &registry))).collect();
+  assert_eq!(registry.user_sessions(user).len(), clients.len());
+  c.bench_function("registry/users/sessions", |b| {
+    b.iter(|| registry.user_sessions(black_box(user)));
+  });
+}
+
 /// Adds and removes a session from one group and reads a group of 64 live sessions.
 fn registry_groups(c: &mut Criterion) {
   let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
   let registry = Registry::new();
-  let endpoint = endpoint("/rt", Arc::new(MethodRegistry::new()), registry.clone());
+  let endpoint = endpoint("/rt", Arc::new(MethodRegistry::new()), registry.clone(), Permissive);
   let client = runtime.block_on(connect(&endpoint, &registry));
   let add_remove = || {
     let group = GroupName::parse(black_box("room:42")).expect("a valid group");
@@ -1182,7 +1289,7 @@ fn registry_groups(c: &mut Criterion) {
 fn session_loopback_end_with_groups(c: &mut Criterion) {
   let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
   let registry = Registry::new();
-  let endpoint = endpoint("/rt", Arc::new(MethodRegistry::new()), registry.clone());
+  let endpoint = endpoint("/rt", Arc::new(MethodRegistry::new()), registry.clone(), Permissive);
   let groups: Vec<_> = (0..64)
     .map(|number| GroupName::parse(&format!("room:{number}")).expect("a valid group"))
     .collect();
@@ -1224,7 +1331,7 @@ fn session_loopback_end_open_calls(c: &mut Criterion) {
     )
     .expect("a new name");
   let registry = Registry::new();
-  let endpoint = endpoint("/rt", Arc::new(methods), registry.clone());
+  let endpoint = endpoint("/rt", Arc::new(methods), registry.clone(), Permissive);
   c.bench_function("session/loopback/end_open_calls", |b| {
     b.iter(|| {
       runtime.block_on(async {
@@ -1239,6 +1346,120 @@ fn session_loopback_end_open_calls(c: &mut Criterion) {
       })
     });
   });
+}
+
+/// Runs the requested target send and drains every expected NOTIFY before the next sample.
+async fn target_round(clients: &mut [Client], expected: &[usize], refused: bool) {
+  let mut frames = clients[0].call("bench/broadcast", black_box(&[0x80]), None).await;
+  let result = frames.pop().expect("the caller's final frame");
+  assert_eq!(
+    (result.1, result.2.as_slice()),
+    (RESULT, if refused { &[0xf4][..] } else { &[0xf5][..] })
+  );
+  for &index in expected {
+    let frame = if index == 0 && !frames.is_empty() {
+      frames.pop().expect("the caller's earlier NOTIFY")
+    } else {
+      clients[index].next().await
+    };
+    assert_eq!((frame.0, frame.1, frame.2.as_slice()), (0, NOTIFY, PROGRESS));
+  }
+  assert!(frames.is_empty());
+}
+
+/// Exercises target resolution, admission and enqueue through the public handler API.
+fn targets_loopback(c: &mut Criterion) {
+  for (name, count, expected) in [
+    ("all", 16, (0..16).collect::<Vec<_>>()),
+    ("group", 32, (0..16).collect()),
+    ("sessions", 16, (1..9).collect()),
+    ("session", 2, vec![1]),
+    ("except", 16, (1..16).collect()),
+    ("refused", 16, vec![]),
+    ("users", 4, vec![0, 1]),
+  ] {
+    let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
+    let registry = Registry::new();
+    let (mut methods, _ticks) = declared_methods();
+    let selected = Arc::new(OnceLock::<Target>::new());
+    let refused = name == "refused";
+    let target = Arc::clone(&selected);
+    let method = MethodName::parse("ui/progress").expect("a method name");
+    let handler = Handler::with_context(0, move |context: HandlerContext, _| {
+      let target = Arc::clone(&target);
+      let method = method.clone();
+      async move {
+        let base = target.get().expect("benchmark clients have connected");
+        let except;
+        let route = if name == "except" {
+          except = base
+            .clone()
+            .except([context.session_id().expect("established caller").clone()]);
+          &except
+        } else {
+          base
+        };
+        let arg = if refused {
+          Value::Bytes(vec![70])
+        } else {
+          Value::Unsigned(70)
+        };
+        let result = context.notify_target(route, &method, vec![arg]).await;
+        assert_eq!(result, if refused { Err(EncodeError::NotJson) } else { Ok(()) });
+        Ok(Value::Bool(result.is_ok()))
+      }
+    });
+    Arc::get_mut(&mut methods)
+      .expect("unshared during setup")
+      .register_server_method("bench/broadcast", MethodEntry::call(handler).returns::<bool>())
+      .expect("a new name");
+    let mut config = SessionConfig::default();
+    if refused {
+      config.codecs = vec![Codec::Cbor, Codec::Json];
+    }
+    let endpoint = endpoint_with("/rt", methods, registry.clone(), TestUser::Bearer, config);
+    let mut clients = runtime.block_on(async {
+      let mut clients = Vec::new();
+      for index in 0..count {
+        let client = if name == "users" {
+          let user = [Some("ana"), Some("ana"), Some("bo"), None][index];
+          connect_with(&endpoint, &registry, hello_as(user)).await
+        } else {
+          connect(&endpoint, &registry).await
+        };
+        clients.push(client);
+      }
+      clients
+    });
+    let target = match name {
+      "group" => {
+        let group = GroupName::parse("g").expect("a group name");
+        for &index in &expected {
+          assert_eq!(registry.add_to_group(&clients[index].id, &group), Ok(true));
+        }
+        Target::group(group)
+      }
+      "sessions" => {
+        let ids = expected.iter().map(|&index| clients[index].id.clone());
+        Target::sessions(ids.chain([SessionId::parse("s_missing").expect("a session ID")]))
+      }
+      "session" => Target::session(clients[1].id.clone()),
+      "users" => {
+        assert_eq!(
+          registry.user_sessions("ana").len(),
+          2,
+          "both benchmark sessions registered as ana"
+        );
+        Target::user(UserId::parse("ana").expect("a user ID"))
+      }
+      _ => Target::all(),
+    };
+    selected.set(target).expect("set once after WELCOME");
+    runtime.block_on(target_round(&mut clients, &expected, refused));
+    c.bench_function(&format!("targets/loopback/{name}"), |b| {
+      b.iter(|| runtime.block_on(target_round(&mut clients, &expected, refused)));
+    });
+  }
 }
 
 criterion_group!(
@@ -1263,8 +1484,12 @@ criterion_group!(
   session_loopback_bidi_end_first,
   endpoint_loopback_refusals,
   session_loopback_connect,
+  session_loopback_user,
+  session_loopback_user_refused,
+  registry_users,
   session_loopback_end_open_calls,
   registry_groups,
-  session_loopback_end_with_groups
+  session_loopback_end_with_groups,
+  targets_loopback
 );
 criterion_main!(benches);

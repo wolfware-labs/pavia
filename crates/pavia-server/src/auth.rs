@@ -70,18 +70,18 @@ impl Authorizer for AllowAll {
 
 /// The authenticated identity of a session, fixed for its life (§7.5).
 ///
-/// Two principals are equal when their stable IDs are, which by default is the user ID. A
-/// principal without a user ID makes an anonymous session (§2), and an anonymous principal never
-/// equals one with a user ID.
+/// Two principals are equal when both their stable IDs and their user IDs are equal (§7.5,
+/// §13.3). The user ID is also the default stable ID. A principal without a user ID makes an
+/// anonymous session (§2).
 ///
 /// ```
 /// use pavia_server::auth::Principal;
 ///
 /// assert_eq!(Principal::for_user("u-42"), Principal::for_user("u-42"));
 /// assert_ne!(Principal::for_user("u-42"), Principal::anonymous());
-/// assert_eq!(Principal::for_user("u-42").with_id("key-7"), Principal::for_user("u-9").with_id("key-7"));
+/// assert_ne!(Principal::for_user("u-42").with_id("key-7"), Principal::for_user("u-9").with_id("key-7"));
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Principal {
   id: Option<String>,
   user: Option<String>,
@@ -94,7 +94,12 @@ impl Principal {
     Self { id: None, user: None }
   }
 
-  /// The principal of user `user`, whose stable ID is the user ID.
+  /// The principal of user `user`, whose stable principal ID defaults to the user ID.
+  ///
+  /// An authenticator calls this constructor to set the session's user ID. Supply a unique,
+  /// stable ID for each account. IDs compare byte for byte, including case. An empty ID or one
+  /// longer than [`MAX_USER_ID_BYTES`](crate::sessions::MAX_USER_ID_BYTES) UTF-8 bytes causes
+  /// the session to close with INTERNAL before WELCOME.
   #[must_use]
   pub fn for_user(user: impl Into<String>) -> Self {
     let user = user.into();
@@ -113,13 +118,14 @@ impl Principal {
     }
   }
 
-  /// The stable ID that principal equality compares.
+  /// The stable principal ID. Equality compares this ID and the user ID.
   #[must_use]
   pub fn id(&self) -> Option<&str> {
     self.id.as_deref()
   }
 
-  /// The user ID, which targeting by user uses (§13.3). `None` for an anonymous session.
+  /// The user ID set by [`Self::for_user`], or `None` for an anonymous principal (§13.3).
+  /// After WELCOME, [`Registry::user_sessions`](crate::sessions::Registry::user_sessions) can look it up.
   #[must_use]
   pub fn user(&self) -> Option<&str> {
     self.user.as_deref()
@@ -131,14 +137,6 @@ impl Principal {
     self.user.is_none()
   }
 }
-
-impl PartialEq for Principal {
-  fn eq(&self, other: &Self) -> bool {
-    self.id == other.id && self.is_anonymous() == other.is_anonymous()
-  }
-}
-
-impl Eq for Principal {}
 
 /// The WebSocket upgrade request a session arrived on: its headers, cookies and peer address.
 #[derive(Clone)]

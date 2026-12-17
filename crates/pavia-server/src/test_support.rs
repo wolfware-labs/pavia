@@ -1,8 +1,11 @@
+use std::io;
 use std::net::SocketAddr;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::SinkExt;
+use pavia_proto::data::Value;
 use pavia_proto::frame::Limits;
 use pavia_proto::session::Config as SessionConfig;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -10,10 +13,19 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 
+use tracing::Dispatch;
+use tracing::dispatcher::DefaultGuard;
+use tracing::subscriber::NoSubscriber;
+
 use crate::methods::MethodName;
 use crate::websocket::{Endpoint, Transport};
 
 pub(crate) const EXPECT_WITHIN: Duration = Duration::from_secs(5);
+
+/// An array `depth` levels deep around a null.
+pub(crate) fn nested(depth: usize) -> Value {
+  (0..depth).fold(Value::Null, |item, _| Value::Array(vec![item]))
+}
 
 pub(crate) async fn serve_on_loopback<H, F>(endpoint: Endpoint<H>) -> SocketAddr
 where
@@ -75,4 +87,54 @@ pub(crate) fn has_ws_close(bytes: &[u8], code: u16) -> bool {
 
 pub(crate) async fn send<S: AsyncRead + AsyncWrite + Unpin>(socket: &mut WebSocketStream<S>, message: impl Into<Bytes>) {
   socket.send(Message::binary(message)).await.unwrap();
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct Captured(Arc<Mutex<Vec<u8>>>);
+
+impl Captured {
+  pub(crate) fn text(&self) -> String {
+    String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+  }
+}
+
+impl io::Write for Captured {
+  fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+    self.0.lock().unwrap().extend_from_slice(bytes);
+    Ok(bytes.len())
+  }
+
+  fn flush(&mut self) -> io::Result<()> {
+    Ok(())
+  }
+}
+
+/// Flushing a log writer preserves the text written through its clone.
+#[test]
+fn flushing_keeps_the_captured_text() {
+  use std::io::Write;
+
+  let captured = Captured::default();
+  let mut writer = captured.clone();
+  writer.write_all(b"one log line\n").unwrap();
+  writer.flush().unwrap();
+  assert_eq!(captured.text(), "one log line\n");
+}
+
+/// Captures this thread's log until the guard drops.
+///
+/// tracing-core asks only the current thread's subscriber for a new callsite's
+/// interest while one dispatcher is registered, so a test without a subscriber
+/// that reaches a callsite first would disable it for every test. The idle
+/// dispatcher kept in `OTHER` makes it ask every registered subscriber instead.
+pub(crate) fn capture_log() -> (Captured, DefaultGuard) {
+  static OTHER: OnceLock<Dispatch> = OnceLock::new();
+  OTHER.get_or_init(|| Dispatch::new(NoSubscriber::default()));
+  let log = Captured::default();
+  let writer = log.clone();
+  let subscriber = tracing_subscriber::fmt()
+    .with_ansi(false)
+    .with_writer(move || writer.clone())
+    .finish();
+  (log, tracing::subscriber::set_default(subscriber))
 }

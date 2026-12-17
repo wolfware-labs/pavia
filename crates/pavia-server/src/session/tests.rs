@@ -3,7 +3,7 @@ use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
@@ -30,9 +30,6 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode as WsClos
 use tokio_tungstenite::tungstenite::protocol::frame::coding::{Data, OpCode};
 use tokio_tungstenite::tungstenite::{Message, Utf8Bytes};
 use tokio_tungstenite::{WebSocketStream, client_async};
-use tracing::Dispatch;
-use tracing::dispatcher::DefaultGuard;
-use tracing::subscriber::NoSubscriber;
 
 use super::{Calls, Disclosure, Failed, Lane, Outgoing, Refusal, RunningCall, Slot, authenticated, run, validate_call};
 use crate::auth::{AllowAll, AuthFailure, Authenticator, Authorizer, Permissive, Principal, RequestContext};
@@ -40,8 +37,10 @@ use crate::methods::{
   Delivered, Finished, Handler, HandlerContext, HandlerError, ItemError, MethodEntry, MethodName, MethodRegistry, Pull,
   StatusError, Yielded,
 };
-use crate::sessions::{CallError, CallOptions, Calling, Claim, GroupName, Handle, Queued, Registry};
-use crate::test_support::{EXPECT_WITHIN, confirm, floor_frame, has_ws_close, send, serve_on_loopback, upgraded};
+use crate::sessions::{CallError, CallOptions, Calling, Claim, GroupName, Handle, QUEUE, Queued, Registry, Target, Welcomed};
+use crate::test_support::{
+  Captured, EXPECT_WITHIN, capture_log, confirm, floor_frame, has_ws_close, nested, send, serve_on_loopback, upgraded,
+};
 use crate::websocket::{Config, Endpoint, SUBPROTOCOL, Transport};
 
 type Socket = WebSocketStream<TcpStream>;
@@ -152,7 +151,7 @@ fn close_frame(code: u8) -> Vec<u8> {
 async fn closed(socket: &mut Socket) -> (Vec<Vec<u8>>, WsCloseCode, Utf8Bytes) {
   let mut binary = Vec::new();
   loop {
-    match socket.next().await.unwrap().unwrap() {
+    match next_message(socket, "a binary message or WebSocket close").await {
       Message::Binary(message) => binary.push(message.to_vec()),
       Message::Close(Some(frame)) => return (binary, frame.code, frame.reason),
       other => panic!("unexpected {other:?}"),
@@ -280,7 +279,10 @@ async fn ends_on_an_abrupt_drop() {
 async fn ends_on_a_websocket_close_without_close_frame() {
   let (mut socket, ending) = connect().await;
   socket.close(None).await.unwrap();
-  assert!(matches!(socket.next().await, Some(Ok(Message::Close(_)))));
+  assert!(matches!(
+    next_message(&mut socket, "a WebSocket close").await,
+    Message::Close(_)
+  ));
   assert_eq!(ending.await.unwrap(), Ending::TransportLost);
 }
 
@@ -365,7 +367,7 @@ async fn sends_welcome_and_stops_the_handshake_timer() {
 }
 
 async fn next_welcome<S: AsyncRead + AsyncWrite + Unpin>(socket: &mut WebSocketStream<S>) -> BTreeMap<u64, Value> {
-  match socket.next().await.unwrap().unwrap() {
+  match next_message(socket, "WELCOME").await {
     Message::Binary(message) => welcome(&message),
     other => panic!("expected WELCOME, got {other:?}"),
   }
@@ -634,10 +636,77 @@ async fn closes_a_slow_authenticator_with_handshake_timeout() {
   ));
 }
 
+#[tokio::test]
+async fn closes_before_welcome_when_the_authenticator_returns_an_invalid_user_id() {
+  use pavia_proto::user_id::MAX_USER_ID_BYTES;
+
+  for user in [
+    String::new(),
+    "x".repeat(MAX_USER_ID_BYTES + 1),
+    "é".repeat(MAX_USER_ID_BYTES / 2 + 1),
+  ] {
+    let (log, _logging) = capture_log();
+    let registry = Registry::new();
+    let auth = Recording::answering(Some(Ok(Principal::for_user(&user))));
+    let (mut socket, _, ending) = connect_to(registry.clone(), auth, SessionConfig::default()).await;
+    send(&mut socket, bearer_hello()).await;
+    assert_eq!(
+      next_message(&mut socket, "CLOSE").await,
+      Message::Binary(close_frame(8).into())
+    );
+    let (remaining, code, _) = closed(&mut socket).await;
+    assert!(remaining.is_empty());
+    assert_eq!(code, WsCloseCode::from(4008));
+    assert_eq!(
+      ending.await.unwrap(),
+      Ending::Closed {
+        code: CloseCode::Internal,
+        msg: None,
+        by: Side::Server
+      }
+    );
+    assert!(registry.is_empty());
+    let text = log.text();
+    let errors: Vec<_> = text.lines().filter(|line| line.contains("ERROR")).collect();
+    assert_eq!(errors.len(), 1, "{text}");
+    assert!(errors[0].contains(&format!("length={}", user.len())), "{text}");
+    assert!(errors[0].contains(&format!("limit={MAX_USER_ID_BYTES}")), "{text}");
+    if !user.is_empty() {
+      assert!(!text.contains(&user));
+    }
+  }
+}
+
+#[tokio::test]
+async fn welcomes_and_indexes_a_user_at_the_byte_limit() {
+  let user = "x".repeat(pavia_proto::user_id::MAX_USER_ID_BYTES);
+  let registry = Registry::new();
+  let auth = Recording::answering(Some(Ok(Principal::for_user(&user))));
+  let (mut socket, _, ending) = connect_to(registry.clone(), auth, SessionConfig::default()).await;
+  send(&mut socket, bearer_hello()).await;
+  let header = next_welcome(&mut socket).await;
+  assert_eq!(header.get(&36), Some(&Value::Text(user.clone())));
+  let id = welcome_id(&header);
+  eventually(
+    || registry.user_sessions(&user) == std::slice::from_ref(&id),
+    "the user is registered after WELCOME",
+  )
+  .await;
+  send(&mut socket, close_frame(0)).await;
+  assert!(mirrored_client_close(&mut socket, ending).await.is_empty());
+}
+
 #[test]
 fn closes_with_internal_when_the_session_id_cannot_be_generated() {
+  let (log, _logging) = capture_log();
   let failed = std::io::Error::other("no entropy");
   let input = authenticated(&Principal::for_user("ada"), Err(failed));
+  let text = log.text();
+  let errors: Vec<_> = text.lines().filter(|line| line.contains("ERROR")).collect();
+  assert_eq!(errors.len(), 1, "{text}");
+  assert!(errors[0].contains("session ID could not be generated"), "{text}");
+  assert!(errors[0].contains("no entropy"), "{text}");
+  assert!(!text.contains("ada"));
   assert!(matches!(
     input,
     Input::Command(Command::Close {
@@ -653,7 +722,7 @@ fn hands_the_generated_id_and_user_to_the_session() {
   let input = authenticated(&Principal::for_user("ada"), Ok(id.clone()));
   assert!(matches!(
     input,
-    Input::Authenticated { session, user: Some(user) } if session == id && user == "ada"
+    Input::Authenticated { session, user: Some(user) } if session == id && user.as_str() == "ada"
   ));
 }
 
@@ -887,6 +956,19 @@ fn recording(
   Endpoint<impl Fn(Transport) -> Boxed + Clone + Send + Sync + 'static>,
   mpsc::UnboundedReceiver<Ending>,
 ) {
+  recording_with(registry, methods, config, Arc::new(Permissive))
+}
+
+/// Records every ending while authenticating connections with the supplied policy.
+fn recording_with<A: Authenticator + 'static>(
+  registry: &Registry,
+  methods: MethodRegistry<Handler>,
+  config: SessionConfig,
+  auth: Arc<A>,
+) -> (
+  Endpoint<impl Fn(Transport) -> Boxed + Clone + Send + Sync + 'static>,
+  mpsc::UnboundedReceiver<Ending>,
+) {
   let (ended, endings) = mpsc::unbounded_channel();
   let methods = Arc::new(methods);
   let registry = registry.clone();
@@ -895,14 +977,25 @@ fn recording(
     let registry = registry.clone();
     let ended = ended.clone();
     let methods = Arc::clone(&methods);
+    let auth = Arc::clone(&auth);
     Box::pin(async move {
-      let _ = ended.send(run(transport, &registry, &methods, &Permissive, &Arc::new(AllowAll)).await);
+      let _ = ended.send(run(transport, &registry, &methods, &*auth, &Arc::new(AllowAll)).await);
     })
   });
   (endpoint, endings)
 }
 
+/// Opens a duplex client using the default CBOR codec.
 async fn welcomed_over_duplex<H, F>(endpoint: &Endpoint<H>) -> (WebSocketStream<DuplexStream>, SessionId)
+where
+  H: Fn(Transport) -> F + Clone + Send + Sync + 'static,
+  F: Future<Output = ()> + Send + 'static,
+{
+  welcomed_over_duplex_with(endpoint, b"cbor").await
+}
+
+/// Opens a duplex client using the given codec.
+async fn welcomed_over_duplex_with<H, F>(endpoint: &Endpoint<H>, codec: &[u8; 4]) -> (WebSocketStream<DuplexStream>, SessionId)
 where
   H: Fn(Transport) -> F + Clone + Send + Sync + 'static,
   F: Future<Output = ()> + Send + 'static,
@@ -911,7 +1004,8 @@ where
   let endpoint = endpoint.clone();
   tokio::spawn(async move { endpoint.serve_connection(server, None).await });
   let mut socket = open(client).await;
-  let id = established(&mut socket).await;
+  send(&mut socket, hello_frame_with(codec)).await;
+  let id = welcome_id(&next_welcome(&mut socket).await);
   (socket, id)
 }
 
@@ -981,7 +1075,8 @@ fn closed_with(endings: &[Ending], code: CloseCode, by: Side) -> usize {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn leaves_the_registry_empty_after_ten_thousand_sessions() {
   let registry = Registry::new();
-  let (endpoint, mut endings) = recording(&registry, MethodRegistry::new(), SessionConfig::default());
+  let auth = Recording::answering(Some(Ok(Principal::for_user("shared"))));
+  let (endpoint, mut endings) = recording_with(&registry, MethodRegistry::new(), SessionConfig::default(), auth);
   let mut clients = tokio::task::JoinSet::new();
   let shared = GroupName::parse("g").unwrap();
   for client in 0..50 {
@@ -992,6 +1087,7 @@ async fn leaves_the_registry_empty_after_ten_thousand_sessions() {
       for cycle in 0..200 {
         let (mut socket, id) = welcomed_over_duplex(&endpoint).await;
         eventually(|| registry.get(&id).is_some(), "the session is registered after WELCOME").await;
+        assert!(registry.user_sessions("shared").contains(&id));
         assert_eq!(registry.add_to_group(&id, &shared), Ok(true));
         let personal = GroupName::parse(id.as_str()).unwrap();
         assert_eq!(registry.add_to_group(&id, &personal), Ok(true));
@@ -1012,6 +1108,7 @@ async fn leaves_the_registry_empty_after_ten_thousand_sessions() {
   collect(&mut endings, 10_000).await;
   eventually(|| registry.is_empty(), "every session leaves the registry").await;
   assert_eq!(registry.group_count(), 0);
+  assert_eq!(registry.user_count(), 0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1250,13 +1347,16 @@ struct Answer {
   data: Vec<u8>,
 }
 
-async fn next_answer<S: AsyncRead + AsyncWrite + Unpin>(socket: &mut WebSocketStream<S>) -> Answer {
-  let Message::Binary(message) = tokio::time::timeout(EXPECT_WITHIN, socket.next())
+async fn next_message<S: AsyncRead + AsyncWrite + Unpin>(socket: &mut WebSocketStream<S>, what: &str) -> Message {
+  tokio::time::timeout(EXPECT_WITHIN, socket.next())
     .await
-    .expect("an answer")
+    .expect(what)
     .unwrap()
     .unwrap()
-  else {
+}
+
+async fn next_answer<S: AsyncRead + AsyncWrite + Unpin>(socket: &mut WebSocketStream<S>) -> Answer {
+  let Message::Binary(message) = next_message(socket, "an answer").await else {
     panic!("expected a binary message");
   };
   answer_in(&message)
@@ -1942,26 +2042,6 @@ async fn shares_one_authorizer_between_the_calls_of_a_session() {
   assert_eq!((runs.load(Ordering::SeqCst), authorizer.0.load(Ordering::SeqCst)), (1, 2));
 }
 
-#[derive(Clone, Default)]
-struct Captured(Arc<Mutex<Vec<u8>>>);
-
-impl Captured {
-  fn text(&self) -> String {
-    String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
-  }
-}
-
-impl io::Write for Captured {
-  fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-    self.0.lock().unwrap().extend_from_slice(bytes);
-    Ok(bytes.len())
-  }
-
-  fn flush(&mut self) -> io::Result<()> {
-    Ok(())
-  }
-}
-
 fn failing() -> Arc<MethodRegistry<Handler>> {
   let mut methods = MethodRegistry::new();
   methods
@@ -2040,24 +2120,6 @@ fn failing() -> Arc<MethodRegistry<Handler>> {
 #[derive(Debug, thiserror::Error)]
 #[error("loading the user failed")]
 struct LoadFailed(#[source] io::Error);
-
-/// Captures this thread's log until the guard drops.
-///
-/// tracing-core asks only the current thread's subscriber for a new callsite's
-/// interest while one dispatcher is registered, so a test without a subscriber
-/// that reaches a callsite first would disable it for every test. The idle
-/// dispatcher kept in `OTHER` makes it ask every registered subscriber instead.
-fn capture_log() -> (Captured, DefaultGuard) {
-  static OTHER: OnceLock<Dispatch> = OnceLock::new();
-  OTHER.get_or_init(|| Dispatch::new(NoSubscriber::default()));
-  let log = Captured::default();
-  let writer = log.clone();
-  let subscriber = tracing_subscriber::fmt()
-    .with_ansi(false)
-    .with_writer(move || writer.clone())
-    .finish();
-  (log, tracing::subscriber::set_default(subscriber))
-}
 
 async fn logged_answer(method: &str) -> (Answer, String) {
   let (log, _logging) = capture_log();
@@ -2294,7 +2356,12 @@ fn bare_calls(methods: &MethodRegistry<Handler>) -> Calls<'_, AllowAll> {
     running: JoinSet::new(),
     streams: HashMap::new(),
     tasks: HashMap::new(),
-    registered: None,
+    delivery: Arc::new(crate::delivery::Delivery {
+      registry: Registry::new(),
+      client: Arc::clone(methods.client_declarations()),
+      codecs: vec![Codec::Cbor],
+    }),
+    id: None,
     lane: Lane::default(),
     outgoing: Outgoing::default(),
     handle: Handle::channel().0,
@@ -4283,10 +4350,6 @@ fn nested_arrays(depth: usize) -> Vec<u8> {
   data
 }
 
-fn nested(depth: u64) -> Arg {
-  (0..depth).fold(Arg::Null, |item, _| Arg::Array(vec![item]))
-}
-
 fn nesting() -> (Arc<MethodRegistry<Handler>>, Arc<AtomicUsize>) {
   let runs = Arc::new(AtomicUsize::new(0));
   let mut methods = MethodRegistry::new();
@@ -4310,7 +4373,7 @@ fn nesting() -> (Arc<MethodRegistry<Handler>>, Arc<AtomicUsize>) {
         let [Arg::Unsigned(depth)] = arguments.as_slice() else {
           return Arg::Null;
         };
-        nested(*depth)
+        nested(usize::try_from(*depth).expect("the test depth fits usize"))
       })),
     )
     .unwrap();
@@ -4643,10 +4706,11 @@ async fn bounds_the_items_a_handler_sends_to_a_client_that_stops_reading_whateve
   let flood = Handler::server_stream(0, move |_, mut yields, _| {
     let sent = Arc::clone(&counting);
     async move {
-      loop {
+      for _ in 0..64 {
         yields.send(Arg::Bytes(vec![0; 16_381])).await?;
         sent.fetch_add(1, Ordering::SeqCst);
       }
+      Ok(())
     }
   });
   methods
@@ -4679,4 +4743,202 @@ async fn bounds_the_items_a_handler_sends_to_a_client_that_stops_reading_whateve
     "{late} sends completed toward a client that reads nothing"
   );
   drop(socket);
+}
+
+fn target_methods() -> MethodRegistry<Handler> {
+  let mut methods = declared();
+  let handler = Handler::with_context(2, |context: HandlerContext, arguments| async move {
+    let [Arg::Text(route), Arg::Text(payload)] = arguments.as_slice() else {
+      panic!("expected route and payload");
+    };
+    let method = if payload == "undeclared" {
+      "ui/missing"
+    } else {
+      "ui/progress"
+    };
+    let arg = match payload.as_str() {
+      "bytes" | "undeclared" => Arg::Bytes(vec![1]),
+      "depth15" => nested(15),
+      "depth16" => nested(16),
+      "null" => Arg::Null,
+      _ => panic!("unknown test payload {payload}"),
+    };
+    let method = MethodName::parse(method).unwrap();
+    let result = if route == "own" {
+      context.notify(&method, vec![arg]).await
+    } else {
+      let id = context.session_id().unwrap();
+      let target = match route.as_str() {
+        "all" => Target::all(),
+        "self" => Target::session(id.clone()),
+        "sessions" => Target::sessions([id.clone()]),
+        "nobody" => Target::group(GroupName::parse("nobody").unwrap()),
+        "missing" => Target::session(SessionId::parse("s_missing").unwrap()),
+        _ => panic!("unknown test route {route}"),
+      };
+      context.notify_target(&target, &method, vec![arg]).await.map(|()| true)
+    };
+    let answer = match result {
+      Ok(true) => "sent",
+      Ok(false) => "not sent",
+      Err(EncodeError::TooDeep) => "too deep",
+      Err(EncodeError::NotJson) => "not json",
+      other => panic!("unexpected admission result {other:?}"),
+    };
+    Ok(Arg::Text(answer.to_owned()))
+  });
+  methods
+    .register_server_method(
+      "room/send",
+      MethodEntry::call(handler)
+        .param::<String>("route")
+        .param::<String>("payload")
+        .returns::<String>(),
+    )
+    .unwrap();
+  methods
+}
+
+async fn send_target(socket: &mut WebSocketStream<DuplexStream>, stream: u8, codec: Codec, route: &str, payload: &str) {
+  let args = Arg::Array(vec![Arg::Text(route.to_owned()), Arg::Text(payload.to_owned())]);
+  let data = crate::methods::encode(&args, codec, 0).unwrap();
+  send(socket, call_frame(stream, "room/send", &data)).await;
+}
+
+async fn target_frames(
+  socket: &mut WebSocketStream<DuplexStream>,
+  stream: u8,
+  codec: Codec,
+  status: &str,
+  notification: Option<&Arg>,
+) {
+  let mut frames = vec![next_answer(socket).await];
+  if notification.is_some() {
+    frames.push(next_answer(socket).await);
+    frames.sort_by_key(|frame| frame.stream);
+  }
+  let result = frames.pop().unwrap();
+  assert_eq!((result.stream, result.frame_type), (u64::from(stream), 0x13));
+  assert_eq!(
+    result.data,
+    crate::methods::encode(&Arg::Text(status.to_owned()), codec, 0)
+      .unwrap()
+      .as_ref()
+  );
+  if let Some(arg) = notification {
+    let notify = frames.pop().unwrap();
+    assert_eq!((notify.stream, notify.frame_type), (0, 0x20));
+    assert_eq!(notify.header[&2], Value::Text("ui/progress".to_owned()));
+    assert_eq!(
+      notify.data,
+      crate::methods::encode(&Arg::Array(vec![arg.clone()]), codec, 0)
+        .unwrap()
+        .as_ref()
+    );
+  }
+  assert!(tokio::time::timeout(Duration::from_millis(20), socket.next()).await.is_err());
+}
+
+#[tokio::test]
+async fn target_admission_distinguishes_single_session_from_fanout() {
+  let (log, _guard) = capture_log();
+  let registry = Registry::new();
+  let mut config = SessionConfig::default();
+  config.codecs = vec![Codec::Cbor, Codec::Json];
+  let (endpoint, _endings) = recording(&registry, target_methods(), config);
+  let (mut socket, id) = welcomed_over_duplex(&endpoint).await;
+  eventually(|| registry.get(&id).is_some(), "sender to register").await;
+  for (index, (route, payload, result, notification)) in [
+    ("all", "bytes", "not json", None),
+    ("sessions", "bytes", "not json", None),
+    ("self", "bytes", "sent", Some(Arg::Bytes(vec![1]))),
+    ("all", "depth15", "sent", Some(nested(15))),
+    ("all", "depth16", "too deep", None),
+    ("self", "depth15", "sent", Some(nested(15))),
+    ("self", "depth16", "too deep", None),
+    ("nobody", "bytes", "not json", None),
+    ("missing", "bytes", "sent", None),
+    ("own", "bytes", "sent", Some(Arg::Bytes(vec![1]))),
+    ("all", "undeclared", "sent", None),
+  ]
+  .into_iter()
+  .enumerate()
+  {
+    let stream = u8::try_from(2 * (index + 1)).unwrap();
+    send_target(&mut socket, stream, Codec::Cbor, route, payload).await;
+    target_frames(&mut socket, stream, Codec::Cbor, result, notification.as_ref()).await;
+  }
+  let text = log.text();
+  let mut refused = text
+    .lines()
+    .filter(|line| line.contains("notification to the client refused"));
+  let line = refused.next().expect("one refusal was logged");
+  let sender = format!("session=\"{}\"", id.as_str());
+  assert!(line.split_whitespace().any(|field| field == sender), "{line}");
+  assert!(refused.next().is_none(), "{text}");
+  let (mut json, id) = welcomed_over_duplex_with(&endpoint, b"json").await;
+  eventually(|| registry.get(&id).is_some(), "json session to register").await;
+  send_target(&mut json, 2, Codec::Json, "self", "bytes").await;
+  target_frames(&mut json, 2, Codec::Json, "not json", None).await;
+}
+
+/// A fan-out encodes each recipient's notification in its negotiated codec.
+#[tokio::test]
+async fn target_encodes_each_recipient_in_its_own_codec() {
+  let registry = Registry::new();
+  let mut config = SessionConfig::default();
+  config.codecs = vec![Codec::Cbor, Codec::Json];
+  let (endpoint, _endings) = recording(&registry, target_methods(), config);
+  let (mut cbor, cbor_id) = welcomed_over_duplex(&endpoint).await;
+  let (mut json, json_id) = welcomed_over_duplex_with(&endpoint, b"json").await;
+  eventually(
+    || registry.get(&cbor_id).is_some() && registry.get(&json_id).is_some(),
+    "both recipients to register",
+  )
+  .await;
+
+  send_target(&mut cbor, 2, Codec::Cbor, "all", "null").await;
+  target_frames(&mut cbor, 2, Codec::Cbor, "sent", Some(&Arg::Null)).await;
+  let notify = next_answer(&mut json).await;
+  assert_eq!((notify.stream, notify.frame_type), (0, 0x20));
+  assert_eq!(notify.header[&2], Value::Text("ui/progress".to_owned()));
+  assert_eq!(
+    notify.data,
+    crate::methods::encode(&Arg::Array(vec![Arg::Null]), Codec::Json, 0)
+      .unwrap()
+      .as_ref()
+  );
+}
+
+#[tokio::test]
+async fn target_sends_to_both_live_sessions_while_another_queue_is_full() {
+  let registry = Registry::new();
+  let (endpoint, _endings) = recording(&registry, target_methods(), SessionConfig::default());
+  let (mut sender, _) = welcomed_over_duplex(&endpoint).await;
+  let (mut other, _) = welcomed_over_duplex(&endpoint).await;
+  let (slow, inbox) = Handle::channel();
+  let id = SessionId::parse("s_slow").unwrap();
+  let _registration = registry.register(
+    Welcomed {
+      id,
+      user: None,
+      codec: Codec::Cbor,
+    },
+    slow.clone(),
+  );
+  for _ in 0..QUEUE {
+    slow
+      .send_checked("ui/progress".to_owned(), Bytes::from_static(&[0x81, 0xf6]))
+      .await
+      .unwrap();
+  }
+  eventually(|| registry.len() == 3, "all recipients to register").await;
+  send_target(&mut sender, 2, Codec::Cbor, "all", "null").await;
+  for socket in [&mut sender, &mut other] {
+    let frame = next_answer(socket).await;
+    assert_eq!((frame.stream, frame.frame_type, frame.data), (0, 0x20, vec![0x81, 0xf6]));
+  }
+  assert!(tokio::time::timeout(Duration::from_millis(20), sender.next()).await.is_err());
+  drop(inbox);
+  target_frames(&mut sender, 2, Codec::Cbor, "sent", None).await;
 }

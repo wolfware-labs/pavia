@@ -29,8 +29,8 @@
 //! A validated HELLO yields [`Output::Authenticate`]. The driver runs the authenticator and feeds
 //! its answer back as [`Input::Authenticated`] or [`Input::AuthFailed`]; the handshake timer keeps
 //! running meanwhile, so a slow authenticator ends in HANDSHAKE_TIMEOUT (§7.1). Right before
-//! WELCOME it yields [`Output::Established`] with the new session ID; the driver makes the session
-//! reachable once that WELCOME is written, never before (§13.4, §14). WELCOME carries the
+//! WELCOME it yields [`Output::Established`] with the new session ID and the authenticated user ID,
+//! if any. The driver makes the session reachable once that WELCOME is written (§13.4, §14). WELCOME carries the
 //! configured contract fingerprint, and a HELLO whose fingerprint differs or is missing yields
 //! [`Output::ContractMismatch`] between [`Output::Established`] and that WELCOME; a server without
 //! a fingerprint never does (§7.2).
@@ -103,6 +103,7 @@ use crate::stream::credit::{ReceiveWindow, SendWindow, initial_credit};
 use crate::stream::ids::{self, Admitted, StreamIds};
 use crate::stream::queue::{ItemQueue, Take};
 use crate::stream::{self, Binding, CONTROL, Origin, Role, Shape, Side};
+use crate::user_id::UserId;
 use crate::wire::envelope;
 use crate::wire::header::HeaderLimits;
 use crate::wire::varint;
@@ -132,7 +133,7 @@ pub enum Input {
     /// The session ID the driver assigned, WELCOME `session`.
     session: SessionId,
     /// The principal's user ID, WELCOME `user`; `None` for an anonymous session (§2).
-    user: Option<String>,
+    user: Option<UserId>,
   },
   /// The authenticator refused the client after [`Output::Authenticate`].
   AuthFailed(AuthFailure),
@@ -221,6 +222,8 @@ pub enum Output {
   Established {
     /// The session ID WELCOME carries.
     session: SessionId,
+    /// The authenticated user ID WELCOME carries, if any.
+    user: Option<UserId>,
   },
   /// Close the transport. On WebSocket the close code is `4000 + code` and the reason is cut
   /// to 123 bytes on a character boundary (§4.3, §7.7).
@@ -921,7 +924,7 @@ impl Session {
     }
   }
 
-  fn welcome(&mut self, session: &SessionId, user: Option<String>) {
+  fn welcome(&mut self, session: &SessionId, user: Option<UserId>) {
     let (hello, negotiated) = match std::mem::replace(&mut self.state, State::Ended) {
       State::Handshaking { hello, negotiated, .. } => (hello, negotiated),
       other => {
@@ -940,7 +943,7 @@ impl Session {
       idle: self.config.idle_ms(),
       resume_window: None,
       contract: self.config.0.contract.map(|server| server.bytes()),
-      user,
+      user: user.as_ref().map(|id| id.as_str().to_owned()),
       resumed: None,
       ack: None,
       lost: None,
@@ -955,6 +958,7 @@ impl Session {
     };
     self.outputs.push_back(Output::Established {
       session: session.clone(),
+      user,
     });
     self.outputs.extend(mismatch);
     self.transmit(&welcome);

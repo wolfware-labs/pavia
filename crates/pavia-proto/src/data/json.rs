@@ -44,9 +44,9 @@ pub(super) fn decode(data: &[u8], max_depth: usize, max_decoded: usize) -> Resul
   Ok(value)
 }
 
-pub(super) fn encode(value: &Value, max_depth: usize, out: &mut impl BufMut) -> Result<(), EncodeError> {
-  check(value, max_depth, 0)?;
-  write(value, &mut JsonOut(out), 0, max_depth)
+/// Writes the JSON bytes at the same framing depth used by [`super::check`].
+pub(super) fn encode(value: &Value, max_depth: usize, parent: usize, out: &mut impl BufMut) -> Result<(), EncodeError> {
+  write(value, &mut JsonOut(out), parent, max_depth)
 }
 
 /// Refuses a value with no JSON form, or nested past `max_depth` in arrays and objects with
