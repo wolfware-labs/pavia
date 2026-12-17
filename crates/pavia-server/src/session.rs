@@ -483,6 +483,26 @@ impl Disclosure {
     self.answer(stream, || message)
   }
 
+  fn authorizer_panicked(
+    &mut self,
+    session: Option<&str>,
+    stream: u64,
+    method: &MethodName,
+    payload: &(dyn Any + Send),
+  ) -> String {
+    let message = panic_message(payload);
+    if self.failures.admit(session, method, Failure::AuthorizerPanic, "call") {
+      tracing::error!(
+        session,
+        stream,
+        method = method.as_str(),
+        panic = %log_text(message),
+        "call authorizer panicked"
+      );
+    }
+    self.message(|| message)
+  }
+
   fn answer<T: AsRef<str>>(&self, stream: u64, message: impl FnOnce() -> T) -> Command {
     internal_error(stream, self.message(message))
   }
@@ -943,17 +963,8 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
         let refusal = match reason {
           Refused::Denied(refusal) => refusal,
           Refused::AuthorizerPanicked(payload) => {
-            let message = panic_message(&*payload);
-            if self.disclosure.failures.admit(id, &method, Failure::AuthorizerPanic, "call") {
-              tracing::error!(
-                session = id,
-                stream,
-                method = method.as_str(),
-                panic = %log_text(message),
-                "call authorizer panicked"
-              );
-            }
-            Refusal::new(StatusCode::Internal, self.disclosure.message(|| message))
+            let msg = self.disclosure.authorizer_panicked(id, stream, &method, &*payload);
+            Refusal::new(StatusCode::Internal, msg)
           }
         };
         if let Some(stop) = stop {
