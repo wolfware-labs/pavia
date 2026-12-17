@@ -25,7 +25,7 @@
 //! session that belongs to 64 groups (§13.2).
 
 use std::future::Future;
-use std::future::poll_fn;
+use std::future::{poll_fn, ready};
 use std::hint::black_box;
 use std::pin::{Pin, pin};
 use std::sync::{Arc, OnceLock};
@@ -549,6 +549,40 @@ fn session_loopback_call(c: &mut Criterion) {
   assert_eq!(data, &HELLO_ARGUMENT[1..]);
   c.bench_function("session/loopback/call", |b| {
     b.iter(|| runtime.block_on(client.call("bench/echo", black_box(HELLO_ARGUMENT), None)));
+  });
+}
+
+fn session_loopback_caller(c: &mut Criterion) {
+  let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
+  let registry = Registry::new();
+  let room = GroupName::parse("room:42").expect("a valid group");
+  let group = room.clone();
+  let caller = Handler::with_context(0, move |context: HandlerContext, _| {
+    let user = context.principal().user().expect("an authenticated caller");
+    ready(Ok(Value::Array(vec![
+      Value::Text(user.to_owned()),
+      Value::Bool(context.is_in_group(&group)),
+    ])))
+  });
+  let mut methods = MethodRegistry::new();
+  methods
+    .register_server_method("bench/caller", MethodEntry::call(caller))
+    .expect("a new name");
+  let endpoint = endpoint(
+    "/rt",
+    Arc::new(methods),
+    registry.clone(),
+    TestUser::Fixed(Principal::for_user("bench-user")),
+  );
+  let mut client = runtime.block_on(connect(&endpoint, &registry));
+  assert_eq!(registry.add_to_group(&client.id, &room), Ok(true));
+  let received = runtime.block_on(client.call("bench/caller", &[0x80], None));
+  let [(2, RESULT, data)] = received.as_slice() else {
+    panic!("{received:?}");
+  };
+  assert_eq!(data, b"\x82\x6abench-user\xf5");
+  c.bench_function("session/loopback/caller", |b| {
+    b.iter(|| runtime.block_on(client.call("bench/caller", black_box(&[0x80]), None)));
   });
 }
 
@@ -1618,6 +1652,7 @@ criterion_group!(
   methods_client_method,
   manifest_render,
   session_loopback_call,
+  session_loopback_caller,
   session_loopback_server_call,
   session_loopback_notify,
   session_loopback_raw_notify,
