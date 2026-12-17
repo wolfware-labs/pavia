@@ -1,3 +1,11 @@
+//! Each session counts failures by registered method and failure kind, separately for calls
+//! and notifications. The registry bounds the number of method keys. [`FailureLog::admit`]
+//! allows five log lines per pair, writes one closing line on the sixth failure and silences
+//! later failures for that pair.
+//!
+//! [`panic_message`] borrows the text of a `&str` or `String` payload and returns a fixed
+//! message for any other type.
+
 use std::any::Any;
 use std::collections::HashMap;
 use std::error::Error;

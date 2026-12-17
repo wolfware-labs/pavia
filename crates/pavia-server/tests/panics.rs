@@ -1,3 +1,6 @@
+//! WebSocket scripts for panic isolation (§8.4). With both CBOR and JSON, a panic ends
+//! the affected call with an internal error and leaves the session able to serve other calls.
+
 mod runner;
 mod support;
 
