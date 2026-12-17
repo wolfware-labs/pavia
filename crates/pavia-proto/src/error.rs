@@ -192,6 +192,20 @@ pub enum Outcome {
   },
 }
 
+impl Outcome {
+  /// The status for an ERROR the session sends to the caller.
+  pub(crate) fn per_call_status(self) -> Option<ErrorStatus> {
+    match self {
+      Self::PerCall { status, .. } => Some(status),
+      Self::SessionFatal(_)
+      | Self::PerRequest { .. }
+      | Self::Local { .. }
+      | Self::ReportToProducer { .. }
+      | Self::Dropped { .. } => None,
+    }
+  }
+}
+
 /// The error for [`ErrorStatus::try_from`] given [`StatusCode::Ok`].
 #[derive(Debug, Error, Copy, Clone, Eq, PartialEq)]
 #[error("status OK is not an error status")]
@@ -358,6 +372,15 @@ mod tests {
       ProtocolError::FrameTypeNotAllowed.outcome(),
       Outcome::SessionFatal(CloseCode::ProtocolError)
     );
+  }
+
+  #[test]
+  fn only_a_per_call_outcome_supplies_a_refusal_status() {
+    assert_eq!(
+      ProtocolError::CallAboveMaxCalls.outcome().per_call_status(),
+      Some(ErrorStatus(StatusCode::ResourceExhausted))
+    );
+    assert_eq!(ProtocolError::LocalCallAboveMaxCalls.outcome().per_call_status(), None);
   }
 
   #[test]
