@@ -139,7 +139,9 @@ export async function publishCrates({ names, version, api, fetch, run = runPubli
         const options = { api, fetch, timeoutMs: REREAD_TIMEOUT_MS, sleep };
         const pending = await crateVersionsMissing({ ...options, names: missing, version });
         const published = missing.filter((name) => !pending.includes(name));
-        if (published.length) await checkOwners({ ...options, names: published, waitFirst: true, existing: true });
+        if (published.length) {
+          await checkOwners({ ...options, names: published, listed: new Set(published), waitFirst: true });
+        }
         return pending;
       });
       if (!missing.length) return;

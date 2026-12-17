@@ -64,29 +64,32 @@ function parseJson(text, url, what) {
   }
 }
 
-export async function missingCrates({ names, version, fetch = globalThis.fetch, index = CRATES_INDEX }) {
+export async function readCrateIndex({ names, version, fetch = globalThis.fetch, index = CRATES_INDEX }) {
   const missing = [];
+  const listed = new Set();
   for (const name of names) {
     const url = `${index}/${indexPath(name)}`;
     const body = await read(fetch, url);
-    const versions =
-      body === null
-        ? []
-        : body
-            .split("\n")
-            .filter((line) => line !== "")
-            .map((line) => {
-              const { vers } = parseJson(line, url, "a line");
-              if (typeof vers !== "string") {
-                throw new RegistryError(`${url} holds a line with no version`);
-              }
-              return vers;
-            });
+    if (body === null) {
+      missing.push(name);
+      continue;
+    }
+    listed.add(name);
+    const versions = body
+      .split("\n")
+      .filter((line) => line !== "")
+      .map((line) => {
+        const { vers } = parseJson(line, url, "a line");
+        if (typeof vers !== "string") {
+          throw new RegistryError(`${url} holds a line with no version`);
+        }
+        return vers;
+      });
     if (!versions.includes(version)) {
       missing.push(name);
     }
   }
-  return missing;
+  return { missing, listed };
 }
 
 async function* crateReads({
@@ -124,11 +127,14 @@ function readOwners() {
   return parseOwners(readFileSync(new URL("./owners.txt", import.meta.url), "utf8"));
 }
 
-export async function foreignOwners({ expected = readOwners(), existing = false, ...options }) {
+export async function foreignOwners(options) {
+  const { listed } = options;
+  if (!(listed instanceof Set)) throw new TypeError("listed must be a Set of crate names");
+  const { expected = readOwners() } = options;
   const foreign = [];
   for await (const { name, url, body } of crateReads(options, "owners")) {
     if (body === null) {
-      if (existing) throw new RegistryError(`the owners of ${name} are missing though its version is listed`);
+      if (listed.has(name)) throw new RegistryError(`the owners of ${name} are missing though the registry lists it`);
       continue;
     }
     const users = parseJson(body, url, "an owner list")?.users;
@@ -195,8 +201,8 @@ export function publishableCratesAt(cwd, env, ref) {
 export async function missingForTag({ cwd, env, version, ref, fetch = globalThis.fetch }) {
   const { api, index, registry } = registriesFrom(env);
   const names = publishableCratesAt(cwd, env, ref);
-  const crates = await missingCrates({ names, version, fetch, index });
-  await checkOwners({ names, api, fetch });
+  const { missing: crates, listed } = await readCrateIndex({ names, version, fetch, index });
+  await checkOwners({ names, listed, api, fetch });
   return {
     crates,
     npm: await npmMissing({ version, fetch, registry }),
@@ -219,8 +225,9 @@ if (import.meta.main) {
     let missing = [];
     if (kind === "crates") {
       const names = publishableCrates(process.cwd());
-      missing = await missingCrates({ names, version, index });
-      await checkOwners({ names, api });
+      const { missing: crates, listed } = await readCrateIndex({ names, version, index });
+      await checkOwners({ names, listed, api });
+      missing = crates;
     } else if (kind === "npm") {
       if (await npmMissing({ version, registry })) missing.push(NPM_PACKAGE);
     } else if (await githubMissing({ env: process.env, version })) {

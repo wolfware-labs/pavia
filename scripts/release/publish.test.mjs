@@ -344,7 +344,7 @@ describe("publishCrates", () => {
       assert.equal(caught, error);
       assert.equal(caught.message, "publish failed");
       assert.ok(caught.cause instanceof RegistryError);
-      assert.equal(caught.cause.message, "the owners of pavia-proto are missing though its version is listed");
+      assert.equal(caught.cause.message, "the owners of pavia-proto are missing though the registry lists it");
       return true;
     });
   });
