@@ -40,8 +40,8 @@ use crate::methods::{
 };
 use crate::sessions::{CallError, CallOptions, Calling, Claim, GroupName, Handle, QUEUE, Queued, Registry, Target, Welcomed};
 use crate::test_support::{
-  Captured, EXPECT_WITHIN, capture_log, confirm, floor_frame, has_ws_close, nested, send, serve_on_loopback, session_channel,
-  upgrade_raw, upgraded,
+  Captured, EXPECT_WITHIN, capture_log, confirm, floor_frame, has_ws_close, masked_frame, nested, send, serve_on_loopback,
+  session_channel, upgrade_raw, upgraded,
 };
 use crate::websocket::{CLOSE_FLUSH, Config, Endpoint, SUBPROTOCOL, Transport};
 
@@ -5289,18 +5289,6 @@ async fn bounds_a_fan_out_to_a_stalled_recipient_by_the_grace() {
 const FLOOD_LIMIT: usize = 32 << 20;
 const FLOOD_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
 
-fn masked_ping() -> Vec<u8> {
-  let mut frame = vec![0x89, 0x80 | 125, 0, 0, 0, 0];
-  frame.resize(frame.len() + 125, 0);
-  frame
-}
-
-fn masked_binary(payload: &[u8]) -> Vec<u8> {
-  let mut frame = vec![0x82, 0x80 | u8::try_from(payload.len()).unwrap(), 0, 0, 0, 0];
-  frame.extend(payload);
-  frame
-}
-
 async fn ends_at_the_handshake_timeout_under_a_ping_flood_that_is_never_read(hello_after_the_flood: bool) {
   let registry = Registry::new();
   let mut config = SessionConfig::default();
@@ -5315,7 +5303,7 @@ async fn ends_at_the_handshake_timeout_under_a_ping_flood_that_is_never_read(hel
   let (_unread, mut writer) = stream.into_split();
 
   let flood = tokio::spawn(async move {
-    let ping = masked_ping();
+    let ping = masked_frame(0x89, &[0; 125]);
     let mut written = 0;
     while written < FLOOD_LIMIT {
       if writer.write_all(&ping).await.is_err() {
@@ -5324,7 +5312,7 @@ async fn ends_at_the_handshake_timeout_under_a_ping_flood_that_is_never_read(hel
       written += ping.len();
     }
     if hello_after_the_flood {
-      let _ = writer.write_all(&masked_binary(&hello_frame())).await;
+      let _ = writer.write_all(&masked_frame(0x82, &hello_frame())).await;
     }
     std::future::pending::<()>().await;
   });

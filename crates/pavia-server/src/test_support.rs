@@ -88,6 +88,12 @@ pub(crate) fn masked_header(first: u8, length: u64) -> Vec<u8> {
   header
 }
 
+pub(crate) fn masked_frame(first: u8, payload: &[u8]) -> Vec<u8> {
+  let mut frame = masked_header(first, payload.len() as u64);
+  frame.extend(payload);
+  frame
+}
+
 pub(crate) fn session_channel() -> (Handle, Inbox) {
   Handle::channel(ValidConfig::default().slow_consumer_grace())
 }
