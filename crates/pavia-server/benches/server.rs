@@ -265,8 +265,20 @@ fn call(stream: u64, method: &str, data: &[u8]) -> Vec<u8> {
 
 /// CALL of `method` with `shape` and the CBOR arguments `data` (§8.1, §8.2).
 fn shaped_call(stream: u64, method: &str, shape: u8, data: &[u8]) -> Vec<u8> {
-  let mut header = vec![0xa2, 0x02, 0x60 + u8::try_from(method.len()).expect("a short name")];
+  call_frame(stream, method, shape, data, None)
+}
+
+fn call_frame(stream: u64, method: &str, shape: u8, data: &[u8], deadline: Option<u64>) -> Vec<u8> {
+  let mut header = vec![
+    0xa2 + u8::from(deadline.is_some()),
+    0x02,
+    0x60 + u8::try_from(method.len()).expect("a short name"),
+  ];
   header.extend(method.as_bytes());
+  if let Some(ms) = deadline {
+    header.push(4);
+    ciborium::into_writer(&ms, &mut header).expect("a deadline in milliseconds");
+  }
   header.extend([0x05, shape]);
   frame(stream, CALL, &header, data)
 }
@@ -421,6 +433,9 @@ fn declared_methods() -> (Arc<MethodRegistry<Handler>>, mpsc::UnboundedReceiver<
   });
   methods
     .register_server_method("bench/tick", MethodEntry::notify(tick))
+    .expect("a new name");
+  methods
+    .register_server_method("bench/wait", MethodEntry::call(Handler::new(0, |_| std::future::pending())))
     .expect("a new name");
   let crash = Handler::new(0, |_| async { panic!("benchmark panic") });
   methods
@@ -596,6 +611,26 @@ fn session_loopback_caller(c: &mut Criterion) {
   assert_eq!(data, b"\x82\x6abench-user\xf5");
   c.bench_function("session/loopback/caller", |b| {
     b.iter(|| runtime.block_on(client.call("bench/caller", black_box(&[0x80]), None)));
+  });
+}
+
+async fn call_deadline_round(client: &mut Client) -> Reply {
+  client.stream += 2;
+  let stream = client.stream;
+  client
+    .send(call_frame(stream, "bench/wait", 0, black_box(&[0x80]), Some(0)))
+    .await;
+  client.reply(stream).await
+}
+
+fn session_loopback_call_deadline(c: &mut Criterion) {
+  let (runtime, mut client, _ticks) = loopback();
+  let reply = runtime.block_on(call_deadline_round(&mut client));
+  assert_eq!((reply.frame_type, reply.status()), (ERROR, Some(4)));
+  let received = runtime.block_on(client.call("bench/echo", HELLO_ARGUMENT, None));
+  assert!(matches!(received.as_slice(), [(_, RESULT, _)]));
+  c.bench_function("session/loopback/call_deadline", |b| {
+    b.iter(|| runtime.block_on(call_deadline_round(&mut client)));
   });
 }
 
@@ -1790,6 +1825,7 @@ criterion_group!(
   manifest_render,
   session_loopback_call,
   session_loopback_caller,
+  session_loopback_call_deadline,
   session_loopback_panic_call,
   session_loopback_panic_notify,
   session_loopback_log_unexpected,
