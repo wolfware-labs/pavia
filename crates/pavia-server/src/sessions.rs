@@ -388,6 +388,11 @@ impl Default for Registry {
 pub(crate) struct Local(Arc<Mutex<Inner>>);
 
 impl Local {
+  #[cfg(test)]
+  pub(crate) fn is_locked(&self) -> bool {
+    self.0.try_lock().is_err()
+  }
+
   fn lock(&self) -> MutexGuard<'_, Inner> {
     self.0.lock().unwrap_or_else(PoisonError::into_inner)
   }

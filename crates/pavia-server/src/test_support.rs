@@ -170,10 +170,12 @@ impl Broker for Recorder {
   }
 
   fn subscribe(&self, topic: &Topic) {
+    assert!(self.memory.local.is_locked());
     self.interest.lock().unwrap().push(Interest::Subscribe(topic.clone()));
   }
 
   fn unsubscribe(&self, topic: &Topic) {
+    assert!(self.memory.local.is_locked());
     self.interest.lock().unwrap().push(Interest::Unsubscribe(topic.clone()));
   }
 
