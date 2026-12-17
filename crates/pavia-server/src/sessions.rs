@@ -175,10 +175,15 @@ impl Claim {
   }
 }
 
+/// The outcome of waiting for space in a session's command or call queue.
 enum Room<'a, T> {
+  /// The sender holds a slot in the queue.
   Ready(mpsc::Permit<'a, T>),
+  /// The session closed the queue.
   Ended,
+  /// The caller's deadline passed without a slot.
   Expired,
+  /// The grace period passed without a slot and the sender requested a SLOW_CONSUMER close.
   Overflowed,
 }
 
@@ -230,6 +235,11 @@ impl Handle {
     self.queue(Queued::CheckedNotify { method, data }).await
   }
 
+  /// Waits for a slot until the earlier of the caller's deadline and the end of one grace
+  /// period. If the caller's deadline expires first or both expire together, this returns
+  /// [`Room::Expired`] without requesting a close. The sender calls [`Notify::notify_one`]
+  /// to request a close only if the grace period expires and the caller's deadline is
+  /// later or absent.
   async fn room<'a, T>(&self, queue: &'a mpsc::Sender<T>, deadline: Option<Instant>) -> Room<'a, T> {
     let grace = Instant::now() + self.grace;
     let bound = deadline.map_or(grace, |due| due.min(grace));
