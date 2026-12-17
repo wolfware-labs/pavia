@@ -176,6 +176,17 @@ impl Config {
     Ok(self)
   }
 
+  fn contract_base(&self) -> &str {
+    self.path.strip_suffix('/').unwrap_or(&self.path)
+  }
+
+  /// The contract path (§12.6), joining the endpoint and `.well-known/pavia/contract`
+  /// with one slash. The path is reserved even when publication is off.
+  #[must_use]
+  pub fn contract_path(&self) -> String {
+    format!("{}{CONTRACT_PATH}", self.contract_base())
+  }
+
   /// The configuration of the sessions on this endpoint.
   #[must_use]
   pub fn session(&self) -> &ValidConfig {
@@ -484,8 +495,7 @@ fn route(config: &Config, path: &str) -> Option<Route> {
   if path == config.path {
     return Some(Route::Endpoint);
   }
-  let base = config.path.strip_suffix('/').unwrap_or(&config.path);
-  (path.strip_prefix(base) == Some(CONTRACT_PATH)).then_some(Route::Contract)
+  (path.strip_prefix(config.contract_base()) == Some(CONTRACT_PATH)).then_some(Route::Contract)
 }
 
 fn contract_response<B>(published: Option<&Published>, request: &Request<B>) -> Response<Full<Bytes>> {

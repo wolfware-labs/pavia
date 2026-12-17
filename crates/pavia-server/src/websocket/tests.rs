@@ -1542,3 +1542,11 @@ async fn refuses_an_upgrade_without_an_upgrade_handle() {
   drop(endpoint);
   assert_eq!(starts.try_recv(), Err(mpsc::error::TryRecvError::Disconnected));
 }
+
+#[test]
+fn joins_the_contract_path_with_one_slash() {
+  let session = ValidConfig::default();
+  for (path, expected) in [("/", "/.well-known/pavia/contract"), (PATH, CONTRACT), ("/rt/", CONTRACT)] {
+    assert_eq!(Config::new(path, &session).contract_path(), expected, "{path}");
+  }
+}
