@@ -35,6 +35,7 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use pavia_proto::data::{self, Codec, DataLimits, DecodeError, Value};
+use pavia_proto::error::ErrorStatus;
 use pavia_proto::registry::{CloseCode, StatusCode};
 use pavia_proto::session::{Command, Config, Input, Output, Session, Taken, ValidConfig};
 use pavia_proto::session_id::SessionId;
@@ -937,6 +938,45 @@ fn one_call_open(config: &ValidConfig, hello: &Bytes, call: &Bytes, now: Instant
   session
 }
 
+fn session_call_refuse(c: &mut Criterion) {
+  let config = ValidConfig::default();
+  let hello = hello_ws();
+  let call = handshake_case("call-unary-ws");
+  let now = Instant::now();
+  let status = ErrorStatus::try_from(StatusCode::Unimplemented).expect("an error status");
+  let refuse = |session: &mut Session| {
+    session.handle_input(Input::Message(black_box(call.clone())), now);
+    let Some(Output::Call {
+      stream: 2, admission, ..
+    }) = session.poll_output()
+    else {
+      panic!("expected a call on stream 2");
+    };
+    session.refuse(admission, status, "unknown method".to_owned(), now);
+  };
+  let mut session = established(&config, &hello, now);
+  refuse(&mut session);
+  let expected = pavia_vectors::hex("02 14 00 17 16 a3 06 0c 07 6e 75 6e 6b 6e 6f 77 6e 20 6d 65 74 68 6f 64 18 2d f5");
+  assert_eq!(
+    session.poll_output(),
+    Some(Output::Transmit(expected.into())),
+    "UNIMPLEMENTED with nx"
+  );
+  assert_eq!(session.poll_output(), None);
+  assert_eq!(session.open_calls(), 0);
+  c.bench_function("session/call_refuse", |b| {
+    b.iter_batched(
+      || established(&config, &hello, now),
+      |mut session| {
+        refuse(&mut session);
+        drain(&mut session);
+        session
+      },
+      BatchSize::SmallInput,
+    );
+  });
+}
+
 fn session_call_refused(c: &mut Criterion) {
   let mut config = Config::default();
   config.max_calls = 1;
@@ -1414,6 +1454,7 @@ criterion_group!(
   session_client_stream_take,
   session_client_stream_cut,
   session_client_stream_cancel,
+  session_call_refuse,
   session_call_refused,
   session_close,
   session_close_open_calls,
