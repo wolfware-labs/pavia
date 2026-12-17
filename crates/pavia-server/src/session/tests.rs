@@ -40,8 +40,8 @@ use crate::methods::{
 };
 use crate::sessions::{CallError, CallOptions, Calling, Claim, GroupName, Handle, QUEUE, Queued, Registry, Target, Welcomed};
 use crate::test_support::{
-  Captured, EXPECT_WITHIN, capture_log, confirm, floor_frame, has_ws_close, nested, send, serve_on_loopback, upgrade_raw,
-  upgraded,
+  Captured, EXPECT_WITHIN, capture_log, confirm, floor_frame, has_ws_close, nested, send, serve_on_loopback, session_channel,
+  upgrade_raw, upgraded,
 };
 use crate::websocket::{CLOSE_FLUSH, Config, Endpoint, SUBPROTOCOL, Transport};
 
@@ -2366,7 +2366,7 @@ fn bare_calls(methods: &MethodRegistry<Handler>) -> Calls<'_, AllowAll> {
     id: None,
     lane: Lane::default(),
     outgoing: Outgoing::default(),
-    handle: Handle::channel().0,
+    handle: session_channel().0,
     items,
     item_inbox,
     parked: HashMap::new(),
@@ -5093,27 +5093,98 @@ async fn target_frames(
   assert!(tokio::time::timeout(Duration::from_millis(20), socket.next()).await.is_err());
 }
 
-#[tokio::test(start_paused = true)]
-async fn bounds_a_fan_out_to_a_stalled_recipient_by_the_grace() {
-  let registry = Registry::new();
-  let config = slow_writer_config();
-  let (endpoint, _endings) = recording(&registry, target_methods(), config);
-  let gate = Arc::default();
-  let mut stalled = timeout(EXPECT_WITHIN, gated_socket(endpoint.clone(), &gate)).await.unwrap();
-  let id = timeout(EXPECT_WITHIN, established(&mut stalled)).await.unwrap();
-  let (mut ready, _) = timeout(EXPECT_WITHIN, welcomed_over_duplex(&endpoint)).await.unwrap();
-  let (mut sender, _) = timeout(EXPECT_WITHIN, welcomed_over_duplex(&endpoint)).await.unwrap();
+struct SlowRecipient {
+  socket: WebSocketStream<DuplexStream>,
+  handle: Handle,
+  gate: Arc<Mutex<Gate>>,
+}
 
-  let handle = registry.get(&id).unwrap();
-  stall_progress(&handle, &gate).await;
-  let deadline = tokio::time::Instant::now() + WRITE_GRACE;
-  for _ in 0..QUEUE {
-    handle.send(progress_command()).now_or_never().unwrap().unwrap();
+impl SlowRecipient {
+  async fn full<H, F>(endpoint: &Endpoint<H>, registry: &Registry) -> Self
+  where
+    H: Fn(Transport) -> F + Clone + Send + Sync + 'static,
+    F: Future<Output = ()> + Send + 'static,
+  {
+    let gate = Arc::default();
+    let mut socket = timeout(EXPECT_WITHIN, gated_socket(endpoint.clone(), &gate)).await.unwrap();
+    let id = timeout(EXPECT_WITHIN, established(&mut socket)).await.unwrap();
+    let handle = registry.get(&id).unwrap();
+    stall_progress(&handle, &gate).await;
+    for _ in 0..QUEUE {
+      handle.send(progress_command()).now_or_never().unwrap().unwrap();
+    }
+    Self { socket, handle, gate }
   }
 
+  async fn release_one(&self) {
+    Gate::release(&self.gate);
+    let first = AtomicBool::new(true);
+    let second = Gate::arm_when(&self.gate, move |_| !first.swap(false, Ordering::Relaxed));
+    timeout(EXPECT_WITHIN, second.notified())
+      .await
+      .expect("the second write stalls");
+  }
+
+  async fn release_until_close(&self) {
+    Gate::release(&self.gate);
+    let close = close_frame(u8::try_from(u16::from(CloseCode::SlowConsumer)).unwrap());
+    let first = AtomicBool::new(true);
+    let closing = Gate::arm_when(&self.gate, move |bytes| {
+      if first.swap(false, Ordering::Relaxed) {
+        return false;
+      }
+      assert!(bytes.windows(close.len()).any(|w| w == close), "CLOSE must be next");
+      true
+    });
+    timeout(EXPECT_WITHIN, closing.notified())
+      .await
+      .expect("closing with SLOW_CONSUMER");
+  }
+}
+
+async fn queue_two_sends(recipient: &SlowRecipient) {
+  let started = tokio::time::Instant::now();
+  let mut first = Box::pin(recipient.handle.send(progress_command()));
+  let mut second = Box::pin(recipient.handle.send(progress_command()));
+  assert!(first.as_mut().now_or_never().is_none());
+  assert!(timeout(WRITE_GRACE - TICK, &mut second).await.is_err());
+  recipient.release_one().await;
+  timeout(EXPECT_WITHIN, first).await.unwrap().unwrap();
+  assert_eq!(started.elapsed(), WRITE_GRACE - TICK);
+  assert!(second.as_mut().now_or_never().is_none());
+  let returned = timeout(EXPECT_WITHIN, second).await.unwrap().unwrap_err();
+  assert_eq!(returned.0, progress_command());
+  assert_eq!(started.elapsed(), WRITE_GRACE);
+}
+
+#[tokio::test(start_paused = true)]
+async fn closes_a_session_whose_queue_keeps_a_send_waiting_past_the_grace() {
+  let registry = Registry::new();
+  let (endpoint, mut endings) = recording(&registry, declared(), slow_writer_config());
+  let recipient = SlowRecipient::full(&endpoint, &registry).await;
+  queue_two_sends(&recipient).await;
+  let overflow = tokio::time::Instant::now();
+  recipient.release_until_close().await;
+  check_stalled_ending(&mut endings, CloseCode::SlowConsumer).await;
+  assert_eq!(overflow.elapsed(), CLOSE_FLUSH);
+}
+
+#[tokio::test(start_paused = true)]
+async fn closes_by_the_write_deadline_when_the_queue_overflows_during_a_stalled_write() {
+  let registry = Registry::new();
+  let (endpoint, mut endings) = recording(&registry, declared(), slow_writer_config());
+  let recipient = SlowRecipient::full(&endpoint, &registry).await;
+  queue_two_sends(&recipient).await;
+  let overflow = tokio::time::Instant::now();
+  assert!(timeout(WRITE_GRACE - TICK, endings.recv()).await.is_err());
+  check_stalled_ending(&mut endings, CloseCode::SlowConsumer).await;
+  assert_eq!(overflow.elapsed(), WRITE_GRACE - TICK + CLOSE_FLUSH);
+}
+
+async fn start_fan_out(sender: &mut WebSocketStream<DuplexStream>, ready: &mut WebSocketStream<DuplexStream>) {
   timeout(EXPECT_WITHIN, async {
-    send_target(&mut sender, 2, Codec::Cbor, "all", "null").await;
-    for recipient in [&mut ready, &mut sender] {
+    send_target(sender, 2, Codec::Cbor, "all", "null").await;
+    for recipient in [ready, sender] {
       let frame = next_answer(recipient).await;
       assert_eq!((frame.stream, frame.frame_type), (0, 0x20));
       assert_eq!(frame.header[&2], Value::Text("ui/progress".to_owned()));
@@ -5121,12 +5192,10 @@ async fn bounds_a_fan_out_to_a_stalled_recipient_by_the_grace() {
   })
   .await
   .expect("other recipients get the notification while one queue is full");
+}
 
-  assert!(tokio::time::timeout_at(deadline - TICK, sender.next()).await.is_err());
-  let result = tokio::time::timeout_at(deadline + CLOSE_FLUSH, next_answer(&mut sender))
-    .await
-    .expect("the sender receives its result before the closing flush expires");
-  assert!((deadline..deadline + CLOSE_FLUSH).contains(&tokio::time::Instant::now()));
+async fn fan_out_result(sender: &mut WebSocketStream<DuplexStream>) {
+  let result = next_answer(sender).await;
   assert_eq!((result.stream, result.frame_type), (2, 0x13));
   assert_eq!(
     result.data,
@@ -5134,6 +5203,87 @@ async fn bounds_a_fan_out_to_a_stalled_recipient_by_the_grace() {
       .unwrap()
       .as_ref()
   );
+}
+
+#[tokio::test(start_paused = true)]
+async fn bounds_a_fan_out_by_one_grace_for_each_slowly_reading_recipient() {
+  let registry = Registry::new();
+  let (endpoint, mut endings) = recording(&registry, target_methods(), slow_writer_config());
+  let left = SlowRecipient::full(&endpoint, &registry).await;
+  let right = SlowRecipient::full(&endpoint, &registry).await;
+  let (mut ready, _) = timeout(EXPECT_WITHIN, welcomed_over_duplex(&endpoint)).await.unwrap();
+  let (mut sender, _) = timeout(EXPECT_WITHIN, welcomed_over_duplex(&endpoint)).await.unwrap();
+  let started = tokio::time::Instant::now();
+  let mut ahead = Box::pin(futures_util::future::join(
+    left.handle.send(progress_command()),
+    right.handle.send(progress_command()),
+  ));
+  assert!(ahead.as_mut().now_or_never().is_none());
+  start_fan_out(&mut sender, &mut ready).await;
+  assert_eq!(started.elapsed(), Duration::ZERO);
+  assert!(timeout(WRITE_GRACE - TICK, sender.next()).await.is_err());
+  left.release_one().await;
+  right.release_one().await;
+  let (a, b) = timeout(EXPECT_WITHIN, ahead).await.unwrap();
+  a.unwrap();
+  b.unwrap();
+  assert_eq!(started.elapsed(), WRITE_GRACE - TICK);
+  assert!(sender.next().now_or_never().is_none());
+  fan_out_result(&mut sender).await;
+  assert_eq!(started.elapsed(), WRITE_GRACE);
+  left.release_until_close().await;
+  right.release_until_close().await;
+  check_stalled_ending(&mut endings, CloseCode::SlowConsumer).await;
+  let other = timeout(EXPECT_WITHIN, endings.recv()).await.unwrap();
+  assert!(matches!(
+    other,
+    Some(Ending::Closed {
+      code: CloseCode::SlowConsumer,
+      by: Side::Server,
+      ..
+    })
+  ));
+  assert_eq!(started.elapsed(), WRITE_GRACE + CLOSE_FLUSH);
+}
+
+#[tokio::test(start_paused = true)]
+async fn delivers_a_fan_out_that_gets_room_within_the_grace() {
+  let registry = Registry::new();
+  let (endpoint, mut endings) = recording(&registry, target_methods(), slow_writer_config());
+  let mut slow = SlowRecipient::full(&endpoint, &registry).await;
+  let (mut ready, _) = timeout(EXPECT_WITHIN, welcomed_over_duplex(&endpoint)).await.unwrap();
+  let (mut sender, _) = timeout(EXPECT_WITHIN, welcomed_over_duplex(&endpoint)).await.unwrap();
+  let started = tokio::time::Instant::now();
+  start_fan_out(&mut sender, &mut ready).await;
+  assert!(timeout(WRITE_GRACE - TICK, sender.next()).await.is_err());
+  Gate::release(&slow.gate);
+  fan_out_result(&mut sender).await;
+  assert_eq!(started.elapsed(), WRITE_GRACE - TICK);
+  for _ in 0..=QUEUE {
+    assert_eq!(next_answer(&mut slow.socket).await.data, [0x81, 1]);
+  }
+  let notification = next_answer(&mut slow.socket).await;
+  assert_eq!((notification.stream, notification.frame_type), (0, 0x20));
+  assert_eq!(notification.data, [0x81, 0xf6]);
+  slow.handle.send(progress_command()).now_or_never().unwrap().unwrap();
+  assert_eq!(next_answer(&mut slow.socket).await.data, [0x81, 1]);
+  assert!(endings.recv().now_or_never().is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn bounds_a_fan_out_to_a_stalled_recipient_by_the_grace() {
+  let registry = Registry::new();
+  let (endpoint, _endings) = recording(&registry, target_methods(), slow_writer_config());
+  let (mut ready, _) = timeout(EXPECT_WITHIN, welcomed_over_duplex(&endpoint)).await.unwrap();
+  let (mut sender, _) = timeout(EXPECT_WITHIN, welcomed_over_duplex(&endpoint)).await.unwrap();
+  let _stalled = SlowRecipient::full(&endpoint, &registry).await;
+  let deadline = tokio::time::Instant::now() + WRITE_GRACE;
+  start_fan_out(&mut sender, &mut ready).await;
+  assert!(tokio::time::timeout_at(deadline - TICK, sender.next()).await.is_err());
+  tokio::time::timeout_at(deadline + CLOSE_FLUSH, fan_out_result(&mut sender))
+    .await
+    .expect("the sender receives its result before the closing flush expires");
+  assert!((deadline..deadline + CLOSE_FLUSH).contains(&tokio::time::Instant::now()));
 }
 
 const FLOOD_LIMIT: usize = 32 << 20;
@@ -5278,7 +5428,7 @@ async fn target_sends_to_both_live_sessions_while_another_queue_is_full() {
   let (endpoint, _endings) = recording(&registry, target_methods(), SessionConfig::default());
   let (mut sender, _) = welcomed_over_duplex(&endpoint).await;
   let (mut other, _) = welcomed_over_duplex(&endpoint).await;
-  let (slow, inbox) = Handle::channel();
+  let (slow, inbox) = session_channel();
   let id = SessionId::parse("s_slow").unwrap();
   let _registration = registry.register(
     Welcomed {

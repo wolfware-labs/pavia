@@ -38,13 +38,14 @@ use std::collections::hash_map::Entry as MapEntry;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use bytes::Bytes;
 use pavia_proto::data::{Codec, Value};
 use pavia_proto::session::Command;
 use pavia_proto::session_id::SessionId;
 use tokio::sync::mpsc::error::SendError;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::time::{Instant, timeout_at};
 
 use crate::methods::MethodName;
@@ -72,6 +73,8 @@ pub(crate) const QUEUE: usize = 32;
 #[derive(Debug, Clone)]
 pub struct Handle {
   commands: mpsc::Sender<Queued>,
+  grace: Duration,
+  overflowed: Arc<Notify>,
   calls: mpsc::Sender<Calling>,
   abandoned: mpsc::UnboundedSender<u64>,
   tokens: Arc<AtomicU64>,
@@ -81,6 +84,7 @@ pub struct Handle {
 #[derive(Debug)]
 pub(crate) struct Inbox {
   pub(crate) commands: mpsc::Receiver<Queued>,
+  pub(crate) overflowed: Arc<Notify>,
   pub(crate) calls: mpsc::Receiver<Calling>,
   pub(crate) abandoned: mpsc::UnboundedReceiver<u64>,
 }
@@ -173,25 +177,32 @@ impl Claim {
 
 impl Handle {
   /// A handle and the inbox its session's task reads.
-  pub(crate) fn channel() -> (Self, Inbox) {
+  pub(crate) fn channel(grace: Duration) -> (Self, Inbox) {
+    let overflowed = Arc::new(Notify::new());
     let (commands, command_inbox) = mpsc::channel(QUEUE);
     let (calls, call_inbox) = mpsc::channel(QUEUE);
     let (abandoned, abandoned_inbox) = mpsc::unbounded_channel();
     let handle = Self {
       commands,
+      grace,
+      overflowed: Arc::clone(&overflowed),
       calls,
       abandoned,
       tokens: Arc::default(),
     };
     let inbox = Inbox {
       commands: command_inbox,
+      overflowed,
       calls: call_inbox,
       abandoned: abandoned_inbox,
     };
     (handle, inbox)
   }
 
-  /// Sends `command` to the session, waiting while its command queue is full.
+  /// Sends `command` to the session. A full command queue holds the sender for at most one
+  /// slow-consumer grace period. On expiry the sender requests a SLOW_CONSUMER close. The
+  /// driver handles the request when it next polls the inbox. A write already in progress
+  /// can delay that poll by up to one more grace period.
   ///
   /// The session drops a [`Command::Notify`] whose method its method registry does not declare as
   /// a client `notify` method, or whose data is not an array of that method's declared params in
@@ -201,7 +212,7 @@ impl Handle {
   ///
   /// # Errors
   ///
-  /// Gives the command back when the session has ended.
+  /// Gives the command back if the session has ended or the wait for queue space expires.
   pub async fn send(&self, command: Command) -> Result<(), SendError<Command>> {
     self.queue(Queued::Raw(command)).await
   }
@@ -213,11 +224,16 @@ impl Handle {
   }
 
   async fn queue(&self, queued: Queued) -> Result<(), SendError<Command>> {
-    self
-      .commands
-      .send(queued)
-      .await
-      .map_err(|SendError(queued)| SendError(queued.into_command()))
+    let deadline = Instant::now() + self.grace;
+    match before(Some(deadline), self.commands.reserve()).await {
+      Some(Ok(permit)) => {
+        permit.send(queued);
+        return Ok(());
+      }
+      Some(Err(_)) => {}
+      None => self.overflowed.notify_one(),
+    }
+    Err(SendError(queued.into_command()))
   }
 
   /// Calls the client method `method` of this session with `arguments`, encoded as one array in
@@ -225,6 +241,7 @@ impl Handle {
   /// `server-calls`, and at most its HELLO `max_calls` server calls are open at once (§6.5).
   ///
   /// A [`deadline`](CallOptions::deadline) covers the wait for queue space and for the answer.
+  /// Without one, waiting for room in the separate call queue can last until the session ends.
   /// The CALL carries the time left, and once the deadline passes the call is cancelled with
   /// CANCEL and fails with DEADLINE_EXCEEDED (§8.6). Dropping the returned
   /// future before the answer cancels the call the same way, so it never holds one of the

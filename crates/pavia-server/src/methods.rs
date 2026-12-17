@@ -645,9 +645,9 @@ impl HandlerContext {
   /// Sends NOTIFY to the session's client, calling its client method `method` with `arguments`
   /// encoded as one array in the session codec (§9.1). Notifications from one handler reach the
   /// client in the order they were sent, on the control stream; nothing orders them against the
-  /// call's answer (§8.9). It waits while the session's command queue is full. The client never
-  /// answers, so a notification it cannot take, one above its `max_frame` for one, is dropped and
-  /// logged.
+  /// call's answer (§8.9). If the command queue stays full for one slow-consumer grace period,
+  /// this returns `false` and requests a SLOW_CONSUMER close. The client never answers, so a
+  /// notification it cannot take, such as one above its `max_frame`, is dropped and logged.
   ///
   /// Returns `true` once the notification is queued for the session, and `false`, sending
   /// nothing, once the session has ended, including while its last frames are still being
@@ -680,10 +680,11 @@ impl HandlerContext {
   /// A missing or ended session receives nothing. Undeclared methods and wrong argument counts
   /// log a warning and return success without sending.
   ///
-  /// Every recipient queue is polled together. The call returns once all queues have accepted
-  /// the notification or closed. If a recipient stops reading, its queue closes one slow-consumer
-  /// grace period after the stalled WebSocket write began. A slow reader that keeps making progress
-  /// can take several grace periods to free a slot for this send if other sends are ahead of it.
+  /// All recipient queues are polled together. Each send waits at most one slow-consumer grace
+  /// period for room. On expiry the recipient misses the notification and the sender requests
+  /// a SLOW_CONSUMER close. The driver handles the request when it next polls the inbox. A write
+  /// already in progress can delay that poll by up to one more grace period.
+  ///
   /// The wait holds the handler and its caller's `max_calls` slot. Limit how often a client can start
   /// a fan-out since each recipient adds queue work. A client NOTIFY handler occupies
   /// the session's notification lane while its send waits, delaying every later notification from that client.

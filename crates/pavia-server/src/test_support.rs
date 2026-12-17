@@ -7,7 +7,7 @@ use bytes::Bytes;
 use futures_util::SinkExt;
 use pavia_proto::data::Value;
 use pavia_proto::frame::Limits;
-use pavia_proto::session::Config as SessionConfig;
+use pavia_proto::session::{Config as SessionConfig, ValidConfig};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::WebSocketStream;
@@ -18,6 +18,7 @@ use tracing::dispatcher::DefaultGuard;
 use tracing::subscriber::NoSubscriber;
 
 use crate::methods::MethodName;
+use crate::sessions::{Handle, Inbox};
 use crate::websocket::{Endpoint, Transport};
 
 pub(crate) const EXPECT_WITHIN: Duration = Duration::from_secs(5);
@@ -85,6 +86,10 @@ pub(crate) fn masked_header(first: u8, length: u64) -> Vec<u8> {
   }
   header.extend([0x00; 4]);
   header
+}
+
+pub(crate) fn session_channel() -> (Handle, Inbox) {
+  Handle::channel(ValidConfig::default().slow_consumer_grace())
 }
 
 pub(crate) fn confirm() -> MethodName {

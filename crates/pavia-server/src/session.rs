@@ -47,6 +47,11 @@ mod outgoing;
 use lane::Lane;
 use outgoing::Outgoing;
 
+const QUEUE_OVERFLOW: Input = Input::Command(Command::Close {
+  code: CloseCode::SlowConsumer,
+  msg: None,
+});
+
 type Authenticating<'a> = Pin<Box<dyn Future<Output = Result<Principal, AuthFailure>> + Send + 'a>>;
 
 /// Runs a server session on `transport` until it ends.
@@ -149,7 +154,8 @@ type Authenticating<'a> = Pin<Box<dyn Future<Output = Result<Principal, AuthFail
 ///
 /// After WELCOME, each write gets its own slow-consumer grace period, including the PONG
 /// owed for a WebSocket PING (§4.3, §13.5). A stalled write ends the session with SLOW_CONSUMER.
-/// A batch of writes can delay the idle check by one grace period per write. The final
+/// A batch of writes can delay the idle check by one grace period per write. A sender that
+/// waits one grace period for command queue space requests a SLOW_CONSUMER close. The final
 /// frames and WebSocket close then share one second.
 ///
 /// The session is built from the configuration of the transport's endpoint
@@ -163,7 +169,8 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
   authenticator: &A,
   authorizer: &Arc<Z>,
 ) -> Ending {
-  let (handle, mut inbox) = Handle::channel();
+  let grace = transport.session().slow_consumer_grace();
+  let (handle, mut inbox) = Handle::channel(grace);
   let (items, item_inbox) = mpsc::channel(sessions::QUEUE);
   let (pulls, pull_inbox) = mpsc::channel(sessions::QUEUE);
   let mut membership = Membership {
@@ -204,7 +211,7 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
   let mut session = Session::server(transport.session(), transport.accepted().into_std());
   let writes = WriteDeadline {
     handshake: Instant::from_std(session.poll_timeout().expect("a new server session has a handshake deadline")),
-    grace: transport.session().slow_consumer_grace(),
+    grace,
   };
   let context = transport.context().clone();
   let mut authenticating: Option<Authenticating<'_>> = None;
@@ -230,6 +237,7 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
         })
       },
       received = transport.next_inbound() => received_input(received, &mut pong),
+      () = inbox.overflowed.notified() => Some(QUEUE_OVERFLOW),
       Some(queued) = inbox.commands.recv() => calls.admitted(queued).map(Input::Command),
       Some(calling) = inbox.calls.recv() => {
         calls.outgoing.open(&mut session, calling, calls.codec, calls.methods);
@@ -997,6 +1005,10 @@ async fn carry_out<Z: Authorizer + 'static>(
 ) -> Step {
   let mut step = Step::Continue;
   while !session.is_ended() {
+    if inbox.overflowed.notified().now_or_never().is_some() {
+      session.handle_input(QUEUE_OVERFLOW, Instant::now().into_std());
+      break;
+    }
     let Some(output) = next_action(session, calls, membership.registry) else {
       return step;
     };
