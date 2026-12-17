@@ -185,6 +185,23 @@ async fn leaves_the_contract_path_outside_the_upgrade_rules() {
     .await;
     assert!(response.starts_with("HTTP/1.1 404 Not Found\r\n"), "{response}");
   }
+
+  let request = upgrade_request("Sec-WebSocket-Protocol: pavia.1\r\n").replacen(PATH, CONTRACT, 1);
+  let response = head(&mut connection(Config::new(PATH, &ValidConfig::default())), &request).await;
+  assert!(response.starts_with("HTTP/1.1 404 Not Found\r\n"), "{response}");
+
+  let manifest = manifest();
+  let mut stream = connection(published(&manifest));
+  let response = head(&mut stream, &request).await;
+  assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
+  let expected = manifest.render().unwrap();
+  assert!(response.contains(&format!("\r\ncontent-length: {}\r\n", expected.len())));
+  let mut body = vec![0; expected.len()];
+  tokio::time::timeout(EXPECT_WITHIN, stream.read_exact(&mut body))
+    .await
+    .unwrap()
+    .unwrap();
+  assert_eq!(body, expected.as_bytes());
 }
 
 const CONTRACT: &str = "/rt/.well-known/pavia/contract";
