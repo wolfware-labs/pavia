@@ -3162,7 +3162,7 @@ async fn internal_calls(socket: &mut Socket, method: &str, start: usize, count: 
   }
 }
 
-fn assert_limited(log: &Captured, session: &SessionId, method: &str, message: &str) {
+fn assert_limited(log: &Captured, session: &SessionId, method: &str, what: &str, message: &str) {
   let text = log.text();
   let lines: Vec<_> = text
     .lines()
@@ -3173,6 +3173,7 @@ fn assert_limited(log: &Captured, session: &SessionId, method: &str, message: &s
     assert!(line.contains(message), "{line}");
     assert!(line.contains(&format!("method=\"{method}\"")), "{line}");
   }
+  assert!(lines[5].contains(&format!("what=\"{what}\"")), "{}", lines[5]);
   assert!(lines[5].contains("no more of these failures are logged"), "{}", lines[5]);
 }
 
@@ -3190,7 +3191,7 @@ async fn failure_log_limits_panics_per_method_and_session_without_losing_answers
   let (mut first, id) = serving_notified(Arc::clone(&methods)).await;
   internal_calls(&mut first, "chat/crash", 2, 1000).await;
   assert_eq!(lines_naming(&log, "chat/crash"), 6);
-  assert_limited(&log, &id, "chat/crash", "call handler panicked");
+  assert_limited(&log, &id, "chat/crash", "call", "call handler panicked");
   internal_calls(&mut first, "chat/other", 2002, 1).await;
   assert_eq!(lines_naming(&log, "chat/other"), 1);
   let (mut second, second_id) = serving_notified(methods).await;
@@ -3213,9 +3214,9 @@ async fn failure_log_limits_unexpected_errors_and_unencodable_details() {
   let (mut socket, id) = serving_notified(failing()).await;
   internal_calls(&mut socket, "users/save", 2, 1000).await;
   assert_eq!(lines_naming(&log, "users/save"), 6);
-  assert_limited(&log, &id, "users/save", "call failed unexpectedly");
+  assert_limited(&log, &id, "users/save", "call", "call failed unexpectedly");
   internal_calls(&mut socket, "users/odd", 2002, 8).await;
-  assert_limited(&log, &id, "users/odd", "call failed unexpectedly");
+  assert_limited(&log, &id, "users/odd", "call", "call failed unexpectedly");
   for line in log.text().lines().filter(|line| line.contains("call failed unexpectedly")) {
     assert!(line.contains("stream="), "{line}");
   }
@@ -3244,7 +3245,15 @@ async fn failure_log_gives_each_failure_kind_of_one_method_its_own_limit() {
   assert_eq!(lines_naming(&log, "test/mixed"), 18);
   assert_eq!(lines_naming(&log, "first kind"), 5);
   assert_eq!(lines_naming(&log, "second kind"), 5);
-  assert_eq!(lines_naming(&log, "no more of these failures are logged"), 3);
+  let text = log.text();
+  let mut notices = text
+    .lines()
+    .filter(|line| line.contains("no more of these failures are logged"));
+  for kind in ["Panic", "Unexpected", "Unencodable"] {
+    let line = notices.next().unwrap();
+    assert!(line.contains(&format!("failure={kind}")), "{line}");
+  }
+  assert_eq!(notices.next(), None);
   assert_every_line_names(&log, &id);
 }
 
@@ -3258,8 +3267,8 @@ async fn failure_log_limits_panicking_and_failing_notifications() {
   }
   eventually(|| !record.lock().unwrap().is_empty(), "the last notification to run").await;
   assert_eq!(lines_naming(&log, "test/panics"), 6);
-  assert_limited(&log, &id, "test/panics", "notification handler panicked");
-  assert_limited(&log, &id, "test/broken", "notification failed unexpectedly");
+  assert_limited(&log, &id, "test/panics", "notification", "notification handler panicked");
+  assert_limited(&log, &id, "test/broken", "notification", "notification failed unexpectedly");
   pinged(&mut socket, 2).await;
 }
 
