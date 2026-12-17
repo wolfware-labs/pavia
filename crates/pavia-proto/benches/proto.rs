@@ -775,7 +775,6 @@ fn session_call_deadline(c: &mut Criterion) {
             stream: 2,
             code: StatusCode::DeadlineExceeded,
             msg: "deadline exceeded".into(),
-            nx: false,
             meta: None,
             detail: Bytes::new(),
           }),

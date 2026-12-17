@@ -1692,7 +1692,6 @@ async fn logs_an_authorizer_panic_even_when_cancel_wins() {
     Some(Input::Command(Command::Error {
       stream: 2,
       code: StatusCode::Cancelled,
-      nx: false,
       ..
     }))
   ));
@@ -3123,7 +3122,6 @@ async fn answers_cancelled_for_a_handler_that_finished_before_the_cancel() {
       Command::Error {
         stream: 2,
         code: StatusCode::Cancelled,
-        nx: false,
         ..
       }
     )
@@ -3175,7 +3173,7 @@ async fn stopped_after_it_finished(outcome: Result<Finished, Failed<CallRefusal>
 }
 
 fn answers(command: &Command, code: StatusCode) -> bool {
-  matches!(command, Command::Error { stream: 2, code: answered, nx: false, .. } if *answered == code)
+  matches!(command, Command::Error { stream: 2, code: answered, .. } if *answered == code)
 }
 
 #[tokio::test]

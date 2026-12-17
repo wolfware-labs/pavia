@@ -81,8 +81,9 @@ type Authenticating<'a> = Pin<Box<dyn Future<Output = std::thread::Result<Result
 /// (INVALID_ARGUMENT), arguments that are not an array in the session codec within the
 /// configured `max_depth` and `max_decoded`, a wrong argument count or, with capability `idempotency`, a
 /// `pavia-idempotency-key` above 128 bytes (INVALID_ARGUMENT), and last `authorizer`, on the
-/// call's task (UNAUTHENTICATED for an anonymous session, PERMISSION_DENIED otherwise). A call
-/// whose shape the method's handler does not serve is answered UNIMPLEMENTED with `nx` right after
+/// call's task (UNAUTHENTICATED for an anonymous session, PERMISSION_DENIED otherwise). An
+/// authorizer panic answers INTERNAL with `nx`. Once the handler starts, no answer carries `nx`.
+/// A call whose shape the method's handler does not serve is answered UNIMPLEMENTED with `nx` right after
 /// the shape check. A client-stream handler ([`Handler::client_stream`]) takes each item
 /// the caller sent through its [`Accepts`]: each [`Accepts::next`] asks the session for the next
 /// item, which the session takes out of the call's queue and grants the caller's credit back for
@@ -508,7 +509,6 @@ fn internal_error(stream: u64, msg: String) -> Command {
     stream,
     code: StatusCode::Internal,
     msg,
-    nx: false,
     meta: None,
     detail: Bytes::new(),
   }
@@ -977,7 +977,6 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
             stream,
             code: code.into(),
             msg,
-            nx: false,
             meta,
             detail,
           },
@@ -1004,7 +1003,6 @@ fn undecodable_answer(stream: u64) -> Command {
     stream,
     code: StatusCode::InvalidArgument,
     msg: "item does not decode".to_owned(),
-    nx: false,
     meta: None,
     detail: Bytes::new(),
   }
@@ -1026,7 +1024,6 @@ impl Stop {
       stream,
       code,
       msg: msg.to_owned(),
-      nx: false,
       meta: None,
       detail: Bytes::new(),
     }

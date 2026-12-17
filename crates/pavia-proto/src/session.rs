@@ -173,6 +173,22 @@ pub enum Command {
   },
   /// Answer the call on `stream` with ERROR (§8.4). Ignored once the call has its answer or has
   /// gone. ERROR never carries OK, so [`StatusCode::Ok`] is sent as INTERNAL.
+  /// This command cannot set `nx`. To refuse a call before dispatch, use [`Session::refuse`].
+  ///
+  /// ```compile_fail,E0559
+  /// use bytes::Bytes;
+  /// use pavia_proto::registry::StatusCode;
+  /// use pavia_proto::session::Command;
+  ///
+  /// let error = Command::Error {
+  ///   stream: 2,
+  ///   code: StatusCode::InvalidArgument,
+  ///   msg: "bad input".into(),
+  ///   nx: true,
+  ///   meta: None,
+  ///   detail: Bytes::new(),
+  /// };
+  /// ```
   Error {
     /// The call stream, from [`Output::Call`].
     stream: u64,
@@ -180,8 +196,6 @@ pub enum Command {
     code: StatusCode,
     /// The message.
     msg: String,
-    /// `nx`: the handler never ran.
-    nx: bool,
     /// `meta` trailers (§8.7).
     meta: Option<Meta>,
     /// The typed error detail, already encoded in the session codec, or empty (§8.4).
@@ -646,7 +660,7 @@ impl Session {
     Ok(stream)
   }
 
-  /// Refuses an undispatched CALL with ERROR and `nx: true` (§8.4). The admission must come
+  /// Refuses an undispatched CALL with ERROR and `nx` set (§8.4). The admission must come
   /// from this session. The driver owns one session per connection and never crosses sessions.
   /// An answered call or an ended session gets no further frame.
   ///
@@ -816,14 +830,13 @@ impl Session {
         stream,
         code,
         msg,
-        nx,
         meta,
         detail,
       }) => {
         let error = CallError {
           meta,
           data: detail,
-          ..call_error(code, msg, nx)
+          ..call_error(code, msg)
         };
         self.answer(stream, &Frame::Error(error));
       }
@@ -1262,7 +1275,8 @@ impl Session {
       Err(error) => self.fail(&error),
       Ok(_) => {
         self.track(stream, CallState::new(Shape::ClientStream, Role::Callee), None);
-        let refusal = call_error(StatusCode::ResourceExhausted, "too many open calls".to_owned(), true);
+        let status = ErrorStatus::try_from(StatusCode::ResourceExhausted).expect("a refusal cannot be OK");
+        let refusal = refusal(status, "too many open calls".to_owned());
         self.answer(stream, &Frame::Error(refusal));
       }
     }
@@ -1307,7 +1321,6 @@ impl Session {
       too_large = Frame::Error(call_error(
         StatusCode::ResourceExhausted,
         "answer above the client's max_frame or header limit".to_owned(),
-        false,
       ));
       &too_large
     };
@@ -1381,16 +1394,16 @@ fn peer_max_header() -> usize {
 fn refusal(status: ErrorStatus, msg: String) -> CallError {
   CallError {
     nx: Some(true),
-    ..call_error(status.into(), msg, false)
+    ..call_error(status.into(), msg)
   }
 }
 
-fn call_error(code: StatusCode, msg: String, nx: bool) -> CallError {
+fn call_error(code: StatusCode, msg: String) -> CallError {
   let code = if code == StatusCode::Ok { StatusCode::Internal } else { code };
   CallError {
     code: u64::from(code),
     msg,
-    nx: nx.then_some(true),
+    nx: None,
     meta: None,
     data: Bytes::new(),
   }
