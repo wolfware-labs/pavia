@@ -511,6 +511,8 @@ fn selects_only_the_endpoint_and_the_exact_contract_path() {
     "/rt/",
     "/rt/.well-known/pavia/contract/",
     "/rt/.well-known/pavia/Contract",
+    "/rt/.well-known/pavia/../pavia/contract",
+    "/rt/.well-known/pavia/./contract",
     "/rt/%2Ewell-known/pavia/contract",
     "/rtx",
     "/rt/.well-known/pavia/contractx",
