@@ -54,6 +54,7 @@ pub struct Config {
   pub max_calls: u64,
   /// Maximum concurrent server calls per session. The lower of this limit and the client's
   /// HELLO `max_calls` applies (§6.5). Default 100.
+  /// This limit is local to the server and never sent to the client.
   pub max_server_calls: u64,
   /// WELCOME `max_frame`: the largest frame payload this server accepts, in bytes, at least
   /// 64 KiB (§4.1). Default 1 MiB.
