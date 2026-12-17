@@ -1024,15 +1024,16 @@ fn recording(
   Endpoint<impl Fn(Transport) -> Boxed + Clone + Send + Sync + 'static>,
   mpsc::UnboundedReceiver<Ending>,
 ) {
-  recording_with(registry, methods, config, Arc::new(Permissive))
+  recording_with(registry, methods, config, Arc::new(Permissive), Arc::new(AllowAll))
 }
 
-/// Records every ending while authenticating connections with the supplied policy.
-fn recording_with<A: Authenticator + 'static>(
+/// Records every ending with the supplied authentication and authorization policies.
+fn recording_with<A: Authenticator + 'static, Z: Authorizer + 'static>(
   registry: &Registry,
   methods: MethodRegistry<Handler>,
   config: SessionConfig,
   auth: Arc<A>,
+  authorizer: Arc<Z>,
 ) -> (
   Endpoint<impl Fn(Transport) -> Boxed + Clone + Send + Sync + 'static>,
   mpsc::UnboundedReceiver<Ending>,
@@ -1046,8 +1047,9 @@ fn recording_with<A: Authenticator + 'static>(
     let ended = ended.clone();
     let methods = Arc::clone(&methods);
     let auth = Arc::clone(&auth);
+    let authorizer = Arc::clone(&authorizer);
     Box::pin(async move {
-      let _ = ended.send(run(transport, &registry, &methods, &*auth, &Arc::new(AllowAll)).await);
+      let _ = ended.send(run(transport, &registry, &methods, &*auth, &authorizer).await);
     })
   });
   (endpoint, endings)
@@ -1144,7 +1146,13 @@ fn closed_with(endings: &[Ending], code: CloseCode, by: Side) -> usize {
 async fn leaves_the_registry_empty_after_ten_thousand_sessions() {
   let registry = Registry::new();
   let auth = Recording::answering(Some(Ok(Principal::for_user("shared"))));
-  let (endpoint, mut endings) = recording_with(&registry, MethodRegistry::new(), SessionConfig::default(), auth);
+  let (endpoint, mut endings) = recording_with(
+    &registry,
+    MethodRegistry::new(),
+    SessionConfig::default(),
+    auth,
+    Arc::new(AllowAll),
+  );
   let mut clients = tokio::task::JoinSet::new();
   let shared = GroupName::parse("g").unwrap();
   for client in 0..50 {
@@ -2012,7 +2020,7 @@ async fn hands_a_handler_the_principal_of_its_own_session() {
     let registry = Registry::new();
     let mut socket = if let Some(id) = user {
       let auth = Recording::answering(Some(Ok(Principal::for_user(id))));
-      let (endpoint, _endings) = recording_with(&registry, methods, SessionConfig::default(), auth);
+      let (endpoint, _endings) = recording_with(&registry, methods, SessionConfig::default(), auth, Arc::new(AllowAll));
       let (client, server) = tokio::io::duplex(4096);
       tokio::spawn(async move { endpoint.serve_connection(server, None).await });
       let mut socket = open(client).await;
@@ -2710,6 +2718,58 @@ async fn call_deadline_waits_for_the_handler_to_finish_dropping() {
     "the answer arrived before the handler finished dropping"
   );
   assert_deadline_exceeded(&answer);
+}
+
+struct SlowAuthorization(Duration);
+
+impl Authorizer for SlowAuthorization {
+  async fn authorize(&self, _: &Principal, _: &MethodName) -> bool {
+    tokio::time::sleep(self.0).await;
+    true
+  }
+}
+
+async fn runs_before_deadline(authorization_ms: u64) -> usize {
+  let runs = Arc::new(AtomicUsize::new(0));
+  let counted = Arc::clone(&runs);
+  let mut methods = MethodRegistry::new();
+  methods
+    .register_server_method(
+      "chat/slow",
+      MethodEntry::call(Handler::new(0, move |_| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        async {
+          tokio::time::sleep(Duration::from_millis(50)).await;
+          Arg::Null
+        }
+      })),
+    )
+    .unwrap();
+  let (endpoint, _) = recording_with(
+    &Registry::new(),
+    methods,
+    SessionConfig::default(),
+    Arc::new(Permissive),
+    Arc::new(SlowAuthorization(Duration::from_millis(authorization_ms))),
+  );
+  let (mut socket, _) = welcomed_over_duplex(&endpoint).await;
+  let start = tokio::time::Instant::now();
+  send(&mut socket, call_with_deadline(2, "chat/slow", 100)).await;
+  let answer = next_answer(&mut socket).await;
+  assert_eq!(start.elapsed(), Duration::from_millis(100));
+  assert_deadline_exceeded(&answer);
+  tokio::time::sleep(Duration::from_millis(authorization_ms)).await;
+  runs.load(Ordering::SeqCst)
+}
+
+#[tokio::test(start_paused = true)]
+async fn call_deadline_includes_time_spent_authorizing() {
+  assert_eq!(runs_before_deadline(80).await, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn call_deadline_during_authorization_never_starts_the_handler() {
+  assert_eq!(runs_before_deadline(500).await, 0);
 }
 
 #[tokio::test(start_paused = true)]
