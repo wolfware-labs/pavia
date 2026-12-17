@@ -523,6 +523,11 @@ impl Registry {
     inner.groups.remove(name, id)
   }
 
+  /// Returns true if the session is live and belongs to `group`.
+  pub(crate) fn is_in_group(&self, id: &SessionId, group: &GroupName) -> bool {
+    self.lock().sessions.get(id).is_some_and(|entry| entry.groups.contains(group))
+  }
+
   /// The group's current sessions, in no particular order. An unknown group has no members.
   #[must_use]
   pub fn group_members(&self, group: &str) -> Vec<SessionId> {

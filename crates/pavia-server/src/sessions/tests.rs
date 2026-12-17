@@ -409,6 +409,27 @@ fn refuses_new_memberships_at_the_cap_without_changing_either_index() {
 }
 
 #[test]
+fn answers_whether_a_live_session_is_in_a_group() {
+  let registry = Registry::new();
+  let first = id("s_a");
+  let second = id("s_b");
+  let registration = registry.register(welcomed(first.clone(), None, Codec::Cbor), handle().0);
+  let _second = registry.register(welcomed(second.clone(), None, Codec::Cbor), handle().0);
+  let room = group("room:1");
+  assert_eq!(registry.add_to_group(&first, &room), Ok(true));
+  assert!(!registry.is_in_group(&id("s_unknown"), &room));
+  assert!(registry.is_in_group(&first, &room));
+  assert!(!registry.is_in_group(&first, &group("room:2")));
+  assert!(!registry.is_in_group(&first, &group("Room:1")));
+  assert!(!registry.is_in_group(&second, &room));
+  assert!(registry.remove_from_group(&first, room.as_str()));
+  assert!(!registry.is_in_group(&first, &room));
+  assert_eq!(registry.add_to_group(&first, &room), Ok(true));
+  drop(registration);
+  assert!(!registry.is_in_group(&first, &room));
+}
+
+#[test]
 fn group_changes_are_visible_to_the_next_reader() {
   let registry = Registry::new();
   let session = id("s_a");
