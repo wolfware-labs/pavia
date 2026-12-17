@@ -1338,6 +1338,9 @@ fn slow_consumer(c: &mut Criterion, name: &str, size: usize, send: impl AsyncFn(
   methods
     .register_client_method("ui/text", MethodEntry::notify(()).param::<String>("text"))
     .expect("a new name");
+  methods
+    .register_client_method("ui/echo", MethodEntry::call(()).param::<String>("text").returns::<String>())
+    .expect("a new name");
   let registry = Registry::new();
   let (ended, mut endings) = mpsc::channel(1);
   let config = SessionConfig::default();
@@ -1394,6 +1397,13 @@ fn session_loopback_stalled_write(c: &mut Criterion) {
   );
 }
 
+async fn read_slowly(client: &mut Client, grace: Duration, expected: u8) {
+  for _ in 0..2 {
+    tokio::time::sleep(grace - Duration::from_millis(1)).await;
+    assert_eq!(client.next().await.1, expected);
+  }
+}
+
 fn session_loopback_queue_overflow(c: &mut Criterion) {
   slow_consumer(
     c,
@@ -1417,16 +1427,35 @@ fn session_loopback_queue_overflow(c: &mut Criterion) {
         assert_eq!(&returned.0, notify);
         assert_eq!(started.elapsed(), grace);
       };
-      let reading = async {
-        for _ in 0..2 {
-          tokio::time::sleep(grace - Duration::from_millis(1)).await;
-          assert_eq!(client.next().await.1, NOTIFY);
-        }
-      };
-      let (sent, (), ()) = tokio::join!(ahead, waiting, reading);
+      let (sent, (), ()) = tokio::join!(ahead, waiting, read_slowly(client, grace, NOTIFY));
       sent.expect("the first waiter gets the slot");
     },
   );
+}
+
+fn session_loopback_call_queue_overflow(c: &mut Criterion) {
+  const SIZE: usize = 2 * PIPE_SIZE;
+  const CALL_QUEUE_CAPACITY: usize = 32;
+  let method = MethodName::parse("ui/echo").expect("a valid name");
+  slow_consumer(c, "session/loopback/call_queue_overflow", SIZE, async |client, _, grace| {
+    let handle = client.handle.clone();
+    let call = |text| handle.call(&method, vec![Value::Text(text)], CallOptions::default());
+    let mut writes = pin!(futures_util::future::join_all((0..4).map(|_| call("x".repeat(SIZE)))));
+    assert!(writes.as_mut().now_or_never().is_none());
+    assert_eq!(client.next().await.1, CALL);
+    for _ in 0..CALL_QUEUE_CAPACITY {
+      assert!(call(String::new()).now_or_never().is_none());
+    }
+    let mut ahead = pin!(call(String::new()));
+    assert!(ahead.as_mut().now_or_never().is_none());
+    let started = tokio::time::Instant::now();
+    let waiting = async {
+      let error = call(String::new()).await.expect_err("the queue stays full");
+      assert_eq!((error.code(), error.nx()), (StatusCode::NotFound, true));
+      assert_eq!(started.elapsed(), grace);
+    };
+    tokio::join!(waiting, read_slowly(client, grace, CALL));
+  });
 }
 
 fn session_loopback_end_open_calls(c: &mut Criterion) {
@@ -1611,6 +1640,7 @@ criterion_group!(
   registry_users,
   session_loopback_stalled_write,
   session_loopback_queue_overflow,
+  session_loopback_call_queue_overflow,
   session_loopback_end_open_calls,
   registry_groups,
   session_loopback_end_with_groups,

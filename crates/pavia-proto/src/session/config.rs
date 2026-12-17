@@ -36,7 +36,7 @@ pub struct Config {
   /// WELCOME `idle`, the idle timeout (§7.4). Default 45 s.
   pub idle_timeout: Duration,
   /// How long a WebSocket write may take after WELCOME and how long a sender waits for room
-  /// in a session's command queue (§4.3, §13.5). Default 5 s. This setting is local to the server.
+  /// in a session's command or call queue (§4.3, §13.5). Default 5 s. This setting is local to the server.
   /// Inbound pauses (§4.3, #42) and the outbound queue (§13.5, #105) will use the same grace period.
   ///
   /// Once the send buffer fills, the peer must read at least the message size divided by the

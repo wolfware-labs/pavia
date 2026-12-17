@@ -704,7 +704,8 @@ impl HandlerContext {
   }
 
   /// Calls the client method `method` of the session that called this handler and returns its
-  /// answer, as [`Handle::call`] does (§8.8).
+  /// answer, as [`Handle::call`] does (§8.8). Only the caller's deadline limits the wait for
+  /// the answer, so without one the wait lasts as long as the client takes to answer.
   ///
   /// # Errors
   ///

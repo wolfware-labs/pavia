@@ -155,8 +155,8 @@ type Authenticating<'a> = Pin<Box<dyn Future<Output = Result<Principal, AuthFail
 /// After WELCOME, each write gets its own slow-consumer grace period, including the PONG
 /// owed for a WebSocket PING (§4.3, §13.5). A stalled write ends the session with SLOW_CONSUMER.
 /// A batch of writes can delay the idle check by one grace period per write. A sender that
-/// waits one grace period for command queue space requests a SLOW_CONSUMER close. The final
-/// frames and WebSocket close then share one second.
+/// waits one grace period for command or call queue space requests a SLOW_CONSUMER close.
+/// The final frames and WebSocket close then share one second.
 ///
 /// The session is built from the configuration of the transport's endpoint
 /// ([`Config::session`](crate::websocket::Config::session)), so its limits and the transport's

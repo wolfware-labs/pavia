@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use futures_util::FutureExt;
-use pavia_proto::data::Codec;
+use pavia_proto::data::{Codec, Value};
 use pavia_proto::registry::{CloseCode, StatusCode};
 use pavia_proto::session::Command;
 use pavia_proto::session_id::SessionId;
@@ -199,13 +199,92 @@ async fn refuses_queued_calls_as_calls_to_an_ended_session() {
   );
 }
 
-#[tokio::test]
-async fn counts_the_wait_for_queue_space_against_the_deadline() {
-  let (handle, _inbox) = session_channel();
+fn full_call_queue(grace: Duration) -> (Handle, super::Inbox) {
+  let (handle, inbox) = Handle::channel(grace);
   let method = confirm();
   for _ in 0..QUEUE {
-    let _ = handle.call(&method, Vec::new(), CallOptions::default()).now_or_never();
+    assert!(
+      handle
+        .call(&method, Vec::new(), CallOptions::default())
+        .now_or_never()
+        .is_none()
+    );
   }
+  assert_eq!(inbox.calls.len(), QUEUE);
+  (handle, inbox)
+}
+
+const CALL_GRACE: Duration = Duration::from_secs(2);
+const TICK: Duration = Duration::from_millis(1);
+
+#[tokio::test(start_paused = true)]
+async fn fails_a_call_kept_waiting_past_the_grace() {
+  for options in [CallOptions::default(), CallOptions::default().with_deadline(CALL_GRACE * 2)] {
+    let (handle, inbox) = full_call_queue(CALL_GRACE);
+    let method = confirm();
+    let started = tokio::time::Instant::now();
+    let mut call = Box::pin(handle.call(&method, Vec::new(), options));
+    assert!(tokio::time::timeout(CALL_GRACE - TICK, &mut call).await.is_err());
+    assert!(inbox.overflowed.notified().now_or_never().is_none());
+    let error = tokio::time::timeout(EXPECT_WITHIN, call)
+      .await
+      .expect("the grace to end the wait")
+      .unwrap_err();
+    assert_eq!(started.elapsed(), CALL_GRACE);
+    assert_eq!((error.code(), error.nx()), (StatusCode::NotFound, true));
+    assert!(inbox.overflowed.notified().now_or_never().is_some());
+    assert_eq!(inbox.calls.len(), QUEUE);
+  }
+}
+
+#[tokio::test(start_paused = true)]
+async fn sends_a_call_that_gets_room_within_the_grace() {
+  let (handle, mut inbox) = full_call_queue(CALL_GRACE);
+  let method = confirm();
+  let mut call = Box::pin(handle.call(&method, Vec::new(), CallOptions::default()));
+  assert!(tokio::time::timeout(CALL_GRACE - TICK, &mut call).await.is_err());
+  inbox.calls.try_recv().unwrap();
+  assert!((&mut call).now_or_never().is_none());
+  assert_eq!(inbox.calls.len(), QUEUE);
+  for _ in 1..QUEUE {
+    inbox.calls.try_recv().unwrap();
+  }
+  let calling = inbox.calls.try_recv().unwrap();
+  assert!(calling.claim.open());
+  assert!(tokio::time::timeout(CALL_GRACE + TICK, &mut call).await.is_err());
+  assert!(inbox.overflowed.notified().now_or_never().is_none());
+  calling.reply.send(Ok(Value::Bool(true))).unwrap();
+  assert_eq!(call.now_or_never().unwrap().unwrap(), Value::Bool(true));
+}
+
+async fn check_queue_deadline(deadline: Duration) {
+  let (handle, inbox) = full_call_queue(CALL_GRACE);
+  let options = CallOptions::default().with_deadline(deadline);
+  let started = tokio::time::Instant::now();
+  let error = tokio::time::timeout(EXPECT_WITHIN, handle.call(&confirm(), Vec::new(), options))
+    .await
+    .unwrap()
+    .unwrap_err();
+  assert_eq!(started.elapsed(), deadline);
+  assert_eq!((error.code(), error.nx()), (StatusCode::DeadlineExceeded, true));
+  assert!(inbox.overflowed.notified().now_or_never().is_none());
+  assert_eq!(inbox.calls.len(), QUEUE);
+}
+
+#[tokio::test(start_paused = true)]
+async fn keeps_the_shorter_caller_deadline_for_queue_space() {
+  check_queue_deadline(CALL_GRACE / 2).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn keeps_the_caller_deadline_equal_to_the_grace() {
+  check_queue_deadline(CALL_GRACE).await;
+}
+
+#[tokio::test]
+async fn counts_the_wait_for_queue_space_against_the_deadline() {
+  let (handle, _inbox) = full_call_queue(CALL_GRACE);
+  let method = confirm();
   let options = CallOptions::default().with_deadline(Duration::from_millis(50));
   let error = tokio::time::timeout(EXPECT_WITHIN, handle.call(&method, Vec::new(), options))
     .await

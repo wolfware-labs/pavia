@@ -175,6 +175,13 @@ impl Claim {
   }
 }
 
+enum Room<'a, T> {
+  Ready(mpsc::Permit<'a, T>),
+  Ended,
+  Expired,
+  Overflowed,
+}
+
 impl Handle {
   /// A handle and the inbox its session's task reads.
   pub(crate) fn channel(grace: Duration) -> (Self, Inbox) {
@@ -223,36 +230,50 @@ impl Handle {
     self.queue(Queued::CheckedNotify { method, data }).await
   }
 
-  async fn queue(&self, queued: Queued) -> Result<(), SendError<Command>> {
-    let deadline = Instant::now() + self.grace;
-    match before(Some(deadline), self.commands.reserve()).await {
-      Some(Ok(permit)) => {
-        permit.send(queued);
-        return Ok(());
+  async fn room<'a, T>(&self, queue: &'a mpsc::Sender<T>, deadline: Option<Instant>) -> Room<'a, T> {
+    let grace = Instant::now() + self.grace;
+    let bound = deadline.map_or(grace, |due| due.min(grace));
+    match before(Some(bound), queue.reserve()).await {
+      Some(Ok(permit)) => Room::Ready(permit),
+      Some(Err(_)) => Room::Ended,
+      None if deadline.is_some_and(|due| due <= grace) => Room::Expired,
+      None => {
+        self.overflowed.notify_one();
+        Room::Overflowed
       }
-      Some(Err(_)) => {}
-      None => self.overflowed.notify_one(),
     }
-    Err(SendError(queued.into_command()))
+  }
+
+  async fn queue(&self, queued: Queued) -> Result<(), SendError<Command>> {
+    let Room::Ready(permit) = self.room(&self.commands, None).await else {
+      return Err(SendError(queued.into_command()));
+    };
+    permit.send(queued);
+    Ok(())
   }
 
   /// Calls the client method `method` of this session with `arguments`, encoded as one array in
   /// the session codec, and returns its RESULT decoded (§8.8). The client must have been granted
   /// `server-calls`, and at most its HELLO `max_calls` server calls are open at once (§6.5).
   ///
-  /// A [`deadline`](CallOptions::deadline) covers the wait for queue space and for the answer.
-  /// Without one, waiting for room in the separate call queue can last until the session ends.
-  /// The CALL carries the time left, and once the deadline passes the call is cancelled with
-  /// CANCEL and fails with DEADLINE_EXCEEDED (§8.6). Dropping the returned
-  /// future before the answer cancels the call the same way, so it never holds one of the
-  /// client's `max_calls` slots for nothing.
+  /// A full call queue holds the caller for at most one slow-consumer grace period. If the
+  /// caller's [`deadline`](CallOptions::deadline) expires first or at the same time, the call
+  /// fails with DEADLINE_EXCEEDED. Otherwise, when the grace period expires, the caller requests
+  /// a SLOW_CONSUMER close and the call fails as if the session had ended.
+  ///
+  /// Only the caller's deadline limits the wait for the answer. Without one, the wait lasts as
+  /// long as the client takes to answer. The CALL carries the time left on any deadline.
+  /// When it expires, the caller sends CANCEL and the call fails with DEADLINE_EXCEEDED (§8.6).
+  /// Dropping the returned future before the answer cancels the call the same way, freeing
+  /// the client's `max_calls` slot.
   ///
   /// # Errors
   ///
   /// The client's ERROR, as given. Locally, with [`nx`](CallError::nx) set since nothing was sent:
-  /// NOT_FOUND once the session has ended, UNIMPLEMENTED for a method the session's method registry
-  /// does not declare as a client method or declares with a streaming shape (a server call is sent
-  /// unary, and streaming server calls are not implemented), FAILED_PRECONDITION without
+  /// NOT_FOUND if the session has ended or the call queue stays full for a grace period,
+  /// UNIMPLEMENTED for a method the session's method registry does not declare as a client
+  /// method or declares with a streaming shape (the server only sends unary calls),
+  /// FAILED_PRECONDITION without
   /// `server-calls`, RESOURCE_EXHAUSTED at the client's `max_calls` or for a CALL above its
   /// `max_frame`, and INVALID_ARGUMENT for a method declared as a notification (§8.2 check 3), for
   /// another number of arguments than the method's declared params, for arguments the session codec
@@ -266,6 +287,11 @@ impl Handle {
       Some(deadline) => Some(Instant::now().checked_add(deadline).ok_or_else(CallError::deadline_too_far)?),
       None => None,
     };
+    let permit = match self.room(&self.calls, deadline).await {
+      Room::Ready(permit) => permit,
+      Room::Ended | Room::Overflowed => return Err(CallError::ended()),
+      Room::Expired => return Err(CallError::deadline_exceeded(true)),
+    };
     let (reply, answer) = oneshot::channel();
     let token = self.tokens.fetch_add(1, Ordering::Relaxed);
     let claim = Claim::default();
@@ -277,12 +303,7 @@ impl Handle {
       claim: claim.clone(),
       reply,
     };
-    let queued = before(deadline, self.calls.send(calling))
-      .await
-      .ok_or_else(|| CallError::deadline_exceeded(true))?;
-    if queued.is_err() {
-      return Err(CallError::ended());
-    }
+    permit.send(calling);
     let mut pending = Pending {
       abandoned: &self.abandoned,
       token: Some(token),
