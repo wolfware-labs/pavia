@@ -4044,6 +4044,7 @@ async fn closes_a_stalled_welcome_at_the_handshake_deadline() {
     tokio::time::advance(handshake).await;
     if reopen {
       tokio::time::advance(CLOSE_FLUSH / 2).await;
+      assert!(registry.is_empty());
       Gate::release(&gate);
       next_welcome(&mut socket).await;
       let (frames, code, _) = timeout(EXPECT_WITHIN, closed(&mut socket)).await.unwrap();
