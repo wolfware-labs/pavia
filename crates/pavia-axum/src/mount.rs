@@ -3,9 +3,9 @@ use std::sync::{Arc, Once};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{ConnectInfo, Request};
+use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::any;
-use hyper::StatusCode;
 use pavia_server::websocket::{Endpoint, Transport};
 
 use crate::Peer;
