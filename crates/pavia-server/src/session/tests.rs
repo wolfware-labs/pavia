@@ -4126,7 +4126,9 @@ fn report_composes_the_line_of_each_reachable_failure() {
   ] {
     let fault = match failure {
       Failure::Unexpected | Failure::Unencodable => Fault::error(failure, Box::new(io::Error::other("oops"))),
-      _ => Fault::panic(failure, Box::new("oops")),
+      Failure::HandlerPanic | Failure::AuthorizerPanic | Failure::AuthenticatorPanic | Failure::ServerPanic => {
+        Fault::panic(failure, Box::new("oops"))
+      }
     };
     {
       let (log, _guard) = capture_log();

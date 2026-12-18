@@ -245,7 +245,9 @@ impl FailureLog {
     let phrase = fault.failure.phrase();
     match fault.failure {
       Failure::Unexpected | Failure::Unencodable => tracing::error!(session, stream, method, error = %text, "{what} {phrase}"),
-      _ => tracing::error!(session, stream, method, panic = %text, "{what} {phrase}"),
+      Failure::HandlerPanic | Failure::AuthorizerPanic | Failure::AuthenticatorPanic | Failure::ServerPanic => {
+        tracing::error!(session, stream, method, panic = %text, "{what} {phrase}")
+      }
     }
   }
 
