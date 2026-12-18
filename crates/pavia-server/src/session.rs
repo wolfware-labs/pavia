@@ -20,8 +20,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::FutureExt;
-use pavia_contract::manifest as contract;
-use pavia_contract::schema::Type;
+use pavia_contract::schema::{Type, Types};
 use pavia_proto::caps::Capability;
 use pavia_proto::data::{self, Codec, DataLimits, Value};
 use pavia_proto::error::ErrorStatus;
@@ -962,10 +961,12 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     }
     let id = self.id.as_deref().map(SessionId::as_str);
     let command = match answer {
-      Ok(Ok(Finished::Result(value))) => match encode_answer(&value, self.codec, typing.as_deref(), contract::Call::returns) {
-        Ok(data) => Command::Result { stream, data },
-        Err(error) => self.disclosure.internal(id, stream, &method, Failure::Unencodable, &*error),
-      },
+      Ok(Ok(Finished::Result(value))) => {
+        match encode_answer(&value, self.codec, typing.as_deref().map(|t| (t.returns(), &t.types))) {
+          Ok(data) => Command::Result { stream, data },
+          Err(error) => self.disclosure.internal(id, stream, &method, Failure::Unencodable, &*error),
+        }
+      }
       Ok(Ok(Finished::End)) => {
         Self::drain(session, stream);
         Command::End { stream }
@@ -995,7 +996,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
           detail = None;
         }
         match detail.map_or(Ok(Bytes::new()), |detail| {
-          encode_answer(&detail, self.codec, typing.as_deref(), contract::Call::error_type)
+          encode_answer(&detail, self.codec, typing.as_deref().map(|t| (t.error(), &t.types)))
         }) {
           Ok(detail) => Command::Error {
             stream,
@@ -1020,21 +1021,11 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
   }
 }
 
-fn encode_answer(
-  value: &Value,
-  codec: Codec,
-  typing: Option<&Typing>,
-  select: fn(&contract::Call) -> Option<&Type>,
-) -> Result<Bytes, Box<dyn Error + Send + Sync>> {
-  let Some(typing) = typing else {
+fn encode_answer(value: &Value, codec: Codec, typed: Option<(&Type, &Types)>) -> Result<Bytes, Box<dyn Error + Send + Sync>> {
+  let Some((ty, types)) = typed else {
     return Ok(encode(value, codec, 0)?);
   };
-  let ty = typing
-    .call
-    .as_ref()
-    .and_then(select)
-    .ok_or("the method does not declare this answer type")?;
-  Ok(Bytes::from(pavia_codec::encode(ty, &typing.types, value, codec)?))
+  Ok(Bytes::from(pavia_codec::encode(ty, types, value, codec)?))
 }
 
 /// The answer to a call whose caller sent an ITEM that does not decode (§8.10): not `nx`, since the

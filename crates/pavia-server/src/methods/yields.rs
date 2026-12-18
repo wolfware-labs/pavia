@@ -86,11 +86,7 @@ impl Yields {
     };
     let data = match &self.typing {
       Some(typing) => {
-        let ty = typing
-          .call
-          .as_ref()
-          .and_then(|call| call.yields())
-          .expect("a typed sender declares yields");
+        let ty = typing.yields();
         Bytes::from(pavia_codec::encode(ty, &typing.types, &item, self.codec).map_err(ItemError::Typed)?)
       }
       None => encode(&item, self.codec, 0).map_err(ItemError::Encode)?,

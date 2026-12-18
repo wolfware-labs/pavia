@@ -148,11 +148,7 @@ impl Accepts {
       Delivered::Item(bytes) => {
         let item = match &call.typing {
           Some(typing) => {
-            let ty = typing
-              .call
-              .as_ref()
-              .and_then(|call| call.accepts())
-              .expect("a typed receiver declares accepts");
+            let ty = typing.accepts();
             pavia_codec::decode(ty, &typing.types, &bytes, self.codec, &self.limits).map_err(AcceptError::Typed)
           }
           None => data::decode(&bytes, self.codec, &self.limits).map_err(AcceptError::Undecodable),

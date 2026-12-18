@@ -91,6 +91,32 @@ fn binds_parameter_types_in_order_only_for_typed_registration() {
   assert!(methods.server_method("chat/clone").unwrap().typing.is_none());
 }
 
+fn client_stream_typing() -> Arc<super::Typing> {
+  let mut methods = MethodRegistry::new();
+  let handler = Handler::client_stream(0, |_, _, _| async { Ok(Value::Null) });
+  let entry = MethodEntry::call(handler)
+    .with_shape(Shape::ClientStream)
+    .accepts::<u64>()
+    .returns::<u32>()
+    .error::<String>();
+  register_typed(&mut methods, "chat/upload", entry).unwrap();
+  methods.server_method("chat/upload").unwrap().typing().unwrap().clone()
+}
+
+#[test]
+fn client_stream_types_match_the_registered_signature() {
+  let typing = client_stream_typing();
+  assert_eq!(typing.accepts(), &Primitive::U64.into());
+  assert_eq!(typing.returns(), &Primitive::U32.into());
+  assert_eq!(typing.error(), &Primitive::String.into());
+}
+
+#[test]
+#[should_panic(expected = "a typed sender requires a server_stream or bidi call with yields")]
+fn client_stream_has_no_yields_type() {
+  client_stream_typing().yields();
+}
+
 #[test]
 fn accepts_names_that_follow_the_rule() {
   let mut registry = MethodRegistry::new();

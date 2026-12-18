@@ -1,3 +1,5 @@
+//! The contract types bound by typed registration (§12.1, §12.3).
+
 use pavia_contract::TypeTable;
 use pavia_contract::manifest::Call;
 use pavia_contract::schema::{Type, Types};
@@ -5,11 +7,12 @@ use pavia_contract::schema::{Type, Types};
 use super::{Handler, MethodEntry, MethodName, RegisterError};
 use crate::manifest::resolve_server_method;
 
+/// The parameter tuple and optional call that `register_typed` resolves with the manifest's rules for each shape.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Typing {
   pub(crate) types: Types,
   pub(crate) params: Type,
-  pub(crate) call: Option<Call>,
+  call: Option<Call>,
 }
 
 impl Typing {
@@ -22,5 +25,37 @@ impl Typing {
       params: Type::Tuple(method.params().iter().map(|param| param.ty().clone()).collect()),
       call: method.as_call().cloned(),
     })
+  }
+
+  pub(crate) fn yields(&self) -> &Type {
+    self
+      .call
+      .as_ref()
+      .and_then(Call::yields)
+      .expect("a typed sender requires a server_stream or bidi call with yields")
+  }
+
+  pub(crate) fn accepts(&self) -> &Type {
+    self
+      .call
+      .as_ref()
+      .and_then(Call::accepts)
+      .expect("a typed receiver requires a client_stream or bidi call with accepts")
+  }
+
+  pub(crate) fn returns(&self) -> &Type {
+    self
+      .call
+      .as_ref()
+      .and_then(Call::returns)
+      .expect("only unary and client_stream calls send RESULT and both have a return type")
+  }
+
+  pub(crate) fn error(&self) -> &Type {
+    self
+      .call
+      .as_ref()
+      .and_then(Call::error_type)
+      .expect("the session encodes a detail only when the method declares an error type")
   }
 }
