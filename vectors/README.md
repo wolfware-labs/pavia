@@ -145,7 +145,7 @@ Frames in scripts use the same fields as frame vectors, with `stream` always pre
 
 - `*` matches any single value.
 - A map written with `...` as its last entry matches a map that has at least the listed keys with matching values; without `...` the key sets must be equal. `{15: 1, 17: "cbor", ...}` matches any WELCOME with version 1 and codec `cbor`.
-- An `expect` of ERROR specifies a value other than `*` for key 45 (`nx`) or omits it from a closed header map.
+- An `expect` of ERROR gives the literal key 45 (`nx`) a value other than `*`. It may omit 45 to require its absence only if the header map has no `...`, wildcard key (`*`) or captured key (`$name`).
 - `$name` matches only a value equal to a capture made earlier.
 
 **Captures.** `"capture": {"token": "header.13"}` stores the value at that path of the matched frame under the name `token`. Paths are `header` or `data` followed by `.key` segments (map keys or array indexes). A later `send` or `expect` writes `$token` where the value goes; the runner substitutes the stored CBOR value. Referring to a name that was never captured is an error in the script, reported before it runs.

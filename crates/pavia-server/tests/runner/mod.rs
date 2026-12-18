@@ -292,8 +292,9 @@ fn leaves_nx_unstated(header: &Diag) -> bool {
   match header {
     Diag::Any => true,
     Diag::Map { entries, open } => {
+      let may_match_nx = *open || entries.iter().any(|(key, _)| matches!(key, Diag::Any | Diag::Ref(_)));
       entries.iter().any(|entry| matches!(entry, (Diag::Uint(NX), Diag::Any)))
-        || (*open && !entries.iter().any(|(key, _)| matches!(key, Diag::Uint(NX))))
+        || (may_match_nx && !entries.iter().any(|(key, _)| matches!(key, Diag::Uint(NX))))
     }
     _ => false,
   }
