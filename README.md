@@ -146,7 +146,9 @@ clients/              one directory per client platform, each with its own tooli
   typescript/           pnpm workspace with `@pavia/client`, the test-only `@pavia/vectors` and `@pavia/e2e`
                         (browser specs), the private example app `@pavia/example-chat`, and the private
                         demo page `@pavia/demo` (`bash scripts/demo.sh`)
-examples/             runnable example applications (from M7)
+examples/             loopback apps with generated TypeScript clients
+  upload/               stream a file and count bytes (`bash examples/run.sh upload`)
+                      Chat and the live dashboard follow in phase 2 of #117.
 scripts/              repository checks used by CI
 ```
 
