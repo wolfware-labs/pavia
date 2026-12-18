@@ -839,7 +839,7 @@ pub(crate) fn encode(value: &Value, codec: Codec, parent: usize) -> Result<Bytes
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum HandlerError {
-  /// A deliberate error, answered exactly as given.
+  /// A deliberate error. A call gets the status as its answer. For a notification, the server only logs it.
   Status(StatusError),
   /// An unexpected error, such as an I/O failure, that [`crate::session::run`] logs.
   /// A call gets an INTERNAL answer. A notification gets no answer.
