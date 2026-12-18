@@ -10,7 +10,6 @@
 //! lines and one final notice per session, counted apart from calls. Nothing is ever sent back.
 
 use std::collections::VecDeque;
-use std::error::Error;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -21,7 +20,7 @@ use pavia_proto::registry::StatusCode;
 use pavia_proto::session_id::SessionId;
 use tokio::task::{JoinError, JoinSet};
 
-use super::failures::{Failure, FailureLog, error_chain, log_text, panic_message};
+use super::failures::{Failure, FailureLog, Fault, Scope};
 use super::{Failed, Refusal, Refused, arguments, authorized};
 use crate::auth::Authorizer;
 use crate::methods::{Accepts, Handler, HandlerContext, HandlerError, Kind, MethodName, MethodRegistry, Yields};
@@ -33,7 +32,6 @@ pub(super) struct Lane {
   waiting: VecDeque<(MethodName, Notifying)>,
   running: JoinSet<Result<(), Failed<Refused>>>,
   current: Option<MethodName>,
-  failures: FailureLog,
 }
 
 impl Lane {
@@ -42,9 +40,7 @@ impl Lane {
       waiting,
       running,
       current,
-      failures,
     } = self;
-    drop(std::mem::take(failures));
     drop(std::mem::take(running));
     drop(std::mem::take(waiting));
     current.take();
@@ -101,23 +97,22 @@ impl Lane {
     self.running.join_next().await
   }
 
-  pub(super) fn finished(&mut self, session: Option<&str>, joined: Result<Result<(), Failed<Refused>>, JoinError>) {
+  pub(super) fn finished(
+    &mut self,
+    session: Option<&str>,
+    failures: &mut FailureLog,
+    joined: Result<Result<(), Failed<Refused>>, JoinError>,
+  ) {
     let name = self.current.take().expect("a joined notification was started");
     let method = name.as_str();
+    let mut report = |fault: Fault| failures.report(session, Scope::Notification { method: &name }, &fault);
     match joined {
       Ok(Ok(())) => {}
       Ok(Err(Failed::Refused(Refused::Denied(refusal)))) => {
         tracing::warn!(session, method, reason = refusal.msg, "notification not authorized, dropped");
       }
       Ok(Err(Failed::Refused(Refused::AuthorizerPanicked(payload)))) => {
-        if self.failures.admit(session, &name, Failure::AuthorizerPanic, "notification") {
-          tracing::error!(
-            session,
-            method,
-            panic = %log_text(panic_message(&*payload)),
-            "notification authorizer panicked"
-          );
-        }
+        report(Fault::panic(Failure::AuthorizerPanic, payload));
       }
       Ok(Err(Failed::Handler(HandlerError::Status(status)))) => {
         let code = StatusCode::from(status.code());
@@ -130,21 +125,12 @@ impl Lane {
         );
       }
       Ok(Err(Failed::Handler(HandlerError::Unexpected(error)))) => {
-        if self.failures.admit(session, &name, Failure::Unexpected, "notification") {
-          unexpected(session, method, &*error);
-        }
+        report(Fault::error(Failure::Unexpected, error));
       }
       Ok(Err(Failed::Handler(HandlerError::Closed))) => {}
       Err(error) => {
-        if let Ok(payload) = error.try_into_panic()
-          && self.failures.admit(session, &name, Failure::HandlerPanic, "notification")
-        {
-          tracing::error!(
-            session,
-            method,
-            panic = %log_text(panic_message(&*payload)),
-            "notification handler panicked"
-          );
+        if let Ok(payload) = error.try_into_panic() {
+          report(Fault::panic(Failure::HandlerPanic, payload));
         }
       }
     }
@@ -159,8 +145,4 @@ impl Lane {
       self.running.spawn(notifying);
     }
   }
-}
-
-fn unexpected(session: Option<&str>, method: &str, error: &(dyn Error + 'static)) {
-  tracing::error!(session, method, error = %log_text(&error_chain(error)), "notification failed unexpectedly");
 }

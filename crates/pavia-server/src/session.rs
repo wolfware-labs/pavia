@@ -48,7 +48,7 @@ mod failures;
 mod lane;
 mod outgoing;
 
-use failures::{Failure, FailureLog, error_chain, log_text, panic_message};
+use failures::{Failure, FailureLog, Fault, Scope, report_authentication};
 use lane::Lane;
 use outgoing::Outgoing;
 
@@ -212,8 +212,8 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
     disclosure: Disclosure {
       generic: transport.session().internal_error_message().to_owned(),
       disclose: transport.session().disclose_internal_errors(),
-      failures: FailureLog::default(),
     },
+    failures: FailureLog::default(),
     limits: transport.session().data_limits(),
     running: JoinSet::new(),
     streams: HashMap::new(),
@@ -257,10 +257,7 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
           }
           Ok(Err(failure)) => Input::AuthFailed(failure),
           Err(payload) => {
-            tracing::error!(
-              panic = %log_text(panic_message(&*payload)),
-              "authenticator panicked"
-            );
+            report_authentication(&Fault::panic(Failure::AuthenticatorPanic, payload));
             internal_close()
           }
         })
@@ -287,7 +284,7 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
         calls.answered(joined, &mut session)
       }
       Some(joined) = calls.lane.join() => {
-        calls.lane.finished(calls.id.as_deref().map(SessionId::as_str), joined);
+        calls.lane.finished(calls.id.as_deref().map(SessionId::as_str), &mut calls.failures, joined);
         continue;
       }
     };
@@ -386,6 +383,7 @@ struct Calls<'a, Z> {
   principal: Arc<Principal>,
   /// The policy for disclosing unexpected handler errors.
   disclosure: Disclosure,
+  failures: FailureLog,
   /// The limits for decoding data sections.
   limits: DataLimits,
   /// The tasks running incoming calls.
@@ -442,72 +440,16 @@ enum Failed<R> {
 struct Disclosure {
   generic: String,
   disclose: bool,
-  failures: FailureLog,
 }
 
 impl Disclosure {
-  fn internal(
-    &mut self,
-    session: Option<&str>,
-    stream: u64,
-    method: &MethodName,
-    failure: Failure,
-    error: &(dyn Error + 'static),
-  ) -> Command {
-    if self.failures.admit(session, method, failure, "call") {
-      tracing::error!(
-        session,
-        stream,
-        method = method.as_str(),
-        error = %log_text(&error_chain(error)),
-        "call failed unexpectedly"
-      );
-    }
-    self.answer(stream, || error.to_string())
+  fn answer(&self, stream: u64, fault: &Fault) -> Command {
+    internal_error(stream, self.msg(fault))
   }
 
-  fn panicked(&mut self, session: Option<&str>, stream: u64, method: &MethodName, payload: &(dyn Any + Send)) -> Command {
-    let message = panic_message(payload);
-    if self.failures.admit(session, method, Failure::HandlerPanic, "call") {
-      tracing::error!(
-        session,
-        stream,
-        method = method.as_str(),
-        panic = %log_text(message),
-        "call handler panicked"
-      );
-    }
-    self.answer(stream, || message)
-  }
-
-  fn authorizer_panicked(
-    &mut self,
-    session: Option<&str>,
-    stream: u64,
-    method: &MethodName,
-    payload: &(dyn Any + Send),
-  ) -> String {
-    let message = panic_message(payload);
-    if self.failures.admit(session, method, Failure::AuthorizerPanic, "call") {
-      tracing::error!(
-        session,
-        stream,
-        method = method.as_str(),
-        panic = %log_text(message),
-        "call authorizer panicked"
-      );
-    }
-    self.message(|| message)
-  }
-
-  fn answer<T: AsRef<str>>(&self, stream: u64, message: impl FnOnce() -> T) -> Command {
-    internal_error(stream, self.message(message))
-  }
-
-  fn message<T: AsRef<str>>(&self, message: impl FnOnce() -> T) -> String {
+  fn msg(&self, fault: &Fault) -> String {
     if self.disclose {
-      let message = message();
-      let text = message.as_ref();
+      let text = fault.message();
       text[..text.floor_char_boundary(SessionConfig::MAX_INTERNAL_ERROR_MESSAGE)].to_owned()
     } else {
       self.generic.clone()
@@ -689,6 +631,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
       authorizer: _,
       principal: _,
       disclosure: _,
+      failures,
       limits: _,
       running,
       streams,
@@ -707,6 +650,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     } = self;
     drop(std::mem::take(running));
     lane.end();
+    drop(std::mem::take(failures));
     drop(std::mem::take(streams));
     drop(std::mem::take(tasks));
     drop(std::mem::take(outgoing));
@@ -963,11 +907,18 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
       return Some(Input::Command(undecodable_answer(stream)));
     }
     let id = self.id.as_deref().map(SessionId::as_str);
+    let mut report = |fault: &Fault| {
+      self.failures.report(id, Scope::Call { stream, method: &method }, fault);
+    };
+    let mut internal = |fault: Fault| {
+      report(&fault);
+      self.disclosure.answer(stream, &fault)
+    };
     let command = match answer {
       Ok(Ok(Finished::Result(value))) => {
         match encode_answer(&value, self.codec, typing.as_deref().map(|t| (t.returns(), &t.types))) {
           Ok(data) => Command::Result { stream, data },
-          Err(error) => self.disclosure.internal(id, stream, &method, Failure::Unencodable, &*error),
+          Err(error) => internal(Fault::error(Failure::Unencodable, error)),
         }
       }
       Ok(Ok(Finished::End)) => {
@@ -978,8 +929,9 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
         let refusal = match reason {
           Refused::Denied(refusal) => refusal,
           Refused::AuthorizerPanicked(payload) => {
-            let msg = self.disclosure.authorizer_panicked(id, stream, &method, &*payload);
-            Refusal::new(StatusCode::Internal, msg)
+            let fault = Fault::panic(Failure::AuthorizerPanic, payload);
+            report(&fault);
+            Refusal::new(StatusCode::Internal, self.disclosure.msg(&fault))
           }
         };
         if let Some(stop) = stop {
@@ -1008,15 +960,13 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
             meta,
             detail,
           },
-          Err(error) => self.disclosure.internal(id, stream, &method, Failure::Unencodable, &*error),
+          Err(error) => internal(Fault::error(Failure::Unencodable, error)),
         }
       }
-      Ok(Err(Failed::Handler(HandlerError::Unexpected(error)))) => {
-        self.disclosure.internal(id, stream, &method, Failure::Unexpected, &*error)
-      }
+      Ok(Err(Failed::Handler(HandlerError::Unexpected(error)))) => internal(Fault::error(Failure::Unexpected, error)),
       Ok(Err(Failed::Handler(HandlerError::Closed))) => self.disclosure.closed(stream),
       Err(error) => match error.try_into_panic() {
-        Ok(payload) => self.disclosure.panicked(id, stream, &method, &*payload),
+        Ok(payload) => internal(Fault::panic(Failure::HandlerPanic, payload)),
         Err(_) => Stop::Cancelled.answer(stream),
       },
     };

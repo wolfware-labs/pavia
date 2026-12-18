@@ -3122,8 +3122,8 @@ fn bare_calls_with<Z: Authorizer>(methods: &MethodRegistry<Handler>, authorizer:
     disclosure: Disclosure {
       generic: "internal error".to_owned(),
       disclose: false,
-      failures: super::FailureLog::default(),
     },
+    failures: super::FailureLog::default(),
     limits: DataLimits::default(),
     running: JoinSet::new(),
     streams: HashMap::new(),
@@ -3740,6 +3740,52 @@ fn assert_failure_line(log: &Captured, expected: &str) {
 #[derive(Debug, thiserror::Error)]
 #[error("x{0}")]
 struct LongFailure(String, #[source] io::Error);
+
+#[test]
+fn report_composes_the_line_of_each_reachable_failure() {
+  use super::failures::{Failure, FailureLog, Fault, Scope, report_authentication};
+
+  let method = MethodName::parse("test/fail").unwrap();
+  let mut failures = FailureLog::default();
+  for (failure, phrase, field) in [
+    (Failure::HandlerPanic, "handler panicked", "panic=oops"),
+    (Failure::AuthorizerPanic, "authorizer panicked", "panic=oops"),
+    (Failure::Unexpected, "failed unexpectedly", "error=oops"),
+    (Failure::Unencodable, "failed unexpectedly", "error=oops"),
+    (Failure::ServerPanic, "panicked in server code", "panic=server code panicked"),
+  ] {
+    let fault = match failure {
+      Failure::Unexpected | Failure::Unencodable => Fault::error(failure, Box::new(io::Error::other("oops"))),
+      _ => Fault::panic(failure, Box::new("oops")),
+    };
+    {
+      let (log, _guard) = capture_log();
+      failures.report(
+        Some("s"),
+        Scope::Call {
+          stream: 2,
+          method: &method,
+        },
+        &fault,
+      );
+      assert_failure_line(
+        &log,
+        &format!(r#"call {phrase} session="s" stream=2 method="test/fail" {field}"#),
+      );
+    }
+    if failure != Failure::Unencodable {
+      let (log, _guard) = capture_log();
+      failures.report(Some("s"), Scope::Notification { method: &method }, &fault);
+      assert_failure_line(
+        &log,
+        &format!(r#"notification {phrase} session="s" method="test/fail" {field}"#),
+      );
+    }
+  }
+  let (log, _guard) = capture_log();
+  report_authentication(&Fault::panic(Failure::AuthenticatorPanic, Box::new("oops")));
+  assert_failure_line(&log, "authenticator panicked panic=oops");
+}
 
 #[tokio::test]
 async fn failure_table_answers_and_logs_each_side_stage_and_kind() {
