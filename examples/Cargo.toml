@@ -22,3 +22,8 @@ tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "tim
 tempfile = "3.27.0"
 tokio = { workspace = true, features = ["io-util"] }
 tower = { version = "0.5.3", features = ["util"] }
+
+[[example]]
+name = "upload"
+path = "upload/server.rs"
+test = true

@@ -1,0 +1,83 @@
+body {
+  margin: 0;
+  color: #152c36;
+  background: #f3f7f6;
+  font: 1.05rem/1.55 system-ui, sans-serif;
+}
+
+main {
+  max-width: 30rem;
+  margin: 10vh auto;
+  padding: clamp(1.25rem, 5vw, 3rem);
+}
+
+.method, output {
+  color: #006356;
+  font: 600 0.95rem/1.5 ui-monospace, monospace;
+}
+
+h1 {
+  margin: 0;
+  font-size: clamp(2.25rem, 7vw, 3rem);
+  line-height: 1.1;
+  letter-spacing: -0.04em;
+}
+
+form {
+  margin-top: 2rem;
+  background: white;
+  padding: 1.5rem;
+  border: 1px solid #c4d6d2;
+  border-radius: 0.75rem;
+}
+
+label, input, output {
+  display: block;
+}
+
+label {
+  font-weight: 650;
+}
+
+input {
+  margin-top: 0.75rem;
+  width: 100%;
+  font: inherit;
+}
+
+#limits {
+  color: #45606b;
+  font-size: 0.9rem;
+  margin: 0.5rem 0 1.5rem;
+}
+
+button, input::file-selector-button {
+  border: 0;
+  border-radius: 0.4rem;
+  padding: 0.65rem 1rem;
+  background: #006356;
+  color: white;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+input::file-selector-button {
+  margin-right: 0.75rem;
+  background: #e4f2ee;
+  color: #00594d;
+}
+
+button:hover {
+  background: #00483e;
+}
+
+:focus-visible {
+  outline: 3px solid #155bca;
+  outline-offset: 3px;
+}
+
+output {
+  margin-top: 1rem;
+  overflow-wrap: anywhere;
+}

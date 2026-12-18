@@ -6,7 +6,10 @@
   "license": "MIT OR Apache-2.0",
   "type": "module",
   "scripts": {
-    "lint": "eslint ."
+    "lint": "eslint .",
+    "typecheck": "tsc -p tsconfig.json",
+    "build": "vite build",
+    "e2e": "playwright test"
   },
   "dependencies": {
     "@pavia/client": "workspace:*"
