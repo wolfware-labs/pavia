@@ -56,6 +56,25 @@ async fn applies_the_endpoints_request_head_timeout() {
   assert_eq!(read.unwrap(), 0);
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn reports_the_accept_error_after_listener_shutdown() {
+  use std::os::fd::AsFd;
+
+  let listener = bind().await.unwrap();
+  let fd = listener.as_fd().try_clone_to_owned().unwrap();
+  std::net::TcpStream::from(fd).shutdown(std::net::Shutdown::Both).unwrap();
+  let endpoint = Endpoint::new(Config::new("/rt", &ValidConfig::default()), |_| async {});
+  let error = timeout(Duration::from_secs(5), serve(listener, endpoint, page()))
+    .await
+    .unwrap()
+    .unwrap_err();
+  assert_eq!(
+    error.downcast::<std::io::Error>().unwrap().kind(),
+    std::io::ErrorKind::InvalidInput
+  );
+}
+
 #[tokio::test]
 async fn accepts_an_upgrade_from_the_bound_address() {
   let address = listen(Config::new("/rt", &ValidConfig::default())).await;
