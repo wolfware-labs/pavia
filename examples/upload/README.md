@@ -46,5 +46,5 @@ PAVIA_UPDATE_GENERATED=1 cargo test -p pavia-codegen --test example keeps_the_co
 ```
 
 With Playwright's browsers installed, run `pnpm --filter @pavia/upload-app run e2e` in `clients/typescript`.
-The Chromium, Firefox and WebKit projects run the same three specs against one server. Two use the page.
-The third sends a WebSocket upgrade with a foreign Origin and checks the HTTP 403 response directly.
+The Chromium, Firefox and WebKit projects run the same four specs against one server. Three use the page.
+The fourth sends a WebSocket upgrade with a foreign Origin and checks the HTTP 403 response directly.

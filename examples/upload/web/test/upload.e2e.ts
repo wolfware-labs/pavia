@@ -19,6 +19,11 @@ async function upload(page: Page, size: number): Promise<void> {
   await page.getByRole("button", { name: "Upload" }).click();
 }
 
+test("an empty file returns zero bytes", async ({ page }) => {
+  await upload(page, 0);
+  await expect(page.getByRole("status")).toHaveText("0 bytes received", { timeout: 30_000 });
+});
+
 test("the server counts all 5 MiB", async ({ page }) => {
   await upload(page, 5_242_880);
   await expect(page.getByRole("status")).toHaveText("5242880 bytes received", { timeout: 30_000 });

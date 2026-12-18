@@ -126,9 +126,13 @@ jobs:
           key: llvm-cov
       - name: Generate coverage
         run: |
+          workspace=$(python3 -c 'import os, re; print(re.escape(os.environ["GITHUB_WORKSPACE"]))')
+          external='^/rustc/|/[.]cargo/(registry|git)/|/[.]rustup/toolchains/'
+          folders='target/|(crates/[^/]+|clients/rust)/examples/|(.*/)?(tests|benches)/'
+          tests='(.*/)?(tests|[0-9a-zA-Z_-]+[_-]tests)[.]rs$'
           cargo llvm-cov --workspace --lcov --output-path lcov.info \
             --no-default-ignore-filename-regex \
-            --ignore-filename-regex '(^|/)(rustc|target|tests|benches|[.]cargo/(registry|git)|[.]rustup/toolchains|(crates/[^/]+|clients/rust)/examples)/|/(tests|[0-9a-zA-Z_-]+[_-]tests)[.]rs$'
+            --ignore-filename-regex "$external|^$workspace/($folders|$tests)"
           for source in examples/src/{lib,origin,page}.rs; do
             grep -Fq "/$source" lcov.info || { echo "Missing coverage for $source"; exit 1; }
           done
@@ -374,7 +378,7 @@ jobs:
           node -e '
           const stats = require(process.argv[1]).stats;
           console.log("expected " + stats.expected + ", unexpected " + stats.unexpected + ", flaky " + stats.flaky + ", skipped " + stats.skipped);
-          if (stats.expected !== 9 || stats.unexpected !== 0 || stats.flaky !== 0 || stats.skipped !== 0) process.exit(1);
+          if (stats.expected !== 12 || stats.unexpected !== 0 || stats.flaky !== 0 || stats.skipped !== 0) process.exit(1);
           ' "$PLAYWRIGHT_JSON_OUTPUT_FILE"
       - name: Upload the traces
         if: failure()
