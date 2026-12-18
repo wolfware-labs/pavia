@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use bytes::Bytes;
-use pavia_codec::TypedError;
+use pavia_codec::{Problem, TypedError};
 use pavia_proto::data::{Codec, EncodeError, Value};
 use pavia_proto::session::ItemRefused;
 use thiserror::Error;
@@ -57,9 +57,10 @@ impl Yields {
   ///
   /// # Errors
   ///
-  /// - [`ItemError::Typed`] when the item does not fit the registered yield type.
-  /// - [`ItemError::Encode`] when the session codec cannot encode `item`, or it nests deeper than
-  ///   the client decodes (§12.3). Nothing leaves the handler's task.
+  /// - [`ItemError::Typed`] only when the item does not fit the registered yield type.
+  /// - [`ItemError::Encode`] on both typed and untyped methods when the session codec cannot
+  ///   encode `item` or it nests deeper than the client decodes (§12.3).
+  ///   Nothing leaves the handler's task.
   /// - [`ItemError::Refused`] with [`ItemRefused::TooLarge`] when its ITEM is above the client's
   ///   `max_frame` or the default header limit (§6.4); the call stays open.
   /// - [`ItemError::Refused`] with [`ItemRefused::Closed`] when the call takes no more items: it
@@ -87,7 +88,7 @@ impl Yields {
     let data = match &self.typing {
       Some(typing) => {
         let ty = typing.yields();
-        Bytes::from(pavia_codec::encode(ty, &typing.types, &item, self.codec).map_err(ItemError::Typed)?)
+        Bytes::from(pavia_codec::encode(ty, &typing.types, &item, self.codec).map_err(ItemError::from_typed)?)
       }
       None => encode(&item, self.codec, 0).map_err(ItemError::Encode)?,
     };
@@ -118,16 +119,27 @@ pub(crate) struct Yielded {
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum ItemError {
-  /// The item does not fit the method's yield type.
+  /// The item does not fit the method's yield type. It has the wrong kind, falls outside the
+  /// allowed range, or has a missing or unknown field.
   #[error("the item does not match the declared yield type")]
   Typed(#[source] TypedError),
   /// The session codec cannot encode the item, or it nests deeper than the client decodes
-  /// (§12.3).
+  /// (§12.3). Typed methods also report codec failures here.
   #[error("the item does not encode")]
   Encode(#[source] EncodeError),
   /// The session did not send the item's ITEM.
   #[error("the session did not send the item")]
   Refused(#[source] ItemRefused),
+}
+
+impl ItemError {
+  fn from_typed(error: TypedError) -> Self {
+    match error.problem() {
+      Problem::Encode(error) => Self::Encode(*error),
+      Problem::TooDeep => Self::Encode(EncodeError::TooDeep),
+      _ => Self::Typed(error),
+    }
+  }
 }
 
 impl From<ItemError> for HandlerError {

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use bytes::Bytes;
-use pavia_codec::TypedError;
+use pavia_codec::{Problem, TypedError};
 use pavia_proto::data::{self, Codec, DataLimits, DecodeError, Value};
 use thiserror::Error;
 use tokio::sync::mpsc;
@@ -18,7 +18,8 @@ use super::{HandlerError, Typing};
 /// [`Handler::client_stream`](super::Handler::client_stream) or
 /// [`Handler::bidi`](super::Handler::bidi). Items come in the order the caller sent them, and the
 /// caller's END ends the stream after the last one (§8.3). Each item is decoded in the session codec
-/// within the session's depth and decoded-size limits, untyped, as CALL arguments are.
+/// within the session's depth and decoded-size limits. For a typed method, the decoded item
+/// must also fit the declared input type.
 ///
 /// The session grants the caller credit back for an item as it takes it for the handler, so a
 /// handler that stops taking items stops the caller once its starting credit is spent (§6.4). A
@@ -103,9 +104,10 @@ impl Accepts {
   ///
   /// # Errors
   ///
-  /// - [`AcceptError::Typed`] when the item does not fit its declared type, or
-  ///   [`AcceptError::Undecodable`] when an untyped item does not decode within the session
-  ///   limits (§12.3). The call is then answered ERROR INVALID_ARGUMENT without `nx`, whatever
+  /// - [`AcceptError::Typed`] only when a decoded item does not fit its declared type, or
+  ///   [`AcceptError::Undecodable`] when the codec cannot decode the item within the session
+  ///   limits (§12.3) on a typed or untyped method.
+  ///   In either case the call is answered ERROR INVALID_ARGUMENT without `nx`, whatever
   ///   the handler does next or returns (§8.10), and the handler is stopped: every later call
   ///   answers [`AcceptError::Closed`].
   /// - [`AcceptError::Closed`] when the call takes no more items: it was cancelled or answered, or
@@ -149,7 +151,7 @@ impl Accepts {
         let item = match &call.typing {
           Some(typing) => {
             let ty = typing.accepts();
-            pavia_codec::decode(ty, &typing.types, &bytes, self.codec, &self.limits).map_err(AcceptError::Typed)
+            pavia_codec::decode(ty, &typing.types, &bytes, self.codec, &self.limits).map_err(AcceptError::from_typed)
           }
           None => data::decode(&bytes, self.codec, &self.limits).map_err(AcceptError::Undecodable),
         };
@@ -186,16 +188,25 @@ pub(crate) enum Delivered {
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum AcceptError {
-  /// The item does not fit the method's accepted type.
+  /// The codec decoded the item, but the value does not fit the method's accepted type.
   #[error("the item does not match the declared input type")]
   Typed(#[source] TypedError),
   /// The item does not decode in the session codec, nests deeper than the depth limit, or decodes
-  /// to more than the decoded-size limit (§12.3).
+  /// to more than the decoded-size limit (§12.3). Typed methods also report codec failures here.
   #[error("the item does not decode")]
   Undecodable(#[source] DecodeError),
   /// The call takes no more items: it was cancelled or answered, or its session has ended.
   #[error("the call takes no more items")]
   Closed,
+}
+
+impl AcceptError {
+  fn from_typed(error: TypedError) -> Self {
+    match error.problem() {
+      Problem::Decode(error) => Self::Undecodable(*error),
+      _ => Self::Typed(error),
+    }
+  }
 }
 
 impl From<AcceptError> for HandlerError {

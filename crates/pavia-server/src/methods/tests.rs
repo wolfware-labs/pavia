@@ -3,8 +3,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
-use pavia_contract::TypeError;
 use pavia_contract::schema::{Primitive, Type};
+use pavia_contract::{Contract, TypeError, TypeTable};
 use pavia_proto::data::{Codec, DataLimits, DecodeError, EncodeError, Value};
 use pavia_proto::error::ErrorStatus;
 use pavia_proto::registry::StatusCode;
@@ -600,8 +600,12 @@ fn says_whether_a_method_declares_an_error_type() {
 }
 
 fn yields(codec: Codec) -> (Yields, mpsc::Receiver<Yielded>) {
+  yields_with_typing(codec, None)
+}
+
+fn yields_with_typing(codec: Codec, typing: Option<Arc<super::Typing>>) -> (Yields, mpsc::Receiver<Yielded>) {
   let (sender, receiver) = mpsc::channel(1);
-  (Yields::new(2, codec, sender, None), receiver)
+  (Yields::new(2, codec, sender, typing), receiver)
 }
 
 fn streaming(count: u64) -> Handler {
@@ -718,25 +722,32 @@ fn source_with_typing(limits: DataLimits, typing: Option<Arc<super::Typing>>) ->
   }
 }
 
-#[tokio::test]
-async fn a_typed_source_marks_a_mismatched_item_undecodable() {
-  let mut methods = MethodRegistry::new();
-  let handler = Handler::client_stream(0, |_, _, _| async { Ok(Value::Null) });
-  let entry = MethodEntry::call(handler).with_shape(Shape::ClientStream).accepts::<u64>();
-  register_typed(&mut methods, "chat/upload", entry).unwrap();
-  let typing = methods.server_method("chat/upload").unwrap().typing().cloned();
+async fn typed_source_error(byte: u8) -> AcceptError {
   let Source {
     mut accepts,
     mut pulls,
     delivery,
     undecodable,
-  } = source_with_typing(DataLimits::default(), typing);
-  delivery.try_send(item(0xf5)).unwrap();
-  assert!(matches!(accepts.next().await, Err(AcceptError::Typed(_))));
+  } = source_with_typing(DataLimits::default(), Some(client_stream_typing()));
+  delivery.try_send(item(byte)).unwrap();
+  let error = accepts.next().await.unwrap_err();
   assert!(undecodable.load(Ordering::Acquire));
   assert_eq!(pulls.try_recv(), Ok(Pull::Next(2)));
   assert_eq!(pulls.try_recv(), Ok(Pull::Undecodable(2)));
   assert!(matches!(accepts.next().await, Err(AcceptError::Closed)));
+  error
+}
+
+#[tokio::test]
+async fn a_typed_source_marks_a_mismatched_item_undecodable() {
+  let error = typed_source_error(0xf5).await;
+  assert!(matches!(error, AcceptError::Typed(_)), "{error:?}");
+}
+
+#[tokio::test]
+async fn a_typed_source_reports_truncated_cbor_as_undecodable() {
+  let error = typed_source_error(0x18).await;
+  assert!(matches!(error, AcceptError::Undecodable(DecodeError::Malformed)), "{error:?}");
 }
 
 fn item(number: u8) -> Delivered {
@@ -909,6 +920,57 @@ async fn hands_each_item_to_the_session_encoded_and_returns_its_answer() {
     let item = (2, Bytes::copy_from_slice(data));
     assert_eq!(answering.await.unwrap(), [item.clone(), item], "{codec:?}");
   }
+}
+
+struct Anything;
+
+impl Contract for Anything {
+  fn name() -> String {
+    "any".into()
+  }
+
+  fn contract_type(_: &mut TypeTable) -> Type {
+    Primitive::Any.into()
+  }
+}
+
+async fn typed_yield_error<T: Contract>(codec: Codec, item: Value) -> ItemError {
+  let mut methods = MethodRegistry::new();
+  let entry = MethodEntry::call(streaming(0)).with_shape(Shape::ServerStream).yields::<T>();
+  register_typed(&mut methods, "chat/feed", entry).unwrap();
+  let typing = methods.server_method("chat/feed").unwrap().typing().cloned();
+  let (mut sink, mut session) = yields_with_typing(codec, typing);
+  let error = tokio::time::timeout(EXPECT_WITHIN, sink.send(item))
+    .await
+    .expect("the item to be refused")
+    .unwrap_err();
+  assert!(matches!(session.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
+  error
+}
+
+#[tokio::test]
+async fn typed_yields_distinguish_codec_failures_from_type_mismatches() {
+  let mismatch = typed_yield_error::<u64>(Codec::Cbor, Value::Bool(true)).await;
+  assert!(
+    matches!(&mismatch, ItemError::Typed(error) if matches!(error.problem(), pavia_codec::Problem::Expected(_))),
+    "{mismatch:?}"
+  );
+  let errors = [
+    typed_yield_error::<Anything>(Codec::Json, Value::Array(vec![Value::Float(f64::NAN)])).await,
+    typed_yield_error::<f64>(Codec::Json, Value::Float(f64::NAN)).await,
+    typed_yield_error::<Anything>(Codec::Cbor, nested(17)).await,
+  ];
+  assert!(
+    matches!(
+      errors,
+      [
+        ItemError::Encode(EncodeError::NotJson),
+        ItemError::Encode(EncodeError::NotJson),
+        ItemError::Encode(EncodeError::TooDeep)
+      ]
+    ),
+    "{errors:?}"
+  );
 }
 
 #[tokio::test]

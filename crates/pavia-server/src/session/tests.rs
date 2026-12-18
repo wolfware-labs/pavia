@@ -1561,8 +1561,19 @@ async fn refuses_a_wrong_typed_argument_before_dispatch() {
   });
   register_typed(&mut methods, "chat/count", MethodEntry::call(handler).param::<u64>("n")).unwrap();
   let mut socket = serving(Arc::new(methods)).await;
-  send(&mut socket, call_frame(2, "chat/count", &[0x81, 0x62, b'4', b'2'])).await;
-  assert_refused(&next_answer(&mut socket).await, 2, 3);
+  for (stream, data, message) in [
+    (
+      2,
+      &[0x81, 0x62, b'4', b'2'][..],
+      "arguments do not match the method signature",
+    ),
+    (4, &[0x18][..], "arguments do not decode"),
+  ] {
+    send(&mut socket, call_frame(stream, "chat/count", data)).await;
+    let answer = next_answer(&mut socket).await;
+    assert_refused(&answer, u64::from(stream), 3);
+    assert_eq!(answer.header[&7], Value::Text(message.into()));
+  }
   assert_eq!(runs.load(Ordering::SeqCst), 0);
 }
 
