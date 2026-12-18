@@ -518,7 +518,16 @@ enum Settled {
 }
 
 impl Settled {
-  fn handler(outcome: Result<Finished, HandlerError>, codec: Codec, typing: Option<&Typing>, declares_error: bool) -> Self {
+  fn handler(
+    guarded: Result<Result<Finished, HandlerError>, Fault>,
+    codec: Codec,
+    typing: Option<&Typing>,
+    declares_error: bool,
+  ) -> Self {
+    let outcome = match guarded {
+      Ok(outcome) => outcome,
+      Err(fault) => return Self::Faulted(fault),
+    };
     let encoded = match outcome {
       Ok(Finished::Result(value)) => encode_answer(&value, codec, typing.map(|t| (t.returns(), &t.types))).map(Self::Result),
       Ok(Finished::End) => return Self::End,
@@ -802,10 +811,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
           let running = Caught::start(Failure::HandlerPanic, Some(slot), || {
             dispatched(admission, &handler, context, yields, accepts, arguments)
           });
-          return match running.await {
-            Ok(outcome) => Settled::handler(outcome, codec, typing.as_deref(), declares_error),
-            Err(fault) => Settled::Faulted(fault),
-          };
+          return Settled::handler(running.await, codec, typing.as_deref(), declares_error);
         }
         Ok(false) => Refused::Denied(Refusal::denied(context.principal())),
         Err(fault) => Refused::Faulted(fault),

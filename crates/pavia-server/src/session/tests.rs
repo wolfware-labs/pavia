@@ -3295,7 +3295,7 @@ async fn cancelled_after_it_finished(outcome: Result<Finished, HandlerError>) ->
   let mut calls = bare_calls(&methods);
   let task = calls
     .running
-    .spawn(async move { super::Settled::handler(outcome, Codec::Cbor, None, false) });
+    .spawn(async move { super::Settled::handler(Ok(outcome), Codec::Cbor, None, false) });
   let running = RunningCall {
     stream: 2,
     method: MethodName::parse("chat/done").unwrap(),
@@ -3347,7 +3347,7 @@ async fn stopped_after_it_finished(outcome: Result<Finished, HandlerError>, stop
   let mut calls = bare_calls(&methods);
   let task = calls
     .running
-    .spawn(async move { super::Settled::handler(outcome, Codec::Cbor, None, false) });
+    .spawn(async move { super::Settled::handler(Ok(outcome), Codec::Cbor, None, false) });
   let flag = Arc::new(AtomicBool::new(false));
   let running = RunningCall {
     stream: 2,
@@ -3437,10 +3437,8 @@ where
   let methods = MethodRegistry::new();
   let mut calls = bare_calls(&methods);
   let task = calls.running.spawn(async move {
-    match super::Caught::start(super::Failure::HandlerPanic, None, || Box::pin(body)).await {
-      Ok(outcome) => super::Settled::handler(outcome, Codec::Cbor, None, false),
-      Err(fault) => super::Settled::Faulted(fault),
-    }
+    let running = super::Caught::start(super::Failure::HandlerPanic, None, || Box::pin(body));
+    super::Settled::handler(running.await, Codec::Cbor, None, false)
   });
   let flag = Arc::new(AtomicBool::new(flagged));
   let running = RunningCall {
@@ -6729,7 +6727,7 @@ fn running_feed(
 ) {
   let task = calls
     .running
-    .spawn(async move { super::Settled::handler(handler.await, Codec::Cbor, None, false) });
+    .spawn(async move { super::Settled::handler(Ok(handler.await), Codec::Cbor, None, false) });
   let running = RunningCall {
     stream,
     method: MethodName::parse("chat/feed").unwrap(),
