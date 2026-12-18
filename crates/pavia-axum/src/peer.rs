@@ -12,8 +12,7 @@ use tokio::time::Instant;
 /// for a delayed acknowledgment. As in [`pavia_server::websocket::Endpoint::serve`],
 /// a socket option error does not interrupt the accept loop.
 ///
-/// Pass this type to [`axum::Router::into_make_service_with_connect_info`] with
-/// [`axum::serve()`] and a [`TcpListener`]. For a custom server use [`Self::from_tcp`].
+/// [`crate::serve()`] supplies this type. For a custom server use [`Self::from_tcp`].
 #[derive(Clone, Copy, Debug)]
 pub struct Peer {
   addr: SocketAddr,

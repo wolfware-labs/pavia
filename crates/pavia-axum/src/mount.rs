@@ -17,10 +17,9 @@ use crate::Peer;
 /// [#497](https://github.com/wolfware-labs/pavia/issues/497) for enforcement). Clones share sessions, so a
 /// notification to all sessions would otherwise cross endpoint boundaries.
 ///
-/// Serve with `into_make_service_with_connect_info::<Peer>()`. Without [`ConnectInfo<Peer>`]
-/// both paths return 500 and the router logs the configuration error once.
-/// The HTTP server owns the request head timeout. For a bounded wait use a server with
-/// a timer and [`Peer::from_tcp`]. The session handshake deadline counts from accept.
+/// Use [`crate::serve()`] to supply [`ConnectInfo<Peer>`] and bound the wait for the HTTP
+/// request head. Without peer information both paths return 500 and the router logs the
+/// configuration error once. The session handshake deadline counts from accept.
 ///
 /// # Panics
 ///

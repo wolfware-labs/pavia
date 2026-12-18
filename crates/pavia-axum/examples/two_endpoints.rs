@@ -6,10 +6,11 @@
 
 use std::error::Error;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use axum::routing::get;
-use pavia_axum::{Peer, router};
+use pavia_axum::{router, serve};
 use pavia_proto::data::Value;
 use pavia_proto::session::ValidConfig;
 use pavia_server::auth::{AllowAll, Permissive};
@@ -53,6 +54,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
     .merge(mount("/admin/rt", "admin", admin)?);
   let listener = TcpListener::bind("127.0.0.1:0").await?;
   println!("listening http://{}", listener.local_addr()?);
-  axum::serve(listener, app.into_make_service_with_connect_info::<Peer>()).await?;
+  serve(listener, app, Duration::from_secs(10)).await?;
   Ok(())
 }

@@ -10,13 +10,14 @@ Build a `pavia_server::websocket::Endpoint` as you would for the standalone serv
 
 ```rust
 use axum::{Router, routing::get};
-use pavia_axum::{Peer, router};
+use pavia_axum::{router, serve};
+use std::time::Duration;
 
 let app = Router::new()
   .route("/health", get(|| async { "ok" }))
   .merge(router(chat))
   .merge(router(admin));
-axum::serve(listener, app.into_make_service_with_connect_info::<Peer>()).await?;
+serve(listener, app, Duration::from_secs(10)).await?;
 ```
 
 Run [the two-endpoint example](examples/two_endpoints.rs) from the workspace root with `cargo run -p pavia-axum --example two_endpoints`. It prints a loopback address. Both endpoints accept anonymous clients. The path name `/admin/rt` grants no protection.
@@ -35,9 +36,11 @@ Use a leading slash and avoid segments starting with `:` or `*`. Invalid paths a
 
 `Peer` records the remote address and accept time and requests `TCP_NODELAY`. If the router receives no `ConnectInfo<Peer>`, it logs one error per mount and returns 500 on both paths. A plain `ConnectInfo<SocketAddr>` cannot supply the accept time. The session handshake deadline counts from accept.
 
-The HTTP server controls how long it waits for the request head. `Config::header_read_timeout` applies to `Endpoint::serve` and `Endpoint::serve_connection`. The workspace's axum 0.8.9 `serve` loop sets no hyper timer, so it leaves this wait unbounded.
+Use `pavia_axum::serve(listener, app, head_timeout)` to set a request head timeout for every HTTP/1.1 route on the listener. The example uses 10 seconds, the default that `Config::new` sets for `Config::header_read_timeout`. Only `Endpoint::serve` and `Endpoint::serve_connection` read that field. Dropping the `serve` future stops new connections. Existing connection tasks continue.
 
-To bound it, use a custom accept loop like [the one in the mount tests](tests/support/mod.rs). For each connection, call `Peer::from_tcp(&stream)?` as soon as you accept the socket. Add `Extension(ConnectInfo(peer))` to that connection's router. Wrap it in `TowerToHyperService` and set both `TokioTimer` and `header_read_timeout` on hyper's HTTP/1 builder. Serve the connection with `with_upgrades()`.
+The alternative `axum::serve(listener, app.into_make_service_with_connect_info::<Peer>())` leaves the wait for a request head unbounded in axum 0.8.9. `Config::header_read_timeout` does not apply there. A client can hold a connection open with an incomplete request.
+
+For a custom accept loop, follow [the server implementation](src/serve.rs). Call `Peer::from_tcp` on accept and install `Extension(ConnectInfo(peer))` for that connection. Set both a timer and a request head timeout on hyper's HTTP/1 builder and enable upgrades.
 
 Outside loopback development, use TLS. For in-process TLS, record the peer before the TLS handshake, disable early data and pass the resulting TLS stream to hyper. A proxy terminating TLS must reject early requests or forward them with `Early-Data: 1`. See [the crate boundaries](../../docs/design/sans-io.md) and [the protocol requirements](../../spec/pavia-protocol.md#41-common-requirements).
 
