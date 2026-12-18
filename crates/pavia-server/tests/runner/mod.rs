@@ -221,7 +221,7 @@ fn parse_step(step: &Json, codec: &str, captured: &mut HashSet<String>) -> Resul
     }
     "expect" => {
       let frame = parse_frame(body, codec, captured)?;
-      if frame.frame_type == ERROR && frame.header.as_ref().is_some_and(leaves_nx_unstated) {
+      if frame.frame_type == ERROR && !states_nx(frame.header.as_ref()) {
         return Err("an ERROR header must state the value or absence of key 45 (nx)".into());
       }
       let mut capture = Vec::new();
@@ -288,16 +288,15 @@ fn pattern(text: &str, captured: &HashSet<String>) -> Result<Diag, String> {
   Ok(parsed)
 }
 
-fn leaves_nx_unstated(header: &Diag) -> bool {
-  match header {
-    Diag::Any => true,
-    Diag::Map { entries, open } => {
-      let may_match_nx = *open || entries.iter().any(|(key, _)| matches!(key, Diag::Any | Diag::Ref(_)));
-      entries.iter().any(|entry| matches!(entry, (Diag::Uint(NX), Diag::Any)))
-        || (may_match_nx && !entries.iter().any(|(key, _)| matches!(key, Diag::Uint(NX))))
-    }
-    _ => false,
+fn states_nx(header: Option<&Diag>) -> bool {
+  let Some(Diag::Map { entries, open }) = header else {
+    return false;
+  };
+  let mut nx = entries.iter().filter(|(key, _)| matches!(key, Diag::Uint(NX))).peekable();
+  if nx.peek().is_some() {
+    return nx.all(|(_, value)| !matches!(value, Diag::Any));
   }
+  !*open && entries.iter().all(|(key, _)| !matches!(key, Diag::Any | Diag::Ref(_)))
 }
 
 fn has_wildcard(pattern: &Diag) -> bool {
