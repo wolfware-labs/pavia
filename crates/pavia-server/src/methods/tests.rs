@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
+use pavia_contract::schema::{Primitive, Type};
 use pavia_proto::data::{Codec, DataLimits, DecodeError, EncodeError, Value};
 use pavia_proto::error::ErrorStatus;
 use pavia_proto::registry::StatusCode;
@@ -15,9 +16,67 @@ use super::{
   AcceptError, Accepts, Delivered, EndpointContext, Finished, Handler, HandlerContext, HandlerError, InvalidMethodName,
   ItemError, Kind, MethodEntry, MethodName, MethodRegistry, Pull, RegisterError, StatusError, Undeclared, Yielded, Yields,
 };
+use crate::__private::register_typed;
 use crate::auth::Principal;
 use crate::sessions::{GroupName, Queued, Registry, Welcomed};
 use crate::test_support::{EXPECT_WITHIN, nested, session_channel};
+
+#[test]
+fn rejects_invalid_typed_signatures_before_registration() {
+  mod other {
+    #[derive(pavia_contract::Contract)]
+    pub struct Shared(pub ());
+  }
+
+  #[derive(pavia_contract::Contract)]
+  #[expect(dead_code, reason = "only the contract definition is used")]
+  struct Shared(u64);
+
+  let stream = Handler::server_stream(0, |_, _, _| async { Ok(()) });
+  let unary = Handler::new(2, |_| async { Value::Null });
+  let mut methods = MethodRegistry::new();
+  for (entry, reason) in [
+    (
+      MethodEntry::call(stream.clone()).with_shape(Shape::ServerStream),
+      "needs `yields`",
+    ),
+    (MethodEntry::call(unary.clone()).param::<u64>("a"), "the handler takes 2"),
+    (MethodEntry::notify(stream), "a notify method takes a unary handler"),
+    (
+      MethodEntry::call(unary).param::<Shared>("a").param::<other::Shared>("b"),
+      "two types are named `Shared`",
+    ),
+  ] {
+    let error = register_typed(&mut methods, "chat/send", entry).unwrap_err();
+    assert!(matches!(error, RegisterError::Types(_)));
+    assert!(error.to_string().contains(reason), "{error}");
+    assert!(methods.server_method("chat/send").is_none());
+  }
+}
+
+#[test]
+fn binds_parameter_types_in_order_only_for_typed_registration() {
+  let entry = MethodEntry::call(Handler::new(2, |_| async { Value::Null }))
+    .param::<u64>("a")
+    .param::<String>("b");
+  let mut methods = MethodRegistry::new();
+  register_typed(&mut methods, "chat/send", entry.clone()).unwrap();
+  methods.register_server_method("chat/raw", entry).unwrap();
+  let bound = methods.server_method("chat/send").unwrap();
+  let typing = bound.typing.as_ref().unwrap();
+  assert_eq!(
+    typing.params,
+    Type::Tuple(vec![Primitive::U64.into(), Primitive::String.into()])
+  );
+  assert!(methods.server_method("chat/raw").unwrap().typing.is_none());
+  let clone = bound.clone().param::<String>("c");
+  assert!(matches!(
+    register_typed(&mut methods, "chat/stale", clone.clone()),
+    Err(RegisterError::Types(_))
+  ));
+  methods.register_server_method("chat/clone", clone).unwrap();
+  assert!(methods.server_method("chat/clone").unwrap().typing.is_none());
+}
 
 #[test]
 fn accepts_names_that_follow_the_rule() {

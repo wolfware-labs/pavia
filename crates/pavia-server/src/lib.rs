@@ -16,6 +16,11 @@ pub use pavia_contract as contract;
 /// stream shapes and the session configuration.
 pub use pavia_proto as proto;
 
+#[doc(hidden)]
+pub mod __private {
+  pub use crate::methods::registration::register_typed;
+}
+
 pub mod auth;
 mod broker;
 mod delivery;

@@ -53,7 +53,10 @@ use crate::manifest::manifest_shape;
 use crate::sessions::{CallError, CallOptions, GroupName, Handle, Target, TooManyGroups};
 
 mod accepts;
+mod typing;
 mod yields;
+
+use typing::Typing;
 
 pub use accepts::{AcceptError, Accepts};
 pub(crate) use accepts::{Delivered, Pull};
@@ -181,6 +184,7 @@ pub struct MethodEntry<H> {
   /// CALL, with its shape and idempotence, or NOTIFY.
   pub kind: Kind,
   signature: Signature,
+  typing: Option<Arc<Typing>>,
 }
 
 /// The contract types of a method's parameters, result, streams and error, and its docs.
@@ -253,6 +257,7 @@ impl<H> MethodEntry<H> {
         idempotent: false,
       },
       signature: Signature::EMPTY,
+      typing: None,
     }
   }
 
@@ -263,6 +268,7 @@ impl<H> MethodEntry<H> {
       handler,
       kind: Kind::Notify,
       signature: Signature::EMPTY,
+      typing: None,
     }
   }
 
@@ -928,6 +934,9 @@ pub enum RegisterError {
   /// A method with this name is already registered on the same side.
   #[error("method {0} is already registered")]
   Duplicate(MethodName),
+  /// The method signature or its contract types are invalid.
+  #[error("{0}")]
+  Types(String),
 }
 
 /// The client methods a server declares, by name, shared by every session that calls or notifies
@@ -965,8 +974,9 @@ impl<H> MethodRegistry<H> {
   ///
   /// [`RegisterError`] for a name that breaks §8.1 or that the server side already has; the
   /// registered method stays as it was.
-  pub fn register_server_method(&mut self, name: &str, method: MethodEntry<H>) -> Result<(), RegisterError> {
-    register(&mut self.server, name, method)
+  pub fn register_server_method(&mut self, name: &str, mut method: MethodEntry<H>) -> Result<(), RegisterError> {
+    method.typing = None;
+    register(&mut self.server, MethodName::parse(name)?, method)
   }
 
   /// Declares `method` as a client method, which the server calls or notifies and the client runs
@@ -987,7 +997,7 @@ impl<H> MethodRegistry<H> {
   /// [`RegisterError`] for a name that breaks §8.1 or that the client side already has; the
   /// registered method stays as it was.
   pub fn register_client_method(&mut self, name: &str, method: MethodEntry<()>) -> Result<(), RegisterError> {
-    register(Arc::make_mut(&mut self.client), name, method)
+    register(Arc::make_mut(&mut self.client), MethodName::parse(name)?, method)
   }
 
   /// The server method `name`, which a CALL or NOTIFY from the client resolves to.
@@ -1022,9 +1032,30 @@ impl<H> MethodRegistry<H> {
   }
 }
 
-/// Adds `method` to `table` as `name`, unless the name breaks §8.1 or `table` already has it.
-fn register<E>(table: &mut HashMap<MethodName, E>, name: &str, method: E) -> Result<(), RegisterError> {
-  let name = MethodName::parse(name)?;
+pub(crate) mod registration {
+  use std::sync::Arc;
+
+  use super::{Handler, MethodEntry, MethodName, MethodRegistry, RegisterError, Typing, register};
+
+  /// Registers a server method with its resolved contract types.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`RegisterError`] for an invalid or duplicate name, a signature that does not match
+  /// its handler, or an invalid type table.
+  pub fn register_typed(
+    methods: &mut MethodRegistry<Handler>,
+    name: &str,
+    mut method: MethodEntry<Handler>,
+  ) -> Result<(), RegisterError> {
+    let name = MethodName::parse(name)?;
+    method.typing = Some(Arc::new(Typing::resolve(&name, &method)?));
+    register(&mut methods.server, name, method)
+  }
+}
+
+/// Adds `method` to `table` as `name` unless `table` already has it.
+fn register<E>(table: &mut HashMap<MethodName, E>, name: MethodName, method: E) -> Result<(), RegisterError> {
   match table.entry(name) {
     Entry::Occupied(entry) => Err(RegisterError::Duplicate(entry.key().clone())),
     Entry::Vacant(entry) => {

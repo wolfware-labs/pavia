@@ -1849,6 +1849,20 @@ async fn answers_internal_when_a_handler_panics_before_its_future_runs() {
 }
 
 #[tokio::test]
+async fn an_untyped_clone_uses_the_handlers_count_and_the_wire_value() {
+  let mut methods = MethodRegistry::new();
+  let echo = Handler::new(1, |mut args| async move { args.remove(0) });
+  crate::__private::register_typed(&mut methods, "chat/typed", MethodEntry::call(echo).param::<u64>("a")).unwrap();
+  let clone = methods.server_method("chat/typed").unwrap().clone().param::<String>("b");
+  methods.register_server_method("chat/raw", clone).unwrap();
+  let mut socket = serving_in_json(Arc::new(methods)).await;
+  send(&mut socket, call_frame(2, "chat/raw", b"[42]")).await;
+  let answer = next_answer(&mut socket).await;
+  assert_eq!(answer.frame_type, 0x13);
+  assert_eq!(answer.data, b"42");
+}
+
+#[tokio::test]
 async fn answers_calls_in_json_when_the_session_negotiated_it() {
   let mut socket = serving_in_json(chat().0).await;
   send(&mut socket, call_frame(2, "chat/send", br#"["general","hello"]"#)).await;
