@@ -94,7 +94,10 @@ pub fn decode(ty: &Type, types: &Types, data: &[u8], codec: Codec, limits: &Data
   Walk { types, codec }.typed_of(ty, wire)
 }
 
-/// A value that does not fit its type, and where in the value it is.
+/// Why [`encode`] or [`decode`] refused a value and where the problem occurred.
+///
+/// [`Self::encode_failure`] reports [`Problem::Encode`] and [`Problem::TooDeep`], and
+/// [`Self::decode_failure`] reports [`Problem::Decode`].
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error("{at}: {problem}")]
 pub struct TypedError {
@@ -129,9 +132,54 @@ impl TypedError {
   pub const fn problem(&self) -> &Problem {
     &self.problem
   }
+
+  /// Returns the codec error in [`Problem::Encode`] or [`data::EncodeError::TooDeep`] for [`Problem::TooDeep`].
+  ///
+  /// Returns `None` if the value does not fit its type or the error came from [`decode`].
+  #[must_use]
+  pub const fn encode_failure(&self) -> Option<data::EncodeError> {
+    match &self.problem {
+      Problem::Encode(error) => Some(*error),
+      Problem::TooDeep => Some(data::EncodeError::TooDeep),
+      Problem::Decode(_)
+      | Problem::Expected(_)
+      | Problem::OutOfRange(_)
+      | Problem::Tag(_)
+      | Problem::DuplicateKey(_)
+      | Problem::MissingField(_)
+      | Problem::UnknownField(_)
+      | Problem::UnknownVariant(_)
+      | Problem::TupleLength { .. }
+      | Problem::UnknownType(_) => None,
+    }
+  }
+
+  /// Returns the codec error in [`Problem::Decode`].
+  ///
+  /// Returns `None` if the value does not fit its type or the error came from [`encode`].
+  #[must_use]
+  pub const fn decode_failure(&self) -> Option<data::DecodeError> {
+    match &self.problem {
+      Problem::Decode(error) => Some(*error),
+      Problem::Encode(_)
+      | Problem::TooDeep
+      | Problem::Expected(_)
+      | Problem::OutOfRange(_)
+      | Problem::Tag(_)
+      | Problem::DuplicateKey(_)
+      | Problem::MissingField(_)
+      | Problem::UnknownField(_)
+      | Problem::UnknownVariant(_)
+      | Problem::TupleLength { .. }
+      | Problem::UnknownType(_) => None,
+    }
+  }
 }
 
-/// What does not fit a typed value.
+/// Why a typed value was refused.
+///
+/// [`TypedError::encode_failure`] and [`TypedError::decode_failure`] expose the codec failures
+/// [`Self::Encode`], [`Self::TooDeep`] and [`Self::Decode`].
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum Problem {
