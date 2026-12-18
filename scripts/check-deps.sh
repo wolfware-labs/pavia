@@ -69,7 +69,7 @@ forbid pavia-codegen         pavia-proto pavia-server tokio
 forbid pavia-server          axum
 forbid pavia-client          pavia-server axum
 forbid pavia-cli             pavia-server pavia-axum axum
-forbid pavia-macros          pavia-axum pavia-cli pavia-client pavia-codec pavia-codegen pavia-contract pavia-proto pavia-server pavia-vectors pavia-webtransport
+forbid pavia-macros          pavia-axum pavia-cli pavia-client pavia-codec pavia-codegen pavia-contract pavia-examples pavia-proto pavia-server pavia-vectors pavia-webtransport
 
 missing=$(cargo metadata "${manifest[@]}" --no-deps --format-version 1 | jq -r --args '
   ([.packages[].name | select(startswith("pavia-"))] - ["pavia-macros"] - $ARGS.positional)[]

@@ -150,7 +150,7 @@ examples/             runnable example applications (from M7)
 scripts/              repository checks used by CI
 ```
 
-The Rust workspace is defined at the root and includes `crates/*` and `clients/rust`. Crate boundaries and the rules each crate must keep are in `docs/design/sans-io.md` and in every crate's README; `scripts/check-deps.sh` verifies them.
+The Rust workspace is defined at the root and includes `crates/*`, `clients/rust` and `examples`. Crate boundaries and the rules each crate must keep are in `docs/design/sans-io.md` and in every crate's README; `scripts/check-deps.sh` verifies them.
 
 ## Working on the spec
 
