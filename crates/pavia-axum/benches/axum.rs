@@ -117,9 +117,9 @@ fn axum_benches(c: &mut Criterion) {
     &[],
   );
 
-  let custom = runtime.block_on(timed_listener(router(endpoint), Duration::from_secs(10)));
+  let bounded = runtime.block_on(timed_listener(router(endpoint), Duration::from_secs(10)));
   c.bench_function("axum/tcp/connect", |b| b.iter(|| runtime.block_on(connect(address))));
-  c.bench_function("axum/tcp/from_tcp", |b| b.iter(|| runtime.block_on(connect(custom))));
+  c.bench_function("axum/tcp/serve", |b| b.iter(|| runtime.block_on(connect(bounded))));
 
   let mut socket = runtime.block_on(welcomed(address, PATH));
   socket.get_ref().set_nodelay(true).unwrap();
