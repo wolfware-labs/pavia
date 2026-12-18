@@ -7,7 +7,7 @@ use bytes::Bytes;
 use futures_util::SinkExt;
 use pavia_proto::data::Value;
 use pavia_proto::frame::Limits;
-use pavia_proto::session::Config as SessionConfig;
+use pavia_proto::session::{Config as SessionConfig, ValidConfig};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::WebSocketStream;
@@ -18,6 +18,7 @@ use tracing::dispatcher::DefaultGuard;
 use tracing::subscriber::NoSubscriber;
 
 use crate::methods::MethodName;
+use crate::sessions::{Handle, Inbox};
 use crate::websocket::{Endpoint, Transport};
 
 pub(crate) const EXPECT_WITHIN: Duration = Duration::from_secs(5);
@@ -68,6 +69,33 @@ pub(crate) async fn upgrade_raw(stream: &mut TcpStream) {
   .await
   .expect("the server never answered the upgrade");
   assert!(head.starts_with(b"HTTP/1.1 101 "), "{}", String::from_utf8_lossy(&head));
+}
+
+pub(crate) fn masked_header(first: u8, length: u64) -> Vec<u8> {
+  let mut header = vec![first];
+  match length {
+    0..=125 => header.push(0x80 | u8::try_from(length).unwrap()),
+    126..=65_535 => {
+      header.push(0xfe);
+      header.extend(u16::try_from(length).unwrap().to_be_bytes());
+    }
+    _ => {
+      header.push(0xff);
+      header.extend(length.to_be_bytes());
+    }
+  }
+  header.extend([0x00; 4]);
+  header
+}
+
+pub(crate) fn masked_frame(first: u8, payload: &[u8]) -> Vec<u8> {
+  let mut frame = masked_header(first, payload.len() as u64);
+  frame.extend(payload);
+  frame
+}
+
+pub(crate) fn session_channel() -> (Handle, Inbox) {
+  Handle::channel(ValidConfig::default().slow_consumer_grace())
 }
 
 pub(crate) fn confirm() -> MethodName {

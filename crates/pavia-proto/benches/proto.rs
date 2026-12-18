@@ -522,6 +522,12 @@ fn data_admits_depth(c: &mut Criterion) {
   c.bench_function("data/admits", |b| b.iter(|| limits.admits_depth(black_box(&value))));
 }
 
+fn session_config_validate(c: &mut Criterion) {
+  c.bench_function("session/config_validate", |b| {
+    b.iter(|| black_box(Config::default()).validate().expect("the default config is valid"));
+  });
+}
+
 fn session_hello(c: &mut Criterion) {
   let config = Config::default().validate().expect("the default config is valid");
   let hello = hello_ws();
@@ -1338,6 +1344,7 @@ criterion_group!(
   data_repeated_key,
   data_keyed_keys,
   data_admits_depth,
+  session_config_validate,
   session_hello,
   session_hello_map_keys,
   session_hello_large_keys,

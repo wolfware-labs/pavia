@@ -14,6 +14,7 @@ use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::FutureExt;
@@ -38,13 +39,18 @@ use crate::methods::{
 };
 use crate::session_id;
 use crate::sessions::{self, Handle, Inbox, Queued, Registration, Registry, Welcomed};
-use crate::websocket::{CLOSE_FLUSH, Received, Transport, TransportError};
+use crate::websocket::{CLOSE_FLUSH, Inbound, Received, Transport, TransportError};
 
 mod lane;
 mod outgoing;
 
 use lane::Lane;
 use outgoing::Outgoing;
+
+const QUEUE_OVERFLOW: Input = Input::Command(Command::Close {
+  code: CloseCode::SlowConsumer,
+  msg: None,
+});
 
 type Authenticating<'a> = Pin<Box<dyn Future<Output = Result<Principal, AuthFailure>> + Send + 'a>>;
 
@@ -142,9 +148,15 @@ type Authenticating<'a> = Pin<Box<dyn Future<Output = Result<Principal, AuthFail
 /// first: a late poll of this task is not the peer's silence. Past the idle deadline, a waiting
 /// message moves it instead of ending the session with IDLE_TIMEOUT, and a waiting CLOSE is
 /// mirrored. Past the handshake deadline the session still closes with HANDSHAKE_TIMEOUT
-/// (§7.1). A write while the session is running has no time limit (#105), and time spent blocked on it
-/// counts as the peer's silence. Once the session decides to end, its final frames and the
-/// WebSocket close share a one-second deadline.
+/// (§7.1). The handshake deadline also bounds the write of WELCOME. A stalled WELCOME never
+/// registers the session. If the socket drains during the closing writes, the peer can still
+/// receive the buffered WELCOME followed by CLOSE HANDSHAKE_TIMEOUT.
+///
+/// After WELCOME, each write gets its own slow-consumer grace period, including the PONG
+/// owed for a WebSocket PING (§4.3, §13.5). A stalled write ends the session with SLOW_CONSUMER.
+/// A batch of writes can delay the idle check by one grace period per write. A sender that
+/// waits one grace period for command or call queue space requests a SLOW_CONSUMER close.
+/// The final frames and WebSocket close then share one second.
 ///
 /// The session is built from the configuration of the transport's endpoint
 /// ([`Config::session`](crate::websocket::Config::session)), so its limits and the transport's
@@ -157,7 +169,8 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
   authenticator: &A,
   authorizer: &Arc<Z>,
 ) -> Ending {
-  let (handle, mut inbox) = Handle::channel();
+  let grace = transport.session().slow_consumer_grace();
+  let (handle, mut inbox) = Handle::channel(grace);
   let (items, item_inbox) = mpsc::channel(sessions::QUEUE);
   let (pulls, pull_inbox) = mpsc::channel(sessions::QUEUE);
   let mut membership = Membership {
@@ -196,14 +209,20 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
     slots: HashMap::new(),
   };
   let mut session = Session::server(transport.session(), transport.accepted().into_std());
+  let writes = WriteDeadline {
+    handshake: Instant::from_std(session.poll_timeout().expect("a new server session has a handshake deadline")),
+    grace,
+  };
   let context = transport.context().clone();
   let mut authenticating: Option<Authenticating<'_>> = None;
   loop {
     let mut answered = false;
+    let mut pong = false;
     let deadline = session.poll_timeout().map(Instant::from_std);
     let input = tokio::select! {
       () = sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => {
-        Some(transport.recv().now_or_never().map_or(Input::Timeout, received_input))
+        let input = transport.next_inbound().now_or_never().and_then(|message| received_input(message, &mut pong));
+        Some(input.unwrap_or(Input::Timeout))
       }
       answer = async { authenticating.as_mut().expect("guarded by the branch condition").await },
         if authenticating.is_some() => {
@@ -217,7 +236,8 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
           Err(failure) => Input::AuthFailed(failure),
         })
       },
-      received = transport.recv() => Some(received_input(received)),
+      received = transport.next_inbound() => received_input(received, &mut pong),
+      () = inbox.overflowed.notified() => Some(QUEUE_OVERFLOW),
       Some(queued) = inbox.commands.recv() => calls.admitted(queued).map(Input::Command),
       Some(calling) = inbox.calls.recv() => {
         calls.outgoing.open(&mut session, calling, calls.codec, calls.methods);
@@ -242,13 +262,17 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
         continue;
       }
     };
+    if pong {
+      let (deadline, code) = writes.next(membership.registration.is_some());
+      live_write(&mut session, deadline, code, transport.flush_pong()).await;
+    }
     if answered {
       authenticating = None;
     }
     if let Some(input) = input {
       session.handle_input(input, Instant::now().into_std());
     }
-    match carry_out(&mut session, &mut transport, &mut membership, &mut calls, &mut inbox).await {
+    match carry_out(&mut session, &mut transport, &mut membership, &mut calls, &mut inbox, &writes).await {
       Step::Continue => {}
       Step::Authenticate(auth) => {
         let context = &context;
@@ -265,13 +289,17 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
   }
 }
 
-fn received_input(received: Option<Result<Received, TransportError>>) -> Input {
-  match received {
-    Some(Ok(Received::Binary(message))) => Input::Message(message),
-    Some(Ok(Received::Text)) => Input::TextMessage,
-    Some(Ok(Received::TooLarge)) => Input::MessageTooLarge,
+fn received_input(received: Option<Result<Inbound, TransportError>>, pong: &mut bool) -> Option<Input> {
+  Some(match received {
+    Some(Ok(Inbound::Received(Received::Binary(message)))) => Input::Message(message),
+    Some(Ok(Inbound::Received(Received::Text))) => Input::TextMessage,
+    Some(Ok(Inbound::Received(Received::TooLarge))) => Input::MessageTooLarge,
+    Some(Ok(Inbound::Ping)) => {
+      *pong = true;
+      return None;
+    }
     Some(Err(_)) | None => Input::TransportLost,
-  }
+  })
 }
 
 fn authenticated(principal: &Principal, id: io::Result<SessionId>) -> Input {
@@ -897,6 +925,36 @@ fn next_action<Z>(session: &mut Session, calls: &mut Calls<'_, Z>, registry: &Re
   None
 }
 
+struct WriteDeadline {
+  handshake: Instant,
+  grace: Duration,
+}
+
+impl WriteDeadline {
+  fn next(&self, welcomed: bool) -> (Instant, CloseCode) {
+    if welcomed {
+      (Instant::now() + self.grace, CloseCode::SlowConsumer)
+    } else {
+      (self.handshake, CloseCode::HandshakeTimeout)
+    }
+  }
+}
+
+async fn live_write(
+  session: &mut Session,
+  deadline: Instant,
+  code: CloseCode,
+  write: impl Future<Output = Result<(), TransportError>>,
+) -> bool {
+  let input = match sessions::before(Some(deadline), write).await {
+    Some(Ok(())) => return true,
+    Some(Err(_)) => Input::TransportLost,
+    None => Input::Command(Command::Close { code, msg: None }),
+  };
+  session.handle_input(input, Instant::now().into_std());
+  false
+}
+
 async fn closing_write<F: Future>(deadline: Instant, write: F) -> Option<F::Output> {
   if Instant::now() >= deadline {
     return None;
@@ -943,21 +1001,25 @@ async fn carry_out<Z: Authorizer + 'static>(
   membership: &mut Membership<'_>,
   calls: &mut Calls<'_, Z>,
   inbox: &mut Inbox,
+  writes: &WriteDeadline,
 ) -> Step {
   let mut step = Step::Continue;
   while !session.is_ended() {
+    if inbox.overflowed.notified().now_or_never().is_some() {
+      session.handle_input(QUEUE_OVERFLOW, Instant::now().into_std());
+      break;
+    }
     let Some(output) = next_action(session, calls, membership.registry) else {
       return step;
     };
     match output {
       Output::Transmit(message) => {
         let welcoming = membership.welcoming.take();
-        if transport.send(message).await.is_ok() {
-          if let Some(welcomed) = welcoming {
-            membership.join(welcomed);
-          }
-        } else {
-          session.handle_input(Input::TransportLost, Instant::now().into_std());
+        let (deadline, code) = writes.next(membership.registration.is_some());
+        if live_write(session, deadline, code, transport.send(message)).await
+          && let Some(welcomed) = welcoming
+        {
+          membership.join(welcomed);
         }
       }
       Output::Authenticate { auth } => step = Step::Authenticate(auth),

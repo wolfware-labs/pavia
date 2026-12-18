@@ -30,17 +30,18 @@ use std::hint::black_box;
 use std::pin::{Pin, pin};
 use std::sync::{Arc, OnceLock};
 use std::task::Poll;
+use std::time::Duration;
 
 #[path = "../tests/support/test_user.rs"]
 mod test_user;
 
 use bytes::Bytes;
 use criterion::{Criterion, criterion_group, criterion_main};
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{FutureExt, SinkExt, StreamExt};
 use pavia_proto::data::{Codec, EncodeError, Value};
 use pavia_proto::error::ErrorStatus;
 use pavia_proto::registry::{CloseCode, StatusCode};
-use pavia_proto::session::{Command, Config as SessionConfig};
+use pavia_proto::session::{Command, Config as SessionConfig, Ending};
 use pavia_proto::session_id::SessionId;
 use pavia_proto::stream::Shape;
 use pavia_server::auth::{AllowAll, Authenticator, Permissive, Principal};
@@ -56,6 +57,7 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader
 use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::mpsc;
+use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
@@ -64,6 +66,7 @@ use tokio_tungstenite::{WebSocketStream, client_async};
 
 /// How many methods each side of the benchmarked registry has.
 const METHODS: usize = 20;
+const PIPE_SIZE: usize = 1 << 16;
 
 const CALL: u8 = 0x10;
 const ITEM: u8 = 0x11;
@@ -433,7 +436,7 @@ fn endpoint<A: Authenticator + Clone + 'static>(
   registry: Registry,
   authenticator: A,
 ) -> Endpoint<impl Fn(Transport) -> Serving + Clone + Send + Sync + 'static> {
-  endpoint_with(path, methods, registry, authenticator, SessionConfig::default())
+  endpoint_with(path, methods, registry, authenticator, SessionConfig::default(), drop)
 }
 
 /// An endpoint with the supplied session configuration.
@@ -443,13 +446,16 @@ fn endpoint_with<A: Authenticator + Clone + 'static>(
   registry: Registry,
   authenticator: A,
   config: SessionConfig,
+  on_end: impl FnOnce(Ending) + Clone + Send + Sync + 'static,
 ) -> Endpoint<impl Fn(Transport) -> Serving + Clone + Send + Sync + 'static> {
   let config = config.validate().expect("the benchmark config is valid");
   Endpoint::new(Config::new(path, &config), move |transport: Transport| -> Serving {
     let (methods, registry) = (Arc::clone(&methods), registry.clone());
     let authenticator = authenticator.clone();
+    let on_end = on_end.clone();
     Box::pin(async move {
-      session::run(transport, &registry, &methods, &authenticator, &Arc::new(AllowAll)).await;
+      let ending = session::run(transport, &registry, &methods, &authenticator, &Arc::new(AllowAll)).await;
+      on_end(ending);
     })
   })
 }
@@ -478,7 +484,7 @@ where
   H: Fn(Transport) -> F + Clone + Send + Sync + 'static,
   F: Future<Output = ()> + Send + 'static,
 {
-  let (client, server) = tokio::io::duplex(1 << 16);
+  let (client, server) = tokio::io::duplex(PIPE_SIZE);
   let endpoint = endpoint.clone();
   tokio::spawn(async move { endpoint.serve_connection(server, None).await });
   client
@@ -1172,6 +1178,20 @@ fn endpoint_loopback_refusals(c: &mut Criterion) {
   );
 }
 
+fn session_loopback_ws_ping(c: &mut Criterion) {
+  let (runtime, mut client, _ticks) = loopback();
+  let payload = Bytes::from_static(b"ping");
+  c.bench_function("session/loopback/ws_ping", |b| {
+    b.iter(|| {
+      runtime.block_on(async {
+        client.socket.send(Message::Ping(payload.clone())).await.expect("send PING");
+        let reply = client.socket.next().await.expect("the socket stays open").expect("read PONG");
+        assert_eq!(reply, Message::Pong(payload.clone()));
+      });
+    });
+  });
+}
+
 fn session_loopback_connect(c: &mut Criterion) {
   let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
   let (methods, _ticks) = declared_methods();
@@ -1308,6 +1328,136 @@ fn session_loopback_end_with_groups(c: &mut Criterion) {
   });
 }
 
+fn slow_consumer(c: &mut Criterion, name: &str, size: usize, send: impl AsyncFn(&mut Client, &Command, Duration)) {
+  let runtime = Builder::new_current_thread()
+    .enable_all()
+    .start_paused(true)
+    .build()
+    .expect("a runtime");
+  let mut methods = MethodRegistry::new();
+  methods
+    .register_client_method("ui/text", MethodEntry::notify(()).param::<String>("text"))
+    .expect("a new name");
+  methods
+    .register_client_method("ui/echo", MethodEntry::call(()).param::<String>("text").returns::<String>())
+    .expect("a new name");
+  let registry = Registry::new();
+  let (ended, mut endings) = mpsc::channel(1);
+  let config = SessionConfig::default();
+  let grace = config.slow_consumer_grace;
+  let bound = grace + Duration::from_secs(5);
+  let endpoint = endpoint_with(
+    "/rt",
+    Arc::new(methods),
+    registry.clone(),
+    Permissive,
+    config,
+    move |ending| {
+      ended.try_send(ending).expect("one ending per connection");
+    },
+  );
+  let mut data = Vec::new();
+  ciborium::ser::into_writer(&["x".repeat(size)], &mut data).expect("a CBOR text argument");
+  let notify = Command::Notify {
+    method: "ui/text".to_owned(),
+    data: Bytes::from(data),
+  };
+  c.bench_function(name, |b| {
+    b.iter(|| {
+      runtime.block_on(async {
+        timeout(bound, async {
+          let mut client = connect(&endpoint, &registry).await;
+          send(&mut client, &notify, grace).await;
+          let ending = endings.recv().await.expect("the session ends");
+          assert!(matches!(
+            ending,
+            Ending::Closed {
+              code: CloseCode::SlowConsumer,
+              ..
+            }
+          ));
+        })
+        .await
+        .expect("the slow session ends within the bound");
+      });
+    });
+  });
+}
+
+fn session_loopback_stalled_write(c: &mut Criterion) {
+  slow_consumer(
+    c,
+    "session/loopback/stalled_write",
+    PIPE_SIZE / 2,
+    async |client, notify, _| {
+      for _ in 0..2 {
+        client.handle.send(notify.clone()).await.expect("the session runs");
+      }
+    },
+  );
+}
+
+async fn read_slowly(client: &mut Client, grace: Duration, expected: u8) {
+  for _ in 0..2 {
+    tokio::time::sleep(grace - Duration::from_millis(1)).await;
+    assert_eq!(client.next().await.1, expected);
+  }
+}
+
+fn session_loopback_queue_overflow(c: &mut Criterion) {
+  slow_consumer(
+    c,
+    "session/loopback/queue_overflow",
+    2 * PIPE_SIZE,
+    async |client, notify, grace| {
+      let handle = client.handle.clone();
+      while let Some(sent) = handle.send(notify.clone()).now_or_never() {
+        sent.expect("the queue takes a notification");
+      }
+      assert_eq!(client.next().await.1, NOTIFY);
+      for _ in 0..2 {
+        handle.send(notify.clone()).await.expect("refill the queue");
+      }
+
+      let mut ahead = pin!(handle.send(notify.clone()));
+      assert!(ahead.as_mut().now_or_never().is_none());
+      let started = tokio::time::Instant::now();
+      let waiting = async {
+        let returned = handle.send(notify.clone()).await.expect_err("the queue stays full");
+        assert_eq!(&returned.0, notify);
+        assert_eq!(started.elapsed(), grace);
+      };
+      let (sent, (), ()) = tokio::join!(ahead, waiting, read_slowly(client, grace, NOTIFY));
+      sent.expect("the first waiter gets the slot");
+    },
+  );
+}
+
+fn session_loopback_call_queue_overflow(c: &mut Criterion) {
+  const SIZE: usize = 2 * PIPE_SIZE;
+  const CALL_QUEUE_CAPACITY: usize = 32;
+  let method = MethodName::parse("ui/echo").expect("a valid name");
+  slow_consumer(c, "session/loopback/call_queue_overflow", SIZE, async |client, _, grace| {
+    let handle = client.handle.clone();
+    let call = |text| handle.call(&method, vec![Value::Text(text)], CallOptions::default());
+    let mut writes = pin!(futures_util::future::join_all((0..4).map(|_| call("x".repeat(SIZE)))));
+    assert!(writes.as_mut().now_or_never().is_none());
+    assert_eq!(client.next().await.1, CALL);
+    for _ in 0..CALL_QUEUE_CAPACITY {
+      assert!(call(String::new()).now_or_never().is_none());
+    }
+    let mut ahead = pin!(call(String::new()));
+    assert!(ahead.as_mut().now_or_never().is_none());
+    let started = tokio::time::Instant::now();
+    let waiting = async {
+      let error = call(String::new()).await.expect_err("the queue stays full");
+      assert_eq!((error.code(), error.nx()), (StatusCode::NotFound, true));
+      assert_eq!(started.elapsed(), grace);
+    };
+    tokio::join!(waiting, read_slowly(client, grace, CALL));
+  });
+}
+
 fn session_loopback_end_open_calls(c: &mut Criterion) {
   const CALLS: u64 = 25;
   let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
@@ -1417,7 +1567,7 @@ fn targets_loopback(c: &mut Criterion) {
     if refused {
       config.codecs = vec![Codec::Cbor, Codec::Json];
     }
-    let endpoint = endpoint_with("/rt", methods, registry.clone(), TestUser::Bearer, config);
+    let endpoint = endpoint_with("/rt", methods, registry.clone(), TestUser::Bearer, config, drop);
     let mut clients = runtime.block_on(async {
       let mut clients = Vec::new();
       for index in 0..count {
@@ -1483,10 +1633,14 @@ criterion_group!(
   session_tcp_bidi_echo,
   session_loopback_bidi_end_first,
   endpoint_loopback_refusals,
+  session_loopback_ws_ping,
   session_loopback_connect,
   session_loopback_user,
   session_loopback_user_refused,
   registry_users,
+  session_loopback_stalled_write,
+  session_loopback_queue_overflow,
+  session_loopback_call_queue_overflow,
   session_loopback_end_open_calls,
   registry_groups,
   session_loopback_end_with_groups,

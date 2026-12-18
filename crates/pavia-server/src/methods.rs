@@ -645,9 +645,9 @@ impl HandlerContext {
   /// Sends NOTIFY to the session's client, calling its client method `method` with `arguments`
   /// encoded as one array in the session codec (§9.1). Notifications from one handler reach the
   /// client in the order they were sent, on the control stream; nothing orders them against the
-  /// call's answer (§8.9). It waits while the session's command queue is full. The client never
-  /// answers, so a notification it cannot take, one above its `max_frame` for one, is dropped and
-  /// logged.
+  /// call's answer (§8.9). If the command queue stays full for one slow-consumer grace period,
+  /// this returns `false` and requests a SLOW_CONSUMER close. The client never answers, so a
+  /// notification it cannot take, such as one above its `max_frame`, is dropped and logged.
   ///
   /// Returns `true` once the notification is queued for the session, and `false`, sending
   /// nothing, once the session has ended, including while its last frames are still being
@@ -680,11 +680,13 @@ impl HandlerContext {
   /// A missing or ended session receives nothing. Undeclared methods and wrong argument counts
   /// log a warning and return success without sending.
   ///
-  /// Every recipient queue is polled together. The call returns once all queues have accepted
-  /// the notification or closed. While #342 is open, a stalled transport write can keep a queue
-  /// full indefinitely, holding the handler and its caller's `max_calls` slot. The write deadline
-  /// (#342) and non-blocking enqueue (#105) address that wait. Limit how often a client can start
-  /// a fan-out: selecting more recipients creates more queue work. A client NOTIFY handler occupies
+  /// All recipient queues are polled together. Each send waits at most one slow-consumer grace
+  /// period for room. On expiry the recipient misses the notification and the sender requests
+  /// a SLOW_CONSUMER close. The driver handles the request when it next polls the inbox. A write
+  /// already in progress can delay that poll by up to one more grace period.
+  ///
+  /// The wait holds the handler and its caller's `max_calls` slot. Limit how often a client can start
+  /// a fan-out since each recipient adds queue work. A client NOTIFY handler occupies
   /// the session's notification lane while its send waits, delaying every later notification from that client.
   /// Bound [`Target::sessions`] and [`Target::except`] lists built from client arguments. The target builds
   /// its exclusion set before locking. Resolution checks each candidate against that set under the registry lock.
@@ -702,7 +704,8 @@ impl HandlerContext {
   }
 
   /// Calls the client method `method` of the session that called this handler and returns its
-  /// answer, as [`Handle::call`] does (§8.8).
+  /// answer, as [`Handle::call`] does (§8.8). Only the caller's deadline limits the wait for
+  /// the answer, so without one the wait lasts as long as the client takes to answer.
   ///
   /// # Errors
   ///

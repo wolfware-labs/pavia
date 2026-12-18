@@ -1,6 +1,6 @@
 # Pavia Wire Protocol Specification
 
-**Version:** 1 (draft 0.20; see the Changelog at the end)
+**Version:** 1 (draft 0.21; see the Changelog at the end)
 **Status:** Working draft. Nothing here is frozen until the 1.0 milestone.
 
 ---
@@ -146,6 +146,7 @@ A Pavia **endpoint** is a single URL path (e.g. `https://example.com/rt`). One s
 - Lane streams are multiplexed like call streams and provide no independence on WebSocket, because TCP delivers everything in order (§9.2).
 - **Closing:** send CLOSE (§7.7), then a WebSocket close with code `4000 + pavia_close_code` (§15.1).
 - **Inbound backpressure:** a server whose unprocessed inbound bytes for a session exceed a limit (default 1 MiB) stops reading the socket, letting TCP apply backpressure. While it is not reading it MUST pause its own idle timer for that session (it cannot see PONGs), and it MUST resume reading within the slow-consumer grace period (§13.5) or close with SLOW_CONSUMER.
+- **Write stall:** if a write to the WebSocket does not complete within the slow-consumer grace period (§13.5), the server MUST close the session with SLOW_CONSUMER (no resumption). This includes the PONG owed for a WebSocket PING. The server attempts to send CLOSE for a short, bounded time, then drops the transport. The handshake timeout bounds all writes through WELCOME instead (§7.1).
 
 ### 4.4 Transport selection (client behavior)
 
@@ -1051,6 +1052,7 @@ Servers MUST support sending notifications (NOTIFY) and datagrams to:
 - Datagrams are dropped first when the queue is over its bound.
 - **Lossy-with-recovery for history channels:** when the queue is over its bound, the server SHOULD next drop the session's pending PUBLICATION frames for channels with history and send `UNSUBSCRIBED {code: 2}` for those channels (§10.3); the client resubscribes with `since` and catches up from history at its own pace.
 - Frames without a recovery path (notifications, publications on channels without history, other control-stream frames) are never dropped from the queue: while it is over its bound they are still queued, up to a hard cap (default 2 × the bound). Reaching the hard cap, or staying over the bound beyond a configurable grace period (default 5 s), closes the session with SLOW_CONSUMER (no resumption).
+- On WebSocket, a write that does not complete within the grace period closes the session the same way (§4.3).
 - The replay buffer under resumption applies the recoverable-first order of §7.8.
 - A slow session MUST NOT delay delivery to other sessions.
 - PING/PONG and CLOSE bypass the queue limit.
@@ -1119,7 +1121,7 @@ Used by REJECT, GOAWAY and CLOSE. On WebSocket, the close code is `4000 + code`.
 | 3 | UNAUTHENTICATED | Missing, invalid or expired credentials |
 | 4 | FORBIDDEN | Authenticated but not allowed |
 | 5 | IDLE_TIMEOUT | Nothing received for `idle` ms |
-| 6 | SLOW_CONSUMER | Outbound queue full too long |
+| 6 | SLOW_CONSUMER | Outbound queue full too long or WebSocket write stalled too long (§4.3, §13.5) |
 | 7 | GOING_AWAY | Server draining |
 | 8 | INTERNAL | Unexpected server failure |
 | 9 | FRAME_TOO_LARGE | Frame exceeds `max_frame` |
@@ -1287,6 +1289,9 @@ S→C  sid=0  PUBLICATION {9: "room:general", 11: 45, 12: 5}  data: {...}   ← 
 ---
 
 ## Changelog
+
+### draft 0.21
+- After WELCOME, a WebSocket write that exceeds the slow-consumer grace period closes the session with SLOW_CONSUMER without resumption (§4.3, §13.5, §15.1). This includes the PONG owed for a WebSocket PING. The handshake timeout bounds all writes through WELCOME (§7.1).
 
 ### draft 0.20
 - User IDs are 1 to 255 bytes of UTF-8 and compare byte for byte. An out-of-bounds user ID closes the session with INTERNAL before WELCOME (§13.3).

@@ -1,14 +1,14 @@
 use std::time::Duration;
 
 use futures_util::FutureExt;
-use pavia_proto::data::Codec;
+use pavia_proto::data::{Codec, Value};
 use pavia_proto::registry::{CloseCode, StatusCode};
 use pavia_proto::session::Command;
 use pavia_proto::session_id::SessionId;
 use tokio::sync::mpsc;
 
 use super::{CallOptions, GroupName, Handle, QUEUE, Queued, Registry, Target, TooManyGroups, UserId, Welcomed};
-use crate::test_support::{EXPECT_WITHIN, confirm};
+use crate::test_support::{EXPECT_WITHIN, confirm, session_channel};
 
 fn id(text: &str) -> SessionId {
   SessionId::parse(text).unwrap()
@@ -23,7 +23,7 @@ fn welcomed(id: SessionId, user: Option<&str>, codec: Codec) -> Welcomed {
 }
 
 fn handle() -> (Handle, mpsc::Receiver<Queued>) {
-  let (handle, inbox) = Handle::channel();
+  let (handle, inbox) = session_channel();
   (handle, inbox.commands)
 }
 
@@ -95,6 +95,49 @@ async fn gives_the_command_back_once_the_session_has_ended() {
   assert_eq!(kept.send(CLOSE).await.unwrap_err().0, CLOSE);
 }
 
+fn full_queue(grace: Duration) -> (Handle, super::Inbox) {
+  let (handle, inbox) = Handle::channel(grace);
+  for _ in 0..QUEUE {
+    handle.send(CLOSE).now_or_never().unwrap().unwrap();
+  }
+  (handle, inbox)
+}
+
+#[tokio::test(start_paused = true)]
+async fn refuses_a_send_kept_waiting_past_the_grace() {
+  let grace = Duration::from_secs(2);
+  let (handle, mut inbox) = full_queue(grace);
+  let started = tokio::time::Instant::now();
+  let command = Command::Notify {
+    method: "ui/progress".to_owned(),
+    data: bytes::Bytes::from_static(&[0x81, 1]),
+  };
+  let mut send = Box::pin(handle.send(command.clone()));
+  let tick = Duration::from_millis(1);
+  assert!(tokio::time::timeout(grace - tick, &mut send).await.is_err());
+  assert!(inbox.overflowed.notified().now_or_never().is_none());
+  let returned = tokio::time::timeout(EXPECT_WITHIN, send).await.unwrap().unwrap_err();
+  assert_eq!(started.elapsed(), grace);
+  assert_eq!(returned.0, command);
+  assert!(inbox.overflowed.notified().now_or_never().is_some());
+  for _ in 0..QUEUE {
+    assert_eq!(inbox.commands.try_recv().unwrap(), Queued::Raw(CLOSE));
+  }
+  assert_eq!(inbox.commands.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+}
+
+#[tokio::test(start_paused = true)]
+async fn keeps_one_close_request_made_before_the_session_waits() {
+  let grace = Duration::from_secs(2);
+  let (handle, inbox) = full_queue(grace);
+  let sends = futures_util::future::join(handle.send(CLOSE), handle.send(CLOSE));
+  let (first, second) = tokio::time::timeout(EXPECT_WITHIN, sends).await.unwrap();
+  assert_eq!(first.unwrap_err().0, CLOSE);
+  assert_eq!(second.unwrap_err().0, CLOSE);
+  assert!(inbox.overflowed.notified().now_or_never().is_some());
+  assert!(inbox.overflowed.notified().now_or_never().is_none());
+}
+
 #[test]
 fn removes_an_entry_even_after_a_panic_poisoned_the_lock() {
   let registry = Registry::new();
@@ -112,7 +155,7 @@ fn removes_an_entry_even_after_a_panic_poisoned_the_lock() {
 #[tokio::test]
 async fn sends_no_call_given_up_first_and_cancels_one_opened_first() {
   for opened in [false, true] {
-    let (handle, mut inbox) = Handle::channel();
+    let (handle, mut inbox) = session_channel();
     let method = confirm();
     let mut call = Box::pin(handle.call(&method, Vec::new(), CallOptions::default()));
     assert!((&mut call).now_or_never().is_none(), "the call to wait for its answer");
@@ -130,7 +173,7 @@ async fn sends_no_call_given_up_first_and_cancels_one_opened_first() {
 
 #[tokio::test(start_paused = true)]
 async fn reports_nx_for_a_deadline_that_passes_before_the_call_is_taken_up() {
-  let (handle, mut inbox) = Handle::channel();
+  let (handle, mut inbox) = session_channel();
   let options = CallOptions::default().with_deadline(Duration::from_millis(50));
   let error = handle.call(&confirm(), Vec::new(), options).await.unwrap_err();
   assert_eq!((error.code(), error.nx()), (StatusCode::DeadlineExceeded, true));
@@ -141,7 +184,7 @@ async fn reports_nx_for_a_deadline_that_passes_before_the_call_is_taken_up() {
 
 #[tokio::test]
 async fn refuses_queued_calls_as_calls_to_an_ended_session() {
-  let (handle, mut inbox) = Handle::channel();
+  let (handle, mut inbox) = session_channel();
   let method = confirm();
   let mut call = Box::pin(handle.call(&method, Vec::new(), CallOptions::default()));
   assert!((&mut call).now_or_never().is_none(), "the call to wait in the queue");
@@ -156,13 +199,103 @@ async fn refuses_queued_calls_as_calls_to_an_ended_session() {
   );
 }
 
-#[tokio::test]
-async fn counts_the_wait_for_queue_space_against_the_deadline() {
-  let (handle, _inbox) = Handle::channel();
+fn full_call_queue(grace: Duration) -> (Handle, super::Inbox) {
+  let (handle, inbox) = Handle::channel(grace);
   let method = confirm();
   for _ in 0..QUEUE {
-    let _ = handle.call(&method, Vec::new(), CallOptions::default()).now_or_never();
+    assert!(
+      handle
+        .call(&method, Vec::new(), CallOptions::default())
+        .now_or_never()
+        .is_none()
+    );
   }
+  assert_eq!(inbox.calls.len(), QUEUE);
+  (handle, inbox)
+}
+
+const CALL_GRACE: Duration = Duration::from_secs(2);
+const TICK: Duration = Duration::from_millis(1);
+
+#[tokio::test(start_paused = true)]
+async fn queues_a_call_when_the_command_queue_is_full() {
+  let (handle, inbox) = full_queue(CALL_GRACE);
+  let method = confirm();
+  let mut call = Box::pin(handle.call(&method, Vec::new(), CallOptions::default()));
+  assert!((&mut call).now_or_never().is_none(), "the call to wait for its answer");
+  assert_eq!(inbox.commands.len(), QUEUE);
+  assert_eq!(inbox.calls.len(), 1);
+  assert!(inbox.overflowed.notified().now_or_never().is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn fails_a_call_kept_waiting_past_the_grace() {
+  for options in [CallOptions::default(), CallOptions::default().with_deadline(CALL_GRACE * 2)] {
+    let (handle, inbox) = full_call_queue(CALL_GRACE);
+    let method = confirm();
+    let started = tokio::time::Instant::now();
+    let mut call = Box::pin(handle.call(&method, Vec::new(), options));
+    assert!(tokio::time::timeout(CALL_GRACE - TICK, &mut call).await.is_err());
+    assert!(inbox.overflowed.notified().now_or_never().is_none());
+    let error = tokio::time::timeout(EXPECT_WITHIN, call)
+      .await
+      .expect("the grace to end the wait")
+      .unwrap_err();
+    assert_eq!(started.elapsed(), CALL_GRACE);
+    assert_eq!((error.code(), error.nx()), (StatusCode::NotFound, true));
+    assert!(inbox.overflowed.notified().now_or_never().is_some());
+    assert_eq!(inbox.calls.len(), QUEUE);
+  }
+}
+
+#[tokio::test(start_paused = true)]
+async fn sends_a_call_that_gets_room_within_the_grace() {
+  let (handle, mut inbox) = full_call_queue(CALL_GRACE);
+  let method = confirm();
+  let mut call = Box::pin(handle.call(&method, Vec::new(), CallOptions::default()));
+  assert!(tokio::time::timeout(CALL_GRACE - TICK, &mut call).await.is_err());
+  inbox.calls.try_recv().unwrap();
+  assert!((&mut call).now_or_never().is_none());
+  assert_eq!(inbox.calls.len(), QUEUE);
+  for _ in 1..QUEUE {
+    inbox.calls.try_recv().unwrap();
+  }
+  let calling = inbox.calls.try_recv().unwrap();
+  assert!(calling.claim.open());
+  assert!(tokio::time::timeout(CALL_GRACE + TICK, &mut call).await.is_err());
+  assert!(inbox.overflowed.notified().now_or_never().is_none());
+  calling.reply.send(Ok(Value::Bool(true))).unwrap();
+  assert_eq!(call.now_or_never().unwrap().unwrap(), Value::Bool(true));
+}
+
+async fn check_queue_deadline(deadline: Duration) {
+  let (handle, inbox) = full_call_queue(CALL_GRACE);
+  let options = CallOptions::default().with_deadline(deadline);
+  let started = tokio::time::Instant::now();
+  let error = tokio::time::timeout(EXPECT_WITHIN, handle.call(&confirm(), Vec::new(), options))
+    .await
+    .unwrap()
+    .unwrap_err();
+  assert_eq!(started.elapsed(), deadline);
+  assert_eq!((error.code(), error.nx()), (StatusCode::DeadlineExceeded, true));
+  assert!(inbox.overflowed.notified().now_or_never().is_none());
+  assert_eq!(inbox.calls.len(), QUEUE);
+}
+
+#[tokio::test(start_paused = true)]
+async fn keeps_the_shorter_caller_deadline_for_queue_space() {
+  check_queue_deadline(CALL_GRACE / 2).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn keeps_the_caller_deadline_equal_to_the_grace() {
+  check_queue_deadline(CALL_GRACE).await;
+}
+
+#[tokio::test]
+async fn counts_the_wait_for_queue_space_against_the_deadline() {
+  let (handle, _inbox) = full_call_queue(CALL_GRACE);
+  let method = confirm();
   let options = CallOptions::default().with_deadline(Duration::from_millis(50));
   let error = tokio::time::timeout(EXPECT_WITHIN, handle.call(&method, Vec::new(), options))
     .await
@@ -173,7 +306,7 @@ async fn counts_the_wait_for_queue_space_against_the_deadline() {
 
 #[tokio::test]
 async fn refuses_a_deadline_too_far_away_to_count_down_to() {
-  let (handle, mut inbox) = Handle::channel();
+  let (handle, mut inbox) = session_channel();
   let options = CallOptions::default().with_deadline(Duration::MAX);
   let error = handle.call(&confirm(), Vec::new(), options).await.unwrap_err();
   assert_eq!((error.code(), error.nx()), (StatusCode::InvalidArgument, true));

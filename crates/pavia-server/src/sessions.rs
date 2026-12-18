@@ -38,13 +38,14 @@ use std::collections::hash_map::Entry as MapEntry;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use bytes::Bytes;
 use pavia_proto::data::{Codec, Value};
 use pavia_proto::session::Command;
 use pavia_proto::session_id::SessionId;
 use tokio::sync::mpsc::error::SendError;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::time::{Instant, timeout_at};
 
 use crate::methods::MethodName;
@@ -72,6 +73,8 @@ pub(crate) const QUEUE: usize = 32;
 #[derive(Debug, Clone)]
 pub struct Handle {
   commands: mpsc::Sender<Queued>,
+  grace: Duration,
+  overflowed: Arc<Notify>,
   calls: mpsc::Sender<Calling>,
   abandoned: mpsc::UnboundedSender<u64>,
   tokens: Arc<AtomicU64>,
@@ -81,6 +84,7 @@ pub struct Handle {
 #[derive(Debug)]
 pub(crate) struct Inbox {
   pub(crate) commands: mpsc::Receiver<Queued>,
+  pub(crate) overflowed: Arc<Notify>,
   pub(crate) calls: mpsc::Receiver<Calling>,
   pub(crate) abandoned: mpsc::UnboundedReceiver<u64>,
 }
@@ -171,27 +175,46 @@ impl Claim {
   }
 }
 
+/// The outcome of waiting for space in a session's command or call queue.
+enum Room<'a, T> {
+  /// The sender holds a slot in the queue.
+  Ready(mpsc::Permit<'a, T>),
+  /// The session closed the queue.
+  Ended,
+  /// The caller's deadline passed without a slot.
+  Expired,
+  /// The grace period passed without a slot and the sender requested a SLOW_CONSUMER close.
+  Overflowed,
+}
+
 impl Handle {
   /// A handle and the inbox its session's task reads.
-  pub(crate) fn channel() -> (Self, Inbox) {
+  pub(crate) fn channel(grace: Duration) -> (Self, Inbox) {
+    let overflowed = Arc::new(Notify::new());
     let (commands, command_inbox) = mpsc::channel(QUEUE);
     let (calls, call_inbox) = mpsc::channel(QUEUE);
     let (abandoned, abandoned_inbox) = mpsc::unbounded_channel();
     let handle = Self {
       commands,
+      grace,
+      overflowed: Arc::clone(&overflowed),
       calls,
       abandoned,
       tokens: Arc::default(),
     };
     let inbox = Inbox {
       commands: command_inbox,
+      overflowed,
       calls: call_inbox,
       abandoned: abandoned_inbox,
     };
     (handle, inbox)
   }
 
-  /// Sends `command` to the session, waiting while its command queue is full.
+  /// Sends `command` to the session. A full command queue holds the sender for at most one
+  /// slow-consumer grace period. On expiry the sender requests a SLOW_CONSUMER close. The
+  /// driver handles the request when it next polls the inbox. A write already in progress
+  /// can delay that poll by up to one more grace period.
   ///
   /// The session drops a [`Command::Notify`] whose method its method registry does not declare as
   /// a client `notify` method, or whose data is not an array of that method's declared params in
@@ -201,7 +224,7 @@ impl Handle {
   ///
   /// # Errors
   ///
-  /// Gives the command back when the session has ended.
+  /// Gives the command back if the session has ended or the wait for queue space expires.
   pub async fn send(&self, command: Command) -> Result<(), SendError<Command>> {
     self.queue(Queued::Raw(command)).await
   }
@@ -212,30 +235,55 @@ impl Handle {
     self.queue(Queued::CheckedNotify { method, data }).await
   }
 
+  /// Waits for a slot until the earlier of the caller's deadline and the end of one grace
+  /// period. If the caller's deadline expires first or both expire together, this returns
+  /// [`Room::Expired`] without requesting a close. The sender calls [`Notify::notify_one`]
+  /// to request a close only if the grace period expires and the caller's deadline is
+  /// later or absent.
+  async fn room<'a, T>(&self, queue: &'a mpsc::Sender<T>, deadline: Option<Instant>) -> Room<'a, T> {
+    let grace = Instant::now() + self.grace;
+    let bound = deadline.map_or(grace, |due| due.min(grace));
+    match before(Some(bound), queue.reserve()).await {
+      Some(Ok(permit)) => Room::Ready(permit),
+      Some(Err(_)) => Room::Ended,
+      None if deadline.is_some_and(|due| due <= grace) => Room::Expired,
+      None => {
+        self.overflowed.notify_one();
+        Room::Overflowed
+      }
+    }
+  }
+
   async fn queue(&self, queued: Queued) -> Result<(), SendError<Command>> {
-    self
-      .commands
-      .send(queued)
-      .await
-      .map_err(|SendError(queued)| SendError(queued.into_command()))
+    let Room::Ready(permit) = self.room(&self.commands, None).await else {
+      return Err(SendError(queued.into_command()));
+    };
+    permit.send(queued);
+    Ok(())
   }
 
   /// Calls the client method `method` of this session with `arguments`, encoded as one array in
   /// the session codec, and returns its RESULT decoded (§8.8). The client must have been granted
   /// `server-calls`, and at most its HELLO `max_calls` server calls are open at once (§6.5).
   ///
-  /// A [`deadline`](CallOptions::deadline) covers the wait for queue space and for the answer.
-  /// The CALL carries the time left, and once the deadline passes the call is cancelled with
-  /// CANCEL and fails with DEADLINE_EXCEEDED (§8.6). Dropping the returned
-  /// future before the answer cancels the call the same way, so it never holds one of the
-  /// client's `max_calls` slots for nothing.
+  /// A full call queue holds the caller for at most one slow-consumer grace period. If the
+  /// caller's [`deadline`](CallOptions::deadline) expires first or at the same time, the call
+  /// fails with DEADLINE_EXCEEDED. Otherwise, when the grace period expires, the caller requests
+  /// a SLOW_CONSUMER close and the call fails as if the session had ended.
+  ///
+  /// Only the caller's deadline limits the wait for the answer. Without one, the wait lasts as
+  /// long as the client takes to answer. The CALL carries the time left on any deadline.
+  /// When it expires, the caller sends CANCEL and the call fails with DEADLINE_EXCEEDED (§8.6).
+  /// Dropping the returned future before the answer cancels the call the same way, freeing
+  /// the client's `max_calls` slot.
   ///
   /// # Errors
   ///
   /// The client's ERROR, as given. Locally, with [`nx`](CallError::nx) set since nothing was sent:
-  /// NOT_FOUND once the session has ended, UNIMPLEMENTED for a method the session's method registry
-  /// does not declare as a client method or declares with a streaming shape (a server call is sent
-  /// unary, and streaming server calls are not implemented), FAILED_PRECONDITION without
+  /// NOT_FOUND if the session has ended or the call queue stays full for a grace period,
+  /// UNIMPLEMENTED for a method the session's method registry does not declare as a client
+  /// method or declares with a streaming shape (the server only sends unary calls),
+  /// FAILED_PRECONDITION without
   /// `server-calls`, RESOURCE_EXHAUSTED at the client's `max_calls` or for a CALL above its
   /// `max_frame`, and INVALID_ARGUMENT for a method declared as a notification (§8.2 check 3), for
   /// another number of arguments than the method's declared params, for arguments the session codec
@@ -249,6 +297,11 @@ impl Handle {
       Some(deadline) => Some(Instant::now().checked_add(deadline).ok_or_else(CallError::deadline_too_far)?),
       None => None,
     };
+    let permit = match self.room(&self.calls, deadline).await {
+      Room::Ready(permit) => permit,
+      Room::Ended | Room::Overflowed => return Err(CallError::ended()),
+      Room::Expired => return Err(CallError::deadline_exceeded(true)),
+    };
     let (reply, answer) = oneshot::channel();
     let token = self.tokens.fetch_add(1, Ordering::Relaxed);
     let claim = Claim::default();
@@ -260,12 +313,7 @@ impl Handle {
       claim: claim.clone(),
       reply,
     };
-    let queued = before(deadline, self.calls.send(calling))
-      .await
-      .ok_or_else(|| CallError::deadline_exceeded(true))?;
-    if queued.is_err() {
-      return Err(CallError::ended());
-    }
+    permit.send(calling);
     let mut pending = Pending {
       abandoned: &self.abandoned,
       token: Some(token),

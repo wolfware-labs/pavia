@@ -15,8 +15,8 @@ use super::{
   AcceptError, Accepts, Delivered, Finished, Handler, HandlerContext, HandlerError, InvalidMethodName, ItemError, Kind,
   MethodEntry, MethodName, MethodRegistry, Pull, RegisterError, StatusError, Undeclared, Yielded, Yields,
 };
-use crate::sessions::{GroupName, Handle, Queued, Registry, Welcomed};
-use crate::test_support::{EXPECT_WITHIN, nested};
+use crate::sessions::{GroupName, Queued, Registry, Welcomed};
+use crate::test_support::{EXPECT_WITHIN, nested, session_channel};
 
 #[test]
 fn accepts_names_that_follow_the_rule() {
@@ -239,7 +239,7 @@ fn handler_context_debug_shows_only_the_calling_session() {
       user: None,
       codec,
     },
-    Handle::channel().0,
+    session_channel().0,
   );
   let _second = registry.register(
     Welcomed {
@@ -247,7 +247,7 @@ fn handler_context_debug_shows_only_the_calling_session() {
       user: None,
       codec,
     },
-    Handle::channel().0,
+    session_channel().0,
   );
   assert!(registry.add_to_group(&other, &GroupName::parse("secret").unwrap()).unwrap());
   let (context, _) = context_in(codec, registry, Some(caller));
@@ -269,7 +269,7 @@ fn context_in(codec: Codec, registry: Registry, id: Option<SessionId>) -> (Handl
   methods
     .register_client_method("ui/confirm", MethodEntry::call(()).returns::<bool>())
     .unwrap();
-  let (handle, inbox) = Handle::channel();
+  let (handle, inbox) = session_channel();
   let client = Arc::clone(methods.client_declarations());
   let delivery = Arc::new(crate::delivery::Delivery {
     registry,

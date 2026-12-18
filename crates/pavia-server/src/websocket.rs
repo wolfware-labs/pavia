@@ -2,7 +2,7 @@
 //! `pavia.1` subprotocol, then one task per transport that moves whole binary messages.
 //!
 //! The driver never looks inside a message. The session applies the `WsFrame` envelope (§5.4) to
-//! what [`Transport::recv`] returns and hands [`Transport::send`] messages it already built.
+//! incoming binary messages and hands [`Transport::send`] messages it already built.
 //!
 //! ```text
 //!  {path}/.well-known/pavia/contract, publication disabled          ──▶ 404
@@ -231,6 +231,7 @@ where
         let socket = WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Server, Some(limits)).await;
         handler(Transport {
           socket,
+          pong_owed: false,
           accepted,
           context,
           config,
@@ -369,6 +370,15 @@ pub enum Received {
   TooLarge,
 }
 
+/// What [`Transport::next_inbound`] took from the WebSocket.
+#[derive(Debug)]
+pub(crate) enum Inbound {
+  /// A data message or a refusal of an oversized message.
+  Received(Received),
+  /// A WebSocket PING whose PONG the transport owes.
+  Ping,
+}
+
 /// Error from the WebSocket connection under a [`Transport`].
 #[derive(Debug, thiserror::Error)]
 #[error(transparent)]
@@ -378,6 +388,7 @@ pub struct TransportError(#[from] tungstenite::Error);
 #[derive(Debug)]
 pub struct Transport {
   socket: WebSocketStream<TokioIo<Upgraded>>,
+  pong_owed: bool,
   accepted: Instant,
   context: RequestContext,
   config: Arc<Config>,
@@ -406,30 +417,90 @@ impl Transport {
   /// The next data message, or `None` once the peer closed the WebSocket or the connection ended.
   /// The reply to a peer's close goes out at once when the socket can take it. When the send buffer
   /// is full at that moment, the reply and anything still queued are dropped with the transport,
-  /// even if the peer would read them a moment later. Nothing is awaited after a message is taken off
-  /// the socket, so dropping this future loses no message. WebSocket PING and PONG are answered and
-  /// skipped here; they are not Pavia's (§7.4). The PONG goes out when the loop reads again.
+  /// even if the peer would read them a moment later.
+  ///
+  /// A WebSocket PING must get its PONG before the next read. The peer is slow to read in this
+  /// case, so the idle timer keeps running. Only backpressure from unprocessed input pauses
+  /// that timer (§4.3). WebSocket PING and PONG are separate from Pavia's heartbeat (§7.4).
+  ///
+  /// This call sets no deadline, even when it flushes an owed PONG. A timeout around
+  /// [`recv`](Self::recv) cannot distinguish a stalled PONG flush from a quiet peer.
+  /// [`session::run`](crate::session::run) limits each live write after WELCOME to one
+  /// slow-consumer grace period (§13.5). A handler driving the transport directly must
+  /// decide when to end the wait under its own idle policy.
+  ///
+  /// # Cancel safety
+  ///
+  /// Dropping this future loses no data message or close. A pending PONG stays with the
+  /// transport so the next call finishes flushing it before reading.
   ///
   /// # Errors
   ///
   /// A [`TransportError`] when the connection fails or the peer breaks RFC 6455.
   pub async fn recv(&mut self) -> Option<Result<Received, TransportError>> {
     loop {
+      if self.pong_owed
+        && let Err(error) = self.flush_pong().await
+      {
+        return Some(Err(error));
+      }
+      match self.next_inbound().await? {
+        Ok(Inbound::Received(message)) => return Some(Ok(message)),
+        Ok(Inbound::Ping) => {}
+        Err(error) => return Some(Err(error)),
+      }
+    }
+  }
+
+  /// Flushes everything the WebSocket buffered, including the owed PONG. Only a successful
+  /// flush clears the flag that records the PONG.
+  pub(crate) async fn flush_pong(&mut self) -> Result<(), TransportError> {
+    self.socket.flush().await?;
+    self.pong_owed = false;
+    Ok(())
+  }
+
+  /// Returns the next data message or WebSocket PING, skipping PONGs and raw frames.
+  /// A PING marks its PONG as owed and returns at once. On Close, the transport tries to
+  /// flush the reply without waiting and returns `None`, as it does at end of stream.
+  ///
+  /// # Cancel safety
+  ///
+  /// The transport awaits nothing after it takes a data message, PING or Close. Dropping
+  /// the future loses no message, and any owed PONG stays with the transport.
+  pub(crate) async fn next_inbound(&mut self) -> Option<Result<Inbound, TransportError>> {
+    loop {
       match self.socket.next().await? {
-        Ok(Message::Binary(message)) => return Some(Ok(Received::Binary(message))),
-        Ok(Message::Text(_)) => return Some(Ok(Received::Text)),
+        Ok(Message::Binary(message)) => return Some(Ok(Inbound::Received(Received::Binary(message)))),
+        Ok(Message::Text(_)) => return Some(Ok(Inbound::Received(Received::Text))),
         Ok(Message::Close(_)) => {
           let _ = self.socket.flush().now_or_never();
           return None;
         }
-        Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_)) => {}
-        Err(tungstenite::Error::Capacity(CapacityError::MessageTooLong { .. })) => return Some(Ok(Received::TooLarge)),
+        Ok(Message::Ping(_)) => {
+          self.pong_owed = true;
+          return Some(Ok(Inbound::Ping));
+        }
+        Ok(Message::Pong(_) | Message::Frame(_)) => {}
+        Err(tungstenite::Error::Capacity(CapacityError::MessageTooLong { .. })) => {
+          return Some(Ok(Inbound::Received(Received::TooLarge)));
+        }
         Err(error) => return Some(Err(error.into())),
       }
     }
   }
 
   /// Sends one binary message, built by the session with the `WsFrame` envelope applied.
+  ///
+  /// This call sets no deadline. [`session::run`](crate::session::run) uses the handshake
+  /// deadline through WELCOME and limits each subsequent live write to one slow-consumer
+  /// grace period (§13.5). A handler driving the transport directly must bound this call
+  /// itself, for example with [`tokio::time::timeout`] and the configured grace period.
+  ///
+  /// # Cancel safety
+  ///
+  /// If this future is dropped, the WebSocket may still flush the entire buffered message.
+  /// The session sends only its closing frames after it cancels a send.
   ///
   /// # Errors
   ///
