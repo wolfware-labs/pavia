@@ -2,6 +2,8 @@
 
 Mount a Pavia endpoint in an axum router. The adapter supplies `Peer`, and `pavia-server` builds the authenticator's `RequestContext` from the upgrade request.
 
+The endpoint does not check `Origin` yet, so an authenticator that trusts cookies must compare `context.header("origin")` with the [allowed origins](../pavia-server/README.md#example) and reject missing or unapproved origins.
+
 Rules: The only crate that may name axum types in its public API.
 
 ## Mount an endpoint
@@ -38,9 +40,11 @@ Use a leading slash and avoid segments starting with `:` or `*`. Invalid paths a
 
 Use `pavia_axum::serve(listener, app, head_timeout)` to set a request head timeout for every HTTP/1.1 route on the listener. The example uses 10 seconds, the default that `Config::new` sets for `Config::header_read_timeout`. Only `Endpoint::serve` and `Endpoint::serve_connection` read that field. Dropping the `serve` future stops new connections. Existing connection tasks continue.
 
-The first Pavia endpoint to answer on a connection sets its `slow_consumer_grace`. From that response on, each response gets one grace period starting at its first blocked write. For example, a response from `/health` has no write limit before the first Pavia response. After it, `/health` shares that grace period on the same connection.
+Each endpoint applies its own `slow_consumer_grace` to the contract, refusals and the 101 response, from the first blocked write through flush. The handshake deadline also caps the 101.
 
-The endpoint accepting an upgrade also caps its 101 write at its handshake deadline. The connection stays open for other routes past that deadline. A late upgrade can still get a 101 if the write succeeds immediately. The WebSocket session then closes with `HANDSHAKE_TIMEOUT`.
+Application routes keep hyper's write behavior. The host can set its own write timeout by wrapping the accepted stream in a custom accept loop. Pipelined responses that share a flush with a Pavia response share its bound.
+
+The connection stays open for other routes past the handshake deadline. A late upgrade can still get a 101 if the write succeeds immediately. The WebSocket session then closes with `HANDSHAKE_TIMEOUT`.
 
 In axum 0.8.9, `axum::serve(listener, app.into_make_service_with_connect_info::<Peer>())` sets no timeout for request heads or response writes. `Config::header_read_timeout` does not apply there.
 

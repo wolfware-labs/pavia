@@ -18,12 +18,13 @@ use crate::Peer;
 /// its own task and a [`Peer`]. If the peer address is unavailable, the connection closes.
 /// Dropping this future stops accepting connections. Existing tasks continue independently.
 ///
-/// The first Pavia endpoint to answer sets the connection's slow-consumer grace.
-/// Each response from then on, including those from application routes, gets one
-/// grace period from its first blocked write. Earlier application responses have
-/// no write limit. The upgrading endpoint's handshake deadline also caps the 101.
+/// Each endpoint applies its own `slow_consumer_grace` to the contract, refusals and the 101
+/// response, from the first blocked write through flush. The handshake deadline also caps
+/// the 101. Application routes keep hyper's write behavior. The host can set its own write
+/// timeout by wrapping the accepted stream in a custom accept loop. Pipelined responses that
+/// share a flush with a Pavia response share its bound.
 ///
-/// The connection stays available to other routes past that deadline. A late
+/// Other routes stay available past the handshake deadline. A late
 /// upgrade can still get a 101 if the write succeeds immediately. The WebSocket
 /// session then closes with `HANDSHAKE_TIMEOUT`.
 ///

@@ -6,6 +6,11 @@
 //! [`pavia_server::auth::RequestContext`] for upgrades. Give every endpoint a fresh
 //! [`pavia_server::sessions::Registry`] so notifications stay on that endpoint.
 //!
+//! The endpoint does not check `Origin` yet, so an authenticator that trusts cookies must compare
+//! `context.header("origin")` with the
+//! [allowed origins](https://github.com/wolfware-labs/pavia/blob/main/crates/pavia-server/README.md#example)
+//! and reject missing or unapproved origins.
+//!
 //! ```no_run
 //! use axum::Router;
 //! use pavia_axum::{router, serve};
@@ -38,11 +43,13 @@
 //! [`header_read_timeout`](pavia_server::websocket::Config::header_read_timeout).
 //! Only the standalone server reads that field. [`serve()`] uses its timeout argument.
 //!
-//! The first Pavia response sets the slow-consumer grace for that connection. Each
-//! response gets one grace period from its first blocked write, including later
-//! responses from application routes. Earlier application responses have no write
-//! limit. The endpoint's handshake deadline caps its 101 write. Keep-alive continues
-//! past that deadline. A late upgrade that gets a 101 closes with `HANDSHAKE_TIMEOUT`.
+//! Each endpoint applies its own `slow_consumer_grace` to the contract, refusals and the 101
+//! response, from the first blocked write through flush. The handshake deadline also caps
+//! the 101. Application routes keep hyper's write behavior. The host can set its own write
+//! timeout by wrapping the accepted stream in a custom accept loop. Pipelined responses that
+//! share a flush with a Pavia response share its bound.
+//! Keep-alive continues past the handshake deadline. A late upgrade that gets a 101 closes
+//! with `HANDSHAKE_TIMEOUT`.
 //!
 //! [`axum::serve()`] with connect info sets no request head or write timeout.
 //! In a custom accept loop, call [`Peer::from_tcp`] on accept, wrap the stream with
