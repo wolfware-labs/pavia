@@ -80,7 +80,12 @@ impl Lane {
       match authorized(&*authorizer, context.principal(), &method_name).await {
         Ok(true) => {}
         Ok(false) => return Err(Failed::Refused(Refused::Denied(Refusal::denied(context.principal())))),
-        Err(payload) => return Err(Failed::Refused(Refused::AuthorizerPanicked(payload))),
+        Err(payload) => {
+          return Err(Failed::Refused(Refused::Faulted(Fault::panic(
+            Failure::AuthorizerPanic,
+            payload,
+          ))));
+        }
       }
       let (yields, accepts) = (Yields::closed(context.codec()), Accepts::closed(context.codec()));
       handler
@@ -111,9 +116,7 @@ impl Lane {
       Ok(Err(Failed::Refused(Refused::Denied(refusal)))) => {
         tracing::warn!(session, method, reason = refusal.msg, "notification not authorized, dropped");
       }
-      Ok(Err(Failed::Refused(Refused::AuthorizerPanicked(payload)))) => {
-        report(Fault::panic(Failure::AuthorizerPanic, payload));
-      }
+      Ok(Err(Failed::Refused(Refused::Faulted(fault)))) => report(fault),
       Ok(Err(Failed::Handler(HandlerError::Status(status)))) => {
         let code = StatusCode::from(status.code());
         tracing::warn!(
@@ -129,8 +132,8 @@ impl Lane {
       }
       Ok(Err(Failed::Handler(HandlerError::Closed))) => {}
       Err(error) => {
-        if let Ok(payload) = error.try_into_panic() {
-          report(Fault::panic(Failure::HandlerPanic, payload));
+        if let Some(fault) = Fault::joined(error) {
+          report(fault);
         }
       }
     }

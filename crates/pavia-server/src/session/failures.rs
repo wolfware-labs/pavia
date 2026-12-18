@@ -10,6 +10,10 @@ use std::any::Any;
 use std::collections::HashMap;
 use std::error::Error;
 use std::fmt::{self, Write};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::pin::Pin;
+use std::sync::{Arc, OnceLock};
+use std::task::{Context, Poll};
 
 use pavia_contract::manifest::escaped_within;
 use pavia_proto::session::Config as SessionConfig;
@@ -47,35 +51,152 @@ pub(super) struct Fault {
   own: usize,
 }
 
+const LIMIT: usize = SessionConfig::MAX_INTERNAL_ERROR_MESSAGE;
+const FALLBACK: &str = "the error panicked while formatted";
+
+#[derive(Default)]
+struct Bounded(String);
+
+impl Write for Bounded {
+  fn write_str(&mut self, text: &str) -> fmt::Result {
+    self.check_limit()?;
+    let end = text.ceil_char_boundary(LIMIT + 1 - self.0.len());
+    self.0.push_str(&text[..end]);
+    self.check_limit()
+  }
+}
+
+impl Bounded {
+  fn check_limit(&self) -> fmt::Result {
+    if self.0.len() > LIMIT { Err(fmt::Error) } else { Ok(()) }
+  }
+
+  fn fallback(&mut self) {
+    if !self.0.is_empty() {
+      self.0.truncate(self.0.floor_char_boundary(LIMIT - FALLBACK.len() - 2));
+      self.0.push_str(": ");
+    }
+    self.0.push_str(FALLBACK);
+  }
+}
+
 impl Fault {
   pub(super) fn error(failure: Failure, error: Box<dyn Error + Send + Sync>) -> Self {
-    let mut text = error.to_string();
-    let own = text.len();
-    let mut current: &(dyn Error + 'static) = &*error;
-    while text.len() <= SessionConfig::MAX_INTERNAL_ERROR_MESSAGE
-      && let Some(cause) = current.source()
-    {
-      write!(text, ": {cause}").expect("writing to a string cannot fail");
-      current = cause;
+    let mut text = Bounded::default();
+    let mut own = None;
+    let rendered = catch_unwind(AssertUnwindSafe(|| {
+      write!(text, "{error}")?;
+      own = Some(text.0.len());
+      let mut current: &(dyn Error + 'static) = &*error;
+      while text.check_limit().is_ok()
+        && let Some(cause) = current.source()
+      {
+        write!(text, ": {cause}")?;
+        current = cause;
+      }
+      Ok::<_, fmt::Error>(())
+    }));
+    match rendered {
+      Err(payload) => {
+        drop_or_forget(payload);
+        text.fallback();
+      }
+      Ok(Err(_)) if text.check_limit().is_ok() => text.fallback(),
+      _ => {}
     }
+    drop_or_forget(error);
+    let text = text.0;
+    let own = own.unwrap_or(text.len()).min(text.len());
     Self { failure, text, own }
   }
 
   pub(super) fn panic(failure: Failure, payload: Box<dyn Any + Send>) -> Self {
-    let text = if failure == Failure::ServerPanic {
+    let mut text = Bounded::default();
+    let _ = text.write_str(if failure == Failure::ServerPanic {
       "server code panicked"
     } else {
       panic_message(&*payload)
-    };
+    });
+    drop_or_forget(payload);
     Self {
       failure,
-      text: text.to_owned(),
-      own: text.len(),
+      own: text.0.len(),
+      text: text.0,
     }
   }
 
   pub(super) fn message(&self) -> &str {
     &self.text[..self.own]
+  }
+
+  pub(super) fn joined(error: tokio::task::JoinError) -> Option<Self> {
+    error
+      .try_into_panic()
+      .ok()
+      .map(|payload| Self::panic(Failure::HandlerPanic, payload))
+  }
+}
+
+fn drop_or_forget<T>(value: T) {
+  if let Err(payload) = catch_unwind(AssertUnwindSafe(|| drop(value))) {
+    std::mem::forget(payload);
+  }
+}
+
+type Stage<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+pub(super) struct Caught<'a, T> {
+  stage: Option<Result<Stage<'a, T>, Fault>>,
+  failure: Failure,
+  slot: Option<Arc<OnceLock<Fault>>>,
+}
+
+impl<'a, T> Caught<'a, T> {
+  pub(super) fn start(failure: Failure, slot: Option<Arc<OnceLock<Fault>>>, start: impl FnOnce() -> Stage<'a, T>) -> Self {
+    let stage = catch_unwind(AssertUnwindSafe(start)).map_err(|payload| Fault::panic(failure, payload));
+    Self {
+      stage: Some(stage),
+      failure,
+      slot,
+    }
+  }
+}
+
+impl<T> Future for Caught<'_, T> {
+  type Output = Result<T, Fault>;
+
+  fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+    let mut stage = self.stage.take().expect("a stage is polled only until ready")?;
+    match catch_unwind(AssertUnwindSafe(|| stage.as_mut().poll(cx))) {
+      Ok(Poll::Pending) => {
+        self.stage = Some(Ok(stage));
+        Poll::Pending
+      }
+      Ok(Poll::Ready(value)) => match catch_unwind(AssertUnwindSafe(|| drop(stage))) {
+        Ok(()) => Poll::Ready(Ok(value)),
+        Err(payload) => {
+          drop_or_forget(value);
+          Poll::Ready(Err(Fault::panic(self.failure, payload)))
+        }
+      },
+      Err(payload) => {
+        drop_or_forget(stage);
+        Poll::Ready(Err(Fault::panic(self.failure, payload)))
+      }
+    }
+  }
+}
+
+impl<T> Drop for Caught<'_, T> {
+  fn drop(&mut self) {
+    if let Some(Ok(stage)) = self.stage.take()
+      && let Err(payload) = catch_unwind(AssertUnwindSafe(|| drop(stage)))
+    {
+      let fault = Fault::panic(self.failure, payload);
+      if let Some(slot) = &self.slot {
+        let _ = slot.set(fault);
+      }
+    }
   }
 }
 

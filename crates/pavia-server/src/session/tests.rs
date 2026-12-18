@@ -32,9 +32,7 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::{Data, OpCode};
 use tokio_tungstenite::tungstenite::{Message, Utf8Bytes};
 use tokio_tungstenite::{WebSocketStream, client_async};
 
-use super::{
-  CallRefusal, Calls, Disclosure, Failed, Lane, Outgoing, Refusal, RunningCall, Slot, Stop, authenticated, run, validate_call,
-};
+use super::{Calls, Disclosure, Lane, Outgoing, Refusal, RunningCall, Slot, Stop, authenticated, run, validate_call};
 use crate::__private::register_typed;
 use crate::auth::{AllowAll, AuthFailure, Authenticator, Authorizer, Permissive, Principal, RequestContext};
 use crate::methods::{
@@ -3195,15 +3193,16 @@ async fn keeps_listening_until_the_items_of_a_dropped_sink_are_drained() {
   assert!(!calls.yielding());
 }
 
-async fn cancelled_after_it_finished(outcome: Result<Finished, Failed<CallRefusal>>) -> Command {
+async fn cancelled_after_it_finished(outcome: Result<Finished, HandlerError>) -> Command {
   let methods = MethodRegistry::new();
   let mut calls = bare_calls(&methods);
-  let task = calls.running.spawn(async move { outcome });
+  let task = calls
+    .running
+    .spawn(async move { super::Settled::handler(outcome, Codec::Cbor, None, false) });
   let running = RunningCall {
     stream: 2,
     method: MethodName::parse("chat/done").unwrap(),
-    declares_error: false,
-    typing: None,
+    drop_fault: Arc::default(),
     stop: None,
     undecodable: None,
   };
@@ -3234,7 +3233,7 @@ async fn answers_cancelled_for_a_handler_that_finished_before_the_cancel() {
   };
   assert!(cancelled(&cancelled_after_it_finished(Ok(Finished::Result(Arg::Null))).await));
   assert!(!log.text().contains("ERROR"));
-  let failed = Failed::Handler(HandlerError::unexpected("disk full"));
+  let failed = HandlerError::unexpected("disk full");
   assert!(cancelled(&cancelled_after_it_finished(Err(failed)).await));
   assert!(log.text().contains("call failed unexpectedly"), "{}", log.text());
 }
@@ -3246,16 +3245,17 @@ enum Interrupt {
   Undecodable,
 }
 
-async fn stopped_after_it_finished(outcome: Result<Finished, Failed<CallRefusal>>, stops: &[Interrupt]) -> Command {
+async fn stopped_after_it_finished(outcome: Result<Finished, HandlerError>, stops: &[Interrupt]) -> Command {
   let methods = MethodRegistry::new();
   let mut calls = bare_calls(&methods);
-  let task = calls.running.spawn(async move { outcome });
+  let task = calls
+    .running
+    .spawn(async move { super::Settled::handler(outcome, Codec::Cbor, None, false) });
   let flag = Arc::new(AtomicBool::new(false));
   let running = RunningCall {
     stream: 2,
     method: MethodName::parse("chat/upload").unwrap(),
-    declares_error: false,
-    typing: None,
+    drop_fault: Arc::default(),
     stop: None,
     undecodable: Some(Arc::clone(&flag)),
   };
@@ -3288,7 +3288,7 @@ async fn answers_invalid_argument_for_an_item_that_did_not_decode_whatever_the_h
   let (log, _logging) = capture_log();
   let returned = stopped_after_it_finished(Ok(Finished::Result(Arg::Null)), &[Interrupt::Undecodable]).await;
   assert!(answers(&returned, StatusCode::InvalidArgument), "{returned:?}");
-  let failed = Failed::Handler(HandlerError::unexpected("the item does not decode"));
+  let failed = HandlerError::unexpected("the item does not decode");
   let failing = stopped_after_it_finished(Err(failed), &[Interrupt::Undecodable]).await;
   assert!(answers(&failing, StatusCode::InvalidArgument), "{failing:?}");
   assert!(!log.text().contains("call failed unexpectedly"), "{}", log.text());
@@ -3328,24 +3328,28 @@ enum Act {
   Abort,
 }
 
-struct Settled {
+struct Outcome {
   command: Command,
   slots: usize,
 }
 
-async fn settled<F>(body: F, flagged: bool, acts: &[Act]) -> Settled
+async fn settled<F>(body: F, flagged: bool, acts: &[Act]) -> Outcome
 where
-  F: Future<Output = Result<Finished, Failed<CallRefusal>>> + Send + 'static,
+  F: Future<Output = Result<Finished, HandlerError>> + Send + 'static,
 {
   let methods = MethodRegistry::new();
   let mut calls = bare_calls(&methods);
-  let task = calls.running.spawn(body);
+  let task = calls.running.spawn(async move {
+    match super::Caught::start(super::Failure::HandlerPanic, None, || Box::pin(body)).await {
+      Ok(outcome) => super::Settled::handler(outcome, Codec::Cbor, None, false),
+      Err(fault) => super::Settled::Faulted(fault),
+    }
+  });
   let flag = Arc::new(AtomicBool::new(flagged));
   let running = RunningCall {
     stream: 2,
     method: MethodName::parse("chat/upload").unwrap(),
-    declares_error: false,
-    typing: None,
+    drop_fault: Arc::default(),
     stop: None,
     undecodable: Some(flag),
   };
@@ -3373,17 +3377,17 @@ where
   let Some(Input::Command(command)) = calls.answered(joined, &mut unestablished()) else {
     panic!("expected a command");
   };
-  Settled {
+  Outcome {
     command,
     slots: calls.slots.len(),
   }
 }
 
-async fn panics() -> Result<Finished, Failed<CallRefusal>> {
+async fn panics() -> Result<Finished, HandlerError> {
   panic!("the handler panicked on the decode error")
 }
 
-async fn hangs() -> Result<Finished, Failed<CallRefusal>> {
+async fn hangs() -> Result<Finished, HandlerError> {
   std::future::pending().await
 }
 
@@ -3407,8 +3411,8 @@ async fn panic_after_a_paused_sleep_answers_internal_and_logs_once() {
 async fn reads_the_undecodable_flag_on_every_way_a_handler_ends() {
   let (log, _logging) = capture_log();
   let returned = settled(async { Ok(Finished::Result(Arg::Null)) }, true, &[]).await;
-  let failed = settled(async { Err(Failed::Handler(HandlerError::unexpected("decode"))) }, true, &[]).await;
-  let closed = settled(async { Err(Failed::Handler(HandlerError::Closed)) }, true, &[]).await;
+  let failed = settled(async { Err(HandlerError::unexpected("decode")) }, true, &[]).await;
+  let closed = settled(async { Err(HandlerError::Closed) }, true, &[]).await;
   let panicked = settled(panics(), true, &[]).await;
   let aborted = settled(hangs(), true, &[Act::Abort]).await;
   for (how, outcome) in [
@@ -3449,12 +3453,7 @@ async fn answers_cancelled_over_the_undecodable_flag_whatever_the_handler_did() 
 #[tokio::test]
 async fn removes_the_slot_of_a_call_once_it_is_answered() {
   let returned = settled(async { Ok(Finished::Result(Arg::Null)) }, false, &[]).await;
-  let failed = settled(
-    async { Err(Failed::Handler(HandlerError::unexpected("disk full"))) },
-    false,
-    &[],
-  )
-  .await;
+  let failed = settled(async { Err(HandlerError::unexpected("disk full")) }, false, &[]).await;
   let cancelled = settled(async { Ok(Finished::Result(Arg::Null)) }, false, &[Act::Cancel]).await;
   let undecodable = settled(async { Ok(Finished::Result(Arg::Null)) }, false, &[Act::Undecodable]).await;
   let flagged = settled(panics(), true, &[]).await;
@@ -3740,6 +3739,176 @@ fn assert_failure_line(log: &Captured, expected: &str) {
 #[derive(Debug, thiserror::Error)]
 #[error("x{0}")]
 struct LongFailure(String, #[source] io::Error);
+
+#[derive(Debug)]
+enum BrokenError {
+  Display,
+  Source,
+  Drop,
+  Writes(Arc<AtomicUsize>),
+  Cycle,
+}
+
+const CHUNK: &str = "the next error in the chain: ";
+
+impl std::fmt::Display for BrokenError {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    match self {
+      Self::Display => panic!("display panicked"),
+      Self::Source | Self::Drop => f.write_str("outer"),
+      Self::Writes(count) => {
+        for _ in 0..1_000_000 {
+          count.fetch_add(1, Ordering::Relaxed);
+          f.write_str(CHUNK)?;
+        }
+        Ok(())
+      }
+      Self::Cycle => {
+        f.write_str(CHUNK)?;
+        write!(f, "{}", std::error::Error::source(self).unwrap())
+      }
+    }
+  }
+}
+
+impl std::error::Error for BrokenError {
+  fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+    match self {
+      Self::Source => panic!("source panicked"),
+      Self::Cycle => Some(self),
+      _ => None,
+    }
+  }
+}
+
+impl Drop for BrokenError {
+  fn drop(&mut self) {
+    assert!(!matches!(self, Self::Drop), "drop panicked");
+  }
+}
+
+fn broken_handler(error: impl Fn() -> BrokenError + Send + Sync + 'static) -> Handler {
+  Handler::fallible(0, move |_| {
+    let error = error();
+    async move { Err(HandlerError::unexpected(error)) }
+  })
+}
+
+fn broken_payload() -> Handler {
+  Handler::new(0, |_| async { std::panic::panic_any(BrokenError::Drop) })
+}
+
+async fn check_broken_call(handler: Handler, message: &str, field: &str, disclosed: Option<&str>) {
+  let (log, _guard) = capture_log();
+  let (mut methods, _) = chat();
+  Arc::get_mut(&mut methods)
+    .unwrap()
+    .register_server_method("test/fail", MethodEntry::call(handler))
+    .unwrap();
+  let mut config = SessionConfig::default();
+  config.disclose_internal_errors = disclosed.is_some();
+  let (mut socket, id) = serving_as(methods, config, Arc::new(AllowAll)).await;
+  send(&mut socket, call_frame(2, "test/fail", &[0x80])).await;
+  let answer = next_answer(&mut socket).await;
+  assert_error(&answer, 2, 13);
+  assert_eq!(answer.header[&7], Value::Text(disclosed.unwrap_or("internal error").into()));
+  pinged(&mut socket, 4).await;
+  assert_failure_line(
+    &log,
+    &format!(
+      r#"call {message} session={:?} stream=2 method="test/fail" {field}"#,
+      id.as_str()
+    ),
+  );
+}
+
+const FORMATTING_PANIC: &str = "the error panicked while formatted";
+
+#[tokio::test]
+async fn survives_an_unexpected_error_whose_display_panics() {
+  check_broken_call(
+    broken_handler(|| BrokenError::Display),
+    "failed unexpectedly",
+    &format!("error={FORMATTING_PANIC}"),
+    None,
+  )
+  .await;
+}
+
+#[tokio::test]
+async fn survives_an_unexpected_error_whose_source_panics() {
+  check_broken_call(
+    broken_handler(|| BrokenError::Source),
+    "failed unexpectedly",
+    &format!("error=outer: {FORMATTING_PANIC}"),
+    None,
+  )
+  .await;
+}
+
+#[tokio::test]
+async fn survives_an_unexpected_error_whose_drop_panics() {
+  check_broken_call(
+    broken_handler(|| BrokenError::Drop),
+    "failed unexpectedly",
+    "error=outer",
+    None,
+  )
+  .await;
+}
+
+#[tokio::test]
+async fn survives_a_panic_payload_whose_drop_panics() {
+  check_broken_call(
+    broken_payload(),
+    "handler panicked",
+    "panic=the panic payload is not text",
+    None,
+  )
+  .await;
+}
+
+#[tokio::test]
+async fn shows_the_fallback_text_when_a_disclosed_error_panics_in_development() {
+  check_broken_call(
+    broken_handler(|| BrokenError::Display),
+    "failed unexpectedly",
+    &format!("error={FORMATTING_PANIC}"),
+    Some(FORMATTING_PANIC),
+  )
+  .await;
+}
+
+fn truncated_chunks() -> String {
+  let bound = SessionConfig::MAX_INTERNAL_ERROR_MESSAGE;
+  let repeated = CHUNK.repeat(bound / CHUNK.len() + 1);
+  format!("error={}…", &repeated[..bound])
+}
+
+#[tokio::test]
+async fn stops_formatting_a_display_that_writes_in_a_loop() {
+  let count = Arc::new(AtomicUsize::new(0));
+  let writes = Arc::clone(&count);
+  check_broken_call(
+    broken_handler(move || BrokenError::Writes(Arc::clone(&writes))),
+    "failed unexpectedly",
+    &truncated_chunks(),
+    None,
+  )
+  .await;
+  assert!(count.load(Ordering::Relaxed) <= SessionConfig::MAX_INTERNAL_ERROR_MESSAGE / CHUNK.len() + 2);
+}
+
+#[tokio::test]
+async fn stops_formatting_a_display_that_formats_its_own_cyclic_source() {
+  check_broken_call(
+    broken_handler(|| BrokenError::Cycle),
+    "failed unexpectedly",
+    &truncated_chunks(),
+    None,
+  )
+  .await;
+}
 
 #[test]
 fn report_composes_the_line_of_each_reachable_failure() {
@@ -6353,14 +6522,15 @@ fn parked_on(calls: &mut Calls<'_, AllowAll>, stream: u64) -> oneshot::Receiver<
 fn running_feed(
   calls: &mut Calls<'_, AllowAll>,
   stream: u64,
-  handler: impl Future<Output = Result<Finished, Failed<CallRefusal>>> + Send + 'static,
+  handler: impl Future<Output = Result<Finished, HandlerError>> + Send + 'static,
 ) {
-  let task = calls.running.spawn(handler);
+  let task = calls
+    .running
+    .spawn(async move { super::Settled::handler(handler.await, Codec::Cbor, None, false) });
   let running = RunningCall {
     stream,
     method: MethodName::parse("chat/feed").unwrap(),
-    declares_error: false,
-    typing: None,
+    drop_fault: Arc::default(),
     stop: None,
     undecodable: None,
   };

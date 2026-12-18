@@ -14,8 +14,8 @@ use std::future::Future;
 use std::io;
 use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -24,7 +24,7 @@ use pavia_contract::schema::{Type, Types};
 use pavia_proto::caps::Capability;
 use pavia_proto::data::{self, Codec, DataLimits, Value};
 use pavia_proto::error::ErrorStatus;
-use pavia_proto::frame::{Auth, Call, MetaValue};
+use pavia_proto::frame::{Auth, Call, Meta, MetaValue};
 use pavia_proto::registry::{CloseCode, StatusCode};
 use pavia_proto::session::{Admission, Command, Config as SessionConfig, Ending, Input, ItemRefused, Output, Session, Taken};
 use pavia_proto::session_id::SessionId;
@@ -48,7 +48,7 @@ mod failures;
 mod lane;
 mod outgoing;
 
-use failures::{Failure, FailureLog, Fault, Scope, report_authentication};
+use failures::{Caught, Failure, FailureLog, Fault, Scope, report_authentication};
 use lane::Lane;
 use outgoing::Outgoing;
 
@@ -387,7 +387,7 @@ struct Calls<'a, Z> {
   /// The limits for decoding data sections.
   limits: DataLimits,
   /// The tasks running incoming calls.
-  running: JoinSet<Result<Finished, Failed<CallRefusal>>>,
+  running: JoinSet<Settled>,
   /// The call state for each running task.
   streams: HashMap<task::Id, RunningCall>,
   /// The task to abort for each active stream.
@@ -426,8 +426,7 @@ struct Slot {
 struct RunningCall {
   stream: u64,
   method: MethodName,
-  declares_error: bool,
-  typing: Option<Arc<Typing>>,
+  drop_fault: Arc<OnceLock<Fault>>,
   stop: Option<Stop>,
   undecodable: Option<Arc<AtomicBool>>,
 }
@@ -497,14 +496,54 @@ impl Refusal {
   }
 }
 
-struct CallRefusal {
-  admission: Admission,
-  reason: Refused,
+enum Settled {
+  Result(Bytes),
+  End,
+  Status {
+    code: StatusCode,
+    msg: String,
+    meta: Option<Meta>,
+    detail: Bytes,
+    detail_dropped: bool,
+  },
+  Closed,
+  Refused {
+    admission: Admission,
+    reason: Refused,
+  },
+  Faulted(Fault),
+}
+
+impl Settled {
+  fn handler(outcome: Result<Finished, HandlerError>, codec: Codec, typing: Option<&Typing>, declares_error: bool) -> Self {
+    let encoded = match outcome {
+      Ok(Finished::Result(value)) => encode_answer(&value, codec, typing.map(|t| (t.returns(), &t.types))).map(Self::Result),
+      Ok(Finished::End) => return Self::End,
+      Err(HandlerError::Closed) => return Self::Closed,
+      Err(HandlerError::Unexpected(error)) => return Self::Faulted(Fault::error(Failure::Unexpected, error)),
+      Err(HandlerError::Status(status)) => {
+        let (code, msg, detail, meta) = status.into_parts();
+        let detail_dropped = detail.is_some() && !declares_error;
+        let encoded = match detail {
+          Some(value) if declares_error => encode_answer(&value, codec, typing.map(|t| (t.error(), &t.types))),
+          _ => Ok(Bytes::new()),
+        };
+        encoded.map(|detail| Self::Status {
+          code: code.into(),
+          msg,
+          meta,
+          detail,
+          detail_dropped,
+        })
+      }
+    };
+    encoded.unwrap_or_else(|error| Self::Faulted(Fault::error(Failure::Unencodable, error)))
+  }
 }
 
 enum Refused {
   Denied(Refusal),
-  AuthorizerPanicked(Box<dyn Any + Send>),
+  Faulted(Fault),
 }
 
 async fn authorized(
@@ -755,23 +794,31 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     let context = self.context();
     let yields = self.yields(stream, entry);
     let (accepts, undecodable) = self.accepts(stream, entry);
+    let codec = self.codec;
+    let typing = entry.typing().cloned();
+    let declares_error = entry.declares_error();
+    let drop_fault = Arc::new(OnceLock::new());
+    let slot = Arc::clone(&drop_fault);
     let task = self.running.spawn(async move {
       let reason = match authorized(&*authorizer, context.principal(), &method).await {
         Ok(true) => {
-          return dispatched(admission, &handler, context, yields, accepts, arguments)
-            .await
-            .map_err(Failed::Handler);
+          let running = Caught::start(Failure::HandlerPanic, Some(slot), || {
+            dispatched(admission, &handler, context, yields, accepts, arguments)
+          });
+          return match running.await {
+            Ok(outcome) => Settled::handler(outcome, codec, typing.as_deref(), declares_error),
+            Err(fault) => Settled::Faulted(fault),
+          };
         }
         Ok(false) => Refused::Denied(Refusal::denied(context.principal())),
-        Err(payload) => Refused::AuthorizerPanicked(payload),
+        Err(payload) => Refused::Faulted(Fault::panic(Failure::AuthorizerPanic, payload)),
       };
-      Err(Failed::Refused(CallRefusal { admission, reason }))
+      Settled::Refused { admission, reason }
     });
     let running = RunningCall {
       stream,
       method: name.clone(),
-      declares_error: entry.declares_error(),
-      typing: entry.typing().cloned(),
+      drop_fault,
       stop: None,
       undecodable,
     };
@@ -883,11 +930,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     }
   }
 
-  fn answered(
-    &mut self,
-    joined: Result<(task::Id, Result<Finished, Failed<CallRefusal>>), JoinError>,
-    session: &mut Session,
-  ) -> Option<Input> {
+  fn answered(&mut self, joined: Result<(task::Id, Settled), JoinError>, session: &mut Session) -> Option<Input> {
     let (id, answer) = match joined {
       Ok((id, answer)) => (id, Ok(answer)),
       Err(error) => (error.id(), Err(error)),
@@ -895,8 +938,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     let RunningCall {
       stream,
       method,
-      declares_error,
-      typing,
+      drop_fault,
       stop,
       undecodable,
     } = self.streams.remove(&id).expect("every running call has a stream");
@@ -910,26 +952,16 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     let mut report = |fault: &Fault| {
       self.failures.report(id, Scope::Call { stream, method: &method }, fault);
     };
-    let mut internal = |fault: Fault| {
-      report(&fault);
-      self.disclosure.answer(stream, &fault)
-    };
     let command = match answer {
-      Ok(Ok(Finished::Result(value))) => {
-        match encode_answer(&value, self.codec, typing.as_deref().map(|t| (t.returns(), &t.types))) {
-          Ok(data) => Command::Result { stream, data },
-          Err(error) => internal(Fault::error(Failure::Unencodable, error)),
-        }
-      }
-      Ok(Ok(Finished::End)) => {
+      Ok(Settled::Result(data)) => Command::Result { stream, data },
+      Ok(Settled::End) => {
         Self::drain(session, stream);
         Command::End { stream }
       }
-      Ok(Err(Failed::Refused(CallRefusal { admission, reason }))) => {
+      Ok(Settled::Refused { admission, reason }) => {
         let refusal = match reason {
           Refused::Denied(refusal) => refusal,
-          Refused::AuthorizerPanicked(payload) => {
-            let fault = Fault::panic(Failure::AuthorizerPanic, payload);
+          Refused::Faulted(fault) => {
             report(&fault);
             Refusal::new(StatusCode::Internal, self.disclosure.msg(&fault))
           }
@@ -940,35 +972,42 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
         session.refuse(admission, refusal.status, refusal.msg, Instant::now().into_std());
         return None;
       }
-      Ok(Err(Failed::Handler(HandlerError::Status(status)))) => {
-        let (code, msg, mut detail, meta) = status.into_parts();
-        if detail.is_some() && !declares_error {
+      Ok(Settled::Status {
+        code,
+        msg,
+        meta,
+        detail,
+        detail_dropped,
+      }) => {
+        if detail_dropped {
           tracing::warn!(
             stream,
             method = method.as_str(),
             "error detail dropped: the method declares no error type"
           );
-          detail = None;
         }
-        match detail.map_or(Ok(Bytes::new()), |detail| {
-          encode_answer(&detail, self.codec, typing.as_deref().map(|t| (t.error(), &t.types)))
-        }) {
-          Ok(detail) => Command::Error {
-            stream,
-            code: code.into(),
-            msg,
-            meta,
-            detail,
-          },
-          Err(error) => internal(Fault::error(Failure::Unencodable, error)),
+        Command::Error {
+          stream,
+          code,
+          msg,
+          meta,
+          detail,
         }
       }
-      Ok(Err(Failed::Handler(HandlerError::Unexpected(error)))) => internal(Fault::error(Failure::Unexpected, error)),
-      Ok(Err(Failed::Handler(HandlerError::Closed))) => self.disclosure.closed(stream),
-      Err(error) => match error.try_into_panic() {
-        Ok(payload) => internal(Fault::panic(Failure::HandlerPanic, payload)),
-        Err(_) => Stop::Cancelled.answer(stream),
-      },
+      Ok(Settled::Closed) => self.disclosure.closed(stream),
+      Ok(Settled::Faulted(fault)) => {
+        report(&fault);
+        self.disclosure.answer(stream, &fault)
+      }
+      Err(error) => {
+        let joined = Fault::joined(error);
+        if let Some(fault) = drop_fault.get().or(joined.as_ref()) {
+          report(fault);
+          self.disclosure.answer(stream, fault)
+        } else {
+          Stop::Cancelled.answer(stream)
+        }
+      }
     };
     Some(Input::Command(stop.map_or(command, |stop| stop.answer(stream))))
   }
