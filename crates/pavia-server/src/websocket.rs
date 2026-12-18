@@ -24,7 +24,7 @@ use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
 use std::pin::{Pin, pin};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -32,7 +32,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use futures_util::{FutureExt, SinkExt, StreamExt};
 use http_body_util::Full;
-use hyper::body::Body;
+use hyper::body::{Body, Frame, SizeHint};
 use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
@@ -300,7 +300,13 @@ where
   {
     let accepted = Instant::now();
     let deadline = accepted + self.config.session().handshake_timeout();
-    let (io, handover) = HttpWrites::new(io);
+    let (io, handover) = HttpWrites::with_state(
+      io,
+      HandoverState {
+        all: true,
+        ..Default::default()
+      },
+    );
     handover.set_grace(self.config.session().slow_consumer_grace());
     let endpoint = self.clone();
     let service = service_fn(move |mut request: Request<_>| {
@@ -333,9 +339,10 @@ where
   /// request head timeout and follow the TLS and early data rules of [`Self::serve_connection`].
   ///
   /// Wrap the connection with [`HttpWrites::new`] and insert its [`Handover`] into each request's
-  /// extensions, or bound response writes in the host. The first endpoint to receive the token
-  /// sets the connection's slow-consumer grace. The endpoint that returns a 101 also caps that
-  /// write at its handshake deadline.
+  /// extensions, or bound response writes in the host. Each endpoint applies its own grace from
+  /// the first blocked write through flush for the contract, refusals and 101. The handshake
+  /// deadline also caps the 101. The host bounds its own routes. Pipelined responses that
+  /// share a flush with an endpoint response share its bound.
   ///
   /// The response table in [`crate::websocket`] covers the endpoint, the contract
   /// and other paths. An otherwise valid upgrade without an [`OnUpgrade`] extension gets 500.
@@ -350,10 +357,22 @@ where
     accepted: Instant,
     peer: Option<SocketAddr>,
   ) -> Response<impl Body<Data = Bytes, Error = Infallible> + Send + 'static + use<B, H, F>> {
-    let handover = request.extensions().get::<Handover>();
-    if let Some(handover) = handover {
-      handover.set_grace(self.config.session().slow_consumer_grace());
+    let handover = request.extensions_mut().remove::<Handover>();
+    if let Some(handover) = &handover {
+      handover.pending(self.config.session().slow_consumer_grace());
     }
+    self
+      .http_response(request, accepted, peer, handover.as_ref())
+      .map(|inner| AnswerBody { inner, handover })
+  }
+
+  fn http_response<B>(
+    &self,
+    mut request: Request<B>,
+    accepted: Instant,
+    peer: Option<SocketAddr>,
+    handover: Option<&Handover>,
+  ) -> Response<Full<Bytes>> {
     match route(&self.config, request.uri().path()) {
       Some(Route::Endpoint) => {}
       Some(Route::Contract) => return contract_response(self.config.published.as_ref(), &request),
@@ -363,10 +382,10 @@ where
       Ok(accept) => accept,
       Err(refusal) => return refusal.map(|()| Full::default()),
     };
-    let task_handover = handover.cloned();
     let Some(upgrade) = request.extensions_mut().remove::<OnUpgrade>() else {
       return status(StatusCode::INTERNAL_SERVER_ERROR);
     };
+    let task_handover = handover.cloned();
     if let Some(handover) = &task_handover {
       let _ = handover.0.cap.set(accepted + self.config.session().handshake_timeout());
     }
@@ -397,25 +416,73 @@ where
 }
 
 /// Links one connection's [`HttpWrites`] to the endpoints that answer on it.
-/// Insert a clone into each request's extensions.
-#[derive(Clone)]
+/// Insert a clone into each request's extensions. Each endpoint supplies the grace for its own
+/// response. Dropping the response body signals that hyper has queued the response for flushing.
+#[derive(Clone, Debug)]
 pub struct Handover(Arc<HandoverState>);
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct HandoverState {
-  grace: OnceLock<Duration>,
+  grace_ns: AtomicU64,
+  answer: AtomicU8,
+  all: bool,
   cap: OnceLock<Instant>,
   upgraded: AtomicBool,
 }
 
 impl Handover {
+  const IDLE: u8 = 0;
+  const PENDING: u8 = 1;
+  const QUEUED: u8 = 2;
+
   fn set_grace(&self, grace: Duration) {
-    let _ = self.0.grace.set(grace);
+    let nanos = u64::try_from(grace.as_nanos()).unwrap_or(u64::MAX);
+    self.0.grace_ns.store(nanos, Ordering::Relaxed);
+  }
+
+  fn pending(&self, grace: Duration) {
+    self.set_grace(grace);
+    self.0.answer.store(Self::PENDING, Ordering::Release);
+  }
+
+  fn transition(&self, from: u8, to: u8) -> Result<u8, u8> {
+    self.0.answer.compare_exchange(from, to, Ordering::AcqRel, Ordering::Acquire)
+  }
+}
+
+struct AnswerBody {
+  inner: Full<Bytes>,
+  handover: Option<Handover>,
+}
+
+impl Body for AnswerBody {
+  type Data = Bytes;
+  type Error = Infallible;
+
+  fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+    Pin::new(&mut self.inner).poll_frame(cx)
+  }
+
+  fn is_end_stream(&self) -> bool {
+    self.inner.is_end_stream()
+  }
+
+  fn size_hint(&self) -> SizeHint {
+    self.inner.size_hint()
+  }
+}
+
+impl Drop for AnswerBody {
+  fn drop(&mut self) {
+    if let Some(handover) = &self.handover {
+      let _ = handover.transition(Handover::PENDING, Handover::QUEUED);
+    }
   }
 }
 
 /// Bounds HTTP/1.1 response writes from the first blocked write through flush.
 /// After a WebSocket upgrade the session owns write timing.
+#[derive(Debug)]
 pub struct HttpWrites<I> {
   inner: I,
   timer: Option<Pin<Box<Sleep>>>,
@@ -423,13 +490,18 @@ pub struct HttpWrites<I> {
 }
 
 impl<I> HttpWrites<I> {
-  /// Wraps one HTTP/1.1 connection so [`Endpoint::respond`] can bound response writes.
+  /// Wraps one HTTP/1.1 connection so [`Endpoint::respond`] can bound its own response writes.
   ///
   /// Insert the returned [`Handover`] into every request's extensions on this connection.
-  /// Writes are unbounded until an endpoint receives it. Later responses on the same
-  /// connection share that endpoint's grace, including responses from other routes.
+  /// Each endpoint bounds its contract, refusals and 101 from the first blocked write through
+  /// flush. The handshake deadline also caps the 101. The host controls writes on other routes.
+  /// Pipelined responses that share a flush with an endpoint response share its bound.
   pub fn new(io: I) -> (Self, Handover) {
-    let handover = Handover(Arc::default());
+    Self::with_state(io, HandoverState::default())
+  }
+
+  fn with_state(io: I, state: HandoverState) -> (Self, Handover) {
+    let handover = Handover(Arc::new(state));
     let writer = Self {
       inner: io,
       timer: None,
@@ -442,10 +514,9 @@ impl<I> HttpWrites<I> {
     let state = &self.handover.0;
     if state.upgraded.load(Ordering::Acquire) {
       self.timer = None;
-    } else if result.is_pending()
-      && let Some(&grace) = state.grace.get()
-    {
+    } else if result.is_pending() && (state.all || state.answer.load(Ordering::Acquire) != Handover::IDLE) {
       let timer = self.timer.get_or_insert_with(|| {
+        let grace = Duration::from_nanos(state.grace_ns.load(Ordering::Relaxed));
         let end = Instant::now() + grace;
         let until = state.cap.get().map_or(end, |&cap| end.min(cap));
         Box::pin(sleep_until(until))
@@ -458,7 +529,9 @@ impl<I> HttpWrites<I> {
   }
 
   fn bound_flush(&mut self, cx: &mut Context<'_>, result: Poll<io::Result<()>>) -> Poll<io::Result<()>> {
-    if matches!(result, Poll::Ready(Ok(()))) {
+    if matches!(result, Poll::Ready(Ok(())))
+      && self.handover.transition(Handover::QUEUED, Handover::IDLE) != Err(Handover::PENDING)
+    {
       self.timer = None;
     }
     self.bound_write(cx, result)

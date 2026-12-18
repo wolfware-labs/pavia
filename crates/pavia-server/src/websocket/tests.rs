@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::{FutureExt, SinkExt, StreamExt};
-use http_body_util::BodyExt;
+use http_body_util::{BodyExt, Either, Full};
 use hyper::body::Body;
 use hyper::header::{self, HeaderValue};
 use hyper::{Method, Request, StatusCode, Version};
@@ -263,7 +263,7 @@ fn large_contract(config: Config) -> (Config, String) {
   (config.with_manifest(&manifest).unwrap(), expected)
 }
 
-async fn read_contract(client: &mut DuplexStream, request: &str, expected: &[u8], pace: Duration) {
+async fn read_response(client: &mut DuplexStream, request: &str, expected: &[u8], pace: Duration) {
   let headers = head(client, request).await;
   assert!(headers.starts_with("HTTP/1.1 200 OK\r\n"));
   let length = headers
@@ -385,7 +385,7 @@ async fn finishes_an_answer_in_progress_at_the_deadline_and_then_closes() {
   let get = format!("GET {CONTRACT} HTTP/1.1\r\nHost: localhost\r\n\r\n");
   let start = tokio::time::Instant::now();
   let read = async {
-    read_contract(&mut client, &get, expected.as_bytes(), Duration::from_millis(10)).await;
+    read_response(&mut client, &get, expected.as_bytes(), Duration::from_millis(10)).await;
     assert!(start.elapsed() > Duration::from_secs(1));
     assert_eq!(late_request(&mut client, &get).await, 0);
   };
@@ -413,7 +413,7 @@ async fn closes_the_http_phase_at_the_deadline() {
     };
     let read = async {
       if first {
-        read_contract(&mut client, &get, expected.as_bytes(), Duration::ZERO).await;
+        read_response(&mut client, &get, expected.as_bytes(), Duration::ZERO).await;
       }
       tokio::time::sleep_until(start + Duration::from_secs(after)).await;
       late_request(&mut client, &get).await
@@ -445,7 +445,7 @@ async fn ends_a_contract_answer_whose_reader_stops() {
   let requests = format!("{get}\r\n{get}\r\n");
   let (result, ()) = tokio::join!(
     tokio::time::timeout(GRACE * 3, endpoint.serve_connection(server, None)),
-    read_contract(&mut client, &requests, expected.as_bytes(), Duration::ZERO)
+    read_response(&mut client, &requests, expected.as_bytes(), Duration::ZERO)
   );
   assert!(result.expect("a stalled second answer must end").is_err());
 
@@ -468,7 +468,7 @@ async fn serves_a_contract_reader_that_keeps_up_within_the_grace() {
   let (mut client, server) = tokio::io::duplex(4096);
   let get = format!("GET {CONTRACT} HTTP/1.1\r\nHost: localhost\r\n");
   let read = async {
-    read_contract(
+    read_response(
       &mut client,
       &format!("{get}\r\n"),
       expected.as_bytes(),
@@ -476,7 +476,7 @@ async fn serves_a_contract_reader_that_keeps_up_within_the_grace() {
     )
     .await;
     tokio::time::sleep(GRACE * 2).await;
-    read_contract(
+    read_response(
       &mut client,
       &format!("{get}Connection: close\r\n\r\n"),
       expected.as_bytes(),
@@ -534,11 +534,110 @@ async fn respond_bounds_a_custom_host_with_http_writes() {
   }
 }
 
+const GET_APP: &str = "GET /app HTTP/1.1\r\nHost: localhost\r\n\r\n";
+const APP_BODY: &[u8] = &[b'x'; 1 << 20];
+
+fn custom_host(config: Config) -> (DuplexStream, tokio::task::JoinHandle<Result<(), hyper::Error>>) {
+  const BUFFER: usize = 8192;
+  let endpoint = Endpoint::new(config, session);
+  let (client, server) = tokio::io::duplex(BUFFER * 2);
+  let (io, handover) = super::HttpWrites::new(server);
+  assert!(format!("{io:?}").contains("Handover"));
+  let accepted = tokio::time::Instant::now();
+  let service = hyper::service::service_fn(move |mut request: Request<_>| {
+    request.extensions_mut().insert(handover.clone());
+    let response = if request.uri().path() == "/app" {
+      hyper::Response::new(Either::Left(Full::new(Bytes::from_static(APP_BODY))))
+    } else {
+      let mut response = endpoint.respond(request, accepted, None).map(Either::Right);
+      response
+        .headers_mut()
+        .insert("x-fill-buffer", "x".repeat(BUFFER).parse().unwrap());
+      response
+    };
+    std::future::ready(Ok::<_, std::convert::Infallible>(response))
+  });
+  let connection = hyper::server::conn::http1::Builder::new()
+    .max_buf_size(BUFFER)
+    .serve_connection(hyper_util::rt::TokioIo::new(io), service);
+  (client, tokio::spawn(connection))
+}
+
+async fn after_contract() -> (DuplexStream, tokio::task::JoinHandle<Result<(), hyper::Error>>) {
+  let (config, expected) = large_contract(short_grace());
+  let (mut client, task) = custom_host(config);
+  let get = format!("GET {CONTRACT} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+  read_response(&mut client, &get, expected.as_bytes(), Duration::ZERO).await;
+  (client, task)
+}
+
+#[tokio::test(start_paused = true)]
+async fn keeps_a_steady_host_answer_after_an_endpoint_answer() {
+  let (mut client, task) = after_contract().await;
+  let started = tokio::time::Instant::now();
+  read_response(&mut client, GET_APP, APP_BODY, Duration::from_millis(10)).await;
+  assert_eq!(started.elapsed(), Duration::from_millis(2560));
+  drop(client);
+  task.await.unwrap().unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn leaves_a_stalled_host_answer_unbounded() {
+  let (mut client, mut task) = after_contract().await;
+  client.write_all(GET_APP.as_bytes()).await.unwrap();
+  assert!(tokio::time::timeout(GRACE * 3, &mut task).await.is_err());
+  drop(client);
+  let _ = task.await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn bounds_an_endpoint_answer_pipelined_after_a_host_answer() {
+  let (config, _) = large_contract(short_grace());
+  let (mut client, task) = custom_host(config);
+  let requests = format!("{GET_APP}GET {CONTRACT} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+  read_response(&mut client, &requests, APP_BODY, Duration::ZERO).await;
+  let started = tokio::time::Instant::now();
+  let result = tokio::time::timeout(GRACE * 3, task).await;
+  assert!(result.expect("the stalled contract must end").unwrap().is_err());
+  assert_eq!(started.elapsed(), GRACE);
+}
+
+#[tokio::test(start_paused = true)]
+async fn bounds_a_stalled_http_error_before_the_first_request() {
+  let endpoint = Endpoint::new(short_grace(), session);
+  let (mut client, server) = tokio::io::duplex(32);
+  client.write_all(b"GET / HTTP/1.1\r\nbad\r\n\r\n").await.unwrap();
+  let started = tokio::time::Instant::now();
+  let result = tokio::time::timeout(GRACE * 3, endpoint.serve_connection(server, None)).await;
+  assert!(result.expect("the error response must end").is_err());
+  assert_eq!(started.elapsed(), GRACE);
+  let mut response = String::new();
+  client.read_to_string(&mut response).await.unwrap();
+  assert!(response.starts_with("HTTP/1.1 400 Bad Request\r\n"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn keeps_the_write_deadline_through_a_flush_before_the_body() {
+  let (mut client, inner) = tokio::io::duplex(1);
+  let (mut writer, handover) = super::HttpWrites::new(inner);
+  handover.pending(GRACE);
+  writer.write_all(b"a").await.unwrap();
+  let start = tokio::time::Instant::now();
+  assert!(writer.write(b"b").now_or_never().is_none());
+  tokio::time::advance(GRACE / 2).await;
+  assert_eq!(client.read_u8().await.unwrap(), b'a');
+  writer.write_all(b"b").await.unwrap();
+  writer.flush().await.unwrap();
+  let result = tokio::time::timeout(GRACE * 2, writer.write(b"c")).await.unwrap();
+  assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+  assert_eq!(start.elapsed(), GRACE);
+}
+
 #[tokio::test(start_paused = true)]
 async fn partial_http_writes_share_one_grace_until_flush() {
   let (mut client, inner) = tokio::io::duplex(1);
   let (mut writer, handover) = super::HttpWrites::new(inner);
-  handover.set_grace(GRACE);
+  handover.pending(GRACE);
   writer.write_all(b"a").await.unwrap();
   assert!(writer.timer.is_none());
   let start = tokio::time::Instant::now();
