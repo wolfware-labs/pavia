@@ -31,6 +31,8 @@ async fn serves_the_index_and_assets_after_the_build_directory_is_gone() {
 async fn matches_only_exact_page_paths() {
   let router = app(Router::new(), page(), &Origins::new(3210));
   for path in [
+    "/assets/main.js/",
+    "/index.html",
     "/missing?x=1",
     "/..",
     "/assets/../",

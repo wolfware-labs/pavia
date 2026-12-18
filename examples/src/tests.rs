@@ -114,3 +114,17 @@ fn updates_a_stale_manifest_when_requested() {
     pavia_server::manifest::render("sample", &methods).unwrap()
   );
 }
+
+#[test]
+fn refuses_a_stale_manifest_without_overwriting_it() {
+  let dir = tempfile::tempdir().unwrap();
+  let stale = dir.path().join("manifest.json");
+  fs::write(&stale, "stale").unwrap();
+  let panic = std::panic::catch_unwind(|| {
+    let methods = pavia_server::methods::MethodRegistry::new();
+    super::check_manifest("sample", &methods, &stale, false);
+  })
+  .unwrap_err();
+  assert!(panic.downcast_ref::<String>().unwrap().contains("is out of date"));
+  assert_eq!(fs::read_to_string(stale).unwrap(), "stale");
+}
