@@ -8,7 +8,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
 
-use super::{Page, bind, serve};
+use super::{Page, bind, loopback, serve};
 
 pub(super) fn page() -> Page {
   let dist = tempfile::tempdir().unwrap();
@@ -42,6 +42,18 @@ async fn listen(config: Config) -> SocketAddr {
 #[tokio::test]
 async fn binds_only_to_loopback() {
   assert!(bind().await.unwrap().local_addr().unwrap().ip().is_loopback());
+}
+
+#[test]
+fn accepts_only_loopback_addresses() {
+  for ip in ["127.0.0.1", "127.0.0.2", "::1"] {
+    let address = SocketAddr::new(ip.parse().unwrap(), 3210);
+    assert!(loopback(address).is_ok(), "{ip}");
+  }
+  for ip in ["0.0.0.0", "::", "192.0.2.1", "::ffff:127.0.0.1"] {
+    let address = SocketAddr::new(ip.parse().unwrap(), 3210);
+    assert!(loopback(address).is_err(), "{ip}");
+  }
 }
 
 #[tokio::test]

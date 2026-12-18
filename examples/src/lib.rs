@@ -3,6 +3,7 @@
 mod origin;
 mod page;
 
+use std::net::SocketAddr;
 use std::path::Path;
 use std::{env, fs};
 
@@ -41,6 +42,11 @@ async fn bind() -> std::io::Result<TcpListener> {
   TcpListener::bind("127.0.0.1:0").await
 }
 
+fn loopback(address: SocketAddr) -> anyhow::Result<()> {
+  anyhow::ensure!(address.ip().is_loopback(), "expected a loopback listener, got {address}");
+  Ok(())
+}
+
 /// Serves a page and its endpoint on a loopback listener supplied by the caller.
 /// The endpoint's request head timeout applies to every route.
 ///
@@ -54,7 +60,7 @@ where
   F: Future<Output = ()> + Send + 'static,
 {
   let address = listener.local_addr()?;
-  anyhow::ensure!(address.ip().is_loopback(), "expected a loopback listener, got {address}");
+  loopback(address)?;
   let head_timeout = endpoint.config().header_read_timeout;
   let router = app(pavia_axum::router(endpoint), page, &Origins::new(address.port()));
   println!("listening http://{address}/");
