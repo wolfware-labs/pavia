@@ -3,7 +3,7 @@ set -euo pipefail
 
 usage() {
   cat >&2 <<'USAGE'
-usage: bash examples/run.sh <upload|chat>
+usage: bash examples/run.sh <upload|chat|dashboard>
 
 Build the page and start the example on a free loopback port.
 Open the printed URL. Ctrl-C stops the server.
@@ -20,7 +20,7 @@ case "${1:-}" in
     usage
     exit 0
     ;;
-  upload | chat) ;;
+  upload | chat | dashboard) ;;
   *)
     usage
     exit 2

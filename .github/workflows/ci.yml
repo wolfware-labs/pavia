@@ -369,10 +369,10 @@ jobs:
       - name: Install the browsers
         working-directory: clients/typescript
         run: pnpm --filter @pavia/upload-app --fail-if-no-match exec playwright install --with-deps chromium firefox webkit
-      - name: Run the upload and chat specs in three engines
+      - name: Run the example specs in three engines
         working-directory: clients/typescript
         run: |
-          for entry in upload:12 chat:27; do
+          for entry in upload:12 chat:27 dashboard:3; do
             name=${entry%%:*}
             expected=${entry#*:}
             export PLAYWRIGHT_JSON_OUTPUT_FILE="$RUNNER_TEMP/$name.json"
