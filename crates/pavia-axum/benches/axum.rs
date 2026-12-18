@@ -74,7 +74,7 @@ fn axum_benches(c: &mut Criterion) {
   let body = contract.render().unwrap();
   let config = Config::new(PATH, &ValidConfig::default()).with_manifest(&contract).unwrap();
   let contract_path = config.contract_path();
-  let endpoint = serving(config, methods);
+  let endpoint = serving(config, methods.clone());
   c.bench_function("axum/router", |b| b.iter(|| router::<(), _, _>(black_box(endpoint.clone()))));
 
   let runtime = Builder::new_current_thread().enable_all().build().unwrap();
@@ -120,6 +120,21 @@ fn axum_benches(c: &mut Criterion) {
   let bounded = runtime.block_on(timed_listener(router(endpoint), Duration::from_secs(10)));
   c.bench_function("axum/tcp/connect", |b| b.iter(|| runtime.block_on(connect(address))));
   c.bench_function("axum/tcp/serve", |b| b.iter(|| runtime.block_on(connect(bounded))));
+
+  let large = contract.docs("x".repeat(1 << 20));
+  let body = large.render().unwrap();
+  assert!(body.len() > 1 << 20);
+  let config = Config::new(PATH, &ValidConfig::default()).with_manifest(&large).unwrap();
+  let address_large = runtime.block_on(timed_listener(router(serving(config, methods)), Duration::from_secs(10)));
+  http(
+    c,
+    &runtime,
+    address_large,
+    "axum/tcp/contract",
+    &contract_path,
+    "HTTP/1.1 200 OK\r\n",
+    body.as_bytes(),
+  );
 
   let mut socket = runtime.block_on(welcomed(address, PATH));
   socket.get_ref().set_nodelay(true).unwrap();

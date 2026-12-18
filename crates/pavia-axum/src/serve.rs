@@ -6,6 +6,8 @@ use axum::{Extension, Router};
 use hyper::server::conn::http1;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
+use pavia_server::websocket::HttpWrites;
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpListener;
 
 use crate::Peer;
@@ -31,17 +33,23 @@ pub async fn serve(listener: TcpListener, app: Router, head_timeout: Duration) -
   loop {
     let (stream, _) = accept(|| listener.accept()).await?;
     if let Ok(peer) = Peer::from_tcp(&stream) {
-      let service = TowerToHyperService::new(app.clone().layer(Extension(ConnectInfo(peer))));
-      tokio::spawn(async move {
-        let _ = http1::Builder::new()
-          .timer(TokioTimer::new())
-          .header_read_timeout(head_timeout)
-          .serve_connection(TokioIo::new(stream), service)
-          .with_upgrades()
-          .await;
-      });
+      tokio::spawn(connection(stream, peer, app.clone(), head_timeout));
     }
   }
+}
+
+async fn connection<I>(io: I, peer: Peer, app: Router, head_timeout: Duration)
+where
+  I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+  let (io, handover) = HttpWrites::new(io);
+  let service = TowerToHyperService::new(app.layer(Extension(ConnectInfo(peer))).layer(Extension(handover)));
+  let _ = http1::Builder::new()
+    .timer(TokioTimer::new())
+    .header_read_timeout(head_timeout)
+    .serve_connection(TokioIo::new(io), service)
+    .with_upgrades()
+    .await;
 }
 
 #[derive(Debug, PartialEq, Eq)]
