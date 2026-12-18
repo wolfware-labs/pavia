@@ -280,6 +280,12 @@ impl ValidConfig {
     self.0.slow_consumer_grace
   }
 
+  /// How long the handshake may take from transport accept (§7.1).
+  #[must_use]
+  pub const fn handshake_timeout(&self) -> Duration {
+    self.0.handshake_timeout
+  }
+
   /// The data-section codecs this server offers, in its order of preference.
   #[must_use]
   pub fn codecs(&self) -> &[Codec] {

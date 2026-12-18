@@ -2889,6 +2889,16 @@ fn bounds_client_calls_by_the_server_max_calls_apart_from_server_calls() {
 }
 
 #[test]
+fn reads_the_configured_handshake_timeout() {
+  assert_eq!(ValidConfig::default().handshake_timeout(), Duration::from_secs(10));
+  let config = Config {
+    handshake_timeout: Duration::from_secs(3),
+    ..Config::default()
+  };
+  assert_eq!(config.validate().unwrap().handshake_timeout(), Duration::from_secs(3));
+}
+
+#[test]
 fn reads_the_configured_contract() {
   assert_eq!(ValidConfig::default().contract(), None);
   let contract = Some(Fingerprint::new([42; 32]));
