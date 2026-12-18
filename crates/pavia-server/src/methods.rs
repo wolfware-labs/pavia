@@ -841,7 +841,8 @@ pub(crate) fn encode(value: &Value, codec: Codec, parent: usize) -> Result<Bytes
 pub enum HandlerError {
   /// A deliberate error, answered exactly as given.
   Status(StatusError),
-  /// An unexpected error, such as an I/O failure, that [`crate::session::run`] logs and answers with INTERNAL.
+  /// An unexpected error, such as an I/O failure, that [`crate::session::run`] logs.
+  /// A call gets an INTERNAL answer. A notification gets no answer.
   Unexpected(Box<dyn Error + Send + Sync>),
   /// The call takes no more items: it was cancelled or has ended, or its session has, which is
   /// what `?` makes of [`ItemError::Refused`] with

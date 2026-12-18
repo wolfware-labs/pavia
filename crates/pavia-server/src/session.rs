@@ -391,6 +391,7 @@ struct Calls<'a, Z> {
   principal: Arc<Principal>,
   /// The policy for disclosing unexpected handler errors.
   disclosure: Disclosure,
+  /// The failure log shared by calls and notifications.
   failures: FailureLog,
   /// The limits for decoding data sections.
   limits: DataLimits,
