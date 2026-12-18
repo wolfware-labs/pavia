@@ -342,7 +342,7 @@ where
   H: Fn(Transport) -> F + Clone + Send + Sync + 'static,
   F: Future<Output = ()> + Send + 'static,
 {
-  play(script, mode, granted, async move {
+  run_with_connector(script, mode, granted, async move {
     match mode {
       Mode::InMemory => Connector::InMemory(endpoint),
       Mode::Socket => {
@@ -363,10 +363,10 @@ pub fn run_at(script: &Script, address: SocketAddr, path: &str, granted: &[&str]
     address,
     path: path.to_owned(),
   };
-  play(script, Mode::Socket, granted, std::future::ready(connector))
+  run_with_connector(script, Mode::Socket, granted, std::future::ready(connector))
 }
 
-fn play<H, F>(
+fn run_with_connector<H, F>(
   script: &Script,
   mode: Mode,
   granted: &[&str],
