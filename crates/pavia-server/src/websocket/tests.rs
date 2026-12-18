@@ -92,7 +92,9 @@ where
       .headers_mut()
       .append(header::SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_str(offer).unwrap());
   }
-  client_async(request, io).await
+  tokio::time::timeout(EXPECT_WITHIN, client_async(request, io))
+    .await
+    .expect("the server never answered the upgrade")
 }
 
 async fn upgrade_tcp(offers: &[&str]) -> Result<(WebSocketStream<TcpStream>, Response), tungstenite::Error> {
@@ -128,10 +130,15 @@ async fn answer_to_upgrade(headers: &str) -> String {
 
 async fn head<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S, request: &str) -> String {
   stream.write_all(request.as_bytes()).await.unwrap();
-  let mut response = Vec::new();
-  while !response.ends_with(b"\r\n\r\n") {
-    response.push(stream.read_u8().await.unwrap());
-  }
+  let response = tokio::time::timeout(EXPECT_WITHIN, async {
+    let mut response = Vec::new();
+    while !response.ends_with(b"\r\n\r\n") {
+      response.push(stream.read_u8().await.unwrap());
+    }
+    response
+  })
+  .await
+  .expect("the server never finished the response headers");
   String::from_utf8(response).unwrap()
 }
 
@@ -228,7 +235,10 @@ async fn fetch(stream: &mut DuplexStream, path: &str, headers: &str) -> (String,
   let request = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n{headers}\r\n");
   let response = head(stream, &request).await;
   let mut body = String::new();
-  stream.read_to_string(&mut body).await.unwrap();
+  tokio::time::timeout(EXPECT_WITHIN, stream.read_to_string(&mut body))
+    .await
+    .expect("the server never finished the response body")
+    .unwrap();
   (response, body)
 }
 
@@ -263,7 +273,10 @@ async fn read_contract(client: &mut DuplexStream, request: &str, expected: &[u8]
   assert_eq!(length.parse::<usize>().unwrap(), expected.len());
   let mut body = vec![0; expected.len()];
   for chunk in body.chunks_mut(4096) {
-    client.read_exact(chunk).await.unwrap();
+    tokio::time::timeout(EXPECT_WITHIN, client.read_exact(chunk))
+      .await
+      .expect("the server never sent the next contract chunk")
+      .unwrap();
     if !pace.is_zero() {
       tokio::time::sleep(pace).await;
     }
@@ -342,7 +355,10 @@ async fn late_request(client: &mut DuplexStream, request: &str) -> usize {
   if let Err(error) = client.write_all(request.as_bytes()).await {
     assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
   }
-  client.read(&mut [0]).await.unwrap()
+  tokio::time::timeout(EXPECT_WITHIN, client.read(&mut [0]))
+    .await
+    .expect("the server never closed the connection after the deadline")
+    .unwrap()
 }
 
 #[tokio::test(start_paused = true)]
@@ -363,6 +379,7 @@ async fn ends_a_stalled_answer_one_grace_after_it_blocks() {
 #[tokio::test(start_paused = true)]
 async fn finishes_an_answer_in_progress_at_the_deadline_and_then_closes() {
   let (config, expected) = large_contract(http_limits(1, 5));
+  let grace = config.session().slow_consumer_grace();
   let endpoint = Endpoint::new(config, session);
   let (mut client, server) = tokio::io::duplex(4096);
   let get = format!("GET {CONTRACT} HTTP/1.1\r\nHost: localhost\r\n\r\n");
@@ -372,8 +389,9 @@ async fn finishes_an_answer_in_progress_at_the_deadline_and_then_closes() {
     assert!(start.elapsed() > Duration::from_secs(1));
     assert_eq!(late_request(&mut client, &get).await, 0);
   };
-  let (result, ()) = tokio::join!(endpoint.serve_connection(server, None), read);
-  result.unwrap();
+  let serve = tokio::time::timeout(grace + EXPECT_WITHIN, endpoint.serve_connection(server, None));
+  let (result, ()) = tokio::join!(serve, read);
+  result.expect("the server never closed after the answer").unwrap();
 }
 
 #[tokio::test(start_paused = true)]
@@ -381,13 +399,16 @@ async fn closes_the_http_phase_at_the_deadline() {
   let mut config = Config::new(PATH, &ValidConfig::default());
   config.header_read_timeout = Duration::from_secs(60);
   let (config, expected) = large_contract(config);
+  let handshake_timeout = config.session().handshake_timeout();
   let endpoint = Endpoint::new(config, session);
   let get = format!("GET {CONTRACT} HTTP/1.1\r\nHost: localhost\r\n\r\n");
   let probe = async |first: bool, after| {
     let (mut client, server) = tokio::io::duplex(65536);
     let start = tokio::time::Instant::now();
     let serve = async {
-      let result = endpoint.serve_connection(server, None).await;
+      let result = tokio::time::timeout(handshake_timeout + EXPECT_WITHIN, endpoint.serve_connection(server, None))
+        .await
+        .expect("the server never closed the HTTP connection");
       (result, start.elapsed())
     };
     let read = async {
@@ -464,11 +485,11 @@ async fn serves_a_contract_reader_that_keeps_up_within_the_grace() {
     .await;
   };
   let (result, read) = tokio::join!(
-    endpoint.serve_connection(server, None),
+    tokio::time::timeout(EXPECT_WITHIN * 2, endpoint.serve_connection(server, None)),
     tokio::time::timeout(EXPECT_WITHIN, read)
   );
   read.unwrap();
-  result.unwrap();
+  result.expect("the server never closed after the second answer").unwrap();
 }
 
 fn http_writer<I>(inner: I) -> super::HttpWrites<I> {
@@ -759,8 +780,9 @@ async fn writes_the_manifest_with_vectored_writes_on_any_stream() {
     inner,
     vectored: Arc::clone(&vectored),
   };
-  let (result, (_, body)) = tokio::join!(endpoint.serve_connection(server, None), fetch(&mut client, CONTRACT, ""));
-  result.unwrap();
+  let serve = tokio::time::timeout(EXPECT_WITHIN, endpoint.serve_connection(server, None));
+  let (result, (_, body)) = tokio::join!(serve, fetch(&mut client, CONTRACT, ""));
+  result.expect("the server never closed after the manifest").unwrap();
   assert_eq!(body, manifest.render().unwrap());
   assert!(vectored.load(Ordering::Relaxed) > 0);
 }
@@ -864,12 +886,20 @@ async fn refuses_a_malformed_key() {
   assert!(response.starts_with("HTTP/1.1 400 Bad Request\r\n"), "{response}");
 }
 
+async fn reply<S: AsyncRead + AsyncWrite + Unpin>(socket: &mut WebSocketStream<S>) -> Message {
+  tokio::time::timeout(EXPECT_WITHIN, socket.next())
+    .await
+    .expect("the server never sent a WebSocket reply")
+    .unwrap()
+    .unwrap()
+}
+
 #[tokio::test]
 async fn moves_binary_messages_both_ways() {
   let (mut socket, _) = upgrade_tcp(&[SUBPROTOCOL]).await.unwrap();
   send(&mut socket, &b"\x00\x04\x00\x00\x00"[..]).await;
   socket.send(Message::Ping(Bytes::new())).await.unwrap();
-  let mut received = vec![socket.next().await.unwrap().unwrap(), socket.next().await.unwrap().unwrap()];
+  let mut received = vec![reply(&mut socket).await, reply(&mut socket).await];
   received.sort_by_key(Message::is_pong);
   assert_eq!(
     received,
@@ -881,14 +911,14 @@ async fn moves_binary_messages_both_ways() {
 async fn reports_text_messages_to_the_session() {
   let (mut socket, _) = upgrade_tcp(&[SUBPROTOCOL]).await.unwrap();
   socket.send(Message::text("hello")).await.unwrap();
-  assert_eq!(socket.next().await.unwrap().unwrap(), Message::binary(&b"text"[..]));
+  assert_eq!(reply(&mut socket).await, Message::binary(&b"text"[..]));
 }
 
 #[tokio::test]
 async fn closes_with_the_given_code() {
   let (mut socket, _) = upgrade_tcp(&[SUBPROTOCOL]).await.unwrap();
   send(&mut socket, &b"close"[..]).await;
-  let Message::Close(Some(frame)) = socket.next().await.unwrap().unwrap() else {
+  let Message::Close(Some(frame)) = reply(&mut socket).await else {
     panic!("expected a close frame");
   };
   assert_eq!(frame.code, WsCloseCode::from(4001));
@@ -899,7 +929,7 @@ async fn closes_with_the_given_code() {
 async fn truncates_the_close_reason_on_a_character_boundary() {
   let (mut socket, _) = upgrade_tcp(&[SUBPROTOCOL]).await.unwrap();
   send(&mut socket, &b"long"[..]).await;
-  let Message::Close(Some(frame)) = socket.next().await.unwrap().unwrap() else {
+  let Message::Close(Some(frame)) = reply(&mut socket).await else {
     panic!("expected a close frame");
   };
   assert_eq!(frame.code, WsCloseCode::from(4008));
@@ -961,7 +991,11 @@ async fn transport_pair(
   });
   tokio::spawn(async move { endpoint.serve_connection(server, None).await });
   let (socket, _) = upgrade(client, PATH, &[SUBPROTOCOL]).await.unwrap();
-  (socket, transports.recv().await.unwrap())
+  let transport = tokio::time::timeout(EXPECT_WITHIN, transports.recv())
+    .await
+    .expect("the server never handed over the transport")
+    .unwrap();
+  (socket, transport)
 }
 
 #[tokio::test]
@@ -1028,7 +1062,7 @@ async fn keeps_the_owed_pong_across_a_dropped_recv() {
 async fn answers_a_ping_on_its_own() {
   let (mut socket, _) = upgrade_tcp(&[SUBPROTOCOL]).await.unwrap();
   socket.send(Message::Ping(Bytes::from_static(b"p"))).await.unwrap();
-  assert_eq!(socket.next().await.unwrap().unwrap(), Message::Pong(Bytes::from_static(b"p")));
+  assert_eq!(reply(&mut socket).await, Message::Pong(Bytes::from_static(b"p")));
 }
 
 #[tokio::test]
@@ -1042,7 +1076,9 @@ async fn reads_a_peer_close_while_the_reply_cannot_be_written() {
       while tokio::time::timeout(Duration::from_millis(20), transport.send(message.clone()))
         .await
         .is_ok()
-      {}
+      {
+        tokio::task::yield_now().await;
+      }
       full.send(()).await.unwrap();
       let received = tokio::time::timeout(Duration::from_secs(1), transport.recv()).await;
       result.send(received.ok().map(|received| received.is_none())).await.unwrap();
@@ -1051,9 +1087,18 @@ async fn reads_a_peer_close_while_the_reply_cannot_be_written() {
   let (client, server) = tokio::io::duplex(4096);
   tokio::spawn(async move { endpoint.serve_connection(server, None).await });
   let (mut socket, _) = upgrade(client, PATH, &[SUBPROTOCOL]).await.unwrap();
-  filled.recv().await.unwrap();
+  tokio::time::timeout(EXPECT_WITHIN, filled.recv())
+    .await
+    .expect("the server never filled the write buffer")
+    .unwrap();
   socket.close(None).await.unwrap();
-  assert_eq!(read.recv().await.unwrap(), Some(true));
+  assert_eq!(
+    tokio::time::timeout(EXPECT_WITHIN, read.recv())
+      .await
+      .expect("the server never reported the peer close")
+      .unwrap(),
+    Some(true)
+  );
 }
 
 struct StalledShutdown {
@@ -1119,10 +1164,7 @@ async fn serves_an_in_memory_connection() {
   let (mut socket, response) = upgrade(client, PATH, &[SUBPROTOCOL]).await.unwrap();
   assert_eq!(selected(&response), [SUBPROTOCOL]);
   send(&mut socket, &b"\x00\x04\x00\x00\x00"[..]).await;
-  assert_eq!(
-    socket.next().await.unwrap().unwrap(),
-    Message::binary(&b"\x00\x04\x00\x00\x00"[..])
-  );
+  assert_eq!(reply(&mut socket).await, Message::binary(&b"\x00\x04\x00\x00\x00"[..]));
 }
 
 #[test]
@@ -1298,7 +1340,10 @@ async fn first_recv(client: impl AsyncFnOnce(SocketAddr)) -> Option<bool> {
     }
   });
   client(serve_on_loopback(endpoint).await).await;
-  receiver.recv().await.unwrap()
+  tokio::time::timeout(EXPECT_WITHIN, receiver.recv())
+    .await
+    .expect("the server never reported its first read")
+    .unwrap()
 }
 
 #[tokio::test]
@@ -1307,7 +1352,7 @@ async fn ends_when_the_peer_closes() {
     let stream = TcpStream::connect(address).await.unwrap();
     let (mut socket, _) = upgrade(stream, PATH, &[SUBPROTOCOL]).await.unwrap();
     socket.close(None).await.unwrap();
-    assert!(matches!(socket.next().await, Some(Ok(Message::Close(_)))));
+    assert!(matches!(reply(&mut socket).await, Message::Close(_)));
   })
   .await;
   assert_eq!(received, None);
@@ -1433,10 +1478,10 @@ async fn reads_a_message_at_the_cap_and_refuses_one_byte_more() {
   for fragmented in [false, true] {
     let mut socket = capped().await;
     send_binary(&mut socket, CAP, fragmented).await;
-    let echo = socket.next().await.unwrap().unwrap();
+    let echo = reply(&mut socket).await;
     assert_eq!(echo, Message::binary(vec![1; CAP]), "fragmented: {fragmented}");
     send_binary(&mut socket, CAP + 1, fragmented).await;
-    let Some(Ok(Message::Close(Some(frame)))) = socket.next().await else {
+    let Message::Close(Some(frame)) = reply(&mut socket).await else {
       panic!("expected a close, fragmented: {fragmented}");
     };
     assert_eq!(frame.code, WsCloseCode::from(4001), "fragmented: {fragmented}");
