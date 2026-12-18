@@ -335,17 +335,19 @@ where
   }
 }
 
+/// Bounds each blocked HTTP response write by the slow-consumer grace period.
+/// Once hyper hands the connection to the WebSocket, the writer steps aside.
+/// The Release store to `upgraded` pairs with the writer's Acquire load.
 struct HttpWrites<I> {
   inner: I,
   grace: Duration,
   timer: Option<Pin<Box<Sleep>>>,
-  /// The service's Release store on a 101 pairs with the writer's Acquire load.
   upgraded: Arc<AtomicBool>,
 }
 
 impl<I> HttpWrites<I> {
-  fn bound<T>(&mut self, cx: &mut Context<'_>, result: Poll<io::Result<T>>, flush: bool) -> Poll<io::Result<T>> {
-    if self.upgraded.load(Ordering::Acquire) || (flush && matches!(result, Poll::Ready(Ok(_)))) {
+  fn bound_write<T>(&mut self, cx: &mut Context<'_>, result: Poll<io::Result<T>>) -> Poll<io::Result<T>> {
+    if self.upgraded.load(Ordering::Acquire) {
       self.timer = None;
     } else if result.is_pending() {
       let timer = self.timer.get_or_insert_with(|| Box::pin(tokio::time::sleep(self.grace)));
@@ -354,6 +356,13 @@ impl<I> HttpWrites<I> {
       }
     }
     result
+  }
+
+  fn bound_flush(&mut self, cx: &mut Context<'_>, result: Poll<io::Result<()>>) -> Poll<io::Result<()>> {
+    if matches!(result, Poll::Ready(Ok(()))) {
+      self.timer = None;
+    }
+    self.bound_write(cx, result)
   }
 }
 
@@ -370,22 +379,22 @@ impl<I: AsyncWrite + Unpin> AsyncWrite for HttpWrites<I> {
 
   fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
     let result = Pin::new(&mut self.inner).poll_write(cx, buf);
-    self.bound(cx, result, false)
+    self.bound_write(cx, result)
   }
 
   fn poll_write_vectored(mut self: Pin<&mut Self>, cx: &mut Context<'_>, bufs: &[io::IoSlice<'_>]) -> Poll<io::Result<usize>> {
     let result = Pin::new(&mut self.inner).poll_write_vectored(cx, bufs);
-    self.bound(cx, result, false)
+    self.bound_write(cx, result)
   }
 
   fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
     let result = Pin::new(&mut self.inner).poll_flush(cx);
-    self.bound(cx, result, true)
+    self.bound_flush(cx, result)
   }
 
   fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
     let result = Pin::new(&mut self.inner).poll_shutdown(cx);
-    self.bound(cx, result, true)
+    self.bound_flush(cx, result)
   }
 }
 
