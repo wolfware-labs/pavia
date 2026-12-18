@@ -492,16 +492,6 @@ async fn serves_a_contract_reader_that_keeps_up_within_the_grace() {
   result.expect("the server never closed after the second answer").unwrap();
 }
 
-fn http_writer<I>(inner: I) -> super::HttpWrites<I> {
-  super::HttpWrites {
-    inner,
-    grace: GRACE,
-    deadline: tokio::time::Instant::now() + GRACE * 10,
-    timer: None,
-    handover: Arc::default(),
-  }
-}
-
 #[test]
 fn forwards_the_inner_vectored_write_answer() {
   let (inner, plain) = tokio::io::duplex(1);
@@ -509,14 +499,46 @@ fn forwards_the_inner_vectored_write_answer() {
     inner,
     vectored: Arc::default(),
   };
-  assert!(!http_writer(probe).is_write_vectored());
-  assert!(http_writer(plain).is_write_vectored());
+  let (probe, _) = super::HttpWrites::new(probe);
+  let (plain, _) = super::HttpWrites::new(plain);
+  assert!(!probe.is_write_vectored());
+  assert!(plain.is_write_vectored());
+}
+
+#[tokio::test(start_paused = true)]
+async fn respond_bounds_a_custom_host_with_http_writes() {
+  let (config, _) = large_contract(short_grace());
+  let endpoint = Endpoint::new(config, session);
+  let request = format!("GET {CONTRACT} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+  for bounded in [true, false] {
+    let (mut client, server) = tokio::io::duplex(4096);
+    let (io, handover) = super::HttpWrites::new(server);
+    let accepted = tokio::time::Instant::now();
+    let service = hyper::service::service_fn(|mut request: Request<_>| {
+      if bounded {
+        request.extensions_mut().insert(handover.clone());
+      }
+      std::future::ready(Ok::<_, std::convert::Infallible>(endpoint.respond(request, accepted, None)))
+    });
+    let connection = hyper::server::conn::http1::Builder::new()
+      .timer(hyper_util::rt::TokioTimer::new())
+      .serve_connection(hyper_util::rt::TokioIo::new(io), service);
+    client.write_all(request.as_bytes()).await.unwrap();
+    let result = tokio::time::timeout(GRACE * 3, connection).await;
+    if bounded {
+      assert!(result.unwrap().is_err());
+      assert_eq!(accepted.elapsed(), GRACE);
+    } else {
+      assert!(result.is_err());
+    }
+  }
 }
 
 #[tokio::test(start_paused = true)]
 async fn partial_http_writes_share_one_grace_until_flush() {
   let (mut client, inner) = tokio::io::duplex(1);
-  let mut writer = http_writer(inner);
+  let (mut writer, handover) = super::HttpWrites::new(inner);
+  handover.set_grace(GRACE);
   writer.write_all(b"a").await.unwrap();
   assert!(writer.timer.is_none());
   let start = tokio::time::Instant::now();

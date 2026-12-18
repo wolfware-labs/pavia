@@ -24,8 +24,8 @@ use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
 use std::pin::{Pin, pin};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -300,17 +300,12 @@ where
   {
     let accepted = Instant::now();
     let deadline = accepted + self.config.session().handshake_timeout();
-    let handover = Arc::new(Handover::default());
-    let io = HttpWrites {
-      inner: io,
-      grace: self.config.session().slow_consumer_grace(),
-      deadline,
-      timer: None,
-      handover: Arc::clone(&handover),
-    };
+    let (io, handover) = HttpWrites::new(io);
+    handover.set_grace(self.config.session().slow_consumer_grace());
     let endpoint = self.clone();
-    let service = service_fn(move |request| {
-      let response = endpoint.respond_with_upgrade_flag(request, accepted, peer, Some(&handover));
+    let service = service_fn(move |mut request: Request<_>| {
+      request.extensions_mut().insert(handover.clone());
+      let response = endpoint.respond(request, accepted, peer);
       std::future::ready(Ok::<_, Infallible>(response))
     });
     let mut connection = pin!(
@@ -334,8 +329,13 @@ where
   /// Answers a request from an HTTP server without reading its body.
   ///
   /// Pass the instant the server accepted the connection and its remote address, if available.
-  /// The handshake deadline counts from `accepted`. The server must support upgrades and enforce
-  /// its own request head timeout. The TLS and early data rules of [`Self::serve_connection`] apply.
+  /// The handshake deadline counts from `accepted`. The host must support upgrades, enforce a
+  /// request head timeout and follow the TLS and early data rules of [`Self::serve_connection`].
+  ///
+  /// Wrap the connection with [`HttpWrites::new`] and insert its [`Handover`] into each request's
+  /// extensions, or bound response writes in the host. The first endpoint to receive the token
+  /// sets the connection's slow-consumer grace. The endpoint that returns a 101 also caps that
+  /// write at its handshake deadline.
   ///
   /// The response table in [`crate::websocket`] covers the endpoint, the contract
   /// and other paths. An otherwise valid upgrade without an [`OnUpgrade`] extension gets 500.
@@ -346,20 +346,14 @@ where
   /// Panics if called outside a Tokio runtime for a successful upgrade.
   pub fn respond<B>(
     &self,
-    request: Request<B>,
-    accepted: Instant,
-    peer: Option<SocketAddr>,
-  ) -> Response<impl Body<Data = Bytes, Error = Infallible> + Send + 'static + use<B, H, F>> {
-    self.respond_with_upgrade_flag(request, accepted, peer, None)
-  }
-
-  fn respond_with_upgrade_flag<B>(
-    &self,
     mut request: Request<B>,
     accepted: Instant,
     peer: Option<SocketAddr>,
-    handover: Option<&Arc<Handover>>,
-  ) -> Response<Full<Bytes>> {
+  ) -> Response<impl Body<Data = Bytes, Error = Infallible> + Send + 'static + use<B, H, F>> {
+    let handover = request.extensions().get::<Handover>();
+    if let Some(handover) = handover {
+      handover.set_grace(self.config.session().slow_consumer_grace());
+    }
     match route(&self.config, request.uri().path()) {
       Some(Route::Endpoint) => {}
       Some(Route::Contract) => return contract_response(self.config.published.as_ref(), &request),
@@ -369,10 +363,13 @@ where
       Ok(accept) => accept,
       Err(refusal) => return refusal.map(|()| Full::default()),
     };
+    let task_handover = handover.cloned();
     let Some(upgrade) = request.extensions_mut().remove::<OnUpgrade>() else {
       return status(StatusCode::INTERNAL_SERVER_ERROR);
     };
-    let task_handover = handover.cloned();
+    if let Some(handover) = &task_handover {
+      let _ = handover.0.cap.set(accepted + self.config.session().handshake_timeout());
+    }
     let context = RequestContext::new(request.headers().clone(), peer);
     let handler = self.handler.clone();
     let config = Arc::clone(&self.config);
@@ -382,7 +379,7 @@ where
     tokio::spawn(async move {
       if let Ok(io) = upgrade.await {
         if let Some(handover) = task_handover {
-          handover.upgraded.store(true, Ordering::Release);
+          handover.0.upgraded.store(true, Ordering::Release);
         }
         let socket = WebSocketStream::from_raw_socket(TokioIo::new(io), Role::Server, Some(limits)).await;
         handler(Transport {
@@ -395,44 +392,62 @@ where
         .await;
       }
     });
-    if let Some(handover) = handover {
-      handover.switching.store(true, Ordering::Release);
-    }
     switching_protocols(&accept)
   }
 }
 
-/// Tracks the transition from HTTP to WebSocket. The service sets `switching` before
-/// returning the 101. The upgrade task sets `upgraded` once hyper hands it the socket.
-/// Each Release store pairs with the writer's Acquire load.
+/// Links one connection's [`HttpWrites`] to the endpoints that answer on it.
+/// Insert a clone into each request's extensions.
+#[derive(Clone)]
+pub struct Handover(Arc<HandoverState>);
+
 #[derive(Default)]
-struct Handover {
-  switching: AtomicBool,
+struct HandoverState {
+  grace: OnceLock<Duration>,
+  cap: OnceLock<Instant>,
   upgraded: AtomicBool,
 }
 
-/// Gives each HTTP response one grace period from its first blocked write through flush.
-/// The handshake deadline also caps the 101. After the upgrade the session owns write timing.
-struct HttpWrites<I> {
+impl Handover {
+  fn set_grace(&self, grace: Duration) {
+    let _ = self.0.grace.set(grace);
+  }
+}
+
+/// Bounds HTTP/1.1 response writes from the first blocked write through flush.
+/// After a WebSocket upgrade the session owns write timing.
+pub struct HttpWrites<I> {
   inner: I,
-  grace: Duration,
-  deadline: Instant,
   timer: Option<Pin<Box<Sleep>>>,
-  handover: Arc<Handover>,
+  handover: Handover,
 }
 
 impl<I> HttpWrites<I> {
+  /// Wraps one HTTP/1.1 connection so [`Endpoint::respond`] can bound response writes.
+  ///
+  /// Insert the returned [`Handover`] into every request's extensions on this connection.
+  /// Writes are unbounded until an endpoint receives it. Later responses on the same
+  /// connection share that endpoint's grace, including responses from other routes.
+  pub fn new(io: I) -> (Self, Handover) {
+    let handover = Handover(Arc::default());
+    let writer = Self {
+      inner: io,
+      timer: None,
+      handover: handover.clone(),
+    };
+    (writer, handover)
+  }
+
   fn bound_write<T>(&mut self, cx: &mut Context<'_>, result: Poll<io::Result<T>>) -> Poll<io::Result<T>> {
-    if self.handover.upgraded.load(Ordering::Acquire) {
+    let state = &self.handover.0;
+    if state.upgraded.load(Ordering::Acquire) {
       self.timer = None;
-    } else if result.is_pending() {
+    } else if result.is_pending()
+      && let Some(&grace) = state.grace.get()
+    {
       let timer = self.timer.get_or_insert_with(|| {
-        let end = Instant::now() + self.grace;
-        let until = if self.handover.switching.load(Ordering::Acquire) {
-          end.min(self.deadline)
-        } else {
-          end
-        };
+        let end = Instant::now() + grace;
+        let until = state.cap.get().map_or(end, |&cap| end.min(cap));
         Box::pin(sleep_until(until))
       });
       if timer.as_mut().poll(cx).is_ready() {
