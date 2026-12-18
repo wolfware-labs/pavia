@@ -32,9 +32,8 @@ use tokio_tungstenite::tungstenite;
 
 use runner::EXPECT_WITHIN;
 use runner::wire::Frame;
-use support::{
-  call, capture_log, get, listen, receive, serving, serving_with_auth, timed_listener, upgrade, upgrade_request, welcomed,
-};
+use support::log::capture_log;
+use support::{call, get, listen, receive, serving, serving_with_auth, timed_listener, upgrade, upgrade_request, welcomed};
 
 const CHAT: &str = "/rt";
 const ADMIN: &str = "/admin/rt";

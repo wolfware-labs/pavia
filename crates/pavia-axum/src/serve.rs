@@ -1,4 +1,4 @@
-use std::io;
+use std::io::{self, ErrorKind};
 use std::time::Duration;
 
 use axum::extract::ConnectInfo;
@@ -19,12 +19,17 @@ use crate::Peer;
 /// This serves plain TCP. Outside loopback development, terminate TLS in front of the
 /// listener and follow the early data rules of [`pavia_server::websocket::Endpoint::serve_connection`].
 ///
+/// The server skips aborted, reset or refused connections and immediately accepts again.
+/// On Unix, if the system runs out of file descriptors, buffers or memory, the server
+/// waits one second before each retry. It logs the first such error until the next
+/// successful accept.
+///
 /// # Errors
 ///
-/// Returns the error from [`TcpListener::accept`] if accepting a connection fails.
+/// Returns any other [`TcpListener::accept`] error, including a listener shutdown.
 pub async fn serve(listener: TcpListener, app: Router, head_timeout: Duration) -> io::Result<()> {
   loop {
-    let (stream, _) = listener.accept().await?;
+    let (stream, _) = accept(|| listener.accept()).await?;
     if let Ok(peer) = Peer::from_tcp(&stream) {
       let service = TowerToHyperService::new(app.clone().layer(Extension(ConnectInfo(peer))));
       tokio::spawn(async move {
@@ -38,3 +43,51 @@ pub async fn serve(listener: TcpListener, app: Router, head_timeout: Duration) -
     }
   }
 }
+
+#[derive(Debug, PartialEq, Eq)]
+enum AcceptAction {
+  Skip,
+  #[cfg(unix)]
+  Wait,
+  Return,
+}
+
+fn accept_action(error: &io::Error) -> AcceptAction {
+  #[cfg(unix)]
+  if matches!(
+    error.raw_os_error(),
+    Some(libc::EMFILE | libc::ENFILE | libc::ENOBUFS | libc::ENOMEM)
+  ) {
+    return AcceptAction::Wait;
+  }
+  match error.kind() {
+    ErrorKind::ConnectionAborted | ErrorKind::ConnectionReset | ErrorKind::ConnectionRefused => AcceptAction::Skip,
+    _ => AcceptAction::Return,
+  }
+}
+
+async fn accept<T, F: Future<Output = io::Result<T>>>(mut next: impl FnMut() -> F) -> io::Result<T> {
+  #[cfg(unix)]
+  let mut logged = false;
+  loop {
+    let error = match next().await {
+      Ok(connection) => return Ok(connection),
+      Err(error) => error,
+    };
+    match accept_action(&error) {
+      AcceptAction::Skip => continue,
+      #[cfg(unix)]
+      AcceptAction::Wait => {
+        if !logged {
+          tracing::error!(%error, "accept failed, retrying");
+          logged = true;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+      }
+      AcceptAction::Return => return Err(error),
+    }
+  }
+}
+
+#[cfg(test)]
+mod tests;

@@ -798,6 +798,7 @@ dependencies = [
  "futures-util",
  "hyper",
  "hyper-util",
+ "libc",
  "pavia-contract",
  "pavia-proto",
  "pavia-server",

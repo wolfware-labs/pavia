@@ -17,6 +17,9 @@ pavia-server.workspace = true
 tokio = { workspace = true, features = ["net", "rt", "time"] }
 tracing.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 ciborium = "0.2.2"
 criterion.workspace = true
