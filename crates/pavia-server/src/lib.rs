@@ -6,9 +6,19 @@
 //! panic in full to stderr before the runtime catches it. The session's log limits do not apply
 //! to that output. Only the application should install a process-wide hook with [`std::panic::set_hook`].
 //!
+//! A typed stream error identifies where the value differs from its declared type.
+//!
+//! ```
+//! fn location(error: &pavia_server::codec::TypedError) -> &str {
+//!   error.at()
+//! }
+//! ```
+//!
 //! See the crate README for its place in the workspace.
 #![forbid(unsafe_code)]
 
+/// The typed codec, re-exported so a server can name [`codec::TypedError`] in stream handlers.
+pub use pavia_codec as codec;
 /// The contract crate, re-exported so that a server depends on `pavia-server` alone: `#[derive(Contract)]`, the type
 /// system and the manifest.
 pub use pavia_contract as contract;
