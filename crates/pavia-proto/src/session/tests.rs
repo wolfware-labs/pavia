@@ -1348,7 +1348,7 @@ type Change = fn(&mut Config);
 
 #[test]
 fn validates_the_config() {
-  let cases: [(Change, Option<ConfigError>); 18] = [
+  let cases: [(Change, Option<ConfigError>); 19] = [
     (|_| {}, None),
     (
       |config| {
@@ -1400,6 +1400,10 @@ fn validates_the_config() {
       Some(ConfigError::TooShort("handshake_timeout")),
     ),
     (|config| config.max_calls = 0, Some(ConfigError::Zero("max_calls"))),
+    (
+      |config| config.max_server_calls = 0,
+      Some(ConfigError::Zero("max_server_calls")),
+    ),
     (|config| config.versions.clear(), Some(ConfigError::Empty("versions"))),
     (|config| config.codecs.clear(), Some(ConfigError::Empty("codecs"))),
   ];
@@ -2789,7 +2793,7 @@ fn refuses_a_server_call_outside_an_established_session_or_without_server_calls(
       (StatusCode::FailedPrecondition, "the client was not granted server-calls"),
       (
         StatusCode::ResourceExhausted,
-        "as many server calls are open as the client's max_calls"
+        "the session has reached its limit on open server calls"
       ),
       (
         StatusCode::ResourceExhausted,
@@ -2814,11 +2818,43 @@ fn bounds_server_calls_by_the_client_max_calls_apart_from_client_calls() {
 
 #[test]
 fn bounds_server_calls_by_one_hundred_when_the_client_sets_no_max_calls() {
-  let mut session = welcomed_for_server_calls(None, None);
+  let config = Config {
+    max_server_calls: 101,
+    ..Config::default()
+  };
+  let hello = Hello {
+    caps: Some(vec!["server-calls".into()]),
+    ..hello()
+  };
+  let (mut session, _) = welcomed_under(config, hello, None);
   for _ in 0..100 {
     confirm(&mut session).unwrap();
   }
   assert_eq!(confirm(&mut session), Err(CallRefused::TooManyCalls));
+}
+
+#[test]
+fn bounds_open_server_calls_by_default_after_cancellation() {
+  let mut session = welcomed_for_server_calls(Some(u64::MAX), None);
+  for count in 1..=100 {
+    let stream = session
+      .call(
+        "ui/confirm".to_owned(),
+        Bytes::from_static(&[0x80]),
+        Some(Duration::from_millis(1)),
+      )
+      .unwrap();
+    session.feed(Input::Command(Command::Cancel { stream }));
+    drain(&mut session);
+    assert_eq!(session.open_calls(), count);
+  }
+  assert_eq!(confirm(&mut session), Err(CallRefused::TooManyCalls));
+  assert_eq!(session.open_calls(), 100);
+  assert_eq!(drain(&mut session), []);
+  session.feed(client_result(1));
+  drain(&mut session);
+  assert_eq!(session.open_calls(), 99);
+  assert_eq!(confirm(&mut session), Ok(201));
 }
 
 #[test]

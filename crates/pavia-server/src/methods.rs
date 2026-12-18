@@ -11,6 +11,7 @@
 //! can read the calling session's principal and check whether that session is in a group.
 //! It can also notify the session's client (§9.1), call one of its methods (§8.8), or notify
 //! a target of sessions through [`HandlerContext::notify_target`] (§13.1).
+//! Any task can use an [`EndpointContext`] to notify targets, manage groups and call a client.
 //! A handler made with [`Handler::server_stream`] serves a server-stream method: it sends each item
 //! through its [`Yields`], and its return ends the call with END or ERROR (§8.3). A handler made
 //! with [`Handler::client_stream`] serves a client-stream method: it takes each item the caller sent
@@ -46,7 +47,7 @@ use pavia_proto::stream::Shape;
 use thiserror::Error;
 
 use crate::auth::Principal;
-use crate::delivery::Delivery;
+pub use crate::delivery::EndpointContext;
 use crate::encoded::admit;
 use crate::manifest::manifest_shape;
 use crate::sessions::{CallError, CallOptions, GroupName, Handle, Target, TooManyGroups};
@@ -599,8 +600,8 @@ pub struct HandlerContext {
   session: Handle,
   /// The codec negotiated for this session.
   codec: Codec,
-  /// The endpoint's notification delivery state.
-  delivery: Arc<Delivery>,
+  /// The endpoint shared by the calling session and background tasks.
+  endpoint: EndpointContext,
   /// The established session that invoked the handler.
   id: Option<Arc<SessionId>>,
   /// The principal the authenticator returned for the calling session.
@@ -611,14 +612,14 @@ impl HandlerContext {
   pub(crate) const fn new(
     session: Handle,
     codec: Codec,
-    delivery: Arc<Delivery>,
+    endpoint: EndpointContext,
     id: Option<Arc<SessionId>>,
     principal: Arc<Principal>,
   ) -> Self {
     Self {
       session,
       codec,
-      delivery,
+      endpoint,
       id,
       principal,
     }
@@ -626,6 +627,12 @@ impl HandlerContext {
 
   pub(crate) const fn codec(&self) -> Codec {
     self.codec
+  }
+
+  /// The endpoint handle. Clone it to send from a background task.
+  #[must_use]
+  pub fn endpoint(&self) -> &EndpointContext {
+    &self.endpoint
   }
 
   /// The public session ID from WELCOME, when established. The ID grants no authority.
@@ -652,14 +659,12 @@ impl HandlerContext {
     let Some(id) = self.session_id() else {
       return Ok(false);
     };
-    self.delivery.registry.add_to_group(id, group)
+    self.endpoint.add_to_group(id, group)
   }
 
   /// Removes the calling session from `group`. Returns true if it was a member.
   pub fn leave_group(&self, group: &str) -> bool {
-    self
-      .session_id()
-      .is_some_and(|id| self.delivery.registry.remove_from_group(id, group))
+    self.session_id().is_some_and(|id| self.endpoint.remove_from_group(id, group))
   }
 
   /// Returns true while the calling session belongs to `group`. Returns false after the
@@ -670,7 +675,7 @@ impl HandlerContext {
   pub fn is_in_group(&self, group: &GroupName) -> bool {
     self
       .session_id()
-      .is_some_and(|id| self.delivery.registry.is_in_group(id, group))
+      .is_some_and(|id| self.endpoint.delivery().registry.is_in_group(id, group))
   }
 
   /// Sends NOTIFY to the session's client, calling its client method `method` with `arguments`
@@ -699,7 +704,7 @@ impl HandlerContext {
   /// not the session has ended: the arguments are the handler's mistake, so they are checked
   /// before the notification is queued. Nothing is sent.
   pub async fn notify(&self, method: &MethodName, arguments: Vec<Value>) -> Result<bool, EncodeError> {
-    if !notify_declared(&self.delivery.client, method, arguments.len(), self.session_id()) {
+    if !notify_declared(&self.endpoint.delivery().client, method, arguments.len(), self.session_id()) {
       return Ok(false);
     }
     let encoded = admit(&Value::Array(arguments), &[self.codec], 0)?;
@@ -707,36 +712,21 @@ impl HandlerContext {
     Ok(self.session.send_checked(method.as_str().to_owned(), data).await.is_ok())
   }
 
-  /// Sends a NOTIFY to the live sessions selected by `target` (§13.1). Each receives it once.
-  /// A missing or ended session receives nothing. Undeclared methods and wrong argument counts
-  /// log a warning and return success without sending.
-  ///
-  /// All recipient queues are polled together. Each send waits at most one slow-consumer grace
-  /// period for room. On expiry the recipient misses the notification and the sender requests
-  /// a SLOW_CONSUMER close. The driver handles the request when it next polls the inbox. A write
-  /// already in progress can delay that poll by up to one more grace period.
-  ///
-  /// The wait holds the handler and its caller's `max_calls` slot. Limit how often a client can start
-  /// a fan-out since each recipient adds queue work. A client NOTIFY handler occupies
-  /// the session's notification lane while its send waits, delaying every later notification from that client.
-  /// Bound [`Target::sessions`] and [`Target::except`] lists built from client arguments. The target builds
-  /// its exclusion set before locking. Resolution checks each candidate against that set under the registry lock.
-  ///
-  /// # Cancel safety
-  ///
-  /// Dropping this future leaves the notification queued for recipients already reached.
+  /// Sends as [`EndpointContext::notify`] does and names the calling session in warnings.
   ///
   /// # Errors
   ///
-  /// [`EncodeError`] if any offered codec cannot represent the arguments within the peer depth
-  /// limit (§12.3). A [single session](Target::session) uses its own codec. A refusal queues nothing.
+  /// The errors of [`EndpointContext::notify`].
   pub async fn notify_target(&self, target: &Target, method: &MethodName, arguments: Vec<Value>) -> Result<(), EncodeError> {
-    self.delivery.notify(target, method, arguments, self.session_id()).await
+    self.endpoint.notify_from(self.session_id(), target, method, arguments).await
   }
 
   /// Calls the client method `method` of the session that called this handler and returns its
-  /// answer, as [`Handle::call`] does (§8.8). Only the caller's deadline limits the wait for
-  /// the answer, so without one the wait lasts as long as the client takes to answer.
+  /// answer, as [`Handle::call`] does (§8.8).
+  /// With default options, the call fails with DEADLINE_EXCEEDED if it has no answer
+  /// by [`DEFAULT_CALL_DEADLINE`](crate::sessions::DEFAULT_CALL_DEADLINE).
+  /// Use [`CallOptions::without_deadline`] to wait for the answer without a deadline.
+  /// A full call queue still holds the caller for at most one slow-consumer grace period.
   ///
   /// # Errors
   ///

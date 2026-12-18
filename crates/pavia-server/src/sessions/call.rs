@@ -7,12 +7,29 @@ use pavia_proto::data::Value;
 use pavia_proto::registry::StatusCode;
 use pavia_proto::session::CallRefused;
 
-/// How a server call is made. The default has no deadline.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// The default deadline covers both the wait for queue space and the wait for the answer.
+/// A full call queue can end the wait sooner, after one slow-consumer grace period.
+pub const DEFAULT_CALL_DEADLINE: Duration = Duration::from_secs(30);
+
+/// How a server call is made. The default deadline is [`DEFAULT_CALL_DEADLINE`] (30 seconds).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct CallOptions {
-  /// How long the call may take, from when it is made; the CALL carries the time left (§8.6).
+  /// How long the call may take, including time in the queue. The CALL carries the time left (§8.6).
+  /// Defaults to [`DEFAULT_CALL_DEADLINE`]. Use [`Self::without_deadline`] to set this to `None`.
+  /// With `None`, the caller waits for the answer without a deadline, but still waits at most
+  /// one slow-consumer grace period for room in the call queue.
+  /// Even after cancellation, an open call counts toward `max_server_calls` and the client's
+  /// `max_calls` until the client sends RESULT or ERROR or the session ends.
   pub deadline: Option<Duration>,
+}
+
+impl Default for CallOptions {
+  fn default() -> Self {
+    Self {
+      deadline: Some(DEFAULT_CALL_DEADLINE),
+    }
+  }
 }
 
 impl CallOptions {
@@ -20,6 +37,14 @@ impl CallOptions {
   #[must_use]
   pub const fn with_deadline(mut self, deadline: Duration) -> Self {
     self.deadline = Some(deadline);
+    self
+  }
+
+  /// Clears the [`deadline`](Self::deadline) for the answer. The wait for room in a full
+  /// call queue still ends after one slow-consumer grace period.
+  #[must_use]
+  pub const fn without_deadline(mut self) -> Self {
+    self.deadline = None;
     self
   }
 }

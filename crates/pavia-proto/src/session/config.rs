@@ -12,7 +12,8 @@ use crate::frame::{Limits, ServerLimits};
 use crate::wire::envelope::{self, DEFAULT_MAX_FRAME};
 use crate::wire::header::HeaderLimits;
 
-/// The `max_calls` a peer that advertises none accepts, and this server's default (§16).
+/// The `max_calls` a peer accepts when it advertises no limit, and the server's default
+/// for both `max_calls` and `max_server_calls` (§16).
 pub(super) const DEFAULT_MAX_CALLS: u64 = 100;
 /// The `window` a peer that advertises none grants, and this server's default (§16).
 pub(super) const DEFAULT_WINDOW: u64 = 256 << 10;
@@ -52,6 +53,10 @@ pub struct Config {
   pub max_deadline: Option<Duration>,
   /// WELCOME `max_calls`: concurrent calls the client may open. Default 100.
   pub max_calls: u64,
+  /// Maximum concurrent server calls per session. The lower of this limit and the client's
+  /// HELLO `max_calls` applies (§6.5). Default 100.
+  /// This limit is local to the server and never sent to the client.
+  pub max_server_calls: u64,
   /// WELCOME `max_frame`: the largest frame payload this server accepts, in bytes, at least
   /// 64 KiB (§4.1). Default 1 MiB.
   pub max_frame: u64,
@@ -113,6 +118,7 @@ impl Default for Config {
       default_deadline: None,
       max_deadline: Some(Duration::from_secs(60)),
       max_calls: DEFAULT_MAX_CALLS,
+      max_server_calls: DEFAULT_MAX_CALLS,
       max_frame: DEFAULT_MAX_FRAME,
       max_subs: 256,
       max_dgram: 1_100,
@@ -188,6 +194,7 @@ impl Config {
     }
     let counts = [
       ("max_calls", self.max_calls),
+      ("max_server_calls", self.max_server_calls),
       ("max_subs", self.max_subs),
       ("max_dgram", self.max_dgram),
     ];

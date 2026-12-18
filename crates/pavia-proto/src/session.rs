@@ -75,9 +75,10 @@
 //! control stream becomes [`Output::Notify`], in arrival order, and is never answered (§9.1); the
 //! driver's [`Command::Notify`] sends one to the client the same way. With `server-calls` granted,
 //! [`Session::call`] opens a unary call to a client method on the next odd stream, bounded by the
-//! client's HELLO `max_calls` and counted apart from the client's calls; the client's RESULT or
-//! ERROR comes back as [`Output::Answered`], and [`Command::Cancel`] cancels it (§8.8). Frames on
-//! the control stream other than these are otherwise ignored until their feature lands.
+//! client's HELLO `max_calls` and [`Config::max_server_calls`]. Server calls count separately from
+//! client calls. The client's RESULT or ERROR comes back as [`Output::Answered`], and
+//! [`Command::Cancel`] requests cancellation (§8.8). Other frames on the control stream are
+//! ignored until their feature lands.
 //! PING, PONG and CLOSE skip ahead of other queued outputs, in the order they were made (§6.6,
 //! §13.5), but never ahead of WELCOME, the server's first frame (§6.2). Sending CLOSE drops what is
 //! still queued behind it, since nothing follows CLOSE on the transport (§7.7). Receiving CLOSE
@@ -525,8 +526,8 @@ pub enum CallRefused {
   /// The client was not granted `server-calls`; a CALL from the server would be a protocol
   /// error (§7.10).
   NotGranted,
-  /// As many server calls are open as the client's `max_calls`, 100 when its HELLO sets none,
-  /// or the server stream IDs are used up (§6.5).
+  /// The session reached the client's `max_calls` (100 if omitted) or [`Config::max_server_calls`],
+  /// or used up the server stream IDs (§6.5).
   TooManyCalls,
   /// The CALL is above the client's `max_frame` or the default header limit (§5.2, §5.4.1).
   TooLarge,
@@ -549,7 +550,7 @@ impl CallRefused {
     match self {
       Self::NotEstablished => "the session has ended",
       Self::NotGranted => "the client was not granted server-calls",
-      Self::TooManyCalls => "as many server calls are open as the client's max_calls",
+      Self::TooManyCalls => "the session has reached its limit on open server calls",
       Self::TooLarge => "the CALL is above the client's max_frame or header limit",
     }
   }
@@ -658,7 +659,8 @@ impl Session {
     if !negotiated.caps.contains(Capability::ServerCalls) {
       return Err(CallRefused::NotGranted);
     }
-    if self.calls.opened_by(self.local) >= self.peer_max_calls() {
+    let limit = self.peer_max_calls().min(self.config.0.max_server_calls);
+    if self.calls.opened_by(self.local) >= limit {
       return Err(CallRefused::TooManyCalls);
     }
     let call = Frame::Call(Call {

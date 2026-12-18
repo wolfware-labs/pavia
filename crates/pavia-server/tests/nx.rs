@@ -2,8 +2,6 @@
 
 mod runner;
 mod support;
-#[path = "support/test_user.rs"]
-mod test_user;
 
 use std::sync::Arc;
 
@@ -16,7 +14,7 @@ use pavia_server::methods::{Handler, MethodEntry, MethodName, MethodRegistry, St
 use runner::steps::{MAX_CALLS_ONE, expect_error, script, send_call, send_call_within, send_cancel};
 use runner::{Script, Verdict, served};
 use serde_json::{Value as Json, json};
-use test_user::TestUser;
+use support::TestUser;
 
 #[test]
 fn answers_a_handler_resource_exhausted_without_nx() {

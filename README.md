@@ -45,10 +45,10 @@ Protocol
   - [ ] Inbound backpressure and pipelining before WELCOME
 - [ ] Unary calls and notifications in both directions, deadlines, cancellation, structured errors ([M3](https://github.com/wolfware-labs/pavia/milestone/4))
   - [x] Unary calls and notifications in both directions
-  - [x] CANCEL and `max_calls`
+  - [x] CANCEL and `max_calls`, with a separate `max_server_calls` limit in the Rust server (100 by default)
   - [x] Structured errors with typed detail
   - [x] The Rust server sets `nx` only on calls refused before their handler runs
-  - [x] Deadlines on every call the TypeScript client makes or answers, and on the calls the Rust server makes
+  - [x] Deadlines on every call the TypeScript client makes or answers, and a 30-second default deadline on calls the Rust server makes. Even with `CallOptions::without_deadline`, the server waits at most one slow-consumer grace period for room in the call queue
   - [x] A panicking call or notification handler in the Rust server leaves its session serving: the call is answered INTERNAL, the notification logged
   - [x] The Rust server stops unary handlers at their deadline, with a 60-second maximum by default even when the client omits the deadline
   - [x] Panic isolation around the authenticator
@@ -75,6 +75,7 @@ Protocol
   - [x] Users in the Rust server: user ID from the principal, bounded, indexed, cleared at session end
   - [x] Write deadlines in the Rust server: HANDSHAKE_TIMEOUT through WELCOME, then SLOW_CONSUMER after one grace period for a stalled write, an unwritten PONG or a sender waiting on a full command or call queue
   - [x] Handler context in the Rust server: the caller's principal, and whether its own session is in a group
+  - [x] Context handle in the Rust server: notify any target, add and remove group members, and call one session from any task
 - [ ] WebTransport over HTTP/3 with automatic WebSocket fallback
 - [ ] Datagrams and notification lanes
 - [ ] Session resumption across transport loss

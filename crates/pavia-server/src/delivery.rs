@@ -1,8 +1,9 @@
 //! Notification delivery across the sessions of an endpoint (§13.1, §13.8).
 //!
 //! Each endpoint has one registry, one set of client declarations and one list of offered codecs.
-//! A handler uses its endpoint's values for every recipient. A single-session notification uses
-//! the target session's negotiated codec. All other routes must pass the endpoint's full codec list.
+//! Use [`EndpointContext`] to send from any task. A handler can borrow its endpoint's handle.
+//! A single-session notification uses the target session's negotiated codec. All other routes
+//! must pass the endpoint's full codec list.
 //!
 //! Before publishing, the sender encodes the complete value once for every distinct offered
 //! codec on a fan-out or just the session's codec for a single session.
@@ -15,8 +16,116 @@ use pavia_proto::session_id::SessionId;
 
 use crate::broker::Envelope;
 use crate::encoded::admit;
-use crate::methods::{ClientMethods, MethodName, notify_declared};
-use crate::sessions::{Registry, Target};
+use crate::methods::{ClientMethods, MethodName, MethodRegistry, notify_declared};
+use crate::sessions::{CallError, CallOptions, GroupName, Registry, Target, TooManyGroups};
+use crate::websocket;
+
+/// Sends notifications and calls and manages group membership from any task.
+///
+/// Clone the handle into a background task or keep it in an axum handler's state.
+/// A session handler can borrow the same handle through
+/// [`HandlerContext::endpoint`](crate::methods::HandlerContext::endpoint).
+#[derive(Debug, Clone)]
+pub struct EndpointContext(Arc<Delivery>);
+
+impl EndpointContext {
+  /// Builds a handle from the endpoint's [configuration](websocket::Endpoint::config) and
+  /// the same registry and methods passed to [`session::run`](crate::session::run).
+  /// Register all client methods first. The handle keeps the declarations it sees here.
+  #[must_use]
+  pub fn new<H>(registry: Registry, methods: &MethodRegistry<H>, endpoint: &websocket::Config) -> Self {
+    Self(Arc::new(Delivery::new(
+      registry,
+      Arc::clone(methods.client_declarations()),
+      endpoint.session().codecs(),
+    )))
+  }
+
+  pub(crate) fn delivery(&self) -> &Delivery {
+    &self.0
+  }
+
+  /// Sends a NOTIFY to the live sessions selected by `target` (§13.1). Each receives it once.
+  /// A missing or ended session receives nothing. Undeclared methods and wrong argument counts
+  /// log a warning and return success without sending.
+  /// Session IDs are public and grant no authority. Authorize the caller before using a client-supplied ID.
+  ///
+  /// All recipient queues are polled together. Each send waits at most one slow-consumer grace
+  /// period for room. On expiry the recipient misses the notification and the sender requests
+  /// a SLOW_CONSUMER close. The driver handles the request when it next polls the inbox. A write
+  /// already in progress can delay that poll by up to one more grace period.
+  ///
+  /// The wait holds the calling task. In a CALL handler it also holds the caller's `max_calls` slot.
+  /// Limit how often a client can start a fan-out since each recipient adds queue work.
+  /// A client NOTIFY handler occupies the session's notification lane while its send waits,
+  /// delaying every later notification from that client.
+  /// Bound [`Target::sessions`] and [`Target::except`] lists built from client arguments. The target builds
+  /// its exclusion set before locking. Resolution checks each candidate against that set under the registry lock.
+  ///
+  /// # Cancel safety
+  ///
+  /// Dropping this future leaves the notification queued for recipients already reached.
+  ///
+  /// # Errors
+  ///
+  /// [`EncodeError`] if any offered codec cannot represent the arguments within the peer depth
+  /// limit (§12.3). A [single session](Target::session) uses its own codec. A refusal queues nothing.
+  pub async fn notify(&self, target: &Target, method: &MethodName, arguments: Vec<Value>) -> Result<(), EncodeError> {
+    self.notify_from(None, target, method, arguments).await
+  }
+
+  pub(crate) async fn notify_from(
+    &self,
+    sender: Option<&SessionId>,
+    target: &Target,
+    method: &MethodName,
+    arguments: Vec<Value>,
+  ) -> Result<(), EncodeError> {
+    self.0.notify(target, method, arguments, sender).await
+  }
+
+  /// Adds a live session to `group`. Returns true for a new or repeated membership
+  /// and false for an unknown or ended session.
+  /// Session IDs are public and grant no authority. Authorize the caller before using a client-supplied ID.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`TooManyGroups`] if a new membership would exceed the session's limit.
+  pub fn add_to_group(&self, id: &SessionId, group: &GroupName) -> Result<bool, TooManyGroups> {
+    self.0.registry.add_to_group(id, group)
+  }
+
+  /// Removes the session from `group`. Returns true only if it was a member.
+  /// Session IDs are public and grant no authority. Authorize the caller before using a client-supplied ID.
+  pub fn remove_from_group(&self, id: &SessionId, group: &str) -> bool {
+    self.0.registry.remove_from_group(id, group)
+  }
+
+  /// Calls one session's client method and returns its answer (§8.8).
+  /// With default options, the call fails with DEADLINE_EXCEEDED if it has no answer
+  /// by [`DEFAULT_CALL_DEADLINE`](crate::sessions::DEFAULT_CALL_DEADLINE).
+  /// Use [`CallOptions::without_deadline`] to wait for the answer without a deadline.
+  /// A full call queue still holds the caller for at most one slow-consumer grace period.
+  /// Session IDs are public and grant no authority. Authorize the caller before using a client-supplied ID.
+  ///
+  /// # Cancel safety
+  ///
+  /// Dropping the future before the answer cancels the call, sending CANCEL if the call is open.
+  ///
+  /// # Errors
+  ///
+  /// Returns NOT_FOUND with [`nx`](CallError::nx) for an unknown or ended session,
+  /// or the other errors of [`Registry::call`].
+  pub async fn call(
+    &self,
+    id: &SessionId,
+    method: &MethodName,
+    arguments: Vec<Value>,
+    options: CallOptions,
+  ) -> Result<Value, CallError> {
+    self.0.registry.call(id, method, arguments, options).await
+  }
+}
 
 /// The registry, declarations and codec rules for one endpoint.
 pub(crate) struct Delivery {
