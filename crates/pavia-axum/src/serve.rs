@@ -18,6 +18,20 @@ use crate::Peer;
 /// its own task and a [`Peer`]. If the peer address is unavailable, the connection closes.
 /// Dropping this future stops accepting connections. Existing tasks continue independently.
 ///
+/// The first Pavia endpoint to answer sets the connection's slow-consumer grace.
+/// Each response from then on, including those from application routes, gets one
+/// grace period from its first blocked write. Earlier application responses have
+/// no write limit. The upgrading endpoint's handshake deadline also caps the 101.
+///
+/// The connection stays available to other routes past that deadline. A late
+/// upgrade can still get a 101 if the write succeeds immediately. The WebSocket
+/// session then closes with `HANDSHAKE_TIMEOUT`.
+///
+/// [`axum::serve()`] with connect info limits neither request heads nor response writes.
+/// In a custom accept loop, call [`Peer::from_tcp`], wrap the stream with
+/// [`HttpWrites::new`] and install `Extension(ConnectInfo(peer))` and
+/// `Extension(handover)` on the connection's router.
+///
 /// This serves plain TCP. Outside loopback development, terminate TLS in front of the
 /// listener and follow the early data rules of [`pavia_server::websocket::Endpoint::serve_connection`].
 ///

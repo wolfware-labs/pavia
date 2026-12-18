@@ -37,8 +37,17 @@
 //! The example matches the 10 seconds [`pavia_server::websocket::Config::new`] sets for
 //! [`header_read_timeout`](pavia_server::websocket::Config::header_read_timeout).
 //! Only the standalone server reads that field. [`serve()`] uses its timeout argument.
-//! [`axum::serve()`] leaves the wait unbounded. For in-process TLS, use a custom
-//! accept loop with [`Peer::from_tcp`], a hyper timer and a request head timeout.
+//!
+//! The first Pavia response sets the slow-consumer grace for that connection. Each
+//! response gets one grace period from its first blocked write, including later
+//! responses from application routes. Earlier application responses have no write
+//! limit. The endpoint's handshake deadline caps its 101 write. Keep-alive continues
+//! past that deadline. A late upgrade that gets a 101 closes with `HANDSHAKE_TIMEOUT`.
+//!
+//! [`axum::serve()`] with connect info sets no request head or write timeout.
+//! In a custom accept loop, call [`Peer::from_tcp`] on accept, wrap the stream with
+//! [`pavia_server::websocket::HttpWrites::new`] and install `Extension(ConnectInfo(peer))`
+//! and `Extension(handover)` on the router. Give hyper a timer and a request head timeout.
 
 #![forbid(unsafe_code)]
 

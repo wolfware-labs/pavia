@@ -1,6 +1,6 @@
 # pavia-server
 
-The Tokio runtime for a Pavia server runs one task per WebSocket session. It provides a method registry, authentication hooks, and a session registry with group and user indexes. The server can call a client, notify sessions, users or groups, and export a contract manifest from the registered methods. Call `websocket::Config::with_manifest` to publish the manifest, including its documentation, at `{path}/.well-known/pavia/contract`. Publication is off by default. If a client stops reading the manifest, the endpoint disconnects it after the slow-consumer grace period.
+The Tokio runtime for a Pavia server runs one task per WebSocket session. It provides a method registry, authentication hooks, and a session registry with group and user indexes. The server can call a client, notify sessions, users or groups, and export a contract manifest from the registered methods. Call `websocket::Config::with_manifest` to publish the manifest, including its documentation, at `{path}/.well-known/pavia/contract`. Publication is off by default. If a client stops reading the manifest, `Endpoint::serve` and `pavia_axum::serve` disconnect it after the slow-consumer grace period. A custom host gets the same limit by wrapping the stream with `websocket::HttpWrites::new` and inserting the returned `Handover` into each request's extensions.
 
 The server runs the session state machine of [`pavia-proto`](https://crates.io/crates/pavia-proto) and checks values against the types of [`pavia-contract`](https://crates.io/crates/pavia-contract).
 

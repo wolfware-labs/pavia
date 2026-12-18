@@ -38,9 +38,13 @@ Use a leading slash and avoid segments starting with `:` or `*`. Invalid paths a
 
 Use `pavia_axum::serve(listener, app, head_timeout)` to set a request head timeout for every HTTP/1.1 route on the listener. The example uses 10 seconds, the default that `Config::new` sets for `Config::header_read_timeout`. Only `Endpoint::serve` and `Endpoint::serve_connection` read that field. Dropping the `serve` future stops new connections. Existing connection tasks continue.
 
-The alternative `axum::serve(listener, app.into_make_service_with_connect_info::<Peer>())` leaves the wait for a request head unbounded in axum 0.8.9. `Config::header_read_timeout` does not apply there. A client can hold a connection open with an incomplete request.
+The first Pavia endpoint to answer on a connection sets its `slow_consumer_grace`. From that response on, each response gets one grace period starting at its first blocked write. For example, a response from `/health` has no write limit before the first Pavia response. After it, `/health` shares that grace period on the same connection.
 
-For a custom accept loop, follow [the server implementation](src/serve.rs). Call `Peer::from_tcp` on accept and install `Extension(ConnectInfo(peer))` for that connection. Set both a timer and a request head timeout on hyper's HTTP/1 builder and enable upgrades.
+The endpoint accepting an upgrade also caps its 101 write at its handshake deadline. The connection stays open for other routes past that deadline. A late upgrade can still get a 101 if the write succeeds immediately. The WebSocket session then closes with `HANDSHAKE_TIMEOUT`.
+
+In axum 0.8.9, `axum::serve(listener, app.into_make_service_with_connect_info::<Peer>())` sets no timeout for request heads or response writes. `Config::header_read_timeout` does not apply there.
+
+For a custom accept loop, follow [the server implementation](src/serve.rs). Call `Peer::from_tcp` on accept. Wrap the stream with `pavia_server::websocket::HttpWrites::new` and install both `Extension(ConnectInfo(peer))` and `Extension(handover)` on that connection's router. Set a timer and a request head timeout on hyper's HTTP/1 builder and enable upgrades.
 
 Outside loopback development, use TLS. For in-process TLS, record the peer before the TLS handshake, disable early data and pass the resulting TLS stream to hyper. A proxy terminating TLS must reject early requests or forward them with `Early-Data: 1`. See [the crate boundaries](../../docs/design/sans-io.md) and [the protocol requirements](../../spec/pavia-protocol.md#41-common-requirements).
 
