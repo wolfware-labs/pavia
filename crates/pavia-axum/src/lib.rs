@@ -33,7 +33,7 @@
 //! ```
 //!
 //! The HTTP server owns the request head timeout. For a bounded wait or in-process TLS,
-//! use a custom accept loop with [`Peer::from_tcp`] and a Hyper timer.
+//! use a custom accept loop with [`Peer::from_tcp`] and a hyper timer.
 
 #![forbid(unsafe_code)]
 

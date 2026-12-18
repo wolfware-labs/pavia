@@ -13,8 +13,9 @@ use crate::Peer;
 /// Routes the endpoint and its contract path to [`Endpoint::respond`].
 ///
 /// Merge this router into the application with [`Router::merge`]. Each endpoint needs
-/// its own [`Registry::new`](pavia_server::sessions::Registry::new). Clones share sessions,
-/// so a notification to all sessions would otherwise cross endpoint boundaries.
+/// its own [`Registry::new`](pavia_server::sessions::Registry::new) (see
+/// [#497](https://github.com/wolfware-labs/pavia/issues/497) for enforcement). Clones share sessions, so a
+/// notification to all sessions would otherwise cross endpoint boundaries.
 ///
 /// Serve with `into_make_service_with_connect_info::<Peer>()`. Without [`ConnectInfo<Peer>`]
 /// both paths return 500 and the router logs the configuration error once.
