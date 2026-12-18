@@ -2,6 +2,7 @@
 //! (§8.1), looking up a declared client method, rendering its manifest (§12.2), and one session
 //! served over an in-memory pipe, set up once per benchmark, answering a client CALL (§8.2),
 //! reading the caller's user ID and group membership (`session/loopback/caller`, §7.5, §13.2),
+//! checking typed arguments, results, error details and stream items, binding typed methods,
 //! isolating panics in calls, notifications and authentication (C3.5),
 //! logging unexpected call and notification errors to a sink with a fresh session per iteration
 //! so the per-session failure limit never suppresses the measured event,
@@ -59,10 +60,12 @@ use pavia_proto::registry::{CloseCode, StatusCode};
 use pavia_proto::session::{Command, Config as SessionConfig, Ending, ValidConfig};
 use pavia_proto::session_id::SessionId;
 use pavia_proto::stream::Shape;
+use pavia_server::__private::register_typed;
 use pavia_server::auth::{AllowAll, AuthFailure, Authenticator, Authorizer, Permissive, Principal, RequestContext};
 use pavia_server::manifest;
 use pavia_server::methods::{
-  Accepts, EndpointContext, Handler, HandlerContext, HandlerError, MethodEntry, MethodName, MethodRegistry, StatusError, Yields,
+  Accepts, EndpointContext, Handler, HandlerContext, HandlerError, MethodEntry, MethodName, MethodRegistry, RegisterError,
+  StatusError, Yields,
 };
 use pavia_server::session;
 use pavia_server::sessions::{CallOptions, GroupName, Handle, MAX_USER_ID_BYTES, Registry, Target, UserId};
@@ -98,13 +101,13 @@ fn names(side: &str) -> Vec<String> {
   (0..METHODS).map(|index| format!("{side}/method{index:02}")).collect()
 }
 
-fn registry(server: &[String], client: &[String], handler: &Handler) -> MethodRegistry<Handler> {
+type Register = fn(&mut MethodRegistry<Handler>, &str, MethodEntry<Handler>) -> Result<(), RegisterError>;
+
+fn registry(server: &[String], client: &[String], handler: &Handler, register: Register) -> MethodRegistry<Handler> {
   let mut methods = MethodRegistry::new();
   for name in server {
     let entry = MethodEntry::call(handler.clone()).param::<String>("text").returns::<String>();
-    methods
-      .register_server_method(name, entry)
-      .expect("the name is new and valid");
+    register(&mut methods, name, entry).expect("the name is new and valid");
   }
   for name in client {
     let entry = MethodEntry::notify(()).param::<String>("text");
@@ -121,19 +124,24 @@ fn echo() -> Handler {
 
 fn methods_register(c: &mut Criterion) {
   let (server, client, handler) = (names("server"), names("client"), echo());
-  let built = registry(&server, &client, &handler);
-  assert_eq!(
-    (built.server_methods().count(), built.client_methods().count()),
-    (METHODS, METHODS)
-  );
-  c.bench_function("methods/register", |b| {
-    b.iter(|| registry(black_box(&server), black_box(&client), &handler));
-  });
+  for (name, register) in [
+    ("methods/register", MethodRegistry::register_server_method as Register),
+    ("methods/register_typed", register_typed),
+  ] {
+    let built = registry(&server, &client, &handler, register);
+    assert_eq!(
+      (built.server_methods().count(), built.client_methods().count()),
+      (METHODS, METHODS)
+    );
+    c.bench_function(name, |b| {
+      b.iter(|| registry(black_box(&server), black_box(&client), &handler, register));
+    });
+  }
 }
 
 fn methods_client_method(c: &mut Criterion) {
   let (server, client) = (names("server"), names("client"));
-  let methods = registry(&server, &client, &echo());
+  let methods = registry(&server, &client, &echo(), MethodRegistry::register_server_method);
   let name = client[METHODS / 2].as_str();
   assert!(methods.client_method(name).is_some(), "{name} is declared");
   c.bench_function("methods/client_method", |b| {
@@ -142,7 +150,12 @@ fn methods_client_method(c: &mut Criterion) {
 }
 
 fn manifest_render(c: &mut Criterion) {
-  let methods = registry(&names("server"), &names("client"), &echo());
+  let methods = registry(
+    &names("server"),
+    &names("client"),
+    &echo(),
+    MethodRegistry::register_server_method,
+  );
   let rendered = manifest::render("bench", &methods).expect("the manifest renders");
   assert!(rendered.contains("\"client_methods\""), "{rendered}");
   c.bench_function("methods/manifest", |b| {
@@ -238,8 +251,12 @@ fn hello_as(user: Option<&str>) -> Vec<u8> {
 
 /// HELLO for CBOR, version 1, asking for `streams` (§7.1, §7.10).
 fn hello_streams() -> Vec<u8> {
-  let mut header = vec![0xa3, 0x0e, 0x81, 0x01, 0x10, 0x81, 0x64];
-  header.extend(b"cbor");
+  hello_streams_for(Codec::Cbor)
+}
+
+fn hello_streams_for(codec: Codec) -> Vec<u8> {
+  let mut header = vec![0xa3, 0x0e, 0x81, 0x01, 0x10, 0x81];
+  ciborium::ser::into_writer(codec.name(), &mut header).expect("a codec name");
   header.extend([0x12, 0x82, 0x65]);
   header.extend(b"calls");
   header.push(0x67);
@@ -681,6 +698,65 @@ fn call_refusal_bench(c: &mut Criterion, name: &str, method: &str, authorizer: i
   });
 }
 
+fn typed_loopback(codec: Codec) -> (Runtime, Client, mpsc::UnboundedReceiver<Value>) {
+  let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
+  let mut methods = MethodRegistry::new();
+  let entry = MethodEntry::call(echo()).param::<u64>("number").returns::<u64>();
+  register_typed(&mut methods, "bench/echo", entry).expect("a typed echo");
+  let fail = Handler::fallible(0, |_| async {
+    let code = ErrorStatus::try_from(StatusCode::NotFound).expect("an error status");
+    Err(StatusError::new(code, "missing").with_detail(Value::Unsigned(42)).into())
+  });
+  register_typed(&mut methods, "bench/fail", MethodEntry::call(fail).error::<u64>()).expect("a typed detail");
+  let (ticked, ticks) = mpsc::unbounded_channel();
+  let tick = Handler::new(1, move |mut args| {
+    ticked.send(args.remove(0)).expect("the receiver is open");
+    async { Value::Null }
+  });
+  register_typed(&mut methods, "bench/tick", MethodEntry::notify(tick).param::<u64>("number")).expect("a typed tick");
+  let registry = Registry::new();
+  let mut config = SessionConfig::default();
+  config.codecs = vec![codec];
+  let endpoint = endpoint_with("/rt", Arc::new(methods), registry.clone(), Permissive, AllowAll, config, drop);
+  let client = runtime.block_on(connect_with(&endpoint, &registry, hello_streams_for(codec)));
+  (runtime, client, ticks)
+}
+
+fn session_loopback_typed_call(c: &mut Criterion) {
+  for (codec, args, expected) in [
+    (Codec::Cbor, &[0x81, 0x18, 42][..], &[0x18, 42][..]),
+    (Codec::Json, &br#"["42"]"#[..], &br#""42""#[..]),
+  ] {
+    let (runtime, mut client, _ticks) = typed_loopback(codec);
+    let received = runtime.block_on(client.call("bench/echo", args, None));
+    assert_eq!(received, [(2, RESULT, expected.to_vec())]);
+    c.bench_function(&format!("session/loopback/typed_call/{}", codec.name()), |b| {
+      b.iter(|| runtime.block_on(client.call("bench/echo", black_box(args), None)));
+    });
+  }
+}
+
+fn session_loopback_typed_call_error(c: &mut Criterion) {
+  let (runtime, mut client, _ticks) = typed_loopback(Codec::Json);
+  let received = runtime.block_on(client.call("bench/fail", b"[]", None));
+  assert_eq!(received, [(2, ERROR, br#""42""#.to_vec())]);
+  c.bench_function("session/loopback/typed_call_error", |b| {
+    b.iter(|| runtime.block_on(client.call("bench/fail", black_box(b"[]"), None)));
+  });
+}
+
+fn session_loopback_typed_client_notify(c: &mut Criterion) {
+  let (runtime, mut client, mut ticks) = typed_loopback(Codec::Json);
+  let mut notify = || {
+    runtime.block_on(async {
+      client.send(client_notification("bench/tick", black_box(br#"["42"]"#))).await;
+      ticks.recv().await.expect("the notification handler runs")
+    })
+  };
+  assert_eq!(notify(), Value::Unsigned(42));
+  c.bench_function("session/loopback/typed_client_notify", |b| b.iter(&mut notify));
+}
+
 fn session_loopback_call_unknown(c: &mut Criterion) {
   call_refusal_bench(c, "session/loopback/call_unknown", "bench/unknown", AllowAll, 12);
 }
@@ -928,6 +1004,11 @@ fn notify_panic_bench(c: &mut Criterion, name: &str, authorizer: impl Authorizer
 const ITEMS: u64 = 8;
 
 fn session_loopback_server_stream(c: &mut Criterion) {
+  server_stream_bench(c, "session/loopback/server_stream", MethodRegistry::register_server_method);
+  server_stream_bench(c, "session/loopback/typed_server_stream", register_typed);
+}
+
+fn server_stream_bench(c: &mut Criterion, name: &str, register: Register) {
   let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
   let mut methods = MethodRegistry::new();
   let counting = Handler::server_stream(0, |_, mut yields: Yields, _| async move {
@@ -936,12 +1017,12 @@ fn session_loopback_server_stream(c: &mut Criterion) {
     }
     Ok(())
   });
-  methods
-    .register_server_method(
-      "bench/count",
-      MethodEntry::call(counting).with_shape(Shape::ServerStream).yields::<u64>(),
-    )
-    .expect("a new name");
+  register(
+    &mut methods,
+    "bench/count",
+    MethodEntry::call(counting).with_shape(Shape::ServerStream).yields::<u64>(),
+  )
+  .expect("a new name");
   let registry = Registry::new();
   let endpoint = endpoint("/rt", Arc::new(methods), registry.clone(), Permissive);
   let mut client = runtime.block_on(connect_with(&endpoint, &registry, hello_streams()));
@@ -952,7 +1033,7 @@ fn session_loopback_server_stream(c: &mut Criterion) {
     .collect();
   expected.push((END, Vec::new()));
   assert_eq!(frames, expected, "8 ITEMs, then END");
-  c.bench_function("session/loopback/server_stream", |b| {
+  c.bench_function(name, |b| {
     b.iter(|| runtime.block_on(client.stream(black_box("bench/count"))));
   });
 }
@@ -1095,6 +1176,10 @@ const UPLOADED: usize = 64;
 /// first `next()` once and reports on the returned receiver whether it was left waiting, with its
 /// request sent and nothing yet to take, before it waits on it).
 fn client_stream_loopback(hello: Vec<u8>) -> (Runtime, Client, mpsc::UnboundedReceiver<bool>) {
+  client_stream_with(hello, MethodRegistry::register_server_method)
+}
+
+fn client_stream_with(hello: Vec<u8>, register: Register) -> (Runtime, Client, mpsc::UnboundedReceiver<bool>) {
   let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
   let mut methods = MethodRegistry::new();
   let counting = |handler: Handler| {
@@ -1124,9 +1209,7 @@ fn client_stream_loopback(hello: Vec<u8>) -> (Runtime, Client, mpsc::UnboundedRe
     }
     Ok(Value::Unsigned(count))
   });
-  methods
-    .register_server_method("bench/upload", counting(upload.clone()))
-    .expect("a new name");
+  register(&mut methods, "bench/upload", counting(upload)).expect("a new name");
   let (waits, waiting) = mpsc::unbounded_channel();
   let large = Handler::client_stream(0, move |_, mut accepts: Accepts, _| {
     let waits = waits.clone();
@@ -1175,14 +1258,19 @@ async fn client_stream_round(client: &mut Client) -> Reply {
 }
 
 fn session_loopback_client_stream(c: &mut Criterion) {
-  let (runtime, mut client, _) = client_stream_loopback(hello_streams());
+  client_stream_bench(c, "session/loopback/client_stream", MethodRegistry::register_server_method);
+  client_stream_bench(c, "session/loopback/typed_client_stream", register_typed);
+}
+
+fn client_stream_bench(c: &mut Criterion, name: &str, register: Register) {
+  let (runtime, mut client, _) = client_stream_with(hello_streams(), register);
   let reply = runtime.block_on(client_stream_round(&mut client));
   assert_eq!(
     (reply.frame_type, reply.data.as_slice()),
     (RESULT, &[0x18, 64][..]),
     "RESULT 64"
   );
-  c.bench_function("session/loopback/client_stream", |b| {
+  c.bench_function(name, |b| {
     b.iter(|| runtime.block_on(client_stream_round(&mut client)));
   });
 }
@@ -1479,7 +1567,12 @@ fn session_loopback_ws_ping(c: &mut Criterion) {
 }
 
 fn bench_manifest() -> Manifest {
-  let methods = registry(&names("server"), &names("client"), &echo());
+  let methods = registry(
+    &names("server"),
+    &names("client"),
+    &echo(),
+    MethodRegistry::register_server_method,
+  );
   manifest::manifest("bench", &methods).expect("the methods have valid signatures")
 }
 
@@ -2081,6 +2174,9 @@ criterion_group!(
   manifest_render,
   session_loopback_call,
   session_loopback_caller,
+  session_loopback_typed_call,
+  session_loopback_typed_call_error,
+  session_loopback_typed_client_notify,
   session_loopback_call_unknown,
   session_loopback_call_denied,
   session_loopback_call_authorizer_panic,

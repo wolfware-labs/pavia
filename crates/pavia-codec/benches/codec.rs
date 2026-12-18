@@ -1,6 +1,6 @@
 //! Benchmarks of the public API: encoding a typed struct that holds an `any` value and a list of
 //! timestamps in both data-section codecs (§12.3), through the walk that counts its depth and
-//! checks the `any` value in that codec, and decoding it from `cbor`.
+//! checks the `any` value in that codec, and decoding it in both codecs.
 
 use std::hint::black_box;
 
@@ -55,11 +55,13 @@ fn codec_encode(c: &mut Criterion) {
 
 fn codec_decode(c: &mut Criterion) {
   let (ty, types, value, limits) = (Type::Ref("Event".into()), types(), event(), DataLimits::default());
-  let encoded = encode(&ty, &types, &value, Codec::Cbor).expect("the event encodes");
-  assert_eq!(decode(&ty, &types, &encoded, Codec::Cbor, &limits), Ok(value));
-  c.bench_function("codec/decode/cbor", |b| {
-    b.iter(|| decode(&ty, &types, black_box(&encoded), Codec::Cbor, &limits).expect("the event decodes"));
-  });
+  for codec in [Codec::Cbor, Codec::Json] {
+    let encoded = encode(&ty, &types, &value, codec).expect("the event encodes");
+    assert_eq!(decode(&ty, &types, &encoded, codec, &limits), Ok(value.clone()), "{codec:?}");
+    c.bench_function(&format!("codec/decode/{}", codec.name()), |b| {
+      b.iter(|| decode(&ty, &types, black_box(&encoded), codec, &limits).expect("the event decodes"));
+    });
+  }
 }
 
 criterion_group!(benches, codec_encode, codec_decode);
