@@ -148,7 +148,6 @@ clients/              one directory per client platform, each with its own tooli
                         demo page `@pavia/demo` (`bash scripts/demo.sh`)
 examples/             loopback apps with generated TypeScript clients
   upload/               stream a file and count bytes (`bash examples/run.sh upload`)
-                      Chat and the live dashboard follow in phase 2 of #117.
 scripts/              repository checks used by CI
 ```
 
