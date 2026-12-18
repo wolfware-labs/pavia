@@ -24,8 +24,8 @@ pub(super) const DEFAULT_WINDOW: u64 = 256 << 10;
 #[non_exhaustive]
 pub struct Config {
   /// How long the handshake may take, from transport accept until WELCOME, REJECT or CLOSE is sent
-  /// (§7.1). Default 10 s. Before the upgrade, the endpoint also ends a blocked HTTP response
-  /// write at this deadline.
+  /// (§7.1). Default 10 s. Before the upgrade, the endpoint reads no new HTTP request
+  /// after this deadline and ends a blocked 101 write at it.
   pub handshake_timeout: Duration,
   /// The protocol major versions this server speaks. Default `[1]`.
   pub versions: Vec<u64>,
@@ -38,8 +38,8 @@ pub struct Config {
   pub idle_timeout: Duration,
   /// How long a WebSocket write may take after WELCOME and how long a sender waits for room
   /// in a session's command or call queue (§4.3, §13.5). Default 5 s. This setting is local to the server.
-  /// Until the WebSocket takes over, each HTTP response write gets this grace period, capped by
-  /// the handshake deadline. This includes the published contract manifest and the 101 response.
+  /// Until the WebSocket takes over, each HTTP response write gets this grace period from
+  /// its first blocked write. The handshake deadline also caps the 101 response.
   /// Inbound pauses (§4.3, #42) and the outbound queue (§13.5, #105) will use the same grace period.
   ///
   /// Once the send buffer fills, the peer must read at least the message size divided by the

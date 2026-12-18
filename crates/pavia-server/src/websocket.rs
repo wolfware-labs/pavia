@@ -22,7 +22,7 @@ use std::fmt;
 use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
-use std::pin::Pin;
+use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll};
@@ -44,7 +44,7 @@ use pavia_proto::registry::CloseCode;
 use pavia_proto::session::ValidConfig;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::TcpListener;
-use tokio::time::{Instant, Sleep};
+use tokio::time::{Instant, Sleep, sleep_until};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::error::CapacityError;
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
@@ -265,14 +265,18 @@ where
   /// A caller that passes a TCP stream, or a TLS stream over one, calls `TcpStream::set_nodelay(true)` on
   /// the socket first, as [`serve`](Self::serve) does.
   ///
-  /// A blocked HTTP response write ends when the slow-consumer grace period expires or the
-  /// handshake deadline counted from accept arrives, whichever comes first. This covers the
-  /// 101 response and the contract answer. A slow reader of a large manifest must finish within
-  /// the handshake timeout, including the time spent sending the request head.
+  /// At the handshake deadline counted from accept, the endpoint stops reading new HTTP
+  /// requests. It closes an idle connection immediately. If a response is in progress,
+  /// the endpoint finishes it and then closes the connection.
   ///
-  /// After that deadline, a keep-alive connection can still carry a response that never blocks.
-  /// If a write blocks, the endpoint drops the connection. Before the upgrade there is no
-  /// WebSocket to carry a HANDSHAKE_TIMEOUT frame.
+  /// Each response gets one slow-consumer grace period from its first blocked write.
+  /// The handshake deadline also caps the 101 response. If the 101 is still blocked then,
+  /// the endpoint drops the connection. No WebSocket exists yet to carry HANDSHAKE_TIMEOUT.
+  ///
+  /// A response in progress can therefore keep the connection open for one grace period
+  /// beyond the deadline. A first request head already arriving can take until
+  /// [`Config::header_read_timeout`] from accept. Keep that timeout at or below the
+  /// handshake timeout.
   ///
   /// # Errors
   ///
@@ -283,26 +287,36 @@ where
     I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
   {
     let accepted = Instant::now();
-    let upgraded = Arc::new(AtomicBool::new(false));
+    let deadline = accepted + self.config.session().handshake_timeout();
+    let handover = Arc::new(Handover::default());
     let io = HttpWrites {
       inner: io,
       grace: self.config.session().slow_consumer_grace(),
-      deadline: accepted + self.config.session().handshake_timeout(),
+      deadline,
       timer: None,
-      upgraded: Arc::clone(&upgraded),
+      handover: Arc::clone(&handover),
     };
     let endpoint = self.clone();
     let service = service_fn(move |request| {
-      let response = endpoint.respond(request, accepted, peer, &upgraded);
+      let response = endpoint.respond(request, accepted, peer, &handover);
       std::future::ready(Ok::<_, Infallible>(response))
     });
-    http1::Builder::new()
-      .writev(true)
-      .timer(TokioTimer::new())
-      .header_read_timeout(self.config.header_read_timeout)
-      .serve_connection(TokioIo::new(io), service)
-      .with_upgrades()
-      .await
+    let mut connection = pin!(
+      http1::Builder::new()
+        .writev(true)
+        .timer(TokioTimer::new())
+        .header_read_timeout(self.config.header_read_timeout)
+        .serve_connection(TokioIo::new(io), service)
+        .with_upgrades()
+    );
+    tokio::select! {
+      biased;
+      () = sleep_until(deadline) => {
+        connection.as_mut().graceful_shutdown();
+        connection.await
+      }
+      result = &mut connection => result,
+    }
   }
 
   fn respond(
@@ -310,7 +324,7 @@ where
     mut request: Request<Incoming>,
     accepted: Instant,
     peer: Option<SocketAddr>,
-    upgraded: &Arc<AtomicBool>,
+    handover: &Arc<Handover>,
   ) -> Response<Full<Bytes>> {
     match route(&self.config, request.uri().path()) {
       Some(Route::Endpoint) => {}
@@ -321,7 +335,7 @@ where
       Ok(accept) => accept,
       Err(refusal) => return refusal.map(|()| Full::default()),
     };
-    let upgraded = Arc::clone(upgraded);
+    let task_handover = Arc::clone(handover);
     let upgrade = hyper::upgrade::on(&mut request);
     let context = RequestContext::new(request.headers().clone(), peer);
     let handler = self.handler.clone();
@@ -331,7 +345,7 @@ where
       .max_frame_size(Some(self.config.max_message()));
     tokio::spawn(async move {
       if let Ok(io) = upgrade.await {
-        upgraded.store(true, Ordering::Release);
+        task_handover.upgraded.store(true, Ordering::Release);
         let socket = WebSocketStream::from_raw_socket(TokioIo::new(io), Role::Server, Some(limits)).await;
         handler(Transport {
           socket,
@@ -343,30 +357,44 @@ where
         .await;
       }
     });
+    handover.switching.store(true, Ordering::Release);
     switching_protocols(&accept)
   }
 }
 
-/// Bounds each blocked HTTP response write by the slow-consumer grace period and the
-/// handshake deadline counted from accept.
-/// Once hyper hands the connection to the WebSocket, the writer steps aside.
-/// The Release store to `upgraded` pairs with the writer's Acquire load.
+/// Tracks the transition from HTTP to WebSocket. The service sets `switching` before
+/// returning the 101. The upgrade task sets `upgraded` once hyper hands it the socket.
+/// Each Release store pairs with the writer's Acquire load.
+#[derive(Default)]
+struct Handover {
+  switching: AtomicBool,
+  upgraded: AtomicBool,
+}
+
+/// Gives each HTTP response one grace period from its first blocked write through flush.
+/// The handshake deadline also caps the 101. After the upgrade the session owns write timing.
 struct HttpWrites<I> {
   inner: I,
   grace: Duration,
   deadline: Instant,
   timer: Option<Pin<Box<Sleep>>>,
-  upgraded: Arc<AtomicBool>,
+  handover: Arc<Handover>,
 }
 
 impl<I> HttpWrites<I> {
   fn bound_write<T>(&mut self, cx: &mut Context<'_>, result: Poll<io::Result<T>>) -> Poll<io::Result<T>> {
-    if self.upgraded.load(Ordering::Acquire) {
+    if self.handover.upgraded.load(Ordering::Acquire) {
       self.timer = None;
     } else if result.is_pending() {
-      let timer = self
-        .timer
-        .get_or_insert_with(|| Box::pin(tokio::time::sleep_until((Instant::now() + self.grace).min(self.deadline))));
+      let timer = self.timer.get_or_insert_with(|| {
+        let end = Instant::now() + self.grace;
+        let until = if self.handover.switching.load(Ordering::Acquire) {
+          end.min(self.deadline)
+        } else {
+          end
+        };
+        Box::pin(sleep_until(until))
+      });
       if timer.as_mut().poll(cx).is_ready() {
         return Poll::Ready(Err(io::ErrorKind::TimedOut.into()));
       }
