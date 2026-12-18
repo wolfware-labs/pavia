@@ -8,7 +8,8 @@ usage: scripts/check-deps.sh
 Checks the crate dependency rules of docs/design/sans-io.md and .github/copilot-instructions.md:
 for each forbid line, the normal dependency tree of the crate (cargo tree -e normal) must not
 hold any of the crates listed after it. The pavia-macros forbid line must list every other
-workspace crate whose name starts with pavia-.
+workspace crate whose name starts with pavia-. No other workspace crate may depend on
+pavia-examples.
 
 Run it from the repository root. CHECK_DEPS_MANIFEST, when set, names the Cargo.toml of the
 workspace to check (passed to cargo tree and cargo metadata as --manifest-path).
@@ -61,15 +62,21 @@ forbid() {
   done
 }
 
-forbid pavia-proto           tokio hyper axum quinn h3
-forbid pavia-contract        pavia-proto tokio hyper axum quinn
-forbid pavia-codec           tokio hyper axum quinn
-forbid pavia-webtransport    pavia-proto
-forbid pavia-codegen         pavia-proto pavia-server tokio
-forbid pavia-server          axum
-forbid pavia-client          pavia-server axum
-forbid pavia-cli             pavia-server pavia-axum axum
-forbid pavia-macros          pavia-axum pavia-cli pavia-client pavia-codec pavia-codegen pavia-contract pavia-examples pavia-proto pavia-server pavia-vectors pavia-webtransport
+forbid pavia-proto             tokio hyper axum quinn h3 pavia-examples
+forbid pavia-contract          pavia-proto tokio hyper axum quinn pavia-examples
+forbid pavia-codec             tokio hyper axum quinn pavia-examples
+forbid pavia-webtransport      pavia-proto pavia-examples
+forbid pavia-codegen           pavia-proto pavia-server tokio pavia-examples
+forbid pavia-server            axum pavia-examples
+forbid pavia-client            pavia-server axum pavia-examples
+forbid pavia-cli               pavia-server pavia-axum axum pavia-examples
+forbid pavia-axum              pavia-examples
+forbid pavia-vectors           pavia-examples
+forbid derive-only             pavia-examples
+forbid derive-dev-contract     pavia-examples
+forbid derive-renamed-contract pavia-examples
+forbid derive-server-only      pavia-examples
+forbid pavia-macros            pavia-axum pavia-cli pavia-client pavia-codec pavia-codegen pavia-contract pavia-examples pavia-proto pavia-server pavia-vectors pavia-webtransport
 
 missing=$(cargo metadata "${manifest[@]}" --no-deps --format-version 1 | jq -r --args '
   ([.packages[].name | select(startswith("pavia-"))] - ["pavia-macros"] - $ARGS.positional)[]

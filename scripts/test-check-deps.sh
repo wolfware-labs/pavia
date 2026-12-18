@@ -11,7 +11,7 @@ Tests scripts/check-deps.sh against throwaway workspaces, without the network.
      named on a forbid line of check-deps.sh, and no dependency between them;
   2. expects check-deps.sh to pass on it with "check-deps: ok";
   3. adds one forbidden edge at a time (a runtime crate, a workspace crate, the macro
-     crate) to a copy and expects exit 1 with exactly that edge's message;
+     crate or the examples) to a copy and expects exit 1 with exactly that edge's message;
   4. removes one crate from a copy and expects exit 1 with "check-deps: no package";
   5. adds a pavia- crate missing from the pavia-macros forbid line and expects exit 1;
   6. points check-deps.sh at a manifest that does not exist and expects exit 1, with
@@ -113,6 +113,9 @@ edges=(
   "pavia-proto tokio"
   "pavia-cli pavia-server"
   "pavia-macros pavia-proto"
+  "pavia-cli pavia-examples"
+  "pavia-axum pavia-examples"
+  "derive-only pavia-examples"
 )
 for edge in "${edges[@]}"; do
   read -r crate dep <<<"$edge"
