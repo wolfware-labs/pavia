@@ -23,8 +23,8 @@
 //! plain GET (`endpoint/loopback/too_early`, `endpoint/loopback/upgrade_required`, §4.1, §4.3), and a 404 for
 //! the disabled contract path on an endpoint ending in a slash (`endpoint/loopback/contract_path`, §12.6).
 //! `endpoint/with_manifest` prepares the manifest for publication. Under `endpoint/loopback/`,
-//! `contract` reads all its bytes, `contract_not_modified` checks a 304 with a matching tag and
-//! `contract_method` checks a 405 for POST.
+//! `contract` reads all its bytes and `contract_large` reads a manifest larger than the pipe.
+//! `contract_not_modified` checks a 304 with a matching tag and `contract_method` checks a 405 for POST.
 //! The connection benchmarks cover
 //! the upgrade, HELLO, WELCOME and registration (§7.1, §7.2, §13.4), and connecting and closing
 //! with 25 bidirectional handlers waiting for items (`session/loopback/end_open_calls`, §7.7).
@@ -1493,15 +1493,21 @@ fn endpoint_with_manifest(c: &mut Criterion) {
   });
 }
 
-fn endpoint_loopback_contract(c: &mut Criterion) {
-  let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
-  let manifest = bench_manifest();
+const CONTRACT_GET: &str = "GET /rt/.well-known/pavia/contract HTTP/1.1\r\nHost: localhost\r\n";
+
+fn contract_endpoint(
+  manifest: &Manifest,
+) -> Endpoint<impl Fn(Transport) -> std::future::Ready<()> + Clone + Send + Sync + 'static> {
   let config = Config::new("/rt", &ValidConfig::default())
-    .with_manifest(&manifest)
+    .with_manifest(manifest)
     .expect("the manifest is valid");
-  let endpoint = Endpoint::new(config, |_| async {});
-  let get = "GET /rt/.well-known/pavia/contract HTTP/1.1\r\nHost: localhost\r\n";
-  let request = format!("{get}\r\n");
+  Endpoint::new(config, |_| ready(()))
+}
+
+fn contract_bench(c: &mut Criterion, name: &str, manifest: &Manifest) {
+  let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
+  let endpoint = contract_endpoint(manifest);
+  let request = format!("{CONTRACT_GET}\r\n");
   let read_manifest = || {
     runtime.block_on(async {
       let mut client = endpoint_pipe(&endpoint);
@@ -1529,14 +1535,26 @@ fn endpoint_loopback_contract(c: &mut Criterion) {
   let (status, body) = read_manifest();
   assert_eq!(status, "HTTP/1.1 200 OK\r\n");
   assert_eq!(body, manifest.render().expect("a valid manifest").as_bytes());
-  c.bench_function("endpoint/loopback/contract", |b| b.iter(read_manifest));
+  c.bench_function(name, |b| b.iter(read_manifest));
+}
 
+fn endpoint_loopback_contract_large(c: &mut Criterion) {
+  let manifest = bench_manifest().docs("x".repeat(1 << 20));
+  let length = manifest.render().expect("a valid manifest").len();
+  assert!(length > (1 << 20).max(PIPE_SIZE));
+  contract_bench(c, "endpoint/loopback/contract_large", &manifest);
+}
+
+fn endpoint_loopback_contract(c: &mut Criterion) {
+  let manifest = bench_manifest();
+  contract_bench(c, "endpoint/loopback/contract", &manifest);
+  let endpoint = contract_endpoint(&manifest);
   let tag = Fingerprint::new(manifest.fingerprint().expect("a valid manifest"));
   status_bench(
     c,
     "endpoint/loopback/contract_not_modified",
     &endpoint,
-    &format!("{get}If-None-Match: \"{tag}\"\r\n\r\n"),
+    &format!("{CONTRACT_GET}If-None-Match: \"{tag}\"\r\n\r\n"),
     "HTTP/1.1 304 Not Modified\r\n",
   );
   status_bench(
@@ -2025,6 +2043,7 @@ criterion_group!(
   session_loopback_bidi_end_first,
   endpoint_loopback_refusals,
   endpoint_loopback_contract,
+  endpoint_loopback_contract_large,
   endpoint_with_manifest,
   session_loopback_ws_ping,
   session_loopback_connect,
