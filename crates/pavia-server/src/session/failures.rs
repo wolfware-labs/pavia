@@ -7,9 +7,10 @@
 //! The task encodes its answer and converts each failure into a [`Fault`] before returning.
 //! It renders the error and its sources once, tracking where the error's own text ends.
 //! [`Bounded`] keeps one character past the byte limit so the log can mark a cut. Once full,
-//! it refuses that write and every later write with [`fmt::Error`]. A formatting panic leaves
-//! a fixed suffix within the limit. [`drop_or_forget`] catches a panic while dropping an
-//! application value and leaks that second payload to avoid another panic on drop.
+//! it refuses that write and every later write with [`fmt::Error`]. A formatting panic and
+//! a formatter that returns an error before the limit leave distinct suffixes within the
+//! limit. [`drop_or_forget`] catches a panic while dropping an application value and leaks
+//! that second payload to avoid another panic on drop.
 //!
 //! A formatter that never returns can still block its task. The writer cannot limit
 //! memory the formatter allocates internally.
@@ -68,6 +69,7 @@ pub(super) struct Fault {
 
 const LIMIT: usize = SessionConfig::MAX_INTERNAL_ERROR_MESSAGE;
 const FALLBACK: &str = "the error panicked while formatted";
+const REFUSED: &str = "the error failed to format";
 
 #[derive(Default)]
 struct Bounded(String);
@@ -86,12 +88,12 @@ impl Bounded {
     if self.0.len() > LIMIT { Err(fmt::Error) } else { Ok(()) }
   }
 
-  fn fallback(&mut self) {
+  fn fallback(&mut self, suffix: &str) {
     if !self.0.is_empty() {
-      self.0.truncate(self.0.floor_char_boundary(LIMIT - FALLBACK.len() - 2));
+      self.0.truncate(self.0.floor_char_boundary(LIMIT - suffix.len() - 2));
       self.0.push_str(": ");
     }
-    self.0.push_str(FALLBACK);
+    self.0.push_str(suffix);
   }
 }
 
@@ -114,9 +116,9 @@ impl Fault {
     match rendered {
       Err(payload) => {
         drop_or_forget(payload);
-        text.fallback();
+        text.fallback(FALLBACK);
       }
-      Ok(Err(_)) if text.check_limit().is_ok() => text.fallback(),
+      Ok(Err(_)) if text.check_limit().is_ok() => text.fallback(REFUSED),
       _ => {}
     }
     drop_or_forget(error);

@@ -3855,6 +3855,7 @@ enum BrokenError {
   Display(Arc<FailureTasks>),
   Source(Arc<FailureTasks>),
   Drop(Arc<FailureTasks>),
+  Refuses,
   Writes(Arc<AtomicUsize>),
   Cycle,
 }
@@ -3865,6 +3866,10 @@ impl std::fmt::Display for BrokenError {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     match self {
       Self::Display(tasks) => tasks.fail("display"),
+      Self::Refuses => {
+        f.write_str("outer")?;
+        Err(std::fmt::Error)
+      }
       Self::Source(_) | Self::Drop(_) => f.write_str("outer"),
       Self::Writes(count) => {
         for _ in 0..1_000_000 {
@@ -3952,6 +3957,17 @@ async fn check_broken_call(handler: Handler, message: &str, field: &str, disclos
 }
 
 const FORMATTING_PANIC: &str = "the error panicked while formatted";
+
+#[tokio::test]
+async fn logs_a_display_that_returns_an_error_as_a_formatting_failure() {
+  check_broken_call(
+    broken_handler(|| BrokenError::Refuses),
+    "failed unexpectedly",
+    "error=outer: the error failed to format",
+    None,
+  )
+  .await;
+}
 
 #[tokio::test]
 async fn survives_an_unexpected_error_whose_display_panics() {
