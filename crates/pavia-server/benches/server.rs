@@ -2,6 +2,9 @@
 //! (§8.1), looking up a declared client method, rendering its manifest (§12.2), and one session
 //! served over an in-memory pipe, set up once per benchmark, answering a client CALL (§8.2),
 //! reading the caller's user ID and group membership (`session/loopback/caller`, §7.5, §13.2),
+//! isolating panics in calls, notifications and authentication (C3.5),
+//! logging unexpected call and notification errors to a sink with a fresh session per iteration
+//! so the per-session failure limit never suppresses the measured event,
 //! making a server call to a declared client method that the client answers with RESULT or
 //! ERROR (§8.8, §8.4), and notifying the client from a handler, whose context checks it against
 //! the client declarations and queues it as checked, so the session sends it as it is, or by a
@@ -39,15 +42,16 @@ use std::time::Duration;
 mod test_user;
 
 use bytes::Bytes;
-use criterion::{Criterion, criterion_group, criterion_main};
+use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use futures_util::{FutureExt, SinkExt, StreamExt};
 use pavia_proto::data::{Codec, EncodeError, Value};
 use pavia_proto::error::ErrorStatus;
+use pavia_proto::frame::Auth;
 use pavia_proto::registry::{CloseCode, StatusCode};
 use pavia_proto::session::{Command, Config as SessionConfig, Ending};
 use pavia_proto::session_id::SessionId;
 use pavia_proto::stream::Shape;
-use pavia_server::auth::{AllowAll, Authenticator, Permissive, Principal};
+use pavia_server::auth::{AllowAll, AuthFailure, Authenticator, Permissive, Principal, RequestContext};
 use pavia_server::manifest;
 use pavia_server::methods::{
   Accepts, Handler, HandlerContext, HandlerError, MethodEntry, MethodName, MethodRegistry, StatusError, Yields,
@@ -420,6 +424,13 @@ fn declared_methods() -> (Arc<MethodRegistry<Handler>>, mpsc::UnboundedReceiver<
   methods
     .register_server_method("bench/tick", MethodEntry::notify(tick))
     .expect("a new name");
+  let crash = Handler::new(0, |_| async { panic!("benchmark panic") });
+  methods
+    .register_server_method("bench/crash", MethodEntry::call(crash.clone()))
+    .expect("a new name");
+  methods
+    .register_server_method("bench/panic", MethodEntry::notify(crash))
+    .expect("a new name");
   methods
     .register_client_method("ui/confirm", MethodEntry::call(()).returns::<bool>())
     .expect("a new name");
@@ -590,6 +601,91 @@ fn session_loopback_caller(c: &mut Criterion) {
   });
 }
 
+fn with_silent_panics(run: impl FnOnce()) {
+  let original = Arc::new(std::panic::take_hook());
+  let forward = Arc::clone(&original);
+  std::panic::set_hook(Box::new(move |info| {
+    if info.payload_as_str() != Some("benchmark panic") {
+      forward(info);
+    }
+  }));
+  let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
+  drop(std::panic::take_hook());
+  std::panic::set_hook(Arc::into_inner(original).expect("the forwarding hook was dropped"));
+  if let Err(payload) = result {
+    std::panic::resume_unwind(payload);
+  }
+}
+
+fn session_loopback_panic_call(c: &mut Criterion) {
+  with_silent_panics(|| {
+    let (runtime, mut client, _ticks) = loopback();
+    let reply = runtime.block_on(async {
+      client.stream += 2;
+      let stream = client.stream;
+      client.send(call(stream, "bench/crash", &[0x80])).await;
+      client.reply(stream).await
+    });
+    assert_eq!((reply.frame_type, reply.status()), (ERROR, Some(13)));
+    c.bench_function("session/loopback/panic_call", |b| {
+      b.iter(|| runtime.block_on(client.call("bench/crash", black_box(&[0x80]), None)));
+    });
+  });
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("loading failed")]
+struct LoadFailed(#[source] std::io::Error);
+
+fn session_loopback_log_unexpected(c: &mut Criterion) {
+  let subscriber = tracing_subscriber::fmt().with_writer(std::io::sink).finish();
+  let _guard = tracing::subscriber::set_default(subscriber);
+  let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
+  let (mut methods, mut ticks) = declared_methods();
+  let entries = Arc::get_mut(&mut methods).expect("the registry is still private");
+  let failure = Handler::fallible(0, |_| async {
+    Err(HandlerError::unexpected(LoadFailed(std::io::Error::other(
+      "disk\nfull\u{1b}",
+    ))))
+  });
+  entries
+    .register_server_method("bench/fail", MethodEntry::call(failure.clone()))
+    .expect("a new name");
+  entries
+    .register_server_method("bench/fail_notify", MethodEntry::notify(failure))
+    .expect("a new name");
+  let registry = Registry::new();
+  let endpoint = endpoint("/rt", methods, registry.clone(), Permissive);
+  let fresh = || runtime.block_on(connect(&endpoint, &registry));
+  c.bench_function("session/loopback/log_unexpected_call", |b| {
+    b.iter_batched_ref(
+      fresh,
+      |client| {
+        runtime.block_on(async {
+          client.send(call(2, "bench/fail", black_box(&[0x80]))).await;
+          let reply = client.reply(2).await;
+          assert_eq!((reply.frame_type, reply.status()), (ERROR, Some(13)));
+        });
+      },
+      BatchSize::PerIteration,
+    );
+  });
+  c.bench_function("session/loopback/log_unexpected_notify", |b| {
+    b.iter_batched_ref(
+      fresh,
+      |client| {
+        runtime.block_on(async {
+          client
+            .send(client_notification("bench/fail_notify", black_box(&[0x80])))
+            .await;
+          client_notify_round(client, &mut ticks).await;
+        });
+      },
+      BatchSize::PerIteration,
+    );
+  });
+}
+
 fn server_call_bench(c: &mut Criterion, name: &str, answer: &Answer, expected: &[u8]) {
   let (runtime, mut client, _ticks) = loopback();
   let received = runtime.block_on(client.call("bench/confirm", &[0x80], Some(answer)));
@@ -681,6 +777,22 @@ fn session_loopback_client_notify(c: &mut Criterion) {
   assert!(ticks.try_recv().is_err(), "one NOTIFY runs its handler once");
   c.bench_function("session/loopback/client_notify", |b| {
     b.iter(|| runtime.block_on(client_notify_round(&mut client, &mut ticks)));
+  });
+}
+
+async fn panic_notify_round(client: &mut Client, ticks: &mut mpsc::UnboundedReceiver<()>) {
+  client.send(client_notification("bench/panic", black_box(&[0x80]))).await;
+  client_notify_round(client, ticks).await;
+}
+
+fn session_loopback_panic_notify(c: &mut Criterion) {
+  with_silent_panics(|| {
+    let (runtime, mut client, mut ticks) = loopback();
+    runtime.block_on(panic_notify_round(&mut client, &mut ticks));
+    assert!(ticks.try_recv().is_err(), "only the following tick ran");
+    c.bench_function("session/loopback/panic_notify", |b| {
+      b.iter(|| runtime.block_on(panic_notify_round(&mut client, &mut ticks)));
+    });
   });
 }
 
@@ -1278,22 +1390,45 @@ fn session_loopback_user(c: &mut Criterion) {
 
 /// Measures an application's out-of-bounds user ID through the protocol CLOSE response.
 fn session_loopback_user_refused(c: &mut Criterion) {
+  let auth = TestUser::Fixed(Principal::for_user("x".repeat(MAX_USER_ID_BYTES + 1)));
+  bench_internal_close(c, "session/loopback/connect_user_refused", auth);
+}
+
+#[derive(Clone)]
+struct PanickingAuthenticator;
+
+impl Authenticator for PanickingAuthenticator {
+  fn schemes(&self) -> &[String] {
+    &[]
+  }
+
+  async fn authenticate(&self, _: Option<&Auth>, _: &RequestContext) -> Result<Principal, AuthFailure> {
+    panic!("benchmark panic")
+  }
+}
+
+fn session_loopback_connect_authenticator_panic(c: &mut Criterion) {
+  with_silent_panics(|| {
+    bench_internal_close(c, "session/loopback/connect_authenticator_panic", PanickingAuthenticator);
+  });
+}
+
+fn bench_internal_close(c: &mut Criterion, name: &str, auth: impl Authenticator + Clone + 'static) {
   let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
   let registry = Registry::new();
-  let auth = TestUser::Fixed(Principal::for_user("x".repeat(MAX_USER_ID_BYTES + 1)));
   let endpoint = endpoint("/rt", Arc::new(MethodRegistry::new()), registry.clone(), auth);
   let close = frame(0, 0x07, &[0xa1, 0x06, 0x08], &[]);
-  c.bench_function("session/loopback/connect_user_refused", |b| {
-    b.iter(|| {
-      runtime.block_on(async {
-        let mut socket = send_hello(endpoint_pipe(&endpoint), hello()).await;
-        let Some(Ok(Message::Binary(message))) = socket.next().await else {
-          panic!("no protocol CLOSE");
-        };
-        assert_eq!(message.as_ref(), close.as_slice());
-      })
+  let connect = || {
+    runtime.block_on(async {
+      let mut socket = send_hello(endpoint_pipe(&endpoint), hello()).await;
+      let Some(Ok(Message::Binary(message))) = socket.next().await else {
+        panic!("no protocol CLOSE");
+      };
+      assert_eq!(message.as_ref(), close.as_slice());
     });
-  });
+  };
+  connect();
+  c.bench_function(name, |b| b.iter(connect));
   assert!(registry.is_empty());
 }
 
@@ -1658,6 +1793,10 @@ criterion_group!(
   manifest_render,
   session_loopback_call,
   session_loopback_caller,
+  session_loopback_panic_call,
+  session_loopback_panic_notify,
+  session_loopback_log_unexpected,
+  session_loopback_connect_authenticator_panic,
   session_loopback_server_call,
   session_loopback_notify,
   session_loopback_raw_notify,

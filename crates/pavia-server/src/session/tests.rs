@@ -544,9 +544,13 @@ impl Authenticator for Recording {
 }
 
 fn bearer_hello() -> Vec<u8> {
+  hello_with_bearer(b"good")
+}
+
+fn hello_with_bearer(token: &[u8; 4]) -> Vec<u8> {
   let mut hello = hello_header(3, b"cbor");
   hello.extend([0x18, 0x21, 0xa2, 0x0d, 0x64]);
-  hello.extend(b"good");
+  hello.extend(token);
   hello.extend([0x18, 0x23, 0x66]);
   hello.extend(b"bearer");
   raw_frame(0x01, &hello)
@@ -676,6 +680,68 @@ async fn closes_before_welcome_when_the_authenticator_returns_an_invalid_user_id
     if !user.is_empty() {
       assert!(!text.contains(&user));
     }
+  }
+}
+
+enum PanicAt {
+  Construction,
+  FirstPoll,
+  AfterYield,
+}
+
+impl Authenticator for PanicAt {
+  fn schemes(&self) -> &[String] {
+    &[]
+  }
+
+  fn authenticate(
+    &self,
+    auth: Option<&Auth>,
+    _: &RequestContext,
+  ) -> impl Future<Output = Result<Principal, AuthFailure>> + Send {
+    let bad = !matches!(&auth.unwrap().token, pavia_proto::frame::Token::Text(value) if value == "good");
+    if bad && matches!(self, Self::Construction) {
+      std::panic::panic_any(long_panic());
+    }
+    async move {
+      if bad {
+        if matches!(self, Self::AfterYield) {
+          tokio::task::yield_now().await;
+        }
+        std::panic::panic_any(long_panic());
+      }
+      Ok(Principal::anonymous())
+    }
+  }
+}
+
+#[tokio::test]
+async fn authenticator_panic_closes_only_that_session_with_internal() {
+  for when in [PanicAt::Construction, PanicAt::FirstPoll, PanicAt::AfterYield] {
+    let (log, _guard) = capture_log();
+    let registry = Registry::new();
+    let (address, ending) = listen_with(registry.clone(), SessionConfig::default(), Arc::new(when)).await;
+    let mut socket = open(TcpStream::connect(address).await.unwrap()).await;
+    send(&mut socket, hello_with_bearer(b"fail")).await;
+    let (binary, code, reason) = closed(&mut socket).await;
+    assert_eq!(binary, [close_frame(8)]);
+    assert_eq!(code, WsCloseCode::from(4008));
+    assert!(reason.is_empty());
+    assert_eq!(
+      ending.await.unwrap(),
+      Ending::Closed {
+        code: CloseCode::Internal,
+        msg: None,
+        by: Side::Server,
+      }
+    );
+    assert!(registry.is_empty());
+    assert_eq!(lines_naming(&log, "ERROR"), 1);
+    assert_eq!(lines_naming(&log, "authenticator panicked"), 1);
+    assert_cut_panic(&log.text());
+    let mut next = open(TcpStream::connect(address).await.unwrap()).await;
+    send(&mut next, bearer_hello()).await;
+    next_welcome(&mut next).await;
   }
 }
 
@@ -1526,6 +1592,41 @@ async fn refuses_an_unknown_method_and_a_notify_method_without_running_anything(
   assert_refused(&next_answer(&mut socket).await, 4, 3);
 }
 
+struct PanicOn(&'static str);
+
+impl Authorizer for PanicOn {
+  async fn authorize(&self, _: &Principal, method: &MethodName) -> bool {
+    assert_ne!(method.as_str(), self.0, "the authorizer fails");
+    true
+  }
+}
+
+#[tokio::test]
+async fn panic_isolation_keeps_serving_after_an_authorizer_panics() {
+  let (methods, runs) = chat();
+  let (mut socket, _) = serving_as(methods, SessionConfig::default(), Arc::new(PanicOn("chat/send"))).await;
+  send(&mut socket, call_frame(2, "chat/send", GENERAL_HELLO)).await;
+  assert_error(&next_answer(&mut socket).await, 2, 13);
+  assert_eq!(runs.load(Ordering::SeqCst), 0);
+  send(&mut socket, call_frame(4, "chat/ping", &[0x80])).await;
+  let answer = next_answer(&mut socket).await;
+  assert_eq!((answer.stream, answer.frame_type), (4, 0x13));
+}
+
+#[tokio::test]
+async fn panic_isolation_runs_the_next_notification_after_an_authorizer_panics() {
+  let (log, _logging) = capture_log();
+  let (methods, record, _) = notified();
+  let (mut socket, id) = serving_as(methods, SessionConfig::default(), Arc::new(PanicOn("chat/typing"))).await;
+  send(&mut socket, notification_frame("chat/typing", GENERAL)).await;
+  send(&mut socket, notification_frame("test/fast", &[0x80])).await;
+  eventually(|| !record.lock().unwrap().is_empty(), "the next notification to run").await;
+  assert_eq!(*record.lock().unwrap(), ["b"]);
+  assert_eq!(lines_naming(&log, "the authorizer fails"), 1);
+  assert_every_line_names(&log, &id);
+  pinged(&mut socket, 2).await;
+}
+
 #[tokio::test]
 async fn answers_internal_when_the_handler_panics_and_keeps_the_session() {
   let (methods, _) = chat();
@@ -1555,6 +1656,27 @@ fn slow() -> (MethodRegistry<Handler>, Arc<Semaphore>, Arc<AtomicUsize>) {
     )
     .unwrap();
   (methods, gate, runs)
+}
+
+#[tokio::test]
+async fn panic_isolation_keeps_a_call_running_in_another_session() {
+  let (mut methods, gate, runs) = slow();
+  methods
+    .register_server_method(
+      "chat/crash",
+      MethodEntry::call(Handler::new(0, |_| async { panic!("handler failed") })),
+    )
+    .unwrap();
+  let (endpoint, _endings) = recording(&Registry::new(), methods, SessionConfig::default());
+  let (mut first, _) = welcomed_over_duplex(&endpoint).await;
+  let (mut second, _) = welcomed_over_duplex(&endpoint).await;
+  send(&mut first, call_frame(2, "chat/slow", &[0x80])).await;
+  eventually(|| runs.load(Ordering::SeqCst) == 1, "the slow call to start").await;
+  send(&mut second, call_frame(2, "chat/crash", &[0x80])).await;
+  assert_hidden(&next_answer(&mut second).await);
+  gate.add_permits(1);
+  let answer = next_answer(&mut first).await;
+  assert_eq!((answer.stream, answer.frame_type), (2, 0x13));
 }
 
 #[tokio::test]
@@ -1823,12 +1945,14 @@ fn put_varint(out: &mut Vec<u8>, value: usize) {
   }
 }
 
-fn call_with_header(stream: u8, header: &[u8], data: &[u8]) -> Vec<u8> {
+fn call_with_header(stream: usize, header: &[u8], data: &[u8]) -> Vec<u8> {
   let mut payload = Vec::new();
   put_varint(&mut payload, header.len());
   payload.extend(header);
   payload.extend(data);
-  let mut frame = vec![stream, 0x10, 0x00];
+  let mut frame = Vec::new();
+  put_varint(&mut frame, stream);
+  frame.extend([0x10, 0x00]);
   put_varint(&mut frame, payload.len());
   frame.extend(payload);
   frame
@@ -2224,6 +2348,58 @@ async fn logs_the_source_chain_of_an_unexpected_error() {
   assert!(logged.contains("disk full"), "{logged}");
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("request\nfailed\u{1b}")]
+struct RequestFailed(#[source] LoadFailed);
+
+fn failing_with_sources() -> Handler {
+  Handler::fallible(0, |_| async {
+    let cause = format!("disk\nfull\u{1b}{}private tail", "x".repeat(1100));
+    Err(HandlerError::unexpected(RequestFailed(LoadFailed(io::Error::other(cause)))))
+  })
+}
+
+fn assert_cut_error(log: &Captured) {
+  let text = log.text();
+  let prefix = "request\nfailed\u{1b}: loading the user failed: disk\nfull\u{1b}";
+  let padding = "x".repeat(SessionConfig::MAX_INTERNAL_ERROR_MESSAGE - prefix.len());
+  let expected = format!("error={}{padding}…", prefix.escape_debug());
+  assert_eq!(text.lines().count(), 1);
+  assert!(text.contains(&expected), "{text}");
+  assert!(!text.contains('\u{1b}'));
+  assert!(!text.contains("private tail"));
+}
+
+#[tokio::test]
+async fn cuts_and_escapes_the_unexpected_call_error_chain() {
+  let (log, _logging) = capture_log();
+  let mut methods = MethodRegistry::new();
+  methods
+    .register_server_method("test/load", MethodEntry::call(failing_with_sources()))
+    .unwrap();
+  let mut socket = serving(Arc::new(methods)).await;
+  send(&mut socket, call_frame(2, "test/load", &[0x80])).await;
+  assert_hidden(&next_answer(&mut socket).await);
+  assert_cut_error(&log);
+}
+
+#[tokio::test]
+async fn cuts_and_escapes_the_unexpected_notification_error_chain() {
+  let (log, _logging) = capture_log();
+  let mut methods = MethodRegistry::new();
+  methods
+    .register_server_method("test/notify", MethodEntry::notify(failing_with_sources()))
+    .unwrap();
+  let (mut socket, _) = serving_notified(Arc::new(methods)).await;
+  send(&mut socket, notification_frame("test/notify", &[0x80])).await;
+  eventually(
+    || log.text().contains("notification failed unexpectedly"),
+    "the error to be logged",
+  )
+  .await;
+  assert_cut_error(&log);
+}
+
 #[tokio::test]
 async fn answers_internal_when_a_deliberate_detail_does_not_encode() {
   let (answer, logged) = logged_answer("users/odd").await;
@@ -2251,6 +2427,116 @@ async fn cuts_a_long_disclosed_error_on_a_character_boundary() {
   let answer = next_answer(&mut socket).await;
   assert_eq!(answer.header[&6], Value::from(13));
   assert_eq!(answer.header[&7], Value::Text(format!("x{}", "é".repeat(511))));
+}
+
+fn long_panic() -> String {
+  format!("{}private tail", "é".repeat(600))
+}
+
+fn panic_methods() -> Arc<MethodRegistry<Handler>> {
+  let mut methods = MethodRegistry::new();
+  let long = Handler::new(0, |_| async { std::panic::panic_any(long_panic()) });
+  methods
+    .register_server_method("test/long", MethodEntry::call(long.clone()))
+    .unwrap();
+  methods
+    .register_server_method("test/notify", MethodEntry::notify(long))
+    .unwrap();
+  methods
+    .register_server_method(
+      "test/escape",
+      MethodEntry::call(Handler::new(0, |_| async { panic!("line\u{1b}\nnext") })),
+    )
+    .unwrap();
+  methods
+    .register_server_method(
+      "test/number",
+      MethodEntry::call(Handler::new(0, |_| async { std::panic::panic_any(7_u32) })),
+    )
+    .unwrap();
+  Arc::new(methods)
+}
+
+fn assert_cut_panic(text: &str) {
+  assert!(text.contains(&format!("panic={}…", "é".repeat(512))));
+  assert!(!text.contains("private tail"));
+}
+
+#[tokio::test]
+async fn panic_text_is_private_in_production_and_cut_and_escaped_in_the_log() {
+  let (log, _logging) = capture_log();
+  let (mut socket, id) = serving_as(panic_methods(), SessionConfig::default(), Arc::new(AllowAll)).await;
+  send(&mut socket, call_frame(2, "test/long", &[0x80])).await;
+  assert_hidden(&next_answer(&mut socket).await);
+  send(&mut socket, call_frame(4, "test/escape", &[0x80])).await;
+  let answer = next_answer(&mut socket).await;
+  assert_error(&answer, 4, 13);
+  assert_eq!(answer.header[&7], Value::Text("internal error".into()));
+  let text = log.text();
+  assert_cut_panic(&text);
+  assert!(text.contains(r"panic=line\u{1b}\nnext"));
+  assert!(!text.contains('\u{1b}'));
+  assert_eq!(lines_naming(&log, "call handler panicked"), 2);
+  assert_every_line_names(&log, &id);
+}
+
+#[tokio::test]
+async fn panic_text_reaches_the_client_without_task_details_in_development() {
+  let mut config = SessionConfig::default();
+  config.disclose_internal_errors = true;
+  let mut socket = serving_with(panic_methods(), config).await;
+  for (stream, method, expected) in [
+    (2, "test/escape", "line\u{1b}\nnext".to_owned()),
+    (4, "test/long", "é".repeat(512)),
+  ] {
+    send(&mut socket, call_frame(stream, method, &[0x80])).await;
+    let answer = next_answer(&mut socket).await;
+    assert_error(&answer, stream.into(), 13);
+    assert_eq!(answer.header[&7], Value::Text(expected));
+  }
+}
+
+#[tokio::test]
+async fn panic_text_has_a_fixed_fallback_for_other_payloads() {
+  let (log, _logging) = capture_log();
+  let mut config = SessionConfig::default();
+  config.disclose_internal_errors = true;
+  let mut socket = serving_with(panic_methods(), config).await;
+  send(&mut socket, call_frame(2, "test/number", &[0x80])).await;
+  let answer = next_answer(&mut socket).await;
+  assert_error(&answer, 2, 13);
+  assert_eq!(answer.header[&7], Value::Text("the panic payload is not text".into()));
+  assert!(log.text().contains("panic=the panic payload is not text"));
+}
+
+#[tokio::test]
+async fn cuts_control_characters_before_escaping_them() {
+  let (log, _logging) = capture_log();
+  let mut methods = MethodRegistry::new();
+  methods
+    .register_server_method(
+      "test/escapes",
+      MethodEntry::call(Handler::new(0, |_| async { std::panic::panic_any("\u{1b}".repeat(1100)) })),
+    )
+    .unwrap();
+  let (mut socket, _) = serving_notified(Arc::new(methods)).await;
+  send(&mut socket, call_frame(2, "test/escapes", &[0x80])).await;
+  assert_error(&next_answer(&mut socket).await, 2, 13);
+  let text = log.text();
+  let expected = format!("panic={}…", r"\u{1b}".repeat(1024));
+  assert!(text.contains(&expected), "{}", text.len());
+  assert!(!text.contains(&r"\u{1b}".repeat(1025)));
+}
+
+#[tokio::test]
+async fn panic_text_is_cut_in_the_notification_log() {
+  let (log, _logging) = capture_log();
+  let (mut socket, id) = serving_notified(panic_methods()).await;
+  send(&mut socket, notification_frame("test/notify", &[0x80])).await;
+  eventually(|| lines_naming(&log, "test/notify") == 1, "the panic to be logged").await;
+  assert_cut_panic(&log.text());
+  assert!(log.text().contains("notification handler panicked"));
+  assert_every_line_names(&log, &id);
 }
 
 #[tokio::test]
@@ -2389,6 +2675,7 @@ fn bare_calls(methods: &MethodRegistry<Handler>) -> Calls<'_, AllowAll> {
     disclosure: Disclosure {
       generic: "internal error".to_owned(),
       disclose: false,
+      failures: super::FailureLog::default(),
     },
     limits: DataLimits::default(),
     running: JoinSet::new(),
@@ -2630,6 +2917,22 @@ async fn hangs() -> Result<Finished, Failed> {
   std::future::pending().await
 }
 
+#[tokio::test(start_paused = true)]
+async fn panic_after_a_paused_sleep_answers_internal_and_logs_once() {
+  let (log, _logging) = capture_log();
+  let outcome = settled(
+    async {
+      tokio::time::sleep(Duration::from_millis(1)).await;
+      panic!("late panic under paused time")
+    },
+    false,
+    &[],
+  )
+  .await;
+  assert!(answers(&outcome.command, StatusCode::Internal), "{:?}", outcome.command);
+  assert_eq!(lines_naming(&log, "late panic under paused time"), 1);
+}
+
 #[tokio::test]
 async fn reads_the_undecodable_flag_on_every_way_a_handler_ends() {
   let (log, _logging) = capture_log();
@@ -2652,6 +2955,7 @@ async fn reads_the_undecodable_flag_on_every_way_a_handler_ends() {
     );
   }
   assert!(!log.text().contains("call failed unexpectedly"), "{}", log.text());
+  assert_eq!(lines_naming(&log, "call handler panicked"), 0);
 }
 
 #[tokio::test]
@@ -2662,9 +2966,11 @@ async fn answers_internal_for_a_panic_when_no_item_failed_to_decode() {
 
 #[tokio::test]
 async fn answers_cancelled_over_the_undecodable_flag_whatever_the_handler_did() {
+  let (log, _logging) = capture_log();
   let returned = settled(async { Ok(Finished::Result(Arg::Null)) }, true, &[Act::Cancel]).await;
   let panicked = settled(panics(), true, &[Act::Cancel]).await;
   let both = settled(panics(), true, &[Act::Undecodable, Act::Cancel]).await;
+  assert_eq!(lines_naming(&log, "call handler panicked"), 2);
   for outcome in [returned, panicked, both] {
     assert!(answers(&outcome.command, StatusCode::Cancelled), "{:?}", outcome.command);
   }
@@ -2914,6 +3220,200 @@ async fn pinged(socket: &mut Socket, stream: u8) {
   assert_eq!((answer.stream, answer.frame_type), (u64::from(stream), 0x13));
 }
 
+async fn internal_calls(socket: &mut Socket, method: &str, start: usize, count: usize) {
+  let mut header = method_header(method, 2);
+  header.extend([0x05, 0]);
+  for index in 0..count {
+    let stream = start + 2 * index;
+    send(socket, call_with_header(stream, &header, &[0x80])).await;
+    let answer = next_answer(socket).await;
+    assert_error(&answer, u64::try_from(stream).unwrap(), 13);
+    assert_eq!(answer.header[&7], Value::Text("internal error".into()));
+  }
+}
+
+fn assert_limited(log: &Captured, session: &SessionId, method: &str, what: &str, message: &str) {
+  let text = log.text();
+  let lines: Vec<_> = text
+    .lines()
+    .filter(|line| line.contains(method) && line.contains(session.as_str()))
+    .collect();
+  assert_eq!(lines.len(), 6, "{method}");
+  for line in &lines[..5] {
+    assert!(line.contains(message), "{line}");
+    assert!(line.contains(&format!("method=\"{method}\"")), "{line}");
+  }
+  assert!(lines[5].contains(&format!("what=\"{what}\"")), "{}", lines[5]);
+  assert!(lines[5].contains("no more of these failures are logged"), "{}", lines[5]);
+}
+
+#[tokio::test]
+async fn failure_log_limits_panics_per_method_and_session_without_losing_answers() {
+  let (log, _guard) = capture_log();
+  let (mut methods, _) = chat();
+  Arc::get_mut(&mut methods)
+    .unwrap()
+    .register_server_method(
+      "chat/other",
+      MethodEntry::call(Handler::new(0, |_| async { panic!("another panic") })),
+    )
+    .unwrap();
+  let (mut first, id) = serving_notified(Arc::clone(&methods)).await;
+  internal_calls(&mut first, "chat/crash", 2, 1000).await;
+  assert_eq!(lines_naming(&log, "chat/crash"), 6);
+  assert_limited(&log, &id, "chat/crash", "call", "call handler panicked");
+  internal_calls(&mut first, "chat/other", 2002, 1).await;
+  assert_eq!(lines_naming(&log, "chat/other"), 1);
+  let (mut second, second_id) = serving_notified(methods).await;
+  internal_calls(&mut second, "chat/crash", 2, 1).await;
+  assert_eq!(lines_naming(&log, "chat/crash"), 7);
+  assert!(
+    log
+      .text()
+      .lines()
+      .any(|line| line.contains(second_id.as_str()) && line.contains("chat/crash"))
+  );
+  for line in log.text().lines().filter(|line| line.contains("call handler panicked")) {
+    assert!(line.contains("stream="), "{line}");
+  }
+}
+
+#[tokio::test]
+async fn failure_log_limits_unexpected_errors_and_unencodable_details() {
+  let (log, _guard) = capture_log();
+  let (mut socket, id) = serving_notified(failing()).await;
+  internal_calls(&mut socket, "users/save", 2, 1000).await;
+  assert_eq!(lines_naming(&log, "users/save"), 6);
+  assert_limited(&log, &id, "users/save", "call", "call failed unexpectedly");
+  internal_calls(&mut socket, "users/odd", 2002, 8).await;
+  assert_limited(&log, &id, "users/odd", "call", "call failed unexpectedly");
+  for line in log.text().lines().filter(|line| line.contains("call failed unexpectedly")) {
+    assert!(line.contains("stream="), "{line}");
+  }
+}
+
+#[tokio::test]
+async fn failure_log_gives_each_failure_kind_of_one_method_its_own_limit() {
+  let (log, _guard) = capture_log();
+  let count = Arc::new(AtomicUsize::new(0));
+  let handler = Handler::fallible(0, move |_| {
+    let n = count.fetch_add(1, Ordering::Relaxed);
+    async move {
+      match n {
+        0..6 => panic!("first kind"),
+        6..12 => Err(HandlerError::unexpected("second kind")),
+        _ => Ok(Arg::Simple(25)),
+      }
+    }
+  });
+  let mut methods = MethodRegistry::new();
+  methods
+    .register_server_method("test/mixed", MethodEntry::call(handler))
+    .unwrap();
+  let (mut socket, id) = serving_notified(Arc::new(methods)).await;
+  internal_calls(&mut socket, "test/mixed", 2, 20).await;
+  assert_eq!(lines_naming(&log, "test/mixed"), 18);
+  assert_eq!(lines_naming(&log, "first kind"), 5);
+  assert_eq!(lines_naming(&log, "second kind"), 5);
+  let text = log.text();
+  let mut notices = text
+    .lines()
+    .filter(|line| line.contains("no more of these failures are logged"));
+  for kind in ["Panic", "Unexpected", "Unencodable"] {
+    let line = notices.next().unwrap();
+    assert!(line.contains(&format!("failure={kind}")), "{line}");
+  }
+  assert_eq!(notices.next(), None);
+  assert_every_line_names(&log, &id);
+}
+
+#[tokio::test]
+async fn failure_log_counts_an_unencodable_result_apart_from_an_unexpected_error() {
+  let (log, _guard) = capture_log();
+  let count = Arc::new(AtomicUsize::new(0));
+  let handler = Handler::fallible(0, move |_| {
+    let n = count.fetch_add(1, Ordering::Relaxed);
+    async move {
+      if n < 6 {
+        Ok(nested(300))
+      } else {
+        Err(HandlerError::unexpected("second kind"))
+      }
+    }
+  });
+  let mut methods = MethodRegistry::new();
+  methods
+    .register_server_method("test/mixed", MethodEntry::call(handler))
+    .unwrap();
+  let (mut socket, _) = serving_notified(Arc::new(methods)).await;
+  internal_calls(&mut socket, "test/mixed", 2, 12).await;
+  assert_eq!(lines_naming(&log, "test/mixed"), 12, "{}", log.text());
+}
+
+#[tokio::test]
+async fn failure_log_counts_an_unencodable_detail_apart_from_an_unexpected_error() {
+  let (log, _guard) = capture_log();
+  let count = Arc::new(AtomicUsize::new(0));
+  let handler = Handler::fallible(0, move |_| {
+    let n = count.fetch_add(1, Ordering::Relaxed);
+    async move {
+      if n < 6 {
+        let invalid = ErrorStatus::try_from(StatusCode::InvalidArgument).unwrap();
+        Err(StatusError::new(invalid, "odd detail").with_detail(Arg::Simple(25)).into())
+      } else {
+        Err(HandlerError::unexpected("second kind"))
+      }
+    }
+  });
+  let mut methods = MethodRegistry::new();
+  methods
+    .register_server_method("test/mixed_detail", MethodEntry::call(handler).error::<u32>())
+    .unwrap();
+  let (mut socket, _) = serving_notified(Arc::new(methods)).await;
+  internal_calls(&mut socket, "test/mixed_detail", 2, 12).await;
+  assert_eq!(lines_naming(&log, "test/mixed_detail"), 12, "{}", log.text());
+}
+
+#[tokio::test]
+async fn failure_log_counts_notification_panics_apart_from_unexpected_errors() {
+  let (log, _guard) = capture_log();
+  let count = Arc::new(AtomicUsize::new(0));
+  let handler = Handler::fallible(0, move |_| {
+    let n = count.fetch_add(1, Ordering::Relaxed);
+    async move {
+      if n < 6 {
+        panic!("first kind");
+      }
+      Err(HandlerError::unexpected("second kind"))
+    }
+  });
+  let (mut methods, record, _) = notified();
+  Arc::get_mut(&mut methods)
+    .unwrap()
+    .register_server_method("test/mixed", MethodEntry::notify(handler))
+    .unwrap();
+  let (mut socket, _) = serving_notified(methods).await;
+  send(&mut socket, notification_frame("test/mixed", &[0x80]).repeat(12)).await;
+  send(&mut socket, notification_frame("test/fast", &[0x80])).await;
+  eventually(|| !record.lock().unwrap().is_empty(), "the last notification to run").await;
+  assert_eq!(lines_naming(&log, "test/mixed"), 12, "{}", log.text());
+}
+
+#[tokio::test]
+async fn failure_log_limits_panicking_and_failing_notifications() {
+  let (log, _guard) = capture_log();
+  let (methods, record, _) = notified();
+  let (mut socket, id) = serving_notified(methods).await;
+  for (method, count) in [("test/panics", 1000), ("test/broken", 8), ("test/fast", 1)] {
+    send(&mut socket, notification_frame(method, &[0x80]).repeat(count)).await;
+  }
+  eventually(|| !record.lock().unwrap().is_empty(), "the last notification to run").await;
+  assert_eq!(lines_naming(&log, "test/panics"), 6);
+  assert_limited(&log, &id, "test/panics", "notification", "notification handler panicked");
+  assert_limited(&log, &id, "test/broken", "notification", "notification failed unexpectedly");
+  pinged(&mut socket, 2).await;
+}
+
 fn lines_naming(log: &Captured, method: &str) -> usize {
   log.text().lines().filter(|line| line.contains(method)).count()
 }
@@ -2990,6 +3490,28 @@ async fn drops_and_logs_once_a_notification_with_arguments_that_do_not_fit() {
   assert!(log.text().contains("expected 1 arguments, got 3"));
   assert_every_line_names(&log, &session);
   assert!(record.lock().unwrap().is_empty());
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("notifying failed")]
+struct NotifyFailed(#[source] io::Error);
+
+#[tokio::test]
+async fn logs_the_source_chain_of_an_unexpected_notification_error() {
+  let (log, _logging) = capture_log();
+  let mut methods = MethodRegistry::new();
+  methods
+    .register_server_method(
+      "test/chain",
+      MethodEntry::notify(Handler::fallible(0, |_| async {
+        Err(HandlerError::unexpected(NotifyFailed(io::Error::other("inner cause"))))
+      })),
+    )
+    .unwrap();
+  let (mut socket, _) = serving_notified(Arc::new(methods)).await;
+  send(&mut socket, notification_frame("test/chain", &[0x80])).await;
+  eventually(|| log.text().contains("notifying failed"), "the failure to be logged").await;
+  assert!(log.text().contains("notifying failed: inner cause"), "{}", log.text());
 }
 
 #[tokio::test]

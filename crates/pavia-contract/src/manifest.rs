@@ -1136,21 +1136,8 @@ impl Check<'_> {
 /// Text from a manifest as an error quotes it: its first [`MAX_NAME_BYTES`], then `…` when it is
 /// longer, [`escaped`], so the error stays one short line of text that shows in the order it was
 /// written.
-struct Shown<'a>(&'a str);
-
-fn shown(text: &str) -> Shown<'_> {
-  Shown(text)
-}
-
-impl fmt::Display for Shown<'_> {
-  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-    let end = self.0.floor_char_boundary(MAX_NAME_BYTES);
-    write!(formatter, "{}", escaped(&self.0[..end]))?;
-    if end < self.0.len() {
-      formatter.write_str("…")?;
-    }
-    Ok(())
-  }
+fn shown(text: &str) -> impl fmt::Display + '_ {
+  escaped_within(text, MAX_NAME_BYTES)
 }
 
 /// `text` whole, with control characters, line and paragraph separators and direction marks written
@@ -1159,14 +1146,28 @@ impl fmt::Display for Shown<'_> {
 /// other outside text, such as a path, writes it the same way with this.
 #[must_use]
 pub fn escaped(text: &str) -> impl fmt::Display + '_ {
-  Escaped(text)
+  escaped_within(text, text.len())
 }
 
-struct Escaped<'a>(&'a str);
+/// Like [`escaped`], with at most `max_bytes` of input. The text is cut at a character boundary
+/// before escaping. A trailing `…` marks omitted text.
+#[must_use]
+pub fn escaped_within(text: &str, max_bytes: usize) -> impl fmt::Display + '_ {
+  let end = text.floor_char_boundary(max_bytes);
+  Escaped {
+    text: &text[..end],
+    truncated: end < text.len(),
+  }
+}
+
+struct Escaped<'a> {
+  text: &'a str,
+  truncated: bool,
+}
 
 impl fmt::Display for Escaped<'_> {
   fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-    for character in self.0.chars() {
+    for character in self.text.chars() {
       if character.is_control() {
         write!(formatter, "{}", character.escape_debug())?;
       } else if moves_text(character) {
@@ -1174,6 +1175,9 @@ impl fmt::Display for Escaped<'_> {
       } else {
         write!(formatter, "{character}")?;
       }
+    }
+    if self.truncated {
+      formatter.write_str("…")?;
     }
     Ok(())
   }
