@@ -273,6 +273,34 @@ async fn counts_the_handshake_from_accept() {
   assert!(upgraded - accepted >= Duration::from_millis(90));
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn keeps_accepting_after_a_client_resets_before_accept() {
+  let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let address = listener.local_addr().unwrap();
+  let client = TcpStream::connect(address).await.unwrap();
+  client.set_zero_linger().unwrap();
+  drop(client);
+
+  let (app, _) = published(CHAT, "chat", MethodRegistry::new());
+  tokio::spawn(pavia_axum::serve(listener, app, EXPECT_WITHIN));
+  assert_eq!(get(address, CHAT).await.0, 426);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn returns_the_accept_error_when_the_listener_shuts_down() {
+  use std::os::fd::AsFd;
+
+  let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let fd = listener.as_fd().try_clone_to_owned().unwrap();
+  std::net::TcpStream::from(fd).shutdown(std::net::Shutdown::Both).unwrap();
+  let result = timeout(EXPECT_WITHIN, pavia_axum::serve(listener, Router::new(), EXPECT_WITHIN))
+    .await
+    .expect("the listener kept accepting after shutdown");
+  assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
+}
+
 #[tokio::test]
 async fn serves_other_clients_while_a_request_head_is_incomplete() {
   let config = Config::new(CHAT, &ValidConfig::default());
