@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use bytes::Bytes;
-use pavia_codec::{Problem, TypedError};
+use pavia_codec::TypedError;
 use pavia_proto::data::{self, Codec, DataLimits, DecodeError, Value};
 use thiserror::Error;
 use tokio::sync::mpsc;
@@ -151,7 +151,12 @@ impl Accepts {
         let item = match &call.typing {
           Some(typing) => {
             let ty = typing.accepts();
-            pavia_codec::decode(ty, &typing.types, &bytes, self.codec, &self.limits).map_err(AcceptError::from_typed)
+            pavia_codec::decode(ty, &typing.types, &bytes, self.codec, &self.limits).map_err(|error| {
+              match error.decode_failure() {
+                Some(failure) => AcceptError::Undecodable(failure),
+                None => AcceptError::Typed(error),
+              }
+            })
           }
           None => data::decode(&bytes, self.codec, &self.limits).map_err(AcceptError::Undecodable),
         };
@@ -198,15 +203,6 @@ pub enum AcceptError {
   /// The call takes no more items: it was cancelled or answered, or its session has ended.
   #[error("the call takes no more items")]
   Closed,
-}
-
-impl AcceptError {
-  fn from_typed(error: TypedError) -> Self {
-    match error.problem() {
-      Problem::Decode(error) => Self::Undecodable(*error),
-      _ => Self::Typed(error),
-    }
-  }
 }
 
 impl From<AcceptError> for HandlerError {

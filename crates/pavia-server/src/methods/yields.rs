@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use bytes::Bytes;
-use pavia_codec::{Problem, TypedError};
+use pavia_codec::TypedError;
 use pavia_proto::data::{Codec, EncodeError, Value};
 use pavia_proto::session::ItemRefused;
 use thiserror::Error;
@@ -88,7 +88,12 @@ impl Yields {
     let data = match &self.typing {
       Some(typing) => {
         let ty = typing.yields();
-        Bytes::from(pavia_codec::encode(ty, &typing.types, &item, self.codec).map_err(ItemError::from_typed)?)
+        let encoded =
+          pavia_codec::encode(ty, &typing.types, &item, self.codec).map_err(|error| match error.encode_failure() {
+            Some(failure) => ItemError::Encode(failure),
+            None => ItemError::Typed(error),
+          })?;
+        Bytes::from(encoded)
       }
       None => encode(&item, self.codec, 0).map_err(ItemError::Encode)?,
     };
@@ -130,16 +135,6 @@ pub enum ItemError {
   /// The session did not send the item's ITEM.
   #[error("the session did not send the item")]
   Refused(#[source] ItemRefused),
-}
-
-impl ItemError {
-  fn from_typed(error: TypedError) -> Self {
-    match error.problem() {
-      Problem::Encode(error) => Self::Encode(*error),
-      Problem::TooDeep => Self::Encode(EncodeError::TooDeep),
-      _ => Self::Typed(error),
-    }
-  }
 }
 
 impl From<ItemError> for HandlerError {

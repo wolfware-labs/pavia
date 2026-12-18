@@ -621,7 +621,7 @@ fn arguments(data: &Bytes, codec: Codec, limits: &DataLimits, method: &MethodEnt
   if let Some(typing) = method.typing() {
     return match pavia_codec::decode(&typing.params, &typing.types, data, codec, limits) {
       Ok(Value::Array(arguments)) => Ok(arguments),
-      Err(error) if matches!(error.problem(), pavia_codec::Problem::Decode(_)) => {
+      Err(error) if error.decode_failure().is_some() => {
         Err(Refusal::new(StatusCode::InvalidArgument, "arguments do not decode"))
       }
       _ => Err(Refusal::new(

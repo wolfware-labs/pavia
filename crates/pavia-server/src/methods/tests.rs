@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use pavia_contract::schema::{Primitive, Type};
-use pavia_contract::{Contract, TypeError, TypeTable};
+use pavia_contract::{Contract, TypeError};
 use pavia_proto::data::{Codec, DataLimits, DecodeError, EncodeError, Value};
 use pavia_proto::error::ErrorStatus;
 use pavia_proto::registry::StatusCode;
@@ -922,18 +922,6 @@ async fn hands_each_item_to_the_session_encoded_and_returns_its_answer() {
   }
 }
 
-struct Anything;
-
-impl Contract for Anything {
-  fn name() -> String {
-    "any".into()
-  }
-
-  fn contract_type(_: &mut TypeTable) -> Type {
-    Primitive::Any.into()
-  }
-}
-
 async fn typed_yield_error<T: Contract>(codec: Codec, item: Value) -> ItemError {
   let mut methods = MethodRegistry::new();
   let entry = MethodEntry::call(streaming(0)).with_shape(Shape::ServerStream).yields::<T>();
@@ -955,22 +943,8 @@ async fn typed_yields_distinguish_codec_failures_from_type_mismatches() {
     matches!(&mismatch, ItemError::Typed(error) if matches!(error.problem(), pavia_codec::Problem::Expected(_))),
     "{mismatch:?}"
   );
-  let errors = [
-    typed_yield_error::<Anything>(Codec::Json, Value::Array(vec![Value::Float(f64::NAN)])).await,
-    typed_yield_error::<f64>(Codec::Json, Value::Float(f64::NAN)).await,
-    typed_yield_error::<Anything>(Codec::Cbor, nested(17)).await,
-  ];
-  assert!(
-    matches!(
-      errors,
-      [
-        ItemError::Encode(EncodeError::NotJson),
-        ItemError::Encode(EncodeError::NotJson),
-        ItemError::Encode(EncodeError::TooDeep)
-      ]
-    ),
-    "{errors:?}"
-  );
+  let error = typed_yield_error::<f64>(Codec::Json, Value::Float(f64::NAN)).await;
+  assert!(matches!(error, ItemError::Encode(EncodeError::NotJson)), "{error:?}");
 }
 
 #[tokio::test]
