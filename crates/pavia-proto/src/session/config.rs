@@ -12,7 +12,8 @@ use crate::frame::{Limits, ServerLimits};
 use crate::wire::envelope::{self, DEFAULT_MAX_FRAME};
 use crate::wire::header::HeaderLimits;
 
-/// The `max_calls` a peer that advertises none accepts, and this server's default (§16).
+/// The `max_calls` a peer accepts when it advertises no limit, and the server's default
+/// for both `max_calls` and `max_server_calls` (§16).
 pub(super) const DEFAULT_MAX_CALLS: u64 = 100;
 /// The `window` a peer that advertises none grants, and this server's default (§16).
 pub(super) const DEFAULT_WINDOW: u64 = 256 << 10;

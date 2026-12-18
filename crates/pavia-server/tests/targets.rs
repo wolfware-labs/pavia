@@ -3,8 +3,6 @@
 #[allow(dead_code, reason = "this binary uses only the script runner's wire codec")]
 mod runner;
 mod support;
-#[path = "support/test_user.rs"]
-mod test_user;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,15 +11,12 @@ use futures_util::StreamExt;
 use pavia_proto::data::Value;
 use pavia_proto::session::Config as SessionConfig;
 use pavia_proto::session_id::SessionId;
-use pavia_server::auth::AllowAll;
 use pavia_server::methods::{Handler, HandlerContext, MethodEntry, MethodName, MethodRegistry};
 use pavia_server::sessions::{GroupName, Registry, Target, UserId};
-use pavia_server::websocket::{Config, Endpoint, Transport};
-use test_user::TestUser;
 use tokio::sync::watch;
 use tokio::time::timeout;
 
-use support::{EXPECT_WITHIN, Socket, receive, send, until, welcomed};
+use support::{EXPECT_WITHIN, Socket, endpoint, receive, send, until, welcomed};
 
 /// Sends one CALL, then checks every client's full response, including duplicate or unexpected frames.
 async fn check_target(
@@ -93,18 +88,7 @@ async fn target_peers(users: &[Option<&str>]) -> (Registry, watch::Sender<Target
   methods
     .register_client_method("ui/value", MethodEntry::notify(()).param::<u64>("value"))
     .unwrap();
-  let methods = Arc::new(methods);
-  let sessions = registry.clone();
-  let endpoint = Endpoint::new(
-    Config::new("/rt", &SessionConfig::default().validate().unwrap()),
-    move |transport: Transport| {
-      let sessions = sessions.clone();
-      let methods = Arc::clone(&methods);
-      async move {
-        pavia_server::session::run(transport, &sessions, &methods, &TestUser::Bearer, &Arc::new(AllowAll)).await;
-      }
-    },
-  );
+  let endpoint = endpoint(registry.clone(), Arc::new(methods), SessionConfig::default());
   let mut peers = Vec::new();
   for &bearer in users {
     peers.push(welcomed(&endpoint, &registry, 1, bearer).await);

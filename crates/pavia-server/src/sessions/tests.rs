@@ -256,18 +256,22 @@ async fn queues_a_call_when_the_command_queue_is_full() {
 
 #[tokio::test(start_paused = true)]
 async fn fails_a_call_kept_waiting_past_the_grace() {
-  for options in [CallOptions::default(), CallOptions::default().with_deadline(CALL_GRACE * 2)] {
-    let (handle, inbox) = full_call_queue(CALL_GRACE);
+  let grace = super::DEFAULT_CALL_DEADLINE + CALL_GRACE;
+  for options in [
+    CallOptions::default().without_deadline(),
+    CallOptions::default().with_deadline(grace * 2),
+  ] {
+    let (handle, inbox) = full_call_queue(grace);
     let method = confirm();
     let started = tokio::time::Instant::now();
     let mut call = Box::pin(handle.call(&method, Vec::new(), options));
-    assert!(tokio::time::timeout(CALL_GRACE - TICK, &mut call).await.is_err());
+    assert!(tokio::time::timeout(grace - TICK, &mut call).await.is_err());
     assert!(inbox.overflowed.notified().now_or_never().is_none());
     let error = tokio::time::timeout(EXPECT_WITHIN, call)
       .await
       .expect("the grace to end the wait")
       .unwrap_err();
-    assert_eq!(started.elapsed(), CALL_GRACE);
+    assert_eq!(started.elapsed(), grace);
     assert_eq!((error.code(), error.nx()), (StatusCode::NotFound, true));
     assert!(inbox.overflowed.notified().now_or_never().is_some());
     assert_eq!(inbox.calls.len(), QUEUE);

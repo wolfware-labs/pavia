@@ -1,8 +1,6 @@
 #[allow(dead_code, reason = "this binary uses only the script runner's wire codec")]
 mod runner;
 mod support;
-#[path = "support/test_user.rs"]
-mod test_user;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,14 +10,11 @@ use pavia_proto::data::{Codec, Value};
 use pavia_proto::registry::StatusCode;
 use pavia_proto::session::Config as SessionConfig;
 use pavia_proto::session_id::SessionId;
-use pavia_server::auth::AllowAll;
 use pavia_server::methods::{EndpointContext, Handler, MethodEntry, MethodName, MethodRegistry};
 use pavia_server::sessions::{CallOptions, DEFAULT_CALL_DEADLINE, GroupName, Registry, Target, UserId};
-use pavia_server::websocket::{Config, Endpoint, Transport};
-use test_user::TestUser;
 use tokio::time::timeout;
 
-use support::{EXPECT_WITHIN, Socket, receive, send, until, welcomed, welcomed_with_codec};
+use support::{EXPECT_WITHIN, Socket, endpoint, receive, send, until, welcomed, welcomed_with_codec};
 
 async fn peers(first: Codec) -> (Registry, EndpointContext, [(Socket, SessionId); 2]) {
   let registry = Registry::new();
@@ -31,23 +26,12 @@ async fn peers(first: Codec) -> (Registry, EndpointContext, [(Socket, SessionId)
     .register_client_method("ui/confirm", MethodEntry::call(()).returns::<bool>())
     .unwrap();
   let methods = Arc::new(methods);
-  let declarations = Arc::clone(&methods);
-  let sessions = registry.clone();
   let mut config = SessionConfig::default();
   if first == Codec::Json {
     config.codecs = vec![Codec::Json, Codec::Cbor];
   }
-  let endpoint = Endpoint::new(
-    Config::new("/rt", &config.validate().unwrap()),
-    move |transport: Transport| {
-      let sessions = sessions.clone();
-      let methods = Arc::clone(&methods);
-      async move {
-        pavia_server::session::run(transport, &sessions, &methods, &TestUser::Bearer, &Arc::new(AllowAll)).await;
-      }
-    },
-  );
-  let context = EndpointContext::new(registry.clone(), &declarations, endpoint.config());
+  let endpoint = endpoint(registry.clone(), Arc::clone(&methods), config);
+  let context = EndpointContext::new(registry.clone(), &methods, endpoint.config());
   let a = welcomed_with_codec(&endpoint, &registry, 1, Some("ana"), first).await;
   let b = welcomed(&endpoint, &registry, 1, None).await;
   (registry, context, [a, b])

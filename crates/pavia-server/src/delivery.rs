@@ -1,8 +1,9 @@
 //! Notification delivery across the sessions of an endpoint (§13.1, §13.8).
 //!
 //! Each endpoint has one registry, one set of client declarations and one list of offered codecs.
-//! A handler uses its endpoint's values for every recipient. A single-session notification uses
-//! the target session's negotiated codec. All other routes must pass the endpoint's full codec list.
+//! Use [`EndpointContext`] to send from any task. A handler can borrow its endpoint's handle.
+//! A single-session notification uses the target session's negotiated codec. All other routes
+//! must pass the endpoint's full codec list.
 //!
 //! Before publishing, the sender encodes the complete value once for every distinct offered
 //! codec on a fan-out or just the session's codec for a single session.
@@ -54,9 +55,10 @@ impl EndpointContext {
   /// a SLOW_CONSUMER close. The driver handles the request when it next polls the inbox. A write
   /// already in progress can delay that poll by up to one more grace period.
   ///
-  /// The wait holds the handler and its caller's `max_calls` slot. Limit how often a client can start
-  /// a fan-out since each recipient adds queue work. A client NOTIFY handler occupies
-  /// the session's notification lane while its send waits, delaying every later notification from that client.
+  /// The wait holds the calling task. In a CALL handler it also holds the caller's `max_calls` slot.
+  /// Limit how often a client can start a fan-out since each recipient adds queue work.
+  /// A client NOTIFY handler occupies the session's notification lane while its send waits,
+  /// delaying every later notification from that client.
   /// Bound [`Target::sessions`] and [`Target::except`] lists built from client arguments. The target builds
   /// its exclusion set before locking. Resolution checks each candidate against that set under the registry lock.
   ///

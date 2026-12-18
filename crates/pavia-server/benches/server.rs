@@ -31,6 +31,7 @@
 //! and delivers it to 16 CBOR clients.
 //! From outside any session, `context/loopback/notify_group` notifies a group of 16 clients
 //! and `context/loopback/call` calls one client and waits for its RESULT.
+//! `context/loopback/call_without_deadline` makes the same call without a deadline.
 
 use std::future::Future;
 use std::future::{poll_fn, ready};

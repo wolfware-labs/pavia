@@ -3,39 +3,17 @@
 #[allow(dead_code, reason = "this binary uses only the script runner's wire codec")]
 mod runner;
 mod support;
-#[path = "support/test_user.rs"]
-mod test_user;
 
-use std::pin::Pin;
 use std::sync::Arc;
 
 use ciborium::Value as Cbor;
 use pavia_proto::data::Value;
 use pavia_proto::session::Config as SessionConfig;
-use pavia_server::auth::AllowAll;
 use pavia_server::methods::{Handler, HandlerContext, HandlerError, MethodEntry, MethodRegistry};
 use pavia_server::sessions::{GroupName, Registry};
-use pavia_server::websocket::{Config, Endpoint, Transport};
-use test_user::TestUser;
 use tokio::time::timeout;
 
-use support::{EXPECT_WITHIN, Socket, receive, send, welcomed};
-
-type Session = Pin<Box<dyn Future<Output = ()> + Send>>;
-
-fn endpoint(sessions: Registry, methods: MethodRegistry<Handler>) -> Endpoint<impl Fn(Transport) -> Session + Clone> {
-  let methods = Arc::new(methods);
-  Endpoint::new(
-    Config::new("/rt", &SessionConfig::default().validate().unwrap()),
-    move |transport: Transport| -> Session {
-      let sessions = sessions.clone();
-      let methods = Arc::clone(&methods);
-      Box::pin(async move {
-        pavia_server::session::run(transport, &sessions, &methods, &TestUser::Bearer, &Arc::new(AllowAll)).await;
-      })
-    },
-  )
-}
+use support::{EXPECT_WITHIN, Socket, endpoint, receive, send, welcomed};
 
 async fn call(socket: &mut Socket, stream: u64, method: &str) -> Cbor {
   send(
@@ -69,7 +47,7 @@ async fn names_the_caller_from_the_server_side() {
   methods
     .register_server_method("room/whoami", MethodEntry::call(whoami))
     .unwrap();
-  let endpoint = endpoint(registry.clone(), methods);
+  let endpoint = endpoint(registry.clone(), Arc::new(methods), SessionConfig::default());
   let (mut ana, _) = welcomed(&endpoint, &registry, 1, Some("ana")).await;
   let (mut anonymous, _) = welcomed(&endpoint, &registry, 1, None).await;
   assert_eq!(call(&mut ana, 2, "room/whoami").await, Cbor::Text("ana".to_owned()));
@@ -99,7 +77,7 @@ async fn tells_each_client_whether_its_own_session_is_in_the_room() {
   methods
     .register_server_method("room/inside", MethodEntry::call(inside))
     .unwrap();
-  let endpoint = endpoint(registry.clone(), methods);
+  let endpoint = endpoint(registry.clone(), Arc::new(methods), SessionConfig::default());
   let (mut a, _) = welcomed(&endpoint, &registry, 1, None).await;
   let (mut b, b_id) = welcomed(&endpoint, &registry, 1, None).await;
   let (mut c, _) = welcomed(&endpoint, &registry, 1, None).await;
