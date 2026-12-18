@@ -2,15 +2,11 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axum::extract::ConnectInfo;
-use axum::{Extension, Router};
+use axum::Router;
 use ciborium::Value as Cbor;
 use futures_util::future::BoxFuture;
 use futures_util::{SinkExt, StreamExt};
 use hyper::header::{self, HeaderValue};
-use hyper::server::conn::http1;
-use hyper_util::rt::{TokioIo, TokioTimer};
-use hyper_util::service::TowerToHyperService;
 use pavia_axum::Peer;
 use pavia_server::auth::{AllowAll, Authenticator, Permissive};
 use pavia_server::methods::{Handler, MethodRegistry};
@@ -67,20 +63,7 @@ pub async fn timed_listener(app: Router, limit: Duration) -> SocketAddr {
   let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
   let address = listener.local_addr().unwrap();
   tokio::spawn(async move {
-    loop {
-      let (stream, addr) = listener.accept().await.unwrap();
-      let peer = Peer::from_tcp(&stream).unwrap();
-      assert_eq!(peer.addr(), addr);
-      let service = TowerToHyperService::new(app.clone().layer(Extension(ConnectInfo(peer))));
-      tokio::spawn(async move {
-        let _ = http1::Builder::new()
-          .timer(TokioTimer::new())
-          .header_read_timeout(limit)
-          .serve_connection(TokioIo::new(stream), service)
-          .with_upgrades()
-          .await;
-      });
-    }
+    pavia_axum::serve(listener, app, limit).await.unwrap();
   });
   address
 }

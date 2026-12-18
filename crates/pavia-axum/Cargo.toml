@@ -11,16 +11,16 @@ publish = false
 
 [dependencies]
 axum.workspace = true
+hyper = { workspace = true, features = ["http1", "server"] }
+hyper-util = { workspace = true, features = ["service", "tokio"] }
 pavia-server.workspace = true
-tokio = { workspace = true, features = ["net", "time"] }
+tokio = { workspace = true, features = ["net", "rt", "time"] }
 tracing.workspace = true
 
 [dev-dependencies]
 ciborium = "0.2.2"
 criterion.workspace = true
 futures-util = { workspace = true, features = ["std"] }
-hyper = { workspace = true, features = ["http1", "server"] }
-hyper-util = { workspace = true, features = ["server", "service", "tokio"] }
 pavia-contract.workspace = true
 pavia-proto.workspace = true
 pavia-vectors = { path = "../pavia-vectors" }

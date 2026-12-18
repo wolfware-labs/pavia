@@ -40,7 +40,7 @@ where
       Some(ConnectInfo(peer)) => endpoint.respond(request, peer.accepted(), Some(peer.addr())).map(Body::new),
       None => {
         missing.call_once(|| {
-          tracing::error!("missing ConnectInfo<Peer>, serve the router with into_make_service_with_connect_info::<Peer>()");
+          tracing::error!("missing ConnectInfo<Peer>, serve the router with pavia_axum::serve");
         });
         StatusCode::INTERNAL_SERVER_ERROR.into_response()
       }

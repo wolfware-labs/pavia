@@ -172,6 +172,7 @@ async fn refuses_every_request_without_peer_info() {
   assert_eq!(get(address, "/rt/.well-known/pavia/contract").await.0, 500);
   assert_eq!(started.try_recv(), Err(mpsc::error::TryRecvError::Empty));
   let text = String::from_utf8(log.lock().unwrap().clone()).unwrap();
+  assert!(text.contains("pavia_axum::serve"), "{text}");
   assert_eq!(
     text
       .lines()
@@ -273,12 +274,26 @@ async fn counts_the_handshake_from_accept() {
 }
 
 #[tokio::test]
+async fn serves_other_clients_while_a_request_head_is_incomplete() {
+  let config = Config::new(CHAT, &ValidConfig::default());
+  let app = router(serving(config, MethodRegistry::new())).route("/health", axum::routing::get(|| async { "ok" }));
+  let address = timed_listener(app, EXPECT_WITHIN * 2).await;
+  let mut stalled = TcpStream::connect(address).await.unwrap();
+  stalled.write_all(b"GET /health HTTP/1.1\r\n").await.unwrap();
+  timeout(EXPECT_WITHIN, async {
+    assert_eq!(get(address, "/health").await, (200, "ok".to_owned()));
+    let _socket = welcomed(address, CHAT).await;
+  })
+  .await
+  .expect("the partial request blocked another connection");
+}
+
+#[tokio::test]
 async fn serves_through_an_accept_loop_with_a_header_timeout() {
   let config = Config::new(CHAT, &ValidConfig::default());
   let app = router(serving(config, MethodRegistry::new()));
   let limit = Duration::from_millis(200);
   let address = timed_listener(app, limit).await;
-  let _socket = welcomed(address, CHAT).await;
   let started = Instant::now();
   let mut stream = TcpStream::connect(address).await.unwrap();
   stream.write_all(b"GET /rt HTTP/1.1\r\n").await.unwrap();

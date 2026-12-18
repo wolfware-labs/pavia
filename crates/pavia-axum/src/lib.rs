@@ -39,6 +39,8 @@
 
 mod mount;
 mod peer;
+mod serve;
 
 pub use mount::router;
 pub use peer::Peer;
+pub use serve::serve;
