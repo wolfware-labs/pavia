@@ -166,8 +166,9 @@ pub enum Kind {
 /// [`yields`](Self::yields), [`accepts`](Self::accepts) and [`error`](Self::error);
 /// [`manifest::render`](crate::manifest::render) checks it against the kind, the shape and, for a server
 /// method, the handler.
-/// The handler still takes and returns dynamic values; typed handlers, which decode them with
-/// `pavia-codec`, arrive with the service macros (#218).
+/// [`register_server_method`](MethodRegistry::register_server_method) leaves values untyped.
+/// The internal typed registration path resolves the signature once so the session driver can
+/// check arguments, results, error details and stream items with [`crate::codec`].
 ///
 /// ```
 /// use pavia_proto::stream::Shape;
@@ -370,8 +371,11 @@ type RunBidi = dyn Fn(HandlerContext, Yields, Accepts, Vec<Value>) -> Running + 
 /// [`client_stream`](Self::client_stream) serves a client-stream method: it takes the caller's items
 /// and returns the RESULT value. A handler made with [`bidi`](Self::bidi) serves a bidirectional
 /// method: it takes the caller's items and sends its own. A handler serves the shape of its body
-/// only; a CALL of another shape is answered UNIMPLEMENTED with `nx`. Typed handlers arrive with
-/// the service macros (#218).
+/// only. A CALL of another shape is answered UNIMPLEMENTED with `nx`.
+///
+/// Both registration paths pass [`Value`]s to the handler. With typed registration the driver
+/// converts each argument to its contract representation. For example, a `u64` sent as a JSON
+/// decimal string reaches the handler as [`Value::Unsigned`].
 #[derive(Clone)]
 pub struct Handler {
   params: usize,
