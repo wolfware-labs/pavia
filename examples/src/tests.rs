@@ -45,6 +45,17 @@ async fn binds_only_to_loopback() {
 }
 
 #[tokio::test]
+async fn refuses_a_wildcard_listener() {
+  let listener = TcpListener::bind("0.0.0.0:0").await.unwrap();
+  let endpoint = Endpoint::new(Config::new("/rt", &ValidConfig::default()), |_| async {});
+  let error = timeout(Duration::ZERO, serve(listener, endpoint, page()))
+    .await
+    .expect("the host started serving on every interface")
+    .unwrap_err();
+  assert!(error.to_string().contains("loopback"));
+}
+
+#[tokio::test]
 async fn applies_the_endpoints_request_head_timeout() {
   let mut config = Config::new("/rt", &ValidConfig::default());
   config.header_read_timeout = Duration::from_millis(200);

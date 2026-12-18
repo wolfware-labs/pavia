@@ -46,13 +46,15 @@ async fn bind() -> std::io::Result<TcpListener> {
 ///
 /// # Errors
 ///
-/// Returns an error if the listener address cannot be read or the listener fails.
+/// Returns an error if the listener address is unavailable or outside loopback,
+/// or if the listener fails.
 pub async fn serve<H, F>(listener: TcpListener, endpoint: Endpoint<H>, page: Page) -> anyhow::Result<()>
 where
   H: Fn(Transport) -> F + Clone + Send + Sync + 'static,
   F: Future<Output = ()> + Send + 'static,
 {
   let address = listener.local_addr()?;
+  anyhow::ensure!(address.ip().is_loopback(), "expected a loopback listener, got {address}");
   let head_timeout = endpoint.config().header_read_timeout;
   let router = app(pavia_axum::router(endpoint), page, &Origins::new(address.port()));
   println!("listening http://{address}/");
