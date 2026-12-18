@@ -254,6 +254,7 @@ fn hello_streams() -> Vec<u8> {
   hello_streams_for(Codec::Cbor)
 }
 
+/// HELLO for `codec`, version 1, asking for `streams` (§7.1, §7.10).
 fn hello_streams_for(codec: Codec) -> Vec<u8> {
   let mut header = vec![0xa3, 0x0e, 0x81, 0x01, 0x10, 0x81];
   ciborium::ser::into_writer(codec.name(), &mut header).expect("a codec name");
@@ -380,9 +381,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
   /// Calls the server-stream method `method` with no arguments and returns the frames of its
   /// stream up to END (§8.3).
   async fn stream(&mut self, method: &str) -> Vec<(u64, u8, Vec<u8>)> {
+    self.stream_with(method, &[0x80]).await
+  }
+
+  async fn stream_with(&mut self, method: &str, args: &[u8]) -> Vec<(u64, u8, Vec<u8>)> {
     self.stream += 2;
     let stream = self.stream;
-    self.send(shaped_call(stream, method, 0x01, &[0x80])).await;
+    self.send(shaped_call(stream, method, 0x01, args)).await;
     let mut received = Vec::new();
     loop {
       let (from, frame_type, data) = self.next().await;
@@ -714,12 +719,17 @@ fn typed_loopback(codec: Codec) -> (Runtime, Client, mpsc::UnboundedReceiver<Val
     async { Value::Null }
   });
   register_typed(&mut methods, "bench/tick", MethodEntry::notify(tick).param::<u64>("number")).expect("a typed tick");
+  let (client, _) = stream_client(&runtime, methods, codec);
+  (runtime, client, ticks)
+}
+
+fn stream_client(runtime: &Runtime, methods: MethodRegistry<Handler>, codec: Codec) -> (Client, Registry) {
   let registry = Registry::new();
   let mut config = SessionConfig::default();
   config.codecs = vec![codec];
   let endpoint = endpoint_with("/rt", Arc::new(methods), registry.clone(), Permissive, AllowAll, config, drop);
   let client = runtime.block_on(connect_with(&endpoint, &registry, hello_streams_for(codec)));
-  (runtime, client, ticks)
+  (client, registry)
 }
 
 fn session_loopback_typed_call(c: &mut Criterion) {
@@ -1003,12 +1013,25 @@ fn notify_panic_bench(c: &mut Criterion, name: &str, authorizer: impl Authorizer
 /// How many items the server-stream benchmark's handler sends before END.
 const ITEMS: u64 = 8;
 
-fn session_loopback_server_stream(c: &mut Criterion) {
-  server_stream_bench(c, "session/loopback/server_stream", MethodRegistry::register_server_method);
-  server_stream_bench(c, "session/loopback/typed_server_stream", register_typed);
+struct ServerStreamCase {
+  register: Register,
+  json_item: Option<fn(u64) -> Vec<u8>>,
 }
 
-fn server_stream_bench(c: &mut Criterion, name: &str, register: Register) {
+fn session_loopback_server_stream(c: &mut Criterion) {
+  let plain = ServerStreamCase {
+    register: MethodRegistry::register_server_method,
+    json_item: None,
+  };
+  let typed = ServerStreamCase {
+    register: register_typed,
+    json_item: Some(|item| format!(r#""{item}""#).into_bytes()),
+  };
+  server_stream_bench(c, "session/loopback/server_stream", plain);
+  server_stream_bench(c, "session/loopback/typed_server_stream", typed);
+}
+
+fn server_stream_bench(c: &mut Criterion, name: &str, ServerStreamCase { register, json_item }: ServerStreamCase) {
   let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
   let mut methods = MethodRegistry::new();
   let counting = Handler::server_stream(0, |_, mut yields: Yields, _| async move {
@@ -1023,6 +1046,14 @@ fn server_stream_bench(c: &mut Criterion, name: &str, register: Register) {
     MethodEntry::call(counting).with_shape(Shape::ServerStream).yields::<u64>(),
   )
   .expect("a new name");
+  if let Some(json_item) = json_item {
+    let (mut client, registry) = stream_client(&runtime, methods.clone(), Codec::Json);
+    let received = runtime.block_on(client.stream_with("bench/count", b"[]"));
+    let mut expected: Vec<_> = (0..ITEMS).map(|item| (2, ITEM, json_item(item))).collect();
+    expected.push((2, END, Vec::new()));
+    assert_eq!(received, expected, "typed u64 items are decimal JSON strings");
+    runtime.block_on(client.close(&registry));
+  }
   let registry = Registry::new();
   let endpoint = endpoint("/rt", Arc::new(methods), registry.clone(), Permissive);
   let mut client = runtime.block_on(connect_with(&endpoint, &registry, hello_streams()));
@@ -1257,13 +1288,35 @@ async fn client_stream_round(client: &mut Client) -> Reply {
   client.reply(stream).await
 }
 
-fn session_loopback_client_stream(c: &mut Criterion) {
-  client_stream_bench(c, "session/loopback/client_stream", MethodRegistry::register_server_method);
-  client_stream_bench(c, "session/loopback/typed_client_stream", register_typed);
+struct ClientStreamCase {
+  register: Register,
+  invalid_item: Option<(u8, i128)>,
 }
 
-fn client_stream_bench(c: &mut Criterion, name: &str, register: Register) {
+fn session_loopback_client_stream(c: &mut Criterion) {
+  let plain = ClientStreamCase {
+    register: MethodRegistry::register_server_method,
+    invalid_item: None,
+  };
+  let typed = ClientStreamCase {
+    register: register_typed,
+    invalid_item: Some((0xf5, 3)),
+  };
+  client_stream_bench(c, "session/loopback/client_stream", plain);
+  client_stream_bench(c, "session/loopback/typed_client_stream", typed);
+}
+
+fn client_stream_bench(c: &mut Criterion, name: &str, ClientStreamCase { register, invalid_item }: ClientStreamCase) {
   let (runtime, mut client, _) = client_stream_with(hello_streams(), register);
+  if let Some((item, code)) = invalid_item {
+    let stream = runtime.block_on(client.upload("bench/upload", &[0x80], &[&[item]], true));
+    let reply = runtime.block_on(client.reply(stream));
+    assert_eq!(
+      (reply.frame_type, reply.status()),
+      (ERROR, Some(code)),
+      "a boolean is not a u64"
+    );
+  }
   let reply = runtime.block_on(client_stream_round(&mut client));
   assert_eq!(
     (reply.frame_type, reply.data.as_slice()),
