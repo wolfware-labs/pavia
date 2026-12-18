@@ -10,6 +10,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use axum::Router;
+use axum::http::StatusCode;
 use ciborium::Value as Cbor;
 use futures_util::{SinkExt, StreamExt};
 use hyper::header::{self, HeaderValue};
@@ -179,22 +180,23 @@ async fn refuses_every_request_without_peer_info() {
 
 #[tokio::test]
 async fn refuses_other_spellings_of_the_path() {
-  let (app, mut started) = observing(CHAT);
-  let address = listen(app).await;
+  let (app, _) = published(CHAT, "chat", MethodRegistry::new());
+  let address = listen(app.fallback(|| async { StatusCode::IM_A_TEAPOT })).await;
   assert_eq!(get(address, CHAT).await.0, 426);
   assert_eq!(get(address, "/rt/.well-known/pavia/contract").await.0, 200);
   for path in [
     "/rt/",
+    "/rt/x",
     "//rt",
     "/RT",
     "/r%74",
     "/admin/rt/../../rt",
     "/rt/.well-known/pavia/contract/",
     "/rt//.well-known/pavia/contract",
+    "/rt/.well-known/pavia/contract/x",
   ] {
-    assert_eq!(get(address, path).await.0, 404, "{path}");
+    assert_eq!(get(address, path).await.0, 418, "{path}");
   }
-  assert_eq!(started.try_recv(), Err(mpsc::error::TryRecvError::Empty));
 }
 
 #[tokio::test]
@@ -209,11 +211,11 @@ async fn serves_an_endpoint_whose_path_ends_in_a_slash() {
 #[tokio::test]
 async fn mounts_braces_in_a_path_literally() {
   let (app, body) = published("/{rt}", "chat", MethodRegistry::new());
-  let address = listen(app).await;
+  let address = listen(app.fallback(|| async { StatusCode::IM_A_TEAPOT })).await;
   assert_eq!(get(address, "/{rt}").await.0, 426);
-  assert_eq!(get(address, "/x").await.0, 404);
+  assert_eq!(get(address, "/x").await.0, 418);
   assert_eq!(get(address, "/{rt}/.well-known/pavia/contract").await, (200, body));
-  assert_eq!(get(address, "/x/.well-known/pavia/contract").await.0, 404);
+  assert_eq!(get(address, "/x/.well-known/pavia/contract").await.0, 418);
 }
 
 #[test]
