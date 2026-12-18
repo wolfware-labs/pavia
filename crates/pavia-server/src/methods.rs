@@ -38,7 +38,7 @@ use std::sync::Arc;
 
 use bytes::{Bytes, BytesMut};
 use pavia_contract::schema::Type;
-use pavia_contract::{Contract, TypeTable};
+use pavia_contract::{Contract, TypeError, TypeTable};
 use pavia_proto::data::{self, Codec, EncodeError, Value};
 use pavia_proto::error::ErrorStatus;
 use pavia_proto::frame::Meta;
@@ -49,7 +49,7 @@ use thiserror::Error;
 use crate::auth::Principal;
 pub use crate::delivery::EndpointContext;
 use crate::encoded::admit;
-use crate::manifest::manifest_shape;
+use crate::manifest::{SignatureError, manifest_shape};
 use crate::sessions::{CallError, CallOptions, GroupName, Handle, Target, TooManyGroups};
 
 mod accepts;
@@ -942,9 +942,12 @@ pub enum RegisterError {
   /// A method with this name is already registered on the same side.
   #[error("method {0} is already registered")]
   Duplicate(MethodName),
-  /// The method signature or its contract types are invalid.
-  #[error("{0}")]
-  Types(String),
+  /// The signature does not fit its handler, kind or shape.
+  #[error("{}", crate::manifest::lines(.0))]
+  Signatures(Vec<SignatureError>),
+  /// The contract types do not make a valid `types` table (§12.1).
+  #[error("{}", crate::manifest::lines(.0))]
+  Types(Vec<TypeError>),
 }
 
 /// The client methods a server declares, by name, shared by every session that calls or notifies

@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
+use pavia_contract::TypeError;
 use pavia_contract::schema::{Primitive, Type};
 use pavia_proto::data::{Codec, DataLimits, DecodeError, EncodeError, Value};
 use pavia_proto::error::ErrorStatus;
@@ -18,6 +19,7 @@ use super::{
 };
 use crate::__private::register_typed;
 use crate::auth::Principal;
+use crate::manifest::{Problem, SignatureError};
 use crate::sessions::{GroupName, Queued, Registry, Welcomed};
 use crate::test_support::{EXPECT_WITHIN, nested, session_channel};
 
@@ -35,23 +37,34 @@ fn rejects_invalid_typed_signatures_before_registration() {
   let stream = Handler::server_stream(0, |_, _, _| async { Ok(()) });
   let unary = Handler::new(2, |_| async { Value::Null });
   let mut methods = MethodRegistry::new();
-  for (entry, reason) in [
+  for (entry, problem) in [
     (
       MethodEntry::call(stream.clone()).with_shape(Shape::ServerStream),
-      "needs `yields`",
+      Problem::Missing {
+        shape: "server_stream",
+        key: "yields",
+      },
     ),
-    (MethodEntry::call(unary.clone()).param::<u64>("a"), "the handler takes 2"),
-    (MethodEntry::notify(stream), "a notify method takes a unary handler"),
     (
-      MethodEntry::call(unary).param::<Shared>("a").param::<other::Shared>("b"),
-      "two types are named `Shared`",
+      MethodEntry::call(unary.clone()).param::<u64>("a"),
+      Problem::ParamCount { declared: 1, handler: 2 },
     ),
+    (MethodEntry::notify(stream), Problem::NotifyBody),
   ] {
     let error = register_typed(&mut methods, "chat/send", entry).unwrap_err();
-    assert!(matches!(error, RegisterError::Types(_)));
-    assert!(error.to_string().contains(reason), "{error}");
+    let RegisterError::Signatures(errors) = error else {
+      panic!("{error}");
+    };
+    assert_eq!(errors.iter().map(SignatureError::problem).collect::<Vec<_>>(), [&problem]);
     assert!(methods.server_method("chat/send").is_none());
   }
+  let entry = MethodEntry::call(unary).param::<Shared>("a").param::<other::Shared>("b");
+  let error = register_typed(&mut methods, "chat/send", entry).unwrap_err();
+  let RegisterError::Types(errors) = error else {
+    panic!("{error}");
+  };
+  assert!(matches!(errors.as_slice(), [TypeError::Collision { name }] if name == "Shared"));
+  assert!(methods.server_method("chat/send").is_none());
 }
 
 #[test]
@@ -72,7 +85,7 @@ fn binds_parameter_types_in_order_only_for_typed_registration() {
   let clone = bound.clone().param::<String>("c");
   assert!(matches!(
     register_typed(&mut methods, "chat/stale", clone.clone()),
-    Err(RegisterError::Types(_))
+    Err(RegisterError::Signatures(_))
   ));
   methods.register_server_method("chat/clone", clone).unwrap();
   assert!(methods.server_method("chat/clone").unwrap().typing.is_none());
