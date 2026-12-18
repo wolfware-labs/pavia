@@ -1,13 +1,15 @@
 //! Benchmarks of the public API: encoding a typed struct that holds an `any` value and a list of
 //! timestamps in both data-section codecs (§12.3), through the walk that counts its depth and
 //! checks the `any` value in that codec, and decoding it in both codecs.
+//! `codec/encode/refused` and `codec/decode/refused` measure classifying a NaN refused by
+//! `json` and a truncated integer refused by `cbor`.
 
 use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use pavia_codec::{decode, encode};
 use pavia_contract::schema::{Definition, Field, Primitive, Struct, Type, Types};
-use pavia_proto::data::{Codec, DataLimits, Value};
+use pavia_proto::data::{Codec, DataLimits, DecodeError, EncodeError, Value};
 
 /// How many timestamps the event holds.
 const TIMES: u64 = 20;
@@ -64,5 +66,27 @@ fn codec_decode(c: &mut Criterion) {
   }
 }
 
-criterion_group!(benches, codec_encode, codec_decode);
+fn codec_refused(c: &mut Criterion) {
+  let ty = Type::from(Primitive::Any);
+  let types = Types::new();
+  let value = Value::Array(vec![Value::Float(f64::NAN)]);
+  let refuse_nan = || {
+    encode(&ty, &types, black_box(&value), Codec::Json)
+      .expect_err("JSON refuses NaN")
+      .encode_failure()
+  };
+  assert_eq!(refuse_nan(), Some(EncodeError::NotJson));
+  c.bench_function("codec/encode/refused", |b| b.iter(refuse_nan));
+
+  let limits = DataLimits::default();
+  let refuse_truncated = || {
+    decode(&ty, &types, black_box(&[0x18]), Codec::Cbor, &limits)
+      .expect_err("the CBOR integer is truncated")
+      .decode_failure()
+  };
+  assert_eq!(refuse_truncated(), Some(DecodeError::Malformed));
+  c.bench_function("codec/decode/refused", |b| b.iter(refuse_truncated));
+}
+
+criterion_group!(benches, codec_encode, codec_decode, codec_refused);
 criterion_main!(benches);
