@@ -59,3 +59,30 @@ async fn runs_until_stopped_with_a_valid_build_directory() {
       .is_err()
   );
 }
+
+#[tokio::test]
+async fn reports_the_missing_page_directory_before_listening() {
+  let dir = tempfile::tempdir().unwrap();
+  let missing = dir.path().join("missing");
+  let endpoint = Endpoint::new(Config::new("/rt", &ValidConfig::default()), |_| async {});
+  let error = timeout(Duration::from_secs(5), super::run(endpoint, &missing))
+    .await
+    .unwrap()
+    .unwrap_err();
+  assert!(error.to_string().contains(missing.to_str().unwrap()));
+}
+
+#[test]
+fn updates_a_stale_manifest_when_requested() {
+  use pavia_server::methods::MethodRegistry;
+
+  let dir = tempfile::tempdir().unwrap();
+  let path = dir.path().join("manifest.json");
+  fs::write(&path, "stale").unwrap();
+  let methods = MethodRegistry::new();
+  super::check_manifest("sample", &methods, &path, true);
+  assert_eq!(
+    fs::read_to_string(path).unwrap(),
+    pavia_server::manifest::render("sample", &methods).unwrap()
+  );
+}

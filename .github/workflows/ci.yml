@@ -125,7 +125,13 @@ jobs:
         with:
           key: llvm-cov
       - name: Generate coverage
-        run: cargo llvm-cov --workspace --lcov --output-path lcov.info
+        run: |
+          cargo llvm-cov --workspace --lcov --output-path lcov.info \
+            --no-default-ignore-filename-regex \
+            --ignore-filename-regex '(^|/)(rustc|target|tests|benches|[.]cargo/(registry|git)|[.]rustup/toolchains|(crates/[^/]+|clients/rust)/examples)/|/(tests|[0-9a-zA-Z_-]+[_-]tests)[.]rs$'
+          for source in examples/src/{lib,origin,page}.rs; do
+            grep -Fq "/$source" lcov.info || { echo "Missing coverage for $source"; exit 1; }
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: lcov

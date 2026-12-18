@@ -49,10 +49,14 @@ where
 /// Panics if exporting fails or the committed manifest differs from the registered methods.
 pub fn keep_current(name: &str, methods: &MethodRegistry<Handler>) {
   let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(name).join("manifest.json");
-  if env::var_os("PAVIA_UPDATE_MANIFEST").is_some() {
-    manifest::export(name, methods, &path).unwrap();
+  check_manifest(name, methods, &path, env::var_os("PAVIA_UPDATE_MANIFEST").is_some());
+}
+
+fn check_manifest(name: &str, methods: &MethodRegistry<Handler>, path: &Path, update: bool) {
+  if update {
+    manifest::export(name, methods, path).unwrap();
   }
-  let committed = fs::read_to_string(&path).unwrap_or_default();
+  let committed = fs::read_to_string(path).unwrap_or_default();
   assert!(
     manifest::render(name, methods).unwrap() == committed,
     "{} is out of date. Run PAVIA_UPDATE_MANIFEST=1 cargo test -p pavia-examples --example {name}",
