@@ -154,8 +154,12 @@ impl Fault {
   }
 }
 
+fn dropped<T>(value: T) -> std::thread::Result<()> {
+  catch_unwind(AssertUnwindSafe(|| drop(value)))
+}
+
 fn drop_or_forget<T>(value: T) {
-  if let Err(payload) = catch_unwind(AssertUnwindSafe(|| drop(value))) {
+  if let Err(payload) = dropped(value) {
     std::mem::forget(payload);
   }
 }
@@ -189,7 +193,7 @@ impl<T> Future for Caught<'_, T> {
         self.stage = Some(Ok(stage));
         Poll::Pending
       }
-      Ok(Poll::Ready(value)) => match catch_unwind(AssertUnwindSafe(|| drop(stage))) {
+      Ok(Poll::Ready(value)) => match dropped(stage) {
         Ok(()) => Poll::Ready(Ok(value)),
         Err(payload) => {
           drop_or_forget(value);
@@ -207,7 +211,7 @@ impl<T> Future for Caught<'_, T> {
 impl<T> Drop for Caught<'_, T> {
   fn drop(&mut self) {
     if let Some(Ok(stage)) = self.stage.take()
-      && let Err(payload) = catch_unwind(AssertUnwindSafe(|| drop(stage)))
+      && let Err(payload) = dropped(stage)
     {
       let fault = Fault::panic(self.failure, payload);
       if let Some(slot) = &self.slot {
