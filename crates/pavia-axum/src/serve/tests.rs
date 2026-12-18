@@ -111,7 +111,7 @@ fn http_limits(timeout: u64, grace: u64) -> Config {
   Config::new("/rt", &config.validate().unwrap())
 }
 
-fn app(config: Config) -> Router {
+fn endpoint(config: Config) -> Router {
   let endpoint = Endpoint::new(config, |transport| async move {
     pavia_server::session::run(
       transport,
@@ -122,7 +122,11 @@ fn app(config: Config) -> Router {
     )
     .await;
   });
-  crate::router(endpoint).route("/app", get(|| async { "x".repeat(1 << 20) }))
+  crate::router(endpoint)
+}
+
+fn app(config: Config) -> Router {
+  endpoint(config).route("/app", get(|| async { "x".repeat(1 << 20) }))
 }
 
 fn published(timeout: u64) -> (Router, String) {
@@ -140,12 +144,16 @@ async fn mounted(app: Router, capacity: usize) -> (DuplexStream, JoinHandle<()>)
   (client, tokio::spawn(connection(io, peer, app, HEAD_TIMEOUT)))
 }
 
-async fn read_contract(client: &mut DuplexStream, expected: &str, pace: Duration) {
+async fn read_head(client: &mut DuplexStream) -> String {
   let mut head = Vec::new();
   while !head.ends_with(b"\r\n\r\n") {
     head.push(client.read_u8().await.unwrap());
   }
-  let head = String::from_utf8(head).unwrap();
+  String::from_utf8(head).unwrap()
+}
+
+async fn read_ok(client: &mut DuplexStream, expected: &str, pace: Duration) {
+  let head = read_head(client).await;
   assert!(head.starts_with("HTTP/1.1 200 OK\r\n"));
   assert!(head.contains(&format!("\r\ncontent-length: {}\r\n", expected.len())));
   let mut body = vec![0; expected.len()];
@@ -175,7 +183,7 @@ async fn ends_a_mounted_contract_answer_whose_reader_stops() {
   let (mut client, task) = mounted(app, 4096).await;
   let started = Instant::now();
   client.write_all(GET.repeat(2).as_bytes()).await.unwrap();
-  read_contract(&mut client, &expected, Duration::ZERO).await;
+  read_ok(&mut client, &expected, Duration::ZERO).await;
   assert_eq!(stalled(task, started).await, GRACE);
 }
 
@@ -217,7 +225,7 @@ async fn serves_a_mounted_contract_reader_that_keeps_up() {
   let (mut client, task) = mounted(app, 4096).await;
   for _ in 0..2 {
     client.write_all(GET.as_bytes()).await.unwrap();
-    read_contract(&mut client, &expected, Duration::from_millis(2)).await;
+    read_ok(&mut client, &expected, Duration::from_millis(2)).await;
     tokio::time::sleep(GRACE * 2).await;
   }
   let started = Instant::now();
@@ -231,7 +239,7 @@ async fn upgrades_late_and_then_times_out_the_handshake() {
   let (mut client, task) = mounted(app, 4096).await;
   for _ in 0..2 {
     client.write_all(GET.as_bytes()).await.unwrap();
-    read_contract(&mut client, &expected, Duration::ZERO).await;
+    read_ok(&mut client, &expected, Duration::ZERO).await;
     tokio::time::sleep(GRACE).await;
   }
   let mut request = "ws://localhost/rt".into_client_request().unwrap();
@@ -253,20 +261,100 @@ async fn upgrades_late_and_then_times_out_the_handshake() {
   assert_eq!(u16::from(close.code), 4000 + u16::from(CloseCode::HandshakeTimeout));
 }
 
-#[tokio::test(start_paused = true)]
-async fn leaves_app_answers_before_any_pavia_answer_unbounded() {
-  let (app, expected) = published(30);
-  let request = b"GET /app HTTP/1.1\r\nHost: localhost\r\n\r\n";
-  let (mut client, mut task) = mounted(app.clone(), 4096).await;
-  client.write_all(request).await.unwrap();
-  assert!(timeout(GRACE * 3, &mut task).await.is_err());
-  drop(client);
-  task.await.unwrap();
+const GET_APP: &str = "GET /app HTTP/1.1\r\nHost: localhost\r\n\r\n";
 
+#[tokio::test(start_paused = true)]
+async fn keeps_a_steady_app_answer_after_a_pavia_answer() {
+  let (app, expected) = published(30);
   let (mut client, task) = mounted(app, 4096).await;
   client.write_all(GET.as_bytes()).await.unwrap();
-  read_contract(&mut client, &expected, Duration::ZERO).await;
+  read_ok(&mut client, &expected, Duration::ZERO).await;
   let started = Instant::now();
-  client.write_all(request).await.unwrap();
+  client.write_all(GET_APP.as_bytes()).await.unwrap();
+  read_ok(&mut client, &"x".repeat(1 << 20), Duration::from_millis(10)).await;
+  assert_eq!(started.elapsed(), Duration::from_millis(2560));
+  drop(client);
+  task.await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn leaves_a_stalled_app_answer_unbounded() {
+  let (app, expected) = published(30);
+  for after_contract in [false, true] {
+    let (mut client, mut task) = mounted(app.clone(), 4096).await;
+    if after_contract {
+      client.write_all(GET.as_bytes()).await.unwrap();
+      read_ok(&mut client, &expected, Duration::ZERO).await;
+    }
+    client.write_all(GET_APP.as_bytes()).await.unwrap();
+    assert!(timeout(GRACE * 3, &mut task).await.is_err());
+    drop(client);
+    task.await.unwrap();
+  }
+}
+
+#[tokio::test(start_paused = true)]
+async fn bounds_a_pavia_answer_pipelined_after_an_app_answer() {
+  let (app, _) = published(30);
+  let (mut client, task) = mounted(app, 4096).await;
+  client.write_all(format!("{GET_APP}{GET}").as_bytes()).await.unwrap();
+  read_ok(&mut client, &"x".repeat(1 << 20), Duration::ZERO).await;
+  assert_eq!(stalled(task, Instant::now()).await, GRACE);
+}
+
+#[tokio::test(start_paused = true)]
+async fn bounds_each_pavia_answer_by_its_own_endpoint() {
+  let manifest = Manifest::new("test").docs("x".repeat(1 << 20));
+  let route = |path: &str, grace| {
+    let mut config = http_limits(30, grace);
+    config.path = path.to_owned();
+    endpoint(config.with_manifest(&manifest).unwrap())
+  };
+  let app = route("/a", 5).merge(route("/b", 1));
+  let (mut client, task) = mounted(app, 4096).await;
+  client.write_all(GET.replace("/rt", "/a").as_bytes()).await.unwrap();
+  read_ok(&mut client, &manifest.render().unwrap(), Duration::ZERO).await;
+  let started = Instant::now();
+  client.write_all(GET.replace("/rt", "/b").as_bytes()).await.unwrap();
   assert_eq!(stalled(task, started).await, GRACE);
+}
+
+#[tokio::test(start_paused = true)]
+async fn releases_an_app_upgrade() {
+  let (app, expected) = published(30);
+  let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+  let upgrade = get(move |request: axum::extract::Request| async move {
+    let upgrade = hyper::upgrade::on(request);
+    let writer = tokio::spawn(async move {
+      let mut io = hyper_util::rt::TokioIo::new(upgrade.await.unwrap());
+      io.write_all(&vec![b'x'; 1 << 20]).await
+    });
+    tx.send(writer).await.unwrap();
+    hyper::Response::builder()
+      .status(hyper::StatusCode::SWITCHING_PROTOCOLS)
+      .header("connection", "upgrade")
+      .header("upgrade", "test")
+      .body(axum::body::Body::empty())
+      .unwrap()
+  });
+  let (mut client, task) = mounted(app.route("/upgrade", upgrade), 4096).await;
+  client.write_all(GET.as_bytes()).await.unwrap();
+  read_ok(&mut client, &expected, Duration::ZERO).await;
+  client
+    .write_all(b"GET /upgrade HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: test\r\n\r\n")
+    .await
+    .unwrap();
+  assert!(
+    read_head(&mut client)
+      .await
+      .starts_with("HTTP/1.1 101 Switching Protocols\r\n")
+  );
+  task.await.unwrap();
+  let writer = rx.recv().await.unwrap();
+  tokio::time::sleep(GRACE * 3).await;
+  assert!(!writer.is_finished());
+  let mut body = Vec::new();
+  timeout(GRACE, client.read_to_end(&mut body)).await.unwrap().unwrap();
+  writer.await.unwrap().unwrap();
+  assert_eq!(body, vec![b'x'; 1 << 20]);
 }
