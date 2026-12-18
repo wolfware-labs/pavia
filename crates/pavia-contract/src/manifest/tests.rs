@@ -477,6 +477,22 @@ fn writes_line_separators_and_direction_marks_of_a_quoted_name_as_escapes() {
 }
 
 #[test]
+fn escaped_within_cuts_the_input_on_a_character_boundary() {
+  let long = "é".repeat(600);
+  let expected = format!("{}…", "é".repeat(512));
+  assert_eq!(super::escaped_within(&long, 1024).to_string(), expected);
+  assert_eq!(super::escaped_within(&long, 1025).to_string(), expected);
+  assert_eq!(super::escaped_within("é", 0).to_string(), "…");
+  assert_eq!(super::escaped_within("", 0).to_string(), "");
+}
+
+#[test]
+fn escaped_within_escapes_after_cutting_and_keeps_text_at_the_limit() {
+  assert_eq!(super::escaped_within("a\u{1b}é", 4).to_string(), r"a\u{1b}é");
+  assert_eq!(super::escaped_within("a\u{1b}é", 2).to_string(), r"a\u{1b}…");
+}
+
+#[test]
 fn escapes_text_of_any_length_without_cutting_it() {
   let long = "é".repeat(MAX_NAME_BYTES);
   assert_eq!(

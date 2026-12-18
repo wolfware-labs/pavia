@@ -1,10 +1,11 @@
 //! Benchmarks of the manifest (§12.2): reading, writing and fingerprinting the example application's
-//! manifest, validating a chain of aliases and 256 channel namespaces, and checking a 255-byte routing name.
+//! manifest, validating a chain of aliases and 256 channel namespaces, checking a 255-byte routing name,
+//! and formatting the first 1024 bytes of long or control-heavy log text with `escaped_within`.
 
 use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use pavia_contract::manifest::{Channel, Manifest};
+use pavia_contract::manifest::{Channel, Manifest, escaped_within};
 use pavia_contract::name::is_valid_routing_name;
 use pavia_contract::schema::{Definition, Primitive, Type, Types};
 
@@ -65,5 +66,15 @@ fn names(c: &mut Criterion) {
   });
 }
 
-criterion_group!(benches, example, chain, names);
+fn log_text(c: &mut Criterion) {
+  let mut group = c.benchmark_group("manifest/escaped_within");
+  for (name, text) in [("esc_1100", "\u{1b}".repeat(1100)), ("text_1_mib", "x".repeat(1024 * 1024))] {
+    group.bench_function(name, |b| {
+      b.iter(|| escaped_within(black_box(&text), 1024).to_string());
+    });
+  }
+  group.finish();
+}
+
+criterion_group!(benches, example, chain, names, log_text);
 criterion_main!(benches);
