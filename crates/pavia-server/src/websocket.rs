@@ -287,7 +287,7 @@ where
     };
     let endpoint = self.clone();
     let service = service_fn(move |request| {
-      let response = endpoint.respond(request, accepted, peer, Arc::clone(&upgraded));
+      let response = endpoint.respond(request, accepted, peer, &upgraded);
       std::future::ready(Ok::<_, Infallible>(response))
     });
     http1::Builder::new()
@@ -304,7 +304,7 @@ where
     mut request: Request<Incoming>,
     accepted: Instant,
     peer: Option<SocketAddr>,
-    upgraded: Arc<AtomicBool>,
+    upgraded: &Arc<AtomicBool>,
   ) -> Response<Full<Bytes>> {
     match route(&self.config, request.uri().path()) {
       Some(Route::Endpoint) => {}
@@ -315,6 +315,7 @@ where
       Ok(accept) => accept,
       Err(refusal) => return refusal.map(|()| Full::default()),
     };
+    let upgraded = Arc::clone(upgraded);
     let upgrade = hyper::upgrade::on(&mut request);
     let context = RequestContext::new(request.headers().clone(), peer);
     let handler = self.handler.clone();
