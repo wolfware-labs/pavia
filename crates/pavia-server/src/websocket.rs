@@ -438,8 +438,50 @@ fn contract_response<B>(published: Option<&Published>, request: &Request<B>) -> 
   response
 }
 
+/// Matches a lone wildcard or weakly compares tags across all If-None-Match lines (RFC 9110 §5.3, §13.1.2).
+/// Empty list elements are ignored, but a malformed tag invalidates the field (§5.6.1.2, §8.8.3).
 fn not_modified(headers: &HeaderMap, etag: &HeaderValue) -> bool {
-  list(headers, &header::IF_NONE_MATCH).any(|value| value == "*" || value.strip_prefix("W/").unwrap_or(value) == etag)
+  let mut lines = headers.get_all(header::IF_NONE_MATCH).iter().enumerate();
+  let mut matched = false;
+  while let Some((index, value)) = lines.next() {
+    let line = skip_ows(value.as_bytes());
+    if let Some(rest) = line.strip_prefix(b"*") {
+      return index == 0 && lines.next().is_none() && skip_ows(rest).is_empty();
+    }
+    let Some(found) = entity_tags_match(line, etag.as_bytes()) else {
+      return false;
+    };
+    matched |= found;
+  }
+  matched
+}
+
+fn skip_ows(mut bytes: &[u8]) -> &[u8] {
+  while let [b' ' | b'\t', rest @ ..] = bytes {
+    bytes = rest;
+  }
+  bytes
+}
+
+fn entity_tags_match(mut line: &[u8], etag: &[u8]) -> Option<bool> {
+  let mut matched = false;
+  while !line.is_empty() {
+    if !line.starts_with(b",") {
+      let tag = line.strip_prefix(b"W/").unwrap_or(line);
+      let opaque = tag.strip_prefix(b"\"")?;
+      let end = opaque
+        .iter()
+        .position(|byte| !matches!(byte, b'!' | b'#'..=b'~' | 0x80..=0xff))?;
+      let rest = opaque[end..].strip_prefix(b"\"")?;
+      matched |= &tag[..end + 2] == etag;
+      line = skip_ows(rest);
+      if line.is_empty() {
+        break;
+      }
+    }
+    line = skip_ows(line.strip_prefix(b",")?);
+  }
+  Some(matched)
 }
 
 /// Decides the response to `request`: `Ok` with the `Sec-WebSocket-Accept` value for an upgrade

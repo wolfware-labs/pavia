@@ -447,6 +447,12 @@ async fn answers_a_matching_if_none_match_with_304() {
     vec!["\"x\"".to_string(), tag.clone()],
     vec![format!("W/{tag}")],
     vec!["*".to_string()],
+    vec![format!("\"a,b\", {tag}")],
+    vec![format!("\"x\", , {tag}")],
+    vec![format!("\"x\", W/{tag}")],
+    vec![format!("W/\"x\", {tag}")],
+    vec![" \t* \t".to_string()],
+    vec![format!(", {tag}, "), "\"\"".to_string()],
   ] {
     for method in [Method::GET, Method::HEAD] {
       let mut request = Request::builder().method(method).uri(CONTRACT);
@@ -464,6 +470,49 @@ async fn answers_a_matching_if_none_match_with_304() {
   assert!(headers.starts_with("HTTP/1.1 304 Not Modified\r\n"));
   assert!(headers.contains(&format!("\r\netag: {tag}\r\n")));
   assert!(body.is_empty());
+}
+
+#[tokio::test]
+async fn ignores_a_malformed_if_none_match_field() {
+  let manifest = manifest();
+  let config = published(&manifest);
+  let tag = etag(&manifest);
+  let body = manifest.render().unwrap();
+  for values in [
+    vec!["*,".to_string()],
+    vec!["*, \"x\"".to_string()],
+    vec!["\"x\", *".to_string()],
+    vec![format!("*, {tag}")],
+    vec!["*".to_string(), tag.clone()],
+    vec![format!("w/\"x\", {tag}")],
+    vec![format!("{tag}, \"unterminated")],
+    vec![format!("\"x\" {tag}")],
+    vec![format!("\"a b\", {tag}")],
+    vec![format!("\"x\"tail, {tag}")],
+    vec![tag.clone(), "w/\"x\"".to_string()],
+    vec!["\"unterminated".to_string(), tag.clone()],
+    vec![tag.clone(), "*".to_string()],
+  ] {
+    let mut request = Request::get(CONTRACT);
+    for value in &values {
+      request = request.header(header::IF_NONE_MATCH, value);
+    }
+    let response = super::contract_response(config.published.as_ref(), &request.body(()).unwrap());
+    assert_eq!(response.status(), StatusCode::OK, "{values:?}");
+    assert_eq!(response.headers()[header::ETAG], tag);
+    assert_eq!(response.into_body().collect().await.unwrap().to_bytes(), body);
+  }
+}
+
+#[test]
+fn accepts_obs_text_inside_an_if_none_match_tag() {
+  let tag = HeaderValue::from_static("\"match\"");
+  let mut headers = hyper::HeaderMap::new();
+  headers.insert(
+    header::IF_NONE_MATCH,
+    HeaderValue::from_bytes(b"\"\x80\xff\", \"match\"").unwrap(),
+  );
+  assert!(super::not_modified(&headers, &tag));
 }
 
 #[tokio::test]
