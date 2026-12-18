@@ -3906,8 +3906,25 @@ fn broken_handler(error: impl Fn() -> BrokenError + Send + Sync + 'static) -> Ha
   })
 }
 
-fn broken_payload() -> Handler {
-  Handler::new(0, |_| async { std::panic::panic_any(BrokenError::Drop(Arc::default())) })
+fn panicking_handler(fail: impl Fn(Arc<FailureTasks>) -> BrokenError + Send + Sync + 'static) -> (Handler, Arc<FailureTasks>) {
+  let tasks = Arc::new(FailureTasks::default());
+  let observed = Arc::clone(&tasks);
+  let handler = broken_handler(move || {
+    observed.handler.set(tokio::task::id()).unwrap();
+    fail(Arc::clone(&observed))
+  });
+  (handler, tasks)
+}
+
+async fn check_panicking_call(
+  fail: impl Fn(Arc<FailureTasks>) -> BrokenError + Send + Sync + 'static,
+  message: &str,
+  field: &str,
+  disclosed: Option<&str>,
+) {
+  let (handler, tasks) = panicking_handler(fail);
+  check_broken_call(handler, message, field, disclosed).await;
+  assert_eq!(tasks.panicked.get().unwrap(), tasks.handler.get().unwrap());
 }
 
 async fn check_broken_call(handler: Handler, message: &str, field: &str, disclosed: Option<&str>) {
@@ -3938,8 +3955,8 @@ const FORMATTING_PANIC: &str = "the error panicked while formatted";
 
 #[tokio::test]
 async fn survives_an_unexpected_error_whose_display_panics() {
-  check_broken_call(
-    broken_handler(|| BrokenError::Display(Arc::default())),
+  check_panicking_call(
+    BrokenError::Display,
     "failed unexpectedly",
     &format!("error={FORMATTING_PANIC}"),
     None,
@@ -3949,8 +3966,8 @@ async fn survives_an_unexpected_error_whose_display_panics() {
 
 #[tokio::test]
 async fn survives_an_unexpected_error_whose_source_panics() {
-  check_broken_call(
-    broken_handler(|| BrokenError::Source(Arc::default())),
+  check_panicking_call(
+    BrokenError::Source,
     "failed unexpectedly",
     &format!("error=outer: {FORMATTING_PANIC}"),
     None,
@@ -3960,19 +3977,13 @@ async fn survives_an_unexpected_error_whose_source_panics() {
 
 #[tokio::test]
 async fn survives_an_unexpected_error_whose_drop_panics() {
-  check_broken_call(
-    broken_handler(|| BrokenError::Drop(Arc::default())),
-    "failed unexpectedly",
-    "error=outer",
-    None,
-  )
-  .await;
+  check_panicking_call(BrokenError::Drop, "failed unexpectedly", "error=outer", None).await;
 }
 
 #[tokio::test]
 async fn survives_a_panic_payload_whose_drop_panics() {
-  check_broken_call(
-    broken_payload(),
+  check_panicking_call(
+    |tasks| std::panic::panic_any(BrokenError::Drop(tasks)),
     "handler panicked",
     "panic=the panic payload is not text",
     None,
@@ -3982,8 +3993,8 @@ async fn survives_a_panic_payload_whose_drop_panics() {
 
 #[tokio::test]
 async fn shows_the_fallback_text_when_a_disclosed_error_panics_in_development() {
-  check_broken_call(
-    broken_handler(|| BrokenError::Display(Arc::default())),
+  check_panicking_call(
+    BrokenError::Display,
     "failed unexpectedly",
     &format!("error={FORMATTING_PANIC}"),
     Some(FORMATTING_PANIC),
@@ -4029,12 +4040,7 @@ async fn check_broken_notification(
 ) {
   let (log, _guard) = capture_log();
   let (mut methods, record, _) = notified();
-  let tasks = Arc::new(FailureTasks::default());
-  let observed = Arc::clone(&tasks);
-  let handler = broken_handler(move || {
-    observed.handler.set(tokio::task::id()).unwrap();
-    fail(Arc::clone(&observed))
-  });
+  let (handler, tasks) = panicking_handler(fail);
   Arc::get_mut(&mut methods)
     .unwrap()
     .register_server_method("test/fail", MethodEntry::notify(handler))
