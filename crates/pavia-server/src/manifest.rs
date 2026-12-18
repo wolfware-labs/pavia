@@ -56,14 +56,15 @@ pub fn manifest(name: &str, methods: &MethodRegistry<Handler>) -> Result<Manifes
   let mut problems = Vec::new();
   let mut services: BTreeMap<&str, Service> = BTreeMap::new();
   for (name, entry) in sorted(methods.server_methods()) {
-    let found = param_count(entry).into_iter().chain(handler_shape(entry)).collect();
-    if let Some(method) = method(Side::Server, name, entry, found, &mut table, &mut problems) {
-      add(&mut services, name, |service| service.server_method(method));
+    match resolve_server_method(name, entry, &mut table) {
+      Ok(method) => add(&mut services, name, |service| service.server_method(method)),
+      Err(errors) => problems.extend(errors),
     }
   }
   for (name, entry) in sorted(methods.client_methods()) {
-    if let Some(method) = method(Side::Client, name, entry, Vec::new(), &mut table, &mut problems) {
-      add(&mut services, name, |service| service.client_method(method));
+    match method(Side::Client, name, entry, Vec::new(), &mut table) {
+      Ok(method) => add(&mut services, name, |service| service.client_method(method)),
+      Err(errors) => problems.extend(errors),
     }
   }
   if !problems.is_empty() {
@@ -250,16 +251,23 @@ fn handler_shape(entry: &MethodEntry<Handler>) -> Option<Problem> {
   }
 }
 
-/// The manifest entry of the method `name`, or `None` with every problem of its signature in
-/// `problems`: those `found` before, and those of its kind and shape.
+/// Resolves a server signature against its handler, kind and shape for export and typed registration.
+pub(crate) fn resolve_server_method(
+  name: &MethodName,
+  entry: &MethodEntry<Handler>,
+  table: &mut TypeTable,
+) -> Result<Method, Vec<SignatureError>> {
+  let found = param_count(entry).into_iter().chain(handler_shape(entry)).collect();
+  method(Side::Server, name, entry, found, table)
+}
+
 fn method<H>(
   side: Side,
   name: &MethodName,
   entry: &MethodEntry<H>,
   mut found: Vec<Problem>,
   table: &mut TypeTable,
-  problems: &mut Vec<SignatureError>,
-) -> Option<Method> {
+) -> Result<Method, Vec<SignatureError>> {
   let signature = entry.signature();
   let call = match entry.kind {
     Kind::Call { shape, idempotent } => call(shape, idempotent, signature, table, &mut found),
@@ -269,12 +277,16 @@ fn method<H>(
     }
   };
   if !found.is_empty() {
-    problems.extend(found.into_iter().map(|problem| SignatureError {
-      side,
-      method: name.clone(),
-      problem,
-    }));
-    return None;
+    return Err(
+      found
+        .into_iter()
+        .map(|problem| SignatureError {
+          side,
+          method: name.clone(),
+          problem,
+        })
+        .collect(),
+    );
   }
   let mut method = call.map_or_else(|| Method::notify(name.method()), |call| Method::call(name.method(), call));
   for (param, ty) in &signature.params {
@@ -283,7 +295,7 @@ fn method<H>(
   if let Some(docs) = &signature.docs {
     method = method.docs(docs.as_str());
   }
-  Some(method)
+  Ok(method)
 }
 
 /// The manifest's form of `shape` (§8.1, §12.2), whose [`name`](contract::Shape::name) the manifest
