@@ -4097,6 +4097,30 @@ async fn answers_only_the_cut_own_text_when_a_long_error_fails_formatting() {
   .await;
 }
 
+#[tokio::test]
+async fn marks_the_cut_when_the_own_text_fills_the_bound_and_has_a_source() {
+  let handler = Handler::fallible(0, |_| async {
+    Err(HandlerError::unexpected(LongFailure(
+      "b".repeat(1023),
+      io::Error::other("inner cause"),
+    )))
+  });
+  let field = format!("error=x{}…", "b".repeat(1023));
+  check_broken_call(handler, "failed unexpectedly", &field, None).await;
+}
+
+#[tokio::test]
+async fn keeps_the_fallback_within_the_bound_after_a_long_error() {
+  let field = format!("error={}: {FORMATTING_PANIC}", "a".repeat(988));
+  check_panicking_call(
+    |tasks| BrokenError::LongThenPanics(1020, tasks),
+    "failed unexpectedly",
+    &field,
+    None,
+  )
+  .await;
+}
+
 fn truncated_chunks() -> String {
   let bound = SessionConfig::MAX_INTERNAL_ERROR_MESSAGE;
   let repeated = CHUNK.repeat(bound / CHUNK.len() + 1);
