@@ -214,11 +214,11 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
     running: JoinSet::new(),
     streams: HashMap::new(),
     tasks: HashMap::new(),
-    delivery: Arc::new(Delivery {
-      registry: registry.clone(),
-      client: Arc::clone(methods.client_declarations()),
-      codecs: transport.session().codecs().to_vec(),
-    }),
+    delivery: Arc::new(Delivery::new(
+      registry.clone(),
+      Arc::clone(methods.client_declarations()),
+      transport.session().codecs(),
+    )),
     id: None,
     lane: Lane::default(),
     outgoing: Outgoing::default(),

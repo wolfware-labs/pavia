@@ -137,6 +137,7 @@ Ordering and priority (spec 6.6) are decided inside `Session` when outputs are q
 `pavia-proto` knows one session. Registry, users, groups, fan-out, broker, hooks and interceptors are `pavia-server`. Encode-once fan-out (spec 13.6) is a server concern that passes pre-encoded `Bytes` into each session through `Command::Notify { data: Bytes }`.
 
 The [target encoding decision](targets.md) records where a notification is checked and what the broker envelope carries.
+The [broker decision](broker.md) describes how nodes track local interest and route each envelope.
 
 ## Testing plan tied to this layout
 

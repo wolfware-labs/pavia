@@ -17,7 +17,9 @@ pub use pavia_contract as contract;
 pub use pavia_proto as proto;
 
 pub mod auth;
+mod broker;
 mod delivery;
+mod encoded;
 pub mod manifest;
 pub mod methods;
 pub mod session;

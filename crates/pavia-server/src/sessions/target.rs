@@ -12,7 +12,7 @@ pub struct Target {
   /// The sessions or memberships to include.
   pub(super) selection: Selection,
   /// The sessions to remove from the combined membership.
-  pub(super) except: HashSet<SessionId>,
+  except: HashSet<SessionId>,
 }
 
 /// The selection to resolve before removing excluded sessions.
@@ -31,10 +31,17 @@ pub(super) enum Selection {
 }
 
 impl Target {
-  /// Whether admission uses only the selected session's negotiated codec.
+  /// The session whose codec determines admission for a single-session send.
   #[must_use]
-  pub(crate) fn is_single_session(&self) -> bool {
-    matches!(self.selection, Selection::Session(_))
+  pub(crate) fn single_session(&self) -> Option<&SessionId> {
+    match &self.selection {
+      Selection::Session(id) => Some(id),
+      _ => None,
+    }
+  }
+
+  pub(crate) fn excludes(&self, id: &SessionId) -> bool {
+    self.except.contains(id)
   }
 
   /// Selects every live session.

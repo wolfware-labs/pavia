@@ -16,6 +16,8 @@
 //! union of group memberships, or the sessions of one or more authenticated users. [`Target::except`]
 //! removes sessions after that union. Resolution skips unknown names and ended sessions. A handler sends through
 //! [`HandlerContext::notify_target`](crate::methods::HandlerContext::notify_target).
+//! The registry subscribes to a broker topic when its first local member arrives.
+//! It unsubscribes when the last local member leaves.
 //!
 //! The registry indexes group memberships under the same lock as registrations (§13.2).
 //! [`GroupName`] accepts 1 to 255 bytes from the channel name character set (§10.1).
@@ -41,6 +43,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use bytes::Bytes;
+use futures_util::future::join_all;
 use pavia_proto::data::{Codec, Value};
 use pavia_proto::session::Command;
 use pavia_proto::session_id::SessionId;
@@ -48,6 +51,8 @@ use tokio::sync::mpsc::error::SendError;
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::time::{Instant, timeout_at};
 
+use crate::broker::memory::InMemory;
+use crate::broker::{Broker, Envelope, MessageId, NodeId, Topic};
 use crate::methods::MethodName;
 
 mod call;
@@ -57,7 +62,7 @@ mod target;
 
 pub use call::{CallError, CallOptions};
 pub use groups::{GroupName, InvalidGroupName, TooManyGroups};
-use members::Members;
+use members::{Edge, Members};
 pub use pavia_proto::user_id::{InvalidUserId, MAX_USER_ID_BYTES, UserId};
 pub use target::Target;
 
@@ -365,9 +370,55 @@ impl Drop for Pending<'_> {
 }
 
 /// Every established session of one endpoint. Cloning it gives another view of the same sessions.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Registry {
-  inner: Arc<Mutex<Inner>>,
+  local: Local,
+  broker: Arc<dyn Broker>,
+  messages: Arc<AtomicU64>,
+}
+
+impl Default for Registry {
+  fn default() -> Self {
+    Self::with_max_groups(DEFAULT_MAX_GROUPS)
+  }
+}
+
+/// Sharing only the local index keeps the broker from owning itself.
+#[derive(Debug, Clone)]
+pub(crate) struct Local(Arc<Mutex<Inner>>);
+
+impl Local {
+  #[cfg(test)]
+  pub(crate) fn is_locked(&self) -> bool {
+    self.0.try_lock().is_err()
+  }
+
+  fn lock(&self) -> MutexGuard<'_, Inner> {
+    self.0.lock().unwrap_or_else(PoisonError::into_inner)
+  }
+
+  pub(crate) fn codec(&self, id: &SessionId) -> Option<Codec> {
+    self.lock().sessions.get(id).map(|entry| entry.codec)
+  }
+
+  /// Resolves under the lock, then polls all queues together. A closed queue drops its notification.
+  pub(crate) async fn deliver(&self, envelope: &Envelope) {
+    let recipients = self.lock().resolve(&envelope.target);
+    enqueue(recipients, envelope).await;
+  }
+}
+
+async fn enqueue(recipients: Vec<Recipient>, envelope: &Envelope) {
+  join_all(recipients.into_iter().filter_map(|recipient| {
+    let data = envelope.data.get(recipient.codec)?;
+    Some(async move {
+      let _ = recipient
+        .handle
+        .send_checked(envelope.method.as_str().to_owned(), data.clone())
+        .await;
+    })
+  }))
+  .await;
 }
 
 /// Registration data from the WELCOME that the driver is about to write.
@@ -425,7 +476,7 @@ impl Inner {
     };
     ids
       .into_iter()
-      .filter(|id| !target.except.contains(*id))
+      .filter(|id| !target.excludes(id))
       .filter_map(|id| self.sessions.get(id))
       .map(|entry| Recipient {
         handle: entry.handle.clone(),
@@ -435,16 +486,28 @@ impl Inner {
   }
 
   /// Removes the registration still current for this ID and all of its group and user memberships.
-  fn remove(&mut self, id: &SessionId, registration: u64) {
+  fn remove(&mut self, id: &SessionId, registration: u64, broker: &dyn Broker) {
     if let Some(entry) = self.sessions.get(id)
       && entry.registration == registration
       && let Some(removed) = self.sessions.remove(id)
     {
-      if let Some(user) = removed.user {
-        self.users.remove(user, id);
+      let mut emptied = Vec::new();
+      if let Some(user) = removed.user
+        && self.users.remove(user.clone(), id) == Edge::Last
+      {
+        emptied.push(Topic::User(user));
       }
       for name in removed.groups {
-        self.groups.remove(name, id);
+        if self.groups.remove(name.clone(), id) == Edge::Last {
+          emptied.push(Topic::Group(name));
+        }
+      }
+      broker.unsubscribe(&Topic::Session(id.clone()));
+      for topic in emptied {
+        broker.unsubscribe(&topic);
+      }
+      if self.sessions.is_empty() {
+        broker.unsubscribe(&Topic::All);
       }
     }
   }
@@ -452,11 +515,11 @@ impl Inner {
 
 /// A live session selected for a notification.
 #[derive(Debug)]
-pub(crate) struct Recipient {
+struct Recipient {
   /// The session's command queue.
-  pub(crate) handle: Handle,
+  handle: Handle,
   /// The codec for data sent through this handle.
-  pub(crate) codec: Codec,
+  codec: Codec,
 }
 
 #[derive(Debug)]
@@ -483,11 +546,23 @@ impl Registry {
   /// An empty registry allowing at most `max` distinct groups per session. Zero disables joins.
   #[must_use]
   pub fn with_max_groups(max: usize) -> Self {
+    Self::build(max, |local| Arc::new(InMemory { node: NodeId(0), local }))
+  }
+
+  #[cfg(test)]
+  pub(crate) fn with_broker(broker: impl FnOnce(Local) -> Arc<dyn Broker>) -> Self {
+    Self::build(DEFAULT_MAX_GROUPS, broker)
+  }
+
+  fn build(max: usize, broker: impl FnOnce(Local) -> Arc<dyn Broker>) -> Self {
+    let local = Local(Arc::new(Mutex::new(Inner {
+      max_groups: max,
+      ..Inner::default()
+    })));
     Self {
-      inner: Arc::new(Mutex::new(Inner {
-        max_groups: max,
-        ..Inner::default()
-      })),
+      broker: broker(local.clone()),
+      local,
+      messages: Arc::new(AtomicU64::new(0)),
     }
   }
 
@@ -510,7 +585,9 @@ impl Registry {
       return Err(TooManyGroups { limit: max });
     }
     entry.groups.insert(group.clone());
-    inner.groups.insert(group.clone(), id.clone());
+    if inner.groups.insert(group.clone(), id.clone()) == Edge::First {
+      self.broker.subscribe(&Topic::Group(group.clone()));
+    }
     Ok(true)
   }
 
@@ -520,7 +597,10 @@ impl Registry {
     let Some(name) = inner.sessions.get_mut(id).and_then(|entry| entry.groups.take(group)) else {
       return false;
     };
-    inner.groups.remove(name, id)
+    if inner.groups.remove(name.clone(), id) == Edge::Last {
+      self.broker.unsubscribe(&Topic::Group(name));
+    }
+    true
   }
 
   /// Returns true if the session is live and belongs to `group`.
@@ -588,11 +668,12 @@ impl Registry {
     self.lock().sessions.get(id).map(|entry| entry.handle.clone())
   }
 
-  /// Takes a snapshot of the live recipients under the registry lock (§13.1).
-  /// Detached sessions will use the replay buffer when resumption is implemented (#153).
-  #[must_use]
-  pub(crate) fn resolve(&self, target: &Target) -> Vec<Recipient> {
-    self.lock().resolve(target)
+  pub(crate) fn broker(&self) -> &dyn Broker {
+    self.broker.as_ref()
+  }
+
+  pub(crate) fn next_message(&self) -> MessageId {
+    MessageId(self.messages.fetch_add(1, Ordering::Relaxed))
   }
 
   /// Calls the client method `method` of the established session `id`, as
@@ -636,8 +717,18 @@ impl Registry {
           groups: HashSet::new(),
           user: user.clone(),
         });
-        if let Some(user) = user {
-          inner.users.insert(user, id.clone());
+        let mut first_user = None;
+        if let Some(user) = user
+          && inner.users.insert(user.clone(), id.clone()) == Edge::First
+        {
+          first_user = Some(user);
+        }
+        self.broker.subscribe(&Topic::Session(id.clone()));
+        if let Some(user) = first_user {
+          self.broker.subscribe(&Topic::User(user));
+        }
+        if inner.sessions.len() == 1 {
+          self.broker.subscribe(&Topic::All);
         }
       }
     }
@@ -649,7 +740,7 @@ impl Registry {
   }
 
   fn lock(&self) -> MutexGuard<'_, Inner> {
-    self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    self.local.lock()
   }
 }
 
@@ -665,7 +756,10 @@ pub(crate) struct Registration {
 
 impl Drop for Registration {
   fn drop(&mut self) {
-    self.registry.lock().remove(&self.id, self.registration);
+    self
+      .registry
+      .lock()
+      .remove(&self.id, self.registration, self.registry.broker());
   }
 }
 

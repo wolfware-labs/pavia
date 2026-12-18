@@ -2913,11 +2913,11 @@ fn bare_calls(methods: &MethodRegistry<Handler>) -> Calls<'_, AllowAll> {
     running: JoinSet::new(),
     streams: HashMap::new(),
     tasks: HashMap::new(),
-    delivery: Arc::new(crate::delivery::Delivery {
-      registry: Registry::new(),
-      client: Arc::clone(methods.client_declarations()),
-      codecs: vec![Codec::Cbor],
-    }),
+    delivery: Arc::new(crate::delivery::Delivery::new(
+      Registry::new(),
+      Arc::clone(methods.client_declarations()),
+      &[Codec::Cbor],
+    )),
     id: None,
     lane: Lane::default(),
     outgoing: Outgoing::default(),

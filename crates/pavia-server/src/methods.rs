@@ -46,7 +46,8 @@ use pavia_proto::stream::Shape;
 use thiserror::Error;
 
 use crate::auth::Principal;
-use crate::delivery::{Delivery, admit};
+use crate::delivery::Delivery;
+use crate::encoded::admit;
 use crate::manifest::manifest_shape;
 use crate::sessions::{CallError, CallOptions, GroupName, Handle, Target, TooManyGroups};
 
@@ -701,7 +702,7 @@ impl HandlerContext {
     if !notify_declared(&self.delivery.client, method, arguments.len(), self.session_id()) {
       return Ok(false);
     }
-    let encoded = admit(&Value::Array(arguments), &[self.codec], &[self.codec], 0)?;
+    let encoded = admit(&Value::Array(arguments), &[self.codec], 0)?;
     let data = encoded.get(self.codec).expect("admitted the session codec").clone();
     Ok(self.session.send_checked(method.as_str().to_owned(), data).await.is_ok())
   }

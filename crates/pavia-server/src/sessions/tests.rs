@@ -1,5 +1,7 @@
+use std::sync::Arc;
 use std::time::Duration;
 
+use bytes::Bytes;
 use futures_util::FutureExt;
 use pavia_proto::data::{Codec, Value};
 use pavia_proto::registry::{CloseCode, StatusCode};
@@ -7,8 +9,14 @@ use pavia_proto::session::Command;
 use pavia_proto::session_id::SessionId;
 use tokio::sync::mpsc;
 
-use super::{CallOptions, GroupName, Handle, QUEUE, Queued, Registry, Target, TooManyGroups, UserId, Welcomed};
-use crate::test_support::{EXPECT_WITHIN, confirm, session_channel};
+use super::{
+  CallOptions, GroupName, Handle, QUEUE, Queued, Recipient, Registry, Target, TooManyGroups, UserId, Welcomed, enqueue,
+};
+use crate::broker::{Envelope, Location, Topic};
+use crate::encoded::admit;
+use crate::methods::MethodName;
+use crate::test_support::Interest::{Subscribe, Unsubscribe};
+use crate::test_support::{EXPECT_WITHIN, Recorder, confirm, session_channel};
 
 fn id(text: &str) -> SessionId {
   SessionId::parse(text).unwrap()
@@ -46,6 +54,24 @@ async fn reaches_a_registered_session_until_its_registration_drops() {
   drop(registration);
   assert!(registry.is_empty());
   assert!(registry.get(&id("s_a")).is_none());
+}
+
+#[test]
+fn dropping_the_registry_frees_a_new_session_index() {
+  let registry = Registry::new();
+  let weak = Arc::downgrade(&registry.local.0);
+  drop(registry);
+  assert!(weak.upgrade().is_none());
+}
+
+#[test]
+fn dropping_the_registry_frees_the_index_after_a_session_ends() {
+  let registry = Registry::new();
+  let weak = Arc::downgrade(&registry.local.0);
+  let registration = registry.register(welcomed(id("s_a"), None, Codec::Cbor), handle().0);
+  drop(registration);
+  drop(registry);
+  assert!(weak.upgrade().is_none());
 }
 
 #[test]
@@ -144,7 +170,7 @@ fn removes_an_entry_even_after_a_panic_poisoned_the_lock() {
   let registration = registry.register(welcomed(id("s_a"), None, Codec::Cbor), handle().0);
   let poisoner = registry.clone();
   let _ = std::thread::spawn(move || {
-    let _guard = poisoner.inner.lock().unwrap();
+    let _guard = poisoner.lock();
     panic!("poison the registry lock");
   })
   .join();
@@ -506,8 +532,219 @@ fn indexes_case_distinct_users_separately() {
   assert_eq!(registry.user_count(), 2);
 }
 
+#[test]
+fn interest_first_join_subscribes_and_last_leave_unsubscribes_a_group() {
+  let (registry, recorder) = Recorder::registry();
+  let (a, b) = (id("s_a"), id("s_b"));
+  let _first = registry.register(welcomed(a.clone(), None, Codec::Cbor), handle().0);
+  let _second = registry.register(welcomed(b.clone(), None, Codec::Cbor), handle().0);
+  recorder.interest();
+  let g = group("g");
+  assert_eq!(registry.add_to_group(&a, &g), Ok(true));
+  assert_eq!(recorder.interest(), [Subscribe(Topic::Group(g.clone()))]);
+  assert_eq!(registry.add_to_group(&a, &g), Ok(true));
+  assert_eq!(registry.add_to_group(&b, &g), Ok(true));
+  assert!(registry.remove_from_group(&a, "g"));
+  assert!(!registry.remove_from_group(&a, "g"));
+  assert!(recorder.interest().is_empty());
+  assert!(registry.remove_from_group(&b, "g"));
+  assert_eq!(recorder.interest(), [Unsubscribe(Topic::Group(g))]);
+}
+
+#[test]
+fn interest_a_users_first_and_last_session_change_its_user_topic() {
+  let (registry, recorder) = Recorder::registry();
+  let user = Topic::User(UserId::parse("ana").unwrap());
+  let a = registry.register(welcomed(id("s_a"), Some("ana"), Codec::Cbor), handle().0);
+  assert_eq!(
+    recorder.interest(),
+    [
+      Subscribe(Topic::Session(id("s_a"))),
+      Subscribe(user.clone()),
+      Subscribe(Topic::All)
+    ]
+  );
+  let b = registry.register(welcomed(id("s_b"), Some("ana"), Codec::Cbor), handle().0);
+  assert_eq!(recorder.interest(), [Subscribe(Topic::Session(id("s_b")))]);
+  drop(a);
+  assert_eq!(recorder.interest(), [Unsubscribe(Topic::Session(id("s_a")))]);
+  drop(b);
+  assert_eq!(
+    recorder.interest(),
+    [
+      Unsubscribe(Topic::Session(id("s_b"))),
+      Unsubscribe(user),
+      Unsubscribe(Topic::All)
+    ]
+  );
+}
+
+#[test]
+fn interest_each_session_and_the_first_and_last_session_change_session_and_all_topics() {
+  let (registry, recorder) = Recorder::registry();
+  let a = Topic::Session(id("s_a"));
+  let b = Topic::Session(id("s_b"));
+  let first = registry.register(welcomed(id("s_a"), None, Codec::Cbor), handle().0);
+  assert_eq!(recorder.interest(), [Subscribe(a.clone()), Subscribe(Topic::All)]);
+  let second = registry.register(welcomed(id("s_b"), None, Codec::Cbor), handle().0);
+  assert_eq!(recorder.interest(), [Subscribe(b.clone())]);
+  let replacement = registry.register(welcomed(id("s_a"), None, Codec::Cbor), handle().0);
+  drop(first);
+  assert!(recorder.interest().is_empty());
+  drop(second);
+  assert_eq!(recorder.interest(), [Unsubscribe(b)]);
+  drop(replacement);
+  assert_eq!(recorder.interest(), [Unsubscribe(a), Unsubscribe(Topic::All)]);
+}
+
+#[test]
+fn interest_ending_a_session_unsubscribes_the_topics_it_held_alone() {
+  let (registry, recorder) = Recorder::registry();
+  let a = registry.register(welcomed(id("s_a"), Some("ana"), Codec::Cbor), handle().0);
+  let _b = registry.register(welcomed(id("s_b"), None, Codec::Cbor), handle().0);
+  for session in [id("s_a"), id("s_b")] {
+    assert_eq!(registry.add_to_group(&session, &group("shared")), Ok(true));
+  }
+  assert_eq!(registry.add_to_group(&id("s_a"), &group("private")), Ok(true));
+  recorder.interest();
+  drop(a);
+  assert_eq!(
+    recorder.interest(),
+    [
+      Unsubscribe(Topic::Session(id("s_a"))),
+      Unsubscribe(Topic::User(UserId::parse("ana").unwrap())),
+      Unsubscribe(Topic::Group(group("private"))),
+    ]
+  );
+}
+
+#[tokio::test]
+async fn interest_lookalike_names_give_distinct_topics() {
+  let (registry, recorder) = Recorder::registry();
+  let mut clients = Vec::new();
+  for (session, user, name) in [("a", "*", "x.y"), ("b", "x.y", "x"), ("c", "a", "a")] {
+    let (handle, commands) = handle();
+    let registration = registry.register(welcomed(id(session), Some(user), Codec::Cbor), handle);
+    assert_eq!(registry.add_to_group(&id(session), &group(name)), Ok(true));
+    clients.push((registration, commands));
+  }
+  let changes = recorder.interest();
+  assert_eq!(changes.len(), 10, "{changes:?}");
+  let mut topics = std::collections::HashSet::new();
+  for change in changes {
+    let Subscribe(topic) = change else {
+      panic!("unexpected change {change:?}");
+    };
+    assert!(topics.insert(topic));
+  }
+  for user in ["*", "x.y", "a"] {
+    assert!(topics.contains(&Topic::User(UserId::parse(user).unwrap())));
+  }
+  for name in ["x.y", "x", "a"] {
+    assert!(topics.contains(&Topic::Group(group(name))));
+  }
+  registry
+    .broker()
+    .publish(notification(&registry, Target::group(group("x.y"))))
+    .await
+    .unwrap();
+  assert!(matches!(clients[0].1.try_recv(), Ok(Queued::CheckedNotify { .. })));
+  assert!(clients[1].1.is_empty());
+  assert!(clients[2].1.is_empty());
+}
+
+#[tokio::test]
+async fn the_default_broker_locates_every_registered_session_on_this_node() {
+  let registry = Registry::new();
+  let broker = registry.broker();
+  assert_eq!(broker.locate(&id("s_unknown")).await.unwrap(), None);
+  for (session, codec) in [(id("s_a"), Codec::Cbor), (id("s_b"), Codec::Json)] {
+    let registration = registry.register(welcomed(session.clone(), None, codec), handle().0);
+    assert_eq!(
+      broker.locate(&session).await.unwrap(),
+      Some(Location {
+        node: broker.node(),
+        codec
+      })
+    );
+    drop(registration);
+    assert_eq!(broker.locate(&session).await.unwrap(), None);
+  }
+}
+
+fn notification(registry: &Registry, target: Target) -> Envelope {
+  Envelope {
+    origin: registry.broker().node(),
+    id: registry.next_message(),
+    target,
+    method: MethodName::parse("ui/progress").unwrap(),
+    data: admit(&Value::Array(vec![Value::Null]), &[Codec::Cbor], 0).unwrap(),
+  }
+}
+
+#[tokio::test]
+async fn local_delivery_skips_a_recipient_whose_codec_the_envelope_lacks() {
+  let registry = Registry::new();
+  let (cbor, mut received) = handle();
+  let (json, skipped) = handle();
+  let _cbor = registry.register(welcomed(id("s_a"), None, Codec::Cbor), cbor);
+  let _json = registry.register(welcomed(id("s_b"), None, Codec::Json), json);
+  registry.local.deliver(&notification(&registry, Target::all())).await;
+  assert!(skipped.is_empty());
+  assert_eq!(
+    received.try_recv().unwrap(),
+    Queued::CheckedNotify {
+      method: "ui/progress".to_owned(),
+      data: Bytes::from_static(&[0x81, 0xf6]),
+    }
+  );
+}
+
+fn check_enqueue(full_first: bool) {
+  let envelope = notification(&Registry::new(), Target::all());
+  let (full, _full_inbox) = handle();
+  let (left, mut left_inbox) = handle();
+  let (right, mut right_inbox) = handle();
+  let full_capacity = full.commands.try_reserve_many(QUEUE).unwrap();
+  let left_capacity = left.commands.try_reserve_many(QUEUE).unwrap();
+  let handles = if full_first {
+    [&full, &left, &right]
+  } else {
+    [&left, &right, &full]
+  };
+  let recipients = handles
+    .into_iter()
+    .map(|handle| Recipient {
+      handle: handle.clone(),
+      codec: Codec::Cbor,
+    })
+    .collect();
+  let mut send = std::pin::pin!(enqueue(recipients, &envelope));
+  let expected = Queued::CheckedNotify {
+    method: envelope.method.as_str().to_owned(),
+    data: Bytes::from_static(&[0x81, 0xf6]),
+  };
+  assert!(send.as_mut().now_or_never().is_none());
+  assert_eq!(right_inbox.try_recv().unwrap(), expected);
+  drop(left_capacity);
+  assert!(send.as_mut().now_or_never().is_none());
+  assert_eq!(left_inbox.try_recv().unwrap(), expected);
+  drop(full_capacity);
+  assert!(send.now_or_never().is_some());
+}
+
+#[tokio::test]
+async fn enqueue_polls_healthy_recipients_with_the_full_queue_first() {
+  check_enqueue(true);
+}
+
+#[tokio::test]
+async fn enqueue_polls_healthy_recipients_with_the_full_queue_last() {
+  check_enqueue(false);
+}
+
 fn assert_recipients(registry: &Registry, target: Target, expected: &[(&Handle, Codec)]) {
-  let recipients = registry.resolve(&target);
+  let recipients = registry.lock().resolve(&target);
   assert_eq!(recipients.len(), expected.len(), "{target:?}");
   for (handle, codec) in expected {
     assert_eq!(
