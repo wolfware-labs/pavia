@@ -28,3 +28,8 @@ tower = { version = "0.5.3", features = ["util"] }
 name = "upload"
 path = "upload/server.rs"
 test = true
+
+[[example]]
+name = "chat"
+path = "chat/server.rs"
+test = true
