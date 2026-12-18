@@ -273,13 +273,27 @@ async fn counts_the_handshake_from_accept() {
 }
 
 #[cfg(target_os = "linux")]
-#[tokio::test]
-async fn keeps_accepting_after_a_client_resets_before_accept() {
+async fn listener_with_queued_reset() -> TcpListener {
   let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-  let address = listener.local_addr().unwrap();
-  let client = TcpStream::connect(address).await.unwrap();
+  let client = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
   client.set_zero_linger().unwrap();
   drop(client);
+  listener
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn refuses_a_peer_without_a_remote_address() {
+  let listener = listener_with_queued_reset().await;
+  let (stream, _) = timeout(EXPECT_WITHIN, listener.accept()).await.unwrap().unwrap();
+  assert!(pavia_axum::Peer::from_tcp(&stream).is_err());
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn keeps_accepting_after_a_client_resets_before_accept() {
+  let listener = listener_with_queued_reset().await;
+  let address = listener.local_addr().unwrap();
 
   let (app, _) = published(CHAT, "chat", MethodRegistry::new());
   tokio::spawn(pavia_axum::serve(listener, app, EXPECT_WITHIN));
