@@ -224,6 +224,42 @@ fn rejects_a_capture_used_before_it_is_made() {
 }
 
 #[test]
+fn rejects_an_error_expectation_that_leaves_nx_unstated() {
+  let mut capture = frame(2, 19, None, Some("*"));
+  capture["capture"] = json!({"key": "data"});
+  let parse_frame = |expected: Value| {
+    Script::parse(&json!({
+      "id": "nx", "binding": "ws", "codec": "cbor",
+      "steps": [{"expect": capture}, {"expect": expected}],
+    }))
+  };
+  let expected = "nx: step 2: an ERROR header must state the value or absence of key 45 (nx)";
+  let missing = json!({"stream": 4, "type": 20, "data": null});
+  assert_eq!(parse_frame(missing).unwrap_err(), expected);
+  assert_eq!(parse_frame(frame(4, 20, None, None)).unwrap_err(), expected);
+  let parse = |header: &str| parse_frame(frame(4, 20, Some(header), None));
+  for header in [
+    "$key",
+    "*",
+    "{6: 3, ...}",
+    "{6: 3, 45: *}",
+    "{6: 3, 45: *, ...}",
+    "{6: 3, $key: true}",
+    "{*: true}",
+    "{6: 3, *: true}",
+  ] {
+    assert_eq!(parse(header).unwrap_err(), expected, "{header}");
+  }
+  parse("{6: 3, 45: true}").unwrap();
+  parse("{6: 3, 45: false}").unwrap();
+  parse("{6: 3, 45: true, ...}").unwrap();
+  parse("{*: 3, 45: true}").unwrap();
+  parse("{$key: 3, 45: true}").unwrap();
+  parse("{6: 3, 7: *}").unwrap();
+  parse_frame(frame(4, 16, None, None)).unwrap();
+}
+
+#[test]
 fn rejects_a_wildcard_in_send() {
   let error = Script::parse(&json!({
     "id": "bad", "binding": "ws", "codec": "cbor",

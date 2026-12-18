@@ -20,7 +20,8 @@ const MAX_FAILURES_LOGGED: u8 = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Failure {
-  Panic,
+  HandlerPanic,
+  AuthorizerPanic,
   Unexpected,
   Unencodable,
 }

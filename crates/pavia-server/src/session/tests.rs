@@ -32,7 +32,9 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::{Data, OpCode};
 use tokio_tungstenite::tungstenite::{Message, Utf8Bytes};
 use tokio_tungstenite::{WebSocketStream, client_async};
 
-use super::{Calls, Disclosure, Failed, Lane, Outgoing, Refusal, RunningCall, Slot, Stop, authenticated, run, validate_call};
+use super::{
+  CallRefusal, Calls, Disclosure, Failed, Lane, Outgoing, Refusal, RunningCall, Slot, Stop, authenticated, run, validate_call,
+};
 use crate::auth::{AllowAll, AuthFailure, Authenticator, Authorizer, Permissive, Principal, RequestContext};
 use crate::methods::{
   Delivered, Finished, Handler, HandlerContext, HandlerError, ItemError, MethodEntry, MethodName, MethodRegistry, Pull,
@@ -1614,15 +1616,120 @@ async fn panic_isolation_keeps_serving_after_an_authorizer_panics() {
   let (methods, runs) = chat();
   let (mut socket, _) = serving_as(methods, SessionConfig::default(), Arc::new(PanicOn("chat/send"))).await;
   send(&mut socket, call_frame(2, "chat/send", GENERAL_HELLO)).await;
-  assert_error(&next_answer(&mut socket).await, 2, 13);
+  assert_refused(&next_answer(&mut socket).await, 2, 13);
   assert_eq!(runs.load(Ordering::SeqCst), 0);
   send(&mut socket, call_frame(4, "chat/ping", &[0x80])).await;
   let answer = next_answer(&mut socket).await;
   assert_eq!((answer.stream, answer.frame_type), (4, 0x13));
 }
 
+struct PanicsBeforeFuture;
+
+impl Authorizer for PanicsBeforeFuture {
+  fn authorize(&self, _: &Principal, method: &MethodName) -> impl Future<Output = bool> + Send {
+    assert_ne!(method.as_str(), "chat/send", "the authorizer fails");
+    std::future::ready(true)
+  }
+}
+
 #[tokio::test]
-async fn panic_isolation_runs_the_next_notification_after_an_authorizer_panics() {
+async fn refuses_a_call_whose_authorizer_panics_before_its_future() {
+  let (methods, runs) = chat();
+  let (mut socket, _) = serving_as(methods, SessionConfig::default(), Arc::new(PanicsBeforeFuture)).await;
+  send(&mut socket, call_frame(2, "chat/send", GENERAL_HELLO)).await;
+  assert_refused(&next_answer(&mut socket).await, 2, 13);
+  assert_eq!(runs.load(Ordering::SeqCst), 0);
+}
+
+struct PanicsAfterFive(AtomicUsize);
+
+impl Authorizer for PanicsAfterFive {
+  async fn authorize(&self, _: &Principal, _: &MethodName) -> bool {
+    assert!(self.0.fetch_add(1, Ordering::SeqCst) < 5, "the authorizer fails");
+    true
+  }
+}
+
+#[tokio::test]
+async fn logs_an_authorizer_panic_apart_from_handler_panics() {
+  let (log, _logging) = capture_log();
+  let (methods, _) = chat();
+  let authorizer = Arc::new(PanicsAfterFive(AtomicUsize::new(0)));
+  let (mut socket, id) = serving_as(methods, SessionConfig::default(), authorizer).await;
+  internal_calls(&mut socket, "chat/crash", 2, 5).await;
+  let mut answers = Vec::new();
+  for stream in (12..=22).step_by(2) {
+    send(&mut socket, call_frame(stream, "chat/crash", &[0x80])).await;
+    answers.push((stream, next_answer(&mut socket).await));
+  }
+  assert_eq!(lines_naming(&log, "call handler panicked"), 5);
+  let text = log.text();
+  let panics: Vec<_> = text
+    .lines()
+    .filter(|line| line.contains("call authorizer panicked"))
+    .collect();
+  assert_eq!(panics.len(), 5, "{text}");
+  for (line, (stream, _)) in panics.iter().zip(&answers) {
+    assert!(line.contains("method=\"chat/crash\""), "{line}");
+    let expected = format!("stream={stream}");
+    assert!(line.split_whitespace().any(|field| field == expected), "{line}");
+    assert!(line.contains("panic=the authorizer fails"), "{line}");
+  }
+  assert_eq!(lines_naming(&log, "no more of these failures are logged"), 1);
+  assert_eq!(lines_naming(&log, "failure=AuthorizerPanic"), 1);
+  assert_every_line_names(&log, &id);
+  for (stream, answer) in answers {
+    assert_refused(&answer, u64::from(stream), 13);
+  }
+}
+
+async fn stopped_after_refusal(authorizer: impl Authorizer + 'static, stop: Stop) -> Command {
+  let (methods, runs) = chat();
+  let mut calls = bare_calls_with(&methods, authorizer);
+  let mut session = established_for_calls();
+  let frame = call_frame(2, "chat/send", GENERAL_HELLO);
+  session.handle_input(Input::Message(frame.into()), std::time::Instant::now());
+  let Some(Output::Call { stream, call, admission }) = session.poll_output() else {
+    panic!("expected an admitted call");
+  };
+  calls.dispatch(stream, &call, admission, &mut session);
+  eventually(|| calls.tasks[&stream].is_finished(), "the authorizer to finish").await;
+  calls.stop(stream, stop);
+  let joined = calls.running.join_next_with_id().await.unwrap();
+  let Some(Input::Command(command)) = calls.answered(joined, &mut session) else {
+    panic!("expected a stop command");
+  };
+  while let Some(output) = session.poll_output() {
+    assert!(!matches!(output, Output::Transmit(_)), "{output:?}");
+  }
+  assert_eq!(runs.load(Ordering::SeqCst), 0);
+  command
+}
+
+#[tokio::test]
+async fn logs_an_authorizer_panic_even_when_cancel_wins() {
+  let (log, _logging) = capture_log();
+  let command = stopped_after_refusal(PanicOn("chat/send"), Stop::Cancelled).await;
+  assert!(answers(&command, StatusCode::Cancelled), "{command:?}");
+  assert_eq!(lines_naming(&log, "call authorizer panicked"), 1, "{}", log.text());
+}
+
+#[tokio::test]
+async fn logs_an_authorizer_panic_even_when_the_deadline_wins() {
+  let (log, _logging) = capture_log();
+  let command = stopped_after_refusal(PanicOn("chat/send"), Stop::DeadlineExceeded).await;
+  assert!(answers(&command, StatusCode::DeadlineExceeded), "{command:?}");
+  assert_eq!(lines_naming(&log, "call authorizer panicked"), 1, "{}", log.text());
+}
+
+#[tokio::test]
+async fn answers_cancelled_when_cancel_wins_over_a_denial() {
+  let command = stopped_after_refusal(DenyAll, Stop::Cancelled).await;
+  assert!(answers(&command, StatusCode::Cancelled), "{command:?}");
+}
+
+#[tokio::test]
+async fn logs_a_notification_authorizer_panic_as_the_authorizer() {
   let (log, _logging) = capture_log();
   let (methods, record, _) = notified();
   let (mut socket, id) = serving_as(methods, SessionConfig::default(), Arc::new(PanicOn("chat/typing"))).await;
@@ -1631,7 +1738,10 @@ async fn panic_isolation_runs_the_next_notification_after_an_authorizer_panics()
   eventually(|| !record.lock().unwrap().is_empty(), "the next notification to run").await;
   assert_eq!(*record.lock().unwrap(), ["b"]);
   assert_eq!(lines_naming(&log, "the authorizer fails"), 1);
+  assert_eq!(lines_naming(&log, "notification authorizer panicked"), 1, "{}", log.text());
+  assert_eq!(lines_naming(&log, "notification handler panicked"), 0);
   assert_every_line_names(&log, &id);
+  nothing_sent(&mut socket).await;
   pinged(&mut socket, 2).await;
 }
 
@@ -2320,6 +2430,31 @@ async fn drops_and_logs_the_detail_of_a_method_that_declares_no_error_type() {
   assert!(logged.contains("stream=2"), "{logged}");
 }
 
+async fn handler_status(code: StatusCode) -> Answer {
+  let mut methods = MethodRegistry::new();
+  let status = ErrorStatus::try_from(code).unwrap();
+  let handler = Handler::fallible(
+    0,
+    move |_| async move { Err(StatusError::new(status, "handler failed").into()) },
+  );
+  methods
+    .register_server_method("test/status", MethodEntry::call(handler))
+    .unwrap();
+  let mut socket = serving(Arc::new(methods)).await;
+  send(&mut socket, call_frame(2, "test/status", &[0x80])).await;
+  next_answer(&mut socket).await
+}
+
+#[tokio::test]
+async fn answers_a_handler_resource_exhausted_without_nx() {
+  assert_error(&handler_status(StatusCode::ResourceExhausted).await, 2, 8);
+}
+
+#[tokio::test]
+async fn answers_a_handler_invalid_argument_without_nx() {
+  assert_error(&handler_status(StatusCode::InvalidArgument).await, 2, 3);
+}
+
 #[tokio::test]
 async fn sends_a_deliberate_error_as_given_with_its_detail_and_meta() {
   let mut socket = serving(failing()).await;
@@ -2897,12 +3032,16 @@ async fn answers_a_refused_call_cancelled_in_the_same_message_once() {
 }
 
 fn bare_calls(methods: &MethodRegistry<Handler>) -> Calls<'_, AllowAll> {
+  bare_calls_with(methods, AllowAll)
+}
+
+fn bare_calls_with<Z: Authorizer>(methods: &MethodRegistry<Handler>, authorizer: Z) -> Calls<'_, Z> {
   let (items, item_inbox) = mpsc::channel(1);
   let (pulls, pull_inbox) = mpsc::channel(1);
   Calls {
     methods,
     codec: Codec::Cbor,
-    authorizer: Arc::new(AllowAll),
+    authorizer: Arc::new(authorizer),
     principal: Arc::new(Principal::anonymous()),
     disclosure: Disclosure {
       generic: "internal error".to_owned(),
@@ -2980,7 +3119,7 @@ async fn keeps_listening_until_the_items_of_a_dropped_sink_are_drained() {
   assert!(!calls.yielding());
 }
 
-async fn cancelled_after_it_finished(outcome: Result<Finished, Failed>) -> Command {
+async fn cancelled_after_it_finished(outcome: Result<Finished, Failed<CallRefusal>>) -> Command {
   let methods = MethodRegistry::new();
   let mut calls = bare_calls(&methods);
   let task = calls.running.spawn(async move { outcome });
@@ -2996,7 +3135,7 @@ async fn cancelled_after_it_finished(outcome: Result<Finished, Failed>) -> Comma
   eventually(|| task.is_finished(), "the handler to finish").await;
   calls.stop(2, Stop::Cancelled);
   let joined = calls.running.join_next_with_id().await.unwrap();
-  let Input::Command(command) = calls.answered(joined, &mut unestablished()) else {
+  let Some(Input::Command(command)) = calls.answered(joined, &mut unestablished()) else {
     panic!("expected a command");
   };
   assert!(calls.streams.is_empty() && calls.tasks.is_empty());
@@ -3012,7 +3151,6 @@ async fn answers_cancelled_for_a_handler_that_finished_before_the_cancel() {
       Command::Error {
         stream: 2,
         code: StatusCode::Cancelled,
-        nx: false,
         ..
       }
     )
@@ -3031,7 +3169,7 @@ enum Interrupt {
   Undecodable,
 }
 
-async fn stopped_after_it_finished(outcome: Result<Finished, Failed>, stops: &[Interrupt]) -> Command {
+async fn stopped_after_it_finished(outcome: Result<Finished, Failed<CallRefusal>>, stops: &[Interrupt]) -> Command {
   let methods = MethodRegistry::new();
   let mut calls = bare_calls(&methods);
   let task = calls.running.spawn(async move { outcome });
@@ -3057,14 +3195,14 @@ async fn stopped_after_it_finished(outcome: Result<Finished, Failed>, stops: &[I
     }
   }
   let joined = calls.running.join_next_with_id().await.unwrap();
-  let Input::Command(command) = calls.answered(joined, &mut unestablished()) else {
+  let Some(Input::Command(command)) = calls.answered(joined, &mut unestablished()) else {
     panic!("expected a command");
   };
   command
 }
 
 fn answers(command: &Command, code: StatusCode) -> bool {
-  matches!(command, Command::Error { stream: 2, code: answered, nx: false, .. } if *answered == code)
+  matches!(command, Command::Error { stream: 2, code: answered, .. } if *answered == code)
 }
 
 #[tokio::test]
@@ -3119,7 +3257,7 @@ struct Settled {
 
 async fn settled<F>(body: F, flagged: bool, acts: &[Act]) -> Settled
 where
-  F: Future<Output = Result<Finished, Failed>> + Send + 'static,
+  F: Future<Output = Result<Finished, Failed<CallRefusal>>> + Send + 'static,
 {
   let methods = MethodRegistry::new();
   let mut calls = bare_calls(&methods);
@@ -3153,7 +3291,7 @@ where
     }
   }
   let joined = calls.running.join_next_with_id().await.unwrap();
-  let Input::Command(command) = calls.answered(joined, &mut unestablished()) else {
+  let Some(Input::Command(command)) = calls.answered(joined, &mut unestablished()) else {
     panic!("expected a command");
   };
   Settled {
@@ -3162,11 +3300,11 @@ where
   }
 }
 
-async fn panics() -> Result<Finished, Failed> {
+async fn panics() -> Result<Finished, Failed<CallRefusal>> {
   panic!("the handler panicked on the decode error")
 }
 
-async fn hangs() -> Result<Finished, Failed> {
+async fn hangs() -> Result<Finished, Failed<CallRefusal>> {
   std::future::pending().await
 }
 
@@ -3303,7 +3441,7 @@ async fn drains_a_bidi_call_at_its_end_before_answering() {
   running_feed(&mut calls, 2, async { Ok(Finished::End) });
   let joined = calls.running.join_next_with_id().await.unwrap();
   let answer = calls.answered(joined, &mut session);
-  assert!(matches!(answer, Input::Command(Command::End { stream: 2 })));
+  assert!(matches!(answer, Some(Input::Command(Command::End { stream: 2 }))));
   let credit = vec![2, 0x16, 0, 5, 4, 0xa1, 0x18, 0x19, 2];
   let mut sent = Vec::new();
   while let Some(output) = session.poll_output() {
@@ -3572,7 +3710,7 @@ async fn failure_log_gives_each_failure_kind_of_one_method_its_own_limit() {
   let mut notices = text
     .lines()
     .filter(|line| line.contains("no more of these failures are logged"));
-  for kind in ["Panic", "Unexpected", "Unencodable"] {
+  for kind in ["HandlerPanic", "Unexpected", "Unencodable"] {
     let line = notices.next().unwrap();
     assert!(line.contains(&format!("failure={kind}")), "{line}");
   }
@@ -3650,6 +3788,20 @@ async fn failure_log_counts_notification_panics_apart_from_unexpected_errors() {
   send(&mut socket, notification_frame("test/fast", &[0x80])).await;
   eventually(|| !record.lock().unwrap().is_empty(), "the last notification to run").await;
   assert_eq!(lines_naming(&log, "test/mixed"), 12, "{}", log.text());
+}
+
+#[tokio::test]
+async fn failure_log_limits_notification_authorizer_panics() {
+  let (log, _guard) = capture_log();
+  let (methods, record, _) = notified();
+  let (mut socket, id) = serving_as(methods, SessionConfig::default(), Arc::new(PanicOn("chat/typing"))).await;
+  send(&mut socket, notification_frame("chat/typing", GENERAL).repeat(7)).await;
+  send(&mut socket, notification_frame("test/fast", &[0x80])).await;
+  eventually(|| !record.lock().unwrap().is_empty(), "the last notification to run").await;
+  assert_eq!(*record.lock().unwrap(), ["b"]);
+  assert_limited(&log, &id, "chat/typing", "notification", "notification authorizer panicked");
+  assert_eq!(lines_naming(&log, "failure=AuthorizerPanic"), 1);
+  pinged(&mut socket, 2).await;
 }
 
 #[tokio::test]
@@ -5774,7 +5926,7 @@ fn parked_on(calls: &mut Calls<'_, AllowAll>, stream: u64) -> oneshot::Receiver<
 fn running_feed(
   calls: &mut Calls<'_, AllowAll>,
   stream: u64,
-  handler: impl Future<Output = Result<Finished, Failed>> + Send + 'static,
+  handler: impl Future<Output = Result<Finished, Failed<CallRefusal>>> + Send + 'static,
 ) {
   let task = calls.running.spawn(handler);
   let running = RunningCall {

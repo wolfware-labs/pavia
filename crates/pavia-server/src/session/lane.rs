@@ -6,8 +6,8 @@
 //! the handler, and the next starts only once that has completed. The next notification still
 //! runs after a panic. The log joins an unexpected error and its sources with `: `. It cuts
 //! that text or the panic text to `MAX_INTERNAL_ERROR_MESSAGE` bytes before escaping it.
-//! For each method, panics and unexpected errors each get five log lines and one final notice
-//! per session, counted apart from calls. Nothing is ever sent back.
+//! For each method, authorizer panics, handler panics and unexpected errors each get five log
+//! lines and one final notice per session, counted apart from calls. Nothing is ever sent back.
 
 use std::collections::VecDeque;
 use std::error::Error;
@@ -22,16 +22,16 @@ use pavia_proto::session_id::SessionId;
 use tokio::task::{JoinError, JoinSet};
 
 use super::failures::{Failure, FailureLog, error_chain, log_text, panic_message};
-use super::{Failed, Refusal, arguments};
+use super::{Failed, Refusal, Refused, arguments, authorized};
 use crate::auth::Authorizer;
 use crate::methods::{Accepts, Handler, HandlerContext, HandlerError, Kind, MethodName, MethodRegistry, Yields};
 
-type Notifying = Pin<Box<dyn Future<Output = Result<(), Failed>> + Send>>;
+type Notifying = Pin<Box<dyn Future<Output = Result<(), Failed<Refused>>> + Send>>;
 
 #[derive(Default)]
 pub(super) struct Lane {
   waiting: VecDeque<(MethodName, Notifying)>,
-  running: JoinSet<Result<(), Failed>>,
+  running: JoinSet<Result<(), Failed<Refused>>>,
   current: Option<MethodName>,
   failures: FailureLog,
 }
@@ -81,8 +81,10 @@ impl Lane {
     let (method_name, handler) = (name.clone(), method.handler.clone());
     let authorizer = Arc::clone(authorizer);
     let notifying = Box::pin(async move {
-      if !authorizer.authorize(context.principal(), &method_name).await {
-        return Err(Failed::Refused(Refusal::denied(context.principal())));
+      match authorized(&*authorizer, context.principal(), &method_name).await {
+        Ok(true) => {}
+        Ok(false) => return Err(Failed::Refused(Refused::Denied(Refusal::denied(context.principal())))),
+        Err(payload) => return Err(Failed::Refused(Refused::AuthorizerPanicked(payload))),
       }
       let (yields, accepts) = (Yields::closed(context.codec()), Accepts::closed(context.codec()));
       handler
@@ -95,17 +97,27 @@ impl Lane {
     self.start_next();
   }
 
-  pub(super) async fn join(&mut self) -> Option<Result<Result<(), Failed>, JoinError>> {
+  pub(super) async fn join(&mut self) -> Option<Result<Result<(), Failed<Refused>>, JoinError>> {
     self.running.join_next().await
   }
 
-  pub(super) fn finished(&mut self, session: Option<&str>, joined: Result<Result<(), Failed>, JoinError>) {
+  pub(super) fn finished(&mut self, session: Option<&str>, joined: Result<Result<(), Failed<Refused>>, JoinError>) {
     let name = self.current.take().expect("a joined notification was started");
     let method = name.as_str();
     match joined {
       Ok(Ok(())) => {}
-      Ok(Err(Failed::Refused(refusal))) => {
+      Ok(Err(Failed::Refused(Refused::Denied(refusal)))) => {
         tracing::warn!(session, method, reason = refusal.msg, "notification not authorized, dropped");
+      }
+      Ok(Err(Failed::Refused(Refused::AuthorizerPanicked(payload)))) => {
+        if self.failures.admit(session, &name, Failure::AuthorizerPanic, "notification") {
+          tracing::error!(
+            session,
+            method,
+            panic = %log_text(panic_message(&*payload)),
+            "notification authorizer panicked"
+          );
+        }
       }
       Ok(Err(Failed::Handler(HandlerError::Status(status)))) => {
         let code = StatusCode::from(status.code());
@@ -125,7 +137,7 @@ impl Lane {
       Ok(Err(Failed::Handler(HandlerError::Closed))) => {}
       Err(error) => {
         if let Ok(payload) = error.try_into_panic()
-          && self.failures.admit(session, &name, Failure::Panic, "notification")
+          && self.failures.admit(session, &name, Failure::HandlerPanic, "notification")
         {
           tracing::error!(
             session,

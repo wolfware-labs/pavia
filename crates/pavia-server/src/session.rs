@@ -22,9 +22,10 @@ use bytes::Bytes;
 use futures_util::FutureExt;
 use pavia_proto::caps::Capability;
 use pavia_proto::data::{self, Codec, DataLimits, Value};
+use pavia_proto::error::ErrorStatus;
 use pavia_proto::frame::{Auth, Call, MetaValue};
 use pavia_proto::registry::{CloseCode, StatusCode};
-use pavia_proto::session::{Command, Config as SessionConfig, Ending, Input, ItemRefused, Output, Session, Taken};
+use pavia_proto::session::{Admission, Command, Config as SessionConfig, Ending, Input, ItemRefused, Output, Session, Taken};
 use pavia_proto::session_id::SessionId;
 use pavia_proto::stream::Shape;
 use pavia_proto::user_id::{MAX_USER_ID_BYTES, UserId};
@@ -37,7 +38,7 @@ use crate::delivery::Delivery;
 use crate::manifest::manifest_shape;
 use crate::methods::{
   Accepts, ClientMethods, Delivered, Finished, Handler, HandlerContext, HandlerError, Kind, MethodEntry, MethodName,
-  MethodRegistry, Pull, Undeclared, Yielded, Yields, encode,
+  MethodRegistry, Pull, Running, Undeclared, Yielded, Yields, encode,
 };
 use crate::session_id;
 use crate::sessions::{self, Handle, Inbox, Queued, Registration, Registry, Welcomed};
@@ -80,8 +81,9 @@ type Authenticating<'a> = Pin<Box<dyn Future<Output = std::thread::Result<Result
 /// (INVALID_ARGUMENT), arguments that are not an array in the session codec within the
 /// configured `max_depth` and `max_decoded`, a wrong argument count or, with capability `idempotency`, a
 /// `pavia-idempotency-key` above 128 bytes (INVALID_ARGUMENT), and last `authorizer`, on the
-/// call's task (UNAUTHENTICATED for an anonymous session, PERMISSION_DENIED otherwise). A call
-/// whose shape the method's handler does not serve is answered UNIMPLEMENTED with `nx` right after
+/// call's task (UNAUTHENTICATED for an anonymous session, PERMISSION_DENIED otherwise). An
+/// authorizer panic answers INTERNAL with `nx`. Once the handler starts, no answer carries `nx`.
+/// A call whose shape the method's handler does not serve is answered UNIMPLEMENTED with `nx` right after
 /// the shape check. A client-stream handler ([`Handler::client_stream`]) takes each item
 /// the caller sent through its [`Accepts`]: each [`Accepts::next`] asks the session for the next
 /// item, which the session takes out of the call's queue and grants the caller's credit back for
@@ -110,8 +112,9 @@ type Authenticating<'a> = Pin<Box<dyn Future<Output = std::thread::Result<Result
 /// log the failure with `tracing`. The log joins an error and its sources with `: `, then cuts
 /// and escapes that text or the panic text using the same byte limit. A non-text panic payload
 /// is reported as `the panic payload is not text`.
-/// For each method and failure kind (panic, unexpected error or encoding failure), the session
-/// logs five failures and one final notice. Every call still gets its answer.
+/// For each method and failure kind (authorizer panic, handler panic, unexpected error or
+/// encoding failure), the session logs five failures and one final notice. Every call still
+/// gets its answer.
 /// A bidirectional handler ([`Handler::bidi`]) has both: it takes the caller's items and sends its
 /// own, and the two halves of the call close independently. Its `Ok(())` sends END and closes only
 /// the response half; the call stays open, holding its `max_calls` slot, until the caller's END or
@@ -160,7 +163,8 @@ type Authenticating<'a> = Pin<Box<dyn Future<Output = std::thread::Result<Result
 /// the ID's randomness, the session closes with INTERNAL instead.
 /// An authenticator panic is logged and closes the session with INTERNAL before registration.
 /// The driver uses [`AssertUnwindSafe`] because it drops the failed future without polling it
-/// again. The application remains responsible for any state shared across sessions.
+/// again. The application remains responsible for any state shared across sessions, including
+/// state in the authenticator and authorizer.
 ///
 /// When a deadline has passed and a whole message is already readable, the message goes in
 /// first: a late poll of this task is not the peer's silence. Past the idle deadline, a waiting
@@ -284,7 +288,7 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
         None
       }
       Some(joined) = calls.running.join_next_with_id(), if !calls.running.is_empty() => {
-        Some(calls.answered(joined, &mut session))
+        calls.answered(joined, &mut session)
       }
       Some(joined) = calls.lane.join() => {
         calls.lane.finished(calls.id.as_deref().map(SessionId::as_str), joined);
@@ -389,7 +393,7 @@ struct Calls<'a, Z> {
   /// The limits for decoding data sections.
   limits: DataLimits,
   /// The tasks running incoming calls.
-  running: JoinSet<Result<Finished, Failed>>,
+  running: JoinSet<Result<Finished, Failed<CallRefusal>>>,
   /// The call state for each running task.
   streams: HashMap<task::Id, RunningCall>,
   /// The task to abort for each active stream.
@@ -433,8 +437,8 @@ struct RunningCall {
   undecodable: Option<Arc<AtomicBool>>,
 }
 
-enum Failed {
-  Refused(Refusal),
+enum Failed<R> {
+  Refused(R),
   Handler(HandlerError),
 }
 
@@ -467,7 +471,7 @@ impl Disclosure {
 
   fn panicked(&mut self, session: Option<&str>, stream: u64, method: &MethodName, payload: &(dyn Any + Send)) -> Command {
     let message = panic_message(payload);
-    if self.failures.admit(session, method, Failure::Panic, "call") {
+    if self.failures.admit(session, method, Failure::HandlerPanic, "call") {
       tracing::error!(
         session,
         stream,
@@ -479,15 +483,38 @@ impl Disclosure {
     self.answer(stream, || message)
   }
 
+  fn authorizer_panicked(
+    &mut self,
+    session: Option<&str>,
+    stream: u64,
+    method: &MethodName,
+    payload: &(dyn Any + Send),
+  ) -> String {
+    let message = panic_message(payload);
+    if self.failures.admit(session, method, Failure::AuthorizerPanic, "call") {
+      tracing::error!(
+        session,
+        stream,
+        method = method.as_str(),
+        panic = %log_text(message),
+        "call authorizer panicked"
+      );
+    }
+    self.message(|| message)
+  }
+
   fn answer<T: AsRef<str>>(&self, stream: u64, message: impl FnOnce() -> T) -> Command {
-    let msg = if self.disclose {
+    internal_error(stream, self.message(message))
+  }
+
+  fn message<T: AsRef<str>>(&self, message: impl FnOnce() -> T) -> String {
+    if self.disclose {
       let message = message();
       let text = message.as_ref();
       text[..text.floor_char_boundary(SessionConfig::MAX_INTERNAL_ERROR_MESSAGE)].to_owned()
     } else {
       self.generic.clone()
-    };
-    internal_error(stream, msg)
+    }
   }
 
   /// The answer to a call whose handler stopped at [`HandlerError::Closed`]: nothing is logged, and
@@ -502,7 +529,6 @@ fn internal_error(stream: u64, msg: String) -> Command {
     stream,
     code: StatusCode::Internal,
     msg,
-    nx: false,
     meta: None,
     detail: Bytes::new(),
   }
@@ -510,13 +536,16 @@ fn internal_error(stream: u64, msg: String) -> Command {
 
 #[derive(Debug, PartialEq, Eq)]
 struct Refusal {
-  code: StatusCode,
+  status: ErrorStatus,
   msg: String,
 }
 
 impl Refusal {
   fn new(code: StatusCode, msg: impl Into<String>) -> Self {
-    Self { code, msg: msg.into() }
+    Self {
+      status: ErrorStatus::try_from(code).expect("a refusal cannot be OK"),
+      msg: msg.into(),
+    }
   }
 
   fn denied(principal: &Principal) -> Self {
@@ -527,17 +556,38 @@ impl Refusal {
     };
     Self::new(code, "not allowed to call this method")
   }
+}
 
-  fn answering(self, stream: u64) -> Command {
-    Command::Error {
-      stream,
-      code: self.code,
-      msg: self.msg,
-      nx: true,
-      meta: None,
-      detail: Bytes::new(),
-    }
-  }
+struct CallRefusal {
+  admission: Admission,
+  reason: Refused,
+}
+
+enum Refused {
+  Denied(Refusal),
+  AuthorizerPanicked(Box<dyn Any + Send>),
+}
+
+async fn authorized(
+  authorizer: &impl Authorizer,
+  principal: &Principal,
+  method: &MethodName,
+) -> Result<bool, Box<dyn Any + Send>> {
+  AssertUnwindSafe(async { authorizer.authorize(principal, method).await })
+    .catch_unwind()
+    .await
+}
+
+fn dispatched(
+  admission: Admission,
+  handler: &Handler,
+  context: HandlerContext,
+  yields: Yields,
+  accepts: Accepts,
+  arguments: Vec<Value>,
+) -> Running {
+  admission.dispatch();
+  handler.run(context, yields, accepts, arguments)
 }
 
 const IDEMPOTENCY_KEY: &str = "pavia-idempotency-key";
@@ -737,13 +787,13 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     self.pull_inbox.sender_strong_count() > 1 || !self.pull_inbox.is_empty()
   }
 
-  fn dispatch(&mut self, stream: u64, call: &Call, session: &Session) -> Option<Command> {
+  fn dispatch(&mut self, stream: u64, call: &Call, admission: Admission, session: &mut Session) {
     let idempotency = session
       .negotiated()
       .is_some_and(|negotiated| negotiated.caps.contains(Capability::Idempotency));
     let (name, entry, arguments) = match validate_call(call, self.methods, self.codec, &self.limits, idempotency) {
       Ok(approved) => approved,
-      Err(refusal) => return Some(refusal.answering(stream)),
+      Err(refusal) => return session.refuse(admission, refusal.status, refusal.msg, Instant::now().into_std()),
     };
     let (method, handler) = (name.clone(), entry.handler.clone());
     let authorizer = Arc::clone(&self.authorizer);
@@ -751,14 +801,16 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     let yields = self.yields(stream, &entry.handler);
     let (accepts, undecodable) = self.accepts(stream, &entry.handler);
     let task = self.running.spawn(async move {
-      if authorizer.authorize(context.principal(), &method).await {
-        handler
-          .run(context, yields, accepts, arguments)
-          .await
-          .map_err(Failed::Handler)
-      } else {
-        Err(Failed::Refused(Refusal::denied(context.principal())))
-      }
+      let reason = match authorized(&*authorizer, context.principal(), &method).await {
+        Ok(true) => {
+          return dispatched(admission, &handler, context, yields, accepts, arguments)
+            .await
+            .map_err(Failed::Handler);
+        }
+        Ok(false) => Refused::Denied(Refusal::denied(context.principal())),
+        Err(payload) => Refused::AuthorizerPanicked(payload),
+      };
+      Err(Failed::Refused(CallRefusal { admission, reason }))
     });
     let running = RunningCall {
       stream,
@@ -769,7 +821,6 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     };
     self.streams.insert(task.id(), running);
     self.tasks.insert(stream, task);
-    None
   }
 
   fn stop(&mut self, stream: u64, stop: Stop) {
@@ -876,7 +927,11 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     }
   }
 
-  fn answered(&mut self, joined: Result<(task::Id, Result<Finished, Failed>), JoinError>, session: &mut Session) -> Input {
+  fn answered(
+    &mut self,
+    joined: Result<(task::Id, Result<Finished, Failed<CallRefusal>>), JoinError>,
+    session: &mut Session,
+  ) -> Option<Input> {
     let (id, answer) = match joined {
       Ok((id, answer)) => (id, Ok(answer)),
       Err(error) => (error.id(), Err(error)),
@@ -892,7 +947,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     self.parked.remove(&stream);
     self.slots.remove(&stream);
     if stop.is_none() && undecodable.is_some_and(|flag| flag.load(Ordering::Acquire)) {
-      return Input::Command(undecodable_answer(stream));
+      return Some(Input::Command(undecodable_answer(stream)));
     }
     let id = self.id.as_deref().map(SessionId::as_str);
     let command = match answer {
@@ -904,7 +959,20 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
         Self::drain(session, stream);
         Command::End { stream }
       }
-      Ok(Err(Failed::Refused(refusal))) => refusal.answering(stream),
+      Ok(Err(Failed::Refused(CallRefusal { admission, reason }))) => {
+        let refusal = match reason {
+          Refused::Denied(refusal) => refusal,
+          Refused::AuthorizerPanicked(payload) => {
+            let msg = self.disclosure.authorizer_panicked(id, stream, &method, &*payload);
+            Refusal::new(StatusCode::Internal, msg)
+          }
+        };
+        if let Some(stop) = stop {
+          return Some(Input::Command(stop.answer(stream)));
+        }
+        session.refuse(admission, refusal.status, refusal.msg, Instant::now().into_std());
+        return None;
+      }
       Ok(Err(Failed::Handler(HandlerError::Status(status)))) => {
         let (code, msg, mut detail, meta) = status.into_parts();
         if detail.is_some() && !declares_error {
@@ -920,7 +988,6 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
             stream,
             code: code.into(),
             msg,
-            nx: false,
             meta,
             detail,
           },
@@ -936,7 +1003,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
         Err(_) => Stop::Cancelled.answer(stream),
       },
     };
-    Input::Command(stop.map_or(command, |stop| stop.answer(stream)))
+    Some(Input::Command(stop.map_or(command, |stop| stop.answer(stream))))
   }
 }
 
@@ -947,7 +1014,6 @@ fn undecodable_answer(stream: u64) -> Command {
     stream,
     code: StatusCode::InvalidArgument,
     msg: "item does not decode".to_owned(),
-    nx: false,
     meta: None,
     detail: Bytes::new(),
   }
@@ -969,7 +1035,6 @@ impl Stop {
       stream,
       code,
       msg: msg.to_owned(),
-      nx: false,
       meta: None,
       detail: Bytes::new(),
     }
@@ -1129,11 +1194,7 @@ async fn carry_out<Z: Authorizer + 'static>(
           .lane
           .receive(&notify, calls.methods, context, &calls.limits, &calls.authorizer);
       }
-      Output::Call { stream, call } => {
-        if let Some(refusal) = calls.dispatch(stream, &call, session) {
-          session.handle_input(Input::Command(refusal), Instant::now().into_std());
-        }
-      }
+      Output::Call { stream, call, admission } => calls.dispatch(stream, &call, admission, session),
       Output::Cancelled { stream } => calls.stop(stream, Stop::Cancelled),
       Output::DeadlineExceeded { stream } => calls.stop(stream, Stop::DeadlineExceeded),
       Output::Readable { stream } => calls.readable(session, stream),

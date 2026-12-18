@@ -48,11 +48,12 @@
 //! is read (§5.2), and a message above [`ValidConfig::max_message`] with PROTOCOL_ERROR (§4.3).
 //! A text message is a PROTOCOL_ERROR in every state (§4.3). Frames the client pipelines before
 //! WELCOME are dropped until the pre-authentication buffer exists (#40). After WELCOME every frame
-//! passes [`caps::check`]. A CALL on a new client stream becomes [`Output::Call`], and the
-//! driver's [`Command::Result`] or [`Command::Error`] answers it; every frame on the stream goes
-//! through the call state machine, and the stream is freed once the call is complete (§6.1,
-//! §6.3). On a server-stream call the driver sends each element with [`Session::send_item`] and
-//! ends the call with [`Command::End`] or [`Command::Error`], which leave after the items (§8.3).
+//! passes [`caps::check`]. A CALL on a new client stream becomes [`Output::Call`]. The driver can
+//! refuse it before dispatch with [`Session::refuse`]. The driver can also answer with
+//! [`Command::Result`] or [`Command::Error`]. Every frame on the stream goes through the call state
+//! machine, and the stream is freed once the call is complete (§6.1, §6.3). On a server-stream
+//! call the driver sends each element with [`Session::send_item`] and ends the call with
+//! [`Command::End`] or [`Command::Error`], which leave after the items (§8.3).
 //! An answer above the client's `max_frame` (§5.2) or the default header limit (§5.4.1) is sent as
 //! RESOURCE_EXHAUSTED instead; an ITEM above them is refused to the driver and not sent, and the
 //! call stays open (§6.4). ITEMs are held to per-stream credit (§6.4): each direction of a call
@@ -92,7 +93,7 @@ use thiserror::Error;
 use crate::caps::{self, Capability, Caps};
 use crate::contract::{ContractPolicy, Fingerprint};
 use crate::data::Codec;
-use crate::error::{Outcome, ProtocolError};
+use crate::error::{ErrorStatus, Outcome, ProtocolError};
 use crate::frame::{
   Auth, Call, CallError, CallResult, Cancel, Close, Credit, End, Frame, FrameType, Heartbeat, Hello, Item, Meta, Notify,
   Reject, Sequencing, Welcome,
@@ -110,8 +111,10 @@ use crate::wire::envelope;
 use crate::wire::header::HeaderLimits;
 use crate::wire::varint;
 
+mod admission;
 mod config;
 
+pub use admission::Admission;
 pub use config::{Config, ConfigError, ValidConfig};
 
 /// What the driver tells the session.
@@ -171,6 +174,38 @@ pub enum Command {
   },
   /// Answer the call on `stream` with ERROR (§8.4). Ignored once the call has its answer or has
   /// gone. ERROR never carries OK, so [`StatusCode::Ok`] is sent as INTERNAL.
+  /// This command cannot set `nx`. To refuse a call before dispatch, use [`Session::refuse`].
+  ///
+  /// ```
+  /// use bytes::Bytes;
+  /// use pavia_proto::registry::StatusCode;
+  /// use pavia_proto::session::Command;
+  ///
+  /// let error = Command::Error {
+  ///   stream: 2,
+  ///   code: StatusCode::InvalidArgument,
+  ///   msg: "bad input".into(),
+  ///   meta: None,
+  ///   detail: Bytes::new(),
+  /// };
+  /// ```
+  ///
+  /// Setting `nx` on the same command fails to compile.
+  ///
+  /// ```compile_fail,E0559
+  /// use bytes::Bytes;
+  /// use pavia_proto::registry::StatusCode;
+  /// use pavia_proto::session::Command;
+  ///
+  /// let error = Command::Error {
+  ///   stream: 2,
+  ///   code: StatusCode::InvalidArgument,
+  ///   msg: "bad input".into(),
+  ///   nx: true,
+  ///   meta: None,
+  ///   detail: Bytes::new(),
+  /// };
+  /// ```
   Error {
     /// The call stream, from [`Output::Call`].
     stream: u64,
@@ -178,8 +213,6 @@ pub enum Command {
     code: StatusCode,
     /// The message.
     msg: String,
-    /// `nx`: the handler never ran.
-    nx: bool,
     /// `meta` trailers (§8.7).
     meta: Option<Meta>,
     /// The typed error detail, already encoded in the session codec, or empty (§8.4).
@@ -205,7 +238,7 @@ pub enum Command {
 }
 
 /// What the session asks the driver to do, in order.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Output {
   /// Send one binary WebSocket message, already in the `WsFrame` envelope (§5.4).
@@ -253,6 +286,9 @@ pub enum Output {
     stream: u64,
     /// The CALL frame: method, shape, deadline, meta and the encoded arguments.
     call: Call,
+    /// Return to [`Session::refuse`] for a refusal with `nx`, or consume with [`Admission::dispatch`]
+    /// before invoking the handler.
+    admission: Admission,
   },
   /// The client cancelled the call on `stream` before its answer (§8.5). The driver stops the
   /// call's handler and, once it has stopped, answers [`Command::Error`] with
@@ -641,6 +677,22 @@ impl Session {
     Ok(stream)
   }
 
+  /// Refuses an undispatched CALL with ERROR and `nx` set (§8.4). The admission must come
+  /// from this session. The driver owns one session per connection and never crosses sessions.
+  /// An answered call or an ended session gets no further frame.
+  ///
+  /// A refusal above the peer's frame or header limit becomes RESOURCE_EXHAUSTED with
+  /// `nx` still set. The handler never ran.
+  pub fn refuse(&mut self, admission: Admission, status: ErrorStatus, msg: String, now: Instant) {
+    self.now = now;
+    let mut frame = Frame::Error(refusal(status, msg));
+    if !self.fits(&frame) {
+      let status = ErrorStatus::try_from(StatusCode::ResourceExhausted).expect("RESOURCE_EXHAUSTED is an error");
+      frame = Frame::Error(refusal(status, "refusal too large".to_owned()));
+    }
+    self.finish_answer(admission.into_stream(), &frame);
+  }
+
   /// Sends `data`, one stream element already encoded in the session codec, as ITEM on the call
   /// the client opened on `stream`, at `now` (§8.3). Items leave in the order they are sent, and
   /// [`Command::End`] or [`Command::Error`] ends the call after them.
@@ -800,14 +852,13 @@ impl Session {
         stream,
         code,
         msg,
-        nx,
         meta,
         detail,
       }) => {
         let error = CallError {
           meta,
           data: detail,
-          ..call_error(code, msg, nx)
+          ..call_error(code, msg)
         };
         self.answer(stream, &Frame::Error(error));
       }
@@ -1120,7 +1171,11 @@ impl Session {
       self.calls.deadlines.insert((at, stream));
     }
     self.track(stream, CallState::new(shape, Role::Callee), deadline);
-    self.outputs.push_back(Output::Call { stream, call });
+    self.outputs.push_back(Output::Call {
+      stream,
+      call,
+      admission: Admission::new(stream),
+    });
   }
 
   /// Opens `call` on `stream` with the starting credit of each direction: toward the client from
@@ -1242,8 +1297,11 @@ impl Session {
       Err(error) => self.fail(&error),
       Ok(_) => {
         self.track(stream, CallState::new(Shape::ClientStream, Role::Callee), None);
-        let refusal = call_error(StatusCode::ResourceExhausted, "too many open calls".to_owned(), true);
-        self.answer(stream, &Frame::Error(refusal));
+        let status = ProtocolError::CallAboveMaxCalls
+          .outcome()
+          .per_call_status()
+          .expect("a call above max_calls fails only that call");
+        self.refuse(Admission::new(stream), status, "too many open calls".to_owned(), self.now);
       }
     }
   }
@@ -1287,10 +1345,13 @@ impl Session {
       too_large = Frame::Error(call_error(
         StatusCode::ResourceExhausted,
         "answer above the client's max_frame or header limit".to_owned(),
-        false,
       ));
       &too_large
     };
+    self.finish_answer(stream, frame);
+  }
+
+  fn finish_answer(&mut self, stream: u64, frame: &Frame) {
     if let (Some(open), Some(frame_type)) = (self.calls.open.get_mut(&stream), frame.frame_type())
       && open.call.on_frame(Role::Callee, frame_type).is_ok()
     {
@@ -1358,12 +1419,19 @@ fn peer_max_header() -> usize {
   HeaderLimits::default().max_size
 }
 
-fn call_error(code: StatusCode, msg: String, nx: bool) -> CallError {
+fn refusal(status: ErrorStatus, msg: String) -> CallError {
+  CallError {
+    nx: Some(true),
+    ..call_error(status.into(), msg)
+  }
+}
+
+fn call_error(code: StatusCode, msg: String) -> CallError {
   let code = if code == StatusCode::Ok { StatusCode::Internal } else { code };
   CallError {
     code: u64::from(code),
     msg,
-    nx: nx.then_some(true),
+    nx: None,
     meta: None,
     data: Bytes::new(),
   }

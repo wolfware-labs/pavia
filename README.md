@@ -47,6 +47,7 @@ Protocol
   - [x] Unary calls and notifications in both directions
   - [x] CANCEL and `max_calls`
   - [x] Structured errors with typed detail
+  - [x] The Rust server sets `nx` only on calls refused before their handler runs
   - [x] Deadlines on every call the TypeScript client makes or answers, and on the calls the Rust server makes
   - [x] A panicking call or notification handler in the Rust server leaves its session serving: the call is answered INTERNAL, the notification logged
   - [x] The Rust server stops unary handlers at their deadline, with a 60-second maximum by default even when the client omits the deadline

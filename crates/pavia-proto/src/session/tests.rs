@@ -8,6 +8,7 @@ use super::{
 };
 use crate::contract::{ContractPolicy, Fingerprint};
 use crate::data::{Codec, DataLimits};
+use crate::error::ErrorStatus;
 use crate::frame::Reject;
 use crate::frame::{
   AckMap, Auth, Call, CallError, CallResult, Cancel, Close, End, Frame, FrameType, Heartbeat, Hello, Item, Limits, Meta,
@@ -1866,7 +1867,6 @@ fn an_expired_call_holds_its_slot_until_the_driver_answers() {
       stream: 2,
       code: StatusCode::DeadlineExceeded,
       msg: "deadline exceeded".into(),
-      nx: false,
       meta: None,
       detail: Bytes::new(),
     }),
@@ -1978,12 +1978,9 @@ fn called_at(session: &mut Session, stream: u64, at: Instant) -> Call {
 
 fn called_shaped_at(session: &mut Session, stream: u64, shape: u64, at: Instant) -> Call {
   session.handle_input(Input::Message(message(&[(stream, call(shape))])), at);
-  let outputs = drain(session);
-  let [Output::Call { stream: called, call }] = outputs.as_slice() else {
-    panic!("{outputs:?}");
-  };
-  assert_eq!(*called, stream);
-  call.clone()
+  let (call, _) = next_call(session, stream);
+  assert_eq!(session.poll_output(), None);
+  call
 }
 
 fn cancel(msg: Option<&str>) -> Input {
@@ -2010,7 +2007,6 @@ fn answer_cancelled() -> Input {
     stream: 2,
     code: StatusCode::Cancelled,
     msg: "cancelled".into(),
-    nx: false,
     meta: None,
     detail: Bytes::new(),
   })
@@ -2096,16 +2092,23 @@ fn hands_a_call_to_the_driver_and_sends_its_result() {
 #[test]
 fn sends_an_error_with_nx_only_when_the_handler_never_ran() {
   let (mut session, _) = welcomed(None);
-  for (stream, nx, sent) in [(2, true, Some(true)), (4, false, None)] {
-    called(&mut session, stream);
-    session.feed(Input::Command(Command::Error {
-      stream,
-      code: StatusCode::InvalidArgument,
-      msg: "expected 2 arguments, got 1".into(),
-      nx,
-      meta: None,
-      detail: Bytes::new(),
-    }));
+  for (stream, sent) in [(2, Some(true)), (4, None)] {
+    session.feed(Input::Message(message(&[(stream, call(0))])));
+    let (_, admission) = next_call(&mut session, stream);
+    let code = StatusCode::InvalidArgument;
+    let msg = "expected 2 arguments, got 1".into();
+    if sent.is_some() {
+      session.refuse(admission, ErrorStatus::try_from(code).unwrap(), msg, Instant::now());
+    } else {
+      admission.dispatch();
+      session.feed(Input::Command(Command::Error {
+        stream,
+        code,
+        msg,
+        meta: None,
+        detail: Bytes::new(),
+      }));
+    }
     assert_eq!(
       sent_frames(&mut session),
       [(
@@ -2149,11 +2152,75 @@ fn ignores_an_answer_for_a_stream_without_a_call() {
 fn hands_a_call_with_an_unknown_shape_to_the_driver_and_accepts_its_error() {
   let (mut session, _) = welcomed(None);
   session.feed(Input::Message(message(&[(2, call(7))])));
-  let outputs = drain(&mut session);
-  assert!(matches!(outputs.as_slice(), [Output::Call { stream: 2, call }] if call.shape == 7));
-  session.feed(shape_refused(2));
+  let (call, admission) = next_call(&mut session, 2);
+  assert_eq!(call.shape, 7);
+  refuse_shape(&mut session, admission);
   assert!(matches!(sent_frames(&mut session).as_slice(), [(2, Frame::Error(error))] if error.code == 3));
   assert_eq!(session.open_calls(), 0);
+}
+
+fn next_call(session: &mut Session, stream: u64) -> (Call, super::Admission) {
+  let Some(Output::Call {
+    stream: called,
+    call,
+    admission,
+  }) = session.poll_output()
+  else {
+    panic!("expected a call on stream {stream}");
+  };
+  assert_eq!(called, stream);
+  (call, admission)
+}
+
+fn admitted_call(session: &mut Session) -> super::Admission {
+  session.feed(Input::Message(message(&[(2, call(0))])));
+  next_call(session, 2).1
+}
+
+#[test]
+fn refuses_an_admitted_call_with_nx() {
+  let (mut session, _) = welcomed(None);
+  let admission = admitted_call(&mut session);
+  assert_eq!(session.open_calls(), 1);
+  let status = ErrorStatus::try_from(StatusCode::Unimplemented).unwrap();
+  session.refuse(admission, status, "unknown method".into(), Instant::now());
+  let expected = Frame::Error(CallError {
+    code: u64::from(StatusCode::Unimplemented),
+    msg: "unknown method".into(),
+    nx: Some(true),
+    meta: None,
+    data: Bytes::new(),
+  });
+  assert_eq!(sent_frames(&mut session), [(2, expected)]);
+  assert_eq!(session.open_calls(), 0);
+}
+
+#[test]
+fn keeps_nx_when_a_refusal_exceeds_the_header_or_frame_limit() {
+  for length in [HeaderLimits::default().max_size, usize::try_from(MAX_FRAME_FLOOR).unwrap()] {
+    let mut session = welcomed_by_a_client_with(MAX_FRAME_FLOOR);
+    let admission = admitted_call(&mut session);
+    let status = ErrorStatus::try_from(StatusCode::Internal).unwrap();
+    session.refuse(admission, status, "m".repeat(length), Instant::now());
+    let sent = sent_frames(&mut session);
+    let [(2, Frame::Error(error))] = sent.as_slice() else {
+      panic!("{sent:?}");
+    };
+    assert_eq!((error.code, error.nx), (u64::from(StatusCode::ResourceExhausted), Some(true)));
+    assert_eq!(session.open_calls(), 0);
+    assert!(!session.is_ended());
+  }
+}
+
+#[test]
+fn ignores_a_refusal_after_the_answer() {
+  let (mut session, _) = welcomed(None);
+  let admission = admitted_call(&mut session);
+  session.feed(answer(2, &[0xf6]));
+  assert_eq!(sent_frames(&mut session), [(2, result(&[0xf6]))]);
+  let status = ErrorStatus::try_from(StatusCode::Unimplemented).unwrap();
+  session.refuse(admission, status, "too late".into(), Instant::now());
+  assert!(drain(&mut session).is_empty());
 }
 
 #[test]
@@ -2289,21 +2356,14 @@ fn error_command(stream: u64, code: StatusCode) -> Input {
     stream,
     code,
     msg: "refused".into(),
-    nx: false,
     meta: None,
     detail: Bytes::new(),
   })
 }
 
-fn shape_refused(stream: u64) -> Input {
-  Input::Command(Command::Error {
-    stream,
-    code: StatusCode::InvalidArgument,
-    msg: "shape does not match the method".into(),
-    nx: true,
-    meta: None,
-    detail: Bytes::new(),
-  })
+fn refuse_shape(session: &mut Session, admission: super::Admission) {
+  let status = ErrorStatus::try_from(StatusCode::InvalidArgument).unwrap();
+  session.refuse(admission, status, "shape does not match the method".into(), Instant::now());
 }
 
 #[test]
@@ -2376,7 +2436,6 @@ fn sends_a_deliberate_error_with_its_meta_and_detail() {
     stream: 2,
     code: StatusCode::NotFound,
     msg: "no such user".into(),
-    nx: false,
     meta: Some(reason.clone()),
     detail: Bytes::from_static(&[0xf6]),
   }));
@@ -2400,7 +2459,6 @@ fn error_with_msg(length: usize) -> Command {
     stream: 2,
     code: StatusCode::NotFound,
     msg: "m".repeat(length),
-    nx: false,
     meta: None,
     detail: Bytes::new(),
   }
@@ -2440,12 +2498,10 @@ fn frees_a_streaming_call_at_its_error_and_ignores_the_frames_behind_it() {
   };
   let (mut session, _) = welcomed_with(config, None);
   session.feed(Input::Message(message(&[(2, call(7)), (2, item_frame())])));
-  assert!(matches!(
-    drain(&mut session).as_slice(),
-    [Output::Call { stream: 2, .. }, Output::Readable { stream: 2 }]
-  ));
+  let (_, admission) = next_call(&mut session, 2);
+  assert_eq!(drain(&mut session), [Output::Readable { stream: 2 }]);
   assert_eq!(session.open_calls(), 1);
-  session.feed(shape_refused(2));
+  refuse_shape(&mut session, admission);
   let sent = sent_frames(&mut session);
   let [(2, Frame::Error(error))] = sent.as_slice() else {
     panic!("{sent:?}");
@@ -3992,8 +4048,9 @@ fn frees_the_items_of_a_call_of_unknown_shape_when_the_driver_refuses_it() {
     }
   });
   session.feed(Input::Message(message(&[(2, unknown), (2, yielded(&[1])), (2, end())])));
+  let (_, admission) = next_call(&mut session, 2);
   drain(&mut session);
-  session.feed(shape_refused(2));
+  refuse_shape(&mut session, admission);
   drain(&mut session);
   assert_eq!(session.open_calls(), 0);
   assert_eq!(take(&mut session, 2), Taken::Closed);
