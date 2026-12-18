@@ -471,18 +471,31 @@ async fn serves_a_contract_reader_that_keeps_up_within_the_grace() {
   result.unwrap();
 }
 
-#[tokio::test(start_paused = true)]
-async fn partial_http_writes_share_one_grace_until_flush() {
-  let (mut client, inner) = tokio::io::duplex(1);
-  let vectored = inner.is_write_vectored();
-  let mut writer = super::HttpWrites {
+fn http_writer<I>(inner: I) -> super::HttpWrites<I> {
+  super::HttpWrites {
     inner,
     grace: GRACE,
     deadline: tokio::time::Instant::now() + GRACE * 10,
     timer: None,
     handover: Arc::default(),
+  }
+}
+
+#[test]
+fn forwards_the_inner_vectored_write_answer() {
+  let (inner, plain) = tokio::io::duplex(1);
+  let probe = WriteProbe {
+    inner,
+    vectored: Arc::default(),
   };
-  assert_eq!(writer.is_write_vectored(), vectored);
+  assert!(!http_writer(probe).is_write_vectored());
+  assert!(http_writer(plain).is_write_vectored());
+}
+
+#[tokio::test(start_paused = true)]
+async fn partial_http_writes_share_one_grace_until_flush() {
+  let (mut client, inner) = tokio::io::duplex(1);
+  let mut writer = http_writer(inner);
   writer.write_all(b"a").await.unwrap();
   assert!(writer.timer.is_none());
   let start = tokio::time::Instant::now();
