@@ -3,7 +3,7 @@ use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
@@ -3796,11 +3796,24 @@ fn assert_failure_line(log: &Captured, expected: &str) {
 #[error("x{0}")]
 struct LongFailure(String, #[source] io::Error);
 
+#[derive(Debug, Default)]
+struct FailureTasks {
+  handler: OnceLock<tokio::task::Id>,
+  panicked: OnceLock<tokio::task::Id>,
+}
+
+impl FailureTasks {
+  fn fail(&self, cause: &str) -> ! {
+    self.panicked.set(tokio::task::id()).unwrap();
+    panic!("{cause} panicked")
+  }
+}
+
 #[derive(Debug)]
 enum BrokenError {
-  Display,
-  Source,
-  Drop,
+  Display(Arc<FailureTasks>),
+  Source(Arc<FailureTasks>),
+  Drop(Arc<FailureTasks>),
   Writes(Arc<AtomicUsize>),
   Cycle,
 }
@@ -3810,8 +3823,8 @@ const CHUNK: &str = "the next error in the chain: ";
 impl std::fmt::Display for BrokenError {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     match self {
-      Self::Display => panic!("display panicked"),
-      Self::Source | Self::Drop => f.write_str("outer"),
+      Self::Display(tasks) => tasks.fail("display"),
+      Self::Source(_) | Self::Drop(_) => f.write_str("outer"),
       Self::Writes(count) => {
         for _ in 0..1_000_000 {
           count.fetch_add(1, Ordering::Relaxed);
@@ -3830,7 +3843,7 @@ impl std::fmt::Display for BrokenError {
 impl std::error::Error for BrokenError {
   fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
     match self {
-      Self::Source => panic!("source panicked"),
+      Self::Source(tasks) => tasks.fail("source"),
       Self::Cycle => Some(self),
       _ => None,
     }
@@ -3839,7 +3852,9 @@ impl std::error::Error for BrokenError {
 
 impl Drop for BrokenError {
   fn drop(&mut self) {
-    assert!(!matches!(self, Self::Drop), "drop panicked");
+    if let Self::Drop(tasks) = self {
+      tasks.fail("drop");
+    }
   }
 }
 
@@ -3851,7 +3866,7 @@ fn broken_handler(error: impl Fn() -> BrokenError + Send + Sync + 'static) -> Ha
 }
 
 fn broken_payload() -> Handler {
-  Handler::new(0, |_| async { std::panic::panic_any(BrokenError::Drop) })
+  Handler::new(0, |_| async { std::panic::panic_any(BrokenError::Drop(Arc::default())) })
 }
 
 async fn check_broken_call(handler: Handler, message: &str, field: &str, disclosed: Option<&str>) {
@@ -3883,7 +3898,7 @@ const FORMATTING_PANIC: &str = "the error panicked while formatted";
 #[tokio::test]
 async fn survives_an_unexpected_error_whose_display_panics() {
   check_broken_call(
-    broken_handler(|| BrokenError::Display),
+    broken_handler(|| BrokenError::Display(Arc::default())),
     "failed unexpectedly",
     &format!("error={FORMATTING_PANIC}"),
     None,
@@ -3894,7 +3909,7 @@ async fn survives_an_unexpected_error_whose_display_panics() {
 #[tokio::test]
 async fn survives_an_unexpected_error_whose_source_panics() {
   check_broken_call(
-    broken_handler(|| BrokenError::Source),
+    broken_handler(|| BrokenError::Source(Arc::default())),
     "failed unexpectedly",
     &format!("error=outer: {FORMATTING_PANIC}"),
     None,
@@ -3905,7 +3920,7 @@ async fn survives_an_unexpected_error_whose_source_panics() {
 #[tokio::test]
 async fn survives_an_unexpected_error_whose_drop_panics() {
   check_broken_call(
-    broken_handler(|| BrokenError::Drop),
+    broken_handler(|| BrokenError::Drop(Arc::default())),
     "failed unexpectedly",
     "error=outer",
     None,
@@ -3927,7 +3942,7 @@ async fn survives_a_panic_payload_whose_drop_panics() {
 #[tokio::test]
 async fn shows_the_fallback_text_when_a_disclosed_error_panics_in_development() {
   check_broken_call(
-    broken_handler(|| BrokenError::Display),
+    broken_handler(|| BrokenError::Display(Arc::default())),
     "failed unexpectedly",
     &format!("error={FORMATTING_PANIC}"),
     Some(FORMATTING_PANIC),
@@ -3962,6 +3977,73 @@ async fn stops_formatting_a_display_that_formats_its_own_cyclic_source() {
     "failed unexpectedly",
     &truncated_chunks(),
     None,
+  )
+  .await;
+}
+
+async fn check_broken_notification(
+  fail: impl Fn(Arc<FailureTasks>) -> BrokenError + Send + Sync + 'static,
+  message: &str,
+  field: &str,
+) {
+  let (log, _guard) = capture_log();
+  let (mut methods, record, _) = notified();
+  let tasks = Arc::new(FailureTasks::default());
+  let observed = Arc::clone(&tasks);
+  let handler = broken_handler(move || {
+    observed.handler.set(tokio::task::id()).unwrap();
+    fail(Arc::clone(&observed))
+  });
+  Arc::get_mut(&mut methods)
+    .unwrap()
+    .register_server_method("test/fail", MethodEntry::notify(handler))
+    .unwrap();
+  let (mut socket, id) = serving_notified(methods).await;
+  send(&mut socket, notification_frame("test/fail", &[0x80])).await;
+  send(&mut socket, notification_frame("test/fast", &[0x80])).await;
+  eventually(|| !record.lock().unwrap().is_empty(), "the next notification to run").await;
+  assert_eq!(*record.lock().unwrap(), ["b"]);
+  assert_failure_line(
+    &log,
+    &format!(
+      r#"notification {message} session={:?} method="test/fail" {field}"#,
+      id.as_str()
+    ),
+  );
+  assert_eq!(tasks.panicked.get().unwrap(), tasks.handler.get().unwrap());
+}
+
+#[tokio::test]
+async fn notification_lane_survives_an_error_whose_display_panics() {
+  check_broken_notification(
+    BrokenError::Display,
+    "failed unexpectedly",
+    &format!("error={FORMATTING_PANIC}"),
+  )
+  .await;
+}
+
+#[tokio::test]
+async fn notification_lane_survives_an_error_whose_source_panics() {
+  check_broken_notification(
+    BrokenError::Source,
+    "failed unexpectedly",
+    &format!("error=outer: {FORMATTING_PANIC}"),
+  )
+  .await;
+}
+
+#[tokio::test]
+async fn notification_lane_survives_an_error_whose_drop_panics() {
+  check_broken_notification(BrokenError::Drop, "failed unexpectedly", "error=outer").await;
+}
+
+#[tokio::test]
+async fn notification_lane_survives_a_panic_payload_whose_drop_panics() {
+  check_broken_notification(
+    |tasks| std::panic::panic_any(BrokenError::Drop(tasks)),
+    "handler panicked",
+    "panic=the panic payload is not text",
   )
   .await;
 }

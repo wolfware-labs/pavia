@@ -7,7 +7,6 @@
 //! to [`Transport::linger`] on a task of its own, so the peer reads the close before the
 //! connection drops.
 
-use std::any::Any;
 use std::collections::HashMap;
 use std::error::Error;
 use std::future::Future;
@@ -431,11 +430,6 @@ struct RunningCall {
   undecodable: Option<Arc<AtomicBool>>,
 }
 
-enum Failed<R> {
-  Refused(R),
-  Handler(HandlerError),
-}
-
 struct Disclosure {
   generic: String,
   disclose: bool,
@@ -544,16 +538,6 @@ impl Settled {
 enum Refused {
   Denied(Refusal),
   Faulted(Fault),
-}
-
-async fn authorized(
-  authorizer: &impl Authorizer,
-  principal: &Principal,
-  method: &MethodName,
-) -> Result<bool, Box<dyn Any + Send>> {
-  AssertUnwindSafe(async { authorizer.authorize(principal, method).await })
-    .catch_unwind()
-    .await
 }
 
 fn dispatched(
@@ -1004,7 +988,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
         self.disclosure.answer(stream, &fault)
       }
       Err(error) => {
-        let joined = Fault::joined(error, Failure::ServerPanic);
+        let joined = Fault::joined(error);
         if let Some(fault) = drop_fault.get().or(joined.as_ref()) {
           report(fault);
           self.disclosure.answer(stream, fault)

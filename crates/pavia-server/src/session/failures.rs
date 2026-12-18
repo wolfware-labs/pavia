@@ -129,8 +129,11 @@ impl Fault {
     &self.text[..self.own]
   }
 
-  pub(super) fn joined(error: tokio::task::JoinError, failure: Failure) -> Option<Self> {
-    error.try_into_panic().ok().map(|payload| Self::panic(failure, payload))
+  pub(super) fn joined(error: tokio::task::JoinError) -> Option<Self> {
+    error
+      .try_into_panic()
+      .ok()
+      .map(|payload| Self::panic(Failure::ServerPanic, payload))
   }
 }
 

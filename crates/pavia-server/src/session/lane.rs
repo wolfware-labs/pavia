@@ -20,17 +20,25 @@ use pavia_proto::registry::StatusCode;
 use pavia_proto::session_id::SessionId;
 use tokio::task::{JoinError, JoinSet};
 
-use super::failures::{Failure, FailureLog, Fault, Scope};
-use super::{Failed, Refusal, Refused, arguments, authorized};
+use super::failures::{Caught, Failure, FailureLog, Fault, Scope};
+use super::{Refusal, arguments};
 use crate::auth::Authorizer;
 use crate::methods::{Accepts, Handler, HandlerContext, HandlerError, Kind, MethodName, MethodRegistry, Yields};
 
-type Notifying = Pin<Box<dyn Future<Output = Result<(), Failed<Refused>>> + Send>>;
+pub(super) enum Notified {
+  Done,
+  Denied(Refusal),
+  Status { code: StatusCode, msg: String },
+  Closed,
+  Faulted(Fault),
+}
+
+type Notifying = Pin<Box<dyn Future<Output = Notified> + Send>>;
 
 #[derive(Default)]
 pub(super) struct Lane {
   waiting: VecDeque<(MethodName, Notifying)>,
-  running: JoinSet<Result<(), Failed<Refused>>>,
+  running: JoinSet<Notified>,
   current: Option<MethodName>,
 }
 
@@ -77,65 +85,51 @@ impl Lane {
     let (method_name, handler) = (name.clone(), method.handler.clone());
     let authorizer = Arc::clone(authorizer);
     let notifying = Box::pin(async move {
-      match authorized(&*authorizer, context.principal(), &method_name).await {
+      let allowed = Caught::start(Failure::AuthorizerPanic, None, || {
+        Box::pin(authorizer.authorize(context.principal(), &method_name))
+      })
+      .await;
+      match allowed {
         Ok(true) => {}
-        Ok(false) => return Err(Failed::Refused(Refused::Denied(Refusal::denied(context.principal())))),
-        Err(payload) => {
-          return Err(Failed::Refused(Refused::Faulted(Fault::panic(
-            Failure::AuthorizerPanic,
-            payload,
-          ))));
-        }
+        Ok(false) => return Notified::Denied(Refusal::denied(context.principal())),
+        Err(fault) => return Notified::Faulted(fault),
       }
       let (yields, accepts) = (Yields::closed(context.codec()), Accepts::closed(context.codec()));
-      handler
-        .run(context, yields, accepts, arguments)
-        .await
-        .map(drop)
-        .map_err(Failed::Handler)
+      let running = Caught::start(Failure::HandlerPanic, None, || {
+        handler.run(context, yields, accepts, arguments)
+      });
+      match running.await {
+        Ok(Ok(_)) => Notified::Done,
+        Ok(Err(HandlerError::Status(status))) => {
+          let (code, msg, _, _) = status.into_parts();
+          Notified::Status { code: code.into(), msg }
+        }
+        Ok(Err(HandlerError::Unexpected(error))) => Notified::Faulted(Fault::error(Failure::Unexpected, error)),
+        Ok(Err(HandlerError::Closed)) => Notified::Closed,
+        Err(fault) => Notified::Faulted(fault),
+      }
     });
     self.waiting.push_back((name.clone(), notifying));
     self.start_next();
   }
 
-  pub(super) async fn join(&mut self) -> Option<Result<Result<(), Failed<Refused>>, JoinError>> {
+  pub(super) async fn join(&mut self) -> Option<Result<Notified, JoinError>> {
     self.running.join_next().await
   }
 
-  pub(super) fn finished(
-    &mut self,
-    session: Option<&str>,
-    failures: &mut FailureLog,
-    joined: Result<Result<(), Failed<Refused>>, JoinError>,
-  ) {
+  pub(super) fn finished(&mut self, session: Option<&str>, failures: &mut FailureLog, joined: Result<Notified, JoinError>) {
     let name = self.current.take().expect("a joined notification was started");
     let method = name.as_str();
-    let mut report = |fault: Fault| failures.report(session, Scope::Notification { method: &name }, &fault);
-    match joined {
-      Ok(Ok(())) => {}
-      Ok(Err(Failed::Refused(Refused::Denied(refusal)))) => {
+    let outcome = joined.unwrap_or_else(|error| Fault::joined(error).map_or(Notified::Closed, Notified::Faulted));
+    match outcome {
+      Notified::Done | Notified::Closed => {}
+      Notified::Denied(refusal) => {
         tracing::warn!(session, method, reason = refusal.msg, "notification not authorized, dropped");
       }
-      Ok(Err(Failed::Refused(Refused::Faulted(fault)))) => report(fault),
-      Ok(Err(Failed::Handler(HandlerError::Status(status)))) => {
-        let code = StatusCode::from(status.code());
-        tracing::warn!(
-          session,
-          method,
-          code = ?code,
-          msg = status.msg(),
-          "notification handler returned an error"
-        );
+      Notified::Status { code, msg } => {
+        tracing::warn!(session, method, code = ?code, msg, "notification handler returned an error");
       }
-      Ok(Err(Failed::Handler(HandlerError::Unexpected(error)))) => {
-        report(Fault::error(Failure::Unexpected, error));
-      }
-      Ok(Err(Failed::Handler(HandlerError::Closed))) => {}
-      Err(error) => {
-        if let Some(fault) = Fault::joined(error, Failure::HandlerPanic) {
-          report(fault);
-        }
-      }
+      Notified::Faulted(fault) => failures.report(session, Scope::Notification { method: &name }, &fault),
     }
     self.start_next();
   }
