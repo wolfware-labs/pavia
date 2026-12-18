@@ -20,7 +20,8 @@
 //!
 //! The wait for the confirm is 30 seconds unless `PAVIA_DEMO_CONFIRM_MS` holds another number of milliseconds, which
 //! the page's browser specs use to test the timeout without waiting for it.
-//! A value that is not a whole number above 0 stops the server at start.
+//! The wait must be a whole number of milliseconds above 0. The server requires at least one second between
+//! the wait and its `max_deadline` (60,000 milliseconds by default) so the confirm can time out before the enclosing call.
 //!
 //! It listens on `PAVIA_ADDR` (default `127.0.0.1:0`) and prints `listening ws://<addr>/rt` once it accepts
 //! connections.
@@ -164,9 +165,9 @@ const CONFIRM_DEADLINE: Duration = Duration::from_secs(30);
 const CONFIRM_DEADLINE_ENV: &str = "PAVIA_DEMO_CONFIRM_MS";
 const QUESTION: &str = "May I send you a notification?";
 
-fn confirm_deadline(setting: Option<&str>) -> anyhow::Result<Duration> {
-  match setting {
-    None => Ok(CONFIRM_DEADLINE),
+fn confirm_deadline(setting: Option<&str>, max: Option<Duration>) -> anyhow::Result<Duration> {
+  let wait = match setting {
+    None => CONFIRM_DEADLINE,
     Some(text) => {
       let milliseconds: u64 = text
         .trim()
@@ -176,9 +177,18 @@ fn confirm_deadline(setting: Option<&str>) -> anyhow::Result<Duration> {
         milliseconds > 0,
         "{CONFIRM_DEADLINE_ENV} is {text:?}, not above 0 milliseconds"
       );
-      Ok(Duration::from_millis(milliseconds))
+      Duration::from_millis(milliseconds)
     }
+  };
+  if let Some(max) = max {
+    anyhow::ensure!(
+      wait + Duration::from_secs(1) <= max,
+      "{CONFIRM_DEADLINE_ENV} ({} ms) must leave at least 1000 ms before the server's max_deadline of {} ms",
+      wait.as_millis(),
+      max.as_millis()
+    );
   }
+  Ok(wait)
 }
 
 fn notice(waited: Duration) -> String {
@@ -241,8 +251,9 @@ fn methods(confirm_within: Duration) -> anyhow::Result<MethodRegistry<Handler>> 
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-  let config = SessionConfig::default().validate()?;
-  let confirm_within = confirm_deadline(std::env::var(CONFIRM_DEADLINE_ENV).ok().as_deref())?;
+  let config = SessionConfig::default();
+  let confirm_within = confirm_deadline(std::env::var(CONFIRM_DEADLINE_ENV).ok().as_deref(), config.max_deadline)?;
+  let config = config.validate()?;
   let methods = Arc::new(methods(confirm_within)?);
   let sessions = Arc::new(Registry::new());
   let endpoint = Endpoint::new(Config::new("/rt", &config), move |transport: Transport| {
@@ -431,13 +442,24 @@ mod tests {
 
   #[test]
   fn waits_thirty_seconds_for_the_confirm_unless_told_otherwise() {
-    assert_eq!(confirm_deadline(None).unwrap(), Duration::from_secs(30));
+    assert_eq!(
+      confirm_deadline(None, Some(Duration::from_secs(60))).unwrap(),
+      Duration::from_secs(30)
+    );
+    assert!(confirm_deadline(None, Some(Duration::from_secs(31))).is_ok());
+    assert!(confirm_deadline(None, Some(Duration::from_millis(30_999))).is_err());
   }
 
   #[test]
   fn reads_the_confirm_deadline_in_milliseconds() {
-    assert_eq!(confirm_deadline(Some("2000")).unwrap(), Duration::from_secs(2));
-    assert_eq!(confirm_deadline(Some(" 250 ")).unwrap(), Duration::from_millis(250));
+    assert_eq!(
+      confirm_deadline(Some("2000"), Some(Duration::from_secs(60))).unwrap(),
+      Duration::from_secs(2)
+    );
+    assert_eq!(
+      confirm_deadline(Some(" 250 "), Some(Duration::from_secs(60))).unwrap(),
+      Duration::from_millis(250)
+    );
   }
 
   #[test]
@@ -447,7 +469,7 @@ mod tests {
       ("", IntErrorKind::Empty),
       ("-5", IntErrorKind::InvalidDigit),
     ] {
-      let error = confirm_deadline(Some(text)).unwrap_err();
+      let error = confirm_deadline(Some(text), Some(Duration::from_secs(60))).unwrap_err();
       assert_eq!(
         error.to_string(),
         format!("PAVIA_DEMO_CONFIRM_MS is {text:?}, not a whole number of milliseconds"),
@@ -461,13 +483,34 @@ mod tests {
   #[test]
   fn refuses_a_confirm_deadline_of_zero() {
     for text in ["0", " 0 "] {
-      let error = confirm_deadline(Some(text)).unwrap_err();
+      let error = confirm_deadline(Some(text), Some(Duration::from_secs(60))).unwrap_err();
       assert_eq!(
         format!("{error:#}"),
         format!("PAVIA_DEMO_CONFIRM_MS is {text:?}, not above 0 milliseconds"),
         "{text:?}"
       );
     }
+  }
+
+  #[test]
+  fn refuses_a_confirm_wait_too_close_to_the_inbound_maximum() {
+    let max = Some(Duration::from_secs(60));
+    for text in ["59999", "60000", "60001"] {
+      let error = confirm_deadline(Some(text), max).unwrap_err();
+      assert_eq!(
+        error.to_string(),
+        format!("PAVIA_DEMO_CONFIRM_MS ({text} ms) must leave at least 1000 ms before the server's max_deadline of 60000 ms")
+      );
+    }
+    assert_eq!(confirm_deadline(Some("60000"), None).unwrap(), Duration::from_secs(60));
+    assert!(confirm_deadline(Some("100"), Some(Duration::from_millis(100))).is_err());
+  }
+
+  #[test]
+  fn leaves_one_second_between_the_confirm_and_call_deadlines() {
+    let max = Some(Duration::from_secs(60));
+    assert_eq!(confirm_deadline(Some("59000"), max).unwrap(), Duration::from_secs(59));
+    assert!(confirm_deadline(Some("59001"), max).is_err());
   }
 
   #[test]

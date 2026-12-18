@@ -49,7 +49,7 @@ Protocol
   - [x] Structured errors with typed detail
   - [x] Deadlines on every call the TypeScript client makes or answers, and on the calls the Rust server makes
   - [x] A panicking call or notification handler in the Rust server leaves its session serving: the call is answered INTERNAL, the notification logged
-  - [ ] Stopping a Rust server handler at its deadline
+  - [x] The Rust server stops unary handlers at their deadline, with a 60-second maximum by default even when the client omits the deadline
   - [x] Panic isolation around the authenticator
   - [ ] Panic isolation around the on-connect hook
   - [ ] Call metadata, CANCEL races and idempotency keys

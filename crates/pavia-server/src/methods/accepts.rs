@@ -93,7 +93,7 @@ impl Accepts {
   }
 
   /// Takes the caller's next item. It waits until the caller has sent one or its END, with no time
-  /// limit of its own: a stalled call is bounded only by a deadline (#52, #91), so a handler should
+  /// limit of its own: a stalled call is bounded only by a deadline (#91), so a handler should
   /// not hold pooled resources (a database connection, a lock) across it. `Ok(None)` says the
   /// caller's END came and every item before it was taken, and answers every later call the same.
   ///

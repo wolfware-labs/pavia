@@ -1263,6 +1263,86 @@ fn caps_the_slow_consumer_grace_at_the_duration_limit() {
   assert_eq!(config.validate(), Err(ConfigError::TooLong("slow_consumer_grace")));
 }
 
+#[test]
+fn inbound_calls_have_a_finite_maximum_by_default() {
+  let config = Config::default();
+  assert_eq!(config.default_deadline, None);
+  assert_eq!(config.max_deadline, Some(Duration::from_secs(60)));
+}
+
+#[test]
+fn validates_both_inbound_deadline_settings() {
+  for duration in [
+    Duration::ZERO,
+    Duration::from_micros(500),
+    Duration::from_millis(1),
+    Config::MAX_DURATION,
+    Config::MAX_DURATION + Duration::from_millis(1),
+    Duration::MAX,
+  ] {
+    let expected = |name| {
+      if duration < Duration::from_millis(1) {
+        Some(ConfigError::TooShort(name))
+      } else if duration > Config::MAX_DURATION {
+        Some(ConfigError::TooLong(name))
+      } else {
+        None
+      }
+    };
+    let config = Config {
+      default_deadline: Some(duration),
+      ..Config::default()
+    };
+    assert_eq!(config.validate().err(), expected("default_deadline"), "{duration:?}");
+    let config = Config {
+      max_deadline: Some(duration),
+      ..Config::default()
+    };
+    assert_eq!(config.validate().err(), expected("max_deadline"), "{duration:?}");
+  }
+}
+
+#[test]
+fn clamps_the_requested_or_default_deadline_before_adding_it_to_the_clock() {
+  let one = Some(Duration::from_secs(1));
+  let ten = Some(Duration::from_secs(10));
+  let twenty = Some(Duration::from_secs(20));
+  let zero = Some(Duration::ZERO);
+  let short = Some(Duration::from_millis(100));
+  let minute = Some(Duration::from_secs(60));
+  let ceiling = Some(Config::MAX_DURATION);
+  let requests = [
+    None,
+    Some(0),
+    Some(100),
+    Some(60_000),
+    Some(4_611_686_018_427_387_903),
+    Some(u64::MAX),
+  ];
+  for (default_deadline, max_deadline, expected) in [
+    (None, None, [None, zero, short, minute, ceiling, ceiling]),
+    (None, ten, [ten, zero, short, ten, ten, ten]),
+    (one, ten, [one, zero, short, ten, ten, ten]),
+    (twenty, ten, [ten, zero, short, ten, ten, ten]),
+    (one, None, [one, zero, short, minute, ceiling, ceiling]),
+  ] {
+    let config = Config {
+      default_deadline,
+      max_deadline,
+      ..Config::default()
+    }
+    .validate()
+    .unwrap();
+    for (requested, deadline) in requests.into_iter().zip(expected) {
+      assert_eq!(
+        config.call_deadline(requested),
+        deadline,
+        "{requested:?} {default_deadline:?} {max_deadline:?}"
+      );
+    }
+  }
+}
+
 type Change = fn(&mut Config);
 
 #[test]
@@ -1684,13 +1764,208 @@ fn allows_messages_of_twice_max_frame() {
 }
 
 fn call(shape: u64) -> Frame {
+  call_within(shape, None)
+}
+
+fn call_within(shape: u64, deadline: Option<u64>) -> Frame {
   Frame::Call(Call {
     method: "chat/send".to_owned(),
     shape,
-    deadline: None,
+    deadline,
     meta: None,
     data: Bytes::from_static(&[0x80]),
   })
+}
+
+fn timed_call(deadline: Option<u64>) -> Input {
+  Input::Message(message(&[(2, call_within(0, deadline))]))
+}
+
+#[test]
+fn polls_the_unary_deadline_from_receipt() {
+  let (mut session, accepted) = welcomed_at(Duration::ZERO);
+  let at = accepted + Duration::from_secs(2);
+  session.handle_input(timed_call(Some(100)), at);
+  assert_eq!(session.poll_timeout(), Some(at + Duration::from_millis(100)));
+}
+
+#[test]
+fn a_huge_deadline_without_a_configured_maximum_stops_at_the_duration_ceiling() {
+  let config = Config {
+    max_deadline: None,
+    heartbeat: Config::MAX_DURATION - Duration::from_millis(1),
+    idle_timeout: Config::MAX_DURATION,
+    ..Config::default()
+  };
+  let (mut session, _) = welcomed_with(config, None);
+  let at = Instant::now();
+  session.handle_input(timed_call(Some(4_611_686_018_427_387_903)), at);
+  assert!(matches!(drain(&mut session).as_slice(), [Output::Call { .. }]));
+  session.handle_input(Input::Message(message(&[(0, ping(b""))])), at + Duration::from_secs(1));
+  assert_eq!(sent_frames(&mut session), [(0, pong(b""))]);
+  assert_eq!(session.poll_timeout(), Some(at + Config::MAX_DURATION));
+}
+
+#[test]
+fn no_timer_without_deadlines_or_for_streams_or_outbound_calls() {
+  let config = Config {
+    max_deadline: None,
+    ..Config::default()
+  };
+  let (mut session, _) = welcomed_with(config, None);
+  called(&mut session, 2);
+  let later = session.now + Duration::from_secs(61);
+  session.handle_input(Input::Message(message(&[(0, ping(b""))])), later);
+  assert_eq!(sent_frames(&mut session), [(0, pong(b""))]);
+
+  let mut session = welcomed_for_streams(None);
+  let ping_at = session.poll_timeout();
+  session.feed(Input::Message(message(&[(2, call_within(1, Some(100)))])));
+  assert!(matches!(drain(&mut session).as_slice(), [Output::Call { .. }]));
+  assert_eq!(session.poll_timeout(), ping_at);
+
+  let mut session = welcomed_for_server_calls(None, None);
+  assert_eq!(
+    session.call(
+      "ui/confirm".into(),
+      Bytes::from_static(&[0x80]),
+      Some(Duration::from_millis(100))
+    ),
+    Ok(1)
+  );
+  assert_eq!(session.poll_timeout(), Some(session.now + DEFAULT_HB));
+}
+
+#[test]
+fn an_expired_call_holds_its_slot_until_the_driver_answers() {
+  let config = Config {
+    max_calls: 1,
+    ..Config::default()
+  };
+  let (mut session, _) = welcomed_with(config, None);
+  let at = session.now;
+  session.handle_input(timed_call(Some(100)), at);
+  assert!(matches!(drain(&mut session).as_slice(), [Output::Call { stream: 2, .. }]));
+  session.handle_input(Input::Timeout, at + Duration::from_millis(99));
+  assert!(drain(&mut session).is_empty());
+  let due = at + Duration::from_millis(100);
+  session.handle_input(Input::Timeout, due);
+  assert_eq!(drain(&mut session), [Output::DeadlineExceeded { stream: 2 }]);
+  session.handle_input(Input::Timeout, due);
+  assert!(drain(&mut session).is_empty());
+  assert_eq!(session.open_calls(), 1);
+  session.handle_input(Input::Message(message(&[(4, call_within(0, Some(1)))])), due);
+  let sent = sent_frames(&mut session);
+  let [(4, Frame::Error(error))] = sent.as_slice() else {
+    panic!("{sent:?}")
+  };
+  assert_eq!((error.code, error.nx), (u64::from(StatusCode::ResourceExhausted), Some(true)));
+  assert_eq!(session.poll_timeout(), Some(due + DEFAULT_HB));
+  session.handle_input(
+    Input::Command(Command::Error {
+      stream: 2,
+      code: StatusCode::DeadlineExceeded,
+      msg: "deadline exceeded".into(),
+      nx: false,
+      meta: None,
+      detail: Bytes::new(),
+    }),
+    due,
+  );
+  assert_eq!(
+    sent_frames(&mut session),
+    [(
+      2,
+      Frame::Error(CallError {
+        code: 4,
+        msg: "deadline exceeded".into(),
+        nx: None,
+        meta: None,
+        data: Bytes::new(),
+      })
+    )]
+  );
+  assert_eq!(session.open_calls(), 0);
+}
+
+#[test]
+fn applies_the_default_and_maximum_to_the_callee_timer() {
+  let ten = Duration::from_secs(10);
+  let one = Duration::from_secs(1);
+  for (requested, default_deadline, expected) in [
+    (None, None, ten),
+    (None, Some(one), one),
+    (Some(60_000), Some(one), ten),
+    (Some(4_611_686_018_427_387_903), None, ten),
+    (Some(u64::MAX), None, ten),
+  ] {
+    let config = Config {
+      default_deadline,
+      max_deadline: Some(ten),
+      ..Config::default()
+    };
+    let (mut session, _) = welcomed_with(config, None);
+    let at = session.now;
+    session.handle_input(timed_call(requested), at);
+    assert!(matches!(drain(&mut session).as_slice(), [Output::Call { .. }]));
+    assert_eq!(session.poll_timeout(), Some(at + expected));
+    session.handle_input(Input::Timeout, at + expected);
+    assert_eq!(drain(&mut session), [Output::DeadlineExceeded { stream: 2 }]);
+  }
+}
+
+#[test]
+fn a_zero_deadline_expires_immediately_after_dispatch() {
+  for max_deadline in [None, Some(Duration::from_secs(10))] {
+    let (mut session, _) = welcomed_with(
+      Config {
+        max_deadline,
+        ..Config::default()
+      },
+      None,
+    );
+    let ping_at = session.poll_timeout();
+    session.feed(timed_call(Some(0)));
+    assert!(matches!(
+      drain(&mut session).as_slice(),
+      [Output::Call { stream: 2, .. }, Output::DeadlineExceeded { stream: 2 }]
+    ));
+    assert_eq!(session.poll_timeout(), ping_at);
+  }
+}
+
+#[test]
+fn a_late_message_expires_all_due_calls_in_deadline_order() {
+  let (mut session, at) = welcomed_at(Duration::ZERO);
+  let calls = [(2, 200), (4, 100), (6, 100), (8, 300)].map(|(stream, ms)| (stream, call_within(0, Some(ms))));
+  session.handle_input(Input::Message(message(&calls)), at);
+  assert_eq!(drain(&mut session).len(), 4);
+  assert_eq!(session.poll_timeout(), Some(at + Duration::from_millis(100)));
+  session.handle_input(Input::Message(message(&[(0, pong(b""))])), at + Duration::from_millis(201));
+  assert_eq!(
+    drain(&mut session),
+    [4, 6, 2].map(|stream| Output::DeadlineExceeded { stream })
+  );
+  assert_eq!(session.poll_timeout(), Some(at + Duration::from_millis(300)));
+  session.handle_input(Input::TransportLost, at + Duration::from_millis(300));
+  assert_eq!(drain(&mut session), [Output::Ended(Ending::TransportLost)]);
+  assert_eq!(session.poll_timeout(), None);
+  assert!(session.calls.deadlines.is_empty());
+}
+
+#[test]
+fn an_answer_removes_the_timer_before_expiring_other_calls() {
+  for elapsed in [99, 100, 101] {
+    let (mut session, at) = welcomed_at(Duration::ZERO);
+    session.handle_input(timed_call(Some(100)), at);
+    assert!(matches!(drain(&mut session).as_slice(), [Output::Call { .. }]));
+    let answered = at + Duration::from_millis(elapsed);
+    session.handle_input(answer(2, &[0xf5]), answered);
+    assert_eq!(sent_frames(&mut session), [(2, result(&[0xf5]))]);
+    assert_eq!(session.poll_timeout(), Some(answered + DEFAULT_HB));
+    session.handle_input(Input::Timeout, at + Duration::from_millis(100.max(elapsed)));
+    assert!(drain(&mut session).is_empty());
+  }
 }
 
 fn called(session: &mut Session, stream: u64) -> Call {
