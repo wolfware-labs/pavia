@@ -1,0 +1,34 @@
+use std::fs;
+use std::time::Duration;
+
+use pavia_examples::{Page, serve};
+use pavia_server::methods::{Handler, MethodRegistry};
+use pavia_server::websocket::{Endpoint, Transport};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::time::timeout;
+
+pub(super) async fn assert_contract<H, F>(name: &str, endpoint: Endpoint<H>, methods: &MethodRegistry<Handler>)
+where
+  H: Fn(Transport) -> F + Clone + Send + Sync + 'static,
+  F: Future<Output = ()> + Send + 'static,
+{
+  let dir = tempfile::tempdir().unwrap();
+  fs::write(dir.path().join("index.html"), name).unwrap();
+  let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let address = listener.local_addr().unwrap();
+  tokio::spawn(serve(listener, endpoint, Page::load(dir.path()).unwrap()));
+  let response = timeout(Duration::from_secs(5), async {
+    let mut socket = TcpStream::connect(address).await.unwrap();
+    let request = format!("GET /rt/.well-known/pavia/contract HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n");
+    socket.write_all(request.as_bytes()).await.unwrap();
+    let mut response = String::new();
+    socket.read_to_string(&mut response).await.unwrap();
+    response
+  })
+  .await
+  .unwrap();
+  assert!(response.starts_with("HTTP/1.1 200 "));
+  let (_, body) = response.split_once("\r\n\r\n").unwrap();
+  assert_eq!(body, pavia_server::manifest::render(name, methods).unwrap());
+}

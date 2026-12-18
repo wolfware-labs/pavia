@@ -90,15 +90,16 @@ async fn main() -> anyhow::Result<()> {
 }
 
 #[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod support;
+
+#[cfg(test)]
 mod tests {
-  use std::fs;
   use std::time::Duration;
 
-  use pavia_examples::{Page, keep_current, serve};
+  use pavia_examples::keep_current;
   use pavia_proto::data::Value;
   use pavia_proto::registry::StatusCode;
-  use tokio::io::{AsyncReadExt, AsyncWriteExt};
-  use tokio::net::{TcpListener, TcpStream};
   use tokio::time::timeout;
 
   use super::{HandlerError, add_item, count, endpoint, methods};
@@ -150,23 +151,6 @@ mod tests {
 
   #[tokio::test]
   async fn serves_the_upload_contract() {
-    let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join("index.html"), "upload").unwrap();
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    tokio::spawn(serve(listener, endpoint().unwrap(), Page::load(dir.path()).unwrap()));
-    let response = timeout(Duration::from_secs(5), async {
-      let mut socket = TcpStream::connect(address).await.unwrap();
-      let request = format!("GET /rt/.well-known/pavia/contract HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n");
-      socket.write_all(request.as_bytes()).await.unwrap();
-      let mut response = String::new();
-      socket.read_to_string(&mut response).await.unwrap();
-      response
-    })
-    .await
-    .unwrap();
-    assert!(response.starts_with("HTTP/1.1 200 "));
-    let (_, body) = response.split_once("\r\n\r\n").unwrap();
-    assert_eq!(body, pavia_server::manifest::render("upload", &methods().unwrap()).unwrap());
+    super::support::assert_contract("upload", endpoint().unwrap(), &methods().unwrap()).await;
   }
 }
