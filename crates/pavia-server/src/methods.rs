@@ -56,7 +56,7 @@ mod accepts;
 mod typing;
 mod yields;
 
-use typing::Typing;
+pub(crate) use typing::Typing;
 
 pub use accepts::{AcceptError, Accepts};
 pub(crate) use accepts::{Delivered, Pull};
@@ -340,6 +340,10 @@ impl<H> MethodEntry<H> {
   #[must_use]
   pub const fn declares_error(&self) -> bool {
     self.signature.error.is_some()
+  }
+
+  pub(crate) const fn typing(&self) -> Option<&Arc<Typing>> {
+    self.typing.as_ref()
   }
 
   pub(crate) const fn signature(&self) -> &Signature {

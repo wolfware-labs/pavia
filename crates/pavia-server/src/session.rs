@@ -608,14 +608,24 @@ fn validate_call<'m>(
     let msg = format!("the handler does not serve {} calls", manifest_shape(shape).name());
     return Err(Refusal::new(StatusCode::Unimplemented, msg));
   }
-  let arguments = arguments(&call.data, codec, limits, &method.handler)?;
+  let arguments = arguments(&call.data, codec, limits, method)?;
   if idempotency && idempotency_key_length(call).is_some_and(|length| length > MAX_IDEMPOTENCY_KEY) {
     return Err(Refusal::new(StatusCode::InvalidArgument, "idempotency key above 128 bytes"));
   }
   Ok((name, method, arguments))
 }
 
-fn arguments(data: &Bytes, codec: Codec, limits: &DataLimits, handler: &Handler) -> Result<Vec<Value>, Refusal> {
+fn arguments(data: &Bytes, codec: Codec, limits: &DataLimits, method: &MethodEntry<Handler>) -> Result<Vec<Value>, Refusal> {
+  if let Some(typing) = method.typing() {
+    return match pavia_codec::decode(&typing.params, &typing.types, data, codec, limits) {
+      Ok(Value::Array(arguments)) => Ok(arguments),
+      _ => Err(Refusal::new(
+        StatusCode::InvalidArgument,
+        "arguments do not match the method signature",
+      )),
+    };
+  }
+  let handler = &method.handler;
   let arguments = match data::decode(data, codec, limits) {
     Ok(Value::Array(arguments)) => arguments,
     Ok(_) => return Err(Refusal::new(StatusCode::InvalidArgument, "arguments are not an array")),

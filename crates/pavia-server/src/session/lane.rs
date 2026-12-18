@@ -66,7 +66,7 @@ impl Lane {
       tracing::warn!(session, method = notify.method, "notification to an unknown method dropped");
       return;
     };
-    let arguments = match arguments(&notify.data, context.codec(), limits, &method.handler) {
+    let arguments = match arguments(&notify.data, context.codec(), limits, method) {
       Ok(arguments) => arguments,
       Err(refusal) => {
         tracing::warn!(

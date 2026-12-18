@@ -35,6 +35,7 @@ use tokio_tungstenite::{WebSocketStream, client_async};
 use super::{
   CallRefusal, Calls, Disclosure, Failed, Lane, Outgoing, Refusal, RunningCall, Slot, Stop, authenticated, run, validate_call,
 };
+use crate::__private::register_typed;
 use crate::auth::{AllowAll, AuthFailure, Authenticator, Authorizer, Permissive, Principal, RequestContext};
 use crate::methods::{
   Delivered, EndpointContext, Finished, Handler, HandlerContext, HandlerError, ItemError, MethodEntry, MethodName,
@@ -1550,6 +1551,54 @@ async fn answers_a_call_with_the_handler_result() {
 }
 
 #[tokio::test]
+async fn refuses_a_wrong_typed_argument_before_dispatch() {
+  let runs = Arc::new(AtomicUsize::new(0));
+  let counted = Arc::clone(&runs);
+  let mut methods = MethodRegistry::new();
+  let handler = Handler::new(1, move |_| {
+    counted.fetch_add(1, Ordering::SeqCst);
+    async { Arg::Null }
+  });
+  register_typed(&mut methods, "chat/count", MethodEntry::call(handler).param::<u64>("n")).unwrap();
+  let mut socket = serving(Arc::new(methods)).await;
+  send(&mut socket, call_frame(2, "chat/count", &[0x81, 0x62, b'4', b'2'])).await;
+  assert_refused(&next_answer(&mut socket).await, 2, 3);
+  assert_eq!(runs.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn decodes_decimal_json_arguments_only_for_typed_methods() {
+  let mut methods = MethodRegistry::new();
+  let check = Handler::new(1, |args| async move { Arg::Bool(args == [Arg::Unsigned(42)]) });
+  let entry = MethodEntry::call(check).param::<u64>("n").returns::<bool>();
+  register_typed(&mut methods, "chat/count", entry.clone()).unwrap();
+  methods.register_server_method("chat/raw", entry).unwrap();
+  let mut socket = serving_in_json(Arc::new(methods)).await;
+  send(&mut socket, call_frame(2, "chat/count", br#"["42"]"#)).await;
+  assert_eq!(next_answer(&mut socket).await.data, b"true");
+  send(&mut socket, call_frame(4, "chat/count", b"[42]")).await;
+  assert_refused(&next_answer(&mut socket).await, 4, 3);
+  send(&mut socket, call_frame(6, "chat/raw", br#"["42"]"#)).await;
+  assert_eq!(next_answer(&mut socket).await.data, b"false");
+}
+
+#[tokio::test]
+async fn drops_and_logs_a_notification_with_a_wrong_typed_argument() {
+  let (log, _logging) = capture_log();
+  let (methods, record, _) = notified();
+  let mut methods = (*methods).clone();
+  let handler = methods.server_method("chat/typing").unwrap().handler.clone();
+  register_typed(&mut methods, "chat/count", MethodEntry::notify(handler).param::<u64>("n")).unwrap();
+  let (mut socket, session) = serving_notified(Arc::new(methods)).await;
+  send(&mut socket, notification_frame("chat/count", GENERAL)).await;
+  pinged(&mut socket, 2).await;
+  assert_eq!(lines_naming(&log, "chat/count"), 1, "{}", log.text());
+  assert!(log.text().contains("notification with bad arguments dropped"));
+  assert_every_line_names(&log, &session);
+  assert!(record.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn refuses_a_wrong_argument_count_without_running_the_handler() {
   let (methods, runs) = chat();
   let mut socket = serving(methods).await;
@@ -1852,7 +1901,7 @@ async fn answers_internal_when_a_handler_panics_before_its_future_runs() {
 async fn an_untyped_clone_uses_the_handlers_count_and_the_wire_value() {
   let mut methods = MethodRegistry::new();
   let echo = Handler::new(1, |mut args| async move { args.remove(0) });
-  crate::__private::register_typed(&mut methods, "chat/typed", MethodEntry::call(echo).param::<u64>("a")).unwrap();
+  register_typed(&mut methods, "chat/typed", MethodEntry::call(echo).param::<u64>("a")).unwrap();
   let clone = methods.server_method("chat/typed").unwrap().clone().param::<String>("b");
   methods.register_server_method("chat/raw", clone).unwrap();
   let mut socket = serving_in_json(Arc::new(methods)).await;
