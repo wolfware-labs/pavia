@@ -12,9 +12,10 @@ Tests scripts/check-deps.sh against throwaway workspaces, without the network.
   2. expects check-deps.sh to pass on it with "check-deps: ok";
   3. adds one forbidden edge at a time (a runtime crate, a workspace crate, the macro
      crate or the examples) to a copy and expects exit 1 with exactly that edge's message;
-  4. removes one crate from a copy and expects exit 1 with "check-deps: no package";
-  5. adds a pavia- crate missing from the pavia-macros forbid line and expects exit 1;
-  6. points check-deps.sh at a manifest that does not exist and expects exit 1, with
+  4. checks that an unlisted workspace member cannot depend on pavia-examples;
+  5. removes one crate from a copy and expects exit 1 with "check-deps: no package";
+  6. adds a pavia- crate missing from the pavia-macros forbid line and expects exit 1;
+  7. points check-deps.sh at a manifest that does not exist and expects exit 1, with
      cargo's error followed by "check-deps: cargo tree failed for <crate>".
 
 The temporary folder is removed on exit.
@@ -71,7 +72,7 @@ publish = false
 EOF
 }
 
-for crate in "${crates[@]}"; do
+for crate in "${crates[@]}" derive-only; do
   add_crate "$template" "$crate"
 done
 
@@ -113,6 +114,7 @@ edges=(
   "pavia-proto tokio"
   "pavia-cli pavia-server"
   "pavia-macros pavia-proto"
+  "pavia-macros pavia-examples"
   "pavia-cli pavia-examples"
   "pavia-axum pavia-examples"
   "derive-only pavia-examples"
@@ -125,6 +127,12 @@ for edge in "${edges[@]}"; do
   run "$dir/Cargo.toml"
   expect "$crate -> $dep fails" 1 "" "check-deps: $crate must not depend on $dep"
 done
+
+unlisted=$(copy unlisted)
+add_crate "$unlisted" new-member
+printf '%s\n' 'pavia-examples = { path = "../pavia-examples" }' >>"$unlisted/crates/new-member/Cargo.toml"
+run "$unlisted/Cargo.toml"
+expect "an unlisted member cannot depend on the examples" 1 "" "check-deps: new-member must not depend on pavia-examples"
 
 missing=$(copy missing)
 rm -rf "$missing/crates/pavia-cli"

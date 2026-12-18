@@ -62,25 +62,28 @@ forbid() {
   done
 }
 
-forbid pavia-proto             tokio hyper axum quinn h3 pavia-examples
-forbid pavia-contract          pavia-proto tokio hyper axum quinn pavia-examples
-forbid pavia-codec             tokio hyper axum quinn pavia-examples
-forbid pavia-webtransport      pavia-proto pavia-examples
-forbid pavia-codegen           pavia-proto pavia-server tokio pavia-examples
-forbid pavia-server            axum pavia-examples
-forbid pavia-client            pavia-server axum pavia-examples
-forbid pavia-cli               pavia-server pavia-axum axum pavia-examples
-forbid pavia-axum              pavia-examples
-forbid pavia-vectors           pavia-examples
-forbid derive-only             pavia-examples
-forbid derive-dev-contract     pavia-examples
-forbid derive-renamed-contract pavia-examples
-forbid derive-server-only      pavia-examples
-forbid pavia-macros            pavia-axum pavia-cli pavia-client pavia-codec pavia-codegen pavia-contract pavia-examples pavia-proto pavia-server pavia-vectors pavia-webtransport
+forbid pavia-proto           tokio hyper axum quinn h3
+forbid pavia-contract        pavia-proto tokio hyper axum quinn
+forbid pavia-codec           tokio hyper axum quinn
+forbid pavia-webtransport    pavia-proto
+forbid pavia-codegen         pavia-proto pavia-server tokio
+forbid pavia-server          axum
+forbid pavia-client          pavia-server axum
+forbid pavia-cli             pavia-server pavia-axum axum
+forbid pavia-macros          pavia-axum pavia-cli pavia-client pavia-codec pavia-codegen pavia-contract pavia-examples pavia-proto pavia-server pavia-vectors pavia-webtransport
 
-missing=$(cargo metadata "${manifest[@]}" --no-deps --format-version 1 | jq -r --args '
+metadata=$(cargo metadata "${manifest[@]}" --no-deps --format-version 1)
+members=$(jq -r '.packages[].name' <<<"$metadata")
+while IFS= read -r member; do
+  case "$member" in
+    pavia-examples | pavia-macros) continue ;;
+    *) forbid "$member" pavia-examples ;;
+  esac
+done <<<"$members"
+
+missing=$(jq -r --args '
   ([.packages[].name | select(startswith("pavia-"))] - ["pavia-macros"] - $ARGS.positional)[]
-' "${macro_bans[@]}")
+' "${macro_bans[@]}" <<<"$metadata")
 if [ -n "$missing" ]; then
   while IFS= read -r name; do
     echo "check-deps: pavia-macros forbid line misses $name" >&2
