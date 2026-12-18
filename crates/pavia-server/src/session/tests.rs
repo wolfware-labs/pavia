@@ -3824,6 +3824,72 @@ impl Authorizer for PanicAt {
   }
 }
 
+struct ReadyThenPanics(&'static str);
+
+struct ReadyAuthorization {
+  panic_on_drop: bool,
+}
+
+impl Future for ReadyAuthorization {
+  type Output = bool;
+
+  fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<bool> {
+    Poll::Ready(true)
+  }
+}
+
+impl Drop for ReadyAuthorization {
+  fn drop(&mut self) {
+    assert!(!self.panic_on_drop, "after authorization");
+  }
+}
+
+impl Authorizer for ReadyThenPanics {
+  fn authorize(&self, _: &Principal, method: &MethodName) -> impl Future<Output = bool> + Send {
+    ReadyAuthorization {
+      panic_on_drop: method.as_str() == self.0,
+    }
+  }
+}
+
+#[tokio::test]
+async fn charges_an_authorizer_that_panics_when_dropped_after_ready_to_the_authorizer() {
+  let (log, _guard) = capture_log();
+  let (methods, runs) = chat();
+  let authorizer = Arc::new(ReadyThenPanics("chat/send"));
+  let (mut socket, id) = serving_as(methods, SessionConfig::default(), authorizer).await;
+  send(&mut socket, call_frame(2, "chat/send", GENERAL_HELLO)).await;
+  assert_refused(&next_answer(&mut socket).await, 2, 13);
+  assert_eq!(runs.load(Ordering::SeqCst), 0);
+  pinged(&mut socket, 4).await;
+  assert_failure_line(
+    &log,
+    &format!(
+      r#"call authorizer panicked session={:?} stream=2 method="chat/send" panic=after authorization"#,
+      id.as_str()
+    ),
+  );
+}
+
+#[tokio::test]
+async fn notification_lane_logs_an_authorizer_that_panics_when_dropped_after_ready() {
+  let (log, _guard) = capture_log();
+  let (methods, record, _) = notified();
+  let authorizer = Arc::new(ReadyThenPanics("chat/typing"));
+  let (mut socket, id) = serving_as(methods, SessionConfig::default(), authorizer).await;
+  send(&mut socket, notification_frame("chat/typing", GENERAL)).await;
+  send(&mut socket, notification_frame("test/fast", &[0x80])).await;
+  eventually(|| !record.lock().unwrap().is_empty(), "the next notification to run").await;
+  assert_eq!(*record.lock().unwrap(), ["b"]);
+  assert_failure_line(
+    &log,
+    &format!(
+      r#"notification authorizer panicked session={:?} method="chat/typing" panic=after authorization"#,
+      id.as_str()
+    ),
+  );
+}
+
 fn assert_failure_line(log: &Captured, expected: &str) {
   let text = log.text();
   let lines: Vec<_> = text.lines().filter(|line| line.contains(" ERROR ")).collect();
