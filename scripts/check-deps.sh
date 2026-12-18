@@ -8,8 +8,8 @@ usage: scripts/check-deps.sh
 Checks the crate dependency rules of docs/design/sans-io.md and .github/copilot-instructions.md:
 for each forbid line, the normal dependency tree of the crate (cargo tree -e normal) must not
 hold any of the crates listed after it. The pavia-macros forbid line must list every other
-workspace crate whose name starts with pavia-. No other workspace crate may depend on
-pavia-examples.
+workspace crate whose name starts with pavia-. The check also rejects any workspace crate
+that pulls in pavia-examples as a normal dependency, directly or transitively.
 
 Run it from the repository root. CHECK_DEPS_MANIFEST, when set, names the Cargo.toml of the
 workspace to check (passed to cargo tree and cargo metadata as --manifest-path).
