@@ -12,6 +12,7 @@ use pavia_proto::error::ErrorStatus;
 use pavia_proto::registry::StatusCode;
 use pavia_proto::session::{Config as SessionConfig, ItemRefused};
 use pavia_proto::stream::Shape;
+use pavia_server::__private::register_typed;
 use pavia_server::methods::{Handler, HandlerError, ItemError, MethodEntry, MethodRegistry, StatusError, Yields};
 use runner::served::{self, releases};
 use runner::steps::{self, WINDOW_64_KIB, expect_end, expect_error, expect_item, nothing_more, send_call, send_credit};
@@ -167,6 +168,12 @@ fn methods() -> Arc<MethodRegistry<Handler>> {
   let releasing = Arc::clone(&release);
   let abandoned = Arc::new(Notify::new());
   let mut methods = MethodRegistry::new();
+  let typed = feed(|mut yields| async move {
+    assert!(matches!(yields.send(Value::Bool(true)).await, Err(ItemError::Typed(_))));
+    yields.send(Value::Unsigned(1)).await?;
+    Ok(())
+  });
+  register_typed(&mut methods, "feed/typed", typed).unwrap();
   let entries = [
     ("feed/three", feed(three)),
     ("feed/fails", feed(fails)),
@@ -222,6 +229,23 @@ fn blob_item(stream: u64, marker: u8, length: usize) -> serde_json::Value {
   ciborium::into_writer(&ciborium::Value::Bytes(bytes), &mut data).unwrap();
   let data_hex: String = data.iter().map(|byte| format!("{byte:02x}")).collect();
   json!({"expect": {"stream": stream, "type": 17, "header": null, "data": null, "data_hex": data_hex}})
+}
+
+#[test]
+fn rejects_a_yield_outside_the_contract_and_keeps_the_call_open() {
+  for (codec, item) in [("cbor", "1"), ("json", "\"1\"")] {
+    let steps = steps::script(
+      codec,
+      "",
+      [
+        call(2, "feed/typed", codec),
+        expect_item(2, item, codec),
+        expect_end(2),
+        nothing_more(),
+      ],
+    );
+    assert_eq!(run(codec, 100, steps), Verdict::Passed, "{codec}");
+  }
 }
 
 #[test]

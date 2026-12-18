@@ -3140,10 +3140,10 @@ fn hands_its_sender_only_to_a_server_stream_call_and_listens_while_one_holds_it(
   let methods = MethodRegistry::new();
   let calls = bare_calls(&methods);
   assert!(!calls.yielding());
-  let unary = calls.yields(2, &Handler::new(0, |_| async { Arg::Null }));
+  let unary = calls.yields(2, &MethodEntry::call(Handler::new(0, |_| async { Arg::Null })));
   assert!(!calls.yielding());
   let stream = Handler::server_stream(0, |_, _, _| async { Ok(()) });
-  let streaming = calls.yields(4, &stream);
+  let streaming = calls.yields(4, &MethodEntry::call(stream));
   assert!(calls.yielding());
   drop(streaming);
   assert!(!calls.yielding());
@@ -3155,10 +3155,10 @@ fn listens_for_pulls_while_an_accepts_holds_the_sender_or_a_pull_is_queued() {
   let methods = MethodRegistry::new();
   let mut calls = bare_calls(&methods);
   assert!(!calls.accepting());
-  let unary = calls.accepts(2, &Handler::new(0, |_| async { Arg::Null }));
+  let unary = calls.accepts(2, &MethodEntry::call(Handler::new(0, |_| async { Arg::Null })));
   assert!(!calls.accepting());
   let upload = Handler::client_stream(0, |_, _, _| async { Ok(Arg::Null) });
-  let (mut accepts, _) = calls.accepts(4, &upload);
+  let (mut accepts, _) = calls.accepts(4, &MethodEntry::call(upload));
   assert!(calls.accepting());
   assert!(accepts.next().now_or_never().is_none());
   drop(accepts);
@@ -3173,7 +3173,7 @@ async fn keeps_listening_until_the_items_of_a_dropped_sink_are_drained() {
   let methods = MethodRegistry::new();
   let mut calls = bare_calls(&methods);
   let stream = Handler::server_stream(0, |_, _, _| async { Ok(()) });
-  let mut sink = calls.yields(2, &stream);
+  let mut sink = calls.yields(2, &MethodEntry::call(stream));
   assert!(sink.send(Arg::Null).now_or_never().is_none());
   drop(sink);
   assert!(calls.yielding());

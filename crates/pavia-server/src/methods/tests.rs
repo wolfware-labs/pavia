@@ -562,7 +562,7 @@ fn says_whether_a_method_declares_an_error_type() {
 
 fn yields(codec: Codec) -> (Yields, mpsc::Receiver<Yielded>) {
   let (sender, receiver) = mpsc::channel(1);
-  (Yields::new(2, codec, sender), receiver)
+  (Yields::new(2, codec, sender, None), receiver)
 }
 
 fn streaming(count: u64) -> Handler {
@@ -663,16 +663,41 @@ fn source() -> Source {
 }
 
 fn source_within(limits: DataLimits) -> Source {
+  source_with_typing(limits, None)
+}
+
+fn source_with_typing(limits: DataLimits, typing: Option<Arc<super::Typing>>) -> Source {
   let (asking, pulls) = mpsc::channel(4);
   let (delivery, delivered) = mpsc::channel(1);
   let undecodable = Arc::new(AtomicBool::new(false));
-  let accepts = Accepts::new(2, Codec::Cbor, limits, asking, delivered, Arc::clone(&undecodable));
+  let accepts = Accepts::new(2, Codec::Cbor, limits, asking, delivered, Arc::clone(&undecodable), typing);
   Source {
     accepts,
     pulls,
     delivery,
     undecodable,
   }
+}
+
+#[tokio::test]
+async fn a_typed_source_marks_a_mismatched_item_undecodable() {
+  let mut methods = MethodRegistry::new();
+  let handler = Handler::client_stream(0, |_, _, _| async { Ok(Value::Null) });
+  let entry = MethodEntry::call(handler).with_shape(Shape::ClientStream).accepts::<u64>();
+  register_typed(&mut methods, "chat/upload", entry).unwrap();
+  let typing = methods.server_method("chat/upload").unwrap().typing().cloned();
+  let Source {
+    mut accepts,
+    mut pulls,
+    delivery,
+    undecodable,
+  } = source_with_typing(DataLimits::default(), typing);
+  delivery.try_send(item(0xf5)).unwrap();
+  assert!(matches!(accepts.next().await, Err(AcceptError::Typed(_))));
+  assert!(undecodable.load(Ordering::Acquire));
+  assert_eq!(pulls.try_recv(), Ok(Pull::Next(2)));
+  assert_eq!(pulls.try_recv(), Ok(Pull::Undecodable(2)));
+  assert!(matches!(accepts.next().await, Err(AcceptError::Closed)));
 }
 
 fn item(number: u8) -> Delivered {
@@ -958,7 +983,7 @@ async fn keeps_an_answer_the_session_gave_before_it_ended() {
 async fn refuses_an_item_whose_session_ends_while_it_encodes() {
   let (sender, receiver) = mpsc::channel(1);
   let queue = sender.clone();
-  let mut yields = Yields::new(2, Codec::Cbor, sender);
+  let mut yields = Yields::new(2, Codec::Cbor, sender, None);
   let large = Value::Array(vec![Value::Null; 1_000_000]);
   let sending = tokio::spawn(async move { yields.send(large).await });
   let reserved = async {

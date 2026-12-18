@@ -744,11 +744,11 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     )
   }
 
-  /// The sink of the call on `stream` that `handler` serves: one that reaches the session for a
+  /// The sink of the call on `stream` that `entry` serves: one that reaches the session for a
   /// server-stream or bidirectional handler, a closed one for any other, so a unary call holds no sender.
-  fn yields(&self, stream: u64, handler: &Handler) -> Yields {
-    if handler.shape().callee_streams() {
-      Yields::new(stream, self.codec, self.items.clone())
+  fn yields(&self, stream: u64, entry: &MethodEntry<Handler>) -> Yields {
+    if entry.handler.shape().callee_streams() {
+      Yields::new(stream, self.codec, self.items.clone(), entry.typing().cloned())
     } else {
       Yields::closed(self.codec)
     }
@@ -762,11 +762,11 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     self.item_inbox.sender_strong_count() > 1 || !self.item_inbox.is_empty()
   }
 
-  /// The source of the call on `stream` that `handler` serves, and the flag its task reads once the
+  /// The source of the call on `stream` that `entry` serves, and the flag its task reads once the
   /// handler returns: a real one with a slot in `slots` for a client-stream or bidirectional handler, a closed one
   /// for any other, so a call that takes no items holds no channel.
-  fn accepts(&mut self, stream: u64, handler: &Handler) -> (Accepts, Option<Arc<AtomicBool>>) {
-    if !handler.shape().caller_streams() {
+  fn accepts(&mut self, stream: u64, entry: &MethodEntry<Handler>) -> (Accepts, Option<Arc<AtomicBool>>) {
+    if !entry.handler.shape().caller_streams() {
       return (Accepts::closed(self.codec), None);
     }
     let (delivery, delivered) = mpsc::channel(1);
@@ -785,6 +785,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
       self.pulls.clone(),
       delivered,
       Arc::clone(&undecodable),
+      entry.typing().cloned(),
     );
     (accepts, Some(undecodable))
   }
@@ -806,8 +807,8 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     let (method, handler) = (name.clone(), entry.handler.clone());
     let authorizer = Arc::clone(&self.authorizer);
     let context = self.context();
-    let yields = self.yields(stream, &entry.handler);
-    let (accepts, undecodable) = self.accepts(stream, &entry.handler);
+    let yields = self.yields(stream, entry);
+    let (accepts, undecodable) = self.accepts(stream, entry);
     let task = self.running.spawn(async move {
       let reason = match authorized(&*authorizer, context.principal(), &method).await {
         Ok(true) => {

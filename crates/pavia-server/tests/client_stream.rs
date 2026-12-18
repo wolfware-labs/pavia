@@ -23,6 +23,7 @@ use pavia_proto::error::ErrorStatus;
 use pavia_proto::registry::StatusCode;
 use pavia_proto::session::Config as SessionConfig;
 use pavia_proto::stream::Shape;
+use pavia_server::__private::register_typed;
 use pavia_server::methods::{AcceptError, Accepts, Handler, HandlerError, MethodEntry, MethodRegistry, StatusError};
 use runner::served::{self, releases};
 use runner::steps::{
@@ -129,6 +130,7 @@ fn panics_on_an_undecodable_item() -> MethodEntry<Handler> {
 fn methods() -> Arc<MethodRegistry<Handler>> {
   let (gate, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
   let mut methods = MethodRegistry::new();
+  register_typed(&mut methods, "peer/typed", upload()).unwrap();
   let entries = [
     ("peer/upload", upload()),
     ("peer/upload_at_most", upload_at_most(None)),
@@ -481,5 +483,23 @@ fn plays_the_shared_client_stream_cases() {
   for id in PLAYED {
     let (script, config) = runner::client::shared_case(id);
     assert_eq!(served::play(&script, config, methods()), Ok(Verdict::Passed), "{id}");
+  }
+}
+
+#[test]
+fn rejects_an_item_outside_the_contract_after_dispatch() {
+  for (codec, credit) in [("cbor", 1), ("json", 4)] {
+    let steps = steps::script(
+      codec,
+      "",
+      [
+        upload_call(2, "peer/typed", codec),
+        send_item(2, "true", codec),
+        expect_credit(2, credit),
+        expect_error(2, "{6: 3, 7: \"item does not decode\"}"),
+        nothing_more(),
+      ],
+    );
+    assert_eq!(run(codec, 100, steps), Verdict::Passed, "{codec}");
   }
 }

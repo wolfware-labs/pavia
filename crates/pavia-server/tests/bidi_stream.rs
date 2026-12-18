@@ -21,6 +21,7 @@ use pavia_proto::error::ErrorStatus;
 use pavia_proto::registry::StatusCode;
 use pavia_proto::session::Config as SessionConfig;
 use pavia_proto::stream::Shape;
+use pavia_server::__private::register_typed;
 use pavia_server::methods::{Accepts, Handler, HandlerError, ItemError, MethodEntry, MethodRegistry, StatusError, Yields};
 use runner::served::{self, releases};
 use runner::steps::{
@@ -162,6 +163,7 @@ fn refuses_then_echoes() -> MethodEntry<Handler> {
 fn methods() -> Arc<MethodRegistry<Handler>> {
   let mut methods = MethodRegistry::new();
   let (gate, hold) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+  register_typed(&mut methods, "peer/typed", echo()).unwrap();
   let entries = [
     ("peer/echo", echo()),
     ("peer/holds_accepts", holds_accepts(Arc::clone(&hold))),
@@ -535,5 +537,26 @@ fn plays_the_shared_bidi_cases() {
   for id in ["client-bidi-echo", "client-bidi-credit-after-end"] {
     let (script, config) = runner::client::shared_case(id);
     assert_eq!(served::play(&script, config, methods()), Ok(Verdict::Passed), "{id}");
+  }
+}
+
+#[test]
+fn rejects_an_item_outside_the_contract_after_dispatch() {
+  for (codec, item, size, credit) in [("cbor", "1", 1, 1), ("json", "\"1\"", 3, 4)] {
+    let steps = steps::script(
+      codec,
+      "",
+      [
+        send_call(2, "peer/typed", "[]", 3, codec),
+        send_item(2, item, codec),
+        expect_credit(2, size),
+        expect_item(2, item, codec),
+        send_item(2, "true", codec),
+        expect_credit(2, credit),
+        expect_error(2, "{6: 3, 7: \"item does not decode\"}"),
+        nothing_more(),
+      ],
+    );
+    assert_eq!(run(codec, 100, steps), Verdict::Passed, "{codec}");
   }
 }
