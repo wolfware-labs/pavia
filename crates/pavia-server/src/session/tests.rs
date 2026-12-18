@@ -3852,6 +3852,7 @@ impl FailureTasks {
 enum BrokenError {
   Display(Arc<FailureTasks>),
   Source(Arc<FailureTasks>),
+  LongThenPanics(usize, Arc<FailureTasks>),
   Drop(Arc<FailureTasks>),
   Refuses,
   Writes(Arc<AtomicUsize>),
@@ -3864,6 +3865,7 @@ impl std::fmt::Display for BrokenError {
   fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     match self {
       Self::Display(tasks) => tasks.fail("display"),
+      Self::LongThenPanics(n, _) => f.write_str(&"a".repeat(*n)),
       Self::Refuses => {
         f.write_str("outer")?;
         Err(std::fmt::Error)
@@ -3887,7 +3889,7 @@ impl std::fmt::Display for BrokenError {
 impl std::error::Error for BrokenError {
   fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
     match self {
-      Self::Source(tasks) => tasks.fail("source"),
+      Self::Source(tasks) | Self::LongThenPanics(_, tasks) => tasks.fail("source"),
       Self::Cycle => Some(self),
       _ => None,
     }
@@ -4012,6 +4014,19 @@ async fn shows_the_fallback_text_when_a_disclosed_error_panics_in_development() 
     "failed unexpectedly",
     &format!("error={FORMATTING_PANIC}"),
     Some(FORMATTING_PANIC),
+  )
+  .await;
+}
+
+#[tokio::test]
+async fn answers_only_the_cut_own_text_when_a_long_error_fails_formatting() {
+  let answer = "a".repeat(988);
+  let field = format!("error={answer}: {FORMATTING_PANIC}");
+  check_panicking_call(
+    |tasks| BrokenError::LongThenPanics(1000, tasks),
+    "failed unexpectedly",
+    &field,
+    Some(&answer),
   )
   .await;
 }

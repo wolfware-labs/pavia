@@ -88,12 +88,14 @@ impl Bounded {
     if self.0.len() > LIMIT { Err(fmt::Error) } else { Ok(()) }
   }
 
-  fn fallback(&mut self, suffix: &str) {
-    if !self.0.is_empty() {
-      self.0.truncate(self.0.floor_char_boundary(LIMIT - suffix.len() - 2));
+  fn fallback(&mut self, suffix: &str) -> usize {
+    self.0.truncate(self.0.floor_char_boundary(LIMIT - suffix.len() - 2));
+    let kept = self.0.len();
+    if kept != 0 {
       self.0.push_str(": ");
     }
     self.0.push_str(suffix);
+    kept
   }
 }
 
@@ -113,13 +115,17 @@ impl Fault {
       }
       Ok::<_, fmt::Error>(())
     }));
-    match rendered {
+    let fallback = match rendered {
       Err(payload) => {
         drop_or_forget(payload);
-        text.fallback(FALLBACK);
+        Some(FALLBACK)
       }
-      Ok(Err(_)) if text.check_limit().is_ok() => text.fallback(REFUSED),
-      _ => {}
+      Ok(Err(_)) if text.check_limit().is_ok() => Some(REFUSED),
+      _ => None,
+    };
+    if let Some(suffix) = fallback {
+      let kept = text.fallback(suffix);
+      own = own.map(|end| end.min(kept));
     }
     drop_or_forget(error);
     let text = text.0;
