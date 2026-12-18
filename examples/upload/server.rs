@@ -39,9 +39,13 @@ fn add_item(total: u64, item: Value) -> Result<u64, StatusError> {
 }
 
 async fn upload(_: HandlerContext, mut accepts: Accepts, _: Vec<Value>) -> Result<Value, HandlerError> {
+  count(async move || accepts.next().await.map_err(HandlerError::from)).await
+}
+
+async fn count(mut next: impl AsyncFnMut() -> Result<Option<Value>, HandlerError>) -> Result<Value, HandlerError> {
   timeout(UPLOAD_DEADLINE, async {
     let mut total = 0;
-    while let Some(item) = accepts.next().await? {
+    while let Some(item) = next().await? {
       total = add_item(total, item)?;
     }
     Ok(Value::Unsigned(total))
@@ -97,15 +101,29 @@ mod tests {
   use tokio::net::{TcpListener, TcpStream};
   use tokio::time::timeout;
 
-  use super::{add_item, endpoint, methods};
+  use super::{HandlerError, add_item, count, endpoint, methods};
 
-  #[test]
-  fn counts_five_mib_in_browser_sized_items() {
-    let mut total = 0;
-    for _ in 0..160 {
-      total = add_item(total, Value::Bytes(vec![0; 32_768])).unwrap();
-    }
-    assert_eq!(total, 5_242_880);
+  #[tokio::test(start_paused = true)]
+  async fn counts_five_mib_in_browser_sized_items() {
+    let mut items = (0..160).map(|_| Value::Bytes(vec![0; 32_768]));
+    let result = count(async || Ok(items.next())).await.unwrap();
+    assert_eq!(result, Value::Unsigned(5_242_880));
+  }
+
+  #[tokio::test(start_paused = true)]
+  async fn stops_a_stalled_upload_at_sixty_seconds() {
+    let start = tokio::time::Instant::now();
+    let upload = count(async || std::future::pending().await);
+    tokio::pin!(upload);
+    assert!(timeout(Duration::from_millis(59_999), &mut upload).await.is_err());
+    let result = timeout(Duration::from_secs(1), upload)
+      .await
+      .expect("upload exceeded the deadline");
+    assert_eq!(start.elapsed(), Duration::from_secs(60));
+    let Err(HandlerError::Status(error)) = result else {
+      panic!("expected a deadline error, got {result:?}");
+    };
+    assert_eq!(StatusCode::from(error.code()), StatusCode::DeadlineExceeded);
   }
 
   #[test]
@@ -115,12 +133,14 @@ mod tests {
     assert_eq!(add_item(total, Value::Bytes(vec![])).unwrap(), total);
     let error = add_item(total, Value::Bytes(vec![1])).unwrap_err();
     assert_eq!(StatusCode::from(error.code()), StatusCode::ResourceExhausted);
+    assert_eq!(error.msg(), "upload exceeds 8 MiB");
   }
 
   #[test]
   fn rejects_non_byte_items() {
     let error = add_item(0, Value::Text("abc".into())).unwrap_err();
     assert_eq!(StatusCode::from(error.code()), StatusCode::InvalidArgument);
+    assert_eq!(error.msg(), "expected a chunk of bytes");
   }
 
   #[test]
