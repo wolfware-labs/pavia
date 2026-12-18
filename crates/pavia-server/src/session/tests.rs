@@ -3717,6 +3717,186 @@ fn assert_limited(log: &Captured, session: &SessionId, method: &str, what: &str,
   assert!(lines[5].contains("no more of these failures are logged"), "{}", lines[5]);
 }
 
+impl Authorizer for PanicAt {
+  fn authorize(&self, _: &Principal, method: &MethodName) -> impl Future<Output = bool> + Send {
+    let fail = method.as_str() == "test/authorize";
+    if fail && matches!(self, Self::Construction) {
+      panic!("before authorization");
+    }
+    async move {
+      assert!(!fail, "during authorization");
+      true
+    }
+  }
+}
+
+fn assert_failure_line(log: &Captured, expected: &str) {
+  let text = log.text();
+  let lines: Vec<_> = text.lines().filter(|line| line.contains(" ERROR ")).collect();
+  assert_eq!(lines.len(), 1, "{text}");
+  assert!(lines[0].ends_with(expected), "{text}\nexpected {expected}");
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("x{0}")]
+struct LongFailure(String, #[source] io::Error);
+
+#[tokio::test]
+async fn failure_table_answers_and_logs_each_side_stage_and_kind() {
+  let early = Handler::new(0, |_| -> std::future::Ready<Arg> { panic!("before handling") });
+  let mut calls = failing();
+  let methods = Arc::get_mut(&mut calls).unwrap();
+  for (method, handler) in [
+    ("test/authorize", Handler::new(0, |_| async { Arg::Null })),
+    ("test/early", early.clone()),
+    ("test/panic", Handler::new(0, |_| async { panic!("during\nhandling") })),
+    ("test/result", Handler::new(0, |_| async { Arg::Simple(25) })),
+    (
+      "test/long",
+      Handler::fallible(0, |_| async {
+        Err(HandlerError::unexpected(LongFailure(
+          "é".repeat(600),
+          io::Error::other("inner cause"),
+        )))
+      }),
+    ),
+  ] {
+    methods.register_server_method(method, MethodEntry::call(handler)).unwrap();
+  }
+  let cut = format!("x{}", "é".repeat(511));
+  let long = format!("error={cut}…");
+  let invalid = "simple value 20 to 31 has another form or none";
+  let encoding = format!("error={invalid}");
+  for disclose in [false, true] {
+    for (method, when, message, field, own) in [
+      (
+        "test/authorize",
+        PanicAt::Construction,
+        "call authorizer panicked",
+        "panic=before authorization",
+        "before authorization",
+      ),
+      (
+        "test/authorize",
+        PanicAt::FirstPoll,
+        "call authorizer panicked",
+        "panic=during authorization",
+        "during authorization",
+      ),
+      (
+        "test/early",
+        PanicAt::Construction,
+        "call handler panicked",
+        "panic=before handling",
+        "before handling",
+      ),
+      (
+        "test/panic",
+        PanicAt::FirstPoll,
+        "call handler panicked",
+        r"panic=during\nhandling",
+        "during\nhandling",
+      ),
+      (
+        "users/load",
+        PanicAt::FirstPoll,
+        "call failed unexpectedly",
+        "error=loading the user failed: disk full",
+        "loading the user failed",
+      ),
+      ("test/long", PanicAt::FirstPoll, "call failed unexpectedly", &long, &cut),
+      (
+        "test/result",
+        PanicAt::FirstPoll,
+        "call failed unexpectedly",
+        &encoding,
+        invalid,
+      ),
+      (
+        "users/odd",
+        PanicAt::FirstPoll,
+        "call failed unexpectedly",
+        &encoding,
+        invalid,
+      ),
+    ] {
+      let (log, _guard) = capture_log();
+      let mut config = SessionConfig::default();
+      config.disclose_internal_errors = disclose;
+      let (mut socket, id) = serving_as(Arc::clone(&calls), config, Arc::new(when)).await;
+      send(&mut socket, call_frame(2, method, &[0x80])).await;
+      let answer = next_answer(&mut socket).await;
+      if method == "test/authorize" {
+        assert_refused(&answer, 2, 13);
+      } else {
+        assert_error(&answer, 2, 13);
+      }
+      let expected = if disclose { own } else { "internal error" };
+      assert_eq!(answer.header[&7], Value::Text(expected.into()), "{method}");
+      assert_failure_line(
+        &log,
+        &format!("{message} session={:?} stream=2 method={method:?} {field}", id.as_str()),
+      );
+    }
+  }
+
+  let (mut notifications, _, _) = notified();
+  let methods = Arc::get_mut(&mut notifications).unwrap();
+  methods
+    .register_server_method("test/early", MethodEntry::notify(early))
+    .unwrap();
+  methods
+    .register_server_method(
+      "test/authorize",
+      MethodEntry::notify(Handler::new(0, |_| async { Arg::Null })),
+    )
+    .unwrap();
+  for (method, message, field) in [
+    (
+      "test/authorize",
+      "notification authorizer panicked",
+      "panic=during authorization",
+    ),
+    ("test/early", "notification handler panicked", "panic=before handling"),
+    ("test/panics", "notification handler panicked", "panic=handler bug"),
+    ("test/broken", "notification failed unexpectedly", "error=disk full"),
+  ] {
+    let (log, _guard) = capture_log();
+    let (mut socket, id) = serving_as(
+      Arc::clone(&notifications),
+      SessionConfig::default(),
+      Arc::new(PanicAt::FirstPoll),
+    )
+    .await;
+    send(&mut socket, notification_frame(method, &[0x80])).await;
+    eventually(|| lines_naming(&log, method) != 0, "the notification failure").await;
+    pinged(&mut socket, 2).await;
+    assert_failure_line(
+      &log,
+      &format!("{message} session={:?} method={method:?} {field}", id.as_str()),
+    );
+  }
+
+  for when in [PanicAt::Construction, PanicAt::FirstPoll] {
+    let (log, _guard) = capture_log();
+    let (address, ending) = listen_with(Registry::new(), SessionConfig::default(), Arc::new(when)).await;
+    let mut socket = open(TcpStream::connect(address).await.unwrap()).await;
+    send(&mut socket, hello_with_bearer(b"fail")).await;
+    let (binary, code, _) = closed(&mut socket).await;
+    assert_eq!(binary, [close_frame(8)]);
+    assert_eq!(code, WsCloseCode::from(4008));
+    assert_eq!(
+      ending.await.unwrap(),
+      Ending::Closed {
+        code: CloseCode::Internal,
+        msg: None,
+        by: Side::Server
+      }
+    );
+    assert_failure_line(&log, &format!("authenticator panicked panic={}…", "é".repeat(512)));
+  }
+}
+
 #[tokio::test]
 async fn failure_log_limits_panics_per_method_and_session_without_losing_answers() {
   let (log, _guard) = capture_log();
