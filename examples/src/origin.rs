@@ -5,12 +5,12 @@ use axum::response::Response;
 
 /// The two browser origins allowed to upgrade on this listener.
 #[derive(Clone)]
-pub struct Origins([String; 2]);
+pub(crate) struct Origins([String; 2]);
 
 impl Origins {
   /// Allows the numeric loopback address and localhost on the bound port.
   #[must_use]
-  pub fn new(port: u16) -> Self {
+  pub(crate) fn new(port: u16) -> Self {
     Self([format!("http://127.0.0.1:{port}"), format!("http://localhost:{port}")])
   }
 }

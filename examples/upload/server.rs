@@ -90,7 +90,7 @@ mod tests {
   use std::fs;
   use std::time::Duration;
 
-  use pavia_examples::{Origins, Page, app, keep_current};
+  use pavia_examples::{Page, keep_current, serve};
   use pavia_proto::data::Value;
   use pavia_proto::registry::StatusCode;
   use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -134,14 +134,7 @@ mod tests {
     fs::write(dir.path().join("index.html"), "upload").unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let endpoint = endpoint().unwrap();
-    let head_timeout = endpoint.config().header_read_timeout;
-    let router = app(
-      pavia_axum::router(endpoint),
-      Page::load(dir.path()).unwrap(),
-      &Origins::new(address.port()),
-    );
-    tokio::spawn(pavia_axum::serve(listener, router, head_timeout));
+    tokio::spawn(serve(listener, endpoint().unwrap(), Page::load(dir.path()).unwrap()));
     let response = timeout(Duration::from_secs(5), async {
       let mut socket = TcpStream::connect(address).await.unwrap();
       let request = format!("GET /rt/.well-known/pavia/contract HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n");

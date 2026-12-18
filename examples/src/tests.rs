@@ -4,11 +4,11 @@ use std::time::Duration;
 
 use pavia_proto::session::ValidConfig;
 use pavia_server::websocket::{Config, Endpoint};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
 
-use super::{Origins, Page, app};
+use super::{Page, bind, serve};
 
 pub(super) fn page() -> Page {
   let dist = tempfile::tempdir().unwrap();
@@ -32,15 +32,43 @@ async fn status(address: SocketAddr, path: &str, headers: &str) -> String {
   .unwrap()
 }
 
-#[tokio::test]
-async fn guards_upgrades_but_preserves_the_endpoints_early_data_refusal() {
+async fn listen(config: Config) -> SocketAddr {
   let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
   let address = listener.local_addr().unwrap();
-  let config = Config::new("/rt", &ValidConfig::default());
-  let head_timeout = config.header_read_timeout;
-  let pavia = pavia_axum::router(Endpoint::new(config, |_| async {}));
-  let router = app(pavia, page(), &Origins::new(address.port()));
-  tokio::spawn(pavia_axum::serve(listener, router, head_timeout));
+  tokio::spawn(serve(listener, Endpoint::new(config, |_| async {}), page()));
+  address
+}
+
+#[tokio::test]
+async fn binds_only_to_loopback() {
+  assert!(bind().await.unwrap().local_addr().unwrap().ip().is_loopback());
+}
+
+#[tokio::test]
+async fn applies_the_endpoints_request_head_timeout() {
+  let mut config = Config::new("/rt", &ValidConfig::default());
+  config.header_read_timeout = Duration::from_millis(200);
+  let mut socket = TcpStream::connect(listen(config).await).await.unwrap();
+  let mut byte = [0];
+  let read = timeout(Duration::from_secs(1), socket.read(&mut byte))
+    .await
+    .expect("idle connection stayed open");
+  assert_eq!(read.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn accepts_an_upgrade_from_the_bound_address() {
+  let address = listen(Config::new("/rt", &ValidConfig::default())).await;
+  let headers = format!(
+    "Upgrade: websocket\r\nConnection: Upgrade\r\nOrigin: http://{address}\r\n\
+     Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Protocol: pavia.1\r\n"
+  );
+  assert!(status(address, "/rt", &headers).await.starts_with("HTTP/1.1 101 "));
+}
+
+#[tokio::test]
+async fn guards_upgrades_but_preserves_the_endpoints_early_data_refusal() {
+  let address = listen(Config::new("/rt", &ValidConfig::default())).await;
   let foreign = "Upgrade: websocket\r\nConnection: Upgrade\r\nOrigin: http://other.example\r\n";
   assert!(status(address, "/", "").await.starts_with("HTTP/1.1 200 "));
   assert!(status(address, "/rt", foreign).await.starts_with("HTTP/1.1 403 "));

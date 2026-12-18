@@ -13,11 +13,11 @@ use pavia_server::methods::{Handler, MethodRegistry};
 use pavia_server::websocket::{Endpoint, Transport};
 use tokio::net::TcpListener;
 
-pub use origin::Origins;
+pub(crate) use origin::Origins;
 pub use page::Page;
 
 /// Combines one mounted endpoint with its page and upgrade policy.
-pub fn app(pavia: Router, page: Page, origins: &Origins) -> Router {
+pub(crate) fn app(pavia: Router, page: Page, origins: &Origins) -> Router {
   pavia
     .merge(page.router())
     .layer(from_fn_with_state(origins.clone(), origin::allow_origins))
@@ -34,7 +34,24 @@ where
   F: Future<Output = ()> + Send + 'static,
 {
   let page = Page::load(page_dir)?;
-  let listener = TcpListener::bind("127.0.0.1:0").await?;
+  serve(bind().await?, endpoint, page).await
+}
+
+async fn bind() -> std::io::Result<TcpListener> {
+  TcpListener::bind("127.0.0.1:0").await
+}
+
+/// Serves a page and its endpoint on a loopback listener supplied by the caller.
+/// The endpoint's request head timeout applies to every route.
+///
+/// # Errors
+///
+/// Returns an error if the listener address cannot be read or the listener fails.
+pub async fn serve<H, F>(listener: TcpListener, endpoint: Endpoint<H>, page: Page) -> anyhow::Result<()>
+where
+  H: Fn(Transport) -> F + Clone + Send + Sync + 'static,
+  F: Future<Output = ()> + Send + 'static,
+{
   let address = listener.local_addr()?;
   let head_timeout = endpoint.config().header_read_timeout;
   let router = app(pavia_axum::router(endpoint), page, &Origins::new(address.port()));
