@@ -261,6 +261,8 @@ pub(crate) fn resolve_server_method(
   method(Side::Server, name, entry, found, table)
 }
 
+/// Builds the manifest entry for `name` or reports the problems already in `found` together with
+/// any signature problems the method's kind and shape reveal.
 fn method<H>(
   side: Side,
   name: &MethodName,
