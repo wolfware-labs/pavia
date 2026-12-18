@@ -56,9 +56,9 @@ type Authenticating<'a> = Pin<Box<dyn Future<Output = Result<Principal, AuthFail
 
 /// Runs a server session on `transport` until it ends.
 ///
-/// The session joins `registry` once its WELCOME is written, and leaves it when this returns,
-/// however it ended (§13.4). The application reaches it through [`Registry::get`] in between;
-/// before WELCOME nothing can reach it (§14), and a session whose WELCOME cannot be written never
+/// The session joins `registry` once its WELCOME is written and leaves when it ends, before
+/// the final writes (§13.4). The application reaches it through [`Registry::get`] in between.
+/// Before WELCOME nothing can reach it (§14), and a session whose WELCOME cannot be written never
 /// joins.
 ///
 /// Each CALL from the client runs the server method of that name from `methods` on a task of its
@@ -281,7 +281,6 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
         ));
       }
       Step::Ended(ending) => {
-        drop(membership);
         tokio::spawn(transport.linger());
         return ending;
       }
@@ -612,7 +611,13 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
   }
 
   fn context(&self) -> HandlerContext {
-    HandlerContext::new(self.handle.clone(), self.codec, Arc::clone(&self.delivery), self.id.clone())
+    HandlerContext::new(
+      self.handle.clone(),
+      self.codec,
+      Arc::clone(&self.delivery),
+      self.id.clone(),
+      Arc::clone(&self.principal),
+    )
   }
 
   /// The sink of the call on `stream` that `handler` serves: one that reaches the session for a
@@ -675,18 +680,18 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
       Err(refusal) => return Some(refusal.answering(stream)),
     };
     let (method, handler) = (name.clone(), entry.handler.clone());
-    let (authorizer, principal) = (Arc::clone(&self.authorizer), Arc::clone(&self.principal));
+    let authorizer = Arc::clone(&self.authorizer);
     let context = self.context();
     let yields = self.yields(stream, &entry.handler);
     let (accepts, undecodable) = self.accepts(stream, &entry.handler);
     let task = self.running.spawn(async move {
-      if authorizer.authorize(&principal, &method).await {
+      if authorizer.authorize(context.principal(), &method).await {
         handler
           .run(context, yields, accepts, arguments)
           .await
           .map_err(Failed::Handler)
       } else {
-        Err(Failed::Refused(Refusal::denied(&principal)))
+        Err(Failed::Refused(Refusal::denied(context.principal())))
       }
     });
     let running = RunningCall {
@@ -966,14 +971,14 @@ async fn closing_write<F: Future>(deadline: Instant, write: F) -> Option<F::Outp
 async fn finish<Z: Authorizer + 'static>(
   session: &mut Session,
   transport: &mut Transport,
-  registry: &Registry,
+  membership: &mut Membership<'_>,
   calls: &mut Calls<'_, Z>,
   inbox: &mut Inbox,
 ) -> Ending {
   let mut messages = Vec::new();
   let mut close = None;
   let ending = loop {
-    match next_action(session, calls, registry).expect("an ended session has a final Ending") {
+    match next_action(session, calls, membership.registry).expect("an ended session has a final Ending") {
       Output::Transmit(message) => messages.push(message),
       Output::CloseTransport { code, reason } => close = Some((code, reason)),
       Output::Ended(ending) => break ending,
@@ -983,6 +988,7 @@ async fn finish<Z: Authorizer + 'static>(
   inbox.close();
   inbox.refuse_queued_calls();
   calls.end();
+  drop(membership.registration.take());
   let deadline = Instant::now() + CLOSE_FLUSH;
   for message in messages {
     if closing_write(deadline, transport.send(message)).await.is_none() {
@@ -1034,14 +1040,9 @@ async fn carry_out<Z: Authorizer + 'static>(
       }
       Output::Notify { notify } => {
         let context = calls.context();
-        calls.lane.receive(
-          &notify,
-          calls.methods,
-          context,
-          &calls.limits,
-          &calls.authorizer,
-          &calls.principal,
-        );
+        calls
+          .lane
+          .receive(&notify, calls.methods, context, &calls.limits, &calls.authorizer);
       }
       Output::Call { stream, call } => {
         if let Some(refusal) = calls.dispatch(stream, &call, session) {
@@ -1054,7 +1055,7 @@ async fn carry_out<Z: Authorizer + 'static>(
       _ => {}
     }
   }
-  Step::Ended(finish(session, transport, membership.registry, calls, inbox).await)
+  Step::Ended(finish(session, transport, membership, calls, inbox).await)
 }
 
 #[cfg(test)]

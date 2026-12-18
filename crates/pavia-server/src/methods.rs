@@ -8,8 +8,9 @@
 //! with the CALL arguments as dynamic values. A handler that fails returns a [`HandlerError`]: a
 //! deliberate [`StatusError`], answered as given, or an unexpected error, answered INTERNAL (§8.4).
 //! A handler made with [`Handler::with_context`] also gets a [`HandlerContext`], through which it
-//! can notify the client of the session that ran it (§9.1), call one of its methods (§8.8), or
-//! notify a target of sessions through [`HandlerContext::notify_target`] (§13.1).
+//! can read the calling session's principal and check whether that session is in a group.
+//! It can also notify the session's client (§9.1), call one of its methods (§8.8), or notify
+//! a target of sessions through [`HandlerContext::notify_target`] (§13.1).
 //! A handler made with [`Handler::server_stream`] serves a server-stream method: it sends each item
 //! through its [`Yields`], and its return ends the call with END or ERROR (§8.3). A handler made
 //! with [`Handler::client_stream`] serves a client-stream method: it takes each item the caller sent
@@ -44,6 +45,7 @@ use pavia_proto::session_id::SessionId;
 use pavia_proto::stream::Shape;
 use thiserror::Error;
 
+use crate::auth::Principal;
 use crate::delivery::{Delivery, admit};
 use crate::manifest::manifest_shape;
 use crate::sessions::{CallError, CallOptions, GroupName, Handle, Target, TooManyGroups};
@@ -600,15 +602,24 @@ pub struct HandlerContext {
   delivery: Arc<Delivery>,
   /// The established session that invoked the handler.
   id: Option<Arc<SessionId>>,
+  /// The principal the authenticator returned for the calling session.
+  principal: Arc<Principal>,
 }
 
 impl HandlerContext {
-  pub(crate) const fn new(session: Handle, codec: Codec, delivery: Arc<Delivery>, id: Option<Arc<SessionId>>) -> Self {
+  pub(crate) const fn new(
+    session: Handle,
+    codec: Codec,
+    delivery: Arc<Delivery>,
+    id: Option<Arc<SessionId>>,
+    principal: Arc<Principal>,
+  ) -> Self {
     Self {
       session,
       codec,
       delivery,
       id,
+      principal,
     }
   }
 
@@ -620,6 +631,14 @@ impl HandlerContext {
   #[must_use]
   pub fn session_id(&self) -> Option<&SessionId> {
     self.id.as_deref()
+  }
+
+  /// The principal the authenticator returned for the calling session, fixed for its life
+  /// (§7.5). [`Principal::user`] returns `None` for an anonymous session. Use this principal
+  /// to name the caller. Never take the caller's identity from a method argument.
+  #[must_use]
+  pub fn principal(&self) -> &Principal {
+    &self.principal
   }
 
   /// Adds the calling session to `group`. Returns true if the calling session is now a member,
@@ -640,6 +659,17 @@ impl HandlerContext {
     self
       .session_id()
       .is_some_and(|id| self.delivery.registry.remove_from_group(id, group))
+  }
+
+  /// Returns true while the calling session belongs to `group`. Returns false after the
+  /// session leaves the group or ends, or if the context has no established session.
+  /// This is a snapshot. Another handler on the same session can join or leave the group
+  /// between this check and the next step.
+  #[must_use]
+  pub fn is_in_group(&self, group: &GroupName) -> bool {
+    self
+      .session_id()
+      .is_some_and(|id| self.delivery.registry.is_in_group(id, group))
   }
 
   /// Sends NOTIFY to the session's client, calling its client method `method` with `arguments`

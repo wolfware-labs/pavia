@@ -18,7 +18,7 @@ use pavia_proto::session_id::SessionId;
 use tokio::task::{JoinError, JoinSet};
 
 use super::{Failed, Refusal, arguments};
-use crate::auth::{Authorizer, Principal};
+use crate::auth::Authorizer;
 use crate::methods::{Accepts, Handler, HandlerContext, HandlerError, Kind, MethodName, MethodRegistry, Yields};
 
 type Notifying = Pin<Box<dyn Future<Output = Result<(), Failed>> + Send>>;
@@ -49,7 +49,6 @@ impl Lane {
     context: HandlerContext,
     limits: &DataLimits,
     authorizer: &Arc<Z>,
-    principal: &Arc<Principal>,
   ) {
     let session = context.session_id().map(SessionId::as_str);
     let Some((name, method)) = methods
@@ -72,10 +71,10 @@ impl Lane {
       }
     };
     let (method_name, handler) = (name.clone(), method.handler.clone());
-    let (authorizer, principal) = (Arc::clone(authorizer), Arc::clone(principal));
+    let authorizer = Arc::clone(authorizer);
     let notifying = Box::pin(async move {
-      if !authorizer.authorize(&principal, &method_name).await {
-        return Err(Failed::Refused(Refusal::denied(&principal)));
+      if !authorizer.authorize(context.principal(), &method_name).await {
+        return Err(Failed::Refused(Refusal::denied(context.principal())));
       }
       let (yields, accepts) = (Yields::closed(context.codec()), Accepts::closed(context.codec()));
       handler
