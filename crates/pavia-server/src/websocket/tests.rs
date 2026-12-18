@@ -272,6 +272,46 @@ async fn read_contract(client: &mut DuplexStream, request: &str, expected: &[u8]
 }
 
 #[tokio::test(start_paused = true)]
+async fn ends_an_upgrade_whose_reader_stops_before_the_101() {
+  let endpoint = Endpoint::new(short_grace(), session);
+  let upgrade = upgrade_request("Sec-WebSocket-Protocol: pavia.1\r\n");
+  let (mut client, server) = tokio::io::duplex(64);
+  let read = async {
+    client.write_all(upgrade.as_bytes()).await.unwrap();
+    tokio::time::sleep(GRACE / 2).await;
+    head(&mut client, "").await
+  };
+  let (result, response) = tokio::time::timeout(GRACE, async { tokio::join!(endpoint.serve_connection(server, None), read) })
+    .await
+    .unwrap();
+  result.unwrap();
+  assert!(response.starts_with("HTTP/1.1 101 Switching Protocols\r\n"));
+  assert!(response.contains("\r\nsec-websocket-accept: "));
+
+  let stalled = async |capacity, request: &str| {
+    let (mut client, server) = tokio::io::duplex(capacity);
+    let start = tokio::time::Instant::now();
+    let (result, sent) = tokio::join!(
+      tokio::time::timeout(GRACE * 3, endpoint.serve_connection(server, None)),
+      client.write_all(request.as_bytes())
+    );
+    sent.unwrap();
+    (result, start.elapsed())
+  };
+  let missing = "GET /rt/x HTTP/1.1\r\nHost: localhost\r\n\r\n".repeat(3);
+  let single = stalled(64, &upgrade).await;
+  let pipelined = stalled(256, &format!("{missing}{upgrade}")).await;
+  assert!(
+    single.0.is_ok() && pipelined.0.is_ok(),
+    "single {single:?}, pipelined {pipelined:?}"
+  );
+  for (result, elapsed) in [single, pipelined] {
+    assert!(result.unwrap().is_err());
+    assert_eq!(elapsed, GRACE);
+  }
+}
+
+#[tokio::test(start_paused = true)]
 async fn ends_a_contract_answer_whose_reader_stops() {
   let (config, expected) = large_contract();
   let endpoint = Endpoint::new(config, session);

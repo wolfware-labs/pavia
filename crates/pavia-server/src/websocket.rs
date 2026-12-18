@@ -266,7 +266,8 @@ where
   /// the socket first, as [`serve`](Self::serve) does.
   ///
   /// The endpoint closes the connection if an HTTP response write stays blocked longer than
-  /// the session's slow-consumer grace period.
+  /// the session's slow-consumer grace period. This covers every response, including the 101,
+  /// until hyper hands the connection to the WebSocket.
   ///
   /// # Errors
   ///
@@ -286,10 +287,7 @@ where
     };
     let endpoint = self.clone();
     let service = service_fn(move |request| {
-      let response = endpoint.respond(request, accepted, peer);
-      if response.status() == StatusCode::SWITCHING_PROTOCOLS {
-        upgraded.store(true, Ordering::Release);
-      }
+      let response = endpoint.respond(request, accepted, peer, Arc::clone(&upgraded));
       std::future::ready(Ok::<_, Infallible>(response))
     });
     http1::Builder::new()
@@ -301,7 +299,13 @@ where
       .await
   }
 
-  fn respond(&self, mut request: Request<Incoming>, accepted: Instant, peer: Option<SocketAddr>) -> Response<Full<Bytes>> {
+  fn respond(
+    &self,
+    mut request: Request<Incoming>,
+    accepted: Instant,
+    peer: Option<SocketAddr>,
+    upgraded: Arc<AtomicBool>,
+  ) -> Response<Full<Bytes>> {
     match route(&self.config, request.uri().path()) {
       Some(Route::Endpoint) => {}
       Some(Route::Contract) => return contract_response(self.config.published.as_ref(), &request),
@@ -319,8 +323,9 @@ where
       .max_message_size(Some(self.config.max_message()))
       .max_frame_size(Some(self.config.max_message()));
     tokio::spawn(async move {
-      if let Ok(upgraded) = upgrade.await {
-        let socket = WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Server, Some(limits)).await;
+      if let Ok(io) = upgrade.await {
+        upgraded.store(true, Ordering::Release);
+        let socket = WebSocketStream::from_raw_socket(TokioIo::new(io), Role::Server, Some(limits)).await;
         handler(Transport {
           socket,
           pong_owed: false,
