@@ -246,11 +246,11 @@ fn short_grace() -> Config {
   Config::new(PATH, &config.validate().unwrap())
 }
 
-fn large_contract() -> (Config, String) {
+fn large_contract(config: Config) -> (Config, String) {
   let manifest = manifest().docs("x".repeat(1 << 20));
   let expected = manifest.render().unwrap();
   assert!(expected.len() > 1 << 20);
-  (short_grace().with_manifest(&manifest).unwrap(), expected)
+  (config.with_manifest(&manifest).unwrap(), expected)
 }
 
 async fn read_contract(client: &mut DuplexStream, request: &str, expected: &[u8], paced: bool) {
@@ -312,8 +312,48 @@ async fn ends_an_upgrade_whose_reader_stops_before_the_101() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn ends_pre_upgrade_writes_at_the_handshake_deadline() {
+  let config = |timeout, grace| {
+    let mut config = pavia_proto::session::Config::default();
+    config.handshake_timeout = Duration::from_secs(timeout);
+    config.slow_consumer_grace = Duration::from_secs(grace);
+    Config::new(PATH, &config.validate().unwrap())
+  };
+  let stalled = async |config, request: &str, delay: Duration| {
+    let endpoint = Endpoint::new(config, session);
+    let (mut client, server) = tokio::io::duplex(64);
+    let send = async {
+      let (first, rest) = request.as_bytes().split_at(request.len() / 2);
+      client.write_all(first).await.unwrap();
+      if !delay.is_zero() {
+        tokio::time::sleep(delay).await;
+      }
+      client.write_all(rest).await.unwrap();
+    };
+    let start = tokio::time::Instant::now();
+    let (result, ()) = tokio::join!(
+      tokio::time::timeout(EXPECT_WITHIN * 2, endpoint.serve_connection(server, None)),
+      send
+    );
+    assert!(result.expect("a stalled response must end").is_err());
+    start.elapsed()
+  };
+  let upgrade = upgrade_request("Sec-WebSocket-Protocol: pavia.1\r\n");
+  let get = format!("GET {CONTRACT} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+  let short = config(1, 5);
+  let (published, _) = large_contract(short.clone());
+  let slow_head = stalled(config(3, 2), &upgrade, Duration::from_secs(2)).await;
+  let immediate = stalled(short, &upgrade, Duration::ZERO).await;
+  let contract = stalled(published, &get, Duration::ZERO).await;
+  assert_eq!(
+    [slow_head, immediate, contract],
+    [Duration::from_secs(3), Duration::from_secs(1), Duration::from_secs(1)]
+  );
+}
+
+#[tokio::test(start_paused = true)]
 async fn ends_a_contract_answer_whose_reader_stops() {
-  let (config, expected) = large_contract();
+  let (config, expected) = large_contract(short_grace());
   let endpoint = Endpoint::new(config, session);
   let get = format!("GET {CONTRACT} HTTP/1.1\r\nHost: localhost\r\n");
   let close = format!("{get}Connection: close\r\n\r\n");
@@ -348,7 +388,7 @@ async fn ends_a_contract_answer_whose_reader_stops() {
 
 #[tokio::test(start_paused = true)]
 async fn serves_a_contract_reader_that_keeps_up_within_the_grace() {
-  let (config, expected) = large_contract();
+  let (config, expected) = large_contract(short_grace());
   let endpoint = Endpoint::new(config, session);
   let (mut client, server) = tokio::io::duplex(4096);
   let get = format!("GET {CONTRACT} HTTP/1.1\r\nHost: localhost\r\n");
@@ -378,6 +418,7 @@ async fn partial_http_writes_share_one_grace_until_flush() {
   let mut writer = super::HttpWrites {
     inner,
     grace: GRACE,
+    deadline: tokio::time::Instant::now() + GRACE * 10,
     timer: None,
     upgraded: Arc::default(),
   };

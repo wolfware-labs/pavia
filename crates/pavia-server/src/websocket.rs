@@ -265,9 +265,14 @@ where
   /// A caller that passes a TCP stream, or a TLS stream over one, calls `TcpStream::set_nodelay(true)` on
   /// the socket first, as [`serve`](Self::serve) does.
   ///
-  /// The endpoint closes the connection if an HTTP response write stays blocked longer than
-  /// the session's slow-consumer grace period. This covers every response, including the 101,
-  /// until hyper hands the connection to the WebSocket.
+  /// A blocked HTTP response write ends when the slow-consumer grace period expires or the
+  /// handshake deadline counted from accept arrives, whichever comes first. This covers the
+  /// 101 response and the contract answer. A slow reader of a large manifest must finish within
+  /// the handshake timeout, including the time spent sending the request head.
+  ///
+  /// After that deadline, a keep-alive connection can still carry a response that never blocks.
+  /// If a write blocks, the endpoint drops the connection. Before the upgrade there is no
+  /// WebSocket to carry a HANDSHAKE_TIMEOUT frame.
   ///
   /// # Errors
   ///
@@ -282,6 +287,7 @@ where
     let io = HttpWrites {
       inner: io,
       grace: self.config.session().slow_consumer_grace(),
+      deadline: accepted + self.config.session().handshake_timeout(),
       timer: None,
       upgraded: Arc::clone(&upgraded),
     };
@@ -341,12 +347,14 @@ where
   }
 }
 
-/// Bounds each blocked HTTP response write by the slow-consumer grace period.
+/// Bounds each blocked HTTP response write by the slow-consumer grace period and the
+/// handshake deadline counted from accept.
 /// Once hyper hands the connection to the WebSocket, the writer steps aside.
 /// The Release store to `upgraded` pairs with the writer's Acquire load.
 struct HttpWrites<I> {
   inner: I,
   grace: Duration,
+  deadline: Instant,
   timer: Option<Pin<Box<Sleep>>>,
   upgraded: Arc<AtomicBool>,
 }
@@ -356,7 +364,9 @@ impl<I> HttpWrites<I> {
     if self.upgraded.load(Ordering::Acquire) {
       self.timer = None;
     } else if result.is_pending() {
-      let timer = self.timer.get_or_insert_with(|| Box::pin(tokio::time::sleep(self.grace)));
+      let timer = self
+        .timer
+        .get_or_insert_with(|| Box::pin(tokio::time::sleep_until((Instant::now() + self.grace).min(self.deadline))));
       if timer.as_mut().poll(cx).is_ready() {
         return Poll::Ready(Err(io::ErrorKind::TimedOut.into()));
       }
