@@ -238,6 +238,122 @@ fn connection(config: Config) -> DuplexStream {
   client
 }
 
+const GRACE: Duration = Duration::from_secs(1);
+
+fn short_grace() -> Config {
+  let mut config = pavia_proto::session::Config::default();
+  config.slow_consumer_grace = GRACE;
+  Config::new(PATH, &config.validate().unwrap())
+}
+
+fn large_contract() -> (Config, String) {
+  let manifest = manifest().docs("x".repeat(1 << 20));
+  let expected = manifest.render().unwrap();
+  assert!(expected.len() > 1 << 20);
+  (short_grace().with_manifest(&manifest).unwrap(), expected)
+}
+
+async fn read_contract(client: &mut DuplexStream, request: &str, expected: &[u8], paced: bool) {
+  let headers = head(client, request).await;
+  assert!(headers.starts_with("HTTP/1.1 200 OK\r\n"));
+  let length = headers
+    .lines()
+    .find_map(|line| line.strip_prefix("content-length: "))
+    .unwrap();
+  assert_eq!(length.parse::<usize>().unwrap(), expected.len());
+  let mut body = vec![0; expected.len()];
+  for chunk in body.chunks_mut(4096) {
+    client.read_exact(chunk).await.unwrap();
+    if paced {
+      tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+  }
+  assert_eq!(body, expected);
+}
+
+#[tokio::test(start_paused = true)]
+async fn ends_a_contract_answer_whose_reader_stops() {
+  let (config, expected) = large_contract();
+  let endpoint = Endpoint::new(config, session);
+  let get = format!("GET {CONTRACT} HTTP/1.1\r\nHost: localhost\r\n");
+  let close = format!("{get}Connection: close\r\n\r\n");
+  let (mut client, server) = tokio::io::duplex(4096);
+  client.write_all(close.as_bytes()).await.unwrap();
+  let start = tokio::time::Instant::now();
+  let result = tokio::time::timeout(GRACE * 3, endpoint.serve_connection(server, None))
+    .await
+    .expect("a stalled contract answer must end");
+  assert!(result.is_err());
+  assert_eq!(start.elapsed(), GRACE);
+
+  let (mut client, server) = tokio::io::duplex(4096);
+  let requests = format!("{get}\r\n{get}\r\n");
+  let (result, ()) = tokio::join!(
+    tokio::time::timeout(GRACE * 3, endpoint.serve_connection(server, None)),
+    read_contract(&mut client, &requests, expected.as_bytes(), false)
+  );
+  assert!(result.expect("a stalled second answer must end").is_err());
+
+  let endpoint = Endpoint::new(short_grace(), session);
+  let (mut client, server) = tokio::io::duplex(4096);
+  client.write_all(close.as_bytes()).await.unwrap();
+  let start = tokio::time::Instant::now();
+  tokio::time::timeout(GRACE, endpoint.serve_connection(server, None))
+    .await
+    .unwrap()
+    .unwrap();
+  assert_eq!(start.elapsed(), Duration::ZERO);
+  assert!(head(&mut client, "").await.starts_with("HTTP/1.1 404 Not Found\r\n"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn serves_a_contract_reader_that_keeps_up_within_the_grace() {
+  let (config, expected) = large_contract();
+  let endpoint = Endpoint::new(config, session);
+  let (mut client, server) = tokio::io::duplex(4096);
+  let get = format!("GET {CONTRACT} HTTP/1.1\r\nHost: localhost\r\n");
+  let read = async {
+    read_contract(&mut client, &format!("{get}\r\n"), expected.as_bytes(), true).await;
+    tokio::time::sleep(GRACE * 2).await;
+    read_contract(
+      &mut client,
+      &format!("{get}Connection: close\r\n\r\n"),
+      expected.as_bytes(),
+      true,
+    )
+    .await;
+  };
+  let (result, read) = tokio::join!(
+    endpoint.serve_connection(server, None),
+    tokio::time::timeout(EXPECT_WITHIN, read)
+  );
+  read.unwrap();
+  result.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn partial_http_writes_share_one_grace_until_flush() {
+  let (mut client, inner) = tokio::io::duplex(1);
+  let vectored = inner.is_write_vectored();
+  let mut writer = super::HttpWrites {
+    inner,
+    grace: GRACE,
+    timer: None,
+    upgraded: Arc::default(),
+  };
+  assert_eq!(writer.is_write_vectored(), vectored);
+  writer.write_all(b"a").await.unwrap();
+  assert!(writer.timer.is_none());
+  let start = tokio::time::Instant::now();
+  assert!(writer.write(b"bc").now_or_never().is_none());
+  tokio::time::advance(GRACE / 2).await;
+  assert_eq!(client.read_u8().await.unwrap(), b'a');
+  assert_eq!(writer.write(b"bc").await.unwrap(), 1);
+  let error = tokio::time::timeout(GRACE, writer.write(b"c")).await.unwrap().unwrap_err();
+  assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+  assert_eq!(start.elapsed(), GRACE);
+}
+
 #[tokio::test]
 async fn serves_the_published_manifest_with_its_etag() {
   let manifest = manifest();

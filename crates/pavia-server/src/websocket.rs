@@ -22,7 +22,10 @@ use std::fmt;
 use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -39,9 +42,9 @@ use pavia_contract::manifest::{Manifest, ManifestError};
 use pavia_proto::contract::Fingerprint;
 use pavia_proto::registry::CloseCode;
 use pavia_proto::session::ValidConfig;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::TcpListener;
-use tokio::time::Instant;
+use tokio::time::{Instant, Sleep};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::error::CapacityError;
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
@@ -262,18 +265,32 @@ where
   /// A caller that passes a TCP stream, or a TLS stream over one, calls `TcpStream::set_nodelay(true)` on
   /// the socket first, as [`serve`](Self::serve) does.
   ///
+  /// The endpoint closes the connection if an HTTP response write stays blocked longer than
+  /// the session's slow-consumer grace period.
+  ///
   /// # Errors
   ///
-  /// The error from hyper when the connection fails before the response is written.
+  /// Returns hyper's error if the connection fails before the response is written, including
+  /// when a blocked write times out.
   pub async fn serve_connection<I>(&self, io: I, peer: Option<SocketAddr>) -> Result<(), hyper::Error>
   where
     I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
   {
     let accepted = Instant::now();
+    let upgraded = Arc::new(AtomicBool::new(false));
+    let io = HttpWrites {
+      inner: io,
+      grace: self.config.session().slow_consumer_grace(),
+      timer: None,
+      upgraded: Arc::clone(&upgraded),
+    };
     let endpoint = self.clone();
     let service = service_fn(move |request| {
-      let endpoint = endpoint.clone();
-      async move { Ok::<_, Infallible>(endpoint.respond(request, accepted, peer)) }
+      let response = endpoint.respond(request, accepted, peer);
+      if response.status() == StatusCode::SWITCHING_PROTOCOLS {
+        upgraded.store(true, Ordering::Release);
+      }
+      std::future::ready(Ok::<_, Infallible>(response))
     });
     http1::Builder::new()
       .writev(true)
@@ -315,6 +332,60 @@ where
       }
     });
     switching_protocols(&accept)
+  }
+}
+
+struct HttpWrites<I> {
+  inner: I,
+  grace: Duration,
+  timer: Option<Pin<Box<Sleep>>>,
+  /// The service's Release store on a 101 pairs with the writer's Acquire load.
+  upgraded: Arc<AtomicBool>,
+}
+
+impl<I> HttpWrites<I> {
+  fn bound<T>(&mut self, cx: &mut Context<'_>, result: Poll<io::Result<T>>, flush: bool) -> Poll<io::Result<T>> {
+    if self.upgraded.load(Ordering::Acquire) || (flush && matches!(result, Poll::Ready(Ok(_)))) {
+      self.timer = None;
+    } else if result.is_pending() {
+      let timer = self.timer.get_or_insert_with(|| Box::pin(tokio::time::sleep(self.grace)));
+      if timer.as_mut().poll(cx).is_ready() {
+        return Poll::Ready(Err(io::ErrorKind::TimedOut.into()));
+      }
+    }
+    result
+  }
+}
+
+impl<I: AsyncRead + Unpin> AsyncRead for HttpWrites<I> {
+  fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+    Pin::new(&mut self.inner).poll_read(cx, buf)
+  }
+}
+
+impl<I: AsyncWrite + Unpin> AsyncWrite for HttpWrites<I> {
+  fn is_write_vectored(&self) -> bool {
+    self.inner.is_write_vectored()
+  }
+
+  fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+    let result = Pin::new(&mut self.inner).poll_write(cx, buf);
+    self.bound(cx, result, false)
+  }
+
+  fn poll_write_vectored(mut self: Pin<&mut Self>, cx: &mut Context<'_>, bufs: &[io::IoSlice<'_>]) -> Poll<io::Result<usize>> {
+    let result = Pin::new(&mut self.inner).poll_write_vectored(cx, bufs);
+    self.bound(cx, result, false)
+  }
+
+  fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+    let result = Pin::new(&mut self.inner).poll_flush(cx);
+    self.bound(cx, result, true)
+  }
+
+  fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+    let result = Pin::new(&mut self.inner).poll_shutdown(cx);
+    self.bound(cx, result, true)
   }
 }
 
