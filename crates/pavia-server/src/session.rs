@@ -20,6 +20,8 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::FutureExt;
+use pavia_contract::manifest as contract;
+use pavia_contract::schema::Type;
 use pavia_proto::caps::Capability;
 use pavia_proto::data::{self, Codec, DataLimits, Value};
 use pavia_proto::error::ErrorStatus;
@@ -37,7 +39,7 @@ use crate::auth::{AuthFailure, Authenticator, Authorizer, Principal};
 use crate::manifest::manifest_shape;
 use crate::methods::{
   Accepts, ClientMethods, Delivered, EndpointContext, Finished, Handler, HandlerContext, HandlerError, Kind, MethodEntry,
-  MethodName, MethodRegistry, Pull, Running, Undeclared, Yielded, Yields, encode,
+  MethodName, MethodRegistry, Pull, Running, Typing, Undeclared, Yielded, Yields, encode,
 };
 use crate::session_id;
 use crate::sessions::{self, Handle, Inbox, Queued, Registration, Registry, Welcomed};
@@ -428,6 +430,7 @@ struct RunningCall {
   stream: u64,
   method: MethodName,
   declares_error: bool,
+  typing: Option<Arc<Typing>>,
   stop: Option<Stop>,
   undecodable: Option<Arc<AtomicBool>>,
 }
@@ -821,6 +824,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
       stream,
       method: name.clone(),
       declares_error: entry.declares_error(),
+      typing: entry.typing().cloned(),
       stop: None,
       undecodable,
     };
@@ -945,6 +949,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
       stream,
       method,
       declares_error,
+      typing,
       stop,
       undecodable,
     } = self.streams.remove(&id).expect("every running call has a stream");
@@ -956,9 +961,9 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     }
     let id = self.id.as_deref().map(SessionId::as_str);
     let command = match answer {
-      Ok(Ok(Finished::Result(value))) => match encode(&value, self.codec, 0) {
+      Ok(Ok(Finished::Result(value))) => match encode_answer(&value, self.codec, typing.as_deref(), contract::Call::returns) {
         Ok(data) => Command::Result { stream, data },
-        Err(error) => self.disclosure.internal(id, stream, &method, Failure::Unencodable, &error),
+        Err(error) => self.disclosure.internal(id, stream, &method, Failure::Unencodable, &*error),
       },
       Ok(Ok(Finished::End)) => {
         Self::drain(session, stream);
@@ -988,7 +993,9 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
           );
           detail = None;
         }
-        match detail.map_or(Ok(Bytes::new()), |detail| encode(&detail, self.codec, 0)) {
+        match detail.map_or(Ok(Bytes::new()), |detail| {
+          encode_answer(&detail, self.codec, typing.as_deref(), contract::Call::error_type)
+        }) {
           Ok(detail) => Command::Error {
             stream,
             code: code.into(),
@@ -996,7 +1003,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
             meta,
             detail,
           },
-          Err(error) => self.disclosure.internal(id, stream, &method, Failure::Unencodable, &error),
+          Err(error) => self.disclosure.internal(id, stream, &method, Failure::Unencodable, &*error),
         }
       }
       Ok(Err(Failed::Handler(HandlerError::Unexpected(error)))) => {
@@ -1010,6 +1017,23 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     };
     Some(Input::Command(stop.map_or(command, |stop| stop.answer(stream))))
   }
+}
+
+fn encode_answer(
+  value: &Value,
+  codec: Codec,
+  typing: Option<&Typing>,
+  select: fn(&contract::Call) -> Option<&Type>,
+) -> Result<Bytes, Box<dyn Error + Send + Sync>> {
+  let Some(typing) = typing else {
+    return Ok(encode(value, codec, 0)?);
+  };
+  let ty = typing
+    .call
+    .as_ref()
+    .and_then(select)
+    .ok_or("the method does not declare this answer type")?;
+  Ok(Bytes::from(pavia_codec::encode(ty, &typing.types, value, codec)?))
 }
 
 /// The answer to a call whose caller sent an ITEM that does not decode (§8.10): not `nx`, since the

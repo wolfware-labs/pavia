@@ -3192,6 +3192,7 @@ async fn cancelled_after_it_finished(outcome: Result<Finished, Failed<CallRefusa
     stream: 2,
     method: MethodName::parse("chat/done").unwrap(),
     declares_error: false,
+    typing: None,
     stop: None,
     undecodable: None,
   };
@@ -3243,6 +3244,7 @@ async fn stopped_after_it_finished(outcome: Result<Finished, Failed<CallRefusal>
     stream: 2,
     method: MethodName::parse("chat/upload").unwrap(),
     declares_error: false,
+    typing: None,
     stop: None,
     undecodable: Some(Arc::clone(&flag)),
   };
@@ -3332,6 +3334,7 @@ where
     stream: 2,
     method: MethodName::parse("chat/upload").unwrap(),
     declares_error: false,
+    typing: None,
     stop: None,
     undecodable: Some(flag),
   };
@@ -3781,6 +3784,50 @@ async fn failure_log_gives_each_failure_kind_of_one_method_its_own_limit() {
   }
   assert_eq!(notices.next(), None);
   assert_every_line_names(&log, &id);
+}
+
+#[tokio::test]
+async fn typed_result_and_detail_overflows_are_unencodable() {
+  let (log, _guard) = capture_log();
+  let overflow = || Arg::Unsigned(u64::from(u32::MAX) + 1);
+  let result = Handler::new(0, move |_| async move { overflow() });
+  let detail = Handler::fallible(0, move |_| async move {
+    let code = ErrorStatus::try_from(StatusCode::NotFound).unwrap();
+    Err(StatusError::new(code, "missing").with_detail(overflow()).into())
+  });
+  let mut methods = MethodRegistry::new();
+  register_typed(&mut methods, "test/result", MethodEntry::call(result).returns::<u32>()).unwrap();
+  register_typed(&mut methods, "test/detail", MethodEntry::call(detail).error::<u32>()).unwrap();
+  let (mut socket, session) = serving_notified(Arc::new(methods)).await;
+  for (method, start) in [("test/result", 2), ("test/detail", 14)] {
+    internal_calls(&mut socket, method, start, 6).await;
+    assert_limited(&log, &session, method, "call", "u32 out of range");
+    assert!(
+      log
+        .text()
+        .lines()
+        .any(|line| line.contains(method) && line.contains("failure=Unencodable"))
+    );
+  }
+}
+
+#[tokio::test]
+async fn writes_typed_u64_results_and_details_as_decimal_json_strings() {
+  let result = Handler::new(0, |_| async { Arg::Unsigned(42) });
+  let detail = Handler::fallible(0, |_| async {
+    let code = ErrorStatus::try_from(StatusCode::NotFound).unwrap();
+    Err(StatusError::new(code, "missing").with_detail(Arg::Unsigned(42)).into())
+  });
+  let mut methods = MethodRegistry::new();
+  register_typed(&mut methods, "test/result", MethodEntry::call(result).returns::<u64>()).unwrap();
+  register_typed(&mut methods, "test/detail", MethodEntry::call(detail).error::<u64>()).unwrap();
+  let mut socket = serving_in_json(Arc::new(methods)).await;
+  for (stream, method, kind) in [(2, "test/result", 0x13), (4, "test/detail", 0x14)] {
+    send(&mut socket, call_frame(stream, method, b"[]")).await;
+    let answer = next_answer(&mut socket).await;
+    assert_eq!(answer.frame_type, kind);
+    assert_eq!(answer.data, br#""42""#);
+  }
 }
 
 #[tokio::test]
@@ -6076,6 +6123,7 @@ fn running_feed(
     stream,
     method: MethodName::parse("chat/feed").unwrap(),
     declares_error: false,
+    typing: None,
     stop: None,
     undecodable: None,
   };
