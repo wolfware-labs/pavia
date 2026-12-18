@@ -4,8 +4,6 @@
 #[allow(dead_code, reason = "this binary uses only the script runner's wire codec")]
 mod runner;
 mod support;
-#[path = "support/test_user.rs"]
-mod test_user;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -20,8 +18,7 @@ use pavia_server::methods::{Handler, HandlerError, MethodEntry, MethodName, Meth
 use pavia_server::session;
 use pavia_server::sessions::{CallOptions, GroupName, Registry};
 use pavia_server::websocket::{Config, Endpoint, Transport};
-use support::{EXPECT_WITHIN, Socket, receive, send, until, welcomed};
-use test_user::TestUser;
+use support::{EXPECT_WITHIN, Socket, TestUser, receive, send, until, welcomed};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tokio::time::timeout;

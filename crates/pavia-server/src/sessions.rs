@@ -60,7 +60,7 @@ mod groups;
 mod members;
 mod target;
 
-pub use call::{CallError, CallOptions};
+pub use call::{CallError, CallOptions, DEFAULT_CALL_DEADLINE};
 pub use groups::{GroupName, InvalidGroupName, TooManyGroups};
 use members::{Edge, Members};
 pub use pavia_proto::user_id::{InvalidUserId, MAX_USER_ID_BYTES, UserId};
@@ -269,18 +269,20 @@ impl Handle {
 
   /// Calls the client method `method` of this session with `arguments`, encoded as one array in
   /// the session codec, and returns its RESULT decoded (§8.8). The client must have been granted
-  /// `server-calls`, and at most its HELLO `max_calls` server calls are open at once (§6.5).
+  /// `server-calls`. The lower of the client's HELLO `max_calls` and the server's
+  /// `max_server_calls` limits how many server calls can be open at once (§6.5).
   ///
   /// A full call queue holds the caller for at most one slow-consumer grace period. If the
   /// caller's [`deadline`](CallOptions::deadline) expires first or at the same time, the call
   /// fails with DEADLINE_EXCEEDED. Otherwise, when the grace period expires, the caller requests
   /// a SLOW_CONSUMER close and the call fails as if the session had ended.
   ///
-  /// Only the caller's deadline limits the wait for the answer. Without one, the wait lasts as
-  /// long as the client takes to answer. The CALL carries the time left on any deadline.
-  /// When it expires, the caller sends CANCEL and the call fails with DEADLINE_EXCEEDED (§8.6).
-  /// Dropping the returned future before the answer cancels the call the same way, freeing
-  /// the client's `max_calls` slot.
+  /// A [`deadline`](CallOptions::deadline) covers the wait for queue space and for the answer.
+  /// The CALL carries the time left. At the deadline ([`DEFAULT_CALL_DEADLINE`] by default),
+  /// an unanswered call fails with DEADLINE_EXCEEDED. At the deadline or when the caller drops
+  /// the future, the server sends CANCEL for an open call (§8.6). The call counts toward both
+  /// limits until the client sends RESULT or ERROR or the session ends.
+  /// Use [`CallOptions::without_deadline`] to wait for the answer without a deadline.
   ///
   /// # Errors
   ///
@@ -289,7 +291,7 @@ impl Handle {
   /// UNIMPLEMENTED for a method the session's method registry does not declare as a client
   /// method or declares with a streaming shape (the server only sends unary calls),
   /// FAILED_PRECONDITION without
-  /// `server-calls`, RESOURCE_EXHAUSTED at the client's `max_calls` or for a CALL above its
+  /// `server-calls`, RESOURCE_EXHAUSTED at either call limit or for a CALL above the client's
   /// `max_frame`, and INVALID_ARGUMENT for a method declared as a notification (§8.2 check 3), for
   /// another number of arguments than the method's declared params, for arguments the session codec
   /// cannot encode or that nest deeper than the client decodes (§12.3), or for a deadline too far
@@ -568,6 +570,7 @@ impl Registry {
 
   /// Adds a live session to a group. Returns true if it is now a member, including a repeated join.
   /// Returns false if the session is unknown or has ended.
+  /// Session IDs are public and grant no authority. Authorize the caller before using a client-supplied ID.
   ///
   /// # Errors
   ///
@@ -592,6 +595,7 @@ impl Registry {
   }
 
   /// Removes the session from a group. Returns true if it was a member.
+  /// Session IDs are public and grant no authority. Authorize the caller before using a client-supplied ID.
   pub fn remove_from_group(&self, id: &SessionId, group: &str) -> bool {
     let mut inner = self.lock();
     let Some(name) = inner.sessions.get_mut(id).and_then(|entry| entry.groups.take(group)) else {
@@ -678,6 +682,11 @@ impl Registry {
 
   /// Calls the client method `method` of the established session `id`, as
   /// [`Handle::call`] does.
+  /// With default options, the call fails with DEADLINE_EXCEEDED if it has no answer
+  /// by [`DEFAULT_CALL_DEADLINE`].
+  /// Use [`CallOptions::without_deadline`] to wait for the answer without a deadline.
+  /// A full call queue still holds the caller for at most one slow-consumer grace period.
+  /// Session IDs are public and grant no authority. Authorize the caller before using a client-supplied ID.
   ///
   /// # Errors
   ///

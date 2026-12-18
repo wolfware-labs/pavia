@@ -6,14 +6,14 @@ use bytes::Bytes;
 use pavia_proto::data::{Codec, DataLimits, DecodeError, EncodeError, Value};
 use pavia_proto::error::ErrorStatus;
 use pavia_proto::registry::StatusCode;
-use pavia_proto::session::ItemRefused;
+use pavia_proto::session::{Config as SessionConfig, ItemRefused};
 use pavia_proto::session_id::SessionId;
 use pavia_proto::stream::Shape;
 use tokio::sync::mpsc;
 
 use super::{
-  AcceptError, Accepts, Delivered, Finished, Handler, HandlerContext, HandlerError, InvalidMethodName, ItemError, Kind,
-  MethodEntry, MethodName, MethodRegistry, Pull, RegisterError, StatusError, Undeclared, Yielded, Yields,
+  AcceptError, Accepts, Delivered, EndpointContext, Finished, Handler, HandlerContext, HandlerError, InvalidMethodName,
+  ItemError, Kind, MethodEntry, MethodName, MethodRegistry, Pull, RegisterError, StatusError, Undeclared, Yielded, Yields,
 };
 use crate::auth::Principal;
 use crate::sessions::{GroupName, Queued, Registry, Welcomed};
@@ -258,6 +258,27 @@ fn follows_join_and_leave_of_the_calling_session() {
 }
 
 #[test]
+fn a_handler_reaches_its_endpoint_context() {
+  let registry = Registry::new();
+  let id = SessionId::parse("s_a").unwrap();
+  let group = GroupName::parse("g").unwrap();
+  let _registration = registry.register(
+    Welcomed {
+      id: id.clone(),
+      user: None,
+      codec: Codec::Cbor,
+    },
+    session_channel().0,
+  );
+  let (context, _) = context_in(Codec::Cbor, registry.clone(), Some(id.clone()));
+  assert_eq!(context.endpoint().add_to_group(&id, &group), Ok(true));
+  assert_eq!(registry.group_members("g"), [id]);
+  assert_eq!(context.join_group(&group), Ok(true));
+  assert!(context.leave_group("g"));
+  assert!(registry.group_members("g").is_empty());
+}
+
+#[test]
 fn handler_context_debug_shows_only_the_calling_session() {
   let registry = Registry::new();
   let codec = Codec::Cbor;
@@ -300,10 +321,12 @@ fn context_in(codec: Codec, registry: Registry, id: Option<SessionId>) -> (Handl
     .register_client_method("ui/confirm", MethodEntry::call(()).returns::<bool>())
     .unwrap();
   let (handle, inbox) = session_channel();
-  let client = Arc::clone(methods.client_declarations());
-  let delivery = Arc::new(crate::delivery::Delivery::new(registry, client, &[codec]));
+  let mut config = SessionConfig::default();
+  config.codecs = vec![codec];
+  let config = crate::websocket::Config::new("/rt", &config.validate().unwrap());
+  let endpoint = EndpointContext::new(registry, &methods, &config);
   (
-    HandlerContext::new(handle, codec, delivery, id.map(Arc::new), Arc::new(Principal::anonymous())),
+    HandlerContext::new(handle, codec, endpoint, id.map(Arc::new), Arc::new(Principal::anonymous())),
     inbox.commands,
   )
 }

@@ -665,6 +665,11 @@ impl Transport {
     self.accepted
   }
 
+  #[must_use]
+  pub(crate) fn config(&self) -> &Config {
+    &self.config
+  }
+
   /// The configuration of the session this transport is for, from its endpoint's [`Config`].
   #[must_use]
   pub(crate) fn session(&self) -> &ValidConfig {
