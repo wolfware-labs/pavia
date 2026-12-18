@@ -3020,15 +3020,71 @@ async fn call_deadline_frees_the_only_slot_for_the_next_call() {
   assert_eq!(runs.load(Ordering::SeqCst), 2);
 }
 
+struct PanicOnDrop;
+impl Drop for PanicOnDrop {
+  fn drop(&mut self) {
+    panic!("panic while stopping")
+  }
+}
+
+struct PendingAuthorization(Notify);
+
+impl Authorizer for PendingAuthorization {
+  async fn authorize(&self, _: &Principal, _: &MethodName) -> bool {
+    let _guard = PanicOnDrop;
+    self.0.notify_one();
+    std::future::pending().await
+  }
+}
+
+async fn check_authorizer_drop(stop: Stop) {
+  let (log, _guard) = capture_log();
+  let mut methods = MethodRegistry::new();
+  methods
+    .register_server_method("chat/slow", MethodEntry::call(Handler::new(0, |_| async { Arg::Null })))
+    .unwrap();
+  let authorizer = Arc::new(PendingAuthorization(Notify::new()));
+  let (endpoint, _) = recording_with(
+    &Registry::new(),
+    methods,
+    SessionConfig::default(),
+    Arc::new(Permissive),
+    Arc::clone(&authorizer),
+  );
+  let (mut socket, id) = welcomed_over_duplex(&endpoint).await;
+  for stream in (2..=12).step_by(2) {
+    let (frame, code, msg) = match stop {
+      Stop::Cancelled => (call_frame(stream, "chat/slow", &[0x80]), 1, "cancelled"),
+      Stop::DeadlineExceeded => (call_with_deadline(stream, "chat/slow", 100), 4, "deadline exceeded"),
+    };
+    send(&mut socket, frame).await;
+    timeout(EXPECT_WITHIN, authorizer.0.notified()).await.unwrap();
+    if matches!(stop, Stop::Cancelled) {
+      send(&mut socket, cancel_frame(stream, None)).await;
+    }
+    let answer = next_answer(&mut socket).await;
+    assert_error(&answer, u64::from(stream), code);
+    assert_eq!(answer.header[&7], Value::Text(msg.into()));
+    assert_eq!(lines_naming(&log, "call authorizer panicked"), usize::from(stream / 2).min(5));
+    assert_eq!(lines_naming(&log, "call handler panicked"), 0);
+  }
+  assert_limited(&log, &id, "chat/slow", "call", "call authorizer panicked");
+  assert_eq!(lines_naming(&log, "failure=AuthorizerPanic"), 1);
+  assert_eq!(lines_naming(&log, "panic=panic while stopping"), 5);
+}
+
+#[tokio::test(start_paused = true)]
+async fn call_deadline_logs_an_authorizer_panic_on_drop_as_the_authorizer() {
+  check_authorizer_drop(Stop::DeadlineExceeded).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancel_logs_an_authorizer_panic_on_drop_as_the_authorizer() {
+  check_authorizer_drop(Stop::Cancelled).await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn call_deadline_logs_a_panic_on_drop_and_still_answers_deadline_exceeded() {
-  struct PanicOnDrop;
-  impl Drop for PanicOnDrop {
-    fn drop(&mut self) {
-      panic!("panic while stopping")
-    }
-  }
-
   let (log, _logging) = capture_log();
   let mut methods = MethodRegistry::new();
   methods

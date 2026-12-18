@@ -800,7 +800,11 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     let drop_fault = Arc::new(OnceLock::new());
     let slot = Arc::clone(&drop_fault);
     let task = self.running.spawn(async move {
-      let reason = match authorized(&*authorizer, context.principal(), &method).await {
+      let allowed = Caught::start(Failure::AuthorizerPanic, Some(Arc::clone(&slot)), || {
+        Box::pin(authorizer.authorize(context.principal(), &method))
+      })
+      .await;
+      let reason = match allowed {
         Ok(true) => {
           let running = Caught::start(Failure::HandlerPanic, Some(slot), || {
             dispatched(admission, &handler, context, yields, accepts, arguments)
@@ -811,7 +815,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
           };
         }
         Ok(false) => Refused::Denied(Refusal::denied(context.principal())),
-        Err(payload) => Refused::Faulted(Fault::panic(Failure::AuthorizerPanic, payload)),
+        Err(fault) => Refused::Faulted(fault),
       };
       Settled::Refused { admission, reason }
     });
@@ -1000,7 +1004,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
         self.disclosure.answer(stream, &fault)
       }
       Err(error) => {
-        let joined = Fault::joined(error);
+        let joined = Fault::joined(error, Failure::ServerPanic);
         if let Some(fault) = drop_fault.get().or(joined.as_ref()) {
           report(fault);
           self.disclosure.answer(stream, fault)

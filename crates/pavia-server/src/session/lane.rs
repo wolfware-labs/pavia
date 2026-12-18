@@ -132,7 +132,7 @@ impl Lane {
       }
       Ok(Err(Failed::Handler(HandlerError::Closed))) => {}
       Err(error) => {
-        if let Some(fault) = Fault::joined(error) {
+        if let Some(fault) = Fault::joined(error, Failure::HandlerPanic) {
           report(fault);
         }
       }
