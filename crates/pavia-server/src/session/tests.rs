@@ -718,6 +718,47 @@ impl Authenticator for PanicAt {
   }
 }
 
+struct PendingAuthentication;
+
+impl Authenticator for PendingAuthentication {
+  fn schemes(&self) -> &[String] {
+    &[]
+  }
+
+  async fn authenticate(&self, _: Option<&Auth>, _: &RequestContext) -> Result<Principal, AuthFailure> {
+    let _guard = PanicOnDrop;
+    std::future::pending().await
+  }
+}
+
+#[tokio::test(start_paused = true)]
+async fn authenticator_panic_on_drop_at_the_handshake_deadline_still_ends_the_session() {
+  let (log, _guard) = capture_log();
+  let (endpoint, mut endings) = recording_with(
+    &Registry::new(),
+    MethodRegistry::new(),
+    short_timeout(),
+    Arc::new(PendingAuthentication),
+    Arc::new(AllowAll),
+  );
+  let (client, server) = tokio::io::duplex(4096);
+  tokio::spawn(async move { endpoint.serve_connection(server, None).await });
+  let mut socket = open(client).await;
+  send(&mut socket, bearer_hello()).await;
+  let (binary, code, _) = closed(&mut socket).await;
+  assert_eq!(binary, [close_frame(12)]);
+  assert_eq!(code, WsCloseCode::from(4012));
+  assert!(matches!(
+    timeout(EXPECT_WITHIN, endings.recv()).await.unwrap().unwrap(),
+    Ending::Closed {
+      code: CloseCode::HandshakeTimeout,
+      by: Side::Server,
+      ..
+    }
+  ));
+  assert_failure_line(&log, "authenticator panicked panic=panic while stopping");
+}
+
 #[tokio::test]
 async fn authenticator_panic_closes_only_that_session_with_internal() {
   for when in [PanicAt::Construction, PanicAt::FirstPoll, PanicAt::AfterYield] {

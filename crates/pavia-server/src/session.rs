@@ -11,8 +11,6 @@ use std::collections::HashMap;
 use std::error::Error;
 use std::future::Future;
 use std::io;
-use std::panic::AssertUnwindSafe;
-use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -56,7 +54,7 @@ const QUEUE_OVERFLOW: Input = Input::Command(Command::Close {
   msg: None,
 });
 
-type Authenticating<'a> = Pin<Box<dyn Future<Output = std::thread::Result<Result<Principal, AuthFailure>>> + Send + 'a>>;
+type Authenticating<'a> = Caught<'a, Result<Principal, AuthFailure>>;
 
 /// Runs a server session on `transport` until it ends.
 ///
@@ -161,7 +159,7 @@ type Authenticating<'a> = Pin<Box<dyn Future<Output = std::thread::Result<Result
 /// accepts, the session gets a new ID and sends WELCOME; if the operating system cannot supply
 /// the ID's randomness, the session closes with INTERNAL instead.
 /// An authenticator panic is logged and closes the session with INTERNAL before registration.
-/// The driver uses [`AssertUnwindSafe`] because it drops the failed future without polling it
+/// The driver uses [`std::panic::AssertUnwindSafe`] because it drops the failed future without polling it
 /// again. The application remains responsible for any state shared across sessions, including
 /// state in the authenticator and authorizer.
 ///
@@ -235,6 +233,7 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
     grace,
   };
   let context = transport.context().clone();
+  let authentication_fault = Arc::new(OnceLock::new());
   let mut authenticating: Option<Authenticating<'_>> = None;
   loop {
     let mut answered = false;
@@ -255,8 +254,8 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
             input
           }
           Ok(Err(failure)) => Input::AuthFailed(failure),
-          Err(payload) => {
-            report_authentication(&Fault::panic(Failure::AuthenticatorPanic, payload));
+          Err(fault) => {
+            report_authentication(&fault);
             internal_close()
           }
         })
@@ -301,11 +300,17 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
       Step::Continue => {}
       Step::Authenticate(auth) => {
         let context = &context;
-        authenticating = Some(Box::pin(
-          AssertUnwindSafe(async move { authenticator.authenticate(auth.as_ref(), context).await }).catch_unwind(),
+        authenticating = Some(Caught::start(
+          Failure::AuthenticatorPanic,
+          Some(Arc::clone(&authentication_fault)),
+          || Box::pin(async move { authenticator.authenticate(auth.as_ref(), context).await }),
         ));
       }
       Step::Ended(ending) => {
+        drop(authenticating);
+        if let Some(fault) = authentication_fault.get() {
+          report_authentication(fault);
+        }
         tokio::spawn(transport.linger());
         return ending;
       }
