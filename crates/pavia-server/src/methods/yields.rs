@@ -40,7 +40,7 @@ impl Yields {
   /// once the session has queued the ITEM for the client, or refused it; one item is in flight at a
   /// time, so the next waits for this one. While the client's credit on the call does not cover the
   /// ITEM, it waits for a CREDIT that does (§6.4), with no time limit of its own: a stalled call is
-  /// bounded only by a deadline (#52, #91), so a handler should not hold pooled resources (a
+  /// bounded only by a deadline (#91), so a handler should not hold pooled resources (a
   /// database connection, a lock) across it. It waits for a slot in the session's item queue before
   /// it encodes, so a sink whose call or session is gone answers [`ItemRefused::Closed`] whatever
   /// `item` holds. A session that ends before it answers, even while `item` is being encoded, also
