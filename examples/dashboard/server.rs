@@ -1,0 +1,150 @@
+use std::path::Path;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::Context;
+use pavia_contract::Contract;
+use pavia_proto::data::Value;
+use pavia_proto::session::ValidConfig;
+use pavia_server::auth::{AllowAll, Permissive};
+use pavia_server::manifest::manifest;
+use pavia_server::methods::{EndpointContext, Handler, MethodEntry, MethodName, MethodRegistry};
+use pavia_server::session;
+use pavia_server::sessions::{Registry, Target};
+use pavia_server::websocket::{Config, Endpoint, Transport};
+
+const TICK: Duration = Duration::from_millis(500);
+const METHOD: &str = "dashboard/reading";
+const WAVE_PERIOD: u32 = 40;
+const WAVE_FLOOR: u32 = 10;
+const WAVE_STEP: u32 = 4;
+
+#[derive(Contract)]
+struct Reading {
+  tick: u32,
+  value: u32,
+}
+
+fn reading(tick: u32) -> Reading {
+  let phase = tick % WAVE_PERIOD;
+  let height = phase.min(WAVE_PERIOD - phase);
+  Reading {
+    tick,
+    value: WAVE_FLOOR + height * WAVE_STEP,
+  }
+}
+
+impl From<Reading> for Value {
+  fn from(reading: Reading) -> Self {
+    Self::Map(vec![
+      (Self::Text("tick".into()), Self::Unsigned(reading.tick.into())),
+      (Self::Text("value".into()), Self::Unsigned(reading.value.into())),
+    ])
+  }
+}
+
+async fn publish_readings(context: EndpointContext) -> anyhow::Result<()> {
+  let method = MethodName::parse(METHOD)?;
+  let all = Target::all();
+  let mut interval = tokio::time::interval(TICK);
+  let mut tick = 0;
+  loop {
+    interval.tick().await;
+    context.notify(&all, &method, vec![reading(tick).into()]).await?;
+    tick = tick.wrapping_add(1);
+  }
+}
+
+fn methods() -> anyhow::Result<MethodRegistry<Handler>> {
+  let mut methods = MethodRegistry::new();
+  methods.register_client_method(METHOD, MethodEntry::notify(()).param::<Reading>("reading"))?;
+  Ok(methods)
+}
+
+type Session = Pin<Box<dyn Future<Output = ()> + Send>>;
+
+fn endpoint(
+  sessions: Registry,
+  methods: Arc<MethodRegistry<Handler>>,
+) -> anyhow::Result<Endpoint<impl Fn(Transport) -> Session + Clone>> {
+  let config = Config::new("/rt", &ValidConfig::default()).with_manifest(&manifest("dashboard", &methods)?)?;
+  Ok(Endpoint::new(config, move |transport| -> Session {
+    let methods = Arc::clone(&methods);
+    let sessions = sessions.clone();
+    Box::pin(async move {
+      session::run(transport, &sessions, &methods, &Permissive, &Arc::new(AllowAll)).await;
+    })
+  }))
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+  let dir = std::env::args_os()
+    .nth(1)
+    .context("pass the folder containing the built dashboard page")?;
+  let sessions = Registry::new();
+  let methods = Arc::new(methods()?);
+  let server = endpoint(sessions.clone(), Arc::clone(&methods))?;
+  let context = EndpointContext::new(sessions, &methods, server.config());
+  let publisher = tokio::spawn(publish_readings(context));
+  tokio::select! {
+    result = publisher => result?,
+    result = pavia_examples::run(server, Path::new(&dir)) => result,
+  }
+}
+
+#[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod support;
+
+#[cfg(test)]
+mod tests {
+  use std::sync::Arc;
+
+  use pavia_examples::keep_current;
+  use pavia_proto::data::Value;
+  use pavia_server::sessions::Registry;
+
+  use super::{endpoint, methods, reading};
+
+  #[test]
+  fn turns_at_the_peak_and_returns_to_the_floor() {
+    for (tick, value) in [(0, 10), (20, 90), (21, 86), (39, 14), (40, 10)] {
+      let sample = reading(tick);
+      assert_eq!((sample.tick, sample.value), (tick, value));
+    }
+  }
+
+  #[test]
+  fn keeps_the_tick_and_bounds_each_value_across_periods() {
+    for tick in (0..120).chain([u32::MAX]) {
+      let sample = reading(tick);
+      assert_eq!(sample.tick, tick);
+      assert!((10..=90).contains(&sample.value));
+    }
+  }
+
+  #[test]
+  fn sends_the_tick_and_value_under_their_contract_names() {
+    assert_eq!(
+      Value::from(reading(21)),
+      Value::Map(vec![
+        (Value::Text("tick".into()), Value::Unsigned(21)),
+        (Value::Text("value".into()), Value::Unsigned(86)),
+      ])
+    );
+  }
+
+  #[test]
+  fn keeps_the_committed_manifest_current() {
+    keep_current("dashboard", &methods().unwrap());
+  }
+
+  #[tokio::test]
+  async fn serves_the_dashboard_contract() {
+    let methods = Arc::new(methods().unwrap());
+    let server = endpoint(Registry::new(), Arc::clone(&methods)).unwrap();
+    super::support::assert_contract("dashboard", server, &methods).await;
+  }
+}

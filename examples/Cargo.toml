@@ -33,3 +33,8 @@ test = true
 name = "chat"
 path = "chat/server.rs"
 test = true
+
+[[example]]
+name = "dashboard"
+path = "dashboard/server.rs"
+test = true
