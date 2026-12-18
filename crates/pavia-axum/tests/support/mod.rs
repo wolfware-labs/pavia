@@ -12,7 +12,7 @@ use hyper::server::conn::http1;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
 use pavia_axum::Peer;
-use pavia_server::auth::{AllowAll, Permissive};
+use pavia_server::auth::{AllowAll, Authenticator, Permissive};
 use pavia_server::methods::{Handler, MethodRegistry};
 use pavia_server::sessions::Registry;
 use pavia_server::websocket::{Config, Endpoint, SUBPROTOCOL, Transport};
@@ -32,13 +32,22 @@ pub fn serving(
   config: Config,
   methods: MethodRegistry<Handler>,
 ) -> Endpoint<impl Fn(Transport) -> BoxFuture<'static, ()> + Clone> {
+  serving_with_auth(config, methods, Permissive)
+}
+
+pub fn serving_with_auth(
+  config: Config,
+  methods: MethodRegistry<Handler>,
+  auth: impl Authenticator + Clone + 'static,
+) -> Endpoint<impl Fn(Transport) -> BoxFuture<'static, ()> + Clone> {
   let methods = Arc::new(methods);
   let registry = Registry::new();
   Endpoint::new(config, move |transport| -> BoxFuture<'static, ()> {
     let methods = Arc::clone(&methods);
     let registry = registry.clone();
+    let auth = auth.clone();
     Box::pin(async move {
-      pavia_server::session::run(transport, &registry, &methods, &Permissive, &Arc::new(AllowAll)).await;
+      pavia_server::session::run(transport, &registry, &methods, &auth, &Arc::new(AllowAll)).await;
     })
   })
 }

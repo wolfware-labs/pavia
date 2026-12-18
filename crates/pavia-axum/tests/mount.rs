@@ -16,11 +16,13 @@ use futures_util::{SinkExt, StreamExt};
 use hyper::header::{self, HeaderValue};
 use pavia_axum::router;
 use pavia_proto::data::Value;
+use pavia_proto::frame::Auth;
 use pavia_proto::session::ValidConfig;
+use pavia_server::auth::{AuthFailure, Authenticator, Principal, RequestContext};
 use pavia_server::manifest::manifest;
 use pavia_server::methods::{Handler, MethodEntry, MethodName, MethodRegistry};
 use pavia_server::sessions::Target;
-use pavia_server::websocket::{Config, Endpoint, Received, Transport};
+use pavia_server::websocket::{Config, Endpoint, Received, SUBPROTOCOL, Transport};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
@@ -30,7 +32,9 @@ use tokio_tungstenite::tungstenite;
 
 use runner::EXPECT_WITHIN;
 use runner::wire::Frame;
-use support::{call, capture_log, get, listen, receive, serving, timed_listener, upgrade, upgrade_request, welcomed};
+use support::{
+  call, capture_log, get, listen, receive, serving, serving_with_auth, timed_listener, upgrade, upgrade_request, welcomed,
+};
 
 const CHAT: &str = "/rt";
 const ADMIN: &str = "/admin/rt";
@@ -228,6 +232,33 @@ fn panics_on_a_segment_axum_reserves() {
 #[should_panic(expected = "Paths must start with a `/`")]
 fn refuses_a_path_without_a_leading_slash() {
   let _ = observing("rt");
+}
+
+#[derive(Clone)]
+struct Recording(mpsc::Sender<RequestContext>);
+
+impl Authenticator for Recording {
+  fn schemes(&self) -> &[String] {
+    &[]
+  }
+
+  async fn authenticate(&self, _: Option<&Auth>, context: &RequestContext) -> Result<Principal, AuthFailure> {
+    self.0.try_send(context.clone()).unwrap();
+    Ok(Principal::anonymous())
+  }
+}
+
+#[tokio::test]
+async fn passes_the_peer_and_upgrade_headers_to_the_authenticator() {
+  let (sender, mut seen) = mpsc::channel(1);
+  let config = Config::new(CHAT, &ValidConfig::default());
+  let app = router(serving_with_auth(config, MethodRegistry::new(), Recording(sender)));
+  for address in [listen(app.clone()).await, timed_listener(app, EXPECT_WITHIN).await] {
+    let socket = welcomed(address, CHAT).await;
+    let context = seen.try_recv().unwrap();
+    assert_eq!(context.peer(), Some(socket.get_ref().local_addr().unwrap()));
+    assert_eq!(context.header("sec-websocket-protocol"), Some(SUBPROTOCOL.as_bytes()));
+  }
 }
 
 #[tokio::test]
