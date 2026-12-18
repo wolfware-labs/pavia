@@ -1,10 +1,25 @@
-//! Each session counts failures by registered method and failure kind, separately for calls
-//! and notifications. The registry bounds the number of method keys. [`FailureLog::admit`]
-//! allows five log lines per pair, writes one closing line on the sixth failure and silences
-//! later failures for that pair.
+//! Each application stage runs inside [`Caught`] on the task that owns it. The guard starts,
+//! polls and drops the future. After a panic it never polls that future again. If dropping
+//! a completed future panics, the panic takes precedence over the value it returned. A call
+//! aborted at a deadline or by CANCEL leaves a drop failure in its slot for the session to
+//! report. A pending authenticator uses the same mechanism at session end.
 //!
-//! [`panic_message`] borrows the text of a `&str` or `String` payload and returns a fixed
-//! message for any other type.
+//! The task encodes its answer and converts each failure into a [`Fault`] before returning.
+//! It renders the error and its sources once, tracking where the error's own text ends.
+//! [`Bounded`] keeps one character past the byte limit so the log can mark a cut. Once full,
+//! it refuses that write and every later write with [`fmt::Error`]. A formatting panic leaves
+//! a fixed suffix within the limit. [`drop_or_forget`] catches a panic while dropping an
+//! application value and leaks that second payload to avoid another panic on drop.
+//!
+//! A formatter that never returns can still block its task. The writer cannot limit
+//! memory the formatter allocates internally.
+//! A recursive formatter that writes nothing at each level can still overflow the stack
+//! and abort the process before the writer sees any text.
+//!
+//! The session uses [`FailureLog::report`] to combine the scope and failure phrase into
+//! one line. Each registered method has separate counters by side and failure kind.
+//! Authentication happens once and uses [`report_authentication`] without a counter.
+//! [`super::Disclosure`] chooses the message for the single answer. A stop takes precedence.
 
 use std::any::Any;
 use std::collections::HashMap;

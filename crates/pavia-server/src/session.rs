@@ -102,16 +102,20 @@ type Authenticating<'a> = Caught<'a, Result<Principal, AuthFailure>>;
 /// `send` dropped while that credit arrives may still have its item sent. A handler's
 /// [`StatusError`](crate::methods::StatusError) is answered as
 /// given, with its `meta`, and with its detail when the method declares an error type; otherwise the
-/// detail is dropped and logged, and ERROR carries an empty data section (§8.4). Any other failure
-/// (an unexpected handler error, a panic, a value the codec cannot encode or one nested deeper than
-/// the client decodes, §12.3) is answered INTERNAL with the configured generic message, or its own
-/// text cut to `MAX_INTERNAL_ERROR_MESSAGE` bytes in development mode (§8.4, §14). Both modes
-/// log the failure with `tracing`. The log joins an error and its sources with `: `, then cuts
-/// and escapes that text or the panic text using the same byte limit. A non-text panic payload
-/// is reported as `the panic payload is not text`.
-/// For each method and failure kind (authorizer panic, handler panic, unexpected error or
-/// encoding failure), the session logs five failures and one final notice. Every call still
-/// gets its answer.
+/// detail is dropped and logged, and ERROR carries an empty data section (§8.4).
+///
+/// An unexpected handler error, an application panic or an encoding failure (§12.3) produces
+/// an INTERNAL answer. The client gets the configured generic message. In development
+/// mode it gets the error's own text or the panic text, cut at a
+/// character boundary within [`SessionConfig::MAX_INTERNAL_ERROR_MESSAGE`] bytes (§8.4, §14).
+/// A non-text panic payload reads as `the panic payload is not text`.
+///
+/// In both modes the log joins an error and its sources with `: `, then cuts and escapes
+/// that text or the panic text using the same byte limit. For each method and failure kind
+/// (authorizer panic, handler panic, unexpected error, encoding failure or server panic),
+/// the session logs five failures and one final notice. It counts calls and notifications
+/// separately. Each call still gets its answer.
+///
 /// A bidirectional handler ([`Handler::bidi`]) has both: it takes the caller's items and sends its
 /// own, and the two halves of the call close independently. Its `Ok(())` sends END and closes only
 /// the response half; the call stays open, holding its `max_calls` slot, until the caller's END or
@@ -159,8 +163,8 @@ type Authenticating<'a> = Caught<'a, Result<Principal, AuthFailure>>;
 /// accepts, the session gets a new ID and sends WELCOME; if the operating system cannot supply
 /// the ID's randomness, the session closes with INTERNAL instead.
 /// An authenticator panic is logged and closes the session with INTERNAL before registration.
-/// The driver uses [`std::panic::AssertUnwindSafe`] because it drops the failed future without polling it
-/// again. The application remains responsible for any state shared across sessions, including
+/// If the authenticator panics as the session ends, the session logs the panic and keeps
+/// its original close reason. The application remains responsible for shared state, including
 /// state in the authenticator and authorizer.
 ///
 /// When a deadline has passed and a whole message is already readable, the message goes in
