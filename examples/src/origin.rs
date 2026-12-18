@@ -1,5 +1,5 @@
 use axum::extract::{Request, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, HeaderName, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::Response;
 
@@ -15,6 +15,19 @@ impl Origins {
   }
 }
 
+fn websocket_upgrade(headers: &HeaderMap) -> bool {
+  has_token(headers, &header::CONNECTION, "upgrade") && has_token(headers, &header::UPGRADE, "websocket")
+}
+
+fn has_token(headers: &HeaderMap, name: &HeaderName, token: &str) -> bool {
+  headers
+    .get_all(name)
+    .iter()
+    .filter_map(|value| value.to_str().ok())
+    .flat_map(|value| value.split(','))
+    .any(|value| value.trim().eq_ignore_ascii_case(token))
+}
+
 fn origin_allowed(headers: &HeaderMap, origins: &Origins) -> bool {
   let mut values = headers.get_all(header::ORIGIN).iter();
   match values.next() {
@@ -23,13 +36,15 @@ fn origin_allowed(headers: &HeaderMap, origins: &Origins) -> bool {
   }
 }
 
+/// Checks Origin only when `Upgrade` lists `websocket` and `Connection` lists `upgrade`.
+/// Passes `Early-Data` through for the endpoint's 425 response and leaves other requests alone.
 pub(super) async fn allow_origins(
   State(origins): State<Origins>,
   request: Request,
   next: Next,
 ) -> Result<Response, StatusCode> {
   let headers = request.headers();
-  if headers.contains_key(header::UPGRADE) && !headers.contains_key("early-data") && !origin_allowed(headers, &origins) {
+  if websocket_upgrade(headers) && !headers.contains_key("early-data") && !origin_allowed(headers, &origins) {
     return Err(StatusCode::FORBIDDEN);
   }
   Ok(next.run(request).await)
