@@ -1,5 +1,6 @@
 //! Route construction, HTTP requests over persistent loopback connections,
 //! connecting through each accept loop and a unary call on a welcomed session.
+//! `axum/tcp/app` reads a 1 MiB application response through `pavia_axum::serve`.
 
 use std::hint::black_box;
 use std::net::SocketAddr;
@@ -12,6 +13,8 @@ mod runner;
 #[path = "../tests/support/mod.rs"]
 mod support;
 
+use axum::body::Bytes;
+use axum::routing::get;
 use criterion::{Criterion, criterion_group, criterion_main};
 use pavia_axum::router;
 use pavia_proto::data::Value;
@@ -125,7 +128,9 @@ fn axum_benches(c: &mut Criterion) {
   let body = large.render().unwrap();
   assert!(body.len() > 1 << 20);
   let config = Config::new(PATH, &ValidConfig::default()).with_manifest(&large).unwrap();
-  let address_large = runtime.block_on(timed_listener(router(serving(config, methods)), Duration::from_secs(10)));
+  let app_body = Bytes::from(vec![b'x'; 1 << 20]);
+  let app = router(serving(config, methods)).route("/app", get(app_body.clone()));
+  let address_large = runtime.block_on(timed_listener(app, Duration::from_secs(10)));
   http(
     c,
     &runtime,
@@ -134,6 +139,16 @@ fn axum_benches(c: &mut Criterion) {
     &contract_path,
     "HTTP/1.1 200 OK\r\n",
     body.as_bytes(),
+  );
+
+  http(
+    c,
+    &runtime,
+    address_large,
+    "axum/tcp/app",
+    "/app",
+    "HTTP/1.1 200 OK\r\n",
+    &app_body,
   );
 
   let mut socket = runtime.block_on(welcomed(address, PATH));
