@@ -98,24 +98,37 @@ async fn reports_the_accept_error_after_listener_shutdown() {
   );
 }
 
+fn upgrade_headers(origin: &str) -> String {
+  format!(
+    "Upgrade: websocket\r\nConnection: Upgrade\r\nOrigin: {origin}\r\n\
+     Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Protocol: pavia.1\r\n"
+  )
+}
+
 #[tokio::test]
 async fn accepts_an_upgrade_from_the_bound_address() {
   let address = listen(Config::new("/rt", &ValidConfig::default())).await;
-  let headers = format!(
-    "Upgrade: websocket\r\nConnection: Upgrade\r\nOrigin: http://{address}\r\n\
-     Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Protocol: pavia.1\r\n"
-  );
+  let headers = upgrade_headers(&format!("http://{address}"));
   assert!(status(address, "/rt", &headers).await.starts_with("HTTP/1.1 101 "));
 }
 
 #[tokio::test]
-async fn guards_upgrades_but_preserves_the_endpoints_early_data_refusal() {
+async fn serves_the_page_at_the_root() {
   let address = listen(Config::new("/rt", &ValidConfig::default())).await;
-  let foreign = "Upgrade: websocket\r\nConnection: Upgrade\r\nOrigin: http://other.example\r\n";
   assert!(status(address, "/", "").await.starts_with("HTTP/1.1 200 "));
-  assert!(status(address, "/rt", foreign).await.starts_with("HTTP/1.1 403 "));
-  let early = format!("{foreign}Early-Data: 1\r\n");
-  assert!(status(address, "/rt", &early).await.starts_with("HTTP/1.1 425 "));
+}
+
+#[tokio::test]
+async fn refuses_early_data_before_checking_a_foreign_origin() {
+  let address = listen(Config::new("/rt", &ValidConfig::default())).await;
+  let foreign = upgrade_headers("http://other.example");
+  for value in ["1", "0"] {
+    let early = format!("{foreign}Early-Data: {value}\r\n");
+    let response = status(address, "/rt", &early).await;
+    assert!(response.starts_with("HTTP/1.1 425 "), "Early-Data: {value} got {response}");
+  }
+  let retry = status(address, "/rt", &foreign).await;
+  assert!(retry.starts_with("HTTP/1.1 403 "), "{retry}");
 }
 
 #[tokio::test]
