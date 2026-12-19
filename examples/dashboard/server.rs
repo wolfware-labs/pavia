@@ -55,7 +55,6 @@ async fn publish_readings(context: EndpointContext) -> anyhow::Result<()> {
 
 async fn publish(mut send: impl AsyncFnMut(Reading) -> anyhow::Result<()>) -> anyhow::Result<()> {
   let mut interval = tokio::time::interval(TICK);
-  interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
   let mut tick = 0;
   loop {
     let scheduled = interval.tick().await;
@@ -108,30 +107,33 @@ mod tests {
   use pavia_examples::keep_current;
   use pavia_proto::data::Value;
   use pavia_server::sessions::Registry;
-  use tokio::time::{Instant, sleep, timeout};
+  use tokio::time::{Instant, advance, timeout};
 
-  use super::{TICK, endpoint, methods, publish, reading};
+  use super::{endpoint, methods, publish, reading};
 
   #[tokio::test(start_paused = true)]
   async fn waits_a_full_tick_after_a_stalled_send() {
-    let mut sent = Vec::new();
-    let mut resumed = Instant::now();
-    let result = timeout(
-      Duration::from_millis(5750),
-      publish(async |sample| {
-        sent.push((sample.tick, Instant::now()));
-        if sample.tick == 0 {
-          sleep(Duration::from_secs(5)).await;
-          resumed = Instant::now();
-        }
-        Ok(())
-      }),
-    )
-    .await;
-    assert!(result.is_err());
-    assert_eq!(sent.len(), 2);
-    assert_eq!(sent[0].0, 0);
-    assert_eq!(sent[1], (1, resumed + TICK));
+    for (send_ms, next_ms) in [(0, 500), (300, 500), (500, 1000), (5000, 5500)] {
+      let start = Instant::now();
+      let mut sent = Vec::new();
+      let result = timeout(
+        Duration::from_millis(next_ms + 250),
+        publish(async |sample| {
+          sent.push((sample.tick, start.elapsed()));
+          if sample.tick == 0 {
+            advance(Duration::from_millis(send_ms)).await;
+          }
+          Ok(())
+        }),
+      )
+      .await;
+      assert!(result.is_err());
+      assert_eq!(
+        sent,
+        [(0, Duration::ZERO), (1, Duration::from_millis(next_ms))],
+        "first send took {send_ms} ms"
+      );
+    }
   }
 
   #[test]

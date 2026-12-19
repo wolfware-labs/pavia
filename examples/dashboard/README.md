@@ -34,8 +34,11 @@ when no tabs are open. Every 500 ms it sends a `Reading { tick, value }`.
 
 With `Target::all()`, `notify` waits for the slowest recipient's queue for up to the slow-consumer
 grace period (5 seconds by default), then requests a `SLOW_CONSUMER` close for that tab and lets
-the others continue. After a missed tick the publisher waits another 500 ms. A publisher that
-must keep its pace cannot depend on every client reading on time.
+the others continue. A tab that frees a queue slot just before each deadline stays connected
+and sets the pace for every tab. After a missed tick the publisher waits another 500 ms.
+
+To keep a fixed rate, send to each recipient independently or drop a reading when a queue is
+full instead of waiting for every recipient.
 
 Before running off loopback, use a real authenticator and authorizer, target an authorized
 group instead of `Target::all()`, and cap the number of connections.
