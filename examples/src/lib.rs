@@ -5,16 +5,50 @@ mod page;
 
 use std::net::SocketAddr;
 use std::path::Path;
+use std::pin::Pin;
+use std::sync::Arc;
 use std::{env, fs};
 
 use axum::Router;
 use axum::middleware::from_fn_with_state;
+use pavia_proto::session::ValidConfig;
+use pavia_server::auth::{AllowAll, Authenticator};
 use pavia_server::manifest;
 use pavia_server::methods::{Handler, MethodRegistry};
-use pavia_server::websocket::{Endpoint, Transport};
+use pavia_server::session;
+use pavia_server::sessions::Registry;
+use pavia_server::websocket::{Config, Endpoint, Transport};
 use tokio::net::TcpListener;
 
 pub use page::Page;
+
+/// The task that runs one example session after an upgrade.
+pub type Session = Pin<Box<dyn Future<Output = ()> + Send>>;
+
+/// Builds an example endpoint at `/rt` with the registered contract and an allow-all authorizer.
+///
+/// # Errors
+///
+/// Returns an error if the contract cannot be built or published.
+pub fn endpoint<A: Authenticator + 'static>(
+  name: &str,
+  sessions: Registry,
+  methods: Arc<MethodRegistry<Handler>>,
+  authenticator: A,
+) -> anyhow::Result<Endpoint<impl Fn(Transport) -> Session + Clone>> {
+  let config = Config::new("/rt", &ValidConfig::default()).with_manifest(&manifest::manifest(name, &methods)?)?;
+  let authenticator = Arc::new(authenticator);
+  let authorizer = Arc::new(AllowAll);
+  Ok(Endpoint::new(config, move |transport| -> Session {
+    let methods = Arc::clone(&methods);
+    let sessions = sessions.clone();
+    let authenticator = Arc::clone(&authenticator);
+    let authorizer = Arc::clone(&authorizer);
+    Box::pin(async move {
+      session::run(transport, &sessions, &methods, authenticator.as_ref(), &authorizer).await;
+    })
+  }))
+}
 
 /// Combines one mounted endpoint with its page and upgrade policy.
 pub(crate) fn app(pavia: Router, page: Page, address: SocketAddr) -> Router {

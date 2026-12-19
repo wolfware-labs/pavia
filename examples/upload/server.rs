@@ -1,23 +1,20 @@
 //! Count an upload without keeping the file or trusting its name.
 
 use std::path::Path;
-use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
 use pavia_contract::Bytes;
+use pavia_examples::Session;
 use pavia_proto::data::Value;
 use pavia_proto::error::ErrorStatus;
 use pavia_proto::registry::StatusCode;
-use pavia_proto::session::ValidConfig;
 use pavia_proto::stream::Shape;
-use pavia_server::auth::{AllowAll, Permissive};
-use pavia_server::manifest::manifest;
+use pavia_server::auth::Permissive;
 use pavia_server::methods::{Accepts, Handler, HandlerContext, HandlerError, MethodEntry, MethodRegistry, StatusError};
-use pavia_server::session;
 use pavia_server::sessions::Registry;
-use pavia_server::websocket::{Config, Endpoint, Transport};
+use pavia_server::websocket::{Endpoint, Transport};
 use tokio::time::timeout;
 
 const MAX_UPLOAD_BYTES: u64 = 8 * 1024 * 1024;
@@ -66,19 +63,8 @@ fn methods() -> anyhow::Result<MethodRegistry<Handler>> {
   Ok(methods)
 }
 
-type Session = Pin<Box<dyn Future<Output = ()> + Send>>;
-
 fn endpoint() -> anyhow::Result<Endpoint<impl Fn(Transport) -> Session + Clone>> {
-  let methods = Arc::new(methods()?);
-  let config = Config::new("/rt", &ValidConfig::default()).with_manifest(&manifest("upload", &methods)?)?;
-  let sessions = Registry::new();
-  Ok(Endpoint::new(config, move |transport| -> Session {
-    let methods = Arc::clone(&methods);
-    let sessions = sessions.clone();
-    Box::pin(async move {
-      session::run(transport, &sessions, &methods, &Permissive, &Arc::new(AllowAll)).await;
-    })
-  }))
+  pavia_examples::endpoint("upload", Registry::new(), Arc::new(methods()?), Permissive)
 }
 
 #[tokio::main]

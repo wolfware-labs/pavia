@@ -1,14 +1,19 @@
 use std::fs;
 use std::io::ErrorKind;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::Arc;
 use std::time::Duration;
 
+use axum::body::{Body, to_bytes};
+use axum::http::{Request, StatusCode};
 use pavia_proto::session::ValidConfig;
-use pavia_server::methods::MethodRegistry;
+use pavia_server::auth::Permissive;
+use pavia_server::methods::{MethodEntry, MethodRegistry};
+use pavia_server::sessions::Registry;
 use pavia_server::websocket::{Config, Endpoint};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout};
 
 use super::{Page, bind, loopback, serve};
 
@@ -180,6 +185,22 @@ async fn serves_the_page_with_or_without_early_data() {
     let response = status(address, "/", headers).await;
     assert!(response.starts_with("HTTP/1.1 200 "), "{headers:?} got {response}");
   }
+}
+
+#[tokio::test]
+async fn serves_the_registered_example_contract() {
+  let mut methods = MethodRegistry::new();
+  methods
+    .register_client_method("sample/update", MethodEntry::notify(()).param::<u32>("value"))
+    .unwrap();
+  let methods = Arc::new(methods);
+  let endpoint = super::endpoint("sample", Registry::new(), Arc::clone(&methods), Permissive).unwrap();
+  let request = Request::get("/rt/.well-known/pavia/contract").body(()).unwrap();
+  let response = endpoint.respond(request, Instant::now(), None);
+  assert_eq!(response.status(), StatusCode::OK);
+  let expected = pavia_server::manifest::render("sample", &methods).unwrap();
+  let body = to_bytes(Body::new(response.into_body()), expected.len()).await.unwrap();
+  assert_eq!(body, expected);
 }
 
 #[tokio::test]

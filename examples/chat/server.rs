@@ -1,22 +1,19 @@
 //! Send room messages to a group and whispers to every session of a user.
 
 use std::path::Path;
-use std::pin::Pin;
 use std::sync::{Arc, LazyLock};
 
 use anyhow::Context;
 use pavia_contract::Contract;
+use pavia_examples::Session;
 use pavia_proto::data::Value;
 use pavia_proto::error::ErrorStatus;
 use pavia_proto::frame::{Auth, Token};
 use pavia_proto::registry::StatusCode;
-use pavia_proto::session::ValidConfig;
-use pavia_server::auth::{AllowAll, AuthFailure, Authenticator, Principal, RequestContext};
-use pavia_server::manifest::manifest;
+use pavia_server::auth::{AuthFailure, Authenticator, Principal, RequestContext};
 use pavia_server::methods::{Handler, HandlerContext, HandlerError, MethodEntry, MethodName, MethodRegistry, StatusError};
-use pavia_server::session;
 use pavia_server::sessions::{GroupName, Registry, Target, UserId};
-use pavia_server::websocket::{Config, Endpoint, Transport};
+use pavia_server::websocket::{Endpoint, Transport};
 
 const ROOMS: [&str; 2] = ["general", "random"];
 const MAX_TEXT_CHARS: usize = 500;
@@ -214,19 +211,8 @@ fn methods() -> anyhow::Result<MethodRegistry<Handler>> {
   Ok(methods)
 }
 
-type Session = Pin<Box<dyn Future<Output = ()> + Send>>;
-
 fn endpoint() -> anyhow::Result<Endpoint<impl Fn(Transport) -> Session + Clone>> {
-  let methods = Arc::new(methods()?);
-  let config = Config::new("/rt", &ValidConfig::default()).with_manifest(&manifest("chat", &methods)?)?;
-  let sessions = Registry::new();
-  Ok(Endpoint::new(config, move |transport| -> Session {
-    let methods = Arc::clone(&methods);
-    let sessions = sessions.clone();
-    Box::pin(async move {
-      session::run(transport, &sessions, &methods, &ExampleAuthenticator, &Arc::new(AllowAll)).await;
-    })
-  }))
+  pavia_examples::endpoint("chat", Registry::new(), Arc::new(methods()?), ExampleAuthenticator)
 }
 
 #[tokio::main]
