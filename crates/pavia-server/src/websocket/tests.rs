@@ -510,6 +510,29 @@ async fn serves_a_contract_reader_that_keeps_up_within_the_grace() {
   result.expect("the server never closed after the second answer").unwrap();
 }
 
+#[tokio::test]
+async fn forwards_the_inner_body_answer() {
+  let state = |body: &super::AnswerBody| (body.is_end_stream(), body.size_hint().exact());
+  let mut body = super::AnswerBody {
+    inner: Full::new(Bytes::from_static(b"abc")),
+    handover: None,
+  };
+  let before = state(&body);
+  let data = body.frame().await.unwrap().unwrap().into_data().unwrap();
+  assert_eq!(data.as_ref(), b"abc");
+  let after = state(&body);
+
+  let mut empty = super::AnswerBody {
+    inner: Full::<Bytes>::default(),
+    handover: None,
+  };
+  assert_eq!(
+    [before, after, state(&empty)],
+    [(false, Some(3)), (true, Some(0)), (true, Some(0))]
+  );
+  assert!(empty.frame().await.is_none());
+}
+
 #[test]
 fn forwards_the_inner_vectored_write_answer() {
   let (inner, plain) = tokio::io::duplex(1);
