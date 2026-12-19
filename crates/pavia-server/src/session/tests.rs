@@ -4130,6 +4130,18 @@ async fn answers_only_the_cut_own_text_when_a_long_error_fails_formatting() {
   .await;
 }
 
+#[test]
+fn bounds_one_long_write_to_one_character_past_the_limit() {
+  use super::failures::{Failure, Fault};
+
+  let fault = Fault::error(Failure::Unexpected, Box::new(io::Error::other("é".repeat(2048))));
+  assert_eq!(fault.message(), "é".repeat(513));
+
+  let prefixed = LongFailure("é".repeat(2048), io::Error::other("inner cause"));
+  let fault = Fault::error(Failure::Unexpected, Box::new(prefixed));
+  assert_eq!(fault.message(), format!("x{}", "é".repeat(512)));
+}
+
 #[tokio::test]
 async fn marks_the_cut_when_the_own_text_fills_the_bound_and_has_a_source() {
   let handler = Handler::fallible(0, |_| async {
