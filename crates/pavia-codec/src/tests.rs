@@ -1,8 +1,8 @@
 use pavia_contract::schema::{Definition, Enum, Field, Primitive, Struct, Type, Types, Variant};
-use pavia_proto::data::{Codec, DataLimits, DecodeError, EncodeError, Value};
+use pavia_proto::data::{self, Codec, DataLimits, DecodeError, EncodeError, Value};
 use proptest::prelude::*;
 
-use super::{Problem, cbor_order, decode, encode, scalar};
+use super::{Problem, TypedError, cbor_order, decode, encode, scalar};
 
 fn primitive(primitive: Primitive) -> Type {
   Type::from(primitive)
@@ -108,6 +108,78 @@ fn problem_of(ty: &Type, value: &Value, codec: Codec) -> (String, Problem) {
 fn decode_problem(ty: &Type, data: &[u8], codec: Codec) -> (String, Problem) {
   let error = decode(ty, &types(), data, codec, &DataLimits::default()).unwrap_err();
   (error.at().to_owned(), error.problem().clone())
+}
+
+#[test]
+fn classifies_each_problem_as_a_mismatch_or_a_codec_failure() {
+  let cases = [
+    (Problem::Decode(DecodeError::Malformed), None, Some(DecodeError::Malformed)),
+    (
+      Problem::Encode(EncodeError::DuplicateKey),
+      Some(EncodeError::DuplicateKey),
+      None,
+    ),
+    (Problem::Expected("u64"), None, None),
+    (Problem::OutOfRange("u8"), None, None),
+    (Problem::Tag(1), None, None),
+    (Problem::DuplicateKey("id".into()), None, None),
+    (Problem::MissingField("id".into()), None, None),
+    (Problem::UnknownField("id".into()), None, None),
+    (Problem::UnknownVariant("Idle".into()), None, None),
+    (Problem::TupleLength { expected: 1, found: 2 }, None, None),
+    (Problem::UnknownType("Event".into()), None, None),
+    (Problem::TooDeep, Some(EncodeError::TooDeep), None),
+  ];
+  for (problem, encode, decode) in cases {
+    let error = TypedError::new(problem);
+    assert_eq!(
+      (error.encode_failure(), error.decode_failure()),
+      (encode, decode),
+      "{error:?}"
+    );
+  }
+}
+
+#[test]
+fn classifies_refusals_from_encode_and_decode() {
+  let types = Types::new();
+  let unsigned = primitive(Primitive::U64);
+  let any = primitive(Primitive::Any);
+  let list = (0..17).fold(any.clone(), |inner, _| Type::List(Box::new(inner)));
+  let nan = Value::Float(f64::NAN);
+  let cases = [
+    (&unsigned, Value::Bool(true), Codec::Cbor, None),
+    (
+      &primitive(Primitive::F64),
+      nan.clone(),
+      Codec::Json,
+      Some(EncodeError::NotJson),
+    ),
+    (&any, Value::Array(vec![nan]), Codec::Json, Some(EncodeError::NotJson)),
+    (&any, arrays(17), Codec::Cbor, Some(EncodeError::TooDeep)),
+    (&list, arrays(17), Codec::Cbor, Some(EncodeError::TooDeep)),
+  ];
+  for (ty, value, codec, expected) in cases {
+    let error = encode(ty, &types, &value, codec).unwrap_err();
+    assert_eq!((error.encode_failure(), error.decode_failure()), (expected, None), "{ty:?}");
+  }
+
+  let limits = DataLimits::default();
+  let small = DataLimits {
+    max_decoded: 0,
+    ..DataLimits::default()
+  };
+  for (bytes, limits) in [([0x18], &limits), ([0x01], &small)] {
+    let expected = data::decode(&bytes, Codec::Cbor, limits).unwrap_err();
+    let error = decode(&unsigned, &types, &bytes, Codec::Cbor, limits).unwrap_err();
+    assert_eq!(
+      (error.encode_failure(), error.decode_failure()),
+      (None, Some(expected)),
+      "{bytes:?}"
+    );
+  }
+  let error = decode(&unsigned, &types, &[0x61, b'x'], Codec::Cbor, &limits).unwrap_err();
+  assert_eq!((error.encode_failure(), error.decode_failure()), (None, None));
 }
 
 #[test]

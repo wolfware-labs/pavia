@@ -35,6 +35,7 @@ use tokio_tungstenite::{WebSocketStream, client_async};
 use super::{
   CallRefusal, Calls, Disclosure, Failed, Lane, Outgoing, Refusal, RunningCall, Slot, Stop, authenticated, run, validate_call,
 };
+use crate::__private::register_typed;
 use crate::auth::{AllowAll, AuthFailure, Authenticator, Authorizer, Permissive, Principal, RequestContext};
 use crate::methods::{
   Delivered, EndpointContext, Finished, Handler, HandlerContext, HandlerError, ItemError, MethodEntry, MethodName,
@@ -1550,6 +1551,65 @@ async fn answers_a_call_with_the_handler_result() {
 }
 
 #[tokio::test]
+async fn refuses_a_wrong_typed_argument_before_dispatch() {
+  let runs = Arc::new(AtomicUsize::new(0));
+  let counted = Arc::clone(&runs);
+  let mut methods = MethodRegistry::new();
+  let handler = Handler::new(1, move |_| {
+    counted.fetch_add(1, Ordering::SeqCst);
+    async { Arg::Null }
+  });
+  register_typed(&mut methods, "chat/count", MethodEntry::call(handler).param::<u64>("n")).unwrap();
+  let mut socket = serving(Arc::new(methods)).await;
+  for (stream, data, message) in [
+    (
+      2,
+      &[0x81, 0x62, b'4', b'2'][..],
+      "arguments do not match the method signature",
+    ),
+    (4, &[0x18][..], "arguments do not decode"),
+  ] {
+    send(&mut socket, call_frame(stream, "chat/count", data)).await;
+    let answer = next_answer(&mut socket).await;
+    assert_refused(&answer, u64::from(stream), 3);
+    assert_eq!(answer.header[&7], Value::Text(message.into()));
+  }
+  assert_eq!(runs.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn decodes_decimal_json_arguments_only_for_typed_methods() {
+  let mut methods = MethodRegistry::new();
+  let check = Handler::new(1, |args| async move { Arg::Bool(args == [Arg::Unsigned(42)]) });
+  let entry = MethodEntry::call(check).param::<u64>("n").returns::<bool>();
+  register_typed(&mut methods, "chat/count", entry.clone()).unwrap();
+  methods.register_server_method("chat/raw", entry).unwrap();
+  let mut socket = serving_in_json(Arc::new(methods)).await;
+  send(&mut socket, call_frame(2, "chat/count", br#"["42"]"#)).await;
+  assert_eq!(next_answer(&mut socket).await.data, b"true");
+  send(&mut socket, call_frame(4, "chat/count", b"[42]")).await;
+  assert_refused(&next_answer(&mut socket).await, 4, 3);
+  send(&mut socket, call_frame(6, "chat/raw", br#"["42"]"#)).await;
+  assert_eq!(next_answer(&mut socket).await.data, b"false");
+}
+
+#[tokio::test]
+async fn drops_and_logs_a_notification_with_a_wrong_typed_argument() {
+  let (log, _logging) = capture_log();
+  let (methods, record, _) = notified();
+  let mut methods = (*methods).clone();
+  let handler = methods.server_method("chat/typing").unwrap().handler.clone();
+  register_typed(&mut methods, "chat/count", MethodEntry::notify(handler).param::<u64>("n")).unwrap();
+  let (mut socket, session) = serving_notified(Arc::new(methods)).await;
+  send(&mut socket, notification_frame("chat/count", GENERAL)).await;
+  pinged(&mut socket, 2).await;
+  assert_eq!(lines_naming(&log, "chat/count"), 1, "{}", log.text());
+  assert!(log.text().contains("notification with bad arguments dropped"));
+  assert_every_line_names(&log, &session);
+  assert!(record.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn refuses_a_wrong_argument_count_without_running_the_handler() {
   let (methods, runs) = chat();
   let mut socket = serving(methods).await;
@@ -1846,6 +1906,20 @@ async fn answers_internal_when_a_handler_panics_before_its_future_runs() {
   assert_error(&next_answer(&mut socket).await, 2, 13);
   send(&mut socket, call_frame(4, "chat/ping", &[0x80])).await;
   assert_eq!(next_answer(&mut socket).await.frame_type, 0x13);
+}
+
+#[tokio::test]
+async fn an_untyped_clone_uses_the_handlers_count_and_the_wire_value() {
+  let mut methods = MethodRegistry::new();
+  let echo = Handler::new(1, |mut args| async move { args.remove(0) });
+  register_typed(&mut methods, "chat/typed", MethodEntry::call(echo).param::<u64>("a")).unwrap();
+  let clone = methods.server_method("chat/typed").unwrap().clone().param::<String>("b");
+  methods.register_server_method("chat/raw", clone).unwrap();
+  let mut socket = serving_in_json(Arc::new(methods)).await;
+  send(&mut socket, call_frame(2, "chat/raw", b"[42]")).await;
+  let answer = next_answer(&mut socket).await;
+  assert_eq!(answer.frame_type, 0x13);
+  assert_eq!(answer.data, b"42");
 }
 
 #[tokio::test]
@@ -3077,10 +3151,10 @@ fn hands_its_sender_only_to_a_server_stream_call_and_listens_while_one_holds_it(
   let methods = MethodRegistry::new();
   let calls = bare_calls(&methods);
   assert!(!calls.yielding());
-  let unary = calls.yields(2, &Handler::new(0, |_| async { Arg::Null }));
+  let unary = calls.yields(2, &MethodEntry::call(Handler::new(0, |_| async { Arg::Null })));
   assert!(!calls.yielding());
   let stream = Handler::server_stream(0, |_, _, _| async { Ok(()) });
-  let streaming = calls.yields(4, &stream);
+  let streaming = calls.yields(4, &MethodEntry::call(stream));
   assert!(calls.yielding());
   drop(streaming);
   assert!(!calls.yielding());
@@ -3092,10 +3166,10 @@ fn listens_for_pulls_while_an_accepts_holds_the_sender_or_a_pull_is_queued() {
   let methods = MethodRegistry::new();
   let mut calls = bare_calls(&methods);
   assert!(!calls.accepting());
-  let unary = calls.accepts(2, &Handler::new(0, |_| async { Arg::Null }));
+  let unary = calls.accepts(2, &MethodEntry::call(Handler::new(0, |_| async { Arg::Null })));
   assert!(!calls.accepting());
   let upload = Handler::client_stream(0, |_, _, _| async { Ok(Arg::Null) });
-  let (mut accepts, _) = calls.accepts(4, &upload);
+  let (mut accepts, _) = calls.accepts(4, &MethodEntry::call(upload));
   assert!(calls.accepting());
   assert!(accepts.next().now_or_never().is_none());
   drop(accepts);
@@ -3110,7 +3184,7 @@ async fn keeps_listening_until_the_items_of_a_dropped_sink_are_drained() {
   let methods = MethodRegistry::new();
   let mut calls = bare_calls(&methods);
   let stream = Handler::server_stream(0, |_, _, _| async { Ok(()) });
-  let mut sink = calls.yields(2, &stream);
+  let mut sink = calls.yields(2, &MethodEntry::call(stream));
   assert!(sink.send(Arg::Null).now_or_never().is_none());
   drop(sink);
   assert!(calls.yielding());
@@ -3129,6 +3203,7 @@ async fn cancelled_after_it_finished(outcome: Result<Finished, Failed<CallRefusa
     stream: 2,
     method: MethodName::parse("chat/done").unwrap(),
     declares_error: false,
+    typing: None,
     stop: None,
     undecodable: None,
   };
@@ -3180,6 +3255,7 @@ async fn stopped_after_it_finished(outcome: Result<Finished, Failed<CallRefusal>
     stream: 2,
     method: MethodName::parse("chat/upload").unwrap(),
     declares_error: false,
+    typing: None,
     stop: None,
     undecodable: Some(Arc::clone(&flag)),
   };
@@ -3269,6 +3345,7 @@ where
     stream: 2,
     method: MethodName::parse("chat/upload").unwrap(),
     declares_error: false,
+    typing: None,
     stop: None,
     undecodable: Some(flag),
   };
@@ -3718,6 +3795,50 @@ async fn failure_log_gives_each_failure_kind_of_one_method_its_own_limit() {
   }
   assert_eq!(notices.next(), None);
   assert_every_line_names(&log, &id);
+}
+
+#[tokio::test]
+async fn typed_result_and_detail_overflows_are_unencodable() {
+  let (log, _guard) = capture_log();
+  let overflow = || Arg::Unsigned(u64::from(u32::MAX) + 1);
+  let result = Handler::new(0, move |_| async move { overflow() });
+  let detail = Handler::fallible(0, move |_| async move {
+    let code = ErrorStatus::try_from(StatusCode::NotFound).unwrap();
+    Err(StatusError::new(code, "missing").with_detail(overflow()).into())
+  });
+  let mut methods = MethodRegistry::new();
+  register_typed(&mut methods, "test/result", MethodEntry::call(result).returns::<u32>()).unwrap();
+  register_typed(&mut methods, "test/detail", MethodEntry::call(detail).error::<u32>()).unwrap();
+  let (mut socket, session) = serving_notified(Arc::new(methods)).await;
+  for (method, start) in [("test/result", 2), ("test/detail", 14)] {
+    internal_calls(&mut socket, method, start, 6).await;
+    assert_limited(&log, &session, method, "call", "u32 out of range");
+    assert!(
+      log
+        .text()
+        .lines()
+        .any(|line| line.contains(method) && line.contains("failure=Unencodable"))
+    );
+  }
+}
+
+#[tokio::test]
+async fn writes_typed_u64_results_and_details_as_decimal_json_strings() {
+  let result = Handler::new(0, |_| async { Arg::Unsigned(42) });
+  let detail = Handler::fallible(0, |_| async {
+    let code = ErrorStatus::try_from(StatusCode::NotFound).unwrap();
+    Err(StatusError::new(code, "missing").with_detail(Arg::Unsigned(42)).into())
+  });
+  let mut methods = MethodRegistry::new();
+  register_typed(&mut methods, "test/result", MethodEntry::call(result).returns::<u64>()).unwrap();
+  register_typed(&mut methods, "test/detail", MethodEntry::call(detail).error::<u64>()).unwrap();
+  let mut socket = serving_in_json(Arc::new(methods)).await;
+  for (stream, method, kind) in [(2, "test/result", 0x13), (4, "test/detail", 0x14)] {
+    send(&mut socket, call_frame(stream, method, b"[]")).await;
+    let answer = next_answer(&mut socket).await;
+    assert_eq!(answer.frame_type, kind);
+    assert_eq!(answer.data, br#""42""#);
+  }
 }
 
 #[tokio::test]
@@ -6013,6 +6134,7 @@ fn running_feed(
     stream,
     method: MethodName::parse("chat/feed").unwrap(),
     declares_error: false,
+    typing: None,
     stop: None,
     undecodable: None,
   };

@@ -2,13 +2,16 @@
 //! handler's task and handed to the session's task, which puts it on the wire as ITEM and answers
 //! whether it did.
 
+use std::sync::Arc;
+
 use bytes::Bytes;
+use pavia_codec::TypedError;
 use pavia_proto::data::{Codec, EncodeError, Value};
 use pavia_proto::session::ItemRefused;
 use thiserror::Error;
 use tokio::sync::{mpsc, oneshot};
 
-use super::{HandlerError, encode};
+use super::{HandlerError, Typing, encode};
 
 /// Where a server-stream or bidirectional handler sends its items, made by the session for each
 /// call of a handler made with [`Handler::server_stream`](super::Handler::server_stream) or
@@ -19,21 +22,27 @@ use super::{HandlerError, encode};
 #[derive(Debug)]
 pub struct Yields {
   codec: Codec,
+  typing: Option<Arc<Typing>>,
   call: Option<(u64, mpsc::Sender<Yielded>)>,
 }
 
 impl Yields {
   /// The sink of the call on `stream`, whose items go to the session's task through `session`.
-  pub(crate) const fn new(stream: u64, codec: Codec, session: mpsc::Sender<Yielded>) -> Self {
+  pub(crate) const fn new(stream: u64, codec: Codec, session: mpsc::Sender<Yielded>, typing: Option<Arc<Typing>>) -> Self {
     Self {
       codec,
+      typing,
       call: Some((stream, session)),
     }
   }
 
   /// A sink with no call behind it, for a handler that runs for a notification (§9.1).
   pub(crate) const fn closed(codec: Codec) -> Self {
-    Self { codec, call: None }
+    Self {
+      codec,
+      typing: None,
+      call: None,
+    }
   }
 
   /// Sends `item` as the call's next ITEM, encoded in the session codec (§8.3, §12.3). It returns
@@ -48,8 +57,10 @@ impl Yields {
   ///
   /// # Errors
   ///
-  /// - [`ItemError::Encode`] when the session codec cannot encode `item`, or it nests deeper than
-  ///   the client decodes (§12.3). Nothing leaves the handler's task.
+  /// - [`ItemError::Typed`] only when the item does not fit the registered yield type.
+  /// - [`ItemError::Encode`] on both typed and untyped methods when the session codec cannot
+  ///   encode `item` or it nests deeper than the client decodes (§12.3).
+  ///   Nothing leaves the handler's task.
   /// - [`ItemError::Refused`] with [`ItemRefused::TooLarge`] when its ITEM is above the client's
   ///   `max_frame` or the default header limit (§6.4); the call stays open.
   /// - [`ItemError::Refused`] with [`ItemRefused::Closed`] when the call takes no more items: it
@@ -57,7 +68,7 @@ impl Yields {
   ///
   /// It never returns [`ItemRefused::NoCredit`]: an ITEM short of credit waits instead.
   ///
-  /// Nothing is sent in any of these cases, and the handler may go on: `?` turns the first two
+  /// Nothing is sent in any of these cases, and the handler may go on: `?` turns the first three
   /// into an unexpected error, which ends the call INTERNAL, and the last into
   /// [`HandlerError::Closed`].
   ///
@@ -74,7 +85,18 @@ impl Yields {
     let Ok(slot) = session.reserve().await else {
       return Err(ItemError::Refused(ItemRefused::Closed));
     };
-    let data = encode(&item, self.codec, 0).map_err(ItemError::Encode)?;
+    let data = match &self.typing {
+      Some(typing) => {
+        let ty = typing.yields();
+        let encoded =
+          pavia_codec::encode(ty, &typing.types, &item, self.codec).map_err(|error| match error.encode_failure() {
+            Some(failure) => ItemError::Encode(failure),
+            None => ItemError::Typed(error),
+          })?;
+        Bytes::from(encoded)
+      }
+      None => encode(&item, self.codec, 0).map_err(ItemError::Encode)?,
+    };
     let (reply, answer) = oneshot::channel();
     slot.send(Yielded {
       stream: *stream,
@@ -102,8 +124,12 @@ pub(crate) struct Yielded {
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum ItemError {
+  /// The item does not fit the method's yield type. It has the wrong kind, falls outside the
+  /// allowed range, or has a missing or unknown field.
+  #[error("the item does not match the declared yield type")]
+  Typed(#[source] TypedError),
   /// The session codec cannot encode the item, or it nests deeper than the client decodes
-  /// (§12.3).
+  /// (§12.3). Typed methods also report codec failures here.
   #[error("the item does not encode")]
   Encode(#[source] EncodeError),
   /// The session did not send the item's ITEM.

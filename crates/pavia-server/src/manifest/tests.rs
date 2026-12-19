@@ -56,6 +56,37 @@ fn call(shape: Shape) -> MethodEntry<Handler> {
 }
 
 #[test]
+fn resolves_server_signatures_against_the_handler_and_the_method_kind() {
+  let name = crate::methods::MethodName::parse("s/method").unwrap();
+  for (entry, expected) in [
+    (
+      call(Shape::ServerStream),
+      Problem::Missing {
+        shape: "server_stream",
+        key: "yields",
+      },
+    ),
+    (
+      call(Shape::Unary).accepts::<String>(),
+      Problem::Unused {
+        what: "unary call".to_owned(),
+        key: "accepts",
+      },
+    ),
+    (
+      MethodEntry::call(handler(2)).param::<u64>("a"),
+      Problem::ParamCount { declared: 1, handler: 2 },
+    ),
+    (MethodEntry::notify(streaming(0)), Problem::NotifyBody),
+  ] {
+    let errors = super::resolve_server_method(&name, &entry, &mut TypeTable::new()).unwrap_err();
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].method(), &name);
+    assert_eq!(errors[0].problem(), &expected);
+  }
+}
+
+#[test]
 fn refuses_a_notify_method_whose_handler_is_a_server_stream() {
   let methods = server(vec![
     ("s/poke", MethodEntry::notify(streaming(0))),

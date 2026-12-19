@@ -3,6 +3,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
+use pavia_contract::schema::{Primitive, Type};
+use pavia_contract::{Contract, TypeError};
 use pavia_proto::data::{Codec, DataLimits, DecodeError, EncodeError, Value};
 use pavia_proto::error::ErrorStatus;
 use pavia_proto::registry::StatusCode;
@@ -15,9 +17,105 @@ use super::{
   AcceptError, Accepts, Delivered, EndpointContext, Finished, Handler, HandlerContext, HandlerError, InvalidMethodName,
   ItemError, Kind, MethodEntry, MethodName, MethodRegistry, Pull, RegisterError, StatusError, Undeclared, Yielded, Yields,
 };
+use crate::__private::register_typed;
 use crate::auth::Principal;
+use crate::manifest::{Problem, SignatureError};
 use crate::sessions::{GroupName, Queued, Registry, Welcomed};
 use crate::test_support::{EXPECT_WITHIN, nested, session_channel};
+
+#[test]
+fn rejects_invalid_typed_signatures_before_registration() {
+  mod other {
+    #[derive(pavia_contract::Contract)]
+    pub struct Shared(pub ());
+  }
+
+  #[derive(pavia_contract::Contract)]
+  #[expect(dead_code, reason = "only the contract definition is used")]
+  struct Shared(u64);
+
+  let stream = Handler::server_stream(0, |_, _, _| async { Ok(()) });
+  let unary = Handler::new(2, |_| async { Value::Null });
+  let mut methods = MethodRegistry::new();
+  for (entry, problem) in [
+    (
+      MethodEntry::call(stream.clone()).with_shape(Shape::ServerStream),
+      Problem::Missing {
+        shape: "server_stream",
+        key: "yields",
+      },
+    ),
+    (
+      MethodEntry::call(unary.clone()).param::<u64>("a"),
+      Problem::ParamCount { declared: 1, handler: 2 },
+    ),
+    (MethodEntry::notify(stream), Problem::NotifyBody),
+  ] {
+    let error = register_typed(&mut methods, "chat/send", entry).unwrap_err();
+    let RegisterError::Signatures(errors) = error else {
+      panic!("{error}");
+    };
+    assert_eq!(errors.iter().map(SignatureError::problem).collect::<Vec<_>>(), [&problem]);
+    assert!(methods.server_method("chat/send").is_none());
+  }
+  let entry = MethodEntry::call(unary).param::<Shared>("a").param::<other::Shared>("b");
+  let error = register_typed(&mut methods, "chat/send", entry).unwrap_err();
+  let RegisterError::Types(errors) = error else {
+    panic!("{error}");
+  };
+  assert!(matches!(errors.as_slice(), [TypeError::Collision { name }] if name == "Shared"));
+  assert!(methods.server_method("chat/send").is_none());
+}
+
+#[test]
+fn binds_parameter_types_in_order_only_for_typed_registration() {
+  let entry = MethodEntry::call(Handler::new(2, |_| async { Value::Null }))
+    .param::<u64>("a")
+    .param::<String>("b");
+  let mut methods = MethodRegistry::new();
+  register_typed(&mut methods, "chat/send", entry.clone()).unwrap();
+  methods.register_server_method("chat/raw", entry).unwrap();
+  let bound = methods.server_method("chat/send").unwrap();
+  let typing = bound.typing.as_ref().unwrap();
+  assert_eq!(
+    typing.params,
+    Type::Tuple(vec![Primitive::U64.into(), Primitive::String.into()])
+  );
+  assert!(methods.server_method("chat/raw").unwrap().typing.is_none());
+  let clone = bound.clone().param::<String>("c");
+  assert!(matches!(
+    register_typed(&mut methods, "chat/stale", clone.clone()),
+    Err(RegisterError::Signatures(_))
+  ));
+  methods.register_server_method("chat/clone", clone).unwrap();
+  assert!(methods.server_method("chat/clone").unwrap().typing.is_none());
+}
+
+fn client_stream_typing() -> Arc<super::Typing> {
+  let mut methods = MethodRegistry::new();
+  let handler = Handler::client_stream(0, |_, _, _| async { Ok(Value::Null) });
+  let entry = MethodEntry::call(handler)
+    .with_shape(Shape::ClientStream)
+    .accepts::<u64>()
+    .returns::<u32>()
+    .error::<String>();
+  register_typed(&mut methods, "chat/upload", entry).unwrap();
+  methods.server_method("chat/upload").unwrap().typing().unwrap().clone()
+}
+
+#[test]
+fn client_stream_types_match_the_registered_signature() {
+  let typing = client_stream_typing();
+  assert_eq!(typing.accepts(), &Primitive::U64.into());
+  assert_eq!(typing.returns(), &Primitive::U32.into());
+  assert_eq!(typing.error(), &Primitive::String.into());
+}
+
+#[test]
+#[should_panic(expected = "a typed sender requires a server_stream or bidi call with yields")]
+fn client_stream_has_no_yields_type() {
+  client_stream_typing().yields();
+}
 
 #[test]
 fn accepts_names_that_follow_the_rule() {
@@ -502,8 +600,12 @@ fn says_whether_a_method_declares_an_error_type() {
 }
 
 fn yields(codec: Codec) -> (Yields, mpsc::Receiver<Yielded>) {
+  yields_with_typing(codec, None)
+}
+
+fn yields_with_typing(codec: Codec, typing: Option<Arc<super::Typing>>) -> (Yields, mpsc::Receiver<Yielded>) {
   let (sender, receiver) = mpsc::channel(1);
-  (Yields::new(2, codec, sender), receiver)
+  (Yields::new(2, codec, sender, typing), receiver)
 }
 
 fn streaming(count: u64) -> Handler {
@@ -604,16 +706,48 @@ fn source() -> Source {
 }
 
 fn source_within(limits: DataLimits) -> Source {
+  source_with_typing(limits, None)
+}
+
+fn source_with_typing(limits: DataLimits, typing: Option<Arc<super::Typing>>) -> Source {
   let (asking, pulls) = mpsc::channel(4);
   let (delivery, delivered) = mpsc::channel(1);
   let undecodable = Arc::new(AtomicBool::new(false));
-  let accepts = Accepts::new(2, Codec::Cbor, limits, asking, delivered, Arc::clone(&undecodable));
+  let accepts = Accepts::new(2, Codec::Cbor, limits, asking, delivered, Arc::clone(&undecodable), typing);
   Source {
     accepts,
     pulls,
     delivery,
     undecodable,
   }
+}
+
+async fn typed_source_error(byte: u8) -> AcceptError {
+  let Source {
+    mut accepts,
+    mut pulls,
+    delivery,
+    undecodable,
+  } = source_with_typing(DataLimits::default(), Some(client_stream_typing()));
+  delivery.try_send(item(byte)).unwrap();
+  let error = accepts.next().await.unwrap_err();
+  assert!(undecodable.load(Ordering::Acquire));
+  assert_eq!(pulls.try_recv(), Ok(Pull::Next(2)));
+  assert_eq!(pulls.try_recv(), Ok(Pull::Undecodable(2)));
+  assert!(matches!(accepts.next().await, Err(AcceptError::Closed)));
+  error
+}
+
+#[tokio::test]
+async fn a_typed_source_marks_a_mismatched_item_undecodable() {
+  let error = typed_source_error(0xf5).await;
+  assert!(matches!(error, AcceptError::Typed(_)), "{error:?}");
+}
+
+#[tokio::test]
+async fn a_typed_source_reports_truncated_cbor_as_undecodable() {
+  let error = typed_source_error(0x18).await;
+  assert!(matches!(error, AcceptError::Undecodable(DecodeError::Malformed)), "{error:?}");
 }
 
 fn item(number: u8) -> Delivered {
@@ -788,6 +922,31 @@ async fn hands_each_item_to_the_session_encoded_and_returns_its_answer() {
   }
 }
 
+async fn typed_yield_error<T: Contract>(codec: Codec, item: Value) -> ItemError {
+  let mut methods = MethodRegistry::new();
+  let entry = MethodEntry::call(streaming(0)).with_shape(Shape::ServerStream).yields::<T>();
+  register_typed(&mut methods, "chat/feed", entry).unwrap();
+  let typing = methods.server_method("chat/feed").unwrap().typing().cloned();
+  let (mut sink, mut session) = yields_with_typing(codec, typing);
+  let error = tokio::time::timeout(EXPECT_WITHIN, sink.send(item))
+    .await
+    .expect("the item to be refused")
+    .unwrap_err();
+  assert!(matches!(session.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
+  error
+}
+
+#[tokio::test]
+async fn typed_yields_distinguish_codec_failures_from_type_mismatches() {
+  let mismatch = typed_yield_error::<u64>(Codec::Cbor, Value::Bool(true)).await;
+  assert!(
+    matches!(&mismatch, ItemError::Typed(error) if matches!(error.problem(), pavia_codec::Problem::Expected(_))),
+    "{mismatch:?}"
+  );
+  let error = typed_yield_error::<f64>(Codec::Json, Value::Float(f64::NAN)).await;
+  assert!(matches!(error, ItemError::Encode(EncodeError::NotJson)), "{error:?}");
+}
+
 #[tokio::test]
 async fn refuses_an_item_that_does_not_encode_and_hands_nothing_to_the_session() {
   let (mut yields, mut session) = yields(Codec::Cbor);
@@ -899,7 +1058,7 @@ async fn keeps_an_answer_the_session_gave_before_it_ended() {
 async fn refuses_an_item_whose_session_ends_while_it_encodes() {
   let (sender, receiver) = mpsc::channel(1);
   let queue = sender.clone();
-  let mut yields = Yields::new(2, Codec::Cbor, sender);
+  let mut yields = Yields::new(2, Codec::Cbor, sender, None);
   let large = Value::Array(vec![Value::Null; 1_000_000]);
   let sending = tokio::spawn(async move { yields.send(large).await });
   let reserved = async {

@@ -4,7 +4,7 @@ The Tokio runtime for a Pavia server runs one task per WebSocket session. It pro
 
 The server runs the session state machine of [`pavia-proto`](https://crates.io/crates/pavia-proto) and checks values against the types of [`pavia-contract`](https://crates.io/crates/pavia-contract).
 
-It re-exports both as `pavia_server::proto` and `pavia_server::contract`, so a server depends on this crate alone.
+It re-exports `pavia-proto` as `pavia_server::proto`, `pavia-contract` as `pavia_server::contract` and `pavia-codec` as `pavia_server::codec`. A server can use all three through `pavia-server`.
 
 ## Install
 

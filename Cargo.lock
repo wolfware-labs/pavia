@@ -827,6 +827,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "pavia-codec",
  "pavia-contract",
  "pavia-proto",
  "pavia-vectors",
