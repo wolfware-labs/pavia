@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Chat · Pavia</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <main>
+      <header>
+        <p class="method">Pavia / chat</p>
+        <h1>Rooms &amp; whispers</h1>
+        <output aria-live="polite">Sign in to start chatting.</output>
+      </header>
+      <section id="welcome" aria-label="Sign in">
+        <form id="signin">
+          <label for="credential">Example credential</label>
+          <div class="row">
+            <input id="credential" required autocomplete="off" spellcheck="false" aria-describedby="hint" />
+            <button>Sign in</button>
+          </div>
+          <p id="hint">Try a public credential below. Open a second tab to sign in as someone else.</p>
+        </form>
+        <dl>
+          <div><dt>ana</dt><dd>demo-amber</dd></div>
+          <div><dt>ben</dt><dd>demo-blue</dd></div>
+          <div><dt>cy</dt><dd>demo-coral</dd></div>
+        </dl>
+      </section>
+      <section id="chat" aria-label="Chat" hidden>
+        <div class="panel">
+          <div class="row">
+            <strong id="user"></strong>
+            <button id="signout" class="secondary">Sign out</button>
+          </div>
+          <form id="membership">
+            <label for="room">Room</label>
+            <div class="row">
+              <select id="room">
+                <option>general</option>
+                <option>random</option>
+              </select>
+              <button id="toggle">Join</button>
+            </div>
+          </form>
+          <form id="direct">
+            <label for="recipient">Recipient</label>
+            <input id="recipient" required placeholder="ana, ben or cy" autocomplete="off" />
+            <label for="private">Private message</label>
+            <input id="private" required autocomplete="off" />
+            <button>Whisper</button>
+            <p>Reaches every connected tab for that user.</p>
+          </form>
+        </div>
+        <div class="panel conversation">
+          <h2>Messages</h2>
+          <div role="log" aria-label="Messages"></div>
+          <form id="say">
+            <label for="message">Room message</label>
+            <div class="row">
+              <input id="message" required autocomplete="off" />
+              <button>Send</button>
+            </div>
+            <p>Join the selected room before sending. Up to 500 characters.</p>
+          </form>
+        </div>
+      </section>
+      <footer>Local example · Anyone with a demo credential can use that account.</footer>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

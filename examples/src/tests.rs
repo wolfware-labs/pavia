@@ -1,14 +1,19 @@
 use std::fs;
 use std::io::ErrorKind;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::Arc;
 use std::time::Duration;
 
+use axum::body::{Body, to_bytes};
+use axum::http::{Request, StatusCode};
 use pavia_proto::session::ValidConfig;
-use pavia_server::methods::MethodRegistry;
+use pavia_server::auth::Permissive;
+use pavia_server::methods::{MethodEntry, MethodRegistry};
+use pavia_server::sessions::Registry;
 use pavia_server::websocket::{Config, Endpoint};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout};
 
 use super::{Page, bind, loopback, serve};
 
@@ -118,6 +123,41 @@ async fn check_loopback_upgrade(listener: TcpListener) {
 }
 
 #[tokio::test]
+async fn the_example_session_closes_with_protocol_error_before_hello() {
+  let listener = bind().await.unwrap();
+  let address = listener.local_addr().unwrap();
+  let methods = Arc::new(MethodRegistry::new());
+  let endpoint = super::endpoint("sample", Registry::new(), methods, Permissive).unwrap();
+  tokio::spawn(serve(listener, endpoint, page()));
+
+  timeout(Duration::from_secs(5), async {
+    let mut socket = TcpStream::connect(address).await.unwrap();
+    let headers = upgrade_headers(&format!("http://{address}"));
+    let request = format!("GET /rt HTTP/1.1\r\nHost: {address}\r\n{headers}\r\n");
+    socket.write_all(request.as_bytes()).await.unwrap();
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+      head.push(socket.read_u8().await.unwrap());
+    }
+    assert!(head.starts_with(b"HTTP/1.1 101 "));
+
+    let masked_empty_text = [0x81, 0x80, 1, 2, 3, 4];
+    socket.write_all(&masked_empty_text).await.unwrap();
+    assert_eq!(socket.read_u8().await.unwrap(), 0x82);
+    let length = socket.read_u8().await.unwrap();
+    assert!(length <= 125);
+    let mut close = vec![0; usize::from(length)];
+    socket.read_exact(&mut close).await.unwrap();
+    assert!(close.starts_with(&[0, 7]));
+    assert_eq!(socket.read_u8().await.unwrap(), 0x88);
+    assert!((2..=125).contains(&socket.read_u8().await.unwrap()));
+    assert_eq!(socket.read_u16().await.unwrap(), 4001);
+  })
+  .await
+  .expect("the example session did not close");
+}
+
+#[tokio::test]
 async fn accepts_an_upgrade_from_the_bound_address() {
   check_loopback_upgrade(bind().await.unwrap()).await;
 }
@@ -180,6 +220,22 @@ async fn serves_the_page_with_or_without_early_data() {
     let response = status(address, "/", headers).await;
     assert!(response.starts_with("HTTP/1.1 200 "), "{headers:?} got {response}");
   }
+}
+
+#[tokio::test]
+async fn serves_the_registered_example_contract() {
+  let mut methods = MethodRegistry::new();
+  methods
+    .register_client_method("sample/update", MethodEntry::notify(()).param::<u32>("value"))
+    .unwrap();
+  let methods = Arc::new(methods);
+  let endpoint = super::endpoint("sample", Registry::new(), Arc::clone(&methods), Permissive).unwrap();
+  let request = Request::get("/rt/.well-known/pavia/contract").body(()).unwrap();
+  let response = endpoint.respond(request, Instant::now(), None);
+  assert_eq!(response.status(), StatusCode::OK);
+  let expected = pavia_server::manifest::render("sample", &methods).unwrap();
+  let body = to_bytes(Body::new(response.into_body()), expected.len()).await.unwrap();
+  assert_eq!(body, expected);
 }
 
 #[tokio::test]

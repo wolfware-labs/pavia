@@ -84,9 +84,11 @@ fn keeps_the_committed_demo_module_current() {
 
 #[test]
 fn keeps_the_committed_examples_modules_current() {
-  keeps_current(
-    "examples/upload/manifest.json",
-    Naming::Identity,
-    &["examples/upload/web/src/contract.ts"],
-  );
+  for name in ["upload", "chat"] {
+    keeps_current(
+      &format!("examples/{name}/manifest.json"),
+      Naming::Identity,
+      &[&format!("examples/{name}/web/src/contract.ts")],
+    );
+  }
 }

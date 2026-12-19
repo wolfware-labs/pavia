@@ -369,17 +369,21 @@ jobs:
       - name: Install the browsers
         working-directory: clients/typescript
         run: pnpm --filter @pavia/upload-app --fail-if-no-match exec playwright install --with-deps chromium firefox webkit
-      - name: Run the upload specs in three engines
+      - name: Run the upload and chat specs in three engines
         working-directory: clients/typescript
-        env:
-          PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ runner.temp }}/upload.json
         run: |
-          pnpm --filter @pavia/upload-app --fail-if-no-match run e2e --reporter=list,json
-          node -e '
-          const stats = require(process.argv[1]).stats;
-          console.log("expected " + stats.expected + ", unexpected " + stats.unexpected + ", flaky " + stats.flaky + ", skipped " + stats.skipped);
-          if (stats.expected !== 12 || stats.unexpected !== 0 || stats.flaky !== 0 || stats.skipped !== 0) process.exit(1);
-          ' "$PLAYWRIGHT_JSON_OUTPUT_FILE"
+          for entry in upload:12 chat:27; do
+            name=${entry%%:*}
+            expected=${entry#*:}
+            export PLAYWRIGHT_JSON_OUTPUT_FILE="$RUNNER_TEMP/$name.json"
+            pnpm --filter "@pavia/$name-app" --fail-if-no-match run e2e --reporter=list,json
+            node -e '
+            const stats = require(process.argv[1]).stats;
+            const expected = Number(process.argv[2]);
+            console.log("expected " + stats.expected + ", unexpected " + stats.unexpected + ", flaky " + stats.flaky + ", skipped " + stats.skipped);
+            if (stats.expected !== expected || stats.unexpected !== 0 || stats.flaky !== 0 || stats.skipped !== 0) process.exit(1);
+            ' "$PLAYWRIGHT_JSON_OUTPUT_FILE" "$expected"
+          done
       - name: Upload the traces
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

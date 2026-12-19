@@ -31,7 +31,9 @@ test("the server counts all 5 MiB", async ({ page }) => {
 
 test("the server refuses more than 8 MiB", async ({ page }) => {
   await upload(page, 8_454_144);
-  await expect(page.getByRole("status")).toHaveText("RESOURCE_EXHAUSTED", { timeout: 30_000 });
+  await expect(page.getByRole("status")).toHaveText("RESOURCE_EXHAUSTED: upload exceeds 8 MiB", {
+    timeout: 30_000,
+  });
 });
 
 test("an upgrade from another origin gets 403", async () => {
