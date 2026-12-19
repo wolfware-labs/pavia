@@ -46,7 +46,7 @@ Application routes keep hyper's write behavior. The host can set its own write t
 
 The connection stays open for other routes past the handshake deadline. A late upgrade can still get a 101 if the write succeeds immediately. The WebSocket session then closes with `HANDSHAKE_TIMEOUT`.
 
-In axum 0.8.9, `axum::serve(listener, app.into_make_service_with_connect_info::<Peer>())` sets no timeout for request heads or response writes. `Config::header_read_timeout` does not apply there.
+In axum 0.8.9, `axum::serve(listener, app.into_make_service_with_connect_info::<Peer>())` sets no request head timeout and supplies no `Handover`, so Pavia responses have no write bound and the router logs one error per mount. `Config::header_read_timeout` does not apply there.
 
 For a custom accept loop, follow [the server implementation](src/serve.rs). Call `Peer::from_tcp` on accept. Wrap the stream with `pavia_server::websocket::HttpWrites::new` and install both `Extension(ConnectInfo(peer))` and `Extension(handover)` on that connection's router. Set a timer and a request head timeout on hyper's HTTP/1 builder and enable upgrades.
 

@@ -6,7 +6,7 @@ use axum::extract::{ConnectInfo, Request};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::any;
-use pavia_server::websocket::{Endpoint, Transport};
+use pavia_server::websocket::{Endpoint, Handover, Transport};
 
 use crate::Peer;
 
@@ -20,6 +20,8 @@ use crate::Peer;
 /// Use [`crate::serve()`] to supply [`ConnectInfo<Peer>`] and bound the wait for the HTTP
 /// request head. Without peer information both paths return 500 and the router logs the
 /// configuration error once. The session handshake deadline counts from accept.
+/// With peer information but no [`Handover`], as with [`axum::serve()`], Pavia responses
+/// have no write bound and the router logs one error per mount.
 ///
 /// # Panics
 ///
@@ -34,9 +36,17 @@ where
   let path = literal(&endpoint.config().path);
   let contract = literal(&endpoint.config().contract_path());
   let missing = Arc::new(Once::new());
+  let unbounded = Arc::new(Once::new());
   let handler = any(move |request: Request| {
     let response = match request.extensions().get::<ConnectInfo<Peer>>().copied() {
-      Some(ConnectInfo(peer)) => endpoint.respond(request, peer.accepted(), Some(peer.addr())).map(Body::new),
+      Some(ConnectInfo(peer)) => {
+        if request.extensions().get::<Handover>().is_none() {
+          unbounded.call_once(|| {
+            tracing::error!("Missing Handover. Pavia responses have no write bound. Serve the router with pavia_axum::serve");
+          });
+        }
+        endpoint.respond(request, peer.accepted(), Some(peer.addr())).map(Body::new)
+      }
       None => {
         missing.call_once(|| {
           tracing::error!("missing ConnectInfo<Peer>, serve the router with pavia_axum::serve");

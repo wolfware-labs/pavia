@@ -52,7 +52,8 @@
 //! Keep-alive continues past the handshake deadline. A late upgrade that gets a 101 closes
 //! with `HANDSHAKE_TIMEOUT`.
 //!
-//! [`axum::serve()`] with connect info sets no request head or write timeout.
+//! [`axum::serve()`] with connect info sets no request head timeout and supplies no
+//! `Handover`, so Pavia responses have no write bound and the router logs one error per mount.
 //! In a custom accept loop, call [`Peer::from_tcp`] on accept, wrap the stream with
 //! [`pavia_server::websocket::HttpWrites::new`] and install `Extension(ConnectInfo(peer))`
 //! and `Extension(handover)` on the router. Give hyper a timer and a request head timeout.

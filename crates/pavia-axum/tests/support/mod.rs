@@ -145,7 +145,10 @@ pub async fn receive(socket: &mut Socket) -> Vec<Frame> {
 }
 
 pub async fn get(address: SocketAddr, path: &str) -> (u16, String) {
-  let mut stream = TcpStream::connect(address).await.unwrap();
+  get_on(TcpStream::connect(address).await.unwrap(), path).await
+}
+
+pub async fn get_on(mut stream: TcpStream, path: &str) -> (u16, String) {
   let request = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
   stream.write_all(request.as_bytes()).await.unwrap();
   let mut response = String::new();

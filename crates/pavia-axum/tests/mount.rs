@@ -183,6 +183,44 @@ async fn refuses_every_request_without_peer_info() {
 }
 
 #[tokio::test]
+async fn logs_once_when_served_without_a_write_bound() {
+  let (log, _guard) = capture_log();
+  let (app, contract) = published(CHAT, "chat", MethodRegistry::new());
+  let address = listen(app).await;
+  let first = TcpStream::connect(address).await.unwrap();
+  let second = TcpStream::connect(address).await.unwrap();
+  let peers = [first.local_addr().unwrap(), second.local_addr().unwrap()];
+  assert_eq!(support::get_on(first, CHAT).await.0, 426);
+  assert_eq!(
+    support::get_on(second, "/rt/.well-known/pavia/contract").await,
+    (200, contract)
+  );
+
+  let text = String::from_utf8(log.lock().unwrap().clone()).unwrap();
+  let errors: Vec<_> = text
+    .lines()
+    .filter(|line| line.contains("ERROR") && line.contains("Handover"))
+    .collect();
+  assert_eq!(errors.len(), 1, "{text}");
+  let (_, message) = errors[0].split_once("ERROR").unwrap();
+  for peer in peers {
+    assert!(!message.contains(&peer.ip().to_string()), "{text}");
+    assert!(!message.contains(&peer.port().to_string()), "{text}");
+  }
+}
+
+#[tokio::test]
+async fn serves_with_a_write_bound_without_logging_a_missing_handover() {
+  let (log, _guard) = capture_log();
+  let (app, contract) = published(CHAT, "chat", MethodRegistry::new());
+  let address = timed_listener(app, EXPECT_WITHIN).await;
+  assert_eq!(get(address, CHAT).await.0, 426);
+  assert_eq!(get(address, "/rt/.well-known/pavia/contract").await, (200, contract));
+  let text = String::from_utf8(log.lock().unwrap().clone()).unwrap();
+  assert!(!text.contains("Handover"), "{text}");
+}
+
+#[tokio::test]
 async fn refuses_other_spellings_of_the_path() {
   let (app, _) = published(CHAT, "chat", MethodRegistry::new());
   let address = listen(app.fallback(|| async { StatusCode::IM_A_TEAPOT })).await;

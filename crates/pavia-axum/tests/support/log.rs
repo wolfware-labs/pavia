@@ -1,6 +1,11 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use tracing::Dispatch;
+use tracing::subscriber::NoSubscriber;
 
 pub fn capture_log() -> (Arc<Mutex<Vec<u8>>>, tracing::subscriber::DefaultGuard) {
+  static OTHER: OnceLock<Dispatch> = OnceLock::new();
+  OTHER.get_or_init(|| Dispatch::new(NoSubscriber::default()));
   let log = Arc::new(Mutex::new(Vec::new()));
   let writer = Arc::clone(&log);
   let subscriber = tracing_subscriber::fmt()
