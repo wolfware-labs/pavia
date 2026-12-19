@@ -14,14 +14,13 @@ use pavia_server::methods::{Handler, MethodRegistry};
 use pavia_server::websocket::{Endpoint, Transport};
 use tokio::net::TcpListener;
 
-pub(crate) use origin::Origins;
 pub use page::Page;
 
 /// Combines one mounted endpoint with its page and upgrade policy.
-pub(crate) fn app(pavia: Router, page: Page, origins: &Origins) -> Router {
+pub(crate) fn app(pavia: Router, page: Page, address: SocketAddr) -> Router {
   pavia
     .merge(page.router())
-    .layer(from_fn_with_state(origins.clone(), origin::allow_origins))
+    .layer(from_fn_with_state(origin::Origins::new(address), origin::allow_origins))
 }
 
 /// Serves the built page and endpoint on an ephemeral loopback port.
@@ -62,7 +61,7 @@ where
   let address = listener.local_addr()?;
   loopback(address)?;
   let head_timeout = endpoint.config().header_read_timeout;
-  let router = app(pavia_axum::router(endpoint), page, &Origins::new(address.port()));
+  let router = app(pavia_axum::router(endpoint), page, address);
   println!("listening http://{address}/");
   pavia_axum::serve(listener, router, head_timeout).await.map_err(Into::into)
 }

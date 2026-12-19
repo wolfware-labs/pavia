@@ -1,17 +1,24 @@
+use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::Arc;
+
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderName, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::Response;
 
-/// The two browser origins allowed to upgrade on this listener.
+/// The browser origins allowed to upgrade on this listener.
 #[derive(Clone)]
-pub(crate) struct Origins([String; 2]);
+pub(super) struct Origins(Arc<[String]>);
 
 impl Origins {
-  /// Allows the numeric loopback address and localhost on the bound port.
+  /// Allows the bound address and port, with localhost as an alias for 127.0.0.1.
   #[must_use]
-  pub(crate) fn new(port: u16) -> Self {
-    Self([format!("http://127.0.0.1:{port}"), format!("http://localhost:{port}")])
+  pub(super) fn new(address: SocketAddr) -> Self {
+    let mut origins = vec![format!("http://{address}")];
+    if address.ip() == Ipv4Addr::LOCALHOST {
+      origins.push(format!("http://localhost:{}", address.port()));
+    }
+    Self(origins.into())
   }
 }
 

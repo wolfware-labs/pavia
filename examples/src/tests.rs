@@ -1,15 +1,18 @@
 use std::fs;
-use std::net::SocketAddr;
+use std::io::ErrorKind;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
 use pavia_proto::session::ValidConfig;
 use pavia_server::methods::MethodRegistry;
 use pavia_server::websocket::{Config, Endpoint};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::time::timeout;
 
 use super::{Page, bind, loopback, serve};
+
+pub(super) const ADDRESS: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 3210);
 
 pub(super) fn page() -> Page {
   let dist = tempfile::tempdir().unwrap();
@@ -34,7 +37,11 @@ async fn status(address: SocketAddr, path: &str, headers: &str) -> String {
 }
 
 async fn listen(config: Config) -> SocketAddr {
-  let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let listener = bind().await.unwrap();
+  serve_on(listener, config)
+}
+
+fn serve_on(listener: TcpListener, config: Config) -> SocketAddr {
   let address = listener.local_addr().unwrap();
   tokio::spawn(serve(listener, Endpoint::new(config, |_| async {}), page()));
   address
@@ -93,10 +100,7 @@ async fn reports_the_accept_error_after_listener_shutdown() {
     .await
     .unwrap()
     .unwrap_err();
-  assert_eq!(
-    error.downcast::<std::io::Error>().unwrap().kind(),
-    std::io::ErrorKind::InvalidInput
-  );
+  assert_eq!(error.downcast::<std::io::Error>().unwrap().kind(), ErrorKind::InvalidInput);
 }
 
 fn upgrade_headers(origin: &str) -> String {
@@ -106,11 +110,36 @@ fn upgrade_headers(origin: &str) -> String {
   )
 }
 
+async fn check_loopback_upgrade(listener: TcpListener) {
+  let address = serve_on(listener, Config::new("/rt", &ValidConfig::default()));
+  let headers = upgrade_headers(&format!("http://{address}"));
+  let response = status(address, "/rt", &headers).await;
+  assert!(response.starts_with("HTTP/1.1 101 "), "{address} got {response}");
+}
+
 #[tokio::test]
 async fn accepts_an_upgrade_from_the_bound_address() {
-  let address = listen(Config::new("/rt", &ValidConfig::default())).await;
-  let headers = upgrade_headers(&format!("http://{address}"));
-  assert!(status(address, "/rt", &headers).await.starts_with("HTTP/1.1 101 "));
+  check_loopback_upgrade(bind().await.unwrap()).await;
+}
+
+async fn check_optional_loopback(ip: IpAddr) {
+  match TcpListener::bind((ip, 0)).await {
+    Ok(listener) => check_loopback_upgrade(listener).await,
+    Err(error) if error.kind() == ErrorKind::AddrNotAvailable || (ip.is_ipv6() && TcpSocket::new_v6().is_err()) => {
+      eprintln!("skipping upgrade on {ip}: {error}");
+    }
+    Err(error) => panic!("could not bind {ip}: {error}"),
+  }
+}
+
+#[tokio::test]
+async fn accepts_an_upgrade_from_the_bound_ipv6_loopback() {
+  check_optional_loopback(Ipv6Addr::LOCALHOST.into()).await;
+}
+
+#[tokio::test]
+async fn accepts_an_upgrade_from_an_alternate_ipv4_loopback() {
+  check_optional_loopback([127, 0, 0, 2].into()).await;
 }
 
 #[tokio::test]

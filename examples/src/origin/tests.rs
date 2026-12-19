@@ -1,13 +1,20 @@
+use std::net::SocketAddr;
+
 use axum::body::Body;
 use axum::http::{HeaderValue, Request, StatusCode, header};
 use axum::{Router, routing::get};
 use tower::ServiceExt;
 
-use crate::{Origins, app, tests::page};
+use crate::app;
+use crate::tests::{ADDRESS, page};
 
 async fn upgrade(protocol: &str, connections: &[&str], origins: &[&[u8]]) -> StatusCode {
+  upgrade_on(ADDRESS, protocol, connections, origins).await
+}
+
+async fn upgrade_on(address: SocketAddr, protocol: &str, connections: &[&str], origins: &[&[u8]]) -> StatusCode {
   let endpoint = Router::new().route("/rt", get(|| async { StatusCode::NO_CONTENT }));
-  let router = app(endpoint, page(), &Origins::new(3210));
+  let router = app(endpoint, page(), address);
   let mut request = Request::get("/rt").header(header::UPGRADE, protocol);
   for connection in connections {
     request = request.header(header::CONNECTION, *connection);
@@ -19,13 +26,14 @@ async fn upgrade(protocol: &str, connections: &[&str], origins: &[&[u8]]) -> Sta
 }
 
 #[tokio::test]
-async fn rejects_every_origin_outside_the_two_loopback_urls() {
+async fn rejects_other_origins_on_the_default_listener() {
   for origin in [
     "http://other.example:3210",
     "http://127.0.0.1:3211",
     "https://localhost:3210",
     "http://localhost:3210/",
     "http://[::1]:3210",
+    "http://127.0.0.2:3210",
     " http://localhost:3210 ",
     "null",
     "",
@@ -37,6 +45,33 @@ async fn rejects_every_origin_outside_the_two_loopback_urls() {
     );
   }
   assert_eq!(upgrade("websocket", &["Upgrade"], &[&[0xff]]).await, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn other_loopback_listeners_accept_only_their_own_numeric_origin() {
+  for bound in ["[::1]:3210", "127.0.0.2:3210"] {
+    let address = bound.parse().unwrap();
+    for host in [
+      "[::1]:3210",
+      "[::1]:3211",
+      "127.0.0.2:3210",
+      "127.0.0.2:3211",
+      "127.0.0.1:3210",
+      "localhost:3210",
+    ] {
+      let origin = format!("http://{host}");
+      let expected = if host == bound {
+        StatusCode::NO_CONTENT
+      } else {
+        StatusCode::FORBIDDEN
+      };
+      assert_eq!(
+        upgrade_on(address, "websocket", &["Upgrade"], &[origin.as_bytes()]).await,
+        expected,
+        "{origin} on {bound}"
+      );
+    }
+  }
 }
 
 #[tokio::test]

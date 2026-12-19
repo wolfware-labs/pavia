@@ -5,11 +5,12 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
 use tower::ServiceExt;
 
-use crate::{Origins, Page, app, tests::page};
+use crate::tests::{ADDRESS, page};
+use crate::{Page, app};
 
 #[tokio::test]
 async fn serves_the_index_and_assets_after_the_build_directory_is_gone() {
-  let router = app(Router::new(), page(), &Origins::new(3210));
+  let router = app(Router::new(), page(), ADDRESS);
   for (path, mime, content) in [
     ("/", "text/html", "home"),
     ("/assets/main.js", "text/javascript", "script"),
@@ -29,7 +30,7 @@ async fn serves_the_index_and_assets_after_the_build_directory_is_gone() {
 
 #[tokio::test]
 async fn matches_only_exact_page_paths() {
-  let router = app(Router::new(), page(), &Origins::new(3210));
+  let router = app(Router::new(), page(), ADDRESS);
   for path in [
     "/assets/main.js/",
     "/index.html",
