@@ -42,7 +42,7 @@ where
       Some(ConnectInfo(peer)) => {
         if request.extensions().get::<Handover>().is_none() {
           unbounded.call_once(|| {
-            tracing::error!("Missing Handover. Pavia responses have no write bound. Serve the router with pavia_axum::serve");
+            tracing::error!("missing Handover, Pavia responses have no write bound; serve the router with pavia_axum::serve");
           });
         }
         endpoint.respond(request, peer.accepted(), Some(peer.addr())).map(Body::new)
