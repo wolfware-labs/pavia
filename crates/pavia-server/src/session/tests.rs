@@ -3290,12 +3290,10 @@ async fn keeps_listening_until_the_items_of_a_dropped_sink_are_drained() {
   assert!(!calls.yielding());
 }
 
-async fn cancelled_after_it_finished(outcome: Result<Finished, HandlerError>) -> Command {
+async fn answer_call_task(task: impl Future<Output = super::Settled> + Send + 'static, stop: Option<Stop>) -> Command {
   let methods = MethodRegistry::new();
   let mut calls = bare_calls(&methods);
-  let task = calls
-    .running
-    .spawn(async move { super::Settled::handler(Ok(outcome), Codec::Cbor, None, false) });
+  let task = calls.running.spawn(task);
   let running = RunningCall {
     stream: 2,
     method: MethodName::parse("chat/done").unwrap(),
@@ -3305,14 +3303,32 @@ async fn cancelled_after_it_finished(outcome: Result<Finished, HandlerError>) ->
   };
   calls.streams.insert(task.id(), running);
   calls.tasks.insert(2, task.clone());
-  eventually(|| task.is_finished(), "the handler to finish").await;
-  calls.stop(2, Stop::Cancelled);
+  if let Some(stop) = stop {
+    eventually(|| task.is_finished(), "the handler to finish").await;
+    calls.stop(2, stop);
+  }
   let joined = calls.running.join_next_with_id().await.unwrap();
   let Some(Input::Command(command)) = calls.answered(joined, &mut unestablished()) else {
     panic!("expected a command");
   };
   assert!(calls.streams.is_empty() && calls.tasks.is_empty());
   command
+}
+
+#[tokio::test]
+async fn answers_internal_and_logs_a_panic_outside_every_guard() {
+  let (log, _logging) = capture_log();
+  let command = answer_call_task(async { panic!("a bug in server code") }, None).await;
+  assert!(answers(&command, StatusCode::Internal), "{command:?}");
+  assert_failure_line(
+    &log,
+    r#"call panicked in server code stream=2 method="chat/done" panic=server code panicked"#,
+  );
+}
+
+async fn cancelled_after_it_finished(outcome: Result<Finished, HandlerError>) -> Command {
+  let task = async move { super::Settled::handler(Ok(outcome), Codec::Cbor, None, false) };
+  answer_call_task(task, Some(Stop::Cancelled)).await
 }
 
 #[tokio::test]
