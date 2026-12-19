@@ -16,6 +16,8 @@
 //! memory the formatter allocates internally.
 //! A recursive formatter that writes nothing at each level can still overflow the stack
 //! and abort the process before the writer sees any text.
+//! Even if every error in a source chain writes nothing, the `: ` separator at each level
+//! fills the writer within 513 levels.
 //!
 //! The session uses [`FailureLog::report`] to combine the scope and failure phrase into
 //! one line. Each registered method has separate counters by side and failure kind.

@@ -3915,6 +3915,30 @@ impl FailureTasks {
 }
 
 #[derive(Debug)]
+struct SilentLink {
+  next: OnceLock<&'static SilentLink>,
+  calls: Arc<AtomicUsize>,
+}
+
+impl SilentLink {
+  fn counted(&self) -> Option<&(dyn std::error::Error + 'static)> {
+    (self.calls.fetch_add(1, Ordering::Relaxed) + 1 < 100_000).then_some(self)
+  }
+}
+
+impl std::fmt::Display for SilentLink {
+  fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    Ok(())
+  }
+}
+
+impl std::error::Error for SilentLink {
+  fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+    self.next.get().unwrap().counted()
+  }
+}
+
+#[derive(Debug)]
 enum BrokenError {
   Display(Arc<FailureTasks>),
   Source(Arc<FailureTasks>),
@@ -3922,6 +3946,7 @@ enum BrokenError {
   Drop(Arc<FailureTasks>),
   Refuses,
   Writes(Arc<AtomicUsize>),
+  Silent(&'static SilentLink),
   Cycle,
 }
 
@@ -3944,6 +3969,7 @@ impl std::fmt::Display for BrokenError {
         }
         Ok(())
       }
+      Self::Silent(_) => Ok(()),
       Self::Cycle => {
         f.write_str(CHUNK)?;
         write!(f, "{}", std::error::Error::source(self).unwrap())
@@ -3956,6 +3982,7 @@ impl std::error::Error for BrokenError {
   fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
     match self {
       Self::Source(tasks) | Self::LongThenPanics(_, tasks) => tasks.fail("source"),
+      Self::Silent(link) => link.counted(),
       Self::Cycle => Some(self),
       _ => None,
     }
@@ -3994,11 +4021,16 @@ async fn check_panicking_call(
   disclosed: Option<&str>,
 ) {
   let (handler, tasks) = panicking_handler(fail);
-  check_broken_call(handler, message, field, disclosed).await;
+  check_broken_call(handler, message, || field, disclosed).await;
   assert_eq!(tasks.panicked.get().unwrap(), tasks.handler.get().unwrap());
 }
 
-async fn check_broken_call(handler: Handler, message: &str, field: &str, disclosed: Option<&str>) {
+async fn check_broken_call<F: std::fmt::Display>(
+  handler: Handler,
+  message: &str,
+  field: impl FnOnce() -> F,
+  disclosed: Option<&str>,
+) {
   let (log, _guard) = capture_log();
   let (mut methods, _) = chat();
   Arc::get_mut(&mut methods)
@@ -4013,6 +4045,7 @@ async fn check_broken_call(handler: Handler, message: &str, field: &str, disclos
   assert_error(&answer, 2, 13);
   assert_eq!(answer.header[&7], Value::Text(disclosed.unwrap_or("internal error").into()));
   pinged(&mut socket, 4).await;
+  let field = field();
   assert_failure_line(
     &log,
     &format!(
@@ -4029,7 +4062,7 @@ async fn logs_a_display_that_returns_an_error_as_a_formatting_failure() {
   check_broken_call(
     broken_handler(|| BrokenError::Refuses),
     "failed unexpectedly",
-    "error=outer: the error failed to format",
+    || "error=outer: the error failed to format",
     None,
   )
   .await;
@@ -4106,7 +4139,7 @@ async fn marks_the_cut_when_the_own_text_fills_the_bound_and_has_a_source() {
     )))
   });
   let field = format!("error=x{}…", "b".repeat(1023));
-  check_broken_call(handler, "failed unexpectedly", &field, None).await;
+  check_broken_call(handler, "failed unexpectedly", || field, None).await;
 }
 
 #[tokio::test]
@@ -4134,7 +4167,7 @@ async fn stops_formatting_a_display_that_writes_in_a_loop() {
   check_broken_call(
     broken_handler(move || BrokenError::Writes(Arc::clone(&writes))),
     "failed unexpectedly",
-    &truncated_chunks(),
+    truncated_chunks,
     None,
   )
   .await;
@@ -4146,10 +4179,42 @@ async fn stops_formatting_a_display_that_formats_its_own_cyclic_source() {
   check_broken_call(
     broken_handler(|| BrokenError::Cycle),
     "failed unexpectedly",
-    &truncated_chunks(),
+    truncated_chunks,
     None,
   )
   .await;
+}
+
+#[tokio::test]
+async fn ends_a_zero_width_cyclic_source_chain_at_the_byte_bound() {
+  for two_links in [false, true] {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let link = || -> &'static SilentLink {
+      Box::leak(Box::new(SilentLink {
+        next: OnceLock::new(),
+        calls: Arc::clone(&calls),
+      }))
+    };
+    let a = link();
+    if two_links {
+      let b = link();
+      a.next.set(b).unwrap();
+      b.next.set(a).unwrap();
+    } else {
+      a.next.set(a).unwrap();
+    }
+    let handler = broken_handler(move || BrokenError::Silent(a));
+    check_broken_call(
+      handler,
+      "failed unexpectedly",
+      || {
+        assert_eq!(calls.load(Ordering::Relaxed), 513);
+        format!("error={}…", ": ".repeat(512))
+      },
+      None,
+    )
+    .await;
+  }
 }
 
 async fn check_broken_notification(
