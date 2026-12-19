@@ -3,7 +3,7 @@ use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
@@ -32,9 +32,7 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::{Data, OpCode};
 use tokio_tungstenite::tungstenite::{Message, Utf8Bytes};
 use tokio_tungstenite::{WebSocketStream, client_async};
 
-use super::{
-  CallRefusal, Calls, Disclosure, Failed, Lane, Outgoing, Refusal, RunningCall, Slot, Stop, authenticated, run, validate_call,
-};
+use super::{Calls, Disclosure, Lane, Outgoing, Refusal, RunningCall, Slot, Stop, authenticated, run, validate_call};
 use crate::__private::register_typed;
 use crate::auth::{AllowAll, AuthFailure, Authenticator, Authorizer, Permissive, Principal, RequestContext};
 use crate::methods::{
@@ -718,6 +716,47 @@ impl Authenticator for PanicAt {
       Ok(Principal::anonymous())
     }
   }
+}
+
+struct PendingAuthentication;
+
+impl Authenticator for PendingAuthentication {
+  fn schemes(&self) -> &[String] {
+    &[]
+  }
+
+  async fn authenticate(&self, _: Option<&Auth>, _: &RequestContext) -> Result<Principal, AuthFailure> {
+    let _guard = PanicOnDrop;
+    std::future::pending().await
+  }
+}
+
+#[tokio::test(start_paused = true)]
+async fn authenticator_panic_on_drop_at_the_handshake_deadline_still_ends_the_session() {
+  let (log, _guard) = capture_log();
+  let (endpoint, mut endings) = recording_with(
+    &Registry::new(),
+    MethodRegistry::new(),
+    short_timeout(),
+    Arc::new(PendingAuthentication),
+    Arc::new(AllowAll),
+  );
+  let (client, server) = tokio::io::duplex(4096);
+  tokio::spawn(async move { endpoint.serve_connection(server, None).await });
+  let mut socket = open(client).await;
+  send(&mut socket, bearer_hello()).await;
+  let (binary, code, _) = closed(&mut socket).await;
+  assert_eq!(binary, [close_frame(12)]);
+  assert_eq!(code, WsCloseCode::from(4012));
+  assert!(matches!(
+    timeout(EXPECT_WITHIN, endings.recv()).await.unwrap().unwrap(),
+    Ending::Closed {
+      code: CloseCode::HandshakeTimeout,
+      by: Side::Server,
+      ..
+    }
+  ));
+  assert_failure_line(&log, "authenticator panicked panic=panic while stopping");
 }
 
 #[tokio::test]
@@ -2495,6 +2534,26 @@ fn assert_hidden(answer: &Answer) {
   assert!(answer.data.is_empty());
 }
 
+#[test]
+fn marks_a_detail_dropped_only_when_one_was_dropped() {
+  use super::Settled;
+
+  let code = ErrorStatus::try_from(StatusCode::NotFound).unwrap();
+  let plain = || StatusError::new(code, "missing");
+  let with_detail = || plain().with_detail(Arg::Unsigned(42));
+  for (status, declares_error, expected) in [
+    (plain(), false, false),
+    (with_detail(), true, false),
+    (with_detail(), false, true),
+  ] {
+    let settled = Settled::handler(Ok(Err(HandlerError::Status(status))), Codec::Cbor, None, declares_error);
+    assert!(
+      matches!(settled, Settled::Status { detail_dropped, .. } if detail_dropped == expected),
+      "declares_error={declares_error}, expected detail_dropped={expected}"
+    );
+  }
+}
+
 #[tokio::test]
 async fn drops_and_logs_the_detail_of_a_method_that_declares_no_error_type() {
   let (answer, logged) = logged_answer("users/peek").await;
@@ -3022,15 +3081,71 @@ async fn call_deadline_frees_the_only_slot_for_the_next_call() {
   assert_eq!(runs.load(Ordering::SeqCst), 2);
 }
 
+struct PanicOnDrop;
+impl Drop for PanicOnDrop {
+  fn drop(&mut self) {
+    panic!("panic while stopping")
+  }
+}
+
+struct PendingAuthorization(Notify);
+
+impl Authorizer for PendingAuthorization {
+  async fn authorize(&self, _: &Principal, _: &MethodName) -> bool {
+    let _guard = PanicOnDrop;
+    self.0.notify_one();
+    std::future::pending().await
+  }
+}
+
+async fn check_authorizer_drop(stop: Stop) {
+  let (log, _guard) = capture_log();
+  let mut methods = MethodRegistry::new();
+  methods
+    .register_server_method("chat/slow", MethodEntry::call(Handler::new(0, |_| async { Arg::Null })))
+    .unwrap();
+  let authorizer = Arc::new(PendingAuthorization(Notify::new()));
+  let (endpoint, _) = recording_with(
+    &Registry::new(),
+    methods,
+    SessionConfig::default(),
+    Arc::new(Permissive),
+    Arc::clone(&authorizer),
+  );
+  let (mut socket, id) = welcomed_over_duplex(&endpoint).await;
+  for stream in (2..=12).step_by(2) {
+    let (frame, code, msg) = match stop {
+      Stop::Cancelled => (call_frame(stream, "chat/slow", &[0x80]), 1, "cancelled"),
+      Stop::DeadlineExceeded => (call_with_deadline(stream, "chat/slow", 100), 4, "deadline exceeded"),
+    };
+    send(&mut socket, frame).await;
+    timeout(EXPECT_WITHIN, authorizer.0.notified()).await.unwrap();
+    if matches!(stop, Stop::Cancelled) {
+      send(&mut socket, cancel_frame(stream, None)).await;
+    }
+    let answer = next_answer(&mut socket).await;
+    assert_error(&answer, u64::from(stream), code);
+    assert_eq!(answer.header[&7], Value::Text(msg.into()));
+    assert_eq!(lines_naming(&log, "call authorizer panicked"), usize::from(stream / 2).min(5));
+    assert_eq!(lines_naming(&log, "call handler panicked"), 0);
+  }
+  assert_limited(&log, &id, "chat/slow", "call", "call authorizer panicked");
+  assert_eq!(lines_naming(&log, "failure=AuthorizerPanic"), 1);
+  assert_eq!(lines_naming(&log, "panic=panic while stopping"), 5);
+}
+
+#[tokio::test(start_paused = true)]
+async fn call_deadline_logs_an_authorizer_panic_on_drop_as_the_authorizer() {
+  check_authorizer_drop(Stop::DeadlineExceeded).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancel_logs_an_authorizer_panic_on_drop_as_the_authorizer() {
+  check_authorizer_drop(Stop::Cancelled).await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn call_deadline_logs_a_panic_on_drop_and_still_answers_deadline_exceeded() {
-  struct PanicOnDrop;
-  impl Drop for PanicOnDrop {
-    fn drop(&mut self) {
-      panic!("panic while stopping")
-    }
-  }
-
   let (log, _logging) = capture_log();
   let mut methods = MethodRegistry::new();
   methods
@@ -3122,8 +3237,8 @@ fn bare_calls_with<Z: Authorizer>(methods: &MethodRegistry<Handler>, authorizer:
     disclosure: Disclosure {
       generic: "internal error".to_owned(),
       disclose: false,
-      failures: super::FailureLog::default(),
     },
+    failures: super::FailureLog::default(),
     limits: DataLimits::default(),
     running: JoinSet::new(),
     streams: HashMap::new(),
@@ -3195,28 +3310,45 @@ async fn keeps_listening_until_the_items_of_a_dropped_sink_are_drained() {
   assert!(!calls.yielding());
 }
 
-async fn cancelled_after_it_finished(outcome: Result<Finished, Failed<CallRefusal>>) -> Command {
+async fn answer_call_task(task: impl Future<Output = super::Settled> + Send + 'static, stop: Option<Stop>) -> Command {
   let methods = MethodRegistry::new();
   let mut calls = bare_calls(&methods);
-  let task = calls.running.spawn(async move { outcome });
+  let task = calls.running.spawn(task);
   let running = RunningCall {
     stream: 2,
     method: MethodName::parse("chat/done").unwrap(),
-    declares_error: false,
-    typing: None,
+    drop_fault: Arc::default(),
     stop: None,
     undecodable: None,
   };
   calls.streams.insert(task.id(), running);
   calls.tasks.insert(2, task.clone());
-  eventually(|| task.is_finished(), "the handler to finish").await;
-  calls.stop(2, Stop::Cancelled);
+  if let Some(stop) = stop {
+    eventually(|| task.is_finished(), "the handler to finish").await;
+    calls.stop(2, stop);
+  }
   let joined = calls.running.join_next_with_id().await.unwrap();
   let Some(Input::Command(command)) = calls.answered(joined, &mut unestablished()) else {
     panic!("expected a command");
   };
   assert!(calls.streams.is_empty() && calls.tasks.is_empty());
   command
+}
+
+#[tokio::test]
+async fn answers_internal_and_logs_a_panic_outside_every_guard() {
+  let (log, _logging) = capture_log();
+  let command = answer_call_task(async { panic!("a bug in server code") }, None).await;
+  assert!(answers(&command, StatusCode::Internal), "{command:?}");
+  assert_failure_line(
+    &log,
+    r#"call panicked in server code stream=2 method="chat/done" panic=server code panicked"#,
+  );
+}
+
+async fn cancelled_after_it_finished(outcome: Result<Finished, HandlerError>) -> Command {
+  let task = async move { super::Settled::handler(Ok(outcome), Codec::Cbor, None, false) };
+  answer_call_task(task, Some(Stop::Cancelled)).await
 }
 
 #[tokio::test]
@@ -3234,7 +3366,7 @@ async fn answers_cancelled_for_a_handler_that_finished_before_the_cancel() {
   };
   assert!(cancelled(&cancelled_after_it_finished(Ok(Finished::Result(Arg::Null))).await));
   assert!(!log.text().contains("ERROR"));
-  let failed = Failed::Handler(HandlerError::unexpected("disk full"));
+  let failed = HandlerError::unexpected("disk full");
   assert!(cancelled(&cancelled_after_it_finished(Err(failed)).await));
   assert!(log.text().contains("call failed unexpectedly"), "{}", log.text());
 }
@@ -3246,16 +3378,17 @@ enum Interrupt {
   Undecodable,
 }
 
-async fn stopped_after_it_finished(outcome: Result<Finished, Failed<CallRefusal>>, stops: &[Interrupt]) -> Command {
+async fn stopped_after_it_finished(outcome: Result<Finished, HandlerError>, stops: &[Interrupt]) -> Command {
   let methods = MethodRegistry::new();
   let mut calls = bare_calls(&methods);
-  let task = calls.running.spawn(async move { outcome });
+  let task = calls
+    .running
+    .spawn(async move { super::Settled::handler(Ok(outcome), Codec::Cbor, None, false) });
   let flag = Arc::new(AtomicBool::new(false));
   let running = RunningCall {
     stream: 2,
     method: MethodName::parse("chat/upload").unwrap(),
-    declares_error: false,
-    typing: None,
+    drop_fault: Arc::default(),
     stop: None,
     undecodable: Some(Arc::clone(&flag)),
   };
@@ -3288,7 +3421,7 @@ async fn answers_invalid_argument_for_an_item_that_did_not_decode_whatever_the_h
   let (log, _logging) = capture_log();
   let returned = stopped_after_it_finished(Ok(Finished::Result(Arg::Null)), &[Interrupt::Undecodable]).await;
   assert!(answers(&returned, StatusCode::InvalidArgument), "{returned:?}");
-  let failed = Failed::Handler(HandlerError::unexpected("the item does not decode"));
+  let failed = HandlerError::unexpected("the item does not decode");
   let failing = stopped_after_it_finished(Err(failed), &[Interrupt::Undecodable]).await;
   assert!(answers(&failing, StatusCode::InvalidArgument), "{failing:?}");
   assert!(!log.text().contains("call failed unexpectedly"), "{}", log.text());
@@ -3328,24 +3461,26 @@ enum Act {
   Abort,
 }
 
-struct Settled {
+struct Outcome {
   command: Command,
   slots: usize,
 }
 
-async fn settled<F>(body: F, flagged: bool, acts: &[Act]) -> Settled
+async fn settled<F>(body: F, flagged: bool, acts: &[Act]) -> Outcome
 where
-  F: Future<Output = Result<Finished, Failed<CallRefusal>>> + Send + 'static,
+  F: Future<Output = Result<Finished, HandlerError>> + Send + 'static,
 {
   let methods = MethodRegistry::new();
   let mut calls = bare_calls(&methods);
-  let task = calls.running.spawn(body);
+  let task = calls.running.spawn(async move {
+    let running = super::Caught::start(super::Failure::HandlerPanic, None, || Box::pin(body));
+    super::Settled::handler(running.await, Codec::Cbor, None, false)
+  });
   let flag = Arc::new(AtomicBool::new(flagged));
   let running = RunningCall {
     stream: 2,
     method: MethodName::parse("chat/upload").unwrap(),
-    declares_error: false,
-    typing: None,
+    drop_fault: Arc::default(),
     stop: None,
     undecodable: Some(flag),
   };
@@ -3373,17 +3508,17 @@ where
   let Some(Input::Command(command)) = calls.answered(joined, &mut unestablished()) else {
     panic!("expected a command");
   };
-  Settled {
+  Outcome {
     command,
     slots: calls.slots.len(),
   }
 }
 
-async fn panics() -> Result<Finished, Failed<CallRefusal>> {
+async fn panics() -> Result<Finished, HandlerError> {
   panic!("the handler panicked on the decode error")
 }
 
-async fn hangs() -> Result<Finished, Failed<CallRefusal>> {
+async fn hangs() -> Result<Finished, HandlerError> {
   std::future::pending().await
 }
 
@@ -3407,8 +3542,8 @@ async fn panic_after_a_paused_sleep_answers_internal_and_logs_once() {
 async fn reads_the_undecodable_flag_on_every_way_a_handler_ends() {
   let (log, _logging) = capture_log();
   let returned = settled(async { Ok(Finished::Result(Arg::Null)) }, true, &[]).await;
-  let failed = settled(async { Err(Failed::Handler(HandlerError::unexpected("decode"))) }, true, &[]).await;
-  let closed = settled(async { Err(Failed::Handler(HandlerError::Closed)) }, true, &[]).await;
+  let failed = settled(async { Err(HandlerError::unexpected("decode")) }, true, &[]).await;
+  let closed = settled(async { Err(HandlerError::Closed) }, true, &[]).await;
   let panicked = settled(panics(), true, &[]).await;
   let aborted = settled(hangs(), true, &[Act::Abort]).await;
   for (how, outcome) in [
@@ -3449,12 +3584,7 @@ async fn answers_cancelled_over_the_undecodable_flag_whatever_the_handler_did() 
 #[tokio::test]
 async fn removes_the_slot_of_a_call_once_it_is_answered() {
   let returned = settled(async { Ok(Finished::Result(Arg::Null)) }, false, &[]).await;
-  let failed = settled(
-    async { Err(Failed::Handler(HandlerError::unexpected("disk full"))) },
-    false,
-    &[],
-  )
-  .await;
+  let failed = settled(async { Err(HandlerError::unexpected("disk full")) }, false, &[]).await;
   let cancelled = settled(async { Ok(Finished::Result(Arg::Null)) }, false, &[Act::Cancel]).await;
   let undecodable = settled(async { Ok(Finished::Result(Arg::Null)) }, false, &[Act::Undecodable]).await;
   let flagged = settled(panics(), true, &[]).await;
@@ -3715,6 +3845,690 @@ fn assert_limited(log: &Captured, session: &SessionId, method: &str, what: &str,
   }
   assert!(lines[5].contains(&format!("what=\"{what}\"")), "{}", lines[5]);
   assert!(lines[5].contains("no more of these failures are logged"), "{}", lines[5]);
+}
+
+impl Authorizer for PanicAt {
+  fn authorize(&self, _: &Principal, method: &MethodName) -> impl Future<Output = bool> + Send {
+    let fail = method.as_str() == "test/authorize";
+    if fail && matches!(self, Self::Construction) {
+      panic!("before authorization");
+    }
+    async move {
+      assert!(!fail, "during authorization");
+      true
+    }
+  }
+}
+
+struct ReadyThenPanics(&'static str);
+
+struct ReadyAuthorization {
+  panic_on_drop: bool,
+}
+
+impl Future for ReadyAuthorization {
+  type Output = bool;
+
+  fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<bool> {
+    Poll::Ready(true)
+  }
+}
+
+impl Drop for ReadyAuthorization {
+  fn drop(&mut self) {
+    assert!(!self.panic_on_drop, "after authorization");
+  }
+}
+
+impl Authorizer for ReadyThenPanics {
+  fn authorize(&self, _: &Principal, method: &MethodName) -> impl Future<Output = bool> + Send {
+    ReadyAuthorization {
+      panic_on_drop: method.as_str() == self.0,
+    }
+  }
+}
+
+#[tokio::test]
+async fn charges_an_authorizer_that_panics_when_dropped_after_ready_to_the_authorizer() {
+  let (log, _guard) = capture_log();
+  let (methods, runs) = chat();
+  let authorizer = Arc::new(ReadyThenPanics("chat/send"));
+  let (mut socket, id) = serving_as(methods, SessionConfig::default(), authorizer).await;
+  send(&mut socket, call_frame(2, "chat/send", GENERAL_HELLO)).await;
+  assert_refused(&next_answer(&mut socket).await, 2, 13);
+  assert_eq!(runs.load(Ordering::SeqCst), 0);
+  pinged(&mut socket, 4).await;
+  assert_failure_line(
+    &log,
+    &format!(
+      r#"call authorizer panicked session={:?} stream=2 method="chat/send" panic=after authorization"#,
+      id.as_str()
+    ),
+  );
+}
+
+#[tokio::test]
+async fn notification_lane_logs_an_authorizer_that_panics_when_dropped_after_ready() {
+  let (log, _guard) = capture_log();
+  let (methods, record, _) = notified();
+  let authorizer = Arc::new(ReadyThenPanics("chat/typing"));
+  let (mut socket, id) = serving_as(methods, SessionConfig::default(), authorizer).await;
+  send(&mut socket, notification_frame("chat/typing", GENERAL)).await;
+  send(&mut socket, notification_frame("test/fast", &[0x80])).await;
+  eventually(|| !record.lock().unwrap().is_empty(), "the next notification to run").await;
+  assert_eq!(*record.lock().unwrap(), ["b"]);
+  assert_failure_line(
+    &log,
+    &format!(
+      r#"notification authorizer panicked session={:?} method="chat/typing" panic=after authorization"#,
+      id.as_str()
+    ),
+  );
+}
+
+fn assert_failure_line(log: &Captured, expected: &str) {
+  let text = log.text();
+  let lines: Vec<_> = text.lines().filter(|line| line.contains(" ERROR ")).collect();
+  assert_eq!(lines.len(), 1, "{text}");
+  assert!(lines[0].ends_with(expected), "{text}\nexpected {expected}");
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("x{0}")]
+struct LongFailure(String, #[source] io::Error);
+
+#[derive(Debug, Default)]
+struct FailureTasks {
+  handler: OnceLock<tokio::task::Id>,
+  panicked: OnceLock<tokio::task::Id>,
+}
+
+impl FailureTasks {
+  fn fail(&self, cause: &str) -> ! {
+    self.panicked.set(tokio::task::id()).unwrap();
+    panic!("{cause} panicked")
+  }
+}
+
+#[derive(Debug)]
+struct SilentLink {
+  next: OnceLock<&'static SilentLink>,
+  calls: Arc<AtomicUsize>,
+}
+
+impl SilentLink {
+  fn counted(&self) -> Option<&(dyn std::error::Error + 'static)> {
+    (self.calls.fetch_add(1, Ordering::Relaxed) + 1 < 100_000).then_some(self)
+  }
+}
+
+impl std::fmt::Display for SilentLink {
+  fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    Ok(())
+  }
+}
+
+impl std::error::Error for SilentLink {
+  fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+    self.next.get().unwrap().counted()
+  }
+}
+
+#[derive(Debug)]
+enum BrokenError {
+  Display(Arc<FailureTasks>),
+  Source(Arc<FailureTasks>),
+  LongThenPanics(usize, Arc<FailureTasks>),
+  Drop(Arc<FailureTasks>),
+  Refuses,
+  Writes(Arc<AtomicUsize>),
+  Silent(&'static SilentLink),
+  Cycle,
+}
+
+const CHUNK: &str = "the next error in the chain: ";
+
+impl std::fmt::Display for BrokenError {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    match self {
+      Self::Display(tasks) => tasks.fail("display"),
+      Self::LongThenPanics(n, _) => f.write_str(&"a".repeat(*n)),
+      Self::Refuses => {
+        f.write_str("outer")?;
+        Err(std::fmt::Error)
+      }
+      Self::Source(_) | Self::Drop(_) => f.write_str("outer"),
+      Self::Writes(count) => {
+        for _ in 0..1_000_000 {
+          count.fetch_add(1, Ordering::Relaxed);
+          f.write_str(CHUNK)?;
+        }
+        Ok(())
+      }
+      Self::Silent(_) => Ok(()),
+      Self::Cycle => {
+        f.write_str(CHUNK)?;
+        write!(f, "{}", std::error::Error::source(self).unwrap())
+      }
+    }
+  }
+}
+
+impl std::error::Error for BrokenError {
+  fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+    match self {
+      Self::Source(tasks) | Self::LongThenPanics(_, tasks) => tasks.fail("source"),
+      Self::Silent(link) => link.counted(),
+      Self::Cycle => Some(self),
+      _ => None,
+    }
+  }
+}
+
+impl Drop for BrokenError {
+  fn drop(&mut self) {
+    if let Self::Drop(tasks) = self {
+      tasks.fail("drop");
+    }
+  }
+}
+
+fn broken_handler(error: impl Fn() -> BrokenError + Send + Sync + 'static) -> Handler {
+  Handler::fallible(0, move |_| {
+    let error = error();
+    async move { Err(HandlerError::unexpected(error)) }
+  })
+}
+
+fn panicking_handler(fail: impl Fn(Arc<FailureTasks>) -> BrokenError + Send + Sync + 'static) -> (Handler, Arc<FailureTasks>) {
+  let tasks = Arc::new(FailureTasks::default());
+  let observed = Arc::clone(&tasks);
+  let handler = broken_handler(move || {
+    observed.handler.set(tokio::task::id()).unwrap();
+    fail(Arc::clone(&observed))
+  });
+  (handler, tasks)
+}
+
+async fn check_panicking_call(
+  fail: impl Fn(Arc<FailureTasks>) -> BrokenError + Send + Sync + 'static,
+  message: &str,
+  field: &str,
+  disclosed: Option<&str>,
+) {
+  let (handler, tasks) = panicking_handler(fail);
+  check_broken_call(handler, message, || field, disclosed).await;
+  assert_eq!(tasks.panicked.get().unwrap(), tasks.handler.get().unwrap());
+}
+
+async fn check_broken_call<F: std::fmt::Display>(
+  handler: Handler,
+  message: &str,
+  field: impl FnOnce() -> F,
+  disclosed: Option<&str>,
+) {
+  let (log, _guard) = capture_log();
+  let (mut methods, _) = chat();
+  Arc::get_mut(&mut methods)
+    .unwrap()
+    .register_server_method("test/fail", MethodEntry::call(handler))
+    .unwrap();
+  let mut config = SessionConfig::default();
+  config.disclose_internal_errors = disclosed.is_some();
+  let (mut socket, id) = serving_as(methods, config, Arc::new(AllowAll)).await;
+  send(&mut socket, call_frame(2, "test/fail", &[0x80])).await;
+  let answer = next_answer(&mut socket).await;
+  assert_error(&answer, 2, 13);
+  assert_eq!(answer.header[&7], Value::Text(disclosed.unwrap_or("internal error").into()));
+  pinged(&mut socket, 4).await;
+  let field = field();
+  assert_failure_line(
+    &log,
+    &format!(
+      r#"call {message} session={:?} stream=2 method="test/fail" {field}"#,
+      id.as_str()
+    ),
+  );
+}
+
+const FORMATTING_PANIC: &str = "the error panicked while formatted";
+
+#[tokio::test]
+async fn logs_a_display_that_returns_an_error_as_a_formatting_failure() {
+  check_broken_call(
+    broken_handler(|| BrokenError::Refuses),
+    "failed unexpectedly",
+    || "error=outer: the error failed to format",
+    None,
+  )
+  .await;
+}
+
+#[tokio::test]
+async fn survives_an_unexpected_error_whose_display_panics() {
+  check_panicking_call(
+    BrokenError::Display,
+    "failed unexpectedly",
+    &format!("error={FORMATTING_PANIC}"),
+    None,
+  )
+  .await;
+}
+
+#[tokio::test]
+async fn survives_an_unexpected_error_whose_source_panics() {
+  check_panicking_call(
+    BrokenError::Source,
+    "failed unexpectedly",
+    &format!("error=outer: {FORMATTING_PANIC}"),
+    None,
+  )
+  .await;
+}
+
+#[tokio::test]
+async fn survives_an_unexpected_error_whose_drop_panics() {
+  check_panicking_call(BrokenError::Drop, "failed unexpectedly", "error=outer", None).await;
+}
+
+#[tokio::test]
+async fn survives_a_panic_payload_whose_drop_panics() {
+  check_panicking_call(
+    |tasks| std::panic::panic_any(BrokenError::Drop(tasks)),
+    "handler panicked",
+    "panic=the panic payload is not text",
+    None,
+  )
+  .await;
+}
+
+#[tokio::test]
+async fn shows_the_fallback_text_when_a_disclosed_error_panics_in_development() {
+  check_panicking_call(
+    BrokenError::Display,
+    "failed unexpectedly",
+    &format!("error={FORMATTING_PANIC}"),
+    Some(FORMATTING_PANIC),
+  )
+  .await;
+}
+
+#[tokio::test]
+async fn answers_only_the_cut_own_text_when_a_long_error_fails_formatting() {
+  let answer = "a".repeat(988);
+  let field = format!("error={answer}: {FORMATTING_PANIC}");
+  check_panicking_call(
+    |tasks| BrokenError::LongThenPanics(1000, tasks),
+    "failed unexpectedly",
+    &field,
+    Some(&answer),
+  )
+  .await;
+}
+
+#[test]
+fn bounds_one_long_write_to_one_character_past_the_limit() {
+  use super::failures::{Failure, Fault};
+
+  let fault = Fault::error(Failure::Unexpected, Box::new(io::Error::other("é".repeat(2048))));
+  assert_eq!(fault.message(), "é".repeat(513));
+
+  let prefixed = LongFailure("é".repeat(2048), io::Error::other("inner cause"));
+  let fault = Fault::error(Failure::Unexpected, Box::new(prefixed));
+  assert_eq!(fault.message(), format!("x{}", "é".repeat(512)));
+}
+
+#[tokio::test]
+async fn marks_the_cut_when_the_own_text_fills_the_bound_and_has_a_source() {
+  let handler = Handler::fallible(0, |_| async {
+    Err(HandlerError::unexpected(LongFailure(
+      "b".repeat(1023),
+      io::Error::other("inner cause"),
+    )))
+  });
+  let field = format!("error=x{}…", "b".repeat(1023));
+  check_broken_call(handler, "failed unexpectedly", || field, None).await;
+}
+
+#[tokio::test]
+async fn keeps_the_fallback_within_the_bound_after_a_long_error() {
+  let field = format!("error={}: {FORMATTING_PANIC}", "a".repeat(988));
+  check_panicking_call(
+    |tasks| BrokenError::LongThenPanics(1020, tasks),
+    "failed unexpectedly",
+    &field,
+    None,
+  )
+  .await;
+}
+
+fn truncated_chunks() -> String {
+  let bound = SessionConfig::MAX_INTERNAL_ERROR_MESSAGE;
+  let repeated = CHUNK.repeat(bound / CHUNK.len() + 1);
+  format!("error={}…", &repeated[..bound])
+}
+
+#[tokio::test]
+async fn stops_formatting_a_display_that_writes_in_a_loop() {
+  let count = Arc::new(AtomicUsize::new(0));
+  let writes = Arc::clone(&count);
+  check_broken_call(
+    broken_handler(move || BrokenError::Writes(Arc::clone(&writes))),
+    "failed unexpectedly",
+    truncated_chunks,
+    None,
+  )
+  .await;
+  assert!(count.load(Ordering::Relaxed) <= SessionConfig::MAX_INTERNAL_ERROR_MESSAGE / CHUNK.len() + 2);
+}
+
+#[tokio::test]
+async fn stops_formatting_a_display_that_formats_its_own_cyclic_source() {
+  check_broken_call(
+    broken_handler(|| BrokenError::Cycle),
+    "failed unexpectedly",
+    truncated_chunks,
+    None,
+  )
+  .await;
+}
+
+#[tokio::test]
+async fn ends_a_zero_width_cyclic_source_chain_at_the_byte_bound() {
+  for two_links in [false, true] {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let link = || -> &'static SilentLink {
+      Box::leak(Box::new(SilentLink {
+        next: OnceLock::new(),
+        calls: Arc::clone(&calls),
+      }))
+    };
+    let a = link();
+    if two_links {
+      let b = link();
+      a.next.set(b).unwrap();
+      b.next.set(a).unwrap();
+    } else {
+      a.next.set(a).unwrap();
+    }
+    let handler = broken_handler(move || BrokenError::Silent(a));
+    check_broken_call(
+      handler,
+      "failed unexpectedly",
+      || {
+        assert_eq!(calls.load(Ordering::Relaxed), 513);
+        format!("error={}…", ": ".repeat(512))
+      },
+      None,
+    )
+    .await;
+  }
+}
+
+async fn check_broken_notification(
+  fail: impl Fn(Arc<FailureTasks>) -> BrokenError + Send + Sync + 'static,
+  message: &str,
+  field: &str,
+) {
+  let (log, _guard) = capture_log();
+  let (mut methods, record, _) = notified();
+  let (handler, tasks) = panicking_handler(fail);
+  Arc::get_mut(&mut methods)
+    .unwrap()
+    .register_server_method("test/fail", MethodEntry::notify(handler))
+    .unwrap();
+  let (mut socket, id) = serving_notified(methods).await;
+  send(&mut socket, notification_frame("test/fail", &[0x80])).await;
+  send(&mut socket, notification_frame("test/fast", &[0x80])).await;
+  eventually(|| !record.lock().unwrap().is_empty(), "the next notification to run").await;
+  assert_eq!(*record.lock().unwrap(), ["b"]);
+  assert_failure_line(
+    &log,
+    &format!(
+      r#"notification {message} session={:?} method="test/fail" {field}"#,
+      id.as_str()
+    ),
+  );
+  assert_eq!(tasks.panicked.get().unwrap(), tasks.handler.get().unwrap());
+}
+
+#[tokio::test]
+async fn notification_lane_survives_an_error_whose_display_panics() {
+  check_broken_notification(
+    BrokenError::Display,
+    "failed unexpectedly",
+    &format!("error={FORMATTING_PANIC}"),
+  )
+  .await;
+}
+
+#[tokio::test]
+async fn notification_lane_survives_an_error_whose_source_panics() {
+  check_broken_notification(
+    BrokenError::Source,
+    "failed unexpectedly",
+    &format!("error=outer: {FORMATTING_PANIC}"),
+  )
+  .await;
+}
+
+#[tokio::test]
+async fn notification_lane_survives_an_error_whose_drop_panics() {
+  check_broken_notification(BrokenError::Drop, "failed unexpectedly", "error=outer").await;
+}
+
+#[tokio::test]
+async fn notification_lane_survives_a_panic_payload_whose_drop_panics() {
+  check_broken_notification(
+    |tasks| std::panic::panic_any(BrokenError::Drop(tasks)),
+    "handler panicked",
+    "panic=the panic payload is not text",
+  )
+  .await;
+}
+
+#[test]
+fn report_composes_the_line_of_each_reachable_failure() {
+  use super::failures::{Failure, FailureLog, Fault, Scope, report_authentication};
+
+  let method = MethodName::parse("test/fail").unwrap();
+  let mut failures = FailureLog::default();
+  for (failure, phrase, field) in [
+    (Failure::HandlerPanic, "handler panicked", "panic=oops"),
+    (Failure::AuthorizerPanic, "authorizer panicked", "panic=oops"),
+    (Failure::Unexpected, "failed unexpectedly", "error=oops"),
+    (Failure::Unencodable, "failed unexpectedly", "error=oops"),
+    (Failure::ServerPanic, "panicked in server code", "panic=server code panicked"),
+  ] {
+    let fault = match failure {
+      Failure::Unexpected | Failure::Unencodable => Fault::error(failure, Box::new(io::Error::other("oops"))),
+      Failure::HandlerPanic | Failure::AuthorizerPanic | Failure::AuthenticatorPanic | Failure::ServerPanic => {
+        Fault::panic(failure, Box::new("oops"))
+      }
+    };
+    {
+      let (log, _guard) = capture_log();
+      failures.report(
+        Some("s"),
+        Scope::Call {
+          stream: 2,
+          method: &method,
+        },
+        &fault,
+      );
+      assert_failure_line(
+        &log,
+        &format!(r#"call {phrase} session="s" stream=2 method="test/fail" {field}"#),
+      );
+    }
+    if failure != Failure::Unencodable {
+      let (log, _guard) = capture_log();
+      failures.report(Some("s"), Scope::Notification { method: &method }, &fault);
+      assert_failure_line(
+        &log,
+        &format!(r#"notification {phrase} session="s" method="test/fail" {field}"#),
+      );
+    }
+  }
+  let (log, _guard) = capture_log();
+  report_authentication(&Fault::panic(Failure::AuthenticatorPanic, Box::new("oops")));
+  assert_failure_line(&log, "authenticator panicked panic=oops");
+}
+
+#[tokio::test]
+async fn failure_table_answers_and_logs_each_side_stage_and_kind() {
+  let early = Handler::new(0, |_| -> std::future::Ready<Arg> { panic!("before handling") });
+  let mut calls = failing();
+  let methods = Arc::get_mut(&mut calls).unwrap();
+  for (method, handler) in [
+    ("test/authorize", Handler::new(0, |_| async { Arg::Null })),
+    ("test/early", early.clone()),
+    ("test/panic", Handler::new(0, |_| async { panic!("during\nhandling") })),
+    ("test/result", Handler::new(0, |_| async { Arg::Simple(25) })),
+    (
+      "test/long",
+      Handler::fallible(0, |_| async {
+        Err(HandlerError::unexpected(LongFailure(
+          "é".repeat(600),
+          io::Error::other("inner cause"),
+        )))
+      }),
+    ),
+  ] {
+    methods.register_server_method(method, MethodEntry::call(handler)).unwrap();
+  }
+  let cut = format!("x{}", "é".repeat(511));
+  let long = format!("error={cut}…");
+  let invalid = "simple value 20 to 31 has another form or none";
+  let encoding = format!("error={invalid}");
+  for disclose in [false, true] {
+    for (method, when, message, field, own) in [
+      (
+        "test/authorize",
+        PanicAt::Construction,
+        "call authorizer panicked",
+        "panic=before authorization",
+        "before authorization",
+      ),
+      (
+        "test/authorize",
+        PanicAt::FirstPoll,
+        "call authorizer panicked",
+        "panic=during authorization",
+        "during authorization",
+      ),
+      (
+        "test/early",
+        PanicAt::Construction,
+        "call handler panicked",
+        "panic=before handling",
+        "before handling",
+      ),
+      (
+        "test/panic",
+        PanicAt::FirstPoll,
+        "call handler panicked",
+        r"panic=during\nhandling",
+        "during\nhandling",
+      ),
+      (
+        "users/load",
+        PanicAt::FirstPoll,
+        "call failed unexpectedly",
+        "error=loading the user failed: disk full",
+        "loading the user failed",
+      ),
+      ("test/long", PanicAt::FirstPoll, "call failed unexpectedly", &long, &cut),
+      (
+        "test/result",
+        PanicAt::FirstPoll,
+        "call failed unexpectedly",
+        &encoding,
+        invalid,
+      ),
+      (
+        "users/odd",
+        PanicAt::FirstPoll,
+        "call failed unexpectedly",
+        &encoding,
+        invalid,
+      ),
+    ] {
+      let (log, _guard) = capture_log();
+      let mut config = SessionConfig::default();
+      config.disclose_internal_errors = disclose;
+      let (mut socket, id) = serving_as(Arc::clone(&calls), config, Arc::new(when)).await;
+      send(&mut socket, call_frame(2, method, &[0x80])).await;
+      let answer = next_answer(&mut socket).await;
+      if method == "test/authorize" {
+        assert_refused(&answer, 2, 13);
+      } else {
+        assert_error(&answer, 2, 13);
+      }
+      let expected = if disclose { own } else { "internal error" };
+      assert_eq!(answer.header[&7], Value::Text(expected.into()), "{method}");
+      assert_failure_line(
+        &log,
+        &format!("{message} session={:?} stream=2 method={method:?} {field}", id.as_str()),
+      );
+    }
+  }
+
+  let (mut notifications, _, _) = notified();
+  let methods = Arc::get_mut(&mut notifications).unwrap();
+  methods
+    .register_server_method("test/early", MethodEntry::notify(early))
+    .unwrap();
+  methods
+    .register_server_method(
+      "test/authorize",
+      MethodEntry::notify(Handler::new(0, |_| async { Arg::Null })),
+    )
+    .unwrap();
+  for (method, message, field) in [
+    (
+      "test/authorize",
+      "notification authorizer panicked",
+      "panic=during authorization",
+    ),
+    ("test/early", "notification handler panicked", "panic=before handling"),
+    ("test/panics", "notification handler panicked", "panic=handler bug"),
+    ("test/broken", "notification failed unexpectedly", "error=disk full"),
+  ] {
+    let (log, _guard) = capture_log();
+    let (mut socket, id) = serving_as(
+      Arc::clone(&notifications),
+      SessionConfig::default(),
+      Arc::new(PanicAt::FirstPoll),
+    )
+    .await;
+    send(&mut socket, notification_frame(method, &[0x80])).await;
+    eventually(|| lines_naming(&log, method) != 0, "the notification failure").await;
+    pinged(&mut socket, 2).await;
+    assert_failure_line(
+      &log,
+      &format!("{message} session={:?} method={method:?} {field}", id.as_str()),
+    );
+  }
+
+  for when in [PanicAt::Construction, PanicAt::FirstPoll] {
+    let (log, _guard) = capture_log();
+    let (address, ending) = listen_with(Registry::new(), SessionConfig::default(), Arc::new(when)).await;
+    let mut socket = open(TcpStream::connect(address).await.unwrap()).await;
+    send(&mut socket, hello_with_bearer(b"fail")).await;
+    let (binary, code, _) = closed(&mut socket).await;
+    assert_eq!(binary, [close_frame(8)]);
+    assert_eq!(code, WsCloseCode::from(4008));
+    assert_eq!(
+      ending.await.unwrap(),
+      Ending::Closed {
+        code: CloseCode::Internal,
+        msg: None,
+        by: Side::Server
+      }
+    );
+    assert_failure_line(&log, &format!("authenticator panicked panic={}…", "é".repeat(512)));
+  }
 }
 
 #[tokio::test]
@@ -6127,14 +6941,15 @@ fn parked_on(calls: &mut Calls<'_, AllowAll>, stream: u64) -> oneshot::Receiver<
 fn running_feed(
   calls: &mut Calls<'_, AllowAll>,
   stream: u64,
-  handler: impl Future<Output = Result<Finished, Failed<CallRefusal>>> + Send + 'static,
+  handler: impl Future<Output = Result<Finished, HandlerError>> + Send + 'static,
 ) {
-  let task = calls.running.spawn(handler);
+  let task = calls
+    .running
+    .spawn(async move { super::Settled::handler(Ok(handler.await), Codec::Cbor, None, false) });
   let running = RunningCall {
     stream,
     method: MethodName::parse("chat/feed").unwrap(),
-    declares_error: false,
-    typing: None,
+    drop_fault: Arc::default(),
     stop: None,
     undecodable: None,
   };

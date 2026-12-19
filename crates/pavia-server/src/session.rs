@@ -7,15 +7,12 @@
 //! to [`Transport::linger`] on a task of its own, so the peer reads the close before the
 //! connection drops.
 
-use std::any::Any;
 use std::collections::HashMap;
 use std::error::Error;
 use std::future::Future;
 use std::io;
-use std::panic::AssertUnwindSafe;
-use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -24,7 +21,7 @@ use pavia_contract::schema::{Type, Types};
 use pavia_proto::caps::Capability;
 use pavia_proto::data::{self, Codec, DataLimits, Value};
 use pavia_proto::error::ErrorStatus;
-use pavia_proto::frame::{Auth, Call, MetaValue};
+use pavia_proto::frame::{Auth, Call, Meta, MetaValue};
 use pavia_proto::registry::{CloseCode, StatusCode};
 use pavia_proto::session::{Admission, Command, Config as SessionConfig, Ending, Input, ItemRefused, Output, Session, Taken};
 use pavia_proto::session_id::SessionId;
@@ -48,7 +45,7 @@ mod failures;
 mod lane;
 mod outgoing;
 
-use failures::{Failure, FailureLog, error_chain, log_text, panic_message};
+use failures::{Caught, Failure, FailureLog, Fault, Scope, report_authentication};
 use lane::Lane;
 use outgoing::Outgoing;
 
@@ -57,7 +54,7 @@ const QUEUE_OVERFLOW: Input = Input::Command(Command::Close {
   msg: None,
 });
 
-type Authenticating<'a> = Pin<Box<dyn Future<Output = std::thread::Result<Result<Principal, AuthFailure>>> + Send + 'a>>;
+type Authenticating<'a> = Caught<'a, Result<Principal, AuthFailure>>;
 
 /// Runs a server session on `transport` until it ends.
 ///
@@ -105,16 +102,20 @@ type Authenticating<'a> = Pin<Box<dyn Future<Output = std::thread::Result<Result
 /// `send` dropped while that credit arrives may still have its item sent. A handler's
 /// [`StatusError`](crate::methods::StatusError) is answered as
 /// given, with its `meta`, and with its detail when the method declares an error type; otherwise the
-/// detail is dropped and logged, and ERROR carries an empty data section (§8.4). Any other failure
-/// (an unexpected handler error, a panic, a value the codec cannot encode or one nested deeper than
-/// the client decodes, §12.3) is answered INTERNAL with the configured generic message, or its own
-/// text cut to `MAX_INTERNAL_ERROR_MESSAGE` bytes in development mode (§8.4, §14). Both modes
-/// log the failure with `tracing`. The log joins an error and its sources with `: `, then cuts
-/// and escapes that text or the panic text using the same byte limit. A non-text panic payload
-/// is reported as `the panic payload is not text`.
-/// For each method and failure kind (authorizer panic, handler panic, unexpected error or
-/// encoding failure), the session logs five failures and one final notice. Every call still
-/// gets its answer.
+/// detail is dropped and logged, and ERROR carries an empty data section (§8.4).
+///
+/// An unexpected handler error, an application panic or an encoding failure (§12.3) produces
+/// an INTERNAL answer. The client gets the configured generic message. In development
+/// mode it gets the error's own text or the panic text, cut at a
+/// character boundary within [`SessionConfig::MAX_INTERNAL_ERROR_MESSAGE`] bytes (§8.4, §14).
+/// A non-text panic payload reads as `the panic payload is not text`.
+///
+/// In both modes the log joins an error and its sources with `: `, then cuts and escapes
+/// that text or the panic text using the same byte limit. For each method and failure kind
+/// (authorizer panic, handler panic, unexpected error, encoding failure or server panic),
+/// the session logs five failures and one final notice. It counts calls and notifications
+/// separately. Each call still gets its answer.
+///
 /// A bidirectional handler ([`Handler::bidi`]) has both: it takes the caller's items and sends its
 /// own, and the two halves of the call close independently. Its `Ok(())` sends END and closes only
 /// the response half; the call stays open, holding its `max_calls` slot, until the caller's END or
@@ -162,8 +163,8 @@ type Authenticating<'a> = Pin<Box<dyn Future<Output = std::thread::Result<Result
 /// accepts, the session gets a new ID and sends WELCOME; if the operating system cannot supply
 /// the ID's randomness, the session closes with INTERNAL instead.
 /// An authenticator panic is logged and closes the session with INTERNAL before registration.
-/// The driver uses [`AssertUnwindSafe`] because it drops the failed future without polling it
-/// again. The application remains responsible for any state shared across sessions, including
+/// If the authenticator panics as the session ends, the session logs the panic and keeps
+/// its original close reason. The application remains responsible for shared state, including
 /// state in the authenticator and authorizer.
 ///
 /// When a deadline has passed and a whole message is already readable, the message goes in
@@ -212,8 +213,8 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
     disclosure: Disclosure {
       generic: transport.session().internal_error_message().to_owned(),
       disclose: transport.session().disclose_internal_errors(),
-      failures: FailureLog::default(),
     },
+    failures: FailureLog::default(),
     limits: transport.session().data_limits(),
     running: JoinSet::new(),
     streams: HashMap::new(),
@@ -236,6 +237,7 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
     grace,
   };
   let context = transport.context().clone();
+  let authentication_fault = Arc::new(OnceLock::new());
   let mut authenticating: Option<Authenticating<'_>> = None;
   loop {
     let mut answered = false;
@@ -256,11 +258,8 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
             input
           }
           Ok(Err(failure)) => Input::AuthFailed(failure),
-          Err(payload) => {
-            tracing::error!(
-              panic = %log_text(panic_message(&*payload)),
-              "authenticator panicked"
-            );
+          Err(fault) => {
+            report_authentication(&fault);
             internal_close()
           }
         })
@@ -287,7 +286,7 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
         calls.answered(joined, &mut session)
       }
       Some(joined) = calls.lane.join() => {
-        calls.lane.finished(calls.id.as_deref().map(SessionId::as_str), joined);
+        calls.lane.finished(calls.id.as_deref().map(SessionId::as_str), &mut calls.failures, joined);
         continue;
       }
     };
@@ -305,11 +304,17 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
       Step::Continue => {}
       Step::Authenticate(auth) => {
         let context = &context;
-        authenticating = Some(Box::pin(
-          AssertUnwindSafe(async move { authenticator.authenticate(auth.as_ref(), context).await }).catch_unwind(),
+        authenticating = Some(Caught::start(
+          Failure::AuthenticatorPanic,
+          Some(Arc::clone(&authentication_fault)),
+          || Box::pin(async move { authenticator.authenticate(auth.as_ref(), context).await }),
         ));
       }
       Step::Ended(ending) => {
+        drop(authenticating);
+        if let Some(fault) = authentication_fault.get() {
+          report_authentication(fault);
+        }
         tokio::spawn(transport.linger());
         return ending;
       }
@@ -386,10 +391,12 @@ struct Calls<'a, Z> {
   principal: Arc<Principal>,
   /// The policy for disclosing unexpected handler errors.
   disclosure: Disclosure,
+  /// The failure log shared by calls and notifications.
+  failures: FailureLog,
   /// The limits for decoding data sections.
   limits: DataLimits,
   /// The tasks running incoming calls.
-  running: JoinSet<Result<Finished, Failed<CallRefusal>>>,
+  running: JoinSet<Settled>,
   /// The call state for each running task.
   streams: HashMap<task::Id, RunningCall>,
   /// The task to abort for each active stream.
@@ -428,86 +435,24 @@ struct Slot {
 struct RunningCall {
   stream: u64,
   method: MethodName,
-  declares_error: bool,
-  typing: Option<Arc<Typing>>,
+  drop_fault: Arc<OnceLock<Fault>>,
   stop: Option<Stop>,
   undecodable: Option<Arc<AtomicBool>>,
-}
-
-enum Failed<R> {
-  Refused(R),
-  Handler(HandlerError),
 }
 
 struct Disclosure {
   generic: String,
   disclose: bool,
-  failures: FailureLog,
 }
 
 impl Disclosure {
-  fn internal(
-    &mut self,
-    session: Option<&str>,
-    stream: u64,
-    method: &MethodName,
-    failure: Failure,
-    error: &(dyn Error + 'static),
-  ) -> Command {
-    if self.failures.admit(session, method, failure, "call") {
-      tracing::error!(
-        session,
-        stream,
-        method = method.as_str(),
-        error = %log_text(&error_chain(error)),
-        "call failed unexpectedly"
-      );
-    }
-    self.answer(stream, || error.to_string())
+  fn answer(&self, stream: u64, fault: &Fault) -> Command {
+    internal_error(stream, self.msg(fault))
   }
 
-  fn panicked(&mut self, session: Option<&str>, stream: u64, method: &MethodName, payload: &(dyn Any + Send)) -> Command {
-    let message = panic_message(payload);
-    if self.failures.admit(session, method, Failure::HandlerPanic, "call") {
-      tracing::error!(
-        session,
-        stream,
-        method = method.as_str(),
-        panic = %log_text(message),
-        "call handler panicked"
-      );
-    }
-    self.answer(stream, || message)
-  }
-
-  fn authorizer_panicked(
-    &mut self,
-    session: Option<&str>,
-    stream: u64,
-    method: &MethodName,
-    payload: &(dyn Any + Send),
-  ) -> String {
-    let message = panic_message(payload);
-    if self.failures.admit(session, method, Failure::AuthorizerPanic, "call") {
-      tracing::error!(
-        session,
-        stream,
-        method = method.as_str(),
-        panic = %log_text(message),
-        "call authorizer panicked"
-      );
-    }
-    self.message(|| message)
-  }
-
-  fn answer<T: AsRef<str>>(&self, stream: u64, message: impl FnOnce() -> T) -> Command {
-    internal_error(stream, self.message(message))
-  }
-
-  fn message<T: AsRef<str>>(&self, message: impl FnOnce() -> T) -> String {
+  fn msg(&self, fault: &Fault) -> String {
     if self.disclose {
-      let message = message();
-      let text = message.as_ref();
+      let text = fault.message();
       text[..text.floor_char_boundary(SessionConfig::MAX_INTERNAL_ERROR_MESSAGE)].to_owned()
     } else {
       self.generic.clone()
@@ -555,24 +500,63 @@ impl Refusal {
   }
 }
 
-struct CallRefusal {
-  admission: Admission,
-  reason: Refused,
+enum Settled {
+  Result(Bytes),
+  End,
+  Status {
+    code: StatusCode,
+    msg: String,
+    meta: Option<Meta>,
+    detail: Bytes,
+    detail_dropped: bool,
+  },
+  Closed,
+  Refused {
+    admission: Admission,
+    reason: Refused,
+  },
+  Faulted(Fault),
+}
+
+impl Settled {
+  fn handler(
+    guarded: Result<Result<Finished, HandlerError>, Fault>,
+    codec: Codec,
+    typing: Option<&Typing>,
+    declares_error: bool,
+  ) -> Self {
+    let outcome = match guarded {
+      Ok(outcome) => outcome,
+      Err(fault) => return Self::Faulted(fault),
+    };
+    let encoded = match outcome {
+      Ok(Finished::Result(value)) => encode_answer(&value, codec, typing.map(|t| (t.returns(), &t.types))).map(Self::Result),
+      Ok(Finished::End) => return Self::End,
+      Err(HandlerError::Closed) => return Self::Closed,
+      Err(HandlerError::Unexpected(error)) => return Self::Faulted(Fault::error(Failure::Unexpected, error)),
+      Err(HandlerError::Status(status)) => {
+        let (code, msg, detail, meta) = status.into_parts();
+        let detail_dropped = detail.is_some() && !declares_error;
+        let encoded = match detail {
+          Some(value) if declares_error => encode_answer(&value, codec, typing.map(|t| (t.error(), &t.types))),
+          _ => Ok(Bytes::new()),
+        };
+        encoded.map(|detail| Self::Status {
+          code: code.into(),
+          msg,
+          meta,
+          detail,
+          detail_dropped,
+        })
+      }
+    };
+    encoded.unwrap_or_else(|error| Self::Faulted(Fault::error(Failure::Unencodable, error)))
+  }
 }
 
 enum Refused {
   Denied(Refusal),
-  AuthorizerPanicked(Box<dyn Any + Send>),
-}
-
-async fn authorized(
-  authorizer: &impl Authorizer,
-  principal: &Principal,
-  method: &MethodName,
-) -> Result<bool, Box<dyn Any + Send>> {
-  AssertUnwindSafe(async { authorizer.authorize(principal, method).await })
-    .catch_unwind()
-    .await
+  Faulted(Fault),
 }
 
 fn dispatched(
@@ -689,6 +673,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
       authorizer: _,
       principal: _,
       disclosure: _,
+      failures,
       limits: _,
       running,
       streams,
@@ -707,6 +692,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     } = self;
     drop(std::mem::take(running));
     lane.end();
+    drop(std::mem::take(failures));
     drop(std::mem::take(streams));
     drop(std::mem::take(tasks));
     drop(std::mem::take(outgoing));
@@ -811,23 +797,32 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     let context = self.context();
     let yields = self.yields(stream, entry);
     let (accepts, undecodable) = self.accepts(stream, entry);
+    let codec = self.codec;
+    let typing = entry.typing().cloned();
+    let declares_error = entry.declares_error();
+    let drop_fault = Arc::new(OnceLock::new());
+    let slot = Arc::clone(&drop_fault);
     let task = self.running.spawn(async move {
-      let reason = match authorized(&*authorizer, context.principal(), &method).await {
+      let allowed = Caught::start(Failure::AuthorizerPanic, Some(Arc::clone(&slot)), || {
+        Box::pin(authorizer.authorize(context.principal(), &method))
+      })
+      .await;
+      let reason = match allowed {
         Ok(true) => {
-          return dispatched(admission, &handler, context, yields, accepts, arguments)
-            .await
-            .map_err(Failed::Handler);
+          let running = Caught::start(Failure::HandlerPanic, Some(slot), || {
+            dispatched(admission, &handler, context, yields, accepts, arguments)
+          });
+          return Settled::handler(running.await, codec, typing.as_deref(), declares_error);
         }
         Ok(false) => Refused::Denied(Refusal::denied(context.principal())),
-        Err(payload) => Refused::AuthorizerPanicked(payload),
+        Err(fault) => Refused::Faulted(fault),
       };
-      Err(Failed::Refused(CallRefusal { admission, reason }))
+      Settled::Refused { admission, reason }
     });
     let running = RunningCall {
       stream,
       method: name.clone(),
-      declares_error: entry.declares_error(),
-      typing: entry.typing().cloned(),
+      drop_fault,
       stop: None,
       undecodable,
     };
@@ -939,11 +934,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     }
   }
 
-  fn answered(
-    &mut self,
-    joined: Result<(task::Id, Result<Finished, Failed<CallRefusal>>), JoinError>,
-    session: &mut Session,
-  ) -> Option<Input> {
+  fn answered(&mut self, joined: Result<(task::Id, Settled), JoinError>, session: &mut Session) -> Option<Input> {
     let (id, answer) = match joined {
       Ok((id, answer)) => (id, Ok(answer)),
       Err(error) => (error.id(), Err(error)),
@@ -951,8 +942,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     let RunningCall {
       stream,
       method,
-      declares_error,
-      typing,
+      drop_fault,
       stop,
       undecodable,
     } = self.streams.remove(&id).expect("every running call has a stream");
@@ -963,23 +953,21 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
       return Some(Input::Command(undecodable_answer(stream)));
     }
     let id = self.id.as_deref().map(SessionId::as_str);
+    let mut report = |fault: &Fault| {
+      self.failures.report(id, Scope::Call { stream, method: &method }, fault);
+    };
     let command = match answer {
-      Ok(Ok(Finished::Result(value))) => {
-        match encode_answer(&value, self.codec, typing.as_deref().map(|t| (t.returns(), &t.types))) {
-          Ok(data) => Command::Result { stream, data },
-          Err(error) => self.disclosure.internal(id, stream, &method, Failure::Unencodable, &*error),
-        }
-      }
-      Ok(Ok(Finished::End)) => {
+      Ok(Settled::Result(data)) => Command::Result { stream, data },
+      Ok(Settled::End) => {
         Self::drain(session, stream);
         Command::End { stream }
       }
-      Ok(Err(Failed::Refused(CallRefusal { admission, reason }))) => {
+      Ok(Settled::Refused { admission, reason }) => {
         let refusal = match reason {
           Refused::Denied(refusal) => refusal,
-          Refused::AuthorizerPanicked(payload) => {
-            let msg = self.disclosure.authorizer_panicked(id, stream, &method, &*payload);
-            Refusal::new(StatusCode::Internal, msg)
+          Refused::Faulted(fault) => {
+            report(&fault);
+            Refusal::new(StatusCode::Internal, self.disclosure.msg(&fault))
           }
         };
         if let Some(stop) = stop {
@@ -988,37 +976,42 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
         session.refuse(admission, refusal.status, refusal.msg, Instant::now().into_std());
         return None;
       }
-      Ok(Err(Failed::Handler(HandlerError::Status(status)))) => {
-        let (code, msg, mut detail, meta) = status.into_parts();
-        if detail.is_some() && !declares_error {
+      Ok(Settled::Status {
+        code,
+        msg,
+        meta,
+        detail,
+        detail_dropped,
+      }) => {
+        if detail_dropped {
           tracing::warn!(
             stream,
             method = method.as_str(),
             "error detail dropped: the method declares no error type"
           );
-          detail = None;
         }
-        match detail.map_or(Ok(Bytes::new()), |detail| {
-          encode_answer(&detail, self.codec, typing.as_deref().map(|t| (t.error(), &t.types)))
-        }) {
-          Ok(detail) => Command::Error {
-            stream,
-            code: code.into(),
-            msg,
-            meta,
-            detail,
-          },
-          Err(error) => self.disclosure.internal(id, stream, &method, Failure::Unencodable, &*error),
+        Command::Error {
+          stream,
+          code,
+          msg,
+          meta,
+          detail,
         }
       }
-      Ok(Err(Failed::Handler(HandlerError::Unexpected(error)))) => {
-        self.disclosure.internal(id, stream, &method, Failure::Unexpected, &*error)
+      Ok(Settled::Closed) => self.disclosure.closed(stream),
+      Ok(Settled::Faulted(fault)) => {
+        report(&fault);
+        self.disclosure.answer(stream, &fault)
       }
-      Ok(Err(Failed::Handler(HandlerError::Closed))) => self.disclosure.closed(stream),
-      Err(error) => match error.try_into_panic() {
-        Ok(payload) => self.disclosure.panicked(id, stream, &method, &*payload),
-        Err(_) => Stop::Cancelled.answer(stream),
-      },
+      Err(error) => {
+        let joined = Fault::joined(error);
+        if let Some(fault) = drop_fault.get().or(joined.as_ref()) {
+          report(fault);
+          self.disclosure.answer(stream, fault)
+        } else {
+          Stop::Cancelled.answer(stream)
+        }
+      }
     };
     Some(Input::Command(stop.map_or(command, |stop| stop.answer(stream))))
   }

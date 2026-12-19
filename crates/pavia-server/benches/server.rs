@@ -41,6 +41,7 @@ use std::future::Future;
 use std::future::{poll_fn, ready};
 use std::hint::black_box;
 use std::pin::{Pin, pin};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::task::Poll;
 use std::time::Duration;
@@ -703,15 +704,19 @@ fn call_refusal_bench(c: &mut Criterion, name: &str, method: &str, authorizer: i
   });
 }
 
+fn missing_with_detail() -> Handler {
+  Handler::fallible(0, |_| async {
+    let code = ErrorStatus::try_from(StatusCode::NotFound).expect("an error status");
+    Err(StatusError::new(code, "missing").with_detail(Value::Unsigned(42)).into())
+  })
+}
+
 fn typed_loopback(codec: Codec) -> (Runtime, Client, mpsc::UnboundedReceiver<Value>) {
   let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
   let mut methods = MethodRegistry::new();
   let entry = MethodEntry::call(echo()).param::<u64>("number").returns::<u64>();
   register_typed(&mut methods, "bench/echo", entry).expect("a typed echo");
-  let fail = Handler::fallible(0, |_| async {
-    let code = ErrorStatus::try_from(StatusCode::NotFound).expect("an error status");
-    Err(StatusError::new(code, "missing").with_detail(Value::Unsigned(42)).into())
-  });
+  let fail = missing_with_detail();
   register_typed(&mut methods, "bench/fail", MethodEntry::call(fail).error::<u64>()).expect("a typed detail");
   let (ticked, ticks) = mpsc::unbounded_channel();
   let tick = Handler::new(1, move |mut args| {
@@ -787,23 +792,55 @@ fn session_loopback_call_authorizer_panic(c: &mut Criterion) {
   });
 }
 
-async fn call_deadline_round(client: &mut Client) -> Reply {
+async fn call_deadline_round(client: &mut Client, deadline: u64) -> Reply {
   client.stream += 2;
   let stream = client.stream;
   client
-    .send(call_frame(stream, "bench/wait", 0, black_box(&[0x80]), Some(0)))
+    .send(call_frame(stream, "bench/wait", 0, black_box(&[0x80]), Some(deadline)))
     .await;
   client.reply(stream).await
 }
 
 fn session_loopback_call_deadline(c: &mut Criterion) {
   let (runtime, mut client, _ticks) = loopback();
-  let reply = runtime.block_on(call_deadline_round(&mut client));
+  let reply = runtime.block_on(call_deadline_round(&mut client, 0));
   assert_eq!((reply.frame_type, reply.status()), (ERROR, Some(4)));
   let received = runtime.block_on(client.call("bench/echo", HELLO_ARGUMENT, None));
   assert!(matches!(received.as_slice(), [(_, RESULT, _)]));
   c.bench_function("session/loopback/call_deadline", |b| {
-    b.iter(|| runtime.block_on(call_deadline_round(&mut client)));
+    b.iter(|| runtime.block_on(call_deadline_round(&mut client, 0)));
+  });
+}
+
+struct PanicOnDrop<'a>(&'a AtomicBool);
+
+impl Drop for PanicOnDrop<'_> {
+  fn drop(&mut self) {
+    self.0.store(true, Ordering::Relaxed);
+    panic!("benchmark panic")
+  }
+}
+
+struct PendingAuthorizer(Arc<AtomicBool>);
+
+impl Authorizer for PendingAuthorizer {
+  async fn authorize(&self, _: &Principal, _: &MethodName) -> bool {
+    let _guard = PanicOnDrop(&self.0);
+    std::future::pending().await
+  }
+}
+
+fn session_loopback_call_deadline_drop_panic(c: &mut Criterion) {
+  with_silent_panics(|| {
+    let dropped = Arc::new(AtomicBool::new(false));
+    let (runtime, mut client, _ticks) = loopback_with(PendingAuthorizer(Arc::clone(&dropped)));
+    runtime.block_on(async { tokio::time::pause() });
+    let reply = runtime.block_on(call_deadline_round(&mut client, 10));
+    assert_eq!((reply.frame_type, reply.status()), (ERROR, Some(4)));
+    assert!(dropped.load(Ordering::Relaxed), "deadline dropped the pending authorizer");
+    c.bench_function("session/loopback/call_deadline_drop_panic", |b| {
+      b.iter(|| runtime.block_on(call_deadline_round(&mut client, 10)));
+    });
   });
 }
 
@@ -842,6 +879,73 @@ fn session_loopback_panic_call(c: &mut Criterion) {
 #[derive(Debug, thiserror::Error)]
 #[error("loading failed")]
 struct LoadFailed(#[source] std::io::Error);
+
+#[derive(Debug)]
+struct DisplayPanic;
+
+impl std::fmt::Display for DisplayPanic {
+  fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    panic!("benchmark panic")
+  }
+}
+
+impl std::error::Error for DisplayPanic {}
+
+fn session_loopback_failed_answers(c: &mut Criterion) {
+  let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
+  let mut methods = MethodRegistry::new();
+  let failure = Handler::fallible(0, |_| async { Err(HandlerError::unexpected(DisplayPanic)) });
+  let deep = Handler::new(0, |_| async {
+    (0..17).fold(Value::Null, |value, _| Value::Array(vec![value]))
+  });
+  let status = missing_with_detail();
+  for (method, entry) in [
+    ("bench/display", MethodEntry::call(failure)),
+    ("bench/deep", MethodEntry::call(deep)),
+    ("bench/detail", MethodEntry::call(status).error::<u64>()),
+  ] {
+    methods.register_server_method(method, entry).expect("a new name");
+  }
+  let mut config = SessionConfig::default();
+  config.disclose_internal_errors = true;
+  let registry = Registry::new();
+  let endpoint = endpoint_with("/rt", Arc::new(methods), registry.clone(), Permissive, AllowAll, config, drop);
+  let fresh = || runtime.block_on(connect(&endpoint, &registry));
+  let check = |method: &str, code: i128, message: &str, data: &[u8]| {
+    let mut client = fresh();
+    let reply = runtime.block_on(async {
+      client.send(call(2, method, &[0x80])).await;
+      client.reply(2).await
+    });
+    assert_eq!((reply.frame_type, reply.status()), (ERROR, Some(code)));
+    assert_eq!(value_at(&reply.header, 7).and_then(ciborium::Value::as_text), Some(message));
+    assert_eq!(reply.data, data);
+    assert_eq!(value_at(&reply.header, 45), None);
+  };
+  with_silent_panics(|| {
+    let subscriber = tracing_subscriber::fmt().with_writer(std::io::sink).finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    check("bench/display", 13, "the error panicked while formatted", &[]);
+    c.bench_function("session/loopback/log_display_panic_call", |b| {
+      b.iter_batched_ref(
+        fresh,
+        |client| runtime.block_on(client.call("bench/display", black_box(&[0x80]), None)),
+        BatchSize::PerIteration,
+      );
+    });
+  });
+  check("bench/deep", 13, &EncodeError::TooDeep.to_string(), &[]);
+  check("bench/detail", 5, "missing", &[0x18, 42]);
+  for (name, method) in [
+    ("session/loopback/unencodable_result", "bench/deep"),
+    ("session/loopback/status_detail", "bench/detail"),
+  ] {
+    let mut client = fresh();
+    c.bench_function(name, |b| {
+      b.iter(|| runtime.block_on(client.call(method, black_box(&[0x80]), None)));
+    });
+  }
+}
 
 fn session_loopback_log_unexpected(c: &mut Criterion) {
   let subscriber = tracing_subscriber::fmt().with_writer(std::io::sink).finish();
@@ -1786,6 +1890,62 @@ fn session_loopback_connect_authenticator_panic(c: &mut Criterion) {
   });
 }
 
+#[derive(Clone)]
+struct PendingAuthenticator(Arc<AtomicBool>);
+
+impl Authenticator for PendingAuthenticator {
+  fn schemes(&self) -> &[String] {
+    &[]
+  }
+
+  async fn authenticate(&self, _: Option<&Auth>, _: &RequestContext) -> Result<Principal, AuthFailure> {
+    self.0.store(true, Ordering::Relaxed);
+    std::future::pending().await
+  }
+}
+
+fn session_loopback_end_while_authenticating(c: &mut Criterion) {
+  let runtime = Builder::new_current_thread()
+    .enable_all()
+    .start_paused(true)
+    .build()
+    .expect("a runtime");
+  let registry = Registry::new();
+  let started = Arc::new(AtomicBool::new(false));
+  let (ended, mut endings) = mpsc::unbounded_channel();
+  let endpoint = endpoint_with(
+    "/rt",
+    Arc::new(MethodRegistry::new()),
+    registry.clone(),
+    PendingAuthenticator(Arc::clone(&started)),
+    AllowAll,
+    SessionConfig::default(),
+    move |ending| ended.send(ending).expect("the benchmark reads each ending"),
+  );
+  let mut connect = || {
+    runtime.block_on(async {
+      let mut socket = send_hello(endpoint_pipe(&endpoint), hello()).await;
+      let Some(Ok(Message::Binary(message))) = socket.next().await else {
+        panic!("no protocol CLOSE");
+      };
+      let ending = endings.recv().await.expect("the timed-out session ended");
+      (message, ending)
+    })
+  };
+  let (message, ending) = connect();
+  assert!(started.load(Ordering::Relaxed), "authentication was pending");
+  assert_eq!(message.as_ref(), frame(0, 0x07, &[0xa1, 0x06, 12], &[]));
+  assert!(matches!(
+    ending,
+    Ending::Closed {
+      code: CloseCode::HandshakeTimeout,
+      ..
+    }
+  ));
+  c.bench_function("session/loopback/end_while_authenticating", |b| b.iter(&mut connect));
+  assert!(registry.is_empty());
+}
+
 fn bench_internal_close(c: &mut Criterion, name: &str, auth: impl Authenticator + Clone + 'static) {
   let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
   let registry = Registry::new();
@@ -2235,6 +2395,9 @@ criterion_group!(
   session_loopback_call_authorizer_panic,
   session_loopback_notify_authorizer_panic,
   session_loopback_call_deadline,
+  session_loopback_call_deadline_drop_panic,
+  session_loopback_failed_answers,
+  session_loopback_end_while_authenticating,
   session_loopback_panic_call,
   session_loopback_panic_notify,
   session_loopback_log_unexpected,
