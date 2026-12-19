@@ -32,9 +32,10 @@ async function signIn(page: Page, user: User): Promise<void> {
   await expect(page.getByRole("status")).toHaveText(`Signed in as ${user}`);
 }
 
-async function join(page: Page): Promise<void> {
+async function join(page: Page, room = "general"): Promise<void> {
+  await page.getByRole("combobox").selectOption(room);
   await page.getByRole("button", { name: "Join" }).click();
-  await expect(page.getByRole("status")).toHaveText("Joined general");
+  await expect(page.getByRole("status")).toHaveText(`Joined ${room}`);
 }
 
 async function say(page: Page, text: string): Promise<void> {
@@ -42,30 +43,63 @@ async function say(page: Page, text: string): Promise<void> {
   await page.getByRole("button", { name: "Send" }).click();
 }
 
-async function whisper(page: Page, to: string, text: string): Promise<void> {
+async function sendWhisper(page: Page, to: string, text: string): Promise<void> {
   await page.getByLabel("Recipient").fill(to);
   await page.getByLabel("Private message").fill(text);
   await page.getByRole("button", { name: "Whisper" }).click();
+}
+
+async function whisper(page: Page, to: string, text: string): Promise<void> {
+  await sendWhisper(page, to, text);
   await expect(page.getByLabel("Private message")).toHaveValue("");
   await expect(page.getByRole("status")).toHaveText("Whisper accepted");
 }
 
 test("only members can speak and a room message reaches another member", async ({ page: ana, visitor }) => {
   const ben = await visitor();
+  const second = await ben.context().newPage();
+  const cy = await visitor();
   await signIn(ana, "ana");
   await signIn(ben, "ben");
+  await signIn(second, "ben");
+  await signIn(cy, "cy");
   await join(ben);
   await say(ana, "Too early");
   await expect(ana.getByRole("status")).toHaveText("PERMISSION_DENIED: join the room before sending");
   await join(ana);
   await say(ana, "Welcome to the room");
-  await expect(ben.getByRole("log")).toContainText("#general · ana");
-  await expect(ben.getByRole("log")).toContainText("Welcome to the room");
+  for (const member of [ana, ben]) {
+    await expect(member.getByRole("log")).toContainText("#general · ana");
+    await expect(member.getByRole("log")).toContainText("Welcome to the room");
+  }
+  await whisper(ana, "ben", "After general");
+  await whisper(ana, "cy", "After general");
+  for (const outsider of [second, cy]) {
+    await expect(outsider.getByRole("log")).toContainText("After general");
+    await expect(outsider.getByRole("log")).not.toContainText("Welcome to the room");
+  }
   await expect(ben.getByRole("log")).not.toContainText("Too early");
   await ana.getByRole("button", { name: "Leave" }).click();
   await expect(ana.getByRole("status")).toHaveText("Left general");
   await say(ana, "Too late");
   await expect(ana.getByRole("status")).toHaveText("PERMISSION_DENIED: join the room before sending");
+});
+
+test("random reaches its members and skips general", async ({ page: ana, visitor }) => {
+  const ben = await visitor();
+  const cy = await visitor();
+  await signIn(ana, "ana");
+  await signIn(ben, "ben");
+  await signIn(cy, "cy");
+  await join(ana, "random");
+  await join(ben, "random");
+  await join(cy);
+  await say(ana, "Only random");
+  await expect(ben.getByRole("log")).toContainText("#random · ana");
+  await expect(ben.getByRole("log")).toContainText("Only random");
+  await whisper(ana, "cy", "After random");
+  await expect(cy.getByRole("log")).toContainText("After random");
+  await expect(cy.getByRole("log")).not.toContainText("Only random");
 });
 
 test("a whisper reaches both of ben's tabs and skips cy", async ({ page: ana, visitor }) => {
@@ -137,4 +171,32 @@ test("the log keeps the latest 200 messages", async ({ page }) => {
   await expect(entries.last()).toContainText("Newest entry");
   await expect(entries).toHaveCount(200);
   await expect(entries.first()).toHaveText("2");
+});
+
+for (const method of ["say", "whisper"]) {
+  test(`${method} delivers 500 characters and refuses 501`, async ({ page: ana, visitor }) => {
+    const ben = await visitor();
+    await signIn(ana, "ana");
+    await signIn(ben, "ben");
+    if (method === "say") {
+      await join(ana);
+      await join(ben);
+    }
+    const send = (text: string) => method === "say" ? say(ana, text) : sendWhisper(ana, "ben", text);
+    await send("x".repeat(501));
+    await expect(ana.getByRole("status")).toHaveText("INVALID_ARGUMENT: message exceeds 500 characters");
+    const accepted = "é".repeat(500);
+    await send(accepted);
+    const messages = ben.getByRole("log").locator("span");
+    await expect(messages.last()).toHaveText(accepted);
+    await expect(messages).toHaveCount(1);
+  });
+}
+
+test("join refuses an unknown room", async ({ page }) => {
+  await signIn(page, "ana");
+  await page.evaluate(() => document.querySelector("select")!.add(new Option("other")));
+  await page.getByRole("combobox").selectOption("other");
+  await page.getByRole("button", { name: "Join" }).click();
+  await expect(page.getByRole("status")).toHaveText("INVALID_ARGUMENT: unknown room");
 });
