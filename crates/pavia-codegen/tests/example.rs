@@ -81,3 +81,12 @@ fn keeps_the_committed_demo_module_current() {
     &["clients/typescript/packages/demo/src/contract.ts"],
   );
 }
+
+#[test]
+fn keeps_the_committed_examples_modules_current() {
+  keeps_current(
+    "examples/upload/manifest.json",
+    Naming::Identity,
+    &["examples/upload/web/src/contract.ts"],
+  );
+}

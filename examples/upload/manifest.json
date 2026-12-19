@@ -1,0 +1,22 @@
+{
+  "channels": [],
+  "datagrams": [],
+  "name": "upload",
+  "pavia": 1,
+  "services": [
+    {
+      "client_methods": [],
+      "name": "files",
+      "server_methods": [
+        {
+          "accepts": "bytes",
+          "kind": "call",
+          "name": "upload",
+          "returns": "u64",
+          "shape": "client_stream"
+        }
+      ]
+    }
+  ],
+  "types": {}
+}

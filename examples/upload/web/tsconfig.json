@@ -1,0 +1,11 @@
+{
+  "extends": "../../../clients/typescript/tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "types": ["node"],
+    "paths": { "@pavia/client": ["../../../clients/typescript/packages/client/src/index.ts"] }
+  },
+  "include": ["src", "test"]
+}

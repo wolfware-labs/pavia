@@ -146,11 +146,12 @@ clients/              one directory per client platform, each with its own tooli
   typescript/           pnpm workspace with `@pavia/client`, the test-only `@pavia/vectors` and `@pavia/e2e`
                         (browser specs), the private example app `@pavia/example-chat`, and the private
                         demo page `@pavia/demo` (`bash scripts/demo.sh`)
-examples/             runnable example applications (from M7)
+examples/             loopback apps with generated TypeScript clients
+  upload/               stream a file and count bytes (`bash examples/run.sh upload`)
 scripts/              repository checks used by CI
 ```
 
-The Rust workspace is defined at the root and includes `crates/*` and `clients/rust`. Crate boundaries and the rules each crate must keep are in `docs/design/sans-io.md` and in every crate's README; `scripts/check-deps.sh` verifies them.
+The Rust workspace is defined at the root and includes `crates/*`, `clients/rust` and `examples`. Crate boundaries and the rules each crate must keep are in `docs/design/sans-io.md` and in every crate's README; `scripts/check-deps.sh` verifies them.
 
 ## Working on the spec
 

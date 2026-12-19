@@ -8,7 +8,8 @@ usage: scripts/check-deps.sh
 Checks the crate dependency rules of docs/design/sans-io.md and .github/copilot-instructions.md:
 for each forbid line, the normal dependency tree of the crate (cargo tree -e normal) must not
 hold any of the crates listed after it. The pavia-macros forbid line must list every other
-workspace crate whose name starts with pavia-.
+workspace crate whose name starts with pavia-. The check also rejects any workspace crate
+that pulls in pavia-examples as a normal dependency, directly or transitively.
 
 Run it from the repository root. CHECK_DEPS_MANIFEST, when set, names the Cargo.toml of the
 workspace to check (passed to cargo tree and cargo metadata as --manifest-path).
@@ -69,11 +70,20 @@ forbid pavia-codegen         pavia-proto pavia-server tokio
 forbid pavia-server          axum
 forbid pavia-client          pavia-server axum
 forbid pavia-cli             pavia-server pavia-axum axum
-forbid pavia-macros          pavia-axum pavia-cli pavia-client pavia-codec pavia-codegen pavia-contract pavia-proto pavia-server pavia-vectors pavia-webtransport
+forbid pavia-macros          pavia-axum pavia-cli pavia-client pavia-codec pavia-codegen pavia-contract pavia-examples pavia-proto pavia-server pavia-vectors pavia-webtransport
 
-missing=$(cargo metadata "${manifest[@]}" --no-deps --format-version 1 | jq -r --args '
+metadata=$(cargo metadata "${manifest[@]}" --no-deps --format-version 1)
+members=$(jq -r '.packages[].name' <<<"$metadata")
+while IFS= read -r member; do
+  case "$member" in
+    pavia-examples | pavia-macros) continue ;;
+    *) forbid "$member" pavia-examples ;;
+  esac
+done <<<"$members"
+
+missing=$(jq -r --args '
   ([.packages[].name | select(startswith("pavia-"))] - ["pavia-macros"] - $ARGS.positional)[]
-' "${macro_bans[@]}")
+' "${macro_bans[@]}" <<<"$metadata")
 if [ -n "$missing" ]; then
   while IFS= read -r name; do
     echo "check-deps: pavia-macros forbid line misses $name" >&2

@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>File upload · Pavia</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <main>
+      <p class="method">Pavia / files/upload</p>
+      <h1>File upload</h1>
+      <p>The local server counts the bytes as they arrive and discards each chunk.</p>
+      <form>
+        <label for="file">Choose a file</label>
+        <input id="file" type="file" required aria-describedby="limits" />
+        <p id="limits">Up to 8 MiB in 60 seconds</p>
+        <button type="submit">Upload</button>
+        <output for="file" aria-live="polite"></output>
+      </form>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

@@ -2,7 +2,7 @@ import { defineConfig } from "vitest/config";
 
 export default defineConfig({
   test: {
-    projects: ["packages/*"],
+    projects: ["packages/*", "../../examples/*/web"],
     passWithNoTests: true,
     coverage: {
       provider: "v8",

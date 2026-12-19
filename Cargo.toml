@@ -3,6 +3,7 @@ resolver = "3"
 members = [
   "crates/*",
   "clients/rust",
+  "examples",
   "crates/pavia-macros/tests/derive-only",
   "crates/pavia-macros/tests/dev-contract",
   "crates/pavia-macros/tests/renamed-contract",

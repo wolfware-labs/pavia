@@ -3,6 +3,7 @@ node_modules/
 dist/
 clients/typescript/**/dist/
 clients/typescript/**/test-results/
+examples/*/web/test-results/
 crates/*/fuzz/corpus/
 crates/*/fuzz/artifacts/
 crates/*/fuzz/coverage/
