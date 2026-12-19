@@ -462,6 +462,24 @@ async fn ends_a_contract_answer_whose_reader_stops() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn control_serves_pipelined_contracts_to_a_steady_reader() {
+  let (config, expected) = large_contract(short_grace());
+  let endpoint = Endpoint::new(config, session);
+  let (mut client, server) = tokio::io::duplex(4096);
+  let get = format!("GET {CONTRACT} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+  client.write_all(get.repeat(2).as_bytes()).await.unwrap();
+  let pace = Duration::from_millis(3);
+  let read = async move {
+    for _ in 0..2 {
+      read_response(&mut client, "", expected.as_bytes(), pace).await;
+    }
+  };
+  let serve = tokio::time::timeout(EXPECT_WITHIN, endpoint.serve_connection(server, None));
+  let (result, ()) = tokio::join!(serve, read);
+  result.expect("the server never closed after the second answer").unwrap();
+}
+
+#[tokio::test(start_paused = true)]
 async fn serves_a_contract_reader_that_keeps_up_within_the_grace() {
   let (config, expected) = large_contract(short_grace());
   let endpoint = Endpoint::new(config, session);
@@ -617,17 +635,17 @@ async fn bounds_a_stalled_http_error_before_the_first_request() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn keeps_the_write_deadline_through_a_flush_before_the_body() {
+async fn restarts_the_grace_after_a_flush_before_the_body() {
   let (mut client, inner) = tokio::io::duplex(1);
   let (mut writer, handover) = super::HttpWrites::new(inner);
   handover.pending(GRACE);
   writer.write_all(b"a").await.unwrap();
-  let start = tokio::time::Instant::now();
   assert!(writer.write(b"b").now_or_never().is_none());
   tokio::time::advance(GRACE / 2).await;
   assert_eq!(client.read_u8().await.unwrap(), b'a');
   writer.write_all(b"b").await.unwrap();
   writer.flush().await.unwrap();
+  let start = tokio::time::Instant::now();
   let result = tokio::time::timeout(GRACE * 2, writer.write(b"c")).await.unwrap();
   assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
   assert_eq!(start.elapsed(), GRACE);

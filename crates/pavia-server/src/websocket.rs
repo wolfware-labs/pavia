@@ -537,9 +537,8 @@ impl<I> HttpWrites<I> {
   }
 
   fn bound_flush(&mut self, cx: &mut Context<'_>, result: Poll<io::Result<()>>) -> Poll<io::Result<()>> {
-    if matches!(result, Poll::Ready(Ok(())))
-      && self.handover.transition(Handover::QUEUED, Handover::IDLE) != Err(Handover::PENDING)
-    {
+    if matches!(result, Poll::Ready(Ok(()))) {
+      let _ = self.handover.transition(Handover::QUEUED, Handover::IDLE);
       self.timer = None;
     }
     self.bound_write(cx, result)
