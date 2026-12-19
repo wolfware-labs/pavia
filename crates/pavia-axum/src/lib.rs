@@ -9,7 +9,9 @@
 //! The endpoint does not check `Origin` yet, so an authenticator that trusts cookies must compare
 //! `context.header("origin")` with the
 //! [allowed origins](https://github.com/wolfware-labs/pavia/blob/main/crates/pavia-server/README.md#example)
-//! and reject missing or unapproved origins.
+//! and reject any origin outside that list. A request without `Origin` comes from a
+//! non-browser client and is not subject to the allow-list (§4.1). An endpoint used only by
+//! browsers may also reject a request without `Origin`.
 //!
 //! ```no_run
 //! use axum::Router;
