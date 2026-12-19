@@ -2534,6 +2534,26 @@ fn assert_hidden(answer: &Answer) {
   assert!(answer.data.is_empty());
 }
 
+#[test]
+fn marks_a_detail_dropped_only_when_one_was_dropped() {
+  use super::Settled;
+
+  let code = ErrorStatus::try_from(StatusCode::NotFound).unwrap();
+  let plain = || StatusError::new(code, "missing");
+  let with_detail = || plain().with_detail(Arg::Unsigned(42));
+  for (status, declares_error, expected) in [
+    (plain(), false, false),
+    (with_detail(), true, false),
+    (with_detail(), false, true),
+  ] {
+    let settled = Settled::handler(Ok(Err(HandlerError::Status(status))), Codec::Cbor, None, declares_error);
+    assert!(
+      matches!(settled, Settled::Status { detail_dropped, .. } if detail_dropped == expected),
+      "declares_error={declares_error}, expected detail_dropped={expected}"
+    );
+  }
+}
+
 #[tokio::test]
 async fn drops_and_logs_the_detail_of_a_method_that_declares_no_error_type() {
   let (answer, logged) = logged_answer("users/peek").await;
