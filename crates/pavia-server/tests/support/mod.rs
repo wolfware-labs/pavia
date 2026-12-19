@@ -24,14 +24,12 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::{WebSocketStream, client_async};
 
+pub use crate::runner::EXPECT_WITHIN;
 use crate::runner::wire::{self, Frame};
 pub(crate) use test_user::TestUser;
 
 /// A client's in-memory WebSocket connection to a test endpoint.
 pub type Socket = WebSocketStream<DuplexStream>;
-
-/// How long a test waits for something the server should do at once.
-pub const EXPECT_WITHIN: Duration = Duration::from_secs(5);
 
 pub fn endpoint(
   registry: Registry,

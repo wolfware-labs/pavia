@@ -45,9 +45,11 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::{WebSocketStream, client_async};
 
-use crate::support::EXPECT_WITHIN;
 use pattern::Captures;
 use wire::Frame;
+
+/// How long a test waits for something the server should do at once.
+pub const EXPECT_WITHIN: Duration = Duration::from_secs(5);
 
 const PING: u8 = 0x04;
 const PONG: u8 = 0x05;
@@ -340,6 +342,40 @@ where
   H: Fn(Transport) -> F + Clone + Send + Sync + 'static,
   F: Future<Output = ()> + Send + 'static,
 {
+  run_with_connector(script, mode, granted, async move {
+    match mode {
+      Mode::InMemory => Connector::InMemory(endpoint),
+      Mode::Socket => {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("a loopback port");
+        let address = listener.local_addr().expect("a bound address");
+        let path = endpoint.config().path.clone();
+        tokio::spawn(endpoint.serve(listener));
+        Connector::Socket { address, path }
+      }
+    }
+  })
+}
+
+/// Plays a script against an endpoint already listening at `address` on `path`.
+#[allow(dead_code, reason = "only the axum mount tests play scripts against a running server")]
+pub fn run_at(script: &Script, address: SocketAddr, path: &str, granted: &[&str]) -> Result<Verdict, Failure> {
+  let connector = Connector::<fn(Transport) -> std::future::Ready<()>>::Socket {
+    address,
+    path: path.to_owned(),
+  };
+  run_with_connector(script, Mode::Socket, granted, std::future::ready(connector))
+}
+
+fn run_with_connector<H, F>(
+  script: &Script,
+  mode: Mode,
+  granted: &[&str],
+  connector: impl Future<Output = Connector<H>>,
+) -> Result<Verdict, Failure>
+where
+  H: Fn(Transport) -> F + Clone + Send + Sync + 'static,
+  F: Future<Output = ()> + Send + 'static,
+{
   if script.binding == "wt" {
     return Ok(Verdict::Skipped("WebTransport script".into()));
   }
@@ -352,16 +388,7 @@ where
     .build()
     .expect("a current-thread runtime");
   runtime.block_on(async {
-    let connector = match mode {
-      Mode::InMemory => Connector::InMemory(endpoint),
-      Mode::Socket => {
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("a loopback port");
-        let address = listener.local_addr().expect("a bound address");
-        let path = endpoint.config().path.clone();
-        tokio::spawn(endpoint.serve(listener));
-        Connector::Socket { address, path }
-      }
-    };
+    let connector = connector.await;
     let mut player = Player {
       connector,
       socket: None,

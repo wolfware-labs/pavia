@@ -31,6 +31,7 @@ pavia-codegen = { path = "crates/pavia-codegen", version = "=0.0.0" }
 pavia-client = { path = "clients/rust", version = "=0.0.0" }
 
 anyhow = "1.0.105"
+axum = { version = "0.8.9", default-features = false, features = ["tokio", "http1"] }
 bytes = "1.12.2"
 criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
 data-encoding = "2.11.1"
@@ -40,6 +41,7 @@ half = "2.7.1"
 http-body-util = "0.1.5"
 hyper = "1.13.0"
 hyper-util = "0.1.21"
+libc = "0.2.190"
 minicbor = { version = "2.3.0", features = ["half"] }
 proc-macro-crate = "3.5.0"
 proc-macro2 = "1.0.107"

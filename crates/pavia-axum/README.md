@@ -1,7 +1,57 @@
 # pavia-axum
 
-Mounting an endpoint in an axum router, request context for the authenticator and hooks, coexistence with tower middleware.
+Mount a Pavia endpoint in an axum router. The adapter supplies `Peer`, and `pavia-server` builds the authenticator's `RequestContext` from the upgrade request.
+
+The endpoint does not check `Origin` yet, so an authenticator that trusts cookies must compare `context.header("origin")` with the [allowed origins](../pavia-server/README.md#example) and reject any origin outside that list. A request without `Origin` comes from a non-browser client and is not subject to the allow-list (§4.1). An endpoint used only by browsers may also reject a request without `Origin`.
 
 Rules: The only crate that may name axum types in its public API.
+
+## Mount an endpoint
+
+Build a `pavia_server::websocket::Endpoint` as you would for the standalone server. Merge one router per endpoint into your application. For example, given endpoints named `chat` and `admin` and a bound Tokio TCP listener, serve both alongside a health check.
+
+```rust
+use axum::{Router, routing::get};
+use pavia_axum::{router, serve};
+use std::time::Duration;
+
+let app = Router::new()
+  .route("/health", get(|| async { "ok" }))
+  .merge(router(chat))
+  .merge(router(admin));
+serve(listener, app, Duration::from_secs(10)).await?;
+```
+
+Run [the two-endpoint example](examples/two_endpoints.rs) from the workspace root with `cargo run -p pavia-axum --example two_endpoints`. It prints a loopback address. Both endpoints accept anonymous clients. The path name `/admin/rt` grants no protection.
+
+Give each endpoint its own `Registry::new()` and method registry. Clone the session registry only inside that endpoint's handler. A clone shares every session with the original. Sharing it between endpoints lets `Target::all()` reach clients on both. [#497](https://github.com/wolfware-labs/pavia/issues/497) tracks enforcement of one session registry per endpoint.
+
+The example serves `chat/echo` at `/rt` and `admin/status` at `/admin/rt`. A plain GET to either returns 426. Each endpoint also reserves a contract path, such as `/rt/.well-known/pavia/contract`. It returns 404 by default. With `Config::with_manifest`, anyone who can reach the path can read the contract before authentication.
+
+## Paths
+
+`router` uses the configured path literally, including braces and a trailing slash. Both `/rt` and `/rt/` give the contract the same path with one slash before `.well-known`. Use `merge` to keep the path unchanged. Nesting under `/api` strips that prefix before dispatch, so an endpoint configured at `/rt` is then available at `/api/rt`.
+
+Use a leading slash and avoid segments starting with `:` or `*`. Invalid paths and conflicting routes panic at startup.
+
+## Connection settings
+
+`Peer` records the remote address and accept time and requests `TCP_NODELAY`. If the router receives no `ConnectInfo<Peer>`, it logs one error per mount and returns 500 on both paths. A plain `ConnectInfo<SocketAddr>` cannot supply the accept time. The session handshake deadline counts from accept.
+
+Use `pavia_axum::serve(listener, app, head_timeout)` to set a request head timeout for every HTTP/1.1 route on the listener. The example uses 10 seconds, the default that `Config::new` sets for `Config::header_read_timeout`. Only `Endpoint::serve` and `Endpoint::serve_connection` read that field. Dropping the `serve` future stops new connections. Existing connection tasks continue.
+
+On connections that `pavia_axum::serve` accepts, each endpoint applies its own `slow_consumer_grace` to the contract, refusals and the 101 response, from the first blocked write through flush. The handshake deadline also caps the 101.
+
+Application routes keep hyper's write behavior. The host can set its own write timeout by wrapping the accepted stream in a custom accept loop. Pipelined responses that share a flush with a Pavia response share its bound.
+
+Middleware that keeps a replaced Pavia response body after that response was written bounds the next response on the connection once. With pipelining, middleware that collects a Pavia response body and then awaits can lose the bound while an earlier pipelined response is still flushing. The client can then stall that one response on its own connection, no longer than it can already stall a host route.
+
+The connection stays open for other routes past the handshake deadline. A late upgrade can still get a 101 if the write succeeds immediately. The WebSocket session then closes with `HANDSHAKE_TIMEOUT`.
+
+In axum 0.8.9, `axum::serve(listener, app.into_make_service_with_connect_info::<Peer>())` sets no request head timeout and supplies no `Handover`, so Pavia responses have no write bound and the router logs one error per mount. `Config::header_read_timeout` does not apply there.
+
+For a custom accept loop, follow [the server implementation](src/serve.rs). Call `Peer::from_tcp` on accept. Wrap the stream with `pavia_server::websocket::HttpWrites::new` and install both `Extension(ConnectInfo(peer))` and `Extension(handover)` on that connection's router. Set a timer and a request head timeout on hyper's HTTP/1 builder and enable upgrades.
+
+Outside loopback development, use TLS. For in-process TLS, record the peer before the TLS handshake, disable early data and pass the resulting TLS stream to hyper. A proxy terminating TLS must reject early requests or forward them with `Early-Data: 1`. See [the crate boundaries](../../docs/design/sans-io.md) and [the protocol requirements](../../spec/pavia-protocol.md#41-common-requirements).
 
 Part of the Pavia workspace; see the repository README for the layout and `docs/design/sans-io.md` for the crate boundaries.

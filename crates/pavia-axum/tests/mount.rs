@@ -1,0 +1,513 @@
+#[allow(
+  dead_code,
+  reason = "this binary plays scripts and uses the wire codec, not every runner helper"
+)]
+#[path = "../../pavia-server/tests/runner/mod.rs"]
+mod runner;
+mod support;
+
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use axum::Router;
+use axum::http::StatusCode;
+use ciborium::Value as Cbor;
+use futures_util::{SinkExt, StreamExt};
+use hyper::header::{self, HeaderValue};
+use pavia_axum::router;
+use pavia_proto::data::Value;
+use pavia_proto::frame::Auth;
+use pavia_proto::session::ValidConfig;
+use pavia_server::auth::{AuthFailure, Authenticator, Principal, RequestContext};
+use pavia_server::manifest::manifest;
+use pavia_server::methods::{Handler, MethodEntry, MethodName, MethodRegistry};
+use pavia_server::sessions::Target;
+use pavia_server::websocket::{Config, Endpoint, Received, SUBPROTOCOL, Transport};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc;
+use tokio::time::{Instant, timeout};
+use tokio_tungstenite::client_async;
+use tokio_tungstenite::tungstenite;
+
+use runner::EXPECT_WITHIN;
+use runner::wire::Frame;
+use support::log::capture_log;
+use support::{call, get, listen, receive, serving, serving_with_auth, timed_listener, upgrade, upgrade_request, welcomed};
+
+const CHAT: &str = "/rt";
+const ADMIN: &str = "/admin/rt";
+
+fn published(path: &str, name: &str, methods: MethodRegistry<Handler>) -> (Router, String) {
+  let contract = manifest(name, &methods).unwrap();
+  let config = Config::new(path, &ValidConfig::default()).with_manifest(&contract).unwrap();
+  (router(serving(config, methods)), contract.render().unwrap())
+}
+
+async fn two_endpoints() -> (SocketAddr, String, String) {
+  let mut chat = MethodRegistry::new();
+  let mut admin = MethodRegistry::new();
+  for (methods, name) in [(&mut chat, "chat/send"), (&mut admin, "admin/kick")] {
+    methods
+      .register_server_method(name, MethodEntry::call(Handler::new(0, |_| async { Value::Null })))
+      .unwrap();
+  }
+  let announce = Handler::with_context(0, |context, _| async move {
+    let method = MethodName::parse("ui/announcement").unwrap();
+    context.notify_target(&Target::all(), &method, vec![]).await.unwrap();
+    Ok(Value::Null)
+  });
+  admin
+    .register_server_method("admin/announce", MethodEntry::call(announce))
+    .unwrap();
+  admin
+    .register_client_method("ui/announcement", MethodEntry::notify(()))
+    .unwrap();
+  let (chat, chat_body) = published(CHAT, "chat", chat);
+  let (admin, admin_body) = published(ADMIN, "admin", admin);
+  let address = listen(Router::new().merge(chat).merge(admin)).await;
+  (address, chat_body, admin_body)
+}
+
+#[tokio::test]
+async fn reaches_only_the_services_of_its_endpoint() {
+  let (address, _, _) = two_endpoints().await;
+  for (path, own, other) in [(CHAT, "chat/send", "admin/kick"), (ADMIN, "admin/kick", "chat/send")] {
+    let mut socket = welcomed(address, path).await;
+    call(&mut socket, 2, own).await;
+    let frames = receive(&mut socket).await;
+    assert!(
+      matches!(
+        frames.as_slice(),
+        [Frame {
+          stream: 2,
+          frame_type: 0x13,
+          ..
+        }]
+      ),
+      "{frames:?}"
+    );
+    call(&mut socket, 4, other).await;
+    let frames = receive(&mut socket).await;
+    let [
+      Frame {
+        stream: 4,
+        frame_type: 0x14,
+        header: Some(Cbor::Map(fields)),
+        ..
+      },
+    ] = frames.as_slice()
+    else {
+      panic!("expected ERROR for {other} on {path}, got {frames:?}");
+    };
+    assert!(fields.contains(&(6.into(), 12.into())), "{fields:?}");
+    assert!(fields.contains(&(45.into(), true.into())), "{fields:?}");
+  }
+}
+
+#[tokio::test]
+async fn notifies_all_sessions_of_one_endpoint() {
+  let (address, _, _) = two_endpoints().await;
+  let mut chat = welcomed(address, CHAT).await;
+  let mut admin = welcomed(address, ADMIN).await;
+  call(&mut admin, 2, "admin/announce").await;
+  let mut frames = receive(&mut admin).await;
+  if frames.len() == 1 {
+    frames.extend(receive(&mut admin).await);
+  }
+  frames.sort_by_key(|frame| frame.stream);
+  let [notify, result] = frames.as_slice() else {
+    panic!("expected a NOTIFY and a RESULT, got {frames:?}");
+  };
+  assert_eq!((notify.stream, notify.frame_type), (0, 0x20));
+  let fields = notify.header.as_ref().unwrap().as_map().unwrap();
+  assert!(fields.contains(&(2.into(), "ui/announcement".into())));
+  assert_eq!((result.stream, result.frame_type), (2, 0x13));
+  assert!(timeout(Duration::from_millis(200), chat.next()).await.is_err());
+}
+
+#[tokio::test]
+async fn serves_each_endpoint_its_own_manifest() {
+  let (address, chat, admin) = two_endpoints().await;
+  assert_ne!(chat, admin);
+  assert_eq!(get(address, "/rt/.well-known/pavia/contract").await, (200, chat));
+  assert_eq!(get(address, "/admin/rt/.well-known/pavia/contract").await, (200, admin));
+  assert_eq!(get(address, CHAT).await.0, 426);
+}
+
+fn observing(path: &str) -> (Router, mpsc::Receiver<Instant>) {
+  let (sender, receiver) = mpsc::channel(1);
+  let config = Config::new(path, &ValidConfig::default())
+    .with_manifest(&manifest("chat", &MethodRegistry::new()).unwrap())
+    .unwrap();
+  let endpoint = Endpoint::new(config, move |transport: Transport| {
+    let sender = sender.clone();
+    async move {
+      sender.send(transport.accepted()).await.unwrap();
+    }
+  });
+  (router(endpoint), receiver)
+}
+
+async fn refused_upgrade(stream: TcpStream, request: hyper::Request<()>) -> hyper::StatusCode {
+  match timeout(EXPECT_WITHIN, client_async(request, stream)).await.unwrap() {
+    Err(tungstenite::Error::Http(response)) => response.status(),
+    Err(error) => panic!("expected an HTTP refusal, got {error}"),
+    Ok(_) => panic!("expected a refused upgrade"),
+  }
+}
+
+#[tokio::test]
+async fn refuses_every_request_without_peer_info() {
+  let (log, _guard) = capture_log();
+  let (app, mut started) = observing(CHAT);
+  let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let address = listener.local_addr().unwrap();
+  tokio::spawn(async move {
+    axum::serve(listener, app.into_make_service()).await.unwrap();
+  });
+  let stream = TcpStream::connect(address).await.unwrap();
+  assert_eq!(refused_upgrade(stream, upgrade_request(CHAT)).await, 500);
+  assert_eq!(get(address, "/rt/.well-known/pavia/contract").await.0, 500);
+  assert_eq!(started.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+  let text = String::from_utf8(log.lock().unwrap().clone()).unwrap();
+  assert!(text.contains("pavia_axum::serve"), "{text}");
+  assert_eq!(
+    text
+      .lines()
+      .filter(|line| line.contains("ERROR") && line.contains("ConnectInfo<Peer>"))
+      .count(),
+    1,
+    "{text}"
+  );
+}
+
+#[tokio::test]
+async fn logs_once_when_served_without_a_write_bound() {
+  let (log, _guard) = capture_log();
+  let (app, contract) = published(CHAT, "chat", MethodRegistry::new());
+  let address = listen(app).await;
+  let first = TcpStream::connect(address).await.unwrap();
+  let second = TcpStream::connect(address).await.unwrap();
+  let peers = [first.local_addr().unwrap(), second.local_addr().unwrap()];
+  assert_eq!(support::get_on(first, CHAT).await.0, 426);
+  assert_eq!(
+    support::get_on(second, "/rt/.well-known/pavia/contract").await,
+    (200, contract)
+  );
+
+  let text = String::from_utf8(log.lock().unwrap().clone()).unwrap();
+  let errors: Vec<_> = text
+    .lines()
+    .filter(|line| line.contains("ERROR") && line.contains("Handover"))
+    .collect();
+  assert_eq!(errors.len(), 1, "{text}");
+  let (_, message) = errors[0].split_once("ERROR").unwrap();
+  for peer in peers {
+    assert!(!message.contains(&peer.ip().to_string()), "{text}");
+    assert!(!message.contains(&peer.port().to_string()), "{text}");
+  }
+}
+
+#[tokio::test]
+async fn serves_with_a_write_bound_without_logging_a_missing_handover() {
+  let (log, _guard) = capture_log();
+  let (app, contract) = published(CHAT, "chat", MethodRegistry::new());
+  let address = timed_listener(app, EXPECT_WITHIN).await;
+  assert_eq!(get(address, CHAT).await.0, 426);
+  assert_eq!(get(address, "/rt/.well-known/pavia/contract").await, (200, contract));
+  let text = String::from_utf8(log.lock().unwrap().clone()).unwrap();
+  assert!(!text.contains("Handover"), "{text}");
+}
+
+#[tokio::test]
+async fn refuses_other_spellings_of_the_path() {
+  let (app, _) = published(CHAT, "chat", MethodRegistry::new());
+  let address = listen(app.fallback(|| async { StatusCode::IM_A_TEAPOT })).await;
+  assert_eq!(get(address, CHAT).await.0, 426);
+  assert_eq!(get(address, "/rt/.well-known/pavia/contract").await.0, 200);
+  for path in [
+    "/rt/",
+    "/rt/x",
+    "//rt",
+    "/RT",
+    "/r%74",
+    "/admin/rt/../../rt",
+    "/rt/.well-known/pavia/contract/",
+    "/rt//.well-known/pavia/contract",
+    "/rt/.well-known/pavia/contract/x",
+  ] {
+    assert_eq!(get(address, path).await.0, 418, "{path}");
+  }
+}
+
+#[tokio::test]
+async fn serves_an_endpoint_whose_path_ends_in_a_slash() {
+  let (app, body) = published("/rt/", "chat", MethodRegistry::new());
+  let address = listen(app).await;
+  assert_eq!(get(address, "/rt/").await.0, 426);
+  assert_eq!(get(address, CHAT).await.0, 404);
+  assert_eq!(get(address, "/rt/.well-known/pavia/contract").await, (200, body));
+}
+
+#[tokio::test]
+async fn mounts_braces_in_a_path_literally() {
+  let (app, body) = published("/{rt}", "chat", MethodRegistry::new());
+  let address = listen(app.fallback(|| async { StatusCode::IM_A_TEAPOT })).await;
+  assert_eq!(get(address, "/{rt}").await.0, 426);
+  assert_eq!(get(address, "/x").await.0, 418);
+  assert_eq!(get(address, "/{rt}/.well-known/pavia/contract").await, (200, body));
+  assert_eq!(get(address, "/x/.well-known/pavia/contract").await.0, 418);
+}
+
+#[test]
+#[should_panic(expected = "Path segments must not start with `:`")]
+fn panics_on_a_segment_axum_reserves() {
+  let _ = Router::new().merge(observing("/:rt").0);
+}
+
+#[test]
+#[should_panic(expected = "Paths must start with a `/`")]
+fn refuses_a_path_without_a_leading_slash() {
+  let _ = observing("rt");
+}
+
+#[derive(Clone)]
+struct Recording(mpsc::Sender<RequestContext>);
+
+impl Authenticator for Recording {
+  fn schemes(&self) -> &[String] {
+    &[]
+  }
+
+  async fn authenticate(&self, _: Option<&Auth>, context: &RequestContext) -> Result<Principal, AuthFailure> {
+    self.0.try_send(context.clone()).unwrap();
+    Ok(Principal::anonymous())
+  }
+}
+
+#[tokio::test]
+async fn passes_the_peer_and_upgrade_headers_to_the_authenticator() {
+  let (sender, mut seen) = mpsc::channel(1);
+  let config = Config::new(CHAT, &ValidConfig::default());
+  let app = router(serving_with_auth(config, MethodRegistry::new(), Recording(sender)));
+  for address in [listen(app.clone()).await, timed_listener(app, EXPECT_WITHIN).await] {
+    let socket = welcomed(address, CHAT).await;
+    let context = seen.try_recv().unwrap();
+    assert_eq!(context.peer(), Some(socket.get_ref().local_addr().unwrap()));
+    assert_eq!(context.header("sec-websocket-protocol"), Some(SUBPROTOCOL.as_bytes()));
+  }
+}
+
+#[tokio::test]
+async fn counts_the_handshake_from_accept() {
+  let (app, mut started) = observing(CHAT);
+  let stream = TcpStream::connect(listen(app).await).await.unwrap();
+  tokio::time::sleep(Duration::from_millis(100)).await;
+  let upgraded = Instant::now();
+  let _socket = upgrade(stream, CHAT).await;
+  let accepted = timeout(EXPECT_WITHIN, started.recv()).await.unwrap().unwrap();
+  assert!(upgraded - accepted >= Duration::from_millis(90));
+}
+
+#[cfg(target_os = "linux")]
+async fn listener_with_queued_reset() -> TcpListener {
+  let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let client = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+  client.set_zero_linger().unwrap();
+  drop(client);
+  listener
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn refuses_a_peer_without_a_remote_address() {
+  let listener = listener_with_queued_reset().await;
+  let (stream, _) = timeout(EXPECT_WITHIN, listener.accept()).await.unwrap().unwrap();
+  assert!(pavia_axum::Peer::from_tcp(&stream).is_err());
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn keeps_accepting_after_a_client_resets_before_accept() {
+  let listener = listener_with_queued_reset().await;
+  let address = listener.local_addr().unwrap();
+
+  let (app, _) = published(CHAT, "chat", MethodRegistry::new());
+  tokio::spawn(pavia_axum::serve(listener, app, EXPECT_WITHIN));
+  assert_eq!(get(address, CHAT).await.0, 426);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn returns_the_accept_error_when_the_listener_shuts_down() {
+  use std::os::fd::AsFd;
+
+  let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let fd = listener.as_fd().try_clone_to_owned().unwrap();
+  std::net::TcpStream::from(fd).shutdown(std::net::Shutdown::Both).unwrap();
+  let result = timeout(EXPECT_WITHIN, pavia_axum::serve(listener, Router::new(), EXPECT_WITHIN))
+    .await
+    .expect("the listener kept accepting after shutdown");
+  assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
+}
+
+#[tokio::test]
+async fn serves_other_clients_while_a_request_head_is_incomplete() {
+  let config = Config::new(CHAT, &ValidConfig::default());
+  let app = router(serving(config, MethodRegistry::new())).route("/health", axum::routing::get(|| async { "ok" }));
+  let address = timed_listener(app, EXPECT_WITHIN * 2).await;
+  let mut stalled = TcpStream::connect(address).await.unwrap();
+  stalled.write_all(b"GET /health HTTP/1.1\r\n").await.unwrap();
+  timeout(EXPECT_WITHIN, async {
+    assert_eq!(get(address, "/health").await, (200, "ok".to_owned()));
+    let _socket = welcomed(address, CHAT).await;
+  })
+  .await
+  .expect("the partial request blocked another connection");
+}
+
+#[tokio::test]
+async fn serves_through_an_accept_loop_with_a_header_timeout() {
+  let config = Config::new(CHAT, &ValidConfig::default());
+  let app = router(serving(config, MethodRegistry::new()));
+  let limit = Duration::from_millis(200);
+  let address = timed_listener(app, limit).await;
+  let started = Instant::now();
+  let mut stream = TcpStream::connect(address).await.unwrap();
+  stream.write_all(b"GET /rt HTTP/1.1\r\n").await.unwrap();
+  let mut rest = Vec::new();
+  timeout(EXPECT_WITHIN, stream.read_to_end(&mut rest))
+    .await
+    .expect("the connection stayed open")
+    .unwrap();
+  assert!(started.elapsed() >= limit);
+}
+
+#[tokio::test]
+async fn answers_back_to_back_messages_without_waiting_for_an_ack() {
+  const ROUND_TRIPS: u32 = 100;
+  const SLOW_ROUND_TRIP: Duration = Duration::from_millis(30);
+
+  let config = Config::new(CHAT, &ValidConfig::default());
+  let endpoint = Endpoint::new(config, |mut transport: Transport| async move {
+    while let Some(Ok(Received::Binary(message))) = transport.recv().await {
+      transport.send(message.clone()).await.unwrap();
+      transport.send(message).await.unwrap();
+    }
+  });
+  let stream = TcpStream::connect(listen(router(endpoint)).await).await.unwrap();
+  stream.set_nodelay(true).unwrap();
+  let mut socket = upgrade(stream, CHAT).await;
+  let mut slow = 0;
+  let message = tungstenite::Message::binary(&b"x"[..]);
+  for _ in 0..ROUND_TRIPS {
+    let start = Instant::now();
+    timeout(EXPECT_WITHIN, async {
+      socket.send(message.clone()).await.unwrap();
+      for _ in 0..2 {
+        assert_eq!(socket.next().await.unwrap().unwrap(), message);
+      }
+    })
+    .await
+    .expect("the round trip finished");
+    if start.elapsed() >= SLOW_ROUND_TRIP {
+      slow += 1;
+    }
+  }
+  assert!(
+    slow < ROUND_TRIPS / 2,
+    "{slow} of {ROUND_TRIPS} round trips took {SLOW_ROUND_TRIP:?} or more"
+  );
+}
+
+#[test]
+fn plays_the_abuse_and_handshake_scripts_through_the_mount() {
+  use pavia_proto::stream::Shape;
+  use runner::{Mode, Script, Verdict};
+
+  let endpoint = || {
+    let mut methods = MethodRegistry::new();
+    let hold = Handler::server_stream(0, |_, _, _| std::future::pending());
+    methods
+      .register_server_method("abuse/hold", MethodEntry::call(hold).with_shape(Shape::ServerStream))
+      .unwrap();
+    serving(Config::new(CHAT, &ValidConfig::default()), methods)
+  };
+  let runtime = tokio::runtime::Builder::new_multi_thread()
+    .worker_threads(2)
+    .enable_all()
+    .build()
+    .unwrap();
+  let address = runtime.block_on(listen(router(endpoint())));
+  let granted = ["calls", "streams"];
+  let mut passed = Vec::new();
+  for file in ["abuse.json", "handshake.json"] {
+    let doc = pavia_vectors::load(&pavia_vectors::vectors_dir().join("scripts").join(file));
+    for case in doc["cases"].as_array().unwrap() {
+      let script = Script::parse(case).unwrap();
+      let mounted = runner::run_at(&script, address, CHAT, &granted);
+      let direct = runner::run(&script, Mode::Socket, endpoint(), &granted);
+      match (&mounted, &direct) {
+        (Ok(Verdict::Passed), Ok(Verdict::Passed)) => passed.push(script.id.clone()),
+        (Ok(Verdict::Skipped(a)), Ok(Verdict::Skipped(b))) if a.as_str() == b.as_str() => {}
+        (Err(a), Err(b)) if (a.step, a.verb) == (b.step, b.verb) => {}
+        _ => panic!("{} mounted {mounted:?}, standalone {direct:?}", script.id),
+      }
+      if matches!(script.id.as_str(), "credit-overflow" | "hello-welcome-ping") {
+        assert_eq!(direct, Ok(Verdict::Passed), "{}", script.id);
+      }
+    }
+  }
+  for id in ["credit-overflow", "hello-welcome-ping"] {
+    assert!(passed.iter().any(|case| case == id), "missing {id}");
+  }
+}
+
+#[tokio::test]
+async fn does_not_negotiate_permessage_deflate() {
+  let (app, _started) = observing(CHAT);
+  let address = listen(app).await;
+  let mut request = upgrade_request(CHAT);
+  request.headers_mut().insert(
+    header::SEC_WEBSOCKET_EXTENSIONS,
+    HeaderValue::from_static("permessage-deflate"),
+  );
+  let stream = TcpStream::connect(address).await.unwrap();
+  let (_socket, response) = timeout(EXPECT_WITHIN, client_async(request, stream)).await.unwrap().unwrap();
+  assert_eq!(response.status(), 101);
+  assert!(!response.headers().contains_key(header::SEC_WEBSOCKET_EXTENSIONS));
+}
+
+#[tokio::test]
+async fn refuses_a_message_over_the_cap_from_its_header() {
+  let config = Config::new(CHAT, &ValidConfig::default());
+  let length = u64::try_from(config.max_message()).unwrap() + 1;
+  let address = listen(router(serving(config, MethodRegistry::new()))).await;
+  let mut socket = welcomed(address, CHAT).await;
+  let mut header = vec![0x82, 0xff];
+  header.extend(length.to_be_bytes());
+  header.extend([0; 4]);
+  socket.get_mut().write_all(&header).await.unwrap();
+  let close = timeout(EXPECT_WITHIN, async {
+    while let Some(message) = socket.next().await {
+      if let tungstenite::Message::Close(Some(close)) = message.unwrap() {
+        return close.code;
+      }
+    }
+    panic!("missing WebSocket close");
+  })
+  .await
+  .expect("the server waited for the payload");
+  assert_eq!(u16::from(close), 4001);
+}
+
+#[tokio::test]
+async fn answers_too_early_for_early_data() {
+  let (app, mut started) = observing(CHAT);
+  let stream = TcpStream::connect(listen(app).await).await.unwrap();
+  let mut request = upgrade_request(CHAT);
+  request.headers_mut().insert("early-data", HeaderValue::from_static("1"));
+  assert_eq!(refused_upgrade(stream, request).await, 425);
+  assert_eq!(started.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+}

@@ -11,6 +11,7 @@
 //!  other methods on the published contract path                     ──▶ 405, Allow: GET, HEAD
 //!  request on {path} with Early-Data                                ──▶ 425
 //!  HTTP/2 or HTTP/3 on {path}, any method except CONNECT            ──▶ 405, Allow: CONNECT
+//!  valid upgrade without a server upgrade handle                    ──▶ 500
 //!  GET {path}, Upgrade: websocket, Sec-WebSocket-Protocol: pavia.1  ──▶ 101, pavia.1 echoed
 //!  GET {path}, upgrade without pavia.1                              ──▶ 400
 //!  {path}, no upgrade, HTTP/1.0, or HTTP/2 or HTTP/3 CONNECT        ──▶ 426, Upgrade: websocket
@@ -23,19 +24,19 @@ use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
 use std::pin::{Pin, pin};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::{FutureExt, SinkExt, StreamExt};
 use http_body_util::Full;
-use hyper::body::Incoming;
+use hyper::body::{Body, Frame, SizeHint};
 use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
-use hyper::upgrade::Upgraded;
+use hyper::upgrade::{OnUpgrade, Upgraded};
 use hyper::{Method, Request, Response, StatusCode, Version};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use pavia_contract::manifest::{Manifest, ManifestError};
@@ -175,6 +176,17 @@ impl Config {
     Ok(self)
   }
 
+  fn contract_base(&self) -> &str {
+    self.path.strip_suffix('/').unwrap_or(&self.path)
+  }
+
+  /// The contract path (§12.6), joining the endpoint and `.well-known/pavia/contract`
+  /// with one slash. The path is reserved even when publication is off.
+  #[must_use]
+  pub fn contract_path(&self) -> String {
+    format!("{}{CONTRACT_PATH}", self.contract_base())
+  }
+
   /// The configuration of the sessions on this endpoint.
   #[must_use]
   pub fn session(&self) -> &ValidConfig {
@@ -288,17 +300,18 @@ where
   {
     let accepted = Instant::now();
     let deadline = accepted + self.config.session().handshake_timeout();
-    let handover = Arc::new(Handover::default());
-    let io = HttpWrites {
-      inner: io,
-      grace: self.config.session().slow_consumer_grace(),
-      deadline,
-      timer: None,
-      handover: Arc::clone(&handover),
-    };
+    let (io, handover) = HttpWrites::with_state(
+      io,
+      HandoverState {
+        all: true,
+        ..Default::default()
+      },
+    );
+    handover.set_grace(self.config.session().slow_consumer_grace());
     let endpoint = self.clone();
-    let service = service_fn(move |request| {
-      let response = endpoint.respond(request, accepted, peer, &handover);
+    let service = service_fn(move |mut request: Request<_>| {
+      request.extensions_mut().insert(handover.clone());
+      let response = endpoint.respond(request, accepted, peer);
       std::future::ready(Ok::<_, Infallible>(response))
     });
     let mut connection = pin!(
@@ -319,12 +332,48 @@ where
     }
   }
 
-  fn respond(
+  /// Answers a request from an HTTP server without reading its body.
+  ///
+  /// Pass the instant the server accepted the connection and its remote address, if available.
+  /// The handshake deadline counts from `accepted`. The host must support upgrades, enforce a
+  /// request head timeout and follow the TLS and early data rules of [`Self::serve_connection`].
+  ///
+  /// Wrap the connection with [`HttpWrites::new`] and insert its [`Handover`] into each request's
+  /// extensions, or bound response writes in the host. With that wrapper and extension, each
+  /// endpoint applies its own grace from the first blocked write through flush for the contract,
+  /// refusals and 101. Middleware can collect or replace the body without losing the bound
+  /// except in the two cases described in [`Handover`]. The handshake deadline also caps the
+  /// 101. The host bounds its own routes. Pipelined responses that share a flush with an
+  /// endpoint response share its bound.
+  ///
+  /// The response table in [`crate::websocket`] covers the endpoint, the contract
+  /// and other paths. An otherwise valid upgrade without an [`OnUpgrade`] extension gets 500.
+  /// A successful upgrade starts the transport handler on a separate task.
+  ///
+  /// # Panics
+  ///
+  /// Panics if called outside a Tokio runtime for a successful upgrade.
+  pub fn respond<B>(
     &self,
-    mut request: Request<Incoming>,
+    mut request: Request<B>,
     accepted: Instant,
     peer: Option<SocketAddr>,
-    handover: &Arc<Handover>,
+  ) -> Response<impl Body<Data = Bytes, Error = Infallible> + Send + 'static + use<B, H, F>> {
+    let handover = request.extensions_mut().remove::<Handover>();
+    if let Some(handover) = &handover {
+      handover.pending(self.config.session().slow_consumer_grace());
+    }
+    self
+      .http_response(request, accepted, peer, handover.as_ref())
+      .map(|inner| AnswerBody { inner, handover })
+  }
+
+  fn http_response<B>(
+    &self,
+    mut request: Request<B>,
+    accepted: Instant,
+    peer: Option<SocketAddr>,
+    handover: Option<&Handover>,
   ) -> Response<Full<Bytes>> {
     match route(&self.config, request.uri().path()) {
       Some(Route::Endpoint) => {}
@@ -335,8 +384,13 @@ where
       Ok(accept) => accept,
       Err(refusal) => return refusal.map(|()| Full::default()),
     };
-    let task_handover = Arc::clone(handover);
-    let upgrade = hyper::upgrade::on(&mut request);
+    let Some(upgrade) = request.extensions_mut().remove::<OnUpgrade>() else {
+      return status(StatusCode::INTERNAL_SERVER_ERROR);
+    };
+    let task_handover = handover.cloned();
+    if let Some(handover) = &task_handover {
+      handover.switching(accepted + self.config.session().handshake_timeout());
+    }
     let context = RequestContext::new(request.headers().clone(), peer);
     let handler = self.handler.clone();
     let config = Arc::clone(&self.config);
@@ -345,7 +399,9 @@ where
       .max_frame_size(Some(self.config.max_message()));
     tokio::spawn(async move {
       if let Ok(io) = upgrade.await {
-        task_handover.upgraded.store(true, Ordering::Release);
+        if let Some(handover) = task_handover {
+          handover.upgraded();
+        }
         let socket = WebSocketStream::from_raw_socket(TokioIo::new(io), Role::Server, Some(limits)).await;
         handler(Transport {
           socket,
@@ -357,42 +413,150 @@ where
         .await;
       }
     });
-    handover.switching.store(true, Ordering::Release);
     switching_protocols(&accept)
   }
 }
 
-/// Tracks the transition from HTTP to WebSocket. The service sets `switching` before
-/// returning the 101. The upgrade task sets `upgraded` once hyper hands it the socket.
-/// Each Release store pairs with the writer's Acquire load.
-#[derive(Default)]
-struct Handover {
-  switching: AtomicBool,
+/// Links one connection's [`HttpWrites`] to the endpoints that answer on it.
+/// Insert a clone into each request's extensions. Each endpoint supplies the grace for its own
+/// response. The bound starts at [`Endpoint::respond`]. After the body drops, the stream must
+/// write at least one byte and complete a flush before the bound ends. Middleware that
+/// collects or replaces the body keeps the bound, except as follows.
+///
+/// Middleware that keeps a replaced Pavia response body after that response was written bounds
+/// the next response on the connection once. With pipelining, middleware that collects a Pavia
+/// response body and then awaits can lose the bound while an earlier pipelined response is still
+/// flushing. The client can then stall that one response on its own connection, no longer than it
+/// can already stall a host route.
+#[derive(Clone, Debug)]
+pub struct Handover(Arc<HandoverState>);
+
+#[derive(Debug, Default)]
+struct HandoverState {
+  grace_ns: AtomicU64,
+  answer: AtomicU8,
+  all: bool,
+  cap: OnceLock<Instant>,
   upgraded: AtomicBool,
 }
 
-/// Gives each HTTP response one grace period from its first blocked write through flush.
-/// The handshake deadline also caps the 101. After the upgrade the session owns write timing.
-struct HttpWrites<I> {
+impl Handover {
+  const IDLE: u8 = 0;
+  const PENDING: u8 = 1;
+  const QUEUED: u8 = 2;
+  const WRITTEN: u8 = 3;
+
+  fn set_grace(&self, grace: Duration) {
+    let nanos = u64::try_from(grace.as_nanos()).unwrap_or(u64::MAX);
+    self.0.grace_ns.store(nanos, Ordering::Relaxed);
+  }
+
+  fn pending(&self, grace: Duration) {
+    self.set_grace(grace);
+    self.0.answer.store(Self::PENDING, Ordering::Release);
+  }
+
+  fn written(&self) {
+    let _ = self.transition(Self::QUEUED, Self::WRITTEN);
+  }
+
+  fn switching(&self, cap: Instant) {
+    let _ = self.0.cap.set(cap);
+  }
+
+  fn upgraded(&self) {
+    self.0.upgraded.store(true, Ordering::Release);
+  }
+
+  fn transition(&self, from: u8, to: u8) -> Result<u8, u8> {
+    self.0.answer.compare_exchange(from, to, Ordering::AcqRel, Ordering::Acquire)
+  }
+}
+
+struct AnswerBody {
+  inner: Full<Bytes>,
+  handover: Option<Handover>,
+}
+
+impl Body for AnswerBody {
+  type Data = Bytes;
+  type Error = Infallible;
+
+  fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+    Pin::new(&mut self.inner).poll_frame(cx)
+  }
+
+  fn is_end_stream(&self) -> bool {
+    self.inner.is_end_stream()
+  }
+
+  fn size_hint(&self) -> SizeHint {
+    self.inner.size_hint()
+  }
+}
+
+impl Drop for AnswerBody {
+  fn drop(&mut self) {
+    if let Some(handover) = &self.handover {
+      let _ = handover.transition(Handover::PENDING, Handover::QUEUED);
+    }
+  }
+}
+
+/// Bounds HTTP/1.1 response writes from the first blocked write through flush.
+/// After a WebSocket upgrade the session owns write timing.
+#[derive(Debug)]
+pub struct HttpWrites<I> {
   inner: I,
-  grace: Duration,
-  deadline: Instant,
   timer: Option<Pin<Box<Sleep>>>,
-  handover: Arc<Handover>,
+  handover: Handover,
 }
 
 impl<I> HttpWrites<I> {
+  /// Wraps one HTTP/1.1 connection so [`Endpoint::respond`] can bound its own response writes.
+  ///
+  /// Insert the returned [`Handover`] into every request's extensions on this connection.
+  /// With that extension, each endpoint bounds its contract, refusals and 101 from the first
+  /// blocked write through flush. An empty flush after middleware collects the body leaves
+  /// the bound in place.
+  ///
+  /// Middleware that keeps a replaced Pavia response body after that response was written bounds
+  /// the next response on the connection once. With pipelining, middleware that collects a Pavia
+  /// response body and then awaits can lose the bound while an earlier pipelined response is
+  /// still flushing. The client can then stall that one response on its own connection, no longer
+  /// than it can already stall a host route.
+  ///
+  /// The handshake deadline also caps the 101. The host controls writes on other routes.
+  /// Pipelined responses that share a flush with an endpoint response share its bound.
+  pub fn new(io: I) -> (Self, Handover) {
+    Self::with_state(io, HandoverState::default())
+  }
+
+  fn with_state(io: I, state: HandoverState) -> (Self, Handover) {
+    let handover = Handover(Arc::new(state));
+    let writer = Self {
+      inner: io,
+      timer: None,
+      handover: handover.clone(),
+    };
+    (writer, handover)
+  }
+
+  fn mark_written(&self, result: &Poll<io::Result<usize>>) {
+    if matches!(result, Poll::Ready(Ok(n)) if *n > 0) {
+      self.handover.written();
+    }
+  }
+
   fn bound_write<T>(&mut self, cx: &mut Context<'_>, result: Poll<io::Result<T>>) -> Poll<io::Result<T>> {
-    if self.handover.upgraded.load(Ordering::Acquire) {
+    let state = &self.handover.0;
+    if state.upgraded.load(Ordering::Acquire) {
       self.timer = None;
-    } else if result.is_pending() {
+    } else if result.is_pending() && (state.all || state.answer.load(Ordering::Acquire) != Handover::IDLE) {
       let timer = self.timer.get_or_insert_with(|| {
-        let end = Instant::now() + self.grace;
-        let until = if self.handover.switching.load(Ordering::Acquire) {
-          end.min(self.deadline)
-        } else {
-          end
-        };
+        let grace = Duration::from_nanos(state.grace_ns.load(Ordering::Relaxed));
+        let end = Instant::now() + grace;
+        let until = state.cap.get().map_or(end, |&cap| end.min(cap));
         Box::pin(sleep_until(until))
       });
       if timer.as_mut().poll(cx).is_ready() {
@@ -404,6 +568,7 @@ impl<I> HttpWrites<I> {
 
   fn bound_flush(&mut self, cx: &mut Context<'_>, result: Poll<io::Result<()>>) -> Poll<io::Result<()>> {
     if matches!(result, Poll::Ready(Ok(()))) {
+      let _ = self.handover.transition(Handover::WRITTEN, Handover::IDLE);
       self.timer = None;
     }
     self.bound_write(cx, result)
@@ -423,11 +588,13 @@ impl<I: AsyncWrite + Unpin> AsyncWrite for HttpWrites<I> {
 
   fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
     let result = Pin::new(&mut self.inner).poll_write(cx, buf);
+    self.mark_written(&result);
     self.bound_write(cx, result)
   }
 
   fn poll_write_vectored(mut self: Pin<&mut Self>, cx: &mut Context<'_>, bufs: &[io::IoSlice<'_>]) -> Poll<io::Result<usize>> {
     let result = Pin::new(&mut self.inner).poll_write_vectored(cx, bufs);
+    self.mark_written(&result);
     self.bound_write(cx, result)
   }
 
@@ -455,8 +622,7 @@ fn route(config: &Config, path: &str) -> Option<Route> {
   if path == config.path {
     return Some(Route::Endpoint);
   }
-  let base = config.path.strip_suffix('/').unwrap_or(&config.path);
-  (path.strip_prefix(base) == Some(CONTRACT_PATH)).then_some(Route::Contract)
+  (path.strip_prefix(config.contract_base()) == Some(CONTRACT_PATH)).then_some(Route::Contract)
 }
 
 fn contract_response<B>(published: Option<&Published>, request: &Request<B>) -> Response<Full<Bytes>> {
