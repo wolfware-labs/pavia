@@ -18,6 +18,7 @@ The examples allow anonymous connections. A browser upgrade must come from
 can connect. When [#25](https://github.com/wolfware-labs/pavia/issues/25) adds an endpoint
 setting for allowed origins, it can replace the host's axum middleware.
 
-If you pass your own loopback listener to `pavia_examples::serve`, the browser origin must
-match its HTTP address and port, such as `http://127.0.0.2:3210` or `http://[::1]:3210`.
-The host accepts `localhost` only when the listener binds to `127.0.0.1`.
+If you pass your own loopback listener to `pavia_examples::serve`, use its HTTP address
+and port as the browser origin, such as `http://[::1]:3210`. Listeners on `127.0.0.1`
+and `::1` also accept `http://localhost` on the same port. Other loopback addresses such
+as `127.0.0.2` accept only their own numeric origin.

@@ -122,11 +122,12 @@ async fn accepts_an_upgrade_from_the_bound_address() {
   check_loopback_upgrade(bind().await.unwrap()).await;
 }
 
-async fn check_optional_loopback(ip: IpAddr) {
+async fn optional_listener(ip: IpAddr) -> Option<TcpListener> {
   match TcpListener::bind((ip, 0)).await {
-    Ok(listener) => check_loopback_upgrade(listener).await,
+    Ok(listener) => Some(listener),
     Err(error) if error.kind() == ErrorKind::AddrNotAvailable || (ip.is_ipv6() && TcpSocket::new_v6().is_err()) => {
       eprintln!("skipping upgrade on {ip}: {error}");
+      None
     }
     Err(error) => panic!("could not bind {ip}: {error}"),
   }
@@ -134,12 +135,42 @@ async fn check_optional_loopback(ip: IpAddr) {
 
 #[tokio::test]
 async fn accepts_an_upgrade_from_the_bound_ipv6_loopback() {
-  check_optional_loopback(Ipv6Addr::LOCALHOST.into()).await;
+  if let Some(listener) = optional_listener(Ipv6Addr::LOCALHOST.into()).await {
+    check_loopback_upgrade(listener).await;
+  }
 }
 
 #[tokio::test]
 async fn accepts_an_upgrade_from_an_alternate_ipv4_loopback() {
-  check_optional_loopback([127, 0, 0, 2].into()).await;
+  if let Some(listener) = optional_listener([127, 0, 0, 2].into()).await {
+    check_loopback_upgrade(listener).await;
+  }
+}
+
+#[tokio::test]
+async fn accepts_localhost_on_the_ipv6_listener_only_at_its_port() {
+  let Some(listener) = optional_listener(Ipv6Addr::LOCALHOST.into()).await else {
+    return;
+  };
+  let address = serve_on(listener, Config::new("/rt", &ValidConfig::default()));
+  let port = address.port();
+  for (origin, expected) in [
+    (format!("http://localhost:{port}"), "HTTP/1.1 101 "),
+    (format!("http://localhost:{}", port - 1), "HTTP/1.1 403 "),
+    (format!("http://other.example:{port}"), "HTTP/1.1 403 "),
+    (format!("https://localhost:{port}"), "HTTP/1.1 403 "),
+  ] {
+    let response = status(address, "/rt", &upgrade_headers(&origin)).await;
+    assert!(response.starts_with(expected), "{origin} on {address} got {response}");
+  }
+}
+
+#[tokio::test]
+async fn refuses_the_ipv6_literal_on_the_ipv4_listener() {
+  let address = listen(Config::new("/rt", &ValidConfig::default())).await;
+  let headers = upgrade_headers(&format!("http://[::1]:{}", address.port()));
+  let response = status(address, "/rt", &headers).await;
+  assert!(response.starts_with("HTTP/1.1 403 "), "{address} got {response}");
 }
 
 #[tokio::test]

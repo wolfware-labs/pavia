@@ -48,7 +48,7 @@ async fn rejects_other_origins_on_the_default_listener() {
 }
 
 #[tokio::test]
-async fn other_loopback_listeners_accept_only_their_own_numeric_origin() {
+async fn limits_numeric_origins_to_the_bound_address_and_port() {
   for bound in ["[::1]:3210", "127.0.0.2:3210"] {
     let address = bound.parse().unwrap();
     for host in [
@@ -57,7 +57,8 @@ async fn other_loopback_listeners_accept_only_their_own_numeric_origin() {
       "127.0.0.2:3210",
       "127.0.0.2:3211",
       "127.0.0.1:3210",
-      "localhost:3210",
+      "localhost:3211",
+      "other.example:3210",
     ] {
       let origin = format!("http://{host}");
       let expected = if host == bound {
@@ -71,6 +72,23 @@ async fn other_loopback_listeners_accept_only_their_own_numeric_origin() {
         "{origin} on {bound}"
       );
     }
+  }
+}
+
+#[tokio::test]
+async fn allows_localhost_only_on_the_standard_ipv4_and_ipv6_listeners() {
+  for (bound, expected) in [
+    ("127.0.0.1:3210", StatusCode::NO_CONTENT),
+    ("[::1]:3210", StatusCode::NO_CONTENT),
+    ("127.0.0.2:3210", StatusCode::FORBIDDEN),
+  ] {
+    let address = bound.parse().unwrap();
+    let origins: &[&[u8]] = &[b"http://localhost:3210"];
+    assert_eq!(
+      upgrade_on(address, "websocket", &["Upgrade"], origins).await,
+      expected,
+      "{bound}"
+    );
   }
 }
 

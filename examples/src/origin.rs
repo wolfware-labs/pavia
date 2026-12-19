@@ -1,4 +1,4 @@
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 
 use axum::extract::{Request, State};
@@ -11,11 +11,12 @@ use axum::response::Response;
 pub(super) struct Origins(Arc<[String]>);
 
 impl Origins {
-  /// Allows the bound address and port, with localhost as an alias for 127.0.0.1.
+  /// Allows the bound address and port, with localhost as an alias for 127.0.0.1 and ::1.
   #[must_use]
   pub(super) fn new(address: SocketAddr) -> Self {
     let mut origins = vec![format!("http://{address}")];
-    if address.ip() == Ipv4Addr::LOCALHOST {
+    let ip = address.ip();
+    if ip == Ipv4Addr::LOCALHOST || ip == Ipv6Addr::LOCALHOST {
       origins.push(format!("http://localhost:{}", address.port()));
     }
     Self(origins.into())
