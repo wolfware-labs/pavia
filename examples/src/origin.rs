@@ -5,11 +5,11 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderName, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::Response;
-use url::{Origin, Url};
+use url::Url;
 
 /// The browser origins allowed to upgrade on this listener.
 #[derive(Clone)]
-pub(super) struct Origins(Arc<[Origin]>);
+pub(super) struct Origins(Arc<[String]>);
 
 impl Origins {
   /// Allows the bound address and port, with localhost as an alias for 127.0.0.1 and ::1.
@@ -18,20 +18,12 @@ impl Origins {
     let ip = address.ip();
     let socket = SocketAddr::new(ip, address.port());
     let mut url = Url::parse(&format!("http://{socket}")).expect("a numeric socket address is a valid HTTP authority");
-    let mut origins = vec![url.origin()];
+    let mut origins = vec![url.origin().ascii_serialization()];
     if ip == Ipv4Addr::LOCALHOST || ip == Ipv6Addr::LOCALHOST {
       url.set_host(Some("localhost")).expect("localhost is a valid HTTP host");
-      origins.push(url.origin());
+      origins.push(url.origin().ascii_serialization());
     }
     Self(origins.into())
-  }
-
-  fn allows(&self, value: &str) -> bool {
-    let Ok(url) = Url::parse(value) else {
-      return false;
-    };
-    let origin = url.origin();
-    self.0.contains(&origin) && origin.ascii_serialization() == value
   }
 }
 
@@ -52,7 +44,7 @@ fn origin_allowed(headers: &HeaderMap, origins: &Origins) -> bool {
   let mut values = headers.get_all(header::ORIGIN).iter();
   match values.next() {
     None => true,
-    Some(value) => values.next().is_none() && value.to_str().is_ok_and(|value| origins.allows(value)),
+    Some(value) => values.next().is_none() && origins.0.iter().any(|origin| origin.as_bytes() == value.as_bytes()),
   }
 }
 
