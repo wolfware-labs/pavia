@@ -1,18 +1,17 @@
+//! Publish readings to every tab from a background task.
+
 use std::path::Path;
-use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
 use pavia_contract::Contract;
+use pavia_examples::Session;
 use pavia_proto::data::Value;
-use pavia_proto::session::ValidConfig;
-use pavia_server::auth::{AllowAll, Permissive};
-use pavia_server::manifest::manifest;
+use pavia_server::auth::Permissive;
 use pavia_server::methods::{EndpointContext, Handler, MethodEntry, MethodName, MethodRegistry};
-use pavia_server::session;
 use pavia_server::sessions::{Registry, Target};
-use pavia_server::websocket::{Config, Endpoint, Transport};
+use pavia_server::websocket::{Endpoint, Transport};
 
 const TICK: Duration = Duration::from_millis(500);
 const METHOD: &str = "dashboard/reading";
@@ -20,7 +19,7 @@ const WAVE_PERIOD: u32 = 40;
 const WAVE_FLOOR: u32 = 10;
 const WAVE_STEP: u32 = 4;
 
-#[derive(Contract)]
+#[derive(Debug, Contract)]
 struct Reading {
   tick: u32,
   value: u32,
@@ -47,11 +46,23 @@ impl From<Reading> for Value {
 async fn publish_readings(context: EndpointContext) -> anyhow::Result<()> {
   let method = MethodName::parse(METHOD)?;
   let all = Target::all();
+  publish(async move |sample| {
+    context.notify(&all, &method, vec![sample.into()]).await?;
+    Ok(())
+  })
+  .await
+}
+
+async fn publish(mut send: impl AsyncFnMut(Reading) -> anyhow::Result<()>) -> anyhow::Result<()> {
   let mut interval = tokio::time::interval(TICK);
+  interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
   let mut tick = 0;
   loop {
-    interval.tick().await;
-    context.notify(&all, &method, vec![reading(tick).into()]).await?;
+    let scheduled = interval.tick().await;
+    send(reading(tick)).await?;
+    if scheduled.elapsed() >= TICK {
+      interval.reset();
+    }
     tick = tick.wrapping_add(1);
   }
 }
@@ -62,20 +73,11 @@ fn methods() -> anyhow::Result<MethodRegistry<Handler>> {
   Ok(methods)
 }
 
-type Session = Pin<Box<dyn Future<Output = ()> + Send>>;
-
 fn endpoint(
   sessions: Registry,
   methods: Arc<MethodRegistry<Handler>>,
 ) -> anyhow::Result<Endpoint<impl Fn(Transport) -> Session + Clone>> {
-  let config = Config::new("/rt", &ValidConfig::default()).with_manifest(&manifest("dashboard", &methods)?)?;
-  Ok(Endpoint::new(config, move |transport| -> Session {
-    let methods = Arc::clone(&methods);
-    let sessions = sessions.clone();
-    Box::pin(async move {
-      session::run(transport, &sessions, &methods, &Permissive, &Arc::new(AllowAll)).await;
-    })
-  }))
+  pavia_examples::endpoint("dashboard", sessions, methods, Permissive)
 }
 
 #[tokio::main]
@@ -101,12 +103,36 @@ mod support;
 #[cfg(test)]
 mod tests {
   use std::sync::Arc;
+  use std::time::Duration;
 
   use pavia_examples::keep_current;
   use pavia_proto::data::Value;
   use pavia_server::sessions::Registry;
+  use tokio::time::{Instant, sleep, timeout};
 
-  use super::{endpoint, methods, reading};
+  use super::{TICK, endpoint, methods, publish, reading};
+
+  #[tokio::test(start_paused = true)]
+  async fn waits_a_full_tick_after_a_stalled_send() {
+    let mut sent = Vec::new();
+    let mut resumed = Instant::now();
+    let result = timeout(
+      Duration::from_millis(5750),
+      publish(async |sample| {
+        sent.push((sample.tick, Instant::now()));
+        if sample.tick == 0 {
+          sleep(Duration::from_secs(5)).await;
+          resumed = Instant::now();
+        }
+        Ok(())
+      }),
+    )
+    .await;
+    assert!(result.is_err());
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0].0, 0);
+    assert_eq!(sent[1], (1, resumed + TICK));
+  }
 
   #[test]
   fn turns_at_the_peak_and_returns_to_the_floor() {

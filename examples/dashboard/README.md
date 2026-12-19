@@ -30,8 +30,15 @@ and `http://localhost` on the bound port. Clients without an Origin header can c
 
 In [server.rs](server.rs), `main` gives `publish_readings` an `EndpointContext` and spawns
 it once, outside any session. The task owns the tick counter, so it keeps counting even
-when no tabs are open. Every 500 ms it calls `notify` with `Target::all()` and a
-`Reading { tick, value }`.
+when no tabs are open. Every 500 ms it sends a `Reading { tick, value }`.
+
+With `Target::all()`, `notify` waits for the slowest recipient's queue for up to the slow-consumer
+grace period (5 seconds by default), then requests a `SLOW_CONSUMER` close for that tab and lets
+the others continue. After a missed tick the publisher waits another 500 ms. A publisher that
+must keep its pace cannot depend on every client reading on time.
+
+Before running off loopback, use a real authenticator and authorizer, target an authorized
+group instead of `Target::all()`, and cap the number of connections.
 
 The endpoint exposes one client notification, `dashboard/reading`, and no server methods.
 The [page](web/src/main.ts) registers the generated handler before connecting to `/rt`.
