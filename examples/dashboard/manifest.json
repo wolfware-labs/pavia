@@ -1,0 +1,42 @@
+{
+  "channels": [],
+  "datagrams": [],
+  "name": "dashboard",
+  "pavia": 1,
+  "services": [
+    {
+      "client_methods": [
+        {
+          "kind": "notify",
+          "name": "reading",
+          "params": [
+            {
+              "name": "reading",
+              "type": {
+                "ref": "Reading"
+              }
+            }
+          ]
+        }
+      ],
+      "name": "dashboard",
+      "server_methods": []
+    }
+  ],
+  "types": {
+    "Reading": {
+      "struct": {
+        "fields": [
+          {
+            "name": "tick",
+            "type": "u32"
+          },
+          {
+            "name": "value",
+            "type": "u32"
+          }
+        ]
+      }
+    }
+  }
+}

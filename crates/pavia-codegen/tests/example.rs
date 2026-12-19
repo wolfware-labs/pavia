@@ -84,7 +84,7 @@ fn keeps_the_committed_demo_module_current() {
 
 #[test]
 fn keeps_the_committed_examples_modules_current() {
-  for name in ["upload", "chat"] {
+  for name in ["upload", "chat", "dashboard"] {
     keeps_current(
       &format!("examples/{name}/manifest.json"),
       Naming::Identity,

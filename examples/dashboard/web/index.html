@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Live dashboard · Pavia</title>
+    <link rel="stylesheet" href="/src/style.css" />
+    <script type="module" src="/src/main.ts"></script>
+  </head>
+  <body>
+    <main>
+      <header>
+        <div class="method">
+          <svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true">
+            <rect width="32" height="32" rx="9" fill="currentColor" />
+            <path d="M5 17h5l4-10 5 18 3-8h5" fill="none" stroke="white" stroke-width="2.3" stroke-linejoin="round" />
+          </svg>
+          dashboard/reading
+        </div>
+        <h1>Live dashboard</h1>
+        <p>Open another tab to watch both pages receive the same readings.</p>
+      </header>
+      <section aria-label="Server readings">
+        <div class="summary">
+          <div>
+            <h2>Latest value</h2>
+            <strong id="value">…</strong>
+            <span class="counter">Tick <span id="tick">…</span></span>
+          </div>
+          <span role="status">Connecting</span>
+        </div>
+        <div class="chart">
+          <div class="scale" aria-hidden="true">
+            <span>100</span><span>75</span><span>50</span><span>25</span><span>0</span>
+          </div>
+          <ol aria-label="Readings by tick" role="list"></ol>
+        </div>
+        <footer>
+          <span>Last 40 readings</span>
+          <span>500 ms per tick</span>
+        </footer>
+      </section>
+    </main>
+  </body>
+</html>
