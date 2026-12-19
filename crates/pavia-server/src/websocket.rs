@@ -387,7 +387,7 @@ where
     };
     let task_handover = handover.cloned();
     if let Some(handover) = &task_handover {
-      let _ = handover.0.cap.set(accepted + self.config.session().handshake_timeout());
+      handover.switching(accepted + self.config.session().handshake_timeout());
     }
     let context = RequestContext::new(request.headers().clone(), peer);
     let handler = self.handler.clone();
@@ -398,7 +398,7 @@ where
     tokio::spawn(async move {
       if let Ok(io) = upgrade.await {
         if let Some(handover) = task_handover {
-          handover.0.upgraded.store(true, Ordering::Release);
+          handover.upgraded();
         }
         let socket = WebSocketStream::from_raw_socket(TokioIo::new(io), Role::Server, Some(limits)).await;
         handler(Transport {
@@ -443,6 +443,14 @@ impl Handover {
   fn pending(&self, grace: Duration) {
     self.set_grace(grace);
     self.0.answer.store(Self::PENDING, Ordering::Release);
+  }
+
+  fn switching(&self, cap: Instant) {
+    let _ = self.0.cap.set(cap);
+  }
+
+  fn upgraded(&self) {
+    self.0.upgraded.store(true, Ordering::Release);
   }
 
   fn transition(&self, from: u8, to: u8) -> Result<u8, u8> {
