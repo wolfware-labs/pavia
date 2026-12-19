@@ -341,9 +341,10 @@ where
   /// Wrap the connection with [`HttpWrites::new`] and insert its [`Handover`] into each request's
   /// extensions, or bound response writes in the host. With that wrapper and extension, each
   /// endpoint applies its own grace from the first blocked write through flush for the contract,
-  /// refusals and 101, even if middleware collects or replaces the body. The handshake deadline
-  /// also caps the 101. The host bounds its own routes. Pipelined responses that
-  /// share a flush with an endpoint response share its bound.
+  /// refusals and 101. Middleware can collect or replace the body without losing the bound
+  /// except in the two cases described in [`Handover`]. The handshake deadline also caps the
+  /// 101. The host bounds its own routes. Pipelined responses that share a flush with an
+  /// endpoint response share its bound.
   ///
   /// The response table in [`crate::websocket`] covers the endpoint, the contract
   /// and other paths. An otherwise valid upgrade without an [`OnUpgrade`] extension gets 500.
@@ -419,8 +420,14 @@ where
 /// Links one connection's [`HttpWrites`] to the endpoints that answer on it.
 /// Insert a clone into each request's extensions. Each endpoint supplies the grace for its own
 /// response. The bound starts at [`Endpoint::respond`]. After the body drops, the stream must
-/// write at least one byte and complete a flush before the bound ends. Host middleware can
-/// collect or replace the body without losing the bound.
+/// write at least one byte and complete a flush before the bound ends. Middleware that
+/// collects or replaces the body keeps the bound, except as follows.
+///
+/// Middleware that keeps a replaced Pavia response body after that response was written bounds
+/// the next response on the connection once. With pipelining, middleware that collects a Pavia
+/// response body and then awaits can lose the bound while an earlier pipelined response is still
+/// flushing. The client can then stall that one response on its own connection, no longer than it
+/// can already stall a host route.
 #[derive(Clone, Debug)]
 pub struct Handover(Arc<HandoverState>);
 
@@ -511,8 +518,15 @@ impl<I> HttpWrites<I> {
   /// Insert the returned [`Handover`] into every request's extensions on this connection.
   /// With that extension, each endpoint bounds its contract, refusals and 101 from the first
   /// blocked write through flush. An empty flush after middleware collects the body leaves
-  /// the bound in place. The handshake deadline also caps the 101.
-  /// The host controls writes on other routes.
+  /// the bound in place.
+  ///
+  /// Middleware that keeps a replaced Pavia response body after that response was written bounds
+  /// the next response on the connection once. With pipelining, middleware that collects a Pavia
+  /// response body and then awaits can lose the bound while an earlier pipelined response is
+  /// still flushing. The client can then stall that one response on its own connection, no longer
+  /// than it can already stall a host route.
+  ///
+  /// The handshake deadline also caps the 101. The host controls writes on other routes.
   /// Pipelined responses that share a flush with an endpoint response share its bound.
   pub fn new(io: I) -> (Self, Handover) {
     Self::with_state(io, HandoverState::default())

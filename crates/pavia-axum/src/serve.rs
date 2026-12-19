@@ -25,6 +25,12 @@ use crate::Peer;
 /// timeout by wrapping the accepted stream in a custom accept loop. Pipelined responses that
 /// share a flush with a Pavia response share its bound.
 ///
+/// Middleware that keeps a replaced Pavia response body after that response was written bounds
+/// the next response on the connection once. With pipelining, middleware that collects a Pavia
+/// response body and then awaits can lose the bound while an earlier pipelined response is still
+/// flushing. The client can then stall that one response on its own connection, no longer than it
+/// can already stall a host route.
+///
 /// Other routes stay available past the handshake deadline. A late
 /// upgrade can still get a 101 if the write succeeds immediately. The WebSocket
 /// session then closes with `HANDSHAKE_TIMEOUT`.

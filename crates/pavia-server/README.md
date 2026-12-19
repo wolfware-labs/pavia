@@ -2,7 +2,11 @@
 
 The Tokio runtime for a Pavia server runs one task per WebSocket session. It provides a method registry, authentication hooks, and a session registry with group and user indexes. The server can call a client, notify sessions, users or groups, and export a contract manifest from the registered methods. Call `websocket::Config::with_manifest` to publish the manifest, including its documentation, at `{path}/.well-known/pavia/contract`. Publication is off by default.
 
-On connections that the standalone server or `pavia_axum::serve` accepts, each endpoint applies its own `slow_consumer_grace` to the contract, refusals and the 101 response, from the first blocked write through flush. The handshake deadline also caps the 101. The standalone server also bounds HTTP errors that hyper sends before the first request. With `pavia_axum::serve`, application routes keep hyper's write behavior. Pipelined responses that share a flush with a Pavia response share its bound. Plain `axum::serve` gives Pavia responses no write bound. A custom host can bound Pavia responses by wrapping the stream with `websocket::HttpWrites::new` and inserting the returned `Handover` into each request's extensions.
+On connections that the standalone server or `pavia_axum::serve` accepts, each endpoint applies its own `slow_consumer_grace` to the contract, refusals and the 101 response, from the first blocked write through flush. The handshake deadline also caps the 101. The standalone server also bounds HTTP errors that hyper sends before the first request. With `pavia_axum::serve`, application routes keep hyper's write behavior. Pipelined responses that share a flush with a Pavia response share its bound.
+
+Middleware that keeps a replaced Pavia response body after that response was written bounds the next response on the connection once. With pipelining, middleware that collects a Pavia response body and then awaits can lose the bound while an earlier pipelined response is still flushing. The client can then stall that one response on its own connection, no longer than it can already stall a host route.
+
+Plain `axum::serve` gives Pavia responses no write bound. A custom host can bound Pavia responses by wrapping the stream with `websocket::HttpWrites::new` and inserting the returned `Handover` into each request's extensions.
 
 The server runs the session state machine of [`pavia-proto`](https://crates.io/crates/pavia-proto) and checks values against the types of [`pavia-contract`](https://crates.io/crates/pavia-contract).
 
