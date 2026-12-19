@@ -26,6 +26,9 @@ pub use page::Page;
 pub type Session = Pin<Box<dyn Future<Output = ()> + Send>>;
 
 /// Builds an example endpoint at `/rt` with the registered contract and an allow-all authorizer.
+/// `name` is the service name in the manifest written by [`keep_current`] and the page's generated client.
+/// Pass clones of `sessions` and `methods` to share them with an
+/// [`EndpointContext`](pavia_server::methods::EndpointContext), as the dashboard does.
 ///
 /// # Errors
 ///
