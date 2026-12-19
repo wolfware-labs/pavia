@@ -61,6 +61,27 @@ fn names_an_unknown_file_type_at_startup() {
 }
 
 #[test]
+fn rejects_a_directory_other_than_assets() {
+  let dir = tempfile::tempdir().unwrap();
+  fs::write(dir.path().join("index.html"), "home").unwrap();
+  let other = dir.path().join("private");
+  fs::create_dir(&other).unwrap();
+  fs::write(other.join("main.js"), "script").unwrap();
+  let error = Page::load(dir.path()).err().expect("accepted a private directory");
+  assert!(error.to_string().contains(&other.display().to_string()), "{error}");
+}
+
+#[test]
+fn rejects_a_file_named_assets() {
+  let dir = tempfile::tempdir().unwrap();
+  fs::write(dir.path().join("index.html"), "home").unwrap();
+  let file = dir.path().join("assets");
+  fs::write(&file, "script").unwrap();
+  let error = Page::load(dir.path()).err().expect("accepted assets as a file");
+  assert!(error.to_string().contains(&file.display().to_string()), "{error}");
+}
+
+#[test]
 fn rejects_unknown_assets_and_nested_folders() {
   let dir = tempfile::tempdir().unwrap();
   fs::write(dir.path().join("index.html"), "home").unwrap();

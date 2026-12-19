@@ -1,6 +1,6 @@
 use std::{env, fs, panic};
 
-use pavia_examples::{Page, keep_current};
+use pavia_examples::keep_current;
 use pavia_server::methods::MethodRegistry;
 
 #[test]
@@ -26,25 +26,4 @@ fn keep_current_checks_the_manifest_for_the_named_example() {
     assert!(message.contains(&format!("{} is out of date", path.display())), "{message}");
     assert_eq!(fs::read_to_string(path).unwrap(), "stale");
   }
-}
-
-#[test]
-fn rejects_a_directory_other_than_assets() {
-  let dir = tempfile::tempdir().unwrap();
-  fs::write(dir.path().join("index.html"), "home").unwrap();
-  let other = dir.path().join("private");
-  fs::create_dir(&other).unwrap();
-  fs::write(other.join("main.js"), "script").unwrap();
-  let error = Page::load(dir.path()).err().expect("accepted a private directory");
-  assert!(error.to_string().contains(&other.display().to_string()), "{error}");
-}
-
-#[test]
-fn rejects_a_file_named_assets() {
-  let dir = tempfile::tempdir().unwrap();
-  fs::write(dir.path().join("index.html"), "home").unwrap();
-  let file = dir.path().join("assets");
-  fs::write(&file, "script").unwrap();
-  let error = Page::load(dir.path()).err().expect("accepted assets as a file");
-  assert!(error.to_string().contains(&file.display().to_string()), "{error}");
 }
