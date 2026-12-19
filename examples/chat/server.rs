@@ -84,7 +84,7 @@ impl From<DirectMessage> for Value {
   }
 }
 
-fn refusal(code: StatusCode, message: &str) -> StatusError {
+fn refusal(code: StatusCode, message: impl Into<String>) -> StatusError {
   StatusError::new(ErrorStatus::try_from(code).expect("a chat refusal cannot be OK"), message)
 }
 
@@ -112,7 +112,19 @@ fn room(name: &str) -> Result<GroupName, StatusError> {
 
 fn check_text(text: &str) -> Result<(), StatusError> {
   if text.chars().nth(MAX_TEXT_CHARS).is_some() {
-    return Err(refusal(StatusCode::InvalidArgument, "message exceeds 500 characters"));
+    return Err(refusal(
+      StatusCode::InvalidArgument,
+      format!("message exceeds {MAX_TEXT_CHARS} characters"),
+    ));
+  }
+  if text
+    .chars()
+    .any(|ch| ch.is_control() || matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+  {
+    return Err(refusal(
+      StatusCode::InvalidArgument,
+      "message contains a control or bidirectional formatting character",
+    ));
   }
   Ok(())
 }
@@ -238,7 +250,7 @@ mod tests {
   use pavia_proto::registry::StatusCode;
   use pavia_server::auth::AuthFailure;
 
-  use super::{ChatMessage, DirectMessage, check_text, endpoint, methods, room, user_for};
+  use super::{ChatMessage, DirectMessage, check_text, endpoint, methods, room, text_argument, user_for};
 
   fn credential(scheme: &str, token: &str) -> Auth {
     Auth {
@@ -274,10 +286,11 @@ mod tests {
   #[test]
   fn refuses_missing_or_non_text_arguments() {
     for argument in [None, Some(Value::Bool(false)), Some(Value::Bytes(vec![65]))] {
-      let error = super::text_argument(argument).unwrap_err();
+      let error = text_argument(argument).unwrap_err();
       assert_eq!(StatusCode::from(error.code()), StatusCode::InvalidArgument);
+      assert_eq!(error.msg(), "expected a text argument");
     }
-    assert_eq!(super::text_argument(Some(Value::Text("Hi".into()))).unwrap(), "Hi");
+    assert_eq!(text_argument(Some(Value::Text("Hi".into()))).unwrap(), "Hi");
   }
 
   #[test]
@@ -286,7 +299,9 @@ mod tests {
       assert_eq!(room(name).unwrap().as_str(), name);
     }
     for name in ["other", "General", "random ", ""] {
-      assert_eq!(StatusCode::from(room(name).unwrap_err().code()), StatusCode::InvalidArgument);
+      let error = room(name).unwrap_err();
+      assert_eq!(StatusCode::from(error.code()), StatusCode::InvalidArgument);
+      assert_eq!(error.msg(), "unknown room");
     }
   }
 
@@ -296,6 +311,27 @@ mod tests {
     check_text(&"é".repeat(500)).unwrap();
     let error = check_text(&"é".repeat(501)).unwrap_err();
     assert_eq!(StatusCode::from(error.code()), StatusCode::InvalidArgument);
+    assert_eq!(error.msg(), "message exceeds 500 characters");
+  }
+
+  #[test]
+  fn refuses_controls_and_bidirectional_formatting_in_messages() {
+    for range in [
+      '\0'..='\u{1f}',
+      '\u{7f}'..='\u{9f}',
+      '\u{202a}'..='\u{202e}',
+      '\u{2066}'..='\u{2069}',
+    ] {
+      for character in range {
+        let error = check_text(&format!("before{character}after")).unwrap_err();
+        assert_eq!(StatusCode::from(error.code()), StatusCode::InvalidArgument);
+        assert_eq!(
+          error.msg(),
+          "message contains a control or bidirectional formatting character"
+        );
+      }
+    }
+    check_text("こんにちは 👋 مرحبا").unwrap();
   }
 
   #[test]

@@ -22,7 +22,11 @@ Open the loopback URL the server prints in several tabs. Press Ctrl-C to stop th
 
 These credentials are public. Anyone who can reach the example can use any of the three accounts.
 Use it only on loopback. Replace the toy authenticator and configure TLS and access policies before
-deploying a real service.
+deploying a real service. With `AllowAll`, any signed-in user can whisper to any user ID.
+
+This example has no per-user send limit. A real chat service needs one for both room messages
+and whispers. Cap any stored history. The example rejects control characters and bidirectional
+formatting marks in messages. Keep those checks in a real service.
 
 ## What to try
 
