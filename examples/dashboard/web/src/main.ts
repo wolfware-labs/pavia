@@ -1,6 +1,7 @@
 import { connect } from "@pavia/client";
 import { CONTRACT, registerDashboardHandlers } from "./contract.js";
 
+const MAX_READINGS = 40;
 const bars = document.querySelector("ol")!;
 const latest = document.querySelector("#value")!;
 const counter = document.querySelector("#tick")!;
@@ -20,7 +21,7 @@ const handlers = registerDashboardHandlers({
     label.textContent = String(tick);
     bar.append(label);
     bars.append(bar);
-    if (bars.childElementCount > 40) bars.firstElementChild!.remove();
+    while (bars.childElementCount > MAX_READINGS) bars.firstElementChild!.remove();
   },
 });
 

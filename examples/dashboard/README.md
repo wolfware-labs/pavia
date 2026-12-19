@@ -47,9 +47,9 @@ The handler appends a bar and removes the oldest one when the chart fills.
 ## Check the contract and page
 
 Run `cargo test --locked -p pavia-examples --example dashboard` from the repository root.
-The tests check the wave, the field names, the committed manifest and the response from
-`/rt/.well-known/pavia/contract`. After changing the contract, regenerate the manifest
-and then the TypeScript module.
+The tests check the wave, timing after a stalled send, field names, the committed manifest
+and the response from `/rt/.well-known/pavia/contract`. After changing the contract,
+regenerate the manifest and then the TypeScript module.
 
 ```sh
 PAVIA_UPDATE_MANIFEST=1 cargo test -p pavia-examples --example dashboard keeps_the_committed_manifest_current
@@ -57,5 +57,7 @@ PAVIA_UPDATE_GENERATED=1 cargo test -p pavia-codegen --test example keeps_the_co
 ```
 
 With Playwright's browsers installed, run `pnpm --filter @pavia/dashboard-app run e2e` in
-`clients/typescript`. Chromium, Firefox and WebKit each check that at least three readings
-with strictly increasing ticks appear within five seconds.
+`clients/typescript`. Chromium, Firefox and WebKit check six consecutive readings against the
+wave, the bar heights and the latest value and tick. They also compare readings across tabs,
+check that opening or reloading a tab starts with live data, and verify that the chart keeps
+only the latest 40 readings.

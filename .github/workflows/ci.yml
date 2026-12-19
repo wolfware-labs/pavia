@@ -372,7 +372,7 @@ jobs:
       - name: Run the example specs in three engines
         working-directory: clients/typescript
         run: |
-          for entry in upload:12 chat:27 dashboard:3; do
+          for entry in upload:12 chat:27 dashboard:9; do
             name=${entry%%:*}
             expected=${entry#*:}
             export PLAYWRIGHT_JSON_OUTPUT_FILE="$RUNNER_TEMP/$name.json"
