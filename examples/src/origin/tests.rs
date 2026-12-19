@@ -93,6 +93,43 @@ async fn allows_localhost_only_on_the_standard_ipv4_and_ipv6_listeners() {
 }
 
 #[tokio::test]
+async fn accepts_only_browser_origins_on_the_default_http_port() {
+  let mut failures = Vec::new();
+  for host in ["127.0.0.1", "[::1]"] {
+    let address = format!("{host}:80").parse().unwrap();
+    for name in [host, "localhost"] {
+      for (suffix, expected) in [
+        ("", StatusCode::NO_CONTENT),
+        (":80", StatusCode::FORBIDDEN),
+        (":3210", StatusCode::FORBIDDEN),
+      ] {
+        let origin = format!("http://{name}{suffix}");
+        let actual = upgrade_on(address, "websocket", &["Upgrade"], &[origin.as_bytes()]).await;
+        if actual != expected {
+          failures.push(format!("{origin} on {address} got {actual}, expected {expected}"));
+        }
+      }
+    }
+  }
+  assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[tokio::test]
+async fn requires_the_port_on_nondefault_http_listeners() {
+  for host in ["127.0.0.1", "[::1]"] {
+    let address = format!("{host}:3210").parse().unwrap();
+    for name in [host, "localhost"] {
+      let origin = format!("http://{name}");
+      assert_eq!(
+        upgrade_on(address, "websocket", &["Upgrade"], &[origin.as_bytes()]).await,
+        StatusCode::FORBIDDEN,
+        "{origin} on {address}"
+      );
+    }
+  }
+}
+
+#[tokio::test]
 async fn rejects_two_origins_even_if_both_are_allowed() {
   let origins: &[&[u8]] = &[b"http://localhost:3210", b"http://127.0.0.1:3210"];
   assert_eq!(upgrade("websocket", &["Upgrade"], origins).await, StatusCode::FORBIDDEN);

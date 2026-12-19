@@ -1,4 +1,4 @@
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 
 use axum::extract::{Request, State};
@@ -14,13 +14,26 @@ impl Origins {
   /// Allows the bound address and port, with localhost as an alias for 127.0.0.1 and ::1.
   #[must_use]
   pub(super) fn new(address: SocketAddr) -> Self {
-    let mut origins = vec![format!("http://{address}")];
     let ip = address.ip();
+    let host = match ip {
+      IpAddr::V4(ip) => ip.to_string(),
+      IpAddr::V6(ip) => format!("[{ip}]"),
+    };
+    let mut origins = vec![http_origin(&host, address.port())];
     if ip == Ipv4Addr::LOCALHOST || ip == Ipv6Addr::LOCALHOST {
-      origins.push(format!("http://localhost:{}", address.port()));
+      origins.push(http_origin("localhost", address.port()));
     }
     Self(origins.into())
   }
+}
+
+fn http_origin(host: &str, port: u16) -> String {
+  let mut origin = format!("http://{host}");
+  if port != 80 {
+    origin.push(':');
+    origin.push_str(&port.to_string());
+  }
+  origin
 }
 
 fn websocket_upgrade(headers: &HeaderMap) -> bool {
