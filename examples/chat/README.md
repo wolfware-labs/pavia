@@ -25,8 +25,10 @@ Use it only on loopback. Replace the toy authenticator and configure TLS and acc
 deploying a real service. With `AllowAll`, any signed-in user can whisper to any user ID.
 
 This example has no per-user send limit. A real chat service needs one for both room messages
-and whispers. Cap any stored history. The example rejects control characters and bidirectional
-formatting marks in messages. Keep those checks in a real service.
+and whispers. [Roadmap C3.17](../../ROADMAP.md#m3-calls-and-notifications-unary) plans limits
+on how often a session can open calls and send notifications. Apply a per-user limit across
+sessions and cap any stored history. Keep the example's checks for control characters, line
+and paragraph separators, and bidirectional formatting marks.
 
 ## What to try
 
@@ -71,5 +73,5 @@ PAVIA_UPDATE_GENERATED=1 cargo test -p pavia-codegen --test example keeps_the_co
 ```
 
 With Playwright's browsers installed, run `pnpm --filter @pavia/chat-app run e2e` in `clients/typescript`.
-The Chromium, Firefox and WebKit projects run the same four tests. Each user gets a separate browser
+The same tests run in Chromium, Firefox and WebKit. Each user gets a separate browser
 context. The two ben tabs share a context and open separate WebSocket sessions.

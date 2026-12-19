@@ -117,10 +117,9 @@ fn check_text(text: &str) -> Result<(), StatusError> {
       format!("message exceeds {MAX_TEXT_CHARS} characters"),
     ));
   }
-  if text
-    .chars()
-    .any(|ch| ch.is_control() || matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
-  {
+  if text.chars().any(|ch| {
+    ch.is_control() || matches!(ch, '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+  }) {
     return Err(refusal(
       StatusCode::InvalidArgument,
       "message contains a control or bidirectional formatting character",
@@ -319,7 +318,9 @@ mod tests {
     for range in [
       '\0'..='\u{1f}',
       '\u{7f}'..='\u{9f}',
-      '\u{202a}'..='\u{202e}',
+      '\u{061c}'..='\u{061c}',
+      '\u{200e}'..='\u{200f}',
+      '\u{2028}'..='\u{202e}',
       '\u{2066}'..='\u{2069}',
     ] {
       for character in range {
