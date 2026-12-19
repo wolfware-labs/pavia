@@ -116,15 +116,23 @@ async fn accepts_only_browser_origins_on_the_default_http_port() {
 
 #[tokio::test]
 async fn requires_the_port_on_nondefault_http_listeners() {
-  for host in ["127.0.0.1", "[::1]"] {
-    let address = format!("{host}:3210").parse().unwrap();
-    for name in [host, "localhost"] {
-      let origin = format!("http://{name}");
-      assert_eq!(
-        upgrade_on(address, "websocket", &["Upgrade"], &[origin.as_bytes()]).await,
-        StatusCode::FORBIDDEN,
-        "{origin} on {address}"
-      );
+  for port in [3210, 443] {
+    for host in ["127.0.0.1", "[::1]"] {
+      let address = format!("{host}:{port}").parse().unwrap();
+      for name in [host, "localhost"] {
+        let bare = format!("http://{name}");
+        let explicit = format!("{bare}:{port}");
+        assert_eq!(
+          upgrade_on(address, "websocket", &["Upgrade"], &[explicit.as_bytes()]).await,
+          StatusCode::NO_CONTENT,
+          "{explicit} on {address}"
+        );
+        assert_eq!(
+          upgrade_on(address, "websocket", &["Upgrade"], &[bare.as_bytes()]).await,
+          StatusCode::FORBIDDEN,
+          "{bare} on {address}"
+        );
+      }
     }
   }
 }
