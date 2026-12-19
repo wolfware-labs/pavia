@@ -17,7 +17,7 @@ expect() {
   echo "test-run: ok: $name"
 }
 
-expect help 0 "usage: bash examples/run.sh" "$script" -h
+expect help 0 "usage: bash examples/run.sh <upload|chat>" "$script" -h
 expect missing 2 "usage: bash examples/run.sh" "$script"
 expect unknown 2 "usage: bash examples/run.sh" "$script" unknown
 expect extra 2 "usage: bash examples/run.sh" "$script" upload extra
@@ -25,3 +25,4 @@ expect extra 2 "usage: bash examples/run.sh" "$script" upload extra
 mkdir -p "$work/examples" "$work/clients/typescript"
 cp "$script" "$work/examples/run.sh"
 expect dependencies 1 "run pnpm install in clients/typescript" "$work/examples/run.sh" upload
+expect chat-dependencies 1 "run pnpm install in clients/typescript" "$work/examples/run.sh" chat

@@ -1,0 +1,115 @@
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+
+body {
+  margin: 0;
+  background: #f3f7f6;
+  color: #152c36;
+  font: 1rem/1.5 system-ui, sans-serif;
+}
+
+main {
+  margin: clamp(1.5rem, 8vh, 5rem) auto;
+  width: min(64rem, 92%);
+}
+
+main:has(#chat[hidden]) { max-width: 34rem; }
+header { margin-bottom: 1.5rem; }
+
+.method, output, dd, [role=log] strong {
+  color: #006356;
+  font: 600 0.95rem/1.5 ui-monospace, monospace;
+}
+
+h1, h2, dd, p { margin: 0; }
+
+h1 {
+  margin: 0.45rem 0 0.75rem;
+  font-size: clamp(2rem, 6vw, 3rem);
+  line-height: 1.1;
+  letter-spacing: -0.04em;
+}
+
+#welcome, .panel {
+  min-width: 0;
+  padding: clamp(1rem, 3vw, 1.75rem);
+  border: 1px solid #c4d6d2;
+  border-radius: 0.9rem;
+  background: white;
+}
+
+.row, dl div {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  justify-content: space-between;
+}
+
+dl {
+  margin: 1rem 0 0;
+  padding: 0.5rem 1rem;
+  background: #eff7f4;
+  border-radius: 0.5rem;
+}
+
+dl div { padding: 0.5rem 0; }
+dl div + div, .panel > form { border-top: 1px solid #d9e7e3; }
+dt, label { font-weight: 650; }
+label { display: block; margin-bottom: 0.4rem; }
+input + label, #direct input + button { margin-top: 1rem; }
+
+button, input, select {
+  font: inherit;
+  border: 1px solid #9aafaf;
+  border-radius: 0.45rem;
+  padding: 0.65rem 0.8rem;
+  min-width: 0;
+}
+
+input, select { width: 100%; background: white; color: inherit; }
+
+button {
+  flex: none;
+  cursor: pointer;
+  font-weight: 650;
+  background: #006356;
+  border-color: transparent;
+  color: white;
+}
+
+.secondary { background: #e4f2ee; color: #00594d; }
+button:hover { background: #00483e; color: white; }
+button:disabled { cursor: wait; opacity: 0.7; }
+:focus-visible { outline: 3px solid #155bca; outline-offset: 3px; }
+
+form p, footer {
+  color: #45606b;
+  font-size: 0.9rem;
+  margin-top: 0.75rem;
+}
+
+#chat {
+  display: grid;
+  grid-template-columns: minmax(17rem, 1fr) 2fr;
+  gap: 1rem;
+}
+
+.panel > form { margin-top: 1.25rem; padding-top: 1.25rem; }
+.conversation { display: flex; flex-direction: column; }
+
+[role=log] {
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  height: 18rem;
+  flex: auto;
+  margin-top: 1rem;
+}
+
+[role=log]:empty::before { content: "Room messages and whispers appear here."; color: #45606b; }
+[role=log] p + p { margin-top: 1rem; }
+[role=log] span { display: block; white-space: pre-wrap; }
+
+@media (max-width: 46rem) {
+  #chat { grid-template-columns: 1fr; }
+  [role=log] { height: 12rem; }
+}

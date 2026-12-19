@@ -1,0 +1,127 @@
+{
+  "channels": [],
+  "datagrams": [],
+  "name": "chat",
+  "pavia": 1,
+  "services": [
+    {
+      "client_methods": [
+        {
+          "kind": "notify",
+          "name": "direct",
+          "params": [
+            {
+              "name": "message",
+              "type": {
+                "ref": "DirectMessage"
+              }
+            }
+          ]
+        },
+        {
+          "kind": "notify",
+          "name": "message",
+          "params": [
+            {
+              "name": "message",
+              "type": {
+                "ref": "ChatMessage"
+              }
+            }
+          ]
+        }
+      ],
+      "name": "chat",
+      "server_methods": [
+        {
+          "kind": "call",
+          "name": "join",
+          "params": [
+            {
+              "name": "room",
+              "type": "string"
+            }
+          ],
+          "returns": "bool",
+          "shape": "unary"
+        },
+        {
+          "kind": "call",
+          "name": "leave",
+          "params": [
+            {
+              "name": "room",
+              "type": "string"
+            }
+          ],
+          "returns": "bool",
+          "shape": "unary"
+        },
+        {
+          "kind": "call",
+          "name": "say",
+          "params": [
+            {
+              "name": "room",
+              "type": "string"
+            },
+            {
+              "name": "text",
+              "type": "string"
+            }
+          ],
+          "shape": "unary"
+        },
+        {
+          "kind": "call",
+          "name": "whisper",
+          "params": [
+            {
+              "name": "to",
+              "type": "string"
+            },
+            {
+              "name": "text",
+              "type": "string"
+            }
+          ],
+          "shape": "unary"
+        }
+      ]
+    }
+  ],
+  "types": {
+    "ChatMessage": {
+      "struct": {
+        "fields": [
+          {
+            "name": "room",
+            "type": "string"
+          },
+          {
+            "name": "from",
+            "type": "string"
+          },
+          {
+            "name": "text",
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "DirectMessage": {
+      "struct": {
+        "fields": [
+          {
+            "name": "from",
+            "type": "string"
+          },
+          {
+            "name": "text",
+            "type": "string"
+          }
+        ]
+      }
+    }
+  }
+}

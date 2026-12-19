@@ -1,23 +1,20 @@
 //! Count an upload without keeping the file or trusting its name.
 
 use std::path::Path;
-use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
 use pavia_contract::Bytes;
+use pavia_examples::Session;
 use pavia_proto::data::Value;
 use pavia_proto::error::ErrorStatus;
 use pavia_proto::registry::StatusCode;
-use pavia_proto::session::ValidConfig;
 use pavia_proto::stream::Shape;
-use pavia_server::auth::{AllowAll, Permissive};
-use pavia_server::manifest::manifest;
+use pavia_server::auth::Permissive;
 use pavia_server::methods::{Accepts, Handler, HandlerContext, HandlerError, MethodEntry, MethodRegistry, StatusError};
-use pavia_server::session;
 use pavia_server::sessions::Registry;
-use pavia_server::websocket::{Config, Endpoint, Transport};
+use pavia_server::websocket::{Endpoint, Transport};
 use tokio::time::timeout;
 
 const MAX_UPLOAD_BYTES: u64 = 8 * 1024 * 1024;
@@ -66,19 +63,8 @@ fn methods() -> anyhow::Result<MethodRegistry<Handler>> {
   Ok(methods)
 }
 
-type Session = Pin<Box<dyn Future<Output = ()> + Send>>;
-
 fn endpoint() -> anyhow::Result<Endpoint<impl Fn(Transport) -> Session + Clone>> {
-  let methods = Arc::new(methods()?);
-  let config = Config::new("/rt", &ValidConfig::default()).with_manifest(&manifest("upload", &methods)?)?;
-  let sessions = Registry::new();
-  Ok(Endpoint::new(config, move |transport| -> Session {
-    let methods = Arc::clone(&methods);
-    let sessions = sessions.clone();
-    Box::pin(async move {
-      session::run(transport, &sessions, &methods, &Permissive, &Arc::new(AllowAll)).await;
-    })
-  }))
+  pavia_examples::endpoint("upload", Registry::new(), Arc::new(methods()?), Permissive)
 }
 
 #[tokio::main]
@@ -90,15 +76,16 @@ async fn main() -> anyhow::Result<()> {
 }
 
 #[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod support;
+
+#[cfg(test)]
 mod tests {
-  use std::fs;
   use std::time::Duration;
 
-  use pavia_examples::{Page, keep_current, serve};
+  use pavia_examples::keep_current;
   use pavia_proto::data::Value;
   use pavia_proto::registry::StatusCode;
-  use tokio::io::{AsyncReadExt, AsyncWriteExt};
-  use tokio::net::{TcpListener, TcpStream};
   use tokio::time::timeout;
 
   use super::{HandlerError, add_item, count, endpoint, methods};
@@ -150,23 +137,6 @@ mod tests {
 
   #[tokio::test]
   async fn serves_the_upload_contract() {
-    let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join("index.html"), "upload").unwrap();
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    tokio::spawn(serve(listener, endpoint().unwrap(), Page::load(dir.path()).unwrap()));
-    let response = timeout(Duration::from_secs(5), async {
-      let mut socket = TcpStream::connect(address).await.unwrap();
-      let request = format!("GET /rt/.well-known/pavia/contract HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n");
-      socket.write_all(request.as_bytes()).await.unwrap();
-      let mut response = String::new();
-      socket.read_to_string(&mut response).await.unwrap();
-      response
-    })
-    .await
-    .unwrap();
-    assert!(response.starts_with("HTTP/1.1 200 "));
-    let (_, body) = response.split_once("\r\n\r\n").unwrap();
-    assert_eq!(body, pavia_server::manifest::render("upload", &methods().unwrap()).unwrap());
+    super::support::assert_contract("upload", endpoint().unwrap(), &methods().unwrap()).await;
   }
 }
