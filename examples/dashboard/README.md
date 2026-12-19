@@ -37,8 +37,9 @@ grace period (5 seconds by default), then requests a `SLOW_CONSUMER` close for t
 the others continue. A tab that frees a queue slot just before each deadline stays connected
 and sets the pace for every tab. After a missed tick the publisher waits another 500 ms.
 
-To keep a fixed rate, send to each recipient independently or drop a reading when a queue is
-full instead of waiting for every recipient.
+To keep one slow tab from delaying the others, give each session its own task that calls
+`notify` with `Target::session` on a fixed schedule. For a group, get the session IDs from
+`Registry::group_members`.
 
 Before running off loopback, use a real authenticator and authorizer, target an authorized
 group instead of `Target::all()`, and cap the number of connections.
