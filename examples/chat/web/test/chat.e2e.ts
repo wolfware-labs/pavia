@@ -56,7 +56,7 @@ test("only members can speak and a room message reaches another member", async (
   await signIn(ben, "ben");
   await join(ben);
   await say(ana, "Too early");
-  await expect(ana.getByRole("status")).toHaveText("PERMISSION_DENIED");
+  await expect(ana.getByRole("status")).toHaveText("PERMISSION_DENIED: join the room before sending");
   await join(ana);
   await say(ana, "Welcome to the room");
   await expect(ben.getByRole("log")).toContainText("#general · ana");
@@ -65,7 +65,7 @@ test("only members can speak and a room message reaches another member", async (
   await ana.getByRole("button", { name: "Leave" }).click();
   await expect(ana.getByRole("status")).toHaveText("Left general");
   await say(ana, "Too late");
-  await expect(ana.getByRole("status")).toHaveText("PERMISSION_DENIED");
+  await expect(ana.getByRole("status")).toHaveText("PERMISSION_DENIED: join the room before sending");
 });
 
 test("a whisper reaches both of ben's tabs and skips cy", async ({ page: ana, visitor }) => {
@@ -116,4 +116,25 @@ test("markup in chat is displayed as text", async ({ page }) => {
   await expect(log).toContainText(text);
   await expect(log.locator("img")).toHaveCount(0);
   expect(await page.evaluate(() => Reflect.get(window, "__xss"))).toBeUndefined();
+});
+
+test("the log keeps the latest 200 messages", async ({ page }) => {
+  await signIn(page, "ana");
+  await join(page);
+  const log = page.getByRole("log");
+  await log.evaluate((element) => {
+    for (let index = 1; index <= 199; index++) {
+      const entry = document.createElement("p");
+      entry.textContent = String(index);
+      element.append(entry);
+    }
+  });
+  await say(page, "Room entry");
+  const entries = log.locator("p");
+  await expect(entries.last()).toContainText("Room entry");
+  await expect(entries).toHaveCount(200);
+  await whisper(page, "ana", "Newest entry");
+  await expect(entries.last()).toContainText("Newest entry");
+  await expect(entries).toHaveCount(200);
+  await expect(entries.first()).toHaveText("2");
 });

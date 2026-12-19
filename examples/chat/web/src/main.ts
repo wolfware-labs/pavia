@@ -1,6 +1,7 @@
 import { CloseCode, connect, ConnectError, StatusCode, StatusError } from "@pavia/client";
 import { ChatClient, CONTRACT, registerChatHandlers } from "./contract.js";
 
+const MAX_MESSAGES = 200;
 const welcome = document.querySelector<HTMLElement>("#welcome")!;
 const chat = document.querySelector<HTMLElement>("#chat")!;
 const result = document.querySelector("output")!;
@@ -20,23 +21,30 @@ function receive(label: string, text: string): void {
   content.textContent = text;
   entry.append(author, content);
   log.append(entry);
+  while (log.childElementCount > MAX_MESSAGES) log.firstElementChild!.remove();
   log.scrollTop = log.scrollHeight;
 }
 
 function failure(error: unknown): string {
-  if (error instanceof ConnectError && error.ending.kind === "rejected" && error.ending.code === CloseCode.UNAUTHENTICATED) {
+  if (
+    error instanceof ConnectError &&
+    error.ending.kind === "rejected" &&
+    error.ending.code === CloseCode.UNAUTHENTICATED
+  ) {
     return "UNAUTHENTICATED";
   }
   if (error instanceof StatusError) {
-    if (error.code === StatusCode.PERMISSION_DENIED) return "PERMISSION_DENIED";
-    return error.message;
+    const status = Object.entries(StatusCode).find(([, code]) => code === error.code);
+    return `${status?.[0] ?? "UNKNOWN"}: ${error.message}`;
   }
   return "Connection failed. Check the server and try again.";
 }
 
 function submit(id: string, action: () => Promise<string>): void {
   const form = document.querySelector<HTMLFormElement>(id)!;
-  const controls = form.querySelectorAll<HTMLInputElement | HTMLButtonElement | HTMLSelectElement>("input, button, select");
+  const controls = form.querySelectorAll<HTMLInputElement | HTMLButtonElement | HTMLSelectElement>(
+    "input, button, select",
+  );
   const button = form.querySelector("button")!;
   form.addEventListener("submit", async (event) => {
     event.preventDefault();

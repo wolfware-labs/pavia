@@ -50,8 +50,8 @@ header can connect. The host can switch to the endpoint's Origin setting when
 
 The authenticator maps the bearer credential in HELLO to a principal. Both send methods read
 `from` from `HandlerContext::principal()`. A client supplies only a destination and the text.
-The server accepts up to 500 Unicode scalar values per message. The page uses `textContent` so markup
-appears as text.
+The server accepts up to 500 Unicode scalar values per message. The page keeps the latest
+200 messages and uses `textContent` so markup appears as text.
 
 - `chat/join` and `chat/leave` change the calling session's membership in `general` or `random`.
   `chat/say` checks that membership and sends `chat/message` to the group.

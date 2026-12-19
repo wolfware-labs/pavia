@@ -31,7 +31,7 @@ form.addEventListener("submit", async (event) => {
   } catch (error) {
     if (error instanceof StatusError) {
       const status = Object.entries(StatusCode).find(([, code]) => code === error.code);
-      result.textContent = status?.[0] ?? "UNKNOWN";
+      result.textContent = `${status?.[0] ?? "UNKNOWN"}: ${error.message}`;
     } else {
       result.textContent = "Upload failed. Check the connection and try again.";
     }
