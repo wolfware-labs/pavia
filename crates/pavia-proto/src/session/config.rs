@@ -25,7 +25,8 @@ pub(super) const DEFAULT_WINDOW: u64 = 256 << 10;
 #[non_exhaustive]
 pub struct Config {
   /// How long the handshake may take, from transport accept until WELCOME, REJECT or CLOSE is sent
-  /// (§7.1). Default 10 s.
+  /// (§7.1). Default 10 s. Before the upgrade, the endpoint reads no new HTTP request
+  /// after this deadline and ends a blocked 101 write at it.
   pub handshake_timeout: Duration,
   /// The protocol major versions this server speaks. Default `[1]`.
   pub versions: Vec<u64>,
@@ -38,6 +39,8 @@ pub struct Config {
   pub idle_timeout: Duration,
   /// How long a WebSocket write may take after WELCOME and how long a sender waits for room
   /// in a session's command or call queue (§4.3, §13.5). Default 5 s. This setting is local to the server.
+  /// Until the WebSocket takes over, each HTTP response write gets this grace period from
+  /// its first blocked write. The handshake deadline also caps the 101 response.
   /// Inbound pauses (§4.3, #42) and the outbound queue (§13.5, #105) will use the same grace period.
   ///
   /// Once the send buffer fills, the peer must read at least the message size divided by the
@@ -285,6 +288,12 @@ impl ValidConfig {
     self.0.slow_consumer_grace
   }
 
+  /// How long the handshake may take from transport accept (§7.1).
+  #[must_use]
+  pub const fn handshake_timeout(&self) -> Duration {
+    self.0.handshake_timeout
+  }
+
   /// The data-section codecs this server offers, in its order of preference.
   #[must_use]
   pub fn codecs(&self) -> &[Codec] {
@@ -299,6 +308,12 @@ impl ValidConfig {
       max_depth: self.0.max_depth,
       max_decoded: self.0.max_decoded.unwrap_or_else(|| decoded_budget(self.0.max_frame)),
     }
+  }
+
+  /// The contract fingerprint sent in WELCOME, if configured (§7.2, §12.5).
+  #[must_use]
+  pub const fn contract(&self) -> Option<Fingerprint> {
+    self.0.contract
   }
 
   pub(super) const fn header_limits(&self) -> HeaderLimits {

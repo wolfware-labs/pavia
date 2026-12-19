@@ -22,6 +22,9 @@
 //! (`session/tcp/bidi_echo`). The endpoint refusal benchmarks cover a 425 for early data, a 426 for a
 //! plain GET (`endpoint/loopback/too_early`, `endpoint/loopback/upgrade_required`, §4.1, §4.3), and a 404 for
 //! the disabled contract path on an endpoint ending in a slash (`endpoint/loopback/contract_path`, §12.6).
+//! `endpoint/with_manifest` prepares the manifest for publication. Under `endpoint/loopback/`,
+//! `contract` reads all its bytes and `contract_large` reads a manifest larger than the pipe.
+//! `contract_not_modified` checks a 304 with a matching tag and `contract_method` checks a 405 for POST.
 //! The connection benchmarks cover
 //! the upgrade, HELLO, WELCOME and registration (§7.1, §7.2, §13.4), and connecting and closing
 //! with 25 bidirectional handlers waiting for items (`session/loopback/end_open_calls`, §7.7).
@@ -47,11 +50,13 @@ mod test_user;
 use bytes::Bytes;
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use futures_util::{FutureExt, SinkExt, StreamExt};
+use pavia_contract::manifest::Manifest;
+use pavia_proto::contract::Fingerprint;
 use pavia_proto::data::{Codec, EncodeError, Value};
 use pavia_proto::error::ErrorStatus;
 use pavia_proto::frame::Auth;
 use pavia_proto::registry::{CloseCode, StatusCode};
-use pavia_proto::session::{Command, Config as SessionConfig, Ending};
+use pavia_proto::session::{Command, Config as SessionConfig, Ending, ValidConfig};
 use pavia_proto::session_id::SessionId;
 use pavia_proto::stream::Shape;
 use pavia_server::auth::{AllowAll, AuthFailure, Authenticator, Authorizer, Permissive, Principal, RequestContext};
@@ -63,7 +68,7 @@ use pavia_server::session;
 use pavia_server::sessions::{CallOptions, GroupName, Handle, MAX_USER_ID_BYTES, Registry, Target, UserId};
 use pavia_server::websocket::{Config, Endpoint, SUBPROTOCOL, Transport};
 use test_user::TestUser;
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, DuplexStream};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, DuplexStream};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::mpsc;
@@ -1407,13 +1412,15 @@ fn session_loopback_bidi_end_first(c: &mut Criterion) {
   });
 }
 
-fn refusal_bench(c: &mut Criterion, name: &str, path: &str, request: &str, expected: &str) {
+fn status_bench<H, F>(c: &mut Criterion, name: &str, endpoint: &Endpoint<H>, request: &str, expected: &str)
+where
+  H: Fn(Transport) -> F + Clone + Send + Sync + 'static,
+  F: Future<Output = ()> + Send + 'static,
+{
   let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
-  let (methods, _ticks) = declared_methods();
-  let endpoint = endpoint(path, methods, Registry::new(), Permissive);
   let read_status = || {
     runtime.block_on(async {
-      let mut client = endpoint_pipe(&endpoint);
+      let mut client = endpoint_pipe(endpoint);
       client.write_all(request.as_bytes()).await.expect("the pipe is open");
       let mut status = String::new();
       BufReader::new(client)
@@ -1428,10 +1435,12 @@ fn refusal_bench(c: &mut Criterion, name: &str, path: &str, request: &str, expec
 }
 
 fn endpoint_loopback_refusals(c: &mut Criterion) {
-  refusal_bench(
+  let (methods, _ticks) = declared_methods();
+  let plain = endpoint("/rt", Arc::clone(&methods), Registry::new(), Permissive);
+  status_bench(
     c,
     "endpoint/loopback/too_early",
-    "/rt",
+    &plain,
     concat!(
       "GET /rt HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n",
       "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n",
@@ -1439,17 +1448,17 @@ fn endpoint_loopback_refusals(c: &mut Criterion) {
     ),
     "HTTP/1.1 425 Too Early\r\n",
   );
-  refusal_bench(
+  status_bench(
     c,
     "endpoint/loopback/upgrade_required",
-    "/rt",
+    &plain,
     "GET /rt HTTP/1.1\r\nHost: localhost\r\n\r\n",
     "HTTP/1.1 426 Upgrade Required\r\n",
   );
-  refusal_bench(
+  status_bench(
     c,
     "endpoint/loopback/contract_path",
-    "/rt/",
+    &endpoint("/rt/", methods, Registry::new(), Permissive),
     "GET /rt/.well-known/pavia/contract HTTP/1.1\r\nHost: localhost\r\n\r\n",
     "HTTP/1.1 404 Not Found\r\n",
   );
@@ -1467,6 +1476,97 @@ fn session_loopback_ws_ping(c: &mut Criterion) {
       });
     });
   });
+}
+
+fn bench_manifest() -> Manifest {
+  let methods = registry(&names("server"), &names("client"), &echo());
+  manifest::manifest("bench", &methods).expect("the methods have valid signatures")
+}
+
+fn endpoint_with_manifest(c: &mut Criterion) {
+  let manifest = bench_manifest();
+  let config = Config::new("/rt", &ValidConfig::default());
+  c.bench_function("endpoint/with_manifest", |b| {
+    b.iter(|| {
+      config
+        .clone()
+        .with_manifest(black_box(&manifest))
+        .expect("the manifest is valid")
+    });
+  });
+}
+
+const CONTRACT_GET: &str = "GET /rt/.well-known/pavia/contract HTTP/1.1\r\nHost: localhost\r\n";
+
+fn contract_endpoint(
+  manifest: &Manifest,
+) -> Endpoint<impl Fn(Transport) -> std::future::Ready<()> + Clone + Send + Sync + 'static> {
+  let config = Config::new("/rt", &ValidConfig::default())
+    .with_manifest(manifest)
+    .expect("the manifest is valid");
+  Endpoint::new(config, |_| ready(()))
+}
+
+fn contract_bench(c: &mut Criterion, name: &str, manifest: &Manifest) {
+  let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
+  let endpoint = contract_endpoint(manifest);
+  let request = format!("{CONTRACT_GET}\r\n");
+  let read_manifest = || {
+    runtime.block_on(async {
+      let mut client = endpoint_pipe(&endpoint);
+      client.write_all(request.as_bytes()).await.expect("the pipe is open");
+      let mut reader = BufReader::new(client);
+      let mut status = String::new();
+      reader.read_line(&mut status).await.expect("an HTTP status line");
+      let mut length = None;
+      let mut line = String::new();
+      loop {
+        line.clear();
+        reader.read_line(&mut line).await.expect("a header line");
+        if line.is_empty() || line == "\r\n" {
+          break;
+        }
+        if let Some(value) = line.strip_prefix("content-length: ") {
+          length = Some(value.trim().parse::<usize>().expect("a decimal length"));
+        }
+      }
+      let mut body = vec![0; length.expect("Content-Length on the manifest")];
+      reader.read_exact(&mut body).await.expect("a complete manifest");
+      (status, body)
+    })
+  };
+  let (status, body) = read_manifest();
+  assert_eq!(status, "HTTP/1.1 200 OK\r\n");
+  assert_eq!(body, manifest.render().expect("a valid manifest").as_bytes());
+  c.bench_function(name, |b| b.iter(read_manifest));
+}
+
+fn endpoint_loopback_contract_large(c: &mut Criterion) {
+  let manifest = bench_manifest().docs("x".repeat(1 << 20));
+  let length = manifest.render().expect("a valid manifest").len();
+  assert!(length > (1 << 20).max(PIPE_SIZE));
+  contract_bench(c, "endpoint/loopback/contract_large", &manifest);
+}
+
+fn endpoint_loopback_contract(c: &mut Criterion) {
+  let manifest = bench_manifest();
+  contract_bench(c, "endpoint/loopback/contract", &manifest);
+  let endpoint = contract_endpoint(&manifest);
+  let tag = Fingerprint::new(manifest.fingerprint().expect("a valid manifest"));
+  status_bench(
+    c,
+    "endpoint/loopback/contract_not_modified",
+    &endpoint,
+    &format!("{CONTRACT_GET}If-None-Match: \"{tag}\"\r\n\r\n"),
+    "HTTP/1.1 304 Not Modified\r\n",
+  );
+  status_bench(
+    c,
+    "endpoint/loopback/contract_method",
+    &endpoint,
+    "POST /rt/.well-known/pavia/contract HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    "HTTP/1.1 405 Method Not Allowed\r\n",
+  );
 }
 
 fn session_loopback_connect(c: &mut Criterion) {
@@ -2005,6 +2105,9 @@ criterion_group!(
   session_tcp_bidi_echo,
   session_loopback_bidi_end_first,
   endpoint_loopback_refusals,
+  endpoint_loopback_contract,
+  endpoint_loopback_contract_large,
+  endpoint_with_manifest,
   session_loopback_ws_ping,
   session_loopback_connect,
   session_loopback_user,

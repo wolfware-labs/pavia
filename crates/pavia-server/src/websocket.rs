@@ -6,6 +6,9 @@
 //!
 //! ```text
 //!  {path}/.well-known/pavia/contract, publication disabled          ──▶ 404
+//!  GET or HEAD on the published contract path                       ──▶ 200, JSON and ETag
+//!  matching If-None-Match on the published contract path            ──▶ 304, ETag
+//!  other methods on the published contract path                     ──▶ 405, Allow: GET, HEAD
 //!  request on {path} with Early-Data                                ──▶ 425
 //!  HTTP/2 or HTTP/3 on {path}, any method except CONNECT            ──▶ 405, Allow: CONNECT
 //!  GET {path}, Upgrade: websocket, Sec-WebSocket-Protocol: pavia.1  ──▶ 101, pavia.1 echoed
@@ -15,15 +18,19 @@
 //! ```
 
 use std::convert::Infallible;
+use std::fmt;
 use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
+use std::pin::{Pin, pin};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::{FutureExt, SinkExt, StreamExt};
-use http_body_util::Empty;
+use http_body_util::Full;
 use hyper::body::Incoming;
 use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
 use hyper::server::conn::http1;
@@ -31,11 +38,13 @@ use hyper::service::service_fn;
 use hyper::upgrade::Upgraded;
 use hyper::{Method, Request, Response, StatusCode, Version};
 use hyper_util::rt::{TokioIo, TokioTimer};
+use pavia_contract::manifest::{Manifest, ManifestError};
+use pavia_proto::contract::Fingerprint;
 use pavia_proto::registry::CloseCode;
 use pavia_proto::session::ValidConfig;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::TcpListener;
-use tokio::time::Instant;
+use tokio::time::{Instant, Sleep, sleep_until};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::error::CapacityError;
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
@@ -58,7 +67,42 @@ const MAX_CLOSE_REASON: usize = 123;
 pub(crate) const CLOSE_FLUSH: Duration = Duration::from_secs(1);
 const LINGER: Duration = Duration::from_secs(1);
 
+#[derive(Clone, PartialEq, Eq)]
+struct Published {
+  body: Bytes,
+  etag: HeaderValue,
+}
+
+impl fmt::Debug for Published {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.debug_struct("Published")
+      .field("etag", &self.etag)
+      .field("bytes", &self.body.len())
+      .finish()
+  }
+}
+
+/// Why the endpoint cannot publish a manifest.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum PublishError {
+  /// The manifest is invalid or too large to render.
+  #[error("{}", crate::manifest::lines(.0))]
+  Manifest(Vec<ManifestError>),
+  /// The published contract would differ from the one announced in WELCOME.
+  #[error("manifest fingerprint {published} differs from the configured fingerprint {configured}")]
+  Mismatch {
+    /// The fingerprint configured for the session.
+    configured: Fingerprint,
+    /// The fingerprint of the supplied manifest.
+    published: Fingerprint,
+  },
+}
+
 /// Where the endpoint listens.
+///
+/// Contract publication is off by default. With [`Config::with_manifest`], anyone who can
+/// reach the endpoint can read the manifest and its documentation.
 ///
 /// It carries the session configuration every transport hands to
 /// [`session::run`](crate::session::run), so the transport's message cap and the session's limits
@@ -86,6 +130,7 @@ pub struct Config {
   pub header_read_timeout: Duration,
   /// The configuration of the sessions on this endpoint, read with [`Config::session`].
   session: ValidConfig,
+  published: Option<Published>,
 }
 
 impl Config {
@@ -96,7 +141,38 @@ impl Config {
       path: path.into(),
       header_read_timeout: Duration::from_secs(10),
       session: session.clone(),
+      published: None,
     }
+  }
+
+  /// Publishes `manifest` as JSON at `{path}/.well-known/pavia/contract` (§12.6).
+  /// The endpoint renders it once. The ETag is the contract fingerprint, which leaves out docs
+  /// and the contract name, so a change to those alone keeps the tag and a client that
+  /// revalidates keeps its cached docs.
+  ///
+  /// Publication is off by default. When enabled, the endpoint answers this path before
+  /// the WebSocket upgrade and before running the authenticator. Anyone who can reach the
+  /// endpoint can read the manifest, including every `docs` string. To keep it private,
+  /// leave publication off or restrict the path at a reverse proxy.
+  ///
+  /// # Errors
+  ///
+  /// [`PublishError::Manifest`] if the manifest is invalid or too large to render.
+  /// [`PublishError::Mismatch`] if [`ValidConfig::contract`] specifies a different fingerprint.
+  pub fn with_manifest(mut self, manifest: &Manifest) -> Result<Self, PublishError> {
+    let body = manifest.render().map_err(PublishError::Manifest)?;
+    let published = Fingerprint::new(manifest.fingerprint().map_err(PublishError::Manifest)?);
+    if let Some(configured) = self.session.contract()
+      && configured != published
+    {
+      return Err(PublishError::Mismatch { configured, published });
+    }
+    let etag = HeaderValue::from_str(&format!("\"{published}\"")).expect("a quoted hex fingerprint is a valid header value");
+    self.published = Some(Published {
+      body: Bytes::from(body),
+      etag,
+    });
+    Ok(self)
   }
 
   /// The configuration of the sessions on this endpoint.
@@ -189,36 +265,77 @@ where
   /// A caller that passes a TCP stream, or a TLS stream over one, calls `TcpStream::set_nodelay(true)` on
   /// the socket first, as [`serve`](Self::serve) does.
   ///
+  /// At the handshake deadline counted from accept, the endpoint stops reading new HTTP
+  /// requests. It closes an idle connection immediately. If a response is in progress,
+  /// the endpoint finishes it and then closes the connection.
+  ///
+  /// Each response gets one slow-consumer grace period from its first blocked write.
+  /// The handshake deadline also caps the 101 response. If the 101 is still blocked then,
+  /// the endpoint drops the connection. No WebSocket exists yet to carry HANDSHAKE_TIMEOUT.
+  ///
+  /// A response in progress can therefore keep the connection open for one grace period
+  /// beyond the deadline. A first request head already arriving can take until
+  /// [`Config::header_read_timeout`] from accept. Keep that timeout at or below the
+  /// handshake timeout.
+  ///
   /// # Errors
   ///
-  /// The error from hyper when the connection fails before the response is written.
+  /// Returns hyper's error if the connection fails before the response is written, including
+  /// when a blocked write times out.
   pub async fn serve_connection<I>(&self, io: I, peer: Option<SocketAddr>) -> Result<(), hyper::Error>
   where
     I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
   {
     let accepted = Instant::now();
+    let deadline = accepted + self.config.session().handshake_timeout();
+    let handover = Arc::new(Handover::default());
+    let io = HttpWrites {
+      inner: io,
+      grace: self.config.session().slow_consumer_grace(),
+      deadline,
+      timer: None,
+      handover: Arc::clone(&handover),
+    };
     let endpoint = self.clone();
     let service = service_fn(move |request| {
-      let endpoint = endpoint.clone();
-      async move { Ok::<_, Infallible>(endpoint.respond(request, accepted, peer)) }
+      let response = endpoint.respond(request, accepted, peer, &handover);
+      std::future::ready(Ok::<_, Infallible>(response))
     });
-    http1::Builder::new()
-      .timer(TokioTimer::new())
-      .header_read_timeout(self.config.header_read_timeout)
-      .serve_connection(TokioIo::new(io), service)
-      .with_upgrades()
-      .await
+    let mut connection = pin!(
+      http1::Builder::new()
+        .writev(true)
+        .timer(TokioTimer::new())
+        .header_read_timeout(self.config.header_read_timeout)
+        .serve_connection(TokioIo::new(io), service)
+        .with_upgrades()
+    );
+    tokio::select! {
+      biased;
+      () = sleep_until(deadline) => {
+        connection.as_mut().graceful_shutdown();
+        connection.await
+      }
+      result = &mut connection => result,
+    }
   }
 
-  fn respond(&self, mut request: Request<Incoming>, accepted: Instant, peer: Option<SocketAddr>) -> Response<Empty<Bytes>> {
+  fn respond(
+    &self,
+    mut request: Request<Incoming>,
+    accepted: Instant,
+    peer: Option<SocketAddr>,
+    handover: &Arc<Handover>,
+  ) -> Response<Full<Bytes>> {
     match route(&self.config, request.uri().path()) {
       Some(Route::Endpoint) => {}
-      Some(Route::Contract) | None => return status(StatusCode::NOT_FOUND),
+      Some(Route::Contract) => return contract_response(self.config.published.as_ref(), &request),
+      None => return status(StatusCode::NOT_FOUND),
     }
     let accept = match answer(&request) {
       Ok(accept) => accept,
-      Err(refusal) => return refusal,
+      Err(refusal) => return refusal.map(|()| Full::default()),
     };
+    let task_handover = Arc::clone(handover);
     let upgrade = hyper::upgrade::on(&mut request);
     let context = RequestContext::new(request.headers().clone(), peer);
     let handler = self.handler.clone();
@@ -227,8 +344,9 @@ where
       .max_message_size(Some(self.config.max_message()))
       .max_frame_size(Some(self.config.max_message()));
     tokio::spawn(async move {
-      if let Ok(upgraded) = upgrade.await {
-        let socket = WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Server, Some(limits)).await;
+      if let Ok(io) = upgrade.await {
+        task_handover.upgraded.store(true, Ordering::Release);
+        let socket = WebSocketStream::from_raw_socket(TokioIo::new(io), Role::Server, Some(limits)).await;
         handler(Transport {
           socket,
           pong_owed: false,
@@ -239,7 +357,88 @@ where
         .await;
       }
     });
+    handover.switching.store(true, Ordering::Release);
     switching_protocols(&accept)
+  }
+}
+
+/// Tracks the transition from HTTP to WebSocket. The service sets `switching` before
+/// returning the 101. The upgrade task sets `upgraded` once hyper hands it the socket.
+/// Each Release store pairs with the writer's Acquire load.
+#[derive(Default)]
+struct Handover {
+  switching: AtomicBool,
+  upgraded: AtomicBool,
+}
+
+/// Gives each HTTP response one grace period from its first blocked write through flush.
+/// The handshake deadline also caps the 101. After the upgrade the session owns write timing.
+struct HttpWrites<I> {
+  inner: I,
+  grace: Duration,
+  deadline: Instant,
+  timer: Option<Pin<Box<Sleep>>>,
+  handover: Arc<Handover>,
+}
+
+impl<I> HttpWrites<I> {
+  fn bound_write<T>(&mut self, cx: &mut Context<'_>, result: Poll<io::Result<T>>) -> Poll<io::Result<T>> {
+    if self.handover.upgraded.load(Ordering::Acquire) {
+      self.timer = None;
+    } else if result.is_pending() {
+      let timer = self.timer.get_or_insert_with(|| {
+        let end = Instant::now() + self.grace;
+        let until = if self.handover.switching.load(Ordering::Acquire) {
+          end.min(self.deadline)
+        } else {
+          end
+        };
+        Box::pin(sleep_until(until))
+      });
+      if timer.as_mut().poll(cx).is_ready() {
+        return Poll::Ready(Err(io::ErrorKind::TimedOut.into()));
+      }
+    }
+    result
+  }
+
+  fn bound_flush(&mut self, cx: &mut Context<'_>, result: Poll<io::Result<()>>) -> Poll<io::Result<()>> {
+    if matches!(result, Poll::Ready(Ok(()))) {
+      self.timer = None;
+    }
+    self.bound_write(cx, result)
+  }
+}
+
+impl<I: AsyncRead + Unpin> AsyncRead for HttpWrites<I> {
+  fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+    Pin::new(&mut self.inner).poll_read(cx, buf)
+  }
+}
+
+impl<I: AsyncWrite + Unpin> AsyncWrite for HttpWrites<I> {
+  fn is_write_vectored(&self) -> bool {
+    self.inner.is_write_vectored()
+  }
+
+  fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+    let result = Pin::new(&mut self.inner).poll_write(cx, buf);
+    self.bound_write(cx, result)
+  }
+
+  fn poll_write_vectored(mut self: Pin<&mut Self>, cx: &mut Context<'_>, bufs: &[io::IoSlice<'_>]) -> Poll<io::Result<usize>> {
+    let result = Pin::new(&mut self.inner).poll_write_vectored(cx, bufs);
+    self.bound_write(cx, result)
+  }
+
+  fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+    let result = Pin::new(&mut self.inner).poll_flush(cx);
+    self.bound_flush(cx, result)
+  }
+
+  fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+    let result = Pin::new(&mut self.inner).poll_shutdown(cx);
+    self.bound_flush(cx, result)
   }
 }
 
@@ -260,11 +459,75 @@ fn route(config: &Config, path: &str) -> Option<Route> {
   (path.strip_prefix(base) == Some(CONTRACT_PATH)).then_some(Route::Contract)
 }
 
+fn contract_response<B>(published: Option<&Published>, request: &Request<B>) -> Response<Full<Bytes>> {
+  let Some(published) = published else {
+    return status(StatusCode::NOT_FOUND);
+  };
+  if !matches!(*request.method(), Method::GET | Method::HEAD) {
+    return status_with(StatusCode::METHOD_NOT_ALLOWED, header::ALLOW, "GET, HEAD");
+  }
+  let mut response = if not_modified(request.headers(), &published.etag) {
+    status(StatusCode::NOT_MODIFIED)
+  } else {
+    let mut response = status_with(StatusCode::OK, header::CONTENT_TYPE, "application/json");
+    *response.body_mut() = Full::new(published.body.clone());
+    response
+  };
+  response.headers_mut().insert(header::ETAG, published.etag.clone());
+  response
+}
+
+/// Matches a lone wildcard or weakly compares tags across all If-None-Match lines (RFC 9110 §5.3, §13.1.2).
+/// Empty list elements are ignored, but a malformed tag invalidates the field (§5.6.1.2, §8.8.3).
+fn not_modified(headers: &HeaderMap, etag: &HeaderValue) -> bool {
+  let mut lines = headers.get_all(header::IF_NONE_MATCH).iter().enumerate();
+  let mut matched = false;
+  while let Some((index, value)) = lines.next() {
+    let line = skip_ows(value.as_bytes());
+    if let Some(rest) = line.strip_prefix(b"*") {
+      return index == 0 && lines.next().is_none() && skip_ows(rest).is_empty();
+    }
+    let Some(found) = entity_tags_match(line, etag.as_bytes()) else {
+      return false;
+    };
+    matched |= found;
+  }
+  matched
+}
+
+fn skip_ows(mut bytes: &[u8]) -> &[u8] {
+  while let [b' ' | b'\t', rest @ ..] = bytes {
+    bytes = rest;
+  }
+  bytes
+}
+
+fn entity_tags_match(mut line: &[u8], etag: &[u8]) -> Option<bool> {
+  let mut matched = false;
+  while !line.is_empty() {
+    if !line.starts_with(b",") {
+      let tag = line.strip_prefix(b"W/").unwrap_or(line);
+      let opaque = tag.strip_prefix(b"\"")?;
+      let end = opaque
+        .iter()
+        .position(|byte| !matches!(byte, b'!' | b'#'..=b'~' | 0x80..=0xff))?;
+      let rest = opaque[end..].strip_prefix(b"\"")?;
+      matched |= &tag[..end + 2] == etag;
+      line = skip_ows(rest);
+      if line.is_empty() {
+        break;
+      }
+    }
+    line = skip_ows(line.strip_prefix(b",")?);
+  }
+  Some(matched)
+}
+
 /// Decides the response to `request`: `Ok` with the `Sec-WebSocket-Accept` value for an upgrade
 /// that offers `pavia.1`, `Err` with the refusal otherwise. Nothing is upgraded before this runs.
 ///
 /// Expects a request that [`route`] already matched to the endpoint. It does not read the path.
-fn answer<B>(request: &Request<B>) -> Result<String, Response<Empty<Bytes>>> {
+fn answer<B>(request: &Request<B>) -> Result<String, Response<()>> {
   if request.headers().contains_key(EARLY_DATA) {
     return Err(status(StatusCode::TOO_EARLY));
   }
@@ -274,7 +537,7 @@ fn answer<B>(request: &Request<B>) -> Result<String, Response<Empty<Bytes>>> {
   http1_upgrade(request)
 }
 
-fn http1_upgrade<B>(request: &Request<B>) -> Result<String, Response<Empty<Bytes>>> {
+fn http1_upgrade<B>(request: &Request<B>) -> Result<String, Response<()>> {
   let headers = request.headers();
   if !is_upgrade(request) {
     return Err(status_with(StatusCode::UPGRADE_REQUIRED, header::UPGRADE, "websocket"));
@@ -331,20 +594,20 @@ fn is_key(key: &[u8]) -> bool {
       .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/'))
 }
 
-fn status(code: StatusCode) -> Response<Empty<Bytes>> {
-  let mut response = Response::new(Empty::new());
+fn status<B: Default>(code: StatusCode) -> Response<B> {
+  let mut response = Response::new(B::default());
   *response.status_mut() = code;
   response
 }
 
-fn status_with(code: StatusCode, name: HeaderName, value: &'static str) -> Response<Empty<Bytes>> {
+fn status_with<B: Default>(code: StatusCode, name: HeaderName, value: &'static str) -> Response<B> {
   let mut response = status(code);
   response.headers_mut().insert(name, HeaderValue::from_static(value));
   response
 }
 
 /// Builds the 101 response without `Sec-WebSocket-Extensions`, regardless of the client's offer (§4.3).
-fn switching_protocols(accept: &str) -> Response<Empty<Bytes>> {
+fn switching_protocols(accept: &str) -> Response<Full<Bytes>> {
   let mut response = status(StatusCode::SWITCHING_PROTOCOLS);
   let headers = response.headers_mut();
   headers.insert(header::CONNECTION, HeaderValue::from_static("Upgrade"));

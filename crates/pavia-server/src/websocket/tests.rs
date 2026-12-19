@@ -8,8 +8,12 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::{FutureExt, SinkExt, StreamExt};
+use http_body_util::BodyExt;
+use hyper::body::Body;
 use hyper::header::{self, HeaderValue};
 use hyper::{Method, Request, StatusCode, Version};
+use pavia_contract::manifest::{Manifest, Service};
+use pavia_proto::contract::Fingerprint;
 use pavia_proto::registry::CloseCode;
 use pavia_proto::session::ValidConfig;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf};
@@ -23,6 +27,7 @@ use tokio_tungstenite::tungstenite::{self, Message};
 use tokio_tungstenite::{WebSocketStream, client_async};
 
 use super::{Config, Endpoint, Received, SUBPROTOCOL, Transport, is_key};
+use crate::methods::{MethodEntry, MethodRegistry};
 use crate::test_support::{
   EXPECT_WITHIN, floor_frame, has_ws_close, masked_frame, masked_header, send, serve_on_loopback, upgrade_raw, upgrade_request,
   upgraded,
@@ -87,7 +92,9 @@ where
       .headers_mut()
       .append(header::SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_str(offer).unwrap());
   }
-  client_async(request, io).await
+  tokio::time::timeout(EXPECT_WITHIN, client_async(request, io))
+    .await
+    .expect("the server never answered the upgrade")
 }
 
 async fn upgrade_tcp(offers: &[&str]) -> Result<(WebSocketStream<TcpStream>, Response), tungstenite::Error> {
@@ -121,12 +128,17 @@ async fn answer_to_upgrade(headers: &str) -> String {
   raw(&upgrade_request(headers)).await
 }
 
-async fn head(stream: &mut TcpStream, request: &str) -> String {
+async fn head<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S, request: &str) -> String {
   stream.write_all(request.as_bytes()).await.unwrap();
-  let mut response = Vec::new();
-  while !response.ends_with(b"\r\n\r\n") {
-    response.push(stream.read_u8().await.unwrap());
-  }
+  let response = tokio::time::timeout(EXPECT_WITHIN, async {
+    let mut response = Vec::new();
+    while !response.ends_with(b"\r\n\r\n") {
+      response.push(stream.read_u8().await.unwrap());
+    }
+    response
+  })
+  .await
+  .expect("the server never finished the response headers");
   String::from_utf8(response).unwrap()
 }
 
@@ -175,11 +187,647 @@ async fn ignores_all_offered_websocket_extensions() {
 async fn leaves_the_contract_path_outside_the_upgrade_rules() {
   for early_data in ["", "Early-Data: 1\r\n"] {
     let response = raw(&format!(
-      "GET /rt/.well-known/pavia/contract HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n{early_data}\r\n",
+      "GET {CONTRACT} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n{early_data}\r\n",
     ))
     .await;
     assert!(response.starts_with("HTTP/1.1 404 Not Found\r\n"), "{response}");
   }
+
+  let request = upgrade_request("Sec-WebSocket-Protocol: pavia.1\r\n").replacen(PATH, CONTRACT, 1);
+  let response = head(&mut connection(Config::new(PATH, &ValidConfig::default())), &request).await;
+  assert!(response.starts_with("HTTP/1.1 404 Not Found\r\n"), "{response}");
+
+  let manifest = manifest();
+  let mut stream = connection(published(&manifest));
+  let response = head(&mut stream, &request).await;
+  assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
+  let expected = manifest.render().unwrap();
+  assert!(response.contains(&format!("\r\ncontent-length: {}\r\n", expected.len())));
+  let mut body = vec![0; expected.len()];
+  tokio::time::timeout(EXPECT_WITHIN, stream.read_exact(&mut body))
+    .await
+    .unwrap()
+    .unwrap();
+  assert_eq!(body, expected.as_bytes());
+}
+
+const CONTRACT: &str = "/rt/.well-known/pavia/contract";
+
+fn manifest() -> Manifest {
+  let mut methods = MethodRegistry::new();
+  methods
+    .register_client_method("ui/show", MethodEntry::notify(()).param::<String>("text"))
+    .unwrap();
+  crate::manifest::manifest("test", &methods)
+    .unwrap()
+    .docs("Public documentation")
+}
+
+fn etag(manifest: &Manifest) -> String {
+  format!("\"{}\"", Fingerprint::new(manifest.fingerprint().unwrap()))
+}
+
+fn published(manifest: &Manifest) -> Config {
+  Config::new(PATH, &ValidConfig::default()).with_manifest(manifest).unwrap()
+}
+
+async fn fetch(stream: &mut DuplexStream, path: &str, headers: &str) -> (String, String) {
+  let request = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n{headers}\r\n");
+  let response = head(stream, &request).await;
+  let mut body = String::new();
+  tokio::time::timeout(EXPECT_WITHIN, stream.read_to_string(&mut body))
+    .await
+    .expect("the server never finished the response body")
+    .unwrap();
+  (response, body)
+}
+
+fn connection(config: Config) -> DuplexStream {
+  let (client, server) = tokio::io::duplex(65536);
+  tokio::spawn(async move { Endpoint::new(config, session).serve_connection(server, None).await.unwrap() });
+  client
+}
+
+const GRACE: Duration = Duration::from_secs(1);
+
+fn short_grace() -> Config {
+  let mut config = pavia_proto::session::Config::default();
+  config.slow_consumer_grace = GRACE;
+  Config::new(PATH, &config.validate().unwrap())
+}
+
+fn large_contract(config: Config) -> (Config, String) {
+  let manifest = manifest().docs("x".repeat(1 << 20));
+  let expected = manifest.render().unwrap();
+  assert!(expected.len() > 1 << 20);
+  (config.with_manifest(&manifest).unwrap(), expected)
+}
+
+async fn read_contract(client: &mut DuplexStream, request: &str, expected: &[u8], pace: Duration) {
+  let headers = head(client, request).await;
+  assert!(headers.starts_with("HTTP/1.1 200 OK\r\n"));
+  let length = headers
+    .lines()
+    .find_map(|line| line.strip_prefix("content-length: "))
+    .unwrap();
+  assert_eq!(length.parse::<usize>().unwrap(), expected.len());
+  let mut body = vec![0; expected.len()];
+  for chunk in body.chunks_mut(4096) {
+    tokio::time::timeout(EXPECT_WITHIN, client.read_exact(chunk))
+      .await
+      .expect("the server never sent the next contract chunk")
+      .unwrap();
+    if !pace.is_zero() {
+      tokio::time::sleep(pace).await;
+    }
+  }
+  assert_eq!(body, expected);
+}
+
+#[tokio::test(start_paused = true)]
+async fn ends_an_upgrade_whose_reader_stops_before_the_101() {
+  let endpoint = Endpoint::new(short_grace(), session);
+  let upgrade = upgrade_request("Sec-WebSocket-Protocol: pavia.1\r\n");
+  let (mut client, server) = tokio::io::duplex(64);
+  let read = async {
+    client.write_all(upgrade.as_bytes()).await.unwrap();
+    tokio::time::sleep(GRACE / 2).await;
+    head(&mut client, "").await
+  };
+  let (result, response) = tokio::time::timeout(GRACE, async { tokio::join!(endpoint.serve_connection(server, None), read) })
+    .await
+    .unwrap();
+  result.unwrap();
+  assert!(response.starts_with("HTTP/1.1 101 Switching Protocols\r\n"));
+  assert!(response.contains("\r\nsec-websocket-accept: "));
+
+  let stalled = async |capacity, request: &str| {
+    let (mut client, server) = tokio::io::duplex(capacity);
+    let start = tokio::time::Instant::now();
+    let (result, sent) = tokio::join!(
+      tokio::time::timeout(GRACE * 3, endpoint.serve_connection(server, None)),
+      client.write_all(request.as_bytes())
+    );
+    sent.unwrap();
+    (result, start.elapsed())
+  };
+  let missing = "GET /rt/x HTTP/1.1\r\nHost: localhost\r\n\r\n".repeat(3);
+  let single = stalled(64, &upgrade).await;
+  let pipelined = stalled(256, &format!("{missing}{upgrade}")).await;
+  assert!(
+    single.0.is_ok() && pipelined.0.is_ok(),
+    "single {single:?}, pipelined {pipelined:?}"
+  );
+  for (result, elapsed) in [single, pipelined] {
+    assert!(result.unwrap().is_err());
+    assert_eq!(elapsed, GRACE);
+  }
+}
+
+fn http_limits(timeout: u64, grace: u64) -> Config {
+  let mut config = pavia_proto::session::Config::default();
+  config.handshake_timeout = Duration::from_secs(timeout);
+  config.slow_consumer_grace = Duration::from_secs(grace);
+  Config::new(PATH, &config.validate().unwrap())
+}
+
+async fn stalled_response(config: Config, request: &str, delay: Duration) -> Duration {
+  let endpoint = Endpoint::new(config, session);
+  let (mut client, server) = tokio::io::duplex(64);
+  let send = async {
+    let (first, rest) = request.as_bytes().split_at(request.len() / 2);
+    client.write_all(first).await.unwrap();
+    if !delay.is_zero() {
+      tokio::time::sleep(delay).await;
+    }
+    client.write_all(rest).await.unwrap();
+  };
+  let start = tokio::time::Instant::now();
+  let (result, ()) = tokio::join!(
+    tokio::time::timeout(EXPECT_WITHIN * 2, endpoint.serve_connection(server, None)),
+    send
+  );
+  assert!(result.expect("a stalled response must end").is_err());
+  start.elapsed()
+}
+
+async fn late_request(client: &mut DuplexStream, request: &str) -> usize {
+  if let Err(error) = client.write_all(request.as_bytes()).await {
+    assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+  }
+  tokio::time::timeout(EXPECT_WITHIN, client.read(&mut [0]))
+    .await
+    .expect("the server never closed the connection after the deadline")
+    .unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn ends_pre_upgrade_writes_at_the_handshake_deadline() {
+  let upgrade = upgrade_request("Sec-WebSocket-Protocol: pavia.1\r\n");
+  let slow_head = stalled_response(http_limits(3, 2), &upgrade, Duration::from_secs(2)).await;
+  let immediate = stalled_response(http_limits(1, 5), &upgrade, Duration::ZERO).await;
+  assert_eq!([slow_head, immediate], [Duration::from_secs(3), Duration::from_secs(1)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn ends_a_stalled_answer_one_grace_after_it_blocks() {
+  let (config, _) = large_contract(http_limits(1, 5));
+  let get = format!("GET {CONTRACT} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+  assert_eq!(stalled_response(config, &get, Duration::ZERO).await, Duration::from_secs(5));
+}
+
+#[tokio::test(start_paused = true)]
+async fn finishes_an_answer_in_progress_at_the_deadline_and_then_closes() {
+  let (config, expected) = large_contract(http_limits(1, 5));
+  let grace = config.session().slow_consumer_grace();
+  let endpoint = Endpoint::new(config, session);
+  let (mut client, server) = tokio::io::duplex(4096);
+  let get = format!("GET {CONTRACT} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+  let start = tokio::time::Instant::now();
+  let read = async {
+    read_contract(&mut client, &get, expected.as_bytes(), Duration::from_millis(10)).await;
+    assert!(start.elapsed() > Duration::from_secs(1));
+    assert_eq!(late_request(&mut client, &get).await, 0);
+  };
+  let serve = tokio::time::timeout(grace + EXPECT_WITHIN, endpoint.serve_connection(server, None));
+  let (result, ()) = tokio::join!(serve, read);
+  result.expect("the server never closed after the answer").unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn closes_the_http_phase_at_the_deadline() {
+  let mut config = Config::new(PATH, &ValidConfig::default());
+  config.header_read_timeout = Duration::from_secs(60);
+  let (config, expected) = large_contract(config);
+  let handshake_timeout = config.session().handshake_timeout();
+  let endpoint = Endpoint::new(config, session);
+  let get = format!("GET {CONTRACT} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+  let probe = async |first: bool, after| {
+    let (mut client, server) = tokio::io::duplex(65536);
+    let start = tokio::time::Instant::now();
+    let serve = async {
+      let result = tokio::time::timeout(handshake_timeout + EXPECT_WITHIN, endpoint.serve_connection(server, None))
+        .await
+        .expect("the server never closed the HTTP connection");
+      (result, start.elapsed())
+    };
+    let read = async {
+      if first {
+        read_contract(&mut client, &get, expected.as_bytes(), Duration::ZERO).await;
+      }
+      tokio::time::sleep_until(start + Duration::from_secs(after)).await;
+      late_request(&mut client, &get).await
+    };
+    let ((result, elapsed), bytes) = tokio::join!(serve, read);
+    (result.is_ok(), elapsed, bytes)
+  };
+  let keep_alive = probe(true, 13).await;
+  let idle = probe(false, 11).await;
+  assert_eq!([keep_alive, idle], [(true, Duration::from_secs(10), 0); 2]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn ends_a_contract_answer_whose_reader_stops() {
+  let (config, expected) = large_contract(short_grace());
+  let endpoint = Endpoint::new(config, session);
+  let get = format!("GET {CONTRACT} HTTP/1.1\r\nHost: localhost\r\n");
+  let close = format!("{get}Connection: close\r\n\r\n");
+  let (mut client, server) = tokio::io::duplex(4096);
+  client.write_all(close.as_bytes()).await.unwrap();
+  let start = tokio::time::Instant::now();
+  let result = tokio::time::timeout(GRACE * 3, endpoint.serve_connection(server, None))
+    .await
+    .expect("a stalled contract answer must end");
+  assert!(result.is_err());
+  assert_eq!(start.elapsed(), GRACE);
+
+  let (mut client, server) = tokio::io::duplex(4096);
+  let requests = format!("{get}\r\n{get}\r\n");
+  let (result, ()) = tokio::join!(
+    tokio::time::timeout(GRACE * 3, endpoint.serve_connection(server, None)),
+    read_contract(&mut client, &requests, expected.as_bytes(), Duration::ZERO)
+  );
+  assert!(result.expect("a stalled second answer must end").is_err());
+
+  let endpoint = Endpoint::new(short_grace(), session);
+  let (mut client, server) = tokio::io::duplex(4096);
+  client.write_all(close.as_bytes()).await.unwrap();
+  let start = tokio::time::Instant::now();
+  tokio::time::timeout(GRACE, endpoint.serve_connection(server, None))
+    .await
+    .unwrap()
+    .unwrap();
+  assert_eq!(start.elapsed(), Duration::ZERO);
+  assert!(head(&mut client, "").await.starts_with("HTTP/1.1 404 Not Found\r\n"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn serves_a_contract_reader_that_keeps_up_within_the_grace() {
+  let (config, expected) = large_contract(short_grace());
+  let endpoint = Endpoint::new(config, session);
+  let (mut client, server) = tokio::io::duplex(4096);
+  let get = format!("GET {CONTRACT} HTTP/1.1\r\nHost: localhost\r\n");
+  let read = async {
+    read_contract(
+      &mut client,
+      &format!("{get}\r\n"),
+      expected.as_bytes(),
+      Duration::from_millis(2),
+    )
+    .await;
+    tokio::time::sleep(GRACE * 2).await;
+    read_contract(
+      &mut client,
+      &format!("{get}Connection: close\r\n\r\n"),
+      expected.as_bytes(),
+      Duration::from_millis(2),
+    )
+    .await;
+  };
+  let (result, read) = tokio::join!(
+    tokio::time::timeout(EXPECT_WITHIN * 2, endpoint.serve_connection(server, None)),
+    tokio::time::timeout(EXPECT_WITHIN, read)
+  );
+  read.unwrap();
+  result.expect("the server never closed after the second answer").unwrap();
+}
+
+fn http_writer<I>(inner: I) -> super::HttpWrites<I> {
+  super::HttpWrites {
+    inner,
+    grace: GRACE,
+    deadline: tokio::time::Instant::now() + GRACE * 10,
+    timer: None,
+    handover: Arc::default(),
+  }
+}
+
+#[test]
+fn forwards_the_inner_vectored_write_answer() {
+  let (inner, plain) = tokio::io::duplex(1);
+  let probe = WriteProbe {
+    inner,
+    vectored: Arc::default(),
+  };
+  assert!(!http_writer(probe).is_write_vectored());
+  assert!(http_writer(plain).is_write_vectored());
+}
+
+#[tokio::test(start_paused = true)]
+async fn partial_http_writes_share_one_grace_until_flush() {
+  let (mut client, inner) = tokio::io::duplex(1);
+  let mut writer = http_writer(inner);
+  writer.write_all(b"a").await.unwrap();
+  assert!(writer.timer.is_none());
+  let start = tokio::time::Instant::now();
+  assert!(writer.write(b"bc").now_or_never().is_none());
+  tokio::time::advance(GRACE / 2).await;
+  assert_eq!(client.read_u8().await.unwrap(), b'a');
+  assert_eq!(writer.write(b"bc").await.unwrap(), 1);
+  let error = tokio::time::timeout(GRACE, writer.write(b"c")).await.unwrap().unwrap_err();
+  assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+  assert_eq!(start.elapsed(), GRACE);
+}
+
+#[tokio::test]
+async fn serves_the_published_manifest_with_its_etag() {
+  let manifest = manifest();
+  let tag = etag(&manifest);
+  let (headers, body) = fetch(&mut connection(published(&manifest)), CONTRACT, "").await;
+  assert!(headers.starts_with("HTTP/1.1 200 OK\r\n"));
+  assert!(headers.contains("\r\ncontent-type: application/json\r\n"));
+  assert!(headers.contains(&format!("\r\netag: {tag}\r\n")));
+  assert_eq!(tag.len(), 66);
+  assert!(
+    tag[1..65]
+      .bytes()
+      .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+  );
+  assert!(headers.contains(&format!("\r\ncontent-length: {}\r\n", body.len())));
+  assert_eq!(body, manifest.render().unwrap());
+  assert_eq!(
+    serde_json::from_str::<serde_json::Value>(&body).unwrap()["docs"],
+    "Public documentation"
+  );
+}
+
+#[test]
+fn answers_the_contract_path_alike_on_every_http_version() {
+  let manifest = manifest();
+  let config = published(&manifest);
+  let tag = etag(&manifest);
+  for version in [Version::HTTP_10, Version::HTTP_11, Version::HTTP_2, Version::HTTP_3] {
+    let request = Request::get(CONTRACT).version(version).body(()).unwrap();
+    let response = super::contract_response(config.published.as_ref(), &request);
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::ETAG], tag);
+    for method in [Method::GET, Method::HEAD, Method::POST, Method::CONNECT] {
+      let request = Request::builder().method(method).version(version).body(()).unwrap();
+      let response = super::contract_response(None, &request);
+      assert_eq!(response.status(), StatusCode::NOT_FOUND);
+      assert!(response.body().is_end_stream());
+      assert!(!response.headers().contains_key(header::ETAG));
+    }
+  }
+}
+
+#[tokio::test]
+async fn answers_a_matching_if_none_match_with_304() {
+  let manifest = manifest();
+  let config = published(&manifest);
+  let tag = etag(&manifest);
+  for values in [
+    vec![tag.clone()],
+    vec![format!("\"x\", \t{tag}\t , \"y\"")],
+    vec!["\"x\"".to_string(), tag.clone()],
+    vec![format!("W/{tag}")],
+    vec!["*".to_string()],
+    vec![format!("\"a,b\", {tag}")],
+    vec![format!("\"x\", , {tag}")],
+    vec![format!("\"x\", W/{tag}")],
+    vec![format!("W/\"x\", {tag}")],
+    vec![" \t* \t".to_string()],
+    vec![format!(", {tag}, "), "\"\"".to_string()],
+  ] {
+    for method in [Method::GET, Method::HEAD] {
+      let mut request = Request::builder().method(method).uri(CONTRACT);
+      for value in &values {
+        request = request.header(header::IF_NONE_MATCH, value);
+      }
+      let response = super::contract_response(config.published.as_ref(), &request.body(()).unwrap());
+      assert_eq!(response.status(), StatusCode::NOT_MODIFIED, "{values:?}");
+      assert_eq!(response.headers()[header::ETAG], tag);
+      assert!(response.body().is_end_stream());
+    }
+  }
+  let headers = format!("If-None-Match: {tag}\r\n");
+  let (headers, body) = fetch(&mut connection(config), CONTRACT, &headers).await;
+  assert!(headers.starts_with("HTTP/1.1 304 Not Modified\r\n"));
+  assert!(headers.contains(&format!("\r\netag: {tag}\r\n")));
+  assert!(body.is_empty());
+}
+
+#[tokio::test]
+async fn ignores_a_malformed_if_none_match_field() {
+  let manifest = manifest();
+  let config = published(&manifest);
+  let tag = etag(&manifest);
+  let body = manifest.render().unwrap();
+  for values in [
+    vec!["*,".to_string()],
+    vec!["*, \"x\"".to_string()],
+    vec!["\"x\", *".to_string()],
+    vec![format!("*, {tag}")],
+    vec!["*".to_string(), tag.clone()],
+    vec![format!("w/\"x\", {tag}")],
+    vec![format!("{tag}, \"unterminated")],
+    vec![format!("\"x\" {tag}")],
+    vec![format!("\"a b\", {tag}")],
+    vec![format!("\"x\"tail, {tag}")],
+    vec![tag.clone(), "w/\"x\"".to_string()],
+    vec!["\"unterminated".to_string(), tag.clone()],
+    vec![tag.clone(), "*".to_string()],
+  ] {
+    let mut request = Request::get(CONTRACT);
+    for value in &values {
+      request = request.header(header::IF_NONE_MATCH, value);
+    }
+    let response = super::contract_response(config.published.as_ref(), &request.body(()).unwrap());
+    assert_eq!(response.status(), StatusCode::OK, "{values:?}");
+    assert_eq!(response.headers()[header::ETAG], tag);
+    assert_eq!(response.into_body().collect().await.unwrap().to_bytes(), body);
+  }
+}
+
+#[test]
+fn accepts_obs_text_inside_an_if_none_match_tag() {
+  let tag = HeaderValue::from_static("\"match\"");
+  let mut headers = hyper::HeaderMap::new();
+  headers.insert(
+    header::IF_NONE_MATCH,
+    HeaderValue::from_bytes(b"\"\x80\xff\", \"match\"").unwrap(),
+  );
+  assert!(super::not_modified(&headers, &tag));
+}
+
+#[tokio::test]
+async fn serves_the_manifest_when_no_tag_matches() {
+  let manifest = manifest();
+  let config = published(&manifest);
+  let tag = etag(&manifest);
+  let body = manifest.render().unwrap();
+  for value in [
+    HeaderValue::from_static("\"different\""),
+    HeaderValue::from_str(&tag.to_ascii_uppercase()).unwrap(),
+    HeaderValue::from_str(tag.trim_matches('"')).unwrap(),
+    HeaderValue::from_str(&format!("w/{tag}")).unwrap(),
+    HeaderValue::from_str(&format!("W/W/{tag}")).unwrap(),
+    HeaderValue::from_static("**"),
+    HeaderValue::from_str(&format!("{tag}x")).unwrap(),
+    HeaderValue::from_str(&format!("\" {} \"", tag.trim_matches('"'))).unwrap(),
+    HeaderValue::from_static(""),
+    HeaderValue::from_bytes(b"\xff").unwrap(),
+  ] {
+    let request = Request::get(CONTRACT).header(header::IF_NONE_MATCH, value).body(()).unwrap();
+    let response = super::contract_response(config.published.as_ref(), &request);
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::ETAG], tag);
+    assert_eq!(response.into_body().collect().await.unwrap().to_bytes(), body);
+  }
+}
+
+#[tokio::test]
+async fn answers_head_with_the_headers_of_get() {
+  let manifest = manifest();
+  let mut stream = connection(published(&manifest));
+  let headers = head(&mut stream, &format!("HEAD {CONTRACT} HTTP/1.1\r\nHost: localhost\r\n\r\n")).await;
+  assert!(headers.starts_with("HTTP/1.1 200 OK\r\n"));
+  assert!(headers.contains("\r\ncontent-type: application/json\r\n"));
+  assert!(headers.contains(&format!("\r\netag: {}\r\n", etag(&manifest))));
+  assert!(headers.contains(&format!("\r\ncontent-length: {}\r\n", manifest.render().unwrap().len())));
+  let (next, body) = fetch(&mut stream, CONTRACT, "").await;
+  assert!(next.starts_with("HTTP/1.1 200 OK\r\n"));
+  assert_eq!(body, manifest.render().unwrap());
+}
+
+#[test]
+fn refuses_other_methods_on_a_published_contract_with_405() {
+  let config = published(&manifest());
+  for method in [
+    Method::POST,
+    Method::PUT,
+    Method::DELETE,
+    Method::CONNECT,
+    Method::from_bytes(b"get").unwrap(),
+  ] {
+    let request = Request::builder().method(method).body(()).unwrap();
+    let response = super::contract_response(config.published.as_ref(), &request);
+    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(response.headers()[header::ALLOW], "GET, HEAD");
+    assert!(response.body().is_end_stream());
+  }
+}
+
+#[tokio::test]
+async fn serves_an_early_data_request_on_the_contract_path() {
+  let manifest = manifest();
+  let (headers, body) = fetch(&mut connection(published(&manifest)), CONTRACT, "Early-Data: 1\r\n").await;
+  assert!(headers.starts_with("HTTP/1.1 200 OK\r\n"));
+  assert_eq!(body, manifest.render().unwrap());
+}
+
+#[tokio::test]
+async fn still_answers_a_plain_get_on_the_endpoint_with_426_when_published() {
+  let (headers, body) = fetch(&mut connection(published(&manifest())), PATH, "").await;
+  assert!(headers.starts_with("HTTP/1.1 426 Upgrade Required\r\n"));
+  assert!(headers.contains("\r\nupgrade: websocket\r\n"));
+  assert!(body.is_empty());
+}
+
+#[tokio::test]
+async fn serves_no_body_on_either_unpublished_or_unknown_paths() {
+  for (config, path) in [
+    (Config::new(PATH, &ValidConfig::default()), CONTRACT),
+    (published(&manifest()), "/rt/.well-known/pavia/contract/"),
+  ] {
+    let (headers, body) = fetch(&mut connection(config), path, "").await;
+    assert!(headers.starts_with("HTTP/1.1 404 Not Found\r\n"));
+    assert!(body.is_empty());
+  }
+}
+
+struct WriteProbe {
+  inner: DuplexStream,
+  vectored: Arc<AtomicUsize>,
+}
+
+impl AsyncRead for WriteProbe {
+  fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+    Pin::new(&mut self.inner).poll_read(cx, buf)
+  }
+}
+
+impl AsyncWrite for WriteProbe {
+  fn is_write_vectored(&self) -> bool {
+    false
+  }
+
+  fn poll_write_vectored(mut self: Pin<&mut Self>, cx: &mut Context<'_>, bufs: &[io::IoSlice<'_>]) -> Poll<io::Result<usize>> {
+    self.vectored.fetch_add(1, Ordering::Relaxed);
+    Pin::new(&mut self.inner).poll_write_vectored(cx, bufs)
+  }
+
+  fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+    Pin::new(&mut self.inner).poll_write(cx, buf)
+  }
+
+  fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+    Pin::new(&mut self.inner).poll_flush(cx)
+  }
+
+  fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+    Pin::new(&mut self.inner).poll_shutdown(cx)
+  }
+}
+
+#[tokio::test]
+async fn writes_the_manifest_with_vectored_writes_on_any_stream() {
+  let manifest = manifest();
+  let endpoint = Endpoint::new(published(&manifest), session);
+  let (mut client, inner) = tokio::io::duplex(65536);
+  let vectored = Arc::new(AtomicUsize::new(0));
+  let server = WriteProbe {
+    inner,
+    vectored: Arc::clone(&vectored),
+  };
+  let serve = tokio::time::timeout(EXPECT_WITHIN, endpoint.serve_connection(server, None));
+  let (result, (_, body)) = tokio::join!(serve, fetch(&mut client, CONTRACT, ""));
+  result.expect("the server never closed after the manifest").unwrap();
+  assert_eq!(body, manifest.render().unwrap());
+  assert!(vectored.load(Ordering::Relaxed) > 0);
+}
+
+fn with_contract(contract: Option<Fingerprint>) -> Config {
+  let mut session = pavia_proto::session::Config::default();
+  session.contract = contract;
+  Config::new(PATH, &session.validate().unwrap())
+}
+
+#[test]
+fn refuses_a_manifest_whose_fingerprint_differs_from_the_session_contract() {
+  let manifest = manifest();
+  let configured = Fingerprint::new([0; 32]);
+  let published = Fingerprint::new(manifest.fingerprint().unwrap());
+  let error = with_contract(Some(configured)).with_manifest(&manifest).unwrap_err();
+  assert_eq!(error, super::PublishError::Mismatch { configured, published });
+}
+
+#[test]
+fn publishes_a_manifest_that_matches_the_session_contract() {
+  let manifest = manifest();
+  let fingerprint = Fingerprint::new(manifest.fingerprint().unwrap());
+  for contract in [Some(fingerprint), None] {
+    let config = with_contract(contract).with_manifest(&manifest).unwrap();
+    assert_eq!(config.published.unwrap().etag, etag(&manifest));
+  }
+}
+
+#[test]
+fn refuses_to_publish_an_invalid_manifest() {
+  let manifest = Manifest::new("test").service(Service::new("bad name"));
+  let config = Config::new(PATH, &ValidConfig::default());
+  let error = config.with_manifest(&manifest).unwrap_err();
+  assert_eq!(error, super::PublishError::Manifest(manifest.render().unwrap_err()));
+}
+
+#[test]
+fn shows_only_the_tag_and_length_of_the_published_body_in_debug() {
+  let manifest = manifest();
+  let config = published(&manifest);
+  let debug = format!("{config:?}");
+  assert!(debug.contains(&manifest.render().unwrap().len().to_string()));
+  assert!(debug.contains(&Fingerprint::new(manifest.fingerprint().unwrap()).to_string()));
+  assert!(!debug.contains("Public documentation"));
 }
 
 #[tokio::test]
@@ -238,12 +886,20 @@ async fn refuses_a_malformed_key() {
   assert!(response.starts_with("HTTP/1.1 400 Bad Request\r\n"), "{response}");
 }
 
+async fn reply<S: AsyncRead + AsyncWrite + Unpin>(socket: &mut WebSocketStream<S>) -> Message {
+  tokio::time::timeout(EXPECT_WITHIN, socket.next())
+    .await
+    .expect("the server never sent a WebSocket reply")
+    .unwrap()
+    .unwrap()
+}
+
 #[tokio::test]
 async fn moves_binary_messages_both_ways() {
   let (mut socket, _) = upgrade_tcp(&[SUBPROTOCOL]).await.unwrap();
   send(&mut socket, &b"\x00\x04\x00\x00\x00"[..]).await;
   socket.send(Message::Ping(Bytes::new())).await.unwrap();
-  let mut received = vec![socket.next().await.unwrap().unwrap(), socket.next().await.unwrap().unwrap()];
+  let mut received = vec![reply(&mut socket).await, reply(&mut socket).await];
   received.sort_by_key(Message::is_pong);
   assert_eq!(
     received,
@@ -255,14 +911,14 @@ async fn moves_binary_messages_both_ways() {
 async fn reports_text_messages_to_the_session() {
   let (mut socket, _) = upgrade_tcp(&[SUBPROTOCOL]).await.unwrap();
   socket.send(Message::text("hello")).await.unwrap();
-  assert_eq!(socket.next().await.unwrap().unwrap(), Message::binary(&b"text"[..]));
+  assert_eq!(reply(&mut socket).await, Message::binary(&b"text"[..]));
 }
 
 #[tokio::test]
 async fn closes_with_the_given_code() {
   let (mut socket, _) = upgrade_tcp(&[SUBPROTOCOL]).await.unwrap();
   send(&mut socket, &b"close"[..]).await;
-  let Message::Close(Some(frame)) = socket.next().await.unwrap().unwrap() else {
+  let Message::Close(Some(frame)) = reply(&mut socket).await else {
     panic!("expected a close frame");
   };
   assert_eq!(frame.code, WsCloseCode::from(4001));
@@ -273,7 +929,7 @@ async fn closes_with_the_given_code() {
 async fn truncates_the_close_reason_on_a_character_boundary() {
   let (mut socket, _) = upgrade_tcp(&[SUBPROTOCOL]).await.unwrap();
   send(&mut socket, &b"long"[..]).await;
-  let Message::Close(Some(frame)) = socket.next().await.unwrap().unwrap() else {
+  let Message::Close(Some(frame)) = reply(&mut socket).await else {
     panic!("expected a close frame");
   };
   assert_eq!(frame.code, WsCloseCode::from(4008));
@@ -335,7 +991,11 @@ async fn transport_pair(
   });
   tokio::spawn(async move { endpoint.serve_connection(server, None).await });
   let (socket, _) = upgrade(client, PATH, &[SUBPROTOCOL]).await.unwrap();
-  (socket, transports.recv().await.unwrap())
+  let transport = tokio::time::timeout(EXPECT_WITHIN, transports.recv())
+    .await
+    .expect("the server never handed over the transport")
+    .unwrap();
+  (socket, transport)
 }
 
 #[tokio::test]
@@ -402,7 +1062,7 @@ async fn keeps_the_owed_pong_across_a_dropped_recv() {
 async fn answers_a_ping_on_its_own() {
   let (mut socket, _) = upgrade_tcp(&[SUBPROTOCOL]).await.unwrap();
   socket.send(Message::Ping(Bytes::from_static(b"p"))).await.unwrap();
-  assert_eq!(socket.next().await.unwrap().unwrap(), Message::Pong(Bytes::from_static(b"p")));
+  assert_eq!(reply(&mut socket).await, Message::Pong(Bytes::from_static(b"p")));
 }
 
 #[tokio::test]
@@ -416,7 +1076,9 @@ async fn reads_a_peer_close_while_the_reply_cannot_be_written() {
       while tokio::time::timeout(Duration::from_millis(20), transport.send(message.clone()))
         .await
         .is_ok()
-      {}
+      {
+        tokio::task::yield_now().await;
+      }
       full.send(()).await.unwrap();
       let received = tokio::time::timeout(Duration::from_secs(1), transport.recv()).await;
       result.send(received.ok().map(|received| received.is_none())).await.unwrap();
@@ -425,9 +1087,18 @@ async fn reads_a_peer_close_while_the_reply_cannot_be_written() {
   let (client, server) = tokio::io::duplex(4096);
   tokio::spawn(async move { endpoint.serve_connection(server, None).await });
   let (mut socket, _) = upgrade(client, PATH, &[SUBPROTOCOL]).await.unwrap();
-  filled.recv().await.unwrap();
+  tokio::time::timeout(EXPECT_WITHIN, filled.recv())
+    .await
+    .expect("the server never filled the write buffer")
+    .unwrap();
   socket.close(None).await.unwrap();
-  assert_eq!(read.recv().await.unwrap(), Some(true));
+  assert_eq!(
+    tokio::time::timeout(EXPECT_WITHIN, read.recv())
+      .await
+      .expect("the server never reported the peer close")
+      .unwrap(),
+    Some(true)
+  );
 }
 
 struct StalledShutdown {
@@ -493,24 +1164,20 @@ async fn serves_an_in_memory_connection() {
   let (mut socket, response) = upgrade(client, PATH, &[SUBPROTOCOL]).await.unwrap();
   assert_eq!(selected(&response), [SUBPROTOCOL]);
   send(&mut socket, &b"\x00\x04\x00\x00\x00"[..]).await;
-  assert_eq!(
-    socket.next().await.unwrap().unwrap(),
-    Message::binary(&b"\x00\x04\x00\x00\x00"[..])
-  );
+  assert_eq!(reply(&mut socket).await, Message::binary(&b"\x00\x04\x00\x00\x00"[..]));
 }
 
 #[test]
 fn selects_only_the_endpoint_and_the_exact_contract_path() {
   let config = Config::new(PATH, &ValidConfig::default());
   assert_eq!(super::route(&config, PATH), Some(super::Route::Endpoint));
-  assert_eq!(
-    super::route(&config, "/rt/.well-known/pavia/contract"),
-    Some(super::Route::Contract)
-  );
+  assert_eq!(super::route(&config, CONTRACT), Some(super::Route::Contract));
   for path in [
     "/rt/",
     "/rt/.well-known/pavia/contract/",
     "/rt/.well-known/pavia/Contract",
+    "/rt/.well-known/pavia/../pavia/contract",
+    "/rt/.well-known/pavia/./contract",
     "/rt/%2Ewell-known/pavia/contract",
     "/rtx",
     "/rt/.well-known/pavia/contractx",
@@ -548,10 +1215,7 @@ fn joins_a_root_endpoint_and_the_contract_path_with_one_slash() {
 fn joins_a_trailing_slash_endpoint_and_the_contract_path_with_one_slash() {
   let config = Config::new("/rt/", &ValidConfig::default());
   assert_eq!(super::route(&config, "/rt/"), Some(super::Route::Endpoint));
-  assert_eq!(
-    super::route(&config, "/rt/.well-known/pavia/contract"),
-    Some(super::Route::Contract)
-  );
+  assert_eq!(super::route(&config, CONTRACT), Some(super::Route::Contract));
   for path in ["/rt", "/rt//.well-known/pavia/contract", "/rt/.well-known/pavia/contract/"] {
     assert_eq!(super::route(&config, path), None, "{path}");
   }
@@ -560,7 +1224,7 @@ fn joins_a_trailing_slash_endpoint_and_the_contract_path_with_one_slash() {
 #[test]
 fn keeps_the_extra_slash_in_a_double_slash_endpoint() {
   let config = Config::new("/rt//", &ValidConfig::default());
-  assert_eq!(super::route(&config, "/rt/.well-known/pavia/contract"), None);
+  assert_eq!(super::route(&config, CONTRACT), None);
   assert_eq!(
     super::route(&config, "/rt//.well-known/pavia/contract"),
     Some(super::Route::Contract)
@@ -676,7 +1340,10 @@ async fn first_recv(client: impl AsyncFnOnce(SocketAddr)) -> Option<bool> {
     }
   });
   client(serve_on_loopback(endpoint).await).await;
-  receiver.recv().await.unwrap()
+  tokio::time::timeout(EXPECT_WITHIN, receiver.recv())
+    .await
+    .expect("the server never reported its first read")
+    .unwrap()
 }
 
 #[tokio::test]
@@ -685,7 +1352,7 @@ async fn ends_when_the_peer_closes() {
     let stream = TcpStream::connect(address).await.unwrap();
     let (mut socket, _) = upgrade(stream, PATH, &[SUBPROTOCOL]).await.unwrap();
     socket.close(None).await.unwrap();
-    assert!(matches!(socket.next().await, Some(Ok(Message::Close(_)))));
+    assert!(matches!(reply(&mut socket).await, Message::Close(_)));
   })
   .await;
   assert_eq!(received, None);
@@ -811,10 +1478,10 @@ async fn reads_a_message_at_the_cap_and_refuses_one_byte_more() {
   for fragmented in [false, true] {
     let mut socket = capped().await;
     send_binary(&mut socket, CAP, fragmented).await;
-    let echo = socket.next().await.unwrap().unwrap();
+    let echo = reply(&mut socket).await;
     assert_eq!(echo, Message::binary(vec![1; CAP]), "fragmented: {fragmented}");
     send_binary(&mut socket, CAP + 1, fragmented).await;
-    let Some(Ok(Message::Close(Some(frame)))) = socket.next().await else {
+    let Message::Close(Some(frame)) = reply(&mut socket).await else {
       panic!("expected a close, fragmented: {fragmented}");
     };
     assert_eq!(frame.code, WsCloseCode::from(4001), "fragmented: {fragmented}");
