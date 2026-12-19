@@ -191,6 +191,35 @@ async fn ends_a_mounted_contract_answer_whose_reader_stops() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn bounds_bodiless_pavia_answers_on_a_stopped_reader() {
+  let (app, _) = published(30);
+  let close = GET.replace("Host:", "Connection: close\r\nHost:");
+  let mut failed = Vec::new();
+  for (request, status) in [
+    (close.replacen("GET", "HEAD", 1), "HTTP/1.1 200 OK\r\n"),
+    (
+      close.replace("Host:", "If-None-Match: *\r\nHost:"),
+      "HTTP/1.1 304 Not Modified\r\n",
+    ),
+    (
+      close.replace("/.well-known/pavia/contract", ""),
+      "HTTP/1.1 426 Upgrade Required\r\n",
+    ),
+  ] {
+    let (mut client, task) = mounted(app.clone(), 16).await;
+    client.write_all(request.as_bytes()).await.unwrap();
+    let mut line = vec![0; status.len()];
+    client.read_exact(&mut line).await.unwrap();
+    assert_eq!(line, status.as_bytes());
+    let elapsed = tokio::spawn(stalled(task, Instant::now())).await;
+    if !matches!(elapsed, Ok(duration) if duration == GRACE) {
+      failed.push(status);
+    }
+  }
+  assert!(failed.is_empty(), "wrong write deadline for {failed:?}");
+}
+
+#[tokio::test(start_paused = true)]
 async fn bounds_a_pavia_answer_that_middleware_rebuilds() {
   let (app, _) = published(30);
   let close = GET.replace("Host:", "Connection: close\r\nHost:");
