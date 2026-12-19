@@ -7,6 +7,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::middleware::map_response;
+use axum::response::Response;
 use axum::routing::get;
 use futures_util::StreamExt;
 use pavia_contract::manifest::Manifest;
@@ -185,6 +188,26 @@ async fn ends_a_mounted_contract_answer_whose_reader_stops() {
   client.write_all(GET.repeat(2).as_bytes()).await.unwrap();
   read_ok(&mut client, &expected, Duration::ZERO).await;
   assert_eq!(stalled(task, started).await, GRACE);
+}
+
+#[tokio::test(start_paused = true)]
+async fn bounds_a_pavia_answer_that_middleware_rebuilds() {
+  let (app, _) = published(30);
+  let close = GET.replace("Host:", "Connection: close\r\nHost:");
+  for pause in [false, true] {
+    let rebuild = map_response(move |response: Response| async move {
+      let (parts, body) = response.into_parts();
+      let bytes = to_bytes(body, usize::MAX).await.unwrap();
+      if pause {
+        tokio::task::yield_now().await;
+      }
+      Response::from_parts(parts, Body::from(bytes))
+    });
+    let (mut client, task) = mounted(app.clone().layer(rebuild), 4096).await;
+    let started = Instant::now();
+    client.write_all(close.as_bytes()).await.unwrap();
+    assert_eq!(stalled(task, started).await, GRACE);
+  }
 }
 
 #[tokio::test(start_paused = true)]

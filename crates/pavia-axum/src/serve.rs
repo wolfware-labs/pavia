@@ -18,8 +18,9 @@ use crate::Peer;
 /// its own task and a [`Peer`]. If the peer address is unavailable, the connection closes.
 /// Dropping this future stops accepting connections. Existing tasks continue independently.
 ///
-/// Each endpoint applies its own `slow_consumer_grace` to the contract, refusals and the 101
-/// response, from the first blocked write through flush. The handshake deadline also caps
+/// On connections that this function accepts, each endpoint applies its own
+/// `slow_consumer_grace` to the contract, refusals and the 101 response, from the first
+/// blocked write through flush. The handshake deadline also caps
 /// the 101. Application routes keep hyper's write behavior. The host can set its own write
 /// timeout by wrapping the accepted stream in a custom accept loop. Pipelined responses that
 /// share a flush with a Pavia response share its bound.

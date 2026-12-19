@@ -40,7 +40,7 @@ Use a leading slash and avoid segments starting with `:` or `*`. Invalid paths a
 
 Use `pavia_axum::serve(listener, app, head_timeout)` to set a request head timeout for every HTTP/1.1 route on the listener. The example uses 10 seconds, the default that `Config::new` sets for `Config::header_read_timeout`. Only `Endpoint::serve` and `Endpoint::serve_connection` read that field. Dropping the `serve` future stops new connections. Existing connection tasks continue.
 
-Each endpoint applies its own `slow_consumer_grace` to the contract, refusals and the 101 response, from the first blocked write through flush. The handshake deadline also caps the 101.
+On connections that `pavia_axum::serve` accepts, each endpoint applies its own `slow_consumer_grace` to the contract, refusals and the 101 response, from the first blocked write through flush. The handshake deadline also caps the 101.
 
 Application routes keep hyper's write behavior. The host can set its own write timeout by wrapping the accepted stream in a custom accept loop. Pipelined responses that share a flush with a Pavia response share its bound.
 

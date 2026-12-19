@@ -43,8 +43,9 @@
 //! [`header_read_timeout`](pavia_server::websocket::Config::header_read_timeout).
 //! Only the standalone server reads that field. [`serve()`] uses its timeout argument.
 //!
-//! Each endpoint applies its own `slow_consumer_grace` to the contract, refusals and the 101
-//! response, from the first blocked write through flush. The handshake deadline also caps
+//! On connections that [`serve()`] accepts, each endpoint applies its own
+//! `slow_consumer_grace` to the contract, refusals and the 101 response, from the first
+//! blocked write through flush. The handshake deadline also caps
 //! the 101. Application routes keep hyper's write behavior. The host can set its own write
 //! timeout by wrapping the accepted stream in a custom accept loop. Pipelined responses that
 //! share a flush with a Pavia response share its bound.

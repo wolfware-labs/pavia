@@ -26,7 +26,7 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::{CloseCode as WsClo
 use tokio_tungstenite::tungstenite::{self, Message};
 use tokio_tungstenite::{WebSocketStream, client_async};
 
-use super::{Config, Endpoint, Received, SUBPROTOCOL, Transport, is_key};
+use super::{Config, Endpoint, Handover, Received, SUBPROTOCOL, Transport, is_key};
 use crate::methods::{MethodEntry, MethodRegistry};
 use crate::test_support::{
   EXPECT_WITHIN, floor_frame, has_ws_close, masked_frame, masked_header, send, serve_on_loopback, upgrade_raw, upgrade_request,
@@ -649,6 +649,39 @@ async fn restarts_the_grace_after_a_flush_before_the_body() {
   let result = tokio::time::timeout(GRACE * 2, writer.write(b"c")).await.unwrap();
   assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
   assert_eq!(start.elapsed(), GRACE);
+}
+
+#[tokio::test(start_paused = true)]
+async fn keeps_a_queued_answer_bounded_through_an_empty_flush() {
+  for vectored in [false, true] {
+    let (_client, inner) = tokio::io::duplex(1);
+    let (mut writer, handover) = super::HttpWrites::new(inner);
+    let state = || handover.0.answer.load(Ordering::Acquire);
+    handover.pending(GRACE);
+    handover.transition(Handover::PENDING, Handover::QUEUED).unwrap();
+    writer.flush().await.unwrap();
+    assert_eq!(state(), Handover::QUEUED);
+    assert_eq!(writer.write(b"").await.unwrap(), 0);
+    assert_eq!(state(), Handover::QUEUED);
+    writer.flush().await.unwrap();
+    assert_eq!(state(), Handover::QUEUED);
+
+    let mut write = async |byte: &[u8]| {
+      if vectored {
+        writer.write_vectored(&[io::IoSlice::new(byte)]).await
+      } else {
+        writer.write(byte).await
+      }
+    };
+    assert_eq!(write(b"a").await.unwrap(), 1);
+    assert_eq!(state(), Handover::WRITTEN);
+    let start = tokio::time::Instant::now();
+    let result = tokio::time::timeout(GRACE * 2, write(b"b")).await.unwrap();
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    assert_eq!(start.elapsed(), GRACE);
+    writer.flush().await.unwrap();
+    assert_eq!(state(), Handover::IDLE);
+  }
 }
 
 #[tokio::test(start_paused = true)]

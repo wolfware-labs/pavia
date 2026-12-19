@@ -339,9 +339,10 @@ where
   /// request head timeout and follow the TLS and early data rules of [`Self::serve_connection`].
   ///
   /// Wrap the connection with [`HttpWrites::new`] and insert its [`Handover`] into each request's
-  /// extensions, or bound response writes in the host. Each endpoint applies its own grace from
-  /// the first blocked write through flush for the contract, refusals and 101. The handshake
-  /// deadline also caps the 101. The host bounds its own routes. Pipelined responses that
+  /// extensions, or bound response writes in the host. With that wrapper and extension, each
+  /// endpoint applies its own grace from the first blocked write through flush for the contract,
+  /// refusals and 101, even if middleware collects or replaces the body. The handshake deadline
+  /// also caps the 101. The host bounds its own routes. Pipelined responses that
   /// share a flush with an endpoint response share its bound.
   ///
   /// The response table in [`crate::websocket`] covers the endpoint, the contract
@@ -417,7 +418,9 @@ where
 
 /// Links one connection's [`HttpWrites`] to the endpoints that answer on it.
 /// Insert a clone into each request's extensions. Each endpoint supplies the grace for its own
-/// response. Dropping the response body signals that hyper has queued the response for flushing.
+/// response. The bound starts at [`Endpoint::respond`]. After the body drops, the stream must
+/// write at least one byte and complete a flush before the bound ends. Host middleware can
+/// collect or replace the body without losing the bound.
 #[derive(Clone, Debug)]
 pub struct Handover(Arc<HandoverState>);
 
@@ -434,6 +437,7 @@ impl Handover {
   const IDLE: u8 = 0;
   const PENDING: u8 = 1;
   const QUEUED: u8 = 2;
+  const WRITTEN: u8 = 3;
 
   fn set_grace(&self, grace: Duration) {
     let nanos = u64::try_from(grace.as_nanos()).unwrap_or(u64::MAX);
@@ -443,6 +447,10 @@ impl Handover {
   fn pending(&self, grace: Duration) {
     self.set_grace(grace);
     self.0.answer.store(Self::PENDING, Ordering::Release);
+  }
+
+  fn written(&self) {
+    let _ = self.transition(Self::QUEUED, Self::WRITTEN);
   }
 
   fn switching(&self, cap: Instant) {
@@ -501,8 +509,10 @@ impl<I> HttpWrites<I> {
   /// Wraps one HTTP/1.1 connection so [`Endpoint::respond`] can bound its own response writes.
   ///
   /// Insert the returned [`Handover`] into every request's extensions on this connection.
-  /// Each endpoint bounds its contract, refusals and 101 from the first blocked write through
-  /// flush. The handshake deadline also caps the 101. The host controls writes on other routes.
+  /// With that extension, each endpoint bounds its contract, refusals and 101 from the first
+  /// blocked write through flush. An empty flush after middleware collects the body leaves
+  /// the bound in place. The handshake deadline also caps the 101.
+  /// The host controls writes on other routes.
   /// Pipelined responses that share a flush with an endpoint response share its bound.
   pub fn new(io: I) -> (Self, Handover) {
     Self::with_state(io, HandoverState::default())
@@ -516,6 +526,12 @@ impl<I> HttpWrites<I> {
       handover: handover.clone(),
     };
     (writer, handover)
+  }
+
+  fn mark_written(&self, result: &Poll<io::Result<usize>>) {
+    if matches!(result, Poll::Ready(Ok(n)) if *n > 0) {
+      self.handover.written();
+    }
   }
 
   fn bound_write<T>(&mut self, cx: &mut Context<'_>, result: Poll<io::Result<T>>) -> Poll<io::Result<T>> {
@@ -538,7 +554,7 @@ impl<I> HttpWrites<I> {
 
   fn bound_flush(&mut self, cx: &mut Context<'_>, result: Poll<io::Result<()>>) -> Poll<io::Result<()>> {
     if matches!(result, Poll::Ready(Ok(()))) {
-      let _ = self.handover.transition(Handover::QUEUED, Handover::IDLE);
+      let _ = self.handover.transition(Handover::WRITTEN, Handover::IDLE);
       self.timer = None;
     }
     self.bound_write(cx, result)
@@ -558,11 +574,13 @@ impl<I: AsyncWrite + Unpin> AsyncWrite for HttpWrites<I> {
 
   fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
     let result = Pin::new(&mut self.inner).poll_write(cx, buf);
+    self.mark_written(&result);
     self.bound_write(cx, result)
   }
 
   fn poll_write_vectored(mut self: Pin<&mut Self>, cx: &mut Context<'_>, bufs: &[io::IoSlice<'_>]) -> Poll<io::Result<usize>> {
     let result = Pin::new(&mut self.inner).poll_write_vectored(cx, bufs);
+    self.mark_written(&result);
     self.bound_write(cx, result)
   }
 
