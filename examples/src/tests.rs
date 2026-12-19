@@ -3,6 +3,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use pavia_proto::session::ValidConfig;
+use pavia_server::methods::MethodRegistry;
 use pavia_server::websocket::{Config, Endpoint};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
@@ -113,9 +114,21 @@ async fn accepts_an_upgrade_from_the_bound_address() {
 }
 
 #[tokio::test]
-async fn serves_the_page_at_the_root() {
+async fn serves_the_page_with_or_without_early_data() {
   let address = listen(Config::new("/rt", &ValidConfig::default())).await;
-  assert!(status(address, "/", "").await.starts_with("HTTP/1.1 200 "));
+  for headers in ["", "Early-Data: 1\r\n"] {
+    let response = status(address, "/", headers).await;
+    assert!(response.starts_with("HTTP/1.1 200 "), "{headers:?} got {response}");
+  }
+}
+
+#[tokio::test]
+async fn serves_the_published_contract_with_early_data() {
+  let manifest = pavia_server::manifest::manifest("sample", &MethodRegistry::new()).unwrap();
+  let config = Config::new("/rt", &ValidConfig::default()).with_manifest(&manifest).unwrap();
+  let address = listen(config).await;
+  let response = status(address, "/rt/.well-known/pavia/contract", "Early-Data: 1\r\n").await;
+  assert!(response.starts_with("HTTP/1.1 200 "), "{response}");
 }
 
 #[tokio::test]
@@ -157,8 +170,6 @@ async fn reports_the_missing_page_directory_before_listening() {
 
 #[test]
 fn updates_a_stale_manifest_when_requested() {
-  use pavia_server::methods::MethodRegistry;
-
   let dir = tempfile::tempdir().unwrap();
   let path = dir.path().join("manifest.json");
   fs::write(&path, "stale").unwrap();
@@ -176,7 +187,7 @@ fn refuses_a_stale_manifest_without_overwriting_it() {
   let stale = dir.path().join("manifest.json");
   fs::write(&stale, "stale").unwrap();
   let panic = std::panic::catch_unwind(|| {
-    let methods = pavia_server::methods::MethodRegistry::new();
+    let methods = MethodRegistry::new();
     super::check_manifest("sample", &methods, &stale, false);
   })
   .unwrap_err();
