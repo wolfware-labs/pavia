@@ -17,6 +17,7 @@ pavia-contract.workspace = true
 pavia-proto.workspace = true
 pavia-server.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "time"] }
+url = "2.5.9"
 
 [dev-dependencies]
 tempfile = "3.27.0"

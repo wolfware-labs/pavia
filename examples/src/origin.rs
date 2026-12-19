@@ -1,39 +1,38 @@
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderName, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::Response;
+use url::{Origin, Url};
 
 /// The browser origins allowed to upgrade on this listener.
 #[derive(Clone)]
-pub(super) struct Origins(Arc<[String]>);
+pub(super) struct Origins(Arc<[Origin]>);
 
 impl Origins {
   /// Allows the bound address and port, with localhost as an alias for 127.0.0.1 and ::1.
   #[must_use]
   pub(super) fn new(address: SocketAddr) -> Self {
     let ip = address.ip();
-    let host = match ip {
-      IpAddr::V4(ip) => ip.to_string(),
-      IpAddr::V6(ip) => format!("[{ip}]"),
-    };
-    let mut origins = vec![http_origin(&host, address.port())];
+    let socket = SocketAddr::new(ip, address.port());
+    let mut url = Url::parse(&format!("http://{socket}")).expect("a numeric socket address is a valid HTTP authority");
+    let mut origins = vec![url.origin()];
     if ip == Ipv4Addr::LOCALHOST || ip == Ipv6Addr::LOCALHOST {
-      origins.push(http_origin("localhost", address.port()));
+      url.set_host(Some("localhost")).expect("localhost is a valid HTTP host");
+      origins.push(url.origin());
     }
     Self(origins.into())
   }
-}
 
-fn http_origin(host: &str, port: u16) -> String {
-  let mut origin = format!("http://{host}");
-  if port != 80 {
-    origin.push(':');
-    origin.push_str(&port.to_string());
+  fn allows(&self, value: &str) -> bool {
+    let Ok(url) = Url::parse(value) else {
+      return false;
+    };
+    let origin = url.origin();
+    self.0.contains(&origin) && origin.ascii_serialization() == value
   }
-  origin
 }
 
 fn websocket_upgrade(headers: &HeaderMap) -> bool {
@@ -53,7 +52,7 @@ fn origin_allowed(headers: &HeaderMap, origins: &Origins) -> bool {
   let mut values = headers.get_all(header::ORIGIN).iter();
   match values.next() {
     None => true,
-    Some(value) => values.next().is_none() && origins.0.iter().any(|origin| origin.as_bytes() == value.as_bytes()),
+    Some(value) => values.next().is_none() && value.to_str().is_ok_and(|value| origins.allows(value)),
   }
 }
 
