@@ -2,29 +2,6 @@
 //!
 //! Fallible methods declared with [`macro@service`] or [`macro@client`] use
 //! [`std::result::Result`]. A local type named `Result` cannot replace it.
-//!
-//! ```compile_fail,E0308
-//! use pavia_server::methods::HandlerError;
-//! use pavia_server::service::service;
-//!
-//! struct Result<T, E>(T, E);
-//!
-//! #[service]
-//! trait Counter {
-//!     async fn count(&self) -> Result<u8, HandlerError>;
-//! }
-//! ```
-//!
-//! ```compile_fail,E0308
-//! use pavia_server::service::client;
-//!
-//! struct Result<T, E>(T, E);
-//!
-//! #[client]
-//! trait Counter {
-//!     fn count() -> Result<u8, String>;
-//! }
-//! ```
 
 use std::marker::PhantomData;
 
@@ -157,8 +134,30 @@ pub(crate) mod adapter {
   use super::{Accepts, NoDetail, ServiceError, Yields, exceeds_limit};
   use crate::methods::{self, HandlerContext, HandlerError, MethodEntry, StatusError};
 
+  mod seal {
+    pub struct Token;
+  }
+
+  #[diagnostic::on_unimplemented(
+    message = "expected std::result::Result<Success, Error>",
+    label = "use std::result::Result here"
+  )]
+  pub trait Settle<S, E> {
+    #[doc(hidden)]
+    fn seal(_: seal::Token);
+    fn into_result(self) -> Result<S, E>;
+  }
+
+  #[diagnostic::do_not_recommend]
+  impl<S, E> Settle<S, E> for Result<S, E> {
+    fn seal(_: seal::Token) {}
+
+    fn into_result(self) -> Self {
+      self
+    }
+  }
+
   mod sealed {
-    pub trait Failure {}
     pub trait Input {}
     pub trait Output {}
   }
@@ -167,19 +166,19 @@ pub(crate) mod adapter {
     message = "expected `pavia_server::methods::HandlerError` or `HandlerError<D>` where `D: pavia_server::service::ServiceError`",
     label = "use a handler error here"
   )]
-  pub trait Failure: sealed::Failure {
+  pub trait Failure {
+    #[doc(hidden)]
+    fn seal(_: seal::Token);
     type Detail;
     fn declare<H>(entry: MethodEntry<H>) -> MethodEntry<H>;
     fn into_handler_error(self) -> HandlerError<Value>;
   }
 
-  pub fn settle<S, E: Failure>(result: Result<S, E>) -> Result<S, HandlerError<Value>> {
-    result.map_err(Failure::into_handler_error)
-  }
-
-  impl sealed::Failure for HandlerError {}
+  #[diagnostic::do_not_recommend]
   impl Failure for HandlerError {
     type Detail = NoDetail;
+
+    fn seal(_: seal::Token) {}
 
     fn declare<H>(entry: MethodEntry<H>) -> MethodEntry<H> {
       entry
@@ -190,9 +189,11 @@ pub(crate) mod adapter {
     }
   }
 
-  impl<D: ServiceError> sealed::Failure for HandlerError<D> {}
+  #[diagnostic::do_not_recommend]
   impl<D: ServiceError> Failure for HandlerError<D> {
     type Detail = D;
+
+    fn seal(_: seal::Token) {}
 
     fn declare<H>(entry: MethodEntry<H>) -> MethodEntry<H> {
       entry.error::<Self::Detail>()

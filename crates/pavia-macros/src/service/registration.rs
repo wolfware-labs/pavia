@@ -122,7 +122,7 @@ fn registration(hub: &Path, service: &TokenStream, arguments: &Ident, method: &M
       Side::Server => quote_spanned!(error.span()=> <#error as #hub::Failure>::declare(#entry)),
       Side::Client => {
         checks.extend(quote_spanned!(result.span()=>
-          let _: ::std::option::Option<#result> = ::std::option::Option::<::std::result::Result<#success, #error>>::None;
+          let _ = <#result as #hub::Settle<#success, #error>>::into_result;
         ));
         quote_spanned!(error.span()=> #entry.error::<#error>())
       }
@@ -168,8 +168,12 @@ fn handler(
   });
   let settle = method.failure.as_ref().map(|(result, error)| {
     let success = &method.success;
-    let call = quote_spanned!(result.span()=> #hub::settle::<#success, #error>(__pavia_result)?);
-    quote!(let __pavia_result = #call;)
+    let checked = quote_spanned!(result.span()=> <#result as #hub::Settle<#success, #error>>::into_result(__pavia_result));
+    let mapped = quote_spanned!(error.span()=> __pavia_result.map_err(<#error as #hub::Failure>::into_handler_error)?);
+    quote! {
+      let __pavia_result = #checked;
+      let __pavia_result = #mapped;
+    }
   });
   let finish = if output.is_some() {
     quote!(::std::result::Result::Ok(__pavia_result))

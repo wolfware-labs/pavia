@@ -17,6 +17,10 @@ impl ServiceError for State {
   }
 }
 
+mod exact {
+  pub type Result<S, E> = std::result::Result<S, E>;
+}
+
 type Context = HandlerContext;
 type Source = Accepts<State>;
 type Sink = Yields<State>;
@@ -24,7 +28,7 @@ type Failure = HandlerError<State>;
 
 #[service]
 trait Feed {
-  async fn show(&self, #[pavia(context)] ctx: Context, #[pavia(yields)] sink: Sink, state: State) -> Result<(), Failure>;
+  async fn show(&self, #[pavia(context)] ctx: Context, #[pavia(yields)] sink: Sink, state: State) -> exact::Result<(), Failure>;
   async fn collect(&self, #[pavia(accepts)] src: Source) -> ::std::result::Result<u64, HandlerError>;
   async fn reflect(&self, #[pavia(yields)] sink: Sink, #[pavia(accepts)] src: Source) -> Result<(), HandlerError<State>>;
   #[pavia(notify)]
@@ -59,7 +63,7 @@ impl Feed for Live {
 
 #[client]
 trait Peer {
-  fn show(#[pavia(yields)] sink: Sink, state: State) -> Result<(), String>;
+  fn show(#[pavia(yields)] sink: Sink, state: State) -> exact::Result<(), String>;
   fn collect(#[pavia(accepts)] src: Source) -> u64;
   fn reflect(#[pavia(accepts)] src: Source, #[pavia(yields)] sink: Sink);
   #[pavia(notify)]
