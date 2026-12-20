@@ -171,7 +171,7 @@ copy() {
 
 run() {
   status=0
-  "$script" "$@" >"$work/stdout" 2>"$work/stderr" || status=$?
+  CARGO_TERM_COLOR=never NO_COLOR=1 "$script" "$@" >"$work/stdout" 2>"$work/stderr" || status=$?
   stdout=$(cat "$work/stdout")
   stderr=$(cat "$work/stderr")
 }
