@@ -1,6 +1,6 @@
 # Pavia Wire Protocol Specification
 
-**Version:** 1 (draft 0.24; see the Changelog at the end)
+**Version:** 1 (draft 0.25; see the Changelog at the end)
 **Status:** Working draft. Nothing here is frozen until the 1.0 milestone.
 
 ---
@@ -115,6 +115,7 @@ A Pavia **endpoint** is a single URL path (e.g. `https://example.com/rt`). One s
 | `pavia.1` not offered (§4.2, §4.3) | 400 Bad Request |
 | `Origin` present and not allowed, or more than one `Origin` field | 403 Forbidden |
 | Per-address rate limit (§14) | 429 Too Many Requests, with `Retry-After` |
+| Request headers exceed 65,536 bytes (§14) and no other refusal in §4.1 or §4.3 applies | 431 Request Header Fields Too Large ([RFC 6585 §5](https://www.rfc-editor.org/rfc/rfc6585#section-5)) |
 
 **Early data.** A request on the endpoint path, other than the well-known sub-path (§12.6), that carries an `Early-Data` header field (RFC 8470 §5.1) is answered `425 Too Early` on HTTP/1.1, HTTP/2 and HTTP/3, for both bindings, whatever its method and whether or not it is an upgrade or CONNECT. This answer takes precedence over every other refusal on the endpoint path: the statuses in the table above and the `426` and `405` rules of §4.3.
 
@@ -1135,6 +1136,7 @@ A message sent to many sessions SHOULD be encoded once per codec, with only the 
 - **Origin validation:** servers MUST check `Origin` on WebSocket upgrades and WebTransport CONNECT requests to prevent cross-site hijacking, especially when cookies authenticate. A request without `Origin` comes from a non-browser client and is not subject to the allow-list (§4.1); refusals use the statuses of §4.1.
 - **Credentials:** only in HELLO/AUTH_REFRESH or cookies; never in URLs, never logged. Resume tokens are secrets with the same handling.
 - **Unauthenticated exposure:** before WELCOME the server sends nothing but WELCOME, REJECT or CLOSE. The handshake timeout, which runs until WELCOME, REJECT or CLOSE (§7.1), bounds resource use.
+- **Request headers:** for a WebSocket upgrade or WebTransport CONNECT, the server MUST count each decoded header field separately, including repeated fields and fields with empty values. Add the byte lengths of the name and uncompressed value plus 32 bytes per field ([RFC 9113 §6.5.2](https://www.rfc-editor.org/rfc/rfc9113#section-6.5.2), [RFC 9114 §4.2.2](https://www.rfc-editor.org/rfc/rfc9114#section-4.2.2)). If the total exceeds 65,536 bytes, the server MUST refuse the request before starting a session. Use 431 unless another refusal takes precedence (§4.1). An HTTP parser can reject the request before it reaches the endpoint.
 - **Resource limits:** servers MUST bound header size, header nesting depth, frame size (`max_frame`), the memory a decoded data section takes (§12.3), concurrent calls, lanes, datagram bindings, subscriptions, group memberships per session, replay buffers and outbound queues, and MUST check lengths before allocating. Manifest readers, such as code generators reading a published manifest, MUST enforce the manifest's size, type depth and name length limits (§12.2).
 - **Parsers:** varint, frame, CBOR and JSON decoders MUST be fuzzed (§17).
 - **Channel and method authorization** is per request; authorization at connect time alone is insufficient for channels and methods with finer-grained rules.
@@ -1330,6 +1332,9 @@ S→C  sid=0  PUBLICATION {9: "room:general", 11: 45, 12: 5}  data: {...}   ← 
 ---
 
 ## Changelog
+
+### draft 0.25
+- Both bindings refuse an otherwise valid upgrade or CONNECT with 431 when its request headers exceed 65,536 bytes (§4.1, §14).
 
 ### draft 0.24
 - The reader rules specify which manifests are valid. The writer defines canonical form, including all required collections and omitting default values (§12.2, §12.5).
