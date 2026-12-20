@@ -33,8 +33,6 @@ import {
   refuseLargeFrame,
 } from "./wire.js";
 
-export { DEFAULT_MAX_FRAME };
-
 /** The `window` the server assumes when HELLO sets none (spec 16). */
 export const DEFAULT_WINDOW = 262_144;
 
