@@ -1016,7 +1016,7 @@ Servers MAY serve the manifest at `GET {path}/.well-known/pavia/contract` (JSON,
 
 These verdicts hold in both codecs and for every type an addition carries. A receiver built from the older contract ignores the value of an added field and the payload of an added variant without reading it against a type (§12.3, Ignored values), so an added `timestamp`, `uuid` or `any` is as compatible in `cbor` as in `json`.
 
-Adding a named type alone has no wire effect. Apply the table separately to each use of the type. Removing a named type breaks compatibility. Changing a `ref` target changes the type even if the two definitions are identical. Assess each definition once at `types.Name`. The row for edits to `docs` or the top-level `name` applies only when the fingerprints match.
+A named type changes nothing on the wire by itself; the entries that refer to it do, and each is judged by its own row. So adding a named type is compatible, whether or not the same edit adds an entry that refers to it, and removing one is a removal. A `ref` is compared by the name it holds: a `ref` that names another type is a changed type, even when the two definitions are equal, and a change inside a named type is one change, judged once at that type, for every place that refers to it. The row for `docs` and `name` applies when nothing else changed, which is when the two fingerprints are equal (§12.5).
 
 ---
 
@@ -1304,7 +1304,7 @@ S→C  sid=0  PUBLICATION {9: "room:general", 11: 45, 12: 5}  data: {...}   ← 
 
 ### draft 0.24
 - Manifests include all required collections, even when empty, and omit the false default for a struct field's `optional` flag. Canonicalization rejects missing collections and explicit defaults (§12.2, §12.5).
-- Adding a named type is compatible. Compare references by target name and assess each definition once. Documentation and application name edits alone preserve the fingerprint (§12.7).
+- Adding a named type is compatible; a `ref` is compared by name and a named type is judged once; the `docs` and `name` row applies when the fingerprints are equal (§12.7).
 
 ### draft 0.23
 - Both bindings check a single `Origin` field against exact origins. The rules cover default ports, `null`, an opt-in development exception for loopback and the order of HTTP refusals (§4.1).

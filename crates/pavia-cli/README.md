@@ -61,7 +61,7 @@ For example, changing the type of the first argument of `greeting/hello` from `s
 breaking services.greeting.server_methods.hello.params[0].type type_shape_or_kind_changed
 ```
 
-The checker applies [the compatibility table](https://github.com/wolfware-labs/pavia/blob/main/spec/pavia-protocol.md#127-compatibility-rules). It compares parameters and tuple items by position, starting at zero. A rename removes one name and adds another. A new named type alone is compatible. The checker visits each definition once at `types.Name` and compares references by target name. It treats unlisted changes as breaking. If only documentation or the application name changed, it prints `compatible $ docs_or_name_edited`. Identical documents print nothing.
+The checker applies [the compatibility table](https://github.com/wolfware-labs/pavia/blob/main/spec/pavia-protocol.md#127-compatibility-rules). It compares parameters and tuple items by position, starting at zero. A rename removes one name and adds another. Adding a named type is compatible, also in the same edit as the entry that uses it. The checker visits each definition once at `types.Name` and compares references by target name. It treats unlisted changes as breaking. If only documentation or the application name changed, it prints `compatible $ docs_or_name_edited`. Identical documents print nothing.
 
 Both inputs must be valid UTF-8 manifests of at most 4 MiB each. Types can nest up to 32 levels. Include empty collections, omit defaults and sort services, methods, channels and datagrams by name in byte order. The checker rejects duplicate keys and verifies that each source fingerprint matches the model. File code generation also accepts unsorted lists and explicit defaults.
 
