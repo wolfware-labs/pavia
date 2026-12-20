@@ -78,7 +78,7 @@ A request without `Origin` bypasses this check. Preserve every `Origin` field un
 
 - Use exact HTTP or HTTPS origins. Wildcards, credentials, paths (even a trailing slash), queries and fragments are invalid. One bad entry rejects the whole list. A webview or extension sending another scheme cannot connect. [#515](https://github.com/wolfware-labs/pavia/issues/515) tracks other schemes.
 - Use a host name, decimal IPv4 or bracketed IPv6. Host labels may contain ASCII letters, digits, `-` and `_`, including hyphens at either end. Supply international names as `xn--` labels. The server checks ASCII label syntax without decoding or validating Punycode. Entries and field values have a 267-byte limit.
-- At startup, the server rejects the entire list if a host name ends in a dot, contains a label longer than 63 bytes or exceeds 253 bytes in total.
+- `AllowedOrigins::new` refuses the whole list with `InvalidOrigin` if an entry has a host name with an empty label (including a trailing dot), a label longer than 63 bytes, or more than 253 bytes in total.
 - The server normalizes configured IP addresses and compares the entire field ignoring ASCII case. It accepts the default port with or without `:80` for HTTP or `:443` for HTTPS. Other ports must match exactly. Use decimal ports from 1 through 65535 without leading zeros. The server never repairs a received URL.
 - Listing `null` trusts all opaque origins, including unrelated sandboxed pages. Leave it out unless you intend to trust them all.
 
