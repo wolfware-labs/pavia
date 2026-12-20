@@ -10,7 +10,7 @@ const MAX_ORIGIN: usize = 267;
 
 /// An invalid entry in a configured origin list.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
-#[error("invalid origin {0:?}: expected null or an HTTP or HTTPS origin")]
+#[error("invalid origin {0:?}: expected null or http(s)://host[:port] with an ASCII host")]
 pub struct InvalidOrigin(pub String);
 
 /// The browser origins an endpoint accepts. The default denies every present
@@ -25,8 +25,10 @@ pub struct AllowedOrigins {
 }
 
 impl AllowedOrigins {
-  /// Lists exact HTTP and HTTPS origins, or `null`. Use ASCII DNS labels
-  /// (including `xn--` for international names), IPv4 or bracketed IPv6.
+  /// Lists exact HTTP and HTTPS origins, or `null`. Use a host name,
+  /// decimal IPv4 or bracketed IPv6. Host labels may contain ASCII letters,
+  /// digits, `-` and `_`, including hyphens at either end. Use `xn--` labels
+  /// for international names.
   /// Case and the presence of a default port do not affect matching.
   /// A non-default port must match exactly. Entries and fields are limited
   /// to 267 bytes. The server checks ASCII labels without decoding Punycode.
@@ -146,10 +148,7 @@ fn dns_name(host: &str) -> bool {
     return false;
   }
   host.split('.').all(|label| {
-    (1..=63).contains(&label.len())
-      && !label.starts_with('-')
-      && !label.ends_with('-')
-      && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    (1..=63).contains(&label.len()) && label.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
   })
 }
 

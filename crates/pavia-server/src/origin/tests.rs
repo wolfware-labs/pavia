@@ -22,6 +22,11 @@ fn configuration_and_request_use_the_same_serializations_as_browsers() {
     ("https://xn--mnchen-3ya.de", "https://xn--mnchen-3ya.de"),
     ("https://example.1a", "https://example.1a"),
     ("https://a-b", "https://a-b"),
+    ("http://a_b", "http://a_b"),
+    ("http://-a", "http://-a"),
+    ("http://a-", "http://a-"),
+    ("https://a-.b", "https://a-.b"),
+    ("http://web_app:3000", "http://web_app:3000"),
   ] {
     let allowed = AllowedOrigins::new([entry]).unwrap();
     assert_eq!(Url::parse(entry).unwrap().origin().ascii_serialization(), canonical);
@@ -72,9 +77,6 @@ fn rejects_the_entire_configuration_on_an_invalid_entry() {
     "http://a.",
     "http://.a",
     "http://a..b",
-    "http://a_b",
-    "http://-a",
-    "http://a-",
     "http://a.123",
     "http://foo.0xab",
     "http://foo.0x",

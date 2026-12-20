@@ -77,7 +77,7 @@ By default, an upgrade with an `Origin` field gets **403 Forbidden** before the 
 A request without `Origin` bypasses this check. Preserve every `Origin` field unchanged through proxies and middleware. Dropping the field bypasses the check, and repeated fields always get 403. Authenticate clients separately. Native clients can omit the field or supply any value.
 
 - Use exact HTTP or HTTPS origins. Wildcards, credentials, paths (even a trailing slash), queries and fragments are invalid. One bad entry rejects the whole list. A webview or extension sending another scheme cannot connect. [#515](https://github.com/wolfware-labs/pavia/issues/515) tracks other schemes.
-- Use ASCII DNS names, decimal IPv4 or bracketed IPv6. Supply international names as `xn--` labels. The server checks ASCII label syntax without decoding or validating Punycode. Entries and field values have a 267-byte limit.
+- Use a host name, decimal IPv4 or bracketed IPv6. Host labels may contain ASCII letters, digits, `-` and `_`, including hyphens at either end. Supply international names as `xn--` labels. The server checks ASCII label syntax without decoding or validating Punycode. Entries and field values have a 267-byte limit.
 - The server normalizes configured IP addresses and compares the entire field ignoring ASCII case. It accepts the default port with or without `:80` for HTTP or `:443` for HTTPS. Other ports must match exactly. Use decimal ports from 1 through 65535 without leading zeros. The server never repairs a received URL.
 - Listing `null` trusts all opaque origins, including unrelated sandboxed pages. Leave it out unless you intend to trust them all.
 
