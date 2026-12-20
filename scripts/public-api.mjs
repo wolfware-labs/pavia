@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 
-const [, , mode, work, target] = process.argv;
+const [, , mode, work, target, output] = process.argv;
 const sealed = new Map([["pavia-contract", ["MapKey", "OptionField"]]]);
 const read = (file) => readFileSync(file, "utf8");
 const packages = JSON.parse(read(join(work, "crates.json")));
@@ -147,7 +147,7 @@ function check() {
   const consumers = mode === "hidden" ? checkSources() : null;
   if (!consumers) mkdirSync(join(work, "listings"));
   for (const crate of crates) {
-    const file = join("target", crate.host ? "" : target, "doc", crate.name + ".json");
+    const file = join(output, crate.host ? "" : target, "doc", crate.name + ".json");
     const doc = JSON.parse(read(file));
     requireRule(doc.format_version === 61 && doc.index[doc.root].name === crate.name, "unexpected rustdoc JSON for " + crate.package);
     if (consumers) hiddenItems(crate.package, doc, consumers.get(crate.package));

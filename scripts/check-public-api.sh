@@ -1,66 +1,97 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+usage() {
+  cat >&2 <<'EOF'
+usage: scripts/check-public-api.sh [-h]
+
+Compare the public Rust API with docs/public-api.
+Set PAVIA_UPDATE_PUBLIC_API=1 locally to write the current listings.
+EOF
+}
+
+report() {
+  echo "check-public-api: $*" >&2
+}
+
+fail() {
+  report "$@"
+  exit 1
+}
+
+case "${1:-}" in
+  -h | --help) usage; exit 0 ;;
+esac
+[[ $# == 0 ]] || fail "unexpected argument $1"
+
 export LC_ALL=C
-unset CARGO_TARGET_DIR
-scripts=$(cd "$(dirname "$0")" && pwd)
+scripts=$(cd "$(dirname "$0")" && pwd) || fail "cannot locate scripts"
+cd "$scripts/.." || fail "cannot enter the repository"
 nightly=nightly-2026-10-01
 target=x86_64-unknown-linux-gnu
 tool=0.53.0
 listings=docs/public-api
 if [[ -L docs || -L $listings ]]; then
-  echo "unexpected link to $listings" >&2
-  exit 1
+  fail "unexpected link to $listings"
 fi
 if [[ -v PAVIA_UPDATE_PUBLIC_API ]]; then
-  [[ $PAVIA_UPDATE_PUBLIC_API == 1 ]] || { echo 'PAVIA_UPDATE_PUBLIC_API must be 1 or unset' >&2; exit 1; }
-  [[ ! -v CI && ! -v GITHUB_ACTIONS ]] || { echo 'CI only compares the public API' >&2; exit 1; }
+  [[ $PAVIA_UPDATE_PUBLIC_API == 1 ]] || fail 'PAVIA_UPDATE_PUBLIC_API must be 1 or unset'
+  [[ ! -v CI && ! -v GITHUB_ACTIONS ]] || fail 'CI only compares the public API'
 fi
-version=$(cargo public-api --version)
-[[ $version == "cargo-public-api $tool" ]] || { echo "Expected cargo-public-api $tool, got $version" >&2; exit 1; }
+version=$(cargo public-api --version) || fail "cannot run cargo-public-api"
+[[ $version == "cargo-public-api $tool" ]] || fail "expected cargo-public-api $tool, got $version"
 
-mkdir -p target
-work=$(mktemp -d target/check-public-api.XXXXXXXX)
+metadata=$(cargo metadata --locked --no-deps --format-version 1) || fail "cannot read Cargo metadata"
+output=$(jq -er '.target_directory' <<< "$metadata") || fail "missing Cargo target directory"
+mkdir -p "$output" || fail "cannot create $output"
+work=$(mktemp -d "$output/check-public-api.XXXXXXXX") || fail "cannot create work folder"
 trap 'rm -rf "$work"' EXIT
-cargo metadata --locked --no-deps --format-version 1 | jq -L "$scripts" '
+jq -L "$scripts" '
   include "publishable";
   [.packages[] | select(publishable or .name == "pavia-axum") as $package
     | (first($package.targets[] | select(any(.kind[]; . == "proc-macro" or endswith("lib")))) // {kind: []})
     | {package: $package.name, name, host: (.kind | index("proc-macro") != null),
        root: ($package.manifest_path | sub("/Cargo.toml$"; ""))}]
   | sort_by(.package) | if all(.name == null) then error("no public libraries") else . end
-' > "$work/crates.json"
+' <<< "$metadata" > "$work/crates.json" || fail "cannot select public libraries"
 
-jq -r '.[] | select(.name) | .package' "$work/crates.json" > "$work/packages"
+jq -r '.[] | select(.name) | .package' "$work/crates.json" > "$work/packages" || fail "cannot list packages"
 packages=()
 while read -r package; do
   packages+=(-p "$package")
 done < "$work/packages"
-doc=(cargo "+$nightly" doc --locked -Z unstable-options --output-format json --no-deps --lib --target "$target" "${packages[@]}")
-RUSTDOCFLAGS='-Z unstable-options --document-hidden-items' "${doc[@]}"
+doc=(cargo "+$nightly" doc --locked -Z unstable-options --output-format json --no-deps --lib
+  --target "$target" "${packages[@]}")
+RUSTDOCFLAGS='-Z unstable-options --document-hidden-items' "${doc[@]}" || fail "cannot document hidden items"
 if grep -qx pavia-server "$work/packages"; then
   for fixture in derive-server-only derive-renamed-contract; do
-    cargo "+$nightly" rustc --locked --target "$target" --lib -p "$fixture" -- -Zunpretty=expanded >> "$work/expanded.rs"
+    cargo "+$nightly" rustc --locked --target "$target" --lib -p "$fixture" -- -Zunpretty=expanded >> "$work/expanded.rs" ||
+      fail "cannot expand $fixture"
   done
 fi
-node "$scripts/public-api.mjs" hidden "$work" "$target"
-RUSTDOCFLAGS='' "${doc[@]}"
-node "$scripts/public-api.mjs" public "$work" "$target"
+node "$scripts/public-api.mjs" hidden "$work" "$target" "$output" || fail "hidden item check failed"
+RUSTDOCFLAGS='' "${doc[@]}" || fail "cannot document public items"
+node "$scripts/public-api.mjs" public "$work" "$target" "$output" || fail "public listing check failed"
 
 for file in "$listings"/* "$listings"/.[!.]* "$listings"/..?*; do
   [[ -e $file || -L $file ]] || continue
   if [[ ! -f $file || -L $file || ! -f "$work/listings/${file##*/}" ]]; then
-    echo "unexpected public API file $file" >&2
-    exit 1
+    fail "unexpected public API file $file"
   fi
 done
 if [[ -v PAVIA_UPDATE_PUBLIC_API ]]; then
-  mkdir -p "$listings"
-  cp "$work"/listings/*.txt "$listings/"
+  mkdir -p "$listings" || fail "cannot create $listings"
+  cp "$work"/listings/*.txt "$listings/" || fail "cannot update listings"
 else
+  changed=0
   for file in "$work"/listings/*.txt; do
     saved="$listings/${file##*/}"
-    [[ -s $saved ]] || { echo "missing or empty public API listing $saved" >&2; exit 1; }
-    diff -u "$saved" "$file"
+    if [[ ! -s $saved ]]; then
+      report "missing or empty public API listing $saved"
+      changed=1
+    else
+      diff -u "$saved" "$file" || changed=1
+    fi
   done
+  [[ $changed == 0 ]] || fail "public API listings differ"
 fi
