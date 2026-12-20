@@ -5,7 +5,7 @@
 use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use pavia_contract::manifest::{Channel, Manifest, escaped_within};
+use pavia_contract::manifest::{Channel, Document, Manifest, escaped_within};
 use pavia_contract::name::{is_valid_manifest_name, is_valid_routing_name};
 use pavia_contract::schema::{Definition, Primitive, Type, Types};
 
@@ -40,6 +40,31 @@ fn example(c: &mut Criterion) {
         .expect("the example manifest has a fingerprint")
     });
   });
+}
+
+fn compatibility(c: &mut Criterion) {
+  c.bench_function("manifest/document/read", |b| {
+    b.iter(|| Document::read(black_box(EXAMPLE)).unwrap());
+  });
+  let identity = Document::read(EXAMPLE).unwrap();
+  let mixed = (
+    Document::read(include_str!("../tests/compatibility/mixed-breaking/old.json")).unwrap(),
+    Document::read(include_str!("../tests/compatibility/mixed-breaking/new.json")).unwrap(),
+  );
+  let branching = (
+    Document::read(include_str!("../tests/compatibility/branching/old.json")).unwrap(),
+    Document::read(include_str!("../tests/compatibility/branching/new.json")).unwrap(),
+  );
+  for (name, before, after, changes) in [
+    ("identity", &identity, &identity, 0),
+    ("mixed", &mixed.0, &mixed.1, 2),
+    ("branching", &branching.0, &branching.1, 1),
+  ] {
+    assert_eq!(before.diff(after).unwrap().changes().len(), changes);
+    c.bench_function(&format!("manifest/diff/{name}"), |b| {
+      b.iter(|| black_box(before).diff(black_box(after)).unwrap());
+    });
+  }
 }
 
 fn chain(c: &mut Criterion) {
@@ -84,5 +109,5 @@ fn log_text(c: &mut Criterion) {
   group.finish();
 }
 
-criterion_group!(benches, example, chain, names, log_text);
+criterion_group!(benches, example, compatibility, chain, names, log_text);
 criterion_main!(benches);

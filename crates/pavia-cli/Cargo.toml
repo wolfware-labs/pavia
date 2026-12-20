@@ -1,6 +1,6 @@
 [package]
 name = "pavia-cli"
-description = "The pavia command-line tool: TypeScript code generation from a manifest"
+description = "The pavia command-line tool: contract compatibility checks and TypeScript code generation"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -24,3 +24,7 @@ tempfile = "3.27.0"
 [[bin]]
 name = "pavia"
 path = "src/main.rs"
+
+[[bench]]
+name = "contract"
+harness = false
