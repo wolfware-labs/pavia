@@ -18,7 +18,6 @@ Save a manifest as `manifest.json`. This one has one service, `greeting`, with o
   "datagrams": [],
   "name": "hello-app",
   "pavia": 1,
-  "types": {},
   "services": [
     {
       "client_methods": [],
@@ -33,7 +32,8 @@ Save a manifest as `manifest.json`. This one has one service, `greeting`, with o
         }
       ]
     }
-  ]
+  ],
+  "types": {}
 }
 ```
 

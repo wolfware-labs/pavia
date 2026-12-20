@@ -29,7 +29,7 @@ pavia-axum             mounting, routing, Peer, tower coexistence            axu
 pavia-client           tokio Rust client, WS and WT drivers                  no pavia-server
 pavia-webtransport     HTTP/3 subset and WebTransport session layer on quinn   tokio + quinn; no pavia-proto
 pavia-codegen          TypeScript generator over a manifest                 pavia-contract only
-pavia-cli              `pavia` binary for contract diff and codegen           reads files, never links app code
+pavia-cli              `pavia` binary: contract diff/fetch, codegen          reads manifests, never links app code
 pavia-vectors          test support: checks the files under vectors/           not published; test-only
 ```
 
