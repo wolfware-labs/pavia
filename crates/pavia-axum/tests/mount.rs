@@ -503,6 +503,41 @@ async fn refuses_a_message_over_the_cap_from_its_header() {
 }
 
 #[tokio::test]
+async fn refuses_a_foreign_origin_by_default() {
+  let (app, mut started) = observing(CHAT);
+  let stream = TcpStream::connect(listen(app).await).await.unwrap();
+  let mut request = upgrade_request(CHAT);
+  request
+    .headers_mut()
+    .insert(header::ORIGIN, HeaderValue::from_static("https://evil.example"));
+  assert_eq!(refused_upgrade(stream, request).await, StatusCode::FORBIDDEN);
+  assert_eq!(started.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+}
+
+#[tokio::test]
+async fn origin_policies_belong_to_individual_mounts() {
+  let (chat, mut started) = observing(CHAT);
+  let allowed = pavia_server::origin::AllowedOrigins::new(["https://app.example"]).unwrap();
+  let config = Config::new(ADMIN, &ValidConfig::default()).with_origins(allowed);
+  let address = listen(chat.merge(router(serving(config, MethodRegistry::new())))).await;
+  for path in [CHAT, ADMIN] {
+    let stream = TcpStream::connect(address).await.unwrap();
+    let mut request = upgrade_request(path);
+    request
+      .headers_mut()
+      .insert(header::ORIGIN, HeaderValue::from_static("https://app.example"));
+    if path == CHAT {
+      assert_eq!(refused_upgrade(stream, request).await, StatusCode::FORBIDDEN);
+    } else {
+      let (_, response) = timeout(EXPECT_WITHIN, client_async(request, stream)).await.unwrap().unwrap();
+      assert_eq!(response.status(), StatusCode::SWITCHING_PROTOCOLS);
+      assert_eq!(response.headers()[header::SEC_WEBSOCKET_PROTOCOL], SUBPROTOCOL);
+    }
+  }
+  assert_eq!(started.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+}
+
+#[tokio::test]
 async fn answers_too_early_for_early_data() {
   let (app, mut started) = observing(CHAT);
   let stream = TcpStream::connect(listen(app).await).await.unwrap();

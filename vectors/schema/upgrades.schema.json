@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wolfware-labs/pavia/vectors/schema/upgrades.schema.json",
+  "title": "Pavia HTTP upgrade vectors",
+  "type": "object",
+  "required": ["group", "cases"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {"type": "string"},
+    "group": {"type": "string", "pattern": "^[a-z0-9-]+$"},
+    "note": {"type": "string"},
+    "cases": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/case"}}
+  },
+  "$defs": {
+    "id": {"type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"},
+    "spec": {
+      "type": "array",
+      "minItems": 1,
+      "items": {"type": "string", "pattern": "^([0-9]+(\\.[0-9]+)*|Appendix [A-Z])$"}
+    },
+    "case": {
+      "type": "object",
+      "required": ["id", "spec", "note", "binding", "allowed", "development", "origins", "status"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "spec": {"$ref": "#/$defs/spec"},
+        "note": {"type": "string", "minLength": 1},
+        "binding": {"enum": ["ws", "wt", "any"]},
+        "allowed": {"type": "array", "items": {"type": "string"}},
+        "development": {"type": "boolean"},
+        "origins": {"type": "array", "items": {"type": "string", "pattern": "^[^\\r\\n]*$"}},
+        "offer": {"type": "boolean"},
+        "status": {"enum": [101, 200, 400, 403, 425, 426]}
+      },
+      "allOf": [
+        {"if": {"properties": {"status": {"const": 101}}}, "then": {"properties": {"binding": {"const": "ws"}}}},
+        {"if": {"properties": {"status": {"const": 200}}}, "then": {"properties": {"binding": {"const": "wt"}}}}
+      ]
+    }
+  }
+}

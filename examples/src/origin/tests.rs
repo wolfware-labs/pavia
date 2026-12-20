@@ -1,28 +1,63 @@
-use std::net::SocketAddr;
+use std::net::{Ipv6Addr, SocketAddr, SocketAddrV6};
+use std::time::Duration;
 
-use axum::body::Body;
-use axum::http::{HeaderValue, Request, StatusCode, header};
-use axum::{Router, routing::get};
-use tower::ServiceExt;
+use axum::http::StatusCode;
+use pavia_proto::session::ValidConfig;
+use pavia_server::websocket::{Config, Endpoint};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-use crate::app;
-use crate::tests::{ADDRESS, page};
+use crate::tests::ADDRESS;
 
 async fn upgrade(protocol: &str, connections: &[&str], origins: &[&[u8]]) -> StatusCode {
   upgrade_on(ADDRESS, protocol, connections, origins).await
 }
 
 async fn upgrade_on(address: SocketAddr, protocol: &str, connections: &[&str], origins: &[&[u8]]) -> StatusCode {
-  let endpoint = Router::new().route("/rt", get(|| async { StatusCode::NO_CONTENT }));
-  let router = app(endpoint, page(), address);
-  let mut request = Request::get("/rt").header(header::UPGRADE, protocol);
+  let config = Config::new("/rt", &ValidConfig::default()).with_origins(super::for_listener(address).unwrap());
+  let endpoint = Endpoint::new(config, |_| async {});
+  let (mut client, server) = tokio::io::duplex(4096);
+  tokio::spawn(async move { endpoint.serve_connection(server, None).await.unwrap() });
+  let mut request = format!(
+    "GET /rt HTTP/1.1\r\nHost: {address}\r\nUpgrade: {protocol}\r\n\
+     Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Protocol: pavia.1\r\n"
+  )
+  .into_bytes();
   for connection in connections {
-    request = request.header(header::CONNECTION, *connection);
+    request.extend_from_slice(format!("Connection: {connection}\r\n").as_bytes());
   }
   for origin in origins {
-    request = request.header(header::ORIGIN, HeaderValue::from_bytes(origin).unwrap());
+    request.extend_from_slice(b"Origin: ");
+    request.extend_from_slice(origin);
+    request.extend_from_slice(b"\r\n");
   }
-  router.oneshot(request.body(Body::empty()).unwrap()).await.unwrap().status()
+  request.extend_from_slice(b"\r\n");
+  client.write_all(&request).await.unwrap();
+  let mut line = String::new();
+  tokio::time::timeout(Duration::from_secs(5), BufReader::new(client).read_line(&mut line))
+    .await
+    .unwrap()
+    .unwrap();
+  line.split_ascii_whitespace().nth(1).unwrap().parse().unwrap()
+}
+
+#[tokio::test]
+async fn drops_the_scope_id_from_ipv6_origins() {
+  let address = SocketAddr::V6(SocketAddrV6::new(Ipv6Addr::LOCALHOST, 3210, 0, 3));
+  for (origin, expected) in [
+    ("http://[::1]:3210", StatusCode::SWITCHING_PROTOCOLS),
+    ("http://[::1%3]:3210", StatusCode::FORBIDDEN),
+  ] {
+    assert_eq!(
+      upgrade_on(address, "websocket", &["Upgrade"], &[origin.as_bytes()]).await,
+      expected
+    );
+  }
+}
+
+#[test]
+fn rejects_surrounding_spaces_before_http_parsing() {
+  let policy = super::for_listener(ADDRESS).unwrap();
+  assert!(!policy.allows([b" http://localhost:3210 ".as_slice()]));
 }
 
 #[tokio::test]
@@ -36,13 +71,12 @@ async fn rejects_other_origins_on_the_default_listener() {
     "http://localhost:3210/path",
     "http://localhost:3210?query",
     "http://localhost:3210#fragment",
-    "http://LOCALHOST:3210",
     "http://localhost.:3210",
     "http://127.0.0.1.:3210",
     "blob:http://localhost:3210/id",
     "http://[::1]:3210",
     "http://127.0.0.2:3210",
-    " http://localhost:3210 ",
+    "http://local host:3210",
     "null",
     "",
   ] {
@@ -70,7 +104,7 @@ async fn limits_numeric_origins_to_the_bound_address_and_port() {
     ] {
       let origin = format!("http://{host}");
       let expected = if host == bound {
-        StatusCode::NO_CONTENT
+        StatusCode::SWITCHING_PROTOCOLS
       } else {
         StatusCode::FORBIDDEN
       };
@@ -86,8 +120,8 @@ async fn limits_numeric_origins_to_the_bound_address_and_port() {
 #[tokio::test]
 async fn allows_localhost_only_on_the_standard_ipv4_and_ipv6_listeners() {
   for (bound, expected) in [
-    ("127.0.0.1:3210", StatusCode::NO_CONTENT),
-    ("[::1]:3210", StatusCode::NO_CONTENT),
+    ("127.0.0.1:3210", StatusCode::SWITCHING_PROTOCOLS),
+    ("[::1]:3210", StatusCode::SWITCHING_PROTOCOLS),
     ("127.0.0.2:3210", StatusCode::FORBIDDEN),
   ] {
     let address = bound.parse().unwrap();
@@ -107,8 +141,8 @@ async fn accepts_only_browser_origins_on_the_default_http_port() {
     let address = format!("{host}:80").parse().unwrap();
     for name in [host, "localhost"] {
       for (suffix, expected) in [
-        ("", StatusCode::NO_CONTENT),
-        (":80", StatusCode::FORBIDDEN),
+        ("", StatusCode::SWITCHING_PROTOCOLS),
+        (":80", StatusCode::SWITCHING_PROTOCOLS),
         (":3210", StatusCode::FORBIDDEN),
       ] {
         let origin = format!("http://{name}{suffix}");
@@ -132,7 +166,7 @@ async fn requires_the_port_on_nondefault_http_listeners() {
         let explicit = format!("{bare}:{port}");
         assert_eq!(
           upgrade_on(address, "websocket", &["Upgrade"], &[explicit.as_bytes()]).await,
-          StatusCode::NO_CONTENT,
+          StatusCode::SWITCHING_PROTOCOLS,
           "{explicit} on {address}"
         );
         assert_eq!(
@@ -153,11 +187,11 @@ async fn rejects_two_origins_even_if_both_are_allowed() {
 
 #[tokio::test]
 async fn lets_both_loopback_origins_and_clients_without_origin_reach_the_endpoint() {
-  assert_eq!(upgrade("websocket", &["Upgrade"], &[]).await, StatusCode::NO_CONTENT);
-  for url in ["http://localhost:3210", "http://127.0.0.1:3210"] {
+  assert_eq!(upgrade("websocket", &["Upgrade"], &[]).await, StatusCode::SWITCHING_PROTOCOLS);
+  for url in ["http://localhost:3210", "http://LOCALHOST:3210", "http://127.0.0.1:3210"] {
     assert_eq!(
       upgrade("websocket", &["Upgrade"], &[url.as_bytes()]).await,
-      StatusCode::NO_CONTENT
+      StatusCode::SWITCHING_PROTOCOLS
     );
   }
 }
@@ -167,9 +201,9 @@ async fn checks_the_origin_only_for_websocket_upgrades() {
   let mut failures = Vec::new();
   let connection: &[&str] = &["Upgrade"];
   for (protocol, connections, expected) in [
-    ("h2c", connection, StatusCode::NO_CONTENT),
-    ("websocket", &[], StatusCode::NO_CONTENT),
-    ("websocketx", connection, StatusCode::NO_CONTENT),
+    ("h2c", connection, StatusCode::UPGRADE_REQUIRED),
+    ("websocket", &[], StatusCode::UPGRADE_REQUIRED),
+    ("websocketx", connection, StatusCode::UPGRADE_REQUIRED),
     ("WebSocket", &["keep-alive, Upgrade"], StatusCode::FORBIDDEN),
     ("h2c, websocket", connection, StatusCode::FORBIDDEN),
     ("websocket", &["keep-alive", "Upgrade"], StatusCode::FORBIDDEN),

@@ -37,6 +37,7 @@ mod delivery;
 mod encoded;
 pub mod manifest;
 pub mod methods;
+pub mod origin;
 pub mod session;
 mod session_id;
 pub mod sessions;

@@ -11,6 +11,7 @@
 //!  other methods on the published contract path                     ──▶ 405, Allow: GET, HEAD
 //!  request on {path} with Early-Data                                ──▶ 425
 //!  HTTP/2 or HTTP/3 on {path}, any method except CONNECT            ──▶ 405, Allow: CONNECT
+//!  upgrade with a disallowed or repeated Origin                     ──▶ 403
 //!  valid upgrade without a server upgrade handle                    ──▶ 500
 //!  GET {path}, Upgrade: websocket, Sec-WebSocket-Protocol: pavia.1  ──▶ 101, pavia.1 echoed
 //!  GET {path}, upgrade without pavia.1                              ──▶ 400
@@ -55,6 +56,7 @@ use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 use tokio_tungstenite::tungstenite::{self, Message};
 
 use crate::auth::RequestContext;
+use crate::origin::AllowedOrigins;
 
 /// The WebSocket subprotocol of framing version 1 (§4.3).
 pub const SUBPROTOCOL: &str = "pavia.1";
@@ -132,6 +134,7 @@ pub struct Config {
   /// The configuration of the sessions on this endpoint, read with [`Config::session`].
   session: ValidConfig,
   published: Option<Published>,
+  origins: AllowedOrigins,
 }
 
 impl Config {
@@ -143,7 +146,17 @@ impl Config {
       header_read_timeout: Duration::from_secs(10),
       session: session.clone(),
       published: None,
+      origins: AllowedOrigins::default(),
     }
+  }
+
+  /// Sets the browser origins allowed to upgrade on this endpoint (§4.1).
+  /// By default every upgrade carrying Origin is refused. Requests without
+  /// Origin bypass the check. Keep all Origin fields intact through proxies.
+  #[must_use]
+  pub fn with_origins(mut self, origins: AllowedOrigins) -> Self {
+    self.origins = origins;
+    self
   }
 
   /// Publishes `manifest` as JSON at `{path}/.well-known/pavia/contract` (§12.6).
@@ -380,7 +393,7 @@ where
       Some(Route::Contract) => return contract_response(self.config.published.as_ref(), &request),
       None => return status(StatusCode::NOT_FOUND),
     }
-    let accept = match answer(&request) {
+    let accept = match answer(&request, &self.config.origins) {
       Ok(accept) => accept,
       Err(refusal) => return refusal.map(|()| Full::default()),
     };
@@ -693,20 +706,23 @@ fn entity_tags_match(mut line: &[u8], etag: &[u8]) -> Option<bool> {
 /// that offers `pavia.1`, `Err` with the refusal otherwise. Nothing is upgraded before this runs.
 ///
 /// Expects a request that [`route`] already matched to the endpoint. It does not read the path.
-fn answer<B>(request: &Request<B>) -> Result<String, Response<()>> {
+fn answer<B>(request: &Request<B>, origins: &AllowedOrigins) -> Result<String, Response<()>> {
   if request.headers().contains_key(EARLY_DATA) {
     return Err(status(StatusCode::TOO_EARLY));
   }
   if matches!(request.version(), Version::HTTP_2 | Version::HTTP_3) && request.method() != Method::CONNECT {
     return Err(status_with(StatusCode::METHOD_NOT_ALLOWED, header::ALLOW, "CONNECT"));
   }
-  http1_upgrade(request)
+  http1_upgrade(request, origins)
 }
 
-fn http1_upgrade<B>(request: &Request<B>) -> Result<String, Response<()>> {
+fn http1_upgrade<B>(request: &Request<B>, origins: &AllowedOrigins) -> Result<String, Response<()>> {
   let headers = request.headers();
   if !is_upgrade(request) {
     return Err(status_with(StatusCode::UPGRADE_REQUIRED, header::UPGRADE, "websocket"));
+  }
+  if !origins.allows(headers.get_all(header::ORIGIN).iter().map(HeaderValue::as_bytes)) {
+    return Err(status_with(StatusCode::FORBIDDEN, header::CONNECTION, "close"));
   }
   if headers.get(header::SEC_WEBSOCKET_VERSION).map(HeaderValue::as_bytes) != Some(WEBSOCKET_VERSION.as_bytes()) {
     return Err(status_with(
