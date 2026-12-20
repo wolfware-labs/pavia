@@ -80,7 +80,7 @@ fn vector<T: ContractValue + PartialEq + std::fmt::Debug>(case: &Case, types: &T
 #[test]
 fn typed_vectors() {
   let all = cases();
-  assert_eq!(all.len(), 272);
+  assert_eq!(all.len(), 278);
   let mut checked = 0;
   for (types, case) in &all {
     if case.ty == Type::Ref("MessageId".into()) {
@@ -284,6 +284,9 @@ fn checks_both_map_implementations() {
       assert_eq!(err.problem(), &Problem::Conversion(ValueError::DuplicateKey));
       let err = from_value::<$ty>(Value::Map(vec![pair.clone()]), limits).unwrap_err();
       assert_eq!(err.problem(), &Problem::Conversion(ValueError::OverBudget));
+      let quoted = Value::Map(vec![(text("a\"b\\c\n"), Value::Null)]);
+      let err = from_value::<$ty>(quoted, DataLimits::default()).unwrap_err();
+      assert_eq!(err.at(), r#"$["a\"b\\c\n"]"#);
       let bad_item = Value::Map(vec![(text(&"k".repeat(65536)), Value::Null)]);
       let err = from_value::<$ty>(bad_item, DataLimits::default()).unwrap_err();
       assert_eq!(err.at(), format!("$[\"{}…\"]", "k".repeat(255)));
