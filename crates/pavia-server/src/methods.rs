@@ -568,13 +568,14 @@ pub(crate) mod registration {
         }
       }
       Batch::Client(entries) => {
-        let mut scratch = TypeTable::new();
         for (name, entry) in entries {
           let name = MethodName::parse(name)?;
           if methods.client_method(name.as_str()).is_some() || staged.client_method(name.as_str()).is_some() {
             return Err(RegisterError::Duplicate(name));
           }
+          let mut scratch = TypeTable::new();
           resolve_client_method(&name, &entry, &mut scratch).map_err(RegisterError::Signatures)?;
+          scratch.finish().map_err(RegisterError::Types)?;
           staged.register_client_entry(name, entry)?;
         }
       }

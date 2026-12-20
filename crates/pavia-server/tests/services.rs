@@ -196,6 +196,51 @@ fn reports_bad_signatures_before_later_duplicates() {
   }
 }
 
+fn batches_with_conflicting_entry(later: &'static str) -> [Batch<'static>; 2] {
+  [
+    Batch::Server(vec![
+      ("hello/a", call().returns::<Shared>().error::<other::Shared>()),
+      (later, call()),
+    ]),
+    Batch::Client(vec![
+      ("hello/a", MethodEntry::call(()).returns::<Shared>().error::<other::Shared>()),
+      (later, MethodEntry::call(())),
+    ]),
+  ]
+}
+
+#[test]
+fn reports_an_entry_type_conflict_before_a_later_invalid_name() {
+  for batch in batches_with_conflicting_entry("bad") {
+    assert!(matches!(rejected(batch), RegisterError::Types(_)));
+  }
+}
+
+#[test]
+fn reports_an_entry_type_conflict_before_a_later_duplicate() {
+  for batch in batches_with_conflicting_entry("hello/manual") {
+    assert!(matches!(rejected(batch), RegisterError::Types(_)));
+  }
+}
+
+#[test]
+fn checks_names_before_cross_entry_type_conflicts() {
+  for batch in [
+    Batch::Server(vec![
+      ("hello/a", call().returns::<Shared>()),
+      ("hello/b", call().returns::<other::Shared>()),
+      ("bad", call()),
+    ]),
+    Batch::Client(vec![
+      ("hello/a", MethodEntry::call(()).returns::<Shared>()),
+      ("hello/b", MethodEntry::call(()).returns::<other::Shared>()),
+      ("bad", MethodEntry::call(())),
+    ]),
+  ] {
+    assert!(matches!(rejected(batch), RegisterError::InvalidName(_)));
+  }
+}
+
 #[test]
 fn reports_a_staged_duplicate_before_its_invalid_signature() {
   let name = "hello/one";
