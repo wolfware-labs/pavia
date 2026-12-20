@@ -331,6 +331,7 @@ test("only an explicit local update can replace the complete API", (t) => {
     refuse(/check-public-api: PAVIA_UPDATE_PUBLIC_API must be 1 or unset/, { PAVIA_UPDATE_PUBLIC_API: value });
   }
   refuse(/check-public-api: CI only compares the public API/, { ...update, CI: "true" });
+  refuse(/check-public-api: CI only compares the public API/, { ...update, GITHUB_ACTIONS: "true" });
   refuse(/check-public-api: missing or empty public API listing docs\/public-api\/pavia-contract\.txt/);
   pass(update);
   const expected = readFileSync(listing, "utf8");
