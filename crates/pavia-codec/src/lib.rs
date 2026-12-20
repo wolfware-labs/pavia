@@ -209,11 +209,11 @@ pub enum Problem {
   /// A struct value without a field that is not optional.
   #[error("missing field {0:?}")]
   MissingField(String),
-  #[doc = "A struct value to encode has an undeclared field. Decoders ignore extra fields."]
+  /// A struct value to encode has an undeclared field. Decoders ignore extra fields.
   #[error("field {0:?} is not in the type")]
   UnknownField(String),
-  #[doc = "An undeclared variant or a variant with the wrong payload shape. Only open enums"]
-  #[doc = "accept undeclared names on decode, and those names must be valid manifest names."]
+  /// An undeclared variant or a variant with the wrong payload shape. Only open enums
+  /// accept undeclared names on decode, and those names must be valid manifest names.
   #[error("variant `{0}` is not in the type")]
   UnknownVariant(String),
   /// A tuple with another number of items than its type.

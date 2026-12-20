@@ -74,6 +74,7 @@ impl Attrs {
     refuse(self.open, &format!("`open` applies to an enum, not to {what}"))
   }
 
+  /// An error when `catch_all` is present, which `what` does not take.
   pub fn refuse_catch_all(&self, what: &str) -> syn::Result<()> {
     refuse(
       self.catch_all,
