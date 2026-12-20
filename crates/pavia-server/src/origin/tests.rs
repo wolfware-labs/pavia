@@ -234,4 +234,16 @@ fn stops_at_the_second_field_and_logs_only_a_bounded_escaped_first_value() {
   assert!(!message.contains('\u{1b}'));
   assert!(!accepts(&policy, "http://foreign.example"));
   assert_eq!(log.text().lines().count(), 2);
+  for (value, expected) in [
+    (
+      "https://x.example fields=9 origin=forged",
+      r#"origin="https://x.example fields=9 origin=forged""#,
+    ),
+    (r#"https://x.example"quoted"#, r#"origin="https://x.example\"quoted""#),
+  ] {
+    assert!(!accepts(&policy, value));
+    let message = log.text();
+    assert_eq!(message.matches(expected).count(), 1, "{message}");
+  }
+  assert_eq!(log.text().lines().count(), 4);
 }

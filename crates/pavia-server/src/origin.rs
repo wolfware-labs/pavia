@@ -105,7 +105,7 @@ impl AllowedOrigins {
     }
     tracing::debug!(
       fields = if multiple { "2+" } else { "1" },
-      origin = %first[..first.len().min(MAX_ORIGIN)].escape_ascii(),
+      origin = %format_args!("\"{}\"", first[..first.len().min(MAX_ORIGIN)].escape_ascii()),
       "refused Origin"
     );
     false
