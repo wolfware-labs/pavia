@@ -134,7 +134,9 @@ pub struct Config {
   pub header_read_timeout: Duration,
   /// The configuration of the sessions on this endpoint, read with [`Config::session`].
   session: ValidConfig,
+  /// The contract published by [`Config::with_manifest`].
   published: Option<Published>,
+  /// The policy set by [`Config::with_origins`]. By default it denies every present Origin.
   origins: AllowedOrigins,
 }
 
