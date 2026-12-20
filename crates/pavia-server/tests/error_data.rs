@@ -39,11 +39,7 @@ fn methods() -> Arc<Services> {
   Arc::new(methods)
 }
 
-fn run(codec: &str, steps: Vec<serde_json::Value>) -> Verdict {
-  play(codec, steps, methods(), false)
-}
-
-fn play(codec: &str, steps: Vec<serde_json::Value>, services: Arc<Services>, disclose: bool) -> Verdict {
+fn run(codec: &str, steps: Vec<serde_json::Value>, services: Arc<Services>, disclose: bool) -> Verdict {
   let mut config = SessionConfig::default();
   config.disclose_internal_errors = disclose;
   config.codecs = vec![Codec::Cbor, Codec::Json];
@@ -61,7 +57,7 @@ fn sends_error_with_no_data_for_a_method_that_declares_no_error_type() {
     let mut steps = steps::handshake(codec, &["calls"], "");
     steps.push(send_call(2, "users/get", "[]", 0, codec));
     steps.push(json!({"expect": {"stream": 2, "type": 20, "header": "{6: 5, 7: \"no such user\"}", "data": null}}));
-    assert_eq!(run(codec, steps), Verdict::Passed, "{codec}");
+    assert_eq!(run(codec, steps, methods(), false), Verdict::Passed, "{codec}");
   }
 }
 
@@ -73,7 +69,7 @@ fn sends_the_detail_of_a_method_that_declares_an_error_type() {
     steps.push(json!({"expect": {
       "stream": 2, "type": 20, "header": "{6: 5, 7: \"no such user\"}", "data": detail, "codec": codec,
     }}));
-    assert_eq!(run(codec, steps), Verdict::Passed, "{codec}");
+    assert_eq!(run(codec, steps, methods(), false), Verdict::Passed, "{codec}");
   }
 }
 
@@ -258,7 +254,7 @@ fn declared_error_preserves_the_status_detail_and_stream_terminal() {
       steps::expect_error(14, INTERNAL),
       steps::nothing_more(),
     ]);
-    assert_eq!(play(codec, script, chat(), false), Verdict::Passed, "{codec}");
+    assert_eq!(run(codec, script, chat(), false), Verdict::Passed, "{codec}");
   }
 }
 
@@ -274,7 +270,7 @@ fn declared_error_discloses_only_unexpected_errors_in_development() {
         send_call(4, "chat/unexpected", "[]", 0, codec),
         steps::expect_error(4, if disclose { &disclosed } else { INTERNAL }),
       ]);
-      assert_eq!(play(codec, script, chat(), disclose), Verdict::Passed, "{codec} {disclose}");
+      assert_eq!(run(codec, script, chat(), disclose), Verdict::Passed, "{codec} {disclose}");
     }
   }
 }
