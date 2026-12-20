@@ -153,11 +153,21 @@ test("local updates refuse redirected listings", (t) => {
   refuse(/check-public-api: unexpected link to docs\/public-api/, update);
 });
 
+test("a hidden type with another public path can appear in a signature", (t) => {
+  const { write, pass } = workspace(t);
+  write("src/lib.rs", source + "pub use inner::Token; pub fn take(_: inner::Token) {}");
+  pass(update);
+  pass();
+});
+
+const inaccessible = /pavia-contract: public take needs pavia_contract::inner::Token, which has no public path/;
+
 for (const [problem, change, reason] of [
   ["public seal", source.replace("mod sealed", "pub mod sealed"), /sealed.*MapKey/],
   ["aliased seal", source + "pub use sealed::Sealed as Marker;", /sealed.*MapKey/],
   ["receiver alone", source.replace(", token: crate::__private::Token", ""), /hidden.*bind/],
-  ["hidden type in public API", source + "pub fn take(_: crate::__private::Token) {}", /__private.*public API/],
+  ["hidden type in public API", source + "pub fn take(_: crate::__private::Token) {}", inaccessible],
+  ["hidden type by its original path", source + "pub fn take(_: inner::Token) {}", inaccessible],
   ["adapter type outside adapter", source + "pub mod axum { pub struct Router; }", /axum in public API/],
   ["production import", source + "use crate::__private::Token;", /forbidden.*__private/],
 ]) {

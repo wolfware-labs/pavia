@@ -8,8 +8,9 @@ request, including how a caller migrates when a path or signature changes.
 ## R1. Reachability
 
 Start at a crate root and follow public paths, including re-exports through private modules. A `pub`
-item that has no public path is internal. A supported path must be documented and usable without a
-hidden item. Check the public fields, variants, associated items, bounds and implementations too.
+item that has no public path is internal. A supported item must have documentation and be reachable
+from the root through public modules and re-exports without passing through a hidden item. Check
+the public fields, variants, associated items, bounds and implementations too.
 
 ## R2. Macro support
 
@@ -19,8 +20,9 @@ and benchmarks. A missing export breaks downstream code. An unused export has no
 Exercise each new macro shape in an expansion fixture, including renamed dependencies.
 
 The only other allowed use of `#[doc(hidden)]` is a required method on a sealed trait listed in R4.
-Apart from the receiver, its signature must use only types from the hidden module. No public listing
-may mention that module. The check accounts for the compiler's derived `Eq` and `TrivialClone` items.
+Apart from the receiver, its signature must use only types from the hidden module. Every local type
+referenced by a public item must have a public path, except the seals in R4. The check accounts for
+the compiler's derived `Eq` and `TrivialClone` items.
 
 ## R3. Callers
 

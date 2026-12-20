@@ -92,6 +92,54 @@ function compilerItems(items, index, paths) {
   return generated;
 }
 
+function* sealedTraits(crate, top, index) {
+  for (const name of sealed.get(crate) ?? []) {
+    const item = top.find((i) => (i.inner.use?.name ?? i.name) === name);
+    const trait = index[item?.inner.use?.id ?? item?.id]?.inner.trait;
+    const seal = trait?.bounds.find((b) => b.trait_bound?.trait.path === "sealed::Sealed")?.trait_bound.trait.id;
+    yield { name, trait, seal };
+  }
+}
+
+function reachableItems(index, root) {
+  const reachable = new Set([root]);
+  for (const id of reachable) {
+    const inner = index[id]?.inner;
+    for (const child of inner?.module?.items ?? []) reachable.add(child);
+    if (inner?.use?.id != null) reachable.add(inner.use.id);
+  }
+  return reachable;
+}
+
+function publicPaths(crate, { index, root, paths }) {
+  const reachable = reachableItems(index, root);
+  const top = index[root].inner.module.items.map((id) => index[id]);
+  const seals = new Set(Array.from(sealedTraits(crate, top, index), ({ seal }) => seal));
+  const publicItems = new Set(reachable);
+  for (const itemId of publicItems) {
+    const item = index[itemId];
+    if (item?.crate_id !== 0) continue;
+    const [body] = Object.values(item.inner);
+    const fields = body.kind?.plain?.fields ?? body.kind?.struct?.fields ?? body.kind?.tuple ?? body.fields;
+    for (const children of [fields, body.variants, body.impls, body.items, body.implementations]) {
+      for (const child of children ?? []) {
+        if (child != null) publicItems.add(child);
+      }
+    }
+    const pending = [item.inner];
+    while (pending.length) {
+      const node = pending.pop();
+      if (!node || typeof node !== "object") continue;
+      const id = node.resolved_path?.id;
+      if (paths[id]?.crate_id === 0 && !reachable.has(id) && !seals.has(id)) {
+        const name = item.name ?? item.inner.use?.name ?? item.id;
+        throw new Error(crate + ": public " + name + " needs " + paths[id].path.join("::") + ", which has no public path");
+      }
+      for (const child of Object.values(node)) pending.push(child);
+    }
+  }
+}
+
 function hiddenItems(crate, { index, root, paths }, used) {
   const items = Object.values(index).filter((item) => item.crate_id === 0);
   const top = index[root].inner.module.items.map((id) => index[id]);
@@ -107,10 +155,7 @@ function hiddenItems(crate, { index, root, paths }, used) {
   }
   const generated = compilerItems(items, index, paths);
   const methods = new Set();
-  for (const name of sealed.get(crate) ?? []) {
-    const item = top.find((i) => (i.inner.use?.name ?? i.name) === name);
-    const trait = index[item?.inner.use?.id ?? item?.id]?.inner.trait;
-    const seal = trait?.bounds.find((b) => b.trait_bound?.trait.path === "sealed::Sealed")?.trait_bound.trait.id;
+  for (const { name, trait, seal } of sealedTraits(crate, top, index)) {
     const exposed = items.some(({ inner }) => inner.module?.items.includes(seal) || inner.use?.id === seal);
     requireRule(index[seal]?.inner.trait && !exposed, crate + ": expected sealed trait " + name);
     for (const id of trait.items) methods.add(id);
@@ -136,7 +181,6 @@ function listing(crate, file) {
   const lines = text.trimEnd().split("\n").sort();
   requireRule(text.trim(), crate + ": empty public API");
   for (const line of lines) {
-    requireRule(!/\b__private\b/.test(line), crate + ": __private in public API: " + line);
     requireRule(crate === "pavia-axum" || !/\baxum(?:_core)?::/.test(line), crate + ": axum in public API: " + line);
   }
   writeFileSync(join(work, "listings", crate + ".txt"), lines.join("\n") + "\n");
@@ -152,11 +196,7 @@ function check() {
     requireRule(doc.format_version === 61 && doc.index[doc.root].name === crate.name, "unexpected rustdoc JSON for " + crate.package);
     if (consumers) hiddenItems(crate.package, doc, consumers.get(crate.package));
     else {
-      for (const item of Object.values(doc.index)) {
-        if (item.crate_id !== 0) continue;
-        requireRule(!/"path":"[^"]*\b__private::/.test(JSON.stringify(item.inner)),
-          crate.package + ": __private in public API of " + item.name);
-      }
+      publicPaths(crate.package, doc);
       listing(crate.package, file);
     }
   }
