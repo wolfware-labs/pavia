@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use pavia_server::__private::{Batch, Handler, MethodEntry, register_client_method, register_server_method, register_service};
+use pavia_server::__private::{Batch, Handler, MethodEntry, register_client_method, register_server_method};
 use pavia_server::manifest;
 use pavia_server::methods::RegisterError;
 use pavia_server::proto::data::Value;
@@ -71,12 +71,20 @@ fn call() -> MethodEntry<Handler> {
   MethodEntry::call(Handler::new(0, |_| async { Value::Null }))
 }
 
-fn rejected(batch: Batch<'_>) -> RegisterError {
+struct Declarations(Batch<'static>);
+
+impl Service for Declarations {
+  fn into_batch(self) -> Batch<'static> {
+    self.0
+  }
+}
+
+fn rejected(batch: Batch<'static>) -> RegisterError {
   let mut services = Services::new();
   register_server_method(&mut services, "hello/manual", call().idempotent()).unwrap();
   register_client_method(&mut services, "hello/manual", MethodEntry::notify(())).unwrap();
   let before = manifest::render("app", &services).unwrap();
-  let error = register_service(&mut services, batch).unwrap_err();
+  let error = services.add(Declarations(batch)).unwrap_err();
   assert_eq!(manifest::render("app", &services).unwrap(), before);
   error
 }
