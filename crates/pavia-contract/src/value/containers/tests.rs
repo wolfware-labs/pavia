@@ -27,6 +27,10 @@ fn hash_slots_cover_reserved_buckets() {
 
 #[test]
 fn tree_storage_includes_each_internal_level_and_its_child_pointers() {
+  let largest_slot = usize::MAX / 11;
+  assert_eq!(tree_bytes(1, largest_slot), Ok(11 * largest_slot));
+  assert_eq!(tree_bytes(1, largest_slot + 1), Err(ValueError::OverBudget));
+
   let slot = 152;
   let leaf = 11 * slot;
   let branch = leaf + 12 * size_of::<usize>();
