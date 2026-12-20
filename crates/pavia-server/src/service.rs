@@ -142,9 +142,11 @@ pub(crate) mod adapter {
     message = "expected `std::result::Result<Success, Error>`",
     label = "use std::result::Result here"
   )]
+  /// Checks that a fallible method returns the standard result type.
   pub trait Settle<S, E> {
     #[doc(hidden)]
     fn seal(_: seal::Token);
+    /// Returns the success or error unchanged.
     fn into_result(self) -> Result<S, E>;
   }
 
@@ -161,9 +163,11 @@ pub(crate) mod adapter {
     message = "expected `pavia_server::methods::HandlerContext`",
     label = "use HandlerContext here"
   )]
+  /// Identifies the context parameter of a service method.
   pub trait Context {
     #[doc(hidden)]
     fn seal(_: seal::Token);
+    /// Supplies the context for this invocation.
     fn from_context(context: HandlerContext) -> Self;
   }
 
@@ -180,11 +184,15 @@ pub(crate) mod adapter {
     message = "expected `pavia_server::methods::HandlerError` or `HandlerError<D>` where `D: pavia_server::service::ServiceError`",
     label = "use a handler error here"
   )]
+  /// Describes the error of a fallible service method.
   pub trait Failure {
     #[doc(hidden)]
     fn seal(_: seal::Token);
+    /// The declared error detail, or `NoDetail` for an untyped error.
     type Detail;
+    /// Adds the error detail type to the method signature when present.
     fn declare<H>(entry: MethodEntry<H>) -> MethodEntry<H>;
+    /// Converts any typed detail to a protocol value.
     fn into_handler_error(self) -> HandlerError<Value>;
   }
 
@@ -222,10 +230,13 @@ pub(crate) mod adapter {
     message = "expected `pavia_server::service::Accepts<T>` where `T: ContractValue` for `accepts`",
     label = "use Accepts here"
   )]
+  /// Identifies the incoming stream parameter.
   pub trait Input {
     #[doc(hidden)]
     fn seal(_: seal::Token);
+    /// The contract type of each stream item.
     type Item: ContractValue;
+    /// Wraps the incoming stream for the method.
     fn from_stream(stream: methods::Accepts) -> Self;
   }
 
@@ -244,10 +255,13 @@ pub(crate) mod adapter {
     message = "expected `pavia_server::service::Yields<T>` where `T: ContractValue` for `yields`",
     label = "use Yields here"
   )]
+  /// Identifies the outgoing stream parameter.
   pub trait Output {
     #[doc(hidden)]
     fn seal(_: seal::Token);
+    /// The contract type of each stream item.
     type Item: ContractValue;
+    /// Wraps the outgoing stream for the method.
     fn from_stream(stream: methods::Yields) -> Self;
   }
 
@@ -262,6 +276,7 @@ pub(crate) mod adapter {
     }
   }
 
+  /// Reads the argument tuple within the configured limits.
   pub fn read_arguments<T: ContractValue>(ctx: &HandlerContext, args: Vec<Value>) -> Result<T, HandlerError<Value>> {
     pavia_codec::from_value(Value::Array(args), ctx.limits()).map_err(|error| {
       if exceeds_limit(&error) {
