@@ -149,7 +149,7 @@ pub(crate) struct Calling {
   pub(crate) arguments: Vec<Value>,
   pub(crate) deadline: Option<Instant>,
   pub(crate) claim: Claim,
-  pub(crate) reply: oneshot::Sender<Result<Value, CallError>>,
+  pub(crate) reply: oneshot::Sender<Result<Value, CallError<Value>>>,
 }
 
 /// Who reached a queued server call first: the session task opening it, or its caller giving it up.
@@ -299,7 +299,12 @@ impl Handle {
   /// DEADLINE_EXCEEDED, and INTERNAL for a RESULT or an ERROR detail that does not decode (§8.10).
   /// DEADLINE_EXCEEDED sets `nx` when the deadline passed before the session task took the call up,
   /// so no CALL was sent.
-  pub async fn call(&self, method: &MethodName, arguments: Vec<Value>, options: CallOptions) -> Result<Value, CallError> {
+  pub async fn call(
+    &self,
+    method: &MethodName,
+    arguments: Vec<Value>,
+    options: CallOptions,
+  ) -> Result<Value, CallError<Value>> {
     let deadline = match options.deadline {
       Some(deadline) => Some(Instant::now().checked_add(deadline).ok_or_else(CallError::deadline_too_far)?),
       None => None,
@@ -698,7 +703,7 @@ impl Registry {
     method: &MethodName,
     arguments: Vec<Value>,
     options: CallOptions,
-  ) -> Result<Value, CallError> {
+  ) -> Result<Value, CallError<Value>> {
     let handle = self.get(id).ok_or_else(CallError::ended)?;
     handle.call(method, arguments, options).await
   }

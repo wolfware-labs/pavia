@@ -122,6 +122,13 @@ impl Accepts {
   /// one-slot channel, and the next call reads it without asking again. The credit for that one
   /// item was granted when it reached the channel, not when the handler reads it.
   pub async fn next(&mut self) -> Result<Option<Value>, AcceptError> {
+    self.next_with(|value, _| Ok(value)).await
+  }
+
+  pub(crate) async fn next_with<T>(
+    &mut self,
+    convert: impl FnOnce(Value, DataLimits) -> Result<T, TypedError>,
+  ) -> Result<Option<T>, AcceptError> {
     if self.failed {
       return Err(AcceptError::Closed);
     }
@@ -160,7 +167,16 @@ impl Accepts {
           }
           None => data::decode(&bytes, self.codec, &self.limits).map_err(AcceptError::Undecodable),
         };
-        if item.is_err() {
+        let item = item.and_then(|value| {
+          convert(value, self.limits).map_err(|error| {
+            if crate::service::exceeds_limit(&error) {
+              AcceptError::Typed(error)
+            } else {
+              AcceptError::Conversion(error)
+            }
+          })
+        });
+        if matches!(item, Err(AcceptError::Typed(_) | AcceptError::Undecodable(_))) {
           call.undecodable.store(true, Ordering::Release);
           self.failed = true;
           let _ = call.pulls.send(Pull::Undecodable(call.stream)).await;
@@ -193,7 +209,11 @@ pub(crate) enum Delivered {
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum AcceptError {
-  /// The codec decoded the item, but the value does not fit the method's accepted type.
+  /// The item fits the declared type, but the Rust conversion failed. Propagating this
+  /// error with `?` makes the call fail with INTERNAL.
+  #[error("the item could not be converted to its Rust type")]
+  Conversion(#[source] TypedError),
+  /// The decoded item does not fit its declared type or exceeds a conversion limit.
   #[error("the item does not match the declared input type")]
   Typed(#[source] TypedError),
   /// The item does not decode in the session codec, nests deeper than the depth limit, or decodes
@@ -205,11 +225,11 @@ pub enum AcceptError {
   Closed,
 }
 
-impl From<AcceptError> for HandlerError {
+impl<D> From<AcceptError> for HandlerError<D> {
   fn from(error: AcceptError) -> Self {
     match error {
       AcceptError::Closed => Self::Closed,
-      error @ (AcceptError::Undecodable(_) | AcceptError::Typed(_)) => Self::Unexpected(Box::new(error)),
+      error => Self::Unexpected(Box::new(error)),
     }
   }
 }

@@ -21,6 +21,7 @@ hyper = { workspace = true, features = ["http1", "server"] }
 hyper-util = { workspace = true, features = ["tokio"] }
 pavia-codec.workspace = true
 pavia-contract.workspace = true
+pavia-macros.workspace = true
 pavia-proto.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }

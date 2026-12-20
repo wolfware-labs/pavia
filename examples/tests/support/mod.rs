@@ -30,5 +30,19 @@ where
   .unwrap();
   assert!(response.starts_with("HTTP/1.1 200 "));
   let (_, body) = response.split_once("\r\n\r\n").unwrap();
+  let committed = fs::read_to_string(
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+      .join(name)
+      .join("manifest.json"),
+  )
+  .unwrap();
+  assert_eq!(body, committed);
   assert_eq!(body, pavia_server::manifest::render(name, methods).unwrap());
+  assert_eq!(
+    pavia_contract::manifest::Manifest::read(&committed)
+      .unwrap()
+      .fingerprint()
+      .unwrap(),
+    pavia_server::manifest::fingerprint(name, methods).unwrap().bytes()
+  );
 }

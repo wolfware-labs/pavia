@@ -2614,7 +2614,7 @@ fn marks_a_detail_dropped_only_when_one_was_dropped() {
   let plain = || StatusError::new(code, "missing");
   let with_detail = || plain().with_detail(Arg::Unsigned(42));
   for (status, declares_error, expected) in [
-    (plain(), false, false),
+    (plain().without_detail(), false, false),
     (with_detail(), true, false),
     (with_detail(), false, true),
   ] {
@@ -2640,10 +2640,9 @@ async fn drops_and_logs_the_detail_of_a_method_that_declares_no_error_type() {
 async fn handler_status(code: StatusCode) -> Answer {
   let mut methods = Services::new();
   let status = ErrorStatus::try_from(code).unwrap();
-  let handler = Handler::fallible(
-    0,
-    move |_| async move { Err(StatusError::new(status, "handler failed").into()) },
-  );
+  let handler = Handler::fallible(0, move |_| async move {
+    Err(StatusError::new(status, "handler failed").without_detail().into())
+  });
   methods
     .registry
     .register_server_method("test/status", MethodEntry::call(handler))
@@ -3432,7 +3431,7 @@ async fn answers_internal_and_logs_a_panic_outside_every_guard() {
   );
 }
 
-async fn cancelled_after_it_finished(outcome: Result<Finished, HandlerError>) -> Command {
+async fn cancelled_after_it_finished(outcome: Result<Finished, HandlerError<Arg>>) -> Command {
   let task = async move { super::Settled::handler(Ok(outcome), Codec::Cbor, None, false) };
   answer_call_task(task, Some(Stop::Cancelled)).await
 }
@@ -3464,7 +3463,7 @@ enum Interrupt {
   Undecodable,
 }
 
-async fn stopped_after_it_finished(outcome: Result<Finished, HandlerError>, stops: &[Interrupt]) -> Command {
+async fn stopped_after_it_finished(outcome: Result<Finished, HandlerError<Arg>>, stops: &[Interrupt]) -> Command {
   let methods = Services::new();
   let mut calls = bare_calls(&methods);
   let task = calls
@@ -3554,7 +3553,7 @@ struct Outcome {
 
 async fn settled<F>(body: F, flagged: bool, acts: &[Act]) -> Outcome
 where
-  F: Future<Output = Result<Finished, HandlerError>> + Send + 'static,
+  F: Future<Output = Result<Finished, HandlerError<Arg>>> + Send + 'static,
 {
   let methods = Services::new();
   let mut calls = bare_calls(&methods);
@@ -3600,11 +3599,11 @@ where
   }
 }
 
-async fn panics() -> Result<Finished, HandlerError> {
+async fn panics() -> Result<Finished, HandlerError<Arg>> {
   panic!("the handler panicked on the decode error")
 }
 
-async fn hangs() -> Result<Finished, HandlerError> {
+async fn hangs() -> Result<Finished, HandlerError<Arg>> {
   std::future::pending().await
 }
 
@@ -3880,7 +3879,7 @@ fn notified() -> (Arc<Services>, Record, Arc<Semaphore>) {
       "test/declined",
       MethodEntry::notify(Handler::fallible(0, |_| async {
         let not_found = ErrorStatus::try_from(StatusCode::NotFound).unwrap();
-        Err(StatusError::new(not_found, "no such room").into())
+        Err(StatusError::new(not_found, "no such room").without_detail().into())
       })),
     )
     .unwrap();
@@ -5218,7 +5217,7 @@ fn call_in_background(
   registry: &Registry,
   id: &SessionId,
   options: CallOptions,
-) -> tokio::task::JoinHandle<Result<Arg, CallError>> {
+) -> tokio::task::JoinHandle<Result<Arg, CallError<Arg>>> {
   let (registry, id) = (registry.clone(), id.clone());
   tokio::spawn(async move { registry.call(&id, &confirm(), Vec::new(), options).await })
 }
@@ -5494,7 +5493,7 @@ async fn lets_a_handler_call_back_the_client_that_called_it() {
   assert_eq!((answer.stream, answer.frame_type, answer.data), (2, 0x13, vec![0xf5]));
 }
 
-async fn refused_locally(registry: &Registry, id: &SessionId, method: &MethodName, arguments: Vec<Arg>) -> CallError {
+async fn refused_locally(registry: &Registry, id: &SessionId, method: &MethodName, arguments: Vec<Arg>) -> CallError<Arg> {
   tokio::time::timeout(EXPECT_WITHIN, registry.call(id, method, arguments, CallOptions::default()))
     .await
     .expect("a local refusal, with no answer to wait for")
@@ -5806,7 +5805,10 @@ fn established_for_calls() -> Session {
   session
 }
 
-fn queued_call(token: u64, deadline: Option<tokio::time::Instant>) -> (Calling, oneshot::Receiver<Result<Arg, CallError>>) {
+fn queued_call(
+  token: u64,
+  deadline: Option<tokio::time::Instant>,
+) -> (Calling, oneshot::Receiver<Result<Arg, CallError<Arg>>>) {
   let (reply, answer) = oneshot::channel();
   let calling = Calling {
     token,
@@ -7070,7 +7072,7 @@ fn parked_on(calls: &mut Calls<'_, AllowAll>, stream: u64) -> oneshot::Receiver<
 fn running_feed(
   calls: &mut Calls<'_, AllowAll>,
   stream: u64,
-  handler: impl Future<Output = Result<Finished, HandlerError>> + Send + 'static,
+  handler: impl Future<Output = Result<Finished, HandlerError<Arg>>> + Send + 'static,
 ) {
   let task = calls
     .running

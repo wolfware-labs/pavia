@@ -1,0 +1,110 @@
+error[E0308]: mismatched types
+  --> tests/ui/reject_impostors.rs:10:48
+   |
+ 8 | #[service]
+   | ---------- arguments to this function are incorrect
+ 9 | trait Fake {
+10 |     async fn ctx(&self, #[pavia(context)] ctx: HandlerContext);
+   |                                                ^^^^^^^^^^^^^^ expected `HandlerContext`, found `pavia_server::methods::HandlerContext`
+   |
+   = note: `pavia_server::methods::HandlerContext` and `HandlerContext` have similar names, but are actually distinct types
+note: `pavia_server::methods::HandlerContext` is defined in crate `pavia_server`
+  --> src/methods.rs
+   |
+   | pub struct HandlerContext {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^
+note: `HandlerContext` is defined in the current crate
+  --> tests/ui/reject_impostors.rs:3:1
+   |
+ 3 | struct HandlerContext;
+   | ^^^^^^^^^^^^^^^^^^^^^
+note: method defined here
+  --> tests/ui/reject_impostors.rs:10:14
+   |
+10 |     async fn ctx(&self, #[pavia(context)] ctx: HandlerContext);
+   |              ^^^                          ---
+
+error[E0277]: expected pavia_server::service::Accepts<T> for `accepts`
+  --> tests/ui/reject_impostors.rs:11:49
+   |
+11 |     async fn read(&self, #[pavia(accepts)] src: Accepts);
+   |                                                 ^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `pavia_server::__private::Input` is not implemented for `Accepts`
+  --> tests/ui/reject_impostors.rs:4:1
+   |
+ 4 | struct Accepts;
+   | ^^^^^^^^^^^^^^
+help: the trait `pavia_server::__private::Input` is implemented for `pavia_server::service::Accepts<T>`
+  --> src/service.rs
+   |
+   |   impl<T: ContractValue> Input for Accepts<T> {
+   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0308]: mismatched types
+  --> tests/ui/reject_impostors.rs:12:29
+   |
+12 |     async fn fake(&self) -> Result<u8, pavia_server::methods::HandlerError>;
+   |                             ^^^^^^ expected `Result<u8, HandlerError>`, found `std::result::Result<u8, HandlerError>`
+   |
+   = note: `std::result::Result<u8, HandlerError>` and `Result<u8, HandlerError>` have similar names, but are actually distinct types
+note: `std::result::Result<u8, HandlerError>` is defined in crate `core`
+  --> $RUST/core/src/result.rs
+   |
+   | pub enum Result<T, E> {
+   | ^^^^^^^^^^^^^^^^^^^^^
+note: `Result<u8, HandlerError>` is defined in the current crate
+  --> tests/ui/reject_impostors.rs:6:1
+   |
+ 6 | struct Result<T, E>(T, E);
+   | ^^^^^^^^^^^^^^^^^^^
+
+error[E0599]: no method named `map_err` found for struct `Result<T, E>` in the current scope
+  --> tests/ui/reject_impostors.rs:12:40
+   |
+ 6 | struct Result<T, E>(T, E);
+   | ------------------- method `map_err` not found for this struct
+...
+12 |     async fn fake(&self) -> Result<u8, pavia_server::methods::HandlerError>;
+   |                                        ^^^^^^^^^^^^ method not found in `Result<u8, HandlerError>`
+   |
+   = help: items from traits can only be used if the trait is implemented and in scope
+   = note: the following traits define an item `map_err`, perhaps you need to implement one of them:
+           candidate #1: `futures_util::future::try_future::TryFutureExt`
+           candidate #2: `futures_util::stream::try_stream::TryStreamExt`
+           candidate #3: `http_body_util::BodyExt`
+
+error[E0277]: expected pavia_server::service::Yields<T> for `yields`
+  --> tests/ui/reject_impostors.rs:16:37
+   |
+16 |     fn write(#[pavia(yields)] sink: Yields);
+   |                                     ^^^^^^ unsatisfied trait bound
+   |
+help: the trait `pavia_server::__private::Output` is not implemented for `Yields`
+  --> tests/ui/reject_impostors.rs:5:1
+   |
+ 5 | struct Yields;
+   | ^^^^^^^^^^^^^
+help: the trait `pavia_server::__private::Output` is implemented for `pavia_server::service::Yields<T>`
+  --> src/service.rs
+   |
+   |   impl<T: ContractValue> Output for Yields<T> {
+   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0308]: mismatched types
+  --> tests/ui/reject_impostors.rs:17:18
+   |
+17 |     fn fake() -> Result<u8, String>;
+   |                  ^^^^^^ expected `Result<u8, std::string::String>`, found `Result<u8, String>`
+   |
+   = note: `Result<u8, String>` and `Result<u8, std::string::String>` have similar names, but are actually distinct types
+note: `Result<u8, String>` is defined in crate `core`
+  --> $RUST/core/src/result.rs
+   |
+   | pub enum Result<T, E> {
+   | ^^^^^^^^^^^^^^^^^^^^^
+note: `Result<u8, std::string::String>` is defined in the current crate
+  --> tests/ui/reject_impostors.rs:6:1
+   |
+ 6 | struct Result<T, E>(T, E);
+   | ^^^^^^^^^^^^^^^^^^^

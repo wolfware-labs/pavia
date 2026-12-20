@@ -1,0 +1,21 @@
+error[E0428]: the name `ChatService` is defined multiple times
+ --> tests/ui/reject_collision.rs:4:1
+  |
+3 | struct ChatService;
+  | ------------------- previous definition of the type `ChatService` here
+4 | #[service]
+  | ^^^^^^^^^^ `ChatService` redefined here
+  |
+  = note: `ChatService` must be defined only once in the type namespace of this module
+  = note: this error originates in the attribute macro `service` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0428]: the name `PeerClient` is defined multiple times
+ --> tests/ui/reject_collision.rs:7:1
+  |
+6 | struct PeerClient;
+  | ------------------ previous definition of the type `PeerClient` here
+7 | #[client]
+  | ^^^^^^^^^ `PeerClient` redefined here
+  |
+  = note: `PeerClient` must be defined only once in the type namespace of this module
+  = note: this error originates in the attribute macro `client` (in Nightly builds, run with -Z macro-backtrace for more info)

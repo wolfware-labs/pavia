@@ -10,13 +10,14 @@
 mod attr;
 mod value;
 
-use proc_macro_crate::{Error, FoundCrate, crate_name};
+use proc_macro_crate::crate_name;
 use proc_macro2::{Span, TokenStream};
 use quote::{ToTokens, quote, quote_spanned};
 use syn::spanned::Spanned;
 use syn::{Data, DataEnum, DeriveInput, Fields, FieldsNamed, FieldsUnnamed, GenericParam, Ident, Path, Type, parse_quote};
 
 use self::attr::Attrs;
+use crate::krate::contract_path;
 use crate::name;
 
 struct Expansion<T> {
@@ -64,6 +65,14 @@ pub(super) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     crate_name("pavia-contract"),
     crate_name("pavia-server"),
   );
+  generate(input, attrs, name, krate)
+}
+
+pub(super) fn expand_at(input: &DeriveInput, krate: Path) -> syn::Result<TokenStream> {
+  generate(input, Attrs::default(), name::of(&input.ident, None)?, krate)
+}
+
+fn generate(input: &DeriveInput, attrs: Attrs, name: String, krate: Path) -> syn::Result<TokenStream> {
   let Expansion {
     schema: definition,
     value,
@@ -130,27 +139,6 @@ pub(super) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
 
     #conversion
   })
-}
-
-fn contract_path(explicit: Option<&Path>, contract: Result<FoundCrate, Error>, server: Result<FoundCrate, Error>) -> Path {
-  if let Some(path) = explicit {
-    return path.clone();
-  }
-  match (contract, server) {
-    (Ok(FoundCrate::Name(name)), _) => {
-      let ident = dependency_ident(&name);
-      parse_quote!(::#ident)
-    }
-    (Err(_), Ok(FoundCrate::Name(name))) => {
-      let ident = dependency_ident(&name);
-      parse_quote!(::#ident::contract)
-    }
-    _ => parse_quote!(::pavia_contract),
-  }
-}
-
-fn dependency_ident(name: &str) -> Ident {
-  syn::parse_str(name).unwrap_or_else(|_| Ident::new_raw(name, Span::call_site()))
 }
 
 fn monomorphized(krate: &Path, name: &str, arguments: &[Ident]) -> TokenStream {

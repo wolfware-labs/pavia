@@ -17,11 +17,9 @@ use axum::body::Bytes;
 use axum::routing::get;
 use criterion::{Criterion, criterion_group, criterion_main};
 use pavia_axum::router;
-use pavia_proto::data::Value;
 use pavia_proto::session::ValidConfig;
-use pavia_server::__private::{Handler, MethodEntry, register_server_method};
 use pavia_server::manifest::manifest;
-use pavia_server::service::Services;
+use pavia_server::service::{Services, service};
 use pavia_server::websocket::Config;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
@@ -70,10 +68,20 @@ async fn connect(address: SocketAddr) {
   socket.get_ref().set_zero_linger().unwrap();
 }
 
+#[service(rename = "bench")]
+trait Bench {
+  async fn ping(&self);
+}
+
+struct Ping;
+
+impl Bench for Ping {
+  async fn ping(&self) {}
+}
+
 fn ping_services() -> Services {
   let mut methods = Services::new();
-  let ping = Handler::new(0, |_| async { Value::Null });
-  register_server_method(&mut methods, METHOD, MethodEntry::call(ping)).unwrap();
+  methods.add(BenchService::new(Ping)).unwrap();
   methods
 }
 

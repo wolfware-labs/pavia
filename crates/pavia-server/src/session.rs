@@ -521,7 +521,7 @@ enum Settled {
 
 impl Settled {
   fn handler(
-    guarded: Result<Result<Finished, HandlerError>, Fault>,
+    guarded: Result<Result<Finished, HandlerError<Value>>, Fault>,
     codec: Codec,
     typing: Option<&Typing>,
     declares_error: bool,
@@ -727,6 +727,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     HandlerContext::new(
       self.handle.clone(),
       self.codec,
+      self.limits,
       self.endpoint.clone(),
       self.id.clone(),
       Arc::clone(&self.principal),

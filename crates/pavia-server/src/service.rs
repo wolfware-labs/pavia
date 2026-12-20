@@ -1,6 +1,13 @@
 //! Assemble the server and client methods of an endpoint.
 
+use std::marker::PhantomData;
+
+use pavia_codec::{Problem, TypedError};
+use pavia_contract::{ContractValue, ValueError};
+pub use pavia_macros::{client, service};
+
 use crate::methods::registration::{Batch, register_service};
+use crate::methods::{self, AcceptError, ItemError, StatusError};
 use crate::methods::{Handler, MethodRegistry, RegisterError};
 
 /// The services an endpoint hosts and the client methods it can call.
@@ -41,4 +48,166 @@ impl Services {
 pub trait Service {
   #[doc(hidden)]
   fn into_batch(self) -> Batch<'static>;
+}
+
+/// The default detail type for methods that declare no error detail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoDetail {}
+
+/// A method's declared error detail and the status it sends to the caller.
+pub trait ServiceError: ContractValue {
+  /// Choose the status, public message, optional detail and trailers for this error.
+  fn into_status(self) -> StatusError<Self>;
+}
+
+/// The caller's stream of items. Reading an item grants the caller more credit.
+#[derive(Debug)]
+pub struct Accepts<T> {
+  inner: methods::Accepts,
+  item: PhantomData<fn() -> T>,
+}
+
+impl<T: ContractValue> Accepts<T> {
+  pub(crate) fn new(inner: methods::Accepts) -> Self {
+    Self {
+      inner,
+      item: PhantomData,
+    }
+  }
+
+  /// Wait for the next item, or return `None` once the caller ends its stream.
+  /// Dropping this future while waiting leaves the item for the next read.
+  ///
+  /// # Errors
+  ///
+  /// Invalid items and conversion limits fail the call with INVALID_ARGUMENT, even if
+  /// the handler ignores the error. Other conversion failures are server faults.
+  /// Validate application rules in the handler so it can choose the caller's status.
+  /// A canceled or closed call returns [`AcceptError::Closed`].
+  pub async fn next(&mut self) -> Result<Option<T>, AcceptError> {
+    self.inner.next_with(pavia_codec::from_value).await
+  }
+}
+
+/// The stream of items a handler sends to its caller.
+#[derive(Debug)]
+pub struct Yields<T> {
+  inner: methods::Yields,
+  item: PhantomData<fn(T)>,
+}
+
+impl<T: ContractValue> Yields<T> {
+  pub(crate) fn new(inner: methods::Yields) -> Self {
+    Self {
+      inner,
+      item: PhantomData,
+    }
+  }
+
+  /// Send an item, waiting for the session to accept it.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`ItemError`] if the value cannot be encoded or the session refuses it.
+  pub async fn send(&mut self, item: T) -> Result<(), ItemError> {
+    self.inner.send_with(move || pavia_codec::to_value(&item)).await
+  }
+}
+
+pub(crate) fn exceeds_limit(error: &TypedError) -> bool {
+  matches!(
+    error.problem(),
+    Problem::Conversion(ValueError::TooDeep | ValueError::OverBudget)
+  )
+}
+
+pub(crate) mod adapter {
+  use pavia_contract::ContractValue;
+  use pavia_proto::data::Value;
+  use pavia_proto::error::ErrorStatus;
+  use pavia_proto::registry::StatusCode;
+
+  use super::{Accepts, NoDetail, ServiceError, Yields, exceeds_limit};
+  use crate::methods::{self, HandlerContext, HandlerError, MethodEntry, StatusError};
+
+  mod sealed {
+    pub trait Failure {}
+    pub trait Input {}
+    pub trait Output {}
+  }
+
+  pub trait Failure: sealed::Failure {
+    type Detail;
+    fn declare<H>(entry: MethodEntry<H>) -> MethodEntry<H>;
+    fn into_handler_error(self) -> HandlerError<Value>;
+  }
+
+  impl sealed::Failure for HandlerError {}
+  impl Failure for HandlerError {
+    type Detail = NoDetail;
+
+    fn declare<H>(entry: MethodEntry<H>) -> MethodEntry<H> {
+      entry
+    }
+
+    fn into_handler_error(self) -> HandlerError<Value> {
+      methods::into_handler_error(self, |never| match never {})
+    }
+  }
+
+  impl<D: ServiceError> sealed::Failure for HandlerError<D> {}
+  impl<D: ServiceError> Failure for HandlerError<D> {
+    type Detail = D;
+
+    fn declare<H>(entry: MethodEntry<H>) -> MethodEntry<H> {
+      entry.error::<Self::Detail>()
+    }
+
+    fn into_handler_error(self) -> HandlerError<Value> {
+      methods::into_handler_error(self, |detail| pavia_codec::to_value(&detail))
+    }
+  }
+
+  #[diagnostic::on_unimplemented(message = "expected pavia_server::service::Accepts<T> for `accepts`")]
+  pub trait Input: sealed::Input {
+    type Item: ContractValue;
+    fn from_stream(stream: methods::Accepts) -> Self;
+  }
+
+  impl<T: ContractValue> sealed::Input for Accepts<T> {}
+  impl<T: ContractValue> Input for Accepts<T> {
+    type Item = T;
+
+    fn from_stream(stream: methods::Accepts) -> Self {
+      Self::new(stream)
+    }
+  }
+
+  #[diagnostic::on_unimplemented(message = "expected pavia_server::service::Yields<T> for `yields`")]
+  pub trait Output: sealed::Output {
+    type Item: ContractValue;
+    fn from_stream(stream: methods::Yields) -> Self;
+  }
+
+  impl<T: ContractValue> sealed::Output for Yields<T> {}
+  impl<T: ContractValue> Output for Yields<T> {
+    type Item = T;
+
+    fn from_stream(stream: methods::Yields) -> Self {
+      Self::new(stream)
+    }
+  }
+
+  pub fn read_arguments<T: ContractValue>(ctx: &HandlerContext, args: Vec<Value>) -> Result<T, HandlerError<Value>> {
+    pavia_codec::from_value(Value::Array(args), ctx.limits).map_err(|error| {
+      if exceeds_limit(&error) {
+        let code = ErrorStatus::try_from(StatusCode::InvalidArgument).expect("only OK is not an error");
+        StatusError::new(code, "arguments exceed conversion limits")
+          .without_detail()
+          .into()
+      } else {
+        HandlerError::unexpected(error)
+      }
+    })
+  }
 }

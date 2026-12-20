@@ -27,7 +27,6 @@ use crate::websocket::{Endpoint, Transport};
 
 #[derive(pavia_contract::Contract)]
 #[pavia(open)]
-#[expect(dead_code, reason = "only the contract definition is used")]
 pub(crate) enum Status {
   Idle,
   #[pavia(catch_all)]

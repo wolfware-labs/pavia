@@ -1,0 +1,192 @@
+use std::hint::black_box;
+use std::sync::Arc;
+
+use criterion::Criterion;
+use pavia_contract::Contract;
+use pavia_proto::data::Codec;
+use pavia_proto::error::ErrorStatus;
+use pavia_proto::registry::StatusCode;
+use pavia_server::methods::{HandlerContext, HandlerError, StatusError};
+use pavia_server::service::{Accepts, ServiceError, Services, Yields, service};
+use tokio::runtime::Builder;
+use tokio::sync::mpsc;
+
+use super::{
+  BIDI_ITEMS, END, ERROR, ITEM, ITEMS, RESULT, bidi_echo_round, call, client_notification, client_stream_round, stream_client,
+};
+
+#[derive(Contract)]
+#[pavia(open)]
+enum Lookup {
+  Missing,
+  #[pavia(catch_all)]
+  Unknown(String),
+}
+
+impl ServiceError for Lookup {
+  fn into_status(self) -> StatusError<Self> {
+    let message = match &self {
+      Self::Missing => "missing",
+      Self::Unknown(name) => name.as_str(),
+    };
+    StatusError::new(ErrorStatus::try_from(StatusCode::NotFound).unwrap(), message).with_detail(self)
+  }
+}
+
+#[service(rename = "bench")]
+trait Bench {
+  async fn number(&self, number: u64) -> u64;
+  async fn fail(&self, case: u32) -> Result<(), HandlerError<Lookup>>;
+  async fn invalid(&self) -> Lookup;
+  async fn hello(&self, name: String) -> String;
+  async fn say(&self, #[pavia(context)] context: HandlerContext, room: String, text: String);
+  #[pavia(notify)]
+  async fn tick(&self, number: u64);
+  async fn count(&self, #[pavia(yields)] items: Yields<u64>) -> Result<(), HandlerError>;
+  async fn upload(&self, #[pavia(accepts)] items: Accepts<u64>) -> Result<u64, HandlerError>;
+  async fn echo(
+    &self,
+    #[pavia(accepts)] items: Accepts<u64>,
+    #[pavia(yields)] replies: Yields<u64>,
+  ) -> Result<(), HandlerError>;
+}
+
+struct Worker(mpsc::UnboundedSender<u64>);
+
+impl Bench for Worker {
+  async fn number(&self, number: u64) -> u64 {
+    number
+  }
+
+  async fn fail(&self, case: u32) -> Result<(), HandlerError<Lookup>> {
+    Err(match case {
+      0 => Lookup::Missing.into_status().into(),
+      1 => StatusError::new(ErrorStatus::try_from(StatusCode::NotFound).unwrap(), "missing")
+        .without_detail()
+        .into(),
+      2 => HandlerError::unexpected("failed lookup"),
+      _ => Lookup::Unknown("Missing".into()).into_status().into(),
+    })
+  }
+
+  async fn invalid(&self) -> Lookup {
+    Lookup::Unknown("Missing".into())
+  }
+
+  async fn hello(&self, name: String) -> String {
+    format!("Hello, {name}!")
+  }
+
+  async fn say(&self, context: HandlerContext, room: String, text: String) {
+    black_box((context.principal(), room, text));
+  }
+
+  async fn tick(&self, number: u64) {
+    self.0.send(number).unwrap();
+  }
+
+  async fn count(&self, mut items: Yields<u64>) -> Result<(), HandlerError> {
+    for item in 0..ITEMS {
+      items.send(item).await?;
+    }
+    Ok(())
+  }
+
+  async fn upload(&self, mut items: Accepts<u64>) -> Result<u64, HandlerError> {
+    let mut total = 0;
+    while items.next().await?.is_some() {
+      total += 1;
+    }
+    Ok(total)
+  }
+
+  async fn echo(&self, mut items: Accepts<u64>, mut replies: Yields<u64>) -> Result<(), HandlerError> {
+    while let Some(item) = items.next().await? {
+      replies.send(item).await?;
+    }
+    Ok(())
+  }
+}
+
+pub(super) fn macro_calls(c: &mut Criterion) {
+  let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+  let (sender, mut ticks) = mpsc::unbounded_channel();
+  let shared = Arc::new(Worker(sender.clone()));
+  let register = |service| {
+    let mut services = Services::new();
+    services.add(service).unwrap();
+    services
+  };
+  let services = Arc::new(register(BenchService::from(Arc::clone(&shared))));
+  let owned = register(BenchService::new(Worker(sender.clone())));
+  let render = |services: &Services| pavia_server::manifest::render("bench", services).unwrap();
+  assert_eq!(render(&services), render(&owned));
+  c.bench_function("services/generated/new", |b| {
+    b.iter(|| register(BenchService::new(Worker(sender.clone()))));
+  });
+  c.bench_function("services/generated/shared", |b| {
+    b.iter(|| register(BenchService::from(Arc::clone(&shared))));
+  });
+
+  for (codec, args, expected) in [
+    (Codec::Cbor, &[0x81, 0x18, 42][..], &[0x18, 42][..]),
+    (Codec::Json, &br#"["42"]"#[..], &br#""42""#[..]),
+  ] {
+    let (mut client, _) = stream_client(&runtime, Arc::clone(&services), codec);
+    assert_eq!(
+      runtime.block_on(client.call("bench/number", args, None)),
+      [(2, RESULT, expected.to_vec())]
+    );
+    c.bench_function(&format!("session/generated/unary/{}", codec.name()), |b| {
+      b.iter(|| runtime.block_on(client.call("bench/number", black_box(args), None)));
+    });
+  }
+
+  let (mut client, _) = stream_client(&runtime, Arc::clone(&services), Codec::Json);
+  for (name, method, args, code, data) in [
+    ("refused", "bench/number", "[true]", Some(3), ""),
+    ("detail", "bench/fail", "[0]", Some(5), r#""Missing""#),
+    ("without_detail", "bench/fail", "[1]", Some(5), ""),
+    ("unexpected", "bench/fail", "[2]", Some(13), ""),
+    ("bad_detail", "bench/fail", "[3]", Some(13), ""),
+    ("bad_result", "bench/invalid", "[]", Some(13), ""),
+    ("demo", "bench/hello", r#"["Ana"]"#, None, r#""Hello, Ana!""#),
+    ("chat", "bench/say", r#"["general","hello"]"#, None, "null"),
+  ] {
+    client.stream += 2;
+    let stream = client.stream;
+    runtime.block_on(client.send(call(stream, method, args.as_bytes())));
+    let reply = runtime.block_on(client.reply(stream));
+    assert_eq!(reply.frame_type, if code.is_some() { ERROR } else { RESULT }, "{name}");
+    assert_eq!(reply.status(), code, "{name}");
+    assert_eq!(reply.data, data.as_bytes(), "{name}");
+    c.bench_function(&format!("session/generated/{name}"), |b| {
+      b.iter(|| runtime.block_on(client.call(method, black_box(args.as_bytes()), None)));
+    });
+  }
+  let mut notify = || {
+    runtime.block_on(async {
+      client.send(client_notification("bench/tick", black_box(br#"["42"]"#))).await;
+      ticks.recv().await.unwrap()
+    })
+  };
+  assert_eq!(notify(), 42);
+  c.bench_function("session/generated/notify", |b| b.iter(&mut notify));
+
+  let (mut client, _) = stream_client(&runtime, services, Codec::Cbor);
+  let mut expected: Vec<_> = (0..ITEMS).map(|item| (2, ITEM, vec![u8::try_from(item).unwrap()])).collect();
+  expected.push((2, END, vec![]));
+  assert_eq!(runtime.block_on(client.stream("bench/count")), expected);
+  c.bench_function("session/generated/server_stream", |b| {
+    b.iter(|| runtime.block_on(client.stream(black_box("bench/count"))));
+  });
+  let reply = runtime.block_on(client_stream_round(&mut client));
+  assert_eq!((reply.frame_type, reply.data), (RESULT, vec![0x18, 64]));
+  c.bench_function("session/generated/client_stream", |b| {
+    b.iter(|| runtime.block_on(client_stream_round(&mut client)));
+  });
+  assert_eq!(runtime.block_on(bidi_echo_round(&mut client)), BIDI_ITEMS);
+  c.bench_function("session/generated/bidi", |b| {
+    b.iter(|| runtime.block_on(bidi_echo_round(&mut client)));
+  });
+}

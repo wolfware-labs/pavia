@@ -1,0 +1,125 @@
+error: service methods must be async and client declarations must be synchronous
+ --> tests/ui/reject_methods.rs:5:8
+  |
+5 |     fn sync(&self);
+  |        ^^^^
+
+error: expected `&self` as the first argument
+ --> tests/ui/reject_methods.rs:6:14
+  |
+6 |     async fn owned(self);
+  |              ^^^^^
+
+error: expected `&self` as the first argument
+ --> tests/ui/reject_methods.rs:7:14
+  |
+7 |     async fn mutable(&mut self);
+  |              ^^^^^^^
+
+error: expected `&self` as the first argument
+ --> tests/ui/reject_methods.rs:8:14
+  |
+8 |     async fn typed(self: &Self);
+  |              ^^^^^
+
+error: expected a required method without modifiers, generics or a body
+ --> tests/ui/reject_methods.rs:9:14
+  |
+9 |     async fn generic<T>(&self, value: T);
+  |              ^^^^^^^
+
+error: expected a required method without modifiers, generics or a body
+  --> tests/ui/reject_methods.rs:10:14
+   |
+10 |     async fn default(&self) {}
+   |              ^^^^^^^
+
+error: expected a named parameter
+  --> tests/ui/reject_methods.rs:11:29
+   |
+11 |     async fn pattern(&self, (a, b): (u8, u8));
+   |                             ^^^^^^
+
+error: expected a named, owned contract type
+  --> tests/ui/reject_methods.rs:12:31
+   |
+12 |     async fn future(&self) -> impl Future<Output = ()>;
+   |                               ^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: service methods must be async and client declarations must be synchronous
+  --> tests/ui/reject_methods.rs:16:14
+   |
+16 |     async fn delayed();
+   |              ^^^^^^^
+
+error: unexpected receiver
+  --> tests/ui/reject_methods.rs:17:17
+   |
+17 |     fn receiver(&self);
+   |                 ^
+
+error: expected a named, owned contract type
+  --> tests/ui/reject_methods.rs:18:23
+   |
+18 |     fn borrowed(text: &str);
+   |                       ^^^^
+
+error: expected a named parameter
+  --> tests/ui/reject_methods.rs:19:16
+   |
+19 |     fn unnamed(_: u8);
+   |                ^
+
+error: duplicate parameter name
+  --> tests/ui/reject_methods.rs:20:25
+   |
+20 |     fn duplicate(a: u8, a: u8);
+   |                         ^
+
+error: spell both types as `Result<Success, Error>`
+  --> tests/ui/reject_methods.rs:21:20
+   |
+21 |     fn result() -> Result<String>;
+   |                    ^^^^^^^^^^^^^^
+
+error: expected a named, owned contract type
+  --> tests/ui/reject_methods.rs:22:24
+   |
+22 |     fn wildcard(value: impl Send);
+   |                        ^^^^^^^^^
+
+error: data::Value is untyped. Typed `any` parameters are tracked in #514
+  --> tests/ui/reject_methods.rs:23:21
+   |
+23 |     fn bytes(value: pavia_server::proto::data::Value);
+   |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: expected a plain parameter name
+  --> tests/ui/reject_methods.rs:27:27
+   |
+27 |     async fn wrong(&self, mut n: u64);
+   |                           ^^^
+
+error: spell both types as `Result<Success, Error>`
+  --> tests/ui/reject_methods.rs:28:40
+   |
+28 |     async fn unknown(&self, x: u64) -> Result<u64>;
+   |                                        ^^^^^^^^^^^
+
+error: data::Value is untyped. Typed `any` parameters are tracked in #514
+  --> tests/ui/reject_methods.rs:29:34
+   |
+29 |     async fn bytes(&self, value: pavia_server::proto::data::Value);
+   |                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: expected a required method without modifiers, generics or a body
+  --> tests/ui/reject_methods.rs:30:14
+   |
+30 |     async fn broken(&self) where Self: Copy;
+   |              ^^^^^^
+
+error: expected a required method without modifiers, generics or a body
+  --> tests/ui/reject_methods.rs:31:21
+   |
+31 |     async unsafe fn unchecked(&self);
+   |                     ^^^^^^^^^

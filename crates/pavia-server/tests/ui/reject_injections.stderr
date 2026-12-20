@@ -1,0 +1,65 @@
+error: injections must precede wire parameters
+ --> tests/ui/reject_injections.rs:5:55
+  |
+5 |     async fn late(&self, value: u8, #[pavia(context)] ctx: Context);
+  |                                                       ^^^
+
+error: context is allowed only immediately after `&self`
+ --> tests/ui/reject_injections.rs:6:68
+  |
+6 |     async fn after(&self, #[pavia(yields)] a: A, #[pavia(context)] ctx: Context);
+  |                                                                    ^^^
+
+error: context is allowed only immediately after `&self`
+ --> tests/ui/reject_injections.rs:7:69
+  |
+7 |     async fn twice(&self, #[pavia(context)] a: A, #[pavia(context)] b: B);
+  |                                                                     ^
+
+error: expected only one injection per parameter
+ --> tests/ui/reject_injections.rs:8:43
+  |
+8 |     async fn args(&self, #[pavia(context, accepts)] a: A);
+  |                                           ^^^^^^^
+
+error: duplicate stream injection
+ --> tests/ui/reject_injections.rs:9:72
+  |
+9 |     async fn repeated(&self, #[pavia(accepts)] a: A, #[pavia(accepts)] b: B);
+  |                                                                        ^
+
+error: a method with `yields` must return unit on success
+  --> tests/ui/reject_injections.rs:10:61
+   |
+10 |     async fn output(&self, #[pavia(yields)] y: Y) -> Result<String, Error>;
+   |                                                             ^^^^^^
+
+error: injections must precede wire parameters
+  --> tests/ui/reject_injections.rs:11:55
+   |
+11 |     async fn extra(&self, value: u8, #[pavia(yields)] y: Y);
+   |                                                       ^
+
+error: context is allowed only immediately after `&self`
+  --> tests/ui/reject_injections.rs:15:30
+   |
+15 |     fn ctx(#[pavia(context)] a: A);
+   |                              ^
+
+error: duplicate stream injection
+  --> tests/ui/reject_injections.rs:16:57
+   |
+16 |     fn repeated(#[pavia(yields)] a: A, #[pavia(yields)] b: B);
+   |                                                         ^
+
+error: a method with `yields` must return unit on success
+  --> tests/ui/reject_injections.rs:17:41
+   |
+17 |     fn output(#[pavia(yields)] y: Y) -> u64;
+   |                                         ^^^
+
+error: injections must precede wire parameters
+  --> tests/ui/reject_injections.rs:18:39
+   |
+18 |     fn late(n: u32, #[pavia(accepts)] a: A);
+   |                                       ^

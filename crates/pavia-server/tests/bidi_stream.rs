@@ -44,7 +44,7 @@ fn bidi_entry(handler: Handler) -> MethodEntry<Handler> {
     .yields::<u64>()
 }
 
-async fn echo_all(yields: &mut Yields, accepts: &mut Accepts) -> Result<(), HandlerError> {
+async fn echo_all(yields: &mut Yields, accepts: &mut Accepts) -> Result<(), HandlerError<Value>> {
   while let Some(item) = accepts.next().await? {
     yields.send(item).await?;
   }
@@ -82,7 +82,7 @@ fn fail_after_two() -> MethodEntry<Handler> {
         yields.send(item).await?;
       }
       let code = ErrorStatus::try_from(StatusCode::OutOfRange).unwrap();
-      Err(StatusError::new(code, "enough").into())
+      Err(StatusError::new(code, "enough").without_detail().into())
     },
   ))
 }
@@ -136,7 +136,7 @@ fn fail_at_the_callers_end() -> MethodEntry<Handler> {
     |_, mut yields: Yields, mut accepts: Accepts, _| async move {
       echo_all(&mut yields, &mut accepts).await?;
       let code = ErrorStatus::try_from(StatusCode::OutOfRange).unwrap();
-      Err(StatusError::new(code, "enough").into())
+      Err(StatusError::new(code, "enough").without_detail().into())
     },
   ))
 }

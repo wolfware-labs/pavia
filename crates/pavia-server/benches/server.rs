@@ -46,6 +46,7 @@ use std::sync::{Arc, OnceLock};
 use std::task::Poll;
 use std::time::Duration;
 
+mod generated;
 #[path = "../tests/support/test_user.rs"]
 mod test_user;
 
@@ -1391,7 +1392,7 @@ fn client_stream_with(hello: Vec<u8>, register: Register) -> (Runtime, Client, m
     while accepts.next().await?.is_some() {
       if count == *max {
         let code = ErrorStatus::try_from(StatusCode::OutOfRange).expect("a status an error carries");
-        return Err(StatusError::new(code, "more items than allowed").into());
+        return Err(StatusError::new(code, "more items than allowed").without_detail().into());
       }
       count += 1;
     }
@@ -1422,7 +1423,7 @@ fn client_stream_with(hello: Vec<u8>, register: Register) -> (Runtime, Client, m
   register_server_method(&mut methods, "bench/at_most", counting(at_most).param::<u64>("max")).expect("a new name");
   let hold = Handler::client_stream(0, |_, accepts: Accepts, _| async move {
     let held = accepts;
-    std::future::pending::<Result<Value, HandlerError>>()
+    std::future::pending::<Result<Value, HandlerError<Value>>>()
       .await
       .inspect(|_| drop(held))
   });
@@ -2467,6 +2468,7 @@ criterion_group!(
   manifest_render,
   session_loopback_call,
   session_loopback_caller,
+  generated::macro_calls,
   session_loopback_typed_call,
   session_loopback_typed_call_error,
   session_loopback_typed_client_notify,

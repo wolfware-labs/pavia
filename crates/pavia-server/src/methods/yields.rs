@@ -79,12 +79,17 @@ impl Yields {
   /// dropped when a CREDIT covers it is never sent; one whose future is dropped while that credit
   /// arrives may still be sent.
   pub async fn send(&mut self, item: Value) -> Result<(), ItemError> {
+    self.send_with(|| Ok(item)).await
+  }
+
+  pub(crate) async fn send_with(&mut self, convert: impl FnOnce() -> Result<Value, TypedError>) -> Result<(), ItemError> {
     let Some((stream, session)) = &self.call else {
       return Err(ItemError::Refused(ItemRefused::Closed));
     };
     let Ok(slot) = session.reserve().await else {
       return Err(ItemError::Refused(ItemRefused::Closed));
     };
+    let item = convert().map_err(ItemError::Typed)?;
     let data = match &self.typing {
       Some(typing) => {
         let ty = typing.yields();
@@ -137,7 +142,7 @@ pub enum ItemError {
   Refused(#[source] ItemRefused),
 }
 
-impl From<ItemError> for HandlerError {
+impl<D> From<ItemError> for HandlerError<D> {
   fn from(error: ItemError) -> Self {
     match error {
       ItemError::Refused(ItemRefused::Closed) => Self::Closed,

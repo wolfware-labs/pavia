@@ -1,0 +1,21 @@
+error: future cannot be sent between threads safely
+  --> tests/ui/reject_send.rs:9:25
+   |
+ 9 |     async fn wait(&self) {
+   |                         ^ future returned by `wait` is not `Send`
+   |
+   = help: within `impl Future<Output = ()>`, the trait `Send` is not implemented for `Rc<i32>`
+note: future is not `Send` as this value is used across an await
+  --> tests/ui/reject_send.rs:11:32
+   |
+10 |         let local = std::rc::Rc::new(1);
+   |             ----- has type `Rc<i32>` which is not `Send`
+11 |         std::future::ready(()).await;
+   |                                ^^^^^ await occurs here, with `local` maybe used later
+note: required by a bound in `Chat::wait::{anon_assoc#0}`
+  --> tests/ui/reject_send.rs:3:1
+   |
+ 3 | #[service]
+   | ^^^^^^^^^^ required by this bound in `Chat::wait::{anon_assoc#0}`
+ 4 | trait Chat { async fn wait(&self); }
+   = note: this error originates in the attribute macro `service` (in Nightly builds, run with -Z macro-backtrace for more info)

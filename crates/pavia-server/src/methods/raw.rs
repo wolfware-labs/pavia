@@ -231,7 +231,7 @@ impl Handler {
   pub fn fallible<F, Fut>(params: usize, run: F) -> Self
   where
     F: Fn(Vec<Value>) -> Fut + Send + Sync + 'static,
-    Fut: Future<Output = Result<Value, HandlerError>> + Send + 'static,
+    Fut: Future<Output = Result<Value, HandlerError<Value>>> + Send + 'static,
   {
     Self::with_context(params, move |_, arguments| run(arguments))
   }
@@ -242,7 +242,7 @@ impl Handler {
   pub fn with_context<F, Fut>(params: usize, run: F) -> Self
   where
     F: Fn(HandlerContext, Vec<Value>) -> Fut + Send + Sync + 'static,
-    Fut: Future<Output = Result<Value, HandlerError>> + Send + 'static,
+    Fut: Future<Output = Result<Value, HandlerError<Value>>> + Send + 'static,
   {
     Self {
       params,
@@ -261,7 +261,7 @@ impl Handler {
   pub fn server_stream<F, Fut>(params: usize, run: F) -> Self
   where
     F: Fn(HandlerContext, Yields, Vec<Value>) -> Fut + Send + Sync + 'static,
-    Fut: Future<Output = Result<(), HandlerError>> + Send + 'static,
+    Fut: Future<Output = Result<(), HandlerError<Value>>> + Send + 'static,
   {
     Self {
       params,
@@ -282,7 +282,7 @@ impl Handler {
   pub fn client_stream<F, Fut>(params: usize, run: F) -> Self
   where
     F: Fn(HandlerContext, Accepts, Vec<Value>) -> Fut + Send + Sync + 'static,
-    Fut: Future<Output = Result<Value, HandlerError>> + Send + 'static,
+    Fut: Future<Output = Result<Value, HandlerError<Value>>> + Send + 'static,
   {
     Self {
       params,
@@ -316,7 +316,7 @@ impl Handler {
   pub fn bidi<F, Fut>(params: usize, run: F) -> Self
   where
     F: Fn(HandlerContext, Yields, Accepts, Vec<Value>) -> Fut + Send + Sync + 'static,
-    Fut: Future<Output = Result<(), HandlerError>> + Send + 'static,
+    Fut: Future<Output = Result<(), HandlerError<Value>>> + Send + 'static,
   {
     Self {
       params,

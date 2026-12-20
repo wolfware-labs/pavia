@@ -6,14 +6,13 @@ use std::sync::{Arc, LazyLock};
 use anyhow::Context;
 use pavia_contract::Contract;
 use pavia_examples::{EndpointParts, Session};
-use pavia_proto::data::Value;
 use pavia_proto::error::ErrorStatus;
 use pavia_proto::frame::{Auth, Token};
 use pavia_proto::registry::StatusCode;
-use pavia_server::__private::{Handler, MethodEntry, register_client_method, register_server_method};
 use pavia_server::auth::{AuthFailure, Authenticator, Principal, RequestContext};
+use pavia_server::codec::to_value;
 use pavia_server::methods::{HandlerContext, HandlerError, MethodName, StatusError};
-use pavia_server::service::Services;
+use pavia_server::service::{Services, client, service};
 use pavia_server::sessions::{GroupName, Registry, Target, UserId};
 use pavia_server::websocket::Transport;
 
@@ -58,40 +57,14 @@ struct ChatMessage {
   text: String,
 }
 
-impl From<ChatMessage> for Value {
-  fn from(message: ChatMessage) -> Self {
-    Self::Map(vec![
-      (Self::Text("room".into()), Self::Text(message.room)),
-      (Self::Text("from".into()), Self::Text(message.from)),
-      (Self::Text("text".into()), Self::Text(message.text)),
-    ])
-  }
-}
-
 #[derive(Debug, Contract)]
 struct DirectMessage {
   from: String,
   text: String,
 }
 
-impl From<DirectMessage> for Value {
-  fn from(message: DirectMessage) -> Self {
-    Self::Map(vec![
-      (Self::Text("from".into()), Self::Text(message.from)),
-      (Self::Text("text".into()), Self::Text(message.text)),
-    ])
-  }
-}
-
 fn refusal(code: StatusCode, message: impl Into<String>) -> StatusError {
   StatusError::new(ErrorStatus::try_from(code).expect("a chat refusal cannot be OK"), message)
-}
-
-fn text_argument(value: Option<Value>) -> Result<String, StatusError> {
-  match value {
-    Some(Value::Text(text)) => Ok(text),
-    _ => Err(refusal(StatusCode::InvalidArgument, "expected a text argument")),
-  }
 }
 
 fn sender(context: &HandlerContext) -> Result<String, StatusError> {
@@ -127,101 +100,83 @@ fn check_text(text: &str) -> Result<(), StatusError> {
   Ok(())
 }
 
-async fn join(context: HandlerContext, arguments: Vec<Value>) -> Result<Value, HandlerError> {
-  let group = room(&text_argument(arguments.into_iter().next())?)?;
-  let joined = context
-    .join_group(&group)
-    .map_err(|_| refusal(StatusCode::ResourceExhausted, "too many rooms"))?;
-  Ok(Value::Bool(joined))
+#[service(rename = "chat")]
+trait Chat {
+  async fn join(&self, #[pavia(context)] context: HandlerContext, room: String) -> Result<bool, HandlerError>;
+  async fn leave(&self, #[pavia(context)] context: HandlerContext, room: String) -> Result<bool, HandlerError>;
+  async fn say(&self, #[pavia(context)] context: HandlerContext, room: String, text: String) -> Result<(), HandlerError>;
+  async fn whisper(&self, #[pavia(context)] context: HandlerContext, to: String, text: String) -> Result<(), HandlerError>;
 }
 
-async fn leave(context: HandlerContext, arguments: Vec<Value>) -> Result<Value, HandlerError> {
-  let group = room(&text_argument(arguments.into_iter().next())?)?;
-  Ok(Value::Bool(context.leave_group(group.as_str())))
+#[client(rename = "chat")]
+trait Notifications {
+  #[pavia(notify)]
+  fn message(message: ChatMessage);
+  #[pavia(notify)]
+  fn direct(message: DirectMessage);
 }
 
-async fn say(context: HandlerContext, arguments: Vec<Value>) -> Result<Value, HandlerError> {
-  let mut arguments = arguments.into_iter();
-  let name = text_argument(arguments.next())?;
-  let group = room(&name)?;
-  if !context.is_in_group(&group) {
-    return Err(refusal(StatusCode::PermissionDenied, "join the room before sending").into());
+struct Rooms;
+
+impl Chat for Rooms {
+  async fn join(&self, context: HandlerContext, name: String) -> Result<bool, HandlerError> {
+    let group = room(&name)?;
+    let joined = context
+      .join_group(&group)
+      .map_err(|_| refusal(StatusCode::ResourceExhausted, "too many rooms"))?;
+    Ok(joined)
   }
-  let text = text_argument(arguments.next())?;
-  check_text(&text)?;
-  let message = ChatMessage {
-    room: name,
-    from: sender(&context)?,
-    text,
-  };
-  let method = MethodName::parse("chat/message").expect("a valid method name");
-  context
-    .notify_target(&Target::group(group), &method, vec![message.into()])
-    .await
-    .map_err(HandlerError::unexpected)?;
-  Ok(Value::Null)
-}
 
-async fn whisper(context: HandlerContext, arguments: Vec<Value>) -> Result<Value, HandlerError> {
-  let mut arguments = arguments.into_iter();
-  let to = text_argument(arguments.next())?;
-  let user = UserId::parse(&to).map_err(|_| refusal(StatusCode::InvalidArgument, "invalid user ID"))?;
-  let text = text_argument(arguments.next())?;
-  check_text(&text)?;
-  let message = DirectMessage {
-    from: sender(&context)?,
-    text,
-  };
-  let method = MethodName::parse("chat/direct").expect("a valid method name");
-  context
-    .notify_target(&Target::user(user), &method, vec![message.into()])
-    .await
-    .map_err(HandlerError::unexpected)?;
-  Ok(Value::Null)
+  async fn leave(&self, context: HandlerContext, name: String) -> Result<bool, HandlerError> {
+    Ok(context.leave_group(room(&name)?.as_str()))
+  }
+
+  async fn say(&self, context: HandlerContext, name: String, text: String) -> Result<(), HandlerError> {
+    let group = room(&name)?;
+    if !context.is_in_group(&group) {
+      return Err(refusal(StatusCode::PermissionDenied, "join the room before sending").into());
+    }
+    check_text(&text)?;
+    let message = ChatMessage {
+      room: name,
+      from: sender(&context)?,
+      text,
+    };
+    let method = MethodName::parse("chat/message").expect("a valid method name");
+    context
+      .notify_target(
+        &Target::group(group),
+        &method,
+        vec![to_value(&message).map_err(HandlerError::unexpected)?],
+      )
+      .await
+      .map_err(HandlerError::unexpected)?;
+    Ok(())
+  }
+
+  async fn whisper(&self, context: HandlerContext, to: String, text: String) -> Result<(), HandlerError> {
+    let user = UserId::parse(&to).map_err(|_| refusal(StatusCode::InvalidArgument, "invalid user ID"))?;
+    check_text(&text)?;
+    let message = DirectMessage {
+      from: sender(&context)?,
+      text,
+    };
+    let method = MethodName::parse("chat/direct").expect("a valid method name");
+    context
+      .notify_target(
+        &Target::user(user),
+        &method,
+        vec![to_value(&message).map_err(HandlerError::unexpected)?],
+      )
+      .await
+      .map_err(HandlerError::unexpected)?;
+    Ok(())
+  }
 }
 
 fn methods() -> anyhow::Result<Services> {
   let mut methods = Services::new();
-  register_server_method(
-    &mut methods,
-    "chat/join",
-    MethodEntry::call(Handler::with_context(1, join))
-      .param::<String>("room")
-      .returns::<bool>(),
-  )?;
-  register_server_method(
-    &mut methods,
-    "chat/leave",
-    MethodEntry::call(Handler::with_context(1, leave))
-      .param::<String>("room")
-      .returns::<bool>(),
-  )?;
-  register_server_method(
-    &mut methods,
-    "chat/say",
-    MethodEntry::call(Handler::with_context(2, say))
-      .param::<String>("room")
-      .param::<String>("text")
-      .returns::<()>(),
-  )?;
-  register_server_method(
-    &mut methods,
-    "chat/whisper",
-    MethodEntry::call(Handler::with_context(2, whisper))
-      .param::<String>("to")
-      .param::<String>("text")
-      .returns::<()>(),
-  )?;
-  register_client_method(
-    &mut methods,
-    "chat/message",
-    MethodEntry::notify(()).param::<ChatMessage>("message"),
-  )?;
-  register_client_method(
-    &mut methods,
-    "chat/direct",
-    MethodEntry::notify(()).param::<DirectMessage>("message"),
-  )?;
+  methods.add(ChatService::new(Rooms))?.add(NotificationsClient)?;
   Ok(methods)
 }
 
@@ -249,7 +204,7 @@ mod tests {
   use pavia_proto::registry::StatusCode;
   use pavia_server::auth::AuthFailure;
 
-  use super::{ChatMessage, DirectMessage, check_text, endpoint, methods, room, text_argument, user_for};
+  use super::{ChatMessage, DirectMessage, check_text, endpoint, methods, room, to_value, user_for};
 
   fn credential(scheme: &str, token: &str) -> Auth {
     Auth {
@@ -284,12 +239,11 @@ mod tests {
 
   #[test]
   fn refuses_missing_or_non_text_arguments() {
-    for argument in [None, Some(Value::Bool(false)), Some(Value::Bytes(vec![65]))] {
-      let error = text_argument(argument).unwrap_err();
-      assert_eq!(StatusCode::from(error.code()), StatusCode::InvalidArgument);
-      assert_eq!(error.msg(), "expected a text argument");
+    let decode = |args| pavia_server::codec::from_value::<(String,)>(Value::Array(args), Default::default());
+    for args in [vec![], vec![Value::Bool(false)], vec![Value::Bytes(vec![65])]] {
+      assert!(decode(args).is_err());
     }
-    assert_eq!(text_argument(Some(Value::Text("Hi".into()))).unwrap(), "Hi");
+    assert_eq!(decode(vec![Value::Text("Hi".into())]).unwrap().0, "Hi");
   }
 
   #[test]
@@ -348,7 +302,7 @@ mod tests {
     };
     let text = |s: &str| Value::Text(s.into());
     assert_eq!(
-      Value::from(message),
+      to_value(&message).unwrap(),
       Value::Map(vec![
         (text("room"), text("general")),
         (text("from"), text("ana")),
@@ -356,14 +310,17 @@ mod tests {
       ])
     );
     assert_eq!(
-      Value::from(direct),
+      to_value(&direct).unwrap(),
       Value::Map(vec![(text("from"), text("ben")), (text("text"), text("Hi"))])
     );
   }
 
   #[test]
   fn keeps_the_committed_manifest_current() {
-    keep_current("chat", &methods().unwrap());
+    let mut declarations = super::Services::new();
+    declarations.add(super::ChatService::new(super::Rooms)).unwrap();
+    declarations.add(super::NotificationsClient).unwrap();
+    keep_current("chat", &declarations);
   }
 
   #[tokio::test]
