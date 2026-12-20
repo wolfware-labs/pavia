@@ -46,9 +46,7 @@ pub enum Kind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct MethodEntry<H> {
-  /// What runs when the method is invoked.
   handler: H,
-  /// CALL, with its shape and idempotence, or NOTIFY.
   kind: Kind,
   signature: Signature,
   typing: Option<Arc<Typing>>,
