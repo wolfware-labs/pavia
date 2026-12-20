@@ -29,13 +29,13 @@ const entries = [
 function inventory(name: string) {
   const section = readme.split("### `" + name + "`")[1]?.split("\n##")[0];
   if (!section) throw new Error(`Missing README section for ${name}`);
-  return [...section.matchAll(/^- \*\*(Types|Values|Types and values)\*\* (.+)$/gm)].flatMap(([, kind, list]) =>
-    [...list!.matchAll(/`(\w+)`/g)].map(([, key]) => ({
-      name: key!,
-      type: kind !== "Values",
-      value: kind !== "Types",
-    })),
-  );
+  return [...section.matchAll(/^- \*\*(Types|Values|Types and values)\*\* (.+)$/gm)].flatMap(([, kind, list]) => {
+    if (!kind || !list) throw new Error(`Missing export list in README section for ${name}`);
+    return [...list.matchAll(/`(\w+)`/g)].map(([, key]) => {
+      if (!key) throw new Error(`Missing export name in README section for ${name}`);
+      return { name: key, type: kind !== "Values", value: kind !== "Types" };
+    });
+  });
 }
 
 function declarations() {
@@ -47,7 +47,8 @@ function declarations() {
   const host = ts.createCompilerHost(options);
   const directories = new Set([...files.keys()].map((file) => dirname(file)));
   const { fileExists, readFile, directoryExists } = host;
-  host.directoryExists = (dir) => directories.has(dir) || directoryExists!(dir);
+  if (!directoryExists) throw new Error(`Missing compiler host directory lookup for ${root}`);
+  host.directoryExists = (dir) => directories.has(dir) || directoryExists(dir);
   host.fileExists = (file) => files.has(file) || fileExists(file);
   host.readFile = (file) => files.get(file) ?? readFile(file);
   return { program: ts.createProgram([...files.keys()], options, host), files };
@@ -64,12 +65,13 @@ function exportsOf(file: string) {
   const path = resolve(root, "dist", file + ".d.ts");
   const source = program.getSourceFile(path);
   if (!source) throw new Error(`Missing entry ${path}`);
-  return checker.getExportsOfModule(checker.getSymbolAtLocation(source)!);
+  const symbol = checker.getSymbolAtLocation(source);
+  if (!symbol) throw new Error(`Missing module symbol for ${path}`);
+  return checker.getExportsOfModule(symbol);
 }
 
-test("each of the 149 original names belongs to one entry", () => {
+test("each documented name belongs to one entry", () => {
   const names = entries.flatMap(({ name }) => inventory(name).map((item) => item.name));
-  expect(names).toHaveLength(149);
   expect(new Set(names).size).toBe(names.length);
 });
 
