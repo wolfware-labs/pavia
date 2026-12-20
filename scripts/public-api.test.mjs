@@ -20,7 +20,7 @@ pub use inner::Export as Visible;
 pub trait OptionField: sealed::Sealed {}
 pub trait MapKey: sealed::Sealed {
     #[doc(hidden)]
-    fn bind(&self, token: crate::__private::Token);
+    fn bind(&self, token: inner::Token);
 }
 #[doc(hidden)]
 pub mod __private {
@@ -29,7 +29,9 @@ pub mod __private {
 pub fn generic<T: Clone>(_: T) {}
 `;
 
-function workspace(t) {
+const fixture = "crates/pavia-macros/tests/fixture";
+
+function workspace(t, { peer = false, expansion = true } = {}) {
   mkdirSync("target", { recursive: true });
   const cwd = mkdtempSync(resolve("target/public-api-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
@@ -48,8 +50,33 @@ function workspace(t) {
   }
   const check = join(cwd, "scripts/check-public-api.sh");
   write(".gitignore", "target/\n");
-  write("Cargo.toml", manifest);
-  write("docs/design/public-api.md", index);
+  const members = [];
+  let page = index;
+  if (expansion) {
+    members.push(fixture);
+    mkdirSync(join(cwd, fixture + "/src"), { recursive: true });
+    write(fixture + "/Cargo.toml", [
+      '[package]', 'name = "fixture"', 'version = "0.0.0"', 'edition = "2024"', 'publish = false',
+      '[dependencies]', 'renamed = { package = "pavia-contract", path = "../../../.." }',
+      peer ? 'peer = { path = "../../../../peer" }' : "",
+    ].join("\n"));
+    write(fixture + "/src/lib.rs", 'include!("../expanded.in");');
+    write(fixture + "/expanded.in", "pub fn expanded() {}");
+  }
+  if (peer) {
+    members.push("peer");
+    mkdirSync(join(cwd, "peer/src"), { recursive: true });
+    mkdirSync(join(cwd, "peer/tests"), { recursive: true });
+    write("peer/Cargo.toml", [
+      '[package]', 'name = "peer"', 'version = "0.0.0"', 'edition = "2024"',
+      '[dependencies]', 'renamed = { package = "pavia-contract", path = ".." }',
+    ].join("\n"));
+    write("peer/src/lib.rs", "pub struct Peer;");
+    page += "| [peer](../public-api/peer.txt) | Peer |\n";
+  }
+  const root = manifest.replace("[workspace]", "[workspace]\nmembers = " + JSON.stringify(members));
+  write("Cargo.toml", root);
+  write("docs/design/public-api.md", page);
   write("src/lib.rs", source);
   write("tests/raw.rs", "use pavia_contract::__private::Token;");
   execFileSync("cargo", ["generate-lockfile", "--offline"], { cwd, env });
@@ -68,7 +95,7 @@ function workspace(t) {
     const result = run(overrides);
     assert.equal(result.code, 0, result.output);
   };
-  return { cwd, write, run, refuse, pass, listing: join(cwd, "docs/public-api/pavia-contract.txt") };
+  return { cwd, write, run, refuse, pass, root, listing: join(cwd, "docs/public-api/pavia-contract.txt") };
 }
 
 const update = { PAVIA_UPDATE_PUBLIC_API: "1" };
@@ -90,13 +117,7 @@ test("check honors the Cargo target directory", (t) => {
 });
 
 test("check reports every stale listing", (t) => {
-  const { cwd, write, pass, run } = workspace(t);
-  mkdirSync(join(cwd, "peer/src"), { recursive: true });
-  write("Cargo.toml", manifest.replace("[workspace]", '[workspace]\nmembers = ["peer"]'));
-  write("peer/Cargo.toml", manifest.replace("[workspace]", "").replace("pavia-contract", "peer"));
-  write("peer/src/lib.rs", "pub struct Peer;");
-  write("docs/design/public-api.md", index + "| [peer](../public-api/peer.txt) | Peer |\n");
-  execFileSync("cargo", ["generate-lockfile", "--offline"], { cwd });
+  const { write, pass, run } = workspace(t, { peer: true });
   pass(update);
   for (const name of ["pavia-contract", "peer"]) write("docs/public-api/" + name + ".txt", "stale\n");
   const result = run();
@@ -113,8 +134,8 @@ test("check prints usage with -h", (t) => {
 });
 
 test("explicit rlib targets also need a listing", (t) => {
-  const { write, refuse, pass } = workspace(t);
-  write("Cargo.toml", manifest + '[lib]\ncrate-type = ["rlib"]\n');
+  const { write, refuse, pass, root } = workspace(t);
+  write("Cargo.toml", root + '[lib]\ncrate-type = ["rlib"]\n');
   refuse(/check-public-api: missing or empty public API listing docs\/public-api\/pavia-contract\.txt/);
   pass(update);
   pass();
@@ -129,7 +150,7 @@ test("every library must have an index entry", (t) => {
 test("binary-only packages must appear in the index without a library listing", (t) => {
   const { cwd, write, refuse, pass } = workspace(t);
   mkdirSync(join(cwd, "tool"));
-  write("Cargo.toml", manifest.replace("[workspace]", '[workspace]\nmembers = ["tool"]'));
+  write("Cargo.toml", manifest.replace("[workspace]", '[workspace]\nmembers = ["tool", "' + fixture + '"]'));
   write("tool/Cargo.toml", '[package]\nname = "tool"\nversion = "0.0.0"\nedition = "2024"\n[[bin]]\nname = "tool"\npath = "tool.rs"\n');
   write("tool/tool.rs", "fn main() {}");
   execFileSync("cargo", ["generate-lockfile", "--offline"], { cwd });
@@ -165,8 +186,8 @@ const inaccessible = /pavia-contract: public take needs pavia_contract::inner::T
 for (const [problem, change, reason] of [
   ["public seal", source.replace("mod sealed", "pub mod sealed"), /sealed.*MapKey/],
   ["aliased seal", source + "pub use sealed::Sealed as Marker;", /sealed.*MapKey/],
-  ["receiver alone", source.replace(", token: crate::__private::Token", ""), /hidden.*bind/],
-  ["hidden type in public API", source + "pub fn take(_: crate::__private::Token) {}", inaccessible],
+  ["receiver alone", source.replace(", token: inner::Token", ""), /hidden.*bind/],
+  ["hidden type in public API", source + "pub fn take(_: crate::__private::Token) {}", /src\/lib.rs: forbidden direct __private use/],
   ["hidden type by its original path", source + "pub fn take(_: inner::Token) {}", inaccessible],
   ["adapter type outside adapter", source + "pub mod axum { pub struct Router; }", /axum in public API/],
   ["production import", source + "use crate::__private::Token;", /forbidden.*__private/],
@@ -177,6 +198,70 @@ for (const [problem, change, reason] of [
     refuse(reason, update);
   });
 }
+
+test("expansion skips a test-only member", (t) => {
+  const { cwd, write, pass, root } = workspace(t);
+  const tests = "crates/pavia-macros/tests/test-only";
+  mkdirSync(join(cwd, tests));
+  write("Cargo.toml", root.replace(JSON.stringify([fixture]), JSON.stringify([fixture, tests])));
+  write(tests + "/Cargo.toml", [
+    '[package]', 'name = "test-only"', 'version = "0.0.0"', 'edition = "2024"', 'publish = false',
+    '[[test]]', 'name = "lookup"', 'path = "lookup.rs"',
+  ].join("\n"));
+  write(tests + "/lookup.rs", "#[test] fn lookup() {}");
+  execFileSync("cargo", ["generate-lockfile", "--offline"], { cwd });
+  pass(update);
+});
+
+test("rejects a production reference to a function value", (t) => {
+  const { write, refuse } = workspace(t);
+  const api = source.replace("pub struct Internal;", "pub struct Internal; pub fn register_typed() {}")
+    .replace("pub use crate::inner::Token;", "pub use crate::inner::{Token, register_typed};");
+  write("tests/raw.rs", "use pavia_contract::__private::{Token, register_typed};");
+  write("src/lib.rs", api + "fn value() { let _ = crate::__private::register_typed; }");
+  refuse(/src\/lib.rs: forbidden direct __private use/, update);
+});
+
+test("rejects a qualified hidden type in production", (t) => {
+  const { write, refuse } = workspace(t);
+  write("src/lib.rs", source + "impl inner::Token { fn new() {} } fn invoke() { crate::__private::Token::new(); }");
+  refuse(/src\/lib.rs: forbidden direct __private use/, update);
+});
+
+test("rejects another crate's hub in a test", (t) => {
+  const { write, refuse } = workspace(t, { peer: true });
+  write("peer/tests/raw.rs", "use renamed::__private::Token;");
+  refuse(/peer\/tests\/raw.rs: peer cannot use pavia-contract's __private/, update);
+});
+
+test("rejects an owner behind a nested path", (t) => {
+  const { write, refuse } = workspace(t);
+  write("tests/raw.rs", "use nested::pavia_contract::__private::Token;");
+  refuse(/tests\/raw.rs: qualify the __private module/, update);
+});
+
+test("charges an expansion to its renamed dependency", (t) => {
+  const { write, pass, refuse } = workspace(t);
+  write("tests/raw.rs", "");
+  write(fixture + "/expanded.in", "pub fn token() -> ::renamed::__private::Token { ::renamed::__private::Token }");
+  pass(update);
+  write(fixture + "/expanded.in", "pub fn other() {}");
+  refuse(/pavia-contract: unused __private export Token/, update);
+});
+
+test("checks each hub's exports independently", (t) => {
+  const { write, pass, refuse } = workspace(t, { peer: true });
+  const hub = "mod inner { pub struct Other; pub struct Internal; }\n#[doc(hidden)]\npub mod __private {";
+  const used = hub + " pub use crate::inner::Other; }";
+  write("peer/src/lib.rs", used);
+  write("peer/tests/raw.rs", "use peer::__private::Other as Local;");
+  pass(update);
+  write("peer/src/lib.rs", hub + " pub use crate::inner::{Other, Internal}; }");
+  refuse(/peer: unused __private export Internal/, update);
+  write("peer/src/lib.rs", used);
+  write("src/lib.rs", source.replace("pub use crate::inner::Token;", "pub use crate::inner::{Token, Internal};"));
+  refuse(/pavia-contract: unused __private export Internal/, update);
+});
 
 test("only an explicit local update can replace the complete API", (t) => {
   const { write, pass, refuse, listing } = workspace(t);
@@ -213,7 +298,7 @@ test("hidden items, sealed traits and the server boundary fail closed", (t) => {
     [source + "\n#[doc(hidden)] pub fn invisible() {}", /hidden.*invisible/],
     [source + "\n#[doc(hidden)] pub fn assert_fields_are_eq() {}", /hidden.*assert_fields_are_eq/],
     [source.replace("Token);", "Token) {}"), /hidden.*bind/],
-    [source.replace("token: crate::__private::Token", "token: u8"), /hidden.*bind/],
+    [source.replace("token: inner::Token", "token: u8"), /hidden.*bind/],
     [source.replace("trait MapKey: sealed::Sealed", "trait MapKey"), /sealed.*MapKey/],
     [source.replace("#[doc(hidden)]\npub mod", "pub mod"), /__private/],
     [source.replace("pub use crate::inner::Token;", "pub use crate::inner::{Token, Internal};"), /unused.*Internal/],

@@ -48,12 +48,17 @@ work=$(mktemp -d "$output/check-public-api.XXXXXXXX") || fail "cannot create wor
 trap 'rm -rf "$work"' EXIT
 jq -L "$scripts" '
   include "publishable";
-  [.packages[] | select(publishable or .name == "pavia-axum") as $package
+  [.packages[] as $package
     | (first($package.targets[] | select(any(.kind[]; . == "proc-macro" or endswith("lib")))) // {kind: []})
-    | {package: $package.name, name, host: (.kind | index("proc-macro") != null),
+    | {name: $package.name, library: .src_path, target: .name, host: (.kind | index("proc-macro") != null),
+       public: ($package | publishable or .name == "pavia-axum"), dependencies: $package.dependencies,
        root: ($package.manifest_path | sub("/Cargo.toml$"; ""))}]
+' <<< "$metadata" > "$work/members.json" || fail "cannot read workspace members"
+
+jq '
+  [.[] | select(.public) | {package: .name, name: .target, host}]
   | sort_by(.package) | if all(.name == null) then error("no public libraries") else . end
-' <<< "$metadata" > "$work/crates.json" || fail "cannot select public libraries"
+' "$work/members.json" > "$work/crates.json" || fail "cannot select public libraries"
 
 jq -r '.[] | select(.name) | .package' "$work/crates.json" > "$work/packages" || fail "cannot list packages"
 packages=()
@@ -63,13 +68,7 @@ done < "$work/packages"
 doc=(cargo "+$nightly" doc --locked -Z unstable-options --output-format json --no-deps --lib
   --target "$target" "${packages[@]}")
 RUSTDOCFLAGS='-Z unstable-options --document-hidden-items' "${doc[@]}" || fail "cannot document hidden items"
-if grep -qx pavia-server "$work/packages"; then
-  for fixture in derive-server-only derive-renamed-contract; do
-    cargo "+$nightly" rustc --locked --target "$target" --lib -p "$fixture" -- -Zunpretty=expanded >> "$work/expanded.rs" ||
-      fail "cannot expand $fixture"
-  done
-fi
-node "$scripts/public-api.mjs" hidden "$work" "$target" "$output" || fail "hidden item check failed"
+node "$scripts/public-api.mjs" hidden "$work" "$target" "$output" "$nightly" || fail "hidden item check failed"
 RUSTDOCFLAGS='' "${doc[@]}" || fail "cannot document public items"
 node "$scripts/public-api.mjs" public "$work" "$target" "$output" || fail "public listing check failed"
 

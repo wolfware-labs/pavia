@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { join, relative, resolve } from "node:path";
 
-const [, , mode, work, target, output] = process.argv;
+const [, , mode, work, target, output, nightly] = process.argv;
 const sealed = new Map([["pavia-contract", ["MapKey", "OptionField"]]]);
 const read = (file) => readFileSync(file, "utf8");
 const packages = JSON.parse(read(join(work, "crates.json")));
@@ -12,51 +12,90 @@ function requireRule(ok, message) {
   if (!ok) throw new Error(message);
 }
 
-function uses(text, file) {
-  const names = [];
-  for (const match of text.matchAll(/\b__private\b\s*(?:::\s*(?:\{([^}]*)\}|(\w+)))?/g)) {
-    for (const part of (match[1] ?? match[2] ?? "").split(",")) {
-      if (part.trim() === "" && match[1]) continue;
-      const name = /^\s*(\w+)(?:\s+as\s+\w+)?\s*$/.exec(part);
-      requireRule(name, file + ": name each __private import explicitly");
-      names.push(name[1]);
+function resolveCrate(owner, name, file) {
+  if (name === "crate" || name === owner.name.replaceAll("-", "_")) return owner.name;
+  const matches = owner.dependencies.filter((dep) => (dep.rename ?? dep.name).replaceAll("-", "_") === name);
+  const owners = new Set(matches.map((dep) => dep.name));
+  requireRule(owners.size === 1, file + ": unknown or ambiguous __private owner " + name);
+  return matches[0].name;
+}
+
+function imports(text, file) {
+  const names = text.split(",");
+  if (names.at(-1).trim() === "") names.pop();
+  requireRule(names.length, file + ": empty __private import");
+  return names.map((part) => {
+    const name = /^\s*([a-zA-Z_]\w*)(?:\s+as\s+[a-zA-Z_]\w*)?\s*$/.exec(part);
+    requireRule(name && name[1] !== "self", file + ": name each __private import explicitly");
+    return name[1];
+  });
+}
+
+function uses(text, file, owner, hubs, expansion = false) {
+  const direct = !expansion && /^(tests\/|benches\/|src\/(?:.*\/)?tests(?:\/|\.rs$))/.test(relative(owner.root, file));
+  for (const token of text.matchAll(/\b__private\b/g)) {
+    const before = text.slice(0, token.index);
+    const after = text.slice(token.index + token[0].length);
+    if (!expansion && /\bpub\s+mod\s+$/.test(before) && /^\s*[{;]/.test(after)) {
+      const hub = hubs.get(owner.name);
+      requireRule(hub && owner.library === resolve(file) && !hub.defined, file + ": expected one crate-root __private");
+      hub.defined = true;
+      continue;
     }
+    requireRule(direct || expansion, file + ": forbidden direct __private use");
+    const prefix = /(?:\b(use)\s+)?(?:(?<![\w:])::\s*)?\b([a-zA-Z_]\w*)\s*::\s*$/.exec(before);
+    requireRule(prefix && !/::\s*$/.test(before.slice(0, prefix.index)), file + ": qualify the __private module");
+    const name = resolveCrate(owner, prefix[2], file);
+    requireRule(expansion || name === owner.name, file + ": " + owner.name + " cannot use " + name + "'s __private");
+    const hub = hubs.get(name);
+    requireRule(hub, file + ": unknown __private library " + name);
+    const suffix = prefix[1]
+      ? /^\s*::\s*(?:\{([^{}]*)\}|([^;{}]+))\s*;/.exec(after)
+      : /^\s*::\s*([a-zA-Z_]\w*)\b/.exec(after);
+    requireRule(suffix, file + ": name each __private import explicitly");
+    for (const entry of imports(suffix[1] ?? suffix[2], file)) hub.used.add(entry);
   }
-  return names;
+}
+
+function expandFixtures(members, hubs) {
+  for (const fixture of members) {
+    if (!fixture.library || !fixture.root.startsWith(resolve("crates/pavia-macros/tests") + "/")) continue;
+    const args = ["+" + nightly, "rustc", "--locked", "--target", target, "--lib", "-p", fixture.name, "--",
+      "-Zunpretty=expanded"];
+    const text = execFileSync("cargo", args, { encoding: "utf8", maxBuffer: 16 << 20 });
+    requireRule(text.trim(), fixture.name + ": empty macro expansion");
+    for (const dependency of fixture.dependencies) {
+      const hub = hubs.get(dependency.name);
+      if (hub) hub.expanded = true;
+    }
+    uses(text, fixture.name + " expansion", fixture, hubs, true);
+  }
 }
 
 function checkSources() {
   const page = read("docs/design/public-api.md");
   for (const { package: name, name: library } of packages) {
-    const entry = library ? `[${name}](../public-api/${name}.txt)` : name;
-    requireRule(page.includes(`| ${entry} |`), "missing index entry for " + name);
+    const entry = library ? "[" + name + "](../public-api/" + name + ".txt)" : name;
+    requireRule(page.includes("| " + entry + " |"), "missing index entry for " + name);
   }
-  const consumers = new Map(crates.map(({ package: name }) => [name, new Set()]));
+  const hubs = new Map(crates.map(({ package: name }) => [name, { used: new Set(), defined: false, expanded: false }]));
+  const members = JSON.parse(read(join(work, "members.json"))).sort((a, b) => b.root.length - a.root.length);
   const files = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], { encoding: "utf8" });
   for (const file of files.split("\0")) {
     const readme = /(?:^|\/)README(?:\.\w+)?$/i.test(file);
     if (!readme && !/\.(?:rs|md)$/i.test(file)) continue;
     const text = read(file);
-    if (!text.includes("__private")) continue;
+    if (!/\b__private\b/.test(text)) continue;
     if (!readme && file.endsWith(".md") && !/\b__private\s*::|\buse\s+[^;]*::\s*__private\b/.test(text)) continue;
-    const example = /(^|\/)examples\//.test(file);
-    const doc = !file.endsWith(".rs") || /^\s*(?:\/\/[!/]|\*\s|#\!?\[doc\s*=).*__private/m.test(text);
-    requireRule(!example && !doc, file + ": forbidden __private in an example or documentation");
-    const owner = crates.find(({ root }) =>
-      /^(?:tests\/|benches\/|src\/(?:.*\/)?tests(?:\/|\.rs$))/.test(relative(root, file)));
-    if (owner) {
-      for (const name of uses(text, file)) consumers.get(owner.package).add(name);
-    } else {
-      requireRule(!/\buse\s+[^;]*\b__private\b|\b__private\s*::\s*\w+\s*\(/.test(text),
-        file + ": forbidden direct __private use");
-    }
+    requireRule(!/(^|\/)examples\//.test(file), file + ": forbidden __private in an example");
+    requireRule(file.endsWith(".rs"), file + ": forbidden __private in documentation");
+    requireRule(!/^\s*(?:\/\/[!/]|\*\s|#\!?\[doc\s*=).*__private/m.test(text), file + ": forbidden __private in Rust docs");
+    const owner = members.find(({ root }) => resolve(file).startsWith(root + "/"));
+    requireRule(owner, file + ": no workspace owner for __private");
+    uses(text, file, owner, hubs);
   }
-  if (consumers.has("pavia-server")) {
-    const expansion = read(join(work, "expanded.rs"));
-    requireRule(expansion.trim(), "missing macro expansions");
-    for (const name of uses(expansion, "macro expansion")) consumers.get("pavia-server").add(name);
-  }
-  return consumers;
+  expandFixtures(members, hubs);
+  return hubs;
 }
 
 function isHidden(item) {
@@ -72,7 +111,7 @@ function hiddenSignature(fn, exports) {
     const inner = type.borrowed_ref?.type ?? type;
     if (inner.generic === "Self") return true;
     const path = inner.resolved_path;
-    return path && !path.args && path.path.includes("__private::") && exports.get(path.path.split("::").at(-1)) === path.id;
+    return path && !path.args && [...exports.values()].includes(path.id);
   });
 }
 
@@ -140,12 +179,14 @@ function publicPaths(crate, { index, root, paths }) {
   }
 }
 
-function hiddenItems(crate, { index, root, paths }, used) {
+function hiddenItems(crate, { index, root, paths }, { used, defined, expanded }) {
   const items = Object.values(index).filter((item) => item.crate_id === 0);
   const top = index[root].inner.module.items.map((id) => index[id]);
   const hub = top.find((item) => item.name === "__private");
   const exports = new Map();
+  requireRule(!defined || hub, crate + ": __private must be at the crate root");
   if (hub) {
+    requireRule(expanded, crate + ": missing macro expansions");
     requireRule(isHidden(hub) && hub.inner.module, crate + ": __private must be a hidden module");
     for (const id of hub.inner.module.items) {
       const entry = index[id].inner.use;

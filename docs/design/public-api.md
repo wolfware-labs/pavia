@@ -17,7 +17,9 @@ the public fields, variants, associated items, bounds and implementations too.
 Each crate may have one hidden module, `__private`, at its root. Give every re-export an explicit
 name. Compare that set with the names used by expanded macros and the owning crate's internal tests
 and benchmarks. A missing export breaks downstream code. An unused export has no reason to be public.
-Exercise each new macro shape in an expansion fixture, including renamed dependencies.
+Exercise each new macro shape in a library fixture under `crates/pavia-macros/tests/`. The check
+expands each fixture and uses Cargo's dependency names and renames to identify the library that
+owns each export. Test-only packages have no library to expand.
 
 The only other allowed use of `#[doc(hidden)]` is a required method on a sealed trait listed in R4.
 Apart from the receiver, its signature must use only types from the hidden module. Every local type
@@ -27,7 +29,8 @@ the compiler's derived `Eq` and `TrivialClone` items.
 ## R3. Callers
 
 Never import the hidden module in application code, examples, README files or documentation examples.
-Only the owning library's tests and benchmarks may call it directly. Keep downstream tests of the
+Only the owning library's tests and benchmarks may refer to it directly. Name each import explicitly.
+The same rule applies to function values and type paths. Keep downstream tests of the
 public paths separate from tests of the underlying registration functions.
 
 ## R4. Implementation rights
