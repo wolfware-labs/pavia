@@ -1,31 +1,23 @@
 //! `pavia codegen ts`: the TypeScript module for a manifest file, written into a folder.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Command;
 use std::{env, fs};
 
 use pavia_codegen::typescript::{Naming, generate_with};
 use pavia_contract::manifest::{MAX_MANIFEST_BYTES, Manifest};
 
+mod support;
+use support::{pavia, stderr};
+
 fn example() -> PathBuf {
   Path::new(env!("CARGO_MANIFEST_DIR")).join("../pavia-server/tests/manifest/example.json")
-}
-
-fn pavia(args: &[&str]) -> Output {
-  Command::new(env!("CARGO_BIN_EXE_pavia"))
-    .args(args)
-    .output()
-    .expect("the pavia binary runs")
 }
 
 fn scratch(name: &str) -> PathBuf {
   let dir = env::temp_dir().join(format!("pavia-cli-{}-{name}", std::process::id()));
   let _ = fs::remove_dir_all(&dir);
   dir
-}
-
-fn stderr(output: &Output) -> String {
-  String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
 #[test]

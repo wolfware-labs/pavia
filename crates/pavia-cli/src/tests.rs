@@ -49,3 +49,23 @@ fn writes_control_characters_as_escapes() {
 fn writes_line_separators_and_direction_marks_as_escapes() {
   assert_eq!(printable("a\u{2028}b\u{202e}c"), r"a\u{2028}b\u{202e}c");
 }
+
+#[test]
+fn renders_to_a_writer_and_propagates_output_errors() {
+  use pavia_contract::manifest::Document;
+  let before = Document::read(include_str!(
+    "../../pavia-contract/tests/compatibility/mixed-breaking/old.json"
+  ))
+  .unwrap();
+  let after = Document::read(include_str!(
+    "../../pavia-contract/tests/compatibility/mixed-breaking/new.json"
+  ))
+  .unwrap();
+  let report = before.diff(&after).unwrap();
+  for json in [false, true] {
+    let mut bytes = Vec::new();
+    super::report::write(&report, json, &mut bytes).unwrap();
+    assert!(bytes.ends_with(b"\n"));
+    assert!(super::report::write(&report, json, &mut &mut [0; 5][..]).is_err());
+  }
+}
