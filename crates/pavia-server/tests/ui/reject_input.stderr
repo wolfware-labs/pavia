@@ -11,17 +11,31 @@ help: the trait `pavia_server::__private::Input` is not implemented for `Accepts
   | ^^^^^^^^^^^^^^
 
 error[E0277]: expected pavia_server::service::Accepts<T> for `accepts`
-  --> tests/ui/reject_input.rs:10:52
+  --> tests/ui/reject_input.rs:10:56
    |
-10 |     async fn item(&self, #[pavia(accepts)] stream: streams::Accepts<Missing>);
+10 |     async fn reversed(&self, #[pavia(accepts)] stream: streams::Yields<u8>);
+   |                                                        ^^^^^^^^^^^^^^^^^^^ use Accepts here
+   |
+   = help: the trait `pavia_server::__private::Input` is not implemented for `Yields<u8>`
+help: item with same name found
+  --> src/methods/yields.rs
+   |
+   | pub struct Yields {
+   | ^^^^^^^^^^^^^^^^^
+   = note: there are multiple different versions of crate `pavia_server` in the dependency graph
+
+error[E0277]: expected pavia_server::service::Accepts<T> for `accepts`
+  --> tests/ui/reject_input.rs:11:52
+   |
+11 |     async fn item(&self, #[pavia(accepts)] stream: streams::Accepts<Missing>);
    |                                                    ^^^^^^^ use Accepts here
    |
    = help: the trait `pavia_server::__private::Input` is not implemented for `pavia_server::service::Accepts<Missing>`
 
 error[E0277]: expected pavia_server::service::Accepts<T> for `accepts`
-  --> tests/ui/reject_input.rs:15:39
+  --> tests/ui/reject_input.rs:16:39
    |
-15 |     fn fake(#[pavia(accepts)] stream: Accepts);
+16 |     fn fake(#[pavia(accepts)] stream: Accepts);
    |                                       ^^^^^^^ use Accepts here
    |
 help: the trait `pavia_server::__private::Input` is not implemented for `Accepts`
@@ -31,9 +45,23 @@ help: the trait `pavia_server::__private::Input` is not implemented for `Accepts
    | ^^^^^^^^^^^^^^
 
 error[E0277]: expected pavia_server::service::Accepts<T> for `accepts`
-  --> tests/ui/reject_input.rs:16:39
+  --> tests/ui/reject_input.rs:17:43
    |
-16 |     fn item(#[pavia(accepts)] stream: streams::Accepts<Missing>);
+17 |     fn reversed(#[pavia(accepts)] stream: streams::Yields<u8>);
+   |                                           ^^^^^^^^^^^^^^^^^^^ use Accepts here
+   |
+   = help: the trait `pavia_server::__private::Input` is not implemented for `Yields<u8>`
+help: item with same name found
+  --> src/methods/yields.rs
+   |
+   | pub struct Yields {
+   | ^^^^^^^^^^^^^^^^^
+   = note: there are multiple different versions of crate `pavia_server` in the dependency graph
+
+error[E0277]: expected pavia_server::service::Accepts<T> for `accepts`
+  --> tests/ui/reject_input.rs:18:39
+   |
+18 |     fn item(#[pavia(accepts)] stream: streams::Accepts<Missing>);
    |                                       ^^^^^^^ use Accepts here
    |
    = help: the trait `pavia_server::__private::Input` is not implemented for `pavia_server::service::Accepts<Missing>`
