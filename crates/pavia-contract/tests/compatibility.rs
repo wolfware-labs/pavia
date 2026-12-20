@@ -11,8 +11,10 @@ mod large_diff;
 #[test]
 fn compares_every_fixture_and_checks_both_source_fingerprints() {
   let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/compatibility");
+  let mut pairs = 0;
   for entry in fs::read_dir(root).unwrap() {
     let folder = entry.unwrap().path();
+    pairs += 1;
     let [old, new] = ["old.json", "new.json"].map(|file| {
       let path = folder.join(file);
       let text = fs::read_to_string(&path).unwrap();
@@ -24,6 +26,7 @@ fn compares_every_fixture_and_checks_both_source_fingerprints() {
     });
     let expected: Vec<Value> = serde_json::from_str(&fs::read_to_string(folder.join("expected.json")).unwrap()).unwrap();
     let report = old.diff(&new).unwrap();
+    assert_eq!(report.fingerprints(), (old.fingerprint(), new.fingerprint()));
     let actual: Vec<_> = report
       .changes()
       .iter()
@@ -50,6 +53,7 @@ fn compares_every_fixture_and_checks_both_source_fingerprints() {
       );
     }
   }
+  assert!(pairs >= 62, "only {pairs} fixture pairs");
 }
 
 #[test]

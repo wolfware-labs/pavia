@@ -29,8 +29,10 @@ fn diff(old: &Path, new: &Path) -> Output {
 
 #[test]
 fn reports_the_exact_changes_and_status_for_every_pair() {
+  let mut pairs = 0;
   for entry in fs::read_dir(fixture("")).unwrap() {
     let folder = entry.unwrap().path();
+    pairs += 1;
     let old = folder.join("old.json");
     let new = folder.join("new.json");
     let expected: Vec<Value> = serde_json::from_str(&fs::read_to_string(folder.join("expected.json")).unwrap()).unwrap();
@@ -52,6 +54,7 @@ fn reports_the_exact_changes_and_status_for_every_pair() {
       "{folder:?}"
     );
   }
+  assert!(pairs >= 62, "only {pairs} fixture pairs");
 }
 
 #[test]
