@@ -353,7 +353,7 @@ impl<'a> Walk<'a> {
         inputs(self, "yields", yields, new.yields());
       }
     }
-    self.optional_type("error", error, &new.error, Rule::DataSectionAdded);
+    self.optional_type("error", error, &new.error, Rule::DataSectionAdded, Rule::Removed);
     if *idempotent != new.idempotent {
       self.mark(
         "idempotent",
@@ -366,11 +366,11 @@ impl<'a> Walk<'a> {
     }
   }
 
-  fn optional_type(&mut self, key: &'static str, old: &'a Option<Type>, new: &'a Option<Type>, added: Rule) {
+  fn optional_type(&mut self, key: &'static str, old: &'a Option<Type>, new: &'a Option<Type>, added: Rule, removed: Rule) {
     self.at(Key(key), |walk| match (old, new) {
       (Some(before), Some(after)) => walk.ty(before, after),
       (None, Some(_)) => walk.emit(added),
-      (Some(_), None) => walk.emit(Rule::Removed),
+      (Some(_), None) => walk.emit(removed),
       (None, None) => (),
     });
   }
@@ -386,9 +386,15 @@ impl<'a> Walk<'a> {
       history,
     } = old;
     self.at(Key("publication"), |walk| walk.ty(publication, &new.publication));
-    self.optional_type("presence_info", presence_info, &new.presence_info, Rule::DataSectionAdded);
-    self.optional_type("snapshot", snapshot, &new.snapshot, Rule::DataSectionAdded);
-    self.optional_type("subscribe", subscribe, &new.subscribe, Rule::DataSectionAdded);
+    self.optional_type(
+      "presence_info",
+      presence_info,
+      &new.presence_info,
+      Rule::DataSectionAdded,
+      Rule::Removed,
+    );
+    self.optional_type("snapshot", snapshot, &new.snapshot, Rule::DataSectionAdded, Rule::Removed);
+    self.optional_type("subscribe", subscribe, &new.subscribe, Rule::DataSectionAdded, Rule::Removed);
     if *history != new.history {
       self.mark("history", if *history { Rule::Unlisted } else { Rule::HistoryEnabled });
     }
@@ -440,13 +446,11 @@ impl<'a> Walk<'a> {
       (Type::Map(a), Type::Map(b)) => self.at(Key("map"), |walk| walk.ty(a, b)),
       (Type::Struct(a), Type::Struct(b)) => self.at(Key("struct"), |walk| walk.structure(a, b)),
       (Type::Tuple(a), Type::Tuple(b)) => self.at(Key("tuple"), |walk| {
-        for index in 0..a.len().max(b.len()) {
-          walk.at(Index(index), |walk| match (a.get(index), b.get(index)) {
-            (Some(before), Some(after)) => walk.ty(before, after),
-            (Some(_), None) => walk.emit(Rule::Removed),
-            (None, Some(_)) => walk.emit(Rule::TypeShapeOrKindChanged),
-            (None, None) => unreachable!(),
-          });
+        if a.len() != b.len() {
+          walk.emit(Rule::TypeShapeOrKindChanged);
+        }
+        for (index, (before, after)) in a.iter().zip(b).enumerate() {
+          walk.at(Index(index), |walk| walk.ty(before, after));
         }
       }),
       (
@@ -509,7 +513,13 @@ impl<'a> Walk<'a> {
 
   fn variant(&mut self, old: &'a Variant, new: &'a Variant) {
     let Variant { name: _, ty } = old;
-    self.optional_type("type", ty, &new.ty, Rule::TypeShapeOrKindChanged);
+    self.optional_type(
+      "type",
+      ty,
+      &new.ty,
+      Rule::TypeShapeOrKindChanged,
+      Rule::TypeShapeOrKindChanged,
+    );
   }
 }
 
