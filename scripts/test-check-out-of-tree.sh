@@ -16,13 +16,10 @@ Tests scripts/check-out-of-tree.sh --from-package against throwaway workspaces, 
   4. expects exit 1 for a --with crate that is not a dev-dependency of the server crate, and for a tsc that
      is missing;
   5. expects exit 2 with the usage for wrong arguments;
-  6. expects exit 1 when an example reads a sibling folder it did not declare as a module;
-  7. expects exit 1 with a compiler error when a declared module has no sibling folder;
-  8. expects exit 1 when a probe reads a folder named only in a commented-out declaration, in
-     a declaration with a trailing comment, or in a declaration inside a block comment (one line,
-     several lines, nested, or closed on the declaration's own line);
-  9. expects a declaration that follows a closed block comment on the same line to copy its folder, and
-     a block comment opener inside a string literal to copy nothing.
+  6. expects an example that reads a sibling folder it does not declare to build, since every sibling
+     folder with a mod.rs is copied, and a plain file beside the example to be ignored;
+  7. expects exit 1 when an example reads a sibling folder with no mod.rs, which is not copied;
+  8. expects exit 1 with a compiler error when a declared module has no sibling folder.
 
 The temporary folder is removed on exit. The TypeScript compiler is the one of clients/typescript
 (run pnpm install there first).
@@ -126,16 +123,12 @@ echo 'pub use fixture_server::answer;' >"$modules/other_mod/nested.rs"
 echo 'pub use fixture_server::answer;' >"$modules/unused/mod.rs"
 cp "$modules/main.rs" "$modules/probe.rs"
 echo 'const _: &str = include_str!("unused/mod.rs");' >>"$modules/probe.rs"
-echo '// mod unused;' | cat - "$modules/probe.rs" >"$modules/probe-comment.rs"
-echo 'mod unused; // a note' | cat - "$modules/probe.rs" >"$modules/probe-trailing.rs"
-printf '%s\n' '/*' 'mod unused;' '*/' | cat - "$modules/probe.rs" >"$modules/probe-block.rs"
-echo '/* mod unused; */' | cat - "$modules/probe.rs" >"$modules/probe-block-line.rs"
-echo '/* /* */ mod unused; */' | cat - "$modules/probe.rs" >"$modules/probe-block-nested.rs"
-printf '%s\n' '/* a note' 'mod unused; */' | cat - "$modules/probe.rs" >"$modules/probe-block-end.rs"
-echo '/* a note */ mod unused;' | cat - "$modules/probe.rs" >"$modules/declared-after-block.rs"
-printf '%s\n' '/* a note' 'over two lines */ mod unused;' | cat - "$modules/probe.rs" >"$modules/declared-after-span.rs"
+mkdir -p "$modules/nomod"
+echo 'pub use fixture_server::answer;' >"$modules/nomod/x.rs"
+cp "$modules/main.rs" "$modules/probe-nomod.rs"
+echo 'const _: &str = include_str!("nomod/x.rs");' >>"$modules/probe-nomod.rs"
+echo 'not a folder' >"$modules/plain"
 printf '%s\n' 'mod absent;' 'fn main() {}' >"$modules/missing.rs"
-printf '%s\n' 'const _: &str = "/*";' 'mod unused;' 'fn main() {}' >"$modules/quoted-opener.rs"
 cat >"$examples/unlisted.rs" <<'EOF'
 use omega::thing;
 
@@ -233,20 +226,12 @@ with_module=$(copy with-module)
 check_args "$with_module" "$modules/main.rs" "$contracts/good.ts"
 expect "an example with two sibling modules builds" 0 "check-out-of-tree: ok" ""
 
-for probe in probe.rs probe-comment.rs probe-trailing.rs probe-block.rs probe-block-line.rs probe-block-nested.rs probe-block-end.rs; do
-  check_args "$with_module" "$modules/$probe" "$contracts/good.ts"
-  expect_failure "$probe leaves the unused sibling folder out of the scratch project" \
-    "check-out-of-tree: the example does not build from the packaged crates" "unused/mod.rs"
-done
+check_args "$with_module" "$modules/probe.rs" "$contracts/good.ts"
+expect "a sibling folder with a mod.rs is copied whether or not the example declares it" 0 "check-out-of-tree: ok" ""
 
-for declared in declared-after-block.rs declared-after-span.rs; do
-  check_args "$with_module" "$modules/$declared" "$contracts/good.ts"
-  expect "$declared copies the sibling folder it declares after a comment" 0 "check-out-of-tree: ok" ""
-done
-
-check_args "$with_module" "$modules/quoted-opener.rs" "$contracts/good.ts"
-expect_failure "a block comment opener inside a string copies nothing" \
-  "check-out-of-tree: the example does not build from the packaged crates" 'error[E0583]: file not found for module `unused`'
+check_args "$with_module" "$modules/probe-nomod.rs" "$contracts/good.ts"
+expect_failure "a sibling folder without a mod.rs is not copied" \
+  "check-out-of-tree: the example does not build from the packaged crates" "nomod/x.rs"
 
 check_args "$with_module" "$modules/missing.rs" "$contracts/good.ts"
 expect_failure "rustc reports a declared module with no sibling folder" \

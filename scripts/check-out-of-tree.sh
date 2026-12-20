@@ -17,10 +17,8 @@ would, from released artifacts and not from the checkout.
 
 Both modes then:
 
-  1. build the example as src/main.rs of a scratch project, copying each sibling folder with
-     a mod.rs file declared by a line of the form "mod name;", after comments are removed (a
-     block comment opener inside a string literal hides the lines after it, so those folders
-     are not copied). The only dependencies are the
+  1. build the example as src/main.rs of a scratch project, copying every folder beside the example
+     that holds a mod.rs file. The only dependencies are the
      server crate at the exact version and the --with crates, taken with their requirement and
      features from the server crate's dev-dependencies;
   2. install the CLI crate and run its codegen ts command over the manifest file;
@@ -192,34 +190,9 @@ fi
 mkdir -p "$work/app/src"
 cp "$example" "$work/app/src/main.rs"
 examples=$(dirname "$example")
-names=$(LC_ALL=C awk '
-  {
-    line = ""
-    i = 1
-    n = length($0)
-    while (i <= n) {
-      pair = substr($0, i, 2)
-      if (pair == "/*") {
-        if (depth == 0) line = line " "
-        depth++
-        i += 2
-      } else if (depth > 0 && pair == "*/") {
-        depth--
-        i += 2
-      } else if (depth == 0 && pair == "//") {
-        line = line substr($0, i)
-        break
-      } else {
-        if (depth == 0) line = line substr($0, i, 1)
-        i++
-      }
-    }
-    print line
-  }
-' "$example" | LC_ALL=C sed -nE 's/^[[:space:]]*mod[[:space:]]+([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*;[[:space:]]*$/\1/p')
-for name in $names; do
-  dir=$examples/$name
-  [ -f "$dir/mod.rs" ] || continue
+for dir in "$examples"/*/; do
+  dir=${dir%/}
+  [ -d "$dir" ] && [ -f "$dir/mod.rs" ] || continue
   cp -R "$dir" "$work/app/src/" || fail "copying $dir failed"
 done
 cat >"$work/app/Cargo.toml" <<EOF
