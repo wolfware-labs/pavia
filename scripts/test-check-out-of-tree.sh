@@ -17,7 +17,9 @@ Tests scripts/check-out-of-tree.sh --from-package against throwaway workspaces, 
      is missing;
   5. expects exit 2 with the usage for wrong arguments;
   6. expects exit 1 when an example reads a sibling folder it did not declare as a module;
-  7. expects exit 1 with a compiler error when a declared module has no sibling folder.
+  7. expects exit 1 with a compiler error when a declared module has no sibling folder;
+  8. expects exit 1 when a probe reads a folder named only in a commented-out declaration or in
+     a declaration with a trailing comment.
 
 The temporary folder is removed on exit. The TypeScript compiler is the one of clients/typescript
 (run pnpm install there first).
@@ -121,6 +123,8 @@ echo 'pub use fixture_server::answer;' >"$modules/other_mod/nested.rs"
 echo 'pub use fixture_server::answer;' >"$modules/unused/mod.rs"
 cp "$modules/main.rs" "$modules/probe.rs"
 echo 'const _: &str = include_str!("unused/mod.rs");' >>"$modules/probe.rs"
+echo '// mod unused;' | cat - "$modules/probe.rs" >"$modules/probe-comment.rs"
+echo 'mod unused; // a note' | cat - "$modules/probe.rs" >"$modules/probe-trailing.rs"
 printf '%s\n' 'mod absent;' 'fn main() {}' >"$modules/missing.rs"
 cat >"$examples/unlisted.rs" <<'EOF'
 use omega::thing;
@@ -219,9 +223,11 @@ with_module=$(copy with-module)
 check_args "$with_module" "$modules/main.rs" "$contracts/good.ts"
 expect "an example with two sibling modules builds" 0 "check-out-of-tree: ok" ""
 
-check_args "$with_module" "$modules/probe.rs" "$contracts/good.ts"
-expect_failure "an undeclared sibling folder stays out of the scratch project" \
-  "check-out-of-tree: the example does not build from the packaged crates" "unused/mod.rs"
+for probe in probe.rs probe-comment.rs probe-trailing.rs; do
+  check_args "$with_module" "$modules/$probe" "$contracts/good.ts"
+  expect_failure "$probe leaves the unused sibling folder out of the scratch project" \
+    "check-out-of-tree: the example does not build from the packaged crates" "unused/mod.rs"
+done
 
 check_args "$with_module" "$modules/missing.rs" "$contracts/good.ts"
 expect_failure "rustc reports a declared module with no sibling folder" \
