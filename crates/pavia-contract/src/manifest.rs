@@ -1136,7 +1136,8 @@ impl Check<'_> {
 /// Text from a manifest as an error quotes it: its first [`MAX_NAME_BYTES`], then `…` when it is
 /// longer, [`escaped`], so the error stays one short line of text that shows in the order it was
 /// written.
-fn shown(text: &str) -> impl fmt::Display + '_ {
+#[must_use]
+pub fn shown(text: &str) -> impl fmt::Display + '_ {
   escaped_within(text, MAX_NAME_BYTES)
 }
 

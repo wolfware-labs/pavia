@@ -479,6 +479,13 @@ fn compatible_values_keep_only_the_name_and_cannot_be_written_back() {
 }
 
 #[test]
+fn escapes_an_unknown_variant_once() {
+  let (at, problem) = decode_problem(&reference("Open"), br#""\nX""#, Codec::Json);
+  let error = TypedError { at, problem };
+  assert_eq!(error.to_string(), r"$: variant `\nX` is not in the type");
+}
+
+#[test]
 fn compatible_values_require_valid_names_and_declared_shapes() {
   let ty = reference("Open");
   for codec in [Codec::Cbor, Codec::Json] {

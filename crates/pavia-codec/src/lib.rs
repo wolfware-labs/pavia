@@ -34,7 +34,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use data_encoding::BASE64URL_NOPAD;
-use pavia_contract::manifest::{MAX_NAME_BYTES, escaped_within};
+use pavia_contract::manifest::shown;
 use pavia_contract::name::is_valid_manifest_name;
 use pavia_contract::schema::{Definition, Enum, Primitive, Struct, Type, Types, Variant};
 use pavia_proto::data::{self, Codec, DataLimits, Value};
@@ -214,7 +214,7 @@ pub enum Problem {
   UnknownField(String),
   #[doc = "An undeclared variant or a variant with the wrong payload shape. Only open enums"]
   #[doc = "accept undeclared names on decode, and those names must be valid manifest names."]
-  #[error("variant {0:?} is not in the type")]
+  #[error("variant `{0}` is not in the type")]
   UnknownVariant(String),
   /// A tuple with another number of items than its type.
   #[error("{found} items where the tuple has {expected}")]
@@ -664,7 +664,7 @@ fn payload_type<'e>(declared: Option<&'e Variant>, name: &str, has_payload: bool
   declared
     .map(Variant::ty)
     .filter(|ty| ty.is_some() == has_payload)
-    .ok_or_else(|| TypedError::new(Problem::UnknownVariant(escaped_within(name, MAX_NAME_BYTES).to_string())))
+    .ok_or_else(|| TypedError::new(Problem::UnknownVariant(shown(name).to_string())))
 }
 
 /// The first of `keys` that is not a field of `fields`.
