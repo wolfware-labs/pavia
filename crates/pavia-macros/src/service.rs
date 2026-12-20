@@ -175,17 +175,6 @@ fn rename(meta: ParseNestedMeta<'_>, slot: &mut Option<Rename>) -> syn::Result<(
   Ok(())
 }
 
-fn wire_name(ident: &Ident, rename: Option<&Rename>) -> syn::Result<String> {
-  let name = name::of(ident, rename)?;
-  if name.len() > 255 {
-    return Err(Error::new(
-      rename.map_or_else(|| ident.span(), |r| r.span),
-      "a manifest name cannot exceed 255 bytes",
-    ));
-  }
-  Ok(name)
-}
-
 pub(super) fn expand_trait(args: TokenStream, input: TokenStream, side: Side) -> syn::Result<TokenStream> {
   let mut item: ItemTrait = syn::parse2(input)?;
   let mut renamed = None;
@@ -214,7 +203,7 @@ pub(super) fn expand_trait(args: TokenStream, input: TokenStream, side: Side) ->
       "expected a plain trait without generics, bounds or a where clause",
     ));
   }
-  let name = wire_name(&item.ident, renamed.as_ref())?;
+  let name = name::of(&item.ident, renamed.as_ref())?;
   let publish = options(&mut item.attrs, false)?.docs;
   let mut errors: Option<Error> = None;
   let mut count = 0;
@@ -256,7 +245,7 @@ fn parse_method(
   function.modifiers.require_empty()?;
   let options = options(&mut function.attrs, true)?;
   let sig = &mut function.sig;
-  let name = wire_name(&sig.ident, options.rename.as_ref())?;
+  let name = name::of(&sig.ident, options.rename.as_ref())?;
   if !seen.insert(name.clone()) {
     let span = options.rename.map_or_else(|| sig.ident.span(), |r| r.span);
     return Err(Error::new(span, "duplicate method name"));
@@ -320,7 +309,7 @@ fn parse_method(
       injected.push((kind, (*arg.ty).clone()));
     } else {
       owned(&arg.ty)?;
-      params.push((wire_name(&pat.ident, None)?, (*arg.ty).clone()));
+      params.push((name::of(&pat.ident, None)?, (*arg.ty).clone()));
     }
   }
   if options.notify && options.idempotent {

@@ -5,6 +5,11 @@ use pavia_server::service::{Services, client, service};
 type __PaviaArgs = String;
 type __PaviaService = u32;
 
+#[service(rename = "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn")]
+trait AtLimit {
+  async fn ping(&self);
+}
+
 #[service(rename = "auth")]
 trait Auth {
   async fn register(&self, name: String) -> bool;
