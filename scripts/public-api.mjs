@@ -5,8 +5,6 @@ import { join, relative, resolve } from "node:path";
 const [, , mode, work, target, output, nightly] = process.argv;
 const sealed = new Map([["pavia-contract", ["MapKey", "OptionField"]]]);
 const read = (file) => readFileSync(file, "utf8");
-const packages = JSON.parse(read(join(work, "crates.json")));
-const crates = packages.filter((entry) => entry.name);
 
 function requireRule(ok, message) {
   if (!ok) throw new Error(message);
@@ -72,7 +70,7 @@ function expandFixtures(members, hubs) {
   }
 }
 
-function checkSources() {
+function checkSources(packages, crates) {
   const page = read("docs/design/public-api.md");
   for (const { package: name, name: library } of packages) {
     const entry = library ? "[" + name + "](../public-api/" + name + ".txt)" : name;
@@ -218,7 +216,8 @@ function hiddenItems(crate, { index, root, paths }, { used, defined, expanded })
 }
 
 function listing(crate, file) {
-  const text = execFileSync("cargo", ["public-api", "--color", "never", "--rustdoc-json", file], { encoding: "utf8", maxBuffer: 16 << 20 });
+  const args = ["public-api", "--color", "never", "--rustdoc-json", file];
+  const text = execFileSync("cargo", args, { encoding: "utf8", maxBuffer: 16 << 20 });
   const lines = text.trimEnd().split("\n").sort();
   requireRule(text.trim(), crate + ": empty public API");
   for (const line of lines) {
@@ -228,23 +227,36 @@ function listing(crate, file) {
   console.log(crate + ": " + lines.length + " lines");
 }
 
-function check() {
-  const consumers = mode === "hidden" ? checkSources() : null;
-  if (!consumers) mkdirSync(join(work, "listings"));
+function rustdoc(crate) {
+  const file = join(output, crate.host ? "" : target, "doc", crate.name + ".json");
+  const doc = JSON.parse(read(file));
+  requireRule(doc.format_version === 61, "unexpected rustdoc format for " + crate.package);
+  requireRule(doc.index[doc.root]?.name === crate.name, "unexpected rustdoc root for " + crate.package);
+  return { file, doc };
+}
+
+function checkHidden(crates, packages) {
+  const hubs = checkSources(packages, crates);
   for (const crate of crates) {
-    const file = join(output, crate.host ? "" : target, "doc", crate.name + ".json");
-    const doc = JSON.parse(read(file));
-    requireRule(doc.format_version === 61 && doc.index[doc.root].name === crate.name, "unexpected rustdoc JSON for " + crate.package);
-    if (consumers) hiddenItems(crate.package, doc, consumers.get(crate.package));
-    else {
-      publicPaths(crate.package, doc);
-      listing(crate.package, file);
-    }
+    hiddenItems(crate.package, rustdoc(crate).doc, hubs.get(crate.package));
+  }
+}
+
+function checkListings(crates) {
+  mkdirSync(join(work, "listings"));
+  for (const crate of crates) {
+    const { file, doc } = rustdoc(crate);
+    publicPaths(crate.package, doc);
+    listing(crate.package, file);
   }
 }
 
 try {
-  check();
+  requireRule(mode === "hidden" || mode === "public", "unknown public API pass " + mode);
+  const packages = JSON.parse(read(join(work, "crates.json")));
+  const crates = packages.filter((entry) => entry.name);
+  if (mode === "hidden") checkHidden(crates, packages);
+  else checkListings(crates);
 } catch (error) {
   console.error(error.message);
   process.exitCode = 1;

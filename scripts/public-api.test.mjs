@@ -100,6 +100,32 @@ function workspace(t, { peer = false, expansion = true } = {}) {
 
 const update = { PAVIA_UPDATE_PUBLIC_API: "1" };
 
+function rejectPass(cwd, args, reason) {
+  const result = spawnSync(process.execPath, ["scripts/public-api.mjs", ...args], { cwd, encoding: "utf8" });
+  assert.ifError(result.error);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stderr, reason);
+}
+
+test("rejects an unknown pass", (t) => {
+  const { cwd, write } = workspace(t);
+  write("crates.json", "[]");
+  rejectPass(cwd, ["bogus", cwd], /^unknown public API pass bogus$/m);
+});
+
+for (const [problem, version, name, reason] of [
+  ["rustdoc format", 60, "example", /^unexpected rustdoc format for example$/m],
+  ["rustdoc root", 61, "other", /^unexpected rustdoc root for example$/m],
+]) {
+  test("rejects the wrong " + problem, (t) => {
+    const { cwd, write } = workspace(t);
+    write("crates.json", JSON.stringify([{ package: "example", name: "example", host: true }]));
+    mkdirSync(join(cwd, "doc"));
+    write("doc/example.json", JSON.stringify({ format_version: version, root: 0, index: { 0: { name } } }));
+    rejectPass(cwd, ["public", cwd, "target", cwd], reason);
+  });
+}
+
 test("check runs from a workspace subfolder", (t) => {
   const { pass, run } = workspace(t);
   pass(update);
