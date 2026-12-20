@@ -14,9 +14,9 @@ use syn::{
   ReturnType, Safety, TraitItem, TraitItemFn, Type, parse_quote,
 };
 
+use crate::attr::refuse_repeated;
 use crate::krate::server_path;
 use crate::name::{self, Rename};
-use crate::refuse_repeated;
 
 const MAX_DIAGNOSTICS: usize = 8;
 

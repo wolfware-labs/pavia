@@ -4,8 +4,8 @@ use proc_macro2::Span;
 use syn::spanned::Spanned;
 use syn::{Attribute, LitStr, Path};
 
+use crate::attr::refuse_repeated;
 use crate::name::Rename;
-use crate::refuse_repeated;
 
 /// A `crate = "..."`: the path the generated code reaches `pavia_contract` by, and where it was written.
 pub struct Krate {
