@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 
-use pavia_contract::{Node, ValueContext, ValueError, ValueModel};
+use pavia_contract::{Contract, Node, ValueContext, ValueError, ValueModel};
 
 #[derive(Debug)]
 struct Value(Node<Self>);
@@ -69,4 +69,43 @@ fn reports_the_key_and_index_of_the_failed_read() {
   let mut cx = ValueContext::<Value>::new(3, 2, 1024);
   assert_eq!(cx.read::<HashMap<String, Vec<u8>>>(input), Err(ValueError::OutOfRange("u8")));
   assert_eq!(cx.path(), r#"["samples"][1]"#);
+}
+
+fn entry(name: &str, number: i128) -> (Value, Value) {
+  (text(name), Value(Node::Integer(number)))
+}
+
+#[test]
+fn reads_distinct_fields_and_rejects_repeated_names() {
+  #[derive(Contract, Debug, PartialEq)]
+  struct Point {
+    x: u8,
+    y: u8,
+  }
+
+  let read = |entries| ValueContext::<Value>::new(2, 1, 0).read::<Point>(Value(Node::Map(entries)));
+  assert_eq!(read(vec![entry("y", 2), entry("x", 1)]), Ok(Point { x: 1, y: 2 }));
+  assert_eq!(
+    read(vec![entry("x", 1), entry("y", 2), entry("x", 3)]),
+    Err(ValueError::DuplicateKey)
+  );
+}
+
+#[test]
+fn reads_a_unit_name_or_exactly_one_variant_entry() {
+  #[derive(Contract, Debug, PartialEq)]
+  enum State {
+    Idle,
+    Busy(u8),
+  }
+
+  let read = |value| ValueContext::<Value>::new(2, 1, 0).read::<State>(value);
+  assert_eq!(read(text("Idle")), Ok(State::Idle));
+  assert_eq!(read(Value(Node::Map(vec![entry("Busy", 7)]))), Ok(State::Busy(7)));
+  for entries in [vec![], vec![entry("Busy", 1), entry("Busy", 2)]] {
+    assert_eq!(
+      read(Value(Node::Map(entries))),
+      Err(ValueError::Expected("a variant name or a one-entry map"))
+    );
+  }
 }
