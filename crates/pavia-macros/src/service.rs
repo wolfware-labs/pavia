@@ -8,6 +8,7 @@ use syn::ext::IdentExt;
 use syn::meta::ParseNestedMeta;
 use syn::parse::Parser;
 use syn::spanned::Spanned;
+use syn::visit::{self, Visit};
 use syn::{
   Attribute, Error, Expr, FnArg, GenericArgument, Ident, ItemTrait, Lit, LitStr, Meta, Pat, Path, PathArguments, ReceiverKind,
   ReturnType, Safety, TraitItem, TraitItemFn, Type, parse_quote,
@@ -132,6 +133,30 @@ fn injection(attrs: &mut Vec<Attribute>) -> syn::Result<Option<Injection>> {
   Ok(found)
 }
 
+fn reject_self(ty: &Type) -> syn::Result<()> {
+  struct Check(Option<Error>);
+
+  impl Visit<'_> for Check {
+    fn visit_type_path(&mut self, ty: &syn::TypePath) {
+      if self.0.is_some() {
+        return;
+      }
+      if ty.path.segments.first().is_some_and(|segment| segment.ident == "Self") {
+        self.0 = Some(Error::new_spanned(
+          ty,
+          "`Self` names the generated companion. Name the type explicitly",
+        ));
+      } else {
+        visit::visit_type_path(self, ty);
+      }
+    }
+  }
+
+  let mut check = Check(None);
+  check.visit_type(ty);
+  check.0.map_or(Ok(()), Err)
+}
+
 fn owned(ty: &Type) -> syn::Result<()> {
   if matches!(
     ty,
@@ -148,7 +173,7 @@ fn owned(ty: &Type) -> syn::Result<()> {
       ));
     }
   }
-  Ok(())
+  reject_self(ty)
 }
 
 fn result(ty: &Type) -> syn::Result<Option<(Type, Type)>> {
@@ -306,6 +331,7 @@ fn parse_method(
       if options.notify && kind != Injection::Context {
         return Err(Error::new(pat.span(), "notifications cannot stream"));
       }
+      reject_self(&arg.ty)?;
       injected.push((kind, (*arg.ty).clone()));
     } else {
       owned(&arg.ty)?;
@@ -325,7 +351,10 @@ fn parse_method(
     }
   };
   let (success, failure) = match result(&output)? {
-    Some((ok, error)) => (ok, Some((output.clone(), error))),
+    Some((ok, error)) => {
+      reject_self(&output)?;
+      (ok, Some((output.clone(), error)))
+    }
     None => (output.clone(), None),
   };
   owned(&success)?;
