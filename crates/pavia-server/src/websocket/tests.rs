@@ -1148,6 +1148,17 @@ fn refuses_to_publish_an_invalid_manifest() {
 }
 
 #[test]
+fn public_defaults_keep_the_http_boundary_private() {
+  let config = Config::new(PATH, &ValidConfig::default());
+  assert!(config.published.is_none());
+  assert_eq!(config.header_read_timeout, Duration::from_secs(10));
+  assert_eq!(config.session(), &ValidConfig::default());
+  let published = config.with_manifest(&manifest()).unwrap();
+  assert!(!published.session().disclose_internal_errors());
+  assert_eq!(published.header_read_timeout, Duration::from_secs(10));
+}
+
+#[test]
 fn shows_only_the_tag_and_length_of_the_published_body_in_debug() {
   let manifest = manifest();
   let config = published(&manifest);

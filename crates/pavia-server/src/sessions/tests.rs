@@ -121,6 +121,11 @@ async fn gives_the_command_back_once_the_session_has_ended() {
   assert_eq!(kept.send(CLOSE).await.unwrap_err().0, CLOSE);
 }
 
+#[test]
+fn queues_thirty_two_commands_per_session() {
+  assert_eq!(QUEUE, 32);
+}
+
 fn full_queue(grace: Duration) -> (Handle, super::Inbox) {
   let (handle, inbox) = Handle::channel(grace);
   for _ in 0..QUEUE {

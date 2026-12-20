@@ -1,0 +1,1448 @@
+#[non_exhaustive] pub enum pavia_contract::TypeError
+#[non_exhaustive] pub enum pavia_contract::fingerprint::FingerprintError
+#[non_exhaustive] pub enum pavia_contract::manifest::ManifestError
+#[non_exhaustive] pub enum pavia_contract::manifest::ReadError
+#[non_exhaustive] pub enum pavia_contract::schema::Definition
+#[non_exhaustive] pub enum pavia_contract::schema::Primitive
+#[non_exhaustive] pub enum pavia_contract::schema::Type
+impl core::clone::Clone for pavia_contract::Bytes
+impl core::clone::Clone for pavia_contract::Timestamp
+impl core::clone::Clone for pavia_contract::TypeError
+impl core::clone::Clone for pavia_contract::Uuid
+impl core::clone::Clone for pavia_contract::fingerprint::FingerprintError
+impl core::clone::Clone for pavia_contract::manifest::Call
+impl core::clone::Clone for pavia_contract::manifest::Channel
+impl core::clone::Clone for pavia_contract::manifest::Datagram
+impl core::clone::Clone for pavia_contract::manifest::Direction
+impl core::clone::Clone for pavia_contract::manifest::Manifest
+impl core::clone::Clone for pavia_contract::manifest::ManifestError
+impl core::clone::Clone for pavia_contract::manifest::Method
+impl core::clone::Clone for pavia_contract::manifest::Mode
+impl core::clone::Clone for pavia_contract::manifest::Param
+impl core::clone::Clone for pavia_contract::manifest::ReadError
+impl core::clone::Clone for pavia_contract::manifest::Service
+impl core::clone::Clone for pavia_contract::manifest::Shape
+impl core::clone::Clone for pavia_contract::schema::Definition
+impl core::clone::Clone for pavia_contract::schema::Enum
+impl core::clone::Clone for pavia_contract::schema::Field
+impl core::clone::Clone for pavia_contract::schema::Primitive
+impl core::clone::Clone for pavia_contract::schema::Struct
+impl core::clone::Clone for pavia_contract::schema::Type
+impl core::clone::Clone for pavia_contract::schema::Variant
+impl core::cmp::Eq for pavia_contract::Bytes
+impl core::cmp::Eq for pavia_contract::Timestamp
+impl core::cmp::Eq for pavia_contract::TypeError
+impl core::cmp::Eq for pavia_contract::Uuid
+impl core::cmp::Eq for pavia_contract::fingerprint::FingerprintError
+impl core::cmp::Eq for pavia_contract::manifest::Call
+impl core::cmp::Eq for pavia_contract::manifest::Channel
+impl core::cmp::Eq for pavia_contract::manifest::Datagram
+impl core::cmp::Eq for pavia_contract::manifest::Direction
+impl core::cmp::Eq for pavia_contract::manifest::Manifest
+impl core::cmp::Eq for pavia_contract::manifest::ManifestError
+impl core::cmp::Eq for pavia_contract::manifest::Method
+impl core::cmp::Eq for pavia_contract::manifest::Mode
+impl core::cmp::Eq for pavia_contract::manifest::Param
+impl core::cmp::Eq for pavia_contract::manifest::ReadError
+impl core::cmp::Eq for pavia_contract::manifest::Service
+impl core::cmp::Eq for pavia_contract::manifest::Shape
+impl core::cmp::Eq for pavia_contract::schema::Definition
+impl core::cmp::Eq for pavia_contract::schema::Enum
+impl core::cmp::Eq for pavia_contract::schema::Field
+impl core::cmp::Eq for pavia_contract::schema::Primitive
+impl core::cmp::Eq for pavia_contract::schema::Struct
+impl core::cmp::Eq for pavia_contract::schema::Type
+impl core::cmp::Eq for pavia_contract::schema::Variant
+impl core::cmp::Ord for pavia_contract::Timestamp
+impl core::cmp::Ord for pavia_contract::Uuid
+impl core::cmp::PartialEq for pavia_contract::Bytes
+impl core::cmp::PartialEq for pavia_contract::Timestamp
+impl core::cmp::PartialEq for pavia_contract::TypeError
+impl core::cmp::PartialEq for pavia_contract::Uuid
+impl core::cmp::PartialEq for pavia_contract::fingerprint::FingerprintError
+impl core::cmp::PartialEq for pavia_contract::manifest::Call
+impl core::cmp::PartialEq for pavia_contract::manifest::Channel
+impl core::cmp::PartialEq for pavia_contract::manifest::Datagram
+impl core::cmp::PartialEq for pavia_contract::manifest::Direction
+impl core::cmp::PartialEq for pavia_contract::manifest::Manifest
+impl core::cmp::PartialEq for pavia_contract::manifest::ManifestError
+impl core::cmp::PartialEq for pavia_contract::manifest::Method
+impl core::cmp::PartialEq for pavia_contract::manifest::Mode
+impl core::cmp::PartialEq for pavia_contract::manifest::Param
+impl core::cmp::PartialEq for pavia_contract::manifest::ReadError
+impl core::cmp::PartialEq for pavia_contract::manifest::Service
+impl core::cmp::PartialEq for pavia_contract::manifest::Shape
+impl core::cmp::PartialEq for pavia_contract::schema::Definition
+impl core::cmp::PartialEq for pavia_contract::schema::Enum
+impl core::cmp::PartialEq for pavia_contract::schema::Field
+impl core::cmp::PartialEq for pavia_contract::schema::Primitive
+impl core::cmp::PartialEq for pavia_contract::schema::Struct
+impl core::cmp::PartialEq for pavia_contract::schema::Type
+impl core::cmp::PartialEq for pavia_contract::schema::Variant
+impl core::cmp::PartialOrd for pavia_contract::Timestamp
+impl core::cmp::PartialOrd for pavia_contract::Uuid
+impl core::convert::From<alloc::vec::Vec<u8>> for pavia_contract::Bytes
+impl core::convert::From<pavia_contract::schema::Primitive> for pavia_contract::schema::Type
+impl core::convert::From<pavia_contract::schema::Primitive> for pavia_contract::schema::Type
+impl core::default::Default for pavia_contract::Bytes
+impl core::default::Default for pavia_contract::TypeTable
+impl core::error::Error for pavia_contract::TypeError
+impl core::error::Error for pavia_contract::fingerprint::FingerprintError
+impl core::error::Error for pavia_contract::manifest::ManifestError
+impl core::error::Error for pavia_contract::manifest::ReadError
+impl core::fmt::Debug for pavia_contract::Bytes
+impl core::fmt::Debug for pavia_contract::Timestamp
+impl core::fmt::Debug for pavia_contract::TypeError
+impl core::fmt::Debug for pavia_contract::TypeTable
+impl core::fmt::Debug for pavia_contract::Uuid
+impl core::fmt::Debug for pavia_contract::fingerprint::FingerprintError
+impl core::fmt::Debug for pavia_contract::manifest::Call
+impl core::fmt::Debug for pavia_contract::manifest::Channel
+impl core::fmt::Debug for pavia_contract::manifest::Datagram
+impl core::fmt::Debug for pavia_contract::manifest::Direction
+impl core::fmt::Debug for pavia_contract::manifest::Manifest
+impl core::fmt::Debug for pavia_contract::manifest::ManifestError
+impl core::fmt::Debug for pavia_contract::manifest::Method
+impl core::fmt::Debug for pavia_contract::manifest::Mode
+impl core::fmt::Debug for pavia_contract::manifest::Param
+impl core::fmt::Debug for pavia_contract::manifest::ReadError
+impl core::fmt::Debug for pavia_contract::manifest::Service
+impl core::fmt::Debug for pavia_contract::manifest::Shape
+impl core::fmt::Debug for pavia_contract::schema::Definition
+impl core::fmt::Debug for pavia_contract::schema::Enum
+impl core::fmt::Debug for pavia_contract::schema::Field
+impl core::fmt::Debug for pavia_contract::schema::Primitive
+impl core::fmt::Debug for pavia_contract::schema::Struct
+impl core::fmt::Debug for pavia_contract::schema::Type
+impl core::fmt::Debug for pavia_contract::schema::Variant
+impl core::fmt::Display for pavia_contract::TypeError
+impl core::fmt::Display for pavia_contract::fingerprint::FingerprintError
+impl core::fmt::Display for pavia_contract::manifest::ManifestError
+impl core::fmt::Display for pavia_contract::manifest::ReadError
+impl core::hash::Hash for pavia_contract::Bytes
+impl core::hash::Hash for pavia_contract::Timestamp
+impl core::hash::Hash for pavia_contract::Uuid
+impl core::hash::Hash for pavia_contract::manifest::Direction
+impl core::hash::Hash for pavia_contract::manifest::Mode
+impl core::hash::Hash for pavia_contract::manifest::Shape
+impl core::hash::Hash for pavia_contract::schema::Primitive
+impl core::marker::Copy for pavia_contract::Timestamp
+impl core::marker::Copy for pavia_contract::Uuid
+impl core::marker::Copy for pavia_contract::manifest::Direction
+impl core::marker::Copy for pavia_contract::manifest::Mode
+impl core::marker::Copy for pavia_contract::manifest::Shape
+impl core::marker::Copy for pavia_contract::schema::Primitive
+impl core::marker::Freeze for pavia_contract::Bytes
+impl core::marker::Freeze for pavia_contract::Timestamp
+impl core::marker::Freeze for pavia_contract::TypeError
+impl core::marker::Freeze for pavia_contract::TypeTable
+impl core::marker::Freeze for pavia_contract::Uuid
+impl core::marker::Freeze for pavia_contract::fingerprint::FingerprintError
+impl core::marker::Freeze for pavia_contract::manifest::Call
+impl core::marker::Freeze for pavia_contract::manifest::Channel
+impl core::marker::Freeze for pavia_contract::manifest::Datagram
+impl core::marker::Freeze for pavia_contract::manifest::Direction
+impl core::marker::Freeze for pavia_contract::manifest::Manifest
+impl core::marker::Freeze for pavia_contract::manifest::ManifestError
+impl core::marker::Freeze for pavia_contract::manifest::Method
+impl core::marker::Freeze for pavia_contract::manifest::Mode
+impl core::marker::Freeze for pavia_contract::manifest::Param
+impl core::marker::Freeze for pavia_contract::manifest::ReadError
+impl core::marker::Freeze for pavia_contract::manifest::Service
+impl core::marker::Freeze for pavia_contract::manifest::Shape
+impl core::marker::Freeze for pavia_contract::schema::Definition
+impl core::marker::Freeze for pavia_contract::schema::Enum
+impl core::marker::Freeze for pavia_contract::schema::Field
+impl core::marker::Freeze for pavia_contract::schema::Primitive
+impl core::marker::Freeze for pavia_contract::schema::Struct
+impl core::marker::Freeze for pavia_contract::schema::Type
+impl core::marker::Freeze for pavia_contract::schema::Variant
+impl core::marker::Send for pavia_contract::Bytes
+impl core::marker::Send for pavia_contract::Timestamp
+impl core::marker::Send for pavia_contract::TypeError
+impl core::marker::Send for pavia_contract::TypeTable
+impl core::marker::Send for pavia_contract::Uuid
+impl core::marker::Send for pavia_contract::fingerprint::FingerprintError
+impl core::marker::Send for pavia_contract::manifest::Call
+impl core::marker::Send for pavia_contract::manifest::Channel
+impl core::marker::Send for pavia_contract::manifest::Datagram
+impl core::marker::Send for pavia_contract::manifest::Direction
+impl core::marker::Send for pavia_contract::manifest::Manifest
+impl core::marker::Send for pavia_contract::manifest::ManifestError
+impl core::marker::Send for pavia_contract::manifest::Method
+impl core::marker::Send for pavia_contract::manifest::Mode
+impl core::marker::Send for pavia_contract::manifest::Param
+impl core::marker::Send for pavia_contract::manifest::ReadError
+impl core::marker::Send for pavia_contract::manifest::Service
+impl core::marker::Send for pavia_contract::manifest::Shape
+impl core::marker::Send for pavia_contract::schema::Definition
+impl core::marker::Send for pavia_contract::schema::Enum
+impl core::marker::Send for pavia_contract::schema::Field
+impl core::marker::Send for pavia_contract::schema::Primitive
+impl core::marker::Send for pavia_contract::schema::Struct
+impl core::marker::Send for pavia_contract::schema::Type
+impl core::marker::Send for pavia_contract::schema::Variant
+impl core::marker::StructuralPartialEq for pavia_contract::Bytes
+impl core::marker::StructuralPartialEq for pavia_contract::Timestamp
+impl core::marker::StructuralPartialEq for pavia_contract::TypeError
+impl core::marker::StructuralPartialEq for pavia_contract::Uuid
+impl core::marker::StructuralPartialEq for pavia_contract::fingerprint::FingerprintError
+impl core::marker::StructuralPartialEq for pavia_contract::manifest::Call
+impl core::marker::StructuralPartialEq for pavia_contract::manifest::Channel
+impl core::marker::StructuralPartialEq for pavia_contract::manifest::Datagram
+impl core::marker::StructuralPartialEq for pavia_contract::manifest::Direction
+impl core::marker::StructuralPartialEq for pavia_contract::manifest::Manifest
+impl core::marker::StructuralPartialEq for pavia_contract::manifest::ManifestError
+impl core::marker::StructuralPartialEq for pavia_contract::manifest::Method
+impl core::marker::StructuralPartialEq for pavia_contract::manifest::Mode
+impl core::marker::StructuralPartialEq for pavia_contract::manifest::Param
+impl core::marker::StructuralPartialEq for pavia_contract::manifest::ReadError
+impl core::marker::StructuralPartialEq for pavia_contract::manifest::Service
+impl core::marker::StructuralPartialEq for pavia_contract::manifest::Shape
+impl core::marker::StructuralPartialEq for pavia_contract::schema::Definition
+impl core::marker::StructuralPartialEq for pavia_contract::schema::Enum
+impl core::marker::StructuralPartialEq for pavia_contract::schema::Field
+impl core::marker::StructuralPartialEq for pavia_contract::schema::Primitive
+impl core::marker::StructuralPartialEq for pavia_contract::schema::Struct
+impl core::marker::StructuralPartialEq for pavia_contract::schema::Type
+impl core::marker::StructuralPartialEq for pavia_contract::schema::Variant
+impl core::marker::Sync for pavia_contract::Bytes
+impl core::marker::Sync for pavia_contract::Timestamp
+impl core::marker::Sync for pavia_contract::TypeError
+impl core::marker::Sync for pavia_contract::TypeTable
+impl core::marker::Sync for pavia_contract::Uuid
+impl core::marker::Sync for pavia_contract::fingerprint::FingerprintError
+impl core::marker::Sync for pavia_contract::manifest::Call
+impl core::marker::Sync for pavia_contract::manifest::Channel
+impl core::marker::Sync for pavia_contract::manifest::Datagram
+impl core::marker::Sync for pavia_contract::manifest::Direction
+impl core::marker::Sync for pavia_contract::manifest::Manifest
+impl core::marker::Sync for pavia_contract::manifest::ManifestError
+impl core::marker::Sync for pavia_contract::manifest::Method
+impl core::marker::Sync for pavia_contract::manifest::Mode
+impl core::marker::Sync for pavia_contract::manifest::Param
+impl core::marker::Sync for pavia_contract::manifest::ReadError
+impl core::marker::Sync for pavia_contract::manifest::Service
+impl core::marker::Sync for pavia_contract::manifest::Shape
+impl core::marker::Sync for pavia_contract::schema::Definition
+impl core::marker::Sync for pavia_contract::schema::Enum
+impl core::marker::Sync for pavia_contract::schema::Field
+impl core::marker::Sync for pavia_contract::schema::Primitive
+impl core::marker::Sync for pavia_contract::schema::Struct
+impl core::marker::Sync for pavia_contract::schema::Type
+impl core::marker::Sync for pavia_contract::schema::Variant
+impl core::marker::Unpin for pavia_contract::Bytes
+impl core::marker::Unpin for pavia_contract::Timestamp
+impl core::marker::Unpin for pavia_contract::TypeError
+impl core::marker::Unpin for pavia_contract::TypeTable
+impl core::marker::Unpin for pavia_contract::Uuid
+impl core::marker::Unpin for pavia_contract::fingerprint::FingerprintError
+impl core::marker::Unpin for pavia_contract::manifest::Call
+impl core::marker::Unpin for pavia_contract::manifest::Channel
+impl core::marker::Unpin for pavia_contract::manifest::Datagram
+impl core::marker::Unpin for pavia_contract::manifest::Direction
+impl core::marker::Unpin for pavia_contract::manifest::Manifest
+impl core::marker::Unpin for pavia_contract::manifest::ManifestError
+impl core::marker::Unpin for pavia_contract::manifest::Method
+impl core::marker::Unpin for pavia_contract::manifest::Mode
+impl core::marker::Unpin for pavia_contract::manifest::Param
+impl core::marker::Unpin for pavia_contract::manifest::ReadError
+impl core::marker::Unpin for pavia_contract::manifest::Service
+impl core::marker::Unpin for pavia_contract::manifest::Shape
+impl core::marker::Unpin for pavia_contract::schema::Definition
+impl core::marker::Unpin for pavia_contract::schema::Enum
+impl core::marker::Unpin for pavia_contract::schema::Field
+impl core::marker::Unpin for pavia_contract::schema::Primitive
+impl core::marker::Unpin for pavia_contract::schema::Struct
+impl core::marker::Unpin for pavia_contract::schema::Type
+impl core::marker::Unpin for pavia_contract::schema::Variant
+impl core::marker::UnsafeUnpin for pavia_contract::Bytes
+impl core::marker::UnsafeUnpin for pavia_contract::Timestamp
+impl core::marker::UnsafeUnpin for pavia_contract::TypeError
+impl core::marker::UnsafeUnpin for pavia_contract::TypeTable
+impl core::marker::UnsafeUnpin for pavia_contract::Uuid
+impl core::marker::UnsafeUnpin for pavia_contract::fingerprint::FingerprintError
+impl core::marker::UnsafeUnpin for pavia_contract::manifest::Call
+impl core::marker::UnsafeUnpin for pavia_contract::manifest::Channel
+impl core::marker::UnsafeUnpin for pavia_contract::manifest::Datagram
+impl core::marker::UnsafeUnpin for pavia_contract::manifest::Direction
+impl core::marker::UnsafeUnpin for pavia_contract::manifest::Manifest
+impl core::marker::UnsafeUnpin for pavia_contract::manifest::ManifestError
+impl core::marker::UnsafeUnpin for pavia_contract::manifest::Method
+impl core::marker::UnsafeUnpin for pavia_contract::manifest::Mode
+impl core::marker::UnsafeUnpin for pavia_contract::manifest::Param
+impl core::marker::UnsafeUnpin for pavia_contract::manifest::ReadError
+impl core::marker::UnsafeUnpin for pavia_contract::manifest::Service
+impl core::marker::UnsafeUnpin for pavia_contract::manifest::Shape
+impl core::marker::UnsafeUnpin for pavia_contract::schema::Definition
+impl core::marker::UnsafeUnpin for pavia_contract::schema::Enum
+impl core::marker::UnsafeUnpin for pavia_contract::schema::Field
+impl core::marker::UnsafeUnpin for pavia_contract::schema::Primitive
+impl core::marker::UnsafeUnpin for pavia_contract::schema::Struct
+impl core::marker::UnsafeUnpin for pavia_contract::schema::Type
+impl core::marker::UnsafeUnpin for pavia_contract::schema::Variant
+impl core::panic::unwind_safe::RefUnwindSafe for pavia_contract::Bytes
+impl core::panic::unwind_safe::RefUnwindSafe for pavia_contract::Timestamp
+impl core::panic::unwind_safe::RefUnwindSafe for pavia_contract::TypeError
+impl core::panic::unwind_safe::RefUnwindSafe for pavia_contract::TypeTable
+impl core::panic::unwind_safe::RefUnwindSafe for pavia_contract::Uuid
+impl core::panic::unwind_safe::RefUnwindSafe for pavia_contract::fingerprint::FingerprintError
+impl core::panic::unwind_safe::RefUnwindSafe for pavia_contract::manifest::Call
+impl core::panic::unwind_safe::RefUnwindSafe for pavia_contract::manifest::Channel
+impl core::panic::unwind_safe::RefUnwindSafe for pavia_contract::manifest::Datagram
+impl core::panic::unwind_safe::RefUnwindSafe for pavia_contract::manifest::Direction
+impl core::panic::unwind_safe::RefUnwindSafe for pavia_contract::manifest::Manifest
+impl core::panic::unwind_safe::RefUnwindSafe for pavia_contract::manifest::ManifestError
+impl core::panic::unwind_safe::RefUnwindSafe for pavia_contract::manifest::Method
+impl core::panic::unwind_safe::RefUnwindSafe for pavia_contract::manifest::Mode
+impl core::panic::unwind_safe::RefUnwindSafe for pavia_contract::manifest::Param
+impl core::panic::unwind_safe::RefUnwindSafe for pavia_contract::manifest::ReadError
+impl core::panic::unwind_safe::RefUnwindSafe for pavia_contract::manifest::Service
+impl core::panic::unwind_safe::RefUnwindSafe for pavia_contract::manifest::Shape
+impl core::panic::unwind_safe::RefUnwindSafe for pavia_contract::schema::Definition
+impl core::panic::unwind_safe::RefUnwindSafe for pavia_contract::schema::Enum
+impl core::panic::unwind_safe::RefUnwindSafe for pavia_contract::schema::Field
+impl core::panic::unwind_safe::RefUnwindSafe for pavia_contract::schema::Primitive
+impl core::panic::unwind_safe::RefUnwindSafe for pavia_contract::schema::Struct
+impl core::panic::unwind_safe::RefUnwindSafe for pavia_contract::schema::Type
+impl core::panic::unwind_safe::RefUnwindSafe for pavia_contract::schema::Variant
+impl core::panic::unwind_safe::UnwindSafe for pavia_contract::Bytes
+impl core::panic::unwind_safe::UnwindSafe for pavia_contract::Timestamp
+impl core::panic::unwind_safe::UnwindSafe for pavia_contract::TypeError
+impl core::panic::unwind_safe::UnwindSafe for pavia_contract::TypeTable
+impl core::panic::unwind_safe::UnwindSafe for pavia_contract::Uuid
+impl core::panic::unwind_safe::UnwindSafe for pavia_contract::fingerprint::FingerprintError
+impl core::panic::unwind_safe::UnwindSafe for pavia_contract::manifest::Call
+impl core::panic::unwind_safe::UnwindSafe for pavia_contract::manifest::Channel
+impl core::panic::unwind_safe::UnwindSafe for pavia_contract::manifest::Datagram
+impl core::panic::unwind_safe::UnwindSafe for pavia_contract::manifest::Direction
+impl core::panic::unwind_safe::UnwindSafe for pavia_contract::manifest::Manifest
+impl core::panic::unwind_safe::UnwindSafe for pavia_contract::manifest::ManifestError
+impl core::panic::unwind_safe::UnwindSafe for pavia_contract::manifest::Method
+impl core::panic::unwind_safe::UnwindSafe for pavia_contract::manifest::Mode
+impl core::panic::unwind_safe::UnwindSafe for pavia_contract::manifest::Param
+impl core::panic::unwind_safe::UnwindSafe for pavia_contract::manifest::ReadError
+impl core::panic::unwind_safe::UnwindSafe for pavia_contract::manifest::Service
+impl core::panic::unwind_safe::UnwindSafe for pavia_contract::manifest::Shape
+impl core::panic::unwind_safe::UnwindSafe for pavia_contract::schema::Definition
+impl core::panic::unwind_safe::UnwindSafe for pavia_contract::schema::Enum
+impl core::panic::unwind_safe::UnwindSafe for pavia_contract::schema::Field
+impl core::panic::unwind_safe::UnwindSafe for pavia_contract::schema::Primitive
+impl core::panic::unwind_safe::UnwindSafe for pavia_contract::schema::Struct
+impl core::panic::unwind_safe::UnwindSafe for pavia_contract::schema::Type
+impl core::panic::unwind_safe::UnwindSafe for pavia_contract::schema::Variant
+impl pavia_contract::Bytes
+impl pavia_contract::Contract for ()
+impl pavia_contract::Contract for alloc::string::String
+impl pavia_contract::Contract for bool
+impl pavia_contract::Contract for f32
+impl pavia_contract::Contract for f64
+impl pavia_contract::Contract for i16
+impl pavia_contract::Contract for i32
+impl pavia_contract::Contract for i64
+impl pavia_contract::Contract for i8
+impl pavia_contract::Contract for pavia_contract::Bytes
+impl pavia_contract::Contract for pavia_contract::Bytes
+impl pavia_contract::Contract for pavia_contract::Timestamp
+impl pavia_contract::Contract for pavia_contract::Timestamp
+impl pavia_contract::Contract for pavia_contract::Uuid
+impl pavia_contract::Contract for pavia_contract::Uuid
+impl pavia_contract::Contract for u16
+impl pavia_contract::Contract for u32
+impl pavia_contract::Contract for u64
+impl pavia_contract::Contract for u8
+impl pavia_contract::MapKey for alloc::string::String
+impl pavia_contract::OptionValue for alloc::string::String
+impl pavia_contract::OptionValue for bool
+impl pavia_contract::OptionValue for f32
+impl pavia_contract::OptionValue for f64
+impl pavia_contract::OptionValue for i16
+impl pavia_contract::OptionValue for i32
+impl pavia_contract::OptionValue for i64
+impl pavia_contract::OptionValue for i8
+impl pavia_contract::OptionValue for pavia_contract::Bytes
+impl pavia_contract::OptionValue for pavia_contract::Bytes
+impl pavia_contract::OptionValue for pavia_contract::Timestamp
+impl pavia_contract::OptionValue for pavia_contract::Timestamp
+impl pavia_contract::OptionValue for pavia_contract::Uuid
+impl pavia_contract::OptionValue for pavia_contract::Uuid
+impl pavia_contract::OptionValue for u16
+impl pavia_contract::OptionValue for u32
+impl pavia_contract::OptionValue for u64
+impl pavia_contract::OptionValue for u8
+impl pavia_contract::Timestamp
+impl pavia_contract::TypeTable
+impl pavia_contract::Uuid
+impl pavia_contract::manifest::Call
+impl pavia_contract::manifest::Channel
+impl pavia_contract::manifest::Datagram
+impl pavia_contract::manifest::Direction
+impl pavia_contract::manifest::Manifest
+impl pavia_contract::manifest::Manifest
+impl pavia_contract::manifest::Method
+impl pavia_contract::manifest::Mode
+impl pavia_contract::manifest::Param
+impl pavia_contract::manifest::Service
+impl pavia_contract::manifest::Shape
+impl pavia_contract::manifest::UnitTypes<'_>
+impl pavia_contract::schema::Definition
+impl pavia_contract::schema::Enum
+impl pavia_contract::schema::Field
+impl pavia_contract::schema::Primitive
+impl pavia_contract::schema::Struct
+impl pavia_contract::schema::Type
+impl pavia_contract::schema::Variant
+impl<'m> core::fmt::Debug for pavia_contract::manifest::UnitTypes<'m>
+impl<'m> core::marker::Freeze for pavia_contract::manifest::UnitTypes<'m>
+impl<'m> core::marker::Send for pavia_contract::manifest::UnitTypes<'m>
+impl<'m> core::marker::Sync for pavia_contract::manifest::UnitTypes<'m>
+impl<'m> core::marker::Unpin for pavia_contract::manifest::UnitTypes<'m>
+impl<'m> core::marker::UnsafeUnpin for pavia_contract::manifest::UnitTypes<'m>
+impl<'m> core::panic::unwind_safe::RefUnwindSafe for pavia_contract::manifest::UnitTypes<'m>
+impl<'m> core::panic::unwind_safe::UnwindSafe for pavia_contract::manifest::UnitTypes<'m>
+impl<A: pavia_contract::Contract, B: pavia_contract::Contract, C: pavia_contract::Contract, D: pavia_contract::Contract, E: pavia_contract::Contract, F: pavia_contract::Contract, G: pavia_contract::Contract, H: pavia_contract::Contract> pavia_contract::Contract for (A, B, C, D, E, F, G, H)
+impl<A: pavia_contract::Contract, B: pavia_contract::Contract, C: pavia_contract::Contract, D: pavia_contract::Contract, E: pavia_contract::Contract, F: pavia_contract::Contract, G: pavia_contract::Contract, H: pavia_contract::Contract> pavia_contract::OptionValue for (A, B, C, D, E, F, G, H)
+impl<A: pavia_contract::Contract, B: pavia_contract::Contract, C: pavia_contract::Contract, D: pavia_contract::Contract, E: pavia_contract::Contract, F: pavia_contract::Contract, G: pavia_contract::Contract> pavia_contract::Contract for (A, B, C, D, E, F, G)
+impl<A: pavia_contract::Contract, B: pavia_contract::Contract, C: pavia_contract::Contract, D: pavia_contract::Contract, E: pavia_contract::Contract, F: pavia_contract::Contract, G: pavia_contract::Contract> pavia_contract::OptionValue for (A, B, C, D, E, F, G)
+impl<A: pavia_contract::Contract, B: pavia_contract::Contract, C: pavia_contract::Contract, D: pavia_contract::Contract, E: pavia_contract::Contract, F: pavia_contract::Contract> pavia_contract::Contract for (A, B, C, D, E, F)
+impl<A: pavia_contract::Contract, B: pavia_contract::Contract, C: pavia_contract::Contract, D: pavia_contract::Contract, E: pavia_contract::Contract, F: pavia_contract::Contract> pavia_contract::OptionValue for (A, B, C, D, E, F)
+impl<A: pavia_contract::Contract, B: pavia_contract::Contract, C: pavia_contract::Contract, D: pavia_contract::Contract, E: pavia_contract::Contract> pavia_contract::Contract for (A, B, C, D, E)
+impl<A: pavia_contract::Contract, B: pavia_contract::Contract, C: pavia_contract::Contract, D: pavia_contract::Contract, E: pavia_contract::Contract> pavia_contract::OptionValue for (A, B, C, D, E)
+impl<A: pavia_contract::Contract, B: pavia_contract::Contract, C: pavia_contract::Contract, D: pavia_contract::Contract> pavia_contract::Contract for (A, B, C, D)
+impl<A: pavia_contract::Contract, B: pavia_contract::Contract, C: pavia_contract::Contract, D: pavia_contract::Contract> pavia_contract::OptionValue for (A, B, C, D)
+impl<A: pavia_contract::Contract, B: pavia_contract::Contract, C: pavia_contract::Contract> pavia_contract::Contract for (A, B, C)
+impl<A: pavia_contract::Contract, B: pavia_contract::Contract, C: pavia_contract::Contract> pavia_contract::OptionValue for (A, B, C)
+impl<A: pavia_contract::Contract, B: pavia_contract::Contract> pavia_contract::Contract for (A, B)
+impl<A: pavia_contract::Contract, B: pavia_contract::Contract> pavia_contract::OptionValue for (A, B)
+impl<A: pavia_contract::Contract> pavia_contract::Contract for (A)
+impl<A: pavia_contract::Contract> pavia_contract::OptionValue for (A)
+impl<K: pavia_contract::MapKey, V: pavia_contract::Contract, S: 'static> pavia_contract::Contract for std::collections::hash::map::HashMap<K, V, S>
+impl<K: pavia_contract::MapKey, V: pavia_contract::Contract, S: 'static> pavia_contract::OptionValue for std::collections::hash::map::HashMap<K, V, S>
+impl<K: pavia_contract::MapKey, V: pavia_contract::Contract> pavia_contract::Contract for alloc::collections::btree::map::BTreeMap<K, V>
+impl<K: pavia_contract::MapKey, V: pavia_contract::Contract> pavia_contract::OptionValue for alloc::collections::btree::map::BTreeMap<K, V>
+impl<T, U> core::convert::Into<U> for pavia_contract::Bytes where U: core::convert::From<T>
+impl<T, U> core::convert::Into<U> for pavia_contract::Timestamp where U: core::convert::From<T>
+impl<T, U> core::convert::Into<U> for pavia_contract::TypeError where U: core::convert::From<T>
+impl<T, U> core::convert::Into<U> for pavia_contract::TypeTable where U: core::convert::From<T>
+impl<T, U> core::convert::Into<U> for pavia_contract::Uuid where U: core::convert::From<T>
+impl<T, U> core::convert::Into<U> for pavia_contract::fingerprint::FingerprintError where U: core::convert::From<T>
+impl<T, U> core::convert::Into<U> for pavia_contract::manifest::Call where U: core::convert::From<T>
+impl<T, U> core::convert::Into<U> for pavia_contract::manifest::Channel where U: core::convert::From<T>
+impl<T, U> core::convert::Into<U> for pavia_contract::manifest::Datagram where U: core::convert::From<T>
+impl<T, U> core::convert::Into<U> for pavia_contract::manifest::Direction where U: core::convert::From<T>
+impl<T, U> core::convert::Into<U> for pavia_contract::manifest::Manifest where U: core::convert::From<T>
+impl<T, U> core::convert::Into<U> for pavia_contract::manifest::ManifestError where U: core::convert::From<T>
+impl<T, U> core::convert::Into<U> for pavia_contract::manifest::Method where U: core::convert::From<T>
+impl<T, U> core::convert::Into<U> for pavia_contract::manifest::Mode where U: core::convert::From<T>
+impl<T, U> core::convert::Into<U> for pavia_contract::manifest::Param where U: core::convert::From<T>
+impl<T, U> core::convert::Into<U> for pavia_contract::manifest::ReadError where U: core::convert::From<T>
+impl<T, U> core::convert::Into<U> for pavia_contract::manifest::Service where U: core::convert::From<T>
+impl<T, U> core::convert::Into<U> for pavia_contract::manifest::Shape where U: core::convert::From<T>
+impl<T, U> core::convert::Into<U> for pavia_contract::manifest::UnitTypes<'m> where U: core::convert::From<T>
+impl<T, U> core::convert::Into<U> for pavia_contract::schema::Definition where U: core::convert::From<T>
+impl<T, U> core::convert::Into<U> for pavia_contract::schema::Enum where U: core::convert::From<T>
+impl<T, U> core::convert::Into<U> for pavia_contract::schema::Field where U: core::convert::From<T>
+impl<T, U> core::convert::Into<U> for pavia_contract::schema::Primitive where U: core::convert::From<T>
+impl<T, U> core::convert::Into<U> for pavia_contract::schema::Struct where U: core::convert::From<T>
+impl<T, U> core::convert::Into<U> for pavia_contract::schema::Type where U: core::convert::From<T>
+impl<T, U> core::convert::Into<U> for pavia_contract::schema::Variant where U: core::convert::From<T>
+impl<T, U> core::convert::TryFrom<U> for pavia_contract::Bytes where U: core::convert::Into<T>
+impl<T, U> core::convert::TryFrom<U> for pavia_contract::Timestamp where U: core::convert::Into<T>
+impl<T, U> core::convert::TryFrom<U> for pavia_contract::TypeError where U: core::convert::Into<T>
+impl<T, U> core::convert::TryFrom<U> for pavia_contract::TypeTable where U: core::convert::Into<T>
+impl<T, U> core::convert::TryFrom<U> for pavia_contract::Uuid where U: core::convert::Into<T>
+impl<T, U> core::convert::TryFrom<U> for pavia_contract::fingerprint::FingerprintError where U: core::convert::Into<T>
+impl<T, U> core::convert::TryFrom<U> for pavia_contract::manifest::Call where U: core::convert::Into<T>
+impl<T, U> core::convert::TryFrom<U> for pavia_contract::manifest::Channel where U: core::convert::Into<T>
+impl<T, U> core::convert::TryFrom<U> for pavia_contract::manifest::Datagram where U: core::convert::Into<T>
+impl<T, U> core::convert::TryFrom<U> for pavia_contract::manifest::Direction where U: core::convert::Into<T>
+impl<T, U> core::convert::TryFrom<U> for pavia_contract::manifest::Manifest where U: core::convert::Into<T>
+impl<T, U> core::convert::TryFrom<U> for pavia_contract::manifest::ManifestError where U: core::convert::Into<T>
+impl<T, U> core::convert::TryFrom<U> for pavia_contract::manifest::Method where U: core::convert::Into<T>
+impl<T, U> core::convert::TryFrom<U> for pavia_contract::manifest::Mode where U: core::convert::Into<T>
+impl<T, U> core::convert::TryFrom<U> for pavia_contract::manifest::Param where U: core::convert::Into<T>
+impl<T, U> core::convert::TryFrom<U> for pavia_contract::manifest::ReadError where U: core::convert::Into<T>
+impl<T, U> core::convert::TryFrom<U> for pavia_contract::manifest::Service where U: core::convert::Into<T>
+impl<T, U> core::convert::TryFrom<U> for pavia_contract::manifest::Shape where U: core::convert::Into<T>
+impl<T, U> core::convert::TryFrom<U> for pavia_contract::manifest::UnitTypes<'m> where U: core::convert::Into<T>
+impl<T, U> core::convert::TryFrom<U> for pavia_contract::schema::Definition where U: core::convert::Into<T>
+impl<T, U> core::convert::TryFrom<U> for pavia_contract::schema::Enum where U: core::convert::Into<T>
+impl<T, U> core::convert::TryFrom<U> for pavia_contract::schema::Field where U: core::convert::Into<T>
+impl<T, U> core::convert::TryFrom<U> for pavia_contract::schema::Primitive where U: core::convert::Into<T>
+impl<T, U> core::convert::TryFrom<U> for pavia_contract::schema::Struct where U: core::convert::Into<T>
+impl<T, U> core::convert::TryFrom<U> for pavia_contract::schema::Type where U: core::convert::Into<T>
+impl<T, U> core::convert::TryFrom<U> for pavia_contract::schema::Variant where U: core::convert::Into<T>
+impl<T, U> core::convert::TryInto<U> for pavia_contract::Bytes where U: core::convert::TryFrom<T>
+impl<T, U> core::convert::TryInto<U> for pavia_contract::Timestamp where U: core::convert::TryFrom<T>
+impl<T, U> core::convert::TryInto<U> for pavia_contract::TypeError where U: core::convert::TryFrom<T>
+impl<T, U> core::convert::TryInto<U> for pavia_contract::TypeTable where U: core::convert::TryFrom<T>
+impl<T, U> core::convert::TryInto<U> for pavia_contract::Uuid where U: core::convert::TryFrom<T>
+impl<T, U> core::convert::TryInto<U> for pavia_contract::fingerprint::FingerprintError where U: core::convert::TryFrom<T>
+impl<T, U> core::convert::TryInto<U> for pavia_contract::manifest::Call where U: core::convert::TryFrom<T>
+impl<T, U> core::convert::TryInto<U> for pavia_contract::manifest::Channel where U: core::convert::TryFrom<T>
+impl<T, U> core::convert::TryInto<U> for pavia_contract::manifest::Datagram where U: core::convert::TryFrom<T>
+impl<T, U> core::convert::TryInto<U> for pavia_contract::manifest::Direction where U: core::convert::TryFrom<T>
+impl<T, U> core::convert::TryInto<U> for pavia_contract::manifest::Manifest where U: core::convert::TryFrom<T>
+impl<T, U> core::convert::TryInto<U> for pavia_contract::manifest::ManifestError where U: core::convert::TryFrom<T>
+impl<T, U> core::convert::TryInto<U> for pavia_contract::manifest::Method where U: core::convert::TryFrom<T>
+impl<T, U> core::convert::TryInto<U> for pavia_contract::manifest::Mode where U: core::convert::TryFrom<T>
+impl<T, U> core::convert::TryInto<U> for pavia_contract::manifest::Param where U: core::convert::TryFrom<T>
+impl<T, U> core::convert::TryInto<U> for pavia_contract::manifest::ReadError where U: core::convert::TryFrom<T>
+impl<T, U> core::convert::TryInto<U> for pavia_contract::manifest::Service where U: core::convert::TryFrom<T>
+impl<T, U> core::convert::TryInto<U> for pavia_contract::manifest::Shape where U: core::convert::TryFrom<T>
+impl<T, U> core::convert::TryInto<U> for pavia_contract::manifest::UnitTypes<'m> where U: core::convert::TryFrom<T>
+impl<T, U> core::convert::TryInto<U> for pavia_contract::schema::Definition where U: core::convert::TryFrom<T>
+impl<T, U> core::convert::TryInto<U> for pavia_contract::schema::Enum where U: core::convert::TryFrom<T>
+impl<T, U> core::convert::TryInto<U> for pavia_contract::schema::Field where U: core::convert::TryFrom<T>
+impl<T, U> core::convert::TryInto<U> for pavia_contract::schema::Primitive where U: core::convert::TryFrom<T>
+impl<T, U> core::convert::TryInto<U> for pavia_contract::schema::Struct where U: core::convert::TryFrom<T>
+impl<T, U> core::convert::TryInto<U> for pavia_contract::schema::Type where U: core::convert::TryFrom<T>
+impl<T, U> core::convert::TryInto<U> for pavia_contract::schema::Variant where U: core::convert::TryFrom<T>
+impl<T: pavia_contract::Contract> pavia_contract::Contract for alloc::boxed::Box<T>
+impl<T: pavia_contract::Contract> pavia_contract::Contract for alloc::vec::Vec<T>
+impl<T: pavia_contract::Contract> pavia_contract::OptionValue for alloc::vec::Vec<T>
+impl<T: pavia_contract::OptionValue> pavia_contract::Contract for core::option::Option<T>
+impl<T: pavia_contract::OptionValue> pavia_contract::OptionValue for alloc::boxed::Box<T>
+impl<T: pavia_contract::OptionValue> pavia_contract::OptionValue for core::option::Option<T>
+impl<T> alloc::borrow::ToOwned for pavia_contract::Bytes where T: core::clone::Clone
+impl<T> alloc::borrow::ToOwned for pavia_contract::Timestamp where T: core::clone::Clone
+impl<T> alloc::borrow::ToOwned for pavia_contract::TypeError where T: core::clone::Clone
+impl<T> alloc::borrow::ToOwned for pavia_contract::Uuid where T: core::clone::Clone
+impl<T> alloc::borrow::ToOwned for pavia_contract::fingerprint::FingerprintError where T: core::clone::Clone
+impl<T> alloc::borrow::ToOwned for pavia_contract::manifest::Call where T: core::clone::Clone
+impl<T> alloc::borrow::ToOwned for pavia_contract::manifest::Channel where T: core::clone::Clone
+impl<T> alloc::borrow::ToOwned for pavia_contract::manifest::Datagram where T: core::clone::Clone
+impl<T> alloc::borrow::ToOwned for pavia_contract::manifest::Direction where T: core::clone::Clone
+impl<T> alloc::borrow::ToOwned for pavia_contract::manifest::Manifest where T: core::clone::Clone
+impl<T> alloc::borrow::ToOwned for pavia_contract::manifest::ManifestError where T: core::clone::Clone
+impl<T> alloc::borrow::ToOwned for pavia_contract::manifest::Method where T: core::clone::Clone
+impl<T> alloc::borrow::ToOwned for pavia_contract::manifest::Mode where T: core::clone::Clone
+impl<T> alloc::borrow::ToOwned for pavia_contract::manifest::Param where T: core::clone::Clone
+impl<T> alloc::borrow::ToOwned for pavia_contract::manifest::ReadError where T: core::clone::Clone
+impl<T> alloc::borrow::ToOwned for pavia_contract::manifest::Service where T: core::clone::Clone
+impl<T> alloc::borrow::ToOwned for pavia_contract::manifest::Shape where T: core::clone::Clone
+impl<T> alloc::borrow::ToOwned for pavia_contract::schema::Definition where T: core::clone::Clone
+impl<T> alloc::borrow::ToOwned for pavia_contract::schema::Enum where T: core::clone::Clone
+impl<T> alloc::borrow::ToOwned for pavia_contract::schema::Field where T: core::clone::Clone
+impl<T> alloc::borrow::ToOwned for pavia_contract::schema::Primitive where T: core::clone::Clone
+impl<T> alloc::borrow::ToOwned for pavia_contract::schema::Struct where T: core::clone::Clone
+impl<T> alloc::borrow::ToOwned for pavia_contract::schema::Type where T: core::clone::Clone
+impl<T> alloc::borrow::ToOwned for pavia_contract::schema::Variant where T: core::clone::Clone
+impl<T> alloc::string::ToString for pavia_contract::TypeError where T: core::fmt::Display + ?core::marker::Sized
+impl<T> alloc::string::ToString for pavia_contract::fingerprint::FingerprintError where T: core::fmt::Display + ?core::marker::Sized
+impl<T> alloc::string::ToString for pavia_contract::manifest::ManifestError where T: core::fmt::Display + ?core::marker::Sized
+impl<T> alloc::string::ToString for pavia_contract::manifest::ReadError where T: core::fmt::Display + ?core::marker::Sized
+impl<T> core::any::Any for pavia_contract::Bytes where T: 'static + ?core::marker::Sized
+impl<T> core::any::Any for pavia_contract::Timestamp where T: 'static + ?core::marker::Sized
+impl<T> core::any::Any for pavia_contract::TypeError where T: 'static + ?core::marker::Sized
+impl<T> core::any::Any for pavia_contract::TypeTable where T: 'static + ?core::marker::Sized
+impl<T> core::any::Any for pavia_contract::Uuid where T: 'static + ?core::marker::Sized
+impl<T> core::any::Any for pavia_contract::fingerprint::FingerprintError where T: 'static + ?core::marker::Sized
+impl<T> core::any::Any for pavia_contract::manifest::Call where T: 'static + ?core::marker::Sized
+impl<T> core::any::Any for pavia_contract::manifest::Channel where T: 'static + ?core::marker::Sized
+impl<T> core::any::Any for pavia_contract::manifest::Datagram where T: 'static + ?core::marker::Sized
+impl<T> core::any::Any for pavia_contract::manifest::Direction where T: 'static + ?core::marker::Sized
+impl<T> core::any::Any for pavia_contract::manifest::Manifest where T: 'static + ?core::marker::Sized
+impl<T> core::any::Any for pavia_contract::manifest::ManifestError where T: 'static + ?core::marker::Sized
+impl<T> core::any::Any for pavia_contract::manifest::Method where T: 'static + ?core::marker::Sized
+impl<T> core::any::Any for pavia_contract::manifest::Mode where T: 'static + ?core::marker::Sized
+impl<T> core::any::Any for pavia_contract::manifest::Param where T: 'static + ?core::marker::Sized
+impl<T> core::any::Any for pavia_contract::manifest::ReadError where T: 'static + ?core::marker::Sized
+impl<T> core::any::Any for pavia_contract::manifest::Service where T: 'static + ?core::marker::Sized
+impl<T> core::any::Any for pavia_contract::manifest::Shape where T: 'static + ?core::marker::Sized
+impl<T> core::any::Any for pavia_contract::manifest::UnitTypes<'m> where T: 'static + ?core::marker::Sized
+impl<T> core::any::Any for pavia_contract::schema::Definition where T: 'static + ?core::marker::Sized
+impl<T> core::any::Any for pavia_contract::schema::Enum where T: 'static + ?core::marker::Sized
+impl<T> core::any::Any for pavia_contract::schema::Field where T: 'static + ?core::marker::Sized
+impl<T> core::any::Any for pavia_contract::schema::Primitive where T: 'static + ?core::marker::Sized
+impl<T> core::any::Any for pavia_contract::schema::Struct where T: 'static + ?core::marker::Sized
+impl<T> core::any::Any for pavia_contract::schema::Type where T: 'static + ?core::marker::Sized
+impl<T> core::any::Any for pavia_contract::schema::Variant where T: 'static + ?core::marker::Sized
+impl<T> core::borrow::Borrow<T> for pavia_contract::Bytes where T: ?core::marker::Sized
+impl<T> core::borrow::Borrow<T> for pavia_contract::Timestamp where T: ?core::marker::Sized
+impl<T> core::borrow::Borrow<T> for pavia_contract::TypeError where T: ?core::marker::Sized
+impl<T> core::borrow::Borrow<T> for pavia_contract::TypeTable where T: ?core::marker::Sized
+impl<T> core::borrow::Borrow<T> for pavia_contract::Uuid where T: ?core::marker::Sized
+impl<T> core::borrow::Borrow<T> for pavia_contract::fingerprint::FingerprintError where T: ?core::marker::Sized
+impl<T> core::borrow::Borrow<T> for pavia_contract::manifest::Call where T: ?core::marker::Sized
+impl<T> core::borrow::Borrow<T> for pavia_contract::manifest::Channel where T: ?core::marker::Sized
+impl<T> core::borrow::Borrow<T> for pavia_contract::manifest::Datagram where T: ?core::marker::Sized
+impl<T> core::borrow::Borrow<T> for pavia_contract::manifest::Direction where T: ?core::marker::Sized
+impl<T> core::borrow::Borrow<T> for pavia_contract::manifest::Manifest where T: ?core::marker::Sized
+impl<T> core::borrow::Borrow<T> for pavia_contract::manifest::ManifestError where T: ?core::marker::Sized
+impl<T> core::borrow::Borrow<T> for pavia_contract::manifest::Method where T: ?core::marker::Sized
+impl<T> core::borrow::Borrow<T> for pavia_contract::manifest::Mode where T: ?core::marker::Sized
+impl<T> core::borrow::Borrow<T> for pavia_contract::manifest::Param where T: ?core::marker::Sized
+impl<T> core::borrow::Borrow<T> for pavia_contract::manifest::ReadError where T: ?core::marker::Sized
+impl<T> core::borrow::Borrow<T> for pavia_contract::manifest::Service where T: ?core::marker::Sized
+impl<T> core::borrow::Borrow<T> for pavia_contract::manifest::Shape where T: ?core::marker::Sized
+impl<T> core::borrow::Borrow<T> for pavia_contract::manifest::UnitTypes<'m> where T: ?core::marker::Sized
+impl<T> core::borrow::Borrow<T> for pavia_contract::schema::Definition where T: ?core::marker::Sized
+impl<T> core::borrow::Borrow<T> for pavia_contract::schema::Enum where T: ?core::marker::Sized
+impl<T> core::borrow::Borrow<T> for pavia_contract::schema::Field where T: ?core::marker::Sized
+impl<T> core::borrow::Borrow<T> for pavia_contract::schema::Primitive where T: ?core::marker::Sized
+impl<T> core::borrow::Borrow<T> for pavia_contract::schema::Struct where T: ?core::marker::Sized
+impl<T> core::borrow::Borrow<T> for pavia_contract::schema::Type where T: ?core::marker::Sized
+impl<T> core::borrow::Borrow<T> for pavia_contract::schema::Variant where T: ?core::marker::Sized
+impl<T> core::borrow::BorrowMut<T> for pavia_contract::Bytes where T: ?core::marker::Sized
+impl<T> core::borrow::BorrowMut<T> for pavia_contract::Timestamp where T: ?core::marker::Sized
+impl<T> core::borrow::BorrowMut<T> for pavia_contract::TypeError where T: ?core::marker::Sized
+impl<T> core::borrow::BorrowMut<T> for pavia_contract::TypeTable where T: ?core::marker::Sized
+impl<T> core::borrow::BorrowMut<T> for pavia_contract::Uuid where T: ?core::marker::Sized
+impl<T> core::borrow::BorrowMut<T> for pavia_contract::fingerprint::FingerprintError where T: ?core::marker::Sized
+impl<T> core::borrow::BorrowMut<T> for pavia_contract::manifest::Call where T: ?core::marker::Sized
+impl<T> core::borrow::BorrowMut<T> for pavia_contract::manifest::Channel where T: ?core::marker::Sized
+impl<T> core::borrow::BorrowMut<T> for pavia_contract::manifest::Datagram where T: ?core::marker::Sized
+impl<T> core::borrow::BorrowMut<T> for pavia_contract::manifest::Direction where T: ?core::marker::Sized
+impl<T> core::borrow::BorrowMut<T> for pavia_contract::manifest::Manifest where T: ?core::marker::Sized
+impl<T> core::borrow::BorrowMut<T> for pavia_contract::manifest::ManifestError where T: ?core::marker::Sized
+impl<T> core::borrow::BorrowMut<T> for pavia_contract::manifest::Method where T: ?core::marker::Sized
+impl<T> core::borrow::BorrowMut<T> for pavia_contract::manifest::Mode where T: ?core::marker::Sized
+impl<T> core::borrow::BorrowMut<T> for pavia_contract::manifest::Param where T: ?core::marker::Sized
+impl<T> core::borrow::BorrowMut<T> for pavia_contract::manifest::ReadError where T: ?core::marker::Sized
+impl<T> core::borrow::BorrowMut<T> for pavia_contract::manifest::Service where T: ?core::marker::Sized
+impl<T> core::borrow::BorrowMut<T> for pavia_contract::manifest::Shape where T: ?core::marker::Sized
+impl<T> core::borrow::BorrowMut<T> for pavia_contract::manifest::UnitTypes<'m> where T: ?core::marker::Sized
+impl<T> core::borrow::BorrowMut<T> for pavia_contract::schema::Definition where T: ?core::marker::Sized
+impl<T> core::borrow::BorrowMut<T> for pavia_contract::schema::Enum where T: ?core::marker::Sized
+impl<T> core::borrow::BorrowMut<T> for pavia_contract::schema::Field where T: ?core::marker::Sized
+impl<T> core::borrow::BorrowMut<T> for pavia_contract::schema::Primitive where T: ?core::marker::Sized
+impl<T> core::borrow::BorrowMut<T> for pavia_contract::schema::Struct where T: ?core::marker::Sized
+impl<T> core::borrow::BorrowMut<T> for pavia_contract::schema::Type where T: ?core::marker::Sized
+impl<T> core::borrow::BorrowMut<T> for pavia_contract::schema::Variant where T: ?core::marker::Sized
+impl<T> core::clone::CloneToUninit for pavia_contract::Bytes where T: core::clone::Clone
+impl<T> core::clone::CloneToUninit for pavia_contract::Timestamp where T: core::clone::Clone
+impl<T> core::clone::CloneToUninit for pavia_contract::TypeError where T: core::clone::Clone
+impl<T> core::clone::CloneToUninit for pavia_contract::Uuid where T: core::clone::Clone
+impl<T> core::clone::CloneToUninit for pavia_contract::fingerprint::FingerprintError where T: core::clone::Clone
+impl<T> core::clone::CloneToUninit for pavia_contract::manifest::Call where T: core::clone::Clone
+impl<T> core::clone::CloneToUninit for pavia_contract::manifest::Channel where T: core::clone::Clone
+impl<T> core::clone::CloneToUninit for pavia_contract::manifest::Datagram where T: core::clone::Clone
+impl<T> core::clone::CloneToUninit for pavia_contract::manifest::Direction where T: core::clone::Clone
+impl<T> core::clone::CloneToUninit for pavia_contract::manifest::Manifest where T: core::clone::Clone
+impl<T> core::clone::CloneToUninit for pavia_contract::manifest::ManifestError where T: core::clone::Clone
+impl<T> core::clone::CloneToUninit for pavia_contract::manifest::Method where T: core::clone::Clone
+impl<T> core::clone::CloneToUninit for pavia_contract::manifest::Mode where T: core::clone::Clone
+impl<T> core::clone::CloneToUninit for pavia_contract::manifest::Param where T: core::clone::Clone
+impl<T> core::clone::CloneToUninit for pavia_contract::manifest::ReadError where T: core::clone::Clone
+impl<T> core::clone::CloneToUninit for pavia_contract::manifest::Service where T: core::clone::Clone
+impl<T> core::clone::CloneToUninit for pavia_contract::manifest::Shape where T: core::clone::Clone
+impl<T> core::clone::CloneToUninit for pavia_contract::schema::Definition where T: core::clone::Clone
+impl<T> core::clone::CloneToUninit for pavia_contract::schema::Enum where T: core::clone::Clone
+impl<T> core::clone::CloneToUninit for pavia_contract::schema::Field where T: core::clone::Clone
+impl<T> core::clone::CloneToUninit for pavia_contract::schema::Primitive where T: core::clone::Clone
+impl<T> core::clone::CloneToUninit for pavia_contract::schema::Struct where T: core::clone::Clone
+impl<T> core::clone::CloneToUninit for pavia_contract::schema::Type where T: core::clone::Clone
+impl<T> core::clone::CloneToUninit for pavia_contract::schema::Variant where T: core::clone::Clone
+impl<T> core::convert::From<T> for pavia_contract::Bytes
+impl<T> core::convert::From<T> for pavia_contract::Timestamp
+impl<T> core::convert::From<T> for pavia_contract::TypeError
+impl<T> core::convert::From<T> for pavia_contract::TypeTable
+impl<T> core::convert::From<T> for pavia_contract::Uuid
+impl<T> core::convert::From<T> for pavia_contract::fingerprint::FingerprintError
+impl<T> core::convert::From<T> for pavia_contract::manifest::Call
+impl<T> core::convert::From<T> for pavia_contract::manifest::Channel
+impl<T> core::convert::From<T> for pavia_contract::manifest::Datagram
+impl<T> core::convert::From<T> for pavia_contract::manifest::Direction
+impl<T> core::convert::From<T> for pavia_contract::manifest::Manifest
+impl<T> core::convert::From<T> for pavia_contract::manifest::ManifestError
+impl<T> core::convert::From<T> for pavia_contract::manifest::Method
+impl<T> core::convert::From<T> for pavia_contract::manifest::Mode
+impl<T> core::convert::From<T> for pavia_contract::manifest::Param
+impl<T> core::convert::From<T> for pavia_contract::manifest::ReadError
+impl<T> core::convert::From<T> for pavia_contract::manifest::Service
+impl<T> core::convert::From<T> for pavia_contract::manifest::Shape
+impl<T> core::convert::From<T> for pavia_contract::manifest::UnitTypes<'m>
+impl<T> core::convert::From<T> for pavia_contract::schema::Definition
+impl<T> core::convert::From<T> for pavia_contract::schema::Enum
+impl<T> core::convert::From<T> for pavia_contract::schema::Field
+impl<T> core::convert::From<T> for pavia_contract::schema::Primitive
+impl<T> core::convert::From<T> for pavia_contract::schema::Struct
+impl<T> core::convert::From<T> for pavia_contract::schema::Type
+impl<T> core::convert::From<T> for pavia_contract::schema::Variant
+impl<T> pavia_contract::OptionField for core::option::Option<T>
+impl<T> typenum::type_operators::Same for pavia_contract::Bytes
+impl<T> typenum::type_operators::Same for pavia_contract::Timestamp
+impl<T> typenum::type_operators::Same for pavia_contract::TypeError
+impl<T> typenum::type_operators::Same for pavia_contract::TypeTable
+impl<T> typenum::type_operators::Same for pavia_contract::Uuid
+impl<T> typenum::type_operators::Same for pavia_contract::fingerprint::FingerprintError
+impl<T> typenum::type_operators::Same for pavia_contract::manifest::Call
+impl<T> typenum::type_operators::Same for pavia_contract::manifest::Channel
+impl<T> typenum::type_operators::Same for pavia_contract::manifest::Datagram
+impl<T> typenum::type_operators::Same for pavia_contract::manifest::Direction
+impl<T> typenum::type_operators::Same for pavia_contract::manifest::Manifest
+impl<T> typenum::type_operators::Same for pavia_contract::manifest::ManifestError
+impl<T> typenum::type_operators::Same for pavia_contract::manifest::Method
+impl<T> typenum::type_operators::Same for pavia_contract::manifest::Mode
+impl<T> typenum::type_operators::Same for pavia_contract::manifest::Param
+impl<T> typenum::type_operators::Same for pavia_contract::manifest::ReadError
+impl<T> typenum::type_operators::Same for pavia_contract::manifest::Service
+impl<T> typenum::type_operators::Same for pavia_contract::manifest::Shape
+impl<T> typenum::type_operators::Same for pavia_contract::manifest::UnitTypes<'m>
+impl<T> typenum::type_operators::Same for pavia_contract::schema::Definition
+impl<T> typenum::type_operators::Same for pavia_contract::schema::Enum
+impl<T> typenum::type_operators::Same for pavia_contract::schema::Field
+impl<T> typenum::type_operators::Same for pavia_contract::schema::Primitive
+impl<T> typenum::type_operators::Same for pavia_contract::schema::Struct
+impl<T> typenum::type_operators::Same for pavia_contract::schema::Type
+impl<T> typenum::type_operators::Same for pavia_contract::schema::Variant
+pub const fn pavia_contract::Bytes::new(alloc::vec::Vec<u8>) -> Self
+pub const fn pavia_contract::Timestamp::from_unix_millis(i64) -> Self
+pub const fn pavia_contract::Timestamp::unix_millis(self) -> i64
+pub const fn pavia_contract::Uuid::bytes(self) -> [u8; 16]
+pub const fn pavia_contract::Uuid::from_bytes([u8; 16]) -> Self
+pub const fn pavia_contract::manifest::Call::accepts(&self) -> core::option::Option<&pavia_contract::schema::Type>
+pub const fn pavia_contract::manifest::Call::bidi(pavia_contract::schema::Type, pavia_contract::schema::Type) -> Self
+pub const fn pavia_contract::manifest::Call::client_stream(pavia_contract::schema::Type, pavia_contract::schema::Type) -> Self
+pub const fn pavia_contract::manifest::Call::error_type(&self) -> core::option::Option<&pavia_contract::schema::Type>
+pub const fn pavia_contract::manifest::Call::idempotent(self) -> Self
+pub const fn pavia_contract::manifest::Call::is_idempotent(&self) -> bool
+pub const fn pavia_contract::manifest::Call::returns(&self) -> core::option::Option<&pavia_contract::schema::Type>
+pub const fn pavia_contract::manifest::Call::server_stream(pavia_contract::schema::Type) -> Self
+pub const fn pavia_contract::manifest::Call::shape(&self) -> pavia_contract::manifest::Shape
+pub const fn pavia_contract::manifest::Call::unary(pavia_contract::schema::Type) -> Self
+pub const fn pavia_contract::manifest::Call::yields(&self) -> core::option::Option<&pavia_contract::schema::Type>
+pub const fn pavia_contract::manifest::Channel::history(self) -> Self
+pub const fn pavia_contract::manifest::Direction::name(self) -> &'static str
+pub const fn pavia_contract::manifest::Manifest::type_table(&self) -> &pavia_contract::schema::Types
+pub const fn pavia_contract::manifest::Method::as_call(&self) -> core::option::Option<&pavia_contract::manifest::Call>
+pub const fn pavia_contract::manifest::Mode::name(self) -> &'static str
+pub const fn pavia_contract::manifest::Param::ty(&self) -> &pavia_contract::schema::Type
+pub const fn pavia_contract::manifest::Shape::name(self) -> &'static str
+pub const fn pavia_contract::schema::Enum::is_open(&self) -> bool
+pub const fn pavia_contract::schema::Enum::new(alloc::vec::Vec<pavia_contract::schema::Variant>) -> Self
+pub const fn pavia_contract::schema::Enum::open(self) -> Self
+pub const fn pavia_contract::schema::Field::is_optional(&self) -> bool
+pub const fn pavia_contract::schema::Field::optional(self) -> Self
+pub const fn pavia_contract::schema::Field::ty(&self) -> &pavia_contract::schema::Type
+pub const fn pavia_contract::schema::Primitive::name(self) -> &'static str
+pub const fn pavia_contract::schema::Struct::new(alloc::vec::Vec<pavia_contract::schema::Field>) -> Self
+pub const fn pavia_contract::schema::Variant::ty(&self) -> core::option::Option<&pavia_contract::schema::Type>
+pub const pavia_contract::manifest::Direction::ALL: [Self; 3]
+pub const pavia_contract::manifest::FORMAT_VERSION: u64
+pub const pavia_contract::manifest::MAX_ERRORS: usize
+pub const pavia_contract::manifest::MAX_MANIFEST_BYTES: usize
+pub const pavia_contract::manifest::MAX_NAME_BYTES: usize
+pub const pavia_contract::manifest::MAX_TYPE_DEPTH: usize
+pub const pavia_contract::manifest::Mode::ALL: [Self; 2]
+pub const pavia_contract::manifest::Shape::ALL: [Self; 4]
+pub const pavia_contract::schema::Primitive::ALL: [Self; 17]
+pub enum pavia_contract::manifest::Direction
+pub enum pavia_contract::manifest::Mode
+pub enum pavia_contract::manifest::Shape
+pub fn ()::contract_type(&mut pavia_contract::TypeTable) -> pavia_contract::schema::Type
+pub fn ()::name() -> alloc::string::String
+pub fn (A)::contract_type(&mut pavia_contract::TypeTable) -> pavia_contract::schema::Type
+pub fn (A)::name() -> alloc::string::String
+pub fn (A, B)::contract_type(&mut pavia_contract::TypeTable) -> pavia_contract::schema::Type
+pub fn (A, B)::name() -> alloc::string::String
+pub fn (A, B, C)::contract_type(&mut pavia_contract::TypeTable) -> pavia_contract::schema::Type
+pub fn (A, B, C)::name() -> alloc::string::String
+pub fn (A, B, C, D)::contract_type(&mut pavia_contract::TypeTable) -> pavia_contract::schema::Type
+pub fn (A, B, C, D)::name() -> alloc::string::String
+pub fn (A, B, C, D, E)::contract_type(&mut pavia_contract::TypeTable) -> pavia_contract::schema::Type
+pub fn (A, B, C, D, E)::name() -> alloc::string::String
+pub fn (A, B, C, D, E, F)::contract_type(&mut pavia_contract::TypeTable) -> pavia_contract::schema::Type
+pub fn (A, B, C, D, E, F)::name() -> alloc::string::String
+pub fn (A, B, C, D, E, F, G)::contract_type(&mut pavia_contract::TypeTable) -> pavia_contract::schema::Type
+pub fn (A, B, C, D, E, F, G)::name() -> alloc::string::String
+pub fn (A, B, C, D, E, F, G, H)::contract_type(&mut pavia_contract::TypeTable) -> pavia_contract::schema::Type
+pub fn (A, B, C, D, E, F, G, H)::name() -> alloc::string::String
+pub fn alloc::boxed::Box<T>::contract_type(&mut pavia_contract::TypeTable) -> pavia_contract::schema::Type
+pub fn alloc::boxed::Box<T>::name() -> alloc::string::String
+pub fn alloc::collections::btree::map::BTreeMap<K, V>::contract_type(&mut pavia_contract::TypeTable) -> pavia_contract::schema::Type
+pub fn alloc::collections::btree::map::BTreeMap<K, V>::name() -> alloc::string::String
+pub fn alloc::string::String::contract_type(&mut pavia_contract::TypeTable) -> pavia_contract::schema::Type
+pub fn alloc::string::String::name() -> alloc::string::String
+pub fn alloc::vec::Vec<T>::contract_type(&mut pavia_contract::TypeTable) -> pavia_contract::schema::Type
+pub fn alloc::vec::Vec<T>::name() -> alloc::string::String
+pub fn bool::contract_type(&mut pavia_contract::TypeTable) -> pavia_contract::schema::Type
+pub fn bool::name() -> alloc::string::String
+pub fn core::option::Option<T>::contract_type(&mut pavia_contract::TypeTable) -> pavia_contract::schema::Type
+pub fn core::option::Option<T>::name() -> alloc::string::String
+pub fn f32::contract_type(&mut pavia_contract::TypeTable) -> pavia_contract::schema::Type
+pub fn f32::name() -> alloc::string::String
+pub fn f64::contract_type(&mut pavia_contract::TypeTable) -> pavia_contract::schema::Type
+pub fn f64::name() -> alloc::string::String
+pub fn i16::contract_type(&mut pavia_contract::TypeTable) -> pavia_contract::schema::Type
+pub fn i16::name() -> alloc::string::String
+pub fn i32::contract_type(&mut pavia_contract::TypeTable) -> pavia_contract::schema::Type
+pub fn i32::name() -> alloc::string::String
+pub fn i64::contract_type(&mut pavia_contract::TypeTable) -> pavia_contract::schema::Type
+pub fn i64::name() -> alloc::string::String
+pub fn i8::contract_type(&mut pavia_contract::TypeTable) -> pavia_contract::schema::Type
+pub fn i8::name() -> alloc::string::String
+pub fn pavia_contract::Bytes::as_slice(&self) -> &[u8]
+pub fn pavia_contract::Bytes::borrow(&self) -> &T
+pub fn pavia_contract::Bytes::borrow_mut(&mut self) -> &mut T
+pub fn pavia_contract::Bytes::clone(&self) -> Self
+pub fn pavia_contract::Bytes::clone_into(&self, &mut T)
+pub fn pavia_contract::Bytes::contract_type(&mut pavia_contract::TypeTable) -> pavia_contract::schema::Type
+pub fn pavia_contract::Bytes::contract_type(&mut pavia_contract::TypeTable) -> pavia_contract::schema::Type
+pub fn pavia_contract::Bytes::default() -> Self
+pub fn pavia_contract::Bytes::eq(&self, &Self) -> bool
+pub fn pavia_contract::Bytes::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn pavia_contract::Bytes::from(T) -> T
+pub fn pavia_contract::Bytes::from(alloc::vec::Vec<u8>) -> Self
+pub fn pavia_contract::Bytes::hash<__H: core::hash::Hasher>(&self, &mut __H)
+pub fn pavia_contract::Bytes::into(self) -> U
+pub fn pavia_contract::Bytes::into_vec(self) -> alloc::vec::Vec<u8>
+pub fn pavia_contract::Bytes::name() -> alloc::string::String
+pub fn pavia_contract::Bytes::name() -> alloc::string::String
+pub fn pavia_contract::Bytes::to_owned(&self) -> T
+pub fn pavia_contract::Bytes::try_from(U) -> core::result::Result<T, never>
+pub fn pavia_contract::Bytes::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+pub fn pavia_contract::Bytes::type_id(&self) -> core::any::TypeId
+pub fn pavia_contract::Contract::contract_type(&mut pavia_contract::TypeTable) -> pavia_contract::schema::Type
+pub fn pavia_contract::Contract::name() -> alloc::string::String
+pub fn pavia_contract::Timestamp::borrow(&self) -> &T
+pub fn pavia_contract::Timestamp::borrow_mut(&mut self) -> &mut T
+pub fn pavia_contract::Timestamp::clone(&self) -> Self
+pub fn pavia_contract::Timestamp::clone_into(&self, &mut T)
+pub fn pavia_contract::Timestamp::cmp(&self, &Self) -> core::cmp::Ordering
+pub fn pavia_contract::Timestamp::contract_type(&mut pavia_contract::TypeTable) -> pavia_contract::schema::Type
+pub fn pavia_contract::Timestamp::contract_type(&mut pavia_contract::TypeTable) -> pavia_contract::schema::Type
+pub fn pavia_contract::Timestamp::eq(&self, &Self) -> bool
+pub fn pavia_contract::Timestamp::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn pavia_contract::Timestamp::from(T) -> T
+pub fn pavia_contract::Timestamp::hash<__H: core::hash::Hasher>(&self, &mut __H)
+pub fn pavia_contract::Timestamp::into(self) -> U
+pub fn pavia_contract::Timestamp::name() -> alloc::string::String
+pub fn pavia_contract::Timestamp::name() -> alloc::string::String
+pub fn pavia_contract::Timestamp::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
+pub fn pavia_contract::Timestamp::to_owned(&self) -> T
+pub fn pavia_contract::Timestamp::try_from(U) -> core::result::Result<T, never>
+pub fn pavia_contract::Timestamp::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+pub fn pavia_contract::Timestamp::type_id(&self) -> core::any::TypeId
+pub fn pavia_contract::TypeError::borrow(&self) -> &T
+pub fn pavia_contract::TypeError::borrow_mut(&mut self) -> &mut T
+pub fn pavia_contract::TypeError::clone(&self) -> Self
+pub fn pavia_contract::TypeError::clone_into(&self, &mut T)
+pub fn pavia_contract::TypeError::eq(&self, &Self) -> bool
+pub fn pavia_contract::TypeError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn pavia_contract::TypeError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn pavia_contract::TypeError::from(T) -> T
+pub fn pavia_contract::TypeError::into(self) -> U
+pub fn pavia_contract::TypeError::to_owned(&self) -> T
+pub fn pavia_contract::TypeError::to_string(&self) -> alloc::string::String
+pub fn pavia_contract::TypeError::try_from(U) -> core::result::Result<T, never>
+pub fn pavia_contract::TypeError::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+pub fn pavia_contract::TypeError::type_id(&self) -> core::any::TypeId
+pub fn pavia_contract::TypeTable::add<T: pavia_contract::Contract>(&mut self) -> pavia_contract::schema::Type
+pub fn pavia_contract::TypeTable::borrow(&self) -> &T
+pub fn pavia_contract::TypeTable::borrow_mut(&mut self) -> &mut T
+pub fn pavia_contract::TypeTable::default() -> Self
+pub fn pavia_contract::TypeTable::define<T: pavia_contract::Contract>(&mut self, impl core::ops::function::FnOnce(&mut Self) -> pavia_contract::schema::Definition) -> pavia_contract::schema::Type
+pub fn pavia_contract::TypeTable::define_instance<T: pavia_contract::Contract>(&mut self, impl core::ops::function::FnOnce(&mut Self) -> pavia_contract::schema::Definition) -> pavia_contract::schema::Type
+pub fn pavia_contract::TypeTable::finish(self) -> core::result::Result<pavia_contract::schema::Types, alloc::vec::Vec<pavia_contract::TypeError>>
+pub fn pavia_contract::TypeTable::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn pavia_contract::TypeTable::from(T) -> T
+pub fn pavia_contract::TypeTable::into(self) -> U
+pub fn pavia_contract::TypeTable::new() -> Self
+pub fn pavia_contract::TypeTable::try_from(U) -> core::result::Result<T, never>
+pub fn pavia_contract::TypeTable::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+pub fn pavia_contract::TypeTable::type_id(&self) -> core::any::TypeId
+pub fn pavia_contract::Uuid::borrow(&self) -> &T
+pub fn pavia_contract::Uuid::borrow_mut(&mut self) -> &mut T
+pub fn pavia_contract::Uuid::clone(&self) -> Self
+pub fn pavia_contract::Uuid::clone_into(&self, &mut T)
+pub fn pavia_contract::Uuid::cmp(&self, &Self) -> core::cmp::Ordering
+pub fn pavia_contract::Uuid::contract_type(&mut pavia_contract::TypeTable) -> pavia_contract::schema::Type
+pub fn pavia_contract::Uuid::contract_type(&mut pavia_contract::TypeTable) -> pavia_contract::schema::Type
+pub fn pavia_contract::Uuid::eq(&self, &Self) -> bool
+pub fn pavia_contract::Uuid::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn pavia_contract::Uuid::from(T) -> T
+pub fn pavia_contract::Uuid::hash<__H: core::hash::Hasher>(&self, &mut __H)
+pub fn pavia_contract::Uuid::into(self) -> U
+pub fn pavia_contract::Uuid::name() -> alloc::string::String
+pub fn pavia_contract::Uuid::name() -> alloc::string::String
+pub fn pavia_contract::Uuid::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
+pub fn pavia_contract::Uuid::to_owned(&self) -> T
+pub fn pavia_contract::Uuid::try_from(U) -> core::result::Result<T, never>
+pub fn pavia_contract::Uuid::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+pub fn pavia_contract::Uuid::type_id(&self) -> core::any::TypeId
+pub fn pavia_contract::fingerprint::FingerprintError::borrow(&self) -> &T
+pub fn pavia_contract::fingerprint::FingerprintError::borrow_mut(&mut self) -> &mut T
+pub fn pavia_contract::fingerprint::FingerprintError::clone(&self) -> Self
+pub fn pavia_contract::fingerprint::FingerprintError::clone_into(&self, &mut T)
+pub fn pavia_contract::fingerprint::FingerprintError::eq(&self, &Self) -> bool
+pub fn pavia_contract::fingerprint::FingerprintError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn pavia_contract::fingerprint::FingerprintError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn pavia_contract::fingerprint::FingerprintError::from(T) -> T
+pub fn pavia_contract::fingerprint::FingerprintError::into(self) -> U
+pub fn pavia_contract::fingerprint::FingerprintError::to_owned(&self) -> T
+pub fn pavia_contract::fingerprint::FingerprintError::to_string(&self) -> alloc::string::String
+pub fn pavia_contract::fingerprint::FingerprintError::try_from(U) -> core::result::Result<T, never>
+pub fn pavia_contract::fingerprint::FingerprintError::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+pub fn pavia_contract::fingerprint::FingerprintError::type_id(&self) -> core::any::TypeId
+pub fn pavia_contract::fingerprint::canonical(&serde_json::value::Value) -> core::result::Result<alloc::string::String, pavia_contract::fingerprint::FingerprintError>
+pub fn pavia_contract::fingerprint::fingerprint(&serde_json::value::Value) -> core::result::Result<[u8; 32], pavia_contract::fingerprint::FingerprintError>
+pub fn pavia_contract::fingerprint::jcs(&serde_json::value::Value) -> alloc::string::String
+pub fn pavia_contract::manifest::Call::borrow(&self) -> &T
+pub fn pavia_contract::manifest::Call::borrow_mut(&mut self) -> &mut T
+pub fn pavia_contract::manifest::Call::clone(&self) -> Self
+pub fn pavia_contract::manifest::Call::clone_into(&self, &mut T)
+pub fn pavia_contract::manifest::Call::eq(&self, &Self) -> bool
+pub fn pavia_contract::manifest::Call::error(self, pavia_contract::schema::Type) -> Self
+pub fn pavia_contract::manifest::Call::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn pavia_contract::manifest::Call::from(T) -> T
+pub fn pavia_contract::manifest::Call::into(self) -> U
+pub fn pavia_contract::manifest::Call::to_owned(&self) -> T
+pub fn pavia_contract::manifest::Call::try_from(U) -> core::result::Result<T, never>
+pub fn pavia_contract::manifest::Call::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+pub fn pavia_contract::manifest::Call::type_id(&self) -> core::any::TypeId
+pub fn pavia_contract::manifest::Channel::borrow(&self) -> &T
+pub fn pavia_contract::manifest::Channel::borrow_mut(&mut self) -> &mut T
+pub fn pavia_contract::manifest::Channel::clone(&self) -> Self
+pub fn pavia_contract::manifest::Channel::clone_into(&self, &mut T)
+pub fn pavia_contract::manifest::Channel::docs(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn pavia_contract::manifest::Channel::eq(&self, &Self) -> bool
+pub fn pavia_contract::manifest::Channel::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn pavia_contract::manifest::Channel::from(T) -> T
+pub fn pavia_contract::manifest::Channel::into(self) -> U
+pub fn pavia_contract::manifest::Channel::new(impl core::convert::Into<alloc::string::String>, pavia_contract::schema::Type) -> Self
+pub fn pavia_contract::manifest::Channel::presence_info(self, pavia_contract::schema::Type) -> Self
+pub fn pavia_contract::manifest::Channel::snapshot(self, pavia_contract::schema::Type) -> Self
+pub fn pavia_contract::manifest::Channel::subscribe(self, pavia_contract::schema::Type) -> Self
+pub fn pavia_contract::manifest::Channel::to_owned(&self) -> T
+pub fn pavia_contract::manifest::Channel::try_from(U) -> core::result::Result<T, never>
+pub fn pavia_contract::manifest::Channel::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+pub fn pavia_contract::manifest::Channel::type_id(&self) -> core::any::TypeId
+pub fn pavia_contract::manifest::Datagram::borrow(&self) -> &T
+pub fn pavia_contract::manifest::Datagram::borrow_mut(&mut self) -> &mut T
+pub fn pavia_contract::manifest::Datagram::clone(&self) -> Self
+pub fn pavia_contract::manifest::Datagram::clone_into(&self, &mut T)
+pub fn pavia_contract::manifest::Datagram::docs(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn pavia_contract::manifest::Datagram::eq(&self, &Self) -> bool
+pub fn pavia_contract::manifest::Datagram::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn pavia_contract::manifest::Datagram::from(T) -> T
+pub fn pavia_contract::manifest::Datagram::into(self) -> U
+pub fn pavia_contract::manifest::Datagram::new(impl core::convert::Into<alloc::string::String>, pavia_contract::manifest::Direction, pavia_contract::manifest::Mode, pavia_contract::schema::Type) -> Self
+pub fn pavia_contract::manifest::Datagram::to_owned(&self) -> T
+pub fn pavia_contract::manifest::Datagram::try_from(U) -> core::result::Result<T, never>
+pub fn pavia_contract::manifest::Datagram::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+pub fn pavia_contract::manifest::Datagram::type_id(&self) -> core::any::TypeId
+pub fn pavia_contract::manifest::Direction::borrow(&self) -> &T
+pub fn pavia_contract::manifest::Direction::borrow_mut(&mut self) -> &mut T
+pub fn pavia_contract::manifest::Direction::clone(&self) -> Self
+pub fn pavia_contract::manifest::Direction::clone_into(&self, &mut T)
+pub fn pavia_contract::manifest::Direction::eq(&self, &Self) -> bool
+pub fn pavia_contract::manifest::Direction::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn pavia_contract::manifest::Direction::from(T) -> T
+pub fn pavia_contract::manifest::Direction::hash<__H: core::hash::Hasher>(&self, &mut __H)
+pub fn pavia_contract::manifest::Direction::into(self) -> U
+pub fn pavia_contract::manifest::Direction::to_owned(&self) -> T
+pub fn pavia_contract::manifest::Direction::try_from(U) -> core::result::Result<T, never>
+pub fn pavia_contract::manifest::Direction::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+pub fn pavia_contract::manifest::Direction::type_id(&self) -> core::any::TypeId
+pub fn pavia_contract::manifest::Manifest::borrow(&self) -> &T
+pub fn pavia_contract::manifest::Manifest::borrow_mut(&mut self) -> &mut T
+pub fn pavia_contract::manifest::Manifest::channel(self, pavia_contract::manifest::Channel) -> Self
+pub fn pavia_contract::manifest::Manifest::clone(&self) -> Self
+pub fn pavia_contract::manifest::Manifest::clone_into(&self, &mut T)
+pub fn pavia_contract::manifest::Manifest::datagram(self, pavia_contract::manifest::Datagram) -> Self
+pub fn pavia_contract::manifest::Manifest::docs(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn pavia_contract::manifest::Manifest::documentation(&self) -> core::option::Option<&str>
+pub fn pavia_contract::manifest::Manifest::eq(&self, &Self) -> bool
+pub fn pavia_contract::manifest::Manifest::fingerprint(&self) -> core::result::Result<[u8; 32], alloc::vec::Vec<pavia_contract::manifest::ManifestError>>
+pub fn pavia_contract::manifest::Manifest::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn pavia_contract::manifest::Manifest::from(T) -> T
+pub fn pavia_contract::manifest::Manifest::into(self) -> U
+pub fn pavia_contract::manifest::Manifest::name(&self) -> &str
+pub fn pavia_contract::manifest::Manifest::new(impl core::convert::Into<alloc::string::String>) -> Self
+pub fn pavia_contract::manifest::Manifest::read(&str) -> core::result::Result<Self, pavia_contract::manifest::ReadError>
+pub fn pavia_contract::manifest::Manifest::render(&self) -> core::result::Result<alloc::string::String, alloc::vec::Vec<pavia_contract::manifest::ManifestError>>
+pub fn pavia_contract::manifest::Manifest::service(self, pavia_contract::manifest::Service) -> Self
+pub fn pavia_contract::manifest::Manifest::services(&self) -> &[pavia_contract::manifest::Service]
+pub fn pavia_contract::manifest::Manifest::to_owned(&self) -> T
+pub fn pavia_contract::manifest::Manifest::try_from(U) -> core::result::Result<T, never>
+pub fn pavia_contract::manifest::Manifest::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+pub fn pavia_contract::manifest::Manifest::type_id(&self) -> core::any::TypeId
+pub fn pavia_contract::manifest::Manifest::types(self, pavia_contract::schema::Types) -> Self
+pub fn pavia_contract::manifest::Manifest::unit_types(&self) -> pavia_contract::manifest::UnitTypes<'_>
+pub fn pavia_contract::manifest::Manifest::validate(&self) -> core::result::Result<(), alloc::vec::Vec<pavia_contract::manifest::ManifestError>>
+pub fn pavia_contract::manifest::ManifestError::borrow(&self) -> &T
+pub fn pavia_contract::manifest::ManifestError::borrow_mut(&mut self) -> &mut T
+pub fn pavia_contract::manifest::ManifestError::clone(&self) -> Self
+pub fn pavia_contract::manifest::ManifestError::clone_into(&self, &mut T)
+pub fn pavia_contract::manifest::ManifestError::eq(&self, &Self) -> bool
+pub fn pavia_contract::manifest::ManifestError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn pavia_contract::manifest::ManifestError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn pavia_contract::manifest::ManifestError::from(T) -> T
+pub fn pavia_contract::manifest::ManifestError::into(self) -> U
+pub fn pavia_contract::manifest::ManifestError::to_owned(&self) -> T
+pub fn pavia_contract::manifest::ManifestError::to_string(&self) -> alloc::string::String
+pub fn pavia_contract::manifest::ManifestError::try_from(U) -> core::result::Result<T, never>
+pub fn pavia_contract::manifest::ManifestError::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+pub fn pavia_contract::manifest::ManifestError::type_id(&self) -> core::any::TypeId
+pub fn pavia_contract::manifest::Method::borrow(&self) -> &T
+pub fn pavia_contract::manifest::Method::borrow_mut(&mut self) -> &mut T
+pub fn pavia_contract::manifest::Method::call(impl core::convert::Into<alloc::string::String>, pavia_contract::manifest::Call) -> Self
+pub fn pavia_contract::manifest::Method::clone(&self) -> Self
+pub fn pavia_contract::manifest::Method::clone_into(&self, &mut T)
+pub fn pavia_contract::manifest::Method::docs(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn pavia_contract::manifest::Method::documentation(&self) -> core::option::Option<&str>
+pub fn pavia_contract::manifest::Method::eq(&self, &Self) -> bool
+pub fn pavia_contract::manifest::Method::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn pavia_contract::manifest::Method::from(T) -> T
+pub fn pavia_contract::manifest::Method::into(self) -> U
+pub fn pavia_contract::manifest::Method::name(&self) -> &str
+pub fn pavia_contract::manifest::Method::notify(impl core::convert::Into<alloc::string::String>) -> Self
+pub fn pavia_contract::manifest::Method::param(self, pavia_contract::manifest::Param) -> Self
+pub fn pavia_contract::manifest::Method::params(&self) -> &[pavia_contract::manifest::Param]
+pub fn pavia_contract::manifest::Method::to_owned(&self) -> T
+pub fn pavia_contract::manifest::Method::try_from(U) -> core::result::Result<T, never>
+pub fn pavia_contract::manifest::Method::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+pub fn pavia_contract::manifest::Method::type_id(&self) -> core::any::TypeId
+pub fn pavia_contract::manifest::Mode::borrow(&self) -> &T
+pub fn pavia_contract::manifest::Mode::borrow_mut(&mut self) -> &mut T
+pub fn pavia_contract::manifest::Mode::clone(&self) -> Self
+pub fn pavia_contract::manifest::Mode::clone_into(&self, &mut T)
+pub fn pavia_contract::manifest::Mode::eq(&self, &Self) -> bool
+pub fn pavia_contract::manifest::Mode::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn pavia_contract::manifest::Mode::from(T) -> T
+pub fn pavia_contract::manifest::Mode::hash<__H: core::hash::Hasher>(&self, &mut __H)
+pub fn pavia_contract::manifest::Mode::into(self) -> U
+pub fn pavia_contract::manifest::Mode::to_owned(&self) -> T
+pub fn pavia_contract::manifest::Mode::try_from(U) -> core::result::Result<T, never>
+pub fn pavia_contract::manifest::Mode::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+pub fn pavia_contract::manifest::Mode::type_id(&self) -> core::any::TypeId
+pub fn pavia_contract::manifest::Param::borrow(&self) -> &T
+pub fn pavia_contract::manifest::Param::borrow_mut(&mut self) -> &mut T
+pub fn pavia_contract::manifest::Param::clone(&self) -> Self
+pub fn pavia_contract::manifest::Param::clone_into(&self, &mut T)
+pub fn pavia_contract::manifest::Param::docs(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn pavia_contract::manifest::Param::documentation(&self) -> core::option::Option<&str>
+pub fn pavia_contract::manifest::Param::eq(&self, &Self) -> bool
+pub fn pavia_contract::manifest::Param::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn pavia_contract::manifest::Param::from(T) -> T
+pub fn pavia_contract::manifest::Param::into(self) -> U
+pub fn pavia_contract::manifest::Param::name(&self) -> &str
+pub fn pavia_contract::manifest::Param::new(impl core::convert::Into<alloc::string::String>, pavia_contract::schema::Type) -> Self
+pub fn pavia_contract::manifest::Param::to_owned(&self) -> T
+pub fn pavia_contract::manifest::Param::try_from(U) -> core::result::Result<T, never>
+pub fn pavia_contract::manifest::Param::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+pub fn pavia_contract::manifest::Param::type_id(&self) -> core::any::TypeId
+pub fn pavia_contract::manifest::ReadError::borrow(&self) -> &T
+pub fn pavia_contract::manifest::ReadError::borrow_mut(&mut self) -> &mut T
+pub fn pavia_contract::manifest::ReadError::clone(&self) -> Self
+pub fn pavia_contract::manifest::ReadError::clone_into(&self, &mut T)
+pub fn pavia_contract::manifest::ReadError::eq(&self, &Self) -> bool
+pub fn pavia_contract::manifest::ReadError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn pavia_contract::manifest::ReadError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn pavia_contract::manifest::ReadError::from(T) -> T
+pub fn pavia_contract::manifest::ReadError::into(self) -> U
+pub fn pavia_contract::manifest::ReadError::to_owned(&self) -> T
+pub fn pavia_contract::manifest::ReadError::to_string(&self) -> alloc::string::String
+pub fn pavia_contract::manifest::ReadError::try_from(U) -> core::result::Result<T, never>
+pub fn pavia_contract::manifest::ReadError::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+pub fn pavia_contract::manifest::ReadError::type_id(&self) -> core::any::TypeId
+pub fn pavia_contract::manifest::Service::borrow(&self) -> &T
+pub fn pavia_contract::manifest::Service::borrow_mut(&mut self) -> &mut T
+pub fn pavia_contract::manifest::Service::client_method(self, pavia_contract::manifest::Method) -> Self
+pub fn pavia_contract::manifest::Service::client_methods(&self) -> &[pavia_contract::manifest::Method]
+pub fn pavia_contract::manifest::Service::clone(&self) -> Self
+pub fn pavia_contract::manifest::Service::clone_into(&self, &mut T)
+pub fn pavia_contract::manifest::Service::docs(self, impl core::convert::Into<alloc::string::String>) -> Self
+pub fn pavia_contract::manifest::Service::documentation(&self) -> core::option::Option<&str>
+pub fn pavia_contract::manifest::Service::eq(&self, &Self) -> bool
+pub fn pavia_contract::manifest::Service::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn pavia_contract::manifest::Service::from(T) -> T
+pub fn pavia_contract::manifest::Service::into(self) -> U
+pub fn pavia_contract::manifest::Service::name(&self) -> &str
+pub fn pavia_contract::manifest::Service::new(impl core::convert::Into<alloc::string::String>) -> Self
+pub fn pavia_contract::manifest::Service::server_method(self, pavia_contract::manifest::Method) -> Self
+pub fn pavia_contract::manifest::Service::server_methods(&self) -> &[pavia_contract::manifest::Method]
+pub fn pavia_contract::manifest::Service::to_owned(&self) -> T
+pub fn pavia_contract::manifest::Service::try_from(U) -> core::result::Result<T, never>
+pub fn pavia_contract::manifest::Service::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+pub fn pavia_contract::manifest::Service::type_id(&self) -> core::any::TypeId
+pub fn pavia_contract::manifest::Shape::borrow(&self) -> &T
+pub fn pavia_contract::manifest::Shape::borrow_mut(&mut self) -> &mut T
+pub fn pavia_contract::manifest::Shape::clone(&self) -> Self
+pub fn pavia_contract::manifest::Shape::clone_into(&self, &mut T)
+pub fn pavia_contract::manifest::Shape::eq(&self, &Self) -> bool
+pub fn pavia_contract::manifest::Shape::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn pavia_contract::manifest::Shape::from(T) -> T
+pub fn pavia_contract::manifest::Shape::hash<__H: core::hash::Hasher>(&self, &mut __H)
+pub fn pavia_contract::manifest::Shape::into(self) -> U
+pub fn pavia_contract::manifest::Shape::to_owned(&self) -> T
+pub fn pavia_contract::manifest::Shape::try_from(U) -> core::result::Result<T, never>
+pub fn pavia_contract::manifest::Shape::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+pub fn pavia_contract::manifest::Shape::type_id(&self) -> core::any::TypeId
+pub fn pavia_contract::manifest::UnitTypes<'_>::is_unit(&self, &pavia_contract::schema::Type) -> bool
+pub fn pavia_contract::manifest::UnitTypes<'m>::borrow(&self) -> &T
+pub fn pavia_contract::manifest::UnitTypes<'m>::borrow_mut(&mut self) -> &mut T
+pub fn pavia_contract::manifest::UnitTypes<'m>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn pavia_contract::manifest::UnitTypes<'m>::from(T) -> T
+pub fn pavia_contract::manifest::UnitTypes<'m>::into(self) -> U
+pub fn pavia_contract::manifest::UnitTypes<'m>::try_from(U) -> core::result::Result<T, never>
+pub fn pavia_contract::manifest::UnitTypes<'m>::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+pub fn pavia_contract::manifest::UnitTypes<'m>::type_id(&self) -> core::any::TypeId
+pub fn pavia_contract::manifest::escaped(&str) -> impl core::fmt::Display + '_
+pub fn pavia_contract::manifest::escaped_within(&str, usize) -> impl core::fmt::Display + '_
+pub fn pavia_contract::manifest::shown(&str) -> impl core::fmt::Display + core::fmt::Debug + '_
+pub fn pavia_contract::name::is_valid(&str) -> bool
+pub fn pavia_contract::name::is_valid_manifest_name(&str) -> bool
+pub fn pavia_contract::name::is_valid_namespace(&str) -> bool
+pub fn pavia_contract::name::is_valid_routing_name(&str) -> bool
+pub fn pavia_contract::schema::Definition::borrow(&self) -> &T
+pub fn pavia_contract::schema::Definition::borrow_mut(&mut self) -> &mut T
+pub fn pavia_contract::schema::Definition::clone(&self) -> Self
+pub fn pavia_contract::schema::Definition::clone_into(&self, &mut T)
+pub fn pavia_contract::schema::Definition::eq(&self, &Self) -> bool
+pub fn pavia_contract::schema::Definition::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn pavia_contract::schema::Definition::from(T) -> T
+pub fn pavia_contract::schema::Definition::into(self) -> U
+pub fn pavia_contract::schema::Definition::to_json(&self) -> serde_json::value::Value
+pub fn pavia_contract::schema::Definition::to_owned(&self) -> T
+pub fn pavia_contract::schema::Definition::try_from(U) -> core::result::Result<T, never>
+pub fn pavia_contract::schema::Definition::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+pub fn pavia_contract::schema::Definition::type_id(&self) -> core::any::TypeId
+pub fn pavia_contract::schema::Enum::borrow(&self) -> &T
+pub fn pavia_contract::schema::Enum::borrow_mut(&mut self) -> &mut T
+pub fn pavia_contract::schema::Enum::clone(&self) -> Self
+pub fn pavia_contract::schema::Enum::clone_into(&self, &mut T)
+pub fn pavia_contract::schema::Enum::eq(&self, &Self) -> bool
+pub fn pavia_contract::schema::Enum::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn pavia_contract::schema::Enum::from(T) -> T
+pub fn pavia_contract::schema::Enum::into(self) -> U
+pub fn pavia_contract::schema::Enum::to_owned(&self) -> T
+pub fn pavia_contract::schema::Enum::try_from(U) -> core::result::Result<T, never>
+pub fn pavia_contract::schema::Enum::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+pub fn pavia_contract::schema::Enum::type_id(&self) -> core::any::TypeId
+pub fn pavia_contract::schema::Enum::variants(&self) -> &[pavia_contract::schema::Variant]
+pub fn pavia_contract::schema::Field::borrow(&self) -> &T
+pub fn pavia_contract::schema::Field::borrow_mut(&mut self) -> &mut T
+pub fn pavia_contract::schema::Field::clone(&self) -> Self
+pub fn pavia_contract::schema::Field::clone_into(&self, &mut T)
+pub fn pavia_contract::schema::Field::eq(&self, &Self) -> bool
+pub fn pavia_contract::schema::Field::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn pavia_contract::schema::Field::from(T) -> T
+pub fn pavia_contract::schema::Field::into(self) -> U
+pub fn pavia_contract::schema::Field::name(&self) -> &str
+pub fn pavia_contract::schema::Field::new(impl core::convert::Into<alloc::string::String>, pavia_contract::schema::Type) -> Self
+pub fn pavia_contract::schema::Field::to_owned(&self) -> T
+pub fn pavia_contract::schema::Field::try_from(U) -> core::result::Result<T, never>
+pub fn pavia_contract::schema::Field::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+pub fn pavia_contract::schema::Field::type_id(&self) -> core::any::TypeId
+pub fn pavia_contract::schema::Primitive::borrow(&self) -> &T
+pub fn pavia_contract::schema::Primitive::borrow_mut(&mut self) -> &mut T
+pub fn pavia_contract::schema::Primitive::clone(&self) -> Self
+pub fn pavia_contract::schema::Primitive::clone_into(&self, &mut T)
+pub fn pavia_contract::schema::Primitive::eq(&self, &Self) -> bool
+pub fn pavia_contract::schema::Primitive::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn pavia_contract::schema::Primitive::from(T) -> T
+pub fn pavia_contract::schema::Primitive::hash<__H: core::hash::Hasher>(&self, &mut __H)
+pub fn pavia_contract::schema::Primitive::into(self) -> U
+pub fn pavia_contract::schema::Primitive::to_owned(&self) -> T
+pub fn pavia_contract::schema::Primitive::try_from(U) -> core::result::Result<T, never>
+pub fn pavia_contract::schema::Primitive::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+pub fn pavia_contract::schema::Primitive::type_id(&self) -> core::any::TypeId
+pub fn pavia_contract::schema::Struct::borrow(&self) -> &T
+pub fn pavia_contract::schema::Struct::borrow_mut(&mut self) -> &mut T
+pub fn pavia_contract::schema::Struct::clone(&self) -> Self
+pub fn pavia_contract::schema::Struct::clone_into(&self, &mut T)
+pub fn pavia_contract::schema::Struct::eq(&self, &Self) -> bool
+pub fn pavia_contract::schema::Struct::fields(&self) -> &[pavia_contract::schema::Field]
+pub fn pavia_contract::schema::Struct::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn pavia_contract::schema::Struct::from(T) -> T
+pub fn pavia_contract::schema::Struct::into(self) -> U
+pub fn pavia_contract::schema::Struct::to_owned(&self) -> T
+pub fn pavia_contract::schema::Struct::try_from(U) -> core::result::Result<T, never>
+pub fn pavia_contract::schema::Struct::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+pub fn pavia_contract::schema::Struct::type_id(&self) -> core::any::TypeId
+pub fn pavia_contract::schema::Type::borrow(&self) -> &T
+pub fn pavia_contract::schema::Type::borrow_mut(&mut self) -> &mut T
+pub fn pavia_contract::schema::Type::clone(&self) -> Self
+pub fn pavia_contract::schema::Type::clone_into(&self, &mut T)
+pub fn pavia_contract::schema::Type::eq(&self, &Self) -> bool
+pub fn pavia_contract::schema::Type::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn pavia_contract::schema::Type::from(T) -> T
+pub fn pavia_contract::schema::Type::from(pavia_contract::schema::Primitive) -> Self
+pub fn pavia_contract::schema::Type::from(pavia_contract::schema::Primitive) -> Self
+pub fn pavia_contract::schema::Type::into(self) -> U
+pub fn pavia_contract::schema::Type::to_json(&self) -> serde_json::value::Value
+pub fn pavia_contract::schema::Type::to_owned(&self) -> T
+pub fn pavia_contract::schema::Type::try_from(U) -> core::result::Result<T, never>
+pub fn pavia_contract::schema::Type::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+pub fn pavia_contract::schema::Type::type_id(&self) -> core::any::TypeId
+pub fn pavia_contract::schema::Variant::borrow(&self) -> &T
+pub fn pavia_contract::schema::Variant::borrow_mut(&mut self) -> &mut T
+pub fn pavia_contract::schema::Variant::clone(&self) -> Self
+pub fn pavia_contract::schema::Variant::clone_into(&self, &mut T)
+pub fn pavia_contract::schema::Variant::eq(&self, &Self) -> bool
+pub fn pavia_contract::schema::Variant::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn pavia_contract::schema::Variant::from(T) -> T
+pub fn pavia_contract::schema::Variant::into(self) -> U
+pub fn pavia_contract::schema::Variant::name(&self) -> &str
+pub fn pavia_contract::schema::Variant::new(impl core::convert::Into<alloc::string::String>, pavia_contract::schema::Type) -> Self
+pub fn pavia_contract::schema::Variant::to_owned(&self) -> T
+pub fn pavia_contract::schema::Variant::try_from(U) -> core::result::Result<T, never>
+pub fn pavia_contract::schema::Variant::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+pub fn pavia_contract::schema::Variant::type_id(&self) -> core::any::TypeId
+pub fn pavia_contract::schema::Variant::unit(impl core::convert::Into<alloc::string::String>) -> Self
+pub fn std::collections::hash::map::HashMap<K, V, S>::contract_type(&mut pavia_contract::TypeTable) -> pavia_contract::schema::Type
+pub fn std::collections::hash::map::HashMap<K, V, S>::name() -> alloc::string::String
+pub fn u16::contract_type(&mut pavia_contract::TypeTable) -> pavia_contract::schema::Type
+pub fn u16::name() -> alloc::string::String
+pub fn u32::contract_type(&mut pavia_contract::TypeTable) -> pavia_contract::schema::Type
+pub fn u32::name() -> alloc::string::String
+pub fn u64::contract_type(&mut pavia_contract::TypeTable) -> pavia_contract::schema::Type
+pub fn u64::name() -> alloc::string::String
+pub fn u8::contract_type(&mut pavia_contract::TypeTable) -> pavia_contract::schema::Type
+pub fn u8::name() -> alloc::string::String
+pub mod pavia_contract
+pub mod pavia_contract::fingerprint
+pub mod pavia_contract::manifest
+pub mod pavia_contract::name
+pub mod pavia_contract::schema
+pub pavia_contract::TypeError::AliasCycle
+pub pavia_contract::TypeError::AliasCycle::name: alloc::string::String
+pub pavia_contract::TypeError::Collision
+pub pavia_contract::TypeError::Collision::name: alloc::string::String
+pub pavia_contract::TypeError::InvalidName
+pub pavia_contract::TypeError::InvalidName::name: alloc::string::String
+pub pavia_contract::TypeError::OptionOfUnit
+pub pavia_contract::TypeError::OptionOfUnit::name: alloc::string::String
+pub pavia_contract::fingerprint::FingerprintError::Default
+pub pavia_contract::fingerprint::FingerprintError::Default::at: alloc::string::String
+pub pavia_contract::fingerprint::FingerprintError::NotADouble
+pub pavia_contract::fingerprint::FingerprintError::NotADouble::at: alloc::string::String
+pub pavia_contract::fingerprint::FingerprintError::NotAnArray
+pub pavia_contract::fingerprint::FingerprintError::NotAnArray::at: alloc::string::String
+pub pavia_contract::fingerprint::FingerprintError::NotAnObject
+pub pavia_contract::fingerprint::FingerprintError::NotAnObject::at: alloc::string::String
+pub pavia_contract::fingerprint::FingerprintError::Null
+pub pavia_contract::fingerprint::FingerprintError::Null::at: alloc::string::String
+pub pavia_contract::fingerprint::FingerprintError::Unsorted
+pub pavia_contract::fingerprint::FingerprintError::Unsorted::at: alloc::string::String
+pub pavia_contract::fingerprint::FingerprintError::Unsorted::key: &'static str
+pub pavia_contract::manifest::Direction::Both
+pub pavia_contract::manifest::Direction::ToClient
+pub pavia_contract::manifest::Direction::ToServer
+pub pavia_contract::manifest::ManifestError::AliasCycle
+pub pavia_contract::manifest::ManifestError::AliasCycle::name: alloc::string::String
+pub pavia_contract::manifest::ManifestError::Duplicate
+pub pavia_contract::manifest::ManifestError::Duplicate::name: alloc::string::String
+pub pavia_contract::manifest::ManifestError::Duplicate::what: alloc::string::String
+pub pavia_contract::manifest::ManifestError::InvalidName
+pub pavia_contract::manifest::ManifestError::InvalidName::name: alloc::string::String
+pub pavia_contract::manifest::ManifestError::InvalidName::what: alloc::string::String
+pub pavia_contract::manifest::ManifestError::InvalidNamespace
+pub pavia_contract::manifest::ManifestError::InvalidNamespace::namespace: alloc::string::String
+pub pavia_contract::manifest::ManifestError::NameTooLong
+pub pavia_contract::manifest::ManifestError::NameTooLong::limit: usize
+pub pavia_contract::manifest::ManifestError::NameTooLong::name: alloc::string::String
+pub pavia_contract::manifest::ManifestError::NameTooLong::size: usize
+pub pavia_contract::manifest::ManifestError::NameTooLong::what: alloc::string::String
+pub pavia_contract::manifest::ManifestError::OptionOfUnit
+pub pavia_contract::manifest::ManifestError::OptionOfUnit::at: alloc::string::String
+pub pavia_contract::manifest::ManifestError::OptionalNotOption
+pub pavia_contract::manifest::ManifestError::OptionalNotOption::at: alloc::string::String
+pub pavia_contract::manifest::ManifestError::TooDeep
+pub pavia_contract::manifest::ManifestError::TooDeep::at: alloc::string::String
+pub pavia_contract::manifest::ManifestError::TooDeep::limit: usize
+pub pavia_contract::manifest::ManifestError::TooLarge
+pub pavia_contract::manifest::ManifestError::TooLarge::limit: usize
+pub pavia_contract::manifest::ManifestError::TooLarge::size: usize
+pub pavia_contract::manifest::ManifestError::UnknownInOpenEnum
+pub pavia_contract::manifest::ManifestError::UnknownInOpenEnum::at: alloc::string::String
+pub pavia_contract::manifest::ManifestError::UnknownType
+pub pavia_contract::manifest::ManifestError::UnknownType::at: alloc::string::String
+pub pavia_contract::manifest::ManifestError::UnknownType::name: alloc::string::String
+pub pavia_contract::manifest::Mode::All
+pub pavia_contract::manifest::Mode::Latest
+pub pavia_contract::manifest::ReadError::Form
+pub pavia_contract::manifest::ReadError::Form::at: alloc::string::String
+pub pavia_contract::manifest::ReadError::Form::problem: alloc::string::String
+pub pavia_contract::manifest::ReadError::Invalid(alloc::vec::Vec<pavia_contract::manifest::ManifestError>)
+pub pavia_contract::manifest::ReadError::Json(alloc::string::String)
+pub pavia_contract::manifest::ReadError::TooDeep
+pub pavia_contract::manifest::ReadError::TooDeep::at: alloc::string::String
+pub pavia_contract::manifest::ReadError::TooDeep::limit: usize
+pub pavia_contract::manifest::ReadError::TooLarge
+pub pavia_contract::manifest::ReadError::TooLarge::limit: usize
+pub pavia_contract::manifest::ReadError::TooLarge::size: usize
+pub pavia_contract::manifest::ReadError::Version
+pub pavia_contract::manifest::ReadError::Version::found: alloc::string::String
+pub pavia_contract::manifest::Shape::Bidi
+pub pavia_contract::manifest::Shape::ClientStream
+pub pavia_contract::manifest::Shape::ServerStream
+pub pavia_contract::manifest::Shape::Unary
+pub pavia_contract::schema::Definition::Alias(pavia_contract::schema::Type)
+pub pavia_contract::schema::Definition::Enum(pavia_contract::schema::Enum)
+pub pavia_contract::schema::Definition::Struct(pavia_contract::schema::Struct)
+pub pavia_contract::schema::Primitive::Any
+pub pavia_contract::schema::Primitive::Bool
+pub pavia_contract::schema::Primitive::Bytes
+pub pavia_contract::schema::Primitive::F32
+pub pavia_contract::schema::Primitive::F64
+pub pavia_contract::schema::Primitive::I16
+pub pavia_contract::schema::Primitive::I32
+pub pavia_contract::schema::Primitive::I64
+pub pavia_contract::schema::Primitive::I8
+pub pavia_contract::schema::Primitive::String
+pub pavia_contract::schema::Primitive::Timestamp
+pub pavia_contract::schema::Primitive::U16
+pub pavia_contract::schema::Primitive::U32
+pub pavia_contract::schema::Primitive::U64
+pub pavia_contract::schema::Primitive::U8
+pub pavia_contract::schema::Primitive::Unit
+pub pavia_contract::schema::Primitive::Uuid
+pub pavia_contract::schema::Type::List(alloc::boxed::Box<pavia_contract::schema::Type>)
+pub pavia_contract::schema::Type::Map(alloc::boxed::Box<pavia_contract::schema::Type>)
+pub pavia_contract::schema::Type::Option(alloc::boxed::Box<pavia_contract::schema::Type>)
+pub pavia_contract::schema::Type::Primitive(pavia_contract::schema::Primitive)
+pub pavia_contract::schema::Type::Ref(alloc::string::String)
+pub pavia_contract::schema::Type::Struct(pavia_contract::schema::Struct)
+pub pavia_contract::schema::Type::Tuple(alloc::vec::Vec<pavia_contract::schema::Type>)
+pub struct pavia_contract::Bytes(_)
+pub struct pavia_contract::Timestamp(_)
+pub struct pavia_contract::TypeTable
+pub struct pavia_contract::Uuid(_)
+pub struct pavia_contract::manifest::Call
+pub struct pavia_contract::manifest::Channel
+pub struct pavia_contract::manifest::Datagram
+pub struct pavia_contract::manifest::Manifest
+pub struct pavia_contract::manifest::Method
+pub struct pavia_contract::manifest::Param
+pub struct pavia_contract::manifest::Service
+pub struct pavia_contract::manifest::UnitTypes<'m>
+pub struct pavia_contract::schema::Enum
+pub struct pavia_contract::schema::Field
+pub struct pavia_contract::schema::Struct
+pub struct pavia_contract::schema::Variant
+pub trait pavia_contract::Contract: 'static
+pub trait pavia_contract::MapKey: 'static + pavia_contract::mapping::sealed::Sealed
+pub trait pavia_contract::OptionField: pavia_contract::mapping::sealed::Sealed
+pub trait pavia_contract::OptionValue: pavia_contract::Contract
+pub type pavia_contract::Bytes::Error = <U as core::convert::TryFrom<T>>::Error
+pub type pavia_contract::Bytes::Error = never
+pub type pavia_contract::Bytes::Output = T
+pub type pavia_contract::Bytes::Owned = T
+pub type pavia_contract::Timestamp::Error = <U as core::convert::TryFrom<T>>::Error
+pub type pavia_contract::Timestamp::Error = never
+pub type pavia_contract::Timestamp::Output = T
+pub type pavia_contract::Timestamp::Owned = T
+pub type pavia_contract::TypeError::Error = <U as core::convert::TryFrom<T>>::Error
+pub type pavia_contract::TypeError::Error = never
+pub type pavia_contract::TypeError::Output = T
+pub type pavia_contract::TypeError::Owned = T
+pub type pavia_contract::TypeTable::Error = <U as core::convert::TryFrom<T>>::Error
+pub type pavia_contract::TypeTable::Error = never
+pub type pavia_contract::TypeTable::Output = T
+pub type pavia_contract::Uuid::Error = <U as core::convert::TryFrom<T>>::Error
+pub type pavia_contract::Uuid::Error = never
+pub type pavia_contract::Uuid::Output = T
+pub type pavia_contract::Uuid::Owned = T
+pub type pavia_contract::fingerprint::FingerprintError::Error = <U as core::convert::TryFrom<T>>::Error
+pub type pavia_contract::fingerprint::FingerprintError::Error = never
+pub type pavia_contract::fingerprint::FingerprintError::Output = T
+pub type pavia_contract::fingerprint::FingerprintError::Owned = T
+pub type pavia_contract::manifest::Call::Error = <U as core::convert::TryFrom<T>>::Error
+pub type pavia_contract::manifest::Call::Error = never
+pub type pavia_contract::manifest::Call::Output = T
+pub type pavia_contract::manifest::Call::Owned = T
+pub type pavia_contract::manifest::Channel::Error = <U as core::convert::TryFrom<T>>::Error
+pub type pavia_contract::manifest::Channel::Error = never
+pub type pavia_contract::manifest::Channel::Output = T
+pub type pavia_contract::manifest::Channel::Owned = T
+pub type pavia_contract::manifest::Datagram::Error = <U as core::convert::TryFrom<T>>::Error
+pub type pavia_contract::manifest::Datagram::Error = never
+pub type pavia_contract::manifest::Datagram::Output = T
+pub type pavia_contract::manifest::Datagram::Owned = T
+pub type pavia_contract::manifest::Direction::Error = <U as core::convert::TryFrom<T>>::Error
+pub type pavia_contract::manifest::Direction::Error = never
+pub type pavia_contract::manifest::Direction::Output = T
+pub type pavia_contract::manifest::Direction::Owned = T
+pub type pavia_contract::manifest::Manifest::Error = <U as core::convert::TryFrom<T>>::Error
+pub type pavia_contract::manifest::Manifest::Error = never
+pub type pavia_contract::manifest::Manifest::Output = T
+pub type pavia_contract::manifest::Manifest::Owned = T
+pub type pavia_contract::manifest::ManifestError::Error = <U as core::convert::TryFrom<T>>::Error
+pub type pavia_contract::manifest::ManifestError::Error = never
+pub type pavia_contract::manifest::ManifestError::Output = T
+pub type pavia_contract::manifest::ManifestError::Owned = T
+pub type pavia_contract::manifest::Method::Error = <U as core::convert::TryFrom<T>>::Error
+pub type pavia_contract::manifest::Method::Error = never
+pub type pavia_contract::manifest::Method::Output = T
+pub type pavia_contract::manifest::Method::Owned = T
+pub type pavia_contract::manifest::Mode::Error = <U as core::convert::TryFrom<T>>::Error
+pub type pavia_contract::manifest::Mode::Error = never
+pub type pavia_contract::manifest::Mode::Output = T
+pub type pavia_contract::manifest::Mode::Owned = T
+pub type pavia_contract::manifest::Param::Error = <U as core::convert::TryFrom<T>>::Error
+pub type pavia_contract::manifest::Param::Error = never
+pub type pavia_contract::manifest::Param::Output = T
+pub type pavia_contract::manifest::Param::Owned = T
+pub type pavia_contract::manifest::ReadError::Error = <U as core::convert::TryFrom<T>>::Error
+pub type pavia_contract::manifest::ReadError::Error = never
+pub type pavia_contract::manifest::ReadError::Output = T
+pub type pavia_contract::manifest::ReadError::Owned = T
+pub type pavia_contract::manifest::Service::Error = <U as core::convert::TryFrom<T>>::Error
+pub type pavia_contract::manifest::Service::Error = never
+pub type pavia_contract::manifest::Service::Output = T
+pub type pavia_contract::manifest::Service::Owned = T
+pub type pavia_contract::manifest::Shape::Error = <U as core::convert::TryFrom<T>>::Error
+pub type pavia_contract::manifest::Shape::Error = never
+pub type pavia_contract::manifest::Shape::Output = T
+pub type pavia_contract::manifest::Shape::Owned = T
+pub type pavia_contract::manifest::UnitTypes<'m>::Error = <U as core::convert::TryFrom<T>>::Error
+pub type pavia_contract::manifest::UnitTypes<'m>::Error = never
+pub type pavia_contract::manifest::UnitTypes<'m>::Output = T
+pub type pavia_contract::schema::Definition::Error = <U as core::convert::TryFrom<T>>::Error
+pub type pavia_contract::schema::Definition::Error = never
+pub type pavia_contract::schema::Definition::Output = T
+pub type pavia_contract::schema::Definition::Owned = T
+pub type pavia_contract::schema::Enum::Error = <U as core::convert::TryFrom<T>>::Error
+pub type pavia_contract::schema::Enum::Error = never
+pub type pavia_contract::schema::Enum::Output = T
+pub type pavia_contract::schema::Enum::Owned = T
+pub type pavia_contract::schema::Field::Error = <U as core::convert::TryFrom<T>>::Error
+pub type pavia_contract::schema::Field::Error = never
+pub type pavia_contract::schema::Field::Output = T
+pub type pavia_contract::schema::Field::Owned = T
+pub type pavia_contract::schema::Primitive::Error = <U as core::convert::TryFrom<T>>::Error
+pub type pavia_contract::schema::Primitive::Error = never
+pub type pavia_contract::schema::Primitive::Output = T
+pub type pavia_contract::schema::Primitive::Owned = T
+pub type pavia_contract::schema::Struct::Error = <U as core::convert::TryFrom<T>>::Error
+pub type pavia_contract::schema::Struct::Error = never
+pub type pavia_contract::schema::Struct::Output = T
+pub type pavia_contract::schema::Struct::Owned = T
+pub type pavia_contract::schema::Type::Error = <U as core::convert::TryFrom<T>>::Error
+pub type pavia_contract::schema::Type::Error = never
+pub type pavia_contract::schema::Type::Output = T
+pub type pavia_contract::schema::Type::Owned = T
+pub type pavia_contract::schema::Types = alloc::collections::btree::map::BTreeMap<alloc::string::String, pavia_contract::schema::Definition>
+pub type pavia_contract::schema::Variant::Error = <U as core::convert::TryFrom<T>>::Error
+pub type pavia_contract::schema::Variant::Error = never
+pub type pavia_contract::schema::Variant::Output = T
+pub type pavia_contract::schema::Variant::Owned = T
+pub unsafe fn pavia_contract::Bytes::clone_to_uninit(&self, *mut u8)
+pub unsafe fn pavia_contract::Timestamp::clone_to_uninit(&self, *mut u8)
+pub unsafe fn pavia_contract::TypeError::clone_to_uninit(&self, *mut u8)
+pub unsafe fn pavia_contract::Uuid::clone_to_uninit(&self, *mut u8)
+pub unsafe fn pavia_contract::fingerprint::FingerprintError::clone_to_uninit(&self, *mut u8)
+pub unsafe fn pavia_contract::manifest::Call::clone_to_uninit(&self, *mut u8)
+pub unsafe fn pavia_contract::manifest::Channel::clone_to_uninit(&self, *mut u8)
+pub unsafe fn pavia_contract::manifest::Datagram::clone_to_uninit(&self, *mut u8)
+pub unsafe fn pavia_contract::manifest::Direction::clone_to_uninit(&self, *mut u8)
+pub unsafe fn pavia_contract::manifest::Manifest::clone_to_uninit(&self, *mut u8)
+pub unsafe fn pavia_contract::manifest::ManifestError::clone_to_uninit(&self, *mut u8)
+pub unsafe fn pavia_contract::manifest::Method::clone_to_uninit(&self, *mut u8)
+pub unsafe fn pavia_contract::manifest::Mode::clone_to_uninit(&self, *mut u8)
+pub unsafe fn pavia_contract::manifest::Param::clone_to_uninit(&self, *mut u8)
+pub unsafe fn pavia_contract::manifest::ReadError::clone_to_uninit(&self, *mut u8)
+pub unsafe fn pavia_contract::manifest::Service::clone_to_uninit(&self, *mut u8)
+pub unsafe fn pavia_contract::manifest::Shape::clone_to_uninit(&self, *mut u8)
+pub unsafe fn pavia_contract::schema::Definition::clone_to_uninit(&self, *mut u8)
+pub unsafe fn pavia_contract::schema::Enum::clone_to_uninit(&self, *mut u8)
+pub unsafe fn pavia_contract::schema::Field::clone_to_uninit(&self, *mut u8)
+pub unsafe fn pavia_contract::schema::Primitive::clone_to_uninit(&self, *mut u8)
+pub unsafe fn pavia_contract::schema::Struct::clone_to_uninit(&self, *mut u8)
+pub unsafe fn pavia_contract::schema::Type::clone_to_uninit(&self, *mut u8)
+pub unsafe fn pavia_contract::schema::Variant::clone_to_uninit(&self, *mut u8)
+pub use pavia_contract::Contract

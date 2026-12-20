@@ -1,0 +1,53 @@
+impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, tokio::net::tcp::listener::TcpListener>> for pavia_axum::Peer
+impl core::clone::Clone for pavia_axum::Peer
+impl core::fmt::Debug for pavia_axum::Peer
+impl core::marker::Copy for pavia_axum::Peer
+impl core::marker::Freeze for pavia_axum::Peer
+impl core::marker::Send for pavia_axum::Peer
+impl core::marker::Sync for pavia_axum::Peer
+impl core::marker::Unpin for pavia_axum::Peer
+impl core::marker::UnsafeUnpin for pavia_axum::Peer
+impl core::panic::unwind_safe::RefUnwindSafe for pavia_axum::Peer
+impl core::panic::unwind_safe::UnwindSafe for pavia_axum::Peer
+impl pavia_axum::Peer
+impl<A, B, T> hyper_util::server::conn::auto::HttpServerConnExec<A, B> for pavia_axum::Peer where B: http_body::Body
+impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Initialized, zerocopy::pointer::invariant::Initialized> for pavia_axum::Peer where ST: ?core::marker::Sized, DT: ?core::marker::Sized
+impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Uninit, zerocopy::pointer::invariant::Uninit> for pavia_axum::Peer where ST: ?core::marker::Sized, DT: ?core::marker::Sized
+impl<T, U> core::convert::Into<U> for pavia_axum::Peer where U: core::convert::From<T>
+impl<T, U> core::convert::TryFrom<U> for pavia_axum::Peer where U: core::convert::Into<T>
+impl<T, U> core::convert::TryInto<U> for pavia_axum::Peer where U: core::convert::TryFrom<T>
+impl<T> alloc::borrow::ToOwned for pavia_axum::Peer where T: core::clone::Clone
+impl<T> axum_core::extract::from_ref::FromRef<T> for pavia_axum::Peer where T: core::clone::Clone
+impl<T> core::any::Any for pavia_axum::Peer where T: 'static + ?core::marker::Sized
+impl<T> core::borrow::Borrow<T> for pavia_axum::Peer where T: ?core::marker::Sized
+impl<T> core::borrow::BorrowMut<T> for pavia_axum::Peer where T: ?core::marker::Sized
+impl<T> core::clone::CloneToUninit for pavia_axum::Peer where T: core::clone::Clone
+impl<T> core::convert::From<T> for pavia_axum::Peer
+impl<T> tracing::instrument::Instrument for pavia_axum::Peer
+impl<T> tracing::instrument::WithSubscriber for pavia_axum::Peer
+impl<T> typenum::type_operators::Same for pavia_axum::Peer
+impl<T> zerocopy::pointer::invariant::Read<zerocopy::pointer::invariant::Exclusive, zerocopy::pointer::invariant::BecauseExclusive> for pavia_axum::Peer where T: ?core::marker::Sized
+pub async fn pavia_axum::serve(tokio::net::tcp::listener::TcpListener, axum::routing::Router, core::time::Duration) -> core::io::error::Result<()>
+pub const fn pavia_axum::Peer::addr(&self) -> core::net::socket_addr::SocketAddr
+pub fn pavia_axum::Peer::borrow(&self) -> &T
+pub fn pavia_axum::Peer::borrow_mut(&mut self) -> &mut T
+pub fn pavia_axum::Peer::clone(&self) -> Self
+pub fn pavia_axum::Peer::clone_into(&self, &mut T)
+pub fn pavia_axum::Peer::connect_info(axum::serve::IncomingStream<'_, tokio::net::tcp::listener::TcpListener>) -> Self
+pub fn pavia_axum::Peer::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn pavia_axum::Peer::from(T) -> T
+pub fn pavia_axum::Peer::from_ref(&T) -> T
+pub fn pavia_axum::Peer::from_tcp(&tokio::net::tcp::stream::TcpStream) -> core::io::error::Result<Self>
+pub fn pavia_axum::Peer::into(self) -> U
+pub fn pavia_axum::Peer::to_owned(&self) -> T
+pub fn pavia_axum::Peer::try_from(U) -> core::result::Result<T, never>
+pub fn pavia_axum::Peer::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+pub fn pavia_axum::Peer::type_id(&self) -> core::any::TypeId
+pub fn pavia_axum::router<S, H, F>(pavia_server::websocket::Endpoint<H>) -> axum::routing::Router<S> where S: core::clone::Clone + core::marker::Send + core::marker::Sync + 'static, H: core::ops::function::Fn(pavia_server::websocket::Transport) -> F + core::clone::Clone + core::marker::Send + core::marker::Sync + 'static, F: core::future::future::Future<Output = ()> + core::marker::Send + 'static
+pub mod pavia_axum
+pub struct pavia_axum::Peer
+pub type pavia_axum::Peer::Error = <U as core::convert::TryFrom<T>>::Error
+pub type pavia_axum::Peer::Error = never
+pub type pavia_axum::Peer::Output = T
+pub type pavia_axum::Peer::Owned = T
+pub unsafe fn pavia_axum::Peer::clone_to_uninit(&self, *mut u8)

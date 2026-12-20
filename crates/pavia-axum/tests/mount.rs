@@ -127,6 +127,14 @@ async fn notifies_all_sessions_of_one_endpoint() {
 }
 
 #[tokio::test]
+async fn public_defaults_leave_the_contract_unpublished() {
+  let config = Config::new(CHAT, &ValidConfig::default());
+  let address = listen(router(serving(config, MethodRegistry::new()))).await;
+  assert_eq!(get(address, "/rt/.well-known/pavia/contract").await.0, 404);
+  assert_eq!(get(address, CHAT).await.0, 426);
+}
+
+#[tokio::test]
 async fn serves_each_endpoint_its_own_manifest() {
   let (address, chat, admin) = two_endpoints().await;
   assert_ne!(chat, admin);

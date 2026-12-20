@@ -56,6 +56,16 @@ jobs:
         run: scripts/check-deps.sh
       - name: Crate dependency rules self-test
         run: scripts/test-check-deps.sh
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Check the public Rust API
+        run: |
+          rustup toolchain install nightly-2026-10-01 --profile minimal --no-self-update
+          cargo install --root "$RUNNER_TEMP/api-tools" --locked --version 0.53.0 cargo-public-api
+          export PATH="$RUNNER_TEMP/api-tools/bin:$PATH"
+          node --test scripts/public-api.test.mjs
+          bash scripts/check-public-api.sh
       - name: Example launcher self-test
         run: bash examples/test-run.sh
 
