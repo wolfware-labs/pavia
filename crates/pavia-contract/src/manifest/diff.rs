@@ -312,10 +312,7 @@ impl<'a> Walk<'a> {
         walk.at(Index(index), |walk| match (params.get(index), new.params.get(index)) {
           (Some(Param { name, ty, docs: _ }), Some(after)) => {
             if name != &after.name {
-              walk.at(Key("name"), |walk| {
-                walk.mark(name, Rule::Removed);
-                walk.mark(&after.name, Rule::ParameterAdded);
-              });
+              walk.mark("name", Rule::Removed);
             }
             walk.at(Key("type"), |walk| walk.ty(ty, &after.ty));
           }
