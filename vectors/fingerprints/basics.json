@@ -1736,7 +1736,7 @@
           }
         }
       },
-      "error": "null"
+      "error": "invalid"
     },
     {
       "id": "methods-out-of-order",
@@ -2174,7 +2174,7 @@
           }
         }
       },
-      "error": "unsorted"
+      "error": "invalid"
     },
     {
       "id": "services-not-an-array",
@@ -2304,7 +2304,7 @@
           }
         }
       },
-      "error": "not_an_array"
+      "error": "invalid"
     },
     {
       "id": "optional-false",
@@ -2742,7 +2742,7 @@
         "datagrams": [],
         "types": []
       },
-      "error": "not_an_object"
+      "error": "invalid"
     },
     {
       "id": "service-not-an-object",
@@ -2761,7 +2761,7 @@
         "datagrams": [],
         "types": {}
       },
-      "error": "not_an_object"
+      "error": "invalid"
     },
     {
       "id": "struct-body-not-an-object",
@@ -2782,7 +2782,7 @@
           }
         }
       },
-      "error": "not_an_object"
+      "error": "invalid"
     },
     {
       "id": "fields-not-an-array",
@@ -2805,7 +2805,7 @@
           }
         }
       },
-      "error": "not_an_array"
+      "error": "invalid"
     },
     {
       "id": "variants-not-an-array",
@@ -2828,7 +2828,25 @@
           }
         }
       },
-      "error": "not_an_array"
+      "error": "invalid"
+    },
+    {
+      "id": "unknown-member",
+      "spec": [
+        "12.2",
+        "12.5"
+      ],
+      "note": "The reader refuses an unknown member at the root.",
+      "manifest": {
+        "pavia": 1,
+        "name": "app",
+        "services": [],
+        "channels": [],
+        "datagrams": [],
+        "types": {},
+        "extra": 1
+      },
+      "error": "invalid"
     }
   ]
 }

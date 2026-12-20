@@ -29,7 +29,7 @@
         "manifest": {},
         "canonical": {"type": "string", "minLength": 2},
         "fingerprint": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
-        "error": {"enum": ["null", "default", "missing", "unsorted", "not_an_array", "not_an_object", "not_a_double"]}
+        "error": {"enum": ["invalid", "default", "missing", "unsorted"]}
       },
       "oneOf": [
         {"required": ["canonical", "fingerprint"], "not": {"required": ["error"]}},
