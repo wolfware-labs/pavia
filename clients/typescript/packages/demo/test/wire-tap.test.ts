@@ -1,4 +1,11 @@
-import { encodeMessages, FrameType, payloadLength, type RawFrame, toRawFrame, type WsFrame } from "@pavia/client";
+import {
+  encodeMessages,
+  FrameType,
+  payloadLength,
+  type RawFrame,
+  toRawFrame,
+  type WsFrame,
+} from "@pavia/client/wire";
 import { describe, expect, it } from "vitest";
 import { RoundTrips, type TappedFrame, tappedWebSocket } from "../src/wire-tap.js";
 

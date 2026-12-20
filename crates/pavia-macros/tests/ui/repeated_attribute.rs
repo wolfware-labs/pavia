@@ -19,4 +19,11 @@ struct Settings {
   theme: Option<String>,
 }
 
+#[derive(Contract)]
+#[pavia(open)]
+enum Event {
+  #[pavia(catch_all, catch_all)]
+  Unknown(String),
+}
+
 fn main() {}

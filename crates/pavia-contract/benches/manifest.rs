@@ -6,7 +6,7 @@ use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use pavia_contract::manifest::{Channel, Manifest, escaped_within};
-use pavia_contract::name::is_valid_routing_name;
+use pavia_contract::name::{is_valid_manifest_name, is_valid_routing_name};
 use pavia_contract::schema::{Definition, Primitive, Type, Types};
 
 const EXAMPLE: &str = include_str!("../../pavia-server/tests/manifest/example.json");
@@ -58,6 +58,14 @@ fn names(c: &mut Criterion) {
   c.bench_function("manifest/validate/channels_256", |b| {
     b.iter(|| black_box(&manifest).validate().expect("the channel namespaces are valid"));
   });
+
+  for (length, expected) in [(255, true), (256, false)] {
+    let name = "a".repeat(length);
+    assert_eq!(is_valid_manifest_name(&name), expected);
+    c.bench_function(&format!("name/manifest_{length}"), |b| {
+      b.iter(|| is_valid_manifest_name(black_box(&name)));
+    });
+  }
 
   let name = format!("room:{}", "a".repeat(250));
   assert!(is_valid_routing_name(&name));

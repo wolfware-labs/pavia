@@ -15,3 +15,9 @@ error: `optional` is given twice
    |
 18 |   #[pavia(optional, optional)]
    |                     ^^^^^^^^
+
+error: `catch_all` is given twice
+  --> tests/ui/repeated_attribute.rs:25:22
+   |
+25 |   #[pavia(catch_all, catch_all)]
+   |                      ^^^^^^^^^

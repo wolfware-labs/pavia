@@ -91,12 +91,12 @@ fn binds_parameter_types_in_order_only_for_typed_registration() {
   assert!(methods.server_method("chat/clone").unwrap().typing.is_none());
 }
 
-fn client_stream_typing() -> Arc<super::Typing> {
+fn client_stream_typing<T: Contract>() -> Arc<super::Typing> {
   let mut methods = MethodRegistry::new();
   let handler = Handler::client_stream(0, |_, _, _| async { Ok(Value::Null) });
   let entry = MethodEntry::call(handler)
     .with_shape(Shape::ClientStream)
-    .accepts::<u64>()
+    .accepts::<T>()
     .returns::<u32>()
     .error::<String>();
   register_typed(&mut methods, "chat/upload", entry).unwrap();
@@ -105,7 +105,7 @@ fn client_stream_typing() -> Arc<super::Typing> {
 
 #[test]
 fn client_stream_types_match_the_registered_signature() {
-  let typing = client_stream_typing();
+  let typing = client_stream_typing::<u64>();
   assert_eq!(typing.accepts(), &Primitive::U64.into());
   assert_eq!(typing.returns(), &Primitive::U32.into());
   assert_eq!(typing.error(), &Primitive::String.into());
@@ -114,7 +114,7 @@ fn client_stream_types_match_the_registered_signature() {
 #[test]
 #[should_panic(expected = "a typed sender requires a server_stream or bidi call with yields")]
 fn client_stream_has_no_yields_type() {
-  client_stream_typing().yields();
+  client_stream_typing::<u64>().yields();
 }
 
 #[test]
@@ -706,19 +706,38 @@ fn source() -> Source {
 }
 
 fn source_within(limits: DataLimits) -> Source {
-  source_with_typing(limits, None)
+  source_with_typing(Codec::Cbor, limits, None)
 }
 
-fn source_with_typing(limits: DataLimits, typing: Option<Arc<super::Typing>>) -> Source {
+fn source_with_typing(codec: Codec, limits: DataLimits, typing: Option<Arc<super::Typing>>) -> Source {
   let (asking, pulls) = mpsc::channel(4);
   let (delivery, delivered) = mpsc::channel(1);
   let undecodable = Arc::new(AtomicBool::new(false));
-  let accepts = Accepts::new(2, Codec::Cbor, limits, asking, delivered, Arc::clone(&undecodable), typing);
+  let accepts = Accepts::new(2, codec, limits, asking, delivered, Arc::clone(&undecodable), typing);
   Source {
     accepts,
     pulls,
     delivery,
     undecodable,
+  }
+}
+
+#[tokio::test]
+async fn compatible_items_accept_new_data_but_never_yield_a_catch_all() {
+  use crate::test_support::{Event, Status, newer_event, received_event};
+
+  for codec in [Codec::Cbor, Codec::Json] {
+    let mut source = source_with_typing(codec, DataLimits::default(), Some(client_stream_typing::<Event>()));
+    let mut data = Vec::new();
+    pavia_proto::data::encode(&newer_event(codec), codec, &mut data).unwrap();
+    source.delivery.try_send(Delivered::Item(data.into())).unwrap();
+    assert_eq!(source.accepts.next().await.unwrap(), Some(received_event()));
+    assert!(!source.undecodable.load(Ordering::Acquire));
+    assert_eq!(source.pulls.try_recv(), Ok(Pull::Next(2)));
+    let error = typed_yield_error::<Status>(codec, Value::Text("New".into())).await;
+    assert!(
+      matches!(error, ItemError::Typed(e) if matches!(e.problem(), pavia_codec::Problem::UnknownVariant(name) if name == "New"))
+    );
   }
 }
 
@@ -728,7 +747,7 @@ async fn typed_source_error(byte: u8) -> AcceptError {
     mut pulls,
     delivery,
     undecodable,
-  } = source_with_typing(DataLimits::default(), Some(client_stream_typing()));
+  } = source_with_typing(Codec::Cbor, DataLimits::default(), Some(client_stream_typing::<u64>()));
   delivery.try_send(item(byte)).unwrap();
   let error = accepts.next().await.unwrap_err();
   assert!(undecodable.load(Ordering::Acquire));

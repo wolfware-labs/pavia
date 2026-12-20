@@ -1,17 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
   type Codec,
-  type ContractType,
   DataError,
-  DEFAULT_DATA_LIMITS,
   EncodeError,
   type EncodeErrorKind,
-  encodeData,
-  mapFailures,
   type Meta,
   StatusCode,
   StatusError,
 } from "../src/index.js";
+import { type ContractType, mapFailures } from "../src/generated/index.js";
+import { DEFAULT_DATA_LIMITS, encodeData } from "../src/wire/index.js";
 import { isRuntimeFailure } from "../src/errors.js";
 import { type InflowHost, Inflow, ItemQueue, Outflow, type OutflowHost, iteratorOf } from "../src/streams.js";
 

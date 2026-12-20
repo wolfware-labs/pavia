@@ -12,14 +12,9 @@
  */
 import { test } from "vitest";
 import { VALUE_COST } from "../src/budget.js";
-import {
-  type CborItem,
-  DataError,
-  DEFAULT_DATA_LIMITS,
-  decodeData,
-  encodeData,
-  type Types,
-} from "../src/index.js";
+import { type CborItem, DataError } from "../src/index.js";
+import { type Types } from "../src/generated/index.js";
+import { DEFAULT_DATA_LIMITS, decodeData, encodeData } from "../src/wire/index.js";
 import { chainedKey, ladderKey, nearDuplicateKeys, residues, treeKey, written } from "../test/support.js";
 import { RUN } from "./options.js";
 

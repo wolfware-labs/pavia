@@ -1,18 +1,9 @@
 import { runInNewContext } from "node:vm";
 import { type Diag, hexToBytes, parse } from "@pavia/vectors/diag";
 import { describe, expect, it, vi } from "vitest";
-import {
-  type CborItem,
-  type Codec,
-  type ContractType,
-  DEFAULT_DATA_LIMITS,
-  decodeData,
-  decodeHeader,
-  encodeData,
-  encodeHeader,
-  type Field,
-  type Types,
-} from "../src/index.js";
+import { type CborItem, type Codec } from "../src/index.js";
+import { type ContractType, type Field, type Types } from "../src/generated/index.js";
+import { DEFAULT_DATA_LIMITS, decodeData, decodeHeader, encodeData, encodeHeader } from "../src/wire/index.js";
 import { ByteWriter } from "../src/bytes.js";
 import { decodeCborItem } from "../src/cbor.js";
 import { dataError, encodeError, files, protocolError, value as itemOf } from "./support.js";
@@ -150,7 +141,7 @@ describe("codec vectors", () => {
   }
 
   it("covers every case", () => {
-    expect(FILES.reduce((n, f) => n + f.cases.length, 0)).toBe(244);
+    expect(FILES.reduce((n, f) => n + f.cases.length, 0)).toBe(278);
   });
 });
 
@@ -221,12 +212,37 @@ describe("typed codec", () => {
     both({ ref: "Status" }, { kind: "Busy", value: 7 });
   });
 
-  it("refuses tags inside unknown struct fields and names outside the name rule in open enums", () => {
-    const tagged = hexToBytes("a3 61 7a 81 a1 61 61 c5 01 61 78 f9 3c 00 61 79 f9 40 00");
-    const error = dataError(() => decodeData({ ref: "Point" }, TYPES, tagged, "cbor"));
-    expect([error.reason, error.path]).toEqual(["undeclared_tag", '$.z[0]["a"]']);
-    const odd = hexToBytes("a3 63 61 2d 62 c5 01 61 78 f9 3c 00 61 79 f9 40 00");
-    expect(dataError(() => decodeData({ ref: "Point" }, TYPES, odd, "cbor")).path).toBe('$["a-b"]');
+  it("drops tagged extras and unknown payloads within the parser limits", () => {
+    const point = { ref: "Point" };
+    for (const input of [
+      "a3 61 7a 81 a1 61 61 c5 01 61 78 f9 3c 00 61 79 f9 40 00",
+      "a3 63 61 2d 62 c5 01 61 78 f9 3c 00 61 79 f9 40 00",
+    ]) {
+      expect(decodeData(point, TYPES, hexToBytes(input), "cbor")).toEqual({ x: 1, y: 2 });
+    }
+    const deep = hexToBytes(`a3 61 7a ${"c5 ".repeat(17)}01 61 78 f9 3c 00 61 79 f9 40 00`);
+    expect(dataError(() => decodeData(point, TYPES, deep, "cbor")).reason).toBe("too_deep");
+    for (const input of [
+      "a1 63 5a 65 64 c5 01",
+      "a1 63 5a 65 64 81 c1 01",
+      "a1 63 5a 65 64 a1 61 78 d8 25 40",
+      "a1 63 5a 65 64 81 01",
+    ]) {
+      expect(decodeData({ ref: "Status" }, TYPES, hexToBytes(input), "cbor")).toEqual({ kind: "Unknown", name: "Zed" });
+    }
+  });
+
+  it("accepts fields added by a newer contract in both codecs", () => {
+    const old: Types = { Event: { struct: { fields: [] } } };
+    const event = { ref: "Event" };
+    for (const codec of ["cbor", "json"] as const) {
+      const extra = codec === "cbor" ? { kind: "tag", tag: 4n, item: { kind: "null" } } : null;
+      const bytes = encodeData(event, TYPES, { at: new Date(0), id: UUID, extra }, codec);
+      expect(decodeData(event, old, bytes, codec)).toEqual({});
+    }
+  });
+
+  it("refuses names outside the name rule in open enums", () => {
     for (const name of ["", "1a", "a-b", "a\nb", "é"]) {
       expect(dataError(() => decodeData({ ref: "Status" }, TYPES, json(JSON.stringify(name)), "json")).reason, name).toBe(
         "unknown_variant",
@@ -235,16 +251,6 @@ describe("typed codec", () => {
       expect(dataError(() => decodeData({ ref: "Status" }, TYPES, data, "json")).reason, name).toBe("unknown_variant");
     }
     expect(decodeData({ ref: "Status" }, TYPES, json('"_Later2"'), "json")).toEqual({ kind: "Unknown", name: "_Later2" });
-    for (const [input, path] of [
-      ["a1 63 5a 65 64 c5 01", "$.Zed"],
-      ["a1 63 5a 65 64 81 c1 01", "$.Zed[0]"],
-      ["a1 63 5a 65 64 a1 61 78 d8 25 40", '$.Zed["x"]'],
-    ] as const) {
-      const refused = dataError(() => decodeData({ ref: "Status" }, TYPES, hexToBytes(input), "cbor"));
-      expect([refused.reason, refused.path], input).toEqual(["undeclared_tag", path]);
-    }
-    const untagged = hexToBytes("a1 63 5a 65 64 81 01");
-    expect(decodeData({ ref: "Status" }, TYPES, untagged, "cbor")).toEqual({ kind: "Unknown", name: "Zed" });
     expect(dataError(() => decodeData({ ref: "Status" }, TYPES, json('"A\\n"'), "json")).message).not.toContain("\n");
   });
 
@@ -372,6 +378,41 @@ describe("typed codec", () => {
     expect([encode.kind, encode.path]).toEqual(["unknown_type", '$[1]["b"]']);
     const decode = dataError(() => decodeData(type, TYPES, json('[{},{"b":1}]'), "json"));
     expect([decode.reason, decode.path]).toEqual(["unknown_type", '$[1]["b"]']);
+  });
+
+  it("refuses a 64 KiB variant name in either codec", () => {
+    const name = "A".repeat(65_536);
+    const cbor = new Uint8Array(5 + name.length);
+    cbor.set([0x7a, 0, 1, 0, 0]);
+    cbor.set(json(name), 5);
+    for (const codec of ["cbor", "json"] as const) {
+      const input = codec === "cbor" ? cbor : json(JSON.stringify(name));
+      const error = dataError(() => decodeData({ ref: "Status" }, TYPES, input, codec));
+      expect(error.reason).toBe("unknown_variant");
+      expect(error.message.length).toBeLessThan(320);
+      expect(error.message).toContain(`"${"A".repeat(255)}…"`);
+    }
+  });
+
+  it("bounds typed map keys by UTF-8 bytes and escapes controls in error paths", () => {
+    const prefix = "a".repeat(254);
+    for (const codec of ["cbor", "json"] as const) {
+      const path = (key: string): string => {
+        const input = encodeData({ map: "string" }, TYPES, new Map([[key, "bad"]]), codec);
+        return dataError(() => decodeData({ map: "u8" }, TYPES, input, codec)).path;
+      };
+      const long = path("x".repeat(65_536));
+      expect(long.length).toBeLessThan(270);
+      expect(long).toBe(`$["${"x".repeat(255)}…"]`);
+      expect(path(`${prefix}é`)).toBe(`$["${prefix}…"]`);
+      expect(path(`${prefix}x`)).toBe(`$["${prefix}x"]`);
+      expect(path("\n\u0085\u2028\u202e")).toBe('$["\\n\\u0085\\u2028\\u202e"]');
+    }
+  });
+
+  it("refuses invalid UTF-8 in an ignored JSON field", () => {
+    const input = Uint8Array.of(...json('{"x":1,"y":2,"z":"'), 0xff, ...json('"}'));
+    expect(dataError(() => decodeData({ ref: "Point" }, TYPES, input, "json")).reason).toBe("malformed");
   });
 
   it("ignores unknown struct fields", () => {

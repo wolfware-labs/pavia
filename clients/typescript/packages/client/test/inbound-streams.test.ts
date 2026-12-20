@@ -1,18 +1,13 @@
 import { describe, expect, it } from "vitest";
+import { EncodeError, StatusCode, StatusError } from "../src/index.js";
 import {
   type BidiStreamSignature,
   type CallSignature,
   type ClientStreamSignature,
-  decodeData,
-  DEFAULT_DATA_LIMITS,
-  EncodeError,
-  encodeData,
-  type Frame,
   Handlers,
   type ServerStreamSignature,
-  StatusCode,
-  StatusError,
-} from "../src/index.js";
+} from "../src/generated/index.js";
+import { decodeData, DEFAULT_DATA_LIMITS, encodeData, type Frame } from "../src/wire/index.js";
 import type { Inflow } from "../src/streams.js";
 import { call, flush, harness, type Sent } from "./inbound-harness.js";
 
