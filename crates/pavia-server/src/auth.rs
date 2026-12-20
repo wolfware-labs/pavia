@@ -126,7 +126,9 @@ impl Principal {
   }
 
   /// The user ID set by [`Self::for_user`], or `None` for an anonymous principal (§13.3).
-  /// After WELCOME, [`Registry::user_sessions`](crate::sessions::Registry::user_sessions) can look it up.
+  /// After WELCOME, look up the user's sessions with [`Registry::user_sessions`](crate::sessions::Registry::user_sessions)
+  /// on [`EndpointContext::sessions`](crate::methods::EndpointContext::sessions). Get the context from
+  /// [`Endpoint::context`](crate::websocket::Endpoint::context) or [`HandlerContext::endpoint`](crate::methods::HandlerContext::endpoint).
   #[must_use]
   pub fn user(&self) -> Option<&str> {
     self.user.as_deref()

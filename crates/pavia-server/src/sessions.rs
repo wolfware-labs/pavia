@@ -11,6 +11,10 @@
 //!                          ╰─▶ REJECT or close: never registered
 //! ```
 //!
+//! Borrow the registry through [`EndpointContext::sessions`](crate::methods::EndpointContext::sessions).
+//! Get the context from [`Endpoint::context`](crate::websocket::Endpoint::context) or, in a handler,
+//! [`HandlerContext::endpoint`](crate::methods::HandlerContext::endpoint).
+//!
 //! Each endpoint owns one [`Registry`], so every target uses the same client declarations
 //! and offered codecs as its sender. A [`Target`] selects all sessions, one session, a set of sessions, or the
 //! union of group memberships, or the sessions of one or more authenticated users. [`Target::except`]

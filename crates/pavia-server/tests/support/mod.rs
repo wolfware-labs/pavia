@@ -17,7 +17,7 @@ use pavia_proto::session_id::SessionId;
 use pavia_server::auth::AllowAll;
 use pavia_server::service::Services;
 use pavia_server::sessions::Registry;
-use pavia_server::websocket::{Config, Endpoint, SUBPROTOCOL, Transport};
+use pavia_server::websocket::{Accept, Config, Endpoint, SUBPROTOCOL, Transport};
 use tokio::io::DuplexStream;
 use tokio::time::{sleep, timeout};
 use tokio_tungstenite::tungstenite::Message;
@@ -76,30 +76,22 @@ pub async fn until(condition: impl Fn() -> bool) {
 }
 
 /// Upgrades a connection, sends HELLO and returns the registered session ID from WELCOME.
-pub async fn welcomed<H, F>(
+pub async fn welcomed<H: Accept>(
   endpoint: &Endpoint<H>,
   registry: &Registry,
   max_calls: u64,
   bearer: Option<&str>,
-) -> (Socket, SessionId)
-where
-  H: Fn(Transport) -> F + Clone + Send + Sync + 'static,
-  F: Future<Output = ()> + Send + 'static,
-{
+) -> (Socket, SessionId) {
   welcomed_with_codec(endpoint, registry, max_calls, bearer, Codec::Cbor).await
 }
 
-pub async fn welcomed_with_codec<H, F>(
+pub async fn welcomed_with_codec<H: Accept>(
   endpoint: &Endpoint<H>,
   registry: &Registry,
   max_calls: u64,
   bearer: Option<&str>,
   codec: Codec,
-) -> (Socket, SessionId)
-where
-  H: Fn(Transport) -> F + Clone + Send + Sync + 'static,
-  F: Future<Output = ()> + Send + 'static,
-{
+) -> (Socket, SessionId) {
   let endpoint = endpoint.clone();
   let (client, server) = tokio::io::duplex(1 << 16);
   tokio::spawn(async move { endpoint.serve_connection(server, None).await.unwrap() });

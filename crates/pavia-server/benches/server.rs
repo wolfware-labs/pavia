@@ -72,7 +72,7 @@ use pavia_server::methods::{HandlerContext, HandlerError, MethodName, RegisterEr
 use pavia_server::origin::AllowedOrigins;
 use pavia_server::service::{Service, Services};
 use pavia_server::sessions::{CallOptions, GroupName, Handle, MAX_USER_ID_BYTES, Registry, Target, UserId};
-use pavia_server::websocket::{Config, Endpoint, SUBPROTOCOL, Transport};
+use pavia_server::websocket::{Accept, Config, Endpoint, SUBPROTOCOL, Transport};
 use test_user::TestUser;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, DuplexStream};
 use tokio::net::{TcpListener, TcpStream};
@@ -592,28 +592,16 @@ fn endpoint_with<A: Authenticator + Clone + 'static>(
 
 /// A client whose session `endpoint` serves over a new in-memory pipe, once it is welcomed and
 /// registered in `sessions`.
-async fn connect<H, F>(endpoint: &Endpoint<H>, sessions: &Registry) -> Client
-where
-  H: Fn(Transport) -> F + Clone + Send + Sync + 'static,
-  F: Future<Output = ()> + Send + 'static,
-{
+async fn connect<H: Accept>(endpoint: &Endpoint<H>, sessions: &Registry) -> Client {
   connect_with(endpoint, sessions, hello()).await
 }
 
 /// [`connect`] with the client's HELLO `hello`.
-async fn connect_with<H, F>(endpoint: &Endpoint<H>, sessions: &Registry, hello: Vec<u8>) -> Client
-where
-  H: Fn(Transport) -> F + Clone + Send + Sync + 'static,
-  F: Future<Output = ()> + Send + 'static,
-{
+async fn connect_with<H: Accept>(endpoint: &Endpoint<H>, sessions: &Registry, hello: Vec<u8>) -> Client {
   client_over(endpoint_pipe(endpoint), sessions, hello).await
 }
 
-fn endpoint_pipe<H, F>(endpoint: &Endpoint<H>) -> DuplexStream
-where
-  H: Fn(Transport) -> F + Clone + Send + Sync + 'static,
-  F: Future<Output = ()> + Send + 'static,
-{
+fn endpoint_pipe<H: Accept>(endpoint: &Endpoint<H>) -> DuplexStream {
   let (client, server) = tokio::io::duplex(PIPE_SIZE);
   let endpoint = endpoint.clone();
   tokio::spawn(async move { endpoint.serve_connection(server, None).await });
@@ -2068,19 +2056,32 @@ fn bench_internal_close(c: &mut Criterion, name: &str, auth: impl Authenticator 
 /// Reads one user's set of 64 live sessions.
 fn registry_users(c: &mut Criterion) {
   let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
-  let registry = new_registry();
   let user = "bench-user";
-  let endpoint = endpoint(
-    "/rt",
-    Arc::new(Services::new()),
-    registry.clone(),
+  let endpoint = Endpoint::serving(
+    Config::new("/rt", &ValidConfig::default()),
+    Services::new(),
     TestUser::Fixed(Principal::for_user(user)),
+    AllowAll,
   );
-  let clients: Vec<_> = (0..64).map(|_| runtime.block_on(connect(&endpoint, &registry))).collect();
+  let context = endpoint.context();
+  let registry = context.sessions();
+  let clients: Vec<_> = (0..64).map(|_| runtime.block_on(connect(&endpoint, registry))).collect();
   assert_eq!(registry.user_sessions(user).len(), clients.len());
   c.bench_function("registry/users/sessions", |b| {
     b.iter(|| registry.user_sessions(black_box(user)));
   });
+
+  let group = GroupName::parse("room:42").expect("a valid group");
+  for client in &clients {
+    assert_eq!(context.add_to_group(&client.id, &group), Ok(true));
+  }
+  let read = || {
+    let sessions = black_box(context).sessions();
+    (sessions.user_sessions(user), sessions.group_members(group.as_str()))
+  };
+  let (by_user, by_group) = read();
+  assert_eq!((by_user.len(), by_group.len()), (clients.len(), clients.len()));
+  c.bench_function("context/sessions/user_and_group", |b| b.iter(read));
 }
 
 /// Adds and removes a session from one group and reads a group of 64 live sessions.

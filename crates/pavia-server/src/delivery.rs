@@ -44,6 +44,18 @@ impl EndpointContext {
     &self.0
   }
 
+  /// Borrows this endpoint's session registry. Clones share the same registry.
+  /// There is no public constructor for an independent registry.
+  ///
+  /// Session IDs and user IDs grant no authority. A user ID from a client argument
+  /// only selects sessions. Authorize the caller before using it with
+  /// [`Registry::user_sessions`] or passing a selected session ID to [`Registry::get`]
+  /// or [`Registry::call`].
+  #[must_use]
+  pub fn sessions(&self) -> &Registry {
+    &self.0.registry
+  }
+
   /// Sends a NOTIFY to the live sessions selected by `target` (§13.1). Each receives it once.
   /// A missing or ended session receives nothing. Undeclared methods and wrong argument counts
   /// log a warning and return success without sending.
@@ -114,7 +126,7 @@ impl EndpointContext {
   /// # Errors
   ///
   /// Returns NOT_FOUND with [`nx`](CallError::nx) for an unknown or ended session,
-  /// or the other errors of [`Registry::call`].
+  /// or the other errors of [`Registry::call`] on [`EndpointContext::sessions`].
   pub async fn call(
     &self,
     id: &SessionId,
