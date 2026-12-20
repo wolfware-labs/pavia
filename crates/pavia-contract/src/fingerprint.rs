@@ -1,16 +1,14 @@
 //! The contract fingerprint (§12.5) identifies one exact contract version.
 //!
-//! [`fingerprint`] rejects `null` and any optional field equal to its default. Omit empty `params`,
-//! `"returns": "unit"` and false values of `idempotent`, `open`, `history` and `optional`.
-//! All collections must appear, even when empty. The root has `services`, `channels`, `datagrams` and
-//! `types`. Each service has `server_methods` and `client_methods`, each struct has `fields` and each
-//! enum has `variants`. The keys of `types` always name types, even when they match schema words.
-//! The root, each service, each struct or enum body and `types` must be objects. All required collections
-//! except `types` must be arrays. Use [`crate::manifest::Manifest::read`] for full schema validation.
-//! Sort services and methods by name, channels by namespace and datagrams by topic in byte order.
+//! [`fingerprint`] and [`canonical`] validate the manifest, including its top-level `name`, with
+//! the same rules as [`crate::manifest::Manifest::read`]. They also require the writer's output
+//! (§12.2). Omit explicit defaults, including empty `params` and `"optional": false`. Include
+//! empty collections at the root, in services and in struct and enum bodies. Sort services
+//! and methods by name, channels by namespace and datagrams by topic in byte order.
 //!
-//! The fingerprint is SHA-256 over the JSON Canonicalization Scheme (RFC 8785) encoding after removing
-//! every `docs` field and the top-level `name`. Use [`crate::manifest::Document::diff`] to check compatibility.
+//! The fingerprint is SHA-256 over the JSON Canonicalization Scheme (RFC 8785) encoding after
+//! removing documentation and the top-level `name`. A type named `docs` stays in the type table.
+//! Use [`crate::manifest::Document::diff`] to check compatibility.
 //!
 //! ```
 //! use pavia_contract::fingerprint::{canonical, fingerprint};

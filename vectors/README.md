@@ -81,7 +81,22 @@ Each case gives a manifest ([spec 12.2](../spec/pavia-protocol.md#122-manifest-f
 | `manifest` | yes | The manifest, as JSON |
 | `canonical` | one of | The manifest without its `docs` fields and its top-level `name`, written with RFC 8785, compared byte for byte |
 | `fingerprint` | with `canonical` | The SHA-256 of `canonical`, as 64 lowercase hex digits |
-| `error` | one of | Why the manifest has no fingerprint: `null` (a `null` anywhere), `default` (an explicit default, including `"optional": false`), `missing` (a required collection is absent), `unsorted` (named entries out of byte order by name, or a name twice), `not_an_array` (a required collection or named list that is not an array), `not_an_object` (the root, a service, a `struct` or `enum` body, or `types` is not an object), `not_a_double` (a number that is not a finite IEEE-754 double, which RFC 8785 cannot write; no vector carries one yet, since many JSON parsers, serde_json among them, refuse a number such as `1e400` before canonicalization starts) |
+| `error` | one of | The reason for refusal, one of `invalid`, `default`, `missing` or `unsorted` |
+
+| Error | Meaning |
+|---|---|
+| `invalid` | The manifest fails the reader rules in [spec 12.2](../spec/pavia-protocol.md#122-manifest-format). |
+| `default` | The source spells out a default such as `"optional": false` or an empty `params` list. |
+| `missing` | The source omits a collection that the writer includes even when empty. |
+| `unsorted` | The same entries occur in a different order from the writer's byte order. |
+
+For runners that use the earlier error names, draft 0.24 changes the mapping as follows.
+
+| Earlier error | Current error |
+|---|---|
+| `null`, `not_an_array`, `not_an_object`, `not_a_double` | `invalid` |
+| `unsorted` for a duplicate name | `invalid` |
+| `default`, `missing`, `unsorted` for distinct names | Unchanged |
 
 ## Manifest vectors (`manifests/`)
 

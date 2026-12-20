@@ -5,7 +5,8 @@
 use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use pavia_contract::manifest::{Channel, Document, Manifest, escaped_within};
+use pavia_contract::fingerprint::{FingerprintError, fingerprint};
+use pavia_contract::manifest::{Channel, Document, Manifest, Method, Service, escaped_within};
 use pavia_contract::name::{is_valid_manifest_name, is_valid_routing_name};
 use pavia_contract::schema::{Definition, Primitive, Type, Types};
 
@@ -42,6 +43,26 @@ fn example(c: &mut Criterion) {
         .fingerprint()
         .expect("the example manifest has a fingerprint")
     });
+  });
+}
+
+fn fingerprints(c: &mut Criterion) {
+  let example = serde_json::from_str(EXAMPLE).unwrap();
+  assert_eq!(fingerprint(&example).unwrap(), Document::read(EXAMPLE).unwrap().fingerprint());
+  c.bench_function("manifest/fingerprint/json", |b| {
+    b.iter(|| fingerprint(black_box(&example)).unwrap());
+  });
+
+  let mut manifest = Manifest::new("large");
+  for index in 0..10_000 {
+    manifest = manifest.service(Service::new(format!("S{index:04}")).server_method(Method::notify("send")));
+  }
+  let mut refused: serde_json::Value = serde_json::from_str(&manifest.render().unwrap()).unwrap();
+  refused["services"].as_array_mut().unwrap().reverse();
+  refused["services"][0]["server_methods"][0]["params"] = serde_json::json!([]);
+  assert!(matches!(fingerprint(&refused), Err(FingerprintError::NotCanonical(_))));
+  c.bench_function("manifest/fingerprint/refused", |b| {
+    b.iter(|| fingerprint(black_box(&refused)));
   });
 }
 
@@ -116,5 +137,5 @@ fn log_text(c: &mut Criterion) {
   group.finish();
 }
 
-criterion_group!(benches, example, compatibility, chain, names, log_text);
+criterion_group!(benches, example, fingerprints, compatibility, chain, names, log_text);
 criterion_main!(benches);
