@@ -13,8 +13,9 @@ bash examples/run.sh dashboard
 ```
 
 Open the loopback URL the server prints. Use this example only on loopback. It accepts
-anonymous connections. The shared host accepts browser upgrades from `http://127.0.0.1`
-and `http://localhost` on the bound port. Clients without an Origin header can connect.
+anonymous connections. The shared host sets `Config::with_origins` to accept browser upgrades
+only from `http://127.0.0.1` and `http://localhost` on the bound port. Clients without an
+`Origin` field can connect.
 
 ## What to try
 

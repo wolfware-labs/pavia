@@ -6,12 +6,11 @@
 //! [`pavia_server::auth::RequestContext`] for upgrades. Give every endpoint a fresh
 //! [`pavia_server::sessions::Registry`] so notifications stay on that endpoint.
 //!
-//! The endpoint does not check `Origin` yet, so an authenticator that trusts cookies must compare
-//! `context.header("origin")` with the
-//! [allowed origins](https://github.com/wolfware-labs/pavia/blob/main/crates/pavia-server/README.md#example)
-//! and reject any origin outside that list. A request without `Origin` comes from a
-//! non-browser client and is not subject to the allow-list (§4.1). An endpoint used only by
-//! browsers may also reject a request without `Origin`.
+//! Upgrades carrying `Origin` get 403 by default. Set
+//! [`pavia_server::websocket::Config::with_origins`] with the
+//! [`pavia_server::origin::AllowedOrigins`] for each mount. Proxies and middleware
+//! must preserve all `Origin` fields unchanged. A missing field bypasses this
+//! check. Authenticate clients separately.
 //!
 //! ```no_run
 //! use axum::Router;

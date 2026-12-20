@@ -143,6 +143,11 @@ fn unique_ids(kind: &str) -> Vec<(String, Json)> {
 }
 
 #[test]
+fn checks_that_upgrade_vectors_have_unique_ids() {
+  unique_ids("upgrades");
+}
+
+#[test]
 fn frame_vectors_match_their_hex() {
   for (ctx, case) in unique_ids("frames") {
     let Some(frames) = case["frames"].as_array() else {

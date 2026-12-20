@@ -6,12 +6,12 @@ use std::time::Duration;
 
 use anyhow::Context;
 use pavia_contract::Contract;
-use pavia_examples::Session;
+use pavia_examples::{EndpointParts, Session};
 use pavia_proto::data::Value;
 use pavia_server::auth::Permissive;
 use pavia_server::methods::{EndpointContext, Handler, MethodEntry, MethodName, MethodRegistry};
 use pavia_server::sessions::{Registry, Target};
-use pavia_server::websocket::{Endpoint, Transport};
+use pavia_server::websocket::Transport;
 
 const TICK: Duration = Duration::from_millis(500);
 const METHOD: &str = "dashboard/reading";
@@ -75,7 +75,7 @@ fn methods() -> anyhow::Result<MethodRegistry<Handler>> {
 fn endpoint(
   sessions: Registry,
   methods: Arc<MethodRegistry<Handler>>,
-) -> anyhow::Result<Endpoint<impl Fn(Transport) -> Session + Clone>> {
+) -> anyhow::Result<EndpointParts<impl Fn(Transport) -> Session + Clone>> {
   pavia_examples::endpoint("dashboard", sessions, methods, Permissive)
 }
 
@@ -86,12 +86,12 @@ async fn main() -> anyhow::Result<()> {
     .context("pass the folder containing the built dashboard page")?;
   let sessions = Registry::new();
   let methods = Arc::new(methods()?);
-  let server = endpoint(sessions.clone(), Arc::clone(&methods))?;
-  let context = EndpointContext::new(sessions, &methods, server.config());
+  let (config, handler) = endpoint(sessions.clone(), Arc::clone(&methods))?;
+  let context = EndpointContext::new(sessions, &methods, &config);
   let publisher = tokio::spawn(publish_readings(context));
   tokio::select! {
     result = publisher => result?,
-    result = pavia_examples::run(server, Path::new(&dir)) => result,
+    result = pavia_examples::run((config, handler), Path::new(&dir)) => result,
   }
 }
 
