@@ -35,7 +35,6 @@ pub(crate) enum Status {
 }
 
 #[derive(pavia_contract::Contract)]
-#[expect(dead_code, reason = "only the contract definition is used")]
 pub(crate) struct Event {
   status: Status,
 }

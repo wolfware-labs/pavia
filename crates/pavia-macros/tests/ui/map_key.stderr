@@ -22,3 +22,51 @@ note: required by a bound in `TypeTable::add`
 ...
   |   pub fn add<T: Contract>(&mut self) -> Type {
   |                 ^^^^^^^^ required by this bound in `TypeTable::add`
+
+error[E0277]: `HashMap<u32, std::string::String>` has no ContractValue mapping (spec 12.3)
+ --> tests/ui/map_key.rs:7:14
+  |
+7 |   by_player: HashMap<u32, String>,
+  |              -------^^^^^^^^^^^^^
+  |              |
+  |              no contract value conversion
+  |              required by a bound introduced by this call
+  |
+  = help: the trait `ContractValue` is not implemented for `HashMap<u32, std::string::String>`
+  = note: derive `pavia_contract::Contract` or implement `ContractValue` for this type
+help: the trait `ContractValue` is implemented for `HashMap<std::string::String, T, S>`
+ --> $WORKSPACE/crates/pavia-contract/src/value/containers.rs
+  |
+  | impl<T: ContractValue, S: BuildHasher + Default + 'static> ContractValue for HashMap<String, T, S> {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `ValueContext::<M>::read`
+ --> $WORKSPACE/crates/pavia-contract/src/value.rs
+  |
+  | impl<M: ValueModel> ValueContext<M> {
+...
+  |   pub fn read<T: ContractValue>(&mut self, value: M::Value) -> Result<T, ValueError> {
+  |                  ^^^^^^^^^^^^^ required by this bound in `ValueContext::<M>::read`
+
+error[E0277]: `HashMap<u32, std::string::String>` has no ContractValue mapping (spec 12.3)
+ --> tests/ui/map_key.rs:7:14
+  |
+7 |   by_player: HashMap<u32, String>,
+  |              -------^^^^^^^^^^^^^
+  |              |
+  |              no contract value conversion
+  |              required by a bound introduced by this call
+  |
+  = help: the trait `ContractValue` is not implemented for `HashMap<u32, std::string::String>`
+  = note: derive `pavia_contract::Contract` or implement `ContractValue` for this type
+help: the trait `ContractValue` is implemented for `HashMap<std::string::String, T, S>`
+ --> $WORKSPACE/crates/pavia-contract/src/value/containers.rs
+  |
+  | impl<T: ContractValue, S: BuildHasher + Default + 'static> ContractValue for HashMap<String, T, S> {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+note: required by a bound in `ValueContext::<M>::write`
+ --> $WORKSPACE/crates/pavia-contract/src/value.rs
+  |
+  | impl<M: ValueModel> ValueContext<M> {
+...
+  |   pub fn write<T: ContractValue>(&mut self, value: &T) -> Result<M::Value, ValueError> {
+  |                   ^^^^^^^^^^^^^ required by this bound in `ValueContext::<M>::write`

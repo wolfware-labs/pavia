@@ -56,6 +56,70 @@
   },
   "cases": [
     {
+      "id": "optional-wrong-form-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "The optional lang field is present with an array where a string is required.",
+      "type": {
+        "ref": "Options"
+      },
+      "direction": "decode",
+      "error": {
+        "codec": "cbor",
+        "reason": "expected string"
+      },
+      "cbor": "a1 64 6c 61 6e 67 80"
+    },
+    {
+      "id": "optional-wrong-form-json",
+      "spec": [
+        "12.3"
+      ],
+      "note": "The optional lang field is present with an array where a string is required.",
+      "type": {
+        "ref": "Options"
+      },
+      "direction": "decode",
+      "error": {
+        "codec": "json",
+        "reason": "expected string"
+      },
+      "json": "{\"lang\":[]}"
+    },
+    {
+      "id": "variant-wrong-form-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "The declared Busy variant carries text where a u32 is required.",
+      "type": {
+        "ref": "Status"
+      },
+      "direction": "decode",
+      "error": {
+        "codec": "cbor",
+        "reason": "expected u32"
+      },
+      "cbor": "a1 64 42 75 73 79 61 37"
+    },
+    {
+      "id": "variant-wrong-form-json",
+      "spec": [
+        "12.3"
+      ],
+      "note": "The declared Busy variant carries text where a u32 is required.",
+      "type": {
+        "ref": "Status"
+      },
+      "direction": "decode",
+      "error": {
+        "codec": "json",
+        "reason": "expected u32"
+      },
+      "json": "{\"Busy\":\"7\"}"
+    },
+    {
       "id": "json-nan",
       "spec": [
         "12.3"

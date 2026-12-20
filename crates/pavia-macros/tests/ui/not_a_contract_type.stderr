@@ -23,3 +23,55 @@ note: required by a bound in `TypeTable::add`
 ...
   |   pub fn add<T: Contract>(&mut self) -> Type {
   |                 ^^^^^^^^ required by this bound in `TypeTable::add`
+
+error[E0277]: `Duration` has no ContractValue mapping (spec 12.3)
+ --> tests/ui/not_a_contract_type.rs:7:10
+  |
+7 |   after: Duration,
+  |          ^^^^^^^^ no contract value conversion
+  |
+  = help: the trait `ContractValue` is not implemented for `Duration`
+  = note: derive `pavia_contract::Contract` or implement `ContractValue` for this type
+  = help: the following other types implement trait `ContractValue`:
+            ()
+            (A,)
+            (A, B)
+            (A, B, C)
+            (A, B, C, D)
+            (A, B, C, D, E)
+            (A, B, C, D, E, F)
+            (A, B, C, D, E, F, G)
+          and $N others
+note: required by a bound in `ValueContext::<M>::read`
+ --> $WORKSPACE/crates/pavia-contract/src/value.rs
+  |
+  | impl<M: ValueModel> ValueContext<M> {
+...
+  |   pub fn read<T: ContractValue>(&mut self, value: M::Value) -> Result<T, ValueError> {
+  |                  ^^^^^^^^^^^^^ required by this bound in `ValueContext::<M>::read`
+
+error[E0277]: `Duration` has no ContractValue mapping (spec 12.3)
+ --> tests/ui/not_a_contract_type.rs:7:10
+  |
+7 |   after: Duration,
+  |          ^^^^^^^^ no contract value conversion
+  |
+  = help: the trait `ContractValue` is not implemented for `Duration`
+  = note: derive `pavia_contract::Contract` or implement `ContractValue` for this type
+  = help: the following other types implement trait `ContractValue`:
+            ()
+            (A,)
+            (A, B)
+            (A, B, C)
+            (A, B, C, D)
+            (A, B, C, D, E)
+            (A, B, C, D, E, F)
+            (A, B, C, D, E, F, G)
+          and $N others
+note: required by a bound in `ValueContext::<M>::write`
+ --> $WORKSPACE/crates/pavia-contract/src/value.rs
+  |
+  | impl<M: ValueModel> ValueContext<M> {
+...
+  |   pub fn write<T: ContractValue>(&mut self, value: &T) -> Result<M::Value, ValueError> {
+  |                   ^^^^^^^^^^^^^ required by this bound in `ValueContext::<M>::write`

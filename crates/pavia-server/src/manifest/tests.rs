@@ -325,7 +325,6 @@ fn takes_the_params_of_a_client_method_from_its_signature_alone() {
 struct Nothing(());
 
 #[derive(pavia_contract::Contract)]
-#[expect(dead_code, reason = "the type exists for its derived impl, which never reads the field")]
 struct Holder(Option<Nothing>);
 
 #[test]
