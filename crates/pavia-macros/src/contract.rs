@@ -215,7 +215,7 @@ fn check_catch_all(variant: &syn::Variant) -> syn::Result<TokenStream> {
   };
   check_tuple_field(field)?;
   let ty = &field.ty;
-  Ok(quote_spanned! {ty.span()=> let _: fn(#ty) -> #ty = ::std::convert::identity::<::std::string::String>; })
+  Ok(quote_spanned! {ty.span()=> let _ = |value: #ty| -> ::std::string::String { value }; })
 }
 
 fn named(krate: &Path, fields: &FieldsNamed) -> syn::Result<TokenStream> {
