@@ -31,7 +31,7 @@
 #![forbid(unsafe_code)]
 
 use std::cmp::Ordering;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use data_encoding::BASE64URL_NOPAD;
 use pavia_contract::manifest::{MAX_NAME_BYTES, escaped_within};
@@ -507,15 +507,18 @@ impl<'t> Walk<'t> {
   }
 
   fn struct_typed_of(&self, fields: &Struct, value: Value) -> Result<Value, TypedError> {
-    let mut given = owned_text_entries(value)?;
+    let given = owned_text_entries(value)?;
+    let mut slots: BTreeMap<_, _> = fields.fields().iter().map(|field| (field.name(), None)).collect();
+    for (key, item) in given {
+      if let Some(slot) = slots.get_mut(key.as_str()) {
+        *slot = Some((key, item));
+      }
+    }
     let mut entries = Vec::new();
     for field in fields.fields() {
-      match given.iter().position(|(key, _)| key == field.name()) {
-        Some(at) => {
-          let (key, item) = given.swap_remove(at);
-          if field.is_optional() && item == Value::Null {
-            continue;
-          }
+      match slots.remove(field.name()).flatten() {
+        Some((_, Value::Null)) if field.is_optional() => {}
+        Some((key, item)) => {
           let typed = self
             .typed_of(field.ty(), item)
             .map_err(|error| error.under(&format!(".{}", field.name())))?;

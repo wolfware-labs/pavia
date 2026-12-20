@@ -1083,6 +1083,32 @@ fn reads_the_text_forms_only_in_json() {
 }
 
 #[test]
+fn reads_fields_in_schema_order_and_keeps_required_fields() {
+  let ty = reference("Message");
+  let tags = Value::Array(vec![text("first")]);
+  let expected = map(&[("id", Value::Unsigned(7)), ("tags", tags.clone())]);
+  for codec in [Codec::Cbor, Codec::Json] {
+    let read = |value| {
+      let mut data = Vec::new();
+      data::encode(&value, codec, &mut data).unwrap();
+      decode(&ty, &types(), &data, codec, &DataLimits::default())
+    };
+    let mut fields = vec![("tags", tags.clone()), ("extra", Value::Null), ("id", Value::Unsigned(7))];
+    assert_eq!(read(map(&fields)), Ok(expected.clone()));
+    fields.insert(0, ("note", Value::Null));
+    assert_eq!(read(map(&fields)), Ok(expected.clone()));
+    fields.pop();
+    assert_eq!(read(map(&fields)).unwrap_err().problem(), &Problem::MissingField("id".into()));
+    assert_eq!(
+      read(map(&[("tags", Value::Array(vec![Value::Null])), ("id", Value::Unsigned(7))]))
+        .unwrap_err()
+        .at(),
+      "$.tags[0]"
+    );
+  }
+}
+
+#[test]
 fn leaves_out_an_optional_field_given_as_null() {
   let message = reference("Message");
   let without = map(&[("id", Value::Unsigned(1)), ("tags", Value::Array(vec![]))]);
