@@ -1572,16 +1572,33 @@ fn requires_connect_on_http2_and_http3() {
 #[test]
 fn answers_plain_http1_with_426() {
   for version in [Version::HTTP_10, Version::HTTP_11] {
-    let request = Request::builder()
-      .uri(PATH)
-      .version(version)
-      .method(Method::GET)
-      .body(())
-      .unwrap();
-    let refusal = super::answer(&request, &AllowedOrigins::default()).unwrap_err();
-    assert_eq!(refusal.status(), StatusCode::UPGRADE_REQUIRED);
-    assert_eq!(refusal.headers()[header::UPGRADE], "websocket");
+    for origin in [None, Some("https://evil.example")] {
+      let mut request = Request::builder().uri(PATH).version(version).method(Method::GET);
+      if let Some(value) = origin {
+        request = request.header(header::ORIGIN, value);
+      }
+      let request = request.body(()).unwrap();
+      let refusal = super::answer(&request, &AllowedOrigins::default()).unwrap_err();
+      assert_eq!(refusal.status(), StatusCode::UPGRADE_REQUIRED, "{version:?} {origin:?}");
+      assert_eq!(refusal.headers()[header::UPGRADE], "websocket");
+    }
   }
+}
+
+#[test]
+fn returns_426_for_an_http10_upgrade_with_a_foreign_origin() {
+  let request = Request::builder()
+    .uri(PATH)
+    .version(Version::HTTP_10)
+    .method(Method::GET)
+    .header(header::CONNECTION, "Upgrade")
+    .header(header::UPGRADE, "websocket")
+    .header(header::ORIGIN, "https://evil.example")
+    .body(())
+    .unwrap();
+  let refusal = super::answer(&request, &AllowedOrigins::default()).unwrap_err();
+  assert_eq!(refusal.status(), StatusCode::UPGRADE_REQUIRED);
+  assert_eq!(refusal.headers()[header::UPGRADE], "websocket");
 }
 
 #[test]
