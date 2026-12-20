@@ -166,6 +166,26 @@ impl<M: ValueModel> ValueContext<M> {
     convert(self).inspect_err(|_| self.path.insert_str(0, &format!(".{name}")))
   }
 
+  /// Reads a tuple as an array of exactly `N` items, counting one container.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`ValueError::Expected`] for a non-array or a different length,
+  /// [`ValueError::TooDeep`] at the depth limit, or the error from the model or `convert`.
+  pub fn tuple<const N: usize, T>(
+    &mut self,
+    value: M::Value,
+    convert: impl FnOnce(&mut Self, [M::Value; N]) -> Result<T, ValueError>,
+  ) -> Result<T, ValueError> {
+    self.container(|cx| {
+      let Node::Array(items) = M::split(value)? else {
+        return Err(ValueError::Expected("an array"));
+      };
+      let items = <[_; N]>::try_from(items).map_err(|_| ValueError::Expected("tuple arity"))?;
+      convert(cx, items)
+    })
+  }
+
   /// Visits the unique text keys of a struct without copying ignored fields.
   pub fn fields(value: M::Value, mut visit: impl FnMut(&str, M::Value)) -> Result<(), ValueError> {
     let Node::Map(mut entries) = M::split(value)? else {

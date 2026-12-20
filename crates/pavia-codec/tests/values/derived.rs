@@ -150,6 +150,24 @@ fn optional_fields_omit_every_spelling_of_null() {
 }
 
 #[test]
+fn tuple_reads_require_an_array_of_the_declared_length() {
+  for (value, expected) in [
+    (Value::Bool(false), "an array"),
+    (Value::Array(vec![Value::Unsigned(1)]), "tuple arity"),
+    (Value::Array(vec![Value::Unsigned(1); 3]), "tuple arity"),
+  ] {
+    let limits = DataLimits::default();
+    for error in [
+      from_value::<Pair>(value.clone(), limits).unwrap_err(),
+      from_value::<(u32, u32)>(value, limits).unwrap_err(),
+    ] {
+      assert_eq!(error.problem(), &Problem::Conversion(ValueError::Expected(expected)));
+      assert_eq!(error.at(), "$");
+    }
+  }
+}
+
+#[test]
 fn structs_distinguish_empty_maps_unit_and_nullable_fields() {
   round_trip(Empty, Value::Map(vec![]));
   round_trip(Braces {}, Value::Map(vec![]));
