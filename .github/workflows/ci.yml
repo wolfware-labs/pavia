@@ -56,7 +56,7 @@ jobs:
         run: scripts/check-deps.sh
       - name: Crate dependency rules self-test
         run: scripts/test-check-deps.sh
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
       - name: Check the public Rust API
