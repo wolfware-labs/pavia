@@ -868,6 +868,19 @@ fn echoes_the_user_id_only_when_the_principal_has_one() {
 }
 
 #[test]
+fn keeps_notification_limits_local() {
+  let config = Config {
+    max_pending_notifications: 1,
+    max_pending_notify_bytes: 700,
+    ..Config::default()
+  };
+  let valid = config.clone().validate().unwrap();
+  assert_eq!(valid.max_pending_notifications(), 1);
+  assert_eq!(valid.max_pending_notify_bytes(), 700);
+  assert_eq!(welcomed_with(config, None).1, welcomed_with(Config::default(), None).1);
+}
+
+#[test]
 fn announces_the_configured_values() {
   let config = Config {
     heartbeat: Duration::from_secs(5),
@@ -1365,7 +1378,7 @@ type Change = fn(&mut Config);
 
 #[test]
 fn validates_the_config() {
-  let cases: [(Change, Option<ConfigError>); 19] = [
+  let cases: [(Change, Option<ConfigError>); 21] = [
     (|_| {}, None),
     (
       |config| {
@@ -1417,6 +1430,14 @@ fn validates_the_config() {
       Some(ConfigError::TooShort("handshake_timeout")),
     ),
     (|config| config.max_calls = 0, Some(ConfigError::Zero("max_calls"))),
+    (
+      |config| config.max_pending_notifications = 0,
+      Some(ConfigError::Zero("max_pending_notifications")),
+    ),
+    (
+      |config| config.max_pending_notify_bytes = 0,
+      Some(ConfigError::Zero("max_pending_notify_bytes")),
+    ),
     (
       |config| config.max_server_calls = 0,
       Some(ConfigError::Zero("max_server_calls")),

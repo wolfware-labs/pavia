@@ -222,7 +222,7 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
     tasks: HashMap::new(),
     endpoint: EndpointContext::new(registry.clone(), services, transport.config()),
     id: None,
-    lane: Lane::default(),
+    lane: Lane::new(transport.session()),
     outgoing: Outgoing::default(),
     handle,
     items,
@@ -1209,9 +1209,13 @@ async fn carry_out<Z: Authorizer + 'static>(
       }
       Output::Notify { notify } => {
         let context = calls.context();
-        calls
+        if let Err(code) = calls
           .lane
-          .receive(&notify, calls.methods, context, &calls.limits, &calls.authorizer);
+          .receive(&notify, calls.methods, context, &calls.limits, &calls.authorizer)
+        {
+          session.handle_input(Input::Command(Command::Close { code, msg: None }), Instant::now().into_std());
+          break;
+        }
       }
       Output::Call { stream, call, admission } => calls.dispatch(stream, &call, admission, session),
       Output::Cancelled { stream } => calls.stop(stream, Stop::Cancelled),

@@ -2336,6 +2336,8 @@ pub const fn pavia_proto::session::Session::negotiated(&self) -> core::option::O
 pub const fn pavia_proto::session::ValidConfig::contract(&self) -> core::option::Option<pavia_proto::contract::Fingerprint>
 pub const fn pavia_proto::session::ValidConfig::disclose_internal_errors(&self) -> bool
 pub const fn pavia_proto::session::ValidConfig::handshake_timeout(&self) -> core::time::Duration
+pub const fn pavia_proto::session::ValidConfig::max_pending_notifications(&self) -> usize
+pub const fn pavia_proto::session::ValidConfig::max_pending_notify_bytes(&self) -> usize
 pub const fn pavia_proto::session::ValidConfig::slow_consumer_grace(&self) -> core::time::Duration
 pub const fn pavia_proto::stream::Role::peer(self) -> Self
 pub const fn pavia_proto::stream::Shape::callee_streams(self) -> bool
@@ -4037,6 +4039,8 @@ pub pavia_proto::session::Config::max_depth: usize
 pub pavia_proto::session::Config::max_dgram: u64
 pub pavia_proto::session::Config::max_frame: u64
 pub pavia_proto::session::Config::max_header: usize
+pub pavia_proto::session::Config::max_pending_notifications: usize
+pub pavia_proto::session::Config::max_pending_notify_bytes: usize
 pub pavia_proto::session::Config::max_server_calls: u64
 pub pavia_proto::session::Config::max_subs: u64
 pub pavia_proto::session::Config::slow_consumer_grace: core::time::Duration

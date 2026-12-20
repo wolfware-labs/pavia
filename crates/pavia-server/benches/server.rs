@@ -77,7 +77,7 @@ use test_user::TestUser;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, DuplexStream};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::{Builder, Runtime};
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, Semaphore, mpsc};
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -663,18 +663,17 @@ fn loopback() -> (Runtime, Client, mpsc::UnboundedReceiver<()>) {
 }
 
 fn loopback_with(authorizer: impl Authorizer + 'static) -> (Runtime, Client, mpsc::UnboundedReceiver<()>) {
+  configured_loopback(authorizer, SessionConfig::default())
+}
+
+fn configured_loopback(
+  authorizer: impl Authorizer + 'static,
+  config: SessionConfig,
+) -> (Runtime, Client, mpsc::UnboundedReceiver<()>) {
   let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
   let (methods, ticks) = declared_methods();
   let registry = Registry::new();
-  let endpoint = endpoint_with(
-    "/rt",
-    methods,
-    registry.clone(),
-    Permissive,
-    authorizer,
-    SessionConfig::default(),
-    drop,
-  );
+  let endpoint = endpoint_with("/rt", methods, registry.clone(), Permissive, authorizer, config, drop);
   let client = runtime.block_on(connect(&endpoint, &registry));
   (runtime, client, ticks)
 }
@@ -1132,6 +1131,72 @@ fn client_notification(method: &str, data: &[u8]) -> Vec<u8> {
 async fn client_notify_round(client: &mut Client, ticks: &mut mpsc::UnboundedReceiver<()>) {
   client.send(client_notification("bench/tick", black_box(&[0x80]))).await;
   ticks.recv().await.expect("the notification handler runs");
+}
+
+struct BenchPolicy {
+  started: Arc<Notify>,
+  gate: Arc<Semaphore>,
+}
+
+impl Authorizer for BenchPolicy {
+  async fn authorize(&self, _: &Principal, method: &MethodName) -> bool {
+    if method.as_str() == "bench/tick" {
+      self.started.notify_one();
+      self.gate.acquire().await.expect("the gate is open").forget();
+    }
+    true
+  }
+}
+
+fn session_authorization(c: &mut Criterion) {
+  let mut group = c.benchmark_group("authorization");
+  let tick = frame(0, NOTIFY, b"\xa2\x02\x6abench/tick\x03\xa1\x61k\x61v", &[0x80]);
+  let mut burst = tick.repeat(2);
+  burst.extend(call(2, "bench/echo", HELLO_ARGUMENT));
+  for (name, count, bytes, closes) in [
+    ("queue_drain", 2, 666, false),
+    ("queue_count_close", 1, 666, true),
+    ("queue_bytes_close", 2, 665, true),
+  ] {
+    let mut config = SessionConfig::default();
+    config.max_pending_notifications = count;
+    config.max_pending_notify_bytes = bytes;
+    group.bench_function(name, |b| {
+      b.iter_batched(
+        || {
+          let started = Arc::new(Notify::new());
+          let gate = Arc::new(Semaphore::new(0));
+          let policy = BenchPolicy {
+            started: Arc::clone(&started),
+            gate: Arc::clone(&gate),
+          };
+          let (runtime, mut client, ticks) = configured_loopback(policy, config.clone());
+          runtime.block_on(async {
+            client.send(tick.clone()).await;
+            started.notified().await;
+          });
+          (runtime, client, ticks, gate)
+        },
+        |(runtime, mut client, mut ticks, gate)| {
+          runtime.block_on(async {
+            client.send(black_box(burst.clone())).await;
+            let (stream, kind, header, _) = client.read().await;
+            if closes {
+              assert_eq!((stream, kind, integer_at(&header, 6)), (0, 0x07, Some(10)));
+              assert!(ticks.try_recv().is_err());
+            } else {
+              assert_eq!((stream, kind), (2, RESULT));
+              gate.add_permits(3);
+              for _ in 0..3 {
+                ticks.recv().await.expect("the queue drains");
+              }
+            }
+          });
+        },
+        BatchSize::PerIteration,
+      );
+    });
+  }
 }
 
 fn session_loopback_client_notify(c: &mut Criterion) {
@@ -2488,6 +2553,7 @@ criterion_group!(
   session_loopback_notify,
   session_loopback_raw_notify,
   session_loopback_client_notify,
+  session_authorization,
   session_loopback_server_stream,
   session_loopback_server_stream_credit,
   session_loopback_client_stream,

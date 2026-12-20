@@ -13,8 +13,9 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use pavia_proto::data::DataLimits;
-use pavia_proto::frame::Notify;
-use pavia_proto::registry::StatusCode;
+use pavia_proto::frame::{MetaValue, Notify};
+use pavia_proto::registry::{CloseCode, StatusCode};
+use pavia_proto::session::ValidConfig;
 use pavia_proto::session_id::SessionId;
 use tokio::task::{JoinError, JoinSet};
 
@@ -33,23 +34,68 @@ pub(super) enum Notified {
 
 type Notifying = Pin<Box<dyn Future<Output = Notified> + Send>>;
 
-#[derive(Default)]
+const NOTIFY_ENTRY_BYTES: usize = 256;
+const NOTIFY_META_ENTRY_BYTES: usize = 64;
+
+fn notification_bytes(notify: &Notify) -> Option<usize> {
+  let mut bytes = NOTIFY_ENTRY_BYTES
+    .checked_add(notify.method.len())?
+    .checked_add(notify.data.len())?;
+  if let Some(meta) = &notify.meta {
+    for (name, value) in meta {
+      let len = match value {
+        MetaValue::Text(text) => text.len(),
+        MetaValue::Bytes(data) => data.len(),
+      };
+      bytes = bytes
+        .checked_add(NOTIFY_META_ENTRY_BYTES)?
+        .checked_add(name.as_str().len())?
+        .checked_add(len)?;
+    }
+  }
+  Some(bytes)
+}
+
+struct Waiting {
+  method: MethodName,
+  notifying: Notifying,
+  bytes: usize,
+}
+
 pub(super) struct Lane {
-  waiting: VecDeque<(MethodName, Notifying)>,
+  max_pending: usize,
+  max_bytes: usize,
+  queued_bytes: usize,
+  waiting: VecDeque<Waiting>,
   running: JoinSet<Notified>,
   current: Option<MethodName>,
 }
 
 impl Lane {
+  pub(super) fn new(config: &ValidConfig) -> Self {
+    Self {
+      max_pending: config.max_pending_notifications(),
+      max_bytes: config.max_pending_notify_bytes(),
+      queued_bytes: 0,
+      waiting: VecDeque::new(),
+      running: JoinSet::new(),
+      current: None,
+    }
+  }
+
+  fn check_capacity(&self, bytes: usize) -> Result<usize, CloseCode> {
+    let total = self.queued_bytes.checked_add(bytes).ok_or(CloseCode::LimitExceeded)?;
+    if self.waiting.len() >= self.max_pending || (!self.waiting.is_empty() && total > self.max_bytes) {
+      return Err(CloseCode::LimitExceeded);
+    }
+    Ok(total)
+  }
+
   pub(super) fn end(&mut self) {
-    let Self {
-      waiting,
-      running,
-      current,
-    } = self;
-    drop(std::mem::take(running));
-    drop(std::mem::take(waiting));
-    current.take();
+    drop(std::mem::take(&mut self.running));
+    drop(std::mem::take(&mut self.waiting));
+    self.queued_bytes = 0;
+    self.current.take();
   }
 
   pub(super) fn receive<Z: Authorizer + 'static>(
@@ -59,15 +105,17 @@ impl Lane {
     context: HandlerContext,
     limits: &DataLimits,
     authorizer: &Arc<Z>,
-  ) {
+  ) -> Result<(), CloseCode> {
     let session = context.session_id().map(SessionId::as_str);
     let Some((name, method)) = methods
       .server_entry(&notify.method)
       .filter(|(_, method)| matches!(method.kind(), Kind::Notify))
     else {
       tracing::warn!(session, method = notify.method, "notification to an unknown method dropped");
-      return;
+      return Ok(());
     };
+    let bytes = notification_bytes(notify).ok_or(CloseCode::LimitExceeded)?;
+    let total = self.check_capacity(bytes)?;
     let arguments = match arguments(&notify.data, context.codec(), limits, method) {
       Ok(arguments) => arguments,
       Err(refusal) => {
@@ -77,7 +125,7 @@ impl Lane {
           reason = refusal.msg,
           "notification with bad arguments dropped"
         );
-        return;
+        return Ok(());
       }
     };
     let (method_name, handler) = (name.clone(), method.handler().clone());
@@ -107,8 +155,14 @@ impl Lane {
         Err(fault) => Notified::Faulted(fault),
       }
     });
-    self.waiting.push_back((name.clone(), notifying));
+    self.waiting.push_back(Waiting {
+      method: name.clone(),
+      notifying,
+      bytes,
+    });
+    self.queued_bytes = total;
     self.start_next();
+    Ok(())
   }
 
   pub(super) async fn join(&mut self) -> Option<Result<Notified, JoinError>> {
@@ -134,10 +188,23 @@ impl Lane {
 
   fn start_next(&mut self) {
     if self.running.is_empty()
-      && let Some((method, notifying)) = self.waiting.pop_front()
+      && let Some(next) = self.waiting.pop_front()
     {
-      self.current = Some(method);
-      self.running.spawn(notifying);
+      self.queued_bytes -= next.bytes;
+      self.current = Some(next.method);
+      self.running.spawn(next.notifying);
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn notification_queue_limits_refuse_a_byte_counter_overflow() {
+    let mut lane = Lane::new(&ValidConfig::default());
+    lane.queued_bytes = usize::MAX - 1;
+    assert_eq!(lane.check_capacity(2), Err(CloseCode::LimitExceeded));
   }
 }

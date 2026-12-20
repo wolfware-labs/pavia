@@ -60,6 +60,15 @@ pub struct Config {
   /// HELLO `max_calls` applies (§6.5). Default 100.
   /// This limit is local to the server and never sent to the client.
   pub max_server_calls: u64,
+  /// How many notifications may wait behind the one being authorized or handled (§9.1).
+  /// Default 1,000. Exceeding this local limit closes the session with LIMIT_EXCEEDED (§14).
+  pub max_pending_notifications: usize,
+  /// How many bytes of notifications may wait per session. Default 4 MiB. Each counts 256 bytes
+  /// plus its method name, encoded data and metadata names and values, with another 64 bytes per
+  /// metadata entry. Text counts in UTF-8 bytes. Decoded arguments can take more memory.
+  /// The first waiter fits at any positive limit. From the second waiter on, exceeding this
+  /// local limit closes the session with LIMIT_EXCEEDED (§14).
+  pub max_pending_notify_bytes: usize,
   /// WELCOME `max_frame`: the largest frame payload this server accepts, in bytes, at least
   /// 64 KiB (§4.1). Default 1 MiB.
   pub max_frame: u64,
@@ -122,6 +131,8 @@ impl Default for Config {
       max_deadline: Some(Duration::from_secs(60)),
       max_calls: DEFAULT_MAX_CALLS,
       max_server_calls: DEFAULT_MAX_CALLS,
+      max_pending_notifications: 1_000,
+      max_pending_notify_bytes: 4 * 1024 * 1024,
       max_frame: DEFAULT_MAX_FRAME,
       max_subs: 256,
       max_dgram: 1_100,
@@ -204,6 +215,12 @@ impl Config {
     if let Some((name, _)) = counts.iter().find(|(_, count)| *count == 0) {
       return Err(ConfigError::Zero(name));
     }
+    if self.max_pending_notifications == 0 {
+      return Err(ConfigError::Zero("max_pending_notifications"));
+    }
+    if self.max_pending_notify_bytes == 0 {
+      return Err(ConfigError::Zero("max_pending_notify_bytes"));
+    }
     let floored = [("max_frame", self.max_frame), ("window", self.window)];
     if let Some((name, _)) = floored.iter().find(|(_, bytes)| *bytes < Limits::FLOOR) {
       return Err(ConfigError::BelowFloor(name));
@@ -262,6 +279,18 @@ impl Config {
 pub struct ValidConfig(pub(super) Config);
 
 impl ValidConfig {
+  /// The number of notifications that may wait ([`Config::max_pending_notifications`]).
+  #[must_use]
+  pub const fn max_pending_notifications(&self) -> usize {
+    self.0.max_pending_notifications
+  }
+
+  /// The byte budget for waiting notifications ([`Config::max_pending_notify_bytes`]).
+  #[must_use]
+  pub const fn max_pending_notify_bytes(&self) -> usize {
+    self.0.max_pending_notify_bytes
+  }
+
   /// The largest WebSocket message the session accepts, `2 × max_frame` bytes (§4.3). The
   /// transport must refuse a longer message before buffering it and report
   /// [`Input::MessageTooLarge`](super::Input::MessageTooLarge).

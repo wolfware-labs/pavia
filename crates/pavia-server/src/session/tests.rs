@@ -3334,7 +3334,7 @@ fn bare_calls_with<Z: Authorizer>(methods: &Services, authorizer: Z) -> Calls<'_
       &Config::new("/rt", &SessionConfig::default().validate().unwrap()),
     ),
     id: None,
-    lane: Lane::default(),
+    lane: Lane::new(&Default::default()),
     outgoing: Outgoing::default(),
     handle: session_channel().0,
     items,
@@ -4998,6 +4998,103 @@ async fn refuses_the_items_of_a_stream_handler_run_for_a_notification_without_a_
   pinged(&mut socket, 2).await;
 }
 
+async fn assert_notification_limit(config: SessionConfig, frame: Vec<u8>, waiting: usize) {
+  let (methods, record, _gate) = notified();
+  let (address, ending) = listen_serving(Registry::new(), methods, config, Arc::new(Permissive), Arc::new(AllowAll)).await;
+  let mut socket = open(TcpStream::connect(address).await.unwrap()).await;
+  established(&mut socket).await;
+  send(&mut socket, notification_frame("test/slow", &[0x80])).await;
+  eventually(|| !record.lock().unwrap().is_empty(), "the slow handler to start").await;
+  for _ in 0..waiting {
+    send(&mut socket, frame.clone()).await;
+  }
+  pinged(&mut socket, 2).await;
+  send(&mut socket, [frame, call_frame(4, "chat/send", GENERAL)].concat()).await;
+  let answer = next_answer(&mut socket).await;
+  assert_eq!((answer.stream, answer.frame_type), (0, 0x07));
+  assert_eq!(answer.header[&6], Value::from(10));
+  let (more, code, _) = closed(&mut socket).await;
+  assert!(more.is_empty());
+  assert_eq!(code, WsCloseCode::from(4010));
+  assert_eq!(
+    ending.await.unwrap(),
+    Ending::Closed {
+      code: CloseCode::LimitExceeded,
+      msg: None,
+      by: Side::Server
+    }
+  );
+  assert_eq!(*record.lock().unwrap(), ["slow"]);
+}
+
+#[tokio::test]
+async fn notification_queue_limits_count() {
+  assert_notification_limit(SessionConfig::default(), notification_frame("test/fast", &[0x80]), 1_000).await;
+}
+
+#[tokio::test]
+async fn notification_queue_limits_bytes() {
+  let mut data = vec![0x81, 0x5a, 0, 8, 0, 0];
+  data.resize(6 + 512 * 1024, 0);
+  assert_notification_limit(SessionConfig::default(), notification_frame("chat/typing", &data), 7).await;
+}
+
+#[tokio::test]
+async fn notification_queue_limits_allow_one_large_waiter() {
+  let mut config = SessionConfig::default();
+  config.max_pending_notify_bytes = 1;
+  assert_notification_limit(config, notification_frame("test/fast", &[0x80]), 1).await;
+}
+
+fn notification_with_meta() -> Vec<u8> {
+  let mut header = method_header("test/fast", 2);
+  header.extend([
+    0x03, 0xa3, 0x61, b'a', 0x62, 0xc3, 0xa9, 0x61, b'b', 0x42, 0xff, 0, 0x61, b'c', 0x60,
+  ]);
+  method_frame(0, 0x20, &header, &[0x80])
+}
+
+#[tokio::test]
+async fn notification_queue_limits_count_metadata_in_bytes() {
+  let mut config = SessionConfig::default();
+  config.max_pending_notify_bytes = 929;
+  assert_notification_limit(config, notification_with_meta(), 1).await;
+}
+
+#[tokio::test]
+async fn notification_queue_limits_release_each_charge_when_work_starts() {
+  let (methods, record, gate) = notified();
+  let mut config = SessionConfig::default();
+  config.max_pending_notify_bytes = 930;
+  let mut socket = serving_with(methods, config).await;
+  let slow = notification_frame("test/slow", &[0x80]);
+  send(&mut socket, [slow.clone(), slow].concat()).await;
+  pinged(&mut socket, 2).await;
+  gate.add_permits(1);
+  eventually(|| record.lock().unwrap().len() == 3, "the second handler to start").await;
+  send(&mut socket, [notification_with_meta(), notification_with_meta()].concat()).await;
+  pinged(&mut socket, 4).await;
+  gate.add_permits(1);
+  eventually(|| record.lock().unwrap().len() == 6, "both queued notifications to run").await;
+  assert_eq!(*record.lock().unwrap(), ["slow", "a", "slow", "a", "b", "b"]);
+}
+
+#[tokio::test]
+async fn notification_queue_limits_count_only_runnable_work_in_the_same_session() {
+  let (methods, record, gate) = notified();
+  let mut config = SessionConfig::default();
+  config.max_pending_notifications = 1;
+  let mut socket = serving_with(methods, config.clone()).await;
+  for name in ["test/slow", "test/unknown", "chat/ping", "chat/typing", "test/fast"] {
+    send(&mut socket, notification_frame(name, &[0x80])).await;
+  }
+  pinged(&mut socket, 2).await;
+  assert_notification_limit(config, notification_frame("test/fast", &[0x80]), 1).await;
+  gate.add_permits(1);
+  eventually(|| record.lock().unwrap().len() == 3, "the one waiting notification to run").await;
+  assert_eq!(*record.lock().unwrap(), ["slow", "a", "b"]);
+}
+
 #[tokio::test]
 async fn runs_notification_handlers_one_at_a_time_in_delivery_order() {
   let (methods, record, gate) = notified();
@@ -6576,12 +6673,14 @@ async fn drops_the_notification_waiting_behind_a_running_handler_at_session_end(
   let context = calls.context();
   calls
     .lane
-    .receive(&notice, &methods.registry, context, &calls.limits, &calls.authorizer);
+    .receive(&notice, &methods.registry, context, &calls.limits, &calls.authorizer)
+    .unwrap();
   calls.principal = Arc::clone(&queued_principal);
   let context = calls.context();
   calls
     .lane
-    .receive(&notice, &methods.registry, context, &calls.limits, &calls.authorizer);
+    .receive(&notice, &methods.registry, context, &calls.limits, &calls.authorizer)
+    .unwrap();
   eventually(|| live.load(Ordering::SeqCst) == 1, "the first handler starts").await;
   assert_eq!(
     Arc::strong_count(&queued_principal),
