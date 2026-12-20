@@ -24,6 +24,8 @@ fn reaches_the_contract_crate_only_through_the_given_path() {
         Text(String),
         Pair(u32, u32),
         Moved { from: u32, to: u32 },
+        #[pavia(catch_all)]
+        Other(String),
       }
     },
     parse_quote! {

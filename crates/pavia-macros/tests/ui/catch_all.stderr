@@ -1,0 +1,55 @@
+error: `catch_all` requires an open enum (spec 12.1)
+ --> tests/ui/catch_all.rs:5:11
+  |
+5 |   #[pavia(catch_all)]
+  |           ^^^^^^^^^
+
+error: an open enum has only one `catch_all` variant
+  --> tests/ui/catch_all.rs:14:11
+   |
+14 |   #[pavia(catch_all)]
+   |           ^^^^^^^^^
+
+error: a `catch_all` must be a tuple variant with one String field
+  --> tests/ui/catch_all.rs:22:3
+   |
+22 |   Other,
+   |   ^^^^^
+
+error: a `catch_all` must be a tuple variant with one String field
+  --> tests/ui/catch_all.rs:29:3
+   |
+29 |   Other { name: String },
+   |   ^^^^^
+
+error: a `catch_all` must be a tuple variant with one String field
+  --> tests/ui/catch_all.rs:36:3
+   |
+36 |   Other(String, String),
+   |   ^^^^^
+
+error: a `catch_all` variant has no wire name to rename
+  --> tests/ui/catch_all.rs:49:31
+   |
+49 |   #[pavia(catch_all, rename = "Other")]
+   |                               ^^^^^^^
+
+error: `optional` applies to a named field of type `Option<T>`, not to a tuple field
+  --> tests/ui/catch_all.rs:57:19
+   |
+57 |   Unknown(#[pavia(optional)] String),
+   |                   ^^^^^^^^
+
+error[E0308]: mismatched types
+  --> tests/ui/catch_all.rs:43:9
+   |
+43 |   Other(u32),
+   |         ^^^
+   |         |
+   |         expected `String`, found `u32`
+   |         expected `std::string::String` because of return type
+   |
+help: try using a conversion method
+   |
+43 |   Other(u32.to_string()),
+   |            ++++++++++++

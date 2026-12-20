@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::SinkExt;
-use pavia_proto::data::Value;
+use pavia_proto::data::{Codec, Value};
 use pavia_proto::frame::Limits;
 use pavia_proto::session::{Config as SessionConfig, ValidConfig};
 use pavia_proto::session_id::SessionId;
@@ -24,6 +24,45 @@ use crate::broker::{Broker, BrokerError, Envelope, Locating, NodeId, Publishing,
 use crate::methods::MethodName;
 use crate::sessions::{Handle, Inbox, Registry};
 use crate::websocket::{Endpoint, Transport};
+
+#[derive(pavia_contract::Contract)]
+#[pavia(open)]
+#[expect(dead_code, reason = "only the contract definition is used")]
+pub(crate) enum Status {
+  Idle,
+  #[pavia(catch_all)]
+  Unknown(String),
+}
+
+#[derive(pavia_contract::Contract)]
+#[expect(dead_code, reason = "only the contract definition is used")]
+pub(crate) struct Event {
+  status: Status,
+}
+
+pub(crate) fn newer_event(codec: Codec) -> Value {
+  let (extra, payload) = match codec {
+    Codec::Cbor => (
+      Value::Tag(1, Box::new(Value::Unsigned(0))),
+      Value::Tag(37, Box::new(Value::Bytes(vec![0; 16]))),
+    ),
+    Codec::Json => (
+      Value::Text("1970-01-01T00:00:00.000Z".into()),
+      Value::Text("00000000-0000-0000-0000-000000000000".into()),
+    ),
+  };
+  Value::Map(vec![
+    (Value::Text("extra".into()), extra),
+    (
+      Value::Text("status".into()),
+      Value::Map(vec![(Value::Text("New".into()), payload)]),
+    ),
+  ])
+}
+
+pub(crate) fn received_event() -> Value {
+  Value::Map(vec![(Value::Text("status".into()), Value::Text("New".into()))])
+}
 
 pub(crate) const EXPECT_WITHIN: Duration = Duration::from_secs(5);
 

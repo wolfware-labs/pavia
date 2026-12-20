@@ -1135,9 +1135,10 @@ impl Check<'_> {
 
 /// Text from a manifest as an error quotes it: its first [`MAX_NAME_BYTES`], then `…` when it is
 /// longer, [`escaped`], so the error stays one short line of text that shows in the order it was
-/// written.
-fn shown(text: &str) -> impl fmt::Display + '_ {
-  escaped_within(text, MAX_NAME_BYTES)
+/// written. Debug formatting quotes the bounded text as a Rust string.
+#[must_use]
+pub fn shown(text: &str) -> impl fmt::Display + fmt::Debug + '_ {
+  Escaped::new(text, MAX_NAME_BYTES)
 }
 
 /// `text` whole, with control characters, line and paragraph separators and direction marks written
@@ -1153,16 +1154,32 @@ pub fn escaped(text: &str) -> impl fmt::Display + '_ {
 /// before escaping. A trailing `…` marks omitted text.
 #[must_use]
 pub fn escaped_within(text: &str, max_bytes: usize) -> impl fmt::Display + '_ {
-  let end = text.floor_char_boundary(max_bytes);
-  Escaped {
-    text: &text[..end],
-    truncated: end < text.len(),
-  }
+  Escaped::new(text, max_bytes)
 }
 
 struct Escaped<'a> {
   text: &'a str,
   truncated: bool,
+}
+
+impl<'a> Escaped<'a> {
+  fn new(text: &'a str, max_bytes: usize) -> Self {
+    let end = text.floor_char_boundary(max_bytes);
+    Self {
+      text: &text[..end],
+      truncated: end < text.len(),
+    }
+  }
+}
+
+impl fmt::Debug for Escaped<'_> {
+  fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+    if self.truncated {
+      fmt::Debug::fmt(&format!("{}…", self.text), formatter)
+    } else {
+      fmt::Debug::fmt(self.text, formatter)
+    }
+  }
 }
 
 impl fmt::Display for Escaped<'_> {
