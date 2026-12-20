@@ -1,0 +1,2 @@
+pub mod pavia_macros
+pub proc macro pavia_macros::#[derive(Contract)]

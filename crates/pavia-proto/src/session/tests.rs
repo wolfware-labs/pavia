@@ -1265,6 +1265,26 @@ fn caps_the_slow_consumer_grace_at_the_duration_limit() {
 }
 
 #[test]
+fn public_defaults_bound_sessions_and_hide_internal_errors() {
+  let config = Config::default();
+  assert_eq!(config.handshake_timeout, Duration::from_secs(10));
+  assert_eq!(config.heartbeat, Duration::from_secs(15));
+  assert_eq!(config.idle_timeout, Duration::from_secs(45));
+  assert_eq!(config.slow_consumer_grace, Duration::from_secs(5));
+  assert_eq!((config.max_calls, config.max_server_calls), (100, 100));
+  assert_eq!(
+    (config.max_frame, config.max_header, config.max_depth),
+    (1 << 20, 16 << 10, 16)
+  );
+  assert_eq!((config.max_subs, config.max_dgram, config.window), (256, 1100, 256 << 10));
+  let valid = config.validate().unwrap();
+  assert_eq!(valid, ValidConfig::default());
+  assert_eq!(valid.max_message(), 2 << 20);
+  assert!(!valid.disclose_internal_errors());
+  assert_eq!(valid.internal_error_message(), "internal error");
+}
+
+#[test]
 fn inbound_calls_have_a_finite_maximum_by_default() {
   let config = Config::default();
   assert_eq!(config.default_deadline, None);

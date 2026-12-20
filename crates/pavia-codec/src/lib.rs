@@ -29,6 +29,7 @@
 //! Unknown struct fields and unknown enum variants are refused for now: ignoring them, and the
 //! catch-all of open enums, arrive with #70.
 #![forbid(unsafe_code)]
+#![deny(missing_docs)]
 
 use std::cmp::Ordering;
 use std::collections::BTreeSet;

@@ -1,0 +1,80 @@
+# Reviewing the public Rust API
+
+The [crate boundaries](sans-io.md) apply to every public signature, including trait bounds, aliases and
+re-exports. Only the adapter may expose axum types. Each library denies missing documentation. Review
+the [listings](../public-api/) with the change that produced them. Explain each change in the pull
+request, including how a caller migrates when a path or signature changes.
+
+## R1. Reachability
+
+Start at a crate root and follow public paths, including re-exports through private modules. A `pub`
+item that has no public path is internal. A supported path must be documented and usable without a
+hidden item. Check the public fields, variants, associated items, bounds and implementations too.
+
+## R2. Macro support
+
+Each crate may have one hidden module, `__private`, at its root. Give every re-export an explicit
+name. Compare that set with the names used by expanded macros and the owning crate's internal tests
+and benchmarks. A missing export breaks downstream code. An unused export has no reason to be public.
+Exercise each new macro shape in an expansion fixture, including renamed dependencies.
+
+The only other allowed use of `#[doc(hidden)]` is a required method on a sealed trait listed in R4.
+Apart from the receiver, its signature must use only types from the hidden module. No public listing
+may mention that module. The check accounts for the compiler's derived `Eq` and `TrivialClone` items.
+
+## R3. Callers
+
+Never import the hidden module in application code, examples, README files or documentation examples.
+Only the owning library's tests and benchmarks may call it directly. Keep downstream tests of the
+public paths separate from tests of the underlying registration functions.
+
+## R4. Implementation rights
+
+Callers may name `pavia_contract::MapKey` and `pavia_contract::OptionField`. Each trait requires
+`mapping::sealed::Sealed`, which has no public path. Keep that restriction when changing the traits
+or re-exporting their bounds. Callers can implement `Contract` for their own types.
+
+When introducing service and client macros, seal `Service`, the extraction traits for `Accepts` and
+`Yields`, `Failure` if public, `NotifyTarget` and `CallTarget`. Add each trait to the check when it
+lands. Keep `ServiceError` open to application implementations.
+
+## R5. Server re-exports
+
+`pavia_server` exposes the whole `proto`, `contract` and `codec` crates. Review each definition in
+its own library. The server-only derive fixture exercises all three paths with one dependency.
+
+## R6. Library index
+
+| Crate | Surface |
+| --- | --- |
+| [pavia-proto](../public-api/pavia-proto.txt) | Frames, data and sessions |
+| [pavia-contract](../public-api/pavia-contract.txt) | Contract types and manifests |
+| [pavia-macros](../public-api/pavia-macros.txt) | Procedural macros |
+| [pavia-codec](../public-api/pavia-codec.txt) | Typed encoding and decoding |
+| [pavia-server](../public-api/pavia-server.txt) | Server runtime and WebSocket transport |
+| [pavia-codegen](../public-api/pavia-codegen.txt) | Client generation |
+| [pavia-axum](../public-api/pavia-axum.txt) | Adapter, reviewed ahead of publication in 0.2.0 |
+| pavia-cli | Binary only, no Rust library API |
+
+## Reproduce the listings
+
+Run these commands from the repository root on x86-64 Linux with stable Cargo, Node.js 24 and jq.
+
+```sh
+rustup toolchain install nightly-2026-10-01 --profile minimal --no-self-update
+cargo install --locked --version 0.53.0 cargo-public-api
+node --test scripts/public-api.test.mjs
+bash scripts/check-public-api.sh
+```
+
+The script selects libraries from Cargo metadata. It uses the pinned nightly for rustdoc JSON
+(format 61) and macro expansion. It checks hidden items first, then renders the ordinary public
+API with cargo-public-api. The required Rust job compares the sorted files byte for byte.
+
+For an intentional change, update the index if necessary and regenerate all listings locally.
+Regenerate after a rebase too. Review the resulting diff before committing.
+
+```sh
+PAVIA_UPDATE_PUBLIC_API=1 bash scripts/check-public-api.sh
+git diff -- docs/public-api
+```

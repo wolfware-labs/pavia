@@ -12,6 +12,7 @@
 //! fingerprint a server configures and a driver reports on a mismatch. [`user_id`] validates
 //! the authenticated user ID a driver supplies. The wire layer stays private.
 #![forbid(unsafe_code)]
+#![deny(missing_docs)]
 
 pub mod caps;
 pub mod contract;

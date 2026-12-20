@@ -33,6 +33,7 @@
 //! the server's method names follow too. [`fingerprint`] reads manifest JSON from any source, not only
 //! from [`manifest::Manifest`], so a tool can fingerprint a manifest file.
 #![forbid(unsafe_code)]
+#![deny(missing_docs)]
 
 pub mod fingerprint;
 pub mod manifest;

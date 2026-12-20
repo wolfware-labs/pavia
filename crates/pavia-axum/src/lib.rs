@@ -68,6 +68,7 @@
 //! and `Extension(handover)` on the router. Give hyper a timer and a request head timeout.
 
 #![forbid(unsafe_code)]
+#![deny(missing_docs)]
 
 mod mount;
 mod peer;
