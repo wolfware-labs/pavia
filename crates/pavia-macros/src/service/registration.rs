@@ -168,9 +168,8 @@ fn handler(
   });
   let settle = method.failure.as_ref().map(|(result, error)| {
     let success = &method.success;
-    quote_spanned!(result.span()=>
-      let __pavia_result = #hub::settle::<#success, #error>(__pavia_result)?;
-    )
+    let call = quote_spanned!(result.span()=> #hub::settle::<#success, #error>(__pavia_result)?);
+    quote!(let __pavia_result = #call;)
   });
   let finish = if output.is_some() {
     quote!(::std::result::Result::Ok(__pavia_result))
