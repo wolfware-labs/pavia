@@ -193,6 +193,10 @@ async fn main() -> anyhow::Result<()> {
 }
 
 #[cfg(test)]
+#[path = "../../crates/pavia-server/tests/runner/mod.rs"]
+mod runner;
+
+#[cfg(test)]
 #[path = "../tests/support/mod.rs"]
 mod support;
 
@@ -203,7 +207,10 @@ mod tests {
   use pavia_proto::frame::{Auth, Token};
   use pavia_proto::registry::StatusCode;
   use pavia_server::auth::AuthFailure;
+  use serde_json::json;
 
+  use super::runner::steps::{expect_error, expect_result, handshake, send_call};
+  use super::runner::{self, Script, Verdict};
   use super::{ChatMessage, DirectMessage, check_text, endpoint, methods, room, to_value, user_for};
 
   fn credential(scheme: &str, token: &str) -> Auth {
@@ -237,13 +244,32 @@ mod tests {
     }
   }
 
-  #[test]
-  fn refuses_missing_or_non_text_arguments() {
-    let decode = |args| pavia_server::codec::from_value::<(String,)>(Value::Array(args), Default::default());
-    for args in [vec![], vec![Value::Bool(false)], vec![Value::Bytes(vec![65])]] {
-      assert!(decode(args).is_err());
+  #[tokio::test]
+  async fn refuses_missing_or_non_text_arguments() {
+    let mut steps = handshake("cbor", &["calls"], r#", 33: {13: "demo-amber", 35: "bearer"}"#);
+    let refusal = r#"{6: 3, 7: "arguments do not match the method signature", 45: true}"#;
+    let mut stream = 2;
+    for arguments in ["[]", "[false]", "[h'41']"] {
+      steps.push(send_call(stream, "chat/join", arguments, 0, "cbor"));
+      steps.push(expect_error(stream, refusal));
+      stream += 2;
+      for room in super::ROOMS {
+        steps.push(send_call(stream, "chat/leave", &format!(r#"["{room}"]"#), 0, "cbor"));
+        steps.push(expect_result(stream, "false", "cbor"));
+        stream += 2;
+      }
     }
-    assert_eq!(decode(vec![Value::Text("Hi".into())]).unwrap().0, "Hi");
+    steps.push(send_call(stream, "chat/join", r#"["general"]"#, 0, "cbor"));
+    steps.push(expect_result(stream, "true", "cbor"));
+    let script = Script::parse(&json!({
+      "id": "chat-join", "spec": ["8.4"], "note": "", "binding": "ws", "codec": "cbor", "steps": steps,
+    }))
+    .unwrap();
+    let address = super::support::listen("chat", endpoint().unwrap()).await;
+    let verdict = tokio::task::spawn_blocking(move || runner::run_at(&script, address, "/rt", &["calls"]))
+      .await
+      .unwrap();
+    assert_eq!(verdict, Ok(Verdict::Passed));
   }
 
   #[test]

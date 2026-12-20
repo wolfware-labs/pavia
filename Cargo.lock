@@ -1003,12 +1003,18 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "axum",
+ "ciborium",
+ "futures-util",
+ "hyper",
  "pavia-axum",
  "pavia-contract",
  "pavia-proto",
  "pavia-server",
+ "pavia-vectors",
+ "serde_json",
  "tempfile",
  "tokio",
+ "tokio-tungstenite",
  "tower",
 ]
 
