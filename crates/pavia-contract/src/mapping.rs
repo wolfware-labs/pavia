@@ -194,7 +194,7 @@ impl<K: MapKey, V: Contract> Contract for BTreeMap<K, V> {
 impl<K: MapKey, V: Contract> OptionValue for BTreeMap<K, V> {}
 
 macro_rules! tuples {
-  ($(($($item:ident:$index:tt),+)),* $(,)?) => {
+  ($(($($item:ident:$index:tt:$value:ident),+)),* $(,)?) => {
     $(
       impl<$($item: Contract),+> Contract for ($($item,)+) {
         fn name() -> String {
@@ -219,14 +219,14 @@ macro_rules! tuples {
 macro_rules! tuples_list {
   ($apply:ident) => {
     $apply! {
-      (A:0),
-      (A:0, B:1),
-      (A:0, B:1, C:2),
-      (A:0, B:1, C:2, D:3),
-      (A:0, B:1, C:2, D:3, E:4),
-      (A:0, B:1, C:2, D:3, E:4, F:5),
-      (A:0, B:1, C:2, D:3, E:4, F:5, G:6),
-      (A:0, B:1, C:2, D:3, E:4, F:5, G:6, H:7),
+      (A:0:a),
+      (A:0:a, B:1:b),
+      (A:0:a, B:1:b, C:2:c),
+      (A:0:a, B:1:b, C:2:c, D:3:d),
+      (A:0:a, B:1:b, C:2:c, D:3:d, E:4:e),
+      (A:0:a, B:1:b, C:2:c, D:3:d, E:4:e, F:5:f),
+      (A:0:a, B:1:b, C:2:c, D:3:d, E:4:e, F:5:f, G:6:g),
+      (A:0:a, B:1:b, C:2:c, D:3:d, E:4:e, F:5:f, G:6:g, H:7:h),
     }
   };
 }

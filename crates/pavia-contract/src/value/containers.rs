@@ -180,24 +180,12 @@ impl<T: ContractValue, S: BuildHasher + Default + 'static> ContractValue for Has
 }
 
 macro_rules! tuples {
-  ($(($($item:ident:$index:tt),+)),* $(,)?) => {
+  ($(($($item:ident:$index:tt:$value:ident),+)),* $(,)?) => {
     $(
       impl<$($item: ContractValue),+> ContractValue for ($($item,)+) {
         fn read<M: ValueModel>(value: M::Value, cx: &mut ValueContext<M>) -> Result<Self, ValueError> {
-          cx.container(|cx| {
-            let Node::Array(items) = M::split(value)? else {
-              return Err(ValueError::Expected("an array"));
-            };
-            if items.len() != [$($index),+].len() {
-              return Err(ValueError::Expected("tuple arity"));
-            }
-            let mut items = items.into_iter();
-            Ok(($(
-              cx.index($index, |cx| {
-                let item = items.next().ok_or(ValueError::Expected("tuple item"))?;
-                cx.read::<$item>(item)
-              })?,
-            )+))
+          cx.tuple::<{ [$($index),+].len() }, _>(value, |cx, [$($value),+]| {
+            Ok(($(cx.index($index, |cx| cx.read::<$item>($value))?,)+))
           })
         }
 

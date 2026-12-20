@@ -123,9 +123,8 @@ fn tuple(krate: &Path, model: &Ident, constructor: TokenStream, types: &[Type]) 
   let count = types.len();
   let slots: Vec<_> = (0..count).map(|i| format_ident!("__item{i}")).collect();
   let reads = types.iter().enumerate().map(|(i, ty)| {
-    quote_spanned! {ty.span()=>
-      cx.index(#i, |cx| cx.read::<#ty>(items.next().ok_or(#krate::ValueError::Expected("tuple item"))?))?
-    }
+    let slot = &slots[i];
+    quote_spanned!(ty.span()=> cx.index(#i, |cx| cx.read::<#ty>(#slot))?)
   });
   let writes = types.iter().enumerate().map(|(i, ty)| {
     let slot = &slots[i];
@@ -133,14 +132,7 @@ fn tuple(krate: &Path, model: &Ident, constructor: TokenStream, types: &[Type]) 
   });
   Form {
     read: quote! {
-      cx.container(|cx| {
-        let #krate::Node::Array(items) = #model::split(value)? else {
-          return ::std::result::Result::Err(#krate::ValueError::Expected("an array"));
-        };
-        if items.len() != #count {
-          return ::std::result::Result::Err(#krate::ValueError::Expected("tuple arity"));
-        }
-        let mut items = items.into_iter();
+      cx.tuple::<#count, _>(value, |cx, [#(#slots),*]| {
         ::std::result::Result::Ok(#constructor(#(#reads),*))
       })
     },
