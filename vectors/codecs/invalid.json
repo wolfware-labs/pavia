@@ -120,6 +120,172 @@
       "json": "{\"Busy\":\"7\"}"
     },
     {
+      "id": "struct-wrong-form-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Point requires a map of fields. Text cannot supply them.",
+      "type": {
+        "ref": "Point"
+      },
+      "direction": "decode",
+      "error": {
+        "codec": "cbor",
+        "reason": "expected a map"
+      },
+      "cbor": "61 78"
+    },
+    {
+      "id": "struct-wrong-form-json",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Point requires a map of fields. Text cannot supply them.",
+      "type": {
+        "ref": "Point"
+      },
+      "direction": "decode",
+      "error": {
+        "codec": "json",
+        "reason": "expected a map"
+      },
+      "json": "\"x\""
+    },
+    {
+      "id": "map-wrong-form-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "An empty array cannot stand in for an empty map.",
+      "type": {
+        "map": "u8"
+      },
+      "direction": "decode",
+      "error": {
+        "codec": "cbor",
+        "reason": "expected a map"
+      },
+      "cbor": "80"
+    },
+    {
+      "id": "map-wrong-form-json",
+      "spec": [
+        "12.3"
+      ],
+      "note": "An empty array cannot stand in for an empty map.",
+      "type": {
+        "map": "u8"
+      },
+      "direction": "decode",
+      "error": {
+        "codec": "json",
+        "reason": "expected a map"
+      },
+      "json": "[]"
+    },
+    {
+      "id": "unit-variant-wrong-form-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "The unit variant Idle uses its name. An integer index is invalid.",
+      "type": {
+        "ref": "Status"
+      },
+      "direction": "decode",
+      "error": {
+        "codec": "cbor",
+        "reason": "expected a variant name or a one-entry map"
+      },
+      "cbor": "00"
+    },
+    {
+      "id": "unit-variant-wrong-form-json",
+      "spec": [
+        "12.3"
+      ],
+      "note": "The unit variant Idle uses its name. An integer index is invalid.",
+      "type": {
+        "ref": "Status"
+      },
+      "direction": "decode",
+      "error": {
+        "codec": "json",
+        "reason": "expected a variant name or a one-entry map"
+      },
+      "json": "0"
+    },
+    {
+      "id": "list-wrong-form-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "An empty map cannot stand in for an empty list.",
+      "type": {
+        "list": "u8"
+      },
+      "direction": "decode",
+      "error": {
+        "codec": "cbor",
+        "reason": "expected an array"
+      },
+      "cbor": "a0"
+    },
+    {
+      "id": "list-wrong-form-json",
+      "spec": [
+        "12.3"
+      ],
+      "note": "An empty map cannot stand in for an empty list.",
+      "type": {
+        "list": "u8"
+      },
+      "direction": "decode",
+      "error": {
+        "codec": "json",
+        "reason": "expected an array"
+      },
+      "json": "{}"
+    },
+    {
+      "id": "tuple-wrong-form-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "A tuple requires an array. Text has no tuple elements.",
+      "type": {
+        "tuple": [
+          "u8",
+          "string"
+        ]
+      },
+      "direction": "decode",
+      "error": {
+        "codec": "cbor",
+        "reason": "expected an array"
+      },
+      "cbor": "61 78"
+    },
+    {
+      "id": "tuple-wrong-form-json",
+      "spec": [
+        "12.3"
+      ],
+      "note": "A tuple requires an array. Text has no tuple elements.",
+      "type": {
+        "tuple": [
+          "u8",
+          "string"
+        ]
+      },
+      "direction": "decode",
+      "error": {
+        "codec": "json",
+        "reason": "expected an array"
+      },
+      "json": "\"x\""
+    },
+    {
       "id": "json-nan",
       "spec": [
         "12.3"

@@ -77,7 +77,7 @@ enum Mode {
 #[test]
 fn typed_vectors() {
   let all = cases();
-  assert_eq!(all.len(), 282);
+  assert_eq!(all.len(), 292);
   for (types, case) in &all {
     let Type::Ref(name) = &case.ty else { continue };
     match name.as_str() {
