@@ -6,6 +6,7 @@ struct Missing;
 #[service]
 trait MissingError {
     async fn read(&self) -> Result<(), HandlerError<String>>;
+    async fn g(&self) -> Result<u8, String>;
 }
 #[client]
 trait BadTypes {

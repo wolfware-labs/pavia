@@ -1,4 +1,4 @@
-error[E0277]: the trait bound `std::string::String: ServiceError` is not satisfied
+error[E0277]: error detail `std::string::String` must implement `pavia_server::service::ServiceError`
  --> tests/ui/reject_contracts.rs:8:40
   |
 8 |     async fn read(&self) -> Result<(), HandlerError<String>>;
@@ -22,10 +22,26 @@ note: required by a bound in `pavia_server::__private::Failure::declare`
   |     fn declare<H>(entry: MethodEntry<H>) -> MethodEntry<H>;
   |
 
+error[E0277]: expected `pavia_server::methods::HandlerError` or `HandlerError<D>` where `D: pavia_server::service::ServiceError`
+ --> tests/ui/reject_contracts.rs:9:37
+  |
+9 |     async fn g(&self) -> Result<u8, String>;
+  |                                     ^^^^^^ use a handler error here
+  |
+  = help: the trait `pavia_server::__private::Failure` is not implemented for `std::string::String`
+help: the following other types implement trait `pavia_server::__private::Failure`
+ --> src/service.rs
+  |
+  |   impl Failure for HandlerError {
+  |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `HandlerError`
+...
+  |   impl<D: ServiceError> Failure for HandlerError<D> {
+  |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `HandlerError<D>`
+
 error[E0277]: `Missing` has no ContractValue mapping (spec 12.3)
-  --> tests/ui/reject_contracts.rs:12:20
+  --> tests/ui/reject_contracts.rs:13:20
    |
-12 |     fn send(value: Missing);
+13 |     fn send(value: Missing);
    |                    ^^^^^^^ no contract value conversion
    |
 help: the trait `ContractValue` is not implemented for `Missing`
@@ -45,16 +61,16 @@ help: the trait `ContractValue` is not implemented for `Missing`
              (A, B, C, D, E, F, G)
            and $N others
 note: required by a bound in `<BadTypesClient as pavia_server::service::Service>::into_batch::__pavia_value`
-  --> tests/ui/reject_contracts.rs:10:1
+  --> tests/ui/reject_contracts.rs:11:1
    |
-10 | #[client]
+11 | #[client]
    | ^^^^^^^^^ required by this bound in `__pavia_value`
    = note: this error originates in the attribute macro `client` (in Nightly builds, run with -Z macro-backtrace for more info)
 
 error[E0277]: `HandlerError` has no ContractValue mapping (spec 12.3)
-  --> tests/ui/reject_contracts.rs:13:29
+  --> tests/ui/reject_contracts.rs:14:29
    |
-13 |     fn read() -> Result<(), HandlerError>;
+14 |     fn read() -> Result<(), HandlerError>;
    |                             ^^^^^^^^^^^^ no contract value conversion
    |
    = help: the trait `ContractValue` is not implemented for `HandlerError`
@@ -70,8 +86,8 @@ error[E0277]: `HandlerError` has no ContractValue mapping (spec 12.3)
              (A, B, C, D, E, F, G)
            and $N others
 note: required by a bound in `<BadTypesClient as pavia_server::service::Service>::into_batch::__pavia_value`
-  --> tests/ui/reject_contracts.rs:10:1
+  --> tests/ui/reject_contracts.rs:11:1
    |
-10 | #[client]
+11 | #[client]
    | ^^^^^^^^^ required by this bound in `__pavia_value`
    = note: this error originates in the attribute macro `client` (in Nightly builds, run with -Z macro-backtrace for more info)

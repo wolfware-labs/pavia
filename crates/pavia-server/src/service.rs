@@ -55,6 +55,7 @@ pub trait Service {
 pub enum NoDetail {}
 
 /// A method's declared error detail and the status it sends to the caller.
+#[diagnostic::on_unimplemented(message = "error detail `{Self}` must implement `pavia_server::service::ServiceError`")]
 pub trait ServiceError: ContractValue {
   /// Choose the status, public message, optional detail and trailers for this error.
   fn into_status(self) -> StatusError<Self>;
@@ -136,6 +137,10 @@ pub(crate) mod adapter {
     pub trait Output {}
   }
 
+  #[diagnostic::on_unimplemented(
+    message = "expected `pavia_server::methods::HandlerError` or `HandlerError<D>` where `D: pavia_server::service::ServiceError`",
+    label = "use a handler error here"
+  )]
   pub trait Failure: sealed::Failure {
     type Detail;
     fn declare<H>(entry: MethodEntry<H>) -> MethodEntry<H>;
