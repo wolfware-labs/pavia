@@ -31,7 +31,7 @@ It prints `Hello, Ana!`. Passing `CONTRACT`, the fingerprint of the manifest the
 
 ## Entry points
 
-Each name has one import path. The app and generated entries expose every package type their public signatures use. Only the wire entry can depend on types from all three.
+Each name has one import path. The app and generated entries expose every package type their public signatures use. Internal members such as the `Connection` constructor are outside the public API and may use other types. Only the wire entry can depend on types from all three.
 
 To upgrade, install the matching version of `pavia-cli` and regenerate your client with the command above. Move handwritten imports to the paths below. For example, import `connect` from `@pavia/client` and `decodeFrame` from `@pavia/client/wire`.
 

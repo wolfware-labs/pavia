@@ -41,7 +41,7 @@ function inventory(name: string) {
 function declarations() {
   const config = ts.readConfigFile(resolve(root, "tsconfig.json"), ts.sys.readFile);
   const { options, fileNames } = ts.parseJsonConfigFileContent(config.config, ts.sys, root);
-  const source = ts.createProgram(fileNames, { ...options, emitDeclarationOnly: true, stripInternal: true });
+  const source = ts.createProgram(fileNames, { ...options, emitDeclarationOnly: true });
   const files = new Map<string, string>();
   source.emit(undefined, (file, text) => files.set(file, text));
   const host = ts.createCompilerHost(options);
@@ -102,26 +102,35 @@ function referencedName(node: ts.Node) {
   if (ts.isImportTypeNode(node)) return node.qualifier;
 }
 
-test("public app and generated declarations use only types available from those entries", () => {
-  const exposed = new Set(["index", "generated/index"].flatMap(exportsOf).map(target));
+const exposed = new Set(["index", "generated/index"].flatMap(exportsOf).map(target));
 
-  function visit(node: ts.Node) {
-    const modifiers = ts.canHaveModifiers(node) ? ts.getModifiers(node) : undefined;
-    if (modifiers?.some(({ kind }) =>
-      kind === ts.SyntaxKind.PrivateKeyword || kind === ts.SyntaxKind.ProtectedKeyword
-    )) return;
-    const reference = referencedName(node);
-    if (reference) {
-      const symbol = checker.getSymbolAtLocation(reference);
-      if (!symbol) throw new Error(`Unresolved type ${reference.getText()}`);
-      const resolved = target(symbol);
-      const local = resolved.declarations?.some((decl) => files.has(decl.getSourceFile().fileName));
-      if (local && !(resolved.flags & ts.SymbolFlags.TypeParameter)) {
-        expect(exposed.has(resolved), `${node.getSourceFile().fileName} uses ${reference.getText()}`).toBe(true);
-      }
+function visit(node: ts.Node) {
+  const modifiers = ts.canHaveModifiers(node) ? ts.getModifiers(node) : undefined;
+  if (modifiers?.some(({ kind }) =>
+    kind === ts.SyntaxKind.PrivateKeyword || kind === ts.SyntaxKind.ProtectedKeyword
+  )) return;
+  if (ts.getJSDocTags(node).some((tag) => tag.tagName.text === "internal")) return;
+  const reference = referencedName(node);
+  if (reference) {
+    const symbol = checker.getSymbolAtLocation(reference);
+    if (!symbol) throw new Error(`Unresolved type ${reference.getText()}`);
+    const resolved = target(symbol);
+    const local = resolved.declarations?.some((decl) => files.has(decl.getSourceFile().fileName));
+    if (local && !(resolved.flags & ts.SymbolFlags.TypeParameter)) {
+      expect(exposed.has(resolved), `${node.getSourceFile().fileName} uses ${reference.getText()}`).toBe(true);
     }
-    ts.forEachChild(node, visit);
   }
+  ts.forEachChild(node, visit);
+}
 
+test("public app and generated declarations use only types available from those entries", () => {
   for (const symbol of exposed) symbol.declarations?.forEach(visit);
+});
+
+test("the public declaration check catches a method that uses a wire type", () => {
+  const session = exportsOf("wire/index").find((symbol) => symbol.name === "ClientSession");
+  if (!session) throw new Error("Missing ClientSession in the wire entry");
+  const method = checker.getDeclaredTypeOfSymbol(target(session)).getProperty("handleInput")?.valueDeclaration;
+  if (!method) throw new Error("Missing ClientSession.handleInput");
+  expect(() => visit(method)).toThrow("session.d.ts uses SessionInput");
 });
