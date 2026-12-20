@@ -1594,7 +1594,6 @@ async fn compatible_arguments_reach_calls_and_notifications() {
   use crate::test_support::{Event, newer_event, received_event};
 
   #[derive(pavia_contract::Contract)]
-  #[expect(dead_code, reason = "only the contract definition is used")]
   enum Closed {
     Idle,
   }

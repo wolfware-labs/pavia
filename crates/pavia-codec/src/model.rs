@@ -36,6 +36,13 @@ impl ValueModel for DataModel {
     matches!(value, Value::Null)
   }
 
+  fn text(value: &Value) -> Option<&str> {
+    match value {
+      Value::Text(text) => Some(text),
+      _ => None,
+    }
+  }
+
   fn split(value: Value) -> Result<Node<Value>, ValueError> {
     match value {
       Value::Null => Ok(Node::Null),

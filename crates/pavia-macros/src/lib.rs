@@ -37,7 +37,11 @@ mod name;
 use proc_macro::TokenStream;
 use syn::{DeriveInput, parse_macro_input};
 
-/// Implements `pavia_contract::Contract` (and `pavia_contract::OptionValue`) for a struct or an enum.
+/// Implements `Contract`, `OptionValue` and `ContractValue` for a struct or enum.
+///
+/// Every field needs a `ContractValue` conversion. A generic type keeps its schema even when
+/// a type argument has only a contract. Its value conversion requires the additional bound.
+/// A marked catch-all receives the unknown name on read and always fails on write.
 #[proc_macro_derive(Contract, attributes(pavia))]
 pub fn derive_contract(input: TokenStream) -> TokenStream {
   let input = parse_macro_input!(input as DeriveInput);

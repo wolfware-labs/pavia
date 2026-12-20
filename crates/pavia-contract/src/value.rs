@@ -40,6 +40,9 @@ pub trait ValueModel {
   /// Whether an optional value is absent.
   fn is_null(value: &Self::Value) -> bool;
 
+  /// Borrows a text key so a struct can check duplicates in place.
+  fn text(value: &Self::Value) -> Option<&str>;
+
   /// Takes apart the outer layer. Child values stay in their original representation.
   fn split(value: Self::Value) -> Result<Node<Self::Value>, ValueError>;
 
@@ -86,6 +89,15 @@ pub enum ValueError {
   /// Two entries use the same key.
   #[error("duplicate map key")]
   DuplicateKey,
+  /// A required struct field was absent.
+  #[error("missing field {0}")]
+  MissingField(&'static str),
+  /// A variant name or its payload shape does not match the declaration.
+  #[error("unknown variant {0}")]
+  UnknownVariant(String),
+  /// The original payload of a catch-all is unavailable.
+  #[error("cannot encode a catch-all variant")]
+  CatchAllNotEncodable,
   /// The destination storage would exceed its allowance.
   #[error("converted value exceeds the storage limit")]
   OverBudget,
@@ -143,6 +155,62 @@ impl<M: ValueModel> ValueContext<M> {
   /// Adds the position of a list or tuple element only on failure.
   pub fn index<T>(&mut self, index: usize, convert: impl FnOnce(&mut Self) -> Result<T, ValueError>) -> Result<T, ValueError> {
     convert(self).inspect_err(|_| self.path.insert_str(0, &format!("[{index}]")))
+  }
+
+  /// Adds a declared field or variant name to the path on failure.
+  pub fn field<T>(
+    &mut self,
+    name: &'static str,
+    convert: impl FnOnce(&mut Self) -> Result<T, ValueError>,
+  ) -> Result<T, ValueError> {
+    convert(self).inspect_err(|_| self.path.insert_str(0, &format!(".{name}")))
+  }
+
+  /// Visits the unique text keys of a struct without copying ignored fields.
+  pub fn fields(value: M::Value, mut visit: impl FnMut(&str, M::Value)) -> Result<(), ValueError> {
+    let Node::Map(mut entries) = M::split(value)? else {
+      return Err(ValueError::Expected("a struct map"));
+    };
+    entries.sort_unstable_by(|a, b| M::text(&a.0).cmp(&M::text(&b.0)));
+    if entries.windows(2).any(|pair| M::text(&pair[0].0) == M::text(&pair[1].0)) {
+      return Err(ValueError::DuplicateKey);
+    }
+    for (key, value) in entries {
+      visit(M::text(&key).ok_or(ValueError::Expected("text keys"))?, value);
+    }
+    Ok(())
+  }
+
+  /// Reads a unit name or the sole entry of a data variant.
+  pub fn variant<T>(
+    &mut self,
+    value: M::Value,
+    convert: impl FnOnce(&mut Self, String, Option<M::Value>) -> Result<T, ValueError>,
+  ) -> Result<T, ValueError> {
+    let expected = ValueError::Expected("a variant name or a one-entry map");
+    match M::split(value)? {
+      Node::Text(name) => convert(self, name, None),
+      Node::Map(mut entries) if entries.len() == 1 => self.container(|cx| {
+        let (key, payload) = entries.pop().ok_or(expected)?;
+        let Node::Text(name) = M::split(key)? else {
+          return Err(ValueError::Expected("a variant name"));
+        };
+        convert(cx, name, Some(payload))
+      }),
+      _ => Err(expected),
+    }
+  }
+
+  /// Builds a data variant with its declared name and converted payload.
+  pub fn payload(
+    &mut self,
+    name: &'static str,
+    convert: impl FnOnce(&mut Self) -> Result<M::Value, ValueError>,
+  ) -> Result<M::Value, ValueError> {
+    self.container(|cx| {
+      let value = cx.field(name, convert)?;
+      M::join(Node::Map(vec![(M::join(Node::Text(name.to_owned()))?, value)]))
+    })
   }
 
   fn key<T>(&mut self, key: &str, convert: impl FnOnce(&mut Self) -> Result<T, ValueError>) -> Result<T, ValueError> {

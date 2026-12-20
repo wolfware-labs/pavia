@@ -31,7 +31,6 @@ fn rejects_invalid_typed_signatures_before_registration() {
   }
 
   #[derive(pavia_contract::Contract)]
-  #[expect(dead_code, reason = "only the contract definition is used")]
   struct Shared(u64);
 
   let stream = Handler::server_stream(0, |_, _, _| async { Ok(()) });

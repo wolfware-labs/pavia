@@ -77,19 +77,8 @@ fn vector<T: ContractValue + PartialEq + std::fmt::Debug>(case: &Case, types: &T
   }
 }
 
-#[test]
-fn typed_vectors() {
-  let all = cases();
-  assert_eq!(all.len(), 278);
-  let mut checked = 0;
-  for (types, case) in &all {
-    if case.ty == Type::Ref("MessageId".into()) {
-      vector::<MessageId>(case, types);
-      checked += 1;
-    }
-  }
-  assert_eq!(checked, 1);
-}
+#[path = "values/derived.rs"]
+mod derived;
 
 #[test]
 fn rejects_wrong_forms() {

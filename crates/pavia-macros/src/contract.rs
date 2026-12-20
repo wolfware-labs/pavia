@@ -8,6 +8,7 @@
 //! alias (`struct Chain(Option<Box<Chain>>)`), so `TypeTable::finish` reports an `Option` of it instead.
 
 mod attr;
+mod value;
 
 use proc_macro_crate::{Error, FoundCrate, crate_name};
 use proc_macro2::{Span, TokenStream};
@@ -17,6 +18,40 @@ use syn::{Data, DataEnum, DeriveInput, Fields, FieldsNamed, FieldsUnnamed, Gener
 
 use self::attr::Attrs;
 use crate::name;
+
+struct Expansion<T> {
+  schema: TokenStream,
+  value: T,
+}
+
+enum Shape {
+  Struct(Payload),
+  Enum(Vec<Variant>, Option<CatchAll>),
+}
+
+struct CatchAll {
+  ident: Ident,
+  span: Span,
+}
+
+struct Variant {
+  ident: Ident,
+  name: String,
+  payload: Payload,
+}
+
+enum Payload {
+  Unit,
+  Named(Vec<Field>),
+  Unnamed(Vec<Type>),
+}
+
+struct Field {
+  ident: Ident,
+  name: String,
+  ty: Type,
+  optional: bool,
+}
 
 /// The impls for `input`, or the first thing that keeps it from being a contract type.
 pub(super) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
@@ -29,7 +64,10 @@ pub(super) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     crate_name("pavia-contract"),
     crate_name("pavia-server"),
   );
-  let definition = match &input.data {
+  let Expansion {
+    schema: definition,
+    value,
+  } = match &input.data {
     Data::Struct(data) => {
       attrs.refuse_open("a struct")?;
       structure(&krate, &data.fields)?
@@ -67,6 +105,7 @@ pub(super) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
   }
   let (impl_generics, type_generics, where_clause) = generics.split_for_impl();
   let ident = &input.ident;
+  let conversion = value::value_impl(&krate, ident, &generics, &value);
   let type_name = monomorphized(&krate, &name, &arguments);
   let define = if arguments.is_empty() {
     quote!(define)
@@ -88,6 +127,8 @@ pub(super) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
 
     #[automatically_derived]
     impl #impl_generics #krate::OptionValue for #ident #type_generics #where_clause {}
+
+    #conversion
   })
 }
 
@@ -126,26 +167,34 @@ fn monomorphized(krate: &Path, name: &str, arguments: &[Ident]) -> TokenStream {
   }
 }
 
-fn structure(krate: &Path, fields: &Fields) -> syn::Result<TokenStream> {
-  Ok(match fields {
-    Fields::Named(fields) => {
-      let definition = named(krate, fields)?;
-      quote!(#krate::schema::Definition::Struct(#definition))
-    }
-    Fields::Unnamed(fields) => {
-      let target = unnamed(krate, fields)?;
-      quote!(#krate::schema::Definition::Alias(#target))
-    }
-    Fields::Unit => quote!(#krate::schema::Definition::Struct(
-      #krate::schema::Struct::new(::std::vec::Vec::new())
-    )),
+fn structure(krate: &Path, fields: &Fields) -> syn::Result<Expansion<Shape>> {
+  let Expansion { schema, value } = payload(krate, fields)?;
+  let definition = match value {
+    Payload::Unnamed(_) => quote!(#krate::schema::Definition::Alias(#schema)),
+    _ => quote!(#krate::schema::Definition::Struct(#schema)),
+  };
+  Ok(Expansion {
+    schema: definition,
+    value: Shape::Struct(value),
   })
 }
 
-fn enumeration(krate: &Path, data: &DataEnum, open: Option<Span>) -> syn::Result<TokenStream> {
+fn payload(krate: &Path, fields: &Fields) -> syn::Result<Expansion<Payload>> {
+  match fields {
+    Fields::Named(fields) => named(krate, fields),
+    Fields::Unnamed(fields) => unnamed(krate, fields),
+    Fields::Unit => Ok(Expansion {
+      schema: quote!(#krate::schema::Struct::new(::std::vec::Vec::new())),
+      value: Payload::Unit,
+    }),
+  }
+}
+
+fn enumeration(krate: &Path, data: &DataEnum, open: Option<Span>) -> syn::Result<Expansion<Shape>> {
   let mut catch_all = None;
   let mut names = Vec::new();
   let mut variants = Vec::new();
+  let mut values = Vec::new();
   for variant in &data.variants {
     let attrs = Attrs::parse(&variant.attrs)?;
     attrs.refuse_optional("a variant")?;
@@ -176,16 +225,16 @@ fn enumeration(krate: &Path, data: &DataEnum, open: Option<Span>) -> syn::Result
       ));
     }
     unique(&mut names, &name, variant.ident.span(), "variants")?;
-    variants.push(match &variant.fields {
-      Fields::Unit => quote!(#krate::schema::Variant::unit(#name)),
-      Fields::Unnamed(fields) => {
-        let payload = unnamed(krate, fields)?;
-        quote!(#krate::schema::Variant::new(#name, #payload))
-      }
-      Fields::Named(fields) => {
-        let payload = named(krate, fields)?;
-        quote!(#krate::schema::Variant::new(#name, #krate::schema::Type::Struct(#payload)))
-      }
+    let Expansion { schema, value } = payload(krate, &variant.fields)?;
+    variants.push(match value {
+      Payload::Unit => quote!(#krate::schema::Variant::unit(#name)),
+      Payload::Unnamed(_) => quote!(#krate::schema::Variant::new(#name, #schema)),
+      Payload::Named(_) => quote!(#krate::schema::Variant::new(#name, #krate::schema::Type::Struct(#schema))),
+    });
+    values.push(Variant {
+      ident: variant.ident.clone(),
+      name,
+      payload: value,
     });
   }
   if let Some(span) = open
@@ -197,13 +246,17 @@ fn enumeration(krate: &Path, data: &DataEnum, open: Option<Span>) -> syn::Result
     ));
   }
   let open = open.map(|_| quote!(.open()));
-  Ok(quote! {{
-    #catch_all
-    #krate::schema::Definition::Enum(#krate::schema::Enum::new(::std::vec![#(#variants),*])#open)
-  }})
+  let (marked, check) = catch_all.unzip();
+  Ok(Expansion {
+    schema: quote! {{
+      #check
+      #krate::schema::Definition::Enum(#krate::schema::Enum::new(::std::vec![#(#variants),*])#open)
+    }},
+    value: Shape::Enum(values, marked),
+  })
 }
 
-fn check_catch_all(variant: &syn::Variant) -> syn::Result<TokenStream> {
+fn check_catch_all(variant: &syn::Variant) -> syn::Result<(CatchAll, TokenStream)> {
   let field = match &variant.fields {
     Fields::Unnamed(fields) if fields.unnamed.len() == 1 => &fields.unnamed[0],
     _ => {
@@ -215,10 +268,16 @@ fn check_catch_all(variant: &syn::Variant) -> syn::Result<TokenStream> {
   };
   check_tuple_field(field)?;
   let ty = &field.ty;
-  Ok(quote_spanned! {ty.span()=> let _ = |value: #ty| -> ::std::string::String { value }; })
+  let check = quote_spanned! {ty.span()=> let _ = |value: #ty| -> ::std::string::String { value }; };
+  let marked = CatchAll {
+    ident: variant.ident.clone(),
+    span: ty.span(),
+  };
+  Ok((marked, check))
 }
 
-fn named(krate: &Path, fields: &FieldsNamed) -> syn::Result<TokenStream> {
+fn named(krate: &Path, fields: &FieldsNamed) -> syn::Result<Expansion<Payload>> {
+  let mut values = Vec::new();
   let mut names = Vec::new();
   let mut items = Vec::new();
   for (field, ident) in fields
@@ -234,7 +293,8 @@ fn named(krate: &Path, fields: &FieldsNamed) -> syn::Result<TokenStream> {
     unique(&mut names, &name, ident.span(), "fields")?;
     let ty = &field.ty;
     let added = add(ty);
-    items.push(if attrs.optional.is_some() {
+    let optional = attrs.optional.is_some();
+    items.push(if optional {
       let bound = respanned(krate, ty.span());
       quote_spanned! {ty.span()=>
         #krate::schema::Field::new(#name, {
@@ -247,8 +307,17 @@ fn named(krate: &Path, fields: &FieldsNamed) -> syn::Result<TokenStream> {
     } else {
       quote!(#krate::schema::Field::new(#name, #added))
     });
+    values.push(Field {
+      ident: ident.clone(),
+      name,
+      ty: ty.clone(),
+      optional,
+    });
   }
-  Ok(quote!(#krate::schema::Struct::new(::std::vec![#(#items),*])))
+  Ok(Expansion {
+    schema: quote!(#krate::schema::Struct::new(::std::vec![#(#items),*])),
+    value: Payload::Named(values),
+  })
 }
 
 fn check_tuple_field(field: &syn::Field) -> syn::Result<()> {
@@ -266,7 +335,7 @@ fn check_tuple_field(field: &syn::Field) -> syn::Result<()> {
   Ok(())
 }
 
-fn unnamed(krate: &Path, fields: &FieldsUnnamed) -> syn::Result<TokenStream> {
+fn unnamed(krate: &Path, fields: &FieldsUnnamed) -> syn::Result<Expansion<Payload>> {
   if fields.unnamed.is_empty() {
     return Err(syn::Error::new(
       fields.paren_token.span.join(),
@@ -278,9 +347,13 @@ fn unnamed(krate: &Path, fields: &FieldsUnnamed) -> syn::Result<TokenStream> {
     check_tuple_field(field)?;
     items.push(add(&field.ty));
   }
-  Ok(match items.as_slice() {
+  let schema = match items.as_slice() {
     [single] => single.clone(),
     _ => quote!(#krate::schema::Type::Tuple(::std::vec![#(#items),*])),
+  };
+  Ok(Expansion {
+    schema,
+    value: Payload::Unnamed(fields.unnamed.iter().map(|field| field.ty.clone()).collect()),
   })
 }
 
