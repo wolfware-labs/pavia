@@ -34,6 +34,7 @@ criterion.workspace = true
 dhat = "0.3.3"
 pavia-vectors = { path = "../pavia-vectors" }
 serde_json.workspace = true
+tempfile = "3.27.0"
 tokio = { workspace = true, features = ["io-util", "macros", "rt-multi-thread", "sync", "test-util", "time"] }
 tracing-subscriber.workspace = true
 
