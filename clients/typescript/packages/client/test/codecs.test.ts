@@ -150,7 +150,7 @@ describe("codec vectors", () => {
   }
 
   it("covers every case", () => {
-    expect(FILES.reduce((n, f) => n + f.cases.length, 0)).toBe(272);
+    expect(FILES.reduce((n, f) => n + f.cases.length, 0)).toBe(278);
   });
 });
 
@@ -221,12 +221,37 @@ describe("typed codec", () => {
     both({ ref: "Status" }, { kind: "Busy", value: 7 });
   });
 
-  it("refuses tags inside unknown struct fields and names outside the name rule in open enums", () => {
-    const tagged = hexToBytes("a3 61 7a 81 a1 61 61 c5 01 61 78 f9 3c 00 61 79 f9 40 00");
-    const error = dataError(() => decodeData({ ref: "Point" }, TYPES, tagged, "cbor"));
-    expect([error.reason, error.path]).toEqual(["undeclared_tag", '$.z[0]["a"]']);
-    const odd = hexToBytes("a3 63 61 2d 62 c5 01 61 78 f9 3c 00 61 79 f9 40 00");
-    expect(dataError(() => decodeData({ ref: "Point" }, TYPES, odd, "cbor")).path).toBe('$["a-b"]');
+  it("drops tagged extras and unknown payloads within the parser limits", () => {
+    const point = { ref: "Point" };
+    for (const input of [
+      "a3 61 7a 81 a1 61 61 c5 01 61 78 f9 3c 00 61 79 f9 40 00",
+      "a3 63 61 2d 62 c5 01 61 78 f9 3c 00 61 79 f9 40 00",
+    ]) {
+      expect(decodeData(point, TYPES, hexToBytes(input), "cbor")).toEqual({ x: 1, y: 2 });
+    }
+    const deep = hexToBytes(`a3 61 7a ${"c5 ".repeat(17)}01 61 78 f9 3c 00 61 79 f9 40 00`);
+    expect(dataError(() => decodeData(point, TYPES, deep, "cbor")).reason).toBe("too_deep");
+    for (const input of [
+      "a1 63 5a 65 64 c5 01",
+      "a1 63 5a 65 64 81 c1 01",
+      "a1 63 5a 65 64 a1 61 78 d8 25 40",
+      "a1 63 5a 65 64 81 01",
+    ]) {
+      expect(decodeData({ ref: "Status" }, TYPES, hexToBytes(input), "cbor")).toEqual({ kind: "Unknown", name: "Zed" });
+    }
+  });
+
+  it("accepts fields added by a newer contract in both codecs", () => {
+    const old: Types = { Event: { struct: { fields: [] } } };
+    const event = { ref: "Event" };
+    for (const codec of ["cbor", "json"] as const) {
+      const extra = codec === "cbor" ? { kind: "tag", tag: 4n, item: { kind: "null" } } : null;
+      const bytes = encodeData(event, TYPES, { at: new Date(0), id: UUID, extra }, codec);
+      expect(decodeData(event, old, bytes, codec)).toEqual({});
+    }
+  });
+
+  it("refuses names outside the name rule in open enums", () => {
     for (const name of ["", "1a", "a-b", "a\nb", "é"]) {
       expect(dataError(() => decodeData({ ref: "Status" }, TYPES, json(JSON.stringify(name)), "json")).reason, name).toBe(
         "unknown_variant",
@@ -235,16 +260,6 @@ describe("typed codec", () => {
       expect(dataError(() => decodeData({ ref: "Status" }, TYPES, data, "json")).reason, name).toBe("unknown_variant");
     }
     expect(decodeData({ ref: "Status" }, TYPES, json('"_Later2"'), "json")).toEqual({ kind: "Unknown", name: "_Later2" });
-    for (const [input, path] of [
-      ["a1 63 5a 65 64 c5 01", "$.Zed"],
-      ["a1 63 5a 65 64 81 c1 01", "$.Zed[0]"],
-      ["a1 63 5a 65 64 a1 61 78 d8 25 40", '$.Zed["x"]'],
-    ] as const) {
-      const refused = dataError(() => decodeData({ ref: "Status" }, TYPES, hexToBytes(input), "cbor"));
-      expect([refused.reason, refused.path], input).toEqual(["undeclared_tag", path]);
-    }
-    const untagged = hexToBytes("a1 63 5a 65 64 81 01");
-    expect(decodeData({ ref: "Status" }, TYPES, untagged, "cbor")).toEqual({ kind: "Unknown", name: "Zed" });
     expect(dataError(() => decodeData({ ref: "Status" }, TYPES, json('"A\\n"'), "json")).message).not.toContain("\n");
   });
 

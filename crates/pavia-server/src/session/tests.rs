@@ -1632,7 +1632,7 @@ async fn compatible_arguments_reach_calls_and_notifications() {
     assert!(seen.try_recv().is_err());
 
     data.clear();
-    pavia_proto::data::encode(&Arg::Array(vec![newer_event()]), codec, &mut data).unwrap();
+    pavia_proto::data::encode(&Arg::Array(vec![newer_event(codec)]), codec, &mut data).unwrap();
     send(&mut socket, call_frame(6, "chat/read", &data)).await;
     let answer = next_answer(&mut socket).await;
     assert_eq!((answer.stream, answer.frame_type), (6, 0x13));

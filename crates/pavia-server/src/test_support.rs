@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::SinkExt;
-use pavia_proto::data::Value;
+use pavia_proto::data::{Codec, Value};
 use pavia_proto::frame::Limits;
 use pavia_proto::session::{Config as SessionConfig, ValidConfig};
 use pavia_proto::session_id::SessionId;
@@ -40,12 +40,22 @@ pub(crate) struct Event {
   status: Status,
 }
 
-pub(crate) fn newer_event() -> Value {
+pub(crate) fn newer_event(codec: Codec) -> Value {
+  let (extra, payload) = match codec {
+    Codec::Cbor => (
+      Value::Tag(1, Box::new(Value::Unsigned(0))),
+      Value::Tag(37, Box::new(Value::Bytes(vec![0; 16]))),
+    ),
+    Codec::Json => (
+      Value::Text("1970-01-01T00:00:00.000Z".into()),
+      Value::Text("00000000-0000-0000-0000-000000000000".into()),
+    ),
+  };
   Value::Map(vec![
-    (Value::Text("extra".into()), Value::Array(vec![Value::Bool(true)])),
+    (Value::Text("extra".into()), extra),
     (
       Value::Text("status".into()),
-      Value::Map(vec![(Value::Text("New".into()), Value::Unsigned(7))]),
+      Value::Map(vec![(Value::Text("New".into()), payload)]),
     ),
   ])
 }

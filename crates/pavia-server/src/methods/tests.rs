@@ -729,7 +729,7 @@ async fn compatible_items_accept_new_data_but_never_yield_a_catch_all() {
   for codec in [Codec::Cbor, Codec::Json] {
     let mut source = source_with_typing(codec, DataLimits::default(), Some(client_stream_typing::<Event>()));
     let mut data = Vec::new();
-    pavia_proto::data::encode(&newer_event(), codec, &mut data).unwrap();
+    pavia_proto::data::encode(&newer_event(codec), codec, &mut data).unwrap();
     source.delivery.try_send(Delivered::Item(data.into())).unwrap();
     assert_eq!(source.accepts.next().await.unwrap(), Some(received_event()));
     assert!(!source.undecodable.load(Ordering::Acquire));

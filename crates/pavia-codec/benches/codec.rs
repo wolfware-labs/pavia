@@ -129,7 +129,7 @@ fn codec_compatibility(c: &mut Criterion) {
         DecodeError::OverBudget
       );
     }
-    for (name, ty, input, expected) in [
+    let mut accepted = vec![
       (
         "ignored_scalar",
         &empty,
@@ -147,13 +147,19 @@ fn codec_compatibility(c: &mut Criterion) {
       ("unknown_unit", &open, text("New"), text("New")),
       ("unknown_data", &open, entry("New", nested()), text("New")),
       ("fields_32_at_limit", &wide, wide_map(count), Value::Map(vec![])),
-    ] {
+    ];
+    if codec == Codec::Cbor {
+      let tagged = || Value::Array(vec![Value::Tag(5, Box::new(Value::Null))]);
+      accepted.push(("ignored_64k_key_tagged", &empty, entry(&huge, tagged()), Value::Map(vec![])));
+      accepted.push(("unknown_data_tagged", &open, entry("New", tagged()), text("New")));
+    }
+    for (name, ty, input, expected) in accepted {
       let input = bytes(&input, codec);
       let read = || decode(ty, &types, black_box(&input), codec, &limits);
       assert_eq!(read(), Ok(expected));
       group.bench_function(name, |b| b.iter(read));
     }
-    let mut refusals = vec![
+    let refusals = [
       ("closed_unit", &closed, text("New"), Problem::UnknownVariant("New".into())),
       (
         "closed_data",
@@ -164,11 +170,6 @@ fn codec_compatibility(c: &mut Criterion) {
       ("invalid_name", &open, text("a-b"), Problem::UnknownVariant("a-b".into())),
       ("name_64k", &open, text(&huge), Problem::UnknownVariant(bounded.clone())),
     ];
-    if codec == Codec::Cbor {
-      let tagged = || Value::Array(vec![Value::Tag(5, Box::new(Value::Null))]);
-      refusals.push(("key_64k_tag", &empty, entry(&huge, tagged()), Problem::Tag(5)));
-      refusals.push(("unknown_data_tag", &open, entry("New", tagged()), Problem::Tag(5)));
-    }
     for (name, ty, input, expected) in refusals {
       let input = bytes(&input, codec);
       let read = || decode(ty, &types, black_box(&input), codec, &limits);

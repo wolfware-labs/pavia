@@ -878,14 +878,6 @@ class CborDecoder {
         const result: Record<string, unknown> = {};
         for (const field of shape.fields) {
           defineField(result, localOf(field), this.field(field, given.get(field.name)));
-          given.delete(field.name);
-        }
-        for (const [name, value] of given) {
-          try {
-            refuseTags(value);
-          } catch (error) {
-            throw underDecode(error, NAME.test(name) ? `.${name}` : keySegment(name));
-          }
         }
         return result;
       }
@@ -899,7 +891,6 @@ class CborDecoder {
         const variant = dataVariant("cbor", shape.variants, shape.open, name);
         try {
           if (variant !== undefined) return { kind: name, value: this.read(variant.type as ContractType, payload) };
-          refuseTags(payload);
           return { kind: "Unknown", name };
         } catch (error) {
           throw underDecode(error, `.${name}`);
@@ -987,38 +978,6 @@ export const MAX_NAME_BYTES = 255;
 function unknownVariant(codec: Codec, open: boolean, name: string): void {
   if (!open || name.length > MAX_NAME_BYTES || !NAME.test(name)) {
     throw decodeFailure(codec, "unknown_variant", `variant ${JSON.stringify(name)} is not in the type`);
-  }
-}
-
-/**
- * Refuses any tag inside the value of a struct field the type does not declare: such a value has
- * no declared type, so it may hold none of spec 12.3's tags. The path is built only on a refusal.
- */
-function refuseTags(item: CborItem): void {
-  switch (item.kind) {
-    case "tag":
-      throw decodeFailure("cbor", "undeclared_tag", `tag ${item.tag}`);
-    case "array":
-      item.items.forEach((element, i) => {
-        try {
-          refuseTags(element);
-        } catch (error) {
-          throw underDecode(error, `[${i}]`);
-        }
-      });
-      return;
-    case "map":
-      for (const [key, value] of item.entries) {
-        refuseTags(key);
-        try {
-          refuseTags(value);
-        } catch (error) {
-          throw key.kind === "text" ? underDecode(error, keySegment(key.value)) : error;
-        }
-      }
-      return;
-    default:
-      return;
   }
 }
 

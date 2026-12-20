@@ -505,8 +505,14 @@ fn compatible_values_require_valid_names_and_declared_shapes() {
     ("$.Busy".into(), Problem::OutOfRange("u8"))
   );
   assert_eq!(
-    decode_problem(&ty, &[0xa1, 0x61, b'X', 0x81, 0xa1, 0xc5, 0, 1], Codec::Cbor),
-    ("$.X".into(), Problem::Tag(5))
+    decode(
+      &ty,
+      &types(),
+      &[0xa1, 0x61, b'X', 0x81, 0xa1, 0xc5, 0, 1],
+      Codec::Cbor,
+      &DataLimits::default()
+    ),
+    Ok(text("X"))
   );
 }
 
@@ -545,7 +551,29 @@ fn ignored_fields_still_obey_parser_limits() {
 }
 
 #[test]
-fn ignored_fields_check_map_keys_at_the_depth_ceiling() {
+fn ignored_fields_accept_newer_tagged_types() {
+  let older = Type::Struct(Struct::new(vec![]));
+  let limits = DataLimits::default();
+  for (kind, value) in [
+    (Primitive::Timestamp, Value::Tag(1, Box::new(Value::Unsigned(1_700_000_000)))),
+    (Primitive::Uuid, Value::Tag(37, Box::new(Value::Bytes(vec![0; 16])))),
+    (Primitive::Any, Value::Tag(4, Box::new(Value::Null))),
+  ] {
+    let newer = Type::Struct(Struct::new(vec![
+      Field::new("extra", Type::Option(Box::new(primitive(kind)))).optional(),
+    ]));
+    for codec in [Codec::Cbor, Codec::Json] {
+      if kind == Primitive::Any && codec == Codec::Json {
+        continue;
+      }
+      let bytes = encode(&newer, &types(), &map(&[("extra", value.clone())]), codec).unwrap();
+      assert_eq!(decode(&older, &types(), &bytes, codec, &limits), Ok(map(&[])));
+    }
+  }
+}
+
+#[test]
+fn ignored_fields_obey_the_tag_limit_at_the_depth_ceiling() {
   let ty = Type::Struct(Struct::new(vec![]));
   let limits = DataLimits {
     max_depth: data::DEPTH_CEILING,
@@ -555,19 +583,26 @@ fn ignored_fields_check_map_keys_at_the_depth_ceiling() {
   data.extend(std::iter::repeat_n(0xa1, limits.max_depth - 1));
   data.extend(std::iter::repeat_n(0xc5, limits.max_depth));
   data.extend(std::iter::repeat_n(0, limits.max_depth));
-  let error = decode(&ty, &types(), &data, Codec::Cbor, &limits).unwrap_err();
-  assert_eq!(error.problem(), &Problem::Tag(5));
+  assert_eq!(decode(&ty, &types(), &data, Codec::Cbor, &limits), Ok(map(&[])));
+  data.insert(limits.max_depth + 2, 0xc5);
+  assert_eq!(
+    decode(&ty, &types(), &data, Codec::Cbor, &limits)
+      .unwrap_err()
+      .decode_failure(),
+    Some(DecodeError::TooDeep)
+  );
 }
 
 #[test]
-fn ignored_fields_bound_and_escape_the_key_on_error() {
+fn ignored_fields_drop_a_tagged_value_under_a_long_key() {
   let ty = Type::Struct(Struct::new(vec![]));
   let name = format!("\n{}", "z".repeat(65_535));
   let mut data = Vec::new();
   data::encode(&map(&[(&name, tagged(1))]), Codec::Cbor, &mut data).unwrap();
-  let (at, problem) = decode_problem(&ty, &data, Codec::Cbor);
-  assert_eq!(problem, Problem::Tag(1));
-  assert_eq!(at, format!("$.\\n{}…", "z".repeat(254)));
+  assert_eq!(
+    decode(&ty, &types(), &data, Codec::Cbor, &DataLimits::default()),
+    Ok(map(&[]))
+  );
 }
 
 #[test]

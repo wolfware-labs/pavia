@@ -26,8 +26,8 @@
 //! assert_eq!(decode(&ty, &types, &json, Codec::Json, &DataLimits::default()).unwrap(), Value::Unsigned(u64::MAX));
 //! ```
 //!
-#![doc = "Decoders ignore extra struct fields. An unknown variant of an open enum decodes to"]
-#![doc = "`Value::Text` with its name only. Encoding it against the same schema fails."]
+//! Decoders ignore extra struct fields whatever they hold. An unknown variant of an open enum
+//! decodes to `Value::Text` with its name only. Encoding it against the same schema fails.
 #![forbid(unsafe_code)]
 
 use std::cmp::Ordering;
@@ -493,9 +493,6 @@ impl<'t> Walk<'t> {
         let (name, payload) = owned_variant(value)?;
         let declared = declared_variant(variants, &name);
         if declared.is_none() && variants.is_open() && is_valid_manifest_name(&name) {
-          if let Some(item) = payload {
-            check_ignored(&item).map_err(|error| error.under(&format!(".{name}")))?;
-          }
           return Ok(Value::Text(name));
         }
         match payload_type(declared, &name, payload.is_some())?.zip(payload) {
@@ -533,11 +530,8 @@ impl<'t> Walk<'t> {
         None => return Err(TypedError::new(Problem::MissingField(field.name().to_owned()))),
       }
     }
-    for (key, item) in given {
-      let Value::Text(key) = key else {
-        return Err(TypedError::new(Problem::Expected("text keys")));
-      };
-      check_ignored(&item).map_err(|error| error.under(&format!(".{}", escaped_within(&key, MAX_NAME_BYTES))))?;
+    if given.iter().any(|(key, _)| !matches!(key, Value::Text(_))) {
+      return Err(TypedError::new(Problem::Expected("text keys")));
     }
     Ok(Value::Map(entries))
   }
@@ -630,18 +624,6 @@ fn uuid_bytes(content: &Value) -> Option<[u8; 16]> {
   match content {
     Value::Bytes(bytes) => bytes.as_slice().try_into().ok(),
     _ => None,
-  }
-}
-
-fn check_ignored(value: &Value) -> Result<(), TypedError> {
-  match value {
-    Value::Tag(tag, _) => Err(TypedError::new(Problem::Tag(*tag))),
-    Value::Array(items) => items.iter().try_for_each(check_ignored),
-    Value::Map(entries) => entries.iter().try_for_each(|(key, item)| {
-      check_ignored(key)?;
-      check_ignored(item)
-    }),
-    _ => Ok(()),
   }
 }
 
