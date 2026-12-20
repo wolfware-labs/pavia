@@ -1294,7 +1294,6 @@ S→C  sid=0  PUBLICATION {9: "room:general", 11: 45, 12: 5}  data: {...}   ← 
 ## Changelog
 
 ### draft 0.22
-
 - The value of an unknown struct field and the payload of an unknown variant of an open enum are ignored values: held to the rules of every data section (well-formed, depth, tags along a path, decoded size, UTF-8, repeated keys) and to no rule of a type, so they may hold any CBOR tag, and a decoder neither refuses nor interprets it. Adding an optional field or a variant of an open enum is compatible in both codecs whatever type it carries (§12.3, §12.7, §14).
 - A struct map with a key that is not text is a decode error (§12.3).
 
