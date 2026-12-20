@@ -1,13 +1,10 @@
-use proc_macro_crate::{Error, FoundCrate, crate_name};
+use proc_macro_crate::{Error, FoundCrate};
 use proc_macro2::Span;
 use syn::{Ident, Path, parse_quote};
 
-pub(super) fn server_path(explicit: Option<Path>) -> Path {
-  let mut path = explicit.unwrap_or_else(|| match crate_name("pavia-server") {
-    Ok(FoundCrate::Name(name)) => {
-      let ident = dependency_ident(&name);
-      parse_quote!(::#ident)
-    }
+pub(super) fn server_path(explicit: Option<&Path>, server: Result<FoundCrate, Error>) -> Path {
+  let mut path = explicit.cloned().unwrap_or_else(|| match server {
+    Ok(FoundCrate::Name(name)) => root(&name),
     _ => parse_quote!(::pavia_server),
   });
   path.segments.push(Ident::new("__private", Span::call_site()).into());
@@ -23,18 +20,19 @@ pub(super) fn contract_path(
     return path.clone();
   }
   match (contract, server) {
-    (Ok(FoundCrate::Name(name)), _) => {
-      let ident = dependency_ident(&name);
-      parse_quote!(::#ident)
-    }
+    (Ok(FoundCrate::Name(name)), _) => root(&name),
     (Err(_), Ok(FoundCrate::Name(name))) => {
-      let ident = dependency_ident(&name);
-      parse_quote!(::#ident::contract)
+      let server = root(&name);
+      parse_quote!(#server::contract)
     }
     _ => parse_quote!(::pavia_contract),
   }
 }
 
-fn dependency_ident(name: &str) -> Ident {
-  syn::parse_str(name).unwrap_or_else(|_| Ident::new_raw(name, Span::call_site()))
+fn root(name: &str) -> Path {
+  let ident = syn::parse_str(name).unwrap_or_else(|_| Ident::new_raw(name, Span::call_site()));
+  parse_quote!(::#ident)
 }
+
+#[cfg(test)]
+mod tests;

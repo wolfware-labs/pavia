@@ -2,6 +2,7 @@ mod registration;
 
 use std::collections::HashSet;
 
+use proc_macro_crate::crate_name;
 use proc_macro2::TokenStream;
 use syn::ext::IdentExt;
 use syn::meta::ParseNestedMeta;
@@ -241,7 +242,8 @@ pub(super) fn expand_trait(args: TokenStream, input: TokenStream, side: Side) ->
   if let Some(error) = errors {
     return Err(error);
   }
-  registration::expand(&server_path(explicit), item, &methods, side)
+  let hub = server_path(explicit.as_ref(), crate_name("pavia-server"));
+  registration::expand(&hub, item, &methods, side)
 }
 
 fn parse_method(
