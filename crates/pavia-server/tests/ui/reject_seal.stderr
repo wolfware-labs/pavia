@@ -1,0 +1,39 @@
+error[E0046]: not all trait items implemented, missing: `seal`
+ --> tests/ui/reject_seal.rs:7:1
+  |
+7 | impl Settle<(), ()> for Local {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ missing `seal` in implementation
+  |
+  = help: implement the missing item: `fn seal(_: service::adapter::seal::Token) { todo!() }`
+
+error[E0046]: not all trait items implemented, missing: `seal`
+  --> tests/ui/reject_seal.rs:13:1
+   |
+13 | impl Context for Local {
+   | ^^^^^^^^^^^^^^^^^^^^^^ missing `seal` in implementation
+   |
+   = help: implement the missing item: `fn seal(_: service::adapter::seal::Token) { todo!() }`
+
+error[E0046]: not all trait items implemented, missing: `seal`
+  --> tests/ui/reject_seal.rs:19:1
+   |
+19 | impl Failure for Local {
+   | ^^^^^^^^^^^^^^^^^^^^^^ missing `seal` in implementation
+   |
+   = help: implement the missing item: `fn seal(_: service::adapter::seal::Token) { todo!() }`
+
+error[E0046]: not all trait items implemented, missing: `seal`
+  --> tests/ui/reject_seal.rs:31:1
+   |
+31 | impl Input for Local {
+   | ^^^^^^^^^^^^^^^^^^^^ missing `seal` in implementation
+   |
+   = help: implement the missing item: `fn seal(_: service::adapter::seal::Token) { todo!() }`
+
+error[E0046]: not all trait items implemented, missing: `seal`
+  --> tests/ui/reject_seal.rs:39:1
+   |
+39 | impl Output for Local {
+   | ^^^^^^^^^^^^^^^^^^^^^ missing `seal` in implementation
+   |
+   = help: implement the missing item: `fn seal(_: service::adapter::seal::Token) { todo!() }`
