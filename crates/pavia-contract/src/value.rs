@@ -147,8 +147,7 @@ impl<M: ValueModel> ValueContext<M> {
 
   fn key<T>(&mut self, key: &str, convert: impl FnOnce(&mut Self) -> Result<T, ValueError>) -> Result<T, ValueError> {
     convert(self).inspect_err(|_| {
-      let shown = crate::manifest::escaped_within(key, crate::manifest::MAX_NAME_BYTES);
-      self.path.insert_str(0, &format!("[\"{shown}\"]"));
+      self.path.insert_str(0, &format!("[{:?}]", crate::manifest::shown(key)));
     })
   }
 
