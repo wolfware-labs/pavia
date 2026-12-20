@@ -18,14 +18,14 @@ fn render(c: &mut Criterion) {
   let diff = old.diff(&new).unwrap();
   assert!(diff.is_breaking());
   assert_eq!(diff.changes().len(), 2);
-  for (format, json) in [("text", false), ("json", true)] {
+  for (name, format) in [("text", report::Format::Text), ("json", report::Format::Json)] {
     let mut out = Vec::new();
-    report::write(&diff, json, &mut out).unwrap();
+    report::write(&diff, format, &mut out).unwrap();
     assert!(!out.is_empty());
-    c.bench_function(&format!("contract/diff/{format}"), |b| {
+    c.bench_function(&format!("contract/diff/{name}"), |b| {
       b.iter(|| {
         out.clear();
-        report::write(black_box(&diff), json, &mut out).unwrap();
+        report::write(black_box(&diff), format, &mut out).unwrap();
         black_box(&out);
       });
     });

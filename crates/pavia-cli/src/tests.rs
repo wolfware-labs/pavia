@@ -62,10 +62,10 @@ fn renders_to_a_writer_and_propagates_output_errors() {
   ))
   .unwrap();
   let report = before.diff(&after).unwrap();
-  for json in [false, true] {
+  for format in [super::report::Format::Text, super::report::Format::Json] {
     let mut bytes = Vec::new();
-    super::report::write(&report, json, &mut bytes).unwrap();
+    super::report::write(&report, format, &mut bytes).unwrap();
     assert!(bytes.ends_with(b"\n"));
-    assert!(super::report::write(&report, json, &mut &mut [0; 5][..]).is_err());
+    assert!(super::report::write(&report, format, &mut &mut [0; 5][..]).is_err());
   }
 }

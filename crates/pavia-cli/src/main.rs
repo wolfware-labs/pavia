@@ -10,6 +10,8 @@
 
 mod report;
 
+use report::Format;
+
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, Read as _};
@@ -25,8 +27,8 @@ const USAGE: &str =
 /// Why a command did not run: the command line is wrong, or the work failed.
 enum Failure {
   Usage,
-  Codegen(String),
-  Diff(String),
+  Failed(String),
+  NotRun(String),
 }
 
 enum Outcome {
@@ -43,11 +45,11 @@ fn main() -> ExitCode {
       eprintln!("{USAGE}");
       ExitCode::from(2)
     }
-    Err(Failure::Codegen(message)) => {
+    Err(Failure::Failed(message)) => {
       eprintln!("pavia: {}", printable(&message));
       ExitCode::FAILURE
     }
-    Err(Failure::Diff(message)) => {
+    Err(Failure::NotRun(message)) => {
       eprintln!("pavia: {}", printable(&message));
       ExitCode::from(3)
     }
@@ -73,17 +75,17 @@ fn printable(message: &str) -> String {
 fn run(args: &[OsString]) -> Result<Outcome, Failure> {
   match parse(args).ok_or(Failure::Usage)? {
     Command::Codegen(args) => {
-      let written = codegen(&args).map_err(Failure::Codegen)?;
+      let written = codegen(&args).map_err(Failure::Failed)?;
       println!("pavia: wrote {}", printable(&written.display().to_string()));
       Ok(Outcome::Success)
     }
-    Command::Diff { old, new, json } => diff(old, new, json).map_err(Failure::Diff),
+    Command::Diff { old, new, format } => diff(old, new, format).map_err(Failure::NotRun),
   }
 }
 
 enum Command<'a> {
   Codegen(CodegenArgs<'a>),
-  Diff { old: &'a Path, new: &'a Path, json: bool },
+  Diff { old: &'a Path, new: &'a Path, format: Format },
 }
 
 struct CodegenArgs<'a> {
@@ -102,7 +104,7 @@ fn parse(args: &[OsString]) -> Option<Command<'_>> {
   let mut paths = Vec::new();
   let mut out = None;
   let mut naming = None;
-  let mut json = false;
+  let mut format = Format::Text;
   let mut args = rest.iter();
   while let Some(arg) = args.next() {
     match arg.to_str() {
@@ -110,7 +112,7 @@ fn parse(args: &[OsString]) -> Option<Command<'_>> {
         out = Some(Path::new(args.next()?));
       }
       Some("--names") if codegen && naming.is_none() => naming = Some(naming_of(args.next()?)?),
-      Some("--json") if !codegen && !json => json = true,
+      Some("--json") if !codegen && matches!(format, Format::Text) => format = Format::Json,
       _ if arg.as_encoded_bytes().starts_with(b"--") => return None,
       _ => paths.push(Path::new(arg)),
     }
@@ -121,17 +123,17 @@ fn parse(args: &[OsString]) -> Option<Command<'_>> {
       out: out?,
       naming: naming.unwrap_or_default(),
     })),
-    [old, new] if !codegen => Some(Command::Diff { old, new, json }),
+    [old, new] if !codegen => Some(Command::Diff { old, new, format }),
     _ => None,
   }
 }
 
-fn diff(old: &Path, new: &Path, json: bool) -> Result<Outcome, String> {
+fn diff(old: &Path, new: &Path, format: Format) -> Result<Outcome, String> {
   let read = |path: &Path| Document::read(&read_file(path)?).map_err(|error| format!("{}: {error}", path.display()));
   let old = read(old)?;
   let new = read(new)?;
   let changes = old.diff(&new).map_err(|error| error.to_string())?;
-  report::write(&changes, json, &mut io::BufWriter::new(io::stdout().lock()))
+  report::write(&changes, format, &mut io::BufWriter::new(io::stdout().lock()))
     .map_err(|error| format!("cannot write report: {error}"))?;
   Ok(if changes.is_breaking() {
     Outcome::Breaking

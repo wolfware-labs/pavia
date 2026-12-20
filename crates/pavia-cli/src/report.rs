@@ -5,11 +5,16 @@ use pavia_contract::manifest::{Change, Diff, Segment, escaped};
 use pavia_contract::name;
 use serde_json::json;
 
-pub fn write(report: &Diff<'_>, json: bool, out: &mut impl Write) -> io::Result<()> {
-  if json {
-    write_json(report, out)?;
-  } else {
-    write_text(report, out)?;
+#[derive(Clone, Copy)]
+pub enum Format {
+  Text,
+  Json,
+}
+
+pub fn write(report: &Diff<'_>, format: Format, out: &mut impl Write) -> io::Result<()> {
+  match format {
+    Format::Text => write_text(report, out)?,
+    Format::Json => write_json(report, out)?,
   }
   out.flush()
 }
