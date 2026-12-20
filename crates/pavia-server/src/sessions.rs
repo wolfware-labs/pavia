@@ -381,6 +381,22 @@ impl Drop for Pending<'_> {
 }
 
 /// Every established session of one endpoint. Cloning it gives another view of the same sessions.
+///
+/// Borrow it through [`EndpointContext::sessions`](crate::methods::EndpointContext::sessions).
+/// Only the endpoint can create a registry.
+///
+/// ```compile_fail,E0624
+/// use pavia_server::sessions::Registry;
+/// let registry = Registry::new();
+/// ```
+///
+/// ```compile_fail,E0277
+/// let registry: pavia_server::sessions::Registry = Default::default();
+/// ```
+///
+/// ```compile_fail,E0624
+/// let registry = pavia_server::sessions::Registry::with_max_groups(0);
+/// ```
 #[derive(Debug, Clone)]
 pub struct Registry {
   local: Local,

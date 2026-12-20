@@ -27,6 +27,11 @@ use crate::websocket;
 /// or keep it in an axum handler's state.
 /// A session handler can borrow the same handle through
 /// [`HandlerContext::endpoint`](crate::methods::HandlerContext::endpoint).
+/// Only the endpoint can create this handle.
+///
+/// ```compile_fail,E0624
+/// let constructor = pavia_server::methods::EndpointContext::new;
+/// ```
 #[derive(Debug, Clone)]
 pub struct EndpointContext(Arc<Delivery>);
 
