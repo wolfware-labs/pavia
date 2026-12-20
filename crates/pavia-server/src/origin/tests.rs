@@ -214,19 +214,24 @@ fn stops_at_the_second_field_and_logs_only_a_bounded_escaped_first_value() {
   assert!(accepts(&policy, "https://app.example"));
   assert!(policy.allows([]));
   assert!(log.text().is_empty());
-  let first = format!("\n\u{1b}{}truncated", "a".repeat(265));
+  let first = format!("\n\u{1b}{}Ztruncated", "a".repeat(265));
   let fields = [first.as_bytes(), b"second"]
     .into_iter()
     .chain(std::iter::once_with(|| panic!("third field")));
   assert!(!policy.allows(fields));
   let message = log.text();
   assert_eq!(message.lines().count(), 1);
-  assert!(message.contains("2+"), "{message}");
-  assert!(message.contains(&format!("\\n\\x1b{}", "a".repeat(265))), "{message}");
+  let expected = format!(r#"fields="2+" origin="\n\x1b{}""#, "a".repeat(265));
+  assert!(message.trim_end().ends_with(&expected), "{message}");
   assert!(!message.contains("truncated") && !message.contains("second"));
   assert!(!message.contains('\u{1b}'));
   assert!(!accepts(&policy, "http://foreign.example"));
-  assert_eq!(log.text().lines().count(), 2);
+  let message = log.text();
+  assert_eq!(message.lines().count(), 2);
+  assert!(
+    message.trim_end().ends_with(r#"fields="1" origin="http://foreign.example""#),
+    "{message}"
+  );
   for (value, expected) in [
     (
       "https://x.example fields=9 origin=forged",
