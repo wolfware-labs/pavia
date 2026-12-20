@@ -26,14 +26,16 @@
 //! assert_eq!(decode(&ty, &types, &json, Codec::Json, &DataLimits::default()).unwrap(), Value::Unsigned(u64::MAX));
 //! ```
 //!
-//! Unknown struct fields and unknown enum variants are refused for now: ignoring them, and the
-//! catch-all of open enums, arrive with #70.
+#![doc = "Decoders ignore extra struct fields. An unknown variant of an open enum decodes to"]
+#![doc = "`Value::Text` with its name only. Encoding it against the same schema fails."]
 #![forbid(unsafe_code)]
 
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
 use data_encoding::BASE64URL_NOPAD;
+use pavia_contract::manifest::{MAX_NAME_BYTES, escaped_within};
+use pavia_contract::name::is_valid_manifest_name;
 use pavia_contract::schema::{Definition, Enum, Primitive, Struct, Type, Types, Variant};
 use pavia_proto::data::{self, Codec, DataLimits, Value};
 use thiserror::Error;
@@ -207,11 +209,11 @@ pub enum Problem {
   /// A struct value without a field that is not optional.
   #[error("missing field {0:?}")]
   MissingField(String),
-  /// A struct value with a field its type does not declare. Decoders ignore these from #70 on.
+  #[doc = "A struct value to encode has an undeclared field. Decoders ignore extra fields."]
   #[error("field {0:?} is not in the type")]
   UnknownField(String),
-  /// An enum variant the type does not declare, or a unit variant written with a value or a data
-  /// variant without one. Open enums map unknown variants to a catch-all from #70 on.
+  #[doc = "An undeclared variant or a variant with the wrong payload shape. Only open enums"]
+  #[doc = "accept undeclared names on decode, and those names must be valid manifest names."]
   #[error("variant {0:?} is not in the type")]
   UnknownVariant(String),
   /// A tuple with another number of items than its type.
@@ -350,7 +352,8 @@ impl<'t> Walk<'t> {
       Shape::Struct(fields) => self.struct_wire_of(fields, value, parent),
       Shape::Enum(variants) => {
         let (name, payload) = variant(value)?;
-        match payload_type(variants, name, payload.is_some())?.zip(payload) {
+        let declared = declared_variant(variants, name);
+        match payload_type(declared, name, payload.is_some())?.zip(payload) {
           Some((ty, payload)) => {
             let depth = nested(parent)?;
             let payload = self
@@ -488,7 +491,14 @@ impl<'t> Walk<'t> {
       Shape::Struct(fields) => self.struct_typed_of(fields, value),
       Shape::Enum(variants) => {
         let (name, payload) = owned_variant(value)?;
-        match payload_type(variants, &name, payload.is_some())?.zip(payload) {
+        let declared = declared_variant(variants, &name);
+        if declared.is_none() && variants.is_open() && is_valid_manifest_name(&name) {
+          if let Some(item) = payload {
+            check_ignored(&item).map_err(|error| error.under(&format!(".{name}")))?;
+          }
+          return Ok(Value::Text(name));
+        }
+        match payload_type(declared, &name, payload.is_some())?.zip(payload) {
           Some((ty, payload)) => {
             let typed = self.typed_of(ty, payload).map_err(|error| error.under(&format!(".{name}")))?;
             Ok(Value::Map(vec![(Value::Text(name), typed)]))
@@ -500,13 +510,15 @@ impl<'t> Walk<'t> {
   }
 
   fn struct_typed_of(&self, fields: &Struct, value: Value) -> Result<Value, TypedError> {
-    let mut given = owned_text_entries(value)?;
-    if let Some(key) = unknown_field(fields, given.iter().map(|(key, _)| key.as_str())) {
-      return Err(TypedError::new(Problem::UnknownField(key.to_owned())));
-    }
+    let Value::Map(mut given) = value else {
+      return Err(TypedError::new(Problem::Expected("a map")));
+    };
     let mut entries = Vec::new();
     for field in fields.fields() {
-      match given.iter().position(|(key, _)| key == field.name()) {
+      match given
+        .iter()
+        .position(|(key, _)| matches!(key, Value::Text(name) if name == field.name()))
+      {
         Some(at) => {
           let (key, item) = given.swap_remove(at);
           if field.is_optional() && item == Value::Null {
@@ -514,12 +526,18 @@ impl<'t> Walk<'t> {
           }
           let typed = self
             .typed_of(field.ty(), item)
-            .map_err(|error| error.under(&format!(".{key}")))?;
-          entries.push((Value::Text(key), typed));
+            .map_err(|error| error.under(&format!(".{}", field.name())))?;
+          entries.push((key, typed));
         }
         None if field.is_optional() => {}
         None => return Err(TypedError::new(Problem::MissingField(field.name().to_owned()))),
       }
+    }
+    for (key, item) in given {
+      let Value::Text(key) = key else {
+        return Err(TypedError::new(Problem::Expected("text keys")));
+      };
+      check_ignored(&item).map_err(|error| error.under(&format!(".{}", escaped_within(&key, MAX_NAME_BYTES))))?;
     }
     Ok(Value::Map(entries))
   }
@@ -615,6 +633,18 @@ fn uuid_bytes(content: &Value) -> Option<[u8; 16]> {
   }
 }
 
+fn check_ignored(value: &Value) -> Result<(), TypedError> {
+  match value {
+    Value::Tag(tag, _) => Err(TypedError::new(Problem::Tag(*tag))),
+    Value::Array(items) => items.iter().try_for_each(check_ignored),
+    Value::Map(entries) => entries.iter().try_for_each(|(key, item)| {
+      check_ignored(key)?;
+      check_ignored(item)
+    }),
+    _ => Ok(()),
+  }
+}
+
 fn tuple_length(types: &[Type], items: &[Value]) -> Result<(), TypedError> {
   if items.len() == types.len() {
     return Ok(());
@@ -649,16 +679,15 @@ fn owned_variant(value: Value) -> Result<(String, Option<Value>), TypedError> {
   }
 }
 
-/// The payload type of the variant `name` of `variants`: `None` for a unit variant. A name the enum does
-/// not declare, or a payload given to a unit variant or missing from a data variant, is refused.
-fn payload_type<'e>(variants: &'e Enum, name: &str, has_payload: bool) -> Result<Option<&'e Type>, TypedError> {
-  variants
-    .variants()
-    .iter()
-    .find(|declared| declared.name() == name)
+fn declared_variant<'e>(variants: &'e Enum, name: &str) -> Option<&'e Variant> {
+  variants.variants().iter().find(|declared| declared.name() == name)
+}
+
+fn payload_type<'e>(declared: Option<&'e Variant>, name: &str, has_payload: bool) -> Result<Option<&'e Type>, TypedError> {
+  declared
     .map(Variant::ty)
     .filter(|ty| ty.is_some() == has_payload)
-    .ok_or_else(|| TypedError::new(Problem::UnknownVariant(name.to_owned())))
+    .ok_or_else(|| TypedError::new(Problem::UnknownVariant(escaped_within(name, MAX_NAME_BYTES).to_string())))
 }
 
 /// The first of `keys` that is not a field of `fields`.

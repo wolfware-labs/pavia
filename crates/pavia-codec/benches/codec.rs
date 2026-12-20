@@ -7,9 +7,9 @@
 use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use pavia_codec::{decode, encode};
-use pavia_contract::schema::{Definition, Field, Primitive, Struct, Type, Types};
-use pavia_proto::data::{Codec, DataLimits, DecodeError, EncodeError, Value};
+use pavia_codec::{Problem, decode, encode};
+use pavia_contract::schema::{Definition, Enum, Field, Primitive, Struct, Type, Types, Variant};
+use pavia_proto::data::{self, Codec, DataLimits, DecodeError, EncodeError, Value};
 
 /// How many timestamps the event holds.
 const TIMES: u64 = 20;
@@ -88,5 +88,100 @@ fn codec_refused(c: &mut Criterion) {
   c.bench_function("codec/decode/refused", |b| b.iter(refuse_truncated));
 }
 
-criterion_group!(benches, codec_encode, codec_decode, codec_refused);
+fn wide_map(count: usize) -> Value {
+  Value::Map(
+    (0..count)
+      .map(|index| (Value::Text(format!("x{index:05}")), Value::Null))
+      .collect(),
+  )
+}
+
+fn bytes(value: &Value, codec: Codec) -> Vec<u8> {
+  let mut bytes = Vec::new();
+  data::encode(value, codec, &mut bytes).expect("valid untyped input");
+  bytes
+}
+
+fn codec_compatibility(c: &mut Criterion) {
+  let variants = Enum::new(vec![Variant::unit("Idle"), Variant::new("Busy", Primitive::U8.into())]);
+  let types = Types::from([
+    ("Closed".into(), Definition::Enum(variants.clone())),
+    ("Open".into(), Definition::Enum(variants.open())),
+  ]);
+  let open = Type::Ref("Open".into());
+  let closed = Type::Ref("Closed".into());
+  let empty = Type::Struct(Struct::new(vec![]));
+  let wide = Type::Struct(Struct::new(
+    (0..32)
+      .map(|index| Field::new(format!("f{index:05}"), Type::Option(Box::new(Primitive::U8.into()))).optional())
+      .collect(),
+  ));
+  let limits = DataLimits::default();
+  let entry = |key: &str, value| Value::Map(vec![(text(key), value)]);
+  let nested = || Value::Array(vec![entry("nested", Value::Bool(true))]);
+  let huge = format!("\n{}", "x".repeat(65_535));
+  let bounded = format!("\\n{}…", "x".repeat(254));
+  for (codec, count) in [(Codec::Cbor, 82_240), (Codec::Json, 65_536)] {
+    let mut group = c.benchmark_group(format!("codec/compatibility/{}", codec.name()));
+    if cfg!(target_pointer_width = "64") {
+      assert_eq!(
+        data::decode(&bytes(&wide_map(count + 1), codec), codec, &limits).unwrap_err(),
+        DecodeError::OverBudget
+      );
+    }
+    for (name, ty, input, expected) in [
+      (
+        "ignored_scalar",
+        &empty,
+        entry("extra", Value::Unsigned(1)),
+        Value::Map(vec![]),
+      ),
+      ("ignored_nested", &empty, entry("extra", nested()), Value::Map(vec![])),
+      ("known_unit", &open, text("Idle"), text("Idle")),
+      (
+        "known_data",
+        &open,
+        entry("Busy", Value::Unsigned(7)),
+        entry("Busy", Value::Unsigned(7)),
+      ),
+      ("unknown_unit", &open, text("New"), text("New")),
+      ("unknown_data", &open, entry("New", nested()), text("New")),
+      ("fields_32_at_limit", &wide, wide_map(count), Value::Map(vec![])),
+    ] {
+      let input = bytes(&input, codec);
+      let read = || decode(ty, &types, black_box(&input), codec, &limits);
+      assert_eq!(read(), Ok(expected));
+      group.bench_function(name, |b| b.iter(read));
+    }
+    let mut refusals = vec![
+      ("closed_unit", &closed, text("New"), Problem::UnknownVariant("New".into())),
+      (
+        "closed_data",
+        &closed,
+        entry("New", nested()),
+        Problem::UnknownVariant("New".into()),
+      ),
+      ("invalid_name", &open, text("a-b"), Problem::UnknownVariant("a-b".into())),
+      ("name_64k", &open, text(&huge), Problem::UnknownVariant(bounded.clone())),
+    ];
+    if codec == Codec::Cbor {
+      let tagged = || Value::Array(vec![Value::Tag(5, Box::new(Value::Null))]);
+      refusals.push(("key_64k_tag", &empty, entry(&huge, tagged()), Problem::Tag(5)));
+      refusals.push(("unknown_data_tag", &open, entry("New", tagged()), Problem::Tag(5)));
+    }
+    for (name, ty, input, expected) in refusals {
+      let input = bytes(&input, codec);
+      let read = || decode(ty, &types, black_box(&input), codec, &limits);
+      assert_eq!(read().unwrap_err().problem(), &expected);
+      group.bench_function(name, |b| b.iter(read));
+    }
+    let value = text("New");
+    let write = || encode(&open, &types, black_box(&value), codec);
+    assert_eq!(write().unwrap_err().problem(), &Problem::UnknownVariant("New".into()));
+    group.bench_function("refuse_write", |b| b.iter(write));
+    group.finish();
+  }
+}
+
+criterion_group!(benches, codec_encode, codec_decode, codec_refused, codec_compatibility);
 criterion_main!(benches);

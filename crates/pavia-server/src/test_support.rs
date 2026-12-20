@@ -25,6 +25,35 @@ use crate::methods::MethodName;
 use crate::sessions::{Handle, Inbox, Registry};
 use crate::websocket::{Endpoint, Transport};
 
+#[derive(pavia_contract::Contract)]
+#[pavia(open)]
+#[expect(dead_code, reason = "only the contract definition is used")]
+pub(crate) enum Status {
+  Idle,
+  #[pavia(catch_all)]
+  Unknown(String),
+}
+
+#[derive(pavia_contract::Contract)]
+#[expect(dead_code, reason = "only the contract definition is used")]
+pub(crate) struct Event {
+  status: Status,
+}
+
+pub(crate) fn newer_event() -> Value {
+  Value::Map(vec![
+    (Value::Text("extra".into()), Value::Array(vec![Value::Bool(true)])),
+    (
+      Value::Text("status".into()),
+      Value::Map(vec![(Value::Text("New".into()), Value::Unsigned(7))]),
+    ),
+  ])
+}
+
+pub(crate) fn received_event() -> Value {
+  Value::Map(vec![(Value::Text("status".into()), Value::Text("New".into()))])
+}
+
 pub(crate) const EXPECT_WITHIN: Duration = Duration::from_secs(5);
 
 /// An array `depth` levels deep around a null.

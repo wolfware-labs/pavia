@@ -150,7 +150,7 @@ describe("codec vectors", () => {
   }
 
   it("covers every case", () => {
-    expect(FILES.reduce((n, f) => n + f.cases.length, 0)).toBe(244);
+    expect(FILES.reduce((n, f) => n + f.cases.length, 0)).toBe(272);
   });
 });
 
@@ -372,6 +372,22 @@ describe("typed codec", () => {
     expect([encode.kind, encode.path]).toEqual(["unknown_type", '$[1]["b"]']);
     const decode = dataError(() => decodeData(type, TYPES, json('[{},{"b":1}]'), "json"));
     expect([decode.reason, decode.path]).toEqual(["unknown_type", '$[1]["b"]']);
+  });
+
+  it("refuses a 64 KiB variant name in either codec", () => {
+    const name = "A".repeat(65_536);
+    const cbor = new Uint8Array(5 + name.length);
+    cbor.set([0x7a, 0, 1, 0, 0]);
+    cbor.set(json(name), 5);
+    for (const codec of ["cbor", "json"] as const) {
+      const input = codec === "cbor" ? cbor : json(JSON.stringify(name));
+      expect(dataError(() => decodeData({ ref: "Status" }, TYPES, input, codec)).reason).toBe("unknown_variant");
+    }
+  });
+
+  it("refuses invalid UTF-8 in an ignored JSON field", () => {
+    const input = Uint8Array.of(...json('{"x":1,"y":2,"z":"'), 0xff, ...json('"}'));
+    expect(dataError(() => decodeData({ ref: "Point" }, TYPES, input, "json")).reason).toBe("malformed");
   });
 
   it("ignores unknown struct fields", () => {

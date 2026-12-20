@@ -11,7 +11,8 @@
 //!
 //! - `rename = "name"` on the type, a field or a variant: the name in the manifest;
 //! - `optional` on a named field of type `Option<T>`: the key may be missing on the wire;
-//! - `open` on an enum: decoders accept unknown variants (§12.1);
+#![doc = " - `open` on an enum accepts unknown variants and requires exactly one `catch_all` variant (§12.1)."]
+#![doc = " - `catch_all` marks a tuple variant with one `String` field for the unknown name. It has no wire name."]
 //! - `crate = "path"` on the type selects the path used in the generated code.
 //!
 //! Every name, after any rename, must match `[A-Za-z_][A-Za-z0-9_]*` (§12.2). A generic type's name is

@@ -1,0 +1,23 @@
+error: an open enum needs a `#[pavia(catch_all)]` variant with one String field
+ --> tests/ui/open_enum.rs:4:9
+  |
+4 | #[pavia(open)]
+  |         ^^^^
+
+error: `Unknown` is reserved for the catch-all of an open enum (spec 12.1)
+  --> tests/ui/open_enum.rs:12:3
+   |
+12 |   Unknown,
+   |   ^^^^^^^
+
+error: `Unknown` is reserved for the catch-all of an open enum (spec 12.1)
+  --> tests/ui/open_enum.rs:18:3
+   |
+18 |   r#Unknown,
+   |   ^^^^^^^^^
+
+error: `Unknown` is reserved for the catch-all of an open enum (spec 12.1)
+  --> tests/ui/open_enum.rs:24:20
+   |
+24 |   #[pavia(rename = "Unknown")]
+   |                    ^^^^^^^^^

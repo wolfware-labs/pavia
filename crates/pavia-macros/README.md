@@ -1,6 +1,6 @@
 # pavia-macros
 
-Pavia’s procedural macros live here. `#[derive(Contract)]` describes structs and enums in the contract manifest. It accepts the `rename`, `optional`, `open` and `crate` attributes.
+Pavia’s procedural macros live here. `#[derive(Contract)]` describes structs and enums in the contract manifest. It accepts the `rename`, `optional`, `open`, `catch_all` and `crate` attributes.
 
 ## Install
 
@@ -31,6 +31,8 @@ struct Message {
 enum Status {
   Online,
   Away { minutes: u32 },
+  #[pavia(catch_all)]
+  Unknown(String),
 }
 
 fn main() {
@@ -49,6 +51,8 @@ It prints the contract type of each name, in the manifest's JSON form. `Message`
 Message: {"struct":{"fields":[{"name":"author","type":"string"},{"name":"sentAt","type":"timestamp"},{"name":"reply_to","optional":true,"type":{"option":"string"}}]}}
 Status: {"enum":{"open":true,"variants":[{"name":"Online"},{"name":"Away","type":{"struct":{"fields":[{"name":"minutes","type":"u32"}]}}}]}}
 ```
+
+In 0.2.0, add exactly one `#[pavia(catch_all)]` variant to each existing open enum. It takes one unnamed `String` field for the unknown name. Decoders discard any payload. The variant is decode-only, so it has no wire name and cannot take `rename`. Adding it leaves the manifest and fingerprint unchanged. Open enums reserve the wire name `Unknown`. Closed enums can still declare it.
 
 ## How the derive finds the contract crate
 

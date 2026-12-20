@@ -1,0 +1,504 @@
+{
+  "$schema": "../schema/codecs.schema.json",
+  "group": "compatibility",
+  "note": "Reading values from a newer peer under the original schema.",
+  "types": {
+    "Point": {
+      "struct": {
+        "fields": [
+          {
+            "name": "x",
+            "type": "u32"
+          },
+          {
+            "name": "y",
+            "type": {
+              "option": "u32"
+            },
+            "optional": true
+          }
+        ]
+      }
+    },
+    "Closed": {
+      "enum": {
+        "variants": [
+          {
+            "name": "Idle"
+          },
+          {
+            "name": "Busy",
+            "type": "u32"
+          }
+        ]
+      }
+    },
+    "Open": {
+      "enum": {
+        "open": true,
+        "variants": [
+          {
+            "name": "Idle"
+          },
+          {
+            "name": "Busy",
+            "type": "u32"
+          }
+        ]
+      }
+    }
+  },
+  "cases": [
+    {
+      "id": "extra-scalar",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Keep x and ignore z.",
+      "type": {
+        "ref": "Point"
+      },
+      "direction": "decode",
+      "normalizes": true,
+      "value": "{\"x\": 1}",
+      "cbor": "a2 61 78 01 61 7a 02",
+      "json": "{\"x\":1,\"z\":2}"
+    },
+    {
+      "id": "extra-nested",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Ignore a map with a list before x.",
+      "type": {
+        "ref": "Point"
+      },
+      "direction": "decode",
+      "normalizes": true,
+      "value": "{\"x\": 1}",
+      "cbor": "a2 61 7a a1 61 6b 81 02 61 78 01",
+      "json": "{\"z\":{\"k\":[2]},\"x\":1}"
+    },
+    {
+      "id": "optional-absent",
+      "spec": [
+        "12.3"
+      ],
+      "note": "Leave the optional y absent.",
+      "type": {
+        "ref": "Point"
+      },
+      "direction": "decode",
+      "value": "{\"x\": 1}",
+      "cbor": "a1 61 78 01",
+      "json": "{\"x\":1}"
+    },
+    {
+      "id": "required-absent-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "An extra field cannot replace the required x.",
+      "type": {
+        "ref": "Point"
+      },
+      "direction": "decode",
+      "error": {
+        "codec": "cbor",
+        "reason": "missing field"
+      },
+      "cbor": "a1 61 7a 02"
+    },
+    {
+      "id": "required-absent-json",
+      "spec": [
+        "12.3"
+      ],
+      "note": "An extra field cannot replace the required x.",
+      "type": {
+        "ref": "Point"
+      },
+      "direction": "decode",
+      "error": {
+        "codec": "json",
+        "reason": "missing field"
+      },
+      "json": "{\"z\":2}"
+    },
+    {
+      "id": "extra-huge-list-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "The ignored list claims 2^32 elements.",
+      "type": {
+        "ref": "Point"
+      },
+      "direction": "decode",
+      "error": {
+        "codec": "cbor",
+        "reason": "malformed"
+      },
+      "cbor": "a2 61 78 01 61 7a 9b 00 00 00 01 00 00 00 00"
+    },
+    {
+      "id": "extra-invalid-utf8-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "The ignored text contains an invalid UTF-8 byte.",
+      "type": {
+        "ref": "Point"
+      },
+      "direction": "decode",
+      "error": {
+        "codec": "cbor",
+        "reason": "malformed"
+      },
+      "cbor": "a2 61 78 01 61 7a 61 ff"
+    },
+    {
+      "id": "extra-tagged-key-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "The ignored map has a tagged key inside a list.",
+      "type": {
+        "ref": "Point"
+      },
+      "direction": "decode",
+      "error": {
+        "codec": "cbor",
+        "reason": "tag 5"
+      },
+      "cbor": "a2 61 78 01 61 7a 81 a1 c5 01 02"
+    },
+    {
+      "id": "extra-truncated-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "The ignored list ends before its only item.",
+      "type": {
+        "ref": "Point"
+      },
+      "direction": "decode",
+      "error": {
+        "codec": "cbor",
+        "reason": "malformed"
+      },
+      "cbor": "a2 61 78 01 61 7a 81"
+    },
+    {
+      "id": "extra-truncated-json",
+      "spec": [
+        "12.3"
+      ],
+      "note": "The ignored list ends before its only item.",
+      "type": {
+        "ref": "Point"
+      },
+      "direction": "decode",
+      "error": {
+        "codec": "json",
+        "reason": "malformed"
+      },
+      "json": "{\"x\":1,\"z\":["
+    },
+    {
+      "id": "extra-too-deep-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "The ignored list makes the value 17 levels deep.",
+      "type": {
+        "ref": "Point"
+      },
+      "direction": "decode",
+      "error": {
+        "codec": "cbor",
+        "reason": "too deep"
+      },
+      "cbor": "a2 61 78 01 61 7a 81 81 81 81 81 81 81 81 81 81 81 81 81 81 81 81 01"
+    },
+    {
+      "id": "extra-too-deep-json",
+      "spec": [
+        "12.3"
+      ],
+      "note": "The ignored list makes the value 17 levels deep.",
+      "type": {
+        "ref": "Point"
+      },
+      "direction": "decode",
+      "error": {
+        "codec": "json",
+        "reason": "too deep"
+      },
+      "json": "{\"x\":1,\"z\":[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]}"
+    },
+    {
+      "id": "extra-duplicate-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "The ignored map repeats a key.",
+      "type": {
+        "ref": "Point"
+      },
+      "direction": "decode",
+      "error": {
+        "codec": "cbor",
+        "reason": "duplicate key"
+      },
+      "cbor": "a2 61 78 01 61 7a a2 61 6b 01 61 6b 02"
+    },
+    {
+      "id": "extra-duplicate-json",
+      "spec": [
+        "12.3"
+      ],
+      "note": "The ignored map repeats a key.",
+      "type": {
+        "ref": "Point"
+      },
+      "direction": "decode",
+      "error": {
+        "codec": "json",
+        "reason": "duplicate key"
+      },
+      "json": "{\"x\":1,\"z\":{\"k\":1,\"k\":2}}"
+    },
+    {
+      "id": "open-new-unit",
+      "spec": [
+        "12.1",
+        "12.3"
+      ],
+      "note": "Keep only the name of an undeclared unit variant.",
+      "type": {
+        "ref": "Open"
+      },
+      "direction": "decode",
+      "value": "\"New\"",
+      "cbor": "63 4e 65 77",
+      "json": "\"New\""
+    },
+    {
+      "id": "closed-new-unit-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "A closed enum rejects an undeclared unit variant.",
+      "type": {
+        "ref": "Closed"
+      },
+      "direction": "decode",
+      "error": {
+        "codec": "cbor",
+        "reason": "unknown variant"
+      },
+      "cbor": "63 4e 65 77"
+    },
+    {
+      "id": "closed-new-unit-json",
+      "spec": [
+        "12.3"
+      ],
+      "note": "A closed enum rejects an undeclared unit variant.",
+      "type": {
+        "ref": "Closed"
+      },
+      "direction": "decode",
+      "error": {
+        "codec": "json",
+        "reason": "unknown variant"
+      },
+      "json": "\"New\""
+    },
+    {
+      "id": "open-new-payload",
+      "spec": [
+        "12.1",
+        "12.3"
+      ],
+      "note": "Keep only the name of an undeclared payload variant.",
+      "type": {
+        "ref": "Open"
+      },
+      "direction": "decode",
+      "normalizes": true,
+      "value": "\"New\"",
+      "cbor": "a1 63 4e 65 77 a1 61 6b 81 01",
+      "json": "{\"New\":{\"k\":[1]}}"
+    },
+    {
+      "id": "closed-new-payload-cbor",
+      "spec": [
+        "12.3"
+      ],
+      "note": "A closed enum rejects an undeclared payload variant.",
+      "type": {
+        "ref": "Closed"
+      },
+      "direction": "decode",
+      "error": {
+        "codec": "cbor",
+        "reason": "unknown variant"
+      },
+      "cbor": "a1 63 4e 65 77 a1 61 6b 81 01"
+    },
+    {
+      "id": "closed-new-payload-json",
+      "spec": [
+        "12.3"
+      ],
+      "note": "A closed enum rejects an undeclared payload variant.",
+      "type": {
+        "ref": "Closed"
+      },
+      "direction": "decode",
+      "error": {
+        "codec": "json",
+        "reason": "unknown variant"
+      },
+      "json": "{\"New\":{\"k\":[1]}}"
+    },
+    {
+      "id": "open-name-newline-cbor",
+      "spec": [
+        "12.1",
+        "12.3"
+      ],
+      "note": "A newline is outside the name grammar.",
+      "type": {
+        "ref": "Open"
+      },
+      "direction": "decode",
+      "error": {
+        "codec": "cbor",
+        "reason": "unknown variant"
+      },
+      "cbor": "64 4e 65 77 0a"
+    },
+    {
+      "id": "open-name-newline-json",
+      "spec": [
+        "12.1",
+        "12.3"
+      ],
+      "note": "A newline is outside the name grammar.",
+      "type": {
+        "ref": "Open"
+      },
+      "direction": "decode",
+      "error": {
+        "codec": "json",
+        "reason": "unknown variant"
+      },
+      "json": "\"New\\n\""
+    },
+    {
+      "id": "open-multiple-names-cbor",
+      "spec": [
+        "12.1",
+        "12.3"
+      ],
+      "note": "The catch-all requires exactly one variant.",
+      "type": {
+        "ref": "Open"
+      },
+      "direction": "decode",
+      "error": {
+        "codec": "cbor",
+        "reason": "unknown variant"
+      },
+      "cbor": "a2 61 41 01 61 42 02"
+    },
+    {
+      "id": "open-multiple-names-json",
+      "spec": [
+        "12.1",
+        "12.3"
+      ],
+      "note": "The catch-all requires exactly one variant.",
+      "type": {
+        "ref": "Open"
+      },
+      "direction": "decode",
+      "error": {
+        "codec": "json",
+        "reason": "unknown variant"
+      },
+      "json": "{\"A\":1,\"B\":2}"
+    },
+    {
+      "id": "open-known-missing-data-cbor",
+      "spec": [
+        "12.1",
+        "12.3"
+      ],
+      "note": "A known data variant needs a payload.",
+      "type": {
+        "ref": "Open"
+      },
+      "direction": "decode",
+      "error": {
+        "codec": "cbor",
+        "reason": "unknown variant"
+      },
+      "cbor": "64 42 75 73 79"
+    },
+    {
+      "id": "open-known-missing-data-json",
+      "spec": [
+        "12.1",
+        "12.3"
+      ],
+      "note": "A known data variant needs a payload.",
+      "type": {
+        "ref": "Open"
+      },
+      "direction": "decode",
+      "error": {
+        "codec": "json",
+        "reason": "unknown variant"
+      },
+      "json": "\"Busy\""
+    },
+    {
+      "id": "open-known-extra-data-cbor",
+      "spec": [
+        "12.1",
+        "12.3"
+      ],
+      "note": "A known unit variant cannot carry data.",
+      "type": {
+        "ref": "Open"
+      },
+      "direction": "decode",
+      "error": {
+        "codec": "cbor",
+        "reason": "unknown variant"
+      },
+      "cbor": "a1 64 49 64 6c 65 01"
+    },
+    {
+      "id": "open-known-extra-data-json",
+      "spec": [
+        "12.1",
+        "12.3"
+      ],
+      "note": "A known unit variant cannot carry data.",
+      "type": {
+        "ref": "Open"
+      },
+      "direction": "decode",
+      "error": {
+        "codec": "json",
+        "reason": "unknown variant"
+      },
+      "json": "{\"Idle\":1}"
+    }
+  ]
+}

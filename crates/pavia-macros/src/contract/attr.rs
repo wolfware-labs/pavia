@@ -19,6 +19,7 @@ pub struct Attrs {
   pub rename: Option<Rename>,
   pub optional: Option<Span>,
   pub open: Option<Span>,
+  pub catch_all: Option<Span>,
   pub krate: Option<Krate>,
 }
 
@@ -41,6 +42,9 @@ impl Attrs {
         } else if meta.path.is_ident("open") {
           refuse_repeated(parsed.open.is_some(), &meta)?;
           parsed.open = Some(meta.path.span());
+        } else if meta.path.is_ident("catch_all") {
+          refuse_repeated(parsed.catch_all.is_some(), &meta)?;
+          parsed.catch_all = Some(meta.path.span());
         } else if meta.path.is_ident("crate") {
           let value: LitStr = meta.value()?.parse()?;
           refuse_repeated(parsed.krate.is_some(), &meta)?;
@@ -49,7 +53,7 @@ impl Attrs {
             span: value.span(),
           });
         } else {
-          return Err(meta.error("unknown `pavia` attribute: expected `rename`, `optional`, `open` or `crate`"));
+          return Err(meta.error("unknown `pavia` attribute: expected `rename`, `optional`, `open`, `catch_all` or `crate`"));
         }
         Ok(())
       })?;
@@ -68,6 +72,13 @@ impl Attrs {
   /// An error when `open` is present, which `what` does not take.
   pub fn refuse_open(&self, what: &str) -> syn::Result<()> {
     refuse(self.open, &format!("`open` applies to an enum, not to {what}"))
+  }
+
+  pub fn refuse_catch_all(&self, what: &str) -> syn::Result<()> {
+    refuse(
+      self.catch_all,
+      &format!("`catch_all` applies to a variant of an open enum, not to {what}"),
+    )
   }
 
   /// An error when `crate` is present, which `what` does not take.
