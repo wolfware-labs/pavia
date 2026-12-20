@@ -214,7 +214,7 @@ pub enum AcceptError {
   #[error("the item could not be converted to its Rust type")]
   Conversion(#[source] TypedError),
   /// The decoded item does not fit its declared type or exceeds a conversion limit.
-  #[error("the item does not match the declared input type")]
+  #[error("the item does not match the declared input type or exceeds a conversion limit")]
   Typed(#[source] TypedError),
   /// The item does not decode in the session codec, nests deeper than the depth limit, or decodes
   /// to more than the decoded-size limit (§12.3). Typed methods also report codec failures here.

@@ -38,7 +38,17 @@ mod name;
 mod service;
 
 use proc_macro::TokenStream;
+use syn::meta::ParseNestedMeta;
 use syn::{DeriveInput, parse_macro_input};
+
+fn refuse_repeated(seen: bool, meta: &ParseNestedMeta<'_>) -> syn::Result<()> {
+  if seen {
+    let key = meta.path.require_ident()?;
+    Err(meta.error(format!("`{key}` is given twice")))
+  } else {
+    Ok(())
+  }
+}
 
 /// Declare a server trait and its registration companion.
 ///

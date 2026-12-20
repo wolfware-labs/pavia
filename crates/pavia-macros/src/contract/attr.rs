@@ -1,11 +1,11 @@
 //! The `#[pavia(...)]` attributes on a type, a field or a variant.
 
 use proc_macro2::Span;
-use syn::meta::ParseNestedMeta;
 use syn::spanned::Spanned;
 use syn::{Attribute, LitStr, Path};
 
 use crate::name::Rename;
+use crate::refuse_repeated;
 
 /// A `crate = "..."`: the path the generated code reaches `pavia_contract` by, and where it was written.
 pub struct Krate {
@@ -88,15 +88,6 @@ impl Attrs {
       self.krate.as_ref().map(|krate| krate.span),
       &format!("`crate` applies to the type, not to {what}"),
     )
-  }
-}
-
-fn refuse_repeated(seen: bool, meta: &ParseNestedMeta<'_>) -> syn::Result<()> {
-  if seen {
-    let key = meta.path.require_ident()?;
-    Err(meta.error(format!("`{key}` is given twice")))
-  } else {
-    Ok(())
   }
 }
 

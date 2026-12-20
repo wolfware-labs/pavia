@@ -16,7 +16,7 @@ error: `bad/name` is not a contract name: names match [A-Za-z_][A-Za-z0-9_]* (sp
 9 |     #[pavia(rename = "bad/name")]
   |                      ^^^^^^^^^^
 
-error: repeated method or trait option
+error: `idempotent` is given twice
   --> tests/ui/reject_attributes.rs:11:25
    |
 11 |     #[pavia(idempotent, idempotent)]
@@ -40,7 +40,7 @@ error: expected a literal documentation string
 16 |     #[doc = concat!("one", "two")]
    |             ^^^^^^^^^^^^^^^^^^^^^
 
-error: repeated method or trait option
+error: `docs` is given twice
   --> tests/ui/reject_attributes.rs:19:13
    |
 19 |     #[pavia(docs)]
@@ -58,7 +58,7 @@ error: only `pavia` injections are supported on parameters
 26 |     fn arg(#[cfg(any())] n: u8);
    |            ^^^^^^^^^^^^^
 
-error: repeated method or trait option
+error: `notify` is given twice
   --> tests/ui/reject_attributes.rs:27:21
    |
 27 |     #[pavia(notify, notify)]

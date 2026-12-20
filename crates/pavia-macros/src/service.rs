@@ -14,6 +14,7 @@ use syn::{
 
 use crate::krate::server_path;
 use crate::name::{self, Rename};
+use crate::refuse_repeated;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Side {
@@ -93,9 +94,7 @@ fn options(attrs: &mut Vec<Attribute>, method: bool) -> syn::Result<Options> {
           meta.error("expected `rename`, `docs`, `notify` or `idempotent`. Authorization options are not supported (#165)"),
         );
       };
-      if *slot {
-        return Err(meta.error("repeated method or trait option"));
-      }
+      refuse_repeated(*slot, &meta)?;
       *slot = true;
       Ok(())
     })?;
@@ -166,9 +165,7 @@ fn result(ty: &Type) -> syn::Result<Option<(Type, Type)>> {
 }
 
 fn rename(meta: ParseNestedMeta<'_>, slot: &mut Option<Rename>) -> syn::Result<()> {
-  if slot.is_some() {
-    return Err(meta.error("`rename` is given twice"));
-  }
+  refuse_repeated(slot.is_some(), &meta)?;
   let literal: LitStr = meta.value()?.parse()?;
   *slot = Some(Rename {
     value: literal.value(),
@@ -196,9 +193,7 @@ pub(super) fn expand_trait(args: TokenStream, input: TokenStream, side: Side) ->
     if meta.path.is_ident("rename") {
       rename(meta, &mut renamed)
     } else if meta.path.is_ident("crate") {
-      if explicit.is_some() {
-        return Err(meta.error("`crate` is given twice"));
-      }
+      refuse_repeated(explicit.is_some(), &meta)?;
       let path: LitStr = meta.value()?.parse()?;
       explicit = Some(path.parse_with(Path::parse_mod_style)?);
       Ok(())

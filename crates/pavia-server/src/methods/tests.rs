@@ -911,6 +911,10 @@ async fn typed_source_error(byte: u8) -> AcceptError {
 async fn a_typed_source_marks_a_mismatched_item_undecodable() {
   let error = typed_source_error(0xf5).await;
   assert!(matches!(error, AcceptError::Typed(_)), "{error:?}");
+  assert_eq!(
+    error.to_string(),
+    "the item does not match the declared input type or exceeds a conversion limit"
+  );
 }
 
 #[tokio::test]
