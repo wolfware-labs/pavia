@@ -433,6 +433,7 @@ for (const [name, raw, lib, reason, expansion] of [
   ["unterminated string", tokenUse + 'const S: &str = "open', source, unterminated],
   ["unterminated raw string", tokenUse + 'const S: &str = r##"open"#;', source, unterminated],
   ["comments in a group", "use pavia_contract::__private::{Token, /* ignored */ // names\n Internal};", bothExports],
+  ["conditional doc", tokenUse, source + '#[cfg_attr(docsrs, doc = "see __private")] pub fn leak() {}', rustDocs],
   ["raw doc", tokenUse, source + '#[doc = r#"__private"#] pub fn leak() {}', rustDocs],
   ["inner block doc", tokenUse, "/*! __private */" + source, rustDocs],
   ["ordinary block", tokenUse, source + "/**/ /*** __private */ pub fn plain() {}"],

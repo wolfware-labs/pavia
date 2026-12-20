@@ -91,7 +91,7 @@ function rustCode(text, file) {
       if (doc) docs.push(text.slice(body + 1, token === "//" ? end : end - 2));
       prefix += " ";
     } else {
-      if (token !== "'" && /#!?\[\s*doc\s*=\s*$/.test(prefix)) {
+      if (token !== "'" && /\bdoc\s*=\s*$/.test(prefix)) {
         docs.push(text.slice(body, end - 1 - (hashes?.length ?? 0)));
       }
       prefix = "";
