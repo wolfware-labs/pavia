@@ -57,6 +57,25 @@ fn reports_the_exact_changes_and_status_for_every_pair() {
   assert!(pairs >= 62, "only {pairs} fixture pairs");
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn exits_with_three_when_stdout_fails() {
+  let folder = fixture("mixed-breaking");
+  for flags in [&[][..], &["--json"]] {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_pavia"))
+      .args(["contract", "diff"])
+      .arg(folder.join("old.json"))
+      .arg(folder.join("new.json"))
+      .args(flags)
+      .stdout(fs::File::create("/dev/full").unwrap())
+      .output()
+      .unwrap();
+    assert_eq!(output.status.code(), Some(3), "{flags:?}: {}", stderr(&output));
+    let message = stderr(&output);
+    assert!(message.starts_with("pavia: cannot write report"), "{flags:?}: {message}");
+  }
+}
+
 #[test]
 fn prints_one_line_per_change_and_keeps_namespaces_whole() {
   for (case, code, text) in [
