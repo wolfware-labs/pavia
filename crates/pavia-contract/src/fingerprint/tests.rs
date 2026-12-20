@@ -154,7 +154,9 @@ fn refuses_null_and_default_values() {
       at: "$.services[0]".into()
     })
   );
-  assert_eq!(fingerprint(&json!([])), Err(FingerprintError::NotAnObject { at: "$".into() }));
+  for root in [json!([]), Value::Null] {
+    assert_eq!(fingerprint(&root), Err(FingerprintError::NotAnObject { at: "$".into() }));
+  }
 }
 
 #[test]
@@ -287,22 +289,44 @@ fn fingerprints_empty_collections() {
 }
 
 #[test]
-fn refuses_named_lists_that_are_not_arrays() {
-  for (manifest, at) in [
-    (json!({"services": {}}), "$.services"),
-    (json!({"channels": "room"}), "$.channels"),
-    (json!({"datagrams": 1}), "$.datagrams"),
+fn refuses_collections_of_the_wrong_kind() {
+  let object = |at: &str| FingerprintError::NotAnObject { at: at.into() };
+  let array = |at: &str| FingerprintError::NotAnArray { at: at.into() };
+  for (pointer, value, expected) in [
+    ("/types", json!([]), object("$.types")),
+    ("/types", json!("x"), object("$.types")),
+    ("/services", json!({}), array("$.services")),
+    ("/channels", json!({}), array("$.channels")),
+    ("/datagrams", json!({}), array("$.datagrams")),
+    ("/channels", json!("room"), array("$.channels")),
+    ("/datagrams", json!(1), array("$.datagrams")),
+    ("/services/0", json!("a"), object("$.services[0]")),
+    ("/services/0/server_methods", json!({}), array("$.services[0].server_methods")),
+    ("/services/0/client_methods", json!({}), array("$.services[0].client_methods")),
     (
-      json!({"services": [{"name": "a", "server_methods": {}}]}),
-      "$.services[0].server_methods",
+      "/types/Member/struct/fields",
+      json!({}),
+      array("$.types.Member.struct.fields"),
+    ),
+    ("/types/Member/struct", json!([]), object("$.types.Member.struct")),
+    (
+      "/types/SendError/enum/variants",
+      json!({}),
+      array("$.types.SendError.enum.variants"),
+    ),
+    ("/types/SendError/enum", json!([]), object("$.types.SendError.enum")),
+    (
+      "/types/SendError/enum/variants/1/type/struct/fields",
+      json!("x"),
+      array("$.types.SendError.enum.variants[1].type.struct.fields"),
     ),
   ] {
-    assert_eq!(
-      fingerprint(&complete(manifest.clone())),
-      Err(FingerprintError::NotAnArray { at: at.into() }),
-      "{manifest}"
-    );
+    let mut doc = spec_example();
+    *doc.pointer_mut(pointer).unwrap() = value;
+    assert_eq!(canonical(&doc), Err(expected), "{pointer}");
   }
+  let doc = complete(json!({"services": [{"name": "b"}, {"name": "a"}], "types": []}));
+  assert_eq!(canonical(&doc), Err(object("$.types")));
 }
 
 #[test]

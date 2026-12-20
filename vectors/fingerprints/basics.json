@@ -2726,6 +2726,109 @@
       },
       "canonical": "{\"channels\":[],\"datagrams\":[],\"pavia\":1,\"services\":[],\"types\":{\"optional\":{\"alias\":\"u8\"}}}",
       "fingerprint": "6cb09c945fd8f7bf3cb3d73a967a7547e24708ab9d0c33ad39d67d31028fccb6"
+    },
+    {
+      "id": "types-not-an-object",
+      "spec": [
+        "12.2",
+        "12.5"
+      ],
+      "note": "The types table must be an object.",
+      "manifest": {
+        "pavia": 1,
+        "name": "app",
+        "services": [],
+        "channels": [],
+        "datagrams": [],
+        "types": []
+      },
+      "error": "not_an_object"
+    },
+    {
+      "id": "service-not-an-object",
+      "spec": [
+        "12.2",
+        "12.5"
+      ],
+      "note": "Each service must be an object.",
+      "manifest": {
+        "pavia": 1,
+        "name": "app",
+        "services": [
+          "a"
+        ],
+        "channels": [],
+        "datagrams": [],
+        "types": {}
+      },
+      "error": "not_an_object"
+    },
+    {
+      "id": "struct-body-not-an-object",
+      "spec": [
+        "12.2",
+        "12.5"
+      ],
+      "note": "The body of a struct must be an object.",
+      "manifest": {
+        "pavia": 1,
+        "name": "app",
+        "services": [],
+        "channels": [],
+        "datagrams": [],
+        "types": {
+          "Member": {
+            "struct": []
+          }
+        }
+      },
+      "error": "not_an_object"
+    },
+    {
+      "id": "fields-not-an-array",
+      "spec": [
+        "12.2",
+        "12.5"
+      ],
+      "note": "The fields of a struct must be an array.",
+      "manifest": {
+        "pavia": 1,
+        "name": "app",
+        "services": [],
+        "channels": [],
+        "datagrams": [],
+        "types": {
+          "Member": {
+            "struct": {
+              "fields": {}
+            }
+          }
+        }
+      },
+      "error": "not_an_array"
+    },
+    {
+      "id": "variants-not-an-array",
+      "spec": [
+        "12.2",
+        "12.5"
+      ],
+      "note": "The variants of an enum must be an array.",
+      "manifest": {
+        "pavia": 1,
+        "name": "app",
+        "services": [],
+        "channels": [],
+        "datagrams": [],
+        "types": {
+          "SendError": {
+            "enum": {
+              "variants": {}
+            }
+          }
+        }
+      },
+      "error": "not_an_array"
     }
   ]
 }

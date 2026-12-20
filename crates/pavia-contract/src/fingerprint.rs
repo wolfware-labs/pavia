@@ -5,6 +5,8 @@
 //! All collections must appear, even when empty. The root has `services`, `channels`, `datagrams` and
 //! `types`. Each service has `server_methods` and `client_methods`, each struct has `fields` and each
 //! enum has `variants`. The keys of `types` always name types, even when they match schema words.
+//! The root, each service, each struct or enum body and `types` must be objects. All required collections
+//! except `types` must be arrays. Use [`crate::manifest::Manifest::read`] for full schema validation.
 //! Sort services and methods by name, channels by namespace and datagrams by topic in byte order.
 //!
 //! The fingerprint is SHA-256 over the JSON Canonicalization Scheme (RFC 8785) encoding after removing
@@ -22,8 +24,18 @@ use serde_json::{Map, Number, Value};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-const REQUIRED_TOP: [&str; 4] = ["services", "channels", "datagrams", "types"];
-const REQUIRED_IN_SERVICE: [&str; 2] = ["server_methods", "client_methods"];
+enum Kind {
+  Array,
+  Object,
+}
+
+const REQUIRED_TOP: [(&str, Kind); 4] = [
+  ("services", Kind::Array),
+  ("channels", Kind::Array),
+  ("datagrams", Kind::Array),
+  ("types", Kind::Object),
+];
+const REQUIRED_IN_SERVICE: [(&str, Kind); 2] = [("server_methods", Kind::Array), ("client_methods", Kind::Array)];
 
 /// The arrays of named entries §12.2 sorts, and the key each is sorted by: top-level arrays, then the
 /// method arrays of a service.
@@ -46,29 +58,21 @@ pub fn fingerprint(manifest: &Value) -> Result<[u8; 32], FingerprintError> {
 ///
 /// [`FingerprintError`] for a manifest outside its canonical form.
 pub fn canonical(manifest: &Value) -> Result<String, FingerprintError> {
-  let Value::Object(top) = manifest else {
-    return Err(FingerprintError::NotAnObject { at: "$".to_owned() });
-  };
-  check(manifest, None, defaults)?;
-  for key in REQUIRED_TOP {
-    require(manifest, key)?;
+  if manifest.is_object() {
+    check(manifest, None, defaults)?;
   }
-  if let Some(Value::Array(services)) = top.get("services") {
-    for (index, service) in services.iter().enumerate() {
-      for key in REQUIRED_IN_SERVICE {
-        require(service, key).map_err(|error| error.under(&format!(".services[{index}]")))?;
-      }
-    }
+  let top = require(manifest, &REQUIRED_TOP)?;
+  let services = checked_array(manifest, "services");
+  for (index, service) in services.iter().enumerate() {
+    require(service, &REQUIRED_IN_SERVICE).map_err(|error| error.under(&format!(".services[{index}]")))?;
   }
   check(manifest, None, collections)?;
   for (array, key) in SORTED_TOP {
-    sorted(top.get(array), key, &format!("$.{array}"))?;
+    sorted(checked_array(manifest, array), key, &format!("$.{array}"))?;
   }
-  if let Some(Value::Array(services)) = top.get("services") {
-    for (index, service) in services.iter().enumerate() {
-      for (array, key) in SORTED_IN_SERVICE {
-        sorted(service.get(array), key, &format!("$.services[{index}].{array}"))?;
-      }
+  for (index, service) in services.iter().enumerate() {
+    for (array, key) in SORTED_IN_SERVICE {
+      sorted(checked_array(service, array), key, &format!("$.services[{index}].{array}"))?;
     }
   }
   Ok(jcs(&normative(top)))
@@ -78,10 +82,10 @@ pub fn canonical(manifest: &Value) -> Result<String, FingerprintError> {
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum FingerprintError {
-  /// The manifest is not a JSON object.
-  #[error("{at} is not a JSON object; a manifest is one")]
+  /// The root, a service, a struct or enum body, or `types` is not a JSON object.
+  #[error("{at} is not a JSON object (spec 12.2)")]
   NotAnObject {
-    /// Where it is: `$`, the whole manifest.
+    /// Where the object was expected.
     at: String,
   },
   /// A `null` anywhere: §12.2 omits an absent optional field instead.
@@ -110,8 +114,7 @@ pub enum FingerprintError {
     /// Where it is.
     at: String,
   },
-  /// `services`, `server_methods`, `client_methods`, `channels` or `datagrams` given as something other
-  /// than an array.
+  /// A required collection or named list that is not an array.
   #[error("{at} is not an array (spec 12.2)")]
   NotAnArray {
     /// Where it is.
@@ -183,28 +186,40 @@ fn is_default(key: &str, value: &Value) -> bool {
   }
 }
 
-fn require(object: &Value, key: &str) -> Result<(), FingerprintError> {
-  if object.get(key).is_none() {
-    return Err(FingerprintError::Missing { at: format!("$.{key}") });
+fn require<'a>(container: &'a Value, required: &[(&str, Kind)]) -> Result<&'a Map<String, Value>, FingerprintError> {
+  let members = container
+    .as_object()
+    .ok_or_else(|| FingerprintError::NotAnObject { at: "$".to_owned() })?;
+  for (key, _) in required {
+    if !members.contains_key(*key) {
+      return Err(FingerprintError::Missing { at: format!("$.{key}") });
+    }
   }
-  Ok(())
+  for (key, kind) in required {
+    match (kind, &members[*key]) {
+      (Kind::Array, Value::Array(_)) | (Kind::Object, Value::Object(_)) => {}
+      (Kind::Array, _) => return Err(FingerprintError::NotAnArray { at: format!("$.{key}") }),
+      (Kind::Object, _) => return Err(FingerprintError::NotAnObject { at: format!("$.{key}") }),
+    }
+  }
+  Ok(members)
+}
+
+fn checked_array<'a>(container: &'a Value, key: &str) -> &'a [Value] {
+  container[key].as_array().expect("require checked this array")
 }
 
 fn collections(value: &Value, field: Option<&str>) -> Result<(), FingerprintError> {
   match field {
-    Some("struct") => require(value, "fields"),
-    Some("enum") => require(value, "variants"),
-    _ => Ok(()),
-  }
+    Some("struct") => require(value, &[("fields", Kind::Array)])?,
+    Some("enum") => require(value, &[("variants", Kind::Array)])?,
+    _ => return Ok(()),
+  };
+  Ok(())
 }
 
 /// Refuses an array of named entries that is not strictly sorted by `key` in byte order.
-fn sorted(array: Option<&Value>, key: &'static str, at: &str) -> Result<(), FingerprintError> {
-  let entries = match array {
-    None => return Ok(()),
-    Some(Value::Array(entries)) => entries,
-    Some(_) => return Err(FingerprintError::NotAnArray { at: at.to_owned() }),
-  };
+fn sorted(entries: &[Value], key: &'static str, at: &str) -> Result<(), FingerprintError> {
   let names: Option<Vec<&str>> = entries.iter().map(|entry| entry.get(key).and_then(Value::as_str)).collect();
   match names {
     Some(names) if names.windows(2).all(|pair| pair[0].as_bytes() < pair[1].as_bytes()) => Ok(()),
