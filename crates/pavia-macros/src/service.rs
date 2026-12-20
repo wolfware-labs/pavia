@@ -385,3 +385,6 @@ fn parse_method(
     failure,
   })
 }
+
+#[cfg(test)]
+mod tests;
