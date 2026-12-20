@@ -477,6 +477,18 @@ fn writes_line_separators_and_direction_marks_of_a_quoted_name_as_escapes() {
 }
 
 #[test]
+fn shown_debug_quotes_and_escapes_the_bounded_text() {
+  assert_eq!(format!("{:?}", super::shown("plain")), r#""plain""#);
+  assert_eq!(format!("{:?}", super::shown("a\"b\\c\n")), r#""a\"b\\c\n""#);
+  let prefix = "a".repeat(254);
+  assert_eq!(
+    format!("{:?}", super::shown(&format!("{prefix}é"))),
+    format!(r#""{prefix}…""#)
+  );
+  assert_eq!(format!("{:?}", super::shown("")), r#""""#);
+}
+
+#[test]
 fn escaped_within_cuts_the_input_on_a_character_boundary() {
   let long = "é".repeat(600);
   let expected = format!("{}…", "é".repeat(512));
