@@ -170,11 +170,12 @@ fn check_or_update(name: &str, methods: &MethodRegistry<Handler>, path: &Path, u
   let mut bytes = Vec::with_capacity(text.len() + 1);
   match fs::File::open(path).and_then(|file| file.take(limit).read_to_end(&mut bytes)) {
     Ok(_) if bytes == text.as_bytes() => Ok(()),
-    Err(source) if source.kind() != io::ErrorKind::NotFound => Err(CheckError::Read {
+    Ok(_) => Err(CheckError::Stale { path: path.to_owned() }),
+    Err(error) if error.kind() == io::ErrorKind::NotFound => Err(CheckError::Stale { path: path.to_owned() }),
+    Err(source) => Err(CheckError::Read {
       path: path.to_owned(),
       source,
     }),
-    _ => Err(CheckError::Stale { path: path.to_owned() }),
   }
 }
 
