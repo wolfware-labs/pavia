@@ -205,7 +205,8 @@ pub struct HandlerContext {
   session: Handle,
   /// The codec negotiated for this session.
   codec: Codec,
-  pub(crate) limits: DataLimits,
+  /// The limits for decoding data from the calling session.
+  limits: DataLimits,
   /// The endpoint shared by the calling session and background tasks.
   endpoint: EndpointContext,
   /// The established session that invoked the handler.
@@ -235,6 +236,10 @@ impl HandlerContext {
 
   pub(crate) const fn codec(&self) -> Codec {
     self.codec
+  }
+
+  pub(crate) const fn limits(&self) -> DataLimits {
+    self.limits
   }
 
   /// The endpoint handle. Clone it to send from a background task.

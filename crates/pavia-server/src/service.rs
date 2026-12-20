@@ -199,7 +199,7 @@ pub(crate) mod adapter {
   }
 
   pub fn read_arguments<T: ContractValue>(ctx: &HandlerContext, args: Vec<Value>) -> Result<T, HandlerError<Value>> {
-    pavia_codec::from_value(Value::Array(args), ctx.limits).map_err(|error| {
+    pavia_codec::from_value(Value::Array(args), ctx.limits()).map_err(|error| {
       if exceeds_limit(&error) {
         let code = ErrorStatus::try_from(StatusCode::InvalidArgument).expect("only OK is not an error");
         StatusError::new(code, "arguments exceed conversion limits")
