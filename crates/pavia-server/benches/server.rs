@@ -576,7 +576,10 @@ async fn send_hello<S: AsyncRead + AsyncWrite + Unpin>(io: S, hello: Vec<u8>) ->
 /// The client of a session served over `io`, once the upgrade is done, `hello` is answered with its WELCOME, and the
 /// session registers in `sessions`.
 async fn client_over<S: AsyncRead + AsyncWrite + Unpin>(io: S, sessions: &Registry, hello: Vec<u8>) -> Client<S> {
-  let mut socket = send_hello(io, hello).await;
+  registered(send_hello(io, hello).await, sessions).await
+}
+
+async fn registered<S: AsyncRead + AsyncWrite + Unpin>(mut socket: WebSocketStream<S>, sessions: &Registry) -> Client<S> {
   let Some(Ok(Message::Binary(message))) = socket.next().await else {
     panic!("no WELCOME");
   };
@@ -1710,6 +1713,31 @@ fn endpoint_origins(c: &mut Criterion) {
 fn endpoint_loopback_refusals(c: &mut Criterion) {
   let (methods, _ticks) = declared_methods();
   let plain = endpoint("/rt", Arc::clone(&methods), Registry::new(), Permissive);
+  let mut headers = String::from(concat!(
+    "GET /rt HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n",
+    "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n",
+    "Sec-WebSocket-Protocol: pavia.1\r\n",
+  ));
+  let value = "a".repeat(657);
+  for index in 0..94 {
+    headers.push_str(&format!("x-{index:02}: {value}\r\n"));
+  }
+  assert_eq!(headers.lines().skip(1).count(), 100);
+  status_bench(
+    c,
+    "endpoint/loopback/headers_100",
+    &plain,
+    &format!("{headers}\r\n"),
+    "HTTP/1.1 101 Switching Protocols\r\n",
+  );
+  let over = headers.replacen("x-00: ", &format!("x-00: {}", "a".repeat(128)), 1);
+  status_bench(
+    c,
+    "endpoint/loopback/headers_431",
+    &plain,
+    &format!("{over}\r\n"),
+    "HTTP/1.1 431 Request Header Fields Too Large\r\n",
+  );
   status_bench(
     c,
     "endpoint/loopback/too_early",
@@ -1856,6 +1884,54 @@ fn endpoint_loopback_contract(c: &mut Criterion) {
     "POST /rt/.well-known/pavia/contract HTTP/1.1\r\nHost: localhost\r\n\r\n",
     "HTTP/1.1 405 Method Not Allowed\r\n",
   );
+}
+
+struct CookieAuth;
+
+impl Authenticator for CookieAuth {
+  fn schemes(&self) -> &[String] {
+    &[]
+  }
+
+  async fn authenticate(&self, _: Option<&Auth>, context: &RequestContext) -> Result<Principal, AuthFailure> {
+    match context.cookie("sid") {
+      Some("session-one") => Ok(Principal::for_user("u1")),
+      _ => Err(AuthFailure::Unauthenticated),
+    }
+  }
+}
+
+fn session_loopback_connect_cookie(c: &mut Criterion) {
+  let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+  let registry = Registry::new();
+  let sessions = registry.clone();
+  let origins = AllowedOrigins::new(["https://app.example"]).unwrap();
+  let config = Config::new("/rt", &ValidConfig::default()).with_origins(origins);
+  let endpoint = Endpoint::new(config, move |transport| {
+    let sessions = sessions.clone();
+    async move {
+      session::run(transport, &sessions, &MethodRegistry::new(), &CookieAuth, &Arc::new(AllowAll)).await;
+    }
+  });
+  let connect = || {
+    runtime.block_on(async {
+      let mut request = "wss://localhost/rt".into_client_request().unwrap();
+      let headers = request.headers_mut();
+      headers.insert(SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static(SUBPROTOCOL));
+      headers.insert("origin", HeaderValue::from_static("https://app.example"));
+      headers.insert("user-agent", HeaderValue::from_static("Mozilla/5.0 (X11; Linux x86_64)"));
+      headers.insert("accept-language", HeaderValue::from_static("en-US,en;q=0.9"));
+      headers.insert("sec-fetch-mode", HeaderValue::from_static("websocket"));
+      headers.insert("cookie", HeaderValue::from_static("theme=light; sid=session-one; locale=en"));
+      let (mut socket, _) = client_async(request, endpoint_pipe(&endpoint)).await.unwrap();
+      socket.send(Message::binary(hello())).await.unwrap();
+      registered(socket, &registry).await
+    })
+  };
+  let client = connect();
+  assert_eq!(registry.user_sessions("u1"), std::slice::from_ref(&client.id));
+  runtime.block_on(client.close(&registry));
+  c.bench_function("session/loopback/connect_cookie", |b| b.iter(connect));
 }
 
 fn session_loopback_connect(c: &mut Criterion) {
@@ -2462,6 +2538,7 @@ criterion_group!(
   endpoint_with_manifest,
   session_loopback_ws_ping,
   session_loopback_connect,
+  session_loopback_connect_cookie,
   session_loopback_user,
   session_loopback_user_refused,
   registry_users,
