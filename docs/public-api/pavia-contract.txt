@@ -1082,7 +1082,9 @@ pub fn pavia_contract::manifest::UnitTypes<'m>::try_into(self) -> core::result::
 pub fn pavia_contract::manifest::UnitTypes<'m>::type_id(&self) -> core::any::TypeId
 pub fn pavia_contract::manifest::escaped(&str) -> impl core::fmt::Display + '_
 pub fn pavia_contract::manifest::escaped_within(&str, usize) -> impl core::fmt::Display + '_
+pub fn pavia_contract::manifest::shown(&str) -> impl core::fmt::Display + core::fmt::Debug + '_
 pub fn pavia_contract::name::is_valid(&str) -> bool
+pub fn pavia_contract::name::is_valid_manifest_name(&str) -> bool
 pub fn pavia_contract::name::is_valid_namespace(&str) -> bool
 pub fn pavia_contract::name::is_valid_routing_name(&str) -> bool
 pub fn pavia_contract::schema::Definition::borrow(&self) -> &T
