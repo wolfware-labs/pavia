@@ -31,6 +31,11 @@ impl AllowedOrigins {
   /// digits, `-` and `_`, including hyphens at either end. Use `xn--` labels
   /// for international names.
   ///
+  /// Browsers try to parse a host as IPv4 if its final label consists entirely
+  /// of digits or of `0x` or `0X` followed by zero or more hexadecimal digits.
+  /// Such labels are invalid at the end of a domain name (`app.123`,
+  /// `foo.0xab`) but allowed earlier (`123.0xab.example`).
+  ///
   /// `new` refuses the whole list with [`InvalidOrigin`] if an entry has a host
   /// name with an empty label (including a trailing dot), a label longer than
   /// 63 bytes, or more than 253 bytes in total.

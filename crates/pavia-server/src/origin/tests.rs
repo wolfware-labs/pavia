@@ -22,6 +22,7 @@ fn stores_entries_in_the_serializations_browsers_send() {
     ("http://[2001:DB8::FF00:42:8329]", "http://[2001:db8::ff00:42:8329]"),
     ("https://xn--mnchen-3ya.de", "https://xn--mnchen-3ya.de"),
     ("https://example.1a", "https://example.1a"),
+    ("https://123.0xab.example", "https://123.0xab.example"),
     ("https://a-b", "https://a-b"),
     ("http://a_b", "http://a_b"),
     ("http://-a", "http://-a"),
