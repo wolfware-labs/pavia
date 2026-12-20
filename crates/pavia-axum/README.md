@@ -46,7 +46,9 @@ Run [the two-endpoint example](examples/two_endpoints.rs) from the workspace roo
 
 Give each endpoint its own `Registry::new()` and `Services::new()`. Clone the session registry only inside that endpoint's handler. A clone shares every session with the original. Sharing it between endpoints lets `Target::all()` reach clients on both. [#497](https://github.com/wolfware-labs/pavia/issues/497) tracks enforcement of one session registry per endpoint.
 
-The example serves `chat/echo` at `/rt` and `admin/status` at `/admin/rt`. A plain GET to either returns 426. Each endpoint also reserves a contract path, such as `/rt/.well-known/pavia/contract`. It returns 404 by default. With `Config::with_manifest`, anyone who can reach the path can read the contract before authentication.
+Both `/rt` and `/admin/rt` start with no registered methods. The `#[service]` attribute in [#218](https://github.com/wolfware-labs/pavia/issues/218) generates a service you can register with `Services::add` before mounting the endpoint.
+
+A plain GET to either endpoint returns 426. Each endpoint also reserves a contract path, such as `/rt/.well-known/pavia/contract`. It returns 404 by default. With `Config::with_manifest`, anyone who can reach the path can read the contract before authentication.
 
 ## Paths
 
