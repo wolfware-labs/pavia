@@ -13,7 +13,7 @@ async fn upgrade(protocol: &str, connections: &[&str], origins: &[&[u8]]) -> Sta
 }
 
 async fn upgrade_on(address: SocketAddr, protocol: &str, connections: &[&str], origins: &[&[u8]]) -> StatusCode {
-  let config = Config::new("/rt", &ValidConfig::default()).with_origins(super::for_listener(address).unwrap());
+  let config = Config::new("/rt", &ValidConfig::default()).with_origins(super::for_listener(address));
   let endpoint = Endpoint::new(config, |_| async {});
   let (mut client, server) = tokio::io::duplex(4096);
   tokio::spawn(async move { endpoint.serve_connection(server, None).await.unwrap() });
@@ -56,7 +56,7 @@ async fn drops_the_scope_id_from_ipv6_origins() {
 
 #[test]
 fn rejects_surrounding_spaces_before_http_parsing() {
-  let policy = super::for_listener(ADDRESS).unwrap();
+  let policy = super::for_listener(ADDRESS);
   assert!(!policy.allows([b" http://localhost:3210 ".as_slice()]));
 }
 

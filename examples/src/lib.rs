@@ -92,7 +92,7 @@ where
   let address = listener.local_addr()?;
   loopback(address)?;
   let head_timeout = config.header_read_timeout;
-  let endpoint = Endpoint::new(config.with_origins(origin::for_listener(address)?), handler);
+  let endpoint = Endpoint::new(config.with_origins(origin::for_listener(address)), handler);
   let router = pavia_axum::router(endpoint).merge(page.router());
   println!("listening http://{address}/");
   pavia_axum::serve(listener, router, head_timeout).await.map_err(Into::into)
