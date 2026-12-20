@@ -281,6 +281,14 @@ pub struct Serving {
   start: Arc<dyn Fn(Transport, EndpointContext) -> BoxFuture<'static, ()> + Send + Sync>,
 }
 
+impl fmt::Debug for Serving {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.debug_struct("Serving")
+      .field("context", &self.context)
+      .finish_non_exhaustive()
+  }
+}
+
 impl Accept for Serving {
   fn accept(&self, transport: Transport) -> impl Future<Output = ()> + Send + 'static {
     (self.start)(transport, self.context.clone())

@@ -27,6 +27,7 @@ use tokio_tungstenite::tungstenite::{self, Message};
 use tokio_tungstenite::{WebSocketStream, client_async};
 
 use super::{Config, Endpoint, Handover, Received, SUBPROTOCOL, Transport, is_key};
+use crate::auth::{AllowAll, Permissive};
 use crate::methods::MethodEntry;
 use crate::origin::AllowedOrigins;
 use crate::service::Services;
@@ -38,9 +39,15 @@ use crate::test_support::{
 const PATH: &str = "/rt";
 
 #[test]
+fn serving_endpoint_debug_names_its_handler() {
+  let config = Config::new(PATH, &ValidConfig::default());
+  let endpoint = Endpoint::serving(config, Services::new(), Permissive, AllowAll);
+  assert!(format!("{endpoint:?}").contains("Serving"));
+}
+
+#[test]
 fn serving_keeps_the_complete_declarations_and_releases_the_service_on_drop() {
   use super::Serving;
-  use crate::auth::{AllowAll, Permissive};
 
   #[crate::service::service(crate = "crate")]
   trait Counter {

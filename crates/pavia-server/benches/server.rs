@@ -546,7 +546,7 @@ fn declared_methods() -> (Arc<Services>, mpsc::UnboundedReceiver<()>) {
 }
 
 /// The future of one session that [`endpoint`] runs.
-type Serving = Pin<Box<dyn Future<Output = ()> + Send>>;
+type SessionTask = Pin<Box<dyn Future<Output = ()> + Send>>;
 
 /// An endpoint that runs each session with `methods`, registered in `registry`.
 fn endpoint<A: Authenticator + Clone + 'static>(
@@ -554,7 +554,7 @@ fn endpoint<A: Authenticator + Clone + 'static>(
   methods: Arc<Services>,
   registry: Registry,
   authenticator: A,
-) -> Endpoint<impl Fn(Transport) -> Serving + Clone + Send + Sync + 'static> {
+) -> Endpoint<impl Fn(Transport) -> SessionTask + Clone + Send + Sync + 'static> {
   endpoint_with(
     path,
     methods,
@@ -575,10 +575,10 @@ fn endpoint_with<A: Authenticator + Clone + 'static>(
   authorizer: impl Authorizer + 'static,
   config: SessionConfig,
   on_end: impl FnOnce(Ending) + Clone + Send + Sync + 'static,
-) -> Endpoint<impl Fn(Transport) -> Serving + Clone + Send + Sync + 'static> {
+) -> Endpoint<impl Fn(Transport) -> SessionTask + Clone + Send + Sync + 'static> {
   let config = config.validate().expect("the benchmark config is valid");
   let authorizer = Arc::new(authorizer);
-  Endpoint::new(Config::new(path, &config), move |transport: Transport| -> Serving {
+  Endpoint::new(Config::new(path, &config), move |transport: Transport| -> SessionTask {
     let (methods, registry) = (Arc::clone(&methods), registry.clone());
     let authenticator = authenticator.clone();
     let authorizer = Arc::clone(&authorizer);
