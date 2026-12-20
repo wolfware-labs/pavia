@@ -11,6 +11,7 @@
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::{env, fs};
 
 use pavia_codegen::typescript::{Naming, generate_with};
@@ -21,11 +22,15 @@ fn root() -> PathBuf {
 }
 
 fn keeps_current(manifest: &str, naming: Naming, modules: &[&str]) {
+  keeps_current_in(&root(), manifest, naming, modules)
+}
+
+fn keeps_current_in(root: &Path, manifest: &str, naming: Naming, modules: &[&str]) {
   let update = update_requested(env::var_os("PAVIA_UPDATE_GENERATED").as_deref());
-  let manifest = fs::read_to_string(root().join(manifest)).unwrap();
+  let manifest = fs::read_to_string(root.join(manifest)).unwrap();
   let code = generate_with(&Manifest::read(&manifest).unwrap(), naming).unwrap();
   for module in modules {
-    let committed = root().join(module);
+    let committed = root.join(module);
     if update {
       fs::write(&committed, &code).unwrap();
     }
@@ -61,6 +66,54 @@ fn ignores_a_non_utf8_update_request() {
   use std::os::unix::ffi::OsStrExt;
 
   assert!(!update_requested(Some(OsStr::from_bytes(b"1\xff"))));
+}
+
+#[test]
+fn keeps_the_module_named_by_the_parent_current() {
+  let Some(dir) = env::var_os("PAVIA_GENERATED_CHILD") else {
+    return;
+  };
+  keeps_current_in(Path::new(&dir), "manifest.json", Naming::Identity, &["contract.ts"]);
+}
+
+#[test]
+fn reads_the_generated_update_request_from_the_environment() {
+  for value in [None, Some(""), Some("0"), Some("1")] {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = dir.path().join("manifest.json");
+    let module = dir.path().join("contract.ts");
+    fs::copy(root().join("crates/pavia-server/tests/manifest/example.json"), &manifest).unwrap();
+    fs::write(&module, "stale").unwrap();
+    let mut child = Command::new(env::current_exe().unwrap());
+    child
+      .args([
+        "--exact",
+        "keeps_the_module_named_by_the_parent_current",
+        "--test-threads",
+        "1",
+      ])
+      .env("PAVIA_GENERATED_CHILD", dir.path())
+      .env_remove("PAVIA_UPDATE_GENERATED");
+    if let Some(v) = value {
+      child.env("PAVIA_UPDATE_GENERATED", v);
+    }
+    let output = child.output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("running 1 test"), "{value:?}");
+    assert_eq!(output.status.success(), value == Some("1"), "{value:?}");
+    let actual = fs::read_to_string(&module).unwrap();
+    if value == Some("1") {
+      let text = fs::read_to_string(&manifest).unwrap();
+      let expected = generate_with(&Manifest::read(&text).unwrap(), Naming::Identity).unwrap();
+      assert_eq!(actual, expected, "{value:?}");
+    } else {
+      assert!(
+        stdout.contains("contract.ts: regenerate with PAVIA_UPDATE_GENERATED=1"),
+        "{value:?}"
+      );
+      assert_eq!(actual, "stale", "{value:?}");
+    }
+  }
 }
 
 #[test]
