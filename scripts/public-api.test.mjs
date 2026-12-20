@@ -170,17 +170,19 @@ test("explicit rlib targets also need a listing", (t) => {
 test("every library must have an index entry", (t) => {
   const { write, refuse } = workspace(t);
   write("docs/design/public-api.md", "");
-  refuse(/index.*pavia-contract/, update);
+  refuse(/missing index entry for pavia-contract/, update);
 });
 
 test("binary-only packages must appear in the index without a library listing", (t) => {
   const { cwd, write, refuse, pass } = workspace(t);
   mkdirSync(join(cwd, "tool"));
   write("Cargo.toml", manifest.replace("[workspace]", '[workspace]\nmembers = ["tool", "' + fixture + '"]'));
-  write("tool/Cargo.toml", '[package]\nname = "tool"\nversion = "0.0.0"\nedition = "2024"\n[[bin]]\nname = "tool"\npath = "tool.rs"\n');
+  write("tool/Cargo.toml", [
+    "[package]", 'name = "tool"', 'version = "0.0.0"', 'edition = "2024"', "[[bin]]", 'name = "tool"', 'path = "tool.rs"',
+  ].join("\n"));
   write("tool/tool.rs", "fn main() {}");
   execFileSync("cargo", ["generate-lockfile", "--offline"], { cwd });
-  refuse(/index.*tool/, update);
+  refuse(/missing index entry for tool/, update);
   write("docs/design/public-api.md", index + "| tool | Binary only |\n");
   pass(update);
   pass();
@@ -189,7 +191,7 @@ test("binary-only packages must appear in the index without a library listing", 
 test("documentation examples cannot use the hidden module", (t) => {
   const { write, refuse } = workspace(t);
   write("docs/guide.md", "```rust\nuse pavia_contract::__private::Token;\n```\n");
-  refuse(/forbidden.*__private/, update);
+  refuse(/docs\/guide\.md: forbidden __private in documentation/, update);
 });
 
 test("local updates refuse redirected listings", (t) => {
@@ -210,13 +212,25 @@ test("a hidden type with another public path can appear in a signature", (t) => 
 const inaccessible = /pavia-contract: public take needs pavia_contract::inner::Token, which has no public path/;
 
 for (const [problem, change, reason] of [
-  ["public seal", source.replace("mod sealed", "pub mod sealed"), /sealed.*MapKey/],
-  ["aliased seal", source + "pub use sealed::Sealed as Marker;", /sealed.*MapKey/],
-  ["receiver alone", source.replace(", token: inner::Token", ""), /hidden.*bind/],
-  ["hidden type in public API", source + "pub fn take(_: crate::__private::Token) {}", /src\/lib.rs: forbidden direct __private use/],
+  ["a visible hub", source.replace("#[doc(hidden)]\npub mod", "pub mod"),
+    /pavia-contract: __private must be a hidden module/],
+  ["a glob hub export", source.replace("pub use crate::inner::Token;", "pub use crate::inner::*;"),
+    /pavia-contract: __private requires named re-exports/],
+  ["a hidden item", source + "\n#[doc(hidden)] pub fn invisible() {}", /pavia-contract: forbidden hidden item invisible/],
+  ["a hidden Eq lookalike", source + "\n#[doc(hidden)] pub fn assert_fields_are_eq() {}",
+    /pavia-contract: forbidden hidden item assert_fields_are_eq/],
+  ["a hidden body", source.replace("Token);", "Token) {}"), /pavia-contract: forbidden hidden item bind/],
+  ["a hidden primitive", source.replace("token: inner::Token", "token: u8"), /pavia-contract: forbidden hidden item bind/],
+  ["missing seal", source.replace("trait MapKey: sealed::Sealed", "trait MapKey"),
+    /pavia-contract: expected sealed trait MapKey/],
+  ["public seal", source.replace("mod sealed", "pub mod sealed"), /pavia-contract: expected sealed trait MapKey/],
+  ["aliased seal", source + "pub use sealed::Sealed as Marker;", /pavia-contract: expected sealed trait MapKey/],
+  ["receiver alone", source.replace(", token: inner::Token", ""), /pavia-contract: forbidden hidden item bind/],
+  ["hidden type in public API", source + "pub fn take(_: crate::__private::Token) {}",
+    /src\/lib.rs: forbidden direct __private use/],
   ["hidden type by its original path", source + "pub fn take(_: inner::Token) {}", inaccessible],
-  ["adapter type outside adapter", source + "pub mod axum { pub struct Router; }", /axum in public API/],
-  ["production import", source + "use crate::__private::Token;", /forbidden.*__private/],
+  ["adapter type outside adapter", source + "pub mod axum { pub struct Router; }", /pavia-contract: axum in public API:/],
+  ["production import", source + "use crate::__private::Token;", /src\/lib\.rs: forbidden direct __private use/],
 ]) {
   test("rejects " + problem, (t) => {
     const { write, refuse } = workspace(t);
@@ -302,45 +316,71 @@ test("only an explicit local update can replace the complete API", (t) => {
   assert.doesNotMatch(expected, /__private|::Internal|::bind\b/);
   pass();
   write("src/lib.rs", source + '\n#[doc = "A new API."] pub fn added() {}');
-  refuse(/added/);
+  refuse(/\+pub fn pavia_contract::added/);
   write("src/lib.rs", source.replace("T: Clone", "T: Copy"));
-  refuse(/Copy/);
+  refuse(/\+pub fn pavia_contract::generic.*Copy/);
   assert.equal(readFileSync(listing, "utf8"), expected);
   write("src/lib.rs", source);
-  for (const bad of ["", "damaged\n"]) {
-    write("docs/public-api/pavia-contract.txt", bad);
-    refuse(/pavia-contract/);
-  }
+  write("docs/public-api/pavia-contract.txt", "");
+  refuse(/check-public-api: missing or empty public API listing docs\/public-api\/pavia-contract\.txt/);
+  write("docs/public-api/pavia-contract.txt", "damaged\n");
+  refuse(/check-public-api: public API listings differ/);
   pass(update);
   write("docs/public-api/extra.txt", expected);
   refuse(/check-public-api: unexpected public API file docs\/public-api\/extra\.txt/);
 });
 
-test("hidden items, sealed traits and the server boundary fail closed", (t) => {
-  const { write, pass, refuse, listing } = workspace(t);
-  pass(update);
-  const expected = readFileSync(listing, "utf8");
-  for (const [change, reason] of [
-    [source + "\n#[doc(hidden)] pub fn invisible() {}", /hidden.*invisible/],
-    [source + "\n#[doc(hidden)] pub fn assert_fields_are_eq() {}", /hidden.*assert_fields_are_eq/],
-    [source.replace("Token);", "Token) {}"), /hidden.*bind/],
-    [source.replace("token: inner::Token", "token: u8"), /hidden.*bind/],
-    [source.replace("trait MapKey: sealed::Sealed", "trait MapKey"), /sealed.*MapKey/],
-    [source.replace("#[doc(hidden)]\npub mod", "pub mod"), /__private/],
-    [source.replace("pub use crate::inner::Token;", "pub use crate::inner::{Token, Internal};"), /unused.*Internal/],
-  ]) {
-    write("src/lib.rs", change);
+for (const [problem, path, text, reason] of [
+  ["an example", "examples/leak.rs", "type T = pavia_contract::__private::Token;",
+    /examples\/leak\.rs: forbidden __private in an example/],
+  ["a README", "README.md", "__private", /README\.md: forbidden __private in documentation/],
+  ["a Rust doc comment", "tests/raw.rs", "/// pavia_contract::__private::Token\nfn example() {}",
+    /tests\/raw\.rs: forbidden __private in Rust docs/],
+  ["a Rust doc attribute", "src/lib.rs", source + '\n#[doc = "__private"] pub fn leak() {}',
+    /src\/lib\.rs: forbidden __private in Rust docs/],
+  ["a bare hub", "tests/raw.rs", "use pavia_contract::__private;",
+    /tests\/raw\.rs: name each __private import explicitly/],
+  ["a glob import", "tests/raw.rs", "use pavia_contract::__private::*;",
+    /tests\/raw\.rs: forbidden __private glob import/],
+  ["an empty import", "tests/raw.rs", "use pavia_contract::__private::{};",
+    /tests\/raw\.rs: empty __private import/],
+  ["a malformed import", "tests/raw.rs", "use pavia_contract::__private::{Token::new};",
+    /tests\/raw\.rs: invalid __private import name/],
+  ["an unknown owner", "tests/raw.rs", "use absent::__private::Token;",
+    /tests\/raw\.rs: unknown or ambiguous __private owner absent/],
+  ["a missing export", "tests/raw.rs", "use pavia_contract::__private::{Token, Absent};",
+    /pavia-contract: missing __private export Absent/],
+]) {
+  test("rejects " + problem, (t) => {
+    const { write, refuse } = workspace(t);
+    write(path, text);
     refuse(reason, update);
-  }
-  write("src/lib.rs", source);
-  write("tests/raw.rs", "use pavia_contract::__private::{Token, Absent};");
-  refuse(/missing.*Absent/, update);
-  write("tests/raw.rs", "use pavia_contract::__private::Token;");
-  for (const path of ["README.md", "examples/leak.rs", "src/lib.rs"]) {
-    const content = path === "src/lib.rs" ? source + '\n#[doc = "use pavia_contract::__private::Token;"] pub fn leak() {}' : "use pavia_contract::__private::Token;";
-    write(path, content);
-    refuse(/forbidden.*__private/, update);
-    write(path, path === "src/lib.rs" ? source : "");
-  }
-  assert.equal(readFileSync(listing, "utf8"), expected);
+  });
+}
+
+test("rejects hidden names in rendered rustdoc", (t) => {
+  const { write, refuse } = workspace(t);
+  write("description.txt", "The name __private");
+  write("src/lib.rs", source + '\n#[doc = include_str!("../description.txt")] pub fn leak() {}');
+  refuse(/pavia-contract: forbidden __private in documentation/, update);
+});
+
+test("rejects missing expansions for a hub", (t) => {
+  const { refuse } = workspace(t, { expansion: false });
+  refuse(/pavia-contract: missing macro expansions/, update);
+});
+
+test("rejects a missing server re-export", (t) => {
+  const { cwd, write, refuse, root } = workspace(t, { expansion: false });
+  write("Cargo.toml", root.replace("pavia-contract", "pavia-server"));
+  write("docs/design/public-api.md", "| [pavia-server](../public-api/pavia-server.txt) | Server |\n");
+  write("tests/raw.rs", "");
+  write("src/lib.rs", [
+    "pub mod pavia_proto {}",
+    "pub mod pavia_contract {}",
+    "pub use pavia_proto as proto;",
+    "pub use pavia_contract as contract;",
+  ].join("\n"));
+  execFileSync("cargo", ["generate-lockfile", "--offline"], { cwd });
+  refuse(/missing server re-export codec/, update);
 });

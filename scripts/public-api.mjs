@@ -23,8 +23,9 @@ function imports(text, file) {
   if (names.at(-1).trim() === "") names.pop();
   requireRule(names.length, file + ": empty __private import");
   return names.map((part) => {
+    requireRule(part.trim() !== "*", file + ": forbidden __private glob import");
     const name = /^\s*([a-zA-Z_]\w*)(?:\s+as\s+[a-zA-Z_]\w*)?\s*$/.exec(part);
-    requireRule(name && name[1] !== "self", file + ": name each __private import explicitly");
+    requireRule(name && name[1] !== "self", file + ": invalid __private import name");
     return name[1];
   });
 }
