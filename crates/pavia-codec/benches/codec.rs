@@ -6,11 +6,14 @@
 //! `codec/compatibility/{cbor,json}` measures ignored extras (including tagged CBOR), known and
 //! unknown variants, refusals, a 32-field scan at the decoded-size limit and a refused catch-all write.
 
+use std::collections::{BTreeMap, HashMap};
 use std::hint::black_box;
 
-use criterion::{Criterion, criterion_group, criterion_main};
-use pavia_codec::{Problem, decode, encode};
+use criterion::measurement::WallTime;
+use criterion::{BatchSize, BenchmarkGroup, Criterion, criterion_group, criterion_main};
+use pavia_codec::{Problem, decode, encode, from_value, to_value};
 use pavia_contract::schema::{Definition, Enum, Field, Primitive, Struct, Type, Types, Variant};
+use pavia_contract::{Bytes, Contract, ContractValue, Timestamp, TypeTable, Uuid, ValueError};
 use pavia_proto::data::{self, Codec, DataLimits, DecodeError, EncodeError, Value};
 
 /// How many timestamps the event holds.
@@ -191,5 +194,225 @@ fn codec_compatibility(c: &mut Criterion) {
   }
 }
 
-criterion_group!(benches, codec_encode, codec_decode, codec_refused, codec_compatibility);
+#[derive(Contract, Debug, PartialEq)]
+struct Event {
+  times: Vec<Timestamp>,
+}
+
+fn typed_event(c: &mut Criterion) {
+  let event = Event {
+    times: (0..TIMES)
+      .map(|i| Timestamp::from_unix_millis((1_758_499_200 + i as i64) * 1000))
+      .collect(),
+  };
+  let value = to_value(&event).unwrap();
+  let mut table = TypeTable::new();
+  let ty = table.add::<Event>();
+  let types = table.finish().unwrap();
+  let limits = DataLimits::default();
+  for codec in [Codec::Cbor, Codec::Json] {
+    let encode_value = || encode(&ty, &types, black_box(&value), codec).unwrap();
+    let encode_rust = || {
+      let normalized = to_value(black_box(&event)).unwrap();
+      encode(&ty, &types, &normalized, codec).unwrap()
+    };
+    let bytes = encode_value();
+    assert_eq!(encode_rust(), bytes);
+    let decode_value = || decode(&ty, &types, black_box(&bytes), codec, &limits).unwrap();
+    let decode_rust = || from_value::<Event>(decode_value(), limits).unwrap();
+    assert_eq!(decode_value(), value);
+    assert_eq!(decode_rust(), event);
+
+    let mut group = c.benchmark_group(format!("codec/typed_event/{}", codec.name()));
+    group.bench_function("encode_value", |b| b.iter(encode_value));
+    group.bench_function("encode_rust", |b| b.iter(encode_rust));
+    group.bench_function("decode_value", |b| b.iter(decode_value));
+    group.bench_function("decode_rust", |b| b.iter(decode_rust));
+    group.finish();
+  }
+}
+
+#[derive(Contract, Debug, PartialEq)]
+struct Reading {
+  tick: u32,
+  value: u32,
+}
+
+#[derive(Contract, Debug, PartialEq)]
+enum NameError {
+  Empty,
+  TooLong { max: u32 },
+}
+
+#[derive(Contract, Debug, PartialEq)]
+struct Empty;
+
+#[derive(Contract, Debug, PartialEq)]
+struct Id(u64);
+
+#[derive(Contract, Debug, PartialEq)]
+struct Pair(u32, String);
+
+#[derive(Contract, Debug, PartialEq)]
+#[pavia(open)]
+enum Change {
+  Added(Id),
+  Moved(u32, u32),
+  #[pavia(catch_all)]
+  Unknown(String),
+}
+
+#[derive(Contract, Debug, PartialEq)]
+struct Page {
+  items: Vec<Option<Box<Change>>>,
+  #[pavia(optional)]
+  next: Option<String>,
+}
+
+fn shape<T: ContractValue + PartialEq + std::fmt::Debug>(group: &mut BenchmarkGroup<'_, WallTime>, name: &str, rust: T) {
+  let write = || to_value(black_box(&rust)).unwrap();
+  let value = write();
+  let limits = DataLimits::default();
+  let read = |v| from_value::<T>(v, limits).unwrap();
+  assert_eq!(read(value.clone()), rust);
+  group.bench_function(format!("{name}/write"), |b| b.iter(write));
+  group.bench_function(format!("{name}/read"), |b| {
+    b.iter_batched(|| value.clone(), read, BatchSize::SmallInput)
+  });
+}
+
+fn typed_shapes(c: &mut Criterion) {
+  let mut group = c.benchmark_group("codec/typed_shapes");
+  shape(&mut group, "unit", ());
+  shape(
+    &mut group,
+    "integers",
+    (i8::MIN, i16::MIN, i32::MIN, i64::MIN, u8::MAX, u16::MAX, u32::MAX, u64::MAX),
+  );
+  shape(
+    &mut group,
+    "scalars",
+    (
+      true,
+      0.25_f32,
+      0.1_f64,
+      String::from("name"),
+      Timestamp::from_unix_millis(-1234),
+      Uuid::from_bytes([7; 16]),
+    ),
+  );
+  shape(&mut group, "list", vec![42_u8; 64]);
+  shape(&mut group, "bytes", Bytes::new(vec![42; 64]));
+  let map: BTreeMap<_, _> = (0_u32..16).map(|n| (format!("k{n}"), n)).collect();
+  shape(&mut group, "hash_map", map.clone().into_iter().collect::<HashMap<_, _>>());
+  shape(&mut group, "tree_map", map);
+  shape(&mut group, "tuple1", (1,));
+  shape(&mut group, "tuple2", (1, 2));
+  shape(&mut group, "tuple3", (1, 2, 3));
+  shape(&mut group, "tuple4", (1, 2, 3, 4));
+  shape(&mut group, "tuple5", (1, 2, 3, 4, 5));
+  shape(&mut group, "tuple7", (1, 2, 3, 4, 5, 6, 7));
+  shape(&mut group, "reading", Reading { tick: 5, value: 30 });
+  shape(&mut group, "empty", NameError::Empty);
+  shape(&mut group, "too_long", NameError::TooLong { max: 40 });
+  shape(&mut group, "unit_struct", Empty);
+  shape(&mut group, "alias", Id(5));
+  shape(&mut group, "pair", Pair(4, "four".into()));
+  shape(
+    &mut group,
+    "nested",
+    Page {
+      items: vec![
+        Some(Box::new(Change::Added(Id(1)))),
+        None,
+        Some(Box::new(Change::Moved(3, 4))),
+      ],
+      next: Some("cursor".into()),
+    },
+  );
+
+  let limits = DataLimits::default();
+  let skipped = Value::Map(vec![(text("items"), Value::Array(vec![])), (text("extra"), wide_map(8))]);
+  let skip = |v| from_value::<Page>(v, limits).unwrap();
+  assert_eq!(
+    skip(skipped.clone()),
+    Page {
+      items: vec![],
+      next: None
+    }
+  );
+  group.bench_function("skip", |b| b.iter_batched(|| skipped.clone(), skip, BatchSize::SmallInput));
+  let read = |v| from_value::<Change>(v, limits).unwrap();
+  let unknown = Change::Unknown("New".into());
+  assert_eq!(read(text("New")), unknown);
+  group.bench_function("catch_all/read", |b| {
+    b.iter_batched(|| text("New"), read, BatchSize::SmallInput)
+  });
+  let refuse = || to_value(black_box(&unknown)).unwrap_err();
+  assert_eq!(refuse().problem(), &Problem::Conversion(ValueError::CatchAllNotEncodable));
+  group.bench_function("catch_all/write", |b| b.iter(refuse));
+
+  typed_refusals(&mut group, limits);
+  group.finish();
+}
+
+fn typed_refusals(group: &mut BenchmarkGroup<'_, WallTime>, limits: DataLimits) {
+  let malformed = Value::Map(vec![(Value::Text("k".repeat(65_536)), Value::Null)]);
+  let bad_key = |v| from_value::<BTreeMap<String, u8>>(v, limits).unwrap_err();
+  assert_eq!(bad_key(malformed.clone()).at(), format!("$[\"{}…\"]", "k".repeat(255)));
+  group.bench_function("map_key_64k", |b| {
+    b.iter_batched(|| malformed.clone(), bad_key, BatchSize::LargeInput)
+  });
+  let repeated = Value::Map(vec![(text("tick"), Value::Unsigned(1)); 2]);
+  let duplicate = |v| from_value::<Reading>(v, limits).unwrap_err();
+  assert_eq!(
+    duplicate(repeated.clone()).problem(),
+    &Problem::Conversion(ValueError::DuplicateKey)
+  );
+  group.bench_function("duplicate", |b| {
+    b.iter_batched(|| repeated.clone(), duplicate, BatchSize::SmallInput)
+  });
+  let time = Timestamp::from_unix_millis(i64::MAX);
+  let invalid_time = || to_value(black_box(&time)).unwrap_err();
+  assert_eq!(
+    invalid_time().problem(),
+    &Problem::Conversion(ValueError::OutOfRange("timestamp"))
+  );
+  group.bench_function("bad_timestamp", |b| b.iter(invalid_time));
+  let page = Page {
+    items: vec![Some(Box::new(Change::Unknown("New".into())))],
+    next: None,
+  };
+  let nested = || to_value(black_box(&page)).unwrap_err();
+  assert_eq!(nested().at(), "$.items[0]");
+  group.bench_function("nested_error", |b| b.iter(nested));
+  let wrong = || from_value::<Reading>(black_box(Value::Null), limits).unwrap_err();
+  assert_eq!(wrong().problem(), &Problem::Conversion(ValueError::Expected("a struct map")));
+  group.bench_function("wrong_form", |b| b.iter(wrong));
+  let over_budget = || {
+    from_value::<Box<u64>>(
+      black_box(Value::Unsigned(1)),
+      DataLimits {
+        max_decoded: 7,
+        ..limits
+      },
+    )
+    .unwrap_err()
+  };
+  assert_eq!(over_budget().problem(), &Problem::Conversion(ValueError::OverBudget));
+  group.bench_function("over_budget", |b| b.iter(over_budget));
+  let too_deep = || from_value::<Empty>(black_box(Value::Map(vec![])), DataLimits { max_depth: 0, ..limits }).unwrap_err();
+  assert_eq!(too_deep().problem(), &Problem::Conversion(ValueError::TooDeep));
+  group.bench_function("too_deep", |b| b.iter(too_deep));
+}
+
+criterion_group!(
+  benches,
+  codec_encode,
+  codec_decode,
+  codec_refused,
+  codec_compatibility,
+  typed_event,
+  typed_shapes
+);
 criterion_main!(benches);
