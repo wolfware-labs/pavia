@@ -54,6 +54,13 @@ pub(crate) use yields::Yields;
 
 /// A method name that follows the rule of §8.1: `"<service>/<method>"`, each segment
 /// `[A-Za-z_][A-Za-z0-9_]*`.
+///
+/// ```
+/// use pavia_server::methods::MethodName;
+///
+/// assert!(MethodName::parse("chat/send").is_ok());
+/// assert!(MethodName::parse("chat/1bad").is_err());
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct MethodName(Arc<str>);
 
@@ -452,6 +459,16 @@ impl From<StatusError> for HandlerError {
 /// A deliberate error: a status that is never OK, a message, and optionally a typed detail and
 /// `meta` trailers (§8.4). If the method declares no error type, the server drops the detail,
 /// logs the omission and sends ERROR with an empty data section.
+///
+/// ```
+/// use pavia_proto::error::ErrorStatus;
+/// use pavia_proto::registry::StatusCode;
+/// use pavia_server::methods::StatusError;
+///
+/// let not_found = ErrorStatus::try_from(StatusCode::NotFound).unwrap();
+/// let error = StatusError::new(not_found, "no such user");
+/// assert_eq!(error.msg(), "no such user");
+/// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct StatusError {
   code: ErrorStatus,
