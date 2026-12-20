@@ -1,4 +1,30 @@
 //! Assemble the server and client methods of an endpoint.
+//!
+//! Fallible methods declared with [`macro@service`] or [`macro@client`] use
+//! [`std::result::Result`]. A local type named `Result` cannot replace it.
+//!
+//! ```compile_fail,E0308
+//! use pavia_server::methods::HandlerError;
+//! use pavia_server::service::service;
+//!
+//! struct Result<T, E>(T, E);
+//!
+//! #[service]
+//! trait Counter {
+//!     async fn count(&self) -> Result<u8, HandlerError>;
+//! }
+//! ```
+//!
+//! ```compile_fail,E0308
+//! use pavia_server::service::client;
+//!
+//! struct Result<T, E>(T, E);
+//!
+//! #[client]
+//! trait Counter {
+//!     fn count() -> Result<u8, String>;
+//! }
+//! ```
 
 use std::marker::PhantomData;
 
