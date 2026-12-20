@@ -11,7 +11,8 @@
 //!  other methods on the published contract path                     ──▶ 405, Allow: GET, HEAD
 //!  request on {path} with Early-Data                                ──▶ 425
 //!  HTTP/2 or HTTP/3 on {path}, any method except CONNECT            ──▶ 405, Allow: CONNECT
-//!  upgrade with a disallowed or repeated Origin                     ──▶ 403
+//!  HTTP/1.1 upgrade with a disallowed or repeated Origin            ──▶ 403, Connection: close
+//!  HTTP/2 or HTTP/3 CONNECT with a disallowed or repeated Origin    ──▶ 403
 //!  valid upgrade without a server upgrade handle                    ──▶ 500
 //!  GET {path}, Upgrade: websocket, Sec-WebSocket-Protocol: pavia.1  ──▶ 101, pavia.1 echoed
 //!  GET {path}, upgrade without pavia.1                              ──▶ 400
@@ -706,24 +707,33 @@ fn entity_tags_match(mut line: &[u8], etag: &[u8]) -> Option<bool> {
 /// that offers `pavia.1`, `Err` with the refusal otherwise. Nothing is upgraded before this runs.
 ///
 /// Expects a request that [`route`] already matched to the endpoint. It does not read the path.
+/// Early data gets 425 first. On HTTP/2 and HTTP/3, methods other than CONNECT get 405.
+/// A disallowed Origin on a handshake gets 403 before [`http1_upgrade`] checks the headers.
 fn answer<B>(request: &Request<B>, origins: &AllowedOrigins) -> Result<String, Response<()>> {
   if request.headers().contains_key(EARLY_DATA) {
     return Err(status(StatusCode::TOO_EARLY));
   }
-  if matches!(request.version(), Version::HTTP_2 | Version::HTTP_3) && request.method() != Method::CONNECT {
+  let http2_or_http3 = matches!(request.version(), Version::HTTP_2 | Version::HTTP_3);
+  if http2_or_http3 && request.method() != Method::CONNECT {
     return Err(status_with(StatusCode::METHOD_NOT_ALLOWED, header::ALLOW, "CONNECT"));
   }
-  http1_upgrade(request, origins)
-}
-
-fn http1_upgrade<B>(request: &Request<B>, origins: &AllowedOrigins) -> Result<String, Response<()>> {
   let headers = request.headers();
-  if !is_upgrade(request) {
+  let upgrade = is_upgrade(request);
+  let handshake = upgrade || http2_or_http3;
+  if handshake && !origins.allows(headers.get_all(header::ORIGIN).iter().map(HeaderValue::as_bytes)) {
+    return Err(if upgrade {
+      status_with(StatusCode::FORBIDDEN, header::CONNECTION, "close")
+    } else {
+      status(StatusCode::FORBIDDEN)
+    });
+  }
+  if !upgrade {
     return Err(status_with(StatusCode::UPGRADE_REQUIRED, header::UPGRADE, "websocket"));
   }
-  if !origins.allows(headers.get_all(header::ORIGIN).iter().map(HeaderValue::as_bytes)) {
-    return Err(status_with(StatusCode::FORBIDDEN, header::CONNECTION, "close"));
-  }
+  http1_upgrade(headers)
+}
+
+fn http1_upgrade(headers: &HeaderMap) -> Result<String, Response<()>> {
   if headers.get(header::SEC_WEBSOCKET_VERSION).map(HeaderValue::as_bytes) != Some(WEBSOCKET_VERSION.as_bytes()) {
     return Err(status_with(
       StatusCode::UPGRADE_REQUIRED,

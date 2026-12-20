@@ -150,6 +150,10 @@ async fn head_bytes<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S, request: 
 async fn refuses_a_foreign_origin_by_default() {
   let response = answer_to_upgrade("Sec-WebSocket-Protocol: pavia.1\r\nOrigin: https://evil.example\r\n").await;
   assert!(response.starts_with("HTTP/1.1 403 "), "{response}");
+  assert!(
+    response.to_ascii_lowercase().contains("\r\nconnection: close\r\n"),
+    "{response}"
+  );
   assert!(!response.contains("101 Switching Protocols"));
 }
 
@@ -1591,6 +1595,28 @@ fn answers_an_http2_or_http3_connect_with_426_until_rfc8441() {
     let refusal = super::answer(&request, &crate::origin::AllowedOrigins::default()).unwrap_err();
     assert_eq!(refusal.status(), StatusCode::UPGRADE_REQUIRED);
     assert_eq!(refusal.headers()[header::UPGRADE], "websocket");
+  }
+}
+
+#[test]
+fn refuses_a_foreign_origin_on_connect_only_for_http2_and_http3() {
+  for (version, expected) in [
+    (Version::HTTP_11, StatusCode::UPGRADE_REQUIRED),
+    (Version::HTTP_2, StatusCode::FORBIDDEN),
+    (Version::HTTP_3, StatusCode::FORBIDDEN),
+  ] {
+    let request = Request::builder()
+      .uri(PATH)
+      .version(version)
+      .method(Method::CONNECT)
+      .header(header::ORIGIN, "https://evil.example")
+      .body(())
+      .unwrap();
+    let refusal = super::answer(&request, &crate::origin::AllowedOrigins::default()).unwrap_err();
+    assert_eq!(refusal.status(), expected, "{version:?}");
+    if expected == StatusCode::FORBIDDEN {
+      assert!(refusal.headers().is_empty(), "{version:?}");
+    }
   }
 }
 
