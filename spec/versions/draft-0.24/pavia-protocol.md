@@ -908,7 +908,7 @@ A JSON document:
 
 Field rules:
 - **Order:** arrays of named entries, whose elements carry a name and whose position carries no meaning, are sorted by that name in byte order: `services`, `server_methods` and `client_methods` by `name`, `channels` by `namespace`, `datagrams` by `topic`, and any later array of the same kind by its name field. `types` is an object, whose keys JSON Canonicalization already orders (§12.5). `params`, struct `fields` and enum `variants` keep declaration order, because position matters for encoding: arguments are encoded in `params` order (§8.2), and the packed codec of §18 encodes structs in field order. Exporters sort; canonicalization rejects unsorted input (§12.5).
-- `docs`: any object in the manifest MAY carry a `docs` string (documentation for generators). It is excluded from the fingerprint (§12.5).
+- `docs`: any object in the manifest except the `types` table MAY carry a `docs` string (documentation for generators). It is excluded from the fingerprint (§12.5).
 - Writers MUST include `services`, `channels`, `datagrams` and `types` at the root, `server_methods` and `client_methods` in every service, `fields` in every struct and `variants` in every enum, even when empty.
 - Writers MUST omit absent optional fields and MUST NOT write `null`. The default for `returns` is `unit`. The default for `idempotent`, `open`, `history` and a struct field's `optional` flag is false. The remaining optional fields (`docs`, `params`, `presence_info`, `snapshot`, `subscribe`, `error`, `accepts` and `yields`) default to none. Writers MUST omit default values, including an empty `params` list.
 - Names: service, method, param, type, field, variant and datagram topic names match `[A-Za-z_][A-Za-z0-9_]*` and are 1 to 255 bytes; channel namespaces use the characters of §10.1 except `:`. A violation is a manifest validation error.
@@ -923,6 +923,33 @@ Field rules:
 - `idempotent`: executing the call more than once has the same effect as executing it once. Clients may retry it automatically after a failure whose outcome is unknown (§8.4), on the same session or a new one; which failures they retry is client policy (by default UNAVAILABLE and transport loss).
 - `direction` for datagrams: `to_server`, `to_client`, `both`.
 - **Limits:** a manifest's text is at most 4 MiB: 4,194,304 bytes of UTF-8 as written or received (after any content decoding), whitespace included. Its types nest at most 32 deep, counted form by form: a primitive such as `"u8"` and a `ref` are 1 deep; an `option`, `list` or `map` is 1 deeper than its inner type; a `tuple` is 2 deeper than its deepest item, and an inline `struct` 4 deeper than its deepest field type (the JSON levels between them, `{"tuple": [t]}` and `{"struct": {"fields": [{"type": t}]}}`); a `tuple` with no items and a `struct` with no fields are 1 deep. Each type the manifest names starts at depth 1: a `params` type, `accepts`, `yields`, `returns`, `error`, a channel's `publication`, `presence_info`, `snapshot` and `subscribe`, a datagram topic's `payload`, an alias, and the field and variant types of a named struct or enum. Names are at most 255 bytes (see Names above), so a name a reader repeats per entry, in an error or in generated code, costs a bounded amount. Exporters MUST NOT write text past the size limit, a type past the depth limit or a name past the length limit. Readers MUST refuse all three, checking the size before parsing and the type depth while descending, so a hostile manifest cannot make a reader recurse or allocate without bound. A manifest within these limits nests at most 41 JSON levels, counted as §5.4.1 counts depth (objects and arrays; the outermost object is level 1); a reader MAY refuse a document nested deeper than 64 levels while parsing, with any error. The size counts formatting, so a reader may take compact text that its own exporter, writing with indentation, could not write; the fingerprint (§12.5) does not depend on formatting. This depth is a property of the contract and separate from the depth limit of data sections (§12.3), which counts arrays and maps in encoded values. The three limits are fixed protocol values (§16).
+
+**Readers.** A reader MUST accept a manifest that follows the rules below and the limits above. A reader MUST reject a duplicate object key, an unknown member, a missing required member, a value of the wrong JSON kind or a `null` anywhere. Each object in the table MAY also carry a `docs` string. In the `types` table itself every key names a type, including a key spelled `docs`.
+
+| Object | Required members | Optional members |
+|---|---|---|
+| Manifest | `pavia`, `name` | `services`, `channels`, `datagrams`, `types` |
+| Service | `name` | `server_methods`, `client_methods` |
+| Notification | `name`, `kind` equal to `notify` | `params` |
+| Unary call | `name`, `kind` equal to `call`, `shape` equal to `unary` | `params`, `returns`, `error`, `idempotent` |
+| Server stream | `name`, `kind` equal to `call`, `shape` equal to `server_stream`, `yields` | `params`, `error`, `idempotent` |
+| Client stream | `name`, `kind` equal to `call`, `shape` equal to `client_stream`, `accepts` | `params`, `returns`, `error`, `idempotent` |
+| Bidirectional stream | `name`, `kind` equal to `call`, `shape` equal to `bidi`, `accepts`, `yields` | `params`, `error`, `idempotent` |
+| Parameter | `name`, `type` | None |
+| Channel | `namespace`, `publication` | `presence_info`, `snapshot`, `subscribe`, `history` |
+| Datagram | `topic`, `direction`, `mode`, `payload` | None |
+| Named definition | Exactly one of `struct`, `enum`, `alias` | None |
+| Struct body, named or inline | None | `fields` |
+| Field | `name`, `type` | `optional` |
+| Enum body | None | `variants`, `open` |
+| Variant | `name` | `type` |
+| Type object | Exactly one of `option`, `list`, `map`, `tuple`, `struct`, `ref` | None |
+
+- The version `pavia` MUST be the JSON number token `1`. Readers MUST reject `1.0`, `1e0`, `-0`, `2` and `"1"`. The manifest's own `name` is a string. Readers MUST reject an entry name outside the grammar above or a namespace outside §10.1. Names, namespaces and topics MUST be unique within their respective lists. Server and client methods have separate lists.
+- The collections are arrays of the corresponding objects, except for `types`, which maps names to definitions. Readers MUST accept omitted collections as empty, explicit defaults (including empty `params`) and omitted optional members with their defaults. Readers MUST accept named entries in any order and preserve the order of parameters, fields and variants. A reader can therefore accept a manifest that canonicalization rejects (§12.5).
+- Datagram `mode` is `latest` or `all`. Readers MUST reject values outside the listed choices for `kind`, `shape`, `direction` and `mode`. These choices and names are strings. The flags `idempotent`, `history`, `optional` and `open` are booleans.
+- Each type position takes a primitive name from §12.1 as a string or a type object from the table. The members `alias`, `option`, `list` and `map` each take one type. A `tuple` takes an array of types. A `ref` takes a string naming a definition in `types`. The members `struct` and `enum` take their respective bodies.
+- Readers MUST reject an unknown primitive or reference, a cycle of aliases alone, an `option` of `unit` (including through aliases), `"optional": true` on a field whose type is not an `option`, and an open enum with a variant named `Unknown`.
 
 ### 12.3 Codec mapping
 
@@ -987,7 +1014,9 @@ A conforming generator MUST produce:
 - The manifest fingerprint embedded in the generated code and sent in HELLO.
 
 ### 12.5 Fingerprint
-The fingerprint is SHA-256 over the manifest serialized with JSON Canonicalization Scheme (RFC 8785) **after removing every `docs` field and the top-level `name`**. Only normative content (services, methods, channels, datagram topics, types) affects it, so editing documentation never invalidates generated clients. It identifies an exact contract version; it says nothing about compatibility. The canonicalization step MUST reject a manifest that contains `null`, spells out a default (including empty `params` or `"optional": false`), omits a required collection or has an unsorted array of named entries (§12.2). Sorting makes the fingerprint independent of the order in which the source declares services, methods, channels and datagram topics.
+The canonical form of a manifest is the output of the writer rules in §12.2 for the contract it describes. Canonicalization MUST reject any manifest that fails the reader rules in §12.2. It MUST also reject a manifest whose parsed JSON differs from that output after ignoring documentation fields and the top-level `name`. Whitespace, string escapes and object member order do not matter. An explicit default (including empty `params` or `"optional": false`), an omitted collection that the writer must include, or an array of named entries out of byte order is a difference.
+
+The fingerprint is SHA-256 over the writer's output serialized with the JSON Canonicalization Scheme (RFC 8785) **after removing every documentation field and the top-level `name`**. A type named `docs` remains in the `types` table. Only normative content (services, methods, channels, datagram topics, types) affects the fingerprint, so editing documentation never invalidates generated clients. The fingerprint identifies an exact contract version. Compatibility is defined in §12.7.
 
 ### 12.6 Publication
 Servers MAY serve the manifest at `GET {path}/.well-known/pavia/contract` (JSON, with the fingerprint in an `ETag`). The path and the suffix join with one slash: an endpoint at `/` publishes at `/.well-known/pavia/contract`, and one at `/rt/` at `/rt/.well-known/pavia/contract`. The `ETag` is the fingerprint in lowercase hex as a strong entity tag (in double quotes). Servers SHOULD allow disabling this in production; when publication is disabled the server answers 404 Not Found on every HTTP version.
@@ -1303,7 +1332,7 @@ S→C  sid=0  PUBLICATION {9: "room:general", 11: 45, 12: 5}  data: {...}   ← 
 ## Changelog
 
 ### draft 0.24
-- Manifests include all required collections, even when empty, and omit the false default for a struct field's `optional` flag. Canonicalization rejects missing collections and explicit defaults (§12.2, §12.5).
+- The reader rules specify which manifests are valid. The writer defines canonical form, including all required collections and omitting default values (§12.2, §12.5).
 - Adding a named type is compatible; a `ref` is compared by name and a named type is judged once; the `docs` and `name` row applies when the fingerprints are equal (§12.7).
 
 ### draft 0.23
