@@ -69,6 +69,12 @@ pub trait ServiceError: ContractValue {
   fn into_status(self) -> StatusError<Self>;
 }
 
+impl<E: ServiceError> From<E> for methods::HandlerError<E> {
+  fn from(error: E) -> Self {
+    Self::Status(error.into_status())
+  }
+}
+
 /// The caller's stream of items. Reading an item grants the caller more credit.
 #[derive(Debug)]
 pub struct Accepts<T> {
@@ -140,7 +146,9 @@ pub(crate) mod adapter {
   use crate::methods::{self, HandlerContext, HandlerError, MethodEntry, StatusError};
 
   mod sealed {
-    use super::{Accepts, HandlerContext, HandlerError, Yields};
+    use super::{Accepts, HandlerContext, HandlerError, ServiceError, Yields};
+
+    pub struct Failing;
 
     pub trait Sealed<Args = ()> {}
 
@@ -148,7 +156,9 @@ pub(crate) mod adapter {
 
     impl Sealed for HandlerContext {}
 
-    impl<D> Sealed for HandlerError<D> {}
+    impl<D> Sealed<Failing> for HandlerError<D> {}
+
+    impl<E: ServiceError> Sealed<Failing> for E {}
 
     impl<T> Sealed for Accepts<T> {}
 
@@ -197,7 +207,7 @@ pub(crate) mod adapter {
   )]
   /// Describes the error of a fallible service method.
   #[doc(hidden)]
-  pub trait Failure: sealed::Sealed {
+  pub trait Failure: sealed::Sealed<sealed::Failing> {
     /// The declared error detail, or `NoDetail` for an untyped error.
     type Detail;
     /// Adds the error detail type to the method signature when present.
@@ -229,6 +239,19 @@ pub(crate) mod adapter {
 
     fn into_handler_error(self) -> HandlerError<Value> {
       methods::into_handler_error(self, |detail| pavia_codec::to_value(&detail))
+    }
+  }
+
+  #[diagnostic::do_not_recommend]
+  impl<E: ServiceError> Failure for E {
+    type Detail = E;
+
+    fn declare<H>(entry: MethodEntry<H>) -> MethodEntry<H> {
+      HandlerError::<E>::declare(entry)
+    }
+
+    fn into_handler_error(self) -> HandlerError<Value> {
+      HandlerError::from(self).into_handler_error()
     }
   }
 
