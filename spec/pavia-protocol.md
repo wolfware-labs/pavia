@@ -1,6 +1,6 @@
 # Pavia Wire Protocol Specification
 
-**Version:** 1 (draft 0.23; see the Changelog at the end)
+**Version:** 1 (draft 0.24; see the Changelog at the end)
 **Status:** Working draft. Nothing here is frozen until the 1.0 milestone.
 
 ---
@@ -909,7 +909,8 @@ A JSON document:
 Field rules:
 - **Order:** arrays of named entries, whose elements carry a name and whose position carries no meaning, are sorted by that name in byte order: `services`, `server_methods` and `client_methods` by `name`, `channels` by `namespace`, `datagrams` by `topic`, and any later array of the same kind by its name field. `types` is an object, whose keys JSON Canonicalization already orders (§12.5). `params`, struct `fields` and enum `variants` keep declaration order, because position matters for encoding: arguments are encoded in `params` order (§8.2), and the packed codec of §18 encodes structs in field order. Exporters sort; canonicalization rejects unsorted input (§12.5).
 - `docs`: any object in the manifest MAY carry a `docs` string (documentation for generators). It is excluded from the fingerprint (§12.5).
-- Optional fields (`docs`, `params`, `presence_info`, `snapshot`, `subscribe`, `error`, `accepts`, `yields`, `returns`, `idempotent`, `open`, `history`) are omitted when they have no value and MUST NOT be written as `null`. Defaults: `returns` = `unit`, `idempotent` = false, `open` = false, `history` = false; the others default to none. An optional field whose value equals its default MUST be omitted. An empty `params` list equals the default (no parameters) and MUST be omitted.
+- Writers MUST include `services`, `channels`, `datagrams` and `types` at the root, `server_methods` and `client_methods` in every service, `fields` in every struct and `variants` in every enum, even when empty.
+- Writers MUST omit absent optional fields and MUST NOT write `null`. The default for `returns` is `unit`. The default for `idempotent`, `open`, `history` and a struct field's `optional` flag is false. The remaining optional fields (`docs`, `params`, `presence_info`, `snapshot`, `subscribe`, `error`, `accepts` and `yields`) default to none. Writers MUST omit default values, including an empty `params` list.
 - Names: service, method, param, type, field, variant and datagram topic names match `[A-Za-z_][A-Za-z0-9_]*` and are 1 to 255 bytes; channel namespaces use the characters of §10.1 except `:`. A violation is a manifest validation error.
 - `snapshot` (channels): optional type carried in SUBSCRIBED's data section (§10.2).
 - `subscribe` (channels): optional type of the SUBSCRIBE data section, the subscription parameters (§10.2). Usually a struct, so adding an `optional` field later is compatible (§12.7).
@@ -986,7 +987,7 @@ A conforming generator MUST produce:
 - The manifest fingerprint embedded in the generated code and sent in HELLO.
 
 ### 12.5 Fingerprint
-The fingerprint is SHA-256 over the manifest serialized with JSON Canonicalization Scheme (RFC 8785) **after removing every `docs` field and the top-level `name`**. Only normative content (services, methods, channels, datagram topics, types) affects it, so editing documentation never invalidates generated clients. It identifies an exact contract version; it says nothing about compatibility. The canonicalization step MUST reject a manifest that contains `null` or a default value for an optional field, including an empty `params` list, or an array of named entries that is not sorted by name (§12.2). Sorting makes the fingerprint independent of the order in which the source declares services, methods, channels and datagram topics.
+The fingerprint is SHA-256 over the manifest serialized with JSON Canonicalization Scheme (RFC 8785) **after removing every `docs` field and the top-level `name`**. Only normative content (services, methods, channels, datagram topics, types) affects it, so editing documentation never invalidates generated clients. It identifies an exact contract version; it says nothing about compatibility. The canonicalization step MUST reject a manifest that contains `null`, spells out a default (including empty `params` or `"optional": false`), omits a required collection or has an unsorted array of named entries (§12.2). Sorting makes the fingerprint independent of the order in which the source declares services, methods, channels and datagram topics.
 
 ### 12.6 Publication
 Servers MAY serve the manifest at `GET {path}/.well-known/pavia/contract` (JSON, with the fingerprint in an `ETag`). The path and the suffix join with one slash: an endpoint at `/` publishes at `/.well-known/pavia/contract`, and one at `/rt/` at `/rt/.well-known/pavia/contract`. The `ETag` is the fingerprint in lowercase hex as a strong entity tag (in double quotes). Servers SHOULD allow disabling this in production; when publication is disabled the server answers 404 Not Found on every HTTP version.
@@ -995,6 +996,7 @@ Servers MAY serve the manifest at `GET {path}/.well-known/pavia/contract` (JSON,
 | Change | Compatible? |
 |---|---|
 | Add a service, method, channel namespace or datagram topic | Yes |
+| Add a named type | Yes |
 | Add an `optional` struct field | Yes |
 | Add a required struct field | **No** (old senders omit it) |
 | Remove or rename anything | **No** |
@@ -1013,6 +1015,8 @@ Servers MAY serve the manifest at `GET {path}/.well-known/pavia/contract` (JSON,
 | Any change not listed above | **No** |
 
 These verdicts hold in both codecs and for every type an addition carries. A receiver built from the older contract ignores the value of an added field and the payload of an added variant without reading it against a type (§12.3, Ignored values), so an added `timestamp`, `uuid` or `any` is as compatible in `cbor` as in `json`.
+
+Adding a named type alone has no wire effect. Apply the table separately to each use of the type. Removing a named type breaks compatibility. Changing a `ref` target changes the type even if the two definitions are identical. Assess each definition once at `types.Name`. The row for edits to `docs` or the top-level `name` applies only when the fingerprints match.
 
 ---
 
@@ -1297,6 +1301,10 @@ S→C  sid=0  PUBLICATION {9: "room:general", 11: 45, 12: 5}  data: {...}   ← 
 ---
 
 ## Changelog
+
+### draft 0.24
+- Manifests include all required collections, even when empty, and omit the false default for a struct field's `optional` flag. Canonicalization rejects missing collections and explicit defaults (§12.2, §12.5).
+- Adding a named type is compatible. Compare references by target name and assess each definition once. Documentation and application name edits alone preserve the fingerprint (§12.7).
 
 ### draft 0.23
 - Both bindings check a single `Origin` field against exact origins. The rules cover default ports, `null`, an opt-in development exception for loopback and the order of HTTP refusals (§4.1).
