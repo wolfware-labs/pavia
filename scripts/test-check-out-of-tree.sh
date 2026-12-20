@@ -10,12 +10,13 @@ Tests scripts/check-out-of-tree.sh --from-package against throwaway workspaces, 
   1. builds a workspace in a temporary folder with a server crate that depends on a core crate, an example
      of the server crate, a stand-in pavia-cli whose pavia command copies the manifest it is given to
      contract.ts, and a stand-in @pavia/client tarball, and expects check-out-of-tree.sh to pass with
-     "check-out-of-tree: ok" for both a single file and an example with a sibling module;
+     "check-out-of-tree: ok" for both a single file and an example with two sibling modules;
   2. expects exit 1 naming the crate when the example imports a crate the scratch project does not list;
   3. expects exit 1 with a tsc error when the generated file misuses a type of the stand-in client;
   4. expects exit 1 for a --with crate that is not a dev-dependency of the server crate, and for a tsc that
      is missing;
-  5. expects exit 2 with the usage for wrong arguments.
+  5. expects exit 2 with the usage for wrong arguments;
+  6. expects exit 1 when an example reads a sibling folder it did not declare as a module.
 
 The temporary folder is removed on exit. The TypeScript compiler is the one of clients/typescript
 (run pnpm install there first).
@@ -103,15 +104,22 @@ fn main() {
   println!("{}", fixture_server::answer());
 }
 EOF
-mkdir -p "$examples/with-module/browser"
-cat >"$examples/with-module/main.rs" <<'EOF'
+modules=$examples/with-module
+mkdir -p "$modules/browser" "$modules/other_mod" "$modules/unused"
+cat >"$modules/main.rs" <<'EOF'
 mod browser;
+mod  other_mod ;
 
 fn main() {
-  println!("{}", browser::answer());
+  println!("{}", browser::answer() + other_mod::answer());
 }
 EOF
-echo 'pub use fixture_server::answer;' >"$examples/with-module/browser/mod.rs"
+echo 'pub use fixture_server::answer;' >"$modules/browser/mod.rs"
+printf '%s\n' 'mod nested;' 'pub use nested::answer;' >"$modules/other_mod/mod.rs"
+echo 'pub use fixture_server::answer;' >"$modules/other_mod/nested.rs"
+echo 'pub use fixture_server::answer;' >"$modules/unused/mod.rs"
+cp "$modules/main.rs" "$modules/probe.rs"
+echo 'const _: &str = include_str!("unused/mod.rs");' >>"$modules/probe.rs"
 cat >"$examples/unlisted.rs" <<'EOF'
 use omega::thing;
 
@@ -206,8 +214,12 @@ check_args "$clean" "$examples/good.rs" "$contracts/good.ts"
 expect "a server crate that builds and a client that typechecks pass" 0 "check-out-of-tree: ok" ""
 
 with_module=$(copy with-module)
-check_args "$with_module" "$examples/with-module/main.rs" "$contracts/good.ts"
-expect "an example with a sibling browser module builds" 0 "check-out-of-tree: ok" ""
+check_args "$with_module" "$modules/main.rs" "$contracts/good.ts"
+expect "an example with two sibling modules builds" 0 "check-out-of-tree: ok" ""
+
+check_args "$with_module" "$modules/probe.rs" "$contracts/good.ts"
+expect_failure "an undeclared sibling folder stays out of the scratch project" \
+  "check-out-of-tree: the example does not build from the packaged crates" "unused/mod.rs"
 
 empty_list=$(copy empty-list)
 mkdir -p "$empty_list/crates/internal/src"
