@@ -157,6 +157,25 @@ pub(crate) mod adapter {
     }
   }
 
+  #[diagnostic::on_unimplemented(
+    message = "expected pavia_server::methods::HandlerContext",
+    label = "use HandlerContext here"
+  )]
+  pub trait Context {
+    #[doc(hidden)]
+    fn seal(_: seal::Token);
+    fn from_context(context: HandlerContext) -> Self;
+  }
+
+  #[diagnostic::do_not_recommend]
+  impl Context for HandlerContext {
+    fn seal(_: seal::Token) {}
+
+    fn from_context(context: HandlerContext) -> Self {
+      context
+    }
+  }
+
   mod sealed {
     pub trait Input {}
     pub trait Output {}

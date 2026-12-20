@@ -162,7 +162,7 @@ fn handler(
   let source = input.map(|_| quote!(__pavia_source,));
   let sink = output.map(|_| quote!(__pavia_sink,));
   let injected = method.injected.iter().map(|(kind, ty)| match kind {
-    Injection::Context => quote_spanned!(ty.span()=> __pavia_context),
+    Injection::Context => quote_spanned!(ty.span()=> <#ty as #hub::Context>::from_context(__pavia_context)),
     Injection::Accepts => quote_spanned!(ty.span()=> <#ty as #hub::Input>::from_stream(__pavia_source)),
     Injection::Yields => quote_spanned!(ty.span()=> <#ty as #hub::Output>::from_stream(__pavia_sink)),
   });
