@@ -60,6 +60,8 @@ struct Page_Message {
 enum Presence {
   Online,
   Away,
+  #[pavia(catch_all)]
+  Unknown(String),
 }
 
 #[derive(Contract)]
@@ -274,6 +276,49 @@ fn defines_a_type_used_twice_once() {
   table.add::<Option<MessageId>>();
 
   assert_eq!(table.finish().unwrap().keys().collect::<Vec<_>>(), ["Message", "MessageId"]);
+}
+
+#[test]
+fn open_enum_mapping_omits_the_catch_all_from_the_fingerprint() {
+  use pavia_contract::manifest::Manifest;
+  use pavia_contract::schema::{Enum, Types, Variant};
+
+  let mut table = TypeTable::new();
+  table.add::<Presence>();
+  let actual = Manifest::new("app").types(table.finish().unwrap());
+  let declared = Enum::new(vec![Variant::unit("Online"), Variant::unit("Away")]).open();
+  let expected = Manifest::new("app").types(Types::from([("Presence".into(), Definition::Enum(declared))]));
+  assert_eq!(actual.render().unwrap(), expected.render().unwrap());
+  assert_eq!(actual.fingerprint().unwrap(), expected.fingerprint().unwrap());
+}
+
+#[test]
+fn open_enum_mapping_accepts_aliases_and_keeps_closed_unknown() {
+  type Name = String;
+
+  #[derive(Contract)]
+  #[pavia(open)]
+  enum Event<T> {
+    Received(T),
+    #[pavia(catch_all)]
+    Other(Name),
+  }
+
+  #[derive(Contract)]
+  enum Closed {
+    Unknown,
+  }
+
+  let mut table = TypeTable::new();
+  table.add::<Vec<Event<Closed>>>();
+  let definitions = types(table);
+  assert_eq!(definitions["Closed"], json!({"enum": {"variants": [{"name": "Unknown"}]}}));
+  assert_eq!(
+    definitions["Event_Closed"],
+    json!({"enum": {"open": true, "variants": [
+      {"name": "Received", "type": {"ref": "Closed"}}
+    ]}})
+  );
 }
 
 #[test]

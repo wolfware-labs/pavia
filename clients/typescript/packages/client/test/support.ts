@@ -3,21 +3,16 @@ import { files } from "@pavia/vectors/files";
 import { expect } from "vitest";
 import { ByteWriter } from "../src/bytes.js";
 import { writeCborItem } from "../src/cbor.js";
+import { type CborItem, type CborMap, DataError, EncodeError, StatusError, type Welcome } from "../src/index.js";
 import {
-  type CborItem,
-  type CborMap,
-  DataError,
   DEFAULT_MAX_FRAME,
   decodeFrame,
   decodeMessage,
-  EncodeError,
   encodeMessages,
   type Frame,
   ProtocolError,
-  StatusError,
   toRawFrame,
-  type Welcome,
-} from "../src/index.js";
+} from "../src/wire/index.js";
 
 export type Json = Record<string, unknown>;
 

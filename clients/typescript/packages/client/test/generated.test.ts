@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { encodeData, StatusCode, StatusError, type Types } from "../src/index.js";
+import { StatusCode, StatusError } from "../src/index.js";
+import { type Types } from "../src/generated/index.js";
+import { encodeData } from "../src/wire/index.js";
 import { establishedStreaming, FakeSocket } from "./fake-socket.js";
 import { type Case, cases, failure, hexToBytes } from "./support.js";
 import { ChatClient, ChatSendError, CONTRACT, type Message, type SendError } from "./generated/contract.js";

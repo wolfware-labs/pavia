@@ -1,11 +1,5 @@
-import {
-  decodeFrame,
-  decodeMessage,
-  FrameType,
-  payloadLength,
-  type WebSocketConstructor,
-  type WsFrame,
-} from "@pavia/client";
+import { type WebSocketConstructor } from "@pavia/client";
+import { decodeFrame, decodeMessage, FrameType, payloadLength, type WsFrame } from "@pavia/client/wire";
 
 /** The largest `max_frame` a session can negotiate; the tap observes frames and never enforces a limit. */
 const MAX_FRAME_CEILING = 2 ** 31;

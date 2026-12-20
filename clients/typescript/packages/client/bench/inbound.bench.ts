@@ -29,20 +29,16 @@
  * `data.bench.ts`). Use them to compare one branch with another on the same machine.
  */
 import { test } from "vitest";
+import { StatusCode, StatusError } from "../src/index.js";
 import {
   type BidiStreamSignature,
   type CallSignature,
   type ClientStreamSignature,
-  DEFAULT_DATA_LIMITS,
-  encodeData,
-  type Frame,
   Handlers,
-  type Notify,
   type NotifySignature,
   type ServerStreamSignature,
-  StatusCode,
-  StatusError,
-} from "../src/index.js";
+} from "../src/generated/index.js";
+import { DEFAULT_DATA_LIMITS, encodeData, type Frame, type Notify } from "../src/wire/index.js";
 import { Calls } from "../src/calls.js";
 import { Inbound, inboundOptions } from "../src/inbound.js";
 import { RUN } from "./options.js";

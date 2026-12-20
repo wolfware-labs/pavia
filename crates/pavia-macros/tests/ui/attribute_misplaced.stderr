@@ -34,8 +34,26 @@ error: `crate` applies to the type, not to a field
 31 | struct Carried(#[pavia(crate = "pavia_contract")] u32);
    |                                ^^^^^^^^^^^^^^^^
 
-error: unknown `pavia` attribute: expected `rename`, `optional`, `open` or `crate`
+error: unknown `pavia` attribute: expected `rename`, `optional`, `open`, `catch_all` or `crate`
   --> tests/ui/attribute_misplaced.rs:34:9
    |
 34 | #[pavia(sorted)]
    |         ^^^^^^
+
+error: `catch_all` applies to a variant of an open enum, not to a type
+  --> tests/ui/attribute_misplaced.rs:40:9
+   |
+40 | #[pavia(catch_all)]
+   |         ^^^^^^^^^
+
+error: `catch_all` applies to a variant of an open enum, not to a field
+  --> tests/ui/attribute_misplaced.rs:45:11
+   |
+45 |   #[pavia(catch_all)]
+   |           ^^^^^^^^^
+
+error: `catch_all` applies to a variant of an open enum, not to a field
+  --> tests/ui/attribute_misplaced.rs:50:22
+   |
+50 | struct Tuple(#[pavia(catch_all)] String);
+   |                      ^^^^^^^^^

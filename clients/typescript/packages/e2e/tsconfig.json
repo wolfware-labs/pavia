@@ -4,8 +4,7 @@
     "noEmit": true,
     "noUnusedLocals": true,
     "noUnusedParameters": true,
-    "types": ["node"],
-    "paths": { "@pavia/client": ["../client/src/index.ts"] }
+    "types": ["node"]
   },
   "include": ["src", "test"]
 }

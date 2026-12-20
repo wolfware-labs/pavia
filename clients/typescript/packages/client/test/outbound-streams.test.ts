@@ -1,17 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { type CallOptions, type Connection, EncodeError, StatusCode, type StatusError } from "../src/index.js";
 import {
-  type CallOptions,
   type BidiStreamSignature,
   type CallSignature,
   type ClientStreamSignature,
-  type Connection,
   type ContractType,
-  EncodeError,
-  type Frame,
   type ServerStreamSignature,
-  StatusCode,
-  type StatusError,
-} from "../src/index.js";
+} from "../src/generated/index.js";
+import { type Frame } from "../src/wire/index.js";
 import { data, END, error, item, iterate, TYPES } from "./call-frames.js";
 import { establishedQuietly, establishedStreaming, FakeSocket } from "./fake-socket.js";
 import { failure, welcome } from "./support.js";

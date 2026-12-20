@@ -1590,6 +1590,62 @@ async fn answers_a_call_with_the_handler_result() {
 }
 
 #[tokio::test]
+async fn compatible_arguments_reach_calls_and_notifications() {
+  use crate::test_support::{Event, newer_event, received_event};
+
+  #[derive(pavia_contract::Contract)]
+  #[expect(dead_code, reason = "only the contract definition is used")]
+  enum Closed {
+    Idle,
+  }
+
+  for codec in [Codec::Cbor, Codec::Json] {
+    let mut methods = MethodRegistry::new();
+    let (sent, mut seen) = mpsc::unbounded_channel();
+    let handler = Handler::new(1, move |args| {
+      sent.send(args).unwrap();
+      async { Arg::Null }
+    });
+    let call = MethodEntry::call(handler.clone()).param::<Event>("event");
+    let notify = MethodEntry::notify(handler.clone()).param::<Event>("event");
+    let strict = MethodEntry::call(handler).param::<Closed>("status");
+    register_typed(&mut methods, "chat/strict", strict).unwrap();
+    register_typed(&mut methods, "chat/read", call).unwrap();
+    register_typed(&mut methods, "chat/note", notify).unwrap();
+    let methods = Arc::new(methods);
+    let mut socket = if codec == Codec::Json {
+      serving_in_json(methods).await
+    } else {
+      serving(methods).await
+    };
+    let mut missing = Vec::new();
+    pavia_proto::data::encode(&Arg::Array(vec![Arg::Map(vec![])]), codec, &mut missing).unwrap();
+    send(&mut socket, notification_frame("chat/note", &missing)).await;
+    send(&mut socket, call_frame(2, "chat/read", &missing)).await;
+    assert_refused(&next_answer(&mut socket).await, 2, 3);
+    assert!(seen.try_recv().is_err());
+
+    let mut data = Vec::new();
+    pavia_proto::data::encode(&Arg::Array(vec![Arg::Text("New".into())]), codec, &mut data).unwrap();
+    send(&mut socket, call_frame(4, "chat/strict", &data)).await;
+    assert_refused(&next_answer(&mut socket).await, 4, 3);
+    assert!(seen.try_recv().is_err());
+
+    data.clear();
+    pavia_proto::data::encode(&Arg::Array(vec![newer_event(codec)]), codec, &mut data).unwrap();
+    send(&mut socket, call_frame(6, "chat/read", &data)).await;
+    let answer = next_answer(&mut socket).await;
+    assert_eq!((answer.stream, answer.frame_type), (6, 0x13));
+    assert_eq!(seen.try_recv().unwrap(), [received_event()]);
+    send(&mut socket, notification_frame("chat/note", &data)).await;
+    assert_eq!(
+      timeout(EXPECT_WITHIN, seen.recv()).await.unwrap(),
+      Some(vec![received_event()])
+    );
+  }
+}
+
+#[tokio::test]
 async fn refuses_a_wrong_typed_argument_before_dispatch() {
   let runs = Arc::new(AtomicUsize::new(0));
   let counted = Arc::clone(&runs);

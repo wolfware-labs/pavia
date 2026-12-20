@@ -36,4 +36,17 @@ struct Unknown {
   value: u32,
 }
 
+#[derive(Contract)]
+#[pavia(catch_all)]
+struct Misplaced;
+
+#[derive(Contract)]
+struct Named {
+  #[pavia(catch_all)]
+  name: String,
+}
+
+#[derive(Contract)]
+struct Tuple(#[pavia(catch_all)] String);
+
 fn main() {}

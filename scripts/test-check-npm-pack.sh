@@ -23,12 +23,29 @@ checker=$(realpath "$(dirname "$0")")/check-npm-pack.sh
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 template="$work/template"
-mkdir -p "$template/dist"
+mkdir -p "$template/dist/generated" "$template/dist/wire"
 cat > "$template/package.json" <<'JSON'
 {
   "name": "@pavia/client",
   "version": "0.1.0",
   "type": "module",
+  "exports": {
+    ".": {
+      "@pavia/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./generated": {
+      "@pavia/source": "./src/generated/index.ts",
+      "types": "./dist/generated/index.d.ts",
+      "default": "./dist/generated/index.js"
+    },
+    "./wire": {
+      "@pavia/source": "./src/wire/index.ts",
+      "types": "./dist/wire/index.d.ts",
+      "default": "./dist/wire/index.js"
+    }
+  },
   "homepage": "https://pavia.sh",
   "author": "Wolfware LLC",
   "files": ["dist", "LICENSE-MIT", "LICENSE-APACHE", "NOTICE"],
@@ -36,6 +53,12 @@ cat > "$template/package.json" <<'JSON'
 }
 JSON
 printf '%s\n' 'export const CLIENT_INFO = { name: "pavia-ts", version: "0.1.0" };' > "$template/dist/session.js"
+printf '%s\n' 'export function connect() {}' > "$template/dist/index.js"
+printf '%s\n' 'export declare function connect(): void;' 'export interface ConnectOptions {}' > "$template/dist/index.d.ts"
+printf '%s\n' 'export class Handlers {}' > "$template/dist/generated/index.js"
+printf '%s\n' 'export declare class Handlers {}' 'export interface CallSignature {}' > "$template/dist/generated/index.d.ts"
+printf '%s\n' 'export function decodeFrame() {}' > "$template/dist/wire/index.js"
+printf '%s\n' 'export declare function decodeFrame(): void;' 'export interface Frame {}' > "$template/dist/wire/index.d.ts"
 for name in LICENSE-MIT LICENSE-APACHE NOTICE; do
   echo fixture > "$template/$name"
 done
@@ -79,8 +102,46 @@ for dir in src test; do
   expect "packed $dir file" 1 "$dir/index.ts"
 done
 
-for name in LICENSE-MIT LICENSE-APACHE NOTICE dist/session.js; do
-  fixture "missing-${name##*/}"
+for entry in . ./generated ./wire; do
+  fixture "missing-entry-${entry##*/}"
+  manifest "del(.exports[\"$entry\"])"
+  expect "missing $entry export" 1 "exports[$entry]"
+done
+
+fixture order
+manifest '.exports["."] |= {default, types, "@pavia/source": .["@pavia/source"]}'
+expect "default before types" 1 'exports[.]'
+
+fixture source
+manifest '.exports["./wire"]["@pavia/source"] = "./dist/wire/index.js"'
+expect "source points at dist" 1 'exports[./wire]'
+
+fixture wrong
+manifest '.exports["./generated"].types = "./dist/index.d.ts"'
+expect "wrong declaration path" 1 'exports[./generated]'
+
+fixture wrong-js
+manifest '.exports["."].default = "./dist/wire/index.js"'
+expect "wrong runtime path" 1 'exports[.]'
+
+fixture extra
+manifest '.exports["./other"] = .exports["."]'
+expect "unexpected entry" 1 'exports'
+
+fixture types
+printf '%s\n' 'export declare class Handlers {}' > "$package/dist/generated/index.d.ts"
+expect "broken type import" 1 "CallSignature"
+
+fixture runtime
+printf '%s\n' 'export const other = 1;' > "$package/dist/wire/index.js"
+expect "broken value import" 1 "decodeFrame"
+
+fixture async
+printf '%s\n' 'await Promise.resolve();' >> "$package/dist/index.js"
+expect "asynchronous module" 1 "ERR_REQUIRE_ASYNC_MODULE"
+
+for name in LICENSE-MIT LICENSE-APACHE NOTICE dist/session.js dist/{,generated/,wire/}index.{js,d.ts}; do
+  fixture "missing-${name//\//-}"
   rm "$package/$name"
   expect "missing $name" 1 "$name"
 done

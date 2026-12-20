@@ -1,15 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { type DataError, StatusCode } from "../src/index.js";
 import {
   type CallSignature,
-  type DataError,
-  DEFAULT_DATA_LIMITS,
-  encodeData,
-  type Frame,
   Handlers,
   type NotifySignature,
   type ServerStreamSignature,
-  StatusCode,
-} from "../src/index.js";
+} from "../src/generated/index.js";
+import { DEFAULT_DATA_LIMITS, encodeData, type Frame } from "../src/wire/index.js";
 import { VALUE_COST, decodedFloor } from "../src/budget.js";
 import { MAX_FRAME_FLOOR } from "../src/wire.js";
 import { data, error, item, iterate } from "./call-frames.js";

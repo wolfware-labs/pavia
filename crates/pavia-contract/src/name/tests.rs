@@ -1,6 +1,14 @@
 use super::{is_valid, is_valid_namespace, is_valid_routing_name};
 
 #[test]
+fn manifest_names_require_both_the_grammar_and_the_byte_limit() {
+  assert!(super::is_valid_manifest_name(&"a".repeat(255)));
+  for name in ["", "9a", "é", "a\n", &"a".repeat(256)] {
+    assert!(!super::is_valid_manifest_name(name));
+  }
+}
+
+#[test]
 fn accepts_names_in_the_grammar() {
   for name in ["a", "Z", "_", "_x", "sent_at", "Page_List_Message", "u32", "x9_"] {
     assert!(is_valid(name), "{name}");

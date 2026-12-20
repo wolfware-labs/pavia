@@ -1,4 +1,6 @@
-import { type ContractType, encodeData, type Frame, type StatusCode } from "../src/index.js";
+import { type StatusCode } from "../src/index.js";
+import { type ContractType } from "../src/generated/index.js";
+import { encodeData, type Frame } from "../src/wire/index.js";
 
 /** The named types the call tests' signatures use: `Problem`, a declared error type. */
 export const TYPES = { Problem: { struct: { fields: [{ name: "reason", type: "string" as const }] } } };

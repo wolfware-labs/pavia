@@ -1,13 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  type CborItem,
-  type Codec,
-  type Connection,
-  decodeData,
-  encodeData,
-  type NotifySignature,
-  type Types,
-} from "../src/index.js";
+import { type CborItem, type Codec, type Connection } from "../src/index.js";
+import { type NotifySignature, type Types } from "../src/generated/index.js";
+import { decodeData, encodeData } from "../src/wire/index.js";
 import { establishedQuietly, FakeSocket } from "./fake-socket.js";
 import {
   ChatClient as CamelChatClient,

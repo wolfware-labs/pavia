@@ -22,6 +22,7 @@ use crate::name;
 pub(super) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
   let attrs = Attrs::parse(&input.attrs)?;
   attrs.refuse_optional("a type")?;
+  attrs.refuse_catch_all("a type")?;
   let name = name::of(&input.ident, attrs.rename.as_ref())?;
   let krate = contract_path(
     attrs.krate.as_ref().map(|krate| &krate.path),
@@ -33,7 +34,7 @@ pub(super) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
       attrs.refuse_open("a struct")?;
       structure(&krate, &data.fields)?
     }
-    Data::Enum(data) => enumeration(&krate, data, attrs.open.is_some())?,
+    Data::Enum(data) => enumeration(&krate, data, attrs.open)?,
     Data::Union(data) => {
       return Err(syn::Error::new(
         data.union_token.span(),
@@ -141,7 +142,8 @@ fn structure(krate: &Path, fields: &Fields) -> syn::Result<TokenStream> {
   })
 }
 
-fn enumeration(krate: &Path, data: &DataEnum, open: bool) -> syn::Result<TokenStream> {
+fn enumeration(krate: &Path, data: &DataEnum, open: Option<Span>) -> syn::Result<TokenStream> {
+  let mut catch_all = None;
   let mut names = Vec::new();
   let mut variants = Vec::new();
   for variant in &data.variants {
@@ -149,7 +151,30 @@ fn enumeration(krate: &Path, data: &DataEnum, open: bool) -> syn::Result<TokenSt
     attrs.refuse_optional("a variant")?;
     attrs.refuse_open("a variant")?;
     attrs.refuse_crate("a variant")?;
+    if let Some(span) = attrs.catch_all {
+      if open.is_none() {
+        return Err(syn::Error::new(span, "`catch_all` requires an open enum (spec 12.1)"));
+      }
+      if catch_all.is_some() {
+        return Err(syn::Error::new(span, "an open enum has only one `catch_all` variant"));
+      }
+      if let Some(rename) = attrs.rename {
+        return Err(syn::Error::new(
+          rename.span,
+          "a `catch_all` variant has no wire name to rename",
+        ));
+      }
+      catch_all = Some(check_catch_all(variant)?);
+      continue;
+    }
     let name = name::of(&variant.ident, attrs.rename.as_ref())?;
+    if open.is_some() && name == "Unknown" {
+      let span = attrs.rename.map_or_else(|| variant.ident.span(), |rename| rename.span);
+      return Err(syn::Error::new(
+        span,
+        "`Unknown` is reserved for the catch-all of an open enum (spec 12.1)",
+      ));
+    }
     unique(&mut names, &name, variant.ident.span(), "variants")?;
     variants.push(match &variant.fields {
       Fields::Unit => quote!(#krate::schema::Variant::unit(#name)),
@@ -163,10 +188,34 @@ fn enumeration(krate: &Path, data: &DataEnum, open: bool) -> syn::Result<TokenSt
       }
     });
   }
-  let open = open.then(|| quote!(.open()));
-  Ok(quote! {
+  if let Some(span) = open
+    && catch_all.is_none()
+  {
+    return Err(syn::Error::new(
+      span,
+      "an open enum needs a `#[pavia(catch_all)]` variant with one String field",
+    ));
+  }
+  let open = open.map(|_| quote!(.open()));
+  Ok(quote! {{
+    #catch_all
     #krate::schema::Definition::Enum(#krate::schema::Enum::new(::std::vec![#(#variants),*])#open)
-  })
+  }})
+}
+
+fn check_catch_all(variant: &syn::Variant) -> syn::Result<TokenStream> {
+  let field = match &variant.fields {
+    Fields::Unnamed(fields) if fields.unnamed.len() == 1 => &fields.unnamed[0],
+    _ => {
+      return Err(syn::Error::new(
+        variant.ident.span(),
+        "a `catch_all` must be a tuple variant with one String field",
+      ));
+    }
+  };
+  check_tuple_field(field)?;
+  let ty = &field.ty;
+  Ok(quote_spanned! {ty.span()=> let _ = |value: #ty| -> ::std::string::String { value }; })
 }
 
 fn named(krate: &Path, fields: &FieldsNamed) -> syn::Result<TokenStream> {
@@ -180,6 +229,7 @@ fn named(krate: &Path, fields: &FieldsNamed) -> syn::Result<TokenStream> {
     let attrs = Attrs::parse(&field.attrs)?;
     attrs.refuse_open("a field")?;
     attrs.refuse_crate("a field")?;
+    attrs.refuse_catch_all("a field")?;
     let name = name::of(ident, attrs.rename.as_ref())?;
     unique(&mut names, &name, ident.span(), "fields")?;
     let ty = &field.ty;
@@ -201,6 +251,21 @@ fn named(krate: &Path, fields: &FieldsNamed) -> syn::Result<TokenStream> {
   Ok(quote!(#krate::schema::Struct::new(::std::vec![#(#items),*])))
 }
 
+fn check_tuple_field(field: &syn::Field) -> syn::Result<()> {
+  let attrs = Attrs::parse(&field.attrs)?;
+  attrs.refuse_optional("a tuple field")?;
+  attrs.refuse_open("a field")?;
+  attrs.refuse_crate("a field")?;
+  attrs.refuse_catch_all("a field")?;
+  if let Some(rename) = &attrs.rename {
+    return Err(syn::Error::new(
+      rename.span,
+      "`rename` applies to a named field: a tuple field has no name",
+    ));
+  }
+  Ok(())
+}
+
 fn unnamed(krate: &Path, fields: &FieldsUnnamed) -> syn::Result<TokenStream> {
   if fields.unnamed.is_empty() {
     return Err(syn::Error::new(
@@ -210,16 +275,7 @@ fn unnamed(krate: &Path, fields: &FieldsUnnamed) -> syn::Result<TokenStream> {
   }
   let mut items = Vec::new();
   for field in &fields.unnamed {
-    let attrs = Attrs::parse(&field.attrs)?;
-    attrs.refuse_optional("a tuple field")?;
-    attrs.refuse_open("a field")?;
-    attrs.refuse_crate("a field")?;
-    if let Some(rename) = &attrs.rename {
-      return Err(syn::Error::new(
-        rename.span,
-        "`rename` applies to a named field: a tuple field has no name",
-      ));
-    }
+    check_tuple_field(field)?;
     items.push(add(&field.ty));
   }
   Ok(match items.as_slice() {

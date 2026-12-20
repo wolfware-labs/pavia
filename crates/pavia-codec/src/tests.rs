@@ -37,6 +37,10 @@ fn types() -> Types {
         Variant::new("Busy", primitive(Primitive::U8)),
       ])),
     ),
+    (
+      "Open".into(),
+      Definition::Enum(Enum::new(vec![Variant::unit("Idle"), Variant::new("Busy", primitive(Primitive::U8))]).open()),
+    ),
     ("Loop".into(), Definition::Alias(reference("Again"))),
     ("Again".into(), Definition::Alias(reference("Loop"))),
     (
@@ -447,6 +451,177 @@ fn passes_any_through_and_refuses_it_where_the_codec_has_no_form() {
 }
 
 #[test]
+fn compatible_values_keep_only_the_name_and_cannot_be_written_back() {
+  let ty = reference("Open");
+  let longest = "A".repeat(255);
+  for codec in [Codec::Cbor, Codec::Json] {
+    for name in ["New", "Unknown", "_Next2", &longest] {
+      for value in [text(name), map(&[(name, maps(2))])] {
+        let mut data = Vec::new();
+        data::encode(&value, codec, &mut data).unwrap();
+        let decoded = decode(&ty, &types(), &data, codec, &DataLimits::default()).unwrap();
+        assert_eq!(decoded, text(name));
+        assert_eq!(
+          problem_of(&ty, &decoded, codec),
+          ("$".into(), Problem::UnknownVariant(name.into()))
+        );
+        assert_eq!(
+          decode_problem(&reference("Status"), &data, codec).1,
+          Problem::UnknownVariant(name.into())
+        );
+      }
+    }
+  }
+  assert_eq!(
+    decode(&ty, &types(), br#""N\u0065w""#, Codec::Json, &DataLimits::default()),
+    Ok(text("New"))
+  );
+}
+
+#[test]
+fn escapes_an_unknown_variant_once() {
+  let (at, problem) = decode_problem(&reference("Open"), br#""\nX""#, Codec::Json);
+  let error = TypedError { at, problem };
+  assert_eq!(error.to_string(), r"$: variant `\nX` is not in the type");
+}
+
+#[test]
+fn compatible_values_require_valid_names_and_declared_shapes() {
+  let ty = reference("Open");
+  for codec in [Codec::Cbor, Codec::Json] {
+    for name in ["", "0a", "a-b", "a\nb", "é", &"x".repeat(256)] {
+      for value in [text(name), map(&[(name, Value::Null)])] {
+        let mut data = Vec::new();
+        data::encode(&value, codec, &mut data).unwrap();
+        assert!(matches!(decode_problem(&ty, &data, codec).1, Problem::UnknownVariant(_)));
+      }
+    }
+    let huge = text(&format!("\n{}", "x".repeat(65_535)));
+    let mut data = Vec::new();
+    data::encode(&huge, codec, &mut data).unwrap();
+    for kind in [&ty, &reference("Status")] {
+      let Problem::UnknownVariant(name) = decode_problem(kind, &data, codec).1 else {
+        panic!()
+      };
+      assert_eq!(name.len(), 259);
+      assert_eq!(name, format!("\\n{}…", "x".repeat(254)));
+    }
+  }
+  assert_eq!(
+    decode_problem(&ty, br#"{"Busy":256}"#, Codec::Json),
+    ("$.Busy".into(), Problem::OutOfRange("u8"))
+  );
+  assert_eq!(
+    decode(
+      &ty,
+      &types(),
+      &[0xa1, 0x61, b'X', 0x81, 0xa1, 0xc5, 0, 1],
+      Codec::Cbor,
+      &DataLimits::default()
+    ),
+    Ok(text("X"))
+  );
+}
+
+#[test]
+fn checks_struct_keys_before_required_fields() {
+  let point = Type::Struct(Struct::new(vec![Field::new("x", primitive(Primitive::U32))]));
+  assert_eq!(
+    decode_problem(&point, &[0xa1, 1, 0], Codec::Cbor),
+    ("$".into(), Problem::Expected("text keys"))
+  );
+}
+
+#[test]
+fn ignored_fields_still_obey_parser_limits() {
+  let ty = Type::Struct(Struct::new(vec![]));
+  let empty = Value::Map(vec![]);
+  let limits = DataLimits::default();
+  for codec in [Codec::Cbor, Codec::Json] {
+    let mut data = Vec::new();
+    data::encode(&map(&[("z", arrays(15))]), codec, &mut data).unwrap();
+    assert_eq!(decode(&ty, &types(), &data, codec, &limits), Ok(empty.clone()));
+    let small = DataLimits {
+      max_decoded: 512,
+      ..limits
+    };
+    assert_eq!(
+      decode(&ty, &types(), &data, codec, &small).unwrap_err().decode_failure(),
+      Some(DecodeError::OverBudget)
+    );
+  }
+  for (codec, data) in [
+    (Codec::Cbor, &[0xa2, 0x61, b'z', 0, 0x61, b'z', 1][..]),
+    (Codec::Json, &br#"{"z":0,"z":1}"#[..]),
+  ] {
+    assert_eq!(decode_problem(&ty, data, codec).1, Problem::Decode(DecodeError::DuplicateKey));
+  }
+  assert_eq!(
+    decode_problem(&ty, b"{\"z\":\"\xff\"}", Codec::Json).1,
+    Problem::Decode(DecodeError::InvalidUtf8)
+  );
+  assert_eq!(
+    decode_problem(&ty, &[0xa1, 1, 1], Codec::Cbor).1,
+    Problem::Expected("text keys")
+  );
+}
+
+#[test]
+fn ignored_fields_accept_newer_tagged_types() {
+  let older = Type::Struct(Struct::new(vec![]));
+  let limits = DataLimits::default();
+  for (kind, value) in [
+    (Primitive::Timestamp, Value::Tag(1, Box::new(Value::Unsigned(1_700_000_000)))),
+    (Primitive::Uuid, Value::Tag(37, Box::new(Value::Bytes(vec![0; 16])))),
+    (Primitive::Any, Value::Tag(4, Box::new(Value::Null))),
+  ] {
+    let newer = Type::Struct(Struct::new(vec![
+      Field::new("extra", Type::Option(Box::new(primitive(kind)))).optional(),
+    ]));
+    for codec in [Codec::Cbor, Codec::Json] {
+      if kind == Primitive::Any && codec == Codec::Json {
+        continue;
+      }
+      let bytes = encode(&newer, &types(), &map(&[("extra", value.clone())]), codec).unwrap();
+      assert_eq!(decode(&older, &types(), &bytes, codec, &limits), Ok(map(&[])));
+    }
+  }
+}
+
+#[test]
+fn ignored_fields_obey_the_tag_limit_at_the_depth_ceiling() {
+  let ty = Type::Struct(Struct::new(vec![]));
+  let limits = DataLimits {
+    max_depth: data::DEPTH_CEILING,
+    ..DataLimits::default()
+  };
+  let mut data = vec![0xa1, 0x61, b'z'];
+  data.extend(std::iter::repeat_n(0xa1, limits.max_depth - 1));
+  data.extend(std::iter::repeat_n(0xc5, limits.max_depth));
+  data.extend(std::iter::repeat_n(0, limits.max_depth));
+  assert_eq!(decode(&ty, &types(), &data, Codec::Cbor, &limits), Ok(map(&[])));
+  data.insert(limits.max_depth + 2, 0xc5);
+  assert_eq!(
+    decode(&ty, &types(), &data, Codec::Cbor, &limits)
+      .unwrap_err()
+      .decode_failure(),
+    Some(DecodeError::TooDeep)
+  );
+}
+
+#[test]
+fn ignored_fields_drop_a_tagged_value_under_a_long_key() {
+  let ty = Type::Struct(Struct::new(vec![]));
+  let name = format!("\n{}", "z".repeat(65_535));
+  let mut data = Vec::new();
+  data::encode(&map(&[(&name, tagged(1))]), Codec::Cbor, &mut data).unwrap();
+  assert_eq!(
+    decode(&ty, &types(), &data, Codec::Cbor, &DataLimits::default()),
+    Ok(map(&[]))
+  );
+}
+
+#[test]
 fn reports_where_a_decoded_value_does_not_fit() {
   let list = Type::List(Box::new(reference("Status")));
   assert_eq!(
@@ -462,8 +637,8 @@ fn reports_where_a_decoded_value_does_not_fit() {
     ("$[0]".into(), Problem::Expected("a variant name or a one-entry map"))
   );
   assert_eq!(
-    decode_problem(&reference("Message"), br#"{"id":1,"tags":[],"x":1}"#, Codec::Json),
-    ("$".into(), Problem::UnknownField("x".into()))
+    decode_problem(&reference("Message"), br#"{"id":1,"x":1}"#, Codec::Json),
+    ("$".into(), Problem::MissingField("tags".into()))
   );
   assert_eq!(
     decode_problem(&primitive(Primitive::U8), b"[", Codec::Json),
@@ -746,6 +921,28 @@ fn refuses_to_encode_a_value_deeper_than_sixteen_whatever_this_side_reads() {
 }
 
 #[test]
+fn bounds_peer_map_keys_in_decode_paths() {
+  let by_name = Type::Map(Box::new(primitive(Primitive::U8)));
+  let long = "x".repeat(65_536);
+  let split = format!("{}é", "x".repeat(254));
+  for (key, expected) in [
+    (long, format!("$[\"{}…\"]", "x".repeat(255))),
+    (split, format!("$[\"{}…\"]", "x".repeat(254))),
+    ("x".repeat(255), format!("$[\"{}\"]", "x".repeat(255))),
+    ("a\n\"\\".into(), r#"$["a\n\"\\"]"#.into()),
+  ] {
+    for codec in [Codec::Cbor, Codec::Json] {
+      let mut bytes = Vec::new();
+      data::encode(&map(&[(&key, Value::Null)]), codec, &mut bytes).unwrap();
+      let error = decode(&by_name, &types(), &bytes, codec, &DataLimits::default()).unwrap_err();
+      assert_eq!(error.problem(), &Problem::Expected("u8"));
+      assert!(error.at().len() <= 263, "path has {} bytes", error.at().len());
+      assert_eq!(error.at(), expected);
+    }
+  }
+}
+
+#[test]
 fn names_what_the_container_needs_in_both_directions() {
   let list = Type::List(Box::new(primitive(Primitive::U8)));
   let pair = Type::Tuple(vec![primitive(Primitive::U8)]);
@@ -910,6 +1107,32 @@ fn reads_the_text_forms_only_in_json() {
     assert_eq!(
       decode_problem(&primitive(ty), &input, Codec::Cbor),
       ("$".into(), Problem::Expected(ty.name()))
+    );
+  }
+}
+
+#[test]
+fn reads_fields_in_schema_order_and_keeps_required_fields() {
+  let ty = reference("Message");
+  let tags = Value::Array(vec![text("first")]);
+  let expected = map(&[("id", Value::Unsigned(7)), ("tags", tags.clone())]);
+  for codec in [Codec::Cbor, Codec::Json] {
+    let read = |value| {
+      let mut data = Vec::new();
+      data::encode(&value, codec, &mut data).unwrap();
+      decode(&ty, &types(), &data, codec, &DataLimits::default())
+    };
+    let mut fields = vec![("tags", tags.clone()), ("extra", Value::Null), ("id", Value::Unsigned(7))];
+    assert_eq!(read(map(&fields)), Ok(expected.clone()));
+    fields.insert(0, ("note", Value::Null));
+    assert_eq!(read(map(&fields)), Ok(expected.clone()));
+    fields.pop();
+    assert_eq!(read(map(&fields)).unwrap_err().problem(), &Problem::MissingField("id".into()));
+    assert_eq!(
+      read(map(&[("tags", Value::Array(vec![Value::Null])), ("id", Value::Unsigned(7))]))
+        .unwrap_err()
+        .at(),
+      "$.tags[0]"
     );
   }
 }

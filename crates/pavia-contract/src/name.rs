@@ -51,5 +51,11 @@ fn is_name_byte(byte: u8) -> bool {
   byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b'/' | b'@')
 }
 
+/// Whether a manifest name matches the §12.2 grammar and fits its byte limit.
+#[must_use]
+pub fn is_valid_manifest_name(name: &str) -> bool {
+  name.len() <= crate::manifest::MAX_NAME_BYTES && is_valid(name)
+}
+
 #[cfg(test)]
 mod tests;
