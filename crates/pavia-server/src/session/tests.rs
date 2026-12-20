@@ -4964,6 +4964,34 @@ async fn logs_the_source_chain_of_an_unexpected_notification_error() {
 }
 
 #[tokio::test]
+async fn cuts_and_escapes_a_notification_status_without_replying() {
+  let (log, _logging) = capture_log();
+  let mut methods = Services::new();
+  const PREFIX: &str = "public\nnext\u{1b}";
+  const LIMIT: usize = SessionConfig::MAX_INTERNAL_ERROR_MESSAGE;
+  let handler = Handler::fallible(0, |_| async {
+    let code = ErrorStatus::try_from(StatusCode::InvalidArgument).unwrap();
+    let msg = format!("{PREFIX}{}private tail", "x".repeat(LIMIT));
+    Err(StatusError::new(code, msg).without_detail().into())
+  });
+  methods
+    .registry
+    .register_server_method("test/status", MethodEntry::notify(handler))
+    .unwrap();
+  let (mut socket, id) = serving_notified(Arc::new(methods)).await;
+  send(&mut socket, notification_frame("test/status", &[0x80])).await;
+  eventually(|| lines_naming(&log, "test/status") == 1, "the status to be logged").await;
+  nothing_sent(&mut socket).await;
+  let text = log.text();
+  let padding = "x".repeat(LIMIT - PREFIX.len());
+  let expected = format!(r"code=InvalidArgument msg=public\nnext\u{{1b}}{padding}…");
+  assert!(text.contains(&expected), "{text}");
+  assert_eq!(text.lines().count(), 1);
+  assert!(!text.contains("private tail"));
+  assert_every_line_names(&log, &id);
+}
+
+#[tokio::test]
 async fn logs_a_failing_or_panicking_notification_handler_and_keeps_the_session() {
   let (log, _logging) = capture_log();
   let (methods, _, _) = notified();
@@ -4978,7 +5006,7 @@ async fn logs_a_failing_or_panicking_notification_handler_and_keeps_the_session(
   )
   .await;
   assert!(log.text().contains("disk full"), "{}", log.text());
-  assert!(log.text().contains("code=NotFound msg=\"no such room\""), "{}", log.text());
+  assert!(log.text().contains("code=NotFound msg=no such room"), "{}", log.text());
   assert_every_line_names(&log, &session);
   pinged(&mut socket, 2).await;
   assert_eq!(failing.iter().map(|method| lines_naming(&log, method)).sum::<usize>(), 3);

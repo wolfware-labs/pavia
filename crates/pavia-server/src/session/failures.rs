@@ -277,7 +277,7 @@ impl FailureLog {
   }
 }
 
-fn log_text(text: &str) -> impl fmt::Display + '_ {
+pub(super) fn log_text(text: &str) -> impl fmt::Display + '_ {
   escaped_within(text, SessionConfig::MAX_INTERNAL_ERROR_MESSAGE)
 }
 

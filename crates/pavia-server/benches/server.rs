@@ -70,7 +70,7 @@ use pavia_server::auth::{AllowAll, AuthFailure, Authenticator, Authorizer, Permi
 use pavia_server::manifest;
 use pavia_server::methods::{HandlerContext, HandlerError, MethodName, RegisterError, StatusError};
 use pavia_server::origin::AllowedOrigins;
-use pavia_server::service::{Service, Services};
+use pavia_server::service::{Service, ServiceError, Services, service};
 use pavia_server::sessions::{CallOptions, GroupName, Handle, MAX_USER_ID_BYTES, Registry, Target, UserId};
 use pavia_server::websocket::{Accept, Config, Endpoint, SUBPROTOCOL, Transport};
 use test_user::TestUser;
@@ -760,9 +760,34 @@ fn missing_with_detail() -> Handler {
   })
 }
 
+#[derive(pavia_contract::Contract, ServiceError)]
+enum DeclaredError {
+  #[service_error(status = NotFound, msg = "missing")]
+  Missing,
+  #[service_error(status = InvalidArgument, msg = "maximum {max}")]
+  TooLong { max: u32 },
+}
+
+#[service(rename = "bench")]
+trait Declared {
+  async fn declared(&self, long: bool) -> Result<(), DeclaredError>;
+}
+
+struct Reject;
+
+impl Declared for Reject {
+  async fn declared(&self, long: bool) -> Result<(), DeclaredError> {
+    if long {
+      return Err(DeclaredError::TooLong { max: 2000 });
+    }
+    Err(DeclaredError::Missing)
+  }
+}
+
 fn typed_loopback(codec: Codec) -> (Runtime, Client, mpsc::UnboundedReceiver<Value>) {
   let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
   let mut methods = Services::new();
+  methods.add(DeclaredService::new(Reject)).expect("a declared error");
   let entry = MethodEntry::call(echo()).param::<u64>("number").returns::<u64>();
   register_typed(&mut methods, "bench/echo", entry).expect("a typed echo");
   let fail = missing_with_detail();
@@ -800,6 +825,45 @@ fn session_loopback_typed_call(c: &mut Criterion) {
     assert_eq!(received, [(2, RESULT, expected.to_vec())]);
     c.bench_function(&format!("session/loopback/typed_call/{}", codec.name()), |b| {
       b.iter(|| runtime.block_on(client.call("bench/echo", black_box(args), None)));
+    });
+  }
+}
+
+fn declared_error_calls(c: &mut Criterion) {
+  for (codec, unit, fields, missing, limit) in [
+    (
+      Codec::Cbor,
+      &[0x81, 0xf4][..],
+      &[0x81, 0xf5][..],
+      &b"\x67Missing"[..],
+      &b"\xa1\x67TooLong\xa1\x63max\x19\x07\xd0"[..],
+    ),
+    (
+      Codec::Json,
+      &b"[false]"[..],
+      &b"[true]"[..],
+      &br#""Missing""#[..],
+      &br#"{"TooLong":{"max":2000}}"#[..],
+    ),
+  ] {
+    let (runtime, mut client, _ticks) = typed_loopback(codec);
+    for (args, status, message, detail) in [(unit, 5, "missing", missing), (fields, 3, "maximum 2000", limit)] {
+      client.stream += 2;
+      let stream = client.stream;
+      runtime.block_on(client.send(call(stream, "bench/declared", args)));
+      let reply = runtime.block_on(client.reply(stream));
+      assert_eq!((reply.frame_type, reply.status()), (ERROR, Some(status)));
+      assert_eq!(value_at(&reply.header, 7).and_then(ciborium::Value::as_text), Some(message));
+      assert_eq!(reply.data, detail);
+      assert_eq!(value_at(&reply.header, 45), None);
+    }
+    c.bench_function(&format!("session/loopback/declared_error_calls/{}", codec.name()), |b| {
+      b.iter(|| {
+        runtime.block_on(async {
+          client.call("bench/declared", black_box(unit), None).await;
+          client.call("bench/declared", black_box(fields), None).await
+        })
+      });
     });
   }
 }
@@ -997,6 +1061,45 @@ fn session_loopback_failed_answers(c: &mut Criterion) {
     c.bench_function(name, |b| {
       b.iter(|| runtime.block_on(client.call(method, black_box(&[0x80]), None)));
     });
+  }
+}
+
+fn log_notification_status(c: &mut Criterion) {
+  use tracing_subscriber::fmt::MakeWriter;
+
+  static LOG: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
+  const LIMIT: usize = SessionConfig::MAX_INTERNAL_ERROR_MESSAGE;
+  for (case, content) in [("long", "x".repeat(LIMIT)), ("controls", "\n\u{1b}".repeat(LIMIT / 2))] {
+    let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
+    let (mut methods, mut ticks) = declared_methods();
+    let entries = Arc::get_mut(&mut methods).expect("the registry is still private");
+    let code = ErrorStatus::try_from(StatusCode::InvalidArgument).unwrap();
+    let message = format!("{content}private tail");
+    let handler = Handler::fallible(0, move |_| {
+      let status = StatusError::new(code, message.clone()).without_detail();
+      async move { Err(status.into()) }
+    });
+    register_server_method(entries, "bench/status", MethodEntry::notify(handler)).expect("a new name");
+    let (mut client, _) = stream_client(&runtime, methods, Codec::Cbor);
+    let mut notify = || {
+      runtime.block_on(async {
+        client.send(client_notification("bench/status", black_box(&[0x80]))).await;
+        client_notify_round(&mut client, &mut ticks).await;
+      });
+    };
+    let capture = tracing_subscriber::fmt()
+      .with_ansi(false)
+      .with_writer(|| LOG.make_writer())
+      .finish();
+    tracing::subscriber::with_default(capture, &mut notify);
+    let text = String::from_utf8(std::mem::take(&mut *LOG.lock().unwrap())).unwrap();
+    assert!(text.contains("bench/status"));
+    assert!(text.contains("code=InvalidArgument"));
+    assert!(text.contains(&format!("{}…", pavia_contract::manifest::escaped(&content))));
+    assert!(!text.contains("private tail"));
+    let sink = tracing_subscriber::fmt().with_writer(std::io::sink).finish();
+    let _guard = tracing::subscriber::set_default(sink);
+    c.bench_function(&format!("session/loopback/log_status_notify/{case}"), |b| b.iter(&mut notify));
   }
 }
 
@@ -2504,6 +2607,7 @@ criterion_group!(
   generated::proxy::proxy_loopback,
   session_loopback_typed_call,
   session_loopback_typed_call_error,
+  declared_error_calls,
   session_loopback_typed_client_notify,
   session_loopback_call_unknown,
   session_loopback_call_denied,
@@ -2516,6 +2620,7 @@ criterion_group!(
   session_loopback_panic_call,
   session_loopback_panic_notify,
   session_loopback_log_unexpected,
+  log_notification_status,
   session_loopback_connect_authenticator_panic,
   session_loopback_server_call,
   session_loopback_notify,
