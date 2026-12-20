@@ -45,10 +45,9 @@ and paragraph separators, and bidirectional formatting marks.
 ## How it works
 
 The `chat` Cargo example shares the unpublished `pavia-examples` host with upload. The launcher builds
-the TypeScript page and starts the Rust server on a free port on `127.0.0.1`. The host accepts browser
-upgrades only from `http://127.0.0.1` or `http://localhost` on that port. A client without an Origin
-header can connect. The host can switch to the endpoint's Origin setting when
-[#25](https://github.com/wolfware-labs/pavia/issues/25) lands.
+the TypeScript page and starts the Rust server on a free port on `127.0.0.1`. The host sets
+`Config::with_origins` so only pages from `http://127.0.0.1` or `http://localhost` on that port
+can open a socket. A client without an `Origin` field can connect.
 
 The authenticator maps the bearer credential in HELLO to a principal. Both send methods read
 `from` from `HandlerContext::principal()`. A client supplies only a destination and the text.

@@ -29,6 +29,7 @@
 //! Decoders ignore extra struct fields whatever they hold. An unknown variant of an open enum
 //! decodes to `Value::Text` with its name only. Encoding it against the same schema fails.
 #![forbid(unsafe_code)]
+#![deny(missing_docs)]
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};

@@ -33,6 +33,8 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod browser;
+
 use anyhow::Context;
 use pavia_server::__private::{Accepts, Handler, MethodEntry, Yields, register_client_method, register_server_method};
 use pavia_server::auth::{AllowAll, Permissive};
@@ -251,16 +253,18 @@ async fn main() -> anyhow::Result<()> {
   let config = config.validate()?;
   let methods = Arc::new(methods(confirm_within)?);
   let sessions = Arc::new(Registry::new());
-  let endpoint = Endpoint::new(Config::new("/rt", &config), move |transport: Transport| {
+  let addr = std::env::var("PAVIA_ADDR").unwrap_or_else(|_| "127.0.0.1:0".to_owned());
+  let listener = TcpListener::bind(&addr).await?;
+  let address = listener.local_addr()?;
+  let config = Config::new("/rt", &config).with_origins(browser::origins(address));
+  let endpoint = Endpoint::new(config, move |transport: Transport| {
     let methods = Arc::clone(&methods);
     let sessions = Arc::clone(&sessions);
     async move {
       session::run(transport, &sessions, &methods, &Permissive, &Arc::new(AllowAll)).await;
     }
   });
-  let addr = std::env::var("PAVIA_ADDR").unwrap_or_else(|_| "127.0.0.1:0".to_owned());
-  let listener = TcpListener::bind(&addr).await?;
-  println!("listening ws://{}/rt", listener.local_addr()?);
+  println!("listening ws://{address}/rt");
   endpoint.serve(listener).await?;
   Ok(())
 }

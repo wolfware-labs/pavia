@@ -1,14 +1,14 @@
 use std::fs;
 use std::time::Duration;
 
-use pavia_examples::{Page, serve};
+use pavia_examples::{EndpointParts, Page, serve};
 use pavia_server::service::Services;
-use pavia_server::websocket::{Endpoint, Transport};
+use pavia_server::websocket::Transport;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
 
-pub(super) async fn assert_contract<H, F>(name: &str, endpoint: Endpoint<H>, methods: &Services)
+pub(super) async fn assert_contract<H, F>(name: &str, endpoint: EndpointParts<H>, methods: &Services)
 where
   H: Fn(Transport) -> F + Clone + Send + Sync + 'static,
   F: Future<Output = ()> + Send + 'static,

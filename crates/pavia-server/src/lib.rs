@@ -16,6 +16,7 @@
 //!
 //! See the crate README for its place in the workspace.
 #![forbid(unsafe_code)]
+#![deny(missing_docs)]
 
 /// The typed codec, re-exported so a server can name [`codec::TypedError`] in stream handlers.
 pub use pavia_codec as codec;
@@ -42,6 +43,7 @@ mod delivery;
 mod encoded;
 pub mod manifest;
 pub mod methods;
+pub mod origin;
 pub mod service;
 pub mod session;
 mod session_id;

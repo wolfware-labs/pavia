@@ -1,0 +1,566 @@
+{
+  "$schema": "../schema/upgrades.schema.json",
+  "group": "origin",
+  "cases": [
+    {
+      "id": "origin-default-present",
+      "spec": [
+        "4.1"
+      ],
+      "note": "With no list, an origin is refused.",
+      "binding": "any",
+      "allowed": [],
+      "development": false,
+      "origins": [
+        "https://evil.example"
+      ],
+      "status": 403
+    },
+    {
+      "id": "origin-default-absent",
+      "spec": [
+        "4.1"
+      ],
+      "note": "A non-browser client needs no list.",
+      "binding": "ws",
+      "allowed": [],
+      "development": false,
+      "origins": [],
+      "status": 101
+    },
+    {
+      "id": "origin-absent",
+      "spec": [
+        "4.1"
+      ],
+      "note": "With a list, a missing header still passes.",
+      "binding": "ws",
+      "allowed": [
+        "https://app.example"
+      ],
+      "development": false,
+      "origins": [],
+      "status": 101
+    },
+    {
+      "id": "origin-different",
+      "spec": [
+        "4.1"
+      ],
+      "note": "The origin is absent from the list.",
+      "binding": "any",
+      "allowed": [
+        "https://app.example"
+      ],
+      "development": false,
+      "origins": [
+        "https://evil.example"
+      ],
+      "status": 403
+    },
+    {
+      "id": "origin-exact",
+      "spec": [
+        "4.1"
+      ],
+      "note": "The whole origin matches.",
+      "binding": "ws",
+      "allowed": [
+        "https://app.example"
+      ],
+      "development": false,
+      "origins": [
+        "https://app.example"
+      ],
+      "status": 101
+    },
+    {
+      "id": "origin-second-entry",
+      "spec": [
+        "4.1"
+      ],
+      "note": "An origin can match any listed entry.",
+      "binding": "ws",
+      "allowed": [
+        "https://other.example",
+        "https://app.example"
+      ],
+      "development": false,
+      "origins": [
+        "https://app.example"
+      ],
+      "status": 101
+    },
+    {
+      "id": "origin-case-and-port",
+      "spec": [
+        "4.1"
+      ],
+      "note": "ASCII case and an explicit default port preserve the origin.",
+      "binding": "ws",
+      "allowed": [
+        "https://app.example"
+      ],
+      "development": false,
+      "origins": [
+        "HTTPS://APP.Example:443"
+      ],
+      "status": 101
+    },
+    {
+      "id": "origin-implicit-port",
+      "spec": [
+        "4.1"
+      ],
+      "note": "The default port can be omitted in the request.",
+      "binding": "ws",
+      "allowed": [
+        "http://app.example:80"
+      ],
+      "development": false,
+      "origins": [
+        "http://APP.example"
+      ],
+      "status": 101
+    },
+    {
+      "id": "origin-scheme",
+      "spec": [
+        "4.1"
+      ],
+      "note": "A different scheme changes the origin.",
+      "binding": "any",
+      "allowed": [
+        "https://app.example"
+      ],
+      "development": false,
+      "origins": [
+        "http://app.example"
+      ],
+      "status": 403
+    },
+    {
+      "id": "origin-port",
+      "spec": [
+        "4.1"
+      ],
+      "note": "A different port changes the origin.",
+      "binding": "any",
+      "allowed": [
+        "https://app.example"
+      ],
+      "development": false,
+      "origins": [
+        "https://app.example:444"
+      ],
+      "status": 403
+    },
+    {
+      "id": "origin-port-hit",
+      "spec": [
+        "4.1"
+      ],
+      "note": "The configured non-default port matches.",
+      "binding": "ws",
+      "allowed": [
+        "https://app.example:444"
+      ],
+      "development": false,
+      "origins": [
+        "https://app.example:444"
+      ],
+      "status": 101
+    },
+    {
+      "id": "origin-opaque",
+      "spec": [
+        "4.1"
+      ],
+      "note": "An opaque origin needs its own entry.",
+      "binding": "any",
+      "allowed": [
+        "https://app.example"
+      ],
+      "development": false,
+      "origins": [
+        "null"
+      ],
+      "status": 403
+    },
+    {
+      "id": "origin-opaque-listed",
+      "spec": [
+        "4.1"
+      ],
+      "note": "A listed null permits an opaque origin.",
+      "binding": "ws",
+      "allowed": [
+        "null"
+      ],
+      "development": false,
+      "origins": [
+        "null"
+      ],
+      "status": 101
+    },
+    {
+      "id": "origin-opaque-case",
+      "spec": [
+        "4.1"
+      ],
+      "note": "ASCII case also applies to null.",
+      "binding": "ws",
+      "allowed": [
+        "null"
+      ],
+      "development": false,
+      "origins": [
+        "NULL"
+      ],
+      "status": 101
+    },
+    {
+      "id": "origin-empty",
+      "spec": [
+        "4.1"
+      ],
+      "note": "An empty field differs from an absent field.",
+      "binding": "any",
+      "allowed": [
+        "https://app.example"
+      ],
+      "development": false,
+      "origins": [
+        ""
+      ],
+      "status": 403
+    },
+    {
+      "id": "origin-two",
+      "spec": [
+        "4.1"
+      ],
+      "note": "An allowed first field cannot hide a second.",
+      "binding": "any",
+      "allowed": [
+        "https://app.example"
+      ],
+      "development": false,
+      "origins": [
+        "https://app.example",
+        "https://evil.example"
+      ],
+      "status": 403
+    },
+    {
+      "id": "origin-reversed",
+      "spec": [
+        "4.1"
+      ],
+      "note": "An allowed last field cannot hide the first.",
+      "binding": "any",
+      "allowed": [
+        "https://app.example"
+      ],
+      "development": false,
+      "origins": [
+        "https://evil.example",
+        "https://app.example"
+      ],
+      "status": 403
+    },
+    {
+      "id": "origin-repeated",
+      "spec": [
+        "4.1"
+      ],
+      "note": "Even two identical fields fail.",
+      "binding": "any",
+      "allowed": [
+        "https://app.example"
+      ],
+      "development": false,
+      "origins": [
+        "https://app.example",
+        "https://app.example"
+      ],
+      "status": 403
+    },
+    {
+      "id": "origin-list",
+      "spec": [
+        "4.1"
+      ],
+      "note": "A single field cannot list origins.",
+      "binding": "any",
+      "allowed": [
+        "https://app.example"
+      ],
+      "development": false,
+      "origins": [
+        "https://app.example https://evil.example"
+      ],
+      "status": 403
+    },
+    {
+      "id": "origin-joined",
+      "spec": [
+        "4.1"
+      ],
+      "note": "Joining two fields with a comma still fails.",
+      "binding": "any",
+      "allowed": [
+        "https://app.example"
+      ],
+      "development": false,
+      "origins": [
+        "https://app.example, https://app.example"
+      ],
+      "status": 403
+    },
+    {
+      "id": "origin-suffix",
+      "spec": [
+        "4.1"
+      ],
+      "note": "The host must match in full.",
+      "binding": "any",
+      "allowed": [
+        "https://app.example"
+      ],
+      "development": false,
+      "origins": [
+        "https://app.example.evil.example"
+      ],
+      "status": 403
+    },
+    {
+      "id": "origin-path",
+      "spec": [
+        "4.1"
+      ],
+      "note": "A trailing slash adds a path.",
+      "binding": "any",
+      "allowed": [
+        "https://app.example"
+      ],
+      "development": false,
+      "origins": [
+        "https://app.example/"
+      ],
+      "status": 403
+    },
+    {
+      "id": "origin-userinfo",
+      "spec": [
+        "4.1"
+      ],
+      "note": "An origin has no userinfo.",
+      "binding": "any",
+      "allowed": [
+        "https://app.example"
+      ],
+      "development": false,
+      "origins": [
+        "https://user@app.example"
+      ],
+      "status": 403
+    },
+    {
+      "id": "origin-space",
+      "spec": [
+        "4.1"
+      ],
+      "note": "Whitespace inside the host fails.",
+      "binding": "any",
+      "allowed": [
+        "https://app.example"
+      ],
+      "development": false,
+      "origins": [
+        "https://app .example"
+      ],
+      "status": 403
+    },
+    {
+      "id": "origin-non-ascii",
+      "spec": [
+        "4.1"
+      ],
+      "note": "The host must use ASCII.",
+      "binding": "any",
+      "allowed": [
+        "https://app.example"
+      ],
+      "development": false,
+      "origins": [
+        "https://münchen.example"
+      ],
+      "status": 403
+    },
+    {
+      "id": "origin-double-port",
+      "spec": [
+        "4.1"
+      ],
+      "note": "The request port is never stripped.",
+      "binding": "any",
+      "allowed": [
+        "https://app.example"
+      ],
+      "development": false,
+      "origins": [
+        "https://app.example:443:443"
+      ],
+      "status": 403
+    },
+    {
+      "id": "origin-loopback-default",
+      "spec": [
+        "4.1"
+      ],
+      "note": "Development access starts disabled.",
+      "binding": "any",
+      "allowed": [],
+      "development": false,
+      "origins": [
+        "http://localhost:5173"
+      ],
+      "status": 403
+    },
+    {
+      "id": "origin-localhost",
+      "spec": [
+        "4.1"
+      ],
+      "note": "The development setting accepts localhost.",
+      "binding": "ws",
+      "allowed": [],
+      "development": true,
+      "origins": [
+        "http://localhost:5173"
+      ],
+      "status": 101
+    },
+    {
+      "id": "origin-ipv4",
+      "spec": [
+        "4.1"
+      ],
+      "note": "Development covers the IPv4 loopback range.",
+      "binding": "ws",
+      "allowed": [],
+      "development": true,
+      "origins": [
+        "https://127.0.0.2:443"
+      ],
+      "status": 101
+    },
+    {
+      "id": "origin-ipv6",
+      "spec": [
+        "4.1"
+      ],
+      "note": "Development covers IPv6 loopback.",
+      "binding": "ws",
+      "allowed": [],
+      "development": true,
+      "origins": [
+        "http://[::1]"
+      ],
+      "status": 101
+    },
+    {
+      "id": "origin-not-localhost",
+      "spec": [
+        "4.1"
+      ],
+      "note": "A localhost suffix gives no exemption.",
+      "binding": "any",
+      "allowed": [],
+      "development": true,
+      "origins": [
+        "https://sub.localhost"
+      ],
+      "status": 403
+    },
+    {
+      "id": "origin-ipv4-prefix",
+      "spec": [
+        "4.1"
+      ],
+      "note": "An IPv4 prefix in a hostname gives no exemption.",
+      "binding": "any",
+      "allowed": [],
+      "development": true,
+      "origins": [
+        "http://127.0.0.1.evil.example:5173"
+      ],
+      "status": 403
+    },
+    {
+      "id": "origin-ipv6-mapped",
+      "spec": [
+        "4.1"
+      ],
+      "note": "A mapped address is outside the development exception.",
+      "binding": "any",
+      "allowed": [],
+      "development": true,
+      "origins": [
+        "https://[::ffff:7f00:1]"
+      ],
+      "status": 403
+    },
+    {
+      "id": "origin-opaque-development",
+      "spec": [
+        "4.1"
+      ],
+      "note": "Development keeps null opt-in.",
+      "binding": "any",
+      "allowed": [],
+      "development": true,
+      "origins": [
+        "null"
+      ],
+      "status": 403
+    },
+    {
+      "id": "origin-without-protocol",
+      "spec": [
+        "4.1",
+        "4.3"
+      ],
+      "note": "Origin refusal precedes a missing protocol offer.",
+      "binding": "ws",
+      "allowed": [
+        "https://app.example"
+      ],
+      "development": false,
+      "origins": [
+        "https://evil.example"
+      ],
+      "offer": false,
+      "status": 403
+    },
+    {
+      "id": "origin-allowed-without-protocol",
+      "spec": [
+        "4.1",
+        "4.3"
+      ],
+      "note": "An allowed origin still needs a protocol offer.",
+      "binding": "ws",
+      "allowed": [
+        "https://app.example"
+      ],
+      "development": false,
+      "origins": [
+        "https://app.example"
+      ],
+      "offer": false,
+      "status": 400
+    }
+  ]
+}

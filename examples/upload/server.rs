@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use pavia_contract::Bytes;
-use pavia_examples::Session;
+use pavia_examples::{EndpointParts, Session};
 use pavia_proto::data::Value;
 use pavia_proto::error::ErrorStatus;
 use pavia_proto::registry::StatusCode;
@@ -16,7 +16,7 @@ use pavia_server::auth::Permissive;
 use pavia_server::methods::{HandlerContext, HandlerError, StatusError};
 use pavia_server::service::Services;
 use pavia_server::sessions::Registry;
-use pavia_server::websocket::{Endpoint, Transport};
+use pavia_server::websocket::Transport;
 use tokio::time::timeout;
 
 const MAX_UPLOAD_BYTES: u64 = 8 * 1024 * 1024;
@@ -66,7 +66,7 @@ fn methods() -> anyhow::Result<Services> {
   Ok(methods)
 }
 
-fn endpoint() -> anyhow::Result<Endpoint<impl Fn(Transport) -> Session + Clone>> {
+fn endpoint() -> anyhow::Result<EndpointParts<impl Fn(Transport) -> Session + Clone>> {
   pavia_examples::endpoint("upload", Registry::new(), Arc::new(methods()?), Permissive)
 }
 

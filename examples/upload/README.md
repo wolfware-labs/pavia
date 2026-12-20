@@ -28,11 +28,9 @@ Ctrl-C or SIGTERM stops the process. Open sessions end without a CLOSE frame.
   The generated `FilesClient.upload` takes that async iterable and sends CALL, byte ITEMs and END.
   Per-stream credit paces the sender. The server's `accepts.next().await` loop keeps a single `u64`
   counter between items. The RESULT reaches TypeScript as a `bigint`.
-- The host binds to `127.0.0.1` on a free port. It accepts anonymous users. For browser upgrades the
-  axum layer accepts only the HTTP origins for that port on `127.0.0.1` and `localhost`. Clients without
-  an Origin header can connect. When [#25](https://github.com/wolfware-labs/pavia/issues/25) supplies an
-  endpoint setting, the host can pass its two origins there and remove the layer. Keep this example on
-  loopback. A public service needs TLS, authentication and its own access policy.
+- The host binds to `127.0.0.1` on a free port. It accepts anonymous users. It sets
+  `Config::with_origins` to allow only the HTTP origins for that port on `127.0.0.1` and `localhost`.
+  Clients without an `Origin` field can connect. Keep this example on loopback. A public service needs TLS, authentication and its own access policy.
 
 ## Check the contract and page
 

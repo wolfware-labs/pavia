@@ -549,11 +549,15 @@ pub(crate) mod registration {
   use crate::manifest::{resolve_client_method, resolve_server_method, sorted};
   use crate::service::Services;
 
+  /// One service's methods, staged together for registration.
   pub enum Batch<'a> {
+    /// Methods the server handles.
     Server(Vec<(&'a str, MethodEntry<Handler>)>),
+    /// Methods the client handles.
     Client(Vec<(&'a str, MethodEntry<()>)>),
   }
 
+  /// Registers the entire batch after checking its names, signatures and types against the existing services.
   pub fn register_service(services: &mut Services, batch: Batch<'_>) -> Result<(), RegisterError> {
     let mut staged = MethodRegistry::new();
     let methods = &mut services.registry;
@@ -592,6 +596,7 @@ pub(crate) mod registration {
     Ok(())
   }
 
+  /// Registers a server method and its handler under the given wire name.
   pub fn register_server_method(
     services: &mut Services,
     name: &str,
@@ -600,10 +605,12 @@ pub(crate) mod registration {
     services.registry.register_server_method(name, method)
   }
 
+  /// Declares a method the server can call or notify on the client.
   pub fn register_client_method(services: &mut Services, name: &str, method: MethodEntry<()>) -> Result<(), RegisterError> {
     services.registry.register_client_method(name, method)
   }
 
+  /// Registers a server method with its resolved contract types.
   pub fn register_typed(services: &mut Services, name: &str, method: MethodEntry<Handler>) -> Result<(), RegisterError> {
     services.registry.register_typed(MethodName::parse(name)?, method)
   }

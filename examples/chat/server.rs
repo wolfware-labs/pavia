@@ -5,7 +5,7 @@ use std::sync::{Arc, LazyLock};
 
 use anyhow::Context;
 use pavia_contract::Contract;
-use pavia_examples::Session;
+use pavia_examples::{EndpointParts, Session};
 use pavia_proto::data::Value;
 use pavia_proto::error::ErrorStatus;
 use pavia_proto::frame::{Auth, Token};
@@ -15,7 +15,7 @@ use pavia_server::auth::{AuthFailure, Authenticator, Principal, RequestContext};
 use pavia_server::methods::{HandlerContext, HandlerError, MethodName, StatusError};
 use pavia_server::service::Services;
 use pavia_server::sessions::{GroupName, Registry, Target, UserId};
-use pavia_server::websocket::{Endpoint, Transport};
+use pavia_server::websocket::Transport;
 
 const ROOMS: [&str; 2] = ["general", "random"];
 const MAX_TEXT_CHARS: usize = 500;
@@ -225,7 +225,7 @@ fn methods() -> anyhow::Result<Services> {
   Ok(methods)
 }
 
-fn endpoint() -> anyhow::Result<Endpoint<impl Fn(Transport) -> Session + Clone>> {
+fn endpoint() -> anyhow::Result<EndpointParts<impl Fn(Transport) -> Session + Clone>> {
   pavia_examples::endpoint("chat", Registry::new(), Arc::new(methods()?), ExampleAuthenticator)
 }
 

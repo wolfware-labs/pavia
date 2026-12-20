@@ -15,9 +15,9 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 
-use tracing::Dispatch;
 use tracing::dispatcher::DefaultGuard;
 use tracing::subscriber::NoSubscriber;
+use tracing::{Dispatch, Level};
 
 use crate::broker::memory::InMemory;
 use crate::broker::{Broker, BrokerError, Envelope, Locating, NodeId, Publishing, Topic};
@@ -272,11 +272,16 @@ fn flushing_keeps_the_captured_text() {
 /// that reaches a callsite first would disable it for every test. The idle
 /// dispatcher kept in `OTHER` makes it ask every registered subscriber instead.
 pub(crate) fn capture_log() -> (Captured, DefaultGuard) {
+  capture_log_at(Level::INFO)
+}
+
+pub(crate) fn capture_log_at(level: Level) -> (Captured, DefaultGuard) {
   static OTHER: OnceLock<Dispatch> = OnceLock::new();
   OTHER.get_or_init(|| Dispatch::new(NoSubscriber::default()));
   let log = Captured::default();
   let writer = log.clone();
   let subscriber = tracing_subscriber::fmt()
+    .with_max_level(level)
     .with_ansi(false)
     .with_writer(move || writer.clone())
     .finish();

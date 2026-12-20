@@ -75,9 +75,16 @@ fn reads_headers_cookies_and_the_peer() {
 
 #[test]
 fn never_prints_credentials() {
-  let printed = format!("{:?}", context(&["session=c00kie"]));
-  assert!(printed.contains("cookie") && printed.contains("x-pavia-test"), "{printed}");
-  assert!(!printed.contains("c00kie") && !printed.contains("yes"), "{printed}");
+  let mut request = context(&["session=c00kie", "next=second-marker"]);
+  request
+    .headers
+    .insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer auth-marker"));
+  for printed in [format!("{request:?}"), format!("{request:#?}")] {
+    assert!(printed.contains("cookie") && printed.contains("x-pavia-test"));
+    for value in ["c00kie", "second-marker", "auth-marker", "yes"] {
+      assert!(!printed.contains(value));
+    }
+  }
   let auth = Auth {
     scheme: "bearer".into(),
     token: Token::Text("t0ken-value".into()),

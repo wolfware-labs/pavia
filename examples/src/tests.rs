@@ -49,7 +49,7 @@ async fn listen(config: Config) -> SocketAddr {
 
 fn serve_on(listener: TcpListener, config: Config) -> SocketAddr {
   let address = listener.local_addr().unwrap();
-  tokio::spawn(serve(listener, Endpoint::new(config, |_| async {}), page()));
+  tokio::spawn(serve(listener, (config, |_| async {}), page()));
   address
 }
 
@@ -73,7 +73,7 @@ fn accepts_only_loopback_addresses() {
 #[tokio::test]
 async fn refuses_a_wildcard_listener() {
   let listener = TcpListener::bind("0.0.0.0:0").await.unwrap();
-  let endpoint = Endpoint::new(Config::new("/rt", &ValidConfig::default()), |_| async {});
+  let endpoint = (Config::new("/rt", &ValidConfig::default()), |_| async {});
   let error = timeout(Duration::ZERO, serve(listener, endpoint, page()))
     .await
     .expect("the host started serving on every interface")
@@ -101,7 +101,7 @@ async fn reports_the_accept_error_after_listener_shutdown() {
   let listener = bind().await.unwrap();
   let fd = listener.as_fd().try_clone_to_owned().unwrap();
   std::net::TcpStream::from(fd).shutdown(std::net::Shutdown::Both).unwrap();
-  let endpoint = Endpoint::new(Config::new("/rt", &ValidConfig::default()), |_| async {});
+  let endpoint = (Config::new("/rt", &ValidConfig::default()), |_| async {});
   let error = timeout(Duration::from_secs(5), serve(listener, endpoint, page()))
     .await
     .unwrap()
@@ -228,7 +228,8 @@ async fn serves_the_registered_example_contract() {
   let mut methods = Services::new();
   register_client_method(&mut methods, "sample/update", MethodEntry::notify(()).param::<u32>("value")).unwrap();
   let methods = Arc::new(methods);
-  let endpoint = super::endpoint("sample", Registry::new(), Arc::clone(&methods), Permissive).unwrap();
+  let (config, handler) = super::endpoint("sample", Registry::new(), Arc::clone(&methods), Permissive).unwrap();
+  let endpoint = Endpoint::new(config, handler);
   let request = Request::get("/rt/.well-known/pavia/contract").body(()).unwrap();
   let response = endpoint.respond(request, Instant::now(), None);
   assert_eq!(response.status(), StatusCode::OK);
@@ -263,7 +264,7 @@ async fn refuses_early_data_before_checking_a_foreign_origin() {
 async fn runs_until_stopped_with_a_valid_build_directory() {
   let dir = tempfile::tempdir().unwrap();
   fs::write(dir.path().join("index.html"), "home").unwrap();
-  let endpoint = Endpoint::new(Config::new("/rt", &ValidConfig::default()), |_| async {});
+  let endpoint = (Config::new("/rt", &ValidConfig::default()), |_| async {});
   assert!(
     timeout(Duration::from_millis(50), super::run(endpoint, dir.path()))
       .await
@@ -275,7 +276,7 @@ async fn runs_until_stopped_with_a_valid_build_directory() {
 async fn reports_the_missing_page_directory_before_listening() {
   let dir = tempfile::tempdir().unwrap();
   let missing = dir.path().join("missing");
-  let endpoint = Endpoint::new(Config::new("/rt", &ValidConfig::default()), |_| async {});
+  let endpoint = (Config::new("/rt", &ValidConfig::default()), |_| async {});
   let error = timeout(Duration::from_secs(5), super::run(endpoint, &missing))
     .await
     .unwrap()
