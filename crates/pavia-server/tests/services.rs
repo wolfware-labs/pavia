@@ -211,6 +211,23 @@ fn reports_a_staged_duplicate_before_its_invalid_signature() {
 }
 
 #[test]
+fn rechecks_a_bad_manual_signature_on_each_add() {
+  let mut services = Services::new();
+  register_server_method(&mut services, "hello/manual", call().param::<bool>("extra")).unwrap();
+  for batch in batches(["hello/one", "hello/two"]) {
+    let RegisterError::Signatures(errors) = services.add(Declarations(batch)).unwrap_err() else {
+      panic!("expected the manual signature error");
+    };
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].method().as_str(), "hello/manual");
+    assert_eq!(
+      errors[0].problem(),
+      &manifest::Problem::ParamCount { declared: 1, handler: 0 }
+    );
+  }
+}
+
+#[test]
 fn reports_the_first_of_two_registered_names() {
   let mut services = Services::new();
   let names = ["hello/a", "hello/b"];

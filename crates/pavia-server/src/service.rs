@@ -21,8 +21,11 @@ impl Services {
   /// # Errors
   ///
   /// Returns [`RegisterError`] for the first invalid name, duplicate on the same side or invalid
-  /// signature in batch order. Registration also fails if a contract type conflicts with another
-  /// in the batch or with a type already registered on either side of the endpoint.
+  /// signature in batch order. After the batch passes these checks, registration checks all
+  /// existing methods again. A manually registered method with an invalid signature causes
+  /// every otherwise valid addition to fail with that method's signature error.
+  /// Registration also fails if a contract type conflicts with another in the batch or with
+  /// a type already registered on either side of the endpoint.
   /// If registration fails, all previously registered methods stay unchanged and no new method is added.
   pub fn add(&mut self, service: impl Service) -> Result<&mut Self, RegisterError> {
     register_service(self, service.into_batch())?;
