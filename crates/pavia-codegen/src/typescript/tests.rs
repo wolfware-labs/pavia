@@ -1401,8 +1401,12 @@ fn types_any_as_the_cbor_item_the_codec_takes_and_gives() {
     ),
   ]));
   let code = code(&manifest);
+  assert_imports(
+    &code,
+    "import { type CallContext, type CallOptions, type CborItem, type Connection, type NotifyOptions } from \"@pavia/client\";\n\
+     import { type CallSignature, Handlers, type NotifySignature, type Types } from \"@pavia/client/generated\";",
+  );
   for line in [
-    "import { type CallContext, type CallOptions, type CborItem, type Connection, type NotifyOptions } from \"@pavia/client\";",
     "  body: CborItem;",
     "  async send(value: CborItem, options?: CallOptions): Promise<CborItem> {",
     "  put(payload: PayloadInput, options?: NotifyOptions): void {",
@@ -1427,9 +1431,10 @@ fn imports_the_cbor_item_type_only_where_the_module_writes_it() {
     .server_method(Method::notify("n"))
     .client_method(Method::call("feed", Call::bidi(prim(Primitive::Any), prim(Primitive::Any))));
   let code = code(&Manifest::new("app").service(streaming));
-  has(
+  assert_imports(
     &code,
-    "import { type CallContext, type CborItem, type Connection, type NotifyOptions } from \"@pavia/client\";",
+    "import { type CallContext, type CborItem, type Connection, type NotifyOptions } from \"@pavia/client\";\n\
+     import { type BidiStreamSignature, Handlers, type NotifySignature, type Types } from \"@pavia/client/generated\";",
   );
   has(
     &code,

@@ -722,8 +722,8 @@ impl<'f, 'm> Writer<'f, 'm> {
     }
   }
 
-  /// The module's import of the runtime names it uses, or nothing. It is built once the rest of
-  /// the module is written, which tells whether a written type holds `any`.
+  /// One import per entry that supplies a used name, app first and generated second, or none.
+  /// The imports are built once the rest of the module is written, which tells whether a written type holds `any`.
   fn imports(&self) -> String {
     let services = self.manifest().services();
     let calls = services
