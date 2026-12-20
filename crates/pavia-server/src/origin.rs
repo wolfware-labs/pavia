@@ -30,6 +30,10 @@ impl AllowedOrigins {
   /// decimal IPv4 or bracketed IPv6. Host labels may contain ASCII letters,
   /// digits, `-` and `_`, including hyphens at either end. Use `xn--` labels
   /// for international names.
+  ///
+  /// At startup, the server rejects the entire list if a host name ends in a dot,
+  /// contains a label longer than 63 bytes or exceeds 253 bytes in total.
+  ///
   /// Case and the presence of a default port do not affect matching.
   /// A non-default port must match exactly. Entries and fields are limited
   /// to 267 bytes. The server checks ASCII labels without decoding Punycode.
