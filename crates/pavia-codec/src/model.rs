@@ -6,6 +6,14 @@ use crate::{Problem, TIMESTAMP_TAG, TypedError, UUID_TAG, scalar, uuid_bytes};
 const MAX_VALUE_DEPTH: usize = 2 * DEPTH_CEILING;
 
 /// Converts a Rust value to the normalized input of [`crate::encode`] without writing bytes.
+///
+/// # Errors
+///
+/// The codec reports conversion failures through [`Problem::Conversion`].
+/// Writing a catch-all returns [`ValueError::CatchAllNotEncodable`]. A value the model cannot
+/// represent returns [`ValueError::Expected`] or [`ValueError::OutOfRange`]. Excessive nesting
+/// returns [`ValueError::TooDeep`].
+/// Custom [`ContractValue`] implementations can return other [`ValueError`] variants.
 pub fn to_value<T: ContractValue>(value: &T) -> Result<Value, TypedError> {
   convert(DataLimits::peer(), |context| context.write(value))
 }
@@ -15,6 +23,14 @@ pub fn to_value<T: ContractValue>(value: &T) -> Result<Value, TypedError> {
 /// The destination has its own `max_decoded` allowance for collection slots and boxed contents.
 /// The model moves existing string and byte buffers. This limit excludes allocator overhead,
 /// stack frames and allocations made by application-defined conversions.
+///
+/// # Errors
+///
+/// The codec reports conversion failures through [`Problem::Conversion`].
+/// Invalid input can produce [`ValueError::Expected`], [`ValueError::OutOfRange`],
+/// [`ValueError::DuplicateKey`], [`ValueError::MissingField`] or [`ValueError::UnknownVariant`].
+/// Exceeding a limit produces [`ValueError::TooDeep`] or [`ValueError::OverBudget`].
+/// Custom [`ContractValue`] implementations can return other [`ValueError`] variants.
 pub fn from_value<T: ContractValue>(value: Value, limits: DataLimits) -> Result<T, TypedError> {
   convert(limits, |context| context.read(value))
 }

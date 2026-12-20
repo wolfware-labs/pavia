@@ -144,13 +144,14 @@ fn tuple(krate: &Path, model: &Ident, constructor: TokenStream, types: &[Type]) 
 fn enumeration(krate: &Path, model: &Ident, variants: &[Variant], marked: Option<&CatchAll>) -> (TokenStream, TokenStream) {
   let mut reads = Vec::new();
   let mut writes = Vec::new();
+  let unknown = quote!(#krate::ValueError::UnknownVariant(#krate::manifest::shown(&name).to_string()));
   for Variant { ident, name, payload } in variants {
     if matches!(payload, Payload::Unit) {
       reads.push(quote! {
         #name => if payload.is_none() {
           ::std::result::Result::Ok(Self::#ident)
         } else {
-          ::std::result::Result::Err(#krate::ValueError::Expected("a unit variant"))
+          ::std::result::Result::Err(#unknown)
         }
       });
       writes.push(quote! {
@@ -159,10 +160,10 @@ fn enumeration(krate: &Path, model: &Ident, variants: &[Variant], marked: Option
     } else {
       let Form { read, pattern, write } = form(krate, model, quote!(Self::#ident), payload);
       reads.push(quote! {
-        #name => cx.field(#name, |cx| {
-          let value = payload.ok_or(#krate::ValueError::Expected("a variant payload"))?;
-          #read
-        })
+        #name => match payload {
+          ::std::option::Option::Some(value) => cx.field(#name, |cx| #read),
+          ::std::option::Option::None => ::std::result::Result::Err(#unknown),
+        }
       });
       writes.push(quote!(#pattern => cx.payload(#name, |cx| #write)));
     }
@@ -177,7 +178,7 @@ fn enumeration(krate: &Path, model: &Ident, variants: &[Variant], marked: Option
   let read = quote! {
     cx.variant(value, |cx, name, payload| match name.as_str() {
       #(#reads,)*
-      _ => ::std::result::Result::Err(#krate::ValueError::UnknownVariant(#krate::manifest::shown(&name).to_string())),
+      _ => ::std::result::Result::Err(#unknown),
     })
   };
   let write = if writes.is_empty() {

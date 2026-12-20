@@ -2,6 +2,8 @@
 
 Pavia’s procedural macros live here. `#[derive(Contract)]` describes structs and enums in the contract manifest. It accepts the `rename`, `optional`, `open`, `catch_all` and `crate` attributes.
 
+`#[derive(Contract)]` also generates the `ContractValue` implementation that `pavia_codec::to_value` and `pavia_codec::from_value` use. Every field must implement `ContractValue`.
+
 ## Install
 
 Starting with 0.2.0, `pavia-contract` uses `pavia-macros` in place of `pavia-contract-derive`, whose final release is 0.1.1.

@@ -260,6 +260,28 @@ struct Nested {
 }
 
 #[test]
+fn unit_variant_rejects_a_payload_at_the_enum() {
+  let err = from_value::<Open>(entry("Idle", Value::Null), DataLimits::default()).unwrap_err();
+  assert_eq!(err.problem(), &Problem::Conversion(ValueError::UnknownVariant("Idle".into())));
+  assert_eq!(err.at(), "$");
+}
+
+#[test]
+fn data_variant_requires_a_payload_at_the_enum() {
+  let err = from_value::<Open>(text("Busy"), DataLimits::default()).unwrap_err();
+  assert_eq!(err.problem(), &Problem::Conversion(ValueError::UnknownVariant("Busy".into())));
+  assert_eq!(err.at(), "$");
+}
+
+#[test]
+fn non_text_keys_are_invalid_before_duplicate_detection() {
+  let value = Value::Map(vec![(Value::Null, Value::Null), (Value::Bool(true), Value::Null)]);
+  let err = from_value::<Options>(value, DataLimits::default()).unwrap_err();
+  assert_eq!(err.problem(), &Problem::Conversion(ValueError::Expected("text keys")));
+  assert_eq!(err.at(), "$");
+}
+
+#[test]
 fn only_normalized_text_enters_the_catch_all() {
   let limits = DataLimits::default();
   for name in ["Idle", "Busy", "Unknown", "New"] {
@@ -275,8 +297,6 @@ fn only_normalized_text_enters_the_catch_all() {
   let name = "z".repeat(255);
   assert_eq!(from_value::<Open>(text(&name), limits).unwrap(), Open::Other(name));
   reject::<Closed>(text("New"));
-  reject::<Open>(text("Busy"));
-  reject::<Open>(entry("Idle", Value::Null));
   reject::<Open>(entry("New", Value::Null));
   reject::<Open>(entry("Busy", text("7")));
   reject::<Open>(Value::Map(vec![]));
