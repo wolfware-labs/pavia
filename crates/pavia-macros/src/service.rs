@@ -18,6 +18,8 @@ use crate::krate::server_path;
 use crate::name::{self, Rename};
 use crate::refuse_repeated;
 
+const MAX_DIAGNOSTICS: usize = 8;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Side {
   Server,
@@ -235,10 +237,11 @@ pub(super) fn expand_trait(args: TokenStream, input: TokenStream, side: Side) ->
   let mut methods = Vec::new();
   let mut seen = HashSet::new();
   for member in &mut item.items {
-    let TraitItem::Fn(function) = member else {
-      return Err(Error::new_spanned(member, "expected a method signature"));
+    let parsed = match member {
+      TraitItem::Fn(function) => parse_method(function, &name, side, publish, &mut seen),
+      _ => Err(Error::new_spanned(member, "expected a method signature")),
     };
-    match parse_method(function, &name, side, publish, &mut seen) {
+    match parsed {
       Ok(method) => methods.push(method),
       Err(error) => {
         if let Some(first) = &mut errors {
@@ -247,7 +250,7 @@ pub(super) fn expand_trait(args: TokenStream, input: TokenStream, side: Side) ->
           errors = Some(error);
         }
         count += 1;
-        if count == 8 {
+        if count == MAX_DIAGNOSTICS {
           break;
         }
       }
