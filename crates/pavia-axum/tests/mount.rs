@@ -21,7 +21,7 @@ use pavia_proto::session::ValidConfig;
 use pavia_server::auth::{AuthFailure, Authenticator, Principal, RequestContext};
 use pavia_server::manifest::manifest;
 use pavia_server::methods::{Handler, MethodEntry, MethodName, MethodRegistry};
-use pavia_server::sessions::Target;
+use pavia_server::sessions::{Registry, Target};
 use pavia_server::websocket::{Config, Endpoint, Received, SUBPROTOCOL, Transport};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -281,7 +281,116 @@ fn refuses_a_path_without_a_leading_slash() {
 }
 
 #[derive(Clone)]
-struct Recording(mpsc::Sender<RequestContext>);
+struct CookieAuth(mpsc::Sender<()>);
+
+impl Authenticator for CookieAuth {
+  fn schemes(&self) -> &[String] {
+    &[]
+  }
+
+  async fn authenticate(&self, _: Option<&Auth>, context: &RequestContext) -> Result<Principal, AuthFailure> {
+    self.0.try_send(()).unwrap();
+    match context.cookie("sid") {
+      Some("session-one") => Ok(Principal::for_user("u1")),
+      _ => Err(AuthFailure::Unauthenticated),
+    }
+  }
+}
+
+const APP_ORIGIN: &str = "https://app.example";
+
+fn cookie_app() -> (Router, Registry, mpsc::Receiver<()>) {
+  let (sender, seen) = mpsc::channel(1);
+  let sessions = Registry::new();
+  let allowed = pavia_server::origin::AllowedOrigins::new([APP_ORIGIN]).unwrap();
+  let config = Config::new(CHAT, &ValidConfig::default()).with_origins(allowed);
+  let app = router(serving_with_auth(
+    config,
+    MethodRegistry::new(),
+    CookieAuth(sender),
+    sessions.clone(),
+  ));
+  (app, sessions, seen)
+}
+
+fn cookie_request(origin: Option<&'static str>) -> hyper::Request<()> {
+  let mut request = upgrade_request(CHAT);
+  if let Some(origin) = origin {
+    request.headers_mut().insert(header::ORIGIN, HeaderValue::from_static(origin));
+  }
+  request
+    .headers_mut()
+    .append(header::COOKIE, HeaderValue::from_static("theme=dark"));
+  request
+    .headers_mut()
+    .append(header::COOKIE, HeaderValue::from_static("sid=session-one"));
+  request
+}
+
+#[tokio::test]
+async fn authenticates_split_cookie_as_u1() {
+  for origin in [Some(APP_ORIGIN), None] {
+    let (app, sessions, mut seen) = cookie_app();
+    let address = timed_listener(app, EXPECT_WITHIN).await;
+    let mut socket = support::upgrade_with(TcpStream::connect(address).await.unwrap(), cookie_request(origin)).await;
+    support::hello(&mut socket).await;
+    let frames = receive(&mut socket).await;
+    assert!(matches!(
+      frames.as_slice(),
+      [Frame {
+        stream: 0,
+        frame_type: 2,
+        ..
+      }]
+    ));
+    assert_eq!(seen.try_recv(), Ok(()));
+    assert_eq!(sessions.user_sessions("u1").len(), 1);
+  }
+}
+
+#[tokio::test]
+async fn rejects_missing_session_cookie() {
+  let (app, sessions, mut seen) = cookie_app();
+  let address = listen(app).await;
+  let mut socket = support::upgrade_with(TcpStream::connect(address).await.unwrap(), upgrade_request(CHAT)).await;
+  support::hello(&mut socket).await;
+  let frames = receive(&mut socket).await;
+  let [
+    Frame {
+      stream: 0,
+      frame_type: 3,
+      header: Some(Cbor::Map(fields)),
+      ..
+    },
+  ] = frames.as_slice()
+  else {
+    panic!("expected REJECT");
+  };
+  assert!(fields.contains(&(6.into(), 3.into())));
+  assert_eq!(seen.try_recv(), Ok(()));
+  assert!(sessions.is_empty());
+}
+
+#[tokio::test]
+async fn refuses_foreign_cookie_before_authentication() {
+  let (app, sessions, mut seen) = cookie_app();
+  let address = timed_listener(app, EXPECT_WITHIN).await;
+  for oversized in [false, true] {
+    let mut request = cookie_request(Some("https://foreign.example"));
+    if oversized {
+      request
+        .headers_mut()
+        .insert("x-fill", HeaderValue::from_bytes(&[b'a'; 65536]).unwrap());
+    }
+    let stream = TcpStream::connect(address).await.unwrap();
+    assert_eq!(refused_upgrade(stream, request).await, StatusCode::FORBIDDEN);
+    assert_eq!(seen.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+    assert!(sessions.is_empty());
+  }
+}
+
+#[derive(Clone)]
+struct Recording(mpsc::Sender<(Option<SocketAddr>, Vec<u8>)>);
 
 impl Authenticator for Recording {
   fn schemes(&self) -> &[String] {
@@ -289,7 +398,8 @@ impl Authenticator for Recording {
   }
 
   async fn authenticate(&self, _: Option<&Auth>, context: &RequestContext) -> Result<Principal, AuthFailure> {
-    self.0.try_send(context.clone()).unwrap();
+    let protocol = context.header("sec-websocket-protocol").unwrap().to_vec();
+    self.0.try_send((context.peer(), protocol)).unwrap();
     Ok(Principal::anonymous())
   }
 }
@@ -298,12 +408,23 @@ impl Authenticator for Recording {
 async fn passes_the_peer_and_upgrade_headers_to_the_authenticator() {
   let (sender, mut seen) = mpsc::channel(1);
   let config = Config::new(CHAT, &ValidConfig::default());
-  let app = router(serving_with_auth(config, MethodRegistry::new(), Recording(sender)));
+  let app = router(serving_with_auth(
+    config,
+    MethodRegistry::new(),
+    Recording(sender),
+    Registry::new(),
+  ));
   for address in [listen(app.clone()).await, timed_listener(app, EXPECT_WITHIN).await] {
-    let socket = welcomed(address, CHAT).await;
-    let context = seen.try_recv().unwrap();
-    assert_eq!(context.peer(), Some(socket.get_ref().local_addr().unwrap()));
-    assert_eq!(context.header("sec-websocket-protocol"), Some(SUBPROTOCOL.as_bytes()));
+    let mut request = upgrade_request(CHAT);
+    request
+      .headers_mut()
+      .insert("x-forwarded-for", HeaderValue::from_static("192.0.2.42"));
+    let mut socket = support::upgrade_with(TcpStream::connect(address).await.unwrap(), request).await;
+    support::hello(&mut socket).await;
+    assert!(matches!(receive(&mut socket).await.as_slice(), [Frame { frame_type: 2, .. }]));
+    let (peer, protocol) = seen.try_recv().unwrap();
+    assert_eq!(peer, Some(socket.get_ref().local_addr().unwrap()));
+    assert_eq!(protocol, SUBPROTOCOL.as_bytes());
   }
 }
 

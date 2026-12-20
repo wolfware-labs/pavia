@@ -74,6 +74,17 @@ fn reads_headers_cookies_and_the_peer() {
 }
 
 #[test]
+fn uses_first_cookie_and_skips_invalid_lines() {
+  let mut headers = HeaderMap::new();
+  headers.append(header::COOKIE, HeaderValue::from_bytes(b"sid=ignored; x=\xff").unwrap());
+  headers.append(header::COOKIE, HeaderValue::from_static("theme=light; sid=first"));
+  headers.append(header::COOKIE, HeaderValue::from_static("sid=second"));
+  let context = RequestContext::new(headers, None);
+  assert_eq!(context.cookie("sid"), Some("first"));
+  assert_eq!(context.cookie("x"), None);
+}
+
+#[test]
 fn never_prints_credentials() {
   let mut request = context(&["session=c00kie", "next=second-marker"]);
   request

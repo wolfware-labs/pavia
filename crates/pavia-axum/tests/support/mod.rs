@@ -30,16 +30,16 @@ pub fn serving(
   config: Config,
   methods: MethodRegistry<Handler>,
 ) -> Endpoint<impl Fn(Transport) -> BoxFuture<'static, ()> + Clone> {
-  serving_with_auth(config, methods, Permissive)
+  serving_with_auth(config, methods, Permissive, Registry::new())
 }
 
 pub fn serving_with_auth(
   config: Config,
   methods: MethodRegistry<Handler>,
   auth: impl Authenticator + Clone + 'static,
+  registry: Registry,
 ) -> Endpoint<impl Fn(Transport) -> BoxFuture<'static, ()> + Clone> {
   let methods = Arc::new(methods);
-  let registry = Registry::new();
   Endpoint::new(config, move |transport| -> BoxFuture<'static, ()> {
     let methods = Arc::clone(&methods);
     let registry = registry.clone();
@@ -79,7 +79,11 @@ pub fn upgrade_request(path: &str) -> hyper::Request<()> {
 }
 
 pub async fn upgrade(stream: TcpStream, path: &str) -> Socket {
-  timeout(EXPECT_WITHIN, client_async(upgrade_request(path), stream))
+  upgrade_with(stream, upgrade_request(path)).await
+}
+
+pub async fn upgrade_with(stream: TcpStream, request: hyper::Request<()>) -> Socket {
+  timeout(EXPECT_WITHIN, client_async(request, stream))
     .await
     .unwrap()
     .unwrap()
@@ -88,18 +92,7 @@ pub async fn upgrade(stream: TcpStream, path: &str) -> Socket {
 
 pub async fn welcomed(address: SocketAddr, path: &str) -> Socket {
   let mut socket = upgrade(TcpStream::connect(address).await.unwrap(), path).await;
-  send(
-    &mut socket,
-    0,
-    0x01,
-    vec![
-      (14.into(), Cbor::Array(vec![1.into()])),
-      (16.into(), Cbor::Array(vec!["cbor".into()])),
-      (18.into(), Cbor::Array(vec!["calls".into()])),
-    ],
-    vec![],
-  )
-  .await;
+  hello(&mut socket).await;
   let frames = receive(&mut socket).await;
   assert!(
     matches!(
@@ -113,6 +106,21 @@ pub async fn welcomed(address: SocketAddr, path: &str) -> Socket {
     "{frames:?}"
   );
   socket
+}
+
+pub async fn hello(socket: &mut Socket) {
+  send(
+    socket,
+    0,
+    0x01,
+    vec![
+      (14.into(), Cbor::Array(vec![1.into()])),
+      (16.into(), Cbor::Array(vec!["cbor".into()])),
+      (18.into(), Cbor::Array(vec!["calls".into()])),
+    ],
+    vec![],
+  )
+  .await;
 }
 
 async fn send(socket: &mut Socket, stream: u64, frame_type: u8, fields: Vec<(Cbor, Cbor)>, data: Vec<u8>) {
