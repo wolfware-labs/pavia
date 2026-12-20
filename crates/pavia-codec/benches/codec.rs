@@ -5,6 +5,10 @@
 //! `json` and a truncated integer refused by `cbor`.
 //! `codec/compatibility/{cbor,json}` measures ignored extras (including tagged CBOR), known and
 //! unknown variants, refusals, a 32-field scan at the decoded-size limit and a refused catch-all write.
+//! `codec/typed_event/{cbor,json}` compares encoding and decoding a list of timestamps in a
+//! Rust event with encoding and decoding its normalized value.
+//! `codec/typed_shapes` measures `to_value` and `from_value` for scalars, collections, tuples,
+//! derived structs and enums, including skipped fields, catch-alls and conversion errors.
 
 use std::collections::{BTreeMap, HashMap};
 use std::hint::black_box;
