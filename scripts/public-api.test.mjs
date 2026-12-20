@@ -15,6 +15,7 @@ mod inner {
     #[derive(Clone, Copy, PartialEq, Eq)]
     pub struct Export;
     pub struct Internal;
+    const _: Internal = Internal;
 }
 pub use inner::Export as Visible;
 pub trait OptionField: sealed::Sealed {}
@@ -38,6 +39,7 @@ function workspace(t, { peer = false, expansion = true } = {}) {
   const write = (path, text) => writeFileSync(join(cwd, path), text);
   const env = { ...process.env };
   delete env.CARGO_TARGET_DIR;
+  env.RUSTFLAGS = "-D warnings";
   delete env.CI;
   delete env.GITHUB_ACTIONS;
   delete env.PAVIA_UPDATE_PUBLIC_API;
@@ -219,7 +221,7 @@ for (const [problem, change, reason] of [
   ["a hidden item", source + "\n#[doc(hidden)] pub fn invisible() {}", /pavia-contract: forbidden hidden item invisible/],
   ["a hidden Eq lookalike", source + "\n#[doc(hidden)] pub fn assert_fields_are_eq() {}",
     /pavia-contract: forbidden hidden item assert_fields_are_eq/],
-  ["a hidden body", source.replace("Token);", "Token) {}"), /pavia-contract: forbidden hidden item bind/],
+  ["a hidden body", source.replace("Token);", "Token) { let _ = token; }"), /pavia-contract: forbidden hidden item bind/],
   ["a hidden primitive", source.replace("token: inner::Token", "token: u8"), /pavia-contract: forbidden hidden item bind/],
   ["missing seal", source.replace("trait MapKey: sealed::Sealed", "trait MapKey"),
     /pavia-contract: expected sealed trait MapKey/],
@@ -291,7 +293,8 @@ test("charges an expansion to its renamed dependency", (t) => {
 
 test("checks each hub's exports independently", (t) => {
   const { write, pass, refuse } = workspace(t, { peer: true });
-  const hub = "mod inner { pub struct Other; pub struct Internal; }\n#[doc(hidden)]\npub mod __private {";
+  const hub = "mod inner { pub struct Other; pub struct Internal; const _: Internal = Internal; }\n" +
+    "#[doc(hidden)]\npub mod __private {";
   const used = hub + " pub use crate::inner::Other; }";
   write("peer/src/lib.rs", used);
   write("peer/tests/raw.rs", "use peer::__private::Other as Local;");
