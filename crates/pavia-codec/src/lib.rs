@@ -507,15 +507,10 @@ impl<'t> Walk<'t> {
   }
 
   fn struct_typed_of(&self, fields: &Struct, value: Value) -> Result<Value, TypedError> {
-    let Value::Map(mut given) = value else {
-      return Err(TypedError::new(Problem::Expected("a map")));
-    };
+    let mut given = owned_text_entries(value)?;
     let mut entries = Vec::new();
     for field in fields.fields() {
-      match given
-        .iter()
-        .position(|(key, _)| matches!(key, Value::Text(name) if name == field.name()))
-      {
+      match given.iter().position(|(key, _)| key == field.name()) {
         Some(at) => {
           let (key, item) = given.swap_remove(at);
           if field.is_optional() && item == Value::Null {
@@ -524,14 +519,11 @@ impl<'t> Walk<'t> {
           let typed = self
             .typed_of(field.ty(), item)
             .map_err(|error| error.under(&format!(".{}", field.name())))?;
-          entries.push((key, typed));
+          entries.push((Value::Text(key), typed));
         }
         None if field.is_optional() => {}
         None => return Err(TypedError::new(Problem::MissingField(field.name().to_owned()))),
       }
-    }
-    if given.iter().any(|(key, _)| !matches!(key, Value::Text(_))) {
-      return Err(TypedError::new(Problem::Expected("text keys")));
     }
     Ok(Value::Map(entries))
   }

@@ -517,6 +517,15 @@ fn compatible_values_require_valid_names_and_declared_shapes() {
 }
 
 #[test]
+fn checks_struct_keys_before_required_fields() {
+  let point = Type::Struct(Struct::new(vec![Field::new("x", primitive(Primitive::U32))]));
+  assert_eq!(
+    decode_problem(&point, &[0xa1, 1, 0], Codec::Cbor),
+    ("$".into(), Problem::Expected("text keys"))
+  );
+}
+
+#[test]
 fn ignored_fields_still_obey_parser_limits() {
   let ty = Type::Struct(Struct::new(vec![]));
   let empty = Value::Map(vec![]);
