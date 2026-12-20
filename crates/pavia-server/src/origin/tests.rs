@@ -1,9 +1,10 @@
 use std::net::Ipv6Addr;
 
+use tracing::Level;
 use url::Url;
 
 use super::{AllowedOrigins, InvalidOrigin, ipv6_host};
-use crate::test_support::Captured;
+use crate::test_support::capture_log_at;
 
 fn accepts(policy: &AllowedOrigins, value: &str) -> bool {
   policy.allows([value.as_bytes()])
@@ -208,15 +209,7 @@ fn opens_only_loopback_origins_in_development() {
 
 #[test]
 fn stops_at_the_second_field_and_logs_only_a_bounded_escaped_first_value() {
-  let log = Captured::default();
-  let writer = log.clone();
-  let subscriber = tracing_subscriber::fmt()
-    .with_max_level(tracing::Level::DEBUG)
-    .without_time()
-    .with_ansi(false)
-    .with_writer(move || writer.clone())
-    .finish();
-  let _guard = tracing::subscriber::set_default(subscriber);
+  let (log, _guard) = capture_log_at(Level::DEBUG);
   let policy = AllowedOrigins::new(["https://app.example"]).unwrap();
   assert!(accepts(&policy, "https://app.example"));
   assert!(policy.allows([]));
