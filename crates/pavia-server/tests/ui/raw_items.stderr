@@ -1,0 +1,105 @@
+error[E0603]: struct `Accepts` is private
+ --> tests/ui/raw_items.rs:1:28
+  |
+1 | use pavia_server::methods::Accepts;
+  |                            ^^^^^^^ private struct
+  |
+note: the struct `Accepts` is defined here
+ --> src/methods.rs
+  |
+  | pub(crate) use accepts::Accepts;
+  |                ^^^^^^^^^^^^^^^^
+help: import `Accepts` directly
+  |
+1 | use pavia_server::methods::accepts::Accepts;
+  |                            +++++++++
+
+error[E0603]: struct `Handler` is private
+ --> tests/ui/raw_items.rs:2:28
+  |
+2 | use pavia_server::methods::Handler;
+  |                            ^^^^^^^ private struct
+  |
+note: the struct `Handler` is defined here
+ --> src/methods.rs
+  |
+  | pub(crate) use raw::{Handler, Kind, MethodEntry, MethodRegistry};
+  |                      ^^^^^^^
+help: import `Handler` directly
+  |
+2 | use pavia_server::methods::raw::Handler;
+  |                            +++++
+
+error[E0603]: enum `Kind` is private
+ --> tests/ui/raw_items.rs:3:28
+  |
+3 | use pavia_server::methods::Kind;
+  |                            ^^^^ private enum
+  |
+note: the enum `Kind` is defined here
+ --> src/methods.rs
+  |
+  | pub(crate) use raw::{Handler, Kind, MethodEntry, MethodRegistry};
+  |                               ^^^^
+  |
+ ::: src/methods/raw.rs
+  |
+  | #[non_exhaustive]
+  | ----------------- cannot be constructed because it is `#[non_exhaustive]`
+help: import `Kind` directly
+  |
+3 | use pavia_server::methods::raw::Kind;
+  |                            +++++
+
+error[E0603]: struct `MethodEntry` is private
+ --> tests/ui/raw_items.rs:4:28
+  |
+4 | use pavia_server::methods::MethodEntry;
+  |                            ^^^^^^^^^^^ private struct
+  |
+note: the struct `MethodEntry` is defined here
+ --> src/methods.rs
+  |
+  | pub(crate) use raw::{Handler, Kind, MethodEntry, MethodRegistry};
+  |                                     ^^^^^^^^^^^
+  |
+ ::: src/methods/raw.rs
+  |
+  | #[non_exhaustive]
+  | ----------------- cannot be constructed because it is `#[non_exhaustive]`
+help: import `MethodEntry` directly
+  |
+4 | use pavia_server::methods::raw::MethodEntry;
+  |                            +++++
+
+error[E0603]: struct `MethodRegistry` is private
+ --> tests/ui/raw_items.rs:5:28
+  |
+5 | use pavia_server::methods::MethodRegistry;
+  |                            ^^^^^^^^^^^^^^ private struct
+  |
+note: the struct `MethodRegistry` is defined here
+ --> src/methods.rs
+  |
+  | pub(crate) use raw::{Handler, Kind, MethodEntry, MethodRegistry};
+  |                                                  ^^^^^^^^^^^^^^
+help: import `MethodRegistry` directly
+  |
+5 | use pavia_server::methods::raw::MethodRegistry;
+  |                            +++++
+
+error[E0603]: struct `Yields` is private
+ --> tests/ui/raw_items.rs:6:28
+  |
+6 | use pavia_server::methods::Yields;
+  |                            ^^^^^^ private struct
+  |
+note: the struct `Yields` is defined here
+ --> src/methods.rs
+  |
+  | pub(crate) use yields::Yields;
+  |                ^^^^^^^^^^^^^^
+help: import `Yields` directly
+  |
+6 | use pavia_server::methods::yields::Yields;
+  |                            ++++++++

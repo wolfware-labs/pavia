@@ -8,7 +8,9 @@ use pavia_proto::data::{Codec, Value};
 use pavia_proto::error::ErrorStatus;
 use pavia_proto::registry::StatusCode;
 use pavia_proto::session::Config as SessionConfig;
-use pavia_server::methods::{Handler, MethodEntry, MethodRegistry, StatusError};
+use pavia_server::__private::{Handler, MethodEntry, register_server_method};
+use pavia_server::methods::StatusError;
+use pavia_server::service::Services;
 use runner::served;
 use runner::steps::{self, send_call};
 use runner::{Script, Verdict};
@@ -22,17 +24,15 @@ fn not_found() -> Handler {
   })
 }
 
-fn methods() -> Arc<MethodRegistry<Handler>> {
-  let mut methods = MethodRegistry::new();
-  methods
-    .register_server_method("users/get", MethodEntry::call(not_found()))
-    .unwrap();
-  methods
-    .register_server_method(
-      "users/find",
-      MethodEntry::call(not_found()).error::<BTreeMap<String, String>>(),
-    )
-    .unwrap();
+fn methods() -> Arc<Services> {
+  let mut methods = Services::new();
+  register_server_method(&mut methods, "users/get", MethodEntry::call(not_found())).unwrap();
+  register_server_method(
+    &mut methods,
+    "users/find",
+    MethodEntry::call(not_found()).error::<BTreeMap<String, String>>(),
+  )
+  .unwrap();
   Arc::new(methods)
 }
 

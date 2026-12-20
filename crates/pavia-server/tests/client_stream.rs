@@ -23,8 +23,9 @@ use pavia_proto::error::ErrorStatus;
 use pavia_proto::registry::StatusCode;
 use pavia_proto::session::Config as SessionConfig;
 use pavia_proto::stream::Shape;
-use pavia_server::__private::register_typed;
-use pavia_server::methods::{AcceptError, Accepts, Handler, HandlerError, MethodEntry, MethodRegistry, StatusError};
+use pavia_server::__private::{Accepts, Handler, MethodEntry, register_server_method, register_typed};
+use pavia_server::methods::{AcceptError, HandlerError, StatusError};
+use pavia_server::service::Services;
 use runner::served::{self, releases};
 use runner::steps::{
   self, BIG_ITEM_BYTES, MAX_CALLS_ONE, WINDOW_64_KIB, big_item_hex, expect_credit, expect_error, expect_result, nothing_more,
@@ -127,9 +128,9 @@ fn panics_on_an_undecodable_item() -> MethodEntry<Handler> {
   }))
 }
 
-fn methods() -> Arc<MethodRegistry<Handler>> {
+fn methods() -> Arc<Services> {
   let (gate, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
-  let mut methods = MethodRegistry::new();
+  let mut methods = Services::new();
   register_typed(&mut methods, "peer/typed", upload()).unwrap();
   let entries = [
     ("peer/upload", upload()),
@@ -145,7 +146,7 @@ fn methods() -> Arc<MethodRegistry<Handler>> {
     ("peer/upload_panics", panics_on_an_undecodable_item()),
   ];
   for (name, entry) in entries {
-    methods.register_server_method(name, entry).unwrap();
+    register_server_method(&mut methods, name, entry).unwrap();
   }
   Arc::new(methods)
 }

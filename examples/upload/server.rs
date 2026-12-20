@@ -11,8 +11,10 @@ use pavia_proto::data::Value;
 use pavia_proto::error::ErrorStatus;
 use pavia_proto::registry::StatusCode;
 use pavia_proto::stream::Shape;
+use pavia_server::__private::{Accepts, Handler, MethodEntry, register_server_method};
 use pavia_server::auth::Permissive;
-use pavia_server::methods::{Accepts, Handler, HandlerContext, HandlerError, MethodEntry, MethodRegistry, StatusError};
+use pavia_server::methods::{HandlerContext, HandlerError, StatusError};
+use pavia_server::service::Services;
 use pavia_server::sessions::Registry;
 use pavia_server::websocket::{Endpoint, Transport};
 use tokio::time::timeout;
@@ -51,9 +53,10 @@ async fn count(mut next: impl AsyncFnMut() -> Result<Option<Value>, HandlerError
   .map_err(|_| refusal(StatusCode::DeadlineExceeded, "upload took longer than 60 seconds"))?
 }
 
-fn methods() -> anyhow::Result<MethodRegistry<Handler>> {
-  let mut methods = MethodRegistry::new();
-  methods.register_server_method(
+fn methods() -> anyhow::Result<Services> {
+  let mut methods = Services::new();
+  register_server_method(
+    &mut methods,
     "files/upload",
     MethodEntry::call(Handler::client_stream(0, upload))
       .with_shape(Shape::ClientStream)

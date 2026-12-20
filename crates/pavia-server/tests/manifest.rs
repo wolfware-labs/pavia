@@ -15,8 +15,9 @@ use std::path::PathBuf;
 use pavia_contract::{Bytes, Contract, Timestamp, Uuid};
 use pavia_proto::data::Value;
 use pavia_proto::stream::Shape;
+use pavia_server::__private::{Handler, MethodEntry, register_client_method, register_server_method};
 use pavia_server::manifest;
-use pavia_server::methods::{Handler, MethodEntry, MethodRegistry};
+use pavia_server::service::Services;
 use serde_json::json;
 
 #[derive(Contract)]
@@ -84,13 +85,13 @@ fn client_methods() -> Vec<(&'static str, MethodEntry<()>)> {
   ]
 }
 
-fn registry(server: Vec<(&str, MethodEntry<Handler>)>, client: Vec<(&str, MethodEntry<()>)>) -> MethodRegistry<Handler> {
-  let mut methods = MethodRegistry::new();
+fn registry(server: Vec<(&str, MethodEntry<Handler>)>, client: Vec<(&str, MethodEntry<()>)>) -> Services {
+  let mut methods = Services::new();
   for (name, method) in server {
-    methods.register_server_method(name, method).unwrap();
+    register_server_method(&mut methods, name, method).unwrap();
   }
   for (name, method) in client {
-    methods.register_client_method(name, method).unwrap();
+    register_client_method(&mut methods, name, method).unwrap();
   }
   methods
 }

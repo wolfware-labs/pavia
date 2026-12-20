@@ -10,7 +10,9 @@ use std::time::Duration;
 use pavia_proto::data::{Codec, Value};
 use pavia_proto::session::Config as SessionConfig;
 use pavia_proto::stream::Shape;
-use pavia_server::methods::{Accepts, Handler, HandlerError, MethodEntry, MethodRegistry, Yields};
+use pavia_server::__private::{Accepts, Handler, MethodEntry, Yields, register_server_method};
+use pavia_server::methods::HandlerError;
+use pavia_server::service::Services;
 use runner::steps::{
   self, WINDOW_64_KIB, expect_credit, expect_error, expect_item, expect_result, handshake, nothing_more, send_call,
   send_cancel, send_credit, send_end, send_item,
@@ -24,20 +26,20 @@ fn window_item(marker: u8) -> String {
   char::from(b'a' + marker).to_string().repeat(16_381)
 }
 
-fn methods() -> Arc<MethodRegistry<Handler>> {
-  let mut methods = MethodRegistry::new();
+fn methods() -> Arc<Services> {
+  let mut methods = Services::new();
   let feed_panics = Handler::server_stream(0, |_, mut yields: Yields, _| async move {
     yields.send(Value::Unsigned(1)).await?;
     yields.send(Value::Unsigned(2)).await?;
     yields.send(Value::Unsigned(3)).await?;
     panic!("feed panicked after three items")
   });
-  methods
-    .register_server_method(
-      "test/feed_panics",
-      MethodEntry::call(feed_panics).with_shape(Shape::ServerStream).yields::<u64>(),
-    )
-    .unwrap();
+  register_server_method(
+    &mut methods,
+    "test/feed_panics",
+    MethodEntry::call(feed_panics).with_shape(Shape::ServerStream).yields::<u64>(),
+  )
+  .unwrap();
   let parked = Handler::server_stream(0, |_, mut yields: Yields, _| async move {
     for marker in 0..4 {
       yields.send(Value::Text(window_item(marker))).await?;
@@ -48,27 +50,27 @@ fn methods() -> Arc<MethodRegistry<Handler>> {
     }
     Ok::<(), HandlerError>(())
   });
-  methods
-    .register_server_method(
-      "test/parked_panics",
-      MethodEntry::call(parked).with_shape(Shape::ServerStream).yields::<String>(),
-    )
-    .unwrap();
+  register_server_method(
+    &mut methods,
+    "test/parked_panics",
+    MethodEntry::call(parked).with_shape(Shape::ServerStream).yields::<String>(),
+  )
+  .unwrap();
   let upload = Handler::client_stream(0, |_, mut accepts: Accepts, _| async move {
     if accepts.next().await?.is_some() {
       panic!("upload panicked after one item");
     }
     Ok::<Value, HandlerError>(Value::Null)
   });
-  methods
-    .register_server_method(
-      "test/upload_panics",
-      MethodEntry::call(upload)
-        .with_shape(Shape::ClientStream)
-        .accepts::<u64>()
-        .returns::<u64>(),
-    )
-    .unwrap();
+  register_server_method(
+    &mut methods,
+    "test/upload_panics",
+    MethodEntry::call(upload)
+      .with_shape(Shape::ClientStream)
+      .accepts::<u64>()
+      .returns::<u64>(),
+  )
+  .unwrap();
   let bidi = Handler::bidi(0, |_, mut yields: Yields, mut accepts: Accepts, _| async move {
     if let Some(item) = accepts.next().await? {
       yields.send(item).await?;
@@ -78,38 +80,38 @@ fn methods() -> Arc<MethodRegistry<Handler>> {
     }
     Ok::<(), HandlerError>(())
   });
-  methods
-    .register_server_method(
-      "test/bidi_panics",
-      MethodEntry::call(bidi)
-        .with_shape(Shape::Bidirectional)
-        .accepts::<u64>()
-        .yields::<u64>(),
-    )
-    .unwrap();
+  register_server_method(
+    &mut methods,
+    "test/bidi_panics",
+    MethodEntry::call(bidi)
+      .with_shape(Shape::Bidirectional)
+      .accepts::<u64>()
+      .yields::<u64>(),
+  )
+  .unwrap();
   let forever = Handler::server_stream(0, |_, mut yields: Yields, _| async move {
     yields.send(Value::Unsigned(1)).await?;
     std::future::pending::<()>().await;
     Ok::<(), HandlerError>(())
   });
-  methods
-    .register_server_method(
-      "test/forever",
-      MethodEntry::call(forever).with_shape(Shape::ServerStream).yields::<u64>(),
-    )
-    .unwrap();
-  methods
-    .register_server_method(
-      "test/panic",
-      MethodEntry::call(Handler::new(0, |_| async { panic!("handler failed") })),
-    )
-    .unwrap();
-  methods
-    .register_server_method(
-      "chat/send",
-      MethodEntry::call(Handler::new(0, |_| async { Value::Unsigned(42) })),
-    )
-    .unwrap();
+  register_server_method(
+    &mut methods,
+    "test/forever",
+    MethodEntry::call(forever).with_shape(Shape::ServerStream).yields::<u64>(),
+  )
+  .unwrap();
+  register_server_method(
+    &mut methods,
+    "test/panic",
+    MethodEntry::call(Handler::new(0, |_| async { panic!("handler failed") })),
+  )
+  .unwrap();
+  register_server_method(
+    &mut methods,
+    "chat/send",
+    MethodEntry::call(Handler::new(0, |_| async { Value::Unsigned(42) })),
+  )
+  .unwrap();
   Arc::new(methods)
 }
 

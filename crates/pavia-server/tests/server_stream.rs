@@ -12,8 +12,9 @@ use pavia_proto::error::ErrorStatus;
 use pavia_proto::registry::StatusCode;
 use pavia_proto::session::{Config as SessionConfig, ItemRefused};
 use pavia_proto::stream::Shape;
-use pavia_server::__private::register_typed;
-use pavia_server::methods::{Handler, HandlerError, ItemError, MethodEntry, MethodRegistry, StatusError, Yields};
+use pavia_server::__private::{Handler, MethodEntry, Yields, register_server_method, register_typed};
+use pavia_server::methods::{HandlerError, ItemError, StatusError};
+use pavia_server::service::Services;
 use runner::served::{self, releases};
 use runner::steps::{self, WINDOW_64_KIB, expect_end, expect_error, expect_item, nothing_more, send_call, send_credit};
 use runner::{Script, Verdict};
@@ -163,11 +164,11 @@ fn waits_for(signal: Arc<Notify>) -> MethodEntry<Handler> {
   }))
 }
 
-fn methods() -> Arc<MethodRegistry<Handler>> {
+fn methods() -> Arc<Services> {
   let release = Arc::new(Notify::new());
   let releasing = Arc::clone(&release);
   let abandoned = Arc::new(Notify::new());
-  let mut methods = MethodRegistry::new();
+  let mut methods = Services::new();
   let typed = feed(|mut yields| async move {
     assert!(matches!(yields.send(Value::Bool(true)).await, Err(ItemError::Typed(_))));
     yields.send(Value::Unsigned(1)).await?;
@@ -196,7 +197,7 @@ fn methods() -> Arc<MethodRegistry<Handler>> {
     ),
   ];
   for (name, entry) in entries {
-    methods.register_server_method(name, entry).unwrap();
+    register_server_method(&mut methods, name, entry).unwrap();
   }
   Arc::new(methods)
 }

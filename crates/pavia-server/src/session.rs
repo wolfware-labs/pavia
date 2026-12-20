@@ -37,6 +37,7 @@ use crate::methods::{
   Accepts, ClientMethods, Delivered, EndpointContext, Finished, Handler, HandlerContext, HandlerError, Kind, MethodEntry,
   MethodName, MethodRegistry, Pull, Running, Typing, Undeclared, Yielded, Yields, encode,
 };
+use crate::service::Services;
 use crate::session_id;
 use crate::sessions::{self, Handle, Inbox, Queued, Registration, Registry, Welcomed};
 use crate::websocket::{CLOSE_FLUSH, Inbound, Received, Transport, TransportError};
@@ -63,7 +64,7 @@ type Authenticating<'a> = Caught<'a, Result<Principal, AuthFailure>>;
 /// Before WELCOME nothing can reach it (§14), and a session whose WELCOME cannot be written never
 /// joins.
 ///
-/// Each CALL from the client runs the server method of that name from `methods` on a task of its
+/// Each CALL from the client runs the server method of that name from `services` on a task of its
 /// own, so a slow handler holds up no other call, and its value goes back as RESULT (§8.2, §8.4).
 /// A unary client call's deadline runs from receipt (§8.6). The server applies
 /// [`SessionConfig::default_deadline`] and [`SessionConfig::max_deadline`]. At expiry the
@@ -81,23 +82,23 @@ type Authenticating<'a> = Caught<'a, Result<Principal, AuthFailure>>;
 /// call's task (UNAUTHENTICATED for an anonymous session, PERMISSION_DENIED otherwise). An
 /// authorizer panic answers INTERNAL with `nx`. Once the handler starts, no answer carries `nx`.
 /// A call whose shape the method's handler does not serve is answered UNIMPLEMENTED with `nx` right after
-/// the shape check. A client-stream handler ([`Handler::client_stream`]) takes each item
-/// the caller sent through its [`Accepts`]: each [`Accepts::next`] asks the session for the next
-/// item, which the session takes out of the call's queue and grants the caller's credit back for
+/// the shape check. A client-stream handler reads the caller's items in order.
+/// Each read asks the session for the next item. The session takes that item out of
+/// the call's queue and grants the caller's credit back
 /// (§6.4), so a handler that stops taking items stops the caller once its starting credit is spent.
 /// The item is decoded on the handler's task in the session codec within the configured
 /// `max_depth` and `max_decoded`. The handler's return answers the call, early or not: an early RESULT or ERROR frees
 /// the call's `max_calls` slot and its queue, and the ITEMs and END still in flight are ignored. An
 /// ITEM that does not decode answers ERROR INVALID_ARGUMENT, without `nx` and not logged, whatever
 /// the handler returns or does next, and stops the handler (§8.10); a CANCEL that comes first is
-/// answered CANCELLED instead. A server-stream handler ([`Handler::server_stream`]) sends each item through its
-/// [`Yields`]: the session sends it as ITEM, in order, or refuses it to the
+/// answered CANCELLED instead. A server-stream handler sends items to the session.
+/// The session sends each ITEM in order or refuses it to the
 /// handler, sending nothing, when it does not encode or is above the client's `max_frame` (§6.4,
 /// §12.3), and the call stays open. Its return ends the call with END after the last item, or with
 /// ERROR as a unary handler's error would (§8.3). An item the client's credit on the call does not
 /// cover waits in the session, its `send` still pending, and goes out once a CREDIT covers it
 /// (§6.4); nothing times the wait out until a deadline bounds the call (#91), so a handler
-/// should not hold pooled resources across [`Yields::send`]. A waiting item whose call is cancelled
+/// should not hold pooled resources while sending an item. A waiting item whose call is cancelled
 /// or answered, or whose `send` was already dropped when the credit covers it, is never sent; a
 /// `send` dropped while that credit arrives may still have its item sent. A handler's
 /// [`StatusError`](crate::methods::StatusError) is answered as
@@ -116,7 +117,7 @@ type Authenticating<'a> = Caught<'a, Result<Principal, AuthFailure>>;
 /// the session logs five failures and one final notice. It counts calls and notifications
 /// separately. Each call still gets its answer.
 ///
-/// A bidirectional handler ([`Handler::bidi`]) has both: it takes the caller's items and sends its
+/// A bidirectional handler uses both streams. It takes the caller's items and sends its
 /// own, and the two halves of the call close independently. Its `Ok(())` sends END and closes only
 /// the response half; the call stays open, holding its `max_calls` slot, until the caller's END or
 /// CANCEL (§6.3). The caller's items the handler did not take, those queued at that END and those
@@ -126,17 +127,17 @@ type Authenticating<'a> = Caught<'a, Result<Principal, AuthFailure>>;
 /// ITEM per message gets one CREDIT per message. Items behind an empty ITEM, which the session
 /// drops, are granted back the same way. An error ends the call with ERROR at once, frees its slot
 /// and its queue, and the caller's items and END still in flight are ignored. A handler that
-/// dropped its [`Accepts`] while it runs takes nothing more, and the caller stalls at its starting
+/// dropped its input stream while it runs takes nothing more, and the caller stalls at its starting
 /// credit until the handler returns (§6.4). An item that does not decode answers
 /// ERROR INVALID_ARGUMENT after the items the handler already sent, and a CANCEL before the
 /// handler's END answers CANCELLED.
-/// A handler made with [`Handler::with_context`] can notify the client through its
+/// A handler can notify the client through its
 /// [`HandlerContext`] while it runs: each NOTIFY goes out on the control stream in the order the
 /// handler sent it, with nothing ordering it against the call's answer (§8.9, §9.1). The
 /// application calls a method of the client through the session's [`Handle`], or a handler through
 /// its context: the call goes out on the next odd stream and waits for the client's answer, and a
 /// call still waiting when the session ends fails with UNAVAILABLE (§8.8). A call or notification
-/// to a client method `methods` does not declare as a method of that kind, or with another number
+/// to a client method `services` does not declare as a method of that kind, or with another number
 /// of arguments than its declared params, is refused before anything is sent: the call fails with
 /// `nx`, UNIMPLEMENTED for an undeclared name and INVALID_ARGUMENT for a method declared as a
 /// notification or a wrong count, as a callee answers them (§8.2), and UNIMPLEMENTED for a method
@@ -191,7 +192,7 @@ type Authenticating<'a> = Caught<'a, Result<Principal, AuthFailure>>;
 pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
   mut transport: Transport,
   registry: &Registry,
-  methods: &MethodRegistry<Handler>,
+  services: &Services,
   authenticator: &A,
   authorizer: &Arc<Z>,
 ) -> Ending {
@@ -206,7 +207,7 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
     registration: None,
   };
   let mut calls = Calls {
-    methods,
+    methods: &services.registry,
     codec: Codec::Cbor,
     authorizer: Arc::clone(authorizer),
     principal: Arc::new(Principal::anonymous()),
@@ -219,7 +220,7 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
     running: JoinSet::new(),
     streams: HashMap::new(),
     tasks: HashMap::new(),
-    endpoint: EndpointContext::new(registry.clone(), methods, transport.config()),
+    endpoint: EndpointContext::new(registry.clone(), services, transport.config()),
     id: None,
     lane: Lane::default(),
     outgoing: Outgoing::default(),
@@ -584,13 +585,13 @@ fn validate_call<'m>(
   let Some((name, method)) = methods.server_entry(&call.method) else {
     return Err(Refusal::new(StatusCode::Unimplemented, "unknown method"));
   };
-  let Kind::Call { shape, .. } = method.kind else {
+  let Kind::Call { shape, .. } = method.kind() else {
     return Err(Refusal::new(StatusCode::InvalidArgument, "method takes NOTIFY, not CALL"));
   };
   if Shape::try_from(call.shape) != Ok(shape) {
     return Err(Refusal::new(StatusCode::InvalidArgument, "shape does not match the method"));
   }
-  if !method.handler.serves(shape) {
+  if !method.handler().serves(shape) {
     let msg = format!("the handler does not serve {} calls", manifest_shape(shape).name());
     return Err(Refusal::new(StatusCode::Unimplemented, msg));
   }
@@ -614,7 +615,7 @@ fn arguments(data: &Bytes, codec: Codec, limits: &DataLimits, method: &MethodEnt
       )),
     };
   }
-  let handler = &method.handler;
+  let handler = method.handler();
   let arguments = match data::decode(data, codec, limits) {
     Ok(Value::Array(arguments)) => arguments,
     Ok(_) => return Err(Refusal::new(StatusCode::InvalidArgument, "arguments are not an array")),
@@ -735,7 +736,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
   /// The sink of the call on `stream` that `entry` serves: one that reaches the session for a
   /// server-stream or bidirectional handler, a closed one for any other, so a unary call holds no sender.
   fn yields(&self, stream: u64, entry: &MethodEntry<Handler>) -> Yields {
-    if entry.handler.shape().callee_streams() {
+    if entry.handler().shape().callee_streams() {
       Yields::new(stream, self.codec, self.items.clone(), entry.typing().cloned())
     } else {
       Yields::closed(self.codec)
@@ -754,7 +755,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
   /// handler returns: a real one with a slot in `slots` for a client-stream or bidirectional handler, a closed one
   /// for any other, so a call that takes no items holds no channel.
   fn accepts(&mut self, stream: u64, entry: &MethodEntry<Handler>) -> (Accepts, Option<Arc<AtomicBool>>) {
-    if !entry.handler.shape().caller_streams() {
+    if !entry.handler().shape().caller_streams() {
       return (Accepts::closed(self.codec), None);
     }
     let (delivery, delivered) = mpsc::channel(1);
@@ -792,7 +793,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
       Ok(approved) => approved,
       Err(refusal) => return session.refuse(admission, refusal.status, refusal.msg, Instant::now().into_std()),
     };
-    let (method, handler) = (name.clone(), entry.handler.clone());
+    let (method, handler) = (name.clone(), entry.handler().clone());
     let authorizer = Arc::clone(&self.authorizer);
     let context = self.context();
     let yields = self.yields(stream, entry);

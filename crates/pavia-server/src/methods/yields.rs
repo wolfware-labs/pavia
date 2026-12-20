@@ -120,7 +120,7 @@ pub(crate) struct Yielded {
   pub(crate) reply: oneshot::Sender<Result<(), ItemRefused>>,
 }
 
-/// Why [`Yields::send`] sent nothing.
+/// Why a handler could not send a stream item.
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum ItemError {

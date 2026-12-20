@@ -13,15 +13,16 @@ use axum::routing::get;
 use pavia_axum::{router, serve};
 use pavia_proto::data::Value;
 use pavia_proto::session::ValidConfig;
+use pavia_server::__private::{Handler, MethodEntry, register_server_method};
 use pavia_server::auth::{AllowAll, Permissive};
 use pavia_server::manifest::manifest;
-use pavia_server::methods::{Handler, MethodEntry, MethodRegistry};
+use pavia_server::service::Services;
 use pavia_server::session;
 use pavia_server::sessions::Registry;
 use pavia_server::websocket::{Config, Endpoint};
 use tokio::net::TcpListener;
 
-fn mount(path: &str, name: &str, methods: MethodRegistry<Handler>) -> Result<Router, Box<dyn Error>> {
+fn mount(path: &str, name: &str, methods: Services) -> Result<Router, Box<dyn Error>> {
   let config = Config::new(path, &ValidConfig::default()).with_manifest(&manifest(name, &methods)?)?;
   let methods = Arc::new(methods);
   let sessions = Registry::new();
@@ -37,16 +38,17 @@ fn mount(path: &str, name: &str, methods: MethodRegistry<Handler>) -> Result<Rou
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
-  let mut chat = MethodRegistry::new();
+  let mut chat = Services::new();
   let echo = Handler::new(1, |mut arguments| async move { arguments.remove(0) });
-  chat.register_server_method(
+  register_server_method(
+    &mut chat,
     "chat/echo",
     MethodEntry::call(echo).param::<String>("text").returns::<String>(),
   )?;
 
-  let mut admin = MethodRegistry::new();
+  let mut admin = Services::new();
   let status = Handler::new(0, |_| async { Value::Text("ready".into()) });
-  admin.register_server_method("admin/status", MethodEntry::call(status).returns::<String>())?;
+  register_server_method(&mut admin, "admin/status", MethodEntry::call(status).returns::<String>())?;
 
   let app = Router::new()
     .route("/health", get(|| async { "ok" }))

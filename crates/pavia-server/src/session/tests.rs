@@ -36,9 +36,10 @@ use super::{Calls, Disclosure, Lane, Outgoing, Refusal, RunningCall, Slot, Stop,
 use crate::__private::register_typed;
 use crate::auth::{AllowAll, AuthFailure, Authenticator, Authorizer, Permissive, Principal, RequestContext};
 use crate::methods::{
-  Delivered, EndpointContext, Finished, Handler, HandlerContext, HandlerError, ItemError, MethodEntry, MethodName,
-  MethodRegistry, Pull, StatusError, Yielded,
+  Delivered, EndpointContext, Finished, Handler, HandlerContext, HandlerError, ItemError, MethodEntry, MethodName, Pull,
+  StatusError, Yielded,
 };
+use crate::service::Services;
 use crate::sessions::{
   CallError, CallOptions, Calling, Claim, DEFAULT_CALL_DEADLINE, GroupName, Handle, QUEUE, Queued, Registry, Target, Welcomed,
 };
@@ -59,19 +60,12 @@ async fn listen_with<A: Authenticator + 'static>(
   config: SessionConfig,
   authenticator: Arc<A>,
 ) -> (SocketAddr, oneshot::Receiver<Ending>) {
-  listen_serving(
-    registry,
-    Arc::new(MethodRegistry::new()),
-    config,
-    authenticator,
-    Arc::new(AllowAll),
-  )
-  .await
+  listen_serving(registry, Arc::new(Services::new()), config, authenticator, Arc::new(AllowAll)).await
 }
 
 async fn listen_serving<A: Authenticator + 'static, Z: Authorizer + 'static>(
   registry: Registry,
-  methods: Arc<MethodRegistry<Handler>>,
+  methods: Arc<Services>,
   config: SessionConfig,
   authenticator: Arc<A>,
   authorizer: Arc<Z>,
@@ -736,7 +730,7 @@ async fn authenticator_panic_on_drop_at_the_handshake_deadline_still_ends_the_se
   let (log, _guard) = capture_log();
   let (endpoint, mut endings) = recording_with(
     &Registry::new(),
-    MethodRegistry::new(),
+    Services::new(),
     short_timeout(),
     Arc::new(PendingAuthentication),
     Arc::new(AllowAll),
@@ -1062,7 +1056,7 @@ type Boxed = Pin<Box<dyn Future<Output = ()> + Send>>;
 
 fn recording(
   registry: &Registry,
-  methods: MethodRegistry<Handler>,
+  methods: Services,
   config: SessionConfig,
 ) -> (
   Endpoint<impl Fn(Transport) -> Boxed + Clone + Send + Sync + 'static>,
@@ -1074,7 +1068,7 @@ fn recording(
 /// Records every ending with the supplied authentication and authorization policies.
 fn recording_with<A: Authenticator + 'static, Z: Authorizer + 'static>(
   registry: &Registry,
-  methods: MethodRegistry<Handler>,
+  methods: Services,
   config: SessionConfig,
   auth: Arc<A>,
   authorizer: Arc<Z>,
@@ -1126,7 +1120,7 @@ where
 #[tokio::test]
 async fn handlers_change_only_their_own_sessions_group_membership() {
   let registry = Registry::new();
-  let mut methods = MethodRegistry::new();
+  let mut methods = Services::new();
   let join = Handler::with_context(0, |context: HandlerContext, _| async move {
     context
       .join_group(&GroupName::parse("room:42").unwrap())
@@ -1136,8 +1130,12 @@ async fn handlers_change_only_their_own_sessions_group_membership() {
   let leave = Handler::with_context(0, |context: HandlerContext, _| async move {
     Ok(Arg::Bool(context.leave_group("room:42")))
   });
-  methods.register_server_method("room/join", MethodEntry::call(join)).unwrap();
   methods
+    .registry
+    .register_server_method("room/join", MethodEntry::call(join))
+    .unwrap();
+  methods
+    .registry
     .register_server_method("room/leave", MethodEntry::call(leave))
     .unwrap();
   let (endpoint, mut endings) = recording(&registry, methods, SessionConfig::default());
@@ -1190,13 +1188,7 @@ fn closed_with(endings: &[Ending], code: CloseCode, by: Side) -> usize {
 async fn leaves_the_registry_empty_after_ten_thousand_sessions() {
   let registry = Registry::new();
   let auth = Recording::answering(Some(Ok(Principal::for_user("shared"))));
-  let (endpoint, mut endings) = recording_with(
-    &registry,
-    MethodRegistry::new(),
-    SessionConfig::default(),
-    auth,
-    Arc::new(AllowAll),
-  );
+  let (endpoint, mut endings) = recording_with(&registry, Services::new(), SessionConfig::default(), auth, Arc::new(AllowAll));
   let mut clients = tokio::task::JoinSet::new();
   let shared = GroupName::parse("g").unwrap();
   for client in 0..50 {
@@ -1237,7 +1229,7 @@ async fn removes_a_session_once_when_its_close_meets_the_idle_timeout() {
   let mut config = SessionConfig::default();
   config.heartbeat = Duration::from_millis(5);
   config.idle_timeout = Duration::from_millis(20);
-  let (endpoint, mut endings) = recording(&registry, MethodRegistry::new(), config);
+  let (endpoint, mut endings) = recording(&registry, Services::new(), config);
   for cycle in 0..200 {
     let (mut socket, _) = welcomed_over_duplex(&endpoint).await;
     tokio::time::sleep(Duration::from_micros(cycle * 200)).await;
@@ -1310,14 +1302,7 @@ async fn never_registers_a_session_whose_welcome_cannot_be_written() {
     let authenticator = Arc::clone(&authenticator);
     let ended = ended.lock().unwrap().take();
     Box::pin(async move {
-      let ending = run(
-        transport,
-        &registry,
-        &MethodRegistry::new(),
-        &*authenticator,
-        &Arc::new(AllowAll),
-      )
-      .await;
+      let ending = run(transport, &registry, &Services::new(), &*authenticator, &Arc::new(AllowAll)).await;
       if let Some(ended) = ended {
         let _ = ended.send(ending);
       }
@@ -1356,7 +1341,7 @@ fn refuses_late_notification(handle: &Handle) -> bool {
 #[tokio::test]
 async fn refuses_commands_while_the_closing_frame_is_written() {
   let registry = Registry::new();
-  let (endpoint, mut endings) = recording(&registry, MethodRegistry::new(), SessionConfig::default());
+  let (endpoint, mut endings) = recording(&registry, Services::new(), SessionConfig::default());
   let armed: Arc<Mutex<Option<Handle>>> = Arc::default();
   let refused = Arc::new(Mutex::new(None));
   let (probed, probe_armed, probe_refused) = (registry.clone(), Arc::clone(&armed), Arc::clone(&refused));
@@ -1382,7 +1367,7 @@ async fn refuses_commands_while_the_closing_frame_is_written() {
 #[tokio::test]
 async fn refuses_commands_once_a_failed_write_ends_the_session() {
   let registry = Registry::new();
-  let (endpoint, mut endings) = recording(&registry, MethodRegistry::new(), SessionConfig::default());
+  let (endpoint, mut endings) = recording(&registry, Services::new(), SessionConfig::default());
   let armed: Arc<Mutex<Option<(Handle, bool)>>> = Arc::default();
   let refused = Arc::new(Mutex::new(None));
   let (probed, probe_armed, probe_refused) = (registry.clone(), Arc::clone(&armed), Arc::clone(&refused));
@@ -1502,11 +1487,12 @@ fn assert_error(answer: &Answer, stream: u64, code: u8) {
   assert_eq!(answer.header.get(&45), None);
 }
 
-fn chat() -> (Arc<MethodRegistry<Handler>>, Arc<AtomicUsize>) {
+fn chat() -> (Arc<Services>, Arc<AtomicUsize>) {
   let runs = Arc::new(AtomicUsize::new(0));
   let counted = Arc::clone(&runs);
-  let mut methods = MethodRegistry::new();
+  let mut methods = Services::new();
   methods
+    .registry
     .register_server_method(
       "chat/send",
       MethodEntry::call(Handler::new(2, move |arguments: Vec<Arg>| {
@@ -1521,12 +1507,15 @@ fn chat() -> (Arc<MethodRegistry<Handler>>, Arc<AtomicUsize>) {
     )
     .unwrap();
   methods
+    .registry
     .register_server_method("chat/ping", MethodEntry::call(Handler::new(0, |_| async { Arg::Null })))
     .unwrap();
   methods
+    .registry
     .register_server_method("chat/typing", MethodEntry::notify(Handler::new(0, |_| async { Arg::Null })))
     .unwrap();
   methods
+    .registry
     .register_server_method(
       "chat/crash",
       MethodEntry::call(Handler::new(0, |_| async { panic!("the handler fails") })),
@@ -1535,16 +1524,16 @@ fn chat() -> (Arc<MethodRegistry<Handler>>, Arc<AtomicUsize>) {
   (Arc::new(methods), runs)
 }
 
-async fn serving(methods: Arc<MethodRegistry<Handler>>) -> Socket {
+async fn serving(methods: Arc<Services>) -> Socket {
   serving_with(methods, SessionConfig::default()).await
 }
 
-async fn serving_with(methods: Arc<MethodRegistry<Handler>>, config: SessionConfig) -> Socket {
+async fn serving_with(methods: Arc<Services>, config: SessionConfig) -> Socket {
   serving_as(methods, config, Arc::new(AllowAll)).await.0
 }
 
 async fn serving_as<Z: Authorizer + 'static>(
-  methods: Arc<MethodRegistry<Handler>>,
+  methods: Arc<Services>,
   config: SessionConfig,
   authorizer: Arc<Z>,
 ) -> (Socket, SessionId) {
@@ -1554,7 +1543,7 @@ async fn serving_as<Z: Authorizer + 'static>(
   (socket, session)
 }
 
-async fn serving_in_json(methods: Arc<MethodRegistry<Handler>>) -> Socket {
+async fn serving_in_json(methods: Arc<Services>) -> Socket {
   let mut config = SessionConfig::default();
   config.codecs = vec![Codec::Json];
   welcoming(Registry::new(), methods, config, hello_frame_with(b"json")).await.0
@@ -1562,7 +1551,7 @@ async fn serving_in_json(methods: Arc<MethodRegistry<Handler>>) -> Socket {
 
 async fn welcoming(
   registry: Registry,
-  methods: Arc<MethodRegistry<Handler>>,
+  methods: Arc<Services>,
   config: SessionConfig,
   hello: Vec<u8>,
 ) -> (Socket, BTreeMap<u64, Value>) {
@@ -1599,7 +1588,7 @@ async fn compatible_arguments_reach_calls_and_notifications() {
   }
 
   for codec in [Codec::Cbor, Codec::Json] {
-    let mut methods = MethodRegistry::new();
+    let mut methods = Services::new();
     let (sent, mut seen) = mpsc::unbounded_channel();
     let handler = Handler::new(1, move |args| {
       sent.send(args).unwrap();
@@ -1648,7 +1637,7 @@ async fn compatible_arguments_reach_calls_and_notifications() {
 async fn refuses_a_wrong_typed_argument_before_dispatch() {
   let runs = Arc::new(AtomicUsize::new(0));
   let counted = Arc::clone(&runs);
-  let mut methods = MethodRegistry::new();
+  let mut methods = Services::new();
   let handler = Handler::new(1, move |_| {
     counted.fetch_add(1, Ordering::SeqCst);
     async { Arg::Null }
@@ -1673,11 +1662,11 @@ async fn refuses_a_wrong_typed_argument_before_dispatch() {
 
 #[tokio::test]
 async fn decodes_decimal_json_arguments_only_for_typed_methods() {
-  let mut methods = MethodRegistry::new();
+  let mut methods = Services::new();
   let check = Handler::new(1, |args| async move { Arg::Bool(args == [Arg::Unsigned(42)]) });
   let entry = MethodEntry::call(check).param::<u64>("n").returns::<bool>();
   register_typed(&mut methods, "chat/count", entry.clone()).unwrap();
-  methods.register_server_method("chat/raw", entry).unwrap();
+  methods.registry.register_server_method("chat/raw", entry).unwrap();
   let mut socket = serving_in_json(Arc::new(methods)).await;
   send(&mut socket, call_frame(2, "chat/count", br#"["42"]"#)).await;
   assert_eq!(next_answer(&mut socket).await.data, b"true");
@@ -1691,8 +1680,8 @@ async fn decodes_decimal_json_arguments_only_for_typed_methods() {
 async fn drops_and_logs_a_notification_with_a_wrong_typed_argument() {
   let (log, _logging) = capture_log();
   let (methods, record, _) = notified();
-  let mut methods = (*methods).clone();
-  let handler = methods.server_method("chat/typing").unwrap().handler.clone();
+  let mut methods = Arc::try_unwrap(methods).unwrap();
+  let handler = methods.registry.server_method("chat/typing").unwrap().handler().clone();
   register_typed(&mut methods, "chat/count", MethodEntry::notify(handler).param::<u64>("n")).unwrap();
   let (mut socket, session) = serving_notified(Arc::new(methods)).await;
   send(&mut socket, notification_frame("chat/count", GENERAL)).await;
@@ -1911,12 +1900,13 @@ async fn answers_internal_when_the_handler_panics_and_keeps_the_session() {
   assert_eq!(next_answer(&mut socket).await.frame_type, 0x13);
 }
 
-fn slow() -> (MethodRegistry<Handler>, Arc<Semaphore>, Arc<AtomicUsize>) {
+fn slow() -> (Services, Arc<Semaphore>, Arc<AtomicUsize>) {
   let gate = Arc::new(Semaphore::new(0));
   let runs = Arc::new(AtomicUsize::new(0));
   let (held, counted) = (Arc::clone(&gate), Arc::clone(&runs));
-  let mut methods = MethodRegistry::new();
+  let mut methods = Services::new();
   methods
+    .registry
     .register_server_method(
       "chat/slow",
       MethodEntry::call(Handler::new(0, move |_| {
@@ -1936,6 +1926,7 @@ fn slow() -> (MethodRegistry<Handler>, Arc<Semaphore>, Arc<AtomicUsize>) {
 async fn panic_isolation_keeps_a_call_running_in_another_session() {
   let (mut methods, gate, runs) = slow();
   methods
+    .registry
     .register_server_method(
       "chat/crash",
       MethodEntry::call(Handler::new(0, |_| async { panic!("handler failed") })),
@@ -1957,6 +1948,7 @@ async fn panic_isolation_keeps_a_call_running_in_another_session() {
 async fn answers_a_fast_call_while_a_slow_one_runs() {
   let (mut methods, gate, _) = slow();
   methods
+    .registry
     .register_server_method(
       "chat/fast",
       MethodEntry::call(Handler::new(0, |_| async { Arg::Text("fast".into()) })),
@@ -1972,8 +1964,9 @@ async fn answers_a_fast_call_while_a_slow_one_runs() {
 
 #[tokio::test]
 async fn answers_internal_when_the_result_does_not_encode() {
-  let mut methods = MethodRegistry::new();
+  let mut methods = Services::new();
   methods
+    .registry
     .register_server_method("chat/odd", MethodEntry::call(Handler::new(0, |_| async { Arg::Simple(25) })))
     .unwrap();
   let mut socket = serving(Arc::new(methods)).await;
@@ -1983,8 +1976,9 @@ async fn answers_internal_when_the_result_does_not_encode() {
 
 #[tokio::test]
 async fn answers_internal_when_a_handler_panics_before_its_future_runs() {
-  let mut methods = MethodRegistry::new();
+  let mut methods = Services::new();
   methods
+    .registry
     .register_server_method(
       "chat/early",
       MethodEntry::call(Handler::new(0, |_| -> std::future::Ready<Arg> {
@@ -1993,6 +1987,7 @@ async fn answers_internal_when_a_handler_panics_before_its_future_runs() {
     )
     .unwrap();
   methods
+    .registry
     .register_server_method("chat/ping", MethodEntry::call(Handler::new(0, |_| async { Arg::Null })))
     .unwrap();
   let mut socket = serving(Arc::new(methods)).await;
@@ -2004,11 +1999,16 @@ async fn answers_internal_when_a_handler_panics_before_its_future_runs() {
 
 #[tokio::test]
 async fn an_untyped_clone_uses_the_handlers_count_and_the_wire_value() {
-  let mut methods = MethodRegistry::new();
+  let mut methods = Services::new();
   let echo = Handler::new(1, |mut args| async move { args.remove(0) });
   register_typed(&mut methods, "chat/typed", MethodEntry::call(echo).param::<u64>("a")).unwrap();
-  let clone = methods.server_method("chat/typed").unwrap().clone().param::<String>("b");
-  methods.register_server_method("chat/raw", clone).unwrap();
+  let clone = methods
+    .registry
+    .server_method("chat/typed")
+    .unwrap()
+    .clone()
+    .param::<String>("b");
+  methods.registry.register_server_method("chat/raw", clone).unwrap();
   let mut socket = serving_in_json(Arc::new(methods)).await;
   send(&mut socket, call_frame(2, "chat/raw", b"[42]")).await;
   let answer = next_answer(&mut socket).await;
@@ -2030,8 +2030,9 @@ async fn answers_calls_in_json_when_the_session_negotiated_it() {
 
 #[tokio::test]
 async fn answers_internal_in_json_for_a_result_holding_bytes() {
-  let mut methods = MethodRegistry::new();
+  let mut methods = Services::new();
   methods
+    .registry
     .register_server_method(
       "chat/blob",
       MethodEntry::call(Handler::new(0, |_| async { Arg::Bytes(vec![1]) })),
@@ -2050,12 +2051,13 @@ impl Drop for Dropped {
   }
 }
 
-fn forever() -> (MethodRegistry<Handler>, Arc<AtomicBool>, Arc<AtomicBool>) {
+fn forever() -> (Services, Arc<AtomicBool>, Arc<AtomicBool>) {
   let dropped = Arc::new(AtomicBool::new(false));
   let started = Arc::new(AtomicBool::new(false));
   let (flag, running) = (Arc::clone(&dropped), Arc::clone(&started));
-  let mut methods = MethodRegistry::new();
+  let mut methods = Services::new();
   methods
+    .registry
     .register_server_method(
       "chat/forever",
       MethodEntry::call(Handler::new(0, move |_| {
@@ -2084,8 +2086,9 @@ async fn drops_running_handlers_when_the_session_ends() {
 
 #[tokio::test]
 async fn refuses_a_call_whose_shape_differs_from_the_method() {
-  let mut methods = MethodRegistry::new();
+  let mut methods = Services::new();
   methods
+    .registry
     .register_server_method(
       "chat/history",
       MethodEntry::call(Handler::new(0, |_| async { Arg::Null })).with_shape(Shape::ServerStream),
@@ -2108,7 +2111,7 @@ fn unary_call(method: &str, data: &'static [u8], meta: Option<Meta>) -> Call {
 
 fn refusal(call: &Call, idempotency: bool) -> Option<Refusal> {
   let (methods, _) = chat();
-  validate_call(call, &methods, Codec::Cbor, &DataLimits::default(), idempotency).err()
+  validate_call(call, &methods.registry, Codec::Cbor, &DataLimits::default(), idempotency).err()
 }
 
 #[test]
@@ -2282,7 +2285,7 @@ impl Authorizer for OnlyUserOne {
 async fn hands_a_handler_the_principal_of_its_own_session() {
   for user in [Some("u-42"), None] {
     let (sent, mut notices) = mpsc::unbounded_channel();
-    let mut methods = MethodRegistry::new();
+    let mut methods = Services::new();
     let who = Handler::with_context(0, |context: HandlerContext, _| async move {
       Ok(context.principal().user().map_or(Arg::Null, |id| Arg::Text(id.to_owned())))
     });
@@ -2293,8 +2296,12 @@ async fn hands_a_handler_the_principal_of_its_own_session() {
         Ok(Arg::Null)
       }
     });
-    methods.register_server_method("who/call", MethodEntry::call(who)).unwrap();
     methods
+      .registry
+      .register_server_method("who/call", MethodEntry::call(who))
+      .unwrap();
+    methods
+      .registry
       .register_server_method("who/notice", MethodEntry::notify(notice))
       .unwrap();
     let registry = Registry::new();
@@ -2360,7 +2367,7 @@ async fn hands_the_authorizer_the_session_principal_and_the_method() {
 fn refuses_a_matching_shape_its_handler_does_not_serve() {
   let unary = || Handler::new(0, |_| async { Arg::Null });
   let stream = || Handler::server_stream(0, |_, _, _| async { Ok(()) });
-  let mut methods = MethodRegistry::new();
+  let mut methods = Services::new();
   let entries = [
     ("chat/history", unary(), Shape::ServerStream),
     ("chat/upload", unary(), Shape::ClientStream),
@@ -2370,6 +2377,7 @@ fn refuses_a_matching_shape_its_handler_does_not_serve() {
   ];
   for (name, handler, shape) in entries {
     methods
+      .registry
       .register_server_method(name, MethodEntry::call(handler).with_shape(shape))
       .unwrap();
   }
@@ -2384,7 +2392,7 @@ fn refuses_a_matching_shape_its_handler_does_not_serve() {
     let mut call = unary_call(method, &[0x80], None);
     call.shape = shape;
     assert_eq!(
-      validate_call(&call, &methods, Codec::Cbor, &DataLimits::default(), false).err(),
+      validate_call(&call, &methods.registry, Codec::Cbor, &DataLimits::default(), false).err(),
       msg.map(|msg| Refusal::new(StatusCode::Unimplemented, msg)),
       "{method}"
     );
@@ -2409,7 +2417,7 @@ fn refuses_a_matching_shape_its_handler_does_not_serve() {
     let mut call = unary_call(method, data, None);
     call.shape = shape;
     assert_eq!(
-      validate_call(&call, &methods, Codec::Cbor, &DataLimits::default(), false).err(),
+      validate_call(&call, &methods.registry, Codec::Cbor, &DataLimits::default(), false).err(),
       Some(Refusal::new(code, msg)),
       "{method}"
     );
@@ -2431,7 +2439,7 @@ async fn ends_a_stream_whose_handler_returned_and_refuses_its_later_items() {
   let sent = Arc::new(Mutex::new(Some(sent)));
   let (go, going) = oneshot::channel::<()>();
   let going = Arc::new(Mutex::new(Some(going)));
-  let mut methods = MethodRegistry::new();
+  let mut methods = Services::new();
   let leaking = Handler::server_stream(0, move |_, mut yields, _| {
     let (sent, going) = (sent.lock().unwrap().take(), going.lock().unwrap().take());
     tokio::spawn(async move {
@@ -2441,9 +2449,11 @@ async fn ends_a_stream_whose_handler_returned_and_refuses_its_later_items() {
     async { Ok(()) }
   });
   methods
+    .registry
     .register_server_method("chat/leak", MethodEntry::call(leaking).with_shape(Shape::ServerStream))
     .unwrap();
   methods
+    .registry
     .register_server_method("chat/ping", MethodEntry::call(Handler::new(0, |_| async { Arg::Null })))
     .unwrap();
   let (mut socket, _) = welcoming(
@@ -2492,9 +2502,10 @@ async fn shares_one_authorizer_between_the_calls_of_a_session() {
   assert_eq!((runs.load(Ordering::SeqCst), authorizer.0.load(Ordering::SeqCst)), (1, 2));
 }
 
-fn failing() -> Arc<MethodRegistry<Handler>> {
-  let mut methods = MethodRegistry::new();
+fn failing() -> Arc<Services> {
+  let mut methods = Services::new();
   methods
+    .registry
     .register_server_method(
       "users/get",
       MethodEntry::call(Handler::fallible(0, |_| async {
@@ -2512,6 +2523,7 @@ fn failing() -> Arc<MethodRegistry<Handler>> {
     )
     .unwrap();
   methods
+    .registry
     .register_server_method(
       "users/peek",
       MethodEntry::call(Handler::fallible(0, |_| async {
@@ -2525,6 +2537,7 @@ fn failing() -> Arc<MethodRegistry<Handler>> {
     )
     .unwrap();
   methods
+    .registry
     .register_server_method(
       "users/save",
       MethodEntry::call(Handler::fallible(0, |_| async {
@@ -2533,6 +2546,7 @@ fn failing() -> Arc<MethodRegistry<Handler>> {
     )
     .unwrap();
   methods
+    .registry
     .register_server_method(
       "users/load",
       MethodEntry::call(Handler::fallible(0, |_| async {
@@ -2541,12 +2555,14 @@ fn failing() -> Arc<MethodRegistry<Handler>> {
     )
     .unwrap();
   methods
+    .registry
     .register_server_method(
       "users/gone",
       MethodEntry::call(Handler::fallible(0, |_| async { Err(HandlerError::Closed) })),
     )
     .unwrap();
   methods
+    .registry
     .register_server_method(
       "users/dump",
       MethodEntry::call(Handler::fallible(0, |_| async {
@@ -2555,6 +2571,7 @@ fn failing() -> Arc<MethodRegistry<Handler>> {
     )
     .unwrap();
   methods
+    .registry
     .register_server_method(
       "users/odd",
       MethodEntry::call(Handler::fallible(0, |_| async {
@@ -2621,13 +2638,14 @@ async fn drops_and_logs_the_detail_of_a_method_that_declares_no_error_type() {
 }
 
 async fn handler_status(code: StatusCode) -> Answer {
-  let mut methods = MethodRegistry::new();
+  let mut methods = Services::new();
   let status = ErrorStatus::try_from(code).unwrap();
   let handler = Handler::fallible(
     0,
     move |_| async move { Err(StatusError::new(status, "handler failed").into()) },
   );
   methods
+    .registry
     .register_server_method("test/status", MethodEntry::call(handler))
     .unwrap();
   let mut socket = serving(Arc::new(methods)).await;
@@ -2706,8 +2724,9 @@ fn assert_cut_error(log: &Captured) {
 #[tokio::test]
 async fn cuts_and_escapes_the_unexpected_call_error_chain() {
   let (log, _logging) = capture_log();
-  let mut methods = MethodRegistry::new();
+  let mut methods = Services::new();
   methods
+    .registry
     .register_server_method("test/load", MethodEntry::call(failing_with_sources()))
     .unwrap();
   let mut socket = serving(Arc::new(methods)).await;
@@ -2719,8 +2738,9 @@ async fn cuts_and_escapes_the_unexpected_call_error_chain() {
 #[tokio::test]
 async fn cuts_and_escapes_the_unexpected_notification_error_chain() {
   let (log, _logging) = capture_log();
-  let mut methods = MethodRegistry::new();
+  let mut methods = Services::new();
   methods
+    .registry
     .register_server_method("test/notify", MethodEntry::notify(failing_with_sources()))
     .unwrap();
   let (mut socket, _) = serving_notified(Arc::new(methods)).await;
@@ -2766,22 +2786,26 @@ fn long_panic() -> String {
   format!("{}private tail", "é".repeat(600))
 }
 
-fn panic_methods() -> Arc<MethodRegistry<Handler>> {
-  let mut methods = MethodRegistry::new();
+fn panic_methods() -> Arc<Services> {
+  let mut methods = Services::new();
   let long = Handler::new(0, |_| async { std::panic::panic_any(long_panic()) });
   methods
+    .registry
     .register_server_method("test/long", MethodEntry::call(long.clone()))
     .unwrap();
   methods
+    .registry
     .register_server_method("test/notify", MethodEntry::notify(long))
     .unwrap();
   methods
+    .registry
     .register_server_method(
       "test/escape",
       MethodEntry::call(Handler::new(0, |_| async { panic!("line\u{1b}\nnext") })),
     )
     .unwrap();
   methods
+    .registry
     .register_server_method(
       "test/number",
       MethodEntry::call(Handler::new(0, |_| async { std::panic::panic_any(7_u32) })),
@@ -2845,8 +2869,9 @@ async fn panic_text_has_a_fixed_fallback_for_other_payloads() {
 #[tokio::test]
 async fn cuts_control_characters_before_escaping_them() {
   let (log, _logging) = capture_log();
-  let mut methods = MethodRegistry::new();
+  let mut methods = Services::new();
   methods
+    .registry
     .register_server_method(
       "test/escapes",
       MethodEntry::call(Handler::new(0, |_| async { std::panic::panic_any("\u{1b}".repeat(1100)) })),
@@ -2886,8 +2911,9 @@ async fn sends_the_configured_generic_message_for_a_panic() {
 #[tokio::test]
 async fn runs_two_slow_calls_at_the_same_time() {
   let barrier = Arc::new(Barrier::new(2));
-  let mut methods = MethodRegistry::new();
+  let mut methods = Services::new();
   methods
+    .registry
     .register_server_method(
       "chat/meet",
       MethodEntry::call(Handler::new(0, move |_| {
@@ -2947,7 +2973,7 @@ fn call_with_deadline(stream: u8, method: &str, ms: u64) -> Vec<u8> {
   method_frame(stream, 0x10, &header, &[0x80])
 }
 
-async fn deadline_socket(methods: MethodRegistry<Handler>, config: SessionConfig) -> WebSocketStream<DuplexStream> {
+async fn deadline_socket(methods: Services, config: SessionConfig) -> WebSocketStream<DuplexStream> {
   let (endpoint, _) = recording(&Registry::new(), methods, config);
   let mut socket = gated_socket(endpoint, &Arc::new(Mutex::new(Gate::Open))).await;
   established(&mut socket).await;
@@ -3022,8 +3048,9 @@ async fn call_deadline_waits_for_the_handler_to_finish_dropping() {
 
   let dropped = Arc::new(AtomicBool::new(false));
   let flag = Arc::clone(&dropped);
-  let mut methods = MethodRegistry::new();
+  let mut methods = Services::new();
   methods
+    .registry
     .register_server_method(
       "chat/slow",
       MethodEntry::call(Handler::new(0, move |_| {
@@ -3057,8 +3084,9 @@ impl Authorizer for SlowAuthorization {
 async fn runs_before_deadline(authorization_ms: u64) -> usize {
   let runs = Arc::new(AtomicUsize::new(0));
   let counted = Arc::clone(&runs);
-  let mut methods = MethodRegistry::new();
+  let mut methods = Services::new();
   methods
+    .registry
     .register_server_method(
       "chat/slow",
       MethodEntry::call(Handler::new(0, move |_| {
@@ -3099,8 +3127,9 @@ async fn call_deadline_during_authorization_never_starts_the_handler() {
 
 #[tokio::test(start_paused = true)]
 async fn call_deadline_never_answers_a_completed_call_twice() {
-  let mut methods = MethodRegistry::new();
+  let mut methods = Services::new();
   methods
+    .registry
     .register_server_method(
       "chat/quick",
       MethodEntry::call(Handler::new(0, |_| async {
@@ -3155,8 +3184,9 @@ impl Authorizer for PendingAuthorization {
 
 async fn check_authorizer_drop(stop: Stop) {
   let (log, _guard) = capture_log();
-  let mut methods = MethodRegistry::new();
+  let mut methods = Services::new();
   methods
+    .registry
     .register_server_method("chat/slow", MethodEntry::call(Handler::new(0, |_| async { Arg::Null })))
     .unwrap();
   let authorizer = Arc::new(PendingAuthorization(Notify::new()));
@@ -3202,8 +3232,9 @@ async fn cancel_logs_an_authorizer_panic_on_drop_as_the_authorizer() {
 #[tokio::test(start_paused = true)]
 async fn call_deadline_logs_a_panic_on_drop_and_still_answers_deadline_exceeded() {
   let (log, _logging) = capture_log();
-  let mut methods = MethodRegistry::new();
+  let mut methods = Services::new();
   methods
+    .registry
     .register_server_method(
       "chat/crash",
       MethodEntry::call(Handler::new(0, |_| async {
@@ -3277,15 +3308,15 @@ async fn answers_a_refused_call_cancelled_in_the_same_message_once() {
   assert_error(&next_answer(&mut socket).await, 4, 1);
 }
 
-fn bare_calls(methods: &MethodRegistry<Handler>) -> Calls<'_, AllowAll> {
+fn bare_calls(methods: &Services) -> Calls<'_, AllowAll> {
   bare_calls_with(methods, AllowAll)
 }
 
-fn bare_calls_with<Z: Authorizer>(methods: &MethodRegistry<Handler>, authorizer: Z) -> Calls<'_, Z> {
+fn bare_calls_with<Z: Authorizer>(methods: &Services, authorizer: Z) -> Calls<'_, Z> {
   let (items, item_inbox) = mpsc::channel(1);
   let (pulls, pull_inbox) = mpsc::channel(1);
   Calls {
-    methods,
+    methods: &methods.registry,
     codec: Codec::Cbor,
     authorizer: Arc::new(authorizer),
     principal: Arc::new(Principal::anonymous()),
@@ -3318,7 +3349,7 @@ fn bare_calls_with<Z: Authorizer>(methods: &MethodRegistry<Handler>, authorizer:
 
 #[test]
 fn hands_its_sender_only_to_a_server_stream_call_and_listens_while_one_holds_it() {
-  let methods = MethodRegistry::new();
+  let methods = Services::new();
   let calls = bare_calls(&methods);
   assert!(!calls.yielding());
   let unary = calls.yields(2, &MethodEntry::call(Handler::new(0, |_| async { Arg::Null })));
@@ -3333,7 +3364,7 @@ fn hands_its_sender_only_to_a_server_stream_call_and_listens_while_one_holds_it(
 
 #[test]
 fn listens_for_pulls_while_an_accepts_holds_the_sender_or_a_pull_is_queued() {
-  let methods = MethodRegistry::new();
+  let methods = Services::new();
   let mut calls = bare_calls(&methods);
   assert!(!calls.accepting());
   let unary = calls.accepts(2, &MethodEntry::call(Handler::new(0, |_| async { Arg::Null })));
@@ -3351,7 +3382,7 @@ fn listens_for_pulls_while_an_accepts_holds_the_sender_or_a_pull_is_queued() {
 
 #[tokio::test]
 async fn keeps_listening_until_the_items_of_a_dropped_sink_are_drained() {
-  let methods = MethodRegistry::new();
+  let methods = Services::new();
   let mut calls = bare_calls(&methods);
   let stream = Handler::server_stream(0, |_, _, _| async { Ok(()) });
   let mut sink = calls.yields(2, &MethodEntry::call(stream));
@@ -3366,7 +3397,7 @@ async fn keeps_listening_until_the_items_of_a_dropped_sink_are_drained() {
 }
 
 async fn answer_call_task(task: impl Future<Output = super::Settled> + Send + 'static, stop: Option<Stop>) -> Command {
-  let methods = MethodRegistry::new();
+  let methods = Services::new();
   let mut calls = bare_calls(&methods);
   let task = calls.running.spawn(task);
   let running = RunningCall {
@@ -3434,7 +3465,7 @@ enum Interrupt {
 }
 
 async fn stopped_after_it_finished(outcome: Result<Finished, HandlerError>, stops: &[Interrupt]) -> Command {
-  let methods = MethodRegistry::new();
+  let methods = Services::new();
   let mut calls = bare_calls(&methods);
   let task = calls
     .running
@@ -3525,7 +3556,7 @@ async fn settled<F>(body: F, flagged: bool, acts: &[Act]) -> Outcome
 where
   F: Future<Output = Result<Finished, HandlerError>> + Send + 'static,
 {
-  let methods = MethodRegistry::new();
+  let methods = Services::new();
   let mut calls = bare_calls(&methods);
   let task = calls.running.spawn(async move {
     let running = super::Caught::start(super::Failure::HandlerPanic, None, || Box::pin(body));
@@ -3695,7 +3726,7 @@ fn slot_on(calls: &mut Calls<'_, AllowAll>, stream: u64) -> mpsc::Receiver<Deliv
 
 #[tokio::test]
 async fn drains_a_bidi_call_at_its_end_before_answering() {
-  let methods = MethodRegistry::new();
+  let methods = Services::new();
   let mut calls = bare_calls(&methods);
   let mut session = session_with_call(
     3,
@@ -3722,7 +3753,7 @@ async fn drains_a_bidi_call_at_its_end_before_answering() {
 
 #[test]
 fn gives_a_handler_that_asked_the_item_the_session_holds() {
-  let methods = MethodRegistry::new();
+  let methods = Services::new();
   let mut calls = bare_calls(&methods);
   let mut session = session_with_upload(vec![method_frame(2, 0x11, &[], &[0x01]), method_frame(2, 0x12, &[], &[])]);
   let mut delivered = slot_on(&mut calls, 2);
@@ -3735,7 +3766,7 @@ fn gives_a_handler_that_asked_the_item_the_session_holds() {
 
 #[test]
 fn leaves_a_handler_waiting_until_the_session_has_an_item_for_it() {
-  let methods = MethodRegistry::new();
+  let methods = Services::new();
   let mut calls = bare_calls(&methods);
   let mut session = session_with_upload(Vec::new());
   let mut delivered = slot_on(&mut calls, 2);
@@ -3755,7 +3786,7 @@ fn leaves_a_handler_waiting_until_the_session_has_an_item_for_it() {
 
 #[test]
 fn ignores_a_pull_for_a_call_with_no_slot() {
-  let methods = MethodRegistry::new();
+  let methods = Services::new();
   let mut calls = bare_calls(&methods);
   let mut session = session_with_upload(vec![method_frame(2, 0x11, &[], &[0x01])]);
   calls.pulled(&mut session, Pull::Next(2));
@@ -3766,7 +3797,7 @@ fn ignores_a_pull_for_a_call_with_no_slot() {
 
 #[test]
 fn drops_the_slot_of_a_call_that_takes_no_more_items() {
-  let methods = MethodRegistry::new();
+  let methods = Services::new();
   let mut calls = bare_calls(&methods);
   let mut session = session_with_upload(Vec::new());
   let mut delivered = slot_on(&mut calls, 4);
@@ -3777,7 +3808,7 @@ fn drops_the_slot_of_a_call_that_takes_no_more_items() {
 
 #[test]
 fn drops_the_slot_of_a_handler_that_dropped_its_source() {
-  let methods = MethodRegistry::new();
+  let methods = Services::new();
   let mut calls = bare_calls(&methods);
   let mut session = session_with_upload(vec![method_frame(2, 0x11, &[], &[0x01])]);
   drop(slot_on(&mut calls, 2));
@@ -3793,10 +3824,10 @@ const GENERAL: &[u8] = &[0x81, 0x67, b'g', b'e', b'n', b'e', b'r', b'a', b'l'];
 
 type Record = Arc<Mutex<Vec<&'static str>>>;
 
-fn notified() -> (Arc<MethodRegistry<Handler>>, Record, Arc<Semaphore>) {
+fn notified() -> (Arc<Services>, Record, Arc<Semaphore>) {
   let record: Record = Arc::default();
   let gate = Arc::new(Semaphore::new(0));
-  let mut methods = MethodRegistry::new();
+  let mut methods = Services::new();
   let noting = |entry: &'static str| {
     let record = Arc::clone(&record);
     move |_| {
@@ -3805,19 +3836,24 @@ fn notified() -> (Arc<MethodRegistry<Handler>>, Record, Arc<Semaphore>) {
     }
   };
   methods
+    .registry
     .register_server_method("chat/typing", MethodEntry::notify(Handler::new(1, noting("typing"))))
     .unwrap();
   methods
+    .registry
     .register_server_method("chat/send", MethodEntry::call(Handler::new(1, noting("send"))))
     .unwrap();
   methods
+    .registry
     .register_server_method("chat/ping", MethodEntry::call(Handler::new(0, |_| async { Arg::Null })))
     .unwrap();
   methods
+    .registry
     .register_server_method("test/fast", MethodEntry::notify(Handler::new(0, noting("b"))))
     .unwrap();
   let (slow_record, held) = (Arc::clone(&record), Arc::clone(&gate));
   methods
+    .registry
     .register_server_method(
       "test/slow",
       MethodEntry::notify(Handler::new(0, move |_| {
@@ -3832,12 +3868,14 @@ fn notified() -> (Arc<MethodRegistry<Handler>>, Record, Arc<Semaphore>) {
     )
     .unwrap();
   methods
+    .registry
     .register_server_method(
       "test/broken",
       MethodEntry::notify(Handler::fallible(0, |_| async { Err(HandlerError::unexpected("disk full")) })),
     )
     .unwrap();
   methods
+    .registry
     .register_server_method(
       "test/declined",
       MethodEntry::notify(Handler::fallible(0, |_| async {
@@ -3848,6 +3886,7 @@ fn notified() -> (Arc<MethodRegistry<Handler>>, Record, Arc<Semaphore>) {
     .unwrap();
   let streamed = Arc::clone(&record);
   methods
+    .registry
     .register_server_method(
       "test/streams",
       MethodEntry::notify(Handler::server_stream(0, move |_, mut yields, _| {
@@ -3861,6 +3900,7 @@ fn notified() -> (Arc<MethodRegistry<Handler>>, Record, Arc<Semaphore>) {
     )
     .unwrap();
   methods
+    .registry
     .register_server_method(
       "test/panics",
       MethodEntry::notify(Handler::new(0, |_| async { panic!("handler bug") })),
@@ -4126,6 +4166,7 @@ async fn check_broken_call<F: std::fmt::Display>(
   let (mut methods, _) = chat();
   Arc::get_mut(&mut methods)
     .unwrap()
+    .registry
     .register_server_method("test/fail", MethodEntry::call(handler))
     .unwrap();
   let mut config = SessionConfig::default();
@@ -4330,6 +4371,7 @@ async fn check_broken_notification(
   let (handler, tasks) = panicking_handler(fail);
   Arc::get_mut(&mut methods)
     .unwrap()
+    .registry
     .register_server_method("test/fail", MethodEntry::notify(handler))
     .unwrap();
   let (mut socket, id) = serving_notified(methods).await;
@@ -4450,7 +4492,10 @@ async fn failure_table_answers_and_logs_each_side_stage_and_kind() {
       }),
     ),
   ] {
-    methods.register_server_method(method, MethodEntry::call(handler)).unwrap();
+    methods
+      .registry
+      .register_server_method(method, MethodEntry::call(handler))
+      .unwrap();
   }
   let cut = format!("x{}", "é".repeat(511));
   let long = format!("error={cut}…");
@@ -4532,9 +4577,11 @@ async fn failure_table_answers_and_logs_each_side_stage_and_kind() {
   let (mut notifications, _, _) = notified();
   let methods = Arc::get_mut(&mut notifications).unwrap();
   methods
+    .registry
     .register_server_method("test/early", MethodEntry::notify(early))
     .unwrap();
   methods
+    .registry
     .register_server_method(
       "test/authorize",
       MethodEntry::notify(Handler::new(0, |_| async { Arg::Null })),
@@ -4592,6 +4639,7 @@ async fn failure_log_limits_panics_per_method_and_session_without_losing_answers
   let (mut methods, _) = chat();
   Arc::get_mut(&mut methods)
     .unwrap()
+    .registry
     .register_server_method(
       "chat/other",
       MethodEntry::call(Handler::new(0, |_| async { panic!("another panic") })),
@@ -4645,8 +4693,9 @@ async fn failure_log_gives_each_failure_kind_of_one_method_its_own_limit() {
       }
     }
   });
-  let mut methods = MethodRegistry::new();
+  let mut methods = Services::new();
   methods
+    .registry
     .register_server_method("test/mixed", MethodEntry::call(handler))
     .unwrap();
   let (mut socket, id) = serving_notified(Arc::new(methods)).await;
@@ -4675,7 +4724,7 @@ async fn typed_result_and_detail_overflows_are_unencodable() {
     let code = ErrorStatus::try_from(StatusCode::NotFound).unwrap();
     Err(StatusError::new(code, "missing").with_detail(overflow()).into())
   });
-  let mut methods = MethodRegistry::new();
+  let mut methods = Services::new();
   register_typed(&mut methods, "test/result", MethodEntry::call(result).returns::<u32>()).unwrap();
   register_typed(&mut methods, "test/detail", MethodEntry::call(detail).error::<u32>()).unwrap();
   let (mut socket, session) = serving_notified(Arc::new(methods)).await;
@@ -4698,7 +4747,7 @@ async fn writes_typed_u64_results_and_details_as_decimal_json_strings() {
     let code = ErrorStatus::try_from(StatusCode::NotFound).unwrap();
     Err(StatusError::new(code, "missing").with_detail(Arg::Unsigned(42)).into())
   });
-  let mut methods = MethodRegistry::new();
+  let mut methods = Services::new();
   register_typed(&mut methods, "test/result", MethodEntry::call(result).returns::<u64>()).unwrap();
   register_typed(&mut methods, "test/detail", MethodEntry::call(detail).error::<u64>()).unwrap();
   let mut socket = serving_in_json(Arc::new(methods)).await;
@@ -4724,8 +4773,9 @@ async fn failure_log_counts_an_unencodable_result_apart_from_an_unexpected_error
       }
     }
   });
-  let mut methods = MethodRegistry::new();
+  let mut methods = Services::new();
   methods
+    .registry
     .register_server_method("test/mixed", MethodEntry::call(handler))
     .unwrap();
   let (mut socket, _) = serving_notified(Arc::new(methods)).await;
@@ -4748,8 +4798,9 @@ async fn failure_log_counts_an_unencodable_detail_apart_from_an_unexpected_error
       }
     }
   });
-  let mut methods = MethodRegistry::new();
+  let mut methods = Services::new();
   methods
+    .registry
     .register_server_method("test/mixed_detail", MethodEntry::call(handler).error::<u32>())
     .unwrap();
   let (mut socket, _) = serving_notified(Arc::new(methods)).await;
@@ -4773,6 +4824,7 @@ async fn failure_log_counts_notification_panics_apart_from_unexpected_errors() {
   let (mut methods, record, _) = notified();
   Arc::get_mut(&mut methods)
     .unwrap()
+    .registry
     .register_server_method("test/mixed", MethodEntry::notify(handler))
     .unwrap();
   let (mut socket, _) = serving_notified(methods).await;
@@ -4823,7 +4875,7 @@ fn assert_every_line_names(log: &Captured, session: &SessionId) {
   );
 }
 
-async fn serving_notified(methods: Arc<MethodRegistry<Handler>>) -> (Socket, SessionId) {
+async fn serving_notified(methods: Arc<Services>) -> (Socket, SessionId) {
   serving_as(methods, SessionConfig::default(), Arc::new(AllowAll)).await
 }
 
@@ -4842,7 +4894,7 @@ async fn runs_a_notification_once_and_sends_nothing_back() {
 async fn logs_the_welcome_session_id_when_dropping_an_unknown_notification() {
   let (log, _logging) = capture_log();
   let registry = Registry::new();
-  let (endpoint, mut endings) = recording(&registry, MethodRegistry::new(), SessionConfig::default());
+  let (endpoint, mut endings) = recording(&registry, Services::new(), SessionConfig::default());
   let (mut socket, id) = welcomed_over_duplex(&endpoint).await;
   send(&mut socket, notification_frame("nope/nope", GENERAL)).await;
   send(&mut socket, close_frame(0)).await;
@@ -4896,8 +4948,9 @@ struct NotifyFailed(#[source] io::Error);
 #[tokio::test]
 async fn logs_the_source_chain_of_an_unexpected_notification_error() {
   let (log, _logging) = capture_log();
-  let mut methods = MethodRegistry::new();
+  let mut methods = Services::new();
   methods
+    .registry
     .register_server_method(
       "test/chain",
       MethodEntry::notify(Handler::fallible(0, |_| async {
@@ -4976,7 +5029,7 @@ async fn drops_and_logs_once_a_notification_the_authorizer_denies() {
   assert!(record.lock().unwrap().is_empty());
 }
 
-fn saving() -> Arc<MethodRegistry<Handler>> {
+fn saving() -> Arc<Services> {
   let progress = MethodName::parse("ui/progress").unwrap();
   let save = Handler::with_context(0, move |context: HandlerContext, _| {
     let progress = progress.clone();
@@ -4989,9 +5042,11 @@ fn saving() -> Arc<MethodRegistry<Handler>> {
   });
   let mut methods = declared();
   methods
+    .registry
     .register_server_method("doc/save", MethodEntry::call(save.clone()))
     .unwrap();
   methods
+    .registry
     .register_server_method("doc/autosave", MethodEntry::notify(save))
     .unwrap();
   Arc::new(methods)
@@ -5055,6 +5110,7 @@ async fn logs_and_drops_a_handler_notification_above_the_client_max_frame() {
     }
   });
   methods
+    .registry
     .register_server_method("doc/save", MethodEntry::call(handler))
     .unwrap();
   let (mut socket, session) = serving_notified(Arc::new(methods)).await;
@@ -5086,6 +5142,7 @@ async fn returns_false_to_a_notification_sent_after_the_session_ended() {
     async { Ok(Arg::Null) }
   });
   methods
+    .registry
     .register_server_method("doc/save", MethodEntry::call(handler))
     .unwrap();
   let (address, ending) = listen_serving(
@@ -5121,12 +5178,14 @@ fn hello_for_server_calls_in(codec: &[u8; 4], max_calls: u64) -> Vec<u8> {
 
 /// The client methods the tests call and notify: `ui/confirm` with no parameters, `ui/ask` with two,
 /// and the notification `ui/progress` with one.
-fn declared() -> MethodRegistry<Handler> {
-  let mut methods = MethodRegistry::new();
+fn declared() -> Services {
+  let mut methods = Services::new();
   methods
+    .registry
     .register_client_method("ui/confirm", MethodEntry::call(()).returns::<bool>())
     .unwrap();
   methods
+    .registry
     .register_client_method(
       "ui/ask",
       MethodEntry::call(())
@@ -5136,6 +5195,7 @@ fn declared() -> MethodRegistry<Handler> {
     )
     .unwrap();
   methods
+    .registry
     .register_client_method("ui/progress", MethodEntry::notify(()).param::<u64>("percent"))
     .unwrap();
   methods
@@ -5149,7 +5209,7 @@ async fn calling(registry: &Registry, hello: Vec<u8>) -> (Socket, SessionId) {
   calling_from(registry.clone(), Arc::new(declared()), hello).await
 }
 
-async fn calling_from(registry: Registry, methods: Arc<MethodRegistry<Handler>>, hello: Vec<u8>) -> (Socket, SessionId) {
+async fn calling_from(registry: Registry, methods: Arc<Services>, hello: Vec<u8>) -> (Socket, SessionId) {
   let (socket, welcome) = welcoming(registry, methods, SessionConfig::default(), hello).await;
   (socket, welcome_id(&welcome))
 }
@@ -5422,7 +5482,10 @@ async fn lets_a_handler_call_back_the_client_that_called_it() {
       .await
       .map_err(HandlerError::unexpected)
   });
-  methods.register_server_method("doc/save", MethodEntry::call(save)).unwrap();
+  methods
+    .registry
+    .register_server_method("doc/save", MethodEntry::call(save))
+    .unwrap();
   let (mut socket, _) = calling_from(Registry::new(), Arc::new(methods), hello_for_server_calls(4)).await;
   send(&mut socket, call_frame(2, "doc/save", &[0x80])).await;
   next_server_call(&mut socket, 1).await;
@@ -5478,6 +5541,7 @@ async fn refuses_a_server_call_to_a_streaming_client_method_without_sending_it()
     ("ui/chat", Shape::Bidirectional),
   ] {
     methods
+      .registry
       .register_client_method(name, MethodEntry::call(()).with_shape(shape))
       .unwrap();
   }
@@ -5588,6 +5652,7 @@ async fn drops_handler_notifications_the_client_does_not_declare_and_goes_on() {
   });
   let mut methods = declared();
   methods
+    .registry
     .register_server_method("doc/save", MethodEntry::call(handler))
     .unwrap();
   let (mut socket, session) = serving_notified(Arc::new(methods)).await;
@@ -5760,7 +5825,7 @@ fn never_sends_a_call_whose_caller_has_already_gone() {
   let (calling, _answer) = queued_call(0, None);
   assert!(calling.claim.abandon());
   let mut outgoing = Outgoing::default();
-  outgoing.open(&mut session, calling, Codec::Cbor, &declared());
+  outgoing.open(&mut session, calling, Codec::Cbor, &declared().registry);
   assert_eq!(session.poll_output(), None);
   assert_eq!(session.open_calls(), 0);
 }
@@ -5772,14 +5837,14 @@ async fn sends_the_time_left_and_refuses_a_call_with_under_a_millisecond_left() 
   let now = tokio::time::Instant::now();
   for (token, left) in [(0, 100), (1, 1)] {
     let (calling, _answer) = queued_call(token, Some(now + Duration::from_millis(left)));
-    outgoing.open(&mut session, calling, Codec::Cbor, &declared());
+    outgoing.open(&mut session, calling, Codec::Cbor, &declared().registry);
     let Some(pavia_proto::session::Output::Transmit(message)) = session.poll_output() else {
       panic!("no CALL with {left} ms left");
     };
     assert_eq!(answer_in(&message).header[&4], Value::from(left));
   }
   let (calling, answer) = queued_call(2, Some(now + Duration::from_micros(999)));
-  outgoing.open(&mut session, calling, Codec::Cbor, &declared());
+  outgoing.open(&mut session, calling, Codec::Cbor, &declared().registry);
   assert_eq!(session.poll_output(), None);
   let error = answer.await.unwrap().unwrap_err();
   assert_eq!((error.code(), error.nx()), (StatusCode::DeadlineExceeded, true));
@@ -5790,7 +5855,7 @@ async fn forgets_a_server_call_once_it_is_answered_or_abandoned() {
   let mut session = established_for_calls();
   let mut outgoing = Outgoing::default();
   let (calling, answer) = queued_call(7, None);
-  outgoing.open(&mut session, calling, Codec::Cbor, &declared());
+  outgoing.open(&mut session, calling, Codec::Cbor, &declared().registry);
   assert_eq!(outgoing.sizes(), (1, 1));
   let result = pavia_proto::frame::CallResult {
     meta: None,
@@ -5805,7 +5870,7 @@ async fn forgets_a_server_call_once_it_is_answered_or_abandoned() {
   assert_eq!(outgoing.sizes(), (0, 0));
   assert_eq!(answer.await.unwrap(), Ok(Arg::Bool(true)));
   let (calling, _answer) = queued_call(8, None);
-  outgoing.open(&mut session, calling, Codec::Cbor, &declared());
+  outgoing.open(&mut session, calling, Codec::Cbor, &declared().registry);
   assert_eq!(outgoing.abandon(8), Some(3));
   assert_eq!(outgoing.sizes(), (0, 0));
   assert_eq!(outgoing.abandon(8), None);
@@ -5914,7 +5979,7 @@ impl Drop for LiveHandler {
   }
 }
 
-fn pending_methods(live: &Arc<AtomicUsize>) -> MethodRegistry<Handler> {
+fn pending_methods(live: &Arc<AtomicUsize>) -> Services {
   let (feed, upload, echo, notice) = (Arc::clone(live), Arc::clone(live), Arc::clone(live), Arc::clone(live));
   let mut methods = declared();
   let feed = Handler::server_stream(0, move |_, _, _| {
@@ -5952,7 +6017,7 @@ fn pending_methods(live: &Arc<AtomicUsize>) -> MethodRegistry<Handler> {
     ("test/echo", MethodEntry::call(echo).with_shape(Shape::Bidirectional)),
     ("test/notice", MethodEntry::notify(notice)),
   ] {
-    methods.register_server_method(name, entry).unwrap();
+    methods.registry.register_server_method(name, entry).unwrap();
   }
   methods
 }
@@ -6073,7 +6138,7 @@ async fn closes_a_stalled_welcome_at_the_handshake_deadline() {
     let mut config = short_timeout();
     config.slow_consumer_grace = WRITE_GRACE;
     let handshake = config.handshake_timeout;
-    let (endpoint, mut endings) = recording(&registry, MethodRegistry::new(), config);
+    let (endpoint, mut endings) = recording(&registry, Services::new(), config);
     let gate = Arc::default();
     let started = tokio::time::Instant::now();
     let mut socket = timeout(EXPECT_WITHIN, gated_socket(endpoint, &gate)).await.unwrap();
@@ -6340,7 +6405,7 @@ async fn ends_within_the_close_bound_when_the_peer_never_reads_the_close() {
   let metrics = tokio::runtime::Handle::current().metrics();
   let baseline = metrics.num_alive_tasks();
   let registry = Registry::new();
-  let (endpoint, mut endings) = recording(&registry, MethodRegistry::new(), SessionConfig::default());
+  let (endpoint, mut endings) = recording(&registry, Services::new(), SessionConfig::default());
   let gate = Arc::new(Mutex::new(Gate::Open));
   let mut socket = gated_socket(endpoint, &gate).await;
   let id = established(&mut socket).await;
@@ -6362,7 +6427,7 @@ async fn ends_within_the_close_bound_when_the_peer_never_reads_the_close() {
 #[tokio::test(start_paused = true)]
 async fn shares_the_close_bound_with_the_websocket_close() {
   let registry = Registry::new();
-  let (endpoint, mut endings) = recording(&registry, MethodRegistry::new(), SessionConfig::default());
+  let (endpoint, mut endings) = recording(&registry, Services::new(), SessionConfig::default());
   let gate = Arc::new(Mutex::new(Gate::Open));
   let mut socket = gated_socket(endpoint, &gate).await;
   let id = established(&mut socket).await;
@@ -6392,7 +6457,7 @@ async fn shares_the_close_bound_with_the_websocket_close() {
 
 async fn only_first_closing_write_is_sent(message: Vec<u8>, first_frame: Vec<u8>) {
   for late_by in [Duration::ZERO, Duration::from_millis(1)] {
-    let (endpoint, mut endings) = recording(&Registry::new(), MethodRegistry::new(), SessionConfig::default());
+    let (endpoint, mut endings) = recording(&Registry::new(), Services::new(), SessionConfig::default());
     let gate = Arc::new(Mutex::new(Gate::Open));
     let mut socket = gated_socket(endpoint, &gate).await;
     established(&mut socket).await;
@@ -6443,8 +6508,11 @@ async fn leaves_the_group_before_writing_the_websocket_close() {
       Ok(Arg::Null)
     }
   });
-  let mut methods = MethodRegistry::new();
-  methods.register_server_method("room/join", MethodEntry::call(join)).unwrap();
+  let mut methods = Services::new();
+  methods
+    .registry
+    .register_server_method("room/join", MethodEntry::call(join))
+    .unwrap();
   let (endpoint, mut endings) = recording(&registry, methods, SessionConfig::default());
   let gate = Arc::new(Mutex::new(Gate::StallWhen(Box::new(|bytes| has_ws_close(bytes, 4000)))));
   let mut socket = gated_socket(endpoint, &gate).await;
@@ -6506,12 +6574,12 @@ async fn drops_the_notification_waiting_behind_a_running_handler_at_session_end(
   let context = calls.context();
   calls
     .lane
-    .receive(&notice, &methods, context, &calls.limits, &calls.authorizer);
+    .receive(&notice, &methods.registry, context, &calls.limits, &calls.authorizer);
   calls.principal = Arc::clone(&queued_principal);
   let context = calls.context();
   calls
     .lane
-    .receive(&notice, &methods, context, &calls.limits, &calls.authorizer);
+    .receive(&notice, &methods.registry, context, &calls.limits, &calls.authorizer);
   eventually(|| live.load(Ordering::SeqCst) == 1, "the first handler starts").await;
   assert_eq!(
     Arc::strong_count(&queued_principal),
@@ -6546,7 +6614,7 @@ async fn ends_every_call_it_holds() {
   let (calling, answer) = queued_call(1, None);
   calls
     .outgoing
-    .open(&mut established_for_calls(), calling, Codec::Cbor, &methods);
+    .open(&mut established_for_calls(), calling, Codec::Cbor, &methods.registry);
   assert_eq!(calls.outgoing.sizes(), (1, 1));
 
   calls.end();
@@ -6568,7 +6636,7 @@ async fn ends_every_call_it_holds() {
 #[tokio::test]
 async fn refuses_calls_still_queued_when_the_session_ends() {
   let registry = Registry::new();
-  let (endpoint, mut endings) = recording(&registry, MethodRegistry::new(), SessionConfig::default());
+  let (endpoint, mut endings) = recording(&registry, Services::new(), SessionConfig::default());
   let gate = Arc::new(Mutex::new(Gate::Open));
   let mut socket = gated_socket(endpoint, &gate).await;
   send(&mut socket, hello_for_server_calls(4)).await;
@@ -6651,6 +6719,7 @@ async fn refuses_to_notify_in_json_with_arguments_holding_bytes() {
   });
   let mut methods = declared();
   methods
+    .registry
     .register_server_method("doc/save", MethodEntry::call(handler))
     .unwrap();
   let mut socket = serving_in_json(Arc::new(methods)).await;
@@ -6670,7 +6739,7 @@ fn hello_with_contract(fingerprint: u8) -> Vec<u8> {
 async fn welcomed_under_contract(contract: Option<[u8; 32]>, hello: Vec<u8>) -> (Socket, BTreeMap<u64, Value>) {
   let mut config = SessionConfig::default();
   config.contract = contract.map(Fingerprint::new);
-  welcoming(Registry::new(), Arc::new(MethodRegistry::new()), config, hello).await
+  welcoming(Registry::new(), Arc::new(Services::new()), config, hello).await
 }
 
 #[tokio::test]
@@ -6713,7 +6782,7 @@ async fn registers_a_session_whose_contract_fingerprint_differs_or_is_missing() 
     let registry = Registry::new();
     let mut config = SessionConfig::default();
     config.contract = Some(Fingerprint::new([0; 32]));
-    let (_socket, welcome) = welcoming(registry.clone(), Arc::new(MethodRegistry::new()), config, hello).await;
+    let (_socket, welcome) = welcoming(registry.clone(), Arc::new(Services::new()), config, hello).await;
     let id = welcome_id(&welcome);
     eventually(|| registry.get(&id).is_some(), "the session to be registered after WELCOME").await;
   }
@@ -6727,7 +6796,7 @@ async fn logs_mismatches_at_counts_that_are_powers_of_two() {
   config.contract = Some(Fingerprint::new([0; 32]));
   let mut sockets = Vec::new();
   for _ in 0..5 {
-    let methods = Arc::new(MethodRegistry::new());
+    let methods = Arc::new(Services::new());
     sockets.push(welcoming(registry.clone(), methods, config.clone(), hello_with_contract(0xff)).await);
   }
   eventually(
@@ -6748,9 +6817,9 @@ fn nested_arrays(depth: usize) -> Vec<u8> {
   data
 }
 
-fn nesting() -> (Arc<MethodRegistry<Handler>>, Arc<AtomicUsize>) {
+fn nesting() -> (Arc<Services>, Arc<AtomicUsize>) {
   let runs = Arc::new(AtomicUsize::new(0));
-  let mut methods = MethodRegistry::new();
+  let mut methods = Services::new();
   let counting = || {
     let counted = Arc::clone(&runs);
     Handler::new(1, move |_| {
@@ -6759,12 +6828,15 @@ fn nesting() -> (Arc<MethodRegistry<Handler>>, Arc<AtomicUsize>) {
     })
   };
   methods
+    .registry
     .register_server_method("test/nested", MethodEntry::call(counting()))
     .unwrap();
   methods
+    .registry
     .register_server_method("test/noted", MethodEntry::notify(counting()))
     .unwrap();
   methods
+    .registry
     .register_server_method(
       "test/nesting",
       MethodEntry::call(Handler::new(1, |arguments: Vec<Arg>| async move {
@@ -6776,6 +6848,7 @@ fn nesting() -> (Arc<MethodRegistry<Handler>>, Arc<AtomicUsize>) {
     )
     .unwrap();
   methods
+    .registry
     .register_server_method("chat/ping", MethodEntry::call(Handler::new(0, |_| async { Arg::Null })))
     .unwrap();
   (Arc::new(methods), runs)
@@ -6936,6 +7009,7 @@ async fn notified_after_refusing(refused: Arg, sent: Arg) -> Vec<u8> {
   });
   let mut methods = declared();
   methods
+    .registry
     .register_server_method("doc/save", MethodEntry::call(handler))
     .unwrap();
   let mut socket = serving(Arc::new(methods)).await;
@@ -6967,7 +7041,7 @@ async fn refuses_a_server_call_with_arguments_the_client_cannot_decode() {
   let (mut calling, answer) = queued_call(0, None);
   calling.method = ask();
   calling.arguments = vec![nested(16), Arg::Null];
-  outgoing.open(&mut session, calling, Codec::Cbor, &declared());
+  outgoing.open(&mut session, calling, Codec::Cbor, &declared().registry);
   assert_eq!(session.poll_output(), None);
   let error = answer.await.unwrap().unwrap_err();
   assert_eq!((error.code(), error.nx()), (StatusCode::InvalidArgument, true));
@@ -6975,7 +7049,7 @@ async fn refuses_a_server_call_with_arguments_the_client_cannot_decode() {
   let (mut calling, _answer) = queued_call(1, None);
   calling.method = ask();
   calling.arguments = vec![nested(15), Arg::Null];
-  outgoing.open(&mut session, calling, Codec::Cbor, &declared());
+  outgoing.open(&mut session, calling, Codec::Cbor, &declared().registry);
   assert!(matches!(
     session.poll_output(),
     Some(pavia_proto::session::Output::Transmit(_))
@@ -7014,7 +7088,7 @@ fn running_feed(
 
 #[tokio::test]
 async fn forgets_an_item_waiting_for_credit_once_its_handler_has_joined() {
-  let methods = MethodRegistry::new();
+  let methods = Services::new();
   let mut calls = bare_calls(&methods);
   running_feed(&mut calls, 2, async { Ok(Finished::End) });
   let answer = parked_on(&mut calls, 2);
@@ -7026,7 +7100,7 @@ async fn forgets_an_item_waiting_for_credit_once_its_handler_has_joined() {
 
 #[test]
 fn forgets_an_item_waiting_for_credit_once_its_stream_sends_another() {
-  let methods = MethodRegistry::new();
+  let methods = Services::new();
   let mut calls = bare_calls(&methods);
   let mut session = established_for_calls();
   drop(parked_on(&mut calls, 2));
@@ -7046,7 +7120,7 @@ fn forgets_an_item_waiting_for_credit_once_its_stream_sends_another() {
 
 #[tokio::test]
 async fn forgets_an_item_waiting_for_credit_once_its_call_is_cancelled() {
-  let methods = MethodRegistry::new();
+  let methods = Services::new();
   let mut calls = bare_calls(&methods);
   running_feed(&mut calls, 2, async { Ok(Finished::End) });
   let answer = parked_on(&mut calls, 2);
@@ -7070,9 +7144,10 @@ fn sixteen_kib_item(stream: u8) -> Vec<u8> {
 
 #[tokio::test]
 async fn closes_with_protocol_error_when_a_client_stream_passes_the_window_in_one_message() {
-  let mut methods = MethodRegistry::new();
+  let mut methods = Services::new();
   let upload = Handler::new(0, |_| async { Arg::Null });
   methods
+    .registry
     .register_server_method("chat/upload", MethodEntry::call(upload).with_shape(Shape::ClientStream))
     .unwrap();
   let mut config = SessionConfig::default();
@@ -7102,7 +7177,7 @@ fn hello_with_streams_and_the_largest_window() -> Vec<u8> {
 async fn bounds_the_items_a_handler_sends_to_a_client_that_stops_reading_whatever_its_window() {
   let sent = Arc::new(AtomicUsize::new(0));
   let counting = Arc::clone(&sent);
-  let mut methods = MethodRegistry::new();
+  let mut methods = Services::new();
   let flood = Handler::server_stream(0, move |_, mut yields, _| {
     let sent = Arc::clone(&counting);
     async move {
@@ -7114,6 +7189,7 @@ async fn bounds_the_items_a_handler_sends_to_a_client_that_stops_reading_whateve
     }
   });
   methods
+    .registry
     .register_server_method("chat/flood", MethodEntry::call(flood).with_shape(Shape::ServerStream))
     .unwrap();
   let methods = Arc::new(methods);
@@ -7146,7 +7222,7 @@ async fn bounds_the_items_a_handler_sends_to_a_client_that_stops_reading_whateve
   drop(socket);
 }
 
-fn target_methods() -> MethodRegistry<Handler> {
+fn target_methods() -> Services {
   let mut methods = declared();
   let handler = Handler::with_context(2, |context: HandlerContext, arguments| async move {
     let [Arg::Text(route), Arg::Text(payload)] = arguments.as_slice() else {
@@ -7189,6 +7265,7 @@ fn target_methods() -> MethodRegistry<Handler> {
     Ok(Arg::Text(answer.to_owned()))
   });
   methods
+    .registry
     .register_server_method(
       "room/send",
       MethodEntry::call(handler)

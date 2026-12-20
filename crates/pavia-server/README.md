@@ -21,42 +21,30 @@ cargo add tokio --features rt-multi-thread,macros,net
 
 ## Example
 
-A server with one call, `greeting/hello(name: string) -> string`, at `ws://127.0.0.1:8080/rt`:
+This example mounts an empty set of services at `ws://127.0.0.1:8080/rt`.
+Register server implementations and client declarations with `Services::add` before sharing the services between sessions.
 
 ```rust
 use std::sync::Arc;
 
 use pavia_server::auth::{AllowAll, Permissive};
-use pavia_server::methods::{Handler, HandlerError, MethodEntry, MethodRegistry};
-use pavia_server::proto::data::Value;
+use pavia_server::service::Services;
 use pavia_server::proto::session::Config as SessionConfig;
 use pavia_server::session;
 use pavia_server::sessions::Registry;
 use pavia_server::websocket::{Config, Endpoint, Transport};
 use tokio::net::TcpListener;
 
-async fn hello(arguments: Vec<Value>) -> Result<Value, HandlerError> {
-  let [Value::Text(name)] = arguments.as_slice() else {
-    return Err(HandlerError::unexpected("greeting/hello takes one string"));
-  };
-  Ok(Value::Text(format!("Hello, {name}!")))
-}
-
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-  let mut methods = MethodRegistry::new();
-  methods.register_server_method(
-    "greeting/hello",
-    MethodEntry::call(Handler::fallible(1, hello)).param::<String>("name").returns::<String>(),
-  )?;
-  let methods = Arc::new(methods);
+  let services = Arc::new(Services::new());
   let sessions = Arc::new(Registry::new());
   let config = SessionConfig::default().validate()?;
   let endpoint = Endpoint::new(Config::new("/rt", &config), move |transport: Transport| {
-    let methods = Arc::clone(&methods);
+    let services = Arc::clone(&services);
     let sessions = Arc::clone(&sessions);
     async move {
-      session::run(transport, &sessions, &methods, &Permissive, &Arc::new(AllowAll)).await;
+      session::run(transport, &sessions, &services, &Permissive, &Arc::new(AllowAll)).await;
     }
   });
   let listener = TcpListener::bind("127.0.0.1:8080").await?;

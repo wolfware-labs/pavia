@@ -1060,6 +1060,7 @@ dependencies = [
  "tokio-tungstenite",
  "tracing",
  "tracing-subscriber",
+ "trybuild",
 ]
 
 [[package]]

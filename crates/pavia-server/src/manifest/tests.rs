@@ -8,25 +8,26 @@ use pavia_proto::stream::Shape;
 use serde_json::json;
 
 use super::{ExportError, Problem, export, fingerprint, manifest, render, write};
-use crate::methods::{Handler, MethodEntry, MethodRegistry};
+use crate::methods::{Handler, MethodEntry};
+use crate::service::Services;
 
 fn handler(params: usize) -> Handler {
   Handler::new(params, |_| async { Value::Null })
 }
 
-fn server(entries: Vec<(&str, MethodEntry<Handler>)>) -> MethodRegistry<Handler> {
-  let mut methods = MethodRegistry::new();
+fn server(entries: Vec<(&str, MethodEntry<Handler>)>) -> Services {
+  let mut methods = Services::new();
   for (name, entry) in entries {
-    methods.register_server_method(name, entry).unwrap();
+    methods.registry.register_server_method(name, entry).unwrap();
   }
   methods
 }
 
-fn exported(methods: &MethodRegistry<Handler>) -> serde_json::Value {
+fn exported(methods: &Services) -> serde_json::Value {
   serde_json::from_str(&render("app", methods).unwrap()).unwrap()
 }
 
-fn problems(methods: &MethodRegistry<Handler>) -> Vec<String> {
+fn problems(methods: &Services) -> Vec<String> {
   match manifest("app", methods) {
     Err(ExportError::Signatures(errors)) => errors.iter().map(ToString::to_string).collect(),
     other => panic!("{other:?}"),
@@ -194,9 +195,13 @@ fn writes_each_shape_with_the_types_it_carries() {
 fn groups_methods_by_service_on_both_sides() {
   let mut methods = server(vec![("b/one", call(Shape::Unary)), ("a/two", call(Shape::Unary))]);
   methods
+    .registry
     .register_client_method("b/alert", MethodEntry::notify(()).param::<String>("text"))
     .unwrap();
-  methods.register_client_method("c/ask", MethodEntry::call(())).unwrap();
+  methods
+    .registry
+    .register_client_method("c/ask", MethodEntry::call(()))
+    .unwrap();
   let services = exported(&methods)["services"].clone();
   assert_eq!(
     services,
@@ -255,6 +260,7 @@ fn refuses_a_streaming_call_without_its_item_types() {
     ("s/bidi", call(Shape::Bidirectional)),
   ]);
   methods
+    .registry
     .register_client_method(
       "s/half",
       MethodEntry::call(()).with_shape(Shape::Bidirectional).accepts::<u8>(),
@@ -308,8 +314,9 @@ fn refuses_a_signature_whose_params_the_handler_does_not_take() {
 
 #[test]
 fn takes_the_params_of_a_client_method_from_its_signature_alone() {
-  let mut methods = MethodRegistry::<Handler>::new();
+  let mut methods = Services::new();
   methods
+    .registry
     .register_client_method(
       "ui/show",
       MethodEntry::notify(()).param::<String>("title").param::<u8>("level"),
