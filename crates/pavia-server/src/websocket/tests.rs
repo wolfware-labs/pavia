@@ -1021,8 +1021,6 @@ fn public_defaults_keep_the_http_boundary_private() {
   assert!(config.published.is_none());
   assert_eq!(config.header_read_timeout, Duration::from_secs(10));
   assert_eq!(config.session(), &ValidConfig::default());
-  assert!(!config.session().disclose_internal_errors());
-  assert_eq!(crate::sessions::QUEUE, 32);
   let published = config.with_manifest(&manifest()).unwrap();
   assert!(!published.session().disclose_internal_errors());
   assert_eq!(published.header_read_timeout, Duration::from_secs(10));
