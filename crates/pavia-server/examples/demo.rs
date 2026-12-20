@@ -35,7 +35,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use pavia_server::auth::{AllowAll, Permissive};
-use pavia_server::contract::Contract;
+use pavia_server::codec::to_value;
+use pavia_server::contract::{Contract, ContractValue};
 use pavia_server::methods::{
   Accepts, Handler, HandlerContext, HandlerError, MethodEntry, MethodName, MethodRegistry, StatusError, Yields,
 };
@@ -68,16 +69,8 @@ fn check_name(name: &str) -> Result<&str, NameError> {
   Ok(name)
 }
 
-impl From<NameError> for Value {
-  fn from(error: NameError) -> Self {
-    match error {
-      NameError::Empty => Self::Text("Empty".to_owned()),
-      NameError::TooLong { max } => Self::Map(vec![(
-        Self::Text("TooLong".to_owned()),
-        Self::Map(vec![(Self::Text("max".to_owned()), Self::Unsigned(max.into()))]),
-      )]),
-    }
-  }
+fn output(value: &impl ContractValue) -> Result<Value, HandlerError> {
+  to_value(value).map_err(HandlerError::unexpected)
 }
 
 fn refusal(error: NameError) -> HandlerError {
@@ -85,7 +78,10 @@ fn refusal(error: NameError) -> HandlerError {
     NameError::Empty => "the name is empty".to_owned(),
     NameError::TooLong { max } => format!("the name is longer than {max} characters"),
   };
-  invalid_argument(message).with_detail(error.into()).into()
+  match output(&error) {
+    Ok(detail) => invalid_argument(message).with_detail(detail).into(),
+    Err(failure) => failure,
+  }
 }
 
 fn invalid_argument(message: String) -> StatusError {
@@ -113,30 +109,20 @@ struct Reading {
   value: u32,
 }
 
-impl From<Reading> for Value {
-  fn from(reading: Reading) -> Self {
-    Self::Map(vec![
-      (Self::Text("tick".to_owned()), Self::Unsigned(reading.tick.into())),
-      (Self::Text("value".to_owned()), Self::Unsigned(reading.value.into())),
-    ])
-  }
-}
-
-fn reading(tick: u32) -> Value {
+fn reading(tick: u32) -> Reading {
   let phase = tick % WAVE_PERIOD;
   let height = phase.min(WAVE_PERIOD - phase);
   Reading {
     tick,
     value: WAVE_FLOOR + height * WAVE_STEP,
   }
-  .into()
 }
 
 async fn readings(_: HandlerContext, mut yields: Yields, _: Vec<Value>) -> Result<(), HandlerError> {
   let mut ticker = tokio::time::interval(TICK);
   for tick in 0..MAX_READINGS {
     ticker.tick().await;
-    yields.send(reading(tick)).await?;
+    yields.send(output(&reading(tick))?).await?;
   }
   Ok(())
 }
@@ -277,13 +263,14 @@ mod tests {
   use std::time::Duration;
   use std::{env, fs};
 
+  use pavia_server::contract::Timestamp;
   use pavia_server::manifest;
   use pavia_server::methods::{HandlerError, StatusError};
   use pavia_server::proto::data::Value;
 
   use super::{
-    CONFIRM_DEADLINE, MAX_READINGS, NameError, check_line, check_name, confirm_deadline, hello, invalid_argument, methods,
-    notice, reading, refusal,
+    CONFIRM_DEADLINE, MAX_READINGS, NameError, Reading, check_line, check_name, confirm_deadline, hello, invalid_argument,
+    methods, notice, output, reading, refusal,
   };
 
   #[test]
@@ -331,13 +318,13 @@ mod tests {
 
   #[test]
   fn writes_a_unit_variant_as_its_name() {
-    assert_eq!(Value::from(NameError::Empty), text("Empty"));
+    assert_eq!(output(&NameError::Empty).unwrap(), text("Empty"));
   }
 
   #[test]
   fn writes_a_struct_variant_as_a_single_entry_map() {
     let expected = Value::Map(vec![(text("TooLong"), Value::Map(vec![(text("max"), Value::Unsigned(40))]))]);
-    assert_eq!(Value::from(NameError::TooLong { max: 40 }), expected);
+    assert_eq!(output(&NameError::TooLong { max: 40 }).unwrap(), expected);
   }
 
   #[test]
@@ -373,6 +360,22 @@ mod tests {
     assert_eq!(error, status(refusal(NameError::Empty)));
   }
 
+  #[tokio::test]
+  async fn malformed_greeting_arguments_are_unexpected() {
+    assert!(matches!(hello(vec![Value::Null]).await, Err(HandlerError::Unexpected(_))));
+  }
+
+  #[test]
+  fn conversion_errors_are_unexpected() {
+    let invalid = Timestamp::from_unix_millis(i64::MAX);
+    assert!(matches!(output(&invalid), Err(HandlerError::Unexpected(_))));
+  }
+
+  fn wire_reading(tick: u32) -> Value {
+    let sample: Reading = reading(tick);
+    output(&sample).unwrap()
+  }
+
   fn expected_reading(tick: u64, value: u64) -> Value {
     Value::Map(vec![
       (text("tick"), Value::Unsigned(tick)),
@@ -382,38 +385,34 @@ mod tests {
 
   #[test]
   fn starts_the_wave_at_its_floor() {
-    assert_eq!(reading(0), expected_reading(0, 10));
+    assert_eq!(wire_reading(0), expected_reading(0, 10));
   }
 
   #[test]
   fn raises_the_wave_with_each_tick() {
-    assert_eq!(reading(1), expected_reading(1, 14));
-    assert_eq!(reading(20), expected_reading(20, 90));
+    assert_eq!(wire_reading(1), expected_reading(1, 14));
+    assert_eq!(wire_reading(20), expected_reading(20, 90));
   }
 
   #[test]
   fn brings_the_wave_back_down_after_its_peak() {
-    assert_eq!(reading(21), expected_reading(21, 86));
-    assert_eq!(reading(40), expected_reading(40, 10));
+    assert_eq!(wire_reading(21), expected_reading(21, 86));
+    assert_eq!(wire_reading(40), expected_reading(40, 10));
   }
 
   #[test]
   fn keeps_every_reading_between_ten_and_ninety() {
     for tick in 0..MAX_READINGS {
-      let Value::Map(fields) = reading(tick) else {
-        panic!("a reading is a map");
-      };
-      let [_, (_, Value::Unsigned(value))] = fields.as_slice() else {
-        panic!("a reading has a tick and a value");
-      };
-      assert!((10..=90).contains(value), "tick {tick}: {value}");
+      let sample = reading(tick);
+      assert_eq!(sample.tick, tick);
+      assert!((10..=90).contains(&sample.value), "tick {tick}: {}", sample.value);
     }
   }
 
   #[test]
   fn ends_after_a_thousand_readings() {
     assert_eq!(MAX_READINGS, 1000);
-    assert_eq!(reading(MAX_READINGS - 1), expected_reading(999, 14));
+    assert_eq!(wire_reading(MAX_READINGS - 1), expected_reading(999, 14));
   }
 
   #[test]
