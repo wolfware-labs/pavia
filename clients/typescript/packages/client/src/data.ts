@@ -38,7 +38,7 @@ import {
   uuidText,
 } from "./scalars.js";
 import type { ContractType, EnumValue, Field, NamedType, Primitive, Types, Variant } from "./types.js";
-import { utf8Of } from "./utf8.js";
+import { utf8Length, utf8Of } from "./utf8.js";
 import { DEFAULT_MAX_FRAME } from "./wire.js";
 
 /** The data codec of a session (spec 6.1): `cbor` or `json`. */
@@ -326,7 +326,7 @@ function underDecode(error: unknown, segment: string): unknown {
 }
 
 function keySegment(key: string): string {
-  return `[${JSON.stringify(key)}]`;
+  return `[${shown(key)}]`;
 }
 
 function integerOf(primitive: Primitive, value: unknown): bigint {
@@ -975,9 +975,23 @@ export const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
  */
 export const MAX_NAME_BYTES = 255;
 
+function shown(text: string): string {
+  let bytes = 0;
+  let end = 0;
+  for (const character of text) {
+    bytes += utf8Length(character);
+    if (bytes > MAX_NAME_BYTES) break;
+    end += character.length;
+  }
+  const prefix = end === text.length ? text : text.slice(0, end) + "…";
+  return JSON.stringify(prefix).replace(/[\p{Cc}\p{Zl}\p{Zp}\p{Bidi_Control}]/gu, (character: string) =>
+    "\\u" + character.charCodeAt(0).toString(16).padStart(4, "0"),
+  );
+}
+
 function unknownVariant(codec: Codec, open: boolean, name: string): void {
   if (!open || name.length > MAX_NAME_BYTES || !NAME.test(name)) {
-    throw decodeFailure(codec, "unknown_variant", `variant ${JSON.stringify(name)} is not in the type`);
+    throw decodeFailure(codec, "unknown_variant", `variant ${shown(name)} is not in the type`);
   }
 }
 

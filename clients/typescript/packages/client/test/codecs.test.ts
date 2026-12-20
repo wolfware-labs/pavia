@@ -396,7 +396,26 @@ describe("typed codec", () => {
     cbor.set(json(name), 5);
     for (const codec of ["cbor", "json"] as const) {
       const input = codec === "cbor" ? cbor : json(JSON.stringify(name));
-      expect(dataError(() => decodeData({ ref: "Status" }, TYPES, input, codec)).reason).toBe("unknown_variant");
+      const error = dataError(() => decodeData({ ref: "Status" }, TYPES, input, codec));
+      expect(error.reason).toBe("unknown_variant");
+      expect(error.message.length).toBeLessThan(320);
+      expect(error.message).toContain(`"${"A".repeat(255)}…"`);
+    }
+  });
+
+  it("bounds typed map keys by UTF-8 bytes and escapes controls in error paths", () => {
+    const prefix = "a".repeat(254);
+    for (const codec of ["cbor", "json"] as const) {
+      const path = (key: string): string => {
+        const input = encodeData({ map: "string" }, TYPES, new Map([[key, "bad"]]), codec);
+        return dataError(() => decodeData({ map: "u8" }, TYPES, input, codec)).path;
+      };
+      const long = path("x".repeat(65_536));
+      expect(long.length).toBeLessThan(270);
+      expect(long).toBe(`$["${"x".repeat(255)}…"]`);
+      expect(path(`${prefix}é`)).toBe(`$["${prefix}…"]`);
+      expect(path(`${prefix}x`)).toBe(`$["${prefix}x"]`);
+      expect(path("\n\u0085\u2028\u202e")).toBe('$["\\n\\u0085\\u2028\\u202e"]');
     }
   });
 
