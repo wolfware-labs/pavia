@@ -23,12 +23,13 @@ use serde_json::{Map, Number, Value};
 use thiserror::Error;
 
 use super::{
-  Call, Channel, Datagram, Direction, FIELD_STEP, FORMAT_VERSION, INNER_STEP, ITEM_STEP, MAX_MANIFEST_BYTES, MAX_TYPE_DEPTH,
-  Manifest, ManifestError, Method, Mode, Param, Service, Shape, shown,
+  Call, Channel, Datagram, Direction, Document, FIELD_STEP, FORMAT_VERSION, INNER_STEP, ITEM_STEP, MAX_MANIFEST_BYTES,
+  MAX_TYPE_DEPTH, Manifest, ManifestError, Method, Mode, Param, Service, Shape, shown,
 };
+use crate::fingerprint::{FingerprintError, fingerprint};
 use crate::schema::{Definition, Enum, Field, Primitive, Struct, Type, Types, Variant};
 
-/// Why [`Manifest::read`] refused a text.
+/// Why [`Manifest::read`] or [`Document::read`] refused a text.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum ReadError {
@@ -69,6 +70,12 @@ pub enum ReadError {
   /// The document has the form §12.2 gives it, but [`Manifest::validate`] refuses what it says.
   #[error("the manifest is not valid: {}", joined(.0))]
   Invalid(Vec<ManifestError>),
+  /// The source is outside the canonical form required by [`Document::read`].
+  #[error(transparent)]
+  NotCanonical(FingerprintError),
+  /// The source and model identify different contracts.
+  #[error("the manifest fingerprint differs from its model fingerprint")]
+  FingerprintMismatch,
 }
 
 impl ReadError {
@@ -126,19 +133,44 @@ impl Manifest {
   /// object, a part not in the form §12.2 gives it, a type nested deeper than [`MAX_TYPE_DEPTH`], another
   /// format version, or the errors of [`Manifest::validate`].
   pub fn read(text: &str) -> Result<Self, ReadError> {
-    if text.len() > MAX_MANIFEST_BYTES {
-      return Err(ReadError::TooLarge {
-        size: text.len(),
-        limit: MAX_MANIFEST_BYTES,
-      });
-    }
-    let mut deserializer = serde_json::Deserializer::from_str(text);
-    let Strict(document) = Strict::deserialize(&mut deserializer).map_err(|error| ReadError::Json(error.to_string()))?;
-    deserializer.end().map_err(|error| ReadError::Json(error.to_string()))?;
-    let manifest = manifest(&document)?;
-    manifest.validate().map_err(ReadError::Invalid)?;
-    Ok(manifest)
+    parse(text).map(|(manifest, _)| manifest)
   }
+}
+
+impl Document {
+  /// Reads a bounded manifest, keeping metadata even on objects where the model omits it.
+  ///
+  /// # Errors
+  ///
+  /// Returns the errors of [`Manifest::read`], [`ReadError::NotCanonical`] for noncanonical input
+  /// or [`ReadError::FingerprintMismatch`] if the model changes the fingerprint.
+  pub fn read(text: &str) -> Result<Self, ReadError> {
+    let (manifest, source) = parse(text)?;
+    let fingerprint = fingerprint(&source).map_err(ReadError::NotCanonical)?;
+    if manifest.fingerprint().map_err(ReadError::Invalid)? != fingerprint {
+      return Err(ReadError::FingerprintMismatch);
+    }
+    Ok(Self {
+      manifest,
+      source,
+      fingerprint,
+    })
+  }
+}
+
+fn parse(text: &str) -> Result<(Manifest, Value), ReadError> {
+  if text.len() > MAX_MANIFEST_BYTES {
+    return Err(ReadError::TooLarge {
+      size: text.len(),
+      limit: MAX_MANIFEST_BYTES,
+    });
+  }
+  let mut deserializer = serde_json::Deserializer::from_str(text);
+  let Strict(document) = Strict::deserialize(&mut deserializer).map_err(|error| ReadError::Json(error.to_string()))?;
+  deserializer.end().map_err(|error| ReadError::Json(error.to_string()))?;
+  let manifest = manifest(&document)?;
+  manifest.validate().map_err(ReadError::Invalid)?;
+  Ok((manifest, document))
 }
 
 fn manifest(document: &Value) -> Result<Manifest, ReadError> {

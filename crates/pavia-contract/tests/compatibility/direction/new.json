@@ -1,0 +1,15 @@
+{
+  "pavia": 1,
+  "name": "app",
+  "services": [],
+  "channels": [],
+  "datagrams": [
+    {
+      "topic": "cursor",
+      "direction": "to_client",
+      "mode": "latest",
+      "payload": "bytes"
+    }
+  ],
+  "types": {}
+}

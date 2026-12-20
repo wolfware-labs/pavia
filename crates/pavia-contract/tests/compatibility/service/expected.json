@@ -1,0 +1,10 @@
+[
+  {
+    "path": [
+      "services",
+      "chat"
+    ],
+    "rule": "entry_added",
+    "verdict": "compatible"
+  }
+]

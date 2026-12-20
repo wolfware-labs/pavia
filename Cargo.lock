@@ -983,6 +983,7 @@ dependencies = [
  "criterion",
  "pavia-macros",
  "pavia-vectors",
+ "proptest",
  "ryu-js",
  "serde",
  "serde_json",

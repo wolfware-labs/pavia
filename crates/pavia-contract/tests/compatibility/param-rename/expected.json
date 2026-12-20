@@ -1,0 +1,30 @@
+[
+  {
+    "path": [
+      "services",
+      "chat",
+      "server_methods",
+      "send",
+      "params",
+      0,
+      "name",
+      "a"
+    ],
+    "rule": "removed",
+    "verdict": "breaking"
+  },
+  {
+    "path": [
+      "services",
+      "chat",
+      "server_methods",
+      "send",
+      "params",
+      0,
+      "name",
+      "b"
+    ],
+    "rule": "parameter_added",
+    "verdict": "breaking"
+  }
+]

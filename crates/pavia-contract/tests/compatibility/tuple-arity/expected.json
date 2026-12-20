@@ -1,0 +1,13 @@
+[
+  {
+    "path": [
+      "types",
+      "T",
+      "alias",
+      "tuple",
+      1
+    ],
+    "rule": "type_shape_or_kind_changed",
+    "verdict": "breaking"
+  }
+]

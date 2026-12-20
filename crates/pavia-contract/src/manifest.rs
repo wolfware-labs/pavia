@@ -76,6 +76,31 @@ const FIELD_STEP: usize = 4;
 /// The manifest format version this crate writes, the top-level `pavia` key.
 pub const FORMAT_VERSION: u64 = 1;
 
+/// A validated manifest with its original tree and verified fingerprint.
+///
+/// [`Document::read`] requires the canonical form of §12.5. Use [`Manifest::read`] for
+/// input that may spell out defaults or list named entries in a different order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Document {
+  manifest: Manifest,
+  source: Value,
+  fingerprint: [u8; 32],
+}
+
+impl Document {
+  /// The validated model. Some documentation lives only in the source document.
+  #[must_use]
+  pub const fn manifest(&self) -> &Manifest {
+    &self.manifest
+  }
+
+  /// The fingerprint shared by the source and model.
+  #[must_use]
+  pub const fn fingerprint(&self) -> [u8; 32] {
+    self.fingerprint
+  }
+}
+
 /// A contract manifest (§12.2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Manifest {
