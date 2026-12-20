@@ -1,26 +1,30 @@
-use pavia_contract::{ContractValue, Node, Uuid, ValueContext, ValueError, ValueModel};
+use pavia_contract::{Bytes, ContractValue, Node, Timestamp, Uuid, ValueContext, ValueError, ValueModel};
 use pavia_proto::data::{DEPTH_CEILING, DataLimits, Value};
 
-use crate::{Problem, TypedError, UUID_TAG, uuid_bytes};
+use crate::{Problem, TIMESTAMP_TAG, TypedError, UUID_TAG, scalar, uuid_bytes};
 
 const MAX_VALUE_DEPTH: usize = 2 * DEPTH_CEILING;
 
 /// Converts a Rust value to the normalized input of [`crate::encode`] without writing bytes.
 pub fn to_value<T: ContractValue>(value: &T) -> Result<Value, TypedError> {
-  ValueContext::<DataModel>::new(MAX_VALUE_DEPTH)
-    .write(value)
-    .map_err(conversion)
+  convert(DataLimits::peer(), |context| context.write(value))
 }
 
 /// Reads a Rust value from the normalized output of [`crate::decode`].
-pub fn from_value<T: ContractValue>(value: Value, _limits: DataLimits) -> Result<T, TypedError> {
-  ValueContext::<DataModel>::new(MAX_VALUE_DEPTH)
-    .read(value)
-    .map_err(conversion)
+///
+/// The destination has its own `max_decoded` allowance for collection slots and boxed contents.
+/// The model moves existing string and byte buffers. This limit excludes allocator overhead,
+/// stack frames and allocations made by application-defined conversions.
+pub fn from_value<T: ContractValue>(value: Value, limits: DataLimits) -> Result<T, TypedError> {
+  convert(limits, |context| context.read(value))
 }
 
-fn conversion(error: ValueError) -> TypedError {
-  TypedError::new(Problem::Conversion(error))
+fn convert<T>(
+  limits: DataLimits,
+  operation: impl FnOnce(&mut ValueContext<DataModel>) -> Result<T, ValueError>,
+) -> Result<T, TypedError> {
+  let mut context = ValueContext::new(MAX_VALUE_DEPTH, limits.max_depth.min(DEPTH_CEILING), limits.max_decoded);
+  operation(&mut context).map_err(|error| TypedError::new(Problem::Conversion(error)).under(context.path()))
 }
 
 struct DataModel;
@@ -28,20 +32,55 @@ struct DataModel;
 impl ValueModel for DataModel {
   type Value = Value;
 
+  fn is_null(value: &Value) -> bool {
+    matches!(value, Value::Null)
+  }
+
   fn split(value: Value) -> Result<Node<Value>, ValueError> {
     match value {
+      Value::Null => Ok(Node::Null),
+      Value::Bool(v) => Ok(Node::Bool(v)),
+      Value::Unsigned(_) | Value::Negative(_) => scalar::integer_of(&value)
+        .map(Node::Integer)
+        .ok_or(ValueError::Expected("integer")),
+      Value::Float(v) => Ok(Node::Float(v)),
+      Value::Text(v) => Ok(Node::Text(v)),
+      Value::Bytes(v) => Ok(Node::Bytes(Bytes::new(v))),
+      Value::Tag(TIMESTAMP_TAG, content) => scalar::millis_of_epoch_seconds(&content)
+        .map(|ms| Node::Timestamp(Timestamp::from_unix_millis(ms)))
+        .ok_or(ValueError::OutOfRange("timestamp")),
       Value::Tag(UUID_TAG, content) => uuid_bytes(&content)
         .map(|bytes| Node::Uuid(Uuid::from_bytes(bytes)))
         .ok_or(ValueError::Expected("16 bytes in tag 37")),
       Value::Array(items) => Ok(Node::Array(items)),
+      Value::Map(entries) => Ok(Node::Map(entries)),
       _ => Err(ValueError::Expected("a contract value")),
     }
   }
 
   fn join(node: Node<Value>) -> Result<Value, ValueError> {
     match node {
+      Node::Null => Ok(Value::Null),
+      Node::Bool(v) => Ok(Value::Bool(v)),
+      Node::Integer(n) => {
+        if !(-1 - i128::from(u64::MAX)..=i128::from(u64::MAX)).contains(&n) {
+          return Err(ValueError::OutOfRange("integer"));
+        }
+        Ok(scalar::integer(n))
+      }
+      Node::Float(v) => Ok(Value::Float(v)),
+      Node::Text(v) => Ok(Value::Text(v)),
+      Node::Bytes(v) => Ok(Value::Bytes(v.into_vec())),
+      Node::Timestamp(time) => {
+        let millis = time.unix_millis();
+        if !(scalar::MIN_MILLIS..=scalar::MAX_MILLIS).contains(&millis) {
+          return Err(ValueError::OutOfRange("timestamp"));
+        }
+        Ok(Value::Tag(TIMESTAMP_TAG, Box::new(scalar::epoch_seconds(millis))))
+      }
       Node::Uuid(id) => Ok(Value::Tag(UUID_TAG, Box::new(Value::Bytes(id.bytes().to_vec())))),
       Node::Array(items) => Ok(Value::Array(items)),
+      Node::Map(entries) => Ok(Value::Map(entries)),
       _ => Err(ValueError::Expected("a contract value")),
     }
   }
