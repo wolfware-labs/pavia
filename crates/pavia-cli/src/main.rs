@@ -96,34 +96,54 @@ struct CodegenArgs<'a> {
 
 fn parse(args: &[OsString]) -> Option<Command<'_>> {
   let [command, target, rest @ ..] = args else { return None };
-  let codegen = match (command.to_str()?, target.to_str()?) {
-    ("codegen", "ts") => true,
-    ("contract", "diff") => false,
-    _ => return None,
-  };
-  let mut paths = Vec::new();
-  let mut out = None;
-  let mut naming = None;
-  let mut format = Format::Text;
-  let mut args = rest.iter();
-  while let Some(arg) = args.next() {
-    match (codegen, arg.to_str()) {
-      (true, Some("--out")) if out.is_none() => out = Some(Path::new(args.next()?)),
-      (true, Some("--names")) if naming.is_none() => naming = Some(naming_of(args.next()?)?),
-      (false, Some("--json")) if matches!(format, Format::Text) => format = Format::Json,
-      _ if arg.as_encoded_bytes().starts_with(b"--") => return None,
-      _ => paths.push(Path::new(arg)),
-    }
-  }
-  match paths.as_slice() {
-    [manifest] => Some(Command::Codegen(CodegenArgs {
-      manifest,
-      out: out?,
-      naming: naming.unwrap_or_default(),
-    })),
-    [old, new] if !codegen => Some(Command::Diff { old, new, format }),
+  match (command.to_str()?, target.to_str()?) {
+    ("codegen", "ts") => codegen_args(rest),
+    ("contract", "diff") => diff_args(rest),
     _ => None,
   }
+}
+
+fn codegen_args(args: &[OsString]) -> Option<Command<'_>> {
+  let mut manifest = None;
+  let mut out = None;
+  let mut naming = None;
+  let mut args = args.iter();
+  while let Some(arg) = args.next() {
+    match arg.to_str() {
+      Some("--out") if out.is_none() => out = Some(Path::new(args.next()?)),
+      Some("--names") if naming.is_none() => naming = Some(naming_of(args.next()?)?),
+      _ if manifest.is_none() => manifest = Some(positional_path(arg)?),
+      _ => return None,
+    }
+  }
+  Some(Command::Codegen(CodegenArgs {
+    manifest: manifest?,
+    out: out?,
+    naming: naming.unwrap_or_default(),
+  }))
+}
+
+fn diff_args(args: &[OsString]) -> Option<Command<'_>> {
+  let mut old = None;
+  let mut new = None;
+  let mut format = Format::Text;
+  for arg in args {
+    match arg.to_str() {
+      Some("--json") if matches!(format, Format::Text) => format = Format::Json,
+      _ if old.is_none() => old = Some(positional_path(arg)?),
+      _ if new.is_none() => new = Some(positional_path(arg)?),
+      _ => return None,
+    }
+  }
+  Some(Command::Diff {
+    old: old?,
+    new: new?,
+    format,
+  })
+}
+
+fn positional_path(arg: &OsStr) -> Option<&Path> {
+  (!arg.as_encoded_bytes().starts_with(b"--")).then(|| Path::new(arg))
 }
 
 fn diff(old: &Path, new: &Path, format: Format) -> Result<Outcome, String> {
