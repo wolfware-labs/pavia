@@ -63,9 +63,6 @@ impl ValueModel for DataModel {
     match value {
       Value::Null => Ok(Node::Null),
       Value::Bool(v) => Ok(Node::Bool(v)),
-      Value::Unsigned(_) | Value::Negative(_) => scalar::integer_of(&value)
-        .map(Node::Integer)
-        .ok_or(ValueError::Expected("integer")),
       Value::Float(v) => Ok(Node::Float(v)),
       Value::Text(v) => Ok(Node::Text(v)),
       Value::Bytes(v) => Ok(Node::Bytes(Bytes::new(v))),
@@ -77,7 +74,9 @@ impl ValueModel for DataModel {
         .ok_or(ValueError::Expected("16 bytes in tag 37")),
       Value::Array(items) => Ok(Node::Array(items)),
       Value::Map(entries) => Ok(Node::Map(entries)),
-      _ => Err(ValueError::Expected("a contract value")),
+      other => scalar::integer_of(&other)
+        .map(Node::Integer)
+        .ok_or(ValueError::Expected("a contract value")),
     }
   }
 
@@ -85,12 +84,7 @@ impl ValueModel for DataModel {
     match node {
       Node::Null => Ok(Value::Null),
       Node::Bool(v) => Ok(Value::Bool(v)),
-      Node::Integer(n) => {
-        if !(-1 - i128::from(u64::MAX)..=i128::from(u64::MAX)).contains(&n) {
-          return Err(ValueError::OutOfRange("integer"));
-        }
-        Ok(scalar::integer(n))
-      }
+      Node::Integer(n) => scalar::try_integer(n).ok_or(ValueError::OutOfRange("integer")),
       Node::Float(v) => Ok(Value::Float(v)),
       Node::Text(v) => Ok(Value::Text(v)),
       Node::Bytes(v) => Ok(Value::Bytes(v.into_vec())),
