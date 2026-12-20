@@ -507,12 +507,10 @@ fn writes_the_rendered_manifest_to_a_writer_and_a_file() {
   write("app", &methods, &mut written).unwrap();
   assert_eq!(written, text.as_bytes());
 
-  let folder = std::env::temp_dir().join(format!("pavia-manifest-{}", std::process::id()));
-  fs::create_dir_all(&folder).unwrap();
-  let path = folder.join("manifest.json");
+  let dir = tempfile::tempdir().unwrap();
+  let path = dir.path().join("manifest.json");
   export("app", &methods, &path).unwrap();
   assert_eq!(fs::read_to_string(&path).unwrap(), text);
-  fs::remove_dir_all(&folder).unwrap();
 }
 
 #[test]
@@ -524,7 +522,8 @@ fn writes_nothing_for_an_invalid_manifest() {
     Err(ExportError::Signatures(_))
   ));
   assert!(written.is_empty());
-  let path = std::env::temp_dir().join(format!("pavia-manifest-none-{}.json", std::process::id()));
+  let dir = tempfile::tempdir().unwrap();
+  let path = dir.path().join("manifest.json");
   assert!(matches!(export("app", &methods, &path), Err(ExportError::Signatures(_))));
   assert!(!path.exists());
 }
@@ -546,6 +545,7 @@ fn reports_a_write_that_fails() {
   let methods = server(vec![("s/get", call(Shape::Unary))]);
   let error = write("app", &methods, &mut Broken).unwrap_err();
   assert_eq!(error.to_string(), "cannot write the manifest: disk full");
-  let missing = std::env::temp_dir().join("pavia-no-such-folder").join("manifest.json");
+  let dir = tempfile::tempdir().unwrap();
+  let missing = dir.path().join("missing").join("manifest.json");
   assert!(matches!(export("app", &methods, missing), Err(ExportError::Io(_))));
 }
