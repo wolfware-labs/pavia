@@ -110,9 +110,27 @@ fn prints_one_line_per_change_and_keeps_namespaces_whole() {
 }
 
 #[test]
+fn accepts_a_manifest_path_starting_with_one_dash() {
+  let dir = tempfile::tempdir().unwrap();
+  let folder = fixture("docs");
+  fs::copy(folder.join("old.json"), dir.path().join("-old.json")).unwrap();
+  let output = std::process::Command::new(env!("CARGO_BIN_EXE_pavia"))
+    .current_dir(dir.path())
+    .args(["contract", "diff", "-old.json"])
+    .arg(folder.join("new.json"))
+    .output()
+    .unwrap();
+  assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+  assert!(output.stderr.is_empty());
+  assert_eq!(output.stdout, b"compatible $ docs_or_name_edited\n");
+}
+
+#[test]
 fn checks_arity_and_options_before_reading_either_file() {
   for args in [
     &["contract"][..],
+    &["contract", "ts", "a", "b"],
+    &["contract", "fetch", "a", "b"],
     &["contract", "diff"],
     &["contract", "diff", "one"],
     &["contract", "diff", "one", "two", "three"],
