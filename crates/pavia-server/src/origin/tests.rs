@@ -107,6 +107,20 @@ fn rejects_the_entire_configuration_on_an_invalid_entry() {
 }
 
 #[test]
+fn bounds_an_invalid_entry_at_a_character_boundary() {
+  for (kept, suffix) in [
+    ("a".repeat(267), "Z"),
+    (format!("{}é", "a".repeat(265)), "Z"),
+    ("a".repeat(266), "é"),
+  ] {
+    let entry = format!("{kept}{suffix}");
+    let error = AllowedOrigins::new([entry]).unwrap_err();
+    assert_eq!(error.0, kept);
+    assert!(error.to_string().contains(&format!("{kept:?}")));
+  }
+}
+
+#[test]
 fn bounds_labels_hosts_and_field_bytes() {
   let label = "a".repeat(63);
   let host = format!("{label}.{label}.{label}.{}", "b".repeat(61));

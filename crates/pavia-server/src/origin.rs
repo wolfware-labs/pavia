@@ -8,7 +8,8 @@ use thiserror::Error;
 
 const MAX_ORIGIN: usize = 267;
 
-/// An invalid entry in a configured origin list.
+/// An invalid entry in a configured origin list. [`AllowedOrigins::new`]
+/// retains at most the first 267 bytes, ending at a character boundary.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error("invalid origin {0:?}: expected null or http(s)://host[:port] with an ASCII host")]
 pub struct InvalidOrigin(pub String);
@@ -41,7 +42,9 @@ impl AllowedOrigins {
     let mut policy = Self::default();
     for entry in entries {
       let entry = entry.as_ref();
-      policy.insert(entry).ok_or_else(|| InvalidOrigin(entry.to_owned()))?;
+      policy
+        .insert(entry)
+        .ok_or_else(|| InvalidOrigin(entry[..entry.floor_char_boundary(MAX_ORIGIN)].to_owned()))?;
     }
     Ok(policy)
   }
