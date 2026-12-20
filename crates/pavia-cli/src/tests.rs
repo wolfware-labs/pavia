@@ -1,4 +1,4 @@
-use std::{env, fs, io};
+use std::{fs, io};
 
 use pavia_contract::manifest::MAX_MANIFEST_BYTES;
 
@@ -19,12 +19,12 @@ fn keeps_a_message_of_64_kib_whole_and_cuts_one_byte_more() {
 
 #[test]
 fn refuses_a_file_of_exactly_the_bound_that_is_not_utf8() {
-  let path = env::temp_dir().join(format!("pavia-cli-{}-bound-not-utf8.json", std::process::id()));
+  let root = tempfile::tempdir().unwrap();
+  let path = root.path().join("bound-not-utf8.json");
   let mut bytes = vec![b' '; MAX_MANIFEST_BYTES];
   bytes[0] = 0xff;
   fs::write(&path, bytes).unwrap();
   let read = read_bounded(&path);
-  fs::remove_file(&path).unwrap();
   assert_eq!(read.map(|text| text.len()).unwrap_err().kind(), io::ErrorKind::InvalidData);
 }
 
