@@ -528,6 +528,7 @@ fn reads_the_update_request_from_the_environment() {
         "1",
       ])
       .env("PAVIA_MANIFEST_CHILD", &path)
+      .env_remove("RUST_TEST_NOCAPTURE")
       .env_remove("PAVIA_UPDATE_MANIFEST");
     if let Some(v) = value {
       child.env("PAVIA_UPDATE_MANIFEST", v);
