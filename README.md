@@ -39,7 +39,7 @@ Protocol
   - [x] The authentication hook
   - [x] PING and PONG, the idle timeout and the frame size limit
   - [x] CLOSE in both directions and the session registry
-  - [ ] Origin validation
+  - [x] Origin validation
   - [ ] Rate limits
   - [ ] The REJECT of a server at capacity
   - [ ] Inbound backpressure and pipelining before WELCOME

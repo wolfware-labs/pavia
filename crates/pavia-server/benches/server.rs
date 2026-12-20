@@ -68,6 +68,7 @@ use pavia_server::methods::{
   Accepts, EndpointContext, Handler, HandlerContext, HandlerError, MethodEntry, MethodName, MethodRegistry, RegisterError,
   StatusError, Yields,
 };
+use pavia_server::origin::AllowedOrigins;
 use pavia_server::session;
 use pavia_server::sessions::{CallOptions, GroupName, Handle, MAX_USER_ID_BYTES, Registry, Target, UserId};
 use pavia_server::websocket::{Config, Endpoint, SUBPROTOCOL, Transport};
@@ -1679,6 +1680,33 @@ where
   c.bench_function(name, |b| b.iter(read_status));
 }
 
+fn endpoint_origins(c: &mut Criterion) {
+  let entries = [
+    "https://app.example",
+    "http://127.0.0.1:5173",
+    "https://[2001:db8::1]",
+    "null",
+  ];
+  c.bench_function("endpoint/origins/build", |b| {
+    b.iter(|| AllowedOrigins::new(black_box(entries)).unwrap());
+  });
+  let policy = AllowedOrigins::new(entries).unwrap();
+  let development = policy.clone().allow_loopback_for_development();
+  let miss = "a".repeat(267);
+  for (name, origins, value, expected) in [
+    ("case_folded", &policy, "https://APP.Example", true),
+    ("default_port", &policy, "https://app.example:443", true),
+    ("long_miss", &policy, miss.as_str(), false),
+    ("loopback", &development, "http://127.0.0.2:5173", true),
+  ] {
+    let fields = [value.as_bytes()];
+    assert_eq!(origins.allows(fields), expected);
+    c.bench_function(&format!("endpoint/origins/{name}"), |b| {
+      b.iter(|| origins.allows(black_box(fields)));
+    });
+  }
+}
+
 fn endpoint_loopback_refusals(c: &mut Criterion) {
   let (methods, _ticks) = declared_methods();
   let plain = endpoint("/rt", Arc::clone(&methods), Registry::new(), Permissive);
@@ -1692,6 +1720,17 @@ fn endpoint_loopback_refusals(c: &mut Criterion) {
       "Sec-WebSocket-Protocol: pavia.1\r\nEarly-Data: 1\r\n\r\n",
     ),
     "HTTP/1.1 425 Too Early\r\n",
+  );
+  status_bench(
+    c,
+    "endpoint/loopback/forbidden_origin",
+    &plain,
+    concat!(
+      "GET /rt HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n",
+      "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n",
+      "Sec-WebSocket-Protocol: pavia.1\r\nOrigin: https://foreign.example\r\n\r\n",
+    ),
+    "HTTP/1.1 403 Forbidden\r\n",
   );
   status_bench(
     c,
@@ -2416,6 +2455,7 @@ criterion_group!(
   session_loopback_bidi_echo,
   session_tcp_bidi_echo,
   session_loopback_bidi_end_first,
+  endpoint_origins,
   endpoint_loopback_refusals,
   endpoint_loopback_contract,
   endpoint_loopback_contract_large,

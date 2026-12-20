@@ -1,6 +1,6 @@
 # Pavia Wire Protocol Specification
 
-**Version:** 1 (draft 0.22; see the Changelog at the end)
+**Version:** 1 (draft 0.23; see the Changelog at the end)
 **Status:** Working draft. Nothing here is frozen until the 1.0 milestone.
 
 ---
@@ -99,7 +99,10 @@ A Pavia **endpoint** is a single URL path (e.g. `https://example.com/rt`). One s
 
 ### 4.1 Common requirements
 - Both bindings MUST run over TLS (`https`/`wss`), except `ws://` on loopback for development.
-- The server MUST validate the `Origin` header on both bindings against a configured allow-list when browser clients are expected (§14). A request without an `Origin` header is not subject to the allow-list: browsers always send `Origin` on WebSocket upgrades and WebTransport CONNECT requests, so its absence means a non-browser client.
+- On WebSocket upgrades and WebTransport CONNECT requests the server MUST check `Origin` against a configured allow-list (§14). A request without `Origin` bypasses this check. Otherwise the request MUST carry exactly one `Origin` field. Its value MUST match a listed origin or the development exception below. An empty list allows no origin by default.
+  - An allowed origin is `null` or the [ASCII serialization](https://www.rfc-editor.org/rfc/rfc6454#section-6.2) of an HTTP or HTTPS origin. Compare the whole field value without repair, ignoring ASCII case. The default port (`:80` for HTTP or `:443` for HTTPS) may be explicit or omitted. Only a listed `null` permits `null`. A server MAY refuse to list an origin if its host name has an empty label (including a trailing dot), a label longer than 63 bytes, or more than 253 bytes in total. A server MAY also refuse to list an origin if the final label of its domain name consists entirely of digits or of `0x` or `0X` followed by zero or more hexadecimal digits.
+  - The server MUST refuse multiple fields or any other value with 403, including an empty field, a list, a path, userinfo, whitespace or non-ASCII text.
+  - A server MAY offer a development setting that allows HTTP and HTTPS origins on `localhost`, IPv4 addresses in `127.0.0.0/8` or `[::1]` on any valid port. This setting MUST be off by default.
 - Authentication credentials MUST NOT be sent in the URL. They are sent in HELLO (§7.1). Cookies attached by the browser to the upgrade/CONNECT request MAY also be used.
 - Exactly one session runs on one transport. Before HELLO a transport carries no frames except a server CLOSE; after CLOSE it carries none.
 - **TLS early data (0-RTT):** servers MUST NOT process HELLO or any other frame received in TLS 1.3 / QUIC 0-RTT early data, because early data can be replayed. Servers either disable 0-RTT or defer reading until the handshake completes.
@@ -110,10 +113,12 @@ A Pavia **endpoint** is a single URL path (e.g. `https://example.com/rt`). One s
 | Condition | Status |
 |---|---|
 | `pavia.1` not offered (§4.2, §4.3) | 400 Bad Request |
-| `Origin` present and not allowed | 403 Forbidden |
+| `Origin` present and not allowed, or more than one `Origin` field | 403 Forbidden |
 | Per-address rate limit (§14) | 429 Too Many Requests, with `Retry-After` |
 
 **Early data.** A request on the endpoint path, other than the well-known sub-path (§12.6), that carries an `Early-Data` header field (RFC 8470 §5.1) is answered `425 Too Early` on HTTP/1.1, HTTP/2 and HTTP/3, for both bindings, whatever its method and whether or not it is an upgrade or CONNECT. This answer takes precedence over every other refusal on the endpoint path: the statuses in the table above and the `426` and `405` rules of §4.3.
+
+**Origin refusal.** For an upgrade or CONNECT request, 403 takes precedence over the other handshake refusals in §4.1 and §4.3 except 425. In particular, it precedes 426 for an unsupported `Sec-WebSocket-Version`, 400 for an invalid WebSocket key and 400 for a missing `pavia.1` offer. The 405 and 426 rules for requests that are neither upgrades nor CONNECT requests still apply (§4.3). This rule leaves the order of rate limiting relative to origin validation unspecified.
 
 ### 4.2 WebTransport binding
 - The client establishes a WebTransport session to `https://host{path}` (HTTP/3 extended CONNECT, `:protocol = webtransport`).
@@ -1292,6 +1297,9 @@ S→C  sid=0  PUBLICATION {9: "room:general", 11: 45, 12: 5}  data: {...}   ← 
 ---
 
 ## Changelog
+
+### draft 0.23
+- Both bindings check a single `Origin` field against exact origins. The rules cover default ports, `null`, an opt-in development exception for loopback and the order of HTTP refusals (§4.1).
 
 ### draft 0.22
 - The value of an unknown struct field and the payload of an unknown variant of an open enum are ignored values: held to the rules of every data section (well-formed, depth, tags along a path, decoded size, UTF-8, repeated keys) and to no rule of a type, so they may hold any CBOR tag, and a decoder neither refuses nor interprets it. Adding an optional field or a variant of an open enum is compatible in both codecs whatever type it carries (§12.3, §12.7, §14).

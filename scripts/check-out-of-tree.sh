@@ -188,6 +188,10 @@ fi
 
 mkdir -p "$work/app/src"
 cp "$example" "$work/app/src/main.rs"
+browser=$(dirname "$example")/browser
+if [ -f "$browser/mod.rs" ] && grep -Eq '^[[:space:]]*mod[[:space:]]+browser[[:space:]]*;' "$example"; then
+  cp -R "$browser" "$work/app/src/"
+fi
 cat >"$work/app/Cargo.toml" <<EOF
 [package]
 name = "out-of-tree-app"

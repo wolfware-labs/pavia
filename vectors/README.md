@@ -10,6 +10,7 @@ vectors/
   codecs/<group>.json  codec vectors
   varints/<group>.json varint vectors
   headers/<group>.json header section vectors
+  upgrades/<group>.json      HTTP upgrade vectors
   scripts/<group>.json scripts and abuse scripts
   fingerprints/<group>.json  contract fingerprint vectors
   manifests/<group>.json     manifest reading vectors
@@ -117,6 +118,19 @@ Header sections on their own, without the frame around them ([spec 5.4.1](../spe
 
 Either shape may set `max_size` (bytes) or `max_depth`, the limits the receiver applies. When absent, they are the defaults from spec 5.4.1: 16384 bytes and depth 16.
 
+## Upgrade vectors (`upgrades/`)
+
+These cases cover HTTP responses before a session starts ([spec 4.1](../spec/pavia-protocol.md#41-common-requirements)). Start with a valid request to the endpoint. Run `ws` and `any` cases on WebSocket, and `wt` and `any` on WebTransport. The Rust WebSocket tests send the request and check the response headers.
+
+| Field | Required | Meaning |
+|---|---|---|
+| `binding` | yes | `ws`, `wt` or `any` for a refusal common to both |
+| `allowed` | yes | Exact origins configured on this endpoint |
+| `development` | yes | Whether the loopback exception is enabled |
+| `origins` | yes | One `Origin` field per string, in order. An empty array omits the field. Keep duplicates separate. |
+| `offer` | no | Whether to offer `pavia.1`. Defaults to true. |
+| `status` | yes | Expected HTTP status. A successful WebSocket upgrade returns 101 and selects `pavia.1`. |
+
 ## Scripts (`scripts/`)
 
 A script is an exchange seen from the client's side ([spec 17.2](../spec/pavia-protocol.md#172-test-vectors)). The server conformance runner plays the script against a server under test; the client conformance runner plays the server's side against a client under test.
@@ -191,6 +205,7 @@ uvx check-jsonschema --schemafile vectors/schema/frames.schema.json vectors/fram
 uvx check-jsonschema --schemafile vectors/schema/codecs.schema.json vectors/codecs/*.json
 uvx check-jsonschema --schemafile vectors/schema/varints.schema.json vectors/varints/*.json
 uvx check-jsonschema --schemafile vectors/schema/headers.schema.json vectors/headers/*.json
+uvx check-jsonschema --schemafile vectors/schema/upgrades.schema.json vectors/upgrades/*.json
 uvx check-jsonschema --schemafile vectors/schema/scripts.schema.json vectors/scripts/*.json
 uvx check-jsonschema --schemafile vectors/schema/fingerprints.schema.json vectors/fingerprints/*.json
 uvx check-jsonschema --schemafile vectors/schema/manifests.schema.json vectors/manifests/*.json

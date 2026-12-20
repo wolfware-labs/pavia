@@ -2,7 +2,7 @@
 
 Mount a Pavia endpoint in an axum router. The adapter supplies `Peer`, and `pavia-server` builds the authenticator's `RequestContext` from the upgrade request.
 
-The endpoint does not check `Origin` yet, so an authenticator that trusts cookies must compare `context.header("origin")` with the [allowed origins](../pavia-server/README.md#example) and reject any origin outside that list. A request without `Origin` comes from a non-browser client and is not subject to the allow-list (§4.1). An endpoint used only by browsers may also reject a request without `Origin`.
+Each endpoint checks browser origins before upgrading. By default any upgrade carrying `Origin` gets 403. Set `Config::with_origins` separately on each mount with the [exact origins of trusted pages](../pavia-server/README.md#browser-origins). Preserve all `Origin` fields unchanged through middleware and proxies. A missing field bypasses this check. Authenticate clients separately. Keep the loopback development option off in deployments, including behind a local proxy.
 
 Rules: The only crate that may name axum types in its public API.
 

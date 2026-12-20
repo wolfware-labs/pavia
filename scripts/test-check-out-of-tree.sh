@@ -10,7 +10,7 @@ Tests scripts/check-out-of-tree.sh --from-package against throwaway workspaces, 
   1. builds a workspace in a temporary folder with a server crate that depends on a core crate, an example
      of the server crate, a stand-in pavia-cli whose pavia command copies the manifest it is given to
      contract.ts, and a stand-in @pavia/client tarball, and expects check-out-of-tree.sh to pass with
-     "check-out-of-tree: ok";
+     "check-out-of-tree: ok" for both a single file and an example with a sibling module;
   2. expects exit 1 naming the crate when the example imports a crate the scratch project does not list;
   3. expects exit 1 with a tsc error when the generated file misuses a type of the stand-in client;
   4. expects exit 1 for a --with crate that is not a dev-dependency of the server crate, and for a tsc that
@@ -103,6 +103,15 @@ fn main() {
   println!("{}", fixture_server::answer());
 }
 EOF
+mkdir -p "$examples/with-module/browser"
+cat >"$examples/with-module/main.rs" <<'EOF'
+mod browser;
+
+fn main() {
+  println!("{}", browser::answer());
+}
+EOF
+echo 'pub use fixture_server::answer;' >"$examples/with-module/browser/mod.rs"
 cat >"$examples/unlisted.rs" <<'EOF'
 use omega::thing;
 
@@ -195,6 +204,10 @@ failures=0
 clean=$(copy clean)
 check_args "$clean" "$examples/good.rs" "$contracts/good.ts"
 expect "a server crate that builds and a client that typechecks pass" 0 "check-out-of-tree: ok" ""
+
+with_module=$(copy with-module)
+check_args "$with_module" "$examples/with-module/main.rs" "$contracts/good.ts"
+expect "an example with a sibling browser module builds" 0 "check-out-of-tree: ok" ""
 
 empty_list=$(copy empty-list)
 mkdir -p "$empty_list/crates/internal/src"
