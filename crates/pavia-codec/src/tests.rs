@@ -700,6 +700,20 @@ fn refuses_a_type_that_loops_through_options_without_reading_the_value() {
 }
 
 #[test]
+fn try_integer_accepts_exactly_the_cbor_integer_range() {
+  assert_eq!(scalar::try_integer(-18_446_744_073_709_551_617), None);
+  assert_eq!(
+    scalar::try_integer(-18_446_744_073_709_551_616),
+    Some(Value::Negative(u64::MAX))
+  );
+  assert_eq!(
+    scalar::try_integer(18_446_744_073_709_551_615),
+    Some(Value::Unsigned(u64::MAX))
+  );
+  assert_eq!(scalar::try_integer(18_446_744_073_709_551_616), None);
+}
+
+#[test]
 fn reads_a_json_integer_as_a_float_and_rounds_f32() {
   let limits = DataLimits::default();
   assert_eq!(

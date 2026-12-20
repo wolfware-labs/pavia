@@ -81,6 +81,35 @@ fn vector<T: ContractValue + PartialEq + std::fmt::Debug>(case: &Case, types: &T
 mod derived;
 
 #[test]
+fn rejects_an_integer_outside_the_model_range() {
+  struct Oversized;
+
+  impl Contract for Oversized {
+    fn name() -> String {
+      u64::name()
+    }
+
+    fn contract_type(table: &mut TypeTable) -> Type {
+      u64::contract_type(table)
+    }
+  }
+
+  impl ContractValue for Oversized {
+    fn read<M: ValueModel>(value: M::Value, cx: &mut ValueContext<M>) -> Result<Self, ValueError> {
+      cx.read::<u64>(value).map(|_| Self)
+    }
+
+    fn write<M: ValueModel>(&self, _: &mut ValueContext<M>) -> Result<M::Value, ValueError> {
+      M::join(Node::Integer(1 << 64))
+    }
+  }
+
+  let err = to_value(&Oversized).unwrap_err();
+  assert_eq!(err.problem(), &Problem::Conversion(ValueError::OutOfRange("integer")));
+  assert_eq!(err.at(), "$");
+}
+
+#[test]
 fn rejects_wrong_forms() {
   for value in [
     Value::Map(vec![]),
