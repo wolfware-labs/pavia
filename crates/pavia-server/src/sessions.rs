@@ -57,7 +57,7 @@ use tokio::time::{Instant, timeout_at};
 
 use crate::broker::memory::InMemory;
 use crate::broker::{Broker, Envelope, MessageId, NodeId, Topic};
-use crate::methods::MethodName;
+use crate::methods::{MethodName, Typing};
 
 mod call;
 mod groups;
@@ -151,6 +151,7 @@ pub(crate) struct Calling {
   pub(crate) token: u64,
   pub(crate) method: MethodName,
   pub(crate) arguments: Vec<Value>,
+  pub(crate) typing: Option<Arc<Typing>>,
   pub(crate) deadline: Option<Instant>,
   pub(crate) claim: Claim,
   pub(crate) reply: oneshot::Sender<Result<Value, CallError<Value>>>,
@@ -309,6 +310,16 @@ impl Handle {
     arguments: Vec<Value>,
     options: CallOptions,
   ) -> Result<Value, CallError<Value>> {
+    self.call_with_typing(method, arguments, options, None).await
+  }
+
+  pub(crate) async fn call_with_typing(
+    &self,
+    method: &MethodName,
+    arguments: Vec<Value>,
+    options: CallOptions,
+    typing: Option<Arc<Typing>>,
+  ) -> Result<Value, CallError<Value>> {
     let deadline = match options.deadline {
       Some(deadline) => Some(Instant::now().checked_add(deadline).ok_or_else(CallError::deadline_too_far)?),
       None => None,
@@ -325,6 +336,7 @@ impl Handle {
       token,
       method: method.clone(),
       arguments,
+      typing,
       deadline,
       claim: claim.clone(),
       reply,

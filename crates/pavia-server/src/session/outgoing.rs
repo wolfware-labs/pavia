@@ -2,6 +2,7 @@
 //! the caller abandons it, or the session ends.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use pavia_proto::data::{self, Codec, DataLimits, Value};
@@ -10,14 +11,18 @@ use pavia_proto::session::{Answer, Session};
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
-use crate::methods::{Handler, MethodRegistry, Undeclared, encode};
+use crate::methods::{Handler, MethodRegistry, Typing, Undeclared};
 use crate::sessions::{CallError, Calling};
 
-type Reply = oneshot::Sender<Result<Value, CallError<Value>>>;
+struct Reply {
+  token: u64,
+  sender: oneshot::Sender<Result<Value, CallError<Value>>>,
+  typing: Option<Arc<Typing>>,
+}
 
 #[derive(Default)]
 pub(super) struct Outgoing {
-  waiting: HashMap<u64, (u64, Reply)>,
+  waiting: HashMap<u64, Reply>,
   streams: HashMap<u64, u64>,
 }
 
@@ -27,6 +32,7 @@ impl Outgoing {
       token,
       method,
       arguments,
+      typing,
       deadline,
       claim,
       reply,
@@ -39,7 +45,8 @@ impl Outgoing {
       let _ = reply.send(Err(CallError::new(code, undeclared.to_string(), true, None)));
       return;
     }
-    let data = match encode(&Value::Array(arguments), codec, 0) {
+    let params = typing.as_ref().map(|t| (&t.params, t.types.as_ref()));
+    let data = match super::encode_answer(&Value::Array(arguments), codec, params) {
       Ok(data) => data,
       Err(error) => {
         let refusal = CallError::new(
@@ -62,7 +69,14 @@ impl Outgoing {
     }
     match session.call(method.as_str().to_owned(), data, left) {
       Ok(stream) => {
-        self.waiting.insert(stream, (token, reply));
+        self.waiting.insert(
+          stream,
+          Reply {
+            token,
+            sender: reply,
+            typing,
+          },
+        );
         self.streams.insert(token, stream);
       }
       Err(refused) => {
@@ -78,9 +92,9 @@ impl Outgoing {
   }
 
   pub(super) fn answered(&mut self, stream: u64, answer: Answer, codec: Codec, limits: &DataLimits) {
-    if let Some((token, reply)) = self.waiting.remove(&stream) {
-      self.streams.remove(&token);
-      let _ = reply.send(decoded(answer, codec, limits));
+    if let Some(reply) = self.waiting.remove(&stream) {
+      self.streams.remove(&reply.token);
+      let _ = reply.sender.send(decoded(answer, codec, limits, reply.typing.as_deref()));
     }
   }
 
@@ -90,24 +104,23 @@ impl Outgoing {
   }
 }
 
-fn decoded(answer: Answer, codec: Codec, limits: &DataLimits) -> Result<Value, CallError<Value>> {
-  let decode = |data: &[u8], section: &str| {
-    data::decode(data, codec, limits).map_err(|_| {
-      CallError::new(
-        StatusCode::Internal,
-        format!("the client's {section} does not decode"),
-        false,
-        None,
-      )
-    })
+fn decoded(answer: Answer, codec: Codec, limits: &DataLimits, typing: Option<&Typing>) -> Result<Value, CallError<Value>> {
+  let decode = |data: &[u8], section: &str, select: fn(&Typing) -> Option<&pavia_contract::schema::Type>| {
+    let failed = || CallError::undecodable(section);
+    if let Some(typing) = typing {
+      let ty = select(typing).ok_or_else(failed)?;
+      pavia_codec::decode(ty, &typing.types, data, codec, limits).map_err(|_| failed())
+    } else {
+      data::decode(data, codec, limits).map_err(|_| failed())
+    }
   };
   match answer {
-    Answer::Result(result) => decode(&result.data, "RESULT"),
+    Answer::Result(result) => decode(&result.data, "RESULT", |t| Some(t.returns())),
     Answer::Error(error) => {
       let detail = if error.data.is_empty() {
         None
       } else {
-        Some(decode(&error.data, "ERROR detail")?)
+        Some(decode(&error.data, "ERROR detail", Typing::detail)?)
       };
       let code = match StatusCode::from_u64_lossy(error.code) {
         StatusCode::Ok => StatusCode::Unknown,

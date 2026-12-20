@@ -33,13 +33,16 @@ pub mod __private {
   pub use crate::methods::accepts::Accepts;
   pub use crate::methods::raw::{Handler, Kind, MethodEntry, MethodRegistry};
   pub use crate::methods::registration::{
-    Batch, register_client_method, register_server_method, register_service, register_typed,
+    Batch, register_client_method, register_server_method, register_service, register_typed, register_typed_client,
   };
   pub use crate::methods::yields::Yields;
   pub use crate::service::Service;
   pub use crate::service::adapter::{Context, Failure, Input, Output, Settle, read_arguments};
+  pub use crate::service::proxy::{call, notify};
+  pub use crate::service::{CallTarget, NoDetail, NotifyError, NotifyTarget};
   pub use crate::session::{endpoint_context, registry, run};
-  pub use pavia_codec::to_value;
+  pub use crate::sessions::{CallError, CallOptions};
+  pub use pavia_codec::{from_value, to_value};
   pub use pavia_contract as contract;
   pub use pavia_proto::stream::Shape;
 }

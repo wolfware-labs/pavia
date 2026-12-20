@@ -40,13 +40,17 @@ pub(super) fn expand(hub: &Path, mut item: ItemTrait, methods: &[Method], side: 
     .collect::<syn::Result<Vec<_>>>()?;
   if side == Side::Client {
     let companion = format_ident!("{}Client", name.unraw());
+    let target = fresh(format_ident!("__PaviaTarget"));
+    let proxy = super::proxy::expand_proxy(hub, &item, methods, &companion, &target);
     return Ok(quote! {
       /// Client methods declared for this endpoint.
       #vis struct #companion;
 
+      #proxy
+
       impl #hub::Service for #companion {
         fn into_batch(self) -> #hub::Batch {
-          #hub::Batch::Client(::std::vec![#(#entries),*])
+          #hub::register_typed_client::<Self>(::std::vec![#(#entries),*])
         }
       }
     });
@@ -110,7 +114,7 @@ fn registration(hub: &Path, service: &TokenStream, arguments: &Ident, method: &M
     #hub::MethodEntry::#constructor(#handler) #shape #(#params)* #accepts #yields #returns #idempotent #docs
   };
   let mut checks = TokenStream::new();
-  if side == Side::Client {
+  if side == Side::Client && (input.is_some() || output.is_some()) {
     checks.extend(quote!(fn __pavia_value<T: #hub::contract::ContractValue>() {}));
     let detail = method.failure.iter().map(|(_, error)| error);
     for ty in method.params.iter().map(|(_, ty)| ty).chain([success]).chain(detail) {

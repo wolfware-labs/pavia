@@ -1,3 +1,4 @@
+use std::any::TypeId;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::fmt;
@@ -9,8 +10,8 @@ use pavia_proto::data::Value;
 use pavia_proto::stream::Shape;
 
 use super::{
-  Accepts, ClientMethods, ContractType, Finished, HandlerContext, HandlerError, MethodName, RegisterError, Running, Signature,
-  Typing, Yields,
+  Accepts, ClientMethods, ClientRegistration, ContractType, Finished, HandlerContext, HandlerError, MethodName, RegisterError,
+  Running, Signature, Typing, Yields,
 };
 
 /// Whether a method answers CALL or takes NOTIFY. A CALL naming a `Notify` method is answered
@@ -414,7 +415,18 @@ impl<H> MethodRegistry<H> {
   }
 
   pub(crate) fn register_client_entry(&mut self, name: MethodName, method: MethodEntry<()>) -> Result<(), RegisterError> {
-    register(Arc::make_mut(&mut self.client), name, method)
+    let registration = ClientRegistration {
+      entry: method,
+      binding: None,
+    };
+    register(Arc::make_mut(&mut self.client), name, registration)
+  }
+
+  pub(crate) fn bind_client(&mut self, name: &MethodName, id: TypeId, typing: Typing) {
+    let registration = Arc::make_mut(&mut self.client)
+      .get_mut(name.as_str())
+      .expect("the client method was staged");
+    registration.binding = Some((id, Arc::new(typing)));
   }
 
   /// The server method `name`, which a CALL or NOTIFY from the client resolves to.
@@ -430,7 +442,7 @@ impl<H> MethodRegistry<H> {
   /// The client method `name`, which a CALL or NOTIFY from the server resolves to.
   #[must_use]
   pub fn client_method(&self, name: &str) -> Option<&MethodEntry<()>> {
-    self.client.get(name)
+    self.client.get(name).map(|item| &item.entry)
   }
 
   /// The client declarations, shared with the handlers that call or notify them.
@@ -445,7 +457,7 @@ impl<H> MethodRegistry<H> {
 
   /// Every client method, in no particular order.
   pub fn client_methods(&self) -> impl Iterator<Item = (&MethodName, &MethodEntry<()>)> {
-    self.client.iter()
+    self.client.iter().map(|(name, item)| (name, &item.entry))
   }
 }
 

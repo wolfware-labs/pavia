@@ -5814,6 +5814,7 @@ fn queued_call(
     token,
     method: confirm(),
     arguments: Vec::new(),
+    typing: None,
     deadline,
     claim: Claim::default(),
     reply,

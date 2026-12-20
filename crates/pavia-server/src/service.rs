@@ -3,6 +3,10 @@
 //! Fallible methods declared with [`macro@service`] or [`macro@client`] use
 //! [`std::result::Result`]. A local type named `Result` cannot replace it.
 
+pub(crate) mod proxy;
+
+pub use proxy::{CallTarget, CallingSession, NotifyError, NotifyTarget};
+
 use std::marker::PhantomData;
 
 use pavia_codec::{Problem, TypedError};

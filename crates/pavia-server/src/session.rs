@@ -415,7 +415,9 @@ impl Settled {
       Err(fault) => return Self::Faulted(fault),
     };
     let encoded = match outcome {
-      Ok(Finished::Result(value)) => encode_answer(&value, codec, typing.map(|t| (t.returns(), &t.types))).map(Self::Result),
+      Ok(Finished::Result(value)) => {
+        encode_answer(&value, codec, typing.map(|t| (t.returns(), t.types.as_ref()))).map(Self::Result)
+      }
       Ok(Finished::End) => return Self::End,
       Err(HandlerError::Closed) => return Self::Closed,
       Err(HandlerError::Unexpected(error)) => return Self::Faulted(Fault::error(Failure::Unexpected, error)),
@@ -423,7 +425,7 @@ impl Settled {
         let (code, msg, detail, meta) = status.into_parts();
         let detail_dropped = detail.is_some() && !declares_error;
         let encoded = match detail {
-          Some(value) if declares_error => encode_answer(&value, codec, typing.map(|t| (t.error(), &t.types))),
+          Some(value) if declares_error => encode_answer(&value, codec, typing.map(|t| (t.error(), t.types.as_ref()))),
           _ => Ok(Bytes::new()),
         };
         encoded.map(|detail| Self::Status {

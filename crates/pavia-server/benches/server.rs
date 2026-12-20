@@ -307,9 +307,13 @@ fn hello() -> Vec<u8> {
 
 /// A HELLO carrying the named test account as its bearer token, or an anonymous HELLO.
 fn hello_as(user: Option<&str>) -> Vec<u8> {
+  hello_calls(Codec::Cbor, user)
+}
+
+fn hello_calls(codec: Codec, user: Option<&str>) -> Vec<u8> {
   let entries = 4 + u8::from(user.is_some());
-  let mut header = vec![0xa0 | entries, 0x0e, 0x81, 0x01, 0x10, 0x81, 0x64];
-  header.extend(b"cbor");
+  let mut header = vec![0xa0 | entries, 0x0e, 0x81, 0x01, 0x10, 0x81];
+  ciborium::ser::into_writer(codec.name(), &mut header).expect("a codec name");
   header.extend([0x12, 0x81, 0x6c]);
   header.extend(b"server-calls");
   header.extend([0x15, 0xa1, 0x18, 0x30, 0x10]);
@@ -774,11 +778,15 @@ fn typed_loopback(codec: Codec) -> (Runtime, Client, mpsc::UnboundedReceiver<Val
 }
 
 fn stream_client(runtime: &Runtime, methods: Arc<Services>, codec: Codec) -> (Client, Registry) {
+  client_with_hello(runtime, methods, codec, hello_streams_for(codec))
+}
+
+fn client_with_hello(runtime: &Runtime, methods: Arc<Services>, codec: Codec, hello: Vec<u8>) -> (Client, Registry) {
   let registry = new_registry();
   let mut config = SessionConfig::default();
   config.codecs = vec![codec];
   let endpoint = endpoint_with("/rt", methods, registry.clone(), Permissive, AllowAll, config, drop);
-  let client = runtime.block_on(connect_with(&endpoint, &registry, hello_streams_for(codec)));
+  let client = runtime.block_on(connect_with(&endpoint, &registry, hello));
   (client, registry)
 }
 
@@ -2493,6 +2501,7 @@ criterion_group!(
   session_loopback_call,
   session_loopback_caller,
   generated::macro_calls,
+  generated::proxy::proxy_loopback,
   session_loopback_typed_call,
   session_loopback_typed_call_error,
   session_loopback_typed_client_notify,
