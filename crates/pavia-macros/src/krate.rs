@@ -2,11 +2,15 @@ use proc_macro_crate::{Error, FoundCrate};
 use proc_macro2::Span;
 use syn::{Ident, Path, parse_quote};
 
-pub(super) fn server_path(explicit: Option<&Path>, server: Result<FoundCrate, Error>) -> Path {
-  let mut path = explicit.cloned().unwrap_or_else(|| match server {
+pub(super) fn server_root(explicit: Option<&Path>, server: Result<FoundCrate, Error>) -> Path {
+  explicit.cloned().unwrap_or_else(|| match server {
     Ok(FoundCrate::Name(name)) => root(&name),
     _ => parse_quote!(::pavia_server),
-  });
+  })
+}
+
+pub(super) fn server_path(explicit: Option<&Path>, server: Result<FoundCrate, Error>) -> Path {
+  let mut path = server_root(explicit, server);
   path.segments.push(Ident::new("__private", Span::call_site()).into());
   path
 }

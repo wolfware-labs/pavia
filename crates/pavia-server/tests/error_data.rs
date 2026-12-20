@@ -10,7 +10,7 @@ use pavia_proto::error::ErrorStatus;
 use pavia_proto::frame::{MetaName, MetaValue};
 use pavia_proto::registry::StatusCode;
 use pavia_proto::session::Config as SessionConfig;
-use pavia_server::__private::{Handler, MethodEntry, register_server_method};
+use pavia_server::__private::{Failure, Handler, MethodEntry, register_server_method};
 use pavia_server::contract::Contract;
 use pavia_server::methods::{HandlerError, StatusError};
 use pavia_server::service::{ServiceError, Services, Yields, service};
@@ -82,15 +82,24 @@ const MISSING: &str = r#"{6: 5, 7: "room not found"}"#;
 const ROOM: &str = r#""RoomNotFound""#;
 const INTERNAL: &str = r#"{6: 13, 7: "internal error"}"#;
 
-#[derive(Debug, Contract, thiserror::Error)]
+#[derive(Debug, Contract, thiserror::Error, ServiceError)]
 enum SendError {
+  #[service_error(status = NotFound, msg = "room not found")]
   #[error("lookup failed")]
   RoomNotFound,
+  #[service_error(status = InvalidArgument, msg = "maximum {max}")]
   #[error("too long")]
   TooLong { max: u32 },
 }
 
-impl ServiceError for SendError {
+#[derive(Contract)]
+#[pavia(rename = "SendError")]
+enum Manual {
+  RoomNotFound,
+  TooLong { max: u32 },
+}
+
+impl ServiceError for Manual {
   fn into_status(self) -> StatusError<Self> {
     let (status, msg) = match &self {
       Self::RoomNotFound => (StatusCode::NotFound, "room not found".to_owned()),
@@ -100,15 +109,28 @@ impl ServiceError for SendError {
   }
 }
 
+#[test]
+fn declared_error_mapping_leaves_the_manifest_unchanged() {
+  fn render<E: ServiceError>() -> String {
+    let mut services = Services::new();
+    let entry = E::declare(MethodEntry::call(not_found()));
+    register_server_method(&mut services, "chat/send", entry).unwrap();
+    pavia_server::manifest::render("chat", &services).unwrap()
+  }
+
+  assert_eq!(render::<Manual>(), render::<SendError>());
+}
+
 impl From<std::io::Error> for SendError {
   fn from(_: std::io::Error) -> Self {
     Self::RoomNotFound
   }
 }
 
-#[derive(Contract)]
+#[derive(Contract, ServiceError)]
 #[pavia(open)]
 enum Reason {
+  #[service_error(status = InvalidArgument, msg = "quota")]
   Quota,
   #[pavia(catch_all)]
   Other(String),
@@ -144,6 +166,7 @@ trait Chat {
   async fn unexpected(&self) -> Result<(), Mixed>;
   async fn plain(&self) -> Result<(), HandlerError>;
   async fn reject(&self, reason: Reason) -> Result<(), Rejection>;
+  async fn reason(&self, reason: Reason) -> Result<(), Reason>;
 }
 
 struct Rooms;
@@ -193,6 +216,10 @@ impl Chat for Rooms {
   async fn reject(&self, reason: Reason) -> Result<(), Rejection> {
     Err(Rejection { reason })
   }
+
+  async fn reason(&self, reason: Reason) -> Result<(), Reason> {
+    Err(reason)
+  }
 }
 
 fn chat() -> Arc<Services> {
@@ -227,6 +254,8 @@ fn declared_error_preserves_the_status_detail_and_stream_terminal() {
       send_call(12, "chat/stream", "[]", 1, codec),
       steps::expect_item(12, "1", codec),
       detail(12, MISSING, ROOM),
+      send_call(14, "chat/reason", r#"["NewReason"]"#, 0, codec),
+      steps::expect_error(14, INTERNAL),
       steps::nothing_more(),
     ]);
     assert_eq!(play(codec, script, chat(), false), Verdict::Passed, "{codec}");
@@ -299,10 +328,11 @@ fn declared_error_is_the_manifest_detail_for_both_forms() {
   let rendered = pavia_server::manifest::render("chat", &chat()).unwrap();
   let manifest: serde_json::Value = serde_json::from_str(&rendered).unwrap();
   let methods = manifest["services"][0]["server_methods"].as_array().unwrap();
-  assert_eq!(methods.len(), 7);
+  assert_eq!(methods.len(), 8);
   for method in methods {
     match method["name"].as_str().unwrap() {
       "plain" => assert!(method.get("error").is_none()),
+      "reason" => assert_eq!(method["error"], json!({"ref": "Reason"})),
       "reject" => assert_eq!(method["error"], json!({"ref": "Rejection"})),
       _ => assert_eq!(method["error"], json!({"ref": "SendError"})),
     }

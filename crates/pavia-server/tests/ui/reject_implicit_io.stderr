@@ -1,0 +1,48 @@
+error[E0277]: `?` couldn't convert the error to `SendError`
+  --> tests/ui/reject_implicit_io.rs:16:11
+   |
+15 | fn declared() -> Result<(), SendError> {
+   |                  --------------------- expected `SendError` because of this
+16 |     load()?;
+   |     ------^ the trait `From<std::io::Error>` is not implemented for `SendError`
+   |     |
+   |     this can't be annotated with `?` because it has type `Result<_, std::io::Error>`
+   |
+note: `SendError` needs to implement `From<std::io::Error>`
+  --> tests/ui/reject_implicit_io.rs:6:1
+   |
+ 6 | enum SendError {
+   | ^^^^^^^^^^^^^^
+   = note: the question mark operation (`?`) implicitly performs a conversion on the error value using the `From` trait
+
+error[E0277]: `?` couldn't convert the error to `HandlerError<SendError>`
+  --> tests/ui/reject_implicit_io.rs:21:11
+   |
+20 | fn mixed() -> Result<(), HandlerError<SendError>> {
+   |               ----------------------------------- expected `HandlerError<SendError>` because of this
+21 |     load()?;
+   |     ------^ the trait `From<std::io::Error>` is not implemented for `HandlerError<SendError>`
+   |     |
+   |     this can't be annotated with `?` because it has type `Result<_, std::io::Error>`
+   |
+   = note: the question mark operation (`?`) implicitly performs a conversion on the error value using the `From` trait
+help: the following other types implement trait `From<T>`
+  --> src/service.rs
+   |
+   | impl<E: ServiceError> From<E> for methods::HandlerError<E> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `HandlerError<E>` implements `From<E>`
+   |
+  ::: src/methods/yields.rs
+   |
+   | impl<D> From<ItemError> for HandlerError<D> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `HandlerError<D>` implements `From<ItemError>`
+   |
+  ::: src/methods.rs
+   |
+   | impl<D> From<StatusError<D>> for HandlerError<D> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `HandlerError<D>` implements `From<StatusError<D>>`
+   |
+  ::: src/methods/accepts.rs
+   |
+   | impl<D> From<AcceptError> for HandlerError<D> {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `HandlerError<D>` implements `From<AcceptError>`
