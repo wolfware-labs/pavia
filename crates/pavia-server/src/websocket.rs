@@ -227,8 +227,39 @@ impl Config {
   }
 }
 
-/// Handles an accepted transport. Compatible closures implement this trait automatically.
-pub trait Accept: Clone + Send + Sync + 'static {
+mod sealed {
+  pub trait Sealed {}
+}
+
+impl sealed::Sealed for Serving {}
+
+impl<H, F> sealed::Sealed for H
+where
+  H: Fn(Transport) -> F + Clone + Send + Sync + 'static,
+  F: Future<Output = ()> + Send + 'static,
+{
+}
+
+/// Handles an accepted transport.
+///
+/// [`Endpoint::serving`] builds a [`Serving`] handler that implements this trait.
+/// Closures of the form `Fn(Transport) -> impl Future<Output = ()>` also implement it
+/// when they meet the bounds of [`Endpoint::new`]. Other crates cannot implement it directly.
+///
+/// ```compile_fail,E0277
+/// use pavia_server::websocket::{Accept, Transport};
+/// use std::future::{Future, ready};
+///
+/// #[derive(Clone)]
+/// struct Custom;
+///
+/// impl Accept for Custom {
+///     fn accept(&self, _: Transport) -> impl Future<Output = ()> + Send + 'static {
+///         ready(())
+///     }
+/// }
+/// ```
+pub trait Accept: sealed::Sealed + Clone + Send + Sync + 'static {
   /// Run one connection until it ends.
   fn accept(&self, transport: Transport) -> impl Future<Output = ()> + Send + 'static;
 }
