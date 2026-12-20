@@ -22,9 +22,10 @@ expands each fixture and uses Cargo's dependency names and renames to identify t
 owns each export. Test-only packages have no library to expand.
 
 The only other allowed use of `#[doc(hidden)]` is a required method on a sealed trait listed in R4.
-Apart from the receiver, its signature must use only types from the hidden module. Every local type
-referenced by a public item must have a public path, except the seals in R4. The check accounts for
-the compiler's derived `Eq` and `TrivialClone` items.
+Apart from the receiver, its signature must use only types from the hidden module. Every local item
+a public item refers to must have a public path, except the seals in R4. This includes types, trait
+bounds, `dyn` trait objects and `impl` trait types. The check accounts for the compiler's derived
+`Eq` and `TrivialClone` items.
 
 ## R3. Callers
 

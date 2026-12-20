@@ -211,6 +211,25 @@ test("a hidden type with another public path can appear in a signature", (t) => 
   pass();
 });
 
+const hiddenTrait = source.replace("pub struct Token;", "pub struct Token; pub trait Hidden {}")
+  .replace("pub use crate::inner::Token;", "pub use crate::inner::{Token, Hidden};");
+
+for (const [position, declaration] of [
+  ["generic bound", "pub fn bounded<T: inner::Hidden>(_: T) {}"],
+  ["where clause", "pub fn bounded<T>(_: T) where T: inner::Hidden {}"],
+  ["trait object", "pub fn dynamic(_: &dyn inner::Hidden) {}"],
+  ["opaque return", "impl inner::Hidden for () {} pub fn opaque() -> impl inner::Hidden {}"],
+  ["supertrait", "pub trait Open: inner::Hidden {}"],
+  ["trait impl", "pub struct Public; impl inner::Hidden for Public {}"],
+]) {
+  test("rejects a hub-only trait: " + position, (t) => {
+    const { write, refuse } = workspace(t);
+    write("src/lib.rs", hiddenTrait + declaration);
+    write("tests/raw.rs", "use pavia_contract::__private::{Token, Hidden};");
+    refuse(/pavia-contract: public \w+ needs pavia_contract::inner::Hidden, which has no public path/, update);
+  });
+}
+
 const inaccessible = /pavia-contract: public take needs pavia_contract::inner::Token, which has no public path/;
 
 for (const [problem, change, reason] of [

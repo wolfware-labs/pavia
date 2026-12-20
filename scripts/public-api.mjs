@@ -168,8 +168,8 @@ function publicPaths(crate, { index, root, paths }) {
     while (pending.length) {
       const node = pending.pop();
       if (!node || typeof node !== "object") continue;
-      const id = node.resolved_path?.id;
-      if (paths[id]?.crate_id === 0 && !reachable.has(id) && !seals.has(id)) {
+      const { id } = node;
+      if (typeof node.path === "string" && id != null && paths[id]?.crate_id === 0 && !reachable.has(id) && !seals.has(id)) {
         const name = item.name ?? item.inner.use?.name ?? item.id;
         throw new Error(crate + ": public " + name + " needs " + paths[id].path.join("::") + ", which has no public path");
       }
