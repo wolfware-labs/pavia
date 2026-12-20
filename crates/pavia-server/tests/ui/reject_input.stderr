@@ -1,0 +1,39 @@
+error[E0277]: expected pavia_server::service::Accepts<T> for `accepts`
+ --> tests/ui/reject_input.rs:9:52
+  |
+9 |     async fn fake(&self, #[pavia(accepts)] stream: Accepts);
+  |                                                    ^^^^^^^ use Accepts here
+  |
+help: the trait `pavia_server::__private::Input` is not implemented for `Accepts`
+ --> tests/ui/reject_input.rs:4:1
+  |
+4 | struct Accepts;
+  | ^^^^^^^^^^^^^^
+
+error[E0277]: expected pavia_server::service::Accepts<T> for `accepts`
+  --> tests/ui/reject_input.rs:10:52
+   |
+10 |     async fn item(&self, #[pavia(accepts)] stream: streams::Accepts<Missing>);
+   |                                                    ^^^^^^^ use Accepts here
+   |
+   = help: the trait `pavia_server::__private::Input` is not implemented for `pavia_server::service::Accepts<Missing>`
+
+error[E0277]: expected pavia_server::service::Accepts<T> for `accepts`
+  --> tests/ui/reject_input.rs:15:39
+   |
+15 |     fn fake(#[pavia(accepts)] stream: Accepts);
+   |                                       ^^^^^^^ use Accepts here
+   |
+help: the trait `pavia_server::__private::Input` is not implemented for `Accepts`
+  --> tests/ui/reject_input.rs:4:1
+   |
+ 4 | struct Accepts;
+   | ^^^^^^^^^^^^^^
+
+error[E0277]: expected pavia_server::service::Accepts<T> for `accepts`
+  --> tests/ui/reject_input.rs:16:39
+   |
+16 |     fn item(#[pavia(accepts)] stream: streams::Accepts<Missing>);
+   |                                       ^^^^^^^ use Accepts here
+   |
+   = help: the trait `pavia_server::__private::Input` is not implemented for `pavia_server::service::Accepts<Missing>`

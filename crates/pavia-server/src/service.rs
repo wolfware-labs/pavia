@@ -176,11 +176,6 @@ pub(crate) mod adapter {
     }
   }
 
-  mod sealed {
-    pub trait Input {}
-    pub trait Output {}
-  }
-
   #[diagnostic::on_unimplemented(
     message = "expected `pavia_server::methods::HandlerError` or `HandlerError<D>` where `D: pavia_server::service::ServiceError`",
     label = "use a handler error here"
@@ -223,30 +218,44 @@ pub(crate) mod adapter {
     }
   }
 
-  #[diagnostic::on_unimplemented(message = "expected pavia_server::service::Accepts<T> for `accepts`")]
-  pub trait Input: sealed::Input {
+  #[diagnostic::on_unimplemented(
+    message = "expected pavia_server::service::Accepts<T> for `accepts`",
+    label = "use Accepts here"
+  )]
+  pub trait Input {
+    #[doc(hidden)]
+    fn seal(_: seal::Token);
     type Item: ContractValue;
     fn from_stream(stream: methods::Accepts) -> Self;
   }
 
-  impl<T: ContractValue> sealed::Input for Accepts<T> {}
+  #[diagnostic::do_not_recommend]
   impl<T: ContractValue> Input for Accepts<T> {
     type Item = T;
+
+    fn seal(_: seal::Token) {}
 
     fn from_stream(stream: methods::Accepts) -> Self {
       Self::new(stream)
     }
   }
 
-  #[diagnostic::on_unimplemented(message = "expected pavia_server::service::Yields<T> for `yields`")]
-  pub trait Output: sealed::Output {
+  #[diagnostic::on_unimplemented(
+    message = "expected pavia_server::service::Yields<T> for `yields`",
+    label = "use Yields here"
+  )]
+  pub trait Output {
+    #[doc(hidden)]
+    fn seal(_: seal::Token);
     type Item: ContractValue;
     fn from_stream(stream: methods::Yields) -> Self;
   }
 
-  impl<T: ContractValue> sealed::Output for Yields<T> {}
+  #[diagnostic::do_not_recommend]
   impl<T: ContractValue> Output for Yields<T> {
     type Item = T;
+
+    fn seal(_: seal::Token) {}
 
     fn from_stream(stream: methods::Yields) -> Self {
       Self::new(stream)
