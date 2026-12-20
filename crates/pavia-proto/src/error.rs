@@ -206,20 +206,30 @@ impl Outcome {
   }
 }
 
-/// The error for [`ErrorStatus::try_from`] given [`StatusCode::Ok`].
+/// The error for [`ErrorStatus::try_new`] and [`ErrorStatus::try_from`] given [`StatusCode::Ok`].
 #[derive(Debug, Error, Copy, Clone, Eq, PartialEq)]
 #[error("status OK is not an error status")]
 pub struct OkIsNotAnError;
+
+impl ErrorStatus {
+  /// Check a status code, including in a constant expression.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`OkIsNotAnError`] for [`StatusCode::Ok`].
+  pub const fn try_new(status: StatusCode) -> Result<Self, OkIsNotAnError> {
+    match status {
+      StatusCode::Ok => Err(OkIsNotAnError),
+      _ => Ok(Self(status)),
+    }
+  }
+}
 
 impl TryFrom<StatusCode> for ErrorStatus {
   type Error = OkIsNotAnError;
 
   fn try_from(value: StatusCode) -> Result<Self, Self::Error> {
-    if value == StatusCode::Ok {
-      Err(OkIsNotAnError)
-    } else {
-      Ok(Self(value))
-    }
+    Self::try_new(value)
   }
 }
 
@@ -522,6 +532,18 @@ mod tests {
     for section in sections {
       let outcome = undecodable(section);
       assert!(!matches!(outcome, Outcome::SessionFatal(_)), "{section:?} gave {outcome:?}");
+    }
+  }
+
+  #[test]
+  fn checks_constant_statuses_like_runtime_statuses() {
+    const OK: Result<ErrorStatus, OkIsNotAnError> = ErrorStatus::try_new(StatusCode::Ok);
+    const INVALID: Result<ErrorStatus, OkIsNotAnError> = ErrorStatus::try_new(StatusCode::InvalidArgument);
+    assert_eq!(OK, Err(OkIsNotAnError));
+    assert_eq!(INVALID, Ok(ErrorStatus(StatusCode::InvalidArgument)));
+    for code in 0..=16 {
+      let status = StatusCode::try_from(code).unwrap();
+      assert_eq!(ErrorStatus::try_new(status), ErrorStatus::try_from(status));
     }
   }
 
