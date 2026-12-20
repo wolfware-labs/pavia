@@ -859,10 +859,43 @@ fn diff_checks_both_fingerprint_invariants() {
   let report = old.diff(&new).unwrap();
   assert!(report.is_breaking());
   assert_eq!(report.changes().len(), 1);
-  assert_eq!(report.changes()[0].rule(), "unlisted");
+  assert_eq!(report.changes()[0].rule(), super::Rule::Unlisted);
   assert!(report.changes()[0].path().is_empty());
 
   let mut other = Document::read(&Manifest::new("app").service(Service::new("chat")).render().unwrap()).unwrap();
   other.fingerprint = old.fingerprint;
   assert!(old.diff(&other).is_err());
+}
+
+#[test]
+fn pins_the_compatibility_rules_and_verdicts() {
+  use super::Rule;
+
+  for (rule, id, breaking) in [
+    (Rule::EntryAdded, "entry_added", false),
+    (Rule::TypeAdded, "type_added", false),
+    (Rule::OptionalFieldAdded, "optional_field_added", false),
+    (Rule::OpenEnumVariantAdded, "open_enum_variant_added", false),
+    (Rule::DocsOrNameEdited, "docs_or_name_edited", false),
+    (Rule::EnumOpened, "enum_opened", false),
+    (Rule::IdempotentEnabled, "idempotent_enabled", false),
+    (Rule::HistoryEnabled, "history_enabled", false),
+    (Rule::RequiredFieldAdded, "required_field_added", true),
+    (Rule::Removed, "removed", true),
+    (Rule::ClosedEnumVariantAdded, "closed_enum_variant_added", true),
+    (Rule::TypeShapeOrKindChanged, "type_shape_or_kind_changed", true),
+    (Rule::ParameterAdded, "parameter_added", true),
+    (Rule::EnumClosed, "enum_closed", true),
+    (Rule::IdempotentDisabled, "idempotent_disabled", true),
+    (
+      Rule::DatagramModeOrDirectionChanged,
+      "datagram_mode_or_direction_changed",
+      true,
+    ),
+    (Rule::DataSectionAdded, "data_section_added", true),
+    (Rule::Unlisted, "unlisted", true),
+  ] {
+    assert_eq!(rule.id(), id);
+    assert_eq!(rule.is_breaking(), breaking, "{id}");
+  }
 }

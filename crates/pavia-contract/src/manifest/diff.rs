@@ -30,57 +30,95 @@ impl<'a> Change<'a> {
     &self.path
   }
 
-  /// The stable identifier for the applicable §12.7 rule.
+  /// The applicable §12.7 rule.
   #[must_use]
-  pub const fn rule(&self) -> &'static str {
-    self.rule.label
+  pub const fn rule(&self) -> Rule {
+    self.rule
   }
 
   /// Whether this change alone breaks compatibility.
   #[must_use]
   pub const fn is_breaking(&self) -> bool {
-    self.rule.breaking
+    self.rule.is_breaking()
   }
+}
 
-  /// The verdict written by the command-line tool.
+/// A compatibility rule from §12.7. Each new rule needs a fixture triple, an entry in the
+/// CLI README and a case in the property test catalog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[non_exhaustive]
+pub enum Rule {
+  EntryAdded,
+  TypeAdded,
+  OptionalFieldAdded,
+  OpenEnumVariantAdded,
+  DocsOrNameEdited,
+  EnumOpened,
+  IdempotentEnabled,
+  HistoryEnabled,
+  RequiredFieldAdded,
+  Removed,
+  ClosedEnumVariantAdded,
+  TypeShapeOrKindChanged,
+  ParameterAdded,
+  EnumClosed,
+  IdempotentDisabled,
+  DatagramModeOrDirectionChanged,
+  DataSectionAdded,
+  Unlisted,
+}
+
+impl Rule {
+  /// The stable rule identifier in compatibility reports.
   #[must_use]
-  pub const fn verdict(&self) -> &'static str {
-    if self.is_breaking() { "breaking" } else { "compatible" }
+  pub const fn id(self) -> &'static str {
+    match self {
+      Self::EntryAdded => "entry_added",
+      Self::TypeAdded => "type_added",
+      Self::OptionalFieldAdded => "optional_field_added",
+      Self::OpenEnumVariantAdded => "open_enum_variant_added",
+      Self::DocsOrNameEdited => "docs_or_name_edited",
+      Self::EnumOpened => "enum_opened",
+      Self::IdempotentEnabled => "idempotent_enabled",
+      Self::HistoryEnabled => "history_enabled",
+      Self::RequiredFieldAdded => "required_field_added",
+      Self::Removed => "removed",
+      Self::ClosedEnumVariantAdded => "closed_enum_variant_added",
+      Self::TypeShapeOrKindChanged => "type_shape_or_kind_changed",
+      Self::ParameterAdded => "parameter_added",
+      Self::EnumClosed => "enum_closed",
+      Self::IdempotentDisabled => "idempotent_disabled",
+      Self::DatagramModeOrDirectionChanged => "datagram_mode_or_direction_changed",
+      Self::DataSectionAdded => "data_section_added",
+      Self::Unlisted => "unlisted",
+    }
+  }
+
+  /// Whether this rule breaks compatibility with the previous contract.
+  #[must_use]
+  pub const fn is_breaking(self) -> bool {
+    match self {
+      Self::EntryAdded
+      | Self::TypeAdded
+      | Self::OptionalFieldAdded
+      | Self::OpenEnumVariantAdded
+      | Self::DocsOrNameEdited
+      | Self::EnumOpened
+      | Self::IdempotentEnabled
+      | Self::HistoryEnabled => false,
+      Self::RequiredFieldAdded
+      | Self::Removed
+      | Self::ClosedEnumVariantAdded
+      | Self::TypeShapeOrKindChanged
+      | Self::ParameterAdded
+      | Self::EnumClosed
+      | Self::IdempotentDisabled
+      | Self::DatagramModeOrDirectionChanged
+      | Self::DataSectionAdded
+      | Self::Unlisted => true,
+    }
   }
 }
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Rule {
-  label: &'static str,
-  breaking: bool,
-}
-
-const fn compatible(label: &'static str) -> Rule {
-  Rule { label, breaking: false }
-}
-
-const fn breaking(label: &'static str) -> Rule {
-  Rule { label, breaking: true }
-}
-
-const ENTRY: Rule = compatible("entry_added");
-const TYPE: Rule = compatible("type_added");
-const OPTIONAL: Rule = compatible("optional_field_added");
-const OPEN_VARIANT: Rule = compatible("open_enum_variant_added");
-const METADATA: Rule = compatible("docs_or_name_edited");
-const OPENED: Rule = compatible("enum_opened");
-const IDEMPOTENT: Rule = compatible("idempotent_enabled");
-const HISTORY: Rule = compatible("history_enabled");
-const REQUIRED: Rule = breaking("required_field_added");
-const REMOVED: Rule = breaking("removed");
-const CLOSED_VARIANT: Rule = breaking("closed_enum_variant_added");
-const CHANGED: Rule = breaking("type_shape_or_kind_changed");
-const PARAMETER: Rule = breaking("parameter_added");
-const CLOSED: Rule = breaking("enum_closed");
-const NO_LONGER_IDEMPOTENT: Rule = breaking("idempotent_disabled");
-const DATAGRAM: Rule = breaking("datagram_mode_or_direction_changed");
-const DATA: Rule = breaking("data_section_added");
-const UNLISTED: Rule = breaking("unlisted");
 
 /// The result of checking whether the new document is compatible with the old one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,10 +171,10 @@ impl Document {
         return Err(DiffError);
       }
       if self.source != new.source {
-        walk.emit(METADATA);
+        walk.emit(Rule::DocsOrNameEdited);
       }
     } else if walk.changes.is_empty() {
-      walk.emit(UNLISTED);
+      walk.emit(Rule::Unlisted);
     }
     Ok(Diff {
       changes: walk.changes,
@@ -190,7 +228,7 @@ impl<'a> Walk<'a> {
         walk.at(Key(name), |walk| match pair {
           (Some(before), Some(after)) => compare(walk, before, after),
           (None, Some(after)) => walk.emit(added(after)),
-          (Some(_), None) => walk.emit(REMOVED),
+          (Some(_), None) => walk.emit(Rule::Removed),
           (None, None) => unreachable!(),
         });
       }
@@ -210,28 +248,28 @@ impl<'a> Walk<'a> {
       "services",
       services.iter().map(|s| (s.name.as_str(), s)),
       new.services.iter().map(|s| (s.name.as_str(), s)),
-      |_| ENTRY,
+      |_| Rule::EntryAdded,
       Self::service,
     );
     self.named(
       "channels",
       channels.iter().map(|c| (c.namespace.as_str(), c)),
       new.channels.iter().map(|c| (c.namespace.as_str(), c)),
-      |_| ENTRY,
+      |_| Rule::EntryAdded,
       Self::channel,
     );
     self.named(
       "datagrams",
       datagrams.iter().map(|d| (d.topic.as_str(), d)),
       new.datagrams.iter().map(|d| (d.topic.as_str(), d)),
-      |_| ENTRY,
+      |_| Rule::EntryAdded,
       Self::datagram,
     );
     self.named(
       "types",
       types.iter().map(|(k, v)| (k.as_str(), v)),
       new.types.iter().map(|(k, v)| (k.as_str(), v)),
-      |_| TYPE,
+      |_| Rule::TypeAdded,
       Self::definition,
     );
   }
@@ -251,7 +289,7 @@ impl<'a> Walk<'a> {
         key,
         before.iter().map(|m| (m.name.as_str(), m)),
         after.iter().map(|m| (m.name.as_str(), m)),
-        |_| ENTRY,
+        |_| Rule::EntryAdded,
         Self::method,
       );
     }
@@ -267,7 +305,7 @@ impl<'a> Walk<'a> {
     match (call, &new.call) {
       (Some(before), Some(after)) => self.call(before, after),
       (None, None) => (),
-      (None, Some(_)) | (Some(_), None) => self.mark("kind", CHANGED),
+      (None, Some(_)) | (Some(_), None) => self.mark("kind", Rule::TypeShapeOrKindChanged),
     }
     self.at(Key("params"), |walk| {
       for index in 0..params.len().max(new.params.len()) {
@@ -275,14 +313,14 @@ impl<'a> Walk<'a> {
           (Some(Param { name, ty, docs: _ }), Some(after)) => {
             if name != &after.name {
               walk.at(Key("name"), |walk| {
-                walk.mark(name, REMOVED);
-                walk.mark(&after.name, PARAMETER);
+                walk.mark(name, Rule::Removed);
+                walk.mark(&after.name, Rule::ParameterAdded);
               });
             }
             walk.at(Key("type"), |walk| walk.ty(ty, &after.ty));
           }
-          (None, Some(_)) => walk.emit(PARAMETER),
-          (Some(_), None) => walk.emit(REMOVED),
+          (None, Some(_)) => walk.emit(Rule::ParameterAdded),
+          (Some(_), None) => walk.emit(Rule::Removed),
           (None, None) => unreachable!(),
         });
       }
@@ -296,7 +334,7 @@ impl<'a> Walk<'a> {
       idempotent,
     } = old;
     if old.shape() != new.shape() {
-      self.mark("shape", CHANGED);
+      self.mark("shape", Rule::TypeShapeOrKindChanged);
     }
     let inputs = |walk: &mut Self, key, before: &'a Type, after: Option<&'a Type>| {
       if let Some(after) = after {
@@ -315,9 +353,16 @@ impl<'a> Walk<'a> {
         inputs(self, "yields", yields, new.yields());
       }
     }
-    self.optional_type("error", error, &new.error, DATA);
+    self.optional_type("error", error, &new.error, Rule::DataSectionAdded);
     if *idempotent != new.idempotent {
-      self.mark("idempotent", if *idempotent { NO_LONGER_IDEMPOTENT } else { IDEMPOTENT });
+      self.mark(
+        "idempotent",
+        if *idempotent {
+          Rule::IdempotentDisabled
+        } else {
+          Rule::IdempotentEnabled
+        },
+      );
     }
   }
 
@@ -325,7 +370,7 @@ impl<'a> Walk<'a> {
     self.at(Key(key), |walk| match (old, new) {
       (Some(before), Some(after)) => walk.ty(before, after),
       (None, Some(_)) => walk.emit(added),
-      (Some(_), None) => walk.emit(REMOVED),
+      (Some(_), None) => walk.emit(Rule::Removed),
       (None, None) => (),
     });
   }
@@ -341,11 +386,11 @@ impl<'a> Walk<'a> {
       history,
     } = old;
     self.at(Key("publication"), |walk| walk.ty(publication, &new.publication));
-    self.optional_type("presence_info", presence_info, &new.presence_info, DATA);
-    self.optional_type("snapshot", snapshot, &new.snapshot, DATA);
-    self.optional_type("subscribe", subscribe, &new.subscribe, DATA);
+    self.optional_type("presence_info", presence_info, &new.presence_info, Rule::DataSectionAdded);
+    self.optional_type("snapshot", snapshot, &new.snapshot, Rule::DataSectionAdded);
+    self.optional_type("subscribe", subscribe, &new.subscribe, Rule::DataSectionAdded);
     if *history != new.history {
-      self.mark("history", if *history { UNLISTED } else { HISTORY });
+      self.mark("history", if *history { Rule::Unlisted } else { Rule::HistoryEnabled });
     }
   }
 
@@ -358,10 +403,10 @@ impl<'a> Walk<'a> {
       payload,
     } = old;
     if *direction != new.direction {
-      self.mark("direction", DATAGRAM);
+      self.mark("direction", Rule::DatagramModeOrDirectionChanged);
     }
     if *mode != new.mode {
-      self.mark("mode", DATAGRAM);
+      self.mark("mode", Rule::DatagramModeOrDirectionChanged);
     }
     self.at(Key("payload"), |walk| walk.ty(payload, &new.payload));
   }
@@ -374,7 +419,7 @@ impl<'a> Walk<'a> {
       (
         Definition::Struct(_) | Definition::Enum(_) | Definition::Alias(_),
         Definition::Struct(_) | Definition::Enum(_) | Definition::Alias(_),
-      ) => self.emit(CHANGED),
+      ) => self.emit(Rule::TypeShapeOrKindChanged),
     }
   }
 
@@ -382,12 +427,12 @@ impl<'a> Walk<'a> {
     match (old, new) {
       (Type::Primitive(a), Type::Primitive(b)) => {
         if a != b {
-          self.emit(CHANGED);
+          self.emit(Rule::TypeShapeOrKindChanged);
         }
       }
       (Type::Ref(a), Type::Ref(b)) => {
         if a != b {
-          self.mark("ref", CHANGED);
+          self.mark("ref", Rule::TypeShapeOrKindChanged);
         }
       }
       (Type::Option(a), Type::Option(b)) => self.at(Key("option"), |walk| walk.ty(a, b)),
@@ -398,8 +443,8 @@ impl<'a> Walk<'a> {
         for index in 0..a.len().max(b.len()) {
           walk.at(Index(index), |walk| match (a.get(index), b.get(index)) {
             (Some(before), Some(after)) => walk.ty(before, after),
-            (Some(_), None) => walk.emit(REMOVED),
-            (None, Some(_)) => walk.emit(CHANGED),
+            (Some(_), None) => walk.emit(Rule::Removed),
+            (None, Some(_)) => walk.emit(Rule::TypeShapeOrKindChanged),
             (None, None) => unreachable!(),
           });
         }
@@ -407,20 +452,26 @@ impl<'a> Walk<'a> {
       (
         Type::Primitive(_) | Type::Ref(_) | Type::Option(_) | Type::List(_) | Type::Map(_) | Type::Struct(_) | Type::Tuple(_),
         Type::Primitive(_) | Type::Ref(_) | Type::Option(_) | Type::List(_) | Type::Map(_) | Type::Struct(_) | Type::Tuple(_),
-      ) => self.emit(CHANGED),
+      ) => self.emit(Rule::TypeShapeOrKindChanged),
     }
   }
 
   fn structure(&mut self, old: &'a Struct, new: &'a Struct) {
     let Struct { fields } = old;
     if reordered(fields, &new.fields, Field::name) {
-      self.mark("fields", UNLISTED);
+      self.mark("fields", Rule::Unlisted);
     }
     self.named(
       "fields",
       fields.iter().map(|f| (f.name(), f)),
       new.fields.iter().map(|f| (f.name(), f)),
-      |field| if field.optional { OPTIONAL } else { REQUIRED },
+      |field| {
+        if field.optional {
+          Rule::OptionalFieldAdded
+        } else {
+          Rule::RequiredFieldAdded
+        }
+      },
       Self::field,
     );
   }
@@ -428,7 +479,7 @@ impl<'a> Walk<'a> {
   fn field(&mut self, old: &'a Field, new: &'a Field) {
     let Field { name: _, ty, optional } = old;
     if *optional != new.optional {
-      self.mark("optional", UNLISTED);
+      self.mark("optional", Rule::Unlisted);
     }
     self.at(Key("type"), |walk| walk.ty(ty, &new.ty));
   }
@@ -436,23 +487,29 @@ impl<'a> Walk<'a> {
   fn enumeration(&mut self, old: &'a Enum, new: &'a Enum) {
     let Enum { variants, open } = old;
     if *open != new.open {
-      self.mark("open", if *open { CLOSED } else { OPENED });
+      self.mark("open", if *open { Rule::EnumClosed } else { Rule::EnumOpened });
     }
     if reordered(variants, &new.variants, Variant::name) {
-      self.mark("variants", UNLISTED);
+      self.mark("variants", Rule::Unlisted);
     }
     self.named(
       "variants",
       variants.iter().map(|v| (v.name(), v)),
       new.variants.iter().map(|v| (v.name(), v)),
-      |_| if *open { OPEN_VARIANT } else { CLOSED_VARIANT },
+      |_| {
+        if *open {
+          Rule::OpenEnumVariantAdded
+        } else {
+          Rule::ClosedEnumVariantAdded
+        }
+      },
       Self::variant,
     );
   }
 
   fn variant(&mut self, old: &'a Variant, new: &'a Variant) {
     let Variant { name: _, ty } = old;
-    self.optional_type("type", ty, &new.ty, CHANGED);
+    self.optional_type("type", ty, &new.ty, Rule::TypeShapeOrKindChanged);
   }
 }
 

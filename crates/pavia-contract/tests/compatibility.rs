@@ -33,7 +33,7 @@ fn compares_every_fixture_and_checks_both_source_fingerprints() {
             Segment::Index(index) => json!(index),
           })
           .collect();
-        json!({"path":path, "rule":change.rule(), "verdict":change.verdict()})
+        json!({"path":path, "rule":change.rule().id(), "verdict": if change.is_breaking() { "breaking" } else { "compatible" }})
       })
       .collect();
     assert_eq!(actual, expected, "{}", folder.display());

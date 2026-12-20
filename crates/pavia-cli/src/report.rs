@@ -1,7 +1,7 @@
 use std::io::{self, Write};
 
 use data_encoding::HEXLOWER;
-use pavia_contract::manifest::{Diff, Segment, escaped};
+use pavia_contract::manifest::{Change, Diff, Segment, escaped};
 use pavia_contract::name;
 use serde_json::json;
 
@@ -14,9 +14,13 @@ pub fn write(report: &Diff<'_>, json: bool, out: &mut impl Write) -> io::Result<
   out.flush()
 }
 
+fn verdict(change: &Change<'_>) -> &'static str {
+  if change.is_breaking() { "breaking" } else { "compatible" }
+}
+
 fn write_text(report: &Diff<'_>, out: &mut impl Write) -> io::Result<()> {
   for change in report.changes() {
-    write!(out, "{} ", change.verdict())?;
+    write!(out, "{} ", verdict(change))?;
     if change.path().is_empty() {
       write!(out, "$")?;
     }
@@ -32,7 +36,7 @@ fn write_text(report: &Diff<'_>, out: &mut impl Write) -> io::Result<()> {
         Segment::Key(key) => write!(out, "[\"{}\"]", escaped(key))?,
       }
     }
-    writeln!(out, " {}", change.rule())?;
+    writeln!(out, " {}", change.rule().id())?;
   }
   Ok(())
 }
@@ -60,7 +64,7 @@ fn write_json(report: &Diff<'_>, out: &mut impl Write) -> io::Result<()> {
       .collect();
     serde_json::to_writer(
       &mut *out,
-      &json!({"path":path, "rule":change.rule(), "verdict":change.verdict()}),
+      &json!({"path":path, "rule":change.rule().id(), "verdict":verdict(change)}),
     )?;
   }
   writeln!(out, "]}}")

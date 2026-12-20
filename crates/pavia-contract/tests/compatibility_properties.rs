@@ -42,7 +42,7 @@ proptest! {
     prop_assert_eq!(edited.fingerprint(), doc.fingerprint());
     let report = doc.diff(&edited).unwrap();
     prop_assert_eq!(report.changes().len(), 1);
-    prop_assert_eq!(report.changes()[0].rule(), "docs_or_name_edited");
+    prop_assert_eq!(report.changes()[0].rule().id(), "docs_or_name_edited");
     prop_assert!(!report.is_breaking());
   }
 
@@ -109,7 +109,7 @@ proptest! {
     }
     expected.sort_unstable();
     let report = old.diff(&new).unwrap();
-    let mut actual: Vec<_> = report.changes().iter().map(|change| (change.rule(), change.is_breaking())).collect();
+    let mut actual: Vec<_> = report.changes().iter().map(|change| (change.rule().id(), change.is_breaking())).collect();
     actual.sort_unstable();
     prop_assert_eq!(report.is_breaking(), expected.iter().any(|(_, breaking)| *breaking));
     prop_assert_eq!(actual, expected);
