@@ -2,21 +2,49 @@ use std::fs;
 use std::path::Path;
 
 use pavia_contract::fingerprint::{FingerprintError, fingerprint};
-use pavia_contract::manifest::{Document, Manifest, ReadError};
+use pavia_contract::manifest::{Document, Manifest, ReadError, Segment};
 use serde_json::{Value, json};
 
 #[test]
-fn reads_every_fixture_with_the_fingerprint_of_its_source() {
+fn compares_every_fixture_and_checks_both_source_fingerprints() {
   let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/compatibility");
   for entry in fs::read_dir(root).unwrap() {
     let folder = entry.unwrap().path();
-    for file in ["old.json", "new.json"] {
+    let [old, new] = ["old.json", "new.json"].map(|file| {
       let path = folder.join(file);
       let text = fs::read_to_string(&path).unwrap();
       let doc = Document::read(&text).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
       let source = serde_json::from_str(&text).unwrap();
       assert_eq!(doc.fingerprint(), fingerprint(&source).unwrap());
       assert_eq!(doc.manifest().fingerprint().unwrap(), doc.fingerprint());
+      doc
+    });
+    let expected: Vec<Value> = serde_json::from_str(&fs::read_to_string(folder.join("expected.json")).unwrap()).unwrap();
+    let report = old.diff(&new).unwrap();
+    let actual: Vec<_> = report
+      .changes()
+      .iter()
+      .map(|change| {
+        let path: Vec<_> = change
+          .path()
+          .iter()
+          .map(|step| match step {
+            Segment::Key(name) => json!(name),
+            Segment::Index(index) => json!(index),
+          })
+          .collect();
+        json!({"path":path, "rule":change.rule(), "verdict":change.verdict()})
+      })
+      .collect();
+    assert_eq!(actual, expected, "{}", folder.display());
+    assert_eq!(report.is_breaking(), expected.iter().any(|c| c["verdict"] == "breaking"));
+    assert!(old.diff(&old).unwrap().changes().is_empty());
+    if old.fingerprint() != new.fingerprint() {
+      assert!(
+        report.is_breaking() || new.diff(&old).unwrap().is_breaking(),
+        "{}",
+        folder.display()
+      );
     }
   }
 }

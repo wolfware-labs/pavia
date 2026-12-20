@@ -3,8 +3,8 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 
 use super::{
-  Call, Channel, Datagram, Direction, MAX_ERRORS, MAX_NAME_BYTES, Manifest, ManifestError, Method, Mode, Param, Service, Shape,
-  escaped,
+  Call, Channel, Datagram, Direction, Document, MAX_ERRORS, MAX_NAME_BYTES, Manifest, ManifestError, Method, Mode, Param,
+  Service, Shape, escaped,
 };
 use crate::fingerprint::tests::{SPEC_EXAMPLE, hex};
 use crate::schema::{Definition, Enum, Field, Primitive, Struct, Type, Types, Variant};
@@ -849,4 +849,20 @@ fn formats_unit_types_for_debugging() {
   let printed = format!("{:?}", manifest.unit_types());
   assert!(printed.starts_with("UnitTypes"), "{printed}");
   assert!(printed.contains("\"Still\""), "{printed}");
+}
+
+#[test]
+fn diff_checks_both_fingerprint_invariants() {
+  let old = Document::read(&Manifest::new("app").render().unwrap()).unwrap();
+  let mut new = old.clone();
+  new.fingerprint[0] ^= 1;
+  let report = old.diff(&new).unwrap();
+  assert!(report.is_breaking());
+  assert_eq!(report.changes().len(), 1);
+  assert_eq!(report.changes()[0].rule(), "unlisted");
+  assert!(report.changes()[0].path().is_empty());
+
+  let mut other = Document::read(&Manifest::new("app").service(Service::new("chat")).render().unwrap()).unwrap();
+  other.fingerprint = old.fingerprint;
+  assert!(old.diff(&other).is_err());
 }

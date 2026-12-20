@@ -41,7 +41,10 @@ use crate::name;
 use crate::schema::{Definition, Primitive, Struct, Type, Types};
 use crate::table::{Chain, Chains};
 
+mod diff;
 mod read;
+
+pub use diff::{Change, Diff, DiffError, Segment};
 
 pub use read::ReadError;
 
