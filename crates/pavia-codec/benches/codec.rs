@@ -3,6 +3,8 @@
 //! checks the `any` value in that codec, and decoding it in both codecs.
 //! `codec/encode/refused` and `codec/decode/refused` measure classifying a NaN refused by
 //! `json` and a truncated integer refused by `cbor`.
+//! `codec/compatibility/{cbor,json}` measures ignored extras (including tagged CBOR), known and
+//! unknown variants, refusals, a 32-field scan at the decoded-size limit and a refused catch-all write.
 
 use std::hint::black_box;
 
