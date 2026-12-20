@@ -192,7 +192,7 @@ cp "$example" "$work/app/src/main.rs"
 examples=$(dirname "$example")
 for dir in "$examples"/*/; do
   dir=${dir%/}
-  [ -d "$dir" ] && [ -f "$dir/mod.rs" ] || continue
+  [ -f "$dir/mod.rs" ] || continue
   cp -R "$dir" "$work/app/src/" || fail "copying $dir failed"
 done
 cat >"$work/app/Cargo.toml" <<EOF

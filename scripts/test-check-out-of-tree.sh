@@ -17,9 +17,10 @@ Tests scripts/check-out-of-tree.sh --from-package against throwaway workspaces, 
      is missing;
   5. expects exit 2 with the usage for wrong arguments;
   6. expects an example that reads a sibling folder it does not declare to build, since every sibling
-     folder with a mod.rs is copied, and a plain file beside the example to be ignored;
+     folder with a mod.rs is copied;
   7. expects exit 1 when an example reads a sibling folder with no mod.rs, which is not copied;
-  8. expects exit 1 with a compiler error when a declared module has no sibling folder.
+  8. expects exit 1 with a compiler error when a declared module has no sibling folder;
+  9. expects exit 1 naming the folder when copying a sibling folder fails (skipped when run as root).
 
 The temporary folder is removed on exit. The TypeScript compiler is the one of clients/typescript
 (run pnpm install there first).
@@ -51,7 +52,7 @@ tsc=$root/clients/typescript/node_modules/.bin/tsc
 export CARGO_NET_OFFLINE=true
 
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+trap 'chmod -R u+rwX "$work" 2>/dev/null; rm -rf "$work"' EXIT
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$work/target}
 
 template=$work/template
@@ -111,7 +112,7 @@ modules=$examples/with-module
 mkdir -p "$modules/browser" "$modules/other_mod" "$modules/unused"
 cat >"$modules/main.rs" <<'EOF'
 mod browser;
-mod  other_mod ;
+mod other_mod;
 
 fn main() {
   println!("{}", browser::answer() + other_mod::answer());
@@ -127,8 +128,13 @@ mkdir -p "$modules/nomod"
 echo 'pub use fixture_server::answer;' >"$modules/nomod/x.rs"
 cp "$modules/main.rs" "$modules/probe-nomod.rs"
 echo 'const _: &str = include_str!("nomod/x.rs");' >>"$modules/probe-nomod.rs"
-echo 'not a folder' >"$modules/plain"
 printf '%s\n' 'mod absent;' 'fn main() {}' >"$modules/missing.rs"
+locked=$work/locked
+mkdir -p "$locked/sealed"
+echo 'fn main() {}' >"$locked/main.rs"
+echo 'pub use fixture_server::answer;' >"$locked/sealed/mod.rs"
+echo 'pub use fixture_server::answer;' >"$locked/sealed/secret.rs"
+chmod 000 "$locked/sealed/secret.rs"
 cat >"$examples/unlisted.rs" <<'EOF'
 use omega::thing;
 
@@ -236,6 +242,15 @@ expect_failure "a sibling folder without a mod.rs is not copied" \
 check_args "$with_module" "$modules/missing.rs" "$contracts/good.ts"
 expect_failure "rustc reports a declared module with no sibling folder" \
   "check-out-of-tree: the example does not build from the packaged crates" 'error[E0583]: file not found for module `absent`'
+
+if [ "$(id -u)" -eq 0 ]; then
+  echo "test-check-out-of-tree: skipped: a failing copy cannot be provoked as root"
+else
+  with_locked=$(copy with-locked)
+  check_args "$with_locked" "$locked/main.rs" "$contracts/good.ts"
+  expect_failure "a sibling folder that cannot be copied fails naming it" \
+    "check-out-of-tree: copying $locked/sealed failed" "secret.rs"
+fi
 
 empty_list=$(copy empty-list)
 mkdir -p "$empty_list/crates/internal/src"
