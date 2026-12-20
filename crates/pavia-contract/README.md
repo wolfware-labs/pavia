@@ -39,7 +39,7 @@ Message: {"struct":{"fields":[{"name":"author","type":"string"},{"name":"sent_at
 
 ## Check compatibility
 
-Use `manifest::Document::read` for each published manifest and call `old.diff(&new)`. The result lists each change with its path and the rule from [spec 12.7](https://github.com/wolfware-labs/pavia/blob/main/spec/pavia-protocol.md#127-compatibility-rules). Call `is_breaking()` on the result to check whether any change breaks compatibility.
+Use `manifest::Document::read` for each published manifest and call `old.diff(&new)`. The result lists each change with its path and the rule from [spec 12.7](https://github.com/wolfware-labs/pavia/blob/main/spec/pavia-protocol.md#127-compatibility-rules). Call `is_breaking()` on the result to check whether any change breaks compatibility. The report lists at most 1,000 changes and counts the rest in `Diff::omitted()` while including all changes in the verdict.
 
 `Document::read` requires all collections, including empty ones. It rejects unsorted named entries and explicit defaults such as `"optional": false`. It checks that the original JSON and the typed model have the same fingerprint. `Manifest::read` also accepts omitted collections, unsorted entries and explicit defaults.
 

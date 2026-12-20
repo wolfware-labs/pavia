@@ -45,7 +45,7 @@ use crate::table::{Chain, Chains};
 mod diff;
 mod read;
 
-pub use diff::{Change, Diff, DiffError, Rule, Segment};
+pub use diff::{Change, Diff, DiffError, MAX_REPORTED_CHANGES, Rule, Segment};
 
 pub use read::ReadError;
 

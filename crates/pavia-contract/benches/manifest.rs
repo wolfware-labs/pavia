@@ -9,6 +9,9 @@ use pavia_contract::manifest::{Channel, Document, Manifest, escaped_within};
 use pavia_contract::name::{is_valid_manifest_name, is_valid_routing_name};
 use pavia_contract::schema::{Definition, Primitive, Type, Types};
 
+#[path = "../tests/support/large_diff.rs"]
+mod large_diff;
+
 const EXAMPLE: &str = include_str!("../../pavia-server/tests/manifest/example.json");
 
 fn alias_chain(length: usize) -> Manifest {
@@ -55,7 +58,11 @@ fn compatibility(c: &mut Criterion) {
     Document::read(include_str!("../tests/compatibility/branching/old.json")).unwrap(),
     Document::read(include_str!("../tests/compatibility/branching/new.json")).unwrap(),
   );
+  let (before, after) = large_diff::manifests(1001);
+  let capped = (Document::read(&before).unwrap(), Document::read(&after).unwrap());
+  assert_eq!(capped.0.diff(&capped.1).unwrap().omitted(), 2);
   for (name, before, after, changes) in [
+    ("over_cap", &capped.0, &capped.1, 1000),
     ("identity", &identity, &identity, 0),
     ("mixed", &mixed.0, &mixed.1, 2),
     ("branching", &branching.0, &branching.1, 1),

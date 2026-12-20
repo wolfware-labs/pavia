@@ -120,16 +120,23 @@ impl Rule {
   }
 }
 
+/// The most changes kept in a report. This keeps CI output readable and bounds report memory
+/// and output by the limit times the longest path. Every change counts toward the verdict.
+pub const MAX_REPORTED_CHANGES: usize = 1000;
+
 /// The result of checking whether the new document is compatible with the old one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diff<'a> {
   changes: Vec<Change<'a>>,
+  breaking: bool,
+  omitted: usize,
   old: [u8; 32],
   new: [u8; 32],
 }
 
 impl<'a> Diff<'a> {
-  /// Changes in deterministic order, including compatible additions.
+  /// Up to [`MAX_REPORTED_CHANGES`] in deterministic order. If the first breaking change
+  /// occurs later, it replaces the last entry.
   #[must_use]
   pub fn changes(&self) -> &[Change<'a>] {
     &self.changes
@@ -137,8 +144,14 @@ impl<'a> Diff<'a> {
 
   /// Whether at least one change breaks compatibility.
   #[must_use]
-  pub fn is_breaking(&self) -> bool {
-    self.changes.iter().any(Change::is_breaking)
+  pub const fn is_breaking(&self) -> bool {
+    self.breaking
+  }
+
+  /// The number of changes beyond the report limit.
+  #[must_use]
+  pub const fn omitted(&self) -> usize {
+    self.omitted
   }
 
   /// The verified fingerprints in old, new order.
@@ -167,16 +180,18 @@ impl Document {
     let mut walk = Walk::default();
     walk.manifest(&self.manifest, &new.manifest);
     if self.fingerprint == new.fingerprint {
-      if !walk.changes.is_empty() {
+      if walk.total > 0 {
         return Err(DiffError);
       }
       if self.source != new.source {
         walk.emit(Rule::DocsOrNameEdited);
       }
-    } else if walk.changes.is_empty() {
+    } else if walk.total == 0 {
       walk.emit(Rule::Unlisted);
     }
     Ok(Diff {
+      breaking: walk.breaking,
+      omitted: walk.total - walk.changes.len(),
       changes: walk.changes,
       old: self.fingerprint,
       new: new.fingerprint,
@@ -186,6 +201,8 @@ impl Document {
 
 #[derive(Default)]
 struct Walk<'a> {
+  total: usize,
+  breaking: bool,
   path: Vec<Segment<'a>>,
   changes: Vec<Change<'a>>,
 }
@@ -198,6 +215,15 @@ impl<'a> Walk<'a> {
   }
 
   fn emit(&mut self, rule: Rule) {
+    self.total += 1;
+    let first_breaking = !self.breaking && rule.is_breaking();
+    self.breaking |= rule.is_breaking();
+    if self.changes.len() == MAX_REPORTED_CHANGES {
+      if !first_breaking {
+        return;
+      }
+      self.changes.pop();
+    }
     self.changes.push(Change {
       path: self.path.clone(),
       rule,

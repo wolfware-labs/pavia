@@ -6,6 +6,8 @@ use data_encoding::HEXLOWER;
 use pavia_contract::manifest::{Document, MAX_MANIFEST_BYTES, MAX_TYPE_DEPTH};
 use serde_json::{Value, json};
 
+#[path = "../../pavia-contract/tests/support/large_diff.rs"]
+mod large_diff;
 mod support;
 use support::{pavia, stderr};
 
@@ -45,7 +47,7 @@ fn reports_the_exact_changes_and_status_for_every_pair() {
     assert_eq!(
       serde_json::from_slice::<Value>(&output.stdout).unwrap(),
       json!({
-        "format":1, "breaking":breaking, "fingerprints":{"old":hex(old),"new":hex(new)}, "changes":expected
+        "format":1, "breaking":breaking, "omitted":0, "fingerprints":{"old":hex(old),"new":hex(new)}, "changes":expected
       }),
       "{folder:?}"
     );
@@ -66,7 +68,10 @@ fn prints_one_line_per_change_and_keeps_namespaces_whole() {
     (
       "mixed-breaking",
       1,
-      "compatible services.chat.server_methods.send.idempotent idempotent_enabled\nbreaking channels.room.publication type_shape_or_kind_changed\n",
+      concat!(
+        "compatible services.chat.server_methods.send.idempotent idempotent_enabled\n",
+        "breaking channels.room.publication type_shape_or_kind_changed\n"
+      ),
     ),
   ] {
     let folder = fixture(case);
@@ -189,4 +194,36 @@ fn accepts_non_utf8_paths() {
   let file = dir.path().join(OsStr::from_bytes(b"bad\xffname"));
   fs::copy(fixture("identity").join("old.json"), &file).unwrap();
   assert!(diff(&file, &file).status.success());
+}
+
+#[test]
+fn both_reports_keep_a_late_breaking_change_and_count_the_rest() {
+  let dir = tempfile::tempdir().unwrap();
+  let old = dir.path().join("old.json");
+  let new = dir.path().join("new.json");
+  let (before, after) = large_diff::manifests(1001);
+  fs::write(&old, before).unwrap();
+  fs::write(&new, after).unwrap();
+
+  let output = diff(&old, &new);
+  assert_eq!(output.status.code(), Some(1));
+  assert!(output.stderr.is_empty());
+  let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+  assert_eq!(report["breaking"], true);
+  assert_eq!(report["omitted"], 2);
+  let changes = report["changes"].as_array().unwrap();
+  assert_eq!(changes.len(), 1000);
+  assert_eq!(
+    changes[999],
+    json!({"path":["types","T"],"rule":"removed","verdict":"breaking"})
+  );
+
+  let text = pavia(&["contract".as_ref(), "diff".as_ref(), old.as_os_str(), new.as_os_str()]);
+  assert_eq!(text.status.code(), Some(1));
+  assert!(text.stderr.is_empty());
+  let stdout = String::from_utf8(text.stdout).unwrap();
+  let lines: Vec<_> = stdout.lines().collect();
+  assert_eq!(lines.len(), 1001);
+  assert_eq!(lines[999], "breaking types.T removed");
+  assert_eq!(lines[1000], "2 more changes not shown");
 }

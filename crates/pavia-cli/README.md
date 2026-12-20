@@ -79,7 +79,7 @@ esac
 exit "$result"
 ```
 
-The JSON report has `format` 1, a Boolean `breaking`, `fingerprints` with lowercase hexadecimal `old` and `new` values, and a `changes` array. Each change has a `path`, a `rule` and a `verdict` of `compatible` or `breaking`. Path elements are string keys or integer positions. A namespace such as `team.ops/1@eu` stays one key. An empty path means the document root. An empty array of changes means the documents match. Invalid input leaves standard output empty. Diagnostics go to standard error.
+The JSON report has `format` 1, a Boolean `breaking`, an `omitted` count, `fingerprints` with lowercase hexadecimal `old` and `new` values, and a `changes` array. Each change has a `path`, a `rule` and a `verdict` of `compatible` or `breaking`. Path elements are string keys or integer positions. A namespace such as `team.ops/1@eu` stays one key. An empty path means the document root. An empty array of changes means the documents match. Reports list at most 1,000 changes. The exit status and `breaking` count every change. A breaking report always shows at least one breaking change. JSON includes `omitted` even when the count is zero. When changes are omitted, the text report ends with `<n> more changes not shown` on standard output. Invalid input leaves standard output empty. Diagnostics go to standard error.
 
 ## Status
 

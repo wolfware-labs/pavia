@@ -2,8 +2,11 @@ use std::fs;
 use std::path::Path;
 
 use pavia_contract::fingerprint::{FingerprintError, fingerprint};
-use pavia_contract::manifest::{Document, Manifest, ReadError, Segment};
+use pavia_contract::manifest::{Document, Manifest, ReadError, Rule, Segment};
 use serde_json::{Value, json};
+
+#[path = "support/large_diff.rs"]
+mod large_diff;
 
 #[test]
 fn compares_every_fixture_and_checks_both_source_fingerprints() {
@@ -105,4 +108,45 @@ fn keeps_docs_that_the_model_drops() {
   assert_ne!(old, new);
   let compact = serde_json::from_str::<Value>(text).unwrap().to_string();
   assert_eq!(new, Document::read(&compact).unwrap());
+}
+
+#[test]
+fn a_breaking_change_after_the_limit_is_counted_and_shown() {
+  let (old, new) = large_diff::manifests(1001);
+  let old = Document::read(&old).unwrap();
+  let new = Document::read(&new).unwrap();
+  let report = old.diff(&new).unwrap();
+  assert_eq!(report.changes().len(), 1000);
+  assert_eq!(report.omitted(), 2);
+  assert!(report.is_breaking());
+  assert!(report.changes()[..999].iter().all(|change| !change.is_breaking()));
+  let last = &report.changes()[999];
+  assert!(last.is_breaking());
+  assert_eq!(last.rule(), Rule::Removed);
+  assert_eq!(last.path(), &[Segment::Key("types"), Segment::Key("T")]);
+  assert!(old.diff(&old).unwrap().changes().is_empty());
+
+  let empty = Document::read(&Manifest::new("app").render().unwrap()).unwrap();
+  let additions = empty.diff(&new).unwrap();
+  assert!(!additions.is_breaking());
+  assert_eq!(additions.omitted(), 1);
+  assert_eq!(additions.changes().len(), 1000);
+  let removals = new.diff(&empty).unwrap();
+  assert!(removals.is_breaking());
+  assert_eq!(removals.omitted(), 1);
+  assert_eq!(
+    removals.changes()[999].path(),
+    &[Segment::Key("services"), Segment::Key("s0999")]
+  );
+}
+
+#[test]
+fn exactly_one_thousand_changes_fit() {
+  let (old, new) = large_diff::manifests(999);
+  let old = Document::read(&old).unwrap();
+  let new = Document::read(&new).unwrap();
+  let report = old.diff(&new).unwrap();
+  assert_eq!(report.changes().len(), 1000);
+  assert_eq!(report.omitted(), 0);
+  assert!(report.is_breaking());
 }

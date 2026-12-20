@@ -43,6 +43,9 @@ fn write_text(report: &Diff<'_>, out: &mut impl Write) -> io::Result<()> {
     }
     writeln!(out, " {}", change.rule().id())?;
   }
+  if report.omitted() > 0 {
+    writeln!(out, "{} more changes not shown", report.omitted())?;
+  }
   Ok(())
 }
 
@@ -50,8 +53,9 @@ fn write_json(report: &Diff<'_>, out: &mut impl Write) -> io::Result<()> {
   let (old, new) = report.fingerprints();
   write!(
     out,
-    r#"{{"format":1,"breaking":{},"fingerprints":{{"old":"{}","new":"{}"}},"changes":["#,
+    r#"{{"format":1,"breaking":{},"omitted":{},"fingerprints":{{"old":"{}","new":"{}"}},"changes":["#,
     report.is_breaking(),
+    report.omitted(),
     HEXLOWER.encode(&old),
     HEXLOWER.encode(&new)
   )?;
