@@ -421,7 +421,7 @@ fn reports_missing_and_stale_manifests_with_the_same_update_command() {
   assert!(matches!(&missing, CheckError::Stale { path: file } if file == &path));
   assert!(!path.exists());
   let message = format!(
-    "{} is out of date. Rerun this test with PAVIA_UPDATE_MANIFEST=1",
+    "{} is out of date: rerun this test with PAVIA_UPDATE_MANIFEST=1",
     path.display()
   );
   assert_eq!(missing.to_string(), message);
@@ -490,8 +490,11 @@ fn distinguishes_manifest_io_errors_from_stale_files() {
   let dir = tempfile::tempdir().unwrap();
   let methods = MethodRegistry::new();
   let read = check_or_update("app", &methods, dir.path(), false).unwrap_err();
-  assert!(matches!(&read, CheckError::Read { path, .. } if path == dir.path()));
-  assert!(read.to_string().contains(&dir.path().display().to_string()));
+  let CheckError::Read { path, source } = &read else {
+    panic!("expected a read error, got {read}");
+  };
+  assert_eq!(path, dir.path());
+  assert_eq!(read.to_string(), format!("cannot read {}: {source}", dir.path().display()));
   assert!(matches!(
     check_or_update("app", &methods, dir.path(), true),
     Err(CheckError::Export(ExportError::Io(_)))

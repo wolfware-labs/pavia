@@ -195,7 +195,7 @@ pub enum CheckError {
     source: io::Error,
   },
   /// The committed manifest is missing or differs from the rendered bytes.
-  #[error("{path} is out of date. Rerun this test with PAVIA_UPDATE_MANIFEST=1")]
+  #[error("{path} is out of date: rerun this test with PAVIA_UPDATE_MANIFEST=1")]
   Stale {
     /// The file to update.
     path: PathBuf,
