@@ -257,6 +257,26 @@ fn checks_container_depth_and_destination_storage() {
 }
 
 #[test]
+fn charges_hash_map_buckets_before_reserving() {
+  let mut limits = DataLimits {
+    max_decoded: 0,
+    ..DataLimits::default()
+  };
+  assert!(
+    from_value::<HashMap<String, u8>>(Value::Map(vec![]), limits)
+      .unwrap()
+      .is_empty()
+  );
+  let single = Value::Map(vec![(Value::Text("k".into()), Value::Unsigned(1))]);
+  let slot = size_of::<(String, u8)>() + 64;
+  limits.max_decoded = 2 * slot;
+  let err = from_value::<HashMap<String, u8>>(single.clone(), limits).unwrap_err();
+  assert_eq!(err.problem(), &Problem::Conversion(ValueError::OverBudget));
+  limits.max_decoded = 4 * slot;
+  assert_eq!(from_value::<HashMap<String, u8>>(single, limits).unwrap()["k"], 1);
+}
+
+#[test]
 fn checks_both_map_implementations() {
   let text = |k: &str| Value::Text(k.to_owned());
   let pair = (text("key"), Value::Unsigned(1));
@@ -289,11 +309,10 @@ fn checks_both_map_implementations() {
     ..DataLimits::default()
   };
   let single = Value::Map(vec![pair]);
-  assert!(from_value::<BTreeMap<String, u8>>(single.clone(), limits).is_ok());
-  let err = from_value::<HashMap<String, u8>>(single.clone(), limits).unwrap_err();
+  let err = from_value::<BTreeMap<String, u8>>(single.clone(), limits).unwrap_err();
   assert_eq!(err.problem(), &Problem::Conversion(ValueError::OverBudget));
-  limits.max_decoded *= 4;
-  assert!(from_value::<HashMap<String, u8>>(single, limits).is_ok());
+  limits.max_decoded *= 11;
+  assert_eq!(from_value::<BTreeMap<String, u8>>(single, limits).unwrap()["key"], 1);
 }
 
 proptest! {
