@@ -128,6 +128,19 @@ fn checks_arity_and_options_before_reading_either_file() {
   }
 }
 
+#[test]
+fn refuses_cross_command_flags_with_valid_path_counts() {
+  for args in [
+    ["contract", "diff", "a", "b", "--out", "x"],
+    ["codegen", "ts", "m.json", "--out", "x", "--json"],
+  ] {
+    let output = pavia(&args);
+    assert_eq!(output.status.code(), Some(2), "{args:?}");
+    assert!(output.stdout.is_empty());
+    assert!(stderr(&output).contains("usage: pavia"), "{args:?}");
+  }
+}
+
 fn invalid(path: &Path) {
   let valid = fixture("identity").join("old.json");
   for (left, right) in [(path, valid.as_path()), (valid.as_path(), path)] {

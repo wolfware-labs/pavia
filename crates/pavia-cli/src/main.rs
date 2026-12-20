@@ -107,18 +107,16 @@ fn parse(args: &[OsString]) -> Option<Command<'_>> {
   let mut format = Format::Text;
   let mut args = rest.iter();
   while let Some(arg) = args.next() {
-    match arg.to_str() {
-      Some("--out") if codegen && out.is_none() => {
-        out = Some(Path::new(args.next()?));
-      }
-      Some("--names") if codegen && naming.is_none() => naming = Some(naming_of(args.next()?)?),
-      Some("--json") if !codegen && matches!(format, Format::Text) => format = Format::Json,
+    match (codegen, arg.to_str()) {
+      (true, Some("--out")) if out.is_none() => out = Some(Path::new(args.next()?)),
+      (true, Some("--names")) if naming.is_none() => naming = Some(naming_of(args.next()?)?),
+      (false, Some("--json")) if matches!(format, Format::Text) => format = Format::Json,
       _ if arg.as_encoded_bytes().starts_with(b"--") => return None,
       _ => paths.push(Path::new(arg)),
     }
   }
   match paths.as_slice() {
-    [manifest] if codegen => Some(Command::Codegen(CodegenArgs {
+    [manifest] => Some(Command::Codegen(CodegenArgs {
       manifest,
       out: out?,
       naming: naming.unwrap_or_default(),
