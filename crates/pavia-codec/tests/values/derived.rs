@@ -433,9 +433,33 @@ fn recursion_is_bounded_even_for_transparent_aliases() {
         chain = *inner;
       }
       fails_with(result, ValueError::TooDeep);
-      let links = (1..DEPTH_CEILING).fold(Value::Array(vec![]), |child, _| Value::Array(vec![child]));
+      let arrays = |count| (1..count).fold(Value::Array(vec![]), |child, _| Value::Array(vec![child]));
+      let links = arrays(DEPTH_CEILING);
       assert!(from_value::<Links>(links.clone(), limits).is_ok());
       fails_with(from_value::<Links>(Value::Array(vec![links]), limits), ValueError::TooDeep);
+
+      let layers = arrays(126);
+      assert!(
+        from_value::<Option<Box<Links>>>(layers.clone(), limits).is_ok(),
+        "126 Links and their vectors plus Option and Box take 126 * 2 + 2 = 254 steps"
+      );
+      let wrapped = Value::Array(vec![layers]);
+      let Err(err) = from_value::<Vec<Option<Box<Links>>>>(wrapped.clone(), limits) else {
+        panic!("one more vector takes 255 steps in 127 containers");
+      };
+      assert_eq!(err.problem(), &Problem::Conversion(ValueError::TooDeep));
+      assert_eq!(err.at(), format!("${}", "[0]".repeat(126)));
+
+      assert!(
+        from_value::<Vec<Links>>(wrapped.clone(), limits).is_ok(),
+        "126 Links and one outer vector take 127 containers and 253 steps"
+      );
+      let Err(err) = from_value::<Vec<Vec<Links>>>(Value::Array(vec![wrapped]), limits) else {
+        panic!("one more vector takes 128 containers in 254 steps");
+      };
+      assert_eq!(err.problem(), &Problem::Conversion(ValueError::TooDeep));
+      assert_eq!(err.at(), format!("${}", "[0]".repeat(127)));
+
       let wide = (0..80).fold(Value::Null, |child, _| {
         Value::Map(vec![(text("value"), Value::Map(vec![])), (text("next"), child)])
       });
