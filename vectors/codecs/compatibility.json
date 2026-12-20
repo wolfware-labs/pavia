@@ -548,7 +548,7 @@
       "direction": "decode",
       "error": {
         "codec": "cbor",
-        "reason": "unknown variant"
+        "reason": "two entries"
       },
       "cbor": "a2 61 41 01 61 42 02"
     },
