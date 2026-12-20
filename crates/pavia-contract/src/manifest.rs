@@ -5,7 +5,8 @@
 //! [`Manifest::render`] checks it and writes its JSON. The model leaves out what §12.2 forbids instead of
 //! checking for it: a notification has no shape or result types, an absent optional field has no `null` to
 //! write, and a field equal to its default (`"returns": "unit"`, `"idempotent": false`, `"history": false`,
-//! an empty `params`) is never written. What the model can hold but §12.1 and §12.2 forbid,
+//! `"open": false`, `"optional": false`, an empty `params`) is never written.
+//! What the model can hold but §12.1 and §12.2 forbid,
 //! [`Manifest::validate`] reports: a name outside the grammar or longer than [`MAX_NAME_BYTES`],
 //! a `ref` to no named type, an `Option` of `unit` (directly or through aliases), an `optional` field whose
 //! type is not an `option`, an open enum with a variant named `Unknown`, an alias that leads back to itself,

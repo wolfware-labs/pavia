@@ -1,12 +1,14 @@
-//! The contract fingerprint (§12.5): SHA-256 over a manifest in canonical form.
+//! The contract fingerprint (§12.5) identifies one exact contract version.
 //!
-//! [`fingerprint`] reads manifest JSON, from this crate's writer or from anywhere else, and accepts it
-//! only with the collections §12.2 requires, including empty ones. It refuses `null` and explicit defaults
-//! such as empty `params` and `"optional": false`. It requires `services`, `server_methods`, `client_methods`, `channels` and `datagrams`
-//! sorted by name in byte order. It then removes every `docs` field and the top-level `name`, which
-//! do not change the contract, writes the rest with the JSON Canonicalization Scheme (RFC 8785) and
-//! hashes those bytes. The fingerprint names one exact contract version and says nothing about
-//! compatibility.
+//! [`fingerprint`] rejects `null` and any optional field equal to its default. Omit empty `params`,
+//! `"returns": "unit"` and false values of `idempotent`, `open`, `history` and `optional`.
+//! All collections must appear, even when empty. The root has `services`, `channels`, `datagrams` and
+//! `types`. Each service has `server_methods` and `client_methods`, each struct has `fields` and each
+//! enum has `variants`. The keys of `types` always name types, even when they match schema words.
+//! Sort services and methods by name, channels by namespace and datagrams by topic in byte order.
+//!
+//! The fingerprint is SHA-256 over the JSON Canonicalization Scheme (RFC 8785) encoding after removing
+//! every `docs` field and the top-level `name`. Use [`crate::manifest::Document::diff`] to check compatibility.
 //!
 //! ```
 //! use pavia_contract::fingerprint::{canonical, fingerprint};
@@ -19,6 +21,9 @@
 use serde_json::{Map, Number, Value};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
+
+const REQUIRED_TOP: [&str; 4] = ["services", "channels", "datagrams", "types"];
+const REQUIRED_IN_SERVICE: [&str; 2] = ["server_methods", "client_methods"];
 
 /// The arrays of named entries §12.2 sorts, and the key each is sorted by: top-level arrays, then the
 /// method arrays of a service.
@@ -45,12 +50,12 @@ pub fn canonical(manifest: &Value) -> Result<String, FingerprintError> {
     return Err(FingerprintError::NotAnObject { at: "$".to_owned() });
   };
   check(manifest, None, defaults)?;
-  for key in ["services", "channels", "datagrams", "types"] {
+  for key in REQUIRED_TOP {
     require(manifest, key)?;
   }
   if let Some(Value::Array(services)) = top.get("services") {
     for (index, service) in services.iter().enumerate() {
-      for (key, _) in SORTED_IN_SERVICE {
+      for key in REQUIRED_IN_SERVICE {
         require(service, key).map_err(|error| error.under(&format!(".services[{index}]")))?;
       }
     }

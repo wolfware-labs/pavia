@@ -13,7 +13,7 @@
 //! (§12.5).
 //!
 //! Where a problem is, [`ReadError`] says as a path from the root `$`, in the form of
-//! [`FingerprintError`](crate::fingerprint::FingerprintError): `$.services[0].server_methods[1].shape`.
+//! [`FingerprintError`]: `$.services[0].server_methods[1].shape`.
 //! Each level adds its step on the way back up, so a valid document never pays for a location.
 
 use std::fmt;
