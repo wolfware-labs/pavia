@@ -479,7 +479,7 @@ impl<'t> Walk<'t> {
           .map(|(key, item)| {
             let typed = self
               .typed_of(inner, item)
-              .map_err(|error| error.under(&format!("[{key:?}]")))?;
+              .map_err(|error| error.under(&format!("[{:?}]", shown(&key))))?;
             Ok((key, typed))
           })
           .collect::<Result<Vec<_>, TypedError>>()?;

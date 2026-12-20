@@ -178,6 +178,11 @@ fn codec_compatibility(c: &mut Criterion) {
       assert_eq!(read().unwrap_err().problem(), &expected);
       group.bench_function(name, |b| b.iter(read));
     }
+    let by_name = Type::Map(Box::new(Primitive::U8.into()));
+    let input = bytes(&entry(&huge, Value::Null), codec);
+    let read = || decode(&by_name, &types, black_box(&input), codec, &limits);
+    assert_eq!(read().unwrap_err().at(), format!("$[\"{bounded}\"]"));
+    group.bench_function("map_key_64k", |b| b.iter(read));
     let value = text("New");
     let write = || encode(&open, &types, black_box(&value), codec);
     assert_eq!(write().unwrap_err().problem(), &Problem::UnknownVariant("New".into()));

@@ -921,6 +921,28 @@ fn refuses_to_encode_a_value_deeper_than_sixteen_whatever_this_side_reads() {
 }
 
 #[test]
+fn bounds_peer_map_keys_in_decode_paths() {
+  let by_name = Type::Map(Box::new(primitive(Primitive::U8)));
+  let long = "x".repeat(65_536);
+  let split = format!("{}é", "x".repeat(254));
+  for (key, expected) in [
+    (long, format!("$[\"{}…\"]", "x".repeat(255))),
+    (split, format!("$[\"{}…\"]", "x".repeat(254))),
+    ("x".repeat(255), format!("$[\"{}\"]", "x".repeat(255))),
+    ("a\n\"\\".into(), r#"$["a\n\"\\"]"#.into()),
+  ] {
+    for codec in [Codec::Cbor, Codec::Json] {
+      let mut bytes = Vec::new();
+      data::encode(&map(&[(&key, Value::Null)]), codec, &mut bytes).unwrap();
+      let error = decode(&by_name, &types(), &bytes, codec, &DataLimits::default()).unwrap_err();
+      assert_eq!(error.problem(), &Problem::Expected("u8"));
+      assert!(error.at().len() <= 263, "path has {} bytes", error.at().len());
+      assert_eq!(error.at(), expected);
+    }
+  }
+}
+
+#[test]
 fn names_what_the_container_needs_in_both_directions() {
   let list = Type::List(Box::new(primitive(Primitive::U8)));
   let pair = Type::Tuple(vec![primitive(Primitive::U8)]);
