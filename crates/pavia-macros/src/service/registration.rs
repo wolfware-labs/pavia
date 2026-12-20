@@ -41,7 +41,7 @@ pub(super) fn expand(hub: &Path, mut item: ItemTrait, methods: &[Method], side: 
   if side == Side::Client {
     let companion = format_ident!("{}Client", name.unraw());
     return Ok(quote! {
-      #[doc = "Client methods declared for this endpoint."]
+      /// Client methods declared for this endpoint.
       #vis struct #companion;
 
       impl #hub::Service for #companion {
@@ -56,11 +56,11 @@ pub(super) fn expand(hub: &Path, mut item: ItemTrait, methods: &[Method], side: 
   Ok(quote! {
     #item
 
-    #[doc = "A service implementation ready to register on an endpoint."]
+    /// A service implementation ready to register on an endpoint.
     #vis struct #companion<#implementation>(::std::sync::Arc<#implementation>);
 
     impl<#implementation: #name> #companion<#implementation> {
-      #[doc = "Share one implementation across all calls to this service."]
+      /// Share one implementation across all calls to this service.
       #[must_use]
       #vis fn new(value: #implementation) -> Self {
         Self(::std::sync::Arc::new(value))
