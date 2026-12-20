@@ -211,6 +211,8 @@ test("a hidden type with another public path can appear in a signature", (t) => 
   pass();
 });
 
+const bothExports = source.replace("pub use crate::inner::Token;", "pub use crate::inner::{Token, Internal};");
+
 const hiddenTrait = source.replace("pub struct Token;", "pub struct Token; pub trait Hidden {}")
   .replace("pub use crate::inner::Token;", "pub use crate::inner::{Token, Hidden};");
 
@@ -344,7 +346,7 @@ test("checks each hub's exports independently", (t) => {
   write("peer/src/lib.rs", hub + " pub use crate::inner::{Other, Internal}; }");
   refuse(/peer: unused __private export Internal/, update);
   write("peer/src/lib.rs", used);
-  write("src/lib.rs", source.replace("pub use crate::inner::Token;", "pub use crate::inner::{Token, Internal};"));
+  write("src/lib.rs", bothExports);
   refuse(/pavia-contract: unused __private export Internal/, update);
 });
 
@@ -401,6 +403,50 @@ for (const [problem, path, text, reason] of [
     const { write, refuse } = workspace(t);
     write(path, text);
     refuse(reason, update);
+  });
+}
+
+const tokenUse = "use pavia_contract::__private::Token;\n";
+const bothUses = "use pavia_contract::__private::{Token, Internal};";
+const unusedInternal = /pavia-contract: unused __private export Internal/;
+const unterminated = /tests\/raw\.rs: unterminated Rust comment or literal/;
+const rustDocs = /src\/lib\.rs: forbidden __private in Rust docs/;
+
+for (const [name, raw, lib, reason, expansion] of [
+  ["line comment", tokenUse + "// use pavia_contract::__private::Internal;", bothExports, unusedInternal],
+  ["block comment", tokenUse + "/* use pavia_contract::__private::Internal; */", bothExports, unusedInternal],
+  ["nested block comment", tokenUse +
+    "/* a /* use pavia_contract::__private::Internal; */ b use pavia_contract::__private::Internal; */",
+    bothExports, unusedInternal],
+  ["raw string", tokenUse + 'const RAW: &str = r#"say "hi; use pavia_contract::__private::Internal;"#;',
+    bothExports, unusedInternal],
+  ["string in a test", tokenUse + 'const NOTE: &str = "__private";'],
+  ["string in production", tokenUse, source + 'pub fn note() -> &\'static str { "pavia_contract::__private::Token" }'],
+  ["string in an expansion", "", source, /pavia-contract: unused __private export Token/,
+    'pub fn note() -> &\'static str { "::renamed::__private::Token" }'],
+  ["lifetimes", "struct Holder<'a>(&'a str);\n" + bothUses + "\nstruct Other<'b>(&'b str);", bothExports],
+  ["lifetimes across a use", "type First = &'static str;\n" + bothUses + "\ntype Other = &'static str;", bothExports],
+  ["quote in a char", "const Q: char = '\"';\n" + bothUses + '\nconst S: &str = "end";', bothExports],
+  ["single-line block doc", tokenUse, source + "/** see __private */ pub fn leak() {}", rustDocs],
+  ["four slashes", tokenUse, source + "//// __private\npub fn plain() {}"],
+  ["unterminated", tokenUse + "/* open", source, unterminated],
+  ["unterminated string", tokenUse + 'const S: &str = "open', source, unterminated],
+  ["unterminated raw string", tokenUse + 'const S: &str = r##"open"#;', source, unterminated],
+  ["comments in a group", "use pavia_contract::__private::{Token, /* ignored */ // names\n Internal};", bothExports],
+  ["raw doc", tokenUse, source + '#[doc = r#"__private"#] pub fn leak() {}', rustDocs],
+  ["inner block doc", tokenUse, "/*! __private */" + source, rustDocs],
+  ["ordinary block", tokenUse, source + "/**/ /*** __private */ pub fn plain() {}"],
+  ["escaped quotes", tokenUse + 'const NOTE: &str = "\\"__private\\"";'],
+  ["byte and C strings", tokenUse + 'const B: &[u8] = br##""__private"#"##;\nconst C: &core::ffi::CStr = cr"__private";'],
+  ["raw identifier and byte char", "const r#type: u8 = b'\"';\n" + bothUses, bothExports],
+]) {
+  test("reads Rust code, not comments or literals: " + name, (t) => {
+    const { write, pass, refuse } = workspace(t);
+    write("tests/raw.rs", raw);
+    if (lib) write("src/lib.rs", lib);
+    if (expansion) write(fixture + "/expanded.in", expansion);
+    if (reason) refuse(reason, update);
+    else pass(update);
   });
 }
 

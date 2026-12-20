@@ -19,7 +19,9 @@ name. Compare that set with the names used by expanded macros and the owning cra
 and benchmarks. A missing export breaks downstream code. An unused export has no reason to be public.
 Exercise each new macro shape in a library fixture under `crates/pavia-macros/tests/`. The check
 expands each fixture and uses Cargo's dependency names and renames to identify the library that
-owns each export. Test-only packages have no library to expand.
+owns each export. Test-only packages have no library to expand. The check ignores comments and
+string, raw string and character literals when counting uses, but R3 still applies to doc comments
+and doc attributes.
 
 The only other allowed use of `#[doc(hidden)]` is a required method on a sealed trait listed in R4.
 Apart from the receiver, its signature must use only types from the hidden module. Every local item

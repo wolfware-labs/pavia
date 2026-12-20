@@ -30,6 +30,79 @@ function imports(text, file) {
   });
 }
 
+function rustCode(text, file) {
+  const opener = /\/\/|\/\*|(?<!\w)[bc]?r(#*)"|["']/g;
+  const unterminated = file + ": unterminated Rust comment or literal";
+  const docs = [];
+  const parts = [];
+  let cursor = 0;
+  let prefix = "";
+  for (let match; (match = opener.exec(text));) {
+    const [token, hashes] = match;
+    const start = match.index;
+    const body = opener.lastIndex;
+    let end = body;
+    let doc = false;
+    if (token === "//") {
+      end = text.indexOf("\n", body);
+      if (end < 0) end = text.length;
+      doc = text.startsWith("//!", start) || (text.startsWith("///", start) && !text.startsWith("////", start));
+    } else if (token === "/*") {
+      let depth = 1;
+      while (depth && end < text.length) {
+        if (text.startsWith("/*", end)) {
+          depth++;
+          end += 2;
+        } else if (text.startsWith("*/", end)) {
+          depth--;
+          end += 2;
+        } else {
+          end++;
+        }
+      }
+      requireRule(!depth, unterminated);
+      doc = text.startsWith("/*!", start) ||
+        (text.startsWith("/**", start) && !text.startsWith("/***", start) && !text.startsWith("/**/", start));
+    } else if (token === "'") {
+      if (text[body] === "\\") {
+        end = text.indexOf("'", body + 2);
+        requireRule(end >= 0, unterminated);
+      } else {
+        end += text.codePointAt(body) > 0xffff ? 2 : 1;
+        if (text[end] !== "'") continue;
+      }
+      end++;
+    } else if (hashes !== undefined) {
+      const close = '"' + hashes;
+      end = text.indexOf(close, body);
+      requireRule(end >= 0, unterminated);
+      end += close.length;
+    } else {
+      while (end < text.length && text[end] !== '"') end += text[end] === "\\" ? 2 : 1;
+      requireRule(end < text.length, unterminated);
+      end++;
+    }
+
+    const before = text.slice(cursor, start);
+    const blank = text.slice(start, end).replace(/[^\n]/g, " ");
+    parts.push(before, blank);
+    prefix += before;
+    if (token === "//" || token === "/*") {
+      if (doc) docs.push(text.slice(body + 1, token === "//" ? end : end - 2));
+      prefix += " ";
+    } else {
+      if (token !== "'" && /#!?\[\s*doc\s*=\s*$/.test(prefix)) {
+        docs.push(text.slice(body, end - 1 - (hashes?.length ?? 0)));
+      }
+      prefix = "";
+    }
+    cursor = end;
+    opener.lastIndex = end;
+  }
+  parts.push(text.slice(cursor));
+  return { code: parts.join(""), docs };
+}
+
 function uses(text, file, owner, hubs, expansion = false) {
   const direct = !expansion && /^(tests\/|benches\/|src\/(?:.*\/)?tests(?:\/|\.rs$))/.test(relative(owner.root, file));
   for (const token of text.matchAll(/\b__private\b/g)) {
@@ -67,7 +140,8 @@ function expandFixtures(members, hubs) {
       const hub = hubs.get(dependency.name);
       if (hub) hub.expanded = true;
     }
-    uses(text, fixture.name + " expansion", fixture, hubs, true);
+    const file = fixture.name + " expansion";
+    uses(rustCode(text, file).code, file, fixture, hubs, true);
   }
 }
 
@@ -88,10 +162,12 @@ function checkSources(packages, crates) {
     if (!readme && file.endsWith(".md") && !/\b__private\s*::|\buse\s+[^;]*::\s*__private\b/.test(text)) continue;
     requireRule(!/(^|\/)examples\//.test(file), file + ": forbidden __private in an example");
     requireRule(file.endsWith(".rs"), file + ": forbidden __private in documentation");
-    requireRule(!/^\s*(?:\/\/[!/]|\*\s|#\!?\[doc\s*=).*__private/m.test(text), file + ": forbidden __private in Rust docs");
+    const { code, docs } = rustCode(text, file);
+    requireRule(!docs.some((doc) => doc.includes("__private")), file + ": forbidden __private in Rust docs");
+    if (!/\b__private\b/.test(code)) continue;
     const owner = members.find(({ root }) => resolve(file).startsWith(root + "/"));
     requireRule(owner, file + ": no workspace owner for __private");
-    uses(text, file, owner, hubs);
+    uses(code, file, owner, hubs);
   }
   expandFixtures(members, hubs);
   return hubs;
