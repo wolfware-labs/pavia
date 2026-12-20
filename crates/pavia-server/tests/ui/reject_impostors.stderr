@@ -44,35 +44,28 @@ help: the trait `pavia_server::__private::Input` is implemented for `pavia_serve
 error[E0308]: mismatched types
   --> tests/ui/reject_impostors.rs:12:29
    |
+ 8 | #[service]
+   | ---------- arguments to this function are incorrect
+...
 12 |     async fn fake(&self) -> Result<u8, pavia_server::methods::HandlerError>;
-   |                             ^^^^^^ expected `Result<u8, HandlerError>`, found `std::result::Result<u8, HandlerError>`
+   |                             ^^^^^^ expected `std::result::Result<u8, HandlerError>`, found `Result<u8, HandlerError>`
    |
-   = note: `std::result::Result<u8, HandlerError>` and `Result<u8, HandlerError>` have similar names, but are actually distinct types
-note: `std::result::Result<u8, HandlerError>` is defined in crate `core`
-  --> $RUST/core/src/result.rs
-   |
-   | pub enum Result<T, E> {
-   | ^^^^^^^^^^^^^^^^^^^^^
+   = note: `Result<u8, HandlerError>` and `std::result::Result<u8, HandlerError>` have similar names, but are actually distinct types
 note: `Result<u8, HandlerError>` is defined in the current crate
   --> tests/ui/reject_impostors.rs:6:1
    |
  6 | struct Result<T, E>(T, E);
    | ^^^^^^^^^^^^^^^^^^^
-
-error[E0599]: no method named `map_err` found for struct `Result<T, E>` in the current scope
-  --> tests/ui/reject_impostors.rs:12:40
+note: `std::result::Result<u8, HandlerError>` is defined in crate `core`
+  --> $RUST/core/src/result.rs
    |
- 6 | struct Result<T, E>(T, E);
-   | ------------------- method `map_err` not found for this struct
-...
-12 |     async fn fake(&self) -> Result<u8, pavia_server::methods::HandlerError>;
-   |                                        ^^^^^^^^^^^^ method not found in `Result<u8, HandlerError>`
+   | pub enum Result<T, E> {
+   | ^^^^^^^^^^^^^^^^^^^^^
+note: function defined here
+  --> src/service.rs
    |
-   = help: items from traits can only be used if the trait is implemented and in scope
-   = note: the following traits define an item `map_err`, perhaps you need to implement one of them:
-           candidate #1: `futures_util::future::try_future::TryFutureExt`
-           candidate #2: `futures_util::stream::try_stream::TryStreamExt`
-           candidate #3: `http_body_util::BodyExt`
+   |   pub fn settle<S, E: Failure>(result: Result<S, E>) -> Result<S, HandlerError<Value>> {
+   |          ^^^^^^
 
 error[E0277]: expected pavia_server::service::Yields<T> for `yields`
   --> tests/ui/reject_impostors.rs:16:37

@@ -22,32 +22,6 @@ note: required by a bound in `pavia_server::__private::Failure::declare`
   |     fn declare<H>(entry: MethodEntry<H>) -> MethodEntry<H>;
   |
 
-error[E0277]: the trait bound `std::string::String: ServiceError` is not satisfied
- --> tests/ui/reject_contracts.rs:6:1
-  |
-6 | #[service]
-  | ^^^^^^^^^^ the trait `ServiceError` is not implemented for `std::string::String`
-  |
-help: the following other types implement trait `service::adapter::sealed::Failure`
- --> src/service.rs
-  |
-  |   impl sealed::Failure for HandlerError {}
-  |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `HandlerError`
-...
-  |   impl<D: ServiceError> sealed::Failure for HandlerError<D> {}
-  |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `HandlerError<D>`
-  = note: required for `HandlerError<std::string::String>` to implement `service::adapter::sealed::Failure`
-note: required by a bound in `pavia_server::__private::Failure`
- --> src/service.rs
-  |
-  |   pub trait Failure: sealed::Failure {
-  |                      ^^^^^^^^^^^^^^^ required by this bound in `Failure`
-  = note: `Failure` is a "sealed trait", because to implement it you also need to implement `pavia_server::service::adapter::sealed::Failure`, which is not accessible; this is usually done to force you to use one of the provided types that already implement it
-  = help: the following types implement the trait:
-            pavia_server::methods::HandlerError
-            pavia_server::methods::HandlerError<D>
-  = note: this error originates in the attribute macro `service` (in Nightly builds, run with -Z macro-backtrace for more info)
-
 error[E0277]: `Missing` has no ContractValue mapping (spec 12.3)
   --> tests/ui/reject_contracts.rs:12:20
    |

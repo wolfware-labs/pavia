@@ -37,7 +37,7 @@ pub mod __private {
   };
   pub use crate::methods::yields::Yields;
   pub use crate::service::Service;
-  pub use crate::service::adapter::{Failure, Input, Output, read_arguments};
+  pub use crate::service::adapter::{Failure, Input, Output, read_arguments, settle};
   pub use pavia_codec::to_value;
   pub use pavia_contract as contract;
   pub use pavia_proto::stream::Shape;

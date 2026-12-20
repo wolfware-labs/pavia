@@ -118,12 +118,14 @@ fn registration(hub: &Path, service: &TokenStream, arguments: &Ident, method: &M
     }
   }
   if let Some((result, error)) = &method.failure {
-    checks.extend(quote_spanned!(result.span()=>
-      let _: ::std::option::Option<#result> = ::std::option::Option::<::std::result::Result<#success, #error>>::None;
-    ));
     entry = match side {
       Side::Server => quote_spanned!(error.span()=> <#error as #hub::Failure>::declare(#entry)),
-      Side::Client => quote_spanned!(error.span()=> #entry.error::<#error>()),
+      Side::Client => {
+        checks.extend(quote_spanned!(result.span()=>
+          let _: ::std::option::Option<#result> = ::std::option::Option::<::std::result::Result<#success, #error>>::None;
+        ));
+        quote_spanned!(error.span()=> #entry.error::<#error>())
+      }
     };
   }
   Ok(quote! {{ #checks (#path, #entry) }})
@@ -164,9 +166,10 @@ fn handler(
     Injection::Accepts => quote_spanned!(ty.span()=> <#ty as #hub::Input>::from_stream(__pavia_source)),
     Injection::Yields => quote_spanned!(ty.span()=> <#ty as #hub::Output>::from_stream(__pavia_sink)),
   });
-  let unwrap = method.failure.as_ref().map(|(_, error)| {
-    quote_spanned!(error.span()=>
-      .map_err(<#error as #hub::Failure>::into_handler_error)?
+  let settle = method.failure.as_ref().map(|(result, error)| {
+    let success = &method.success;
+    quote_spanned!(result.span()=>
+      let __pavia_result = #hub::settle::<#success, #error>(__pavia_result)?;
     )
   });
   let finish = if output.is_some() {
@@ -182,7 +185,8 @@ fn handler(
         #read
         let __pavia_result = #service::#name(
           &*__pavia_this, #(#injected,)* #(#args),*
-        ).await #unwrap;
+        ).await;
+        #settle
         #finish
       }
     })

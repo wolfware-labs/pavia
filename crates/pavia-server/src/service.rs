@@ -142,6 +142,10 @@ pub(crate) mod adapter {
     fn into_handler_error(self) -> HandlerError<Value>;
   }
 
+  pub fn settle<S, E: Failure>(result: Result<S, E>) -> Result<S, HandlerError<Value>> {
+    result.map_err(Failure::into_handler_error)
+  }
+
   impl sealed::Failure for HandlerError {}
   impl Failure for HandlerError {
     type Detail = NoDetail;
