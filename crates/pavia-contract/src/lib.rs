@@ -41,8 +41,10 @@ pub mod name;
 mod scalar;
 pub mod schema;
 mod table;
+mod value;
 
 pub use mapping::{Contract, MapKey, OptionField, OptionValue};
 pub use pavia_macros::Contract;
 pub use scalar::{Bytes, Timestamp, Uuid};
 pub use table::{TypeError, TypeTable};
+pub use value::{ContractValue, Node, ValueContext, ValueError, ValueModel};

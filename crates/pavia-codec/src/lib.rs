@@ -40,7 +40,10 @@ use pavia_contract::schema::{Definition, Enum, Primitive, Struct, Type, Types, V
 use pavia_proto::data::{self, Codec, DataLimits, Value};
 use thiserror::Error;
 
+mod model;
 mod scalar;
+
+pub use model::{from_value, to_value};
 
 const TIMESTAMP_TAG: u64 = 1;
 const UUID_TAG: u64 = 37;
@@ -144,6 +147,7 @@ impl TypedError {
       Problem::Encode(error) => Some(*error),
       Problem::TooDeep => Some(data::EncodeError::TooDeep),
       Problem::Decode(_)
+      | Problem::Conversion(_)
       | Problem::Expected(_)
       | Problem::OutOfRange(_)
       | Problem::Tag(_)
@@ -164,6 +168,7 @@ impl TypedError {
     match &self.problem {
       Problem::Decode(error) => Some(*error),
       Problem::Encode(_)
+      | Problem::Conversion(_)
       | Problem::TooDeep
       | Problem::Expected(_)
       | Problem::OutOfRange(_)
@@ -185,6 +190,9 @@ impl TypedError {
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum Problem {
+  /// Conversion between a Rust value and its normalized form failed before any wire operation.
+  #[error(transparent)]
+  Conversion(pavia_contract::ValueError),
   /// The data section is not one value of its codec (§12.3).
   #[error(transparent)]
   Decode(data::DecodeError),

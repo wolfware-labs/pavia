@@ -45,6 +45,25 @@ Rules:
 
 Rejected: four crates (contract types inside proto; client inside server) because the CLI and the client would link the server, and splitting after 1.0 is a breaking reshuffle. One crate with feature flags because additive features cannot enforce "no runtime in the core".
 
+## Rust contract values
+
+Amended 2026-12-20 (#499). A hand-written `Contract` can describe a schema without converting
+values. The same derive emits both `Contract` and `ContractValue` from one set of attributes.
+Both traits live in `pavia-contract`, which can implement them for standard library types.
+
+The caller chooses a `ValueModel` for each conversion. The model takes apart or builds one
+`Node` at a time, moving child buffers without translating a second tree. The adapter in
+`pavia-codec` uses `pavia_proto::data::Value`. Only the codec handles tags 1 and 37 and the JSON
+spellings of timestamps, UUIDs and 64-bit integers.
+
+A dependency from `pavia-contract` to `pavia-proto` would bring the protocol implementation into
+code generation. Moving `Value` to a shared leaf crate would remove the generic model but add
+another crate and expose wire tags to the contract layer. We rejected both options.
+
+An untyped `data::Value` never implements `ContractValue`. Its concrete representation cannot
+stand for every model's associated value in a derived field. The typed `any` carrier belongs
+to #514. The untyped API remains available.
+
 ## Layers inside `pavia-proto`
 
 ```
