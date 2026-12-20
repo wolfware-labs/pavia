@@ -1,4 +1,4 @@
-error[E0277]: expected pavia_server::service::Accepts<T> for `accepts`
+error[E0277]: expected `pavia_server::service::Accepts<T>` where `T: ContractValue` for `accepts`
  --> tests/ui/reject_input.rs:9:52
   |
 9 |     async fn fake(&self, #[pavia(accepts)] stream: Accepts);
@@ -10,7 +10,7 @@ help: the trait `pavia_server::__private::Input` is not implemented for `Accepts
 4 | struct Accepts;
   | ^^^^^^^^^^^^^^
 
-error[E0277]: expected pavia_server::service::Accepts<T> for `accepts`
+error[E0277]: expected `pavia_server::service::Accepts<T>` where `T: ContractValue` for `accepts`
   --> tests/ui/reject_input.rs:10:56
    |
 10 |     async fn reversed(&self, #[pavia(accepts)] stream: streams::Yields<u8>);
@@ -24,7 +24,7 @@ help: item with same name found
    | ^^^^^^^^^^^^^^^^^
    = note: there are multiple different versions of crate `pavia_server` in the dependency graph
 
-error[E0277]: expected pavia_server::service::Accepts<T> for `accepts`
+error[E0277]: expected `pavia_server::service::Accepts<T>` where `T: ContractValue` for `accepts`
   --> tests/ui/reject_input.rs:11:52
    |
 11 |     async fn item(&self, #[pavia(accepts)] stream: streams::Accepts<Missing>);
@@ -32,7 +32,7 @@ error[E0277]: expected pavia_server::service::Accepts<T> for `accepts`
    |
    = help: the trait `pavia_server::__private::Input` is not implemented for `pavia_server::service::Accepts<Missing>`
 
-error[E0277]: expected pavia_server::service::Accepts<T> for `accepts`
+error[E0277]: expected `pavia_server::service::Accepts<T>` where `T: ContractValue` for `accepts`
   --> tests/ui/reject_input.rs:16:39
    |
 16 |     fn fake(#[pavia(accepts)] stream: Accepts);
@@ -44,7 +44,7 @@ help: the trait `pavia_server::__private::Input` is not implemented for `Accepts
  4 | struct Accepts;
    | ^^^^^^^^^^^^^^
 
-error[E0277]: expected pavia_server::service::Accepts<T> for `accepts`
+error[E0277]: expected `pavia_server::service::Accepts<T>` where `T: ContractValue` for `accepts`
   --> tests/ui/reject_input.rs:17:43
    |
 17 |     fn reversed(#[pavia(accepts)] stream: streams::Yields<u8>);
@@ -58,7 +58,7 @@ help: item with same name found
    | ^^^^^^^^^^^^^^^^^
    = note: there are multiple different versions of crate `pavia_server` in the dependency graph
 
-error[E0277]: expected pavia_server::service::Accepts<T> for `accepts`
+error[E0277]: expected `pavia_server::service::Accepts<T>` where `T: ContractValue` for `accepts`
   --> tests/ui/reject_input.rs:18:39
    |
 18 |     fn item(#[pavia(accepts)] stream: streams::Accepts<Missing>);

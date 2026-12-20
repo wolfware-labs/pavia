@@ -1,4 +1,4 @@
-error[E0277]: expected pavia_server::methods::HandlerContext
+error[E0277]: expected `pavia_server::methods::HandlerContext`
  --> tests/ui/reject_context.rs:7:48
   |
 7 |     async fn ctx(&self, #[pavia(context)] ctx: HandlerContext);

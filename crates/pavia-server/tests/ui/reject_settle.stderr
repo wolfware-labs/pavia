@@ -1,4 +1,4 @@
-error[E0277]: expected std::result::Result<Success, Error>
+error[E0277]: expected `std::result::Result<Success, Error>`
   --> tests/ui/reject_settle.rs:16:30
    |
 16 |     async fn local(&self) -> Result<u8, HandlerError>;
@@ -13,7 +13,7 @@ help: the trait `pavia_server::__private::Settle<u8, HandlerError>` is not imple
  4 | struct Result<S, E>(S, E);
    | ^^^^^^^^^^^^^^^^^^^
 
-error[E0277]: expected std::result::Result<Success, Error>
+error[E0277]: expected `std::result::Result<Success, Error>`
   --> tests/ui/reject_settle.rs:17:40
    |
 17 |     async fn changed_success(&self) -> success::Result<u8, HandlerError>;
@@ -24,7 +24,7 @@ error[E0277]: expected std::result::Result<Success, Error>
    |
    = help: the trait `pavia_server::__private::Settle<u8, HandlerError>` is not implemented for `std::result::Result<std::option::Option<u8>, HandlerError>`
 
-error[E0277]: expected std::result::Result<Success, Error>
+error[E0277]: expected `std::result::Result<Success, Error>`
   --> tests/ui/reject_settle.rs:18:38
    |
 18 |     async fn changed_error(&self) -> error::Result<u8, HandlerError>;
@@ -35,7 +35,7 @@ error[E0277]: expected std::result::Result<Success, Error>
    |
    = help: the trait `pavia_server::__private::Settle<u8, HandlerError>` is not implemented for `std::result::Result<u8, std::option::Option<HandlerError>>`
 
-error[E0277]: expected std::result::Result<Success, Error>
+error[E0277]: expected `std::result::Result<Success, Error>`
   --> tests/ui/reject_settle.rs:23:19
    |
 23 |     fn local() -> Result<u8, u16>;
@@ -47,7 +47,7 @@ help: the trait `pavia_server::__private::Settle<u8, u16>` is not implemented fo
  4 | struct Result<S, E>(S, E);
    | ^^^^^^^^^^^^^^^^^^^
 
-error[E0277]: expected std::result::Result<Success, Error>
+error[E0277]: expected `std::result::Result<Success, Error>`
   --> tests/ui/reject_settle.rs:24:29
    |
 24 |     fn changed_success() -> success::Result<u8, u16>;
@@ -55,7 +55,7 @@ error[E0277]: expected std::result::Result<Success, Error>
    |
    = help: the trait `pavia_server::__private::Settle<u8, u16>` is not implemented for `std::result::Result<std::option::Option<u8>, u16>`
 
-error[E0277]: expected std::result::Result<Success, Error>
+error[E0277]: expected `std::result::Result<Success, Error>`
   --> tests/ui/reject_settle.rs:25:27
    |
 25 |     fn changed_error() -> error::Result<u8, u16>;

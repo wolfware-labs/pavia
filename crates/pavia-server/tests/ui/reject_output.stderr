@@ -1,4 +1,4 @@
-error[E0277]: expected pavia_server::service::Yields<T> for `yields`
+error[E0277]: expected `pavia_server::service::Yields<T>` where `T: ContractValue` for `yields`
  --> tests/ui/reject_output.rs:9:51
   |
 9 |     async fn fake(&self, #[pavia(yields)] stream: Yields);
@@ -10,7 +10,7 @@ help: the trait `pavia_server::__private::Output` is not implemented for `Yields
 4 | struct Yields;
   | ^^^^^^^^^^^^^
 
-error[E0277]: expected pavia_server::service::Yields<T> for `yields`
+error[E0277]: expected `pavia_server::service::Yields<T>` where `T: ContractValue` for `yields`
   --> tests/ui/reject_output.rs:10:55
    |
 10 |     async fn reversed(&self, #[pavia(yields)] stream: streams::Accepts<u8>);
@@ -24,7 +24,7 @@ help: item with same name found
    | ^^^^^^^^^^^^^^^^^^
    = note: there are multiple different versions of crate `pavia_server` in the dependency graph
 
-error[E0277]: expected pavia_server::service::Yields<T> for `yields`
+error[E0277]: expected `pavia_server::service::Yields<T>` where `T: ContractValue` for `yields`
   --> tests/ui/reject_output.rs:11:51
    |
 11 |     async fn item(&self, #[pavia(yields)] stream: streams::Yields<Missing>);
@@ -32,7 +32,7 @@ error[E0277]: expected pavia_server::service::Yields<T> for `yields`
    |
    = help: the trait `pavia_server::__private::Output` is not implemented for `pavia_server::service::Yields<Missing>`
 
-error[E0277]: expected pavia_server::service::Yields<T> for `yields`
+error[E0277]: expected `pavia_server::service::Yields<T>` where `T: ContractValue` for `yields`
   --> tests/ui/reject_output.rs:16:38
    |
 16 |     fn fake(#[pavia(yields)] stream: Yields);
@@ -44,7 +44,7 @@ help: the trait `pavia_server::__private::Output` is not implemented for `Yields
  4 | struct Yields;
    | ^^^^^^^^^^^^^
 
-error[E0277]: expected pavia_server::service::Yields<T> for `yields`
+error[E0277]: expected `pavia_server::service::Yields<T>` where `T: ContractValue` for `yields`
   --> tests/ui/reject_output.rs:17:42
    |
 17 |     fn reversed(#[pavia(yields)] stream: streams::Accepts<u8>);
@@ -58,7 +58,7 @@ help: item with same name found
    | ^^^^^^^^^^^^^^^^^^
    = note: there are multiple different versions of crate `pavia_server` in the dependency graph
 
-error[E0277]: expected pavia_server::service::Yields<T> for `yields`
+error[E0277]: expected `pavia_server::service::Yields<T>` where `T: ContractValue` for `yields`
   --> tests/ui/reject_output.rs:18:38
    |
 18 |     fn item(#[pavia(yields)] stream: streams::Yields<Missing>);

@@ -139,7 +139,7 @@ pub(crate) mod adapter {
   }
 
   #[diagnostic::on_unimplemented(
-    message = "expected std::result::Result<Success, Error>",
+    message = "expected `std::result::Result<Success, Error>`",
     label = "use std::result::Result here"
   )]
   pub trait Settle<S, E> {
@@ -158,7 +158,7 @@ pub(crate) mod adapter {
   }
 
   #[diagnostic::on_unimplemented(
-    message = "expected pavia_server::methods::HandlerContext",
+    message = "expected `pavia_server::methods::HandlerContext`",
     label = "use HandlerContext here"
   )]
   pub trait Context {
@@ -219,7 +219,7 @@ pub(crate) mod adapter {
   }
 
   #[diagnostic::on_unimplemented(
-    message = "expected pavia_server::service::Accepts<T> for `accepts`",
+    message = "expected `pavia_server::service::Accepts<T>` where `T: ContractValue` for `accepts`",
     label = "use Accepts here"
   )]
   pub trait Input {
@@ -241,7 +241,7 @@ pub(crate) mod adapter {
   }
 
   #[diagnostic::on_unimplemented(
-    message = "expected pavia_server::service::Yields<T> for `yields`",
+    message = "expected `pavia_server::service::Yields<T>` where `T: ContractValue` for `yields`",
     label = "use Yields here"
   )]
   pub trait Output {
