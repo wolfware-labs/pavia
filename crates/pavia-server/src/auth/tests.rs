@@ -12,7 +12,11 @@ fn context(cookies: &[&'static str]) -> RequestContext {
   for &cookie in cookies {
     headers.append(header::COOKIE, HeaderValue::from_static(cookie));
   }
-  RequestContext::new(headers, Some(SocketAddr::from(([192, 0, 2, 7], 40_000))))
+  RequestContext::new(
+    &headers,
+    hyper::http::Extensions::new(),
+    Some(SocketAddr::from(([192, 0, 2, 7], 40_000))),
+  )
 }
 
 #[test]
@@ -79,9 +83,45 @@ fn uses_first_cookie_and_skips_invalid_lines() {
   headers.append(header::COOKIE, HeaderValue::from_bytes(b"sid=ignored; x=\xff").unwrap());
   headers.append(header::COOKIE, HeaderValue::from_static("theme=light; sid=first"));
   headers.append(header::COOKIE, HeaderValue::from_static("sid=second"));
-  let context = RequestContext::new(headers, None);
+  let context = RequestContext::new(&headers, hyper::http::Extensions::new(), None);
   assert_eq!(context.cookie("sid"), Some("first"));
   assert_eq!(context.cookie("x"), None);
+}
+
+#[test]
+fn stops_at_first_excess() {
+  let name = header::COOKIE;
+  let empty = HeaderValue::from_static("");
+  let width = 32 + name.as_str().len();
+  assert_eq!(super::MAX_REQUEST_HEADER_BYTES, 65536);
+  let fill = HeaderValue::from_bytes(&vec![b'a'; 65536 - 2 * width]).unwrap();
+  let exact = [(&name, &fill), (&name, &empty)];
+  assert!(super::headers_fit(exact.into_iter()));
+  let fields = exact
+    .into_iter()
+    .chain([(&name, &empty)])
+    .chain(std::iter::from_fn(|| panic!("read past excess")));
+  assert!(!super::headers_fit(fields));
+}
+
+#[test]
+fn preserves_order_bytes_and_sensitivity() {
+  let mut headers = HeaderMap::new();
+  let mut first = HeaderValue::from_bytes(b"first\xff").unwrap();
+  first.set_sensitive(true);
+  headers.append("x-value", first);
+  headers.append("x-value", HeaderValue::from_static(""));
+  headers.append("x-value", HeaderValue::from_static("last"));
+  let copied = super::copy_headers(&headers);
+  let mut values = copied.get_all("x-value").iter();
+  let first = values.next().unwrap();
+  assert_eq!(first.as_bytes(), b"first\xff");
+  assert!(first.is_sensitive());
+  assert_eq!(values.next().unwrap(), "");
+  let last = values.next().unwrap();
+  assert_eq!(last, "last");
+  assert!(!last.is_sensitive());
+  assert!(values.next().is_none());
 }
 
 #[test]

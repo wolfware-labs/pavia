@@ -21,6 +21,7 @@ tracing.workspace = true
 libc.workspace = true
 
 [dev-dependencies]
+axum = { workspace = true, features = ["original-uri"] }
 ciborium = "0.2.2"
 criterion.workspace = true
 futures-util = { workspace = true, features = ["std"] }

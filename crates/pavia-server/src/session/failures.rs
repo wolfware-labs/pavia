@@ -162,11 +162,11 @@ impl Fault {
   }
 }
 
-fn dropped<T>(value: T) -> std::thread::Result<()> {
+pub(super) fn dropped<T>(value: T) -> std::thread::Result<()> {
   catch_unwind(AssertUnwindSafe(|| drop(value)))
 }
 
-fn drop_or_forget<T>(value: T) {
+pub(super) fn drop_or_forget<T>(value: T) {
   if let Err(payload) = dropped(value) {
     std::mem::forget(payload);
   }

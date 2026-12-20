@@ -598,6 +598,198 @@ async fn rejects_with_the_code_the_authenticator_chose() {
   }
 }
 
+async fn hosted_upgrade<H, F>(
+  endpoint: Endpoint<H>,
+  peer: SocketAddr,
+  insert: impl Fn(&mut hyper::http::Extensions) + Send + Sync + 'static,
+) -> WebSocketStream<DuplexStream>
+where
+  H: Fn(Transport) -> F + Clone + Send + Sync + 'static,
+  F: Future<Output = ()> + Send + 'static,
+{
+  let (client, server) = tokio::io::duplex(4096);
+  let accepted = tokio::time::Instant::now();
+  let service = hyper::service::service_fn(move |mut request: hyper::Request<_>| {
+    insert(request.extensions_mut());
+    std::future::ready(Ok::<_, std::convert::Infallible>(endpoint.respond(
+      request,
+      accepted,
+      Some(peer),
+    )))
+  });
+  tokio::spawn(
+    hyper::server::conn::http1::Builder::new()
+      .serve_connection(hyper_util::rt::TokioIo::new(server), service)
+      .with_upgrades(),
+  );
+  open(client).await
+}
+
+enum AuthAction {
+  Accept,
+  Reject,
+  Stall,
+  Panic,
+}
+
+struct ProbeAuth {
+  action: AuthAction,
+  entered: Notify,
+}
+
+impl Authenticator for ProbeAuth {
+  fn schemes(&self) -> &[String] {
+    &[]
+  }
+
+  async fn authenticate(&self, _: Option<&Auth>, _: &RequestContext) -> Result<Principal, AuthFailure> {
+    self.entered.notify_one();
+    match self.action {
+      AuthAction::Accept => Ok(Principal::anonymous()),
+      AuthAction::Reject => Err(AuthFailure::Unauthenticated),
+      AuthAction::Stall => std::future::pending().await,
+      AuthAction::Panic => panic!("auth probe"),
+    }
+  }
+}
+
+struct Probe {
+  socket: WebSocketStream<DuplexStream>,
+  released: Arc<AtomicBool>,
+  auth: Arc<ProbeAuth>,
+  cancel: Arc<Notify>,
+}
+
+async fn probe(action: AuthAction, panic_on_drop: bool) -> Probe {
+  let auth = Arc::new(ProbeAuth {
+    action,
+    entered: Notify::new(),
+  });
+  let cancel = Arc::new(Notify::new());
+  let policy = Arc::clone(&auth);
+  let stop = Arc::clone(&cancel);
+  let (methods, _) = chat();
+  let endpoint = Endpoint::new(Config::new("/rt", &short_timeout().validate().unwrap()), move |transport| {
+    let auth = Arc::clone(&policy);
+    let cancel = Arc::clone(&stop);
+    let methods = Arc::clone(&methods);
+    async move {
+      let registry = Registry::new();
+      let authorizer = Arc::new(AllowAll);
+      tokio::select! {
+        _ = run(transport, &registry, &methods, &*auth, &authorizer) => {}
+        () = cancel.notified() => {}
+      }
+    }
+  });
+  let released = Arc::new(AtomicBool::new(false));
+  let flag = Arc::clone(&released);
+  let socket = hosted_upgrade(endpoint, SocketAddr::from(([192, 0, 2, 7], 1234)), move |extensions| {
+    let release = Dropped(Arc::clone(&flag));
+    extensions.insert(Arc::new((release, panic_on_drop.then(|| PanicOnDrop))));
+  })
+  .await;
+  assert!(!released.load(Ordering::SeqCst));
+  Probe {
+    socket,
+    released,
+    auth,
+    cancel,
+  }
+}
+
+#[tokio::test(start_paused = true)]
+async fn drops_context_before_welcome_or_reject() {
+  let mut accepted = probe(AuthAction::Accept, false).await;
+  established(&mut accepted.socket).await;
+  assert!(accepted.released.load(Ordering::SeqCst));
+  send(&mut accepted.socket, call_frame(2, "chat/ping", &[0x80])).await;
+  assert_eq!(next_answer(&mut accepted.socket).await.frame_type, 0x13);
+
+  let mut rejected = probe(AuthAction::Reject, false).await;
+  send(&mut rejected.socket, hello_frame()).await;
+  assert_eq!(next_answer(&mut rejected.socket).await.frame_type, 3);
+  assert!(rejected.released.load(Ordering::SeqCst));
+}
+
+#[tokio::test(start_paused = true)]
+async fn drops_context_on_timeout_loss_and_cancellation() {
+  for during_auth in [false, true] {
+    for exit in ["timeout", "loss", "cancel"] {
+      let Probe {
+        mut socket,
+        released,
+        auth,
+        cancel,
+      } = probe(AuthAction::Stall, false).await;
+      if during_auth {
+        send(&mut socket, hello_frame()).await;
+        timeout(EXPECT_WITHIN, auth.entered.notified()).await.unwrap();
+        assert!(!released.load(Ordering::SeqCst));
+      }
+      let start = tokio::time::Instant::now();
+      match exit {
+        "timeout" => assert_eq!(closed(&mut socket).await.1, WsCloseCode::from(4012)),
+        "loss" => drop(socket),
+        "cancel" => cancel.notify_one(),
+        _ => unreachable!(),
+      }
+      eventually(|| released.load(Ordering::SeqCst), exit).await;
+      if exit != "timeout" {
+        assert!(start.elapsed() < short_timeout().handshake_timeout);
+      }
+    }
+  }
+}
+
+#[tokio::test(start_paused = true)]
+async fn drops_context_on_bad_hello_and_panic() {
+  let mut bad = probe(AuthAction::Stall, false).await;
+  send(&mut bad.socket, heartbeat_frame(0x04, &[])).await;
+  assert_eq!(closed(&mut bad.socket).await.1, WsCloseCode::from(4001));
+  assert!(bad.released.load(Ordering::SeqCst));
+  for (action, panic_on_drop) in [
+    (AuthAction::Panic, false),
+    (AuthAction::Accept, true),
+    (AuthAction::Panic, true),
+  ] {
+    let mut pending = probe(action, panic_on_drop).await;
+    send(&mut pending.socket, hello_frame()).await;
+    assert_eq!(closed(&mut pending.socket).await.1, WsCloseCode::from(4008));
+    assert!(pending.released.load(Ordering::SeqCst));
+  }
+}
+
+#[tokio::test(start_paused = true)]
+async fn lingers_after_pre_hello_drop_panic() {
+  let (log, _guard) = capture_log();
+  let mut pending = probe(AuthAction::Stall, true).await;
+  let (binary, code, _) = closed(&mut pending.socket).await;
+  assert_eq!(binary, [close_frame(12)]);
+  assert_eq!(code, WsCloseCode::from(4012));
+  let stream = pending.socket.get_mut();
+  assert_eq!(stream.read(&mut [0]).await.unwrap(), 0);
+  stream.write_all(b"drained").await.unwrap();
+  assert!(pending.released.load(Ordering::SeqCst));
+  assert_failure_line(&log, "authenticator panicked panic=panic while stopping");
+}
+
+#[tokio::test]
+async fn passes_supplied_peer_to_authenticator() {
+  let peer = SocketAddr::from(([192, 0, 2, 17], 1234));
+  let auth = Recording::answering(Some(Ok(Principal::anonymous())));
+  let (endpoint, _) = recording_with(
+    &Registry::new(),
+    MethodRegistry::new(),
+    SessionConfig::default(),
+    Arc::clone(&auth),
+    Arc::new(AllowAll),
+  );
+  let mut socket = hosted_upgrade(endpoint, peer, |_| {}).await;
+  established(&mut socket).await;
+  assert_eq!(auth.seen()[0].peer, Some(peer));
+}
+
 #[tokio::test]
 async fn gives_the_authenticator_the_credential_and_the_upgrade_request() {
   let authenticator = Recording::answering(Some(Ok(Principal::for_user("u-42"))));

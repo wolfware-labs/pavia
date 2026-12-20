@@ -280,6 +280,135 @@ fn refuses_a_path_without_a_leading_slash() {
   let _ = observing("rt");
 }
 
+#[derive(Clone, Debug)]
+struct RequestId(u64, &'static str);
+
+struct Released(mpsc::Sender<()>);
+
+impl Drop for Released {
+  fn drop(&mut self) {
+    let _ = self.0.try_send(());
+  }
+}
+
+#[derive(Clone)]
+struct ReadId(mpsc::Sender<(u64, SocketAddr)>);
+
+impl Authenticator for ReadId {
+  fn schemes(&self) -> &[String] {
+    &[]
+  }
+
+  async fn authenticate(&self, _: Option<&Auth>, context: &RequestContext) -> Result<Principal, AuthFailure> {
+    tokio::task::yield_now().await;
+    let id = context.extension::<RequestId>().unwrap();
+    assert!(context.extension::<u128>().is_none());
+    assert!(context.extension::<hyper::upgrade::OnUpgrade>().is_none());
+    assert!(context.extension::<pavia_server::websocket::Handover>().is_none());
+    let uri = context.extension::<axum::extract::OriginalUri>().unwrap();
+    assert!(uri.0.query() == Some("query-marker"));
+    assert!(id.1 == "extension-marker");
+    tracing::info!(?context, "auth reached");
+    self.0.try_send((id.0, context.peer().unwrap())).unwrap();
+    Ok(Principal::anonymous())
+  }
+}
+
+fn marked_request(id: u64) -> hyper::Request<()> {
+  let mut request = upgrade_request("/rt?query-marker");
+  let headers = request.headers_mut();
+  headers.insert("x-request-id", id.into());
+  headers.insert(header::COOKIE, HeaderValue::from_static("sid=cookie-marker"));
+  headers.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer auth-marker"));
+  headers.insert(header::PROXY_AUTHORIZATION, HeaderValue::from_static("Basic proxy-marker"));
+  headers.insert("x-api-key", HeaderValue::from_static("key-marker"));
+  headers.insert(
+    header::SEC_WEBSOCKET_PROTOCOL,
+    HeaderValue::from_static("pavia.1, protocol-marker"),
+  );
+  request
+}
+
+fn id_app() -> (Router, mpsc::Receiver<(u64, SocketAddr)>) {
+  let (sender, seen) = mpsc::channel(2);
+  let endpoint = serving_with_auth(
+    Config::new(CHAT, &ValidConfig::default()),
+    MethodRegistry::new(),
+    ReadId(sender),
+    Registry::new(),
+  );
+  let app = router(endpoint).layer(axum::middleware::from_fn(
+    |mut request: axum::extract::Request, next: axum::middleware::Next| async move {
+      let id = request.headers()["x-request-id"].to_str().unwrap().parse().unwrap();
+      request.extensions_mut().insert(RequestId(id, "extension-marker"));
+      next.run(request).await
+    },
+  ));
+  (app, seen)
+}
+
+async fn with_id(address: SocketAddr, id: u64) -> SocketAddr {
+  let stream = TcpStream::connect(address).await.unwrap();
+  let peer = stream.local_addr().unwrap();
+  let mut socket = support::upgrade_with(stream, marked_request(id)).await;
+  support::hello(&mut socket).await;
+  assert!(matches!(receive(&mut socket).await.as_slice(), [Frame { frame_type: 2, .. }]));
+  peer
+}
+
+#[tokio::test]
+async fn isolates_simultaneous_upgrades_after_await() {
+  let (app, mut seen) = id_app();
+  let address = listen(app).await;
+  let (one, two) = tokio::join!(with_id(address, 1), with_id(address, 2));
+  let mut observed = [seen.try_recv().unwrap(), seen.try_recv().unwrap()];
+  observed.sort_unstable();
+  assert_eq!(observed, [(1, one), (2, two)]);
+}
+
+#[tokio::test]
+async fn redacts_request_values_and_extensions() {
+  let (log, _guard) = capture_log();
+  let (app, mut seen) = id_app();
+  let (sender, mut released) = mpsc::channel(1);
+  let app = app.layer(axum::middleware::from_fn(
+    move |mut request: axum::extract::Request, next: axum::middleware::Next| {
+      request.extensions_mut().insert(std::sync::Arc::new(Released(sender.clone())));
+      next.run(request)
+    },
+  ));
+  let address = timed_listener(app, EXPECT_WITHIN).await;
+  let stream = TcpStream::connect(address).await.unwrap();
+  let peer = stream.local_addr().unwrap();
+  let mut socket = support::upgrade_with(stream, marked_request(7)).await;
+  assert_eq!(released.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+  support::hello(&mut socket).await;
+  assert!(matches!(receive(&mut socket).await.as_slice(), [Frame { frame_type: 2, .. }]));
+  assert_eq!(released.try_recv(), Ok(()));
+  assert_eq!(seen.try_recv(), Ok((7, peer)));
+  let mut request = marked_request(8);
+  request
+    .headers_mut()
+    .insert(header::ORIGIN, HeaderValue::from_static("https://foreign.example"));
+  assert_eq!(
+    refused_upgrade(TcpStream::connect(address).await.unwrap(), request).await,
+    StatusCode::FORBIDDEN
+  );
+  let mut oversized = marked_request(9);
+  oversized
+    .headers_mut()
+    .insert("x-fill", HeaderValue::from_bytes(&vec![b'a'; 65536]).unwrap());
+  assert_eq!(
+    refused_upgrade(TcpStream::connect(address).await.unwrap(), oversized).await,
+    StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE
+  );
+  assert_eq!(seen.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+  let log = log.lock().unwrap();
+  let text = std::str::from_utf8(&log).unwrap();
+  assert!(text.contains("auth reached") && text.contains("RequestContext") && text.contains("x-api-key"));
+  assert!(!text.contains("-marker"));
+}
+
 #[derive(Clone)]
 struct CookieAuth(mpsc::Sender<()>);
 
