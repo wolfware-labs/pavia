@@ -26,9 +26,22 @@ mod primitives;
 )]
 pub trait ContractValue: Contract + Sized {
   /// Reads one normalized value, taking ownership of its buffers.
+  ///
+  /// # Errors
+  ///
+  /// Invalid input can produce [`ValueError::Expected`], [`ValueError::OutOfRange`],
+  /// [`ValueError::DuplicateKey`], [`ValueError::MissingField`] or [`ValueError::UnknownVariant`].
+  /// Exceeding a limit produces [`ValueError::TooDeep`] or [`ValueError::OverBudget`].
+  /// The model and child conversions can also return their own errors.
   fn read<M: ValueModel>(value: M::Value, context: &mut ValueContext<M>) -> Result<Self, ValueError>;
 
   /// Builds one normalized value without consuming the application value.
+  ///
+  /// # Errors
+  ///
+  /// Writing a catch-all returns [`ValueError::CatchAllNotEncodable`]. A value the model cannot
+  /// represent returns [`ValueError::Expected`] or [`ValueError::OutOfRange`]. Excessive nesting
+  /// returns [`ValueError::TooDeep`]. The model and child conversions can also return their own errors.
   fn write<M: ValueModel>(&self, context: &mut ValueContext<M>) -> Result<M::Value, ValueError>;
 }
 
@@ -92,7 +105,9 @@ pub enum ValueError {
   /// A required struct field was absent.
   #[error("missing field {0}")]
   MissingField(&'static str),
-  /// A variant name or its payload shape does not match the declaration.
+  /// A closed enum received an undeclared name, an open enum received an invalid manifest
+  /// name, or the payload was present or absent contrary to the declaration. An undeclared
+  /// name in an open enum must arrive without a payload.
   #[error("unknown variant {0}")]
   UnknownVariant(String),
   /// The original payload of a catch-all is unavailable.
@@ -129,11 +144,21 @@ impl<M: ValueModel> ValueContext<M> {
   }
 
   /// Reads a child, counting this conversion even if it consumes no container.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`ValueError::TooDeep`] at the step limit or propagates the errors listed
+  /// by [`ContractValue::read`].
   pub fn read<T: ContractValue>(&mut self, value: M::Value) -> Result<T, ValueError> {
     self.nested(|cx| T::read(value, cx))
   }
 
   /// Writes a child, counting this conversion even if it produces no container.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`ValueError::TooDeep`] at the step limit or propagates the errors listed
+  /// by [`ContractValue::write`].
   pub fn write<T: ContractValue>(&mut self, value: &T) -> Result<M::Value, ValueError> {
     self.nested(|cx| value.write(cx))
   }
@@ -145,6 +170,10 @@ impl<M: ValueModel> ValueContext<M> {
   }
 
   /// Counts an array or map on the current path.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`ValueError::TooDeep`] at the container limit or the error from `convert`.
   pub fn container<T>(&mut self, convert: impl FnOnce(&mut Self) -> Result<T, ValueError>) -> Result<T, ValueError> {
     self.depth = self.depth.checked_sub(1).ok_or(ValueError::TooDeep)?;
     let result = convert(self);
@@ -153,11 +182,19 @@ impl<M: ValueModel> ValueContext<M> {
   }
 
   /// Adds the position of a list or tuple element only on failure.
+  ///
+  /// # Errors
+  ///
+  /// Propagates any [`ValueError`] from `convert`.
   pub fn index<T>(&mut self, index: usize, convert: impl FnOnce(&mut Self) -> Result<T, ValueError>) -> Result<T, ValueError> {
     convert(self).inspect_err(|_| self.path.insert_str(0, &format!("[{index}]")))
   }
 
   /// Adds a declared field or variant name to the path on failure.
+  ///
+  /// # Errors
+  ///
+  /// Propagates any [`ValueError`] from `convert`.
   pub fn field<T>(
     &mut self,
     name: &'static str,
@@ -187,10 +224,21 @@ impl<M: ValueModel> ValueContext<M> {
   }
 
   /// Visits the unique text keys of a struct without copying ignored fields.
+  ///
+  /// This method does not count depth. Wrap this call and the reads of the fields in
+  /// one [`Self::container`] call, as the derive does.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`ValueError::Expected`] for a non-map or a non-text key, [`ValueError::DuplicateKey`]
+  /// for a repeated key, or the error from [`ValueModel::split`].
   pub fn fields(value: M::Value, mut visit: impl FnMut(&str, M::Value)) -> Result<(), ValueError> {
     let Node::Map(mut entries) = M::split(value)? else {
       return Err(ValueError::Expected("a struct map"));
     };
+    if entries.iter().any(|(key, _)| M::text(key).is_none()) {
+      return Err(ValueError::Expected("text keys"));
+    }
     entries.sort_unstable_by(|a, b| M::text(&a.0).cmp(&M::text(&b.0)));
     if entries.windows(2).any(|pair| M::text(&pair[0].0) == M::text(&pair[1].0)) {
       return Err(ValueError::DuplicateKey);
@@ -202,6 +250,12 @@ impl<M: ValueModel> ValueContext<M> {
   }
 
   /// Reads a unit name or the sole entry of a data variant.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`ValueError::Expected`] for a malformed variant or [`ValueError::TooDeep`] at
+  /// the container limit. Propagates errors from the model and `convert`, including
+  /// [`ValueError::UnknownVariant`] for a name or payload the enum rejects.
   pub fn variant<T>(
     &mut self,
     value: M::Value,
@@ -222,6 +276,11 @@ impl<M: ValueModel> ValueContext<M> {
   }
 
   /// Builds a data variant with its declared name and converted payload.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`ValueError::TooDeep`] at the container limit or propagates any [`ValueError`]
+  /// from `convert` or [`ValueModel::join`].
   pub fn payload(
     &mut self,
     name: &'static str,

@@ -4,6 +4,8 @@ The contract type system of Pavia and its manifest. `#[derive(Contract)]` maps a
 
 It depends on neither `pavia-proto` nor any IO crate. [`pavia-codegen`](https://crates.io/crates/pavia-codegen) reads manifests through it, and [`pavia-server`](https://crates.io/crates/pavia-server) re-exports it as `pavia_server::contract`.
 
+The derive also implements `ContractValue` for use with `pavia_codec::to_value` and `pavia_codec::from_value`. Each field must implement `ContractValue`.
+
 ## Install
 
 ```sh
