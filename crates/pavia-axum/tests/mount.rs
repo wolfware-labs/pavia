@@ -515,7 +515,7 @@ async fn refuses_a_foreign_origin_by_default() {
 }
 
 #[tokio::test]
-async fn origin_policies_belong_to_individual_mounts() {
+async fn keeps_an_origin_policy_per_mount() {
   let (chat, mut started) = observing(CHAT);
   let allowed = pavia_server::origin::AllowedOrigins::new(["https://app.example"]).unwrap();
   let config = Config::new(ADMIN, &ValidConfig::default()).with_origins(allowed);

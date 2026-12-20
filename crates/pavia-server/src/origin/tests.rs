@@ -10,7 +10,7 @@ fn accepts(policy: &AllowedOrigins, value: &str) -> bool {
 }
 
 #[test]
-fn configuration_and_request_use_the_same_serializations_as_browsers() {
+fn stores_entries_in_the_serializations_browsers_send() {
   for (entry, canonical) in [
     ("HTTPS://App.Example:443", "https://app.example"),
     ("http://App.Example:80", "http://app.example"),
@@ -39,7 +39,7 @@ fn configuration_and_request_use_the_same_serializations_as_browsers() {
 }
 
 #[test]
-fn every_ipv6_zero_run_matches_the_browser_serializer() {
+fn serializes_every_ipv6_zero_run_as_browsers_do() {
   for nonzero in [1, 0xffff] {
     for mask in 0..256 {
       let segments: [u16; 8] = std::array::from_fn(|i| if mask & (1 << i) == 0 { 0 } else { nonzero });
@@ -120,7 +120,7 @@ fn bounds_labels_hosts_and_field_bytes() {
 }
 
 #[test]
-fn exact_origins_include_default_port_aliases_but_never_repair_requests() {
+fn matches_default_port_aliases_without_repairing_requests() {
   let policy = AllowedOrigins::new(["http://host:8080", "https://host:443", "http://[::1]", "NULL"]).unwrap();
   for hit in [
     "http://host:8080",
@@ -160,7 +160,7 @@ fn exact_origins_include_default_port_aliases_but_never_repair_requests() {
 }
 
 #[test]
-fn development_opens_only_loopback() {
+fn opens_only_loopback_origins_in_development() {
   let policy = AllowedOrigins::new(["https://app.example"]).unwrap();
   let development = policy.clone().allow_loopback_for_development();
   for hit in [

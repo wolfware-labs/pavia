@@ -143,7 +143,7 @@ fn unique_ids(kind: &str) -> Vec<(String, Json)> {
 }
 
 #[test]
-fn upgrade_vectors_have_unique_ids() {
+fn checks_that_upgrade_vectors_have_unique_ids() {
   unique_ids("upgrades");
 }
 

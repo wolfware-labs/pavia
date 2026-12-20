@@ -14,7 +14,7 @@ pub(super) fn origins(address: SocketAddr) -> AllowedOrigins {
 #[cfg(test)]
 mod tests {
   #[test]
-  fn only_loopback_listeners_accept_a_separate_loopback_page() {
+  fn accepts_a_separate_loopback_page_only_on_loopback_listeners() {
     for (listener, allowed) in [
       ("127.0.0.1:8000", true),
       ("[::1]:8000", true),

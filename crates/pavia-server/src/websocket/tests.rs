@@ -28,6 +28,7 @@ use tokio_tungstenite::{WebSocketStream, client_async};
 
 use super::{Config, Endpoint, Handover, Received, SUBPROTOCOL, Transport, is_key};
 use crate::methods::{MethodEntry, MethodRegistry};
+use crate::origin::AllowedOrigins;
 use crate::test_support::{
   EXPECT_WITHIN, floor_frame, has_ws_close, masked_frame, masked_header, send, serve_on_loopback, upgrade_raw, upgrade_request,
   upgraded,
@@ -158,7 +159,7 @@ async fn refuses_a_foreign_origin_by_default() {
 }
 
 #[tokio::test]
-async fn origin_refusal_precedes_version_key_and_protocol_but_follows_routing_and_early_data() {
+async fn refuses_a_foreign_origin_before_the_version_key_and_protocol_checks() {
   let foreign = "Origin: https://evil.example\r\n";
   let valid = upgrade_request(&format!("{foreign}Sec-WebSocket-Protocol: pavia.1\r\n"));
   for (request, expected) in [
@@ -180,7 +181,7 @@ async fn origin_refusal_precedes_version_key_and_protocol_but_follows_routing_an
 }
 
 #[tokio::test]
-async fn origin_refusal_never_hands_pipelined_data_to_the_handler() {
+async fn closes_after_an_origin_refusal_without_reading_pipelined_frames() {
   let (started, mut seen) = mpsc::channel(1);
   let endpoint = Endpoint::new(Config::new(PATH, &ValidConfig::default()), move |_| {
     started.try_send(()).unwrap();
@@ -216,9 +217,9 @@ async fn refuses_non_utf8_origin_bytes() {
 }
 
 #[tokio::test]
-async fn origin_configuration_is_local_to_one_clone() {
+async fn keeps_an_origin_policy_on_its_own_config_clone() {
   let original = Config::new(PATH, &ValidConfig::default());
-  let allowed = crate::origin::AllowedOrigins::new(["https://app.example"]).unwrap();
+  let allowed = AllowedOrigins::new(["https://app.example"]).unwrap();
   let configured = original.clone().with_origins(allowed);
   let request = upgrade_request("Sec-WebSocket-Protocol: pavia.1\r\nOrigin: https://app.example\r\n");
   for (config, expected) in [(configured, 101), (original, 403)] {
@@ -228,7 +229,7 @@ async fn origin_configuration_is_local_to_one_clone() {
 }
 
 #[tokio::test]
-async fn upgrade_vectors() {
+async fn matches_the_upgrade_vectors() {
   let mut ran = 0;
   for path in pavia_vectors::files("upgrades") {
     let group = pavia_vectors::load(&path);
@@ -240,7 +241,7 @@ async fn upgrade_vectors() {
         other => panic!("{id}: unknown binding {other}"),
       }
       let allowed = case["allowed"].as_array().unwrap().iter().map(|v| v.as_str().unwrap());
-      let mut origins = crate::origin::AllowedOrigins::new(allowed).unwrap();
+      let mut origins = AllowedOrigins::new(allowed).unwrap();
       if case["development"].as_bool().unwrap() {
         origins = origins.allow_loopback_for_development();
       }
@@ -1561,7 +1562,7 @@ fn keeps_the_extra_slash_in_a_double_slash_endpoint() {
 fn requires_connect_on_http2_and_http3() {
   for (version, method) in [(Version::HTTP_2, Method::GET), (Version::HTTP_3, Method::POST)] {
     let request = Request::builder().uri(PATH).version(version).method(method).body(()).unwrap();
-    let refusal = super::answer(&request, &crate::origin::AllowedOrigins::default()).unwrap_err();
+    let refusal = super::answer(&request, &AllowedOrigins::default()).unwrap_err();
     assert_eq!(refusal.status(), StatusCode::METHOD_NOT_ALLOWED);
     assert_eq!(refusal.headers().len(), 1);
     assert_eq!(refusal.headers()[header::ALLOW], "CONNECT");
@@ -1577,7 +1578,7 @@ fn answers_plain_http1_with_426() {
       .method(Method::GET)
       .body(())
       .unwrap();
-    let refusal = super::answer(&request, &crate::origin::AllowedOrigins::default()).unwrap_err();
+    let refusal = super::answer(&request, &AllowedOrigins::default()).unwrap_err();
     assert_eq!(refusal.status(), StatusCode::UPGRADE_REQUIRED);
     assert_eq!(refusal.headers()[header::UPGRADE], "websocket");
   }
@@ -1592,7 +1593,7 @@ fn answers_an_http2_or_http3_connect_with_426_until_rfc8441() {
       .method(Method::CONNECT)
       .body(())
       .unwrap();
-    let refusal = super::answer(&request, &crate::origin::AllowedOrigins::default()).unwrap_err();
+    let refusal = super::answer(&request, &AllowedOrigins::default()).unwrap_err();
     assert_eq!(refusal.status(), StatusCode::UPGRADE_REQUIRED);
     assert_eq!(refusal.headers()[header::UPGRADE], "websocket");
   }
@@ -1612,7 +1613,7 @@ fn refuses_a_foreign_origin_on_connect_only_for_http2_and_http3() {
       .header(header::ORIGIN, "https://evil.example")
       .body(())
       .unwrap();
-    let refusal = super::answer(&request, &crate::origin::AllowedOrigins::default()).unwrap_err();
+    let refusal = super::answer(&request, &AllowedOrigins::default()).unwrap_err();
     assert_eq!(refusal.status(), expected, "{version:?}");
     if expected == StatusCode::FORBIDDEN {
       assert!(refusal.headers().is_empty(), "{version:?}");
@@ -1637,9 +1638,7 @@ fn refuses_early_data_before_any_upgrade() {
       request.headers_mut().append("early-data", value.clone());
     }
     assert_eq!(
-      super::answer(&request, &crate::origin::AllowedOrigins::default())
-        .unwrap_err()
-        .status(),
+      super::answer(&request, &AllowedOrigins::default()).unwrap_err().status(),
       StatusCode::TOO_EARLY,
       "{values:?}"
     );
@@ -1657,9 +1656,7 @@ fn refuses_early_data_before_any_upgrade() {
       .body(())
       .unwrap();
     assert_eq!(
-      super::answer(&request, &crate::origin::AllowedOrigins::default())
-        .unwrap_err()
-        .status(),
+      super::answer(&request, &AllowedOrigins::default()).unwrap_err().status(),
       StatusCode::TOO_EARLY,
       "{} {:?}",
       request.method(),
