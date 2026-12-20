@@ -74,7 +74,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 By default, an upgrade with an `Origin` field gets **403 Forbidden** before the WebSocket handshake completes. To accept browsers, pass the origin of each trusted page to `AllowedOrigins::new` and set `Config::with_origins` on each endpoint. For example, a page served at `https://app.example/chat` needs the entry `https://app.example`. This protects a user's cookies when a page on another site tries to open a socket.
 
-A request without `Origin` bypasses this check. Preserve every `Origin` field unchanged through proxies and middleware. Dropping the field bypasses the check, and repeated fields always get 403. Authenticate clients separately. Native clients can omit the field or supply any value.
+A request without `Origin` bypasses this check. Preserve every `Origin` field unchanged through proxies and middleware. Dropping the field bypasses the check, and repeated fields always get 403. Authenticate clients separately. Native clients should omit `Origin` or send an origin on the server's allow list.
 
 - Use exact HTTP or HTTPS origins. Wildcards, credentials, paths (even a trailing slash), queries and fragments are invalid. One bad entry rejects the whole list. A webview or extension sending another scheme cannot connect. [#515](https://github.com/wolfware-labs/pavia/issues/515) tracks other schemes.
 - Use a host name, decimal IPv4 or bracketed IPv6. Host labels may contain ASCII letters, digits, `-` and `_`, including hyphens at either end. Supply international names as `xn--` labels. The server checks ASCII label syntax without decoding or validating Punycode. Entries and field values have a 267-byte limit.
