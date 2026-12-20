@@ -81,7 +81,8 @@
  * every bench without warmup and does not measure: it exists for those checks, and CI runs it.
  */
 import { test } from "vitest";
-import { ClientSession, EncodeError, type Frame, type SessionOptions, type StreamHandle } from "../src/index.js";
+import { EncodeError, type SessionOptions } from "../src/index.js";
+import { ClientSession, type Frame, type StreamHandle } from "../src/wire/index.js";
 import { concat, framesOnStreams, message, welcome } from "../test/support.js";
 import { RUN } from "./options.js";
 

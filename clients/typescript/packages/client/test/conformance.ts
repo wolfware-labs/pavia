@@ -3,28 +3,32 @@ import { type Diag, hexToBytes, parse, patternCount, refs } from "@pavia/vectors
 import { sendProblems } from "@pavia/vectors/scripts";
 import { vi } from "vitest";
 import {
-  type BidiStreamSignature,
   type CallOptions,
-  type CallSignature,
   CloseCode,
-  type ClientStreamSignature,
   type Codec,
   type Connection,
   type ConnectOptions,
-  type ContractType,
   connect,
+  type WebSocketLike,
+} from "../src/index.js";
+import {
+  type BidiStreamSignature,
+  type CallSignature,
+  type ClientStreamSignature,
+  type ContractType,
+  Handlers,
+  type ServerStreamSignature,
+} from "../src/generated/index.js";
+import {
   DEFAULT_MAX_FRAME,
   decodeMessage,
   encodeMessages,
   FrameType,
-  Handlers,
   Key,
   type RawFrame,
-  type ServerStreamSignature,
   SUBPROTOCOL,
-  type WebSocketLike,
   type WsFrame,
-} from "../src/index.js";
+} from "../src/wire/index.js";
 import { arrayBufferOf, files, type Json, value } from "./support.js";
 
 const { HELLO, PING, PONG, CLOSE, CALL, ITEM, CANCEL, CREDIT, END, ERROR } = FrameType;

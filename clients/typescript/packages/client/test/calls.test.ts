@@ -1,16 +1,9 @@
 import { runInNewContext } from "node:vm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Calls } from "../src/calls.js";
-import {
-  type CallSignature,
-  CloseCode,
-  type Connection,
-  DEFAULT_DATA_LIMITS,
-  encodeData,
-  type Frame,
-  Handlers,
-  StatusCode,
-} from "../src/index.js";
+import { CloseCode, type Connection, StatusCode } from "../src/index.js";
+import { type CallSignature, Handlers } from "../src/generated/index.js";
+import { DEFAULT_DATA_LIMITS, encodeData, type Frame } from "../src/wire/index.js";
 import { data, error, TYPES } from "./call-frames.js";
 import { establishedQuietly, FakeSocket } from "./fake-socket.js";
 import { call, harness } from "./inbound-harness.js";

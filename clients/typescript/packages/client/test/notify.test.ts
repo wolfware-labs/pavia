@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { type CborItem, type ContractType, encodeData, type NotifySignature, StatusCode } from "../src/index.js";
+import { type CborItem, StatusCode } from "../src/index.js";
+import { type ContractType, type NotifySignature } from "../src/generated/index.js";
+import { encodeData } from "../src/wire/index.js";
 import { establishedQuietly, FakeSocket } from "./fake-socket.js";
 import { hexToBytes, statusError, welcome } from "./support.js";
 

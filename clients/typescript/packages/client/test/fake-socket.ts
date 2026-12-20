@@ -1,5 +1,6 @@
 import { vi } from "vitest";
-import { type ConnectOptions, connect, type Frame, type WebSocketLike, type Welcome } from "../src/index.js";
+import { type ConnectOptions, connect, type WebSocketLike, type Welcome } from "../src/index.js";
+import { type Frame } from "../src/wire/index.js";
 import { arrayBufferOf, framesOnStreams, message, messageOf, welcome } from "./support.js";
 
 export class FakeSocket implements WebSocketLike {

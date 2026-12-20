@@ -1,18 +1,9 @@
 import { runInNewContext } from "node:vm";
 import { type Diag, hexToBytes, parse } from "@pavia/vectors/diag";
 import { describe, expect, it, vi } from "vitest";
-import {
-  type CborItem,
-  type Codec,
-  type ContractType,
-  DEFAULT_DATA_LIMITS,
-  decodeData,
-  decodeHeader,
-  encodeData,
-  encodeHeader,
-  type Field,
-  type Types,
-} from "../src/index.js";
+import { type CborItem, type Codec } from "../src/index.js";
+import { type ContractType, type Field, type Types } from "../src/generated/index.js";
+import { DEFAULT_DATA_LIMITS, decodeData, decodeHeader, encodeData, encodeHeader } from "../src/wire/index.js";
 import { ByteWriter } from "../src/bytes.js";
 import { decodeCborItem } from "../src/cbor.js";
 import { dataError, encodeError, files, protocolError, value as itemOf } from "./support.js";

@@ -29,6 +29,38 @@ await connection.close();
 
 It prints `Hello, Ana!`. Passing `CONTRACT`, the fingerprint of the manifest the client was generated from, lets the session warn when the server runs a different contract. `connect()` rejects with `ConnectError` when the session ends before the server's welcome.
 
+## Entry points
+
+Each name has one import path. The app and generated entries expose every package type their public signatures use. Internal members such as the `Connection` constructor are outside the public API and may use other types. Only the wire entry can depend on types from all three.
+
+To upgrade, install the matching version of `pavia-cli` and regenerate your client with the command above. Move handwritten imports to the paths below. For example, import `connect` from `@pavia/client` and `decodeFrame` from `@pavia/client/wire`.
+
+The package ships ES modules only. Node 24 and later can load them with `require()`. Set TypeScript's `moduleResolution` to `bundler`, `node16` or `nodenext`. Use `nodenext` for typed `require()` imports in CommonJS files. The `node16` mode lacks that support. The `node10` resolver ignores package exports and cannot resolve the subpaths.
+
+### `@pavia/client`
+
+Use the app entry for connections, handshake results, calls, metadata, handler contexts and errors. A contract can use `any`, so the app entry includes `CborItem` and its map representation, `CborMap`.
+
+- **Types** `AckMap`, `Auth`, `CallContext`, `CallOptions`, `CborItem`, `CborMap`, `ClientInfo`, `ClientMethodOptions`, `Codec`, `ConnectOptions`, `ContractMismatch`, `DataErrorReason`, `EncodeErrorKind`, `Ending`, `Limits`, `Meta`, `MetaInput`, `NotifyContext`, `NotifyOptions`, `ServerLimits`, `SessionOptions`, `StatusErrorFields`, `Token`, `WebSocketConstructor`, `WebSocketLike`, `Welcome`.
+- **Values** `connect`.
+- **Types and values** `CloseCode`, `ConnectError`, `Connection`, `DataError`, `EncodeError`, `StatusCode`, `StatusError`.
+
+### `@pavia/client/generated`
+
+Generated modules import signatures, schemas, handler registration and failure mapping here. They import shared names from the app entry.
+
+- **Types** `BidiStreamHandler`, `BidiStreamSignature`, `CallHandler`, `CallSignature`, `ClientMethod`, `ClientStreamHandler`, `ClientStreamSignature`, `ContractType`, `EnumValue`, `Field`, `NamedType`, `NotifyHandler`, `NotifySignature`, `Primitive`, `ServerStreamHandler`, `ServerStreamSignature`, `Types`, `Variant`.
+- **Values** `mapFailures`.
+- **Types and values** `Handlers`.
+
+### `@pavia/client/wire`
+
+Use the wire entry for framing, CBOR headers, data codecs, varints and the session state machine that runs without I/O.
+
+- **Types** `Ack`, `AuthExpiring`, `AuthRefresh`, `AuthResult`, `Call`, `CallError`, `CallResult`, `Cancel`, `Close`, `Credit`, `DataLimits`, `Datagram`, `DgramBind`, `End`, `Extension`, `FieldError`, `FieldProblem`, `Frame`, `FrameTypeName`, `Goaway`, `HeaderErrorReason`, `HeaderLimits`, `Heartbeat`, `Hello`, `Item`, `LaneOpen`, `Notify`, `Outcome`, `PollOptions`, `Presence`, `ProtocolErrorKind`, `Publication`, `RawFrame`, `Reject`, `RequestError`, `Resume`, `Sequencing`, `SessionInput`, `SessionOutput`, `Since`, `StreamHandle`, `StreamKind`, `Subscribe`, `Subscribed`, `Unsubscribe`, `Unsubscribed`, `VarintResult`, `WsFrame`.
+- **Values** `CLIENT_INFO`, `DEFAULT_DATA_LIMITS`, `DEFAULT_HANDSHAKE_TIMEOUT`, `DEFAULT_HEADER_LIMITS`, `DEFAULT_MAX_CALLS`, `DEFAULT_MAX_FRAME`, `DEFAULT_MAX_PENDING_NOTIFICATIONS`, `DEFAULT_MAX_PENDING_NOTIFY_BYTES`, `DEFAULT_WINDOW`, `FrameType`, `Key`, `LIMITS_FLOOR`, `MAX_FRAME_CEILING`, `MAX_FRAME_FLOOR`, `MAX_HEARTBEAT`, `MAX_VARINT`, `MAX_WINDOW`, `NOTIFY_ENTRY_BYTES`, `NOTIFY_META_ENTRY_BYTES`, `SUBPROTOCOL`, `closeCodeFromWire`, `closeReason`, `decodeData`, `decodeFrame`, `decodeHeader`, `decodeMessage`, `decodeVarint`, `encodeCborItem`, `encodeData`, `encodeFrame`, `encodeHeader`, `encodeMessages`, `encodeRawFrame`, `encodeVarint`, `isMetaName`, `messageLimit`, `payloadLength`, `statusCodeFromWire`, `takeFrame`, `toRawFrame`, `varintLength`, `writeRawFrame`, `writeVarint`.
+- **Types and values** `ByteWriter`, `ClientSession`, `ProtocolError`, `StreamFrameDecoder`.
+
 ## Status
 
 This is an early 0.x release: the API can change between releases.

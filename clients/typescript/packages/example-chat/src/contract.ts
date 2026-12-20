@@ -2,17 +2,19 @@
 import {
   type CallContext,
   type CallOptions,
-  type CallSignature,
-  type ClientStreamSignature,
   type Connection,
-  Handlers,
   type NotifyContext,
   type NotifyOptions,
+  StatusError,
+} from "@pavia/client";
+import {
+  type CallSignature,
+  type ClientStreamSignature,
+  Handlers,
   type NotifySignature,
   type ServerStreamSignature,
-  StatusError,
   type Types,
-} from "@pavia/client";
+} from "@pavia/client/generated";
 
 export const CONTRACT: Uint8Array = Uint8Array.from([
   165, 215, 124, 72, 176, 239, 127, 7, 2, 127, 187, 108, 62, 81, 73, 226,

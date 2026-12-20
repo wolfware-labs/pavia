@@ -1,16 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Calls } from "../src/calls.js";
 import { Inflow } from "../src/streams.js";
-import {
-  type CallOptions,
-  type Connection,
-  DEFAULT_DATA_LIMITS,
-  encodeData,
-  type Frame,
-  type ServerStreamSignature,
-  StatusCode,
-  StatusError,
-} from "../src/index.js";
+import { type CallOptions, type Connection, StatusCode, StatusError } from "../src/index.js";
+import { type ServerStreamSignature } from "../src/generated/index.js";
+import { DEFAULT_DATA_LIMITS, encodeData, type Frame } from "../src/wire/index.js";
 import { data, END, error, item, iterate, TYPES } from "./call-frames.js";
 import { establishedQuietly, establishedStreaming, FakeSocket } from "./fake-socket.js";
 import { _2faClient, type HolderInput } from "./generated/corpus.js";

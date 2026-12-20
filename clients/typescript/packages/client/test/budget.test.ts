@@ -1,15 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
 import { decodedBudget, decodedFloor, KEY_RECORD, PAIRWISE_KEYS, VALUE_COST } from "../src/budget.js";
 import { type CborItem, decodeCborItem } from "../src/cbor.js";
+import { type Codec } from "../src/index.js";
 import {
   ClientSession,
   DEFAULT_DATA_LIMITS,
   DEFAULT_MAX_FRAME,
-  type Codec,
   decodeData,
   encodeData,
   MAX_FRAME_FLOOR,
-} from "../src/index.js";
+} from "../src/wire/index.js";
 import { type JsonValue, parseJson } from "../src/json.js";
 import { dataError, encodeError, hexToBytes } from "./support.js";
 

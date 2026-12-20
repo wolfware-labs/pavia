@@ -1,15 +1,7 @@
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
-import {
-  type CallContext,
-  type CborItem,
-  decodeData,
-  encodeData,
-  type Frame,
-  type Handlers,
-  type NotifyContext,
-  StatusCode,
-  StatusError,
-} from "../src/index.js";
+import { type CallContext, type CborItem, type NotifyContext, StatusCode, StatusError } from "../src/index.js";
+import { type Handlers } from "../src/generated/index.js";
+import { decodeData, encodeData, type Frame } from "../src/wire/index.js";
 import {
   type Holder,
   type HolderInput,

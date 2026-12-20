@@ -1,15 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { CHAR_CODE_BYTES, KeyTokens } from "../src/cbor.js";
-import {
-  type CborItem,
-  DataError,
-  DEFAULT_DATA_LIMITS,
-  decodeData,
-  decodeHeader,
-  encodeData,
-  EncodeError,
-  type Types,
-} from "../src/index.js";
+import { type CborItem, DataError, EncodeError } from "../src/index.js";
+import { type Types } from "../src/generated/index.js";
+import { DEFAULT_DATA_LIMITS, decodeData, decodeHeader, encodeData } from "../src/wire/index.js";
 import {
   chainedKey,
   concat,

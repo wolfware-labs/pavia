@@ -1,21 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
-  type Call,
   type CallContext,
-  type CallSignature,
-  type ContractType,
-  decodeData,
   EncodeError,
-  encodeData,
-  type Frame,
-  Handlers,
   type Meta,
-  type Notify,
   type NotifyContext,
-  type NotifySignature,
   StatusCode,
   StatusError,
 } from "../src/index.js";
+import { type CallSignature, type ContractType, Handlers, type NotifySignature } from "../src/generated/index.js";
+import { type Call, decodeData, encodeData, type Frame, type Notify } from "../src/wire/index.js";
 import { inboundOptions, NOTIFY_ENTRY_BYTES, NOTIFY_META_ENTRY_BYTES } from "../src/inbound.js";
 import { call, flush, harness, type Sent } from "./inbound-harness.js";
 

@@ -1,6 +1,7 @@
 import process from "node:process";
-import { fileURLToPath, URL } from "node:url";
-import { defineConfig } from "vite";
+import { URL } from "node:url";
+import { defineConfig, mergeConfig } from "vite";
+import { clientSource } from "../../client-source.mjs";
 
 const SERVER_VARIABLE = "PAVIA_DEMO_SERVER";
 
@@ -15,10 +16,7 @@ function serverOrigin(value) {
   return url.origin;
 }
 
-export default defineConfig(({ command }) => ({
-  resolve: {
-    alias: { "@pavia/client": fileURLToPath(new URL("../client/src/index.ts", import.meta.url)) },
-  },
+export default defineConfig(({ command }) => mergeConfig(clientSource, {
   server:
     command === "serve" ? { proxy: { "/rt": { target: serverOrigin(process.env[SERVER_VARIABLE]), ws: true } } } : {},
 }));

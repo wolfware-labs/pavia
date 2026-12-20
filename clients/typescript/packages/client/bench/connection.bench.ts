@@ -57,22 +57,23 @@
  */
 import { test } from "vitest";
 import {
-  type BidiStreamSignature,
-  type CallSignature,
-  type ClientStreamSignature,
   connect,
   type Connection,
-  encodeData,
-  type Frame,
-  Handlers,
-  mapFailures,
-  type NotifySignature,
-  type ServerStreamSignature,
   StatusCode,
   StatusError,
   type WebSocketLike,
   type Welcome,
 } from "../src/index.js";
+import {
+  type BidiStreamSignature,
+  type CallSignature,
+  type ClientStreamSignature,
+  Handlers,
+  mapFailures,
+  type NotifySignature,
+  type ServerStreamSignature,
+} from "../src/generated/index.js";
+import { encodeData, type Frame } from "../src/wire/index.js";
 import { arrayBufferOf, concat, framesOnStreams, message, welcome } from "../test/support.js";
 import { RUN } from "./options.js";
 

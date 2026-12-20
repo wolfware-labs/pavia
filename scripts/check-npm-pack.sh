@@ -5,7 +5,7 @@ usage() {
   cat >&2 <<'EOF'
 usage: scripts/check-npm-pack.sh <tarball> <version>
 
-Check the contents, version, homepage and author of the packed client.
+Check the packed client metadata, files, types and runtime imports.
 EOF
 }
 
@@ -59,12 +59,54 @@ for (const path of ["LICENSE-MIT", "LICENSE-APACHE", "NOTICE", "dist/session.js"
   if (!files.has(path)) problem(`missing packed file ${path}`);
 }
 
+const entries = [".", "./generated", "./wire"];
+for (const key of Object.keys(manifest.exports ?? {})) {
+  if (!entries.includes(key)) problem(`unexpected exports[${key}]`);
+}
+for (const key of entries) {
+  const index = key.slice(1) + "/index";
+  const types = `./dist${index}.d.ts`;
+  const runtime = `./dist${index}.js`;
+  const expected = { "@pavia/source": `./src${index}.ts`, types, default: runtime };
+  if (JSON.stringify(manifest.exports?.[key]) !== JSON.stringify(expected)) {
+    problem(`exports[${key}] must be ${JSON.stringify(expected)}`);
+  }
+  for (const target of [types, runtime]) {
+    if (!files.has(target.slice(2))) problem(`missing packed file ${target.slice(2)}`);
+  }
+}
+
 if (files.has("dist/session.js")) {
   const session = read("session.js");
   const object = /^export const CLIENT_INFO\s*=\s*\{([^{}]*)\}/m.exec(session);
   const builtVersion = /(?:^|,)\s*version\s*:\s*"([^"]*)"/.exec(object?.[1] ?? "")?.[1];
   if (builtVersion !== version) problem(`dist/session.js CLIENT_INFO must have version ${version}`);
 }
-
-if (!process.exitCode) console.log("check-npm-pack: ok");
 JS
+
+tsc=$(realpath "$(dirname "$0")/../clients/typescript")/node_modules/.bin/tsc
+[ -x "$tsc" ] || fail "$tsc is missing: run pnpm install in clients/typescript"
+tarball=$(realpath "$tarball")
+mkdir "$work/consumer"
+cd "$work/consumer"
+printf '%s\n' '{"private":true}' >package.json
+npm install --offline --ignore-scripts --no-audit --no-fund "$tarball" || fail "cannot install $tarball"
+cat >consumer.mts <<'TS'
+import { connect, type ConnectOptions } from "@pavia/client";
+import { Handlers, type CallSignature } from "@pavia/client/generated";
+import { decodeFrame, type Frame } from "@pavia/client/wire";
+
+export type ClientTypes = [ConnectOptions, CallSignature, Frame];
+for (const [name, value] of Object.entries({ connect, Handlers, decodeFrame })) {
+  if (typeof value !== "function") throw new Error(`missing ${name}`);
+}
+TS
+"$tsc" --strict --module NodeNext --target ES2022 consumer.mts || fail "packed client does not typecheck"
+node consumer.mjs || fail "cannot import the packed client"
+cat >consumer.cjs <<'JS'
+require("@pavia/client");
+require("@pavia/client/generated");
+require("@pavia/client/wire");
+JS
+node consumer.cjs || fail "cannot require the packed client"
+echo "check-npm-pack: ok"

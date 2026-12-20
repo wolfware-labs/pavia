@@ -1,22 +1,23 @@
 import { runInNewContext } from "node:vm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  type BidiStreamSignature,
-  type CallSignature,
-  type ClientStreamSignature,
   CloseCode,
   ConnectError,
   type ConnectOptions,
   connect,
   type Ending,
-  encodeData,
-  type Frame,
-  Handlers,
-  type NotifySignature,
-  type ServerStreamSignature,
   StatusCode,
   type StatusError,
 } from "../src/index.js";
+import {
+  type BidiStreamSignature,
+  type CallSignature,
+  type ClientStreamSignature,
+  Handlers,
+  type NotifySignature,
+  type ServerStreamSignature,
+} from "../src/generated/index.js";
+import { encodeData, type Frame } from "../src/wire/index.js";
 import { established, establishedStreaming, FakeSocket, options, socket } from "./fake-socket.js";
 import { CONTRACT, concat, encodeError, failure, framesOnStreams, HB, IDLE, message, welcome } from "./support.js";
 

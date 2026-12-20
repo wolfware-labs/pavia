@@ -1,16 +1,13 @@
 import { describe, expect, it } from "vitest";
+import { CloseCode, type Connection, connect, type Ending } from "../src/index.js";
 import {
   type BidiStreamSignature,
   type CallSignature,
-  CloseCode,
   type ClientStreamSignature,
-  type Connection,
-  connect,
-  type Ending,
   Handlers,
   type NotifySignature,
   type ServerStreamSignature,
-} from "../src/index.js";
+} from "../src/generated/index.js";
 
 const URL = process.env["PAVIA_TS_PEER_URL"];
 const HOLD_INTERVALS = 5;
