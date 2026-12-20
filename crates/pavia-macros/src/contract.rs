@@ -26,7 +26,7 @@ struct Expansion<T> {
 
 enum Shape {
   Struct(Payload),
-  Enum(Vec<Variant>, Option<CatchAll>),
+  Enum(Vec<ValueVariant>, Option<CatchAll>),
 }
 
 struct CatchAll {
@@ -34,7 +34,7 @@ struct CatchAll {
   span: Span,
 }
 
-struct Variant {
+struct ValueVariant {
   ident: Ident,
   name: String,
   payload: Payload,
@@ -42,11 +42,11 @@ struct Variant {
 
 enum Payload {
   Unit,
-  Named(Vec<Field>),
+  Named(Vec<ValueField>),
   Unnamed(Vec<Type>),
 }
 
-struct Field {
+struct ValueField {
   ident: Ident,
   name: String,
   ty: Type,
@@ -120,8 +120,8 @@ pub(super) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         #type_name
       }
 
-      fn contract_type(table: &mut #krate::TypeTable) -> #krate::schema::Type {
-        table.#define::<Self>(|#[allow(unused_variables)] table| #definition)
+      fn contract_type(__pavia_table: &mut #krate::TypeTable) -> #krate::schema::Type {
+        __pavia_table.#define::<Self>(|__pavia_table| #definition)
       }
     }
 
@@ -158,12 +158,12 @@ fn monomorphized(krate: &Path, name: &str, arguments: &[Ident]) -> TokenStream {
     return quote!(::std::string::String::from(#name));
   }
   quote! {
-    let mut name = ::std::string::String::from(#name);
+    let mut __pavia_name = ::std::string::String::from(#name);
     #(
-      name.push('_');
-      name.push_str(&<#arguments as #krate::Contract>::name());
+      __pavia_name.push('_');
+      __pavia_name.push_str(&<#arguments as #krate::Contract>::name());
     )*
-    name
+    __pavia_name
   }
 }
 
@@ -231,7 +231,7 @@ fn enumeration(krate: &Path, data: &DataEnum, open: Option<Span>) -> syn::Result
       Payload::Unnamed(_) => quote!(#krate::schema::Variant::new(#name, #schema)),
       Payload::Named(_) => quote!(#krate::schema::Variant::new(#name, #krate::schema::Type::Struct(#schema))),
     });
-    values.push(Variant {
+    values.push(ValueVariant {
       ident: variant.ident.clone(),
       name,
       payload: value,
@@ -268,7 +268,7 @@ fn check_catch_all(variant: &syn::Variant) -> syn::Result<(CatchAll, TokenStream
   };
   check_tuple_field(field)?;
   let ty = &field.ty;
-  let check = quote_spanned! {ty.span()=> let _ = |value: #ty| -> ::std::string::String { value }; };
+  let check = quote_spanned! {ty.span()=> let _ = |__pavia_value: #ty| -> ::std::string::String { __pavia_value }; };
   let marked = CatchAll {
     ident: variant.ident.clone(),
     span: ty.span(),
@@ -307,7 +307,7 @@ fn named(krate: &Path, fields: &FieldsNamed) -> syn::Result<Expansion<Payload>> 
     } else {
       quote!(#krate::schema::Field::new(#name, #added))
     });
-    values.push(Field {
+    values.push(ValueField {
       ident: ident.clone(),
       name,
       ty: ty.clone(),
@@ -370,7 +370,7 @@ fn respanned(krate: &Path, span: Span) -> TokenStream {
 }
 
 fn add(ty: &Type) -> TokenStream {
-  quote_spanned!(ty.span()=> table.add::<#ty>())
+  quote_spanned!(ty.span()=> __pavia_table.add::<#ty>())
 }
 
 fn unique(names: &mut Vec<String>, name: &str, span: Span, what: &str) -> syn::Result<()> {
