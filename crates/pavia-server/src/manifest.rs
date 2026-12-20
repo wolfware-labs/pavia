@@ -29,7 +29,7 @@ use thiserror::Error;
 use crate::methods::{ContractType, Handler, Kind, MethodEntry, MethodName, Signature};
 use crate::service::Services;
 
-/// The manifest of the endpoint named `name` whose methods are `methods`, with no channels or datagram
+/// The manifest of the endpoint named `name` and its registered `services`, without channels or datagram
 /// topics: declaring those from Rust arrives with #171 and #138.
 ///
 /// # Errors
@@ -37,19 +37,19 @@ use crate::service::Services;
 /// [`ExportError::Signatures`] when a method's signature does not fit its kind, shape or handler, and
 /// [`ExportError::Types`] when the Rust types of the signatures do not make a valid `types` table. The
 /// manifest itself is checked when it is rendered.
-pub fn manifest(name: &str, methods: &Services) -> Result<Manifest, ExportError> {
+pub fn manifest(name: &str, services: &Services) -> Result<Manifest, ExportError> {
   let mut table = TypeTable::new();
   let mut problems = Vec::new();
-  let mut services: BTreeMap<&str, Service> = BTreeMap::new();
-  for (name, entry) in sorted(methods.registry.server_methods()) {
+  let mut grouped: BTreeMap<&str, Service> = BTreeMap::new();
+  for (name, entry) in sorted(services.registry.server_methods()) {
     match resolve_server_method(name, entry, &mut table) {
-      Ok(method) => add(&mut services, name, |service| service.server_method(method)),
+      Ok(method) => add(&mut grouped, name, |service| service.server_method(method)),
       Err(errors) => problems.extend(errors),
     }
   }
-  for (name, entry) in sorted(methods.registry.client_methods()) {
+  for (name, entry) in sorted(services.registry.client_methods()) {
     match resolve_client_method(name, entry, &mut table) {
-      Ok(method) => add(&mut services, name, |service| service.client_method(method)),
+      Ok(method) => add(&mut grouped, name, |service| service.client_method(method)),
       Err(errors) => problems.extend(errors),
     }
   }
@@ -58,7 +58,7 @@ pub fn manifest(name: &str, methods: &Services) -> Result<Manifest, ExportError>
   }
   let types = table.finish().map_err(ExportError::Types)?;
   Ok(
-    services
+    grouped
       .into_values()
       .fold(Manifest::new(name), Manifest::service)
       .types(types),
@@ -70,8 +70,8 @@ pub fn manifest(name: &str, methods: &Services) -> Result<Manifest, ExportError>
 /// # Errors
 ///
 /// The errors of [`manifest`], and [`ExportError::Manifest`] for what the manifest's validation finds.
-pub fn render(name: &str, methods: &Services) -> Result<String, ExportError> {
-  manifest(name, methods)?.render().map_err(ExportError::Manifest)
+pub fn render(name: &str, services: &Services) -> Result<String, ExportError> {
+  manifest(name, services)?.render().map_err(ExportError::Manifest)
 }
 
 /// The contract fingerprint (§12.5) of the manifest of [`manifest`], for
@@ -83,8 +83,8 @@ pub fn render(name: &str, methods: &Services) -> Result<String, ExportError> {
 /// # Errors
 ///
 /// The errors of [`render`].
-pub fn fingerprint(name: &str, methods: &Services) -> Result<Fingerprint, ExportError> {
-  let manifest = manifest(name, methods)?;
+pub fn fingerprint(name: &str, services: &Services) -> Result<Fingerprint, ExportError> {
+  let manifest = manifest(name, services)?;
   manifest.render().map_err(ExportError::Manifest)?;
   manifest.fingerprint().map(Fingerprint::new).map_err(ExportError::Manifest)
 }
@@ -95,8 +95,8 @@ pub fn fingerprint(name: &str, methods: &Services) -> Result<Fingerprint, Export
 ///
 /// The errors of [`render`], and [`ExportError::Io`] when writing fails. Nothing is written unless the
 /// manifest is valid.
-pub fn write(name: &str, methods: &Services, writer: &mut impl io::Write) -> Result<(), ExportError> {
-  let text = render(name, methods)?;
+pub fn write(name: &str, services: &Services, writer: &mut impl io::Write) -> Result<(), ExportError> {
+  let text = render(name, services)?;
   writer.write_all(text.as_bytes())?;
   Ok(())
 }
@@ -107,8 +107,8 @@ pub fn write(name: &str, methods: &Services, writer: &mut impl io::Write) -> Res
 ///
 /// The errors of [`render`], and [`ExportError::Io`] when the file cannot be written. The file is left as
 /// it was unless the manifest is valid.
-pub fn export(name: &str, methods: &Services, path: impl AsRef<Path>) -> Result<(), ExportError> {
-  let text = render(name, methods)?;
+pub fn export(name: &str, services: &Services, path: impl AsRef<Path>) -> Result<(), ExportError> {
+  let text = render(name, services)?;
   fs::write(path, text)?;
   Ok(())
 }
