@@ -16,7 +16,8 @@ Tests scripts/check-out-of-tree.sh --from-package against throwaway workspaces, 
   4. expects exit 1 for a --with crate that is not a dev-dependency of the server crate, and for a tsc that
      is missing;
   5. expects exit 2 with the usage for wrong arguments;
-  6. expects exit 1 when an example reads a sibling folder it did not declare as a module.
+  6. expects exit 1 when an example reads a sibling folder it did not declare as a module;
+  7. expects exit 1 with a compiler error when a declared module has no sibling folder.
 
 The temporary folder is removed on exit. The TypeScript compiler is the one of clients/typescript
 (run pnpm install there first).
@@ -120,6 +121,7 @@ echo 'pub use fixture_server::answer;' >"$modules/other_mod/nested.rs"
 echo 'pub use fixture_server::answer;' >"$modules/unused/mod.rs"
 cp "$modules/main.rs" "$modules/probe.rs"
 echo 'const _: &str = include_str!("unused/mod.rs");' >>"$modules/probe.rs"
+printf '%s\n' 'mod absent;' 'fn main() {}' >"$modules/missing.rs"
 cat >"$examples/unlisted.rs" <<'EOF'
 use omega::thing;
 
@@ -220,6 +222,10 @@ expect "an example with two sibling modules builds" 0 "check-out-of-tree: ok" ""
 check_args "$with_module" "$modules/probe.rs" "$contracts/good.ts"
 expect_failure "an undeclared sibling folder stays out of the scratch project" \
   "check-out-of-tree: the example does not build from the packaged crates" "unused/mod.rs"
+
+check_args "$with_module" "$modules/missing.rs" "$contracts/good.ts"
+expect_failure "rustc reports a declared module with no sibling folder" \
+  "check-out-of-tree: the example does not build from the packaged crates" 'error[E0583]: file not found for module `absent`'
 
 empty_list=$(copy empty-list)
 mkdir -p "$empty_list/crates/internal/src"
