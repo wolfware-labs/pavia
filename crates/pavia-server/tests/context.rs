@@ -10,7 +10,9 @@ use pavia_proto::data::{Codec, Value};
 use pavia_proto::registry::StatusCode;
 use pavia_proto::session::Config as SessionConfig;
 use pavia_proto::session_id::SessionId;
-use pavia_server::methods::{EndpointContext, Handler, MethodEntry, MethodName, MethodRegistry};
+use pavia_server::__private::{MethodEntry, register_client_method};
+use pavia_server::methods::{EndpointContext, MethodName};
+use pavia_server::service::Services;
 use pavia_server::sessions::{CallOptions, DEFAULT_CALL_DEADLINE, GroupName, Registry, Target, UserId};
 use tokio::time::timeout;
 
@@ -18,13 +20,9 @@ use support::{EXPECT_WITHIN, Socket, endpoint, receive, send, until, welcomed, w
 
 async fn peers(first: Codec) -> (Registry, EndpointContext, [(Socket, SessionId); 2]) {
   let registry = Registry::new();
-  let mut methods = MethodRegistry::<Handler>::new();
-  methods
-    .register_client_method("ui/value", MethodEntry::notify(()).param::<u64>("value"))
-    .unwrap();
-  methods
-    .register_client_method("ui/confirm", MethodEntry::call(()).returns::<bool>())
-    .unwrap();
+  let mut methods = Services::new();
+  register_client_method(&mut methods, "ui/value", MethodEntry::notify(()).param::<u64>("value")).unwrap();
+  register_client_method(&mut methods, "ui/confirm", MethodEntry::call(()).returns::<bool>()).unwrap();
   let methods = Arc::new(methods);
   let mut config = SessionConfig::default();
   if first == Codec::Json {

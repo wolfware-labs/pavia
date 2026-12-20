@@ -189,7 +189,7 @@ pub(crate) enum Delivered {
   Ended,
 }
 
-/// Why [`Accepts::next`] gave no item.
+/// Why a handler could not read a stream item.
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum AcceptError {

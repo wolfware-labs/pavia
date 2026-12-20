@@ -1,29 +1,14 @@
-//! The method registry (§8.1): the methods each side of a session exposes, by name.
+//! Method names, handler context and errors (§8.1).
 //!
-//! A method is addressed as `"<service>/<method>"`, each segment `[A-Za-z_][A-Za-z0-9_]*`, and
-//! names are case-sensitive. Server methods, which the client calls, and client methods, which
-//! the server calls, are separate namespaces, so one name can be both. A name is checked when it
-//! is registered, so a bad or duplicate name fails when the application builds its registry, not
-//! when a peer first calls it. A [`Handler`] is the code behind a method: the session runs it
-//! with the CALL arguments as dynamic values. A handler that fails returns a [`HandlerError`]: a
-//! deliberate [`StatusError`], answered as given, or an unexpected error, answered INTERNAL (§8.4).
-//! A handler made with [`Handler::with_context`] also gets a [`HandlerContext`], through which it
-//! can read the calling session's principal and check whether that session is in a group.
-//! It can also notify the session's client (§9.1), call one of its methods (§8.8), or notify
-//! a target of sessions through [`HandlerContext::notify_target`] (§13.1).
+//! Each segment of a method name such as `chat/send` matches `[A-Za-z_][A-Za-z0-9_]*`.
+//! Names are case-sensitive. A server method and a client method may share a name.
+//! [`Services::add`](crate::service::Services::add) checks names during registration.
+//!
+//! A handler can use [`HandlerContext`] to read the caller's principal, check group membership,
+//! notify the client (§9.1), call a client method (§8.8) or notify a target of sessions (§13.1).
 //! Any task can use an [`EndpointContext`] to notify targets, manage groups and call a client.
-//! A handler made with [`Handler::server_stream`] serves a server-stream method: it sends each item
-//! through its [`Yields`], and its return ends the call with END or ERROR (§8.3). A handler made
-//! with [`Handler::client_stream`] serves a client-stream method: it takes each item the caller sent
-//! through its [`Accepts`], and its return value answers the call with RESULT (§8.3). A handler made
-//! with [`Handler::bidi`] serves a bidirectional method: it takes the caller's items through its
-//! [`Accepts`] and sends its own through its [`Yields`], in any interleaving (§8.3).
-//!
-//! ```text
-//!  register_server_method("chat/send") ─▶ name rule ─▶ not on the server side yet ─▶ stored
-//!  CALL from the client "chat/send"    ─▶ server_method("chat/send")
-//!  CALL from the server "ui/alert"     ─▶ client_method("ui/alert")
-//! ```
+//! A [`HandlerError`] can carry a deliberate [`StatusError`] or an unexpected failure.
+//! The server answers an unexpected failure with INTERNAL (§8.4).
 
 use std::any::{self, TypeId};
 use std::borrow::Borrow;
@@ -52,26 +37,24 @@ use crate::encoded::admit;
 use crate::manifest::{SignatureError, manifest_shape};
 use crate::sessions::{CallError, CallOptions, GroupName, Handle, Target, TooManyGroups};
 
-mod accepts;
+pub(crate) mod accepts;
+pub(crate) mod raw;
 mod typing;
-mod yields;
+pub(crate) mod yields;
+
+pub(crate) use raw::{Handler, Kind, MethodEntry, MethodRegistry};
 
 pub(crate) use typing::Typing;
 
-pub use accepts::{AcceptError, Accepts};
+pub use accepts::AcceptError;
+pub(crate) use accepts::Accepts;
 pub(crate) use accepts::{Delivered, Pull};
+pub use yields::ItemError;
 pub(crate) use yields::Yielded;
-pub use yields::{ItemError, Yields};
+pub(crate) use yields::Yields;
 
 /// A method name that follows the rule of §8.1: `"<service>/<method>"`, each segment
 /// `[A-Za-z_][A-Za-z0-9_]*`.
-///
-/// ```
-/// use pavia_server::methods::MethodName;
-///
-/// assert!(MethodName::parse("chat/send").is_ok());
-/// assert!(MethodName::parse("chat/1bad").is_err());
-/// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct MethodName(Arc<str>);
 
@@ -138,55 +121,6 @@ impl fmt::Display for MethodName {
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error("invalid method name {0:?}: expected \"<service>/<method>\", each segment [A-Za-z_][A-Za-z0-9_]*")]
 pub struct InvalidMethodName(pub String);
-
-/// Whether a method answers CALL or takes NOTIFY. A CALL naming a `Notify` method is answered
-/// INVALID_ARGUMENT (§8.2 check 3, #48), and a NOTIFY naming a `Call` method is handled like one to
-/// an unknown method (§9.1, #55); the registry only records the kind. Only a CALL method has a
-/// shape and can be idempotent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum Kind {
-  /// Invoked with CALL; the callee answers.
-  Call {
-    /// Who streams in the call (§8.1).
-    shape: Shape,
-    /// Whether a caller may retry the call (§12.2).
-    idempotent: bool,
-  },
-  /// Invoked with NOTIFY; nothing answers.
-  Notify,
-}
-
-/// One registered method: its handler, the facts about it the session reads, and its signature, the
-/// contract types the manifest lists for it (§12.2). A client method, which the client runs, is a
-/// declaration without a handler, a `MethodEntry<()>`
-/// ([`register_client_method`](MethodRegistry::register_client_method)).
-///
-/// A signature is declared with [`param`](Self::param), [`returns`](Self::returns),
-/// [`yields`](Self::yields), [`accepts`](Self::accepts) and [`error`](Self::error);
-/// [`manifest::render`](crate::manifest::render) checks it against the kind, the shape and, for a server
-/// method, the handler.
-/// [`register_server_method`](MethodRegistry::register_server_method) leaves values untyped.
-/// The internal typed registration path resolves the signature once so the session driver can
-/// check arguments, results, error details and stream items with [`crate::codec`].
-///
-/// ```
-/// use pavia_proto::stream::Shape;
-/// use pavia_server::methods::MethodEntry;
-///
-/// let history = MethodEntry::call(()).with_shape(Shape::ServerStream).param::<String>("room").yields::<String>();
-/// assert!(!history.declares_error());
-/// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct MethodEntry<H> {
-  /// What runs when the method is invoked.
-  pub handler: H,
-  /// CALL, with its shape and idempotence, or NOTIFY.
-  pub kind: Kind,
-  signature: Signature,
-  typing: Option<Arc<Typing>>,
-}
 
 /// The contract types of a method's parameters, result, streams and error, and its docs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -362,26 +296,6 @@ type RunClientStream = dyn Fn(HandlerContext, Accepts, Vec<Value>) -> Running + 
 
 type RunBidi = dyn Fn(HandlerContext, Yields, Accepts, Vec<Value>) -> Running + Send + Sync;
 
-/// The code behind a method: it takes the CALL arguments as dynamic values (§8.2, §12.3) and
-/// returns the RESULT value, or with [`fallible`](Self::fallible) a [`HandlerError`]. A method
-/// with no return value returns [`Value::Null`], the codec's unit value. A handler made with
-/// [`with_context`](Self::with_context) also gets the [`HandlerContext`] of the session that
-/// called it. A handler made with [`server_stream`](Self::server_stream) serves a server-stream
-/// method instead: it sends its items and returns no value. A handler made with
-/// [`client_stream`](Self::client_stream) serves a client-stream method: it takes the caller's items
-/// and returns the RESULT value. A handler made with [`bidi`](Self::bidi) serves a bidirectional
-/// method: it takes the caller's items and sends its own. A handler serves the shape of its body
-/// only. A CALL of another shape is answered UNIMPLEMENTED with `nx`.
-///
-/// Both registration paths pass [`Value`]s to the handler. With typed registration the driver
-/// converts each argument to its contract representation. For example, a `u64` sent as a JSON
-/// decimal string reaches the handler as [`Value::Unsigned`].
-#[derive(Clone)]
-pub struct Handler {
-  params: usize,
-  body: Body,
-}
-
 #[derive(Clone)]
 enum Body {
   Unary(Arc<Run>),
@@ -445,21 +359,6 @@ impl Handler {
   /// through its [`Yields`], in order, and returns once the stream is done: `Ok(())` ends the call
   /// with END after the items, and an error ends it with ERROR as a unary handler's would (§8.4).
   /// A handler that does not need its [`HandlerContext`] names it `_`.
-  ///
-  /// ```
-  /// use pavia_proto::data::Value;
-  /// use pavia_proto::stream::Shape;
-  /// use pavia_server::methods::{Handler, MethodEntry, Yields};
-  ///
-  /// let count = Handler::server_stream(0, |_, mut yields: Yields, _| async move {
-  ///   for n in 1..=3u64 {
-  ///     yields.send(Value::Unsigned(n)).await?;
-  ///   }
-  ///   Ok(())
-  /// });
-  /// let entry = MethodEntry::call(count).with_shape(Shape::ServerStream).yields::<u64>();
-  /// # let _ = entry;
-  /// ```
   #[must_use]
   pub fn server_stream<F, Fut>(params: usize, run: F) -> Self
   where
@@ -481,25 +380,6 @@ impl Handler {
   /// call is answered then, and the items and END still in flight are ignored. An item that does not
   /// decode answers the call ERROR INVALID_ARGUMENT whatever the handler returns (§8.10). A handler
   /// that does not need its [`HandlerContext`] names it `_`.
-  ///
-  /// ```
-  /// use pavia_proto::data::Value;
-  /// use pavia_proto::stream::Shape;
-  /// use pavia_server::methods::{Accepts, Handler, MethodEntry};
-  ///
-  /// let count = Handler::client_stream(0, |_, mut accepts: Accepts, _| async move {
-  ///   let mut items = 0u64;
-  ///   while accepts.next().await?.is_some() {
-  ///     items += 1;
-  ///   }
-  ///   Ok(Value::Unsigned(items))
-  /// });
-  /// let entry = MethodEntry::call(count)
-  ///   .with_shape(Shape::ClientStream)
-  ///   .accepts::<u64>()
-  ///   .returns::<u64>();
-  /// # let _ = entry;
-  /// ```
   #[must_use]
   pub fn client_stream<F, Fut>(params: usize, run: F) -> Self
   where
@@ -534,23 +414,6 @@ impl Handler {
   /// at its starting credit until the handler returns (§6.4); once it has returned, the session
   /// discards the caller's items it did not take, queued or still to come, and grants their credit
   /// back.
-  ///
-  /// ```
-  /// use pavia_proto::stream::Shape;
-  /// use pavia_server::methods::{Accepts, Handler, MethodEntry, Yields};
-  ///
-  /// let echo = Handler::bidi(0, |_, mut yields: Yields, mut accepts: Accepts, _| async move {
-  ///   while let Some(item) = accepts.next().await? {
-  ///     yields.send(item).await?;
-  ///   }
-  ///   Ok(())
-  /// });
-  /// let entry = MethodEntry::call(echo)
-  ///   .with_shape(Shape::Bidirectional)
-  ///   .accepts::<u64>()
-  ///   .yields::<u64>();
-  /// # let _ = entry;
-  /// ```
   #[must_use]
   pub fn bidi<F, Fut>(params: usize, run: F) -> Self
   where
@@ -704,7 +567,7 @@ impl HandlerContext {
   /// written: a send to an ended session is a no-op (§13.1). A notification queued just before the
   /// session ends is dropped with it. It also returns `false`, sending nothing and logging a
   /// warning with the session ID, for a `method` the server does not declare as a client `notify` method
-  /// ([`MethodRegistry::register_client_method`]), one declared as a `call` among them, and for a
+  /// in [`Services`](crate::service::Services), including one declared as a `call`, and for a
   /// number of `arguments` other than its declared params: the manifest lists only the declared
   /// methods, so the client has no handler for anything else. That check comes first, before the
   /// arguments are encoded. A notification that passes is queued as checked, so the session sends
@@ -867,18 +730,8 @@ impl From<StatusError> for HandlerError {
 }
 
 /// A deliberate error: a status that is never OK, a message, and optionally a typed detail and
-/// `meta` trailers (§8.4). The detail of a method that declares no error type
-/// ([`MethodEntry::error`]) is dropped and logged: its ERROR carries an empty data section.
-///
-/// ```
-/// use pavia_proto::error::ErrorStatus;
-/// use pavia_proto::registry::StatusCode;
-/// use pavia_server::methods::StatusError;
-///
-/// let not_found = ErrorStatus::try_from(StatusCode::NotFound).unwrap();
-/// let error = StatusError::new(not_found, "no such user");
-/// assert_eq!(error.msg(), "no such user");
-/// ```
+/// `meta` trailers (§8.4). If the method declares no error type, the server drops the detail,
+/// logs the omission and sends ERROR with an empty data section.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StatusError {
   code: ErrorStatus,
@@ -952,15 +805,6 @@ pub enum RegisterError {
 /// them.
 pub(crate) type ClientMethods = HashMap<MethodName, MethodEntry<()>>;
 
-/// The methods of both sides, built once when the application starts and then only read. A server
-/// method carries the handler `H` that runs it; a client method is only declared, since the client
-/// runs it (§8.8).
-#[derive(Debug, Clone)]
-pub struct MethodRegistry<H> {
-  server: HashMap<MethodName, MethodEntry<H>>,
-  client: Arc<ClientMethods>,
-}
-
 impl<H> Default for MethodRegistry<H> {
   fn default() -> Self {
     Self {
@@ -990,16 +834,6 @@ impl<H> MethodRegistry<H> {
 
   /// Declares `method` as a client method, which the server calls or notifies and the client runs
   /// (§8.8), so it has no handler: `MethodEntry::call(())` or `MethodEntry::notify(())`.
-  ///
-  /// ```
-  /// use pavia_server::methods::{Handler, MethodEntry, MethodRegistry};
-  ///
-  /// let mut methods = MethodRegistry::<Handler>::new();
-  /// methods
-  ///   .register_client_method("ui/confirm", MethodEntry::call(()).param::<String>("prompt").returns::<bool>())
-  ///   .unwrap();
-  /// assert!(methods.client_method("ui/confirm").is_some());
-  /// ```
   ///
   /// # Errors
   ///
@@ -1042,24 +876,74 @@ impl<H> MethodRegistry<H> {
 }
 
 pub(crate) mod registration {
+  use std::collections::HashMap;
   use std::sync::Arc;
 
-  use super::{Handler, MethodEntry, MethodName, MethodRegistry, RegisterError, Typing, register};
+  use pavia_contract::TypeTable;
 
-  /// Registers a server method with its resolved contract types.
-  ///
-  /// # Errors
-  ///
-  /// Returns [`RegisterError`] for an invalid or duplicate name, a signature that does not match
-  /// its handler, or an invalid type table.
-  pub fn register_typed(
-    methods: &mut MethodRegistry<Handler>,
-    name: &str,
-    mut method: MethodEntry<Handler>,
+  use super::{Handler, MethodEntry, MethodName, RegisterError, Typing, register};
+  use crate::manifest::resolve_client_method;
+  use crate::service::Services;
+
+  pub enum Batch<'a> {
+    Server(Vec<(&'a str, MethodEntry<Handler>)>),
+    Client(Vec<(&'a str, MethodEntry<()>)>),
+  }
+
+  pub fn register_service(services: &mut Services, batch: Batch<'_>) -> Result<(), RegisterError> {
+    let mut staged = Services::new();
+    let methods = &mut services.registry;
+    match batch {
+      Batch::Server(entries) => {
+        for (name, entry) in entries {
+          register_typed(&mut staged, name, entry)?;
+        }
+        check_duplicates(&methods.server, &staged.registry.server)?;
+        methods.server.extend(staged.registry.server);
+      }
+      Batch::Client(entries) => {
+        for (name, entry) in entries {
+          register_client_method(&mut staged, name, entry)?;
+        }
+        let client = Arc::unwrap_or_clone(staged.registry.client);
+        check_duplicates(&methods.client, &client)?;
+        let mut table = TypeTable::new();
+        for (name, entry) in &client {
+          resolve_client_method(name, entry, &mut table).map_err(RegisterError::Signatures)?;
+        }
+        table.finish().map_err(RegisterError::Types)?;
+        Arc::make_mut(&mut methods.client).extend(client);
+      }
+    }
+    Ok(())
+  }
+
+  fn check_duplicates<H>(
+    registered: &HashMap<MethodName, MethodEntry<H>>,
+    staged: &HashMap<MethodName, MethodEntry<H>>,
   ) -> Result<(), RegisterError> {
+    if let Some(name) = staged.keys().find(|name| registered.contains_key(*name)) {
+      return Err(RegisterError::Duplicate(name.clone()));
+    }
+    Ok(())
+  }
+
+  pub fn register_server_method(
+    services: &mut Services,
+    name: &str,
+    method: MethodEntry<Handler>,
+  ) -> Result<(), RegisterError> {
+    services.registry.register_server_method(name, method)
+  }
+
+  pub fn register_client_method(services: &mut Services, name: &str, method: MethodEntry<()>) -> Result<(), RegisterError> {
+    services.registry.register_client_method(name, method)
+  }
+
+  pub fn register_typed(services: &mut Services, name: &str, mut method: MethodEntry<Handler>) -> Result<(), RegisterError> {
     let name = MethodName::parse(name)?;
     method.typing = Some(Arc::new(Typing::resolve(&name, &method)?));
-    register(&mut methods.server, name, method)
+    register(&mut services.registry.server, name, method)
   }
 }
 

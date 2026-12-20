@@ -5,23 +5,27 @@ use std::sync::Arc;
 
 use pavia_proto::data::{Codec, Value};
 use pavia_proto::session::Config as SessionConfig;
-use pavia_server::methods::{Handler, MethodEntry, MethodRegistry};
+use pavia_server::__private::{Handler, MethodEntry, register_server_method};
+use pavia_server::service::Services;
 use runner::steps::{MAX_CALLS_ONE, expect_error, expect_result, nothing_more, script, send_call, send_call_within};
 use runner::{Script, Verdict, served};
 use serde_json::{Value as Json, json};
 use tokio::sync::Notify;
 
 fn play(codec: &str, limits: &str, steps: impl IntoIterator<Item = Json>) {
-  let mut methods = MethodRegistry::new();
-  methods
-    .register_server_method(
-      "test/wait",
-      MethodEntry::call(Handler::new(0, |_| std::future::pending::<Value>())),
-    )
-    .unwrap();
-  methods
-    .register_server_method("test/done", MethodEntry::call(served::releases(Arc::new(Notify::new()))))
-    .unwrap();
+  let mut methods = Services::new();
+  register_server_method(
+    &mut methods,
+    "test/wait",
+    MethodEntry::call(Handler::new(0, |_| std::future::pending::<Value>())),
+  )
+  .unwrap();
+  register_server_method(
+    &mut methods,
+    "test/done",
+    MethodEntry::call(served::releases(Arc::new(Notify::new()))),
+  )
+  .unwrap();
   let mut config = SessionConfig::default();
   config.codecs = vec![Codec::Cbor, Codec::Json];
   if limits == MAX_CALLS_ONE {

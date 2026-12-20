@@ -42,10 +42,10 @@ use pavia_proto::error::ErrorStatus;
 use pavia_proto::registry::StatusCode;
 use pavia_proto::session::Config as SessionConfig;
 use pavia_proto::stream::Shape;
+use pavia_server::__private::{Accepts, Handler, MethodEntry, Yields, register_client_method, register_server_method};
 use pavia_server::auth::{AllowAll, Permissive};
-use pavia_server::methods::{
-  Accepts, Handler, HandlerContext, HandlerError, MethodEntry, MethodName, MethodRegistry, StatusError, Yields,
-};
+use pavia_server::methods::{HandlerContext, HandlerError, MethodName, StatusError};
+use pavia_server::service::Services;
 use pavia_server::session;
 use pavia_server::sessions::{CallOptions, Registry};
 use pavia_server::websocket::{Config, Endpoint, Transport};
@@ -197,16 +197,18 @@ async fn echo(_: HandlerContext, mut yields: Yields, mut accepts: Accepts, _: Ve
   Ok(())
 }
 
-fn methods() -> anyhow::Result<MethodRegistry<Handler>> {
+fn methods() -> anyhow::Result<Services> {
   let floods = Arc::new(Floods::default());
-  let mut methods = MethodRegistry::new();
-  methods.register_server_method(
+  let mut methods = Services::new();
+  register_server_method(
+    &mut methods,
     "peer/ask",
     MethodEntry::call(Handler::with_context(1, ask))
       .param::<String>("prompt")
       .returns::<bool>(),
   )?;
-  methods.register_server_method(
+  register_server_method(
+    &mut methods,
     "peer/count",
     MethodEntry::call(Handler::server_stream(1, count))
       .with_shape(Shape::ServerStream)
@@ -214,7 +216,8 @@ fn methods() -> anyhow::Result<MethodRegistry<Handler>> {
       .yields::<u64>(),
   )?;
   let flooding = Arc::clone(&floods);
-  methods.register_server_method(
+  register_server_method(
+    &mut methods,
     "peer/flood",
     MethodEntry::call(Handler::server_stream(3, move |_, yields, arguments| {
       flood(Arc::clone(&flooding), yields, arguments)
@@ -225,7 +228,8 @@ fn methods() -> anyhow::Result<MethodRegistry<Handler>> {
     .param::<u64>("size")
     .yields::<Bytes>(),
   )?;
-  methods.register_server_method(
+  register_server_method(
+    &mut methods,
     "peer/admitted",
     MethodEntry::call(Handler::fallible(1, move |arguments| {
       admitted(Arc::clone(&floods), arguments)
@@ -233,25 +237,28 @@ fn methods() -> anyhow::Result<MethodRegistry<Handler>> {
     .param::<String>("tag")
     .returns::<u64>(),
   )?;
-  methods.register_server_method(
+  register_server_method(
+    &mut methods,
     "peer/upload",
     MethodEntry::call(Handler::client_stream(0, upload))
       .with_shape(Shape::ClientStream)
       .accepts::<Bytes>()
       .returns::<u64>(),
   )?;
-  methods.register_server_method(
+  register_server_method(
+    &mut methods,
     "peer/echo",
     MethodEntry::call(Handler::bidi(0, echo))
       .with_shape(Shape::Bidirectional)
       .accepts::<Bytes>()
       .yields::<Bytes>(),
   )?;
-  methods.register_client_method(
+  register_client_method(
+    &mut methods,
     "peer/confirm",
     MethodEntry::call(()).param::<String>("prompt").returns::<bool>(),
   )?;
-  methods.register_client_method("peer/told", MethodEntry::notify(()).param::<String>("text"))?;
+  register_client_method(&mut methods, "peer/told", MethodEntry::notify(()).param::<String>("text"))?;
   Ok(methods)
 }
 

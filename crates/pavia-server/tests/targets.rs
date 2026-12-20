@@ -11,7 +11,9 @@ use futures_util::StreamExt;
 use pavia_proto::data::Value;
 use pavia_proto::session::Config as SessionConfig;
 use pavia_proto::session_id::SessionId;
-use pavia_server::methods::{Handler, HandlerContext, MethodEntry, MethodName, MethodRegistry};
+use pavia_server::__private::{Handler, MethodEntry, register_client_method, register_server_method};
+use pavia_server::methods::{HandlerContext, MethodName};
+use pavia_server::service::Services;
 use pavia_server::sessions::{GroupName, Registry, Target, UserId};
 use tokio::sync::watch;
 use tokio::time::timeout;
@@ -81,13 +83,9 @@ async fn target_peers(users: &[Option<&str>]) -> (Registry, watch::Sender<Target
       Ok(Value::Null)
     }
   });
-  let mut methods = MethodRegistry::new();
-  methods
-    .register_server_method("room/send", MethodEntry::call(handler))
-    .unwrap();
-  methods
-    .register_client_method("ui/value", MethodEntry::notify(()).param::<u64>("value"))
-    .unwrap();
+  let mut methods = Services::new();
+  register_server_method(&mut methods, "room/send", MethodEntry::call(handler)).unwrap();
+  register_client_method(&mut methods, "ui/value", MethodEntry::notify(()).param::<u64>("value")).unwrap();
   let endpoint = endpoint(registry.clone(), Arc::new(methods), SessionConfig::default());
   let mut peers = Vec::new();
   for &bearer in users {

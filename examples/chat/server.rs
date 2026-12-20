@@ -10,8 +10,10 @@ use pavia_proto::data::Value;
 use pavia_proto::error::ErrorStatus;
 use pavia_proto::frame::{Auth, Token};
 use pavia_proto::registry::StatusCode;
+use pavia_server::__private::{Handler, MethodEntry, register_client_method, register_server_method};
 use pavia_server::auth::{AuthFailure, Authenticator, Principal, RequestContext};
-use pavia_server::methods::{Handler, HandlerContext, HandlerError, MethodEntry, MethodName, MethodRegistry, StatusError};
+use pavia_server::methods::{HandlerContext, HandlerError, MethodName, StatusError};
+use pavia_server::service::Services;
 use pavia_server::sessions::{GroupName, Registry, Target, UserId};
 use pavia_server::websocket::{Endpoint, Transport};
 
@@ -178,36 +180,48 @@ async fn whisper(context: HandlerContext, arguments: Vec<Value>) -> Result<Value
   Ok(Value::Null)
 }
 
-fn methods() -> anyhow::Result<MethodRegistry<Handler>> {
-  let mut methods = MethodRegistry::new();
-  methods.register_server_method(
+fn methods() -> anyhow::Result<Services> {
+  let mut methods = Services::new();
+  register_server_method(
+    &mut methods,
     "chat/join",
     MethodEntry::call(Handler::with_context(1, join))
       .param::<String>("room")
       .returns::<bool>(),
   )?;
-  methods.register_server_method(
+  register_server_method(
+    &mut methods,
     "chat/leave",
     MethodEntry::call(Handler::with_context(1, leave))
       .param::<String>("room")
       .returns::<bool>(),
   )?;
-  methods.register_server_method(
+  register_server_method(
+    &mut methods,
     "chat/say",
     MethodEntry::call(Handler::with_context(2, say))
       .param::<String>("room")
       .param::<String>("text")
       .returns::<()>(),
   )?;
-  methods.register_server_method(
+  register_server_method(
+    &mut methods,
     "chat/whisper",
     MethodEntry::call(Handler::with_context(2, whisper))
       .param::<String>("to")
       .param::<String>("text")
       .returns::<()>(),
   )?;
-  methods.register_client_method("chat/message", MethodEntry::notify(()).param::<ChatMessage>("message"))?;
-  methods.register_client_method("chat/direct", MethodEntry::notify(()).param::<DirectMessage>("message"))?;
+  register_client_method(
+    &mut methods,
+    "chat/message",
+    MethodEntry::notify(()).param::<ChatMessage>("message"),
+  )?;
+  register_client_method(
+    &mut methods,
+    "chat/direct",
+    MethodEntry::notify(()).param::<DirectMessage>("message"),
+  )?;
   Ok(methods)
 }
 

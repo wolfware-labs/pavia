@@ -18,7 +18,7 @@
 //! use pavia_axum::{router, serve};
 //! use pavia_proto::session::ValidConfig;
 //! use pavia_server::auth::{AllowAll, Permissive};
-//! use pavia_server::methods::MethodRegistry;
+//! use pavia_server::service::Services;
 //! use pavia_server::sessions::Registry;
 //! use pavia_server::websocket::{Config, Endpoint};
 //! use std::sync::Arc;
@@ -27,12 +27,12 @@
 //!
 //! # async fn run() -> std::io::Result<()> {
 //! let sessions = Registry::new();
-//! let methods = Arc::new(MethodRegistry::new());
+//! let services = Arc::new(Services::new());
 //! let endpoint = Endpoint::new(Config::new("/rt", &ValidConfig::default()), move |transport| {
 //!   let sessions = sessions.clone();
-//!   let methods = Arc::clone(&methods);
+//!   let services = Arc::clone(&services);
 //!   async move {
-//!     pavia_server::session::run(transport, &sessions, &methods, &Permissive, &Arc::new(AllowAll)).await;
+//!     pavia_server::session::run(transport, &sessions, &services, &Permissive, &Arc::new(AllowAll)).await;
 //!   }
 //! });
 //! let app = Router::new().merge(router(endpoint));

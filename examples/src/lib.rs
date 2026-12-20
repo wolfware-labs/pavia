@@ -14,7 +14,7 @@ use axum::middleware::from_fn_with_state;
 use pavia_proto::session::ValidConfig;
 use pavia_server::auth::{AllowAll, Authenticator};
 use pavia_server::manifest;
-use pavia_server::methods::{Handler, MethodRegistry};
+use pavia_server::service::Services;
 use pavia_server::session;
 use pavia_server::sessions::Registry;
 use pavia_server::websocket::{Config, Endpoint, Transport};
@@ -36,7 +36,7 @@ pub type Session = Pin<Box<dyn Future<Output = ()> + Send>>;
 pub fn endpoint<A: Authenticator + 'static>(
   name: &str,
   sessions: Registry,
-  methods: Arc<MethodRegistry<Handler>>,
+  methods: Arc<Services>,
   authenticator: A,
 ) -> anyhow::Result<Endpoint<impl Fn(Transport) -> Session + Clone>> {
   let config = Config::new("/rt", &ValidConfig::default()).with_manifest(&manifest::manifest(name, &methods)?)?;
@@ -108,12 +108,12 @@ where
 /// # Panics
 ///
 /// Panics if exporting fails or the committed manifest differs from the registered methods.
-pub fn keep_current(name: &str, methods: &MethodRegistry<Handler>) {
+pub fn keep_current(name: &str, methods: &Services) {
   let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(name).join("manifest.json");
   check_manifest(name, methods, &path, env::var_os("PAVIA_UPDATE_MANIFEST").is_some());
 }
 
-fn check_manifest(name: &str, methods: &MethodRegistry<Handler>, path: &Path, update: bool) {
+fn check_manifest(name: &str, methods: &Services, path: &Path, update: bool) {
   if update {
     manifest::export(name, methods, path).unwrap();
   }

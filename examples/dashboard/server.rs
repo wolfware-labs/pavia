@@ -8,8 +8,10 @@ use anyhow::Context;
 use pavia_contract::Contract;
 use pavia_examples::Session;
 use pavia_proto::data::Value;
+use pavia_server::__private::{MethodEntry, register_client_method};
 use pavia_server::auth::Permissive;
-use pavia_server::methods::{EndpointContext, Handler, MethodEntry, MethodName, MethodRegistry};
+use pavia_server::methods::{EndpointContext, MethodName};
+use pavia_server::service::Services;
 use pavia_server::sessions::{Registry, Target};
 use pavia_server::websocket::{Endpoint, Transport};
 
@@ -66,16 +68,13 @@ async fn publish(mut send: impl AsyncFnMut(Reading) -> anyhow::Result<()>) -> an
   }
 }
 
-fn methods() -> anyhow::Result<MethodRegistry<Handler>> {
-  let mut methods = MethodRegistry::new();
-  methods.register_client_method(METHOD, MethodEntry::notify(()).param::<Reading>("reading"))?;
+fn methods() -> anyhow::Result<Services> {
+  let mut methods = Services::new();
+  register_client_method(&mut methods, METHOD, MethodEntry::notify(()).param::<Reading>("reading"))?;
   Ok(methods)
 }
 
-fn endpoint(
-  sessions: Registry,
-  methods: Arc<MethodRegistry<Handler>>,
-) -> anyhow::Result<Endpoint<impl Fn(Transport) -> Session + Clone>> {
+fn endpoint(sessions: Registry, methods: Arc<Services>) -> anyhow::Result<Endpoint<impl Fn(Transport) -> Session + Clone>> {
   pavia_examples::endpoint("dashboard", sessions, methods, Permissive)
 }
 

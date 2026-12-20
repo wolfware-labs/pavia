@@ -21,8 +21,9 @@ use pavia_proto::error::ErrorStatus;
 use pavia_proto::registry::StatusCode;
 use pavia_proto::session::Config as SessionConfig;
 use pavia_proto::stream::Shape;
-use pavia_server::__private::register_typed;
-use pavia_server::methods::{Accepts, Handler, HandlerError, ItemError, MethodEntry, MethodRegistry, StatusError, Yields};
+use pavia_server::__private::{Accepts, Handler, MethodEntry, Yields, register_server_method, register_typed};
+use pavia_server::methods::{HandlerError, ItemError, StatusError};
+use pavia_server::service::Services;
 use runner::served::{self, releases};
 use runner::steps::{
   self, BIG_ITEM_BYTES, MAX_CALLS_ONE, WINDOW_64_KIB, big_item_hex, expect_credit, expect_end, expect_error, expect_item,
@@ -160,8 +161,8 @@ fn refuses_then_echoes() -> MethodEntry<Handler> {
   ))
 }
 
-fn methods() -> Arc<MethodRegistry<Handler>> {
-  let mut methods = MethodRegistry::new();
+fn methods() -> Arc<Services> {
+  let mut methods = Services::new();
   let (gate, hold) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
   register_typed(&mut methods, "peer/typed", echo()).unwrap();
   let entries = [
@@ -178,7 +179,7 @@ fn methods() -> Arc<MethodRegistry<Handler>> {
     ("peer/refuses_then_echoes", refuses_then_echoes()),
   ];
   for (name, entry) in entries {
-    methods.register_server_method(name, entry).unwrap();
+    register_server_method(&mut methods, name, entry).unwrap();
   }
   Arc::new(methods)
 }

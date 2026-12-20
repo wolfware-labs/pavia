@@ -29,8 +29,9 @@ use futures_util::{SinkExt, StreamExt};
 use hyper::header::{HeaderValue, SEC_WEBSOCKET_PROTOCOL};
 use pavia_proto::session::Config as SessionConfig;
 use pavia_proto::stream::Shape;
+use pavia_server::__private::{Handler, MethodEntry, register_server_method};
 use pavia_server::auth::{AllowAll, Permissive};
-use pavia_server::methods::{Handler, MethodEntry, MethodRegistry};
+use pavia_server::service::Services;
 use pavia_server::session;
 use pavia_server::sessions::Registry;
 use pavia_server::websocket::{Config, Endpoint, SUBPROTOCOL, Transport};
@@ -180,16 +181,16 @@ impl Server {
         Ok(())
       }
     });
-    let mut methods = MethodRegistry::new();
-    methods
-      .register_server_method(
-        "soak/echo",
-        MethodEntry::call(echo)
-          .with_shape(Shape::Bidirectional)
-          .accepts::<u64>()
-          .yields::<u64>(),
-      )
-      .unwrap();
+    let mut methods = Services::new();
+    register_server_method(
+      &mut methods,
+      "soak/echo",
+      MethodEntry::call(echo)
+        .with_shape(Shape::Bidirectional)
+        .accepts::<u64>()
+        .yields::<u64>(),
+    )
+    .unwrap();
     let methods = Arc::new(methods);
     let config = SessionConfig::default().validate().unwrap();
     let endpoint = Endpoint::new(Config::new("/rt", &config), move |transport: Transport| {

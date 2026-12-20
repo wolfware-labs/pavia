@@ -15,11 +15,12 @@ use tokio::sync::mpsc;
 
 use super::{
   AcceptError, Accepts, Delivered, EndpointContext, Finished, Handler, HandlerContext, HandlerError, InvalidMethodName,
-  ItemError, Kind, MethodEntry, MethodName, MethodRegistry, Pull, RegisterError, StatusError, Undeclared, Yielded, Yields,
+  ItemError, MethodEntry, MethodName, MethodRegistry, Pull, RegisterError, StatusError, Undeclared, Yielded, Yields,
 };
-use crate::__private::register_typed;
+use crate::__private::{Kind, register_typed};
 use crate::auth::Principal;
 use crate::manifest::{Problem, SignatureError};
+use crate::service::Services;
 use crate::sessions::{GroupName, Queued, Registry, Welcomed};
 use crate::test_support::{EXPECT_WITHIN, nested, session_channel};
 
@@ -35,7 +36,7 @@ fn rejects_invalid_typed_signatures_before_registration() {
 
   let stream = Handler::server_stream(0, |_, _, _| async { Ok(()) });
   let unary = Handler::new(2, |_| async { Value::Null });
-  let mut methods = MethodRegistry::new();
+  let mut methods = Services::new();
   for (entry, problem) in [
     (
       MethodEntry::call(stream.clone()).with_shape(Shape::ServerStream),
@@ -55,7 +56,7 @@ fn rejects_invalid_typed_signatures_before_registration() {
       panic!("{error}");
     };
     assert_eq!(errors.iter().map(SignatureError::problem).collect::<Vec<_>>(), [&problem]);
-    assert!(methods.server_method("chat/send").is_none());
+    assert!(methods.registry.server_method("chat/send").is_none());
   }
   let entry = MethodEntry::call(unary).param::<Shared>("a").param::<other::Shared>("b");
   let error = register_typed(&mut methods, "chat/send", entry).unwrap_err();
@@ -63,7 +64,7 @@ fn rejects_invalid_typed_signatures_before_registration() {
     panic!("{error}");
   };
   assert!(matches!(errors.as_slice(), [TypeError::Collision { name }] if name == "Shared"));
-  assert!(methods.server_method("chat/send").is_none());
+  assert!(methods.registry.server_method("chat/send").is_none());
 }
 
 #[test]
@@ -71,27 +72,27 @@ fn binds_parameter_types_in_order_only_for_typed_registration() {
   let entry = MethodEntry::call(Handler::new(2, |_| async { Value::Null }))
     .param::<u64>("a")
     .param::<String>("b");
-  let mut methods = MethodRegistry::new();
+  let mut methods = Services::new();
   register_typed(&mut methods, "chat/send", entry.clone()).unwrap();
-  methods.register_server_method("chat/raw", entry).unwrap();
-  let bound = methods.server_method("chat/send").unwrap();
+  methods.registry.register_server_method("chat/raw", entry).unwrap();
+  let bound = methods.registry.server_method("chat/send").unwrap();
   let typing = bound.typing.as_ref().unwrap();
   assert_eq!(
     typing.params,
     Type::Tuple(vec![Primitive::U64.into(), Primitive::String.into()])
   );
-  assert!(methods.server_method("chat/raw").unwrap().typing.is_none());
+  assert!(methods.registry.server_method("chat/raw").unwrap().typing.is_none());
   let clone = bound.clone().param::<String>("c");
   assert!(matches!(
     register_typed(&mut methods, "chat/stale", clone.clone()),
     Err(RegisterError::Signatures(_))
   ));
-  methods.register_server_method("chat/clone", clone).unwrap();
-  assert!(methods.server_method("chat/clone").unwrap().typing.is_none());
+  methods.registry.register_server_method("chat/clone", clone).unwrap();
+  assert!(methods.registry.server_method("chat/clone").unwrap().typing.is_none());
 }
 
 fn client_stream_typing<T: Contract>() -> Arc<super::Typing> {
-  let mut methods = MethodRegistry::new();
+  let mut methods = Services::new();
   let handler = Handler::client_stream(0, |_, _, _| async { Ok(Value::Null) });
   let entry = MethodEntry::call(handler)
     .with_shape(Shape::ClientStream)
@@ -99,7 +100,13 @@ fn client_stream_typing<T: Contract>() -> Arc<super::Typing> {
     .returns::<u32>()
     .error::<String>();
   register_typed(&mut methods, "chat/upload", entry).unwrap();
-  methods.server_method("chat/upload").unwrap().typing().unwrap().clone()
+  methods
+    .registry
+    .server_method("chat/upload")
+    .unwrap()
+    .typing()
+    .unwrap()
+    .clone()
 }
 
 #[test]
@@ -410,11 +417,13 @@ fn context(codec: Codec) -> (HandlerContext, mpsc::Receiver<Queued>) {
 }
 
 fn context_in(codec: Codec, registry: Registry, id: Option<SessionId>) -> (HandlerContext, mpsc::Receiver<Queued>) {
-  let mut methods = MethodRegistry::<()>::new();
+  let mut methods = Services::new();
   methods
+    .registry
     .register_client_method("ui/progress", MethodEntry::notify(()).param::<u64>("percent"))
     .unwrap();
   methods
+    .registry
     .register_client_method("ui/confirm", MethodEntry::call(()).returns::<bool>())
     .unwrap();
   let (handle, inbox) = session_channel();
@@ -484,15 +493,16 @@ async fn returns_false_and_queues_nothing_for_an_undeclared_method_kind_or_argum
 
 #[test]
 fn checks_the_shape_of_a_server_call_before_its_argument_count() {
-  let mut methods = MethodRegistry::<()>::new();
+  let mut methods = Services::new();
   methods
+    .registry
     .register_client_method(
       "ui/feed",
       MethodEntry::call(()).with_shape(Shape::ServerStream).param::<String>("room"),
     )
     .unwrap();
   assert_eq!(
-    Undeclared::check_call(methods.client_declarations(), "ui/feed", 0),
+    Undeclared::check_call(methods.registry.client_declarations(), "ui/feed", 0),
     Err(Undeclared::NotUnary {
       shape: Shape::ServerStream
     })
@@ -501,7 +511,7 @@ fn checks_the_shape_of_a_server_call_before_its_argument_count() {
 
 #[test]
 fn refuses_a_server_call_to_a_client_method_of_any_streaming_shape() {
-  let mut methods = MethodRegistry::<()>::new();
+  let mut methods = Services::new();
   for (name, shape) in [
     ("ui/unary", Shape::Unary),
     ("ui/feed", Shape::ServerStream),
@@ -509,10 +519,11 @@ fn refuses_a_server_call_to_a_client_method_of_any_streaming_shape() {
     ("ui/chat", Shape::Bidirectional),
   ] {
     methods
+      .registry
       .register_client_method(name, MethodEntry::call(()).with_shape(shape))
       .unwrap();
   }
-  let client = methods.client_declarations();
+  let client = methods.registry.client_declarations();
   assert_eq!(Undeclared::check_call(client, "ui/unary", 0), Ok(()));
   for (name, shape) in [
     ("ui/feed", Shape::ServerStream),
@@ -536,14 +547,16 @@ fn refuses_a_server_call_to_a_client_method_of_any_streaming_shape() {
 
 #[test]
 fn checks_a_call_or_notification_against_the_declared_name_kind_and_param_count() {
-  let mut methods = MethodRegistry::<()>::new();
+  let mut methods = Services::new();
   methods
+    .registry
     .register_client_method("ui/ask", MethodEntry::call(()).param::<String>("prompt"))
     .unwrap();
   methods
+    .registry
     .register_client_method("ui/show", MethodEntry::notify(()).param::<String>("text"))
     .unwrap();
-  let client = methods.client_declarations();
+  let client = methods.registry.client_declarations();
   assert_eq!(Undeclared::check_call(client, "ui/ask", 1), Ok(()));
   assert_eq!(Undeclared::check_notify(client, "ui/show", 1), Ok(()));
   assert_eq!(Undeclared::check_call(client, "ui/Ask", 1), Err(Undeclared::Method));
@@ -941,10 +954,10 @@ async fn hands_each_item_to_the_session_encoded_and_returns_its_answer() {
 }
 
 async fn typed_yield_error<T: Contract>(codec: Codec, item: Value) -> ItemError {
-  let mut methods = MethodRegistry::new();
+  let mut methods = Services::new();
   let entry = MethodEntry::call(streaming(0)).with_shape(Shape::ServerStream).yields::<T>();
   register_typed(&mut methods, "chat/feed", entry).unwrap();
-  let typing = methods.server_method("chat/feed").unwrap().typing().cloned();
+  let typing = methods.registry.server_method("chat/feed").unwrap().typing().cloned();
   let (mut sink, mut session) = yields_with_typing(codec, typing);
   let error = tokio::time::timeout(EXPECT_WITHIN, sink.send(item))
     .await
@@ -1104,9 +1117,13 @@ async fn refuses_an_item_that_does_not_encode_once_the_session_is_gone() {
 
 #[test]
 fn notify_declared_logs_each_refusal_and_accepts_a_matching_notification() {
-  let mut methods = MethodRegistry::<()>::new();
-  methods.register_client_method("ui/ask", MethodEntry::call(())).unwrap();
+  let mut methods = Services::new();
   methods
+    .registry
+    .register_client_method("ui/ask", MethodEntry::call(()))
+    .unwrap();
+  methods
+    .registry
     .register_client_method("ui/show", MethodEntry::notify(()).param::<String>("text"))
     .unwrap();
   for (name, count, accepted) in [
@@ -1118,7 +1135,7 @@ fn notify_declared_logs_each_refusal_and_accepts_a_matching_notification() {
     let (log, _guard) = crate::test_support::capture_log();
     let method = MethodName::parse(name).unwrap();
     assert_eq!(
-      super::notify_declared(methods.client_declarations(), &method, count, None),
+      super::notify_declared(methods.registry.client_declarations(), &method, count, None),
       accepted
     );
     let text = log.text();

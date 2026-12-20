@@ -34,17 +34,17 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
+use pavia_server::__private::{Accepts, Handler, MethodEntry, Yields, register_client_method, register_server_method};
 use pavia_server::auth::{AllowAll, Permissive};
 use pavia_server::codec::to_value;
 use pavia_server::contract::{Contract, ContractValue};
-use pavia_server::methods::{
-  Accepts, Handler, HandlerContext, HandlerError, MethodEntry, MethodName, MethodRegistry, StatusError, Yields,
-};
+use pavia_server::methods::{HandlerContext, HandlerError, MethodName, StatusError};
 use pavia_server::proto::data::Value;
 use pavia_server::proto::error::ErrorStatus;
 use pavia_server::proto::registry::StatusCode;
 use pavia_server::proto::session::Config as SessionConfig;
 use pavia_server::proto::stream::Shape;
+use pavia_server::service::Services;
 use pavia_server::session;
 use pavia_server::sessions::{CallOptions, Registry};
 use pavia_server::websocket::{Config, Endpoint, Transport};
@@ -198,40 +198,49 @@ async fn request(confirm_within: Duration, context: HandlerContext, _: Vec<Value
   Ok(Value::Bool(matches!(sent, Ok(true))))
 }
 
-fn methods(confirm_within: Duration) -> anyhow::Result<MethodRegistry<Handler>> {
-  let mut methods = MethodRegistry::new();
-  methods.register_server_method(
+fn methods(confirm_within: Duration) -> anyhow::Result<Services> {
+  let mut methods = Services::new();
+  register_server_method(
+    &mut methods,
     "greeting/hello",
     MethodEntry::call(Handler::fallible(1, hello))
       .param::<String>("name")
       .returns::<String>()
       .error::<NameError>(),
   )?;
-  methods.register_server_method(
+  register_server_method(
+    &mut methods,
     "dashboard/readings",
     MethodEntry::call(Handler::server_stream(0, readings))
       .with_shape(Shape::ServerStream)
       .yields::<Reading>(),
   )?;
-  methods.register_server_method(
+  register_server_method(
+    &mut methods,
     "chat/echo",
     MethodEntry::call(Handler::bidi(0, echo))
       .with_shape(Shape::Bidirectional)
       .accepts::<String>()
       .yields::<String>(),
   )?;
-  methods.register_server_method(
+  register_server_method(
+    &mut methods,
     "callback/request",
     MethodEntry::call(Handler::with_context(0, move |context, arguments| {
       request(confirm_within, context, arguments)
     }))
     .returns::<bool>(),
   )?;
-  methods.register_client_method(
+  register_client_method(
+    &mut methods,
     "callback/confirm",
     MethodEntry::call(()).param::<String>("question").returns::<bool>(),
   )?;
-  methods.register_client_method("callback/notice", MethodEntry::notify(()).param::<String>("text"))?;
+  register_client_method(
+    &mut methods,
+    "callback/notice",
+    MethodEntry::notify(()).param::<String>("text"),
+  )?;
   Ok(methods)
 }
 

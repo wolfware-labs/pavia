@@ -19,8 +19,9 @@ use criterion::{Criterion, criterion_group, criterion_main};
 use pavia_axum::router;
 use pavia_proto::data::Value;
 use pavia_proto::session::ValidConfig;
+use pavia_server::__private::{Handler, MethodEntry, register_server_method};
 use pavia_server::manifest::manifest;
-use pavia_server::methods::{Handler, MethodEntry, MethodRegistry};
+use pavia_server::service::Services;
 use pavia_server::websocket::Config;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
@@ -69,15 +70,20 @@ async fn connect(address: SocketAddr) {
   socket.get_ref().set_zero_linger().unwrap();
 }
 
-fn axum_benches(c: &mut Criterion) {
-  let mut methods = MethodRegistry::new();
+fn ping_services() -> Services {
+  let mut methods = Services::new();
   let ping = Handler::new(0, |_| async { Value::Null });
-  methods.register_server_method(METHOD, MethodEntry::call(ping)).unwrap();
+  register_server_method(&mut methods, METHOD, MethodEntry::call(ping)).unwrap();
+  methods
+}
+
+fn axum_benches(c: &mut Criterion) {
+  let methods = ping_services();
   let contract = manifest("bench", &methods).unwrap();
   let body = contract.render().unwrap();
   let config = Config::new(PATH, &ValidConfig::default()).with_manifest(&contract).unwrap();
   let contract_path = config.contract_path();
-  let endpoint = serving(config, methods.clone());
+  let endpoint = serving(config, methods);
   c.bench_function("axum/router", |b| b.iter(|| router::<(), _, _>(black_box(endpoint.clone()))));
 
   let runtime = Builder::new_current_thread().enable_all().build().unwrap();
@@ -129,7 +135,7 @@ fn axum_benches(c: &mut Criterion) {
   assert!(body.len() > 1 << 20);
   let config = Config::new(PATH, &ValidConfig::default()).with_manifest(&large).unwrap();
   let app_body = Bytes::from(vec![b'x'; 1 << 20]);
-  let app = router(serving(config, methods)).route("/app", get(app_body.clone()));
+  let app = router(serving(config, ping_services())).route("/app", get(app_body.clone()));
   let address_large = runtime.block_on(timed_listener(app, Duration::from_secs(10)));
   http(
     c,

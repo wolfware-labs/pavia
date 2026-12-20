@@ -16,7 +16,8 @@ use pavia_proto::session_id::SessionId;
 
 use crate::broker::Envelope;
 use crate::encoded::admit;
-use crate::methods::{ClientMethods, MethodName, MethodRegistry, notify_declared};
+use crate::methods::{ClientMethods, MethodName, notify_declared};
+use crate::service::Services;
 use crate::sessions::{CallError, CallOptions, GroupName, Registry, Target, TooManyGroups};
 use crate::websocket;
 
@@ -30,13 +31,13 @@ pub struct EndpointContext(Arc<Delivery>);
 
 impl EndpointContext {
   /// Builds a handle from the endpoint's [configuration](websocket::Endpoint::config) and
-  /// the same registry and methods passed to [`session::run`](crate::session::run).
+  /// the same registry and [`Services`] passed to [`session::run`](crate::session::run).
   /// Register all client methods first. The handle keeps the declarations it sees here.
   #[must_use]
-  pub fn new<H>(registry: Registry, methods: &MethodRegistry<H>, endpoint: &websocket::Config) -> Self {
+  pub fn new(registry: Registry, services: &Services, endpoint: &websocket::Config) -> Self {
     Self(Arc::new(Delivery::new(
       registry,
-      Arc::clone(methods.client_declarations()),
+      Arc::clone(services.registry.client_declarations()),
       endpoint.session().codecs(),
     )))
   }
