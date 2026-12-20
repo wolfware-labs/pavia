@@ -17,7 +17,8 @@ would, from released artifacts and not from the checkout.
 
 Both modes then:
 
-  1. build the example as src/main.rs of a scratch project whose only dependencies are the
+  1. build the example as src/main.rs of a scratch project, copying every folder beside the example
+     that holds a mod.rs file. The only dependencies are the
      server crate at the exact version and the --with crates, taken with their requirement and
      features from the server crate's dev-dependencies;
   2. install the CLI crate and run its codegen ts command over the manifest file;
@@ -188,10 +189,12 @@ fi
 
 mkdir -p "$work/app/src"
 cp "$example" "$work/app/src/main.rs"
-browser=$(dirname "$example")/browser
-if [ -f "$browser/mod.rs" ] && grep -Eq '^[[:space:]]*mod[[:space:]]+browser[[:space:]]*;' "$example"; then
-  cp -R "$browser" "$work/app/src/"
-fi
+examples=$(dirname "$example")
+for dir in "$examples"/*/; do
+  dir=${dir%/}
+  [ -f "$dir/mod.rs" ] || continue
+  cp -R "$dir" "$work/app/src/" || fail "copying $dir failed"
+done
 cat >"$work/app/Cargo.toml" <<EOF
 [package]
 name = "out-of-tree-app"
