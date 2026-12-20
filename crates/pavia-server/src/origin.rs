@@ -47,9 +47,6 @@ impl AllowedOrigins {
   }
 
   fn insert(&mut self, entry: &str) -> Option<()> {
-    if !entry.is_ascii() || entry.len() > MAX_ORIGIN {
-      return None;
-    }
     let lower = entry.to_ascii_lowercase();
     if lower == "null" {
       self.entries.insert(lower);
