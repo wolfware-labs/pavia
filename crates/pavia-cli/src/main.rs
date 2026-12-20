@@ -10,8 +10,6 @@
 
 mod report;
 
-use report::Format;
-
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, Read as _};
@@ -20,6 +18,8 @@ use std::process::ExitCode;
 
 use pavia_codegen::typescript::Naming;
 use pavia_contract::manifest::{Document, MAX_MANIFEST_BYTES, Manifest, escaped};
+
+use crate::report::Format;
 
 const USAGE: &str =
   "usage: pavia codegen ts <manifest.json> --out <dir> [--names identity|camel]\n       pavia contract diff OLD NEW [--json]";
