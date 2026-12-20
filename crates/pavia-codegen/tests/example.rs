@@ -7,23 +7,52 @@
 //!
 //! After a deliberate change to the generator or a manifest, regenerate the files with
 //! `PAVIA_UPDATE_GENERATED=1 cargo test -p pavia-codegen --test example`.
+//! As in `pavia_server::manifest::check_committed`, only the exact value `1` requests an update.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 
 use pavia_codegen::typescript::{Naming, generate_with};
 use pavia_contract::manifest::Manifest;
 
+#[test]
+fn updates_only_for_an_explicit_one() {
+  for (value, expected) in [
+    (None, false),
+    (Some(""), false),
+    (Some("0"), false),
+    (Some("1"), true),
+    (Some(" 1"), false),
+    (Some("true"), false),
+  ] {
+    assert_eq!(update_requested(value.map(OsStr::new)), expected, "{value:?}");
+  }
+}
+
+#[cfg(unix)]
+#[test]
+fn ignores_a_non_utf8_update_request() {
+  use std::os::unix::ffi::OsStrExt;
+
+  assert!(!update_requested(Some(OsStr::from_bytes(b"1\xff"))));
+}
+
+fn update_requested(value: Option<&OsStr>) -> bool {
+  value == Some(OsStr::new("1"))
+}
+
 fn root() -> PathBuf {
   Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
 fn keeps_current(manifest: &str, naming: Naming, modules: &[&str]) {
+  let update = update_requested(env::var_os("PAVIA_UPDATE_GENERATED").as_deref());
   let manifest = fs::read_to_string(root().join(manifest)).unwrap();
   let code = generate_with(&Manifest::read(&manifest).unwrap(), naming).unwrap();
   for module in modules {
     let committed = root().join(module);
-    if env::var_os("PAVIA_UPDATE_GENERATED").is_some() {
+    if update {
       fs::write(&committed, &code).unwrap();
     }
     assert_eq!(

@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::fs;
 use std::io;
 
@@ -7,8 +8,33 @@ use pavia_proto::data::Value;
 use pavia_proto::stream::Shape;
 use serde_json::json;
 
-use super::{ExportError, Problem, export, fingerprint, manifest, render, write};
+use super::{
+  CheckError, ExportError, Problem, check_committed, check_or_update, export, fingerprint, manifest, render, update_requested,
+  write,
+};
 use crate::methods::{Handler, MethodEntry, MethodRegistry};
+
+#[test]
+fn updates_only_for_an_explicit_one() {
+  for (value, expected) in [
+    (None, false),
+    (Some(""), false),
+    (Some("0"), false),
+    (Some("1"), true),
+    (Some(" 1"), false),
+    (Some("true"), false),
+  ] {
+    assert_eq!(update_requested(value.map(OsStr::new)), expected, "{value:?}");
+  }
+}
+
+#[cfg(unix)]
+#[test]
+fn ignores_a_non_utf8_update_request() {
+  use std::os::unix::ffi::OsStrExt;
+
+  assert!(!update_requested(Some(OsStr::from_bytes(b"1\xff"))));
+}
 
 fn handler(params: usize) -> Handler {
   Handler::new(params, |_| async { Value::Null })
@@ -384,6 +410,93 @@ fn joins_several_errors_one_per_line() {
     manifest("app", &methods).unwrap_err().to_string(),
     "server method s/a: a server_stream call needs `yields`\nserver method s/b: a server_stream call needs `yields`"
   );
+}
+
+#[test]
+fn reports_missing_and_stale_manifests_with_the_same_update_command() {
+  let dir = tempfile::tempdir().unwrap();
+  let path = dir.path().join("manifest.json");
+  let methods = server(vec![("s/get", call(Shape::Unary).returns::<u8>())]);
+  let missing = check_or_update("app", &methods, &path, false).unwrap_err();
+  assert!(matches!(&missing, CheckError::Stale { path: file } if file == &path));
+  assert!(!path.exists());
+  let message = format!(
+    "{} is out of date. Rerun this test with PAVIA_UPDATE_MANIFEST=1",
+    path.display()
+  );
+  assert_eq!(missing.to_string(), message);
+  assert_eq!(format!("{missing:?}"), message);
+
+  let current = render("app", &methods).unwrap();
+  let renamed = render("alt", &methods).unwrap();
+  let oversized = vec![0; pavia_contract::manifest::MAX_MANIFEST_BYTES + 1];
+  for bytes in [
+    b"".as_slice(),
+    &[0xff],
+    renamed.as_bytes(),
+    &current.as_bytes()[..current.len() - 1],
+    format!("{current} ").as_bytes(),
+    &oversized,
+  ] {
+    fs::write(&path, bytes).unwrap();
+    let stale = check_or_update("app", &methods, &path, false).unwrap_err();
+    assert!(matches!(stale, CheckError::Stale { .. }));
+    assert_eq!(format!("{stale:?}"), message);
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+  }
+}
+
+#[test]
+fn creates_or_replaces_the_manifest_with_the_rendered_bytes_on_request() {
+  let dir = tempfile::tempdir().unwrap();
+  let path = dir.path().join("manifest.json");
+  let methods = server(vec![("s/get", call(Shape::Unary).returns::<u8>())]);
+  let expected = render("app", &methods).unwrap();
+  for previous in [None, Some("stale")] {
+    if let Some(text) = previous {
+      fs::write(&path, text).unwrap();
+    }
+    check_or_update("app", &methods, &path, true).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), expected.as_bytes());
+    check_or_update("app", &methods, &path, false).unwrap();
+    check_committed("app", &methods, &path).unwrap();
+  }
+}
+
+#[test]
+fn never_creates_or_replaces_a_manifest_for_an_invalid_registry() {
+  let dir = tempfile::tempdir().unwrap();
+  let path = dir.path().join("manifest.json");
+  let methods = server(vec![("s/get", MethodEntry::call(handler(2)).param::<u8>("a"))]);
+  for previous in [None, Some("unchanged")] {
+    if let Some(text) = previous {
+      fs::write(&path, text).unwrap();
+    }
+    for result in [
+      check_or_update("app", &methods, &path, true),
+      check_committed("app", &methods, &path),
+    ] {
+      assert!(matches!(result, Err(CheckError::Export(ExportError::Signatures(_)))));
+    }
+    match previous {
+      Some(text) => assert_eq!(fs::read_to_string(&path).unwrap(), text),
+      None => assert!(!path.exists()),
+    }
+  }
+}
+
+#[test]
+fn distinguishes_manifest_io_errors_from_stale_files() {
+  let dir = tempfile::tempdir().unwrap();
+  let methods = MethodRegistry::new();
+  let read = check_or_update("app", &methods, dir.path(), false).unwrap_err();
+  assert!(matches!(&read, CheckError::Read { path, .. } if path == dir.path()));
+  assert!(read.to_string().contains(&dir.path().display().to_string()));
+  assert!(matches!(
+    check_or_update("app", &methods, dir.path(), true),
+    Err(CheckError::Export(ExportError::Io(_)))
+  ));
+  assert!(check_committed("app", &methods, dir.path()).is_err());
 }
 
 #[test]

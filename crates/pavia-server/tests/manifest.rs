@@ -102,14 +102,7 @@ fn committed() -> PathBuf {
 #[test]
 fn keeps_the_committed_manifest_current() {
   let methods = registry(server_methods(), client_methods());
-  if env::var_os("PAVIA_UPDATE_MANIFEST").is_some() {
-    manifest::export(NAME, &methods, committed()).unwrap();
-  }
-  let committed = fs::read_to_string(committed()).unwrap();
-  assert!(
-    manifest::render(NAME, &methods).unwrap() == committed,
-    "tests/manifest/example.json is out of date: run PAVIA_UPDATE_MANIFEST=1 cargo test -p pavia-server --test manifest"
-  );
+  manifest::check_committed(NAME, &methods, committed()).unwrap();
 }
 
 #[test]

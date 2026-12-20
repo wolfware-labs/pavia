@@ -272,10 +272,10 @@ async fn main() -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
+  use std::env;
   use std::num::{IntErrorKind, ParseIntError};
   use std::path::PathBuf;
   use std::time::Duration;
-  use std::{env, fs};
 
   use pavia_server::manifest;
   use pavia_server::methods::{HandlerError, StatusError};
@@ -525,13 +525,6 @@ mod tests {
   #[test]
   fn keeps_the_committed_manifest_current() {
     let methods = methods(CONFIRM_DEADLINE).unwrap();
-    if env::var_os("PAVIA_UPDATE_MANIFEST").is_some() {
-      manifest::export("demo", &methods, committed()).unwrap();
-    }
-    let committed = fs::read_to_string(committed()).unwrap_or_default();
-    assert!(
-      manifest::render("demo", &methods).unwrap() == committed,
-      "tests/manifest/demo.json is out of date: run PAVIA_UPDATE_MANIFEST=1 cargo test -p pavia-server --example demo"
-    );
+    manifest::check_committed("demo", &methods, committed()).unwrap();
   }
 }

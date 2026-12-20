@@ -7,7 +7,6 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::{env, fs};
 
 use axum::Router;
 use axum::middleware::from_fn_with_state;
@@ -103,26 +102,14 @@ where
   pavia_axum::serve(listener, router, head_timeout).await.map_err(Into::into)
 }
 
-/// Checks an example's committed manifest, updating it when `PAVIA_UPDATE_MANIFEST` is set.
+/// Checks an example's committed manifest, updating it only when `PAVIA_UPDATE_MANIFEST` is `1`.
 ///
 /// # Panics
 ///
-/// Panics if exporting fails or the committed manifest differs from the registered methods.
+/// Panics if [`manifest::check_committed`] fails.
 pub fn keep_current(name: &str, methods: &MethodRegistry<Handler>) {
   let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(name).join("manifest.json");
-  check_manifest(name, methods, &path, env::var_os("PAVIA_UPDATE_MANIFEST").is_some());
-}
-
-fn check_manifest(name: &str, methods: &MethodRegistry<Handler>, path: &Path, update: bool) {
-  if update {
-    manifest::export(name, methods, path).unwrap();
-  }
-  let committed = fs::read_to_string(path).unwrap_or_default();
-  assert!(
-    manifest::render(name, methods).unwrap() == committed,
-    "{} is out of date. Run PAVIA_UPDATE_MANIFEST=1 cargo test -p pavia-examples --example {name}",
-    path.display()
-  );
+  manifest::check_committed(name, methods, path).unwrap();
 }
 
 #[cfg(test)]
