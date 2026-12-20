@@ -83,9 +83,13 @@ fn rejected(batch: Batch<'static>) -> RegisterError {
   let mut services = Services::new();
   register_server_method(&mut services, "hello/manual", call().idempotent()).unwrap();
   register_client_method(&mut services, "hello/manual", MethodEntry::notify(())).unwrap();
-  let before = manifest::render("app", &services).unwrap();
+  rejected_by(&mut services, batch)
+}
+
+fn rejected_by(services: &mut Services, batch: Batch<'static>) -> RegisterError {
+  let before = manifest::render("app", services).unwrap();
   let error = services.add(Declarations(batch)).unwrap_err();
-  assert_eq!(manifest::render("app", &services).unwrap(), before);
+  assert_eq!(manifest::render("app", services).unwrap(), before);
   error
 }
 
@@ -122,5 +126,89 @@ fn invalid_names_leave_both_sides_unchanged() {
     Batch::Client(vec![("hello/one", MethodEntry::call(())), ("bad", MethodEntry::call(()))]),
   ] {
     assert!(matches!(rejected(batch), RegisterError::InvalidName(_)));
+  }
+}
+
+mod other {
+  #[derive(pavia_contract::Contract)]
+  pub struct Shared(pub ());
+}
+
+#[derive(pavia_contract::Contract)]
+struct Shared(u64);
+
+#[test]
+fn rejects_conflicting_server_types_in_one_batch() {
+  let batch = Batch::Server(vec![
+    ("hello/a", call().returns::<Shared>()),
+    ("hello/b", call().returns::<other::Shared>()),
+  ]);
+  assert!(matches!(rejected(batch), RegisterError::Types(_)));
+}
+
+#[test]
+fn rejects_conflicting_client_types_in_one_batch() {
+  let batch = Batch::Client(vec![
+    ("hello/a", MethodEntry::call(()).returns::<Shared>()),
+    ("hello/b", MethodEntry::call(()).returns::<other::Shared>()),
+  ]);
+  assert!(matches!(rejected(batch), RegisterError::Types(_)));
+}
+
+#[test]
+fn rejects_types_conflicting_with_a_previous_registration_on_either_side() {
+  let server = || Batch::Server(vec![("hello/a", call().returns::<Shared>())]);
+  let client = || Batch::Client(vec![("hello/b", MethodEntry::call(()).returns::<other::Shared>())]);
+  for (first, second) in [(server(), client()), (client(), server())] {
+    let mut services = Services::new();
+    services.add(Declarations(first)).unwrap();
+    assert!(matches!(rejected_by(&mut services, second), RegisterError::Types(_)));
+  }
+}
+
+fn batches(names: [&'static str; 2]) -> [Batch<'static>; 2] {
+  [
+    Batch::Server(names.map(|name| (name, call())).into()),
+    Batch::Client(names.map(|name| (name, MethodEntry::call(()))).into()),
+  ]
+}
+
+#[test]
+fn reports_invalid_names_and_duplicates_in_batch_order() {
+  for batch in batches(["bad", "hello/manual"]) {
+    assert!(matches!(rejected(batch), RegisterError::InvalidName(_)));
+  }
+  for batch in batches(["hello/manual", "bad"]) {
+    assert_eq!(rejected(batch), RegisterError::Duplicate("hello/manual".parse().unwrap()));
+  }
+}
+
+#[test]
+fn reports_bad_signatures_before_later_duplicates() {
+  for batch in [
+    Batch::Server(vec![("hello/a", call().param::<bool>("extra")), ("hello/manual", call())]),
+    Batch::Client(vec![
+      ("hello/a", MethodEntry::notify(()).returns::<bool>()),
+      ("hello/manual", MethodEntry::notify(())),
+    ]),
+  ] {
+    assert!(matches!(rejected(batch), RegisterError::Signatures(_)));
+  }
+}
+
+#[test]
+fn reports_the_first_of_two_registered_names() {
+  let mut services = Services::new();
+  let names = ["hello/a", "hello/b"];
+  for batch in batches(names) {
+    services.add(Declarations(batch)).unwrap();
+  }
+  for order in [names, [names[1], names[0]]] {
+    for batch in batches(order) {
+      assert_eq!(
+        rejected_by(&mut services, batch),
+        RegisterError::Duplicate(order[0].parse().unwrap())
+      );
+    }
   }
 }

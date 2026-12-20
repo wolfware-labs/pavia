@@ -204,7 +204,7 @@ const fn side_name(side: Side) -> &'static str {
   }
 }
 
-fn sorted<'a, E>(methods: impl Iterator<Item = (&'a MethodName, &'a E)>) -> Vec<(&'a MethodName, &'a E)> {
+pub(crate) fn sorted<'a, E>(methods: impl Iterator<Item = (&'a MethodName, &'a E)>) -> Vec<(&'a MethodName, &'a E)> {
   let mut methods: Vec<_> = methods.collect();
   methods.sort_by_key(|(name, _)| *name);
   methods

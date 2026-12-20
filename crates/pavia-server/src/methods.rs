@@ -840,7 +840,11 @@ impl<H> MethodRegistry<H> {
   /// [`RegisterError`] for a name that breaks §8.1 or that the client side already has; the
   /// registered method stays as it was.
   pub fn register_client_method(&mut self, name: &str, method: MethodEntry<()>) -> Result<(), RegisterError> {
-    register(Arc::make_mut(&mut self.client), MethodName::parse(name)?, method)
+    self.register_client_entry(MethodName::parse(name)?, method)
+  }
+
+  fn register_client_entry(&mut self, name: MethodName, method: MethodEntry<()>) -> Result<(), RegisterError> {
+    register(Arc::make_mut(&mut self.client), name, method)
   }
 
   /// The server method `name`, which a CALL or NOTIFY from the client resolves to.
@@ -875,14 +879,20 @@ impl<H> MethodRegistry<H> {
   }
 }
 
+impl MethodRegistry<Handler> {
+  fn register_typed(&mut self, name: MethodName, mut method: MethodEntry<Handler>) -> Result<(), RegisterError> {
+    method.typing = Some(Arc::new(Typing::resolve(&name, &method)?));
+    register(&mut self.server, name, method)
+  }
+}
+
 pub(crate) mod registration {
-  use std::collections::HashMap;
   use std::sync::Arc;
 
   use pavia_contract::TypeTable;
 
-  use super::{Handler, MethodEntry, MethodName, RegisterError, Typing, register};
-  use crate::manifest::resolve_client_method;
+  use super::{Handler, MethodEntry, MethodName, MethodRegistry, RegisterError};
+  use crate::manifest::{resolve_client_method, resolve_server_method, sorted};
   use crate::service::Services;
 
   pub enum Batch<'a> {
@@ -891,39 +901,41 @@ pub(crate) mod registration {
   }
 
   pub fn register_service(services: &mut Services, batch: Batch<'_>) -> Result<(), RegisterError> {
-    let mut staged = Services::new();
+    let mut staged = MethodRegistry::new();
     let methods = &mut services.registry;
     match batch {
       Batch::Server(entries) => {
         for (name, entry) in entries {
-          register_typed(&mut staged, name, entry)?;
+          let name = MethodName::parse(name)?;
+          if methods.server_method(name.as_str()).is_some() || staged.server_method(name.as_str()).is_some() {
+            return Err(RegisterError::Duplicate(name));
+          }
+          staged.register_typed(name, entry)?;
         }
-        check_duplicates(&methods.server, &staged.registry.server)?;
-        methods.server.extend(staged.registry.server);
       }
       Batch::Client(entries) => {
+        let mut scratch = TypeTable::new();
         for (name, entry) in entries {
-          register_client_method(&mut staged, name, entry)?;
+          let name = MethodName::parse(name)?;
+          if methods.client_method(name.as_str()).is_some() || staged.client_method(name.as_str()).is_some() {
+            return Err(RegisterError::Duplicate(name));
+          }
+          resolve_client_method(&name, &entry, &mut scratch).map_err(RegisterError::Signatures)?;
+          staged.register_client_entry(name, entry)?;
         }
-        let client = Arc::unwrap_or_clone(staged.registry.client);
-        check_duplicates(&methods.client, &client)?;
-        let mut table = TypeTable::new();
-        for (name, entry) in &client {
-          resolve_client_method(name, entry, &mut table).map_err(RegisterError::Signatures)?;
-        }
-        table.finish().map_err(RegisterError::Types)?;
-        Arc::make_mut(&mut methods.client).extend(client);
       }
     }
-    Ok(())
-  }
-
-  fn check_duplicates<H>(
-    registered: &HashMap<MethodName, MethodEntry<H>>,
-    staged: &HashMap<MethodName, MethodEntry<H>>,
-  ) -> Result<(), RegisterError> {
-    if let Some(name) = staged.keys().find(|name| registered.contains_key(*name)) {
-      return Err(RegisterError::Duplicate(name.clone()));
+    let mut table = TypeTable::new();
+    for (name, entry) in sorted(methods.server_methods().chain(staged.server_methods())) {
+      resolve_server_method(name, entry, &mut table).map_err(RegisterError::Signatures)?;
+    }
+    for (name, entry) in sorted(methods.client_methods().chain(staged.client_methods())) {
+      resolve_client_method(name, entry, &mut table).map_err(RegisterError::Signatures)?;
+    }
+    table.finish().map_err(RegisterError::Types)?;
+    methods.server.extend(staged.server);
+    if !staged.client.is_empty() {
+      Arc::make_mut(&mut methods.client).extend(Arc::unwrap_or_clone(staged.client));
     }
     Ok(())
   }
@@ -940,10 +952,8 @@ pub(crate) mod registration {
     services.registry.register_client_method(name, method)
   }
 
-  pub fn register_typed(services: &mut Services, name: &str, mut method: MethodEntry<Handler>) -> Result<(), RegisterError> {
-    let name = MethodName::parse(name)?;
-    method.typing = Some(Arc::new(Typing::resolve(&name, &method)?));
-    register(&mut services.registry.server, name, method)
+  pub fn register_typed(services: &mut Services, name: &str, method: MethodEntry<Handler>) -> Result<(), RegisterError> {
+    services.registry.register_typed(MethodName::parse(name)?, method)
   }
 }
 
