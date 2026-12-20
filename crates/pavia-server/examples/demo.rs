@@ -48,9 +48,11 @@ use tokio::net::TcpListener;
 
 const MAX_NAME_CHARS: u32 = 40;
 
-#[derive(Debug, PartialEq, Eq, Contract)]
+#[derive(Debug, PartialEq, Eq, Contract, ServiceError)]
 enum NameError {
+  #[service_error(status = InvalidArgument, msg = "the name is empty")]
   Empty,
+  #[service_error(status = InvalidArgument, msg = "the name is longer than {max} characters")]
   TooLong { max: u32 },
 }
 
@@ -65,16 +67,6 @@ fn check_name(name: &str) -> Result<&str, NameError> {
   Ok(name)
 }
 
-impl ServiceError for NameError {
-  fn into_status(self) -> StatusError<Self> {
-    let message = match self {
-      Self::Empty => "the name is empty".to_owned(),
-      Self::TooLong { max } => format!("the name is longer than {max} characters"),
-    };
-    invalid_argument(message).with_detail(self)
-  }
-}
-
 fn invalid_argument(message: String) -> StatusError {
   let invalid = ErrorStatus::try_from(StatusCode::InvalidArgument).expect("INVALID_ARGUMENT is an error status");
   StatusError::new(invalid, message)
@@ -82,14 +74,14 @@ fn invalid_argument(message: String) -> StatusError {
 
 #[service(rename = "greeting")]
 trait Greeting {
-  async fn hello(&self, name: String) -> Result<String, HandlerError<NameError>>;
+  async fn hello(&self, name: String) -> Result<String, NameError>;
 }
 
 struct Greeter;
 
 impl Greeting for Greeter {
-  async fn hello(&self, name: String) -> Result<String, HandlerError<NameError>> {
-    let name = check_name(&name).map_err(NameError::into_status)?;
+  async fn hello(&self, name: String) -> Result<String, NameError> {
+    let name = check_name(&name)?;
     Ok(format!("Hello, {name}!"))
   }
 }
@@ -382,8 +374,14 @@ mod tests {
 
   #[tokio::test]
   async fn refuses_to_greet_nobody() {
-    let error = status(Greeter.hello(" ".into()).await.unwrap_err());
-    assert_eq!(error, NameError::Empty.into_status());
+    let result: Result<String, NameError> = Greeter.hello(" ".into()).await;
+    assert_eq!(result, Err(NameError::Empty));
+  }
+
+  #[tokio::test]
+  async fn rejects_long_names_with_the_declared_limit() {
+    let error = Greeter.hello("x".repeat(41)).await.unwrap_err();
+    assert_eq!(error, NameError::TooLong { max: 40 });
   }
 
   #[test]
