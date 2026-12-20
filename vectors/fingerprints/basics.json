@@ -2305,6 +2305,427 @@
         }
       },
       "error": "not_an_array"
+    },
+    {
+      "id": "optional-false",
+      "spec": [
+        "12.2",
+        "12.5"
+      ],
+      "note": "A required field omits optional.",
+      "manifest": {
+        "pavia": 1,
+        "name": "app",
+        "services": [],
+        "channels": [],
+        "datagrams": [],
+        "types": {
+          "Point": {
+            "struct": {
+              "fields": [
+                {
+                  "name": "x",
+                  "type": "u8",
+                  "optional": false
+                }
+              ]
+            }
+          }
+        }
+      },
+      "error": "default"
+    },
+    {
+      "id": "missing-services",
+      "spec": [
+        "12.2",
+        "12.5"
+      ],
+      "note": "The services collection is required even when empty.",
+      "manifest": {
+        "pavia": 1,
+        "name": "app",
+        "channels": [],
+        "datagrams": [],
+        "types": {}
+      },
+      "error": "missing"
+    },
+    {
+      "id": "missing-channels",
+      "spec": [
+        "12.2",
+        "12.5"
+      ],
+      "note": "The channels collection is required even when empty.",
+      "manifest": {
+        "pavia": 1,
+        "name": "app",
+        "services": [],
+        "datagrams": [],
+        "types": {}
+      },
+      "error": "missing"
+    },
+    {
+      "id": "missing-datagrams",
+      "spec": [
+        "12.2",
+        "12.5"
+      ],
+      "note": "The datagrams collection is required even when empty.",
+      "manifest": {
+        "pavia": 1,
+        "name": "app",
+        "services": [],
+        "channels": [],
+        "types": {}
+      },
+      "error": "missing"
+    },
+    {
+      "id": "missing-types",
+      "spec": [
+        "12.2",
+        "12.5"
+      ],
+      "note": "The types collection is required even when empty.",
+      "manifest": {
+        "pavia": 1,
+        "name": "app",
+        "services": [],
+        "channels": [],
+        "datagrams": []
+      },
+      "error": "missing"
+    },
+    {
+      "id": "missing-server-methods",
+      "spec": [
+        "12.2",
+        "12.5"
+      ],
+      "note": "The server_methods collection is required even when empty.",
+      "manifest": {
+        "pavia": 1,
+        "name": "app",
+        "services": [
+          {
+            "name": "chat",
+            "client_methods": []
+          }
+        ],
+        "channels": [],
+        "datagrams": [],
+        "types": {}
+      },
+      "error": "missing"
+    },
+    {
+      "id": "missing-client-methods",
+      "spec": [
+        "12.2",
+        "12.5"
+      ],
+      "note": "The client_methods collection is required even when empty.",
+      "manifest": {
+        "pavia": 1,
+        "name": "app",
+        "services": [
+          {
+            "name": "chat",
+            "server_methods": []
+          }
+        ],
+        "channels": [],
+        "datagrams": [],
+        "types": {}
+      },
+      "error": "missing"
+    },
+    {
+      "id": "missing-fields",
+      "spec": [
+        "12.2",
+        "12.5"
+      ],
+      "note": "The fields collection is required even when empty.",
+      "manifest": {
+        "pavia": 1,
+        "name": "app",
+        "services": [],
+        "channels": [],
+        "datagrams": [],
+        "types": {
+          "T": {
+            "struct": {}
+          }
+        }
+      },
+      "error": "missing"
+    },
+    {
+      "id": "missing-variants",
+      "spec": [
+        "12.2",
+        "12.5"
+      ],
+      "note": "The variants collection is required even when empty.",
+      "manifest": {
+        "pavia": 1,
+        "name": "app",
+        "services": [],
+        "channels": [],
+        "datagrams": [],
+        "types": {
+          "T": {
+            "enum": {}
+          }
+        }
+      },
+      "error": "missing"
+    },
+    {
+      "id": "type-named-struct",
+      "spec": [
+        "12.2",
+        "12.5"
+      ],
+      "note": "The name struct denotes a type here.",
+      "manifest": {
+        "pavia": 1,
+        "name": "app",
+        "services": [],
+        "channels": [],
+        "datagrams": [],
+        "types": {
+          "struct": {
+            "alias": "u8"
+          }
+        }
+      },
+      "canonical": "{\"channels\":[],\"datagrams\":[],\"pavia\":1,\"services\":[],\"types\":{\"struct\":{\"alias\":\"u8\"}}}",
+      "fingerprint": "970122cfa9f1390e26440de57d9692e3497dbba4e8d0400445649fcbfd0484a9"
+    },
+    {
+      "id": "type-named-enum",
+      "spec": [
+        "12.2",
+        "12.5"
+      ],
+      "note": "The name enum denotes a type here.",
+      "manifest": {
+        "pavia": 1,
+        "name": "app",
+        "services": [],
+        "channels": [],
+        "datagrams": [],
+        "types": {
+          "enum": {
+            "alias": "u8"
+          }
+        }
+      },
+      "canonical": "{\"channels\":[],\"datagrams\":[],\"pavia\":1,\"services\":[],\"types\":{\"enum\":{\"alias\":\"u8\"}}}",
+      "fingerprint": "4eeece17d943eb8923589e132b81a247768098c6e7d9dd8ded37aea98ff5b7f1"
+    },
+    {
+      "id": "type-named-fields",
+      "spec": [
+        "12.2",
+        "12.5"
+      ],
+      "note": "The name fields denotes a type here.",
+      "manifest": {
+        "pavia": 1,
+        "name": "app",
+        "services": [],
+        "channels": [],
+        "datagrams": [],
+        "types": {
+          "fields": {
+            "alias": "u8"
+          }
+        }
+      },
+      "canonical": "{\"channels\":[],\"datagrams\":[],\"pavia\":1,\"services\":[],\"types\":{\"fields\":{\"alias\":\"u8\"}}}",
+      "fingerprint": "c34c84c66588ebbfb2092bea249f517641ce03816d549b5f6a2ee5330d679c62"
+    },
+    {
+      "id": "type-named-variants",
+      "spec": [
+        "12.2",
+        "12.5"
+      ],
+      "note": "The name variants denotes a type here.",
+      "manifest": {
+        "pavia": 1,
+        "name": "app",
+        "services": [],
+        "channels": [],
+        "datagrams": [],
+        "types": {
+          "variants": {
+            "alias": "u8"
+          }
+        }
+      },
+      "canonical": "{\"channels\":[],\"datagrams\":[],\"pavia\":1,\"services\":[],\"types\":{\"variants\":{\"alias\":\"u8\"}}}",
+      "fingerprint": "12ea73c88b2fe296cbad11cf80317085080e50d6689b9991a1ad27502111e60f"
+    },
+    {
+      "id": "type-named-services",
+      "spec": [
+        "12.2",
+        "12.5"
+      ],
+      "note": "The name services denotes a type here.",
+      "manifest": {
+        "pavia": 1,
+        "name": "app",
+        "services": [],
+        "channels": [],
+        "datagrams": [],
+        "types": {
+          "services": {
+            "alias": "u8"
+          }
+        }
+      },
+      "canonical": "{\"channels\":[],\"datagrams\":[],\"pavia\":1,\"services\":[],\"types\":{\"services\":{\"alias\":\"u8\"}}}",
+      "fingerprint": "1d40317dadca45ece8a233958e0d0cfbf82b34ad32c299f4c6f9627b41c9bf7d"
+    },
+    {
+      "id": "type-named-server-methods",
+      "spec": [
+        "12.2",
+        "12.5"
+      ],
+      "note": "The name server_methods denotes a type here.",
+      "manifest": {
+        "pavia": 1,
+        "name": "app",
+        "services": [],
+        "channels": [],
+        "datagrams": [],
+        "types": {
+          "server_methods": {
+            "alias": "u8"
+          }
+        }
+      },
+      "canonical": "{\"channels\":[],\"datagrams\":[],\"pavia\":1,\"services\":[],\"types\":{\"server_methods\":{\"alias\":\"u8\"}}}",
+      "fingerprint": "f4344b3672dfe01795d924416a3883012549137a86b3fda280d1621f6658dc53"
+    },
+    {
+      "id": "type-named-client-methods",
+      "spec": [
+        "12.2",
+        "12.5"
+      ],
+      "note": "The name client_methods denotes a type here.",
+      "manifest": {
+        "pavia": 1,
+        "name": "app",
+        "services": [],
+        "channels": [],
+        "datagrams": [],
+        "types": {
+          "client_methods": {
+            "alias": "u8"
+          }
+        }
+      },
+      "canonical": "{\"channels\":[],\"datagrams\":[],\"pavia\":1,\"services\":[],\"types\":{\"client_methods\":{\"alias\":\"u8\"}}}",
+      "fingerprint": "bbefa12d1c174284924a65be3210a647184d3ebe940e79b8f6c44a1c86fa14f4"
+    },
+    {
+      "id": "type-named-channels",
+      "spec": [
+        "12.2",
+        "12.5"
+      ],
+      "note": "The name channels denotes a type here.",
+      "manifest": {
+        "pavia": 1,
+        "name": "app",
+        "services": [],
+        "channels": [],
+        "datagrams": [],
+        "types": {
+          "channels": {
+            "alias": "u8"
+          }
+        }
+      },
+      "canonical": "{\"channels\":[],\"datagrams\":[],\"pavia\":1,\"services\":[],\"types\":{\"channels\":{\"alias\":\"u8\"}}}",
+      "fingerprint": "d82d6d575aa4336fa663b9ed4e092598645de9c667e1cb797e7a7634ffca09f0"
+    },
+    {
+      "id": "type-named-datagrams",
+      "spec": [
+        "12.2",
+        "12.5"
+      ],
+      "note": "The name datagrams denotes a type here.",
+      "manifest": {
+        "pavia": 1,
+        "name": "app",
+        "services": [],
+        "channels": [],
+        "datagrams": [],
+        "types": {
+          "datagrams": {
+            "alias": "u8"
+          }
+        }
+      },
+      "canonical": "{\"channels\":[],\"datagrams\":[],\"pavia\":1,\"services\":[],\"types\":{\"datagrams\":{\"alias\":\"u8\"}}}",
+      "fingerprint": "ef41fac9b0dc2ad452bdafbcd7aa641cabf9e29747637d0a6006985f124527eb"
+    },
+    {
+      "id": "type-named-types",
+      "spec": [
+        "12.2",
+        "12.5"
+      ],
+      "note": "The name types denotes a type here.",
+      "manifest": {
+        "pavia": 1,
+        "name": "app",
+        "services": [],
+        "channels": [],
+        "datagrams": [],
+        "types": {
+          "types": {
+            "alias": "u8"
+          }
+        }
+      },
+      "canonical": "{\"channels\":[],\"datagrams\":[],\"pavia\":1,\"services\":[],\"types\":{\"types\":{\"alias\":\"u8\"}}}",
+      "fingerprint": "08e158cc5a0ef97fbf4d42eeae435a217d0a64ed1512635ad31097b1b997bd1e"
+    },
+    {
+      "id": "type-named-optional",
+      "spec": [
+        "12.2",
+        "12.5"
+      ],
+      "note": "The name optional denotes a type here.",
+      "manifest": {
+        "pavia": 1,
+        "name": "app",
+        "services": [],
+        "channels": [],
+        "datagrams": [],
+        "types": {
+          "optional": {
+            "alias": "u8"
+          }
+        }
+      },
+      "canonical": "{\"channels\":[],\"datagrams\":[],\"pavia\":1,\"services\":[],\"types\":{\"optional\":{\"alias\":\"u8\"}}}",
+      "fingerprint": "6cb09c945fd8f7bf3cb3d73a967a7547e24708ab9d0c33ad39d67d31028fccb6"
     }
   ]
 }

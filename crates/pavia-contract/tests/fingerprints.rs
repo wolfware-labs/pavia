@@ -6,6 +6,7 @@ use pavia_contract::fingerprint::{FingerprintError, canonical, fingerprint};
 fn kind(error: &FingerprintError) -> &'static str {
   match error {
     FingerprintError::NotAnObject { .. } => "not_an_object",
+    FingerprintError::Missing { .. } => "missing",
     FingerprintError::Null { .. } => "null",
     FingerprintError::Default { .. } => "default",
     FingerprintError::NotAnArray { .. } => "not_an_array",

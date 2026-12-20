@@ -1,8 +1,8 @@
 //! The contract fingerprint (§12.5): SHA-256 over a manifest in canonical form.
 //!
 //! [`fingerprint`] reads manifest JSON, from this crate's writer or from anywhere else, and accepts it
-//! only in the one form §12.2 allows: no `null`, no optional field equal to its default (an empty
-//! `params` included), and `services`, `server_methods`, `client_methods`, `channels` and `datagrams`
+//! only with the collections §12.2 requires, including empty ones. It refuses `null` and explicit defaults
+//! such as empty `params` and `"optional": false`. It requires `services`, `server_methods`, `client_methods`, `channels` and `datagrams`
 //! sorted by name in byte order. It then removes every `docs` field and the top-level `name`, which
 //! do not change the contract, writes the rest with the JSON Canonicalization Scheme (RFC 8785) and
 //! hashes those bytes. The fingerprint names one exact contract version and says nothing about
@@ -11,8 +11,8 @@
 //! ```
 //! use pavia_contract::fingerprint::{canonical, fingerprint};
 //!
-//! let manifest = serde_json::json!({"pavia": 1, "name": "app", "services": [], "types": {}});
-//! assert_eq!(canonical(&manifest).unwrap(), r#"{"pavia":1,"services":[],"types":{}}"#);
+//! let manifest = serde_json::json!({"pavia": 1, "name": "app", "services": [], "channels": [], "datagrams": [], "types": {}});
+//! assert_eq!(canonical(&manifest).unwrap(), r#"{"channels":[],"datagrams":[],"pavia":1,"services":[],"types":{}}"#);
 //! assert_eq!(fingerprint(&manifest).unwrap().len(), 32);
 //! ```
 
@@ -44,7 +44,18 @@ pub fn canonical(manifest: &Value) -> Result<String, FingerprintError> {
   let Value::Object(top) = manifest else {
     return Err(FingerprintError::NotAnObject { at: "$".to_owned() });
   };
-  check(manifest)?;
+  check(manifest, None, defaults)?;
+  for key in ["services", "channels", "datagrams", "types"] {
+    require(manifest, key)?;
+  }
+  if let Some(Value::Array(services)) = top.get("services") {
+    for (index, service) in services.iter().enumerate() {
+      for (key, _) in SORTED_IN_SERVICE {
+        require(service, key).map_err(|error| error.under(&format!(".services[{index}]")))?;
+      }
+    }
+  }
+  check(manifest, None, collections)?;
   for (array, key) in SORTED_TOP {
     sorted(top.get(array), key, &format!("$.{array}"))?;
   }
@@ -81,6 +92,12 @@ pub enum FingerprintError {
     /// Where it is.
     at: String,
   },
+  /// A required collection was omitted, even though an empty one must appear.
+  #[error("{at} is missing (spec 12.2)")]
+  Missing {
+    /// The expected location of the collection.
+    at: String,
+  },
   /// A number that is not a finite IEEE-754 double, which RFC 8785 cannot write. serde_json refuses
   /// one when it parses, unless a crate in the build turns on its `arbitrary_precision` feature.
   #[error("{at} is not a finite double, which RFC 8785 cannot write")]
@@ -111,6 +128,7 @@ impl FingerprintError {
   fn under(mut self, step: &str) -> Self {
     let (Self::NotAnObject { at }
     | Self::Null { at }
+    | Self::Missing { at }
     | Self::Default { at }
     | Self::NotADouble { at }
     | Self::NotAnArray { at }
@@ -120,26 +138,32 @@ impl FingerprintError {
   }
 }
 
-/// Refuses a `null`, a number that is not a finite double, and an optional field equal to its default,
-/// anywhere in `value`.
-fn check(value: &Value) -> Result<(), FingerprintError> {
+fn check(
+  value: &Value,
+  field: Option<&str>,
+  inspect: fn(&Value, Option<&str>) -> Result<(), FingerprintError>,
+) -> Result<(), FingerprintError> {
+  inspect(value, field)?;
+  match value {
+    Value::Array(items) => items
+      .iter()
+      .enumerate()
+      .try_for_each(|(index, item)| check(item, None, inspect).map_err(|error| error.under(&format!("[{index}]")))),
+    Value::Object(members) => members.iter().try_for_each(|(key, member)| {
+      let child = (field != Some("types")).then_some(key.as_str());
+      check(member, child, inspect).map_err(|error| error.under(&format!(".{key}")))
+    }),
+    _ => Ok(()),
+  }
+}
+
+fn defaults(value: &Value, field: Option<&str>) -> Result<(), FingerprintError> {
   match value {
     Value::Null => Err(FingerprintError::Null { at: "$".to_owned() }),
     Value::Number(number) if !number.as_f64().is_some_and(f64::is_finite) => {
       Err(FingerprintError::NotADouble { at: "$".to_owned() })
     }
-    Value::Array(items) => items
-      .iter()
-      .enumerate()
-      .try_for_each(|(index, item)| check(item).map_err(|error| error.under(&format!("[{index}]")))),
-    Value::Object(members) => members.iter().try_for_each(|(key, member)| {
-      if is_default(key, member) {
-        Err(FingerprintError::Default { at: "$".to_owned() })
-      } else {
-        check(member)
-      }
-      .map_err(|error| error.under(&format!(".{key}")))
-    }),
+    _ if field.is_some_and(|key| is_default(key, value)) => Err(FingerprintError::Default { at: "$".to_owned() }),
     _ => Ok(()),
   }
 }
@@ -147,10 +171,25 @@ fn check(value: &Value) -> Result<(), FingerprintError> {
 /// Whether `value` is the default of the optional field `key` (§12.2).
 fn is_default(key: &str, value: &Value) -> bool {
   match key {
-    "idempotent" | "open" | "history" => *value == Value::Bool(false),
+    "idempotent" | "open" | "history" | "optional" => *value == Value::Bool(false),
     "returns" => value.as_str() == Some("unit"),
     "params" => value.as_array().is_some_and(Vec::is_empty),
     _ => false,
+  }
+}
+
+fn require(object: &Value, key: &str) -> Result<(), FingerprintError> {
+  if object.get(key).is_none() {
+    return Err(FingerprintError::Missing { at: format!("$.{key}") });
+  }
+  Ok(())
+}
+
+fn collections(value: &Value, field: Option<&str>) -> Result<(), FingerprintError> {
+  match field {
+    Some("struct") => require(value, "fields"),
+    Some("enum") => require(value, "variants"),
+    _ => Ok(()),
   }
 }
 

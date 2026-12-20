@@ -79,6 +79,7 @@ fn writes_numbers_as_ecmascript_does() {
 fn leaves_out_docs_and_the_top_level_name() {
   let documented = json!({
     "pavia": 1,
+    "channels": [], "datagrams": [],
     "name": "one-name",
     "docs": "The app.",
     "services": [{"name": "chat", "docs": "Chat.", "server_methods": [], "client_methods": []}],
@@ -86,6 +87,7 @@ fn leaves_out_docs_and_the_top_level_name() {
   });
   let plain = json!({
     "pavia": 1,
+    "channels": [], "datagrams": [],
     "name": "another-name",
     "services": [{"name": "chat", "server_methods": [], "client_methods": []}],
     "types": {"Room": {"struct": {"fields": [{"name": "name", "type": "string"}]}}}
@@ -97,10 +99,11 @@ fn leaves_out_docs_and_the_top_level_name() {
 
 #[test]
 fn keeps_a_type_named_docs_and_leaves_out_its_docs() {
-  let named_docs = |definition: Value| json!({"pavia": 1, "services": [], "types": {"docs": definition}});
+  let named_docs =
+    |definition: Value| json!({"pavia": 1, "channels": [], "datagrams": [], "services": [], "types": {"docs": definition}});
   assert_eq!(
     canonical(&named_docs(json!({"alias": "string", "docs": "A name."}))).unwrap(),
-    r#"{"pavia":1,"services":[],"types":{"docs":{"alias":"string"}}}"#
+    r#"{"channels":[],"datagrams":[],"pavia":1,"services":[],"types":{"docs":{"alias":"string"}}}"#
   );
   assert_ne!(
     fingerprint(&named_docs(json!({"alias": "string"}))),
@@ -136,17 +139,101 @@ fn refuses_null_and_default_values() {
   assert!(matches!(fingerprint(&example), Err(FingerprintError::Default { .. })));
   let mut example = spec_example();
   example["types"]["Member"]["struct"]["fields"][0]["optional"] = json!(false);
-  assert!(fingerprint(&example).is_ok(), "12.2 lists no default for optional");
+  assert_eq!(
+    fingerprint(&example),
+    Err(FingerprintError::Default {
+      at: "$.types.Member.struct.fields[0].optional".into()
+    })
+  );
   let mut example = spec_example();
   example["types"]["SendError"]["enum"]["open"] = json!(false);
   assert!(matches!(fingerprint(&example), Err(FingerprintError::Default { .. })));
   assert_eq!(
-    fingerprint(&json!({"pavia": 1, "services": [null]})),
+    fingerprint(&complete(json!({"services": [null]}))),
     Err(FingerprintError::Null {
       at: "$.services[0]".into()
     })
   );
   assert_eq!(fingerprint(&json!([])), Err(FingerprintError::NotAnObject { at: "$".into() }));
+}
+
+#[test]
+fn checks_collection_locations_before_order_but_after_defaults() {
+  for (pointer, key, at) in [
+    ("", "services", "$.services"),
+    ("", "channels", "$.channels"),
+    ("", "datagrams", "$.datagrams"),
+    ("", "types", "$.types"),
+    ("/services/0", "server_methods", "$.services[0].server_methods"),
+    ("/services/0", "client_methods", "$.services[0].client_methods"),
+    ("/types/Member/struct", "fields", "$.types.Member.struct.fields"),
+    ("/types/SendError/enum", "variants", "$.types.SendError.enum.variants"),
+    (
+      "/types/SendError/enum/variants/1/type/struct",
+      "fields",
+      "$.types.SendError.enum.variants[1].type.struct.fields",
+    ),
+  ] {
+    let mut doc = spec_example();
+    assert!(
+      doc
+        .pointer_mut(pointer)
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .remove(key)
+        .is_some()
+    );
+    assert_eq!(canonical(&doc), Err(FingerprintError::Missing { at: at.into() }));
+  }
+  let mut doc = json!({"types": {}, "services": "bad"});
+  assert!(canonical(&doc).unwrap_err().to_string().starts_with("$.channels "));
+  doc["history"] = json!(false);
+  assert!(matches!(canonical(&doc), Err(FingerprintError::Default { .. })));
+  doc["history"] = Value::Null;
+  assert!(matches!(canonical(&doc), Err(FingerprintError::Null { .. })));
+}
+
+#[test]
+fn schema_words_in_the_type_table_are_ordinary_type_names() {
+  for name in [
+    "struct",
+    "enum",
+    "fields",
+    "variants",
+    "services",
+    "server_methods",
+    "client_methods",
+    "channels",
+    "datagrams",
+    "types",
+    "optional",
+  ] {
+    let doc = complete(json!({"types": { (name): {"alias": "u8"} }}));
+    let model = crate::manifest::Manifest::read(&doc.to_string()).unwrap();
+    assert_eq!(fingerprint(&doc).unwrap(), model.fingerprint().unwrap());
+  }
+}
+
+fn complete(mut doc: Value) -> Value {
+  let root = doc.as_object_mut().unwrap();
+  for (key, value) in [
+    ("pavia", json!(1)),
+    ("name", json!("app")),
+    ("services", json!([])),
+    ("channels", json!([])),
+    ("datagrams", json!([])),
+    ("types", json!({})),
+  ] {
+    root.entry(key).or_insert(value);
+  }
+  if let Some(services) = doc["services"].as_array_mut() {
+    for service in services.iter_mut().filter_map(Value::as_object_mut) {
+      service.entry("server_methods").or_insert(json!([]));
+      service.entry("client_methods").or_insert(json!([]));
+    }
+  }
+  doc
 }
 
 #[test]
@@ -176,11 +263,14 @@ fn refuses_named_entries_out_of_byte_order_and_keeps_params_in_theirs() {
   ];
   for manifest in unsorted {
     assert!(
-      matches!(fingerprint(&manifest), Err(FingerprintError::Unsorted { .. })),
+      matches!(
+        fingerprint(&complete(manifest.clone())),
+        Err(FingerprintError::Unsorted { .. })
+      ),
       "{manifest}"
     );
   }
-  assert!(fingerprint(&json!({"services": [{"name": "B"}, {"name": "a"}]})).is_ok());
+  assert!(fingerprint(&complete(json!({"services": [{"name": "B"}, {"name": "a"}]}))).is_ok());
 }
 
 #[test]
@@ -189,8 +279,11 @@ fn writes_control_characters_with_their_short_escapes() {
 }
 
 #[test]
-fn fingerprints_a_manifest_without_named_arrays() {
-  assert_eq!(canonical(&json!({"pavia": 1, "name": "app"})).unwrap(), r#"{"pavia":1}"#);
+fn fingerprints_empty_collections() {
+  assert_eq!(
+    canonical(&complete(json!({}))).unwrap(),
+    r#"{"channels":[],"datagrams":[],"pavia":1,"services":[],"types":{}}"#
+  );
 }
 
 #[test]
@@ -205,7 +298,7 @@ fn refuses_named_lists_that_are_not_arrays() {
     ),
   ] {
     assert_eq!(
-      fingerprint(&manifest),
+      fingerprint(&complete(manifest.clone())),
       Err(FingerprintError::NotAnArray { at: at.into() }),
       "{manifest}"
     );
@@ -216,7 +309,7 @@ fn refuses_named_lists_that_are_not_arrays() {
 fn strips_docs_inside_every_top_level_member_but_the_type_names() {
   let manifest = json!({"pavia": 1, "extra": {"docs": "Gone.", "kept": 1}, "types": {"docs": {"alias": "string"}}});
   assert_eq!(
-    canonical(&manifest).unwrap(),
-    r#"{"extra":{"kept":1},"pavia":1,"types":{"docs":{"alias":"string"}}}"#
+    canonical(&complete(manifest)).unwrap(),
+    r#"{"channels":[],"datagrams":[],"extra":{"kept":1},"pavia":1,"services":[],"types":{"docs":{"alias":"string"}}}"#
   );
 }
