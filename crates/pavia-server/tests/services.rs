@@ -197,6 +197,20 @@ fn reports_bad_signatures_before_later_duplicates() {
 }
 
 #[test]
+fn reports_a_staged_duplicate_before_its_invalid_signature() {
+  let name = "hello/one";
+  for batch in [
+    Batch::Server(vec![(name, call()), (name, call().param::<bool>("extra"))]),
+    Batch::Client(vec![
+      (name, MethodEntry::notify(())),
+      (name, MethodEntry::notify(()).returns::<bool>()),
+    ]),
+  ] {
+    assert_eq!(rejected(batch), RegisterError::Duplicate(name.parse().unwrap()));
+  }
+}
+
+#[test]
 fn reports_the_first_of_two_registered_names() {
   let mut services = Services::new();
   let names = ["hello/a", "hello/b"];
