@@ -1681,7 +1681,7 @@ async fn drops_and_logs_a_notification_with_a_wrong_typed_argument() {
   let (log, _logging) = capture_log();
   let (methods, record, _) = notified();
   let mut methods = Arc::try_unwrap(methods).unwrap();
-  let handler = methods.registry.server_method("chat/typing").unwrap().handler.clone();
+  let handler = methods.registry.server_method("chat/typing").unwrap().handler().clone();
   register_typed(&mut methods, "chat/count", MethodEntry::notify(handler).param::<u64>("n")).unwrap();
   let (mut socket, session) = serving_notified(Arc::new(methods)).await;
   send(&mut socket, notification_frame("chat/count", GENERAL)).await;

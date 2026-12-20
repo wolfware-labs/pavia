@@ -220,7 +220,7 @@ fn add<'a>(services: &mut BTreeMap<&'a str, Service>, name: &'a MethodName, add:
 
 /// [`Problem::ParamCount`] when the signature of a server method and its handler disagree.
 fn param_count(entry: &MethodEntry<Handler>) -> Option<Problem> {
-  let (declared, handler) = (entry.signature().params.len(), entry.handler.params());
+  let (declared, handler) = (entry.signature().params.len(), entry.handler().params());
   (declared != handler).then_some(Problem::ParamCount { declared, handler })
 }
 
@@ -228,11 +228,11 @@ fn param_count(entry: &MethodEntry<Handler>) -> Option<Problem> {
 /// method whose handler has another body. [`Problem::NotifyBody`] when a notify method's handler
 /// is not unary.
 fn handler_shape(entry: &MethodEntry<Handler>) -> Option<Problem> {
-  match entry.kind {
-    Kind::Call { shape, .. } if !entry.handler.serves(shape) => Some(Problem::Shape {
+  match entry.kind() {
+    Kind::Call { shape, .. } if !entry.handler().serves(shape) => Some(Problem::Shape {
       shape: manifest_shape(shape).name(),
     }),
-    Kind::Notify if !entry.handler.serves(Shape::Unary) => Some(Problem::NotifyBody),
+    Kind::Notify if !entry.handler().serves(Shape::Unary) => Some(Problem::NotifyBody),
     Kind::Call { .. } | Kind::Notify => None,
   }
 }
@@ -265,7 +265,7 @@ fn method<H>(
   table: &mut TypeTable,
 ) -> Result<Method, Vec<SignatureError>> {
   let signature = entry.signature();
-  let call = match entry.kind {
+  let call = match entry.kind() {
     Kind::Call { shape, idempotent } => call(shape, idempotent, signature, table, &mut found),
     Kind::Notify => {
       unused("notification", signature, &[], &mut found);

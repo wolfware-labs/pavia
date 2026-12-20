@@ -585,13 +585,13 @@ fn validate_call<'m>(
   let Some((name, method)) = methods.server_entry(&call.method) else {
     return Err(Refusal::new(StatusCode::Unimplemented, "unknown method"));
   };
-  let Kind::Call { shape, .. } = method.kind else {
+  let Kind::Call { shape, .. } = method.kind() else {
     return Err(Refusal::new(StatusCode::InvalidArgument, "method takes NOTIFY, not CALL"));
   };
   if Shape::try_from(call.shape) != Ok(shape) {
     return Err(Refusal::new(StatusCode::InvalidArgument, "shape does not match the method"));
   }
-  if !method.handler.serves(shape) {
+  if !method.handler().serves(shape) {
     let msg = format!("the handler does not serve {} calls", manifest_shape(shape).name());
     return Err(Refusal::new(StatusCode::Unimplemented, msg));
   }
@@ -615,7 +615,7 @@ fn arguments(data: &Bytes, codec: Codec, limits: &DataLimits, method: &MethodEnt
       )),
     };
   }
-  let handler = &method.handler;
+  let handler = method.handler();
   let arguments = match data::decode(data, codec, limits) {
     Ok(Value::Array(arguments)) => arguments,
     Ok(_) => return Err(Refusal::new(StatusCode::InvalidArgument, "arguments are not an array")),
@@ -736,7 +736,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
   /// The sink of the call on `stream` that `entry` serves: one that reaches the session for a
   /// server-stream or bidirectional handler, a closed one for any other, so a unary call holds no sender.
   fn yields(&self, stream: u64, entry: &MethodEntry<Handler>) -> Yields {
-    if entry.handler.shape().callee_streams() {
+    if entry.handler().shape().callee_streams() {
       Yields::new(stream, self.codec, self.items.clone(), entry.typing().cloned())
     } else {
       Yields::closed(self.codec)
@@ -755,7 +755,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
   /// handler returns: a real one with a slot in `slots` for a client-stream or bidirectional handler, a closed one
   /// for any other, so a call that takes no items holds no channel.
   fn accepts(&mut self, stream: u64, entry: &MethodEntry<Handler>) -> (Accepts, Option<Arc<AtomicBool>>) {
-    if !entry.handler.shape().caller_streams() {
+    if !entry.handler().shape().caller_streams() {
       return (Accepts::closed(self.codec), None);
     }
     let (delivery, delivered) = mpsc::channel(1);
@@ -793,7 +793,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
       Ok(approved) => approved,
       Err(refusal) => return session.refuse(admission, refusal.status, refusal.msg, Instant::now().into_std()),
     };
-    let (method, handler) = (name.clone(), entry.handler.clone());
+    let (method, handler) = (name.clone(), entry.handler().clone());
     let authorizer = Arc::clone(&self.authorizer);
     let context = self.context();
     let yields = self.yields(stream, entry);

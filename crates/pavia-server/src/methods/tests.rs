@@ -15,9 +15,9 @@ use tokio::sync::mpsc;
 
 use super::{
   AcceptError, Accepts, Delivered, EndpointContext, Finished, Handler, HandlerContext, HandlerError, InvalidMethodName,
-  ItemError, MethodEntry, MethodName, MethodRegistry, Pull, RegisterError, StatusError, Undeclared, Yielded, Yields,
+  ItemError, Kind, MethodEntry, MethodName, MethodRegistry, Pull, RegisterError, StatusError, Undeclared, Yielded, Yields,
 };
-use crate::__private::{Kind, register_typed};
+use crate::__private::register_typed;
 use crate::auth::Principal;
 use crate::manifest::{Problem, SignatureError};
 use crate::service::Services;
@@ -76,19 +76,19 @@ fn binds_parameter_types_in_order_only_for_typed_registration() {
   register_typed(&mut methods, "chat/send", entry.clone()).unwrap();
   methods.registry.register_server_method("chat/raw", entry).unwrap();
   let bound = methods.registry.server_method("chat/send").unwrap();
-  let typing = bound.typing.as_ref().unwrap();
+  let typing = bound.typing().unwrap();
   assert_eq!(
     typing.params,
     Type::Tuple(vec![Primitive::U64.into(), Primitive::String.into()])
   );
-  assert!(methods.registry.server_method("chat/raw").unwrap().typing.is_none());
+  assert!(methods.registry.server_method("chat/raw").unwrap().typing().is_none());
   let clone = bound.clone().param::<String>("c");
   assert!(matches!(
     register_typed(&mut methods, "chat/stale", clone.clone()),
     Err(RegisterError::Signatures(_))
   ));
   methods.registry.register_server_method("chat/clone", clone).unwrap();
-  assert!(methods.registry.server_method("chat/clone").unwrap().typing.is_none());
+  assert!(methods.registry.server_method("chat/clone").unwrap().typing().is_none());
 }
 
 fn client_stream_typing<T: Contract>() -> Arc<super::Typing> {
@@ -186,9 +186,9 @@ fn registers_and_finds_a_server_method() {
   let mut registry = MethodRegistry::new();
   registry.register_server_method("chat/send", MethodEntry::call(1)).unwrap();
   let method = registry.server_method("chat/send").unwrap();
-  assert_eq!(method.handler, 1);
+  assert_eq!(*method.handler(), 1);
   assert_eq!(
-    method.kind,
+    method.kind(),
     Kind::Call {
       shape: Shape::Unary,
       idempotent: false
@@ -204,7 +204,7 @@ fn refuses_a_duplicate_on_the_same_side_and_keeps_the_first() {
     registry.register_server_method("chat/send", MethodEntry::call(2)),
     Err(RegisterError::Duplicate(MethodName::parse("chat/send").unwrap()))
   );
-  assert_eq!(registry.server_method("chat/send").unwrap().handler, 1);
+  assert_eq!(*registry.server_method("chat/send").unwrap().handler(), 1);
   registry
     .register_client_method("ui/alert", MethodEntry::call(()).docs("first"))
     .unwrap();
@@ -221,8 +221,8 @@ fn tells_names_apart_by_case() {
   registry.register_server_method("chat/send", MethodEntry::call(1)).unwrap();
   assert!(registry.server_method("chat/Send").is_none());
   registry.register_server_method("chat/Send", MethodEntry::call(2)).unwrap();
-  assert_eq!(registry.server_method("chat/Send").unwrap().handler, 2);
-  assert_eq!(registry.server_method("chat/send").unwrap().handler, 1);
+  assert_eq!(*registry.server_method("chat/Send").unwrap().handler(), 2);
+  assert_eq!(*registry.server_method("chat/send").unwrap().handler(), 1);
 }
 
 #[test]
@@ -231,8 +231,8 @@ fn keeps_server_and_client_methods_apart() {
   registry.register_client_method("ui/alert", MethodEntry::notify(())).unwrap();
   assert!(registry.server_method("ui/alert").is_none());
   registry.register_server_method("ui/alert", MethodEntry::call(2)).unwrap();
-  assert_eq!(registry.client_method("ui/alert").unwrap().kind, Kind::Notify);
-  assert_eq!(registry.server_method("ui/alert").unwrap().handler, 2);
+  assert_eq!(registry.client_method("ui/alert").unwrap().kind(), Kind::Notify);
+  assert_eq!(*registry.server_method("ui/alert").unwrap().handler(), 2);
 }
 
 #[test]
@@ -247,16 +247,16 @@ fn records_kind_shape_and_idempotence() {
       MethodEntry::call(2).with_shape(Shape::ServerStream).idempotent(),
     )
     .unwrap();
-  assert_eq!(registry.server_method("chat/typing").unwrap().kind, Kind::Notify);
+  assert_eq!(registry.server_method("chat/typing").unwrap().kind(), Kind::Notify);
   assert_eq!(
-    registry.server_method("chat/history").unwrap().kind,
+    registry.server_method("chat/history").unwrap().kind(),
     Kind::Call {
       shape: Shape::ServerStream,
       idempotent: true
     }
   );
   assert_eq!(
-    MethodEntry::call(()).idempotent().with_shape(Shape::Bidirectional).kind,
+    MethodEntry::call(()).idempotent().with_shape(Shape::Bidirectional).kind(),
     Kind::Call {
       shape: Shape::Bidirectional,
       idempotent: true
@@ -267,7 +267,7 @@ fn records_kind_shape_and_idempotence() {
 #[test]
 fn gives_a_notify_method_no_shape_and_no_retries() {
   let method = MethodEntry::notify(1).with_shape(Shape::ServerStream).idempotent();
-  assert_eq!(method.kind, Kind::Notify);
+  assert_eq!(method.kind(), Kind::Notify);
 }
 
 #[test]
@@ -280,13 +280,13 @@ fn lists_the_methods_of_each_side() {
   registry.register_client_method("ui/alert", MethodEntry::notify(())).unwrap();
   let mut server: Vec<_> = registry
     .server_methods()
-    .map(|(name, method)| (name.as_str(), method.handler))
+    .map(|(name, method)| (name.as_str(), *method.handler()))
     .collect();
   server.sort_unstable();
   assert_eq!(server, [("chat/send", 1), ("chat/typing", 2)]);
   let client: Vec<_> = registry
     .client_methods()
-    .map(|(name, method)| (name.as_str(), method.kind))
+    .map(|(name, method)| (name.as_str(), method.kind()))
     .collect();
   assert_eq!(client, [("ui/alert", Kind::Notify)]);
 }
