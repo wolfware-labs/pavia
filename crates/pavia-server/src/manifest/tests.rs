@@ -1,6 +1,7 @@
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
+use std::process::Command;
 
 use pavia_contract::schema::Type;
 use pavia_contract::{Contract, TypeError, TypeTable};
@@ -500,6 +501,52 @@ fn ignores_a_non_utf8_update_request() {
   use std::os::unix::ffi::OsStrExt;
 
   assert!(!update_requested(Some(OsStr::from_bytes(b"1\xff"))));
+}
+
+#[test]
+fn checks_the_manifest_named_by_the_parent() {
+  let Some(path) = std::env::var_os("PAVIA_MANIFEST_CHILD") else {
+    return;
+  };
+  let methods = server(vec![("s/get", call(Shape::Unary).returns::<u8>())]);
+  check_committed("app", &methods, path).unwrap();
+}
+
+#[test]
+fn reads_the_update_request_from_the_environment() {
+  let methods = server(vec![("s/get", call(Shape::Unary).returns::<u8>())]);
+  for value in [None, Some(""), Some("0"), Some("1")] {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("manifest.json");
+    fs::write(&path, "stale").unwrap();
+    let mut child = Command::new(std::env::current_exe().unwrap());
+    child
+      .args([
+        "--exact",
+        "manifest::tests::checks_the_manifest_named_by_the_parent",
+        "--test-threads",
+        "1",
+      ])
+      .env("PAVIA_MANIFEST_CHILD", &path)
+      .env_remove("PAVIA_UPDATE_MANIFEST");
+    if let Some(v) = value {
+      child.env("PAVIA_UPDATE_MANIFEST", v);
+    }
+    let output = child.output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("running 1 test"), "{value:?}");
+    assert_eq!(output.status.success(), value == Some("1"), "{value:?}");
+    let actual = fs::read_to_string(&path).unwrap();
+    if value == Some("1") {
+      assert_eq!(actual, render("app", &methods).unwrap(), "{value:?}");
+    } else {
+      assert!(
+        stdout.contains("is out of date: rerun this test with PAVIA_UPDATE_MANIFEST=1"),
+        "{value:?}"
+      );
+      assert_eq!(actual, "stale", "{value:?}");
+    }
+  }
 }
 
 #[test]
