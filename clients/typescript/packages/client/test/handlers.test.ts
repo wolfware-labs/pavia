@@ -6,7 +6,7 @@ import {
   Handlers,
   type NotifySignature,
   type ServerStreamSignature,
-} from "../src/index.js";
+} from "../src/generated/index.js";
 import { findMethod, isStreamingMethod } from "../src/handlers.js";
 
 const CONFIRM: CallSignature = { method: "chat/confirm", params: ["string"], returns: "bool", types: {} };

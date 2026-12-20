@@ -27,6 +27,12 @@ fn code(manifest: &Manifest) -> String {
   generate(manifest).unwrap_or_else(|error| panic!("{error}"))
 }
 
+fn assert_imports(code: &str, expected: &str) {
+  let imports = code.lines().skip(1).take_while(|line| !line.is_empty()).collect::<Vec<_>>();
+  assert_eq!(imports.join("\n"), expected);
+  assert_eq!(code.matches("import {").count(), expected.matches("import {").count());
+}
+
 fn has(code: &str, line: &str) {
   assert!(
     code.lines().any(|candidate| candidate == line),
@@ -356,10 +362,11 @@ fn writes_the_signatures_of_client_streams_and_bidi_streams() {
   assert!(code.contains("} satisfies Record<string, ClientStreamSignature>;"));
   assert!(code.contains("} satisfies Record<string, BidiStreamSignature>;"));
   assert!(!code.contains("SERVER_STREAMS"), "{code}");
-  assert!(code.contains(
-    "import {\n  type BidiStreamSignature,\n  type CallOptions,\n  type ClientStreamSignature,\n  type Connection,\n  \
-     mapFailures,\n  StatusError,\n  type Types,\n} from \"@pavia/client\";"
-  ));
+  assert_imports(
+    &code,
+    "import { type CallOptions, type Connection, StatusError } from \"@pavia/client\";\n\
+     import { type BidiStreamSignature, type ClientStreamSignature, mapFailures, type Types } from \"@pavia/client/generated\";",
+  );
 }
 
 #[test]
@@ -481,15 +488,16 @@ fn imports_only_what_the_code_uses() {
   let code = code(&with_types(vec![("T", Definition::Alias(prim(Primitive::U8)))]));
   assert!(!code.contains("import"), "{code}");
   let code = generate(&Manifest::new("app").service(Service::new("s").server_method(Method::notify("n")))).unwrap();
-  has(
+  assert_imports(
     &code,
-    "import { type Connection, type NotifyOptions, type NotifySignature, type Types } from \"@pavia/client\";",
+    "import { type Connection, type NotifyOptions } from \"@pavia/client\";\n\
+     import { type NotifySignature, type Types } from \"@pavia/client/generated\";",
   );
-  assert!(generate(&chat()).unwrap().contains(
-    "import {\n  type BidiStreamSignature,\n  type CallContext,\n  type CallOptions,\n  type CallSignature,\n  \
-     type ClientStreamSignature,\n  type Connection,\n  Handlers,\n  mapFailures,\n  type NotifyContext,\n  type NotifyOptions,\n  type NotifySignature,\n  type ServerStreamSignature,\n  \
-     StatusError,\n  type Types,\n} from \"@pavia/client\";"
-  ));
+  assert_imports(
+    &generate(&chat()).unwrap(),
+    "import {\n  type CallContext,\n  type CallOptions,\n  type Connection,\n  type NotifyContext,\n  type NotifyOptions,\n  StatusError,\n} from \"@pavia/client\";\n\
+     import {\n  type BidiStreamSignature,\n  type CallSignature,\n  type ClientStreamSignature,\n  Handlers,\n  mapFailures,\n  type NotifySignature,\n  type ServerStreamSignature,\n  type Types,\n} from \"@pavia/client/generated\";",
+  );
 }
 
 #[test]
@@ -499,10 +507,11 @@ fn imports_map_failures_only_for_a_server_stream_with_an_error_type() {
   let untyped = stream(Call::server_stream(prim(Primitive::U8)));
   assert!(!untyped.contains("mapFailures"), "{untyped}");
   let typed = stream(Call::server_stream(prim(Primitive::U8)).error(prim(Primitive::String)));
-  assert!(typed.contains(
-    "import {\n  type CallOptions,\n  type Connection,\n  mapFailures,\n  type ServerStreamSignature,\n  StatusError,\n  \
-     type Types,\n} from \"@pavia/client\";"
-  ));
+  assert_imports(
+    &typed,
+    "import { type CallOptions, type Connection, StatusError } from \"@pavia/client\";\n\
+     import { mapFailures, type ServerStreamSignature, type Types } from \"@pavia/client/generated\";",
+  );
   let unary = stream(Call::unary(prim(Primitive::U8)).error(prim(Primitive::String)));
   assert!(!unary.contains("mapFailures"), "{unary}");
 }
@@ -1184,12 +1193,10 @@ fn writes_the_tables_and_imports_of_a_module_with_only_client_methods() {
     .client_method(Method::notify("show"))
     .client_method(Method::call("ask", Call::unary(prim(Primitive::Bool))).param(Param::new("q", prim(Primitive::String))));
   let code = code(&Manifest::new("app").service(service));
-  assert!(
-    code.contains(
-      "import {\n  type CallContext,\n  type CallSignature,\n  Handlers,\n  type NotifyContext,\n  type \
-       NotifySignature,\n  type Types,\n} from \"@pavia/client\";"
-    ),
-    "{code}"
+  assert_imports(
+    &code,
+    "import { type CallContext, type NotifyContext } from \"@pavia/client\";\n\
+     import { type CallSignature, Handlers, type NotifySignature, type Types } from \"@pavia/client/generated\";",
   );
   has(&code, "const TYPES: Types = {};");
   has(&code, "const CLIENT_CALLS = {");
@@ -1293,13 +1300,10 @@ fn writes_and_imports_the_client_tables_of_the_streaming_client_methods() {
   has(&code, "} satisfies Record<string, ServerStreamSignature>;");
   has(&code, "} satisfies Record<string, ClientStreamSignature>;");
   has(&code, "} satisfies Record<string, BidiStreamSignature>;");
-  assert!(
-    code.contains(
-      "import {\n  type BidiStreamSignature,\n  type CallContext,\n  type ClientStreamSignature,\n  type \
-       Connection,\n  Handlers,\n  type NotifyOptions,\n  type NotifySignature,\n  type ServerStreamSignature,\n  \
-       type Types,\n} from \"@pavia/client\";"
-    ),
-    "{code}"
+  assert_imports(
+    &code,
+    "import { type CallContext, type Connection, type NotifyOptions } from \"@pavia/client\";\n\
+     import {\n  type BidiStreamSignature,\n  type ClientStreamSignature,\n  Handlers,\n  type NotifySignature,\n  type ServerStreamSignature,\n  type Types,\n} from \"@pavia/client/generated\";",
   );
 }
 
@@ -1361,16 +1365,18 @@ fn imports_only_the_context_and_signature_types_of_the_kinds_of_client_methods_a
   let notifications = Service::new("ui")
     .client_method(Method::notify("show"))
     .client_method(Method::notify("tell").param(Param::new("text", prim(Primitive::String))));
-  has(
+  assert_imports(
     &code(&Manifest::new("app").service(notifications)),
-    "import { Handlers, type NotifyContext, type NotifySignature, type Types } from \"@pavia/client\";",
+    "import { type NotifyContext } from \"@pavia/client\";\n\
+     import { Handlers, type NotifySignature, type Types } from \"@pavia/client/generated\";",
   );
   let calls = Service::new("ui")
     .client_method(Method::call("ask", Call::unary(prim(Primitive::Bool))))
     .client_method(Method::call("pick", Call::unary(prim(Primitive::U8))).param(Param::new("n", prim(Primitive::U8))));
-  has(
+  assert_imports(
     &code(&Manifest::new("app").service(calls)),
-    "import { type CallContext, type CallSignature, Handlers, type Types } from \"@pavia/client\";",
+    "import { type CallContext } from \"@pavia/client\";\n\
+     import { type CallSignature, Handlers, type Types } from \"@pavia/client/generated\";",
   );
 }
 
@@ -1396,7 +1402,7 @@ fn types_any_as_the_cbor_item_the_codec_takes_and_gives() {
   ]));
   let code = code(&manifest);
   for line in [
-    "  type CborItem,",
+    "import { type CallContext, type CallOptions, type CborItem, type Connection, type NotifyOptions } from \"@pavia/client\";",
     "  body: CborItem;",
     "  async send(value: CborItem, options?: CallOptions): Promise<CborItem> {",
     "  put(payload: PayloadInput, options?: NotifyOptions): void {",
@@ -1409,13 +1415,22 @@ fn types_any_as_the_cbor_item_the_codec_takes_and_gives() {
 }
 
 #[test]
+fn imports_only_the_app_type_for_an_any_alias() {
+  let alias = with_types(vec![("Payload", Definition::Alias(prim(Primitive::Any)))]);
+  assert_imports(&code(&alias), "import { type CborItem } from \"@pavia/client\";");
+}
+
+#[test]
 fn imports_the_cbor_item_type_only_where_the_module_writes_it() {
   assert!(!code(&chat()).contains("CborItem"));
   let streaming = Service::new("s")
     .server_method(Method::notify("n"))
     .client_method(Method::call("feed", Call::bidi(prim(Primitive::Any), prim(Primitive::Any))));
   let code = code(&Manifest::new("app").service(streaming));
-  has(&code, "  type CborItem,");
+  has(
+    &code,
+    "import { type CallContext, type CborItem, type Connection, type NotifyOptions } from \"@pavia/client\";",
+  );
   has(
     &code,
     "  feed(items: AsyncIterable<CborItem>, context: CallContext): AsyncIterable<CborItem> | Iterable<CborItem>;",

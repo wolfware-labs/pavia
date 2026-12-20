@@ -10,7 +10,8 @@
  * `data.bench.ts`). Use it to compare one branch with another on the same machine.
  */
 import { test } from "vitest";
-import { type CborItem, DEFAULT_HEADER_LIMITS, decodeHeader, encodeData } from "../src/index.js";
+import { type CborItem } from "../src/index.js";
+import { DEFAULT_HEADER_LIMITS, decodeHeader, encodeData } from "../src/wire/index.js";
 import {
   chainedKey,
   concat,

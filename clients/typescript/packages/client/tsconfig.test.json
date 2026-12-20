@@ -2,8 +2,7 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "noEmit": true,
-    "types": ["node"],
-    "paths": { "@pavia/client": ["./src/index.ts"] }
+    "types": ["node"]
   },
   "include": ["src", "test", "bench"]
 }

@@ -9,8 +9,19 @@
   "types": "./dist/index.d.ts",
   "exports": {
     ".": {
+      "@pavia/source": "./src/index.ts",
       "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
+      "default": "./dist/index.js"
+    },
+    "./generated": {
+      "@pavia/source": "./src/generated/index.ts",
+      "types": "./dist/generated/index.d.ts",
+      "default": "./dist/generated/index.js"
+    },
+    "./wire": {
+      "@pavia/source": "./src/wire/index.ts",
+      "types": "./dist/wire/index.d.ts",
+      "default": "./dist/wire/index.js"
     }
   },
   "files": [

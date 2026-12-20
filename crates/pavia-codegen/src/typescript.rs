@@ -738,36 +738,42 @@ impl<'f, 'm> Writer<'f, 'm> {
         .any(|(_, _, call)| call.error_type().is_some())
     });
     let tables = self.tables();
-    let used = [
-      ("type BidiStreamSignature", tables.bidi_streams),
+    let app = [
       (
         "type CallContext",
         services.iter().flat_map(registered).any(|method| method.as_call().is_some()),
       ),
       ("type CallOptions", calls),
-      ("type CallSignature", tables.calls),
       ("type CborItem", self.writes_any.get()),
-      ("type ClientStreamSignature", tables.request_streams),
       ("type Connection", services.iter().any(has_client_class)),
-      ("Handlers", services.iter().any(has_registration)),
-      ("mapFailures", mapped),
       ("type NotifyContext", !self.notifications(Side::Client).is_empty()),
       ("type NotifyOptions", !self.notifications(Side::Server).is_empty()),
+      ("StatusError", errors),
+    ];
+    let generated = [
+      ("type BidiStreamSignature", tables.bidi_streams),
+      ("type CallSignature", tables.calls),
+      ("type ClientStreamSignature", tables.request_streams),
+      ("Handlers", services.iter().any(has_registration)),
+      ("mapFailures", mapped),
       ("type NotifySignature", tables.notifications),
       ("type ServerStreamSignature", tables.server_streams),
-      ("StatusError", errors),
       ("type Types", tables.any()),
     ];
-    let names: Vec<&str> = used.iter().filter(|(_, used)| *used).map(|(name, _)| *name).collect();
-    if names.is_empty() {
-      return String::new();
+    let mut imports = String::new();
+    for (entry, candidates) in [("@pavia/client", &app[..]), ("@pavia/client/generated", &generated[..])] {
+      let names: Vec<_> = candidates.iter().filter_map(|&(name, used)| used.then_some(name)).collect();
+      if names.is_empty() {
+        continue;
+      }
+      let line = format!("import {{ {} }} from \"{entry}\";", names.join(", "));
+      if line.len() <= WIDTH {
+        emit!(imports, "{line}");
+      } else {
+        emit!(imports, "import {{\n  {},\n}} from \"{entry}\";", names.join(",\n  "));
+      }
     }
-    let line = format!("import {{ {} }} from \"@pavia/client\";", names.join(", "));
-    if line.len() <= WIDTH {
-      format!("{line}\n")
-    } else {
-      format!("import {{\n  {},\n}} from \"@pavia/client\";\n", names.join(",\n  "))
-    }
+    imports
   }
 
   fn doc(&mut self, indent: &str, text: Option<&str>) {

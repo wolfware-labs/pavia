@@ -3,8 +3,7 @@
   "compilerOptions": {
     "noEmit": true,
     "noUnusedLocals": true,
-    "noUnusedParameters": true,
-    "paths": { "@pavia/client": ["../client/src/index.ts"] }
+    "noUnusedParameters": true
   },
   "include": ["src", "test"]
 }

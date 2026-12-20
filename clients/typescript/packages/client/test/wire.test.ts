@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { CloseCode, type CborMap, type CborItem } from "../src/index.js";
 import {
   ByteWriter,
-  CloseCode,
   closeCodeFromWire,
   decodeFrame,
   decodeHeader,
@@ -14,8 +14,6 @@ import {
   encodeRawFrame,
   encodeVarint,
   type Frame,
-  type CborMap,
-  type CborItem,
   MAX_FRAME_CEILING,
   MAX_FRAME_FLOOR,
   MAX_VARINT,
@@ -25,7 +23,7 @@ import {
   takeFrame,
   toRawFrame,
   writeRawFrame,
-} from "../src/index.js";
+} from "../src/wire/index.js";
 import { checkStreamId, refuseLargeFrame } from "../src/wire.js";
 import { concat, encodeError, hexToBytes, protocolError } from "./support.js";
 

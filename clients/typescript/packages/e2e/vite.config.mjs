@@ -1,8 +1,4 @@
-import { fileURLToPath, URL } from "node:url";
-import { defineConfig } from "vite";
+import { defineConfig, mergeConfig } from "vite";
+import { clientSource } from "../../client-source.mjs";
 
-export default defineConfig({
-  resolve: {
-    alias: { "@pavia/client": fileURLToPath(new URL("../client/src/index.ts", import.meta.url)) },
-  },
-});
+export default defineConfig(mergeConfig(clientSource, {}));

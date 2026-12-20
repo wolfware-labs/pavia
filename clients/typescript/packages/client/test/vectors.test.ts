@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { CloseCode } from "../src/index.js";
 import {
-  CloseCode,
   DEFAULT_HEADER_LIMITS,
   decodeFrame,
   decodeHeader,
@@ -16,7 +16,7 @@ import {
   type RawFrame,
   StreamFrameDecoder,
   toRawFrame,
-} from "../src/index.js";
+} from "../src/wire/index.js";
 import {
   cases,
   concat,

@@ -1,20 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   type CallContext,
-  type CallSignature,
   CloseCode,
   connect,
   type Connection,
-  decodeData,
-  encodeData,
-  type Frame,
-  Handlers,
-  type BidiStreamSignature,
-  type ServerStreamSignature,
   StatusCode,
   StatusError,
   type Welcome,
 } from "../src/index.js";
+import {
+  type CallSignature,
+  Handlers,
+  type BidiStreamSignature,
+  type ServerStreamSignature,
+} from "../src/generated/index.js";
+import { decodeData, encodeData, type Frame } from "../src/wire/index.js";
 import { type ChatHandlers, registerChatHandlers } from "./generated/contract.js";
 import { establishedQuietly, FakeSocket, options, socket } from "./fake-socket.js";
 import { CONTRACT, concat, EVERY_FRAME, message, welcome } from "./support.js";

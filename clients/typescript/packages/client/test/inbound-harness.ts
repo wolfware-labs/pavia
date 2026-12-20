@@ -1,14 +1,6 @@
-import {
-  type Call,
-  type Codec,
-  type ContractType,
-  type DataLimits,
-  DEFAULT_DATA_LIMITS,
-  type EncodeError,
-  encodeData,
-  type Frame,
-  type Handlers,
-} from "../src/index.js";
+import { type Codec, type EncodeError } from "../src/index.js";
+import { type ContractType, type Handlers } from "../src/generated/index.js";
+import { type Call, type DataLimits, DEFAULT_DATA_LIMITS, encodeData, type Frame } from "../src/wire/index.js";
 import { Inbound, type InboundHost, type InboundOptions } from "../src/inbound.js";
 
 export type Refuser = (frame: Frame) => EncodeError | undefined;

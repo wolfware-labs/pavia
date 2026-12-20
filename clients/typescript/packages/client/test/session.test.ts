@@ -1,9 +1,9 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
+import { CloseCode, type SessionOptions, type Welcome } from "../src/index.js";
 import {
   CLIENT_INFO,
   ClientSession,
-  CloseCode,
   closeReason,
   DEFAULT_HEADER_LIMITS,
   decodeFrame,
@@ -13,13 +13,11 @@ import {
   type Frame,
   MAX_FRAME_CEILING,
   MAX_WINDOW,
-  type SessionOptions,
   type SessionOutput,
   type StreamKind,
   type StreamHandle,
   toRawFrame,
-  type Welcome,
-} from "../src/index.js";
+} from "../src/wire/index.js";
 import { idSpaceLeft } from "../src/session.js";
 import {
   concat,
