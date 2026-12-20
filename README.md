@@ -58,7 +58,7 @@ Protocol
   - [x] Contract types mapped from Rust and manifest export
   - [x] The fingerprint with its warn and strict policies
   - [x] Typed `cbor` and `json` codecs
-  - [ ] The compatibility checker
+  - [x] [Contract compatibility checks on files](crates/pavia-cli/README.md#compare-two-contracts) with `pavia contract diff old.json new.json`
   - [x] The well-known contract endpoint
   - [x] The rules for unknown fields and open enums
 - [ ] Streaming calls: server stream, client stream, bidirectional, with flow control on WebSocket ([M5](https://github.com/wolfware-labs/pavia/milestone/6))

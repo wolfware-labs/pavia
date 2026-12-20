@@ -37,6 +37,14 @@ Output:
 Message: {"struct":{"fields":[{"name":"author","type":"string"},{"name":"sent_at","type":"timestamp"}]}}
 ```
 
+## Check compatibility
+
+Use `manifest::Document::read` for each published manifest and call `old.diff(&new)`. The result lists each change with its path and the rule from [spec 12.7](https://github.com/wolfware-labs/pavia/blob/main/spec/pavia-protocol.md#127-compatibility-rules). Call `is_breaking()` on the result to check whether any change breaks compatibility.
+
+`Document::read` requires all collections, including empty ones. It rejects unsorted named entries and explicit defaults such as `"optional": false`. It checks that the original JSON and the typed model have the same fingerprint. `Manifest::read` also accepts omitted collections, unsorted entries and explicit defaults.
+
+A new named type alone is compatible. The comparison checks each definition once and compares references by name, even in recursive types. When only documentation or the application name changes, the report contains one compatible change at the root. When the fingerprint changes, the report lists only changes to the contract.
+
 ## Status
 
 This is an early 0.x release: the API can change between releases.

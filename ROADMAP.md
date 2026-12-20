@@ -212,7 +212,8 @@ CI runs layers 1-6 on every PR once they exist; layer 7 nightly.
 - [ ] **C4.5 Well-known endpoint** (§12.6): `ETag` is the lowercase hex fingerprint as a strong tag; disabled by a config flag, then 404 on every HTTP version.
 - [x] **C4.6 Unknown struct fields ignored; closed enums reject unknown variants; open enums map them to the catch-all** (§12.1). A variant named `Unknown` in an open enum is a validation error; the catch-all is decode-only and encoding it is a local error.
 - [ ] **C4.6a Fingerprint scope** (§12.5): `docs` and `name` stripped before canonicalization; a docs-only change must not change the fingerprint (test it).
-- [ ] **C4.6b Contract compatibility checker:** `pavia contract diff old.json new.json` implementing §12.7 (any change the table does not list is breaking), exit code non-zero on breaking changes, meant for CI (the `buf breaking` idea). Ship it with M4 because contract evolution is where users get burned first.
+- [x] **C4.6b Contract compatibility checker on files** (§12.7). `pavia contract diff old.json new.json` lists each change with its path and rule. A breaking change, including any change the table leaves unlisted, gives exit code 1. `--json` writes a report for CI.
+  - [ ] Fetch a published manifest and accept URLs in the diff and code generation commands.
 
 ### Capabilities: generator
 - [ ] **C4.7 TypeScript generation** (§12.4): types, service proxies (unary + notify now; streaming signatures stubbed until M5), client method handler registration, typed errors with detail, fingerprint constant.
