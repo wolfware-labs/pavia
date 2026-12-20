@@ -70,6 +70,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 `Permissive` and `AllowAll` accept every client in this example. Replace them with your own authentication and authorization hooks before you expose the endpoint. Disable TLS early data at the listener, or configure the terminating proxy to reject early requests or forward them with `Early-Data: 1` so the endpoint can refuse them with 425 Too Early. The `pavia_server::manifest` module exports the manifest of the registered methods, which [`pavia-cli`](https://crates.io/crates/pavia-cli) turns into a TypeScript client for [`@pavia/client`](https://www.npmjs.com/package/@pavia/client). A larger server with streams and server-initiated calls is the [`demo` example](https://github.com/wolfware-labs/pavia/blob/main/crates/pavia-server/examples/demo.rs).
 
+## Upgrade request context
+
+`Authenticator::authenticate` borrows a `RequestContext` after HELLO. In 0.2.0 the context no longer implements `Clone`. The server releases it when authentication ends, before WELCOME or REJECT. Copy only what you need later. Your application owns any copies it makes.
+
+- `context.header("x-request-id")` returns the first value as bytes. Header names ignore case.
+- `context.cookie("sid")` returns the first matching cookie across all `Cookie` fields. It skips an entire field if `HeaderValue::to_str` fails. A sibling subdomain's cookie can appear first. Validate the session and configure [browser origins](#browser-origins) when you use cookies.
+- `context.extension::<RequestId>()` borrows a value that the HTTP host or middleware inserted. The host must bound the size of each extension, including any copies of request data. A destructor that panics can prevent other extensions from being dropped.
+- `context.peer()` returns the socket address the driver supplied, if available. Behind a proxy this can be the proxy's address. Never trust a client-supplied forwarding header.
+
+The context's `Debug` output includes the peer and header names. Keep credentials out of URLs, logs and tracing fields. Never log header values, cookies or extension contents.
+
+The server answers an otherwise valid upgrade with **431 Request Header Fields Too Large** if the headers exceed `auth::MAX_REQUEST_HEADER_BYTES` (64 KiB). Count each field's name and value in bytes plus 32 bytes, even for repeated names or empty values. This limit excludes extensions and contract requests. The host HTTP parser can reject the request earlier.
+
 ## Browser origins
 
 By default, an upgrade with an `Origin` field gets **403 Forbidden** before the WebSocket handshake completes. To accept browsers, pass the origin of each trusted page to `AllowedOrigins::new` and set `Config::with_origins` on each endpoint. For example, a page served at `https://app.example/chat` needs the entry `https://app.example`. This protects a user's cookies when a page on another site tries to open a socket.

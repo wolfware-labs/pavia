@@ -319,7 +319,7 @@ CI runs layers 1-6 on every PR once they exist; layer 7 nightly.
 ### Capabilities
 - [ ] **C7.1 Mounting:** one call mounts an endpoint at a path; multiple endpoints per app.
 - **C7.2 App state:** moved to M8 as C8.8.
-- [ ] **C7.3 Request context:** headers, cookies and extensions of the upgrade request available to the authenticator and on-connect hook.
+- [x] **C7.3 Request context:** headers, cookies and extensions of the upgrade request available to the authenticator, released when authentication ends. The on-connect hook receives the same context with C6.7.
 - [ ] **C7.4 Coexistence** with user tower middleware (tracing, CORS for the well-known endpoint, compression that must not break upgrades).
 - [ ] **C7.5 GOAWAY and drain** (§7.6): on shutdown, GOAWAY spread over a drain window (default 60 s) with jittered `retry`, reject new calls with UNAVAILABLE `nx: true`, finish calls up to a drain deadline (default 5 min), then CLOSE GOING_AWAY. The TS client waits at least `retry` plus up to 20 % jitter and migrates to a new session.
 - [ ] **C6.11 Maximum session age** with jitter → GOAWAY through the C7.5 drain path (§7.6); configurable, on by default.

@@ -6,6 +6,12 @@ Each endpoint checks browser origins before upgrading. By default any upgrade ca
 
 Rules: The only crate that may name axum types in its public API.
 
+## Authenticate a mounted request
+
+A tower layer can insert a typed value in `request.extensions_mut()`. The authenticator can borrow it with `context.extension::<RequestId>()`, even across an await. The server releases the [request context](../pavia-server/README.md#upgrade-request-context) before WELCOME or REJECT. Copy only the individual values you need to keep. Bound the data your middleware inserts. The 64 KiB upgrade header limit excludes extensions.
+
+Use `context.peer()` for the socket peer, even if the request also carries `ConnectInfo<Peer>`. A client can supply its own forwarding headers. The context has no URI field, but axum's `OriginalUri` extension can retain the query until authentication ends. Keep credentials out of URLs. The context's `Debug` output omits extension contents and header values. Keep them out of tracing fields too.
+
 ## Mount an endpoint
 
 Build a `pavia_server::websocket::Endpoint` as you would for the standalone server. Merge one router per endpoint into your application. For example, given endpoints named `chat` and `admin` and a bound Tokio TCP listener, serve both alongside a health check.
