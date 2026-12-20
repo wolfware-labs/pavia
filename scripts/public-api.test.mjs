@@ -230,7 +230,31 @@ for (const [position, declaration] of [
   });
 }
 
-const inaccessible = /pavia-contract: public take needs pavia_contract::inner::Token, which has no public path/;
+test("the public path check reads the id beside each rustdoc path", async (t) => {
+  for (const [name, type] of [
+    ["take", "inner::Token"],
+    ["nested", "Option<Vec<inner::Token>>"],
+    ["boxed", "Box<dyn AsRef<inner::Token>>"],
+  ]) {
+    await t.test(name, (t) => {
+      const { cwd, write, refuse, pass } = workspace(t);
+      const code = source + `pub fn ${name}(_: ${type}) {}`;
+      write("src/lib.rs", code);
+      refuse(new RegExp(`pavia-contract: public ${name} needs pavia_contract::inner::Token, which has no public path`), update);
+      if (name === "take") {
+        const file = join(cwd, "target/x86_64-unknown-linux-gnu/doc/pavia_contract.json");
+        const doc = JSON.parse(readFileSync(file, "utf8"));
+        assert.equal(doc.format_version, 61);
+        const local = (name) => Object.values(doc.index).find((item) => item.crate_id === 0 && item.name === name);
+        const path = local("take").inner.function.sig.inputs[0][1].resolved_path;
+        assert.equal(typeof path.path, "string");
+        assert.equal(path.id, local("Token").id);
+      }
+      write("src/lib.rs", code + " pub use inner::Token;");
+      pass(update);
+    });
+  }
+});
 
 for (const [problem, change, reason] of [
   ["a visible hub", source.replace("#[doc(hidden)]\npub mod", "pub mod"),
@@ -249,7 +273,6 @@ for (const [problem, change, reason] of [
   ["receiver alone", source.replace(", token: inner::Token", ""), /pavia-contract: forbidden hidden item bind/],
   ["hidden type in public API", source + "pub fn take(_: crate::__private::Token) {}",
     /src\/lib.rs: forbidden direct __private use/],
-  ["hidden type by its original path", source + "pub fn take(_: inner::Token) {}", inaccessible],
   ["adapter type outside adapter", source + "pub mod axum { pub struct Router; }", /pavia-contract: axum in public API:/],
   ["production import", source + "use crate::__private::Token;", /src\/lib\.rs: forbidden direct __private use/],
 ]) {
