@@ -157,28 +157,6 @@ pub fn check_committed(name: &str, methods: &MethodRegistry<Handler>, path: impl
   check_or_update(name, methods, path.as_ref(), update)
 }
 
-fn update_requested(value: Option<&OsStr>) -> bool {
-  value == Some(OsStr::new("1"))
-}
-
-fn check_or_update(name: &str, methods: &MethodRegistry<Handler>, path: &Path, update: bool) -> Result<(), CheckError> {
-  let text = render(name, methods)?;
-  if update {
-    fs::write(path, &text).map_err(ExportError::Io)?;
-  }
-  let limit = text.len() as u64 + 1;
-  let mut bytes = Vec::with_capacity(text.len() + 1);
-  match fs::File::open(path).and_then(|file| file.take(limit).read_to_end(&mut bytes)) {
-    Ok(_) if bytes == text.as_bytes() => Ok(()),
-    Ok(_) => Err(CheckError::Stale { path: path.to_owned() }),
-    Err(error) if error.kind() == io::ErrorKind::NotFound => Err(CheckError::Stale { path: path.to_owned() }),
-    Err(source) => Err(CheckError::Read {
-      path: path.to_owned(),
-      source,
-    }),
-  }
-}
-
 /// Why [`check_committed`] failed. `Debug` uses the `Display` message so a test's `.unwrap()`
 /// shows the file and how to update it when it is out of date.
 #[derive(Error)]
@@ -297,6 +275,28 @@ const fn side_name(side: Side) -> &'static str {
   match side {
     Side::Server => "server",
     Side::Client => "client",
+  }
+}
+
+fn update_requested(value: Option<&OsStr>) -> bool {
+  value == Some(OsStr::new("1"))
+}
+
+fn check_or_update(name: &str, methods: &MethodRegistry<Handler>, path: &Path, update: bool) -> Result<(), CheckError> {
+  let text = render(name, methods)?;
+  if update {
+    fs::write(path, &text).map_err(ExportError::Io)?;
+  }
+  let limit = text.len() as u64 + 1;
+  let mut bytes = Vec::with_capacity(text.len() + 1);
+  match fs::File::open(path).and_then(|file| file.take(limit).read_to_end(&mut bytes)) {
+    Ok(_) if bytes == text.as_bytes() => Ok(()),
+    Ok(_) => Err(CheckError::Stale { path: path.to_owned() }),
+    Err(error) if error.kind() == io::ErrorKind::NotFound => Err(CheckError::Stale { path: path.to_owned() }),
+    Err(source) => Err(CheckError::Read {
+      path: path.to_owned(),
+      source,
+    }),
   }
 }
 

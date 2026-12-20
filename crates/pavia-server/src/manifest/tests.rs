@@ -14,28 +14,6 @@ use super::{
 };
 use crate::methods::{Handler, MethodEntry, MethodRegistry};
 
-#[test]
-fn updates_only_for_an_explicit_one() {
-  for (value, expected) in [
-    (None, false),
-    (Some(""), false),
-    (Some("0"), false),
-    (Some("1"), true),
-    (Some(" 1"), false),
-    (Some("true"), false),
-  ] {
-    assert_eq!(update_requested(value.map(OsStr::new)), expected, "{value:?}");
-  }
-}
-
-#[cfg(unix)]
-#[test]
-fn ignores_a_non_utf8_update_request() {
-  use std::os::unix::ffi::OsStrExt;
-
-  assert!(!update_requested(Some(OsStr::from_bytes(b"1\xff"))));
-}
-
 fn handler(params: usize) -> Handler {
   Handler::new(params, |_| async { Value::Null })
 }
@@ -500,6 +478,28 @@ fn distinguishes_manifest_io_errors_from_stale_files() {
     Err(CheckError::Export(ExportError::Io(_)))
   ));
   assert!(check_committed("app", &methods, dir.path()).is_err());
+}
+
+#[test]
+fn updates_only_for_an_explicit_one() {
+  for (value, expected) in [
+    (None, false),
+    (Some(""), false),
+    (Some("0"), false),
+    (Some("1"), true),
+    (Some(" 1"), false),
+    (Some("true"), false),
+  ] {
+    assert_eq!(update_requested(value.map(OsStr::new)), expected, "{value:?}");
+  }
+}
+
+#[cfg(unix)]
+#[test]
+fn ignores_a_non_utf8_update_request() {
+  use std::os::unix::ffi::OsStrExt;
+
+  assert!(!update_requested(Some(OsStr::from_bytes(b"1\xff"))));
 }
 
 #[test]

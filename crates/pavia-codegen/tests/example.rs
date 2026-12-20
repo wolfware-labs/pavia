@@ -16,6 +16,31 @@ use std::{env, fs};
 use pavia_codegen::typescript::{Naming, generate_with};
 use pavia_contract::manifest::Manifest;
 
+fn root() -> PathBuf {
+  Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn keeps_current(manifest: &str, naming: Naming, modules: &[&str]) {
+  let update = update_requested(env::var_os("PAVIA_UPDATE_GENERATED").as_deref());
+  let manifest = fs::read_to_string(root().join(manifest)).unwrap();
+  let code = generate_with(&Manifest::read(&manifest).unwrap(), naming).unwrap();
+  for module in modules {
+    let committed = root().join(module);
+    if update {
+      fs::write(&committed, &code).unwrap();
+    }
+    assert_eq!(
+      fs::read_to_string(&committed).unwrap_or_else(|error| panic!("{module}: {error}")),
+      code,
+      "{module}: regenerate with PAVIA_UPDATE_GENERATED=1"
+    );
+  }
+}
+
+fn update_requested(value: Option<&OsStr>) -> bool {
+  value == Some(OsStr::new("1"))
+}
+
 #[test]
 fn updates_only_for_an_explicit_one() {
   for (value, expected) in [
@@ -36,31 +61,6 @@ fn ignores_a_non_utf8_update_request() {
   use std::os::unix::ffi::OsStrExt;
 
   assert!(!update_requested(Some(OsStr::from_bytes(b"1\xff"))));
-}
-
-fn update_requested(value: Option<&OsStr>) -> bool {
-  value == Some(OsStr::new("1"))
-}
-
-fn root() -> PathBuf {
-  Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
-fn keeps_current(manifest: &str, naming: Naming, modules: &[&str]) {
-  let update = update_requested(env::var_os("PAVIA_UPDATE_GENERATED").as_deref());
-  let manifest = fs::read_to_string(root().join(manifest)).unwrap();
-  let code = generate_with(&Manifest::read(&manifest).unwrap(), naming).unwrap();
-  for module in modules {
-    let committed = root().join(module);
-    if update {
-      fs::write(&committed, &code).unwrap();
-    }
-    assert_eq!(
-      fs::read_to_string(&committed).unwrap_or_else(|error| panic!("{module}: {error}")),
-      code,
-      "{module}: regenerate with PAVIA_UPDATE_GENERATED=1"
-    );
-  }
 }
 
 #[test]
