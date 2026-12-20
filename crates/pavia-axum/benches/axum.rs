@@ -15,7 +15,7 @@ mod support;
 
 use axum::body::Bytes;
 use axum::routing::get;
-use criterion::{Criterion, criterion_group, criterion_main};
+use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use pavia_axum::router;
 use pavia_proto::session::ValidConfig;
 use pavia_server::manifest::manifest;
@@ -85,6 +85,17 @@ fn ping_services() -> Services {
   methods
 }
 
+fn endpoint_construction(c: &mut Criterion) {
+  let config = Config::new(PATH, &ValidConfig::default());
+  c.bench_function("axum/endpoint_construction", |b| {
+    b.iter_batched(
+      || (config.clone(), ping_services()),
+      |(config, methods)| router::<(), _>(serving(config, methods)),
+      BatchSize::PerIteration,
+    );
+  });
+}
+
 fn axum_benches(c: &mut Criterion) {
   let methods = ping_services();
   let contract = manifest("bench", &methods).unwrap();
@@ -92,7 +103,7 @@ fn axum_benches(c: &mut Criterion) {
   let config = Config::new(PATH, &ValidConfig::default()).with_manifest(&contract).unwrap();
   let contract_path = config.contract_path();
   let endpoint = serving(config, methods);
-  c.bench_function("axum/router", |b| b.iter(|| router::<(), _, _>(black_box(endpoint.clone()))));
+  c.bench_function("axum/router", |b| b.iter(|| router::<(), _>(black_box(endpoint.clone()))));
 
   let runtime = Builder::new_current_thread().enable_all().build().unwrap();
   let address = runtime.block_on(listen(router(endpoint.clone())));
@@ -183,5 +194,5 @@ fn axum_benches(c: &mut Criterion) {
   });
 }
 
-criterion_group!(benches, axum_benches);
+criterion_group!(benches, endpoint_construction, axum_benches);
 criterion_main!(benches);

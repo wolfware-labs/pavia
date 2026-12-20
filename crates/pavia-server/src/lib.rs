@@ -38,6 +38,19 @@ pub mod __private {
   pub use crate::methods::yields::Yields;
   pub use crate::service::Service;
   pub use crate::service::adapter::{Context, Failure, Input, Output, Settle, read_arguments};
+  pub use crate::session::run;
+
+  pub fn registry() -> crate::sessions::Registry {
+    crate::sessions::Registry::new()
+  }
+
+  pub fn endpoint_context(
+    registry: crate::sessions::Registry,
+    services: &crate::service::Services,
+    config: &crate::websocket::Config,
+  ) -> crate::methods::EndpointContext {
+    crate::methods::EndpointContext::new(registry, services, config)
+  }
   pub use pavia_codec::to_value;
   pub use pavia_contract as contract;
   pub use pavia_proto::stream::Shape;
@@ -51,7 +64,7 @@ pub mod manifest;
 pub mod methods;
 pub mod origin;
 pub mod service;
-pub mod session;
+mod session;
 mod session_id;
 pub mod sessions;
 #[cfg(test)]

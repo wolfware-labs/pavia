@@ -1,18 +1,16 @@
 //! Publish readings to every tab from a background task.
 
 use std::path::Path;
-use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
 use pavia_contract::Contract;
-use pavia_examples::{EndpointParts, Session};
 use pavia_server::auth::Permissive;
 use pavia_server::codec::to_value;
 use pavia_server::methods::{EndpointContext, MethodName};
 use pavia_server::service::{Services, client};
-use pavia_server::sessions::{Registry, Target};
-use pavia_server::websocket::Transport;
+use pavia_server::sessions::Target;
+use pavia_server::websocket::{Endpoint, Serving};
 
 const TICK: Duration = Duration::from_millis(500);
 const METHOD: &str = "dashboard/reading";
@@ -70,11 +68,8 @@ fn methods() -> anyhow::Result<Services> {
   Ok(methods)
 }
 
-fn endpoint(
-  sessions: Registry,
-  methods: Arc<Services>,
-) -> anyhow::Result<EndpointParts<impl Fn(Transport) -> Session + Clone>> {
-  pavia_examples::endpoint("dashboard", sessions, methods, Permissive)
+fn endpoint() -> anyhow::Result<Endpoint<Serving>> {
+  pavia_examples::endpoint("dashboard", methods()?, Permissive)
 }
 
 #[tokio::main]
@@ -82,14 +77,12 @@ async fn main() -> anyhow::Result<()> {
   let dir = std::env::args_os()
     .nth(1)
     .context("pass the folder containing the built dashboard page")?;
-  let sessions = Registry::new();
-  let methods = Arc::new(methods()?);
-  let (config, handler) = endpoint(sessions.clone(), Arc::clone(&methods))?;
-  let context = EndpointContext::new(sessions, &methods, &config);
+  let server = endpoint()?;
+  let context = server.context().clone();
   let publisher = tokio::spawn(publish_readings(context));
   tokio::select! {
     result = publisher => result?,
-    result = pavia_examples::run((config, handler), Path::new(&dir)) => result,
+    result = pavia_examples::run(server, Path::new(&dir)) => result,
   }
 }
 
@@ -99,12 +92,10 @@ mod support;
 
 #[cfg(test)]
 mod tests {
-  use std::sync::Arc;
   use std::time::Duration;
 
   use pavia_examples::keep_current;
   use pavia_proto::data::Value;
-  use pavia_server::sessions::Registry;
   use tokio::time::{Instant, advance, timeout};
 
   use super::{endpoint, methods, publish, reading};
@@ -171,8 +162,6 @@ mod tests {
 
   #[tokio::test]
   async fn serves_the_dashboard_contract() {
-    let methods = Arc::new(methods().unwrap());
-    let server = endpoint(Registry::new(), Arc::clone(&methods)).unwrap();
-    super::support::assert_contract("dashboard", server, &methods).await;
+    super::support::assert_contract("dashboard", endpoint().unwrap(), &methods().unwrap()).await;
   }
 }

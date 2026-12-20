@@ -18,7 +18,6 @@ use pavia_server::__private::{Handler, MethodEntry, register_client_method, regi
 use pavia_server::auth::{AllowAll, Principal};
 use pavia_server::methods::{HandlerError, MethodName};
 use pavia_server::service::Services;
-use pavia_server::session;
 use pavia_server::sessions::{CallOptions, GroupName, Registry};
 use pavia_server::websocket::{Config, Endpoint, Transport};
 use support::{EXPECT_WITHIN, Socket, TestUser, receive, send, until, welcomed};
@@ -95,13 +94,13 @@ async fn connect(live: &Arc<AtomicUsize>) -> Peer {
   config.idle_timeout = Duration::from_millis(300);
   let config = config.validate().unwrap();
   let methods = Arc::new(methods(live));
-  let registry = Registry::new();
+  let registry = pavia_server::__private::registry();
   let sessions = registry.clone();
   let (report, ended) = mpsc::unbounded_channel();
   let endpoint = Endpoint::new(Config::new("/rt", &config), move |transport: Transport| {
     let (sessions, methods, report) = (sessions.clone(), Arc::clone(&methods), report.clone());
     async move {
-      let ending = session::run(
+      let ending = pavia_server::__private::run(
         transport,
         &sessions,
         &methods,

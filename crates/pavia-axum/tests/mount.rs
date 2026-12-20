@@ -7,6 +7,7 @@ mod runner;
 mod support;
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
@@ -22,7 +23,7 @@ use pavia_server::manifest::manifest;
 use pavia_server::methods::{HandlerContext, MethodName};
 use pavia_server::service::{Services, Yields, client, service};
 use pavia_server::sessions::Target;
-use pavia_server::websocket::{Config, Endpoint, Received, SUBPROTOCOL, Transport};
+use pavia_server::websocket::{Config, Endpoint, Received, SUBPROTOCOL, Serving, Transport};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
@@ -33,7 +34,10 @@ use tokio_tungstenite::tungstenite;
 use runner::EXPECT_WITHIN;
 use runner::wire::Frame;
 use support::log::capture_log;
-use support::{call, get, listen, receive, serving, serving_with_auth, timed_listener, upgrade, upgrade_request, welcomed};
+use support::{
+  CountService, Counter, call, get, listen, receive, serving, serving_with_auth, timed_listener, upgrade, upgrade_request,
+  welcomed,
+};
 
 const CHAT: &str = "/rt";
 const ADMIN: &str = "/admin/rt";
@@ -73,6 +77,96 @@ impl Admin for App {
   async fn announce(&self, context: HandlerContext) {
     let method = MethodName::parse("ui/announcement").unwrap();
     context.notify_target(&Target::all(), &method, vec![]).await.unwrap();
+  }
+}
+
+fn counter_endpoint(path: &str, counter: Arc<Counter>, limit: Option<usize>) -> Endpoint<Serving> {
+  let mut services = Services::new();
+  services.add(CountService::from(counter)).unwrap().add(UiClient).unwrap();
+  let mut config = Config::new(path, &ValidConfig::default());
+  if let Some(limit) = limit {
+    config.max_groups = limit;
+  }
+  serving(config, services)
+}
+
+async fn invoke(socket: &mut support::Socket, stream: u64, method: &str) -> Cbor {
+  call(socket, stream, method).await;
+  let frames = receive(socket).await;
+  let [result] = frames.as_slice() else {
+    panic!("expected one RESULT, got {frames:?}");
+  };
+  assert_eq!((result.stream, result.frame_type), (stream, 0x13));
+  ciborium::from_reader(result.data.as_slice()).unwrap()
+}
+
+#[tokio::test]
+async fn state_at_mount_survives_calls_and_reconnects() {
+  let endpoint = counter_endpoint(CHAT, Default::default(), None);
+  let address = listen(router(endpoint)).await;
+  let mut first = welcomed(address, CHAT).await;
+  assert_eq!(invoke(&mut first, 2, "counter/next").await, Cbor::from(1));
+  assert_eq!(invoke(&mut first, 4, "counter/next").await, Cbor::from(2));
+  drop(first);
+  let mut second = welcomed(address, CHAT).await;
+  assert_eq!(invoke(&mut second, 2, "counter/next").await, Cbor::from(3));
+}
+
+#[tokio::test]
+async fn state_at_mount_shares_the_http_counter() {
+  use std::sync::atomic::Ordering;
+
+  use axum::extract::State;
+  use axum::routing::get as route;
+
+  let counter = Arc::new(Counter::default());
+  let endpoint = counter_endpoint(CHAT, Arc::clone(&counter), None);
+  let app = router(endpoint)
+    .route(
+      "/counter",
+      route(async |State(counter): State<Arc<Counter>>| counter.value.fetch_add(1, Ordering::SeqCst).to_string()),
+    )
+    .with_state(Arc::clone(&counter));
+  let address = listen(app).await;
+  let mut socket = welcomed(address, CHAT).await;
+  assert_eq!(get(address, "/counter").await, (200, "0".to_owned()));
+  assert_eq!(invoke(&mut socket, 2, "counter/next").await, Cbor::from(2));
+  assert_eq!(get(address, "/counter").await, (200, "2".to_owned()));
+  assert_eq!(counter.value.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn state_at_mount_isolates_broadcasts_and_group_limits() {
+  let a = counter_endpoint(CHAT, Default::default(), None);
+  let b = counter_endpoint(ADMIN, Default::default(), Some(0));
+  let address = listen(router(a.clone()).merge(router(b.clone()))).await;
+  let mut first = welcomed(address, CHAT).await;
+  let mut second = welcomed(address, ADMIN).await;
+  assert_eq!(invoke(&mut first, 2, "counter/join").await, Cbor::Bool(true));
+  assert_eq!(invoke(&mut second, 2, "counter/join").await, Cbor::Bool(false));
+  let method = MethodName::parse("ui/announcement").unwrap();
+  for (i, endpoint) in [&a, &b].into_iter().enumerate() {
+    let (recipient, other) = if i == 0 {
+      (&mut first, &mut second)
+    } else {
+      (&mut second, &mut first)
+    };
+    endpoint.context().notify(&Target::all(), &method, vec![]).await.unwrap();
+    let frames = receive(recipient).await;
+    let [notification] = frames.as_slice() else {
+      panic!("expected one NOTIFY, got {frames:?}");
+    };
+    assert_eq!((notification.stream, notification.frame_type), (0, 0x20));
+    assert!(
+      notification
+        .header
+        .as_ref()
+        .unwrap()
+        .as_map()
+        .unwrap()
+        .contains(&(2.into(), "ui/announcement".into()))
+    );
+    assert!(timeout(Duration::from_millis(200), other.next()).await.is_err());
   }
 }
 

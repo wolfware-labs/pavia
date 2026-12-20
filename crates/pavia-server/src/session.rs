@@ -190,12 +190,24 @@ type Authenticating<'a> = Caught<'a, Result<Principal, AuthFailure>>;
 /// message cap come from one value. The handshake timer starts at [`Transport::accepted`], before
 /// the upgrade. The clock is tokio's, so a test that pauses time drives the session's timers too.
 pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
-  mut transport: Transport,
+  transport: Transport,
   registry: &Registry,
   services: &Services,
   authenticator: &A,
   authorizer: &Arc<Z>,
 ) -> Ending {
+  let endpoint = EndpointContext::new(registry.clone(), services, transport.config());
+  run_with_context(transport, &endpoint, services, authenticator, authorizer).await
+}
+
+pub(crate) async fn run_with_context<A: Authenticator, Z: Authorizer + 'static>(
+  mut transport: Transport,
+  endpoint: &EndpointContext,
+  services: &Services,
+  authenticator: &A,
+  authorizer: &Arc<Z>,
+) -> Ending {
+  let registry = &endpoint.delivery().registry;
   let grace = transport.session().slow_consumer_grace();
   let (handle, mut inbox) = Handle::channel(grace);
   let (items, item_inbox) = mpsc::channel(sessions::QUEUE);
@@ -220,7 +232,7 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
     running: JoinSet::new(),
     streams: HashMap::new(),
     tasks: HashMap::new(),
-    endpoint: EndpointContext::new(registry.clone(), services, transport.config()),
+    endpoint: endpoint.clone(),
     id: None,
     lane: Lane::default(),
     outgoing: Outgoing::default(),

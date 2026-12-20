@@ -3,7 +3,6 @@
 mod log;
 
 use std::io::{Error, ErrorKind};
-use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
@@ -16,7 +15,6 @@ use pavia_contract::manifest::Manifest;
 use pavia_proto::registry::CloseCode;
 use pavia_server::auth::{AllowAll, Permissive};
 use pavia_server::service::Services;
-use pavia_server::sessions::Registry;
 use pavia_server::websocket::{Config, Endpoint, SUBPROTOCOL};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use tokio::net::{TcpListener, TcpStream};
@@ -115,17 +113,7 @@ fn http_limits(timeout: u64, grace: u64) -> Config {
 }
 
 fn endpoint(config: Config) -> Router {
-  let endpoint = Endpoint::new(config, |transport| async move {
-    pavia_server::session::run(
-      transport,
-      &Registry::new(),
-      &Services::new(),
-      &Permissive,
-      &Arc::new(AllowAll),
-    )
-    .await;
-  });
-  crate::router(endpoint)
+  crate::router(Endpoint::serving(config, Services::new(), Permissive, AllowAll))
 }
 
 fn app(config: Config) -> Router {

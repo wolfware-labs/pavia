@@ -1,6 +1,6 @@
 //! The session registry (§13.2, §13.3, §13.4): every established session of one endpoint, by session ID.
 //!
-//! [`session::run`](crate::session::run) registers a session once the WELCOME that establishes
+//! The [endpoint](crate::websocket::Endpoint::serving) registers a session once the WELCOME that establishes
 //! it is written. The session leaves the registry when it ends, before the driver writes any final frames.
 //! Before WELCOME a session is not reachable from here (§14), so a command sent to it through the
 //! registry can never arrive ahead of WELCOME. [`Registry::call`] and [`Handle::call`] call a
@@ -11,8 +11,8 @@
 //!                          ╰─▶ REJECT or close: never registered
 //! ```
 //!
-//! Use one [`Registry`] per endpoint so each target uses the same client declarations and offered
-//! codecs as its sender. A [`Target`] selects all sessions, one session, a set of sessions, or the
+//! Each endpoint owns one [`Registry`], so every target uses the same client declarations
+//! and offered codecs as its sender. A [`Target`] selects all sessions, one session, a set of sessions, or the
 //! union of group memberships, or the sessions of one or more authenticated users. [`Target::except`]
 //! removes sessions after that union. Resolution skips unknown names and ended sessions. A handler sends through
 //! [`HandlerContext::notify_target`](crate::methods::HandlerContext::notify_target).
@@ -22,7 +22,7 @@
 //! The registry indexes group memberships under the same lock as registrations (§13.2).
 //! [`GroupName`] accepts 1 to 255 bytes from the channel name character set (§10.1).
 //! Names compare byte for byte. The default limit is 256 groups per session ([`DEFAULT_MAX_GROUPS`]).
-//! [`Registry::with_max_groups`] sets a different cap, and a repeated join succeeds even at the cap.
+//! [`Config::max_groups`](crate::websocket::Config::max_groups) sets a different cap, and a repeated join succeeds even at the cap.
 //! A successful change is visible to the next [`Registry::group_members`] call.
 //!
 //! [`Registry::user_sessions`] returns the live sessions of an authenticated user (§13.3).
@@ -384,12 +384,6 @@ pub struct Registry {
   messages: Arc<AtomicU64>,
 }
 
-impl Default for Registry {
-  fn default() -> Self {
-    Self::with_max_groups(DEFAULT_MAX_GROUPS)
-  }
-}
-
 /// Sharing only the local index keeps the broker from owning itself.
 #[derive(Debug, Clone)]
 pub(crate) struct Local(Arc<Mutex<Inner>>);
@@ -546,13 +540,13 @@ struct Entry {
 impl Registry {
   /// An empty registry.
   #[must_use]
-  pub fn new() -> Self {
-    Self::default()
+  pub(crate) fn new() -> Self {
+    Self::with_max_groups(DEFAULT_MAX_GROUPS)
   }
 
   /// An empty registry allowing at most `max` distinct groups per session. Zero disables joins.
   #[must_use]
-  pub fn with_max_groups(max: usize) -> Self {
+  pub(crate) fn with_max_groups(max: usize) -> Self {
     Self::build(max, |local| Arc::new(InMemory { node: NodeId(0), local }))
   }
 

@@ -5,10 +5,9 @@ use std::sync::Arc;
 use pavia_proto::data::Value;
 use pavia_proto::session::Config as SessionConfig;
 use pavia_server::__private::Handler;
+use pavia_server::__private::run as run_session;
 use pavia_server::auth::{AllowAll, Authenticator, Authorizer, Permissive};
 use pavia_server::service::Services;
-use pavia_server::session;
-use pavia_server::sessions::Registry;
 use pavia_server::websocket::{Config, Endpoint, Transport};
 use tokio::sync::Notify;
 
@@ -35,7 +34,14 @@ pub fn play_with<A: Authenticator + 'static, Z: Authorizer + 'static>(
     let authenticator = Arc::clone(&authenticator);
     let authorizer = Arc::clone(&authorizer);
     async move {
-      session::run(transport, &Registry::new(), &methods, &*authenticator, &authorizer).await;
+      run_session(
+        transport,
+        &pavia_server::__private::registry(),
+        &methods,
+        &*authenticator,
+        &authorizer,
+      )
+      .await;
     }
   });
   run_in_both_modes(script, endpoint)

@@ -1,11 +1,10 @@
 //! Send room messages to a group and whispers to every session of a user.
 
 use std::path::Path;
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 
 use anyhow::Context;
 use pavia_contract::Contract;
-use pavia_examples::{EndpointParts, Session};
 use pavia_proto::error::ErrorStatus;
 use pavia_proto::frame::{Auth, Token};
 use pavia_proto::registry::StatusCode;
@@ -13,8 +12,8 @@ use pavia_server::auth::{AuthFailure, Authenticator, Principal, RequestContext};
 use pavia_server::codec::to_value;
 use pavia_server::methods::{HandlerContext, HandlerError, MethodName, StatusError};
 use pavia_server::service::{Services, client, service};
-use pavia_server::sessions::{GroupName, Registry, Target, UserId};
-use pavia_server::websocket::Transport;
+use pavia_server::sessions::{GroupName, Target, UserId};
+use pavia_server::websocket::{Endpoint, Serving};
 
 const ROOMS: [&str; 2] = ["general", "random"];
 const MAX_TEXT_CHARS: usize = 500;
@@ -180,8 +179,8 @@ fn methods() -> anyhow::Result<Services> {
   Ok(methods)
 }
 
-fn endpoint() -> anyhow::Result<EndpointParts<impl Fn(Transport) -> Session + Clone>> {
-  pavia_examples::endpoint("chat", Registry::new(), Arc::new(methods()?), ExampleAuthenticator)
+fn endpoint() -> anyhow::Result<Endpoint<Serving>> {
+  pavia_examples::endpoint("chat", methods()?, ExampleAuthenticator)
 }
 
 #[tokio::main]

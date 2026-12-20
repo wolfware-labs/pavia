@@ -6,16 +6,15 @@ use axum::extract::{ConnectInfo, Request};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::any;
-use pavia_server::websocket::{Endpoint, Handover, Transport};
+use pavia_server::websocket::{Accept, Endpoint, Handover};
 
 use crate::Peer;
 
 /// Routes the endpoint and its contract path to [`Endpoint::respond`].
 ///
-/// Merge this router into the application with [`Router::merge`]. Each endpoint needs
-/// its own [`Registry::new`](pavia_server::sessions::Registry::new) (see
-/// [#497](https://github.com/wolfware-labs/pavia/issues/497) for enforcement). Clones share sessions, so a
-/// notification to all sessions would otherwise cross endpoint boundaries.
+/// Merge this router into the application with [`Router::merge`]. Build each endpoint
+/// with [`Endpoint::serving`] for separate session registries. Clones share sessions.
+/// [`Accept`] also supports closures that handle transports directly.
 ///
 /// Use [`crate::serve()`] to supply [`ConnectInfo<Peer>`] and bound the wait for the HTTP
 /// request head. Without peer information both paths return 500 and the router logs the
@@ -27,11 +26,10 @@ use crate::Peer;
 ///
 /// Panics for an empty path, a path without a leading slash or a segment starting with
 /// `:` or `*`. Merging two endpoints with overlapping routes also panics.
-pub fn router<S, H, F>(endpoint: Endpoint<H>) -> Router<S>
+pub fn router<S, H>(endpoint: Endpoint<H>) -> Router<S>
 where
   S: Clone + Send + Sync + 'static,
-  H: Fn(Transport) -> F + Clone + Send + Sync + 'static,
-  F: Future<Output = ()> + Send + 'static,
+  H: Accept,
 {
   let path = literal(&endpoint.config().path);
   let contract = literal(&endpoint.config().contract_path());

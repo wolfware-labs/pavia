@@ -12,7 +12,6 @@ use pavia_server::proto::error::ErrorStatus;
 use pavia_server::proto::registry::StatusCode;
 use pavia_server::proto::session::Config;
 use pavia_server::service::{Accepts, ServiceError, Services, Yields, service};
-use pavia_server::sessions::Registry;
 use runner::steps::{
   expect_credit, expect_end, expect_error, expect_item, expect_result, nothing_more, script, send_call, send_cancel, send_end,
   send_item, send_notify,
@@ -103,7 +102,7 @@ fn check(codec: &str, steps: impl IntoIterator<Item = serde_json::Value>) {
     config.codecs = vec![Codec::Cbor, Codec::Json];
     let mut services = Services::new();
     services.add(ProbeService::new(Counter::default())).unwrap();
-    let endpoint = support::endpoint(Registry::new(), Arc::new(services), config);
+    let endpoint = support::endpoint(pavia_server::__private::registry(), Arc::new(services), config);
     assert_eq!(runner::run(&script, mode, endpoint, &[]), Ok(Verdict::Passed), "{codec}");
   }
 }

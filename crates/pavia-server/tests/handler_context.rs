@@ -12,7 +12,7 @@ use pavia_proto::session::Config as SessionConfig;
 use pavia_server::__private::{Handler, MethodEntry, register_server_method};
 use pavia_server::methods::{HandlerContext, HandlerError};
 use pavia_server::service::Services;
-use pavia_server::sessions::{GroupName, Registry};
+use pavia_server::sessions::GroupName;
 use tokio::time::timeout;
 
 use support::{EXPECT_WITHIN, Socket, endpoint, receive, send, welcomed};
@@ -36,7 +36,7 @@ async fn call(socket: &mut Socket, stream: u64, method: &str) -> Cbor {
 
 #[tokio::test]
 async fn names_the_caller_from_the_server_side() {
-  let registry = Registry::new();
+  let registry = pavia_server::__private::registry();
   let mut methods = Services::new();
   let whoami = Handler::with_context(0, |context: HandlerContext, _| async move {
     Ok(
@@ -56,7 +56,7 @@ async fn names_the_caller_from_the_server_side() {
 
 #[tokio::test]
 async fn tells_each_client_whether_its_own_session_is_in_the_room() {
-  let registry = Registry::new();
+  let registry = pavia_server::__private::registry();
   let mut methods = Services::new();
   let join = Handler::with_context(0, |context: HandlerContext, _| async move {
     context

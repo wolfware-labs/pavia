@@ -64,13 +64,13 @@ use pavia_proto::session_id::SessionId;
 use pavia_proto::stream::Shape;
 use pavia_server::__private::{
   Accepts, Batch, Handler, MethodEntry, MethodRegistry, Yields, register_client_method, register_server_method, register_typed,
+  registry as new_registry,
 };
 use pavia_server::auth::{AllowAll, AuthFailure, Authenticator, Authorizer, Permissive, Principal, RequestContext};
 use pavia_server::manifest;
-use pavia_server::methods::{EndpointContext, HandlerContext, HandlerError, MethodName, RegisterError, StatusError};
+use pavia_server::methods::{HandlerContext, HandlerError, MethodName, RegisterError, StatusError};
 use pavia_server::origin::AllowedOrigins;
 use pavia_server::service::{Service, Services};
-use pavia_server::session;
 use pavia_server::sessions::{CallOptions, GroupName, Handle, MAX_USER_ID_BYTES, Registry, Target, UserId};
 use pavia_server::websocket::{Config, Endpoint, SUBPROTOCOL, Transport};
 use test_user::TestUser;
@@ -584,7 +584,7 @@ fn endpoint_with<A: Authenticator + Clone + 'static>(
     let authorizer = Arc::clone(&authorizer);
     let on_end = on_end.clone();
     Box::pin(async move {
-      let ending = session::run(transport, &registry, &methods, &authenticator, &authorizer).await;
+      let ending = pavia_server::__private::run(transport, &registry, &methods, &authenticator, &authorizer).await;
       on_end(ending);
     })
   })
@@ -665,7 +665,7 @@ fn loopback() -> (Runtime, Client, mpsc::UnboundedReceiver<()>) {
 fn loopback_with(authorizer: impl Authorizer + 'static) -> (Runtime, Client, mpsc::UnboundedReceiver<()>) {
   let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
   let (methods, ticks) = declared_methods();
-  let registry = Registry::new();
+  let registry = new_registry();
   let endpoint = endpoint_with(
     "/rt",
     methods,
@@ -697,7 +697,7 @@ fn session_loopback_call(c: &mut Criterion) {
 /// Measures a handler that reads its caller's user ID and its own session's group membership.
 fn session_loopback_caller(c: &mut Criterion) {
   let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
-  let registry = Registry::new();
+  let registry = new_registry();
   let room = GroupName::parse("room:42").expect("a valid group");
   let group = room.clone();
   let caller = Handler::with_context(0, move |context: HandlerContext, _| {
@@ -786,7 +786,7 @@ fn typed_loopback(codec: Codec) -> (Runtime, Client, mpsc::UnboundedReceiver<Val
 }
 
 fn stream_client(runtime: &Runtime, methods: Arc<Services>, codec: Codec) -> (Client, Registry) {
-  let registry = Registry::new();
+  let registry = new_registry();
   let mut config = SessionConfig::default();
   config.codecs = vec![codec];
   let endpoint = endpoint_with("/rt", methods, registry.clone(), Permissive, AllowAll, config, drop);
@@ -965,7 +965,7 @@ fn session_loopback_failed_answers(c: &mut Criterion) {
   }
   let mut config = SessionConfig::default();
   config.disclose_internal_errors = true;
-  let registry = Registry::new();
+  let registry = new_registry();
   let endpoint = endpoint_with("/rt", Arc::new(methods), registry.clone(), Permissive, AllowAll, config, drop);
   let fresh = || runtime.block_on(connect(&endpoint, &registry));
   let check = |method: &str, code: i128, message: &str, data: &[u8]| {
@@ -1017,7 +1017,7 @@ fn session_loopback_log_unexpected(c: &mut Criterion) {
   });
   register_server_method(entries, "bench/fail", MethodEntry::call(failure.clone())).expect("a new name");
   register_server_method(entries, "bench/fail_notify", MethodEntry::notify(failure)).expect("a new name");
-  let registry = Registry::new();
+  let registry = new_registry();
   let endpoint = endpoint("/rt", methods, registry.clone(), Permissive);
   let fresh = || runtime.block_on(connect(&endpoint, &registry));
   c.bench_function("session/loopback/log_unexpected_call", |b| {
@@ -1212,7 +1212,7 @@ fn server_stream_bench(c: &mut Criterion, name: &str, ServerStreamCase { registe
     assert_eq!(received, expected, "typed u64 items are decimal JSON strings");
     runtime.block_on(client.close(&registry));
   }
-  let registry = Registry::new();
+  let registry = new_registry();
   let endpoint = endpoint("/rt", methods, registry.clone(), Permissive);
   let mut client = runtime.block_on(connect_with(&endpoint, &registry, hello_streams()));
   let received = runtime.block_on(client.stream("bench/count"));
@@ -1245,7 +1245,7 @@ fn session_loopback_server_stream_credit(c: &mut Criterion) {
     MethodEntry::call(large).with_shape(Shape::ServerStream).yields::<Vec<u8>>(),
   )
   .expect("a new name");
-  let registry = Registry::new();
+  let registry = new_registry();
   let endpoint = endpoint("/rt", Arc::new(methods), registry.clone(), Permissive);
   let mut client = runtime.block_on(connect_with(&endpoint, &registry, hello_streams_64_kib()));
   let received = runtime.block_on(client.credited_stream("bench/large"));
@@ -1428,7 +1428,7 @@ fn client_stream_with(hello: Vec<u8>, register: Register) -> (Runtime, Client, m
       .inspect(|_| drop(held))
   });
   register_server_method(&mut methods, "bench/hold", counting(hold)).expect("a new name");
-  let registry = Registry::new();
+  let registry = new_registry();
   let endpoint = endpoint("/rt", Arc::new(methods), registry.clone(), Permissive);
   let client = runtime.block_on(connect_with(&endpoint, &registry, hello));
   (runtime, client, waiting)
@@ -1590,7 +1590,7 @@ const BIDI_ITEMS: usize = 8;
 /// at once).
 fn bidi_loopback() -> (Runtime, Client) {
   let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
-  let registry = Registry::new();
+  let registry = new_registry();
   let endpoint = endpoint("/rt", Arc::new(bidi_methods()), registry.clone(), Permissive);
   let client = runtime.block_on(connect_with(&endpoint, &registry, hello_streams()));
   (runtime, client)
@@ -1621,7 +1621,7 @@ fn bidi_methods() -> Services {
 /// [`Endpoint::serve`] accepted on a loopback TCP listener.
 fn bidi_tcp() -> (Runtime, Client<TcpStream>) {
   let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
-  let registry = Registry::new();
+  let registry = new_registry();
   let client = runtime.block_on(async {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("a free port");
     let address = listener.local_addr().expect("a bound address");
@@ -1734,6 +1734,17 @@ fn endpoint_origins(c: &mut Criterion) {
     b.iter(|| AllowedOrigins::new(black_box(entries)).unwrap());
   });
   let policy = AllowedOrigins::new(entries).unwrap();
+  let build = || Endpoint::new(Config::new("/rt", &ValidConfig::default()), |_| async {});
+  let shared = build();
+  for (name, cloned) in [("unique", false), ("shared", true)] {
+    c.bench_function(&format!("endpoint/origins/apply/{name}"), |b| {
+      b.iter_batched(
+        || (if cloned { shared.clone() } else { build() }, policy.clone()),
+        |(endpoint, policy)| endpoint.with_origins(policy),
+        BatchSize::PerIteration,
+      );
+    });
+  }
   let development = policy.clone().allow_loopback_for_development();
   let miss = "a".repeat(267);
   for (name, origins, value, expected) in [
@@ -1752,7 +1763,7 @@ fn endpoint_origins(c: &mut Criterion) {
 
 fn endpoint_loopback_refusals(c: &mut Criterion) {
   let (methods, _ticks) = declared_methods();
-  let plain = endpoint("/rt", Arc::clone(&methods), Registry::new(), Permissive);
+  let plain = endpoint("/rt", Arc::clone(&methods), new_registry(), Permissive);
   status_bench(
     c,
     "endpoint/loopback/too_early",
@@ -1785,7 +1796,7 @@ fn endpoint_loopback_refusals(c: &mut Criterion) {
   status_bench(
     c,
     "endpoint/loopback/contract_path",
-    &endpoint("/rt/", methods, Registry::new(), Permissive),
+    &endpoint("/rt/", methods, new_registry(), Permissive),
     "GET /rt/.well-known/pavia/contract HTTP/1.1\r\nHost: localhost\r\n\r\n",
     "HTTP/1.1 404 Not Found\r\n",
   );
@@ -1808,6 +1819,18 @@ fn session_loopback_ws_ping(c: &mut Criterion) {
 fn bench_manifest() -> Manifest {
   let methods = registry(&names("server"), &names("client"), &echo(), register_server_method);
   manifest::manifest("bench", &methods).expect("the methods have valid signatures")
+}
+
+fn endpoint_construction(c: &mut Criterion) {
+  let config = Config::new("/rt", &ValidConfig::default());
+  let (server, client, handler) = (names("server"), names("client"), echo());
+  c.bench_function("server/endpoint_construction", |b| {
+    b.iter_batched(
+      || (config.clone(), registry(&server, &client, &handler, register_server_method)),
+      |(config, methods)| Endpoint::serving(config, methods, Permissive, AllowAll),
+      BatchSize::PerIteration,
+    );
+  });
 }
 
 fn endpoint_with_manifest(c: &mut Criterion) {
@@ -1899,7 +1922,7 @@ fn endpoint_loopback_contract(c: &mut Criterion) {
 fn session_loopback_connect(c: &mut Criterion) {
   let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
   let (methods, _ticks) = declared_methods();
-  let registry = Registry::new();
+  let registry = new_registry();
   let endpoint = endpoint("/rt", methods, registry.clone(), Permissive);
   let client = runtime.block_on(connect(&endpoint, &registry));
   assert_eq!(registry.len(), 1, "the session is registered");
@@ -1912,7 +1935,7 @@ fn session_loopback_connect(c: &mut Criterion) {
 /// Measures registration and cleanup for an authenticated user.
 fn session_loopback_user(c: &mut Criterion) {
   let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
-  let registry = Registry::new();
+  let registry = new_registry();
   let user = "bench-user";
   let endpoint = endpoint(
     "/rt",
@@ -1987,7 +2010,7 @@ fn session_loopback_end_while_authenticating(c: &mut Criterion) {
     .start_paused(true)
     .build()
     .expect("a runtime");
-  let registry = Registry::new();
+  let registry = new_registry();
   let started = Arc::new(AtomicBool::new(false));
   let (ended, mut endings) = mpsc::unbounded_channel();
   let endpoint = endpoint_with(
@@ -2025,7 +2048,7 @@ fn session_loopback_end_while_authenticating(c: &mut Criterion) {
 
 fn bench_internal_close(c: &mut Criterion, name: &str, auth: impl Authenticator + Clone + 'static) {
   let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
-  let registry = Registry::new();
+  let registry = new_registry();
   let endpoint = endpoint("/rt", Arc::new(Services::new()), registry.clone(), auth);
   let close = frame(0, 0x07, &[0xa1, 0x06, 0x08], &[]);
   let connect = || {
@@ -2045,7 +2068,7 @@ fn bench_internal_close(c: &mut Criterion, name: &str, auth: impl Authenticator 
 /// Reads one user's set of 64 live sessions.
 fn registry_users(c: &mut Criterion) {
   let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
-  let registry = Registry::new();
+  let registry = new_registry();
   let user = "bench-user";
   let endpoint = endpoint(
     "/rt",
@@ -2063,7 +2086,7 @@ fn registry_users(c: &mut Criterion) {
 /// Adds and removes a session from one group and reads a group of 64 live sessions.
 fn registry_groups(c: &mut Criterion) {
   let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
-  let registry = Registry::new();
+  let registry = new_registry();
   let endpoint = endpoint("/rt", Arc::new(Services::new()), registry.clone(), Permissive);
   let client = runtime.block_on(connect(&endpoint, &registry));
   let add_remove = || {
@@ -2091,7 +2114,7 @@ fn registry_groups(c: &mut Criterion) {
 /// Connects a session, adds it to 64 groups and waits for registration and group cleanup after CLOSE.
 fn session_loopback_end_with_groups(c: &mut Criterion) {
   let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
-  let registry = Registry::new();
+  let registry = new_registry();
   let endpoint = endpoint("/rt", Arc::new(Services::new()), registry.clone(), Permissive);
   let groups: Vec<_> = (0..64)
     .map(|number| GroupName::parse(&format!("room:{number}")).expect("a valid group"))
@@ -2125,7 +2148,7 @@ fn slow_consumer(c: &mut Criterion, name: &str, size: usize, send: impl AsyncFn(
     MethodEntry::call(()).param::<String>("text").returns::<String>(),
   )
   .expect("a new name");
-  let registry = Registry::new();
+  let registry = new_registry();
   let (ended, mut endings) = mpsc::channel(1);
   let config = SessionConfig::default();
   let grace = config.slow_consumer_grace;
@@ -2265,7 +2288,7 @@ fn session_loopback_end_open_calls(c: &mut Criterion) {
       .yields::<u64>(),
   )
   .expect("a new name");
-  let registry = Registry::new();
+  let registry = new_registry();
   let endpoint = endpoint("/rt", Arc::new(methods), registry.clone(), Permissive);
   c.bench_function("session/loopback/end_open_calls", |b| {
     b.iter(|| {
@@ -2315,7 +2338,7 @@ fn targets_loopback(c: &mut Criterion) {
     ("users", 4, vec![0, 1]),
   ] {
     let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
-    let registry = Registry::new();
+    let registry = new_registry();
     let (mut methods, _ticks) = declared_methods();
     let selected = Arc::new(OnceLock::<Target>::new());
     let refused = name == "refused";
@@ -2402,10 +2425,10 @@ fn targets_loopback(c: &mut Criterion) {
 
 fn context_loopback(c: &mut Criterion) {
   let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
-  let registry = Registry::new();
+  let registry = new_registry();
   let (methods, _ticks) = declared_methods();
   let endpoint = endpoint("/rt", Arc::clone(&methods), registry.clone(), Permissive);
-  let context = EndpointContext::new(registry.clone(), &methods, endpoint.config());
+  let context = pavia_server::__private::endpoint_context(registry.clone(), &methods, endpoint.config());
   let group = GroupName::parse("g").expect("a group name");
   let mut clients = runtime.block_on(async {
     let mut clients = Vec::new();
@@ -2502,6 +2525,7 @@ criterion_group!(
   endpoint_loopback_refusals,
   endpoint_loopback_contract,
   endpoint_loopback_contract_large,
+  endpoint_construction,
   endpoint_with_manifest,
   session_loopback_ws_ping,
   session_loopback_connect,

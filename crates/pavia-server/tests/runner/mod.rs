@@ -35,7 +35,7 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use hyper::header::{self, HeaderValue};
-use pavia_server::websocket::{Endpoint, SUBPROTOCOL, Transport};
+use pavia_server::websocket::{Accept, Endpoint, SUBPROTOCOL, Transport};
 use pavia_vectors::diag::{self, Diag};
 use serde_json::Value as Json;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -323,10 +323,9 @@ fn milliseconds(body: &Json, key: &str) -> Result<Duration, String> {
 }
 
 /// Plays `script` against `endpoint` in both modes, which must reach the same result, and returns it.
-pub fn run_in_both_modes<H, F>(script: &Script, endpoint: Endpoint<H>) -> Result<Verdict, Failure>
+pub fn run_in_both_modes<H>(script: &Script, endpoint: Endpoint<H>) -> Result<Verdict, Failure>
 where
-  H: Fn(Transport) -> F + Clone + Send + Sync + 'static,
-  F: Future<Output = ()> + Send + 'static,
+  H: Accept,
 {
   let in_memory = run(script, Mode::InMemory, endpoint.clone(), &[]);
   let socket = run(script, Mode::Socket, endpoint, &[]);
@@ -337,10 +336,9 @@ where
 /// Plays `script` against `endpoint` on a runtime of its own. `granted` lists the capabilities
 /// the endpoint is configured to grant; a script that requires others is skipped, as is one for
 /// the WebTransport binding.
-pub fn run<H, F>(script: &Script, mode: Mode, endpoint: Endpoint<H>, granted: &[&str]) -> Result<Verdict, Failure>
+pub fn run<H>(script: &Script, mode: Mode, endpoint: Endpoint<H>, granted: &[&str]) -> Result<Verdict, Failure>
 where
-  H: Fn(Transport) -> F + Clone + Send + Sync + 'static,
-  F: Future<Output = ()> + Send + 'static,
+  H: Accept,
 {
   run_with_connector(script, mode, granted, async move {
     match mode {
@@ -366,15 +364,14 @@ pub fn run_at(script: &Script, address: SocketAddr, path: &str, granted: &[&str]
   run_with_connector(script, Mode::Socket, granted, std::future::ready(connector))
 }
 
-fn run_with_connector<H, F>(
+fn run_with_connector<H>(
   script: &Script,
   mode: Mode,
   granted: &[&str],
   connector: impl Future<Output = Connector<H>>,
 ) -> Result<Verdict, Failure>
 where
-  H: Fn(Transport) -> F + Clone + Send + Sync + 'static,
-  F: Future<Output = ()> + Send + 'static,
+  H: Accept,
 {
   if script.binding == "wt" {
     return Ok(Verdict::Skipped("WebTransport script".into()));
@@ -418,10 +415,9 @@ enum Connector<H> {
   Socket { address: SocketAddr, path: String },
 }
 
-impl<H, F> Connector<H>
+impl<H> Connector<H>
 where
-  H: Fn(Transport) -> F + Clone + Send + Sync + 'static,
-  F: Future<Output = ()> + Send + 'static,
+  H: Accept,
 {
   async fn connect(&self) -> Result<Socket, String> {
     let (io, path): (Box<dyn Io>, &str) = match self {
@@ -464,10 +460,9 @@ struct Player<H> {
   captures: Captures,
 }
 
-impl<H, F> Player<H>
+impl<H> Player<H>
 where
-  H: Fn(Transport) -> F + Clone + Send + Sync + 'static,
-  F: Future<Output = ()> + Send + 'static,
+  H: Accept,
 {
   async fn play(&mut self, step: &Step) -> Result<(), String> {
     match step {

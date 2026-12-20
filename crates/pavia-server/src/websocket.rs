@@ -32,6 +32,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use bytes::Bytes;
+use futures_util::future::BoxFuture;
 use futures_util::{FutureExt, SinkExt, StreamExt};
 use http_body_util::Full;
 use hyper::body::{Body, Frame, SizeHint};
@@ -56,8 +57,11 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode as WsClos
 use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 use tokio_tungstenite::tungstenite::{self, Message};
 
-use crate::auth::RequestContext;
+use crate::auth::{Authenticator, Authorizer, RequestContext};
+use crate::methods::EndpointContext;
 use crate::origin::AllowedOrigins;
+use crate::service::Services;
+use crate::sessions::{DEFAULT_MAX_GROUPS, Registry};
 
 /// The WebSocket subprotocol of framing version 1 (§4.3).
 pub const SUBPROTOCOL: &str = "pavia.1";
@@ -108,9 +112,8 @@ pub enum PublishError {
 /// Contract publication is off by default. With [`Config::with_manifest`], anyone who can
 /// reach the endpoint can read the manifest and its documentation.
 ///
-/// It carries the session configuration every transport hands to
-/// [`session::run`](crate::session::run), so the transport's message cap and the session's limits
-/// come from one [`ValidConfig`]. That configuration is set only by [`Config::new`]:
+/// [`Endpoint::serving`] uses one [`ValidConfig`] for the transport's message cap
+/// and the session's limits. Only [`Config::new`] sets that configuration.
 ///
 /// ```compile_fail,E0616
 /// use pavia_proto::session::ValidConfig;
@@ -132,6 +135,9 @@ pub struct Config {
   /// handshake deadline still counts from accept ([`Transport::accepted`]), so time spent here
   /// comes out of it; keep this at or below the handshake timeout.
   pub header_read_timeout: Duration,
+  /// Maximum distinct groups per session on an [endpoint](Endpoint::serving).
+  /// Defaults to [`DEFAULT_MAX_GROUPS`]. Zero disables group joins.
+  pub max_groups: usize,
   /// The configuration of the sessions on this endpoint, read with [`Config::session`].
   session: ValidConfig,
   /// The contract published by [`Config::with_manifest`].
@@ -147,6 +153,7 @@ impl Config {
     Self {
       path: path.into(),
       header_read_timeout: Duration::from_secs(10),
+      max_groups: DEFAULT_MAX_GROUPS,
       session: session.clone(),
       published: None,
       origins: AllowedOrigins::default(),
@@ -220,10 +227,79 @@ impl Config {
   }
 }
 
-/// A WebSocket endpoint: answers HTTP/1.1 requests on its path and hands every accepted
-/// transport to `handler` on a task of its own. [`session::run`](crate::session::run) ends each
-/// transport with [`Transport::linger`]; a handler that does not call `run` should end each
-/// transport with it too.
+/// Handles an accepted transport. Compatible closures implement this trait automatically.
+pub trait Accept: Clone + Send + Sync + 'static {
+  /// Run one connection until it ends.
+  fn accept(&self, transport: Transport) -> impl Future<Output = ()> + Send + 'static;
+}
+
+impl<H, F> Accept for H
+where
+  H: Fn(Transport) -> F + Clone + Send + Sync + 'static,
+  F: Future<Output = ()> + Send + 'static,
+{
+  fn accept(&self, transport: Transport) -> impl Future<Output = ()> + Send + 'static {
+    self(transport)
+  }
+}
+
+/// The session handler that [`Endpoint::serving`] builds.
+#[derive(Clone)]
+pub struct Serving {
+  context: EndpointContext,
+  start: Arc<dyn Fn(Transport, EndpointContext) -> BoxFuture<'static, ()> + Send + Sync>,
+}
+
+impl Accept for Serving {
+  fn accept(&self, transport: Transport) -> impl Future<Output = ()> + Send + 'static {
+    (self.start)(transport, self.context.clone())
+  }
+}
+
+/// A WebSocket endpoint that hands each accepted transport to its own task.
+///
+/// [`Endpoint::serving`] creates a separate session registry per endpoint.
+/// Clones of an endpoint share that registry. Custom transport handlers built
+/// with [`Endpoint::new`] should finish with [`Transport::linger`].
+///
+/// The session registry and context can only be created by the endpoint.
+///
+/// ```compile_fail
+/// use pavia_server::sessions::Registry;
+/// let registry = Registry::new();
+/// ```
+///
+/// ```compile_fail
+/// let registry: pavia_server::sessions::Registry = Default::default();
+/// ```
+///
+/// ```compile_fail
+/// let registry = pavia_server::sessions::Registry::with_max_groups(0);
+/// ```
+///
+/// ```compile_fail
+/// use pavia_server::session::run;
+/// ```
+///
+/// ```compile_fail
+/// let constructor = pavia_server::methods::EndpointContext::new;
+/// ```
+///
+/// A closure can still handle a transport directly.
+///
+/// ```
+/// use pavia_server::websocket::{Accept, Config, Endpoint};
+/// use pavia_server::proto::session::ValidConfig;
+///
+/// fn store<H: Accept>(endpoint: Endpoint<H>) -> Endpoint<H> {
+///   endpoint.clone()
+/// }
+///
+/// let config = Config::new("/rt", &ValidConfig::default());
+/// let _endpoint = store(Endpoint::new(config, |transport| async move {
+///   transport.linger().await;
+/// }));
+/// ```
 #[derive(Debug)]
 pub struct Endpoint<H> {
   config: Arc<Config>,
@@ -239,20 +315,62 @@ impl<H: Clone> Clone for Endpoint<H> {
   }
 }
 
-impl<H, F> Endpoint<H>
-where
-  H: Fn(Transport) -> F + Clone + Send + Sync + 'static,
-  F: Future<Output = ()> + Send + 'static,
-{
+impl Endpoint<Serving> {
+  /// Serve the complete set of methods with a fresh session registry.
+  /// Each accepted connection uses the same services and authentication policies.
+  #[must_use]
+  pub fn serving(
+    config: Config,
+    services: Services,
+    authenticator: impl Authenticator + 'static,
+    authorizer: impl Authorizer + 'static,
+  ) -> Self {
+    let registry = Registry::with_max_groups(config.max_groups);
+    let context = EndpointContext::new(registry, &services, &config);
+    let state = Arc::new((services, authenticator, Arc::new(authorizer)));
+    let start = Arc::new(move |transport, context: EndpointContext| -> BoxFuture<'static, ()> {
+      let state = Arc::clone(&state);
+      Box::pin(async move {
+        let (services, authenticator, authorizer) = &*state;
+        crate::session::run_with_context(transport, &context, services, authenticator, authorizer).await;
+      })
+    });
+    Self::with_handler(config, Serving { context, start })
+  }
+
+  /// Borrow this endpoint's handle. Clone it for work outside a session.
+  #[must_use]
+  pub fn context(&self) -> &EndpointContext {
+    &self.handler.context
+  }
+}
+
+impl<H: Accept> Endpoint<H> {
   /// An endpoint for `config` that runs `handler` once per accepted transport.
-  pub fn new(config: Config, handler: H) -> Self {
+  pub fn new<F>(config: Config, handler: H) -> Self
+  where
+    H: Fn(Transport) -> F,
+    F: Future<Output = ()> + Send + 'static,
+  {
+    Self::with_handler(config, handler)
+  }
+
+  fn with_handler(config: Config, handler: H) -> Self {
     Self {
       config: Arc::new(config),
       handler,
     }
   }
 
-  /// The configuration this endpoint was built with.
+  /// Sets the [browser origin policy](Config::with_origins) for this endpoint.
+  /// Existing clones keep their policy. This leaves the handler and its state unchanged.
+  #[must_use]
+  pub fn with_origins(mut self, origins: AllowedOrigins) -> Self {
+    Arc::make_mut(&mut self.config).origins = origins;
+    self
+  }
+
+  /// The current endpoint configuration.
   pub fn config(&self) -> &Config {
     &self.config
   }
@@ -374,7 +492,7 @@ where
     mut request: Request<B>,
     accepted: Instant,
     peer: Option<SocketAddr>,
-  ) -> Response<impl Body<Data = Bytes, Error = Infallible> + Send + 'static + use<B, H, F>> {
+  ) -> Response<impl Body<Data = Bytes, Error = Infallible> + Send + 'static + use<B, H>> {
     let handover = request.extensions_mut().remove::<Handover>();
     if let Some(handover) = &handover {
       handover.pending(self.config.session().slow_consumer_grace());
@@ -419,14 +537,15 @@ where
           handover.upgraded();
         }
         let socket = WebSocketStream::from_raw_socket(TokioIo::new(io), Role::Server, Some(limits)).await;
-        handler(Transport {
-          socket,
-          pong_owed: false,
-          accepted,
-          context,
-          config,
-        })
-        .await;
+        handler
+          .accept(Transport {
+            socket,
+            pong_owed: false,
+            accepted,
+            context,
+            config,
+          })
+          .await;
       }
     });
     switching_protocols(&accept)
@@ -887,7 +1006,7 @@ impl Transport {
   ///
   /// This call sets no deadline, even when it flushes an owed PONG. A timeout around
   /// [`recv`](Self::recv) cannot distinguish a stalled PONG flush from a quiet peer.
-  /// [`session::run`](crate::session::run) limits each live write after WELCOME to one
+  /// [`Endpoint::serving`] limits each live write after WELCOME to one
   /// slow-consumer grace period (§13.5). A handler driving the transport directly must
   /// decide when to end the wait under its own idle policy.
   ///
@@ -954,7 +1073,7 @@ impl Transport {
 
   /// Sends one binary message, built by the session with the `WsFrame` envelope applied.
   ///
-  /// This call sets no deadline. [`session::run`](crate::session::run) uses the handshake
+  /// This call sets no deadline. [`Endpoint::serving`] uses the handshake
   /// deadline through WELCOME and limits each subsequent live write to one slow-consumer
   /// grace period (§13.5). A handler driving the transport directly must bound this call
   /// itself, for example with [`tokio::time::timeout`] and the configured grace period.

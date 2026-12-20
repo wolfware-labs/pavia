@@ -30,7 +30,6 @@
 //! cargo run -p pavia-server --example demo
 //! ```
 
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 mod browser;
@@ -44,9 +43,8 @@ use pavia_server::proto::error::ErrorStatus;
 use pavia_server::proto::registry::StatusCode;
 use pavia_server::proto::session::Config as SessionConfig;
 use pavia_server::service::{Accepts, ServiceError, Services, Yields, client, service};
-use pavia_server::session;
-use pavia_server::sessions::{CallOptions, Registry};
-use pavia_server::websocket::{Config, Endpoint, Transport};
+use pavia_server::sessions::CallOptions;
+use pavia_server::websocket::{Config, Endpoint};
 use tokio::net::TcpListener;
 
 const MAX_NAME_CHARS: u32 = 40;
@@ -250,19 +248,11 @@ async fn main() -> anyhow::Result<()> {
   let config = SessionConfig::default();
   let confirm_within = confirm_deadline(std::env::var(CONFIRM_DEADLINE_ENV).ok().as_deref(), config.max_deadline)?;
   let config = config.validate()?;
-  let methods = Arc::new(methods(confirm_within)?);
-  let sessions = Arc::new(Registry::new());
   let addr = std::env::var("PAVIA_ADDR").unwrap_or_else(|_| "127.0.0.1:0".to_owned());
   let listener = TcpListener::bind(&addr).await?;
   let address = listener.local_addr()?;
   let config = Config::new("/rt", &config).with_origins(browser::origins(address));
-  let endpoint = Endpoint::new(config, move |transport: Transport| {
-    let methods = Arc::clone(&methods);
-    let sessions = Arc::clone(&sessions);
-    async move {
-      session::run(transport, &sessions, &methods, &Permissive, &Arc::new(AllowAll)).await;
-    }
-  });
+  let endpoint = Endpoint::serving(config, methods(confirm_within)?, Permissive, AllowAll);
   println!("listening ws://{address}/rt");
   endpoint.serve(listener).await?;
   Ok(())

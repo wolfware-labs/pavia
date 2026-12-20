@@ -1,7 +1,7 @@
 //! Authentication (§7.5): the hook that turns HELLO `auth` and the upgrade request into a
 //! principal before WELCOME.
 //!
-//! The application implements [`Authenticator`]. [`session::run`](crate::session::run) calls it
+//! The application implements [`Authenticator`]. The [endpoint](crate::websocket::Endpoint::serving) calls it
 //! once per session, after HELLO is validated, while the handshake timer keeps running (§7.1). A
 //! refusal is answered with REJECT UNAUTHENTICATED or FORBIDDEN and the transport closes.
 //!

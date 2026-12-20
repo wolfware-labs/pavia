@@ -23,18 +23,16 @@ use crate::websocket;
 
 /// Sends notifications and calls and manages group membership from any task.
 ///
-/// Clone the handle into a background task or keep it in an axum handler's state.
+/// Clone [the endpoint's handle](websocket::Endpoint::context) into a background task
+/// or keep it in an axum handler's state.
 /// A session handler can borrow the same handle through
 /// [`HandlerContext::endpoint`](crate::methods::HandlerContext::endpoint).
 #[derive(Debug, Clone)]
 pub struct EndpointContext(Arc<Delivery>);
 
 impl EndpointContext {
-  /// Builds a handle from the endpoint's [configuration](websocket::Endpoint::config) and
-  /// the same registry and [`Services`] passed to [`session::run`](crate::session::run).
-  /// Register all client methods first. The handle keeps the declarations it sees here.
   #[must_use]
-  pub fn new(registry: Registry, services: &Services, endpoint: &websocket::Config) -> Self {
+  pub(crate) fn new(registry: Registry, services: &Services, endpoint: &websocket::Config) -> Self {
     Self(Arc::new(Delivery::new(
       registry,
       Arc::clone(services.registry.client_declarations()),

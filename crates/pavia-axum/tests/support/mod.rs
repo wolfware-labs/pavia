@@ -1,17 +1,14 @@
 use std::net::SocketAddr;
-use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
 use ciborium::Value as Cbor;
-use futures_util::future::BoxFuture;
 use futures_util::{SinkExt, StreamExt};
 use hyper::header::{self, HeaderValue};
 use pavia_axum::Peer;
 use pavia_server::auth::{AllowAll, Authenticator, Permissive};
 use pavia_server::service::Services;
-use pavia_server::sessions::Registry;
-use pavia_server::websocket::{Config, Endpoint, SUBPROTOCOL, Transport};
+use pavia_server::websocket::{Config, Endpoint, SUBPROTOCOL, Serving};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
@@ -24,27 +21,36 @@ use crate::runner::wire::{self, Frame};
 
 pub mod log;
 
+#[derive(Default)]
+pub struct Counter {
+  pub value: std::sync::atomic::AtomicU32,
+}
+
+#[pavia_server::service::service(rename = "counter")]
+pub trait Count {
+  async fn next(&self) -> u32;
+  async fn join(&self, #[pavia(context)] context: pavia_server::methods::HandlerContext) -> bool;
+}
+
+impl Count for Counter {
+  async fn next(&self) -> u32 {
+    self.value.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
+  }
+
+  async fn join(&self, context: pavia_server::methods::HandlerContext) -> bool {
+    let group = pavia_server::sessions::GroupName::parse("room").unwrap();
+    context.join_group(&group).unwrap_or(false)
+  }
+}
+
 pub type Socket = WebSocketStream<TcpStream>;
 
-pub fn serving(config: Config, methods: Services) -> Endpoint<impl Fn(Transport) -> BoxFuture<'static, ()> + Clone> {
+pub fn serving(config: Config, methods: Services) -> Endpoint<Serving> {
   serving_with_auth(config, methods, Permissive)
 }
 
-pub fn serving_with_auth(
-  config: Config,
-  methods: Services,
-  auth: impl Authenticator + Clone + 'static,
-) -> Endpoint<impl Fn(Transport) -> BoxFuture<'static, ()> + Clone> {
-  let methods = Arc::new(methods);
-  let registry = Registry::new();
-  Endpoint::new(config, move |transport| -> BoxFuture<'static, ()> {
-    let methods = Arc::clone(&methods);
-    let registry = registry.clone();
-    let auth = auth.clone();
-    Box::pin(async move {
-      pavia_server::session::run(transport, &registry, &methods, &auth, &Arc::new(AllowAll)).await;
-    })
-  })
+pub fn serving_with_auth(config: Config, methods: Services, auth: impl Authenticator + 'static) -> Endpoint<Serving> {
+  Endpoint::serving(config, methods, auth, AllowAll)
 }
 
 pub async fn listen(app: Router) -> SocketAddr {

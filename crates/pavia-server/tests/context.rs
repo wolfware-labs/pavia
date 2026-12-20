@@ -19,7 +19,7 @@ use tokio::time::timeout;
 use support::{EXPECT_WITHIN, Socket, endpoint, receive, send, until, welcomed, welcomed_with_codec};
 
 async fn peers(first: Codec) -> (Registry, EndpointContext, [(Socket, SessionId); 2]) {
-  let registry = Registry::new();
+  let registry = pavia_server::__private::registry();
   let mut methods = Services::new();
   register_client_method(&mut methods, "ui/value", MethodEntry::notify(()).param::<u64>("value")).unwrap();
   register_client_method(&mut methods, "ui/confirm", MethodEntry::call(()).returns::<bool>()).unwrap();
@@ -29,7 +29,7 @@ async fn peers(first: Codec) -> (Registry, EndpointContext, [(Socket, SessionId)
     config.codecs = vec![Codec::Json, Codec::Cbor];
   }
   let endpoint = endpoint(registry.clone(), Arc::clone(&methods), config);
-  let context = EndpointContext::new(registry.clone(), &methods, endpoint.config());
+  let context = pavia_server::__private::endpoint_context(registry.clone(), &methods, endpoint.config());
   let a = welcomed_with_codec(&endpoint, &registry, 1, Some("ana"), first).await;
   let b = welcomed(&endpoint, &registry, 1, None).await;
   (registry, context, [a, b])

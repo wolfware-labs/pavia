@@ -8,15 +8,12 @@ mod runner;
 mod support;
 
 use std::net::SocketAddr;
-use std::sync::Arc;
 
 use pavia_proto::frame::Limits;
 use pavia_proto::session::Config as SessionConfig;
 use pavia_server::auth::{AllowAll, Permissive};
 use pavia_server::service::Services;
-use pavia_server::session::run;
-use pavia_server::sessions::Registry;
-use pavia_server::websocket::{Config, Endpoint, Transport};
+use pavia_server::websocket::{Config, Endpoint};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -33,13 +30,7 @@ async fn listen() -> SocketAddr {
   let mut config = SessionConfig::default();
   config.max_frame = Limits::FLOOR;
   let config = config.validate().unwrap();
-  let registry = Registry::new();
-  let endpoint = Endpoint::new(Config::new("/rt", &config), move |transport: Transport| {
-    let registry = registry.clone();
-    async move {
-      run(transport, &registry, &Services::new(), &Permissive, &Arc::new(AllowAll)).await;
-    }
-  });
+  let endpoint = Endpoint::serving(Config::new("/rt", &config), Services::new(), Permissive, AllowAll);
   let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
   let address = listener.local_addr().unwrap();
   tokio::spawn(endpoint.serve(listener));
