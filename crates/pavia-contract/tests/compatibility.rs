@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 
-use pavia_contract::fingerprint::{FingerprintError, fingerprint};
+use pavia_contract::fingerprint::{Deviation, DeviationKind, FingerprintError, fingerprint};
 use pavia_contract::manifest::{Document, Manifest, ReadError, Rule, Segment};
 use serde_json::{Value, json};
 
@@ -64,6 +64,9 @@ fn only_the_document_reader_requires_canonical_input() {
       let input = &case["manifest"];
       let text = input.to_string();
       if let (Ok(_), Err(error)) = (Manifest::read(&text), fingerprint(input)) {
+        let FingerprintError::NotCanonical(error) = error else {
+          panic!("{} passed the reader", case["id"])
+        };
         assert_eq!(
           Document::read(&text).unwrap_err(),
           ReadError::NotCanonical(error),
@@ -77,8 +80,12 @@ fn only_the_document_reader_requires_canonical_input() {
   assert!(cases >= 14, "{cases}");
   let incomplete = r#"{"pavia":1,"name":"app"}"#;
   assert!(Manifest::read(incomplete).is_ok());
-  assert!(
-    matches!(Document::read(incomplete), Err(ReadError::NotCanonical(FingerprintError::Missing {at})) if at == "$.services")
+  assert_eq!(
+    Document::read(incomplete).unwrap_err(),
+    ReadError::NotCanonical(Deviation {
+      kind: DeviationKind::Missing,
+      at: "$.channels".into()
+    })
   );
 }
 

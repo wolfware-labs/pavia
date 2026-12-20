@@ -1,6 +1,7 @@
 use serde_json::{Value, json};
 
-use super::{FingerprintError, canonical, fingerprint, jcs};
+use super::{Deviation, DeviationKind, FingerprintError, canonical, deviation, fingerprint, jcs};
+use crate::manifest::{MAX_TYPE_DEPTH, Manifest, ReadError};
 
 /// The fingerprint of the spec 12.2 example, computed outside this crate: the example's JSON without
 /// `docs` and `name`, keys sorted, no whitespace, then SHA-256.
@@ -99,8 +100,7 @@ fn leaves_out_docs_and_the_top_level_name() {
 
 #[test]
 fn keeps_a_type_named_docs_and_leaves_out_its_docs() {
-  let named_docs =
-    |definition: Value| json!({"pavia": 1, "channels": [], "datagrams": [], "services": [], "types": {"docs": definition}});
+  let named_docs = |definition: Value| json!({"name":"app","pavia": 1, "channels": [], "datagrams": [], "services": [], "types": {"docs": definition}});
   assert_eq!(
     canonical(&named_docs(json!({"alias": "string", "docs": "A name."}))).unwrap(),
     r#"{"channels":[],"datagrams":[],"pavia":1,"services":[],"types":{"docs":{"alias":"string"}}}"#
@@ -111,56 +111,50 @@ fn keeps_a_type_named_docs_and_leaves_out_its_docs() {
   );
 }
 
+fn refuses(doc: &Value, kind: DeviationKind, at: &str) {
+  let expected = FingerprintError::NotCanonical(Deviation { kind, at: at.into() });
+  assert_eq!(canonical(doc).unwrap_err(), expected);
+  assert_eq!(fingerprint(doc).unwrap_err(), expected);
+}
+
 #[test]
-fn refuses_null_and_default_values() {
-  let mut example = spec_example();
-  example["services"][0]["server_methods"][1]["idempotent"] = json!(false);
-  assert_eq!(
-    fingerprint(&example),
-    Err(FingerprintError::Default {
-      at: "$.services[0].server_methods[1].idempotent".into()
-    })
-  );
-  let mut example = spec_example();
-  example["services"][0]["server_methods"][3]["params"] = json!([]);
-  assert_eq!(
-    fingerprint(&example),
-    Err(FingerprintError::Default {
-      at: "$.services[0].server_methods[3].params".into()
-    })
-  );
-  for (key, value) in [("returns", json!("unit")), ("returns", Value::Null), ("docs", Value::Null)] {
-    let mut example = spec_example();
-    example["services"][0]["client_methods"][0][key] = value;
-    assert!(fingerprint(&example).is_err(), "{key}");
-  }
-  let mut example = spec_example();
-  example["channels"][0]["history"] = json!(false);
-  assert!(matches!(fingerprint(&example), Err(FingerprintError::Default { .. })));
-  let mut example = spec_example();
-  example["types"]["Member"]["struct"]["fields"][0]["optional"] = json!(false);
-  assert_eq!(
-    fingerprint(&example),
-    Err(FingerprintError::Default {
-      at: "$.types.Member.struct.fields[0].optional".into()
-    })
-  );
-  let mut example = spec_example();
-  example["types"]["SendError"]["enum"]["open"] = json!(false);
-  assert!(matches!(fingerprint(&example), Err(FingerprintError::Default { .. })));
-  assert_eq!(
-    fingerprint(&complete(json!({"services": [null]}))),
-    Err(FingerprintError::Null {
-      at: "$.services[0]".into()
-    })
-  );
-  for root in [json!([]), Value::Null] {
-    assert_eq!(fingerprint(&root), Err(FingerprintError::NotAnObject { at: "$".into() }));
+fn locates_explicit_defaults() {
+  for (pointer, key, value, at) in [
+    (
+      "/services/0/server_methods/1",
+      "idempotent",
+      json!(false),
+      "$.services[0].server_methods[1].idempotent",
+    ),
+    (
+      "/services/0/server_methods/3",
+      "params",
+      json!([]),
+      "$.services[0].server_methods[3].params",
+    ),
+    (
+      "/services/0/client_methods/0",
+      "returns",
+      json!("unit"),
+      "$.services[0].client_methods[0].returns",
+    ),
+    ("/channels/0", "history", json!(false), "$.channels[0].history"),
+    (
+      "/types/Member/struct/fields/0",
+      "optional",
+      json!(false),
+      "$.types.Member.struct.fields[0].optional",
+    ),
+    ("/types/SendError/enum", "open", json!(false), "$.types.SendError.enum.open"),
+  ] {
+    let mut doc = spec_example();
+    doc.pointer_mut(pointer).unwrap()[key] = value;
+    refuses(&doc, DeviationKind::Default, at);
   }
 }
 
 #[test]
-fn checks_collection_locations_before_order_but_after_defaults() {
+fn locates_omitted_collections() {
   for (pointer, key, at) in [
     ("", "services", "$.services"),
     ("", "channels", "$.channels"),
@@ -176,7 +170,7 @@ fn checks_collection_locations_before_order_but_after_defaults() {
       "$.types.SendError.enum.variants[1].type.struct.fields",
     ),
   ] {
-    let mut doc = spec_example();
+    let mut doc = if key == "types" { complete(json!({})) } else { spec_example() };
     assert!(
       doc
         .pointer_mut(pointer)
@@ -186,14 +180,9 @@ fn checks_collection_locations_before_order_but_after_defaults() {
         .remove(key)
         .is_some()
     );
-    assert_eq!(canonical(&doc), Err(FingerprintError::Missing { at: at.into() }));
+    refuses(&doc, DeviationKind::Missing, at);
   }
-  let mut doc = json!({"types": {}, "services": "bad"});
-  assert!(canonical(&doc).unwrap_err().to_string().starts_with("$.channels "));
-  doc["history"] = json!(false);
-  assert!(matches!(canonical(&doc), Err(FingerprintError::Default { .. })));
-  doc["history"] = Value::Null;
-  assert!(matches!(canonical(&doc), Err(FingerprintError::Null { .. })));
+  refuses(&json!({"name":"app","pavia":1}), DeviationKind::Missing, "$.channels");
 }
 
 #[test]
@@ -243,36 +232,64 @@ fn refuses_named_entries_out_of_byte_order_and_keeps_params_in_theirs() {
   let mut example = spec_example();
   let methods = example["services"][0]["server_methods"].as_array_mut().unwrap();
   methods.swap(0, 1);
-  assert_eq!(
-    fingerprint(&example),
-    Err(FingerprintError::Unsorted {
-      at: "$.services[0].server_methods".into(),
-      key: "name"
-    })
-  );
+  refuses(&example, DeviationKind::Unsorted, "$.services[0].server_methods");
   let mut swapped = spec_example();
   let params = swapped["services"][0]["server_methods"][1]["params"].as_array_mut().unwrap();
   params.swap(0, 1);
   assert_ne!(fingerprint(&swapped).unwrap(), fingerprint(&spec_example()).unwrap());
-  let unsorted = [
-    json!({"services": [{"name": "b"}, {"name": "a"}]}),
-    json!({"services": [{"name": "a"}, {"name": "a"}]}),
-    json!({"services": [{"name": "B"}, {"name": "a"}, {"name": "A"}]}),
-    json!({"channels": [{"namespace": "room"}, {"namespace": "feed"}]}),
-    json!({"datagrams": [{"topic": "pos"}, {"topic": "cursor"}]}),
-    json!({"services": [{"name": "a", "client_methods": [{"name": "y"}, {"name": "x"}]}]}),
-    json!({"services": [{"title": "a"}]}),
-  ];
-  for manifest in unsorted {
-    assert!(
-      matches!(
-        fingerprint(&complete(manifest.clone())),
-        Err(FingerprintError::Unsorted { .. })
-      ),
-      "{manifest}"
-    );
+  for (input, at) in [
+    (json!({"services": [{"name": "b"}, {"name": "a"}]}), "$.services"),
+    (
+      json!({"services": [{"name": "B"}, {"name": "a"}, {"name": "A"}]}),
+      "$.services",
+    ),
+    (
+      json!({"channels": [{"namespace":"room","publication":"u8"},{"namespace":"feed","publication":"u8"}]}),
+      "$.channels",
+    ),
+    (
+      json!({"datagrams": [
+        {"topic":"pos","payload":"u8","mode":"all","direction":"both"},
+        {"topic":"cursor","payload":"u8","mode":"all","direction":"both"}
+      ]}),
+      "$.datagrams",
+    ),
+    (
+      json!({"services": [{"name":"a","client_methods":[{"name":"y","kind":"notify"},{"name":"x","kind":"notify"}]}]}),
+      "$.services[0].client_methods",
+    ),
+  ] {
+    refuses(&complete(input), DeviationKind::Unsorted, at);
   }
   assert!(fingerprint(&complete(json!({"services": [{"name": "B"}, {"name": "a"}]}))).is_ok());
+}
+
+#[test]
+fn locates_mixed_differences_at_source_indexes() {
+  let doc = complete(json!({"services":[
+    {"name":"b","server_methods":[{"name":"x","kind":"notify","params":[]}]},
+    {"name":"a"}
+  ]}));
+  refuses(&doc, DeviationKind::Spelling, "$.services[0].name");
+}
+
+#[test]
+fn classifies_other_differences_and_falls_back_to_the_root() {
+  for (source, target, at) in [
+    (json!({"b":0,"a":1}), json!({"b":1,"a":2}), "$.a"),
+    (json!([1]), json!([2]), "$[0]"),
+    (json!({"list":[]}), json!({"list":[1]}), "$.list"),
+    (json!({"x":1}), json!({"x":1}), "$"),
+    (json!([]), json!([]), "$"),
+  ] {
+    assert_eq!(
+      deviation(&source, &target),
+      Deviation {
+        at: at.into(),
+        kind: DeviationKind::Spelling
+      }
+    );
+  }
 }
 
 #[test]
@@ -290,50 +307,99 @@ fn fingerprints_empty_collections() {
 
 #[test]
 fn refuses_collections_of_the_wrong_kind() {
-  let object = |at: &str| FingerprintError::NotAnObject { at: at.into() };
-  let array = |at: &str| FingerprintError::NotAnArray { at: at.into() };
-  for (pointer, value, expected) in [
-    ("/types", json!([]), object("$.types")),
-    ("/types", json!("x"), object("$.types")),
-    ("/services", json!({}), array("$.services")),
-    ("/channels", json!({}), array("$.channels")),
-    ("/datagrams", json!({}), array("$.datagrams")),
-    ("/channels", json!("room"), array("$.channels")),
-    ("/datagrams", json!(1), array("$.datagrams")),
-    ("/services/0", json!("a"), object("$.services[0]")),
-    ("/services/0/server_methods", json!({}), array("$.services[0].server_methods")),
-    ("/services/0/client_methods", json!({}), array("$.services[0].client_methods")),
-    (
-      "/types/Member/struct/fields",
-      json!({}),
-      array("$.types.Member.struct.fields"),
-    ),
-    ("/types/Member/struct", json!([]), object("$.types.Member.struct")),
-    (
-      "/types/SendError/enum/variants",
-      json!({}),
-      array("$.types.SendError.enum.variants"),
-    ),
-    ("/types/SendError/enum", json!([]), object("$.types.SendError.enum")),
+  for (pointer, value, at) in [
+    ("/types", json!([]), "$.types"),
+    ("/types", json!("x"), "$.types"),
+    ("/services", json!({}), "$.services"),
+    ("/channels", json!({}), "$.channels"),
+    ("/datagrams", json!({}), "$.datagrams"),
+    ("/channels", json!("room"), "$.channels"),
+    ("/datagrams", json!(1), "$.datagrams"),
+    ("/services/0", json!("a"), "$.services[0]"),
+    ("/services/0/server_methods", json!({}), "$.services[0].server_methods"),
+    ("/services/0/client_methods", json!({}), "$.services[0].client_methods"),
+    ("/types/Member/struct/fields", json!({}), "$.types.Member.struct.fields"),
+    ("/types/Member/struct", json!([]), "$.types.Member.struct"),
+    ("/types/SendError/enum/variants", json!({}), "$.types.SendError.enum.variants"),
+    ("/types/SendError/enum", json!([]), "$.types.SendError.enum"),
     (
       "/types/SendError/enum/variants/1/type/struct/fields",
       json!("x"),
-      array("$.types.SendError.enum.variants[1].type.struct.fields"),
+      "$.types.SendError.enum.variants[1].type.struct.fields",
     ),
   ] {
     let mut doc = spec_example();
     *doc.pointer_mut(pointer).unwrap() = value;
-    assert_eq!(canonical(&doc), Err(expected), "{pointer}");
+    assert!(
+      matches!(canonical(&doc), Err(FingerprintError::NotAManifest(ReadError::Form { at: found, .. })) if found == at),
+      "{pointer}"
+    );
   }
-  let doc = complete(json!({"services": [{"name": "b"}, {"name": "a"}], "types": []}));
-  assert_eq!(canonical(&doc), Err(object("$.types")));
+}
+
+#[test]
+fn reports_the_readers_error_before_comparing_trees() {
+  for doc in [
+    json!([]),
+    Value::Null,
+    json!({"pavia":1}),
+    json!({"pavia":1,"name":"app","extra":true}),
+    complete(json!({"services":[null]})),
+    complete(json!({"services":[{"title":"a"}]})),
+    complete(json!({"services":[{"name":"a"},{"name":"a"}]})),
+    complete(json!({"services":[{"name":"b"},{"name":"a"}],"types":[]})),
+    complete(json!({"docs":null})),
+    complete(json!({"pavia":1.0})),
+    complete(json!({"types":{"T":{"alias":{"ref":"Unknown"}}}})),
+  ] {
+    let expected = FingerprintError::NotAManifest(Manifest::read(&doc.to_string()).unwrap_err());
+    assert_eq!(canonical(&doc).unwrap_err(), expected);
+    assert_eq!(fingerprint(&doc).unwrap_err(), expected);
+  }
+}
+
+#[test]
+fn reports_the_kind_of_a_nested_version_without_rendering_it() {
+  let mut array = json!(1);
+  let mut object = json!(1);
+  for _ in 0..=MAX_TYPE_DEPTH {
+    array = Value::Array(vec![array]);
+    object = Value::Object([("nested".to_owned(), object)].into_iter().collect());
+  }
+  for (version, kind) in [(array, "array"), (object, "object")] {
+    let mut doc = complete(json!({}));
+    doc["pavia"] = version;
+    let expected = ReadError::Version { found: kind.into() };
+    assert_eq!(Manifest::read(&doc.to_string()).unwrap_err(), expected);
+    assert_eq!(fingerprint(&doc).unwrap_err(), FingerprintError::NotAManifest(expected));
+  }
 }
 
 #[test]
 fn strips_docs_inside_every_top_level_member_but_the_type_names() {
-  let manifest = json!({"pavia": 1, "extra": {"docs": "Gone.", "kept": 1}, "types": {"docs": {"alias": "string"}}});
-  assert_eq!(
-    canonical(&complete(manifest)).unwrap(),
-    r#"{"channels":[],"datagrams":[],"extra":{"kept":1},"pavia":1,"services":[],"types":{"docs":{"alias":"string"}}}"#
-  );
+  let mut doc = spec_example();
+  doc["types"]["docs"] = json!({"alias":{"list":"string"}});
+  let plain = canonical(&doc).unwrap();
+  assert!(plain.contains(r#""docs":{"alias":{"list":"string"}}"#));
+  for pointer in [
+    "",
+    "/services/0",
+    "/services/0/server_methods/0",
+    "/services/0/server_methods/0/params/0",
+    "/services/0/server_methods/0/params/0/type",
+    "/channels/0",
+    "/datagrams/0",
+    "/types/docs",
+    "/types/docs/alias",
+    "/types/Member",
+    "/types/Member/struct",
+    "/types/Member/struct/fields/0",
+    "/types/SendError/enum",
+    "/types/SendError/enum/variants/1",
+    "/types/SendError/enum/variants/1/type",
+    "/types/SendError/enum/variants/1/type/struct",
+  ] {
+    doc.pointer_mut(pointer).unwrap()["docs"] = json!("documentation");
+  }
+  assert_eq!(canonical(&doc).unwrap(), plain);
 }

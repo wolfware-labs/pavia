@@ -13,7 +13,7 @@
 //! (§12.5).
 //!
 //! Where a problem is, [`ReadError`] says as a path from the root `$`, in the form of
-//! [`FingerprintError`]: `$.services[0].server_methods[1].shape`.
+//! [`Deviation`]: `$.services[0].server_methods[1].shape`.
 //! Each level adds its step on the way back up, so a valid document never pays for a location.
 
 use std::fmt;
@@ -26,7 +26,7 @@ use super::{
   Call, Channel, Datagram, Direction, Document, FIELD_STEP, FORMAT_VERSION, INNER_STEP, ITEM_STEP, MAX_MANIFEST_BYTES,
   MAX_TYPE_DEPTH, Manifest, ManifestError, Method, Mode, Param, Service, Shape, shown,
 };
-use crate::fingerprint::{FingerprintError, fingerprint};
+use crate::fingerprint::{Deviation, canonical_tree, hash_written};
 use crate::schema::{Definition, Enum, Field, Primitive, Struct, Type, Types, Variant};
 
 /// Why [`Manifest::read`] or [`Document::read`] refused a text.
@@ -63,8 +63,8 @@ pub enum ReadError {
   /// The top-level `pavia` is not [`FORMAT_VERSION`].
   #[error("the manifest is format version {found}, and this reader reads version {FORMAT_VERSION}")]
   Version {
-    /// The `pavia` value as serde_json writes it back (`1.5`, `"1"`), cut and escaped as
-    /// [`MAX_NAME_BYTES`](super::MAX_NAME_BYTES) says.
+    /// The kind (`array` or `object`) for a container. For a scalar, its JSON text (`1.5`, `"1"`),
+    /// cut and escaped as [`MAX_NAME_BYTES`](super::MAX_NAME_BYTES) says.
     found: String,
   },
   /// The document has the form §12.2 gives it, but [`Manifest::validate`] refuses what it says.
@@ -72,10 +72,7 @@ pub enum ReadError {
   Invalid(Vec<ManifestError>),
   /// The source is outside the canonical form required by [`Document::read`].
   #[error(transparent)]
-  NotCanonical(FingerprintError),
-  /// The source and model identify different contracts.
-  #[error("the manifest fingerprint differs from its model fingerprint")]
-  FingerprintMismatch,
+  NotCanonical(Deviation),
 }
 
 impl ReadError {
@@ -142,14 +139,11 @@ impl Document {
   ///
   /// # Errors
   ///
-  /// Returns the errors of [`Manifest::read`], [`ReadError::NotCanonical`] for noncanonical input
-  /// or [`ReadError::FingerprintMismatch`] if the model changes the fingerprint.
+  /// Returns the errors of [`Manifest::read`] or [`ReadError::NotCanonical`] for noncanonical input.
   pub fn read(text: &str) -> Result<Self, ReadError> {
     let (manifest, source) = parse(text)?;
-    let fingerprint = fingerprint(&source).map_err(ReadError::NotCanonical)?;
-    if manifest.fingerprint().map_err(ReadError::Invalid)? != fingerprint {
-      return Err(ReadError::FingerprintMismatch);
-    }
+    let tree = canonical_tree(&source, &manifest).map_err(ReadError::NotCanonical)?;
+    let fingerprint = hash_written(&tree);
     Ok(Self {
       manifest,
       source,
@@ -168,9 +162,13 @@ fn parse(text: &str) -> Result<(Manifest, Value), ReadError> {
   let mut deserializer = serde_json::Deserializer::from_str(text);
   let Strict(document) = Strict::deserialize(&mut deserializer).map_err(|error| ReadError::Json(error.to_string()))?;
   deserializer.end().map_err(|error| ReadError::Json(error.to_string()))?;
-  let manifest = manifest(&document)?;
+  Ok((validated(&document)?, document))
+}
+
+pub(crate) fn validated(document: &Value) -> Result<Manifest, ReadError> {
+  let manifest = manifest(document)?;
   manifest.validate().map_err(ReadError::Invalid)?;
-  Ok((manifest, document))
+  Ok(manifest)
 }
 
 fn manifest(document: &Value) -> Result<Manifest, ReadError> {
@@ -178,7 +176,11 @@ fn manifest(document: &Value) -> Result<Manifest, ReadError> {
   let version = top.required("pavia")?;
   if version.as_u64() != Some(FORMAT_VERSION) {
     return Err(ReadError::Version {
-      found: shown(&version.to_string()).to_string(),
+      found: match version {
+        Value::Array(_) => "array".to_owned(),
+        Value::Object(_) => "object".to_owned(),
+        _ => shown(&version.to_string()).to_string(),
+      },
     });
   }
   top.keys(&["pavia", "name", "docs", "services", "channels", "datagrams", "types"])?;

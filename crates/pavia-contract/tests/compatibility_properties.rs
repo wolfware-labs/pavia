@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use pavia_contract::fingerprint::{FingerprintError, fingerprint};
+use pavia_contract::fingerprint::{Deviation, DeviationKind, fingerprint};
 use pavia_contract::manifest::{
   Call, Channel, Datagram, Direction, Document, Manifest, Method, Mode, Param, ReadError, Rule, Service,
 };
@@ -68,16 +68,16 @@ proptest! {
     source["services"][0]["server_methods"][0]["params"][0]["type"] = json!("u8");
     let (parent, key, at) = field;
     let object = source.pointer_mut(parent).unwrap().as_object_mut().unwrap();
-    let error = if key == "optional" {
+    let kind = if key == "optional" {
       object.insert(key.to_owned(), json!(false));
-      FingerprintError::Default { at: at.into() }
+      DeviationKind::Default
     } else {
       prop_assert!(object.remove(key).is_some());
-      FingerprintError::Missing { at: at.into() }
+      DeviationKind::Missing
     };
     let text = source.to_string();
     prop_assert!(Manifest::read(&text).is_ok());
-    prop_assert_eq!(Document::read(&text), Err(ReadError::NotCanonical(error)));
+    prop_assert_eq!(Document::read(&text), Err(ReadError::NotCanonical(Deviation { kind, at: at.into() })));
   }
 }
 
