@@ -49,7 +49,7 @@ Adding a named type is compatible, also in the same edit as the entry that uses 
 
 Pass `fingerprint::fingerprint` and `fingerprint::canonical` a manifest that `Manifest::read` accepts, including its top-level `name`. Include the collections the writer emits, even when empty. Exported manifests keep their fingerprints.
 
-Match `FingerprintError::NotAManifest(ReadError)` for a reader error and `FingerprintError::NotCanonical(Deviation)` for a difference from the writer's output. `ReadError::NotCanonical` also carries a `Deviation`. Its `at` path uses the source's indexes. Its `kind` is `DeviationKind::Default`, `Missing`, `Unsorted` or `Spelling`. An array with the same elements in a different order gives `Unsorted`. If an entry also changed, the first difference can be a `Spelling` at a member such as `$.services[0].name`.
+Match `FingerprintError::NotAManifest(ReadError)` for a reader error and `FingerprintError::NotCanonical(Deviation)` for a difference from the writer's output. `ReadError::NotCanonical` also carries a `Deviation`. Its `at` path uses the source's indexes. Its `kind` is `DeviationKind::Default`, `Missing`, `Unsorted` or `Spelling`. The reader reports the first difference in tree order. It visits object keys in byte order and list entries by index. A named list out of byte order gives `Unsorted` at the list before the reader compares its entries. Fix the order to see any differences inside them. `Spelling` is the fallback when no other kind applies.
 
 ## Status
 

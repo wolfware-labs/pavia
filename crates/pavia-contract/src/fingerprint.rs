@@ -32,7 +32,7 @@ use crate::manifest::{Manifest, ReadError, read};
 ///
 /// [`FingerprintError`] if the reader refuses the manifest or the writer would change it.
 pub fn fingerprint(value: &Value) -> Result<[u8; 32], FingerprintError> {
-  Ok(hash_written(&checked(value)?))
+  Ok(hash_normative(&checked(value)?))
 }
 
 /// The RFC 8785 text that [`fingerprint`] hashes, without documentation or the root name.
@@ -59,7 +59,8 @@ pub(crate) fn canonical_tree(value: &Value, manifest: &Manifest) -> Result<Value
   }
 }
 
-pub(crate) fn hash_written(tree: &Value) -> [u8; 32] {
+/// Hashes a normative tree returned by `canonical_tree` or `normative`.
+pub(crate) fn hash_normative(tree: &Value) -> [u8; 32] {
   Sha256::digest(jcs(tree)).into()
 }
 
@@ -76,7 +77,8 @@ pub enum FingerprintError {
   NotCanonical(Deviation),
 }
 
-/// The first difference from the writer's output in byte order of object keys.
+/// The first difference from the writer's output in tree order. Visit object keys in byte order
+/// and check the order of a named list before visiting its entries by index.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error("{at} {kind} (spec 12.2)")]
 pub struct Deviation {
@@ -96,10 +98,10 @@ pub enum DeviationKind {
   /// A collection that the writer includes even when empty.
   #[error("is missing")]
   Missing,
-  /// The same entries in a different order.
+  /// A named list is out of byte order. Sort it before checking differences inside its entries.
   #[error("is not sorted in byte order")]
   Unsorted,
-  /// Another difference, including a reordered array with changes inside its entries.
+  /// The fallback for a difference that none of the other kinds describes.
   #[error("differs from the canonical spelling")]
   Spelling,
 }
@@ -124,12 +126,12 @@ fn deviation(mut source: &Value, mut target: &Value) -> Deviation {
         (source, target) = (a, b);
       }
       (Value::Array(left), Value::Array(right)) if left.len() == right.len() => {
+        if left.iter().map(entry_name).ne(right.iter().map(entry_name)) {
+          break DeviationKind::Unsorted;
+        }
         let Some(index) = left.iter().zip(right).position(|(a, b)| a != b) else {
           break DeviationKind::Spelling;
         };
-        if element_texts(left) == element_texts(right) {
-          break DeviationKind::Unsorted;
-        }
         at.push_str(&format!("[{index}]"));
         (source, target) = (&left[index], &right[index]);
       }
@@ -139,10 +141,10 @@ fn deviation(mut source: &Value, mut target: &Value) -> Deviation {
   Deviation { at, kind }
 }
 
-fn element_texts(items: &[Value]) -> Vec<String> {
-  let mut texts: Vec<_> = items.iter().map(jcs).collect();
-  texts.sort_unstable();
-  texts
+fn entry_name(item: &Value) -> Option<&str> {
+  ["name", "namespace", "topic"]
+    .into_iter()
+    .find_map(|key| item.get(key)?.as_str())
 }
 
 /// The manifest without what §12.5 leaves out of the fingerprint: its top-level `name` and every `docs`

@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 
 use super::{Deviation, DeviationKind, FingerprintError, canonical, deviation, fingerprint, jcs};
-use crate::manifest::{MAX_TYPE_DEPTH, Manifest, ReadError};
+use crate::manifest::{Document, MAX_TYPE_DEPTH, Manifest, ReadError};
 
 /// The fingerprint of the spec 12.2 example, computed outside this crate: the example's JSON without
 /// `docs` and `name`, keys sorted, no whitespace, then SHA-256.
@@ -112,7 +112,12 @@ fn keeps_a_type_named_docs_and_leaves_out_its_docs() {
 }
 
 fn refuses(doc: &Value, kind: DeviationKind, at: &str) {
-  let expected = FingerprintError::NotCanonical(Deviation { kind, at: at.into() });
+  let difference = Deviation { kind, at: at.into() };
+  assert_eq!(
+    Document::read(&doc.to_string()).unwrap_err(),
+    ReadError::NotCanonical(difference.clone())
+  );
+  let expected = FingerprintError::NotCanonical(difference);
   assert_eq!(canonical(doc).unwrap_err(), expected);
   assert_eq!(fingerprint(doc).unwrap_err(), expected);
 }
@@ -265,12 +270,40 @@ fn refuses_named_entries_out_of_byte_order_and_keeps_params_in_theirs() {
 }
 
 #[test]
-fn locates_mixed_differences_at_source_indexes() {
-  let doc = complete(json!({"services":[
-    {"name":"b","server_methods":[{"name":"x","kind":"notify","params":[]}]},
+fn reports_method_order_before_comparing_different_methods() {
+  let mut doc = complete(json!({"services":[{"name":"chat","server_methods":[
+    {"name":"y","kind":"call","shape":"unary","idempotent":true},
+    {"name":"x","kind":"notify","params":[]}
+  ]}]}));
+  refuses(&doc, DeviationKind::Unsorted, "$.services[0].server_methods");
+  doc["services"][0]["server_methods"].as_array_mut().unwrap().swap(0, 1);
+  refuses(&doc, DeviationKind::Default, "$.services[0].server_methods[0].params");
+}
+
+#[test]
+fn reports_service_order_before_comparing_different_services() {
+  let mut doc = complete(json!({"services":[
+    {"name":"b","client_methods":[{"name":"x","kind":"notify","params":[]}]},
     {"name":"a"}
   ]}));
-  refuses(&doc, DeviationKind::Spelling, "$.services[0].name");
+  refuses(&doc, DeviationKind::Unsorted, "$.services");
+  doc["services"].as_array_mut().unwrap().swap(0, 1);
+  refuses(&doc, DeviationKind::Default, "$.services[1].client_methods[0].params");
+}
+
+#[test]
+fn checks_the_whole_list_order_before_an_earlier_nested_default() {
+  let mut doc = complete(json!({"services":[
+    {"name":"a","server_methods":[{"name":"x","kind":"notify","params":[]}]},
+    {"name":"c"},
+    {"name":"b"}
+  ]}));
+  refuses(&doc, DeviationKind::Unsorted, "$.services");
+  doc["services"].as_array_mut().unwrap().swap(1, 2);
+  refuses(&doc, DeviationKind::Default, "$.services[0].server_methods[0].params");
+  doc["channels"] = json!([{"namespace":"room","publication":"u8","history":false}]);
+  doc["services"].as_array_mut().unwrap().swap(1, 2);
+  refuses(&doc, DeviationKind::Default, "$.channels[0].history");
 }
 
 #[test]

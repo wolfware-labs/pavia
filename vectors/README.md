@@ -88,7 +88,9 @@ Each case gives a manifest ([spec 12.2](../spec/pavia-protocol.md#122-manifest-f
 | `invalid` | The manifest fails the reader rules in [spec 12.2](../spec/pavia-protocol.md#122-manifest-format). |
 | `default` | The source spells out a default such as `"optional": false` or an empty `params` list. |
 | `missing` | The source omits a collection that the writer includes even when empty. |
-| `unsorted` | The same entries occur in a different order from the writer's byte order. |
+| `unsorted` | A named list is out of byte order. |
+
+For a readable input with several differences, report the first one in tree order. Visit object keys in byte order and list entries by index. Check a named list's order before descending into it. For example, unsorted methods with an explicit default give `unsorted` at the list. Once the methods are sorted, the same input gives `default` at the member.
 
 For runners that use the earlier error names, draft 0.24 changes the mapping as follows.
 

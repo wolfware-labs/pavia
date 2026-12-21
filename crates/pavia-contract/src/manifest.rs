@@ -38,7 +38,7 @@ use std::fmt;
 use serde_json::{Map, Value};
 use thiserror::Error;
 
-use crate::fingerprint::{hash_written, normative};
+use crate::fingerprint::{hash_normative, normative};
 use crate::name;
 use crate::schema::{Definition, Primitive, Struct, Type, Types};
 use crate::table::{Chain, Chains};
@@ -286,7 +286,7 @@ impl Manifest {
   /// manifest read from compact text has a fingerprint even when its pretty form is past the bound.
   pub fn fingerprint(&self) -> Result<[u8; 32], Vec<ManifestError>> {
     self.validate()?;
-    Ok(hash_written(&normative(&self.to_json())))
+    Ok(hash_normative(&normative(&self.to_json())))
   }
 
   pub(crate) fn to_json(&self) -> Value {

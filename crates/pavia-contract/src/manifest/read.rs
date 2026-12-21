@@ -1,10 +1,10 @@
 //! Reading a manifest back from its JSON text (§12.2), for tools that take a manifest written elsewhere:
 //! a file exported by an application, or one a server published.
 //!
-//! The text may come from anyone, so [`Manifest::read`] bounds it before it trusts it: its size, the
-//! depth of every type ([`MAX_TYPE_DEPTH`], the bound [`Manifest::validate`] keeps too), and one value per
-//! object key. serde_json's own nesting limit bounds every other value; a manifest within those bounds
-//! nests far less. It checks the format version before anything else, since a newer format may add keys.
+//! [`Manifest::read`] bounds the text size and rejects duplicate object keys. The reader checks the
+//! format version first, since a newer format may add keys. It checks each key and the type depth
+//! ([`MAX_TYPE_DEPTH`]) before descending. It never renders a rejected array or object in an error,
+//! even when the caller supplies a JSON value directly.
 //! It then builds the model and runs [`Manifest::validate`] on it, so what it returns is a manifest
 //! [`Manifest::render`] accepts. It reads what the writer omits as its default, accepts a default written
 //! out, and takes named entries in any order; it refuses `null` for an optional field, a key §12.2 does not
@@ -26,7 +26,7 @@ use super::{
   Call, Channel, Datagram, Direction, Document, FIELD_STEP, FORMAT_VERSION, INNER_STEP, ITEM_STEP, MAX_MANIFEST_BYTES,
   MAX_TYPE_DEPTH, Manifest, ManifestError, Method, Mode, Param, Service, Shape, shown,
 };
-use crate::fingerprint::{Deviation, canonical_tree, hash_written};
+use crate::fingerprint::{Deviation, canonical_tree, hash_normative};
 use crate::schema::{Definition, Enum, Field, Primitive, Struct, Type, Types, Variant};
 
 /// Why [`Manifest::read`] or [`Document::read`] refused a text.
@@ -143,7 +143,7 @@ impl Document {
   pub fn read(text: &str) -> Result<Self, ReadError> {
     let (manifest, source) = parse(text)?;
     let tree = canonical_tree(&source, &manifest).map_err(ReadError::NotCanonical)?;
-    let fingerprint = hash_written(&tree);
+    let fingerprint = hash_normative(&tree);
     Ok(Self {
       manifest,
       source,
