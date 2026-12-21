@@ -54,29 +54,34 @@ const QUEUE_OVERFLOW: Input = Input::Command(Command::Close {
   msg: None,
 });
 
-type Authenticating<'a> = Caught<'a, Result<Principal, AuthFailure>>;
+type Authentication = Result<Principal, AuthFailure>;
+type Authenticating<'a> = Caught<'a, Result<Authentication, Fault>>;
 
 #[derive(Default)]
 struct PendingRequest(Option<RequestContext>);
 
 impl PendingRequest {
-  async fn authenticate(mut self, authenticator: &impl Authenticator, auth: Option<Auth>) -> Result<Principal, AuthFailure> {
+  async fn authenticate(mut self, authenticator: &impl Authenticator, auth: Option<Auth>) -> Result<Authentication, Fault> {
     let context = self.0.as_ref().expect("authentication owns the upgrade request");
     let result = authenticator.authenticate(auth.as_ref(), context).await;
-    drop(self.0.take());
-    result
+    self.release()?;
+    Ok(result)
+  }
+
+  fn release(&mut self) -> Result<(), Fault> {
+    if let Some(context) = self.0.take() {
+      dropped(context).map_err(|payload| Fault::panic(Failure::RequestDropPanic, payload))?;
+    }
+    Ok(())
   }
 }
 
 impl Drop for PendingRequest {
   fn drop(&mut self) {
-    let Some(context) = self.0.take() else {
-      return;
-    };
     if std::thread::panicking() {
-      drop_or_forget(context);
-    } else if let Err(payload) = dropped(context) {
-      report_authentication(&Fault::panic(Failure::AuthenticatorPanic, payload));
+      drop_or_forget(self.0.take());
+    } else if let Err(fault) = self.release() {
+      report_authentication(&fault);
     }
   }
 }
@@ -276,7 +281,7 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
       answer = async { authenticating.as_mut().expect("guarded by the branch condition").await },
         if authenticating.is_some() => {
         answered = true;
-        Some(match answer {
+        Some(match answer.flatten() {
           Ok(Ok(principal)) => {
             let input = authenticated(&principal, session_id::generate());
             calls.principal = Arc::new(principal);

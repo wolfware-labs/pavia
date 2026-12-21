@@ -748,12 +748,8 @@ async fn drops_context_on_bad_hello_and_panic() {
   send(&mut bad.socket, heartbeat_frame(0x04, &[])).await;
   assert_eq!(closed(&mut bad.socket).await.1, WsCloseCode::from(4001));
   assert!(bad.released.load(Ordering::SeqCst));
-  for (action, panic_on_drop) in [
-    (AuthAction::Panic, false),
-    (AuthAction::Accept, true),
-    (AuthAction::Panic, true),
-  ] {
-    let mut pending = probe(action, panic_on_drop).await;
+  for panic_on_drop in [false, true] {
+    let mut pending = probe(AuthAction::Panic, panic_on_drop).await;
     send(&mut pending.socket, hello_frame()).await;
     assert_eq!(closed(&mut pending.socket).await.1, WsCloseCode::from(4008));
     assert!(pending.released.load(Ordering::SeqCst));
@@ -771,7 +767,23 @@ async fn lingers_after_pre_hello_drop_panic() {
   assert_eq!(stream.read(&mut [0]).await.unwrap(), 0);
   stream.write_all(b"drained").await.unwrap();
   assert!(pending.released.load(Ordering::SeqCst));
-  assert_failure_line(&log, "authenticator panicked panic=panic while stopping");
+  assert_failure_line(&log, "request context drop panicked panic=panic while stopping");
+}
+
+#[tokio::test(start_paused = true)]
+async fn reports_request_drop_panic_after_authentication_starts() {
+  for (action, code) in [
+    (AuthAction::Accept, 4008),
+    (AuthAction::Reject, 4008),
+    (AuthAction::Stall, 4012),
+  ] {
+    let (log, _guard) = capture_log();
+    let mut pending = probe(action, true).await;
+    send(&mut pending.socket, hello_frame()).await;
+    assert_eq!(closed(&mut pending.socket).await.1, WsCloseCode::from(code));
+    assert!(pending.released.load(Ordering::SeqCst));
+    assert_failure_line(&log, "request context drop panicked panic=panic while stopping");
+  }
 }
 
 #[tokio::test]
@@ -4590,9 +4602,11 @@ fn report_composes_the_line_of_each_reachable_failure() {
   ] {
     let fault = match failure {
       Failure::Unexpected | Failure::Unencodable => Fault::error(failure, Box::new(io::Error::other("oops"))),
-      Failure::HandlerPanic | Failure::AuthorizerPanic | Failure::AuthenticatorPanic | Failure::ServerPanic => {
-        Fault::panic(failure, Box::new("oops"))
-      }
+      Failure::HandlerPanic
+      | Failure::AuthorizerPanic
+      | Failure::AuthenticatorPanic
+      | Failure::RequestDropPanic
+      | Failure::ServerPanic => Fault::panic(failure, Box::new("oops")),
     };
     {
       let (log, _guard) = capture_log();
