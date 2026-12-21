@@ -48,6 +48,7 @@ impl Services {
 }
 
 /// A server implementation or client declaration that [`Services::add`] can register.
+#[diagnostic::on_unimplemented(message = "{Self} is not a service. Declare it with #[service] or #[client]")]
 pub trait Service {
   #[doc(hidden)]
   fn into_batch(self) -> Batch<'static>;
