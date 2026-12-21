@@ -50,6 +50,16 @@ const QUEUE_OVERFLOW: Input = Input::Command(Command::Close {
 
 type Authenticating<'a> = Caught<'a, Result<Principal, AuthFailure>>;
 
+/// Creates an isolated registry for a session test or benchmark.
+pub fn registry() -> Registry {
+  Registry::new()
+}
+
+/// Builds a handle for sessions driven directly by [`run`].
+pub fn endpoint_context(registry: Registry, services: &Services, config: &crate::websocket::Config) -> EndpointContext {
+  EndpointContext::new(registry, services, config)
+}
+
 /// Runs one session as described by [`Endpoint::serving`](crate::websocket::Endpoint::serving).
 pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
   transport: Transport,

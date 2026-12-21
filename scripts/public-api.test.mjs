@@ -499,6 +499,10 @@ pub mod __private {
     pub use crate::service::Service;
     pub use crate::adapter::{Batch, Settle, Context, Failure, Input, Output};
 }
+pub mod websocket {
+    mod sealed { pub trait Sealed {} }
+    pub trait Accept: sealed::Sealed {}
+}
 `;
 
 function serverFixture(t) {
@@ -517,6 +521,30 @@ test("accepts a macro-implemented service and sealed hub adapters", (t) => {
   assert.match(api, /pub trait pavia_server::service::Service/);
   assert.doesNotMatch(api, /__private|into_batch|Batch|adapter::/);
 });
+
+test("keeps websocket::Accept public with a private seal", (t) => {
+  const { write, pass, listing } = serverFixture(t);
+  write("src/lib.rs", serverSource);
+  pass(update);
+  pass();
+  assert.match(readFileSync(listing, "utf8"), /pub trait pavia_server::websocket::Accept/);
+});
+
+for (const [problem, change] of [
+  ["missing bound", serverSource.replace("mod sealed { pub trait Sealed {} }", "").replace("Accept: sealed::Sealed", "Accept")],
+  ["exposed seal", serverSource.replace("mod sealed { pub trait Sealed {}", "pub mod sealed { pub trait Sealed {}")],
+  ["another module's seal", serverSource.replace("mod sealed { pub trait Sealed {} }", "use crate::sealed;") +
+    "mod sealed { pub trait Sealed {} }"],
+  ["private module", serverSource.replace("pub mod websocket", "mod websocket") + "pub use websocket::Accept;"],
+  ["root namesake", serverSource.replace("pub mod websocket", "pub mod other") +
+    "mod sealed { pub trait Sealed {} } pub trait Accept: sealed::Sealed {}"],
+]) {
+  test("rejects websocket::Accept with " + problem, (t) => {
+    const { write, refuse } = serverFixture(t);
+    write("src/lib.rs", change);
+    refuse(/pavia-server: expected sealed trait websocket::Accept/, update);
+  });
+}
 
 const implemented = serverSource.replace("mod adapter {", `
 pub struct HandlerContext;
