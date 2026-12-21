@@ -71,10 +71,14 @@ same access as handwritten code, so the check distinguishes two cases.
 The public `pavia_server::websocket::Accept` trait requires the private
 `websocket::sealed::Sealed` bound. Only `Serving` and compatible closures implement it.
 
-Applications can implement `ServiceError`. Add each new restricted trait to the check when it
-lands. A blanket implementation over a hidden trait would move the same implementation
-requirement to that trait. A wrapper would change the bound on `Services::add`. Exempting
-`Service` by name would let new required items escape review.
+Applications can implement `ServiceError`. The blanket implementation of `Failure` uses
+`sealed::Sealed<sealed::Failing>` so a local error cannot also implement `Context`, `Input`
+or `Output`.
+
+Add each new restricted trait to the check when it lands. A blanket implementation over a
+hidden trait would move the same implementation requirement to that trait. A wrapper would
+change the bound on `Services::add`. Exempting `Service` by name would let new required items
+escape review.
 
 ## R5. Server re-exports
 
