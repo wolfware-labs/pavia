@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import process from "node:process";
 import test from "node:test";
 import { listings } from "./typescript-api.mjs";
 
@@ -249,4 +252,115 @@ test("a shared variable statement does not expose an unrelated sibling", (t) => 
   const text = render().get("index.txt");
   assert.match(text, /const live: number/);
   assert.doesNotMatch(text, /secret/);
+});
+
+function project(t) {
+  const { root, entry, write, manifest } = fixture(t);
+  const ts = join(root, "clients/typescript");
+  const client = join(ts, "packages/client");
+  const saved = join(root, "docs/typescript-api");
+  entry(".", "export interface Message { body: string }");
+  manifest.scripts = { build: "tsc -p tsconfig.json" };
+  write("package.json", JSON.stringify(manifest));
+  mkdirSync(client, { recursive: true });
+  for (const name of ["dist", "src", "package.json"]) {
+    cpSync(join(root, name), join(client, name), { recursive: true });
+  }
+  const { packageManager } = JSON.parse(readFileSync(join(import.meta.dirname, "package.json"), "utf8"));
+  write("clients/typescript/package.json", JSON.stringify({ private: true, packageManager }));
+  write("clients/typescript/pnpm-workspace.yaml", "packages: [packages/*]\nverifyDepsBeforeRun: false\n");
+  for (const name of ["tsconfig.base.json", "packages/client/tsconfig.json",
+    "typescript-api.mjs", "check-typescript-api.mjs"]) {
+    copyFileSync(join(import.meta.dirname, name), join(ts, name));
+  }
+  mkdirSync(join(ts, "node_modules/.bin"), { recursive: true });
+  symlinkSync(tsc, join(ts, "node_modules/.bin/tsc"));
+  symlinkSync(join(import.meta.dirname, "node_modules/typescript"), join(ts, "node_modules/typescript"));
+  const update = { PAVIA_UPDATE_PUBLIC_API: "1" };
+  function run(args = [], overrides = {}) {
+    const env = { ...process.env };
+    for (const key of ["PAVIA_UPDATE_PUBLIC_API", "CI", "GITHUB_ACTIONS"]) delete env[key];
+    const result = spawnSync(process.execPath, ["check-typescript-api.mjs", ...args], {
+      cwd: ts, env: { ...env, ...overrides }, encoding: "utf8",
+    });
+    assert.ifError(result.error);
+    return { status: result.status, text: result.stdout + result.stderr };
+  }
+  function pass(args, env) {
+    const { status, text } = run(args, env);
+    assert.equal(status, 0, text);
+    return text;
+  }
+  function fail(args, pattern, env) {
+    const { status, text } = run(args, env);
+    assert.equal(status, 1, text);
+    assert.match(text, pattern);
+    return text;
+  }
+  return { root, client, saved, write, pass, fail, update };
+}
+
+test("clean refresh ignores stale dist, compares clean builds and preserves the baseline on failure", (t) => {
+  const { client, saved, pass, fail, update } = project(t);
+  const source = join(client, "src/stale.ts");
+  const inventory = join(saved, "files.txt");
+  writeFileSync(source, "export type Old = string;");
+  pass([], update);
+  assert.match(readFileSync(inventory, "utf8"), /stale.d.ts/);
+  rmSync(source);
+  writeFileSync(join(client, "dist/stale.d.ts"), "export type Old = string;");
+  assert.match(fail([], /files.txt/), /-dist\/stale.d.ts/);
+  pass([], update);
+  pass();
+  const before = readFileSync(inventory, "utf8");
+  assert.doesNotMatch(before, /stale.d.ts/);
+  writeFileSync(join(client, "src/index.ts"), "export type Broken = Missing;");
+  fail([], /build failed/, update);
+  assert.equal(readFileSync(inventory, "utf8"), before);
+});
+
+test("compares the complete reviewed set, rejects links and validates workspace sources separately", (t) => {
+  const { saved, root, client, pass, fail, update } = project(t);
+  const index = join(saved, "index.txt");
+  const built = ["--built"];
+  fail(built, /missing.*index.txt/);
+  pass([], update);
+  pass(built);
+  const before = readFileSync(index);
+  writeFileSync(index, "");
+  fail(built, /empty.*index.txt/);
+  writeFileSync(index, before);
+  const extra = join(saved, "extra.txt");
+  writeFileSync(extra, "unrelated\n");
+  fail(built, /unexpected.*extra.txt/);
+  fail([], /unexpected.*extra.txt/, update);
+  rmSync(extra);
+  rmSync(index);
+  symlinkSync(join(root, "package.json"), index);
+  fail([], /index.txt/, update);
+  rmSync(index);
+  writeFileSync(index, before);
+  rmSync(join(client, "src/index.ts"));
+  fail(built, /src\/index.ts/);
+  pass(["--packed", root]);
+  rmSync(join(root, "dist/index.js"));
+  fail(["--packed", root], /index.js/);
+});
+
+test("only a default local build can refresh", (t) => {
+  const { root, pass, fail, update } = project(t);
+  for (const key of ["CI", "GITHUB_ACTIONS"]) fail([], /CI/, { ...update, [key]: "" });
+  for (const args of [["--built"], ["--packed", root], ["--print"]]) fail(args, /refresh/, update);
+  for (const args of [["--packed"], ["--built", "--packed", root], ["--unknown"]]) fail(args, /usage/);
+  fail([], /must be 1/, { PAVIA_UPDATE_PUBLIC_API: "0" });
+  const text = pass(["--packed", root, "--print"]);
+  assert.match(text, /=== files.txt ===[\s\S]*=== index.txt ===/);
+  assert.equal(text, pass(["--built", "--print"]));
+});
+
+test("names both pinned compilers on a version mismatch", async () => {
+  const { verifyVersions } = await import("./check-typescript-api.mjs");
+  for (const versions of [["7.0.1", "6.0.3"], ["7.0.2", "6.0.2"]]) {
+    assert.throws(() => verifyVersions(...versions), /tsc 7\.0\.2.*TypeScript API 6\.0\.3/);
+  }
 });
