@@ -240,18 +240,35 @@ pub(super) fn report_authentication(fault: &Fault) {
   tracing::error!(panic = %log_text(&fault.text), "authenticator {}", fault.failure.phrase());
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Category {
+  Fault(Failure),
+  Denied,
+}
+
 #[derive(Default)]
 pub(super) struct FailureLog {
-  counts: HashMap<(&'static str, MethodName, Failure), u8>,
+  counts: HashMap<(&'static str, MethodName, Category), u8>,
 }
 
 impl FailureLog {
+  pub(super) fn denied_notification(&mut self, session: Option<&str>, method: &MethodName, refusal: &super::Refusal) {
+    if self.admit(session, method, Category::Denied, "notification") {
+      tracing::warn!(
+        session,
+        method = method.as_str(),
+        reason = refusal.msg,
+        "notification not authorized, dropped"
+      );
+    }
+  }
+
   pub(super) fn report(&mut self, session: Option<&str>, scope: Scope<'_>, fault: &Fault) {
     let (what, method, stream) = match scope {
       Scope::Call { stream, method } => ("call", method, Some(stream)),
       Scope::Notification { method } => ("notification", method, None),
     };
-    if !self.admit(session, method, fault.failure, what) {
+    if !self.admit(session, method, Category::Fault(fault.failure), what) {
       return;
     }
     let method = method.as_str();
@@ -267,15 +284,27 @@ impl FailureLog {
     }
   }
 
-  fn admit(&mut self, session: Option<&str>, method: &MethodName, failure: Failure, what: &'static str) -> bool {
-    let count = self.counts.entry((what, method.clone(), failure)).or_default();
+  fn admit(&mut self, session: Option<&str>, method: &MethodName, category: Category, what: &'static str) -> bool {
+    let count = self.counts.entry((what, method.clone(), category)).or_default();
     if *count < MAX_FAILURES_LOGGED {
       *count += 1;
       return true;
     }
     if *count == MAX_FAILURES_LOGGED {
       *count += 1;
-      tracing::error!(session, method = method.as_str(), what, failure = ?failure, "no more of these failures are logged");
+      let method = method.as_str();
+      match category {
+        Category::Fault(failure) => {
+          tracing::error!(session, method, what, failure = ?failure, "no more of these failures are logged")
+        }
+        Category::Denied => tracing::warn!(
+          session,
+          method,
+          what,
+          failure = "Denied",
+          "no more of these failures are logged"
+        ),
+      }
     }
     false
   }

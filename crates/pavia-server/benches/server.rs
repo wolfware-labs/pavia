@@ -1137,11 +1137,14 @@ async fn client_notify_round(client: &mut Client, ticks: &mut mpsc::UnboundedRec
   ticks.recv().await.expect("the notification handler runs");
 }
 
-struct CallPolicy(Arc<AtomicUsize>);
+struct AccessPolicy(Arc<AtomicUsize>);
 
-impl Authorizer for CallPolicy {
+impl Authorizer for AccessPolicy {
   async fn authorize(&self, request: &MethodRequest<'_>) -> Authorization {
     self.0.fetch_add(1, Ordering::Relaxed);
+    if request.method().as_str() == "bench/done" {
+      return Ok(Decision::Allow);
+    }
     let Some((key, MetaValue::Text(mode))) = request.meta().and_then(|meta| meta.first_key_value()) else {
       return Ok(Decision::Deny);
     };
@@ -1171,15 +1174,91 @@ impl Authorizer for BenchPolicy {
   }
 }
 
+fn policy_client(runtime: &Runtime, methods: Services, checks: Arc<AtomicUsize>) -> Client {
+  let registry = Registry::new();
+  let endpoint = endpoint_with(
+    "/rt",
+    Arc::new(methods),
+    registry.clone(),
+    TestUser::Fixed(Principal::for_user("hello")),
+    AccessPolicy(checks),
+    SessionConfig::default(),
+    drop,
+  );
+  runtime.block_on(connect(&endpoint, &registry))
+}
+
+fn notification_authorization(group: &mut criterion::BenchmarkGroup<'_, criterion::measurement::WallTime>) {
+  let subscriber = tracing_subscriber::fmt().with_writer(std::io::sink).finish();
+  let _guard = tracing::subscriber::set_default(subscriber);
+  let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
+  let sentinel = client_notification("bench/done", &[0x80]);
+  for (name, mode, args, allowed, warmup) in [
+    ("notify_allow", b"read", HELLO_ARGUMENT, true, 0),
+    ("notify_deny", b"read", b"\x81\x63bob".as_slice(), false, 0),
+    ("notify_error", b"fail", HELLO_ARGUMENT, false, 0),
+    ("notify_suppressed", b"read", b"\x81\x63bob".as_slice(), false, 6),
+  ] {
+    let mut header = b"\xa2\x02\x6abench/read\x03\xa1\x64mode\x64".to_vec();
+    header.extend(mode);
+    let notice = frame(0, NOTIFY, &header, args);
+    let mut batch = notice.clone();
+    batch.extend(&sentinel);
+    group.bench_function(name, |b| {
+      b.iter_batched_ref(
+        || {
+          let checks = Arc::new(AtomicUsize::new(0));
+          let effects = Arc::new(AtomicUsize::new(0));
+          let count = Arc::clone(&effects);
+          let handler = Handler::new(1, move |_| {
+            count.fetch_add(1, Ordering::Relaxed);
+            ready(Value::Null)
+          });
+          let done = Arc::new(Notify::new());
+          let signal = Arc::clone(&done);
+          let finish = Handler::new(0, move |_| {
+            signal.notify_one();
+            ready(Value::Null)
+          });
+          let mut methods = Services::new();
+          register_server_method(&mut methods, "bench/read", MethodEntry::notify(handler)).expect("a new name");
+          register_server_method(&mut methods, "bench/done", MethodEntry::notify(finish)).expect("a new name");
+          let mut client = policy_client(&runtime, methods, Arc::clone(&checks));
+          if warmup != 0 {
+            let mut first = notice.repeat(warmup);
+            first.extend(&sentinel);
+            runtime.block_on(async {
+              client.send(first).await;
+              done.notified().await;
+            });
+            assert_eq!(checks.swap(0, Ordering::Relaxed), warmup + 1);
+            assert_eq!(effects.load(Ordering::Relaxed), 0);
+          }
+          (client, checks, effects, done)
+        },
+        |(client, checks, effects, done)| {
+          runtime.block_on(async {
+            client.send(black_box(batch.clone())).await;
+            done.notified().await;
+          });
+          assert_eq!(checks.load(Ordering::Relaxed), 2);
+          assert_eq!(effects.load(Ordering::Relaxed), usize::from(allowed));
+        },
+        BatchSize::PerIteration,
+      );
+    });
+  }
+}
+
 fn session_authorization(c: &mut Criterion) {
   let mut group = c.benchmark_group("authorization");
+  notification_authorization(&mut group);
   for (name, mode, args, expected) in [
     ("call_allow", b"read", HELLO_ARGUMENT, None),
     ("call_deny", b"read", b"\x81\x63bob".as_slice(), Some(7)),
     ("call_error", b"fail", HELLO_ARGUMENT, Some(13)),
   ] {
     let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
-    let registry = Registry::new();
     let checks = Arc::new(AtomicUsize::new(0));
     let effects = Arc::new(AtomicUsize::new(0));
     let count = Arc::clone(&effects);
@@ -1189,16 +1268,7 @@ fn session_authorization(c: &mut Criterion) {
     });
     let mut methods = Services::new();
     register_server_method(&mut methods, "bench/read", MethodEntry::call(handler)).expect("a new name");
-    let endpoint = endpoint_with(
-      "/rt",
-      Arc::new(methods),
-      registry.clone(),
-      TestUser::Fixed(Principal::for_user("hello")),
-      CallPolicy(Arc::clone(&checks)),
-      SessionConfig::default(),
-      drop,
-    );
-    let mut client = runtime.block_on(connect(&endpoint, &registry));
+    let mut client = policy_client(&runtime, methods, Arc::clone(&checks));
     let mut header = b"\xa3\x02\x6abench/read\x03\xa1\x64mode\x64".to_vec();
     header.extend(mode);
     header.extend([5, 0]);

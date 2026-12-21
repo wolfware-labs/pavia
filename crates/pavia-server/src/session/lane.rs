@@ -174,9 +174,7 @@ impl Lane {
     let outcome = joined.unwrap_or_else(|error| Fault::joined(error).map_or(Notified::Closed, Notified::Faulted));
     match outcome {
       Notified::Done | Notified::Closed => {}
-      Notified::Denied(refusal) => {
-        tracing::warn!(session, method, reason = refusal.msg, "notification not authorized, dropped");
-      }
+      Notified::Denied(refusal) => failures.denied_notification(session, &name, &refusal),
       Notified::Status { code, msg } => {
         tracing::warn!(session, method, code = ?code, msg, "notification handler returned an error");
       }

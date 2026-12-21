@@ -115,7 +115,8 @@ type Authenticating<'a> = Caught<'a, Result<Principal, AuthFailure>>;
 /// that text or the panic text using the same byte limit. For each method and failure kind
 /// (authorizer error, authorizer panic, handler panic, unexpected error, encoding failure or server panic),
 /// the session logs five failures and one final notice. It counts calls and notifications
-/// separately. Each call still gets its answer.
+/// separately. Denied notifications have their own limit of five warnings and one suppression
+/// notice per method and session. Each call still gets its answer.
 ///
 /// A bidirectional handler uses both streams. It takes the caller's items and sends its
 /// own, and the two halves of the call close independently. Its `Ok(())` sends END and closes only

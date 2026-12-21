@@ -2286,14 +2286,16 @@ impl Authorizer for CheckAccess {
     if first && let Some(gate) = &self.gate {
       gate.acquire().await.unwrap().forget();
     }
-    if self.down.load(Ordering::SeqCst) {
+    let target = request.arguments().first();
+    assert!(!matches!(target, Some(Arg::Text(value)) if value == "panic"), "policy\npanic");
+    if self.down.load(Ordering::SeqCst) || matches!(target, Some(Arg::Text(value)) if value == "offline") {
       return Err("lookup\nfailed".into());
     }
     let owner = matches!(request.arguments(), [Arg::Text(user)] if Some(user.as_str()) == request.principal().user());
     let revision = request.meta().and_then(|meta| meta.get(&MetaName::try_from("rev").unwrap()));
     let current = matches!(revision, Some(MetaValue::Text(value)) if value == "1");
     Ok(
-      if matches!(request.method().as_str(), "docs/edit" | "docs/ping") && owner && current {
+      if matches!(request.method().as_str(), "docs/edit" | "docs/ping" | "docs/typed") && owner && current {
         Decision::Allow
       } else {
         Decision::Deny
@@ -2337,11 +2339,18 @@ async fn documents(policy: Arc<CheckAccess>, disclose: bool) -> (Socket, Arc<Mut
 }
 
 fn document_frame(stream: u8, target: &str, meta: Option<Value>) -> Vec<u8> {
+  document_frame_in(
+    stream,
+    if stream == 0 { "docs/ping" } else { "docs/edit" },
+    target,
+    meta,
+    Codec::Cbor,
+  )
+}
+
+fn document_frame_in(stream: u8, method: &str, target: &str, meta: Option<Value>, codec: Codec) -> Vec<u8> {
   let call = stream != 0;
-  let mut header = method_header(
-    if call { "docs/edit" } else { "docs/ping" },
-    1 + u8::from(call) + u8::from(meta.is_some()),
-  );
+  let mut header = method_header(method, 1 + u8::from(call) + u8::from(meta.is_some()));
   if let Some(meta) = meta {
     header.push(3);
     ciborium::ser::into_writer(&meta, &mut header).unwrap();
@@ -2350,7 +2359,7 @@ fn document_frame(stream: u8, target: &str, meta: Option<Value>) -> Vec<u8> {
     header.extend([5, 0]);
   }
   let mut data = Vec::new();
-  ciborium::ser::into_writer(&[target], &mut data).unwrap();
+  pavia_proto::data::encode(&Arg::Array(vec![Arg::Text(target.into())]), codec, &mut data).unwrap();
   method_frame(stream, if call { 0x10 } else { 0x20 }, &header, &data)
 }
 
@@ -2433,6 +2442,198 @@ async fn authorization_inputs() {
       [Arg::Text("alice".into()), Arg::Text("alice".into())]
     );
   }
+}
+
+#[tokio::test]
+async fn authorization_notifications_logging() {
+  let (log, _guard) = capture_log();
+  let policy = Arc::new(CheckAccess::default());
+  let (mut socket, effects) = documents(Arc::clone(&policy), false).await;
+  let mut batch = document_frame(0, "private-target", None).repeat(100);
+  batch.extend(document_frame(0, "alice", revision("1")));
+  for drained in 1..=10 {
+    send(&mut socket, batch.clone()).await;
+    eventually(|| effects.lock().unwrap().len() == drained, "the batch drains").await;
+  }
+  assert_eq!(policy.seen.lock().unwrap().len(), 1_010);
+  assert_eq!(*effects.lock().unwrap(), vec![Arg::Text("alice".into()); 10]);
+  assert_eq!(lines_naming(&log, "notification not authorized, dropped"), 5);
+  assert_eq!(lines_naming(&log, "no more of these failures are logged"), 1);
+  assert_eq!(lines_naming(&log, "docs/ping"), 6);
+  for line in log.text().lines().filter(|line| line.contains("notification not authorized")) {
+    assert!(
+      line.contains("WARN") && line.contains("not allowed to call this method"),
+      "{line}"
+    );
+    assert!(line.contains("session=") && line.contains("method=\"docs/ping\""), "{line}");
+  }
+  assert!(!log.text().contains("private-target"));
+  assert!(!log.text().contains("alice"));
+}
+
+#[tokio::test]
+async fn authorization_notifications_matrix() {
+  let (log, _guard) = capture_log();
+  for (codec, wire) in [(Codec::Cbor, b"cbor"), (Codec::Json, b"json")] {
+    let (delivered, mut received) = mpsc::unbounded_channel();
+    let mut methods = Services::new();
+    let handler = Handler::new(1, move |args: Vec<Arg>| {
+      delivered.send(args).unwrap();
+      async { Arg::Null }
+    });
+    methods
+      .registry
+      .register_server_method("docs/ping", MethodEntry::notify(handler.clone()))
+      .unwrap();
+    register_typed(
+      &mut methods,
+      "docs/typed",
+      MethodEntry::notify(handler).param::<String>("owner"),
+    )
+    .unwrap();
+    let policy = Arc::new(CheckAccess {
+      gate: Some(Semaphore::new(0)),
+      ..CheckAccess::default()
+    });
+    let mut config = SessionConfig::default();
+    config.codecs = vec![codec];
+    let auth = Recording::answering(Some(Ok(Principal::for_user("alice"))));
+    let (address, _) = listen_serving(Registry::new(), Arc::new(methods), config, auth, Arc::clone(&policy)).await;
+    let mut socket = open(TcpStream::connect(address).await.unwrap()).await;
+    send(&mut socket, hello_frame_with(wire)).await;
+    let id = welcome_id(&next_welcome(&mut socket).await);
+    let notice = |method, target, meta| document_frame_in(0, method, target, meta, codec);
+    send(
+      &mut socket,
+      notice("docs/ping", "private-target", revision("private-revision")),
+    )
+    .await;
+    eventually(|| policy.seen.lock().unwrap().len() == 1, "first decision starts").await;
+    let mut batch = notification_frame("docs/ping", &[0xff]);
+    let mut wrong = Vec::new();
+    pavia_proto::data::encode(&Arg::Array(vec![Arg::Bool(true)]), codec, &mut wrong).unwrap();
+    batch.extend(notification_frame("docs/typed", &wrong));
+    for target in ["offline", "panic", "private-target"] {
+      batch.extend(notice("docs/ping", target, revision("1")).repeat(7));
+    }
+    batch.extend(notice("docs/typed", "alice", None));
+    batch.extend(notice("docs/typed", "alice", Some(Value::Map(vec![]))));
+    batch.extend(notice(
+      "docs/typed",
+      "alice",
+      Some(Value::Map(vec![("rev".into(), Value::Bytes(vec![b'1']))])),
+    ));
+    batch.extend(notice("docs/ping", "alice", revision("1")));
+    batch.extend(notice("docs/typed", "alice", revision("1")));
+    send(&mut socket, batch).await;
+    eventually(
+      || {
+        log
+          .text()
+          .lines()
+          .filter(|line| line.contains(id.as_str()) && line.contains("notification with bad arguments dropped"))
+          .count()
+          == 2
+      },
+      "invalid entries dropped",
+    )
+    .await;
+    assert_eq!(policy.seen.lock().unwrap().len(), 1);
+    assert!(received.try_recv().is_err());
+    policy.gate.as_ref().unwrap().add_permits(1);
+    for _ in 0..2 {
+      assert_eq!(
+        timeout(EXPECT_WITHIN, received.recv()).await.unwrap(),
+        Some(vec![Arg::Text("alice".into())])
+      );
+    }
+    assert!(timeout(Duration::from_millis(500), socket.next()).await.is_err());
+    assert!(received.try_recv().is_err());
+    let seen = policy.seen.lock().unwrap();
+    assert_eq!(seen.len(), 27);
+    assert!(seen[22].1.is_none());
+    assert_eq!(seen[23].1, Some(Meta::new()));
+    assert_eq!(
+      seen[24].1.as_ref().unwrap().values().next(),
+      Some(&MetaValue::Bytes(Bytes::from_static(b"1")))
+    );
+    let text = log.text();
+    let count = |name: &str, phrase: &str| {
+      text
+        .lines()
+        .filter(|line| line.contains(id.as_str()) && line.contains(name) && line.contains(phrase))
+        .count()
+    };
+    assert_eq!(count("docs/ping", "notification not authorized"), 5);
+    assert_eq!(count("docs/typed", "notification not authorized"), 3);
+    assert_eq!(count("docs/ping", "notification authorizer failed"), 5);
+    assert_eq!(count("docs/ping", "notification authorizer panicked"), 5);
+    assert_eq!(count("docs/ping", "no more of these failures are logged"), 3);
+    assert_eq!(count("docs/ping", r"error=lookup\nfailed"), 5);
+    assert_eq!(count("docs/ping", r"panic=policy\npanic"), 5);
+    assert!(!text.contains("private-target") && !text.contains("private-revision") && !text.contains("alice"));
+  }
+}
+
+#[tokio::test]
+async fn authorization_notifications_pending_budget() {
+  for limit in [929, 930] {
+    let (methods, record, _) = notified();
+    let mut config = SessionConfig::default();
+    config.max_pending_notify_bytes = limit;
+    let policy = Arc::new(CheckAccess {
+      gate: Some(Semaphore::new(0)),
+      ..CheckAccess::default()
+    });
+    let (mut socket, _) = serving_as(methods, config, Arc::clone(&policy)).await;
+    send(&mut socket, notification_frame("test/fast", &[0x80])).await;
+    eventually(|| policy.seen.lock().unwrap().len() == 1, "policy starts").await;
+    send(&mut socket, notification_with_meta().repeat(2)).await;
+    if limit == 929 {
+      let answer = next_answer(&mut socket).await;
+      assert_eq!((answer.stream, answer.frame_type), (0, 0x07));
+      assert_eq!(answer.header[&6], Value::from(10));
+    } else {
+      send(&mut socket, call_frame(2, "chat/ping", &[0x80])).await;
+      assert_refused(&next_answer(&mut socket).await, 2, 16);
+      assert_eq!(policy.seen.lock().unwrap().len(), 2);
+      policy.gate.as_ref().unwrap().add_permits(1);
+      eventually(|| policy.seen.lock().unwrap().len() == 4, "both waiters run").await;
+    }
+    assert!(record.lock().unwrap().is_empty());
+  }
+}
+
+#[tokio::test]
+async fn authorization_notifications_release_metadata_on_end() {
+  let (methods, record, _) = notified();
+  let mut calls = bare_calls_with(&methods, SlowAuthorization(Duration::from_secs(60)));
+  let owner: Arc<[u8]> = Arc::from([1, 2, 3]);
+  for _ in 0..2 {
+    let name = MetaName::try_from("key").unwrap();
+    let value = MetaValue::Bytes(Bytes::from_owner(Arc::clone(&owner)));
+    let notice = pavia_proto::frame::Notify {
+      method: "test/fast".into(),
+      meta: Some([(name, value)].into_iter().collect()),
+      sequencing: Default::default(),
+      data: Bytes::from_static(&[0x80]),
+    };
+    let context = calls.context();
+    calls
+      .lane
+      .receive(notice, &methods.registry, context, &calls.limits, &calls.authorizer)
+      .unwrap();
+  }
+  tokio::task::yield_now().await;
+  assert_eq!(Arc::strong_count(&owner), 3);
+  calls.end();
+  assert_eq!(Arc::strong_count(&owner), 2);
+  eventually(
+    || Arc::strong_count(&owner) == 1,
+    "the aborted decision releases its metadata",
+  )
+  .await;
+  assert!(record.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
