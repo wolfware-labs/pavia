@@ -91,6 +91,8 @@ enum Edit {
   History,
   Aliases,
   ResultType,
+  DefinitionKind,
+  ParamKind,
   ExtraService,
   OptionalField,
   RequiredField,
@@ -108,6 +110,8 @@ const EDITS: &[Edit] = &[
   Edit::History,
   Edit::Aliases,
   Edit::ResultType,
+  Edit::DefinitionKind,
+  Edit::ParamKind,
   Edit::ExtraService,
   Edit::OptionalField,
   Edit::RequiredField,
@@ -147,7 +151,13 @@ impl Start {
     if self.open != edits.contains(&Edit::Openness) {
       enumeration = enumeration.open();
     }
+    let definition = if edits.contains(&Edit::DefinitionKind) {
+      Definition::Struct(Struct::new(Vec::new()))
+    } else {
+      Definition::Alias(Primitive::U8.into())
+    };
     let mut types = Types::from([
+      ("T".to_owned(), definition),
       ("S".to_owned(), Definition::Struct(Struct::new(fields))),
       ("E".to_owned(), Definition::Enum(enumeration)),
     ]);
@@ -167,7 +177,12 @@ impl Start {
     if self.idempotent != edits.contains(&Edit::Idempotence) {
       call = call.idempotent();
     }
-    let mut method = Method::call(method, call).param(Param::new("first", Primitive::U8.into()));
+    let first = if edits.contains(&Edit::ParamKind) {
+      Type::List(Box::new(Primitive::String.into()))
+    } else {
+      Primitive::String.into()
+    };
+    let mut method = Method::call(method, call).param(Param::new("first", first));
     if edits.contains(&Edit::ExtraParam) {
       method = method.param(Param::new("second", Primitive::Bool.into()));
     }
@@ -216,7 +231,7 @@ impl Start {
           expected.extend(std::iter::repeat_n(verdict, aliases));
           continue;
         }
-        Edit::ResultType => (Rule::TypeShapeOrKindChanged, true),
+        Edit::ResultType | Edit::DefinitionKind | Edit::ParamKind => (Rule::TypeShapeOrKindChanged, true),
         Edit::ExtraService => (Rule::EntryAdded, false),
         Edit::OptionalField => (Rule::OptionalFieldAdded, false),
         Edit::RequiredField => (Rule::RequiredFieldAdded, true),

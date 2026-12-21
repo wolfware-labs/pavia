@@ -53,7 +53,7 @@ fn compares_every_fixture_and_checks_both_source_fingerprints() {
       );
     }
   }
-  assert!(pairs >= 62, "only {pairs} fixture pairs");
+  assert!(pairs >= 64, "only {pairs} fixture pairs");
 }
 
 #[test]

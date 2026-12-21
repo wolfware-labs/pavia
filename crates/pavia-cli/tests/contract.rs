@@ -54,7 +54,7 @@ fn reports_the_exact_changes_and_status_for_every_pair() {
       "{folder:?}"
     );
   }
-  assert!(pairs >= 62, "only {pairs} fixture pairs");
+  assert!(pairs >= 64, "only {pairs} fixture pairs");
 }
 
 #[cfg(target_os = "linux")]
