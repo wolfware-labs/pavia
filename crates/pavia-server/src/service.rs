@@ -134,8 +134,20 @@ pub(crate) mod adapter {
   use super::{Accepts, NoDetail, ServiceError, Yields, exceeds_limit};
   use crate::methods::{self, HandlerContext, HandlerError, MethodEntry, StatusError};
 
-  mod seal {
-    pub struct Token;
+  mod sealed {
+    use super::{Accepts, HandlerContext, HandlerError, Yields};
+
+    pub trait Sealed<Args = ()> {}
+
+    impl<S, E> Sealed<(S, E)> for Result<S, E> {}
+
+    impl Sealed for HandlerContext {}
+
+    impl<D> Sealed for HandlerError<D> {}
+
+    impl<T> Sealed for Accepts<T> {}
+
+    impl<T> Sealed for Yields<T> {}
   }
 
   #[diagnostic::on_unimplemented(
@@ -143,17 +155,13 @@ pub(crate) mod adapter {
     label = "use std::result::Result here"
   )]
   /// Checks that a fallible method returns the standard result type.
-  pub trait Settle<S, E> {
-    #[doc(hidden)]
-    fn seal(_: seal::Token);
+  pub trait Settle<S, E>: sealed::Sealed<(S, E)> {
     /// Returns the success or error unchanged.
     fn into_result(self) -> Result<S, E>;
   }
 
   #[diagnostic::do_not_recommend]
   impl<S, E> Settle<S, E> for Result<S, E> {
-    fn seal(_: seal::Token) {}
-
     fn into_result(self) -> Self {
       self
     }
@@ -164,17 +172,13 @@ pub(crate) mod adapter {
     label = "use HandlerContext here"
   )]
   /// Identifies the context parameter of a service method.
-  pub trait Context {
-    #[doc(hidden)]
-    fn seal(_: seal::Token);
+  pub trait Context: sealed::Sealed {
     /// Supplies the context for this invocation.
     fn from_context(context: HandlerContext) -> Self;
   }
 
   #[diagnostic::do_not_recommend]
   impl Context for HandlerContext {
-    fn seal(_: seal::Token) {}
-
     fn from_context(context: HandlerContext) -> Self {
       context
     }
@@ -185,9 +189,7 @@ pub(crate) mod adapter {
     label = "use a handler error here"
   )]
   /// Describes the error of a fallible service method.
-  pub trait Failure {
-    #[doc(hidden)]
-    fn seal(_: seal::Token);
+  pub trait Failure: sealed::Sealed {
     /// The declared error detail, or `NoDetail` for an untyped error.
     type Detail;
     /// Adds the error detail type to the method signature when present.
@@ -199,8 +201,6 @@ pub(crate) mod adapter {
   #[diagnostic::do_not_recommend]
   impl Failure for HandlerError {
     type Detail = NoDetail;
-
-    fn seal(_: seal::Token) {}
 
     fn declare<H>(entry: MethodEntry<H>) -> MethodEntry<H> {
       entry
@@ -214,8 +214,6 @@ pub(crate) mod adapter {
   #[diagnostic::do_not_recommend]
   impl<D: ServiceError> Failure for HandlerError<D> {
     type Detail = D;
-
-    fn seal(_: seal::Token) {}
 
     fn declare<H>(entry: MethodEntry<H>) -> MethodEntry<H> {
       entry.error::<Self::Detail>()
@@ -231,9 +229,7 @@ pub(crate) mod adapter {
     label = "use Accepts here"
   )]
   /// Identifies the incoming stream parameter.
-  pub trait Input {
-    #[doc(hidden)]
-    fn seal(_: seal::Token);
+  pub trait Input: sealed::Sealed {
     /// The contract type of each stream item.
     type Item: ContractValue;
     /// Wraps the incoming stream for the method.
@@ -243,8 +239,6 @@ pub(crate) mod adapter {
   #[diagnostic::do_not_recommend]
   impl<T: ContractValue> Input for Accepts<T> {
     type Item = T;
-
-    fn seal(_: seal::Token) {}
 
     fn from_stream(stream: methods::Accepts) -> Self {
       Self::new(stream)
@@ -256,9 +250,7 @@ pub(crate) mod adapter {
     label = "use Yields here"
   )]
   /// Identifies the outgoing stream parameter.
-  pub trait Output {
-    #[doc(hidden)]
-    fn seal(_: seal::Token);
+  pub trait Output: sealed::Sealed {
     /// The contract type of each stream item.
     type Item: ContractValue;
     /// Wraps the outgoing stream for the method.
@@ -268,8 +260,6 @@ pub(crate) mod adapter {
   #[diagnostic::do_not_recommend]
   impl<T: ContractValue> Output for Yields<T> {
     type Item = T;
-
-    fn seal(_: seal::Token) {}
 
     fn from_stream(stream: methods::Yields) -> Self {
       Self::new(stream)
