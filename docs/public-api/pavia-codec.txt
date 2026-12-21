@@ -1,0 +1,119 @@
+#[non_exhaustive] pub enum pavia_codec::Problem
+impl core::clone::Clone for pavia_codec::Problem
+impl core::clone::Clone for pavia_codec::TypedError
+impl core::cmp::Eq for pavia_codec::Problem
+impl core::cmp::Eq for pavia_codec::TypedError
+impl core::cmp::PartialEq for pavia_codec::Problem
+impl core::cmp::PartialEq for pavia_codec::TypedError
+impl core::error::Error for pavia_codec::Problem
+impl core::error::Error for pavia_codec::TypedError
+impl core::fmt::Debug for pavia_codec::Problem
+impl core::fmt::Debug for pavia_codec::TypedError
+impl core::fmt::Display for pavia_codec::Problem
+impl core::fmt::Display for pavia_codec::TypedError
+impl core::marker::Freeze for pavia_codec::Problem
+impl core::marker::Freeze for pavia_codec::TypedError
+impl core::marker::Send for pavia_codec::Problem
+impl core::marker::Send for pavia_codec::TypedError
+impl core::marker::StructuralPartialEq for pavia_codec::Problem
+impl core::marker::StructuralPartialEq for pavia_codec::TypedError
+impl core::marker::Sync for pavia_codec::Problem
+impl core::marker::Sync for pavia_codec::TypedError
+impl core::marker::Unpin for pavia_codec::Problem
+impl core::marker::Unpin for pavia_codec::TypedError
+impl core::marker::UnsafeUnpin for pavia_codec::Problem
+impl core::marker::UnsafeUnpin for pavia_codec::TypedError
+impl core::panic::unwind_safe::RefUnwindSafe for pavia_codec::Problem
+impl core::panic::unwind_safe::RefUnwindSafe for pavia_codec::TypedError
+impl core::panic::unwind_safe::UnwindSafe for pavia_codec::Problem
+impl core::panic::unwind_safe::UnwindSafe for pavia_codec::TypedError
+impl pavia_codec::TypedError
+impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Initialized, zerocopy::pointer::invariant::Initialized> for pavia_codec::Problem where ST: ?core::marker::Sized, DT: ?core::marker::Sized
+impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Initialized, zerocopy::pointer::invariant::Initialized> for pavia_codec::TypedError where ST: ?core::marker::Sized, DT: ?core::marker::Sized
+impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Uninit, zerocopy::pointer::invariant::Uninit> for pavia_codec::Problem where ST: ?core::marker::Sized, DT: ?core::marker::Sized
+impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Uninit, zerocopy::pointer::invariant::Uninit> for pavia_codec::TypedError where ST: ?core::marker::Sized, DT: ?core::marker::Sized
+impl<T, U> core::convert::Into<U> for pavia_codec::Problem where U: core::convert::From<T>
+impl<T, U> core::convert::Into<U> for pavia_codec::TypedError where U: core::convert::From<T>
+impl<T, U> core::convert::TryFrom<U> for pavia_codec::Problem where U: core::convert::Into<T>
+impl<T, U> core::convert::TryFrom<U> for pavia_codec::TypedError where U: core::convert::Into<T>
+impl<T, U> core::convert::TryInto<U> for pavia_codec::Problem where U: core::convert::TryFrom<T>
+impl<T, U> core::convert::TryInto<U> for pavia_codec::TypedError where U: core::convert::TryFrom<T>
+impl<T> alloc::borrow::ToOwned for pavia_codec::Problem where T: core::clone::Clone
+impl<T> alloc::borrow::ToOwned for pavia_codec::TypedError where T: core::clone::Clone
+impl<T> alloc::string::ToString for pavia_codec::Problem where T: core::fmt::Display + ?core::marker::Sized
+impl<T> alloc::string::ToString for pavia_codec::TypedError where T: core::fmt::Display + ?core::marker::Sized
+impl<T> core::any::Any for pavia_codec::Problem where T: 'static + ?core::marker::Sized
+impl<T> core::any::Any for pavia_codec::TypedError where T: 'static + ?core::marker::Sized
+impl<T> core::borrow::Borrow<T> for pavia_codec::Problem where T: ?core::marker::Sized
+impl<T> core::borrow::Borrow<T> for pavia_codec::TypedError where T: ?core::marker::Sized
+impl<T> core::borrow::BorrowMut<T> for pavia_codec::Problem where T: ?core::marker::Sized
+impl<T> core::borrow::BorrowMut<T> for pavia_codec::TypedError where T: ?core::marker::Sized
+impl<T> core::clone::CloneToUninit for pavia_codec::Problem where T: core::clone::Clone
+impl<T> core::clone::CloneToUninit for pavia_codec::TypedError where T: core::clone::Clone
+impl<T> core::convert::From<T> for pavia_codec::Problem
+impl<T> core::convert::From<T> for pavia_codec::TypedError
+impl<T> typenum::type_operators::Same for pavia_codec::Problem
+impl<T> typenum::type_operators::Same for pavia_codec::TypedError
+impl<T> zerocopy::pointer::invariant::Read<zerocopy::pointer::invariant::Exclusive, zerocopy::pointer::invariant::BecauseExclusive> for pavia_codec::Problem where T: ?core::marker::Sized
+impl<T> zerocopy::pointer::invariant::Read<zerocopy::pointer::invariant::Exclusive, zerocopy::pointer::invariant::BecauseExclusive> for pavia_codec::TypedError where T: ?core::marker::Sized
+pub const fn pavia_codec::TypedError::decode_failure(&self) -> core::option::Option<pavia_proto::data::DecodeError>
+pub const fn pavia_codec::TypedError::encode_failure(&self) -> core::option::Option<pavia_proto::data::EncodeError>
+pub const fn pavia_codec::TypedError::problem(&self) -> &pavia_codec::Problem
+pub fn pavia_codec::Problem::borrow(&self) -> &T
+pub fn pavia_codec::Problem::borrow_mut(&mut self) -> &mut T
+pub fn pavia_codec::Problem::clone(&self) -> Self
+pub fn pavia_codec::Problem::clone_into(&self, &mut T)
+pub fn pavia_codec::Problem::eq(&self, &Self) -> bool
+pub fn pavia_codec::Problem::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn pavia_codec::Problem::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn pavia_codec::Problem::from(T) -> T
+pub fn pavia_codec::Problem::into(self) -> U
+pub fn pavia_codec::Problem::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
+pub fn pavia_codec::Problem::to_owned(&self) -> T
+pub fn pavia_codec::Problem::to_string(&self) -> alloc::string::String
+pub fn pavia_codec::Problem::try_from(U) -> core::result::Result<T, never>
+pub fn pavia_codec::Problem::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+pub fn pavia_codec::Problem::type_id(&self) -> core::any::TypeId
+pub fn pavia_codec::TypedError::at(&self) -> &str
+pub fn pavia_codec::TypedError::borrow(&self) -> &T
+pub fn pavia_codec::TypedError::borrow_mut(&mut self) -> &mut T
+pub fn pavia_codec::TypedError::clone(&self) -> Self
+pub fn pavia_codec::TypedError::clone_into(&self, &mut T)
+pub fn pavia_codec::TypedError::eq(&self, &Self) -> bool
+pub fn pavia_codec::TypedError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn pavia_codec::TypedError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn pavia_codec::TypedError::from(T) -> T
+pub fn pavia_codec::TypedError::into(self) -> U
+pub fn pavia_codec::TypedError::to_owned(&self) -> T
+pub fn pavia_codec::TypedError::to_string(&self) -> alloc::string::String
+pub fn pavia_codec::TypedError::try_from(U) -> core::result::Result<T, never>
+pub fn pavia_codec::TypedError::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+pub fn pavia_codec::TypedError::type_id(&self) -> core::any::TypeId
+pub fn pavia_codec::decode(&pavia_contract::schema::Type, &pavia_contract::schema::Types, &[u8], pavia_proto::data::Codec, &pavia_proto::data::DataLimits) -> core::result::Result<pavia_proto::data::Value, pavia_codec::TypedError>
+pub fn pavia_codec::encode(&pavia_contract::schema::Type, &pavia_contract::schema::Types, &pavia_proto::data::Value, pavia_proto::data::Codec) -> core::result::Result<alloc::vec::Vec<u8>, pavia_codec::TypedError>
+pub mod pavia_codec
+pub pavia_codec::Problem::Decode(pavia_proto::data::DecodeError)
+pub pavia_codec::Problem::DuplicateKey(alloc::string::String)
+pub pavia_codec::Problem::Encode(pavia_proto::data::EncodeError)
+pub pavia_codec::Problem::Expected(&'static str)
+pub pavia_codec::Problem::MissingField(alloc::string::String)
+pub pavia_codec::Problem::OutOfRange(&'static str)
+pub pavia_codec::Problem::Tag(u64)
+pub pavia_codec::Problem::TooDeep
+pub pavia_codec::Problem::TupleLength
+pub pavia_codec::Problem::TupleLength::expected: usize
+pub pavia_codec::Problem::TupleLength::found: usize
+pub pavia_codec::Problem::UnknownField(alloc::string::String)
+pub pavia_codec::Problem::UnknownType(alloc::string::String)
+pub pavia_codec::Problem::UnknownVariant(alloc::string::String)
+pub struct pavia_codec::TypedError
+pub type pavia_codec::Problem::Error = <U as core::convert::TryFrom<T>>::Error
+pub type pavia_codec::Problem::Error = never
+pub type pavia_codec::Problem::Output = T
+pub type pavia_codec::Problem::Owned = T
+pub type pavia_codec::TypedError::Error = <U as core::convert::TryFrom<T>>::Error
+pub type pavia_codec::TypedError::Error = never
+pub type pavia_codec::TypedError::Output = T
+pub type pavia_codec::TypedError::Owned = T
+pub unsafe fn pavia_codec::Problem::clone_to_uninit(&self, *mut u8)
+pub unsafe fn pavia_codec::TypedError::clone_to_uninit(&self, *mut u8)

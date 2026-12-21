@@ -127,6 +127,14 @@ async fn notifies_all_sessions_of_one_endpoint() {
 }
 
 #[tokio::test]
+async fn public_defaults_leave_the_contract_unpublished() {
+  let config = Config::new(CHAT, &ValidConfig::default());
+  let address = listen(router(serving(config, MethodRegistry::new()))).await;
+  assert_eq!(get(address, "/rt/.well-known/pavia/contract").await.0, 404);
+  assert_eq!(get(address, CHAT).await.0, 426);
+}
+
+#[tokio::test]
 async fn serves_each_endpoint_its_own_manifest() {
   let (address, chat, admin) = two_endpoints().await;
   assert_ne!(chat, admin);
@@ -500,6 +508,41 @@ async fn refuses_a_message_over_the_cap_from_its_header() {
   .await
   .expect("the server waited for the payload");
   assert_eq!(u16::from(close), 4001);
+}
+
+#[tokio::test]
+async fn refuses_a_foreign_origin_by_default() {
+  let (app, mut started) = observing(CHAT);
+  let stream = TcpStream::connect(listen(app).await).await.unwrap();
+  let mut request = upgrade_request(CHAT);
+  request
+    .headers_mut()
+    .insert(header::ORIGIN, HeaderValue::from_static("https://evil.example"));
+  assert_eq!(refused_upgrade(stream, request).await, StatusCode::FORBIDDEN);
+  assert_eq!(started.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+}
+
+#[tokio::test]
+async fn keeps_an_origin_policy_per_mount() {
+  let (chat, mut started) = observing(CHAT);
+  let allowed = pavia_server::origin::AllowedOrigins::new(["https://app.example"]).unwrap();
+  let config = Config::new(ADMIN, &ValidConfig::default()).with_origins(allowed);
+  let address = listen(chat.merge(router(serving(config, MethodRegistry::new())))).await;
+  for path in [CHAT, ADMIN] {
+    let stream = TcpStream::connect(address).await.unwrap();
+    let mut request = upgrade_request(path);
+    request
+      .headers_mut()
+      .insert(header::ORIGIN, HeaderValue::from_static("https://app.example"));
+    if path == CHAT {
+      assert_eq!(refused_upgrade(stream, request).await, StatusCode::FORBIDDEN);
+    } else {
+      let (_, response) = timeout(EXPECT_WITHIN, client_async(request, stream)).await.unwrap().unwrap();
+      assert_eq!(response.status(), StatusCode::SWITCHING_PROTOCOLS);
+      assert_eq!(response.headers()[header::SEC_WEBSOCKET_PROTOCOL], SUBPROTOCOL);
+    }
+  }
+  assert_eq!(started.try_recv(), Err(mpsc::error::TryRecvError::Empty));
 }
 
 #[tokio::test]

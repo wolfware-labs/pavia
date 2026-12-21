@@ -28,6 +28,7 @@ use std::sync::Arc;
 
 use pavia_server::auth::{AllowAll, Permissive};
 use pavia_server::methods::{Handler, HandlerError, MethodEntry, MethodRegistry};
+use pavia_server::origin::AllowedOrigins;
 use pavia_server::proto::data::Value;
 use pavia_server::proto::session::Config as SessionConfig;
 use pavia_server::session;
@@ -52,7 +53,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
   let methods = Arc::new(methods);
   let sessions = Arc::new(Registry::new());
   let config = SessionConfig::default().validate()?;
-  let endpoint = Endpoint::new(Config::new("/rt", &config), move |transport: Transport| {
+  let origins = AllowedOrigins::new(["http://localhost:5173"])?;
+  let config = Config::new("/rt", &config).with_origins(origins);
+  let endpoint = Endpoint::new(config, move |transport: Transport| {
     let methods = Arc::clone(&methods);
     let sessions = Arc::clone(&sessions);
     async move {
@@ -65,7 +68,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-`Permissive` and `AllowAll` accept every client and are meant for examples and tests; replace them with your own authentication hooks before you expose the endpoint. The endpoint does not check the `Origin` header yet. An authenticator that trusts cookies must compare `context.header("origin")` on the `RequestContext` it receives with the application's allowed origins and reject any origin outside that list. A request without `Origin` comes from a non-browser client and is not subject to the allow-list (§4.1). An endpoint used only by browsers may also reject a request without `Origin`. Disable TLS early data at the listener, or configure the terminating proxy to reject early requests or forward them with `Early-Data: 1` so the endpoint can refuse them with 425 Too Early. The `pavia_server::manifest` module exports the manifest of the registered methods, which [`pavia-cli`](https://crates.io/crates/pavia-cli) turns into a TypeScript client for [`@pavia/client`](https://www.npmjs.com/package/@pavia/client). A larger server with streams and server-initiated calls is the [`demo` example](https://github.com/wolfware-labs/pavia/blob/main/crates/pavia-server/examples/demo.rs).
+`Permissive` and `AllowAll` accept every client in this example. Replace them with your own authentication and authorization hooks before you expose the endpoint. Disable TLS early data at the listener, or configure the terminating proxy to reject early requests or forward them with `Early-Data: 1` so the endpoint can refuse them with 425 Too Early. The `pavia_server::manifest` module exports the manifest of the registered methods, which [`pavia-cli`](https://crates.io/crates/pavia-cli) turns into a TypeScript client for [`@pavia/client`](https://www.npmjs.com/package/@pavia/client). A larger server with streams and server-initiated calls is the [`demo` example](https://github.com/wolfware-labs/pavia/blob/main/crates/pavia-server/examples/demo.rs).
+
+## Browser origins
+
+By default, an upgrade with an `Origin` field gets **403 Forbidden** before the WebSocket handshake completes. To accept browsers, pass the origin of each trusted page to `AllowedOrigins::new` and set `Config::with_origins` on each endpoint. For example, a page served at `https://app.example/chat` needs the entry `https://app.example`. This protects a user's cookies when a page on another site tries to open a socket.
+
+A request without `Origin` bypasses this check. Preserve every `Origin` field unchanged through proxies and middleware. Dropping the field bypasses the check, and repeated fields always get 403. Authenticate clients separately. Native clients should omit `Origin` or send an origin on the server's allow list.
+
+- Use exact HTTP or HTTPS origins. Wildcards, credentials, paths (even a trailing slash), queries and fragments are invalid. One bad entry rejects the whole list. A webview or extension sending another scheme cannot connect. [#515](https://github.com/wolfware-labs/pavia/issues/515) tracks other schemes.
+- Use a host name, decimal IPv4 or bracketed IPv6. Host labels may contain ASCII letters, digits, `-` and `_`, including hyphens at either end. The final label of a domain name cannot consist entirely of digits or of `0x` or `0X` followed by zero or more hexadecimal digits. Browsers [try to parse these hosts as IPv4 addresses](https://url.spec.whatwg.org/#concept-host-parser), so they reject `app.123` and `foo.0xab` but accept `123.0xab.example`. Supply international names as `xn--` labels. The server checks ASCII label syntax without decoding or validating Punycode. Entries and field values have a 267-byte limit.
+- `AllowedOrigins::new` refuses the whole list with `InvalidOrigin` if an entry has a host name with an empty label (including a trailing dot), a label longer than 63 bytes, or more than 253 bytes in total.
+- The server normalizes configured IP addresses and compares the entire field ignoring ASCII case. It accepts the default port with or without `:80` for HTTP or `:443` for HTTPS. Other ports must match exactly. Use decimal ports from 1 through 65535 without leading zeros. The server never repairs a received URL.
+- Listing `null` trusts all opaque origins, including unrelated sandboxed pages. Leave it out unless you intend to trust them all.
+
+For local development only, `AllowedOrigins::default().allow_loopback_for_development()` accepts HTTP and HTTPS pages on `localhost`, IPv4 `127.0.0.0/8` or `[::1]` on any valid port. This option excludes subdomains such as `app.localhost`. It is off by default. Never enable it on a deployed server, even behind a proxy that connects over loopback.
 
 ## Status
 

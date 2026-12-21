@@ -1,3 +1,6 @@
+//! Wire-format codecs: varints, headers, frames and the WebSocket envelope.
+//!
+//! Private in normal builds; public under `--cfg fuzzing` so the fuzz targets can reach it.
 #[cfg(not(fuzzing))]
 pub(crate) mod envelope;
 #[cfg(fuzzing)]

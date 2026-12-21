@@ -8,8 +8,6 @@ use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use axum::Router;
-use axum::middleware::from_fn_with_state;
 use pavia_proto::session::ValidConfig;
 use pavia_server::auth::{AllowAll, Authenticator};
 use pavia_server::manifest;
@@ -24,7 +22,10 @@ pub use page::Page;
 /// The task that runs one example session after an upgrade.
 pub type Session = Pin<Box<dyn Future<Output = ()> + Send>>;
 
-/// Builds an example endpoint at `/rt` with the registered contract and an allow-all authorizer.
+/// The endpoint configuration and handler before the listener supplies its origins.
+pub type EndpointParts<H> = (Config, H);
+
+/// Builds the parts of an endpoint at `/rt` with the registered contract and an allow-all authorizer.
 /// `name` is the service name in the manifest written by [`keep_current`] and the page's generated client.
 /// Pass clones of `sessions` and `methods` to share them with an
 /// [`EndpointContext`](pavia_server::methods::EndpointContext).
@@ -37,11 +38,11 @@ pub fn endpoint<A: Authenticator + 'static>(
   sessions: Registry,
   methods: Arc<MethodRegistry<Handler>>,
   authenticator: A,
-) -> anyhow::Result<Endpoint<impl Fn(Transport) -> Session + Clone>> {
+) -> anyhow::Result<EndpointParts<impl Fn(Transport) -> Session + Clone>> {
   let config = Config::new("/rt", &ValidConfig::default()).with_manifest(&manifest::manifest(name, &methods)?)?;
   let authenticator = Arc::new(authenticator);
   let authorizer = Arc::new(AllowAll);
-  Ok(Endpoint::new(config, move |transport| -> Session {
+  Ok((config, move |transport| -> Session {
     let methods = Arc::clone(&methods);
     let sessions = sessions.clone();
     let authenticator = Arc::clone(&authenticator);
@@ -52,19 +53,12 @@ pub fn endpoint<A: Authenticator + 'static>(
   }))
 }
 
-/// Combines one mounted endpoint with its page and upgrade policy.
-pub(crate) fn app(pavia: Router, page: Page, address: SocketAddr) -> Router {
-  pavia
-    .merge(page.router())
-    .layer(from_fn_with_state(origin::Origins::new(address), origin::allow_origins))
-}
-
 /// Serves the built page and endpoint on an ephemeral loopback port.
 ///
 /// # Errors
 ///
 /// Returns a page loading, binding or listener error.
-pub async fn run<H, F>(endpoint: Endpoint<H>, page_dir: &Path) -> anyhow::Result<()>
+pub async fn run<H, F>(endpoint: EndpointParts<H>, page_dir: &Path) -> anyhow::Result<()>
 where
   H: Fn(Transport) -> F + Clone + Send + Sync + 'static,
   F: Future<Output = ()> + Send + 'static,
@@ -89,15 +83,16 @@ fn loopback(address: SocketAddr) -> anyhow::Result<()> {
 ///
 /// Returns an error if the listener address is unavailable or outside loopback,
 /// or if the listener fails.
-pub async fn serve<H, F>(listener: TcpListener, endpoint: Endpoint<H>, page: Page) -> anyhow::Result<()>
+pub async fn serve<H, F>(listener: TcpListener, (config, handler): EndpointParts<H>, page: Page) -> anyhow::Result<()>
 where
   H: Fn(Transport) -> F + Clone + Send + Sync + 'static,
   F: Future<Output = ()> + Send + 'static,
 {
   let address = listener.local_addr()?;
   loopback(address)?;
-  let head_timeout = endpoint.config().header_read_timeout;
-  let router = app(pavia_axum::router(endpoint), page, address);
+  let head_timeout = config.header_read_timeout;
+  let endpoint = Endpoint::new(config.with_origins(origin::for_listener(address)), handler);
+  let router = pavia_axum::router(endpoint).merge(page.router());
   println!("listening http://{address}/");
   pavia_axum::serve(listener, router, head_timeout).await.map_err(Into::into)
 }

@@ -167,12 +167,31 @@ fn keeps_tokens_out_of_debug_output() {
     ack: AckMap::new(),
     lost: None,
   };
-  let auth = format!("{auth:?}");
-  let resume = format!("{resume:?}");
-  assert!(!auth.contains("hunter2"), "{auth}");
-  assert!(auth.contains("Text(<14 bytes redacted>)"), "{auth}");
-  assert!(!resume.contains("xde"), "{resume}");
-  assert!(resume.contains("Bytes(<4 bytes redacted>)"), "{resume}");
+  let Frame::Hello(mut hello) = hello_limited(Limits::default()) else {
+    unreachable!()
+  };
+  hello.auth = Some(auth.clone());
+  hello.resume = Some(resume.clone());
+  let Frame::Welcome(mut welcome) = welcome_limited(65_536, None) else {
+    unreachable!()
+  };
+  welcome.token = Some(resume.token);
+  let refresh = Frame::AuthRefresh(AuthRefresh {
+    rid: 1,
+    auth,
+    sequencing: Sequencing::default(),
+  });
+  for (frame, text, bytes) in [
+    (Frame::Hello(hello), true, true),
+    (Frame::Welcome(welcome), false, true),
+    (refresh, true, false),
+  ] {
+    for printed in [format!("{frame:?}"), format!("{frame:#?}")] {
+      assert!(!printed.contains("hunter2") && !printed.contains("xde"));
+      assert_eq!(printed.contains("Text(<14 bytes redacted>)"), text);
+      assert_eq!(printed.contains("Bytes(<4 bytes redacted>)"), bytes);
+    }
+  }
 }
 
 #[test]

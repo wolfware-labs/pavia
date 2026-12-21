@@ -1004,7 +1004,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "tower",
- "url",
 ]
 
 [[package]]
@@ -1062,6 +1061,7 @@ dependencies = [
  "tokio-tungstenite",
  "tracing",
  "tracing-subscriber",
+ "url",
 ]
 
 [[package]]
