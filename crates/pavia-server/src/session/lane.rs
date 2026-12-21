@@ -224,13 +224,4 @@ async fn run<Z: Authorizer>(
 }
 
 #[cfg(test)]
-mod tests {
-  use super::*;
-
-  #[test]
-  fn notification_queue_limits_refuse_a_byte_counter_overflow() {
-    let mut lane = Lane::new(&ValidConfig::default());
-    lane.queued_bytes = usize::MAX - 1;
-    assert_eq!(lane.check_capacity(2), Err(CloseCode::LimitExceeded));
-  }
-}
+mod tests;

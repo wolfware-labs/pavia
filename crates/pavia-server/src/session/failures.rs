@@ -21,6 +21,8 @@
 //!
 //! The session uses [`FailureLog::report`] to combine the scope and failure phrase into
 //! one line. Each registered method has separate counters by side and failure kind.
+//! [`FailureLog::denied_notification`] logs five warnings and one suppression notice per
+//! method and session. Denials have their own budget, independent of policy faults.
 //! Authentication happens once and uses [`report_authentication`] without a counter.
 //! [`super::Disclosure`] chooses the message for the single answer. A stop takes precedence.
 

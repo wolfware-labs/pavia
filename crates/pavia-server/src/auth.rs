@@ -140,6 +140,9 @@ impl<'a> MethodRequest<'a> {
   }
 }
 
+/// A policy's decision or the error that prevented it from reaching one.
+pub type Authorization = Result<Decision, Box<dyn Error + Send + Sync>>;
+
 /// Decides whether a session may invoke a method after argument validation (§8.2, §9.1).
 /// Use `request.method().service()` to select a service policy and deny unknown services.
 /// The decision runs on the call's task or at the head of the ordered notification queue.
@@ -165,19 +168,17 @@ impl<'a> MethodRequest<'a> {
 /// ```
 /// use std::collections::HashSet;
 /// use std::error::Error;
-/// use pavia_server::auth::{Authorizer, Decision, MethodRequest, Principal};
+/// use pavia_server::auth::{Authorization, Authorizer, Decision, MethodRequest, Principal};
 /// use pavia_server::methods::MethodName;
 /// use pavia_server::proto::data::Value;
 /// use pavia_server::proto::frame::{Meta, MetaName, MetaValue};
-///
-/// type Outcome = Result<Decision, Box<dyn Error + Send + Sync>>;
 ///
 /// struct Editors {
 ///   members: Option<HashSet<String>>,
 /// }
 ///
 /// impl Authorizer for Editors {
-///   async fn authorize(&self, request: &MethodRequest<'_>) -> Outcome {
+///   async fn authorize(&self, request: &MethodRequest<'_>) -> Authorization {
 ///     let Some(user) = request.principal().user() else { return Ok(Decision::Deny) };
 ///     let members = self.members.as_ref().ok_or("role lookup unavailable")?;
 ///     let owner = matches!(request.arguments(), [Value::Text(owner)] if owner == user);
@@ -230,10 +231,7 @@ impl<'a> MethodRequest<'a> {
 /// ```
 pub trait Authorizer: Send + Sync {
   /// Return a decision, or an error if the policy could not evaluate the request.
-  fn authorize(
-    &self,
-    request: &MethodRequest<'_>,
-  ) -> impl Future<Output = Result<Decision, Box<dyn Error + Send + Sync>>> + Send;
+  fn authorize(&self, request: &MethodRequest<'_>) -> impl Future<Output = Authorization> + Send;
 }
 
 /// Lets every session invoke every method.
@@ -241,7 +239,7 @@ pub trait Authorizer: Send + Sync {
 pub struct AllowAll;
 
 impl Authorizer for AllowAll {
-  fn authorize(&self, _: &MethodRequest<'_>) -> impl Future<Output = Result<Decision, Box<dyn Error + Send + Sync>>> + Send {
+  fn authorize(&self, _: &MethodRequest<'_>) -> impl Future<Output = Authorization> + Send {
     future::ready(Ok(Decision::Allow))
   }
 }

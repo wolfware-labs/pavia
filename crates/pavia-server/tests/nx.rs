@@ -11,7 +11,7 @@ use pavia_proto::error::ErrorStatus;
 use pavia_proto::registry::StatusCode;
 use pavia_proto::session::Config as SessionConfig;
 use pavia_server::__private::{Handler, MethodEntry, register_server_method};
-use pavia_server::auth::{AllowAll, Authenticator, Authorizer, Decision, MethodRequest, Permissive, Principal};
+use pavia_server::auth::{AllowAll, Authenticator, Authorization, Authorizer, Decision, MethodRequest, Permissive, Principal};
 use pavia_server::methods::StatusError;
 use pavia_server::service::Services;
 use runner::steps::{MAX_CALLS_ONE, expect_error, expect_result, script, send_call, send_call_within, send_cancel};
@@ -124,8 +124,6 @@ struct Documents {
   expected: Value,
   checks: Arc<AtomicUsize>,
 }
-
-type Authorization = Result<Decision, Box<dyn std::error::Error + Send + Sync>>;
 
 impl Authorizer for Documents {
   async fn authorize(&self, request: &MethodRequest<'_>) -> Authorization {

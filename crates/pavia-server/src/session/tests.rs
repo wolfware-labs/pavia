@@ -35,7 +35,8 @@ use tokio_tungstenite::{WebSocketStream, client_async};
 use super::{Calls, Disclosure, Lane, Outgoing, Refusal, RunningCall, Slot, Stop, authenticated, run, validate_call};
 use crate::__private::register_typed;
 use crate::auth::{
-  AllowAll, AuthFailure, Authenticator, Authorizer, Decision, MethodRequest, Permissive, Principal, RequestContext,
+  AllowAll, AuthFailure, Authenticator, Authorization, Authorizer, Decision, MethodRequest, Permissive, Principal,
+  RequestContext,
 };
 use crate::methods::{
   Delivered, EndpointContext, Finished, Handler, HandlerContext, HandlerError, ItemError, MethodEntry, MethodName, Pull,
@@ -1751,8 +1752,6 @@ async fn refuses_an_unknown_method_and_a_notify_method_without_running_anything(
 
 struct PanicOn(&'static str);
 
-type Authorization = Result<Decision, Box<dyn std::error::Error + Send + Sync>>;
-
 impl Authorizer for PanicOn {
   async fn authorize(&self, request: &MethodRequest<'_>) -> Authorization {
     assert_ne!(request.method().as_str(), self.0, "the authorizer fails");
@@ -2460,15 +2459,29 @@ async fn authorization_notifications_logging() {
   assert_eq!(lines_naming(&log, "notification not authorized, dropped"), 5);
   assert_eq!(lines_naming(&log, "no more of these failures are logged"), 1);
   assert_eq!(lines_naming(&log, "docs/ping"), 6);
-  for line in log.text().lines().filter(|line| line.contains("notification not authorized")) {
+  let text = log.text();
+  let notice = text
+    .lines()
+    .find(|line| line.contains("no more of these failures are logged"))
+    .unwrap();
+  for field in [
+    "WARN",
+    "session=",
+    "method=\"docs/ping\"",
+    "what=\"notification\"",
+    "failure=\"Denied\"",
+  ] {
+    assert!(notice.contains(field), "{notice}");
+  }
+  for line in text.lines().filter(|line| line.contains("notification not authorized")) {
     assert!(
       line.contains("WARN") && line.contains("not allowed to call this method"),
       "{line}"
     );
     assert!(line.contains("session=") && line.contains("method=\"docs/ping\""), "{line}");
   }
-  assert!(!log.text().contains("private-target"));
-  assert!(!log.text().contains("alice"));
+  assert!(!text.contains("private-target"));
+  assert!(!text.contains("alice"));
 }
 
 #[tokio::test]
@@ -2611,17 +2624,79 @@ async fn authorization_notifications_pending_budget() {
   }
 }
 
+fn tracked_metadata(owner: &Arc<[u8]>) -> Meta {
+  let name = MetaName::try_from("key").unwrap();
+  let value = MetaValue::Bytes(Bytes::from_owner(Arc::clone(owner)));
+  [(name, value)].into_iter().collect()
+}
+
+fn metadata_release_probe() -> (Meta, Handler) {
+  let owner: Arc<[u8]> = Arc::from([1, 2, 3]);
+  let meta = tracked_metadata(&owner);
+  let handler = Handler::new(0, move |_| {
+    assert_eq!(Arc::strong_count(&owner), 1, "the handler still owns request metadata");
+    async { Arg::Null }
+  });
+  (meta, handler)
+}
+
+#[tokio::test]
+async fn authorization_releases_call_metadata_before_the_handler() {
+  let (meta, handler) = metadata_release_probe();
+  let mut methods = Services::new();
+  methods
+    .registry
+    .register_server_method("test/check", MethodEntry::call(handler))
+    .unwrap();
+  let mut calls = bare_calls(&methods);
+  let mut session = established_for_calls();
+  let frame = call_frame(2, "test/check", &[0x80]);
+  session.handle_input(Input::Message(frame.into()), std::time::Instant::now());
+  let Some(Output::Call {
+    stream,
+    mut call,
+    admission,
+  }) = session.poll_output()
+  else {
+    panic!("expected an admitted call");
+  };
+  call.meta = Some(meta);
+  calls.dispatch(stream, call, admission, &mut session);
+  assert!(matches!(calls.running.join_next().await, Some(Ok(super::Settled::Result(_)))));
+}
+
+#[tokio::test]
+async fn authorization_releases_notification_metadata_before_the_handler() {
+  let (meta, handler) = metadata_release_probe();
+  let mut methods = Services::new();
+  methods
+    .registry
+    .register_server_method("test/check", MethodEntry::notify(handler))
+    .unwrap();
+  let mut calls = bare_calls(&methods);
+  let notice = pavia_proto::frame::Notify {
+    method: "test/check".into(),
+    meta: Some(meta),
+    sequencing: Default::default(),
+    data: Bytes::from_static(&[0x80]),
+  };
+  let context = calls.context();
+  calls
+    .lane
+    .receive(notice, &methods.registry, context, &calls.limits, &calls.authorizer)
+    .unwrap();
+  assert!(matches!(calls.lane.join().await, Some(Ok(super::lane::Notified::Done))));
+}
+
 #[tokio::test]
 async fn authorization_notifications_release_metadata_on_end() {
   let (methods, record, _) = notified();
   let mut calls = bare_calls_with(&methods, SlowAuthorization(Duration::from_secs(60)));
   let owner: Arc<[u8]> = Arc::from([1, 2, 3]);
   for _ in 0..2 {
-    let name = MetaName::try_from("key").unwrap();
-    let value = MetaValue::Bytes(Bytes::from_owner(Arc::clone(&owner)));
     let notice = pavia_proto::frame::Notify {
       method: "test/fast".into(),
-      meta: Some([(name, value)].into_iter().collect()),
+      meta: Some(tracked_metadata(&owner)),
       sequencing: Default::default(),
       data: Bytes::from_static(&[0x80]),
     };

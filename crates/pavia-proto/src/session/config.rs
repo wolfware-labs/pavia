@@ -215,11 +215,12 @@ impl Config {
     if let Some((name, _)) = counts.iter().find(|(_, count)| *count == 0) {
       return Err(ConfigError::Zero(name));
     }
-    if self.max_pending_notifications == 0 {
-      return Err(ConfigError::Zero("max_pending_notifications"));
-    }
-    if self.max_pending_notify_bytes == 0 {
-      return Err(ConfigError::Zero("max_pending_notify_bytes"));
+    let pending = [
+      ("max_pending_notifications", self.max_pending_notifications),
+      ("max_pending_notify_bytes", self.max_pending_notify_bytes),
+    ];
+    if let Some((name, _)) = pending.iter().find(|(_, value)| *value == 0) {
+      return Err(ConfigError::Zero(name));
     }
     let floored = [("max_frame", self.max_frame), ("window", self.window)];
     if let Some((name, _)) = floored.iter().find(|(_, bytes)| *bytes < Limits::FLOOR) {

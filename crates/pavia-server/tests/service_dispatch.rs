@@ -4,7 +4,7 @@ mod support;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use pavia_server::auth::{Authorizer, Decision, MethodRequest, Principal};
+use pavia_server::auth::{Authorization, Authorizer, Decision, MethodRequest, Principal};
 use pavia_server::contract::Contract;
 use pavia_server::methods::{HandlerContext, HandlerError, StatusError};
 use pavia_server::proto::data::{Codec, DataLimits, Value};
@@ -138,8 +138,6 @@ struct Policy {
   allow: bool,
   checks: AtomicU32,
 }
-
-type Authorization = Result<Decision, Box<dyn std::error::Error + Send + Sync>>;
 
 impl Authorizer for Policy {
   async fn authorize(&self, request: &MethodRequest<'_>) -> Authorization {

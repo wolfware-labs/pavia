@@ -66,7 +66,8 @@ use pavia_server::__private::{
   Accepts, Batch, Handler, MethodEntry, MethodRegistry, Yields, register_client_method, register_server_method, register_typed,
 };
 use pavia_server::auth::{
-  AllowAll, AuthFailure, Authenticator, Authorizer, Decision, MethodRequest, Permissive, Principal, RequestContext,
+  AllowAll, AuthFailure, Authenticator, Authorization, Authorizer, Decision, MethodRequest, Permissive, Principal,
+  RequestContext,
 };
 use pavia_server::manifest;
 use pavia_server::methods::{EndpointContext, HandlerContext, HandlerError, MethodName, RegisterError, StatusError};
@@ -729,8 +730,6 @@ fn session_loopback_caller(c: &mut Criterion) {
 }
 
 struct Deny;
-
-type Authorization = Result<Decision, Box<dyn std::error::Error + Send + Sync>>;
 
 impl Authorizer for Deny {
   async fn authorize(&self, _: &MethodRequest<'_>) -> Authorization {
