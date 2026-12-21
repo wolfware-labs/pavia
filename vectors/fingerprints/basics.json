@@ -1739,6 +1739,41 @@
       "error": "invalid"
     },
     {
+      "id": "unsorted-methods-with-default",
+      "spec": [
+        "12.2",
+        "12.5"
+      ],
+      "note": "Check method order before the explicit empty params list on x.",
+      "manifest": {
+        "pavia": 1,
+        "name": "app",
+        "services": [
+          {
+            "name": "chat",
+            "server_methods": [
+              {
+                "name": "y",
+                "kind": "call",
+                "shape": "unary",
+                "idempotent": true
+              },
+              {
+                "name": "x",
+                "kind": "notify",
+                "params": []
+              }
+            ],
+            "client_methods": []
+          }
+        ],
+        "channels": [],
+        "datagrams": [],
+        "types": {}
+      },
+      "error": "unsorted"
+    },
+    {
       "id": "methods-out-of-order",
       "spec": [
         "12.2",

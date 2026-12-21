@@ -77,7 +77,7 @@ fn only_the_document_reader_requires_canonical_input() {
       }
     }
   }
-  assert!(cases >= 14, "{cases}");
+  assert!(cases >= 15, "{cases}");
   let incomplete = r#"{"pavia":1,"name":"app"}"#;
   assert!(Manifest::read(incomplete).is_ok());
   assert_eq!(

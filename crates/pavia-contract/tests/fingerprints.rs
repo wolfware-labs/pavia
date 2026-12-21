@@ -46,5 +46,5 @@ fn runs_every_fingerprint_vector() {
       count += 1;
     }
   }
-  assert!(count >= 10, "only {count} fingerprint vectors");
+  assert!(count >= 39, "only {count} fingerprint vectors");
 }
