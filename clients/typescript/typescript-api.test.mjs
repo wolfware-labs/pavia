@@ -1,0 +1,252 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import test from "node:test";
+import { listings } from "./typescript-api.mjs";
+
+const tsc = join(import.meta.dirname, "node_modules/.bin/tsc");
+
+function fixture(t) {
+  const root = mkdtempSync(join(tmpdir(), "pavia-api-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const manifest = {
+    name: "@pavia/client",
+    type: "module",
+    main: "./dist/index.js",
+    types: "./dist/index.d.ts",
+    exports: {},
+  };
+  function write(file, value) {
+    const path = join(root, file);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, value);
+  }
+  function entry(key, types, runtime = "export {};") {
+    const name = key === "." ? "index" : key.slice(2) + "/index";
+    const targets = {
+      "@pavia/source": `./src/${name}.ts`,
+      types: `./dist/${name}.d.ts`,
+      default: `./dist/${name}.js`,
+    };
+    manifest.exports[key] = targets;
+    write(targets.types, types);
+    write(targets.default, runtime);
+    write(targets["@pavia/source"], types);
+    return targets;
+  }
+  function render() {
+    write("package.json", JSON.stringify(manifest));
+    return listings(root);
+  }
+  return { root, manifest, write, entry, render };
+}
+
+test("a type-only signature change appears in the root listing", (t) => {
+  const { entry, render } = fixture(t);
+  entry(".", "export interface Options { readonly timeout?: number }");
+  const before = render();
+  assert.match(before.get("index.txt"), /readonly timeout\?: number/);
+  entry(".", "export interface Options { readonly timeout?: string }");
+  const after = render();
+  assert.match(after.get("index.txt"), /readonly timeout\?: string/);
+  assert.equal(before.get("files.txt"), after.get("files.txt"));
+});
+
+test("switching a same-spelled return type across entries breaks a caller and changes its binding", (t) => {
+  const { root, entry, write, render } = fixture(t);
+  for (const module of ["a", "b"]) {
+    write("dist/" + module + ".d.ts", "export declare class State { private brand; readonly value: number }");
+  }
+  entry("./generated", 'export type {State as Left} from "../a.js"; export type {State as Right} from "../b.js";');
+  entry("./wire", "export type Frame = Uint8Array;");
+  write("caller.ts", [
+    'import { read } from "./dist/index.js";',
+    'import type { Left } from "./dist/generated/index.js";',
+    "const value: Left = read();",
+  ].join("\n"));
+  function check(module) {
+    const types = 'import {State} from "./' + module + '.js"; export declare function read(): State;';
+    entry(".", types, "export function read() {}");
+    const result = spawnSync(tsc, ["--ignoreConfig", "--strict", "--noEmit", "--target", "ES2022", "caller.ts"],
+      { cwd: root, encoding: "utf8" });
+    return { result, listings: render() };
+  }
+  const a = check("a");
+  const b = check("b");
+  assert.equal(a.result.status, 0, a.result.stdout);
+  assert.notEqual(b.result.status, 0);
+  assert.match(b.result.stdout, /TS2322/);
+  assert.match(a.listings.get("index.txt"), /read\(\): .*Left/);
+  assert.match(b.listings.get("index.txt"), /read\(\): .*Right/);
+  for (const name of ["generated.txt", "wire.txt"]) assert.equal(a.listings.get(name), b.listings.get(name));
+});
+
+test("keeps roles across aliases and stars and detects runtime drift without running code", (t) => {
+  const { write, entry, render } = fixture(t);
+  write("dist/state.d.ts", "export declare class State {}");
+  write("dist/state.js", "throw Error(); export class State {}");
+  write("dist/names.d.ts", 'export type { State as Data } from "./state.js";');
+  entry(".", 'export { Data as Alias } from "./names.js"; export type * from "./state.js";');
+  const types = render().get("index.txt");
+  assert.match(types, /type Alias/);
+  assert.match(types, /type State/);
+  entry(".", 'export * from "./state.js";', 'export * from "./state.js";');
+  const both = render().get("index.txt");
+  assert.match(both, /type\+value State/);
+  assert.match(both, /runtime State/);
+  write("dist/index.js", "export const extra = 1;");
+  assert.throws(render, /runtime.*State.*extra|runtime.*extra.*State/);
+});
+
+test("follows cycles and private helper types and preserves merged names, generics and overload order", (t) => {
+  const { entry, render } = fixture(t);
+  function contract(leaf, reverse) {
+    const calls = [
+      'export declare function call<T extends string>(x: T): "text";',
+      'export declare function call(x: unknown): "fallback";',
+    ];
+    entry("./wire", [
+      "interface Inner { next?: Item; leaf: " + leaf + " }",
+      "export interface Item { readonly node: Inner }",
+      "export interface Item { readonly id: number }",
+      "export declare const Kind: { readonly A: 1 };",
+      "export type Kind = (typeof Kind)[keyof typeof Kind];",
+      ...(reverse ? calls.reverse() : calls),
+    ].join("\n"), "export const Kind = {}; export function call() {}");
+    return render().get("wire.txt");
+  }
+  entry(".", "export {};");
+  const before = contract("string", false);
+  assert.match(before, /leaf: string/);
+  assert.match(before, /readonly id: number/);
+  assert.match(before, /type\+value Kind/);
+  assert.match(before, /keyof typeof Kind/);
+  assert.match(before, /call<T extends string>\(x: T\): "text"/);
+  assert.notEqual(before, contract("number", false));
+  assert.notEqual(before, contract("string", true));
+});
+
+test("ignores private details and unrelated declarations but preserves branding and protected members", (t) => {
+  const { entry, render, write } = fixture(t);
+  function contract(member, value = "string") {
+    entry(".", "export declare class Box { " + member + " protected get(): " + value + " }",
+      "export class Box { get() { return '" + value + "' } }");
+    write("dist/internal.d.ts", "export type Hidden = " + value + ";");
+    return render();
+  }
+  const first = contract("private data;");
+  assert.doesNotMatch(first.get("index.txt"), /data|Hidden/);
+  assert.match(first.get("files.txt"), /internal.d.ts.*internal/);
+  const renamed = contract("private renamed; private another;");
+  write("dist/index.js", "export class Box { get() { return 'new'; } }");
+  write("dist/internal.d.ts", "export type Hidden = number;");
+  assert.deepEqual(first, renamed);
+  assert.deepEqual(first, render());
+  assert.notEqual(first.get("index.txt"), contract("").get("index.txt"));
+  assert.notEqual(first.get("index.txt"), contract("private data;", "number").get("index.txt"));
+});
+
+test("a type move changes only files.txt and keeps the entry barrel reachable", (t) => {
+  const { entry, render, write } = fixture(t);
+  const shape = "export interface Item { value: number }";
+  entry(".", 'export type { Item } from "./barrel.js";');
+  entry("./generated", 'export type { Item as Output } from "../barrel.js";');
+  entry("./wire", "export type Flag = boolean;");
+  write("dist/barrel.d.ts", shape);
+  const before = render();
+  write("dist/moved.d.ts", shape);
+  write("dist/barrel.d.ts", 'export * from "./moved.js";');
+  const after = render();
+  for (const name of ["index.txt", "generated.txt", "wire.txt"]) assert.equal(before.get(name), after.get(name));
+  assert.notEqual(before.get("files.txt"), after.get("files.txt"));
+  for (const file of ["barrel", "moved"]) {
+    assert.match(after.get("files.txt"), new RegExp(file + "\\.d\\.ts.*generated"));
+  }
+});
+
+test("rejects unresolved references and unsupported exports without losing a name", (t) => {
+  const { entry, render } = fixture(t);
+  entry(".", 'export type { X } from "./missing.js";');
+  assert.throws(render, /missing/);
+  entry(".", "export interface Bad { key: Unknown }");
+  assert.throws(render, /Unknown/);
+  entry(".", "export default class Widget {}", "export default class Widget {}");
+  assert.throws(render, /unsupported.*default/);
+});
+
+test("tracks ordered conditions, moved targets and added and removed subpaths", (t) => {
+  const { entry, manifest, render, write } = fixture(t);
+  const targets = entry(".", "export {};");
+  const first = render();
+  const { types, default: js, ...source } = targets;
+  manifest.exports["."] = { ...source, default: js, types };
+  const reordered = render();
+  assert.notEqual(first.get("files.txt"), reordered.get("files.txt"));
+  write("dist/other.js", "export {};");
+  manifest.exports["."].default = "./dist/other.js";
+  const moved = render();
+  assert.notEqual(reordered.get("files.txt"), moved.get("files.txt"));
+  entry("./extra", "export type Kind = string;");
+  assert.match(render().get("extra.txt"), /Kind/);
+  delete manifest.exports["./extra"];
+  assert.equal(render().has("extra.txt"), false);
+});
+
+test("rejects unsupported, ambiguous and missing targets and links outside the package", (t) => {
+  const { root, entry, manifest, render } = fixture(t);
+  const targets = entry(".", "export {};");
+  for (const key of ["./*", "./index", "./files"]) {
+    manifest.exports[key] = targets;
+    assert.throws(render, /unsupported|collision/);
+    delete manifest.exports[key];
+  }
+  for (const target of [{ import: targets.types }, [targets.types], "../other.d.ts", "./dist/missing.d.ts"]) {
+    manifest.exports["."] = { ...targets, types: target };
+    assert.throws(render, /target|missing|unsupported/);
+  }
+  manifest.exports["."] = targets;
+  rmSync(join(root, targets.types));
+  symlinkSync(import.meta.filename, join(root, targets.types));
+  assert.throws(render, /regular file/);
+});
+
+test("bounds file count and total input before reading files", (t) => {
+  const { entry, write, render, root, manifest } = fixture(t);
+  const declaration = "export {};";
+  entry(".", declaration);
+  const remaining = 8 * 1024 * 1024 - JSON.stringify(manifest).length - 2 * declaration.length;
+  for (let i = 0; i < 252; i++) write("dist/" + i + ".map", "");
+  write("dist/last.map", " ".repeat(remaining));
+  assert.ok(render().has("index.txt"));
+  write("dist/extra.map", "");
+  assert.throws(render, /256 files/);
+  rmSync(join(root, "dist/extra.map"));
+  write("dist/0.map", "x");
+  assert.throws(render, /8 MiB/);
+});
+
+test("an explicit alias keeps the type-only edge of a star re-export", (t) => {
+  const { entry, write, render } = fixture(t);
+  write("dist/item.d.ts", "export declare class Item {}");
+  write("dist/barrel.d.ts", 'export type * from "./item.js";');
+  entry(".", 'export { Item as Public } from "./barrel.js";');
+  assert.match(render().get("index.txt"), /type Public/);
+});
+
+test("an unresolved runtime re-export cannot satisfy the name check", (t) => {
+  const { entry, write, render } = fixture(t);
+  entry(".", "export declare const live: number;", 'export { live } from "./other.js";');
+  assert.throws(render, /other.js/);
+  write("dist/other.js", "export const unrelated = 3;");
+  assert.throws(render, /live/);
+});
+
+test("a shared variable statement does not expose an unrelated sibling", (t) => {
+  const { entry, render } = fixture(t);
+  entry(".", "declare const live: number, secret: string; export { live };", "export const live = 2;");
+  const text = render().get("index.txt");
+  assert.match(text, /const live: number/);
+  assert.doesNotMatch(text, /secret/);
+});
