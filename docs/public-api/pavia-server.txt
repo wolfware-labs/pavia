@@ -1161,7 +1161,9 @@ pub async fn pavia_server::websocket::Transport::send(&mut self, bytes::bytes::B
 pub const fn pavia_server::auth::MethodRequest<'a>::arguments(&self) -> &[pavia_proto::data::Value]
 pub const fn pavia_server::auth::MethodRequest<'a>::meta(&self) -> core::option::Option<&pavia_proto::frame::Meta>
 pub const fn pavia_server::auth::MethodRequest<'a>::method(&self) -> &pavia_server::methods::MethodName
+pub const fn pavia_server::auth::MethodRequest<'a>::new(&'a pavia_server::auth::Principal, &'a pavia_server::methods::MethodName) -> Self
 pub const fn pavia_server::auth::MethodRequest<'a>::principal(&self) -> &pavia_server::auth::Principal
+pub const fn pavia_server::auth::MethodRequest<'a>::with_arguments(self, &'a [pavia_proto::data::Value]) -> Self
 pub const fn pavia_server::auth::Principal::anonymous() -> Self
 pub const fn pavia_server::auth::Principal::is_anonymous(&self) -> bool
 pub const fn pavia_server::auth::RequestContext::peer(&self) -> core::option::Option<core::net::socket_addr::SocketAddr>
@@ -1214,6 +1216,7 @@ pub fn pavia_server::auth::MethodRequest<'a>::into(self) -> U
 pub fn pavia_server::auth::MethodRequest<'a>::try_from(U) -> core::result::Result<T, never>
 pub fn pavia_server::auth::MethodRequest<'a>::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
 pub fn pavia_server::auth::MethodRequest<'a>::type_id(&self) -> core::any::TypeId
+pub fn pavia_server::auth::MethodRequest<'a>::with_meta(self, impl core::convert::Into<core::option::Option<&'a pavia_proto::frame::Meta>>) -> Self
 pub fn pavia_server::auth::Permissive::authenticate(&self, core::option::Option<&pavia_proto::frame::Auth>, &pavia_server::auth::RequestContext) -> impl core::future::future::Future<Output = core::result::Result<pavia_server::auth::Principal, pavia_proto::session::AuthFailure>> + core::marker::Send
 pub fn pavia_server::auth::Permissive::authenticate(&self, core::option::Option<&pavia_proto::frame::Auth>, &pavia_server::auth::RequestContext) -> impl core::future::future::Future<Output = core::result::Result<pavia_server::auth::Principal, pavia_proto::session::AuthFailure>> + core::marker::Send
 pub fn pavia_server::auth::Permissive::borrow(&self) -> &T
