@@ -291,7 +291,13 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
         calls.answered(joined, &mut session)
       }
       Some(joined) = calls.lane.join() => {
-        calls.lane.finished(calls.id.as_deref().map(SessionId::as_str), &mut calls.failures, joined);
+        calls.lane.finished(
+          calls.id.as_deref().map(SessionId::as_str),
+          &mut calls.failures,
+          joined,
+          &calls.limits,
+          &calls.authorizer,
+        );
         continue;
       }
     };
@@ -411,7 +417,7 @@ struct Calls<'a, Z> {
   /// The session identity shared with every handler context after establishment.
   id: Option<Arc<SessionId>>,
   /// The lane that runs incoming notification handlers in order.
-  lane: Lane,
+  lane: Lane<'a>,
   /// The pending server-initiated calls to the client.
   outgoing: Outgoing,
   /// The handle through which handlers send commands to this session.

@@ -2525,19 +2525,24 @@ async fn authorization_notifications_matrix() {
     ));
     batch.extend(notice("docs/ping", "alice", revision("1")));
     batch.extend(notice("docs/typed", "alice", revision("1")));
+    batch.extend(notification_frame("docs/unknown", &wrong));
     send(&mut socket, batch).await;
     eventually(
       || {
         log
           .text()
           .lines()
-          .filter(|line| line.contains(id.as_str()) && line.contains("notification with bad arguments dropped"))
-          .count()
-          == 2
+          .any(|line| line.contains(id.as_str()) && line.contains("docs/unknown"))
       },
-      "invalid entries dropped",
+      "the queue received the batch",
     )
     .await;
+    assert!(
+      !log
+        .text()
+        .lines()
+        .any(|line| line.contains(id.as_str()) && line.contains("bad arguments"))
+    );
     assert_eq!(policy.seen.lock().unwrap().len(), 1);
     assert!(received.try_recv().is_err());
     policy.gate.as_ref().unwrap().add_permits(1);
@@ -2564,6 +2569,8 @@ async fn authorization_notifications_matrix() {
         .filter(|line| line.contains(id.as_str()) && line.contains(name) && line.contains(phrase))
         .count()
     };
+    assert_eq!(count("docs/ping", "notification with bad arguments dropped"), 1);
+    assert_eq!(count("docs/typed", "notification with bad arguments dropped"), 1);
     assert_eq!(count("docs/ping", "notification not authorized"), 5);
     assert_eq!(count("docs/typed", "notification not authorized"), 3);
     assert_eq!(count("docs/ping", "notification authorizer failed"), 5);
@@ -5499,6 +5506,40 @@ async fn assert_notification_limit(config: SessionConfig, frame: Vec<u8>, waitin
 }
 
 #[tokio::test]
+async fn notification_queue_limits_check_capacity_before_decoding() {
+  let (log, _guard) = capture_log();
+  let (methods, record, _gate) = notified();
+  let mut config = SessionConfig::default();
+  config.max_pending_notifications = 1;
+  let mut socket = serving_with(methods, config).await;
+  send(&mut socket, notification_frame("test/slow", &[0x80])).await;
+  eventually(|| !record.lock().unwrap().is_empty(), "the slow handler to start").await;
+  send(&mut socket, notification_frame("test/fast", &[0x80])).await;
+  send(&mut socket, notification_frame("chat/typing", &[0xff])).await;
+  let answer = next_answer(&mut socket).await;
+  assert_eq!((answer.stream, answer.frame_type), (0, 0x07));
+  assert_eq!(answer.header[&6], Value::from(10));
+  assert!(!log.text().contains("bad arguments"), "{}", log.text());
+}
+
+#[tokio::test]
+async fn notification_queue_limits_decode_in_order_and_skip_bad_arguments() {
+  let (log, _guard) = capture_log();
+  let (methods, record, gate) = notified();
+  let mut socket = serving(methods).await;
+  send(&mut socket, notification_frame("test/slow", &[0x80])).await;
+  eventually(|| !record.lock().unwrap().is_empty(), "the slow handler to start").await;
+  send(&mut socket, notification_frame("chat/typing", &[0xff])).await;
+  send(&mut socket, notification_frame("test/fast", &[0x80])).await;
+  pinged(&mut socket, 2).await;
+  assert!(!log.text().contains("bad arguments"), "{}", log.text());
+  gate.add_permits(1);
+  eventually(|| record.lock().unwrap().len() == 3, "the valid waiter to run").await;
+  assert_eq!(*record.lock().unwrap(), ["slow", "a", "b"]);
+  assert_eq!(lines_naming(&log, "notification with bad arguments dropped"), 1);
+}
+
+#[tokio::test]
 async fn notification_queue_limits_count() {
   assert_notification_limit(SessionConfig::default(), notification_frame("test/fast", &[0x80]), 1_000).await;
 }
@@ -5551,12 +5592,12 @@ async fn notification_queue_limits_release_each_charge_when_work_starts() {
 }
 
 #[tokio::test]
-async fn notification_queue_limits_count_only_runnable_work_in_the_same_session() {
+async fn notification_queue_limits_count_only_declared_notifications_in_the_same_session() {
   let (methods, record, gate) = notified();
   let mut config = SessionConfig::default();
   config.max_pending_notifications = 1;
   let mut socket = serving_with(methods, config.clone()).await;
-  for name in ["test/slow", "test/unknown", "chat/ping", "chat/typing", "test/fast"] {
+  for name in ["test/slow", "test/unknown", "chat/ping", "test/fast"] {
     send(&mut socket, notification_frame(name, &[0x80])).await;
   }
   pinged(&mut socket, 2).await;

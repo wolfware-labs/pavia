@@ -65,7 +65,7 @@ pub struct Config {
   pub max_pending_notifications: usize,
   /// How many bytes of notifications may wait per session. Default 4 MiB. Each counts 256 bytes
   /// plus its method name, encoded data and metadata names and values, with another 64 bytes per
-  /// metadata entry. Text counts in UTF-8 bytes. Decoded arguments can take more memory.
+  /// metadata entry. Text counts in UTF-8 bytes. Arguments are decoded when their turn starts.
   /// The first waiter fits at any positive limit. From the second waiter on, exceeding this
   /// local limit closes the session with LIMIT_EXCEEDED (§14).
   pub max_pending_notify_bytes: usize,
