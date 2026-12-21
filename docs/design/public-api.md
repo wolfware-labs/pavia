@@ -111,7 +111,7 @@ moving or removing an entry. Update the package checks and README import lists w
 
 ### Compare and refresh
 
-From `clients/typescript`, use Node.js 24 and the pinned pnpm 12.24.0. The workspace uses native
+From `clients/typescript`, use Node.js 24.2 or later and the pinned pnpm 12.24.0. The workspace uses native
 `tsc` 7.0.2 to emit declarations and the TypeScript 6.0.3 compiler API to read them. The latter
 comes from `@typescript/typescript6` 6.0.2. The checker reads the target and libraries from
 `tsconfig.base.json`.
@@ -121,6 +121,11 @@ corepack pnpm install --frozen-lockfile
 node --test typescript-api.test.mjs
 node check-typescript-api.mjs
 ```
+
+The checker counts the manifest, files under `dist` and any workspace source targets before
+reading them. The 0.2.0 package contained 77 files totaling 1,192,093 bytes. The 256-file limit
+allows more than three times that file count. The 8 MiB limit allows more than seven times
+that size. Both limits bound the input to the compiler.
 
 The default command builds into a fresh directory. The required `typescript` job uses `--built`
 after a clean build. The `package` job runs `--packed DIR` on the extracted package. That mode

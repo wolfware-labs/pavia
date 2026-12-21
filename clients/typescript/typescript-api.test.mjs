@@ -87,6 +87,48 @@ test("switching a same-spelled return type across entries breaks a caller and ch
   for (const name of ["generated.txt", "wire.txt"]) assert.equal(a.listings.get(name), b.listings.get(name));
 });
 
+test("the first public entry names a shared declaration regardless of package and export order", (t) => {
+  const { entry, render, write } = fixture(t);
+  write("dist/shared.d.ts", "export interface Item { id: number }");
+  entry("./generated", 'export type { Item as Output } from "../shared.js";');
+  entry(".", [
+    "interface Detail { value: string }",
+    "export interface Zebra { detail: Detail }",
+    'export type { Item } from "./shared.js";',
+  ].join("\n"));
+  const result = render();
+  const index = result.get("index.txt");
+  assert.match(index, /^type Item\ntype Zebra$/m);
+  assert.match(index, /interface Detail\$1[\s\S]*interface Item[\s\S]*interface Zebra/);
+  assert.match(result.get("generated.txt"), /^type Output = index\.Item$/m);
+});
+
+test("qualifies the other entry's State when both entries declare State", (t) => {
+  const { entry, render } = fixture(t);
+  entry("./generated", "export interface State { generated: number }");
+  entry(".", [
+    'import type { State as Other } from "./generated/index.js";',
+    "export interface State { local: number; next: Other }",
+  ].join("\n"));
+  assert.match(render().get("index.txt"), /next: generated\.State/);
+});
+
+test("rejects a namespace import in a public type with its file name", (t) => {
+  const { entry, render, write } = fixture(t);
+  write("dist/frames.d.ts", "export interface Meta { version: number }");
+  entry(".", 'import * as ns from "./frames.js"; export interface Frame { meta: ns.Meta }');
+  assert.throws(render, /unsupported namespace import.*index\.d\.ts/);
+});
+
+test("rejects module declarations exported or referenced by a public type", (t) => {
+  const { entry, render } = fixture(t);
+  const namespace = "declare namespace Frames { interface Meta { version: number } }";
+  entry(".", "export " + namespace);
+  assert.throws(render, /unsupported module.*index\.d\.ts/);
+  entry(".", namespace + " export interface Frame { meta: Frames.Meta }");
+  assert.throws(render, /unsupported module.*index\.d\.ts/);
+});
+
 test("keeps roles across aliases and stars and detects runtime drift without running code", (t) => {
   const { write, entry, render } = fixture(t);
   write("dist/state.d.ts", "export declare class State {}");
@@ -198,6 +240,20 @@ test("tracks ordered conditions, moved targets and added and removed subpaths", 
   assert.equal(render().has("extra.txt"), false);
 });
 
+test("rejects a fourth export condition", (t) => {
+  const { entry, render } = fixture(t);
+  const targets = entry(".", "export {};");
+  targets.import = targets.default;
+  assert.throws(render, /unsupported conditions for \./);
+});
+
+test("rejects a missing main even when the root export resolves", (t) => {
+  const { entry, manifest, render } = fixture(t);
+  entry(".", "export {};");
+  manifest.main = "./dist/missing.js";
+  assert.throws(render, /missing target \.\/dist\/missing\.js/);
+});
+
 test("rejects unsupported, ambiguous and missing targets and links outside the package", (t) => {
   const { root, entry, manifest, render } = fixture(t);
   const targets = entry(".", "export {};");
@@ -216,19 +272,21 @@ test("rejects unsupported, ambiguous and missing targets and links outside the p
   assert.throws(render, /regular file/);
 });
 
-test("bounds file count and total input before reading files", (t) => {
+test("bounds file count and total input before reading files", async (t) => {
+  const { MAX_BYTES, MAX_FILES } = await import("./typescript-api.mjs");
   const { entry, write, render, root, manifest } = fixture(t);
   const declaration = "export {};";
   entry(".", declaration);
-  const remaining = 8 * 1024 * 1024 - JSON.stringify(manifest).length - 2 * declaration.length;
-  for (let i = 0; i < 252; i++) write("dist/" + i + ".map", "");
+  const remaining = MAX_BYTES - JSON.stringify(manifest).length - 2 * declaration.length;
+  const padding = MAX_FILES - 1 - readdirSync(join(root, "dist")).length;
+  for (let i = 0; i < padding - 1; i++) write("dist/" + i + ".map", "");
   write("dist/last.map", " ".repeat(remaining));
   assert.ok(render().has("index.txt"));
   write("dist/extra.map", "");
-  assert.throws(render, /256 files/);
+  assert.throws(render, { message: `package exceeds ${MAX_FILES} files` });
   rmSync(join(root, "dist/extra.map"));
   write("dist/0.map", "x");
-  assert.throws(render, /8 MiB/);
+  assert.throws(render, { message: `package exceeds ${MAX_BYTES / (1024 * 1024)} MiB` });
 });
 
 test("an explicit alias keeps the type-only edge of a star re-export", (t) => {
@@ -255,7 +313,7 @@ test("a shared variable statement does not expose an unrelated sibling", (t) => 
   assert.doesNotMatch(text, /secret/);
 });
 
-function project(t) {
+function project(t, { stubCompiler = false } = {}) {
   const { root, entry, write, manifest } = fixture(t);
   const ts = join(root, "clients/typescript");
   const client = join(ts, "packages/client");
@@ -275,7 +333,9 @@ function project(t) {
     copyFileSync(join(import.meta.dirname, name), join(ts, name));
   }
   mkdirSync(join(ts, "node_modules/.bin"), { recursive: true });
-  symlinkSync(tsc, join(ts, "node_modules/.bin/tsc"));
+  const compiler = join(ts, "node_modules/.bin/tsc");
+  if (stubCompiler) writeFileSync(compiler, "#!/bin/sh\necho 'Version 7.0.1'\n", { mode: 0o755 });
+  else symlinkSync(tsc, compiler);
   symlinkSync(join(import.meta.dirname, "node_modules/typescript"), join(ts, "node_modules/typescript"));
   const update = { PAVIA_UPDATE_PUBLIC_API: "1" };
   function run(args = [], overrides = {}) {
@@ -300,6 +360,27 @@ function project(t) {
   }
   return { root, client, saved, write, pass, fail, update };
 }
+
+test("the CLI checks both compiler versions before rendering", (t) => {
+  const { fail } = project(t, { stubCompiler: true });
+  fail(["--built", "--print"], /expected tsc 7\.0\.2 and TypeScript API 6\.0\.3, got tsc 7\.0\.1/);
+});
+
+test("a failed listing write leaves no staging directory or changes to reviewed files", (t) => {
+  const { client, saved, pass, fail, update } = project(t);
+  pass([], update);
+  const docs = dirname(saved);
+  const before = readdirSync(docs);
+  const reviewed = () => readdirSync(saved).map((name) => [name, readFileSync(join(saved, name), "utf8")]);
+  const original = reviewed();
+  const path = join(client, "package.json");
+  const manifest = JSON.parse(readFileSync(path, "utf8"));
+  manifest.exports["./" + "x".repeat(256)] = manifest.exports["."];
+  writeFileSync(path, JSON.stringify(manifest));
+  fail([], /ENAMETOOLONG.*next\//, update);
+  assert.deepEqual(readdirSync(docs), before);
+  assert.deepEqual(reviewed(), original);
+});
 
 test("clean refresh ignores stale dist, compares clean builds and preserves the baseline on failure", (t) => {
   const { client, saved, pass, fail, update } = project(t);

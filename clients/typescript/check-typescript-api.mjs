@@ -98,17 +98,22 @@ function refresh(output) {
   const stage = mkdtempSync(join(parent, ".typescript-api-"));
   const next = join(stage, "next");
   const old = join(stage, "previous");
-  mkdirSync(next);
-  for (const [name, text] of output) writeFileSync(join(next, name), text);
-  const replace = lstatSync(reviewed, { throwIfNoEntry: false });
-  if (replace) renameSync(reviewed, old);
+  let installed = false;
   try {
-    renameSync(next, reviewed);
-  } catch (error) {
-    if (replace) renameSync(old, reviewed);
-    throw error;
+    mkdirSync(next);
+    for (const [name, text] of output) writeFileSync(join(next, name), text);
+    const replace = lstatSync(reviewed, { throwIfNoEntry: false });
+    if (replace) renameSync(reviewed, old);
+    try {
+      renameSync(next, reviewed);
+      installed = true;
+    } catch (error) {
+      if (replace) renameSync(old, reviewed);
+      throw error;
+    }
+  } finally {
+    if (installed || !lstatSync(old, { throwIfNoEntry: false })) rmSync(stage, { recursive: true, force: true });
   }
-  rmSync(stage, { recursive: true });
 }
 
 function main() {

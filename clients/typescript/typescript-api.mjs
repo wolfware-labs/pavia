@@ -3,6 +3,10 @@ import { dirname, join, resolve } from "node:path";
 import { URL } from "node:url";
 import ts from "typescript";
 
+const MIB = 1024 * 1024;
+export const MAX_FILES = 256;
+export const MAX_BYTES = 8 * MIB;
+
 const printer = ts.createPrinter({ removeComments: true, newLine: ts.NewLineKind.LineFeed });
 const config = JSON.parse(readFileSync(new URL("./tsconfig.base.json", import.meta.url), "utf8")).compilerOptions;
 const settings = ts.convertCompilerOptionsFromJson(config, import.meta.dirname);
@@ -15,9 +19,9 @@ function readPackage(root, workspace) {
   function account(file) {
     const stat = lstatSync(file);
     if (!stat.isFile()) throw new Error("expected a regular file: " + file);
-    if (++count > 256) throw new Error("package exceeds 256 files");
+    if (++count > MAX_FILES) throw new Error(`package exceeds ${MAX_FILES} files`);
     bytes += stat.size;
-    if (bytes > 8 * 1024 * 1024) throw new Error("package exceeds 8 MiB");
+    if (bytes > MAX_BYTES) throw new Error(`package exceeds ${MAX_BYTES / MIB} MiB`);
   }
   const metadata = join(root, "package.json");
   account(metadata);
@@ -56,7 +60,7 @@ function readPackage(root, workspace) {
       }
       account(join(workspace, source));
     }
-    function target(value, suffix) {
+    function entryTarget(value, suffix) {
       if (typeof value !== "string" || !value.endsWith(suffix) || !files.has(join(root, value))) {
         throw new Error("missing or unsupported " + key + " target: " + value);
       }
@@ -65,7 +69,7 @@ function readPackage(root, workspace) {
     inventory.push(key + " " + JSON.stringify(targets));
     entries.push({
       key, name: key === "." ? "index" : key.slice(2),
-      types: target(targets.types, ".d.ts"), runtime: target(targets.default, ".js"),
+      types: entryTarget(targets.types, ".d.ts"), runtime: entryTarget(targets.default, ".js"),
     });
   }
   for (const file of [main, types]) {
@@ -121,17 +125,24 @@ function graph(files, js) {
   return { checker, program, exportsOf, names };
 }
 
-function target(checker, symbol) {
-  return symbol?.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
+function resolveAlias(checker, symbol, file) {
+  const resolved = symbol?.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
+  if (resolved?.flags & ts.SymbolFlags.Module) {
+    const node = symbol.declarations?.[0];
+    const kind = node && ts.isNamespaceImport(node) ? "namespace import" : "module";
+    const source = node?.getSourceFile()?.fileName ?? file;
+    throw new Error("unsupported " + kind + " " + symbol.name + " in " + source);
+  }
+  return resolved;
 }
 
-function exportsValue(graph, source, symbol, seen = new Set()) {
-  const { checker } = graph;
+function exportsValue(types, source, symbol, seen = new Set()) {
+  const { checker } = types;
   function follow(specifier, name) {
     const next = checker.getSymbolAtLocation(specifier)?.valueDeclaration;
     if (!next) throw new Error("unresolved export from " + specifier.text);
-    const member = graph.exportsOf(next.fileName).find((item) => item.name === name);
-    return member && exportsValue(graph, next, member, seen);
+    const member = types.exportsOf(next.fileName).find((item) => item.name === name);
+    return member && exportsValue(types, next, member, seen);
   }
   const decl = symbol.declarations?.find((node) => node.getSourceFile() === source);
   if (!decl) {
@@ -150,7 +161,7 @@ function exportsValue(graph, source, symbol, seen = new Set()) {
   }
   const local = checker.getImmediateAliasedSymbol(symbol);
   if (!local) throw new Error("unresolved export " + symbol.name);
-  return exportsValue(graph, source, local, seen);
+  return exportsValue(types, source, local, seen);
 }
 
 function bind(entries, types, runtime) {
@@ -160,8 +171,8 @@ function bind(entries, types, runtime) {
     const values = [];
     entry.exports = types.exportsOf(entry.types).map((symbol) => {
       const name = symbol.name;
-      const declaration = target(types.checker, symbol);
-      if (name === "default" || !declaration.declarations || declaration.flags & ts.SymbolFlags.Module) {
+      const declaration = resolveAlias(types.checker, symbol, entry.types);
+      if (name === "default" || !declaration.declarations) {
         throw new Error("unsupported export " + name + " in " + entry.key);
       }
       const roles = [];
@@ -175,7 +186,8 @@ function bind(entries, types, runtime) {
       return { name, declaration, role: roles.join("+") };
     });
     entry.runtime = runtime.exportsOf(entry.runtime).map((symbol) => {
-      if (!target(runtime.checker, symbol).declarations) throw new Error("unresolved runtime export " + symbol.name);
+      const declaration = resolveAlias(runtime.checker, symbol, entry.runtime);
+      if (!declaration.declarations) throw new Error("unresolved runtime export " + symbol.name);
       return symbol.name;
     });
     if (values.join(" ") !== entry.runtime.join(" ")) {
@@ -231,7 +243,7 @@ function render(entry, types, names, reached) {
     function visit(node) {
       if (ts.isImportTypeNode(node)) throw new Error("unsupported inline import type");
       if (ts.isIdentifier(node)) {
-        const symbol = target(checker, checker.getSymbolAtLocation(node));
+        const symbol = resolveAlias(checker, checker.getSymbolAtLocation(node), entry.types);
         const decl = symbol?.declarations?.[0];
         if (decl && reached.has(decl.getSourceFile().fileName) && topLevel(decl)) {
           return ts.factory.createIdentifier(refer(symbol));
