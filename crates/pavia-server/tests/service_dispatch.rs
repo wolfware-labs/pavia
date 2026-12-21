@@ -1,9 +1,12 @@
+#[path = "support/conversion.rs"]
+mod conversion;
 mod runner;
 mod support;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use conversion::CheckedItem;
 use pavia_server::auth::{Authorizer, Principal};
 use pavia_server::contract::Contract;
 use pavia_server::methods::{HandlerContext, HandlerError, MethodName, StatusError};
@@ -43,6 +46,9 @@ trait Probe {
   async fn repeat(&self, value: State) -> State;
   async fn reject(&self, value: State) -> Result<(), HandlerError<State>>;
   async fn send(&self, #[pavia(yields)] sink: Yields<State>, value: State) -> Result<(), HandlerError>;
+  async fn ignore(&self, #[pavia(accepts)] source: Accepts<CheckedItem>) -> u32;
+  async fn produce(&self, #[pavia(yields)] sink: Yields<CheckedItem>, value: u32) -> Result<(), HandlerError>;
+  async fn recover(&self, #[pavia(yields)] sink: Yields<CheckedItem>) -> Result<(), HandlerError>;
   async fn first(&self, #[pavia(accepts)] source: Accepts<u32>) -> Result<u32, HandlerError>;
   async fn echo(&self, #[pavia(accepts)] source: Accepts<u32>, #[pavia(yields)] sink: Yields<u32>) -> Result<(), HandlerError>;
 }
@@ -77,6 +83,27 @@ impl Probe for Counter {
 
   async fn send(&self, mut sink: Yields<State>, value: State) -> Result<(), HandlerError> {
     sink.send(value).await?;
+    Ok(())
+  }
+
+  async fn ignore(&self, mut source: Accepts<CheckedItem>) -> u32 {
+    let _ = source.next().await;
+    42
+  }
+
+  async fn produce(&self, mut sink: Yields<CheckedItem>, value: u32) -> Result<(), HandlerError> {
+    sink.send(CheckedItem(value)).await?;
+    Ok(())
+  }
+
+  async fn recover(&self, mut sink: Yields<CheckedItem>) -> Result<(), HandlerError> {
+    for value in [1, 2] {
+      assert!(matches!(
+        sink.send(CheckedItem(value)).await,
+        Err(pavia_server::methods::ItemError::Typed(_))
+      ));
+    }
+    sink.send(CheckedItem(3)).await?;
     Ok(())
   }
 
@@ -211,6 +238,51 @@ fn accepts_new_variants_but_refuses_to_return_send_or_report_them() {
         send_call(12, "test/send", r#"["Ready"]"#, 1, codec),
         expect_item(12, r#""Ready""#, codec),
         expect_end(12),
+      ],
+    );
+  }
+}
+
+#[test]
+fn ignored_input_conversion_faults_cannot_return_success() {
+  for codec in ["cbor", "json"] {
+    check(
+      codec,
+      [
+        send_call(2, "test/ignore", "[]", 2, codec),
+        send_item(2, "0", codec),
+        expect_credit(2, 1),
+        expect_error(2, r#"{6: 13, 7: "internal error"}"#),
+        send_call(4, "test/ignore", "[]", 2, codec),
+        send_item(4, "1", codec),
+        expect_credit(4, 1),
+        expect_error(4, r#"{6: 3, 7: "item does not decode"}"#),
+        send_call(6, "test/ignore", "[]", 2, codec),
+        send_item(6, "2", codec),
+        expect_credit(6, 1),
+        expect_error(6, r#"{6: 3, 7: "item does not decode"}"#),
+        send_call(8, "test/ignore", "[]", 2, codec),
+        send_item(8, "3", codec),
+        expect_credit(8, 1),
+        expect_result(8, "42", codec),
+      ],
+    );
+  }
+}
+
+#[test]
+fn outgoing_conversion_limits_allow_retry_and_propagate_as_internal() {
+  for codec in ["cbor", "json"] {
+    check(
+      codec,
+      [
+        send_call(2, "test/produce", "[1]", 1, codec),
+        expect_error(2, r#"{6: 13, 7: "internal error"}"#),
+        send_call(4, "test/produce", "[2]", 1, codec),
+        expect_error(4, r#"{6: 13, 7: "internal error"}"#),
+        send_call(6, "test/recover", "[]", 1, codec),
+        expect_item(6, "3", codec),
+        expect_end(6),
       ],
     );
   }

@@ -2,8 +2,7 @@
 //! item the caller sent out of the session when the handler asks for it, and the handler decodes it
 //! on its own task.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use bytes::Bytes;
 use pavia_codec::TypedError;
@@ -39,7 +38,6 @@ pub struct Accepts {
   call: Option<Live>,
   asked: bool,
   ended: bool,
-  failed: bool,
 }
 
 #[derive(Debug)]
@@ -47,25 +45,24 @@ struct Live {
   stream: u64,
   pulls: mpsc::Sender<Pull>,
   delivery: mpsc::Receiver<Delivered>,
-  undecodable: Arc<AtomicBool>,
+  failure: Arc<OnceLock<ItemFailure>>,
   typing: Option<Arc<Typing>>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ItemFailure {
+  Undecodable,
+  Conversion,
+}
+
 impl Accepts {
-  /// The source of the call on `stream`, which asks the session's task for each item through
-  /// `pulls` and reads it from `delivery`. `undecodable` is the call's flag, which the
-  /// session reads when it answers the call, however the handler ended.
-  ///
-  /// It is `Release` on the write here and `Acquire` on the read there, since a handler may move
-  /// its `Accepts` to a task it spawned and the answer of the call reads the flag after joining
-  /// that task, never at the same instant as the write.
   pub(crate) const fn new(
     stream: u64,
     codec: Codec,
     limits: DataLimits,
     pulls: mpsc::Sender<Pull>,
     delivery: mpsc::Receiver<Delivered>,
-    undecodable: Arc<AtomicBool>,
+    failure: Arc<OnceLock<ItemFailure>>,
     typing: Option<Arc<Typing>>,
   ) -> Self {
     Self {
@@ -75,12 +72,11 @@ impl Accepts {
         stream,
         pulls,
         delivery,
-        undecodable,
+        failure,
         typing,
       }),
       asked: false,
       ended: false,
-      failed: false,
     }
   }
 
@@ -93,7 +89,6 @@ impl Accepts {
       call: None,
       asked: false,
       ended: false,
-      failed: false,
     }
   }
 
@@ -129,15 +124,15 @@ impl Accepts {
     &mut self,
     convert: impl FnOnce(Value, DataLimits) -> Result<T, TypedError>,
   ) -> Result<Option<T>, AcceptError> {
-    if self.failed {
-      return Err(AcceptError::Closed);
-    }
     if self.ended {
       return Ok(None);
     }
     let Some(call) = &mut self.call else {
       return Err(AcceptError::Closed);
     };
+    if call.failure.get().is_some() {
+      return Err(AcceptError::Closed);
+    }
     if !self.asked {
       let Ok(slot) = call.pulls.reserve().await else {
         return Err(AcceptError::Closed);
@@ -176,10 +171,14 @@ impl Accepts {
             }
           })
         });
-        if matches!(item, Err(AcceptError::Typed(_) | AcceptError::Undecodable(_))) {
-          call.undecodable.store(true, Ordering::Release);
-          self.failed = true;
-          let _ = call.pulls.send(Pull::Undecodable(call.stream)).await;
+        if let Err(error) = &item {
+          let failure = match error {
+            AcceptError::Conversion(_) => ItemFailure::Conversion,
+            AcceptError::Typed(_) | AcceptError::Undecodable(_) => ItemFailure::Undecodable,
+            AcceptError::Closed => return Err(AcceptError::Closed),
+          };
+          call.failure.set(failure).expect("the first failure closes the source");
+          let _ = call.pulls.send(Pull::Failed(call.stream)).await;
         }
         item.map(Some)
       }
@@ -192,8 +191,7 @@ impl Accepts {
 pub(crate) enum Pull {
   /// The handler waits for the next item of the call on this stream.
   Next(u64),
-  /// An item of the call on this stream did not decode: stop the handler.
-  Undecodable(u64),
+  Failed(u64),
 }
 
 /// What the session's task puts in a call's one-slot channel.

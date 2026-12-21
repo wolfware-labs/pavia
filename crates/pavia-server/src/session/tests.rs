@@ -36,8 +36,8 @@ use super::{Calls, Disclosure, Lane, Outgoing, Refusal, RunningCall, Slot, Stop,
 use crate::__private::register_typed;
 use crate::auth::{AllowAll, AuthFailure, Authenticator, Authorizer, Permissive, Principal, RequestContext};
 use crate::methods::{
-  Delivered, EndpointContext, Finished, Handler, HandlerContext, HandlerError, ItemError, MethodEntry, MethodName, Pull,
-  StatusError, Yielded,
+  Delivered, EndpointContext, Finished, Handler, HandlerContext, HandlerError, ItemError, ItemFailure, MethodEntry, MethodName,
+  Pull, StatusError, Yielded,
 };
 use crate::service::Services;
 use crate::sessions::{
@@ -3404,7 +3404,7 @@ async fn answer_call_task(task: impl Future<Output = super::Settled> + Send + 's
     method: MethodName::parse("chat/done").unwrap(),
     drop_fault: Arc::default(),
     stop: None,
-    undecodable: None,
+    item_failure: None,
   };
   calls.streams.insert(task.id(), running);
   calls.tasks.insert(2, task.clone());
@@ -3461,6 +3461,7 @@ enum Interrupt {
   Cancelled,
   DeadlineExceeded,
   Undecodable,
+  Conversion,
 }
 
 async fn stopped_after_it_finished(outcome: Result<Finished, HandlerError<Arg>>, stops: &[Interrupt]) -> Command {
@@ -3469,13 +3470,13 @@ async fn stopped_after_it_finished(outcome: Result<Finished, HandlerError<Arg>>,
   let task = calls
     .running
     .spawn(async move { super::Settled::handler(Ok(outcome), Codec::Cbor, None, false) });
-  let flag = Arc::new(AtomicBool::new(false));
+  let flag = Arc::new(OnceLock::new());
   let running = RunningCall {
     stream: 2,
     method: MethodName::parse("chat/upload").unwrap(),
     drop_fault: Arc::default(),
     stop: None,
-    undecodable: Some(Arc::clone(&flag)),
+    item_failure: Some(Arc::clone(&flag)),
   };
   calls.streams.insert(task.id(), running);
   calls.tasks.insert(2, task.clone());
@@ -3484,9 +3485,15 @@ async fn stopped_after_it_finished(outcome: Result<Finished, HandlerError<Arg>>,
     match stop {
       Interrupt::Cancelled => calls.stop(2, Stop::Cancelled),
       Interrupt::DeadlineExceeded => calls.stop(2, Stop::DeadlineExceeded),
-      Interrupt::Undecodable => {
-        flag.store(true, Ordering::Release);
-        calls.pulled(&mut established_for_calls(), Pull::Undecodable(2));
+      Interrupt::Undecodable | Interrupt::Conversion => {
+        flag
+          .set(if matches!(stop, Interrupt::Conversion) {
+            ItemFailure::Conversion
+          } else {
+            ItemFailure::Undecodable
+          })
+          .unwrap();
+        calls.pulled(&mut established_for_calls(), Pull::Failed(2));
       }
     }
   }
@@ -3510,6 +3517,24 @@ async fn answers_invalid_argument_for_an_item_that_did_not_decode_whatever_the_h
   let failing = stopped_after_it_finished(Err(failed), &[Interrupt::Undecodable]).await;
   assert!(answers(&failing, StatusCode::InvalidArgument), "{failing:?}");
   assert!(!log.text().contains("call failed unexpectedly"), "{}", log.text());
+}
+
+#[tokio::test]
+async fn a_conversion_failure_overrides_success_but_respects_cancel_and_deadline() {
+  use Interrupt::{Cancelled, Conversion, DeadlineExceeded};
+
+  let (log, _logging) = capture_log();
+  for (stops, expected) in [
+    (&[Conversion][..], StatusCode::Internal),
+    (&[Conversion, Cancelled], StatusCode::Cancelled),
+    (&[Cancelled, Conversion], StatusCode::Cancelled),
+    (&[Conversion, DeadlineExceeded], StatusCode::DeadlineExceeded),
+    (&[DeadlineExceeded, Conversion], StatusCode::DeadlineExceeded),
+  ] {
+    let command = stopped_after_it_finished(Ok(Finished::Result(Arg::Null)), stops).await;
+    assert!(answers(&command, expected), "{command:?}");
+  }
+  assert_eq!(lines_naming(&log, "stream item conversion failed"), 1);
 }
 
 #[tokio::test]
@@ -3561,13 +3586,16 @@ where
     let running = super::Caught::start(super::Failure::HandlerPanic, None, || Box::pin(body));
     super::Settled::handler(running.await, Codec::Cbor, None, false)
   });
-  let flag = Arc::new(AtomicBool::new(flagged));
+  let flag = Arc::new(OnceLock::new());
+  if flagged {
+    flag.set(ItemFailure::Undecodable).unwrap();
+  }
   let running = RunningCall {
     stream: 2,
     method: MethodName::parse("chat/upload").unwrap(),
     drop_fault: Arc::default(),
     stop: None,
-    undecodable: Some(flag),
+    item_failure: Some(flag),
   };
   calls.streams.insert(task.id(), running);
   calls.tasks.insert(2, task.clone());
@@ -3585,7 +3613,7 @@ where
   for act in acts {
     match act {
       Act::Cancel => calls.stop(2, Stop::Cancelled),
-      Act::Undecodable => calls.pulled(&mut established_for_calls(), Pull::Undecodable(2)),
+      Act::Undecodable => calls.pulled(&mut established_for_calls(), Pull::Failed(2)),
       Act::Abort => task.abort(),
     }
   }
@@ -7082,7 +7110,7 @@ fn running_feed(
     method: MethodName::parse("chat/feed").unwrap(),
     drop_fault: Arc::default(),
     stop: None,
-    undecodable: None,
+    item_failure: None,
   };
   calls.streams.insert(task.id(), running);
   calls.tasks.insert(stream, task);

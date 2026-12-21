@@ -1,6 +1,10 @@
+#[path = "../../tests/support/conversion.rs"]
+mod conversion;
+
 use std::hint::black_box;
 use std::sync::Arc;
 
+use conversion::CheckedItem;
 use criterion::Criterion;
 use pavia_contract::Contract;
 use pavia_proto::data::Codec;
@@ -43,6 +47,7 @@ trait Bench {
   #[pavia(notify)]
   async fn tick(&self, number: u64);
   async fn count(&self, #[pavia(yields)] items: Yields<u64>) -> Result<(), HandlerError>;
+  async fn convert(&self, #[pavia(accepts)] items: Accepts<CheckedItem>);
   async fn upload(&self, #[pavia(accepts)] items: Accepts<u64>) -> Result<u64, HandlerError>;
   async fn echo(
     &self,
@@ -90,6 +95,10 @@ impl Bench for Worker {
       items.send(item).await?;
     }
     Ok(())
+  }
+
+  async fn convert(&self, mut items: Accepts<CheckedItem>) {
+    let _ = items.next().await;
   }
 
   async fn upload(&self, mut items: Accepts<u64>) -> Result<u64, HandlerError> {
@@ -185,6 +194,16 @@ pub(super) fn macro_calls(c: &mut Criterion) {
   c.bench_function("session/generated/client_stream", |b| {
     b.iter(|| runtime.block_on(client_stream_round(&mut client)));
   });
+  let mut conversion_fault = || {
+    runtime.block_on(async {
+      let stream = client.upload("bench/convert", &[0x80], &[&[0]], false).await;
+      client.reply(stream).await
+    })
+  };
+  let reply = conversion_fault();
+  assert_eq!((reply.frame_type, reply.status()), (ERROR, Some(13)));
+  c.bench_function("session/generated/conversion_fault", |b| b.iter(&mut conversion_fault));
+
   assert_eq!(runtime.block_on(bidi_echo_round(&mut client)), BIDI_ITEMS);
   c.bench_function("session/generated/bidi", |b| {
     b.iter(|| runtime.block_on(bidi_echo_round(&mut client)));
