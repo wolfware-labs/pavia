@@ -198,7 +198,9 @@ async fn run<Z: Authorizer>(
   meta: Option<Meta>,
   authorizer: Arc<Z>,
 ) -> Notified {
-  let request = MethodRequest::new(context.principal(), &method_name, meta.as_ref(), &arguments);
+  let request = MethodRequest::new(context.principal(), &method_name)
+    .with_meta(meta.as_ref())
+    .with_arguments(&arguments);
   match authorize(&*authorizer, request, None).await {
     Ok(()) => {}
     Err(Refused::Denied(refusal)) => return Notified::Denied(refusal),

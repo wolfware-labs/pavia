@@ -830,7 +830,9 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     let slot = Arc::clone(&drop_fault);
     let meta = call.meta;
     let task = self.running.spawn(async move {
-      let request = MethodRequest::new(context.principal(), &method, meta.as_ref(), &arguments);
+      let request = MethodRequest::new(context.principal(), &method)
+        .with_meta(meta.as_ref())
+        .with_arguments(&arguments);
       if let Err(reason) = authorize(&*authorizer, request, Some(Arc::clone(&slot))).await {
         return Settled::Refused { admission, reason };
       }

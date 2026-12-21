@@ -61,7 +61,8 @@ pub enum Decision {
   Deny,
 }
 
-/// The validated inputs to one authorization decision. The session supplies the principal.
+/// The inputs to one authorization decision. The session supplies the principal and
+/// validates the arguments before calling the policy.
 /// A caller can supply arbitrary metadata and arguments, including claims about roles.
 pub struct MethodRequest<'a> {
   principal: &'a Principal,
@@ -71,18 +72,31 @@ pub struct MethodRequest<'a> {
 }
 
 impl<'a> MethodRequest<'a> {
-  pub(crate) const fn new(
-    principal: &'a Principal,
-    method: &'a MethodName,
-    meta: Option<&'a Meta>,
-    arguments: &'a [Value],
-  ) -> Self {
+  /// Builds a request with no metadata and an empty argument list.
+  /// For direct policy tests, supply the values the session would produce.
+  /// The builder does not authenticate the principal or validate the inputs.
+  #[must_use]
+  pub const fn new(principal: &'a Principal, method: &'a MethodName) -> Self {
     Self {
       principal,
       method,
-      meta,
-      arguments,
+      meta: None,
+      arguments: &[],
     }
+  }
+
+  /// Borrows the caller's metadata. Pass `None` to omit it.
+  #[must_use]
+  pub fn with_meta(mut self, meta: impl Into<Option<&'a Meta>>) -> Self {
+    self.meta = meta.into();
+    self
+  }
+
+  /// Borrows the decoded start [arguments](Self::arguments) in declaration order.
+  #[must_use]
+  pub const fn with_arguments(mut self, arguments: &'a [Value]) -> Self {
+    self.arguments = arguments;
+    self
   }
 
   /// The identity established for the session at authentication.
@@ -151,61 +165,68 @@ impl<'a> MethodRequest<'a> {
 /// ```
 /// use std::collections::HashSet;
 /// use std::error::Error;
-/// use pavia_server::auth::{Authorizer, Decision, MethodRequest};
+/// use pavia_server::auth::{Authorizer, Decision, MethodRequest, Principal};
+/// use pavia_server::methods::MethodName;
 /// use pavia_server::proto::data::Value;
 /// use pavia_server::proto::frame::{Meta, MetaName, MetaValue};
 ///
 /// type Outcome = Result<Decision, Box<dyn Error + Send + Sync>>;
 ///
 /// struct Editors {
-///     members: Option<HashSet<String>>,
-/// }
-///
-/// impl Editors {
-///     fn decide(&self, user: Option<&str>, method: &str, args: &[Value], meta: Option<&Meta>) -> Outcome {
-///         let Some(user) = user else { return Ok(Decision::Deny) };
-///         let members = self.members.as_ref().ok_or("role lookup unavailable")?;
-///         let owner = matches!(args, [Value::Text(owner)] if owner == user);
-///         let rev = MetaName::try_from("rev")?;
-///         let current = matches!(meta.and_then(|m| m.get(&rev)), Some(MetaValue::Text(v)) if v == "1");
-///         if method == "docs/edit" && members.contains(user) && owner && current {
-///             return Ok(Decision::Allow);
-///         }
-///         Ok(Decision::Deny)
-///     }
+///   members: Option<HashSet<String>>,
 /// }
 ///
 /// impl Authorizer for Editors {
-///     async fn authorize(&self, request: &MethodRequest<'_>) -> Outcome {
-///         self.decide(
-///             request.principal().user(),
-///             request.method().as_str(),
-///             request.arguments(),
-///             request.meta(),
-///         )
+///   async fn authorize(&self, request: &MethodRequest<'_>) -> Outcome {
+///     let Some(user) = request.principal().user() else { return Ok(Decision::Deny) };
+///     let members = self.members.as_ref().ok_or("role lookup unavailable")?;
+///     let owner = matches!(request.arguments(), [Value::Text(owner)] if owner == user);
+///     let rev = MetaName::try_from("rev")?;
+///     let current = matches!(request.meta().and_then(|m| m.get(&rev)), Some(MetaValue::Text(v)) if v == "1");
+///     if request.method().as_str() == "docs/edit" && members.contains(user) && owner && current {
+///       return Ok(Decision::Allow);
 ///     }
+///     Ok(Decision::Deny)
+///   }
 /// }
 ///
+/// # #[tokio::main(flavor = "current_thread")]
+/// # async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
 /// let editors = Editors { members: Some(HashSet::from(["alice".to_owned()])) };
+/// let edit = MethodName::parse("docs/edit")?;
+/// let alice = Principal::for_user("alice");
+/// let document = [Value::Text("alice".into())];
 /// let mut meta = Meta::new();
 /// meta.insert(MetaName::try_from("rev")?, MetaValue::Text("1".into()));
-/// let alice = [Value::Text("alice".into())];
-/// assert_eq!(editors.decide(Some("alice"), "docs/edit", &alice, Some(&meta))?, Decision::Allow);
+/// let request = MethodRequest::new(&alice, &edit).with_meta(&meta).with_arguments(&document);
+/// assert_eq!(editors.authorize(&request).await?, Decision::Allow);
 ///
 /// meta.insert(MetaName::try_from("role")?, MetaValue::Text("editor".into()));
-/// let bob = [Value::Text("bob".into())];
-/// assert_eq!(editors.decide(Some("bob"), "docs/edit", &bob, Some(&meta))?, Decision::Deny);
-/// # assert_eq!(editors.decide(None, "docs/edit", &alice, Some(&meta))?, Decision::Deny);
-/// # assert_eq!(editors.decide(Some("alice"), "docs/delete", &alice, Some(&meta))?, Decision::Deny);
-/// # assert_eq!(editors.decide(Some("alice"), "docs/edit", &bob, Some(&meta))?, Decision::Deny);
-/// # assert_eq!(editors.decide(Some("alice"), "docs/edit", &[], Some(&meta))?, Decision::Deny);
-/// # assert_eq!(editors.decide(Some("alice"), "docs/edit", &alice, None)?, Decision::Deny);
-/// # meta.insert(MetaName::try_from("rev")?, MetaValue::Text("2".into()));
-/// # assert_eq!(editors.decide(Some("alice"), "docs/edit", &alice, Some(&meta))?, Decision::Deny);
-/// # meta.insert(MetaName::try_from("rev")?, MetaValue::Bytes(vec![b'1'].into()));
-/// # assert_eq!(editors.decide(Some("alice"), "docs/edit", &alice, Some(&meta))?, Decision::Deny);
-/// # assert!(Editors { members: None }.decide(Some("alice"), "docs/edit", &alice, Some(&meta)).is_err());
-/// # Ok::<(), Box<dyn Error + Send + Sync>>(())
+/// let bob = Principal::for_user("bob");
+/// let other = [Value::Text("bob".into())];
+/// let forged = MethodRequest::new(&bob, &edit).with_meta(&meta).with_arguments(&other);
+/// assert_eq!(editors.authorize(&forged).await?, Decision::Deny);
+/// # let anonymous = Principal::anonymous();
+/// # let delete = MethodName::parse("docs/delete")?;
+/// # let empty = MethodRequest::new(&alice, &edit);
+/// # assert!(empty.arguments().is_empty() && empty.meta().is_none());
+/// # for denied in [
+/// #   MethodRequest::new(&anonymous, &edit).with_meta(&meta).with_arguments(&document),
+/// #   MethodRequest::new(&alice, &delete).with_meta(&meta).with_arguments(&document),
+/// #   MethodRequest::new(&alice, &edit).with_meta(&meta).with_arguments(&other),
+/// #   MethodRequest::new(&alice, &edit).with_meta(&meta),
+/// #   MethodRequest::new(&alice, &edit).with_arguments(&document),
+/// # ] {
+/// #   assert_eq!(editors.authorize(&denied).await?, Decision::Deny);
+/// # }
+/// # for rev in [MetaValue::Text("2".into()), MetaValue::Bytes(vec![b'1'].into())] {
+/// #   meta.insert(MetaName::try_from("rev")?, rev);
+/// #   let request = MethodRequest::new(&alice, &edit).with_meta(&meta).with_arguments(&document);
+/// #   assert_eq!(editors.authorize(&request).await?, Decision::Deny);
+/// #   assert!(Editors { members: None }.authorize(&request).await.is_err());
+/// # }
+/// # Ok(())
+/// # }
 /// ```
 pub trait Authorizer: Send + Sync {
   /// Return a decision, or an error if the policy could not evaluate the request.
