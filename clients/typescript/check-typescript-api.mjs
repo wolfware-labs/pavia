@@ -50,6 +50,8 @@ function build(work) {
 
 function existing(output, update) {
   const saved = new Set();
+  const docs = dirname(reviewed);
+  if (lstatSync(docs, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("unexpected link to " + docs);
   const info = lstatSync(reviewed, { throwIfNoEntry: false });
   if (!info) return saved;
   if (!info.isDirectory()) throw new Error("expected a directory at " + reviewed);

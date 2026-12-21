@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
-  copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync,
+  copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import process from "node:process";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
 import { listings } from "./typescript-api.mjs";
 
 const tsc = join(import.meta.dirname, "node_modules/.bin/tsc");
@@ -363,4 +364,30 @@ test("names both pinned compilers on a version mismatch", async () => {
   for (const versions of [["7.0.1", "6.0.3"], ["7.0.2", "6.0.2"]]) {
     assert.throws(() => verifyVersions(...versions), /tsc 7\.0\.2.*TypeScript API 6\.0\.3/);
   }
+});
+
+test("a packed type-only change fails with a readable diff while the JS import still works", async (t) => {
+  const { root, client, write, pass, fail, update } = project(t);
+  const message = "export interface Message { body: string }";
+  writeFileSync(join(client, "src/index.ts"), message + "\nexport const size = 2;");
+  pass([], update);
+  const declaration = message + "\nexport declare const size = 2;";
+  write("dist/index.d.ts", declaration);
+  write("dist/index.js", "export const size = 2;");
+  pass(["--packed", root]);
+  write("dist/index.d.ts", declaration.replace("body: string", "body: number"));
+  const runtime = await import(pathToFileURL(join(root, "dist/index.js")).href);
+  assert.equal(runtime.size, 2);
+  const diff = fail(["--packed", root], /index\.txt/);
+  assert.match(diff, /- +body: string;/);
+  assert.match(diff, /\+ +body: number;/);
+  assert.match(diff, /docs\/design\/public-api\.md/);
+});
+
+test("refresh refuses to write through a linked docs directory", (t) => {
+  const { root, fail, update } = project(t);
+  mkdirSync(join(root, "elsewhere"));
+  symlinkSync(join(root, "elsewhere"), join(root, "docs"));
+  fail([], /unexpected link.*docs/, update);
+  assert.deepEqual(readdirSync(join(root, "elsewhere")), []);
 });

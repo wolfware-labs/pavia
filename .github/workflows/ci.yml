@@ -111,6 +111,12 @@ jobs:
         run: pnpm pack --out "$RUNNER_TEMP/pavia-client.tgz"
       - name: Check the npm package
         run: scripts/check-npm-pack.sh "$RUNNER_TEMP/pavia-client.tgz" 0.0.0
+      - name: Compare the packed TypeScript API
+        run: |
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          tar -xzf "$RUNNER_TEMP/pavia-client.tgz" -C "$tmp"
+          node clients/typescript/check-typescript-api.mjs --packed "$tmp/package"
       - name: Build the demo and typecheck the generated client from packages
         run: scripts/check-out-of-tree.sh --from-package --client "$RUNNER_TEMP/pavia-client.tgz"
 
@@ -243,6 +249,10 @@ jobs:
         run: pnpm --filter @pavia/client --fail-if-no-match run bench:check
       - name: Build
         run: pnpm build
+      - name: Test and compare the TypeScript API
+        run: |
+          node --test typescript-api.test.mjs
+          node check-typescript-api.mjs --built
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: lcov-typescript
