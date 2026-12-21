@@ -20,6 +20,7 @@ use crate::Peer;
 /// Use [`crate::serve()`] to supply [`ConnectInfo<Peer>`] and bound the wait for the HTTP
 /// request head. Without peer information both paths return 500 and the router logs the
 /// configuration error once. The session handshake deadline counts from accept.
+/// The router returns 400 if adding `/` for an empty path makes the rebuilt URI too long.
 /// With peer information but no [`Handover`], as with [`axum::serve()`], Pavia responses
 /// have no write bound and the router logs one error per mount.
 ///

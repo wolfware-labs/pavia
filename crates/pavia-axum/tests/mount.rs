@@ -366,17 +366,54 @@ async fn isolates_simultaneous_upgrades_after_await() {
   assert_eq!(observed, [(1, one), (2, two)]);
 }
 
-#[tokio::test]
-async fn redacts_request_values_and_extensions() {
-  let (log, _guard) = capture_log();
-  let (app, mut seen) = id_app();
-  let (sender, mut released) = mpsc::channel(1);
+fn track_release(app: Router) -> (Router, mpsc::Receiver<()>) {
+  let (sender, released) = mpsc::channel(1);
   let app = app.layer(axum::middleware::from_fn(
     move |mut request: axum::extract::Request, next: axum::middleware::Next| {
       request.extensions_mut().insert(std::sync::Arc::new(Released(sender.clone())));
       next.run(request)
     },
   ));
+  (app, released)
+}
+
+async fn absolute_upgrade(address: SocketAddr, target: &str) -> StatusCode {
+  use std::fmt::Write;
+
+  let mut request = format!("GET {target} HTTP/1.1\r\n");
+  for (name, value) in upgrade_request("/").headers() {
+    write!(request, "{name}: {}\r\n", value.to_str().unwrap()).unwrap();
+  }
+  request.push_str("\r\n");
+  let mut stream = TcpStream::connect(address).await.unwrap();
+  stream.write_all(request.as_bytes()).await.unwrap();
+  let mut status = [0; 12];
+  timeout(EXPECT_WITHIN, stream.read_exact(&mut status)).await.unwrap().unwrap();
+  assert_eq!(&status[..9], b"HTTP/1.1 ");
+  StatusCode::from_bytes(&status[9..]).unwrap()
+}
+
+#[tokio::test]
+async fn refuses_an_original_uri_that_grows_past_the_limit_when_rebuilt() {
+  let (app, mut started) = observing("/");
+  let (app, mut released) = track_release(app);
+  let address = timed_listener(app, EXPECT_WITHIN).await;
+  let prefix = "http://localhost?";
+  let mut target = format!("{prefix}{}", "a".repeat(65_534 - prefix.len()));
+  assert_eq!(absolute_upgrade(address, &target).await, StatusCode::BAD_REQUEST);
+  assert_eq!(released.try_recv(), Ok(()));
+  assert_eq!(started.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+
+  target.pop();
+  assert_eq!(absolute_upgrade(address, &target).await, StatusCode::SWITCHING_PROTOCOLS);
+  timeout(EXPECT_WITHIN, started.recv()).await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn redacts_request_values_and_extensions() {
+  let (log, _guard) = capture_log();
+  let (app, mut seen) = id_app();
+  let (app, mut released) = track_release(app);
   let address = timed_listener(app, EXPECT_WITHIN).await;
   let stream = TcpStream::connect(address).await.unwrap();
   let peer = stream.local_addr().unwrap();
