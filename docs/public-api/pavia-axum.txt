@@ -43,7 +43,7 @@ pub fn pavia_axum::Peer::to_owned(&self) -> T
 pub fn pavia_axum::Peer::try_from(U) -> core::result::Result<T, never>
 pub fn pavia_axum::Peer::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
 pub fn pavia_axum::Peer::type_id(&self) -> core::any::TypeId
-pub fn pavia_axum::router<S, H, F>(pavia_server::websocket::Endpoint<H>) -> axum::routing::Router<S> where S: core::clone::Clone + core::marker::Send + core::marker::Sync + 'static, H: core::ops::function::Fn(pavia_server::websocket::Transport) -> F + core::clone::Clone + core::marker::Send + core::marker::Sync + 'static, F: core::future::future::Future<Output = ()> + core::marker::Send + 'static
+pub fn pavia_axum::router<S, H>(pavia_server::websocket::Endpoint<H>) -> axum::routing::Router<S> where S: core::clone::Clone + core::marker::Send + core::marker::Sync + 'static, H: pavia_server::websocket::Accept
 pub mod pavia_axum
 pub struct pavia_axum::Peer
 pub type pavia_axum::Peer::Error = <U as core::convert::TryFrom<T>>::Error

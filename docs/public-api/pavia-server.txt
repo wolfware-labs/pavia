@@ -17,6 +17,7 @@ impl !core::panic::unwind_safe::RefUnwindSafe for pavia_server::methods::Endpoin
 impl !core::panic::unwind_safe::RefUnwindSafe for pavia_server::methods::HandlerContext
 impl !core::panic::unwind_safe::RefUnwindSafe for pavia_server::service::Services
 impl !core::panic::unwind_safe::RefUnwindSafe for pavia_server::sessions::Registry
+impl !core::panic::unwind_safe::RefUnwindSafe for pavia_server::websocket::Serving
 impl !core::panic::unwind_safe::RefUnwindSafe for pavia_server::websocket::Transport
 impl !core::panic::unwind_safe::RefUnwindSafe for pavia_server::websocket::TransportError
 impl !core::panic::unwind_safe::UnwindSafe for pavia_server::manifest::ExportError
@@ -24,6 +25,7 @@ impl !core::panic::unwind_safe::UnwindSafe for pavia_server::methods::EndpointCo
 impl !core::panic::unwind_safe::UnwindSafe for pavia_server::methods::HandlerContext
 impl !core::panic::unwind_safe::UnwindSafe for pavia_server::service::Services
 impl !core::panic::unwind_safe::UnwindSafe for pavia_server::sessions::Registry
+impl !core::panic::unwind_safe::UnwindSafe for pavia_server::websocket::Serving
 impl !core::panic::unwind_safe::UnwindSafe for pavia_server::websocket::Transport
 impl !core::panic::unwind_safe::UnwindSafe for pavia_server::websocket::TransportError
 impl core::borrow::Borrow<str> for pavia_server::methods::MethodName
@@ -53,6 +55,7 @@ impl core::clone::Clone for pavia_server::websocket::Config
 impl core::clone::Clone for pavia_server::websocket::Handover
 impl core::clone::Clone for pavia_server::websocket::PublishError
 impl core::clone::Clone for pavia_server::websocket::Received
+impl core::clone::Clone for pavia_server::websocket::Serving
 impl core::cmp::Eq for pavia_server::auth::Principal
 impl core::cmp::Eq for pavia_server::manifest::Problem
 impl core::cmp::Eq for pavia_server::manifest::SignatureError
@@ -100,7 +103,6 @@ impl core::default::Default for pavia_server::auth::Permissive
 impl core::default::Default for pavia_server::origin::AllowedOrigins
 impl core::default::Default for pavia_server::service::Services
 impl core::default::Default for pavia_server::sessions::CallOptions
-impl core::default::Default for pavia_server::sessions::Registry
 impl core::error::Error for pavia_server::manifest::ExportError
 impl core::error::Error for pavia_server::manifest::Problem
 impl core::error::Error for pavia_server::manifest::SignatureError
@@ -142,6 +144,7 @@ impl core::fmt::Debug for pavia_server::websocket::Config
 impl core::fmt::Debug for pavia_server::websocket::Handover
 impl core::fmt::Debug for pavia_server::websocket::PublishError
 impl core::fmt::Debug for pavia_server::websocket::Received
+impl core::fmt::Debug for pavia_server::websocket::Serving
 impl core::fmt::Debug for pavia_server::websocket::Transport
 impl core::fmt::Debug for pavia_server::websocket::TransportError
 impl core::fmt::Display for pavia_server::manifest::ExportError
@@ -193,6 +196,7 @@ impl core::marker::Freeze for pavia_server::sessions::Target
 impl core::marker::Freeze for pavia_server::sessions::TooManyGroups
 impl core::marker::Freeze for pavia_server::websocket::Handover
 impl core::marker::Freeze for pavia_server::websocket::PublishError
+impl core::marker::Freeze for pavia_server::websocket::Serving
 impl core::marker::Freeze for pavia_server::websocket::TransportError
 impl core::marker::Send for pavia_server::auth::AllowAll
 impl core::marker::Send for pavia_server::auth::Permissive
@@ -223,6 +227,7 @@ impl core::marker::Send for pavia_server::websocket::Config
 impl core::marker::Send for pavia_server::websocket::Handover
 impl core::marker::Send for pavia_server::websocket::PublishError
 impl core::marker::Send for pavia_server::websocket::Received
+impl core::marker::Send for pavia_server::websocket::Serving
 impl core::marker::Send for pavia_server::websocket::Transport
 impl core::marker::Send for pavia_server::websocket::TransportError
 impl core::marker::StructuralPartialEq for pavia_server::auth::Principal
@@ -271,6 +276,7 @@ impl core::marker::Sync for pavia_server::websocket::Config
 impl core::marker::Sync for pavia_server::websocket::Handover
 impl core::marker::Sync for pavia_server::websocket::PublishError
 impl core::marker::Sync for pavia_server::websocket::Received
+impl core::marker::Sync for pavia_server::websocket::Serving
 impl core::marker::Sync for pavia_server::websocket::TransportError
 impl core::marker::Unpin for pavia_server::auth::AllowAll
 impl core::marker::Unpin for pavia_server::auth::Permissive
@@ -301,6 +307,7 @@ impl core::marker::Unpin for pavia_server::websocket::Config
 impl core::marker::Unpin for pavia_server::websocket::Handover
 impl core::marker::Unpin for pavia_server::websocket::PublishError
 impl core::marker::Unpin for pavia_server::websocket::Received
+impl core::marker::Unpin for pavia_server::websocket::Serving
 impl core::marker::Unpin for pavia_server::websocket::Transport
 impl core::marker::Unpin for pavia_server::websocket::TransportError
 impl core::marker::UnsafeUnpin for pavia_server::auth::AllowAll
@@ -332,6 +339,7 @@ impl core::marker::UnsafeUnpin for pavia_server::websocket::Config
 impl core::marker::UnsafeUnpin for pavia_server::websocket::Handover
 impl core::marker::UnsafeUnpin for pavia_server::websocket::PublishError
 impl core::marker::UnsafeUnpin for pavia_server::websocket::Received
+impl core::marker::UnsafeUnpin for pavia_server::websocket::Serving
 impl core::marker::UnsafeUnpin for pavia_server::websocket::Transport
 impl core::marker::UnsafeUnpin for pavia_server::websocket::TransportError
 impl core::panic::unwind_safe::RefUnwindSafe for pavia_server::auth::AllowAll
@@ -402,7 +410,10 @@ impl pavia_server::sessions::GroupName
 impl pavia_server::sessions::Handle
 impl pavia_server::sessions::Registry
 impl pavia_server::sessions::Target
+impl pavia_server::websocket::Accept for pavia_server::websocket::Serving
+impl pavia_server::websocket::Accept for pavia_server::websocket::Serving
 impl pavia_server::websocket::Config
+impl pavia_server::websocket::Endpoint<pavia_server::websocket::Serving>
 impl pavia_server::websocket::Transport
 impl<A, B, T> hyper_util::server::conn::auto::HttpServerConnExec<A, B> for pavia_server::auth::AllowAll where B: http_body::Body
 impl<A, B, T> hyper_util::server::conn::auto::HttpServerConnExec<A, B> for pavia_server::auth::Permissive where B: http_body::Body
@@ -440,6 +451,7 @@ impl<A, B, T> hyper_util::server::conn::auto::HttpServerConnExec<A, B> for pavia
 impl<A, B, T> hyper_util::server::conn::auto::HttpServerConnExec<A, B> for pavia_server::websocket::HttpWrites<I> where B: http_body::Body
 impl<A, B, T> hyper_util::server::conn::auto::HttpServerConnExec<A, B> for pavia_server::websocket::PublishError where B: http_body::Body
 impl<A, B, T> hyper_util::server::conn::auto::HttpServerConnExec<A, B> for pavia_server::websocket::Received where B: http_body::Body
+impl<A, B, T> hyper_util::server::conn::auto::HttpServerConnExec<A, B> for pavia_server::websocket::Serving where B: http_body::Body
 impl<A, B, T> hyper_util::server::conn::auto::HttpServerConnExec<A, B> for pavia_server::websocket::Transport where B: http_body::Body
 impl<A, B, T> hyper_util::server::conn::auto::HttpServerConnExec<A, B> for pavia_server::websocket::TransportError where B: http_body::Body
 impl<D: core::clone::Clone> core::clone::Clone for pavia_server::methods::StatusError<D>
@@ -483,9 +495,10 @@ impl<D> core::panic::unwind_safe::UnwindSafe for pavia_server::sessions::CallErr
 impl<D> pavia_server::methods::HandlerError<D>
 impl<D> pavia_server::methods::StatusError<D>
 impl<D> pavia_server::sessions::CallError<D>
-impl<H, F> pavia_server::websocket::Endpoint<H> where H: core::ops::function::Fn(pavia_server::websocket::Transport) -> F + core::clone::Clone + core::marker::Send + core::marker::Sync + 'static, F: core::future::future::Future<Output = ()> + core::marker::Send + 'static
+impl<H, F> pavia_server::websocket::Accept for H where H: core::ops::function::Fn(pavia_server::websocket::Transport) -> F + core::clone::Clone + core::marker::Send + core::marker::Sync + 'static, F: core::future::future::Future<Output = ()> + core::marker::Send + 'static
 impl<H: core::clone::Clone> core::clone::Clone for pavia_server::websocket::Endpoint<H>
 impl<H: core::fmt::Debug> core::fmt::Debug for pavia_server::websocket::Endpoint<H>
+impl<H: pavia_server::websocket::Accept> pavia_server::websocket::Endpoint<H>
 impl<H> core::marker::Freeze for pavia_server::websocket::Endpoint<H> where H: core::marker::Freeze
 impl<H> core::marker::Send for pavia_server::websocket::Endpoint<H> where H: core::marker::Send
 impl<H> core::marker::Sync for pavia_server::websocket::Endpoint<H> where H: core::marker::Sync
@@ -541,6 +554,7 @@ impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::i
 impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Initialized, zerocopy::pointer::invariant::Initialized> for pavia_server::websocket::HttpWrites<I> where ST: ?core::marker::Sized, DT: ?core::marker::Sized
 impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Initialized, zerocopy::pointer::invariant::Initialized> for pavia_server::websocket::PublishError where ST: ?core::marker::Sized, DT: ?core::marker::Sized
 impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Initialized, zerocopy::pointer::invariant::Initialized> for pavia_server::websocket::Received where ST: ?core::marker::Sized, DT: ?core::marker::Sized
+impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Initialized, zerocopy::pointer::invariant::Initialized> for pavia_server::websocket::Serving where ST: ?core::marker::Sized, DT: ?core::marker::Sized
 impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Initialized, zerocopy::pointer::invariant::Initialized> for pavia_server::websocket::Transport where ST: ?core::marker::Sized, DT: ?core::marker::Sized
 impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Initialized, zerocopy::pointer::invariant::Initialized> for pavia_server::websocket::TransportError where ST: ?core::marker::Sized, DT: ?core::marker::Sized
 impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Uninit, zerocopy::pointer::invariant::Uninit> for pavia_server::auth::AllowAll where ST: ?core::marker::Sized, DT: ?core::marker::Sized
@@ -579,6 +593,7 @@ impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::i
 impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Uninit, zerocopy::pointer::invariant::Uninit> for pavia_server::websocket::HttpWrites<I> where ST: ?core::marker::Sized, DT: ?core::marker::Sized
 impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Uninit, zerocopy::pointer::invariant::Uninit> for pavia_server::websocket::PublishError where ST: ?core::marker::Sized, DT: ?core::marker::Sized
 impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Uninit, zerocopy::pointer::invariant::Uninit> for pavia_server::websocket::Received where ST: ?core::marker::Sized, DT: ?core::marker::Sized
+impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Uninit, zerocopy::pointer::invariant::Uninit> for pavia_server::websocket::Serving where ST: ?core::marker::Sized, DT: ?core::marker::Sized
 impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Uninit, zerocopy::pointer::invariant::Uninit> for pavia_server::websocket::Transport where ST: ?core::marker::Sized, DT: ?core::marker::Sized
 impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Uninit, zerocopy::pointer::invariant::Uninit> for pavia_server::websocket::TransportError where ST: ?core::marker::Sized, DT: ?core::marker::Sized
 impl<T, U> core::convert::Into<U> for pavia_server::auth::AllowAll where U: core::convert::From<T>
@@ -617,6 +632,7 @@ impl<T, U> core::convert::Into<U> for pavia_server::websocket::Handover where U:
 impl<T, U> core::convert::Into<U> for pavia_server::websocket::HttpWrites<I> where U: core::convert::From<T>
 impl<T, U> core::convert::Into<U> for pavia_server::websocket::PublishError where U: core::convert::From<T>
 impl<T, U> core::convert::Into<U> for pavia_server::websocket::Received where U: core::convert::From<T>
+impl<T, U> core::convert::Into<U> for pavia_server::websocket::Serving where U: core::convert::From<T>
 impl<T, U> core::convert::Into<U> for pavia_server::websocket::Transport where U: core::convert::From<T>
 impl<T, U> core::convert::Into<U> for pavia_server::websocket::TransportError where U: core::convert::From<T>
 impl<T, U> core::convert::TryFrom<U> for pavia_server::auth::AllowAll where U: core::convert::Into<T>
@@ -655,6 +671,7 @@ impl<T, U> core::convert::TryFrom<U> for pavia_server::websocket::Handover where
 impl<T, U> core::convert::TryFrom<U> for pavia_server::websocket::HttpWrites<I> where U: core::convert::Into<T>
 impl<T, U> core::convert::TryFrom<U> for pavia_server::websocket::PublishError where U: core::convert::Into<T>
 impl<T, U> core::convert::TryFrom<U> for pavia_server::websocket::Received where U: core::convert::Into<T>
+impl<T, U> core::convert::TryFrom<U> for pavia_server::websocket::Serving where U: core::convert::Into<T>
 impl<T, U> core::convert::TryFrom<U> for pavia_server::websocket::Transport where U: core::convert::Into<T>
 impl<T, U> core::convert::TryFrom<U> for pavia_server::websocket::TransportError where U: core::convert::Into<T>
 impl<T, U> core::convert::TryInto<U> for pavia_server::auth::AllowAll where U: core::convert::TryFrom<T>
@@ -693,6 +710,7 @@ impl<T, U> core::convert::TryInto<U> for pavia_server::websocket::Handover where
 impl<T, U> core::convert::TryInto<U> for pavia_server::websocket::HttpWrites<I> where U: core::convert::TryFrom<T>
 impl<T, U> core::convert::TryInto<U> for pavia_server::websocket::PublishError where U: core::convert::TryFrom<T>
 impl<T, U> core::convert::TryInto<U> for pavia_server::websocket::Received where U: core::convert::TryFrom<T>
+impl<T, U> core::convert::TryInto<U> for pavia_server::websocket::Serving where U: core::convert::TryFrom<T>
 impl<T, U> core::convert::TryInto<U> for pavia_server::websocket::Transport where U: core::convert::TryFrom<T>
 impl<T, U> core::convert::TryInto<U> for pavia_server::websocket::TransportError where U: core::convert::TryFrom<T>
 impl<T: core::fmt::Debug> core::fmt::Debug for pavia_server::service::Accepts<T>
@@ -727,6 +745,7 @@ impl<T> alloc::borrow::ToOwned for pavia_server::websocket::Endpoint<H> where T:
 impl<T> alloc::borrow::ToOwned for pavia_server::websocket::Handover where T: core::clone::Clone
 impl<T> alloc::borrow::ToOwned for pavia_server::websocket::PublishError where T: core::clone::Clone
 impl<T> alloc::borrow::ToOwned for pavia_server::websocket::Received where T: core::clone::Clone
+impl<T> alloc::borrow::ToOwned for pavia_server::websocket::Serving where T: core::clone::Clone
 impl<T> alloc::string::ToString for pavia_server::manifest::ExportError where T: core::fmt::Display + ?core::marker::Sized
 impl<T> alloc::string::ToString for pavia_server::manifest::Problem where T: core::fmt::Display + ?core::marker::Sized
 impl<T> alloc::string::ToString for pavia_server::manifest::SignatureError where T: core::fmt::Display + ?core::marker::Sized
@@ -778,6 +797,7 @@ impl<T> core::any::Any for pavia_server::websocket::Handover where T: 'static + 
 impl<T> core::any::Any for pavia_server::websocket::HttpWrites<I> where T: 'static + ?core::marker::Sized
 impl<T> core::any::Any for pavia_server::websocket::PublishError where T: 'static + ?core::marker::Sized
 impl<T> core::any::Any for pavia_server::websocket::Received where T: 'static + ?core::marker::Sized
+impl<T> core::any::Any for pavia_server::websocket::Serving where T: 'static + ?core::marker::Sized
 impl<T> core::any::Any for pavia_server::websocket::Transport where T: 'static + ?core::marker::Sized
 impl<T> core::any::Any for pavia_server::websocket::TransportError where T: 'static + ?core::marker::Sized
 impl<T> core::borrow::Borrow<T> for pavia_server::auth::AllowAll where T: ?core::marker::Sized
@@ -816,6 +836,7 @@ impl<T> core::borrow::Borrow<T> for pavia_server::websocket::Handover where T: ?
 impl<T> core::borrow::Borrow<T> for pavia_server::websocket::HttpWrites<I> where T: ?core::marker::Sized
 impl<T> core::borrow::Borrow<T> for pavia_server::websocket::PublishError where T: ?core::marker::Sized
 impl<T> core::borrow::Borrow<T> for pavia_server::websocket::Received where T: ?core::marker::Sized
+impl<T> core::borrow::Borrow<T> for pavia_server::websocket::Serving where T: ?core::marker::Sized
 impl<T> core::borrow::Borrow<T> for pavia_server::websocket::Transport where T: ?core::marker::Sized
 impl<T> core::borrow::Borrow<T> for pavia_server::websocket::TransportError where T: ?core::marker::Sized
 impl<T> core::borrow::BorrowMut<T> for pavia_server::auth::AllowAll where T: ?core::marker::Sized
@@ -854,6 +875,7 @@ impl<T> core::borrow::BorrowMut<T> for pavia_server::websocket::Handover where T
 impl<T> core::borrow::BorrowMut<T> for pavia_server::websocket::HttpWrites<I> where T: ?core::marker::Sized
 impl<T> core::borrow::BorrowMut<T> for pavia_server::websocket::PublishError where T: ?core::marker::Sized
 impl<T> core::borrow::BorrowMut<T> for pavia_server::websocket::Received where T: ?core::marker::Sized
+impl<T> core::borrow::BorrowMut<T> for pavia_server::websocket::Serving where T: ?core::marker::Sized
 impl<T> core::borrow::BorrowMut<T> for pavia_server::websocket::Transport where T: ?core::marker::Sized
 impl<T> core::borrow::BorrowMut<T> for pavia_server::websocket::TransportError where T: ?core::marker::Sized
 impl<T> core::clone::CloneToUninit for pavia_server::auth::AllowAll where T: core::clone::Clone
@@ -884,6 +906,7 @@ impl<T> core::clone::CloneToUninit for pavia_server::websocket::Endpoint<H> wher
 impl<T> core::clone::CloneToUninit for pavia_server::websocket::Handover where T: core::clone::Clone
 impl<T> core::clone::CloneToUninit for pavia_server::websocket::PublishError where T: core::clone::Clone
 impl<T> core::clone::CloneToUninit for pavia_server::websocket::Received where T: core::clone::Clone
+impl<T> core::clone::CloneToUninit for pavia_server::websocket::Serving where T: core::clone::Clone
 impl<T> core::convert::From<T> for pavia_server::auth::AllowAll
 impl<T> core::convert::From<T> for pavia_server::auth::Permissive
 impl<T> core::convert::From<T> for pavia_server::auth::Principal
@@ -920,6 +943,7 @@ impl<T> core::convert::From<T> for pavia_server::websocket::Handover
 impl<T> core::convert::From<T> for pavia_server::websocket::HttpWrites<I>
 impl<T> core::convert::From<T> for pavia_server::websocket::PublishError
 impl<T> core::convert::From<T> for pavia_server::websocket::Received
+impl<T> core::convert::From<T> for pavia_server::websocket::Serving
 impl<T> core::convert::From<T> for pavia_server::websocket::Transport
 impl<T> core::convert::From<T> for pavia_server::websocket::TransportError
 impl<T> core::marker::Freeze for pavia_server::service::Accepts<T> where core::marker::PhantomData<fn() -> T>: core::marker::Freeze
@@ -972,6 +996,7 @@ impl<T> tracing::instrument::Instrument for pavia_server::websocket::Handover
 impl<T> tracing::instrument::Instrument for pavia_server::websocket::HttpWrites<I>
 impl<T> tracing::instrument::Instrument for pavia_server::websocket::PublishError
 impl<T> tracing::instrument::Instrument for pavia_server::websocket::Received
+impl<T> tracing::instrument::Instrument for pavia_server::websocket::Serving
 impl<T> tracing::instrument::Instrument for pavia_server::websocket::Transport
 impl<T> tracing::instrument::Instrument for pavia_server::websocket::TransportError
 impl<T> tracing::instrument::WithSubscriber for pavia_server::auth::AllowAll
@@ -1010,6 +1035,7 @@ impl<T> tracing::instrument::WithSubscriber for pavia_server::websocket::Handove
 impl<T> tracing::instrument::WithSubscriber for pavia_server::websocket::HttpWrites<I>
 impl<T> tracing::instrument::WithSubscriber for pavia_server::websocket::PublishError
 impl<T> tracing::instrument::WithSubscriber for pavia_server::websocket::Received
+impl<T> tracing::instrument::WithSubscriber for pavia_server::websocket::Serving
 impl<T> tracing::instrument::WithSubscriber for pavia_server::websocket::Transport
 impl<T> tracing::instrument::WithSubscriber for pavia_server::websocket::TransportError
 impl<T> typenum::type_operators::Same for pavia_server::auth::AllowAll
@@ -1048,6 +1074,7 @@ impl<T> typenum::type_operators::Same for pavia_server::websocket::Handover
 impl<T> typenum::type_operators::Same for pavia_server::websocket::HttpWrites<I>
 impl<T> typenum::type_operators::Same for pavia_server::websocket::PublishError
 impl<T> typenum::type_operators::Same for pavia_server::websocket::Received
+impl<T> typenum::type_operators::Same for pavia_server::websocket::Serving
 impl<T> typenum::type_operators::Same for pavia_server::websocket::Transport
 impl<T> typenum::type_operators::Same for pavia_server::websocket::TransportError
 impl<T> zerocopy::pointer::invariant::Read<zerocopy::pointer::invariant::Exclusive, zerocopy::pointer::invariant::BecauseExclusive> for pavia_server::auth::AllowAll where T: ?core::marker::Sized
@@ -1086,6 +1113,7 @@ impl<T> zerocopy::pointer::invariant::Read<zerocopy::pointer::invariant::Exclusi
 impl<T> zerocopy::pointer::invariant::Read<zerocopy::pointer::invariant::Exclusive, zerocopy::pointer::invariant::BecauseExclusive> for pavia_server::websocket::HttpWrites<I> where T: ?core::marker::Sized
 impl<T> zerocopy::pointer::invariant::Read<zerocopy::pointer::invariant::Exclusive, zerocopy::pointer::invariant::BecauseExclusive> for pavia_server::websocket::PublishError where T: ?core::marker::Sized
 impl<T> zerocopy::pointer::invariant::Read<zerocopy::pointer::invariant::Exclusive, zerocopy::pointer::invariant::BecauseExclusive> for pavia_server::websocket::Received where T: ?core::marker::Sized
+impl<T> zerocopy::pointer::invariant::Read<zerocopy::pointer::invariant::Exclusive, zerocopy::pointer::invariant::BecauseExclusive> for pavia_server::websocket::Serving where T: ?core::marker::Sized
 impl<T> zerocopy::pointer::invariant::Read<zerocopy::pointer::invariant::Exclusive, zerocopy::pointer::invariant::BecauseExclusive> for pavia_server::websocket::Transport where T: ?core::marker::Sized
 impl<T> zerocopy::pointer::invariant::Read<zerocopy::pointer::invariant::Exclusive, zerocopy::pointer::invariant::BecauseExclusive> for pavia_server::websocket::TransportError where T: ?core::marker::Sized
 impl<W> tokio::io::util::async_write_ext::AsyncWriteExt for pavia_server::websocket::HttpWrites<I> where W: tokio::io::async_write::AsyncWrite + ?core::marker::Sized
@@ -1096,7 +1124,6 @@ pub async fn pavia_server::methods::HandlerContext::notify(&self, &pavia_server:
 pub async fn pavia_server::methods::HandlerContext::notify_target(&self, &pavia_server::sessions::Target, &pavia_server::methods::MethodName, alloc::vec::Vec<pavia_proto::data::Value>) -> core::result::Result<(), pavia_proto::data::EncodeError>
 pub async fn pavia_server::service::Accepts<T>::next(&mut self) -> core::result::Result<core::option::Option<T>, pavia_server::methods::AcceptError>
 pub async fn pavia_server::service::Yields<T>::send(&mut self, T) -> core::result::Result<(), pavia_server::methods::ItemError>
-pub async fn pavia_server::session::run<A: pavia_server::auth::Authenticator, Z: pavia_server::auth::Authorizer + 'static>(pavia_server::websocket::Transport, &pavia_server::sessions::Registry, &pavia_server::service::Services, &A, &alloc::rcs::arc::Arc<Z>) -> pavia_proto::session::Ending
 pub async fn pavia_server::sessions::Handle::call(&self, &pavia_server::methods::MethodName, alloc::vec::Vec<pavia_proto::data::Value>, pavia_server::sessions::CallOptions) -> core::result::Result<pavia_proto::data::Value, pavia_server::sessions::CallError<pavia_proto::data::Value>>
 pub async fn pavia_server::sessions::Handle::send(&self, pavia_proto::session::Command) -> core::result::Result<(), tokio::sync::mpsc::error::SendError<pavia_proto::session::Command>>
 pub async fn pavia_server::sessions::Registry::call(&self, &pavia_proto::session_id::SessionId, &pavia_server::methods::MethodName, alloc::vec::Vec<pavia_proto::data::Value>, pavia_server::sessions::CallOptions) -> core::result::Result<pavia_proto::data::Value, pavia_server::sessions::CallError<pavia_proto::data::Value>>
@@ -1122,6 +1149,7 @@ pub const pavia_server::sessions::DEFAULT_CALL_DEADLINE: core::time::Duration
 pub const pavia_server::sessions::DEFAULT_MAX_GROUPS: usize
 pub const pavia_server::websocket::SUBPROTOCOL: &str
 pub enum pavia_server::service::NoDetail
+pub fn H::accept(&self, pavia_server::websocket::Transport) -> impl core::future::future::Future<Output = ()> + core::marker::Send + 'static
 pub fn pavia_server::auth::AllowAll::authorize(&self, &pavia_server::auth::Principal, &pavia_server::methods::MethodName) -> impl core::future::future::Future<Output = bool> + core::marker::Send
 pub fn pavia_server::auth::AllowAll::authorize(&self, &pavia_server::auth::Principal, &pavia_server::methods::MethodName) -> impl core::future::future::Future<Output = bool> + core::marker::Send
 pub fn pavia_server::auth::AllowAll::borrow(&self) -> &T
@@ -1248,8 +1276,8 @@ pub fn pavia_server::methods::EndpointContext::clone_into(&self, &mut T)
 pub fn pavia_server::methods::EndpointContext::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub fn pavia_server::methods::EndpointContext::from(T) -> T
 pub fn pavia_server::methods::EndpointContext::into(self) -> U
-pub fn pavia_server::methods::EndpointContext::new(pavia_server::sessions::Registry, &pavia_server::service::Services, &pavia_server::websocket::Config) -> Self
 pub fn pavia_server::methods::EndpointContext::remove_from_group(&self, &pavia_proto::session_id::SessionId, &str) -> bool
+pub fn pavia_server::methods::EndpointContext::sessions(&self) -> &pavia_server::sessions::Registry
 pub fn pavia_server::methods::EndpointContext::to_owned(&self) -> T
 pub fn pavia_server::methods::EndpointContext::try_from(U) -> core::result::Result<T, never>
 pub fn pavia_server::methods::EndpointContext::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
@@ -1517,7 +1545,6 @@ pub fn pavia_server::sessions::Registry::borrow(&self) -> &T
 pub fn pavia_server::sessions::Registry::borrow_mut(&mut self) -> &mut T
 pub fn pavia_server::sessions::Registry::clone(&self) -> Self
 pub fn pavia_server::sessions::Registry::clone_into(&self, &mut T)
-pub fn pavia_server::sessions::Registry::default() -> Self
 pub fn pavia_server::sessions::Registry::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub fn pavia_server::sessions::Registry::from(T) -> T
 pub fn pavia_server::sessions::Registry::get(&self, &pavia_proto::session_id::SessionId) -> core::option::Option<pavia_server::sessions::Handle>
@@ -1525,14 +1552,12 @@ pub fn pavia_server::sessions::Registry::group_members(&self, &str) -> alloc::ve
 pub fn pavia_server::sessions::Registry::into(self) -> U
 pub fn pavia_server::sessions::Registry::is_empty(&self) -> bool
 pub fn pavia_server::sessions::Registry::len(&self) -> usize
-pub fn pavia_server::sessions::Registry::new() -> Self
 pub fn pavia_server::sessions::Registry::remove_from_group(&self, &pavia_proto::session_id::SessionId, &str) -> bool
 pub fn pavia_server::sessions::Registry::to_owned(&self) -> T
 pub fn pavia_server::sessions::Registry::try_from(U) -> core::result::Result<T, never>
 pub fn pavia_server::sessions::Registry::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
 pub fn pavia_server::sessions::Registry::type_id(&self) -> core::any::TypeId
 pub fn pavia_server::sessions::Registry::user_sessions(&self, &str) -> alloc::vec::Vec<pavia_proto::session_id::SessionId>
-pub fn pavia_server::sessions::Registry::with_max_groups(usize) -> Self
 pub fn pavia_server::sessions::Target::all() -> Self
 pub fn pavia_server::sessions::Target::borrow(&self) -> &T
 pub fn pavia_server::sessions::Target::borrow_mut(&mut self) -> &mut T
@@ -1567,6 +1592,7 @@ pub fn pavia_server::sessions::TooManyGroups::to_string(&self) -> alloc::string:
 pub fn pavia_server::sessions::TooManyGroups::try_from(U) -> core::result::Result<T, never>
 pub fn pavia_server::sessions::TooManyGroups::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
 pub fn pavia_server::sessions::TooManyGroups::type_id(&self) -> core::any::TypeId
+pub fn pavia_server::websocket::Accept::accept(&self, pavia_server::websocket::Transport) -> impl core::future::future::Future<Output = ()> + core::marker::Send + 'static
 pub fn pavia_server::websocket::Config::borrow(&self) -> &T
 pub fn pavia_server::websocket::Config::borrow_mut(&mut self) -> &mut T
 pub fn pavia_server::websocket::Config::clone(&self) -> Self
@@ -1593,12 +1619,15 @@ pub fn pavia_server::websocket::Endpoint<H>::config(&self) -> &pavia_server::web
 pub fn pavia_server::websocket::Endpoint<H>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub fn pavia_server::websocket::Endpoint<H>::from(T) -> T
 pub fn pavia_server::websocket::Endpoint<H>::into(self) -> U
-pub fn pavia_server::websocket::Endpoint<H>::new(pavia_server::websocket::Config, H) -> Self
-pub fn pavia_server::websocket::Endpoint<H>::respond<B>(&self, http::request::Request<B>, tokio::time::instant::Instant, core::option::Option<core::net::socket_addr::SocketAddr>) -> http::response::Response<impl http_body::Body<Data = bytes::bytes::Bytes, Error = core::convert::Infallible> + core::marker::Send + 'static + use<B, H, F>>
+pub fn pavia_server::websocket::Endpoint<H>::new<F>(pavia_server::websocket::Config, H) -> Self where H: core::ops::function::Fn(pavia_server::websocket::Transport) -> F, F: core::future::future::Future<Output = ()> + core::marker::Send + 'static
+pub fn pavia_server::websocket::Endpoint<H>::respond<B>(&self, http::request::Request<B>, tokio::time::instant::Instant, core::option::Option<core::net::socket_addr::SocketAddr>) -> http::response::Response<impl http_body::Body<Data = bytes::bytes::Bytes, Error = core::convert::Infallible> + core::marker::Send + 'static + use<B, H>>
 pub fn pavia_server::websocket::Endpoint<H>::to_owned(&self) -> T
 pub fn pavia_server::websocket::Endpoint<H>::try_from(U) -> core::result::Result<T, never>
 pub fn pavia_server::websocket::Endpoint<H>::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
 pub fn pavia_server::websocket::Endpoint<H>::type_id(&self) -> core::any::TypeId
+pub fn pavia_server::websocket::Endpoint<H>::with_origins(self, pavia_server::origin::AllowedOrigins) -> Self
+pub fn pavia_server::websocket::Endpoint<pavia_server::websocket::Serving>::context(&self) -> &pavia_server::methods::EndpointContext
+pub fn pavia_server::websocket::Endpoint<pavia_server::websocket::Serving>::serving(pavia_server::websocket::Config, pavia_server::service::Services, impl pavia_server::auth::Authenticator + 'static, impl pavia_server::auth::Authorizer + 'static) -> Self
 pub fn pavia_server::websocket::Handover::borrow(&self) -> &T
 pub fn pavia_server::websocket::Handover::borrow_mut(&mut self) -> &mut T
 pub fn pavia_server::websocket::Handover::clone(&self) -> Self
@@ -1651,6 +1680,19 @@ pub fn pavia_server::websocket::Received::to_owned(&self) -> T
 pub fn pavia_server::websocket::Received::try_from(U) -> core::result::Result<T, never>
 pub fn pavia_server::websocket::Received::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
 pub fn pavia_server::websocket::Received::type_id(&self) -> core::any::TypeId
+pub fn pavia_server::websocket::Serving::accept(&self, pavia_server::websocket::Transport) -> impl core::future::future::Future<Output = ()> + core::marker::Send + 'static
+pub fn pavia_server::websocket::Serving::accept(&self, pavia_server::websocket::Transport) -> impl core::future::future::Future<Output = ()> + core::marker::Send + 'static
+pub fn pavia_server::websocket::Serving::borrow(&self) -> &T
+pub fn pavia_server::websocket::Serving::borrow_mut(&mut self) -> &mut T
+pub fn pavia_server::websocket::Serving::clone(&self) -> Self
+pub fn pavia_server::websocket::Serving::clone_into(&self, &mut T)
+pub fn pavia_server::websocket::Serving::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn pavia_server::websocket::Serving::from(T) -> T
+pub fn pavia_server::websocket::Serving::into(self) -> U
+pub fn pavia_server::websocket::Serving::to_owned(&self) -> T
+pub fn pavia_server::websocket::Serving::try_from(U) -> core::result::Result<T, never>
+pub fn pavia_server::websocket::Serving::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+pub fn pavia_server::websocket::Serving::type_id(&self) -> core::any::TypeId
 pub fn pavia_server::websocket::Transport::borrow(&self) -> &T
 pub fn pavia_server::websocket::Transport::borrow_mut(&mut self) -> &mut T
 pub fn pavia_server::websocket::Transport::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
@@ -1677,7 +1719,6 @@ pub mod pavia_server::manifest
 pub mod pavia_server::methods
 pub mod pavia_server::origin
 pub mod pavia_server::service
-pub mod pavia_server::session
 pub mod pavia_server::sessions
 pub mod pavia_server::websocket
 pub pavia_server::manifest::ExportError::Io(core::io::error::Error)
@@ -1713,6 +1754,7 @@ pub pavia_server::methods::RegisterError::Types(alloc::vec::Vec<pavia_contract::
 pub pavia_server::sessions::CallOptions::deadline: core::option::Option<core::time::Duration>
 pub pavia_server::sessions::TooManyGroups::limit: usize
 pub pavia_server::websocket::Config::header_read_timeout: core::time::Duration
+pub pavia_server::websocket::Config::max_groups: usize
 pub pavia_server::websocket::Config::path: alloc::string::String
 pub pavia_server::websocket::PublishError::Manifest(alloc::vec::Vec<pavia_contract::manifest::ManifestError>)
 pub pavia_server::websocket::PublishError::Mismatch
@@ -1746,12 +1788,14 @@ pub struct pavia_server::sessions::TooManyGroups
 pub struct pavia_server::websocket::Endpoint<H>
 pub struct pavia_server::websocket::Handover(_)
 pub struct pavia_server::websocket::HttpWrites<I>
+pub struct pavia_server::websocket::Serving
 pub struct pavia_server::websocket::Transport
 pub struct pavia_server::websocket::TransportError(_)
 pub trait pavia_server::auth::Authenticator: core::marker::Send + core::marker::Sync
 pub trait pavia_server::auth::Authorizer: core::marker::Send + core::marker::Sync
 pub trait pavia_server::service::Service
 pub trait pavia_server::service::ServiceError: pavia_contract::value::ContractValue
+pub trait pavia_server::websocket::Accept: pavia_server::websocket::sealed::Sealed + core::clone::Clone + core::marker::Send + core::marker::Sync + 'static
 pub type pavia_server::auth::AllowAll::Error = <U as core::convert::TryFrom<T>>::Error
 pub type pavia_server::auth::AllowAll::Error = never
 pub type pavia_server::auth::AllowAll::Output = T
@@ -1890,6 +1934,10 @@ pub type pavia_server::websocket::Received::Error = <U as core::convert::TryFrom
 pub type pavia_server::websocket::Received::Error = never
 pub type pavia_server::websocket::Received::Output = T
 pub type pavia_server::websocket::Received::Owned = T
+pub type pavia_server::websocket::Serving::Error = <U as core::convert::TryFrom<T>>::Error
+pub type pavia_server::websocket::Serving::Error = never
+pub type pavia_server::websocket::Serving::Output = T
+pub type pavia_server::websocket::Serving::Owned = T
 pub type pavia_server::websocket::Transport::Error = <U as core::convert::TryFrom<T>>::Error
 pub type pavia_server::websocket::Transport::Error = never
 pub type pavia_server::websocket::Transport::Output = T
@@ -1924,6 +1972,7 @@ pub unsafe fn pavia_server::websocket::Endpoint<H>::clone_to_uninit(&self, *mut 
 pub unsafe fn pavia_server::websocket::Handover::clone_to_uninit(&self, *mut u8)
 pub unsafe fn pavia_server::websocket::PublishError::clone_to_uninit(&self, *mut u8)
 pub unsafe fn pavia_server::websocket::Received::clone_to_uninit(&self, *mut u8)
+pub unsafe fn pavia_server::websocket::Serving::clone_to_uninit(&self, *mut u8)
 pub use pavia_server::auth::AuthFailure
 pub use pavia_server::codec
 pub use pavia_server::contract
