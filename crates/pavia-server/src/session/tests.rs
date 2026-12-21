@@ -5648,14 +5648,13 @@ async fn notification_queue_limits_count_metadata_in_bytes() {
   assert_notification_limit(config, notification_with_meta(), 1).await;
 }
 
-#[tokio::test]
-async fn notification_queue_limits_release_each_charge_when_work_starts() {
+async fn assert_notification_charges_released(between_handlers: Vec<u8>) {
   let (methods, record, gate) = notified();
   let mut config = SessionConfig::default();
   config.max_pending_notify_bytes = 930;
   let mut socket = serving_with(methods, config).await;
   let slow = notification_frame("test/slow", &[0x80]);
-  send(&mut socket, [slow.clone(), slow].concat()).await;
+  send(&mut socket, [slow.clone(), between_handlers, slow].concat()).await;
   pinged(&mut socket, 2).await;
   gate.add_permits(1);
   eventually(|| record.lock().unwrap().len() == 3, "the second handler to start").await;
@@ -5664,6 +5663,17 @@ async fn notification_queue_limits_release_each_charge_when_work_starts() {
   gate.add_permits(1);
   eventually(|| record.lock().unwrap().len() == 6, "both queued notifications to run").await;
   assert_eq!(*record.lock().unwrap(), ["slow", "a", "slow", "a", "b", "b"]);
+  pinged(&mut socket, 6).await;
+}
+
+#[tokio::test]
+async fn notification_queue_limits_release_each_charge_when_work_starts() {
+  assert_notification_charges_released(Vec::new()).await;
+}
+
+#[tokio::test]
+async fn notification_queue_limits_release_the_charge_when_decoding_fails() {
+  assert_notification_charges_released(notification_frame("chat/typing", &[0xff])).await;
 }
 
 #[tokio::test]
