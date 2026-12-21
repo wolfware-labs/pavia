@@ -37,7 +37,7 @@ pub mod __private {
   };
   pub use crate::methods::yields::Yields;
   pub use crate::service::Service;
-  pub use crate::service::adapter::{Context, Failure, Input, Output, Settle, read_arguments};
+  pub use crate::service::adapter::{Context, Failure, Input, Output, Settle, declare_error, read_arguments};
   pub use crate::service::proxy::{call, notify};
   pub use crate::service::{CallTarget, NoDetail, NotifyError, NotifyTarget};
   pub use crate::session::{endpoint_context, registry, run};

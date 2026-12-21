@@ -294,6 +294,11 @@ pub(crate) mod adapter {
     fn into_handler_error(self) -> HandlerError<Value>;
   }
 
+  /// Registers a fallible method with the conversion for its declared error.
+  pub fn declare_error<E: Failure, H>(build: impl FnOnce(fn(E) -> HandlerError<Value>) -> MethodEntry<H>) -> MethodEntry<H> {
+    E::declare(build(E::into_handler_error))
+  }
+
   #[diagnostic::do_not_recommend]
   impl Failure for HandlerError {
     type Detail = NoDetail;

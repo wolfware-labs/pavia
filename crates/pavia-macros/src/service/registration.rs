@@ -123,7 +123,7 @@ fn registration(hub: &Path, service: &TokenStream, arguments: &Ident, method: &M
   }
   if let Some((result, error)) = &method.failure {
     entry = match side {
-      Side::Server => quote_spanned!(error.span()=> <#error as #hub::Failure>::declare(#entry)),
+      Side::Server => quote_spanned!(error.span()=> #hub::declare_error::<#error, _>(|__pavia_error| #entry)),
       Side::Client => {
         checks.extend(quote_spanned!(result.span()=>
           let _ = <#result as #hub::Settle<#success, #error>>::into_result;
@@ -173,7 +173,7 @@ fn handler(
   let settle = method.failure.as_ref().map(|(result, error)| {
     let success = &method.success;
     let checked = quote_spanned!(result.span()=> <#result as #hub::Settle<#success, #error>>::into_result(__pavia_result));
-    let mapped = quote_spanned!(error.span()=> __pavia_result.map_err(<#error as #hub::Failure>::into_handler_error)?);
+    let mapped = quote_spanned!(error.span()=> __pavia_result.map_err(__pavia_error)?);
     quote! {
       let __pavia_result = #checked;
       let __pavia_result = #mapped;
