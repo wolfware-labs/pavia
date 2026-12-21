@@ -2,8 +2,8 @@ use std::sync::{Arc, Once};
 
 use axum::Router;
 use axum::body::Body;
-use axum::extract::{ConnectInfo, Request};
-use axum::http::StatusCode;
+use axum::extract::{ConnectInfo, OriginalUri, Request};
+use axum::http::{StatusCode, Uri};
 use axum::response::IntoResponse;
 use axum::routing::any;
 use pavia_server::websocket::{Endpoint, Handover, Transport};
@@ -37,13 +37,19 @@ where
   let contract = literal(&endpoint.config().contract_path());
   let missing = Arc::new(Once::new());
   let unbounded = Arc::new(Once::new());
-  let handler = any(move |request: Request| {
+  let handler = any(move |mut request: Request| {
     let response = match request.extensions().get::<ConnectInfo<Peer>>().copied() {
       Some(ConnectInfo(peer)) => {
         if request.extensions().get::<Handover>().is_none() {
           unbounded.call_once(|| {
             tracing::error!("missing Handover, Pavia responses have no write bound; serve the router with pavia_axum::serve");
           });
+        }
+        if let Some(OriginalUri(uri)) = request.extensions_mut().get_mut::<OriginalUri>() {
+          let Ok(owned) = Uri::try_from(uri.to_string()) else {
+            return std::future::ready(StatusCode::BAD_REQUEST.into_response());
+          };
+          *uri = owned;
         }
         endpoint.respond(request, peer.accepted(), Some(peer.addr())).map(Body::new)
       }

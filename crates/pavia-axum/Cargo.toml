@@ -10,7 +10,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
-axum.workspace = true
+axum = { workspace = true, features = ["original-uri"] }
 hyper = { workspace = true, features = ["http1", "server"] }
 hyper-util = { workspace = true, features = ["service", "tokio"] }
 pavia-server.workspace = true
@@ -21,9 +21,9 @@ tracing.workspace = true
 libc.workspace = true
 
 [dev-dependencies]
-axum = { workspace = true, features = ["original-uri"] }
 ciborium = "0.2.2"
 criterion.workspace = true
+dhat = "0.3.3"
 futures-util = { workspace = true, features = ["std"] }
 pavia-contract.workspace = true
 pavia-proto.workspace = true
