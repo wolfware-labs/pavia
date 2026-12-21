@@ -156,6 +156,7 @@ pub(crate) mod adapter {
     label = "use std::result::Result here"
   )]
   /// Checks that a fallible method returns the standard result type.
+  #[doc(hidden)]
   pub trait Settle<S, E>: sealed::Sealed<(S, E)> {
     /// Returns the success or error unchanged.
     fn into_result(self) -> Result<S, E>;
@@ -173,6 +174,7 @@ pub(crate) mod adapter {
     label = "use HandlerContext here"
   )]
   /// Identifies the context parameter of a service method.
+  #[doc(hidden)]
   pub trait Context: sealed::Sealed {
     /// Supplies the context for this invocation.
     fn from_context(context: HandlerContext) -> Self;
@@ -190,6 +192,7 @@ pub(crate) mod adapter {
     label = "use a handler error here"
   )]
   /// Describes the error of a fallible service method.
+  #[doc(hidden)]
   pub trait Failure: sealed::Sealed {
     /// The declared error detail, or `NoDetail` for an untyped error.
     type Detail;
@@ -230,6 +233,7 @@ pub(crate) mod adapter {
     label = "use Accepts here"
   )]
   /// Identifies the incoming stream parameter.
+  #[doc(hidden)]
   pub trait Input: sealed::Sealed {
     /// The contract type of each stream item.
     type Item: ContractValue;
@@ -251,6 +255,7 @@ pub(crate) mod adapter {
     label = "use Yields here"
   )]
   /// Identifies the outgoing stream parameter.
+  #[doc(hidden)]
   pub trait Output: sealed::Sealed {
     /// The contract type of each stream item.
     type Item: ContractValue;

@@ -224,7 +224,7 @@ function* sealedTraits(crate, top, index, exports) {
     const item = index[id];
     const trait = item?.crate_id === 0 && item.name === name ? item.inner.trait : undefined;
     const seal = trait?.bounds.find((b) => b.trait_bound?.trait.path === "sealed::Sealed")?.trait_bound.trait.id;
-    yield { name, trait, seal };
+    yield { name, id, trait, seal };
   }
 }
 
@@ -311,15 +311,20 @@ function hiddenItems(crate, { index, root, paths }, { used, defined, expanded })
   const methods = new Set(macroMethods(crate, top, index, exports));
   const visible = reachableItems(index, root, hub?.id);
   const exported = new Set(exports.values());
-  for (const { name, trait, seal } of sealedTraits(crate, top, index, exports)) {
+  const hubTraits = new Set();
+  for (const { name, id, trait, seal } of sealedTraits(crate, top, index, exports)) {
     const exposed = items.some(({ inner }) => inner.module?.items.includes(seal) || inner.use?.id === seal);
     requireRule(index[seal]?.crate_id === 0 && index[seal].inner.trait && !exposed,
       crate + ": expected sealed trait " + name);
-    for (const id of trait.items) methods.add(id);
+    if (sealedHub.get(crate)?.includes(name)) {
+      requireRule(!visible.has(id), crate + ": expected sealed trait " + name + " only in __private");
+      hubTraits.add(id);
+    }
+    for (const method of trait.items) methods.add(method);
   }
   for (const item of items) {
     requireRule(!item.docs?.includes("__private"), crate + ": forbidden __private in documentation");
-    if (!isHidden(item) || item === hub || generated.has(item.id)) continue;
+    if (!isHidden(item) || item === hub || hubTraits.has(item.id) || generated.has(item.id)) continue;
     requireRule(methods.has(item.id) && hiddenSignature(item.inner.function, exported, visible),
       crate + ": forbidden hidden item " + (item.name ?? item.inner.use?.name ?? item.id));
   }

@@ -518,6 +518,61 @@ test("accepts a macro-implemented service and sealed hub adapters", (t) => {
   assert.doesNotMatch(api, /__private|into_batch|Batch|adapter::/);
 });
 
+const implemented = serverSource.replace("mod adapter {", `
+pub struct HandlerContext;
+pub struct Accepts<T>(pub T);
+
+mod adapter {
+    impl sealed::Sealed for crate::HandlerContext {}
+    impl Context for crate::HandlerContext {
+        fn from_context() -> Self { Self }
+    }
+    impl<T> sealed::Sealed for crate::Accepts<T> {}
+    impl<T> Input for crate::Accepts<T> {
+        type Item = T;
+    }`)
+  .replace("trait Context: sealed::Sealed {}", "trait Context: sealed::Sealed { fn from_context() -> Self; }")
+  .replace("trait Input: sealed::Sealed {}", "trait Input: sealed::Sealed { type Item; }");
+
+const hiddenAdapters = adapters.reduce((code, name) =>
+  code.replace("pub trait " + name, "#[doc(hidden)] pub trait " + name), implemented);
+
+test("requires hidden adapters when public types implement them", (t) => {
+  const { write, refuse } = serverFixture(t);
+  write("src/lib.rs", implemented);
+  refuse(/pavia-server: public \d+ needs pavia_server::adapter::(Context|Input), which has no public path/, update);
+});
+
+for (const [problem, change, reason] of [
+  ["hidden public impl", serverSource + `
+    pub struct Visible;
+    #[doc(hidden)] impl Default for Visible { fn default() -> Self { Self } }`,
+    /pavia-server: forbidden hidden item \d+/],
+  ["hidden hub impl", implemented.replace("impl Context for", "#[doc(hidden)] impl Context for"),
+    /pavia-server: forbidden hidden item \d+/],
+  ["hidden unregistered trait", serverSource + "pub mod other { #[doc(hidden)] pub trait Context {} }",
+    /pavia-server: forbidden hidden item Context/],
+  ["public path to a hidden adapter", hiddenAdapters + "pub use adapter::Context as PublicContext;",
+    /pavia-server: expected sealed trait Context/],
+]) {
+  test("rejects a " + problem, (t) => {
+    const { write, refuse } = serverFixture(t);
+    write("src/lib.rs", change);
+    refuse(reason, update);
+  });
+}
+
+test("keeps hub adapters on public types out of the listing", (t) => {
+  const { write, pass, listing } = serverFixture(t);
+  write("src/lib.rs", hiddenAdapters);
+  pass(update);
+  pass();
+  const api = readFileSync(listing, "utf8");
+  assert.match(api, /pub struct pavia_server::HandlerContext/);
+  assert.match(api, /pub struct pavia_server::Accepts<T>/);
+  assert.doesNotMatch(api, /adapter::|from_context|Accepts<T>::Item/);
+});
+
 const serviceRule = /pavia-server: expected macro-implemented trait service::Service/;
 const hiddenBatch = /pavia-server: forbidden hidden item into_batch/;
 const extra = (item) => serverSource.replace(required, required + " " + item);
