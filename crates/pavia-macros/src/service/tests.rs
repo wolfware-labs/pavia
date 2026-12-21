@@ -1,3 +1,5 @@
+mod expansion;
+
 use super::Side::{Client, Server};
 use super::{Side, expand_trait};
 
