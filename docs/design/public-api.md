@@ -23,11 +23,14 @@ owns each export. Test-only packages have no library to expand. The check ignore
 string, raw string and character literals when counting uses, but R3 still applies to doc comments
 and doc attributes.
 
-Amended 2026-12-20 (#218). Mark each sealed adapter trait listed in R4 with `#[doc(hidden)]`.
-Otherwise rustdoc lists its implementations on public types even though the trait has no public
-path outside the hidden module. The check verifies the identity of the named re-export, its
-private seal and the absence of any other public path. Hiding individual implementations could
-conceal a public guarantee such as `Default`, so the check rejects that use.
+Amended 2026-12-20 (#218). Mark the server traits `Settle`, `Context`, `Failure`, `Input` and
+`Output` with `#[doc(hidden)]`. Keep `MapKey` and `OptionField` visible to callers.
+
+Without that attribute, rustdoc lists the server traits' implementations on public types
+even though callers can reach the traits only through the hidden module. The check verifies
+the identity of each named re-export, its private seal and the absence of any other public
+path. Hiding individual implementations could conceal a public guarantee such as `Default`,
+so the check rejects that use.
 
 Required methods of the sealed and macro-implemented traits listed in R4 may also use
 `#[doc(hidden)]`. Each such signature may name only `Self` and types exported by the hidden module.
