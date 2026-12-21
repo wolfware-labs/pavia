@@ -1,19 +1,22 @@
-//! Authentication (§7.5): the hook that turns HELLO `auth` and the upgrade request into a
-//! principal before WELCOME.
+//! Session authentication (§7.5) and method authorization (§8.2, §9.1).
 //!
 //! The application implements [`Authenticator`]. [`session::run`](crate::session::run) calls it
 //! once per session, after HELLO is validated, while the handshake timer keeps running (§7.1). A
 //! refusal is answered with REJECT UNAUTHENTICATED or FORBIDDEN and the transport closes.
 //!
-//! Credentials are secrets (§14): the HELLO token prints as redacted, and [`RequestContext`]
-//! prints header names but no values.
+//! The [`Authorizer`] checks each validated CALL and NOTIFY against that session's principal.
+//! The policy borrows the [`MethodRequest`] for the duration of its decision.
+//!
+//! The HELLO token prints as redacted (§14), and [`RequestContext`] prints header names only.
 
+use std::error::Error;
 use std::fmt;
 use std::future::{self, Future};
 use std::net::SocketAddr;
 
 use hyper::HeaderMap;
-use pavia_proto::frame::Auth;
+use pavia_proto::data::Value;
+use pavia_proto::frame::{Auth, Meta};
 pub use pavia_proto::session::AuthFailure;
 
 use crate::methods::MethodName;
@@ -48,24 +51,106 @@ impl Authenticator for Permissive {
   }
 }
 
-/// Decides whether a session may call a method: step 5 of the callee checks of §8.2, after the
-/// arguments are known to decode. A refusal is answered UNAUTHENTICATED for an anonymous session
-/// and PERMISSION_DENIED otherwise. A panic in `authorize` answers the call with INTERNAL.
-/// Both outcomes set `nx` because the handler never runs. The authorizer runs on the call's
-/// own task, so a slow decision holds up no other call. Per-method policies with metadata and the
-/// decoded arguments come with #165.
-pub trait Authorizer: Send + Sync {
-  /// Whether `principal` may call `method`.
-  fn authorize(&self, principal: &Principal, method: &MethodName) -> impl Future<Output = bool> + Send;
+/// A method policy's decision for a single call or notification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Decision {
+  /// Run the registered handler.
+  Allow,
+  /// Refuse the call or drop the notification.
+  Deny,
 }
 
-/// Lets every session call every method.
+/// The validated inputs to one authorization decision. The session supplies the principal.
+/// A caller can supply arbitrary metadata and arguments, including claims about roles.
+pub struct MethodRequest<'a> {
+  principal: &'a Principal,
+  method: &'a MethodName,
+  meta: Option<&'a Meta>,
+  arguments: &'a [Value],
+}
+
+impl<'a> MethodRequest<'a> {
+  pub(crate) const fn new(
+    principal: &'a Principal,
+    method: &'a MethodName,
+    meta: Option<&'a Meta>,
+    arguments: &'a [Value],
+  ) -> Self {
+    Self {
+      principal,
+      method,
+      meta,
+      arguments,
+    }
+  }
+
+  /// The identity established for the session at authentication.
+  #[must_use]
+  pub const fn principal(&self) -> &Principal {
+    self.principal
+  }
+
+  /// The registered wire name, including any service or method rename.
+  #[must_use]
+  pub const fn method(&self) -> &MethodName {
+    self.method
+  }
+
+  /// The caller's metadata. An omitted map is `None` and an empty map is `Some`.
+  /// Text and byte strings retain their distinct types.
+  #[must_use]
+  pub const fn meta(&self) -> Option<&Meta> {
+    self.meta
+  }
+
+  /// Decoded start arguments in declaration order. Injected context, stream handles and
+  /// subsequent stream items are absent.
+  ///
+  /// Typed services use the contract's CBOR representation for both JSON and CBOR.
+  /// Structs are maps keyed by wire field names, including renames. The decoder discards
+  /// extra fields and keeps only the name of an unknown open enum variant as [`Value::Text`].
+  /// Deny any variant your policy does not recognize.
+  ///
+  /// Borrow a field directly or convert a single argument with
+  /// `pavia_server::codec::from_value::<DocumentTarget>(value.clone(), limits)`.
+  /// Take `limits` from [`ValidConfig::data_limits`](pavia_proto::session::ValidConfig::data_limits)
+  /// at setup. Conversion consumes the copy and budgets its destination separately.
+  /// Deny missing arguments and failed conversions.
+  ///
+  /// Untyped methods retain the session codec's representation. JSON text and CBOR bytes
+  /// can produce different values.
+  #[must_use]
+  pub const fn arguments(&self) -> &[Value] {
+    self.arguments
+  }
+}
+
+/// Decides whether a session may invoke a method after argument validation (§8.2, §9.1).
+/// Use `request.method().service()` to select a service policy and deny unknown services.
+/// The decision runs on the call's task or at the head of the ordered notification queue.
+///
+/// Only [`Decision::Allow`] permits dispatch. A denial answers UNAUTHENTICATED for an anonymous
+/// caller and PERMISSION_DENIED otherwise. An error or panic answers INTERNAL. Both refusals
+/// set `nx`. A refused notification is logged and dropped without a reply.
+///
+/// Keep sensitive data out of errors, panic payloads and application logs. The session logs
+/// bounded, escaped fault text and can disclose it to the caller in development mode.
+pub trait Authorizer: Send + Sync {
+  /// Return a decision, or an error if the policy could not evaluate the request.
+  fn authorize(
+    &self,
+    request: &MethodRequest<'_>,
+  ) -> impl Future<Output = Result<Decision, Box<dyn Error + Send + Sync>>> + Send;
+}
+
+/// Lets every session invoke every method.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct AllowAll;
 
 impl Authorizer for AllowAll {
-  fn authorize(&self, _: &Principal, _: &MethodName) -> impl Future<Output = bool> + Send {
-    future::ready(true)
+  fn authorize(&self, _: &MethodRequest<'_>) -> impl Future<Output = Result<Decision, Box<dyn Error + Send + Sync>>> + Send {
+    future::ready(Ok(Decision::Allow))
   }
 }
 

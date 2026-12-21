@@ -44,6 +44,7 @@ const MAX_FAILURES_LOGGED: u8 = 5;
 pub(super) enum Failure {
   HandlerPanic,
   AuthorizerPanic,
+  AuthorizerError,
   Unexpected,
   Unencodable,
   AuthenticatorPanic,
@@ -55,6 +56,7 @@ impl Failure {
     match self {
       Self::HandlerPanic => "handler panicked",
       Self::AuthorizerPanic => "authorizer panicked",
+      Self::AuthorizerError => "authorizer failed",
       Self::Unexpected | Self::Unencodable => "failed unexpectedly",
       Self::AuthenticatorPanic => "panicked",
       Self::ServerPanic => "panicked in server code",
@@ -256,7 +258,9 @@ impl FailureLog {
     let text = log_text(&fault.text);
     let phrase = fault.failure.phrase();
     match fault.failure {
-      Failure::Unexpected | Failure::Unencodable => tracing::error!(session, stream, method, error = %text, "{what} {phrase}"),
+      Failure::AuthorizerError | Failure::Unexpected | Failure::Unencodable => {
+        tracing::error!(session, stream, method, error = %text, "{what} {phrase}")
+      }
       Failure::HandlerPanic | Failure::AuthorizerPanic | Failure::AuthenticatorPanic | Failure::ServerPanic => {
         tracing::error!(session, stream, method, panic = %text, "{what} {phrase}")
       }

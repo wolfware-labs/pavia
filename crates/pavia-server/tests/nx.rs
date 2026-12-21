@@ -4,16 +4,17 @@ mod runner;
 mod support;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use pavia_proto::data::{Codec, Value};
 use pavia_proto::error::ErrorStatus;
 use pavia_proto::registry::StatusCode;
 use pavia_proto::session::Config as SessionConfig;
 use pavia_server::__private::{Handler, MethodEntry, register_server_method};
-use pavia_server::auth::{AllowAll, Authenticator, Authorizer, Permissive, Principal};
-use pavia_server::methods::{MethodName, StatusError};
+use pavia_server::auth::{AllowAll, Authenticator, Authorizer, Decision, MethodRequest, Permissive, Principal};
+use pavia_server::methods::StatusError;
 use pavia_server::service::Services;
-use runner::steps::{MAX_CALLS_ONE, expect_error, script, send_call, send_call_within, send_cancel};
+use runner::steps::{MAX_CALLS_ONE, expect_error, expect_result, script, send_call, send_call_within, send_cancel};
 use runner::{Script, Verdict, served};
 use serde_json::{Value as Json, json};
 use support::TestUser;
@@ -56,6 +57,12 @@ fn methods() -> Arc<Services> {
     &mut methods,
     "test/crash",
     MethodEntry::call(Handler::new(0, |_| async { panic!("handler failed") })),
+  )
+  .unwrap();
+  register_server_method(
+    &mut methods,
+    "docs/delete",
+    MethodEntry::call(Handler::new(1, |_| async { Value::Null })),
   )
   .unwrap();
   Arc::new(methods)
@@ -112,11 +119,73 @@ fn refuses_the_wrong_argument_count_with_nx() {
   check_call("test/one", 0, r#"{6: 3, 7: "expected 1 arguments, got 0", 45: true}"#);
 }
 
+#[derive(Clone)]
+struct Documents {
+  expected: Value,
+  checks: Arc<AtomicUsize>,
+}
+
+type Authorization = Result<Decision, Box<dyn std::error::Error + Send + Sync>>;
+
+impl Authorizer for Documents {
+  async fn authorize(&self, request: &MethodRequest<'_>) -> Authorization {
+    self.checks.fetch_add(1, Ordering::SeqCst);
+    assert_eq!(request.arguments(), std::slice::from_ref(&self.expected));
+    Ok(
+      if request.method().as_str() == "docs/delete" && request.principal().user() == Some("alice") {
+        Decision::Allow
+      } else {
+        Decision::Deny
+      },
+    )
+  }
+}
+
+#[test]
+fn authorizes_delete_after_validation() {
+  for codec in ["cbor", "json"] {
+    for (principal, response) in [
+      (
+        Principal::for_user("bob"),
+        expect_error(4, r#"{6: 7, 7: "not allowed to call this method", 45: true}"#),
+      ),
+      (
+        Principal::anonymous(),
+        expect_error(4, r#"{6: 16, 7: "not allowed to call this method", 45: true}"#),
+      ),
+      (Principal::for_user("alice"), expect_result(4, "null", codec)),
+    ] {
+      let policy = Documents {
+        expected: if codec == "cbor" {
+          Value::Bytes(vec![b'a'])
+        } else {
+          Value::Text("a".into())
+        },
+        checks: Arc::default(),
+      };
+      let value = if codec == "cbor" { "[h'61']" } else { r#"["a"]"# };
+      play(
+        codec,
+        "",
+        [
+          send_call(2, "docs/delete", "[]", 0, codec),
+          expect_error(2, r#"{6: 3, 7: "expected 1 arguments, got 0", 45: true}"#),
+          send_call(4, "docs/delete", value, 0, codec),
+          response,
+        ],
+        TestUser::Fixed(principal),
+        policy.clone(),
+      );
+      assert_eq!(policy.checks.load(Ordering::SeqCst), 2);
+    }
+  }
+}
+
 struct DenyAll;
 
 impl Authorizer for DenyAll {
-  async fn authorize(&self, _: &Principal, _: &MethodName) -> bool {
-    false
+  async fn authorize(&self, _: &MethodRequest<'_>) -> Authorization {
+    Ok(Decision::Deny)
   }
 }
 
@@ -171,7 +240,7 @@ fn refuses_a_call_beyond_max_calls_with_nx() {
 struct Panics;
 
 impl Authorizer for Panics {
-  async fn authorize(&self, _: &Principal, _: &MethodName) -> bool {
+  async fn authorize(&self, _: &MethodRequest<'_>) -> Authorization {
     panic!("authorizer failed")
   }
 }
@@ -180,9 +249,9 @@ impl Authorizer for Panics {
 struct PanicsBeforeFuture;
 
 impl Authorizer for PanicsBeforeFuture {
-  fn authorize(&self, _: &Principal, method: &MethodName) -> impl Future<Output = bool> + Send {
-    assert_ne!(method.as_str(), "test/busy", "authorizer failed");
-    std::future::ready(true)
+  fn authorize(&self, request: &MethodRequest<'_>) -> impl Future<Output = Authorization> + Send {
+    assert_ne!(request.method().as_str(), "test/busy", "authorizer failed");
+    std::future::ready(Ok(Decision::Allow))
   }
 }
 

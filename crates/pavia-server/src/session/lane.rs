@@ -20,8 +20,8 @@ use pavia_proto::session_id::SessionId;
 use tokio::task::{JoinError, JoinSet};
 
 use super::failures::{Caught, Failure, FailureLog, Fault, Scope};
-use super::{Refusal, arguments};
-use crate::auth::Authorizer;
+use super::{Refusal, Refused, arguments, authorize};
+use crate::auth::{Authorizer, MethodRequest};
 use crate::methods::{Accepts, Handler, HandlerContext, HandlerError, Kind, MethodName, MethodRegistry, Yields};
 
 pub(super) enum Notified {
@@ -100,7 +100,7 @@ impl Lane {
 
   pub(super) fn receive<Z: Authorizer + 'static>(
     &mut self,
-    notify: &Notify,
+    notify: Notify,
     methods: &MethodRegistry<Handler>,
     context: HandlerContext,
     limits: &DataLimits,
@@ -114,7 +114,7 @@ impl Lane {
       tracing::warn!(session, method = notify.method, "notification to an unknown method dropped");
       return Ok(());
     };
-    let bytes = notification_bytes(notify).ok_or(CloseCode::LimitExceeded)?;
+    let bytes = notification_bytes(&notify).ok_or(CloseCode::LimitExceeded)?;
     let total = self.check_capacity(bytes)?;
     let arguments = match arguments(&notify.data, context.codec(), limits, method) {
       Ok(arguments) => arguments,
@@ -130,16 +130,15 @@ impl Lane {
     };
     let (method_name, handler) = (name.clone(), method.handler().clone());
     let authorizer = Arc::clone(authorizer);
+    let meta = notify.meta;
     let notifying = Box::pin(async move {
-      let allowed = Caught::start(Failure::AuthorizerPanic, None, || {
-        Box::pin(authorizer.authorize(context.principal(), &method_name))
-      })
-      .await;
-      match allowed {
-        Ok(true) => {}
-        Ok(false) => return Notified::Denied(Refusal::denied(context.principal())),
-        Err(fault) => return Notified::Faulted(fault),
+      let request = MethodRequest::new(context.principal(), &method_name, meta.as_ref(), &arguments);
+      match authorize(&*authorizer, request, None).await {
+        Ok(()) => {}
+        Err(Refused::Denied(refusal)) => return Notified::Denied(refusal),
+        Err(Refused::Faulted(fault)) => return Notified::Faulted(fault),
       }
+      drop(meta);
       let (yields, accepts) = (Yields::closed(context.codec()), Accepts::closed(context.codec()));
       let running = Caught::start(Failure::HandlerPanic, None, || {
         handler.run(context, yields, accepts, arguments)

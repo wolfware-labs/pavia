@@ -34,7 +34,9 @@ use tokio_tungstenite::{WebSocketStream, client_async};
 
 use super::{Calls, Disclosure, Lane, Outgoing, Refusal, RunningCall, Slot, Stop, authenticated, run, validate_call};
 use crate::__private::register_typed;
-use crate::auth::{AllowAll, AuthFailure, Authenticator, Authorizer, Permissive, Principal, RequestContext};
+use crate::auth::{
+  AllowAll, AuthFailure, Authenticator, Authorizer, Decision, MethodRequest, Permissive, Principal, RequestContext,
+};
 use crate::methods::{
   Delivered, EndpointContext, Finished, Handler, HandlerContext, HandlerError, ItemError, MethodEntry, MethodName, Pull,
   StatusError, Yielded,
@@ -1749,10 +1751,12 @@ async fn refuses_an_unknown_method_and_a_notify_method_without_running_anything(
 
 struct PanicOn(&'static str);
 
+type Authorization = Result<Decision, Box<dyn std::error::Error + Send + Sync>>;
+
 impl Authorizer for PanicOn {
-  async fn authorize(&self, _: &Principal, method: &MethodName) -> bool {
-    assert_ne!(method.as_str(), self.0, "the authorizer fails");
-    true
+  async fn authorize(&self, request: &MethodRequest<'_>) -> Authorization {
+    assert_ne!(request.method().as_str(), self.0, "the authorizer fails");
+    Ok(Decision::Allow)
   }
 }
 
@@ -1771,9 +1775,9 @@ async fn panic_isolation_keeps_serving_after_an_authorizer_panics() {
 struct PanicsBeforeFuture;
 
 impl Authorizer for PanicsBeforeFuture {
-  fn authorize(&self, _: &Principal, method: &MethodName) -> impl Future<Output = bool> + Send {
-    assert_ne!(method.as_str(), "chat/send", "the authorizer fails");
-    std::future::ready(true)
+  fn authorize(&self, request: &MethodRequest<'_>) -> impl Future<Output = Authorization> + Send {
+    assert_ne!(request.method().as_str(), "chat/send", "the authorizer fails");
+    std::future::ready(Ok(Decision::Allow))
   }
 }
 
@@ -1789,9 +1793,9 @@ async fn refuses_a_call_whose_authorizer_panics_before_its_future() {
 struct PanicsAfterFive(AtomicUsize);
 
 impl Authorizer for PanicsAfterFive {
-  async fn authorize(&self, _: &Principal, _: &MethodName) -> bool {
+  async fn authorize(&self, _: &MethodRequest<'_>) -> Authorization {
     assert!(self.0.fetch_add(1, Ordering::SeqCst) < 5, "the authorizer fails");
-    true
+    Ok(Decision::Allow)
   }
 }
 
@@ -1837,7 +1841,7 @@ async fn stopped_after_refusal(authorizer: impl Authorizer + 'static, stop: Stop
   let Some(Output::Call { stream, call, admission }) = session.poll_output() else {
     panic!("expected an admitted call");
   };
-  calls.dispatch(stream, &call, admission, &mut session);
+  calls.dispatch(stream, call, admission, &mut session);
   eventually(|| calls.tasks[&stream].is_finished(), "the authorizer to finish").await;
   calls.stop(stream, stop);
   let joined = calls.running.join_next_with_id().await.unwrap();
@@ -2199,8 +2203,8 @@ async fn refuses_an_unknown_shape_after_the_method_lookup() {
 struct DenyAll;
 
 impl Authorizer for DenyAll {
-  async fn authorize(&self, _: &Principal, _: &MethodName) -> bool {
-    false
+  async fn authorize(&self, _: &MethodRequest<'_>) -> Authorization {
+    Ok(Decision::Deny)
   }
 }
 
@@ -2265,19 +2269,278 @@ async fn runs_a_call_with_a_long_idempotency_key_when_idempotency_is_not_granted
   assert_eq!(runs.load(Ordering::SeqCst), 1);
 }
 
+#[derive(Default)]
+struct CheckAccess {
+  seen: Mutex<Vec<(Vec<Arg>, Option<Meta>)>>,
+  down: AtomicBool,
+  gate: Option<Semaphore>,
+}
+
+impl Authorizer for CheckAccess {
+  async fn authorize(&self, request: &MethodRequest<'_>) -> Authorization {
+    let first = {
+      let mut seen = self.seen.lock().unwrap();
+      seen.push((request.arguments().to_vec(), request.meta().cloned()));
+      seen.len() == 1
+    };
+    if first && let Some(gate) = &self.gate {
+      gate.acquire().await.unwrap().forget();
+    }
+    if self.down.load(Ordering::SeqCst) {
+      return Err("lookup\nfailed".into());
+    }
+    let owner = matches!(request.arguments(), [Arg::Text(user)] if Some(user.as_str()) == request.principal().user());
+    let revision = request.meta().and_then(|meta| meta.get(&MetaName::try_from("rev").unwrap()));
+    let current = matches!(revision, Some(MetaValue::Text(value)) if value == "1");
+    Ok(
+      if matches!(request.method().as_str(), "docs/edit" | "docs/ping") && owner && current {
+        Decision::Allow
+      } else {
+        Decision::Deny
+      },
+    )
+  }
+}
+
+async fn documents(policy: Arc<CheckAccess>, disclose: bool) -> (Socket, Arc<Mutex<Vec<Arg>>>) {
+  let effects = Arc::new(Mutex::new(Vec::new()));
+  let mut methods = Services::new();
+  for name in ["docs/edit", "docs/ping"] {
+    let recorded = Arc::clone(&effects);
+    let handler = Handler::new(1, move |args: Vec<Arg>| {
+      recorded.lock().unwrap().extend(args);
+      async { Arg::Null }
+    });
+    let entry = if name == "docs/ping" {
+      MethodEntry::notify(handler)
+    } else {
+      MethodEntry::call(handler)
+    };
+    methods.registry.register_server_method(name, entry).unwrap();
+  }
+  methods
+    .registry
+    .register_server_method(
+      "docs/broken",
+      MethodEntry::call(Handler::server_stream(0, |_, _, _| async { Ok(()) })),
+    )
+    .unwrap();
+  let mut config = SessionConfig::default();
+  config.disclose_internal_errors = disclose;
+  config.internal_error_message = "unavailable".into();
+  let auth = Recording::answering(Some(Ok(Principal::for_user("alice"))));
+  let (address, _) = listen_serving(Registry::new(), Arc::new(methods), config, auth, policy).await;
+  let mut socket = open(TcpStream::connect(address).await.unwrap()).await;
+  send(&mut socket, hello_with_streams()).await;
+  next_welcome(&mut socket).await;
+  (socket, effects)
+}
+
+fn document_frame(stream: u8, target: &str, meta: Option<Value>) -> Vec<u8> {
+  let call = stream != 0;
+  let mut header = method_header(
+    if call { "docs/edit" } else { "docs/ping" },
+    1 + u8::from(call) + u8::from(meta.is_some()),
+  );
+  if let Some(meta) = meta {
+    header.push(3);
+    ciborium::ser::into_writer(&meta, &mut header).unwrap();
+  }
+  if call {
+    header.extend([5, 0]);
+  }
+  let mut data = Vec::new();
+  ciborium::ser::into_writer(&[target], &mut data).unwrap();
+  method_frame(stream, if call { 0x10 } else { 0x20 }, &header, &data)
+}
+
+fn revision(value: &str) -> Option<Value> {
+  Some(Value::Map(vec![("rev".into(), value.into())]))
+}
+
+#[tokio::test]
+async fn authorization_skips_invalid_requests() {
+  let policy = Arc::new(CheckAccess::default());
+  let (mut socket, effects) = documents(Arc::clone(&policy), false).await;
+  for (stream, method, shape, data, code) in [
+    (2, "docs/missing", 0, GENERAL, 12),
+    (4, "docs/ping", 0, GENERAL, 3),
+    (6, "docs/edit", 1, GENERAL, 3),
+    (8, "docs/edit", 0, &[0x80], 3),
+    (10, "docs/edit", 0, &[0xff], 3),
+    (12, "docs/broken", 0, &[0x80], 12),
+  ] {
+    send(&mut socket, call_frame_shaped(stream, method, shape, data)).await;
+    assert_refused(&next_answer(&mut socket).await, u64::from(stream), code);
+  }
+  send(
+    &mut socket,
+    document_frame(14, "alice", Some(Value::Map(vec![("Bad".into(), "x".into())]))),
+  )
+  .await;
+  let close = next_answer(&mut socket).await;
+  assert_eq!((close.stream, close.frame_type), (0, 0x07));
+  assert!(policy.seen.lock().unwrap().is_empty());
+  assert!(effects.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn authorization_inputs() {
+  for disclose in [false, true] {
+    let policy = Arc::new(CheckAccess::default());
+    let (mut socket, effects) = documents(Arc::clone(&policy), disclose).await;
+    for (stream, target, meta, allow) in [
+      (2, "alice", revision("1"), true),
+      (4, "bob", revision("1"), false),
+      (6, "alice", revision("2"), false),
+      (8, "alice", None, false),
+      (10, "alice", Some(Value::Map(vec![])), false),
+      (
+        12,
+        "alice",
+        Some(Value::Map(vec![("rev".into(), Value::Bytes(vec![b'1']))])),
+        false,
+      ),
+      (
+        14,
+        "bob",
+        Some(Value::Map(vec![("rev".into(), "1".into()), ("role".into(), "editor".into())])),
+        false,
+      ),
+      (16, "alice", revision("1"), true),
+    ] {
+      send(&mut socket, document_frame(stream, target, meta)).await;
+      let answer = next_answer(&mut socket).await;
+      if allow {
+        assert_eq!((answer.stream, answer.frame_type), (u64::from(stream), 0x13));
+      } else {
+        assert_refused(&answer, u64::from(stream), 7);
+        assert_eq!(answer.header[&7], Value::from("not allowed to call this method"));
+        assert_eq!(answer.header.len(), 3);
+        assert!(answer.data.is_empty());
+      }
+    }
+    let seen = policy.seen.lock().unwrap();
+    assert_eq!(seen.len(), 8);
+    assert!(seen[3].1.is_none());
+    assert_eq!(seen[4].1, Some(Meta::new()));
+    assert_eq!(
+      seen[5].1.as_ref().unwrap().values().next(),
+      Some(&MetaValue::Bytes(Bytes::from_static(b"1")))
+    );
+    assert_eq!(
+      *effects.lock().unwrap(),
+      [Arg::Text("alice".into()), Arg::Text("alice".into())]
+    );
+  }
+}
+
+#[tokio::test]
+async fn authorization_notifications_delivery() {
+  let policy = Arc::new(CheckAccess {
+    gate: Some(Semaphore::new(0)),
+    ..CheckAccess::default()
+  });
+  let (mut socket, effects) = documents(Arc::clone(&policy), false).await;
+  send(&mut socket, document_frame(0, "bob", revision("2"))).await;
+  eventually(|| policy.seen.lock().unwrap().len() == 1, "first decision starts").await;
+  send(
+    &mut socket,
+    [
+      document_frame(0, "alice", revision("1")),
+      document_frame(2, "alice", revision("1")),
+    ]
+    .concat(),
+  )
+  .await;
+  assert_eq!(next_answer(&mut socket).await.frame_type, 0x13);
+  assert_eq!(policy.seen.lock().unwrap().len(), 2);
+  assert_eq!(*effects.lock().unwrap(), [Arg::Text("alice".into())]);
+  policy.gate.as_ref().unwrap().add_permits(1);
+  eventually(
+    || policy.seen.lock().unwrap().len() == 3 && effects.lock().unwrap().len() >= 2,
+    "second notification runs",
+  )
+  .await;
+  assert_eq!(
+    *effects.lock().unwrap(),
+    [Arg::Text("alice".into()), Arg::Text("alice".into())]
+  );
+  let seen = policy.seen.lock().unwrap();
+  assert_eq!(seen[0].0, [Arg::Text("bob".into())]);
+  assert_eq!(
+    seen[0].1.as_ref().unwrap().values().next(),
+    Some(&MetaValue::Text("2".into()))
+  );
+  assert_eq!(seen[2].0, [Arg::Text("alice".into())]);
+  assert_eq!(
+    seen[2].1.as_ref().unwrap().values().next(),
+    Some(&MetaValue::Text("1".into()))
+  );
+}
+
+#[tokio::test]
+async fn authorization_concurrent_calls() {
+  let policy = Arc::new(CheckAccess {
+    gate: Some(Semaphore::new(0)),
+    ..CheckAccess::default()
+  });
+  let (mut socket, effects) = documents(Arc::clone(&policy), false).await;
+  send(&mut socket, document_frame(2, "alice", revision("1"))).await;
+  eventually(|| policy.seen.lock().unwrap().len() == 1, "first decision starts").await;
+  send(&mut socket, document_frame(4, "bob", revision("2"))).await;
+  let second = next_answer(&mut socket).await;
+  policy.gate.as_ref().unwrap().add_permits(1);
+  let first = next_answer(&mut socket).await;
+  assert_refused(&second, 4, 7);
+  assert_eq!((first.stream, first.frame_type), (2, 0x13));
+  assert_eq!(*effects.lock().unwrap(), [Arg::Text("alice".into())]);
+}
+
+#[tokio::test]
+async fn authorization_faults() {
+  for disclose in [false, true] {
+    let (log, _guard) = capture_log();
+    let policy = Arc::new(CheckAccess::default());
+    policy.down.store(true, Ordering::SeqCst);
+    let (mut socket, effects) = documents(Arc::clone(&policy), disclose).await;
+    send(&mut socket, document_frame(2, "alice", revision("1"))).await;
+    let answer = next_answer(&mut socket).await;
+    assert_refused(&answer, 2, 13);
+    assert_eq!(
+      answer.header[&7],
+      Value::from(if disclose { "lookup\nfailed" } else { "unavailable" })
+    );
+    assert_eq!(answer.header.len(), 3);
+    assert!(answer.data.is_empty());
+    assert!(effects.lock().unwrap().is_empty());
+    assert_eq!(lines_naming(&log, "call authorizer failed"), 1);
+    assert!(log.text().contains(r"error=lookup\nfailed"), "{}", log.text());
+    policy.down.store(false, Ordering::SeqCst);
+    send(&mut socket, document_frame(4, "alice", revision("1"))).await;
+    assert_eq!(next_answer(&mut socket).await.frame_type, 0x13);
+    assert_eq!(*effects.lock().unwrap(), [Arg::Text("alice".into())]);
+  }
+}
+
 type Asked = (Option<String>, String);
 
 #[derive(Clone, Default)]
 struct OnlyUserOne(Arc<Mutex<Vec<Asked>>>);
 
 impl Authorizer for OnlyUserOne {
-  async fn authorize(&self, principal: &Principal, method: &MethodName) -> bool {
-    self
-      .0
-      .lock()
-      .unwrap()
-      .push((principal.user().map(str::to_owned), method.as_str().to_owned()));
-    principal.user() == Some("u-1") && method.as_str() == "chat/send"
+  async fn authorize(&self, request: &MethodRequest<'_>) -> Authorization {
+    self.0.lock().unwrap().push((
+      request.principal().user().map(str::to_owned),
+      request.method().as_str().to_owned(),
+    ));
+    Ok(
+      if request.principal().user() == Some("u-1") && request.method().as_str() == "chat/send" {
+        Decision::Allow
+      } else {
+        Decision::Deny
+      },
+    )
   }
 }
 
@@ -2476,8 +2739,12 @@ async fn ends_a_stream_whose_handler_returned_and_refuses_its_later_items() {
 struct FirstCallOnly(AtomicUsize);
 
 impl Authorizer for FirstCallOnly {
-  async fn authorize(&self, _: &Principal, _: &MethodName) -> bool {
-    self.0.fetch_add(1, Ordering::SeqCst) == 0
+  async fn authorize(&self, _: &MethodRequest<'_>) -> Authorization {
+    Ok(if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
+      Decision::Allow
+    } else {
+      Decision::Deny
+    })
   }
 }
 
@@ -3074,9 +3341,9 @@ async fn call_deadline_waits_for_the_handler_to_finish_dropping() {
 struct SlowAuthorization(Duration);
 
 impl Authorizer for SlowAuthorization {
-  async fn authorize(&self, _: &Principal, _: &MethodName) -> bool {
+  async fn authorize(&self, _: &MethodRequest<'_>) -> Authorization {
     tokio::time::sleep(self.0).await;
-    true
+    Ok(Decision::Allow)
   }
 }
 
@@ -3174,7 +3441,7 @@ impl Drop for PanicOnDrop {
 struct PendingAuthorization(Notify);
 
 impl Authorizer for PendingAuthorization {
-  async fn authorize(&self, _: &Principal, _: &MethodName) -> bool {
+  async fn authorize(&self, _: &MethodRequest<'_>) -> Authorization {
     let _guard = PanicOnDrop;
     self.0.notify_one();
     std::future::pending().await
@@ -3942,14 +4209,14 @@ fn assert_limited(log: &Captured, session: &SessionId, method: &str, what: &str,
 }
 
 impl Authorizer for PanicAt {
-  fn authorize(&self, _: &Principal, method: &MethodName) -> impl Future<Output = bool> + Send {
-    let fail = method.as_str() == "test/authorize";
+  fn authorize(&self, request: &MethodRequest<'_>) -> impl Future<Output = Authorization> + Send {
+    let fail = request.method().as_str() == "test/authorize";
     if fail && matches!(self, Self::Construction) {
       panic!("before authorization");
     }
     async move {
       assert!(!fail, "during authorization");
-      true
+      Ok(Decision::Allow)
     }
   }
 }
@@ -3961,10 +4228,10 @@ struct ReadyAuthorization {
 }
 
 impl Future for ReadyAuthorization {
-  type Output = bool;
+  type Output = Authorization;
 
-  fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<bool> {
-    Poll::Ready(true)
+  fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Authorization> {
+    Poll::Ready(Ok(Decision::Allow))
   }
 }
 
@@ -3975,9 +4242,9 @@ impl Drop for ReadyAuthorization {
 }
 
 impl Authorizer for ReadyThenPanics {
-  fn authorize(&self, _: &Principal, method: &MethodName) -> impl Future<Output = bool> + Send {
+  fn authorize(&self, request: &MethodRequest<'_>) -> impl Future<Output = Authorization> + Send {
     ReadyAuthorization {
-      panic_on_drop: method.as_str() == self.0,
+      panic_on_drop: request.method().as_str() == self.0,
     }
   }
 }
@@ -4432,12 +4699,15 @@ fn report_composes_the_line_of_each_reachable_failure() {
   for (failure, phrase, field) in [
     (Failure::HandlerPanic, "handler panicked", "panic=oops"),
     (Failure::AuthorizerPanic, "authorizer panicked", "panic=oops"),
+    (Failure::AuthorizerError, "authorizer failed", "error=oops"),
     (Failure::Unexpected, "failed unexpectedly", "error=oops"),
     (Failure::Unencodable, "failed unexpectedly", "error=oops"),
     (Failure::ServerPanic, "panicked in server code", "panic=server code panicked"),
   ] {
     let fault = match failure {
-      Failure::Unexpected | Failure::Unencodable => Fault::error(failure, Box::new(io::Error::other("oops"))),
+      Failure::AuthorizerError | Failure::Unexpected | Failure::Unencodable => {
+        Fault::error(failure, Box::new(io::Error::other("oops")))
+      }
       Failure::HandlerPanic | Failure::AuthorizerPanic | Failure::AuthenticatorPanic | Failure::ServerPanic => {
         Fault::panic(failure, Box::new("oops"))
       }
@@ -6673,13 +6943,13 @@ async fn drops_the_notification_waiting_behind_a_running_handler_at_session_end(
   let context = calls.context();
   calls
     .lane
-    .receive(&notice, &methods.registry, context, &calls.limits, &calls.authorizer)
+    .receive(notice.clone(), &methods.registry, context, &calls.limits, &calls.authorizer)
     .unwrap();
   calls.principal = Arc::clone(&queued_principal);
   let context = calls.context();
   calls
     .lane
-    .receive(&notice, &methods.registry, context, &calls.limits, &calls.authorizer)
+    .receive(notice, &methods.registry, context, &calls.limits, &calls.authorizer)
     .unwrap();
   eventually(|| live.load(Ordering::SeqCst) == 1, "the first handler starts").await;
   assert_eq!(

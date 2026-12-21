@@ -41,7 +41,7 @@ use std::future::Future;
 use std::future::{poll_fn, ready};
 use std::hint::black_box;
 use std::pin::{Pin, pin};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::task::Poll;
 use std::time::Duration;
@@ -57,7 +57,7 @@ use pavia_contract::manifest::Manifest;
 use pavia_proto::contract::Fingerprint;
 use pavia_proto::data::{Codec, EncodeError, Value};
 use pavia_proto::error::ErrorStatus;
-use pavia_proto::frame::Auth;
+use pavia_proto::frame::{Auth, MetaValue};
 use pavia_proto::registry::{CloseCode, StatusCode};
 use pavia_proto::session::{Command, Config as SessionConfig, Ending, ValidConfig};
 use pavia_proto::session_id::SessionId;
@@ -65,7 +65,9 @@ use pavia_proto::stream::Shape;
 use pavia_server::__private::{
   Accepts, Batch, Handler, MethodEntry, MethodRegistry, Yields, register_client_method, register_server_method, register_typed,
 };
-use pavia_server::auth::{AllowAll, AuthFailure, Authenticator, Authorizer, Permissive, Principal, RequestContext};
+use pavia_server::auth::{
+  AllowAll, AuthFailure, Authenticator, Authorizer, Decision, MethodRequest, Permissive, Principal, RequestContext,
+};
 use pavia_server::manifest;
 use pavia_server::methods::{EndpointContext, HandlerContext, HandlerError, MethodName, RegisterError, StatusError};
 use pavia_server::origin::AllowedOrigins;
@@ -728,18 +730,20 @@ fn session_loopback_caller(c: &mut Criterion) {
 
 struct Deny;
 
+type Authorization = Result<Decision, Box<dyn std::error::Error + Send + Sync>>;
+
 impl Authorizer for Deny {
-  async fn authorize(&self, _: &Principal, _: &MethodName) -> bool {
-    false
+  async fn authorize(&self, _: &MethodRequest<'_>) -> Authorization {
+    Ok(Decision::Deny)
   }
 }
 
 struct PanickingAuthorizer;
 
 impl Authorizer for PanickingAuthorizer {
-  async fn authorize(&self, _: &Principal, method: &MethodName) -> bool {
-    if method.as_str() == "bench/tick" {
-      return true;
+  async fn authorize(&self, request: &MethodRequest<'_>) -> Authorization {
+    if request.method().as_str() == "bench/tick" {
+      return Ok(Decision::Allow);
     }
     panic!("benchmark panic")
   }
@@ -880,7 +884,7 @@ impl Drop for PanicOnDrop<'_> {
 struct PendingAuthorizer(Arc<AtomicBool>);
 
 impl Authorizer for PendingAuthorizer {
-  async fn authorize(&self, _: &Principal, _: &MethodName) -> bool {
+  async fn authorize(&self, _: &MethodRequest<'_>) -> Authorization {
     let _guard = PanicOnDrop(&self.0);
     std::future::pending().await
   }
@@ -1133,23 +1137,90 @@ async fn client_notify_round(client: &mut Client, ticks: &mut mpsc::UnboundedRec
   ticks.recv().await.expect("the notification handler runs");
 }
 
+struct CallPolicy(Arc<AtomicUsize>);
+
+impl Authorizer for CallPolicy {
+  async fn authorize(&self, request: &MethodRequest<'_>) -> Authorization {
+    self.0.fetch_add(1, Ordering::Relaxed);
+    let Some((key, MetaValue::Text(mode))) = request.meta().and_then(|meta| meta.first_key_value()) else {
+      return Ok(Decision::Deny);
+    };
+    if key.as_str() != "mode" || request.method().as_str() != "bench/read" {
+      return Ok(Decision::Deny);
+    }
+    match (mode.as_str(), request.arguments()) {
+      ("read", [Value::Text(owner)]) if request.principal().user() == Some(owner) => Ok(Decision::Allow),
+      ("fail", _) => Err("lookup failed".into()),
+      _ => Ok(Decision::Deny),
+    }
+  }
+}
+
 struct BenchPolicy {
   started: Arc<Notify>,
   gate: Arc<Semaphore>,
 }
 
 impl Authorizer for BenchPolicy {
-  async fn authorize(&self, _: &Principal, method: &MethodName) -> bool {
-    if method.as_str() == "bench/tick" {
+  async fn authorize(&self, request: &MethodRequest<'_>) -> Authorization {
+    if request.method().as_str() == "bench/tick" {
       self.started.notify_one();
       self.gate.acquire().await.expect("the gate is open").forget();
     }
-    true
+    Ok(Decision::Allow)
   }
 }
 
 fn session_authorization(c: &mut Criterion) {
   let mut group = c.benchmark_group("authorization");
+  for (name, mode, args, expected) in [
+    ("call_allow", b"read", HELLO_ARGUMENT, None),
+    ("call_deny", b"read", b"\x81\x63bob".as_slice(), Some(7)),
+    ("call_error", b"fail", HELLO_ARGUMENT, Some(13)),
+  ] {
+    let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
+    let registry = Registry::new();
+    let checks = Arc::new(AtomicUsize::new(0));
+    let effects = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&effects);
+    let handler = Handler::new(1, move |_| {
+      count.fetch_add(1, Ordering::Relaxed);
+      ready(Value::Null)
+    });
+    let mut methods = Services::new();
+    register_server_method(&mut methods, "bench/read", MethodEntry::call(handler)).expect("a new name");
+    let endpoint = endpoint_with(
+      "/rt",
+      Arc::new(methods),
+      registry.clone(),
+      TestUser::Fixed(Principal::for_user("hello")),
+      CallPolicy(Arc::clone(&checks)),
+      SessionConfig::default(),
+      drop,
+    );
+    let mut client = runtime.block_on(connect(&endpoint, &registry));
+    let mut header = b"\xa3\x02\x6abench/read\x03\xa1\x64mode\x64".to_vec();
+    header.extend(mode);
+    header.extend([5, 0]);
+    let mut round = || {
+      runtime.block_on(async {
+        client.stream += 2;
+        let stream = client.stream;
+        client.send(frame(stream, CALL, black_box(&header), black_box(args))).await;
+        client.reply(stream).await
+      })
+    };
+    let reply = round();
+    if let Some(status) = expected {
+      assert_eq!((reply.frame_type, reply.status()), (ERROR, Some(status)));
+      assert_eq!(value_at(&reply.header, 45), Some(&ciborium::Value::Bool(true)));
+    } else {
+      assert_eq!(reply.frame_type, RESULT);
+    }
+    assert_eq!(checks.load(Ordering::Relaxed), 1);
+    assert_eq!(effects.load(Ordering::Relaxed), usize::from(expected.is_none()));
+    group.bench_function(name, |b| b.iter(&mut round));
+  }
   let tick = frame(0, NOTIFY, b"\xa2\x02\x6abench/tick\x03\xa1\x61k\x61v", &[0x80]);
   let mut burst = tick.repeat(2);
   burst.extend(call(2, "bench/echo", HELLO_ARGUMENT));

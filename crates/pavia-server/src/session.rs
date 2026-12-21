@@ -31,7 +31,7 @@ use tokio::sync::mpsc;
 use tokio::task::{self, AbortHandle, JoinError, JoinSet};
 use tokio::time::{Instant, sleep_until};
 
-use crate::auth::{AuthFailure, Authenticator, Authorizer, Principal};
+use crate::auth::{AuthFailure, Authenticator, Authorizer, Decision, MethodRequest, Principal};
 use crate::manifest::manifest_shape;
 use crate::methods::{
   Accepts, ClientMethods, Delivered, EndpointContext, Finished, Handler, HandlerContext, HandlerError, Kind, MethodEntry,
@@ -80,7 +80,7 @@ type Authenticating<'a> = Caught<'a, Result<Principal, AuthFailure>>;
 /// configured `max_depth` and `max_decoded`, a wrong argument count or, with capability `idempotency`, a
 /// `pavia-idempotency-key` above 128 bytes (INVALID_ARGUMENT), and last `authorizer`, on the
 /// call's task (UNAUTHENTICATED for an anonymous session, PERMISSION_DENIED otherwise). An
-/// authorizer panic answers INTERNAL with `nx`. Once the handler starts, no answer carries `nx`.
+/// authorizer error or panic answers INTERNAL with `nx`. Once the handler starts, no answer carries `nx`.
 /// A call whose shape the method's handler does not serve is answered UNIMPLEMENTED with `nx` right after
 /// the shape check. A client-stream handler reads the caller's items in order.
 /// Each read asks the session for the next item. The session takes that item out of
@@ -105,7 +105,7 @@ type Authenticating<'a> = Caught<'a, Result<Principal, AuthFailure>>;
 /// given, with its `meta`, and with its detail when the method declares an error type; otherwise the
 /// detail is dropped and logged, and ERROR carries an empty data section (§8.4).
 ///
-/// An unexpected handler error, an application panic or an encoding failure (§12.3) produces
+/// A policy error, an unexpected handler error, a panic or an encoding failure (§12.3) produces
 /// an INTERNAL answer. The client gets the configured generic message. In development
 /// mode it gets the error's own text or the panic text, cut at a
 /// character boundary within [`SessionConfig::MAX_INTERNAL_ERROR_MESSAGE`] bytes (§8.4, §14).
@@ -113,7 +113,7 @@ type Authenticating<'a> = Caught<'a, Result<Principal, AuthFailure>>;
 ///
 /// In both modes the log joins an error and its sources with `: `, then cuts and escapes
 /// that text or the panic text using the same byte limit. For each method and failure kind
-/// (authorizer panic, handler panic, unexpected error, encoding failure or server panic),
+/// (authorizer error, authorizer panic, handler panic, unexpected error, encoding failure or server panic),
 /// the session logs five failures and one final notice. It counts calls and notifications
 /// separately. Each call still gets its answer.
 ///
@@ -154,6 +154,9 @@ type Authenticating<'a> = Caught<'a, Result<Principal, AuthFailure>>;
 /// method, a `call` method, arguments that do not fit, a refusal by the authorizer or a failing
 /// handler is logged with the session ID and the method and dropped. Notification handlers run one
 /// at a time, in delivery order, each after the previous one has completed (§9.1, §9.2).
+/// A pending policy holds the active slot. Waiting notifications count toward the session's
+/// local count and byte limits. The first waiter can exceed the byte limit on its own.
+/// Exceeding either limit closes the session with LIMIT_EXCEEDED.
 ///
 /// When the session's configuration names a contract fingerprint and the client's HELLO carries
 /// another one, or none, the session goes on and the mismatch is logged as a warning with the
@@ -560,6 +563,20 @@ enum Refused {
   Faulted(Fault),
 }
 
+async fn authorize(
+  policy: &impl Authorizer,
+  request: MethodRequest<'_>,
+  slot: Option<Arc<OnceLock<Fault>>>,
+) -> Result<(), Refused> {
+  let decision = Caught::start(Failure::AuthorizerPanic, slot, || Box::pin(policy.authorize(&request))).await;
+  match decision {
+    Ok(Ok(Decision::Allow)) => Ok(()),
+    Ok(Ok(Decision::Deny)) => Err(Refused::Denied(Refusal::denied(request.principal()))),
+    Ok(Err(error)) => Err(Refused::Faulted(Fault::error(Failure::AuthorizerError, error))),
+    Err(fault) => Err(Refused::Faulted(fault)),
+  }
+}
+
 fn dispatched(
   admission: Admission,
   handler: &Handler,
@@ -786,11 +803,11 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     self.pull_inbox.sender_strong_count() > 1 || !self.pull_inbox.is_empty()
   }
 
-  fn dispatch(&mut self, stream: u64, call: &Call, admission: Admission, session: &mut Session) {
+  fn dispatch(&mut self, stream: u64, call: Call, admission: Admission, session: &mut Session) {
     let idempotency = session
       .negotiated()
       .is_some_and(|negotiated| negotiated.caps.contains(Capability::Idempotency));
-    let (name, entry, arguments) = match validate_call(call, self.methods, self.codec, &self.limits, idempotency) {
+    let (name, entry, arguments) = match validate_call(&call, self.methods, self.codec, &self.limits, idempotency) {
       Ok(approved) => approved,
       Err(refusal) => return session.refuse(admission, refusal.status, refusal.msg, Instant::now().into_std()),
     };
@@ -804,22 +821,17 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     let declares_error = entry.declares_error();
     let drop_fault = Arc::new(OnceLock::new());
     let slot = Arc::clone(&drop_fault);
+    let meta = call.meta;
     let task = self.running.spawn(async move {
-      let allowed = Caught::start(Failure::AuthorizerPanic, Some(Arc::clone(&slot)), || {
-        Box::pin(authorizer.authorize(context.principal(), &method))
-      })
-      .await;
-      let reason = match allowed {
-        Ok(true) => {
-          let running = Caught::start(Failure::HandlerPanic, Some(slot), || {
-            dispatched(admission, &handler, context, yields, accepts, arguments)
-          });
-          return Settled::handler(running.await, codec, typing.as_deref(), declares_error);
-        }
-        Ok(false) => Refused::Denied(Refusal::denied(context.principal())),
-        Err(fault) => Refused::Faulted(fault),
-      };
-      Settled::Refused { admission, reason }
+      let request = MethodRequest::new(context.principal(), &method, meta.as_ref(), &arguments);
+      if let Err(reason) = authorize(&*authorizer, request, Some(Arc::clone(&slot))).await {
+        return Settled::Refused { admission, reason };
+      }
+      drop(meta);
+      let running = Caught::start(Failure::HandlerPanic, Some(slot), || {
+        dispatched(admission, &handler, context, yields, accepts, arguments)
+      });
+      Settled::handler(running.await, codec, typing.as_deref(), declares_error)
     });
     let running = RunningCall {
       stream,
@@ -1211,13 +1223,13 @@ async fn carry_out<Z: Authorizer + 'static>(
         let context = calls.context();
         if let Err(code) = calls
           .lane
-          .receive(&notify, calls.methods, context, &calls.limits, &calls.authorizer)
+          .receive(notify, calls.methods, context, &calls.limits, &calls.authorizer)
         {
           session.handle_input(Input::Command(Command::Close { code, msg: None }), Instant::now().into_std());
           break;
         }
       }
-      Output::Call { stream, call, admission } => calls.dispatch(stream, &call, admission, session),
+      Output::Call { stream, call, admission } => calls.dispatch(stream, call, admission, session),
       Output::Cancelled { stream } => calls.stop(stream, Stop::Cancelled),
       Output::DeadlineExceeded { stream } => calls.stop(stream, Stop::DeadlineExceeded),
       Output::Readable { stream } => calls.readable(session, stream),

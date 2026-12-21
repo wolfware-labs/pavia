@@ -4,10 +4,10 @@ mod support;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use pavia_server::auth::{Authorizer, Principal};
+use pavia_server::auth::{Authorizer, Decision, MethodRequest, Principal};
 use pavia_server::contract::Contract;
-use pavia_server::methods::{HandlerContext, HandlerError, MethodName, StatusError};
-use pavia_server::proto::data::Codec;
+use pavia_server::methods::{HandlerContext, HandlerError, StatusError};
+use pavia_server::proto::data::{Codec, DataLimits, Value};
 use pavia_server::proto::error::ErrorStatus;
 use pavia_server::proto::registry::StatusCode;
 use pavia_server::proto::session::Config;
@@ -34,8 +34,15 @@ impl ServiceError for State {
   }
 }
 
+#[derive(Contract)]
+struct DocumentTarget {
+  #[pavia(rename = "owner")]
+  owner_id: String,
+}
+
 #[service(rename = "test")]
 trait Probe {
+  async fn read(&self, target: DocumentTarget) -> String;
   async fn count(&self, #[pavia(context)] ctx: HandlerContext, add: u32) -> u32;
   #[pavia(notify)]
   async fn bump(&self, value: u32);
@@ -51,6 +58,11 @@ trait Probe {
 struct Counter(AtomicU32);
 
 impl Probe for Counter {
+  async fn read(&self, target: DocumentTarget) -> String {
+    self.0.fetch_add(1, Ordering::SeqCst);
+    target.owner_id
+  }
+
   async fn count(&self, ctx: HandlerContext, add: u32) -> u32 {
     assert!(ctx.session_id().is_some());
     self.0.fetch_add(add, Ordering::SeqCst) + add
@@ -61,6 +73,7 @@ impl Probe for Counter {
   }
 
   async fn name(&self, value: State) -> String {
+    self.0.fetch_add(1, Ordering::SeqCst);
     match value {
       State::Ready => "Ready".into(),
       State::Unknown(name) => name,
@@ -126,12 +139,18 @@ struct Policy {
   checks: AtomicU32,
 }
 
+type Authorization = Result<Decision, Box<dyn std::error::Error + Send + Sync>>;
+
 impl Authorizer for Policy {
-  async fn authorize(&self, principal: &Principal, method: &MethodName) -> bool {
-    assert_eq!(principal, &Principal::for_user("ana"));
-    assert_eq!(method.as_str(), "chat/say");
+  async fn authorize(&self, request: &MethodRequest<'_>) -> Authorization {
+    assert_eq!(request.principal(), &Principal::for_user("ana"));
+    assert_eq!(request.method().as_str(), "chat/say");
+    assert_eq!(
+      request.arguments(),
+      [Value::Text("general".into()), Value::Text("hello".into())]
+    );
     self.checks.fetch_add(1, Ordering::SeqCst);
-    self.allow
+    Ok(if self.allow { Decision::Allow } else { Decision::Deny })
   }
 }
 
@@ -165,6 +184,123 @@ fn authorizes_the_wire_name_for_the_same_principal_before_any_effect() {
       assert_eq!(policy.checks.load(Ordering::SeqCst), 2);
       assert_eq!(counter.0.load(Ordering::SeqCst), if allow { 2 } else { 0 });
     }
+  }
+}
+
+struct Inspect {
+  limits: DataLimits,
+  checks: AtomicU32,
+}
+
+impl Authorizer for Inspect {
+  async fn authorize(&self, request: &MethodRequest<'_>) -> Authorization {
+    self.checks.fetch_add(1, Ordering::SeqCst);
+    assert_eq!(request.principal().user(), Some("ana"));
+    let allow = match (request.method().as_str(), request.arguments()) {
+      ("test/read", [value @ Value::Map(fields)]) => {
+        let [(Value::Text(key), Value::Text(owner))] = fields.as_slice() else {
+          panic!("only the declared field should survive decoding")
+        };
+        assert_eq!(key, "owner");
+        assert!(matches!(owner.as_str(), "ana" | "bob"));
+        pavia_server::codec::from_value::<DocumentTarget>(value.clone(), self.limits)
+          .is_ok_and(|target| target.owner_id == *owner && Some(target.owner_id.as_str()) == request.principal().user())
+      }
+      ("test/name", [Value::Text(name)]) => {
+        assert!(matches!(name.as_str(), "Ready" | "Busy"));
+        name == "Ready"
+      }
+      ("test/count", [Value::Unsigned(0)]) | ("test/first" | "test/echo", []) => true,
+      ("test/send", [Value::Text(name)]) => name == "Ready",
+      _ => panic!("unexpected method or argument representation"),
+    };
+    Ok(if allow { Decision::Allow } else { Decision::Deny })
+  }
+}
+
+fn inspect_calls(codec: &str, steps: impl IntoIterator<Item = serde_json::Value>, checks: u32, effects: u32) {
+  let script = Script::parse(&json!({
+    "id": "typed-policy", "spec": ["8.2"], "note": "", "binding": "ws", "codec": codec,
+    "steps": script(codec, "", steps),
+  }))
+  .unwrap();
+  let counter = Arc::new(Counter::default());
+  let mut services = Services::new();
+  services.add(ProbeService::from(Arc::clone(&counter))).unwrap();
+  let mut config = Config::default();
+  config.codecs = vec![Codec::Cbor, Codec::Json];
+  let policy = Arc::new(Inspect {
+    limits: config.clone().validate().unwrap().data_limits(),
+    checks: AtomicU32::new(0),
+  });
+  let auth = support::TestUser::Fixed(Principal::for_user("ana"));
+  let result = runner::served::play_with(&script, config, Arc::new(services), auth, Arc::clone(&policy));
+  assert_eq!(result, Ok(Verdict::Passed), "{codec}");
+  assert_eq!(policy.checks.load(Ordering::SeqCst), 2 * checks);
+  assert_eq!(counter.0.load(Ordering::SeqCst), 2 * effects);
+}
+
+#[test]
+fn authorizes_renamed_fields() {
+  for codec in ["cbor", "json"] {
+    inspect_calls(
+      codec,
+      [
+        send_call(2, "test/read", r#"[{"owner_id": "ana"}]"#, 0, codec),
+        expect_error(2, r#"{6: 3, 7: "arguments do not match the method signature", 45: true}"#),
+        send_call(4, "test/read", r#"[{"owner": "bob", "owner_id": "ana"}]"#, 0, codec),
+        expect_error(4, r#"{6: 7, 7: "not allowed to call this method", 45: true}"#),
+        send_call(6, "test/read", r#"[{"owner": "ana", "owner_id": "bob"}]"#, 0, codec),
+        expect_result(6, r#""ana""#, codec),
+      ],
+      2,
+      1,
+    );
+  }
+}
+
+#[test]
+fn denies_unknown_variants() {
+  for codec in ["cbor", "json"] {
+    inspect_calls(
+      codec,
+      [
+        send_call(2, "test/name", r#"["Busy"]"#, 0, codec),
+        expect_error(2, r#"{6: 7, 7: "not allowed to call this method", 45: true}"#),
+        send_call(4, "test/name", r#"["Ready"]"#, 0, codec),
+        expect_result(4, r#""Ready""#, codec),
+      ],
+      2,
+      1,
+    );
+  }
+}
+
+#[test]
+fn authorizes_streams_once_with_only_the_start_arguments() {
+  for codec in ["cbor", "json"] {
+    inspect_calls(
+      codec,
+      [
+        send_call(2, "test/count", "[0]", 0, codec),
+        expect_result(2, "0", codec),
+        send_call(4, "test/send", r#"["Ready"]"#, 1, codec),
+        expect_item(4, r#""Ready""#, codec),
+        expect_end(4),
+        send_call(6, "test/first", "[]", 2, codec),
+        send_item(6, "2", codec),
+        expect_credit(6, 1),
+        expect_result(6, "2", codec),
+        send_call(8, "test/echo", "[]", 3, codec),
+        send_item(8, "3", codec),
+        expect_credit(8, 1),
+        expect_item(8, "3", codec),
+        send_end(8),
+        expect_end(8),
+      ],
+      4,
+      0,
+    );
   }
 }
 
