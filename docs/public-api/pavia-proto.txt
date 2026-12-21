@@ -1216,6 +1216,7 @@ impl pavia_proto::caps::Caps
 impl pavia_proto::contract::Fingerprint
 impl pavia_proto::data::Codec
 impl pavia_proto::data::DataLimits
+impl pavia_proto::error::ErrorStatus
 impl pavia_proto::error::ProtocolError
 impl pavia_proto::frame::Frame
 impl pavia_proto::frame::FrameType
@@ -2329,6 +2330,7 @@ pub const fn pavia_proto::caps::Capability::name(self) -> &'static str
 pub const fn pavia_proto::contract::Fingerprint::bytes(&self) -> [u8; 32]
 pub const fn pavia_proto::contract::Fingerprint::new([u8; 32]) -> Self
 pub const fn pavia_proto::data::Codec::name(self) -> &'static str
+pub const fn pavia_proto::error::ErrorStatus::try_new(pavia_proto::registry::StatusCode) -> core::result::Result<Self, pavia_proto::error::OkIsNotAnError>
 pub const fn pavia_proto::session::CallRefused::code(self) -> pavia_proto::registry::StatusCode
 pub const fn pavia_proto::session::CallRefused::msg(self) -> &'static str
 pub const fn pavia_proto::session::Session::is_ended(&self) -> bool

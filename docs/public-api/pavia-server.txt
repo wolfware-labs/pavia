@@ -519,6 +519,7 @@ impl<D> core::panic::unwind_safe::UnwindSafe for pavia_server::sessions::CallErr
 impl<D> pavia_server::methods::HandlerError<D>
 impl<D> pavia_server::methods::StatusError<D>
 impl<D> pavia_server::sessions::CallError<D>
+impl<E: pavia_server::service::ServiceError> core::convert::From<E> for pavia_server::methods::HandlerError<E>
 impl<H, F> pavia_server::websocket::Accept for H where H: core::ops::function::Fn(pavia_server::websocket::Transport) -> F + core::clone::Clone + core::marker::Send + core::marker::Sync + 'static, F: core::future::future::Future<Output = ()> + core::marker::Send + 'static
 impl<H: core::clone::Clone> core::clone::Clone for pavia_server::websocket::Endpoint<H>
 impl<H: core::fmt::Debug> core::fmt::Debug for pavia_server::websocket::Endpoint<H>
@@ -1366,6 +1367,7 @@ pub fn pavia_server::methods::HandlerError<D>::try_from(U) -> core::result::Resu
 pub fn pavia_server::methods::HandlerError<D>::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
 pub fn pavia_server::methods::HandlerError<D>::type_id(&self) -> core::any::TypeId
 pub fn pavia_server::methods::HandlerError<D>::unexpected(impl core::convert::Into<alloc::boxed::Box<(dyn core::error::Error + core::marker::Send + core::marker::Sync)>>) -> Self
+pub fn pavia_server::methods::HandlerError<E>::from(E) -> Self
 pub fn pavia_server::methods::InvalidMethodName::borrow(&self) -> &T
 pub fn pavia_server::methods::InvalidMethodName::borrow_mut(&mut self) -> &mut T
 pub fn pavia_server::methods::InvalidMethodName::clone(&self) -> Self
@@ -2062,6 +2064,7 @@ pub use pavia_server::auth::AuthFailure
 pub use pavia_server::codec
 pub use pavia_server::contract
 pub use pavia_server::proto
+pub use pavia_server::service::ServiceError
 pub use pavia_server::service::client
 pub use pavia_server::service::service
 pub use pavia_server::sessions::InvalidUserId
