@@ -1180,8 +1180,8 @@ pub const pavia_server::sessions::DEFAULT_CALL_DEADLINE: core::time::Duration
 pub const pavia_server::sessions::DEFAULT_MAX_GROUPS: usize
 pub const pavia_server::websocket::SUBPROTOCOL: &str
 pub enum pavia_server::service::NoDetail
-pub fn pavia_server::auth::AllowAll::authorize(&self, &pavia_server::auth::MethodRequest<'_>) -> impl core::future::future::Future<Output = core::result::Result<pavia_server::auth::Decision, alloc::boxed::Box<(dyn core::error::Error + core::marker::Send + core::marker::Sync)>>> + core::marker::Send
-pub fn pavia_server::auth::AllowAll::authorize(&self, &pavia_server::auth::MethodRequest<'_>) -> impl core::future::future::Future<Output = core::result::Result<pavia_server::auth::Decision, alloc::boxed::Box<(dyn core::error::Error + core::marker::Send + core::marker::Sync)>>> + core::marker::Send
+pub fn pavia_server::auth::AllowAll::authorize(&self, &pavia_server::auth::MethodRequest<'_>) -> impl core::future::future::Future<Output = pavia_server::auth::Authorization> + core::marker::Send
+pub fn pavia_server::auth::AllowAll::authorize(&self, &pavia_server::auth::MethodRequest<'_>) -> impl core::future::future::Future<Output = pavia_server::auth::Authorization> + core::marker::Send
 pub fn pavia_server::auth::AllowAll::borrow(&self) -> &T
 pub fn pavia_server::auth::AllowAll::borrow_mut(&mut self) -> &mut T
 pub fn pavia_server::auth::AllowAll::clone(&self) -> Self
@@ -1196,7 +1196,7 @@ pub fn pavia_server::auth::AllowAll::try_into(self) -> core::result::Result<U, <
 pub fn pavia_server::auth::AllowAll::type_id(&self) -> core::any::TypeId
 pub fn pavia_server::auth::Authenticator::authenticate(&self, core::option::Option<&pavia_proto::frame::Auth>, &pavia_server::auth::RequestContext) -> impl core::future::future::Future<Output = core::result::Result<pavia_server::auth::Principal, pavia_proto::session::AuthFailure>> + core::marker::Send
 pub fn pavia_server::auth::Authenticator::schemes(&self) -> &[alloc::string::String]
-pub fn pavia_server::auth::Authorizer::authorize(&self, &pavia_server::auth::MethodRequest<'_>) -> impl core::future::future::Future<Output = core::result::Result<pavia_server::auth::Decision, alloc::boxed::Box<(dyn core::error::Error + core::marker::Send + core::marker::Sync)>>> + core::marker::Send
+pub fn pavia_server::auth::Authorizer::authorize(&self, &pavia_server::auth::MethodRequest<'_>) -> impl core::future::future::Future<Output = pavia_server::auth::Authorization> + core::marker::Send
 pub fn pavia_server::auth::Decision::borrow(&self) -> &T
 pub fn pavia_server::auth::Decision::borrow_mut(&mut self) -> &mut T
 pub fn pavia_server::auth::Decision::clone(&self) -> Self
@@ -1837,6 +1837,7 @@ pub type pavia_server::auth::AllowAll::Error = <U as core::convert::TryFrom<T>>:
 pub type pavia_server::auth::AllowAll::Error = never
 pub type pavia_server::auth::AllowAll::Output = T
 pub type pavia_server::auth::AllowAll::Owned = T
+pub type pavia_server::auth::Authorization = core::result::Result<pavia_server::auth::Decision, alloc::boxed::Box<(dyn core::error::Error + core::marker::Send + core::marker::Sync)>>
 pub type pavia_server::auth::Decision::Error = <U as core::convert::TryFrom<T>>::Error
 pub type pavia_server::auth::Decision::Error = never
 pub type pavia_server::auth::Decision::Output = T
