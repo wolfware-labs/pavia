@@ -72,7 +72,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Upgrade request context
 
-`Authenticator::authenticate` borrows a `RequestContext` after HELLO. In 0.2.0 the context no longer implements `Clone`. The server releases it when authentication ends, before WELCOME or REJECT. Copy only what you need later. Your application owns any copies it makes.
+`Authenticator::authenticate` borrows a `RequestContext` after HELLO. In 0.2.0 the context no longer implements `Clone`, `UnwindSafe` or `RefUnwindSafe`. The server releases it when authentication ends, before WELCOME or REJECT. Copy only what you need later. Your application owns any copies it makes.
+
+If a closure passed to `catch_unwind` captures `&RequestContext`, check that a panic cannot leave any captured state inconsistent, including state in extensions. Only then wrap the closure in `std::panic::AssertUnwindSafe`.
 
 - `context.header("x-request-id")` returns the first value as bytes. Header names ignore case.
 - `context.cookie("sid")` returns the first matching cookie across all `Cookie` fields. It skips an entire field if `HeaderValue::to_str` fails. A sibling subdomain's cookie can appear first. Validate the session and configure [browser origins](#browser-origins) when you use cookies.

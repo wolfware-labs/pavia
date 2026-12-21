@@ -1,5 +1,6 @@
 //! Route construction, HTTP requests over persistent loopback connections,
 //! connecting through each accept loop and a unary call on a welcomed session.
+//! `axum/tcp/connect_extension` reads a tower extension during authentication.
 //! `axum/tcp/app` reads a 1 MiB application response through `pavia_axum::serve`.
 
 use std::hint::black_box;

@@ -26,6 +26,9 @@
 //! `endpoint/with_manifest` prepares the manifest for publication. Under `endpoint/loopback/`,
 //! `contract` reads all its bytes and `contract_large` reads a manifest larger than the pipe.
 //! `contract_not_modified` checks a 304 with a matching tag and `contract_method` checks a 405 for POST.
+//! `endpoint/loopback/headers_100` accepts 100 headers near the limit and
+//! `endpoint/loopback/headers_431` rejects an oversized request.
+//! `session/loopback/connect_cookie` authenticates a session with a cookie.
 //! The connection benchmarks cover
 //! the upgrade, HELLO, WELCOME and registration (§7.1, §7.2, §13.4), and connecting and closing
 //! with 25 bidirectional handlers waiting for items (`session/loopback/end_open_calls`, §7.7).
