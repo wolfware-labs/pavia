@@ -133,10 +133,10 @@ fn method_counts(services: &Services) -> (usize, usize) {
   })
 }
 
-struct Declarations(Batch<'static>);
+struct Declarations(Batch);
 
 impl Service for Declarations {
-  fn into_batch(self) -> Batch<'static> {
+  fn into_batch(self) -> Batch {
     self.0
   }
 }

@@ -597,15 +597,15 @@ pub(crate) mod registration {
   use crate::service::Services;
 
   /// One service's methods, staged together for registration.
-  pub enum Batch<'a> {
+  pub enum Batch {
     /// Methods the server handles.
-    Server(Vec<(&'a str, MethodEntry<Handler>)>),
+    Server(Vec<(&'static str, MethodEntry<Handler>)>),
     /// Methods the client handles.
-    Client(Vec<(&'a str, MethodEntry<()>)>),
+    Client(Vec<(&'static str, MethodEntry<()>)>),
   }
 
   /// Registers the entire batch after checking its names, signatures and types against the existing services.
-  pub fn register_service(services: &mut Services, batch: Batch<'_>) -> Result<(), RegisterError> {
+  pub fn register_service(services: &mut Services, batch: Batch) -> Result<(), RegisterError> {
     let mut staged = MethodRegistry::new();
     let methods = &mut services.registry;
     match batch {

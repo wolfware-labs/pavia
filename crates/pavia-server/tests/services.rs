@@ -31,7 +31,7 @@ impl<T: Greeting> From<Arc<T>> for GreetingService<T> {
 }
 
 impl<T: Greeting> Service for GreetingService<T> {
-  fn into_batch(self) -> Batch<'static> {
+  fn into_batch(self) -> Batch {
     let handler = Handler::new(0, move |_| {
       let this = Arc::clone(&self.0);
       async move {
@@ -46,7 +46,7 @@ impl<T: Greeting> Service for GreetingService<T> {
 struct CallbackClient;
 
 impl Service for CallbackClient {
-  fn into_batch(self) -> Batch<'static> {
+  fn into_batch(self) -> Batch {
     Batch::Client(vec![("hello/greet", MethodEntry::notify(()))])
   }
 }
@@ -71,22 +71,22 @@ fn call() -> MethodEntry<Handler> {
   MethodEntry::call(Handler::new(0, |_| async { Value::Null }))
 }
 
-struct Declarations(Batch<'static>);
+struct Declarations(Batch);
 
 impl Service for Declarations {
-  fn into_batch(self) -> Batch<'static> {
+  fn into_batch(self) -> Batch {
     self.0
   }
 }
 
-fn rejected(batch: Batch<'static>) -> RegisterError {
+fn rejected(batch: Batch) -> RegisterError {
   let mut services = Services::new();
   register_server_method(&mut services, "hello/manual", call().idempotent()).unwrap();
   register_client_method(&mut services, "hello/manual", MethodEntry::notify(())).unwrap();
   rejected_by(&mut services, batch)
 }
 
-fn rejected_by(services: &mut Services, batch: Batch<'static>) -> RegisterError {
+fn rejected_by(services: &mut Services, batch: Batch) -> RegisterError {
   let before = manifest::render("app", services).unwrap();
   let error = services.add(Declarations(batch)).unwrap_err();
   assert_eq!(manifest::render("app", services).unwrap(), before);
@@ -166,7 +166,7 @@ fn rejects_types_conflicting_with_a_previous_registration_on_either_side() {
   }
 }
 
-fn batches(names: [&'static str; 2]) -> [Batch<'static>; 2] {
+fn batches(names: [&'static str; 2]) -> [Batch; 2] {
   [
     Batch::Server(names.map(|name| (name, call())).into()),
     Batch::Client(names.map(|name| (name, MethodEntry::call(()))).into()),
@@ -196,7 +196,7 @@ fn reports_bad_signatures_before_later_duplicates() {
   }
 }
 
-fn batches_with_conflicting_entry(later: &'static str) -> [Batch<'static>; 2] {
+fn batches_with_conflicting_entry(later: &'static str) -> [Batch; 2] {
   [
     Batch::Server(vec![
       ("hello/a", call().returns::<Shared>().error::<other::Shared>()),

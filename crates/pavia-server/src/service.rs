@@ -51,7 +51,7 @@ impl Services {
 #[diagnostic::on_unimplemented(message = "{Self} is not a service. Declare it with #[service] or #[client]")]
 pub trait Service {
   #[doc(hidden)]
-  fn into_batch(self) -> Batch<'static>;
+  fn into_batch(self) -> Batch;
 }
 
 /// The default detail type for methods that declare no error detail.

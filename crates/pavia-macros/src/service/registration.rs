@@ -45,7 +45,7 @@ pub(super) fn expand(hub: &Path, mut item: ItemTrait, methods: &[Method], side: 
       #vis struct #companion;
 
       impl #hub::Service for #companion {
-        fn into_batch(self) -> #hub::Batch<'static> {
+        fn into_batch(self) -> #hub::Batch {
           #hub::Batch::Client(::std::vec![#(#entries),*])
         }
       }
@@ -74,7 +74,7 @@ pub(super) fn expand(hub: &Path, mut item: ItemTrait, methods: &[Method], side: 
     }
 
     impl<#implementation: #name> #hub::Service for #companion<#implementation> {
-      fn into_batch(self) -> #hub::Batch<'static> {
+      fn into_batch(self) -> #hub::Batch {
         #hub::Batch::Server(::std::vec![#(#entries),*])
       }
     }
