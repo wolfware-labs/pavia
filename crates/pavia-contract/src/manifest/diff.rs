@@ -50,7 +50,7 @@ impl<'a> Change<'a> {
 pub enum Rule {
   /// A service, method, channel namespace or datagram topic was added.
   EntryAdded,
-  /// A named type was added. Each use of the type is checked separately.
+  /// A named type was added. The change is reported once at `types.<Name>`, not at each use.
   TypeAdded,
   /// A struct gained an optional field that older senders can omit.
   OptionalFieldAdded,
