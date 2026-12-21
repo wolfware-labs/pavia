@@ -4,7 +4,11 @@ import { join, relative, resolve } from "node:path";
 
 const [, , mode, work, target, output, nightly] = process.argv;
 const sealed = new Map([["pavia-contract", ["MapKey", "OptionField"]]]);
-const sealedPublic = new Map([["pavia-server", [["websocket", "Accept", "sealed::Sealed"]]]]);
+const sealedPublic = new Map([["pavia-server", [
+  { module: "websocket", name: "Accept", bound: "sealed::Sealed" },
+  { module: "service", name: "NotifyTarget", source: "proxy", bound: "sealed::Notify", method: "send_notification" },
+  { module: "service", name: "CallTarget", source: "proxy", bound: "sealed::Call", method: "send_call" },
+]]]);
 const sealedHub = new Map([["pavia-server", ["Settle", "Context", "Failure", "Input", "Output"]]]);
 const macroImplemented = new Map([["pavia-server", [["service", "Service"]]]]);
 const read = (file) => readFileSync(file, "utf8");
@@ -212,21 +216,37 @@ function compilerItems(items, index, paths) {
   return generated;
 }
 
+function publicSeal(item, { bound, method }, owner, index, paths) {
+  const seal = item?.inner.trait?.bounds.find((b) => b.trait_bound?.trait.path === bound)?.trait_bound.trait;
+  if (!seal || paths[seal.id]?.path.join("::") !== owner + "::" + bound) return;
+  if (bound === "sealed::Notify") {
+    const args = seal.args?.angle_bracketed;
+    const sent = args?.args[0]?.type?.qualified_path;
+    if (args?.args.length !== 1 || args.constraints.length || sent?.name !== "Sent" ||
+      sent.self_type.generic !== "Self" || sent.trait?.id !== item.id) return;
+  } else if (seal.args) return;
+  if (method && !index[seal.id]?.inner.trait?.items.some((id) =>
+    index[id]?.name === method && index[id].inner.function?.has_body === false)) return;
+  return seal.id;
+}
+
 function* sealedTraits(crate, top, index, paths, exports) {
   const ids = new Map();
   for (const name of sealed.get(crate) ?? []) {
     const item = top.find((i) => (i.inner.use?.name ?? i.name) === name);
     ids.set(name, item?.inner.use?.id ?? item?.id);
   }
-  for (const [module, name, bound] of sealedPublic.get(crate) ?? []) {
+  for (const rule of sealedPublic.get(crate) ?? []) {
+    const { module, name, source } = rule;
     const parent = top.find((item) => item.name === module && item.inner.module);
-    const item = parent?.inner.module.items.map((id) => index[id]).find((i) => i.name === name && i.inner.trait);
+    const entry = parent?.inner.module.items.map((id) => index[id]).find((i) => (i.inner.use?.name ?? i.name) === name);
+    const item = source ? index[entry?.inner.use?.id] : entry;
+    const owner = [crate.replaceAll("-", "_"), module, source].filter(Boolean).join("::");
     const visible = parent?.visibility === "public" && !isHidden(parent) &&
-      item?.visibility === "public" && !isHidden(item) && item.crate_id === 0;
-    const trait = visible ? item.inner.trait : undefined;
-    const seal = trait?.bounds.find((b) => b.trait_bound?.trait.path === bound)?.trait_bound.trait.id;
-    const expected = [crate.replaceAll("-", "_"), module, bound].join("::");
-    yield { name: module + "::" + name, id: item?.id, trait, seal: paths[seal]?.path.join("::") === expected ? seal : undefined };
+      entry?.visibility === "public" && !isHidden(entry) && item?.visibility === "public" && !isHidden(item) &&
+      item.crate_id === 0 && paths[item.id]?.path.join("::") === owner + "::" + name;
+    const seal = visible ? publicSeal(item, rule, owner, index, paths) : undefined;
+    yield { name: module + "::" + name, id: item?.id, trait: item?.inner.trait, seal };
   }
   if (exports) {
     for (const name of sealedHub.get(crate) ?? []) ids.set(name, exports.get(name));

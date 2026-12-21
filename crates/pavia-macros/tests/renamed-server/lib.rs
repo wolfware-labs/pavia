@@ -12,6 +12,7 @@ pub trait Relay {
 pub trait Callback {
   #[pavia(notify)]
   fn receive(message: Message);
+  fn lookup(id: u64) -> Result<Message, String>;
 }
 
 #[test]

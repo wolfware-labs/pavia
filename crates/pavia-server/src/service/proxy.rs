@@ -113,6 +113,7 @@ impl sealed::Notify<bool> for CallingSession<'_> {
   }
 }
 
+/// Sends a generated notification after checking its client declaration.
 pub async fn notify<C: 'static, T: NotifyTarget>(
   target: &T,
   method: &'static str,
@@ -124,6 +125,7 @@ pub async fn notify<C: 'static, T: NotifyTarget>(
 
 type Decode<D> = fn(Value, DataLimits) -> Result<D, TypedError>;
 
+/// Calls a declared client method and decodes its result.
 pub async fn call<C: 'static, T: CallTarget, R: ContractValue, D>(
   target: &T,
   method: &'static str,
