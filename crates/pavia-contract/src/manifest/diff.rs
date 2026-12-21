@@ -48,23 +48,41 @@ impl<'a> Change<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[non_exhaustive]
 pub enum Rule {
+  /// A service, method, channel namespace or datagram topic was added.
   EntryAdded,
+  /// A named type was added. Each use of the type is checked separately.
   TypeAdded,
+  /// A struct gained an optional field that older senders can omit.
   OptionalFieldAdded,
+  /// An enum that was already open gained a variant.
   OpenEnumVariantAdded,
+  /// Only documentation or the top-level application name changed. The fingerprint is unchanged.
   DocsOrNameEdited,
+  /// A closed enum now accepts unknown variants.
   EnumOpened,
+  /// A method now declares that it is idempotent.
   IdempotentEnabled,
+  /// A channel namespace now supports history.
   HistoryEnabled,
+  /// A struct gained a required field that older senders omit.
   RequiredFieldAdded,
+  /// An item was removed or renamed. A rename removes the old name.
   Removed,
+  /// An enum that was previously closed gained a variant.
   ClosedEnumVariantAdded,
+  /// A type, shape or kind changed. This includes a reference to a different named type.
   TypeShapeOrKindChanged,
+  /// A method gained a parameter.
   ParameterAdded,
+  /// An open enum now rejects unknown variants.
   EnumClosed,
+  /// A method no longer declares that it is idempotent.
   IdempotentDisabled,
+  /// A datagram topic changed its mode or direction.
   DatagramModeOrDirectionChanged,
+  /// A new `snapshot`, `presence_info`, `subscribe` or `error` replaces an empty data section.
   DataSectionAdded,
+  /// No other rule covers the change, so the checker treats it as breaking.
   Unlisted,
 }
 
