@@ -170,7 +170,7 @@ CI runs layers 1-6 on every PR once they exist; layer 7 nightly.
 ### Capabilities
 - [ ] **C3.1 Method registry** keyed by `"service/method"`, case-sensitive, separate namespaces for server and client methods (§8.1). Hand-written registration is fine; macros come in M8.
 - [ ] **C3.2 Unary calls** (client → server): CALL → handler → RESULT; argument array decoding into handler parameters.
-- [ ] **C3.3 Callee validation order** (§8.2): RESOURCE_EXHAUSTED (concurrency, first), UNIMPLEMENTED, INVALID_ARGUMENT (shape), INVALID_ARGUMENT (args), then authorization (hook placeholder).
+- [ ] **C3.3 Callee validation order** (§8.2). Check concurrency (RESOURCE_EXHAUSTED), method lookup (UNIMPLEMENTED), shape (INVALID_ARGUMENT) and arguments (INVALID_ARGUMENT) in order. At step five the server runs the method authorizer before dispatch.
 - [ ] **C3.4 Structured errors** (§8.4): status code + message + optional typed detail; unexpected failures and panics → INTERNAL with a generic message unless development mode is on.
 - [ ] **C3.5 Panic isolation:** a panicking handler produces ERROR INTERNAL; session and server survive.
 - [ ] **C3.6 Concurrency:** calls on different streams run concurrently; `max_calls` enforced (§6.5) with RESOURCE_EXHAUSTED.
@@ -494,7 +494,7 @@ None of this changes the wire. The typed path produces the frames and the manife
 - [ ] **C12.1 AUTH_EXPIRING** notices driven by credential expiry reported by the authenticator.
 - [ ] **C12.2 AUTH_REFRESH / AUTH_RESULT** in-band; different principal → AUTH_RESULT PERMISSION_DENIED; invalid or expired → AUTH_RESULT UNAUTHENTICATED; malformed → REQUEST_ERROR INVALID_ARGUMENT; session continues with old credential until expiry.
 - [ ] **C12.3 Expiry enforcement:** no refresh → CLOSE UNAUTHENTICATED (configurable grace, default 0 s); an AUTH_REFRESH received before the close is processed first; detached sessions run no expiry timer and are checked at resume.
-- [ ] **C12.4 Authorization hooks** per method (with access to principal, method, metadata, and decoded arguments), applied to calls and to every inbound NOTIFY (denied → dropped and logged), and per channel subscription.
+- [ ] **C12.4 Authorization hooks**. The server checks validated CALL and NOTIFY requests against the session principal, registered method, metadata and decoded arguments. It drops denied notifications and limits denial logs per session and method. Two tasks remain open. Support the same per-method requirements in macro and manual registration, and authorize channel subscriptions.
 - [ ] **C12.5 Interceptor pipeline** around calls, notifications and session lifecycle: global and per-service, deterministic order, can short-circuit with a status, can observe/transform errors, applies to streaming calls at call start (document whether items are intercepted).
 - [ ] **C12.6 TS runtime:** token provider callback; automatic refresh on AUTH_EXPIRING.
 - [ ] **C12.7 Authorization re-evaluation** on AUTH_REFRESH, on resume, and on an optional interval or policy signal (§7.5); revoked channels get UNSUBSCRIBED code 1.

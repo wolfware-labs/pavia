@@ -136,6 +136,77 @@ impl<'a> MethodRequest<'a> {
 ///
 /// Keep sensitive data out of errors, panic payloads and application logs. The session logs
 /// bounded, escaped fault text and can disclose it to the caller in development mode.
+///
+/// To migrate an existing two-input policy, call
+/// `self.allowed(request.principal(), request.method()).await` inside `authorize`.
+/// Return `Ok(Decision::Allow)` for true and `Ok(Decision::Deny)` for false.
+///
+/// # Checking an editor's access
+///
+/// This service stores documents by user ID. Only an editor may edit their own document.
+/// The first argument identifies the owner. The service expects `rev` to be the text `"1"`.
+/// The application supplies the set of editors. A caller cannot grant access by sending
+/// a role in metadata. If the role lookup fails, `members` is `None`.
+///
+/// ```
+/// use std::collections::HashSet;
+/// use std::error::Error;
+/// use pavia_server::auth::{Authorizer, Decision, MethodRequest};
+/// use pavia_server::proto::data::Value;
+/// use pavia_server::proto::frame::{Meta, MetaName, MetaValue};
+///
+/// type Outcome = Result<Decision, Box<dyn Error + Send + Sync>>;
+///
+/// struct Editors {
+///     members: Option<HashSet<String>>,
+/// }
+///
+/// impl Editors {
+///     fn decide(&self, user: Option<&str>, method: &str, args: &[Value], meta: Option<&Meta>) -> Outcome {
+///         let Some(user) = user else { return Ok(Decision::Deny) };
+///         let members = self.members.as_ref().ok_or("role lookup unavailable")?;
+///         let owner = matches!(args, [Value::Text(owner)] if owner == user);
+///         let rev = MetaName::try_from("rev")?;
+///         let current = matches!(meta.and_then(|m| m.get(&rev)), Some(MetaValue::Text(v)) if v == "1");
+///         if method == "docs/edit" && members.contains(user) && owner && current {
+///             return Ok(Decision::Allow);
+///         }
+///         Ok(Decision::Deny)
+///     }
+/// }
+///
+/// impl Authorizer for Editors {
+///     async fn authorize(&self, request: &MethodRequest<'_>) -> Outcome {
+///         self.decide(
+///             request.principal().user(),
+///             request.method().as_str(),
+///             request.arguments(),
+///             request.meta(),
+///         )
+///     }
+/// }
+///
+/// let editors = Editors { members: Some(HashSet::from(["alice".to_owned()])) };
+/// let mut meta = Meta::new();
+/// meta.insert(MetaName::try_from("rev")?, MetaValue::Text("1".into()));
+/// let alice = [Value::Text("alice".into())];
+/// assert_eq!(editors.decide(Some("alice"), "docs/edit", &alice, Some(&meta))?, Decision::Allow);
+///
+/// meta.insert(MetaName::try_from("role")?, MetaValue::Text("editor".into()));
+/// let bob = [Value::Text("bob".into())];
+/// assert_eq!(editors.decide(Some("bob"), "docs/edit", &bob, Some(&meta))?, Decision::Deny);
+/// # assert_eq!(editors.decide(None, "docs/edit", &alice, Some(&meta))?, Decision::Deny);
+/// # assert_eq!(editors.decide(Some("alice"), "docs/delete", &alice, Some(&meta))?, Decision::Deny);
+/// # assert_eq!(editors.decide(Some("alice"), "docs/edit", &bob, Some(&meta))?, Decision::Deny);
+/// # assert_eq!(editors.decide(Some("alice"), "docs/edit", &[], Some(&meta))?, Decision::Deny);
+/// # assert_eq!(editors.decide(Some("alice"), "docs/edit", &alice, None)?, Decision::Deny);
+/// # meta.insert(MetaName::try_from("rev")?, MetaValue::Text("2".into()));
+/// # assert_eq!(editors.decide(Some("alice"), "docs/edit", &alice, Some(&meta))?, Decision::Deny);
+/// # meta.insert(MetaName::try_from("rev")?, MetaValue::Bytes(vec![b'1'].into()));
+/// # assert_eq!(editors.decide(Some("alice"), "docs/edit", &alice, Some(&meta))?, Decision::Deny);
+/// # assert!(Editors { members: None }.decide(Some("alice"), "docs/edit", &alice, Some(&meta)).is_err());
+/// # Ok::<(), Box<dyn Error + Send + Sync>>(())
+/// ```
 pub trait Authorizer: Send + Sync {
   /// Return a decision, or an error if the policy could not evaluate the request.
   fn authorize(

@@ -83,7 +83,11 @@ Each call borrows the same `Greeter` through `&self`. Use `GreetingService::from
 
 Method documentation stays private unless you add `#[pavia(docs)]` to a method or its trait. The trait setting publishes every method's literal docs in the manifest. Anyone who can reach a published manifest can read them.
 
-`Permissive` and `AllowAll` accept every client in this example. Replace them with your own authentication and authorization hooks before you expose the endpoint. Disable TLS early data at the listener, or configure the terminating proxy to reject early requests or forward them with `Early-Data: 1` so the endpoint can refuse them with 425 Too Early. The `pavia_server::manifest` module exports the manifest of the registered methods, which [`pavia-cli`](https://crates.io/crates/pavia-cli) turns into a TypeScript client for [`@pavia/client`](https://www.npmjs.com/package/@pavia/client). A larger server with streams and server-initiated calls is the [`demo` example](https://github.com/wolfware-labs/pavia/blob/main/crates/pavia-server/examples/demo.rs).
+`Permissive` accepts every client as anonymous. `AllowAll` permits every method. Replace both before you expose the endpoint. The [`Authorizer` example](https://docs.rs/pavia-server/latest/pavia_server/auth/trait.Authorizer.html) checks an editor's role, the document owner and the revision before dispatch.
+
+Disable TLS early data at the listener, or configure the terminating proxy to reject early requests or forward them with `Early-Data: 1` so the endpoint can refuse them with 425 Too Early.
+
+The `pavia_server::manifest` module exports the manifest of the registered methods, which [`pavia-cli`](https://crates.io/crates/pavia-cli) turns into a TypeScript client for [`@pavia/client`](https://www.npmjs.com/package/@pavia/client). A larger server with streams and server-initiated calls is the [`demo` example](https://github.com/wolfware-labs/pavia/blob/main/crates/pavia-server/examples/demo.rs).
 
 ## Browser origins
 
