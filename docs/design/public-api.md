@@ -1,4 +1,4 @@
-# Reviewing the public Rust API
+# Reviewing the public Rust and TypeScript APIs
 
 The [crate boundaries](sans-io.md) apply to every public signature, including trait bounds, aliases and
 re-exports. Only the adapter may expose axum types. Each library denies missing documentation. Review
@@ -86,3 +86,67 @@ Regenerate after a rebase too. Review the resulting diff before committing.
 PAVIA_UPDATE_PUBLIC_API=1 bash scripts/check-public-api.sh
 git diff -- docs/public-api
 ```
+
+## TypeScript client
+
+Review each supported import against its own [listing](../typescript-api/).
+
+| Import | Consumers | Listing |
+|---|---|---|
+| `@pavia/client` | Applications | [index.txt](../typescript-api/index.txt) |
+| `@pavia/client/generated` | Generated clients | [generated.txt](../typescript-api/generated.txt) |
+| `@pavia/client/wire` | Protocol tools | [wire.txt](../typescript-api/wire.txt) |
+
+Client maintainers own the package paths, export conditions, types and runtime names. Codegen
+maintainers also check that generated callers work against the packed client. For each changed
+entry, explain what callers observe and how they can migrate. Compile an affected caller when a
+signature changes. A text comparison alone cannot decide compatibility.
+
+The first lines show runtime exports and the type and value roles of each public name. References
+such as `generated.CallSignature` point to the declaration's public entry. A private brand records
+that instances have a private member even if its name changes. [files.txt](../typescript-api/files.txt)
+records condition order, targets and the entries that reach each declaration file. A file marked
+`internal` supplies no declaration to the public signatures. Review that inventory when adding,
+moving or removing an entry. Update the package checks and README import lists with it.
+
+### Compare and refresh
+
+From `clients/typescript`, use Node.js 24 and the pinned pnpm 12.24.0. The workspace uses native
+`tsc` 7.0.2 to emit declarations and the TypeScript 6.0.3 compiler API to read them. The latter
+comes from `@typescript/typescript6` 6.0.2. The checker reads the target and libraries from
+`tsconfig.base.json`.
+
+```sh
+corepack pnpm install --frozen-lockfile
+node --test typescript-api.test.mjs
+node check-typescript-api.mjs
+```
+
+The default command builds into a fresh directory. The required `typescript` job uses `--built`
+after a clean build. The `package` job runs `--packed DIR` on the extracted package. That mode
+checks declarations and JavaScript without requiring workspace sources. The import smoke tests
+run separately. For a read-only copy of all listings, append `--print`.
+
+For an intentional change, regenerate locally, review every changed entry and commit the listings
+with the source. Refresh again after a rebase. CI rejects updates.
+
+```sh
+PAVIA_UPDATE_PUBLIC_API=1 node check-typescript-api.mjs
+git diff -- ../../docs/typescript-api
+git status --short -- ../../docs/typescript-api
+node check-typescript-api.mjs
+```
+
+When a Dependabot group updates either compiler, check both reported versions and update the
+version checks and this guide in that PR. Compare the same client with both toolchains. Review
+the emitted declarations and the printed diff before refreshing locally. Use “tool change, no
+API change” only if the exposed contract is unchanged. Describe any API changes separately.
+
+## R7. Review a release candidate
+
+Compare the TypeScript listings with the last published package. Verify the archive against the
+registry's SHA-512 integrity before extracting it. Run `node check-typescript-api.mjs --packed DIR --print`
+on its extracted package and on the candidate. Record the reviewed commit and the SHA-256 of
+each file in `docs/typescript-api`, including the inventory. Link each subsequent change to its
+reviewed diff and record both hashes. Rebuild from the release tag and check the packed client
+against those listings. Investigate any difference before relying on the review.

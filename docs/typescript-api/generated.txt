@@ -1,0 +1,206 @@
+./generated
+runtime Handlers mapFailures
+type BidiStreamHandler
+type BidiStreamSignature
+type CallHandler
+type CallSignature
+type ClientMethod
+type ClientStreamHandler
+type ClientStreamSignature
+type ContractType
+type EnumValue
+type Field
+type+value Handlers
+type NamedType
+type NotifyHandler
+type NotifySignature
+type Primitive
+type ServerStreamHandler
+type ServerStreamSignature
+type Types
+type Variant
+value mapFailures
+
+export type BidiStreamHandler = (args: readonly unknown[], items: AsyncIterable<unknown>, context: index.CallContext) => AsyncIterable<unknown> | Iterable<unknown>;
+
+export interface BidiStreamSignature extends NotifySignature {
+    readonly accepts: ContractType;
+    readonly yields: ContractType;
+    readonly error?: ContractType | undefined;
+    readonly idempotent?: boolean | undefined;
+}
+
+export type CallHandler = (args: readonly unknown[], context: index.CallContext) => unknown;
+
+export interface CallSignature extends NotifySignature {
+    readonly returns: ContractType;
+    readonly error?: ContractType | undefined;
+    readonly idempotent?: boolean | undefined;
+}
+
+export type ClientMethod = {
+    readonly kind: "call";
+    readonly signature: CallSignature;
+    readonly run: CallHandler;
+} | {
+    readonly kind: "notify";
+    readonly signature: NotifySignature;
+    readonly run: NotifyHandler;
+} | {
+    readonly kind: "serverStream";
+    readonly signature: ServerStreamSignature;
+    readonly run: ServerStreamHandler;
+} | {
+    readonly kind: "clientStream";
+    readonly signature: ClientStreamSignature;
+    readonly run: ClientStreamHandler;
+} | {
+    readonly kind: "bidiStream";
+    readonly signature: BidiStreamSignature;
+    readonly run: BidiStreamHandler;
+};
+
+export type ClientStreamHandler = (args: readonly unknown[], items: AsyncIterable<unknown>, context: index.CallContext) => unknown;
+
+export interface ClientStreamSignature extends NotifySignature {
+    readonly accepts: ContractType;
+    readonly returns: ContractType;
+    readonly error?: ContractType | undefined;
+    readonly idempotent?: boolean | undefined;
+}
+
+export type ContractType = Primitive | {
+    readonly option: ContractType;
+} | {
+    readonly list: ContractType;
+} | {
+    readonly map: ContractType;
+} | {
+    readonly tuple: readonly ContractType[];
+} | {
+    readonly struct: {
+        readonly fields: readonly Field[];
+    };
+} | {
+    readonly ref: string;
+};
+
+export type EnumValue = {
+    readonly kind: string;
+    readonly value?: unknown;
+} | {
+    readonly kind: "Unknown";
+    readonly name: string;
+};
+
+export interface Field {
+    readonly name: string;
+    readonly local?: string | undefined;
+    readonly type: ContractType;
+    readonly optional?: boolean | undefined;
+    readonly docs?: string | undefined;
+}
+
+export declare class Handlers {
+    get size(): number;
+    call(signature: CallSignature, run: CallHandler): this;
+    notify(signature: NotifySignature, run: NotifyHandler): this;
+    serverStream(signature: ServerStreamSignature, run: ServerStreamHandler): this;
+    clientStream(signature: ClientStreamSignature, run: ClientStreamHandler): this;
+    bidiStream(signature: BidiStreamSignature, run: BidiStreamHandler): this;
+    methods(): ReadonlyMap<string, ClientMethod>;
+    private __brand;
+}
+
+export type NamedType = {
+    readonly struct: {
+        readonly fields: readonly Field[];
+    };
+    readonly docs?: string | undefined;
+} | {
+    readonly enum: {
+        readonly variants: readonly Variant[];
+        readonly open?: boolean | undefined;
+    };
+    readonly docs?: string | undefined;
+} | {
+    readonly alias: ContractType;
+    readonly docs?: string | undefined;
+};
+
+export type NotifyHandler = (args: readonly unknown[], context: index.NotifyContext) => unknown;
+
+export interface NotifySignature {
+    readonly method: string;
+    readonly params: readonly ContractType[];
+    readonly types: Types;
+}
+
+export type Primitive = "unit" | "bool" | "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "f32" | "f64" | "string" | "bytes" | "timestamp" | "uuid" | "any";
+
+export type ServerStreamHandler = (args: readonly unknown[], context: index.CallContext) => AsyncIterable<unknown> | Iterable<unknown>;
+
+export interface ServerStreamSignature extends NotifySignature {
+    readonly yields: ContractType;
+    readonly error?: ContractType | undefined;
+    readonly idempotent?: boolean | undefined;
+}
+
+export type Types = Readonly<Record<string, NamedType>>;
+
+export interface Variant {
+    readonly name: string;
+    readonly type?: ContractType | undefined;
+    readonly docs?: string | undefined;
+}
+
+export interface index.CallContext {
+    readonly signal: AbortSignal;
+    readonly meta: index.Meta | undefined;
+    readonly deadline: number | undefined;
+}
+
+export type index.Meta = ReadonlyMap<string, string | Uint8Array>;
+
+export interface index.NotifyContext {
+    readonly meta: index.Meta | undefined;
+}
+
+export declare const index.StatusCode: {
+    readonly OK: 0;
+    readonly CANCELLED: 1;
+    readonly UNKNOWN: 2;
+    readonly INVALID_ARGUMENT: 3;
+    readonly DEADLINE_EXCEEDED: 4;
+    readonly NOT_FOUND: 5;
+    readonly ALREADY_EXISTS: 6;
+    readonly PERMISSION_DENIED: 7;
+    readonly RESOURCE_EXHAUSTED: 8;
+    readonly FAILED_PRECONDITION: 9;
+    readonly ABORTED: 10;
+    readonly OUT_OF_RANGE: 11;
+    readonly UNIMPLEMENTED: 12;
+    readonly INTERNAL: 13;
+    readonly UNAVAILABLE: 14;
+    readonly DATA_LOSS: 15;
+    readonly UNAUTHENTICATED: 16;
+};
+export type index.StatusCode = (typeof index.StatusCode)[keyof typeof index.StatusCode];
+
+export declare class index.StatusError extends Error {
+    readonly code: index.StatusCode;
+    readonly name: string;
+    readonly detail: unknown;
+    readonly nx: boolean;
+    readonly meta: index.Meta | undefined;
+    constructor(code: index.StatusCode, message: string, fields?: index.StatusErrorFields);
+}
+
+export interface index.StatusErrorFields {
+    readonly detail?: unknown;
+    readonly nx?: boolean | undefined;
+    readonly meta?: index.Meta | undefined;
+    readonly cause?: unknown;
+}
+
+export declare function mapFailures<T>(stream: AsyncIterable<T>, map: (error: index.StatusError) => index.StatusError): AsyncIterableIterator<T>;

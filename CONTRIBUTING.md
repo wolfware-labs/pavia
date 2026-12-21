@@ -17,8 +17,8 @@ Dependencies between issues are GitHub relationships, not text: a capability lis
   `cargo test --workspace --locked`, `scripts/check-deps.sh` and `bash scripts/check-public-api.sh`.
   The [public API guide](docs/design/public-api.md) lists the pinned tools and explains when to use
   `PAVIA_UPDATE_PUBLIC_API=1`.
-- In `clients/typescript`, run `pnpm typecheck`, `pnpm lint` and `pnpm test`. When you change the client's behavior,
-  also run the browser specs in `packages/e2e/README.md`.
+- In `clients/typescript`, run `pnpm typecheck`, `pnpm lint`, `pnpm test` and `node check-typescript-api.mjs`.
+  When you change the client's behavior, also run the browser specs in `packages/e2e/README.md`.
 - The TypeScript client uses the pnpm version in `packageManager` (`clients/typescript/package.json`). The package scripts call `pnpm` again, so that version has to come first on your `PATH`: run `corepack enable` (add `--install-directory <dir>` when corepack's default folder is not writable or not first on `PATH`; the folder must already exist), or install pnpm 12 or later yourself. In `clients/typescript`, `pnpm --version` prints the pinned version. An older pnpm fails with `ERR_PNPM_UNSUPPORTED_ENGINE`. Dependency build scripts are refused unless the package is listed under `allowBuilds` in `pnpm-workspace.yaml`, and a PR that adds an entry says why the package needs its script.
 - The fuzz crates under `crates/*/fuzz` keep lockfiles of their own, and CI fails when one is stale. After changing a crate's dependencies, refresh each fuzz lockfile:
   1. In the fuzz folder, run `cargo metadata --format-version 1 > /dev/null`. It adds what is missing, at the newest versions.
