@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
-  copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync,
+  copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import process from "node:process";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
@@ -111,6 +112,13 @@ test("qualifies the other entry's State when both entries declare State", (t) =>
     "export interface State { local: number; next: Other }",
   ].join("\n"));
   assert.match(render().get("index.txt"), /next: generated\.State/);
+});
+
+test("preserves standard library namespaces in public signatures", (t) => {
+  const { entry, render } = fixture(t);
+  const signature = "export declare function format(locale: Intl.Locale): string;";
+  entry(".", signature, "export function format(locale) { return locale.toString(); }");
+  assert.ok(render().get("index.txt").includes(signature));
 });
 
 test("rejects a namespace import in a public type with its file name", (t) => {
@@ -274,6 +282,8 @@ test("rejects unsupported, ambiguous and missing targets and links outside the p
 
 test("bounds file count and total input before reading files", async (t) => {
   const { MAX_BYTES, MAX_FILES } = await import("./typescript-api.mjs");
+  assert.equal(MAX_FILES, 256);
+  assert.equal(MAX_BYTES, 8 * 1024 * 1024);
   const { entry, write, render, root, manifest } = fixture(t);
   const declaration = "export {};";
   entry(".", declaration);
@@ -361,10 +371,42 @@ function project(t, { stubCompiler = false } = {}) {
   return { root, client, saved, write, pass, fail, update };
 }
 
+test("the CLI still checks arguments when import.meta.main is unavailable", (t) => {
+  const { root, fail } = project(t);
+  const cli = join(root, "clients/typescript/check-typescript-api.mjs");
+  writeFileSync(cli, "delete import.meta.main;\n" + readFileSync(cli, "utf8"));
+  fail(["--unknown"], /usage: node check-typescript-api/);
+});
+
 test("the CLI checks both compiler versions before rendering", (t) => {
   const { fail } = project(t, { stubCompiler: true });
   fail(["--built", "--print"], /expected tsc 7\.0\.2 and TypeScript API 6\.0\.3, got tsc 7\.0\.1/);
 });
+
+for (const rollbackFails of [false, true]) {
+  const outcome = rollbackFails ? "keeps the backup after a failed rollback" : "restores the reviewed files";
+  test("a failed listing install " + outcome, async (t) => {
+    const { root, saved } = project(t);
+    const cli = join(root, "clients/typescript/check-typescript-api.mjs");
+    const { refresh } = await import(pathToFileURL(cli).href);
+    mkdirSync(saved, { recursive: true });
+    writeFileSync(join(saved, "index.txt"), "reviewed");
+    function rename(from, to) {
+      if (basename(from) === "next") throw new Error("install failed");
+      if (rollbackFails && basename(from) === "previous") throw new Error("rollback failed");
+      renameSync(from, to);
+    }
+    const output = new Map([["index.txt", "replacement"]]);
+    assert.throws(() => refresh(output, rename), rollbackFails ? /rollback failed/ : /install failed/);
+    const docs = dirname(saved);
+    const folders = readdirSync(docs);
+    assert.equal(folders.length, 1);
+    if (rollbackFails) assert.match(folders[0], /^\.typescript-api-/);
+    else assert.equal(folders[0], "typescript-api");
+    const original = rollbackFails ? join(docs, folders[0], "previous") : saved;
+    assert.equal(readFileSync(join(original, "index.txt"), "utf8"), "reviewed");
+  });
+}
 
 test("a failed listing write leaves no staging directory or changes to reviewed files", (t) => {
   const { client, saved, pass, fail, update } = project(t);

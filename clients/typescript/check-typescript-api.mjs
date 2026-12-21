@@ -6,6 +6,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import process from "node:process";
+import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { listings } from "./typescript-api.mjs";
 
@@ -92,7 +93,7 @@ function compare(output, saved, work) {
   if (changed) throw new Error("TypeScript API listings changed");
 }
 
-function refresh(output) {
+export function refresh(output, rename = renameSync) {
   const parent = dirname(reviewed);
   mkdirSync(parent, { recursive: true });
   const stage = mkdtempSync(join(parent, ".typescript-api-"));
@@ -103,12 +104,12 @@ function refresh(output) {
     mkdirSync(next);
     for (const [name, text] of output) writeFileSync(join(next, name), text);
     const replace = lstatSync(reviewed, { throwIfNoEntry: false });
-    if (replace) renameSync(reviewed, old);
+    if (replace) rename(reviewed, old);
     try {
-      renameSync(next, reviewed);
+      rename(next, reviewed);
       installed = true;
     } catch (error) {
-      if (replace) renameSync(old, reviewed);
+      if (replace) rename(old, reviewed);
       throw error;
     }
   } finally {
@@ -136,7 +137,7 @@ function main() {
   }
 }
 
-if (import.meta.main) {
+if (import.meta.main ?? (process.argv[1] === fileURLToPath(import.meta.url))) {
   try {
     main();
   } catch (error) {

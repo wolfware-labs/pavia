@@ -122,18 +122,18 @@ function graph(files, js) {
     if (!module) throw new Error("missing module " + file);
     return checker.getExportsOfModule(module).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
   }
-  return { checker, program, exportsOf, names };
-}
-
-function resolveAlias(checker, symbol, file) {
-  const resolved = symbol?.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
-  if (resolved?.flags & ts.SymbolFlags.Module) {
-    const node = symbol.declarations?.[0];
-    const kind = node && ts.isNamespaceImport(node) ? "namespace import" : "module";
-    const source = node?.getSourceFile()?.fileName ?? file;
-    throw new Error("unsupported " + kind + " " + symbol.name + " in " + source);
+  function resolveAlias(symbol, file) {
+    const resolved = symbol?.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
+    if (resolved?.flags & ts.SymbolFlags.Module &&
+        resolved.declarations?.some((decl) => sources.has(decl.getSourceFile().fileName))) {
+      const node = symbol.declarations?.[0];
+      const kind = node && ts.isNamespaceImport(node) ? "namespace import" : "module";
+      const source = node?.getSourceFile()?.fileName ?? file;
+      throw new Error("unsupported " + kind + " " + symbol.name + " in " + source);
+    }
+    return resolved;
   }
-  return resolved;
+  return { checker, program, exportsOf, resolveAlias, names };
 }
 
 function exportsValue(types, source, symbol, seen = new Set()) {
@@ -171,7 +171,7 @@ function bind(entries, types, runtime) {
     const values = [];
     entry.exports = types.exportsOf(entry.types).map((symbol) => {
       const name = symbol.name;
-      const declaration = resolveAlias(types.checker, symbol, entry.types);
+      const declaration = types.resolveAlias(symbol, entry.types);
       if (name === "default" || !declaration.declarations) {
         throw new Error("unsupported export " + name + " in " + entry.key);
       }
@@ -186,7 +186,7 @@ function bind(entries, types, runtime) {
       return { name, declaration, role: roles.join("+") };
     });
     entry.runtime = runtime.exportsOf(entry.runtime).map((symbol) => {
-      const declaration = resolveAlias(runtime.checker, symbol, entry.runtime);
+      const declaration = runtime.resolveAlias(symbol, entry.runtime);
       if (!declaration.declarations) throw new Error("unresolved runtime export " + symbol.name);
       return symbol.name;
     });
@@ -243,7 +243,7 @@ function render(entry, types, names, reached) {
     function visit(node) {
       if (ts.isImportTypeNode(node)) throw new Error("unsupported inline import type");
       if (ts.isIdentifier(node)) {
-        const symbol = resolveAlias(checker, checker.getSymbolAtLocation(node), entry.types);
+        const symbol = types.resolveAlias(checker.getSymbolAtLocation(node), entry.types);
         const decl = symbol?.declarations?.[0];
         if (decl && reached.has(decl.getSourceFile().fileName) && topLevel(decl)) {
           return ts.factory.createIdentifier(refer(symbol));
