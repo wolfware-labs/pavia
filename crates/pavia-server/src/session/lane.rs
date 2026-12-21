@@ -178,7 +178,7 @@ impl<'a> Lane<'a> {
         }
       };
       self.current = Some(next.name);
-      self.running.spawn(run(
+      self.running.spawn(deliver(
         next.name.clone(),
         next.method.handler().clone(),
         next.context,
@@ -190,7 +190,7 @@ impl<'a> Lane<'a> {
   }
 }
 
-async fn run<Z: Authorizer>(
+async fn deliver<Z: Authorizer>(
   method_name: MethodName,
   handler: Handler,
   context: HandlerContext,
