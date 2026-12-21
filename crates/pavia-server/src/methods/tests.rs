@@ -15,9 +15,9 @@ use tokio::sync::mpsc;
 
 use super::{
   AcceptError, Accepts, Delivered, EndpointContext, Finished, Handler, HandlerContext, HandlerError, InvalidMethodName,
-  ItemError, Kind, MethodEntry, MethodName, MethodRegistry, Pull, RegisterError, StatusError, Undeclared, Yielded, Yields,
+  ItemError, MethodEntry, MethodName, MethodRegistry, Pull, RegisterError, StatusError, Undeclared, Yielded, Yields,
 };
-use crate::__private::register_typed;
+use crate::__private::{Kind, register_typed};
 use crate::auth::Principal;
 use crate::manifest::{Problem, SignatureError};
 use crate::service::Services;

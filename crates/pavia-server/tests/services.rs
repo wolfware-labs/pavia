@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use pavia_server::__private::{Batch, Handler, MethodEntry, register_client_method, register_server_method};
+use pavia_server::__private::{Batch, Handler, MethodEntry, register_client_method, register_server_method, register_service};
 use pavia_server::manifest;
 use pavia_server::methods::RegisterError;
 use pavia_server::proto::data::Value;
@@ -88,7 +88,7 @@ fn rejected(batch: Batch) -> RegisterError {
 
 fn rejected_by(services: &mut Services, batch: Batch) -> RegisterError {
   let before = manifest::render("app", services).unwrap();
-  let error = services.add(Declarations(batch)).unwrap_err();
+  let error = register_service(services, batch).unwrap_err();
   assert_eq!(manifest::render("app", services).unwrap(), before);
   error
 }
