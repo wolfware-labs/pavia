@@ -237,7 +237,7 @@ impl fmt::Debug for RequestContext {
     f.debug_struct("RequestContext")
       .field("headers", &self.headers.keys().collect::<Vec<_>>())
       .field("peer", &self.peer)
-      .finish()
+      .finish_non_exhaustive()
   }
 }
 

@@ -131,6 +131,10 @@ fn never_prints_credentials() {
     .headers
     .insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer auth-marker"));
   for printed in [format!("{request:?}"), format!("{request:#?}")] {
+    assert!(
+      printed.trim_end().strip_suffix('}').unwrap().trim_end().ends_with(".."),
+      "{printed}"
+    );
     assert!(printed.contains("cookie") && printed.contains("x-pavia-test"));
     for value in ["c00kie", "second-marker", "auth-marker", "yes"] {
       assert!(!printed.contains(value));
