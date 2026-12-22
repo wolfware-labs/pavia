@@ -78,7 +78,7 @@ If a closure passed to `catch_unwind` captures `&RequestContext`, check that a p
 
 - `context.header("x-request-id")` returns the first value as bytes. Header names ignore case.
 - `context.cookie("sid")` returns the first matching cookie across all `Cookie` fields. It skips an entire field if `HeaderValue::to_str` fails. A sibling subdomain's cookie can appear first. Validate the session and configure [browser origins](#browser-origins) when you use cookies.
-- `context.extension::<RequestId>()` borrows a value that the HTTP host or middleware inserted. The host must bound the size of each extension, including any copies of request data. A destructor that panics can prevent other extensions from being dropped.
+- `context.extension::<RequestId>()` borrows a value that the HTTP host or middleware inserted. The host must bound the size of each extension, including any copies of request data. A cloned request `HeaderValue`, `Uri` or `HeaderMap` can keep the entire HTTP read buffer alive until authentication ends. A host that enables hyper's `preserve_header_case` keeps the buffer the same way. If you need data from the request, insert an owned value derived from it. A destructor that panics can prevent other extensions from being dropped.
 - `context.peer()` returns the socket address the driver supplied, if available. Behind a proxy this can be the proxy's address. Never trust a client-supplied forwarding header.
 
 The context's `Debug` output includes the peer and header names. Keep credentials out of URLs, logs and tracing fields. Never log header values, cookies or extension contents.

@@ -8,9 +8,15 @@ Rules: The only crate that may name axum types in its public API.
 
 ## Authenticate a mounted request
 
-A tower layer can insert a typed value in `request.extensions_mut()`. The authenticator can borrow it with `context.extension::<RequestId>()`, even across an await. The server releases the [request context](../pavia-server/README.md#upgrade-request-context) before WELCOME or REJECT. Copy only the individual values you need to keep. Bound the data your middleware inserts. The 64 KiB upgrade header limit excludes extensions.
+A tower layer can insert a typed value in `request.extensions_mut()`. The authenticator can borrow it with `context.extension::<RequestId>()`, even across an await. When tower-http forwards an incoming `x-request-id`, its `RequestId` can share the request buffer. Cloning a request `HeaderValue`, `Uri`, `HeaderMap` or body `Bytes` can keep hyper's whole read buffer alive until authentication ends. Insert an owned value such as a `String` or a header rebuilt with `HeaderValue::from_bytes(v.as_bytes())`.
 
-Use `context.peer()` for the socket peer, even if the request also carries `ConnectInfo<Peer>`. A client can supply its own forwarding headers. The context has no URI field, but axum's `OriginalUri` extension can retain the query until authentication ends. Keep credentials out of URLs. The context's `Debug` output omits extension contents and header values. Keep them out of tracing fields too.
+The server releases the [request context](../pavia-server/README.md#upgrade-request-context) before WELCOME or REJECT. Copy only the individual values you need to keep. Bound the data your middleware inserts. The 64 KiB upgrade header limit excludes extensions.
+
+Use `context.peer()` for the socket peer, even if the request also carries `ConnectInfo<Peer>`. A client can supply its own forwarding headers.
+
+The adapter enables axum's `original-uri` feature even when you disable axum's default features. The router inserts `OriginalUri` on every route where it is absent. The Pavia mount removes it before handing the request to the endpoint, so the context holds no URI. Other routes keep the extension. Derive what you need from the URI in middleware and insert it as an owned value.
+
+Keep credentials out of URLs. The context's `Debug` output omits extension contents and header values. Keep them out of tracing fields too.
 
 ## Mount an endpoint
 

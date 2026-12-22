@@ -366,6 +366,8 @@ where
   /// The response table in [`crate::websocket`] covers the endpoint, the contract
   /// and other paths. An otherwise valid upgrade without an [`OnUpgrade`] extension gets 500.
   /// A successful upgrade starts the transport handler on a separate task.
+  /// On upgrade, every extension left on the request moves into the `RequestContext`, so hyper's
+  /// `preserve_header_case` map can keep the entire read buffer alive until authentication ends.
   ///
   /// # Panics
   ///

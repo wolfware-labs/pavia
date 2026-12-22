@@ -195,6 +195,9 @@ impl RequestContext {
 
   /// Borrows a value the HTTP host or middleware attached to the request.
   /// Middleware must bound what it inserts. The header limit does not cover extensions.
+  /// A value that shares the request's bytes, such as a clone of a request `HeaderValue`,
+  /// `Uri` or `HeaderMap`, keeps the host's whole HTTP read buffer alive until authentication
+  /// ends. If you need data from the request, insert an owned value derived from it.
   /// Destructors must not panic. A panic can skip other extension destructors.
   #[must_use]
   pub fn extension<T: Send + Sync + 'static>(&self) -> Option<&T> {
