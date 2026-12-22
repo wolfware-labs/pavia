@@ -398,9 +398,8 @@ async fn refuses_an_original_uri_that_grows_past_the_limit_when_rebuilt() {
   let (app, mut started) = observing("/");
   let (app, mut released) = track_release(app);
   let address = timed_listener(app, EXPECT_WITHIN).await;
-  let prefix = "http://localhost?";
-  let mut target = format!("{prefix}{}", "a".repeat(65_534 - prefix.len()));
-  assert_eq!(absolute_upgrade(address, &target).await, StatusCode::BAD_REQUEST);
+  let mut target = support::absolute_uri_at_limit();
+  assert_eq!(absolute_upgrade(address, &target).await, StatusCode::URI_TOO_LONG);
   assert_eq!(released.try_recv(), Ok(()));
   assert_eq!(started.try_recv(), Err(mpsc::error::TryRecvError::Empty));
 

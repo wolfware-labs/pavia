@@ -1,5 +1,6 @@
 //! Route construction, HTTP requests over persistent loopback connections,
 //! connecting through each accept loop and a unary call on a welcomed session.
+//! `axum/loopback/uri_too_long` checks the 414 response when rebuilding a URI adds a slash.
 //! `axum/tcp/connect_extension` reads a tower extension during authentication.
 //! `axum/tcp/app` reads a 1 MiB application response through `pavia_axum::serve`.
 
@@ -119,6 +120,18 @@ fn axum_benches(c: &mut Criterion) {
     &contract_path,
     "HTTP/1.1 200 OK\r\n",
     body.as_bytes(),
+  );
+
+  let root = serving(Config::new("/", &ValidConfig::default()), MethodRegistry::new());
+  let root_address = runtime.block_on(listen(router(root)));
+  http(
+    c,
+    &runtime,
+    root_address,
+    "axum/loopback/uri_too_long",
+    &support::absolute_uri_at_limit(),
+    "HTTP/1.1 414 URI Too Long\r\n",
+    &[],
   );
 
   let missing = runtime.block_on(async {

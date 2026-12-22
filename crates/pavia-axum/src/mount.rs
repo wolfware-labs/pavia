@@ -20,7 +20,7 @@ use crate::Peer;
 /// Use [`crate::serve()`] to supply [`ConnectInfo<Peer>`] and bound the wait for the HTTP
 /// request head. Without peer information both paths return 500 and the router logs the
 /// configuration error once. The session handshake deadline counts from accept.
-/// The router returns 400 if adding `/` for an empty path makes the rebuilt URI too long.
+/// The router answers 414 URI Too Long if adding `/` for an empty path makes the rebuilt URI too long.
 /// With peer information but no [`Handover`], as with [`axum::serve()`], Pavia responses
 /// have no write bound and the router logs one error per mount.
 ///
@@ -48,7 +48,7 @@ where
         }
         if let Some(OriginalUri(uri)) = request.extensions_mut().get_mut::<OriginalUri>() {
           let Ok(owned) = Uri::try_from(uri.to_string()) else {
-            return std::future::ready(StatusCode::BAD_REQUEST.into_response());
+            return std::future::ready(StatusCode::URI_TOO_LONG.into_response());
           };
           *uri = owned;
         }
