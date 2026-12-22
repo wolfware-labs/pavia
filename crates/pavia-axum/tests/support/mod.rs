@@ -70,11 +70,6 @@ pub async fn timed_listener(app: Router, limit: Duration) -> SocketAddr {
   address
 }
 
-pub fn absolute_uri_at_limit() -> String {
-  let prefix = "http://localhost?";
-  format!("{prefix}{}", "a".repeat(65_534 - prefix.len()))
-}
-
 pub fn upgrade_request(path: &str) -> hyper::Request<()> {
   let mut request = format!("ws://localhost{path}").into_client_request().unwrap();
   request

@@ -392,12 +392,18 @@ async fn absolute_upgrade(address: SocketAddr, target: &str) -> StatusCode {
   StatusCode::from_bytes(&status[9..]).unwrap()
 }
 
+/// An absolute-form target of 65,534 bytes, the longest URI the http crate parses.
+fn absolute_uri_at_limit() -> String {
+  let prefix = "http://localhost?";
+  format!("{prefix}{}", "a".repeat(65_534 - prefix.len()))
+}
+
 #[tokio::test]
 async fn upgrades_an_absolute_target_at_the_uri_limit() {
   let (app, mut started) = observing("/");
   let address = timed_listener(app, EXPECT_WITHIN).await;
   assert_eq!(
-    absolute_upgrade(address, &support::absolute_uri_at_limit()).await,
+    absolute_upgrade(address, &absolute_uri_at_limit()).await,
     StatusCode::SWITCHING_PROTOCOLS
   );
   timeout(EXPECT_WITHIN, started.recv()).await.unwrap().unwrap();
