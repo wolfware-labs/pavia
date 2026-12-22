@@ -1,0 +1,11 @@
+[
+  {
+    "path": [
+      "channels",
+      "a.b/c@d",
+      "history"
+    ],
+    "rule": "history_enabled",
+    "verdict": "compatible"
+  }
+]

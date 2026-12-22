@@ -1,0 +1,11 @@
+[
+  {
+    "path": [
+      "channels",
+      "room",
+      "subscribe"
+    ],
+    "rule": "data_section_added",
+    "verdict": "breaking"
+  }
+]

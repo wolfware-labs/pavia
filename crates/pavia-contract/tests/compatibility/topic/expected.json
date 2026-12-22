@@ -1,0 +1,10 @@
+[
+  {
+    "path": [
+      "datagrams",
+      "cursor"
+    ],
+    "rule": "entry_added",
+    "verdict": "compatible"
+  }
+]

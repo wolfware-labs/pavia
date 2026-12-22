@@ -5,9 +5,13 @@
 use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use pavia_contract::manifest::{Channel, Manifest, escaped_within};
+use pavia_contract::fingerprint::{Deviation, DeviationKind, FingerprintError, fingerprint};
+use pavia_contract::manifest::{Channel, Document, Manifest, Method, Service, escaped_within};
 use pavia_contract::name::{is_valid_manifest_name, is_valid_routing_name};
 use pavia_contract::schema::{Definition, Primitive, Type, Types};
+
+#[path = "../tests/support/large_diff.rs"]
+mod large_diff;
 
 const EXAMPLE: &str = include_str!("../../pavia-server/tests/manifest/example.json");
 
@@ -40,6 +44,64 @@ fn example(c: &mut Criterion) {
         .expect("the example manifest has a fingerprint")
     });
   });
+}
+
+fn fingerprints(c: &mut Criterion) {
+  let example = serde_json::from_str(EXAMPLE).unwrap();
+  assert_eq!(fingerprint(&example).unwrap(), Document::read(EXAMPLE).unwrap().fingerprint());
+  c.bench_function("manifest/fingerprint/json", |b| {
+    b.iter(|| fingerprint(black_box(&example)).unwrap());
+  });
+
+  let mut manifest = Manifest::new("large");
+  for index in 0..10_000 {
+    manifest = manifest.service(Service::new(format!("S{index:04}")).server_method(Method::notify("send")));
+  }
+  let mut refused: serde_json::Value = serde_json::from_str(&manifest.render().unwrap()).unwrap();
+  let services = refused["services"].as_array_mut().unwrap();
+  let last = services.len() - 1;
+  services.swap(last - 1, last);
+  services[0]["server_methods"][0]["params"] = serde_json::json!([]);
+  assert!(services[..last].is_sorted_by_key(|service| service["name"].as_str().unwrap()));
+  assert_eq!(
+    fingerprint(&refused),
+    Err(FingerprintError::NotCanonical(Deviation {
+      at: "$.services".into(),
+      kind: DeviationKind::Unsorted,
+    }))
+  );
+  c.bench_function("manifest/fingerprint/refused", |b| {
+    b.iter(|| fingerprint(black_box(&refused)));
+  });
+}
+
+fn compatibility(c: &mut Criterion) {
+  c.bench_function("manifest/document/read", |b| {
+    b.iter(|| Document::read(black_box(EXAMPLE)).unwrap());
+  });
+  let identity = Document::read(EXAMPLE).unwrap();
+  let mixed = (
+    Document::read(include_str!("../tests/compatibility/mixed-breaking/old.json")).unwrap(),
+    Document::read(include_str!("../tests/compatibility/mixed-breaking/new.json")).unwrap(),
+  );
+  let branching = (
+    Document::read(include_str!("../tests/compatibility/branching/old.json")).unwrap(),
+    Document::read(include_str!("../tests/compatibility/branching/new.json")).unwrap(),
+  );
+  let (before, after) = large_diff::manifests(1001);
+  let capped = (Document::read(&before).unwrap(), Document::read(&after).unwrap());
+  assert_eq!(capped.0.diff(&capped.1).unwrap().omitted(), 2);
+  for (name, before, after, changes) in [
+    ("over_cap", &capped.0, &capped.1, 1000),
+    ("identity", &identity, &identity, 0),
+    ("mixed", &mixed.0, &mixed.1, 2),
+    ("branching", &branching.0, &branching.1, 1),
+  ] {
+    assert_eq!(before.diff(after).unwrap().changes().len(), changes);
+    c.bench_function(&format!("manifest/diff/{name}"), |b| {
+      b.iter(|| black_box(before).diff(black_box(after)).unwrap());
+    });
+  }
 }
 
 fn chain(c: &mut Criterion) {
@@ -84,5 +146,5 @@ fn log_text(c: &mut Criterion) {
   group.finish();
 }
 
-criterion_group!(benches, example, chain, names, log_text);
+criterion_group!(benches, example, fingerprints, compatibility, chain, names, log_text);
 criterion_main!(benches);

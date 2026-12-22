@@ -1,0 +1,11 @@
+[
+  {
+    "path": [
+      "datagrams",
+      "cursor",
+      "mode"
+    ],
+    "rule": "datagram_mode_or_direction_changed",
+    "verdict": "breaking"
+  }
+]

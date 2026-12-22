@@ -1,0 +1,21 @@
+{
+  "pavia": 1,
+  "name": "app",
+  "services": [],
+  "channels": [],
+  "datagrams": [],
+  "types": {
+    "T": {
+      "enum": {
+        "variants": [
+          {
+            "name": "one"
+          },
+          {
+            "name": "two"
+          }
+        ]
+      }
+    }
+  }
+}

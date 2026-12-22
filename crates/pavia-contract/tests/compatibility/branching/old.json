@@ -1,0 +1,714 @@
+{
+  "pavia": 1,
+  "name": "app",
+  "services": [],
+  "channels": [],
+  "datagrams": [],
+  "types": {
+    "T39": {
+      "alias": "u8"
+    },
+    "T38": {
+      "struct": {
+        "fields": [
+          {
+            "name": "left",
+            "type": {
+              "ref": "T39"
+            }
+          },
+          {
+            "name": "right",
+            "type": {
+              "ref": "T39"
+            }
+          }
+        ]
+      }
+    },
+    "T37": {
+      "struct": {
+        "fields": [
+          {
+            "name": "left",
+            "type": {
+              "ref": "T38"
+            }
+          },
+          {
+            "name": "right",
+            "type": {
+              "ref": "T38"
+            }
+          }
+        ]
+      }
+    },
+    "T36": {
+      "struct": {
+        "fields": [
+          {
+            "name": "left",
+            "type": {
+              "ref": "T37"
+            }
+          },
+          {
+            "name": "right",
+            "type": {
+              "ref": "T37"
+            }
+          }
+        ]
+      }
+    },
+    "T35": {
+      "struct": {
+        "fields": [
+          {
+            "name": "left",
+            "type": {
+              "ref": "T36"
+            }
+          },
+          {
+            "name": "right",
+            "type": {
+              "ref": "T36"
+            }
+          }
+        ]
+      }
+    },
+    "T34": {
+      "struct": {
+        "fields": [
+          {
+            "name": "left",
+            "type": {
+              "ref": "T35"
+            }
+          },
+          {
+            "name": "right",
+            "type": {
+              "ref": "T35"
+            }
+          }
+        ]
+      }
+    },
+    "T33": {
+      "struct": {
+        "fields": [
+          {
+            "name": "left",
+            "type": {
+              "ref": "T34"
+            }
+          },
+          {
+            "name": "right",
+            "type": {
+              "ref": "T34"
+            }
+          }
+        ]
+      }
+    },
+    "T32": {
+      "struct": {
+        "fields": [
+          {
+            "name": "left",
+            "type": {
+              "ref": "T33"
+            }
+          },
+          {
+            "name": "right",
+            "type": {
+              "ref": "T33"
+            }
+          }
+        ]
+      }
+    },
+    "T31": {
+      "struct": {
+        "fields": [
+          {
+            "name": "left",
+            "type": {
+              "ref": "T32"
+            }
+          },
+          {
+            "name": "right",
+            "type": {
+              "ref": "T32"
+            }
+          }
+        ]
+      }
+    },
+    "T30": {
+      "struct": {
+        "fields": [
+          {
+            "name": "left",
+            "type": {
+              "ref": "T31"
+            }
+          },
+          {
+            "name": "right",
+            "type": {
+              "ref": "T31"
+            }
+          }
+        ]
+      }
+    },
+    "T29": {
+      "struct": {
+        "fields": [
+          {
+            "name": "left",
+            "type": {
+              "ref": "T30"
+            }
+          },
+          {
+            "name": "right",
+            "type": {
+              "ref": "T30"
+            }
+          }
+        ]
+      }
+    },
+    "T28": {
+      "struct": {
+        "fields": [
+          {
+            "name": "left",
+            "type": {
+              "ref": "T29"
+            }
+          },
+          {
+            "name": "right",
+            "type": {
+              "ref": "T29"
+            }
+          }
+        ]
+      }
+    },
+    "T27": {
+      "struct": {
+        "fields": [
+          {
+            "name": "left",
+            "type": {
+              "ref": "T28"
+            }
+          },
+          {
+            "name": "right",
+            "type": {
+              "ref": "T28"
+            }
+          }
+        ]
+      }
+    },
+    "T26": {
+      "struct": {
+        "fields": [
+          {
+            "name": "left",
+            "type": {
+              "ref": "T27"
+            }
+          },
+          {
+            "name": "right",
+            "type": {
+              "ref": "T27"
+            }
+          }
+        ]
+      }
+    },
+    "T25": {
+      "struct": {
+        "fields": [
+          {
+            "name": "left",
+            "type": {
+              "ref": "T26"
+            }
+          },
+          {
+            "name": "right",
+            "type": {
+              "ref": "T26"
+            }
+          }
+        ]
+      }
+    },
+    "T24": {
+      "struct": {
+        "fields": [
+          {
+            "name": "left",
+            "type": {
+              "ref": "T25"
+            }
+          },
+          {
+            "name": "right",
+            "type": {
+              "ref": "T25"
+            }
+          }
+        ]
+      }
+    },
+    "T23": {
+      "struct": {
+        "fields": [
+          {
+            "name": "left",
+            "type": {
+              "ref": "T24"
+            }
+          },
+          {
+            "name": "right",
+            "type": {
+              "ref": "T24"
+            }
+          }
+        ]
+      }
+    },
+    "T22": {
+      "struct": {
+        "fields": [
+          {
+            "name": "left",
+            "type": {
+              "ref": "T23"
+            }
+          },
+          {
+            "name": "right",
+            "type": {
+              "ref": "T23"
+            }
+          }
+        ]
+      }
+    },
+    "T21": {
+      "struct": {
+        "fields": [
+          {
+            "name": "left",
+            "type": {
+              "ref": "T22"
+            }
+          },
+          {
+            "name": "right",
+            "type": {
+              "ref": "T22"
+            }
+          }
+        ]
+      }
+    },
+    "T20": {
+      "struct": {
+        "fields": [
+          {
+            "name": "left",
+            "type": {
+              "ref": "T21"
+            }
+          },
+          {
+            "name": "right",
+            "type": {
+              "ref": "T21"
+            }
+          }
+        ]
+      }
+    },
+    "T19": {
+      "struct": {
+        "fields": [
+          {
+            "name": "left",
+            "type": {
+              "ref": "T20"
+            }
+          },
+          {
+            "name": "right",
+            "type": {
+              "ref": "T20"
+            }
+          }
+        ]
+      }
+    },
+    "T18": {
+      "struct": {
+        "fields": [
+          {
+            "name": "left",
+            "type": {
+              "ref": "T19"
+            }
+          },
+          {
+            "name": "right",
+            "type": {
+              "ref": "T19"
+            }
+          }
+        ]
+      }
+    },
+    "T17": {
+      "struct": {
+        "fields": [
+          {
+            "name": "left",
+            "type": {
+              "ref": "T18"
+            }
+          },
+          {
+            "name": "right",
+            "type": {
+              "ref": "T18"
+            }
+          }
+        ]
+      }
+    },
+    "T16": {
+      "struct": {
+        "fields": [
+          {
+            "name": "left",
+            "type": {
+              "ref": "T17"
+            }
+          },
+          {
+            "name": "right",
+            "type": {
+              "ref": "T17"
+            }
+          }
+        ]
+      }
+    },
+    "T15": {
+      "struct": {
+        "fields": [
+          {
+            "name": "left",
+            "type": {
+              "ref": "T16"
+            }
+          },
+          {
+            "name": "right",
+            "type": {
+              "ref": "T16"
+            }
+          }
+        ]
+      }
+    },
+    "T14": {
+      "struct": {
+        "fields": [
+          {
+            "name": "left",
+            "type": {
+              "ref": "T15"
+            }
+          },
+          {
+            "name": "right",
+            "type": {
+              "ref": "T15"
+            }
+          }
+        ]
+      }
+    },
+    "T13": {
+      "struct": {
+        "fields": [
+          {
+            "name": "left",
+            "type": {
+              "ref": "T14"
+            }
+          },
+          {
+            "name": "right",
+            "type": {
+              "ref": "T14"
+            }
+          }
+        ]
+      }
+    },
+    "T12": {
+      "struct": {
+        "fields": [
+          {
+            "name": "left",
+            "type": {
+              "ref": "T13"
+            }
+          },
+          {
+            "name": "right",
+            "type": {
+              "ref": "T13"
+            }
+          }
+        ]
+      }
+    },
+    "T11": {
+      "struct": {
+        "fields": [
+          {
+            "name": "left",
+            "type": {
+              "ref": "T12"
+            }
+          },
+          {
+            "name": "right",
+            "type": {
+              "ref": "T12"
+            }
+          }
+        ]
+      }
+    },
+    "T10": {
+      "struct": {
+        "fields": [
+          {
+            "name": "left",
+            "type": {
+              "ref": "T11"
+            }
+          },
+          {
+            "name": "right",
+            "type": {
+              "ref": "T11"
+            }
+          }
+        ]
+      }
+    },
+    "T9": {
+      "struct": {
+        "fields": [
+          {
+            "name": "left",
+            "type": {
+              "ref": "T10"
+            }
+          },
+          {
+            "name": "right",
+            "type": {
+              "ref": "T10"
+            }
+          }
+        ]
+      }
+    },
+    "T8": {
+      "struct": {
+        "fields": [
+          {
+            "name": "left",
+            "type": {
+              "ref": "T9"
+            }
+          },
+          {
+            "name": "right",
+            "type": {
+              "ref": "T9"
+            }
+          }
+        ]
+      }
+    },
+    "T7": {
+      "struct": {
+        "fields": [
+          {
+            "name": "left",
+            "type": {
+              "ref": "T8"
+            }
+          },
+          {
+            "name": "right",
+            "type": {
+              "ref": "T8"
+            }
+          }
+        ]
+      }
+    },
+    "T6": {
+      "struct": {
+        "fields": [
+          {
+            "name": "left",
+            "type": {
+              "ref": "T7"
+            }
+          },
+          {
+            "name": "right",
+            "type": {
+              "ref": "T7"
+            }
+          }
+        ]
+      }
+    },
+    "T5": {
+      "struct": {
+        "fields": [
+          {
+            "name": "left",
+            "type": {
+              "ref": "T6"
+            }
+          },
+          {
+            "name": "right",
+            "type": {
+              "ref": "T6"
+            }
+          }
+        ]
+      }
+    },
+    "T4": {
+      "struct": {
+        "fields": [
+          {
+            "name": "left",
+            "type": {
+              "ref": "T5"
+            }
+          },
+          {
+            "name": "right",
+            "type": {
+              "ref": "T5"
+            }
+          }
+        ]
+      }
+    },
+    "T3": {
+      "struct": {
+        "fields": [
+          {
+            "name": "left",
+            "type": {
+              "ref": "T4"
+            }
+          },
+          {
+            "name": "right",
+            "type": {
+              "ref": "T4"
+            }
+          }
+        ]
+      }
+    },
+    "T2": {
+      "struct": {
+        "fields": [
+          {
+            "name": "left",
+            "type": {
+              "ref": "T3"
+            }
+          },
+          {
+            "name": "right",
+            "type": {
+              "ref": "T3"
+            }
+          }
+        ]
+      }
+    },
+    "T1": {
+      "struct": {
+        "fields": [
+          {
+            "name": "left",
+            "type": {
+              "ref": "T2"
+            }
+          },
+          {
+            "name": "right",
+            "type": {
+              "ref": "T2"
+            }
+          }
+        ]
+      }
+    },
+    "T0": {
+      "struct": {
+        "fields": [
+          {
+            "name": "left",
+            "type": {
+              "ref": "T1"
+            }
+          },
+          {
+            "name": "right",
+            "type": {
+              "ref": "T1"
+            }
+          }
+        ]
+      }
+    }
+  }
+}

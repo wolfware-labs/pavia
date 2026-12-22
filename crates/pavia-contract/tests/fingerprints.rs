@@ -1,16 +1,18 @@
 //! Every fingerprint vector under `vectors/fingerprints/` (§12.5): a manifest gives exactly its
 //! `canonical` text and `fingerprint`, or is refused for its `error`.
 
-use pavia_contract::fingerprint::{FingerprintError, canonical, fingerprint};
+use pavia_contract::fingerprint::{DeviationKind, FingerprintError, canonical, fingerprint};
 
 fn kind(error: &FingerprintError) -> &'static str {
   match error {
-    FingerprintError::NotAnObject { .. } => "not_an_object",
-    FingerprintError::Null { .. } => "null",
-    FingerprintError::Default { .. } => "default",
-    FingerprintError::NotAnArray { .. } => "not_an_array",
-    FingerprintError::Unsorted { .. } => "unsorted",
-    FingerprintError::NotADouble { .. } => "not_a_double",
+    FingerprintError::NotAManifest(_) => "invalid",
+    FingerprintError::NotCanonical(d) => match d.kind {
+      DeviationKind::Default => "default",
+      DeviationKind::Missing => "missing",
+      DeviationKind::Unsorted => "unsorted",
+      DeviationKind::Spelling => "spelling",
+      _ => "other",
+    },
     _ => "other",
   }
 }
@@ -44,5 +46,5 @@ fn runs_every_fingerprint_vector() {
       count += 1;
     }
   }
-  assert!(count >= 10, "only {count} fingerprint vectors");
+  assert!(count >= 39, "only {count} fingerprint vectors");
 }
