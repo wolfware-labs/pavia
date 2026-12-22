@@ -305,8 +305,7 @@ impl Authenticator for ReadId {
     assert!(context.extension::<u128>().is_none());
     assert!(context.extension::<hyper::upgrade::OnUpgrade>().is_none());
     assert!(context.extension::<pavia_server::websocket::Handover>().is_none());
-    let uri = context.extension::<axum::extract::OriginalUri>().unwrap();
-    assert!(uri.0.query() == Some("query-marker"));
+    assert!(context.extension::<axum::extract::OriginalUri>().is_none());
     assert!(id.1 == "extension-marker");
     tracing::info!(?context, "auth reached");
     self.0.try_send((id.0, context.peer().unwrap())).unwrap();
@@ -394,17 +393,13 @@ async fn absolute_upgrade(address: SocketAddr, target: &str) -> StatusCode {
 }
 
 #[tokio::test]
-async fn refuses_an_original_uri_that_grows_past_the_limit_when_rebuilt() {
+async fn upgrades_an_absolute_target_at_the_uri_limit() {
   let (app, mut started) = observing("/");
-  let (app, mut released) = track_release(app);
   let address = timed_listener(app, EXPECT_WITHIN).await;
-  let mut target = support::absolute_uri_at_limit();
-  assert_eq!(absolute_upgrade(address, &target).await, StatusCode::URI_TOO_LONG);
-  assert_eq!(released.try_recv(), Ok(()));
-  assert_eq!(started.try_recv(), Err(mpsc::error::TryRecvError::Empty));
-
-  target.pop();
-  assert_eq!(absolute_upgrade(address, &target).await, StatusCode::SWITCHING_PROTOCOLS);
+  assert_eq!(
+    absolute_upgrade(address, &support::absolute_uri_at_limit()).await,
+    StatusCode::SWITCHING_PROTOCOLS
+  );
   timeout(EXPECT_WITHIN, started.recv()).await.unwrap().unwrap();
 }
 

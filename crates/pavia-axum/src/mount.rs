@@ -3,7 +3,7 @@ use std::sync::{Arc, Once};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{ConnectInfo, OriginalUri, Request};
-use axum::http::{StatusCode, Uri};
+use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::any;
 use pavia_server::websocket::{Endpoint, Handover, Transport};
@@ -20,7 +20,8 @@ use crate::Peer;
 /// Use [`crate::serve()`] to supply [`ConnectInfo<Peer>`] and bound the wait for the HTTP
 /// request head. Without peer information both paths return 500 and the router logs the
 /// configuration error once. The session handshake deadline counts from accept.
-/// The router answers 414 URI Too Long if adding `/` for an empty path makes the rebuilt URI too long.
+/// The router removes axum's [`OriginalUri`] before the endpoint sees the request, so the request
+/// context holds no copy of the URI.
 /// With peer information but no [`Handover`], as with [`axum::serve()`], Pavia responses
 /// have no write bound and the router logs one error per mount.
 ///
@@ -46,12 +47,7 @@ where
             tracing::error!("missing Handover, Pavia responses have no write bound; serve the router with pavia_axum::serve");
           });
         }
-        if let Some(OriginalUri(uri)) = request.extensions_mut().get_mut::<OriginalUri>() {
-          let Ok(owned) = Uri::try_from(uri.to_string()) else {
-            return std::future::ready(StatusCode::URI_TOO_LONG.into_response());
-          };
-          *uri = owned;
-        }
+        request.extensions_mut().remove::<OriginalUri>();
         endpoint.respond(request, peer.accepted(), Some(peer.addr())).map(Body::new)
       }
       None => {
