@@ -13,7 +13,7 @@
 //!  HTTP/2 or HTTP/3 on {path}, any method except CONNECT            ──▶ 405, Allow: CONNECT
 //!  HTTP/1.1 upgrade with a disallowed or repeated Origin            ──▶ 403, Connection: close
 //!  HTTP/2 or HTTP/3 CONNECT with a disallowed or repeated Origin    ──▶ 403
-//!  otherwise valid upgrade above the 64 KiB header limit           ──▶ 431
+//!  otherwise valid upgrade above the 64 KiB header limit            ──▶ 431
 //!  valid upgrade without a server upgrade handle                    ──▶ 500
 //!  GET {path}, Upgrade: websocket, Sec-WebSocket-Protocol: pavia.1  ──▶ 101, pavia.1 echoed
 //!  GET {path}, upgrade without pavia.1                              ──▶ 400
@@ -877,7 +877,7 @@ impl Transport {
     self.config.session()
   }
 
-  /// The upgrade request this transport arrived on.
+  /// Moves out the upgrade request this transport arrived on, for the one session that runs on it.
   #[must_use]
   pub(crate) fn take_context(&mut self) -> RequestContext {
     self.context.take().expect("one session per transport")

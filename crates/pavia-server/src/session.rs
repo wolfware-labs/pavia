@@ -197,6 +197,12 @@ impl Drop for PendingRequest {
 /// its original close reason. The application remains responsible for shared state, including
 /// state in the authenticator and authorizer.
 ///
+/// The session takes the request context from the transport and releases it when authentication
+/// ends, before WELCOME or REJECT. If dropping the context panics once the authenticator has
+/// returned, the session logs `request context drop panicked` and closes with INTERNAL, whatever
+/// the authenticator answered. Before HELLO, or as the session ends, it logs the panic and keeps
+/// its original close reason, such as HANDSHAKE_TIMEOUT.
+///
 /// When a deadline has passed and a whole message is already readable, the message goes in
 /// first: a late poll of this task is not the peer's silence. Past the idle deadline, a waiting
 /// message moves it instead of ending the session with IDLE_TIMEOUT, and a waiting CLOSE is
