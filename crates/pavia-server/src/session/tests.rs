@@ -3645,7 +3645,7 @@ async fn panic_after_a_paused_sleep_answers_internal_and_logs_once() {
 }
 
 #[tokio::test]
-async fn reads_the_undecodable_flag_on_every_way_a_handler_ends() {
+async fn reads_the_input_failure_on_every_way_a_handler_ends() {
   let (log, _logging) = capture_log();
   let returned = settled(async { Ok(Finished::Result(Arg::Null)) }, true, &[]).await;
   let failed = settled(async { Err(HandlerError::unexpected("decode")) }, true, &[]).await;
@@ -3676,7 +3676,7 @@ async fn answers_internal_for_a_panic_when_no_item_failed_to_decode() {
 }
 
 #[tokio::test]
-async fn answers_cancelled_over_the_undecodable_flag_whatever_the_handler_did() {
+async fn answers_cancelled_over_an_input_failure_whatever_the_handler_did() {
   let (log, _logging) = capture_log();
   let returned = settled(async { Ok(Finished::Result(Arg::Null)) }, true, &[Act::Cancel]).await;
   let panicked = settled(panics(), true, &[Act::Cancel]).await;
