@@ -5267,6 +5267,36 @@ async fn drops_and_logs_once_a_notification_with_arguments_that_do_not_fit() {
   assert!(record.lock().unwrap().is_empty());
 }
 
+#[tokio::test]
+async fn notification_detail_failure_is_logged_once() {
+  let (log, _guard) = capture_log();
+  let (mut methods, record, _) = notified();
+  let handler = Handler::fallible(0, |_| async {
+    let code = ErrorStatus::try_from(StatusCode::NotFound).unwrap();
+    let status = StatusError::new(code, "missing").with_detail(conversion::CheckedItem(0));
+    Err(crate::methods::into_handler_error(status.into(), |detail| {
+      pavia_codec::to_value(&detail)
+    }))
+  });
+  Arc::get_mut(&mut methods)
+    .unwrap()
+    .registry
+    .register_server_method("test/detail", MethodEntry::notify(handler))
+    .unwrap();
+  let (mut socket, _) = serving_notified(methods).await;
+  send(&mut socket, notification_frame("test/detail", &[0x80])).await;
+  send(&mut socket, notification_frame("test/fast", &[0x80])).await;
+  eventually(|| !record.lock().unwrap().is_empty(), "the next notification to run").await;
+  send(&mut socket, call_frame(2, "chat/ping", &[0x80])).await;
+  let answer = next_answer(&mut socket).await;
+  assert_eq!((answer.stream, answer.frame_type), (2, 0x13));
+  assert!(answer.header.is_empty());
+  assert_eq!(answer.data, [0xf6]);
+  assert_eq!(lines_naming(&log, "test/detail"), 1);
+  assert_eq!(lines_naming(&log, "notification failed unexpectedly"), 1);
+  assert_eq!(lines_naming(&log, "notification handler returned an error"), 0);
+}
+
 #[derive(Debug, thiserror::Error)]
 #[error("notifying failed")]
 struct NotifyFailed(#[source] io::Error);

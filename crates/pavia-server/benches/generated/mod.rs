@@ -3,6 +3,7 @@ mod conversion;
 
 use std::hint::black_box;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use conversion::CheckedItem;
 use criterion::Criterion;
@@ -16,7 +17,8 @@ use tokio::runtime::Builder;
 use tokio::sync::mpsc;
 
 use super::{
-  BIDI_ITEMS, END, ERROR, ITEM, ITEMS, RESULT, bidi_echo_round, call, client_notification, client_stream_round, stream_client,
+  BIDI_ITEMS, END, ERROR, ITEM, ITEMS, PanicOnDrop, RESULT, bidi_echo_round, call, client_notification, client_stream_round,
+  stream_client, with_silent_panics,
 };
 
 #[derive(Contract)]
@@ -48,6 +50,7 @@ trait Bench {
   async fn tick(&self, number: u64);
   async fn count(&self, #[pavia(yields)] items: Yields<u64>) -> Result<(), HandlerError>;
   async fn convert(&self, #[pavia(accepts)] items: Accepts<CheckedItem>);
+  async fn interrupted(&self, #[pavia(accepts)] items: Accepts<CheckedItem>, on_drop: bool);
   async fn upload(&self, #[pavia(accepts)] items: Accepts<u64>) -> Result<u64, HandlerError>;
   async fn echo(
     &self,
@@ -99,6 +102,17 @@ impl Bench for Worker {
 
   async fn convert(&self, mut items: Accepts<CheckedItem>) {
     let _ = items.next().await;
+  }
+
+  async fn interrupted(&self, mut items: Accepts<CheckedItem>, on_drop: bool) {
+    let _ = items.next().await;
+    if on_drop {
+      let dropped = AtomicBool::new(false);
+      let _guard = PanicOnDrop(&dropped);
+      std::future::pending().await
+    } else {
+      panic!("benchmark panic")
+    }
   }
 
   async fn upload(&self, mut items: Accepts<u64>) -> Result<u64, HandlerError> {
@@ -194,15 +208,22 @@ pub(super) fn macro_calls(c: &mut Criterion) {
   c.bench_function("session/generated/client_stream", |b| {
     b.iter(|| runtime.block_on(client_stream_round(&mut client)));
   });
-  let mut conversion_fault = || {
-    runtime.block_on(async {
-      let stream = client.upload("bench/convert", &[0x80], &[&[0]], false).await;
-      client.reply(stream).await
-    })
+  let mut measure_input = |name: &str, method: &str, args: &[u8]| {
+    let mut conversion_fault = || {
+      runtime.block_on(async {
+        let stream = client.upload(method, args, &[&[0]], false).await;
+        client.reply(stream).await
+      })
+    };
+    let reply = conversion_fault();
+    assert_eq!((reply.frame_type, reply.status()), (ERROR, Some(13)));
+    c.bench_function(&format!("session/generated/{name}"), |b| b.iter(&mut conversion_fault));
   };
-  let reply = conversion_fault();
-  assert_eq!((reply.frame_type, reply.status()), (ERROR, Some(13)));
-  c.bench_function("session/generated/conversion_fault", |b| b.iter(&mut conversion_fault));
+  measure_input("conversion_fault", "bench/convert", &[0x80]);
+  with_silent_panics(|| {
+    measure_input("conversion_panic", "bench/interrupted", &[0x81, 0xf4]);
+    measure_input("conversion_drop_panic", "bench/interrupted", &[0x81, 0xf5]);
+  });
 
   assert_eq!(runtime.block_on(bidi_echo_round(&mut client)), BIDI_ITEMS);
   c.bench_function("session/generated/bidi", |b| {

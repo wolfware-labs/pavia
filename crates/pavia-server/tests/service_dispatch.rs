@@ -1,5 +1,7 @@
 #[path = "support/conversion.rs"]
 mod conversion;
+#[path = "support/log.rs"]
+mod log;
 mod runner;
 mod support;
 
@@ -9,7 +11,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use conversion::CheckedItem;
 use pavia_server::auth::{Authorizer, Principal};
 use pavia_server::contract::Contract;
-use pavia_server::methods::{HandlerContext, HandlerError, MethodName, StatusError};
+use pavia_server::methods::{AcceptError, HandlerContext, HandlerError, MethodName, StatusError};
 use pavia_server::proto::data::Codec;
 use pavia_server::proto::error::ErrorStatus;
 use pavia_server::proto::registry::StatusCode;
@@ -37,11 +39,28 @@ impl ServiceError for State {
   }
 }
 
+impl ServiceError for CheckedItem {
+  fn into_status(self) -> StatusError<Self> {
+    StatusError::new(ErrorStatus::try_from(StatusCode::NotFound).unwrap(), "missing").with_detail(self)
+  }
+}
+
 #[service(rename = "test")]
 trait Probe {
   async fn count(&self, #[pavia(context)] ctx: HandlerContext, add: u32) -> u32;
   #[pavia(notify)]
   async fn bump(&self, value: u32);
+  async fn checked(&self, value: CheckedItem) -> u32;
+  #[pavia(notify)]
+  async fn note(&self, value: CheckedItem);
+  async fn output(&self, value: u32) -> CheckedItem;
+  async fn detail(&self, value: u32) -> Result<(), HandlerError<CheckedItem>>;
+  async fn exchange(
+    &self,
+    #[pavia(accepts)] source: Accepts<CheckedItem>,
+    #[pavia(yields)] sink: Yields<u32>,
+    exit: String,
+  ) -> Result<(), HandlerError>;
   async fn name(&self, value: State) -> String;
   async fn repeat(&self, value: State) -> State;
   async fn reject(&self, value: State) -> Result<(), HandlerError<State>>;
@@ -64,6 +83,41 @@ impl Probe for Counter {
 
   async fn bump(&self, value: u32) {
     self.0.fetch_add(value, Ordering::SeqCst);
+  }
+
+  async fn checked(&self, value: CheckedItem) -> u32 {
+    self.0.fetch_add(1, Ordering::SeqCst);
+    value.0
+  }
+
+  async fn note(&self, value: CheckedItem) {
+    self.bump(value.0).await;
+  }
+
+  async fn output(&self, value: u32) -> CheckedItem {
+    CheckedItem(value)
+  }
+
+  async fn detail(&self, value: u32) -> Result<(), HandlerError<CheckedItem>> {
+    Err(CheckedItem(value).into_status().into())
+  }
+
+  async fn exchange(&self, mut source: Accepts<CheckedItem>, mut sink: Yields<u32>, exit: String) -> Result<(), HandlerError> {
+    let result = source.next().await;
+    let error = match result {
+      Ok(Some(value)) => return sink.send(value.0).await.map_err(Into::into),
+      Ok(None) => return Ok(()),
+      Err(error) => error,
+    };
+    assert!(matches!(source.next().await, Err(AcceptError::Closed)));
+    match exit.as_str() {
+      "ignore" => Ok(()),
+      "status" => Err(StatusError::new(ErrorStatus::try_from(StatusCode::NotFound).unwrap(), "missing").into()),
+      "propagate" => Err(error.into()),
+      "panic" => panic!("input panic"),
+      "pending" => std::future::pending().await,
+      _ => unreachable!(),
+    }
   }
 
   async fn name(&self, value: State) -> String {
@@ -120,6 +174,10 @@ impl Probe for Counter {
 }
 
 fn check(codec: &str, steps: impl IntoIterator<Item = serde_json::Value>) {
+  check_logs(codec, steps, |_| {});
+}
+
+fn check_logs(codec: &str, steps: impl IntoIterator<Item = serde_json::Value>, inspect: impl Fn(&str)) {
   let script = Script::parse(&json!({
     "id": format!("service-{codec}"), "spec": ["8.4"], "note": "", "binding": "ws", "codec": codec,
     "steps": script(codec, "", steps),
@@ -131,7 +189,9 @@ fn check(codec: &str, steps: impl IntoIterator<Item = serde_json::Value>) {
     let mut services = Services::new();
     services.add(ProbeService::new(Counter::default())).unwrap();
     let endpoint = support::endpoint(Registry::new(), Arc::new(services), config);
+    let (log, _guard) = log::capture_log();
     assert_eq!(runner::run(&script, mode, endpoint, &[]), Ok(Verdict::Passed), "{codec}");
+    inspect(&log.text());
   }
 }
 
@@ -240,6 +300,145 @@ fn accepts_new_variants_but_refuses_to_return_send_or_report_them() {
         expect_end(12),
       ],
     );
+  }
+}
+
+#[test]
+fn argument_limits_after_dispatch_have_no_nx() {
+  for codec in ["cbor", "json"] {
+    let limit = r#"{6: 3, 7: "arguments exceed conversion limits"}"#;
+    check_logs(
+      codec,
+      [
+        send_call(2, "test/checked", "[1]", 0, codec),
+        expect_error(2, limit),
+        send_call(4, "test/checked", "[2]", 0, codec),
+        expect_error(4, limit),
+        send_call(6, "test/count", "[0]", 0, codec),
+        expect_result(6, "0", codec),
+        send_call(8, "test/checked", "[3]", 0, codec),
+        expect_result(8, "3", codec),
+      ],
+      |log| assert!(!log.contains("failed unexpectedly"), "{log}"),
+    );
+  }
+}
+
+#[test]
+fn argument_mismatch_never_enters_user_code() {
+  for codec in ["cbor", "json"] {
+    check_logs(
+      codec,
+      [
+        send_call(2, "test/checked", "[0]", 0, codec),
+        expect_error(2, r#"{6: 13, 7: "internal error"}"#),
+        send_call(4, "test/count", "[0]", 0, codec),
+        expect_result(4, "0", codec),
+        send_call(6, "test/checked", "[3]", 0, codec),
+        expect_result(6, "3", codec),
+      ],
+      |log| assert_eq!(log.matches("call failed unexpectedly").count(), 1, "{log}"),
+    );
+  }
+}
+
+#[test]
+fn notification_conversion_failures_do_not_stop_the_lane() {
+  for codec in ["cbor", "json"] {
+    check_logs(
+      codec,
+      [
+        send_notify("test/note", "[1]", codec),
+        send_notify("test/note", "[2]", codec),
+        send_notify("test/note", "[0]", codec),
+        send_notify("test/note", "[3]", codec),
+        nothing_more(),
+        send_call(2, "test/count", "[0]", 0, codec),
+        expect_result(2, "3", codec),
+      ],
+      |log| {
+        assert_eq!(log.matches("notification handler returned an error").count(), 2, "{log}");
+        assert_eq!(log.matches("arguments exceed conversion limits").count(), 2, "{log}");
+        assert_eq!(log.matches("notification failed unexpectedly").count(), 1, "{log}");
+      },
+    );
+  }
+}
+
+#[test]
+fn return_and_detail_limits_are_faults() {
+  for codec in ["cbor", "json"] {
+    let mut steps = Vec::new();
+    let mut stream = 2;
+    for method in ["test/output", "test/detail"] {
+      for value in ["[0]", "[1]", "[2]"] {
+        steps.push(send_call(stream, method, value, 0, codec));
+        steps.push(expect_error(stream, r#"{6: 13, 7: "internal error"}"#));
+        stream += 2;
+      }
+    }
+    steps.extend([
+      send_call(stream, "test/output", "[3]", 0, codec),
+      expect_result(stream, "3", codec),
+      send_call(stream + 2, "test/detail", "[3]", 0, codec),
+      json!({"expect": {"stream": stream + 2, "type": 20, "header": r#"{6: 5, 7: "missing"}"#, "data": "3", "codec": codec}}),
+    ]);
+    check_logs(codec, steps, |log| {
+      assert_eq!(log.matches("call failed unexpectedly").count(), 6, "{log}")
+    });
+  }
+}
+
+fn check_bidi_failure(item: &str, exit: &str, expected: &str) {
+  for codec in ["cbor", "json"] {
+    let args = format!(r#"["{exit}"]"#);
+    check_logs(
+      codec,
+      [
+        send_call(2, "test/exchange", &args, 3, codec),
+        send_item(2, item, codec),
+        expect_credit(2, 1),
+        expect_error(2, expected),
+        send_call(4, "test/exchange", &args, 3, codec),
+        send_item(4, "3", codec),
+        expect_credit(4, 1),
+        expect_item(4, "3", codec),
+        expect_end(4),
+        send_end(4),
+      ],
+      |log| {
+        assert_eq!(
+          log.matches("stream item conversion failed").count(),
+          usize::from(item == "0"),
+          "{log}"
+        );
+        assert_eq!(
+          log.matches("call failed unexpectedly").count(),
+          usize::from(item == "0"),
+          "{log}"
+        );
+        assert_eq!(
+          log.matches("call handler panicked").count(),
+          usize::from(exit == "panic"),
+          "{log}"
+        );
+        assert_eq!(log.matches("input panic").count(), usize::from(exit == "panic"), "{log}");
+      },
+    );
+  }
+}
+
+#[test]
+fn bidi_limits_override_end() {
+  for item in ["1", "2"] {
+    check_bidi_failure(item, "ignore", r#"{6: 3, 7: "item does not decode"}"#);
+  }
+}
+
+#[test]
+fn bidi_conversion_fault_overrides_all_exits() {
+  for exit in ["ignore", "status", "propagate", "panic", "pending"] {
+    check_bidi_failure("0", exit, r#"{6: 13, 7: "internal error"}"#);
   }
 }
 
