@@ -1,7 +1,8 @@
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
+use futures_util::FutureExt;
 use pavia_contract::schema::{Primitive, Type};
 use pavia_contract::{Contract, TypeError};
 use pavia_proto::data::{Codec, DataLimits, DecodeError, EncodeError, Value};
@@ -13,9 +14,9 @@ use pavia_proto::stream::Shape;
 use tokio::sync::mpsc;
 
 use super::{
-  AcceptError, Accepts, Delivered, EndpointContext, Finished, Handler, HandlerContext, HandlerError, InvalidMethodName,
-  ItemError, ItemFailure, MethodEntry, MethodName, MethodRegistry, Pull, RegisterError, StatusError, Undeclared, Yielded,
-  Yields,
+  AcceptError, Accepts, Delivered, EndpointContext, Finished, Handler, HandlerContext, HandlerError, InputState,
+  InvalidMethodName, ItemError, ItemFailure, MethodEntry, MethodName, MethodRegistry, RegisterError, StatusError, Undeclared,
+  Yielded, Yields,
 };
 use crate::__private::{Kind, register_typed};
 use crate::auth::Principal;
@@ -732,7 +733,7 @@ async fn runs_a_bidi_body_with_its_sink_and_its_source() {
   let pull = tokio::time::timeout(EXPECT_WITHIN, pulls.recv())
     .await
     .expect("a request for the next item");
-  assert_eq!(pull, Some(Pull::Next(2)));
+  assert_eq!(pull, Some(2));
   delivery.send(item(1)).await.unwrap();
   let second = tokio::time::timeout(EXPECT_WITHIN, session.recv())
     .await
@@ -756,9 +757,15 @@ async fn answers_closed_to_every_take_of_an_accepts_with_no_call() {
 
 struct Source {
   accepts: Accepts,
-  pulls: mpsc::Receiver<Pull>,
+  pulls: mpsc::Receiver<u64>,
   delivery: mpsc::Sender<Delivered>,
-  failure: Arc<OnceLock<ItemFailure>>,
+  input: Arc<InputState>,
+}
+
+fn assert_input_failure(input: &InputState, expected: ItemFailure) {
+  assert_eq!(input.failure(), Some(expected));
+  assert_eq!(input.failed().now_or_never(), Some(()));
+  assert_eq!(input.failed().now_or_never(), None);
 }
 
 fn source() -> Source {
@@ -772,13 +779,13 @@ fn source_within(limits: DataLimits) -> Source {
 fn source_with_typing(codec: Codec, limits: DataLimits, typing: Option<Arc<super::Typing>>) -> Source {
   let (asking, pulls) = mpsc::channel(4);
   let (delivery, delivered) = mpsc::channel(1);
-  let failure = Arc::new(OnceLock::new());
-  let accepts = Accepts::new(2, codec, limits, asking, delivered, Arc::clone(&failure), typing);
+  let input = Arc::new(InputState::default());
+  let accepts = Accepts::new(2, codec, limits, asking, delivered, Arc::clone(&input), typing);
   Source {
     accepts,
     pulls,
     delivery,
-    failure,
+    input,
   }
 }
 
@@ -792,8 +799,8 @@ async fn compatible_items_accept_new_data_but_never_yield_a_catch_all() {
     pavia_proto::data::encode(&newer_event(codec), codec, &mut data).unwrap();
     source.delivery.try_send(Delivered::Item(data.into())).unwrap();
     assert_eq!(source.accepts.next().await.unwrap(), Some(received_event()));
-    assert_eq!(source.failure.get(), None);
-    assert_eq!(source.pulls.try_recv(), Ok(Pull::Next(2)));
+    assert_eq!(source.input.failure(), None);
+    assert_eq!(source.pulls.try_recv(), Ok(2));
     let error = typed_yield_error::<Status>(codec, Value::Text("New".into())).await;
     assert!(
       matches!(error, ItemError::Typed(e) if matches!(e.problem(), pavia_codec::Problem::UnknownVariant(name) if name == "New"))
@@ -876,9 +883,9 @@ async fn a_gate_valid_item_can_exhaust_the_conversion_depth() {
     error.problem(),
     &pavia_codec::Problem::Conversion(pavia_contract::ValueError::TooDeep)
   );
-  assert_eq!(source.failure.get(), Some(&ItemFailure::Undecodable));
-  assert_eq!(source.pulls.try_recv(), Ok(Pull::Next(2)));
-  assert_eq!(source.pulls.try_recv(), Ok(Pull::Failed(2)));
+  assert_input_failure(&source.input, ItemFailure::Undecodable);
+  assert_eq!(source.pulls.try_recv(), Ok(2));
+  assert_eq!(source.pulls.try_recv(), Err(mpsc::error::TryRecvError::Empty));
   assert!(matches!(accepts.next().await, Err(AcceptError::Closed)));
 }
 
@@ -888,9 +895,9 @@ async fn a_conversion_mismatch_is_a_server_fault() {
   source.delivery.try_send(item(1)).unwrap();
   let mut accepts = crate::service::Accepts::<String>::new(source.accepts);
   assert!(matches!(accepts.next().await, Err(AcceptError::Conversion(_))));
-  assert_eq!(source.failure.get(), Some(&ItemFailure::Conversion));
-  assert_eq!(source.pulls.try_recv(), Ok(Pull::Next(2)));
-  assert_eq!(source.pulls.try_recv(), Ok(Pull::Failed(2)));
+  assert_input_failure(&source.input, ItemFailure::Conversion);
+  assert_eq!(source.pulls.try_recv(), Ok(2));
+  assert_eq!(source.pulls.try_recv(), Err(mpsc::error::TryRecvError::Empty));
   assert!(matches!(accepts.next().await, Err(AcceptError::Closed)));
 }
 
@@ -899,13 +906,13 @@ async fn typed_source_error(byte: u8) -> AcceptError {
     mut accepts,
     mut pulls,
     delivery,
-    failure,
+    input,
   } = source_with_typing(Codec::Cbor, DataLimits::default(), Some(client_stream_typing::<u64>()));
   delivery.try_send(item(byte)).unwrap();
   let error = accepts.next().await.unwrap_err();
-  assert_eq!(failure.get(), Some(&ItemFailure::Undecodable));
-  assert_eq!(pulls.try_recv(), Ok(Pull::Next(2)));
-  assert_eq!(pulls.try_recv(), Ok(Pull::Failed(2)));
+  assert_input_failure(&input, ItemFailure::Undecodable);
+  assert_eq!(pulls.try_recv(), Ok(2));
+  assert_eq!(pulls.try_recv(), Err(mpsc::error::TryRecvError::Empty));
   assert!(matches!(accepts.next().await, Err(AcceptError::Closed)));
   error
 }
@@ -943,18 +950,18 @@ async fn keeps_the_item_the_session_delivered_to_a_take_that_was_dropped() {
     _ = accepts.next() => panic!("nothing was delivered yet"),
     () = std::future::ready(()) => {}
   }
-  assert_eq!(pulls.try_recv(), Ok(Pull::Next(2)));
+  assert_eq!(pulls.try_recv(), Ok(2));
   delivery.try_send(item(1)).unwrap();
   assert_eq!(accepts.next().await.unwrap(), Some(Value::Unsigned(1)));
   assert_eq!(pulls.try_recv(), Err(mpsc::error::TryRecvError::Empty));
   for number in [2, 3] {
     delivery.try_send(item(number)).unwrap();
     assert_eq!(accepts.next().await.unwrap(), Some(Value::Unsigned(u64::from(number))));
-    assert_eq!(pulls.try_recv(), Ok(Pull::Next(2)));
+    assert_eq!(pulls.try_recv(), Ok(2));
   }
   delivery.try_send(Delivered::Ended).unwrap();
   assert_eq!(accepts.next().await.unwrap(), None);
-  assert_eq!(pulls.try_recv(), Ok(Pull::Next(2)));
+  assert_eq!(pulls.try_recv(), Ok(2));
 }
 
 #[tokio::test]
@@ -969,7 +976,7 @@ async fn answers_none_to_every_take_after_the_end() {
   for _ in 0..3 {
     assert_eq!(accepts.next().await.unwrap(), None);
   }
-  assert_eq!(pulls.try_recv(), Ok(Pull::Next(2)));
+  assert_eq!(pulls.try_recv(), Ok(2));
   assert_eq!(pulls.try_recv(), Err(mpsc::error::TryRecvError::Empty));
 }
 
@@ -979,13 +986,13 @@ async fn stops_at_an_item_that_does_not_decode_and_answers_closed_after_it() {
     mut accepts,
     mut pulls,
     delivery,
-    failure,
+    input,
   } = source();
   delivery.try_send(item(0xff)).unwrap();
   assert!(matches!(accepts.next().await, Err(AcceptError::Undecodable(_))));
-  assert_eq!(failure.get(), Some(&ItemFailure::Undecodable));
-  assert_eq!(pulls.try_recv(), Ok(Pull::Next(2)));
-  assert_eq!(pulls.try_recv(), Ok(Pull::Failed(2)));
+  assert_input_failure(&input, ItemFailure::Undecodable);
+  assert_eq!(pulls.try_recv(), Ok(2));
+  assert_eq!(pulls.try_recv(), Err(mpsc::error::TryRecvError::Empty));
   for _ in 0..2 {
     assert!(matches!(accepts.next().await, Err(AcceptError::Closed)));
   }
@@ -1018,7 +1025,7 @@ async fn stops_at_an_item_past_the_decoded_size_limit() {
   let Source {
     mut accepts,
     delivery,
-    failure,
+    input,
     pulls: _pulls,
   } = source_within(below);
   delivery
@@ -1028,7 +1035,7 @@ async fn stops_at_an_item_past_the_decoded_size_limit() {
     accepts.next().await,
     Err(AcceptError::Undecodable(DecodeError::OverBudget))
   ));
-  assert_eq!(failure.get(), Some(&ItemFailure::Undecodable));
+  assert_input_failure(&input, ItemFailure::Undecodable);
 }
 
 #[tokio::test]
@@ -1048,7 +1055,7 @@ async fn answers_closed_when_the_session_dropped_the_slot_of_the_call() {
   } = source();
   drop(delivery);
   assert!(matches!(accepts.next().await, Err(AcceptError::Closed)));
-  assert_eq!(pulls.try_recv(), Ok(Pull::Next(2)));
+  assert_eq!(pulls.try_recv(), Ok(2));
 }
 
 #[tokio::test]

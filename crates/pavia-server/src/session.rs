@@ -33,8 +33,8 @@ use tokio::time::{Instant, sleep_until};
 use crate::auth::{AuthFailure, Authenticator, Authorizer, Principal};
 use crate::manifest::manifest_shape;
 use crate::methods::{
-  Accepts, ClientMethods, Delivered, EndpointContext, Finished, Handler, HandlerContext, HandlerError, ItemFailure, Kind,
-  MethodEntry, MethodName, MethodRegistry, Pull, Running, Typing, Undeclared, Yielded, Yields, encode,
+  Accepts, ClientMethods, Delivered, EndpointContext, Finished, Handler, HandlerContext, HandlerError, InputState, ItemFailure,
+  Kind, MethodEntry, MethodName, MethodRegistry, Running, Typing, Undeclared, Yielded, Yields, encode,
 };
 use crate::service::Services;
 use crate::session_id;
@@ -88,9 +88,11 @@ type Authenticating<'a> = Caught<'a, Result<Principal, AuthFailure>>;
 /// The item is decoded on the handler's task in the session codec within the configured
 /// `max_depth` and `max_decoded`. The handler's return answers the call, early or not: an early RESULT or ERROR frees
 /// the call's `max_calls` slot and its queue, and the ITEMs and END still in flight are ignored. An
-/// ITEM that does not decode answers ERROR INVALID_ARGUMENT, without `nx` and not logged, whatever
-/// the handler returns or does next, and stops the handler (§8.10); a CANCEL that comes first is
-/// answered CANCELLED instead. A server-stream handler sends items to the session.
+/// ITEM that fails to decode or exceeds a conversion limit answers INVALID_ARGUMENT without
+/// a log entry. Other Rust conversion failures are logged and answer INTERNAL. Either failure
+/// stops the handler and decides the answer without `nx` even if the handler ignores the error
+/// (§8.10). Handler panics, including panics on drop, are logged independently. Cancellation
+/// and deadline expiry take precedence. A server-stream handler sends items to the session.
 /// The session sends each ITEM in order or refuses it to the
 /// handler, sending nothing, when it does not encode or is above the client's `max_frame` (§6.4,
 /// §12.3), and the call stays open. Its return ends the call with END after the last item, or with
@@ -278,8 +280,8 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
         calls.send_item(&mut session, yielded);
         None
       }
-      Some(pull) = calls.pull_inbox.recv(), if calls.accepting() => {
-        calls.pulled(&mut session, pull);
+      Some(stream) = calls.pull_inbox.recv(), if calls.accepting() => {
+        calls.take(&mut session, stream);
         None
       }
       Some(joined) = calls.running.join_next_with_id(), if !calls.running.is_empty() => {
@@ -418,9 +420,9 @@ struct Calls<'a, Z> {
   /// The yielded item waiting for credit on each blocked stream.
   parked: HashMap<u64, Yielded>,
   /// The channel handlers use to request incoming stream items.
-  pulls: mpsc::Sender<Pull>,
+  pulls: mpsc::Sender<u64>,
   /// The receiving end for item requests.
-  pull_inbox: mpsc::Receiver<Pull>,
+  pull_inbox: mpsc::Receiver<u64>,
   /// The delivery slot for each incoming item stream.
   slots: HashMap<u64, Slot>,
 }
@@ -437,7 +439,7 @@ struct RunningCall {
   method: MethodName,
   drop_fault: Arc<OnceLock<Fault>>,
   stop: Option<Stop>,
-  item_failure: Option<Arc<OnceLock<ItemFailure>>>,
+  input: Option<Arc<InputState>>,
 }
 
 struct Disclosure {
@@ -751,15 +753,14 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     self.item_inbox.sender_strong_count() > 1 || !self.item_inbox.is_empty()
   }
 
-  /// The source of the call on `stream` that `entry` serves, and the flag its task reads once the
-  /// handler returns: a real one with a slot in `slots` for a client-stream or bidirectional handler, a closed one
-  /// for any other, so a call that takes no items holds no channel.
-  fn accepts(&mut self, stream: u64, entry: &MethodEntry<Handler>) -> (Accepts, Option<Arc<OnceLock<ItemFailure>>>) {
+  /// A client-stream or bidirectional call gets a delivery slot and a failure record that
+  /// wakes its task. Other calls get a closed source and need no channel or record.
+  fn accepts(&mut self, stream: u64, entry: &MethodEntry<Handler>) -> (Accepts, Option<Arc<InputState>>) {
     if !entry.handler().shape().caller_streams() {
       return (Accepts::closed(self.codec), None);
     }
     let (delivery, delivered) = mpsc::channel(1);
-    let item_failure = Arc::new(OnceLock::new());
+    let input = Arc::new(InputState::default());
     self.slots.insert(
       stream,
       Slot {
@@ -773,10 +774,10 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
       self.limits,
       self.pulls.clone(),
       delivered,
-      Arc::clone(&item_failure),
+      Arc::clone(&input),
       entry.typing().cloned(),
     );
-    (accepts, Some(item_failure))
+    (accepts, Some(input))
   }
 
   /// Whether an [`Accepts`] can still pull, or a pull is still queued: the loop listens for pulls
@@ -797,7 +798,8 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     let authorizer = Arc::clone(&self.authorizer);
     let context = self.context();
     let yields = self.yields(stream, entry);
-    let (accepts, item_failure) = self.accepts(stream, entry);
+    let (accepts, input) = self.accepts(stream, entry);
+    let watch = input.clone();
     let codec = self.codec;
     let typing = entry.typing().cloned();
     let declares_error = entry.declares_error();
@@ -813,7 +815,15 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
           let running = Caught::start(Failure::HandlerPanic, Some(slot), || {
             dispatched(admission, &handler, context, yields, accepts, arguments)
           });
-          return Settled::handler(running.await, codec, typing.as_deref(), declares_error);
+          let result = match watch {
+            Some(input) => tokio::select! {
+              biased;
+              result = running => result,
+              () = input.failed() => return Settled::Closed,
+            },
+            None => running.await,
+          };
+          return Settled::handler(result, codec, typing.as_deref(), declares_error);
         }
         Ok(false) => Refused::Denied(Refusal::denied(context.principal())),
         Err(fault) => Refused::Faulted(fault),
@@ -825,7 +835,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
       method: name.clone(),
       drop_fault,
       stop: None,
-      item_failure,
+      input,
     };
     self.streams.insert(task.id(), running);
     self.tasks.insert(stream, task);
@@ -840,21 +850,6 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
       if !matches!(call.stop, Some(Stop::Cancelled)) {
         call.stop = Some(stop);
       }
-    }
-  }
-
-  fn abort(&self, stream: u64) {
-    if let Some(task) = self.tasks.get(&stream) {
-      task.abort();
-    }
-  }
-
-  /// Carries out a request of a handler's [`Accepts`]: gives it the next item of its call, or stops
-  /// it for an item that did not decode.
-  fn pulled(&mut self, session: &mut Session, pull: Pull) {
-    match pull {
-      Pull::Next(stream) => self.take(session, stream),
-      Pull::Failed(stream) => self.abort(stream),
     }
   }
 
@@ -942,22 +937,36 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
       method,
       drop_fault,
       stop,
-      item_failure,
+      input,
     } = self.streams.remove(&id).expect("every running call has a stream");
     self.tasks.remove(&stream);
     self.parked.remove(&stream);
     self.slots.remove(&stream);
-    let answer = match (stop, item_failure.as_ref().and_then(|failure| failure.get())) {
-      (None, Some(ItemFailure::Undecodable)) => return Some(Input::Command(undecodable_answer(stream))),
-      (None, Some(ItemFailure::Conversion)) => Ok(Settled::Faulted(Fault::error(
-        Failure::Unexpected,
-        "stream item conversion failed".into(),
-      ))),
-      _ => answer,
-    };
     let id = self.id.as_deref().map(SessionId::as_str);
     let mut report = |fault: &Fault| {
       self.failures.report(id, Scope::Call { stream, method: &method }, fault);
+    };
+    let answer = if let Some(failure) = input.as_deref().and_then(InputState::failure) {
+      if let Ok(Settled::Faulted(fault)) = &answer
+        && fault.is_handler_panic()
+      {
+        report(fault);
+      }
+      if let Some(fault) = drop_fault.get() {
+        report(fault);
+      }
+      if let Some(stop) = stop {
+        return Some(Input::Command(stop.answer(stream)));
+      }
+      match failure {
+        ItemFailure::Undecodable => return Some(Input::Command(undecodable_answer(stream))),
+        ItemFailure::Conversion => Ok(Settled::Faulted(Fault::error(
+          Failure::Unexpected,
+          "stream item conversion failed".into(),
+        ))),
+      }
+    } else {
+      answer
     };
     let command = match answer {
       Ok(Settled::Result(data)) => Command::Result { stream, data },

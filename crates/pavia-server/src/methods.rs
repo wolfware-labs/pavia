@@ -48,7 +48,7 @@ pub(crate) use typing::Typing;
 
 pub use accepts::AcceptError;
 pub(crate) use accepts::Accepts;
-pub(crate) use accepts::{Delivered, ItemFailure, Pull};
+pub(crate) use accepts::{Delivered, InputState, ItemFailure};
 pub use yields::ItemError;
 pub(crate) use yields::Yielded;
 pub(crate) use yields::Yields;
