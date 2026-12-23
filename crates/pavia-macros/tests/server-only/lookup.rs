@@ -1,3 +1,34 @@
+use derive_server_only::{Inbox, InboxService, Message, OutboxClient};
+
+struct Mailbox;
+
+impl Inbox for Mailbox {
+  async fn post(&self, _: Message, priority: u32) -> bool {
+    priority > 0
+  }
+
+  async fn forward(
+    &self,
+    mut source: pavia_server::service::Accepts<Message>,
+    mut sink: pavia_server::service::Yields<Message>,
+  ) -> Result<(), pavia_server::methods::HandlerError> {
+    while let Some(message) = source.next().await? {
+      sink.send(message).await?;
+    }
+    Ok(())
+  }
+}
+
+#[test]
+fn registers_both_directions_with_only_the_server_dependency() {
+  let mut services = pavia_server::service::Services::new();
+  services.add(InboxService::new(Mailbox)).unwrap().add(OutboxClient).unwrap();
+  let manifest = pavia_server::manifest::manifest("app", &services).unwrap();
+  let [mail] = manifest.services() else { panic!() };
+  assert_eq!(mail.server_methods().len(), 2);
+  assert_eq!(mail.client_methods().len(), 1);
+}
+
 #[test]
 fn assembles_services_with_only_the_server_dependency() {
   let services: pavia_server::service::Services = Default::default();

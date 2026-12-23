@@ -31,28 +31,28 @@ const ONE_KIB: usize = 1_021;
 fn feed<F, Fut>(run: F) -> MethodEntry<Handler>
 where
   F: Fn(Yields) -> Fut + Send + Sync + 'static,
-  Fut: Future<Output = Result<(), HandlerError>> + Send + 'static,
+  Fut: Future<Output = Result<(), HandlerError<Value>>> + Send + 'static,
 {
   let handler = Handler::server_stream(0, move |_, yields, _| run(yields));
   MethodEntry::call(handler).with_shape(Shape::ServerStream).yields::<u64>()
 }
 
-async fn three(mut yields: Yields) -> Result<(), HandlerError> {
+async fn three(mut yields: Yields) -> Result<(), HandlerError<Value>> {
   for item in 1..=3 {
     yields.send(Value::Unsigned(item)).await?;
   }
   Ok(())
 }
 
-async fn fails(mut yields: Yields) -> Result<(), HandlerError> {
+async fn fails(mut yields: Yields) -> Result<(), HandlerError<Value>> {
   for item in 1..=2 {
     yields.send(Value::Unsigned(item)).await?;
   }
   let code = ErrorStatus::try_from(StatusCode::NotFound).unwrap();
-  Err(StatusError::new(code, "no such feed").into())
+  Err(StatusError::new(code, "no such feed").without_detail().into())
 }
 
-async fn deep(mut yields: Yields) -> Result<(), HandlerError> {
+async fn deep(mut yields: Yields) -> Result<(), HandlerError<Value>> {
   let deep = (0..17).fold(Value::Null, |item, _| Value::Array(vec![item]));
   let refused = matches!(yields.send(deep).await, Err(ItemError::Encode(_)));
   yields
@@ -61,7 +61,7 @@ async fn deep(mut yields: Yields) -> Result<(), HandlerError> {
   Ok(())
 }
 
-async fn large(mut yields: Yields) -> Result<(), HandlerError> {
+async fn large(mut yields: Yields) -> Result<(), HandlerError<Value>> {
   let large = yields.send(Value::Text("x".repeat(LARGE_ITEM))).await;
   let refused = matches!(large, Err(ItemError::Refused(ItemRefused::TooLarge { .. })));
   yields
@@ -70,7 +70,7 @@ async fn large(mut yields: Yields) -> Result<(), HandlerError> {
   Ok(())
 }
 
-async fn forever(mut yields: Yields) -> Result<(), HandlerError> {
+async fn forever(mut yields: Yields) -> Result<(), HandlerError<Value>> {
   yields.send(Value::Unsigned(1)).await?;
   std::future::pending().await
 }
@@ -81,14 +81,14 @@ fn blob(marker: u8, length: usize) -> Value {
   Value::Bytes(bytes)
 }
 
-async fn sixteens(mut yields: Yields) -> Result<(), HandlerError> {
+async fn sixteens(mut yields: Yields) -> Result<(), HandlerError<Value>> {
   for marker in 0..8 {
     yields.send(blob(marker, SIXTEEN_KIB)).await?;
   }
   Ok(())
 }
 
-async fn edges(mut yields: Yields) -> Result<(), HandlerError> {
+async fn edges(mut yields: Yields) -> Result<(), HandlerError<Value>> {
   yields.send(blob(0, SIXTEEN_KIB)).await?;
   yields.send(blob(1, LARGEST_FRAMABLE)).await?;
   let above = yields.send(blob(2, ABOVE_MAX_FRAME)).await;

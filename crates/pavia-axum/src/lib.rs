@@ -15,18 +15,33 @@
 //! ```no_run
 //! use axum::Router;
 //! use pavia_axum::{router, serve};
-//! use pavia_proto::session::ValidConfig;
+//! use pavia_server::proto::session::ValidConfig;
 //! use pavia_server::auth::{AllowAll, Permissive};
-//! use pavia_server::service::Services;
+//! use pavia_server::service::{Services, service};
 //! use pavia_server::sessions::Registry;
 //! use pavia_server::websocket::{Config, Endpoint};
 //! use std::sync::Arc;
 //! use std::time::Duration;
 //! use tokio::net::TcpListener;
 //!
-//! # async fn run() -> std::io::Result<()> {
+//! #[service(rename = "chat")]
+//! trait Chat {
+//!   async fn echo(&self, text: String) -> String;
+//! }
+//!
+//! struct Echo;
+//!
+//! impl Chat for Echo {
+//!   async fn echo(&self, text: String) -> String {
+//!     text
+//!   }
+//! }
+//!
+//! # async fn run() -> Result<(), Box<dyn std::error::Error>> {
 //! let sessions = Registry::new();
-//! let services = Arc::new(Services::new());
+//! let mut services = Services::new();
+//! services.add(ChatService::new(Echo))?;
+//! let services = Arc::new(services);
 //! let endpoint = Endpoint::new(Config::new("/rt", &ValidConfig::default()), move |transport| {
 //!   let sessions = sessions.clone();
 //!   let services = Arc::clone(&services);
@@ -36,7 +51,8 @@
 //! });
 //! let app = Router::new().merge(router(endpoint));
 //! let listener = TcpListener::bind("127.0.0.1:0").await?;
-//! serve(listener, app, Duration::from_secs(10)).await
+//! serve(listener, app, Duration::from_secs(10)).await?;
+//! # Ok(())
 //! # }
 //! ```
 //!

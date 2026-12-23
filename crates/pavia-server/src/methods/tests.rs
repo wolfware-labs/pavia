@@ -1,8 +1,8 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
+use futures_util::FutureExt;
 use pavia_contract::schema::{Primitive, Type};
 use pavia_contract::{Contract, TypeError};
 use pavia_proto::data::{Codec, DataLimits, DecodeError, EncodeError, Value};
@@ -14,10 +14,11 @@ use pavia_proto::stream::Shape;
 use tokio::sync::mpsc;
 
 use super::{
-  AcceptError, Accepts, Delivered, EndpointContext, Finished, Handler, HandlerContext, HandlerError, InvalidMethodName,
-  ItemError, Kind, MethodEntry, MethodName, MethodRegistry, Pull, RegisterError, StatusError, Undeclared, Yielded, Yields,
+  AcceptError, Accepts, Delivered, EndpointContext, Finished, Handler, HandlerContext, HandlerError, InputState,
+  InvalidMethodName, ItemError, ItemFailure, MethodEntry, MethodName, MethodRegistry, RegisterError, StatusError, Undeclared,
+  Yielded, Yields,
 };
-use crate::__private::register_typed;
+use crate::__private::{Kind, register_typed};
 use crate::auth::Principal;
 use crate::manifest::{Problem, SignatureError};
 use crate::service::Services;
@@ -314,10 +315,51 @@ fn keeps_the_status_and_message_of_a_deliberate_error() {
   assert_eq!((error.code(), error.msg()), (not_found, "no such user"));
 }
 
+impl crate::service::ServiceError for crate::test_support::Status {
+  fn into_status(self) -> StatusError<Self> {
+    StatusError::new(ErrorStatus::try_from(StatusCode::InvalidArgument).unwrap(), "invalid").with_detail(self)
+  }
+}
+
+#[test]
+fn converts_declared_details_without_losing_status_or_trailers() {
+  use crate::__private::Failure;
+  use crate::service::ServiceError;
+  use crate::test_support::Status;
+
+  let code = ErrorStatus::try_from(StatusCode::NotFound).unwrap();
+  let plain = StatusError::new(code, "missing").with_meta(Default::default());
+  let bare: HandlerError = plain.clone().into();
+  let typed: HandlerError<Status> = plain.clone().without_detail().into();
+  for error in [bare.into_handler_error(), typed.into_handler_error()] {
+    let HandlerError::Status(error) = error else { panic!() };
+    assert_eq!(error.into_parts(), (code, "missing".into(), None, Some(Default::default())));
+  }
+  let typed: HandlerError<Status> = plain.with_detail(Status::Idle).into();
+  let HandlerError::Status(error) = typed.into_handler_error() else {
+    panic!()
+  };
+  assert_eq!(
+    error.into_parts(),
+    (
+      code,
+      "missing".into(),
+      Some(Value::Text("Idle".into())),
+      Some(Default::default())
+    )
+  );
+  let bad: HandlerError<Status> = Status::Unknown("New".into()).into_status().into();
+  assert!(matches!(bad.into_handler_error(), HandlerError::Unexpected(_)));
+  let closed: HandlerError<Status> = AcceptError::Closed.into();
+  assert!(matches!(closed.into_handler_error(), HandlerError::Closed));
+  let fault = HandlerError::<Status>::unexpected("unavailable");
+  assert!(matches!(fault.into_handler_error(), HandlerError::Unexpected(_)));
+}
+
 #[test]
 fn takes_an_anyhow_error_as_unexpected_with_its_chain() {
   let error = anyhow::anyhow!("connection reset").context("saving the user");
-  let HandlerError::Unexpected(boxed) = HandlerError::unexpected(error) else {
+  let HandlerError::Unexpected(boxed) = HandlerError::<crate::service::NoDetail>::unexpected(error) else {
     panic!("expected an unexpected error");
   };
   assert_eq!(boxed.to_string(), "saving the user");
@@ -432,7 +474,14 @@ fn context_in(codec: Codec, registry: Registry, id: Option<SessionId>) -> (Handl
   let config = crate::websocket::Config::new("/rt", &config.validate().unwrap());
   let endpoint = EndpointContext::new(registry, &methods, &config);
   (
-    HandlerContext::new(handle, codec, endpoint, id.map(Arc::new), Arc::new(Principal::anonymous())),
+    HandlerContext::new(
+      handle,
+      codec,
+      DataLimits::default(),
+      endpoint,
+      id.map(Arc::new),
+      Arc::new(Principal::anonymous()),
+    ),
     inbox.commands,
   )
 }
@@ -684,7 +733,7 @@ async fn runs_a_bidi_body_with_its_sink_and_its_source() {
   let pull = tokio::time::timeout(EXPECT_WITHIN, pulls.recv())
     .await
     .expect("a request for the next item");
-  assert_eq!(pull, Some(Pull::Next(2)));
+  assert_eq!(pull, Some(2));
   delivery.send(item(1)).await.unwrap();
   let second = tokio::time::timeout(EXPECT_WITHIN, session.recv())
     .await
@@ -708,9 +757,15 @@ async fn answers_closed_to_every_take_of_an_accepts_with_no_call() {
 
 struct Source {
   accepts: Accepts,
-  pulls: mpsc::Receiver<Pull>,
+  pulls: mpsc::Receiver<u64>,
   delivery: mpsc::Sender<Delivered>,
-  undecodable: Arc<AtomicBool>,
+  input: Arc<InputState>,
+}
+
+fn assert_input_failure(input: &InputState, expected: ItemFailure) {
+  assert_eq!(input.failure(), Some(expected));
+  assert_eq!(input.failed().now_or_never(), Some(()));
+  assert_eq!(input.failed().now_or_never(), None);
 }
 
 fn source() -> Source {
@@ -724,13 +779,13 @@ fn source_within(limits: DataLimits) -> Source {
 fn source_with_typing(codec: Codec, limits: DataLimits, typing: Option<Arc<super::Typing>>) -> Source {
   let (asking, pulls) = mpsc::channel(4);
   let (delivery, delivered) = mpsc::channel(1);
-  let undecodable = Arc::new(AtomicBool::new(false));
-  let accepts = Accepts::new(2, codec, limits, asking, delivered, Arc::clone(&undecodable), typing);
+  let input = Arc::new(InputState::default());
+  let accepts = Accepts::new(2, codec, limits, asking, delivered, Arc::clone(&input), typing);
   Source {
     accepts,
     pulls,
     delivery,
-    undecodable,
+    input,
   }
 }
 
@@ -744,8 +799,8 @@ async fn compatible_items_accept_new_data_but_never_yield_a_catch_all() {
     pavia_proto::data::encode(&newer_event(codec), codec, &mut data).unwrap();
     source.delivery.try_send(Delivered::Item(data.into())).unwrap();
     assert_eq!(source.accepts.next().await.unwrap(), Some(received_event()));
-    assert!(!source.undecodable.load(Ordering::Acquire));
-    assert_eq!(source.pulls.try_recv(), Ok(Pull::Next(2)));
+    assert_eq!(source.input.failure(), None);
+    assert_eq!(source.pulls.try_recv(), Ok(2));
     let error = typed_yield_error::<Status>(codec, Value::Text("New".into())).await;
     assert!(
       matches!(error, ItemError::Typed(e) if matches!(e.problem(), pavia_codec::Problem::UnknownVariant(name) if name == "New"))
@@ -753,18 +808,111 @@ async fn compatible_items_accept_new_data_but_never_yield_a_catch_all() {
   }
 }
 
+#[tokio::test]
+async fn service_streams_convert_items_but_never_queue_a_catch_all() {
+  use crate::service;
+  use crate::test_support::Status;
+
+  for codec in [Codec::Cbor, Codec::Json] {
+    let source = source_with_typing(codec, DataLimits::default(), Some(client_stream_typing::<Status>()));
+    let mut accepts = service::Accepts::<Status>::new(source.accepts);
+    let mut data = Vec::new();
+    pavia_proto::data::encode(&Value::Text("New".into()), codec, &mut data).unwrap();
+    source.delivery.try_send(Delivered::Item(data.into())).unwrap();
+    assert!(matches!(accepts.next().await.unwrap(), Some(Status::Unknown(name)) if name == "New"));
+    source.delivery.try_send(Delivered::Ended).unwrap();
+    assert!(accepts.next().await.unwrap().is_none());
+
+    let mut closed = service::Yields::new(Yields::closed(codec));
+    assert!(matches!(
+      closed.send(Status::Unknown("Idle".into())).await,
+      Err(ItemError::Refused(ItemRefused::Closed))
+    ));
+
+    let (raw, mut session) = yields(codec);
+    let mut sink = service::Yields::<Status>::new(raw);
+    for name in ["New", "Idle"] {
+      let error = tokio::time::timeout(EXPECT_WITHIN, sink.send(Status::Unknown(name.into())))
+        .await
+        .unwrap()
+        .unwrap_err();
+      assert!(
+        matches!(error, ItemError::Typed(e) if matches!(e.problem(), pavia_codec::Problem::Conversion(pavia_contract::ValueError::CatchAllNotEncodable)))
+      );
+      assert!(matches!(session.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
+    }
+  }
+}
+
+#[test]
+fn service_arguments_share_one_budget_and_distinguish_faults_from_limits() {
+  use crate::__private::read_arguments;
+  let (mut ctx, _) = context(Codec::Cbor);
+  ctx.limits.max_decoded = size_of::<u64>();
+  let arg = || Value::Array(vec![Value::Unsigned(7)]);
+  assert_eq!(read_arguments::<(Vec<u64>,)>(&ctx, vec![arg()]).unwrap().0, [7]);
+  let error = read_arguments::<(Vec<u64>, Vec<u64>)>(&ctx, vec![arg(), arg()]).unwrap_err();
+  let HandlerError::Status(status) = error else { panic!() };
+  assert_eq!(StatusCode::from(status.code()), StatusCode::InvalidArgument);
+  assert!(matches!(
+    read_arguments::<(String,)>(&ctx, vec![arg()]),
+    Err(HandlerError::Unexpected(_))
+  ));
+}
+
+#[tokio::test]
+async fn a_gate_valid_item_can_exhaust_the_conversion_depth() {
+  #[derive(Contract)]
+  struct Link {
+    #[pavia(optional)]
+    next: Option<Box<Link>>,
+  }
+
+  let limits = DataLimits {
+    max_depth: pavia_proto::data::DEPTH_CEILING,
+    ..DataLimits::default()
+  };
+  let mut source = source_with_typing(Codec::Json, limits, Some(client_stream_typing::<Link>()));
+  let data = format!("{}{{}}{}", r#"{"next":"#.repeat(86), "}".repeat(86));
+  source.delivery.try_send(Delivered::Item(data.into())).unwrap();
+  let mut accepts = crate::service::Accepts::<Link>::new(source.accepts);
+  let Err(AcceptError::Typed(error)) = accepts.next().await else {
+    panic!()
+  };
+  assert_eq!(
+    error.problem(),
+    &pavia_codec::Problem::Conversion(pavia_contract::ValueError::TooDeep)
+  );
+  assert_input_failure(&source.input, ItemFailure::Undecodable);
+  assert_eq!(source.pulls.try_recv(), Ok(2));
+  assert_eq!(source.pulls.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+  assert!(matches!(accepts.next().await, Err(AcceptError::Closed)));
+}
+
+#[tokio::test]
+async fn a_conversion_mismatch_is_a_server_fault() {
+  let mut source = source_with_typing(Codec::Cbor, DataLimits::default(), Some(client_stream_typing::<u64>()));
+  source.delivery.try_send(item(1)).unwrap();
+  let mut accepts = crate::service::Accepts::<String>::new(source.accepts);
+  assert!(matches!(accepts.next().await, Err(AcceptError::Conversion(_))));
+  assert_input_failure(&source.input, ItemFailure::Conversion);
+  assert_eq!(source.pulls.try_recv(), Ok(2));
+  assert_eq!(source.pulls.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+  assert!(matches!(accepts.next().await, Err(AcceptError::Closed)));
+}
+
 async fn typed_source_error(byte: u8) -> AcceptError {
   let Source {
     mut accepts,
     mut pulls,
     delivery,
-    undecodable,
+    input,
   } = source_with_typing(Codec::Cbor, DataLimits::default(), Some(client_stream_typing::<u64>()));
   delivery.try_send(item(byte)).unwrap();
   let error = accepts.next().await.unwrap_err();
-  assert!(undecodable.load(Ordering::Acquire));
-  assert_eq!(pulls.try_recv(), Ok(Pull::Next(2)));
-  assert_eq!(pulls.try_recv(), Ok(Pull::Undecodable(2)));
+  assert_input_failure(&input, ItemFailure::Undecodable);
+  assert_eq!(pulls.try_recv(), Ok(2));
+  assert_eq!(pulls.try_recv(), Err(mpsc::error::TryRecvError::Empty));
   assert!(matches!(accepts.next().await, Err(AcceptError::Closed)));
   error
 }
@@ -773,6 +921,10 @@ async fn typed_source_error(byte: u8) -> AcceptError {
 async fn a_typed_source_marks_a_mismatched_item_undecodable() {
   let error = typed_source_error(0xf5).await;
   assert!(matches!(error, AcceptError::Typed(_)), "{error:?}");
+  assert_eq!(
+    error.to_string(),
+    "the item does not match the declared input type or exceeds a conversion limit"
+  );
 }
 
 #[tokio::test]
@@ -798,18 +950,18 @@ async fn keeps_the_item_the_session_delivered_to_a_take_that_was_dropped() {
     _ = accepts.next() => panic!("nothing was delivered yet"),
     () = std::future::ready(()) => {}
   }
-  assert_eq!(pulls.try_recv(), Ok(Pull::Next(2)));
+  assert_eq!(pulls.try_recv(), Ok(2));
   delivery.try_send(item(1)).unwrap();
   assert_eq!(accepts.next().await.unwrap(), Some(Value::Unsigned(1)));
   assert_eq!(pulls.try_recv(), Err(mpsc::error::TryRecvError::Empty));
   for number in [2, 3] {
     delivery.try_send(item(number)).unwrap();
     assert_eq!(accepts.next().await.unwrap(), Some(Value::Unsigned(u64::from(number))));
-    assert_eq!(pulls.try_recv(), Ok(Pull::Next(2)));
+    assert_eq!(pulls.try_recv(), Ok(2));
   }
   delivery.try_send(Delivered::Ended).unwrap();
   assert_eq!(accepts.next().await.unwrap(), None);
-  assert_eq!(pulls.try_recv(), Ok(Pull::Next(2)));
+  assert_eq!(pulls.try_recv(), Ok(2));
 }
 
 #[tokio::test]
@@ -824,7 +976,7 @@ async fn answers_none_to_every_take_after_the_end() {
   for _ in 0..3 {
     assert_eq!(accepts.next().await.unwrap(), None);
   }
-  assert_eq!(pulls.try_recv(), Ok(Pull::Next(2)));
+  assert_eq!(pulls.try_recv(), Ok(2));
   assert_eq!(pulls.try_recv(), Err(mpsc::error::TryRecvError::Empty));
 }
 
@@ -834,13 +986,13 @@ async fn stops_at_an_item_that_does_not_decode_and_answers_closed_after_it() {
     mut accepts,
     mut pulls,
     delivery,
-    undecodable,
+    input,
   } = source();
   delivery.try_send(item(0xff)).unwrap();
   assert!(matches!(accepts.next().await, Err(AcceptError::Undecodable(_))));
-  assert!(undecodable.load(Ordering::Acquire));
-  assert_eq!(pulls.try_recv(), Ok(Pull::Next(2)));
-  assert_eq!(pulls.try_recv(), Ok(Pull::Undecodable(2)));
+  assert_input_failure(&input, ItemFailure::Undecodable);
+  assert_eq!(pulls.try_recv(), Ok(2));
+  assert_eq!(pulls.try_recv(), Err(mpsc::error::TryRecvError::Empty));
   for _ in 0..2 {
     assert!(matches!(accepts.next().await, Err(AcceptError::Closed)));
   }
@@ -873,7 +1025,7 @@ async fn stops_at_an_item_past_the_decoded_size_limit() {
   let Source {
     mut accepts,
     delivery,
-    undecodable,
+    input,
     pulls: _pulls,
   } = source_within(below);
   delivery
@@ -883,7 +1035,7 @@ async fn stops_at_an_item_past_the_decoded_size_limit() {
     accepts.next().await,
     Err(AcceptError::Undecodable(DecodeError::OverBudget))
   ));
-  assert!(undecodable.load(Ordering::Acquire));
+  assert_input_failure(&input, ItemFailure::Undecodable);
 }
 
 #[tokio::test]
@@ -903,12 +1055,15 @@ async fn answers_closed_when_the_session_dropped_the_slot_of_the_call() {
   } = source();
   drop(delivery);
   assert!(matches!(accepts.next().await, Err(AcceptError::Closed)));
-  assert_eq!(pulls.try_recv(), Ok(Pull::Next(2)));
+  assert_eq!(pulls.try_recv(), Ok(2));
 }
 
 #[tokio::test]
 async fn makes_a_handler_stop_at_closed_with_the_question_mark() {
-  assert!(matches!(HandlerError::from(AcceptError::Closed), HandlerError::Closed));
+  assert!(matches!(
+    HandlerError::<Value>::from(AcceptError::Closed),
+    HandlerError::Closed
+  ));
   let (context, _) = context(Codec::Cbor);
   let finished = accepting()
     .run(context, Yields::closed(Codec::Cbor), Accepts::closed(Codec::Cbor), Vec::new())
@@ -1030,7 +1185,7 @@ fn ends_the_call_internal_for_an_item_error_and_quietly_once_closed() {
     Some("the ITEM frame is 9 bytes, above the client's limit of 8")
   );
   assert!(matches!(
-    HandlerError::from(ItemError::Refused(ItemRefused::Closed)),
+    HandlerError::<Value>::from(ItemError::Refused(ItemRefused::Closed)),
     HandlerError::Closed
   ));
 }

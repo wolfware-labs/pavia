@@ -123,7 +123,7 @@ impl EndpointContext {
     method: &MethodName,
     arguments: Vec<Value>,
     options: CallOptions,
-  ) -> Result<Value, CallError> {
+  ) -> Result<Value, CallError<Value>> {
     self.0.registry.call(id, method, arguments, options).await
   }
 }

@@ -1,22 +1,8 @@
 diff --git a/crates/pavia-server/tests/manifest.rs b/crates/pavia-server/tests/manifest.rs
 --- a/crates/pavia-server/tests/manifest.rs
 +++ b/crates/pavia-server/tests/manifest.rs
-@@ -86,14 +86,14 @@ fn client_methods() -> Vec<(&'static str, MethodEntry<()>)> {
- }
- 
- fn registry(server: Vec<(&str, MethodEntry<Handler>)>, client: Vec<(&str, MethodEntry<()>)>) -> Services {
--  let mut methods = Services::new();
-+  let mut entries = Services::new();
-   for (name, method) in server {
--    register_server_method(&mut methods, name, method).unwrap();
-+    register_server_method(&mut entries, name, method).unwrap();
-   }
-   for (name, method) in client {
--    register_client_method(&mut methods, name, method).unwrap();
-+    register_client_method(&mut entries, name, method).unwrap();
-   }
--  methods
-+  entries
- }
- 
- fn committed() -> PathBuf {
+@@ -53,3 +53,3 @@
+ trait Chat {
+-  async fn send(&self, room: RoomId, text: String) -> Result<MessageId, HandlerError<SendError>>;
++  async fn send(&self, room: RoomId, text: std::string::String) -> Result<MessageId, HandlerError<SendError>>;
+   #[pavia(notify)]

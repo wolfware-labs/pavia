@@ -129,7 +129,7 @@ fn call(stream: u64, method: &str, shape: u64) -> Vec<u8> {
 fn held() -> MethodEntry<Handler> {
   let handler = Handler::client_stream(0, |_, accepts: Accepts, _| async move {
     let held = accepts;
-    std::future::pending::<Result<Value, HandlerError>>()
+    std::future::pending::<Result<Value, HandlerError<Value>>>()
       .await
       .inspect(|_| drop(held))
   });
@@ -142,7 +142,7 @@ fn held() -> MethodEntry<Handler> {
 fn held_bidi() -> MethodEntry<Handler> {
   let handler = Handler::bidi(0, |_, yields: Yields, accepts: Accepts, _| async move {
     let held = (yields, accepts);
-    std::future::pending::<Result<(), HandlerError>>()
+    std::future::pending::<Result<(), HandlerError<Value>>>()
       .await
       .inspect(|()| drop(held))
   });

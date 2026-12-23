@@ -23,11 +23,23 @@ owns each export. Test-only packages have no library to expand. The check ignore
 string, raw string and character literals when counting uses, but R3 still applies to doc comments
 and doc attributes.
 
-The only other allowed use of `#[doc(hidden)]` is a required method on a sealed trait listed in R4.
-Apart from the receiver, its signature must use only types from the hidden module. Every local item
-a public item refers to must have a public path, except the seals in R4. This includes types, trait
-bounds, `dyn` trait objects and `impl` trait types. The check accounts for the compiler's derived
-`Eq` and `TrivialClone` items.
+Amended 2026-12-20 (#218). Mark the server traits `Settle`, `Context`, `Failure`, `Input` and
+`Output` with `#[doc(hidden)]`. Keep `MapKey` and `OptionField` visible to callers.
+
+Without that attribute, rustdoc lists the server traits' implementations on public types
+even though callers can reach the traits only through the hidden module. The check verifies
+the identity of each named re-export, its private seal and the absence of any other public
+path. Hiding individual implementations could conceal a public guarantee such as `Default`,
+so the check rejects that use.
+
+Required methods of the sealed and macro-implemented traits listed in R4 may also use
+`#[doc(hidden)]`. Each such signature may name only `Self` and types exported by the hidden module.
+At least one of those types must have no other public path. Keep the method free of generic
+parameters, where clauses and type arguments, including lifetimes.
+
+Every local item a public item refers to must have a public path, except the seals in R4. This
+includes types, trait bounds, `dyn` trait objects and `impl` trait types. The check accounts for
+the compiler's derived `Eq` and `TrivialClone` items.
 
 ## R3. Callers
 
@@ -42,9 +54,23 @@ Callers may name `pavia_contract::MapKey` and `pavia_contract::OptionField`. Eac
 `mapping::sealed::Sealed`, which has no public path. Keep that restriction when changing the traits
 or re-exporting their bounds. Callers can implement `Contract` for their own types.
 
-When introducing service and client macros, seal `Service`, the extraction traits for `Accepts` and
-`Yields`, `Failure` if public, `NotifyTarget` and `CallTarget`. Add each trait to the check when it
-lands. Keep `ServiceError` open to application implementations.
+Amended 2026-12-20 (#218). The service and client macros implement `Service` in the application
+crate. A private supertrait would prevent those implementations. Rust gives generated code the
+same access as handwritten code, so the check distinguishes two cases.
+
+- **Macro-implemented.** Keep `pavia_server::service::Service` public as the bound on
+  `Services::add`. Re-export the same trait under its own name in the hidden module. Require
+  at least one required method. Every required item must be a hidden method that satisfies R2.
+- **Sealed.** The server implements `Settle`, `Context`, `Failure`, `Input` and `Output` behind
+  a private `sealed::Sealed` bound. The seal on `Settle` covers both result arguments so a
+  caller cannot substitute a local type for either one. When client proxies land, register
+  `NotifyTarget` and `CallTarget` with their private notification and call bounds. The server
+  implements both for the calling session.
+
+Applications can implement `ServiceError`. Add each new restricted trait to the check when it
+lands. A blanket implementation over a hidden trait would move the same implementation
+requirement to that trait. A wrapper would change the bound on `Services::add`. Exempting
+`Service` by name would let new required items escape review.
 
 ## R5. Server re-exports
 

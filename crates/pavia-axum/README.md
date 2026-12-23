@@ -10,37 +10,71 @@ Rules: The only crate that may name axum types in its public API.
 
 Build a separate set of services for each endpoint. Call `Services::add` before sharing the services between sessions.
 
-The inline sample mounts two endpoints alongside a health check on a bound Tokio TCP listener. It registers no methods yet.
+The inline sample serves `chat/echo` and `admin/status` on separate endpoints alongside a health check.
 
 ```rust
 use axum::{Router, routing::get};
 use pavia_axum::{router, serve};
 use pavia_server::auth::{AllowAll, Permissive};
 use pavia_server::proto::session::ValidConfig;
-use pavia_server::service::Services;
+use pavia_server::service::{Services, service};
 use pavia_server::sessions::Registry;
 use pavia_server::websocket::{Config, Endpoint};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::net::TcpListener;
 
-let endpoint = |path, services: Services| {
-  let services = Arc::new(services);
-  let sessions = Registry::new();
-  Endpoint::new(Config::new(path, &ValidConfig::default()), move |transport| {
-    let services = Arc::clone(&services);
-    let sessions = sessions.clone();
-    async move {
-      pavia_server::session::run(transport, &sessions, &services, &Permissive, &Arc::new(AllowAll)).await;
-    }
-  })
-};
-let chat = endpoint("/rt", Services::new());
-let admin = endpoint("/admin/rt", Services::new());
-let app = Router::new()
-  .route("/health", get(|| async { "ok" }))
-  .merge(router(chat))
-  .merge(router(admin));
-serve(listener, app, Duration::from_secs(10)).await?;
+#[service(rename = "chat")]
+trait Chat {
+  async fn echo(&self, text: String) -> String;
+}
+
+struct Echo;
+
+impl Chat for Echo {
+  async fn echo(&self, text: String) -> String {
+    text
+  }
+}
+
+#[service(rename = "admin")]
+trait Admin {
+  async fn status(&self) -> String;
+}
+
+struct Health;
+
+impl Admin for Health {
+  async fn status(&self) -> String {
+    "ready".into()
+  }
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+  let endpoint = |path, services: Services| {
+    let services = Arc::new(services);
+    let sessions = Registry::new();
+    Endpoint::new(Config::new(path, &ValidConfig::default()), move |transport| {
+      let services = Arc::clone(&services);
+      let sessions = sessions.clone();
+      async move {
+        pavia_server::session::run(transport, &sessions, &services, &Permissive, &Arc::new(AllowAll)).await;
+      }
+    })
+  };
+  let mut chat = Services::new();
+  chat.add(ChatService::new(Echo))?;
+  let mut admin = Services::new();
+  admin.add(AdminService::new(Health))?;
+  let app = Router::new()
+    .route("/health", get(|| async { "ok" }))
+    .merge(router(endpoint("/rt", chat)))
+    .merge(router(endpoint("/admin/rt", admin)));
+  let listener = TcpListener::bind("127.0.0.1:0").await?;
+  serve(listener, app, Duration::from_secs(10)).await?;
+  Ok(())
+}
 ```
 
 Run [the two-endpoint example](examples/two_endpoints.rs) from the workspace root with `cargo run -p pavia-axum --example two_endpoints`. It prints a loopback address and serves `chat/echo` at `/rt` and `admin/status` at `/admin/rt`. Both endpoints accept anonymous clients. The path name `/admin/rt` grants no protection.

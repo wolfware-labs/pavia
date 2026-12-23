@@ -23,7 +23,7 @@ use std::sync::Arc;
 use bytes::{Bytes, BytesMut};
 use pavia_contract::schema::Type;
 use pavia_contract::{Contract, TypeError, TypeTable};
-use pavia_proto::data::{self, Codec, EncodeError, Value};
+use pavia_proto::data::{self, Codec, DataLimits, EncodeError, Value};
 use pavia_proto::error::ErrorStatus;
 use pavia_proto::frame::Meta;
 use pavia_proto::session_id::SessionId;
@@ -34,6 +34,7 @@ use crate::auth::Principal;
 pub use crate::delivery::EndpointContext;
 use crate::encoded::admit;
 use crate::manifest::{SignatureError, manifest_shape};
+use crate::service::NoDetail;
 use crate::sessions::{CallError, CallOptions, GroupName, Handle, Target, TooManyGroups};
 
 pub(crate) mod accepts;
@@ -47,7 +48,7 @@ pub(crate) use typing::Typing;
 
 pub use accepts::AcceptError;
 pub(crate) use accepts::Accepts;
-pub(crate) use accepts::{Delivered, Pull};
+pub(crate) use accepts::{Delivered, InputState, ItemFailure};
 pub use yields::ItemError;
 pub(crate) use yields::Yielded;
 pub(crate) use yields::Yields;
@@ -187,7 +188,7 @@ impl fmt::Debug for ContractType {
   }
 }
 
-pub(crate) type Running = Pin<Box<dyn Future<Output = Result<Finished, HandlerError>> + Send>>;
+pub(crate) type Running = Pin<Box<dyn Future<Output = Result<Finished, HandlerError<Value>>> + Send>>;
 
 /// How a handler's run ended without an error: the RESULT value of a unary or client-stream call, or
 /// the END of a server-stream or bidirectional call.
@@ -204,6 +205,8 @@ pub struct HandlerContext {
   session: Handle,
   /// The codec negotiated for this session.
   codec: Codec,
+  /// The limits for decoding data from the calling session.
+  limits: DataLimits,
   /// The endpoint shared by the calling session and background tasks.
   endpoint: EndpointContext,
   /// The established session that invoked the handler.
@@ -216,6 +219,7 @@ impl HandlerContext {
   pub(crate) const fn new(
     session: Handle,
     codec: Codec,
+    limits: DataLimits,
     endpoint: EndpointContext,
     id: Option<Arc<SessionId>>,
     principal: Arc<Principal>,
@@ -223,6 +227,7 @@ impl HandlerContext {
     Self {
       session,
       codec,
+      limits,
       endpoint,
       id,
       principal,
@@ -231,6 +236,10 @@ impl HandlerContext {
 
   pub(crate) const fn codec(&self) -> Codec {
     self.codec
+  }
+
+  pub(crate) const fn limits(&self) -> DataLimits {
+    self.limits
   }
 
   /// The endpoint handle. Clone it to send from a background task.
@@ -335,7 +344,12 @@ impl HandlerContext {
   /// # Errors
   ///
   /// The errors of [`Handle::call`].
-  pub async fn call(&self, method: &MethodName, arguments: Vec<Value>, options: CallOptions) -> Result<Value, CallError> {
+  pub async fn call(
+    &self,
+    method: &MethodName,
+    arguments: Vec<Value>,
+    options: CallOptions,
+  ) -> Result<Value, CallError<Value>> {
     self.session.call(method, arguments, options).await
   }
 }
@@ -428,9 +442,9 @@ pub(crate) fn encode(value: &Value, codec: Codec, parent: usize) -> Result<Bytes
 /// How a handler failed (§8.4).
 #[derive(Debug)]
 #[non_exhaustive]
-pub enum HandlerError {
+pub enum HandlerError<D = NoDetail> {
   /// A deliberate error. A call gets the status as its answer. For a notification, the server only logs it.
-  Status(StatusError),
+  Status(StatusError<D>),
   /// An unexpected error, such as an I/O failure, that [`crate::session::run`] logs.
   /// A call gets an INTERNAL answer. A notification gets no answer.
   Unexpected(Box<dyn Error + Send + Sync>),
@@ -442,7 +456,7 @@ pub enum HandlerError {
   Closed,
 }
 
-impl HandlerError {
+impl<D> HandlerError<D> {
   /// An unexpected failure: anything that converts into a boxed error, an `anyhow::Error` too.
   #[must_use]
   pub fn unexpected(error: impl Into<Box<dyn Error + Send + Sync>>) -> Self {
@@ -450,9 +464,26 @@ impl HandlerError {
   }
 }
 
-impl From<StatusError> for HandlerError {
-  fn from(status: StatusError) -> Self {
+impl<D> From<StatusError<D>> for HandlerError<D> {
+  fn from(status: StatusError<D>) -> Self {
     Self::Status(status)
+  }
+}
+
+pub(crate) fn into_handler_error<D>(
+  error: HandlerError<D>,
+  encode: impl FnOnce(D) -> Result<Value, pavia_codec::TypedError>,
+) -> HandlerError<Value> {
+  match error {
+    HandlerError::Status(status) => {
+      let (code, msg, detail, meta) = status.into_parts();
+      match detail.map(encode).transpose() {
+        Ok(detail) => HandlerError::Status(StatusError { code, msg, detail, meta }),
+        Err(error) => HandlerError::unexpected(error),
+      }
+    }
+    HandlerError::Unexpected(error) => HandlerError::Unexpected(error),
+    HandlerError::Closed => HandlerError::Closed,
   }
 }
 
@@ -470,10 +501,10 @@ impl From<StatusError> for HandlerError {
 /// assert_eq!(error.msg(), "no such user");
 /// ```
 #[derive(Debug, Clone, PartialEq)]
-pub struct StatusError {
+pub struct StatusError<D = NoDetail> {
   code: ErrorStatus,
   msg: String,
-  detail: Option<Value>,
+  detail: Option<D>,
   meta: Option<Meta>,
 }
 
@@ -491,11 +522,27 @@ impl StatusError {
 
   /// The same error with a typed detail, sent in the ERROR data section.
   #[must_use]
-  pub fn with_detail(mut self, detail: Value) -> Self {
-    self.detail = Some(detail);
-    self
+  pub fn with_detail<D>(self, detail: D) -> StatusError<D> {
+    self.detail_as(Some(detail))
   }
 
+  /// Use this status for a method that declares a detail type, without sending a detail.
+  #[must_use]
+  pub fn without_detail<D>(self) -> StatusError<D> {
+    self.detail_as(None)
+  }
+
+  fn detail_as<D>(self, detail: Option<D>) -> StatusError<D> {
+    StatusError {
+      code: self.code,
+      msg: self.msg,
+      detail,
+      meta: self.meta,
+    }
+  }
+}
+
+impl<D> StatusError<D> {
   /// The same error with `meta` trailers in the ERROR header.
   #[must_use]
   pub fn with_meta(mut self, meta: Meta) -> Self {
@@ -515,7 +562,7 @@ impl StatusError {
     &self.msg
   }
 
-  pub(crate) fn into_parts(self) -> (ErrorStatus, String, Option<Value>, Option<Meta>) {
+  pub(crate) fn into_parts(self) -> (ErrorStatus, String, Option<D>, Option<Meta>) {
     (self.code, self.msg, self.detail, self.meta)
   }
 }
@@ -550,15 +597,15 @@ pub(crate) mod registration {
   use crate::service::Services;
 
   /// One service's methods, staged together for registration.
-  pub enum Batch<'a> {
+  pub enum Batch {
     /// Methods the server handles.
-    Server(Vec<(&'a str, MethodEntry<Handler>)>),
+    Server(Vec<(&'static str, MethodEntry<Handler>)>),
     /// Methods the client handles.
-    Client(Vec<(&'a str, MethodEntry<()>)>),
+    Client(Vec<(&'static str, MethodEntry<()>)>),
   }
 
   /// Registers the entire batch after checking its names, signatures and types against the existing services.
-  pub fn register_service(services: &mut Services, batch: Batch<'_>) -> Result<(), RegisterError> {
+  pub fn register_service(services: &mut Services, batch: Batch) -> Result<(), RegisterError> {
     let mut staged = MethodRegistry::new();
     let methods = &mut services.registry;
     match batch {

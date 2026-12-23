@@ -35,7 +35,9 @@ fn methods() -> Arc<Services> {
     ("test/invalid", StatusCode::InvalidArgument, "bad input"),
   ] {
     let status = ErrorStatus::try_from(code).unwrap();
-    let handler = Handler::fallible(0, move |_| async move { Err(StatusError::new(status, msg).into()) });
+    let handler = Handler::fallible(0, move |_| async move {
+      Err(StatusError::new(status, msg).without_detail().into())
+    });
     register_server_method(&mut methods, name, MethodEntry::call(handler)).unwrap();
   }
   register_server_method(

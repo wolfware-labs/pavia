@@ -381,6 +381,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "derive-renamed-server"
+version = "0.0.0"
+dependencies = [
+ "pavia-server",
+]
+
+[[package]]
 name = "derive-server-only"
 version = "0.0.0"
 dependencies = [
@@ -996,12 +1003,18 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "axum",
+ "ciborium",
+ "futures-util",
+ "hyper",
  "pavia-axum",
  "pavia-contract",
  "pavia-proto",
  "pavia-server",
+ "pavia-vectors",
+ "serde_json",
  "tempfile",
  "tokio",
+ "tokio-tungstenite",
  "tower",
 ]
 
@@ -1051,6 +1064,7 @@ dependencies = [
  "hyper-util",
  "pavia-codec",
  "pavia-contract",
+ "pavia-macros",
  "pavia-proto",
  "pavia-vectors",
  "serde_json",

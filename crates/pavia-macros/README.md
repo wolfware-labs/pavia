@@ -4,6 +4,8 @@ Pavia’s procedural macros live here. `#[derive(Contract)]` describes structs a
 
 `#[derive(Contract)]` also generates the `ContractValue` implementation that `pavia_codec::to_value` and `pavia_codec::from_value` use. Every field must implement `ContractValue`.
 
+Import `#[service]` and `#[client]` from `pavia_server::service`. They turn method declarations into registrations for `Services::add`. See the [server example](https://github.com/wolfware-labs/pavia/blob/main/crates/pavia-server/README.md#example).
+
 ## Install
 
 Starting with 0.2.0, `pavia-contract` uses `pavia-macros` in place of `pavia-contract-derive`, whose final release is 0.1.1.
@@ -68,7 +70,7 @@ Set `crate` to the public path when a facade re-exports the contract crate. The 
 `[dev-dependencies]`, Cargo makes the latter available to tests but the library build fails with E0433.
 Use `#[pavia(crate = "pavia_server::contract")]` on the type so both builds use the server's re-export.
 
-It depends on `syn`, `quote`, `proc-macro2` and `proc-macro-crate` only, and generates code against [`pavia-contract`](https://crates.io/crates/pavia-contract).
+The service and client attributes look up `pavia-server` by its local dependency name. Set `crate = "path"` on either attribute to override that lookup. The derive generates code against the contract API. The two attributes generate code against the server API. The macro crate itself depends only on `syn`, `quote`, `proc-macro2` and `proc-macro-crate`.
 
 ## Status
 

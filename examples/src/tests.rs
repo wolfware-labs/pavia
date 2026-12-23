@@ -7,9 +7,8 @@ use std::time::Duration;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use pavia_proto::session::ValidConfig;
-use pavia_server::__private::{MethodEntry, register_client_method};
 use pavia_server::auth::Permissive;
-use pavia_server::service::Services;
+use pavia_server::service::{Services, client};
 use pavia_server::sessions::Registry;
 use pavia_server::websocket::{Config, Endpoint};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -226,7 +225,12 @@ async fn serves_the_page_with_or_without_early_data() {
 #[tokio::test]
 async fn serves_the_registered_example_contract() {
   let mut methods = Services::new();
-  register_client_method(&mut methods, "sample/update", MethodEntry::notify(()).param::<u32>("value")).unwrap();
+  #[client(rename = "sample")]
+  trait Sample {
+    #[pavia(notify)]
+    fn update(value: u32);
+  }
+  methods.add(SampleClient).unwrap();
   let methods = Arc::new(methods);
   let (config, handler) = super::endpoint("sample", Registry::new(), Arc::clone(&methods), Permissive).unwrap();
   let endpoint = Endpoint::new(config, handler);

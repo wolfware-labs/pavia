@@ -1,13 +1,11 @@
 #[non_exhaustive] pub enum pavia_server::manifest::ExportError
 #[non_exhaustive] pub enum pavia_server::manifest::Problem
 #[non_exhaustive] pub enum pavia_server::methods::AcceptError
-#[non_exhaustive] pub enum pavia_server::methods::HandlerError
+#[non_exhaustive] pub enum pavia_server::methods::HandlerError<D>
 #[non_exhaustive] pub enum pavia_server::methods::ItemError
-#[non_exhaustive] pub enum pavia_server::methods::Kind
 #[non_exhaustive] pub enum pavia_server::methods::RegisterError
 #[non_exhaustive] pub enum pavia_server::websocket::PublishError
 #[non_exhaustive] pub enum pavia_server::websocket::Received
-#[non_exhaustive] pub struct pavia_server::methods::MethodEntry<H>
 #[non_exhaustive] pub struct pavia_server::sessions::CallOptions
 #[non_exhaustive] pub struct pavia_server::websocket::Config
 impl !core::marker::Freeze for pavia_server::websocket::Config
@@ -16,17 +14,15 @@ impl !core::marker::Freeze for pavia_server::websocket::Transport
 impl !core::marker::Sync for pavia_server::websocket::Transport
 impl !core::panic::unwind_safe::RefUnwindSafe for pavia_server::manifest::ExportError
 impl !core::panic::unwind_safe::RefUnwindSafe for pavia_server::methods::EndpointContext
-impl !core::panic::unwind_safe::RefUnwindSafe for pavia_server::methods::Handler
 impl !core::panic::unwind_safe::RefUnwindSafe for pavia_server::methods::HandlerContext
-impl !core::panic::unwind_safe::RefUnwindSafe for pavia_server::methods::HandlerError
+impl !core::panic::unwind_safe::RefUnwindSafe for pavia_server::service::Services
 impl !core::panic::unwind_safe::RefUnwindSafe for pavia_server::sessions::Registry
 impl !core::panic::unwind_safe::RefUnwindSafe for pavia_server::websocket::Transport
 impl !core::panic::unwind_safe::RefUnwindSafe for pavia_server::websocket::TransportError
 impl !core::panic::unwind_safe::UnwindSafe for pavia_server::manifest::ExportError
 impl !core::panic::unwind_safe::UnwindSafe for pavia_server::methods::EndpointContext
-impl !core::panic::unwind_safe::UnwindSafe for pavia_server::methods::Handler
 impl !core::panic::unwind_safe::UnwindSafe for pavia_server::methods::HandlerContext
-impl !core::panic::unwind_safe::UnwindSafe for pavia_server::methods::HandlerError
+impl !core::panic::unwind_safe::UnwindSafe for pavia_server::service::Services
 impl !core::panic::unwind_safe::UnwindSafe for pavia_server::sessions::Registry
 impl !core::panic::unwind_safe::UnwindSafe for pavia_server::websocket::Transport
 impl !core::panic::unwind_safe::UnwindSafe for pavia_server::websocket::TransportError
@@ -39,16 +35,13 @@ impl core::clone::Clone for pavia_server::auth::RequestContext
 impl core::clone::Clone for pavia_server::manifest::Problem
 impl core::clone::Clone for pavia_server::manifest::SignatureError
 impl core::clone::Clone for pavia_server::methods::EndpointContext
-impl core::clone::Clone for pavia_server::methods::Handler
 impl core::clone::Clone for pavia_server::methods::HandlerContext
 impl core::clone::Clone for pavia_server::methods::InvalidMethodName
-impl core::clone::Clone for pavia_server::methods::Kind
 impl core::clone::Clone for pavia_server::methods::MethodName
 impl core::clone::Clone for pavia_server::methods::RegisterError
-impl core::clone::Clone for pavia_server::methods::StatusError
 impl core::clone::Clone for pavia_server::origin::AllowedOrigins
 impl core::clone::Clone for pavia_server::origin::InvalidOrigin
-impl core::clone::Clone for pavia_server::sessions::CallError
+impl core::clone::Clone for pavia_server::service::NoDetail
 impl core::clone::Clone for pavia_server::sessions::CallOptions
 impl core::clone::Clone for pavia_server::sessions::GroupName
 impl core::clone::Clone for pavia_server::sessions::Handle
@@ -64,11 +57,11 @@ impl core::cmp::Eq for pavia_server::auth::Principal
 impl core::cmp::Eq for pavia_server::manifest::Problem
 impl core::cmp::Eq for pavia_server::manifest::SignatureError
 impl core::cmp::Eq for pavia_server::methods::InvalidMethodName
-impl core::cmp::Eq for pavia_server::methods::Kind
 impl core::cmp::Eq for pavia_server::methods::MethodName
 impl core::cmp::Eq for pavia_server::methods::RegisterError
 impl core::cmp::Eq for pavia_server::origin::AllowedOrigins
 impl core::cmp::Eq for pavia_server::origin::InvalidOrigin
+impl core::cmp::Eq for pavia_server::service::NoDetail
 impl core::cmp::Eq for pavia_server::sessions::CallOptions
 impl core::cmp::Eq for pavia_server::sessions::GroupName
 impl core::cmp::Eq for pavia_server::sessions::InvalidGroupName
@@ -83,13 +76,11 @@ impl core::cmp::PartialEq for pavia_server::auth::Principal
 impl core::cmp::PartialEq for pavia_server::manifest::Problem
 impl core::cmp::PartialEq for pavia_server::manifest::SignatureError
 impl core::cmp::PartialEq for pavia_server::methods::InvalidMethodName
-impl core::cmp::PartialEq for pavia_server::methods::Kind
 impl core::cmp::PartialEq for pavia_server::methods::MethodName
 impl core::cmp::PartialEq for pavia_server::methods::RegisterError
-impl core::cmp::PartialEq for pavia_server::methods::StatusError
 impl core::cmp::PartialEq for pavia_server::origin::AllowedOrigins
 impl core::cmp::PartialEq for pavia_server::origin::InvalidOrigin
-impl core::cmp::PartialEq for pavia_server::sessions::CallError
+impl core::cmp::PartialEq for pavia_server::service::NoDetail
 impl core::cmp::PartialEq for pavia_server::sessions::CallOptions
 impl core::cmp::PartialEq for pavia_server::sessions::GroupName
 impl core::cmp::PartialEq for pavia_server::sessions::InvalidGroupName
@@ -101,18 +92,13 @@ impl core::cmp::PartialEq for pavia_server::websocket::Received
 impl core::cmp::PartialOrd for pavia_server::methods::MethodName
 impl core::cmp::PartialOrd for pavia_server::sessions::GroupName
 impl core::convert::From<core::io::error::Error> for pavia_server::manifest::ExportError
-impl core::convert::From<pavia_server::methods::AcceptError> for pavia_server::methods::HandlerError
-impl core::convert::From<pavia_server::methods::AcceptError> for pavia_server::methods::HandlerError
 impl core::convert::From<pavia_server::methods::InvalidMethodName> for pavia_server::methods::RegisterError
 impl core::convert::From<pavia_server::methods::InvalidMethodName> for pavia_server::methods::RegisterError
-impl core::convert::From<pavia_server::methods::ItemError> for pavia_server::methods::HandlerError
-impl core::convert::From<pavia_server::methods::ItemError> for pavia_server::methods::HandlerError
-impl core::convert::From<pavia_server::methods::StatusError> for pavia_server::methods::HandlerError
-impl core::convert::From<pavia_server::methods::StatusError> for pavia_server::methods::HandlerError
 impl core::convert::From<tungstenite::error::Error> for pavia_server::websocket::TransportError
 impl core::default::Default for pavia_server::auth::AllowAll
 impl core::default::Default for pavia_server::auth::Permissive
 impl core::default::Default for pavia_server::origin::AllowedOrigins
+impl core::default::Default for pavia_server::service::Services
 impl core::default::Default for pavia_server::sessions::CallOptions
 impl core::default::Default for pavia_server::sessions::Registry
 impl core::error::Error for pavia_server::manifest::ExportError
@@ -123,7 +109,6 @@ impl core::error::Error for pavia_server::methods::InvalidMethodName
 impl core::error::Error for pavia_server::methods::ItemError
 impl core::error::Error for pavia_server::methods::RegisterError
 impl core::error::Error for pavia_server::origin::InvalidOrigin
-impl core::error::Error for pavia_server::sessions::CallError
 impl core::error::Error for pavia_server::sessions::InvalidGroupName
 impl core::error::Error for pavia_server::sessions::TooManyGroups
 impl core::error::Error for pavia_server::websocket::PublishError
@@ -136,21 +121,16 @@ impl core::fmt::Debug for pavia_server::manifest::ExportError
 impl core::fmt::Debug for pavia_server::manifest::Problem
 impl core::fmt::Debug for pavia_server::manifest::SignatureError
 impl core::fmt::Debug for pavia_server::methods::AcceptError
-impl core::fmt::Debug for pavia_server::methods::Accepts
 impl core::fmt::Debug for pavia_server::methods::EndpointContext
-impl core::fmt::Debug for pavia_server::methods::Handler
 impl core::fmt::Debug for pavia_server::methods::HandlerContext
-impl core::fmt::Debug for pavia_server::methods::HandlerError
 impl core::fmt::Debug for pavia_server::methods::InvalidMethodName
 impl core::fmt::Debug for pavia_server::methods::ItemError
-impl core::fmt::Debug for pavia_server::methods::Kind
 impl core::fmt::Debug for pavia_server::methods::MethodName
 impl core::fmt::Debug for pavia_server::methods::RegisterError
-impl core::fmt::Debug for pavia_server::methods::StatusError
-impl core::fmt::Debug for pavia_server::methods::Yields
 impl core::fmt::Debug for pavia_server::origin::AllowedOrigins
 impl core::fmt::Debug for pavia_server::origin::InvalidOrigin
-impl core::fmt::Debug for pavia_server::sessions::CallError
+impl core::fmt::Debug for pavia_server::service::NoDetail
+impl core::fmt::Debug for pavia_server::service::Services
 impl core::fmt::Debug for pavia_server::sessions::CallOptions
 impl core::fmt::Debug for pavia_server::sessions::GroupName
 impl core::fmt::Debug for pavia_server::sessions::Handle
@@ -173,18 +153,16 @@ impl core::fmt::Display for pavia_server::methods::ItemError
 impl core::fmt::Display for pavia_server::methods::MethodName
 impl core::fmt::Display for pavia_server::methods::RegisterError
 impl core::fmt::Display for pavia_server::origin::InvalidOrigin
-impl core::fmt::Display for pavia_server::sessions::CallError
 impl core::fmt::Display for pavia_server::sessions::GroupName
 impl core::fmt::Display for pavia_server::sessions::InvalidGroupName
 impl core::fmt::Display for pavia_server::sessions::TooManyGroups
 impl core::fmt::Display for pavia_server::websocket::PublishError
 impl core::fmt::Display for pavia_server::websocket::TransportError
-impl core::hash::Hash for pavia_server::methods::Kind
 impl core::hash::Hash for pavia_server::methods::MethodName
 impl core::hash::Hash for pavia_server::sessions::GroupName
 impl core::marker::Copy for pavia_server::auth::AllowAll
 impl core::marker::Copy for pavia_server::auth::Permissive
-impl core::marker::Copy for pavia_server::methods::Kind
+impl core::marker::Copy for pavia_server::service::NoDetail
 impl core::marker::Copy for pavia_server::sessions::CallOptions
 impl core::marker::Copy for pavia_server::sessions::InvalidGroupName
 impl core::marker::Copy for pavia_server::sessions::TooManyGroups
@@ -196,21 +174,16 @@ impl core::marker::Freeze for pavia_server::manifest::ExportError
 impl core::marker::Freeze for pavia_server::manifest::Problem
 impl core::marker::Freeze for pavia_server::manifest::SignatureError
 impl core::marker::Freeze for pavia_server::methods::AcceptError
-impl core::marker::Freeze for pavia_server::methods::Accepts
 impl core::marker::Freeze for pavia_server::methods::EndpointContext
-impl core::marker::Freeze for pavia_server::methods::Handler
 impl core::marker::Freeze for pavia_server::methods::HandlerContext
-impl core::marker::Freeze for pavia_server::methods::HandlerError
 impl core::marker::Freeze for pavia_server::methods::InvalidMethodName
 impl core::marker::Freeze for pavia_server::methods::ItemError
-impl core::marker::Freeze for pavia_server::methods::Kind
 impl core::marker::Freeze for pavia_server::methods::MethodName
 impl core::marker::Freeze for pavia_server::methods::RegisterError
-impl core::marker::Freeze for pavia_server::methods::StatusError
-impl core::marker::Freeze for pavia_server::methods::Yields
 impl core::marker::Freeze for pavia_server::origin::AllowedOrigins
 impl core::marker::Freeze for pavia_server::origin::InvalidOrigin
-impl core::marker::Freeze for pavia_server::sessions::CallError
+impl core::marker::Freeze for pavia_server::service::NoDetail
+impl core::marker::Freeze for pavia_server::service::Services
 impl core::marker::Freeze for pavia_server::sessions::CallOptions
 impl core::marker::Freeze for pavia_server::sessions::GroupName
 impl core::marker::Freeze for pavia_server::sessions::Handle
@@ -229,21 +202,16 @@ impl core::marker::Send for pavia_server::manifest::ExportError
 impl core::marker::Send for pavia_server::manifest::Problem
 impl core::marker::Send for pavia_server::manifest::SignatureError
 impl core::marker::Send for pavia_server::methods::AcceptError
-impl core::marker::Send for pavia_server::methods::Accepts
 impl core::marker::Send for pavia_server::methods::EndpointContext
-impl core::marker::Send for pavia_server::methods::Handler
 impl core::marker::Send for pavia_server::methods::HandlerContext
-impl core::marker::Send for pavia_server::methods::HandlerError
 impl core::marker::Send for pavia_server::methods::InvalidMethodName
 impl core::marker::Send for pavia_server::methods::ItemError
-impl core::marker::Send for pavia_server::methods::Kind
 impl core::marker::Send for pavia_server::methods::MethodName
 impl core::marker::Send for pavia_server::methods::RegisterError
-impl core::marker::Send for pavia_server::methods::StatusError
-impl core::marker::Send for pavia_server::methods::Yields
 impl core::marker::Send for pavia_server::origin::AllowedOrigins
 impl core::marker::Send for pavia_server::origin::InvalidOrigin
-impl core::marker::Send for pavia_server::sessions::CallError
+impl core::marker::Send for pavia_server::service::NoDetail
+impl core::marker::Send for pavia_server::service::Services
 impl core::marker::Send for pavia_server::sessions::CallOptions
 impl core::marker::Send for pavia_server::sessions::GroupName
 impl core::marker::Send for pavia_server::sessions::Handle
@@ -261,13 +229,11 @@ impl core::marker::StructuralPartialEq for pavia_server::auth::Principal
 impl core::marker::StructuralPartialEq for pavia_server::manifest::Problem
 impl core::marker::StructuralPartialEq for pavia_server::manifest::SignatureError
 impl core::marker::StructuralPartialEq for pavia_server::methods::InvalidMethodName
-impl core::marker::StructuralPartialEq for pavia_server::methods::Kind
 impl core::marker::StructuralPartialEq for pavia_server::methods::MethodName
 impl core::marker::StructuralPartialEq for pavia_server::methods::RegisterError
-impl core::marker::StructuralPartialEq for pavia_server::methods::StatusError
 impl core::marker::StructuralPartialEq for pavia_server::origin::AllowedOrigins
 impl core::marker::StructuralPartialEq for pavia_server::origin::InvalidOrigin
-impl core::marker::StructuralPartialEq for pavia_server::sessions::CallError
+impl core::marker::StructuralPartialEq for pavia_server::service::NoDetail
 impl core::marker::StructuralPartialEq for pavia_server::sessions::CallOptions
 impl core::marker::StructuralPartialEq for pavia_server::sessions::GroupName
 impl core::marker::StructuralPartialEq for pavia_server::sessions::InvalidGroupName
@@ -284,21 +250,16 @@ impl core::marker::Sync for pavia_server::manifest::ExportError
 impl core::marker::Sync for pavia_server::manifest::Problem
 impl core::marker::Sync for pavia_server::manifest::SignatureError
 impl core::marker::Sync for pavia_server::methods::AcceptError
-impl core::marker::Sync for pavia_server::methods::Accepts
 impl core::marker::Sync for pavia_server::methods::EndpointContext
-impl core::marker::Sync for pavia_server::methods::Handler
 impl core::marker::Sync for pavia_server::methods::HandlerContext
-impl core::marker::Sync for pavia_server::methods::HandlerError
 impl core::marker::Sync for pavia_server::methods::InvalidMethodName
 impl core::marker::Sync for pavia_server::methods::ItemError
-impl core::marker::Sync for pavia_server::methods::Kind
 impl core::marker::Sync for pavia_server::methods::MethodName
 impl core::marker::Sync for pavia_server::methods::RegisterError
-impl core::marker::Sync for pavia_server::methods::StatusError
-impl core::marker::Sync for pavia_server::methods::Yields
 impl core::marker::Sync for pavia_server::origin::AllowedOrigins
 impl core::marker::Sync for pavia_server::origin::InvalidOrigin
-impl core::marker::Sync for pavia_server::sessions::CallError
+impl core::marker::Sync for pavia_server::service::NoDetail
+impl core::marker::Sync for pavia_server::service::Services
 impl core::marker::Sync for pavia_server::sessions::CallOptions
 impl core::marker::Sync for pavia_server::sessions::GroupName
 impl core::marker::Sync for pavia_server::sessions::Handle
@@ -319,21 +280,16 @@ impl core::marker::Unpin for pavia_server::manifest::ExportError
 impl core::marker::Unpin for pavia_server::manifest::Problem
 impl core::marker::Unpin for pavia_server::manifest::SignatureError
 impl core::marker::Unpin for pavia_server::methods::AcceptError
-impl core::marker::Unpin for pavia_server::methods::Accepts
 impl core::marker::Unpin for pavia_server::methods::EndpointContext
-impl core::marker::Unpin for pavia_server::methods::Handler
 impl core::marker::Unpin for pavia_server::methods::HandlerContext
-impl core::marker::Unpin for pavia_server::methods::HandlerError
 impl core::marker::Unpin for pavia_server::methods::InvalidMethodName
 impl core::marker::Unpin for pavia_server::methods::ItemError
-impl core::marker::Unpin for pavia_server::methods::Kind
 impl core::marker::Unpin for pavia_server::methods::MethodName
 impl core::marker::Unpin for pavia_server::methods::RegisterError
-impl core::marker::Unpin for pavia_server::methods::StatusError
-impl core::marker::Unpin for pavia_server::methods::Yields
 impl core::marker::Unpin for pavia_server::origin::AllowedOrigins
 impl core::marker::Unpin for pavia_server::origin::InvalidOrigin
-impl core::marker::Unpin for pavia_server::sessions::CallError
+impl core::marker::Unpin for pavia_server::service::NoDetail
+impl core::marker::Unpin for pavia_server::service::Services
 impl core::marker::Unpin for pavia_server::sessions::CallOptions
 impl core::marker::Unpin for pavia_server::sessions::GroupName
 impl core::marker::Unpin for pavia_server::sessions::Handle
@@ -355,21 +311,16 @@ impl core::marker::UnsafeUnpin for pavia_server::manifest::ExportError
 impl core::marker::UnsafeUnpin for pavia_server::manifest::Problem
 impl core::marker::UnsafeUnpin for pavia_server::manifest::SignatureError
 impl core::marker::UnsafeUnpin for pavia_server::methods::AcceptError
-impl core::marker::UnsafeUnpin for pavia_server::methods::Accepts
 impl core::marker::UnsafeUnpin for pavia_server::methods::EndpointContext
-impl core::marker::UnsafeUnpin for pavia_server::methods::Handler
 impl core::marker::UnsafeUnpin for pavia_server::methods::HandlerContext
-impl core::marker::UnsafeUnpin for pavia_server::methods::HandlerError
 impl core::marker::UnsafeUnpin for pavia_server::methods::InvalidMethodName
 impl core::marker::UnsafeUnpin for pavia_server::methods::ItemError
-impl core::marker::UnsafeUnpin for pavia_server::methods::Kind
 impl core::marker::UnsafeUnpin for pavia_server::methods::MethodName
 impl core::marker::UnsafeUnpin for pavia_server::methods::RegisterError
-impl core::marker::UnsafeUnpin for pavia_server::methods::StatusError
-impl core::marker::UnsafeUnpin for pavia_server::methods::Yields
 impl core::marker::UnsafeUnpin for pavia_server::origin::AllowedOrigins
 impl core::marker::UnsafeUnpin for pavia_server::origin::InvalidOrigin
-impl core::marker::UnsafeUnpin for pavia_server::sessions::CallError
+impl core::marker::UnsafeUnpin for pavia_server::service::NoDetail
+impl core::marker::UnsafeUnpin for pavia_server::service::Services
 impl core::marker::UnsafeUnpin for pavia_server::sessions::CallOptions
 impl core::marker::UnsafeUnpin for pavia_server::sessions::GroupName
 impl core::marker::UnsafeUnpin for pavia_server::sessions::Handle
@@ -390,17 +341,13 @@ impl core::panic::unwind_safe::RefUnwindSafe for pavia_server::auth::RequestCont
 impl core::panic::unwind_safe::RefUnwindSafe for pavia_server::manifest::Problem
 impl core::panic::unwind_safe::RefUnwindSafe for pavia_server::manifest::SignatureError
 impl core::panic::unwind_safe::RefUnwindSafe for pavia_server::methods::AcceptError
-impl core::panic::unwind_safe::RefUnwindSafe for pavia_server::methods::Accepts
 impl core::panic::unwind_safe::RefUnwindSafe for pavia_server::methods::InvalidMethodName
 impl core::panic::unwind_safe::RefUnwindSafe for pavia_server::methods::ItemError
-impl core::panic::unwind_safe::RefUnwindSafe for pavia_server::methods::Kind
 impl core::panic::unwind_safe::RefUnwindSafe for pavia_server::methods::MethodName
 impl core::panic::unwind_safe::RefUnwindSafe for pavia_server::methods::RegisterError
-impl core::panic::unwind_safe::RefUnwindSafe for pavia_server::methods::StatusError
-impl core::panic::unwind_safe::RefUnwindSafe for pavia_server::methods::Yields
 impl core::panic::unwind_safe::RefUnwindSafe for pavia_server::origin::AllowedOrigins
 impl core::panic::unwind_safe::RefUnwindSafe for pavia_server::origin::InvalidOrigin
-impl core::panic::unwind_safe::RefUnwindSafe for pavia_server::sessions::CallError
+impl core::panic::unwind_safe::RefUnwindSafe for pavia_server::service::NoDetail
 impl core::panic::unwind_safe::RefUnwindSafe for pavia_server::sessions::CallOptions
 impl core::panic::unwind_safe::RefUnwindSafe for pavia_server::sessions::GroupName
 impl core::panic::unwind_safe::RefUnwindSafe for pavia_server::sessions::Handle
@@ -418,17 +365,13 @@ impl core::panic::unwind_safe::UnwindSafe for pavia_server::auth::RequestContext
 impl core::panic::unwind_safe::UnwindSafe for pavia_server::manifest::Problem
 impl core::panic::unwind_safe::UnwindSafe for pavia_server::manifest::SignatureError
 impl core::panic::unwind_safe::UnwindSafe for pavia_server::methods::AcceptError
-impl core::panic::unwind_safe::UnwindSafe for pavia_server::methods::Accepts
 impl core::panic::unwind_safe::UnwindSafe for pavia_server::methods::InvalidMethodName
 impl core::panic::unwind_safe::UnwindSafe for pavia_server::methods::ItemError
-impl core::panic::unwind_safe::UnwindSafe for pavia_server::methods::Kind
 impl core::panic::unwind_safe::UnwindSafe for pavia_server::methods::MethodName
 impl core::panic::unwind_safe::UnwindSafe for pavia_server::methods::RegisterError
-impl core::panic::unwind_safe::UnwindSafe for pavia_server::methods::StatusError
-impl core::panic::unwind_safe::UnwindSafe for pavia_server::methods::Yields
 impl core::panic::unwind_safe::UnwindSafe for pavia_server::origin::AllowedOrigins
 impl core::panic::unwind_safe::UnwindSafe for pavia_server::origin::InvalidOrigin
-impl core::panic::unwind_safe::UnwindSafe for pavia_server::sessions::CallError
+impl core::panic::unwind_safe::UnwindSafe for pavia_server::service::NoDetail
 impl core::panic::unwind_safe::UnwindSafe for pavia_server::sessions::CallOptions
 impl core::panic::unwind_safe::UnwindSafe for pavia_server::sessions::GroupName
 impl core::panic::unwind_safe::UnwindSafe for pavia_server::sessions::Handle
@@ -448,16 +391,12 @@ impl pavia_server::auth::Authorizer for pavia_server::auth::AllowAll
 impl pavia_server::auth::Principal
 impl pavia_server::auth::RequestContext
 impl pavia_server::manifest::SignatureError
-impl pavia_server::methods::Accepts
 impl pavia_server::methods::EndpointContext
-impl pavia_server::methods::Handler
 impl pavia_server::methods::HandlerContext
-impl pavia_server::methods::HandlerError
 impl pavia_server::methods::MethodName
 impl pavia_server::methods::StatusError
-impl pavia_server::methods::Yields
 impl pavia_server::origin::AllowedOrigins
-impl pavia_server::sessions::CallError
+impl pavia_server::service::Services
 impl pavia_server::sessions::CallOptions
 impl pavia_server::sessions::GroupName
 impl pavia_server::sessions::Handle
@@ -473,23 +412,21 @@ impl<A, B, T> hyper_util::server::conn::auto::HttpServerConnExec<A, B> for pavia
 impl<A, B, T> hyper_util::server::conn::auto::HttpServerConnExec<A, B> for pavia_server::manifest::Problem where B: http_body::Body
 impl<A, B, T> hyper_util::server::conn::auto::HttpServerConnExec<A, B> for pavia_server::manifest::SignatureError where B: http_body::Body
 impl<A, B, T> hyper_util::server::conn::auto::HttpServerConnExec<A, B> for pavia_server::methods::AcceptError where B: http_body::Body
-impl<A, B, T> hyper_util::server::conn::auto::HttpServerConnExec<A, B> for pavia_server::methods::Accepts where B: http_body::Body
 impl<A, B, T> hyper_util::server::conn::auto::HttpServerConnExec<A, B> for pavia_server::methods::EndpointContext where B: http_body::Body
-impl<A, B, T> hyper_util::server::conn::auto::HttpServerConnExec<A, B> for pavia_server::methods::Handler where B: http_body::Body
 impl<A, B, T> hyper_util::server::conn::auto::HttpServerConnExec<A, B> for pavia_server::methods::HandlerContext where B: http_body::Body
-impl<A, B, T> hyper_util::server::conn::auto::HttpServerConnExec<A, B> for pavia_server::methods::HandlerError where B: http_body::Body
+impl<A, B, T> hyper_util::server::conn::auto::HttpServerConnExec<A, B> for pavia_server::methods::HandlerError<D> where B: http_body::Body
 impl<A, B, T> hyper_util::server::conn::auto::HttpServerConnExec<A, B> for pavia_server::methods::InvalidMethodName where B: http_body::Body
 impl<A, B, T> hyper_util::server::conn::auto::HttpServerConnExec<A, B> for pavia_server::methods::ItemError where B: http_body::Body
-impl<A, B, T> hyper_util::server::conn::auto::HttpServerConnExec<A, B> for pavia_server::methods::Kind where B: http_body::Body
-impl<A, B, T> hyper_util::server::conn::auto::HttpServerConnExec<A, B> for pavia_server::methods::MethodEntry<H> where B: http_body::Body
 impl<A, B, T> hyper_util::server::conn::auto::HttpServerConnExec<A, B> for pavia_server::methods::MethodName where B: http_body::Body
-impl<A, B, T> hyper_util::server::conn::auto::HttpServerConnExec<A, B> for pavia_server::methods::MethodRegistry<H> where B: http_body::Body
 impl<A, B, T> hyper_util::server::conn::auto::HttpServerConnExec<A, B> for pavia_server::methods::RegisterError where B: http_body::Body
-impl<A, B, T> hyper_util::server::conn::auto::HttpServerConnExec<A, B> for pavia_server::methods::StatusError where B: http_body::Body
-impl<A, B, T> hyper_util::server::conn::auto::HttpServerConnExec<A, B> for pavia_server::methods::Yields where B: http_body::Body
+impl<A, B, T> hyper_util::server::conn::auto::HttpServerConnExec<A, B> for pavia_server::methods::StatusError<D> where B: http_body::Body
 impl<A, B, T> hyper_util::server::conn::auto::HttpServerConnExec<A, B> for pavia_server::origin::AllowedOrigins where B: http_body::Body
 impl<A, B, T> hyper_util::server::conn::auto::HttpServerConnExec<A, B> for pavia_server::origin::InvalidOrigin where B: http_body::Body
-impl<A, B, T> hyper_util::server::conn::auto::HttpServerConnExec<A, B> for pavia_server::sessions::CallError where B: http_body::Body
+impl<A, B, T> hyper_util::server::conn::auto::HttpServerConnExec<A, B> for pavia_server::service::Accepts<T> where B: http_body::Body
+impl<A, B, T> hyper_util::server::conn::auto::HttpServerConnExec<A, B> for pavia_server::service::NoDetail where B: http_body::Body
+impl<A, B, T> hyper_util::server::conn::auto::HttpServerConnExec<A, B> for pavia_server::service::Services where B: http_body::Body
+impl<A, B, T> hyper_util::server::conn::auto::HttpServerConnExec<A, B> for pavia_server::service::Yields<T> where B: http_body::Body
+impl<A, B, T> hyper_util::server::conn::auto::HttpServerConnExec<A, B> for pavia_server::sessions::CallError<D> where B: http_body::Body
 impl<A, B, T> hyper_util::server::conn::auto::HttpServerConnExec<A, B> for pavia_server::sessions::CallOptions where B: http_body::Body
 impl<A, B, T> hyper_util::server::conn::auto::HttpServerConnExec<A, B> for pavia_server::sessions::GroupName where B: http_body::Body
 impl<A, B, T> hyper_util::server::conn::auto::HttpServerConnExec<A, B> for pavia_server::sessions::Handle where B: http_body::Body
@@ -505,40 +442,57 @@ impl<A, B, T> hyper_util::server::conn::auto::HttpServerConnExec<A, B> for pavia
 impl<A, B, T> hyper_util::server::conn::auto::HttpServerConnExec<A, B> for pavia_server::websocket::Received where B: http_body::Body
 impl<A, B, T> hyper_util::server::conn::auto::HttpServerConnExec<A, B> for pavia_server::websocket::Transport where B: http_body::Body
 impl<A, B, T> hyper_util::server::conn::auto::HttpServerConnExec<A, B> for pavia_server::websocket::TransportError where B: http_body::Body
+impl<D: core::clone::Clone> core::clone::Clone for pavia_server::methods::StatusError<D>
+impl<D: core::clone::Clone> core::clone::Clone for pavia_server::sessions::CallError<D>
+impl<D: core::cmp::PartialEq> core::cmp::PartialEq for pavia_server::methods::StatusError<D>
+impl<D: core::cmp::PartialEq> core::cmp::PartialEq for pavia_server::sessions::CallError<D>
+impl<D: core::cmp::PartialEq> core::marker::StructuralPartialEq for pavia_server::methods::StatusError<D>
+impl<D: core::cmp::PartialEq> core::marker::StructuralPartialEq for pavia_server::sessions::CallError<D>
+impl<D: core::fmt::Debug> core::error::Error for pavia_server::sessions::CallError<D>
+impl<D: core::fmt::Debug> core::fmt::Debug for pavia_server::methods::HandlerError<D>
+impl<D: core::fmt::Debug> core::fmt::Debug for pavia_server::methods::StatusError<D>
+impl<D: core::fmt::Debug> core::fmt::Debug for pavia_server::sessions::CallError<D>
+impl<D> !core::panic::unwind_safe::RefUnwindSafe for pavia_server::methods::HandlerError<D>
+impl<D> !core::panic::unwind_safe::UnwindSafe for pavia_server::methods::HandlerError<D>
+impl<D> core::convert::From<pavia_server::methods::AcceptError> for pavia_server::methods::HandlerError<D>
+impl<D> core::convert::From<pavia_server::methods::AcceptError> for pavia_server::methods::HandlerError<D>
+impl<D> core::convert::From<pavia_server::methods::ItemError> for pavia_server::methods::HandlerError<D>
+impl<D> core::convert::From<pavia_server::methods::ItemError> for pavia_server::methods::HandlerError<D>
+impl<D> core::convert::From<pavia_server::methods::StatusError<D>> for pavia_server::methods::HandlerError<D>
+impl<D> core::convert::From<pavia_server::methods::StatusError<D>> for pavia_server::methods::HandlerError<D>
+impl<D> core::fmt::Display for pavia_server::sessions::CallError<D>
+impl<D> core::marker::Freeze for pavia_server::methods::HandlerError<D> where pavia_server::methods::StatusError<D>: core::marker::Freeze
+impl<D> core::marker::Freeze for pavia_server::methods::StatusError<D> where core::option::Option<D>: core::marker::Freeze
+impl<D> core::marker::Freeze for pavia_server::sessions::CallError<D> where core::option::Option<D>: core::marker::Freeze
+impl<D> core::marker::Send for pavia_server::methods::HandlerError<D> where pavia_server::methods::StatusError<D>: core::marker::Send
+impl<D> core::marker::Send for pavia_server::methods::StatusError<D> where core::option::Option<D>: core::marker::Send
+impl<D> core::marker::Send for pavia_server::sessions::CallError<D> where core::option::Option<D>: core::marker::Send
+impl<D> core::marker::Sync for pavia_server::methods::HandlerError<D> where pavia_server::methods::StatusError<D>: core::marker::Sync
+impl<D> core::marker::Sync for pavia_server::methods::StatusError<D> where core::option::Option<D>: core::marker::Sync
+impl<D> core::marker::Sync for pavia_server::sessions::CallError<D> where core::option::Option<D>: core::marker::Sync
+impl<D> core::marker::Unpin for pavia_server::methods::HandlerError<D> where pavia_server::methods::StatusError<D>: core::marker::Unpin
+impl<D> core::marker::Unpin for pavia_server::methods::StatusError<D> where core::option::Option<D>: core::marker::Unpin
+impl<D> core::marker::Unpin for pavia_server::sessions::CallError<D> where core::option::Option<D>: core::marker::Unpin
+impl<D> core::marker::UnsafeUnpin for pavia_server::methods::HandlerError<D> where pavia_server::methods::StatusError<D>: core::marker::UnsafeUnpin
+impl<D> core::marker::UnsafeUnpin for pavia_server::methods::StatusError<D> where core::option::Option<D>: core::marker::UnsafeUnpin
+impl<D> core::marker::UnsafeUnpin for pavia_server::sessions::CallError<D> where core::option::Option<D>: core::marker::UnsafeUnpin
+impl<D> core::panic::unwind_safe::RefUnwindSafe for pavia_server::methods::StatusError<D> where core::option::Option<D>: core::panic::unwind_safe::RefUnwindSafe
+impl<D> core::panic::unwind_safe::RefUnwindSafe for pavia_server::sessions::CallError<D> where core::option::Option<D>: core::panic::unwind_safe::RefUnwindSafe
+impl<D> core::panic::unwind_safe::UnwindSafe for pavia_server::methods::StatusError<D> where core::option::Option<D>: core::panic::unwind_safe::UnwindSafe
+impl<D> core::panic::unwind_safe::UnwindSafe for pavia_server::sessions::CallError<D> where core::option::Option<D>: core::panic::unwind_safe::UnwindSafe
+impl<D> pavia_server::methods::HandlerError<D>
+impl<D> pavia_server::methods::StatusError<D>
+impl<D> pavia_server::sessions::CallError<D>
 impl<H, F> pavia_server::websocket::Endpoint<H> where H: core::ops::function::Fn(pavia_server::websocket::Transport) -> F + core::clone::Clone + core::marker::Send + core::marker::Sync + 'static, F: core::future::future::Future<Output = ()> + core::marker::Send + 'static
-impl<H: core::clone::Clone> core::clone::Clone for pavia_server::methods::MethodEntry<H>
-impl<H: core::clone::Clone> core::clone::Clone for pavia_server::methods::MethodRegistry<H>
 impl<H: core::clone::Clone> core::clone::Clone for pavia_server::websocket::Endpoint<H>
-impl<H: core::cmp::Eq> core::cmp::Eq for pavia_server::methods::MethodEntry<H>
-impl<H: core::cmp::PartialEq> core::cmp::PartialEq for pavia_server::methods::MethodEntry<H>
-impl<H: core::cmp::PartialEq> core::marker::StructuralPartialEq for pavia_server::methods::MethodEntry<H>
-impl<H: core::fmt::Debug> core::fmt::Debug for pavia_server::methods::MethodEntry<H>
-impl<H: core::fmt::Debug> core::fmt::Debug for pavia_server::methods::MethodRegistry<H>
 impl<H: core::fmt::Debug> core::fmt::Debug for pavia_server::websocket::Endpoint<H>
-impl<H> core::default::Default for pavia_server::methods::MethodRegistry<H>
-impl<H> core::marker::Freeze for pavia_server::methods::MethodEntry<H> where H: core::marker::Freeze
-impl<H> core::marker::Freeze for pavia_server::methods::MethodRegistry<H> where std::collections::hash::map::HashMap<pavia_server::methods::MethodName, pavia_server::methods::MethodEntry<H>>: core::marker::Freeze
 impl<H> core::marker::Freeze for pavia_server::websocket::Endpoint<H> where H: core::marker::Freeze
-impl<H> core::marker::Send for pavia_server::methods::MethodEntry<H> where H: core::marker::Send
-impl<H> core::marker::Send for pavia_server::methods::MethodRegistry<H> where std::collections::hash::map::HashMap<pavia_server::methods::MethodName, pavia_server::methods::MethodEntry<H>>: core::marker::Send
 impl<H> core::marker::Send for pavia_server::websocket::Endpoint<H> where H: core::marker::Send
-impl<H> core::marker::Sync for pavia_server::methods::MethodEntry<H> where H: core::marker::Sync
-impl<H> core::marker::Sync for pavia_server::methods::MethodRegistry<H> where std::collections::hash::map::HashMap<pavia_server::methods::MethodName, pavia_server::methods::MethodEntry<H>>: core::marker::Sync
 impl<H> core::marker::Sync for pavia_server::websocket::Endpoint<H> where H: core::marker::Sync
-impl<H> core::marker::Unpin for pavia_server::methods::MethodEntry<H> where H: core::marker::Unpin
-impl<H> core::marker::Unpin for pavia_server::methods::MethodRegistry<H> where std::collections::hash::map::HashMap<pavia_server::methods::MethodName, pavia_server::methods::MethodEntry<H>>: core::marker::Unpin
 impl<H> core::marker::Unpin for pavia_server::websocket::Endpoint<H> where H: core::marker::Unpin
-impl<H> core::marker::UnsafeUnpin for pavia_server::methods::MethodEntry<H> where H: core::marker::UnsafeUnpin
-impl<H> core::marker::UnsafeUnpin for pavia_server::methods::MethodRegistry<H> where std::collections::hash::map::HashMap<pavia_server::methods::MethodName, pavia_server::methods::MethodEntry<H>>: core::marker::UnsafeUnpin
 impl<H> core::marker::UnsafeUnpin for pavia_server::websocket::Endpoint<H> where H: core::marker::UnsafeUnpin
-impl<H> core::panic::unwind_safe::RefUnwindSafe for pavia_server::methods::MethodEntry<H> where H: core::panic::unwind_safe::RefUnwindSafe
-impl<H> core::panic::unwind_safe::RefUnwindSafe for pavia_server::methods::MethodRegistry<H> where std::collections::hash::map::HashMap<pavia_server::methods::MethodName, pavia_server::methods::MethodEntry<H>>: core::panic::unwind_safe::RefUnwindSafe
 impl<H> core::panic::unwind_safe::RefUnwindSafe for pavia_server::websocket::Endpoint<H> where H: core::panic::unwind_safe::RefUnwindSafe
-impl<H> core::panic::unwind_safe::UnwindSafe for pavia_server::methods::MethodEntry<H> where H: core::panic::unwind_safe::UnwindSafe
-impl<H> core::panic::unwind_safe::UnwindSafe for pavia_server::methods::MethodRegistry<H> where std::collections::hash::map::HashMap<pavia_server::methods::MethodName, pavia_server::methods::MethodEntry<H>>: core::panic::unwind_safe::UnwindSafe
 impl<H> core::panic::unwind_safe::UnwindSafe for pavia_server::websocket::Endpoint<H> where H: core::panic::unwind_safe::UnwindSafe
-impl<H> pavia_server::methods::MethodEntry<H>
-impl<H> pavia_server::methods::MethodRegistry<H>
 impl<I: core::fmt::Debug> core::fmt::Debug for pavia_server::websocket::HttpWrites<I>
 impl<I: tokio::io::async_read::AsyncRead + core::marker::Unpin> tokio::io::async_read::AsyncRead for pavia_server::websocket::HttpWrites<I>
 impl<I: tokio::io::async_write::AsyncWrite + core::marker::Unpin> tokio::io::async_write::AsyncWrite for pavia_server::websocket::HttpWrites<I>
@@ -559,23 +513,21 @@ impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::i
 impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Initialized, zerocopy::pointer::invariant::Initialized> for pavia_server::manifest::Problem where ST: ?core::marker::Sized, DT: ?core::marker::Sized
 impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Initialized, zerocopy::pointer::invariant::Initialized> for pavia_server::manifest::SignatureError where ST: ?core::marker::Sized, DT: ?core::marker::Sized
 impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Initialized, zerocopy::pointer::invariant::Initialized> for pavia_server::methods::AcceptError where ST: ?core::marker::Sized, DT: ?core::marker::Sized
-impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Initialized, zerocopy::pointer::invariant::Initialized> for pavia_server::methods::Accepts where ST: ?core::marker::Sized, DT: ?core::marker::Sized
 impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Initialized, zerocopy::pointer::invariant::Initialized> for pavia_server::methods::EndpointContext where ST: ?core::marker::Sized, DT: ?core::marker::Sized
-impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Initialized, zerocopy::pointer::invariant::Initialized> for pavia_server::methods::Handler where ST: ?core::marker::Sized, DT: ?core::marker::Sized
 impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Initialized, zerocopy::pointer::invariant::Initialized> for pavia_server::methods::HandlerContext where ST: ?core::marker::Sized, DT: ?core::marker::Sized
-impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Initialized, zerocopy::pointer::invariant::Initialized> for pavia_server::methods::HandlerError where ST: ?core::marker::Sized, DT: ?core::marker::Sized
+impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Initialized, zerocopy::pointer::invariant::Initialized> for pavia_server::methods::HandlerError<D> where ST: ?core::marker::Sized, DT: ?core::marker::Sized
 impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Initialized, zerocopy::pointer::invariant::Initialized> for pavia_server::methods::InvalidMethodName where ST: ?core::marker::Sized, DT: ?core::marker::Sized
 impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Initialized, zerocopy::pointer::invariant::Initialized> for pavia_server::methods::ItemError where ST: ?core::marker::Sized, DT: ?core::marker::Sized
-impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Initialized, zerocopy::pointer::invariant::Initialized> for pavia_server::methods::Kind where ST: ?core::marker::Sized, DT: ?core::marker::Sized
-impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Initialized, zerocopy::pointer::invariant::Initialized> for pavia_server::methods::MethodEntry<H> where ST: ?core::marker::Sized, DT: ?core::marker::Sized
 impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Initialized, zerocopy::pointer::invariant::Initialized> for pavia_server::methods::MethodName where ST: ?core::marker::Sized, DT: ?core::marker::Sized
-impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Initialized, zerocopy::pointer::invariant::Initialized> for pavia_server::methods::MethodRegistry<H> where ST: ?core::marker::Sized, DT: ?core::marker::Sized
 impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Initialized, zerocopy::pointer::invariant::Initialized> for pavia_server::methods::RegisterError where ST: ?core::marker::Sized, DT: ?core::marker::Sized
-impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Initialized, zerocopy::pointer::invariant::Initialized> for pavia_server::methods::StatusError where ST: ?core::marker::Sized, DT: ?core::marker::Sized
-impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Initialized, zerocopy::pointer::invariant::Initialized> for pavia_server::methods::Yields where ST: ?core::marker::Sized, DT: ?core::marker::Sized
+impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Initialized, zerocopy::pointer::invariant::Initialized> for pavia_server::methods::StatusError<D> where ST: ?core::marker::Sized, DT: ?core::marker::Sized
 impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Initialized, zerocopy::pointer::invariant::Initialized> for pavia_server::origin::AllowedOrigins where ST: ?core::marker::Sized, DT: ?core::marker::Sized
 impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Initialized, zerocopy::pointer::invariant::Initialized> for pavia_server::origin::InvalidOrigin where ST: ?core::marker::Sized, DT: ?core::marker::Sized
-impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Initialized, zerocopy::pointer::invariant::Initialized> for pavia_server::sessions::CallError where ST: ?core::marker::Sized, DT: ?core::marker::Sized
+impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Initialized, zerocopy::pointer::invariant::Initialized> for pavia_server::service::Accepts<T> where ST: ?core::marker::Sized, DT: ?core::marker::Sized
+impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Initialized, zerocopy::pointer::invariant::Initialized> for pavia_server::service::NoDetail where ST: ?core::marker::Sized, DT: ?core::marker::Sized
+impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Initialized, zerocopy::pointer::invariant::Initialized> for pavia_server::service::Services where ST: ?core::marker::Sized, DT: ?core::marker::Sized
+impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Initialized, zerocopy::pointer::invariant::Initialized> for pavia_server::service::Yields<T> where ST: ?core::marker::Sized, DT: ?core::marker::Sized
+impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Initialized, zerocopy::pointer::invariant::Initialized> for pavia_server::sessions::CallError<D> where ST: ?core::marker::Sized, DT: ?core::marker::Sized
 impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Initialized, zerocopy::pointer::invariant::Initialized> for pavia_server::sessions::CallOptions where ST: ?core::marker::Sized, DT: ?core::marker::Sized
 impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Initialized, zerocopy::pointer::invariant::Initialized> for pavia_server::sessions::GroupName where ST: ?core::marker::Sized, DT: ?core::marker::Sized
 impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Initialized, zerocopy::pointer::invariant::Initialized> for pavia_server::sessions::Handle where ST: ?core::marker::Sized, DT: ?core::marker::Sized
@@ -599,23 +551,21 @@ impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::i
 impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Uninit, zerocopy::pointer::invariant::Uninit> for pavia_server::manifest::Problem where ST: ?core::marker::Sized, DT: ?core::marker::Sized
 impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Uninit, zerocopy::pointer::invariant::Uninit> for pavia_server::manifest::SignatureError where ST: ?core::marker::Sized, DT: ?core::marker::Sized
 impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Uninit, zerocopy::pointer::invariant::Uninit> for pavia_server::methods::AcceptError where ST: ?core::marker::Sized, DT: ?core::marker::Sized
-impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Uninit, zerocopy::pointer::invariant::Uninit> for pavia_server::methods::Accepts where ST: ?core::marker::Sized, DT: ?core::marker::Sized
 impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Uninit, zerocopy::pointer::invariant::Uninit> for pavia_server::methods::EndpointContext where ST: ?core::marker::Sized, DT: ?core::marker::Sized
-impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Uninit, zerocopy::pointer::invariant::Uninit> for pavia_server::methods::Handler where ST: ?core::marker::Sized, DT: ?core::marker::Sized
 impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Uninit, zerocopy::pointer::invariant::Uninit> for pavia_server::methods::HandlerContext where ST: ?core::marker::Sized, DT: ?core::marker::Sized
-impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Uninit, zerocopy::pointer::invariant::Uninit> for pavia_server::methods::HandlerError where ST: ?core::marker::Sized, DT: ?core::marker::Sized
+impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Uninit, zerocopy::pointer::invariant::Uninit> for pavia_server::methods::HandlerError<D> where ST: ?core::marker::Sized, DT: ?core::marker::Sized
 impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Uninit, zerocopy::pointer::invariant::Uninit> for pavia_server::methods::InvalidMethodName where ST: ?core::marker::Sized, DT: ?core::marker::Sized
 impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Uninit, zerocopy::pointer::invariant::Uninit> for pavia_server::methods::ItemError where ST: ?core::marker::Sized, DT: ?core::marker::Sized
-impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Uninit, zerocopy::pointer::invariant::Uninit> for pavia_server::methods::Kind where ST: ?core::marker::Sized, DT: ?core::marker::Sized
-impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Uninit, zerocopy::pointer::invariant::Uninit> for pavia_server::methods::MethodEntry<H> where ST: ?core::marker::Sized, DT: ?core::marker::Sized
 impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Uninit, zerocopy::pointer::invariant::Uninit> for pavia_server::methods::MethodName where ST: ?core::marker::Sized, DT: ?core::marker::Sized
-impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Uninit, zerocopy::pointer::invariant::Uninit> for pavia_server::methods::MethodRegistry<H> where ST: ?core::marker::Sized, DT: ?core::marker::Sized
 impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Uninit, zerocopy::pointer::invariant::Uninit> for pavia_server::methods::RegisterError where ST: ?core::marker::Sized, DT: ?core::marker::Sized
-impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Uninit, zerocopy::pointer::invariant::Uninit> for pavia_server::methods::StatusError where ST: ?core::marker::Sized, DT: ?core::marker::Sized
-impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Uninit, zerocopy::pointer::invariant::Uninit> for pavia_server::methods::Yields where ST: ?core::marker::Sized, DT: ?core::marker::Sized
+impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Uninit, zerocopy::pointer::invariant::Uninit> for pavia_server::methods::StatusError<D> where ST: ?core::marker::Sized, DT: ?core::marker::Sized
 impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Uninit, zerocopy::pointer::invariant::Uninit> for pavia_server::origin::AllowedOrigins where ST: ?core::marker::Sized, DT: ?core::marker::Sized
 impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Uninit, zerocopy::pointer::invariant::Uninit> for pavia_server::origin::InvalidOrigin where ST: ?core::marker::Sized, DT: ?core::marker::Sized
-impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Uninit, zerocopy::pointer::invariant::Uninit> for pavia_server::sessions::CallError where ST: ?core::marker::Sized, DT: ?core::marker::Sized
+impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Uninit, zerocopy::pointer::invariant::Uninit> for pavia_server::service::Accepts<T> where ST: ?core::marker::Sized, DT: ?core::marker::Sized
+impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Uninit, zerocopy::pointer::invariant::Uninit> for pavia_server::service::NoDetail where ST: ?core::marker::Sized, DT: ?core::marker::Sized
+impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Uninit, zerocopy::pointer::invariant::Uninit> for pavia_server::service::Services where ST: ?core::marker::Sized, DT: ?core::marker::Sized
+impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Uninit, zerocopy::pointer::invariant::Uninit> for pavia_server::service::Yields<T> where ST: ?core::marker::Sized, DT: ?core::marker::Sized
+impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Uninit, zerocopy::pointer::invariant::Uninit> for pavia_server::sessions::CallError<D> where ST: ?core::marker::Sized, DT: ?core::marker::Sized
 impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Uninit, zerocopy::pointer::invariant::Uninit> for pavia_server::sessions::CallOptions where ST: ?core::marker::Sized, DT: ?core::marker::Sized
 impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Uninit, zerocopy::pointer::invariant::Uninit> for pavia_server::sessions::GroupName where ST: ?core::marker::Sized, DT: ?core::marker::Sized
 impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Uninit, zerocopy::pointer::invariant::Uninit> for pavia_server::sessions::Handle where ST: ?core::marker::Sized, DT: ?core::marker::Sized
@@ -639,23 +589,21 @@ impl<T, U> core::convert::Into<U> for pavia_server::manifest::ExportError where 
 impl<T, U> core::convert::Into<U> for pavia_server::manifest::Problem where U: core::convert::From<T>
 impl<T, U> core::convert::Into<U> for pavia_server::manifest::SignatureError where U: core::convert::From<T>
 impl<T, U> core::convert::Into<U> for pavia_server::methods::AcceptError where U: core::convert::From<T>
-impl<T, U> core::convert::Into<U> for pavia_server::methods::Accepts where U: core::convert::From<T>
 impl<T, U> core::convert::Into<U> for pavia_server::methods::EndpointContext where U: core::convert::From<T>
-impl<T, U> core::convert::Into<U> for pavia_server::methods::Handler where U: core::convert::From<T>
 impl<T, U> core::convert::Into<U> for pavia_server::methods::HandlerContext where U: core::convert::From<T>
-impl<T, U> core::convert::Into<U> for pavia_server::methods::HandlerError where U: core::convert::From<T>
+impl<T, U> core::convert::Into<U> for pavia_server::methods::HandlerError<D> where U: core::convert::From<T>
 impl<T, U> core::convert::Into<U> for pavia_server::methods::InvalidMethodName where U: core::convert::From<T>
 impl<T, U> core::convert::Into<U> for pavia_server::methods::ItemError where U: core::convert::From<T>
-impl<T, U> core::convert::Into<U> for pavia_server::methods::Kind where U: core::convert::From<T>
-impl<T, U> core::convert::Into<U> for pavia_server::methods::MethodEntry<H> where U: core::convert::From<T>
 impl<T, U> core::convert::Into<U> for pavia_server::methods::MethodName where U: core::convert::From<T>
-impl<T, U> core::convert::Into<U> for pavia_server::methods::MethodRegistry<H> where U: core::convert::From<T>
 impl<T, U> core::convert::Into<U> for pavia_server::methods::RegisterError where U: core::convert::From<T>
-impl<T, U> core::convert::Into<U> for pavia_server::methods::StatusError where U: core::convert::From<T>
-impl<T, U> core::convert::Into<U> for pavia_server::methods::Yields where U: core::convert::From<T>
+impl<T, U> core::convert::Into<U> for pavia_server::methods::StatusError<D> where U: core::convert::From<T>
 impl<T, U> core::convert::Into<U> for pavia_server::origin::AllowedOrigins where U: core::convert::From<T>
 impl<T, U> core::convert::Into<U> for pavia_server::origin::InvalidOrigin where U: core::convert::From<T>
-impl<T, U> core::convert::Into<U> for pavia_server::sessions::CallError where U: core::convert::From<T>
+impl<T, U> core::convert::Into<U> for pavia_server::service::Accepts<T> where U: core::convert::From<T>
+impl<T, U> core::convert::Into<U> for pavia_server::service::NoDetail where U: core::convert::From<T>
+impl<T, U> core::convert::Into<U> for pavia_server::service::Services where U: core::convert::From<T>
+impl<T, U> core::convert::Into<U> for pavia_server::service::Yields<T> where U: core::convert::From<T>
+impl<T, U> core::convert::Into<U> for pavia_server::sessions::CallError<D> where U: core::convert::From<T>
 impl<T, U> core::convert::Into<U> for pavia_server::sessions::CallOptions where U: core::convert::From<T>
 impl<T, U> core::convert::Into<U> for pavia_server::sessions::GroupName where U: core::convert::From<T>
 impl<T, U> core::convert::Into<U> for pavia_server::sessions::Handle where U: core::convert::From<T>
@@ -679,23 +627,21 @@ impl<T, U> core::convert::TryFrom<U> for pavia_server::manifest::ExportError whe
 impl<T, U> core::convert::TryFrom<U> for pavia_server::manifest::Problem where U: core::convert::Into<T>
 impl<T, U> core::convert::TryFrom<U> for pavia_server::manifest::SignatureError where U: core::convert::Into<T>
 impl<T, U> core::convert::TryFrom<U> for pavia_server::methods::AcceptError where U: core::convert::Into<T>
-impl<T, U> core::convert::TryFrom<U> for pavia_server::methods::Accepts where U: core::convert::Into<T>
 impl<T, U> core::convert::TryFrom<U> for pavia_server::methods::EndpointContext where U: core::convert::Into<T>
-impl<T, U> core::convert::TryFrom<U> for pavia_server::methods::Handler where U: core::convert::Into<T>
 impl<T, U> core::convert::TryFrom<U> for pavia_server::methods::HandlerContext where U: core::convert::Into<T>
-impl<T, U> core::convert::TryFrom<U> for pavia_server::methods::HandlerError where U: core::convert::Into<T>
+impl<T, U> core::convert::TryFrom<U> for pavia_server::methods::HandlerError<D> where U: core::convert::Into<T>
 impl<T, U> core::convert::TryFrom<U> for pavia_server::methods::InvalidMethodName where U: core::convert::Into<T>
 impl<T, U> core::convert::TryFrom<U> for pavia_server::methods::ItemError where U: core::convert::Into<T>
-impl<T, U> core::convert::TryFrom<U> for pavia_server::methods::Kind where U: core::convert::Into<T>
-impl<T, U> core::convert::TryFrom<U> for pavia_server::methods::MethodEntry<H> where U: core::convert::Into<T>
 impl<T, U> core::convert::TryFrom<U> for pavia_server::methods::MethodName where U: core::convert::Into<T>
-impl<T, U> core::convert::TryFrom<U> for pavia_server::methods::MethodRegistry<H> where U: core::convert::Into<T>
 impl<T, U> core::convert::TryFrom<U> for pavia_server::methods::RegisterError where U: core::convert::Into<T>
-impl<T, U> core::convert::TryFrom<U> for pavia_server::methods::StatusError where U: core::convert::Into<T>
-impl<T, U> core::convert::TryFrom<U> for pavia_server::methods::Yields where U: core::convert::Into<T>
+impl<T, U> core::convert::TryFrom<U> for pavia_server::methods::StatusError<D> where U: core::convert::Into<T>
 impl<T, U> core::convert::TryFrom<U> for pavia_server::origin::AllowedOrigins where U: core::convert::Into<T>
 impl<T, U> core::convert::TryFrom<U> for pavia_server::origin::InvalidOrigin where U: core::convert::Into<T>
-impl<T, U> core::convert::TryFrom<U> for pavia_server::sessions::CallError where U: core::convert::Into<T>
+impl<T, U> core::convert::TryFrom<U> for pavia_server::service::Accepts<T> where U: core::convert::Into<T>
+impl<T, U> core::convert::TryFrom<U> for pavia_server::service::NoDetail where U: core::convert::Into<T>
+impl<T, U> core::convert::TryFrom<U> for pavia_server::service::Services where U: core::convert::Into<T>
+impl<T, U> core::convert::TryFrom<U> for pavia_server::service::Yields<T> where U: core::convert::Into<T>
+impl<T, U> core::convert::TryFrom<U> for pavia_server::sessions::CallError<D> where U: core::convert::Into<T>
 impl<T, U> core::convert::TryFrom<U> for pavia_server::sessions::CallOptions where U: core::convert::Into<T>
 impl<T, U> core::convert::TryFrom<U> for pavia_server::sessions::GroupName where U: core::convert::Into<T>
 impl<T, U> core::convert::TryFrom<U> for pavia_server::sessions::Handle where U: core::convert::Into<T>
@@ -719,23 +665,21 @@ impl<T, U> core::convert::TryInto<U> for pavia_server::manifest::ExportError whe
 impl<T, U> core::convert::TryInto<U> for pavia_server::manifest::Problem where U: core::convert::TryFrom<T>
 impl<T, U> core::convert::TryInto<U> for pavia_server::manifest::SignatureError where U: core::convert::TryFrom<T>
 impl<T, U> core::convert::TryInto<U> for pavia_server::methods::AcceptError where U: core::convert::TryFrom<T>
-impl<T, U> core::convert::TryInto<U> for pavia_server::methods::Accepts where U: core::convert::TryFrom<T>
 impl<T, U> core::convert::TryInto<U> for pavia_server::methods::EndpointContext where U: core::convert::TryFrom<T>
-impl<T, U> core::convert::TryInto<U> for pavia_server::methods::Handler where U: core::convert::TryFrom<T>
 impl<T, U> core::convert::TryInto<U> for pavia_server::methods::HandlerContext where U: core::convert::TryFrom<T>
-impl<T, U> core::convert::TryInto<U> for pavia_server::methods::HandlerError where U: core::convert::TryFrom<T>
+impl<T, U> core::convert::TryInto<U> for pavia_server::methods::HandlerError<D> where U: core::convert::TryFrom<T>
 impl<T, U> core::convert::TryInto<U> for pavia_server::methods::InvalidMethodName where U: core::convert::TryFrom<T>
 impl<T, U> core::convert::TryInto<U> for pavia_server::methods::ItemError where U: core::convert::TryFrom<T>
-impl<T, U> core::convert::TryInto<U> for pavia_server::methods::Kind where U: core::convert::TryFrom<T>
-impl<T, U> core::convert::TryInto<U> for pavia_server::methods::MethodEntry<H> where U: core::convert::TryFrom<T>
 impl<T, U> core::convert::TryInto<U> for pavia_server::methods::MethodName where U: core::convert::TryFrom<T>
-impl<T, U> core::convert::TryInto<U> for pavia_server::methods::MethodRegistry<H> where U: core::convert::TryFrom<T>
 impl<T, U> core::convert::TryInto<U> for pavia_server::methods::RegisterError where U: core::convert::TryFrom<T>
-impl<T, U> core::convert::TryInto<U> for pavia_server::methods::StatusError where U: core::convert::TryFrom<T>
-impl<T, U> core::convert::TryInto<U> for pavia_server::methods::Yields where U: core::convert::TryFrom<T>
+impl<T, U> core::convert::TryInto<U> for pavia_server::methods::StatusError<D> where U: core::convert::TryFrom<T>
 impl<T, U> core::convert::TryInto<U> for pavia_server::origin::AllowedOrigins where U: core::convert::TryFrom<T>
 impl<T, U> core::convert::TryInto<U> for pavia_server::origin::InvalidOrigin where U: core::convert::TryFrom<T>
-impl<T, U> core::convert::TryInto<U> for pavia_server::sessions::CallError where U: core::convert::TryFrom<T>
+impl<T, U> core::convert::TryInto<U> for pavia_server::service::Accepts<T> where U: core::convert::TryFrom<T>
+impl<T, U> core::convert::TryInto<U> for pavia_server::service::NoDetail where U: core::convert::TryFrom<T>
+impl<T, U> core::convert::TryInto<U> for pavia_server::service::Services where U: core::convert::TryFrom<T>
+impl<T, U> core::convert::TryInto<U> for pavia_server::service::Yields<T> where U: core::convert::TryFrom<T>
+impl<T, U> core::convert::TryInto<U> for pavia_server::sessions::CallError<D> where U: core::convert::TryFrom<T>
 impl<T, U> core::convert::TryInto<U> for pavia_server::sessions::CallOptions where U: core::convert::TryFrom<T>
 impl<T, U> core::convert::TryInto<U> for pavia_server::sessions::GroupName where U: core::convert::TryFrom<T>
 impl<T, U> core::convert::TryInto<U> for pavia_server::sessions::Handle where U: core::convert::TryFrom<T>
@@ -751,6 +695,10 @@ impl<T, U> core::convert::TryInto<U> for pavia_server::websocket::PublishError w
 impl<T, U> core::convert::TryInto<U> for pavia_server::websocket::Received where U: core::convert::TryFrom<T>
 impl<T, U> core::convert::TryInto<U> for pavia_server::websocket::Transport where U: core::convert::TryFrom<T>
 impl<T, U> core::convert::TryInto<U> for pavia_server::websocket::TransportError where U: core::convert::TryFrom<T>
+impl<T: core::fmt::Debug> core::fmt::Debug for pavia_server::service::Accepts<T>
+impl<T: core::fmt::Debug> core::fmt::Debug for pavia_server::service::Yields<T>
+impl<T: pavia_contract::value::ContractValue> pavia_server::service::Accepts<T>
+impl<T: pavia_contract::value::ContractValue> pavia_server::service::Yields<T>
 impl<T> alloc::borrow::ToOwned for pavia_server::auth::AllowAll where T: core::clone::Clone
 impl<T> alloc::borrow::ToOwned for pavia_server::auth::Permissive where T: core::clone::Clone
 impl<T> alloc::borrow::ToOwned for pavia_server::auth::Principal where T: core::clone::Clone
@@ -758,18 +706,15 @@ impl<T> alloc::borrow::ToOwned for pavia_server::auth::RequestContext where T: c
 impl<T> alloc::borrow::ToOwned for pavia_server::manifest::Problem where T: core::clone::Clone
 impl<T> alloc::borrow::ToOwned for pavia_server::manifest::SignatureError where T: core::clone::Clone
 impl<T> alloc::borrow::ToOwned for pavia_server::methods::EndpointContext where T: core::clone::Clone
-impl<T> alloc::borrow::ToOwned for pavia_server::methods::Handler where T: core::clone::Clone
 impl<T> alloc::borrow::ToOwned for pavia_server::methods::HandlerContext where T: core::clone::Clone
 impl<T> alloc::borrow::ToOwned for pavia_server::methods::InvalidMethodName where T: core::clone::Clone
-impl<T> alloc::borrow::ToOwned for pavia_server::methods::Kind where T: core::clone::Clone
-impl<T> alloc::borrow::ToOwned for pavia_server::methods::MethodEntry<H> where T: core::clone::Clone
 impl<T> alloc::borrow::ToOwned for pavia_server::methods::MethodName where T: core::clone::Clone
-impl<T> alloc::borrow::ToOwned for pavia_server::methods::MethodRegistry<H> where T: core::clone::Clone
 impl<T> alloc::borrow::ToOwned for pavia_server::methods::RegisterError where T: core::clone::Clone
-impl<T> alloc::borrow::ToOwned for pavia_server::methods::StatusError where T: core::clone::Clone
+impl<T> alloc::borrow::ToOwned for pavia_server::methods::StatusError<D> where T: core::clone::Clone
 impl<T> alloc::borrow::ToOwned for pavia_server::origin::AllowedOrigins where T: core::clone::Clone
 impl<T> alloc::borrow::ToOwned for pavia_server::origin::InvalidOrigin where T: core::clone::Clone
-impl<T> alloc::borrow::ToOwned for pavia_server::sessions::CallError where T: core::clone::Clone
+impl<T> alloc::borrow::ToOwned for pavia_server::service::NoDetail where T: core::clone::Clone
+impl<T> alloc::borrow::ToOwned for pavia_server::sessions::CallError<D> where T: core::clone::Clone
 impl<T> alloc::borrow::ToOwned for pavia_server::sessions::CallOptions where T: core::clone::Clone
 impl<T> alloc::borrow::ToOwned for pavia_server::sessions::GroupName where T: core::clone::Clone
 impl<T> alloc::borrow::ToOwned for pavia_server::sessions::Handle where T: core::clone::Clone
@@ -791,7 +736,7 @@ impl<T> alloc::string::ToString for pavia_server::methods::ItemError where T: co
 impl<T> alloc::string::ToString for pavia_server::methods::MethodName where T: core::fmt::Display + ?core::marker::Sized
 impl<T> alloc::string::ToString for pavia_server::methods::RegisterError where T: core::fmt::Display + ?core::marker::Sized
 impl<T> alloc::string::ToString for pavia_server::origin::InvalidOrigin where T: core::fmt::Display + ?core::marker::Sized
-impl<T> alloc::string::ToString for pavia_server::sessions::CallError where T: core::fmt::Display + ?core::marker::Sized
+impl<T> alloc::string::ToString for pavia_server::sessions::CallError<D> where T: core::fmt::Display + ?core::marker::Sized
 impl<T> alloc::string::ToString for pavia_server::sessions::GroupName where T: core::fmt::Display + ?core::marker::Sized
 impl<T> alloc::string::ToString for pavia_server::sessions::InvalidGroupName where T: core::fmt::Display + ?core::marker::Sized
 impl<T> alloc::string::ToString for pavia_server::sessions::TooManyGroups where T: core::fmt::Display + ?core::marker::Sized
@@ -805,23 +750,21 @@ impl<T> core::any::Any for pavia_server::manifest::ExportError where T: 'static 
 impl<T> core::any::Any for pavia_server::manifest::Problem where T: 'static + ?core::marker::Sized
 impl<T> core::any::Any for pavia_server::manifest::SignatureError where T: 'static + ?core::marker::Sized
 impl<T> core::any::Any for pavia_server::methods::AcceptError where T: 'static + ?core::marker::Sized
-impl<T> core::any::Any for pavia_server::methods::Accepts where T: 'static + ?core::marker::Sized
 impl<T> core::any::Any for pavia_server::methods::EndpointContext where T: 'static + ?core::marker::Sized
-impl<T> core::any::Any for pavia_server::methods::Handler where T: 'static + ?core::marker::Sized
 impl<T> core::any::Any for pavia_server::methods::HandlerContext where T: 'static + ?core::marker::Sized
-impl<T> core::any::Any for pavia_server::methods::HandlerError where T: 'static + ?core::marker::Sized
+impl<T> core::any::Any for pavia_server::methods::HandlerError<D> where T: 'static + ?core::marker::Sized
 impl<T> core::any::Any for pavia_server::methods::InvalidMethodName where T: 'static + ?core::marker::Sized
 impl<T> core::any::Any for pavia_server::methods::ItemError where T: 'static + ?core::marker::Sized
-impl<T> core::any::Any for pavia_server::methods::Kind where T: 'static + ?core::marker::Sized
-impl<T> core::any::Any for pavia_server::methods::MethodEntry<H> where T: 'static + ?core::marker::Sized
 impl<T> core::any::Any for pavia_server::methods::MethodName where T: 'static + ?core::marker::Sized
-impl<T> core::any::Any for pavia_server::methods::MethodRegistry<H> where T: 'static + ?core::marker::Sized
 impl<T> core::any::Any for pavia_server::methods::RegisterError where T: 'static + ?core::marker::Sized
-impl<T> core::any::Any for pavia_server::methods::StatusError where T: 'static + ?core::marker::Sized
-impl<T> core::any::Any for pavia_server::methods::Yields where T: 'static + ?core::marker::Sized
+impl<T> core::any::Any for pavia_server::methods::StatusError<D> where T: 'static + ?core::marker::Sized
 impl<T> core::any::Any for pavia_server::origin::AllowedOrigins where T: 'static + ?core::marker::Sized
 impl<T> core::any::Any for pavia_server::origin::InvalidOrigin where T: 'static + ?core::marker::Sized
-impl<T> core::any::Any for pavia_server::sessions::CallError where T: 'static + ?core::marker::Sized
+impl<T> core::any::Any for pavia_server::service::Accepts<T> where T: 'static + ?core::marker::Sized
+impl<T> core::any::Any for pavia_server::service::NoDetail where T: 'static + ?core::marker::Sized
+impl<T> core::any::Any for pavia_server::service::Services where T: 'static + ?core::marker::Sized
+impl<T> core::any::Any for pavia_server::service::Yields<T> where T: 'static + ?core::marker::Sized
+impl<T> core::any::Any for pavia_server::sessions::CallError<D> where T: 'static + ?core::marker::Sized
 impl<T> core::any::Any for pavia_server::sessions::CallOptions where T: 'static + ?core::marker::Sized
 impl<T> core::any::Any for pavia_server::sessions::GroupName where T: 'static + ?core::marker::Sized
 impl<T> core::any::Any for pavia_server::sessions::Handle where T: 'static + ?core::marker::Sized
@@ -845,23 +788,21 @@ impl<T> core::borrow::Borrow<T> for pavia_server::manifest::ExportError where T:
 impl<T> core::borrow::Borrow<T> for pavia_server::manifest::Problem where T: ?core::marker::Sized
 impl<T> core::borrow::Borrow<T> for pavia_server::manifest::SignatureError where T: ?core::marker::Sized
 impl<T> core::borrow::Borrow<T> for pavia_server::methods::AcceptError where T: ?core::marker::Sized
-impl<T> core::borrow::Borrow<T> for pavia_server::methods::Accepts where T: ?core::marker::Sized
 impl<T> core::borrow::Borrow<T> for pavia_server::methods::EndpointContext where T: ?core::marker::Sized
-impl<T> core::borrow::Borrow<T> for pavia_server::methods::Handler where T: ?core::marker::Sized
 impl<T> core::borrow::Borrow<T> for pavia_server::methods::HandlerContext where T: ?core::marker::Sized
-impl<T> core::borrow::Borrow<T> for pavia_server::methods::HandlerError where T: ?core::marker::Sized
+impl<T> core::borrow::Borrow<T> for pavia_server::methods::HandlerError<D> where T: ?core::marker::Sized
 impl<T> core::borrow::Borrow<T> for pavia_server::methods::InvalidMethodName where T: ?core::marker::Sized
 impl<T> core::borrow::Borrow<T> for pavia_server::methods::ItemError where T: ?core::marker::Sized
-impl<T> core::borrow::Borrow<T> for pavia_server::methods::Kind where T: ?core::marker::Sized
-impl<T> core::borrow::Borrow<T> for pavia_server::methods::MethodEntry<H> where T: ?core::marker::Sized
 impl<T> core::borrow::Borrow<T> for pavia_server::methods::MethodName where T: ?core::marker::Sized
-impl<T> core::borrow::Borrow<T> for pavia_server::methods::MethodRegistry<H> where T: ?core::marker::Sized
 impl<T> core::borrow::Borrow<T> for pavia_server::methods::RegisterError where T: ?core::marker::Sized
-impl<T> core::borrow::Borrow<T> for pavia_server::methods::StatusError where T: ?core::marker::Sized
-impl<T> core::borrow::Borrow<T> for pavia_server::methods::Yields where T: ?core::marker::Sized
+impl<T> core::borrow::Borrow<T> for pavia_server::methods::StatusError<D> where T: ?core::marker::Sized
 impl<T> core::borrow::Borrow<T> for pavia_server::origin::AllowedOrigins where T: ?core::marker::Sized
 impl<T> core::borrow::Borrow<T> for pavia_server::origin::InvalidOrigin where T: ?core::marker::Sized
-impl<T> core::borrow::Borrow<T> for pavia_server::sessions::CallError where T: ?core::marker::Sized
+impl<T> core::borrow::Borrow<T> for pavia_server::service::Accepts<T> where T: ?core::marker::Sized
+impl<T> core::borrow::Borrow<T> for pavia_server::service::NoDetail where T: ?core::marker::Sized
+impl<T> core::borrow::Borrow<T> for pavia_server::service::Services where T: ?core::marker::Sized
+impl<T> core::borrow::Borrow<T> for pavia_server::service::Yields<T> where T: ?core::marker::Sized
+impl<T> core::borrow::Borrow<T> for pavia_server::sessions::CallError<D> where T: ?core::marker::Sized
 impl<T> core::borrow::Borrow<T> for pavia_server::sessions::CallOptions where T: ?core::marker::Sized
 impl<T> core::borrow::Borrow<T> for pavia_server::sessions::GroupName where T: ?core::marker::Sized
 impl<T> core::borrow::Borrow<T> for pavia_server::sessions::Handle where T: ?core::marker::Sized
@@ -885,23 +826,21 @@ impl<T> core::borrow::BorrowMut<T> for pavia_server::manifest::ExportError where
 impl<T> core::borrow::BorrowMut<T> for pavia_server::manifest::Problem where T: ?core::marker::Sized
 impl<T> core::borrow::BorrowMut<T> for pavia_server::manifest::SignatureError where T: ?core::marker::Sized
 impl<T> core::borrow::BorrowMut<T> for pavia_server::methods::AcceptError where T: ?core::marker::Sized
-impl<T> core::borrow::BorrowMut<T> for pavia_server::methods::Accepts where T: ?core::marker::Sized
 impl<T> core::borrow::BorrowMut<T> for pavia_server::methods::EndpointContext where T: ?core::marker::Sized
-impl<T> core::borrow::BorrowMut<T> for pavia_server::methods::Handler where T: ?core::marker::Sized
 impl<T> core::borrow::BorrowMut<T> for pavia_server::methods::HandlerContext where T: ?core::marker::Sized
-impl<T> core::borrow::BorrowMut<T> for pavia_server::methods::HandlerError where T: ?core::marker::Sized
+impl<T> core::borrow::BorrowMut<T> for pavia_server::methods::HandlerError<D> where T: ?core::marker::Sized
 impl<T> core::borrow::BorrowMut<T> for pavia_server::methods::InvalidMethodName where T: ?core::marker::Sized
 impl<T> core::borrow::BorrowMut<T> for pavia_server::methods::ItemError where T: ?core::marker::Sized
-impl<T> core::borrow::BorrowMut<T> for pavia_server::methods::Kind where T: ?core::marker::Sized
-impl<T> core::borrow::BorrowMut<T> for pavia_server::methods::MethodEntry<H> where T: ?core::marker::Sized
 impl<T> core::borrow::BorrowMut<T> for pavia_server::methods::MethodName where T: ?core::marker::Sized
-impl<T> core::borrow::BorrowMut<T> for pavia_server::methods::MethodRegistry<H> where T: ?core::marker::Sized
 impl<T> core::borrow::BorrowMut<T> for pavia_server::methods::RegisterError where T: ?core::marker::Sized
-impl<T> core::borrow::BorrowMut<T> for pavia_server::methods::StatusError where T: ?core::marker::Sized
-impl<T> core::borrow::BorrowMut<T> for pavia_server::methods::Yields where T: ?core::marker::Sized
+impl<T> core::borrow::BorrowMut<T> for pavia_server::methods::StatusError<D> where T: ?core::marker::Sized
 impl<T> core::borrow::BorrowMut<T> for pavia_server::origin::AllowedOrigins where T: ?core::marker::Sized
 impl<T> core::borrow::BorrowMut<T> for pavia_server::origin::InvalidOrigin where T: ?core::marker::Sized
-impl<T> core::borrow::BorrowMut<T> for pavia_server::sessions::CallError where T: ?core::marker::Sized
+impl<T> core::borrow::BorrowMut<T> for pavia_server::service::Accepts<T> where T: ?core::marker::Sized
+impl<T> core::borrow::BorrowMut<T> for pavia_server::service::NoDetail where T: ?core::marker::Sized
+impl<T> core::borrow::BorrowMut<T> for pavia_server::service::Services where T: ?core::marker::Sized
+impl<T> core::borrow::BorrowMut<T> for pavia_server::service::Yields<T> where T: ?core::marker::Sized
+impl<T> core::borrow::BorrowMut<T> for pavia_server::sessions::CallError<D> where T: ?core::marker::Sized
 impl<T> core::borrow::BorrowMut<T> for pavia_server::sessions::CallOptions where T: ?core::marker::Sized
 impl<T> core::borrow::BorrowMut<T> for pavia_server::sessions::GroupName where T: ?core::marker::Sized
 impl<T> core::borrow::BorrowMut<T> for pavia_server::sessions::Handle where T: ?core::marker::Sized
@@ -924,18 +863,15 @@ impl<T> core::clone::CloneToUninit for pavia_server::auth::RequestContext where 
 impl<T> core::clone::CloneToUninit for pavia_server::manifest::Problem where T: core::clone::Clone
 impl<T> core::clone::CloneToUninit for pavia_server::manifest::SignatureError where T: core::clone::Clone
 impl<T> core::clone::CloneToUninit for pavia_server::methods::EndpointContext where T: core::clone::Clone
-impl<T> core::clone::CloneToUninit for pavia_server::methods::Handler where T: core::clone::Clone
 impl<T> core::clone::CloneToUninit for pavia_server::methods::HandlerContext where T: core::clone::Clone
 impl<T> core::clone::CloneToUninit for pavia_server::methods::InvalidMethodName where T: core::clone::Clone
-impl<T> core::clone::CloneToUninit for pavia_server::methods::Kind where T: core::clone::Clone
-impl<T> core::clone::CloneToUninit for pavia_server::methods::MethodEntry<H> where T: core::clone::Clone
 impl<T> core::clone::CloneToUninit for pavia_server::methods::MethodName where T: core::clone::Clone
-impl<T> core::clone::CloneToUninit for pavia_server::methods::MethodRegistry<H> where T: core::clone::Clone
 impl<T> core::clone::CloneToUninit for pavia_server::methods::RegisterError where T: core::clone::Clone
-impl<T> core::clone::CloneToUninit for pavia_server::methods::StatusError where T: core::clone::Clone
+impl<T> core::clone::CloneToUninit for pavia_server::methods::StatusError<D> where T: core::clone::Clone
 impl<T> core::clone::CloneToUninit for pavia_server::origin::AllowedOrigins where T: core::clone::Clone
 impl<T> core::clone::CloneToUninit for pavia_server::origin::InvalidOrigin where T: core::clone::Clone
-impl<T> core::clone::CloneToUninit for pavia_server::sessions::CallError where T: core::clone::Clone
+impl<T> core::clone::CloneToUninit for pavia_server::service::NoDetail where T: core::clone::Clone
+impl<T> core::clone::CloneToUninit for pavia_server::sessions::CallError<D> where T: core::clone::Clone
 impl<T> core::clone::CloneToUninit for pavia_server::sessions::CallOptions where T: core::clone::Clone
 impl<T> core::clone::CloneToUninit for pavia_server::sessions::GroupName where T: core::clone::Clone
 impl<T> core::clone::CloneToUninit for pavia_server::sessions::Handle where T: core::clone::Clone
@@ -956,23 +892,21 @@ impl<T> core::convert::From<T> for pavia_server::manifest::ExportError
 impl<T> core::convert::From<T> for pavia_server::manifest::Problem
 impl<T> core::convert::From<T> for pavia_server::manifest::SignatureError
 impl<T> core::convert::From<T> for pavia_server::methods::AcceptError
-impl<T> core::convert::From<T> for pavia_server::methods::Accepts
 impl<T> core::convert::From<T> for pavia_server::methods::EndpointContext
-impl<T> core::convert::From<T> for pavia_server::methods::Handler
 impl<T> core::convert::From<T> for pavia_server::methods::HandlerContext
-impl<T> core::convert::From<T> for pavia_server::methods::HandlerError
+impl<T> core::convert::From<T> for pavia_server::methods::HandlerError<D>
 impl<T> core::convert::From<T> for pavia_server::methods::InvalidMethodName
 impl<T> core::convert::From<T> for pavia_server::methods::ItemError
-impl<T> core::convert::From<T> for pavia_server::methods::Kind
-impl<T> core::convert::From<T> for pavia_server::methods::MethodEntry<H>
 impl<T> core::convert::From<T> for pavia_server::methods::MethodName
-impl<T> core::convert::From<T> for pavia_server::methods::MethodRegistry<H>
 impl<T> core::convert::From<T> for pavia_server::methods::RegisterError
-impl<T> core::convert::From<T> for pavia_server::methods::StatusError
-impl<T> core::convert::From<T> for pavia_server::methods::Yields
+impl<T> core::convert::From<T> for pavia_server::methods::StatusError<D>
 impl<T> core::convert::From<T> for pavia_server::origin::AllowedOrigins
 impl<T> core::convert::From<T> for pavia_server::origin::InvalidOrigin
-impl<T> core::convert::From<T> for pavia_server::sessions::CallError
+impl<T> core::convert::From<T> for pavia_server::service::Accepts<T>
+impl<T> core::convert::From<T> for pavia_server::service::NoDetail
+impl<T> core::convert::From<T> for pavia_server::service::Services
+impl<T> core::convert::From<T> for pavia_server::service::Yields<T>
+impl<T> core::convert::From<T> for pavia_server::sessions::CallError<D>
 impl<T> core::convert::From<T> for pavia_server::sessions::CallOptions
 impl<T> core::convert::From<T> for pavia_server::sessions::GroupName
 impl<T> core::convert::From<T> for pavia_server::sessions::Handle
@@ -988,6 +922,20 @@ impl<T> core::convert::From<T> for pavia_server::websocket::PublishError
 impl<T> core::convert::From<T> for pavia_server::websocket::Received
 impl<T> core::convert::From<T> for pavia_server::websocket::Transport
 impl<T> core::convert::From<T> for pavia_server::websocket::TransportError
+impl<T> core::marker::Freeze for pavia_server::service::Accepts<T> where core::marker::PhantomData<fn() -> T>: core::marker::Freeze
+impl<T> core::marker::Freeze for pavia_server::service::Yields<T> where core::marker::PhantomData<fn(T)>: core::marker::Freeze
+impl<T> core::marker::Send for pavia_server::service::Accepts<T> where core::marker::PhantomData<fn() -> T>: core::marker::Send
+impl<T> core::marker::Send for pavia_server::service::Yields<T> where core::marker::PhantomData<fn(T)>: core::marker::Send
+impl<T> core::marker::Sync for pavia_server::service::Accepts<T> where core::marker::PhantomData<fn() -> T>: core::marker::Sync
+impl<T> core::marker::Sync for pavia_server::service::Yields<T> where core::marker::PhantomData<fn(T)>: core::marker::Sync
+impl<T> core::marker::Unpin for pavia_server::service::Accepts<T> where core::marker::PhantomData<fn() -> T>: core::marker::Unpin
+impl<T> core::marker::Unpin for pavia_server::service::Yields<T> where core::marker::PhantomData<fn(T)>: core::marker::Unpin
+impl<T> core::marker::UnsafeUnpin for pavia_server::service::Accepts<T> where core::marker::PhantomData<fn() -> T>: core::marker::UnsafeUnpin
+impl<T> core::marker::UnsafeUnpin for pavia_server::service::Yields<T> where core::marker::PhantomData<fn(T)>: core::marker::UnsafeUnpin
+impl<T> core::panic::unwind_safe::RefUnwindSafe for pavia_server::service::Accepts<T> where core::marker::PhantomData<fn() -> T>: core::panic::unwind_safe::RefUnwindSafe
+impl<T> core::panic::unwind_safe::RefUnwindSafe for pavia_server::service::Yields<T> where core::marker::PhantomData<fn(T)>: core::panic::unwind_safe::RefUnwindSafe
+impl<T> core::panic::unwind_safe::UnwindSafe for pavia_server::service::Accepts<T> where core::marker::PhantomData<fn() -> T>: core::panic::unwind_safe::UnwindSafe
+impl<T> core::panic::unwind_safe::UnwindSafe for pavia_server::service::Yields<T> where core::marker::PhantomData<fn(T)>: core::panic::unwind_safe::UnwindSafe
 impl<T> tracing::instrument::Instrument for pavia_server::auth::AllowAll
 impl<T> tracing::instrument::Instrument for pavia_server::auth::Permissive
 impl<T> tracing::instrument::Instrument for pavia_server::auth::Principal
@@ -996,23 +944,21 @@ impl<T> tracing::instrument::Instrument for pavia_server::manifest::ExportError
 impl<T> tracing::instrument::Instrument for pavia_server::manifest::Problem
 impl<T> tracing::instrument::Instrument for pavia_server::manifest::SignatureError
 impl<T> tracing::instrument::Instrument for pavia_server::methods::AcceptError
-impl<T> tracing::instrument::Instrument for pavia_server::methods::Accepts
 impl<T> tracing::instrument::Instrument for pavia_server::methods::EndpointContext
-impl<T> tracing::instrument::Instrument for pavia_server::methods::Handler
 impl<T> tracing::instrument::Instrument for pavia_server::methods::HandlerContext
-impl<T> tracing::instrument::Instrument for pavia_server::methods::HandlerError
+impl<T> tracing::instrument::Instrument for pavia_server::methods::HandlerError<D>
 impl<T> tracing::instrument::Instrument for pavia_server::methods::InvalidMethodName
 impl<T> tracing::instrument::Instrument for pavia_server::methods::ItemError
-impl<T> tracing::instrument::Instrument for pavia_server::methods::Kind
-impl<T> tracing::instrument::Instrument for pavia_server::methods::MethodEntry<H>
 impl<T> tracing::instrument::Instrument for pavia_server::methods::MethodName
-impl<T> tracing::instrument::Instrument for pavia_server::methods::MethodRegistry<H>
 impl<T> tracing::instrument::Instrument for pavia_server::methods::RegisterError
-impl<T> tracing::instrument::Instrument for pavia_server::methods::StatusError
-impl<T> tracing::instrument::Instrument for pavia_server::methods::Yields
+impl<T> tracing::instrument::Instrument for pavia_server::methods::StatusError<D>
 impl<T> tracing::instrument::Instrument for pavia_server::origin::AllowedOrigins
 impl<T> tracing::instrument::Instrument for pavia_server::origin::InvalidOrigin
-impl<T> tracing::instrument::Instrument for pavia_server::sessions::CallError
+impl<T> tracing::instrument::Instrument for pavia_server::service::Accepts<T>
+impl<T> tracing::instrument::Instrument for pavia_server::service::NoDetail
+impl<T> tracing::instrument::Instrument for pavia_server::service::Services
+impl<T> tracing::instrument::Instrument for pavia_server::service::Yields<T>
+impl<T> tracing::instrument::Instrument for pavia_server::sessions::CallError<D>
 impl<T> tracing::instrument::Instrument for pavia_server::sessions::CallOptions
 impl<T> tracing::instrument::Instrument for pavia_server::sessions::GroupName
 impl<T> tracing::instrument::Instrument for pavia_server::sessions::Handle
@@ -1036,23 +982,21 @@ impl<T> tracing::instrument::WithSubscriber for pavia_server::manifest::ExportEr
 impl<T> tracing::instrument::WithSubscriber for pavia_server::manifest::Problem
 impl<T> tracing::instrument::WithSubscriber for pavia_server::manifest::SignatureError
 impl<T> tracing::instrument::WithSubscriber for pavia_server::methods::AcceptError
-impl<T> tracing::instrument::WithSubscriber for pavia_server::methods::Accepts
 impl<T> tracing::instrument::WithSubscriber for pavia_server::methods::EndpointContext
-impl<T> tracing::instrument::WithSubscriber for pavia_server::methods::Handler
 impl<T> tracing::instrument::WithSubscriber for pavia_server::methods::HandlerContext
-impl<T> tracing::instrument::WithSubscriber for pavia_server::methods::HandlerError
+impl<T> tracing::instrument::WithSubscriber for pavia_server::methods::HandlerError<D>
 impl<T> tracing::instrument::WithSubscriber for pavia_server::methods::InvalidMethodName
 impl<T> tracing::instrument::WithSubscriber for pavia_server::methods::ItemError
-impl<T> tracing::instrument::WithSubscriber for pavia_server::methods::Kind
-impl<T> tracing::instrument::WithSubscriber for pavia_server::methods::MethodEntry<H>
 impl<T> tracing::instrument::WithSubscriber for pavia_server::methods::MethodName
-impl<T> tracing::instrument::WithSubscriber for pavia_server::methods::MethodRegistry<H>
 impl<T> tracing::instrument::WithSubscriber for pavia_server::methods::RegisterError
-impl<T> tracing::instrument::WithSubscriber for pavia_server::methods::StatusError
-impl<T> tracing::instrument::WithSubscriber for pavia_server::methods::Yields
+impl<T> tracing::instrument::WithSubscriber for pavia_server::methods::StatusError<D>
 impl<T> tracing::instrument::WithSubscriber for pavia_server::origin::AllowedOrigins
 impl<T> tracing::instrument::WithSubscriber for pavia_server::origin::InvalidOrigin
-impl<T> tracing::instrument::WithSubscriber for pavia_server::sessions::CallError
+impl<T> tracing::instrument::WithSubscriber for pavia_server::service::Accepts<T>
+impl<T> tracing::instrument::WithSubscriber for pavia_server::service::NoDetail
+impl<T> tracing::instrument::WithSubscriber for pavia_server::service::Services
+impl<T> tracing::instrument::WithSubscriber for pavia_server::service::Yields<T>
+impl<T> tracing::instrument::WithSubscriber for pavia_server::sessions::CallError<D>
 impl<T> tracing::instrument::WithSubscriber for pavia_server::sessions::CallOptions
 impl<T> tracing::instrument::WithSubscriber for pavia_server::sessions::GroupName
 impl<T> tracing::instrument::WithSubscriber for pavia_server::sessions::Handle
@@ -1076,23 +1020,21 @@ impl<T> typenum::type_operators::Same for pavia_server::manifest::ExportError
 impl<T> typenum::type_operators::Same for pavia_server::manifest::Problem
 impl<T> typenum::type_operators::Same for pavia_server::manifest::SignatureError
 impl<T> typenum::type_operators::Same for pavia_server::methods::AcceptError
-impl<T> typenum::type_operators::Same for pavia_server::methods::Accepts
 impl<T> typenum::type_operators::Same for pavia_server::methods::EndpointContext
-impl<T> typenum::type_operators::Same for pavia_server::methods::Handler
 impl<T> typenum::type_operators::Same for pavia_server::methods::HandlerContext
-impl<T> typenum::type_operators::Same for pavia_server::methods::HandlerError
+impl<T> typenum::type_operators::Same for pavia_server::methods::HandlerError<D>
 impl<T> typenum::type_operators::Same for pavia_server::methods::InvalidMethodName
 impl<T> typenum::type_operators::Same for pavia_server::methods::ItemError
-impl<T> typenum::type_operators::Same for pavia_server::methods::Kind
-impl<T> typenum::type_operators::Same for pavia_server::methods::MethodEntry<H>
 impl<T> typenum::type_operators::Same for pavia_server::methods::MethodName
-impl<T> typenum::type_operators::Same for pavia_server::methods::MethodRegistry<H>
 impl<T> typenum::type_operators::Same for pavia_server::methods::RegisterError
-impl<T> typenum::type_operators::Same for pavia_server::methods::StatusError
-impl<T> typenum::type_operators::Same for pavia_server::methods::Yields
+impl<T> typenum::type_operators::Same for pavia_server::methods::StatusError<D>
 impl<T> typenum::type_operators::Same for pavia_server::origin::AllowedOrigins
 impl<T> typenum::type_operators::Same for pavia_server::origin::InvalidOrigin
-impl<T> typenum::type_operators::Same for pavia_server::sessions::CallError
+impl<T> typenum::type_operators::Same for pavia_server::service::Accepts<T>
+impl<T> typenum::type_operators::Same for pavia_server::service::NoDetail
+impl<T> typenum::type_operators::Same for pavia_server::service::Services
+impl<T> typenum::type_operators::Same for pavia_server::service::Yields<T>
+impl<T> typenum::type_operators::Same for pavia_server::sessions::CallError<D>
 impl<T> typenum::type_operators::Same for pavia_server::sessions::CallOptions
 impl<T> typenum::type_operators::Same for pavia_server::sessions::GroupName
 impl<T> typenum::type_operators::Same for pavia_server::sessions::Handle
@@ -1116,23 +1058,21 @@ impl<T> zerocopy::pointer::invariant::Read<zerocopy::pointer::invariant::Exclusi
 impl<T> zerocopy::pointer::invariant::Read<zerocopy::pointer::invariant::Exclusive, zerocopy::pointer::invariant::BecauseExclusive> for pavia_server::manifest::Problem where T: ?core::marker::Sized
 impl<T> zerocopy::pointer::invariant::Read<zerocopy::pointer::invariant::Exclusive, zerocopy::pointer::invariant::BecauseExclusive> for pavia_server::manifest::SignatureError where T: ?core::marker::Sized
 impl<T> zerocopy::pointer::invariant::Read<zerocopy::pointer::invariant::Exclusive, zerocopy::pointer::invariant::BecauseExclusive> for pavia_server::methods::AcceptError where T: ?core::marker::Sized
-impl<T> zerocopy::pointer::invariant::Read<zerocopy::pointer::invariant::Exclusive, zerocopy::pointer::invariant::BecauseExclusive> for pavia_server::methods::Accepts where T: ?core::marker::Sized
 impl<T> zerocopy::pointer::invariant::Read<zerocopy::pointer::invariant::Exclusive, zerocopy::pointer::invariant::BecauseExclusive> for pavia_server::methods::EndpointContext where T: ?core::marker::Sized
-impl<T> zerocopy::pointer::invariant::Read<zerocopy::pointer::invariant::Exclusive, zerocopy::pointer::invariant::BecauseExclusive> for pavia_server::methods::Handler where T: ?core::marker::Sized
 impl<T> zerocopy::pointer::invariant::Read<zerocopy::pointer::invariant::Exclusive, zerocopy::pointer::invariant::BecauseExclusive> for pavia_server::methods::HandlerContext where T: ?core::marker::Sized
-impl<T> zerocopy::pointer::invariant::Read<zerocopy::pointer::invariant::Exclusive, zerocopy::pointer::invariant::BecauseExclusive> for pavia_server::methods::HandlerError where T: ?core::marker::Sized
+impl<T> zerocopy::pointer::invariant::Read<zerocopy::pointer::invariant::Exclusive, zerocopy::pointer::invariant::BecauseExclusive> for pavia_server::methods::HandlerError<D> where T: ?core::marker::Sized
 impl<T> zerocopy::pointer::invariant::Read<zerocopy::pointer::invariant::Exclusive, zerocopy::pointer::invariant::BecauseExclusive> for pavia_server::methods::InvalidMethodName where T: ?core::marker::Sized
 impl<T> zerocopy::pointer::invariant::Read<zerocopy::pointer::invariant::Exclusive, zerocopy::pointer::invariant::BecauseExclusive> for pavia_server::methods::ItemError where T: ?core::marker::Sized
-impl<T> zerocopy::pointer::invariant::Read<zerocopy::pointer::invariant::Exclusive, zerocopy::pointer::invariant::BecauseExclusive> for pavia_server::methods::Kind where T: ?core::marker::Sized
-impl<T> zerocopy::pointer::invariant::Read<zerocopy::pointer::invariant::Exclusive, zerocopy::pointer::invariant::BecauseExclusive> for pavia_server::methods::MethodEntry<H> where T: ?core::marker::Sized
 impl<T> zerocopy::pointer::invariant::Read<zerocopy::pointer::invariant::Exclusive, zerocopy::pointer::invariant::BecauseExclusive> for pavia_server::methods::MethodName where T: ?core::marker::Sized
-impl<T> zerocopy::pointer::invariant::Read<zerocopy::pointer::invariant::Exclusive, zerocopy::pointer::invariant::BecauseExclusive> for pavia_server::methods::MethodRegistry<H> where T: ?core::marker::Sized
 impl<T> zerocopy::pointer::invariant::Read<zerocopy::pointer::invariant::Exclusive, zerocopy::pointer::invariant::BecauseExclusive> for pavia_server::methods::RegisterError where T: ?core::marker::Sized
-impl<T> zerocopy::pointer::invariant::Read<zerocopy::pointer::invariant::Exclusive, zerocopy::pointer::invariant::BecauseExclusive> for pavia_server::methods::StatusError where T: ?core::marker::Sized
-impl<T> zerocopy::pointer::invariant::Read<zerocopy::pointer::invariant::Exclusive, zerocopy::pointer::invariant::BecauseExclusive> for pavia_server::methods::Yields where T: ?core::marker::Sized
+impl<T> zerocopy::pointer::invariant::Read<zerocopy::pointer::invariant::Exclusive, zerocopy::pointer::invariant::BecauseExclusive> for pavia_server::methods::StatusError<D> where T: ?core::marker::Sized
 impl<T> zerocopy::pointer::invariant::Read<zerocopy::pointer::invariant::Exclusive, zerocopy::pointer::invariant::BecauseExclusive> for pavia_server::origin::AllowedOrigins where T: ?core::marker::Sized
 impl<T> zerocopy::pointer::invariant::Read<zerocopy::pointer::invariant::Exclusive, zerocopy::pointer::invariant::BecauseExclusive> for pavia_server::origin::InvalidOrigin where T: ?core::marker::Sized
-impl<T> zerocopy::pointer::invariant::Read<zerocopy::pointer::invariant::Exclusive, zerocopy::pointer::invariant::BecauseExclusive> for pavia_server::sessions::CallError where T: ?core::marker::Sized
+impl<T> zerocopy::pointer::invariant::Read<zerocopy::pointer::invariant::Exclusive, zerocopy::pointer::invariant::BecauseExclusive> for pavia_server::service::Accepts<T> where T: ?core::marker::Sized
+impl<T> zerocopy::pointer::invariant::Read<zerocopy::pointer::invariant::Exclusive, zerocopy::pointer::invariant::BecauseExclusive> for pavia_server::service::NoDetail where T: ?core::marker::Sized
+impl<T> zerocopy::pointer::invariant::Read<zerocopy::pointer::invariant::Exclusive, zerocopy::pointer::invariant::BecauseExclusive> for pavia_server::service::Services where T: ?core::marker::Sized
+impl<T> zerocopy::pointer::invariant::Read<zerocopy::pointer::invariant::Exclusive, zerocopy::pointer::invariant::BecauseExclusive> for pavia_server::service::Yields<T> where T: ?core::marker::Sized
+impl<T> zerocopy::pointer::invariant::Read<zerocopy::pointer::invariant::Exclusive, zerocopy::pointer::invariant::BecauseExclusive> for pavia_server::sessions::CallError<D> where T: ?core::marker::Sized
 impl<T> zerocopy::pointer::invariant::Read<zerocopy::pointer::invariant::Exclusive, zerocopy::pointer::invariant::BecauseExclusive> for pavia_server::sessions::CallOptions where T: ?core::marker::Sized
 impl<T> zerocopy::pointer::invariant::Read<zerocopy::pointer::invariant::Exclusive, zerocopy::pointer::invariant::BecauseExclusive> for pavia_server::sessions::GroupName where T: ?core::marker::Sized
 impl<T> zerocopy::pointer::invariant::Read<zerocopy::pointer::invariant::Exclusive, zerocopy::pointer::invariant::BecauseExclusive> for pavia_server::sessions::Handle where T: ?core::marker::Sized
@@ -1149,17 +1089,17 @@ impl<T> zerocopy::pointer::invariant::Read<zerocopy::pointer::invariant::Exclusi
 impl<T> zerocopy::pointer::invariant::Read<zerocopy::pointer::invariant::Exclusive, zerocopy::pointer::invariant::BecauseExclusive> for pavia_server::websocket::Transport where T: ?core::marker::Sized
 impl<T> zerocopy::pointer::invariant::Read<zerocopy::pointer::invariant::Exclusive, zerocopy::pointer::invariant::BecauseExclusive> for pavia_server::websocket::TransportError where T: ?core::marker::Sized
 impl<W> tokio::io::util::async_write_ext::AsyncWriteExt for pavia_server::websocket::HttpWrites<I> where W: tokio::io::async_write::AsyncWrite + ?core::marker::Sized
-pub async fn pavia_server::methods::Accepts::next(&mut self) -> core::result::Result<core::option::Option<pavia_proto::data::Value>, pavia_server::methods::AcceptError>
-pub async fn pavia_server::methods::EndpointContext::call(&self, &pavia_proto::session_id::SessionId, &pavia_server::methods::MethodName, alloc::vec::Vec<pavia_proto::data::Value>, pavia_server::sessions::CallOptions) -> core::result::Result<pavia_proto::data::Value, pavia_server::sessions::CallError>
+pub async fn pavia_server::methods::EndpointContext::call(&self, &pavia_proto::session_id::SessionId, &pavia_server::methods::MethodName, alloc::vec::Vec<pavia_proto::data::Value>, pavia_server::sessions::CallOptions) -> core::result::Result<pavia_proto::data::Value, pavia_server::sessions::CallError<pavia_proto::data::Value>>
 pub async fn pavia_server::methods::EndpointContext::notify(&self, &pavia_server::sessions::Target, &pavia_server::methods::MethodName, alloc::vec::Vec<pavia_proto::data::Value>) -> core::result::Result<(), pavia_proto::data::EncodeError>
-pub async fn pavia_server::methods::HandlerContext::call(&self, &pavia_server::methods::MethodName, alloc::vec::Vec<pavia_proto::data::Value>, pavia_server::sessions::CallOptions) -> core::result::Result<pavia_proto::data::Value, pavia_server::sessions::CallError>
+pub async fn pavia_server::methods::HandlerContext::call(&self, &pavia_server::methods::MethodName, alloc::vec::Vec<pavia_proto::data::Value>, pavia_server::sessions::CallOptions) -> core::result::Result<pavia_proto::data::Value, pavia_server::sessions::CallError<pavia_proto::data::Value>>
 pub async fn pavia_server::methods::HandlerContext::notify(&self, &pavia_server::methods::MethodName, alloc::vec::Vec<pavia_proto::data::Value>) -> core::result::Result<bool, pavia_proto::data::EncodeError>
 pub async fn pavia_server::methods::HandlerContext::notify_target(&self, &pavia_server::sessions::Target, &pavia_server::methods::MethodName, alloc::vec::Vec<pavia_proto::data::Value>) -> core::result::Result<(), pavia_proto::data::EncodeError>
-pub async fn pavia_server::methods::Yields::send(&mut self, pavia_proto::data::Value) -> core::result::Result<(), pavia_server::methods::ItemError>
-pub async fn pavia_server::session::run<A: pavia_server::auth::Authenticator, Z: pavia_server::auth::Authorizer + 'static>(pavia_server::websocket::Transport, &pavia_server::sessions::Registry, &pavia_server::methods::MethodRegistry<pavia_server::methods::Handler>, &A, &alloc::rcs::arc::Arc<Z>) -> pavia_proto::session::Ending
-pub async fn pavia_server::sessions::Handle::call(&self, &pavia_server::methods::MethodName, alloc::vec::Vec<pavia_proto::data::Value>, pavia_server::sessions::CallOptions) -> core::result::Result<pavia_proto::data::Value, pavia_server::sessions::CallError>
+pub async fn pavia_server::service::Accepts<T>::next(&mut self) -> core::result::Result<core::option::Option<T>, pavia_server::methods::AcceptError>
+pub async fn pavia_server::service::Yields<T>::send(&mut self, T) -> core::result::Result<(), pavia_server::methods::ItemError>
+pub async fn pavia_server::session::run<A: pavia_server::auth::Authenticator, Z: pavia_server::auth::Authorizer + 'static>(pavia_server::websocket::Transport, &pavia_server::sessions::Registry, &pavia_server::service::Services, &A, &alloc::rcs::arc::Arc<Z>) -> pavia_proto::session::Ending
+pub async fn pavia_server::sessions::Handle::call(&self, &pavia_server::methods::MethodName, alloc::vec::Vec<pavia_proto::data::Value>, pavia_server::sessions::CallOptions) -> core::result::Result<pavia_proto::data::Value, pavia_server::sessions::CallError<pavia_proto::data::Value>>
 pub async fn pavia_server::sessions::Handle::send(&self, pavia_proto::session::Command) -> core::result::Result<(), tokio::sync::mpsc::error::SendError<pavia_proto::session::Command>>
-pub async fn pavia_server::sessions::Registry::call(&self, &pavia_proto::session_id::SessionId, &pavia_server::methods::MethodName, alloc::vec::Vec<pavia_proto::data::Value>, pavia_server::sessions::CallOptions) -> core::result::Result<pavia_proto::data::Value, pavia_server::sessions::CallError>
+pub async fn pavia_server::sessions::Registry::call(&self, &pavia_proto::session_id::SessionId, &pavia_server::methods::MethodName, alloc::vec::Vec<pavia_proto::data::Value>, pavia_server::sessions::CallOptions) -> core::result::Result<pavia_proto::data::Value, pavia_server::sessions::CallError<pavia_proto::data::Value>>
 pub async fn pavia_server::websocket::Endpoint<H>::serve(self, tokio::net::tcp::listener::TcpListener) -> core::io::error::Result<()>
 pub async fn pavia_server::websocket::Endpoint<H>::serve_connection<I>(&self, I, core::option::Option<core::net::socket_addr::SocketAddr>) -> core::result::Result<(), hyper::error::Error> where I: tokio::io::async_read::AsyncRead + tokio::io::async_write::AsyncWrite + core::marker::Unpin + core::marker::Send + 'static
 pub async fn pavia_server::websocket::Transport::close(&mut self, pavia_proto::registry::CloseCode, &str) -> core::result::Result<(), pavia_server::websocket::TransportError>
@@ -1171,22 +1111,17 @@ pub const fn pavia_server::auth::Principal::is_anonymous(&self) -> bool
 pub const fn pavia_server::auth::RequestContext::peer(&self) -> core::option::Option<core::net::socket_addr::SocketAddr>
 pub const fn pavia_server::manifest::SignatureError::method(&self) -> &pavia_server::methods::MethodName
 pub const fn pavia_server::manifest::SignatureError::problem(&self) -> &pavia_server::manifest::Problem
-pub const fn pavia_server::methods::Handler::params(&self) -> usize
-pub const fn pavia_server::methods::MethodEntry<H>::call(H) -> Self
-pub const fn pavia_server::methods::MethodEntry<H>::declares_error(&self) -> bool
-pub const fn pavia_server::methods::MethodEntry<H>::idempotent(self) -> Self
-pub const fn pavia_server::methods::MethodEntry<H>::notify(H) -> Self
-pub const fn pavia_server::methods::MethodEntry<H>::with_shape(self, pavia_proto::stream::call::Shape) -> Self
-pub const fn pavia_server::methods::StatusError::code(&self) -> pavia_proto::error::ErrorStatus
-pub const fn pavia_server::sessions::CallError::code(&self) -> pavia_proto::registry::StatusCode
-pub const fn pavia_server::sessions::CallError::detail(&self) -> core::option::Option<&pavia_proto::data::Value>
-pub const fn pavia_server::sessions::CallError::nx(&self) -> bool
+pub const fn pavia_server::methods::StatusError<D>::code(&self) -> pavia_proto::error::ErrorStatus
+pub const fn pavia_server::sessions::CallError<D>::code(&self) -> pavia_proto::registry::StatusCode
+pub const fn pavia_server::sessions::CallError<D>::detail(&self) -> core::option::Option<&D>
+pub const fn pavia_server::sessions::CallError<D>::nx(&self) -> bool
 pub const fn pavia_server::sessions::CallOptions::with_deadline(self, core::time::Duration) -> Self
 pub const fn pavia_server::sessions::CallOptions::without_deadline(self) -> Self
 pub const fn pavia_server::websocket::Transport::accepted(&self) -> tokio::time::instant::Instant
 pub const pavia_server::sessions::DEFAULT_CALL_DEADLINE: core::time::Duration
 pub const pavia_server::sessions::DEFAULT_MAX_GROUPS: usize
 pub const pavia_server::websocket::SUBPROTOCOL: &str
+pub enum pavia_server::service::NoDetail
 pub fn pavia_server::auth::AllowAll::authorize(&self, &pavia_server::auth::Principal, &pavia_server::methods::MethodName) -> impl core::future::future::Future<Output = bool> + core::marker::Send
 pub fn pavia_server::auth::AllowAll::authorize(&self, &pavia_server::auth::Principal, &pavia_server::methods::MethodName) -> impl core::future::future::Future<Output = bool> + core::marker::Send
 pub fn pavia_server::auth::AllowAll::borrow(&self) -> &T
@@ -1289,11 +1224,11 @@ pub fn pavia_server::manifest::SignatureError::to_string(&self) -> alloc::string
 pub fn pavia_server::manifest::SignatureError::try_from(U) -> core::result::Result<T, never>
 pub fn pavia_server::manifest::SignatureError::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
 pub fn pavia_server::manifest::SignatureError::type_id(&self) -> core::any::TypeId
-pub fn pavia_server::manifest::export(&str, &pavia_server::methods::MethodRegistry<pavia_server::methods::Handler>, impl core::convert::AsRef<std::path::Path>) -> core::result::Result<(), pavia_server::manifest::ExportError>
-pub fn pavia_server::manifest::fingerprint(&str, &pavia_server::methods::MethodRegistry<pavia_server::methods::Handler>) -> core::result::Result<pavia_proto::contract::Fingerprint, pavia_server::manifest::ExportError>
-pub fn pavia_server::manifest::manifest(&str, &pavia_server::methods::MethodRegistry<pavia_server::methods::Handler>) -> core::result::Result<pavia_contract::manifest::Manifest, pavia_server::manifest::ExportError>
-pub fn pavia_server::manifest::render(&str, &pavia_server::methods::MethodRegistry<pavia_server::methods::Handler>) -> core::result::Result<alloc::string::String, pavia_server::manifest::ExportError>
-pub fn pavia_server::manifest::write(&str, &pavia_server::methods::MethodRegistry<pavia_server::methods::Handler>, &mut impl core::io::write::Write) -> core::result::Result<(), pavia_server::manifest::ExportError>
+pub fn pavia_server::manifest::export(&str, &pavia_server::service::Services, impl core::convert::AsRef<std::path::Path>) -> core::result::Result<(), pavia_server::manifest::ExportError>
+pub fn pavia_server::manifest::fingerprint(&str, &pavia_server::service::Services) -> core::result::Result<pavia_proto::contract::Fingerprint, pavia_server::manifest::ExportError>
+pub fn pavia_server::manifest::manifest(&str, &pavia_server::service::Services) -> core::result::Result<pavia_contract::manifest::Manifest, pavia_server::manifest::ExportError>
+pub fn pavia_server::manifest::render(&str, &pavia_server::service::Services) -> core::result::Result<alloc::string::String, pavia_server::manifest::ExportError>
+pub fn pavia_server::manifest::write(&str, &pavia_server::service::Services, &mut impl core::io::write::Write) -> core::result::Result<(), pavia_server::manifest::ExportError>
 pub fn pavia_server::methods::AcceptError::borrow(&self) -> &T
 pub fn pavia_server::methods::AcceptError::borrow_mut(&mut self) -> &mut T
 pub fn pavia_server::methods::AcceptError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
@@ -1305,14 +1240,6 @@ pub fn pavia_server::methods::AcceptError::to_string(&self) -> alloc::string::St
 pub fn pavia_server::methods::AcceptError::try_from(U) -> core::result::Result<T, never>
 pub fn pavia_server::methods::AcceptError::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
 pub fn pavia_server::methods::AcceptError::type_id(&self) -> core::any::TypeId
-pub fn pavia_server::methods::Accepts::borrow(&self) -> &T
-pub fn pavia_server::methods::Accepts::borrow_mut(&mut self) -> &mut T
-pub fn pavia_server::methods::Accepts::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-pub fn pavia_server::methods::Accepts::from(T) -> T
-pub fn pavia_server::methods::Accepts::into(self) -> U
-pub fn pavia_server::methods::Accepts::try_from(U) -> core::result::Result<T, never>
-pub fn pavia_server::methods::Accepts::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
-pub fn pavia_server::methods::Accepts::type_id(&self) -> core::any::TypeId
 pub fn pavia_server::methods::EndpointContext::add_to_group(&self, &pavia_proto::session_id::SessionId, &pavia_server::sessions::GroupName) -> core::result::Result<bool, pavia_server::sessions::TooManyGroups>
 pub fn pavia_server::methods::EndpointContext::borrow(&self) -> &T
 pub fn pavia_server::methods::EndpointContext::borrow_mut(&mut self) -> &mut T
@@ -1321,29 +1248,12 @@ pub fn pavia_server::methods::EndpointContext::clone_into(&self, &mut T)
 pub fn pavia_server::methods::EndpointContext::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub fn pavia_server::methods::EndpointContext::from(T) -> T
 pub fn pavia_server::methods::EndpointContext::into(self) -> U
-pub fn pavia_server::methods::EndpointContext::new<H>(pavia_server::sessions::Registry, &pavia_server::methods::MethodRegistry<H>, &pavia_server::websocket::Config) -> Self
+pub fn pavia_server::methods::EndpointContext::new(pavia_server::sessions::Registry, &pavia_server::service::Services, &pavia_server::websocket::Config) -> Self
 pub fn pavia_server::methods::EndpointContext::remove_from_group(&self, &pavia_proto::session_id::SessionId, &str) -> bool
 pub fn pavia_server::methods::EndpointContext::to_owned(&self) -> T
 pub fn pavia_server::methods::EndpointContext::try_from(U) -> core::result::Result<T, never>
 pub fn pavia_server::methods::EndpointContext::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
 pub fn pavia_server::methods::EndpointContext::type_id(&self) -> core::any::TypeId
-pub fn pavia_server::methods::Handler::bidi<F, Fut>(usize, F) -> Self where F: core::ops::function::Fn(pavia_server::methods::HandlerContext, pavia_server::methods::Yields, pavia_server::methods::Accepts, alloc::vec::Vec<pavia_proto::data::Value>) -> Fut + core::marker::Send + core::marker::Sync + 'static, Fut: core::future::future::Future<Output = core::result::Result<(), pavia_server::methods::HandlerError>> + core::marker::Send + 'static
-pub fn pavia_server::methods::Handler::borrow(&self) -> &T
-pub fn pavia_server::methods::Handler::borrow_mut(&mut self) -> &mut T
-pub fn pavia_server::methods::Handler::client_stream<F, Fut>(usize, F) -> Self where F: core::ops::function::Fn(pavia_server::methods::HandlerContext, pavia_server::methods::Accepts, alloc::vec::Vec<pavia_proto::data::Value>) -> Fut + core::marker::Send + core::marker::Sync + 'static, Fut: core::future::future::Future<Output = core::result::Result<pavia_proto::data::Value, pavia_server::methods::HandlerError>> + core::marker::Send + 'static
-pub fn pavia_server::methods::Handler::clone(&self) -> Self
-pub fn pavia_server::methods::Handler::clone_into(&self, &mut T)
-pub fn pavia_server::methods::Handler::fallible<F, Fut>(usize, F) -> Self where F: core::ops::function::Fn(alloc::vec::Vec<pavia_proto::data::Value>) -> Fut + core::marker::Send + core::marker::Sync + 'static, Fut: core::future::future::Future<Output = core::result::Result<pavia_proto::data::Value, pavia_server::methods::HandlerError>> + core::marker::Send + 'static
-pub fn pavia_server::methods::Handler::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-pub fn pavia_server::methods::Handler::from(T) -> T
-pub fn pavia_server::methods::Handler::into(self) -> U
-pub fn pavia_server::methods::Handler::new<F, Fut>(usize, F) -> Self where F: core::ops::function::Fn(alloc::vec::Vec<pavia_proto::data::Value>) -> Fut + core::marker::Send + core::marker::Sync + 'static, Fut: core::future::future::Future<Output = pavia_proto::data::Value> + core::marker::Send + 'static
-pub fn pavia_server::methods::Handler::server_stream<F, Fut>(usize, F) -> Self where F: core::ops::function::Fn(pavia_server::methods::HandlerContext, pavia_server::methods::Yields, alloc::vec::Vec<pavia_proto::data::Value>) -> Fut + core::marker::Send + core::marker::Sync + 'static, Fut: core::future::future::Future<Output = core::result::Result<(), pavia_server::methods::HandlerError>> + core::marker::Send + 'static
-pub fn pavia_server::methods::Handler::to_owned(&self) -> T
-pub fn pavia_server::methods::Handler::try_from(U) -> core::result::Result<T, never>
-pub fn pavia_server::methods::Handler::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
-pub fn pavia_server::methods::Handler::type_id(&self) -> core::any::TypeId
-pub fn pavia_server::methods::Handler::with_context<F, Fut>(usize, F) -> Self where F: core::ops::function::Fn(pavia_server::methods::HandlerContext, alloc::vec::Vec<pavia_proto::data::Value>) -> Fut + core::marker::Send + core::marker::Sync + 'static, Fut: core::future::future::Future<Output = core::result::Result<pavia_proto::data::Value, pavia_server::methods::HandlerError>> + core::marker::Send + 'static
 pub fn pavia_server::methods::HandlerContext::borrow(&self) -> &T
 pub fn pavia_server::methods::HandlerContext::borrow_mut(&mut self) -> &mut T
 pub fn pavia_server::methods::HandlerContext::clone(&self) -> Self
@@ -1361,21 +1271,21 @@ pub fn pavia_server::methods::HandlerContext::to_owned(&self) -> T
 pub fn pavia_server::methods::HandlerContext::try_from(U) -> core::result::Result<T, never>
 pub fn pavia_server::methods::HandlerContext::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
 pub fn pavia_server::methods::HandlerContext::type_id(&self) -> core::any::TypeId
-pub fn pavia_server::methods::HandlerError::borrow(&self) -> &T
-pub fn pavia_server::methods::HandlerError::borrow_mut(&mut self) -> &mut T
-pub fn pavia_server::methods::HandlerError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-pub fn pavia_server::methods::HandlerError::from(T) -> T
-pub fn pavia_server::methods::HandlerError::from(pavia_server::methods::AcceptError) -> Self
-pub fn pavia_server::methods::HandlerError::from(pavia_server::methods::AcceptError) -> Self
-pub fn pavia_server::methods::HandlerError::from(pavia_server::methods::ItemError) -> Self
-pub fn pavia_server::methods::HandlerError::from(pavia_server::methods::ItemError) -> Self
-pub fn pavia_server::methods::HandlerError::from(pavia_server::methods::StatusError) -> Self
-pub fn pavia_server::methods::HandlerError::from(pavia_server::methods::StatusError) -> Self
-pub fn pavia_server::methods::HandlerError::into(self) -> U
-pub fn pavia_server::methods::HandlerError::try_from(U) -> core::result::Result<T, never>
-pub fn pavia_server::methods::HandlerError::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
-pub fn pavia_server::methods::HandlerError::type_id(&self) -> core::any::TypeId
-pub fn pavia_server::methods::HandlerError::unexpected(impl core::convert::Into<alloc::boxed::Box<(dyn core::error::Error + core::marker::Send + core::marker::Sync)>>) -> Self
+pub fn pavia_server::methods::HandlerError<D>::borrow(&self) -> &T
+pub fn pavia_server::methods::HandlerError<D>::borrow_mut(&mut self) -> &mut T
+pub fn pavia_server::methods::HandlerError<D>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn pavia_server::methods::HandlerError<D>::from(T) -> T
+pub fn pavia_server::methods::HandlerError<D>::from(pavia_server::methods::AcceptError) -> Self
+pub fn pavia_server::methods::HandlerError<D>::from(pavia_server::methods::AcceptError) -> Self
+pub fn pavia_server::methods::HandlerError<D>::from(pavia_server::methods::ItemError) -> Self
+pub fn pavia_server::methods::HandlerError<D>::from(pavia_server::methods::ItemError) -> Self
+pub fn pavia_server::methods::HandlerError<D>::from(pavia_server::methods::StatusError<D>) -> Self
+pub fn pavia_server::methods::HandlerError<D>::from(pavia_server::methods::StatusError<D>) -> Self
+pub fn pavia_server::methods::HandlerError<D>::into(self) -> U
+pub fn pavia_server::methods::HandlerError<D>::try_from(U) -> core::result::Result<T, never>
+pub fn pavia_server::methods::HandlerError<D>::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+pub fn pavia_server::methods::HandlerError<D>::type_id(&self) -> core::any::TypeId
+pub fn pavia_server::methods::HandlerError<D>::unexpected(impl core::convert::Into<alloc::boxed::Box<(dyn core::error::Error + core::marker::Send + core::marker::Sync)>>) -> Self
 pub fn pavia_server::methods::InvalidMethodName::borrow(&self) -> &T
 pub fn pavia_server::methods::InvalidMethodName::borrow_mut(&mut self) -> &mut T
 pub fn pavia_server::methods::InvalidMethodName::clone(&self) -> Self
@@ -1401,37 +1311,6 @@ pub fn pavia_server::methods::ItemError::to_string(&self) -> alloc::string::Stri
 pub fn pavia_server::methods::ItemError::try_from(U) -> core::result::Result<T, never>
 pub fn pavia_server::methods::ItemError::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
 pub fn pavia_server::methods::ItemError::type_id(&self) -> core::any::TypeId
-pub fn pavia_server::methods::Kind::borrow(&self) -> &T
-pub fn pavia_server::methods::Kind::borrow_mut(&mut self) -> &mut T
-pub fn pavia_server::methods::Kind::clone(&self) -> Self
-pub fn pavia_server::methods::Kind::clone_into(&self, &mut T)
-pub fn pavia_server::methods::Kind::eq(&self, &Self) -> bool
-pub fn pavia_server::methods::Kind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-pub fn pavia_server::methods::Kind::from(T) -> T
-pub fn pavia_server::methods::Kind::hash<__H: core::hash::Hasher>(&self, &mut __H)
-pub fn pavia_server::methods::Kind::into(self) -> U
-pub fn pavia_server::methods::Kind::to_owned(&self) -> T
-pub fn pavia_server::methods::Kind::try_from(U) -> core::result::Result<T, never>
-pub fn pavia_server::methods::Kind::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
-pub fn pavia_server::methods::Kind::type_id(&self) -> core::any::TypeId
-pub fn pavia_server::methods::MethodEntry<H>::accepts<T: pavia_contract::mapping::Contract>(self) -> Self
-pub fn pavia_server::methods::MethodEntry<H>::borrow(&self) -> &T
-pub fn pavia_server::methods::MethodEntry<H>::borrow_mut(&mut self) -> &mut T
-pub fn pavia_server::methods::MethodEntry<H>::clone(&self) -> Self
-pub fn pavia_server::methods::MethodEntry<H>::clone_into(&self, &mut T)
-pub fn pavia_server::methods::MethodEntry<H>::docs(self, impl core::convert::Into<alloc::string::String>) -> Self
-pub fn pavia_server::methods::MethodEntry<H>::eq(&self, &Self) -> bool
-pub fn pavia_server::methods::MethodEntry<H>::error<T: pavia_contract::mapping::Contract>(self) -> Self
-pub fn pavia_server::methods::MethodEntry<H>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-pub fn pavia_server::methods::MethodEntry<H>::from(T) -> T
-pub fn pavia_server::methods::MethodEntry<H>::into(self) -> U
-pub fn pavia_server::methods::MethodEntry<H>::param<T: pavia_contract::mapping::Contract>(self, impl core::convert::Into<alloc::string::String>) -> Self
-pub fn pavia_server::methods::MethodEntry<H>::returns<T: pavia_contract::mapping::Contract>(self) -> Self
-pub fn pavia_server::methods::MethodEntry<H>::to_owned(&self) -> T
-pub fn pavia_server::methods::MethodEntry<H>::try_from(U) -> core::result::Result<T, never>
-pub fn pavia_server::methods::MethodEntry<H>::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
-pub fn pavia_server::methods::MethodEntry<H>::type_id(&self) -> core::any::TypeId
-pub fn pavia_server::methods::MethodEntry<H>::yields<T: pavia_contract::mapping::Contract>(self) -> Self
 pub fn pavia_server::methods::MethodName::as_str(&self) -> &str
 pub fn pavia_server::methods::MethodName::borrow(&self) -> &T
 pub fn pavia_server::methods::MethodName::borrow(&self) -> &str
@@ -1455,25 +1334,6 @@ pub fn pavia_server::methods::MethodName::to_string(&self) -> alloc::string::Str
 pub fn pavia_server::methods::MethodName::try_from(U) -> core::result::Result<T, never>
 pub fn pavia_server::methods::MethodName::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
 pub fn pavia_server::methods::MethodName::type_id(&self) -> core::any::TypeId
-pub fn pavia_server::methods::MethodRegistry<H>::borrow(&self) -> &T
-pub fn pavia_server::methods::MethodRegistry<H>::borrow_mut(&mut self) -> &mut T
-pub fn pavia_server::methods::MethodRegistry<H>::client_method(&self, &str) -> core::option::Option<&pavia_server::methods::MethodEntry<()>>
-pub fn pavia_server::methods::MethodRegistry<H>::client_methods(&self) -> impl core::iter::traits::iterator::Iterator<Item = (&pavia_server::methods::MethodName, &pavia_server::methods::MethodEntry<()>)>
-pub fn pavia_server::methods::MethodRegistry<H>::clone(&self) -> Self
-pub fn pavia_server::methods::MethodRegistry<H>::clone_into(&self, &mut T)
-pub fn pavia_server::methods::MethodRegistry<H>::default() -> Self
-pub fn pavia_server::methods::MethodRegistry<H>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-pub fn pavia_server::methods::MethodRegistry<H>::from(T) -> T
-pub fn pavia_server::methods::MethodRegistry<H>::into(self) -> U
-pub fn pavia_server::methods::MethodRegistry<H>::new() -> Self
-pub fn pavia_server::methods::MethodRegistry<H>::register_client_method(&mut self, &str, pavia_server::methods::MethodEntry<()>) -> core::result::Result<(), pavia_server::methods::RegisterError>
-pub fn pavia_server::methods::MethodRegistry<H>::register_server_method(&mut self, &str, pavia_server::methods::MethodEntry<H>) -> core::result::Result<(), pavia_server::methods::RegisterError>
-pub fn pavia_server::methods::MethodRegistry<H>::server_method(&self, &str) -> core::option::Option<&pavia_server::methods::MethodEntry<H>>
-pub fn pavia_server::methods::MethodRegistry<H>::server_methods(&self) -> impl core::iter::traits::iterator::Iterator<Item = (&pavia_server::methods::MethodName, &pavia_server::methods::MethodEntry<H>)>
-pub fn pavia_server::methods::MethodRegistry<H>::to_owned(&self) -> T
-pub fn pavia_server::methods::MethodRegistry<H>::try_from(U) -> core::result::Result<T, never>
-pub fn pavia_server::methods::MethodRegistry<H>::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
-pub fn pavia_server::methods::MethodRegistry<H>::type_id(&self) -> core::any::TypeId
 pub fn pavia_server::methods::RegisterError::borrow(&self) -> &T
 pub fn pavia_server::methods::RegisterError::borrow_mut(&mut self) -> &mut T
 pub fn pavia_server::methods::RegisterError::clone(&self) -> Self
@@ -1491,30 +1351,23 @@ pub fn pavia_server::methods::RegisterError::to_string(&self) -> alloc::string::
 pub fn pavia_server::methods::RegisterError::try_from(U) -> core::result::Result<T, never>
 pub fn pavia_server::methods::RegisterError::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
 pub fn pavia_server::methods::RegisterError::type_id(&self) -> core::any::TypeId
-pub fn pavia_server::methods::StatusError::borrow(&self) -> &T
-pub fn pavia_server::methods::StatusError::borrow_mut(&mut self) -> &mut T
-pub fn pavia_server::methods::StatusError::clone(&self) -> Self
-pub fn pavia_server::methods::StatusError::clone_into(&self, &mut T)
-pub fn pavia_server::methods::StatusError::eq(&self, &Self) -> bool
-pub fn pavia_server::methods::StatusError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-pub fn pavia_server::methods::StatusError::from(T) -> T
-pub fn pavia_server::methods::StatusError::into(self) -> U
-pub fn pavia_server::methods::StatusError::msg(&self) -> &str
 pub fn pavia_server::methods::StatusError::new(pavia_proto::error::ErrorStatus, impl core::convert::Into<alloc::string::String>) -> Self
-pub fn pavia_server::methods::StatusError::to_owned(&self) -> T
-pub fn pavia_server::methods::StatusError::try_from(U) -> core::result::Result<T, never>
-pub fn pavia_server::methods::StatusError::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
-pub fn pavia_server::methods::StatusError::type_id(&self) -> core::any::TypeId
-pub fn pavia_server::methods::StatusError::with_detail(self, pavia_proto::data::Value) -> Self
-pub fn pavia_server::methods::StatusError::with_meta(self, pavia_proto::frame::Meta) -> Self
-pub fn pavia_server::methods::Yields::borrow(&self) -> &T
-pub fn pavia_server::methods::Yields::borrow_mut(&mut self) -> &mut T
-pub fn pavia_server::methods::Yields::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-pub fn pavia_server::methods::Yields::from(T) -> T
-pub fn pavia_server::methods::Yields::into(self) -> U
-pub fn pavia_server::methods::Yields::try_from(U) -> core::result::Result<T, never>
-pub fn pavia_server::methods::Yields::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
-pub fn pavia_server::methods::Yields::type_id(&self) -> core::any::TypeId
+pub fn pavia_server::methods::StatusError::with_detail<D>(self, D) -> pavia_server::methods::StatusError<D>
+pub fn pavia_server::methods::StatusError::without_detail<D>(self) -> pavia_server::methods::StatusError<D>
+pub fn pavia_server::methods::StatusError<D>::borrow(&self) -> &T
+pub fn pavia_server::methods::StatusError<D>::borrow_mut(&mut self) -> &mut T
+pub fn pavia_server::methods::StatusError<D>::clone(&self) -> Self
+pub fn pavia_server::methods::StatusError<D>::clone_into(&self, &mut T)
+pub fn pavia_server::methods::StatusError<D>::eq(&self, &Self) -> bool
+pub fn pavia_server::methods::StatusError<D>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn pavia_server::methods::StatusError<D>::from(T) -> T
+pub fn pavia_server::methods::StatusError<D>::into(self) -> U
+pub fn pavia_server::methods::StatusError<D>::msg(&self) -> &str
+pub fn pavia_server::methods::StatusError<D>::to_owned(&self) -> T
+pub fn pavia_server::methods::StatusError<D>::try_from(U) -> core::result::Result<T, never>
+pub fn pavia_server::methods::StatusError<D>::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+pub fn pavia_server::methods::StatusError<D>::type_id(&self) -> core::any::TypeId
+pub fn pavia_server::methods::StatusError<D>::with_meta(self, pavia_proto::frame::Meta) -> Self
 pub fn pavia_server::origin::AllowedOrigins::allow_loopback_for_development(self) -> Self
 pub fn pavia_server::origin::AllowedOrigins::allows<'a>(&self, impl core::iter::traits::collect::IntoIterator<Item = &'a [u8]>) -> bool
 pub fn pavia_server::origin::AllowedOrigins::borrow(&self) -> &T
@@ -1545,21 +1398,61 @@ pub fn pavia_server::origin::InvalidOrigin::to_string(&self) -> alloc::string::S
 pub fn pavia_server::origin::InvalidOrigin::try_from(U) -> core::result::Result<T, never>
 pub fn pavia_server::origin::InvalidOrigin::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
 pub fn pavia_server::origin::InvalidOrigin::type_id(&self) -> core::any::TypeId
-pub fn pavia_server::sessions::CallError::borrow(&self) -> &T
-pub fn pavia_server::sessions::CallError::borrow_mut(&mut self) -> &mut T
-pub fn pavia_server::sessions::CallError::clone(&self) -> Self
-pub fn pavia_server::sessions::CallError::clone_into(&self, &mut T)
-pub fn pavia_server::sessions::CallError::eq(&self, &Self) -> bool
-pub fn pavia_server::sessions::CallError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-pub fn pavia_server::sessions::CallError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-pub fn pavia_server::sessions::CallError::from(T) -> T
-pub fn pavia_server::sessions::CallError::into(self) -> U
-pub fn pavia_server::sessions::CallError::msg(&self) -> &str
-pub fn pavia_server::sessions::CallError::to_owned(&self) -> T
-pub fn pavia_server::sessions::CallError::to_string(&self) -> alloc::string::String
-pub fn pavia_server::sessions::CallError::try_from(U) -> core::result::Result<T, never>
-pub fn pavia_server::sessions::CallError::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
-pub fn pavia_server::sessions::CallError::type_id(&self) -> core::any::TypeId
+pub fn pavia_server::service::Accepts<T>::borrow(&self) -> &T
+pub fn pavia_server::service::Accepts<T>::borrow_mut(&mut self) -> &mut T
+pub fn pavia_server::service::Accepts<T>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn pavia_server::service::Accepts<T>::from(T) -> T
+pub fn pavia_server::service::Accepts<T>::into(self) -> U
+pub fn pavia_server::service::Accepts<T>::try_from(U) -> core::result::Result<T, never>
+pub fn pavia_server::service::Accepts<T>::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+pub fn pavia_server::service::Accepts<T>::type_id(&self) -> core::any::TypeId
+pub fn pavia_server::service::NoDetail::borrow(&self) -> &T
+pub fn pavia_server::service::NoDetail::borrow_mut(&mut self) -> &mut T
+pub fn pavia_server::service::NoDetail::clone(&self) -> Self
+pub fn pavia_server::service::NoDetail::clone_into(&self, &mut T)
+pub fn pavia_server::service::NoDetail::eq(&self, &Self) -> bool
+pub fn pavia_server::service::NoDetail::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn pavia_server::service::NoDetail::from(T) -> T
+pub fn pavia_server::service::NoDetail::into(self) -> U
+pub fn pavia_server::service::NoDetail::to_owned(&self) -> T
+pub fn pavia_server::service::NoDetail::try_from(U) -> core::result::Result<T, never>
+pub fn pavia_server::service::NoDetail::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+pub fn pavia_server::service::NoDetail::type_id(&self) -> core::any::TypeId
+pub fn pavia_server::service::ServiceError::into_status(self) -> pavia_server::methods::StatusError<Self>
+pub fn pavia_server::service::Services::add(&mut self, impl pavia_server::service::Service) -> core::result::Result<&mut Self, pavia_server::methods::RegisterError>
+pub fn pavia_server::service::Services::borrow(&self) -> &T
+pub fn pavia_server::service::Services::borrow_mut(&mut self) -> &mut T
+pub fn pavia_server::service::Services::default() -> Self
+pub fn pavia_server::service::Services::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn pavia_server::service::Services::from(T) -> T
+pub fn pavia_server::service::Services::into(self) -> U
+pub fn pavia_server::service::Services::new() -> Self
+pub fn pavia_server::service::Services::try_from(U) -> core::result::Result<T, never>
+pub fn pavia_server::service::Services::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+pub fn pavia_server::service::Services::type_id(&self) -> core::any::TypeId
+pub fn pavia_server::service::Yields<T>::borrow(&self) -> &T
+pub fn pavia_server::service::Yields<T>::borrow_mut(&mut self) -> &mut T
+pub fn pavia_server::service::Yields<T>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn pavia_server::service::Yields<T>::from(T) -> T
+pub fn pavia_server::service::Yields<T>::into(self) -> U
+pub fn pavia_server::service::Yields<T>::try_from(U) -> core::result::Result<T, never>
+pub fn pavia_server::service::Yields<T>::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+pub fn pavia_server::service::Yields<T>::type_id(&self) -> core::any::TypeId
+pub fn pavia_server::sessions::CallError<D>::borrow(&self) -> &T
+pub fn pavia_server::sessions::CallError<D>::borrow_mut(&mut self) -> &mut T
+pub fn pavia_server::sessions::CallError<D>::clone(&self) -> Self
+pub fn pavia_server::sessions::CallError<D>::clone_into(&self, &mut T)
+pub fn pavia_server::sessions::CallError<D>::eq(&self, &Self) -> bool
+pub fn pavia_server::sessions::CallError<D>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn pavia_server::sessions::CallError<D>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn pavia_server::sessions::CallError<D>::from(T) -> T
+pub fn pavia_server::sessions::CallError<D>::into(self) -> U
+pub fn pavia_server::sessions::CallError<D>::msg(&self) -> &str
+pub fn pavia_server::sessions::CallError<D>::to_owned(&self) -> T
+pub fn pavia_server::sessions::CallError<D>::to_string(&self) -> alloc::string::String
+pub fn pavia_server::sessions::CallError<D>::try_from(U) -> core::result::Result<T, never>
+pub fn pavia_server::sessions::CallError<D>::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+pub fn pavia_server::sessions::CallError<D>::type_id(&self) -> core::any::TypeId
 pub fn pavia_server::sessions::CallOptions::borrow(&self) -> &T
 pub fn pavia_server::sessions::CallOptions::borrow_mut(&mut self) -> &mut T
 pub fn pavia_server::sessions::CallOptions::clone(&self) -> Self
@@ -1783,6 +1676,7 @@ pub mod pavia_server::auth
 pub mod pavia_server::manifest
 pub mod pavia_server::methods
 pub mod pavia_server::origin
+pub mod pavia_server::service
 pub mod pavia_server::session
 pub mod pavia_server::sessions
 pub mod pavia_server::websocket
@@ -1803,20 +1697,15 @@ pub pavia_server::manifest::Problem::Unused
 pub pavia_server::manifest::Problem::Unused::key: &'static str
 pub pavia_server::manifest::Problem::Unused::what: alloc::string::String
 pub pavia_server::methods::AcceptError::Closed
+pub pavia_server::methods::AcceptError::Conversion(pavia_codec::TypedError)
 pub pavia_server::methods::AcceptError::Typed(pavia_codec::TypedError)
 pub pavia_server::methods::AcceptError::Undecodable(pavia_proto::data::DecodeError)
 pub pavia_server::methods::HandlerError::Closed
-pub pavia_server::methods::HandlerError::Status(pavia_server::methods::StatusError)
+pub pavia_server::methods::HandlerError::Status(pavia_server::methods::StatusError<D>)
 pub pavia_server::methods::HandlerError::Unexpected(alloc::boxed::Box<(dyn core::error::Error + core::marker::Send + core::marker::Sync)>)
 pub pavia_server::methods::ItemError::Encode(pavia_proto::data::EncodeError)
 pub pavia_server::methods::ItemError::Refused(pavia_proto::session::ItemRefused)
 pub pavia_server::methods::ItemError::Typed(pavia_codec::TypedError)
-pub pavia_server::methods::Kind::Call
-pub pavia_server::methods::Kind::Call::idempotent: bool
-pub pavia_server::methods::Kind::Call::shape: pavia_proto::stream::call::Shape
-pub pavia_server::methods::Kind::Notify
-pub pavia_server::methods::MethodEntry::handler: H
-pub pavia_server::methods::MethodEntry::kind: pavia_server::methods::Kind
 pub pavia_server::methods::RegisterError::Duplicate(pavia_server::methods::MethodName)
 pub pavia_server::methods::RegisterError::InvalidName(pavia_server::methods::InvalidMethodName)
 pub pavia_server::methods::RegisterError::Signatures(alloc::vec::Vec<pavia_server::manifest::SignatureError>)
@@ -1837,18 +1726,17 @@ pub struct pavia_server::auth::Permissive
 pub struct pavia_server::auth::Principal
 pub struct pavia_server::auth::RequestContext
 pub struct pavia_server::manifest::SignatureError
-pub struct pavia_server::methods::Accepts
 pub struct pavia_server::methods::EndpointContext(_)
-pub struct pavia_server::methods::Handler
 pub struct pavia_server::methods::HandlerContext
 pub struct pavia_server::methods::InvalidMethodName(pub alloc::string::String)
 pub struct pavia_server::methods::MethodName(_)
-pub struct pavia_server::methods::MethodRegistry<H>
-pub struct pavia_server::methods::StatusError
-pub struct pavia_server::methods::Yields
+pub struct pavia_server::methods::StatusError<D>
 pub struct pavia_server::origin::AllowedOrigins
 pub struct pavia_server::origin::InvalidOrigin(pub alloc::string::String)
-pub struct pavia_server::sessions::CallError
+pub struct pavia_server::service::Accepts<T>
+pub struct pavia_server::service::Services
+pub struct pavia_server::service::Yields<T>
+pub struct pavia_server::sessions::CallError<D>
 pub struct pavia_server::sessions::GroupName(_)
 pub struct pavia_server::sessions::Handle
 pub struct pavia_server::sessions::InvalidGroupName
@@ -1862,6 +1750,8 @@ pub struct pavia_server::websocket::Transport
 pub struct pavia_server::websocket::TransportError(_)
 pub trait pavia_server::auth::Authenticator: core::marker::Send + core::marker::Sync
 pub trait pavia_server::auth::Authorizer: core::marker::Send + core::marker::Sync
+pub trait pavia_server::service::Service
+pub trait pavia_server::service::ServiceError: pavia_contract::value::ContractValue
 pub type pavia_server::auth::AllowAll::Error = <U as core::convert::TryFrom<T>>::Error
 pub type pavia_server::auth::AllowAll::Error = never
 pub type pavia_server::auth::AllowAll::Output = T
@@ -1892,24 +1782,17 @@ pub type pavia_server::manifest::SignatureError::Owned = T
 pub type pavia_server::methods::AcceptError::Error = <U as core::convert::TryFrom<T>>::Error
 pub type pavia_server::methods::AcceptError::Error = never
 pub type pavia_server::methods::AcceptError::Output = T
-pub type pavia_server::methods::Accepts::Error = <U as core::convert::TryFrom<T>>::Error
-pub type pavia_server::methods::Accepts::Error = never
-pub type pavia_server::methods::Accepts::Output = T
 pub type pavia_server::methods::EndpointContext::Error = <U as core::convert::TryFrom<T>>::Error
 pub type pavia_server::methods::EndpointContext::Error = never
 pub type pavia_server::methods::EndpointContext::Output = T
 pub type pavia_server::methods::EndpointContext::Owned = T
-pub type pavia_server::methods::Handler::Error = <U as core::convert::TryFrom<T>>::Error
-pub type pavia_server::methods::Handler::Error = never
-pub type pavia_server::methods::Handler::Output = T
-pub type pavia_server::methods::Handler::Owned = T
 pub type pavia_server::methods::HandlerContext::Error = <U as core::convert::TryFrom<T>>::Error
 pub type pavia_server::methods::HandlerContext::Error = never
 pub type pavia_server::methods::HandlerContext::Output = T
 pub type pavia_server::methods::HandlerContext::Owned = T
-pub type pavia_server::methods::HandlerError::Error = <U as core::convert::TryFrom<T>>::Error
-pub type pavia_server::methods::HandlerError::Error = never
-pub type pavia_server::methods::HandlerError::Output = T
+pub type pavia_server::methods::HandlerError<D>::Error = <U as core::convert::TryFrom<T>>::Error
+pub type pavia_server::methods::HandlerError<D>::Error = never
+pub type pavia_server::methods::HandlerError<D>::Output = T
 pub type pavia_server::methods::InvalidMethodName::Error = <U as core::convert::TryFrom<T>>::Error
 pub type pavia_server::methods::InvalidMethodName::Error = never
 pub type pavia_server::methods::InvalidMethodName::Output = T
@@ -1917,34 +1800,19 @@ pub type pavia_server::methods::InvalidMethodName::Owned = T
 pub type pavia_server::methods::ItemError::Error = <U as core::convert::TryFrom<T>>::Error
 pub type pavia_server::methods::ItemError::Error = never
 pub type pavia_server::methods::ItemError::Output = T
-pub type pavia_server::methods::Kind::Error = <U as core::convert::TryFrom<T>>::Error
-pub type pavia_server::methods::Kind::Error = never
-pub type pavia_server::methods::Kind::Output = T
-pub type pavia_server::methods::Kind::Owned = T
-pub type pavia_server::methods::MethodEntry<H>::Error = <U as core::convert::TryFrom<T>>::Error
-pub type pavia_server::methods::MethodEntry<H>::Error = never
-pub type pavia_server::methods::MethodEntry<H>::Output = T
-pub type pavia_server::methods::MethodEntry<H>::Owned = T
 pub type pavia_server::methods::MethodName::Err = pavia_server::methods::InvalidMethodName
 pub type pavia_server::methods::MethodName::Error = <U as core::convert::TryFrom<T>>::Error
 pub type pavia_server::methods::MethodName::Error = never
 pub type pavia_server::methods::MethodName::Output = T
 pub type pavia_server::methods::MethodName::Owned = T
-pub type pavia_server::methods::MethodRegistry<H>::Error = <U as core::convert::TryFrom<T>>::Error
-pub type pavia_server::methods::MethodRegistry<H>::Error = never
-pub type pavia_server::methods::MethodRegistry<H>::Output = T
-pub type pavia_server::methods::MethodRegistry<H>::Owned = T
 pub type pavia_server::methods::RegisterError::Error = <U as core::convert::TryFrom<T>>::Error
 pub type pavia_server::methods::RegisterError::Error = never
 pub type pavia_server::methods::RegisterError::Output = T
 pub type pavia_server::methods::RegisterError::Owned = T
-pub type pavia_server::methods::StatusError::Error = <U as core::convert::TryFrom<T>>::Error
-pub type pavia_server::methods::StatusError::Error = never
-pub type pavia_server::methods::StatusError::Output = T
-pub type pavia_server::methods::StatusError::Owned = T
-pub type pavia_server::methods::Yields::Error = <U as core::convert::TryFrom<T>>::Error
-pub type pavia_server::methods::Yields::Error = never
-pub type pavia_server::methods::Yields::Output = T
+pub type pavia_server::methods::StatusError<D>::Error = <U as core::convert::TryFrom<T>>::Error
+pub type pavia_server::methods::StatusError<D>::Error = never
+pub type pavia_server::methods::StatusError<D>::Output = T
+pub type pavia_server::methods::StatusError<D>::Owned = T
 pub type pavia_server::origin::AllowedOrigins::Error = <U as core::convert::TryFrom<T>>::Error
 pub type pavia_server::origin::AllowedOrigins::Error = never
 pub type pavia_server::origin::AllowedOrigins::Output = T
@@ -1953,10 +1821,23 @@ pub type pavia_server::origin::InvalidOrigin::Error = <U as core::convert::TryFr
 pub type pavia_server::origin::InvalidOrigin::Error = never
 pub type pavia_server::origin::InvalidOrigin::Output = T
 pub type pavia_server::origin::InvalidOrigin::Owned = T
-pub type pavia_server::sessions::CallError::Error = <U as core::convert::TryFrom<T>>::Error
-pub type pavia_server::sessions::CallError::Error = never
-pub type pavia_server::sessions::CallError::Output = T
-pub type pavia_server::sessions::CallError::Owned = T
+pub type pavia_server::service::Accepts<T>::Error = <U as core::convert::TryFrom<T>>::Error
+pub type pavia_server::service::Accepts<T>::Error = never
+pub type pavia_server::service::Accepts<T>::Output = T
+pub type pavia_server::service::NoDetail::Error = <U as core::convert::TryFrom<T>>::Error
+pub type pavia_server::service::NoDetail::Error = never
+pub type pavia_server::service::NoDetail::Output = T
+pub type pavia_server::service::NoDetail::Owned = T
+pub type pavia_server::service::Services::Error = <U as core::convert::TryFrom<T>>::Error
+pub type pavia_server::service::Services::Error = never
+pub type pavia_server::service::Services::Output = T
+pub type pavia_server::service::Yields<T>::Error = <U as core::convert::TryFrom<T>>::Error
+pub type pavia_server::service::Yields<T>::Error = never
+pub type pavia_server::service::Yields<T>::Output = T
+pub type pavia_server::sessions::CallError<D>::Error = <U as core::convert::TryFrom<T>>::Error
+pub type pavia_server::sessions::CallError<D>::Error = never
+pub type pavia_server::sessions::CallError<D>::Output = T
+pub type pavia_server::sessions::CallError<D>::Owned = T
 pub type pavia_server::sessions::CallOptions::Error = <U as core::convert::TryFrom<T>>::Error
 pub type pavia_server::sessions::CallOptions::Error = never
 pub type pavia_server::sessions::CallOptions::Output = T
@@ -2022,18 +1903,15 @@ pub unsafe fn pavia_server::auth::RequestContext::clone_to_uninit(&self, *mut u8
 pub unsafe fn pavia_server::manifest::Problem::clone_to_uninit(&self, *mut u8)
 pub unsafe fn pavia_server::manifest::SignatureError::clone_to_uninit(&self, *mut u8)
 pub unsafe fn pavia_server::methods::EndpointContext::clone_to_uninit(&self, *mut u8)
-pub unsafe fn pavia_server::methods::Handler::clone_to_uninit(&self, *mut u8)
 pub unsafe fn pavia_server::methods::HandlerContext::clone_to_uninit(&self, *mut u8)
 pub unsafe fn pavia_server::methods::InvalidMethodName::clone_to_uninit(&self, *mut u8)
-pub unsafe fn pavia_server::methods::Kind::clone_to_uninit(&self, *mut u8)
-pub unsafe fn pavia_server::methods::MethodEntry<H>::clone_to_uninit(&self, *mut u8)
 pub unsafe fn pavia_server::methods::MethodName::clone_to_uninit(&self, *mut u8)
-pub unsafe fn pavia_server::methods::MethodRegistry<H>::clone_to_uninit(&self, *mut u8)
 pub unsafe fn pavia_server::methods::RegisterError::clone_to_uninit(&self, *mut u8)
-pub unsafe fn pavia_server::methods::StatusError::clone_to_uninit(&self, *mut u8)
+pub unsafe fn pavia_server::methods::StatusError<D>::clone_to_uninit(&self, *mut u8)
 pub unsafe fn pavia_server::origin::AllowedOrigins::clone_to_uninit(&self, *mut u8)
 pub unsafe fn pavia_server::origin::InvalidOrigin::clone_to_uninit(&self, *mut u8)
-pub unsafe fn pavia_server::sessions::CallError::clone_to_uninit(&self, *mut u8)
+pub unsafe fn pavia_server::service::NoDetail::clone_to_uninit(&self, *mut u8)
+pub unsafe fn pavia_server::sessions::CallError<D>::clone_to_uninit(&self, *mut u8)
 pub unsafe fn pavia_server::sessions::CallOptions::clone_to_uninit(&self, *mut u8)
 pub unsafe fn pavia_server::sessions::GroupName::clone_to_uninit(&self, *mut u8)
 pub unsafe fn pavia_server::sessions::Handle::clone_to_uninit(&self, *mut u8)
@@ -2050,6 +1928,8 @@ pub use pavia_server::auth::AuthFailure
 pub use pavia_server::codec
 pub use pavia_server::contract
 pub use pavia_server::proto
+pub use pavia_server::service::client
+pub use pavia_server::service::service
 pub use pavia_server::sessions::InvalidUserId
 pub use pavia_server::sessions::MAX_USER_ID_BYTES
 pub use pavia_server::sessions::UserId

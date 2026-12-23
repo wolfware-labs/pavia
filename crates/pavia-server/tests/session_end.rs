@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use pavia_proto::data::Value;
 use pavia_proto::registry::{CloseCode, StatusCode};
 use pavia_proto::session::{Config as SessionConfig, Ending};
 use pavia_proto::session_id::SessionId;
@@ -31,7 +32,7 @@ const CONFIRM: &str = "peer/confirm";
 struct LiveHandler(Arc<AtomicUsize>);
 
 impl LiveHandler {
-  async fn hold<T, R>(count: Arc<AtomicUsize>, _stream: T) -> Result<R, HandlerError> {
+  async fn hold<T, R>(count: Arc<AtomicUsize>, _stream: T) -> Result<R, HandlerError<Value>> {
     count.fetch_add(1, Ordering::SeqCst);
     let _guard = Self(count);
     std::future::pending().await

@@ -15,14 +15,12 @@ use ciborium::Value as Cbor;
 use futures_util::{SinkExt, StreamExt};
 use hyper::header::{self, HeaderValue};
 use pavia_axum::router;
-use pavia_proto::data::Value;
 use pavia_proto::frame::Auth;
 use pavia_proto::session::ValidConfig;
-use pavia_server::__private::{Handler, MethodEntry, register_client_method, register_server_method};
 use pavia_server::auth::{AuthFailure, Authenticator, Principal, RequestContext};
 use pavia_server::manifest::manifest;
-use pavia_server::methods::MethodName;
-use pavia_server::service::Services;
+use pavia_server::methods::{HandlerContext, MethodName};
+use pavia_server::service::{Services, Yields, client, service};
 use pavia_server::sessions::Target;
 use pavia_server::websocket::{Config, Endpoint, Received, SUBPROTOCOL, Transport};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -46,19 +44,43 @@ fn published(path: &str, name: &str, methods: Services) -> (Router, String) {
   (router(serving(config, methods)), contract.render().unwrap())
 }
 
+#[service(rename = "chat")]
+trait Chat {
+  async fn send(&self);
+}
+
+#[service(rename = "admin")]
+trait Admin {
+  async fn kick(&self);
+  async fn announce(&self, #[pavia(context)] context: HandlerContext);
+}
+
+#[client(rename = "ui")]
+trait Ui {
+  #[pavia(notify)]
+  fn announcement();
+}
+
+struct App;
+
+impl Chat for App {
+  async fn send(&self) {}
+}
+
+impl Admin for App {
+  async fn kick(&self) {}
+
+  async fn announce(&self, context: HandlerContext) {
+    let method = MethodName::parse("ui/announcement").unwrap();
+    context.notify_target(&Target::all(), &method, vec![]).await.unwrap();
+  }
+}
+
 async fn two_endpoints() -> (SocketAddr, String, String) {
   let mut chat = Services::new();
   let mut admin = Services::new();
-  for (methods, name) in [(&mut chat, "chat/send"), (&mut admin, "admin/kick")] {
-    register_server_method(methods, name, MethodEntry::call(Handler::new(0, |_| async { Value::Null }))).unwrap();
-  }
-  let announce = Handler::with_context(0, |context, _| async move {
-    let method = MethodName::parse("ui/announcement").unwrap();
-    context.notify_target(&Target::all(), &method, vec![]).await.unwrap();
-    Ok(Value::Null)
-  });
-  register_server_method(&mut admin, "admin/announce", MethodEntry::call(announce)).unwrap();
-  register_client_method(&mut admin, "ui/announcement", MethodEntry::notify(())).unwrap();
+  chat.add(ChatService::new(App)).unwrap();
+  admin.add(AdminService::new(App)).unwrap().add(UiClient).unwrap();
   let (chat, chat_body) = published(CHAT, "chat", chat);
   let (admin, admin_body) = published(ADMIN, "admin", admin);
   let address = listen(Router::new().merge(chat).merge(admin)).await;
@@ -427,18 +449,24 @@ async fn answers_back_to_back_messages_without_waiting_for_an_ack() {
 
 #[test]
 fn plays_the_abuse_and_handshake_scripts_through_the_mount() {
-  use pavia_proto::stream::Shape;
   use runner::{Mode, Script, Verdict};
+
+  #[service(rename = "abuse")]
+  trait Abuse {
+    async fn hold(&self, #[pavia(yields)] stream: Yields<u32>);
+  }
+
+  struct Pending;
+
+  impl Abuse for Pending {
+    async fn hold(&self, _stream: Yields<u32>) {
+      std::future::pending().await
+    }
+  }
 
   let endpoint = || {
     let mut methods = Services::new();
-    let hold = Handler::server_stream(0, |_, _, _| std::future::pending());
-    register_server_method(
-      &mut methods,
-      "abuse/hold",
-      MethodEntry::call(hold).with_shape(Shape::ServerStream),
-    )
-    .unwrap();
+    methods.add(AbuseService::new(Pending)).unwrap();
     serving(Config::new(CHAT, &ValidConfig::default()), methods)
   };
   let runtime = tokio::runtime::Builder::new_multi_thread()

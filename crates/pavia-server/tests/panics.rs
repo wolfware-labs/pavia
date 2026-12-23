@@ -48,7 +48,7 @@ fn methods() -> Arc<Services> {
     if waited.is_err() {
       panic!("panicked while an item waited for credit");
     }
-    Ok::<(), HandlerError>(())
+    Ok::<(), HandlerError<Value>>(())
   });
   register_server_method(
     &mut methods,
@@ -60,7 +60,7 @@ fn methods() -> Arc<Services> {
     if accepts.next().await?.is_some() {
       panic!("upload panicked after one item");
     }
-    Ok::<Value, HandlerError>(Value::Null)
+    Ok::<Value, HandlerError<Value>>(Value::Null)
   });
   register_server_method(
     &mut methods,
@@ -78,7 +78,7 @@ fn methods() -> Arc<Services> {
     if accepts.next().await?.is_some() {
       panic!("bidi panicked after one echo");
     }
-    Ok::<(), HandlerError>(())
+    Ok::<(), HandlerError<Value>>(())
   });
   register_server_method(
     &mut methods,
@@ -92,7 +92,7 @@ fn methods() -> Arc<Services> {
   let forever = Handler::server_stream(0, |_, mut yields: Yields, _| async move {
     yields.send(Value::Unsigned(1)).await?;
     std::future::pending::<()>().await;
-    Ok::<(), HandlerError>(())
+    Ok::<(), HandlerError<Value>>(())
   });
   register_server_method(
     &mut methods,

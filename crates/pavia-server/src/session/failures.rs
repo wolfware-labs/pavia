@@ -102,6 +102,10 @@ impl Bounded {
 }
 
 impl Fault {
+  pub(super) fn is_handler_panic(&self) -> bool {
+    self.failure == Failure::HandlerPanic
+  }
+
   pub(super) fn error(failure: Failure, error: Box<dyn Error + Send + Sync>) -> Self {
     let mut text = Bounded::default();
     let mut own = None;

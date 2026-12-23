@@ -21,24 +21,47 @@ cargo add tokio --features rt-multi-thread,macros,net
 
 ## Example
 
-This example mounts an empty set of services at `ws://127.0.0.1:8080/rt`.
-Register server implementations and client declarations with `Services::add` before sharing the services between sessions.
+This example serves `greeting/hello` at `ws://127.0.0.1:8080/rt` and declares the client notification `greeting/notice`.
 
 ```rust
 use std::sync::Arc;
 
 use pavia_server::auth::{AllowAll, Permissive};
 use pavia_server::origin::AllowedOrigins;
-use pavia_server::service::Services;
+use pavia_server::service::{Services, client, service};
 use pavia_server::proto::session::Config as SessionConfig;
 use pavia_server::session;
 use pavia_server::sessions::Registry;
 use pavia_server::websocket::{Config, Endpoint, Transport};
 use tokio::net::TcpListener;
 
+#[service(rename = "greeting")]
+trait Greeting {
+  async fn hello(&self, name: String) -> String;
+}
+
+struct Greeter {
+  prefix: String,
+}
+
+impl Greeting for Greeter {
+  async fn hello(&self, name: String) -> String {
+    format!("{}, {name}!", self.prefix)
+  }
+}
+
+#[client(rename = "greeting")]
+trait Events {
+  #[pavia(notify)]
+  fn notice(text: String);
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-  let services = Arc::new(Services::new());
+  let mut services = Services::new();
+  let greeter = Greeter { prefix: "Hello".into() };
+  services.add(GreetingService::new(greeter))?.add(EventsClient)?;
+  let services = Arc::new(services);
   let sessions = Arc::new(Registry::new());
   let config = SessionConfig::default().validate()?;
   let origins = AllowedOrigins::new(["http://localhost:5173"])?;
@@ -55,6 +78,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
   Ok(())
 }
 ```
+
+Each call borrows the same `Greeter` through `&self`. Use `GreetingService::from(shared)` if you already have an `Arc<Greeter>`. A client declaration describes a method the peer implements. It adds no server handler.
+
+Method documentation stays private unless you add `#[pavia(docs)]` to a method or its trait. The trait setting publishes every method's literal docs in the manifest. Anyone who can reach a published manifest can read them.
 
 `Permissive` and `AllowAll` accept every client in this example. Replace them with your own authentication and authorization hooks before you expose the endpoint. Disable TLS early data at the listener, or configure the terminating proxy to reject early requests or forward them with `Early-Data: 1` so the endpoint can refuse them with 425 Too Early. The `pavia_server::manifest` module exports the manifest of the registered methods, which [`pavia-cli`](https://crates.io/crates/pavia-cli) turns into a TypeScript client for [`@pavia/client`](https://www.npmjs.com/package/@pavia/client). A larger server with streams and server-initiated calls is the [`demo` example](https://github.com/wolfware-labs/pavia/blob/main/crates/pavia-server/examples/demo.rs).
 

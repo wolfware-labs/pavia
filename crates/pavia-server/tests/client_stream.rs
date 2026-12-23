@@ -70,7 +70,7 @@ fn upload_at_most(gate: Option<Arc<Notify>>) -> MethodEntry<Handler> {
       while accepts.next().await?.is_some() {
         if count == *max {
           let code = ErrorStatus::try_from(StatusCode::OutOfRange).unwrap();
-          return Err(StatusError::new(code, "more items than allowed").into());
+          return Err(StatusError::new(code, "more items than allowed").without_detail().into());
         }
         count += 1;
       }
