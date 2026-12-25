@@ -97,18 +97,29 @@ pub enum ValueError {
   #[error("expected {0}")]
   Expected(&'static str),
   /// A number or timestamp cannot be represented by its contract type.
-  #[error("out of range for {0}")]
+  #[error("{0} out of range")]
   OutOfRange(&'static str),
   /// Two entries use the same key.
-  #[error("duplicate map key")]
-  DuplicateKey,
+  #[error("key {0:?} appears twice")]
+  DuplicateKey(String),
   /// A required struct field was absent.
-  #[error("missing field {0}")]
-  MissingField(&'static str),
+  #[error("missing field {0:?}")]
+  MissingField(String),
+  /// A struct value to encode has an undeclared field.
+  #[error("field {0:?} is not in the type")]
+  UnknownField(String),
+  /// A tuple has a different number of items than its type.
+  #[error("{found} items where the tuple has {expected}")]
+  TupleLength {
+    /// Items in the type.
+    expected: usize,
+    /// Items in the value.
+    found: usize,
+  },
   /// A closed enum received an undeclared name, an open enum received an invalid manifest
   /// name, or the payload was present or absent contrary to the declaration. An undeclared
   /// name in an open enum must arrive without a payload.
-  #[error("unknown variant {0}")]
+  #[error("variant `{0}` is not in the type")]
   UnknownVariant(String),
   /// The original payload of a catch-all is unavailable.
   #[error("cannot encode a catch-all variant")]
@@ -207,7 +218,7 @@ impl<M: ValueModel> ValueContext<M> {
   ///
   /// # Errors
   ///
-  /// Returns [`ValueError::Expected`] for a non-array or a different length,
+  /// Returns [`ValueError::Expected`] for a non-array, [`ValueError::TupleLength`] for a different length,
   /// [`ValueError::TooDeep`] at the depth limit, or the error from the model or `convert`.
   pub fn tuple<const N: usize, T>(
     &mut self,
@@ -218,7 +229,10 @@ impl<M: ValueModel> ValueContext<M> {
       let Node::Array(items) = M::split(value)? else {
         return Err(ValueError::Expected("an array"));
       };
-      let items = <[_; N]>::try_from(items).map_err(|_| ValueError::Expected("tuple arity"))?;
+      let items = <[_; N]>::try_from(items).map_err(|items| ValueError::TupleLength {
+        expected: N,
+        found: items.len(),
+      })?;
       convert(cx, items)
     })
   }
@@ -240,8 +254,12 @@ impl<M: ValueModel> ValueContext<M> {
       return Err(ValueError::Expected("text keys"));
     }
     entries.sort_unstable_by(|a, b| M::text(&a.0).cmp(&M::text(&b.0)));
-    if entries.windows(2).any(|pair| M::text(&pair[0].0) == M::text(&pair[1].0)) {
-      return Err(ValueError::DuplicateKey);
+    for pair in entries.windows(2) {
+      if let Some(key) = M::text(&pair[0].0)
+        && M::text(&pair[1].0) == Some(key)
+      {
+        return Err(ValueError::DuplicateKey(crate::manifest::shown(key).to_string()));
+      }
     }
     for (key, value) in entries {
       visit(M::text(&key).ok_or(ValueError::Expected("text keys"))?, value);

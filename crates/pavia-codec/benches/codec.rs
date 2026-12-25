@@ -169,15 +169,30 @@ fn codec_compatibility(c: &mut Criterion) {
       group.bench_function(name, |b| b.iter(read));
     }
     let refusals = [
-      ("closed_unit", &closed, text("New"), Problem::UnknownVariant("New".into())),
+      (
+        "closed_unit",
+        &closed,
+        text("New"),
+        Problem::Value(ValueError::UnknownVariant("New".into())),
+      ),
       (
         "closed_data",
         &closed,
         entry("New", nested()),
-        Problem::UnknownVariant("New".into()),
+        Problem::Value(ValueError::UnknownVariant("New".into())),
       ),
-      ("invalid_name", &open, text("a-b"), Problem::UnknownVariant("a-b".into())),
-      ("name_64k", &open, text(&huge), Problem::UnknownVariant(bounded.clone())),
+      (
+        "invalid_name",
+        &open,
+        text("a-b"),
+        Problem::Value(ValueError::UnknownVariant("a-b".into())),
+      ),
+      (
+        "name_64k",
+        &open,
+        text(&huge),
+        Problem::Value(ValueError::UnknownVariant(bounded.clone())),
+      ),
     ];
     for (name, ty, input, expected) in refusals {
       let input = bytes(&input, codec);
@@ -192,7 +207,10 @@ fn codec_compatibility(c: &mut Criterion) {
     group.bench_function("map_key_64k", |b| b.iter(read));
     let value = text("New");
     let write = || encode(&open, &types, black_box(&value), codec);
-    assert_eq!(write().unwrap_err().problem(), &Problem::UnknownVariant("New".into()));
+    assert_eq!(
+      write().unwrap_err().problem(),
+      &Problem::Value(ValueError::UnknownVariant("New".into()))
+    );
     group.bench_function("refuse_write", |b| b.iter(write));
     group.finish();
   }
@@ -353,7 +371,7 @@ fn typed_shapes(c: &mut Criterion) {
     b.iter_batched(|| text("New"), read, BatchSize::SmallInput)
   });
   let refuse = || to_value(black_box(&unknown)).unwrap_err();
-  assert_eq!(refuse().problem(), &Problem::Conversion(ValueError::CatchAllNotEncodable));
+  assert_eq!(refuse().problem(), &Problem::Value(ValueError::CatchAllNotEncodable));
   group.bench_function("catch_all/write", |b| b.iter(refuse));
 
   typed_refusals(&mut group, limits);
@@ -371,17 +389,14 @@ fn typed_refusals(group: &mut BenchmarkGroup<'_, WallTime>, limits: DataLimits) 
   let duplicate = |v| from_value::<Reading>(v, limits).unwrap_err();
   assert_eq!(
     duplicate(repeated.clone()).problem(),
-    &Problem::Conversion(ValueError::DuplicateKey)
+    &Problem::Value(ValueError::DuplicateKey("tick".into()))
   );
   group.bench_function("duplicate", |b| {
     b.iter_batched(|| repeated.clone(), duplicate, BatchSize::SmallInput)
   });
   let time = Timestamp::from_unix_millis(i64::MAX);
   let invalid_time = || to_value(black_box(&time)).unwrap_err();
-  assert_eq!(
-    invalid_time().problem(),
-    &Problem::Conversion(ValueError::OutOfRange("timestamp"))
-  );
+  assert_eq!(invalid_time().problem(), &Problem::Value(ValueError::OutOfRange("timestamp")));
   group.bench_function("bad_timestamp", |b| b.iter(invalid_time));
   let page = Page {
     items: vec![Some(Box::new(Change::Unknown("New".into())))],
@@ -391,7 +406,7 @@ fn typed_refusals(group: &mut BenchmarkGroup<'_, WallTime>, limits: DataLimits) 
   assert_eq!(nested().at(), "$.items[0]");
   group.bench_function("nested_error", |b| b.iter(nested));
   let wrong = || from_value::<Reading>(black_box(Value::Null), limits).unwrap_err();
-  assert_eq!(wrong().problem(), &Problem::Conversion(ValueError::Expected("a struct map")));
+  assert_eq!(wrong().problem(), &Problem::Value(ValueError::Expected("a struct map")));
   group.bench_function("wrong_form", |b| b.iter(wrong));
   let over_budget = || {
     from_value::<Box<u64>>(
@@ -403,10 +418,10 @@ fn typed_refusals(group: &mut BenchmarkGroup<'_, WallTime>, limits: DataLimits) 
     )
     .unwrap_err()
   };
-  assert_eq!(over_budget().problem(), &Problem::Conversion(ValueError::OverBudget));
+  assert_eq!(over_budget().problem(), &Problem::Value(ValueError::OverBudget));
   group.bench_function("over_budget", |b| b.iter(over_budget));
   let too_deep = || from_value::<Empty>(black_box(Value::Map(vec![])), DataLimits { max_depth: 0, ..limits }).unwrap_err();
-  assert_eq!(too_deep().problem(), &Problem::Conversion(ValueError::TooDeep));
+  assert_eq!(too_deep().problem(), &Problem::Value(ValueError::TooDeep));
   group.bench_function("too_deep", |b| b.iter(too_deep));
 }
 

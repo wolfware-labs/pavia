@@ -9,6 +9,7 @@ mod common;
 
 use common::{Case, cases, same};
 use pavia_codec::{Problem, decode, encode};
+use pavia_contract::ValueError;
 use pavia_contract::schema::Types;
 use pavia_proto::data::{Codec, EncodeError, Value};
 
@@ -65,8 +66,8 @@ fn encode_reason(problem: &Problem) -> Option<&'static str> {
     Problem::Encode(EncodeError::NotJson) => Some("not json"),
     Problem::Encode(EncodeError::ReservedSimpleValue) => Some("reserved simple value"),
     Problem::Encode(EncodeError::DuplicateKey) => Some("duplicate key"),
-    Problem::OutOfRange(_) => Some("out of range"),
-    Problem::UnknownVariant(_) => Some("unknown variant"),
+    Problem::Value(ValueError::OutOfRange(_)) => Some("out of range"),
+    Problem::Value(ValueError::UnknownVariant(_)) => Some("unknown variant"),
     Problem::TooDeep => Some("too deep"),
     _ => None,
   }

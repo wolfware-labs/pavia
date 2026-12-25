@@ -87,7 +87,7 @@ fn reads_distinct_fields_and_rejects_repeated_names() {
   assert_eq!(read(vec![entry("y", 2), entry("x", 1)]), Ok(Point { x: 1, y: 2 }));
   assert_eq!(
     read(vec![entry("x", 1), entry("y", 2), entry("x", 3)]),
-    Err(ValueError::DuplicateKey)
+    Err(ValueError::DuplicateKey("x".into()))
   );
 }
 

@@ -63,7 +63,7 @@ fn check_storage<T: ContractValue>() {
   let Err(error) = from_value::<Vec<T>>(input, limits(allocated - 1)) else {
     panic!("accepted a budget below the {allocated} bytes allocated");
   };
-  assert_eq!(error.problem(), &Problem::Conversion(ValueError::OverBudget));
+  assert_eq!(error.problem(), &Problem::Value(ValueError::OverBudget));
 }
 
 #[test]

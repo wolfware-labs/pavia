@@ -152,16 +152,22 @@ fn optional_fields_omit_every_spelling_of_null() {
 #[test]
 fn tuple_reads_require_an_array_of_the_declared_length() {
   for (value, expected) in [
-    (Value::Bool(false), "an array"),
-    (Value::Array(vec![Value::Unsigned(1)]), "tuple arity"),
-    (Value::Array(vec![Value::Unsigned(1); 3]), "tuple arity"),
+    (Value::Bool(false), ValueError::Expected("an array")),
+    (
+      Value::Array(vec![Value::Unsigned(1)]),
+      ValueError::TupleLength { expected: 2, found: 1 },
+    ),
+    (
+      Value::Array(vec![Value::Unsigned(1); 3]),
+      ValueError::TupleLength { expected: 2, found: 3 },
+    ),
   ] {
     let limits = DataLimits::default();
     for error in [
       from_value::<Pair>(value.clone(), limits).unwrap_err(),
       from_value::<(u32, u32)>(value, limits).unwrap_err(),
     ] {
-      assert_eq!(error.problem(), &Problem::Conversion(ValueError::Expected(expected)));
+      assert_eq!(error.problem(), &Problem::Value(expected.clone()));
       assert_eq!(error.at(), "$");
     }
   }
@@ -179,7 +185,7 @@ fn structs_distinguish_empty_maps_unit_and_nullable_fields() {
   reject::<Pair>(Value::Array(vec![Value::Unsigned(1); 3]));
   let limits = DataLimits::default();
   let err = from_value::<Event>(Value::Map(vec![]), limits).unwrap_err();
-  assert_eq!(err.problem(), &Problem::Conversion(ValueError::MissingField("id")));
+  assert_eq!(err.problem(), &Problem::Value(ValueError::MissingField("id".into())));
   round_trip(Event { at: None, id: None }, entry("id", Value::Null));
   round_trip(Options { language: None }, Value::Map(vec![]));
   let some = Options {
@@ -240,7 +246,7 @@ proptest! {
     let rust = from_value::<Open>(text(&name), DataLimits::default()).unwrap();
     prop_assert_eq!(&rust, &Open::Other(name));
     let err = to_value(&rust).unwrap_err();
-    prop_assert_eq!(err.problem(), &Problem::Conversion(ValueError::CatchAllNotEncodable));
+    prop_assert_eq!(err.problem(), &Problem::Value(ValueError::CatchAllNotEncodable));
   }
 }
 
@@ -262,14 +268,14 @@ struct Nested {
 #[test]
 fn unit_variant_rejects_a_payload_at_the_enum() {
   let err = from_value::<Open>(entry("Idle", Value::Null), DataLimits::default()).unwrap_err();
-  assert_eq!(err.problem(), &Problem::Conversion(ValueError::UnknownVariant("Idle".into())));
+  assert_eq!(err.problem(), &Problem::Value(ValueError::UnknownVariant("Idle".into())));
   assert_eq!(err.at(), "$");
 }
 
 #[test]
 fn data_variant_requires_a_payload_at_the_enum() {
   let err = from_value::<Open>(text("Busy"), DataLimits::default()).unwrap_err();
-  assert_eq!(err.problem(), &Problem::Conversion(ValueError::UnknownVariant("Busy".into())));
+  assert_eq!(err.problem(), &Problem::Value(ValueError::UnknownVariant("Busy".into())));
   assert_eq!(err.at(), "$");
 }
 
@@ -277,7 +283,7 @@ fn data_variant_requires_a_payload_at_the_enum() {
 fn non_text_keys_are_invalid_before_duplicate_detection() {
   let value = Value::Map(vec![(Value::Null, Value::Null), (Value::Bool(true), Value::Null)]);
   let err = from_value::<Options>(value, DataLimits::default()).unwrap_err();
-  assert_eq!(err.problem(), &Problem::Conversion(ValueError::Expected("text keys")));
+  assert_eq!(err.problem(), &Problem::Value(ValueError::Expected("text keys")));
   assert_eq!(err.at(), "$");
 }
 
@@ -286,11 +292,11 @@ fn only_normalized_text_enters_the_catch_all() {
   let limits = DataLimits::default();
   for name in ["Idle", "Busy", "Unknown", "New"] {
     let err = to_value(&Open::Other(name.into())).unwrap_err();
-    assert_eq!(err.problem(), &Problem::Conversion(ValueError::CatchAllNotEncodable));
+    assert_eq!(err.problem(), &Problem::Value(ValueError::CatchAllNotEncodable));
   }
   for name in ["", "bad\nname", "🦀", &"x".repeat(256), &"y".repeat(65536)] {
     let err = from_value::<Open>(text(name), limits).unwrap_err();
-    assert!(matches!(err.problem(), Problem::Conversion(ValueError::UnknownVariant(_))));
+    assert!(matches!(err.problem(), Problem::Value(ValueError::UnknownVariant(_))));
     assert!(err.to_string().len() < 320);
     assert!(!err.to_string().contains('\n'));
   }
@@ -338,7 +344,7 @@ fn nested_unknowns_belong_to_the_inner_enum() {
     }
   }
   let err = to_value(&expected).unwrap_err();
-  assert_eq!(err.problem(), &Problem::Conversion(ValueError::CatchAllNotEncodable));
+  assert_eq!(err.problem(), &Problem::Value(ValueError::CatchAllNotEncodable));
   assert_eq!(err.at(), "$.items[0].Known");
   let err = from_value::<Nested>(raw(entry("Busy", text("7"))), limits).unwrap_err();
   assert_eq!(err.at(), "$.items[0].Known.Busy");
@@ -411,7 +417,7 @@ struct Wide {
 
 fn fails_with<T>(result: Result<T, pavia_codec::TypedError>, expected: ValueError) {
   let Err(err) = result else { panic!("accepted invalid input") };
-  assert_eq!(err.problem(), &Problem::Conversion(expected));
+  assert_eq!(err.problem(), &Problem::Value(expected));
 }
 
 #[test]
@@ -447,7 +453,7 @@ fn recursion_is_bounded_even_for_transparent_aliases() {
       let Err(err) = from_value::<Vec<Option<Box<Links>>>>(wrapped.clone(), limits) else {
         panic!("one more vector takes 255 steps in 127 containers");
       };
-      assert_eq!(err.problem(), &Problem::Conversion(ValueError::TooDeep));
+      assert_eq!(err.problem(), &Problem::Value(ValueError::TooDeep));
       assert_eq!(err.at(), format!("${}", "[0]".repeat(126)));
 
       assert!(
@@ -457,7 +463,7 @@ fn recursion_is_bounded_even_for_transparent_aliases() {
       let Err(err) = from_value::<Vec<Vec<Links>>>(Value::Array(vec![wrapped]), limits) else {
         panic!("one more vector takes 128 containers in 254 steps");
       };
-      assert_eq!(err.problem(), &Problem::Conversion(ValueError::TooDeep));
+      assert_eq!(err.problem(), &Problem::Value(ValueError::TooDeep));
       assert_eq!(err.at(), format!("${}", "[0]".repeat(127)));
 
       let wide = (0..80).fold(Value::Null, |child, _| {

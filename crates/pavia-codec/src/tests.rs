@@ -1,3 +1,4 @@
+use pavia_contract::ValueError;
 use pavia_contract::schema::{Definition, Enum, Field, Primitive, Struct, Type, Types, Variant};
 use pavia_proto::data::{self, Codec, DataLimits, DecodeError, EncodeError, Value};
 use proptest::prelude::*;
@@ -123,14 +124,14 @@ fn classifies_each_problem_as_a_mismatch_or_a_codec_failure() {
       Some(EncodeError::DuplicateKey),
       None,
     ),
-    (Problem::Expected("u64"), None, None),
-    (Problem::OutOfRange("u8"), None, None),
+    (Problem::Value(ValueError::Expected("u64")), None, None),
+    (Problem::Value(ValueError::OutOfRange("u8")), None, None),
     (Problem::Tag(1), None, None),
-    (Problem::DuplicateKey("id".into()), None, None),
-    (Problem::MissingField("id".into()), None, None),
-    (Problem::UnknownField("id".into()), None, None),
-    (Problem::UnknownVariant("Idle".into()), None, None),
-    (Problem::TupleLength { expected: 1, found: 2 }, None, None),
+    (Problem::Value(ValueError::DuplicateKey("id".into())), None, None),
+    (Problem::Value(ValueError::MissingField("id".into())), None, None),
+    (Problem::Value(ValueError::UnknownField("id".into())), None, None),
+    (Problem::Value(ValueError::UnknownVariant("Idle".into())), None, None),
+    (Problem::Value(ValueError::TupleLength { expected: 1, found: 2 }), None, None),
     (Problem::UnknownType("Event".into()), None, None),
     (Problem::TooDeep, Some(EncodeError::TooDeep), None),
   ];
@@ -195,11 +196,11 @@ fn names_where_an_encoded_value_does_not_fit() {
         ("id", Value::Unsigned(1)),
         ("tags", Value::Array(vec![text("a"), Value::Unsigned(2)])),
       ]),
-      ("$.tags[1]", Problem::Expected("string")),
+      ("$.tags[1]", Problem::Value(ValueError::Expected("string"))),
     ),
     (
       map(&[("id", Value::Unsigned(1))]),
-      ("$", Problem::MissingField("tags".into())),
+      ("$", Problem::Value(ValueError::MissingField("tags".into()))),
     ),
     (
       map(&[
@@ -207,20 +208,20 @@ fn names_where_an_encoded_value_does_not_fit() {
         ("tags", Value::Array(vec![])),
         ("extra", Value::Null),
       ]),
-      ("$", Problem::UnknownField("extra".into())),
+      ("$", Problem::Value(ValueError::UnknownField("extra".into()))),
     ),
     (
       map(&[("id", Value::Unsigned(1)), ("id", Value::Unsigned(2))]),
-      ("$", Problem::DuplicateKey("id".into())),
+      ("$", Problem::Value(ValueError::DuplicateKey("id".into()))),
     ),
     (
       map(&[("id", Value::Negative(0)), ("tags", Value::Array(vec![]))]),
-      ("$.id", Problem::OutOfRange("u32")),
+      ("$.id", Problem::Value(ValueError::OutOfRange("u32"))),
     ),
-    (text("message"), ("$", Problem::Expected("a map"))),
+    (text("message"), ("$", Problem::Value(ValueError::Expected("a map")))),
     (
       Value::Map(vec![(Value::Unsigned(1), Value::Null)]),
-      ("$", Problem::Expected("text keys")),
+      ("$", Problem::Value(ValueError::Expected("text keys"))),
     ),
   ];
   for (value, (at, problem)) in cases {
@@ -233,32 +234,35 @@ fn refuses_variants_tuples_and_types_that_do_not_fit() {
   let status = reference("Status");
   assert_eq!(
     problem_of(&status, &text("Gone"), Codec::Json),
-    ("$".into(), Problem::UnknownVariant("Gone".into()))
+    ("$".into(), Problem::Value(ValueError::UnknownVariant("Gone".into())))
   );
   assert_eq!(
     problem_of(&status, &map(&[("Idle", Value::Null)]), Codec::Json),
-    ("$".into(), Problem::UnknownVariant("Idle".into()))
+    ("$".into(), Problem::Value(ValueError::UnknownVariant("Idle".into())))
   );
   assert_eq!(
     problem_of(&status, &text("Busy"), Codec::Json),
-    ("$".into(), Problem::UnknownVariant("Busy".into()))
+    ("$".into(), Problem::Value(ValueError::UnknownVariant("Busy".into())))
   );
   assert_eq!(
     problem_of(&status, &map(&[("Busy", Value::Unsigned(300))]), Codec::Json),
-    ("$.Busy".into(), Problem::OutOfRange("u8"))
+    ("$.Busy".into(), Problem::Value(ValueError::OutOfRange("u8")))
   );
   assert_eq!(
     problem_of(&status, &Value::Unsigned(1), Codec::Json),
-    ("$".into(), Problem::Expected("a variant name or a one-entry map"))
+    (
+      "$".into(),
+      Problem::Value(ValueError::Expected("a variant name or a one-entry map"))
+    )
   );
   let pair = Type::Tuple(vec![primitive(Primitive::U8), primitive(Primitive::Bool)]);
   assert_eq!(
     problem_of(&pair, &Value::Array(vec![Value::Unsigned(1)]), Codec::Cbor),
-    ("$".into(), Problem::TupleLength { expected: 2, found: 1 })
+    ("$".into(), Problem::Value(ValueError::TupleLength { expected: 2, found: 1 }))
   );
   assert_eq!(
     problem_of(&pair, &Value::Array(vec![Value::Unsigned(1), Value::Null]), Codec::Cbor),
-    ("$[1]".into(), Problem::Expected("bool"))
+    ("$[1]".into(), Problem::Value(ValueError::Expected("bool")))
   );
   assert_eq!(
     problem_of(&reference("Missing"), &Value::Null, Codec::Cbor),
@@ -273,32 +277,52 @@ fn refuses_variants_tuples_and_types_that_do_not_fit() {
 #[test]
 fn refuses_scalars_outside_their_type() {
   let cases = [
-    (Primitive::F32, Value::Float(1e40), Problem::OutOfRange("f32")),
-    (Primitive::F32, Value::Float(0.1), Problem::OutOfRange("f32")),
-    (Primitive::F64, Value::Unsigned(1), Problem::Expected("f64")),
+    (
+      Primitive::F32,
+      Value::Float(1e40),
+      Problem::Value(ValueError::OutOfRange("f32")),
+    ),
+    (
+      Primitive::F32,
+      Value::Float(0.1),
+      Problem::Value(ValueError::OutOfRange("f32")),
+    ),
+    (
+      Primitive::F64,
+      Value::Unsigned(1),
+      Problem::Value(ValueError::Expected("f64")),
+    ),
     (
       Primitive::Timestamp,
       Value::Tag(1, Box::new(Value::Float(f64::NAN))),
-      Problem::OutOfRange("timestamp"),
+      Problem::Value(ValueError::OutOfRange("timestamp")),
     ),
     (
       Primitive::Timestamp,
       Value::Tag(0, Box::new(text("2025"))),
-      Problem::Expected("timestamp"),
+      Problem::Value(ValueError::Expected("timestamp")),
     ),
     (
       Primitive::Uuid,
       Value::Tag(37, Box::new(Value::Bytes(vec![0; 15]))),
-      Problem::Expected("16 bytes in tag 37"),
+      Problem::Value(ValueError::Expected("16 bytes in tag 37")),
     ),
     (
       Primitive::Uuid,
       Value::Tag(37, Box::new(text("x"))),
-      Problem::Expected("16 bytes in tag 37"),
+      Problem::Value(ValueError::Expected("16 bytes in tag 37")),
     ),
-    (Primitive::Bytes, text("AA"), Problem::Expected("bytes")),
-    (Primitive::Unit, Value::Bool(false), Problem::Expected("unit")),
-    (Primitive::I64, Value::Unsigned(u64::MAX), Problem::OutOfRange("i64")),
+    (Primitive::Bytes, text("AA"), Problem::Value(ValueError::Expected("bytes"))),
+    (
+      Primitive::Unit,
+      Value::Bool(false),
+      Problem::Value(ValueError::Expected("unit")),
+    ),
+    (
+      Primitive::I64,
+      Value::Unsigned(u64::MAX),
+      Problem::Value(ValueError::OutOfRange("i64")),
+    ),
   ];
   for (primitive, value, expected) in cases {
     for codec in [Codec::Cbor, Codec::Json] {
@@ -463,11 +487,11 @@ fn compatible_values_keep_only_the_name_and_cannot_be_written_back() {
         assert_eq!(decoded, text(name));
         assert_eq!(
           problem_of(&ty, &decoded, codec),
-          ("$".into(), Problem::UnknownVariant(name.into()))
+          ("$".into(), Problem::Value(ValueError::UnknownVariant(name.into())))
         );
         assert_eq!(
           decode_problem(&reference("Status"), &data, codec).1,
-          Problem::UnknownVariant(name.into())
+          Problem::Value(ValueError::UnknownVariant(name.into()))
         );
       }
     }
@@ -493,14 +517,17 @@ fn compatible_values_require_valid_names_and_declared_shapes() {
       for value in [text(name), map(&[(name, Value::Null)])] {
         let mut data = Vec::new();
         data::encode(&value, codec, &mut data).unwrap();
-        assert!(matches!(decode_problem(&ty, &data, codec).1, Problem::UnknownVariant(_)));
+        assert!(matches!(
+          decode_problem(&ty, &data, codec).1,
+          Problem::Value(ValueError::UnknownVariant(_))
+        ));
       }
     }
     let huge = text(&format!("\n{}", "x".repeat(65_535)));
     let mut data = Vec::new();
     data::encode(&huge, codec, &mut data).unwrap();
     for kind in [&ty, &reference("Status")] {
-      let Problem::UnknownVariant(name) = decode_problem(kind, &data, codec).1 else {
+      let Problem::Value(ValueError::UnknownVariant(name)) = decode_problem(kind, &data, codec).1 else {
         panic!()
       };
       assert_eq!(name.len(), 259);
@@ -509,7 +536,7 @@ fn compatible_values_require_valid_names_and_declared_shapes() {
   }
   assert_eq!(
     decode_problem(&ty, br#"{"Busy":256}"#, Codec::Json),
-    ("$.Busy".into(), Problem::OutOfRange("u8"))
+    ("$.Busy".into(), Problem::Value(ValueError::OutOfRange("u8")))
   );
   assert_eq!(
     decode(
@@ -528,7 +555,7 @@ fn checks_struct_keys_before_required_fields() {
   let point = Type::Struct(Struct::new(vec![Field::new("x", primitive(Primitive::U32))]));
   assert_eq!(
     decode_problem(&point, &[0xa1, 1, 0], Codec::Cbor),
-    ("$".into(), Problem::Expected("text keys"))
+    ("$".into(), Problem::Value(ValueError::Expected("text keys")))
   );
 }
 
@@ -562,7 +589,7 @@ fn ignored_fields_still_obey_parser_limits() {
   );
   assert_eq!(
     decode_problem(&ty, &[0xa1, 1, 1], Codec::Cbor).1,
-    Problem::Expected("text keys")
+    Problem::Value(ValueError::Expected("text keys"))
   );
 }
 
@@ -626,19 +653,25 @@ fn reports_where_a_decoded_value_does_not_fit() {
   let list = Type::List(Box::new(reference("Status")));
   assert_eq!(
     decode_problem(&list, br#"["Idle",{"Busy":"7"}]"#, Codec::Json),
-    ("$[1].Busy".into(), Problem::Expected("u8"))
+    ("$[1].Busy".into(), Problem::Value(ValueError::Expected("u8")))
   );
   assert_eq!(
     decode_problem(&list, br#"["Idle",{"Busy":1,"Idle":2}]"#, Codec::Json),
-    ("$[1]".into(), Problem::Expected("a variant name or a one-entry map"))
+    (
+      "$[1]".into(),
+      Problem::Value(ValueError::Expected("a variant name or a one-entry map"))
+    )
   );
   assert_eq!(
     decode_problem(&list, &[0x81, 0xa1, 0x01, 0x01], Codec::Cbor),
-    ("$[0]".into(), Problem::Expected("a variant name or a one-entry map"))
+    (
+      "$[0]".into(),
+      Problem::Value(ValueError::Expected("a variant name or a one-entry map"))
+    )
   );
   assert_eq!(
     decode_problem(&reference("Message"), br#"{"id":1,"x":1}"#, Codec::Json),
-    ("$".into(), Problem::MissingField("tags".into()))
+    ("$".into(), Problem::Value(ValueError::MissingField("tags".into())))
   );
   assert_eq!(
     decode_problem(&primitive(Primitive::U8), b"[", Codec::Json),
@@ -650,7 +683,7 @@ fn reports_where_a_decoded_value_does_not_fit() {
       &[0xfb, 0x48, 0x3d, 0x6e, 0x3d, 0x00, 0, 0, 0],
       Codec::Cbor
     ),
-    ("$".into(), Problem::OutOfRange("f32"))
+    ("$".into(), Problem::Value(ValueError::OutOfRange("f32")))
   );
   assert_eq!(
     decode_problem(&primitive(Primitive::Bool), &[0xc5, 0xf5], Codec::Cbor),
@@ -658,7 +691,7 @@ fn reports_where_a_decoded_value_does_not_fit() {
   );
   assert_eq!(
     decode_problem(&primitive(Primitive::Bytes), b"\"AA==\"", Codec::Json),
-    ("$".into(), Problem::Expected("unpadded base64url"))
+    ("$".into(), Problem::Value(ValueError::Expected("unpadded base64url")))
   );
   assert_eq!(
     decode_problem(
@@ -666,11 +699,11 @@ fn reports_where_a_decoded_value_does_not_fit() {
       &[0xa1, 0x01, 0x01],
       Codec::Cbor
     ),
-    ("$".into(), Problem::Expected("text keys"))
+    ("$".into(), Problem::Value(ValueError::Expected("text keys")))
   );
   assert_eq!(
     decode_problem(&Type::Tuple(vec![primitive(Primitive::U8)]), b"{}", Codec::Json),
-    ("$".into(), Problem::Expected("an array"))
+    ("$".into(), Problem::Value(ValueError::Expected("an array")))
   );
 }
 
@@ -949,7 +982,7 @@ fn bounds_peer_map_keys_in_decode_paths() {
       let mut bytes = Vec::new();
       data::encode(&map(&[(&key, Value::Null)]), codec, &mut bytes).unwrap();
       let error = decode(&by_name, &types(), &bytes, codec, &DataLimits::default()).unwrap_err();
-      assert_eq!(error.problem(), &Problem::Expected("u8"));
+      assert_eq!(error.problem(), &Problem::Value(ValueError::Expected("u8")));
       assert!(error.at().len() <= 263, "path has {} bytes", error.at().len());
       assert_eq!(error.at(), expected);
     }
@@ -963,47 +996,50 @@ fn names_what_the_container_needs_in_both_directions() {
   let by_name = Type::Map(Box::new(primitive(Primitive::U8)));
   assert_eq!(
     problem_of(&list, &Value::Null, Codec::Cbor),
-    ("$".into(), Problem::Expected("an array"))
+    ("$".into(), Problem::Value(ValueError::Expected("an array")))
   );
   assert_eq!(
     problem_of(&pair, &Value::Null, Codec::Cbor),
-    ("$".into(), Problem::Expected("an array"))
+    ("$".into(), Problem::Value(ValueError::Expected("an array")))
   );
   assert_eq!(
     problem_of(&by_name, &map(&[("a", text("x"))]), Codec::Json),
-    ("$[\"a\"]".into(), Problem::Expected("u8"))
+    ("$[\"a\"]".into(), Problem::Value(ValueError::Expected("u8")))
   );
   assert_eq!(
     decode_problem(&list, b"{}", Codec::Json),
-    ("$".into(), Problem::Expected("an array"))
+    ("$".into(), Problem::Value(ValueError::Expected("an array")))
   );
   assert_eq!(
     decode_problem(&list, b"[1,\"x\"]", Codec::Json),
-    ("$[1]".into(), Problem::Expected("u8"))
+    ("$[1]".into(), Problem::Value(ValueError::Expected("u8")))
   );
   assert_eq!(
     decode_problem(&by_name, br#"{"a":"x"}"#, Codec::Json),
-    ("$[\"a\"]".into(), Problem::Expected("u8"))
+    ("$[\"a\"]".into(), Problem::Value(ValueError::Expected("u8")))
   );
   assert_eq!(
     decode_problem(&pair, b"[\"x\"]", Codec::Json),
-    ("$[0]".into(), Problem::Expected("u8"))
+    ("$[0]".into(), Problem::Value(ValueError::Expected("u8")))
   );
   assert_eq!(
     decode_problem(&reference("Message"), b"[]", Codec::Json),
-    ("$".into(), Problem::Expected("a map"))
+    ("$".into(), Problem::Value(ValueError::Expected("a map")))
   );
   assert_eq!(
     decode_problem(&reference("Status"), &[0x01], Codec::Cbor),
-    ("$".into(), Problem::Expected("a variant name or a one-entry map"))
+    (
+      "$".into(),
+      Problem::Value(ValueError::Expected("a variant name or a one-entry map"))
+    )
   );
   assert_eq!(
     decode_problem(&primitive(Primitive::Bool), &[0x01], Codec::Cbor),
-    ("$".into(), Problem::Expected("bool"))
+    ("$".into(), Problem::Value(ValueError::Expected("bool")))
   );
   assert_eq!(
     decode_problem(&primitive(Primitive::Bytes), b"1", Codec::Json),
-    ("$".into(), Problem::Expected("bytes"))
+    ("$".into(), Problem::Value(ValueError::Expected("bytes")))
   );
 }
 
@@ -1013,7 +1049,10 @@ fn refuses_a_variant_map_whose_key_is_not_a_name() {
   for codec in [Codec::Cbor, Codec::Json] {
     assert_eq!(
       problem_of(&reference("Status"), &entry, codec),
-      ("$".into(), Problem::Expected("a variant name or a one-entry map"))
+      (
+        "$".into(),
+        Problem::Value(ValueError::Expected("a variant name or a one-entry map"))
+      )
     );
   }
 }
@@ -1039,7 +1078,7 @@ fn reports_the_first_problem_in_walk_order() {
   let in_key = |depth: usize| Value::Map(vec![(arrays(depth), Value::Null)]);
   let after = |item: Value| Value::Array(vec![text("x"), item]);
   let before = |item: Value| Value::Array(vec![item, text("x")]);
-  let wrong_item = ("$[0]".to_owned(), Problem::Expected("u8"));
+  let wrong_item = ("$[0]".to_owned(), Problem::Value(ValueError::Expected("u8")));
   let too_deep = |at: &str| (at.to_owned(), Problem::TooDeep);
   let mut cases = Vec::new();
   for codec in [Codec::Cbor, Codec::Json] {
@@ -1120,7 +1159,7 @@ fn reads_the_text_forms_only_in_json() {
   ] {
     assert_eq!(
       decode_problem(&primitive(ty), &input, Codec::Cbor),
-      ("$".into(), Problem::Expected(ty.name()))
+      ("$".into(), Problem::Value(ValueError::Expected(ty.name())))
     );
   }
 }
@@ -1141,7 +1180,10 @@ fn reads_fields_in_schema_order_and_keeps_required_fields() {
     fields.insert(0, ("note", Value::Null));
     assert_eq!(read(map(&fields)), Ok(expected.clone()));
     fields.pop();
-    assert_eq!(read(map(&fields)).unwrap_err().problem(), &Problem::MissingField("id".into()));
+    assert_eq!(
+      read(map(&fields)).unwrap_err().problem(),
+      &Problem::Value(ValueError::MissingField("id".into()))
+    );
     assert_eq!(
       read(map(&[("tags", Value::Array(vec![Value::Null])), ("id", Value::Unsigned(7))]))
         .unwrap_err()

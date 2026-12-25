@@ -105,8 +105,20 @@ fn rejects_an_integer_outside_the_model_range() {
   }
 
   let err = to_value(&Oversized).unwrap_err();
-  assert_eq!(err.problem(), &Problem::Conversion(ValueError::OutOfRange("integer")));
+  assert_eq!(err.problem(), &Problem::Value(ValueError::OutOfRange("integer")));
   assert_eq!(err.at(), "$");
+}
+
+#[test]
+fn conversion_and_walk_share_error_kinds() {
+  let value = Value::Array(vec![Value::Unsigned(1); 3]);
+  let mut bytes = Vec::new();
+  pavia_proto::data::encode(&value, Codec::Cbor, &mut bytes).unwrap();
+  let limits = DataLimits::default();
+  let ty = TypeTable::new().add::<(u8, u8)>();
+  let walk = decode(&ty, &Types::new(), &bytes, Codec::Cbor, &limits).unwrap_err();
+  let conversion = from_value::<(u8, u8)>(value, limits).unwrap_err();
+  assert_eq!(walk.problem(), conversion.problem());
 }
 
 #[test]
@@ -118,7 +130,7 @@ fn rejects_wrong_forms() {
   ] {
     let err = from_value::<MessageId>(value, DataLimits::default()).unwrap_err();
     assert_eq!(err.at(), "$");
-    assert!(matches!(err.problem(), Problem::Conversion(ValueError::Expected(_))));
+    assert!(matches!(err.problem(), Problem::Value(ValueError::Expected(_))));
     assert_eq!(err.encode_failure(), None);
     assert_eq!(err.decode_failure(), None);
   }
@@ -186,7 +198,7 @@ fn reject<T: ContractValue>(value: Value) {
   let Err(error) = from_value::<T>(value, DataLimits::default()) else {
     panic!("accepted invalid {}", T::name());
   };
-  assert!(matches!(error.problem(), Problem::Conversion(_)));
+  assert!(matches!(error.problem(), Problem::Value(_)));
 }
 
 #[test]
@@ -221,7 +233,7 @@ fn scalar_bounds_and_kinds() {
   for millis in [-62_167_219_200_001, 253_402_300_800_000] {
     assert!(matches!(
       to_value(&Timestamp::from_unix_millis(millis)).unwrap_err().problem(),
-      Problem::Conversion(ValueError::OutOfRange(_))
+      Problem::Value(ValueError::OutOfRange(_))
     ));
   }
   for n in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
@@ -263,26 +275,23 @@ fn checks_container_depth_and_destination_storage() {
   let nested = Value::Array(vec![pair.clone()]);
   limits.max_decoded = 15;
   let err = from_value::<Vec<u64>>(pair, limits).unwrap_err();
-  assert_eq!(err.problem(), &Problem::Conversion(ValueError::OverBudget));
+  assert_eq!(err.problem(), &Problem::Value(ValueError::OverBudget));
   limits.max_decoded = 1024;
   let err = from_value::<Vec<Vec<u64>>>(nested, limits).unwrap_err();
-  assert_eq!(err.problem(), &Problem::Conversion(ValueError::TooDeep));
+  assert_eq!(err.problem(), &Problem::Value(ValueError::TooDeep));
   assert_eq!(err.at(), "$[0]");
   let lists = (0..17).fold(Value::Unsigned(0), |item, _| Value::Array(vec![item]));
   limits.max_depth = 17;
   let value = from_value::<Vec<Sixteen<u8>>>(lists, limits).unwrap();
-  assert_eq!(
-    to_value(&value).unwrap_err().problem(),
-    &Problem::Conversion(ValueError::TooDeep)
-  );
+  assert_eq!(to_value(&value).unwrap_err().problem(), &Problem::Value(ValueError::TooDeep));
   limits.max_decoded = 2 * size_of::<Box<i64>>() + 15;
   let boxes = Value::Array(vec![Value::Unsigned(0); 2]);
   let err = from_value::<Vec<Box<i64>>>(boxes, limits).unwrap_err();
-  assert_eq!(err.problem(), &Problem::Conversion(ValueError::OverBudget));
+  assert_eq!(err.problem(), &Problem::Value(ValueError::OverBudget));
   assert_eq!(err.at(), "$[1]");
   limits.max_decoded = 7;
   let err = from_value::<Box<i64>>(Value::Unsigned(0), limits).unwrap_err();
-  assert_eq!(err.problem(), &Problem::Conversion(ValueError::OverBudget));
+  assert_eq!(err.problem(), &Problem::Value(ValueError::OverBudget));
 }
 
 #[test]
@@ -300,7 +309,7 @@ fn charges_hash_map_buckets_before_reserving() {
   let slot = size_of::<(String, u8)>() + 64;
   limits.max_decoded = 2 * slot;
   let err = from_value::<HashMap<String, u8>>(single.clone(), limits).unwrap_err();
-  assert_eq!(err.problem(), &Problem::Conversion(ValueError::OverBudget));
+  assert_eq!(err.problem(), &Problem::Value(ValueError::OverBudget));
   limits.max_decoded = 4 * slot;
   assert_eq!(from_value::<HashMap<String, u8>>(single, limits).unwrap()["k"], 1);
 }
@@ -319,9 +328,9 @@ fn checks_both_map_implementations() {
     ($ty:ty) => {{
       reject::<$ty>(bad.clone());
       let err = from_value::<$ty>(dup.clone(), DataLimits::default()).unwrap_err();
-      assert_eq!(err.problem(), &Problem::Conversion(ValueError::DuplicateKey));
+      assert_eq!(err.problem(), &Problem::Value(ValueError::DuplicateKey("key".into())));
       let err = from_value::<$ty>(Value::Map(vec![pair.clone()]), limits).unwrap_err();
-      assert_eq!(err.problem(), &Problem::Conversion(ValueError::OverBudget));
+      assert_eq!(err.problem(), &Problem::Value(ValueError::OverBudget));
       let quoted = Value::Map(vec![(text("a\"b\\c\n"), Value::Null)]);
       let err = from_value::<$ty>(quoted, DataLimits::default()).unwrap_err();
       assert_eq!(err.at(), r#"$["a\"b\\c\n"]"#);
@@ -339,7 +348,7 @@ fn checks_both_map_implementations() {
   };
   let single = Value::Map(vec![pair]);
   let err = from_value::<BTreeMap<String, u8>>(single.clone(), limits).unwrap_err();
-  assert_eq!(err.problem(), &Problem::Conversion(ValueError::OverBudget));
+  assert_eq!(err.problem(), &Problem::Value(ValueError::OverBudget));
   limits.max_decoded *= 11;
   assert_eq!(from_value::<BTreeMap<String, u8>>(single, limits).unwrap()["key"], 1);
 }

@@ -120,10 +120,7 @@ impl<T: ContractValue> Yields<T> {
 }
 
 pub(crate) fn exceeds_limit(error: &TypedError) -> bool {
-  matches!(
-    error.problem(),
-    Problem::Conversion(ValueError::TooDeep | ValueError::OverBudget)
-  )
+  matches!(error.problem(), Problem::Value(ValueError::TooDeep | ValueError::OverBudget))
 }
 
 pub(crate) mod adapter {

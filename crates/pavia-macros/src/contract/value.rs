@@ -64,7 +64,7 @@ fn named(krate: &Path, model: &Ident, constructor: TokenStream, fields: &[ValueF
     let missing = if *optional {
       quote!(::std::default::Default::default())
     } else {
-      quote!(return ::std::result::Result::Err(#krate::ValueError::MissingField(#name)))
+      quote!(return ::std::result::Result::Err(#krate::ValueError::MissingField(::std::string::String::from(#name))))
     };
     quote! {
       match #slot {

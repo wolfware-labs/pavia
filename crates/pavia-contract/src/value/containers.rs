@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, btree_map, hash_map};
 use std::hash::BuildHasher;
 
 use crate::{ContractValue, Node, OptionValue, ValueContext, ValueError, ValueModel};
@@ -68,7 +68,7 @@ fn read_map<M: ValueModel, T: ContractValue, D>(
   value: M::Value,
   cx: &mut ValueContext<M>,
   allocate: impl FnOnce(&mut ValueContext<M>, usize, usize) -> Result<D, ValueError>,
-  insert: impl Fn(&mut D, String, T) -> Option<T>,
+  insert: impl Fn(&mut D, String, T) -> Result<(), ValueError>,
 ) -> Result<D, ValueError> {
   cx.container(|cx| {
     let Node::Map(entries) = M::split(value)? else {
@@ -83,9 +83,7 @@ fn read_map<M: ValueModel, T: ContractValue, D>(
         return Err(ValueError::Expected("text keys"));
       };
       let value = cx.key(&key, |cx| cx.read(item))?;
-      if insert(&mut map, key, value).is_some() {
-        return Err(ValueError::DuplicateKey);
-      }
+      insert(&mut map, key, value)?;
     }
     Ok(map)
   })
@@ -148,7 +146,13 @@ impl<T: ContractValue> ContractValue for BTreeMap<String, T> {
         cx.charge(1, tree_bytes(count, size)?)?;
         Ok(Self::new())
       },
-      Self::insert,
+      |map, key, value| match map.entry(key) {
+        btree_map::Entry::Vacant(entry) => {
+          entry.insert(value);
+          Ok(())
+        }
+        btree_map::Entry::Occupied(entry) => Err(ValueError::DuplicateKey(crate::manifest::shown(entry.key()).to_string())),
+      },
     )
   }
 
@@ -168,7 +172,13 @@ impl<T: ContractValue, S: BuildHasher + Default + 'static> ContractValue for Has
         map.try_reserve(count).map_err(|_| ValueError::OverBudget)?;
         Ok(map)
       },
-      Self::insert,
+      |map, key, value| match map.entry(key) {
+        hash_map::Entry::Vacant(entry) => {
+          entry.insert(value);
+          Ok(())
+        }
+        hash_map::Entry::Occupied(entry) => Err(ValueError::DuplicateKey(crate::manifest::shown(entry.key()).to_string())),
+      },
     )
   }
 

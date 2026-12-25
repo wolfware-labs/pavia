@@ -803,7 +803,7 @@ async fn compatible_items_accept_new_data_but_never_yield_a_catch_all() {
     assert_eq!(source.pulls.try_recv(), Ok(2));
     let error = typed_yield_error::<Status>(codec, Value::Text("New".into())).await;
     assert!(
-      matches!(error, ItemError::Typed(e) if matches!(e.problem(), pavia_codec::Problem::UnknownVariant(name) if name == "New"))
+      matches!(error, ItemError::Typed(e) if matches!(e.problem(), pavia_codec::Problem::Value(pavia_contract::ValueError::UnknownVariant(name)) if name == "New"))
     );
   }
 }
@@ -837,7 +837,7 @@ async fn service_streams_convert_items_but_never_queue_a_catch_all() {
         .unwrap()
         .unwrap_err();
       assert!(
-        matches!(error, ItemError::Typed(e) if matches!(e.problem(), pavia_codec::Problem::Conversion(pavia_contract::ValueError::CatchAllNotEncodable)))
+        matches!(error, ItemError::Typed(e) if matches!(e.problem(), pavia_codec::Problem::Value(pavia_contract::ValueError::CatchAllNotEncodable)))
       );
       assert!(matches!(session.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
     }
@@ -881,7 +881,7 @@ async fn a_gate_valid_item_can_exhaust_the_conversion_depth() {
   };
   assert_eq!(
     error.problem(),
-    &pavia_codec::Problem::Conversion(pavia_contract::ValueError::TooDeep)
+    &pavia_codec::Problem::Value(pavia_contract::ValueError::TooDeep)
   );
   assert_input_failure(&source.input, ItemFailure::Undecodable);
   assert_eq!(source.pulls.try_recv(), Ok(2));
@@ -1126,7 +1126,7 @@ async fn typed_yield_error<T: Contract>(codec: Codec, item: Value) -> ItemError 
 async fn typed_yields_distinguish_codec_failures_from_type_mismatches() {
   let mismatch = typed_yield_error::<u64>(Codec::Cbor, Value::Bool(true)).await;
   assert!(
-    matches!(&mismatch, ItemError::Typed(error) if matches!(error.problem(), pavia_codec::Problem::Expected(_))),
+    matches!(&mismatch, ItemError::Typed(error) if matches!(error.problem(), pavia_codec::Problem::Value(pavia_contract::ValueError::Expected(_)))),
     "{mismatch:?}"
   );
   let error = typed_yield_error::<f64>(Codec::Json, Value::Float(f64::NAN)).await;
