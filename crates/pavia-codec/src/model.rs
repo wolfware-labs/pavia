@@ -1,4 +1,4 @@
-use pavia_contract::{Bytes, ContractValue, Node, Timestamp, Uuid, ValueContext, ValueError, ValueModel};
+use pavia_contract::{Bytes, ContractValue, Form, Node, Timestamp, Uuid, ValueContext, ValueError, ValueModel};
 use pavia_proto::data::{DEPTH_CEILING, DataLimits, Value};
 
 use crate::{TIMESTAMP_TAG, TypedError, UUID_TAG, scalar, uuid_bytes};
@@ -40,10 +40,19 @@ fn convert<T>(
   operation: impl FnOnce(&mut ValueContext<DataModel>) -> Result<T, ValueError>,
 ) -> Result<T, TypedError> {
   let mut context = ValueContext::new(MAX_VALUE_DEPTH, limits.max_depth.min(DEPTH_CEILING), limits.max_decoded);
-  operation(&mut context).map_err(|error| TypedError::value(error).under(context.path()))
+  operation(&mut context).map_err(|error| TypedError::value(error).at_path(context.path()))
 }
 
-struct DataModel;
+pub(super) struct DataModel;
+
+pub(super) fn form_of(value: &Value) -> Form<'_, DataModel> {
+  match value {
+    Value::Text(text) => Form::Text(text),
+    Value::Array(items) => Form::Array(items),
+    Value::Map(entries) => Form::Map(entries),
+    _ => Form::Other,
+  }
+}
 
 impl ValueModel for DataModel {
   type Value = Value;

@@ -32,13 +32,12 @@
 #![deny(missing_docs)]
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use data_encoding::BASE64URL_NOPAD;
-use pavia_contract::ValueError;
-use pavia_contract::manifest::shown;
-use pavia_contract::name::is_valid_manifest_name;
-use pavia_contract::schema::{Definition, Enum, Primitive, Struct, Type, Types, Variant};
+use model::{DataModel, form_of};
+use pavia_contract::schema::{Definition, Enum, Primitive, Struct, Type, Types};
+use pavia_contract::{Extras, Form, Keys, Matched, Node, Reading, Step, ValueError, ValueModel};
 use pavia_proto::data::{self, Codec, DataLimits, Value};
 use thiserror::Error;
 
@@ -126,7 +125,11 @@ impl TypedError {
 
   /// The same problem, one `step` further from the root: the walk adds each step on its way back up,
   /// so a value that fits never pays for its location.
-  fn under(mut self, step: &str) -> Self {
+  fn under(self, step: Step<'_>) -> Self {
+    self.at_path(&step.to_string())
+  }
+
+  fn at_path(mut self, step: &str) -> Self {
     self.at.insert_str(1, step);
     self
   }
@@ -252,12 +255,14 @@ impl<'t> Walk<'t> {
   /// The value `data` writes for `value` as a `ty`, where it sits inside `parent` arrays and maps of
   /// the written value.
   fn wire_of(&self, ty: &Type, value: &Value, parent: usize) -> Result<Value, TypedError> {
+    let form = form_of(value);
     match self.shape(ty, value)? {
       Shape::Null => Ok(Value::Null),
       Shape::Primitive(primitive) => self.primitive_wire_of(primitive, value, parent),
       Shape::List(inner) => {
-        let Value::Array(items) = value else {
-          return Err(TypedError::value(ValueError::Expected("an array")));
+        form.list().map_err(TypedError::value)?;
+        let Form::Array(items) = form else {
+          unreachable!("list requires an array")
         };
         let depth = nested(parent)?;
         let items = items
@@ -266,38 +271,38 @@ impl<'t> Walk<'t> {
           .map(|(index, item)| {
             self
               .wire_of(inner, item, depth)
-              .map_err(|error| error.under(&format!("[{index}]")))
+              .map_err(|error| error.under(Step::Index(index)))
           })
           .collect::<Result<_, _>>()?;
         Ok(Value::Array(items))
       }
       Shape::Tuple(types) => {
-        let Value::Array(items) = value else {
-          return Err(TypedError::value(ValueError::Expected("an array")));
+        form.tuple(types.len()).map_err(TypedError::value)?;
+        let Form::Array(items) = form else {
+          unreachable!("tuple requires an array")
         };
-        tuple_length(types, items)?;
         let depth = nested(parent)?;
         let items = types
           .iter()
           .zip(items)
           .enumerate()
-          .map(|(index, (ty, item))| {
-            self
-              .wire_of(ty, item, depth)
-              .map_err(|error| error.under(&format!("[{index}]")))
-          })
+          .map(|(index, (ty, item))| self.wire_of(ty, item, depth).map_err(|error| error.under(Step::Index(index))))
           .collect::<Result<_, _>>()?;
         Ok(Value::Array(items))
       }
       Shape::Map(inner) => {
-        let entries = text_entries(value)?;
+        form.map(Keys::Any).map_err(TypedError::value)?;
+        let Form::Map(entries) = form else {
+          unreachable!("map requires entries")
+        };
         let depth = nested(parent)?;
         let mut entries = entries
-          .into_iter()
+          .iter()
           .map(|(key, item)| {
+            let key = DataModel::text(key).expect("map checked text keys");
             let wire = self
               .wire_of(inner, item, depth)
-              .map_err(|error| error.under(&format!("[{key:?}]")))?;
+              .map_err(|error| error.under(Step::Key(key)))?;
             Ok((key, wire))
           })
           .collect::<Result<Vec<_>, TypedError>>()?;
@@ -312,43 +317,49 @@ impl<'t> Walk<'t> {
             .collect(),
         ))
       }
-      Shape::Struct(fields) => self.struct_wire_of(fields, value, parent),
+      Shape::Struct(fields) => self.struct_wire_of(fields, form, parent),
       Shape::Enum(variants) => {
-        let (name, payload) = variant(value)?;
-        let declared = declared_variant(variants, name);
-        match payload_type(declared, name, payload.is_some())?.zip(payload) {
-          Some((ty, payload)) => {
-            let depth = nested(parent)?;
-            let payload = self
-              .wire_of(ty, payload, depth)
-              .map_err(|error| error.under(&format!(".{name}")))?;
-            Ok(Value::Map(vec![(Value::Text(name.to_owned()), payload)]))
-          }
-          None => Ok(Value::Text(name.to_owned())),
-        }
+        let (matched, index) = form.variant(variants, Reading::Encode).map_err(TypedError::value)?;
+        let Matched::Declared(declared) = matched else {
+          unreachable!("encode requires a declared name")
+        };
+        let variant = &variants.variants()[declared];
+        let name = variant.name();
+        let Some(index) = index else {
+          return Ok(Value::Text(name.to_owned()));
+        };
+        let Form::Map(entries) = form else {
+          unreachable!("payload requires a map")
+        };
+        let ty = variant.ty().expect("payload checked against variant");
+        let payload = self
+          .wire_of(ty, &entries[index].1, nested(parent)?)
+          .map_err(|error| error.under(Step::Field(name)))?;
+        Ok(Value::Map(vec![(Value::Text(name.to_owned()), payload)]))
       }
     }
   }
 
-  fn struct_wire_of(&self, fields: &Struct, value: &Value, parent: usize) -> Result<Value, TypedError> {
-    let given = text_entries(value)?;
-    if let Some(key) = unknown_field(fields, given.iter().map(|(key, _)| *key)) {
-      return Err(TypedError::value(ValueError::UnknownField(shown(key).to_string())));
-    }
+  fn struct_wire_of(&self, fields: &Struct, form: Form<'_, DataModel>, parent: usize) -> Result<Value, TypedError> {
+    let mut slots = vec![None; fields.fields().len()];
+    form
+      .record(fields, Keys::Any, Extras::Refuse, &mut slots)
+      .map_err(TypedError::value)?;
+    let Form::Map(given) = form else {
+      unreachable!("record requires a map")
+    };
     let depth = nested(parent)?;
     let mut entries = Vec::new();
-    for field in fields.fields() {
-      match given.iter().find(|(key, _)| *key == field.name()) {
-        Some((_, Value::Null)) if field.is_optional() => {}
-        Some((key, item)) => {
-          let wire = self
-            .wire_of(field.ty(), item, depth)
-            .map_err(|error| error.under(&format!(".{key}")))?;
-          entries.push((Value::Text((*key).to_owned()), wire));
-        }
-        None if field.is_optional() => {}
-        None => return Err(TypedError::value(ValueError::MissingField(field.name().to_owned()))),
+    for (field, slot) in fields.fields().iter().zip(slots) {
+      let Some(index) = slot else { continue };
+      let item = &given[index].1;
+      if field.is_optional() && DataModel::is_null(item) {
+        continue;
       }
+      let wire = self
+        .wire_of(field.ty(), item, depth)
+        .map_err(|error| error.under(Step::Field(field.name())))?;
+      entries.push((Value::Text(field.name().to_owned()), wire));
     }
     Ok(Value::Map(entries))
   }
@@ -409,40 +420,53 @@ impl<'t> Walk<'t> {
   }
 
   fn typed_of(&self, ty: &Type, value: Value) -> Result<Value, TypedError> {
-    match self.shape(ty, &value)? {
-      Shape::Null => Ok(Value::Null),
-      Shape::Primitive(primitive) => self.primitive_typed_of(primitive, value),
+    let shape = self.shape(ty, &value)?;
+    match shape {
+      Shape::Null => return Ok(Value::Null),
+      Shape::Primitive(primitive) => return self.primitive_typed_of(primitive, value),
+      _ => {}
+    }
+    let node = DataModel::split(value).map_err(TypedError::value)?;
+    let form = Form::<DataModel>::of(&node);
+    match shape {
+      Shape::Null | Shape::Primitive(_) => unreachable!("scalars were handled before splitting"),
       Shape::List(inner) => {
-        let Value::Array(items) = value else {
-          return Err(TypedError::value(ValueError::Expected("an array")));
+        form.list().map_err(TypedError::value)?;
+        let Node::Array(items) = node else {
+          unreachable!("list requires an array")
         };
         let items = items
           .into_iter()
           .enumerate()
-          .map(|(index, item)| self.typed_of(inner, item).map_err(|error| error.under(&format!("[{index}]"))))
+          .map(|(index, item)| self.typed_of(inner, item).map_err(|error| error.under(Step::Index(index))))
           .collect::<Result<_, _>>()?;
         Ok(Value::Array(items))
       }
       Shape::Tuple(types) => {
-        let Value::Array(items) = value else {
-          return Err(TypedError::value(ValueError::Expected("an array")));
+        form.tuple(types.len()).map_err(TypedError::value)?;
+        let Node::Array(items) = node else {
+          unreachable!("tuple requires an array")
         };
-        tuple_length(types, &items)?;
         let items = types
           .iter()
           .zip(items)
           .enumerate()
-          .map(|(index, (ty, item))| self.typed_of(ty, item).map_err(|error| error.under(&format!("[{index}]"))))
+          .map(|(index, (ty, item))| self.typed_of(ty, item).map_err(|error| error.under(Step::Index(index))))
           .collect::<Result<_, _>>()?;
         Ok(Value::Array(items))
       }
       Shape::Map(inner) => {
-        let mut entries = owned_text_entries(value)?
+        form.map(Keys::Unique).map_err(TypedError::value)?;
+        let Node::Map(entries) = node else {
+          unreachable!("map requires entries")
+        };
+        let mut entries = entries
           .into_iter()
           .map(|(key, item)| {
-            let typed = self
-              .typed_of(inner, item)
-              .map_err(|error| error.under(&format!("[{:?}]", shown(&key))))?;
+            let Value::Text(key) = key else {
+              unreachable!("map checked text keys")
+            };
+            let typed = self.typed_of(inner, item).map_err(|error| error.under(Step::Key(&key)))?;
             Ok((key, typed))
           })
           .collect::<Result<Vec<_>, TypedError>>()?;
@@ -451,45 +475,51 @@ impl<'t> Walk<'t> {
           entries.into_iter().map(|(key, item)| (Value::Text(key), item)).collect(),
         ))
       }
-      Shape::Struct(fields) => self.struct_typed_of(fields, value),
+      Shape::Struct(fields) => self.struct_typed_of(fields, node),
       Shape::Enum(variants) => {
-        let (name, payload) = owned_variant(value)?;
-        let declared = declared_variant(variants, &name);
-        if declared.is_none() && variants.is_open() && is_valid_manifest_name(&name) {
+        let (matched, index) = form.variant(variants, Reading::WireDecode).map_err(TypedError::value)?;
+        let Some(index) = index else {
+          let Node::Text(name) = node else {
+            unreachable!("unit variant requires a name")
+          };
           return Ok(Value::Text(name));
-        }
-        match payload_type(declared, &name, payload.is_some())?.zip(payload) {
-          Some((ty, payload)) => {
-            let typed = self.typed_of(ty, payload).map_err(|error| error.under(&format!(".{name}")))?;
-            Ok(Value::Map(vec![(Value::Text(name), typed)]))
-          }
-          None => Ok(Value::Text(name)),
-        }
+        };
+        let Node::Map(mut entries) = node else {
+          unreachable!("payload requires a map")
+        };
+        let (key, payload) = entries.swap_remove(index);
+        let Matched::Declared(declared) = matched else {
+          return Ok(key);
+        };
+        let variant = &variants.variants()[declared];
+        let ty = variant.ty().expect("payload checked against variant");
+        let typed = self
+          .typed_of(ty, payload)
+          .map_err(|error| error.under(Step::Field(variant.name())))?;
+        Ok(Value::Map(vec![(key, typed)]))
       }
     }
   }
 
-  fn struct_typed_of(&self, fields: &Struct, value: Value) -> Result<Value, TypedError> {
-    let given = owned_text_entries(value)?;
-    let mut slots: BTreeMap<_, _> = fields.fields().iter().map(|field| (field.name(), None)).collect();
-    for (key, item) in given {
-      if let Some(slot) = slots.get_mut(key.as_str()) {
-        *slot = Some((key, item));
-      }
-    }
+  fn struct_typed_of(&self, fields: &Struct, node: Node<Value>) -> Result<Value, TypedError> {
+    let mut slots = vec![None; fields.fields().len()];
+    Form::<DataModel>::of(&node)
+      .record(fields, Keys::Unique, Extras::Ignore, &mut slots)
+      .map_err(TypedError::value)?;
+    let Node::Map(mut given) = node else {
+      unreachable!("record requires a map")
+    };
     let mut entries = Vec::new();
-    for field in fields.fields() {
-      match slots.remove(field.name()).flatten() {
-        Some((_, Value::Null)) if field.is_optional() => {}
-        Some((key, item)) => {
-          let typed = self
-            .typed_of(field.ty(), item)
-            .map_err(|error| error.under(&format!(".{}", field.name())))?;
-          entries.push((Value::Text(key), typed));
-        }
-        None if field.is_optional() => {}
-        None => return Err(TypedError::value(ValueError::MissingField(field.name().to_owned()))),
+    for (field, slot) in fields.fields().iter().zip(slots) {
+      let Some(index) = slot else { continue };
+      let (key, item) = std::mem::replace(&mut given[index], (Value::Null, Value::Null));
+      if field.is_optional() && DataModel::is_null(&item) {
+        continue;
       }
+      let typed = self
+        .typed_of(field.ty(), item)
+        .map_err(|error| error.under(Step::Field(field.name())))?;
+      entries.push((key, typed));
     }
     Ok(Value::Map(entries))
   }
@@ -583,87 +613,6 @@ fn uuid_bytes(content: &Value) -> Option<[u8; 16]> {
     Value::Bytes(bytes) => bytes.as_slice().try_into().ok(),
     _ => None,
   }
-}
-
-fn tuple_length(types: &[Type], items: &[Value]) -> Result<(), TypedError> {
-  if items.len() == types.len() {
-    return Ok(());
-  }
-  Err(TypedError::value(ValueError::TupleLength {
-    expected: types.len(),
-    found: items.len(),
-  }))
-}
-
-/// The name of an enum value and its payload, if it has one.
-fn variant(value: &Value) -> Result<(&str, Option<&Value>), TypedError> {
-  match value {
-    Value::Text(name) => Ok((name, None)),
-    Value::Map(entries) => match entries.as_slice() {
-      [(Value::Text(name), payload)] => Ok((name, Some(payload))),
-      _ => Err(TypedError::value(ValueError::Expected("a variant name or a one-entry map"))),
-    },
-    _ => Err(TypedError::value(ValueError::Expected("a variant name or a one-entry map"))),
-  }
-}
-
-/// As [`variant`], taking the value apart.
-fn owned_variant(value: Value) -> Result<(String, Option<Value>), TypedError> {
-  match value {
-    Value::Text(name) => Ok((name, None)),
-    Value::Map(mut entries) if entries.len() == 1 => match entries.pop() {
-      Some((Value::Text(name), payload)) => Ok((name, Some(payload))),
-      _ => Err(TypedError::value(ValueError::Expected("a variant name or a one-entry map"))),
-    },
-    _ => Err(TypedError::value(ValueError::Expected("a variant name or a one-entry map"))),
-  }
-}
-
-fn declared_variant<'e>(variants: &'e Enum, name: &str) -> Option<&'e Variant> {
-  variants.variants().iter().find(|declared| declared.name() == name)
-}
-
-fn payload_type<'e>(declared: Option<&'e Variant>, name: &str, has_payload: bool) -> Result<Option<&'e Type>, TypedError> {
-  declared
-    .map(Variant::ty)
-    .filter(|ty| ty.is_some() == has_payload)
-    .ok_or_else(|| TypedError::value(ValueError::UnknownVariant(shown(name).to_string())))
-}
-
-/// The first of `keys` that is not a field of `fields`.
-fn unknown_field<'k>(fields: &Struct, mut keys: impl Iterator<Item = &'k str>) -> Option<&'k str> {
-  keys.find(|key| fields.fields().iter().all(|field| field.name() != *key))
-}
-
-/// The entries of a map with text keys, each key once.
-fn text_entries(value: &Value) -> Result<Vec<(&str, &Value)>, TypedError> {
-  let Value::Map(entries) = value else {
-    return Err(TypedError::value(ValueError::Expected("a map")));
-  };
-  let mut seen = BTreeSet::new();
-  entries
-    .iter()
-    .map(|(key, item)| match key {
-      Value::Text(key) if seen.insert(key.as_str()) => Ok((key.as_str(), item)),
-      Value::Text(key) => Err(TypedError::value(ValueError::DuplicateKey(shown(key).to_string()))),
-      _ => Err(TypedError::value(ValueError::Expected("text keys"))),
-    })
-    .collect()
-}
-
-/// The entries of a decoded map with text keys, taking the map apart. Each key is there once:
-/// [`data::decode`] refuses a map with a key twice, in either codec.
-fn owned_text_entries(value: Value) -> Result<Vec<(String, Value)>, TypedError> {
-  let Value::Map(entries) = value else {
-    return Err(TypedError::value(ValueError::Expected("a map")));
-  };
-  entries
-    .into_iter()
-    .map(|(key, item)| match key {
-      Value::Text(key) => Ok((key, item)),
-      _ => Err(TypedError::value(ValueError::Expected("text keys"))),
-    })
-    .collect()
 }
 
 #[cfg(test)]

@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 
 const [, , mode, work, target, output, nightly] = process.argv;
-const sealed = new Map([["pavia-contract", ["MapKey", "OptionField"]]]);
+const sealed = new Map([["pavia-contract", ["MapKey", "OptionField", "FieldTable", "VariantTable"]]]);
 const sealedHub = new Map([["pavia-server", ["Settle", "Context", "Failure", "Input", "Output"]]]);
 const macroImplemented = new Map([["pavia-server", [["service", "Service"]]]]);
 const read = (file) => readFileSync(file, "utf8");

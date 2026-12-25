@@ -16,7 +16,7 @@ enum SendError {
 }
 
 #[derive(Contract, Debug, PartialEq)]
-struct Point {
+pub(super) struct Point {
   y: f64,
   x: f64,
 }
@@ -37,7 +37,7 @@ struct Event {
 }
 
 #[derive(Contract, Debug, PartialEq)]
-struct Options {
+pub(super) struct Options {
   #[pavia(optional, rename = "lang")]
   language: Option<String>,
 }
@@ -49,7 +49,7 @@ enum Closed {
 }
 
 #[derive(Contract, Debug, PartialEq)]
-enum Status {
+pub(super) enum Status {
   Idle,
   Busy(u32),
 }
@@ -68,7 +68,7 @@ enum Open {
 
 #[derive(Contract, Debug, PartialEq)]
 #[pavia(open)]
-enum Mode {
+pub(super) enum Mode {
   Idle,
   #[pavia(catch_all)]
   Other(String),

@@ -205,6 +205,13 @@ fn codec_compatibility(c: &mut Criterion) {
     let read = || decode(&by_name, &types, black_box(&input), codec, &limits);
     assert_eq!(read().unwrap_err().at(), format!("$[\"{bounded}\"]"));
     group.bench_function("map_key_64k", |b| b.iter(read));
+    let by_name = Type::Map(Box::new(open.clone()));
+    let input = entry(&huge, text("New"));
+    let write = || encode(&by_name, &types, black_box(&input), codec);
+    let error = write().unwrap_err();
+    assert_eq!(error.at(), format!("$[\"{bounded}\"]"));
+    assert_eq!(error.problem(), &Problem::Value(ValueError::UnknownVariant("New".into())));
+    group.bench_function("map_key_64k_write", |b| b.iter(write));
     let value = text("New");
     let write = || encode(&open, &types, black_box(&value), codec);
     assert_eq!(
@@ -406,7 +413,7 @@ fn typed_refusals(group: &mut BenchmarkGroup<'_, WallTime>, limits: DataLimits) 
   assert_eq!(nested().at(), "$.items[0]");
   group.bench_function("nested_error", |b| b.iter(nested));
   let wrong = || from_value::<Reading>(black_box(Value::Null), limits).unwrap_err();
-  assert_eq!(wrong().problem(), &Problem::Value(ValueError::Expected("a struct map")));
+  assert_eq!(wrong().problem(), &Problem::Value(ValueError::Expected("a map")));
   group.bench_function("wrong_form", |b| b.iter(wrong));
   let over_budget = || {
     from_value::<Box<u64>>(

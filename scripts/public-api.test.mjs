@@ -19,6 +19,8 @@ mod inner {
 }
 pub use inner::Export as Visible;
 pub trait OptionField: sealed::Sealed {}
+pub trait FieldTable: sealed::Sealed {}
+pub trait VariantTable: sealed::Sealed {}
 pub trait MapKey: sealed::Sealed {
     #[doc(hidden)]
     fn bind(&self, token: inner::Token);
@@ -276,6 +278,10 @@ for (const [problem, change, reason] of [
   ["a hidden primitive", source.replace("token: inner::Token", "token: u8"), /pavia-contract: forbidden hidden item bind/],
   ["missing seal", source.replace("trait MapKey: sealed::Sealed", "trait MapKey"),
     /pavia-contract: expected sealed trait MapKey/],
+  ["missing FieldTable seal", source.replace("trait FieldTable: sealed::Sealed", "trait FieldTable"),
+    /pavia-contract: expected sealed trait FieldTable/],
+  ["missing VariantTable seal", source.replace("trait VariantTable: sealed::Sealed", "trait VariantTable"),
+    /pavia-contract: expected sealed trait VariantTable/],
   ["public seal", source.replace("mod sealed", "pub mod sealed"), /pavia-contract: expected sealed trait MapKey/],
   ["aliased seal", source + "pub use sealed::Sealed as Marker;", /pavia-contract: expected sealed trait MapKey/],
   ["receiver alone", source.replace(", token: inner::Token", ""), /pavia-contract: forbidden hidden item bind/],

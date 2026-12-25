@@ -5,7 +5,12 @@ use thiserror::Error;
 use crate::{Bytes, Contract, Timestamp, Uuid};
 
 mod containers;
+mod path;
 mod primitives;
+mod shape;
+
+pub use path::Step;
+pub use shape::{Choice, Extras, FieldShape, FieldTable, Form, Keys, Matched, Reading, Record, VariantShape, VariantTable};
 
 /// A Rust value with the representation described by its [`Contract`] (§12.3).
 ///
@@ -198,7 +203,7 @@ impl<M: ValueModel> ValueContext<M> {
   ///
   /// Propagates any [`ValueError`] from `convert`.
   pub fn index<T>(&mut self, index: usize, convert: impl FnOnce(&mut Self) -> Result<T, ValueError>) -> Result<T, ValueError> {
-    convert(self).inspect_err(|_| self.path.insert_str(0, &format!("[{index}]")))
+    convert(self).inspect_err(|_| self.path.insert_str(0, &Step::Index(index).to_string()))
   }
 
   /// Adds a declared field or variant name to the path on failure.
@@ -211,7 +216,7 @@ impl<M: ValueModel> ValueContext<M> {
     name: &'static str,
     convert: impl FnOnce(&mut Self) -> Result<T, ValueError>,
   ) -> Result<T, ValueError> {
-    convert(self).inspect_err(|_| self.path.insert_str(0, &format!(".{name}")))
+    convert(self).inspect_err(|_| self.path.insert_str(0, &Step::Field(name).to_string()))
   }
 
   /// Reads a tuple as an array of exactly `N` items, counting one container.
@@ -226,13 +231,14 @@ impl<M: ValueModel> ValueContext<M> {
     convert: impl FnOnce(&mut Self, [M::Value; N]) -> Result<T, ValueError>,
   ) -> Result<T, ValueError> {
     self.container(|cx| {
-      let Node::Array(items) = M::split(value)? else {
-        return Err(ValueError::Expected("an array"));
+      let node = M::split(value)?;
+      Form::<M>::of(&node).tuple(N)?;
+      let Node::Array(items) = node else {
+        unreachable!("tuple requires an array")
       };
-      let items = <[_; N]>::try_from(items).map_err(|items| ValueError::TupleLength {
-        expected: N,
-        found: items.len(),
-      })?;
+      let Ok(items) = items.try_into() else {
+        unreachable!("tuple checked the array length")
+      };
       convert(cx, items)
     })
   }
@@ -247,20 +253,14 @@ impl<M: ValueModel> ValueContext<M> {
   /// Returns [`ValueError::Expected`] for a non-map or a non-text key, [`ValueError::DuplicateKey`]
   /// for a repeated key, or the error from [`ValueModel::split`].
   pub fn fields(value: M::Value, mut visit: impl FnMut(&str, M::Value)) -> Result<(), ValueError> {
-    let Node::Map(mut entries) = M::split(value)? else {
-      return Err(ValueError::Expected("a struct map"));
+    let mut node = M::split(value)?;
+    if let Node::Map(entries) = &mut node {
+      entries.sort_unstable_by(|a, b| M::text(&a.0).cmp(&M::text(&b.0)));
+    }
+    Form::<M>::of(&node).map(Keys::Sorted)?;
+    let Node::Map(entries) = node else {
+      unreachable!("fields require a map")
     };
-    if entries.iter().any(|(key, _)| M::text(key).is_none()) {
-      return Err(ValueError::Expected("text keys"));
-    }
-    entries.sort_unstable_by(|a, b| M::text(&a.0).cmp(&M::text(&b.0)));
-    for pair in entries.windows(2) {
-      if let Some(key) = M::text(&pair[0].0)
-        && M::text(&pair[1].0) == Some(key)
-      {
-        return Err(ValueError::DuplicateKey(crate::manifest::shown(key).to_string()));
-      }
-    }
     for (key, value) in entries {
       visit(M::text(&key).ok_or(ValueError::Expected("text keys"))?, value);
     }
@@ -279,17 +279,22 @@ impl<M: ValueModel> ValueContext<M> {
     value: M::Value,
     convert: impl FnOnce(&mut Self, String, Option<M::Value>) -> Result<T, ValueError>,
   ) -> Result<T, ValueError> {
-    let expected = ValueError::Expected("a variant name or a one-entry map");
-    match M::split(value)? {
-      Node::Text(name) => convert(self, name, None),
-      Node::Map(mut entries) if entries.len() == 1 => self.container(|cx| {
-        let (key, payload) = entries.pop().ok_or(expected)?;
-        let Node::Text(name) = M::split(key)? else {
-          return Err(ValueError::Expected("a variant name"));
+    let node = M::split(value)?;
+    let (name, payload) = Form::<M>::of(&node).variant_parts()?;
+    match payload {
+      None => {
+        let Node::Text(name) = node else {
+          unreachable!("unit variant requires a name")
         };
-        convert(cx, name, Some(payload))
-      }),
-      _ => Err(expected),
+        convert(self, name, None)
+      }
+      Some(index) => {
+        let name = name.to_owned();
+        let Node::Map(mut entries) = node else {
+          unreachable!("payload requires a map")
+        };
+        self.container(|cx| convert(cx, name, Some(entries.swap_remove(index).1)))
+      }
     }
   }
 
@@ -312,7 +317,7 @@ impl<M: ValueModel> ValueContext<M> {
 
   fn key<T>(&mut self, key: &str, convert: impl FnOnce(&mut Self) -> Result<T, ValueError>) -> Result<T, ValueError> {
     convert(self).inspect_err(|_| {
-      self.path.insert_str(0, &format!("[{:?}]", crate::manifest::shown(key)));
+      self.path.insert_str(0, &Step::Key(key).to_string());
     })
   }
 

@@ -968,7 +968,57 @@ fn refuses_to_encode_a_value_deeper_than_sixteen_whatever_this_side_reads() {
 }
 
 #[test]
-fn bounds_peer_map_keys_in_decode_paths() {
+fn form_of_agrees_with_split() {
+  use super::model::{DataModel, form_of};
+  use pavia_contract::{Form, ValueModel};
+
+  for value in [
+    Value::Null,
+    Value::Bool(true),
+    Value::Unsigned(1),
+    Value::Negative(2),
+    Value::Float(0.5),
+    Value::Bytes(vec![1]),
+    Value::Tag(1, Box::new(Value::Unsigned(0))),
+    Value::Tag(37, Box::new(Value::Bytes(vec![0; 16]))),
+    Value::Tag(42, Box::new(Value::Null)),
+    Value::Simple(9),
+    Value::Undefined,
+    text("name"),
+    Value::Array(vec![Value::Null, text("item")]),
+    map(&[("y", Value::Unsigned(1)), ("x", Value::Unsigned(2))]),
+  ] {
+    let node = DataModel::split(value.clone());
+    let split = node.as_ref().map(Form::<DataModel>::of).unwrap_or(Form::Other);
+    match (form_of(&value), split) {
+      (Form::Text(a), Form::Text(b)) => assert_eq!(a, b),
+      (Form::Array(a), Form::Array(b)) => assert_eq!(a, b),
+      (Form::Map(a), Form::Map(b)) => assert_eq!(a, b),
+      (Form::Other, Form::Other) => {}
+      _ => panic!("different forms for {value:?}"),
+    }
+  }
+}
+
+#[test]
+fn encode_refuses_non_text_keys_before_repeated_keys() {
+  let ty = Type::Map(Box::new(primitive(Primitive::U8)));
+  let value = Value::Map(vec![
+    (text("a"), Value::Unsigned(1)),
+    (text("a"), Value::Unsigned(2)),
+    (Value::Unsigned(1), Value::Unsigned(3)),
+  ]);
+  for codec in [Codec::Cbor, Codec::Json] {
+    assert_eq!(
+      problem_of(&ty, &value, codec),
+      ("$".into(), Problem::Value(ValueError::Expected("text keys")))
+    );
+  }
+}
+
+#[test]
+fn bounds_peer_map_keys_in_error_paths() {
+  let open = Type::Map(Box::new(reference("Open")));
   let by_name = Type::Map(Box::new(primitive(Primitive::U8)));
   let long = "x".repeat(65_536);
   let split = format!("{}é", "x".repeat(254));
@@ -984,6 +1034,16 @@ fn bounds_peer_map_keys_in_decode_paths() {
       let error = decode(&by_name, &types(), &bytes, codec, &DataLimits::default()).unwrap_err();
       assert_eq!(error.problem(), &Problem::Value(ValueError::Expected("u8")));
       assert!(error.at().len() <= 263, "path has {} bytes", error.at().len());
+      assert_eq!(error.at(), expected);
+
+      let input = map(&[(&key, text("New"))]);
+      bytes.clear();
+      data::encode(&input, codec, &mut bytes).unwrap();
+      let decoded = decode(&open, &types(), &bytes, codec, &DataLimits::default()).unwrap();
+      assert_eq!(decoded, input);
+      let error = encode(&open, &types(), &decoded, codec).unwrap_err();
+      assert_eq!(error.problem(), &Problem::Value(ValueError::UnknownVariant("New".into())));
+      assert_eq!(error.at().len(), expected.len(), "{codec:?}");
       assert_eq!(error.at(), expected);
     }
   }

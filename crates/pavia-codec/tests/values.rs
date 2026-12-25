@@ -77,6 +77,8 @@ fn vector<T: ContractValue + PartialEq + std::fmt::Debug>(case: &Case, types: &T
   }
 }
 
+#[path = "values/conformance.rs"]
+mod conformance;
 #[path = "values/derived.rs"]
 mod derived;
 

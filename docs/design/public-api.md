@@ -52,7 +52,9 @@ public paths separate from tests of the underlying registration functions.
 
 Callers may name `pavia_contract::MapKey` and `pavia_contract::OptionField`. Each trait requires
 `mapping::sealed::Sealed`, which has no public path. Keep that restriction when changing the traits
-or re-exporting their bounds. Callers can implement `Contract` for their own types.
+or re-exporting their bounds. `FieldTable` and `VariantTable` require the private
+`value::shape::sealed::Sealed` bound. Callers use `Record` and `Choice` as tables and can implement
+`Contract`, `ContractValue` and `ValueModel` for their own types.
 
 Amended 2026-12-20 (#218). The service and client macros implement `Service` in the application
 crate. A private supertrait would prevent those implementations. Rust gives generated code the
