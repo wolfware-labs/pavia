@@ -570,6 +570,10 @@ fn ends_the_session_for_a_heartbeat_over_eight_bytes() {
   }
 }
 
+const META_NAMES_IN_GRAMMAR: [&str; 6] = ["traceparent", "pavia-idempotency-key", "x-2", "0", "-", "a--b"];
+
+const META_NAMES_OUTSIDE_GRAMMAR: [&str; 5] = ["", "Trace", "a_b", "a b", "é"];
+
 fn call_with_meta_name(name: &str) -> RawFrame {
   let entries = [
     (u(2), Value::Text("m")),
@@ -581,20 +585,38 @@ fn call_with_meta_name(name: &str) -> RawFrame {
 
 #[test]
 fn accepts_metadata_names_in_the_grammar() {
-  for name in ["traceparent", "pavia-idempotency-key", "x-2"] {
+  for name in META_NAMES_IN_GRAMMAR {
     assert!(matches!(typed(&call_with_meta_name(name)), Ok(Frame::Call(_))), "{name}");
   }
 }
 
 #[test]
 fn rejects_metadata_names_outside_the_grammar() {
-  for name in ["", "Trace", "a_b", "a b", "é"] {
+  for name in META_NAMES_OUTSIDE_GRAMMAR {
     let error = field_error(&call_with_meta_name(name));
     assert_eq!((error.key, error.problem), (key::META, FieldProblem::WrongType), "{name:?}");
     assert!(matches!(
       ProtocolError::from(FrameError::Field(error)),
       ProtocolError::InvalidHeaderField
     ));
+  }
+}
+
+#[test]
+fn parse_and_try_from_agree_on_metadata_names() {
+  for name in META_NAMES_IN_GRAMMAR {
+    assert_eq!(
+      name.parse::<MetaName>().map(|parsed| parsed.as_str().to_owned()),
+      Ok(name.to_owned()),
+      "{name:?}"
+    );
+  }
+  for name in META_NAMES_OUTSIDE_GRAMMAR {
+    assert_eq!(name.parse::<MetaName>(), Err(InvalidMetaName), "{name:?}");
+  }
+  for name in META_NAMES_IN_GRAMMAR.into_iter().chain(META_NAMES_OUTSIDE_GRAMMAR) {
+    assert_eq!(name.parse::<MetaName>(), MetaName::try_from(name), "{name:?}");
+    assert_eq!(name.parse::<MetaName>(), MetaName::try_from(name.to_owned()), "{name:?}");
   }
 }
 
