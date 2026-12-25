@@ -570,7 +570,7 @@ fn ends_the_session_for_a_heartbeat_over_eight_bytes() {
   }
 }
 
-const META_NAMES_IN_GRAMMAR: [&str; 4] = ["traceparent", "pavia-idempotency-key", "x-2", "0"];
+const META_NAMES_IN_GRAMMAR: [&str; 6] = ["traceparent", "pavia-idempotency-key", "x-2", "0", "-", "a--b"];
 
 const META_NAMES_OUTSIDE_GRAMMAR: [&str; 5] = ["", "Trace", "a_b", "a b", "é"];
 
