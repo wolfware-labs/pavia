@@ -1210,6 +1210,7 @@ impl core::panic::unwind_safe::UnwindSafe for pavia_proto::stream::Shape
 impl core::panic::unwind_safe::UnwindSafe for pavia_proto::stream::Side
 impl core::panic::unwind_safe::UnwindSafe for pavia_proto::user_id::InvalidUserId
 impl core::panic::unwind_safe::UnwindSafe for pavia_proto::user_id::UserId
+impl core::str::traits::FromStr for pavia_proto::frame::MetaName
 impl core::str::traits::FromStr for pavia_proto::user_id::UserId
 impl pavia_proto::caps::Capability
 impl pavia_proto::caps::Caps
@@ -3011,6 +3012,7 @@ pub fn pavia_proto::frame::MetaName::cmp(&self, &Self) -> core::cmp::Ordering
 pub fn pavia_proto::frame::MetaName::eq(&self, &Self) -> bool
 pub fn pavia_proto::frame::MetaName::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub fn pavia_proto::frame::MetaName::from(T) -> T
+pub fn pavia_proto::frame::MetaName::from_str(&str) -> core::result::Result<Self, Self::Err>
 pub fn pavia_proto::frame::MetaName::hash<__H: core::hash::Hasher>(&self, &mut __H)
 pub fn pavia_proto::frame::MetaName::into(self) -> U
 pub fn pavia_proto::frame::MetaName::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
@@ -4323,6 +4325,7 @@ pub type pavia_proto::frame::Limits::Error = <U as core::convert::TryFrom<T>>::E
 pub type pavia_proto::frame::Limits::Error = never
 pub type pavia_proto::frame::Limits::Owned = T
 pub type pavia_proto::frame::Meta = alloc::collections::btree::map::BTreeMap<pavia_proto::frame::MetaName, pavia_proto::frame::MetaValue>
+pub type pavia_proto::frame::MetaName::Err = pavia_proto::frame::InvalidMetaName
 pub type pavia_proto::frame::MetaName::Error = <U as core::convert::TryFrom<T>>::Error
 pub type pavia_proto::frame::MetaName::Error = never
 pub type pavia_proto::frame::MetaName::Error = pavia_proto::frame::InvalidMetaName
