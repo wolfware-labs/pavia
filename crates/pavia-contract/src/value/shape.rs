@@ -307,7 +307,7 @@ impl<'a, M: ValueModel> Form<'a, M> {
     Ok(())
   }
 
-  pub(super) fn variant_parts(&self) -> Result<(&'a str, Option<usize>), ValueError> {
+  fn variant_parts(&self) -> Result<(&'a str, Option<usize>), ValueError> {
     let expected = ValueError::Expected("a variant name or a one-entry map");
     match self {
       Self::Text(name) => Ok((name, None)),

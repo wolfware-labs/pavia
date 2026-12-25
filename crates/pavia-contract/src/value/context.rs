@@ -178,7 +178,10 @@ impl<M: ValueModel> ValueContext<M> {
   ) -> Result<M::Value, ValueError> {
     let variant = &table.variants[index];
     assert!(variant.data);
-    self.payload(variant.name, write)
+    self.container(|cx| {
+      let value = cx.field(variant.name, write)?;
+      M::join(Node::Map(vec![(M::join(Node::Text(variant.name.to_owned()))?, value)]))
+    })
   }
 
   /// Refuses a catch-all, whose original payload is no longer available.
@@ -340,134 +343,23 @@ impl<M: ValueModel> ValueContext<M> {
     })
   }
 
-  /// Counts an array or map on the current path.
-  ///
-  /// # Errors
-  ///
-  /// Returns [`ValueError::TooDeep`] at the container limit or the error from `convert`.
-  pub fn container<T>(&mut self, convert: impl FnOnce(&mut Self) -> Result<T, ValueError>) -> Result<T, ValueError> {
+  fn container<T>(&mut self, convert: impl FnOnce(&mut Self) -> Result<T, ValueError>) -> Result<T, ValueError> {
     self.depth = self.depth.checked_sub(1).ok_or(ValueError::TooDeep)?;
     let result = convert(self);
     self.depth += 1;
     result
   }
 
-  /// Adds the position of a list or tuple element only on failure.
-  ///
-  /// # Errors
-  ///
-  /// Propagates any [`ValueError`] from `convert`.
-  pub fn index<T>(&mut self, index: usize, convert: impl FnOnce(&mut Self) -> Result<T, ValueError>) -> Result<T, ValueError> {
+  fn index<T>(&mut self, index: usize, convert: impl FnOnce(&mut Self) -> Result<T, ValueError>) -> Result<T, ValueError> {
     convert(self).inspect_err(|_| self.path.insert_str(0, &Step::Index(index).to_string()))
   }
 
-  /// Adds a declared field or variant name to the path on failure.
-  ///
-  /// # Errors
-  ///
-  /// Propagates any [`ValueError`] from `convert`.
-  pub fn field<T>(
+  fn field<T>(
     &mut self,
     name: &'static str,
     convert: impl FnOnce(&mut Self) -> Result<T, ValueError>,
   ) -> Result<T, ValueError> {
     convert(self).inspect_err(|_| self.path.insert_str(0, &Step::Field(name).to_string()))
-  }
-
-  /// Reads a tuple as an array of exactly `N` items, counting one container.
-  ///
-  /// # Errors
-  ///
-  /// Returns [`ValueError::Expected`] for a non-array, [`ValueError::TupleLength`] for a different length,
-  /// [`ValueError::TooDeep`] at the depth limit, or the error from the model or `convert`.
-  pub fn tuple<const N: usize, T>(
-    &mut self,
-    value: M::Value,
-    convert: impl FnOnce(&mut Self, [M::Value; N]) -> Result<T, ValueError>,
-  ) -> Result<T, ValueError> {
-    self.container(|cx| {
-      let node = M::split(value)?;
-      Form::<M>::of(&node).tuple(N)?;
-      let Node::Array(items) = node else {
-        unreachable!("tuple requires an array")
-      };
-      let Ok(items) = items.try_into() else {
-        unreachable!("tuple checked the array length")
-      };
-      convert(cx, items)
-    })
-  }
-
-  /// Visits the unique text keys of a struct without copying ignored fields.
-  ///
-  /// This method does not count depth. Wrap this call and the reads of the fields in
-  /// one [`Self::container`] call, as the derive does.
-  ///
-  /// # Errors
-  ///
-  /// Returns [`ValueError::Expected`] for a non-map or a non-text key, [`ValueError::DuplicateKey`]
-  /// for a repeated key, or the error from [`ValueModel::split`].
-  pub fn fields(value: M::Value, mut visit: impl FnMut(&str, M::Value)) -> Result<(), ValueError> {
-    let mut node = M::split(value)?;
-    if let Node::Map(entries) = &mut node {
-      entries.sort_unstable_by(|a, b| M::text(&a.0).cmp(&M::text(&b.0)));
-    }
-    Form::<M>::of(&node).map(Keys::Sorted)?;
-    let Node::Map(entries) = node else {
-      unreachable!("fields require a map")
-    };
-    for (key, value) in entries {
-      visit(M::text(&key).ok_or(ValueError::Expected("text keys"))?, value);
-    }
-    Ok(())
-  }
-
-  /// Reads a unit name or the sole entry of a data variant.
-  ///
-  /// # Errors
-  ///
-  /// Returns [`ValueError::Expected`] for a malformed variant or [`ValueError::TooDeep`] at
-  /// the container limit. Propagates errors from the model and `convert`, including
-  /// [`ValueError::UnknownVariant`] for a name or payload the enum rejects.
-  pub fn variant<T>(
-    &mut self,
-    value: M::Value,
-    convert: impl FnOnce(&mut Self, String, Option<M::Value>) -> Result<T, ValueError>,
-  ) -> Result<T, ValueError> {
-    let node = M::split(value)?;
-    let (name, payload) = Form::<M>::of(&node).variant_parts()?;
-    match payload {
-      None => {
-        let Node::Text(name) = node else {
-          unreachable!("unit variant requires a name")
-        };
-        convert(self, name, None)
-      }
-      Some(index) => {
-        let name = name.to_owned();
-        let Node::Map(mut entries) = node else {
-          unreachable!("payload requires a map")
-        };
-        self.container(|cx| convert(cx, name, Some(entries.swap_remove(index).1)))
-      }
-    }
-  }
-
-  /// Builds a data variant with its declared name and converted payload.
-  ///
-  /// # Errors
-  ///
-  /// Returns [`ValueError::TooDeep`] at the container limit or propagates any [`ValueError`]
-  /// from `convert` or [`ValueModel::join`].
-  pub fn payload(
-    &mut self,
-    name: &'static str,
-    convert: impl FnOnce(&mut Self) -> Result<M::Value, ValueError>,
-  ) -> Result<M::Value, ValueError> {
-    self.container(|cx| {
-      let value = cx.field(name, convert)?;
-      M::join(Node::Map(vec![(M::join(Node::Text(name.to_owned()))?, value)]))
-    })
   }
 
   fn key<T>(&mut self, key: &str, convert: impl FnOnce(&mut Self) -> Result<T, ValueError>) -> Result<T, ValueError> {

@@ -17,10 +17,10 @@ pub(super) fn value_impl(krate: &Path, ident: &Ident, generics: &Generics, shape
   let (params, args, bounds) = generics.split_for_impl();
   let (read, write) = match shape {
     Shape::Struct(payload) => {
-      let Form { read, pattern, write } = form(krate, &model, quote!(Self), payload);
+      let Form { read, pattern, write } = form(krate, Source::Value, quote!(Self), payload);
       (read, quote! { let #pattern = self; #write })
     }
-    Shape::Enum(variants, marked) => enumeration(krate, &model, variants, marked.as_ref()),
+    Shape::Enum(variants, marked) => enumeration(krate, variants, marked.as_ref()),
   };
   quote! {
     #[automatically_derived]
@@ -46,152 +46,162 @@ struct Form {
   write: TokenStream,
 }
 
-fn form(krate: &Path, model: &Ident, constructor: TokenStream, payload: &Payload) -> Form {
-  match payload {
-    Payload::Unit => named(krate, model, constructor, &[]),
-    Payload::Named(fields) => named(krate, model, constructor, fields),
-    Payload::Unnamed(types) => tuple(krate, model, constructor, types),
-  }
-}
-
-fn named(krate: &Path, model: &Ident, constructor: TokenStream, fields: &[ValueField]) -> Form {
-  let slots: Vec<_> = (0..fields.len()).map(|i| format_ident!("__pavia_field{i}")).collect();
-  let names: Vec<_> = fields.iter().map(|f| &f.name).collect();
-  let members: Vec<_> = fields.iter().map(|f| &f.ident).collect();
-  let reads = fields.iter().zip(&slots).map(|(field, slot)| {
-    let ValueField { name, ty, optional, .. } = field;
-    let read = quote_spanned!(ty.span()=> __pavia_cx.read::<#ty>(__pavia_item));
-    let missing = if *optional {
-      quote!(::std::default::Default::default())
-    } else {
-      quote!(return ::std::result::Result::Err(#krate::ValueError::MissingField(::std::string::String::from(#name))))
-    };
-    quote! {
-      match #slot {
-        ::std::option::Option::Some(__pavia_item) => __pavia_cx.field(#name, |__pavia_cx| #read)?,
-        ::std::option::Option::None => #missing,
-      }
-    }
-  });
-  let writes = fields.iter().zip(&slots).map(|(field, slot)| {
-    let ValueField { name, ty, optional, .. } = field;
-    let write = quote_spanned!(ty.span()=> __pavia_cx.write::<#ty>(#slot));
-    let push = quote! {
-      __pavia_entries.push((#model::join(#krate::Node::Text(::std::string::String::from(#name)))?, __pavia_item));
-    };
-    let insert = if *optional {
-      quote!(if !#model::is_null(&__pavia_item) { #push })
-    } else {
-      push
-    };
-    quote! {
-      let __pavia_item = __pavia_cx.field(#name, |__pavia_cx| #write)?;
-      #insert
-    }
-  });
+fn record_shape(krate: &Path, fields: &[ValueField]) -> TokenStream {
   let count = fields.len();
-  Form {
-    read: quote! {
-      __pavia_cx.container(|__pavia_cx| {
-        #(let mut #slots = ::std::option::Option::None;)*
-        #krate::ValueContext::<#model>::fields(__pavia_value, |__pavia_key, __pavia_item| match __pavia_key {
-          #(#names => #slots = ::std::option::Option::Some(__pavia_item),)*
-          _ => {}
-        })?;
-        ::std::result::Result::Ok(#constructor { #(#members: #reads,)* })
-      })
-    },
-    pattern: quote!(#constructor { #(#members: #slots,)* }),
-    write: quote! {
-      __pavia_cx.container(|__pavia_cx| {
-        let mut __pavia_entries = ::std::vec::Vec::with_capacity(#count);
-        #(#writes)*
-        #model::join(#krate::Node::Map(__pavia_entries))
-      })
-    },
+  let entries = fields.iter().map(|field| {
+    let name = &field.name;
+    if field.optional {
+      quote!(#krate::FieldShape::optional(#name))
+    } else {
+      quote!(#krate::FieldShape::required(#name))
+    }
+  });
+  quote! {
+    const __PAVIA_SHAPE: #krate::Record<#count> = #krate::Record::new([#(#entries),*]);
   }
 }
 
-fn tuple(krate: &Path, model: &Ident, constructor: TokenStream, types: &[Type]) -> Form {
+fn choice_shape(krate: &Path, variants: &[ValueVariant], marked: Option<&CatchAll>) -> TokenStream {
+  let count = variants.len();
+  let entries = variants.iter().map(|variant| {
+    let name = &variant.name;
+    match variant.payload {
+      Payload::Unit => quote!(#krate::VariantShape::unit(#name)),
+      _ => quote!(#krate::VariantShape::data(#name)),
+    }
+  });
+  let open = marked.map(|_| quote!(.open()));
+  quote! {
+    const __PAVIA_SHAPE: #krate::Choice<#count> = #krate::Choice::new([#(#entries),*])#open;
+  }
+}
+
+enum Source {
+  Value,
+  Payload,
+}
+
+impl Source {
+  fn read(&self, method: TokenStream, args: TokenStream) -> TokenStream {
+    match self {
+      Self::Value => quote!(__pavia_cx.#method(__pavia_value, #args)),
+      Self::Payload => quote!(__pavia_payload.#method(#args)),
+    }
+  }
+}
+
+fn form(krate: &Path, source: Source, constructor: TokenStream, payload: &Payload) -> Form {
+  match payload {
+    Payload::Unit => named(krate, source, constructor, &[]),
+    Payload::Named(fields) => named(krate, source, constructor, fields),
+    Payload::Unnamed(types) => tuple(source, constructor, types),
+  }
+}
+
+fn named(krate: &Path, source: Source, constructor: TokenStream, fields: &[ValueField]) -> Form {
+  let shape = record_shape(krate, fields);
+  let slots: Vec<_> = (0..fields.len()).map(|i| format_ident!("__pavia_field{i}")).collect();
+  let members: Vec<_> = fields.iter().map(|f| &f.ident).collect();
+  let reads = fields.iter().enumerate().map(|(index, field)| {
+    let ty = &field.ty;
+    if field.optional {
+      quote_spanned!(ty.span()=> __pavia_fields.optional::<#ty>(#index)?)
+    } else {
+      quote_spanned!(ty.span()=> __pavia_fields.required::<#ty>(#index)?)
+    }
+  });
+  let writes = fields.iter().zip(&slots).enumerate().map(|(index, (field, slot))| {
+    let ty = &field.ty;
+    quote_spanned!(ty.span()=> __pavia_fields.put::<#ty>(#index, #slot)?;)
+  });
+  let read = source.read(
+    quote!(read_record),
+    quote! {
+      &__PAVIA_SHAPE, |__pavia_fields| {
+        ::std::result::Result::Ok(#constructor { #(#members: #reads,)* })
+      }
+    },
+  );
+  Form {
+    read: quote! {{ #shape #read }},
+    pattern: quote!(#constructor { #(#members: #slots,)* }),
+    write: quote! {{
+      #shape
+      __pavia_cx.write_record(&__PAVIA_SHAPE, |__pavia_fields| {
+        #(#writes)*
+        ::std::result::Result::Ok(())
+      })
+    }},
+  }
+}
+
+fn tuple(source: Source, constructor: TokenStream, types: &[Type]) -> Form {
   if let [ty] = types {
+    let read = source.read(quote_spanned!(ty.span()=> read::<#ty>), quote!());
     return Form {
-      read: quote_spanned!(ty.span()=> __pavia_cx.read::<#ty>(__pavia_value).map(#constructor)),
-      pattern: quote!(#constructor(__pavia_inner)),
-      write: quote_spanned!(ty.span()=> __pavia_cx.write::<#ty>(__pavia_inner)),
+      read: quote!(#read.map(#constructor)),
+      pattern: quote!(#constructor(__pavia_field0)),
+      write: quote_spanned!(ty.span()=> __pavia_cx.write::<#ty>(__pavia_field0)),
     };
   }
   let count = types.len();
-  let slots: Vec<_> = (0..count).map(|i| format_ident!("__pavia_item{i}")).collect();
-  let reads = types.iter().enumerate().map(|(i, ty)| {
-    let slot = &slots[i];
-    quote_spanned!(ty.span()=> __pavia_cx.index(#i, |__pavia_cx| __pavia_cx.read::<#ty>(#slot))?)
-  });
-  let writes = types.iter().enumerate().map(|(i, ty)| {
-    let slot = &slots[i];
-    quote_spanned!(ty.span()=> __pavia_cx.index(#i, |__pavia_cx| __pavia_cx.write::<#ty>(#slot))?)
-  });
+  let slots: Vec<_> = (0..count).map(|i| format_ident!("__pavia_field{i}")).collect();
+  let reads = types
+    .iter()
+    .map(|ty| quote_spanned!(ty.span()=> __pavia_items.read_next::<#ty>()?));
+  let writes = types
+    .iter()
+    .zip(&slots)
+    .map(|(ty, slot)| quote_spanned!(ty.span()=> __pavia_items.put::<#ty>(#slot)?;));
   Form {
-    read: quote! {
-      __pavia_cx.tuple::<#count, _>(__pavia_value, |__pavia_cx, [#(#slots),*]| {
-        ::std::result::Result::Ok(#constructor(#(#reads),*))
+    read: source.read(
+      quote!(read_tuple::<#count, _>),
+      quote! {
+        |__pavia_items| ::std::result::Result::Ok(#constructor(#(#reads),*))
+      },
+    ),
+    pattern: quote!(#constructor(#(#slots),*)),
+    write: quote! {
+      __pavia_cx.write_tuple::<#count>(|__pavia_items| {
+        #(#writes)*
+        ::std::result::Result::Ok(())
       })
     },
-    pattern: quote!(#constructor(#(#slots),*)),
-    write: quote!(__pavia_cx.container(|__pavia_cx| #model::join(#krate::Node::Array(::std::vec![#(#writes),*])))),
   }
 }
 
-fn enumeration(
-  krate: &Path,
-  model: &Ident,
-  variants: &[ValueVariant],
-  marked: Option<&CatchAll>,
-) -> (TokenStream, TokenStream) {
+fn enumeration(krate: &Path, variants: &[ValueVariant], marked: Option<&CatchAll>) -> (TokenStream, TokenStream) {
+  let shape = choice_shape(krate, variants, marked);
   let mut reads = Vec::new();
   let mut writes = Vec::new();
-  let unknown = quote!(#krate::ValueError::UnknownVariant(#krate::manifest::shown(&__pavia_name).to_string()));
-  for ValueVariant { ident, name, payload } in variants {
+  for (index, ValueVariant { ident, payload, .. }) in variants.iter().enumerate() {
     if matches!(payload, Payload::Unit) {
-      reads.push(quote! {
-        #name => if __pavia_payload.is_none() {
-          ::std::result::Result::Ok(Self::#ident)
-        } else {
-          ::std::result::Result::Err(#unknown)
-        }
-      });
-      writes.push(quote! {
-        Self::#ident => #model::join(#krate::Node::Text(::std::string::String::from(#name)))
-      });
+      reads.push(quote!(#krate::Chosen::Unit(#index) => ::std::result::Result::Ok(Self::#ident)));
+      writes.push(quote!(Self::#ident => __pavia_cx.write_unit(&__PAVIA_SHAPE, #index)));
     } else {
-      let Form { read, pattern, write } = form(krate, model, quote!(Self::#ident), payload);
-      reads.push(quote! {
-        #name => match __pavia_payload {
-          ::std::option::Option::Some(__pavia_value) => __pavia_cx.field(#name, |__pavia_cx| #read),
-          ::std::option::Option::None => ::std::result::Result::Err(#unknown),
-        }
-      });
-      writes.push(quote!(#pattern => __pavia_cx.payload(#name, |__pavia_cx| #write)));
+      let Form { read, pattern, write } = form(krate, Source::Payload, quote!(Self::#ident), payload);
+      reads.push(quote!(#krate::Chosen::Data(#index, __pavia_payload) => #read));
+      writes.push(quote!(#pattern => __pavia_cx.write_payload(&__PAVIA_SHAPE, #index, |__pavia_cx| #write)));
     }
   }
   if let Some(CatchAll { ident, span }) = marked {
     let argument = quote_spanned!(*span=> __pavia_name);
     reads.push(quote! {
-      _ if __pavia_payload.is_none() && #krate::name::is_valid_manifest_name(&__pavia_name) => {
-        ::std::result::Result::Ok(Self::#ident(#argument))
-      }
+      #krate::Chosen::CatchAll(__pavia_name) => ::std::result::Result::Ok(Self::#ident(#argument))
     });
-    writes.push(quote!(Self::#ident(_) => ::std::result::Result::Err(#krate::ValueError::CatchAllNotEncodable)));
+    writes.push(quote!(Self::#ident(_) => __pavia_cx.write_catch_all()));
   }
   let read = quote! {
-    __pavia_cx.variant(__pavia_value, |__pavia_cx, __pavia_name, __pavia_payload| match __pavia_name.as_str() {
+    #shape
+    __pavia_cx.read_variant(__pavia_value, &__PAVIA_SHAPE, |__pavia_chosen| match __pavia_chosen {
       #(#reads,)*
-      _ => ::std::result::Result::Err(#unknown),
+      _ => ::core::unreachable!("the shape admits only declared variants"),
     })
   };
   let write = if writes.is_empty() {
     quote!(match *self {})
   } else {
-    quote!(match self { #(#writes,)* })
+    quote! { #shape match self { #(#writes,)* } }
   };
   (read, write)
 }
