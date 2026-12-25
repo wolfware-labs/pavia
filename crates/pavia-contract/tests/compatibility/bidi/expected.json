@@ -1,0 +1,24 @@
+[
+  {
+    "path": [
+      "services",
+      "chat",
+      "server_methods",
+      "send",
+      "accepts"
+    ],
+    "rule": "type_shape_or_kind_changed",
+    "verdict": "breaking"
+  },
+  {
+    "path": [
+      "services",
+      "chat",
+      "server_methods",
+      "send",
+      "yields"
+    ],
+    "rule": "type_shape_or_kind_changed",
+    "verdict": "breaking"
+  }
+]

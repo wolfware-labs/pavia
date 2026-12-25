@@ -1,0 +1,13 @@
+[
+  {
+    "path": [
+      "types",
+      "T",
+      "enum",
+      "variants",
+      "two"
+    ],
+    "rule": "closed_enum_variant_added",
+    "verdict": "breaking"
+  }
+]

@@ -1,0 +1,12 @@
+[
+  {
+    "path": [
+      "types",
+      "T",
+      "enum",
+      "open"
+    ],
+    "rule": "enum_opened",
+    "verdict": "compatible"
+  }
+]

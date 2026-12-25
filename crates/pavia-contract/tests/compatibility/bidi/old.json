@@ -1,0 +1,22 @@
+{
+  "pavia": 1,
+  "name": "app",
+  "services": [
+    {
+      "name": "chat",
+      "server_methods": [
+        {
+          "name": "send",
+          "kind": "call",
+          "shape": "bidi",
+          "accepts": "u8",
+          "yields": "u16"
+        }
+      ],
+      "client_methods": []
+    }
+  ],
+  "channels": [],
+  "datagrams": [],
+  "types": {}
+}

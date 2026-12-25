@@ -1,0 +1,14 @@
+[
+  {
+    "path": [
+      "services",
+      "chat",
+      "server_methods",
+      "send",
+      "params",
+      0
+    ],
+    "rule": "parameter_added",
+    "verdict": "breaking"
+  }
+]

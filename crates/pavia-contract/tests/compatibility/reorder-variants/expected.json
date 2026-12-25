@@ -1,0 +1,12 @@
+[
+  {
+    "path": [
+      "types",
+      "T",
+      "enum",
+      "variants"
+    ],
+    "rule": "unlisted",
+    "verdict": "breaking"
+  }
+]

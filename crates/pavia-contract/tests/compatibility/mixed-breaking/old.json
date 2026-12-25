@@ -1,0 +1,25 @@
+{
+  "pavia": 1,
+  "name": "app",
+  "services": [
+    {
+      "name": "chat",
+      "server_methods": [
+        {
+          "name": "send",
+          "kind": "call",
+          "shape": "unary"
+        }
+      ],
+      "client_methods": []
+    }
+  ],
+  "channels": [
+    {
+      "namespace": "room",
+      "publication": "string"
+    }
+  ],
+  "datagrams": [],
+  "types": {}
+}
