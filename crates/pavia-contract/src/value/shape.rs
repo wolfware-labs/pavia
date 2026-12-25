@@ -61,7 +61,7 @@ impl<const N: usize> FieldTable for Record<N> {
 /// A variant's name and payload rule.
 pub struct VariantShape {
   pub(super) name: &'static str,
-  data: bool,
+  pub(super) data: bool,
 }
 
 impl VariantShape {
@@ -219,8 +219,17 @@ impl<'a, M: ValueModel> Form<'a, M> {
     Ok(())
   }
 
+  const TEXT_KEYS: ValueError = ValueError::Expected("text keys");
+
   fn key(key: &M::Value) -> Result<&str, ValueError> {
-    M::text(key).ok_or(ValueError::Expected("text keys"))
+    M::text(key).ok_or(Self::TEXT_KEYS)
+  }
+
+  pub(super) fn into_key(key: M::Value) -> Result<String, ValueError> {
+    match M::split(key)? {
+      Node::Text(name) => Ok(name),
+      _ => Err(Self::TEXT_KEYS),
+    }
   }
 
   /// Checks every key's type before looking for repeats.

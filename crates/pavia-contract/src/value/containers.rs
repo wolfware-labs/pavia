@@ -6,8 +6,6 @@ use crate::{ContractValue, Node, OptionValue, ValueContext, ValueError, ValueMod
 #[cfg(test)]
 mod tests;
 
-const MAP_ENTRY_OVERHEAD: usize = 64;
-
 impl<T: ContractValue + OptionValue> ContractValue for Option<T> {
   fn read<M: ValueModel>(value: M::Value, cx: &mut ValueContext<M>) -> Result<Self, ValueError> {
     if M::is_null(&value) {
@@ -38,71 +36,12 @@ impl<T: ContractValue> ContractValue for Box<T> {
 
 impl<T: ContractValue> ContractValue for Vec<T> {
   fn read<M: ValueModel>(value: M::Value, cx: &mut ValueContext<M>) -> Result<Self, ValueError> {
-    cx.container(|cx| {
-      let Node::Array(items) = M::split(value)? else {
-        return Err(ValueError::Expected("an array"));
-      };
-      cx.charge(items.len(), size_of::<T>())?;
-      let mut values = Vec::new();
-      values.try_reserve_exact(items.len()).map_err(|_| ValueError::OverBudget)?;
-      for (index, item) in items.into_iter().enumerate() {
-        values.push(cx.index(index, |cx| cx.read(item))?);
-      }
-      Ok(values)
-    })
+    cx.read_list(value)
   }
 
   fn write<M: ValueModel>(&self, cx: &mut ValueContext<M>) -> Result<M::Value, ValueError> {
-    cx.container(|cx| {
-      let items = self
-        .iter()
-        .enumerate()
-        .map(|(index, item)| cx.index(index, |cx| cx.write(item)))
-        .collect::<Result<_, _>>()?;
-      M::join(Node::Array(items))
-    })
+    cx.write_list(self)
   }
-}
-
-fn read_map<M: ValueModel, T: ContractValue, D>(
-  value: M::Value,
-  cx: &mut ValueContext<M>,
-  allocate: impl FnOnce(&mut ValueContext<M>, usize, usize) -> Result<D, ValueError>,
-  insert: impl Fn(&mut D, String, T) -> Result<(), ValueError>,
-) -> Result<D, ValueError> {
-  cx.container(|cx| {
-    let Node::Map(entries) = M::split(value)? else {
-      return Err(ValueError::Expected("a map"));
-    };
-    let size = size_of::<(String, T)>()
-      .checked_add(MAP_ENTRY_OVERHEAD)
-      .ok_or(ValueError::OverBudget)?;
-    let mut map = allocate(cx, entries.len(), size)?;
-    for (key, item) in entries {
-      let Node::Text(key) = M::split(key)? else {
-        return Err(ValueError::Expected("text keys"));
-      };
-      let value = cx.key(&key, |cx| cx.read(item))?;
-      insert(&mut map, key, value)?;
-    }
-    Ok(map)
-  })
-}
-
-fn write_map<'a, M: ValueModel, T: ContractValue>(
-  entries: impl IntoIterator<Item = (&'a String, &'a T)>,
-  cx: &mut ValueContext<M>,
-) -> Result<M::Value, ValueError> {
-  cx.container(|cx| {
-    let items = entries
-      .into_iter()
-      .map(|(key, value)| {
-        let item = cx.key(key, |cx| cx.write(value))?;
-        Ok((M::join(Node::Text(key.clone()))?, item))
-      })
-      .collect::<Result<_, ValueError>>()?;
-    M::join(Node::Map(items))
-  })
 }
 
 fn hash_slots(count: usize) -> Result<usize, ValueError> {
@@ -139,13 +78,10 @@ fn tree_bytes(count: usize, slot: usize) -> Result<usize, ValueError> {
 
 impl<T: ContractValue> ContractValue for BTreeMap<String, T> {
   fn read<M: ValueModel>(value: M::Value, cx: &mut ValueContext<M>) -> Result<Self, ValueError> {
-    read_map(
+    cx.read_map(
       value,
-      cx,
-      |cx, count, size| {
-        cx.charge(1, tree_bytes(count, size)?)?;
-        Ok(Self::new())
-      },
+      tree_bytes,
+      |_| Ok(Self::new()),
       |map, key, value| match map.entry(key) {
         btree_map::Entry::Vacant(entry) => {
           entry.insert(value);
@@ -157,17 +93,16 @@ impl<T: ContractValue> ContractValue for BTreeMap<String, T> {
   }
 
   fn write<M: ValueModel>(&self, cx: &mut ValueContext<M>) -> Result<M::Value, ValueError> {
-    write_map(self, cx)
+    cx.write_map(self)
   }
 }
 
 impl<T: ContractValue, S: BuildHasher + Default + 'static> ContractValue for HashMap<String, T, S> {
   fn read<M: ValueModel>(value: M::Value, cx: &mut ValueContext<M>) -> Result<Self, ValueError> {
-    read_map(
+    cx.read_map(
       value,
-      cx,
-      |cx, count, size| {
-        cx.charge(hash_slots(count)?, size)?;
+      |count, size| hash_slots(count)?.checked_mul(size).ok_or(ValueError::OverBudget),
+      |count| {
         let mut map = Self::default();
         map.try_reserve(count).map_err(|_| ValueError::OverBudget)?;
         Ok(map)
@@ -185,7 +120,7 @@ impl<T: ContractValue, S: BuildHasher + Default + 'static> ContractValue for Has
   fn write<M: ValueModel>(&self, cx: &mut ValueContext<M>) -> Result<M::Value, ValueError> {
     let mut entries: Vec<_> = self.iter().collect();
     entries.sort_unstable_by_key(|&(key, _)| key);
-    write_map(entries, cx)
+    cx.write_map(entries)
   }
 }
 
@@ -194,14 +129,15 @@ macro_rules! tuples {
     $(
       impl<$($item: ContractValue),+> ContractValue for ($($item,)+) {
         fn read<M: ValueModel>(value: M::Value, cx: &mut ValueContext<M>) -> Result<Self, ValueError> {
-          cx.tuple::<{ [$($index),+].len() }, _>(value, |cx, [$($value),+]| {
-            Ok(($(cx.index($index, |cx| cx.read::<$item>($value))?,)+))
+          cx.read_tuple::<{ [$($index),+].len() }, _>(value, |items| {
+            Ok(($(items.read_next::<$item>()?,)+))
           })
         }
 
         fn write<M: ValueModel>(&self, cx: &mut ValueContext<M>) -> Result<M::Value, ValueError> {
-          cx.container(|cx| {
-            M::join(Node::Array(vec![$(cx.index($index, |cx| cx.write(&self.$index))?),+]))
+          cx.write_tuple::<{ [$($index),+].len() }>(|items| {
+            $(items.put(&self.$index)?;)+
+            Ok(())
           })
         }
       }

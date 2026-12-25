@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 
-use pavia_contract::{Contract, Node, ValueContext, ValueError, ValueModel};
+use pavia_contract::{Contract, FieldShape, Node, Record, ValueContext, ValueError, ValueModel};
 
 #[derive(Debug)]
 struct Value(Node<Self>);
@@ -30,6 +30,50 @@ impl ValueModel for Value {
 
 fn text(name: &str) -> Value {
   Value(Node::Text(name.into()))
+}
+
+#[test]
+fn every_mapped_std_type_converts() {
+  use pavia_contract::{Bytes, ContractValue, OptionValue, Timestamp, Uuid};
+  use std::hash::{BuildHasher, RandomState};
+
+  fn converts<T: ContractValue>() {}
+  fn containers<T: ContractValue, S: BuildHasher + Default + 'static>() {
+    converts::<Vec<T>>();
+    converts::<Box<T>>();
+    converts::<BTreeMap<String, T>>();
+    converts::<HashMap<String, T, S>>();
+    converts::<(T,)>();
+    converts::<(T, T)>();
+    converts::<(T, T, T)>();
+    converts::<(T, T, T, T)>();
+    converts::<(T, T, T, T, T)>();
+    converts::<(T, T, T, T, T, T)>();
+    converts::<(T, T, T, T, T, T, T)>();
+    converts::<(T, T, T, T, T, T, T, T)>();
+  }
+  fn optional<T: ContractValue + OptionValue>() {
+    converts::<Option<T>>();
+  }
+
+  converts::<()>();
+  converts::<bool>();
+  converts::<i8>();
+  converts::<i16>();
+  converts::<i32>();
+  converts::<i64>();
+  converts::<u8>();
+  converts::<u16>();
+  converts::<u32>();
+  converts::<u64>();
+  converts::<f32>();
+  converts::<f64>();
+  converts::<String>();
+  converts::<Bytes>();
+  converts::<Timestamp>();
+  converts::<Uuid>();
+  containers::<(), RandomState>();
+  optional::<u8>();
 }
 
 #[test]
@@ -73,6 +117,37 @@ fn reports_the_key_and_index_of_the_failed_read() {
 
 fn entry(name: &str, number: i128) -> (Value, Value) {
   (text(name), Value(Node::Integer(number)))
+}
+
+#[test]
+fn maps_refuse_non_text_keys_before_duplicates() {
+  let input = || {
+    Value(Node::Map(vec![
+      entry("a", 1),
+      entry("a", 2),
+      (Value(Node::Integer(1)), Value(Node::Integer(3))),
+    ]))
+  };
+  let mut cx = ValueContext::<Value>::new(2, 1, 4096);
+  assert_eq!(
+    cx.read::<BTreeMap<String, u8>>(input()),
+    Err(ValueError::Expected("text keys"))
+  );
+  assert_eq!(
+    cx.read::<HashMap<String, u8>>(input()),
+    Err(ValueError::Expected("text keys"))
+  );
+}
+
+#[test]
+fn hand_written_record_counts_container_depth() {
+  let table = Record::new([FieldShape::required("x")]);
+  let read = |depth| {
+    let input = Value(Node::Map(vec![entry("x", 7)]));
+    ValueContext::<Value>::new(2, depth, 0).read_record(input, &table, |fields| fields.required::<u8>(0))
+  };
+  assert_eq!(read(0), Err(ValueError::TooDeep));
+  assert_eq!(read(1), Ok(7));
 }
 
 #[test]

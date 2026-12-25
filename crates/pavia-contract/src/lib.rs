@@ -50,6 +50,6 @@ pub use pavia_macros::Contract;
 pub use scalar::{Bytes, Timestamp, Uuid};
 pub use table::{TypeError, TypeTable};
 pub use value::{
-  Choice, ContractValue, Extras, FieldShape, FieldTable, Form, Keys, Matched, Node, Reading, Record, Step, ValueContext,
-  ValueError, ValueModel, VariantShape, VariantTable,
+  Choice, Chosen, ContractValue, Extras, FieldReader, FieldShape, FieldTable, FieldWriter, Form, ItemReader, ItemWriter, Keys,
+  Matched, Node, Payload, Reading, Record, Step, ValueContext, ValueError, ValueModel, VariantShape, VariantTable,
 };
