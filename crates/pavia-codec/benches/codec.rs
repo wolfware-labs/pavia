@@ -9,6 +9,8 @@
 //! Rust event with encoding and decoding its normalized value.
 //! `codec/typed_shapes` measures `to_value` and `from_value` for scalars, collections, tuples,
 //! derived structs and enums, including skipped fields, catch-alls and conversion errors.
+//! `wide_struct` includes CBOR encoding on write and measures decoding separately. Its read
+//! and decode inputs each have 24 declared fields and 24 extra fields in reverse order.
 
 use std::collections::{BTreeMap, HashMap};
 use std::hint::black_box;
@@ -310,6 +312,62 @@ fn shape<T: ContractValue + PartialEq + std::fmt::Debug>(group: &mut BenchmarkGr
   });
 }
 
+fn wide_struct(group: &mut BenchmarkGroup<'_, WallTime>) {
+  macro_rules! fields {
+    ($($name:ident),+) => {
+      #[derive(Contract, Debug, PartialEq)]
+      struct Wide {
+        $(
+          #[pavia(optional)]
+          $name: Option<String>,
+        )+
+      }
+
+      impl Wide {
+        fn sample() -> Self {
+          Self { $($name: Some(stringify!($name).into())),+ }
+        }
+      }
+    };
+  }
+
+  fields!(
+    f0, f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, f13, f14, f15, f16, f17, f18, f19, f20, f21, f22, f23
+  );
+  let rust = Wide::sample();
+  let mut table = TypeTable::new();
+  let ty = table.add::<Wide>();
+  let types = table.finish().unwrap();
+  let limits = DataLimits::default();
+  let normalized = to_value(&rust).unwrap();
+  let write = || {
+    let value = to_value(black_box(&rust)).unwrap();
+    encode(&ty, &types, &value, Codec::Cbor).unwrap()
+  };
+  assert_eq!(write(), encode(&ty, &types, &normalized, Codec::Cbor).unwrap());
+
+  let Value::Map(mut entries) = normalized.clone() else {
+    unreachable!("Wide is a record")
+  };
+  let Value::Map(extra) = wide_map(24) else {
+    unreachable!("wide_map returns a map")
+  };
+  entries.extend(extra);
+  entries.reverse();
+  let input = Value::Map(entries);
+  let read = |value| from_value::<Wide>(value, limits).unwrap();
+  let encoded = bytes(&input, Codec::Cbor);
+  let decode_value = || decode(&ty, &types, black_box(&encoded), Codec::Cbor, &limits).unwrap();
+  assert_eq!(read(input.clone()), rust);
+  assert_eq!(decode_value(), normalized);
+
+  group.bench_function("wide_struct/write", |b| b.iter(write));
+  group.bench_function("wide_struct/read", |b| {
+    b.iter_batched(|| input.clone(), read, BatchSize::SmallInput)
+  });
+  group.bench_function("wide_struct/decode", |b| b.iter(decode_value));
+}
+
 fn typed_shapes(c: &mut Criterion) {
   let mut group = c.benchmark_group("codec/typed_shapes");
   shape(&mut group, "unit", ());
@@ -381,6 +439,7 @@ fn typed_shapes(c: &mut Criterion) {
   assert_eq!(refuse().problem(), &Problem::Value(ValueError::CatchAllNotEncodable));
   group.bench_function("catch_all/write", |b| b.iter(refuse));
 
+  wide_struct(&mut group);
   typed_refusals(&mut group, limits);
   group.finish();
 }

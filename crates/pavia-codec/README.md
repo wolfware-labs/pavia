@@ -2,7 +2,7 @@
 
 Typed data sections for Pavia: a value of a contract type is checked against its type, encoded and decoded in the `cbor` and `json` codecs. It sits on the untyped data-section codec of [`pavia-proto`](https://crates.io/crates/pavia-proto) and the type system of [`pavia-contract`](https://crates.io/crates/pavia-contract), and performs no IO.
 
-Use `to_value` before `encode` and `from_value` after `decode` to work with Rust types that implement `ContractValue`. The `Contract` derive requires `ContractValue` on every field.
+Use `to_value` before `encode` and `from_value` after `decode` to work with Rust types that implement `ContractValue`. The `Contract` derive requires `ContractValue` on every field. Match `Problem::Value` to handle the same `ValueError` from a typed codec or a Rust conversion.
 
 ## Install
 

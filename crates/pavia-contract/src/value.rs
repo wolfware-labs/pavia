@@ -14,9 +14,55 @@ pub use shape::{Choice, Extras, FieldShape, FieldTable, Form, Keys, Matched, Rea
 
 /// A Rust value with the representation described by its [`Contract`] (§12.3).
 ///
-/// Read and write children through [`ValueContext`] so nested conversions share the same limits.
-/// Open enums accept an unknown name only as valid manifest text. A catch-all cannot be written,
-/// even if its string names a declared variant. Its original payload is no longer available.
+/// Use one [`ValueContext`] operation for each shape. For example, [`ValueContext::read_record`]
+/// checks all the field names before handing the values to the builder. For a tuple, call
+/// [`ItemReader::read_next`] once per position. Each child shares the same limits and error path.
+///
+/// An open enum accepts an unknown name only if it is valid manifest text. The codec discards any
+/// unknown payload before conversion. A catch-all cannot be written, even if its string
+/// names a declared variant.
+///
+/// ```
+/// use pavia_contract::schema::{Definition, Enum, Type, Variant};
+/// use pavia_contract::{
+///   Choice, Chosen, Contract, ContractValue, TypeTable, ValueContext, ValueError,
+///   ValueModel, VariantShape,
+/// };
+///
+/// enum State {
+///   Idle,
+///   Other(String),
+/// }
+///
+/// impl Contract for State {
+///   fn name() -> String {
+///     "State".into()
+///   }
+///
+///   fn contract_type(table: &mut TypeTable) -> Type {
+///     table.define::<Self>(|_| Definition::Enum(Enum::new(vec![Variant::unit("Idle")]).open()))
+///   }
+/// }
+///
+/// const STATES: Choice<1> = Choice::new([VariantShape::unit("Idle")]).open();
+///
+/// impl ContractValue for State {
+///   fn read<M: ValueModel>(value: M::Value, cx: &mut ValueContext<M>) -> Result<Self, ValueError> {
+///     cx.read_variant(value, &STATES, |chosen| match chosen {
+///       Chosen::Unit(0) => Ok(Self::Idle),
+///       Chosen::CatchAll(name) => Ok(Self::Other(name)),
+///       _ => unreachable!("Idle is the only declared variant and has no payload"),
+///     })
+///   }
+///
+///   fn write<M: ValueModel>(&self, cx: &mut ValueContext<M>) -> Result<M::Value, ValueError> {
+///     match self {
+///       Self::Idle => cx.write_unit(&STATES, 0),
+///       Self::Other(_) => cx.write_catch_all(),
+///     }
+///   }
+/// }
+/// ```
 ///
 /// Reading a HashMap constructs its hasher with Default. The hasher processes peer keys. A fixed
 /// seed can expose the receiver to collisions. Nested options share one null representation,

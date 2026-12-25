@@ -48,9 +48,19 @@ Rejected: four crates (contract types inside proto; client inside server) becaus
 
 ## Rust contract values
 
-Amended 2026-12-20 (#499). A hand-written `Contract` can describe a schema without converting
-values. The same derive emits both `Contract` and `ContractValue` from one set of attributes.
+Amended 2026-12-25 (#499). A hand-written `Contract` can describe a schema without converting
+values. The derive emits both `Contract` and `ContractValue` from one set of attributes.
 Both traits live in `pavia-contract`, which can implement them for standard library types.
+
+The derive describes fields and variants with `Record` and `Choice` tables. The typed codec
+uses the schema as its table. Both use `Form` to check one layer and `Step` to format error
+paths. The codec carries the contract's `ValueError` in `Problem::Value`. A wire decoder can
+discard an unknown open-enum payload. The normalized conversion accepts only the remaining
+name, and the encoder refuses the catch-all.
+
+Derived and manual conversions call one `ValueContext` operation per shape. The operation
+counts its container and tracks each child conversion, including the item that a tuple
+reader takes with `ItemReader::read_next`.
 
 The caller chooses a `ValueModel` for each conversion. The model takes apart or builds one
 `Node` at a time, moving child buffers without translating a second tree. The adapter in
