@@ -951,8 +951,12 @@ dependencies = [
 name = "pavia-cli"
 version = "0.0.0"
 dependencies = [
+ "criterion",
+ "data-encoding",
  "pavia-codegen",
  "pavia-contract",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -990,6 +994,7 @@ dependencies = [
  "criterion",
  "pavia-macros",
  "pavia-vectors",
+ "proptest",
  "ryu-js",
  "serde",
  "serde_json",

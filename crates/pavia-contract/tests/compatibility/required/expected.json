@@ -1,0 +1,13 @@
+[
+  {
+    "path": [
+      "types",
+      "T",
+      "struct",
+      "fields",
+      "b"
+    ],
+    "rule": "required_field_added",
+    "verdict": "breaking"
+  }
+]

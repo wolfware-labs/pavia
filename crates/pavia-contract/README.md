@@ -39,6 +39,20 @@ Output:
 Message: {"struct":{"fields":[{"name":"author","type":"string"},{"name":"sent_at","type":"timestamp"}]}}
 ```
 
+## Check compatibility
+
+Use `manifest::Document::read` for each published manifest and call `old.diff(&new)`. The result lists each change with its path and the rule from [spec 12.7](https://github.com/wolfware-labs/pavia/blob/main/spec/pavia-protocol.md#127-compatibility-rules). Call `is_breaking()` on the result to check whether any change breaks compatibility. The report lists at most 1,000 changes and counts the rest in `Diff::omitted()` while including all changes in the verdict.
+
+`Document::read` requires all collections, including empty ones. It rejects unsorted named entries and explicit defaults such as `"optional": false`. It compares the original JSON with the writer's output, ignoring documentation and the application name, then computes the fingerprint once. `Manifest::read` also accepts omitted collections, unsorted entries and explicit defaults.
+
+Adding a named type is compatible, also in the same edit as the entry that uses it. The comparison checks each definition once and compares references by name, even in recursive types. When only documentation or the application name changes, the report contains one compatible change at the root. When the fingerprint changes, the report lists only changes to the contract.
+
+## Migrating fingerprint calls from 0.2
+
+Pass `fingerprint::fingerprint` and `fingerprint::canonical` a manifest that `Manifest::read` accepts, including its top-level `name`. Include the collections the writer emits, even when empty. Exported manifests keep their fingerprints.
+
+Match `FingerprintError::NotAManifest(ReadError)` for a reader error and `FingerprintError::NotCanonical(Deviation)` for a difference from the writer's output. `ReadError::NotCanonical` also carries a `Deviation`. Its `at` path uses the source's indexes. Its `kind` is `DeviationKind::Default`, `Missing`, `Unsorted` or `Spelling`. Canonicalization reports the first difference in tree order. It visits object keys in byte order and list entries by index. If a named list is out of byte order, canonicalization reports `Unsorted` at the list before comparing its entries. Fix the order to see any differences inside them. `Spelling` is the fallback when no other kind applies.
+
 ## Status
 
 This is an early 0.x release: the API can change between releases.
