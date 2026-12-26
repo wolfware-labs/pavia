@@ -173,7 +173,7 @@ impl Accepts {
         Ok(None)
       }
       Delivered::Item(bytes) => {
-        let item = match &call.typing {
+        let decoded = match &call.typing {
           Some(typing) => {
             let ty = typing.accepts();
             pavia_codec::decode(ty, &typing.types, &bytes, self.codec, &self.limits).map_err(|error| {
@@ -184,27 +184,26 @@ impl Accepts {
             })
           }
           None => data::decode(&bytes, self.codec, &self.limits).map_err(AcceptError::Undecodable),
-        };
-        let item = item.and_then(|value| {
-          convert(value, self.limits).map_err(|error| {
-            if crate::service::exceeds_limit(&error) {
-              AcceptError::Typed(error)
-            } else {
-              AcceptError::Conversion(error)
-            }
-          })
-        });
-        if let Err(error) = &item {
-          let failure = match error {
-            AcceptError::Conversion(_) => ItemFailure::Conversion,
-            AcceptError::Typed(_) | AcceptError::Undecodable(_) => ItemFailure::Undecodable,
-            AcceptError::Closed => return Err(AcceptError::Closed),
-          };
-          call.input.record(failure);
         }
-        item.map(Some)
+        .map_err(|error| (ItemFailure::Undecodable, error));
+        let item = decoded.and_then(|value| convert(value, self.limits).map_err(conversion_failure));
+        match item {
+          Ok(value) => Ok(Some(value)),
+          Err((failure, error)) => {
+            call.input.record(failure);
+            Err(error)
+          }
+        }
       }
     }
+  }
+}
+
+fn conversion_failure(error: TypedError) -> (ItemFailure, AcceptError) {
+  if crate::service::exceeds_limit(&error) {
+    (ItemFailure::Undecodable, AcceptError::Typed(error))
+  } else {
+    (ItemFailure::Conversion, AcceptError::Conversion(error))
   }
 }
 
@@ -243,5 +242,19 @@ impl<D> From<AcceptError> for HandlerError<D> {
       AcceptError::Closed => Self::Closed,
       error => Self::Unexpected(Box::new(error)),
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::{AcceptError, DataLimits, ItemFailure, Value};
+
+  #[test]
+  fn conversion_failure_preserves_the_error_and_records_a_fault() {
+    let error = pavia_codec::from_value::<u8>(Value::Null, DataLimits::default()).unwrap_err();
+    assert!(matches!(
+      super::conversion_failure(error),
+      (ItemFailure::Conversion, AcceptError::Conversion(_))
+    ));
   }
 }
