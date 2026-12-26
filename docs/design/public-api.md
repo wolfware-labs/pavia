@@ -129,8 +129,11 @@ reading them. The 0.2.0 package contained 77 files totaling 1,192,093 bytes. The
 allows more than three times that file count. The 8 MiB limit allows more than seven times
 that size. Both limits bound the input to the compiler.
 
-The default command builds into a fresh directory. The required `typescript` job uses `--built`
-after a clean build. The `package` job runs `--packed DIR` on the extracted package. That mode
+The checker and its tests run on Linux and Windows. CI runs them on both: the `typescript` job on
+Linux and the `typescript-api-windows` job on Windows.
+
+The default command builds the client into a fresh directory with the native `tsc` itself, so it
+needs no package manager. The required `typescript` job uses `--built` after a clean build. The `package` job runs `--packed DIR` on the extracted package. That mode
 checks declarations and JavaScript without requiring workspace sources. The import smoke tests
 run separately. For a read-only copy of all listings, append `--print`.
 
