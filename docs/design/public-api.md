@@ -104,12 +104,12 @@ signature changes. A text comparison alone cannot decide compatibility.
 
 The first lines show runtime exports and the type and value roles of each public name. References
 such as `generated.CallSignature` point to the declaration's public entry. A private brand records
-that instances have a private member even if its name changes. [files.txt](../typescript-api/files.txt)
-records condition order, targets and the entries that reach each declaration file. An entry reaches
-a file when it re-exports from it or when its listing prints a declaration from it, including a
-private helper such as `Hidden$1`. A file marked `internal` is reached by no entry, so none of its
-declarations appear in a listing. Review that inventory when adding,
-moving or removing an entry. Update the package checks and README import lists with it.
+that instances have a private member even if its name changes.
+[files.txt](../typescript-api/files.txt) records condition order, targets and the entries that reach
+each declaration file. An entry reaches a file when it re-exports from it or when its listing prints
+a declaration from it, including a private helper such as `Hidden$1`. A file marked `internal` is
+reached by no entry, so none of its declarations appear in a listing. Review that inventory when
+adding, moving or removing an entry. Update the package checks and README import lists with it.
 
 ### Compare and refresh
 
@@ -133,9 +133,10 @@ The checker and its tests run on Linux and Windows. CI runs them on both: the `t
 Linux and the `typescript-api-windows` job on Windows.
 
 The default command builds the client into a fresh directory with the native `tsc` itself, so it
-needs no package manager. The required `typescript` job uses `--built` after a clean build. The `package` job runs `--packed DIR` on the extracted package. That mode
-checks declarations and JavaScript without requiring workspace sources. The import smoke tests
-run separately. For a read-only copy of all listings, append `--print`.
+needs no package manager. The required `typescript` job uses `--built` after a clean build. The
+`package` job runs `--packed DIR` on the extracted package. That mode checks declarations and
+JavaScript without requiring workspace sources. The import smoke tests run separately. For a
+read-only copy of all listings, append `--print`.
 
 For an intentional change, regenerate locally, review every changed entry and commit the listings
 with the source. Refresh again after a rebase. CI rejects updates.
