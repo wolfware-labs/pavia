@@ -26,6 +26,10 @@ function outside(t, name, text) {
   return file;
 }
 
+function overlongNameCode(platform) {
+  return platform === "win32" ? "ENOENT" : "ENAMETOOLONG";
+}
+
 function missing(path) {
   return Object.assign(new Error("ENOENT: no such file or directory, " + path), { code: "ENOENT" });
 }
@@ -679,6 +683,12 @@ for (const rollbackFails of [false, true]) {
   });
 }
 
+test("the overlong-name error code is the platform's own", () => {
+  assert.equal(overlongNameCode("linux"), "ENAMETOOLONG");
+  assert.equal(overlongNameCode("darwin"), "ENAMETOOLONG");
+  assert.equal(overlongNameCode("win32"), "ENOENT");
+});
+
 test("a failed listing write leaves no staging directory or changes to reviewed files", (t) => {
   const { client, saved, pass, fail, update } = project(t);
   pass([], update);
@@ -690,7 +700,7 @@ test("a failed listing write leaves no staging directory or changes to reviewed 
   const manifest = JSON.parse(readFileSync(path, "utf8"));
   manifest.exports["./" + "x".repeat(256)] = manifest.exports["."];
   writeFileSync(path, JSON.stringify(manifest));
-  fail([], /ENAMETOOLONG.*next[\\/]/, update);
+  fail([], new RegExp(overlongNameCode(process.platform) + ".*next[\\\\/]x{256}\\.txt"), update);
   assert.deepEqual(readdirSync(docs), before);
   assert.deepEqual(reviewed(), original);
 });
