@@ -467,7 +467,7 @@ impl<'t> Walk<'t> {
     ))
   }
 
-  fn struct_typed_of(&self, fields: &Struct, form: OwnedForm<DataModel>) -> Result<Value, TypedError> {
+  fn struct_typed_of<M: ValueModel<Value = Value>>(&self, fields: &Struct, form: OwnedForm<M>) -> Result<Value, TypedError> {
     let mut slots = vec![None; fields.fields().len()];
     form
       .record(fields, Keys::Unique, Extras::Ignore, &mut slots)

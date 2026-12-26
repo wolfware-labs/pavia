@@ -38,14 +38,18 @@ pub(super) fn refuse<T: ContractValue>(value: &Value, expected: ValueError) {
 
 #[test]
 fn names_the_repeated_key_for_each_path() {
+  let mut table = TypeTable::new();
+  let point = table.add::<Point>();
+  let map = table.add::<BTreeMap<String, u8>>();
+  let types = table.finish().unwrap();
   let limits = DataLimits::default();
   let mut failures = Vec::new();
-  for (keys, struct_key, map_key) in [
-    ("bbaa", "b", "b"),
-    ("xyyx", "y", "y"),
-    ("cbacba", "c", "c"),
-    ("xybbaa", "b", "b"),
-    ("aabb", "b", "a"),
+  for (keys, struct_key, map_key, encode_key) in [
+    ("bbaa", "b", "b", "b"),
+    ("xyyx", "y", "y", "y"),
+    ("cbacba", "c", "c", "c"),
+    ("xybbaa", "b", "b", "b"),
+    ("aabb", "b", "a", "a"),
   ] {
     let input = Value::Map(
       keys
@@ -53,7 +57,12 @@ fn names_the_repeated_key_for_each_path() {
         .map(|key| (Value::Text(key.to_string()), Value::Unsigned(1)))
         .collect(),
     );
+    let write = |ty, codec| encode(ty, &types, &input, codec).unwrap_err();
     let paths = [
+      ("encode map CBOR", write(&map, Codec::Cbor), encode_key),
+      ("encode map JSON", write(&map, Codec::Json), encode_key),
+      ("encode struct CBOR", write(&point, Codec::Cbor), encode_key),
+      ("encode struct JSON", write(&point, Codec::Json), encode_key),
       (
         "convert struct",
         from_value::<Point>(input.clone(), limits).unwrap_err(),

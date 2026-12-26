@@ -323,29 +323,42 @@ fn checked_keys<L: Layer>(
   let Parts::Map(mut entries) = layer.parts() else {
     return Err(ValueError::Expected("a map"));
   };
+  if keys == Keys::Sorted {
+    L::sort_entries(&mut entries);
+  }
   let names = entries.as_ref().iter().map(|(key, _)| L::Model::text(key).ok_or(TEXT_KEYS));
   match keys {
     Keys::Any => {
-      let mut names = names.collect::<Result<Vec<_>, _>>()?;
-      names.sort_unstable();
-      if let Some(pair) = names.windows(2).find(|pair| pair[0] == pair[1]) {
-        return Err(duplicate_key(pair[0]));
+      let mut indexed = Vec::with_capacity(names.len());
+      for (index, name) in names.enumerate() {
+        indexed.push((name?, index));
+      }
+      indexed.sort_unstable();
+      let first_repeat = indexed
+        .chunk_by(|a, b| a.0 == b.0)
+        .filter_map(|run| run.get(1))
+        .min_by_key(|(_, index)| *index);
+      if let Some((name, _)) = first_repeat {
+        return Err(duplicate_key(name));
       }
     }
-    Keys::Unique | Keys::Sorted => {
+    Keys::Sorted => {
+      let mut previous = None;
+      let mut repeated = None;
+      for name in names {
+        let name = name?;
+        if Some(name) == previous {
+          repeated = Some(name);
+        }
+        previous = Some(name);
+      }
+      if let Some(name) = repeated {
+        return Err(duplicate_key(name));
+      }
+    }
+    Keys::Unique => {
       for name in names {
         name?;
-      }
-      if keys == Keys::Sorted {
-        L::sort_entries(&mut entries);
-        let mut previous = None;
-        for (key, _) in entries.as_ref().iter().rev() {
-          let name = L::Model::text(key).ok_or(TEXT_KEYS)?;
-          if Some(name) == previous {
-            return Err(duplicate_key(name));
-          }
-          previous = Some(name);
-        }
       }
     }
   }

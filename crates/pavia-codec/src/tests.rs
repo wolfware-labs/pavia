@@ -1019,12 +1019,18 @@ fn map_reads_propagate_a_key_the_model_cannot_move() {
     types: &types(),
     codec: Codec::Cbor,
   };
-  let form = OwnedForm::<Inconsistent>::of_split(Inconsistent::split(input));
-  let error = walk.map_typed_of(&primitive(Primitive::U8), form).unwrap_err();
-  assert_eq!(
-    (error.at(), error.problem()),
-    ("$", &Problem::Value(ValueError::Expected("text keys")))
-  );
+  let form = || OwnedForm::<Inconsistent>::of_split(Inconsistent::split(input.clone()));
+  let ty = primitive(Primitive::U8);
+  let fields = Struct::new(vec![Field::new("x", ty.clone())]);
+  for error in [
+    walk.map_typed_of(&ty, form()).unwrap_err(),
+    walk.struct_typed_of(&fields, form()).unwrap_err(),
+  ] {
+    assert_eq!(
+      (error.at(), error.problem()),
+      ("$", &Problem::Value(ValueError::Expected("text keys")))
+    );
+  }
 }
 
 #[test]
