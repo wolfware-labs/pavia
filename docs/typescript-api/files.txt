@@ -1,0 +1,28 @@
+{"name":"@pavia/client","type":"module","main":"./dist/index.js","types":"./dist/index.d.ts"}
+. {"@pavia/source":"./src/index.ts","types":"./dist/index.d.ts","default":"./dist/index.js"}
+./generated {"@pavia/source":"./src/generated/index.ts","types":"./dist/generated/index.d.ts","default":"./dist/generated/index.js"}
+./wire {"@pavia/source":"./src/wire/index.ts","types":"./dist/wire/index.d.ts","default":"./dist/wire/index.js"}
+dist/budget.d.ts internal
+dist/bytes.d.ts ./wire
+dist/calls.d.ts . ./generated
+dist/caps.d.ts internal
+dist/cbor.d.ts . ./wire
+dist/connection.d.ts . ./wire
+dist/data.d.ts . ./wire
+dist/errors.d.ts . ./generated ./wire
+dist/fifo.d.ts internal
+dist/frames.d.ts . ./generated ./wire
+dist/generated/index.d.ts ./generated
+dist/handlers.d.ts . ./generated
+dist/inbound.d.ts . ./wire
+dist/index.d.ts .
+dist/json.d.ts internal
+dist/realm.d.ts internal
+dist/scalars.d.ts internal
+dist/session.d.ts . ./wire
+dist/streams.d.ts ./generated
+dist/types.d.ts . ./generated ./wire
+dist/utf8.d.ts internal
+dist/varint.d.ts ./wire
+dist/wire.d.ts ./wire
+dist/wire/index.d.ts ./wire
