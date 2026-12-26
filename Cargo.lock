@@ -932,6 +932,7 @@ dependencies = [
  "axum",
  "ciborium",
  "criterion",
+ "dhat",
  "futures-util",
  "hyper",
  "hyper-util",

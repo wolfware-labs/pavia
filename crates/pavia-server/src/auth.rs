@@ -13,6 +13,8 @@ use std::future::{self, Future};
 use std::net::SocketAddr;
 
 use hyper::HeaderMap;
+use hyper::header::{HeaderName, HeaderValue};
+use hyper::http::Extensions;
 use pavia_proto::frame::Auth;
 pub use pavia_proto::session::AuthFailure;
 
@@ -25,7 +27,8 @@ pub trait Authenticator: Send + Sync {
   fn schemes(&self) -> &[String];
 
   /// The principal for HELLO `auth` (`None` when HELLO has none) and the upgrade request, or
-  /// why the client is refused.
+  /// why the client is refused. The session releases the context when authentication
+  /// ends, before it sends WELCOME or REJECT. Copy only the values you need later.
   fn authenticate(
     &self,
     auth: Option<&Auth>,
@@ -139,16 +142,66 @@ impl Principal {
   }
 }
 
-/// The WebSocket upgrade request a session arrived on: its headers, cookies and peer address.
-#[derive(Clone)]
+/// Maximum size of the upgrade headers (§14). Each occurrence costs its name and value
+/// lengths in bytes plus 32 bytes, including repeated and empty fields. The HTTP host
+/// may impose a smaller limit before Pavia sees the request.
+pub const MAX_REQUEST_HEADER_BYTES: usize = 64 * 1024;
+
+pub(crate) fn headers_fit<'a>(mut fields: impl Iterator<Item = (&'a HeaderName, &'a HeaderValue)>) -> bool {
+  fields
+    .try_fold(MAX_REQUEST_HEADER_BYTES, |left, (name, value)| {
+      left
+        .checked_sub(32)?
+        .checked_sub(name.as_str().len())?
+        .checked_sub(value.as_bytes().len())
+    })
+    .is_some()
+}
+
+fn copy_headers(headers: &HeaderMap) -> HeaderMap {
+  let mut copy = HeaderMap::with_capacity(headers.keys_len());
+  for (name, value) in headers {
+    let mut owned = HeaderValue::from_bytes(value.as_bytes()).expect("unchanged header bytes are valid");
+    owned.set_sensitive(value.is_sensitive());
+    copy.append(name.clone(), owned);
+  }
+  copy
+}
+
+/// The headers, typed extensions and peer address of the upgrade request.
+/// The context lasts through authentication. An application that copies an individual
+/// value owns that copy.
+///
+/// ```compile_fail,E0277
+/// use pavia_server::auth::RequestContext;
+///
+/// fn needs_clone<T: Clone>() {}
+/// needs_clone::<RequestContext>();
+/// ```
 pub struct RequestContext {
   headers: HeaderMap,
+  extensions: Extensions,
   peer: Option<SocketAddr>,
 }
 
 impl RequestContext {
-  pub(crate) const fn new(headers: HeaderMap, peer: Option<SocketAddr>) -> Self {
-    Self { headers, peer }
+  pub(crate) fn new(headers: &HeaderMap, extensions: Extensions, peer: Option<SocketAddr>) -> Self {
+    Self {
+      headers: copy_headers(headers),
+      extensions,
+      peer,
+    }
+  }
+
+  /// Borrows a value the HTTP host or middleware attached to the request.
+  /// Middleware must bound what it inserts. The header limit does not cover extensions.
+  /// A value that shares the request's bytes, such as a clone of a request `HeaderValue`,
+  /// `Uri` or `HeaderMap`, keeps the host's whole HTTP read buffer alive until authentication
+  /// ends. If you need data from the request, insert an owned value derived from it.
+  /// Destructors must not panic. A panic can skip other extension destructors.
+  #[must_use]
+  pub fn extension<T: Send + Sync + 'static>(&self) -> Option<&T> {
+    self.extensions.get()
   }
 
   /// The first value of header `name`, compared without case.
@@ -157,7 +210,8 @@ impl RequestContext {
     self.headers.get(name).map(|value| value.as_bytes())
   }
 
-  /// The value of cookie `name`, from every `Cookie` header of the request.
+  /// The first cookie named `name` across all `Cookie` fields, skipping each field
+  /// that fails [`HeaderValue::to_str`]. A sibling subdomain's cookie may appear first.
   #[must_use]
   pub fn cookie(&self, name: &str) -> Option<&str> {
     self
@@ -170,7 +224,8 @@ impl RequestContext {
       .find_map(|(cookie, value)| (cookie == name).then_some(value))
   }
 
-  /// The address of the peer that opened the connection, when the transport has one.
+  /// The socket peer supplied by the driver, when available. Forwarding headers
+  /// from a client cannot change this address.
   #[must_use]
   pub const fn peer(&self) -> Option<SocketAddr> {
     self.peer
@@ -182,7 +237,7 @@ impl fmt::Debug for RequestContext {
     f.debug_struct("RequestContext")
       .field("headers", &self.headers.keys().collect::<Vec<_>>())
       .field("peer", &self.peer)
-      .finish()
+      .finish_non_exhaustive()
   }
 }
 

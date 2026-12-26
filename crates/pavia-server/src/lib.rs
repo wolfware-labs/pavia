@@ -2,8 +2,9 @@
 //! authentication hooks.
 //!
 //! Panic isolation requires `panic = "unwind"`, the default. With `panic = "abort"`, a panic in
-//! a handler, authorizer or authenticator ends the process. The default panic hook prints each
-//! panic in full to stderr before the runtime catches it. The session's log limits do not apply
+//! a handler, authorizer, authenticator or request context extension destructor ends the
+//! process. The default panic hook prints each panic in full to stderr before the runtime
+//! catches it. The session's log limits do not apply
 //! to that output. Only the application should install a process-wide hook with [`std::panic::set_hook`].
 //!
 //! A typed stream error identifies where the value differs from its declared type.

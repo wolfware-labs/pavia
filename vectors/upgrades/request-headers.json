@@ -1,0 +1,20 @@
+{
+  "$schema": "../schema/upgrades.schema.json",
+  "group": "request-headers",
+  "cases": [
+    {
+      "id": "upgrade-header-limit",
+      "spec": [
+        "4.1",
+        "14"
+      ],
+      "note": "The field value alone fills the budget. Its name and overhead put the request over the limit.",
+      "binding": "any",
+      "allowed": [],
+      "development": false,
+      "origins": [],
+      "header_filler_bytes": 65536,
+      "status": 431
+    }
+  ]
+}
