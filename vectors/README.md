@@ -146,6 +146,7 @@ These cases cover HTTP responses before a session starts ([spec 4.1](../spec/pav
 | `development` | yes | Whether the loopback exception is enabled |
 | `origins` | yes | One `Origin` field per string, in order. An empty array omits the field. Keep duplicates separate. |
 | `offer` | no | Whether to offer `pavia.1`. Defaults to true. |
+| `header_filler_bytes` | no | Add one `x-fill` field with this many ASCII `a` bytes. Check that the count is an integer from 1 through 65,536 before allocating the value. |
 | `status` | yes | Expected HTTP status. A successful WebSocket upgrade returns 101 and selects `pavia.1`. |
 
 ## Scripts (`scripts/`)

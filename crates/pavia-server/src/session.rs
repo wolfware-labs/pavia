@@ -31,7 +31,7 @@ use tokio::sync::mpsc;
 use tokio::task::{self, AbortHandle, JoinError, JoinSet};
 use tokio::time::{Instant, sleep_until};
 
-use crate::auth::{AuthFailure, Authenticator, Authorizer, Principal};
+use crate::auth::{AuthFailure, Authenticator, Authorizer, Principal, RequestContext};
 use crate::manifest::manifest_shape;
 use crate::methods::{
   Accepts, ClientMethods, Delivered, EndpointContext, Finished, Handler, HandlerContext, HandlerError, Kind, MethodEntry,
@@ -45,7 +45,7 @@ mod failures;
 mod lane;
 mod outgoing;
 
-use failures::{Caught, Failure, FailureLog, Fault, Scope, report_authentication};
+use failures::{Caught, Failure, FailureLog, Fault, Scope, drop_or_forget, dropped, report_authentication};
 use lane::Lane;
 use outgoing::Outgoing;
 
@@ -54,7 +54,37 @@ const QUEUE_OVERFLOW: Input = Input::Command(Command::Close {
   msg: None,
 });
 
-type Authenticating<'a> = Caught<'a, Result<Principal, AuthFailure>>;
+type Authentication = Result<Principal, AuthFailure>;
+type Authenticating<'a> = Caught<'a, Result<Authentication, Fault>>;
+
+#[derive(Default)]
+struct PendingRequest(Option<RequestContext>);
+
+impl PendingRequest {
+  async fn authenticate(mut self, authenticator: &impl Authenticator, auth: Option<Auth>) -> Result<Authentication, Fault> {
+    let context = self.0.as_ref().expect("authentication owns the upgrade request");
+    let result = authenticator.authenticate(auth.as_ref(), context).await;
+    self.release()?;
+    Ok(result)
+  }
+
+  fn release(&mut self) -> Result<(), Fault> {
+    if let Some(context) = self.0.take() {
+      dropped(context).map_err(|payload| Fault::panic(Failure::RequestDropPanic, payload))?;
+    }
+    Ok(())
+  }
+}
+
+impl Drop for PendingRequest {
+  fn drop(&mut self) {
+    if std::thread::panicking() {
+      drop_or_forget(self.0.take());
+    } else if let Err(fault) = self.release() {
+      report_authentication(&fault);
+    }
+  }
+}
 
 /// Runs a server session on `transport` until it ends.
 ///
@@ -167,6 +197,15 @@ type Authenticating<'a> = Caught<'a, Result<Principal, AuthFailure>>;
 /// its original close reason. The application remains responsible for shared state, including
 /// state in the authenticator and authorizer.
 ///
+/// The session takes the request context from the transport and releases it when authentication
+/// ends, before WELCOME or REJECT. A panic while dropping the context is logged as
+/// `request context drop panicked`, unless an authenticator panic is already being handled; then
+/// only the authenticator's panic is logged. The session closes with INTERNAL when the drop
+/// follows an authenticator that returned, whatever it answered, or that panicked while running.
+/// In every other ending the session ends as it would have without the drop panic: with
+/// HANDSHAKE_TIMEOUT at the handshake deadline, with the close code of a bad HELLO, or with no
+/// close frame when the connection is lost.
+///
 /// When a deadline has passed and a whole message is already readable, the message goes in
 /// first: a late poll of this task is not the peer's silence. Past the idle deadline, a waiting
 /// message moves it instead of ending the session with IDLE_TIMEOUT, and a waiting CLOSE is
@@ -236,7 +275,7 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
     handshake: Instant::from_std(session.poll_timeout().expect("a new server session has a handshake deadline")),
     grace,
   };
-  let context = transport.context().clone();
+  let mut request = PendingRequest(Some(transport.take_context()));
   let authentication_fault = Arc::new(OnceLock::new());
   let mut authenticating: Option<Authenticating<'_>> = None;
   loop {
@@ -251,7 +290,7 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
       answer = async { authenticating.as_mut().expect("guarded by the branch condition").await },
         if authenticating.is_some() => {
         answered = true;
-        Some(match answer {
+        Some(match answer.flatten() {
           Ok(Ok(principal)) => {
             let input = authenticated(&principal, session_id::generate());
             calls.principal = Arc::new(principal);
@@ -303,14 +342,15 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
     match carry_out(&mut session, &mut transport, &mut membership, &mut calls, &mut inbox, &writes).await {
       Step::Continue => {}
       Step::Authenticate(auth) => {
-        let context = &context;
+        let context = std::mem::take(&mut request);
         authenticating = Some(Caught::start(
           Failure::AuthenticatorPanic,
           Some(Arc::clone(&authentication_fault)),
-          || Box::pin(async move { authenticator.authenticate(auth.as_ref(), context).await }),
+          || Box::pin(context.authenticate(authenticator, auth)),
         ));
       }
       Step::Ended(ending) => {
+        drop(request);
         drop(authenticating);
         if let Some(fault) = authentication_fault.get() {
           report_authentication(fault);

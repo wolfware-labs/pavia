@@ -31,7 +31,8 @@
         "development": {"type": "boolean"},
         "origins": {"type": "array", "items": {"type": "string", "pattern": "^[^\\r\\n]*$"}},
         "offer": {"type": "boolean"},
-        "status": {"enum": [101, 200, 400, 403, 425, 426]}
+        "header_filler_bytes": {"type": "integer", "minimum": 1, "maximum": 65536},
+        "status": {"enum": [101, 200, 400, 403, 425, 426, 431]}
       },
       "allOf": [
         {"if": {"properties": {"status": {"const": 101}}}, "then": {"properties": {"binding": {"const": "ws"}}}},

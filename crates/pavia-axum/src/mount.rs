@@ -2,7 +2,7 @@ use std::sync::{Arc, Once};
 
 use axum::Router;
 use axum::body::Body;
-use axum::extract::{ConnectInfo, Request};
+use axum::extract::{ConnectInfo, OriginalUri, Request};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::any;
@@ -20,6 +20,8 @@ use crate::Peer;
 /// Use [`crate::serve()`] to supply [`ConnectInfo<Peer>`] and bound the wait for the HTTP
 /// request head. Without peer information both paths return 500 and the router logs the
 /// configuration error once. The session handshake deadline counts from accept.
+/// The router removes axum's [`OriginalUri`] before the endpoint sees the request, so the request
+/// context holds no copy of the URI.
 /// With peer information but no [`Handover`], as with [`axum::serve()`], Pavia responses
 /// have no write bound and the router logs one error per mount.
 ///
@@ -37,7 +39,7 @@ where
   let contract = literal(&endpoint.config().contract_path());
   let missing = Arc::new(Once::new());
   let unbounded = Arc::new(Once::new());
-  let handler = any(move |request: Request| {
+  let handler = any(move |mut request: Request| {
     let response = match request.extensions().get::<ConnectInfo<Peer>>().copied() {
       Some(ConnectInfo(peer)) => {
         if request.extensions().get::<Handover>().is_none() {
@@ -45,6 +47,7 @@ where
             tracing::error!("missing Handover, Pavia responses have no write bound; serve the router with pavia_axum::serve");
           });
         }
+        request.extensions_mut().remove::<OriginalUri>();
         endpoint.respond(request, peer.accepted(), Some(peer.addr())).map(Body::new)
       }
       None => {

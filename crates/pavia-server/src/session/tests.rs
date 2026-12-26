@@ -507,6 +507,7 @@ struct Seen {
   header: Option<Vec<u8>>,
   cookie: Option<String>,
   peer: Option<SocketAddr>,
+  extension: Option<u64>,
 }
 
 struct Recording {
@@ -538,6 +539,7 @@ impl Authenticator for Recording {
       header: context.header("x-pavia-test").map(<[u8]>::to_vec),
       cookie: context.cookie("session").map(str::to_owned),
       peer: context.peer(),
+      extension: context.extension::<u64>().copied(),
     });
     match &self.answer {
       Some(answer) => answer.clone(),
@@ -598,6 +600,297 @@ async fn rejects_with_the_code_the_authenticator_chose() {
   }
 }
 
+async fn hosted_upgrade<H, F>(
+  endpoint: Endpoint<H>,
+  peer: SocketAddr,
+  insert: impl Fn(&mut hyper::http::Extensions) + Send + Sync + 'static,
+) -> WebSocketStream<DuplexStream>
+where
+  H: Fn(Transport) -> F + Clone + Send + Sync + 'static,
+  F: Future<Output = ()> + Send + 'static,
+{
+  let (client, server) = tokio::io::duplex(4096);
+  let accepted = tokio::time::Instant::now();
+  let service = hyper::service::service_fn(move |mut request: hyper::Request<_>| {
+    insert(request.extensions_mut());
+    std::future::ready(Ok::<_, std::convert::Infallible>(endpoint.respond(
+      request,
+      accepted,
+      Some(peer),
+    )))
+  });
+  tokio::spawn(
+    hyper::server::conn::http1::Builder::new()
+      .serve_connection(hyper_util::rt::TokioIo::new(server), service)
+      .with_upgrades(),
+  );
+  open(client).await
+}
+
+enum AuthAction {
+  Accept,
+  Reject,
+  Stall,
+  StallPanickingOnDrop,
+  Panic,
+}
+
+struct ProbeAuth {
+  action: AuthAction,
+  entered: Notify,
+}
+
+impl Authenticator for ProbeAuth {
+  fn schemes(&self) -> &[String] {
+    &[]
+  }
+
+  async fn authenticate(&self, _: Option<&Auth>, _: &RequestContext) -> Result<Principal, AuthFailure> {
+    self.entered.notify_one();
+    match self.action {
+      AuthAction::Accept => Ok(Principal::anonymous()),
+      AuthAction::Reject => Err(AuthFailure::Unauthenticated),
+      AuthAction::Stall => std::future::pending().await,
+      AuthAction::StallPanickingOnDrop => {
+        let _guard = PanicOnDrop;
+        std::future::pending().await
+      }
+      AuthAction::Panic => panic!("auth probe"),
+    }
+  }
+}
+
+struct Probe {
+  socket: WebSocketStream<DuplexStream>,
+  released: Arc<AtomicBool>,
+  auth: Arc<ProbeAuth>,
+  cancel: Arc<Notify>,
+}
+
+async fn probe(action: AuthAction, panic_on_drop: bool) -> Probe {
+  let auth = Arc::new(ProbeAuth {
+    action,
+    entered: Notify::new(),
+  });
+  let cancel = Arc::new(Notify::new());
+  let policy = Arc::clone(&auth);
+  let stop = Arc::clone(&cancel);
+  let (methods, _) = chat();
+  let endpoint = Endpoint::new(Config::new("/rt", &short_timeout().validate().unwrap()), move |transport| {
+    let auth = Arc::clone(&policy);
+    let cancel = Arc::clone(&stop);
+    let methods = Arc::clone(&methods);
+    async move {
+      let registry = Registry::new();
+      let authorizer = Arc::new(AllowAll);
+      tokio::select! {
+        _ = run(transport, &registry, &methods, &*auth, &authorizer) => {}
+        () = cancel.notified() => {}
+      }
+    }
+  });
+  let released = Arc::new(AtomicBool::new(false));
+  let flag = Arc::clone(&released);
+  let socket = hosted_upgrade(endpoint, SocketAddr::from(([192, 0, 2, 7], 1234)), move |extensions| {
+    let release = Dropped(Arc::clone(&flag));
+    extensions.insert(Arc::new((release, panic_on_drop.then(|| PanicOnDrop))));
+  })
+  .await;
+  assert!(!released.load(Ordering::SeqCst));
+  Probe {
+    socket,
+    released,
+    auth,
+    cancel,
+  }
+}
+
+#[tokio::test(start_paused = true)]
+async fn drops_context_before_welcome_or_reject() {
+  let mut accepted = probe(AuthAction::Accept, false).await;
+  established(&mut accepted.socket).await;
+  assert!(accepted.released.load(Ordering::SeqCst));
+  send(&mut accepted.socket, call_frame(2, "chat/ping", &[0x80])).await;
+  assert_eq!(next_answer(&mut accepted.socket).await.frame_type, 0x13);
+
+  let mut rejected = probe(AuthAction::Reject, false).await;
+  send(&mut rejected.socket, hello_frame()).await;
+  assert_eq!(next_answer(&mut rejected.socket).await.frame_type, 3);
+  assert!(rejected.released.load(Ordering::SeqCst));
+}
+
+#[tokio::test(start_paused = true)]
+async fn drops_context_on_timeout_loss_and_cancellation() {
+  for during_auth in [false, true] {
+    for exit in ["timeout", "loss", "cancel"] {
+      let Probe {
+        mut socket,
+        released,
+        auth,
+        cancel,
+      } = probe(AuthAction::Stall, false).await;
+      if during_auth {
+        send(&mut socket, hello_frame()).await;
+        timeout(EXPECT_WITHIN, auth.entered.notified()).await.unwrap();
+        assert!(!released.load(Ordering::SeqCst));
+      }
+      let start = tokio::time::Instant::now();
+      match exit {
+        "timeout" => assert_eq!(closed(&mut socket).await.1, WsCloseCode::from(4012)),
+        "loss" => drop(socket),
+        "cancel" => cancel.notify_one(),
+        _ => unreachable!(),
+      }
+      eventually(|| released.load(Ordering::SeqCst), exit).await;
+      if exit != "timeout" {
+        assert!(start.elapsed() < short_timeout().handshake_timeout);
+      }
+    }
+  }
+}
+
+#[tokio::test(start_paused = true)]
+async fn drops_context_on_bad_hello_and_panic() {
+  let mut bad = probe(AuthAction::Stall, false).await;
+  send(&mut bad.socket, heartbeat_frame(0x04, &[])).await;
+  assert_eq!(closed(&mut bad.socket).await.1, WsCloseCode::from(4001));
+  assert!(bad.released.load(Ordering::SeqCst));
+  for panic_on_drop in [false, true] {
+    let mut pending = probe(AuthAction::Panic, panic_on_drop).await;
+    send(&mut pending.socket, hello_frame()).await;
+    assert_eq!(closed(&mut pending.socket).await.1, WsCloseCode::from(4008));
+    assert!(pending.released.load(Ordering::SeqCst));
+  }
+}
+
+#[tokio::test(start_paused = true)]
+async fn lingers_after_pre_hello_drop_panic() {
+  let (log, _guard) = capture_log();
+  let mut pending = probe(AuthAction::Stall, true).await;
+  let (binary, code, _) = closed(&mut pending.socket).await;
+  assert_eq!(binary, [close_frame(12)]);
+  assert_eq!(code, WsCloseCode::from(4012));
+  let stream = pending.socket.get_mut();
+  assert_eq!(stream.read(&mut [0]).await.unwrap(), 0);
+  stream.write_all(b"drained").await.unwrap();
+  assert!(pending.released.load(Ordering::SeqCst));
+  assert_failure_line(&log, "request context drop panicked panic=the panic payload is withheld");
+  assert!(!log.text().contains("panic while stopping"), "{}", log.text());
+}
+
+#[tokio::test(start_paused = true)]
+async fn reports_request_drop_panic_after_authentication_starts() {
+  for (action, code) in [
+    (AuthAction::Accept, 4008),
+    (AuthAction::Reject, 4008),
+    (AuthAction::Stall, 4012),
+  ] {
+    let (log, _guard) = capture_log();
+    let mut pending = probe(action, true).await;
+    send(&mut pending.socket, hello_frame()).await;
+    assert_eq!(closed(&mut pending.socket).await.1, WsCloseCode::from(code));
+    assert!(pending.released.load(Ordering::SeqCst));
+    assert_failure_line(&log, "request context drop panicked panic=the panic payload is withheld");
+    assert!(!log.text().contains("panic while stopping"), "{}", log.text());
+  }
+}
+
+#[tokio::test(start_paused = true)]
+async fn logs_only_the_authenticator_panic_when_the_context_drop_also_panics() {
+  let (log, _guard) = capture_log();
+  let mut pending = probe(AuthAction::Panic, true).await;
+  send(&mut pending.socket, hello_frame()).await;
+  assert_eq!(closed(&mut pending.socket).await.1, WsCloseCode::from(4008));
+  assert!(pending.released.load(Ordering::SeqCst));
+  assert_failure_line(&log, "authenticator panicked panic=auth probe");
+  assert!(!log.text().contains("request context drop panicked"), "{}", log.text());
+}
+
+#[tokio::test(start_paused = true)]
+async fn reports_request_drop_panic_on_bad_hello() {
+  let (log, _guard) = capture_log();
+  let mut pending = probe(AuthAction::Stall, true).await;
+  send(&mut pending.socket, heartbeat_frame(0x04, &[])).await;
+  assert_eq!(closed(&mut pending.socket).await.1, WsCloseCode::from(4001));
+  assert!(pending.released.load(Ordering::SeqCst));
+  assert_failure_line(&log, "request context drop panicked panic=the panic payload is withheld");
+  assert!(!log.text().contains("panic while stopping"), "{}", log.text());
+}
+
+#[tokio::test(start_paused = true)]
+async fn reports_request_drop_panic_on_lost_connection() {
+  for during_auth in [false, true] {
+    let (log, _guard) = capture_log();
+    let Probe {
+      mut socket,
+      released,
+      auth,
+      ..
+    } = probe(AuthAction::Stall, true).await;
+    if during_auth {
+      send(&mut socket, hello_frame()).await;
+      timeout(EXPECT_WITHIN, auth.entered.notified()).await.unwrap();
+    }
+    socket.get_mut().shutdown().await.unwrap();
+    let mut bytes = Vec::new();
+    timeout(EXPECT_WITHIN, socket.get_mut().read_to_end(&mut bytes))
+      .await
+      .unwrap()
+      .unwrap();
+    assert!(bytes.is_empty(), "{bytes:?}");
+    assert!(released.load(Ordering::SeqCst));
+    assert_failure_line(&log, "request context drop panicked panic=the panic payload is withheld");
+    assert!(!log.text().contains("panic while stopping"), "{}", log.text());
+  }
+}
+
+#[tokio::test(start_paused = true)]
+async fn logs_only_the_authenticator_drop_panic_when_the_context_drop_also_panics() {
+  let (log, _guard) = capture_log();
+  let mut pending = probe(AuthAction::StallPanickingOnDrop, true).await;
+  send(&mut pending.socket, hello_frame()).await;
+  timeout(EXPECT_WITHIN, pending.auth.entered.notified()).await.unwrap();
+  assert_eq!(closed(&mut pending.socket).await.1, WsCloseCode::from(4012));
+  assert!(pending.released.load(Ordering::SeqCst));
+  assert_failure_line(&log, "authenticator panicked panic=panic while stopping");
+  assert!(!log.text().contains("request context drop panicked"), "{}", log.text());
+}
+
+#[tokio::test]
+async fn passes_supplied_peer_to_authenticator() {
+  let peer = SocketAddr::from(([192, 0, 2, 17], 1234));
+  let auth = Recording::answering(Some(Ok(Principal::anonymous())));
+  let (endpoint, _) = recording_with(
+    &Registry::new(),
+    MethodRegistry::new(),
+    SessionConfig::default(),
+    Arc::clone(&auth),
+    Arc::new(AllowAll),
+  );
+  let mut socket = hosted_upgrade(endpoint, peer, |_| {}).await;
+  established(&mut socket).await;
+  assert_eq!(auth.seen()[0].peer, Some(peer));
+}
+
+#[tokio::test]
+async fn passes_request_extensions_to_authenticator() {
+  let peer = SocketAddr::from(([192, 0, 2, 17], 1234));
+  let auth = Recording::answering(Some(Ok(Principal::anonymous())));
+  let (endpoint, _) = recording_with(
+    &Registry::new(),
+    MethodRegistry::new(),
+    SessionConfig::default(),
+    Arc::clone(&auth),
+    Arc::new(AllowAll),
+  );
+  let mut socket = hosted_upgrade(endpoint, peer, |extensions| {
+    extensions.insert(7_u64);
+  })
+  .await;
+  established(&mut socket).await;
+  assert_eq!(auth.seen()[0].extension, Some(7));
+}
+
 #[tokio::test]
 async fn gives_the_authenticator_the_credential_and_the_upgrade_request() {
   let authenticator = Recording::answering(Some(Ok(Principal::for_user("u-42"))));
@@ -613,6 +906,7 @@ async fn gives_the_authenticator_the_credential_and_the_upgrade_request() {
       header: Some(b"yes".to_vec()),
       cookie: Some("c00kie".into()),
       peer: Some(local),
+      extension: None,
     }]
   );
 }
@@ -4398,9 +4692,11 @@ fn report_composes_the_line_of_each_reachable_failure() {
   ] {
     let fault = match failure {
       Failure::Unexpected | Failure::Unencodable => Fault::error(failure, Box::new(io::Error::other("oops"))),
-      Failure::HandlerPanic | Failure::AuthorizerPanic | Failure::AuthenticatorPanic | Failure::ServerPanic => {
-        Fault::panic(failure, Box::new("oops"))
-      }
+      Failure::HandlerPanic
+      | Failure::AuthorizerPanic
+      | Failure::AuthenticatorPanic
+      | Failure::RequestDropPanic
+      | Failure::ServerPanic => Fault::panic(failure, Box::new("oops")),
     };
     {
       let (log, _guard) = capture_log();
@@ -4429,6 +4725,12 @@ fn report_composes_the_line_of_each_reachable_failure() {
   let (log, _guard) = capture_log();
   report_authentication(&Fault::panic(Failure::AuthenticatorPanic, Box::new("oops")));
   assert_failure_line(&log, "authenticator panicked panic=oops");
+  let (log, _guard) = capture_log();
+  let dropped = Fault::panic(Failure::RequestDropPanic, Box::new("sid=secret-cookie"));
+  report_authentication(&dropped);
+  assert_failure_line(&log, "request context drop panicked panic=the panic payload is withheld");
+  assert!(!log.text().contains("secret-cookie"), "{}", log.text());
+  assert!(!dropped.message().contains("secret-cookie"), "{}", dropped.message());
 }
 
 #[tokio::test]

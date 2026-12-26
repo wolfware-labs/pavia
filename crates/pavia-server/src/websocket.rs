@@ -13,6 +13,7 @@
 //!  HTTP/2 or HTTP/3 on {path}, any method except CONNECT            ──▶ 405, Allow: CONNECT
 //!  HTTP/1.1 upgrade with a disallowed or repeated Origin            ──▶ 403, Connection: close
 //!  HTTP/2 or HTTP/3 CONNECT with a disallowed or repeated Origin    ──▶ 403
+//!  otherwise valid upgrade above the 64 KiB header limit            ──▶ 431
 //!  valid upgrade without a server upgrade handle                    ──▶ 500
 //!  GET {path}, Upgrade: websocket, Sec-WebSocket-Protocol: pavia.1  ──▶ 101, pavia.1 echoed
 //!  GET {path}, upgrade without pavia.1                              ──▶ 400
@@ -56,7 +57,7 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode as WsClos
 use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 use tokio_tungstenite::tungstenite::{self, Message};
 
-use crate::auth::RequestContext;
+use crate::auth::{RequestContext, headers_fit};
 use crate::origin::AllowedOrigins;
 
 /// The WebSocket subprotocol of framing version 1 (§4.3).
@@ -365,6 +366,8 @@ where
   /// The response table in [`crate::websocket`] covers the endpoint, the contract
   /// and other paths. An otherwise valid upgrade without an [`OnUpgrade`] extension gets 500.
   /// A successful upgrade starts the transport handler on a separate task.
+  /// On upgrade, every extension left on the request moves into the `RequestContext`, so hyper's
+  /// `preserve_header_case` map can keep the entire read buffer alive until authentication ends.
   ///
   /// # Panics
   ///
@@ -400,6 +403,9 @@ where
       Ok(accept) => accept,
       Err(refusal) => return refusal.map(|()| Full::default()),
     };
+    if !headers_fit(request.headers().iter()) {
+      return status(StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE);
+    }
     let Some(upgrade) = request.extensions_mut().remove::<OnUpgrade>() else {
       return status(StatusCode::INTERNAL_SERVER_ERROR);
     };
@@ -407,7 +413,8 @@ where
     if let Some(handover) = &task_handover {
       handover.switching(accepted + self.config.session().handshake_timeout());
     }
-    let context = RequestContext::new(request.headers().clone(), peer);
+    let (parts, _) = request.into_parts();
+    let context = RequestContext::new(&parts.headers, parts.extensions, peer);
     let handler = self.handler.clone();
     let config = Arc::clone(&self.config);
     let limits = WebSocketConfig::default()
@@ -423,7 +430,7 @@ where
           socket,
           pong_owed: false,
           accepted,
-          context,
+          context: Some(context),
           config,
         })
         .await;
@@ -847,7 +854,7 @@ pub struct Transport {
   socket: WebSocketStream<TokioIo<Upgraded>>,
   pong_owed: bool,
   accepted: Instant,
-  context: RequestContext,
+  context: Option<RequestContext>,
   config: Arc<Config>,
 }
 
@@ -870,10 +877,10 @@ impl Transport {
     self.config.session()
   }
 
-  /// The upgrade request this transport arrived on.
+  /// Moves out the upgrade request this transport arrived on, for the one session that runs on it.
   #[must_use]
-  pub(crate) const fn context(&self) -> &RequestContext {
-    &self.context
+  pub(crate) fn take_context(&mut self) -> RequestContext {
+    self.context.take().expect("one session per transport")
   }
 
   /// The next data message, or `None` once the peer closed the WebSocket or the connection ended.

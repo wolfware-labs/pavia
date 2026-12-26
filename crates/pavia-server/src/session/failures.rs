@@ -47,6 +47,7 @@ pub(super) enum Failure {
   Unexpected,
   Unencodable,
   AuthenticatorPanic,
+  RequestDropPanic,
   ServerPanic,
 }
 
@@ -56,7 +57,8 @@ impl Failure {
       Self::HandlerPanic => "handler panicked",
       Self::AuthorizerPanic => "authorizer panicked",
       Self::Unexpected | Self::Unencodable => "failed unexpectedly",
-      Self::AuthenticatorPanic => "panicked",
+      Self::AuthenticatorPanic => "authenticator panicked",
+      Self::RequestDropPanic => "request context drop panicked",
       Self::ServerPanic => "panicked in server code",
     }
   }
@@ -137,10 +139,14 @@ impl Fault {
 
   pub(super) fn panic(failure: Failure, payload: Box<dyn Any + Send>) -> Self {
     let mut text = Bounded::default();
-    let _ = text.write_str(if failure == Failure::ServerPanic {
-      "server code panicked"
-    } else {
-      panic_message(&*payload)
+    let _ = text.write_str(match failure {
+      Failure::ServerPanic => "server code panicked",
+      Failure::RequestDropPanic => "the panic payload is withheld",
+      Failure::HandlerPanic
+      | Failure::AuthorizerPanic
+      | Failure::AuthenticatorPanic
+      | Failure::Unexpected
+      | Failure::Unencodable => panic_message(&*payload),
     });
     drop_or_forget(payload);
     Self {
@@ -162,11 +168,11 @@ impl Fault {
   }
 }
 
-fn dropped<T>(value: T) -> std::thread::Result<()> {
+pub(super) fn dropped<T>(value: T) -> std::thread::Result<()> {
   catch_unwind(AssertUnwindSafe(|| drop(value)))
 }
 
-fn drop_or_forget<T>(value: T) {
+pub(super) fn drop_or_forget<T>(value: T) {
   if let Err(payload) = dropped(value) {
     std::mem::forget(payload);
   }
@@ -235,7 +241,7 @@ pub(super) enum Scope<'a> {
 }
 
 pub(super) fn report_authentication(fault: &Fault) {
-  tracing::error!(panic = %log_text(&fault.text), "authenticator {}", fault.failure.phrase());
+  tracing::error!(panic = %log_text(&fault.text), "{}", fault.failure.phrase());
 }
 
 #[derive(Default)]
@@ -257,7 +263,11 @@ impl FailureLog {
     let phrase = fault.failure.phrase();
     match fault.failure {
       Failure::Unexpected | Failure::Unencodable => tracing::error!(session, stream, method, error = %text, "{what} {phrase}"),
-      Failure::HandlerPanic | Failure::AuthorizerPanic | Failure::AuthenticatorPanic | Failure::ServerPanic => {
+      Failure::HandlerPanic
+      | Failure::AuthorizerPanic
+      | Failure::AuthenticatorPanic
+      | Failure::RequestDropPanic
+      | Failure::ServerPanic => {
         tracing::error!(session, stream, method, panic = %text, "{what} {phrase}")
       }
     }

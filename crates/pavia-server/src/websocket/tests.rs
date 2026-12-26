@@ -255,6 +255,16 @@ async fn matches_the_upgrade_vectors() {
         headers.push_str(field.as_str().unwrap());
         headers.push_str("\r\n");
       }
+      if let Some(count) = case.get("header_filler_bytes") {
+        let count = count
+          .as_u64()
+          .and_then(|n| usize::try_from(n).ok())
+          .filter(|n| (1..=65536).contains(n))
+          .expect("header_filler_bytes must be an integer from 1 through 65536");
+        headers.push_str("x-fill: ");
+        headers.extend(std::iter::repeat_n('a', count));
+        headers.push_str("\r\n");
+      }
       let response = head(&mut connection(config), &upgrade_request(&headers)).await;
       let expected = case["status"].as_u64().unwrap();
       assert!(response.starts_with(&format!("HTTP/1.1 {expected} ")), "{id}: {response}");
@@ -1901,6 +1911,54 @@ async fn responds_to_a_request_of_any_body_type() {
   assert_eq!(contract.status(), StatusCode::OK);
   let body = contract.into_body().collect().await.unwrap().to_bytes();
   assert_eq!(body, manifest.render().unwrap());
+}
+
+#[tokio::test]
+async fn checks_header_budget_before_spawn() {
+  let base = upgrade_request("Sec-WebSocket-Protocol: pavia.1\r\nX-Fill: \r\nX-Fill: \r\n");
+  let cost: usize = base
+    .lines()
+    .skip(1)
+    .filter_map(|line| line.split_once(": "))
+    .map(|(name, value)| name.len() + value.len() + 32)
+    .sum();
+  let exact = base.replacen("X-Fill: ", &format!("X-Fill: {}", "a".repeat(65536 - cost)), 1);
+  let over = exact.replacen("X-Fill: ", "X-Fill: a", 1);
+  let (started, mut starts) = mpsc::channel(1);
+  let endpoint = Endpoint::new(Config::new(PATH, &ValidConfig::default()), move |_| {
+    started.try_send(()).unwrap();
+    async {}
+  });
+  let (mut client, server) = tokio::io::duplex(128 << 10);
+  client.write_all(over.as_bytes()).await.unwrap();
+  tokio::spawn(async move { endpoint.serve_connection(server, None).await.unwrap() });
+  let response = head(&mut client, "").await;
+  assert!(response.starts_with("HTTP/1.1 431 "));
+  assert!(!response.contains("101 Switching Protocols"));
+  drop(client);
+  assert_eq!(tokio::time::timeout(EXPECT_WITHIN, starts.recv()).await.unwrap(), None);
+  assert!(raw(&exact).await.starts_with("HTTP/1.1 101 "));
+}
+
+#[tokio::test]
+async fn checks_header_budget_after_protocol_refusals_and_before_upgrade_handle() {
+  let endpoint = Endpoint::new(published(&manifest()), session);
+  let accepted = tokio::time::Instant::now();
+  let mut upgrade = "ws://localhost/rt".into_client_request().unwrap();
+  upgrade
+    .headers_mut()
+    .insert(header::SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static(SUBPROTOCOL));
+  let filler = HeaderValue::from_bytes(&vec![b'a'; 65536]).unwrap();
+  upgrade.headers_mut().insert("x-fill", filler.clone());
+  let response = endpoint.respond(upgrade.clone(), accepted, None);
+  assert_eq!(response.status(), StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE);
+  assert!(response.into_body().collect().await.unwrap().to_bytes().is_empty());
+  upgrade.headers_mut().insert("early-data", HeaderValue::from_static("1"));
+  assert_eq!(endpoint.respond(upgrade, accepted, None).status(), StatusCode::TOO_EARLY);
+  for (path, expected) in [(PATH, StatusCode::UPGRADE_REQUIRED), (CONTRACT, StatusCode::OK)] {
+    let request = Request::get(path).header("x-fill", &filler).body(()).unwrap();
+    assert_eq!(endpoint.respond(request, accepted, None).status(), expected);
+  }
 }
 
 #[tokio::test]
