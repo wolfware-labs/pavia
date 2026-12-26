@@ -310,6 +310,14 @@ fn checks_container_depth_and_destination_storage() {
 }
 
 #[test]
+fn reports_the_key_of_a_failed_map_write() {
+  let values = BTreeMap::from([(String::from("key"), Timestamp::from_unix_millis(i64::MAX))]);
+  let error = to_value(&values).unwrap_err();
+  assert_eq!(error.problem(), &Problem::Value(ValueError::OutOfRange("timestamp")));
+  assert_eq!(error.at(), r#"$["key"]"#);
+}
+
+#[test]
 fn charges_hash_map_buckets_before_reserving() {
   let mut limits = DataLimits {
     max_decoded: 0,

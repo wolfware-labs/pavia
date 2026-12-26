@@ -283,6 +283,48 @@ fn rejects_attributes() {
 }
 
 #[test]
+fn rejects_non_literal_trait_documentation() {
+  assert_expansion(
+    Server,
+    "",
+    "#[doc(hidden)] trait Api {}",
+    &[("hidden", "expected literal documentation", "#[doc(hidden)]")],
+  );
+}
+
+#[test]
+fn rejects_rename_on_the_trait_itself() {
+  assert_expansion(
+    Server,
+    "",
+    r#"#[pavia(rename = "x")] trait Api {}"#,
+    &[("trait_rename", "expected `docs` on a trait", "rename")],
+  );
+}
+
+#[test]
+fn rejects_result_without_arguments() {
+  assert_expansion(
+    Server,
+    "",
+    "trait Api { async fn call(&self) -> Result; }",
+    &[("bare_result", RESULT, "Result")],
+  );
+}
+
+#[test]
+fn reports_an_overlong_generated_argument_name() {
+  let prefix = "__PaviaArgs";
+  let params = (prefix.len()..=255)
+    .map(|len| format!("{prefix}{}: u8", "_".repeat(len - prefix.len())))
+    .collect::<Vec<_>>()
+    .join(", ");
+  let input = format!("trait Api {{ async fn call(&self, {params}); }}");
+  let error = expand_trait(Default::default(), input.parse().unwrap(), Server).unwrap_err();
+  assert_eq!(error.to_string(), TOO_LONG);
+}
+
+#[test]
 fn rejects_traits() {
   assert_expansion(
     Server,

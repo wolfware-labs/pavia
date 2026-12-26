@@ -69,6 +69,13 @@ fn expansion_reads_through_shape_operations() {
 }
 
 #[test]
+fn writes_an_empty_enum_with_an_empty_match() {
+  let input = parse_quote! { enum Never {} };
+  let output = expand(&input).unwrap().to_string();
+  assert!(output.contains("match * self { }"), "{output}");
+}
+
+#[test]
 fn reaches_the_contract_crate_only_through_the_given_path() {
   for input in &inputs() {
     let output = expand(input).unwrap().to_string();
