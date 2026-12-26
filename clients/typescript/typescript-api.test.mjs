@@ -499,6 +499,31 @@ test("overloads from separate script files keep the same order whatever the dire
   assert.match(sorted.get("index.txt"), /string\): string[\s\S]*number\): number/);
 });
 
+test("refuses an export key with an upper-case letter that could collide on another file system", () => {
+  const { entry, render } = fixture();
+  entry(".", "export {};");
+  entry("./Index", "export type A = string;");
+  assert.throws(render, { message: "unsupported entry ./Index" });
+});
+
+test("refuses an export key that differs from another only in case", () => {
+  const { entry, render } = fixture();
+  entry(".", "export {};");
+  entry("./wire", "export type A = string;");
+  entry("./Wire", "export type B = string;");
+  assert.throws(render, { message: "unsupported entry ./Wire" });
+});
+
+test("a link and the file limit report the same error whatever the directory order", () => {
+  const { entry, render, write, link } = fixture();
+  entry(".", "export {};");
+  link("dist/a-link.d.ts");
+  for (let i = 0; i < 260; i++) write("dist/f" + i + ".map", "");
+  const message = "expected a regular file: /pkg/dist/a-link.d.ts";
+  assert.throws(render, { message });
+  assert.throws(() => render({ reverse: true }), { message });
+});
+
 test("accepts a nested target under dist", () => {
   const { entry, render } = fixture();
   entry(".", "export {};");

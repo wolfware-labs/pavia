@@ -47,6 +47,10 @@ export function nativeFs(mounts) {
   };
 }
 
+function byName(a, b) {
+  return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+}
+
 function readPackage(fs, workspace) {
   const root = PACKAGE_ROOT;
   let count = 0;
@@ -67,7 +71,7 @@ function readPackage(fs, workspace) {
   const files = new Map();
   function visit(dir) {
     if (!fs.lstat(dir).isDirectory()) throw new Error("expected a directory: " + dir);
-    for (const item of fs.readdir(dir)) {
+    for (const item of fs.readdir(dir).sort(byName)) {
       const file = posix.join(dir, item.name);
       if (item.isDirectory()) visit(file);
       else {
@@ -80,7 +84,7 @@ function readPackage(fs, workspace) {
   const inventory = [JSON.stringify({ name, type, main, types })];
   const entries = [];
   for (const key of Object.keys(exports).sort()) {
-    if (key !== "." && !/^\.\/[\w-]+$/.test(key)) throw new Error("unsupported entry " + key);
+    if (key !== "." && !/^\.\/[a-z0-9-]+$/.test(key)) throw new Error("unsupported entry " + key);
     if (key === "./index" || key === "./files") throw new Error("listing collision for " + key);
     const targets = exports[key];
     const source = targets?.["@pavia/source"];
@@ -125,7 +129,7 @@ function graph(fs, files, js) {
     ...settings.options, customConditions: [], types: [], skipLibCheck: false, skipDefaultLibCheck: true,
     allowJs: js, noLib: js, lib: js ? undefined : settings.options.lib, noEmit: true,
   };
-  const names = [...files.keys()].filter((file) => file.endsWith(js ? ".js" : ".d.ts")).sort();
+  const names = [...files.keys()].filter((file) => file.endsWith(js ? ".js" : ".d.ts"));
   const dirs = new Set([LIB_ROOT, ...names.map((name) => posix.dirname(name))]);
   const sources = new Set(names);
   const host = {
@@ -168,7 +172,7 @@ function graph(fs, files, js) {
     const source = program.getSourceFile(file);
     const module = checker.getSymbolAtLocation(source);
     if (!module) throw new Error("missing module " + file);
-    return checker.getExportsOfModule(module).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+    return checker.getExportsOfModule(module).sort(byName);
   }
   function resolveAlias(symbol, file) {
     const resolved = symbol?.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
