@@ -155,13 +155,16 @@ API change” only if the exposed contract is unchanged. Describe any API change
 ### First comparison with 0.2.0
 
 On 2026-12-26 the committed listings were compared with the published `@pavia/client` 0.2.0
-package. `DIR` stands for a new, empty local folder.
+package. `DIR` stands for the absolute path of a new, empty local folder. Run the commands from the
+repository root.
 
 ```sh
+mkdir -p DIR/npm DIR/extract
 (cd DIR/npm && npm pack @pavia/client@0.2.0 --ignore-scripts --json)
 npm view @pavia/client@0.2.0 dist.integrity
-mkdir DIR/extract
+node -e 'const c=require("node:crypto"),b=require("node:fs").readFileSync(process.argv[1]);console.log("sha512-"+c.createHash("sha512").update(b).digest("base64"));console.log(c.createHash("sha256").update(b).digest("hex"))' DIR/npm/pavia-client-0.2.0.tgz
 tar -xzf DIR/npm/pavia-client-0.2.0.tgz -C DIR/extract
+cd clients/typescript
 node check-typescript-api.mjs --packed DIR/extract/package
 ```
 
@@ -171,10 +174,11 @@ The registry reports this integrity value:
 sha512-zj4D2sAviTvtgtJlyjtUjhljdrty2p+jd1QDqzOoAkiBwCBZDlNoieJTi2ryuwh3kQVFE1wYELKk1mEGmcOV5w==
 ```
 
-The SHA-512 of `pavia-client-0.2.0.tgz` matched it. The SHA-256 of the tarball is
+The `node -e` command prints the SHA-512 of `pavia-client-0.2.0.tgz` in that form, then its SHA-256.
+The SHA-512 matched it. The SHA-256 of the tarball is
 `f19ca2b61e4df2e4f4bd92092a19228ffb93c77a72d48ecce4656d5a3d3e1e1c`. The checker printed
-`check-typescript-api: 4 listings match`. The committed listings differ from the package in
-nothing. The extracted package holds 77 files totaling 1,192,093 bytes, as counted above.
+`check-typescript-api: 4 listings match`. The committed listings differ from the package in nothing.
+The extracted package holds 77 files totaling 1,192,093 bytes, as counted above.
 
 ## R7. Review a release candidate
 
