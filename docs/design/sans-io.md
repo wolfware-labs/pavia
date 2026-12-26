@@ -52,15 +52,16 @@ Amended 2026-12-25 (#499). A hand-written `Contract` can describe a schema witho
 values. The derive emits both `Contract` and `ContractValue` from one set of attributes.
 Both traits live in `pavia-contract`, which can implement them for standard library types.
 
-The derive describes fields and variants with `Record` and `Choice` tables. The typed codec
-uses the schema as its table. Both use `Form` to check one layer and `Step` to format error
-paths. The codec carries the contract's `ValueError` in `Problem::Value`. A wire decoder can
-discard an unknown open-enum payload. The normalized conversion accepts only the remaining
-name, and the encoder refuses the catch-all.
+The derive's operations are hidden. Its `Record` and `Choice` tables are public. The typed
+codec uses the schema as its table. Both use `Form` to check one layer and
+`Step` to format error paths. The codec carries the contract's `ValueError` in `Problem::Value`.
+A wire decoder can discard an unknown open-enum payload. The normalized conversion accepts
+only the remaining name, and the encoder refuses the catch-all.
 
-Derived and manual conversions call one `ValueContext` operation per shape. The operation
-counts its container and tracks each child conversion, including the item that a tuple
-reader takes with `ItemReader::read_next`.
+Hand-written conversions use the public list and map operations on `ValueContext` for
+collections. For a struct or enum, they convert through a representation type that derives
+`Contract`. Use the same context to read or write the representation so that every child
+shares the depth and storage limits.
 
 The caller chooses a `ValueModel` for each conversion. The model takes apart or builds one
 `Node` at a time, moving child buffers without translating a second tree. The adapter in
