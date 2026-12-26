@@ -143,7 +143,7 @@ impl<const N: usize> VariantTable for Choice<N> {
 pub enum Keys {
   /// The decoder already checked, or the destination rejects duplicate keys.
   Unique,
-  /// Entries are sorted by text key. Check adjacent entries.
+  /// Sort owned entries in place. Borrowed entries must already be sorted by text key.
   Sorted,
   /// Entries can arrive in any order. Sort borrowed keys before checking.
   Any,
@@ -237,7 +237,7 @@ trait Layer: Sized {
   fn parts(self) -> Parts<Self>;
   fn name(key: Self::Value) -> Option<Self::Name>;
   fn entries(entries: Self::Entries) -> impl ExactSizeIterator<Item = (Self::Value, Self::Value)>;
-  fn sort_record(_entries: &mut Self::Entries) {}
+  fn sort_entries(_entries: &mut Self::Entries) {}
 }
 
 impl<M: ValueModel> Layer for OwnedForm<M> {
@@ -267,7 +267,7 @@ impl<M: ValueModel> Layer for OwnedForm<M> {
     entries.into_iter()
   }
 
-  fn sort_record(entries: &mut Self::Entries) {
+  fn sort_entries(entries: &mut Self::Entries) {
     entries.sort_unstable_by(|a, b| M::text(&a.0).cmp(&M::text(&b.0)));
   }
 }
@@ -316,37 +316,44 @@ fn tuple_rule<L: Layer>(layer: L, expected: usize) -> Result<L::Items, ValueErro
 type Entry<L> = (<L as Layer>::Name, <L as Layer>::Value);
 const TEXT_KEYS: ValueError = ValueError::Expected("text keys");
 
-fn map_entries<L: Layer>(layer: L) -> Result<L::Entries, ValueError> {
-  match layer.parts() {
-    Parts::Map(entries) => Ok(entries),
-    _ => Err(ValueError::Expected("a map")),
-  }
-}
-
-fn named_entries<L: Layer>(entries: L::Entries) -> impl Iterator<Item = Result<Entry<L>, ValueError>> {
-  L::entries(entries).map(|(key, item)| Ok((L::name(key).ok_or(TEXT_KEYS)?, item)))
-}
-
-fn check_repeats(mut names: Vec<&str>) -> Result<(), ValueError> {
-  names.sort_unstable();
-  if let Some(pair) = names.windows(2).find(|pair| pair[0] == pair[1]) {
-    return Err(duplicate_key(pair[0]));
-  }
-  Ok(())
-}
-
-fn map_rule<L: Layer>(layer: L, keys: Keys) -> Result<Vec<Entry<L>>, ValueError> {
-  let entries = named_entries::<L>(map_entries(layer)?).collect::<Result<Vec<_>, _>>()?;
+fn checked_keys<L: Layer>(
+  layer: L,
+  keys: Keys,
+) -> Result<impl ExactSizeIterator<Item = Result<Entry<L>, ValueError>>, ValueError> {
+  let Parts::Map(mut entries) = layer.parts() else {
+    return Err(ValueError::Expected("a map"));
+  };
+  let names = entries.as_ref().iter().map(|(key, _)| L::Model::text(key).ok_or(TEXT_KEYS));
   match keys {
-    Keys::Unique => {}
-    Keys::Any => check_repeats(entries.iter().map(|(name, _)| name.as_ref()).collect())?,
-    Keys::Sorted => {
-      if let Some(pair) = entries.windows(2).rfind(|pair| pair[0].0.as_ref() == pair[1].0.as_ref()) {
-        return Err(duplicate_key(pair[0].0.as_ref()));
+    Keys::Any => {
+      let mut names = names.collect::<Result<Vec<_>, _>>()?;
+      names.sort_unstable();
+      if let Some(pair) = names.windows(2).find(|pair| pair[0] == pair[1]) {
+        return Err(duplicate_key(pair[0]));
+      }
+    }
+    Keys::Unique | Keys::Sorted => {
+      for name in names {
+        name?;
+      }
+      if keys == Keys::Sorted {
+        L::sort_entries(&mut entries);
+        let mut previous = None;
+        for (key, _) in entries.as_ref().iter().rev() {
+          let name = L::Model::text(key).ok_or(TEXT_KEYS)?;
+          if Some(name) == previous {
+            return Err(duplicate_key(name));
+          }
+          previous = Some(name);
+        }
       }
     }
   }
-  Ok(entries)
+  Ok(L::entries(entries).map(|(key, item)| Ok((L::name(key).ok_or(TEXT_KEYS)?, item))))
+}
+
+fn map_rule<L: Layer>(layer: L, keys: Keys) -> Result<Vec<Entry<L>>, ValueError> {
+  checked_keys(layer, keys)?.collect()
 }
 
 fn record_rule<L: Layer>(
@@ -357,40 +364,19 @@ fn record_rule<L: Layer>(
   slots: &mut [FieldSlot<Entry<L>>],
 ) -> Result<(), ValueError> {
   assert_eq!(table.field_shapes().len(), slots.len());
-  let mut entries = map_entries(layer)?;
-  match keys {
-    Keys::Unique => {}
-    Keys::Sorted => L::sort_record(&mut entries),
-    Keys::Any => {
-      let names = entries.as_ref().iter().map(|(key, _)| L::Model::text(key).ok_or(TEXT_KEYS));
-      check_repeats(names.collect::<Result<_, _>>()?)?;
-    }
-  }
+  let entries = checked_keys(layer, keys)?;
   slots.fill_with(|| None);
-  let mut repeated = None;
-  let mut unknown = None;
-  let mut entries = named_entries::<L>(entries).peekable();
-  while let Some(entry) = entries.next() {
+  for entry in entries {
     let (key, item) = entry?;
-    if matches!(keys, Keys::Sorted) && matches!(entries.peek(), Some(Ok((next, _))) if key.as_ref() == next.as_ref()) {
-      repeated = Some(key);
-      continue;
-    }
     if let Some((index, (_, optional))) = table.field_shapes().enumerate().find(|(_, (name, _))| *name == key.as_ref()) {
       slots[index] = Some(if optional {
         FieldValue::Optional(Some((key, item)))
       } else {
         FieldValue::Required((key, item))
       });
-    } else if matches!(extras, Extras::Refuse) && unknown.is_none() {
-      unknown = Some(key);
+    } else if matches!(extras, Extras::Refuse) {
+      return Err(ValueError::UnknownField(shown(key.as_ref()).to_string()));
     }
-  }
-  if let Some(key) = repeated {
-    return Err(duplicate_key(key.as_ref()));
-  }
-  if let Some(key) = unknown {
-    return Err(ValueError::UnknownField(shown(key.as_ref()).to_string()));
   }
   for ((name, optional), slot) in table.field_shapes().zip(slots) {
     if slot.is_none() {
@@ -484,7 +470,6 @@ impl<M: ValueModel> OwnedForm<M> {
   }
 
   /// Fills the slots in declaration order with the checked entries.
-  /// With [`Keys::Sorted`], sorts the input in place before checking adjacent keys.
   ///
   /// # Errors
   ///
@@ -552,7 +537,6 @@ impl<'a, M: ValueModel> Form<'a, M> {
   }
 
   /// Fills the slots in declaration order with the checked entries.
-  /// With [`Keys::Sorted`], the input must already be sorted by key.
   ///
   /// # Errors
   ///

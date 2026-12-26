@@ -147,6 +147,12 @@ const ONE_FIELD: Record<1> = Record::new([FieldShape::required("x")]);
 const OPTIONAL_FIELD: Record<1> = Record::new([FieldShape::optional("x")]);
 
 #[test]
+fn sorted_owned_maps_find_separated_repeats() {
+  let input = OwnedForm::<Value>::Map(vec![entry("x", 1), entry("y", 2), entry("x", 3)]);
+  assert_eq!(input.map(Keys::Sorted).err(), Some(ValueError::DuplicateKey("x".into())));
+}
+
+#[test]
 fn shape_rules_return_the_checked_parts() {
   use pavia_contract::{FieldValue, Form, Reading, Variant};
 
