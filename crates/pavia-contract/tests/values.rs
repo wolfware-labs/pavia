@@ -144,6 +144,30 @@ fn maps_refuse_non_text_keys_before_duplicates() {
 
 const ONE_FIELD: Record<1> = Record::new([FieldShape::required("x")]);
 
+#[test]
+fn shape_tables_compare_by_content() {
+  use pavia_contract::{Matched, Reading, Step};
+
+  let record = Record::new([FieldShape::required("x")]);
+  assert_eq!(record, ONE_FIELD);
+  assert_ne!(record, Record::new([FieldShape::optional("x")]));
+
+  let choice = Choice::new([VariantShape::unit("Idle")]);
+  assert_eq!(choice, Choice::new([VariantShape::unit("Idle")]));
+  assert_ne!(choice, choice.clone().open());
+
+  fn check_copy<T: Copy + Eq + std::fmt::Debug>(value: T) {
+    let copy = value;
+    assert_eq!(value, copy);
+  }
+
+  check_copy(Keys::Sorted);
+  check_copy(Extras::Ignore);
+  check_copy(Reading::Normalized);
+  check_copy(Matched::Declared(0));
+  check_copy(Step::Key("x"));
+}
+
 fn context() -> ValueContext<Value> {
   ValueContext::new(3, 2, 0)
 }

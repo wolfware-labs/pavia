@@ -12,6 +12,7 @@ mod sealed {
 }
 
 /// A field's name and presence rule.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldShape {
   pub(super) name: &'static str,
   pub(super) optional: bool,
@@ -32,6 +33,7 @@ impl FieldShape {
 }
 
 /// A struct or named variant's fields in declaration order.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Record<const N: usize>(pub(super) [FieldShape; N]);
 
 impl<const N: usize> Record<N> {
@@ -63,6 +65,7 @@ impl<const N: usize> FieldTable for Record<N> {
 }
 
 /// A variant's name and payload rule.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VariantShape {
   pub(super) name: &'static str,
   pub(super) data: bool,
@@ -83,6 +86,7 @@ impl VariantShape {
 }
 
 /// An enum's declared variants, excluding the catch-all.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Choice<const N: usize> {
   pub(super) variants: [VariantShape; N],
   open: bool,
@@ -135,7 +139,7 @@ impl<const N: usize> VariantTable for Choice<N> {
 }
 
 /// How a map's keys are checked for repeats.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Keys {
   /// The decoder already checked, or the destination rejects duplicate keys.
   Unique,
@@ -146,7 +150,7 @@ pub enum Keys {
 }
 
 /// How to handle undeclared fields.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Extras {
   /// Skip extra fields when reading.
   Ignore,
@@ -155,7 +159,7 @@ pub enum Extras {
 }
 
 /// Which representations of an undeclared variant an open enum admits.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reading {
   /// Read its name and discard any payload.
   WireDecode,
@@ -166,7 +170,7 @@ pub enum Reading {
 }
 
 /// The result of looking up a variant name.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Matched {
   /// Index in the declaration table.
   Declared(usize),

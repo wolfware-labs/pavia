@@ -3,7 +3,7 @@ use std::fmt;
 use crate::manifest::shown;
 
 /// One step from a parent value to the child that failed conversion.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step<'a> {
   /// A declared field or variant.
   Field(&'a str),
