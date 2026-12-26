@@ -143,6 +143,7 @@ fn maps_refuse_non_text_keys_before_duplicates() {
 }
 
 const ONE_FIELD: Record<1> = Record::new([FieldShape::required("x")]);
+const OPTIONAL_FIELD: Record<1> = Record::new([FieldShape::optional("x")]);
 
 #[test]
 fn shape_tables_compare_by_content() {
@@ -179,7 +180,39 @@ fn write_record_requires_every_required_field() {
 }
 
 #[test]
-#[should_panic(expected = "field x read twice or not present")]
+#[should_panic(expected = "field x is optional")]
+fn required_refuses_an_optional_field_even_when_present() {
+  let input = Value(Node::Map(vec![entry("x", 1)]));
+  let _ = context().read_record(input, &OPTIONAL_FIELD, |fields| fields.required::<u8>(0));
+}
+
+#[test]
+#[should_panic(expected = "field x is optional")]
+fn required_refuses_an_absent_optional_field() {
+  let _ = context().read_record(Value(Node::Map(vec![])), &OPTIONAL_FIELD, |fields| fields.required::<u8>(0));
+}
+
+#[test]
+#[should_panic(expected = "field x read twice")]
+fn optional_field_cannot_be_read_twice() {
+  let _ = context().read_record(Value(Node::Map(vec![])), &OPTIONAL_FIELD, |fields| {
+    fields.optional::<Option<u8>>(0)?;
+    fields.optional::<Option<u8>>(0)
+  });
+}
+
+#[test]
+#[should_panic(expected = "field x read twice")]
+fn optional_cannot_reread_a_required_field() {
+  let input = Value(Node::Map(vec![entry("x", 1)]));
+  let _ = context().read_record(input, &ONE_FIELD, |fields| {
+    fields.required::<u8>(0)?;
+    fields.optional::<Option<u8>>(0)
+  });
+}
+
+#[test]
+#[should_panic(expected = "field x read twice")]
 fn required_field_cannot_be_read_twice() {
   let input = Value(Node::Map(vec![entry("x", 1)]));
   let _ = context().read_record(input, &ONE_FIELD, |fields| {
@@ -198,8 +231,9 @@ fn required_field_index_must_be_in_the_table() {
 #[test]
 #[should_panic(expected = "index out of bounds")]
 fn optional_field_index_must_be_in_the_table() {
-  let table = Record::new([FieldShape::optional("x")]);
-  let _ = context().read_record(Value(Node::Map(vec![])), &table, |fields| fields.optional::<Option<u8>>(1));
+  let _ = context().read_record(Value(Node::Map(vec![])), &OPTIONAL_FIELD, |fields| {
+    fields.optional::<Option<u8>>(1)
+  });
 }
 
 #[test]

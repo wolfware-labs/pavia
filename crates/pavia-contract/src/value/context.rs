@@ -80,7 +80,12 @@ impl<M: ValueModel> ValueContext<M> {
           values[field] = Some(item);
         }
       }
-      build(&mut FieldReader { cx, table, values })
+      build(&mut FieldReader {
+        cx,
+        table,
+        values,
+        read: [false; N],
+      })
     })
   }
 
@@ -390,9 +395,16 @@ pub struct FieldReader<'a, M: ValueModel, const N: usize> {
   cx: &'a mut ValueContext<M>,
   table: &'a Record<N>,
   values: [Option<M::Value>; N],
+  read: [bool; N],
 }
 
 impl<M: ValueModel, const N: usize> FieldReader<'_, M, N> {
+  fn take(&mut self, index: usize) -> Option<M::Value> {
+    assert!(!self.read[index], "field {} read twice", self.table.0[index].name);
+    self.read[index] = true;
+    self.values[index].take()
+  }
+
   /// Takes a required field, even if its type accepts null.
   ///
   /// # Errors
@@ -401,11 +413,13 @@ impl<M: ValueModel, const N: usize> FieldReader<'_, M, N> {
   ///
   /// # Panics
   ///
-  /// Panics if `index` is outside the table or the field was already read or is absent.
+  /// Panics if `index` is outside the table, the field is optional or the field was already read.
   pub fn required<T: ContractValue>(&mut self, index: usize) -> Result<T, ValueError> {
-    let name = self.table.0[index].name;
-    let Some(item) = self.values[index].take() else {
-      panic!("field {name} read twice or not present")
+    let field = &self.table.0[index];
+    let name = field.name;
+    assert!(!field.optional, "field {name} is optional. Use FieldReader::optional");
+    let Some(item) = self.take(index) else {
+      unreachable!("record validation requires field {name}")
     };
     self.cx.field(name, |cx| cx.read(item))
   }
@@ -418,10 +432,10 @@ impl<M: ValueModel, const N: usize> FieldReader<'_, M, N> {
   ///
   /// # Panics
   ///
-  /// Panics if `index` is outside the table.
+  /// Panics if `index` is outside the table or the field was already read.
   pub fn optional<T: ContractValue + Default>(&mut self, index: usize) -> Result<T, ValueError> {
     let name = self.table.0[index].name;
-    match self.values[index].take() {
+    match self.take(index) {
       Some(item) if !M::is_null(&item) => self.cx.field(name, |cx| cx.read(item)),
       _ => Ok(T::default()),
     }
