@@ -37,6 +37,61 @@ pub(super) fn refuse<T: ContractValue>(value: &Value, expected: ValueError) {
 }
 
 #[test]
+fn checks_text_keys_before_repeats_on_every_path() {
+  let mut table = TypeTable::new();
+  let point = table.add::<Point>();
+  let map = table.add::<BTreeMap<String, u8>>();
+  let types = table.finish().unwrap();
+  let limits = DataLimits::default();
+  let x = (Value::Text("x".into()), Value::Unsigned(1));
+  let repeated = Value::Map(vec![x.clone(), x.clone()]);
+  let error = from_value::<Point>(repeated, limits).unwrap_err();
+  assert_eq!(error.at(), "$");
+  assert_eq!(error.problem(), &Problem::Value(ValueError::DuplicateKey("x".into())));
+
+  let number = |n| (Value::Unsigned(n), Value::Unsigned(1));
+  let numbers = Value::Map(vec![number(1), number(2)]);
+  let inputs = [
+    (
+      Value::Map(vec![x.clone(), x.clone(), number(1)]),
+      Value::Map(vec![x, number(1)]),
+    ),
+    (numbers.clone(), numbers),
+  ];
+  let expected = Problem::Value(ValueError::Expected("text keys"));
+  let mut failures = Vec::new();
+  for (input, wire) in inputs {
+    let mut bytes = Vec::new();
+    data::encode(&wire, Codec::Cbor, &mut bytes).unwrap();
+    let read = |ty| decode(ty, &types, &bytes, Codec::Cbor, &limits).unwrap_err();
+    let write = |ty, codec| encode(ty, &types, &input, codec).unwrap_err();
+    let paths = [
+      (
+        "convert tree map",
+        from_value::<BTreeMap<String, u8>>(input.clone(), limits).unwrap_err(),
+      ),
+      (
+        "convert hash map",
+        from_value::<HashMap<String, u8>>(input.clone(), limits).unwrap_err(),
+      ),
+      ("convert struct", from_value::<Point>(input.clone(), limits).unwrap_err()),
+      ("decode map, data rejects repeats first", read(&map)),
+      ("decode struct, data rejects repeats first", read(&point)),
+      ("encode map CBOR", write(&map, Codec::Cbor)),
+      ("encode map JSON", write(&map, Codec::Json)),
+      ("encode struct CBOR", write(&point, Codec::Cbor)),
+      ("encode struct JSON", write(&point, Codec::Json)),
+    ];
+    for (path, error) in paths {
+      if (error.at(), error.problem()) != ("$", &expected) {
+        failures.push(format!("{path} for {input:?} returned {error:?}"));
+      }
+    }
+  }
+  assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
 fn containers_report_their_form_before_scalar_errors() {
   for value in [
     Value::Tag(99, Box::new(Value::Unsigned(0))),
