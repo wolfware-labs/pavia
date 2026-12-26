@@ -149,6 +149,30 @@ version checks and this guide in that PR. Compare the same client with both tool
 the emitted declarations and the printed diff before refreshing locally. Use “tool change, no
 API change” only if the exposed contract is unchanged. Describe any API changes separately.
 
+### First comparison with 0.2.0
+
+On 2026-12-26 the committed listings were compared with the published `@pavia/client` 0.2.0
+package. `DIR` stands for a new, empty local folder.
+
+```sh
+(cd DIR/npm && npm pack @pavia/client@0.2.0 --ignore-scripts --json)
+npm view @pavia/client@0.2.0 dist.integrity
+mkdir DIR/extract
+tar -xzf DIR/npm/pavia-client-0.2.0.tgz -C DIR/extract
+node check-typescript-api.mjs --packed DIR/extract/package
+```
+
+The registry reports this integrity value:
+
+```text
+sha512-zj4D2sAviTvtgtJlyjtUjhljdrty2p+jd1QDqzOoAkiBwCBZDlNoieJTi2ryuwh3kQVFE1wYELKk1mEGmcOV5w==
+```
+
+The SHA-512 of `pavia-client-0.2.0.tgz` matched it. The SHA-256 of the tarball is
+`f19ca2b61e4df2e4f4bd92092a19228ffb93c77a72d48ecce4656d5a3d3e1e1c`. The checker printed
+`check-typescript-api: 4 listings match`. The committed listings differ from the package in
+nothing. The extracted package holds 77 files totaling 1,192,093 bytes, as counted above.
+
 ## R7. Review a release candidate
 
 Compare the TypeScript listings with the last published package. Verify the archive against the
