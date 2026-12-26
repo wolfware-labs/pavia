@@ -525,6 +525,13 @@ fn writes_tuple_items_in_order() {
 }
 
 #[test]
+fn reports_the_tuple_index_at_the_container_limit() {
+  let mut cx = ValueContext::<Value>::new(8, 1, 0);
+  assert_eq!(cx.write(&(1_u8, vec![2_u8])).unwrap_err(), ValueError::TooDeep);
+  assert_eq!(cx.path(), "[1]");
+}
+
+#[test]
 fn reads_distinct_fields_and_rejects_repeated_names() {
   #[derive(Contract, Debug, PartialEq)]
   struct Point {

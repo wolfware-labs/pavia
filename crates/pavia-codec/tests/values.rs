@@ -318,6 +318,13 @@ fn reports_the_key_of_a_failed_map_write() {
 }
 
 #[test]
+fn reports_the_index_of_a_failed_tuple_write() {
+  let error = to_value(&(1_u8, Timestamp::from_unix_millis(i64::MAX))).unwrap_err();
+  assert_eq!(error.problem(), &Problem::Value(ValueError::OutOfRange("timestamp")));
+  assert_eq!(error.at(), "$[1]");
+}
+
+#[test]
 fn charges_hash_map_buckets_before_reserving() {
   let mut limits = DataLimits {
     max_decoded: 0,
