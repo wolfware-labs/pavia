@@ -124,6 +124,19 @@ fn conversion_and_walk_share_error_kinds() {
 }
 
 #[test]
+fn missing_fields_are_reported_before_field_types() {
+  #[derive(Contract)]
+  #[pavia(rename = "Point")]
+  struct XFirstPoint {
+    x: f64,
+    y: f64,
+  }
+
+  let value = Value::Map(vec![(Value::Text("x".into()), Value::Text("bad".into()))]);
+  conformance::refuse::<XFirstPoint>(&value, ValueError::MissingField("y".into()));
+}
+
+#[test]
 fn rejects_wrong_forms() {
   for value in [
     Value::Map(vec![]),
