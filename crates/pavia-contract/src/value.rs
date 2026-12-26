@@ -81,7 +81,8 @@ pub trait ContractValue: Contract + Sized {
   /// # Errors
   ///
   /// Invalid input can produce [`ValueError::Expected`], [`ValueError::OutOfRange`],
-  /// [`ValueError::DuplicateKey`], [`ValueError::MissingField`] or [`ValueError::UnknownVariant`].
+  /// [`ValueError::DuplicateKey`], [`ValueError::MissingField`], [`ValueError::TupleLength`]
+  /// or [`ValueError::UnknownVariant`].
   /// Exceeding a limit produces [`ValueError::TooDeep`] or [`ValueError::OverBudget`].
   /// The model and child conversions can also return their own errors.
   fn read<M: ValueModel>(value: M::Value, context: &mut ValueContext<M>) -> Result<Self, ValueError>;

@@ -28,7 +28,8 @@ pub fn to_value<T: ContractValue>(value: &T) -> Result<Value, TypedError> {
 ///
 /// The codec reports conversion failures through [`crate::Problem::Value`].
 /// Invalid input can produce [`ValueError::Expected`], [`ValueError::OutOfRange`],
-/// [`ValueError::DuplicateKey`], [`ValueError::MissingField`] or [`ValueError::UnknownVariant`].
+/// [`ValueError::DuplicateKey`], [`ValueError::MissingField`], [`ValueError::TupleLength`]
+/// or [`ValueError::UnknownVariant`].
 /// Exceeding a limit produces [`ValueError::TooDeep`] or [`ValueError::OverBudget`].
 /// Custom [`ContractValue`] implementations can return other [`ValueError`] variants.
 pub fn from_value<T: ContractValue>(value: Value, limits: DataLimits) -> Result<T, TypedError> {
