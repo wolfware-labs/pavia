@@ -11,7 +11,11 @@ import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { listings } from "./typescript-api.mjs";
 
-const tsc = join(import.meta.dirname, "node_modules/.bin/tsc");
+const compiler = join(import.meta.dirname, "node_modules/@typescript/native/bin/tsc");
+
+function link(target, path) {
+  symlinkSync(target, path, "junction");
+}
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), "pavia-api-"));
@@ -74,8 +78,8 @@ test("switching a same-spelled return type across entries breaks a caller and ch
   function check(module) {
     const types = 'import {State} from "./' + module + '.js"; export declare function read(): State;';
     entry(".", types, "export function read() {}");
-    const result = spawnSync(tsc, ["--ignoreConfig", "--strict", "--noEmit", "--target", "ES2022", "caller.ts"],
-      { cwd: root, encoding: "utf8" });
+    const args = [compiler, "--ignoreConfig", "--strict", "--noEmit", "--target", "ES2022", "caller.ts"];
+    const result = spawnSync(process.execPath, args, { cwd: root, encoding: "utf8" });
     return { result, listings: render() };
   }
   const a = check("a");
@@ -307,7 +311,7 @@ test("rejects unsupported, ambiguous and missing targets and links outside the p
   }
   manifest.exports["."] = targets;
   rmSync(join(root, targets.types));
-  symlinkSync(import.meta.filename, join(root, targets.types));
+  link(import.meta.dirname, join(root, targets.types));
   assert.throws(render, /regular file/);
 });
 
@@ -354,10 +358,6 @@ test("a shared variable statement does not expose an unrelated sibling", (t) => 
   assert.doesNotMatch(text, /secret/);
 });
 
-function link(target, path) {
-  symlinkSync(target, path, "junction");
-}
-
 function project(t, { stubCompiler = false, stubBin = "./bin/tsc.js" } = {}) {
   const { root, entry, write, manifest } = fixture(t);
   const ts = join(root, "clients/typescript");
@@ -375,14 +375,13 @@ function project(t, { stubCompiler = false, stubBin = "./bin/tsc.js" } = {}) {
     copyFileSync(join(import.meta.dirname, name), join(ts, name));
   }
   mkdirSync(join(ts, "node_modules/@typescript"), { recursive: true });
-  const compiler = join(ts, "node_modules/@typescript/native");
   if (stubCompiler) {
     const bin = stubBin ? { tsc: stubBin } : undefined;
     write("clients/typescript/node_modules/@typescript/native/package.json", JSON.stringify({
       name: "@typescript/native", exports: { "./package.json": "./package.json" }, bin,
     }));
     write("clients/typescript/node_modules/@typescript/native/bin/tsc.js", 'console.log("Version 7.0.1");\n');
-  } else link(join(import.meta.dirname, "node_modules/@typescript/native"), compiler);
+  } else link(join(import.meta.dirname, "node_modules/@typescript/native"), join(ts, "node_modules/@typescript/native"));
   link(join(import.meta.dirname, "node_modules/typescript"), join(ts, "node_modules/typescript"));
   const update = { PAVIA_UPDATE_PUBLIC_API: "1" };
   function run(args = [], overrides = {}) {
@@ -470,7 +469,7 @@ test("a failed listing write leaves no staging directory or changes to reviewed 
   const manifest = JSON.parse(readFileSync(path, "utf8"));
   manifest.exports["./" + "x".repeat(256)] = manifest.exports["."];
   writeFileSync(path, JSON.stringify(manifest));
-  fail([], /ENAMETOOLONG.*next\//, update);
+  fail([], /ENAMETOOLONG.*next[\\/]/, update);
   assert.deepEqual(readdirSync(docs), before);
   assert.deepEqual(reviewed(), original);
 });
@@ -511,12 +510,12 @@ test("compares the complete reviewed set, rejects links and validates workspace 
   fail([], /unexpected.*extra.txt/, update);
   rmSync(extra);
   rmSync(index);
-  symlinkSync(join(root, "package.json"), index);
+  link(root, index);
   fail([], /index.txt/, update);
   rmSync(index);
   writeFileSync(index, before);
   rmSync(join(client, "src/index.ts"));
-  fail(built, /src\/index.ts/);
+  fail(built, /src[\\/]index.ts/);
   pass(["--packed", root]);
   rmSync(join(root, "dist/index.js"));
   fail(["--packed", root], /index.js/);
@@ -561,7 +560,7 @@ test("a packed type-only change fails with a readable diff while the JS import s
 test("refresh refuses to write through a linked docs directory", (t) => {
   const { root, fail, update } = project(t);
   mkdirSync(join(root, "elsewhere"));
-  symlinkSync(join(root, "elsewhere"), join(root, "docs"));
+  link(join(root, "elsewhere"), join(root, "docs"));
   fail([], /unexpected link.*docs/, update);
   assert.deepEqual(readdirSync(join(root, "elsewhere")), []);
 });
