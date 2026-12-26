@@ -105,8 +105,10 @@ signature changes. A text comparison alone cannot decide compatibility.
 The first lines show runtime exports and the type and value roles of each public name. References
 such as `generated.CallSignature` point to the declaration's public entry. A private brand records
 that instances have a private member even if its name changes. [files.txt](../typescript-api/files.txt)
-records condition order, targets and the entries that reach each declaration file. A file marked
-`internal` supplies no declaration to the public signatures. Review that inventory when adding,
+records condition order, targets and the entries that reach each declaration file. An entry reaches
+a file when it re-exports from it or when its listing prints a declaration from it, including a
+private helper such as `Hidden$1`. A file marked `internal` is reached by no entry, so none of its
+declarations appear in a listing. Review that inventory when adding,
 moving or removing an entry. Update the package checks and README import lists with it.
 
 ### Compare and refresh
