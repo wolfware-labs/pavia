@@ -17,12 +17,24 @@ const settings = ts.convertCompilerOptionsFromJson(config, "/");
 export const LIB_DIR = dirname(ts.getDefaultLibFilePath(settings.options));
 const libraries = new Map();
 
+function cleanSegment(segment) {
+  return Boolean(segment) && segment !== "." && segment !== ".." && !segment.includes("\\");
+}
+
+function isPackagePath(value) {
+  return typeof value === "string" && value.startsWith("./") && value.slice(2).split("/").every(cleanSegment);
+}
+
+function packagePath(base, value) {
+  return base + "/" + value.slice(2);
+}
+
 export function toNative(virtualPath, mounts, path = nodePath) {
   const mount = Object.keys(mounts)
     .filter((root) => virtualPath === root || virtualPath.startsWith(root + "/"))
     .sort((a, b) => b.length - a.length)[0];
   const segments = mount === undefined ? [] : virtualPath.slice(mount.length).split("/").slice(1);
-  const clean = segments.every((segment) => segment && segment !== "." && segment !== ".." && !segment.includes("\\"));
+  const clean = segments.every(cleanSegment);
   if (mount === undefined || !clean) throw new Error("unsupported virtual path " + virtualPath);
   return path.join(mounts[mount], ...segments);
 }
@@ -72,22 +84,23 @@ function readPackage(fs, workspace) {
     if (key === "./index" || key === "./files") throw new Error("listing collision for " + key);
     const targets = exports[key];
     const source = targets?.["@pavia/source"];
-    if (typeof source !== "string" || !/^\.\/src\/[\w/-]+\.ts$/.test(source) || Object.keys(targets).length !== 3) {
+    if (typeof source !== "string" || !/^\.\/src\/[\w/-]+\.ts$/.test(source) || !isPackagePath(source) ||
+      Object.keys(targets).length !== 3) {
       throw new Error("unsupported conditions for " + key);
     }
     if (workspace) {
-      let path = WORKSPACE_ROOT;
-      for (const part of posix.dirname(source).slice(2).split("/")) {
-        path = posix.join(path, part);
+      const parts = posix.dirname(source).slice(2).split("/");
+      for (let depth = 1; depth <= parts.length; depth++) {
+        const path = packagePath(WORKSPACE_ROOT, "./" + parts.slice(0, depth).join("/"));
         if (!fs.lstat(path).isDirectory()) throw new Error("missing source directory " + path);
       }
-      account(posix.join(WORKSPACE_ROOT, source));
+      account(packagePath(WORKSPACE_ROOT, source));
     }
     function entryTarget(value, suffix) {
-      if (typeof value !== "string" || !value.endsWith(suffix) || !files.has(posix.join(root, value))) {
+      if (!isPackagePath(value) || !value.endsWith(suffix) || !files.has(packagePath(root, value))) {
         throw new Error("missing or unsupported " + key + " target: " + value);
       }
-      return posix.join(root, value);
+      return packagePath(root, value);
     }
     inventory.push(key + " " + JSON.stringify(targets));
     entries.push({
@@ -96,7 +109,7 @@ function readPackage(fs, workspace) {
     });
   }
   for (const file of [main, types]) {
-    if (typeof file !== "string" || !files.has(posix.join(root, file))) throw new Error("missing target " + file);
+    if (!isPackagePath(file) || !files.has(packagePath(root, file))) throw new Error("missing target " + file);
   }
   return { entries, files, inventory };
 }

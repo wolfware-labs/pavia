@@ -98,9 +98,9 @@ function fixture() {
     write(targets["@pavia/source"], types);
     return targets;
   }
-  function render() {
+  function render(options) {
     write("package.json", JSON.stringify(manifest));
-    return listingsFrom(memoryFs(entries, nativeFs({ "/lib": LIB_DIR })));
+    return listingsFrom(memoryFs(entries, nativeFs({ "/lib": LIB_DIR })), options);
   }
   function materialize(t) {
     const root = mkdtempSync(join(tmpdir(), "pavia-api-"));
@@ -418,6 +418,72 @@ test("rejects unsupported, ambiguous and missing targets and links outside the p
   remove(targets.types);
   link(targets.types);
   assert.throws(render, /regular file/);
+});
+
+const spellings = (stem, suffix) => [
+  "/" + stem + suffix, "//" + stem + suffix, "x/" + stem + suffix, "./dist/../" + stem + suffix,
+  "./dist//index" + suffix, "dist/index" + suffix,
+];
+
+test("refuses an export target that is not a clean package-relative path", () => {
+  const { entry, manifest, render } = fixture();
+  const targets = entry(".", "export {};");
+  for (const [condition, suffix] of [["types", ".d.ts"], ["default", ".js"]]) {
+    for (const spelling of spellings("dist/index", suffix)) {
+      manifest.exports["."] = { ...targets, [condition]: spelling };
+      assert.throws(render, { message: `missing or unsupported . target: ${spelling}` }, spelling);
+    }
+  }
+});
+
+test("refuses a main or types field that is not a clean package-relative path", () => {
+  const { entry, manifest, render } = fixture();
+  entry(".", "export {};");
+  const valid = { main: manifest.main, types: manifest.types };
+  for (const [field, suffix] of [["main", ".js"], ["types", ".d.ts"]]) {
+    for (const spelling of spellings("dist/index", suffix)) {
+      manifest[field] = spelling;
+      assert.throws(render, { message: "missing target " + spelling }, field + " " + spelling);
+    }
+    manifest[field] = valid[field];
+  }
+  assert.ok(render().has("index.txt"));
+});
+
+test("refuses a target with a backslash even when a file of that name exists", () => {
+  const { entry, manifest, render, write } = fixture();
+  const targets = entry(".", "export {};");
+  write("dist/a\\b.d.ts", "export {};");
+  write("dist/a\\b.js", "export {};");
+  for (const [condition, suffix] of [["types", ".d.ts"], ["default", ".js"]]) {
+    const spelling = "./dist/a\\b" + suffix;
+    manifest.exports["."] = { ...targets, [condition]: spelling };
+    assert.throws(render, { message: `missing or unsupported . target: ${spelling}` }, spelling);
+  }
+  manifest.exports["."] = targets;
+  const valid = { main: manifest.main, types: manifest.types };
+  for (const [field, suffix] of [["main", ".js"], ["types", ".d.ts"]]) {
+    manifest[field] = "./dist/a\\b" + suffix;
+    assert.throws(render, { message: "missing target " + manifest[field] }, field);
+    manifest[field] = valid[field];
+  }
+});
+
+test("refuses a workspace source with an empty segment", () => {
+  const { entries, entry, manifest, render } = fixture();
+  const targets = entry(".", "export {};");
+  entries.set("/ws/src/index.ts", { file: "export {};" });
+  assert.ok(render({ workspace: true }).has("index.txt"));
+  manifest.exports["."] = { ...targets, "@pavia/source": "./src//index.ts" };
+  assert.throws(() => render({ workspace: true }), { message: "unsupported conditions for ." });
+});
+
+test("accepts a nested target under dist", () => {
+  const { entry, render } = fixture();
+  entry(".", "export {};");
+  entry("./generated", "export type Kind = string;");
+  const files = render().get("files.txt");
+  assert.match(files, /^dist\/generated\/index\.d\.ts \.\/generated$/m);
 });
 
 test("bounds file count and total input before reading files", async () => {
