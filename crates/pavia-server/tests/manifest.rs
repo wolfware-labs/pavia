@@ -15,8 +15,12 @@ use std::path::PathBuf;
 use pavia_contract::{Bytes, Contract, Timestamp, Uuid};
 use pavia_proto::data::Value;
 use pavia_proto::stream::Shape;
+use pavia_server::__private::{Handler, MethodEntry, register_client_method, register_server_method};
 use pavia_server::manifest;
-use pavia_server::methods::{Handler, MethodEntry, MethodRegistry};
+use pavia_server::methods::{HandlerError, StatusError};
+use pavia_server::proto::error::ErrorStatus;
+use pavia_server::proto::registry::StatusCode;
+use pavia_server::service::{Accepts, ServiceError, Services, Yields, client, service};
 use serde_json::json;
 
 #[derive(Contract)]
@@ -37,6 +41,41 @@ struct Message {
 enum SendError {
   RoomNotFound,
   TooLong { max: u32 },
+}
+
+impl ServiceError for SendError {
+  fn into_status(self) -> StatusError<Self> {
+    StatusError::new(ErrorStatus::try_from(StatusCode::InvalidArgument).unwrap(), "send failed").with_detail(self)
+  }
+}
+
+#[service(rename = "chat")]
+trait Chat {
+  async fn send(&self, room: RoomId, text: String) -> Result<MessageId, HandlerError<SendError>>;
+  #[pavia(notify)]
+  async fn typing(&self, room: RoomId);
+  async fn upload(&self, #[pavia(accepts)] items: Accepts<Bytes>) -> u64;
+  async fn history(&self, #[pavia(yields)] messages: Yields<Message>, room: RoomId);
+}
+
+struct Example;
+
+impl Chat for Example {
+  async fn send(&self, _: RoomId, _: String) -> Result<MessageId, HandlerError<SendError>> {
+    Ok(MessageId(Uuid::from_bytes([1; 16])))
+  }
+  async fn typing(&self, _: RoomId) {}
+  async fn upload(&self, _: Accepts<Bytes>) -> u64 {
+    0
+  }
+  async fn history(&self, _: Yields<Message>, _: RoomId) {}
+}
+
+#[client(rename = "chat")]
+trait Callback {
+  #[pavia(notify, rename = "systemNotice")]
+  fn system_notice(text: String);
+  fn confirm(prompt: String) -> bool;
 }
 
 const NAME: &str = "example-app";
@@ -84,13 +123,13 @@ fn client_methods() -> Vec<(&'static str, MethodEntry<()>)> {
   ]
 }
 
-fn registry(server: Vec<(&str, MethodEntry<Handler>)>, client: Vec<(&str, MethodEntry<()>)>) -> MethodRegistry<Handler> {
-  let mut methods = MethodRegistry::new();
+fn registry(server: Vec<(&str, MethodEntry<Handler>)>, client: Vec<(&str, MethodEntry<()>)>) -> Services {
+  let mut methods = Services::new();
   for (name, method) in server {
-    methods.register_server_method(name, method).unwrap();
+    register_server_method(&mut methods, name, method).unwrap();
   }
   for (name, method) in client {
-    methods.register_client_method(name, method).unwrap();
+    register_client_method(&mut methods, name, method).unwrap();
   }
   methods
 }
@@ -100,8 +139,84 @@ fn committed() -> PathBuf {
 }
 
 #[test]
+fn macro_chat_matches_the_manual_and_committed_contract() {
+  let manual = registry(server_methods(), client_methods());
+  let mut generated = Services::new();
+  generated.add(ChatService::new(Example)).unwrap().add(CallbackClient).unwrap();
+  let mut mixed = registry(Vec::new(), client_methods());
+  mixed.add(ChatService::new(Example)).unwrap();
+
+  let text = fs::read_to_string(committed()).unwrap();
+  let fingerprint = pavia_contract::manifest::Manifest::read(&text)
+    .unwrap()
+    .fingerprint()
+    .unwrap();
+  for services in [&manual, &generated, &mixed] {
+    assert_eq!(manifest::render(NAME, services).unwrap(), text);
+    assert_eq!(manifest::fingerprint(NAME, services).unwrap().bytes(), fingerprint);
+  }
+}
+
+#[test]
+fn macro_docs_are_public_only_on_opt_in_and_do_not_affect_the_fingerprint() {
+  #[client(rename = "system")]
+  #[pavia(docs)]
+  #[doc = "The trait stays private."]
+  trait All {
+    #[doc = "One."]
+    #[doc = "Two."]
+    #[pavia(idempotent)]
+    fn r#type();
+    fn ping();
+  }
+
+  #[client(rename = "system")]
+  trait Selected {
+    #[doc = "Internal"]
+    fn ping();
+    #[doc = "One."]
+    #[doc = "Two."]
+    #[pavia(docs, idempotent)]
+    fn r#type();
+  }
+
+  #[client(rename = "system")]
+  trait NonePublished {
+    #[doc = "Internal"]
+    #[pavia(idempotent)]
+    fn r#type();
+    fn ping();
+  }
+
+  let mut all = Services::new();
+  let mut selected = Services::new();
+  let mut private = Services::new();
+  all.add(AllClient).unwrap();
+  selected.add(SelectedClient).unwrap();
+  private.add(NonePublishedClient).unwrap();
+  let public = manifest::render(NAME, &all).unwrap();
+  assert_eq!(public, manifest::render(NAME, &selected).unwrap());
+  let parsed: serde_json::Value = serde_json::from_str(&public).unwrap();
+  let service = &parsed["services"][0];
+  assert!(service.get("docs").is_none());
+  assert_eq!(
+    service["client_methods"],
+    json!([
+      {"name":"ping", "kind":"call", "shape":"unary"},
+      {"name":"type", "kind":"call", "shape":"unary", "idempotent":true, "docs":"One.\nTwo."}
+    ])
+  );
+  assert!(!manifest::render(NAME, &private).unwrap().contains("docs"));
+  assert_eq!(
+    manifest::fingerprint(NAME, &private).unwrap().bytes(),
+    manifest::fingerprint(NAME, &all).unwrap().bytes()
+  );
+}
+
+#[test]
 fn keeps_the_committed_manifest_current() {
-  let methods = registry(server_methods(), client_methods());
+  let mut methods = Services::new();
+  methods.add(ChatService::new(Example)).unwrap().add(CallbackClient).unwrap();
   if env::var_os("PAVIA_UPDATE_MANIFEST").is_some() {
     manifest::export(NAME, &methods, committed()).unwrap();
   }

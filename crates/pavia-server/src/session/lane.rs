@@ -63,7 +63,7 @@ impl Lane {
     let session = context.session_id().map(SessionId::as_str);
     let Some((name, method)) = methods
       .server_entry(&notify.method)
-      .filter(|(_, method)| matches!(method.kind, Kind::Notify))
+      .filter(|(_, method)| matches!(method.kind(), Kind::Notify))
     else {
       tracing::warn!(session, method = notify.method, "notification to an unknown method dropped");
       return;
@@ -80,7 +80,7 @@ impl Lane {
         return;
       }
     };
-    let (method_name, handler) = (name.clone(), method.handler.clone());
+    let (method_name, handler) = (name.clone(), method.handler().clone());
     let authorizer = Arc::clone(authorizer);
     let notifying = Box::pin(async move {
       let allowed = Caught::start(Failure::AuthorizerPanic, None, || {

@@ -8,25 +8,80 @@ Rules: The only crate that may name axum types in its public API.
 
 ## Mount an endpoint
 
-Build a `pavia_server::websocket::Endpoint` as you would for the standalone server. Merge one router per endpoint into your application. For example, given endpoints named `chat` and `admin` and a bound Tokio TCP listener, serve both alongside a health check.
+Build a separate set of services for each endpoint. Call `Services::add` before sharing the services between sessions.
+
+The inline sample serves `chat/echo` and `admin/status` on separate endpoints alongside a health check.
 
 ```rust
 use axum::{Router, routing::get};
 use pavia_axum::{router, serve};
+use pavia_server::auth::{AllowAll, Permissive};
+use pavia_server::proto::session::ValidConfig;
+use pavia_server::service::{Services, service};
+use pavia_server::sessions::Registry;
+use pavia_server::websocket::{Config, Endpoint};
+use std::sync::Arc;
 use std::time::Duration;
+use tokio::net::TcpListener;
 
-let app = Router::new()
-  .route("/health", get(|| async { "ok" }))
-  .merge(router(chat))
-  .merge(router(admin));
-serve(listener, app, Duration::from_secs(10)).await?;
+#[service(rename = "chat")]
+trait Chat {
+  async fn echo(&self, text: String) -> String;
+}
+
+struct Echo;
+
+impl Chat for Echo {
+  async fn echo(&self, text: String) -> String {
+    text
+  }
+}
+
+#[service(rename = "admin")]
+trait Admin {
+  async fn status(&self) -> String;
+}
+
+struct Health;
+
+impl Admin for Health {
+  async fn status(&self) -> String {
+    "ready".into()
+  }
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+  let endpoint = |path, services: Services| {
+    let services = Arc::new(services);
+    let sessions = Registry::new();
+    Endpoint::new(Config::new(path, &ValidConfig::default()), move |transport| {
+      let services = Arc::clone(&services);
+      let sessions = sessions.clone();
+      async move {
+        pavia_server::session::run(transport, &sessions, &services, &Permissive, &Arc::new(AllowAll)).await;
+      }
+    })
+  };
+  let mut chat = Services::new();
+  chat.add(ChatService::new(Echo))?;
+  let mut admin = Services::new();
+  admin.add(AdminService::new(Health))?;
+  let app = Router::new()
+    .route("/health", get(|| async { "ok" }))
+    .merge(router(endpoint("/rt", chat)))
+    .merge(router(endpoint("/admin/rt", admin)));
+  let listener = TcpListener::bind("127.0.0.1:0").await?;
+  serve(listener, app, Duration::from_secs(10)).await?;
+  Ok(())
+}
 ```
 
-Run [the two-endpoint example](examples/two_endpoints.rs) from the workspace root with `cargo run -p pavia-axum --example two_endpoints`. It prints a loopback address. Both endpoints accept anonymous clients. The path name `/admin/rt` grants no protection.
+Run [the two-endpoint example](examples/two_endpoints.rs) from the workspace root with `cargo run -p pavia-axum --example two_endpoints`. It prints a loopback address and serves `chat/echo` at `/rt` and `admin/status` at `/admin/rt`. Both endpoints accept anonymous clients. The path name `/admin/rt` grants no protection.
 
-Give each endpoint its own `Registry::new()` and method registry. Clone the session registry only inside that endpoint's handler. A clone shares every session with the original. Sharing it between endpoints lets `Target::all()` reach clients on both. [#497](https://github.com/wolfware-labs/pavia/issues/497) tracks enforcement of one session registry per endpoint.
+Give each endpoint its own `Registry::new()` and `Services::new()`. Clone the session registry only inside that endpoint's handler. A clone shares every session with the original. Sharing it between endpoints lets `Target::all()` reach clients on both. [#497](https://github.com/wolfware-labs/pavia/issues/497) tracks enforcement of one session registry per endpoint.
 
-The example serves `chat/echo` at `/rt` and `admin/status` at `/admin/rt`. A plain GET to either returns 426. Each endpoint also reserves a contract path, such as `/rt/.well-known/pavia/contract`. It returns 404 by default. With `Config::with_manifest`, anyone who can reach the path can read the contract before authentication.
+A plain GET to either endpoint returns 426. Each endpoint also reserves a contract path, such as `/rt/.well-known/pavia/contract`. The inline sample leaves publication disabled, so that path returns 404. The runnable example uses `Config::with_manifest` on both endpoints. Anyone who can reach either contract path can read the contract before authentication.
 
 ## Paths
 

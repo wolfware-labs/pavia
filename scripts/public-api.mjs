@@ -3,19 +3,26 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 
 const [, , mode, work, target, output, nightly] = process.argv;
-const sealed = new Map([["pavia-contract", ["MapKey", "OptionField"]]]);
+const sealed = new Map([["pavia-contract", ["MapKey", "OptionField", "FieldTable", "VariantTable"]]]);
+const sealedHub = new Map([["pavia-server", ["Settle", "Context", "Failure", "Input", "Output"]]]);
+const macroImplemented = new Map([["pavia-server", [["service", "Service"]]]]);
 const read = (file) => readFileSync(file, "utf8");
 
 function requireRule(ok, message) {
   if (!ok) throw new Error(message);
 }
 
-function resolveCrate(owner, name, file) {
-  if (name === "crate" || name === owner.name.replaceAll("-", "_")) return owner.name;
+function dependencyName(owner, name) {
   const matches = owner.dependencies.filter((dep) => (dep.rename ?? dep.name).replaceAll("-", "_") === name);
   const owners = new Set(matches.map((dep) => dep.name));
-  requireRule(owners.size === 1, file + ": unknown or ambiguous __private owner " + name);
-  return matches[0].name;
+  return owners.size === 1 ? matches[0].name : undefined;
+}
+
+function resolveCrate(owner, name, file) {
+  if (name === "crate" || name === owner.name.replaceAll("-", "_")) return owner.name;
+  const dependency = dependencyName(owner, name);
+  requireRule(dependency, file + ": unknown or ambiguous __private owner " + name);
+  return dependency;
 }
 
 function imports(text, file) {
@@ -115,9 +122,11 @@ function uses(text, file, owner, hubs, expansion = false) {
       continue;
     }
     requireRule(direct || expansion, file + ": forbidden direct __private use");
-    const prefix = /(?:\b(use)\s+)?(?:(?<![\w:])::\s*)?\b([a-zA-Z_]\w*)\s*::\s*$/.exec(before);
-    requireRule(prefix && !/::\s*$/.test(before.slice(0, prefix.index)), file + ": qualify the __private module");
-    const name = resolveCrate(owner, prefix[2], file);
+    const prefix = /(?:\b(use)\s+)?(?:(?<![\w:])::\s*)?\b([a-zA-Z_]\w*)\s*::\s*(?:(contract)\s*::\s*)?$/.exec(before);
+    const qualified = prefix && !/::\s*$/.test(before.slice(0, prefix.index));
+    requireRule(qualified && (!prefix[3] || (expansion && dependencyName(owner, prefix[2]) === "pavia-server")),
+      file + ": qualify the __private module");
+    const name = prefix[3] ? "pavia-contract" : resolveCrate(owner, prefix[2], file);
     requireRule(expansion || name === owner.name, file + ": " + owner.name + " cannot use " + name + "'s __private");
     const hub = hubs.get(name);
     requireRule(hub, file + ": unknown __private library " + name);
@@ -177,17 +186,20 @@ function isHidden(item) {
   return item.attrs.some((attr) => /#\s*\[\s*doc\s*\([^)]*\bhidden\b/.test(attr.other));
 }
 
-function hiddenSignature(fn, exports) {
-  if (!fn || fn.has_body || fn.generics.params.length || fn.generics.where_predicates.length) return false;
+function hiddenSignature(fn, exported, visible) {
+  if (fn?.has_body !== false || fn.generics.params.length || fn.generics.where_predicates.length) return false;
   const types = fn.sig.inputs.map(([, type]) => type);
   if (fn.sig.output) types.push(fn.sig.output);
-  if (!types.some((type) => (type.borrowed_ref?.type ?? type).resolved_path)) return false;
-  return types.every((type) => {
+  let privateType = false;
+  for (const type of types) {
+    if (type.borrowed_ref?.lifetime) return false;
     const inner = type.borrowed_ref?.type ?? type;
-    if (inner.generic === "Self") return true;
+    if (inner.generic === "Self") continue;
     const path = inner.resolved_path;
-    return path && !path.args && [...exports.values()].includes(path.id);
-  });
+    if (path?.id == null || path.args || !exported.has(path.id)) return false;
+    if (!visible.has(path.id)) privateType = true;
+  }
+  return privateType;
 }
 
 function compilerItems(items, index, paths) {
@@ -206,18 +218,51 @@ function compilerItems(items, index, paths) {
   return generated;
 }
 
-function* sealedTraits(crate, top, index) {
+function* sealedTraits(crate, top, index, exports) {
+  const ids = new Map();
   for (const name of sealed.get(crate) ?? []) {
     const item = top.find((i) => (i.inner.use?.name ?? i.name) === name);
-    const trait = index[item?.inner.use?.id ?? item?.id]?.inner.trait;
+    ids.set(name, item?.inner.use?.id ?? item?.id);
+  }
+  if (exports) {
+    for (const name of sealedHub.get(crate) ?? []) ids.set(name, exports.get(name));
+  }
+  for (const [name, id] of ids) {
+    const item = index[id];
+    const trait = item?.crate_id === 0 && item.name === name ? item.inner.trait : undefined;
     const seal = trait?.bounds.find((b) => b.trait_bound?.trait.path === "sealed::Sealed")?.trait_bound.trait.id;
-    yield { name, trait, seal };
+    yield { name, id, trait, seal };
   }
 }
 
-function reachableItems(index, root) {
+function* macroMethods(crate, top, index, exports) {
+  for (const [module, name] of macroImplemented.get(crate) ?? []) {
+    const message = crate + ": expected macro-implemented trait " + module + "::" + name;
+    const parent = top.find((item) => item.name === module && item.inner.module);
+    const item = index[exports.get(name)];
+    const trait = item?.inner.trait;
+    requireRule(parent?.visibility === "public" && !isHidden(parent) && trait && item.crate_id === 0 &&
+      item.name === name && item.visibility === "public" && !isHidden(item) &&
+      parent.inner.module.items.includes(item.id), message);
+    let required = false;
+    for (const id of trait.items) {
+      const member = index[id];
+      if (member && isHidden(member)) {
+        required = true;
+        yield id;
+      } else {
+        requireRule(member?.inner.function?.has_body === true || member?.inner.assoc_const?.value != null ||
+          member?.inner.assoc_type?.type != null, message);
+      }
+    }
+    requireRule(required, message);
+  }
+}
+
+function reachableItems(index, root, skip) {
   const reachable = new Set([root]);
   for (const id of reachable) {
+    if (id === skip) continue;
     const inner = index[id]?.inner;
     for (const child of inner?.module?.items ?? []) reachable.add(child);
     if (inner?.use?.id != null) reachable.add(inner.use.id);
@@ -270,16 +315,24 @@ function hiddenItems(crate, { index, root, paths }, { used, defined, expanded })
     }
   }
   const generated = compilerItems(items, index, paths);
-  const methods = new Set();
-  for (const { name, trait, seal } of sealedTraits(crate, top, index)) {
+  const methods = new Set(macroMethods(crate, top, index, exports));
+  const visible = reachableItems(index, root, hub?.id);
+  const exported = new Set(exports.values());
+  const hubTraits = new Set();
+  for (const { name, id, trait, seal } of sealedTraits(crate, top, index, exports)) {
     const exposed = items.some(({ inner }) => inner.module?.items.includes(seal) || inner.use?.id === seal);
-    requireRule(index[seal]?.inner.trait && !exposed, crate + ": expected sealed trait " + name);
-    for (const id of trait.items) methods.add(id);
+    requireRule(index[seal]?.crate_id === 0 && index[seal].inner.trait && !exposed,
+      crate + ": expected sealed trait " + name);
+    if (sealedHub.get(crate)?.includes(name)) {
+      requireRule(!visible.has(id), crate + ": expected sealed trait " + name + " only in __private");
+      hubTraits.add(id);
+    }
+    for (const method of trait.items) methods.add(method);
   }
   for (const item of items) {
     requireRule(!item.docs?.includes("__private"), crate + ": forbidden __private in documentation");
-    if (!isHidden(item) || item === hub || generated.has(item.id)) continue;
-    requireRule(methods.has(item.id) && hiddenSignature(item.inner.function, exports),
+    if (!isHidden(item) || item === hub || hubTraits.has(item.id) || generated.has(item.id)) continue;
+    requireRule(methods.has(item.id) && hiddenSignature(item.inner.function, exported, visible),
       crate + ": forbidden hidden item " + (item.name ?? item.inner.use?.name ?? item.id));
   }
   for (const name of used) requireRule(exports.has(name), crate + ": missing __private export " + name);

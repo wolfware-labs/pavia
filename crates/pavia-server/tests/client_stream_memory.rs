@@ -27,8 +27,10 @@ use pavia_proto::data::Value;
 use pavia_proto::frame::Limits;
 use pavia_proto::session::Config as SessionConfig;
 use pavia_proto::stream::Shape;
+use pavia_server::__private::{Accepts, Handler, MethodEntry, Yields, register_server_method};
 use pavia_server::auth::{AllowAll, Permissive};
-use pavia_server::methods::{Accepts, Handler, HandlerError, MethodEntry, MethodRegistry, Yields};
+use pavia_server::methods::HandlerError;
+use pavia_server::service::Services;
 use pavia_server::session::run;
 use pavia_server::sessions::Registry;
 use pavia_server::websocket::{Config, Endpoint, Transport};
@@ -127,7 +129,7 @@ fn call(stream: u64, method: &str, shape: u64) -> Vec<u8> {
 fn held() -> MethodEntry<Handler> {
   let handler = Handler::client_stream(0, |_, accepts: Accepts, _| async move {
     let held = accepts;
-    std::future::pending::<Result<Value, HandlerError>>()
+    std::future::pending::<Result<Value, HandlerError<Value>>>()
       .await
       .inspect(|_| drop(held))
   });
@@ -140,7 +142,7 @@ fn held() -> MethodEntry<Handler> {
 fn held_bidi() -> MethodEntry<Handler> {
   let handler = Handler::bidi(0, |_, yields: Yields, accepts: Accepts, _| async move {
     let held = (yields, accepts);
-    std::future::pending::<Result<(), HandlerError>>()
+    std::future::pending::<Result<(), HandlerError<Value>>>()
       .await
       .inspect(|()| drop(held))
   });
@@ -185,13 +187,11 @@ async fn listen() -> SocketAddr {
   config.window = WINDOW;
   config.max_calls = CALLS;
   let config = config.validate().unwrap();
-  let mut methods = MethodRegistry::new();
-  methods.register_server_method("peer/hold", held()).unwrap();
-  methods.register_server_method("peer/slow", slow()).unwrap();
-  methods.register_server_method("peer/hold_bidi", held_bidi()).unwrap();
-  methods
-    .register_server_method("peer/ends_at_once", returns_at_once())
-    .unwrap();
+  let mut methods = Services::new();
+  register_server_method(&mut methods, "peer/hold", held()).unwrap();
+  register_server_method(&mut methods, "peer/slow", slow()).unwrap();
+  register_server_method(&mut methods, "peer/hold_bidi", held_bidi()).unwrap();
+  register_server_method(&mut methods, "peer/ends_at_once", returns_at_once()).unwrap();
   let methods = Arc::new(methods);
   let registry = Registry::new();
   let endpoint = Endpoint::new(Config::new("/rt", &config), move |transport: Transport| {

@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use pavia_proto::contract::{ContractPolicy, Fingerprint};
 use pavia_proto::session::Config as SessionConfig;
-use pavia_server::methods::MethodRegistry;
+use pavia_server::service::Services;
 use runner::served;
 use runner::{Script, Verdict};
 use serde_json::{Value, json};
@@ -23,7 +23,7 @@ fn run(contract: Option<[u8; 32]>, policy: ContractPolicy, steps: Value) -> Verd
     "id": "contract", "spec": ["7.2", "12.5"], "note": "", "binding": "ws", "codec": "cbor", "steps": steps,
   }))
   .unwrap();
-  served::play(&script, config, Arc::new(MethodRegistry::new())).unwrap()
+  served::play(&script, config, Arc::new(Services::new())).unwrap()
 }
 
 fn hello(contract: Option<&str>) -> Value {

@@ -91,21 +91,15 @@ pub fn pavia_codec::TypedError::try_into(self) -> core::result::Result<U, <U as 
 pub fn pavia_codec::TypedError::type_id(&self) -> core::any::TypeId
 pub fn pavia_codec::decode(&pavia_contract::schema::Type, &pavia_contract::schema::Types, &[u8], pavia_proto::data::Codec, &pavia_proto::data::DataLimits) -> core::result::Result<pavia_proto::data::Value, pavia_codec::TypedError>
 pub fn pavia_codec::encode(&pavia_contract::schema::Type, &pavia_contract::schema::Types, &pavia_proto::data::Value, pavia_proto::data::Codec) -> core::result::Result<alloc::vec::Vec<u8>, pavia_codec::TypedError>
+pub fn pavia_codec::from_value<T: pavia_contract::value::ContractValue>(pavia_proto::data::Value, pavia_proto::data::DataLimits) -> core::result::Result<T, pavia_codec::TypedError>
+pub fn pavia_codec::to_value<T: pavia_contract::value::ContractValue>(&T) -> core::result::Result<pavia_proto::data::Value, pavia_codec::TypedError>
 pub mod pavia_codec
 pub pavia_codec::Problem::Decode(pavia_proto::data::DecodeError)
-pub pavia_codec::Problem::DuplicateKey(alloc::string::String)
 pub pavia_codec::Problem::Encode(pavia_proto::data::EncodeError)
-pub pavia_codec::Problem::Expected(&'static str)
-pub pavia_codec::Problem::MissingField(alloc::string::String)
-pub pavia_codec::Problem::OutOfRange(&'static str)
 pub pavia_codec::Problem::Tag(u64)
 pub pavia_codec::Problem::TooDeep
-pub pavia_codec::Problem::TupleLength
-pub pavia_codec::Problem::TupleLength::expected: usize
-pub pavia_codec::Problem::TupleLength::found: usize
-pub pavia_codec::Problem::UnknownField(alloc::string::String)
 pub pavia_codec::Problem::UnknownType(alloc::string::String)
-pub pavia_codec::Problem::UnknownVariant(alloc::string::String)
+pub pavia_codec::Problem::Value(pavia_contract::value::ValueError)
 pub struct pavia_codec::TypedError
 pub type pavia_codec::Problem::Error = <U as core::convert::TryFrom<T>>::Error
 pub type pavia_codec::Problem::Error = never

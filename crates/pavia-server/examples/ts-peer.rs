@@ -9,10 +9,7 @@
 //! server stream: it yields the numbers from 1 to `to` as `u64` items, then ends (§8.3).
 //! `peer/upload() -> u64` is a client stream: it takes the caller's `bytes` items until the caller
 //! ends them and answers with how many it took (§8.4). `peer/echo` is a bidirectional stream: it sends
-//! back each `bytes` item it takes, and ends when the caller does (§8.3). Its registry entry differs on
-//! purpose from the `u64` `peer/echo` of `tests/bidi_stream.rs`: the handler bodies are the same untyped
-//! echo, and each registry declares the items its own suite sends, which here are the byte strings of
-//! `clients/typescript/packages/client/test/integration.test.ts`.
+//! back each `bytes` item it takes, and ends when the caller does (§8.3).
 //! `peer/flood(tag: string, count: u64, size: u64)` is a server stream that yields `count` byte strings
 //! of `size` bytes as fast as the client's credit lets it, and counts under `tag` each item the session
 //! admitted; `peer/admitted(tag: string) -> u64` answers that count, or NOT_FOUND for a tag no flood
@@ -43,11 +40,9 @@ use pavia_proto::data::Value;
 use pavia_proto::error::ErrorStatus;
 use pavia_proto::registry::StatusCode;
 use pavia_proto::session::Config as SessionConfig;
-use pavia_proto::stream::Shape;
 use pavia_server::auth::{AllowAll, Permissive};
-use pavia_server::methods::{
-  Accepts, Handler, HandlerContext, HandlerError, MethodEntry, MethodName, MethodRegistry, StatusError, Yields,
-};
+use pavia_server::methods::{HandlerContext, HandlerError, MethodName, StatusError};
+use pavia_server::service::{Accepts, Services, Yields, client, service};
 use pavia_server::session;
 use pavia_server::sessions::{CallOptions, Registry};
 use pavia_server::websocket::{Config, Endpoint, Transport};
@@ -76,29 +71,25 @@ fn method(name: &str) -> MethodName {
   MethodName::parse(name).expect("a valid method name")
 }
 
-async fn ask(context: HandlerContext, mut arguments: Vec<Value>) -> Result<Value, HandlerError> {
-  let prompt = arguments.pop().expect("the session checks the argument count");
-  let queued = context
-    .notify(&method("peer/told"), vec![prompt.clone()])
-    .await
-    .map_err(HandlerError::unexpected)?;
-  if !queued {
-    return Err(HandlerError::unexpected("peer/told was not queued"));
-  }
-  context
-    .call(&method("peer/confirm"), vec![prompt], CallOptions::default())
-    .await
-    .map_err(HandlerError::unexpected)
+#[service(rename = "peer")]
+trait Peer {
+  async fn ask(&self, #[pavia(context)] context: HandlerContext, prompt: String) -> Result<bool, HandlerError>;
+  async fn count(&self, #[pavia(yields)] items: Yields<u64>, to: u64) -> Result<(), HandlerError>;
+  async fn flood(&self, #[pavia(yields)] items: Yields<Bytes>, tag: String, count: u64, size: u64) -> Result<(), HandlerError>;
+  async fn admitted(&self, tag: String) -> Result<u64, HandlerError>;
+  async fn upload(&self, #[pavia(accepts)] items: Accepts<Bytes>) -> Result<u64, HandlerError>;
+  async fn echo(
+    &self,
+    #[pavia(accepts)] items: Accepts<Bytes>,
+    #[pavia(yields)] replies: Yields<Bytes>,
+  ) -> Result<(), HandlerError>;
 }
 
-async fn count(_: HandlerContext, mut yields: Yields, arguments: Vec<Value>) -> Result<(), HandlerError> {
-  let Some(Value::Unsigned(to)) = arguments.first() else {
-    return Err(HandlerError::unexpected("peer/count takes one u64"));
-  };
-  for item in 1..=*to {
-    yields.send(Value::Unsigned(item)).await?;
-  }
-  Ok(())
+#[client(rename = "peer")]
+trait Peer {
+  fn confirm(prompt: String) -> bool;
+  #[pavia(notify)]
+  fn told(text: String);
 }
 
 #[derive(Default)]
@@ -130,7 +121,7 @@ impl Floods {
     }
   }
 
-  fn admitted(&self, tag: &str) -> Option<u64> {
+  fn admitted_count(&self, tag: &str) -> Option<u64> {
     self.lock().admitted.get(tag).copied()
   }
 
@@ -159,101 +150,68 @@ fn admit_flood(floods: &Floods, tag: &str, count: u64, size: u64) -> Result<usiz
   Ok(size)
 }
 
-async fn flood(floods: Arc<Floods>, mut yields: Yields, arguments: Vec<Value>) -> Result<(), HandlerError> {
-  let [Value::Text(tag), Value::Unsigned(count), Value::Unsigned(size)] = arguments.as_slice() else {
-    return Err(HandlerError::unexpected("peer/flood takes a string and two u64"));
-  };
-  let size = admit_flood(&floods, tag, *count, *size)?;
-  for _ in 0..*count {
-    yields.send(Value::Bytes(vec![0; size])).await?;
-    floods.record(tag);
-  }
-  Ok(())
-}
-
-async fn admitted(floods: Arc<Floods>, arguments: Vec<Value>) -> Result<Value, HandlerError> {
-  let [Value::Text(tag)] = arguments.as_slice() else {
-    return Err(HandlerError::unexpected("peer/admitted takes one string"));
-  };
-  match floods.admitted(tag) {
-    Some(admitted) => Ok(Value::Unsigned(admitted)),
-    None => {
-      let not_found = ErrorStatus::try_from(StatusCode::NotFound).expect("NOT_FOUND is an error status");
-      Err(StatusError::new(not_found, "no flood started with that tag, or the server has forgotten it").into())
+impl Peer for Floods {
+  async fn ask(&self, context: HandlerContext, prompt: String) -> Result<bool, HandlerError> {
+    let prompt = Value::Text(prompt);
+    let queued = context
+      .notify(&method("peer/told"), vec![prompt.clone()])
+      .await
+      .map_err(HandlerError::unexpected)?;
+    if !queued {
+      return Err(HandlerError::unexpected("peer/told was not queued"));
+    }
+    match context
+      .call(&method("peer/confirm"), vec![prompt], CallOptions::default())
+      .await
+      .map_err(HandlerError::unexpected)?
+    {
+      Value::Bool(answer) => Ok(answer),
+      _ => Err(HandlerError::unexpected("peer/confirm must return a bool")),
     }
   }
-}
 
-async fn upload(_: HandlerContext, mut accepts: Accepts, _: Vec<Value>) -> Result<Value, HandlerError> {
-  let mut taken = 0_u64;
-  while accepts.next().await?.is_some() {
-    taken += 1;
+  async fn count(&self, mut items: Yields<u64>, to: u64) -> Result<(), HandlerError> {
+    for item in 1..=to {
+      items.send(item).await?;
+    }
+    Ok(())
   }
-  Ok(Value::Unsigned(taken))
-}
 
-async fn echo(_: HandlerContext, mut yields: Yields, mut accepts: Accepts, _: Vec<Value>) -> Result<(), HandlerError> {
-  while let Some(item) = accepts.next().await? {
-    yields.send(item).await?;
+  async fn flood(&self, mut items: Yields<Bytes>, tag: String, count: u64, size: u64) -> Result<(), HandlerError> {
+    let size = admit_flood(self, &tag, count, size)?;
+    for _ in 0..count {
+      items.send(Bytes::new(vec![0; size])).await?;
+      self.record(&tag);
+    }
+    Ok(())
   }
-  Ok(())
+
+  async fn admitted(&self, tag: String) -> Result<u64, HandlerError> {
+    self.admitted_count(&tag).ok_or_else(|| {
+      let not_found = ErrorStatus::try_from(StatusCode::NotFound).expect("NOT_FOUND is an error status");
+      StatusError::new(not_found, "no flood started with that tag, or the server has forgotten it").into()
+    })
+  }
+
+  async fn upload(&self, mut items: Accepts<Bytes>) -> Result<u64, HandlerError> {
+    let mut taken = 0;
+    while items.next().await?.is_some() {
+      taken += 1;
+    }
+    Ok(taken)
+  }
+
+  async fn echo(&self, mut items: Accepts<Bytes>, mut replies: Yields<Bytes>) -> Result<(), HandlerError> {
+    while let Some(item) = items.next().await? {
+      replies.send(item).await?;
+    }
+    Ok(())
+  }
 }
 
-fn methods() -> anyhow::Result<MethodRegistry<Handler>> {
-  let floods = Arc::new(Floods::default());
-  let mut methods = MethodRegistry::new();
-  methods.register_server_method(
-    "peer/ask",
-    MethodEntry::call(Handler::with_context(1, ask))
-      .param::<String>("prompt")
-      .returns::<bool>(),
-  )?;
-  methods.register_server_method(
-    "peer/count",
-    MethodEntry::call(Handler::server_stream(1, count))
-      .with_shape(Shape::ServerStream)
-      .param::<u64>("to")
-      .yields::<u64>(),
-  )?;
-  let flooding = Arc::clone(&floods);
-  methods.register_server_method(
-    "peer/flood",
-    MethodEntry::call(Handler::server_stream(3, move |_, yields, arguments| {
-      flood(Arc::clone(&flooding), yields, arguments)
-    }))
-    .with_shape(Shape::ServerStream)
-    .param::<String>("tag")
-    .param::<u64>("count")
-    .param::<u64>("size")
-    .yields::<Bytes>(),
-  )?;
-  methods.register_server_method(
-    "peer/admitted",
-    MethodEntry::call(Handler::fallible(1, move |arguments| {
-      admitted(Arc::clone(&floods), arguments)
-    }))
-    .param::<String>("tag")
-    .returns::<u64>(),
-  )?;
-  methods.register_server_method(
-    "peer/upload",
-    MethodEntry::call(Handler::client_stream(0, upload))
-      .with_shape(Shape::ClientStream)
-      .accepts::<Bytes>()
-      .returns::<u64>(),
-  )?;
-  methods.register_server_method(
-    "peer/echo",
-    MethodEntry::call(Handler::bidi(0, echo))
-      .with_shape(Shape::Bidirectional)
-      .accepts::<Bytes>()
-      .yields::<Bytes>(),
-  )?;
-  methods.register_client_method(
-    "peer/confirm",
-    MethodEntry::call(()).param::<String>("prompt").returns::<bool>(),
-  )?;
-  methods.register_client_method("peer/told", MethodEntry::notify(()).param::<String>("text"))?;
+fn methods() -> anyhow::Result<Services> {
+  let mut methods = Services::new();
+  methods.add(PeerService::new(Floods::default()))?.add(PeerClient)?;
   Ok(methods)
 }
 
@@ -284,7 +242,6 @@ async fn main() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
   use std::path::PathBuf;
-  use std::sync::Arc;
   use std::time::Duration;
   use std::{env, fs};
 
@@ -295,7 +252,7 @@ mod tests {
   use pavia_server::manifest;
   use pavia_server::methods::{HandlerError, StatusError};
 
-  use super::{Floods, IDLE, admit_flood, admitted, idle_from, methods};
+  use super::{Floods, IDLE, Peer, admit_flood, idle_from, methods};
 
   #[test]
   fn idle_defaults_when_unset() {
@@ -323,7 +280,7 @@ mod tests {
   fn starts_a_flood_at_zero() {
     let floods = Floods::default();
     floods.start("a");
-    assert_eq!(floods.admitted("a"), Some(0));
+    assert_eq!(floods.admitted_count("a"), Some(0));
   }
 
   #[test]
@@ -334,15 +291,15 @@ mod tests {
     floods.record("a");
     floods.record("a");
     floods.record("b");
-    assert_eq!([floods.admitted("a"), floods.admitted("b")], [Some(2), Some(1)]);
+    assert_eq!([floods.admitted_count("a"), floods.admitted_count("b")], [Some(2), Some(1)]);
   }
 
   #[test]
   fn knows_no_flood_nobody_started() {
     let floods = Floods::default();
-    assert_eq!(floods.admitted("a"), None);
+    assert_eq!(floods.admitted_count("a"), None);
     floods.record("a");
-    assert_eq!(floods.admitted("a"), None);
+    assert_eq!(floods.admitted_count("a"), None);
   }
 
   #[test]
@@ -351,24 +308,20 @@ mod tests {
     floods.start("a");
     floods.record("a");
     floods.start("a");
-    assert_eq!(floods.admitted("a"), Some(0));
-  }
-
-  fn tag(text: &str) -> Vec<Value> {
-    vec![Value::Text(text.to_owned())]
+    assert_eq!(floods.admitted_count("a"), Some(0));
   }
 
   #[tokio::test]
   async fn answers_how_many_items_a_flood_has_had_admitted() {
-    let floods = Arc::new(Floods::default());
+    let floods = Floods::default();
     floods.start("a");
     floods.record("a");
-    assert_eq!(admitted(floods, tag("a")).await.unwrap(), Value::Unsigned(1));
+    assert_eq!(floods.admitted("a".into()).await.unwrap(), 1);
   }
 
   #[tokio::test]
   async fn answers_not_found_for_a_tag_no_flood_started_or_forgotten() {
-    let floods = Arc::new(Floods::default());
+    let floods = Floods::default();
     floods.start("a");
     for other in 0..64 {
       floods.start(&other.to_string());
@@ -376,7 +329,7 @@ mod tests {
     let not_found = ErrorStatus::try_from(StatusCode::NotFound).unwrap();
     let expected = StatusError::new(not_found, "no flood started with that tag, or the server has forgotten it");
     for unknown in ["a", "b"] {
-      let Err(HandlerError::Status(error)) = admitted(Arc::clone(&floods), tag(unknown)).await else {
+      let Err(HandlerError::Status(error)) = floods.admitted(unknown.into()).await else {
         panic!("expected a deliberate error for {unknown:?}");
       };
       assert_eq!(error, expected, "{unknown:?}");
@@ -399,7 +352,7 @@ mod tests {
   fn admits_the_flood_the_specs_run() {
     let floods = Floods::default();
     assert_eq!(admit_flood(&floods, "a", 40, 16_381).unwrap(), 16_381);
-    assert_eq!(floods.admitted("a"), Some(0));
+    assert_eq!(floods.admitted_count("a"), Some(0));
   }
 
   #[test]
@@ -426,7 +379,7 @@ mod tests {
       let error = refusal(admit_flood(&floods, "a", 1, size));
       assert_eq!(error, invalid_argument("peer/flood size is above 65532"), "{size}");
     }
-    assert_eq!(floods.admitted("a"), None);
+    assert_eq!(floods.admitted_count("a"), None);
   }
 
   #[test]
@@ -436,7 +389,7 @@ mod tests {
       let error = refusal(admit_flood(&floods, "a", count, 1));
       assert_eq!(error, invalid_argument("peer/flood count is above 1000"), "{count}");
     }
-    assert_eq!(floods.admitted("a"), None);
+    assert_eq!(floods.admitted_count("a"), None);
   }
 
   #[test]
@@ -446,9 +399,9 @@ mod tests {
       admit_flood(&floods, &tag.to_string(), 1, 1).unwrap();
     }
     admit_flood(&floods, "extra", 1, 1).unwrap();
-    assert_eq!(floods.admitted("extra"), Some(0));
-    assert_eq!(floods.admitted("0"), None);
-    assert_eq!(floods.admitted("1"), Some(0));
+    assert_eq!(floods.admitted_count("extra"), Some(0));
+    assert_eq!(floods.admitted_count("0"), None);
+    assert_eq!(floods.admitted_count("1"), Some(0));
   }
 
   #[test]
@@ -459,8 +412,8 @@ mod tests {
     }
     floods.record("0");
     admit_flood(&floods, "0", 1, 1).unwrap();
-    assert_eq!(floods.admitted("0"), Some(0));
-    assert_eq!(floods.admitted("1"), Some(0));
+    assert_eq!(floods.admitted_count("0"), Some(0));
+    assert_eq!(floods.admitted_count("1"), Some(0));
   }
 
   #[test]
@@ -471,8 +424,8 @@ mod tests {
     }
     admit_flood(&floods, "0", 1, 1).unwrap();
     admit_flood(&floods, "extra", 1, 1).unwrap();
-    assert_eq!(floods.admitted("0"), None);
-    assert_eq!(floods.admitted("1"), Some(0));
+    assert_eq!(floods.admitted_count("0"), None);
+    assert_eq!(floods.admitted_count("1"), Some(0));
   }
 
   #[test]
@@ -481,11 +434,13 @@ mod tests {
     for tag in 0..200 {
       admit_flood(&floods, &tag.to_string(), 1, 1).unwrap();
     }
-    let held = (0..200).filter(|tag| floods.admitted(&tag.to_string()).is_some()).count();
+    let held = (0..200)
+      .filter(|tag| floods.admitted_count(&tag.to_string()).is_some())
+      .count();
     assert_eq!(held, 64);
-    assert_eq!(floods.admitted("199"), Some(0));
-    assert_eq!(floods.admitted("135"), None);
-    assert_eq!(floods.admitted("136"), Some(0));
+    assert_eq!(floods.admitted_count("199"), Some(0));
+    assert_eq!(floods.admitted_count("135"), None);
+    assert_eq!(floods.admitted_count("136"), Some(0));
   }
 
   #[test]
@@ -496,8 +451,8 @@ mod tests {
     }
     let error = refusal(admit_flood(&floods, "extra", 1, u64::MAX));
     assert_eq!(error, invalid_argument("peer/flood size is above 65532"));
-    assert_eq!(floods.admitted("extra"), None);
-    assert_eq!(floods.admitted("0"), Some(0));
+    assert_eq!(floods.admitted_count("extra"), None);
+    assert_eq!(floods.admitted_count("0"), Some(0));
   }
 
   #[test]
@@ -508,17 +463,17 @@ mod tests {
     }
     let longest = "t".repeat(64);
     admit_flood(&floods, &longest, 1, 1).unwrap();
-    assert_eq!(floods.admitted(&longest), Some(0));
-    assert_eq!(floods.admitted("0"), None);
+    assert_eq!(floods.admitted_count(&longest), Some(0));
+    assert_eq!(floods.admitted_count("0"), None);
     let too_long = "u".repeat(65);
     let error = refusal(admit_flood(&floods, &too_long, 1, 1));
     assert_eq!(error, invalid_argument("peer/flood tag is longer than 64 bytes"));
-    assert_eq!(floods.admitted(&too_long), None);
-    assert_eq!(floods.admitted("1"), Some(0));
+    assert_eq!(floods.admitted_count(&too_long), None);
+    assert_eq!(floods.admitted_count("1"), Some(0));
     for multi_byte in ["é".repeat(32), "😀".repeat(16)] {
       assert_eq!(multi_byte.len(), 64);
       admit_flood(&floods, &multi_byte, 1, 1).unwrap();
-      assert_eq!(floods.admitted(&multi_byte), Some(0), "{multi_byte:?}");
+      assert_eq!(floods.admitted_count(&multi_byte), Some(0), "{multi_byte:?}");
     }
     for multi_byte in ["é".repeat(33), format!("{}€", "t".repeat(62))] {
       assert!(multi_byte.len() > 64);
@@ -528,7 +483,7 @@ mod tests {
         invalid_argument("peer/flood tag is longer than 64 bytes"),
         "{multi_byte:?}"
       );
-      assert_eq!(floods.admitted(&multi_byte), None, "{multi_byte:?}");
+      assert_eq!(floods.admitted_count(&multi_byte), None, "{multi_byte:?}");
     }
   }
 
@@ -539,16 +494,16 @@ mod tests {
       admit_flood(&floods, &tag.to_string(), 1, 1).unwrap();
     }
     floods.record("0");
-    assert_eq!(floods.admitted("0"), Some(1));
+    assert_eq!(floods.admitted_count("0"), Some(1));
     admit_flood(&floods, "extra", 1, 1).unwrap();
-    assert_eq!(floods.admitted("0"), None);
+    assert_eq!(floods.admitted_count("0"), None);
     admit_flood(&floods, "0", 1, 1).unwrap();
-    assert_eq!(floods.admitted("0"), Some(0));
-    assert_eq!(floods.admitted("1"), None);
+    assert_eq!(floods.admitted_count("0"), Some(0));
+    assert_eq!(floods.admitted_count("1"), None);
     for tag in 100..163 {
       admit_flood(&floods, &tag.to_string(), 1, 1).unwrap();
     }
-    assert_eq!(floods.admitted("0"), Some(0));
+    assert_eq!(floods.admitted_count("0"), Some(0));
   }
 
   fn committed() -> PathBuf {
@@ -558,10 +513,21 @@ mod tests {
   #[test]
   fn keeps_the_committed_manifest_current() {
     let methods = methods().unwrap();
+    let mut declarations = super::Services::new();
+    declarations.add(super::PeerService::new(Floods::default())).unwrap();
+    declarations.add(super::PeerClient).unwrap();
     if env::var_os("PAVIA_UPDATE_MANIFEST").is_some() {
       manifest::export("ts-peer", &methods, committed()).unwrap();
     }
     let committed = fs::read_to_string(committed()).unwrap_or_default();
+    assert_eq!(manifest::render("ts-peer", &declarations).unwrap(), committed);
+    assert_eq!(
+      pavia_contract::manifest::Manifest::read(&committed)
+        .unwrap()
+        .fingerprint()
+        .unwrap(),
+      manifest::fingerprint("ts-peer", &methods).unwrap().bytes()
+    );
     assert!(
       manifest::render("ts-peer", &methods).unwrap() == committed,
       "tests/manifest/ts-peer.json is out of date: run PAVIA_UPDATE_MANIFEST=1 cargo test -p pavia-server --example ts-peer"

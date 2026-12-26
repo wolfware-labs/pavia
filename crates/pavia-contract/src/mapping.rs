@@ -98,23 +98,30 @@ macro_rules! primitives {
   };
 }
 
-primitives! {
-  bool => Bool,
-  i8 => I8,
-  i16 => I16,
-  i32 => I32,
-  i64 => I64,
-  u8 => U8,
-  u16 => U16,
-  u32 => U32,
-  u64 => U64,
-  f32 => F32,
-  f64 => F64,
-  String => String,
-  Bytes => Bytes,
-  Timestamp => Timestamp,
-  Uuid => Uuid,
+macro_rules! primitives_list {
+  ($apply:ident) => {
+    $apply! {
+      bool => Bool,
+      i8 => I8,
+      i16 => I16,
+      i32 => I32,
+      i64 => I64,
+      u8 => U8,
+      u16 => U16,
+      u32 => U32,
+      u64 => U64,
+      f32 => F32,
+      f64 => F64,
+      String => String,
+      Bytes => Bytes,
+      Timestamp => Timestamp,
+      Uuid => Uuid,
+    }
+  };
 }
+
+pub(crate) use primitives_list;
+primitives_list!(primitives);
 
 impl Contract for () {
   fn name() -> String {
@@ -187,7 +194,7 @@ impl<K: MapKey, V: Contract> Contract for BTreeMap<K, V> {
 impl<K: MapKey, V: Contract> OptionValue for BTreeMap<K, V> {}
 
 macro_rules! tuples {
-  ($(($($item:ident),+)),* $(,)?) => {
+  ($(($($item:ident:$index:tt:$value:ident),+)),* $(,)?) => {
     $(
       impl<$($item: Contract),+> Contract for ($($item,)+) {
         fn name() -> String {
@@ -209,16 +216,23 @@ macro_rules! tuples {
   };
 }
 
-tuples! {
-  (A),
-  (A, B),
-  (A, B, C),
-  (A, B, C, D),
-  (A, B, C, D, E),
-  (A, B, C, D, E, F),
-  (A, B, C, D, E, F, G),
-  (A, B, C, D, E, F, G, H),
+macro_rules! tuples_list {
+  ($apply:ident) => {
+    $apply! {
+      (A:0:a),
+      (A:0:a, B:1:b),
+      (A:0:a, B:1:b, C:2:c),
+      (A:0:a, B:1:b, C:2:c, D:3:d),
+      (A:0:a, B:1:b, C:2:c, D:3:d, E:4:e),
+      (A:0:a, B:1:b, C:2:c, D:3:d, E:4:e, F:5:f),
+      (A:0:a, B:1:b, C:2:c, D:3:d, E:4:e, F:5:f, G:6:g),
+      (A:0:a, B:1:b, C:2:c, D:3:d, E:4:e, F:5:f, G:6:g, H:7:h),
+    }
+  };
 }
+
+pub(crate) use tuples_list;
+tuples_list!(tuples);
 
 #[cfg(test)]
 mod tests;

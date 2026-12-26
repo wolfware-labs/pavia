@@ -1,0 +1,11 @@
+[package]
+name = "derive-renamed-server"
+version = "0.0.0"
+edition.workspace = true
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+endpoint = { package = "pavia-server", path = "../../../pavia-server" }

@@ -9,7 +9,7 @@ use futures_util::{SinkExt, StreamExt};
 use hyper::header::{self, HeaderValue};
 use pavia_axum::Peer;
 use pavia_server::auth::{AllowAll, Authenticator, Permissive};
-use pavia_server::methods::{Handler, MethodRegistry};
+use pavia_server::service::Services;
 use pavia_server::sessions::Registry;
 use pavia_server::websocket::{Config, Endpoint, SUBPROTOCOL, Transport};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -26,16 +26,13 @@ pub mod log;
 
 pub type Socket = WebSocketStream<TcpStream>;
 
-pub fn serving(
-  config: Config,
-  methods: MethodRegistry<Handler>,
-) -> Endpoint<impl Fn(Transport) -> BoxFuture<'static, ()> + Clone> {
+pub fn serving(config: Config, methods: Services) -> Endpoint<impl Fn(Transport) -> BoxFuture<'static, ()> + Clone> {
   serving_with_auth(config, methods, Permissive)
 }
 
 pub fn serving_with_auth(
   config: Config,
-  methods: MethodRegistry<Handler>,
+  methods: Services,
   auth: impl Authenticator + Clone + 'static,
 ) -> Endpoint<impl Fn(Transport) -> BoxFuture<'static, ()> + Clone> {
   let methods = Arc::new(methods);

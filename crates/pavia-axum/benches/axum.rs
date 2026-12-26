@@ -17,10 +17,9 @@ use axum::body::Bytes;
 use axum::routing::get;
 use criterion::{Criterion, criterion_group, criterion_main};
 use pavia_axum::router;
-use pavia_proto::data::Value;
 use pavia_proto::session::ValidConfig;
 use pavia_server::manifest::manifest;
-use pavia_server::methods::{Handler, MethodEntry, MethodRegistry};
+use pavia_server::service::{Services, service};
 use pavia_server::websocket::Config;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
@@ -69,15 +68,30 @@ async fn connect(address: SocketAddr) {
   socket.get_ref().set_zero_linger().unwrap();
 }
 
+#[service(rename = "bench")]
+trait Bench {
+  async fn ping(&self);
+}
+
+struct Ping;
+
+impl Bench for Ping {
+  async fn ping(&self) {}
+}
+
+fn ping_services() -> Services {
+  let mut methods = Services::new();
+  methods.add(BenchService::new(Ping)).unwrap();
+  methods
+}
+
 fn axum_benches(c: &mut Criterion) {
-  let mut methods = MethodRegistry::new();
-  let ping = Handler::new(0, |_| async { Value::Null });
-  methods.register_server_method(METHOD, MethodEntry::call(ping)).unwrap();
+  let methods = ping_services();
   let contract = manifest("bench", &methods).unwrap();
   let body = contract.render().unwrap();
   let config = Config::new(PATH, &ValidConfig::default()).with_manifest(&contract).unwrap();
   let contract_path = config.contract_path();
-  let endpoint = serving(config, methods.clone());
+  let endpoint = serving(config, methods);
   c.bench_function("axum/router", |b| b.iter(|| router::<(), _, _>(black_box(endpoint.clone()))));
 
   let runtime = Builder::new_current_thread().enable_all().build().unwrap();
@@ -129,7 +143,7 @@ fn axum_benches(c: &mut Criterion) {
   assert!(body.len() > 1 << 20);
   let config = Config::new(PATH, &ValidConfig::default()).with_manifest(&large).unwrap();
   let app_body = Bytes::from(vec![b'x'; 1 << 20]);
-  let app = router(serving(config, methods)).route("/app", get(app_body.clone()));
+  let app = router(serving(config, ping_services())).route("/app", get(app_body.clone()));
   let address_large = runtime.block_on(timed_listener(app, Duration::from_secs(10)));
   http(
     c,

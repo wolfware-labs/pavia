@@ -19,9 +19,10 @@ proc-macro = true
 proc-macro-crate.workspace = true
 proc-macro2.workspace = true
 quote.workspace = true
-syn.workspace = true
+syn = { workspace = true, features = ["full", "visit"] }
 
 [dev-dependencies]
 pavia-contract = { path = "../pavia-contract" }
+proc-macro2 = { workspace = true, features = ["span-locations"] }
 serde_json.workspace = true
 trybuild.workspace = true

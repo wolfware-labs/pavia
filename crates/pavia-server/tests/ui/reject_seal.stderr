@@ -1,0 +1,181 @@
+error[E0277]: the trait bound `Local: service::adapter::sealed::Sealed<((), ())>` is not satisfied
+ --> tests/ui/reject_seal.rs:7:25
+  |
+7 | impl Settle<(), ()> for Local {
+  |                         ^^^^^ unsatisfied trait bound
+  |
+help: the trait `service::adapter::sealed::Sealed<((), ())>` is not implemented for `Local`
+ --> tests/ui/reject_seal.rs:5:1
+  |
+5 | struct Local;
+  | ^^^^^^^^^^^^
+  = help: the following other types implement trait `service::adapter::sealed::Sealed<Args>`:
+            `Accepts<T>` implements `service::adapter::sealed::Sealed`
+            `HandlerContext` implements `service::adapter::sealed::Sealed`
+            `HandlerError<D>` implements `service::adapter::sealed::Sealed`
+            `Yields<T>` implements `service::adapter::sealed::Sealed`
+            `std::result::Result<S, E>` implements `service::adapter::sealed::Sealed<(S, E)>`
+note: required by a bound in `pavia_server::__private::Settle`
+ --> src/service.rs
+  |
+  |   pub trait Settle<S, E>: sealed::Sealed<(S, E)> {
+  |                           ^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `Settle`
+  = note: `Settle` is a "sealed trait", because to implement it you also need to implement `pavia_server::service::adapter::sealed::Sealed`, which is not accessible; this is usually done to force you to use one of the provided types that already implement it
+  = help: the following types implement the trait:
+            std::result::Result<S, E>
+            pavia_server::methods::HandlerContext
+            pavia_server::methods::HandlerError<D>
+            pavia_server::service::Accepts<T>
+            pavia_server::service::Yields<T>
+
+error[E0277]: the trait bound `Local: service::adapter::sealed::Sealed` is not satisfied
+  --> tests/ui/reject_seal.rs:13:18
+   |
+13 | impl Context for Local {
+   |                  ^^^^^ unsatisfied trait bound
+   |
+help: the trait `service::adapter::sealed::Sealed` is not implemented for `Local`
+  --> tests/ui/reject_seal.rs:5:1
+   |
+ 5 | struct Local;
+   | ^^^^^^^^^^^^
+help: the following other types implement trait `service::adapter::sealed::Sealed<Args>`
+  --> src/service.rs
+   |
+   |     impl Sealed for HandlerContext {}
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `HandlerContext`
+   |
+   |     impl<D> Sealed for HandlerError<D> {}
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `HandlerError<D>`
+   |
+   |     impl<T> Sealed for Accepts<T> {}
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Accepts<T>`
+   |
+   |     impl<T> Sealed for Yields<T> {}
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Yields<T>`
+note: required by a bound in `pavia_server::__private::Context`
+  --> src/service.rs
+   |
+   |   pub trait Context: sealed::Sealed {
+   |                      ^^^^^^^^^^^^^^ required by this bound in `Context`
+   = note: `Context` is a "sealed trait", because to implement it you also need to implement `pavia_server::service::adapter::sealed::Sealed`, which is not accessible; this is usually done to force you to use one of the provided types that already implement it
+   = help: the following types implement the trait:
+             std::result::Result<S, E>
+             pavia_server::methods::HandlerContext
+             pavia_server::methods::HandlerError<D>
+             pavia_server::service::Accepts<T>
+             pavia_server::service::Yields<T>
+
+error[E0277]: the trait bound `Local: service::adapter::sealed::Sealed` is not satisfied
+  --> tests/ui/reject_seal.rs:19:18
+   |
+19 | impl Failure for Local {
+   |                  ^^^^^ unsatisfied trait bound
+   |
+help: the trait `service::adapter::sealed::Sealed` is not implemented for `Local`
+  --> tests/ui/reject_seal.rs:5:1
+   |
+ 5 | struct Local;
+   | ^^^^^^^^^^^^
+help: the following other types implement trait `service::adapter::sealed::Sealed<Args>`
+  --> src/service.rs
+   |
+   |     impl Sealed for HandlerContext {}
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `HandlerContext`
+   |
+   |     impl<D> Sealed for HandlerError<D> {}
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `HandlerError<D>`
+   |
+   |     impl<T> Sealed for Accepts<T> {}
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Accepts<T>`
+   |
+   |     impl<T> Sealed for Yields<T> {}
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Yields<T>`
+note: required by a bound in `pavia_server::__private::Failure`
+  --> src/service.rs
+   |
+   |   pub trait Failure: sealed::Sealed {
+   |                      ^^^^^^^^^^^^^^ required by this bound in `Failure`
+   = note: `Failure` is a "sealed trait", because to implement it you also need to implement `pavia_server::service::adapter::sealed::Sealed`, which is not accessible; this is usually done to force you to use one of the provided types that already implement it
+   = help: the following types implement the trait:
+             std::result::Result<S, E>
+             pavia_server::methods::HandlerContext
+             pavia_server::methods::HandlerError<D>
+             pavia_server::service::Accepts<T>
+             pavia_server::service::Yields<T>
+
+error[E0277]: the trait bound `Local: service::adapter::sealed::Sealed` is not satisfied
+  --> tests/ui/reject_seal.rs:31:16
+   |
+31 | impl Input for Local {
+   |                ^^^^^ unsatisfied trait bound
+   |
+help: the trait `service::adapter::sealed::Sealed` is not implemented for `Local`
+  --> tests/ui/reject_seal.rs:5:1
+   |
+ 5 | struct Local;
+   | ^^^^^^^^^^^^
+help: the following other types implement trait `service::adapter::sealed::Sealed<Args>`
+  --> src/service.rs
+   |
+   |     impl Sealed for HandlerContext {}
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `HandlerContext`
+   |
+   |     impl<D> Sealed for HandlerError<D> {}
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `HandlerError<D>`
+   |
+   |     impl<T> Sealed for Accepts<T> {}
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Accepts<T>`
+   |
+   |     impl<T> Sealed for Yields<T> {}
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Yields<T>`
+note: required by a bound in `pavia_server::__private::Input`
+  --> src/service.rs
+   |
+   |   pub trait Input: sealed::Sealed {
+   |                    ^^^^^^^^^^^^^^ required by this bound in `Input`
+   = note: `Input` is a "sealed trait", because to implement it you also need to implement `pavia_server::service::adapter::sealed::Sealed`, which is not accessible; this is usually done to force you to use one of the provided types that already implement it
+   = help: the following types implement the trait:
+             std::result::Result<S, E>
+             pavia_server::methods::HandlerContext
+             pavia_server::methods::HandlerError<D>
+             pavia_server::service::Accepts<T>
+             pavia_server::service::Yields<T>
+
+error[E0277]: the trait bound `Local: service::adapter::sealed::Sealed` is not satisfied
+  --> tests/ui/reject_seal.rs:39:17
+   |
+39 | impl Output for Local {
+   |                 ^^^^^ unsatisfied trait bound
+   |
+help: the trait `service::adapter::sealed::Sealed` is not implemented for `Local`
+  --> tests/ui/reject_seal.rs:5:1
+   |
+ 5 | struct Local;
+   | ^^^^^^^^^^^^
+help: the following other types implement trait `service::adapter::sealed::Sealed<Args>`
+  --> src/service.rs
+   |
+   |     impl Sealed for HandlerContext {}
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `HandlerContext`
+   |
+   |     impl<D> Sealed for HandlerError<D> {}
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `HandlerError<D>`
+   |
+   |     impl<T> Sealed for Accepts<T> {}
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Accepts<T>`
+   |
+   |     impl<T> Sealed for Yields<T> {}
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Yields<T>`
+note: required by a bound in `pavia_server::__private::Output`
+  --> src/service.rs
+   |
+   |   pub trait Output: sealed::Sealed {
+   |                     ^^^^^^^^^^^^^^ required by this bound in `Output`
+   = note: `Output` is a "sealed trait", because to implement it you also need to implement `pavia_server::service::adapter::sealed::Sealed`, which is not accessible; this is usually done to force you to use one of the provided types that already implement it
+   = help: the following types implement the trait:
+             std::result::Result<S, E>
+             pavia_server::methods::HandlerContext
+             pavia_server::methods::HandlerError<D>
+             pavia_server::service::Accepts<T>
+             pavia_server::service::Yields<T>

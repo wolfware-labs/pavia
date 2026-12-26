@@ -12,8 +12,9 @@ use pavia_proto::error::ErrorStatus;
 use pavia_proto::registry::StatusCode;
 use pavia_proto::session::{Config as SessionConfig, ItemRefused};
 use pavia_proto::stream::Shape;
-use pavia_server::__private::register_typed;
-use pavia_server::methods::{Handler, HandlerError, ItemError, MethodEntry, MethodRegistry, StatusError, Yields};
+use pavia_server::__private::{Handler, MethodEntry, Yields, register_server_method, register_typed};
+use pavia_server::methods::{HandlerError, ItemError, StatusError};
+use pavia_server::service::Services;
 use runner::served::{self, releases};
 use runner::steps::{self, WINDOW_64_KIB, expect_end, expect_error, expect_item, nothing_more, send_call, send_credit};
 use runner::{Script, Verdict};
@@ -30,28 +31,28 @@ const ONE_KIB: usize = 1_021;
 fn feed<F, Fut>(run: F) -> MethodEntry<Handler>
 where
   F: Fn(Yields) -> Fut + Send + Sync + 'static,
-  Fut: Future<Output = Result<(), HandlerError>> + Send + 'static,
+  Fut: Future<Output = Result<(), HandlerError<Value>>> + Send + 'static,
 {
   let handler = Handler::server_stream(0, move |_, yields, _| run(yields));
   MethodEntry::call(handler).with_shape(Shape::ServerStream).yields::<u64>()
 }
 
-async fn three(mut yields: Yields) -> Result<(), HandlerError> {
+async fn three(mut yields: Yields) -> Result<(), HandlerError<Value>> {
   for item in 1..=3 {
     yields.send(Value::Unsigned(item)).await?;
   }
   Ok(())
 }
 
-async fn fails(mut yields: Yields) -> Result<(), HandlerError> {
+async fn fails(mut yields: Yields) -> Result<(), HandlerError<Value>> {
   for item in 1..=2 {
     yields.send(Value::Unsigned(item)).await?;
   }
   let code = ErrorStatus::try_from(StatusCode::NotFound).unwrap();
-  Err(StatusError::new(code, "no such feed").into())
+  Err(StatusError::new(code, "no such feed").without_detail().into())
 }
 
-async fn deep(mut yields: Yields) -> Result<(), HandlerError> {
+async fn deep(mut yields: Yields) -> Result<(), HandlerError<Value>> {
   let deep = (0..17).fold(Value::Null, |item, _| Value::Array(vec![item]));
   let refused = matches!(yields.send(deep).await, Err(ItemError::Encode(_)));
   yields
@@ -60,7 +61,7 @@ async fn deep(mut yields: Yields) -> Result<(), HandlerError> {
   Ok(())
 }
 
-async fn large(mut yields: Yields) -> Result<(), HandlerError> {
+async fn large(mut yields: Yields) -> Result<(), HandlerError<Value>> {
   let large = yields.send(Value::Text("x".repeat(LARGE_ITEM))).await;
   let refused = matches!(large, Err(ItemError::Refused(ItemRefused::TooLarge { .. })));
   yields
@@ -69,7 +70,7 @@ async fn large(mut yields: Yields) -> Result<(), HandlerError> {
   Ok(())
 }
 
-async fn forever(mut yields: Yields) -> Result<(), HandlerError> {
+async fn forever(mut yields: Yields) -> Result<(), HandlerError<Value>> {
   yields.send(Value::Unsigned(1)).await?;
   std::future::pending().await
 }
@@ -80,14 +81,14 @@ fn blob(marker: u8, length: usize) -> Value {
   Value::Bytes(bytes)
 }
 
-async fn sixteens(mut yields: Yields) -> Result<(), HandlerError> {
+async fn sixteens(mut yields: Yields) -> Result<(), HandlerError<Value>> {
   for marker in 0..8 {
     yields.send(blob(marker, SIXTEEN_KIB)).await?;
   }
   Ok(())
 }
 
-async fn edges(mut yields: Yields) -> Result<(), HandlerError> {
+async fn edges(mut yields: Yields) -> Result<(), HandlerError<Value>> {
   yields.send(blob(0, SIXTEEN_KIB)).await?;
   yields.send(blob(1, LARGEST_FRAMABLE)).await?;
   let above = yields.send(blob(2, ABOVE_MAX_FRAME)).await;
@@ -163,11 +164,11 @@ fn waits_for(signal: Arc<Notify>) -> MethodEntry<Handler> {
   }))
 }
 
-fn methods() -> Arc<MethodRegistry<Handler>> {
+fn methods() -> Arc<Services> {
   let release = Arc::new(Notify::new());
   let releasing = Arc::clone(&release);
   let abandoned = Arc::new(Notify::new());
-  let mut methods = MethodRegistry::new();
+  let mut methods = Services::new();
   let typed = feed(|mut yields| async move {
     assert!(matches!(yields.send(Value::Bool(true)).await, Err(ItemError::Typed(_))));
     yields.send(Value::Unsigned(1)).await?;
@@ -196,7 +197,7 @@ fn methods() -> Arc<MethodRegistry<Handler>> {
     ),
   ];
   for (name, entry) in entries {
-    methods.register_server_method(name, entry).unwrap();
+    register_server_method(&mut methods, name, entry).unwrap();
   }
   Arc::new(methods)
 }

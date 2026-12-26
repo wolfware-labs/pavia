@@ -38,14 +38,12 @@ mod browser;
 use anyhow::Context;
 use pavia_server::auth::{AllowAll, Permissive};
 use pavia_server::contract::Contract;
-use pavia_server::methods::{
-  Accepts, Handler, HandlerContext, HandlerError, MethodEntry, MethodName, MethodRegistry, StatusError, Yields,
-};
+use pavia_server::methods::{HandlerContext, HandlerError, MethodName, StatusError};
 use pavia_server::proto::data::Value;
 use pavia_server::proto::error::ErrorStatus;
 use pavia_server::proto::registry::StatusCode;
 use pavia_server::proto::session::Config as SessionConfig;
-use pavia_server::proto::stream::Shape;
+use pavia_server::service::{Accepts, ServiceError, Services, Yields, client, service};
 use pavia_server::session;
 use pavia_server::sessions::{CallOptions, Registry};
 use pavia_server::websocket::{Config, Endpoint, Transport};
@@ -53,7 +51,7 @@ use tokio::net::TcpListener;
 
 const MAX_NAME_CHARS: u32 = 40;
 
-#[derive(Debug, Contract)]
+#[derive(Debug, PartialEq, Eq, Contract)]
 enum NameError {
   Empty,
   TooLong { max: u32 },
@@ -70,24 +68,14 @@ fn check_name(name: &str) -> Result<&str, NameError> {
   Ok(name)
 }
 
-impl From<NameError> for Value {
-  fn from(error: NameError) -> Self {
-    match error {
-      NameError::Empty => Self::Text("Empty".to_owned()),
-      NameError::TooLong { max } => Self::Map(vec![(
-        Self::Text("TooLong".to_owned()),
-        Self::Map(vec![(Self::Text("max".to_owned()), Self::Unsigned(max.into()))]),
-      )]),
-    }
+impl ServiceError for NameError {
+  fn into_status(self) -> StatusError<Self> {
+    let message = match self {
+      Self::Empty => "the name is empty".to_owned(),
+      Self::TooLong { max } => format!("the name is longer than {max} characters"),
+    };
+    invalid_argument(message).with_detail(self)
   }
-}
-
-fn refusal(error: NameError) -> HandlerError {
-  let message = match error {
-    NameError::Empty => "the name is empty".to_owned(),
-    NameError::TooLong { max } => format!("the name is longer than {max} characters"),
-  };
-  invalid_argument(message).with_detail(error.into()).into()
 }
 
 fn invalid_argument(message: String) -> StatusError {
@@ -95,12 +83,18 @@ fn invalid_argument(message: String) -> StatusError {
   StatusError::new(invalid, message)
 }
 
-async fn hello(arguments: Vec<Value>) -> Result<Value, HandlerError> {
-  let [Value::Text(name)] = arguments.as_slice() else {
-    return Err(HandlerError::unexpected("greeting/hello takes one string"));
-  };
-  let name = check_name(name).map_err(refusal)?;
-  Ok(Value::Text(format!("Hello, {name}!")))
+#[service(rename = "greeting")]
+trait Greeting {
+  async fn hello(&self, name: String) -> Result<String, HandlerError<NameError>>;
+}
+
+struct Greeter;
+
+impl Greeting for Greeter {
+  async fn hello(&self, name: String) -> Result<String, HandlerError<NameError>> {
+    let name = check_name(&name).map_err(NameError::into_status)?;
+    Ok(format!("Hello, {name}!"))
+  }
 }
 
 const TICK: Duration = Duration::from_millis(300);
@@ -115,32 +109,31 @@ struct Reading {
   value: u32,
 }
 
-impl From<Reading> for Value {
-  fn from(reading: Reading) -> Self {
-    Self::Map(vec![
-      (Self::Text("tick".to_owned()), Self::Unsigned(reading.tick.into())),
-      (Self::Text("value".to_owned()), Self::Unsigned(reading.value.into())),
-    ])
-  }
-}
-
-fn reading(tick: u32) -> Value {
+fn reading(tick: u32) -> Reading {
   let phase = tick % WAVE_PERIOD;
   let height = phase.min(WAVE_PERIOD - phase);
   Reading {
     tick,
     value: WAVE_FLOOR + height * WAVE_STEP,
   }
-  .into()
 }
 
-async fn readings(_: HandlerContext, mut yields: Yields, _: Vec<Value>) -> Result<(), HandlerError> {
-  let mut ticker = tokio::time::interval(TICK);
-  for tick in 0..MAX_READINGS {
-    ticker.tick().await;
-    yields.send(reading(tick)).await?;
+#[service(rename = "dashboard")]
+trait Dashboard {
+  async fn readings(&self, #[pavia(yields)] samples: Yields<Reading>) -> Result<(), HandlerError>;
+}
+
+struct Wave;
+
+impl Dashboard for Wave {
+  async fn readings(&self, mut samples: Yields<Reading>) -> Result<(), HandlerError> {
+    let mut ticker = tokio::time::interval(TICK);
+    for tick in 0..MAX_READINGS {
+      ticker.tick().await;
+      samples.send(reading(tick)).await?;
+    }
+    Ok(())
   }
-  Ok(())
 }
 
 const MAX_LINE_CHARS: usize = 500;
@@ -152,15 +145,25 @@ fn check_line(line: &str) -> Result<(), HandlerError> {
   Ok(())
 }
 
-async fn echo(_: HandlerContext, mut yields: Yields, mut accepts: Accepts, _: Vec<Value>) -> Result<(), HandlerError> {
-  while let Some(item) = accepts.next().await? {
-    let Value::Text(line) = &item else {
-      return Err(HandlerError::unexpected("chat/echo takes strings"));
-    };
-    check_line(line)?;
-    yields.send(item).await?;
+#[service(rename = "chat")]
+trait Chat {
+  async fn echo(
+    &self,
+    #[pavia(accepts)] lines: Accepts<String>,
+    #[pavia(yields)] replies: Yields<String>,
+  ) -> Result<(), HandlerError>;
+}
+
+struct Echo;
+
+impl Chat for Echo {
+  async fn echo(&self, mut lines: Accepts<String>, mut replies: Yields<String>) -> Result<(), HandlerError> {
+    while let Some(line) = lines.next().await? {
+      check_line(&line)?;
+      replies.send(line).await?;
+    }
+    Ok(())
   }
-  Ok(())
 }
 
 const CONFIRM_DEADLINE: Duration = Duration::from_secs(30);
@@ -201,53 +204,44 @@ fn method(name: &str) -> MethodName {
   MethodName::parse(name).expect("a valid method name")
 }
 
-async fn request(confirm_within: Duration, context: HandlerContext, _: Vec<Value>) -> Result<Value, HandlerError> {
-  let asked = Instant::now();
-  let question = vec![Value::Text(QUESTION.to_owned())];
-  let options = CallOptions::default().with_deadline(confirm_within);
-  let answer = context.call(&method("callback/confirm"), question, options).await;
-  if !matches!(answer, Ok(Value::Bool(true))) {
-    return Ok(Value::Bool(false));
-  }
-  let told = vec![Value::Text(notice(asked.elapsed()))];
-  let sent = context.notify(&method("callback/notice"), told).await;
-  Ok(Value::Bool(matches!(sent, Ok(true))))
+#[client(rename = "callback")]
+trait Dialog {
+  fn confirm(question: String) -> bool;
+  #[pavia(notify)]
+  fn notice(text: String);
 }
 
-fn methods(confirm_within: Duration) -> anyhow::Result<MethodRegistry<Handler>> {
-  let mut methods = MethodRegistry::new();
-  methods.register_server_method(
-    "greeting/hello",
-    MethodEntry::call(Handler::fallible(1, hello))
-      .param::<String>("name")
-      .returns::<String>()
-      .error::<NameError>(),
-  )?;
-  methods.register_server_method(
-    "dashboard/readings",
-    MethodEntry::call(Handler::server_stream(0, readings))
-      .with_shape(Shape::ServerStream)
-      .yields::<Reading>(),
-  )?;
-  methods.register_server_method(
-    "chat/echo",
-    MethodEntry::call(Handler::bidi(0, echo))
-      .with_shape(Shape::Bidirectional)
-      .accepts::<String>()
-      .yields::<String>(),
-  )?;
-  methods.register_server_method(
-    "callback/request",
-    MethodEntry::call(Handler::with_context(0, move |context, arguments| {
-      request(confirm_within, context, arguments)
-    }))
-    .returns::<bool>(),
-  )?;
-  methods.register_client_method(
-    "callback/confirm",
-    MethodEntry::call(()).param::<String>("question").returns::<bool>(),
-  )?;
-  methods.register_client_method("callback/notice", MethodEntry::notify(()).param::<String>("text"))?;
+#[service(rename = "callback")]
+trait Callback {
+  async fn request(&self, #[pavia(context)] context: HandlerContext) -> bool;
+}
+
+struct Callbacks {
+  confirm_within: Duration,
+}
+
+impl Callback for Callbacks {
+  async fn request(&self, context: HandlerContext) -> bool {
+    let asked = Instant::now();
+    let question = vec![Value::Text(QUESTION.to_owned())];
+    let options = CallOptions::default().with_deadline(self.confirm_within);
+    let answer = context.call(&method("callback/confirm"), question, options).await;
+    if !matches!(answer, Ok(Value::Bool(true))) {
+      return false;
+    }
+    let told = vec![Value::Text(notice(asked.elapsed()))];
+    matches!(context.notify(&method("callback/notice"), told).await, Ok(true))
+  }
+}
+
+fn methods(confirm_within: Duration) -> anyhow::Result<Services> {
+  let mut methods = Services::new();
+  methods
+    .add(GreetingService::new(Greeter))?
+    .add(DashboardService::new(Wave))?
+    .add(ChatService::new(Echo))?
+    .add(CallbackService::new(Callbacks { confirm_within }))?
+    .add(DialogClient)?;
   Ok(methods)
 }
 
@@ -281,13 +275,15 @@ mod tests {
   use std::time::Duration;
   use std::{env, fs};
 
+  use pavia_server::codec::to_value;
   use pavia_server::manifest;
   use pavia_server::methods::{HandlerError, StatusError};
   use pavia_server::proto::data::Value;
+  use pavia_server::service::ServiceError;
 
   use super::{
-    CONFIRM_DEADLINE, MAX_READINGS, NameError, check_line, check_name, confirm_deadline, hello, invalid_argument, methods,
-    notice, reading, refusal,
+    CONFIRM_DEADLINE, Greeter, Greeting, MAX_READINGS, NameError, Reading, check_line, check_name, confirm_deadline,
+    invalid_argument, methods, notice, reading,
   };
 
   #[test]
@@ -322,7 +318,7 @@ mod tests {
     assert!(check_name(&format!("  {}  ", "é".repeat(40))).is_ok());
   }
 
-  fn status(error: HandlerError) -> StatusError {
+  fn status<D>(error: HandlerError<D>) -> StatusError<D> {
     let HandlerError::Status(error) = error else {
       panic!("expected a deliberate error");
     };
@@ -335,46 +331,66 @@ mod tests {
 
   #[test]
   fn writes_a_unit_variant_as_its_name() {
-    assert_eq!(Value::from(NameError::Empty), text("Empty"));
+    assert_eq!(to_value(&NameError::Empty).unwrap(), text("Empty"));
   }
 
   #[test]
   fn writes_a_struct_variant_as_a_single_entry_map() {
     let expected = Value::Map(vec![(text("TooLong"), Value::Map(vec![(text("max"), Value::Unsigned(40))]))]);
-    assert_eq!(Value::from(NameError::TooLong { max: 40 }), expected);
+    assert_eq!(to_value(&NameError::TooLong { max: 40 }).unwrap(), expected);
   }
 
   #[test]
   fn refuses_an_empty_name_with_its_variant_as_the_detail() {
     assert_eq!(
-      status(refusal(NameError::Empty)),
-      invalid_argument("the name is empty".to_owned()).with_detail(text("Empty"))
+      NameError::Empty.into_status(),
+      invalid_argument("the name is empty".to_owned()).with_detail(NameError::Empty)
     );
   }
 
   #[test]
   fn refuses_a_long_name_with_the_limit_as_the_detail() {
-    let detail = Value::Map(vec![(text("TooLong"), Value::Map(vec![(text("max"), Value::Unsigned(40))]))]);
     assert_eq!(
-      status(refusal(NameError::TooLong { max: 40 })),
-      invalid_argument("the name is longer than 40 characters".to_owned()).with_detail(detail)
+      NameError::TooLong { max: 40 }.into_status(),
+      invalid_argument("the name is longer than 40 characters".to_owned()).with_detail(NameError::TooLong { max: 40 })
     );
   }
 
   #[tokio::test]
   async fn greets_a_name() {
-    assert_eq!(hello(vec![text("Ana")]).await.unwrap(), text("Hello, Ana!"));
+    assert_eq!(Greeter.hello("Ana".into()).await.unwrap(), "Hello, Ana!");
   }
 
   #[tokio::test]
   async fn greets_the_trimmed_name() {
-    assert_eq!(hello(vec![text("  Ana ")]).await.unwrap(), text("Hello, Ana!"));
+    assert_eq!(Greeter.hello("  Ana ".into()).await.unwrap(), "Hello, Ana!");
   }
 
   #[tokio::test]
   async fn refuses_to_greet_nobody() {
-    let error = status(hello(vec![text(" ")]).await.unwrap_err());
-    assert_eq!(error, status(refusal(NameError::Empty)));
+    let error = status(Greeter.hello(" ".into()).await.unwrap_err());
+    assert_eq!(error, NameError::Empty.into_status());
+  }
+
+  #[test]
+  fn registers_both_directions_of_the_callback_service() {
+    let confirm_within = Duration::from_millis(125);
+    let callback = super::Callbacks { confirm_within };
+    let mut services = super::Services::new();
+    services
+      .add(super::CallbackService::new(callback))
+      .unwrap()
+      .add(super::DialogClient)
+      .unwrap();
+    let manifest = manifest::manifest("demo", &services).unwrap();
+    let [callback] = manifest.services() else { panic!() };
+    assert_eq!(callback.server_methods().len(), 1);
+    assert_eq!(callback.client_methods().len(), 2);
+  }
+
+  fn wire_reading(tick: u32) -> Value {
+    let sample: Reading = reading(tick);
+    to_value(&sample).unwrap()
   }
 
   fn expected_reading(tick: u64, value: u64) -> Value {
@@ -386,38 +402,34 @@ mod tests {
 
   #[test]
   fn starts_the_wave_at_its_floor() {
-    assert_eq!(reading(0), expected_reading(0, 10));
+    assert_eq!(wire_reading(0), expected_reading(0, 10));
   }
 
   #[test]
   fn raises_the_wave_with_each_tick() {
-    assert_eq!(reading(1), expected_reading(1, 14));
-    assert_eq!(reading(20), expected_reading(20, 90));
+    assert_eq!(wire_reading(1), expected_reading(1, 14));
+    assert_eq!(wire_reading(20), expected_reading(20, 90));
   }
 
   #[test]
   fn brings_the_wave_back_down_after_its_peak() {
-    assert_eq!(reading(21), expected_reading(21, 86));
-    assert_eq!(reading(40), expected_reading(40, 10));
+    assert_eq!(wire_reading(21), expected_reading(21, 86));
+    assert_eq!(wire_reading(40), expected_reading(40, 10));
   }
 
   #[test]
   fn keeps_every_reading_between_ten_and_ninety() {
     for tick in 0..MAX_READINGS {
-      let Value::Map(fields) = reading(tick) else {
-        panic!("a reading is a map");
-      };
-      let [_, (_, Value::Unsigned(value))] = fields.as_slice() else {
-        panic!("a reading has a tick and a value");
-      };
-      assert!((10..=90).contains(value), "tick {tick}: {value}");
+      let sample = reading(tick);
+      assert_eq!(sample.tick, tick);
+      assert!((10..=90).contains(&sample.value), "tick {tick}: {}", sample.value);
     }
   }
 
   #[test]
   fn ends_after_a_thousand_readings() {
     assert_eq!(MAX_READINGS, 1000);
-    assert_eq!(reading(MAX_READINGS - 1), expected_reading(999, 14));
+    assert_eq!(wire_reading(MAX_READINGS - 1), expected_reading(999, 14));
   }
 
   #[test]
@@ -533,6 +545,11 @@ mod tests {
       manifest::export("demo", &methods, committed()).unwrap();
     }
     let committed = fs::read_to_string(committed()).unwrap_or_default();
+    let expected = pavia_server::contract::manifest::Manifest::read(&committed).unwrap();
+    assert_eq!(
+      manifest::fingerprint("demo", &methods).unwrap().bytes(),
+      expected.fingerprint().unwrap()
+    );
     assert!(
       manifest::render("demo", &methods).unwrap() == committed,
       "tests/manifest/demo.json is out of date: run PAVIA_UPDATE_MANIFEST=1 cargo test -p pavia-server --example demo"

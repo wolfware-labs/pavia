@@ -2,6 +2,7 @@
 
 use libfuzzer_sys::fuzz_target;
 use pavia_codec::{Problem, decode, encode};
+use pavia_contract::ValueError;
 use pavia_contract::schema::{Definition, Enum, Field, Primitive, Struct, Type, Types, Variant};
 use pavia_proto::data::{Codec, DataLimits, Value};
 
@@ -66,7 +67,7 @@ fuzz_target!(|data: &[u8]| {
   let first = match encode(&ty, &types, &value, codec) {
     Ok(first) => first,
     Err(error) => {
-      let Problem::UnknownVariant(name) = error.problem() else {
+      let Problem::Value(ValueError::UnknownVariant(name)) = error.problem() else {
         panic!("unexpected encode failure: {error}");
       };
       let Definition::Enum(item) = &types["Item"] else {

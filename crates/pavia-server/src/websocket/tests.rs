@@ -27,8 +27,9 @@ use tokio_tungstenite::tungstenite::{self, Message};
 use tokio_tungstenite::{WebSocketStream, client_async};
 
 use super::{Config, Endpoint, Handover, Received, SUBPROTOCOL, Transport, is_key};
-use crate::methods::{MethodEntry, MethodRegistry};
+use crate::methods::MethodEntry;
 use crate::origin::AllowedOrigins;
+use crate::service::Services;
 use crate::test_support::{
   EXPECT_WITHIN, floor_frame, has_ws_close, masked_frame, masked_header, send, serve_on_loopback, upgrade_raw, upgrade_request,
   upgraded,
@@ -346,8 +347,9 @@ async fn leaves_the_contract_path_outside_the_upgrade_rules() {
 const CONTRACT: &str = "/rt/.well-known/pavia/contract";
 
 fn manifest() -> Manifest {
-  let mut methods = MethodRegistry::new();
+  let mut methods = Services::new();
   methods
+    .registry
     .register_client_method("ui/show", MethodEntry::notify(()).param::<String>("text"))
     .unwrap();
   crate::manifest::manifest("test", &methods)

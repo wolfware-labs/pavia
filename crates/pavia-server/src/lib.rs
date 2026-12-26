@@ -29,7 +29,17 @@ pub use pavia_proto as proto;
 
 #[doc(hidden)]
 pub mod __private {
-  pub use crate::methods::registration::register_typed;
+  pub use crate::methods::HandlerError;
+  pub use crate::methods::accepts::Accepts;
+  pub use crate::methods::raw::{Handler, Kind, MethodEntry, MethodRegistry};
+  pub use crate::methods::registration::{
+    Batch, register_client_method, register_server_method, register_service, register_typed,
+  };
+  pub use crate::methods::yields::Yields;
+  pub use crate::service::Service;
+  pub use crate::service::adapter::{Context, Failure, Input, Output, Settle, read_arguments};
+  pub use pavia_codec::to_value;
+  pub use pavia_proto::stream::Shape;
 }
 
 pub mod auth;
@@ -39,6 +49,7 @@ mod encoded;
 pub mod manifest;
 pub mod methods;
 pub mod origin;
+pub mod service;
 pub mod session;
 mod session_id;
 pub mod sessions;

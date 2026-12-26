@@ -1,8 +1,8 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
+use futures_util::FutureExt;
 use pavia_contract::schema::{Primitive, Type};
 use pavia_contract::{Contract, TypeError};
 use pavia_proto::data::{Codec, DataLimits, DecodeError, EncodeError, Value};
@@ -14,12 +14,14 @@ use pavia_proto::stream::Shape;
 use tokio::sync::mpsc;
 
 use super::{
-  AcceptError, Accepts, Delivered, EndpointContext, Finished, Handler, HandlerContext, HandlerError, InvalidMethodName,
-  ItemError, Kind, MethodEntry, MethodName, MethodRegistry, Pull, RegisterError, StatusError, Undeclared, Yielded, Yields,
+  AcceptError, Accepts, Delivered, EndpointContext, Finished, Handler, HandlerContext, HandlerError, InputState,
+  InvalidMethodName, ItemError, ItemFailure, MethodEntry, MethodName, MethodRegistry, RegisterError, StatusError, Undeclared,
+  Yielded, Yields,
 };
-use crate::__private::register_typed;
+use crate::__private::{Kind, register_typed};
 use crate::auth::Principal;
 use crate::manifest::{Problem, SignatureError};
+use crate::service::Services;
 use crate::sessions::{GroupName, Queued, Registry, Welcomed};
 use crate::test_support::{EXPECT_WITHIN, nested, session_channel};
 
@@ -31,12 +33,11 @@ fn rejects_invalid_typed_signatures_before_registration() {
   }
 
   #[derive(pavia_contract::Contract)]
-  #[expect(dead_code, reason = "only the contract definition is used")]
   struct Shared(u64);
 
   let stream = Handler::server_stream(0, |_, _, _| async { Ok(()) });
   let unary = Handler::new(2, |_| async { Value::Null });
-  let mut methods = MethodRegistry::new();
+  let mut methods = Services::new();
   for (entry, problem) in [
     (
       MethodEntry::call(stream.clone()).with_shape(Shape::ServerStream),
@@ -56,7 +57,7 @@ fn rejects_invalid_typed_signatures_before_registration() {
       panic!("{error}");
     };
     assert_eq!(errors.iter().map(SignatureError::problem).collect::<Vec<_>>(), [&problem]);
-    assert!(methods.server_method("chat/send").is_none());
+    assert!(methods.registry.server_method("chat/send").is_none());
   }
   let entry = MethodEntry::call(unary).param::<Shared>("a").param::<other::Shared>("b");
   let error = register_typed(&mut methods, "chat/send", entry).unwrap_err();
@@ -64,7 +65,7 @@ fn rejects_invalid_typed_signatures_before_registration() {
     panic!("{error}");
   };
   assert!(matches!(errors.as_slice(), [TypeError::Collision { name }] if name == "Shared"));
-  assert!(methods.server_method("chat/send").is_none());
+  assert!(methods.registry.server_method("chat/send").is_none());
 }
 
 #[test]
@@ -72,27 +73,27 @@ fn binds_parameter_types_in_order_only_for_typed_registration() {
   let entry = MethodEntry::call(Handler::new(2, |_| async { Value::Null }))
     .param::<u64>("a")
     .param::<String>("b");
-  let mut methods = MethodRegistry::new();
+  let mut methods = Services::new();
   register_typed(&mut methods, "chat/send", entry.clone()).unwrap();
-  methods.register_server_method("chat/raw", entry).unwrap();
-  let bound = methods.server_method("chat/send").unwrap();
-  let typing = bound.typing.as_ref().unwrap();
+  methods.registry.register_server_method("chat/raw", entry).unwrap();
+  let bound = methods.registry.server_method("chat/send").unwrap();
+  let typing = bound.typing().unwrap();
   assert_eq!(
     typing.params,
     Type::Tuple(vec![Primitive::U64.into(), Primitive::String.into()])
   );
-  assert!(methods.server_method("chat/raw").unwrap().typing.is_none());
+  assert!(methods.registry.server_method("chat/raw").unwrap().typing().is_none());
   let clone = bound.clone().param::<String>("c");
   assert!(matches!(
     register_typed(&mut methods, "chat/stale", clone.clone()),
     Err(RegisterError::Signatures(_))
   ));
-  methods.register_server_method("chat/clone", clone).unwrap();
-  assert!(methods.server_method("chat/clone").unwrap().typing.is_none());
+  methods.registry.register_server_method("chat/clone", clone).unwrap();
+  assert!(methods.registry.server_method("chat/clone").unwrap().typing().is_none());
 }
 
 fn client_stream_typing<T: Contract>() -> Arc<super::Typing> {
-  let mut methods = MethodRegistry::new();
+  let mut methods = Services::new();
   let handler = Handler::client_stream(0, |_, _, _| async { Ok(Value::Null) });
   let entry = MethodEntry::call(handler)
     .with_shape(Shape::ClientStream)
@@ -100,7 +101,13 @@ fn client_stream_typing<T: Contract>() -> Arc<super::Typing> {
     .returns::<u32>()
     .error::<String>();
   register_typed(&mut methods, "chat/upload", entry).unwrap();
-  methods.server_method("chat/upload").unwrap().typing().unwrap().clone()
+  methods
+    .registry
+    .server_method("chat/upload")
+    .unwrap()
+    .typing()
+    .unwrap()
+    .clone()
 }
 
 #[test]
@@ -180,9 +187,9 @@ fn registers_and_finds_a_server_method() {
   let mut registry = MethodRegistry::new();
   registry.register_server_method("chat/send", MethodEntry::call(1)).unwrap();
   let method = registry.server_method("chat/send").unwrap();
-  assert_eq!(method.handler, 1);
+  assert_eq!(*method.handler(), 1);
   assert_eq!(
-    method.kind,
+    method.kind(),
     Kind::Call {
       shape: Shape::Unary,
       idempotent: false
@@ -198,7 +205,7 @@ fn refuses_a_duplicate_on_the_same_side_and_keeps_the_first() {
     registry.register_server_method("chat/send", MethodEntry::call(2)),
     Err(RegisterError::Duplicate(MethodName::parse("chat/send").unwrap()))
   );
-  assert_eq!(registry.server_method("chat/send").unwrap().handler, 1);
+  assert_eq!(*registry.server_method("chat/send").unwrap().handler(), 1);
   registry
     .register_client_method("ui/alert", MethodEntry::call(()).docs("first"))
     .unwrap();
@@ -215,8 +222,8 @@ fn tells_names_apart_by_case() {
   registry.register_server_method("chat/send", MethodEntry::call(1)).unwrap();
   assert!(registry.server_method("chat/Send").is_none());
   registry.register_server_method("chat/Send", MethodEntry::call(2)).unwrap();
-  assert_eq!(registry.server_method("chat/Send").unwrap().handler, 2);
-  assert_eq!(registry.server_method("chat/send").unwrap().handler, 1);
+  assert_eq!(*registry.server_method("chat/Send").unwrap().handler(), 2);
+  assert_eq!(*registry.server_method("chat/send").unwrap().handler(), 1);
 }
 
 #[test]
@@ -225,8 +232,8 @@ fn keeps_server_and_client_methods_apart() {
   registry.register_client_method("ui/alert", MethodEntry::notify(())).unwrap();
   assert!(registry.server_method("ui/alert").is_none());
   registry.register_server_method("ui/alert", MethodEntry::call(2)).unwrap();
-  assert_eq!(registry.client_method("ui/alert").unwrap().kind, Kind::Notify);
-  assert_eq!(registry.server_method("ui/alert").unwrap().handler, 2);
+  assert_eq!(registry.client_method("ui/alert").unwrap().kind(), Kind::Notify);
+  assert_eq!(*registry.server_method("ui/alert").unwrap().handler(), 2);
 }
 
 #[test]
@@ -241,16 +248,16 @@ fn records_kind_shape_and_idempotence() {
       MethodEntry::call(2).with_shape(Shape::ServerStream).idempotent(),
     )
     .unwrap();
-  assert_eq!(registry.server_method("chat/typing").unwrap().kind, Kind::Notify);
+  assert_eq!(registry.server_method("chat/typing").unwrap().kind(), Kind::Notify);
   assert_eq!(
-    registry.server_method("chat/history").unwrap().kind,
+    registry.server_method("chat/history").unwrap().kind(),
     Kind::Call {
       shape: Shape::ServerStream,
       idempotent: true
     }
   );
   assert_eq!(
-    MethodEntry::call(()).idempotent().with_shape(Shape::Bidirectional).kind,
+    MethodEntry::call(()).idempotent().with_shape(Shape::Bidirectional).kind(),
     Kind::Call {
       shape: Shape::Bidirectional,
       idempotent: true
@@ -261,7 +268,7 @@ fn records_kind_shape_and_idempotence() {
 #[test]
 fn gives_a_notify_method_no_shape_and_no_retries() {
   let method = MethodEntry::notify(1).with_shape(Shape::ServerStream).idempotent();
-  assert_eq!(method.kind, Kind::Notify);
+  assert_eq!(method.kind(), Kind::Notify);
 }
 
 #[test]
@@ -274,13 +281,13 @@ fn lists_the_methods_of_each_side() {
   registry.register_client_method("ui/alert", MethodEntry::notify(())).unwrap();
   let mut server: Vec<_> = registry
     .server_methods()
-    .map(|(name, method)| (name.as_str(), method.handler))
+    .map(|(name, method)| (name.as_str(), *method.handler()))
     .collect();
   server.sort_unstable();
   assert_eq!(server, [("chat/send", 1), ("chat/typing", 2)]);
   let client: Vec<_> = registry
     .client_methods()
-    .map(|(name, method)| (name.as_str(), method.kind))
+    .map(|(name, method)| (name.as_str(), method.kind()))
     .collect();
   assert_eq!(client, [("ui/alert", Kind::Notify)]);
 }
@@ -308,10 +315,51 @@ fn keeps_the_status_and_message_of_a_deliberate_error() {
   assert_eq!((error.code(), error.msg()), (not_found, "no such user"));
 }
 
+impl crate::service::ServiceError for crate::test_support::Status {
+  fn into_status(self) -> StatusError<Self> {
+    StatusError::new(ErrorStatus::try_from(StatusCode::InvalidArgument).unwrap(), "invalid").with_detail(self)
+  }
+}
+
+#[test]
+fn converts_declared_details_without_losing_status_or_trailers() {
+  use crate::__private::Failure;
+  use crate::service::ServiceError;
+  use crate::test_support::Status;
+
+  let code = ErrorStatus::try_from(StatusCode::NotFound).unwrap();
+  let plain = StatusError::new(code, "missing").with_meta(Default::default());
+  let bare: HandlerError = plain.clone().into();
+  let typed: HandlerError<Status> = plain.clone().without_detail().into();
+  for error in [bare.into_handler_error(), typed.into_handler_error()] {
+    let HandlerError::Status(error) = error else { panic!() };
+    assert_eq!(error.into_parts(), (code, "missing".into(), None, Some(Default::default())));
+  }
+  let typed: HandlerError<Status> = plain.with_detail(Status::Idle).into();
+  let HandlerError::Status(error) = typed.into_handler_error() else {
+    panic!()
+  };
+  assert_eq!(
+    error.into_parts(),
+    (
+      code,
+      "missing".into(),
+      Some(Value::Text("Idle".into())),
+      Some(Default::default())
+    )
+  );
+  let bad: HandlerError<Status> = Status::Unknown("New".into()).into_status().into();
+  assert!(matches!(bad.into_handler_error(), HandlerError::Unexpected(_)));
+  let closed: HandlerError<Status> = AcceptError::Closed.into();
+  assert!(matches!(closed.into_handler_error(), HandlerError::Closed));
+  let fault = HandlerError::<Status>::unexpected("unavailable");
+  assert!(matches!(fault.into_handler_error(), HandlerError::Unexpected(_)));
+}
+
 #[test]
 fn takes_an_anyhow_error_as_unexpected_with_its_chain() {
   let error = anyhow::anyhow!("connection reset").context("saving the user");
-  let HandlerError::Unexpected(boxed) = HandlerError::unexpected(error) else {
+  let HandlerError::Unexpected(boxed) = HandlerError::<crate::service::NoDetail>::unexpected(error) else {
     panic!("expected an unexpected error");
   };
   assert_eq!(boxed.to_string(), "saving the user");
@@ -411,11 +459,13 @@ fn context(codec: Codec) -> (HandlerContext, mpsc::Receiver<Queued>) {
 }
 
 fn context_in(codec: Codec, registry: Registry, id: Option<SessionId>) -> (HandlerContext, mpsc::Receiver<Queued>) {
-  let mut methods = MethodRegistry::<()>::new();
+  let mut methods = Services::new();
   methods
+    .registry
     .register_client_method("ui/progress", MethodEntry::notify(()).param::<u64>("percent"))
     .unwrap();
   methods
+    .registry
     .register_client_method("ui/confirm", MethodEntry::call(()).returns::<bool>())
     .unwrap();
   let (handle, inbox) = session_channel();
@@ -424,7 +474,14 @@ fn context_in(codec: Codec, registry: Registry, id: Option<SessionId>) -> (Handl
   let config = crate::websocket::Config::new("/rt", &config.validate().unwrap());
   let endpoint = EndpointContext::new(registry, &methods, &config);
   (
-    HandlerContext::new(handle, codec, endpoint, id.map(Arc::new), Arc::new(Principal::anonymous())),
+    HandlerContext::new(
+      handle,
+      codec,
+      DataLimits::default(),
+      endpoint,
+      id.map(Arc::new),
+      Arc::new(Principal::anonymous()),
+    ),
     inbox.commands,
   )
 }
@@ -485,15 +542,16 @@ async fn returns_false_and_queues_nothing_for_an_undeclared_method_kind_or_argum
 
 #[test]
 fn checks_the_shape_of_a_server_call_before_its_argument_count() {
-  let mut methods = MethodRegistry::<()>::new();
+  let mut methods = Services::new();
   methods
+    .registry
     .register_client_method(
       "ui/feed",
       MethodEntry::call(()).with_shape(Shape::ServerStream).param::<String>("room"),
     )
     .unwrap();
   assert_eq!(
-    Undeclared::check_call(methods.client_declarations(), "ui/feed", 0),
+    Undeclared::check_call(methods.registry.client_declarations(), "ui/feed", 0),
     Err(Undeclared::NotUnary {
       shape: Shape::ServerStream
     })
@@ -502,7 +560,7 @@ fn checks_the_shape_of_a_server_call_before_its_argument_count() {
 
 #[test]
 fn refuses_a_server_call_to_a_client_method_of_any_streaming_shape() {
-  let mut methods = MethodRegistry::<()>::new();
+  let mut methods = Services::new();
   for (name, shape) in [
     ("ui/unary", Shape::Unary),
     ("ui/feed", Shape::ServerStream),
@@ -510,10 +568,11 @@ fn refuses_a_server_call_to_a_client_method_of_any_streaming_shape() {
     ("ui/chat", Shape::Bidirectional),
   ] {
     methods
+      .registry
       .register_client_method(name, MethodEntry::call(()).with_shape(shape))
       .unwrap();
   }
-  let client = methods.client_declarations();
+  let client = methods.registry.client_declarations();
   assert_eq!(Undeclared::check_call(client, "ui/unary", 0), Ok(()));
   for (name, shape) in [
     ("ui/feed", Shape::ServerStream),
@@ -537,14 +596,16 @@ fn refuses_a_server_call_to_a_client_method_of_any_streaming_shape() {
 
 #[test]
 fn checks_a_call_or_notification_against_the_declared_name_kind_and_param_count() {
-  let mut methods = MethodRegistry::<()>::new();
+  let mut methods = Services::new();
   methods
+    .registry
     .register_client_method("ui/ask", MethodEntry::call(()).param::<String>("prompt"))
     .unwrap();
   methods
+    .registry
     .register_client_method("ui/show", MethodEntry::notify(()).param::<String>("text"))
     .unwrap();
-  let client = methods.client_declarations();
+  let client = methods.registry.client_declarations();
   assert_eq!(Undeclared::check_call(client, "ui/ask", 1), Ok(()));
   assert_eq!(Undeclared::check_notify(client, "ui/show", 1), Ok(()));
   assert_eq!(Undeclared::check_call(client, "ui/Ask", 1), Err(Undeclared::Method));
@@ -672,7 +733,7 @@ async fn runs_a_bidi_body_with_its_sink_and_its_source() {
   let pull = tokio::time::timeout(EXPECT_WITHIN, pulls.recv())
     .await
     .expect("a request for the next item");
-  assert_eq!(pull, Some(Pull::Next(2)));
+  assert_eq!(pull, Some(2));
   delivery.send(item(1)).await.unwrap();
   let second = tokio::time::timeout(EXPECT_WITHIN, session.recv())
     .await
@@ -696,9 +757,15 @@ async fn answers_closed_to_every_take_of_an_accepts_with_no_call() {
 
 struct Source {
   accepts: Accepts,
-  pulls: mpsc::Receiver<Pull>,
+  pulls: mpsc::Receiver<u64>,
   delivery: mpsc::Sender<Delivered>,
-  undecodable: Arc<AtomicBool>,
+  input: Arc<InputState>,
+}
+
+fn assert_input_failure(input: &InputState, expected: ItemFailure) {
+  assert_eq!(input.failure(), Some(expected));
+  assert_eq!(input.failed().now_or_never(), Some(()));
+  assert_eq!(input.failed().now_or_never(), None);
 }
 
 fn source() -> Source {
@@ -712,13 +779,13 @@ fn source_within(limits: DataLimits) -> Source {
 fn source_with_typing(codec: Codec, limits: DataLimits, typing: Option<Arc<super::Typing>>) -> Source {
   let (asking, pulls) = mpsc::channel(4);
   let (delivery, delivered) = mpsc::channel(1);
-  let undecodable = Arc::new(AtomicBool::new(false));
-  let accepts = Accepts::new(2, codec, limits, asking, delivered, Arc::clone(&undecodable), typing);
+  let input = Arc::new(InputState::default());
+  let accepts = Accepts::new(2, codec, limits, asking, delivered, Arc::clone(&input), typing);
   Source {
     accepts,
     pulls,
     delivery,
-    undecodable,
+    input,
   }
 }
 
@@ -732,13 +799,106 @@ async fn compatible_items_accept_new_data_but_never_yield_a_catch_all() {
     pavia_proto::data::encode(&newer_event(codec), codec, &mut data).unwrap();
     source.delivery.try_send(Delivered::Item(data.into())).unwrap();
     assert_eq!(source.accepts.next().await.unwrap(), Some(received_event()));
-    assert!(!source.undecodable.load(Ordering::Acquire));
-    assert_eq!(source.pulls.try_recv(), Ok(Pull::Next(2)));
+    assert_eq!(source.input.failure(), None);
+    assert_eq!(source.pulls.try_recv(), Ok(2));
     let error = typed_yield_error::<Status>(codec, Value::Text("New".into())).await;
     assert!(
-      matches!(error, ItemError::Typed(e) if matches!(e.problem(), pavia_codec::Problem::UnknownVariant(name) if name == "New"))
+      matches!(error, ItemError::Typed(e) if matches!(e.problem(), pavia_codec::Problem::Value(pavia_contract::ValueError::UnknownVariant(name)) if name == "New"))
     );
   }
+}
+
+#[tokio::test]
+async fn service_streams_convert_items_but_never_queue_a_catch_all() {
+  use crate::service;
+  use crate::test_support::Status;
+
+  for codec in [Codec::Cbor, Codec::Json] {
+    let source = source_with_typing(codec, DataLimits::default(), Some(client_stream_typing::<Status>()));
+    let mut accepts = service::Accepts::<Status>::new(source.accepts);
+    let mut data = Vec::new();
+    pavia_proto::data::encode(&Value::Text("New".into()), codec, &mut data).unwrap();
+    source.delivery.try_send(Delivered::Item(data.into())).unwrap();
+    assert!(matches!(accepts.next().await.unwrap(), Some(Status::Unknown(name)) if name == "New"));
+    source.delivery.try_send(Delivered::Ended).unwrap();
+    assert!(accepts.next().await.unwrap().is_none());
+
+    let mut closed = service::Yields::new(Yields::closed(codec));
+    assert!(matches!(
+      closed.send(Status::Unknown("Idle".into())).await,
+      Err(ItemError::Refused(ItemRefused::Closed))
+    ));
+
+    let (raw, mut session) = yields(codec);
+    let mut sink = service::Yields::<Status>::new(raw);
+    for name in ["New", "Idle"] {
+      let error = tokio::time::timeout(EXPECT_WITHIN, sink.send(Status::Unknown(name.into())))
+        .await
+        .unwrap()
+        .unwrap_err();
+      assert!(
+        matches!(error, ItemError::Typed(e) if matches!(e.problem(), pavia_codec::Problem::Value(pavia_contract::ValueError::CatchAllNotEncodable)))
+      );
+      assert!(matches!(session.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
+    }
+  }
+}
+
+#[test]
+fn service_arguments_share_one_budget_and_distinguish_faults_from_limits() {
+  use crate::__private::read_arguments;
+  let (mut ctx, _) = context(Codec::Cbor);
+  ctx.limits.max_decoded = size_of::<u64>();
+  let arg = || Value::Array(vec![Value::Unsigned(7)]);
+  assert_eq!(read_arguments::<(Vec<u64>,)>(&ctx, vec![arg()]).unwrap().0, [7]);
+  let error = read_arguments::<(Vec<u64>, Vec<u64>)>(&ctx, vec![arg(), arg()]).unwrap_err();
+  let HandlerError::Status(status) = error else { panic!() };
+  assert_eq!(StatusCode::from(status.code()), StatusCode::InvalidArgument);
+  assert!(matches!(
+    read_arguments::<(String,)>(&ctx, vec![arg()]),
+    Err(HandlerError::Unexpected(_))
+  ));
+}
+
+#[tokio::test]
+async fn a_gate_valid_item_can_exhaust_the_conversion_depth() {
+  #[derive(Contract)]
+  struct Link {
+    #[pavia(optional)]
+    next: Option<Box<Link>>,
+  }
+
+  let limits = DataLimits {
+    max_depth: pavia_proto::data::DEPTH_CEILING,
+    ..DataLimits::default()
+  };
+  let mut source = source_with_typing(Codec::Json, limits, Some(client_stream_typing::<Link>()));
+  let data = format!("{}{{}}{}", r#"{"next":"#.repeat(86), "}".repeat(86));
+  source.delivery.try_send(Delivered::Item(data.into())).unwrap();
+  let mut accepts = crate::service::Accepts::<Link>::new(source.accepts);
+  let Err(AcceptError::Typed(error)) = accepts.next().await else {
+    panic!()
+  };
+  assert_eq!(
+    error.problem(),
+    &pavia_codec::Problem::Value(pavia_contract::ValueError::TooDeep)
+  );
+  assert_input_failure(&source.input, ItemFailure::Undecodable);
+  assert_eq!(source.pulls.try_recv(), Ok(2));
+  assert_eq!(source.pulls.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+  assert!(matches!(accepts.next().await, Err(AcceptError::Closed)));
+}
+
+#[tokio::test]
+async fn a_conversion_mismatch_is_a_server_fault() {
+  let mut source = source_with_typing(Codec::Cbor, DataLimits::default(), Some(client_stream_typing::<u64>()));
+  source.delivery.try_send(item(1)).unwrap();
+  let mut accepts = crate::service::Accepts::<String>::new(source.accepts);
+  assert!(matches!(accepts.next().await, Err(AcceptError::Conversion(_))));
+  assert_input_failure(&source.input, ItemFailure::Conversion);
+  assert_eq!(source.pulls.try_recv(), Ok(2));
+  assert_eq!(source.pulls.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+  assert!(matches!(accepts.next().await, Err(AcceptError::Closed)));
 }
 
 async fn typed_source_error(byte: u8) -> AcceptError {
@@ -746,13 +906,13 @@ async fn typed_source_error(byte: u8) -> AcceptError {
     mut accepts,
     mut pulls,
     delivery,
-    undecodable,
+    input,
   } = source_with_typing(Codec::Cbor, DataLimits::default(), Some(client_stream_typing::<u64>()));
   delivery.try_send(item(byte)).unwrap();
   let error = accepts.next().await.unwrap_err();
-  assert!(undecodable.load(Ordering::Acquire));
-  assert_eq!(pulls.try_recv(), Ok(Pull::Next(2)));
-  assert_eq!(pulls.try_recv(), Ok(Pull::Undecodable(2)));
+  assert_input_failure(&input, ItemFailure::Undecodable);
+  assert_eq!(pulls.try_recv(), Ok(2));
+  assert_eq!(pulls.try_recv(), Err(mpsc::error::TryRecvError::Empty));
   assert!(matches!(accepts.next().await, Err(AcceptError::Closed)));
   error
 }
@@ -761,6 +921,10 @@ async fn typed_source_error(byte: u8) -> AcceptError {
 async fn a_typed_source_marks_a_mismatched_item_undecodable() {
   let error = typed_source_error(0xf5).await;
   assert!(matches!(error, AcceptError::Typed(_)), "{error:?}");
+  assert_eq!(
+    error.to_string(),
+    "the item does not match the declared input type or exceeds a conversion limit"
+  );
 }
 
 #[tokio::test]
@@ -786,18 +950,18 @@ async fn keeps_the_item_the_session_delivered_to_a_take_that_was_dropped() {
     _ = accepts.next() => panic!("nothing was delivered yet"),
     () = std::future::ready(()) => {}
   }
-  assert_eq!(pulls.try_recv(), Ok(Pull::Next(2)));
+  assert_eq!(pulls.try_recv(), Ok(2));
   delivery.try_send(item(1)).unwrap();
   assert_eq!(accepts.next().await.unwrap(), Some(Value::Unsigned(1)));
   assert_eq!(pulls.try_recv(), Err(mpsc::error::TryRecvError::Empty));
   for number in [2, 3] {
     delivery.try_send(item(number)).unwrap();
     assert_eq!(accepts.next().await.unwrap(), Some(Value::Unsigned(u64::from(number))));
-    assert_eq!(pulls.try_recv(), Ok(Pull::Next(2)));
+    assert_eq!(pulls.try_recv(), Ok(2));
   }
   delivery.try_send(Delivered::Ended).unwrap();
   assert_eq!(accepts.next().await.unwrap(), None);
-  assert_eq!(pulls.try_recv(), Ok(Pull::Next(2)));
+  assert_eq!(pulls.try_recv(), Ok(2));
 }
 
 #[tokio::test]
@@ -812,7 +976,7 @@ async fn answers_none_to_every_take_after_the_end() {
   for _ in 0..3 {
     assert_eq!(accepts.next().await.unwrap(), None);
   }
-  assert_eq!(pulls.try_recv(), Ok(Pull::Next(2)));
+  assert_eq!(pulls.try_recv(), Ok(2));
   assert_eq!(pulls.try_recv(), Err(mpsc::error::TryRecvError::Empty));
 }
 
@@ -822,13 +986,13 @@ async fn stops_at_an_item_that_does_not_decode_and_answers_closed_after_it() {
     mut accepts,
     mut pulls,
     delivery,
-    undecodable,
+    input,
   } = source();
   delivery.try_send(item(0xff)).unwrap();
   assert!(matches!(accepts.next().await, Err(AcceptError::Undecodable(_))));
-  assert!(undecodable.load(Ordering::Acquire));
-  assert_eq!(pulls.try_recv(), Ok(Pull::Next(2)));
-  assert_eq!(pulls.try_recv(), Ok(Pull::Undecodable(2)));
+  assert_input_failure(&input, ItemFailure::Undecodable);
+  assert_eq!(pulls.try_recv(), Ok(2));
+  assert_eq!(pulls.try_recv(), Err(mpsc::error::TryRecvError::Empty));
   for _ in 0..2 {
     assert!(matches!(accepts.next().await, Err(AcceptError::Closed)));
   }
@@ -861,7 +1025,7 @@ async fn stops_at_an_item_past_the_decoded_size_limit() {
   let Source {
     mut accepts,
     delivery,
-    undecodable,
+    input,
     pulls: _pulls,
   } = source_within(below);
   delivery
@@ -871,7 +1035,7 @@ async fn stops_at_an_item_past_the_decoded_size_limit() {
     accepts.next().await,
     Err(AcceptError::Undecodable(DecodeError::OverBudget))
   ));
-  assert!(undecodable.load(Ordering::Acquire));
+  assert_input_failure(&input, ItemFailure::Undecodable);
 }
 
 #[tokio::test]
@@ -891,12 +1055,15 @@ async fn answers_closed_when_the_session_dropped_the_slot_of_the_call() {
   } = source();
   drop(delivery);
   assert!(matches!(accepts.next().await, Err(AcceptError::Closed)));
-  assert_eq!(pulls.try_recv(), Ok(Pull::Next(2)));
+  assert_eq!(pulls.try_recv(), Ok(2));
 }
 
 #[tokio::test]
 async fn makes_a_handler_stop_at_closed_with_the_question_mark() {
-  assert!(matches!(HandlerError::from(AcceptError::Closed), HandlerError::Closed));
+  assert!(matches!(
+    HandlerError::<Value>::from(AcceptError::Closed),
+    HandlerError::Closed
+  ));
   let (context, _) = context(Codec::Cbor);
   let finished = accepting()
     .run(context, Yields::closed(Codec::Cbor), Accepts::closed(Codec::Cbor), Vec::new())
@@ -942,10 +1109,10 @@ async fn hands_each_item_to_the_session_encoded_and_returns_its_answer() {
 }
 
 async fn typed_yield_error<T: Contract>(codec: Codec, item: Value) -> ItemError {
-  let mut methods = MethodRegistry::new();
+  let mut methods = Services::new();
   let entry = MethodEntry::call(streaming(0)).with_shape(Shape::ServerStream).yields::<T>();
   register_typed(&mut methods, "chat/feed", entry).unwrap();
-  let typing = methods.server_method("chat/feed").unwrap().typing().cloned();
+  let typing = methods.registry.server_method("chat/feed").unwrap().typing().cloned();
   let (mut sink, mut session) = yields_with_typing(codec, typing);
   let error = tokio::time::timeout(EXPECT_WITHIN, sink.send(item))
     .await
@@ -959,7 +1126,7 @@ async fn typed_yield_error<T: Contract>(codec: Codec, item: Value) -> ItemError 
 async fn typed_yields_distinguish_codec_failures_from_type_mismatches() {
   let mismatch = typed_yield_error::<u64>(Codec::Cbor, Value::Bool(true)).await;
   assert!(
-    matches!(&mismatch, ItemError::Typed(error) if matches!(error.problem(), pavia_codec::Problem::Expected(_))),
+    matches!(&mismatch, ItemError::Typed(error) if matches!(error.problem(), pavia_codec::Problem::Value(pavia_contract::ValueError::Expected(_)))),
     "{mismatch:?}"
   );
   let error = typed_yield_error::<f64>(Codec::Json, Value::Float(f64::NAN)).await;
@@ -1018,7 +1185,7 @@ fn ends_the_call_internal_for_an_item_error_and_quietly_once_closed() {
     Some("the ITEM frame is 9 bytes, above the client's limit of 8")
   );
   assert!(matches!(
-    HandlerError::from(ItemError::Refused(ItemRefused::Closed)),
+    HandlerError::<Value>::from(ItemError::Refused(ItemRefused::Closed)),
     HandlerError::Closed
   ));
 }
@@ -1105,9 +1272,13 @@ async fn refuses_an_item_that_does_not_encode_once_the_session_is_gone() {
 
 #[test]
 fn notify_declared_logs_each_refusal_and_accepts_a_matching_notification() {
-  let mut methods = MethodRegistry::<()>::new();
-  methods.register_client_method("ui/ask", MethodEntry::call(())).unwrap();
+  let mut methods = Services::new();
   methods
+    .registry
+    .register_client_method("ui/ask", MethodEntry::call(()))
+    .unwrap();
+  methods
+    .registry
     .register_client_method("ui/show", MethodEntry::notify(()).param::<String>("text"))
     .unwrap();
   for (name, count, accepted) in [
@@ -1119,7 +1290,7 @@ fn notify_declared_logs_each_refusal_and_accepts_a_matching_notification() {
     let (log, _guard) = crate::test_support::capture_log();
     let method = MethodName::parse(name).unwrap();
     assert_eq!(
-      super::notify_declared(methods.client_declarations(), &method, count, None),
+      super::notify_declared(methods.registry.client_declarations(), &method, count, None),
       accepted
     );
     let text = log.text();
