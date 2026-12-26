@@ -352,10 +352,6 @@ fn checked_keys<L: Layer>(
   Ok(L::entries(entries).map(|(key, item)| Ok((L::name(key).ok_or(TEXT_KEYS)?, item))))
 }
 
-fn map_rule<L: Layer>(layer: L, keys: Keys) -> Result<Vec<Entry<L>>, ValueError> {
-  checked_keys(layer, keys)?.collect()
-}
-
 fn record_rule<L: Layer>(
   layer: L,
   table: &impl FieldTable,
@@ -465,8 +461,9 @@ impl<M: ValueModel> OwnedForm<M> {
   ///
   /// Returns [`ValueError::Expected`] for a non-map or non-text key and
   /// [`ValueError::DuplicateKey`] for a repeat detected under the chosen policy.
-  pub fn map(self, keys: Keys) -> Result<Vec<(String, M::Value)>, ValueError> {
-    map_rule(self, keys)
+  /// The iterator returns [`ValueError::Expected`] if the model cannot split a checked text key.
+  pub fn map(self, keys: Keys) -> Result<impl ExactSizeIterator<Item = Result<(String, M::Value), ValueError>>, ValueError> {
+    checked_keys(self, keys)
   }
 
   /// Fills the slots in declaration order with the checked entries.
@@ -533,7 +530,7 @@ impl<'a, M: ValueModel> Form<'a, M> {
   /// Returns [`ValueError::Expected`] for a non-map or non-text key and
   /// [`ValueError::DuplicateKey`] for a repeat detected under the chosen policy.
   pub fn map(&self, keys: Keys) -> Result<Vec<(&'a str, &'a M::Value)>, ValueError> {
-    map_rule(self, keys)
+    checked_keys(self, keys)?.collect()
   }
 
   /// Fills the slots in declaration order with the checked entries.

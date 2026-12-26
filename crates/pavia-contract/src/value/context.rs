@@ -113,7 +113,8 @@ impl<M: ValueModel> ValueContext<M> {
         .ok_or(ValueError::OverBudget)?;
       cx.charge(1, storage(entries.len(), size)?)?;
       let mut map = allocate(entries.len())?;
-      for (key, item) in entries {
+      for entry in entries {
+        let (key, item) = entry?;
         let value = cx.key(&key, |cx| cx.read(item))?;
         insert(&mut map, key, value).map_err(|key| super::shape::duplicate_key(&key))?;
       }

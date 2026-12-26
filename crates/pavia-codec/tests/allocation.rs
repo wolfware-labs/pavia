@@ -7,6 +7,7 @@ use pavia_contract::{Contract, ContractValue, ValueError};
 use pavia_proto::data::{DataLimits, Value};
 
 thread_local! {
+  static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
   static ALLOCATED: Cell<usize> = const { Cell::new(0) };
 }
 
@@ -14,6 +15,7 @@ struct Counting;
 
 unsafe impl GlobalAlloc for Counting {
   unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+    ALLOCATIONS.set(ALLOCATIONS.get().saturating_add(1));
     ALLOCATED.set(ALLOCATED.get().saturating_add(layout.size()));
     unsafe { System.alloc(layout) }
   }
@@ -74,6 +76,16 @@ fn charges_tree_nodes_for_one_entry_maps() {
 #[test]
 fn charges_hash_buckets_for_one_entry_maps() {
   check_storage::<HashMap<String, Wide>>();
+}
+
+#[test]
+fn reads_a_hash_map_with_one_allocation() {
+  let input = Value::Map((0..1_000).map(|i| (Value::Text(i.to_string()), Value::Unsigned(i))).collect());
+  let limits = DataLimits::default();
+  ALLOCATIONS.set(0);
+  let values = from_value::<HashMap<String, u64>>(input, limits).unwrap();
+  assert_eq!(ALLOCATIONS.get(), 1);
+  assert_eq!(values.len(), 1_000);
 }
 
 #[test]

@@ -968,6 +968,56 @@ fn refuses_to_encode_a_value_deeper_than_sixteen_whatever_this_side_reads() {
 }
 
 #[test]
+fn map_reads_propagate_a_key_the_model_cannot_move() {
+  use std::collections::BTreeMap;
+
+  use super::model::DataModel;
+  use pavia_contract::{Node, OwnedForm, ValueContext, ValueModel};
+
+  struct Inconsistent;
+
+  impl ValueModel for Inconsistent {
+    type Value = Value;
+
+    fn is_null(value: &Value) -> bool {
+      DataModel::is_null(value)
+    }
+
+    fn text(value: &Value) -> Option<&str> {
+      DataModel::text(value)
+    }
+
+    fn split(value: Value) -> Result<Node<Value>, ValueError> {
+      if matches!(value, Value::Text(_)) {
+        return Err(ValueError::Expected("a number"));
+      }
+      DataModel::split(value)
+    }
+
+    fn join(node: Node<Value>) -> Result<Value, ValueError> {
+      DataModel::join(node)
+    }
+  }
+
+  let input = map(&[("x", Value::Unsigned(1))]);
+  let mut context = ValueContext::<Inconsistent>::new(16, 16, usize::MAX);
+  let error = context.read::<BTreeMap<String, u8>>(input.clone()).unwrap_err();
+  assert_eq!(error, ValueError::Expected("text keys"));
+  assert_eq!(context.path(), "");
+
+  let walk = super::Walk {
+    types: &types(),
+    codec: Codec::Cbor,
+  };
+  let form = OwnedForm::<Inconsistent>::of_split(Inconsistent::split(input));
+  let error = walk.map_typed_of(&primitive(Primitive::U8), form).unwrap_err();
+  assert_eq!(
+    (error.at(), error.problem()),
+    ("$", &Problem::Value(ValueError::Expected("text keys")))
+  );
+}
+
+#[test]
 fn form_of_agrees_with_split() {
   use super::model::{DataModel, form_of};
   use pavia_contract::{Form, OwnedForm, ValueModel};

@@ -166,11 +166,13 @@ fn shape_rules_return_the_checked_parts() {
   assert!(std::ptr::eq(borrowed.list().unwrap(), &items[..]));
   assert!(std::ptr::eq(borrowed.tuple(1).unwrap(), &items[..]));
 
-  let entries: Vec<(String, Value)> = owned(Node::Map(vec![entry("x", 1)])).map(Keys::Unique).unwrap();
-  assert!(matches!(entries.as_slice(), [(name, Value(Node::Integer(1)))] if name == "x"));
+  let mut entries = owned(Node::Map(vec![entry("x", 1)])).map(Keys::Unique).unwrap();
+  assert_eq!(entries.len(), 1);
+  assert!(matches!(entries.next(), Some(Ok((name, Value(Node::Integer(1))))) if name == "x"));
+  assert_eq!(entries.len(), 0);
 
   let repeated = owned(Node::Map(vec![entry("a", 1), entry("a", 2), entry("b", 3), entry("b", 4)]));
-  assert_eq!(repeated.map(Keys::Sorted).unwrap_err(), ValueError::DuplicateKey("b".into()));
+  assert_eq!(repeated.map(Keys::Sorted).err(), Some(ValueError::DuplicateKey("b".into())));
 
   let fields = Record::new([
     FieldShape::required("x"),

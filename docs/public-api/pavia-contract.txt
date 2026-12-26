@@ -1513,7 +1513,7 @@ pub fn pavia_contract::OwnedForm<M>::borrow_mut(&mut self) -> &mut T
 pub fn pavia_contract::OwnedForm<M>::from(T) -> T
 pub fn pavia_contract::OwnedForm<M>::into(self) -> U
 pub fn pavia_contract::OwnedForm<M>::list(self) -> core::result::Result<alloc::vec::Vec<<M as pavia_contract::ValueModel>::Value>, pavia_contract::ValueError>
-pub fn pavia_contract::OwnedForm<M>::map(self, pavia_contract::Keys) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, <M as pavia_contract::ValueModel>::Value)>, pavia_contract::ValueError>
+pub fn pavia_contract::OwnedForm<M>::map(self, pavia_contract::Keys) -> core::result::Result<impl core::iter::traits::exact_size::ExactSizeIterator<Item = core::result::Result<(alloc::string::String, <M as pavia_contract::ValueModel>::Value), pavia_contract::ValueError>>, pavia_contract::ValueError>
 pub fn pavia_contract::OwnedForm<M>::of_split(core::result::Result<pavia_contract::Node<<M as pavia_contract::ValueModel>::Value>, pavia_contract::ValueError>) -> Self
 pub fn pavia_contract::OwnedForm<M>::record(self, &impl pavia_contract::FieldTable, pavia_contract::Keys, pavia_contract::Extras, &mut [core::option::Option<pavia_contract::FieldValue<(alloc::string::String, <M as pavia_contract::ValueModel>::Value)>>]) -> core::result::Result<(), pavia_contract::ValueError>
 pub fn pavia_contract::OwnedForm<M>::try_from(U) -> core::result::Result<T, never>

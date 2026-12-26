@@ -430,22 +430,7 @@ impl<'t> Walk<'t> {
           .collect::<Result<_, _>>()?;
         Ok(Value::Array(items))
       }
-      Shape::Map(inner) => {
-        let entries = OwnedForm::<DataModel>::of_split(DataModel::split(value))
-          .map(Keys::Unique)
-          .map_err(TypedError::value)?;
-        let mut entries = entries
-          .into_iter()
-          .map(|(key, item)| {
-            let typed = self.typed_of(inner, item).map_err(|error| error.under(Step::Key(&key)))?;
-            Ok((key, typed))
-          })
-          .collect::<Result<Vec<_>, TypedError>>()?;
-        entries.sort_by(|(left, _), (right, _)| cbor_order(left, right));
-        Ok(Value::Map(
-          entries.into_iter().map(|(key, item)| (Value::Text(key), item)).collect(),
-        ))
-      }
+      Shape::Map(inner) => self.map_typed_of(inner, OwnedForm::<DataModel>::of_split(DataModel::split(value))),
       Shape::Struct(fields) => self.struct_typed_of(fields, OwnedForm::<DataModel>::of_split(DataModel::split(value))),
       Shape::Enum(variants) => {
         let checked = OwnedForm::<DataModel>::of_split(DataModel::split(value))
@@ -464,6 +449,22 @@ impl<'t> Walk<'t> {
         }
       }
     }
+  }
+
+  fn map_typed_of<M: ValueModel<Value = Value>>(&self, inner: &Type, form: OwnedForm<M>) -> Result<Value, TypedError> {
+    let mut entries = form
+      .map(Keys::Unique)
+      .map_err(TypedError::value)?
+      .map(|entry| {
+        let (key, item) = entry.map_err(TypedError::value)?;
+        let typed = self.typed_of(inner, item).map_err(|error| error.under(Step::Key(&key)))?;
+        Ok((key, typed))
+      })
+      .collect::<Result<Vec<_>, TypedError>>()?;
+    entries.sort_by(|(left, _), (right, _)| cbor_order(left, right));
+    Ok(Value::Map(
+      entries.into_iter().map(|(key, item)| (Value::Text(key), item)).collect(),
+    ))
   }
 
   fn struct_typed_of(&self, fields: &Struct, form: OwnedForm<DataModel>) -> Result<Value, TypedError> {
