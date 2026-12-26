@@ -530,3 +530,63 @@ test("refresh refuses to write through a linked docs directory", (t) => {
   fail([], /unexpected link.*docs/, update);
   assert.deepEqual(readdirSync(join(root, "elsewhere")), []);
 });
+
+const numbered = (count) => Array.from({ length: count }, (_, i) => "line" + (i + 1)).join("\n") + "\n";
+const replaceLine = (text, number, value) => text.replace("line" + number + "\n", value + "\n");
+
+test("a unified diff of equal texts is empty", async () => {
+  const { unifiedDiff } = await import("./check-typescript-api.mjs");
+  assert.equal(unifiedDiff("a\nb\n", "a\nb\n", { from: "x", to: "y" }), "");
+  assert.equal(unifiedDiff("", "", { from: "x", to: "y" }), "");
+});
+
+test("a unified diff shows one changed line with three lines of context", async () => {
+  const { unifiedDiff } = await import("./check-typescript-api.mjs");
+  const before = numbered(20);
+  assert.equal(unifiedDiff(before, replaceLine(before, 10, "changed"), { from: "old", to: "new" }), [
+    "--- old", "+++ new", "@@ -7,7 +7,7 @@",
+    " line7", " line8", " line9", "-line10", "+changed", " line11", " line12", " line13", "",
+  ].join("\n"));
+});
+
+test("a unified diff shows an insertion at the start and a deletion at the end", async () => {
+  const { unifiedDiff } = await import("./check-typescript-api.mjs");
+  assert.equal(unifiedDiff("a\nb\nc\n", "z\na\nb\nc\n", { from: "old", to: "new" }), [
+    "--- old", "+++ new", "@@ -1,3 +1,4 @@", "+z", " a", " b", " c", "",
+  ].join("\n"));
+  assert.equal(unifiedDiff("a\nb\nc\nd\n", "a\nb\nc\n", { from: "old", to: "new" }), [
+    "--- old", "+++ new", "@@ -1,4 +1,3 @@", " a", " b", " c", "-d", "",
+  ].join("\n"));
+});
+
+test("a unified diff keeps distant changes in separate hunks and joins near ones", async () => {
+  const { unifiedDiff } = await import("./check-typescript-api.mjs");
+  const before = numbered(30);
+  const far = replaceLine(replaceLine(before, 2, "first"), 28, "second");
+  const hunks = unifiedDiff(before, far, { from: "old", to: "new" }).split("\n").filter((line) => line.startsWith("@@"));
+  assert.deepEqual(hunks, ["@@ -1,5 +1,5 @@", "@@ -25,6 +25,6 @@"]);
+  const near = replaceLine(replaceLine(before, 5, "first"), 10, "second");
+  const joined = unifiedDiff(before, near, { from: "old", to: "new" }).split("\n").filter((line) => line.startsWith("@@"));
+  assert.deepEqual(joined, ["@@ -2,12 +2,12 @@"]);
+});
+
+test("a unified diff of a middle over the cell limit lists every old line, then every new line", async () => {
+  const { unifiedDiff, MAX_DIFF_CELLS } = await import("./check-typescript-api.mjs");
+  assert.equal(MAX_DIFF_CELLS, 4_000_000);
+  const swap = ["a\nb\nc\nd\n", "a\nc\nb\nd\n", { from: "old", to: "new" }];
+  assert.equal(unifiedDiff(...swap), [
+    "--- old", "+++ new", "@@ -1,4 +1,4 @@", " a", "-b", " c", "+b", " d", "",
+  ].join("\n"));
+  assert.equal(unifiedDiff(swap[0], swap[1], { ...swap[2], maxCells: 4 }), [
+    "--- old", "+++ new", "@@ -1,4 +1,4 @@", " a", "-b", "-c", "+c", "+b", " d", "",
+  ].join("\n"));
+});
+
+test("a unified diff gives the same output on every call", async () => {
+  const { unifiedDiff } = await import("./check-typescript-api.mjs");
+  const before = numbered(40);
+  const after = replaceLine(replaceLine(before, 3, "x"), 30, "y");
+  const first = unifiedDiff(before, after, { from: "old", to: "new" });
+  assert.notEqual(first, "");
+  assert.equal(unifiedDiff(before, after, { from: "old", to: "new" }), first);
+});

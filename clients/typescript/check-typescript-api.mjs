@@ -74,7 +74,80 @@ function existing(output, update) {
   return saved;
 }
 
-function compare(output, saved, work) {
+export const MAX_DIFF_CELLS = 4_000_000;
+const DIFF_CONTEXT = 3;
+
+function editScript(before, after, maxCells) {
+  let head = 0;
+  while (head < before.length && head < after.length && before[head] === after[head]) head++;
+  let tail = 0;
+  while (tail < before.length - head && tail < after.length - head &&
+    before.at(-1 - tail) === after.at(-1 - tail)) tail++;
+  const old = before.slice(head, before.length - tail);
+  const next = after.slice(head, after.length - tail);
+  const edits = before.slice(0, head).map((line) => [" ", line]);
+  if ((old.length + 1) * (next.length + 1) > maxCells) {
+    edits.push(...old.map((line) => ["-", line]), ...next.map((line) => ["+", line]));
+  } else {
+    const width = next.length + 1;
+    const common = new Uint32Array((old.length + 1) * width);
+    for (let i = old.length - 1; i >= 0; i--) {
+      for (let j = next.length - 1; j >= 0; j--) {
+        common[i * width + j] = old[i] === next[j]
+          ? common[(i + 1) * width + j + 1] + 1
+          : Math.max(common[(i + 1) * width + j], common[i * width + j + 1]);
+      }
+    }
+    let i = 0;
+    let j = 0;
+    while (i < old.length || j < next.length) {
+      if (i < old.length && j < next.length && old[i] === next[j]) {
+        edits.push([" ", old[i]]);
+        i++;
+        j++;
+      } else if (j === next.length || (i < old.length && common[(i + 1) * width + j] >= common[i * width + j + 1])) {
+        edits.push(["-", old[i++]]);
+      } else edits.push(["+", next[j++]]);
+    }
+  }
+  edits.push(...before.slice(before.length - tail).map((line) => [" ", line]));
+  return edits;
+}
+
+export function unifiedDiff(before, after, { from, to, maxCells = MAX_DIFF_CELLS }) {
+  if (before === after) return "";
+  const old = before.split("\n");
+  const next = after.split("\n");
+  if (old.at(-1) === "" && next.at(-1) === "") {
+    old.pop();
+    next.pop();
+  }
+  const edits = editScript(old, next, maxCells);
+  const changes = edits.flatMap(([kind], index) => kind === " " ? [] : [index]);
+  const ranges = [];
+  for (const index of changes) {
+    const last = ranges.at(-1);
+    if (last && index - last.end <= 2 * DIFF_CONTEXT + 1) last.end = index;
+    else ranges.push({ start: index, end: index });
+  }
+  const lines = ["--- " + from, "+++ " + to];
+  for (const range of ranges) {
+    const start = Math.max(0, range.start - DIFF_CONTEXT);
+    const hunk = edits.slice(start, range.end + DIFF_CONTEXT + 1);
+    const skipped = edits.slice(0, start);
+    const oldSkipped = skipped.filter(([kind]) => kind !== "+").length;
+    const newSkipped = skipped.filter(([kind]) => kind !== "-").length;
+    const oldCount = hunk.filter(([kind]) => kind !== "+").length;
+    const newCount = hunk.filter(([kind]) => kind !== "-").length;
+    const oldStart = oldCount ? oldSkipped + 1 : oldSkipped;
+    const newStart = newCount ? newSkipped + 1 : newSkipped;
+    lines.push(`@@ -${oldStart},${oldCount} +${newStart},${newCount} @@`);
+    for (const [kind, line] of hunk) lines.push(kind + line);
+  }
+  return lines.join("\n") + "\n";
+}
+
+function compare(output, saved) {
   let changed = false;
   for (const [name, text] of output) {
     const file = join(reviewed, name);
@@ -83,12 +156,11 @@ function compare(output, saved, work) {
       changed = true;
       continue;
     }
-    const next = join(work, name);
-    writeFileSync(next, text);
-    const result = spawnSync("diff", ["-u", file, next], { stdio: "inherit" });
-    if (result.error) throw result.error;
-    if (result.status === 1) changed = true;
-    else if (result.status !== 0) throw new Error("diff failed for " + name);
+    const diff = unifiedDiff(readFileSync(file, "utf8"), text, { from: "docs/typescript-api/" + name, to: "generated/" + name });
+    if (diff) {
+      console.error(diff);
+      changed = true;
+    }
   }
   if (changed) throw new Error("TypeScript API listings changed");
 }
@@ -130,7 +202,7 @@ function main() {
     }
     const saved = existing(output, update);
     if (update) refresh(output);
-    else compare(output, saved, work);
+    else compare(output, saved);
     console.log("check-typescript-api: " + output.size + " listings " + (update ? "updated" : "match"));
   } finally {
     rmSync(work, { recursive: true, force: true });
