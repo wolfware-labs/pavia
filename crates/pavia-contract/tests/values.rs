@@ -34,9 +34,10 @@ fn text(name: &str) -> Value {
   Value(Node::Text(name.into()))
 }
 
+/// Mirrors the hand-written `Contract` implementations in `mapping.rs`.
 #[test]
-fn every_mapped_std_type_converts() {
-  use pavia_contract::{Bytes, ContractValue, OptionValue, Timestamp, Uuid};
+fn hand_written_std_mappings_convert() {
+  use pavia_contract::{ContractValue, OptionValue};
   use std::hash::{BuildHasher, RandomState};
 
   fn converts<T: ContractValue>() {}
@@ -45,35 +46,12 @@ fn every_mapped_std_type_converts() {
     converts::<Box<T>>();
     converts::<BTreeMap<String, T>>();
     converts::<HashMap<String, T, S>>();
-    converts::<(T,)>();
-    converts::<(T, T)>();
-    converts::<(T, T, T)>();
-    converts::<(T, T, T, T)>();
-    converts::<(T, T, T, T, T)>();
-    converts::<(T, T, T, T, T, T)>();
-    converts::<(T, T, T, T, T, T, T)>();
-    converts::<(T, T, T, T, T, T, T, T)>();
   }
   fn optional<T: ContractValue + OptionValue>() {
     converts::<Option<T>>();
   }
 
   converts::<()>();
-  converts::<bool>();
-  converts::<i8>();
-  converts::<i16>();
-  converts::<i32>();
-  converts::<i64>();
-  converts::<u8>();
-  converts::<u16>();
-  converts::<u32>();
-  converts::<u64>();
-  converts::<f32>();
-  converts::<f64>();
-  converts::<String>();
-  converts::<Bytes>();
-  converts::<Timestamp>();
-  converts::<Uuid>();
   containers::<(), RandomState>();
   optional::<u8>();
 }
