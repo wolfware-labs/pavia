@@ -165,20 +165,36 @@ pub enum Reading {
   WireDecode,
   /// Read only a name with no payload.
   Normalized,
-  /// Reject undeclared names.
-  Encode,
 }
 
-/// The result of looking up a variant name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Matched {
-  /// Index in the declaration table.
-  Declared(usize),
+/// A checked record field, including the original key when present.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FieldValue<E> {
+  /// The entry of a required field.
+  Required(E),
+  /// The entry of an optional field, if present.
+  Optional(Option<E>),
+}
+
+pub(super) type FieldSlot<E> = Option<FieldValue<E>>;
+
+/// An enum value checked against a variant table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Variant<V> {
+  /// A declared variant with its original name.
+  Declared {
+    /// Position in the declaration table.
+    index: usize,
+    /// Name from the input.
+    name: String,
+    /// The value of a data variant.
+    payload: Option<V>,
+  },
   /// A name admitted by an open enum.
-  Undeclared,
+  Undeclared(String),
 }
 
-/// A borrowed view of one layer. Entry indices refer to this exact slice.
+/// A borrowed view of one layer.
 pub enum Form<'a, M: ValueModel> {
   /// A text value.
   Text(&'a str),
@@ -190,10 +206,244 @@ pub enum Form<'a, M: ValueModel> {
   Other,
 }
 
-impl<'a, M: ValueModel> Form<'a, M> {
-  /// Borrows one layer. A value the model refused has no container shape.
+/// One layer that can move its contents into a checked value.
+pub enum OwnedForm<M: ValueModel> {
+  /// A text value.
+  Text(String),
+  /// The elements of a list or tuple.
+  Array(Vec<M::Value>),
+  /// The entries of a map, record or data variant.
+  Map(Vec<(M::Value, M::Value)>),
+  /// Any other value, including a value the model refused.
+  Other,
+}
+
+enum Parts<L: Layer> {
+  Text(L::Name),
+  Array(L::Items),
+  Map(L::Entries),
+  Other,
+}
+
+type Raw<M> = <M as ValueModel>::Value;
+
+trait Layer: Sized {
+  type Model: ValueModel;
+  type Value;
+  type Name: AsRef<str>;
+  type Items: AsRef<[Raw<Self::Model>]>;
+  type Entries: AsRef<[(Raw<Self::Model>, Raw<Self::Model>)]>;
+
+  fn parts(self) -> Parts<Self>;
+  fn name(key: Self::Value) -> Option<Self::Name>;
+  fn entries(entries: Self::Entries) -> impl ExactSizeIterator<Item = (Self::Value, Self::Value)>;
+  fn sort_record(_entries: &mut Self::Entries) {}
+}
+
+impl<M: ValueModel> Layer for OwnedForm<M> {
+  type Model = M;
+  type Value = M::Value;
+  type Name = String;
+  type Items = Vec<M::Value>;
+  type Entries = Vec<(M::Value, M::Value)>;
+
+  fn parts(self) -> Parts<Self> {
+    match self {
+      Self::Text(name) => Parts::Text(name),
+      Self::Array(items) => Parts::Array(items),
+      Self::Map(entries) => Parts::Map(entries),
+      Self::Other => Parts::Other,
+    }
+  }
+
+  fn name(key: M::Value) -> Option<String> {
+    match M::split(key) {
+      Ok(Node::Text(name)) => Some(name),
+      _ => None,
+    }
+  }
+
+  fn entries(entries: Self::Entries) -> impl ExactSizeIterator<Item = (M::Value, M::Value)> {
+    entries.into_iter()
+  }
+
+  fn sort_record(entries: &mut Self::Entries) {
+    entries.sort_unstable_by(|a, b| M::text(&a.0).cmp(&M::text(&b.0)));
+  }
+}
+
+impl<'a, M: ValueModel> Layer for &Form<'a, M> {
+  type Model = M;
+  type Value = &'a M::Value;
+  type Name = &'a str;
+  type Items = &'a [M::Value];
+  type Entries = &'a [(M::Value, M::Value)];
+
+  fn parts(self) -> Parts<Self> {
+    match *self {
+      Form::Text(name) => Parts::Text(name),
+      Form::Array(items) => Parts::Array(items),
+      Form::Map(entries) => Parts::Map(entries),
+      Form::Other => Parts::Other,
+    }
+  }
+
+  fn name(key: &'a M::Value) -> Option<&'a str> {
+    M::text(key)
+  }
+
+  fn entries(entries: Self::Entries) -> impl ExactSizeIterator<Item = (Self::Value, Self::Value)> {
+    entries.iter().map(|(key, value)| (key, value))
+  }
+}
+
+fn list_rule<L: Layer>(layer: L) -> Result<L::Items, ValueError> {
+  match layer.parts() {
+    Parts::Array(items) => Ok(items),
+    _ => Err(ValueError::Expected("an array")),
+  }
+}
+
+fn tuple_rule<L: Layer>(layer: L, expected: usize) -> Result<L::Items, ValueError> {
+  let items = list_rule(layer)?;
+  let found = items.as_ref().len();
+  if expected != found {
+    return Err(ValueError::TupleLength { expected, found });
+  }
+  Ok(items)
+}
+
+type Entry<L> = (<L as Layer>::Name, <L as Layer>::Value);
+const TEXT_KEYS: ValueError = ValueError::Expected("text keys");
+
+fn map_entries<L: Layer>(layer: L) -> Result<L::Entries, ValueError> {
+  match layer.parts() {
+    Parts::Map(entries) => Ok(entries),
+    _ => Err(ValueError::Expected("a map")),
+  }
+}
+
+fn named_entries<L: Layer>(entries: L::Entries) -> impl Iterator<Item = Result<Entry<L>, ValueError>> {
+  L::entries(entries).map(|(key, item)| Ok((L::name(key).ok_or(TEXT_KEYS)?, item)))
+}
+
+fn check_repeats(mut names: Vec<&str>) -> Result<(), ValueError> {
+  names.sort_unstable();
+  if let Some(pair) = names.windows(2).find(|pair| pair[0] == pair[1]) {
+    return Err(duplicate_key(pair[0]));
+  }
+  Ok(())
+}
+
+fn map_rule<L: Layer>(layer: L, keys: Keys) -> Result<Vec<Entry<L>>, ValueError> {
+  let entries = named_entries::<L>(map_entries(layer)?).collect::<Result<Vec<_>, _>>()?;
+  match keys {
+    Keys::Unique => {}
+    Keys::Any => check_repeats(entries.iter().map(|(name, _)| name.as_ref()).collect())?,
+    Keys::Sorted => {
+      if let Some(pair) = entries.windows(2).rfind(|pair| pair[0].0.as_ref() == pair[1].0.as_ref()) {
+        return Err(duplicate_key(pair[0].0.as_ref()));
+      }
+    }
+  }
+  Ok(entries)
+}
+
+fn record_rule<L: Layer>(
+  layer: L,
+  table: &impl FieldTable,
+  keys: Keys,
+  extras: Extras,
+  slots: &mut [FieldSlot<Entry<L>>],
+) -> Result<(), ValueError> {
+  assert_eq!(table.field_shapes().len(), slots.len());
+  let mut entries = map_entries(layer)?;
+  match keys {
+    Keys::Unique => {}
+    Keys::Sorted => L::sort_record(&mut entries),
+    Keys::Any => {
+      let names = entries.as_ref().iter().map(|(key, _)| L::Model::text(key).ok_or(TEXT_KEYS));
+      check_repeats(names.collect::<Result<_, _>>()?)?;
+    }
+  }
+  slots.fill_with(|| None);
+  let mut repeated = None;
+  let mut unknown = None;
+  let mut entries = named_entries::<L>(entries).peekable();
+  while let Some(entry) = entries.next() {
+    let (key, item) = entry?;
+    if matches!(keys, Keys::Sorted) && matches!(entries.peek(), Some(Ok((next, _))) if key.as_ref() == next.as_ref()) {
+      repeated = Some(key);
+      continue;
+    }
+    if let Some((index, (_, optional))) = table.field_shapes().enumerate().find(|(_, (name, _))| *name == key.as_ref()) {
+      slots[index] = Some(if optional {
+        FieldValue::Optional(Some((key, item)))
+      } else {
+        FieldValue::Required((key, item))
+      });
+    } else if matches!(extras, Extras::Refuse) && unknown.is_none() {
+      unknown = Some(key);
+    }
+  }
+  if let Some(key) = repeated {
+    return Err(duplicate_key(key.as_ref()));
+  }
+  if let Some(key) = unknown {
+    return Err(ValueError::UnknownField(shown(key.as_ref()).to_string()));
+  }
+  for ((name, optional), slot) in table.field_shapes().zip(slots) {
+    if slot.is_none() {
+      if !optional {
+        return Err(ValueError::MissingField(name.to_owned()));
+      }
+      *slot = Some(FieldValue::Optional(None));
+    }
+  }
+  Ok(())
+}
+
+struct Selection<L: Layer> {
+  index: Option<usize>,
+  name: L::Name,
+  payload: Option<L::Value>,
+}
+
+fn variant_rule<L: Layer>(layer: L, table: &impl VariantTable) -> Result<Selection<L>, ValueError> {
+  const EXPECTED: ValueError = ValueError::Expected("a variant name or a one-entry map");
+  let (name, payload) = match layer.parts() {
+    Parts::Text(name) => (name, None),
+    Parts::Map(entries) => {
+      let mut entries = L::entries(entries);
+      let (key, item) = entries.next().filter(|_| entries.len() == 0).ok_or(EXPECTED)?;
+      (L::name(key).ok_or(EXPECTED)?, Some(item))
+    }
+    _ => return Err(EXPECTED),
+  };
+  let declared = table
+    .variant_shapes()
+    .enumerate()
+    .find(|(_, (variant, _))| *variant == name.as_ref());
+  if let Some((_, (_, data))) = declared
+    && data != payload.is_some()
+  {
+    return Err(unknown_variant(name.as_ref()));
+  }
+  Ok(Selection {
+    index: declared.map(|(index, _)| index),
+    name,
+    payload,
+  })
+}
+
+fn unknown_variant(name: &str) -> ValueError {
+  ValueError::UnknownVariant(shown(name).to_string())
+}
+
+impl<M: ValueModel> OwnedForm<M> {
+  /// Takes one layer. A value the model refused has no container shape.
   #[must_use]
-  pub fn of_split(node: &'a Result<Node<M::Value>, ValueError>) -> Self {
+  pub fn of_split(node: Result<Node<M::Value>, ValueError>) -> Self {
     match node {
       Ok(Node::Text(text)) => Self::Text(text),
       Ok(Node::Array(items)) => Self::Array(items),
@@ -205,81 +455,104 @@ impl<'a, M: ValueModel> Form<'a, M> {
     }
   }
 
-  /// Returns the list length.
+  /// Returns the list items.
   ///
   /// # Errors
   ///
   /// Returns [`ValueError::Expected`] for a non-array.
-  pub fn list(&self) -> Result<usize, ValueError> {
-    match self {
-      Self::Array(items) => Ok(items.len()),
-      _ => Err(ValueError::Expected("an array")),
-    }
+  pub fn list(self) -> Result<Vec<M::Value>, ValueError> {
+    list_rule(self)
   }
 
-  /// Checks a tuple's length.
+  /// Returns exactly `expected` tuple items.
   ///
   /// # Errors
   ///
   /// Returns [`ValueError::Expected`] for a non-array or [`ValueError::TupleLength`] for the wrong length.
-  pub fn tuple(&self, expected: usize) -> Result<(), ValueError> {
-    let found = self.list()?;
-    if expected != found {
-      return Err(ValueError::TupleLength { expected, found });
-    }
-    Ok(())
+  pub fn tuple(self, expected: usize) -> Result<Vec<M::Value>, ValueError> {
+    tuple_rule(self, expected)
   }
 
-  const TEXT_KEYS: ValueError = ValueError::Expected("text keys");
-
-  fn key(key: &M::Value) -> Result<&str, ValueError> {
-    M::text(key).ok_or(Self::TEXT_KEYS)
-  }
-
-  pub(super) fn into_key(key: M::Value) -> Result<String, ValueError> {
-    match M::split(key)? {
-      Node::Text(name) => Ok(name),
-      _ => Err(Self::TEXT_KEYS),
-    }
-  }
-
-  /// Checks every key's type before looking for repeats.
+  /// Returns the entries after checking all keys for text before looking for repeats.
   ///
   /// # Errors
   ///
   /// Returns [`ValueError::Expected`] for a non-map or non-text key and
   /// [`ValueError::DuplicateKey`] for a repeat detected under the chosen policy.
-  pub fn map(&self, keys: Keys) -> Result<(), ValueError> {
-    let Self::Map(entries) = self else {
-      return Err(ValueError::Expected("a map"));
-    };
-    let names = entries.iter().map(|(key, _)| Self::key(key));
-    let repeated = match keys {
-      Keys::Any => {
-        let mut names = names.collect::<Result<Vec<_>, _>>()?;
-        names.sort_unstable();
-        names.windows(2).find(|pair| pair[0] == pair[1]).map(|pair| pair[0])
-      }
-      Keys::Sorted | Keys::Unique => {
-        let mut previous = None;
-        let mut repeated = None;
-        for name in names {
-          let name = name?;
-          if matches!(keys, Keys::Sorted) && previous == Some(name) {
-            repeated = Some(name);
-          }
-          previous = Some(name);
-        }
-        repeated
-      }
-    };
-    match repeated {
-      Some(key) => Err(duplicate_key(key)),
-      None => Ok(()),
-    }
+  pub fn map(self, keys: Keys) -> Result<Vec<(String, M::Value)>, ValueError> {
+    map_rule(self, keys)
   }
 
-  /// Sets each declared field's slot to its entry index, or None for an absent optional field.
+  /// Fills the slots in declaration order with the checked entries.
+  /// With [`Keys::Sorted`], sorts the input in place before checking adjacent keys.
+  ///
+  /// # Errors
+  ///
+  /// Returns the errors of [`Self::map`], [`ValueError::UnknownField`] for a refused extra
+  /// field or [`ValueError::MissingField`] for an absent required field.
+  ///
+  /// # Panics
+  ///
+  /// Panics if the slot count differs from the number of declared fields.
+  pub fn record(
+    self,
+    table: &impl FieldTable,
+    keys: Keys,
+    extras: Extras,
+    slots: &mut [FieldSlot<(String, M::Value)>],
+  ) -> Result<(), ValueError> {
+    record_rule(self, table, keys, extras, slots)
+  }
+
+  /// Returns the checked variant, discarding undeclared payloads on wire decode.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`ValueError::Expected`] for a malformed variant and [`ValueError::UnknownVariant`]
+  /// for a name or payload the table does not admit.
+  pub fn variant(self, table: &impl VariantTable, reading: Reading) -> Result<Variant<M::Value>, ValueError> {
+    let Selection { index, name, payload } = variant_rule(self, table)?;
+    if let Some(index) = index {
+      return Ok(Variant::Declared { index, name, payload });
+    }
+    if table.is_open() && is_valid_manifest_name(&name) && (reading == Reading::WireDecode || payload.is_none()) {
+      return Ok(Variant::Undeclared(name));
+    }
+    Err(unknown_variant(&name))
+  }
+}
+
+impl<'a, M: ValueModel> Form<'a, M> {
+  /// Returns the list items.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`ValueError::Expected`] for a non-array.
+  pub fn list(&self) -> Result<&'a [M::Value], ValueError> {
+    list_rule(self)
+  }
+
+  /// Returns exactly `expected` tuple items.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`ValueError::Expected`] for a non-array or [`ValueError::TupleLength`] for the wrong length.
+  pub fn tuple(&self, expected: usize) -> Result<&'a [M::Value], ValueError> {
+    tuple_rule(self, expected)
+  }
+
+  /// Returns the entries after checking all keys for text before looking for repeats.
+  ///
+  /// # Errors
+  ///
+  /// Returns [`ValueError::Expected`] for a non-map or non-text key and
+  /// [`ValueError::DuplicateKey`] for a repeat detected under the chosen policy.
+  pub fn map(&self, keys: Keys) -> Result<Vec<(&'a str, &'a M::Value)>, ValueError> {
+    map_rule(self, keys)
+  }
+
+  /// Fills the slots in declaration order with the checked entries.
+  /// With [`Keys::Sorted`], the input must already be sorted by key.
   ///
   /// # Errors
   ///
@@ -294,61 +567,19 @@ impl<'a, M: ValueModel> Form<'a, M> {
     table: &impl FieldTable,
     keys: Keys,
     extras: Extras,
-    slots: &mut [Option<usize>],
+    slots: &mut [FieldSlot<(&'a str, &'a M::Value)>],
   ) -> Result<(), ValueError> {
-    assert_eq!(table.field_shapes().len(), slots.len());
-    self.map(keys)?;
-    let Self::Map(entries) = self else {
-      unreachable!("record requires a map")
-    };
-    slots.fill(None);
-    for (index, (key, _)) in entries.iter().enumerate() {
-      let key = Self::key(key)?;
-      if let Some(field) = table.field_shapes().position(|(name, _)| name == key) {
-        slots[field] = Some(index);
-      } else if matches!(extras, Extras::Refuse) {
-        return Err(ValueError::UnknownField(shown(key).to_string()));
-      }
-    }
-    for ((name, optional), slot) in table.field_shapes().zip(slots) {
-      if !optional && slot.is_none() {
-        return Err(ValueError::MissingField(name.to_owned()));
-      }
-    }
-    Ok(())
+    record_rule(self, table, keys, extras, slots)
   }
 
-  fn variant_parts(&self) -> Result<(&'a str, Option<usize>), ValueError> {
-    let expected = ValueError::Expected("a variant name or a one-entry map");
-    match self {
-      Self::Text(name) => Ok((name, None)),
-      Self::Map([(key, _)]) => Ok((M::text(key).ok_or(expected)?, Some(0))),
-      _ => Err(expected),
-    }
-  }
-
-  /// Returns the declared variant or catch-all and the payload's entry index, if present.
+  /// Returns a declared variant's index and payload for encoding.
   ///
   /// # Errors
   ///
   /// Returns [`ValueError::Expected`] for a malformed variant and [`ValueError::UnknownVariant`]
-  /// for a name or payload the table does not admit.
-  pub fn variant(&self, table: &impl VariantTable, reading: Reading) -> Result<(Matched, Option<usize>), ValueError> {
-    let (name, payload) = self.variant_parts()?;
-    if let Some((index, (_, data))) = table.variant_shapes().enumerate().find(|(_, (variant, _))| *variant == name) {
-      if data == payload.is_some() {
-        return Ok((Matched::Declared(index), payload));
-      }
-    } else if table.is_open()
-      && is_valid_manifest_name(name)
-      && match reading {
-        Reading::WireDecode => true,
-        Reading::Normalized => payload.is_none(),
-        Reading::Encode => false,
-      }
-    {
-      return Ok((Matched::Undeclared, payload));
-    }
-    Err(ValueError::UnknownVariant(shown(name).to_string()))
+  /// for an undeclared name or a payload that disagrees with the declaration.
+  pub fn declared(&self, table: &impl VariantTable) -> Result<(usize, Option<&'a M::Value>), ValueError> {
+    let Selection { index, name, payload } = variant_rule(self, table)?;
+    Ok((index.ok_or_else(|| unknown_variant(name))?, payload))
   }
 }

@@ -12,7 +12,6 @@ impl core::clone::Clone for pavia_contract::Bytes
 impl core::clone::Clone for pavia_contract::Extras
 impl core::clone::Clone for pavia_contract::FieldShape
 impl core::clone::Clone for pavia_contract::Keys
-impl core::clone::Clone for pavia_contract::Matched
 impl core::clone::Clone for pavia_contract::Reading
 impl core::clone::Clone for pavia_contract::Timestamp
 impl core::clone::Clone for pavia_contract::TypeError
@@ -47,7 +46,6 @@ impl core::cmp::Eq for pavia_contract::Bytes
 impl core::cmp::Eq for pavia_contract::Extras
 impl core::cmp::Eq for pavia_contract::FieldShape
 impl core::cmp::Eq for pavia_contract::Keys
-impl core::cmp::Eq for pavia_contract::Matched
 impl core::cmp::Eq for pavia_contract::Reading
 impl core::cmp::Eq for pavia_contract::Timestamp
 impl core::cmp::Eq for pavia_contract::TypeError
@@ -85,7 +83,6 @@ impl core::cmp::PartialEq for pavia_contract::Bytes
 impl core::cmp::PartialEq for pavia_contract::Extras
 impl core::cmp::PartialEq for pavia_contract::FieldShape
 impl core::cmp::PartialEq for pavia_contract::Keys
-impl core::cmp::PartialEq for pavia_contract::Matched
 impl core::cmp::PartialEq for pavia_contract::Reading
 impl core::cmp::PartialEq for pavia_contract::Timestamp
 impl core::cmp::PartialEq for pavia_contract::TypeError
@@ -136,7 +133,6 @@ impl core::fmt::Debug for pavia_contract::Bytes
 impl core::fmt::Debug for pavia_contract::Extras
 impl core::fmt::Debug for pavia_contract::FieldShape
 impl core::fmt::Debug for pavia_contract::Keys
-impl core::fmt::Debug for pavia_contract::Matched
 impl core::fmt::Debug for pavia_contract::Reading
 impl core::fmt::Debug for pavia_contract::Timestamp
 impl core::fmt::Debug for pavia_contract::TypeError
@@ -187,7 +183,6 @@ impl core::hash::Hash for pavia_contract::manifest::Shape
 impl core::hash::Hash for pavia_contract::schema::Primitive
 impl core::marker::Copy for pavia_contract::Extras
 impl core::marker::Copy for pavia_contract::Keys
-impl core::marker::Copy for pavia_contract::Matched
 impl core::marker::Copy for pavia_contract::Reading
 impl core::marker::Copy for pavia_contract::Timestamp
 impl core::marker::Copy for pavia_contract::Uuid
@@ -201,7 +196,6 @@ impl core::marker::Freeze for pavia_contract::Bytes
 impl core::marker::Freeze for pavia_contract::Extras
 impl core::marker::Freeze for pavia_contract::FieldShape
 impl core::marker::Freeze for pavia_contract::Keys
-impl core::marker::Freeze for pavia_contract::Matched
 impl core::marker::Freeze for pavia_contract::Reading
 impl core::marker::Freeze for pavia_contract::Timestamp
 impl core::marker::Freeze for pavia_contract::TypeError
@@ -238,7 +232,6 @@ impl core::marker::Send for pavia_contract::Bytes
 impl core::marker::Send for pavia_contract::Extras
 impl core::marker::Send for pavia_contract::FieldShape
 impl core::marker::Send for pavia_contract::Keys
-impl core::marker::Send for pavia_contract::Matched
 impl core::marker::Send for pavia_contract::Reading
 impl core::marker::Send for pavia_contract::Timestamp
 impl core::marker::Send for pavia_contract::TypeError
@@ -275,7 +268,6 @@ impl core::marker::StructuralPartialEq for pavia_contract::Bytes
 impl core::marker::StructuralPartialEq for pavia_contract::Extras
 impl core::marker::StructuralPartialEq for pavia_contract::FieldShape
 impl core::marker::StructuralPartialEq for pavia_contract::Keys
-impl core::marker::StructuralPartialEq for pavia_contract::Matched
 impl core::marker::StructuralPartialEq for pavia_contract::Reading
 impl core::marker::StructuralPartialEq for pavia_contract::Timestamp
 impl core::marker::StructuralPartialEq for pavia_contract::TypeError
@@ -310,7 +302,6 @@ impl core::marker::Sync for pavia_contract::Bytes
 impl core::marker::Sync for pavia_contract::Extras
 impl core::marker::Sync for pavia_contract::FieldShape
 impl core::marker::Sync for pavia_contract::Keys
-impl core::marker::Sync for pavia_contract::Matched
 impl core::marker::Sync for pavia_contract::Reading
 impl core::marker::Sync for pavia_contract::Timestamp
 impl core::marker::Sync for pavia_contract::TypeError
@@ -347,7 +338,6 @@ impl core::marker::Unpin for pavia_contract::Bytes
 impl core::marker::Unpin for pavia_contract::Extras
 impl core::marker::Unpin for pavia_contract::FieldShape
 impl core::marker::Unpin for pavia_contract::Keys
-impl core::marker::Unpin for pavia_contract::Matched
 impl core::marker::Unpin for pavia_contract::Reading
 impl core::marker::Unpin for pavia_contract::Timestamp
 impl core::marker::Unpin for pavia_contract::TypeError
@@ -384,7 +374,6 @@ impl core::marker::UnsafeUnpin for pavia_contract::Bytes
 impl core::marker::UnsafeUnpin for pavia_contract::Extras
 impl core::marker::UnsafeUnpin for pavia_contract::FieldShape
 impl core::marker::UnsafeUnpin for pavia_contract::Keys
-impl core::marker::UnsafeUnpin for pavia_contract::Matched
 impl core::marker::UnsafeUnpin for pavia_contract::Reading
 impl core::marker::UnsafeUnpin for pavia_contract::Timestamp
 impl core::marker::UnsafeUnpin for pavia_contract::TypeError
@@ -421,7 +410,6 @@ impl core::panic::unwind_safe::RefUnwindSafe for pavia_contract::Bytes
 impl core::panic::unwind_safe::RefUnwindSafe for pavia_contract::Extras
 impl core::panic::unwind_safe::RefUnwindSafe for pavia_contract::FieldShape
 impl core::panic::unwind_safe::RefUnwindSafe for pavia_contract::Keys
-impl core::panic::unwind_safe::RefUnwindSafe for pavia_contract::Matched
 impl core::panic::unwind_safe::RefUnwindSafe for pavia_contract::Reading
 impl core::panic::unwind_safe::RefUnwindSafe for pavia_contract::Timestamp
 impl core::panic::unwind_safe::RefUnwindSafe for pavia_contract::TypeError
@@ -458,7 +446,6 @@ impl core::panic::unwind_safe::UnwindSafe for pavia_contract::Bytes
 impl core::panic::unwind_safe::UnwindSafe for pavia_contract::Extras
 impl core::panic::unwind_safe::UnwindSafe for pavia_contract::FieldShape
 impl core::panic::unwind_safe::UnwindSafe for pavia_contract::Keys
-impl core::panic::unwind_safe::UnwindSafe for pavia_contract::Matched
 impl core::panic::unwind_safe::UnwindSafe for pavia_contract::Reading
 impl core::panic::unwind_safe::UnwindSafe for pavia_contract::Timestamp
 impl core::panic::unwind_safe::UnwindSafe for pavia_contract::TypeError
@@ -673,26 +660,47 @@ impl<A: pavia_contract::ContractValue, B: pavia_contract::ContractValue, C: pavi
 impl<A: pavia_contract::ContractValue, B: pavia_contract::ContractValue, C: pavia_contract::ContractValue> pavia_contract::ContractValue for (A, B, C)
 impl<A: pavia_contract::ContractValue, B: pavia_contract::ContractValue> pavia_contract::ContractValue for (A, B)
 impl<A: pavia_contract::ContractValue> pavia_contract::ContractValue for (A)
+impl<E: core::clone::Clone> core::clone::Clone for pavia_contract::FieldValue<E>
+impl<E: core::cmp::Eq> core::cmp::Eq for pavia_contract::FieldValue<E>
+impl<E: core::cmp::PartialEq> core::cmp::PartialEq for pavia_contract::FieldValue<E>
+impl<E: core::cmp::PartialEq> core::marker::StructuralPartialEq for pavia_contract::FieldValue<E>
+impl<E: core::fmt::Debug> core::fmt::Debug for pavia_contract::FieldValue<E>
+impl<E> core::marker::Freeze for pavia_contract::FieldValue<E> where E: core::marker::Freeze, core::option::Option<E>: core::marker::Freeze
+impl<E> core::marker::Send for pavia_contract::FieldValue<E> where E: core::marker::Send, core::option::Option<E>: core::marker::Send
+impl<E> core::marker::Sync for pavia_contract::FieldValue<E> where E: core::marker::Sync, core::option::Option<E>: core::marker::Sync
+impl<E> core::marker::Unpin for pavia_contract::FieldValue<E> where E: core::marker::Unpin, core::option::Option<E>: core::marker::Unpin
+impl<E> core::marker::UnsafeUnpin for pavia_contract::FieldValue<E> where E: core::marker::UnsafeUnpin, core::option::Option<E>: core::marker::UnsafeUnpin
+impl<E> core::panic::unwind_safe::RefUnwindSafe for pavia_contract::FieldValue<E> where E: core::panic::unwind_safe::RefUnwindSafe, core::option::Option<E>: core::panic::unwind_safe::RefUnwindSafe
+impl<E> core::panic::unwind_safe::UnwindSafe for pavia_contract::FieldValue<E> where E: core::panic::unwind_safe::UnwindSafe, core::option::Option<E>: core::panic::unwind_safe::UnwindSafe
 impl<K: pavia_contract::MapKey, V: pavia_contract::Contract, S: 'static> pavia_contract::Contract for std::collections::hash::map::HashMap<K, V, S>
 impl<K: pavia_contract::MapKey, V: pavia_contract::Contract, S: 'static> pavia_contract::OptionValue for std::collections::hash::map::HashMap<K, V, S>
 impl<K: pavia_contract::MapKey, V: pavia_contract::Contract> pavia_contract::Contract for alloc::collections::btree::map::BTreeMap<K, V>
 impl<K: pavia_contract::MapKey, V: pavia_contract::Contract> pavia_contract::OptionValue for alloc::collections::btree::map::BTreeMap<K, V>
+impl<M: pavia_contract::ValueModel> pavia_contract::OwnedForm<M>
 impl<M: pavia_contract::ValueModel> pavia_contract::ValueContext<M>
+impl<M> core::marker::Freeze for pavia_contract::OwnedForm<M> where alloc::vec::Vec<<M as pavia_contract::ValueModel>::Value>: core::marker::Freeze, alloc::vec::Vec<(<M as pavia_contract::ValueModel>::Value, <M as pavia_contract::ValueModel>::Value)>: core::marker::Freeze
 impl<M> core::marker::Freeze for pavia_contract::ValueContext<M> where core::marker::PhantomData<M>: core::marker::Freeze
+impl<M> core::marker::Send for pavia_contract::OwnedForm<M> where alloc::vec::Vec<<M as pavia_contract::ValueModel>::Value>: core::marker::Send, alloc::vec::Vec<(<M as pavia_contract::ValueModel>::Value, <M as pavia_contract::ValueModel>::Value)>: core::marker::Send
 impl<M> core::marker::Send for pavia_contract::ValueContext<M> where core::marker::PhantomData<M>: core::marker::Send
+impl<M> core::marker::Sync for pavia_contract::OwnedForm<M> where alloc::vec::Vec<<M as pavia_contract::ValueModel>::Value>: core::marker::Sync, alloc::vec::Vec<(<M as pavia_contract::ValueModel>::Value, <M as pavia_contract::ValueModel>::Value)>: core::marker::Sync
 impl<M> core::marker::Sync for pavia_contract::ValueContext<M> where core::marker::PhantomData<M>: core::marker::Sync
+impl<M> core::marker::Unpin for pavia_contract::OwnedForm<M> where alloc::vec::Vec<<M as pavia_contract::ValueModel>::Value>: core::marker::Unpin, alloc::vec::Vec<(<M as pavia_contract::ValueModel>::Value, <M as pavia_contract::ValueModel>::Value)>: core::marker::Unpin
 impl<M> core::marker::Unpin for pavia_contract::ValueContext<M> where core::marker::PhantomData<M>: core::marker::Unpin
+impl<M> core::marker::UnsafeUnpin for pavia_contract::OwnedForm<M> where alloc::vec::Vec<<M as pavia_contract::ValueModel>::Value>: core::marker::UnsafeUnpin, alloc::vec::Vec<(<M as pavia_contract::ValueModel>::Value, <M as pavia_contract::ValueModel>::Value)>: core::marker::UnsafeUnpin
 impl<M> core::marker::UnsafeUnpin for pavia_contract::ValueContext<M> where core::marker::PhantomData<M>: core::marker::UnsafeUnpin
+impl<M> core::panic::unwind_safe::RefUnwindSafe for pavia_contract::OwnedForm<M> where alloc::vec::Vec<<M as pavia_contract::ValueModel>::Value>: core::panic::unwind_safe::RefUnwindSafe, alloc::vec::Vec<(<M as pavia_contract::ValueModel>::Value, <M as pavia_contract::ValueModel>::Value)>: core::panic::unwind_safe::RefUnwindSafe
 impl<M> core::panic::unwind_safe::RefUnwindSafe for pavia_contract::ValueContext<M> where core::marker::PhantomData<M>: core::panic::unwind_safe::RefUnwindSafe
+impl<M> core::panic::unwind_safe::UnwindSafe for pavia_contract::OwnedForm<M> where alloc::vec::Vec<<M as pavia_contract::ValueModel>::Value>: core::panic::unwind_safe::UnwindSafe, alloc::vec::Vec<(<M as pavia_contract::ValueModel>::Value, <M as pavia_contract::ValueModel>::Value)>: core::panic::unwind_safe::UnwindSafe
 impl<M> core::panic::unwind_safe::UnwindSafe for pavia_contract::ValueContext<M> where core::marker::PhantomData<M>: core::panic::unwind_safe::UnwindSafe
 impl<T, U> core::convert::Into<U> for pavia_contract::Bytes where U: core::convert::From<T>
 impl<T, U> core::convert::Into<U> for pavia_contract::Choice<N> where U: core::convert::From<T>
 impl<T, U> core::convert::Into<U> for pavia_contract::Extras where U: core::convert::From<T>
 impl<T, U> core::convert::Into<U> for pavia_contract::FieldShape where U: core::convert::From<T>
+impl<T, U> core::convert::Into<U> for pavia_contract::FieldValue<E> where U: core::convert::From<T>
 impl<T, U> core::convert::Into<U> for pavia_contract::Form<'a, M> where U: core::convert::From<T>
 impl<T, U> core::convert::Into<U> for pavia_contract::Keys where U: core::convert::From<T>
-impl<T, U> core::convert::Into<U> for pavia_contract::Matched where U: core::convert::From<T>
 impl<T, U> core::convert::Into<U> for pavia_contract::Node<V> where U: core::convert::From<T>
+impl<T, U> core::convert::Into<U> for pavia_contract::OwnedForm<M> where U: core::convert::From<T>
 impl<T, U> core::convert::Into<U> for pavia_contract::Reading where U: core::convert::From<T>
 impl<T, U> core::convert::Into<U> for pavia_contract::Record<N> where U: core::convert::From<T>
 impl<T, U> core::convert::Into<U> for pavia_contract::Step<'a> where U: core::convert::From<T>
@@ -702,6 +710,7 @@ impl<T, U> core::convert::Into<U> for pavia_contract::TypeTable where U: core::c
 impl<T, U> core::convert::Into<U> for pavia_contract::Uuid where U: core::convert::From<T>
 impl<T, U> core::convert::Into<U> for pavia_contract::ValueContext<M> where U: core::convert::From<T>
 impl<T, U> core::convert::Into<U> for pavia_contract::ValueError where U: core::convert::From<T>
+impl<T, U> core::convert::Into<U> for pavia_contract::Variant<V> where U: core::convert::From<T>
 impl<T, U> core::convert::Into<U> for pavia_contract::VariantShape where U: core::convert::From<T>
 impl<T, U> core::convert::Into<U> for pavia_contract::fingerprint::Deviation where U: core::convert::From<T>
 impl<T, U> core::convert::Into<U> for pavia_contract::fingerprint::DeviationKind where U: core::convert::From<T>
@@ -736,10 +745,11 @@ impl<T, U> core::convert::TryFrom<U> for pavia_contract::Bytes where U: core::co
 impl<T, U> core::convert::TryFrom<U> for pavia_contract::Choice<N> where U: core::convert::Into<T>
 impl<T, U> core::convert::TryFrom<U> for pavia_contract::Extras where U: core::convert::Into<T>
 impl<T, U> core::convert::TryFrom<U> for pavia_contract::FieldShape where U: core::convert::Into<T>
+impl<T, U> core::convert::TryFrom<U> for pavia_contract::FieldValue<E> where U: core::convert::Into<T>
 impl<T, U> core::convert::TryFrom<U> for pavia_contract::Form<'a, M> where U: core::convert::Into<T>
 impl<T, U> core::convert::TryFrom<U> for pavia_contract::Keys where U: core::convert::Into<T>
-impl<T, U> core::convert::TryFrom<U> for pavia_contract::Matched where U: core::convert::Into<T>
 impl<T, U> core::convert::TryFrom<U> for pavia_contract::Node<V> where U: core::convert::Into<T>
+impl<T, U> core::convert::TryFrom<U> for pavia_contract::OwnedForm<M> where U: core::convert::Into<T>
 impl<T, U> core::convert::TryFrom<U> for pavia_contract::Reading where U: core::convert::Into<T>
 impl<T, U> core::convert::TryFrom<U> for pavia_contract::Record<N> where U: core::convert::Into<T>
 impl<T, U> core::convert::TryFrom<U> for pavia_contract::Step<'a> where U: core::convert::Into<T>
@@ -749,6 +759,7 @@ impl<T, U> core::convert::TryFrom<U> for pavia_contract::TypeTable where U: core
 impl<T, U> core::convert::TryFrom<U> for pavia_contract::Uuid where U: core::convert::Into<T>
 impl<T, U> core::convert::TryFrom<U> for pavia_contract::ValueContext<M> where U: core::convert::Into<T>
 impl<T, U> core::convert::TryFrom<U> for pavia_contract::ValueError where U: core::convert::Into<T>
+impl<T, U> core::convert::TryFrom<U> for pavia_contract::Variant<V> where U: core::convert::Into<T>
 impl<T, U> core::convert::TryFrom<U> for pavia_contract::VariantShape where U: core::convert::Into<T>
 impl<T, U> core::convert::TryFrom<U> for pavia_contract::fingerprint::Deviation where U: core::convert::Into<T>
 impl<T, U> core::convert::TryFrom<U> for pavia_contract::fingerprint::DeviationKind where U: core::convert::Into<T>
@@ -783,10 +794,11 @@ impl<T, U> core::convert::TryInto<U> for pavia_contract::Bytes where U: core::co
 impl<T, U> core::convert::TryInto<U> for pavia_contract::Choice<N> where U: core::convert::TryFrom<T>
 impl<T, U> core::convert::TryInto<U> for pavia_contract::Extras where U: core::convert::TryFrom<T>
 impl<T, U> core::convert::TryInto<U> for pavia_contract::FieldShape where U: core::convert::TryFrom<T>
+impl<T, U> core::convert::TryInto<U> for pavia_contract::FieldValue<E> where U: core::convert::TryFrom<T>
 impl<T, U> core::convert::TryInto<U> for pavia_contract::Form<'a, M> where U: core::convert::TryFrom<T>
 impl<T, U> core::convert::TryInto<U> for pavia_contract::Keys where U: core::convert::TryFrom<T>
-impl<T, U> core::convert::TryInto<U> for pavia_contract::Matched where U: core::convert::TryFrom<T>
 impl<T, U> core::convert::TryInto<U> for pavia_contract::Node<V> where U: core::convert::TryFrom<T>
+impl<T, U> core::convert::TryInto<U> for pavia_contract::OwnedForm<M> where U: core::convert::TryFrom<T>
 impl<T, U> core::convert::TryInto<U> for pavia_contract::Reading where U: core::convert::TryFrom<T>
 impl<T, U> core::convert::TryInto<U> for pavia_contract::Record<N> where U: core::convert::TryFrom<T>
 impl<T, U> core::convert::TryInto<U> for pavia_contract::Step<'a> where U: core::convert::TryFrom<T>
@@ -796,6 +808,7 @@ impl<T, U> core::convert::TryInto<U> for pavia_contract::TypeTable where U: core
 impl<T, U> core::convert::TryInto<U> for pavia_contract::Uuid where U: core::convert::TryFrom<T>
 impl<T, U> core::convert::TryInto<U> for pavia_contract::ValueContext<M> where U: core::convert::TryFrom<T>
 impl<T, U> core::convert::TryInto<U> for pavia_contract::ValueError where U: core::convert::TryFrom<T>
+impl<T, U> core::convert::TryInto<U> for pavia_contract::Variant<V> where U: core::convert::TryFrom<T>
 impl<T, U> core::convert::TryInto<U> for pavia_contract::VariantShape where U: core::convert::TryFrom<T>
 impl<T, U> core::convert::TryInto<U> for pavia_contract::fingerprint::Deviation where U: core::convert::TryFrom<T>
 impl<T, U> core::convert::TryInto<U> for pavia_contract::fingerprint::DeviationKind where U: core::convert::TryFrom<T>
@@ -841,8 +854,8 @@ impl<T> alloc::borrow::ToOwned for pavia_contract::Bytes where T: core::clone::C
 impl<T> alloc::borrow::ToOwned for pavia_contract::Choice<N> where T: core::clone::Clone
 impl<T> alloc::borrow::ToOwned for pavia_contract::Extras where T: core::clone::Clone
 impl<T> alloc::borrow::ToOwned for pavia_contract::FieldShape where T: core::clone::Clone
+impl<T> alloc::borrow::ToOwned for pavia_contract::FieldValue<E> where T: core::clone::Clone
 impl<T> alloc::borrow::ToOwned for pavia_contract::Keys where T: core::clone::Clone
-impl<T> alloc::borrow::ToOwned for pavia_contract::Matched where T: core::clone::Clone
 impl<T> alloc::borrow::ToOwned for pavia_contract::Reading where T: core::clone::Clone
 impl<T> alloc::borrow::ToOwned for pavia_contract::Record<N> where T: core::clone::Clone
 impl<T> alloc::borrow::ToOwned for pavia_contract::Step<'a> where T: core::clone::Clone
@@ -850,6 +863,7 @@ impl<T> alloc::borrow::ToOwned for pavia_contract::Timestamp where T: core::clon
 impl<T> alloc::borrow::ToOwned for pavia_contract::TypeError where T: core::clone::Clone
 impl<T> alloc::borrow::ToOwned for pavia_contract::Uuid where T: core::clone::Clone
 impl<T> alloc::borrow::ToOwned for pavia_contract::ValueError where T: core::clone::Clone
+impl<T> alloc::borrow::ToOwned for pavia_contract::Variant<V> where T: core::clone::Clone
 impl<T> alloc::borrow::ToOwned for pavia_contract::VariantShape where T: core::clone::Clone
 impl<T> alloc::borrow::ToOwned for pavia_contract::fingerprint::Deviation where T: core::clone::Clone
 impl<T> alloc::borrow::ToOwned for pavia_contract::fingerprint::DeviationKind where T: core::clone::Clone
@@ -891,10 +905,11 @@ impl<T> core::any::Any for pavia_contract::Bytes where T: 'static + ?core::marke
 impl<T> core::any::Any for pavia_contract::Choice<N> where T: 'static + ?core::marker::Sized
 impl<T> core::any::Any for pavia_contract::Extras where T: 'static + ?core::marker::Sized
 impl<T> core::any::Any for pavia_contract::FieldShape where T: 'static + ?core::marker::Sized
+impl<T> core::any::Any for pavia_contract::FieldValue<E> where T: 'static + ?core::marker::Sized
 impl<T> core::any::Any for pavia_contract::Form<'a, M> where T: 'static + ?core::marker::Sized
 impl<T> core::any::Any for pavia_contract::Keys where T: 'static + ?core::marker::Sized
-impl<T> core::any::Any for pavia_contract::Matched where T: 'static + ?core::marker::Sized
 impl<T> core::any::Any for pavia_contract::Node<V> where T: 'static + ?core::marker::Sized
+impl<T> core::any::Any for pavia_contract::OwnedForm<M> where T: 'static + ?core::marker::Sized
 impl<T> core::any::Any for pavia_contract::Reading where T: 'static + ?core::marker::Sized
 impl<T> core::any::Any for pavia_contract::Record<N> where T: 'static + ?core::marker::Sized
 impl<T> core::any::Any for pavia_contract::Step<'a> where T: 'static + ?core::marker::Sized
@@ -904,6 +919,7 @@ impl<T> core::any::Any for pavia_contract::TypeTable where T: 'static + ?core::m
 impl<T> core::any::Any for pavia_contract::Uuid where T: 'static + ?core::marker::Sized
 impl<T> core::any::Any for pavia_contract::ValueContext<M> where T: 'static + ?core::marker::Sized
 impl<T> core::any::Any for pavia_contract::ValueError where T: 'static + ?core::marker::Sized
+impl<T> core::any::Any for pavia_contract::Variant<V> where T: 'static + ?core::marker::Sized
 impl<T> core::any::Any for pavia_contract::VariantShape where T: 'static + ?core::marker::Sized
 impl<T> core::any::Any for pavia_contract::fingerprint::Deviation where T: 'static + ?core::marker::Sized
 impl<T> core::any::Any for pavia_contract::fingerprint::DeviationKind where T: 'static + ?core::marker::Sized
@@ -938,10 +954,11 @@ impl<T> core::borrow::Borrow<T> for pavia_contract::Bytes where T: ?core::marker
 impl<T> core::borrow::Borrow<T> for pavia_contract::Choice<N> where T: ?core::marker::Sized
 impl<T> core::borrow::Borrow<T> for pavia_contract::Extras where T: ?core::marker::Sized
 impl<T> core::borrow::Borrow<T> for pavia_contract::FieldShape where T: ?core::marker::Sized
+impl<T> core::borrow::Borrow<T> for pavia_contract::FieldValue<E> where T: ?core::marker::Sized
 impl<T> core::borrow::Borrow<T> for pavia_contract::Form<'a, M> where T: ?core::marker::Sized
 impl<T> core::borrow::Borrow<T> for pavia_contract::Keys where T: ?core::marker::Sized
-impl<T> core::borrow::Borrow<T> for pavia_contract::Matched where T: ?core::marker::Sized
 impl<T> core::borrow::Borrow<T> for pavia_contract::Node<V> where T: ?core::marker::Sized
+impl<T> core::borrow::Borrow<T> for pavia_contract::OwnedForm<M> where T: ?core::marker::Sized
 impl<T> core::borrow::Borrow<T> for pavia_contract::Reading where T: ?core::marker::Sized
 impl<T> core::borrow::Borrow<T> for pavia_contract::Record<N> where T: ?core::marker::Sized
 impl<T> core::borrow::Borrow<T> for pavia_contract::Step<'a> where T: ?core::marker::Sized
@@ -951,6 +968,7 @@ impl<T> core::borrow::Borrow<T> for pavia_contract::TypeTable where T: ?core::ma
 impl<T> core::borrow::Borrow<T> for pavia_contract::Uuid where T: ?core::marker::Sized
 impl<T> core::borrow::Borrow<T> for pavia_contract::ValueContext<M> where T: ?core::marker::Sized
 impl<T> core::borrow::Borrow<T> for pavia_contract::ValueError where T: ?core::marker::Sized
+impl<T> core::borrow::Borrow<T> for pavia_contract::Variant<V> where T: ?core::marker::Sized
 impl<T> core::borrow::Borrow<T> for pavia_contract::VariantShape where T: ?core::marker::Sized
 impl<T> core::borrow::Borrow<T> for pavia_contract::fingerprint::Deviation where T: ?core::marker::Sized
 impl<T> core::borrow::Borrow<T> for pavia_contract::fingerprint::DeviationKind where T: ?core::marker::Sized
@@ -985,10 +1003,11 @@ impl<T> core::borrow::BorrowMut<T> for pavia_contract::Bytes where T: ?core::mar
 impl<T> core::borrow::BorrowMut<T> for pavia_contract::Choice<N> where T: ?core::marker::Sized
 impl<T> core::borrow::BorrowMut<T> for pavia_contract::Extras where T: ?core::marker::Sized
 impl<T> core::borrow::BorrowMut<T> for pavia_contract::FieldShape where T: ?core::marker::Sized
+impl<T> core::borrow::BorrowMut<T> for pavia_contract::FieldValue<E> where T: ?core::marker::Sized
 impl<T> core::borrow::BorrowMut<T> for pavia_contract::Form<'a, M> where T: ?core::marker::Sized
 impl<T> core::borrow::BorrowMut<T> for pavia_contract::Keys where T: ?core::marker::Sized
-impl<T> core::borrow::BorrowMut<T> for pavia_contract::Matched where T: ?core::marker::Sized
 impl<T> core::borrow::BorrowMut<T> for pavia_contract::Node<V> where T: ?core::marker::Sized
+impl<T> core::borrow::BorrowMut<T> for pavia_contract::OwnedForm<M> where T: ?core::marker::Sized
 impl<T> core::borrow::BorrowMut<T> for pavia_contract::Reading where T: ?core::marker::Sized
 impl<T> core::borrow::BorrowMut<T> for pavia_contract::Record<N> where T: ?core::marker::Sized
 impl<T> core::borrow::BorrowMut<T> for pavia_contract::Step<'a> where T: ?core::marker::Sized
@@ -998,6 +1017,7 @@ impl<T> core::borrow::BorrowMut<T> for pavia_contract::TypeTable where T: ?core:
 impl<T> core::borrow::BorrowMut<T> for pavia_contract::Uuid where T: ?core::marker::Sized
 impl<T> core::borrow::BorrowMut<T> for pavia_contract::ValueContext<M> where T: ?core::marker::Sized
 impl<T> core::borrow::BorrowMut<T> for pavia_contract::ValueError where T: ?core::marker::Sized
+impl<T> core::borrow::BorrowMut<T> for pavia_contract::Variant<V> where T: ?core::marker::Sized
 impl<T> core::borrow::BorrowMut<T> for pavia_contract::VariantShape where T: ?core::marker::Sized
 impl<T> core::borrow::BorrowMut<T> for pavia_contract::fingerprint::Deviation where T: ?core::marker::Sized
 impl<T> core::borrow::BorrowMut<T> for pavia_contract::fingerprint::DeviationKind where T: ?core::marker::Sized
@@ -1032,8 +1052,8 @@ impl<T> core::clone::CloneToUninit for pavia_contract::Bytes where T: core::clon
 impl<T> core::clone::CloneToUninit for pavia_contract::Choice<N> where T: core::clone::Clone
 impl<T> core::clone::CloneToUninit for pavia_contract::Extras where T: core::clone::Clone
 impl<T> core::clone::CloneToUninit for pavia_contract::FieldShape where T: core::clone::Clone
+impl<T> core::clone::CloneToUninit for pavia_contract::FieldValue<E> where T: core::clone::Clone
 impl<T> core::clone::CloneToUninit for pavia_contract::Keys where T: core::clone::Clone
-impl<T> core::clone::CloneToUninit for pavia_contract::Matched where T: core::clone::Clone
 impl<T> core::clone::CloneToUninit for pavia_contract::Reading where T: core::clone::Clone
 impl<T> core::clone::CloneToUninit for pavia_contract::Record<N> where T: core::clone::Clone
 impl<T> core::clone::CloneToUninit for pavia_contract::Step<'a> where T: core::clone::Clone
@@ -1041,6 +1061,7 @@ impl<T> core::clone::CloneToUninit for pavia_contract::Timestamp where T: core::
 impl<T> core::clone::CloneToUninit for pavia_contract::TypeError where T: core::clone::Clone
 impl<T> core::clone::CloneToUninit for pavia_contract::Uuid where T: core::clone::Clone
 impl<T> core::clone::CloneToUninit for pavia_contract::ValueError where T: core::clone::Clone
+impl<T> core::clone::CloneToUninit for pavia_contract::Variant<V> where T: core::clone::Clone
 impl<T> core::clone::CloneToUninit for pavia_contract::VariantShape where T: core::clone::Clone
 impl<T> core::clone::CloneToUninit for pavia_contract::fingerprint::Deviation where T: core::clone::Clone
 impl<T> core::clone::CloneToUninit for pavia_contract::fingerprint::DeviationKind where T: core::clone::Clone
@@ -1073,10 +1094,11 @@ impl<T> core::convert::From<T> for pavia_contract::Bytes
 impl<T> core::convert::From<T> for pavia_contract::Choice<N>
 impl<T> core::convert::From<T> for pavia_contract::Extras
 impl<T> core::convert::From<T> for pavia_contract::FieldShape
+impl<T> core::convert::From<T> for pavia_contract::FieldValue<E>
 impl<T> core::convert::From<T> for pavia_contract::Form<'a, M>
 impl<T> core::convert::From<T> for pavia_contract::Keys
-impl<T> core::convert::From<T> for pavia_contract::Matched
 impl<T> core::convert::From<T> for pavia_contract::Node<V>
+impl<T> core::convert::From<T> for pavia_contract::OwnedForm<M>
 impl<T> core::convert::From<T> for pavia_contract::Reading
 impl<T> core::convert::From<T> for pavia_contract::Record<N>
 impl<T> core::convert::From<T> for pavia_contract::Step<'a>
@@ -1086,6 +1108,7 @@ impl<T> core::convert::From<T> for pavia_contract::TypeTable
 impl<T> core::convert::From<T> for pavia_contract::Uuid
 impl<T> core::convert::From<T> for pavia_contract::ValueContext<M>
 impl<T> core::convert::From<T> for pavia_contract::ValueError
+impl<T> core::convert::From<T> for pavia_contract::Variant<V>
 impl<T> core::convert::From<T> for pavia_contract::VariantShape
 impl<T> core::convert::From<T> for pavia_contract::fingerprint::Deviation
 impl<T> core::convert::From<T> for pavia_contract::fingerprint::DeviationKind
@@ -1121,10 +1144,11 @@ impl<T> typenum::type_operators::Same for pavia_contract::Bytes
 impl<T> typenum::type_operators::Same for pavia_contract::Choice<N>
 impl<T> typenum::type_operators::Same for pavia_contract::Extras
 impl<T> typenum::type_operators::Same for pavia_contract::FieldShape
+impl<T> typenum::type_operators::Same for pavia_contract::FieldValue<E>
 impl<T> typenum::type_operators::Same for pavia_contract::Form<'a, M>
 impl<T> typenum::type_operators::Same for pavia_contract::Keys
-impl<T> typenum::type_operators::Same for pavia_contract::Matched
 impl<T> typenum::type_operators::Same for pavia_contract::Node<V>
+impl<T> typenum::type_operators::Same for pavia_contract::OwnedForm<M>
 impl<T> typenum::type_operators::Same for pavia_contract::Reading
 impl<T> typenum::type_operators::Same for pavia_contract::Record<N>
 impl<T> typenum::type_operators::Same for pavia_contract::Step<'a>
@@ -1134,6 +1158,7 @@ impl<T> typenum::type_operators::Same for pavia_contract::TypeTable
 impl<T> typenum::type_operators::Same for pavia_contract::Uuid
 impl<T> typenum::type_operators::Same for pavia_contract::ValueContext<M>
 impl<T> typenum::type_operators::Same for pavia_contract::ValueError
+impl<T> typenum::type_operators::Same for pavia_contract::Variant<V>
 impl<T> typenum::type_operators::Same for pavia_contract::VariantShape
 impl<T> typenum::type_operators::Same for pavia_contract::fingerprint::Deviation
 impl<T> typenum::type_operators::Same for pavia_contract::fingerprint::DeviationKind
@@ -1164,14 +1189,26 @@ impl<T> typenum::type_operators::Same for pavia_contract::schema::Primitive
 impl<T> typenum::type_operators::Same for pavia_contract::schema::Struct
 impl<T> typenum::type_operators::Same for pavia_contract::schema::Type
 impl<T> typenum::type_operators::Same for pavia_contract::schema::Variant
+impl<V: core::clone::Clone> core::clone::Clone for pavia_contract::Variant<V>
+impl<V: core::cmp::Eq> core::cmp::Eq for pavia_contract::Variant<V>
+impl<V: core::cmp::PartialEq> core::cmp::PartialEq for pavia_contract::Variant<V>
+impl<V: core::cmp::PartialEq> core::marker::StructuralPartialEq for pavia_contract::Variant<V>
 impl<V: core::fmt::Debug> core::fmt::Debug for pavia_contract::Node<V>
+impl<V: core::fmt::Debug> core::fmt::Debug for pavia_contract::Variant<V>
 impl<V> core::marker::Freeze for pavia_contract::Node<V> where alloc::vec::Vec<V>: core::marker::Freeze, alloc::vec::Vec<(V, V)>: core::marker::Freeze
+impl<V> core::marker::Freeze for pavia_contract::Variant<V> where core::option::Option<V>: core::marker::Freeze
 impl<V> core::marker::Send for pavia_contract::Node<V> where alloc::vec::Vec<V>: core::marker::Send, alloc::vec::Vec<(V, V)>: core::marker::Send
+impl<V> core::marker::Send for pavia_contract::Variant<V> where core::option::Option<V>: core::marker::Send
 impl<V> core::marker::Sync for pavia_contract::Node<V> where alloc::vec::Vec<V>: core::marker::Sync, alloc::vec::Vec<(V, V)>: core::marker::Sync
+impl<V> core::marker::Sync for pavia_contract::Variant<V> where core::option::Option<V>: core::marker::Sync
 impl<V> core::marker::Unpin for pavia_contract::Node<V> where alloc::vec::Vec<V>: core::marker::Unpin, alloc::vec::Vec<(V, V)>: core::marker::Unpin
+impl<V> core::marker::Unpin for pavia_contract::Variant<V> where core::option::Option<V>: core::marker::Unpin
 impl<V> core::marker::UnsafeUnpin for pavia_contract::Node<V> where alloc::vec::Vec<V>: core::marker::UnsafeUnpin, alloc::vec::Vec<(V, V)>: core::marker::UnsafeUnpin
+impl<V> core::marker::UnsafeUnpin for pavia_contract::Variant<V> where core::option::Option<V>: core::marker::UnsafeUnpin
 impl<V> core::panic::unwind_safe::RefUnwindSafe for pavia_contract::Node<V> where alloc::vec::Vec<V>: core::panic::unwind_safe::RefUnwindSafe, alloc::vec::Vec<(V, V)>: core::panic::unwind_safe::RefUnwindSafe
+impl<V> core::panic::unwind_safe::RefUnwindSafe for pavia_contract::Variant<V> where core::option::Option<V>: core::panic::unwind_safe::RefUnwindSafe
 impl<V> core::panic::unwind_safe::UnwindSafe for pavia_contract::Node<V> where alloc::vec::Vec<V>: core::panic::unwind_safe::UnwindSafe, alloc::vec::Vec<(V, V)>: core::panic::unwind_safe::UnwindSafe
+impl<V> core::panic::unwind_safe::UnwindSafe for pavia_contract::Variant<V> where core::option::Option<V>: core::panic::unwind_safe::UnwindSafe
 impl<const N: usize> core::clone::Clone for pavia_contract::Choice<N>
 impl<const N: usize> core::clone::Clone for pavia_contract::Record<N>
 impl<const N: usize> core::cmp::Eq for pavia_contract::Choice<N>
@@ -1261,12 +1298,14 @@ pub const pavia_contract::manifest::Mode::ALL: [Self; 2]
 pub const pavia_contract::manifest::Shape::ALL: [Self; 4]
 pub const pavia_contract::schema::Primitive::ALL: [Self; 17]
 pub enum pavia_contract::Extras
+pub enum pavia_contract::FieldValue<E>
 pub enum pavia_contract::Form<'a, M: pavia_contract::ValueModel>
 pub enum pavia_contract::Keys
-pub enum pavia_contract::Matched
 pub enum pavia_contract::Node<V>
+pub enum pavia_contract::OwnedForm<M: pavia_contract::ValueModel>
 pub enum pavia_contract::Reading
 pub enum pavia_contract::Step<'a>
+pub enum pavia_contract::Variant<V>
 pub enum pavia_contract::manifest::Direction
 pub enum pavia_contract::manifest::Mode
 pub enum pavia_contract::manifest::Segment<'a>
@@ -1425,19 +1464,30 @@ pub fn pavia_contract::FieldShape::try_from(U) -> core::result::Result<T, never>
 pub fn pavia_contract::FieldShape::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
 pub fn pavia_contract::FieldShape::type_id(&self) -> core::any::TypeId
 pub fn pavia_contract::FieldTable::field_shapes(&self) -> impl core::iter::traits::exact_size::ExactSizeIterator<Item = (&str, bool)>
+pub fn pavia_contract::FieldValue<E>::borrow(&self) -> &T
+pub fn pavia_contract::FieldValue<E>::borrow_mut(&mut self) -> &mut T
+pub fn pavia_contract::FieldValue<E>::clone(&self) -> Self
+pub fn pavia_contract::FieldValue<E>::clone_into(&self, &mut T)
+pub fn pavia_contract::FieldValue<E>::eq(&self, &Self) -> bool
+pub fn pavia_contract::FieldValue<E>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn pavia_contract::FieldValue<E>::from(T) -> T
+pub fn pavia_contract::FieldValue<E>::into(self) -> U
+pub fn pavia_contract::FieldValue<E>::to_owned(&self) -> T
+pub fn pavia_contract::FieldValue<E>::try_from(U) -> core::result::Result<T, never>
+pub fn pavia_contract::FieldValue<E>::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+pub fn pavia_contract::FieldValue<E>::type_id(&self) -> core::any::TypeId
 pub fn pavia_contract::Form<'a, M>::borrow(&self) -> &T
 pub fn pavia_contract::Form<'a, M>::borrow_mut(&mut self) -> &mut T
+pub fn pavia_contract::Form<'a, M>::declared(&self, &impl pavia_contract::VariantTable) -> core::result::Result<(usize, core::option::Option<&'a <M as pavia_contract::ValueModel>::Value>), pavia_contract::ValueError>
 pub fn pavia_contract::Form<'a, M>::from(T) -> T
 pub fn pavia_contract::Form<'a, M>::into(self) -> U
-pub fn pavia_contract::Form<'a, M>::list(&self) -> core::result::Result<usize, pavia_contract::ValueError>
-pub fn pavia_contract::Form<'a, M>::map(&self, pavia_contract::Keys) -> core::result::Result<(), pavia_contract::ValueError>
-pub fn pavia_contract::Form<'a, M>::of_split(&'a core::result::Result<pavia_contract::Node<<M as pavia_contract::ValueModel>::Value>, pavia_contract::ValueError>) -> Self
-pub fn pavia_contract::Form<'a, M>::record(&self, &impl pavia_contract::FieldTable, pavia_contract::Keys, pavia_contract::Extras, &mut [core::option::Option<usize>]) -> core::result::Result<(), pavia_contract::ValueError>
+pub fn pavia_contract::Form<'a, M>::list(&self) -> core::result::Result<&'a [<M as pavia_contract::ValueModel>::Value], pavia_contract::ValueError>
+pub fn pavia_contract::Form<'a, M>::map(&self, pavia_contract::Keys) -> core::result::Result<alloc::vec::Vec<(&'a str, &'a <M as pavia_contract::ValueModel>::Value)>, pavia_contract::ValueError>
+pub fn pavia_contract::Form<'a, M>::record(&self, &impl pavia_contract::FieldTable, pavia_contract::Keys, pavia_contract::Extras, &mut [core::option::Option<pavia_contract::FieldValue<(&'a str, &'a <M as pavia_contract::ValueModel>::Value)>>]) -> core::result::Result<(), pavia_contract::ValueError>
 pub fn pavia_contract::Form<'a, M>::try_from(U) -> core::result::Result<T, never>
 pub fn pavia_contract::Form<'a, M>::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
-pub fn pavia_contract::Form<'a, M>::tuple(&self, usize) -> core::result::Result<(), pavia_contract::ValueError>
+pub fn pavia_contract::Form<'a, M>::tuple(&self, usize) -> core::result::Result<&'a [<M as pavia_contract::ValueModel>::Value], pavia_contract::ValueError>
 pub fn pavia_contract::Form<'a, M>::type_id(&self) -> core::any::TypeId
-pub fn pavia_contract::Form<'a, M>::variant(&self, &impl pavia_contract::VariantTable, pavia_contract::Reading) -> core::result::Result<(pavia_contract::Matched, core::option::Option<usize>), pavia_contract::ValueError>
 pub fn pavia_contract::Keys::borrow(&self) -> &T
 pub fn pavia_contract::Keys::borrow_mut(&mut self) -> &mut T
 pub fn pavia_contract::Keys::clone(&self) -> Self
@@ -1450,18 +1500,6 @@ pub fn pavia_contract::Keys::to_owned(&self) -> T
 pub fn pavia_contract::Keys::try_from(U) -> core::result::Result<T, never>
 pub fn pavia_contract::Keys::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
 pub fn pavia_contract::Keys::type_id(&self) -> core::any::TypeId
-pub fn pavia_contract::Matched::borrow(&self) -> &T
-pub fn pavia_contract::Matched::borrow_mut(&mut self) -> &mut T
-pub fn pavia_contract::Matched::clone(&self) -> Self
-pub fn pavia_contract::Matched::clone_into(&self, &mut T)
-pub fn pavia_contract::Matched::eq(&self, &Self) -> bool
-pub fn pavia_contract::Matched::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-pub fn pavia_contract::Matched::from(T) -> T
-pub fn pavia_contract::Matched::into(self) -> U
-pub fn pavia_contract::Matched::to_owned(&self) -> T
-pub fn pavia_contract::Matched::try_from(U) -> core::result::Result<T, never>
-pub fn pavia_contract::Matched::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
-pub fn pavia_contract::Matched::type_id(&self) -> core::any::TypeId
 pub fn pavia_contract::Node<V>::borrow(&self) -> &T
 pub fn pavia_contract::Node<V>::borrow_mut(&mut self) -> &mut T
 pub fn pavia_contract::Node<V>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
@@ -1470,6 +1508,19 @@ pub fn pavia_contract::Node<V>::into(self) -> U
 pub fn pavia_contract::Node<V>::try_from(U) -> core::result::Result<T, never>
 pub fn pavia_contract::Node<V>::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
 pub fn pavia_contract::Node<V>::type_id(&self) -> core::any::TypeId
+pub fn pavia_contract::OwnedForm<M>::borrow(&self) -> &T
+pub fn pavia_contract::OwnedForm<M>::borrow_mut(&mut self) -> &mut T
+pub fn pavia_contract::OwnedForm<M>::from(T) -> T
+pub fn pavia_contract::OwnedForm<M>::into(self) -> U
+pub fn pavia_contract::OwnedForm<M>::list(self) -> core::result::Result<alloc::vec::Vec<<M as pavia_contract::ValueModel>::Value>, pavia_contract::ValueError>
+pub fn pavia_contract::OwnedForm<M>::map(self, pavia_contract::Keys) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, <M as pavia_contract::ValueModel>::Value)>, pavia_contract::ValueError>
+pub fn pavia_contract::OwnedForm<M>::of_split(core::result::Result<pavia_contract::Node<<M as pavia_contract::ValueModel>::Value>, pavia_contract::ValueError>) -> Self
+pub fn pavia_contract::OwnedForm<M>::record(self, &impl pavia_contract::FieldTable, pavia_contract::Keys, pavia_contract::Extras, &mut [core::option::Option<pavia_contract::FieldValue<(alloc::string::String, <M as pavia_contract::ValueModel>::Value)>>]) -> core::result::Result<(), pavia_contract::ValueError>
+pub fn pavia_contract::OwnedForm<M>::try_from(U) -> core::result::Result<T, never>
+pub fn pavia_contract::OwnedForm<M>::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+pub fn pavia_contract::OwnedForm<M>::tuple(self, usize) -> core::result::Result<alloc::vec::Vec<<M as pavia_contract::ValueModel>::Value>, pavia_contract::ValueError>
+pub fn pavia_contract::OwnedForm<M>::type_id(&self) -> core::any::TypeId
+pub fn pavia_contract::OwnedForm<M>::variant(self, &impl pavia_contract::VariantTable, pavia_contract::Reading) -> core::result::Result<pavia_contract::Variant<<M as pavia_contract::ValueModel>::Value>, pavia_contract::ValueError>
 pub fn pavia_contract::Reading::borrow(&self) -> &T
 pub fn pavia_contract::Reading::borrow_mut(&mut self) -> &mut T
 pub fn pavia_contract::Reading::clone(&self) -> Self
@@ -1617,6 +1668,18 @@ pub fn pavia_contract::ValueModel::is_null(&Self::Value) -> bool
 pub fn pavia_contract::ValueModel::join(pavia_contract::Node<Self::Value>) -> core::result::Result<Self::Value, pavia_contract::ValueError>
 pub fn pavia_contract::ValueModel::split(Self::Value) -> core::result::Result<pavia_contract::Node<Self::Value>, pavia_contract::ValueError>
 pub fn pavia_contract::ValueModel::text(&Self::Value) -> core::option::Option<&str>
+pub fn pavia_contract::Variant<V>::borrow(&self) -> &T
+pub fn pavia_contract::Variant<V>::borrow_mut(&mut self) -> &mut T
+pub fn pavia_contract::Variant<V>::clone(&self) -> Self
+pub fn pavia_contract::Variant<V>::clone_into(&self, &mut T)
+pub fn pavia_contract::Variant<V>::eq(&self, &Self) -> bool
+pub fn pavia_contract::Variant<V>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn pavia_contract::Variant<V>::from(T) -> T
+pub fn pavia_contract::Variant<V>::into(self) -> U
+pub fn pavia_contract::Variant<V>::to_owned(&self) -> T
+pub fn pavia_contract::Variant<V>::try_from(U) -> core::result::Result<T, never>
+pub fn pavia_contract::Variant<V>::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+pub fn pavia_contract::Variant<V>::type_id(&self) -> core::any::TypeId
 pub fn pavia_contract::VariantShape::borrow(&self) -> &T
 pub fn pavia_contract::VariantShape::borrow_mut(&mut self) -> &mut T
 pub fn pavia_contract::VariantShape::clone(&self) -> Self
@@ -2091,6 +2154,8 @@ pub mod pavia_contract::name
 pub mod pavia_contract::schema
 pub pavia_contract::Extras::Ignore
 pub pavia_contract::Extras::Refuse
+pub pavia_contract::FieldValue::Optional(core::option::Option<E>)
+pub pavia_contract::FieldValue::Required(E)
 pub pavia_contract::Form::Array(&'a [<M as pavia_contract::ValueModel>::Value])
 pub pavia_contract::Form::Map(&'a [(<M as pavia_contract::ValueModel>::Value, <M as pavia_contract::ValueModel>::Value)])
 pub pavia_contract::Form::Other
@@ -2098,8 +2163,6 @@ pub pavia_contract::Form::Text(&'a str)
 pub pavia_contract::Keys::Any
 pub pavia_contract::Keys::Sorted
 pub pavia_contract::Keys::Unique
-pub pavia_contract::Matched::Declared(usize)
-pub pavia_contract::Matched::Undeclared
 pub pavia_contract::Node::Array(alloc::vec::Vec<V>)
 pub pavia_contract::Node::Bool(bool)
 pub pavia_contract::Node::Bytes(pavia_contract::Bytes)
@@ -2110,7 +2173,10 @@ pub pavia_contract::Node::Null
 pub pavia_contract::Node::Text(alloc::string::String)
 pub pavia_contract::Node::Timestamp(pavia_contract::Timestamp)
 pub pavia_contract::Node::Uuid(pavia_contract::Uuid)
-pub pavia_contract::Reading::Encode
+pub pavia_contract::OwnedForm::Array(alloc::vec::Vec<<M as pavia_contract::ValueModel>::Value>)
+pub pavia_contract::OwnedForm::Map(alloc::vec::Vec<(<M as pavia_contract::ValueModel>::Value, <M as pavia_contract::ValueModel>::Value)>)
+pub pavia_contract::OwnedForm::Other
+pub pavia_contract::OwnedForm::Text(alloc::string::String)
 pub pavia_contract::Reading::Normalized
 pub pavia_contract::Reading::WireDecode
 pub pavia_contract::Step::Field(&'a str)
@@ -2136,6 +2202,11 @@ pub pavia_contract::ValueError::TupleLength::expected: usize
 pub pavia_contract::ValueError::TupleLength::found: usize
 pub pavia_contract::ValueError::UnknownField(alloc::string::String)
 pub pavia_contract::ValueError::UnknownVariant(alloc::string::String)
+pub pavia_contract::Variant::Declared
+pub pavia_contract::Variant::Declared::index: usize
+pub pavia_contract::Variant::Declared::name: alloc::string::String
+pub pavia_contract::Variant::Declared::payload: core::option::Option<V>
+pub pavia_contract::Variant::Undeclared(alloc::string::String)
 pub pavia_contract::fingerprint::Deviation::at: alloc::string::String
 pub pavia_contract::fingerprint::Deviation::kind: pavia_contract::fingerprint::DeviationKind
 pub pavia_contract::fingerprint::DeviationKind::Default
@@ -2294,6 +2365,10 @@ pub type pavia_contract::FieldShape::Error = <U as core::convert::TryFrom<T>>::E
 pub type pavia_contract::FieldShape::Error = never
 pub type pavia_contract::FieldShape::Output = T
 pub type pavia_contract::FieldShape::Owned = T
+pub type pavia_contract::FieldValue<E>::Error = <U as core::convert::TryFrom<T>>::Error
+pub type pavia_contract::FieldValue<E>::Error = never
+pub type pavia_contract::FieldValue<E>::Output = T
+pub type pavia_contract::FieldValue<E>::Owned = T
 pub type pavia_contract::Form<'a, M>::Error = <U as core::convert::TryFrom<T>>::Error
 pub type pavia_contract::Form<'a, M>::Error = never
 pub type pavia_contract::Form<'a, M>::Output = T
@@ -2301,13 +2376,12 @@ pub type pavia_contract::Keys::Error = <U as core::convert::TryFrom<T>>::Error
 pub type pavia_contract::Keys::Error = never
 pub type pavia_contract::Keys::Output = T
 pub type pavia_contract::Keys::Owned = T
-pub type pavia_contract::Matched::Error = <U as core::convert::TryFrom<T>>::Error
-pub type pavia_contract::Matched::Error = never
-pub type pavia_contract::Matched::Output = T
-pub type pavia_contract::Matched::Owned = T
 pub type pavia_contract::Node<V>::Error = <U as core::convert::TryFrom<T>>::Error
 pub type pavia_contract::Node<V>::Error = never
 pub type pavia_contract::Node<V>::Output = T
+pub type pavia_contract::OwnedForm<M>::Error = <U as core::convert::TryFrom<T>>::Error
+pub type pavia_contract::OwnedForm<M>::Error = never
+pub type pavia_contract::OwnedForm<M>::Output = T
 pub type pavia_contract::Reading::Error = <U as core::convert::TryFrom<T>>::Error
 pub type pavia_contract::Reading::Error = never
 pub type pavia_contract::Reading::Output = T
@@ -2343,6 +2417,10 @@ pub type pavia_contract::ValueError::Error = never
 pub type pavia_contract::ValueError::Output = T
 pub type pavia_contract::ValueError::Owned = T
 pub type pavia_contract::ValueModel::Value
+pub type pavia_contract::Variant<V>::Error = <U as core::convert::TryFrom<T>>::Error
+pub type pavia_contract::Variant<V>::Error = never
+pub type pavia_contract::Variant<V>::Output = T
+pub type pavia_contract::Variant<V>::Owned = T
 pub type pavia_contract::VariantShape::Error = <U as core::convert::TryFrom<T>>::Error
 pub type pavia_contract::VariantShape::Error = never
 pub type pavia_contract::VariantShape::Output = T
@@ -2466,8 +2544,8 @@ pub unsafe fn pavia_contract::Bytes::clone_to_uninit(&self, *mut u8)
 pub unsafe fn pavia_contract::Choice<N>::clone_to_uninit(&self, *mut u8)
 pub unsafe fn pavia_contract::Extras::clone_to_uninit(&self, *mut u8)
 pub unsafe fn pavia_contract::FieldShape::clone_to_uninit(&self, *mut u8)
+pub unsafe fn pavia_contract::FieldValue<E>::clone_to_uninit(&self, *mut u8)
 pub unsafe fn pavia_contract::Keys::clone_to_uninit(&self, *mut u8)
-pub unsafe fn pavia_contract::Matched::clone_to_uninit(&self, *mut u8)
 pub unsafe fn pavia_contract::Reading::clone_to_uninit(&self, *mut u8)
 pub unsafe fn pavia_contract::Record<N>::clone_to_uninit(&self, *mut u8)
 pub unsafe fn pavia_contract::Step<'a>::clone_to_uninit(&self, *mut u8)
@@ -2475,6 +2553,7 @@ pub unsafe fn pavia_contract::Timestamp::clone_to_uninit(&self, *mut u8)
 pub unsafe fn pavia_contract::TypeError::clone_to_uninit(&self, *mut u8)
 pub unsafe fn pavia_contract::Uuid::clone_to_uninit(&self, *mut u8)
 pub unsafe fn pavia_contract::ValueError::clone_to_uninit(&self, *mut u8)
+pub unsafe fn pavia_contract::Variant<V>::clone_to_uninit(&self, *mut u8)
 pub unsafe fn pavia_contract::VariantShape::clone_to_uninit(&self, *mut u8)
 pub unsafe fn pavia_contract::fingerprint::Deviation::clone_to_uninit(&self, *mut u8)
 pub unsafe fn pavia_contract::fingerprint::DeviationKind::clone_to_uninit(&self, *mut u8)

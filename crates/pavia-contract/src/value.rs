@@ -13,7 +13,10 @@ pub use context::{
   write_catch_all, write_payload, write_record, write_tuple, write_unit,
 };
 pub use path::Step;
-pub use shape::{Choice, Extras, FieldShape, FieldTable, Form, Keys, Matched, Reading, Record, VariantShape, VariantTable};
+pub use shape::{
+  Choice, Extras, FieldShape, FieldTable, FieldValue, Form, Keys, OwnedForm, Reading, Record, Variant, VariantShape,
+  VariantTable,
+};
 
 /// A Rust value with the representation described by its [`Contract`] (§12.3).
 ///

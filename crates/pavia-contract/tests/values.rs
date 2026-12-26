@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use pavia_contract::__private::Chosen;
 use pavia_contract::{
-  Choice, Contract, Extras, FieldShape, Form, Keys, Node, Record, ValueContext, ValueError, ValueModel, VariantShape,
+  Choice, Contract, Extras, FieldShape, Keys, Node, OwnedForm, Record, ValueContext, ValueError, ValueModel, VariantShape,
 };
 
 #[derive(Debug)]
@@ -147,8 +147,52 @@ const ONE_FIELD: Record<1> = Record::new([FieldShape::required("x")]);
 const OPTIONAL_FIELD: Record<1> = Record::new([FieldShape::optional("x")]);
 
 #[test]
+fn shape_rules_return_the_checked_parts() {
+  use pavia_contract::{FieldValue, Form, Reading, Variant};
+
+  let owned = |node| OwnedForm::<Value>::of_split(Value::split(Value(node)));
+  let array = || owned(Node::Array(vec![Value(Node::Integer(7))]));
+  assert!(matches!(array().list().unwrap().as_slice(), [Value(Node::Integer(7))]));
+  assert!(matches!(array().tuple(1).unwrap().as_slice(), [Value(Node::Integer(7))]));
+
+  let items = [Value(Node::Integer(7))];
+  let borrowed = Form::<Value>::Array(&items);
+  assert!(std::ptr::eq(borrowed.list().unwrap(), &items[..]));
+  assert!(std::ptr::eq(borrowed.tuple(1).unwrap(), &items[..]));
+
+  let entries: Vec<(String, Value)> = owned(Node::Map(vec![entry("x", 1)])).map(Keys::Unique).unwrap();
+  assert!(matches!(entries.as_slice(), [(name, Value(Node::Integer(1)))] if name == "x"));
+
+  let repeated = owned(Node::Map(vec![entry("a", 1), entry("a", 2), entry("b", 3), entry("b", 4)]));
+  assert_eq!(repeated.map(Keys::Sorted).unwrap_err(), ValueError::DuplicateKey("b".into()));
+
+  let fields = Record::new([
+    FieldShape::required("x"),
+    FieldShape::optional("y"),
+    FieldShape::optional("z"),
+  ]);
+  let mut slots = [const { None }; 3];
+  owned(Node::Map(vec![entry("z", 3), entry("x", 1)]))
+    .record(&fields, Keys::Sorted, Extras::Ignore, &mut slots)
+    .unwrap();
+  assert!(matches!(&slots[0], Some(FieldValue::Required((name, Value(Node::Integer(1))))) if name == "x"));
+  assert!(matches!(&slots[1], Some(FieldValue::Optional(None))));
+  assert!(matches!(&slots[2], Some(FieldValue::Optional(Some((name, Value(Node::Integer(3)))))) if name == "z"));
+
+  let table = Choice::new([VariantShape::unit("Idle"), VariantShape::data("Busy")]).open();
+  let declared = owned(Node::Map(vec![entry("Busy", 7)]))
+    .variant(&table, Reading::Normalized)
+    .unwrap();
+  assert!(matches!(declared, Variant::Declared { index: 1, name, payload: Some(Value(Node::Integer(7))) } if name == "Busy"));
+  let other = owned(Node::Map(vec![entry("New", 9)]))
+    .variant(&table, Reading::WireDecode)
+    .unwrap();
+  assert!(matches!(other, Variant::Undeclared(name) if name == "New"));
+}
+
+#[test]
 fn shape_tables_compare_by_content() {
-  use pavia_contract::{Matched, Reading, Step};
+  use pavia_contract::{Reading, Step};
 
   let record = Record::new([FieldShape::required("x")]);
   assert_eq!(record, ONE_FIELD);
@@ -166,7 +210,6 @@ fn shape_tables_compare_by_content() {
   check_copy(Keys::Sorted);
   check_copy(Extras::Ignore);
   check_copy(Reading::Normalized);
-  check_copy(Matched::Declared(0));
   check_copy(Step::Key("x"));
 }
 
@@ -273,7 +316,7 @@ fn reads_a_tuple_payload_in_order() {
 #[should_panic(expected = "assertion `left == right` failed")]
 fn record_needs_one_slot_per_field() {
   let input = Node::Map(vec![entry("x", 1)]);
-  let _ = Form::<Value>::of_split(&Ok(input)).record(&ONE_FIELD, Keys::Unique, Extras::Ignore, &mut []);
+  let _ = OwnedForm::<Value>::of_split(Ok(input)).record(&ONE_FIELD, Keys::Unique, Extras::Ignore, &mut []);
 }
 
 #[test]

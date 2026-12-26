@@ -1,6 +1,9 @@
 use std::marker::PhantomData;
 
-use super::{Choice, ContractValue, Extras, Form, Keys, Matched, Node, Reading, Record, Step, ValueError, ValueModel};
+use super::shape::FieldSlot;
+use super::{
+  Choice, ContractValue, Extras, FieldValue, Keys, Node, OwnedForm, Reading, Record, Step, ValueError, ValueModel, Variant,
+};
 
 const MAP_ENTRY_OVERHEAD: usize = 64;
 
@@ -60,11 +63,8 @@ impl<M: ValueModel> ValueContext<M> {
   /// [`ValueError::OverBudget`] if storage cannot be reserved, or a model or item error.
   pub fn read_list<T: ContractValue>(&mut self, value: M::Value) -> Result<Vec<T>, ValueError> {
     self.container(|cx| {
-      let node = M::split(value);
-      let len = Form::<M>::of_split(&node).list()?;
-      let Ok(Node::Array(items)) = node else {
-        unreachable!("list requires an array")
-      };
+      let items = OwnedForm::<M>::of_split(M::split(value)).list()?;
+      let len = items.len();
       cx.charge(len, size_of::<T>())?;
       let mut values = Vec::new();
       values.try_reserve_exact(len).map_err(|_| ValueError::OverBudget)?;
@@ -97,7 +97,7 @@ impl<M: ValueModel> ValueContext<M> {
   /// # Errors
   ///
   /// Returns [`ValueError::DuplicateKey`] for a repeat, [`ValueError::TooDeep`] at the container limit,
-  /// or [`ValueError::OverBudget`] if storage exceeds the budget. Propagates errors from [`Form::map`],
+  /// or [`ValueError::OverBudget`] if storage exceeds the budget. Propagates errors from [`OwnedForm::map`],
   /// the model, child conversions, `storage` and `allocate`.
   pub fn read_map<T: ContractValue, D>(
     &mut self,
@@ -107,18 +107,13 @@ impl<M: ValueModel> ValueContext<M> {
     mut insert: impl FnMut(&mut D, String, T) -> Result<(), String>,
   ) -> Result<D, ValueError> {
     self.container(|cx| {
-      let node = M::split(value);
-      Form::<M>::of_split(&node).map(Keys::Unique)?;
-      let Ok(Node::Map(entries)) = node else {
-        unreachable!("map requires entries")
-      };
+      let entries = OwnedForm::<M>::of_split(M::split(value)).map(Keys::Unique)?;
       let size = size_of::<(String, T)>()
         .checked_add(MAP_ENTRY_OVERHEAD)
         .ok_or(ValueError::OverBudget)?;
       cx.charge(1, storage(entries.len(), size)?)?;
       let mut map = allocate(entries.len())?;
       for (key, item) in entries {
-        let key = Form::<M>::into_key(key)?;
         let value = cx.key(&key, |cx| cx.read(item))?;
         insert(&mut map, key, value).map_err(|key| super::shape::duplicate_key(&key))?;
       }
@@ -191,7 +186,7 @@ impl<M: ValueModel> ValueContext<M> {
 /// # Errors
 ///
 /// Returns [`ValueError::MissingField`] for a missing required field, the other errors of
-/// [`Form::record`], [`ValueError::TooDeep`] at the container limit or the error from the model or `build`.
+/// [`OwnedForm::record`], [`ValueError::TooDeep`] at the container limit or the error from the model or `build`.
 pub fn read_record<M: ValueModel, const N: usize, T>(
   cx: &mut ValueContext<M>,
   value: M::Value,
@@ -199,27 +194,9 @@ pub fn read_record<M: ValueModel, const N: usize, T>(
   build: impl FnOnce(&mut FieldReader<'_, M, N>) -> Result<T, ValueError>,
 ) -> Result<T, ValueError> {
   cx.container(|cx| {
-    let mut node = M::split(value);
-    if let Ok(Node::Map(entries)) = &mut node {
-      entries.sort_unstable_by(|a, b| M::text(&a.0).cmp(&M::text(&b.0)));
-    }
-    let mut slots = [None; N];
-    Form::<M>::of_split(&node).record(table, Keys::Sorted, Extras::Ignore, &mut slots)?;
-    let Ok(Node::Map(entries)) = node else {
-      unreachable!("record requires a map")
-    };
     let mut values = [const { None }; N];
-    for (index, (_, item)) in entries.into_iter().enumerate() {
-      if let Some(field) = slots.iter().position(|slot| *slot == Some(index)) {
-        values[field] = Some(item);
-      }
-    }
-    build(&mut FieldReader {
-      cx,
-      table,
-      values,
-      read: [false; N],
-    })
+    OwnedForm::<M>::of_split(M::split(value)).record(table, Keys::Sorted, Extras::Ignore, &mut values)?;
+    build(&mut FieldReader { cx, table, values })
   })
 }
 
@@ -260,7 +237,7 @@ pub fn write_record<M: ValueModel, const N: usize>(
 ///
 /// # Errors
 ///
-/// Returns the errors of [`Form::variant`], [`ValueError::TooDeep`] at the container limit,
+/// Returns the errors of [`OwnedForm::variant`], [`ValueError::TooDeep`] at the container limit,
 /// or the error from the model or `build`.
 pub fn read_variant<M: ValueModel, const N: usize, T>(
   cx: &mut ValueContext<M>,
@@ -268,23 +245,19 @@ pub fn read_variant<M: ValueModel, const N: usize, T>(
   table: &Choice<N>,
   build: impl FnOnce(Chosen<'_, M>) -> Result<T, ValueError>,
 ) -> Result<T, ValueError> {
-  let node = M::split(value);
-  match Form::<M>::of_split(&node).variant(table, Reading::Normalized)? {
-    (Matched::Declared(index), None) => build(Chosen::Unit(index)),
-    (Matched::Declared(index), Some(slot)) => {
-      let Ok(Node::Map(mut entries)) = node else {
-        unreachable!("payload requires a map")
-      };
+  match OwnedForm::<M>::of_split(M::split(value)).variant(table, Reading::Normalized)? {
+    Variant::Declared {
+      index, payload: None, ..
+    } => build(Chosen::Unit(index)),
+    Variant::Declared {
+      index,
+      payload: Some(value),
+      ..
+    } => {
       let name = table.variants[index].name;
-      let value = entries.swap_remove(slot).1;
       cx.container(|cx| build(Chosen::Data(index, Payload { cx, name, value })))
     }
-    (Matched::Undeclared, _) => {
-      let Ok(Node::Text(name)) = node else {
-        unreachable!("a normalized catch-all is a name without a payload")
-      };
-      build(Chosen::CatchAll(name))
-    }
+    Variant::Undeclared(name) => build(Chosen::CatchAll(name)),
   }
 }
 
@@ -343,7 +316,7 @@ pub fn write_catch_all<M: ValueModel>(_cx: &mut ValueContext<M>) -> Result<M::Va
 ///
 /// # Errors
 ///
-/// Returns the errors of [`Form::tuple`], [`ValueError::TooDeep`] at the container limit,
+/// Returns the errors of [`OwnedForm::tuple`], [`ValueError::TooDeep`] at the container limit,
 /// or the error from the model or `build`.
 ///
 /// # Panics
@@ -355,11 +328,7 @@ pub fn read_tuple<const N: usize, M: ValueModel, T>(
   build: impl FnOnce(&mut ItemReader<'_, M>) -> Result<T, ValueError>,
 ) -> Result<T, ValueError> {
   cx.container(|cx| {
-    let node = M::split(value);
-    Form::<M>::of_split(&node).tuple(N)?;
-    let Ok(Node::Array(items)) = node else {
-      unreachable!("tuple requires an array")
-    };
+    let items = OwnedForm::<M>::of_split(M::split(value)).tuple(N)?;
     let mut reader = ItemReader {
       cx,
       items: items.into_iter().enumerate(),
@@ -398,15 +367,14 @@ pub fn write_tuple<const N: usize, M: ValueModel>(
 pub struct FieldReader<'a, M: ValueModel, const N: usize> {
   cx: &'a mut ValueContext<M>,
   table: &'a Record<N>,
-  values: [Option<M::Value>; N],
-  read: [bool; N],
+  values: [FieldSlot<(String, M::Value)>; N],
 }
 
 impl<M: ValueModel, const N: usize> FieldReader<'_, M, N> {
-  fn take(&mut self, index: usize) -> Option<M::Value> {
-    assert!(!self.read[index], "field {} read twice", self.table.0[index].name);
-    self.read[index] = true;
-    self.values[index].take()
+  fn take(&mut self, index: usize) -> FieldValue<(String, M::Value)> {
+    self.values[index]
+      .take()
+      .unwrap_or_else(|| panic!("field {} read twice", self.table.0[index].name))
   }
 
   /// Takes a required field, even if its type accepts null.
@@ -419,11 +387,9 @@ impl<M: ValueModel, const N: usize> FieldReader<'_, M, N> {
   ///
   /// Panics if `index` is outside the table, the field is optional or the field was already read.
   pub fn required<T: ContractValue>(&mut self, index: usize) -> Result<T, ValueError> {
-    let field = &self.table.0[index];
-    let name = field.name;
-    assert!(!field.optional, "field {name} is optional. Use FieldReader::optional");
-    let Some(item) = self.take(index) else {
-      unreachable!("record validation requires field {name}")
+    let name = self.table.0[index].name;
+    let FieldValue::Required((_, item)) = self.take(index) else {
+      panic!("field {name} is optional. Use FieldReader::optional");
     };
     self.cx.field(name, |cx| cx.read(item))
   }
@@ -439,8 +405,12 @@ impl<M: ValueModel, const N: usize> FieldReader<'_, M, N> {
   /// Panics if `index` is outside the table or the field was already read.
   pub fn optional<T: ContractValue + Default>(&mut self, index: usize) -> Result<T, ValueError> {
     let name = self.table.0[index].name;
-    match self.take(index) {
-      Some(item) if !M::is_null(&item) => self.cx.field(name, |cx| cx.read(item)),
+    let entry = match self.take(index) {
+      FieldValue::Required(entry) => Some(entry),
+      FieldValue::Optional(entry) => entry,
+    };
+    match entry {
+      Some((_, item)) if !M::is_null(&item) => self.cx.field(name, |cx| cx.read(item)),
       _ => Ok(T::default()),
     }
   }

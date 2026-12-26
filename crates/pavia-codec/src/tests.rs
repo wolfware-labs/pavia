@@ -970,7 +970,7 @@ fn refuses_to_encode_a_value_deeper_than_sixteen_whatever_this_side_reads() {
 #[test]
 fn form_of_agrees_with_split() {
   use super::model::{DataModel, form_of};
-  use pavia_contract::{Form, Node, ValueModel};
+  use pavia_contract::{Form, OwnedForm, ValueModel};
 
   for value in [
     Value::Tag(42, Box::new(Value::Null)),
@@ -980,7 +980,12 @@ fn form_of_agrees_with_split() {
     Value::Undefined,
   ] {
     assert!(matches!(form_of(&value), Form::Other), "{value:?}");
-    assert!(DataModel::split(value.clone()).is_err(), "{value:?}");
+    let node = DataModel::split(value.clone());
+    assert!(node.is_err(), "{value:?}");
+    assert!(
+      matches!(OwnedForm::<DataModel>::of_split(node), OwnedForm::Other),
+      "{value:?}"
+    );
   }
 
   for value in [
@@ -996,7 +1001,10 @@ fn form_of_agrees_with_split() {
     assert!(matches!(form_of(&value), Form::Other), "{value:?}");
     let node = DataModel::split(value.clone());
     assert!(node.is_ok(), "{value:?}");
-    assert!(matches!(Form::<DataModel>::of_split(&node), Form::Other), "{value:?}");
+    assert!(
+      matches!(OwnedForm::<DataModel>::of_split(node), OwnedForm::Other),
+      "{value:?}"
+    );
   }
 
   for value in [
@@ -1004,11 +1012,11 @@ fn form_of_agrees_with_split() {
     Value::Array(vec![Value::Null, text("item")]),
     map(&[("y", Value::Unsigned(1)), ("x", Value::Unsigned(2))]),
   ] {
-    let node = DataModel::split(value.clone()).unwrap();
-    match (form_of(&value), &node) {
-      (Form::Text(a), Node::Text(b)) => assert_eq!(a, b),
-      (Form::Array(a), Node::Array(b)) => assert_eq!(a, b),
-      (Form::Map(a), Node::Map(b)) => assert_eq!(a, b),
+    let node = DataModel::split(value.clone());
+    match (form_of(&value), OwnedForm::<DataModel>::of_split(node)) {
+      (Form::Text(a), OwnedForm::Text(b)) => assert_eq!(a, b),
+      (Form::Array(a), OwnedForm::Array(b)) => assert_eq!(a, b),
+      (Form::Map(a), OwnedForm::Map(b)) => assert_eq!(a, b),
       _ => panic!("different forms for {value:?}"),
     }
   }

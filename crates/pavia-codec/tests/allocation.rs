@@ -75,3 +75,17 @@ fn charges_tree_nodes_for_one_entry_maps() {
 fn charges_hash_buckets_for_one_entry_maps() {
   check_storage::<HashMap<String, Wide>>();
 }
+
+#[test]
+fn reads_a_record_with_extra_keys_without_allocating() {
+  let mut fields: Vec<_> = (0..16).map(|i| (Value::Text(format!("f{i}")), Value::Unsigned(i))).collect();
+  fields.push((Value::Text("extra".into()), Value::Unsigned(16)));
+  fields.reverse();
+  let input = Value::Map(fields);
+  let limits = DataLimits::default();
+  ALLOCATED.set(0);
+  let value = from_value::<Wide>(input, limits).unwrap();
+  let allocated = ALLOCATED.get();
+  assert_eq!(allocated, 0);
+  assert_eq!((value.f0, value.f15), (0, 15));
+}
