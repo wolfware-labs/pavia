@@ -156,6 +156,8 @@ fn server_keeps_the_trait_and_derives_the_argument_contract_without_shadowing() 
           .is_some_and(|(path, _)| ends_with(path, "contract", name))
       })
       .expect("argument conversion");
+    let path = &implementation.trait_.as_ref().unwrap().0;
+    assert_eq!(quote!(#path).to_string(), format!("relay :: contract :: {name}"));
     let Type::Path(ty) = &*implementation.self_ty else {
       panic!("expected a tuple struct")
     };

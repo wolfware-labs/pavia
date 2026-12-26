@@ -15,7 +15,7 @@ use syn::{
 };
 
 use crate::attr::refuse_repeated;
-use crate::krate::server_path;
+use crate::krate::server_paths;
 use crate::name::{self, Rename};
 
 const MAX_DIAGNOSTICS: usize = 8;
@@ -259,8 +259,8 @@ pub(super) fn expand_trait(args: TokenStream, input: TokenStream, side: Side) ->
   if let Some(error) = errors {
     return Err(error);
   }
-  let hub = server_path(explicit.as_ref(), crate_name("pavia-server"));
-  registration::expand(&hub, item, &methods, side)
+  let paths = server_paths(explicit.as_ref(), crate_name("pavia-server"));
+  registration::expand(&paths, item, &methods, side)
 }
 
 fn parse_method(

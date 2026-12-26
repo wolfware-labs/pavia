@@ -52,210 +52,6 @@ impl<M: ValueModel> ValueContext<M> {
     &self.path
   }
 
-  /// Reads one map in declaration order, ignoring undeclared fields.
-  ///
-  /// # Errors
-  ///
-  /// Returns [`ValueError::MissingField`] for a missing required field, the other errors of
-  /// [`Form::record`], [`ValueError::TooDeep`] at the container limit or the error from the model or `build`.
-  pub fn read_record<const N: usize, T>(
-    &mut self,
-    value: M::Value,
-    table: &Record<N>,
-    build: impl FnOnce(&mut FieldReader<'_, M, N>) -> Result<T, ValueError>,
-  ) -> Result<T, ValueError> {
-    self.container(|cx| {
-      let mut node = M::split(value);
-      if let Ok(Node::Map(entries)) = &mut node {
-        entries.sort_unstable_by(|a, b| M::text(&a.0).cmp(&M::text(&b.0)));
-      }
-      let mut slots = [None; N];
-      Form::<M>::of_split(&node).record(table, Keys::Sorted, Extras::Ignore, &mut slots)?;
-      let Ok(Node::Map(entries)) = node else {
-        unreachable!("record requires a map")
-      };
-      let mut values = [const { None }; N];
-      for (index, (_, item)) in entries.into_iter().enumerate() {
-        if let Some(field) = slots.iter().position(|slot| *slot == Some(index)) {
-          values[field] = Some(item);
-        }
-      }
-      build(&mut FieldReader {
-        cx,
-        table,
-        values,
-        read: [false; N],
-      })
-    })
-  }
-
-  /// Writes the fields in declaration order, omitting optional nulls.
-  ///
-  /// # Errors
-  ///
-  /// Returns [`ValueError::TooDeep`] at the container limit or the error from the model or `write`.
-  ///
-  /// # Panics
-  ///
-  /// Panics if `write` succeeds without writing every required field.
-  pub fn write_record<const N: usize>(
-    &mut self,
-    table: &Record<N>,
-    write: impl FnOnce(&mut FieldWriter<'_, M, N>) -> Result<(), ValueError>,
-  ) -> Result<M::Value, ValueError> {
-    self.container(|cx| {
-      let mut fields = FieldWriter {
-        cx,
-        table,
-        values: [const { None }; N],
-      };
-      write(&mut fields)?;
-      let mut entries = Vec::with_capacity(N);
-      for (field, item) in table.0.iter().zip(fields.values) {
-        if let Some(item) = item {
-          entries.push((M::join(Node::Text(field.name.to_owned()))?, item));
-        } else {
-          assert!(field.optional, "required field {} was not written", field.name);
-        }
-      }
-      M::join(Node::Map(entries))
-    })
-  }
-
-  /// Reads a normalized variant, counting a container only for a data variant.
-  ///
-  /// # Errors
-  ///
-  /// Returns the errors of [`Form::variant`], [`ValueError::TooDeep`] at the container limit,
-  /// or the error from the model or `build`.
-  pub fn read_variant<const N: usize, T>(
-    &mut self,
-    value: M::Value,
-    table: &Choice<N>,
-    build: impl FnOnce(Chosen<'_, M>) -> Result<T, ValueError>,
-  ) -> Result<T, ValueError> {
-    let node = M::split(value);
-    match Form::<M>::of_split(&node).variant(table, Reading::Normalized)? {
-      (Matched::Declared(index), None) => build(Chosen::Unit(index)),
-      (Matched::Declared(index), Some(slot)) => {
-        let Ok(Node::Map(mut entries)) = node else {
-          unreachable!("payload requires a map")
-        };
-        let name = table.variants[index].name;
-        let value = entries.swap_remove(slot).1;
-        self.container(|cx| build(Chosen::Data(index, Payload { cx, name, value })))
-      }
-      (Matched::Undeclared, _) => {
-        let Ok(Node::Text(name)) = node else {
-          unreachable!("a normalized catch-all is a name without a payload")
-        };
-        build(Chosen::CatchAll(name))
-      }
-    }
-  }
-
-  /// Writes the declared name of a unit variant.
-  ///
-  /// # Errors
-  ///
-  /// Propagates errors from [`ValueModel::join`].
-  ///
-  /// # Panics
-  ///
-  /// Panics if `index` does not identify a unit variant in `table`.
-  pub fn write_unit<const N: usize>(&mut self, table: &Choice<N>, index: usize) -> Result<M::Value, ValueError> {
-    let variant = &table.variants[index];
-    assert!(!variant.data, "variant {} requires a payload", variant.name);
-    M::join(Node::Text(variant.name.to_owned()))
-  }
-
-  /// Writes one data variant, adding its name to the path on a payload error.
-  ///
-  /// # Errors
-  ///
-  /// Returns [`ValueError::TooDeep`] at the container limit or the error from the model or `write`.
-  ///
-  /// # Panics
-  ///
-  /// Panics if `index` does not identify a data variant in `table`.
-  pub fn write_payload<const N: usize>(
-    &mut self,
-    table: &Choice<N>,
-    index: usize,
-    write: impl FnOnce(&mut Self) -> Result<M::Value, ValueError>,
-  ) -> Result<M::Value, ValueError> {
-    let variant = &table.variants[index];
-    assert!(variant.data, "variant {} has no payload", variant.name);
-    self.container(|cx| {
-      let value = cx.field(variant.name, write)?;
-      M::join(Node::Map(vec![(M::join(Node::Text(variant.name.to_owned()))?, value)]))
-    })
-  }
-
-  /// Refuses a catch-all, whose original payload is no longer available.
-  ///
-  /// # Errors
-  ///
-  /// Always returns [`ValueError::CatchAllNotEncodable`].
-  pub fn write_catch_all(&mut self) -> Result<M::Value, ValueError> {
-    Err(ValueError::CatchAllNotEncodable)
-  }
-
-  /// Reads exactly `N` tuple items in order.
-  ///
-  /// # Errors
-  ///
-  /// Returns the errors of [`Form::tuple`], [`ValueError::TooDeep`] at the container limit,
-  /// or the error from the model or `build`.
-  ///
-  /// # Panics
-  ///
-  /// Panics if `build` succeeds without reading all `N` items.
-  pub fn read_tuple<const N: usize, T>(
-    &mut self,
-    value: M::Value,
-    build: impl FnOnce(&mut ItemReader<'_, M>) -> Result<T, ValueError>,
-  ) -> Result<T, ValueError> {
-    self.container(|cx| {
-      let node = M::split(value);
-      Form::<M>::of_split(&node).tuple(N)?;
-      let Ok(Node::Array(items)) = node else {
-        unreachable!("tuple requires an array")
-      };
-      let mut reader = ItemReader {
-        cx,
-        items: items.into_iter().enumerate(),
-      };
-      let result = build(&mut reader)?;
-      assert_eq!(reader.items.len(), 0, "unread tuple items");
-      Ok(result)
-    })
-  }
-
-  /// Writes exactly `N` tuple items in order.
-  ///
-  /// # Errors
-  ///
-  /// Returns [`ValueError::TooDeep`] at the container limit or the error from the model or `write`.
-  ///
-  /// # Panics
-  ///
-  /// Panics if `write` succeeds with a different item count.
-  pub fn write_tuple<const N: usize>(
-    &mut self,
-    write: impl FnOnce(&mut ItemWriter<'_, M>) -> Result<(), ValueError>,
-  ) -> Result<M::Value, ValueError> {
-    self.container(|cx| {
-      let mut writer = ItemWriter {
-        cx,
-        items: Vec::with_capacity(N),
-      };
-      write(&mut writer)?;
-      assert_eq!(writer.items.len(), N, "wrong number of tuple items");
-      M::join(Node::Array(writer.items))
-    })
-  }
-
   /// Reads a list after charging for its destination storage.
   ///
   /// # Errors
@@ -390,6 +186,214 @@ impl<M: ValueModel> ValueContext<M> {
   }
 }
 
+/// Reads one map in declaration order, ignoring undeclared fields.
+///
+/// # Errors
+///
+/// Returns [`ValueError::MissingField`] for a missing required field, the other errors of
+/// [`Form::record`], [`ValueError::TooDeep`] at the container limit or the error from the model or `build`.
+pub fn read_record<M: ValueModel, const N: usize, T>(
+  cx: &mut ValueContext<M>,
+  value: M::Value,
+  table: &Record<N>,
+  build: impl FnOnce(&mut FieldReader<'_, M, N>) -> Result<T, ValueError>,
+) -> Result<T, ValueError> {
+  cx.container(|cx| {
+    let mut node = M::split(value);
+    if let Ok(Node::Map(entries)) = &mut node {
+      entries.sort_unstable_by(|a, b| M::text(&a.0).cmp(&M::text(&b.0)));
+    }
+    let mut slots = [None; N];
+    Form::<M>::of_split(&node).record(table, Keys::Sorted, Extras::Ignore, &mut slots)?;
+    let Ok(Node::Map(entries)) = node else {
+      unreachable!("record requires a map")
+    };
+    let mut values = [const { None }; N];
+    for (index, (_, item)) in entries.into_iter().enumerate() {
+      if let Some(field) = slots.iter().position(|slot| *slot == Some(index)) {
+        values[field] = Some(item);
+      }
+    }
+    build(&mut FieldReader {
+      cx,
+      table,
+      values,
+      read: [false; N],
+    })
+  })
+}
+
+/// Writes the fields in declaration order, omitting optional nulls.
+///
+/// # Errors
+///
+/// Returns [`ValueError::TooDeep`] at the container limit or the error from the model or `write`.
+///
+/// # Panics
+///
+/// Panics if `write` succeeds without writing every required field.
+pub fn write_record<M: ValueModel, const N: usize>(
+  cx: &mut ValueContext<M>,
+  table: &Record<N>,
+  write: impl FnOnce(&mut FieldWriter<'_, M, N>) -> Result<(), ValueError>,
+) -> Result<M::Value, ValueError> {
+  cx.container(|cx| {
+    let mut fields = FieldWriter {
+      cx,
+      table,
+      values: [const { None }; N],
+    };
+    write(&mut fields)?;
+    let mut entries = Vec::with_capacity(N);
+    for (field, item) in table.0.iter().zip(fields.values) {
+      if let Some(item) = item {
+        entries.push((M::join(Node::Text(field.name.to_owned()))?, item));
+      } else {
+        assert!(field.optional, "required field {} was not written", field.name);
+      }
+    }
+    M::join(Node::Map(entries))
+  })
+}
+
+/// Reads a normalized variant, counting a container only for a data variant.
+///
+/// # Errors
+///
+/// Returns the errors of [`Form::variant`], [`ValueError::TooDeep`] at the container limit,
+/// or the error from the model or `build`.
+pub fn read_variant<M: ValueModel, const N: usize, T>(
+  cx: &mut ValueContext<M>,
+  value: M::Value,
+  table: &Choice<N>,
+  build: impl FnOnce(Chosen<'_, M>) -> Result<T, ValueError>,
+) -> Result<T, ValueError> {
+  let node = M::split(value);
+  match Form::<M>::of_split(&node).variant(table, Reading::Normalized)? {
+    (Matched::Declared(index), None) => build(Chosen::Unit(index)),
+    (Matched::Declared(index), Some(slot)) => {
+      let Ok(Node::Map(mut entries)) = node else {
+        unreachable!("payload requires a map")
+      };
+      let name = table.variants[index].name;
+      let value = entries.swap_remove(slot).1;
+      cx.container(|cx| build(Chosen::Data(index, Payload { cx, name, value })))
+    }
+    (Matched::Undeclared, _) => {
+      let Ok(Node::Text(name)) = node else {
+        unreachable!("a normalized catch-all is a name without a payload")
+      };
+      build(Chosen::CatchAll(name))
+    }
+  }
+}
+
+/// Writes the declared name of a unit variant.
+///
+/// # Errors
+///
+/// Propagates errors from [`ValueModel::join`].
+///
+/// # Panics
+///
+/// Panics if `index` does not identify a unit variant in `table`.
+pub fn write_unit<M: ValueModel, const N: usize>(
+  _cx: &mut ValueContext<M>,
+  table: &Choice<N>,
+  index: usize,
+) -> Result<M::Value, ValueError> {
+  let variant = &table.variants[index];
+  assert!(!variant.data, "variant {} requires a payload", variant.name);
+  M::join(Node::Text(variant.name.to_owned()))
+}
+
+/// Writes one data variant, adding its name to the path on a payload error.
+///
+/// # Errors
+///
+/// Returns [`ValueError::TooDeep`] at the container limit or the error from the model or `write`.
+///
+/// # Panics
+///
+/// Panics if `index` does not identify a data variant in `table`.
+pub fn write_payload<M: ValueModel, const N: usize>(
+  cx: &mut ValueContext<M>,
+  table: &Choice<N>,
+  index: usize,
+  write: impl FnOnce(&mut ValueContext<M>) -> Result<M::Value, ValueError>,
+) -> Result<M::Value, ValueError> {
+  let variant = &table.variants[index];
+  assert!(variant.data, "variant {} has no payload", variant.name);
+  cx.container(|cx| {
+    let value = cx.field(variant.name, write)?;
+    M::join(Node::Map(vec![(M::join(Node::Text(variant.name.to_owned()))?, value)]))
+  })
+}
+
+/// Refuses a catch-all, whose original payload is no longer available.
+///
+/// # Errors
+///
+/// Always returns [`ValueError::CatchAllNotEncodable`].
+pub fn write_catch_all<M: ValueModel>(_cx: &mut ValueContext<M>) -> Result<M::Value, ValueError> {
+  Err(ValueError::CatchAllNotEncodable)
+}
+
+/// Reads exactly `N` tuple items in order.
+///
+/// # Errors
+///
+/// Returns the errors of [`Form::tuple`], [`ValueError::TooDeep`] at the container limit,
+/// or the error from the model or `build`.
+///
+/// # Panics
+///
+/// Panics if `build` succeeds without reading all `N` items.
+pub fn read_tuple<const N: usize, M: ValueModel, T>(
+  cx: &mut ValueContext<M>,
+  value: M::Value,
+  build: impl FnOnce(&mut ItemReader<'_, M>) -> Result<T, ValueError>,
+) -> Result<T, ValueError> {
+  cx.container(|cx| {
+    let node = M::split(value);
+    Form::<M>::of_split(&node).tuple(N)?;
+    let Ok(Node::Array(items)) = node else {
+      unreachable!("tuple requires an array")
+    };
+    let mut reader = ItemReader {
+      cx,
+      items: items.into_iter().enumerate(),
+    };
+    let result = build(&mut reader)?;
+    assert_eq!(reader.items.len(), 0, "unread tuple items");
+    Ok(result)
+  })
+}
+
+/// Writes exactly `N` tuple items in order.
+///
+/// # Errors
+///
+/// Returns [`ValueError::TooDeep`] at the container limit or the error from the model or `write`.
+///
+/// # Panics
+///
+/// Panics if `write` succeeds with a different item count.
+pub fn write_tuple<const N: usize, M: ValueModel>(
+  cx: &mut ValueContext<M>,
+  write: impl FnOnce(&mut ItemWriter<'_, M>) -> Result<(), ValueError>,
+) -> Result<M::Value, ValueError> {
+  cx.container(|cx| {
+    let mut writer = ItemWriter {
+      cx,
+      items: Vec::with_capacity(N),
+    };
+    write(&mut writer)?;
+    assert_eq!(writer.items.len(), N, "wrong number of tuple items");
+    M::join(Node::Array(writer.items))
+  })
+}
+
 /// Fields of a checked record, indexed in declaration order.
 pub struct FieldReader<'a, M: ValueModel, const N: usize> {
   cx: &'a mut ValueContext<M>,
@@ -498,20 +502,20 @@ impl<M: ValueModel> Payload<'_, M> {
   ///
   /// # Errors
   ///
-  /// Propagates errors from [`ValueContext::read_record`].
+  /// Propagates errors from [`read_record`].
   pub fn read_record<const N: usize, T>(
     self,
     table: &Record<N>,
     build: impl FnOnce(&mut FieldReader<'_, M, N>) -> Result<T, ValueError>,
   ) -> Result<T, ValueError> {
-    self.cx.field(self.name, |cx| cx.read_record(self.value, table, build))
+    self.cx.field(self.name, |cx| read_record(cx, self.value, table, build))
   }
 
   /// Reads a tuple variant.
   ///
   /// # Errors
   ///
-  /// Propagates errors from [`ValueContext::read_tuple`].
+  /// Propagates errors from [`read_tuple`].
   ///
   /// # Panics
   ///
@@ -520,7 +524,7 @@ impl<M: ValueModel> Payload<'_, M> {
     self,
     build: impl FnOnce(&mut ItemReader<'_, M>) -> Result<T, ValueError>,
   ) -> Result<T, ValueError> {
-    self.cx.field(self.name, |cx| cx.read_tuple::<N, T>(self.value, build))
+    self.cx.field(self.name, |cx| read_tuple::<N, M, T>(cx, self.value, build))
   }
 }
 

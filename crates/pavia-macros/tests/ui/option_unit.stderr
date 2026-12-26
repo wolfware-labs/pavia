@@ -32,7 +32,7 @@ error[E0277]: `()` cannot be an `Option` value or a type argument of a derived c
   = help: the following other types implement trait `OptionValue`:
             (T₁, T₂, …, Tₙ) for tuples of arity 1 up to and including 8
   = note: required for `std::option::Option<()>` to implement `ContractValue`
-note: required by a bound in `FieldReader::<'_, M, N>::required`
+note: required by a bound in `pavia_contract::__private::FieldReader::<'_, M, N>::required`
  --> $WORKSPACE/crates/pavia-contract/src/value/context.rs
   |
   | impl<M: ValueModel, const N: usize> FieldReader<'_, M, N> {
@@ -53,7 +53,7 @@ error[E0277]: `()` cannot be an `Option` value or a type argument of a derived c
   = help: the following other types implement trait `OptionValue`:
             (T₁, T₂, …, Tₙ) for tuples of arity 1 up to and including 8
   = note: required for `std::option::Option<()>` to implement `ContractValue`
-note: required by a bound in `FieldWriter::<'_, M, N>::put`
+note: required by a bound in `pavia_contract::__private::FieldWriter::<'_, M, N>::put`
  --> $WORKSPACE/crates/pavia-contract/src/value/context.rs
   |
   | impl<M: ValueModel, const N: usize> FieldWriter<'_, M, N> {

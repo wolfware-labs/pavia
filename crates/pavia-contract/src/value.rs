@@ -8,58 +8,78 @@ mod path;
 mod primitives;
 mod shape;
 
-pub use context::{Chosen, FieldReader, FieldWriter, ItemReader, ItemWriter, Payload, ValueContext};
+pub use context::{
+  Chosen, FieldReader, FieldWriter, ItemReader, ItemWriter, Payload, ValueContext, read_record, read_tuple, read_variant,
+  write_catch_all, write_payload, write_record, write_tuple, write_unit,
+};
 pub use path::Step;
 pub use shape::{Choice, Extras, FieldShape, FieldTable, Form, Keys, Matched, Reading, Record, VariantShape, VariantTable};
 
 /// A Rust value with the representation described by its [`Contract`] (§12.3).
 ///
-/// Use one [`ValueContext`] operation for each shape. For example, [`ValueContext::read_record`]
-/// checks all the field names before handing the values to the builder. For a tuple, call
-/// [`ItemReader::read_next`] once per position. Each child shares the same limits and error path.
+/// In a hand-written implementation, use [`ValueContext::read`] and [`ValueContext::write`] for
+/// child values. For collections, use [`ValueContext::read_list`], [`ValueContext::write_list`],
+/// [`ValueContext::read_map`] and [`ValueContext::write_map`]. For a struct or enum, convert
+/// through a representation type that derives [`Contract`]. Each child shares the same limits
+/// and error path.
 ///
 /// An open enum accepts an unknown name only if it is valid manifest text. The codec discards any
 /// unknown payload before conversion. A catch-all cannot be written, even if its string
 /// names a declared variant.
 ///
 /// ```
-/// use pavia_contract::schema::{Definition, Enum, Type, Variant};
-/// use pavia_contract::{
-///   Choice, Chosen, Contract, ContractValue, TypeTable, ValueContext, ValueError,
-///   ValueModel, VariantShape,
-/// };
+/// use pavia_contract::schema::Type;
+/// use pavia_contract::{Contract, ContractValue, TypeTable, ValueContext, ValueError, ValueModel};
 ///
+/// #[derive(Contract)]
+/// #[pavia(open, rename = "State")]
+/// enum StateRepr {
+///   Idle,
+///   #[pavia(catch_all)]
+///   Other(String),
+/// }
+///
+/// #[derive(Clone)]
 /// enum State {
 ///   Idle,
 ///   Other(String),
 /// }
 ///
-/// impl Contract for State {
-///   fn name() -> String {
-///     "State".into()
-///   }
-///
-///   fn contract_type(table: &mut TypeTable) -> Type {
-///     table.define::<Self>(|_| Definition::Enum(Enum::new(vec![Variant::unit("Idle")]).open()))
+/// impl From<State> for StateRepr {
+///   fn from(state: State) -> Self {
+///     match state {
+///       State::Idle => Self::Idle,
+///       State::Other(name) => Self::Other(name),
+///     }
 ///   }
 /// }
 ///
-/// const STATES: Choice<1> = Choice::new([VariantShape::unit("Idle")]).open();
+/// impl From<StateRepr> for State {
+///   fn from(repr: StateRepr) -> Self {
+///     match repr {
+///       StateRepr::Idle => Self::Idle,
+///       StateRepr::Other(name) => Self::Other(name),
+///     }
+///   }
+/// }
+///
+/// impl Contract for State {
+///   fn name() -> String {
+///     StateRepr::name()
+///   }
+///
+///   fn contract_type(table: &mut TypeTable) -> Type {
+///     StateRepr::contract_type(table)
+///   }
+/// }
 ///
 /// impl ContractValue for State {
 ///   fn read<M: ValueModel>(value: M::Value, cx: &mut ValueContext<M>) -> Result<Self, ValueError> {
-///     cx.read_variant(value, &STATES, |chosen| match chosen {
-///       Chosen::Unit(0) => Ok(Self::Idle),
-///       Chosen::CatchAll(name) => Ok(Self::Other(name)),
-///       _ => unreachable!("Idle is the only declared variant and has no payload"),
-///     })
+///     cx.read::<StateRepr>(value).map(Self::from)
 ///   }
 ///
 ///   fn write<M: ValueModel>(&self, cx: &mut ValueContext<M>) -> Result<M::Value, ValueError> {
-///     match self {
-///       Self::Idle => cx.write_unit(&STATES, 0),
-///       Self::Other(_) => cx.write_catch_all(),
-///     }
+///     cx.write(&StateRepr::from(self.clone()))
 ///   }
 /// }
 /// ```

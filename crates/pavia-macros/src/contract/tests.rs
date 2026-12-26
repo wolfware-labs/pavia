@@ -38,27 +38,29 @@ fn inputs() -> [DeriveInput; 4] {
 fn expansion_reads_through_shape_operations() {
   let [record, choice, tuple, unit] = inputs().map(|input| expand(&input).unwrap().to_string());
   for output in [&record, &unit] {
-    assert!(output.contains("read_record"), "{output}");
-    assert!(output.contains("write_record"), "{output}");
+    assert!(output.contains("relay :: __private :: read_record"), "{output}");
+    assert!(output.contains("relay :: __private :: write_record"), "{output}");
     assert!(output.contains("relay :: Record"), "{output}");
     assert!(!output.contains("__pavia_key"), "{output}");
   }
-  assert!(record.contains("FieldShape :: optional"), "{record}");
+  assert!(record.contains("relay :: FieldShape :: optional"), "{record}");
   for operation in [
-    "read_variant",
-    "write_unit",
-    "write_payload",
-    "write_catch_all",
-    "read_record",
+    "relay :: __private :: read_variant",
+    "relay :: __private :: write_unit",
+    "relay :: __private :: write_payload",
+    "relay :: __private :: write_catch_all",
     "relay :: Choice",
-    "relay :: Chosen",
+    "relay :: __private :: Chosen",
+    "relay :: VariantShape",
+    "__pavia_payload . read_record",
+    "__pavia_payload . read_tuple",
   ] {
     assert!(choice.contains(operation), "{operation} missing in {choice}");
   }
+  assert!(tuple.contains("relay :: __private :: read_tuple"), "{tuple}");
   for output in [&tuple, &choice] {
-    for operation in ["read_tuple", "read_next", "write_tuple"] {
-      assert!(output.contains(operation), "{operation} missing in {output}");
-    }
+    assert!(output.contains("relay :: __private :: write_tuple"), "{output}");
+    assert!(output.contains("__pavia_items . read_next"), "{output}");
   }
   for output in [&record, &unit, &tuple, &choice] {
     assert!(!output.contains("container ("), "{output}");
@@ -71,6 +73,7 @@ fn reaches_the_contract_crate_only_through_the_given_path() {
   for input in &inputs() {
     let output = expand(input).unwrap().to_string();
     assert!(output.contains("relay :: Contract"), "{output}");
+    assert!(output.contains("relay :: __private ::"), "{output}");
     assert!(!output.contains("pavia_contract"), "{output}");
   }
 }

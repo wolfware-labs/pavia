@@ -4,12 +4,14 @@ use proc_macro2::{TokenStream, TokenTree};
 use quote::{format_ident, quote, quote_spanned};
 use syn::ext::IdentExt;
 use syn::spanned::Spanned;
-use syn::{DeriveInput, Ident, ItemTrait, Path, parse_quote};
+use syn::{DeriveInput, Ident, ItemTrait, parse_quote};
 
 use super::{Injection, Method, Side};
 use crate::contract;
+use crate::krate::ServerPaths;
 
-pub(super) fn expand(hub: &Path, mut item: ItemTrait, methods: &[Method], side: Side) -> syn::Result<TokenStream> {
+pub(super) fn expand(paths: &ServerPaths, mut item: ItemTrait, methods: &[Method], side: Side) -> syn::Result<TokenStream> {
+  let hub = &paths.hub;
   let vis = &item.vis;
   let name = &item.ident;
   let mut names = HashSet::new();
@@ -36,7 +38,7 @@ pub(super) fn expand(hub: &Path, mut item: ItemTrait, methods: &[Method], side: 
   let service = quote!(<#implementation as #name>);
   let entries = methods
     .iter()
-    .map(|method| registration(hub, &service, &arguments, method, side))
+    .map(|method| registration(paths, &service, &arguments, method, side))
     .collect::<syn::Result<Vec<_>>>()?;
   if side == Side::Client {
     let companion = format_ident!("{}Client", name.unraw());
@@ -81,7 +83,14 @@ pub(super) fn expand(hub: &Path, mut item: ItemTrait, methods: &[Method], side: 
   })
 }
 
-fn registration(hub: &Path, service: &TokenStream, arguments: &Ident, method: &Method, side: Side) -> syn::Result<TokenStream> {
+fn registration(
+  paths: &ServerPaths,
+  service: &TokenStream,
+  arguments: &Ident,
+  method: &Method,
+  side: Side,
+) -> syn::Result<TokenStream> {
+  let hub = &paths.hub;
   let path = &method.path;
   let params = method
     .params
@@ -97,7 +106,7 @@ fn registration(hub: &Path, service: &TokenStream, arguments: &Ident, method: &M
     (Some(_), Some(_)) => (quote!(.with_shape(#hub::Shape::Bidirectional)), quote!(bidi)),
   };
   let handler = match side {
-    Side::Server => handler(hub, service, arguments, method, constructor)?,
+    Side::Server => handler(paths, service, arguments, method, constructor)?,
     Side::Client => quote!(()),
   };
   let accepts = input.map(|ty| quote_spanned!(ty.span()=> .accepts::<<#ty as #hub::Input>::Item>()));
@@ -132,12 +141,13 @@ fn registration(hub: &Path, service: &TokenStream, arguments: &Ident, method: &M
 }
 
 fn handler(
-  hub: &Path,
+  paths: &ServerPaths,
   service: &TokenStream,
   arguments: &Ident,
   method: &Method,
   constructor: TokenStream,
 ) -> syn::Result<TokenStream> {
+  let hub = &paths.hub;
   let name = &method.ident;
   let count = method.params.len();
   let args: Vec<_> = (0..count).map(|i| format_ident!("__pavia_arg{i}")).collect();
@@ -149,7 +159,7 @@ fn handler(
     params => {
       let types = params.iter().map(|(_, ty)| ty);
       let input: DeriveInput = parse_quote!(struct #arguments(#(#types),*););
-      let conversion = contract::expand_at(&input, parse_quote!(#hub::contract))?;
+      let conversion = contract::expand_at(&input, paths.contract.clone())?;
       quote! {
         #input
         #conversion

@@ -39,7 +39,7 @@ help: the trait `ContractValue` is implemented for `HashMap<std::string::String,
   |
   | impl<T: ContractValue, S: BuildHasher + Default + 'static> ContractValue for HashMap<String, T, S> {
   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-note: required by a bound in `FieldReader::<'_, M, N>::required`
+note: required by a bound in `pavia_contract::__private::FieldReader::<'_, M, N>::required`
  --> $WORKSPACE/crates/pavia-contract/src/value/context.rs
   |
   | impl<M: ValueModel, const N: usize> FieldReader<'_, M, N> {
@@ -63,7 +63,7 @@ help: the trait `ContractValue` is implemented for `HashMap<std::string::String,
   |
   | impl<T: ContractValue, S: BuildHasher + Default + 'static> ContractValue for HashMap<String, T, S> {
   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-note: required by a bound in `FieldWriter::<'_, M, N>::put`
+note: required by a bound in `pavia_contract::__private::FieldWriter::<'_, M, N>::put`
  --> $WORKSPACE/crates/pavia-contract/src/value/context.rs
   |
   | impl<M: ValueModel, const N: usize> FieldWriter<'_, M, N> {

@@ -4,7 +4,7 @@ use proc_macro_crate::{Error, FoundCrate};
 use quote::ToTokens;
 use syn::{Path, parse_quote};
 
-use super::{contract_path, server_path};
+use super::{contract_path, server_paths};
 
 fn shown(path: &Path) -> String {
   path.to_token_stream().to_string()
@@ -79,25 +79,29 @@ fn a_failed_lookup_of_both_falls_back_to_pavia_contract_without_panicking() {
 
 #[test]
 fn a_renamed_server_dependency_uses_its_private_module() {
-  let path = server_path(None, found("app_server"));
-  assert_eq!(shown(&path), ":: app_server :: __private");
+  let paths = server_paths(None, found("app_server"));
+  assert_eq!(shown(&paths.hub), ":: app_server :: __private");
+  assert_eq!(shown(&paths.contract), ":: app_server :: contract");
 }
 
 #[test]
 fn the_server_package_uses_its_absolute_path() {
-  let path = server_path(None, itself());
-  assert_eq!(shown(&path), ":: pavia_server :: __private");
+  let paths = server_paths(None, itself());
+  assert_eq!(shown(&paths.hub), ":: pavia_server :: __private");
+  assert_eq!(shown(&paths.contract), ":: pavia_server :: contract");
 }
 
 #[test]
 fn a_failed_server_lookup_uses_the_default_path() {
-  let path = server_path(None, not_found());
-  assert_eq!(shown(&path), ":: pavia_server :: __private");
+  let paths = server_paths(None, not_found());
+  assert_eq!(shown(&paths.hub), ":: pavia_server :: __private");
+  assert_eq!(shown(&paths.contract), ":: pavia_server :: contract");
 }
 
 #[test]
 fn an_explicit_server_path_wins_over_the_dependency_name() {
   let explicit: Path = parse_quote!(relay::facade);
-  let path = server_path(Some(&explicit), found("app_server"));
-  assert_eq!(shown(&path), "relay :: facade :: __private");
+  let paths = server_paths(Some(&explicit), found("app_server"));
+  assert_eq!(shown(&paths.hub), "relay :: facade :: __private");
+  assert_eq!(shown(&paths.contract), "relay :: facade :: contract");
 }

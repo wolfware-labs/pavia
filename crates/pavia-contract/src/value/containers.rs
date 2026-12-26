@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashMap, btree_map, hash_map};
 use std::hash::BuildHasher;
 
+use super::context::{read_tuple, write_tuple};
 use crate::{ContractValue, Node, OptionValue, ValueContext, ValueError, ValueModel};
 
 #[cfg(test)]
@@ -129,13 +130,13 @@ macro_rules! tuples {
     $(
       impl<$($item: ContractValue),+> ContractValue for ($($item,)+) {
         fn read<M: ValueModel>(value: M::Value, cx: &mut ValueContext<M>) -> Result<Self, ValueError> {
-          cx.read_tuple::<{ [$($index),+].len() }, _>(value, |items| {
+          read_tuple::<{ [$($index),+].len() }, M, _>(cx, value, |items| {
             Ok(($(items.read_next::<$item>()?,)+))
           })
         }
 
         fn write<M: ValueModel>(&self, cx: &mut ValueContext<M>) -> Result<M::Value, ValueError> {
-          cx.write_tuple::<{ [$($index),+].len() }>(|items| {
+          write_tuple::<{ [$($index),+].len() }, M>(cx, |items| {
             $(items.put(&self.$index)?;)+
             Ok(())
           })
