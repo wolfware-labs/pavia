@@ -338,6 +338,54 @@ test("rejects an owner behind a nested path", (t) => {
   refuse(/tests\/raw.rs: qualify the __private module/, update);
 });
 
+function contractFacade(t, dependency, pkg = "pavia-server") {
+  const result = workspace(t);
+  const { cwd, root, write } = result;
+  mkdirSync(join(cwd, "facade/src"), { recursive: true });
+  write("Cargo.toml", root.replace(JSON.stringify([fixture]), JSON.stringify([fixture, "facade"])));
+  write("facade/Cargo.toml", [
+    '[package]', `name = "${pkg}"`, 'version = "0.0.0"', 'edition = "2024"', 'publish = false',
+    '[dependencies]', 'pavia-contract = { path = ".." }',
+  ].join("\n"));
+  write("facade/src/lib.rs", "pub use pavia_contract as contract;");
+  write("src/lib.rs", source.replaceAll("Token", "Record"));
+  write("tests/raw.rs", "");
+  const manifest = fixture + "/Cargo.toml";
+  write(manifest, readFileSync(join(cwd, manifest), "utf8") + "\n" + dependency + "\n");
+  execFileSync("cargo", ["generate-lockfile", "--offline"], { cwd });
+  return result;
+}
+
+for (const [name, dependency] of [
+  ["pavia_server", 'pavia-server = { path = "../../../../facade" }'],
+  ["endpoint", 'endpoint = { package = "pavia-server", path = "../../../../facade" }'],
+]) {
+  test("charges an expansion through " + name + "::contract to pavia-contract", (t) => {
+    const { write, pass } = contractFacade(t, dependency);
+    write(fixture + "/expanded.in", `pub use ::${name}::contract::__private::Record;`);
+    pass(update);
+  });
+}
+
+test("rejects a different package renamed to pavia_server", (t) => {
+  const { write, refuse } = contractFacade(t,
+    'pavia_server = { package = "different", path = "../../../../facade" }', "different");
+  write(fixture + "/expanded.in", "pub use ::pavia_server::contract::__private::Record;");
+  refuse(/fixture expansion: qualify the __private module/, update);
+});
+
+for (const [path, reason] of [
+  ["pavia_server::other", /qualify the __private module/],
+  ["contract", /unknown or ambiguous __private owner contract/],
+  ["nested::pavia_server::contract", /qualify the __private module/],
+]) {
+  test("rejects a hidden import through " + path, (t) => {
+    const { write, refuse } = workspace(t);
+    write("tests/raw.rs", `use ${path}::__private::X;`);
+    refuse(reason, update);
+  });
+}
+
 test("charges an expansion to its renamed dependency", (t) => {
   const { write, pass, refuse } = workspace(t);
   write("tests/raw.rs", "");

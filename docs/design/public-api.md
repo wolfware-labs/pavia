@@ -21,7 +21,9 @@ Exercise each new macro shape in a library fixture under `crates/pavia-macros/te
 expands each fixture and uses Cargo's dependency names and renames to identify the library that
 owns each export. Test-only packages have no library to expand. The check ignores comments and
 string, raw string and character literals when counting uses, but R3 still applies to doc comments
-and doc attributes.
+and doc attributes. Derive output reached through the server facade may name
+`<server>::contract::__private`, where `<server>` is the application's dependency on pavia-server
+under any name; the check charges it to pavia-contract.
 
 Amended 2026-12-20 (#218). Mark the server traits `Settle`, `Context`, `Failure`, `Input` and
 `Output` with `#[doc(hidden)]`. Keep `MapKey` and `OptionField` visible to callers.
