@@ -108,7 +108,6 @@ impl ValueModel for DataModel {
       Node::Uuid(id) => Ok(Value::Tag(UUID_TAG, Box::new(Value::Bytes(id.bytes().to_vec())))),
       Node::Array(items) => Ok(Value::Array(items)),
       Node::Map(entries) => Ok(Value::Map(entries)),
-      _ => Err(ValueError::Expected("a contract value")),
     }
   }
 }

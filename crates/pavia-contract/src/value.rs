@@ -140,7 +140,6 @@ pub trait ValueModel {
 
 /// One layer of a contract value. Each child is still a value of the underlying model.
 #[derive(Debug)]
-#[non_exhaustive]
 pub enum Node<V> {
   /// The unit value or an absent option.
   Null,

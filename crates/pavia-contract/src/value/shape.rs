@@ -198,7 +198,10 @@ impl<'a, M: ValueModel> Form<'a, M> {
       Ok(Node::Text(text)) => Self::Text(text),
       Ok(Node::Array(items)) => Self::Array(items),
       Ok(Node::Map(entries)) => Self::Map(entries),
-      _ => Self::Other,
+      Ok(
+        Node::Null | Node::Bool(_) | Node::Integer(_) | Node::Float(_) | Node::Bytes(_) | Node::Timestamp(_) | Node::Uuid(_),
+      )
+      | Err(_) => Self::Other,
     }
   }
 

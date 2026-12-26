@@ -1,4 +1,3 @@
-#[non_exhaustive] pub enum pavia_contract::Node<V>
 #[non_exhaustive] pub enum pavia_contract::TypeError
 #[non_exhaustive] pub enum pavia_contract::ValueError
 #[non_exhaustive] pub enum pavia_contract::fingerprint::DeviationKind
@@ -1265,6 +1264,7 @@ pub enum pavia_contract::Extras
 pub enum pavia_contract::Form<'a, M: pavia_contract::ValueModel>
 pub enum pavia_contract::Keys
 pub enum pavia_contract::Matched
+pub enum pavia_contract::Node<V>
 pub enum pavia_contract::Reading
 pub enum pavia_contract::Step<'a>
 pub enum pavia_contract::manifest::Direction
