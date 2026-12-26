@@ -10,6 +10,7 @@ import process from "node:process";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { listings } from "./typescript-api.mjs";
+import { windowsCaseOutcome } from "./windows-cases.mjs";
 
 const compiler = join(import.meta.dirname, "node_modules/@typescript/native/bin/tsc");
 
@@ -30,7 +31,14 @@ function fileLink(t, target, path) {
     symlinkSync(target, path, "file");
     return true;
   } catch (error) {
-    if (process.platform !== "win32" || error.code !== "EPERM") throw error;
+    const outcome = windowsCaseOutcome({
+      platform: process.platform, code: error.code, expected: ["EPERM"], env: process.env,
+    });
+    if (outcome === "throw") throw error;
+    if (outcome === "fail") {
+      assert.fail("the link to a regular file did not run on Windows: " + error.code +
+        "; PAVIA_REQUIRE_WINDOWS_CASES=1 requires it");
+    }
     t.diagnostic("skipped the link to a regular file: this Windows account cannot create file symlinks (EPERM)");
     return false;
   }
@@ -159,6 +167,23 @@ test("joinPath keeps the leading double slash of a UNC root and joins other root
   assert.equal(joinPath("/pkg", "dist", "a.d.ts"), "/pkg/dist/a.d.ts");
 });
 
+test("a Windows-only fallback is skipped locally and fails where CI requires the case", async () => {
+  const { windowsCaseOutcome } = await import("./windows-cases.mjs");
+  const link = { platform: "win32", code: "EPERM", expected: ["EPERM"], env: {} };
+  const required = { PAVIA_REQUIRE_WINDOWS_CASES: "1" };
+  assert.equal(windowsCaseOutcome({ ...link, platform: "linux", env: required }), "throw");
+  assert.equal(windowsCaseOutcome({ ...link, code: "EACCES", env: required }), "throw");
+  assert.equal(windowsCaseOutcome(link), "skip");
+  assert.equal(windowsCaseOutcome({ ...link, env: required }), "fail");
+  const share = { platform: "win32", code: "ENOENT", expected: null, env: {} };
+  assert.equal(windowsCaseOutcome(share), "skip");
+  assert.equal(windowsCaseOutcome({ ...share, env: required }), "fail");
+  for (const value of ["0", "true"]) {
+    const env = { PAVIA_REQUIRE_WINDOWS_CASES: value };
+    assert.throws(() => windowsCaseOutcome({ ...link, env }), /PAVIA_REQUIRE_WINDOWS_CASES must be 1 or unset/);
+  }
+});
+
 test("a package on an administrative share lists like the same package by its drive path", {
   skip: process.platform !== "win32",
 }, (t) => {
@@ -170,6 +195,14 @@ test("a package on an administrative share lists like the same package by its dr
   try {
     lstatSync(share);
   } catch (error) {
+    const outcome = windowsCaseOutcome({
+      platform: process.platform, code: error.code, expected: null, env: process.env,
+    });
+    if (outcome === "throw") throw error;
+    if (outcome === "fail") {
+      assert.fail("the administrative share did not run: cannot reach " + share + ": " + error.code +
+        "; PAVIA_REQUIRE_WINDOWS_CASES=1 requires it");
+    }
     t.skip("cannot reach " + share + ": " + error.code);
     return;
   }
