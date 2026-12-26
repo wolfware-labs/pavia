@@ -767,7 +767,8 @@ async fn lingers_after_pre_hello_drop_panic() {
   assert_eq!(stream.read(&mut [0]).await.unwrap(), 0);
   stream.write_all(b"drained").await.unwrap();
   assert!(pending.released.load(Ordering::SeqCst));
-  assert_failure_line(&log, "request context drop panicked panic=panic while stopping");
+  assert_failure_line(&log, "request context drop panicked panic=the panic payload is withheld");
+  assert!(!log.text().contains("panic while stopping"), "{}", log.text());
 }
 
 #[tokio::test(start_paused = true)]
@@ -782,7 +783,8 @@ async fn reports_request_drop_panic_after_authentication_starts() {
     send(&mut pending.socket, hello_frame()).await;
     assert_eq!(closed(&mut pending.socket).await.1, WsCloseCode::from(code));
     assert!(pending.released.load(Ordering::SeqCst));
-    assert_failure_line(&log, "request context drop panicked panic=panic while stopping");
+    assert_failure_line(&log, "request context drop panicked panic=the panic payload is withheld");
+    assert!(!log.text().contains("panic while stopping"), "{}", log.text());
   }
 }
 
@@ -4635,6 +4637,12 @@ fn report_composes_the_line_of_each_reachable_failure() {
   let (log, _guard) = capture_log();
   report_authentication(&Fault::panic(Failure::AuthenticatorPanic, Box::new("oops")));
   assert_failure_line(&log, "authenticator panicked panic=oops");
+  let (log, _guard) = capture_log();
+  let dropped = Fault::panic(Failure::RequestDropPanic, Box::new("sid=secret-cookie"));
+  report_authentication(&dropped);
+  assert_failure_line(&log, "request context drop panicked panic=the panic payload is withheld");
+  assert!(!log.text().contains("secret-cookie"), "{}", log.text());
+  assert!(!dropped.message().contains("secret-cookie"), "{}", dropped.message());
 }
 
 #[tokio::test]

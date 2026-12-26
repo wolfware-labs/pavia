@@ -139,10 +139,14 @@ impl Fault {
 
   pub(super) fn panic(failure: Failure, payload: Box<dyn Any + Send>) -> Self {
     let mut text = Bounded::default();
-    let _ = text.write_str(if failure == Failure::ServerPanic {
-      "server code panicked"
-    } else {
-      panic_message(&*payload)
+    let _ = text.write_str(match failure {
+      Failure::ServerPanic => "server code panicked",
+      Failure::RequestDropPanic => "the panic payload is withheld",
+      Failure::HandlerPanic
+      | Failure::AuthorizerPanic
+      | Failure::AuthenticatorPanic
+      | Failure::Unexpected
+      | Failure::Unencodable => panic_message(&*payload),
     });
     drop_or_forget(payload);
     Self {
