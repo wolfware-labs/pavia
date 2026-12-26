@@ -1491,7 +1491,7 @@ pub fn pavia_contract::Form<'a, M>::from(T) -> T
 pub fn pavia_contract::Form<'a, M>::into(self) -> U
 pub fn pavia_contract::Form<'a, M>::list(&self) -> core::result::Result<usize, pavia_contract::ValueError>
 pub fn pavia_contract::Form<'a, M>::map(&self, pavia_contract::Keys) -> core::result::Result<(), pavia_contract::ValueError>
-pub fn pavia_contract::Form<'a, M>::of(&'a pavia_contract::Node<<M as pavia_contract::ValueModel>::Value>) -> Self
+pub fn pavia_contract::Form<'a, M>::of_split(&'a core::result::Result<pavia_contract::Node<<M as pavia_contract::ValueModel>::Value>, pavia_contract::ValueError>) -> Self
 pub fn pavia_contract::Form<'a, M>::record(&self, &impl pavia_contract::FieldTable, pavia_contract::Keys, pavia_contract::Extras, &mut [core::option::Option<usize>]) -> core::result::Result<(), pavia_contract::ValueError>
 pub fn pavia_contract::Form<'a, M>::try_from(U) -> core::result::Result<T, never>
 pub fn pavia_contract::Form<'a, M>::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>

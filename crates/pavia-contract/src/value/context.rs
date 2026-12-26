@@ -65,13 +65,13 @@ impl<M: ValueModel> ValueContext<M> {
     build: impl FnOnce(&mut FieldReader<'_, M, N>) -> Result<T, ValueError>,
   ) -> Result<T, ValueError> {
     self.container(|cx| {
-      let mut node = M::split(value)?;
-      if let Node::Map(entries) = &mut node {
+      let mut node = M::split(value);
+      if let Ok(Node::Map(entries)) = &mut node {
         entries.sort_unstable_by(|a, b| M::text(&a.0).cmp(&M::text(&b.0)));
       }
       let mut slots = [None; N];
-      Form::<M>::of(&node).record(table, Keys::Sorted, Extras::Ignore, &mut slots)?;
-      let Node::Map(entries) = node else {
+      Form::<M>::of_split(&node).record(table, Keys::Sorted, Extras::Ignore, &mut slots)?;
+      let Ok(Node::Map(entries)) = node else {
         unreachable!("record requires a map")
       };
       let mut values = [const { None }; N];
@@ -126,11 +126,11 @@ impl<M: ValueModel> ValueContext<M> {
     table: &Choice<N>,
     build: impl FnOnce(Chosen<'_, M>) -> Result<T, ValueError>,
   ) -> Result<T, ValueError> {
-    let node = M::split(value)?;
-    match Form::<M>::of(&node).variant(table, Reading::Normalized)? {
+    let node = M::split(value);
+    match Form::<M>::of_split(&node).variant(table, Reading::Normalized)? {
       (Matched::Declared(index), None) => build(Chosen::Unit(index)),
       (Matched::Declared(index), Some(slot)) => {
-        let Node::Map(mut entries) = node else {
+        let Ok(Node::Map(mut entries)) = node else {
           unreachable!("payload requires a map")
         };
         let name = table.variants[index].name;
@@ -138,7 +138,7 @@ impl<M: ValueModel> ValueContext<M> {
         self.container(|cx| build(Chosen::Data(index, Payload { cx, name, value })))
       }
       (Matched::Undeclared, _) => {
-        let Node::Text(name) = node else {
+        let Ok(Node::Text(name)) = node else {
           unreachable!("a normalized catch-all is a name without a payload")
         };
         build(Chosen::CatchAll(name))
@@ -209,9 +209,9 @@ impl<M: ValueModel> ValueContext<M> {
     build: impl FnOnce(&mut ItemReader<'_, M>) -> Result<T, ValueError>,
   ) -> Result<T, ValueError> {
     self.container(|cx| {
-      let node = M::split(value)?;
-      Form::<M>::of(&node).tuple(N)?;
-      let Node::Array(items) = node else {
+      let node = M::split(value);
+      Form::<M>::of_split(&node).tuple(N)?;
+      let Ok(Node::Array(items)) = node else {
         unreachable!("tuple requires an array")
       };
       let mut reader = ItemReader {
@@ -256,9 +256,9 @@ impl<M: ValueModel> ValueContext<M> {
   /// [`ValueError::OverBudget`] if storage cannot be reserved, or a model or item error.
   pub fn read_list<T: ContractValue>(&mut self, value: M::Value) -> Result<Vec<T>, ValueError> {
     self.container(|cx| {
-      let node = M::split(value)?;
-      let len = Form::<M>::of(&node).list()?;
-      let Node::Array(items) = node else {
+      let node = M::split(value);
+      let len = Form::<M>::of_split(&node).list()?;
+      let Ok(Node::Array(items)) = node else {
         unreachable!("list requires an array")
       };
       cx.charge(len, size_of::<T>())?;
@@ -303,9 +303,9 @@ impl<M: ValueModel> ValueContext<M> {
     insert: impl Fn(&mut D, String, T) -> Result<(), ValueError>,
   ) -> Result<D, ValueError> {
     self.container(|cx| {
-      let node = M::split(value)?;
-      Form::<M>::of(&node).map(Keys::Unique)?;
-      let Node::Map(entries) = node else {
+      let node = M::split(value);
+      Form::<M>::of_split(&node).map(Keys::Unique)?;
+      let Ok(Node::Map(entries)) = node else {
         unreachable!("map requires entries")
       };
       let size = size_of::<(String, T)>()

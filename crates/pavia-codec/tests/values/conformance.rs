@@ -1,8 +1,8 @@
-use super::derived::{Mode, Options, Point, Status};
+use super::derived::{Empty, Mode, Options, Pair, Point, Status};
 use super::*;
 use pavia_proto::data;
 
-fn compare<T: ContractValue>(id: &str, bytes: &[u8], limits: DataLimits) {
+fn compare<T: ContractValue>(id: &str, bytes: &[u8], limits: DataLimits) -> pavia_codec::TypedError {
   let mut table = TypeTable::new();
   let ty = table.add::<T>();
   let types = table.finish().unwrap();
@@ -12,12 +12,51 @@ fn compare<T: ContractValue>(id: &str, bytes: &[u8], limits: DataLimits) {
     panic!("conversion accepted {id}");
   };
   assert_eq!((walk.at(), walk.problem()), (convert.at(), convert.problem()), "{id}");
+  walk
 }
 
 fn hand<T: ContractValue>(id: &str, value: Value) {
   let mut bytes = Vec::new();
   data::encode(&value, Codec::Cbor, &mut bytes).unwrap();
   compare::<T>(id, &bytes, DataLimits::default());
+}
+
+pub(super) fn refuse<T: ContractValue>(value: &Value, expected: ValueError) {
+  let mut table = TypeTable::new();
+  let ty = table.add::<T>();
+  let types = table.finish().unwrap();
+  let mut bytes = Vec::new();
+  data::encode(value, Codec::Cbor, &mut bytes).unwrap();
+  let id = format!("{ty:?} given {value:?}");
+  let read = compare::<T>(&id, &bytes, DataLimits::default());
+  let write = encode(&ty, &types, value, Codec::Cbor).unwrap_err();
+  let problem = Problem::Value(expected);
+  for error in [read, write] {
+    assert_eq!((error.at(), error.problem()), ("$", &problem), "{id}");
+  }
+}
+
+#[test]
+fn containers_report_their_form_before_scalar_errors() {
+  for value in [
+    Value::Tag(99, Box::new(Value::Unsigned(0))),
+    Value::Undefined,
+    Value::Simple(9),
+    Value::Tag(1, Box::new(Value::Float(f64::NAN))),
+    Value::Tag(37, Box::new(Value::Bytes(vec![0; 15]))),
+  ] {
+    let map = ValueError::Expected("a map");
+    let array = ValueError::Expected("an array");
+    let variant = ValueError::Expected("a variant name or a one-entry map");
+    refuse::<Point>(&value, map.clone());
+    refuse::<Empty>(&value, map.clone());
+    refuse::<BTreeMap<String, u8>>(&value, map);
+    refuse::<Vec<u8>>(&value, array.clone());
+    refuse::<(u8, String)>(&value, array.clone());
+    refuse::<Pair>(&value, array);
+    refuse::<Status>(&value, variant.clone());
+    refuse::<Mode>(&value, variant);
+  }
 }
 
 #[test]

@@ -183,13 +183,13 @@ pub enum Form<'a, M: ValueModel> {
 }
 
 impl<'a, M: ValueModel> Form<'a, M> {
-  /// Borrows the node returned by the model without splitting its children.
+  /// Borrows one layer. A value the model refused has no container shape.
   #[must_use]
-  pub fn of(node: &'a Node<M::Value>) -> Self {
+  pub fn of_split(node: &'a Result<Node<M::Value>, ValueError>) -> Self {
     match node {
-      Node::Text(text) => Self::Text(text),
-      Node::Array(items) => Self::Array(items),
-      Node::Map(entries) => Self::Map(entries),
+      Ok(Node::Text(text)) => Self::Text(text),
+      Ok(Node::Array(items)) => Self::Array(items),
+      Ok(Node::Map(entries)) => Self::Map(entries),
       _ => Self::Other,
     }
   }

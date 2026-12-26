@@ -98,7 +98,7 @@ fn typed_vectors() {
 }
 
 #[derive(Contract, Debug, PartialEq)]
-struct Empty;
+pub(super) struct Empty;
 
 #[derive(Contract, Debug, PartialEq)]
 struct Braces {}
@@ -107,7 +107,7 @@ struct Braces {}
 struct Alias(u64);
 
 #[derive(Contract, Debug, PartialEq)]
-struct Pair(u32, u32);
+pub(super) struct Pair(u32, u32);
 
 #[derive(Contract, Debug, PartialEq)]
 enum Envelope<T>

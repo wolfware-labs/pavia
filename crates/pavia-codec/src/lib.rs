@@ -426,13 +426,13 @@ impl<'t> Walk<'t> {
       Shape::Primitive(primitive) => return self.primitive_typed_of(primitive, value),
       _ => {}
     }
-    let node = DataModel::split(value).map_err(TypedError::value)?;
-    let form = Form::<DataModel>::of(&node);
+    let node = DataModel::split(value);
+    let form = Form::<DataModel>::of_split(&node);
     match shape {
       Shape::Null | Shape::Primitive(_) => unreachable!("scalars were handled before splitting"),
       Shape::List(inner) => {
         form.list().map_err(TypedError::value)?;
-        let Node::Array(items) = node else {
+        let Ok(Node::Array(items)) = node else {
           unreachable!("list requires an array")
         };
         let items = items
@@ -444,7 +444,7 @@ impl<'t> Walk<'t> {
       }
       Shape::Tuple(types) => {
         form.tuple(types.len()).map_err(TypedError::value)?;
-        let Node::Array(items) = node else {
+        let Ok(Node::Array(items)) = node else {
           unreachable!("tuple requires an array")
         };
         let items = types
@@ -457,7 +457,7 @@ impl<'t> Walk<'t> {
       }
       Shape::Map(inner) => {
         form.map(Keys::Unique).map_err(TypedError::value)?;
-        let Node::Map(entries) = node else {
+        let Ok(Node::Map(entries)) = node else {
           unreachable!("map requires entries")
         };
         let mut entries = entries
@@ -479,12 +479,12 @@ impl<'t> Walk<'t> {
       Shape::Enum(variants) => {
         let (matched, index) = form.variant(variants, Reading::WireDecode).map_err(TypedError::value)?;
         let Some(index) = index else {
-          let Node::Text(name) = node else {
+          let Ok(Node::Text(name)) = node else {
             unreachable!("unit variant requires a name")
           };
           return Ok(Value::Text(name));
         };
-        let Node::Map(mut entries) = node else {
+        let Ok(Node::Map(mut entries)) = node else {
           unreachable!("payload requires a map")
         };
         let (key, payload) = entries.swap_remove(index);
@@ -501,12 +501,12 @@ impl<'t> Walk<'t> {
     }
   }
 
-  fn struct_typed_of(&self, fields: &Struct, node: Node<Value>) -> Result<Value, TypedError> {
+  fn struct_typed_of(&self, fields: &Struct, node: Result<Node<Value>, ValueError>) -> Result<Value, TypedError> {
     let mut slots = vec![None; fields.fields().len()];
-    Form::<DataModel>::of(&node)
+    Form::<DataModel>::of_split(&node)
       .record(fields, Keys::Unique, Extras::Ignore, &mut slots)
       .map_err(TypedError::value)?;
-    let Node::Map(mut given) = node else {
+    let Ok(Node::Map(mut given)) = node else {
       unreachable!("record requires a map")
     };
     let mut entries = Vec::new();

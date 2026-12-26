@@ -970,7 +970,18 @@ fn refuses_to_encode_a_value_deeper_than_sixteen_whatever_this_side_reads() {
 #[test]
 fn form_of_agrees_with_split() {
   use super::model::{DataModel, form_of};
-  use pavia_contract::{Form, ValueModel};
+  use pavia_contract::{Form, Node, ValueModel};
+
+  for value in [
+    Value::Tag(42, Box::new(Value::Null)),
+    Value::Tag(1, Box::new(Value::Float(f64::NAN))),
+    Value::Tag(37, Box::new(Value::Bytes(vec![0; 15]))),
+    Value::Simple(9),
+    Value::Undefined,
+  ] {
+    assert!(matches!(form_of(&value), Form::Other), "{value:?}");
+    assert!(DataModel::split(value.clone()).is_err(), "{value:?}");
+  }
 
   for value in [
     Value::Null,
@@ -981,20 +992,23 @@ fn form_of_agrees_with_split() {
     Value::Bytes(vec![1]),
     Value::Tag(1, Box::new(Value::Unsigned(0))),
     Value::Tag(37, Box::new(Value::Bytes(vec![0; 16]))),
-    Value::Tag(42, Box::new(Value::Null)),
-    Value::Simple(9),
-    Value::Undefined,
+  ] {
+    assert!(matches!(form_of(&value), Form::Other), "{value:?}");
+    let node = DataModel::split(value.clone());
+    assert!(node.is_ok(), "{value:?}");
+    assert!(matches!(Form::<DataModel>::of_split(&node), Form::Other), "{value:?}");
+  }
+
+  for value in [
     text("name"),
     Value::Array(vec![Value::Null, text("item")]),
     map(&[("y", Value::Unsigned(1)), ("x", Value::Unsigned(2))]),
   ] {
-    let node = DataModel::split(value.clone());
-    let split = node.as_ref().map(Form::<DataModel>::of).unwrap_or(Form::Other);
-    match (form_of(&value), split) {
-      (Form::Text(a), Form::Text(b)) => assert_eq!(a, b),
-      (Form::Array(a), Form::Array(b)) => assert_eq!(a, b),
-      (Form::Map(a), Form::Map(b)) => assert_eq!(a, b),
-      (Form::Other, Form::Other) => {}
+    let node = DataModel::split(value.clone()).unwrap();
+    match (form_of(&value), &node) {
+      (Form::Text(a), Node::Text(b)) => assert_eq!(a, b),
+      (Form::Array(a), Node::Array(b)) => assert_eq!(a, b),
+      (Form::Map(a), Node::Map(b)) => assert_eq!(a, b),
       _ => panic!("different forms for {value:?}"),
     }
   }
