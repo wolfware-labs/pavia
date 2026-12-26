@@ -1,57 +1,70 @@
 import { lstatSync, readFileSync, readdirSync } from "node:fs";
-import { posix, resolve, sep } from "node:path";
+import nodePath, { dirname, posix, resolve } from "node:path";
 import { URL } from "node:url";
 import ts from "typescript";
 
 const MIB = 1024 * 1024;
+const PACKAGE_ROOT = "/pkg";
+const WORKSPACE_ROOT = "/ws";
+const LIB_ROOT = "/lib";
 export const MAX_FILES = 256;
 export const MAX_BYTES = 8 * MIB;
 
 const printer = ts.createPrinter({ removeComments: true, newLine: ts.NewLineKind.LineFeed });
 const config = JSON.parse(readFileSync(new URL("./tsconfig.base.json", import.meta.url), "utf8")).compilerOptions;
 
-export function toPosix(file, separator = sep) {
-  return file.replaceAll(separator, "/");
-}
-
-export function joinPath(base, ...parts) {
-  const joined = posix.join(base, ...parts);
-  return base.startsWith("//") && !joined.startsWith("//") ? "/" + joined : joined;
-}
-
-const settings = ts.convertCompilerOptionsFromJson(config, toPosix(import.meta.dirname));
-const lib = posix.dirname(ts.getDefaultLibFilePath(settings.options));
+const settings = ts.convertCompilerOptionsFromJson(config, "/");
+export const LIB_DIR = dirname(ts.getDefaultLibFilePath(settings.options));
 const libraries = new Map();
 
-function readPackage(root, workspace) {
+export function toNative(virtualPath, mounts, path = nodePath) {
+  const mount = Object.keys(mounts)
+    .filter((root) => virtualPath === root || virtualPath.startsWith(root + "/"))
+    .sort((a, b) => b.length - a.length)[0];
+  const segments = mount === undefined ? [] : virtualPath.slice(mount.length).split("/").slice(1);
+  const clean = segments.every((segment) => segment && segment !== "." && segment !== ".." && !segment.includes("\\"));
+  if (mount === undefined || !clean) throw new Error("unsupported virtual path " + virtualPath);
+  return path.join(mounts[mount], ...segments);
+}
+
+export function nativeFs(mounts) {
+  return {
+    lstat: (path) => lstatSync(toNative(path, mounts)),
+    readdir: (path) => readdirSync(toNative(path, mounts), { withFileTypes: true }),
+    read: (path) => readFileSync(toNative(path, mounts), "utf8"),
+  };
+}
+
+function readPackage(fs, workspace) {
+  const root = PACKAGE_ROOT;
   let count = 0;
   let bytes = 0;
   function account(file) {
-    const stat = lstatSync(file);
+    const stat = fs.lstat(file);
     if (!stat.isFile()) throw new Error("expected a regular file: " + file);
     if (++count > MAX_FILES) throw new Error(`package exceeds ${MAX_FILES} files`);
     bytes += stat.size;
     if (bytes > MAX_BYTES) throw new Error(`package exceeds ${MAX_BYTES / MIB} MiB`);
   }
-  const metadata = joinPath(root, "package.json");
+  const metadata = posix.join(root, "package.json");
   account(metadata);
-  const { name, type, main, types, exports } = JSON.parse(readFileSync(metadata, "utf8"));
+  const { name, type, main, types, exports } = JSON.parse(fs.read(metadata));
   if (name !== "@pavia/client" || type !== "module" || !exports?.["."]) {
     throw new Error("expected @pavia/client with ESM exports and a root entry");
   }
   const files = new Map();
   function visit(dir) {
-    if (!lstatSync(dir).isDirectory()) throw new Error("expected a directory: " + dir);
-    for (const item of readdirSync(dir, { withFileTypes: true })) {
-      const file = joinPath(dir, item.name);
+    if (!fs.lstat(dir).isDirectory()) throw new Error("expected a directory: " + dir);
+    for (const item of fs.readdir(dir)) {
+      const file = posix.join(dir, item.name);
       if (item.isDirectory()) visit(file);
       else {
         account(file);
-        if (file.endsWith(".d.ts") || file.endsWith(".js")) files.set(file, readFileSync(file, "utf8"));
+        if (file.endsWith(".d.ts") || file.endsWith(".js")) files.set(file, fs.read(file));
       }
     }
   }
-  visit(joinPath(root, "dist"));
+  visit(posix.join(root, "dist"));
   const inventory = [JSON.stringify({ name, type, main, types })];
   const entries = [];
   for (const key of Object.keys(exports).sort()) {
@@ -63,18 +76,18 @@ function readPackage(root, workspace) {
       throw new Error("unsupported conditions for " + key);
     }
     if (workspace) {
-      let path = workspace;
+      let path = WORKSPACE_ROOT;
       for (const part of posix.dirname(source).slice(2).split("/")) {
-        path = joinPath(path, part);
-        if (!lstatSync(path).isDirectory()) throw new Error("missing source directory " + path);
+        path = posix.join(path, part);
+        if (!fs.lstat(path).isDirectory()) throw new Error("missing source directory " + path);
       }
-      account(joinPath(workspace, source));
+      account(posix.join(WORKSPACE_ROOT, source));
     }
     function entryTarget(value, suffix) {
-      if (typeof value !== "string" || !value.endsWith(suffix) || !files.has(joinPath(root, value))) {
+      if (typeof value !== "string" || !value.endsWith(suffix) || !files.has(posix.join(root, value))) {
         throw new Error("missing or unsupported " + key + " target: " + value);
       }
-      return joinPath(root, value);
+      return posix.join(root, value);
     }
     inventory.push(key + " " + JSON.stringify(targets));
     entries.push({
@@ -83,7 +96,7 @@ function readPackage(root, workspace) {
     });
   }
   for (const file of [main, types]) {
-    if (typeof file !== "string" || !files.has(joinPath(root, file))) throw new Error("missing target " + file);
+    if (typeof file !== "string" || !files.has(posix.join(root, file))) throw new Error("missing target " + file);
   }
   return { entries, files, inventory };
 }
@@ -94,23 +107,35 @@ function check(diagnostics) {
   }
 }
 
-function graph(files, js) {
+function graph(fs, files, js) {
   const options = {
     ...settings.options, customConditions: [], types: [], skipLibCheck: false, skipDefaultLibCheck: true,
     allowJs: js, noLib: js, lib: js ? undefined : settings.options.lib, noEmit: true,
   };
   const names = [...files.keys()].filter((file) => file.endsWith(js ? ".js" : ".d.ts"));
-  const host = ts.createCompilerHost(options);
-  const dirs = new Set(names.map((name) => posix.dirname(name)));
+  const dirs = new Set([LIB_ROOT, ...names.map((name) => posix.dirname(name))]);
   const sources = new Set(names);
-  host.directoryExists = (dir) => dirs.has(dir) || dir === lib;
-  host.fileExists = (file) => sources.has(file);
-  host.readFile = (file) => sources.has(file) ? files.get(file) : undefined;
-  host.getSourceFile = (file, target) => {
-    if (sources.has(file)) return ts.createSourceFile(file, files.get(file), target, true);
-    if (posix.dirname(file) !== lib || !/\/lib\.[\w.-]+\.d\.ts$/.test(file)) return;
-    if (!libraries.has(file)) libraries.set(file, ts.createSourceFile(file, readFileSync(file, "utf8"), target, true));
-    return libraries.get(file);
+  const host = {
+    getDefaultLibLocation: () => LIB_ROOT,
+    getDefaultLibFileName: (compilerOptions) => LIB_ROOT + "/" + ts.getDefaultLibFileName(compilerOptions),
+    getCurrentDirectory: () => "/",
+    getCanonicalFileName: (file) => file,
+    useCaseSensitiveFileNames: () => true,
+    getNewLine: () => "\n",
+    getDirectories: () => [],
+    realpath: (file) => file,
+    writeFile: () => {
+      throw new Error("unexpected write");
+    },
+    directoryExists: (dir) => dirs.has(dir),
+    fileExists: (file) => sources.has(file),
+    readFile: (file) => sources.has(file) ? files.get(file) : undefined,
+    getSourceFile: (file, target) => {
+      if (sources.has(file)) return ts.createSourceFile(file, files.get(file), target, true);
+      if (posix.dirname(file) !== LIB_ROOT || !/\/lib\.[\w.-]+\.d\.ts$/.test(file)) return;
+      if (!libraries.has(file)) libraries.set(file, ts.createSourceFile(file, fs.read(file), target, true));
+      return libraries.get(file);
+    },
   };
   const program = ts.createProgram(names, options, host);
   check(program.getSyntacticDiagnostics());
@@ -299,19 +324,23 @@ function render(entry, types, names, reached) {
   return lines.join("\n") + "\n";
 }
 
-export function listings(root, workspace) {
+export function listingsFrom(fs, { workspace = false } = {}) {
   check(settings.errors);
-  root = toPosix(resolve(root));
-  if (workspace) workspace = toPosix(resolve(workspace));
-  const { files, entries, inventory } = readPackage(root, workspace);
-  const types = graph(files, false);
-  const names = bind(entries, types, graph(files, true));
+  const { files, entries, inventory } = readPackage(fs, workspace);
+  const types = graph(fs, files, false);
+  const names = bind(entries, types, graph(fs, files, true));
   const reached = new Map(types.names.sort().map((name) => [name, new Set()]));
   const output = new Map();
   for (const entry of entries) output.set(entry.name + ".txt", render(entry, types, names, reached));
   for (const [file, keys] of reached) {
-    inventory.push(file.slice(root.length + 1) + " " + ([...keys].join(" ") || "internal"));
+    inventory.push(file.slice(PACKAGE_ROOT.length + 1) + " " + ([...keys].join(" ") || "internal"));
   }
   output.set("files.txt", inventory.join("\n") + "\n");
   return output;
+}
+
+export function listings(root, workspace) {
+  const mounts = { [PACKAGE_ROOT]: resolve(root), [LIB_ROOT]: LIB_DIR };
+  if (workspace) mounts[WORKSPACE_ROOT] = resolve(workspace);
+  return listingsFrom(nativeFs(mounts), { workspace: Boolean(workspace) });
 }

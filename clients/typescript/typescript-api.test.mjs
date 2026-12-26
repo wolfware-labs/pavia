@@ -5,10 +5,11 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, win32 } from "node:path";
+import { basename, dirname, join, posix, win32 } from "node:path";
 import process from "node:process";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
+import ts from "typescript";
 import { listings } from "./typescript-api.mjs";
 import { windowsCaseOutcome } from "./windows-cases.mjs";
 
@@ -151,20 +152,55 @@ test("a private helper never takes the name of a public declaration", (t) => {
   assert.match(index, new RegExp("f: " + helper.replace("$", "\\$")));
 });
 
-test("toPosix turns the separator of a Windows path into a slash", async () => {
-  const { toPosix } = await import("./typescript-api.mjs");
-  assert.equal(toPosix(win32.join("C:\\pkg", "dist", "index.d.ts"), win32.sep), "C:/pkg/dist/index.d.ts");
-  assert.equal(toPosix("/pkg/dist/index.d.ts"), "/pkg/dist/index.d.ts");
+test("toNative maps virtual paths onto the mounts of each platform", async () => {
+  const { toNative } = await import("./typescript-api.mjs");
+  const drive = { "/pkg": "C:\\pkg", "/ws": "C:\\ws" };
+  assert.equal(toNative("/pkg/dist/a.d.ts", drive, win32), "C:\\pkg\\dist\\a.d.ts");
+  const unc = { "/pkg": "\\\\server\\share\\pkg" };
+  assert.equal(toNative("/pkg/dist/a.d.ts", unc, win32), "\\\\server\\share\\pkg\\dist\\a.d.ts");
+  assert.equal(toNative("/pkg", unc, win32), "\\\\server\\share\\pkg");
+  const plain = { "/pkg": "/home/me/pkg", "/pkg/deep": "/other" };
+  assert.equal(toNative("/pkg/dist/a.d.ts", plain, posix), "/home/me/pkg/dist/a.d.ts");
+  assert.equal(toNative("/pkg/deep/a.d.ts", plain, posix), "/other/a.d.ts");
 });
 
-test("joinPath keeps the leading double slash of a UNC root and joins other roots as posix does", async () => {
-  const { joinPath, toPosix } = await import("./typescript-api.mjs");
-  const unc = toPosix(win32.resolve("\\\\server\\share\\pkg"), win32.sep);
-  assert.equal(unc, "//server/share/pkg");
-  assert.equal(joinPath(unc, "dist", "a.d.ts"), "//server/share/pkg/dist/a.d.ts");
-  assert.equal(joinPath(unc, "./dist/a.d.ts"), "//server/share/pkg/dist/a.d.ts");
-  assert.equal(joinPath("C:/pkg", "dist", "a.d.ts"), "C:/pkg/dist/a.d.ts");
-  assert.equal(joinPath("/pkg", "dist", "a.d.ts"), "/pkg/dist/a.d.ts");
+test("toNative refuses a path that is not a clean path under a mount", async () => {
+  const { toNative } = await import("./typescript-api.mjs");
+  const mounts = { "/pkg": "/home/me/pkg" };
+  for (const path of ["/other/a", "/pkgx/a", "/pkg/../a", "/pkg/./a", "/pkg//a", "/pkg/a\\b", "pkg/a", "/pkg/"]) {
+    assert.throws(() => toNative(path, mounts, posix), (error) => error.message.includes(path), path);
+  }
+});
+
+test("two package files that differ only in case are refused whatever the host reports", {
+  skip: process.platform === "win32",
+}, (t) => {
+  const { entry, render, write } = fixture(t);
+  write("dist/item.d.ts", "export interface Lower { a: string }");
+  write("dist/item.js", "export {};");
+  write("dist/Item.d.ts", "export interface Upper { b: string }");
+  write("dist/Item.js", "export {};");
+  entry(".", 'export type { Lower } from "./item.js"; export type { Upper } from "./Item.js";');
+  const reported = ts.sys.useCaseSensitiveFileNames;
+  try {
+    for (const sensitive of [true, false]) {
+      ts.sys.useCaseSensitiveFileNames = sensitive;
+      assert.throws(render, /differs from .*only in casing/, String(sensitive));
+    }
+  } finally {
+    ts.sys.useCaseSensitiveFileNames = reported;
+  }
+});
+
+test("a symlink to a regular file in place of a declaration file is refused", {
+  skip: process.platform === "win32",
+}, (t) => {
+  const { entry, render, root } = fixture(t);
+  const targets = entry(".", "export {};");
+  const declaration = join(root, targets.types);
+  rmSync(declaration);
+  symlinkSync(outside(t, "outside.d.ts", "export {};"), declaration, "file");
+  assert.throws(render, /regular file/);
 });
 
 test("a Windows-only fallback is skipped locally and fails where CI requires the case", async () => {
