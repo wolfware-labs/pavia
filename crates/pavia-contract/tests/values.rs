@@ -377,6 +377,63 @@ fn hand_written_record_counts_container_depth() {
 }
 
 #[test]
+fn reads_and_writes_optional_fields() {
+  #[derive(Contract, Debug, PartialEq)]
+  struct Note {
+    x: Option<u8>,
+    #[pavia(optional)]
+    note: Option<u8>,
+  }
+
+  let input = Value(Node::Map(vec![entry("x", 1), entry("note", 7)]));
+  let filled = Note {
+    x: Some(1),
+    note: Some(7),
+  };
+  assert_eq!(context().read::<Note>(input).unwrap(), filled);
+
+  let write = |note: &Note| match context().write(note).unwrap().0 {
+    Node::Map(entries) => entries,
+    _ => panic!("expected a record"),
+  };
+  let empty = Note { x: None, note: None };
+  assert!(matches!(write(&empty).as_slice(), [(Value(Node::Text(x)), Value(Node::Null))] if x == "x"));
+  assert!(matches!(
+    write(&filled).as_slice(),
+    [(Value(Node::Text(x)), Value(Node::Integer(1))), (Value(Node::Text(note)), Value(Node::Integer(7)))]
+      if x == "x" && note == "note"
+  ));
+}
+
+#[test]
+fn optional_null_costs_no_conversion_step() {
+  #[derive(Contract, Debug, PartialEq)]
+  struct Only {
+    #[pavia(optional)]
+    note: Option<u8>,
+  }
+
+  let mut cx = ValueContext::<Value>::new(1, 1, 0);
+  let null = Value(Node::Map(vec![(text("note"), Value(Node::Null))]));
+  assert_eq!(cx.read::<Only>(null), Ok(Only { note: None }));
+  let present = Value(Node::Map(vec![entry("note", 7)]));
+  assert_eq!(cx.read::<Only>(present), Err(ValueError::TooDeep));
+}
+
+#[test]
+fn writes_tuple_items_in_order() {
+  let value = pavia_contract::__private::write_tuple::<2, _>(&mut context(), |items| {
+    items.put(&1_u8)?;
+    items.put(&2_u8)
+  })
+  .unwrap();
+  let Value(Node::Array(items)) = value else {
+    panic!("expected an array")
+  };
+  assert!(matches!(items.as_slice(), [Value(Node::Integer(1)), Value(Node::Integer(2))]));
+}
+
+#[test]
 fn reads_distinct_fields_and_rejects_repeated_names() {
   #[derive(Contract, Debug, PartialEq)]
   struct Point {
