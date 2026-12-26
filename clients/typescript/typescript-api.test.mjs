@@ -652,3 +652,40 @@ test("a unified diff gives the same output on every call", async () => {
   assert.notEqual(first, "");
   assert.equal(unifiedDiff(before, after, { from: "old", to: "new" }), first);
 });
+
+const NO_NEWLINE = "\\ No newline at end of file";
+
+test("a unified diff marks the old side that lacks its final newline", async () => {
+  const { unifiedDiff } = await import("./check-typescript-api.mjs");
+  assert.equal(unifiedDiff("a\nb", "a\nb\n", { from: "old", to: "new" }), [
+    "--- old", "+++ new", "@@ -1,2 +1,2 @@", " a", "-b", NO_NEWLINE, "+b", "",
+  ].join("\n"));
+});
+
+test("a unified diff marks the new side that lacks its final newline", async () => {
+  const { unifiedDiff } = await import("./check-typescript-api.mjs");
+  assert.equal(unifiedDiff("a\nb\n", "a\nb", { from: "old", to: "new" }), [
+    "--- old", "+++ new", "@@ -1,2 +1,2 @@", " a", "-b", "+b", NO_NEWLINE, "",
+  ].join("\n"));
+});
+
+test("a unified diff marks both sides when neither ends with a newline", async () => {
+  const { unifiedDiff } = await import("./check-typescript-api.mjs");
+  assert.equal(unifiedDiff("a\nb", "a\nc", { from: "old", to: "new" }), [
+    "--- old", "+++ new", "@@ -1,2 +1,2 @@", " a", "-b", NO_NEWLINE, "+c", NO_NEWLINE, "",
+  ].join("\n"));
+});
+
+test("a unified diff marks an unchanged last line that lacks its newline", async () => {
+  const { unifiedDiff } = await import("./check-typescript-api.mjs");
+  assert.equal(unifiedDiff("a\nb", "z\na\nb", { from: "old", to: "new" }), [
+    "--- old", "+++ new", "@@ -1,2 +1,3 @@", "+z", " a", " b", NO_NEWLINE, "",
+  ].join("\n"));
+});
+
+test("a unified diff keeps a carriage return at the end of a line", async () => {
+  const { unifiedDiff } = await import("./check-typescript-api.mjs");
+  assert.equal(unifiedDiff("a\r\nb\n", "a\nb\n", { from: "old", to: "new" }), [
+    "--- old", "+++ new", "@@ -1,2 +1,2 @@", "-a\r", "+a", " b", "",
+  ].join("\n"));
+});

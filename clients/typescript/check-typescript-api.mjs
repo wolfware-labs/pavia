@@ -84,6 +84,7 @@ function existing(output, update) {
 
 export const MAX_DIFF_CELLS = 4_000_000;
 const DIFF_CONTEXT = 3;
+const NO_NEWLINE = "\\ No newline at end of file";
 
 function editScript(before, after, maxCells) {
   let head = 0;
@@ -122,14 +123,14 @@ function editScript(before, after, maxCells) {
   return edits;
 }
 
+function splitLines(text) {
+  return text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+}
+
 export function unifiedDiff(before, after, { from, to, maxCells = MAX_DIFF_CELLS }) {
   if (before === after) return "";
-  const old = before.split("\n");
-  const next = after.split("\n");
-  if (old.at(-1) === "" && next.at(-1) === "") {
-    old.pop();
-    next.pop();
-  }
+  const old = splitLines(before);
+  const next = splitLines(after);
   const edits = editScript(old, next, maxCells);
   const changes = edits.flatMap(([kind], index) => kind === " " ? [] : [index]);
   const ranges = [];
@@ -150,7 +151,10 @@ export function unifiedDiff(before, after, { from, to, maxCells = MAX_DIFF_CELLS
     const oldStart = oldCount ? oldSkipped + 1 : oldSkipped;
     const newStart = newCount ? newSkipped + 1 : newSkipped;
     lines.push(`@@ -${oldStart},${oldCount} +${newStart},${newCount} @@`);
-    for (const [kind, line] of hunk) lines.push(kind + line);
+    for (const [kind, line] of hunk) {
+      lines.push(kind + line.replace(/\n$/, ""));
+      if (!line.endsWith("\n")) lines.push(NO_NEWLINE);
+    }
   }
   return lines.join("\n") + "\n";
 }
