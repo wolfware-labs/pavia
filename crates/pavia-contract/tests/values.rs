@@ -178,6 +178,40 @@ fn borrowed_sorted_records_check_adjacent_names() {
 }
 
 #[test]
+fn borrowed_maps_keep_input_order_and_report_the_first_repeat() {
+  use pavia_contract::Form;
+
+  for entries in [[entry("x", 1), entry("y", 2)], [entry("y", 2), entry("x", 1)]] {
+    let pairs = Form::<Value>::Map(&entries).map(Keys::Any).unwrap();
+    assert_eq!(pairs.len(), entries.len());
+    for ((name, item), (key, value)) in pairs.into_iter().zip(&entries) {
+      assert_eq!(Some(name), Value::text(key));
+      assert!(std::ptr::eq(item, value));
+    }
+  }
+
+  let repeated = [entry("x", 1), entry("y", 2), entry("y", 3), entry("x", 4)];
+  assert_eq!(
+    Form::<Value>::Map(&repeated).map(Keys::Any).unwrap_err(),
+    ValueError::DuplicateKey("y".into())
+  );
+}
+
+#[test]
+fn borrowed_variants_return_the_declared_index_and_payload() {
+  use pavia_contract::Form;
+
+  assert!(matches!(Form::<Value>::Text("Idle").declared(&CHOICE), Ok((0, None))));
+  let entries = [entry("Busy", 7)];
+  let busy = Form::<Value>::Map(&entries).declared(&CHOICE);
+  assert!(matches!(busy, Ok((1, Some(payload))) if std::ptr::eq(payload, &entries[0].1)));
+  assert_eq!(
+    Form::<Value>::Text("New").declared(&CHOICE).unwrap_err(),
+    ValueError::UnknownVariant("New".into())
+  );
+}
+
+#[test]
 fn owned_sorted_maps_return_pairs_in_key_order() {
   let input = OwnedForm::<Value>::Map(vec![entry("y", 2), entry("x", 1)]);
   let mut entries = input.map(Keys::Sorted).unwrap();
