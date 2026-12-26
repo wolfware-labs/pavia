@@ -37,6 +37,50 @@ pub(super) fn refuse<T: ContractValue>(value: &Value, expected: ValueError) {
 }
 
 #[test]
+fn names_the_repeated_key_for_each_path() {
+  let limits = DataLimits::default();
+  let mut failures = Vec::new();
+  for (keys, struct_key, map_key) in [
+    ("bbaa", "b", "b"),
+    ("xyyx", "y", "y"),
+    ("cbacba", "c", "c"),
+    ("xybbaa", "b", "b"),
+    ("aabb", "b", "a"),
+  ] {
+    let input = Value::Map(
+      keys
+        .chars()
+        .map(|key| (Value::Text(key.to_string()), Value::Unsigned(1)))
+        .collect(),
+    );
+    let paths = [
+      (
+        "convert struct",
+        from_value::<Point>(input.clone(), limits).unwrap_err(),
+        struct_key,
+      ),
+      (
+        "convert tree map",
+        from_value::<BTreeMap<String, u8>>(input.clone(), limits).unwrap_err(),
+        map_key,
+      ),
+      (
+        "convert hash map",
+        from_value::<HashMap<String, u8>>(input, limits).unwrap_err(),
+        map_key,
+      ),
+    ];
+    for (path, error, key) in paths {
+      let expected = Problem::Value(ValueError::DuplicateKey(key.into()));
+      if (error.at(), error.problem()) != ("$", &expected) {
+        failures.push(format!("{path} for {keys} expected {expected:?} at $, got {error:?}"));
+      }
+    }
+  }
+  assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
 fn checks_text_keys_before_repeats_on_every_path() {
   let mut table = TypeTable::new();
   let point = table.add::<Point>();

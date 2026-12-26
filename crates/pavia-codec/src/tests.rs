@@ -999,7 +999,17 @@ fn map_reads_propagate_a_key_the_model_cannot_move() {
     }
   }
 
+  #[derive(pavia_contract::Contract, Debug)]
+  struct Point {
+    x: u8,
+  }
+
   let input = map(&[("x", Value::Unsigned(1))]);
+  let mut context = ValueContext::<Inconsistent>::new(16, 16, usize::MAX);
+  let error = context.read::<Point>(input.clone()).unwrap_err();
+  assert_eq!(error, ValueError::Expected("text keys"));
+  assert_eq!(context.path(), "");
+
   let mut context = ValueContext::<Inconsistent>::new(16, 16, usize::MAX);
   let error = context.read::<BTreeMap<String, u8>>(input.clone()).unwrap_err();
   assert_eq!(error, ValueError::Expected("text keys"));
