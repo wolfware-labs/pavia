@@ -629,6 +629,7 @@ enum AuthAction {
   Accept,
   Reject,
   Stall,
+  StallPanickingOnDrop,
   Panic,
 }
 
@@ -648,6 +649,10 @@ impl Authenticator for ProbeAuth {
       AuthAction::Accept => Ok(Principal::anonymous()),
       AuthAction::Reject => Err(AuthFailure::Unauthenticated),
       AuthAction::Stall => std::future::pending().await,
+      AuthAction::StallPanickingOnDrop => {
+        let _guard = PanicOnDrop;
+        std::future::pending().await
+      }
       AuthAction::Panic => panic!("auth probe"),
     }
   }
@@ -786,6 +791,67 @@ async fn reports_request_drop_panic_after_authentication_starts() {
     assert_failure_line(&log, "request context drop panicked panic=the panic payload is withheld");
     assert!(!log.text().contains("panic while stopping"), "{}", log.text());
   }
+}
+
+#[tokio::test(start_paused = true)]
+async fn logs_only_the_authenticator_panic_when_the_context_drop_also_panics() {
+  let (log, _guard) = capture_log();
+  let mut pending = probe(AuthAction::Panic, true).await;
+  send(&mut pending.socket, hello_frame()).await;
+  assert_eq!(closed(&mut pending.socket).await.1, WsCloseCode::from(4008));
+  assert!(pending.released.load(Ordering::SeqCst));
+  assert_failure_line(&log, "authenticator panicked panic=auth probe");
+  assert!(!log.text().contains("request context drop panicked"), "{}", log.text());
+}
+
+#[tokio::test(start_paused = true)]
+async fn reports_request_drop_panic_on_bad_hello() {
+  let (log, _guard) = capture_log();
+  let mut pending = probe(AuthAction::Stall, true).await;
+  send(&mut pending.socket, heartbeat_frame(0x04, &[])).await;
+  assert_eq!(closed(&mut pending.socket).await.1, WsCloseCode::from(4001));
+  assert!(pending.released.load(Ordering::SeqCst));
+  assert_failure_line(&log, "request context drop panicked panic=the panic payload is withheld");
+  assert!(!log.text().contains("panic while stopping"), "{}", log.text());
+}
+
+#[tokio::test(start_paused = true)]
+async fn reports_request_drop_panic_on_lost_connection() {
+  for during_auth in [false, true] {
+    let (log, _guard) = capture_log();
+    let Probe {
+      mut socket,
+      released,
+      auth,
+      ..
+    } = probe(AuthAction::Stall, true).await;
+    if during_auth {
+      send(&mut socket, hello_frame()).await;
+      timeout(EXPECT_WITHIN, auth.entered.notified()).await.unwrap();
+    }
+    socket.get_mut().shutdown().await.unwrap();
+    let mut bytes = Vec::new();
+    timeout(EXPECT_WITHIN, socket.get_mut().read_to_end(&mut bytes))
+      .await
+      .unwrap()
+      .unwrap();
+    assert!(bytes.is_empty(), "{bytes:?}");
+    assert!(released.load(Ordering::SeqCst));
+    assert_failure_line(&log, "request context drop panicked panic=the panic payload is withheld");
+    assert!(!log.text().contains("panic while stopping"), "{}", log.text());
+  }
+}
+
+#[tokio::test(start_paused = true)]
+async fn logs_only_the_authenticator_drop_panic_when_the_context_drop_also_panics() {
+  let (log, _guard) = capture_log();
+  let mut pending = probe(AuthAction::StallPanickingOnDrop, true).await;
+  send(&mut pending.socket, hello_frame()).await;
+  timeout(EXPECT_WITHIN, pending.auth.entered.notified()).await.unwrap();
+  assert_eq!(closed(&mut pending.socket).await.1, WsCloseCode::from(4012));
+  assert!(pending.released.load(Ordering::SeqCst));
+  assert_failure_line(&log, "authenticator panicked panic=panic while stopping");
+  assert!(!log.text().contains("request context drop panicked"), "{}", log.text());
 }
 
 #[tokio::test]
