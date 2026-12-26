@@ -104,6 +104,22 @@ test("the first public entry names a shared declaration regardless of package an
   assert.match(result.get("generated.txt"), /^type Output = index\.Item$/m);
 });
 
+test("a private helper never takes the name of a public declaration", (t) => {
+  const { entry, render } = fixture(t);
+  entry(".", [
+    "export {};",
+    "type Foo = { a: string };",
+    "export type Foo$1 = { b: number };",
+    "export type User = { f: Foo };",
+  ].join("\n"));
+  const index = render().get("index.txt");
+  assert.match(index, /^export type Foo\$1 = \{\s*b: number;\s*\};$/m);
+  const helper = index.match(/^type (Foo\$\d+) = \{\s*a: string;\s*\};$/m)?.[1];
+  assert.ok(helper, index);
+  assert.notEqual(helper, "Foo$1");
+  assert.match(index, new RegExp("f: " + helper.replace("$", "\\$")));
+});
+
 test("qualifies the other entry's State when both entries declare State", (t) => {
   const { entry, render } = fixture(t);
   entry("./generated", "export interface State { generated: number }");

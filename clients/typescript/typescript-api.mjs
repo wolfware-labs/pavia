@@ -222,11 +222,19 @@ function render(entry, types, names, reached) {
   const groups = new Map();
   const queue = new Map();
   const helpers = new Map();
+  const taken = new Set(entry.exports.map((item) => item.name));
+  for (const key of names.values()) if (key.entry === entry) taken.add(key.name);
+  let counter = 0;
+  function helperName(symbol) {
+    let name;
+    do name = symbol.name + "$" + ++counter; while (taken.has(name));
+    return name;
+  }
   function refer(symbol) {
     if (!queue.has(symbol)) queue.set(symbol, symbol.declarations);
     const key = names.get(symbol);
     if (key) return key.entry === entry ? key.name : key.entry.name + "." + key.name;
-    if (!helpers.has(symbol)) helpers.set(symbol, symbol.name + "$" + (helpers.size + 1));
+    if (!helpers.has(symbol)) helpers.set(symbol, helperName(symbol));
     return helpers.get(symbol);
   }
   function mark(file) {
