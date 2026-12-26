@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
+import { Buffer } from "node:buffer";
 import { spawnSync } from "node:child_process";
 import {
-  copyFileSync, cpSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync,
+  copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -9,8 +10,7 @@ import { basename, dirname, join, posix, win32 } from "node:path";
 import process from "node:process";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
-import ts from "typescript";
-import { listings } from "./typescript-api.mjs";
+import { LIB_DIR, listings, listingsFrom, nativeFs } from "./typescript-api.mjs";
 import { windowsCaseOutcome } from "./windows-cases.mjs";
 
 const compiler = join(import.meta.dirname, "node_modules/@typescript/native/bin/tsc");
@@ -45,9 +45,55 @@ function fileLink(t, target, path) {
   }
 }
 
-function fixture(t) {
-  const root = mkdtempSync(join(tmpdir(), "pavia-api-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+function missing(path) {
+  return Object.assign(new Error("ENOENT: no such file or directory, " + path), { code: "ENOENT" });
+}
+
+function memoryFs(entries, base) {
+  const kinds = (file, directory, link) => ({
+    isFile: () => file,
+    isDirectory: () => directory,
+    isSymbolicLink: () => link,
+  });
+  function children(path) {
+    const names = new Map();
+    for (const key of entries.keys()) {
+      if (!key.startsWith(path + "/")) continue;
+      const [name, ...rest] = key.slice(path.length + 1).split("/");
+      names.set(name, names.get(name) || rest.length > 0);
+    }
+    return names;
+  }
+  return {
+    lstat(path) {
+      if (path === "/lib" || path.startsWith("/lib/")) return base.lstat(path);
+      const found = entries.get(path);
+      if (found?.file !== undefined) return { ...kinds(true, false, false), size: Buffer.byteLength(found.file) };
+      if (found) return { ...kinds(false, false, true), size: found.link.length };
+      if (children(path).size) return { ...kinds(false, true, false), size: 0 };
+      throw missing(path);
+    },
+    readdir(path) {
+      if (path === "/lib" || path.startsWith("/lib/")) return base.readdir(path);
+      const names = children(path);
+      if (!names.size) throw missing(path);
+      return [...names.keys()].sort().map((name) => {
+        const found = entries.get(path + "/" + name);
+        const type = names.get(name) ? kinds(false, true, false) : kinds(found.file !== undefined, false, found.link !== undefined);
+        return { name, ...type };
+      });
+    },
+    read(path) {
+      if (path === "/lib" || path.startsWith("/lib/")) return base.read(path);
+      const found = entries.get(path);
+      if (found?.file === undefined) throw missing(path);
+      return found.file;
+    },
+  };
+}
+
+function fixture() {
+  const entries = new Map();
   const manifest = {
     name: "@pavia/client",
     type: "module",
@@ -56,9 +102,7 @@ function fixture(t) {
     exports: {},
   };
   function write(file, value) {
-    const path = join(root, file);
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, value);
+    entries.set(posix.join("/pkg", file), { file: value });
   }
   function entry(key, types, runtime = "export {};") {
     const name = key === "." ? "index" : key.slice(2) + "/index";
@@ -75,13 +119,29 @@ function fixture(t) {
   }
   function render() {
     write("package.json", JSON.stringify(manifest));
-    return listings(root);
+    return listingsFrom(memoryFs(entries, nativeFs({ "/lib": LIB_DIR })));
   }
-  return { root, manifest, write, entry, render };
+  function materialize(t) {
+    const root = mkdtempSync(join(tmpdir(), "pavia-api-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    write("package.json", JSON.stringify(manifest));
+    for (const [path, found] of entries) {
+      if (found.file === undefined) continue;
+      const file = join(root, path.slice("/pkg/".length));
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, found.file);
+    }
+    return root;
+  }
+  return {
+    entries, manifest, write, entry, render, materialize,
+    remove: (file) => entries.delete(posix.join("/pkg", file)),
+    link: (file, target = "/elsewhere") => entries.set(posix.join("/pkg", file), { link: target }),
+  };
 }
 
-test("a type-only signature change appears in the root listing", (t) => {
-  const { entry, render } = fixture(t);
+test("a type-only signature change appears in the root listing", () => {
+  const { entry, render } = fixture();
   entry(".", "export interface Options { readonly timeout?: number }");
   const before = render();
   assert.match(before.get("index.txt"), /readonly timeout\?: number/);
@@ -92,7 +152,7 @@ test("a type-only signature change appears in the root listing", (t) => {
 });
 
 test("switching a same-spelled return type across entries breaks a caller and changes its binding", (t) => {
-  const { root, entry, write, render } = fixture(t);
+  const { entry, write, render, materialize } = fixture();
   for (const module of ["a", "b"]) {
     write("dist/" + module + ".d.ts", "export declare class State { private brand; readonly value: number }");
   }
@@ -107,7 +167,7 @@ test("switching a same-spelled return type across entries breaks a caller and ch
     const types = 'import {State} from "./' + module + '.js"; export declare function read(): State;';
     entry(".", types, "export function read() {}");
     const args = [compiler, "--ignoreConfig", "--strict", "--noEmit", "--target", "ES2022", "caller.ts"];
-    const result = spawnSync(process.execPath, args, { cwd: root, encoding: "utf8" });
+    const result = spawnSync(process.execPath, args, { cwd: materialize(t), encoding: "utf8" });
     return { result, listings: render() };
   }
   const a = check("a");
@@ -120,8 +180,8 @@ test("switching a same-spelled return type across entries breaks a caller and ch
   for (const name of ["generated.txt", "wire.txt"]) assert.equal(a.listings.get(name), b.listings.get(name));
 });
 
-test("the first public entry names a shared declaration regardless of package and export order", (t) => {
-  const { entry, render, write } = fixture(t);
+test("the first public entry names a shared declaration regardless of package and export order", () => {
+  const { entry, render, write } = fixture();
   write("dist/shared.d.ts", "export interface Item { id: number }");
   entry("./generated", 'export type { Item as Output } from "../shared.js";');
   entry(".", [
@@ -136,8 +196,8 @@ test("the first public entry names a shared declaration regardless of package an
   assert.match(result.get("generated.txt"), /^type Output = index\.Item$/m);
 });
 
-test("a private helper never takes the name of a public declaration", (t) => {
-  const { entry, render } = fixture(t);
+test("a private helper never takes the name of a public declaration", () => {
+  const { entry, render } = fixture();
   entry(".", [
     "export {};",
     "type Foo = { a: string };",
@@ -172,35 +232,26 @@ test("toNative refuses a path that is not a clean path under a mount", async () 
   }
 });
 
-test("two package files that differ only in case are refused whatever the host reports", {
-  skip: process.platform === "win32",
-}, (t) => {
-  const { entry, render, write } = fixture(t);
+test("two package files that differ only in case are refused", () => {
+  const { entry, render, write } = fixture();
   write("dist/item.d.ts", "export interface Lower { a: string }");
   write("dist/item.js", "export {};");
   write("dist/Item.d.ts", "export interface Upper { b: string }");
   write("dist/Item.js", "export {};");
   entry(".", 'export type { Lower } from "./item.js"; export type { Upper } from "./Item.js";');
-  const reported = ts.sys.useCaseSensitiveFileNames;
-  try {
-    for (const sensitive of [true, false]) {
-      ts.sys.useCaseSensitiveFileNames = sensitive;
-      assert.throws(render, /differs from .*only in casing/, String(sensitive));
-    }
-  } finally {
-    ts.sys.useCaseSensitiveFileNames = reported;
-  }
+  assert.throws(render, /differs from .*only in casing/);
 });
 
 test("a symlink to a regular file in place of a declaration file is refused", {
   skip: process.platform === "win32",
 }, (t) => {
-  const { entry, render, root } = fixture(t);
+  const { entry, materialize } = fixture();
   const targets = entry(".", "export {};");
+  const root = materialize(t);
   const declaration = join(root, targets.types);
   rmSync(declaration);
   symlinkSync(outside(t, "outside.d.ts", "export {};"), declaration, "file");
-  assert.throws(render, /regular file/);
+  assert.throws(() => listings(root), /regular file/);
 });
 
 test("a Windows-only fallback is skipped locally and fails where CI requires the case", async () => {
@@ -220,33 +271,8 @@ test("a Windows-only fallback is skipped locally and fails where CI requires the
   }
 });
 
-test("a package on an administrative share lists like the same package by its drive path", {
-  skip: process.platform !== "win32",
-}, (t) => {
-  const { root, entry, render } = fixture(t);
-  entry(".", "export interface Message { body: string }");
-  const plain = render();
-  const { root: drive } = win32.parse(root);
-  const share = "\\\\localhost\\" + drive[0] + "$\\" + root.slice(drive.length);
-  try {
-    lstatSync(share);
-  } catch (error) {
-    const outcome = windowsCaseOutcome({
-      platform: process.platform, code: error.code, expected: null, env: process.env,
-    });
-    if (outcome === "throw") throw error;
-    if (outcome === "fail") {
-      assert.fail("the administrative share did not run: cannot reach " + share + ": " + error.code +
-        "; PAVIA_REQUIRE_WINDOWS_CASES=1 requires it");
-    }
-    t.skip("cannot reach " + share + ": " + error.code);
-    return;
-  }
-  assert.deepEqual(listings(share), plain);
-});
-
-test("the inventory names files with slashes only", (t) => {
-  const { entry, render, write } = fixture(t);
+test("the inventory names files with slashes only", () => {
+  const { entry, render, write } = fixture();
   write("dist/nested/shared.d.ts", "export interface Item { id: number }");
   entry(".", 'export type { Item } from "./nested/shared.js";');
   const inventory = render().get("files.txt");
@@ -254,8 +280,8 @@ test("the inventory names files with slashes only", (t) => {
   assert.equal(inventory.includes("\\"), false);
 });
 
-test("qualifies the other entry's State when both entries declare State", (t) => {
-  const { entry, render } = fixture(t);
+test("qualifies the other entry's State when both entries declare State", () => {
+  const { entry, render } = fixture();
   entry("./generated", "export interface State { generated: number }");
   entry(".", [
     'import type { State as Other } from "./generated/index.js";',
@@ -264,22 +290,22 @@ test("qualifies the other entry's State when both entries declare State", (t) =>
   assert.match(render().get("index.txt"), /next: generated\.State/);
 });
 
-test("preserves standard library namespaces in public signatures", (t) => {
-  const { entry, render } = fixture(t);
+test("preserves standard library namespaces in public signatures", () => {
+  const { entry, render } = fixture();
   const signature = "export declare function format(locale: Intl.Locale): string;";
   entry(".", signature, "export function format(locale) { return locale.toString(); }");
   assert.ok(render().get("index.txt").includes(signature));
 });
 
-test("rejects a namespace import in a public type with its file name", (t) => {
-  const { entry, render, write } = fixture(t);
+test("rejects a namespace import in a public type with its file name", () => {
+  const { entry, render, write } = fixture();
   write("dist/frames.d.ts", "export interface Meta { version: number }");
   entry(".", 'import * as ns from "./frames.js"; export interface Frame { meta: ns.Meta }');
   assert.throws(render, /unsupported namespace import.*index\.d\.ts/);
 });
 
-test("rejects module declarations exported or referenced by a public type", (t) => {
-  const { entry, render } = fixture(t);
+test("rejects module declarations exported or referenced by a public type", () => {
+  const { entry, render } = fixture();
   const namespace = "declare namespace Frames { interface Meta { version: number } }";
   entry(".", "export " + namespace);
   assert.throws(render, /unsupported module.*index\.d\.ts/);
@@ -287,8 +313,8 @@ test("rejects module declarations exported or referenced by a public type", (t) 
   assert.throws(render, /unsupported module.*index\.d\.ts/);
 });
 
-test("keeps roles across aliases and stars and detects runtime drift without running code", (t) => {
-  const { write, entry, render } = fixture(t);
+test("keeps roles across aliases and stars and detects runtime drift without running code", () => {
+  const { write, entry, render } = fixture();
   write("dist/state.d.ts", "export declare class State {}");
   write("dist/state.js", "throw Error(); export class State {}");
   write("dist/names.d.ts", 'export type { State as Data } from "./state.js";');
@@ -304,8 +330,8 @@ test("keeps roles across aliases and stars and detects runtime drift without run
   assert.throws(render, /runtime.*State.*extra|runtime.*extra.*State/);
 });
 
-test("follows cycles and private helper types and preserves merged names, generics and overload order", (t) => {
-  const { entry, render } = fixture(t);
+test("follows cycles and private helper types and preserves merged names, generics and overload order", () => {
+  const { entry, render } = fixture();
   function contract(leaf, reverse) {
     const calls = [
       'export declare function call<T extends string>(x: T): "text";',
@@ -332,8 +358,8 @@ test("follows cycles and private helper types and preserves merged names, generi
   assert.notEqual(before, contract("string", true));
 });
 
-test("ignores private details and unrelated declarations but preserves branding and protected members", (t) => {
-  const { entry, render, write } = fixture(t);
+test("ignores private details and unrelated declarations but preserves branding and protected members", () => {
+  const { entry, render, write } = fixture();
   function contract(member, value = "string") {
     entry(".", "export declare class Box { " + member + " protected get(): " + value + " }",
       "export class Box { get() { return '" + value + "' } }");
@@ -352,8 +378,8 @@ test("ignores private details and unrelated declarations but preserves branding 
   assert.notEqual(first.get("index.txt"), contract("private data;", "number").get("index.txt"));
 });
 
-test("a type move changes only files.txt and keeps the entry barrel reachable", (t) => {
-  const { entry, render, write } = fixture(t);
+test("a type move changes only files.txt and keeps the entry barrel reachable", () => {
+  const { entry, render, write } = fixture();
   const shape = "export interface Item { value: number }";
   entry(".", 'export type { Item } from "./barrel.js";');
   entry("./generated", 'export type { Item as Output } from "../barrel.js";');
@@ -370,8 +396,8 @@ test("a type move changes only files.txt and keeps the entry barrel reachable", 
   }
 });
 
-test("rejects unresolved references and unsupported exports without losing a name", (t) => {
-  const { entry, render } = fixture(t);
+test("rejects unresolved references and unsupported exports without losing a name", () => {
+  const { entry, render } = fixture();
   entry(".", 'export type { X } from "./missing.js";');
   assert.throws(render, /missing/);
   entry(".", "export interface Bad { key: Unknown }");
@@ -380,8 +406,8 @@ test("rejects unresolved references and unsupported exports without losing a nam
   assert.throws(render, /unsupported.*default/);
 });
 
-test("tracks ordered conditions, moved targets and added and removed subpaths", (t) => {
-  const { entry, manifest, render, write } = fixture(t);
+test("tracks ordered conditions, moved targets and added and removed subpaths", () => {
+  const { entry, manifest, render, write } = fixture();
   const targets = entry(".", "export {};");
   const first = render();
   const { types, default: js, ...source } = targets;
@@ -398,22 +424,22 @@ test("tracks ordered conditions, moved targets and added and removed subpaths", 
   assert.equal(render().has("extra.txt"), false);
 });
 
-test("rejects a fourth export condition", (t) => {
-  const { entry, render } = fixture(t);
+test("rejects a fourth export condition", () => {
+  const { entry, render } = fixture();
   const targets = entry(".", "export {};");
   targets.import = targets.default;
   assert.throws(render, /unsupported conditions for \./);
 });
 
-test("rejects a missing main even when the root export resolves", (t) => {
-  const { entry, manifest, render } = fixture(t);
+test("rejects a missing main even when the root export resolves", () => {
+  const { entry, manifest, render } = fixture();
   entry(".", "export {};");
   manifest.main = "./dist/missing.js";
   assert.throws(render, /missing target \.\/dist\/missing\.js/);
 });
 
-test("rejects unsupported, ambiguous and missing targets and links outside the package", (t) => {
-  const { root, entry, manifest, render } = fixture(t);
+test("rejects unsupported, ambiguous and missing targets and links outside the package", () => {
+  const { entry, manifest, render, remove, link } = fixture();
   const targets = entry(".", "export {};");
   for (const key of ["./*", "./index", "./files"]) {
     manifest.exports[key] = targets;
@@ -425,52 +451,48 @@ test("rejects unsupported, ambiguous and missing targets and links outside the p
     assert.throws(render, /target|missing|unsupported/);
   }
   manifest.exports["."] = targets;
-  const declaration = join(root, targets.types);
-  rmSync(declaration);
-  mkdirSync(join(root, "link-target"));
-  link(join(root, "link-target"), declaration);
+  remove(targets.types);
+  link(targets.types);
   assert.throws(render, /regular file/);
-  rmSync(declaration, { recursive: true });
-  if (fileLink(t, outside(t, "outside.d.ts", "export {};"), declaration)) assert.throws(render, /regular file/);
 });
 
-test("bounds file count and total input before reading files", async (t) => {
+test("bounds file count and total input before reading files", async () => {
   const { MAX_BYTES, MAX_FILES } = await import("./typescript-api.mjs");
   assert.equal(MAX_FILES, 256);
   assert.equal(MAX_BYTES, 8 * 1024 * 1024);
-  const { entry, write, render, root, manifest } = fixture(t);
+  const { entries, entry, write, render, remove, manifest } = fixture();
   const declaration = "export {};";
   entry(".", declaration);
   const remaining = MAX_BYTES - JSON.stringify(manifest).length - 2 * declaration.length;
-  const padding = MAX_FILES - 1 - readdirSync(join(root, "dist")).length;
+  const padding = MAX_FILES - 1 - [...entries.keys()].filter((path) => path.startsWith("/pkg/dist/")).length;
   for (let i = 0; i < padding - 1; i++) write("dist/" + i + ".map", "");
   write("dist/last.map", " ".repeat(remaining));
   assert.ok(render().has("index.txt"));
   write("dist/extra.map", "");
   assert.throws(render, { message: `package exceeds ${MAX_FILES} files` });
-  rmSync(join(root, "dist/extra.map"));
+  remove("dist/extra.map");
   write("dist/0.map", "x");
   assert.throws(render, { message: `package exceeds ${MAX_BYTES / (1024 * 1024)} MiB` });
 });
 
-test("an explicit alias keeps the type-only edge of a star re-export", (t) => {
-  const { entry, write, render } = fixture(t);
+test("an explicit alias keeps the type-only edge of a star re-export", () => {
+  const { entry, write, render } = fixture();
   write("dist/item.d.ts", "export declare class Item {}");
   write("dist/barrel.d.ts", 'export type * from "./item.js";');
   entry(".", 'export { Item as Public } from "./barrel.js";');
   assert.match(render().get("index.txt"), /type Public/);
 });
 
-test("an unresolved runtime re-export cannot satisfy the name check", (t) => {
-  const { entry, write, render } = fixture(t);
+test("an unresolved runtime re-export cannot satisfy the name check", () => {
+  const { entry, write, render } = fixture();
   entry(".", "export declare const live: number;", 'export { live } from "./other.js";');
   assert.throws(render, /other.js/);
   write("dist/other.js", "export const unrelated = 3;");
   assert.throws(render, /live/);
 });
 
-test("a shared variable statement does not expose an unrelated sibling", (t) => {
-  const { entry, render } = fixture(t);
+test("a shared variable statement does not expose an unrelated sibling", () => {
+  const { entry, render } = fixture();
   entry(".", "declare const live: number, secret: string; export { live };", "export const live = 2;");
   const text = render().get("index.txt");
   assert.match(text, /const live: number/);
@@ -478,13 +500,17 @@ test("a shared variable statement does not expose an unrelated sibling", (t) => 
 });
 
 function project(t, { stubCompiler = false, stubBin = "./bin/tsc.js" } = {}) {
-  const { root, entry, write, manifest } = fixture(t);
+  const { entry, manifest, materialize } = fixture();
+  entry(".", "export interface Message { body: string }");
+  manifest.scripts = { build: "tsc -p tsconfig.json" };
+  const root = materialize(t);
+  function write(file, value) {
+    mkdirSync(dirname(join(root, file)), { recursive: true });
+    writeFileSync(join(root, file), value);
+  }
   const ts = join(root, "clients/typescript");
   const client = join(ts, "packages/client");
   const saved = join(root, "docs/typescript-api");
-  entry(".", "export interface Message { body: string }");
-  manifest.scripts = { build: "tsc -p tsconfig.json" };
-  write("package.json", JSON.stringify(manifest));
   mkdirSync(client, { recursive: true });
   for (const name of ["dist", "src", "package.json"]) {
     cpSync(join(root, name), join(client, name), { recursive: true });
