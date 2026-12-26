@@ -17,6 +17,25 @@ function link(target, path) {
   symlinkSync(target, path, "junction");
 }
 
+function outside(t, name, text) {
+  const dir = mkdtempSync(join(tmpdir(), "pavia-outside-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, name);
+  writeFileSync(file, text);
+  return file;
+}
+
+function fileLink(t, target, path) {
+  try {
+    symlinkSync(target, path, "file");
+    return true;
+  } catch (error) {
+    if (process.platform !== "win32" || error.code !== "EPERM") throw error;
+    t.diagnostic("skipped the link to a regular file: this Windows account cannot create file symlinks (EPERM)");
+    return false;
+  }
+}
+
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), "pavia-api-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -310,9 +329,13 @@ test("rejects unsupported, ambiguous and missing targets and links outside the p
     assert.throws(render, /target|missing|unsupported/);
   }
   manifest.exports["."] = targets;
-  rmSync(join(root, targets.types));
-  link(import.meta.dirname, join(root, targets.types));
+  const declaration = join(root, targets.types);
+  rmSync(declaration);
+  mkdirSync(join(root, "link-target"));
+  link(join(root, "link-target"), declaration);
   assert.throws(render, /regular file/);
+  rmSync(declaration, { recursive: true });
+  if (fileLink(t, outside(t, "outside.d.ts", "export {};"), declaration)) assert.throws(render, /regular file/);
 });
 
 test("bounds file count and total input before reading files", async (t) => {
@@ -510,9 +533,14 @@ test("compares the complete reviewed set, rejects links and validates workspace 
   fail([], /unexpected.*extra.txt/, update);
   rmSync(extra);
   rmSync(index);
-  link(root, index);
+  mkdirSync(join(root, "link-target"));
+  link(join(root, "link-target"), index);
   fail([], /index.txt/, update);
-  rmSync(index);
+  rmSync(index, { recursive: true });
+  if (fileLink(t, outside(t, "index.txt", before), index)) {
+    fail([], /index.txt/, update);
+    rmSync(index);
+  }
   writeFileSync(index, before);
   rmSync(join(client, "src/index.ts"));
   fail(built, /src[\\/]index.ts/);
