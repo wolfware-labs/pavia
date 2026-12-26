@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
-  copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync,
+  copyFileSync, cpSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -147,6 +147,33 @@ test("toPosix turns the separator of a Windows path into a slash", async () => {
   const { toPosix } = await import("./typescript-api.mjs");
   assert.equal(toPosix(win32.join("C:\\pkg", "dist", "index.d.ts"), win32.sep), "C:/pkg/dist/index.d.ts");
   assert.equal(toPosix("/pkg/dist/index.d.ts"), "/pkg/dist/index.d.ts");
+});
+
+test("joinPath keeps the leading double slash of a UNC root and joins other roots as posix does", async () => {
+  const { joinPath, toPosix } = await import("./typescript-api.mjs");
+  const unc = toPosix(win32.resolve("\\\\server\\share\\pkg"), win32.sep);
+  assert.equal(unc, "//server/share/pkg");
+  assert.equal(joinPath(unc, "dist", "a.d.ts"), "//server/share/pkg/dist/a.d.ts");
+  assert.equal(joinPath(unc, "./dist/a.d.ts"), "//server/share/pkg/dist/a.d.ts");
+  assert.equal(joinPath("C:/pkg", "dist", "a.d.ts"), "C:/pkg/dist/a.d.ts");
+  assert.equal(joinPath("/pkg", "dist", "a.d.ts"), "/pkg/dist/a.d.ts");
+});
+
+test("a package on an administrative share lists like the same package by its drive path", {
+  skip: process.platform !== "win32",
+}, (t) => {
+  const { root, entry, render } = fixture(t);
+  entry(".", "export interface Message { body: string }");
+  const plain = render();
+  const { root: drive } = win32.parse(root);
+  const share = "\\\\localhost\\" + drive[0] + "$\\" + root.slice(drive.length);
+  try {
+    lstatSync(share);
+  } catch (error) {
+    t.skip("cannot reach " + share + ": " + error.code);
+    return;
+  }
+  assert.deepEqual(listings(share), plain);
 });
 
 test("the inventory names files with slashes only", (t) => {

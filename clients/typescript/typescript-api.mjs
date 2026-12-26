@@ -14,6 +14,11 @@ export function toPosix(file, separator = sep) {
   return file.replaceAll(separator, "/");
 }
 
+export function joinPath(base, ...parts) {
+  const joined = posix.join(base, ...parts);
+  return base.startsWith("//") && !joined.startsWith("//") ? "/" + joined : joined;
+}
+
 const settings = ts.convertCompilerOptionsFromJson(config, toPosix(import.meta.dirname));
 const lib = posix.dirname(ts.getDefaultLibFilePath(settings.options));
 const libraries = new Map();
@@ -28,7 +33,7 @@ function readPackage(root, workspace) {
     bytes += stat.size;
     if (bytes > MAX_BYTES) throw new Error(`package exceeds ${MAX_BYTES / MIB} MiB`);
   }
-  const metadata = posix.join(root, "package.json");
+  const metadata = joinPath(root, "package.json");
   account(metadata);
   const { name, type, main, types, exports } = JSON.parse(readFileSync(metadata, "utf8"));
   if (name !== "@pavia/client" || type !== "module" || !exports?.["."]) {
@@ -38,7 +43,7 @@ function readPackage(root, workspace) {
   function visit(dir) {
     if (!lstatSync(dir).isDirectory()) throw new Error("expected a directory: " + dir);
     for (const item of readdirSync(dir, { withFileTypes: true })) {
-      const file = posix.join(dir, item.name);
+      const file = joinPath(dir, item.name);
       if (item.isDirectory()) visit(file);
       else {
         account(file);
@@ -46,7 +51,7 @@ function readPackage(root, workspace) {
       }
     }
   }
-  visit(posix.join(root, "dist"));
+  visit(joinPath(root, "dist"));
   const inventory = [JSON.stringify({ name, type, main, types })];
   const entries = [];
   for (const key of Object.keys(exports).sort()) {
@@ -60,16 +65,16 @@ function readPackage(root, workspace) {
     if (workspace) {
       let path = workspace;
       for (const part of posix.dirname(source).slice(2).split("/")) {
-        path = posix.join(path, part);
+        path = joinPath(path, part);
         if (!lstatSync(path).isDirectory()) throw new Error("missing source directory " + path);
       }
-      account(posix.join(workspace, source));
+      account(joinPath(workspace, source));
     }
     function entryTarget(value, suffix) {
-      if (typeof value !== "string" || !value.endsWith(suffix) || !files.has(posix.join(root, value))) {
+      if (typeof value !== "string" || !value.endsWith(suffix) || !files.has(joinPath(root, value))) {
         throw new Error("missing or unsupported " + key + " target: " + value);
       }
-      return posix.join(root, value);
+      return joinPath(root, value);
     }
     inventory.push(key + " " + JSON.stringify(targets));
     entries.push({
@@ -78,7 +83,7 @@ function readPackage(root, workspace) {
     });
   }
   for (const file of [main, types]) {
-    if (typeof file !== "string" || !files.has(posix.join(root, file))) throw new Error("missing target " + file);
+    if (typeof file !== "string" || !files.has(joinPath(root, file))) throw new Error("missing target " + file);
   }
   return { entries, files, inventory };
 }
