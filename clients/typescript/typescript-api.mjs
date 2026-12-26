@@ -125,7 +125,7 @@ function graph(fs, files, js) {
     ...settings.options, customConditions: [], types: [], skipLibCheck: false, skipDefaultLibCheck: true,
     allowJs: js, noLib: js, lib: js ? undefined : settings.options.lib, noEmit: true,
   };
-  const names = [...files.keys()].filter((file) => file.endsWith(js ? ".js" : ".d.ts"));
+  const names = [...files.keys()].filter((file) => file.endsWith(js ? ".js" : ".d.ts")).sort();
   const dirs = new Set([LIB_ROOT, ...names.map((name) => posix.dirname(name))]);
   const sources = new Set(names);
   const host = {

@@ -30,7 +30,7 @@ function missing(path) {
   return Object.assign(new Error("ENOENT: no such file or directory, " + path), { code: "ENOENT" });
 }
 
-function memoryFs(entries, base) {
+function memoryFs(entries, base, { reverse = false } = {}) {
   const kinds = (file, directory, link) => ({
     isFile: () => file,
     isDirectory: () => directory,
@@ -58,7 +58,8 @@ function memoryFs(entries, base) {
       if (path === "/lib" || path.startsWith("/lib/")) return base.readdir(path);
       const names = children(path);
       if (!names.size) throw missing(path);
-      return [...names.keys()].sort().map((name) => {
+      const sorted = [...names.keys()].sort();
+      return (reverse ? sorted.reverse() : sorted).map((name) => {
         const found = entries.get(path + "/" + name);
         const type = names.get(name) ? kinds(false, true, false) : kinds(found.file !== undefined, false, found.link !== undefined);
         return { name, ...type };
@@ -98,9 +99,9 @@ function fixture() {
     write(targets["@pavia/source"], types);
     return targets;
   }
-  function render(options) {
+  function render({ reverse, ...options } = {}) {
     write("package.json", JSON.stringify(manifest));
-    return listingsFrom(memoryFs(entries, nativeFs({ "/lib": LIB_DIR })), options);
+    return listingsFrom(memoryFs(entries, nativeFs({ "/lib": LIB_DIR }), { reverse }), options);
   }
   function materialize(t) {
     const root = mkdtempSync(join(tmpdir(), "pavia-api-"));
@@ -476,6 +477,26 @@ test("refuses a workspace source with an empty segment", () => {
   assert.ok(render({ workspace: true }).has("index.txt"));
   manifest.exports["."] = { ...targets, "@pavia/source": "./src//index.ts" };
   assert.throws(() => render({ workspace: true }), { message: "unsupported conditions for ." });
+});
+
+test("merged global interface members keep the same order whatever the directory order", () => {
+  const { entry, render, write } = fixture();
+  write("dist/a.d.ts", "interface Shared { a: string }");
+  write("dist/b.d.ts", "interface Shared { b: number }");
+  entry(".", "export type Box = Shared;");
+  const sorted = render();
+  assert.deepEqual(render({ reverse: true }), sorted);
+  assert.match(sorted.get("index.txt"), /a: string;[\s\S]*b: number;/);
+});
+
+test("overloads from separate script files keep the same order whatever the directory order", () => {
+  const { entry, render, write } = fixture();
+  write("dist/a.d.ts", "declare function pick(x: string): string;");
+  write("dist/b.d.ts", "declare function pick(x: number): number;");
+  entry(".", "export type Picker = typeof pick;");
+  const sorted = render();
+  assert.deepEqual(render({ reverse: true }), sorted);
+  assert.match(sorted.get("index.txt"), /string\): string[\s\S]*number\): number/);
 });
 
 test("accepts a nested target under dist", () => {
