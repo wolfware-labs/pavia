@@ -120,7 +120,8 @@ fn registration(
   };
   let mut checks = TokenStream::new();
   if side == Side::Client {
-    checks.extend(quote!(fn __pavia_value<T: #hub::contract::ContractValue>() {}));
+    let contract = &paths.contract;
+    checks.extend(quote!(fn __pavia_value<T: #contract::ContractValue>() {}));
     let detail = method.failure.iter().map(|(_, error)| error);
     for ty in method.params.iter().map(|(_, ty)| ty).chain([success]).chain(detail) {
       checks.extend(quote_spanned!(ty.span()=> let _ = __pavia_value::<#ty>;));
