@@ -153,6 +153,31 @@ fn sorted_owned_maps_find_separated_repeats() {
 }
 
 #[test]
+fn borrowed_sorted_records_check_adjacent_names() {
+  use pavia_contract::{FieldValue, Form};
+
+  let entries = [entry("x", 1), entry("x", 2)];
+  let mut slots = [None];
+  Form::<Value>::Map(&entries[..1])
+    .record(&ONE_FIELD, Keys::Sorted, Extras::Refuse, &mut slots)
+    .unwrap();
+  assert!(matches!(slots[0], Some(FieldValue::Required(("x", value))) if std::ptr::eq(value, &entries[0].1)));
+  assert_eq!(
+    Form::<Value>::Map(&entries).record(&ONE_FIELD, Keys::Sorted, Extras::Refuse, &mut slots),
+    Err(ValueError::DuplicateKey("x".into()))
+  );
+}
+
+#[test]
+fn owned_sorted_maps_return_pairs_in_key_order() {
+  let input = OwnedForm::<Value>::Map(vec![entry("y", 2), entry("x", 1)]);
+  let mut entries = input.map(Keys::Sorted).unwrap();
+  assert!(matches!(entries.next(), Some(Ok((name, Value(Node::Integer(1))))) if name == "x"));
+  assert!(matches!(entries.next(), Some(Ok((name, Value(Node::Integer(2))))) if name == "y"));
+  assert!(entries.next().is_none());
+}
+
+#[test]
 fn shape_rules_return_the_checked_parts() {
   use pavia_contract::{FieldValue, Form, Reading, Variant};
 
