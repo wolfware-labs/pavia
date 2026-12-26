@@ -1,5 +1,7 @@
+use std::ffi::OsStr;
 use std::fs;
 use std::io;
+use std::process::Command;
 
 use pavia_contract::schema::Type;
 use pavia_contract::{Contract, TypeError, TypeTable};
@@ -7,7 +9,10 @@ use pavia_proto::data::Value;
 use pavia_proto::stream::Shape;
 use serde_json::json;
 
-use super::{ExportError, Problem, export, fingerprint, manifest, render, write};
+use super::{
+  CheckError, ExportError, Problem, check_committed, check_or_update, export, fingerprint, manifest, render, update_requested,
+  write,
+};
 use crate::methods::{Handler, MethodEntry, MethodRegistry};
 
 fn handler(params: usize) -> Handler {
@@ -387,6 +392,165 @@ fn joins_several_errors_one_per_line() {
 }
 
 #[test]
+fn reports_missing_and_stale_manifests_with_the_same_update_command() {
+  let dir = tempfile::tempdir().unwrap();
+  let path = dir.path().join("manifest.json");
+  let methods = server(vec![("s/get", call(Shape::Unary).returns::<u8>())]);
+  let missing = check_or_update("app", &methods, &path, false).unwrap_err();
+  assert!(matches!(&missing, CheckError::Stale { path: file } if file == &path));
+  assert!(!path.exists());
+  let message = format!(
+    "{} is out of date: rerun this test with PAVIA_UPDATE_MANIFEST=1",
+    path.display()
+  );
+  assert_eq!(missing.to_string(), message);
+  assert_eq!(format!("{missing:?}"), message);
+
+  let current = render("app", &methods).unwrap();
+  let renamed = render("alt", &methods).unwrap();
+  let oversized = vec![0; pavia_contract::manifest::MAX_MANIFEST_BYTES + 1];
+  for bytes in [
+    b"".as_slice(),
+    &[0xff],
+    renamed.as_bytes(),
+    &current.as_bytes()[..current.len() - 1],
+    format!("{current} ").as_bytes(),
+    &oversized,
+  ] {
+    fs::write(&path, bytes).unwrap();
+    let stale = check_or_update("app", &methods, &path, false).unwrap_err();
+    assert!(matches!(stale, CheckError::Stale { .. }));
+    assert_eq!(format!("{stale:?}"), message);
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+  }
+}
+
+#[test]
+fn creates_or_replaces_the_manifest_with_the_rendered_bytes_on_request() {
+  let dir = tempfile::tempdir().unwrap();
+  let path = dir.path().join("manifest.json");
+  let methods = server(vec![("s/get", call(Shape::Unary).returns::<u8>())]);
+  let expected = render("app", &methods).unwrap();
+  for previous in [None, Some("stale")] {
+    if let Some(text) = previous {
+      fs::write(&path, text).unwrap();
+    }
+    check_or_update("app", &methods, &path, true).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), expected.as_bytes());
+    check_or_update("app", &methods, &path, false).unwrap();
+    check_committed("app", &methods, &path).unwrap();
+  }
+}
+
+#[test]
+fn never_creates_or_replaces_a_manifest_for_an_invalid_registry() {
+  let dir = tempfile::tempdir().unwrap();
+  let path = dir.path().join("manifest.json");
+  let methods = server(vec![("s/get", MethodEntry::call(handler(2)).param::<u8>("a"))]);
+  for previous in [None, Some("unchanged")] {
+    if let Some(text) = previous {
+      fs::write(&path, text).unwrap();
+    }
+    for result in [
+      check_or_update("app", &methods, &path, true),
+      check_committed("app", &methods, &path),
+    ] {
+      assert!(matches!(result, Err(CheckError::Export(ExportError::Signatures(_)))));
+    }
+    match previous {
+      Some(text) => assert_eq!(fs::read_to_string(&path).unwrap(), text),
+      None => assert!(!path.exists()),
+    }
+  }
+}
+
+#[test]
+fn distinguishes_manifest_io_errors_from_stale_files() {
+  let dir = tempfile::tempdir().unwrap();
+  let methods = MethodRegistry::new();
+  let read = check_or_update("app", &methods, dir.path(), false).unwrap_err();
+  let CheckError::Read { path, source } = &read else {
+    panic!("expected a read error, got {read}");
+  };
+  assert_eq!(path, dir.path());
+  assert_eq!(read.to_string(), format!("cannot read {}: {source}", dir.path().display()));
+  assert!(matches!(
+    check_or_update("app", &methods, dir.path(), true),
+    Err(CheckError::Export(ExportError::Io(_)))
+  ));
+  assert!(check_committed("app", &methods, dir.path()).is_err());
+}
+
+#[test]
+fn updates_only_for_an_explicit_one() {
+  for (value, expected) in [
+    (None, false),
+    (Some(""), false),
+    (Some("0"), false),
+    (Some("1"), true),
+    (Some(" 1"), false),
+    (Some("true"), false),
+  ] {
+    assert_eq!(update_requested(value.map(OsStr::new)), expected, "{value:?}");
+  }
+}
+
+#[cfg(unix)]
+#[test]
+fn ignores_a_non_utf8_update_request() {
+  use std::os::unix::ffi::OsStrExt;
+
+  assert!(!update_requested(Some(OsStr::from_bytes(b"1\xff"))));
+}
+
+#[test]
+fn checks_the_manifest_named_by_the_parent() {
+  let Some(path) = std::env::var_os("PAVIA_MANIFEST_CHILD") else {
+    return;
+  };
+  let methods = server(vec![("s/get", call(Shape::Unary).returns::<u8>())]);
+  check_committed("app", &methods, path).unwrap();
+}
+
+#[test]
+fn reads_the_update_request_from_the_environment() {
+  let methods = server(vec![("s/get", call(Shape::Unary).returns::<u8>())]);
+  for value in [None, Some(""), Some("0"), Some("1")] {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("manifest.json");
+    fs::write(&path, "stale").unwrap();
+    let mut child = Command::new(std::env::current_exe().unwrap());
+    child
+      .args([
+        "--exact",
+        "manifest::tests::checks_the_manifest_named_by_the_parent",
+        "--test-threads",
+        "1",
+      ])
+      .env("PAVIA_MANIFEST_CHILD", &path)
+      .env_remove("RUST_TEST_NOCAPTURE")
+      .env_remove("PAVIA_UPDATE_MANIFEST");
+    if let Some(v) = value {
+      child.env("PAVIA_UPDATE_MANIFEST", v);
+    }
+    let output = child.output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("running 1 test"), "{value:?}");
+    assert_eq!(output.status.success(), value == Some("1"), "{value:?}");
+    let actual = fs::read_to_string(&path).unwrap();
+    if value == Some("1") {
+      assert_eq!(actual, render("app", &methods).unwrap(), "{value:?}");
+    } else {
+      assert!(
+        stdout.contains("is out of date: rerun this test with PAVIA_UPDATE_MANIFEST=1"),
+        "{value:?}"
+      );
+      assert_eq!(actual, "stale", "{value:?}");
+    }
+  }
+}
+
+#[test]
 fn writes_the_rendered_manifest_to_a_writer_and_a_file() {
   let methods = server(vec![("s/get", call(Shape::Unary).returns::<u8>())]);
   let text = render("app", &methods).unwrap();
@@ -394,12 +558,10 @@ fn writes_the_rendered_manifest_to_a_writer_and_a_file() {
   write("app", &methods, &mut written).unwrap();
   assert_eq!(written, text.as_bytes());
 
-  let folder = std::env::temp_dir().join(format!("pavia-manifest-{}", std::process::id()));
-  fs::create_dir_all(&folder).unwrap();
-  let path = folder.join("manifest.json");
+  let dir = tempfile::tempdir().unwrap();
+  let path = dir.path().join("manifest.json");
   export("app", &methods, &path).unwrap();
   assert_eq!(fs::read_to_string(&path).unwrap(), text);
-  fs::remove_dir_all(&folder).unwrap();
 }
 
 #[test]
@@ -411,7 +573,8 @@ fn writes_nothing_for_an_invalid_manifest() {
     Err(ExportError::Signatures(_))
   ));
   assert!(written.is_empty());
-  let path = std::env::temp_dir().join(format!("pavia-manifest-none-{}.json", std::process::id()));
+  let dir = tempfile::tempdir().unwrap();
+  let path = dir.path().join("manifest.json");
   assert!(matches!(export("app", &methods, &path), Err(ExportError::Signatures(_))));
   assert!(!path.exists());
 }
@@ -433,6 +596,7 @@ fn reports_a_write_that_fails() {
   let methods = server(vec![("s/get", call(Shape::Unary))]);
   let error = write("app", &methods, &mut Broken).unwrap_err();
   assert_eq!(error.to_string(), "cannot write the manifest: disk full");
-  let missing = std::env::temp_dir().join("pavia-no-such-folder").join("manifest.json");
+  let dir = tempfile::tempdir().unwrap();
+  let missing = dir.path().join("missing").join("manifest.json");
   assert!(matches!(export("app", &methods, missing), Err(ExportError::Io(_))));
 }

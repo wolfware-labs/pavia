@@ -1,9 +1,11 @@
 //! Exporting the contract manifest (§12.2) from the methods an application registers.
 //!
 //! The application writes its manifest: only its binary has the method registry and the Rust types
-//! behind each signature, and the `pavia` CLI never links application code. A test that exports the
-//! manifest and compares it with the committed `manifest.json` keeps that file current; a build step or
-//! a command-line flag the application wires works the same way.
+//! behind each signature, and the `pavia` CLI never links application code. Call [`check_committed`] in a
+//! test to keep `manifest.json` current for `pavia codegen ts`, even when publication is off (the default).
+//! With the same registry and name, [`Config::with_manifest`](crate::websocket::Config::with_manifest)
+//! serves the same bytes at `{path}/.well-known/pavia/contract` (§12.6). The ETag is the quoted
+//! fingerprint (§12.5), so changing only the name or documentation changes the bytes but keeps the tag.
 //!
 //! ```text
 //!  MethodRegistry ─▶ signatures checked against shapes and handlers ─▶ types collected in a TypeTable
@@ -29,10 +31,12 @@
 //! ```
 
 use std::collections::BTreeMap;
+use std::env;
+use std::ffi::OsStr;
 use std::fmt;
 use std::fs;
-use std::io;
-use std::path::Path;
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
 
 use pavia_contract::manifest::{self as contract, Call, Manifest, ManifestError, Method, Param, Service};
 use pavia_contract::schema::{Primitive, Type};
@@ -127,6 +131,62 @@ pub fn export(name: &str, methods: &MethodRegistry<Handler>, path: impl AsRef<Pa
   Ok(())
 }
 
+/// Checks that `path` contains the exact bytes of [`render`] (§12.2). Set `PAVIA_UPDATE_MANIFEST=1` to
+/// write those bytes before checking. Any other value, including an empty or non-UTF-8 value,
+/// only checks the file. A failed render leaves the file untouched.
+///
+/// For the same registry and name, the endpoint serves these bytes at
+/// `{path}/.well-known/pavia/contract` when publication is enabled (§12.6). Its ETag is the quoted
+/// fingerprint, which excludes the name and documentation (§12.5). The committed file supplies
+/// `pavia codegen ts` whether or not the endpoint publishes it.
+///
+/// ```no_run
+/// use pavia_server::manifest::check_committed;
+/// use pavia_server::methods::MethodRegistry;
+///
+/// let methods = MethodRegistry::new();
+/// check_committed("example", &methods, "manifest.json").unwrap();
+/// ```
+///
+/// # Errors
+///
+/// [`CheckError::Stale`] if the file is missing or differs, [`CheckError::Read`] for other read
+/// failures, and [`CheckError::Export`] if rendering or writing fails.
+pub fn check_committed(name: &str, methods: &MethodRegistry<Handler>, path: impl AsRef<Path>) -> Result<(), CheckError> {
+  let update = update_requested(env::var_os("PAVIA_UPDATE_MANIFEST").as_deref());
+  check_or_update(name, methods, path.as_ref(), update)
+}
+
+/// Why [`check_committed`] failed. `Debug` uses the `Display` message so a test's `.unwrap()`
+/// shows the file and how to update it when it is out of date.
+#[derive(Error)]
+#[non_exhaustive]
+pub enum CheckError {
+  /// Rendering or writing the manifest failed.
+  #[error(transparent)]
+  Export(#[from] ExportError),
+  /// The committed manifest could not be read.
+  #[error("cannot read {path}: {source}")]
+  Read {
+    /// The file to check.
+    path: PathBuf,
+    /// The underlying I/O error.
+    source: io::Error,
+  },
+  /// The committed manifest is missing or differs from the rendered bytes.
+  #[error("{path} is out of date: rerun this test with PAVIA_UPDATE_MANIFEST=1")]
+  Stale {
+    /// The file to update.
+    path: PathBuf,
+  },
+}
+
+impl fmt::Debug for CheckError {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fmt::Display::fmt(self, f)
+  }
+}
+
 /// Why a manifest could not be exported.
 #[derive(Debug, Error)]
 #[non_exhaustive]
@@ -215,6 +275,28 @@ const fn side_name(side: Side) -> &'static str {
   match side {
     Side::Server => "server",
     Side::Client => "client",
+  }
+}
+
+fn update_requested(value: Option<&OsStr>) -> bool {
+  value == Some(OsStr::new("1"))
+}
+
+fn check_or_update(name: &str, methods: &MethodRegistry<Handler>, path: &Path, update: bool) -> Result<(), CheckError> {
+  let text = render(name, methods)?;
+  if update {
+    fs::write(path, &text).map_err(ExportError::Io)?;
+  }
+  let limit = text.len() as u64 + 1;
+  let mut bytes = Vec::with_capacity(text.len() + 1);
+  match fs::File::open(path).and_then(|file| file.take(limit).read_to_end(&mut bytes)) {
+    Ok(_) if bytes == text.as_bytes() => Ok(()),
+    Ok(_) => Err(CheckError::Stale { path: path.to_owned() }),
+    Err(error) if error.kind() == io::ErrorKind::NotFound => Err(CheckError::Stale { path: path.to_owned() }),
+    Err(source) => Err(CheckError::Read {
+      path: path.to_owned(),
+      source,
+    }),
   }
 }
 

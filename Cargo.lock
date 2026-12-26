@@ -977,6 +977,7 @@ version = "0.0.0"
 dependencies = [
  "pavia-contract",
  "serde_json",
+ "tempfile",
  "thiserror",
 ]
 
@@ -1059,6 +1060,7 @@ dependencies = [
  "pavia-proto",
  "pavia-vectors",
  "serde_json",
+ "tempfile",
  "thiserror",
  "tokio",
  "tokio-tungstenite",

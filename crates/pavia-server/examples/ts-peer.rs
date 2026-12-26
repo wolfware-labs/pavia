@@ -283,10 +283,10 @@ async fn main() -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
+  use std::env;
   use std::path::PathBuf;
   use std::sync::Arc;
   use std::time::Duration;
-  use std::{env, fs};
 
   use pavia_proto::data::{self, Codec, Value};
   use pavia_proto::error::ErrorStatus;
@@ -558,13 +558,6 @@ mod tests {
   #[test]
   fn keeps_the_committed_manifest_current() {
     let methods = methods().unwrap();
-    if env::var_os("PAVIA_UPDATE_MANIFEST").is_some() {
-      manifest::export("ts-peer", &methods, committed()).unwrap();
-    }
-    let committed = fs::read_to_string(committed()).unwrap_or_default();
-    assert!(
-      manifest::render("ts-peer", &methods).unwrap() == committed,
-      "tests/manifest/ts-peer.json is out of date: run PAVIA_UPDATE_MANIFEST=1 cargo test -p pavia-server --example ts-peer"
-    );
+    manifest::check_committed("ts-peer", &methods, committed()).unwrap();
   }
 }
