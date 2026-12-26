@@ -78,6 +78,15 @@ fn reads_headers_cookies_and_the_peer() {
 }
 
 #[test]
+fn reads_an_inserted_extension_by_type() {
+  let mut extensions = hyper::http::Extensions::new();
+  extensions.insert(7_u64);
+  let context = RequestContext::new(&HeaderMap::new(), extensions, None);
+  assert_eq!(context.extension::<u64>(), Some(&7));
+  assert_eq!(context.extension::<u128>(), None);
+}
+
+#[test]
 fn uses_first_cookie_and_skips_invalid_lines() {
   let mut headers = HeaderMap::new();
   headers.append(header::COOKIE, HeaderValue::from_bytes(b"sid=ignored; x=\xff").unwrap());

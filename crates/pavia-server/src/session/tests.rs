@@ -507,6 +507,7 @@ struct Seen {
   header: Option<Vec<u8>>,
   cookie: Option<String>,
   peer: Option<SocketAddr>,
+  extension: Option<u64>,
 }
 
 struct Recording {
@@ -538,6 +539,7 @@ impl Authenticator for Recording {
       header: context.header("x-pavia-test").map(<[u8]>::to_vec),
       cookie: context.cookie("session").map(str::to_owned),
       peer: context.peer(),
+      extension: context.extension::<u64>().copied(),
     });
     match &self.answer {
       Some(answer) => answer.clone(),
@@ -871,6 +873,25 @@ async fn passes_supplied_peer_to_authenticator() {
 }
 
 #[tokio::test]
+async fn passes_request_extensions_to_authenticator() {
+  let peer = SocketAddr::from(([192, 0, 2, 17], 1234));
+  let auth = Recording::answering(Some(Ok(Principal::anonymous())));
+  let (endpoint, _) = recording_with(
+    &Registry::new(),
+    MethodRegistry::new(),
+    SessionConfig::default(),
+    Arc::clone(&auth),
+    Arc::new(AllowAll),
+  );
+  let mut socket = hosted_upgrade(endpoint, peer, |extensions| {
+    extensions.insert(7_u64);
+  })
+  .await;
+  established(&mut socket).await;
+  assert_eq!(auth.seen()[0].extension, Some(7));
+}
+
+#[tokio::test]
 async fn gives_the_authenticator_the_credential_and_the_upgrade_request() {
   let authenticator = Recording::answering(Some(Ok(Principal::for_user("u-42"))));
   let (mut socket, local, ending) = connect_to(Registry::new(), Arc::clone(&authenticator), SessionConfig::default()).await;
@@ -885,6 +906,7 @@ async fn gives_the_authenticator_the_credential_and_the_upgrade_request() {
       header: Some(b"yes".to_vec()),
       cookie: Some("c00kie".into()),
       peer: Some(local),
+      extension: None,
     }]
   );
 }
