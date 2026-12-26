@@ -3,6 +3,7 @@ import console from "node:console";
 import {
   copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync,
 } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import process from "node:process";
@@ -38,11 +39,18 @@ function options(args) {
   return { print, built, packed: packed && resolve(args[1]), update };
 }
 
-function build(work) {
-  const args = [
-    "pnpm", "--filter", "@pavia/client", "--fail-if-no-match", "run", "build", "--outDir", join(work, "dist"),
-  ];
-  const result = spawnSync("corepack", args, { cwd: here, stdio: ["ignore", 2, 2] });
+function compilerEntry() {
+  const manifest = createRequire(join(here, "package.json")).resolve("@typescript/native/package.json");
+  const { bin } = JSON.parse(readFileSync(manifest, "utf8"));
+  if (typeof bin?.tsc !== "string") throw new Error("@typescript/native has no bin.tsc entry in " + manifest);
+  return resolve(dirname(manifest), bin.tsc);
+}
+
+function build(work, compiler) {
+  const { scripts } = JSON.parse(readFileSync(join(client, "package.json"), "utf8"));
+  if (scripts?.build !== "tsc -p tsconfig.json") throw new Error("unsupported client build script: " + scripts?.build);
+  const args = [compiler, "-p", "tsconfig.json", "--outDir", join(work, "dist")];
+  const result = spawnSync(process.execPath, args, { cwd: client, stdio: ["ignore", 2, 2] });
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error("client build failed");
   copyFileSync(join(client, "package.json"), join(work, "package.json"));
@@ -191,11 +199,12 @@ export function refresh(output, rename = renameSync) {
 
 function main() {
   const { print, built, packed, update } = options(process.argv.slice(2));
-  const version = execFileSync(join(here, "node_modules/.bin/tsc"), ["--version"], { encoding: "utf8" });
+  const compiler = compilerEntry();
+  const version = execFileSync(process.execPath, [compiler, "--version"], { encoding: "utf8" });
   verifyVersions(version.trim().replace(/^Version /, ""), ts.version);
   const work = mkdtempSync(join(tmpdir(), "pavia-typescript-"));
   try {
-    const output = listings(packed || (built ? client : build(work)), packed ? undefined : client);
+    const output = listings(packed || (built ? client : build(work, compiler)), packed ? undefined : client);
     if (print) {
       for (const name of [...output.keys()].sort()) process.stdout.write("=== " + name + " ===\n" + output.get(name));
       return;

@@ -354,7 +354,11 @@ test("a shared variable statement does not expose an unrelated sibling", (t) => 
   assert.doesNotMatch(text, /secret/);
 });
 
-function project(t, { stubCompiler = false } = {}) {
+function link(target, path) {
+  symlinkSync(target, path, "junction");
+}
+
+function project(t, { stubCompiler = false, stubBin = "./bin/tsc.js" } = {}) {
   const { root, entry, write, manifest } = fixture(t);
   const ts = join(root, "clients/typescript");
   const client = join(ts, "packages/client");
@@ -366,18 +370,20 @@ function project(t, { stubCompiler = false } = {}) {
   for (const name of ["dist", "src", "package.json"]) {
     cpSync(join(root, name), join(client, name), { recursive: true });
   }
-  const { packageManager } = JSON.parse(readFileSync(join(import.meta.dirname, "package.json"), "utf8"));
-  write("clients/typescript/package.json", JSON.stringify({ private: true, packageManager }));
-  write("clients/typescript/pnpm-workspace.yaml", "packages: [packages/*]\nverifyDepsBeforeRun: false\n");
   for (const name of ["tsconfig.base.json", "packages/client/tsconfig.json",
     "typescript-api.mjs", "check-typescript-api.mjs"]) {
     copyFileSync(join(import.meta.dirname, name), join(ts, name));
   }
-  mkdirSync(join(ts, "node_modules/.bin"), { recursive: true });
-  const compiler = join(ts, "node_modules/.bin/tsc");
-  if (stubCompiler) writeFileSync(compiler, "#!/bin/sh\necho 'Version 7.0.1'\n", { mode: 0o755 });
-  else symlinkSync(tsc, compiler);
-  symlinkSync(join(import.meta.dirname, "node_modules/typescript"), join(ts, "node_modules/typescript"));
+  mkdirSync(join(ts, "node_modules/@typescript"), { recursive: true });
+  const compiler = join(ts, "node_modules/@typescript/native");
+  if (stubCompiler) {
+    const bin = stubBin ? { tsc: stubBin } : undefined;
+    write("clients/typescript/node_modules/@typescript/native/package.json", JSON.stringify({
+      name: "@typescript/native", exports: { "./package.json": "./package.json" }, bin,
+    }));
+    write("clients/typescript/node_modules/@typescript/native/bin/tsc.js", 'console.log("Version 7.0.1");\n');
+  } else link(join(import.meta.dirname, "node_modules/@typescript/native"), compiler);
+  link(join(import.meta.dirname, "node_modules/typescript"), join(ts, "node_modules/typescript"));
   const update = { PAVIA_UPDATE_PUBLIC_API: "1" };
   function run(args = [], overrides = {}) {
     const env = { ...process.env };
@@ -407,6 +413,20 @@ test("the CLI still checks arguments when import.meta.main is unavailable", (t) 
   const cli = join(root, "clients/typescript/check-typescript-api.mjs");
   writeFileSync(cli, "delete import.meta.main;\n" + readFileSync(cli, "utf8"));
   fail(["--unknown"], /usage: node check-typescript-api/);
+});
+
+test("the CLI refuses a client build script it does not run itself", (t) => {
+  const { client, fail } = project(t);
+  const path = join(client, "package.json");
+  const manifest = JSON.parse(readFileSync(path, "utf8"));
+  manifest.scripts.build = "tsc -p tsconfig.json --noEmit";
+  writeFileSync(path, JSON.stringify(manifest));
+  fail([], /unsupported client build script: tsc -p tsconfig\.json --noEmit/);
+});
+
+test("the CLI names a compiler package that has no tsc entry", (t) => {
+  const { fail } = project(t, { stubCompiler: true, stubBin: null });
+  fail(["--built", "--print"], /@typescript\/native.*bin\.tsc/);
 });
 
 test("the CLI checks both compiler versions before rendering", (t) => {
