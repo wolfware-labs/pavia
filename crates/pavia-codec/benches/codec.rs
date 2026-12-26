@@ -9,6 +9,7 @@
 //! Rust event with encoding and decoding its normalized value.
 //! `codec/typed_shapes` measures `to_value` and `from_value` for scalars, collections, tuples,
 //! derived structs and enums, including skipped fields, catch-alls and conversion errors.
+//! `duplicate_map_key/btree` and `duplicate_map_key/hash` measure repeated keys in map reads.
 //! `wide_struct` includes CBOR encoding on write and measures decoding separately. Its read
 //! and decode inputs each have 24 declared fields and 24 extra fields in reverse order.
 
@@ -444,6 +445,20 @@ fn typed_shapes(c: &mut Criterion) {
   group.finish();
 }
 
+fn repeated_key_read<T: ContractValue + std::fmt::Debug>(
+  group: &mut BenchmarkGroup<'_, WallTime>,
+  name: &str,
+  repeated: &Value,
+  limits: DataLimits,
+) {
+  let read = |v| from_value::<T>(v, limits).unwrap_err();
+  assert_eq!(
+    read(repeated.clone()).problem(),
+    &Problem::Value(ValueError::DuplicateKey("tick".into()))
+  );
+  group.bench_function(name, |b| b.iter_batched(|| repeated.clone(), read, BatchSize::SmallInput));
+}
+
 fn typed_refusals(group: &mut BenchmarkGroup<'_, WallTime>, limits: DataLimits) {
   let malformed = Value::Map(vec![(Value::Text("k".repeat(65_536)), Value::Null)]);
   let bad_key = |v| from_value::<BTreeMap<String, u8>>(v, limits).unwrap_err();
@@ -452,14 +467,9 @@ fn typed_refusals(group: &mut BenchmarkGroup<'_, WallTime>, limits: DataLimits) 
     b.iter_batched(|| malformed.clone(), bad_key, BatchSize::LargeInput)
   });
   let repeated = Value::Map(vec![(text("tick"), Value::Unsigned(1)); 2]);
-  let duplicate = |v| from_value::<Reading>(v, limits).unwrap_err();
-  assert_eq!(
-    duplicate(repeated.clone()).problem(),
-    &Problem::Value(ValueError::DuplicateKey("tick".into()))
-  );
-  group.bench_function("duplicate", |b| {
-    b.iter_batched(|| repeated.clone(), duplicate, BatchSize::SmallInput)
-  });
+  repeated_key_read::<Reading>(group, "duplicate", &repeated, limits);
+  repeated_key_read::<BTreeMap<String, u8>>(group, "duplicate_map_key/btree", &repeated, limits);
+  repeated_key_read::<HashMap<String, u8>>(group, "duplicate_map_key/hash", &repeated, limits);
   let time = Timestamp::from_unix_millis(i64::MAX);
   let invalid_time = || to_value(black_box(&time)).unwrap_err();
   assert_eq!(invalid_time().problem(), &Problem::Value(ValueError::OutOfRange("timestamp")));
