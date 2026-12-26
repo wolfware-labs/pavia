@@ -5,7 +5,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, win32 } from "node:path";
 import process from "node:process";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
@@ -118,6 +118,21 @@ test("a private helper never takes the name of a public declaration", (t) => {
   assert.ok(helper, index);
   assert.notEqual(helper, "Foo$1");
   assert.match(index, new RegExp("f: " + helper.replace("$", "\\$")));
+});
+
+test("toPosix turns the separator of a Windows path into a slash", async () => {
+  const { toPosix } = await import("./typescript-api.mjs");
+  assert.equal(toPosix(win32.join("C:\\pkg", "dist", "index.d.ts"), win32.sep), "C:/pkg/dist/index.d.ts");
+  assert.equal(toPosix("/pkg/dist/index.d.ts"), "/pkg/dist/index.d.ts");
+});
+
+test("the inventory names files with slashes only", (t) => {
+  const { entry, render, write } = fixture(t);
+  write("dist/nested/shared.d.ts", "export interface Item { id: number }");
+  entry(".", 'export type { Item } from "./nested/shared.js";');
+  const inventory = render().get("files.txt");
+  assert.match(inventory, /^dist\/nested\/shared\.d\.ts \.$/m);
+  assert.equal(inventory.includes("\\"), false);
 });
 
 test("qualifies the other entry's State when both entries declare State", (t) => {

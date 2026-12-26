@@ -1,5 +1,5 @@
 import { lstatSync, readFileSync, readdirSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { posix, resolve, sep } from "node:path";
 import { URL } from "node:url";
 import ts from "typescript";
 
@@ -9,8 +9,13 @@ export const MAX_BYTES = 8 * MIB;
 
 const printer = ts.createPrinter({ removeComments: true, newLine: ts.NewLineKind.LineFeed });
 const config = JSON.parse(readFileSync(new URL("./tsconfig.base.json", import.meta.url), "utf8")).compilerOptions;
-const settings = ts.convertCompilerOptionsFromJson(config, import.meta.dirname);
-const lib = dirname(ts.getDefaultLibFilePath(settings.options));
+
+export function toPosix(file, separator = sep) {
+  return file.replaceAll(separator, "/");
+}
+
+const settings = ts.convertCompilerOptionsFromJson(config, toPosix(import.meta.dirname));
+const lib = posix.dirname(ts.getDefaultLibFilePath(settings.options));
 const libraries = new Map();
 
 function readPackage(root, workspace) {
@@ -23,7 +28,7 @@ function readPackage(root, workspace) {
     bytes += stat.size;
     if (bytes > MAX_BYTES) throw new Error(`package exceeds ${MAX_BYTES / MIB} MiB`);
   }
-  const metadata = join(root, "package.json");
+  const metadata = posix.join(root, "package.json");
   account(metadata);
   const { name, type, main, types, exports } = JSON.parse(readFileSync(metadata, "utf8"));
   if (name !== "@pavia/client" || type !== "module" || !exports?.["."]) {
@@ -33,7 +38,7 @@ function readPackage(root, workspace) {
   function visit(dir) {
     if (!lstatSync(dir).isDirectory()) throw new Error("expected a directory: " + dir);
     for (const item of readdirSync(dir, { withFileTypes: true })) {
-      const file = join(dir, item.name);
+      const file = posix.join(dir, item.name);
       if (item.isDirectory()) visit(file);
       else {
         account(file);
@@ -41,7 +46,7 @@ function readPackage(root, workspace) {
       }
     }
   }
-  visit(join(root, "dist"));
+  visit(posix.join(root, "dist"));
   const inventory = [JSON.stringify({ name, type, main, types })];
   const entries = [];
   for (const key of Object.keys(exports).sort()) {
@@ -54,17 +59,17 @@ function readPackage(root, workspace) {
     }
     if (workspace) {
       let path = workspace;
-      for (const part of dirname(source).slice(2).split("/")) {
-        path = join(path, part);
+      for (const part of posix.dirname(source).slice(2).split("/")) {
+        path = posix.join(path, part);
         if (!lstatSync(path).isDirectory()) throw new Error("missing source directory " + path);
       }
-      account(join(workspace, source));
+      account(posix.join(workspace, source));
     }
     function entryTarget(value, suffix) {
-      if (typeof value !== "string" || !value.endsWith(suffix) || !files.has(join(root, value))) {
+      if (typeof value !== "string" || !value.endsWith(suffix) || !files.has(posix.join(root, value))) {
         throw new Error("missing or unsupported " + key + " target: " + value);
       }
-      return join(root, value);
+      return posix.join(root, value);
     }
     inventory.push(key + " " + JSON.stringify(targets));
     entries.push({
@@ -73,7 +78,7 @@ function readPackage(root, workspace) {
     });
   }
   for (const file of [main, types]) {
-    if (typeof file !== "string" || !files.has(join(root, file))) throw new Error("missing target " + file);
+    if (typeof file !== "string" || !files.has(posix.join(root, file))) throw new Error("missing target " + file);
   }
   return { entries, files, inventory };
 }
@@ -91,14 +96,14 @@ function graph(files, js) {
   };
   const names = [...files.keys()].filter((file) => file.endsWith(js ? ".js" : ".d.ts"));
   const host = ts.createCompilerHost(options);
-  const dirs = new Set(names.map(dirname));
+  const dirs = new Set(names.map((name) => posix.dirname(name)));
   const sources = new Set(names);
   host.directoryExists = (dir) => dirs.has(dir) || dir === lib;
   host.fileExists = (file) => sources.has(file);
   host.readFile = (file) => sources.has(file) ? files.get(file) : undefined;
   host.getSourceFile = (file, target) => {
     if (sources.has(file)) return ts.createSourceFile(file, files.get(file), target, true);
-    if (dirname(file) !== lib || !/\/lib\.[\w.-]+\.d\.ts$/.test(file)) return;
+    if (posix.dirname(file) !== lib || !/\/lib\.[\w.-]+\.d\.ts$/.test(file)) return;
     if (!libraries.has(file)) libraries.set(file, ts.createSourceFile(file, readFileSync(file, "utf8"), target, true));
     return libraries.get(file);
   };
@@ -291,7 +296,8 @@ function render(entry, types, names, reached) {
 
 export function listings(root, workspace) {
   check(settings.errors);
-  root = resolve(root);
+  root = toPosix(resolve(root));
+  if (workspace) workspace = toPosix(resolve(workspace));
   const { files, entries, inventory } = readPackage(root, workspace);
   const types = graph(files, false);
   const names = bind(entries, types, graph(files, true));
