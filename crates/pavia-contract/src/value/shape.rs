@@ -3,6 +3,10 @@ use crate::manifest::shown;
 use crate::name::is_valid_manifest_name;
 use crate::schema::{Enum, Struct};
 
+pub(super) fn duplicate_key(key: &str) -> ValueError {
+  ValueError::DuplicateKey(shown(key).to_string())
+}
+
 mod sealed {
   pub trait Sealed {}
 }
@@ -263,7 +267,7 @@ impl<'a, M: ValueModel> Form<'a, M> {
       }
     };
     match repeated {
-      Some(key) => Err(ValueError::DuplicateKey(shown(key).to_string())),
+      Some(key) => Err(duplicate_key(key)),
       None => Ok(()),
     }
   }

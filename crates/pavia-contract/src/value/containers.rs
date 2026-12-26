@@ -87,7 +87,7 @@ impl<T: ContractValue> ContractValue for BTreeMap<String, T> {
           entry.insert(value);
           Ok(())
         }
-        btree_map::Entry::Occupied(entry) => Err(ValueError::DuplicateKey(crate::manifest::shown(entry.key()).to_string())),
+        btree_map::Entry::Occupied(entry) => Err(entry.remove_entry().0),
       },
     )
   }
@@ -112,7 +112,7 @@ impl<T: ContractValue, S: BuildHasher + Default + 'static> ContractValue for Has
           entry.insert(value);
           Ok(())
         }
-        hash_map::Entry::Occupied(entry) => Err(ValueError::DuplicateKey(crate::manifest::shown(entry.key()).to_string())),
+        hash_map::Entry::Occupied(entry) => Err(entry.remove_entry().0),
       },
     )
   }

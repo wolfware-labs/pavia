@@ -120,6 +120,29 @@ fn entry(name: &str, number: i128) -> (Value, Value) {
 }
 
 #[test]
+fn custom_map_insert_returns_the_repeated_key_for_display() {
+  let key = format!("\n{}", "x".repeat(299));
+  let input = Value(Node::Map(vec![entry(&key, 1), entry(&key, 2)]));
+  let mut cx = ValueContext::<Value>::new(2, 1, 4096);
+  let result = cx.read_map(
+    input,
+    |len, slot| len.checked_mul(slot).ok_or(ValueError::OverBudget),
+    |len| Ok(Vec::<(String, u8)>::with_capacity(len)),
+    |entries, name, value| {
+      if entries.iter().any(|(existing, _)| existing == &name) {
+        return Err(name);
+      }
+      entries.push((name, value));
+      Ok(())
+    },
+  );
+  assert_eq!(
+    result,
+    Err(ValueError::DuplicateKey(pavia_contract::manifest::shown(&key).to_string()))
+  );
+}
+
+#[test]
 fn maps_refuse_non_text_keys_before_duplicates() {
   let input = || {
     Value(Node::Map(vec![

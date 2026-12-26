@@ -288,19 +288,19 @@ impl<M: ValueModel> ValueContext<M> {
   }
 
   /// Reads a map with text keys. `storage` computes the byte charge from the entry count
-  /// and slot size before `allocate` reserves space. `insert` must reject repeated keys.
+  /// and slot size before `allocate` reserves space. `insert` returns `Err(key)` on a repeat.
   ///
   /// # Errors
   ///
-  /// Returns the errors of [`Form::map`], [`ValueError::TooDeep`] at the container limit,
-  /// [`ValueError::OverBudget`] if storage exceeds the budget, or an error from the model,
-  /// a child conversion or a callback.
+  /// Returns [`ValueError::DuplicateKey`] for a repeat, [`ValueError::TooDeep`] at the container limit,
+  /// or [`ValueError::OverBudget`] if storage exceeds the budget. Propagates errors from [`Form::map`],
+  /// the model, child conversions, `storage` and `allocate`.
   pub fn read_map<T: ContractValue, D>(
     &mut self,
     value: M::Value,
     storage: impl FnOnce(usize, usize) -> Result<usize, ValueError>,
     allocate: impl FnOnce(usize) -> Result<D, ValueError>,
-    insert: impl Fn(&mut D, String, T) -> Result<(), ValueError>,
+    mut insert: impl FnMut(&mut D, String, T) -> Result<(), String>,
   ) -> Result<D, ValueError> {
     self.container(|cx| {
       let node = M::split(value);
@@ -316,7 +316,7 @@ impl<M: ValueModel> ValueContext<M> {
       for (key, item) in entries {
         let key = Form::<M>::into_key(key)?;
         let value = cx.key(&key, |cx| cx.read(item))?;
-        insert(&mut map, key, value)?;
+        insert(&mut map, key, value).map_err(|key| super::shape::duplicate_key(&key))?;
       }
       Ok(map)
     })
