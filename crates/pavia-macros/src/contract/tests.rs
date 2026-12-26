@@ -51,7 +51,8 @@ fn expansion_reads_through_shape_operations() {
     "relay :: __private :: write_catch_all",
     "relay :: Choice",
     "relay :: __private :: Chosen",
-    "relay :: VariantShape",
+    r#"relay :: VariantShape :: unit ("Empty")"#,
+    r#"relay :: VariantShape :: data ("Text")"#,
     "__pavia_payload . read_record",
     "__pavia_payload . read_tuple",
   ] {
