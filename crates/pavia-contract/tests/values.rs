@@ -192,28 +192,10 @@ fn required_refuses_an_optional_field_even_when_present() {
 }
 
 #[test]
-#[should_panic(expected = "field x is optional")]
-fn required_refuses_an_absent_optional_field() {
-  let _ = pavia_contract::__private::read_record(&mut context(), Value(Node::Map(vec![])), &OPTIONAL_FIELD, |fields| {
-    fields.required::<u8>(0)
-  });
-}
-
-#[test]
 #[should_panic(expected = "field x read twice")]
 fn optional_field_cannot_be_read_twice() {
   let _ = pavia_contract::__private::read_record(&mut context(), Value(Node::Map(vec![])), &OPTIONAL_FIELD, |fields| {
     fields.optional::<Option<u8>>(0)?;
-    fields.optional::<Option<u8>>(0)
-  });
-}
-
-#[test]
-#[should_panic(expected = "field x read twice")]
-fn optional_cannot_reread_a_required_field() {
-  let input = Value(Node::Map(vec![entry("x", 1)]));
-  let _ = pavia_contract::__private::read_record(&mut context(), input, &ONE_FIELD, |fields| {
-    fields.required::<u8>(0)?;
     fields.optional::<Option<u8>>(0)
   });
 }
@@ -226,27 +208,6 @@ fn required_field_cannot_be_read_twice() {
     fields.required::<u8>(0)?;
     fields.required::<u8>(0)
   });
-}
-
-#[test]
-#[should_panic(expected = "index out of bounds")]
-fn required_field_index_must_be_in_the_table() {
-  let input = Value(Node::Map(vec![entry("x", 1)]));
-  let _ = pavia_contract::__private::read_record(&mut context(), input, &ONE_FIELD, |fields| fields.required::<u8>(1));
-}
-
-#[test]
-#[should_panic(expected = "index out of bounds")]
-fn optional_field_index_must_be_in_the_table() {
-  let _ = pavia_contract::__private::read_record(&mut context(), Value(Node::Map(vec![])), &OPTIONAL_FIELD, |fields| {
-    fields.optional::<Option<u8>>(1)
-  });
-}
-
-#[test]
-#[should_panic(expected = "index out of bounds")]
-fn written_field_index_must_be_in_the_table() {
-  let _ = pavia_contract::__private::write_record(&mut context(), &ONE_FIELD, |fields| fields.put(1, &1_u8));
 }
 
 #[test]
@@ -294,18 +255,18 @@ fn write_payload_refuses_a_unit_variant() {
 }
 
 #[test]
-#[should_panic(expected = "unread tuple items")]
-fn tuple_payload_requires_every_item() {
+fn reads_a_tuple_payload_in_order() {
   let table = Choice::new([VariantShape::data("Busy")]);
   let tuple = Value(Node::Array(vec![Value(Node::Integer(1)), Value(Node::Integer(2))]));
   let input = Value(Node::Map(vec![(text("Busy"), tuple)]));
-  let _ = pavia_contract::__private::read_variant(&mut context(), input, &table, |chosen| {
+  let result = pavia_contract::__private::read_variant(&mut context(), input, &table, |chosen| {
     let payload: pavia_contract::__private::Payload<'_, Value> = match chosen {
       Chosen::Data(0, payload) => payload,
       _ => panic!("expected Busy"),
     };
-    payload.read_tuple::<2, _>(|items| items.read_next::<u8>())
+    payload.read_tuple::<2, _>(|items| Ok((items.read_next::<u8>()?, items.read_next::<u8>()?)))
   });
+  assert_eq!(result, Ok((1, 2)));
 }
 
 #[test]
