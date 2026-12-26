@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, HashMap};
 
-use pavia_contract::{Contract, FieldShape, Node, Record, ValueContext, ValueError, ValueModel};
+use pavia_contract::{
+  Choice, Chosen, Contract, Extras, FieldShape, Form, Keys, Node, Record, ValueContext, ValueError, ValueModel, VariantShape,
+};
 
 #[derive(Debug)]
 struct Value(Node<Self>);
@@ -162,12 +164,111 @@ fn maps_refuse_non_text_keys_before_duplicates() {
   );
 }
 
+const ONE_FIELD: Record<1> = Record::new([FieldShape::required("x")]);
+
+fn context() -> ValueContext<Value> {
+  ValueContext::new(3, 2, 0)
+}
+
+#[test]
+#[should_panic(expected = "required field x was not written")]
+fn write_record_requires_every_required_field() {
+  let _ = context().write_record(&ONE_FIELD, |_| Ok(()));
+}
+
+#[test]
+#[should_panic(expected = "field x read twice or not present")]
+fn required_field_cannot_be_read_twice() {
+  let input = Value(Node::Map(vec![entry("x", 1)]));
+  let _ = context().read_record(input, &ONE_FIELD, |fields| {
+    fields.required::<u8>(0)?;
+    fields.required::<u8>(0)
+  });
+}
+
+#[test]
+#[should_panic(expected = "index out of bounds")]
+fn required_field_index_must_be_in_the_table() {
+  let input = Value(Node::Map(vec![entry("x", 1)]));
+  let _ = context().read_record(input, &ONE_FIELD, |fields| fields.required::<u8>(1));
+}
+
+#[test]
+#[should_panic(expected = "index out of bounds")]
+fn optional_field_index_must_be_in_the_table() {
+  let table = Record::new([FieldShape::optional("x")]);
+  let _ = context().read_record(Value(Node::Map(vec![])), &table, |fields| fields.optional::<Option<u8>>(1));
+}
+
+#[test]
+#[should_panic(expected = "index out of bounds")]
+fn written_field_index_must_be_in_the_table() {
+  let _ = context().write_record(&ONE_FIELD, |fields| fields.put(1, &1_u8));
+}
+
+#[test]
+#[should_panic(expected = "unread tuple items")]
+fn read_tuple_requires_every_item() {
+  let input = Value(Node::Array(vec![Value(Node::Integer(1))]));
+  let _ = context().read_tuple::<1, _>(input, |_| Ok(()));
+}
+
+#[test]
+#[should_panic(expected = "wrong number of tuple items")]
+fn write_tuple_requires_every_item() {
+  let _ = context().write_tuple::<2>(|items| items.put(&1_u8));
+}
+
+#[test]
+#[should_panic(expected = "tuple has no more items")]
+fn read_next_stops_at_the_end() {
+  let input = Value(Node::Array(vec![Value(Node::Integer(1))]));
+  let _ = context().read_tuple::<1, _>(input, |items| {
+    items.read_next::<u8>()?;
+    items.read_next::<u8>()
+  });
+}
+
+#[test]
+#[should_panic(expected = "variant Busy requires a payload")]
+fn write_unit_refuses_a_data_variant() {
+  let table = Choice::new([VariantShape::data("Busy")]);
+  let _ = context().write_unit(&table, 0);
+}
+
+#[test]
+#[should_panic(expected = "variant Idle has no payload")]
+fn write_payload_refuses_a_unit_variant() {
+  let table = Choice::new([VariantShape::unit("Idle")]);
+  let _ = context().write_payload(&table, 0, |cx| cx.write(&1_u8));
+}
+
+#[test]
+#[should_panic(expected = "unread tuple items")]
+fn tuple_payload_requires_every_item() {
+  let table = Choice::new([VariantShape::data("Busy")]);
+  let tuple = Value(Node::Array(vec![Value(Node::Integer(1)), Value(Node::Integer(2))]));
+  let input = Value(Node::Map(vec![(text("Busy"), tuple)]));
+  let _ = context().read_variant(input, &table, |chosen| {
+    let Chosen::Data(0, payload) = chosen else {
+      panic!("expected Busy")
+    };
+    payload.read_tuple::<2, _>(|items| items.read_next::<u8>())
+  });
+}
+
+#[test]
+#[should_panic(expected = "assertion `left == right` failed")]
+fn record_needs_one_slot_per_field() {
+  let input = Node::Map(vec![entry("x", 1)]);
+  let _ = Form::<Value>::of_split(&Ok(input)).record(&ONE_FIELD, Keys::Unique, Extras::Ignore, &mut []);
+}
+
 #[test]
 fn hand_written_record_counts_container_depth() {
-  let table = Record::new([FieldShape::required("x")]);
   let read = |depth| {
     let input = Value(Node::Map(vec![entry("x", 7)]));
-    ValueContext::<Value>::new(2, depth, 0).read_record(input, &table, |fields| fields.required::<u8>(0))
+    ValueContext::<Value>::new(2, depth, 0).read_record(input, &ONE_FIELD, |fields| fields.required::<u8>(0))
   };
   assert_eq!(read(0), Err(ValueError::TooDeep));
   assert_eq!(read(1), Ok(7));

@@ -56,8 +56,8 @@ impl<M: ValueModel> ValueContext<M> {
   ///
   /// # Errors
   ///
-  /// Returns the errors of [`Form::record`], [`ValueError::TooDeep`] at the container limit,
-  /// or the error from the model or `build`.
+  /// Returns [`ValueError::MissingField`] for a missing required field, the other errors of
+  /// [`Form::record`], [`ValueError::TooDeep`] at the container limit or the error from the model or `build`.
   pub fn read_record<const N: usize, T>(
     &mut self,
     value: M::Value,
@@ -88,8 +88,11 @@ impl<M: ValueModel> ValueContext<M> {
   ///
   /// # Errors
   ///
-  /// Returns [`ValueError::TooDeep`] at the container limit, [`ValueError::MissingField`]
-  /// for a required field left unwritten, or the error from the model or `write`.
+  /// Returns [`ValueError::TooDeep`] at the container limit or the error from the model or `write`.
+  ///
+  /// # Panics
+  ///
+  /// Panics if `write` succeeds without writing every required field.
   pub fn write_record<const N: usize>(
     &mut self,
     table: &Record<N>,
@@ -106,8 +109,8 @@ impl<M: ValueModel> ValueContext<M> {
       for (field, item) in table.0.iter().zip(fields.values) {
         if let Some(item) = item {
           entries.push((M::join(Node::Text(field.name.to_owned()))?, item));
-        } else if !field.optional {
-          return Err(ValueError::MissingField(field.name.to_owned()));
+        } else {
+          assert!(field.optional, "required field {} was not written", field.name);
         }
       }
       M::join(Node::Map(entries))
@@ -157,7 +160,7 @@ impl<M: ValueModel> ValueContext<M> {
   /// Panics if `index` does not identify a unit variant in `table`.
   pub fn write_unit<const N: usize>(&mut self, table: &Choice<N>, index: usize) -> Result<M::Value, ValueError> {
     let variant = &table.variants[index];
-    assert!(!variant.data);
+    assert!(!variant.data, "variant {} requires a payload", variant.name);
     M::join(Node::Text(variant.name.to_owned()))
   }
 
@@ -177,7 +180,7 @@ impl<M: ValueModel> ValueContext<M> {
     write: impl FnOnce(&mut Self) -> Result<M::Value, ValueError>,
   ) -> Result<M::Value, ValueError> {
     let variant = &table.variants[index];
-    assert!(variant.data);
+    assert!(variant.data, "variant {} has no payload", variant.name);
     self.container(|cx| {
       let value = cx.field(variant.name, write)?;
       M::join(Node::Map(vec![(M::join(Node::Text(variant.name.to_owned()))?, value)]))
@@ -394,16 +397,16 @@ impl<M: ValueModel, const N: usize> FieldReader<'_, M, N> {
   ///
   /// # Errors
   ///
-  /// Returns [`ValueError::MissingField`] if the value is unavailable, or the child conversion error.
+  /// Propagates errors from the child conversion.
   ///
   /// # Panics
   ///
-  /// Panics if `index` is outside the table.
+  /// Panics if `index` is outside the table or the field was already read or is absent.
   pub fn required<T: ContractValue>(&mut self, index: usize) -> Result<T, ValueError> {
     let name = self.table.0[index].name;
-    let item = self.values[index]
-      .take()
-      .ok_or_else(|| ValueError::MissingField(name.to_owned()))?;
+    let Some(item) = self.values[index].take() else {
+      panic!("field {name} read twice or not present")
+    };
     self.cx.field(name, |cx| cx.read(item))
   }
 
