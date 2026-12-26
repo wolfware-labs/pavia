@@ -143,6 +143,7 @@ fn maps_refuse_non_text_keys_before_duplicates() {
   );
 }
 
+const CHOICE: Choice<2> = Choice::new([VariantShape::unit("Idle"), VariantShape::data("Busy")]);
 const ONE_FIELD: Record<1> = Record::new([FieldShape::required("x")]);
 const OPTIONAL_FIELD: Record<1> = Record::new([FieldShape::optional("x")]);
 
@@ -220,15 +221,71 @@ fn shape_rules_return_the_checked_parts() {
   assert!(matches!(&slots[1], Some(FieldValue::Optional(None))));
   assert!(matches!(&slots[2], Some(FieldValue::Optional(Some((name, Value(Node::Integer(3)))))) if name == "z"));
 
-  let table = Choice::new([VariantShape::unit("Idle"), VariantShape::data("Busy")]).open();
+  let table = CHOICE.open();
   let declared = owned(Node::Map(vec![entry("Busy", 7)]))
     .variant(&table, Reading::Normalized)
     .unwrap();
   assert!(matches!(declared, Variant::Declared { index: 1, name, payload: Some(Value(Node::Integer(7))) } if name == "Busy"));
-  let other = owned(Node::Map(vec![entry("New", 9)]))
-    .variant(&table, Reading::WireDecode)
-    .unwrap();
-  assert!(matches!(other, Variant::Undeclared(name) if name == "New"));
+}
+
+#[test]
+fn reads_variants_against_schema_and_rust_tables() {
+  use pavia_contract::Reading::{Normalized, WireDecode};
+  use pavia_contract::{Variant, VariantTable, schema};
+
+  #[derive(Debug)]
+  enum Expected {
+    Idle,
+    Busy,
+    Undeclared,
+    Unknown(&'static str),
+  }
+
+  fn check<T: VariantTable>(closed: &T, open: &T) {
+    use Expected::{Busy, Idle, Undeclared, Unknown};
+
+    let data = |name, value| Value(Node::Map(vec![entry(name, value)]));
+    for (table, input, reading, expected) in [
+      (closed, text("Idle"), Normalized, Idle),
+      (closed, data("Busy", 7), Normalized, Busy),
+      (closed, text("New"), WireDecode, Unknown("New")),
+      (closed, text("New"), Normalized, Unknown("New")),
+      (open, text("New"), WireDecode, Undeclared),
+      (open, data("New", 9), WireDecode, Undeclared),
+      (open, data("New", 9), Normalized, Unknown("New")),
+      (open, text("1New"), WireDecode, Unknown("1New")),
+    ] {
+      let result = OwnedForm::<Value>::of_split(Value::split(input)).variant(table, reading);
+      match (expected, result) {
+        (
+          Idle,
+          Ok(Variant::Declared {
+            index: 0,
+            name,
+            payload: None,
+          }),
+        ) => assert_eq!(name, "Idle"),
+        (
+          Busy,
+          Ok(Variant::Declared {
+            index: 1,
+            name,
+            payload: Some(Value(Node::Integer(7))),
+          }),
+        ) => assert_eq!(name, "Busy"),
+        (Undeclared, Ok(Variant::Undeclared(name))) => assert_eq!(name, "New"),
+        (Unknown(name), Err(error)) => assert_eq!(error, ValueError::UnknownVariant(name.into())),
+        (expected, actual) => panic!("expected {expected:?}, got {actual:?} for {reading:?}"),
+      }
+    }
+  }
+
+  let schema = schema::Enum::new(vec![
+    schema::Variant::unit("Idle"),
+    schema::Variant::new("Busy", schema::Type::from(schema::Primitive::U8)),
+  ]);
+  check(&schema, &schema.clone().open());
+  check(&CHOICE, &CHOICE.open());
 }
 
 #[test]
