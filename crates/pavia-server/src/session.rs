@@ -198,10 +198,16 @@ impl Drop for PendingRequest {
 /// state in the authenticator and authorizer.
 ///
 /// The session takes the request context from the transport and releases it when authentication
-/// ends, before WELCOME or REJECT. If dropping the context panics once the authenticator has
-/// returned, the session logs `request context drop panicked` and closes with INTERNAL, whatever
-/// the authenticator answered. Before HELLO, or as the session ends, it logs the panic and keeps
-/// its original close reason, such as HANDSHAKE_TIMEOUT.
+/// ends, before WELCOME or REJECT. When dropping the context panics, what follows depends on
+/// when the drop happens:
+///
+/// - The authenticator returned, accepting or rejecting: the session logs
+///   `request context drop panicked` and closes with INTERNAL, whatever the authenticator answered.
+/// - The authenticator itself panicked: the drop panic is not reported. Only the authenticator's
+///   panic is logged, and the session closes with INTERNAL.
+/// - The session ends first, before HELLO or while the authenticator has not returned (a bad
+///   HELLO, the handshake deadline, a lost connection): the session logs the drop panic and keeps
+///   its original close reason, such as HANDSHAKE_TIMEOUT.
 ///
 /// When a deadline has passed and a whole message is already readable, the message goes in
 /// first: a late poll of this task is not the peer's silence. Past the idle deadline, a waiting
