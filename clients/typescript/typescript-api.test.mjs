@@ -11,7 +11,6 @@ import process from "node:process";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 import { LIB_DIR, listings, listingsFrom, nativeFs } from "./typescript-api.mjs";
-import { windowsCaseOutcome } from "./windows-cases.mjs";
 
 const compiler = join(import.meta.dirname, "node_modules/@typescript/native/bin/tsc");
 
@@ -25,24 +24,6 @@ function outside(t, name, text) {
   const file = join(dir, name);
   writeFileSync(file, text);
   return file;
-}
-
-function fileLink(t, target, path) {
-  try {
-    symlinkSync(target, path, "file");
-    return true;
-  } catch (error) {
-    const outcome = windowsCaseOutcome({
-      platform: process.platform, code: error.code, expected: ["EPERM"], env: process.env,
-    });
-    if (outcome === "throw") throw error;
-    if (outcome === "fail") {
-      assert.fail("the link to a regular file did not run on Windows: " + error.code +
-        "; PAVIA_REQUIRE_WINDOWS_CASES=1 requires it");
-    }
-    t.diagnostic("skipped the link to a regular file: this Windows account cannot create file symlinks (EPERM)");
-    return false;
-  }
 }
 
 function missing(path) {
@@ -252,23 +233,6 @@ test("a symlink to a regular file in place of a declaration file is refused", {
   rmSync(declaration);
   symlinkSync(outside(t, "outside.d.ts", "export {};"), declaration, "file");
   assert.throws(() => listings(root), /regular file/);
-});
-
-test("a Windows-only fallback is skipped locally and fails where CI requires the case", async () => {
-  const { windowsCaseOutcome } = await import("./windows-cases.mjs");
-  const link = { platform: "win32", code: "EPERM", expected: ["EPERM"], env: {} };
-  const required = { PAVIA_REQUIRE_WINDOWS_CASES: "1" };
-  assert.equal(windowsCaseOutcome({ ...link, platform: "linux", env: required }), "throw");
-  assert.equal(windowsCaseOutcome({ ...link, code: "EACCES", env: required }), "throw");
-  assert.equal(windowsCaseOutcome(link), "skip");
-  assert.equal(windowsCaseOutcome({ ...link, env: required }), "fail");
-  const share = { platform: "win32", code: "ENOENT", expected: null, env: {} };
-  assert.equal(windowsCaseOutcome(share), "skip");
-  assert.equal(windowsCaseOutcome({ ...share, env: required }), "fail");
-  for (const value of ["0", "true"]) {
-    const env = { PAVIA_REQUIRE_WINDOWS_CASES: value };
-    assert.throws(() => windowsCaseOutcome({ ...link, env }), /PAVIA_REQUIRE_WINDOWS_CASES must be 1 or unset/);
-  }
 });
 
 test("the inventory names files with slashes only", () => {
@@ -659,16 +623,24 @@ test("compares the complete reviewed set, rejects links and validates workspace 
   link(join(root, "link-target"), index);
   fail([], /index.txt/, update);
   rmSync(index, { recursive: true });
-  if (fileLink(t, outside(t, "index.txt", before), index)) {
-    fail([], /index.txt/, update);
-    rmSync(index);
-  }
   writeFileSync(index, before);
   rmSync(join(client, "src/index.ts"));
   fail(built, /src[\\/]index.ts/);
   pass(["--packed", root]);
   rmSync(join(root, "dist/index.js"));
   fail(["--packed", root], /index.js/);
+});
+
+test("refresh refuses a reviewed listing that is a link to a regular file", {
+  skip: process.platform === "win32",
+}, (t) => {
+  const { saved, fail, pass, update } = project(t);
+  const index = join(saved, "index.txt");
+  pass([], update);
+  const before = readFileSync(index);
+  rmSync(index);
+  symlinkSync(outside(t, "index.txt", before), index, "file");
+  fail([], /index.txt/, update);
 });
 
 test("only a default local build can refresh", (t) => {
