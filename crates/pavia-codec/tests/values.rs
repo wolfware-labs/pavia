@@ -330,6 +330,44 @@ fn charges_hash_map_buckets_before_reserving() {
 }
 
 #[test]
+fn bounds_keys_in_duplicate_and_unknown_field_errors() {
+  use pavia_contract::manifest::shown;
+
+  let mut table = TypeTable::new();
+  let point = table.add::<derived::Point>();
+  let map = table.add::<BTreeMap<String, u8>>();
+  let types = table.finish().unwrap();
+  let write = |ty: &Type, value: &Value| encode(ty, &types, value, Codec::Cbor).unwrap_err();
+  let limits = DataLimits::default();
+
+  for (key, expected) in [
+    ("x".repeat(65_536), format!("{}…", "x".repeat(255))),
+    ("a\n\"b".into(), r#"a\n"b"#.into()),
+  ] {
+    let name = shown(&key).to_string();
+    assert_eq!(name, expected);
+    let entry = (Value::Text(key), Value::Unsigned(1));
+    let single = Value::Map(vec![entry.clone()]);
+    let unknown = write(&point, &single);
+    assert_eq!(unknown.at(), "$");
+    assert_eq!(unknown.problem(), &Problem::Value(ValueError::UnknownField(name.clone())));
+
+    let repeated = Value::Map(vec![entry.clone(), entry]);
+    let duplicate = Problem::Value(ValueError::DuplicateKey(name));
+    for error in [
+      write(&map, &repeated),
+      write(&point, &repeated),
+      from_value::<derived::Point>(repeated.clone(), limits).unwrap_err(),
+      from_value::<BTreeMap<String, u8>>(repeated.clone(), limits).unwrap_err(),
+      from_value::<HashMap<String, u8>>(repeated, limits).unwrap_err(),
+    ] {
+      assert_eq!(error.at(), "$");
+      assert_eq!(error.problem(), &duplicate);
+    }
+  }
+}
+
+#[test]
 fn checks_both_map_implementations() {
   let text = |k: &str| Value::Text(k.to_owned());
   let pair = (text("key"), Value::Unsigned(1));
