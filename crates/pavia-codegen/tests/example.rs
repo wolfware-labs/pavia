@@ -30,16 +30,19 @@ fn keeps_current_in(root: &Path, manifest: &str, naming: Naming, modules: &[&str
   let manifest = fs::read_to_string(root.join(manifest)).unwrap();
   let code = generate_with(&Manifest::read(&manifest).unwrap(), naming).unwrap();
   for module in modules {
-    let committed = root.join(module);
-    if update {
-      fs::write(&committed, &code).unwrap();
-    }
-    assert_eq!(
-      fs::read_to_string(&committed).unwrap_or_else(|error| panic!("{module}: {error}")),
-      code,
-      "{module}: regenerate with PAVIA_UPDATE_GENERATED=1"
-    );
+    check_module(&root.join(module), module, &code, update);
   }
+}
+
+fn check_module(committed: &Path, module: &str, code: &str, update: bool) {
+  if update {
+    fs::write(committed, code).unwrap();
+  }
+  assert_eq!(
+    fs::read_to_string(committed).unwrap_or_else(|error| panic!("{module}: {error}")),
+    code,
+    "{module}: regenerate with PAVIA_UPDATE_GENERATED=1"
+  );
 }
 
 fn update_requested(value: Option<&OsStr>) -> bool {
