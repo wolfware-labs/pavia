@@ -1,0 +1,5 @@
+error: service methods must be async and client declarations must be synchronous
+ --> tests/ui/attributes/reject_service.rs:3:8
+  |
+3 |     fn greet(&self);
+  |        ^^^^^

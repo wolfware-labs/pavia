@@ -5,7 +5,8 @@
 //! [`Manifest::render`] checks it and writes its JSON. The model leaves out what §12.2 forbids instead of
 //! checking for it: a notification has no shape or result types, an absent optional field has no `null` to
 //! write, and a field equal to its default (`"returns": "unit"`, `"idempotent": false`, `"history": false`,
-//! an empty `params`) is never written. What the model can hold but §12.1 and §12.2 forbid,
+//! `"open": false`, `"optional": false`, an empty `params`) is never written.
+//! What the model can hold but §12.1 and §12.2 forbid,
 //! [`Manifest::validate`] reports: a name outside the grammar or longer than [`MAX_NAME_BYTES`],
 //! a `ref` to no named type, an `Option` of `unit` (directly or through aliases), an `optional` field whose
 //! type is not an `option`, an open enum with a variant named `Unknown`, an alias that leads back to itself,
@@ -37,11 +38,15 @@ use std::fmt;
 use serde_json::{Map, Value};
 use thiserror::Error;
 
+use crate::fingerprint::{hash_normative, normative};
 use crate::name;
 use crate::schema::{Definition, Primitive, Struct, Type, Types};
 use crate::table::{Chain, Chains};
 
-mod read;
+mod diff;
+pub(crate) mod read;
+
+pub use diff::{Change, Diff, DiffError, MAX_REPORTED_CHANGES, Rule, Segment};
 
 pub use read::ReadError;
 
@@ -75,6 +80,31 @@ const FIELD_STEP: usize = 4;
 
 /// The manifest format version this crate writes, the top-level `pavia` key.
 pub const FORMAT_VERSION: u64 = 1;
+
+/// A validated manifest with its original tree and verified fingerprint.
+///
+/// [`Document::read`] requires the canonical form of §12.5. Use [`Manifest::read`] for
+/// input that may spell out defaults or list named entries in a different order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Document {
+  manifest: Manifest,
+  source: Value,
+  fingerprint: [u8; 32],
+}
+
+impl Document {
+  /// The validated model. Some documentation lives only in the source document.
+  #[must_use]
+  pub const fn manifest(&self) -> &Manifest {
+    &self.manifest
+  }
+
+  /// The fingerprint shared by the source and model.
+  #[must_use]
+  pub const fn fingerprint(&self) -> [u8; 32] {
+    self.fingerprint
+  }
+}
 
 /// A contract manifest (§12.2).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -256,10 +286,10 @@ impl Manifest {
   /// manifest read from compact text has a fingerprint even when its pretty form is past the bound.
   pub fn fingerprint(&self) -> Result<[u8; 32], Vec<ManifestError>> {
     self.validate()?;
-    Ok(crate::fingerprint::fingerprint(&self.to_json()).expect("the writer's output is in canonical form"))
+    Ok(hash_normative(&normative(&self.to_json())))
   }
 
-  fn to_json(&self) -> Value {
+  pub(crate) fn to_json(&self) -> Value {
     let mut manifest = Map::new();
     manifest.insert("pavia".into(), Value::from(FORMAT_VERSION));
     manifest.insert("name".into(), Value::from(self.name.as_str()));

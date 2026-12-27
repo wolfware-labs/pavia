@@ -19,8 +19,14 @@ pavia-server.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "time"] }
 
 [dev-dependencies]
+ciborium = "0.2.2"
+futures-util = { workspace = true, features = ["std"] }
+hyper.workspace = true
+pavia-vectors = { path = "../crates/pavia-vectors" }
+serde_json.workspace = true
 tempfile = "3.27.0"
-tokio = { workspace = true, features = ["io-util", "test-util"] }
+tokio = { workspace = true, features = ["io-util", "sync", "test-util"] }
+tokio-tungstenite.workspace = true
 tower = { version = "0.5.3", features = ["util"] }
 
 [[example]]

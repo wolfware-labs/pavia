@@ -1,7 +1,9 @@
-use std::io;
+#[path = "../tests/support/log.rs"]
+mod log;
+
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -15,19 +17,15 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 
-use tracing::dispatcher::DefaultGuard;
-use tracing::subscriber::NoSubscriber;
-use tracing::{Dispatch, Level};
-
 use crate::broker::memory::InMemory;
 use crate::broker::{Broker, BrokerError, Envelope, Locating, NodeId, Publishing, Topic};
 use crate::methods::MethodName;
 use crate::sessions::{Handle, Inbox, Registry};
 use crate::websocket::{Endpoint, Transport};
+pub(crate) use log::{Captured, capture_log, capture_log_at};
 
 #[derive(pavia_contract::Contract)]
 #[pavia(open)]
-#[expect(dead_code, reason = "only the contract definition is used")]
 pub(crate) enum Status {
   Idle,
   #[pavia(catch_all)]
@@ -35,7 +33,6 @@ pub(crate) enum Status {
 }
 
 #[derive(pavia_contract::Contract)]
-#[expect(dead_code, reason = "only the contract definition is used")]
 pub(crate) struct Event {
   status: Status,
 }
@@ -234,26 +231,6 @@ impl Broker for Recorder {
   }
 }
 
-#[derive(Clone, Default)]
-pub(crate) struct Captured(Arc<Mutex<Vec<u8>>>);
-
-impl Captured {
-  pub(crate) fn text(&self) -> String {
-    String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
-  }
-}
-
-impl io::Write for Captured {
-  fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-    self.0.lock().unwrap().extend_from_slice(bytes);
-    Ok(bytes.len())
-  }
-
-  fn flush(&mut self) -> io::Result<()> {
-    Ok(())
-  }
-}
-
 /// Flushing a log writer preserves the text written through its clone.
 #[test]
 fn flushing_keeps_the_captured_text() {
@@ -264,27 +241,4 @@ fn flushing_keeps_the_captured_text() {
   writer.write_all(b"one log line\n").unwrap();
   writer.flush().unwrap();
   assert_eq!(captured.text(), "one log line\n");
-}
-
-/// Captures this thread's log until the guard drops.
-///
-/// tracing-core asks only the current thread's subscriber for a new callsite's
-/// interest while one dispatcher is registered, so a test without a subscriber
-/// that reaches a callsite first would disable it for every test. The idle
-/// dispatcher kept in `OTHER` makes it ask every registered subscriber instead.
-pub(crate) fn capture_log() -> (Captured, DefaultGuard) {
-  capture_log_at(Level::INFO)
-}
-
-pub(crate) fn capture_log_at(level: Level) -> (Captured, DefaultGuard) {
-  static OTHER: OnceLock<Dispatch> = OnceLock::new();
-  OTHER.get_or_init(|| Dispatch::new(NoSubscriber::default()));
-  let log = Captured::default();
-  let writer = log.clone();
-  let subscriber = tracing_subscriber::fmt()
-    .with_max_level(level)
-    .with_ansi(false)
-    .with_writer(move || writer.clone())
-    .finish();
-  (log, tracing::subscriber::set_default(subscriber))
 }

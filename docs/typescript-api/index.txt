@@ -1,0 +1,731 @@
+.
+runtime CloseCode ConnectError Connection DataError EncodeError StatusCode StatusError connect
+type AckMap
+type Auth
+type CallContext
+type CallOptions
+type CborItem
+type CborMap
+type ClientInfo
+type ClientMethodOptions
+type+value CloseCode
+type Codec
+type+value ConnectError
+type ConnectOptions
+type+value Connection
+type ContractMismatch
+type+value DataError
+type DataErrorReason
+type+value EncodeError
+type EncodeErrorKind
+type Ending
+type Limits
+type Meta
+type MetaInput
+type NotifyContext
+type NotifyOptions
+type ServerLimits
+type SessionOptions
+type+value StatusCode
+type+value StatusError
+type StatusErrorFields
+type Token
+type WebSocketConstructor
+type WebSocketLike
+type Welcome
+value connect
+
+export type AckMap = ReadonlyMap<bigint, bigint>;
+
+export interface Auth {
+    readonly scheme: string;
+    readonly token: Token;
+}
+
+export interface CallContext {
+    readonly signal: AbortSignal;
+    readonly meta: Meta | undefined;
+    readonly deadline: number | undefined;
+}
+
+export interface CallOptions {
+    readonly signal?: AbortSignal | undefined;
+    readonly deadline?: number | undefined;
+    readonly meta?: MetaInput | undefined;
+    readonly onTrailers?: ((meta: Meta) => void) | undefined;
+}
+
+export type CborItem = {
+    readonly kind: "uint";
+    readonly value: bigint;
+} | {
+    readonly kind: "nint";
+    readonly value: bigint;
+} | {
+    readonly kind: "bytes";
+    readonly value: Uint8Array;
+} | {
+    readonly kind: "text";
+    readonly value: string;
+} | {
+    readonly kind: "array";
+    readonly items: readonly CborItem[];
+} | {
+    readonly kind: "map";
+    readonly entries: CborMap;
+} | {
+    readonly kind: "bool";
+    readonly value: boolean;
+} | {
+    readonly kind: "null";
+} | {
+    readonly kind: "undefined";
+} | {
+    readonly kind: "simple";
+    readonly value: number;
+} | {
+    readonly kind: "float";
+    readonly value: number;
+} | {
+    readonly kind: "tag";
+    readonly tag: bigint;
+    readonly item: CborItem;
+};
+
+export type CborMap = readonly (readonly [
+    CborItem,
+    CborItem
+])[];
+
+export interface ClientInfo {
+    readonly name?: string | undefined;
+    readonly version?: string | undefined;
+}
+
+export interface ClientMethodOptions {
+    readonly handlers?: generated.Handlers | undefined;
+    readonly discloseInternalErrors?: boolean | undefined;
+    readonly maxPendingNotifications?: number | undefined;
+    readonly maxPendingNotifyBytes?: number | undefined;
+}
+
+export declare const CloseCode: {
+    readonly NORMAL: 0;
+    readonly PROTOCOL_ERROR: 1;
+    readonly UNSUPPORTED_VERSION: 2;
+    readonly UNAUTHENTICATED: 3;
+    readonly FORBIDDEN: 4;
+    readonly IDLE_TIMEOUT: 5;
+    readonly SLOW_CONSUMER: 6;
+    readonly GOING_AWAY: 7;
+    readonly INTERNAL: 8;
+    readonly FRAME_TOO_LARGE: 9;
+    readonly LIMIT_EXCEEDED: 10;
+    readonly RESUME_FAILED: 11;
+    readonly HANDSHAKE_TIMEOUT: 12;
+    readonly CONTRACT_MISMATCH: 13;
+};
+export type CloseCode = (typeof CloseCode)[keyof typeof CloseCode];
+
+export type Codec = "cbor" | "json";
+
+export declare class ConnectError extends Error {
+    readonly ending: Ending;
+    readonly name = "ConnectError";
+    constructor(ending: Ending);
+}
+
+export interface ConnectOptions extends SessionOptions, ClientMethodOptions {
+    readonly WebSocket?: WebSocketConstructor | undefined;
+    readonly now?: (() => number) | undefined;
+    readonly warn?: ((message: string) => void) | undefined;
+}
+
+export declare class Connection extends EventTarget {
+    constructor(socket: WebSocketLike, session: wire.ClientSession, now: () => number, warn: (message: string) => void, inbound: InboundOptions$1, resolveConnect: (connection: Connection) => void, rejectConnect: (error: ConnectError) => void);
+    get welcome(): Welcome;
+    get contractMismatch(): ContractMismatch | undefined;
+    get closedWith(): Ending | undefined;
+    close(code?: CloseCode, msg?: string): Promise<Ending>;
+    call<R = unknown>(signature: generated.CallSignature, args: readonly unknown[], options?: CallOptions): Promise<R>;
+    serverStream<Y = unknown>(signature: generated.ServerStreamSignature, args: readonly unknown[], options?: CallOptions): AsyncIterable<Y>;
+    bidiStream<Y = unknown>(signature: generated.BidiStreamSignature, args: readonly unknown[], items: AsyncIterable<unknown> | Iterable<unknown>, options?: CallOptions): AsyncIterable<Y>;
+    clientStream<R = unknown>(signature: generated.ClientStreamSignature, args: readonly unknown[], items: AsyncIterable<unknown> | Iterable<unknown>, options?: CallOptions): Promise<R>;
+    notify(signature: generated.NotifySignature, args: readonly unknown[], options?: NotifyOptions): void;
+    private __brand;
+}
+
+export interface ContractMismatch {
+    readonly local: Uint8Array;
+    readonly remote: Uint8Array;
+}
+
+export declare class DataError extends Error {
+    readonly codec: Codec;
+    readonly reason: DataErrorReason;
+    readonly detail?: string | undefined;
+    readonly path: string;
+    readonly name = "DataError";
+    constructor(codec: Codec, reason: DataErrorReason, detail?: string | undefined, path?: string);
+}
+
+export type DataErrorReason = "malformed" | "too_deep" | "over_budget" | "duplicate_key" | "undeclared_tag" | "wrong_type" | "out_of_range" | "not_canonical" | "missing_field" | "unknown_variant" | "length" | "unknown_type";
+
+export declare class EncodeError extends Error {
+    readonly kind: EncodeErrorKind;
+    readonly path?: string | undefined;
+    readonly name = "EncodeError";
+    constructor(kind: EncodeErrorKind, message?: string, path?: string | undefined);
+}
+
+export type EncodeErrorKind = "out_of_range" | "payload_too_large" | "frame_too_large" | "stream_id_out_of_range" | "not_an_extension_type" | "limits_below_floor" | "limits_above_max" | "invalid_field" | "duplicate_key" | "reserved_simple_value" | "lone_surrogate" | "tag_in_header" | "invalid_value" | "missing_field" | "unknown_variant" | "unknown_type" | "not_json" | "too_deep" | "no_credit";
+
+export type Ending = {
+    readonly kind: "closed";
+    readonly code: CloseCode;
+    readonly msg?: string | undefined;
+    readonly by: "local" | "peer";
+} | {
+    readonly kind: "rejected";
+    readonly code: CloseCode;
+    readonly msg: string;
+    readonly retry?: bigint | undefined;
+} | {
+    readonly kind: "transport_lost";
+    readonly code?: number | undefined;
+};
+
+export interface InboundOptions$1 {
+    readonly methods: ReadonlyMap<string, generated.ClientMethod>;
+    readonly maxCalls: bigint;
+    readonly discloseInternalErrors: boolean;
+    readonly maxPendingNotifications: number;
+    readonly maxPendingNotifyBytes: number;
+}
+
+export interface Limits {
+    readonly maxCalls?: bigint | undefined;
+    readonly maxFrame?: bigint | undefined;
+    readonly maxSubs?: bigint | undefined;
+    readonly maxDgram?: bigint | undefined;
+    readonly window?: bigint | undefined;
+}
+
+export type Meta = ReadonlyMap<string, string | Uint8Array>;
+
+export type MetaInput = Meta | Readonly<Record<string, string | Uint8Array>>;
+
+export interface NotifyContext {
+    readonly meta: Meta | undefined;
+}
+
+export interface NotifyOptions {
+    readonly meta?: MetaInput | undefined;
+}
+
+export interface ServerLimits {
+    readonly maxCalls: bigint;
+    readonly maxFrame: bigint;
+    readonly maxSubs: bigint;
+    readonly maxDgram: bigint;
+    readonly window?: bigint | undefined;
+}
+
+export interface SessionOptions {
+    readonly codecs?: readonly Codec[] | undefined;
+    readonly caps?: readonly string[] | undefined;
+    readonly limits?: Limits | undefined;
+    readonly maxDecoded?: number | undefined;
+    readonly contract?: Uint8Array | undefined;
+    readonly auth?: Auth | undefined;
+    readonly client?: ClientInfo | undefined;
+    readonly handshakeTimeout?: number | undefined;
+}
+
+export declare const StatusCode: {
+    readonly OK: 0;
+    readonly CANCELLED: 1;
+    readonly UNKNOWN: 2;
+    readonly INVALID_ARGUMENT: 3;
+    readonly DEADLINE_EXCEEDED: 4;
+    readonly NOT_FOUND: 5;
+    readonly ALREADY_EXISTS: 6;
+    readonly PERMISSION_DENIED: 7;
+    readonly RESOURCE_EXHAUSTED: 8;
+    readonly FAILED_PRECONDITION: 9;
+    readonly ABORTED: 10;
+    readonly OUT_OF_RANGE: 11;
+    readonly UNIMPLEMENTED: 12;
+    readonly INTERNAL: 13;
+    readonly UNAVAILABLE: 14;
+    readonly DATA_LOSS: 15;
+    readonly UNAUTHENTICATED: 16;
+};
+export type StatusCode = (typeof StatusCode)[keyof typeof StatusCode];
+
+export declare class StatusError extends Error {
+    readonly code: StatusCode;
+    readonly name: string;
+    readonly detail: unknown;
+    readonly nx: boolean;
+    readonly meta: Meta | undefined;
+    constructor(code: StatusCode, message: string, fields?: StatusErrorFields);
+}
+
+export interface StatusErrorFields {
+    readonly detail?: unknown;
+    readonly nx?: boolean | undefined;
+    readonly meta?: Meta | undefined;
+    readonly cause?: unknown;
+}
+
+export type Token = Uint8Array | string;
+
+export type WebSocketConstructor = new (url: string, protocols: string | string[]) => WebSocketLike;
+
+export interface WebSocketLike {
+    binaryType: string;
+    readonly protocol: string;
+    readonly bufferedAmount: number;
+    onopen: ((event: unknown) => void) | null;
+    onmessage: ((event: {
+        readonly data: unknown;
+    }) => void) | null;
+    onclose: ((event: {
+        readonly code: number;
+    }) => void) | null;
+    onerror: ((event: unknown) => void) | null;
+    send(data: Uint8Array): void;
+    close(code?: number, reason?: string): void;
+}
+
+export interface Welcome {
+    readonly type: "WELCOME";
+    readonly version: bigint;
+    readonly codec: string;
+    readonly caps: readonly string[];
+    readonly session: string;
+    readonly token?: Token | undefined;
+    readonly limits: ServerLimits;
+    readonly hb: bigint;
+    readonly idle: bigint;
+    readonly resumeWindow?: bigint | undefined;
+    readonly contract?: Uint8Array | undefined;
+    readonly user?: string | undefined;
+    readonly resumed?: boolean | undefined;
+    readonly ack?: AckMap | undefined;
+    readonly lost?: readonly bigint[] | undefined;
+    readonly transports?: readonly string[] | undefined;
+}
+
+export declare function connect(url: string | URL, options?: ConnectOptions): Promise<Connection>;
+
+export type generated.BidiStreamHandler = (args: readonly unknown[], items: AsyncIterable<unknown>, context: CallContext) => AsyncIterable<unknown> | Iterable<unknown>;
+
+export interface generated.BidiStreamSignature extends generated.NotifySignature {
+    readonly accepts: generated.ContractType;
+    readonly yields: generated.ContractType;
+    readonly error?: generated.ContractType | undefined;
+    readonly idempotent?: boolean | undefined;
+}
+
+export type generated.CallHandler = (args: readonly unknown[], context: CallContext) => unknown;
+
+export interface generated.CallSignature extends generated.NotifySignature {
+    readonly returns: generated.ContractType;
+    readonly error?: generated.ContractType | undefined;
+    readonly idempotent?: boolean | undefined;
+}
+
+export type generated.ClientMethod = {
+    readonly kind: "call";
+    readonly signature: generated.CallSignature;
+    readonly run: generated.CallHandler;
+} | {
+    readonly kind: "notify";
+    readonly signature: generated.NotifySignature;
+    readonly run: generated.NotifyHandler;
+} | {
+    readonly kind: "serverStream";
+    readonly signature: generated.ServerStreamSignature;
+    readonly run: generated.ServerStreamHandler;
+} | {
+    readonly kind: "clientStream";
+    readonly signature: generated.ClientStreamSignature;
+    readonly run: generated.ClientStreamHandler;
+} | {
+    readonly kind: "bidiStream";
+    readonly signature: generated.BidiStreamSignature;
+    readonly run: generated.BidiStreamHandler;
+};
+
+export type generated.ClientStreamHandler = (args: readonly unknown[], items: AsyncIterable<unknown>, context: CallContext) => unknown;
+
+export interface generated.ClientStreamSignature extends generated.NotifySignature {
+    readonly accepts: generated.ContractType;
+    readonly returns: generated.ContractType;
+    readonly error?: generated.ContractType | undefined;
+    readonly idempotent?: boolean | undefined;
+}
+
+export type generated.ContractType = generated.Primitive | {
+    readonly option: generated.ContractType;
+} | {
+    readonly list: generated.ContractType;
+} | {
+    readonly map: generated.ContractType;
+} | {
+    readonly tuple: readonly generated.ContractType[];
+} | {
+    readonly struct: {
+        readonly fields: readonly generated.Field[];
+    };
+} | {
+    readonly ref: string;
+};
+
+export interface generated.Field {
+    readonly name: string;
+    readonly local?: string | undefined;
+    readonly type: generated.ContractType;
+    readonly optional?: boolean | undefined;
+    readonly docs?: string | undefined;
+}
+
+export declare class generated.Handlers {
+    get size(): number;
+    call(signature: generated.CallSignature, run: generated.CallHandler): this;
+    notify(signature: generated.NotifySignature, run: generated.NotifyHandler): this;
+    serverStream(signature: generated.ServerStreamSignature, run: generated.ServerStreamHandler): this;
+    clientStream(signature: generated.ClientStreamSignature, run: generated.ClientStreamHandler): this;
+    bidiStream(signature: generated.BidiStreamSignature, run: generated.BidiStreamHandler): this;
+    methods(): ReadonlyMap<string, generated.ClientMethod>;
+    private __brand;
+}
+
+export type generated.NamedType = {
+    readonly struct: {
+        readonly fields: readonly generated.Field[];
+    };
+    readonly docs?: string | undefined;
+} | {
+    readonly enum: {
+        readonly variants: readonly generated.Variant[];
+        readonly open?: boolean | undefined;
+    };
+    readonly docs?: string | undefined;
+} | {
+    readonly alias: generated.ContractType;
+    readonly docs?: string | undefined;
+};
+
+export type generated.NotifyHandler = (args: readonly unknown[], context: NotifyContext) => unknown;
+
+export interface generated.NotifySignature {
+    readonly method: string;
+    readonly params: readonly generated.ContractType[];
+    readonly types: generated.Types;
+}
+
+export type generated.Primitive = "unit" | "bool" | "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "f32" | "f64" | "string" | "bytes" | "timestamp" | "uuid" | "any";
+
+export type generated.ServerStreamHandler = (args: readonly unknown[], context: CallContext) => AsyncIterable<unknown> | Iterable<unknown>;
+
+export interface generated.ServerStreamSignature extends generated.NotifySignature {
+    readonly yields: generated.ContractType;
+    readonly error?: generated.ContractType | undefined;
+    readonly idempotent?: boolean | undefined;
+}
+
+export type generated.Types = Readonly<Record<string, generated.NamedType>>;
+
+export interface generated.Variant {
+    readonly name: string;
+    readonly type?: generated.ContractType | undefined;
+    readonly docs?: string | undefined;
+}
+
+export interface wire.Ack {
+    readonly type: "ACK";
+    readonly ack: AckMap;
+}
+
+export interface wire.AuthExpiring extends wire.Sequencing {
+    readonly type: "AUTH_EXPIRING";
+    readonly expires: bigint;
+}
+
+export interface wire.AuthRefresh extends wire.Sequencing {
+    readonly type: "AUTH_REFRESH";
+    readonly rid: bigint;
+    readonly auth: Auth;
+}
+
+export interface wire.AuthResult extends wire.Sequencing {
+    readonly type: "AUTH_RESULT";
+    readonly rid: bigint;
+    readonly code: bigint;
+    readonly expires?: bigint | undefined;
+}
+
+export interface wire.Call {
+    readonly type: "CALL";
+    readonly method: string;
+    readonly shape: bigint;
+    readonly deadline?: bigint | undefined;
+    readonly meta?: Meta | undefined;
+    readonly data: Uint8Array;
+}
+
+export interface wire.CallError {
+    readonly type: "ERROR";
+    readonly code: bigint;
+    readonly msg: string;
+    readonly nx?: boolean | undefined;
+    readonly meta?: Meta | undefined;
+    readonly data: Uint8Array;
+}
+
+export interface wire.CallResult {
+    readonly type: "RESULT";
+    readonly meta?: Meta | undefined;
+    readonly data: Uint8Array;
+}
+
+export interface wire.Cancel {
+    readonly type: "CANCEL";
+    readonly msg?: string | undefined;
+}
+
+export declare class wire.ClientSession {
+    readonly startingCredit: number;
+    constructor(options: SessionOptions, now: number);
+    readonly maxDecoded: number;
+    get welcome(): Welcome | undefined;
+    get ended(): boolean;
+    pollTimeout(): number | undefined;
+    pollOutput(options?: wire.PollOptions): wire.SessionOutput | undefined;
+    get queuedBulk(): boolean;
+    handleInput(input: wire.SessionInput, now: number): void;
+    get lastStream(): number;
+    get openCalls(): number;
+    open(frame: wire.Frame, now: number): wire.StreamHandle;
+    send(stream: number | wire.StreamHandle, frame: wire.Frame, now: number): void;
+    withdraw(stream: wire.StreamHandle): boolean;
+    forget(stream: number): void;
+    discard(stream: number): void;
+    sendWindow(stream: number | wire.StreamHandle): number | undefined;
+    close(code?: CloseCode, msg?: string, now?: number): void;
+    private __brand;
+}
+
+export interface wire.Close {
+    readonly type: "CLOSE";
+    readonly code: bigint;
+    readonly msg?: string | undefined;
+}
+
+export interface wire.Credit {
+    readonly type: "CREDIT";
+    readonly credit: bigint;
+}
+
+export interface wire.Datagram {
+    readonly type: "DATAGRAM";
+    readonly key: bigint;
+    readonly seq: bigint;
+    readonly data: Uint8Array;
+}
+
+export interface wire.DgramBind extends wire.Sequencing {
+    readonly type: "DGRAM_BIND";
+    readonly key: bigint;
+    readonly name: string;
+}
+
+export interface wire.End {
+    readonly type: "END";
+    readonly meta?: Meta | undefined;
+}
+
+export interface wire.Extension {
+    readonly type: "EXTENSION";
+    readonly frameType: number;
+    readonly header: Uint8Array;
+    readonly data: Uint8Array;
+}
+
+export type wire.Frame = wire.Hello | Welcome | wire.Reject | wire.Heartbeat | wire.Goaway | wire.Close | wire.AuthRefresh | wire.AuthResult | wire.Ack | wire.AuthExpiring | wire.RequestError | wire.Call | wire.Item | wire.End | wire.CallResult | wire.CallError | wire.Cancel | wire.Credit | wire.Notify | wire.LaneOpen | wire.Subscribe | wire.Subscribed | wire.Unsubscribe | wire.Unsubscribed | wire.Publication | wire.Presence | wire.Datagram | wire.DgramBind | wire.Extension;
+
+export interface wire.Goaway {
+    readonly type: "GOAWAY";
+    readonly code: bigint;
+    readonly msg: string;
+    readonly url?: string | undefined;
+    readonly retry?: bigint | undefined;
+}
+
+export interface wire.Heartbeat {
+    readonly type: "PING" | "PONG";
+    readonly data: Uint8Array;
+}
+
+export interface wire.Hello {
+    readonly type: "HELLO";
+    readonly versions: readonly bigint[];
+    readonly codecs: readonly string[];
+    readonly caps?: readonly string[] | undefined;
+    readonly limits?: Limits | undefined;
+    readonly contract?: Uint8Array | undefined;
+    readonly auth?: Auth | undefined;
+    readonly resume?: wire.Resume | undefined;
+    readonly client?: ClientInfo | undefined;
+}
+
+export interface wire.Item {
+    readonly type: "ITEM";
+    readonly meta?: Meta | undefined;
+    readonly data: Uint8Array;
+}
+
+export interface wire.LaneOpen {
+    readonly type: "LANE_OPEN";
+    readonly lane: bigint;
+}
+
+export interface wire.Notify extends wire.Sequencing {
+    readonly type: "NOTIFY";
+    readonly method: string;
+    readonly meta?: Meta | undefined;
+    readonly data: Uint8Array;
+}
+
+export interface wire.PollOptions {
+    readonly backpressure?: boolean | undefined;
+}
+
+export interface wire.Presence extends wire.Sequencing {
+    readonly type: "PRESENCE";
+    readonly channel: string;
+    readonly kind: bigint;
+    readonly data: Uint8Array;
+}
+
+export interface wire.Publication extends wire.Sequencing {
+    readonly type: "PUBLICATION";
+    readonly channel: string;
+    readonly offset: bigint;
+    readonly data: Uint8Array;
+}
+
+export interface wire.Reject {
+    readonly type: "REJECT";
+    readonly code: bigint;
+    readonly msg: string;
+    readonly retry?: bigint | undefined;
+}
+
+export interface wire.RequestError extends wire.Sequencing {
+    readonly type: "REQUEST_ERROR";
+    readonly rid: bigint;
+    readonly code: bigint;
+    readonly msg: string;
+}
+
+export interface wire.Resume {
+    readonly token: Token;
+    readonly session: string;
+    readonly ack: AckMap;
+    readonly lost?: readonly bigint[] | undefined;
+}
+
+export interface wire.Sequencing {
+    readonly seq?: bigint | undefined;
+    readonly ack?: AckMap | undefined;
+}
+
+export type wire.SessionInput = {
+    readonly kind: "open";
+} | {
+    readonly kind: "message";
+    readonly data: Uint8Array | ArrayBuffer | string;
+} | {
+    readonly kind: "transport_closed";
+    readonly code?: number | undefined;
+} | {
+    readonly kind: "timeout";
+};
+
+export type wire.SessionOutput = {
+    readonly kind: "transmit";
+    readonly data: Uint8Array;
+    readonly opens?: wire.StreamHandle | undefined;
+    readonly carries?: number | undefined;
+} | {
+    readonly kind: "close_transport";
+    readonly code: number;
+    readonly reason: string;
+} | {
+    readonly kind: "established";
+    readonly welcome: Welcome;
+} | {
+    readonly kind: "contract_mismatch";
+    readonly local: Uint8Array;
+    readonly remote: Uint8Array;
+} | {
+    readonly kind: "frame";
+    readonly stream: number;
+    readonly frame: wire.Frame;
+    readonly on: wire.StreamKind;
+} | {
+    readonly kind: "ended";
+    readonly ending: Ending;
+};
+
+export interface wire.Since {
+    readonly epoch: string;
+    readonly offset: bigint;
+}
+
+export interface wire.StreamHandle {
+    readonly id: number | undefined;
+}
+
+export type wire.StreamKind = "control" | "client_call" | "client_lane" | "server_call" | "server_lane";
+
+export interface wire.Subscribe extends wire.Sequencing {
+    readonly type: "SUBSCRIBE";
+    readonly rid: bigint;
+    readonly channel: string;
+    readonly since?: wire.Since | undefined;
+    readonly presence?: boolean | undefined;
+    readonly meta?: Meta | undefined;
+    readonly data: Uint8Array;
+}
+
+export interface wire.Subscribed extends wire.Sequencing {
+    readonly type: "SUBSCRIBED";
+    readonly rid: bigint;
+    readonly channel: string;
+    readonly epoch: string;
+    readonly offset: bigint;
+    readonly recovered?: boolean | undefined;
+    readonly data: Uint8Array;
+}
+
+export interface wire.Unsubscribe extends wire.Sequencing {
+    readonly type: "UNSUBSCRIBE";
+    readonly rid: bigint;
+    readonly channel: string;
+}
+
+export interface wire.Unsubscribed extends wire.Sequencing {
+    readonly type: "UNSUBSCRIBED";
+    readonly channel: string;
+    readonly form: {
+        readonly rid: bigint;
+    } | {
+        readonly code: bigint;
+        readonly msg: string;
+    };
+}

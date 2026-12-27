@@ -11,17 +11,42 @@ use std::time::Duration;
 use axum::Router;
 use axum::routing::get;
 use pavia_axum::{router, serve};
-use pavia_proto::data::Value;
 use pavia_proto::session::ValidConfig;
 use pavia_server::auth::{AllowAll, Permissive};
 use pavia_server::manifest::manifest;
-use pavia_server::methods::{Handler, MethodEntry, MethodRegistry};
+use pavia_server::service::{Services, service};
 use pavia_server::session;
 use pavia_server::sessions::Registry;
 use pavia_server::websocket::{Config, Endpoint};
 use tokio::net::TcpListener;
 
-fn mount(path: &str, name: &str, methods: MethodRegistry<Handler>) -> Result<Router, Box<dyn Error>> {
+#[service(rename = "chat")]
+trait Chat {
+  async fn echo(&self, text: String) -> String;
+}
+
+struct Echo;
+
+impl Chat for Echo {
+  async fn echo(&self, text: String) -> String {
+    text
+  }
+}
+
+#[service(rename = "admin")]
+trait Admin {
+  async fn status(&self) -> String;
+}
+
+struct Health;
+
+impl Admin for Health {
+  async fn status(&self) -> String {
+    "ready".into()
+  }
+}
+
+fn mount(path: &str, name: &str, methods: Services) -> Result<Router, Box<dyn Error>> {
   let config = Config::new(path, &ValidConfig::default()).with_manifest(&manifest(name, &methods)?)?;
   let methods = Arc::new(methods);
   let sessions = Registry::new();
@@ -35,18 +60,28 @@ fn mount(path: &str, name: &str, methods: MethodRegistry<Handler>) -> Result<Rou
   Ok(router(endpoint))
 }
 
+#[tokio::test]
+async fn each_mount_publishes_only_its_own_methods() {
+  assert_eq!(Echo.echo("hello".into()).await, "hello");
+  assert_eq!(Health.status().await, "ready");
+  let mut chat = Services::new();
+  chat.add(ChatService::new(Echo)).unwrap();
+  let mut admin = Services::new();
+  admin.add(AdminService::new(Health)).unwrap();
+  for (services, present, absent) in [(chat, "echo", "status"), (admin, "status", "echo")] {
+    let text = pavia_server::manifest::render("example", &services).unwrap();
+    assert!(text.contains(present));
+    assert!(!text.contains(absent));
+  }
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
-  let mut chat = MethodRegistry::new();
-  let echo = Handler::new(1, |mut arguments| async move { arguments.remove(0) });
-  chat.register_server_method(
-    "chat/echo",
-    MethodEntry::call(echo).param::<String>("text").returns::<String>(),
-  )?;
+  let mut chat = Services::new();
+  chat.add(ChatService::new(Echo))?;
 
-  let mut admin = MethodRegistry::new();
-  let status = Handler::new(0, |_| async { Value::Text("ready".into()) });
-  admin.register_server_method("admin/status", MethodEntry::call(status).returns::<String>())?;
+  let mut admin = Services::new();
+  admin.add(AdminService::new(Health))?;
 
   let app = Router::new()
     .route("/health", get(|| async { "ok" }))

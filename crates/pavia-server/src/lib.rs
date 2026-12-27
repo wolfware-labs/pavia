@@ -2,8 +2,9 @@
 //! authentication hooks.
 //!
 //! Panic isolation requires `panic = "unwind"`, the default. With `panic = "abort"`, a panic in
-//! a handler, authorizer or authenticator ends the process. The default panic hook prints each
-//! panic in full to stderr before the runtime catches it. The session's log limits do not apply
+//! a handler, authorizer, authenticator or request context extension destructor ends the
+//! process. The default panic hook prints each panic in full to stderr before the runtime
+//! catches it. The session's log limits do not apply
 //! to that output. Only the application should install a process-wide hook with [`std::panic::set_hook`].
 //!
 //! A typed stream error identifies where the value differs from its declared type.
@@ -29,7 +30,17 @@ pub use pavia_proto as proto;
 
 #[doc(hidden)]
 pub mod __private {
-  pub use crate::methods::registration::register_typed;
+  pub use crate::methods::HandlerError;
+  pub use crate::methods::accepts::Accepts;
+  pub use crate::methods::raw::{Handler, Kind, MethodEntry, MethodRegistry};
+  pub use crate::methods::registration::{
+    Batch, register_client_method, register_server_method, register_service, register_typed,
+  };
+  pub use crate::methods::yields::Yields;
+  pub use crate::service::Service;
+  pub use crate::service::adapter::{Context, Failure, Input, Output, Settle, read_arguments};
+  pub use pavia_codec::to_value;
+  pub use pavia_proto::stream::Shape;
 }
 
 pub mod auth;
@@ -39,6 +50,7 @@ mod encoded;
 pub mod manifest;
 pub mod methods;
 pub mod origin;
+pub mod service;
 pub mod session;
 mod session_id;
 pub mod sessions;

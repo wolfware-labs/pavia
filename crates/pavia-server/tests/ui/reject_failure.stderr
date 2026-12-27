@@ -1,0 +1,15 @@
+error[E0277]: expected `pavia_server::methods::HandlerError` or `HandlerError<D>` where `D: pavia_server::service::ServiceError`
+ --> tests/ui/reject_failure.rs:6:40
+  |
+6 |     async fn read(&self) -> Result<(), HandlerError<String>>;
+  |                                        ^^^^^^^^^^^^ use a handler error here
+  |
+  = help: the trait `pavia_server::__private::Failure` is not implemented for `HandlerError<std::string::String>`
+
+error[E0277]: expected `pavia_server::methods::HandlerError` or `HandlerError<D>` where `D: pavia_server::service::ServiceError`
+ --> tests/ui/reject_failure.rs:7:41
+  |
+7 |     async fn plain(&self) -> Result<u8, String>;
+  |                                         ^^^^^^ use a handler error here
+  |
+  = help: the trait `pavia_server::__private::Failure` is not implemented for `std::string::String`

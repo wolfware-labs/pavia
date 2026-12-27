@@ -9,7 +9,9 @@ use std::sync::Arc;
 use ciborium::Value as Cbor;
 use pavia_proto::data::Value;
 use pavia_proto::session::Config as SessionConfig;
-use pavia_server::methods::{Handler, HandlerContext, HandlerError, MethodEntry, MethodRegistry};
+use pavia_server::__private::{Handler, MethodEntry, register_server_method};
+use pavia_server::methods::{HandlerContext, HandlerError};
+use pavia_server::service::Services;
 use pavia_server::sessions::{GroupName, Registry};
 use tokio::time::timeout;
 
@@ -35,7 +37,7 @@ async fn call(socket: &mut Socket, stream: u64, method: &str) -> Cbor {
 #[tokio::test]
 async fn names_the_caller_from_the_server_side() {
   let registry = Registry::new();
-  let mut methods = MethodRegistry::new();
+  let mut methods = Services::new();
   let whoami = Handler::with_context(0, |context: HandlerContext, _| async move {
     Ok(
       context
@@ -44,9 +46,7 @@ async fn names_the_caller_from_the_server_side() {
         .map_or(Value::Null, |user| Value::Text(user.to_owned())),
     )
   });
-  methods
-    .register_server_method("room/whoami", MethodEntry::call(whoami))
-    .unwrap();
+  register_server_method(&mut methods, "room/whoami", MethodEntry::call(whoami)).unwrap();
   let endpoint = endpoint(registry.clone(), Arc::new(methods), SessionConfig::default());
   let (mut ana, _) = welcomed(&endpoint, &registry, 1, Some("ana")).await;
   let (mut anonymous, _) = welcomed(&endpoint, &registry, 1, None).await;
@@ -57,7 +57,7 @@ async fn names_the_caller_from_the_server_side() {
 #[tokio::test]
 async fn tells_each_client_whether_its_own_session_is_in_the_room() {
   let registry = Registry::new();
-  let mut methods = MethodRegistry::new();
+  let mut methods = Services::new();
   let join = Handler::with_context(0, |context: HandlerContext, _| async move {
     context
       .join_group(&GroupName::parse("room:42").unwrap())
@@ -70,13 +70,9 @@ async fn tells_each_client_whether_its_own_session_is_in_the_room() {
   let inside = Handler::with_context(0, |context: HandlerContext, _| async move {
     Ok(Value::Bool(context.is_in_group(&GroupName::parse("room:42").unwrap())))
   });
-  methods.register_server_method("room/join", MethodEntry::call(join)).unwrap();
-  methods
-    .register_server_method("room/leave", MethodEntry::call(leave))
-    .unwrap();
-  methods
-    .register_server_method("room/inside", MethodEntry::call(inside))
-    .unwrap();
+  register_server_method(&mut methods, "room/join", MethodEntry::call(join)).unwrap();
+  register_server_method(&mut methods, "room/leave", MethodEntry::call(leave)).unwrap();
+  register_server_method(&mut methods, "room/inside", MethodEntry::call(inside)).unwrap();
   let endpoint = endpoint(registry.clone(), Arc::new(methods), SessionConfig::default());
   let (mut a, _) = welcomed(&endpoint, &registry, 1, None).await;
   let (mut b, b_id) = welcomed(&endpoint, &registry, 1, None).await;

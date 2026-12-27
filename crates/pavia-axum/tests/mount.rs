@@ -15,13 +15,13 @@ use ciborium::Value as Cbor;
 use futures_util::{SinkExt, StreamExt};
 use hyper::header::{self, HeaderValue};
 use pavia_axum::router;
-use pavia_proto::data::Value;
 use pavia_proto::frame::Auth;
 use pavia_proto::session::ValidConfig;
 use pavia_server::auth::{AuthFailure, Authenticator, Principal, RequestContext};
 use pavia_server::manifest::manifest;
-use pavia_server::methods::{Handler, MethodEntry, MethodName, MethodRegistry};
-use pavia_server::sessions::Target;
+use pavia_server::methods::{HandlerContext, MethodName};
+use pavia_server::service::{Services, Yields, client, service};
+use pavia_server::sessions::{Registry, Target};
 use pavia_server::websocket::{Config, Endpoint, Received, SUBPROTOCOL, Transport};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -38,31 +38,49 @@ use support::{call, get, listen, receive, serving, serving_with_auth, timed_list
 const CHAT: &str = "/rt";
 const ADMIN: &str = "/admin/rt";
 
-fn published(path: &str, name: &str, methods: MethodRegistry<Handler>) -> (Router, String) {
+fn published(path: &str, name: &str, methods: Services) -> (Router, String) {
   let contract = manifest(name, &methods).unwrap();
   let config = Config::new(path, &ValidConfig::default()).with_manifest(&contract).unwrap();
   (router(serving(config, methods)), contract.render().unwrap())
 }
 
-async fn two_endpoints() -> (SocketAddr, String, String) {
-  let mut chat = MethodRegistry::new();
-  let mut admin = MethodRegistry::new();
-  for (methods, name) in [(&mut chat, "chat/send"), (&mut admin, "admin/kick")] {
-    methods
-      .register_server_method(name, MethodEntry::call(Handler::new(0, |_| async { Value::Null })))
-      .unwrap();
-  }
-  let announce = Handler::with_context(0, |context, _| async move {
+#[service(rename = "chat")]
+trait Chat {
+  async fn send(&self);
+}
+
+#[service(rename = "admin")]
+trait Admin {
+  async fn kick(&self);
+  async fn announce(&self, #[pavia(context)] context: HandlerContext);
+}
+
+#[client(rename = "ui")]
+trait Ui {
+  #[pavia(notify)]
+  fn announcement();
+}
+
+struct App;
+
+impl Chat for App {
+  async fn send(&self) {}
+}
+
+impl Admin for App {
+  async fn kick(&self) {}
+
+  async fn announce(&self, context: HandlerContext) {
     let method = MethodName::parse("ui/announcement").unwrap();
     context.notify_target(&Target::all(), &method, vec![]).await.unwrap();
-    Ok(Value::Null)
-  });
-  admin
-    .register_server_method("admin/announce", MethodEntry::call(announce))
-    .unwrap();
-  admin
-    .register_client_method("ui/announcement", MethodEntry::notify(()))
-    .unwrap();
+  }
+}
+
+async fn two_endpoints() -> (SocketAddr, String, String) {
+  let mut chat = Services::new();
+  let mut admin = Services::new();
+  chat.add(ChatService::new(App)).unwrap();
+  admin.add(AdminService::new(App)).unwrap().add(UiClient).unwrap();
   let (chat, chat_body) = published(CHAT, "chat", chat);
   let (admin, admin_body) = published(ADMIN, "admin", admin);
   let address = listen(Router::new().merge(chat).merge(admin)).await;
@@ -129,7 +147,7 @@ async fn notifies_all_sessions_of_one_endpoint() {
 #[tokio::test]
 async fn public_defaults_leave_the_contract_unpublished() {
   let config = Config::new(CHAT, &ValidConfig::default());
-  let address = listen(router(serving(config, MethodRegistry::new()))).await;
+  let address = listen(router(serving(config, Services::new()))).await;
   assert_eq!(get(address, "/rt/.well-known/pavia/contract").await.0, 404);
   assert_eq!(get(address, CHAT).await.0, 426);
 }
@@ -146,7 +164,7 @@ async fn serves_each_endpoint_its_own_manifest() {
 fn observing(path: &str) -> (Router, mpsc::Receiver<Instant>) {
   let (sender, receiver) = mpsc::channel(1);
   let config = Config::new(path, &ValidConfig::default())
-    .with_manifest(&manifest("chat", &MethodRegistry::new()).unwrap())
+    .with_manifest(&manifest("chat", &Services::new()).unwrap())
     .unwrap();
   let endpoint = Endpoint::new(config, move |transport: Transport| {
     let sender = sender.clone();
@@ -193,7 +211,7 @@ async fn refuses_every_request_without_peer_info() {
 #[tokio::test]
 async fn logs_once_when_served_without_a_write_bound() {
   let (log, _guard) = capture_log();
-  let (app, contract) = published(CHAT, "chat", MethodRegistry::new());
+  let (app, contract) = published(CHAT, "chat", Services::new());
   let address = listen(app).await;
   let first = TcpStream::connect(address).await.unwrap();
   let second = TcpStream::connect(address).await.unwrap();
@@ -220,7 +238,7 @@ async fn logs_once_when_served_without_a_write_bound() {
 #[tokio::test]
 async fn serves_with_a_write_bound_without_logging_a_missing_handover() {
   let (log, _guard) = capture_log();
-  let (app, contract) = published(CHAT, "chat", MethodRegistry::new());
+  let (app, contract) = published(CHAT, "chat", Services::new());
   let address = timed_listener(app, EXPECT_WITHIN).await;
   assert_eq!(get(address, CHAT).await.0, 426);
   assert_eq!(get(address, "/rt/.well-known/pavia/contract").await, (200, contract));
@@ -230,7 +248,7 @@ async fn serves_with_a_write_bound_without_logging_a_missing_handover() {
 
 #[tokio::test]
 async fn refuses_other_spellings_of_the_path() {
-  let (app, _) = published(CHAT, "chat", MethodRegistry::new());
+  let (app, _) = published(CHAT, "chat", Services::new());
   let address = listen(app.fallback(|| async { StatusCode::IM_A_TEAPOT })).await;
   assert_eq!(get(address, CHAT).await.0, 426);
   assert_eq!(get(address, "/rt/.well-known/pavia/contract").await.0, 200);
@@ -251,7 +269,7 @@ async fn refuses_other_spellings_of_the_path() {
 
 #[tokio::test]
 async fn serves_an_endpoint_whose_path_ends_in_a_slash() {
-  let (app, body) = published("/rt/", "chat", MethodRegistry::new());
+  let (app, body) = published("/rt/", "chat", Services::new());
   let address = listen(app).await;
   assert_eq!(get(address, "/rt/").await.0, 426);
   assert_eq!(get(address, CHAT).await.0, 404);
@@ -260,7 +278,7 @@ async fn serves_an_endpoint_whose_path_ends_in_a_slash() {
 
 #[tokio::test]
 async fn mounts_braces_in_a_path_literally() {
-  let (app, body) = published("/{rt}", "chat", MethodRegistry::new());
+  let (app, body) = published("/{rt}", "chat", Services::new());
   let address = listen(app.fallback(|| async { StatusCode::IM_A_TEAPOT })).await;
   assert_eq!(get(address, "/{rt}").await.0, 426);
   assert_eq!(get(address, "/x").await.0, 418);
@@ -280,8 +298,283 @@ fn refuses_a_path_without_a_leading_slash() {
   let _ = observing("rt");
 }
 
+#[derive(Clone, Debug)]
+struct RequestId(u64, &'static str);
+
+struct Released(mpsc::Sender<()>);
+
+impl Drop for Released {
+  fn drop(&mut self) {
+    let _ = self.0.try_send(());
+  }
+}
+
 #[derive(Clone)]
-struct Recording(mpsc::Sender<RequestContext>);
+struct ReadId(mpsc::Sender<(u64, SocketAddr)>);
+
+impl Authenticator for ReadId {
+  fn schemes(&self) -> &[String] {
+    &[]
+  }
+
+  async fn authenticate(&self, _: Option<&Auth>, context: &RequestContext) -> Result<Principal, AuthFailure> {
+    tokio::task::yield_now().await;
+    let id = context.extension::<RequestId>().unwrap();
+    assert!(context.extension::<u128>().is_none());
+    assert!(context.extension::<hyper::upgrade::OnUpgrade>().is_none());
+    assert!(context.extension::<pavia_server::websocket::Handover>().is_none());
+    assert!(context.extension::<axum::extract::OriginalUri>().is_none());
+    assert!(id.1 == "extension-marker");
+    tracing::info!(?context, "auth reached");
+    self.0.try_send((id.0, context.peer().unwrap())).unwrap();
+    Ok(Principal::anonymous())
+  }
+}
+
+fn marked_request(id: u64) -> hyper::Request<()> {
+  let mut request = upgrade_request("/rt?query-marker");
+  let headers = request.headers_mut();
+  headers.insert("x-request-id", id.into());
+  headers.insert(header::COOKIE, HeaderValue::from_static("sid=cookie-marker"));
+  headers.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer auth-marker"));
+  headers.insert(header::PROXY_AUTHORIZATION, HeaderValue::from_static("Basic proxy-marker"));
+  headers.insert("x-api-key", HeaderValue::from_static("key-marker"));
+  headers.insert(
+    header::SEC_WEBSOCKET_PROTOCOL,
+    HeaderValue::from_static("pavia.1, protocol-marker"),
+  );
+  request
+}
+
+fn id_app() -> (Router, mpsc::Receiver<(u64, SocketAddr)>) {
+  let (sender, seen) = mpsc::channel(2);
+  let endpoint = serving_with_auth(
+    Config::new(CHAT, &ValidConfig::default()),
+    Services::new(),
+    ReadId(sender),
+    Registry::new(),
+  );
+  let app = router(endpoint).layer(axum::middleware::from_fn(
+    |mut request: axum::extract::Request, next: axum::middleware::Next| async move {
+      let id = request.headers()["x-request-id"].to_str().unwrap().parse().unwrap();
+      request.extensions_mut().insert(RequestId(id, "extension-marker"));
+      next.run(request).await
+    },
+  ));
+  (app, seen)
+}
+
+async fn with_id(address: SocketAddr, id: u64) -> SocketAddr {
+  let stream = TcpStream::connect(address).await.unwrap();
+  let peer = stream.local_addr().unwrap();
+  let mut socket = support::upgrade_with(stream, marked_request(id)).await;
+  support::hello(&mut socket).await;
+  assert!(matches!(receive(&mut socket).await.as_slice(), [Frame { frame_type: 2, .. }]));
+  peer
+}
+
+#[tokio::test]
+async fn isolates_simultaneous_upgrades_after_await() {
+  let (app, mut seen) = id_app();
+  let address = listen(app).await;
+  let (one, two) = tokio::join!(with_id(address, 1), with_id(address, 2));
+  let mut observed = [seen.try_recv().unwrap(), seen.try_recv().unwrap()];
+  observed.sort_unstable();
+  assert_eq!(observed, [(1, one), (2, two)]);
+}
+
+fn track_release(app: Router) -> (Router, mpsc::Receiver<()>) {
+  let (sender, released) = mpsc::channel(1);
+  let app = app.layer(axum::middleware::from_fn(
+    move |mut request: axum::extract::Request, next: axum::middleware::Next| {
+      request.extensions_mut().insert(std::sync::Arc::new(Released(sender.clone())));
+      next.run(request)
+    },
+  ));
+  (app, released)
+}
+
+async fn absolute_upgrade(address: SocketAddr, target: &str) -> StatusCode {
+  use std::fmt::Write;
+
+  let mut request = format!("GET {target} HTTP/1.1\r\n");
+  for (name, value) in upgrade_request("/").headers() {
+    write!(request, "{name}: {}\r\n", value.to_str().unwrap()).unwrap();
+  }
+  request.push_str("\r\n");
+  let mut stream = TcpStream::connect(address).await.unwrap();
+  stream.write_all(request.as_bytes()).await.unwrap();
+  let mut status = [0; 12];
+  timeout(EXPECT_WITHIN, stream.read_exact(&mut status)).await.unwrap().unwrap();
+  assert_eq!(&status[..9], b"HTTP/1.1 ");
+  StatusCode::from_bytes(&status[9..]).unwrap()
+}
+
+/// An absolute-form target of 65,534 bytes, the longest URI the http crate parses.
+fn absolute_uri_at_limit() -> String {
+  let prefix = "http://localhost?";
+  format!("{prefix}{}", "a".repeat(65_534 - prefix.len()))
+}
+
+#[tokio::test]
+async fn upgrades_an_absolute_target_at_the_uri_limit() {
+  let (app, mut started) = observing("/");
+  let address = timed_listener(app, EXPECT_WITHIN).await;
+  assert_eq!(
+    absolute_upgrade(address, &absolute_uri_at_limit()).await,
+    StatusCode::SWITCHING_PROTOCOLS
+  );
+  timeout(EXPECT_WITHIN, started.recv()).await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn redacts_request_values_and_extensions() {
+  let (log, _guard) = capture_log();
+  let (app, mut seen) = id_app();
+  let (app, mut released) = track_release(app);
+  let address = timed_listener(app, EXPECT_WITHIN).await;
+  let stream = TcpStream::connect(address).await.unwrap();
+  let peer = stream.local_addr().unwrap();
+  let mut socket = support::upgrade_with(stream, marked_request(7)).await;
+  assert_eq!(released.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+  support::hello(&mut socket).await;
+  assert!(matches!(receive(&mut socket).await.as_slice(), [Frame { frame_type: 2, .. }]));
+  assert_eq!(released.try_recv(), Ok(()));
+  assert_eq!(seen.try_recv(), Ok((7, peer)));
+  let mut request = marked_request(8);
+  request
+    .headers_mut()
+    .insert(header::ORIGIN, HeaderValue::from_static("https://foreign.example"));
+  assert_eq!(
+    refused_upgrade(TcpStream::connect(address).await.unwrap(), request).await,
+    StatusCode::FORBIDDEN
+  );
+  let mut oversized = marked_request(9);
+  oversized
+    .headers_mut()
+    .insert("x-fill", HeaderValue::from_bytes(&vec![b'a'; 65536]).unwrap());
+  assert_eq!(
+    refused_upgrade(TcpStream::connect(address).await.unwrap(), oversized).await,
+    StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE
+  );
+  assert_eq!(seen.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+  let log = log.lock().unwrap();
+  let text = std::str::from_utf8(&log).unwrap();
+  assert!(text.contains("auth reached") && text.contains("RequestContext") && text.contains("x-api-key"));
+  assert!(!text.contains("-marker"));
+}
+
+#[derive(Clone)]
+struct CookieAuth(mpsc::Sender<()>);
+
+impl Authenticator for CookieAuth {
+  fn schemes(&self) -> &[String] {
+    &[]
+  }
+
+  async fn authenticate(&self, _: Option<&Auth>, context: &RequestContext) -> Result<Principal, AuthFailure> {
+    self.0.try_send(()).unwrap();
+    match context.cookie("sid") {
+      Some("session-one") => Ok(Principal::for_user("u1")),
+      _ => Err(AuthFailure::Unauthenticated),
+    }
+  }
+}
+
+const APP_ORIGIN: &str = "https://app.example";
+
+fn cookie_app() -> (Router, Registry, mpsc::Receiver<()>) {
+  let (sender, seen) = mpsc::channel(1);
+  let sessions = Registry::new();
+  let allowed = pavia_server::origin::AllowedOrigins::new([APP_ORIGIN]).unwrap();
+  let config = Config::new(CHAT, &ValidConfig::default()).with_origins(allowed);
+  let app = router(serving_with_auth(
+    config,
+    Services::new(),
+    CookieAuth(sender),
+    sessions.clone(),
+  ));
+  (app, sessions, seen)
+}
+
+fn cookie_request(origin: Option<&'static str>) -> hyper::Request<()> {
+  let mut request = upgrade_request(CHAT);
+  if let Some(origin) = origin {
+    request.headers_mut().insert(header::ORIGIN, HeaderValue::from_static(origin));
+  }
+  request
+    .headers_mut()
+    .append(header::COOKIE, HeaderValue::from_static("theme=dark"));
+  request
+    .headers_mut()
+    .append(header::COOKIE, HeaderValue::from_static("sid=session-one"));
+  request
+}
+
+#[tokio::test]
+async fn authenticates_split_cookie_as_u1() {
+  for origin in [Some(APP_ORIGIN), None] {
+    let (app, sessions, mut seen) = cookie_app();
+    let address = timed_listener(app, EXPECT_WITHIN).await;
+    let mut socket = support::upgrade_with(TcpStream::connect(address).await.unwrap(), cookie_request(origin)).await;
+    support::hello(&mut socket).await;
+    let frames = receive(&mut socket).await;
+    assert!(matches!(
+      frames.as_slice(),
+      [Frame {
+        stream: 0,
+        frame_type: 2,
+        ..
+      }]
+    ));
+    assert_eq!(seen.try_recv(), Ok(()));
+    assert_eq!(sessions.user_sessions("u1").len(), 1);
+  }
+}
+
+#[tokio::test]
+async fn rejects_missing_session_cookie() {
+  let (app, sessions, mut seen) = cookie_app();
+  let address = listen(app).await;
+  let mut socket = support::upgrade_with(TcpStream::connect(address).await.unwrap(), upgrade_request(CHAT)).await;
+  support::hello(&mut socket).await;
+  let frames = receive(&mut socket).await;
+  let [
+    Frame {
+      stream: 0,
+      frame_type: 3,
+      header: Some(Cbor::Map(fields)),
+      ..
+    },
+  ] = frames.as_slice()
+  else {
+    panic!("expected REJECT");
+  };
+  assert!(fields.contains(&(6.into(), 3.into())));
+  assert_eq!(seen.try_recv(), Ok(()));
+  assert!(sessions.is_empty());
+}
+
+#[tokio::test]
+async fn refuses_foreign_cookie_before_authentication() {
+  let (app, sessions, mut seen) = cookie_app();
+  let address = timed_listener(app, EXPECT_WITHIN).await;
+  for oversized in [false, true] {
+    let mut request = cookie_request(Some("https://foreign.example"));
+    if oversized {
+      request
+        .headers_mut()
+        .insert("x-fill", HeaderValue::from_bytes(&[b'a'; 65536]).unwrap());
+    }
+    let stream = TcpStream::connect(address).await.unwrap();
+    assert_eq!(refused_upgrade(stream, request).await, StatusCode::FORBIDDEN);
+    assert_eq!(seen.try_recv(), Err(mpsc::error::TryRecvError::Empty));
+    assert!(sessions.is_empty());
+  }
+}
+
+#[derive(Clone)]
+struct Recording(mpsc::Sender<(Option<SocketAddr>, Vec<u8>)>);
 
 impl Authenticator for Recording {
   fn schemes(&self) -> &[String] {
@@ -289,7 +582,8 @@ impl Authenticator for Recording {
   }
 
   async fn authenticate(&self, _: Option<&Auth>, context: &RequestContext) -> Result<Principal, AuthFailure> {
-    self.0.try_send(context.clone()).unwrap();
+    let protocol = context.header("sec-websocket-protocol").unwrap().to_vec();
+    self.0.try_send((context.peer(), protocol)).unwrap();
     Ok(Principal::anonymous())
   }
 }
@@ -298,12 +592,18 @@ impl Authenticator for Recording {
 async fn passes_the_peer_and_upgrade_headers_to_the_authenticator() {
   let (sender, mut seen) = mpsc::channel(1);
   let config = Config::new(CHAT, &ValidConfig::default());
-  let app = router(serving_with_auth(config, MethodRegistry::new(), Recording(sender)));
+  let app = router(serving_with_auth(config, Services::new(), Recording(sender), Registry::new()));
   for address in [listen(app.clone()).await, timed_listener(app, EXPECT_WITHIN).await] {
-    let socket = welcomed(address, CHAT).await;
-    let context = seen.try_recv().unwrap();
-    assert_eq!(context.peer(), Some(socket.get_ref().local_addr().unwrap()));
-    assert_eq!(context.header("sec-websocket-protocol"), Some(SUBPROTOCOL.as_bytes()));
+    let mut request = upgrade_request(CHAT);
+    request
+      .headers_mut()
+      .insert("x-forwarded-for", HeaderValue::from_static("192.0.2.42"));
+    let mut socket = support::upgrade_with(TcpStream::connect(address).await.unwrap(), request).await;
+    support::hello(&mut socket).await;
+    assert!(matches!(receive(&mut socket).await.as_slice(), [Frame { frame_type: 2, .. }]));
+    let (peer, protocol) = seen.try_recv().unwrap();
+    assert_eq!(peer, Some(socket.get_ref().local_addr().unwrap()));
+    assert_eq!(protocol, SUBPROTOCOL.as_bytes());
   }
 }
 
@@ -341,7 +641,7 @@ async fn keeps_accepting_after_a_client_resets_before_accept() {
   let listener = listener_with_queued_reset().await;
   let address = listener.local_addr().unwrap();
 
-  let (app, _) = published(CHAT, "chat", MethodRegistry::new());
+  let (app, _) = published(CHAT, "chat", Services::new());
   tokio::spawn(pavia_axum::serve(listener, app, EXPECT_WITHIN));
   assert_eq!(get(address, CHAT).await.0, 426);
 }
@@ -363,7 +663,7 @@ async fn returns_the_accept_error_when_the_listener_shuts_down() {
 #[tokio::test]
 async fn serves_other_clients_while_a_request_head_is_incomplete() {
   let config = Config::new(CHAT, &ValidConfig::default());
-  let app = router(serving(config, MethodRegistry::new())).route("/health", axum::routing::get(|| async { "ok" }));
+  let app = router(serving(config, Services::new())).route("/health", axum::routing::get(|| async { "ok" }));
   let address = timed_listener(app, EXPECT_WITHIN * 2).await;
   let mut stalled = TcpStream::connect(address).await.unwrap();
   stalled.write_all(b"GET /health HTTP/1.1\r\n").await.unwrap();
@@ -378,7 +678,7 @@ async fn serves_other_clients_while_a_request_head_is_incomplete() {
 #[tokio::test]
 async fn serves_through_an_accept_loop_with_a_header_timeout() {
   let config = Config::new(CHAT, &ValidConfig::default());
-  let app = router(serving(config, MethodRegistry::new()));
+  let app = router(serving(config, Services::new()));
   let limit = Duration::from_millis(200);
   let address = timed_listener(app, limit).await;
   let started = Instant::now();
@@ -431,15 +731,24 @@ async fn answers_back_to_back_messages_without_waiting_for_an_ack() {
 
 #[test]
 fn plays_the_abuse_and_handshake_scripts_through_the_mount() {
-  use pavia_proto::stream::Shape;
   use runner::{Mode, Script, Verdict};
 
+  #[service(rename = "abuse")]
+  trait Abuse {
+    async fn hold(&self, #[pavia(yields)] stream: Yields<u32>);
+  }
+
+  struct Pending;
+
+  impl Abuse for Pending {
+    async fn hold(&self, _stream: Yields<u32>) {
+      std::future::pending().await
+    }
+  }
+
   let endpoint = || {
-    let mut methods = MethodRegistry::new();
-    let hold = Handler::server_stream(0, |_, _, _| std::future::pending());
-    methods
-      .register_server_method("abuse/hold", MethodEntry::call(hold).with_shape(Shape::ServerStream))
-      .unwrap();
+    let mut methods = Services::new();
+    methods.add(AbuseService::new(Pending)).unwrap();
     serving(Config::new(CHAT, &ValidConfig::default()), methods)
   };
   let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -491,7 +800,7 @@ async fn does_not_negotiate_permessage_deflate() {
 async fn refuses_a_message_over_the_cap_from_its_header() {
   let config = Config::new(CHAT, &ValidConfig::default());
   let length = u64::try_from(config.max_message()).unwrap() + 1;
-  let address = listen(router(serving(config, MethodRegistry::new()))).await;
+  let address = listen(router(serving(config, Services::new()))).await;
   let mut socket = welcomed(address, CHAT).await;
   let mut header = vec![0x82, 0xff];
   header.extend(length.to_be_bytes());
@@ -527,7 +836,7 @@ async fn keeps_an_origin_policy_per_mount() {
   let (chat, mut started) = observing(CHAT);
   let allowed = pavia_server::origin::AllowedOrigins::new(["https://app.example"]).unwrap();
   let config = Config::new(ADMIN, &ValidConfig::default()).with_origins(allowed);
-  let address = listen(chat.merge(router(serving(config, MethodRegistry::new())))).await;
+  let address = listen(chat.merge(router(serving(config, Services::new())))).await;
   for path in [CHAT, ADMIN] {
     let stream = TcpStream::connect(address).await.unwrap();
     let mut request = upgrade_request(path);

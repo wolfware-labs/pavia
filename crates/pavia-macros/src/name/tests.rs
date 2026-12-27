@@ -25,6 +25,21 @@ fn names_by_the_rename_when_there_is_one() {
 }
 
 #[test]
+fn accepts_255_bytes_and_rejects_256() {
+  let span = Span::call_site();
+  let ident = Ident::new("value", span);
+  let rename = |size| Rename {
+    value: "n".repeat(size),
+    span,
+  };
+  assert_eq!(of(&ident, Some(&rename(255))).unwrap().len(), 255);
+  assert_eq!(
+    of(&ident, Some(&rename(256))).unwrap_err().to_string(),
+    "a manifest name cannot exceed 255 bytes"
+  );
+}
+
+#[test]
 fn drops_the_raw_prefix() {
   assert_eq!(of(&Ident::new_raw("type", Span::call_site()), None).unwrap(), "type");
 }

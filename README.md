@@ -58,7 +58,8 @@ Protocol
   - [x] Contract types mapped from Rust and manifest export
   - [x] The fingerprint with its warn and strict policies
   - [x] Typed `cbor` and `json` codecs
-  - [ ] The compatibility checker
+  - [x] [Contract compatibility checks on files](crates/pavia-cli/README.md#compare-two-contracts) with `pavia contract diff old.json new.json`
+  - [ ] Fetch a published manifest and accept URL inputs
   - [x] The well-known contract endpoint
   - [x] The rules for unknown fields and open enums
 - [ ] Streaming calls: server stream, client stream, bidirectional, with flow control on WebSocket ([M5](https://github.com/wolfware-labs/pavia/milestone/6))
@@ -90,7 +91,8 @@ Implementations
   - [x] `pavia-server` with its own WebSocket endpoint
   - [ ] The axum adapter
     - [x] [Mount WebSocket endpoints and serve their contracts](crates/pavia-axum/README.md)
-    - [ ] Application state, request context fields and tower middleware
+    - [x] [Read upgrade headers, cookies, typed extensions and the peer during authentication](crates/pavia-server/README.md#upgrade-request-context)
+    - [ ] Application state and tower middleware
   - [ ] GOAWAY with graceful drain, and tracing spans per session and per call
 - [ ] Typed Rust API: service and client macros, typed values, error mapping, and `pavia new` project templates ([M8](https://github.com/wolfware-labs/pavia/milestone/20))
 - [ ] TypeScript client generated from the manifest, tested in Chromium, Firefox and WebKit ([M4](https://github.com/wolfware-labs/pavia/milestone/5))

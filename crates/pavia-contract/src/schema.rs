@@ -168,7 +168,7 @@ impl Definition {
 /// A struct: its fields in declaration order, which is their encoding order (§12.2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Struct {
-  fields: Vec<Field>,
+  pub(crate) fields: Vec<Field>,
 }
 
 impl Struct {
@@ -192,9 +192,9 @@ impl Struct {
 /// A struct field.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Field {
-  name: String,
-  ty: Type,
-  optional: bool,
+  pub(crate) name: String,
+  pub(crate) ty: Type,
+  pub(crate) optional: bool,
 }
 
 impl Field {
@@ -248,8 +248,8 @@ impl Field {
 /// An enum: its variants in declaration order, and whether it is open (§12.1).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Enum {
-  variants: Vec<Variant>,
-  open: bool,
+  pub(crate) variants: Vec<Variant>,
+  pub(crate) open: bool,
 }
 
 impl Enum {
@@ -291,8 +291,8 @@ impl Enum {
 /// An enum variant: a unit variant, or one that carries a value of its type.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Variant {
-  name: String,
-  ty: Option<Type>,
+  pub(crate) name: String,
+  pub(crate) ty: Option<Type>,
 }
 
 impl Variant {

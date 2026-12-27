@@ -13,7 +13,7 @@ use tokio::time::Instant;
 use crate::methods::{Handler, MethodRegistry, Undeclared, encode};
 use crate::sessions::{CallError, Calling};
 
-type Reply = oneshot::Sender<Result<Value, CallError>>;
+type Reply = oneshot::Sender<Result<Value, CallError<Value>>>;
 
 #[derive(Default)]
 pub(super) struct Outgoing {
@@ -90,7 +90,7 @@ impl Outgoing {
   }
 }
 
-fn decoded(answer: Answer, codec: Codec, limits: &DataLimits) -> Result<Value, CallError> {
+fn decoded(answer: Answer, codec: Codec, limits: &DataLimits) -> Result<Value, CallError<Value>> {
   let decode = |data: &[u8], section: &str| {
     data::decode(data, codec, limits).map_err(|_| {
       CallError::new(

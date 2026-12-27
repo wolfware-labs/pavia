@@ -21,45 +21,56 @@ cargo add tokio --features rt-multi-thread,macros,net
 
 ## Example
 
-A server with one call, `greeting/hello(name: string) -> string`, at `ws://127.0.0.1:8080/rt`:
+This example serves `greeting/hello` at `ws://127.0.0.1:8080/rt` and declares the client notification `greeting/notice`.
 
 ```rust
 use std::sync::Arc;
 
 use pavia_server::auth::{AllowAll, Permissive};
-use pavia_server::methods::{Handler, HandlerError, MethodEntry, MethodRegistry};
 use pavia_server::origin::AllowedOrigins;
-use pavia_server::proto::data::Value;
+use pavia_server::service::{Services, client, service};
 use pavia_server::proto::session::Config as SessionConfig;
 use pavia_server::session;
 use pavia_server::sessions::Registry;
 use pavia_server::websocket::{Config, Endpoint, Transport};
 use tokio::net::TcpListener;
 
-async fn hello(arguments: Vec<Value>) -> Result<Value, HandlerError> {
-  let [Value::Text(name)] = arguments.as_slice() else {
-    return Err(HandlerError::unexpected("greeting/hello takes one string"));
-  };
-  Ok(Value::Text(format!("Hello, {name}!")))
+#[service(rename = "greeting")]
+trait Greeting {
+  async fn hello(&self, name: String) -> String;
+}
+
+struct Greeter {
+  prefix: String,
+}
+
+impl Greeting for Greeter {
+  async fn hello(&self, name: String) -> String {
+    format!("{}, {name}!", self.prefix)
+  }
+}
+
+#[client(rename = "greeting")]
+trait Events {
+  #[pavia(notify)]
+  fn notice(text: String);
 }
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-  let mut methods = MethodRegistry::new();
-  methods.register_server_method(
-    "greeting/hello",
-    MethodEntry::call(Handler::fallible(1, hello)).param::<String>("name").returns::<String>(),
-  )?;
-  let methods = Arc::new(methods);
+  let mut services = Services::new();
+  let greeter = Greeter { prefix: "Hello".into() };
+  services.add(GreetingService::new(greeter))?.add(EventsClient)?;
+  let services = Arc::new(services);
   let sessions = Arc::new(Registry::new());
   let config = SessionConfig::default().validate()?;
   let origins = AllowedOrigins::new(["http://localhost:5173"])?;
   let config = Config::new("/rt", &config).with_origins(origins);
   let endpoint = Endpoint::new(config, move |transport: Transport| {
-    let methods = Arc::clone(&methods);
+    let services = Arc::clone(&services);
     let sessions = Arc::clone(&sessions);
     async move {
-      session::run(transport, &sessions, &methods, &Permissive, &Arc::new(AllowAll)).await;
+      session::run(transport, &sessions, &services, &Permissive, &Arc::new(AllowAll)).await;
     }
   });
   let listener = TcpListener::bind("127.0.0.1:8080").await?;
@@ -68,7 +79,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+Each call borrows the same `Greeter` through `&self`. Use `GreetingService::from(shared)` if you already have an `Arc<Greeter>`. A client declaration describes a method the peer implements. It adds no server handler.
+
+Method documentation stays private unless you add `#[pavia(docs)]` to a method or its trait. The trait setting publishes every method's literal docs in the manifest. Anyone who can reach a published manifest can read them.
+
 `Permissive` and `AllowAll` accept every client in this example. Replace them with your own authentication and authorization hooks before you expose the endpoint. Disable TLS early data at the listener, or configure the terminating proxy to reject early requests or forward them with `Early-Data: 1` so the endpoint can refuse them with 425 Too Early. The `pavia_server::manifest` module exports the manifest of the registered methods, which [`pavia-cli`](https://crates.io/crates/pavia-cli) turns into a TypeScript client for [`@pavia/client`](https://www.npmjs.com/package/@pavia/client). A larger server with streams and server-initiated calls is the [`demo` example](https://github.com/wolfware-labs/pavia/blob/main/crates/pavia-server/examples/demo.rs).
+
+## Upgrade request context
+
+`Authenticator::authenticate` borrows a `RequestContext` after HELLO. In 0.3.0 the context no longer implements `Clone`, `UnwindSafe` or `RefUnwindSafe`. The server releases it when authentication ends, before WELCOME or REJECT. Copy only what you need later. Your application owns any copies it makes.
+
+If a closure passed to `catch_unwind` captures `&RequestContext`, check that a panic cannot leave any captured state inconsistent, including state in extensions. Only then wrap the closure in `std::panic::AssertUnwindSafe`.
+
+- `context.header("x-request-id")` returns the first value as bytes. Header names ignore case.
+- `context.cookie("sid")` returns the first matching cookie across all `Cookie` fields. It skips an entire field if `HeaderValue::to_str` fails. A sibling subdomain's cookie can appear first. Validate the session and configure [browser origins](#browser-origins) when you use cookies.
+- `context.extension::<RequestId>()` borrows a value that the HTTP host or middleware inserted. The host must bound the size of each extension, including any copies of request data. A cloned request `HeaderValue`, `Uri` or `HeaderMap` can keep the entire HTTP read buffer alive until authentication ends. A host that enables hyper's `preserve_header_case` keeps the buffer the same way. If you need data from the request, insert an owned value derived from it. A destructor that panics can prevent other extensions from being dropped. The server withholds the panic text of an extension destructor from its log, but Rust's default panic hook still prints it to stderr unless the application installs its own hook. Whether the server logs the drop panic and which close code the session ends with depend on when the drop happens. The rustdoc of `pavia_server::session::run` lists each case. The server does log the panic message of your own authenticator, so keep credentials out of it.
+- `context.peer()` returns the socket address the driver supplied, if available. Behind a proxy this can be the proxy's address. Never trust a client-supplied forwarding header.
+
+The context's `Debug` output includes the peer and header names. Keep credentials out of URLs, logs and tracing fields. Never log header values, cookies or extension contents.
+
+The server answers an otherwise valid upgrade with **431 Request Header Fields Too Large** if the headers exceed `auth::MAX_REQUEST_HEADER_BYTES` (64 KiB). Count each field's name and value in bytes plus 32 bytes, even for repeated names or empty values. This limit excludes extensions and contract requests. The host HTTP parser can reject the request earlier.
 
 ## Browser origins
 

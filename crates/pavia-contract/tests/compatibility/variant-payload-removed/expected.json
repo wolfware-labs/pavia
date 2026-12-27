@@ -1,0 +1,14 @@
+[
+  {
+    "path": [
+      "types",
+      "T",
+      "enum",
+      "variants",
+      "one",
+      "type"
+    ],
+    "rule": "type_shape_or_kind_changed",
+    "verdict": "breaking"
+  }
+]

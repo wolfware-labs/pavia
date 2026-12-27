@@ -11,7 +11,6 @@ use std::collections::HashMap;
 use std::error::Error;
 use std::future::Future;
 use std::io;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -31,12 +30,13 @@ use tokio::sync::mpsc;
 use tokio::task::{self, AbortHandle, JoinError, JoinSet};
 use tokio::time::{Instant, sleep_until};
 
-use crate::auth::{AuthFailure, Authenticator, Authorizer, Principal};
+use crate::auth::{AuthFailure, Authenticator, Authorizer, Principal, RequestContext};
 use crate::manifest::manifest_shape;
 use crate::methods::{
-  Accepts, ClientMethods, Delivered, EndpointContext, Finished, Handler, HandlerContext, HandlerError, Kind, MethodEntry,
-  MethodName, MethodRegistry, Pull, Running, Typing, Undeclared, Yielded, Yields, encode,
+  Accepts, ClientMethods, Delivered, EndpointContext, Finished, Handler, HandlerContext, HandlerError, InputState, ItemFailure,
+  Kind, MethodEntry, MethodName, MethodRegistry, Running, Typing, Undeclared, Yielded, Yields, encode,
 };
+use crate::service::Services;
 use crate::session_id;
 use crate::sessions::{self, Handle, Inbox, Queued, Registration, Registry, Welcomed};
 use crate::websocket::{CLOSE_FLUSH, Inbound, Received, Transport, TransportError};
@@ -45,7 +45,7 @@ mod failures;
 mod lane;
 mod outgoing;
 
-use failures::{Caught, Failure, FailureLog, Fault, Scope, report_authentication};
+use failures::{Caught, Failure, FailureLog, Fault, Scope, drop_or_forget, dropped, report_authentication};
 use lane::Lane;
 use outgoing::Outgoing;
 
@@ -54,7 +54,37 @@ const QUEUE_OVERFLOW: Input = Input::Command(Command::Close {
   msg: None,
 });
 
-type Authenticating<'a> = Caught<'a, Result<Principal, AuthFailure>>;
+type Authentication = Result<Principal, AuthFailure>;
+type Authenticating<'a> = Caught<'a, Result<Authentication, Fault>>;
+
+#[derive(Default)]
+struct PendingRequest(Option<RequestContext>);
+
+impl PendingRequest {
+  async fn authenticate(mut self, authenticator: &impl Authenticator, auth: Option<Auth>) -> Result<Authentication, Fault> {
+    let context = self.0.as_ref().expect("authentication owns the upgrade request");
+    let result = authenticator.authenticate(auth.as_ref(), context).await;
+    self.release()?;
+    Ok(result)
+  }
+
+  fn release(&mut self) -> Result<(), Fault> {
+    if let Some(context) = self.0.take() {
+      dropped(context).map_err(|payload| Fault::panic(Failure::RequestDropPanic, payload))?;
+    }
+    Ok(())
+  }
+}
+
+impl Drop for PendingRequest {
+  fn drop(&mut self) {
+    if std::thread::panicking() {
+      drop_or_forget(self.0.take());
+    } else if let Err(fault) = self.release() {
+      report_authentication(&fault);
+    }
+  }
+}
 
 /// Runs a server session on `transport` until it ends.
 ///
@@ -63,7 +93,7 @@ type Authenticating<'a> = Caught<'a, Result<Principal, AuthFailure>>;
 /// Before WELCOME nothing can reach it (§14), and a session whose WELCOME cannot be written never
 /// joins.
 ///
-/// Each CALL from the client runs the server method of that name from `methods` on a task of its
+/// Each CALL from the client runs the server method of that name from `services` on a task of its
 /// own, so a slow handler holds up no other call, and its value goes back as RESULT (§8.2, §8.4).
 /// A unary client call's deadline runs from receipt (§8.6). The server applies
 /// [`SessionConfig::default_deadline`] and [`SessionConfig::max_deadline`]. At expiry the
@@ -81,23 +111,25 @@ type Authenticating<'a> = Caught<'a, Result<Principal, AuthFailure>>;
 /// call's task (UNAUTHENTICATED for an anonymous session, PERMISSION_DENIED otherwise). An
 /// authorizer panic answers INTERNAL with `nx`. Once the handler starts, no answer carries `nx`.
 /// A call whose shape the method's handler does not serve is answered UNIMPLEMENTED with `nx` right after
-/// the shape check. A client-stream handler ([`Handler::client_stream`]) takes each item
-/// the caller sent through its [`Accepts`]: each [`Accepts::next`] asks the session for the next
-/// item, which the session takes out of the call's queue and grants the caller's credit back for
+/// the shape check. A client-stream handler reads the caller's items in order.
+/// Each read asks the session for the next item. The session takes that item out of
+/// the call's queue and grants the caller's credit back
 /// (§6.4), so a handler that stops taking items stops the caller once its starting credit is spent.
 /// The item is decoded on the handler's task in the session codec within the configured
 /// `max_depth` and `max_decoded`. The handler's return answers the call, early or not: an early RESULT or ERROR frees
 /// the call's `max_calls` slot and its queue, and the ITEMs and END still in flight are ignored. An
-/// ITEM that does not decode answers ERROR INVALID_ARGUMENT, without `nx` and not logged, whatever
-/// the handler returns or does next, and stops the handler (§8.10); a CANCEL that comes first is
-/// answered CANCELLED instead. A server-stream handler ([`Handler::server_stream`]) sends each item through its
-/// [`Yields`]: the session sends it as ITEM, in order, or refuses it to the
+/// ITEM that fails to decode or exceeds a conversion limit answers INVALID_ARGUMENT without
+/// a log entry. Other Rust conversion failures are logged and answer INTERNAL. Either failure
+/// stops the handler and decides the answer without `nx` even if the handler ignores the error
+/// (§8.10). Handler panics, including panics on drop, are logged independently. Cancellation
+/// and deadline expiry take precedence. A server-stream handler sends items to the session.
+/// The session sends each ITEM in order or refuses it to the
 /// handler, sending nothing, when it does not encode or is above the client's `max_frame` (§6.4,
 /// §12.3), and the call stays open. Its return ends the call with END after the last item, or with
 /// ERROR as a unary handler's error would (§8.3). An item the client's credit on the call does not
 /// cover waits in the session, its `send` still pending, and goes out once a CREDIT covers it
 /// (§6.4); nothing times the wait out until a deadline bounds the call (#91), so a handler
-/// should not hold pooled resources across [`Yields::send`]. A waiting item whose call is cancelled
+/// should not hold pooled resources while sending an item. A waiting item whose call is cancelled
 /// or answered, or whose `send` was already dropped when the credit covers it, is never sent; a
 /// `send` dropped while that credit arrives may still have its item sent. A handler's
 /// [`StatusError`](crate::methods::StatusError) is answered as
@@ -116,7 +148,7 @@ type Authenticating<'a> = Caught<'a, Result<Principal, AuthFailure>>;
 /// the session logs five failures and one final notice. It counts calls and notifications
 /// separately. Each call still gets its answer.
 ///
-/// A bidirectional handler ([`Handler::bidi`]) has both: it takes the caller's items and sends its
+/// A bidirectional handler uses both streams. It takes the caller's items and sends its
 /// own, and the two halves of the call close independently. Its `Ok(())` sends END and closes only
 /// the response half; the call stays open, holding its `max_calls` slot, until the caller's END or
 /// CANCEL (§6.3). The caller's items the handler did not take, those queued at that END and those
@@ -126,17 +158,17 @@ type Authenticating<'a> = Caught<'a, Result<Principal, AuthFailure>>;
 /// ITEM per message gets one CREDIT per message. Items behind an empty ITEM, which the session
 /// drops, are granted back the same way. An error ends the call with ERROR at once, frees its slot
 /// and its queue, and the caller's items and END still in flight are ignored. A handler that
-/// dropped its [`Accepts`] while it runs takes nothing more, and the caller stalls at its starting
+/// dropped its input stream while it runs takes nothing more, and the caller stalls at its starting
 /// credit until the handler returns (§6.4). An item that does not decode answers
 /// ERROR INVALID_ARGUMENT after the items the handler already sent, and a CANCEL before the
 /// handler's END answers CANCELLED.
-/// A handler made with [`Handler::with_context`] can notify the client through its
+/// A handler can notify the client through its
 /// [`HandlerContext`] while it runs: each NOTIFY goes out on the control stream in the order the
 /// handler sent it, with nothing ordering it against the call's answer (§8.9, §9.1). The
 /// application calls a method of the client through the session's [`Handle`], or a handler through
 /// its context: the call goes out on the next odd stream and waits for the client's answer, and a
 /// call still waiting when the session ends fails with UNAVAILABLE (§8.8). A call or notification
-/// to a client method `methods` does not declare as a method of that kind, or with another number
+/// to a client method `services` does not declare as a method of that kind, or with another number
 /// of arguments than its declared params, is refused before anything is sent: the call fails with
 /// `nx`, UNIMPLEMENTED for an undeclared name and INVALID_ARGUMENT for a method declared as a
 /// notification or a wrong count, as a callee answers them (§8.2), and UNIMPLEMENTED for a method
@@ -167,6 +199,15 @@ type Authenticating<'a> = Caught<'a, Result<Principal, AuthFailure>>;
 /// its original close reason. The application remains responsible for shared state, including
 /// state in the authenticator and authorizer.
 ///
+/// The session takes the request context from the transport and releases it when authentication
+/// ends, before WELCOME or REJECT. A panic while dropping the context is logged as
+/// `request context drop panicked`, unless an authenticator panic is already being handled; then
+/// only the authenticator's panic is logged. The session closes with INTERNAL when the drop
+/// follows an authenticator that returned, whatever it answered, or that panicked while running.
+/// In every other ending the session ends as it would have without the drop panic: with
+/// HANDSHAKE_TIMEOUT at the handshake deadline, with the close code of a bad HELLO, or with no
+/// close frame when the connection is lost.
+///
 /// When a deadline has passed and a whole message is already readable, the message goes in
 /// first: a late poll of this task is not the peer's silence. Past the idle deadline, a waiting
 /// message moves it instead of ending the session with IDLE_TIMEOUT, and a waiting CLOSE is
@@ -191,7 +232,7 @@ type Authenticating<'a> = Caught<'a, Result<Principal, AuthFailure>>;
 pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
   mut transport: Transport,
   registry: &Registry,
-  methods: &MethodRegistry<Handler>,
+  services: &Services,
   authenticator: &A,
   authorizer: &Arc<Z>,
 ) -> Ending {
@@ -206,7 +247,7 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
     registration: None,
   };
   let mut calls = Calls {
-    methods,
+    methods: &services.registry,
     codec: Codec::Cbor,
     authorizer: Arc::clone(authorizer),
     principal: Arc::new(Principal::anonymous()),
@@ -219,7 +260,7 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
     running: JoinSet::new(),
     streams: HashMap::new(),
     tasks: HashMap::new(),
-    endpoint: EndpointContext::new(registry.clone(), methods, transport.config()),
+    endpoint: EndpointContext::new(registry.clone(), services, transport.config()),
     id: None,
     lane: Lane::default(),
     outgoing: Outgoing::default(),
@@ -236,7 +277,7 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
     handshake: Instant::from_std(session.poll_timeout().expect("a new server session has a handshake deadline")),
     grace,
   };
-  let context = transport.context().clone();
+  let mut request = PendingRequest(Some(transport.take_context()));
   let authentication_fault = Arc::new(OnceLock::new());
   let mut authenticating: Option<Authenticating<'_>> = None;
   loop {
@@ -251,7 +292,7 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
       answer = async { authenticating.as_mut().expect("guarded by the branch condition").await },
         if authenticating.is_some() => {
         answered = true;
-        Some(match answer {
+        Some(match answer.flatten() {
           Ok(Ok(principal)) => {
             let input = authenticated(&principal, session_id::generate());
             calls.principal = Arc::new(principal);
@@ -278,8 +319,8 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
         calls.send_item(&mut session, yielded);
         None
       }
-      Some(pull) = calls.pull_inbox.recv(), if calls.accepting() => {
-        calls.pulled(&mut session, pull);
+      Some(stream) = calls.pull_inbox.recv(), if calls.accepting() => {
+        calls.take(&mut session, stream);
         None
       }
       Some(joined) = calls.running.join_next_with_id(), if !calls.running.is_empty() => {
@@ -303,14 +344,15 @@ pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
     match carry_out(&mut session, &mut transport, &mut membership, &mut calls, &mut inbox, &writes).await {
       Step::Continue => {}
       Step::Authenticate(auth) => {
-        let context = &context;
+        let context = std::mem::take(&mut request);
         authenticating = Some(Caught::start(
           Failure::AuthenticatorPanic,
           Some(Arc::clone(&authentication_fault)),
-          || Box::pin(async move { authenticator.authenticate(auth.as_ref(), context).await }),
+          || Box::pin(context.authenticate(authenticator, auth)),
         ));
       }
       Step::Ended(ending) => {
+        drop(request);
         drop(authenticating);
         if let Some(fault) = authentication_fault.get() {
           report_authentication(fault);
@@ -418,9 +460,9 @@ struct Calls<'a, Z> {
   /// The yielded item waiting for credit on each blocked stream.
   parked: HashMap<u64, Yielded>,
   /// The channel handlers use to request incoming stream items.
-  pulls: mpsc::Sender<Pull>,
+  pulls: mpsc::Sender<u64>,
   /// The receiving end for item requests.
-  pull_inbox: mpsc::Receiver<Pull>,
+  pull_inbox: mpsc::Receiver<u64>,
   /// The delivery slot for each incoming item stream.
   slots: HashMap<u64, Slot>,
 }
@@ -437,7 +479,7 @@ struct RunningCall {
   method: MethodName,
   drop_fault: Arc<OnceLock<Fault>>,
   stop: Option<Stop>,
-  undecodable: Option<Arc<AtomicBool>>,
+  input: Option<Arc<InputState>>,
 }
 
 struct Disclosure {
@@ -520,7 +562,7 @@ enum Settled {
 
 impl Settled {
   fn handler(
-    guarded: Result<Result<Finished, HandlerError>, Fault>,
+    guarded: Result<Result<Finished, HandlerError<Value>>, Fault>,
     codec: Codec,
     typing: Option<&Typing>,
     declares_error: bool,
@@ -584,13 +626,13 @@ fn validate_call<'m>(
   let Some((name, method)) = methods.server_entry(&call.method) else {
     return Err(Refusal::new(StatusCode::Unimplemented, "unknown method"));
   };
-  let Kind::Call { shape, .. } = method.kind else {
+  let Kind::Call { shape, .. } = method.kind() else {
     return Err(Refusal::new(StatusCode::InvalidArgument, "method takes NOTIFY, not CALL"));
   };
   if Shape::try_from(call.shape) != Ok(shape) {
     return Err(Refusal::new(StatusCode::InvalidArgument, "shape does not match the method"));
   }
-  if !method.handler.serves(shape) {
+  if !method.handler().serves(shape) {
     let msg = format!("the handler does not serve {} calls", manifest_shape(shape).name());
     return Err(Refusal::new(StatusCode::Unimplemented, msg));
   }
@@ -614,7 +656,7 @@ fn arguments(data: &Bytes, codec: Codec, limits: &DataLimits, method: &MethodEnt
       )),
     };
   }
-  let handler = &method.handler;
+  let handler = method.handler();
   let arguments = match data::decode(data, codec, limits) {
     Ok(Value::Array(arguments)) => arguments,
     Ok(_) => return Err(Refusal::new(StatusCode::InvalidArgument, "arguments are not an array")),
@@ -726,6 +768,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     HandlerContext::new(
       self.handle.clone(),
       self.codec,
+      self.limits,
       self.endpoint.clone(),
       self.id.clone(),
       Arc::clone(&self.principal),
@@ -735,7 +778,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
   /// The sink of the call on `stream` that `entry` serves: one that reaches the session for a
   /// server-stream or bidirectional handler, a closed one for any other, so a unary call holds no sender.
   fn yields(&self, stream: u64, entry: &MethodEntry<Handler>) -> Yields {
-    if entry.handler.shape().callee_streams() {
+    if entry.handler().shape().callee_streams() {
       Yields::new(stream, self.codec, self.items.clone(), entry.typing().cloned())
     } else {
       Yields::closed(self.codec)
@@ -750,15 +793,14 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     self.item_inbox.sender_strong_count() > 1 || !self.item_inbox.is_empty()
   }
 
-  /// The source of the call on `stream` that `entry` serves, and the flag its task reads once the
-  /// handler returns: a real one with a slot in `slots` for a client-stream or bidirectional handler, a closed one
-  /// for any other, so a call that takes no items holds no channel.
-  fn accepts(&mut self, stream: u64, entry: &MethodEntry<Handler>) -> (Accepts, Option<Arc<AtomicBool>>) {
-    if !entry.handler.shape().caller_streams() {
+  /// A client-stream or bidirectional call gets a delivery slot and a failure record that
+  /// wakes its task. Other calls get a closed source and need no channel or record.
+  fn accepts(&mut self, stream: u64, entry: &MethodEntry<Handler>) -> (Accepts, Option<Arc<InputState>>) {
+    if !entry.handler().shape().caller_streams() {
       return (Accepts::closed(self.codec), None);
     }
     let (delivery, delivered) = mpsc::channel(1);
-    let undecodable = Arc::new(AtomicBool::new(false));
+    let input = Arc::new(InputState::default());
     self.slots.insert(
       stream,
       Slot {
@@ -772,10 +814,10 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
       self.limits,
       self.pulls.clone(),
       delivered,
-      Arc::clone(&undecodable),
+      Arc::clone(&input),
       entry.typing().cloned(),
     );
-    (accepts, Some(undecodable))
+    (accepts, Some(input))
   }
 
   /// Whether an [`Accepts`] can still pull, or a pull is still queued: the loop listens for pulls
@@ -792,11 +834,12 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
       Ok(approved) => approved,
       Err(refusal) => return session.refuse(admission, refusal.status, refusal.msg, Instant::now().into_std()),
     };
-    let (method, handler) = (name.clone(), entry.handler.clone());
+    let (method, handler) = (name.clone(), entry.handler().clone());
     let authorizer = Arc::clone(&self.authorizer);
     let context = self.context();
     let yields = self.yields(stream, entry);
-    let (accepts, undecodable) = self.accepts(stream, entry);
+    let (accepts, input) = self.accepts(stream, entry);
+    let watch = input.clone();
     let codec = self.codec;
     let typing = entry.typing().cloned();
     let declares_error = entry.declares_error();
@@ -812,7 +855,15 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
           let running = Caught::start(Failure::HandlerPanic, Some(slot), || {
             dispatched(admission, &handler, context, yields, accepts, arguments)
           });
-          return Settled::handler(running.await, codec, typing.as_deref(), declares_error);
+          let result = match watch {
+            Some(input) => tokio::select! {
+              biased;
+              result = running => result,
+              () = input.failed() => return Settled::Closed,
+            },
+            None => running.await,
+          };
+          return Settled::handler(result, codec, typing.as_deref(), declares_error);
         }
         Ok(false) => Refused::Denied(Refusal::denied(context.principal())),
         Err(fault) => Refused::Faulted(fault),
@@ -824,7 +875,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
       method: name.clone(),
       drop_fault,
       stop: None,
-      undecodable,
+      input,
     };
     self.streams.insert(task.id(), running);
     self.tasks.insert(stream, task);
@@ -839,24 +890,6 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
       if !matches!(call.stop, Some(Stop::Cancelled)) {
         call.stop = Some(stop);
       }
-    }
-  }
-
-  /// Aborts the handler of the call on `stream`, which an item that did not decode stops. What
-  /// the session answers for it is the undecodable flag's to say when the call is joined, and a
-  /// CANCEL wins over it (§8.5).
-  fn abort(&self, stream: u64) {
-    if let Some(task) = self.tasks.get(&stream) {
-      task.abort();
-    }
-  }
-
-  /// Carries out a request of a handler's [`Accepts`]: gives it the next item of its call, or stops
-  /// it for an item that did not decode.
-  fn pulled(&mut self, session: &mut Session, pull: Pull) {
-    match pull {
-      Pull::Next(stream) => self.take(session, stream),
-      Pull::Undecodable(stream) => self.abort(stream),
     }
   }
 
@@ -944,17 +977,36 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
       method,
       drop_fault,
       stop,
-      undecodable,
+      input,
     } = self.streams.remove(&id).expect("every running call has a stream");
     self.tasks.remove(&stream);
     self.parked.remove(&stream);
     self.slots.remove(&stream);
-    if stop.is_none() && undecodable.is_some_and(|flag| flag.load(Ordering::Acquire)) {
-      return Some(Input::Command(undecodable_answer(stream)));
-    }
     let id = self.id.as_deref().map(SessionId::as_str);
     let mut report = |fault: &Fault| {
       self.failures.report(id, Scope::Call { stream, method: &method }, fault);
+    };
+    let answer = if let Some(failure) = input.as_deref().and_then(InputState::failure) {
+      if let Ok(Settled::Faulted(fault)) = &answer
+        && fault.is_handler_panic()
+      {
+        report(fault);
+      }
+      if let Some(fault) = drop_fault.get() {
+        report(fault);
+      }
+      if let Some(stop) = stop {
+        return Some(Input::Command(stop.answer(stream)));
+      }
+      match failure {
+        ItemFailure::Undecodable => return Some(Input::Command(undecodable_answer(stream))),
+        ItemFailure::Conversion => Ok(Settled::Faulted(Fault::error(
+          Failure::Unexpected,
+          "stream item conversion failed".into(),
+        ))),
+      }
+    } else {
+      answer
     };
     let command = match answer {
       Ok(Settled::Result(data)) => Command::Result { stream, data },

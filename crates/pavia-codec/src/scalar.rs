@@ -141,9 +141,15 @@ pub fn integer_of(value: &Value) -> Option<i128> {
 /// `number` as an `Unsigned` or `Negative` value. It must lie in −2^64..2^64, as every contract
 /// integer does.
 pub fn integer(number: i128) -> Value {
-  match u64::try_from(number) {
-    Ok(unsigned) => Value::Unsigned(unsigned),
-    Err(_) => Value::Negative(u64::try_from(-1 - number).expect("contract integers lie in −2^64..2^64")),
+  try_integer(number).expect("contract integers lie in −2^64..2^64")
+}
+
+/// Converts an integer that fits either CBOR integer form.
+pub fn try_integer(number: i128) -> Option<Value> {
+  if number < 0 {
+    u64::try_from(-1 - number).ok().map(Value::Negative)
+  } else {
+    u64::try_from(number).ok().map(Value::Unsigned)
   }
 }
 

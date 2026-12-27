@@ -31,17 +31,21 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+use std::borrow::Borrow;
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use data_encoding::BASE64URL_NOPAD;
-use pavia_contract::manifest::shown;
-use pavia_contract::name::is_valid_manifest_name;
-use pavia_contract::schema::{Definition, Enum, Primitive, Struct, Type, Types, Variant};
+use model::{DataModel, form_of};
+use pavia_contract::schema::{Definition, Enum, Primitive, Struct, Type, Types};
+use pavia_contract::{Extras, FieldValue, Form, Keys, OwnedForm, Reading, Step, ValueError, ValueModel, Variant};
 use pavia_proto::data::{self, Codec, DataLimits, Value};
 use thiserror::Error;
 
+mod model;
 mod scalar;
+
+pub use model::{from_value, to_value};
 
 const TIMESTAMP_TAG: u64 = 1;
 const UUID_TAG: u64 = 37;
@@ -109,6 +113,10 @@ pub struct TypedError {
 }
 
 impl TypedError {
+  fn value(error: ValueError) -> Self {
+    Self::new(Problem::Value(error))
+  }
+
   fn new(problem: Problem) -> Self {
     Self {
       at: "$".to_owned(),
@@ -118,7 +126,11 @@ impl TypedError {
 
   /// The same problem, one `step` further from the root: the walk adds each step on its way back up,
   /// so a value that fits never pays for its location.
-  fn under(mut self, step: &str) -> Self {
+  fn under(self, step: Step<'_>) -> Self {
+    self.at_path(&step.to_string())
+  }
+
+  fn at_path(mut self, step: &str) -> Self {
     self.at.insert_str(1, step);
     self
   }
@@ -144,16 +156,7 @@ impl TypedError {
     match &self.problem {
       Problem::Encode(error) => Some(*error),
       Problem::TooDeep => Some(data::EncodeError::TooDeep),
-      Problem::Decode(_)
-      | Problem::Expected(_)
-      | Problem::OutOfRange(_)
-      | Problem::Tag(_)
-      | Problem::DuplicateKey(_)
-      | Problem::MissingField(_)
-      | Problem::UnknownField(_)
-      | Problem::UnknownVariant(_)
-      | Problem::TupleLength { .. }
-      | Problem::UnknownType(_) => None,
+      Problem::Decode(_) | Problem::Value(_) | Problem::Tag(_) | Problem::UnknownType(_) => None,
     }
   }
 
@@ -164,17 +167,7 @@ impl TypedError {
   pub const fn decode_failure(&self) -> Option<data::DecodeError> {
     match &self.problem {
       Problem::Decode(error) => Some(*error),
-      Problem::Encode(_)
-      | Problem::TooDeep
-      | Problem::Expected(_)
-      | Problem::OutOfRange(_)
-      | Problem::Tag(_)
-      | Problem::DuplicateKey(_)
-      | Problem::MissingField(_)
-      | Problem::UnknownField(_)
-      | Problem::UnknownVariant(_)
-      | Problem::TupleLength { .. }
-      | Problem::UnknownType(_) => None,
+      Problem::Encode(_) | Problem::Value(_) | Problem::TooDeep | Problem::Tag(_) | Problem::UnknownType(_) => None,
     }
   }
 }
@@ -186,45 +179,18 @@ impl TypedError {
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum Problem {
+  /// The value does not fit its contract or failed conversion to or from Rust.
+  #[error(transparent)]
+  Value(ValueError),
   /// The data section is not one value of its codec (§12.3).
   #[error(transparent)]
   Decode(data::DecodeError),
   /// The value has no form in the codec: an `any` value with a tag, for one, in `json`.
   #[error(transparent)]
   Encode(data::EncodeError),
-  /// The item is not the kind the type needs, such as text where a `u32` goes.
-  #[error("expected {0}")]
-  Expected(&'static str),
-  /// An integer outside the range of its type; an `f32` with no exact single-precision form when
-  /// encoding, or one that rounds to infinity in single precision when decoding; or a timestamp
-  /// outside 0000-01-01 to 9999-12-31.
-  #[error("{0} out of range")]
-  OutOfRange(&'static str),
   /// A CBOR tag the type does not declare: only `timestamp` (1) and `uuid` (37) carry one.
   #[error("tag {0} is not the type's tag")]
   Tag(u64),
-  /// A struct or `map` key that appears twice in a value to encode. A data section with a key
-  /// twice is refused before typing, as [`Problem::Decode`].
-  #[error("key {0:?} appears twice")]
-  DuplicateKey(String),
-  /// A struct value without a field that is not optional.
-  #[error("missing field {0:?}")]
-  MissingField(String),
-  /// A struct value to encode has an undeclared field. Decoders ignore extra fields.
-  #[error("field {0:?} is not in the type")]
-  UnknownField(String),
-  /// An undeclared variant or a variant with the wrong payload shape. Only open enums
-  /// accept undeclared names on decode, and those names must be valid manifest names.
-  #[error("variant `{0}` is not in the type")]
-  UnknownVariant(String),
-  /// A tuple with another number of items than its type.
-  #[error("{found} items where the tuple has {expected}")]
-  TupleLength {
-    /// Items in the type.
-    expected: usize,
-    /// Items in the value.
-    found: usize,
-  },
   /// A `{"ref": name}` to a name that is not in the types, or one whose aliases and options lead back
   /// to it before any item of the value is read.
   #[error("type {0:?} is not defined")]
@@ -244,6 +210,13 @@ enum Shape<'t> {
   Tuple(&'t [Type]),
   Struct(&'t Struct),
   Enum(&'t Enum),
+}
+
+fn field_entry<K, V: Borrow<Value>>(slot: Option<FieldValue<(K, V)>>) -> Option<(K, V)> {
+  match slot? {
+    FieldValue::Required(entry) => Some(entry),
+    FieldValue::Optional(entry) => entry.filter(|(_, item)| !DataModel::is_null(item.borrow())),
+  }
 }
 
 struct Walk<'t> {
@@ -277,7 +250,7 @@ impl<'t> Walk<'t> {
           }
           _ => return Err(TypedError::new(Problem::UnknownType(name.clone()))),
         },
-        _ => return Err(TypedError::new(Problem::Expected("a known contract type"))),
+        _ => return Err(TypedError::value(ValueError::Expected("a known contract type"))),
       });
     }
   }
@@ -290,13 +263,12 @@ impl<'t> Walk<'t> {
   /// The value `data` writes for `value` as a `ty`, where it sits inside `parent` arrays and maps of
   /// the written value.
   fn wire_of(&self, ty: &Type, value: &Value, parent: usize) -> Result<Value, TypedError> {
+    let form = form_of(value);
     match self.shape(ty, value)? {
       Shape::Null => Ok(Value::Null),
       Shape::Primitive(primitive) => self.primitive_wire_of(primitive, value, parent),
       Shape::List(inner) => {
-        let Value::Array(items) = value else {
-          return Err(TypedError::new(Problem::Expected("an array")));
-        };
+        let items = form.list().map_err(TypedError::value)?;
         let depth = nested(parent)?;
         let items = items
           .iter()
@@ -304,38 +276,31 @@ impl<'t> Walk<'t> {
           .map(|(index, item)| {
             self
               .wire_of(inner, item, depth)
-              .map_err(|error| error.under(&format!("[{index}]")))
+              .map_err(|error| error.under(Step::Index(index)))
           })
           .collect::<Result<_, _>>()?;
         Ok(Value::Array(items))
       }
       Shape::Tuple(types) => {
-        let Value::Array(items) = value else {
-          return Err(TypedError::new(Problem::Expected("an array")));
-        };
-        tuple_length(types, items)?;
+        let items = form.tuple(types.len()).map_err(TypedError::value)?;
         let depth = nested(parent)?;
         let items = types
           .iter()
           .zip(items)
           .enumerate()
-          .map(|(index, (ty, item))| {
-            self
-              .wire_of(ty, item, depth)
-              .map_err(|error| error.under(&format!("[{index}]")))
-          })
+          .map(|(index, (ty, item))| self.wire_of(ty, item, depth).map_err(|error| error.under(Step::Index(index))))
           .collect::<Result<_, _>>()?;
         Ok(Value::Array(items))
       }
       Shape::Map(inner) => {
-        let entries = text_entries(value)?;
+        let entries = form.map(Keys::Any).map_err(TypedError::value)?;
         let depth = nested(parent)?;
         let mut entries = entries
           .into_iter()
           .map(|(key, item)| {
             let wire = self
               .wire_of(inner, item, depth)
-              .map_err(|error| error.under(&format!("[{key:?}]")))?;
+              .map_err(|error| error.under(Step::Key(key)))?;
             Ok((key, wire))
           })
           .collect::<Result<Vec<_>, TypedError>>()?;
@@ -350,43 +315,35 @@ impl<'t> Walk<'t> {
             .collect(),
         ))
       }
-      Shape::Struct(fields) => self.struct_wire_of(fields, value, parent),
+      Shape::Struct(fields) => self.struct_wire_of(fields, form, parent),
       Shape::Enum(variants) => {
-        let (name, payload) = variant(value)?;
-        let declared = declared_variant(variants, name);
-        match payload_type(declared, name, payload.is_some())?.zip(payload) {
-          Some((ty, payload)) => {
-            let depth = nested(parent)?;
-            let payload = self
-              .wire_of(ty, payload, depth)
-              .map_err(|error| error.under(&format!(".{name}")))?;
-            Ok(Value::Map(vec![(Value::Text(name.to_owned()), payload)]))
-          }
-          None => Ok(Value::Text(name.to_owned())),
-        }
+        let (index, payload) = form.declared(variants).map_err(TypedError::value)?;
+        let variant = &variants.variants()[index];
+        let name = variant.name();
+        let Some((item, ty)) = payload.zip(variant.ty()) else {
+          return Ok(Value::Text(name.to_owned()));
+        };
+        let payload = self
+          .wire_of(ty, item, nested(parent)?)
+          .map_err(|error| error.under(Step::Field(name)))?;
+        Ok(Value::Map(vec![(Value::Text(name.to_owned()), payload)]))
       }
     }
   }
 
-  fn struct_wire_of(&self, fields: &Struct, value: &Value, parent: usize) -> Result<Value, TypedError> {
-    let given = text_entries(value)?;
-    if let Some(key) = unknown_field(fields, given.iter().map(|(key, _)| *key)) {
-      return Err(TypedError::new(Problem::UnknownField(key.to_owned())));
-    }
+  fn struct_wire_of(&self, fields: &Struct, form: Form<'_, DataModel>, parent: usize) -> Result<Value, TypedError> {
+    let mut slots = vec![None; fields.fields().len()];
+    form
+      .record(fields, Keys::Any, Extras::Refuse, &mut slots)
+      .map_err(TypedError::value)?;
     let depth = nested(parent)?;
     let mut entries = Vec::new();
-    for field in fields.fields() {
-      match given.iter().find(|(key, _)| *key == field.name()) {
-        Some((_, Value::Null)) if field.is_optional() => {}
-        Some((key, item)) => {
-          let wire = self
-            .wire_of(field.ty(), item, depth)
-            .map_err(|error| error.under(&format!(".{key}")))?;
-          entries.push((Value::Text((*key).to_owned()), wire));
-        }
-        None if field.is_optional() => {}
-        None => return Err(TypedError::new(Problem::MissingField(field.name().to_owned()))),
-      }
+    for (field, slot) in fields.fields().iter().zip(slots) {
+      let Some((key, item)) = field_entry(slot) else { continue };
+      let wire = self
+        .wire_of(field.ty(), item, depth)
+        .map_err(|error| error.under(Step::Field(field.name())))?;
+      entries.push((Value::Text(key.to_owned()), wire));
     }
     Ok(Value::Map(entries))
   }
@@ -406,7 +363,7 @@ impl<'t> Walk<'t> {
       }
       (Primitive::F32 | Primitive::F64, Value::Float(float)) => {
         if primitive == Primitive::F32 && f64::from(*float as f32) != *float && !float.is_nan() {
-          return Err(TypedError::new(Problem::OutOfRange("f32")));
+          return Err(TypedError::value(ValueError::OutOfRange("f32")));
         }
         Ok(value.clone())
       }
@@ -414,7 +371,7 @@ impl<'t> Walk<'t> {
       (Primitive::Bytes, Value::Bytes(_)) => Ok(value.clone()),
       (Primitive::Timestamp, Value::Tag(TIMESTAMP_TAG, content)) => {
         let millis =
-          scalar::millis_of_epoch_seconds(content).ok_or_else(|| TypedError::new(Problem::OutOfRange("timestamp")))?;
+          scalar::millis_of_epoch_seconds(content).ok_or_else(|| TypedError::value(ValueError::OutOfRange("timestamp")))?;
         Ok(if json {
           Value::Text(scalar::rfc3339(millis))
         } else {
@@ -422,7 +379,7 @@ impl<'t> Walk<'t> {
         })
       }
       (Primitive::Uuid, Value::Tag(UUID_TAG, content)) => {
-        let bytes = uuid_bytes(content).ok_or_else(|| TypedError::new(Problem::Expected("16 bytes in tag 37")))?;
+        let bytes = uuid_bytes(content).ok_or_else(|| TypedError::value(ValueError::Expected("16 bytes in tag 37")))?;
         Ok(if json {
           Value::Text(scalar::uuid_text(&bytes))
         } else {
@@ -431,11 +388,11 @@ impl<'t> Walk<'t> {
       }
       (primitive, value) => {
         let Some((name, bounds)) = range(primitive) else {
-          return Err(TypedError::new(Problem::Expected(primitive.name())));
+          return Err(TypedError::value(ValueError::Expected(primitive.name())));
         };
-        let number = scalar::integer_of(value).ok_or_else(|| TypedError::new(Problem::Expected(name)))?;
+        let number = scalar::integer_of(value).ok_or_else(|| TypedError::value(ValueError::Expected(name)))?;
         if !bounds.contains(&number) {
-          return Err(TypedError::new(Problem::OutOfRange(name)));
+          return Err(TypedError::value(ValueError::OutOfRange(name)));
         }
         Ok(if self.is_decimal_text(primitive) {
           Value::Text(number.to_string())
@@ -451,83 +408,77 @@ impl<'t> Walk<'t> {
       Shape::Null => Ok(Value::Null),
       Shape::Primitive(primitive) => self.primitive_typed_of(primitive, value),
       Shape::List(inner) => {
-        let Value::Array(items) = value else {
-          return Err(TypedError::new(Problem::Expected("an array")));
-        };
+        let items = OwnedForm::<DataModel>::of_split(DataModel::split(value))
+          .list()
+          .map_err(TypedError::value)?;
         let items = items
           .into_iter()
           .enumerate()
-          .map(|(index, item)| self.typed_of(inner, item).map_err(|error| error.under(&format!("[{index}]"))))
+          .map(|(index, item)| self.typed_of(inner, item).map_err(|error| error.under(Step::Index(index))))
           .collect::<Result<_, _>>()?;
         Ok(Value::Array(items))
       }
       Shape::Tuple(types) => {
-        let Value::Array(items) = value else {
-          return Err(TypedError::new(Problem::Expected("an array")));
-        };
-        tuple_length(types, &items)?;
+        let items = OwnedForm::<DataModel>::of_split(DataModel::split(value))
+          .tuple(types.len())
+          .map_err(TypedError::value)?;
         let items = types
           .iter()
           .zip(items)
           .enumerate()
-          .map(|(index, (ty, item))| self.typed_of(ty, item).map_err(|error| error.under(&format!("[{index}]"))))
+          .map(|(index, (ty, item))| self.typed_of(ty, item).map_err(|error| error.under(Step::Index(index))))
           .collect::<Result<_, _>>()?;
         Ok(Value::Array(items))
       }
-      Shape::Map(inner) => {
-        let mut entries = owned_text_entries(value)?
-          .into_iter()
-          .map(|(key, item)| {
-            let typed = self
-              .typed_of(inner, item)
-              .map_err(|error| error.under(&format!("[{:?}]", shown(&key))))?;
-            Ok((key, typed))
-          })
-          .collect::<Result<Vec<_>, TypedError>>()?;
-        entries.sort_by(|(left, _), (right, _)| cbor_order(left, right));
-        Ok(Value::Map(
-          entries.into_iter().map(|(key, item)| (Value::Text(key), item)).collect(),
-        ))
-      }
-      Shape::Struct(fields) => self.struct_typed_of(fields, value),
+      Shape::Map(inner) => self.map_typed_of(inner, OwnedForm::<DataModel>::of_split(DataModel::split(value))),
+      Shape::Struct(fields) => self.struct_typed_of(fields, OwnedForm::<DataModel>::of_split(DataModel::split(value))),
       Shape::Enum(variants) => {
-        let (name, payload) = owned_variant(value)?;
-        let declared = declared_variant(variants, &name);
-        if declared.is_none() && variants.is_open() && is_valid_manifest_name(&name) {
-          return Ok(Value::Text(name));
-        }
-        match payload_type(declared, &name, payload.is_some())?.zip(payload) {
-          Some((ty, payload)) => {
-            let typed = self.typed_of(ty, payload).map_err(|error| error.under(&format!(".{name}")))?;
+        let checked = OwnedForm::<DataModel>::of_split(DataModel::split(value))
+          .variant(variants, Reading::WireDecode)
+          .map_err(TypedError::value)?;
+        match checked {
+          Variant::Undeclared(name) => Ok(Value::Text(name)),
+          Variant::Declared { index, name, payload } => {
+            let variant = &variants.variants()[index];
+            let Some((item, ty)) = payload.zip(variant.ty()) else {
+              return Ok(Value::Text(name));
+            };
+            let typed = self.typed_of(ty, item).map_err(|error| error.under(Step::Field(&name)))?;
             Ok(Value::Map(vec![(Value::Text(name), typed)]))
           }
-          None => Ok(Value::Text(name)),
         }
       }
     }
   }
 
-  fn struct_typed_of(&self, fields: &Struct, value: Value) -> Result<Value, TypedError> {
-    let given = owned_text_entries(value)?;
-    let mut slots: BTreeMap<_, _> = fields.fields().iter().map(|field| (field.name(), None)).collect();
-    for (key, item) in given {
-      if let Some(slot) = slots.get_mut(key.as_str()) {
-        *slot = Some((key, item));
-      }
-    }
+  fn map_typed_of<M: ValueModel<Value = Value>>(&self, inner: &Type, form: OwnedForm<M>) -> Result<Value, TypedError> {
+    let mut entries = form
+      .map(Keys::Unique)
+      .map_err(TypedError::value)?
+      .map(|entry| {
+        let (key, item) = entry.map_err(TypedError::value)?;
+        let typed = self.typed_of(inner, item).map_err(|error| error.under(Step::Key(&key)))?;
+        Ok((key, typed))
+      })
+      .collect::<Result<Vec<_>, TypedError>>()?;
+    entries.sort_by(|(left, _), (right, _)| cbor_order(left, right));
+    Ok(Value::Map(
+      entries.into_iter().map(|(key, item)| (Value::Text(key), item)).collect(),
+    ))
+  }
+
+  fn struct_typed_of<M: ValueModel<Value = Value>>(&self, fields: &Struct, form: OwnedForm<M>) -> Result<Value, TypedError> {
+    let mut slots = vec![None; fields.fields().len()];
+    form
+      .record(fields, Keys::Unique, Extras::Ignore, &mut slots)
+      .map_err(TypedError::value)?;
     let mut entries = Vec::new();
-    for field in fields.fields() {
-      match slots.remove(field.name()).flatten() {
-        Some((_, Value::Null)) if field.is_optional() => {}
-        Some((key, item)) => {
-          let typed = self
-            .typed_of(field.ty(), item)
-            .map_err(|error| error.under(&format!(".{}", field.name())))?;
-          entries.push((Value::Text(key), typed));
-        }
-        None if field.is_optional() => {}
-        None => return Err(TypedError::new(Problem::MissingField(field.name().to_owned()))),
-      }
+    for (field, slot) in fields.fields().iter().zip(slots) {
+      let Some((key, item)) = field_entry(slot) else { continue };
+      let typed = self
+        .typed_of(field.ty(), item)
+        .map_err(|error| error.under(Step::Field(field.name())))?;
+      entries.push((Value::Text(key), typed));
     }
     Ok(Value::Map(entries))
   }
@@ -544,12 +495,12 @@ impl<'t> Walk<'t> {
           integer @ (Value::Unsigned(_) | Value::Negative(_)) if json => {
             scalar::integer_of(&integer).expect("an `Unsigned` or `Negative` value is an integer") as f64
           }
-          _ => return Err(TypedError::new(Problem::Expected(primitive.name()))),
+          _ => return Err(TypedError::value(ValueError::Expected(primitive.name()))),
         };
         if primitive == Primitive::F32 {
           let single = float as f32;
           if single.is_infinite() && float.is_finite() {
-            return Err(TypedError::new(Problem::OutOfRange("f32")));
+            return Err(TypedError::value(ValueError::OutOfRange("f32")));
           }
           return Ok(Value::Float(f64::from(single)));
         }
@@ -558,35 +509,35 @@ impl<'t> Walk<'t> {
       (Primitive::Bytes, Value::Text(text)) if json => BASE64URL_NOPAD
         .decode(text.as_bytes())
         .map(Value::Bytes)
-        .map_err(|_| TypedError::new(Problem::Expected("unpadded base64url"))),
+        .map_err(|_| TypedError::value(ValueError::Expected("unpadded base64url"))),
       (Primitive::Bytes, value @ Value::Bytes(_)) => Ok(value),
       (Primitive::Timestamp, Value::Text(text)) if json => scalar::millis_of_rfc3339(&text)
         .map(|millis| Value::Tag(TIMESTAMP_TAG, Box::new(scalar::epoch_seconds(millis))))
-        .ok_or_else(|| TypedError::new(Problem::Expected("an RFC 3339 timestamp in UTC with milliseconds"))),
+        .ok_or_else(|| TypedError::value(ValueError::Expected("an RFC 3339 timestamp in UTC with milliseconds"))),
       (Primitive::Timestamp, Value::Tag(TIMESTAMP_TAG, content)) => {
         let millis =
-          scalar::millis_of_epoch_seconds(&content).ok_or_else(|| TypedError::new(Problem::OutOfRange("timestamp")))?;
+          scalar::millis_of_epoch_seconds(&content).ok_or_else(|| TypedError::value(ValueError::OutOfRange("timestamp")))?;
         Ok(Value::Tag(TIMESTAMP_TAG, Box::new(scalar::epoch_seconds(millis))))
       }
       (Primitive::Uuid, Value::Text(text)) if json => scalar::uuid_of_text(&text)
         .map(|bytes| Value::Tag(UUID_TAG, Box::new(Value::Bytes(bytes.to_vec()))))
-        .ok_or_else(|| TypedError::new(Problem::Expected("a lowercase hyphenated uuid"))),
+        .ok_or_else(|| TypedError::value(ValueError::Expected("a lowercase hyphenated uuid"))),
       (Primitive::Uuid, Value::Tag(UUID_TAG, content)) => uuid_bytes(&content)
         .map(|bytes| Value::Tag(UUID_TAG, Box::new(Value::Bytes(bytes.to_vec()))))
-        .ok_or_else(|| TypedError::new(Problem::Expected("16 bytes in tag 37"))),
+        .ok_or_else(|| TypedError::value(ValueError::Expected("16 bytes in tag 37"))),
       (_, Value::Tag(tag, _)) => Err(TypedError::new(Problem::Tag(tag))),
       (primitive, value) => {
         let Some((name, bounds)) = range(primitive) else {
-          return Err(TypedError::new(Problem::Expected(primitive.name())));
+          return Err(TypedError::value(ValueError::Expected(primitive.name())));
         };
         let number = match value {
           Value::Text(text) if self.is_decimal_text(primitive) => scalar::integer_of_text(&text),
           value if !self.is_decimal_text(primitive) => scalar::integer_of(&value),
           _ => None,
         };
-        let number = number.ok_or_else(|| TypedError::new(Problem::Expected(name)))?;
+        let number = number.ok_or_else(|| TypedError::value(ValueError::Expected(name)))?;
         if !bounds.contains(&number) {
-          return Err(TypedError::new(Problem::OutOfRange(name)));
+          return Err(TypedError::value(ValueError::OutOfRange(name)));
         }
         Ok(scalar::integer(number))
       }
@@ -621,87 +572,6 @@ fn uuid_bytes(content: &Value) -> Option<[u8; 16]> {
     Value::Bytes(bytes) => bytes.as_slice().try_into().ok(),
     _ => None,
   }
-}
-
-fn tuple_length(types: &[Type], items: &[Value]) -> Result<(), TypedError> {
-  if items.len() == types.len() {
-    return Ok(());
-  }
-  Err(TypedError::new(Problem::TupleLength {
-    expected: types.len(),
-    found: items.len(),
-  }))
-}
-
-/// The name of an enum value and its payload, if it has one.
-fn variant(value: &Value) -> Result<(&str, Option<&Value>), TypedError> {
-  match value {
-    Value::Text(name) => Ok((name, None)),
-    Value::Map(entries) => match entries.as_slice() {
-      [(Value::Text(name), payload)] => Ok((name, Some(payload))),
-      _ => Err(TypedError::new(Problem::Expected("a variant name or a one-entry map"))),
-    },
-    _ => Err(TypedError::new(Problem::Expected("a variant name or a one-entry map"))),
-  }
-}
-
-/// As [`variant`], taking the value apart.
-fn owned_variant(value: Value) -> Result<(String, Option<Value>), TypedError> {
-  match value {
-    Value::Text(name) => Ok((name, None)),
-    Value::Map(mut entries) if entries.len() == 1 => match entries.pop() {
-      Some((Value::Text(name), payload)) => Ok((name, Some(payload))),
-      _ => Err(TypedError::new(Problem::Expected("a variant name or a one-entry map"))),
-    },
-    _ => Err(TypedError::new(Problem::Expected("a variant name or a one-entry map"))),
-  }
-}
-
-fn declared_variant<'e>(variants: &'e Enum, name: &str) -> Option<&'e Variant> {
-  variants.variants().iter().find(|declared| declared.name() == name)
-}
-
-fn payload_type<'e>(declared: Option<&'e Variant>, name: &str, has_payload: bool) -> Result<Option<&'e Type>, TypedError> {
-  declared
-    .map(Variant::ty)
-    .filter(|ty| ty.is_some() == has_payload)
-    .ok_or_else(|| TypedError::new(Problem::UnknownVariant(shown(name).to_string())))
-}
-
-/// The first of `keys` that is not a field of `fields`.
-fn unknown_field<'k>(fields: &Struct, mut keys: impl Iterator<Item = &'k str>) -> Option<&'k str> {
-  keys.find(|key| fields.fields().iter().all(|field| field.name() != *key))
-}
-
-/// The entries of a map with text keys, each key once.
-fn text_entries(value: &Value) -> Result<Vec<(&str, &Value)>, TypedError> {
-  let Value::Map(entries) = value else {
-    return Err(TypedError::new(Problem::Expected("a map")));
-  };
-  let mut seen = BTreeSet::new();
-  entries
-    .iter()
-    .map(|(key, item)| match key {
-      Value::Text(key) if seen.insert(key.as_str()) => Ok((key.as_str(), item)),
-      Value::Text(key) => Err(TypedError::new(Problem::DuplicateKey(key.clone()))),
-      _ => Err(TypedError::new(Problem::Expected("text keys"))),
-    })
-    .collect()
-}
-
-/// The entries of a decoded map with text keys, taking the map apart. Each key is there once:
-/// [`data::decode`] refuses a map with a key twice, in either codec.
-fn owned_text_entries(value: Value) -> Result<Vec<(String, Value)>, TypedError> {
-  let Value::Map(entries) = value else {
-    return Err(TypedError::new(Problem::Expected("a map")));
-  };
-  entries
-    .into_iter()
-    .map(|(key, item)| match key {
-      Value::Text(key) => Ok((key, item)),
-      _ => Err(TypedError::new(Problem::Expected("text keys"))),
-    })
-    .collect()
 }
 
 #[cfg(test)]

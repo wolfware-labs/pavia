@@ -1,0 +1,29 @@
+[
+  {
+    "path": [
+      "services",
+      "chat",
+      "server_methods",
+      "send",
+      "idempotent"
+    ],
+    "rule": "idempotent_enabled",
+    "verdict": "compatible"
+  },
+  {
+    "path": [
+      "channels",
+      "room"
+    ],
+    "rule": "entry_added",
+    "verdict": "compatible"
+  },
+  {
+    "path": [
+      "types",
+      "T"
+    ],
+    "rule": "type_added",
+    "verdict": "compatible"
+  }
+]

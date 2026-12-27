@@ -1,0 +1,12 @@
+{
+  "pavia": 1,
+  "name": "app",
+  "services": [],
+  "channels": [],
+  "datagrams": [],
+  "types": {
+    "docs": {
+      "alias": "u16"
+    }
+  }
+}

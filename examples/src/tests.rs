@@ -8,7 +8,7 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use pavia_proto::session::ValidConfig;
 use pavia_server::auth::Permissive;
-use pavia_server::methods::{MethodEntry, MethodRegistry};
+use pavia_server::service::{Services, client};
 use pavia_server::sessions::Registry;
 use pavia_server::websocket::{Config, Endpoint};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -126,7 +126,7 @@ async fn check_loopback_upgrade(listener: TcpListener) {
 async fn the_example_session_closes_with_protocol_error_before_hello() {
   let listener = bind().await.unwrap();
   let address = listener.local_addr().unwrap();
-  let methods = Arc::new(MethodRegistry::new());
+  let methods = Arc::new(Services::new());
   let endpoint = super::endpoint("sample", Registry::new(), methods, Permissive).unwrap();
   tokio::spawn(serve(listener, endpoint, page()));
 
@@ -224,10 +224,13 @@ async fn serves_the_page_with_or_without_early_data() {
 
 #[tokio::test]
 async fn serves_the_registered_example_contract() {
-  let mut methods = MethodRegistry::new();
-  methods
-    .register_client_method("sample/update", MethodEntry::notify(()).param::<u32>("value"))
-    .unwrap();
+  let mut methods = Services::new();
+  #[client(rename = "sample")]
+  trait Sample {
+    #[pavia(notify)]
+    fn update(value: u32);
+  }
+  methods.add(SampleClient).unwrap();
   let methods = Arc::new(methods);
   let (config, handler) = super::endpoint("sample", Registry::new(), Arc::clone(&methods), Permissive).unwrap();
   let endpoint = Endpoint::new(config, handler);
@@ -241,7 +244,7 @@ async fn serves_the_registered_example_contract() {
 
 #[tokio::test]
 async fn serves_the_published_contract_with_early_data() {
-  let manifest = pavia_server::manifest::manifest("sample", &MethodRegistry::new()).unwrap();
+  let manifest = pavia_server::manifest::manifest("sample", &Services::new()).unwrap();
   let config = Config::new("/rt", &ValidConfig::default()).with_manifest(&manifest).unwrap();
   let address = listen(config).await;
   let response = status(address, "/rt/.well-known/pavia/contract", "Early-Data: 1\r\n").await;

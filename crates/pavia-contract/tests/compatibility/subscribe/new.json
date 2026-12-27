@@ -1,0 +1,14 @@
+{
+  "pavia": 1,
+  "name": "app",
+  "services": [],
+  "channels": [
+    {
+      "namespace": "room",
+      "publication": "string",
+      "subscribe": "string"
+    }
+  ],
+  "datagrams": [],
+  "types": {}
+}

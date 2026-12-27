@@ -381,6 +381,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "derive-renamed-server"
+version = "0.0.0"
+dependencies = [
+ "pavia-server",
+]
+
+[[package]]
 name = "derive-server-only"
 version = "0.0.0"
 dependencies = [
@@ -925,6 +932,7 @@ dependencies = [
  "axum",
  "ciborium",
  "criterion",
+ "dhat",
  "futures-util",
  "hyper",
  "hyper-util",
@@ -944,8 +952,12 @@ dependencies = [
 name = "pavia-cli"
 version = "0.0.0"
 dependencies = [
+ "criterion",
+ "data-encoding",
  "pavia-codegen",
  "pavia-contract",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -984,6 +996,7 @@ dependencies = [
  "criterion",
  "pavia-macros",
  "pavia-vectors",
+ "proptest",
  "ryu-js",
  "serde",
  "serde_json",
@@ -997,12 +1010,18 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "axum",
+ "ciborium",
+ "futures-util",
+ "hyper",
  "pavia-axum",
  "pavia-contract",
  "pavia-proto",
  "pavia-server",
+ "pavia-vectors",
+ "serde_json",
  "tempfile",
  "tokio",
+ "tokio-tungstenite",
  "tower",
 ]
 
@@ -1052,6 +1071,7 @@ dependencies = [
  "hyper-util",
  "pavia-codec",
  "pavia-contract",
+ "pavia-macros",
  "pavia-proto",
  "pavia-vectors",
  "serde_json",
@@ -1061,6 +1081,7 @@ dependencies = [
  "tokio-tungstenite",
  "tracing",
  "tracing-subscriber",
+ "trybuild",
  "url",
 ]
 

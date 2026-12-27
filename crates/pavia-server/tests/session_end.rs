@@ -9,12 +9,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use pavia_proto::data::Value;
 use pavia_proto::registry::{CloseCode, StatusCode};
 use pavia_proto::session::{Config as SessionConfig, Ending};
 use pavia_proto::session_id::SessionId;
 use pavia_proto::stream::{Shape, Side};
+use pavia_server::__private::{Handler, MethodEntry, register_client_method, register_server_method};
 use pavia_server::auth::{AllowAll, Principal};
-use pavia_server::methods::{Handler, HandlerError, MethodEntry, MethodName, MethodRegistry};
+use pavia_server::methods::{HandlerError, MethodName};
+use pavia_server::service::Services;
 use pavia_server::session;
 use pavia_server::sessions::{CallOptions, GroupName, Registry};
 use pavia_server::websocket::{Config, Endpoint, Transport};
@@ -29,7 +32,7 @@ const CONFIRM: &str = "peer/confirm";
 struct LiveHandler(Arc<AtomicUsize>);
 
 impl LiveHandler {
-  async fn hold<T, R>(count: Arc<AtomicUsize>, _stream: T) -> Result<R, HandlerError> {
+  async fn hold<T, R>(count: Arc<AtomicUsize>, _stream: T) -> Result<R, HandlerError<Value>> {
     count.fetch_add(1, Ordering::SeqCst);
     let _guard = Self(count);
     std::future::pending().await
@@ -42,14 +45,14 @@ impl Drop for LiveHandler {
   }
 }
 
-fn methods(live: &Arc<AtomicUsize>) -> MethodRegistry<Handler> {
+fn methods(live: &Arc<AtomicUsize>) -> Services {
   let (stream, collect, bidi) = (Arc::clone(live), Arc::clone(live), Arc::clone(live));
   let stream = Handler::server_stream(0, move |_, yields, _| LiveHandler::hold(Arc::clone(&stream), yields));
   let collect = Handler::client_stream(0, move |_, accepts, _| LiveHandler::hold(Arc::clone(&collect), accepts));
   let bidi = Handler::bidi(0, move |_, yields, accepts, _| {
     LiveHandler::hold(Arc::clone(&bidi), (yields, accepts))
   });
-  let mut methods = MethodRegistry::new();
+  let mut methods = Services::new();
   for (name, entry) in [
     (
       "peer/stream",
@@ -70,11 +73,9 @@ fn methods(live: &Arc<AtomicUsize>) -> MethodRegistry<Handler> {
         .yields::<u64>(),
     ),
   ] {
-    methods.register_server_method(name, entry).unwrap();
+    register_server_method(&mut methods, name, entry).unwrap();
   }
-  methods
-    .register_client_method(CONFIRM, MethodEntry::call(()).returns::<bool>())
-    .unwrap();
+  register_client_method(&mut methods, CONFIRM, MethodEntry::call(()).returns::<bool>()).unwrap();
   methods
 }
 

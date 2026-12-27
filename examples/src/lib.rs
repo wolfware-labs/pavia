@@ -11,7 +11,7 @@ use std::sync::Arc;
 use pavia_proto::session::ValidConfig;
 use pavia_server::auth::{AllowAll, Authenticator};
 use pavia_server::manifest;
-use pavia_server::methods::{Handler, MethodRegistry};
+use pavia_server::service::Services;
 use pavia_server::session;
 use pavia_server::sessions::Registry;
 use pavia_server::websocket::{Config, Endpoint, Transport};
@@ -27,7 +27,7 @@ pub type EndpointParts<H> = (Config, H);
 
 /// Builds the parts of an endpoint at `/rt` with the registered contract and an allow-all authorizer.
 /// `name` is the service name in the manifest written by [`keep_current`] and the page's generated client.
-/// Pass clones of `sessions` and `methods` to share them with an
+/// Pass clones of `sessions` and `services` to share them with an
 /// [`EndpointContext`](pavia_server::methods::EndpointContext).
 ///
 /// # Errors
@@ -36,19 +36,19 @@ pub type EndpointParts<H> = (Config, H);
 pub fn endpoint<A: Authenticator + 'static>(
   name: &str,
   sessions: Registry,
-  methods: Arc<MethodRegistry<Handler>>,
+  services: Arc<Services>,
   authenticator: A,
 ) -> anyhow::Result<EndpointParts<impl Fn(Transport) -> Session + Clone>> {
-  let config = Config::new("/rt", &ValidConfig::default()).with_manifest(&manifest::manifest(name, &methods)?)?;
+  let config = Config::new("/rt", &ValidConfig::default()).with_manifest(&manifest::manifest(name, &services)?)?;
   let authenticator = Arc::new(authenticator);
   let authorizer = Arc::new(AllowAll);
   Ok((config, move |transport| -> Session {
-    let methods = Arc::clone(&methods);
+    let services = Arc::clone(&services);
     let sessions = sessions.clone();
     let authenticator = Arc::clone(&authenticator);
     let authorizer = Arc::clone(&authorizer);
     Box::pin(async move {
-      session::run(transport, &sessions, &methods, authenticator.as_ref(), &authorizer).await;
+      session::run(transport, &sessions, &services, authenticator.as_ref(), &authorizer).await;
     })
   }))
 }
@@ -102,9 +102,9 @@ where
 /// # Panics
 ///
 /// Panics if [`manifest::check_committed`] fails.
-pub fn keep_current(name: &str, methods: &MethodRegistry<Handler>) {
+pub fn keep_current(name: &str, services: &Services) {
   let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(name).join("manifest.json");
-  manifest::check_committed(name, methods, path).unwrap();
+  manifest::check_committed(name, services, path).unwrap();
 }
 
 #[cfg(test)]
