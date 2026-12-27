@@ -41,7 +41,7 @@ pub mod __private {
   pub use crate::service::adapter::{Context, Failure, Input, Output, Settle, read_arguments};
   pub use crate::service::proxy::{call, notify};
   pub use crate::service::{CallTarget, NoDetail, NotifyError, NotifyTarget};
-  pub use crate::session::{endpoint_context, registry, run};
+  pub use crate::session::{endpoint_context, run_session, session_registry};
   pub use crate::sessions::{CallError, CallOptions};
   pub use pavia_codec::{from_value, to_value};
   pub use pavia_proto::stream::Shape;

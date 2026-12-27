@@ -72,6 +72,7 @@ same access as handwritten code, so the check distinguishes two cases.
   bounds in `service::proxy` are `sealed::Notify<Self::Sent>` and `sealed::Call`. The first
   requires `send_notification` and the second requires `send_call`.
 
+Amended 2026-12-27 (#111).
 The public `pavia_server::websocket::Accept` trait requires the private
 `websocket::sealed::Sealed` bound. Only `Serving` and compatible closures implement it.
 

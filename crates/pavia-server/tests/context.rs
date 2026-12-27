@@ -21,7 +21,7 @@ use tokio::time::timeout;
 use support::{EXPECT_WITHIN, Socket, TestUser, endpoint, receive, send, until, welcomed, welcomed_with_codec};
 
 async fn peers(first: Codec) -> (Registry, EndpointContext, [(Socket, SessionId); 2]) {
-  let registry = pavia_server::__private::registry();
+  let registry = pavia_server::__private::session_registry();
   let mut methods = Services::new();
   register_client_method(&mut methods, "ui/value", MethodEntry::notify(()).param::<u64>("value")).unwrap();
   register_client_method(&mut methods, "ui/confirm", MethodEntry::call(()).returns::<bool>()).unwrap();

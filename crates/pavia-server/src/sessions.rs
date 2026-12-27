@@ -3,8 +3,8 @@
 //! The [endpoint](crate::websocket::Endpoint::serving) registers a session once the WELCOME that establishes
 //! it is written. The session leaves the registry when it ends, before the driver writes any final frames.
 //! Before WELCOME a session is not reachable from here (§14), so a command sent to it through the
-//! registry can never arrive ahead of WELCOME. [`Registry::call`] and [`Handle::call`] call a
-//! method of a session's client (§8.8).
+//! registry can never arrive ahead of WELCOME. [`EndpointContext::call`](crate::methods::EndpointContext::call)
+//! and [`Handle::call`] call a method of a session's client (§8.8).
 //!
 //! ```text
 //!  HELLO ─▶ authenticator ─▶ WELCOME written: register ─▶ … ─▶ session ends: removed
@@ -26,7 +26,8 @@
 //! The registry indexes group memberships under the same lock as registrations (§13.2).
 //! [`GroupName`] accepts 1 to 255 bytes from the channel name character set (§10.1).
 //! Names compare byte for byte. The default limit is 256 groups per session ([`DEFAULT_MAX_GROUPS`]).
-//! [`Config::max_groups`](crate::websocket::Config::max_groups) sets a different cap, and a repeated join succeeds even at the cap.
+//! [`Config::max_groups`](crate::websocket::Config::max_groups) sets a different cap.
+//! A repeated join succeeds even at the cap.
 //! A successful change is visible to the next [`Registry::group_members`] call.
 //!
 //! [`Registry::user_sessions`] returns the live sessions of an authenticated user (§13.3).
@@ -394,7 +395,7 @@ impl Drop for Pending<'_> {
 
 /// Every established session of one endpoint. Cloning it gives another view of the same sessions.
 ///
-/// Borrow it through [`EndpointContext::sessions`](crate::methods::EndpointContext::sessions).
+/// [`EndpointContext::sessions`](crate::methods::EndpointContext::sessions) borrows the registry.
 /// Only the endpoint can create a registry.
 ///
 /// ```compile_fail,E0624
@@ -408,6 +409,32 @@ impl Drop for Pending<'_> {
 ///
 /// ```compile_fail,E0624
 /// let registry = pavia_server::sessions::Registry::with_max_groups(0);
+/// ```
+///
+/// ```compile_fail,E0624
+/// use pavia_server::methods::EndpointContext;
+/// use pavia_server::proto::session_id::SessionId;
+/// use pavia_server::sessions::GroupName;
+/// fn join(context: &EndpointContext, id: &SessionId, group: &GroupName) {
+///     let _ = context.sessions().add_to_group(id, group);
+/// }
+/// ```
+///
+/// ```compile_fail,E0624
+/// use pavia_server::methods::EndpointContext;
+/// use pavia_server::proto::session_id::SessionId;
+/// fn leave(context: &EndpointContext, id: &SessionId) {
+///     context.sessions().remove_from_group(id, "room");
+/// }
+/// ```
+///
+/// ```compile_fail,E0624
+/// use pavia_server::methods::{EndpointContext, MethodName};
+/// use pavia_server::proto::session_id::SessionId;
+/// use pavia_server::sessions::CallOptions;
+/// async fn call(context: &EndpointContext, id: &SessionId, method: &MethodName) {
+///     let _ = context.sessions().call(id, method, vec![], CallOptions::default()).await;
+/// }
 /// ```
 #[derive(Debug, Clone)]
 pub struct Registry {
@@ -606,7 +633,7 @@ impl Registry {
   /// # Errors
   ///
   /// Returns [`TooManyGroups`] if a new membership would exceed the cap. Existing memberships stay intact.
-  pub fn add_to_group(&self, id: &SessionId, group: &GroupName) -> Result<bool, TooManyGroups> {
+  pub(crate) fn add_to_group(&self, id: &SessionId, group: &GroupName) -> Result<bool, TooManyGroups> {
     let mut inner = self.lock();
     let max = inner.max_groups;
     let Some(entry) = inner.sessions.get_mut(id) else {
@@ -627,7 +654,7 @@ impl Registry {
 
   /// Removes the session from a group. Returns true if it was a member.
   /// Session IDs are public and grant no authority. Authorize the caller before using a client-supplied ID.
-  pub fn remove_from_group(&self, id: &SessionId, group: &str) -> bool {
+  pub(crate) fn remove_from_group(&self, id: &SessionId, group: &str) -> bool {
     let mut inner = self.lock();
     let Some(name) = inner.sessions.get_mut(id).and_then(|entry| entry.groups.take(group)) else {
       return false;
@@ -723,7 +750,7 @@ impl Registry {
   ///
   /// NOT_FOUND with [`nx`](CallError::nx) unless session `id` is established and not yet ended
   /// (§8.8), and the errors of [`Handle::call`].
-  pub async fn call(
+  pub(crate) async fn call(
     &self,
     id: &SessionId,
     method: &MethodName,

@@ -42,14 +42,14 @@ pub fn endpoint(
       let sessions = registry.clone();
       let methods = Arc::clone(&methods);
       Box::pin(async move {
-        pavia_server::__private::run(transport, &sessions, &methods, &TestUser::Bearer, &Arc::new(AllowAll)).await;
+        pavia_server::__private::run_session(transport, &sessions, &methods, &TestUser::Bearer, &Arc::new(AllowAll)).await;
       })
     },
   )
 }
 
 pub async fn invoke(services: Services, method: &str, args: Vec<Cbor>) -> Frame {
-  let registry = pavia_server::__private::registry();
+  let registry = pavia_server::__private::session_registry();
   let endpoint = endpoint(registry.clone(), Arc::new(services), SessionConfig::default());
   let (mut socket, _) = welcomed(&endpoint, &registry, 1, None).await;
   let mut data = Vec::new();

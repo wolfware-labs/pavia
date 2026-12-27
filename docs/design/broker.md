@@ -35,7 +35,7 @@ The receiving node takes a snapshot of the matching sessions under the registry 
 
 A successful group change must be visible to every send issued after it returns (§13.2). Queue interest changes in membership order under the registry lock. Use an unbounded or coalescing queue so the operation never blocks or silently drops a subscription. A broker must release any lock used by subscription changes before calling into the local registry. Await confirmation after releasing the registry lock. The in-memory broker confirms immediately.
 
-Group operations remain synchronous in M6. The breaking change accepted on 2026-12-17 for M16 makes `Registry::add_to_group`, `Registry::remove_from_group`, `HandlerContext::join_group`, `HandlerContext::leave_group` and the corresponding handle operations (#102) asynchronous and fallible. An outage will return UNAVAILABLE (§13.8, #206). Until then, a broker lookup or publication failure delivers nothing, logs one warning and returns success.
+Group operations remain synchronous in M6. The breaking change accepted on 2026-12-17 for M16 makes `EndpointContext::add_to_group`, `EndpointContext::remove_from_group` (#102), `HandlerContext::join_group` and `HandlerContext::leave_group` asynchronous and fallible. An outage will return UNAVAILABLE (§13.8, #206). Until then, a broker lookup or publication failure delivers nothing, logs one warning and returns success.
 
 ## Alternatives considered
 
