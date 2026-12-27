@@ -26,8 +26,8 @@
 //! (`session/client_stream_cut`; §6.4, §8.3), cancelling one behind its ITEMs
 //! (`session/client_stream_cancel`; §6.3, §8.5), sending 8 ITEMs and END on a server-stream call
 //! (`session/server_stream`, §8.3), refusing a CALL beyond `max_calls` (§6.5),
-//! ending on the peer's CLOSE with zero or 25 open calls (§7.7, §15.1), session-ID parsing, and validating a session
-//! configuration (§16).
+//! ending on the peer's CLOSE with zero or 25 open calls (§7.7, §15.1), session-ID parsing, metadata-name parsing
+//! (§8.7), and validating a session configuration (§16).
 
 use std::hint::black_box;
 use std::time::{Duration, Instant};
@@ -36,6 +36,7 @@ use bytes::Bytes;
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use pavia_proto::data::{self, Codec, DataLimits, DecodeError, Value};
 use pavia_proto::error::ErrorStatus;
+use pavia_proto::frame::MetaName;
 use pavia_proto::registry::{CloseCode, StatusCode};
 use pavia_proto::session::{Command, Config, Input, Output, Session, Taken, ValidConfig};
 use pavia_proto::session_id::SessionId;
@@ -1418,6 +1419,17 @@ fn user_ids(c: &mut Criterion) {
   });
 }
 
+/// Parses a metadata name from text (§8.7).
+fn meta_names(c: &mut Criterion) {
+  c.bench_function("meta_name/parse", |b| {
+    b.iter(|| {
+      black_box("pavia-idempotency-key")
+        .parse::<MetaName>()
+        .expect("the name parses")
+    });
+  });
+}
+
 fn config_validate(c: &mut Criterion) {
   let mut config = Config::default();
   config.max_depth = Config::DEPTH_CEILING;
@@ -1467,6 +1479,7 @@ criterion_group!(
   session_close_open_calls,
   session_ids,
   user_ids,
+  meta_names,
   config_validate
 );
 criterion_main!(benches);

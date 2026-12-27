@@ -1,0 +1,10 @@
+[
+  {
+    "path": [
+      "types",
+      "T"
+    ],
+    "rule": "type_added",
+    "verdict": "compatible"
+  }
+]

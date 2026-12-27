@@ -1,0 +1,18 @@
+[
+  {
+    "path": [
+      "types",
+      "T"
+    ],
+    "rule": "removed",
+    "verdict": "breaking"
+  },
+  {
+    "path": [
+      "types",
+      "U"
+    ],
+    "rule": "type_added",
+    "verdict": "compatible"
+  }
+]

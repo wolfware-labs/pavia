@@ -1,176 +1,156 @@
-//! The contract fingerprint (§12.5): SHA-256 over a manifest in canonical form.
+//! The contract fingerprint (§12.5) identifies one exact contract version.
 //!
-//! [`fingerprint`] reads manifest JSON, from this crate's writer or from anywhere else, and accepts it
-//! only in the one form §12.2 allows: no `null`, no optional field equal to its default (an empty
-//! `params` included), and `services`, `server_methods`, `client_methods`, `channels` and `datagrams`
-//! sorted by name in byte order. It then removes every `docs` field and the top-level `name`, which
-//! do not change the contract, writes the rest with the JSON Canonicalization Scheme (RFC 8785) and
-//! hashes those bytes. The fingerprint names one exact contract version and says nothing about
-//! compatibility.
+//! [`fingerprint`] and [`canonical`] validate the manifest, including its top-level `name`, with
+//! the same rules as [`crate::manifest::Manifest::read`]. They also require the writer's output
+//! (§12.2). Omit explicit defaults, including empty `params` and `"optional": false`. Include
+//! empty collections at the root, in services and in struct and enum bodies. Sort services
+//! and methods by name, channels by namespace and datagrams by topic in byte order.
+//!
+//! The fingerprint is SHA-256 over the JSON Canonicalization Scheme (RFC 8785) encoding after
+//! removing documentation and the top-level `name`. A type named `docs` stays in the type table.
+//! Use [`crate::manifest::Document::diff`] to check compatibility.
 //!
 //! ```
 //! use pavia_contract::fingerprint::{canonical, fingerprint};
 //!
-//! let manifest = serde_json::json!({"pavia": 1, "name": "app", "services": [], "types": {}});
-//! assert_eq!(canonical(&manifest).unwrap(), r#"{"pavia":1,"services":[],"types":{}}"#);
+//! let manifest = serde_json::json!({"pavia": 1, "name": "app", "services": [], "channels": [], "datagrams": [], "types": {}});
+//! assert_eq!(canonical(&manifest).unwrap(), r#"{"channels":[],"datagrams":[],"pavia":1,"services":[],"types":{}}"#);
 //! assert_eq!(fingerprint(&manifest).unwrap().len(), 32);
 //! ```
+
+use std::collections::BTreeSet;
 
 use serde_json::{Map, Number, Value};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-/// The arrays of named entries §12.2 sorts, and the key each is sorted by: top-level arrays, then the
-/// method arrays of a service.
-const SORTED_TOP: [(&str, &str); 3] = [("services", "name"), ("channels", "namespace"), ("datagrams", "topic")];
-const SORTED_IN_SERVICE: [(&str, &str); 2] = [("server_methods", "name"), ("client_methods", "name")];
+use crate::manifest::{Manifest, ReadError, read};
 
-/// The SHA-256 of `manifest` in canonical form.
+/// The SHA-256 of the canonical manifest text (§12.5).
 ///
 /// # Errors
 ///
-/// [`FingerprintError`] for a manifest outside its canonical form.
-pub fn fingerprint(manifest: &Value) -> Result<[u8; 32], FingerprintError> {
-  Ok(Sha256::digest(canonical(manifest)?.as_bytes()).into())
+/// [`FingerprintError`] if the reader refuses the manifest or the writer would change it.
+pub fn fingerprint(value: &Value) -> Result<[u8; 32], FingerprintError> {
+  Ok(hash_normative(&checked(value)?))
 }
 
-/// `manifest` without its `docs` fields and top-level `name`, written with RFC 8785: the bytes
-/// [`fingerprint`] hashes.
+/// The RFC 8785 text that [`fingerprint`] hashes, without documentation or the root name.
 ///
 /// # Errors
 ///
-/// [`FingerprintError`] for a manifest outside its canonical form.
-pub fn canonical(manifest: &Value) -> Result<String, FingerprintError> {
-  let Value::Object(top) = manifest else {
-    return Err(FingerprintError::NotAnObject { at: "$".to_owned() });
-  };
-  check(manifest)?;
-  for (array, key) in SORTED_TOP {
-    sorted(top.get(array), key, &format!("$.{array}"))?;
+/// [`FingerprintError`] if the reader refuses the manifest or the writer would change it.
+pub fn canonical(value: &Value) -> Result<String, FingerprintError> {
+  Ok(jcs(&checked(value)?))
+}
+
+fn checked(value: &Value) -> Result<Value, FingerprintError> {
+  let manifest = read::validated(value).map_err(FingerprintError::NotAManifest)?;
+  canonical_tree(value, &manifest).map_err(FingerprintError::NotCanonical)
+}
+
+pub(crate) fn canonical_tree(value: &Value, manifest: &Manifest) -> Result<Value, Deviation> {
+  let source = normative(value);
+  let target = normative(&manifest.to_json());
+  if source == target {
+    Ok(target)
+  } else {
+    Err(deviation(&source, &target))
   }
-  if let Some(Value::Array(services)) = top.get("services") {
-    for (index, service) in services.iter().enumerate() {
-      for (array, key) in SORTED_IN_SERVICE {
-        sorted(service.get(array), key, &format!("$.services[{index}].{array}"))?;
-      }
-    }
-  }
-  Ok(jcs(&normative(top)))
+}
+
+/// Hashes a normative tree returned by `canonical_tree` or `normative`.
+pub(crate) fn hash_normative(tree: &Value) -> [u8; 32] {
+  Sha256::digest(jcs(tree)).into()
 }
 
 /// Why a manifest has no fingerprint (§12.5).
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum FingerprintError {
-  /// The manifest is not a JSON object.
-  #[error("{at} is not a JSON object; a manifest is one")]
-  NotAnObject {
-    /// Where it is: `$`, the whole manifest.
-    at: String,
-  },
-  /// A `null` anywhere: §12.2 omits an absent optional field instead.
-  #[error("{at} is null; an absent field is omitted (spec 12.2)")]
-  Null {
-    /// Where it is: `$.services[0].server_methods[1].returns`.
-    at: String,
-  },
-  /// An optional field equal to its default (`"idempotent": false`, `"returns": "unit"`, `"params":
-  /// []`), which §12.2 omits.
-  #[error("{at} holds its default value and must be omitted (spec 12.2)")]
-  Default {
-    /// Where it is.
-    at: String,
-  },
-  /// A number that is not a finite IEEE-754 double, which RFC 8785 cannot write. serde_json refuses
-  /// one when it parses, unless a crate in the build turns on its `arbitrary_precision` feature.
-  #[error("{at} is not a finite double, which RFC 8785 cannot write")]
-  NotADouble {
-    /// Where it is.
-    at: String,
-  },
-  /// `services`, `server_methods`, `client_methods`, `channels` or `datagrams` given as something other
-  /// than an array.
-  #[error("{at} is not an array (spec 12.2)")]
-  NotAnArray {
-    /// Where it is.
-    at: String,
-  },
-  /// An array of named entries out of byte order by name, or with one name twice.
-  #[error("{at} is not sorted by {key} in byte order (spec 12.2)")]
-  Unsorted {
-    /// The array.
-    at: String,
-    /// The key it is sorted by.
-    key: &'static str,
-  },
+  /// The reader returned [`ReadError::Form`], [`ReadError::TooDeep`], [`ReadError::Version`]
+  /// or [`ReadError::Invalid`]. Only text readers check byte length and JSON syntax.
+  #[error(transparent)]
+  NotAManifest(ReadError),
+  /// The reader accepted the manifest, but its writer would change the contract text.
+  #[error(transparent)]
+  NotCanonical(Deviation),
 }
 
-impl FingerprintError {
-  /// The same problem, one `step` further from the root: [`check`] adds each step on its way back up, so
-  /// a manifest in canonical form never pays for a location.
-  fn under(mut self, step: &str) -> Self {
-    let (Self::NotAnObject { at }
-    | Self::Null { at }
-    | Self::Default { at }
-    | Self::NotADouble { at }
-    | Self::NotAnArray { at }
-    | Self::Unsorted { at, .. }) = &mut self;
-    at.insert_str(1, step);
-    self
-  }
+/// The first difference from the writer's output in tree order. Visit object keys in byte order
+/// and check the order of a named list before visiting its entries by index.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("{at} {kind} (spec 12.2)")]
+pub struct Deviation {
+  /// The source path, using zero-based indexes, for example `$.services[0].server_methods`.
+  pub at: String,
+  /// How the source differs from the writer's output.
+  pub kind: DeviationKind,
 }
 
-/// Refuses a `null`, a number that is not a finite double, and an optional field equal to its default,
-/// anywhere in `value`.
-fn check(value: &Value) -> Result<(), FingerprintError> {
-  match value {
-    Value::Null => Err(FingerprintError::Null { at: "$".to_owned() }),
-    Value::Number(number) if !number.as_f64().is_some_and(f64::is_finite) => {
-      Err(FingerprintError::NotADouble { at: "$".to_owned() })
-    }
-    Value::Array(items) => items
-      .iter()
-      .enumerate()
-      .try_for_each(|(index, item)| check(item).map_err(|error| error.under(&format!("[{index}]")))),
-    Value::Object(members) => members.iter().try_for_each(|(key, member)| {
-      if is_default(key, member) {
-        Err(FingerprintError::Default { at: "$".to_owned() })
-      } else {
-        check(member)
+/// How a readable manifest departs from canonical form.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[non_exhaustive]
+pub enum DeviationKind {
+  /// An explicit default that the writer omits.
+  #[error("holds its default value and must be omitted")]
+  Default,
+  /// A collection that the writer includes even when empty.
+  #[error("is missing")]
+  Missing,
+  /// A named list is out of byte order. Sort it before checking differences inside its entries.
+  #[error("is not sorted in byte order")]
+  Unsorted,
+  /// The fallback for a difference that none of the other kinds describes.
+  #[error("differs from the canonical spelling")]
+  Spelling,
+}
+
+fn deviation(mut source: &Value, mut target: &Value) -> Deviation {
+  let mut at = String::from("$");
+  let kind = loop {
+    match (source, target) {
+      (Value::Object(left), Value::Object(right)) => {
+        let keys: BTreeSet<_> = left.keys().chain(right.keys()).collect();
+        let Some(key) = keys.into_iter().find(|key| left.get(*key) != right.get(*key)) else {
+          break DeviationKind::Spelling;
+        };
+        at.push('.');
+        at.push_str(key);
+        let Some(a) = left.get(key) else {
+          break DeviationKind::Missing;
+        };
+        let Some(b) = right.get(key) else {
+          break DeviationKind::Default;
+        };
+        (source, target) = (a, b);
       }
-      .map_err(|error| error.under(&format!(".{key}")))
-    }),
-    _ => Ok(()),
-  }
-}
-
-/// Whether `value` is the default of the optional field `key` (§12.2).
-fn is_default(key: &str, value: &Value) -> bool {
-  match key {
-    "idempotent" | "open" | "history" => *value == Value::Bool(false),
-    "returns" => value.as_str() == Some("unit"),
-    "params" => value.as_array().is_some_and(Vec::is_empty),
-    _ => false,
-  }
-}
-
-/// Refuses an array of named entries that is not strictly sorted by `key` in byte order.
-fn sorted(array: Option<&Value>, key: &'static str, at: &str) -> Result<(), FingerprintError> {
-  let entries = match array {
-    None => return Ok(()),
-    Some(Value::Array(entries)) => entries,
-    Some(_) => return Err(FingerprintError::NotAnArray { at: at.to_owned() }),
+      (Value::Array(left), Value::Array(right)) if left.len() == right.len() => {
+        if left.iter().map(entry_name).ne(right.iter().map(entry_name)) {
+          break DeviationKind::Unsorted;
+        }
+        let Some(index) = left.iter().zip(right).position(|(a, b)| a != b) else {
+          break DeviationKind::Spelling;
+        };
+        at.push_str(&format!("[{index}]"));
+        (source, target) = (&left[index], &right[index]);
+      }
+      _ => break DeviationKind::Spelling,
+    }
   };
-  let names: Option<Vec<&str>> = entries.iter().map(|entry| entry.get(key).and_then(Value::as_str)).collect();
-  match names {
-    Some(names) if names.windows(2).all(|pair| pair[0].as_bytes() < pair[1].as_bytes()) => Ok(()),
-    _ => Err(FingerprintError::Unsorted { at: at.to_owned(), key }),
-  }
+  Deviation { at, kind }
+}
+
+fn entry_name(item: &Value) -> Option<&str> {
+  ["name", "namespace", "topic"]
+    .into_iter()
+    .find_map(|key| item.get(key)?.as_str())
 }
 
 /// The manifest without what §12.5 leaves out of the fingerprint: its top-level `name` and every `docs`
 /// field. The keys of `types` are type names, not fields, so a type named `docs` stays.
-fn normative(top: &Map<String, Value>) -> Value {
+pub(crate) fn normative(value: &Value) -> Value {
+  let Value::Object(top) = value else { return value.clone() };
   Value::Object(
     top
       .iter()
@@ -262,8 +242,7 @@ fn write_jcs(value: &Value, out: &mut String) {
 
 /// A number as ECMAScript writes it, through its `f64`: an integer beyond 2^53 reads as the nearest
 /// `f64`, as it does in ECMAScript. A number with no finite `f64` (only serde_json's
-/// `arbitrary_precision`, which an application may turn on, builds one) is written as `0`: [`check`]
-/// refuses such a number before [`canonical`] writes, and [`jcs`] says so to its callers.
+/// `arbitrary_precision`, which an application may turn on, builds one) is written as `0` by [`jcs`].
 fn number_text(number: &Number, out: &mut String) {
   out.push_str(ryu_js::Buffer::new().format_finite(number.as_f64().unwrap_or_default()));
 }

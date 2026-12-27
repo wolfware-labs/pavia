@@ -156,6 +156,8 @@ fn server_keeps_the_trait_and_derives_the_argument_contract_without_shadowing() 
           .is_some_and(|(path, _)| ends_with(path, "contract", name))
       })
       .expect("argument conversion");
+    let path = &implementation.trait_.as_ref().unwrap().0;
+    assert_eq!(quote!(#path).to_string(), format!("relay :: contract :: {name}"));
     let Type::Path(ty) = &*implementation.self_ty else {
       panic!("expected a tuple struct")
     };
@@ -186,7 +188,15 @@ fn client_registers_declarations_with_value_checks_and_no_handler() {
   let [call, notify] = entries.as_slice() else {
     panic!("expected a call and a notification")
   };
-  assert!(matches!(&call.stmts[0], Stmt::Item(Item::Fn(check)) if check.sig.ident == "__pavia_value"));
+  let Stmt::Item(Item::Fn(check)) = &call.stmts[0] else {
+    panic!("expected a value check")
+  };
+  assert_eq!(check.sig.ident, "__pavia_value");
+  assert_eq!(check.sig.generics.params.len(), 1);
+  let param = check.sig.generics.type_params().next().unwrap();
+  assert_eq!(param.bounds.len(), 1);
+  let bound = param.bounds.first().unwrap();
+  assert_eq!(quote!(#bound).to_string(), "relay :: contract :: ContractValue");
   let call = Entry::read(call);
   assert!(matches!(&call.call("MethodEntry", "call").args[0], Expr::Tuple(tuple) if tuple.elems.is_empty()));
   assert!(call.method("returns").is_some());

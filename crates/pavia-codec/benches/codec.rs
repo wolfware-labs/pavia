@@ -9,6 +9,9 @@
 //! Rust event with encoding and decoding its normalized value.
 //! `codec/typed_shapes` measures `to_value` and `from_value` for scalars, collections, tuples,
 //! derived structs and enums, including skipped fields, catch-alls and conversion errors.
+//! `duplicate_map_key/btree` and `duplicate_map_key/hash` measure repeated keys in map reads.
+//! `wide_struct` includes CBOR encoding on write and measures decoding separately. Its read
+//! and decode inputs each have 24 declared fields and 24 extra fields in reverse order.
 
 use std::collections::{BTreeMap, HashMap};
 use std::hint::black_box;
@@ -169,15 +172,30 @@ fn codec_compatibility(c: &mut Criterion) {
       group.bench_function(name, |b| b.iter(read));
     }
     let refusals = [
-      ("closed_unit", &closed, text("New"), Problem::UnknownVariant("New".into())),
+      (
+        "closed_unit",
+        &closed,
+        text("New"),
+        Problem::Value(ValueError::UnknownVariant("New".into())),
+      ),
       (
         "closed_data",
         &closed,
         entry("New", nested()),
-        Problem::UnknownVariant("New".into()),
+        Problem::Value(ValueError::UnknownVariant("New".into())),
       ),
-      ("invalid_name", &open, text("a-b"), Problem::UnknownVariant("a-b".into())),
-      ("name_64k", &open, text(&huge), Problem::UnknownVariant(bounded.clone())),
+      (
+        "invalid_name",
+        &open,
+        text("a-b"),
+        Problem::Value(ValueError::UnknownVariant("a-b".into())),
+      ),
+      (
+        "name_64k",
+        &open,
+        text(&huge),
+        Problem::Value(ValueError::UnknownVariant(bounded.clone())),
+      ),
     ];
     for (name, ty, input, expected) in refusals {
       let input = bytes(&input, codec);
@@ -190,9 +208,19 @@ fn codec_compatibility(c: &mut Criterion) {
     let read = || decode(&by_name, &types, black_box(&input), codec, &limits);
     assert_eq!(read().unwrap_err().at(), format!("$[\"{bounded}\"]"));
     group.bench_function("map_key_64k", |b| b.iter(read));
+    let by_name = Type::Map(Box::new(open.clone()));
+    let input = entry(&huge, text("New"));
+    let write = || encode(&by_name, &types, black_box(&input), codec);
+    let error = write().unwrap_err();
+    assert_eq!(error.at(), format!("$[\"{bounded}\"]"));
+    assert_eq!(error.problem(), &Problem::Value(ValueError::UnknownVariant("New".into())));
+    group.bench_function("map_key_64k_write", |b| b.iter(write));
     let value = text("New");
     let write = || encode(&open, &types, black_box(&value), codec);
-    assert_eq!(write().unwrap_err().problem(), &Problem::UnknownVariant("New".into()));
+    assert_eq!(
+      write().unwrap_err().problem(),
+      &Problem::Value(ValueError::UnknownVariant("New".into()))
+    );
     group.bench_function("refuse_write", |b| b.iter(write));
     group.finish();
   }
@@ -285,6 +313,62 @@ fn shape<T: ContractValue + PartialEq + std::fmt::Debug>(group: &mut BenchmarkGr
   });
 }
 
+fn wide_struct(group: &mut BenchmarkGroup<'_, WallTime>) {
+  macro_rules! fields {
+    ($($name:ident),+) => {
+      #[derive(Contract, Debug, PartialEq)]
+      struct Wide {
+        $(
+          #[pavia(optional)]
+          $name: Option<String>,
+        )+
+      }
+
+      impl Wide {
+        fn sample() -> Self {
+          Self { $($name: Some(stringify!($name).into())),+ }
+        }
+      }
+    };
+  }
+
+  fields!(
+    f0, f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, f13, f14, f15, f16, f17, f18, f19, f20, f21, f22, f23
+  );
+  let rust = Wide::sample();
+  let mut table = TypeTable::new();
+  let ty = table.add::<Wide>();
+  let types = table.finish().unwrap();
+  let limits = DataLimits::default();
+  let normalized = to_value(&rust).unwrap();
+  let write = || {
+    let value = to_value(black_box(&rust)).unwrap();
+    encode(&ty, &types, &value, Codec::Cbor).unwrap()
+  };
+  assert_eq!(write(), encode(&ty, &types, &normalized, Codec::Cbor).unwrap());
+
+  let Value::Map(mut entries) = normalized.clone() else {
+    unreachable!("Wide is a record")
+  };
+  let Value::Map(extra) = wide_map(24) else {
+    unreachable!("wide_map returns a map")
+  };
+  entries.extend(extra);
+  entries.reverse();
+  let input = Value::Map(entries);
+  let read = |value| from_value::<Wide>(value, limits).unwrap();
+  let encoded = bytes(&input, Codec::Cbor);
+  let decode_value = || decode(&ty, &types, black_box(&encoded), Codec::Cbor, &limits).unwrap();
+  assert_eq!(read(input.clone()), rust);
+  assert_eq!(decode_value(), normalized);
+
+  group.bench_function("wide_struct/write", |b| b.iter(write));
+  group.bench_function("wide_struct/read", |b| {
+    b.iter_batched(|| input.clone(), read, BatchSize::SmallInput)
+  });
+  group.bench_function("wide_struct/decode", |b| b.iter(decode_value));
+}
+
 fn typed_shapes(c: &mut Criterion) {
   let mut group = c.benchmark_group("codec/typed_shapes");
   shape(&mut group, "unit", ());
@@ -353,11 +437,26 @@ fn typed_shapes(c: &mut Criterion) {
     b.iter_batched(|| text("New"), read, BatchSize::SmallInput)
   });
   let refuse = || to_value(black_box(&unknown)).unwrap_err();
-  assert_eq!(refuse().problem(), &Problem::Conversion(ValueError::CatchAllNotEncodable));
+  assert_eq!(refuse().problem(), &Problem::Value(ValueError::CatchAllNotEncodable));
   group.bench_function("catch_all/write", |b| b.iter(refuse));
 
+  wide_struct(&mut group);
   typed_refusals(&mut group, limits);
   group.finish();
+}
+
+fn repeated_key_read<T: ContractValue + std::fmt::Debug>(
+  group: &mut BenchmarkGroup<'_, WallTime>,
+  name: &str,
+  repeated: &Value,
+  limits: DataLimits,
+) {
+  let read = |v| from_value::<T>(v, limits).unwrap_err();
+  assert_eq!(
+    read(repeated.clone()).problem(),
+    &Problem::Value(ValueError::DuplicateKey("tick".into()))
+  );
+  group.bench_function(name, |b| b.iter_batched(|| repeated.clone(), read, BatchSize::SmallInput));
 }
 
 fn typed_refusals(group: &mut BenchmarkGroup<'_, WallTime>, limits: DataLimits) {
@@ -368,20 +467,12 @@ fn typed_refusals(group: &mut BenchmarkGroup<'_, WallTime>, limits: DataLimits) 
     b.iter_batched(|| malformed.clone(), bad_key, BatchSize::LargeInput)
   });
   let repeated = Value::Map(vec![(text("tick"), Value::Unsigned(1)); 2]);
-  let duplicate = |v| from_value::<Reading>(v, limits).unwrap_err();
-  assert_eq!(
-    duplicate(repeated.clone()).problem(),
-    &Problem::Conversion(ValueError::DuplicateKey)
-  );
-  group.bench_function("duplicate", |b| {
-    b.iter_batched(|| repeated.clone(), duplicate, BatchSize::SmallInput)
-  });
+  repeated_key_read::<Reading>(group, "duplicate", &repeated, limits);
+  repeated_key_read::<BTreeMap<String, u8>>(group, "duplicate_map_key/btree", &repeated, limits);
+  repeated_key_read::<HashMap<String, u8>>(group, "duplicate_map_key/hash", &repeated, limits);
   let time = Timestamp::from_unix_millis(i64::MAX);
   let invalid_time = || to_value(black_box(&time)).unwrap_err();
-  assert_eq!(
-    invalid_time().problem(),
-    &Problem::Conversion(ValueError::OutOfRange("timestamp"))
-  );
+  assert_eq!(invalid_time().problem(), &Problem::Value(ValueError::OutOfRange("timestamp")));
   group.bench_function("bad_timestamp", |b| b.iter(invalid_time));
   let page = Page {
     items: vec![Some(Box::new(Change::Unknown("New".into())))],
@@ -391,7 +482,7 @@ fn typed_refusals(group: &mut BenchmarkGroup<'_, WallTime>, limits: DataLimits) 
   assert_eq!(nested().at(), "$.items[0]");
   group.bench_function("nested_error", |b| b.iter(nested));
   let wrong = || from_value::<Reading>(black_box(Value::Null), limits).unwrap_err();
-  assert_eq!(wrong().problem(), &Problem::Conversion(ValueError::Expected("a struct map")));
+  assert_eq!(wrong().problem(), &Problem::Value(ValueError::Expected("a map")));
   group.bench_function("wrong_form", |b| b.iter(wrong));
   let over_budget = || {
     from_value::<Box<u64>>(
@@ -403,10 +494,10 @@ fn typed_refusals(group: &mut BenchmarkGroup<'_, WallTime>, limits: DataLimits) 
     )
     .unwrap_err()
   };
-  assert_eq!(over_budget().problem(), &Problem::Conversion(ValueError::OverBudget));
+  assert_eq!(over_budget().problem(), &Problem::Value(ValueError::OverBudget));
   group.bench_function("over_budget", |b| b.iter(over_budget));
   let too_deep = || from_value::<Empty>(black_box(Value::Map(vec![])), DataLimits { max_depth: 0, ..limits }).unwrap_err();
-  assert_eq!(too_deep().problem(), &Problem::Conversion(ValueError::TooDeep));
+  assert_eq!(too_deep().problem(), &Problem::Value(ValueError::TooDeep));
   group.bench_function("too_deep", |b| b.iter(too_deep));
 }
 

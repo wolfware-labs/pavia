@@ -1,0 +1,10 @@
+[
+  {
+    "path": [
+      "types",
+      "T"
+    ],
+    "rule": "removed",
+    "verdict": "breaking"
+  }
+]

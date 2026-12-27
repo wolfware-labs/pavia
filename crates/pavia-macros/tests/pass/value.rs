@@ -22,6 +22,7 @@ enum Event<Result, Option, Value> {
 mod constants {
   use super::Contract;
 
+  const __PAVIA_SHAPE: u8 = 0;
   const value: u8 = 0;
   const cx: u8 = 1;
   const item: u8 = 2;

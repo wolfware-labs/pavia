@@ -4,7 +4,6 @@ use std::collections::HashMap;
 use std::error::Error;
 use std::future::Future;
 use std::io;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -24,11 +23,11 @@ use tokio::sync::mpsc;
 use tokio::task::{self, AbortHandle, JoinError, JoinSet};
 use tokio::time::{Instant, sleep_until};
 
-use crate::auth::{AuthFailure, Authenticator, Authorizer, Principal};
+use crate::auth::{AuthFailure, Authenticator, Authorizer, Principal, RequestContext};
 use crate::manifest::manifest_shape;
 use crate::methods::{
-  Accepts, ClientMethods, Delivered, EndpointContext, Finished, Handler, HandlerContext, HandlerError, Kind, MethodEntry,
-  MethodName, MethodRegistry, Pull, Running, Typing, Undeclared, Yielded, Yields, encode,
+  Accepts, ClientMethods, Delivered, EndpointContext, Finished, Handler, HandlerContext, HandlerError, InputState, ItemFailure,
+  Kind, MethodEntry, MethodName, MethodRegistry, Running, Typing, Undeclared, Yielded, Yields, encode,
 };
 use crate::service::Services;
 use crate::session_id;
@@ -39,7 +38,7 @@ mod failures;
 mod lane;
 mod outgoing;
 
-use failures::{Caught, Failure, FailureLog, Fault, Scope, report_authentication};
+use failures::{Caught, Failure, FailureLog, Fault, Scope, drop_or_forget, dropped, report_authentication};
 use lane::Lane;
 use outgoing::Outgoing;
 
@@ -48,7 +47,37 @@ const QUEUE_OVERFLOW: Input = Input::Command(Command::Close {
   msg: None,
 });
 
-type Authenticating<'a> = Caught<'a, Result<Principal, AuthFailure>>;
+type Authentication = Result<Principal, AuthFailure>;
+type Authenticating<'a> = Caught<'a, Result<Authentication, Fault>>;
+
+#[derive(Default)]
+struct PendingRequest(Option<RequestContext>);
+
+impl PendingRequest {
+  async fn authenticate(mut self, authenticator: &impl Authenticator, auth: Option<Auth>) -> Result<Authentication, Fault> {
+    let context = self.0.as_ref().expect("authentication owns the upgrade request");
+    let result = authenticator.authenticate(auth.as_ref(), context).await;
+    self.release()?;
+    Ok(result)
+  }
+
+  fn release(&mut self) -> Result<(), Fault> {
+    if let Some(context) = self.0.take() {
+      dropped(context).map_err(|payload| Fault::panic(Failure::RequestDropPanic, payload))?;
+    }
+    Ok(())
+  }
+}
+
+impl Drop for PendingRequest {
+  fn drop(&mut self) {
+    if std::thread::panicking() {
+      drop_or_forget(self.0.take());
+    } else if let Err(fault) = self.release() {
+      report_authentication(&fault);
+    }
+  }
+}
 
 /// Creates an isolated registry for a session test or benchmark.
 pub fn registry() -> Registry {
@@ -121,7 +150,7 @@ pub(crate) async fn run_with_context<A: Authenticator, Z: Authorizer + 'static>(
     handshake: Instant::from_std(session.poll_timeout().expect("a new server session has a handshake deadline")),
     grace,
   };
-  let context = transport.context().clone();
+  let mut request = PendingRequest(Some(transport.take_context()));
   let authentication_fault = Arc::new(OnceLock::new());
   let mut authenticating: Option<Authenticating<'_>> = None;
   loop {
@@ -136,7 +165,7 @@ pub(crate) async fn run_with_context<A: Authenticator, Z: Authorizer + 'static>(
       answer = async { authenticating.as_mut().expect("guarded by the branch condition").await },
         if authenticating.is_some() => {
         answered = true;
-        Some(match answer {
+        Some(match answer.flatten() {
           Ok(Ok(principal)) => {
             let input = authenticated(&principal, session_id::generate());
             calls.principal = Arc::new(principal);
@@ -163,8 +192,8 @@ pub(crate) async fn run_with_context<A: Authenticator, Z: Authorizer + 'static>(
         calls.send_item(&mut session, yielded);
         None
       }
-      Some(pull) = calls.pull_inbox.recv(), if calls.accepting() => {
-        calls.pulled(&mut session, pull);
+      Some(stream) = calls.pull_inbox.recv(), if calls.accepting() => {
+        calls.take(&mut session, stream);
         None
       }
       Some(joined) = calls.running.join_next_with_id(), if !calls.running.is_empty() => {
@@ -188,14 +217,15 @@ pub(crate) async fn run_with_context<A: Authenticator, Z: Authorizer + 'static>(
     match carry_out(&mut session, &mut transport, &mut membership, &mut calls, &mut inbox, &writes).await {
       Step::Continue => {}
       Step::Authenticate(auth) => {
-        let context = &context;
+        let context = std::mem::take(&mut request);
         authenticating = Some(Caught::start(
           Failure::AuthenticatorPanic,
           Some(Arc::clone(&authentication_fault)),
-          || Box::pin(async move { authenticator.authenticate(auth.as_ref(), context).await }),
+          || Box::pin(context.authenticate(authenticator, auth)),
         ));
       }
       Step::Ended(ending) => {
+        drop(request);
         drop(authenticating);
         if let Some(fault) = authentication_fault.get() {
           report_authentication(fault);
@@ -303,9 +333,9 @@ struct Calls<'a, Z> {
   /// The yielded item waiting for credit on each blocked stream.
   parked: HashMap<u64, Yielded>,
   /// The channel handlers use to request incoming stream items.
-  pulls: mpsc::Sender<Pull>,
+  pulls: mpsc::Sender<u64>,
   /// The receiving end for item requests.
-  pull_inbox: mpsc::Receiver<Pull>,
+  pull_inbox: mpsc::Receiver<u64>,
   /// The delivery slot for each incoming item stream.
   slots: HashMap<u64, Slot>,
 }
@@ -322,7 +352,7 @@ struct RunningCall {
   method: MethodName,
   drop_fault: Arc<OnceLock<Fault>>,
   stop: Option<Stop>,
-  undecodable: Option<Arc<AtomicBool>>,
+  input: Option<Arc<InputState>>,
 }
 
 struct Disclosure {
@@ -636,15 +666,14 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     self.item_inbox.sender_strong_count() > 1 || !self.item_inbox.is_empty()
   }
 
-  /// The source of the call on `stream` that `entry` serves, and the flag its task reads once the
-  /// handler returns: a real one with a slot in `slots` for a client-stream or bidirectional handler, a closed one
-  /// for any other, so a call that takes no items holds no channel.
-  fn accepts(&mut self, stream: u64, entry: &MethodEntry<Handler>) -> (Accepts, Option<Arc<AtomicBool>>) {
+  /// A client-stream or bidirectional call gets a delivery slot and a failure record that
+  /// wakes its task. Other calls get a closed source and need no channel or record.
+  fn accepts(&mut self, stream: u64, entry: &MethodEntry<Handler>) -> (Accepts, Option<Arc<InputState>>) {
     if !entry.handler().shape().caller_streams() {
       return (Accepts::closed(self.codec), None);
     }
     let (delivery, delivered) = mpsc::channel(1);
-    let undecodable = Arc::new(AtomicBool::new(false));
+    let input = Arc::new(InputState::default());
     self.slots.insert(
       stream,
       Slot {
@@ -658,10 +687,10 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
       self.limits,
       self.pulls.clone(),
       delivered,
-      Arc::clone(&undecodable),
+      Arc::clone(&input),
       entry.typing().cloned(),
     );
-    (accepts, Some(undecodable))
+    (accepts, Some(input))
   }
 
   /// Whether an [`Accepts`] can still pull, or a pull is still queued: the loop listens for pulls
@@ -682,7 +711,8 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
     let authorizer = Arc::clone(&self.authorizer);
     let context = self.context();
     let yields = self.yields(stream, entry);
-    let (accepts, undecodable) = self.accepts(stream, entry);
+    let (accepts, input) = self.accepts(stream, entry);
+    let watch = input.clone();
     let codec = self.codec;
     let typing = entry.typing().cloned();
     let declares_error = entry.declares_error();
@@ -698,7 +728,15 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
           let running = Caught::start(Failure::HandlerPanic, Some(slot), || {
             dispatched(admission, &handler, context, yields, accepts, arguments)
           });
-          return Settled::handler(running.await, codec, typing.as_deref(), declares_error);
+          let result = match watch {
+            Some(input) => tokio::select! {
+              biased;
+              result = running => result,
+              () = input.failed() => return Settled::Closed,
+            },
+            None => running.await,
+          };
+          return Settled::handler(result, codec, typing.as_deref(), declares_error);
         }
         Ok(false) => Refused::Denied(Refusal::denied(context.principal())),
         Err(fault) => Refused::Faulted(fault),
@@ -710,7 +748,7 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
       method: name.clone(),
       drop_fault,
       stop: None,
-      undecodable,
+      input,
     };
     self.streams.insert(task.id(), running);
     self.tasks.insert(stream, task);
@@ -725,24 +763,6 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
       if !matches!(call.stop, Some(Stop::Cancelled)) {
         call.stop = Some(stop);
       }
-    }
-  }
-
-  /// Aborts the handler of the call on `stream`, which an item that did not decode stops. What
-  /// the session answers for it is the undecodable flag's to say when the call is joined, and a
-  /// CANCEL wins over it (§8.5).
-  fn abort(&self, stream: u64) {
-    if let Some(task) = self.tasks.get(&stream) {
-      task.abort();
-    }
-  }
-
-  /// Carries out a request of a handler's [`Accepts`]: gives it the next item of its call, or stops
-  /// it for an item that did not decode.
-  fn pulled(&mut self, session: &mut Session, pull: Pull) {
-    match pull {
-      Pull::Next(stream) => self.take(session, stream),
-      Pull::Undecodable(stream) => self.abort(stream),
     }
   }
 
@@ -830,17 +850,36 @@ impl<Z: Authorizer + 'static> Calls<'_, Z> {
       method,
       drop_fault,
       stop,
-      undecodable,
+      input,
     } = self.streams.remove(&id).expect("every running call has a stream");
     self.tasks.remove(&stream);
     self.parked.remove(&stream);
     self.slots.remove(&stream);
-    if stop.is_none() && undecodable.is_some_and(|flag| flag.load(Ordering::Acquire)) {
-      return Some(Input::Command(undecodable_answer(stream)));
-    }
     let id = self.id.as_deref().map(SessionId::as_str);
     let mut report = |fault: &Fault| {
       self.failures.report(id, Scope::Call { stream, method: &method }, fault);
+    };
+    let answer = if let Some(failure) = input.as_deref().and_then(InputState::failure) {
+      if let Ok(Settled::Faulted(fault)) = &answer
+        && fault.is_handler_panic()
+      {
+        report(fault);
+      }
+      if let Some(fault) = drop_fault.get() {
+        report(fault);
+      }
+      if let Some(stop) = stop {
+        return Some(Input::Command(stop.answer(stream)));
+      }
+      match failure {
+        ItemFailure::Undecodable => return Some(Input::Command(undecodable_answer(stream))),
+        ItemFailure::Conversion => Ok(Settled::Faulted(Fault::error(
+          Failure::Unexpected,
+          "stream item conversion failed".into(),
+        ))),
+      }
+    } else {
+      answer
     };
     let command = match answer {
       Ok(Settled::Result(data)) => Command::Result { stream, data },

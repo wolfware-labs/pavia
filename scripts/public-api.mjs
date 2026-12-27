@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 
 const [, , mode, work, target, output, nightly] = process.argv;
-const sealed = new Map([["pavia-contract", ["MapKey", "OptionField"]]]);
+const sealed = new Map([["pavia-contract", ["MapKey", "OptionField", "FieldTable", "VariantTable"]]]);
 const sealedPublic = new Map([["pavia-server", [["websocket", "Accept", "sealed::Sealed"]]]]);
 const sealedHub = new Map([["pavia-server", ["Settle", "Context", "Failure", "Input", "Output"]]]);
 const macroImplemented = new Map([["pavia-server", [["service", "Service"]]]]);
@@ -13,12 +13,17 @@ function requireRule(ok, message) {
   if (!ok) throw new Error(message);
 }
 
-function resolveCrate(owner, name, file) {
-  if (name === "crate" || name === owner.name.replaceAll("-", "_")) return owner.name;
+function dependencyName(owner, name) {
   const matches = owner.dependencies.filter((dep) => (dep.rename ?? dep.name).replaceAll("-", "_") === name);
   const owners = new Set(matches.map((dep) => dep.name));
-  requireRule(owners.size === 1, file + ": unknown or ambiguous __private owner " + name);
-  return matches[0].name;
+  return owners.size === 1 ? matches[0].name : undefined;
+}
+
+function resolveCrate(owner, name, file) {
+  if (name === "crate" || name === owner.name.replaceAll("-", "_")) return owner.name;
+  const dependency = dependencyName(owner, name);
+  requireRule(dependency, file + ": unknown or ambiguous __private owner " + name);
+  return dependency;
 }
 
 function imports(text, file) {
@@ -118,9 +123,11 @@ function uses(text, file, owner, hubs, expansion = false) {
       continue;
     }
     requireRule(direct || expansion, file + ": forbidden direct __private use");
-    const prefix = /(?:\b(use)\s+)?(?:(?<![\w:])::\s*)?\b([a-zA-Z_]\w*)\s*::\s*$/.exec(before);
-    requireRule(prefix && !/::\s*$/.test(before.slice(0, prefix.index)), file + ": qualify the __private module");
-    const name = resolveCrate(owner, prefix[2], file);
+    const prefix = /(?:\b(use)\s+)?(?:(?<![\w:])::\s*)?\b([a-zA-Z_]\w*)\s*::\s*(?:(contract)\s*::\s*)?$/.exec(before);
+    const qualified = prefix && !/::\s*$/.test(before.slice(0, prefix.index));
+    requireRule(qualified && (!prefix[3] || (expansion && dependencyName(owner, prefix[2]) === "pavia-server")),
+      file + ": qualify the __private module");
+    const name = prefix[3] ? "pavia-contract" : resolveCrate(owner, prefix[2], file);
     requireRule(expansion || name === owner.name, file + ": " + owner.name + " cannot use " + name + "'s __private");
     const hub = hubs.get(name);
     requireRule(hub, file + ": unknown __private library " + name);

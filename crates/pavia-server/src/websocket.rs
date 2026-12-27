@@ -13,6 +13,7 @@
 //!  HTTP/2 or HTTP/3 on {path}, any method except CONNECT            ──▶ 405, Allow: CONNECT
 //!  HTTP/1.1 upgrade with a disallowed or repeated Origin            ──▶ 403, Connection: close
 //!  HTTP/2 or HTTP/3 CONNECT with a disallowed or repeated Origin    ──▶ 403
+//!  otherwise valid upgrade above the 64 KiB header limit            ──▶ 431
 //!  valid upgrade without a server upgrade handle                    ──▶ 500
 //!  GET {path}, Upgrade: websocket, Sec-WebSocket-Protocol: pavia.1  ──▶ 101, pavia.1 echoed
 //!  GET {path}, upgrade without pavia.1                              ──▶ 400
@@ -57,7 +58,7 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode as WsClos
 use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 use tokio_tungstenite::tungstenite::{self, Message};
 
-use crate::auth::{Authenticator, Authorizer, RequestContext};
+use crate::auth::{Authenticator, Authorizer, RequestContext, headers_fit};
 use crate::methods::EndpointContext;
 use crate::origin::AllowedOrigins;
 use crate::service::Services;
@@ -378,9 +379,11 @@ impl Endpoint<Serving> {
   /// The item is decoded on the handler's task in the session codec within the configured
   /// `max_depth` and `max_decoded`. The handler's return answers the call, early or not. An early RESULT or ERROR frees
   /// the call's `max_calls` slot and its queue, and the ITEMs and END still in flight are ignored. An
-  /// ITEM that does not decode answers ERROR INVALID_ARGUMENT, without `nx` and not logged, whatever
-  /// the handler returns or does next, and stops the handler (§8.10). A CANCEL that comes first is
-  /// answered CANCELLED instead. A server-stream handler sends items to the session.
+  /// ITEM that fails to decode or exceeds a conversion limit answers INVALID_ARGUMENT without
+  /// a log entry. Other Rust conversion failures are logged and answer INTERNAL. Either failure
+  /// stops the handler and decides the answer without `nx` even if the handler ignores the error
+  /// (§8.10). Handler panics, including panics on drop, are logged independently. Cancellation
+  /// and deadline expiry take precedence. A server-stream handler sends items to the session.
   /// The session sends each ITEM in order or refuses it to the
   /// handler, sending nothing, when it does not encode or is above the client's `max_frame` (§6.4,
   /// §12.3), and the call stays open. Its return ends the call with END after the last item, or with
@@ -456,6 +459,15 @@ impl Endpoint<Serving> {
   /// If the authenticator panics as the session ends, the session logs the panic and keeps
   /// its original close reason. The application remains responsible for shared state, including
   /// state in the authenticator and authorizer.
+  ///
+  /// The session takes the request context from the transport and releases it when authentication
+  /// ends, before WELCOME or REJECT. A panic while dropping the context is logged as
+  /// `request context drop panicked`, unless an authenticator panic is already being handled; then
+  /// only the authenticator's panic is logged. The session closes with INTERNAL when the drop
+  /// follows an authenticator that returned, whatever it answered, or that panicked while running.
+  /// In every other ending the session ends as it would have without the drop panic: with
+  /// HANDSHAKE_TIMEOUT at the handshake deadline, with the close code of a bad HELLO, or with no
+  /// close frame when the connection is lost.
   ///
   /// When a deadline has passed and a whole message is already readable, the message goes in
   /// first. A late poll of this task does not mean the peer was silent. Past the idle deadline, a waiting
@@ -643,6 +655,8 @@ impl<H: Accept> Endpoint<H> {
   /// The response table in [`crate::websocket`] covers the endpoint, the contract
   /// and other paths. An otherwise valid upgrade without an [`OnUpgrade`] extension gets 500.
   /// A successful upgrade starts the transport handler on a separate task.
+  /// On upgrade, every extension left on the request moves into the `RequestContext`, so hyper's
+  /// `preserve_header_case` map can keep the entire read buffer alive until authentication ends.
   ///
   /// # Panics
   ///
@@ -678,6 +692,9 @@ impl<H: Accept> Endpoint<H> {
       Ok(accept) => accept,
       Err(refusal) => return refusal.map(|()| Full::default()),
     };
+    if !headers_fit(request.headers().iter()) {
+      return status(StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE);
+    }
     let Some(upgrade) = request.extensions_mut().remove::<OnUpgrade>() else {
       return status(StatusCode::INTERNAL_SERVER_ERROR);
     };
@@ -685,7 +702,8 @@ impl<H: Accept> Endpoint<H> {
     if let Some(handover) = &task_handover {
       handover.switching(accepted + self.config.session().handshake_timeout());
     }
-    let context = RequestContext::new(request.headers().clone(), peer);
+    let (parts, _) = request.into_parts();
+    let context = RequestContext::new(&parts.headers, parts.extensions, peer);
     let handler = self.handler.clone();
     let config = Arc::clone(&self.config);
     let limits = WebSocketConfig::default()
@@ -702,7 +720,7 @@ impl<H: Accept> Endpoint<H> {
             socket,
             pong_owed: false,
             accepted,
-            context,
+            context: Some(context),
             config,
           })
           .await;
@@ -1126,7 +1144,7 @@ pub struct Transport {
   socket: WebSocketStream<TokioIo<Upgraded>>,
   pong_owed: bool,
   accepted: Instant,
-  context: RequestContext,
+  context: Option<RequestContext>,
   config: Arc<Config>,
 }
 
@@ -1149,10 +1167,10 @@ impl Transport {
     self.config.session()
   }
 
-  /// The upgrade request this transport arrived on.
+  /// Moves out the upgrade request this transport arrived on, for the one session that runs on it.
   #[must_use]
-  pub(crate) const fn context(&self) -> &RequestContext {
-    &self.context
+  pub(crate) fn take_context(&mut self) -> RequestContext {
+    self.context.take().expect("one session per transport")
   }
 
   /// The next data message, or `None` once the peer closed the WebSocket or the connection ended.

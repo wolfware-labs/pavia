@@ -1,0 +1,13 @@
+[
+  {
+    "path": [
+      "types",
+      "T",
+      "enum",
+      "variants",
+      "two"
+    ],
+    "rule": "open_enum_variant_added",
+    "verdict": "compatible"
+  }
+]
