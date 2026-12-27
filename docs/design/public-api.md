@@ -15,8 +15,9 @@ the public fields, variants, associated items, bounds and implementations too.
 ## R2. Macro support
 
 Each crate may have one hidden module, `__private`, at its root. Give every re-export an explicit
-name. Compare that set with the names used by expanded macros and the owning crate's internal tests
-and benchmarks. A missing export breaks downstream code. An unused export has no reason to be public.
+name. Compare that set with the names used by expanded macros, the owning crate's internal tests
+and benchmarks, and the lockstep sibling in R3. A missing export breaks downstream code. An unused
+export has no reason to be public.
 Exercise each new macro shape in a library fixture under `crates/pavia-macros/tests/`. The check
 expands each fixture and uses Cargo's dependency names and renames to identify the library that
 owns each export. Test-only packages have no library to expand. The check ignores comments and
@@ -24,6 +25,9 @@ string, raw string and character literals when counting uses, but R3 still appli
 and doc attributes. Derive output reached through the server facade may name
 `<server>::contract::__private`, where `<server>` is the application's dependency on pavia-server
 under any name; the check charges it to pavia-contract.
+
+Amended 2026-12-27 (#541). Count the codec's imports when checking the contract's hidden
+exports. The codec and generated code share the contract's conversion helpers.
 
 Amended 2026-12-20 (#218). Mark the server traits `Settle`, `Context`, `Failure`, `Input` and
 `Output` with `#[doc(hidden)]`. Keep `MapKey` and `OptionField` visible to callers.
@@ -46,9 +50,30 @@ the compiler's derived `Eq` and `TrivialClone` items.
 ## R3. Callers
 
 Never import the hidden module in application code, examples, README files or documentation examples.
-Only the owning library's tests and benchmarks may refer to it directly. Name each import explicitly.
+Direct references are limited to the owning library's tests and benchmarks, with one exception
+for the lockstep sibling below. Name each import explicitly.
 The same rule applies to function values and type paths. Keep downstream tests of the
 public paths separate from tests of the underlying registration functions.
+
+Amended 2026-12-27 (#541). The only lockstep sibling is pavia-codec. It may import
+the `__private` module of pavia-contract in files under its own `src/` and `tests/`. This excludes
+benchmarks, examples and fuzz targets. The workspace shares one version. The root manifest pins sibling
+dependencies to that release, so the published codec gets the contract it was built against.
+The check requires every dependency entry for pavia-contract in pavia-codec to specify `=`
+followed by the contract's full version. A partial requirement such as `=0.3` admits a range.
+
+The check enforces this rule only inside the workspace. Rust lets an outside crate name the
+hidden module, but `#[doc(hidden)]` keeps it out of rustdoc and the API listings we review and
+support. A caller that names it gives up the compatibility guarantee. Any release may change it.
+
+Allowing every exactly pinned sibling would let another crate depend on these exports without
+reviewing the pair here and in the check. Keeping the 14 helpers public would commit us to their
+current design before direct decoding (#536) and typed `any` (#514) reshape it.
+
+Keep `ValueModel` open to implementations and `Node` public. Every handwritten `ContractValue`
+implementation names `ValueModel`, whose methods take or return `Node`. Sealing the model would
+require exporting a seal for the codec through the hidden module. That would add a third kind
+of restriction to R4 and still leave those callers exposed to signature changes in #536 and #514.
 
 ## R4. Implementation rights
 

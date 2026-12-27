@@ -338,6 +338,71 @@ test("rejects an owner behind a nested path", (t) => {
   refuse(/tests\/raw.rs: qualify the __private module/, update);
 });
 
+function codecFixture(t, { file = "src/lib.rs", version = "=0.0.0", peer = false } = {}) {
+  const result = workspace(t, { peer });
+  const { cwd, root, write } = result;
+  const members = peer ? [fixture, "peer"] : [fixture];
+  write("Cargo.toml", root.replace(JSON.stringify(members), JSON.stringify([...members, "codec"])));
+  const page = "docs/design/public-api.md";
+  write(page, readFileSync(join(cwd, page), "utf8") + "| [pavia-codec](../public-api/pavia-codec.txt) | Codec |\n");
+  for (const dir of ["src", "tests", "benches", "fuzz"]) mkdirSync(join(cwd, "codec", dir), { recursive: true });
+  write("codec/Cargo.toml", [
+    '[package]', 'name = "pavia-codec"', 'version = "0.0.0"', 'edition = "2024"', '[dependencies]',
+    'pavia-contract = { path = "..", version = "' + version + '" }',
+    peer ? 'peer = { path = "../peer", version = "=0.0.0" }' : "",
+  ].join("\n"));
+  write("codec/src/lib.rs", "pub struct Codec;");
+  if (peer) {
+    write("peer/src/lib.rs", "mod inner { pub struct Other; }\n" +
+      "#[doc(hidden)]\npub mod __private { pub use crate::inner::Other; }");
+    write("codec/" + file, "use peer::__private::Other; const _: Other = Other;");
+  } else {
+    write("tests/raw.rs", "");
+    write("codec/" + file, "use pavia_contract::__private::Token; const _: Token = Token;");
+  }
+  execFileSync("cargo", ["generate-lockfile", "--offline"], { cwd });
+  return result;
+}
+
+test("accepts a lockstep sibling's use of the contract hub", (t) => {
+  codecFixture(t).pass(update);
+});
+
+test("accepts a lockstep integration test", (t) => {
+  codecFixture(t, { file: "tests/use.rs" }).pass(update);
+});
+
+for (const version of ["=0.0", ">=0.0.0"]) {
+  test("refuses a lockstep sibling without an exact pin " + version, (t) => {
+    const { refuse } = codecFixture(t, { version });
+    refuse(
+      /codec\/src\/lib\.rs: pavia-codec needs an exact version requirement on pavia-contract to use its __private/,
+      update,
+    );
+  });
+}
+
+for (const [file, reason] of [
+  ["benches/x.rs", /codec\/benches\/x\.rs: pavia-codec cannot use pavia-contract's __private/],
+  ["fuzz/x.rs", /codec\/fuzz\/x\.rs: forbidden direct __private use/],
+]) {
+  test("refuses a lockstep use outside the codec's library and tests in " + file, (t) => {
+    codecFixture(t, { file }).refuse(reason, update);
+  });
+}
+
+test("refuses a lockstep sibling's use of another hub", (t) => {
+  codecFixture(t, { peer: true }).refuse(/codec\/src\/lib\.rs: forbidden direct __private use/, update);
+});
+
+test("refuses a lockstep use by a crate the rule does not name", (t) => {
+  const { cwd, write, refuse } = workspace(t, { peer: true });
+  const path = "peer/Cargo.toml";
+  write(path, readFileSync(join(cwd, path), "utf8").replace('path = ".."', 'path = "..", version = "=0.0.0"'));
+  write("peer/src/lib.rs", "use renamed::__private::Token; const _: Token = Token;");
+  refuse(/peer\/src\/lib\.rs: forbidden direct __private use/, update);
+});
+
 function contractFacade(t, dependency, pkg = "pavia-server") {
   const result = workspace(t);
   const { cwd, root, write } = result;
