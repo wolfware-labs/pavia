@@ -3,7 +3,7 @@
 //! The application writes its manifest: only its binary has the method registry and the Rust types
 //! behind each signature, and the `pavia` CLI never links application code. Call [`check_committed`] in a
 //! test to keep `manifest.json` current for `pavia codegen ts`, even when publication is off (the default).
-//! With the same registry and name, [`Config::with_manifest`](crate::websocket::Config::with_manifest)
+//! With the same services and name, [`Config::with_manifest`](crate::websocket::Config::with_manifest)
 //! serves the same bytes at `{path}/.well-known/pavia/contract` (§12.6). The ETag is the quoted
 //! fingerprint (§12.5), so changing only the name or documentation changes the bytes but keeps the tag.
 //!
@@ -122,7 +122,7 @@ pub fn export(name: &str, services: &Services, path: impl AsRef<Path>) -> Result
 /// value, including an empty or non-UTF-8 value, only checks the file. A failed render leaves the
 /// file untouched.
 ///
-/// For the same registry and name, the endpoint serves these bytes at
+/// For the same services and name, the endpoint serves these bytes at
 /// `{path}/.well-known/pavia/contract` when publication is enabled (§12.6). Its ETag is the quoted
 /// fingerprint, which excludes the name and documentation (§12.5). The committed file supplies
 /// `pavia codegen ts` whether or not the endpoint publishes it.

@@ -465,7 +465,7 @@ fn leaves_a_current_manifest_untouched_on_update() -> io::Result<()> {
 }
 
 #[test]
-fn never_creates_or_replaces_a_manifest_for_an_invalid_registry() {
+fn never_creates_or_replaces_a_manifest_for_invalid_signatures() {
   let dir = tempfile::tempdir().unwrap();
   let path = dir.path().join("manifest.json");
   let methods = server(vec![("s/get", MethodEntry::call(handler(2)).param::<u8>("a"))]);
