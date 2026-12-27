@@ -217,14 +217,7 @@ fn macro_docs_are_public_only_on_opt_in_and_do_not_affect_the_fingerprint() {
 fn keeps_the_committed_manifest_current() {
   let mut methods = Services::new();
   methods.add(ChatService::new(Example)).unwrap().add(CallbackClient).unwrap();
-  if env::var_os("PAVIA_UPDATE_MANIFEST").is_some() {
-    manifest::export(NAME, &methods, committed()).unwrap();
-  }
-  let committed = fs::read_to_string(committed()).unwrap();
-  assert!(
-    manifest::render(NAME, &methods).unwrap() == committed,
-    "tests/manifest/example.json is out of date: run PAVIA_UPDATE_MANIFEST=1 cargo test -p pavia-server --test manifest"
-  );
+  manifest::check_committed(NAME, &methods, committed()).unwrap();
 }
 
 #[test]

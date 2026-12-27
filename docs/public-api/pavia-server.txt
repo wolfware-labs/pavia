@@ -1,3 +1,4 @@
+#[non_exhaustive] pub enum pavia_server::manifest::CheckError
 #[non_exhaustive] pub enum pavia_server::manifest::ExportError
 #[non_exhaustive] pub enum pavia_server::manifest::Problem
 #[non_exhaustive] pub enum pavia_server::methods::AcceptError
@@ -14,6 +15,7 @@ impl !core::marker::Freeze for pavia_server::websocket::Received
 impl !core::marker::Freeze for pavia_server::websocket::Transport
 impl !core::marker::Sync for pavia_server::websocket::Transport
 impl !core::panic::unwind_safe::RefUnwindSafe for pavia_server::auth::RequestContext
+impl !core::panic::unwind_safe::RefUnwindSafe for pavia_server::manifest::CheckError
 impl !core::panic::unwind_safe::RefUnwindSafe for pavia_server::manifest::ExportError
 impl !core::panic::unwind_safe::RefUnwindSafe for pavia_server::methods::EndpointContext
 impl !core::panic::unwind_safe::RefUnwindSafe for pavia_server::methods::HandlerContext
@@ -23,6 +25,7 @@ impl !core::panic::unwind_safe::RefUnwindSafe for pavia_server::websocket::Servi
 impl !core::panic::unwind_safe::RefUnwindSafe for pavia_server::websocket::Transport
 impl !core::panic::unwind_safe::RefUnwindSafe for pavia_server::websocket::TransportError
 impl !core::panic::unwind_safe::UnwindSafe for pavia_server::auth::RequestContext
+impl !core::panic::unwind_safe::UnwindSafe for pavia_server::manifest::CheckError
 impl !core::panic::unwind_safe::UnwindSafe for pavia_server::manifest::ExportError
 impl !core::panic::unwind_safe::UnwindSafe for pavia_server::methods::EndpointContext
 impl !core::panic::unwind_safe::UnwindSafe for pavia_server::methods::HandlerContext
@@ -97,6 +100,8 @@ impl core::cmp::PartialEq for pavia_server::websocket::Received
 impl core::cmp::PartialOrd for pavia_server::methods::MethodName
 impl core::cmp::PartialOrd for pavia_server::sessions::GroupName
 impl core::convert::From<core::io::error::Error> for pavia_server::manifest::ExportError
+impl core::convert::From<pavia_server::manifest::ExportError> for pavia_server::manifest::CheckError
+impl core::convert::From<pavia_server::manifest::ExportError> for pavia_server::manifest::CheckError
 impl core::convert::From<pavia_server::methods::InvalidMethodName> for pavia_server::methods::RegisterError
 impl core::convert::From<pavia_server::methods::InvalidMethodName> for pavia_server::methods::RegisterError
 impl core::convert::From<tungstenite::error::Error> for pavia_server::websocket::TransportError
@@ -105,6 +110,7 @@ impl core::default::Default for pavia_server::auth::Permissive
 impl core::default::Default for pavia_server::origin::AllowedOrigins
 impl core::default::Default for pavia_server::service::Services
 impl core::default::Default for pavia_server::sessions::CallOptions
+impl core::error::Error for pavia_server::manifest::CheckError
 impl core::error::Error for pavia_server::manifest::ExportError
 impl core::error::Error for pavia_server::manifest::Problem
 impl core::error::Error for pavia_server::manifest::SignatureError
@@ -122,6 +128,7 @@ impl core::fmt::Debug for pavia_server::auth::AllowAll
 impl core::fmt::Debug for pavia_server::auth::Permissive
 impl core::fmt::Debug for pavia_server::auth::Principal
 impl core::fmt::Debug for pavia_server::auth::RequestContext
+impl core::fmt::Debug for pavia_server::manifest::CheckError
 impl core::fmt::Debug for pavia_server::manifest::ExportError
 impl core::fmt::Debug for pavia_server::manifest::Problem
 impl core::fmt::Debug for pavia_server::manifest::SignatureError
@@ -151,6 +158,7 @@ impl core::fmt::Debug for pavia_server::websocket::Received
 impl core::fmt::Debug for pavia_server::websocket::Serving
 impl core::fmt::Debug for pavia_server::websocket::Transport
 impl core::fmt::Debug for pavia_server::websocket::TransportError
+impl core::fmt::Display for pavia_server::manifest::CheckError
 impl core::fmt::Display for pavia_server::manifest::ExportError
 impl core::fmt::Display for pavia_server::manifest::Problem
 impl core::fmt::Display for pavia_server::manifest::SignatureError
@@ -178,6 +186,7 @@ impl core::marker::Freeze for pavia_server::auth::AllowAll
 impl core::marker::Freeze for pavia_server::auth::Permissive
 impl core::marker::Freeze for pavia_server::auth::Principal
 impl core::marker::Freeze for pavia_server::auth::RequestContext
+impl core::marker::Freeze for pavia_server::manifest::CheckError
 impl core::marker::Freeze for pavia_server::manifest::ExportError
 impl core::marker::Freeze for pavia_server::manifest::Problem
 impl core::marker::Freeze for pavia_server::manifest::SignatureError
@@ -208,6 +217,7 @@ impl core::marker::Send for pavia_server::auth::AllowAll
 impl core::marker::Send for pavia_server::auth::Permissive
 impl core::marker::Send for pavia_server::auth::Principal
 impl core::marker::Send for pavia_server::auth::RequestContext
+impl core::marker::Send for pavia_server::manifest::CheckError
 impl core::marker::Send for pavia_server::manifest::ExportError
 impl core::marker::Send for pavia_server::manifest::Problem
 impl core::marker::Send for pavia_server::manifest::SignatureError
@@ -258,6 +268,7 @@ impl core::marker::Sync for pavia_server::auth::AllowAll
 impl core::marker::Sync for pavia_server::auth::Permissive
 impl core::marker::Sync for pavia_server::auth::Principal
 impl core::marker::Sync for pavia_server::auth::RequestContext
+impl core::marker::Sync for pavia_server::manifest::CheckError
 impl core::marker::Sync for pavia_server::manifest::ExportError
 impl core::marker::Sync for pavia_server::manifest::Problem
 impl core::marker::Sync for pavia_server::manifest::SignatureError
@@ -290,6 +301,7 @@ impl core::marker::Unpin for pavia_server::auth::AllowAll
 impl core::marker::Unpin for pavia_server::auth::Permissive
 impl core::marker::Unpin for pavia_server::auth::Principal
 impl core::marker::Unpin for pavia_server::auth::RequestContext
+impl core::marker::Unpin for pavia_server::manifest::CheckError
 impl core::marker::Unpin for pavia_server::manifest::ExportError
 impl core::marker::Unpin for pavia_server::manifest::Problem
 impl core::marker::Unpin for pavia_server::manifest::SignatureError
@@ -323,6 +335,7 @@ impl core::marker::UnsafeUnpin for pavia_server::auth::AllowAll
 impl core::marker::UnsafeUnpin for pavia_server::auth::Permissive
 impl core::marker::UnsafeUnpin for pavia_server::auth::Principal
 impl core::marker::UnsafeUnpin for pavia_server::auth::RequestContext
+impl core::marker::UnsafeUnpin for pavia_server::manifest::CheckError
 impl core::marker::UnsafeUnpin for pavia_server::manifest::ExportError
 impl core::marker::UnsafeUnpin for pavia_server::manifest::Problem
 impl core::marker::UnsafeUnpin for pavia_server::manifest::SignatureError
@@ -440,6 +453,7 @@ impl<A, B, T> hyper_util::server::conn::auto::HttpServerConnExec<A, B> for pavia
 impl<A, B, T> hyper_util::server::conn::auto::HttpServerConnExec<A, B> for pavia_server::auth::Permissive where B: http_body::Body
 impl<A, B, T> hyper_util::server::conn::auto::HttpServerConnExec<A, B> for pavia_server::auth::Principal where B: http_body::Body
 impl<A, B, T> hyper_util::server::conn::auto::HttpServerConnExec<A, B> for pavia_server::auth::RequestContext where B: http_body::Body
+impl<A, B, T> hyper_util::server::conn::auto::HttpServerConnExec<A, B> for pavia_server::manifest::CheckError where B: http_body::Body
 impl<A, B, T> hyper_util::server::conn::auto::HttpServerConnExec<A, B> for pavia_server::manifest::ExportError where B: http_body::Body
 impl<A, B, T> hyper_util::server::conn::auto::HttpServerConnExec<A, B> for pavia_server::manifest::Problem where B: http_body::Body
 impl<A, B, T> hyper_util::server::conn::auto::HttpServerConnExec<A, B> for pavia_server::manifest::SignatureError where B: http_body::Body
@@ -545,6 +559,7 @@ impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::i
 impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Initialized, zerocopy::pointer::invariant::Initialized> for pavia_server::auth::Permissive where ST: ?core::marker::Sized, DT: ?core::marker::Sized
 impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Initialized, zerocopy::pointer::invariant::Initialized> for pavia_server::auth::Principal where ST: ?core::marker::Sized, DT: ?core::marker::Sized
 impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Initialized, zerocopy::pointer::invariant::Initialized> for pavia_server::auth::RequestContext where ST: ?core::marker::Sized, DT: ?core::marker::Sized
+impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Initialized, zerocopy::pointer::invariant::Initialized> for pavia_server::manifest::CheckError where ST: ?core::marker::Sized, DT: ?core::marker::Sized
 impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Initialized, zerocopy::pointer::invariant::Initialized> for pavia_server::manifest::ExportError where ST: ?core::marker::Sized, DT: ?core::marker::Sized
 impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Initialized, zerocopy::pointer::invariant::Initialized> for pavia_server::manifest::Problem where ST: ?core::marker::Sized, DT: ?core::marker::Sized
 impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Initialized, zerocopy::pointer::invariant::Initialized> for pavia_server::manifest::SignatureError where ST: ?core::marker::Sized, DT: ?core::marker::Sized
@@ -586,6 +601,7 @@ impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::i
 impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Uninit, zerocopy::pointer::invariant::Uninit> for pavia_server::auth::Permissive where ST: ?core::marker::Sized, DT: ?core::marker::Sized
 impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Uninit, zerocopy::pointer::invariant::Uninit> for pavia_server::auth::Principal where ST: ?core::marker::Sized, DT: ?core::marker::Sized
 impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Uninit, zerocopy::pointer::invariant::Uninit> for pavia_server::auth::RequestContext where ST: ?core::marker::Sized, DT: ?core::marker::Sized
+impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Uninit, zerocopy::pointer::invariant::Uninit> for pavia_server::manifest::CheckError where ST: ?core::marker::Sized, DT: ?core::marker::Sized
 impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Uninit, zerocopy::pointer::invariant::Uninit> for pavia_server::manifest::ExportError where ST: ?core::marker::Sized, DT: ?core::marker::Sized
 impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Uninit, zerocopy::pointer::invariant::Uninit> for pavia_server::manifest::Problem where ST: ?core::marker::Sized, DT: ?core::marker::Sized
 impl<ST, DT> zerocopy::pointer::invariant::CastableFrom<ST, zerocopy::pointer::invariant::Uninit, zerocopy::pointer::invariant::Uninit> for pavia_server::manifest::SignatureError where ST: ?core::marker::Sized, DT: ?core::marker::Sized
@@ -627,6 +643,7 @@ impl<T, U> core::convert::Into<U> for pavia_server::auth::AllowAll where U: core
 impl<T, U> core::convert::Into<U> for pavia_server::auth::Permissive where U: core::convert::From<T>
 impl<T, U> core::convert::Into<U> for pavia_server::auth::Principal where U: core::convert::From<T>
 impl<T, U> core::convert::Into<U> for pavia_server::auth::RequestContext where U: core::convert::From<T>
+impl<T, U> core::convert::Into<U> for pavia_server::manifest::CheckError where U: core::convert::From<T>
 impl<T, U> core::convert::Into<U> for pavia_server::manifest::ExportError where U: core::convert::From<T>
 impl<T, U> core::convert::Into<U> for pavia_server::manifest::Problem where U: core::convert::From<T>
 impl<T, U> core::convert::Into<U> for pavia_server::manifest::SignatureError where U: core::convert::From<T>
@@ -668,6 +685,7 @@ impl<T, U> core::convert::TryFrom<U> for pavia_server::auth::AllowAll where U: c
 impl<T, U> core::convert::TryFrom<U> for pavia_server::auth::Permissive where U: core::convert::Into<T>
 impl<T, U> core::convert::TryFrom<U> for pavia_server::auth::Principal where U: core::convert::Into<T>
 impl<T, U> core::convert::TryFrom<U> for pavia_server::auth::RequestContext where U: core::convert::Into<T>
+impl<T, U> core::convert::TryFrom<U> for pavia_server::manifest::CheckError where U: core::convert::Into<T>
 impl<T, U> core::convert::TryFrom<U> for pavia_server::manifest::ExportError where U: core::convert::Into<T>
 impl<T, U> core::convert::TryFrom<U> for pavia_server::manifest::Problem where U: core::convert::Into<T>
 impl<T, U> core::convert::TryFrom<U> for pavia_server::manifest::SignatureError where U: core::convert::Into<T>
@@ -709,6 +727,7 @@ impl<T, U> core::convert::TryInto<U> for pavia_server::auth::AllowAll where U: c
 impl<T, U> core::convert::TryInto<U> for pavia_server::auth::Permissive where U: core::convert::TryFrom<T>
 impl<T, U> core::convert::TryInto<U> for pavia_server::auth::Principal where U: core::convert::TryFrom<T>
 impl<T, U> core::convert::TryInto<U> for pavia_server::auth::RequestContext where U: core::convert::TryFrom<T>
+impl<T, U> core::convert::TryInto<U> for pavia_server::manifest::CheckError where U: core::convert::TryFrom<T>
 impl<T, U> core::convert::TryInto<U> for pavia_server::manifest::ExportError where U: core::convert::TryFrom<T>
 impl<T, U> core::convert::TryInto<U> for pavia_server::manifest::Problem where U: core::convert::TryFrom<T>
 impl<T, U> core::convert::TryInto<U> for pavia_server::manifest::SignatureError where U: core::convert::TryFrom<T>
@@ -778,6 +797,7 @@ impl<T> alloc::borrow::ToOwned for pavia_server::websocket::Handover where T: co
 impl<T> alloc::borrow::ToOwned for pavia_server::websocket::PublishError where T: core::clone::Clone
 impl<T> alloc::borrow::ToOwned for pavia_server::websocket::Received where T: core::clone::Clone
 impl<T> alloc::borrow::ToOwned for pavia_server::websocket::Serving where T: core::clone::Clone
+impl<T> alloc::string::ToString for pavia_server::manifest::CheckError where T: core::fmt::Display + ?core::marker::Sized
 impl<T> alloc::string::ToString for pavia_server::manifest::ExportError where T: core::fmt::Display + ?core::marker::Sized
 impl<T> alloc::string::ToString for pavia_server::manifest::Problem where T: core::fmt::Display + ?core::marker::Sized
 impl<T> alloc::string::ToString for pavia_server::manifest::SignatureError where T: core::fmt::Display + ?core::marker::Sized
@@ -798,6 +818,7 @@ impl<T> core::any::Any for pavia_server::auth::AllowAll where T: 'static + ?core
 impl<T> core::any::Any for pavia_server::auth::Permissive where T: 'static + ?core::marker::Sized
 impl<T> core::any::Any for pavia_server::auth::Principal where T: 'static + ?core::marker::Sized
 impl<T> core::any::Any for pavia_server::auth::RequestContext where T: 'static + ?core::marker::Sized
+impl<T> core::any::Any for pavia_server::manifest::CheckError where T: 'static + ?core::marker::Sized
 impl<T> core::any::Any for pavia_server::manifest::ExportError where T: 'static + ?core::marker::Sized
 impl<T> core::any::Any for pavia_server::manifest::Problem where T: 'static + ?core::marker::Sized
 impl<T> core::any::Any for pavia_server::manifest::SignatureError where T: 'static + ?core::marker::Sized
@@ -839,6 +860,7 @@ impl<T> core::borrow::Borrow<T> for pavia_server::auth::AllowAll where T: ?core:
 impl<T> core::borrow::Borrow<T> for pavia_server::auth::Permissive where T: ?core::marker::Sized
 impl<T> core::borrow::Borrow<T> for pavia_server::auth::Principal where T: ?core::marker::Sized
 impl<T> core::borrow::Borrow<T> for pavia_server::auth::RequestContext where T: ?core::marker::Sized
+impl<T> core::borrow::Borrow<T> for pavia_server::manifest::CheckError where T: ?core::marker::Sized
 impl<T> core::borrow::Borrow<T> for pavia_server::manifest::ExportError where T: ?core::marker::Sized
 impl<T> core::borrow::Borrow<T> for pavia_server::manifest::Problem where T: ?core::marker::Sized
 impl<T> core::borrow::Borrow<T> for pavia_server::manifest::SignatureError where T: ?core::marker::Sized
@@ -880,6 +902,7 @@ impl<T> core::borrow::BorrowMut<T> for pavia_server::auth::AllowAll where T: ?co
 impl<T> core::borrow::BorrowMut<T> for pavia_server::auth::Permissive where T: ?core::marker::Sized
 impl<T> core::borrow::BorrowMut<T> for pavia_server::auth::Principal where T: ?core::marker::Sized
 impl<T> core::borrow::BorrowMut<T> for pavia_server::auth::RequestContext where T: ?core::marker::Sized
+impl<T> core::borrow::BorrowMut<T> for pavia_server::manifest::CheckError where T: ?core::marker::Sized
 impl<T> core::borrow::BorrowMut<T> for pavia_server::manifest::ExportError where T: ?core::marker::Sized
 impl<T> core::borrow::BorrowMut<T> for pavia_server::manifest::Problem where T: ?core::marker::Sized
 impl<T> core::borrow::BorrowMut<T> for pavia_server::manifest::SignatureError where T: ?core::marker::Sized
@@ -949,6 +972,7 @@ impl<T> core::convert::From<T> for pavia_server::auth::AllowAll
 impl<T> core::convert::From<T> for pavia_server::auth::Permissive
 impl<T> core::convert::From<T> for pavia_server::auth::Principal
 impl<T> core::convert::From<T> for pavia_server::auth::RequestContext
+impl<T> core::convert::From<T> for pavia_server::manifest::CheckError
 impl<T> core::convert::From<T> for pavia_server::manifest::ExportError
 impl<T> core::convert::From<T> for pavia_server::manifest::Problem
 impl<T> core::convert::From<T> for pavia_server::manifest::SignatureError
@@ -1004,6 +1028,7 @@ impl<T> tracing::instrument::Instrument for pavia_server::auth::AllowAll
 impl<T> tracing::instrument::Instrument for pavia_server::auth::Permissive
 impl<T> tracing::instrument::Instrument for pavia_server::auth::Principal
 impl<T> tracing::instrument::Instrument for pavia_server::auth::RequestContext
+impl<T> tracing::instrument::Instrument for pavia_server::manifest::CheckError
 impl<T> tracing::instrument::Instrument for pavia_server::manifest::ExportError
 impl<T> tracing::instrument::Instrument for pavia_server::manifest::Problem
 impl<T> tracing::instrument::Instrument for pavia_server::manifest::SignatureError
@@ -1045,6 +1070,7 @@ impl<T> tracing::instrument::WithSubscriber for pavia_server::auth::AllowAll
 impl<T> tracing::instrument::WithSubscriber for pavia_server::auth::Permissive
 impl<T> tracing::instrument::WithSubscriber for pavia_server::auth::Principal
 impl<T> tracing::instrument::WithSubscriber for pavia_server::auth::RequestContext
+impl<T> tracing::instrument::WithSubscriber for pavia_server::manifest::CheckError
 impl<T> tracing::instrument::WithSubscriber for pavia_server::manifest::ExportError
 impl<T> tracing::instrument::WithSubscriber for pavia_server::manifest::Problem
 impl<T> tracing::instrument::WithSubscriber for pavia_server::manifest::SignatureError
@@ -1086,6 +1112,7 @@ impl<T> typenum::type_operators::Same for pavia_server::auth::AllowAll
 impl<T> typenum::type_operators::Same for pavia_server::auth::Permissive
 impl<T> typenum::type_operators::Same for pavia_server::auth::Principal
 impl<T> typenum::type_operators::Same for pavia_server::auth::RequestContext
+impl<T> typenum::type_operators::Same for pavia_server::manifest::CheckError
 impl<T> typenum::type_operators::Same for pavia_server::manifest::ExportError
 impl<T> typenum::type_operators::Same for pavia_server::manifest::Problem
 impl<T> typenum::type_operators::Same for pavia_server::manifest::SignatureError
@@ -1127,6 +1154,7 @@ impl<T> zerocopy::pointer::invariant::Read<zerocopy::pointer::invariant::Exclusi
 impl<T> zerocopy::pointer::invariant::Read<zerocopy::pointer::invariant::Exclusive, zerocopy::pointer::invariant::BecauseExclusive> for pavia_server::auth::Permissive where T: ?core::marker::Sized
 impl<T> zerocopy::pointer::invariant::Read<zerocopy::pointer::invariant::Exclusive, zerocopy::pointer::invariant::BecauseExclusive> for pavia_server::auth::Principal where T: ?core::marker::Sized
 impl<T> zerocopy::pointer::invariant::Read<zerocopy::pointer::invariant::Exclusive, zerocopy::pointer::invariant::BecauseExclusive> for pavia_server::auth::RequestContext where T: ?core::marker::Sized
+impl<T> zerocopy::pointer::invariant::Read<zerocopy::pointer::invariant::Exclusive, zerocopy::pointer::invariant::BecauseExclusive> for pavia_server::manifest::CheckError where T: ?core::marker::Sized
 impl<T> zerocopy::pointer::invariant::Read<zerocopy::pointer::invariant::Exclusive, zerocopy::pointer::invariant::BecauseExclusive> for pavia_server::manifest::ExportError where T: ?core::marker::Sized
 impl<T> zerocopy::pointer::invariant::Read<zerocopy::pointer::invariant::Exclusive, zerocopy::pointer::invariant::BecauseExclusive> for pavia_server::manifest::Problem where T: ?core::marker::Sized
 impl<T> zerocopy::pointer::invariant::Read<zerocopy::pointer::invariant::Exclusive, zerocopy::pointer::invariant::BecauseExclusive> for pavia_server::manifest::SignatureError where T: ?core::marker::Sized
@@ -1259,6 +1287,19 @@ pub fn pavia_server::auth::RequestContext::into(self) -> U
 pub fn pavia_server::auth::RequestContext::try_from(U) -> core::result::Result<T, never>
 pub fn pavia_server::auth::RequestContext::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
 pub fn pavia_server::auth::RequestContext::type_id(&self) -> core::any::TypeId
+pub fn pavia_server::manifest::CheckError::borrow(&self) -> &T
+pub fn pavia_server::manifest::CheckError::borrow_mut(&mut self) -> &mut T
+pub fn pavia_server::manifest::CheckError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn pavia_server::manifest::CheckError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn pavia_server::manifest::CheckError::from(T) -> T
+pub fn pavia_server::manifest::CheckError::from(pavia_server::manifest::ExportError) -> Self
+pub fn pavia_server::manifest::CheckError::from(pavia_server::manifest::ExportError) -> Self
+pub fn pavia_server::manifest::CheckError::into(self) -> U
+pub fn pavia_server::manifest::CheckError::source(&self) -> core::option::Option<&(dyn core::error::Error + 'static)>
+pub fn pavia_server::manifest::CheckError::to_string(&self) -> alloc::string::String
+pub fn pavia_server::manifest::CheckError::try_from(U) -> core::result::Result<T, never>
+pub fn pavia_server::manifest::CheckError::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
+pub fn pavia_server::manifest::CheckError::type_id(&self) -> core::any::TypeId
 pub fn pavia_server::manifest::ExportError::borrow(&self) -> &T
 pub fn pavia_server::manifest::ExportError::borrow_mut(&mut self) -> &mut T
 pub fn pavia_server::manifest::ExportError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
@@ -1299,6 +1340,7 @@ pub fn pavia_server::manifest::SignatureError::to_string(&self) -> alloc::string
 pub fn pavia_server::manifest::SignatureError::try_from(U) -> core::result::Result<T, never>
 pub fn pavia_server::manifest::SignatureError::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
 pub fn pavia_server::manifest::SignatureError::type_id(&self) -> core::any::TypeId
+pub fn pavia_server::manifest::check_committed(&str, &pavia_server::service::Services, impl core::convert::AsRef<std::path::Path>) -> core::result::Result<(), pavia_server::manifest::CheckError>
 pub fn pavia_server::manifest::export(&str, &pavia_server::service::Services, impl core::convert::AsRef<std::path::Path>) -> core::result::Result<(), pavia_server::manifest::ExportError>
 pub fn pavia_server::manifest::fingerprint(&str, &pavia_server::service::Services) -> core::result::Result<pavia_proto::contract::Fingerprint, pavia_server::manifest::ExportError>
 pub fn pavia_server::manifest::manifest(&str, &pavia_server::service::Services) -> core::result::Result<pavia_contract::manifest::Manifest, pavia_server::manifest::ExportError>
@@ -1787,6 +1829,12 @@ pub mod pavia_server::origin
 pub mod pavia_server::service
 pub mod pavia_server::sessions
 pub mod pavia_server::websocket
+pub pavia_server::manifest::CheckError::Export(pavia_server::manifest::ExportError)
+pub pavia_server::manifest::CheckError::Read
+pub pavia_server::manifest::CheckError::Read::path: std::path::PathBuf
+pub pavia_server::manifest::CheckError::Read::source: core::io::error::Error
+pub pavia_server::manifest::CheckError::Stale
+pub pavia_server::manifest::CheckError::Stale::path: std::path::PathBuf
 pub pavia_server::manifest::ExportError::Io(core::io::error::Error)
 pub pavia_server::manifest::ExportError::Manifest(alloc::vec::Vec<pavia_contract::manifest::ManifestError>)
 pub pavia_server::manifest::ExportError::Signatures(alloc::vec::Vec<pavia_server::manifest::SignatureError>)
@@ -1883,6 +1931,9 @@ pub type pavia_server::auth::Principal::Owned = T
 pub type pavia_server::auth::RequestContext::Error = <U as core::convert::TryFrom<T>>::Error
 pub type pavia_server::auth::RequestContext::Error = never
 pub type pavia_server::auth::RequestContext::Output = T
+pub type pavia_server::manifest::CheckError::Error = <U as core::convert::TryFrom<T>>::Error
+pub type pavia_server::manifest::CheckError::Error = never
+pub type pavia_server::manifest::CheckError::Output = T
 pub type pavia_server::manifest::ExportError::Error = <U as core::convert::TryFrom<T>>::Error
 pub type pavia_server::manifest::ExportError::Error = never
 pub type pavia_server::manifest::ExportError::Output = T
