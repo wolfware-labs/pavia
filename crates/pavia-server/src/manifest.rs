@@ -119,8 +119,10 @@ pub fn export(name: &str, services: &Services, path: impl AsRef<Path>) -> Result
 
 /// Checks that `path` contains the exact bytes of [`render`] (§12.2). Set `PAVIA_UPDATE_MANIFEST=1` to
 /// write those bytes only if the file differs or cannot be read, then check the result. Any other
-/// value, including an empty or non-UTF-8 value, only checks the file. A failed render leaves the
-/// file untouched.
+/// value, including an empty or non-UTF-8 value, only checks the file. Unlike `PAVIA_UPDATE_PUBLIC_API`,
+/// which rejects other values and forbids updates in CI, this flag accepts other values for checks
+/// and allows updates in CI so the CI exit-criterion job can regenerate the manifest. A failed render
+/// leaves the file untouched.
 ///
 /// For the same services and name, the endpoint serves these bytes at
 /// `{path}/.well-known/pavia/contract` when publication is enabled (§12.6). Its ETag is the quoted
