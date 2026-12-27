@@ -1151,7 +1151,6 @@ pub async fn pavia_server::service::Accepts<T>::next(&mut self) -> core::result:
 pub async fn pavia_server::service::Yields<T>::send(&mut self, T) -> core::result::Result<(), pavia_server::methods::ItemError>
 pub async fn pavia_server::sessions::Handle::call(&self, &pavia_server::methods::MethodName, alloc::vec::Vec<pavia_proto::data::Value>, pavia_server::sessions::CallOptions) -> core::result::Result<pavia_proto::data::Value, pavia_server::sessions::CallError<pavia_proto::data::Value>>
 pub async fn pavia_server::sessions::Handle::send(&self, pavia_proto::session::Command) -> core::result::Result<(), tokio::sync::mpsc::error::SendError<pavia_proto::session::Command>>
-pub async fn pavia_server::sessions::Registry::call(&self, &pavia_proto::session_id::SessionId, &pavia_server::methods::MethodName, alloc::vec::Vec<pavia_proto::data::Value>, pavia_server::sessions::CallOptions) -> core::result::Result<pavia_proto::data::Value, pavia_server::sessions::CallError<pavia_proto::data::Value>>
 pub async fn pavia_server::websocket::Endpoint<H>::serve(self, tokio::net::tcp::listener::TcpListener) -> core::io::error::Result<()>
 pub async fn pavia_server::websocket::Endpoint<H>::serve_connection<I>(&self, I, core::option::Option<core::net::socket_addr::SocketAddr>) -> core::result::Result<(), hyper::error::Error> where I: tokio::io::async_read::AsyncRead + tokio::io::async_write::AsyncWrite + core::marker::Unpin + core::marker::Send + 'static
 pub async fn pavia_server::websocket::Transport::close(&mut self, pavia_proto::registry::CloseCode, &str) -> core::result::Result<(), pavia_server::websocket::TransportError>
@@ -1578,7 +1577,6 @@ pub fn pavia_server::sessions::InvalidGroupName::to_string(&self) -> alloc::stri
 pub fn pavia_server::sessions::InvalidGroupName::try_from(U) -> core::result::Result<T, never>
 pub fn pavia_server::sessions::InvalidGroupName::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>
 pub fn pavia_server::sessions::InvalidGroupName::type_id(&self) -> core::any::TypeId
-pub fn pavia_server::sessions::Registry::add_to_group(&self, &pavia_proto::session_id::SessionId, &pavia_server::sessions::GroupName) -> core::result::Result<bool, pavia_server::sessions::TooManyGroups>
 pub fn pavia_server::sessions::Registry::borrow(&self) -> &T
 pub fn pavia_server::sessions::Registry::borrow_mut(&mut self) -> &mut T
 pub fn pavia_server::sessions::Registry::clone(&self) -> Self
@@ -1590,7 +1588,6 @@ pub fn pavia_server::sessions::Registry::group_members(&self, &str) -> alloc::ve
 pub fn pavia_server::sessions::Registry::into(self) -> U
 pub fn pavia_server::sessions::Registry::is_empty(&self) -> bool
 pub fn pavia_server::sessions::Registry::len(&self) -> usize
-pub fn pavia_server::sessions::Registry::remove_from_group(&self, &pavia_proto::session_id::SessionId, &str) -> bool
 pub fn pavia_server::sessions::Registry::to_owned(&self) -> T
 pub fn pavia_server::sessions::Registry::try_from(U) -> core::result::Result<T, never>
 pub fn pavia_server::sessions::Registry::try_into(self) -> core::result::Result<U, <U as core::convert::TryFrom<T>>::Error>

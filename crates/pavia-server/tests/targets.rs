@@ -12,9 +12,9 @@ use pavia_proto::data::Value;
 use pavia_proto::session::Config as SessionConfig;
 use pavia_proto::session_id::SessionId;
 use pavia_server::__private::{Handler, MethodEntry, register_client_method, register_server_method};
-use pavia_server::methods::{HandlerContext, MethodName};
+use pavia_server::methods::{EndpointContext, HandlerContext, MethodName};
 use pavia_server::service::Services;
-use pavia_server::sessions::{GroupName, Registry, Target, UserId};
+use pavia_server::sessions::{GroupName, Target, UserId};
 use tokio::sync::watch;
 use tokio::time::timeout;
 
@@ -68,7 +68,7 @@ async fn check_target(
 }
 
 /// Creates one endpoint and welcomes each of its clients with the chosen test identity.
-async fn target_peers(users: &[Option<&str>]) -> (Registry, watch::Sender<Target>, Vec<(Socket, SessionId)>) {
+async fn target_peers(users: &[Option<&str>]) -> (EndpointContext, watch::Sender<Target>, Vec<(Socket, SessionId)>) {
   let registry = pavia_server::__private::registry();
   let (route, selected) = watch::channel(Target::all());
   let method = MethodName::parse("ui/value").unwrap();
@@ -86,22 +86,24 @@ async fn target_peers(users: &[Option<&str>]) -> (Registry, watch::Sender<Target
   let mut methods = Services::new();
   register_server_method(&mut methods, "room/send", MethodEntry::call(handler)).unwrap();
   register_client_method(&mut methods, "ui/value", MethodEntry::notify(()).param::<u64>("value")).unwrap();
-  let endpoint = endpoint(registry.clone(), Arc::new(methods), SessionConfig::default());
+  let methods = Arc::new(methods);
+  let endpoint = endpoint(registry.clone(), Arc::clone(&methods), SessionConfig::default());
+  let context = pavia_server::__private::endpoint_context(registry.clone(), &methods, endpoint.config());
   let mut peers = Vec::new();
   for &bearer in users {
     peers.push(welcomed(&endpoint, &registry, 1, bearer).await);
   }
-  (registry, route, peers)
+  (context, route, peers)
 }
 
 #[tokio::test]
 async fn delivers_each_target_once_and_treats_missing_or_ended_sessions_as_empty() {
-  let (registry, route, mut peers) = target_peers(&[None; 5]).await;
+  let (context, route, mut peers) = target_peers(&[None; 5]).await;
   let ids = peers.iter().map(|(_, id)| id.clone()).collect::<Vec<_>>();
   let (x, y) = (GroupName::parse("x").unwrap(), GroupName::parse("y").unwrap());
   for (group, indices) in [(&x, [0, 1, 2]), (&y, [1, 2, 3])] {
     for index in indices {
-      assert_eq!(registry.add_to_group(&ids[index], group), Ok(true));
+      assert_eq!(context.add_to_group(&ids[index], group), Ok(true));
     }
   }
   let mut stream = 0;
@@ -131,13 +133,15 @@ async fn delivers_each_target_once_and_treats_missing_or_ended_sessions_as_empty
   }
   let (mut ended, id) = peers.pop().unwrap();
   send(&mut ended, 0, 0x07, vec![(6.into(), 0.into())], vec![]).await;
-  timeout(EXPECT_WITHIN, until(|| registry.get(&id).is_none())).await.unwrap();
+  timeout(EXPECT_WITHIN, until(|| context.sessions().get(&id).is_none()))
+    .await
+    .unwrap();
   check_target(&mut peers, &route, &mut stream, Target::session(id), &[]).await;
 }
 
 #[tokio::test]
 async fn target_users_select_authenticated_sessions_by_identity() {
-  let (_registry, route, mut peers) = target_peers(&[Some("ana"), Some("ana"), Some("bo"), None]).await;
+  let (_context, route, mut peers) = target_peers(&[Some("ana"), Some("ana"), Some("bo"), None]).await;
   let user = |name| UserId::parse(name).unwrap();
   let mut stream = 0;
   check_target(&mut peers, &route, &mut stream, Target::user(user("ana")), &[0, 1]).await;

@@ -703,14 +703,16 @@ fn session_loopback_caller(c: &mut Criterion) {
   });
   let mut methods = Services::new();
   register_server_method(&mut methods, "bench/caller", MethodEntry::call(caller)).expect("a new name");
+  let methods = Arc::new(methods);
   let endpoint = endpoint(
     "/rt",
-    Arc::new(methods),
+    Arc::clone(&methods),
     registry.clone(),
     TestUser::Fixed(Principal::for_user("bench-user")),
   );
+  let context = pavia_server::__private::endpoint_context(registry.clone(), &methods, endpoint.config());
   let mut client = runtime.block_on(connect(&endpoint, &registry));
-  assert_eq!(registry.add_to_group(&client.id, &room), Ok(true));
+  assert_eq!(context.add_to_group(&client.id, &room), Ok(true));
   let received = runtime.block_on(client.call("bench/caller", &[0x80], None));
   let [(2, RESULT, data)] = received.as_slice() else {
     panic!("{received:?}");
@@ -2161,12 +2163,14 @@ fn registry_users(c: &mut Criterion) {
 fn registry_groups(c: &mut Criterion) {
   let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
   let registry = new_registry();
-  let endpoint = endpoint("/rt", Arc::new(Services::new()), registry.clone(), Permissive);
+  let methods = Arc::new(Services::new());
+  let endpoint = endpoint("/rt", Arc::clone(&methods), registry.clone(), Permissive);
+  let context = pavia_server::__private::endpoint_context(registry.clone(), &methods, endpoint.config());
   let client = runtime.block_on(connect(&endpoint, &registry));
   let add_remove = || {
     let group = GroupName::parse(black_box("room:42")).expect("a valid group");
-    let joined = registry.add_to_group(&client.id, &group).expect("below the group limit");
-    (joined, registry.remove_from_group(&client.id, group.as_str()))
+    let joined = context.add_to_group(&client.id, &group).expect("below the group limit");
+    (joined, context.remove_from_group(&client.id, group.as_str()))
   };
   assert_eq!(add_remove(), (true, true));
   c.bench_function("registry/groups/add_remove", |b| b.iter(add_remove));
@@ -2177,7 +2181,7 @@ fn registry_groups(c: &mut Criterion) {
     clients.push(runtime.block_on(connect(&endpoint, &registry)));
   }
   for client in &clients {
-    assert!(registry.add_to_group(&client.id, &group).expect("below the group limit"));
+    assert!(context.add_to_group(&client.id, &group).expect("below the group limit"));
   }
   assert_eq!(registry.group_members(group.as_str()).len(), 64);
   c.bench_function("registry/groups/members", |b| {
@@ -2189,7 +2193,9 @@ fn registry_groups(c: &mut Criterion) {
 fn session_loopback_end_with_groups(c: &mut Criterion) {
   let runtime = Builder::new_current_thread().enable_all().build().expect("a runtime");
   let registry = new_registry();
-  let endpoint = endpoint("/rt", Arc::new(Services::new()), registry.clone(), Permissive);
+  let methods = Arc::new(Services::new());
+  let endpoint = endpoint("/rt", Arc::clone(&methods), registry.clone(), Permissive);
+  let context = pavia_server::__private::endpoint_context(registry.clone(), &methods, endpoint.config());
   let groups: Vec<_> = (0..64)
     .map(|number| GroupName::parse(&format!("room:{number}")).expect("a valid group"))
     .collect();
@@ -2199,7 +2205,7 @@ fn session_loopback_end_with_groups(c: &mut Criterion) {
       runtime.block_on(async {
         let client = connect(&endpoint, &registry).await;
         for group in &groups {
-          assert!(registry.add_to_group(&client.id, group).expect("below the group limit"));
+          assert!(context.add_to_group(&client.id, group).expect("below the group limit"));
         }
         client.close(&registry).await;
         assert!(registry.group_members(last).is_empty());
@@ -2452,7 +2458,15 @@ fn targets_loopback(c: &mut Criterion) {
     if refused || name == "all_two_codecs" {
       config.codecs = vec![Codec::Cbor, Codec::Json];
     }
-    let endpoint = endpoint_with("/rt", methods, registry.clone(), TestUser::Bearer, AllowAll, config, drop);
+    let endpoint = endpoint_with(
+      "/rt",
+      Arc::clone(&methods),
+      registry.clone(),
+      TestUser::Bearer,
+      AllowAll,
+      config,
+      drop,
+    );
     let mut clients = runtime.block_on(async {
       let mut clients = Vec::new();
       for index in 0..count {
@@ -2468,9 +2482,10 @@ fn targets_loopback(c: &mut Criterion) {
     });
     let target = match name {
       "group" => {
+        let context = pavia_server::__private::endpoint_context(registry.clone(), &methods, endpoint.config());
         let group = GroupName::parse("g").expect("a group name");
         for &index in &expected {
-          assert_eq!(registry.add_to_group(&clients[index].id, &group), Ok(true));
+          assert_eq!(context.add_to_group(&clients[index].id, &group), Ok(true));
         }
         Target::group(group)
       }
