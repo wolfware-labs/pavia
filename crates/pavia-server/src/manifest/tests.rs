@@ -2,6 +2,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::process::Command;
+use std::time::{Duration, SystemTime};
 
 use pavia_contract::schema::Type;
 use pavia_contract::{Contract, TypeError, TypeTable};
@@ -446,6 +447,21 @@ fn creates_or_replaces_the_manifest_with_the_rendered_bytes_on_request() {
     check_or_update("app", &methods, &path, false).unwrap();
     check_committed("app", &methods, &path).unwrap();
   }
+}
+
+#[test]
+fn leaves_a_current_manifest_untouched_on_update() -> io::Result<()> {
+  let dir = tempfile::tempdir()?;
+  let path = dir.path().join("manifest.json");
+  let methods = server(vec![("s/get", call(Shape::Unary).returns::<u8>())]);
+  fs::write(&path, render("app", &methods).unwrap())?;
+  let modified = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+  fs::File::options().write(true).open(&path)?.set_modified(modified)?;
+
+  check_or_update("app", &methods, &path, true).unwrap();
+
+  assert_eq!(fs::metadata(&path)?.modified()?, modified);
+  Ok(())
 }
 
 #[test]

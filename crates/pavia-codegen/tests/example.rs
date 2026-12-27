@@ -12,7 +12,8 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::{env, fs};
+use std::time::{Duration, SystemTime};
+use std::{env, fs, io};
 
 use pavia_codegen::typescript::{Naming, generate_with};
 use pavia_contract::manifest::Manifest;
@@ -35,11 +36,13 @@ fn keeps_current_in(root: &Path, manifest: &str, naming: Naming, modules: &[&str
 }
 
 fn check_module(committed: &Path, module: &str, code: &str, update: bool) {
-  if update {
+  let mut actual = fs::read_to_string(committed);
+  if update && actual.as_deref().ok() != Some(code) {
     fs::write(committed, code).unwrap();
+    actual = fs::read_to_string(committed);
   }
   assert_eq!(
-    fs::read_to_string(committed).unwrap_or_else(|error| panic!("{module}: {error}")),
+    actual.unwrap_or_else(|error| panic!("{module}: {error}")),
     code,
     "{module}: regenerate with PAVIA_UPDATE_GENERATED=1"
   );
@@ -47,6 +50,21 @@ fn check_module(committed: &Path, module: &str, code: &str, update: bool) {
 
 fn update_requested(value: Option<&OsStr>) -> bool {
   value == Some(OsStr::new("1"))
+}
+
+#[test]
+fn leaves_a_current_module_untouched_on_update() -> io::Result<()> {
+  let dir = tempfile::tempdir()?;
+  let path = dir.path().join("contract.ts");
+  let code = "export {};\n";
+  fs::write(&path, code)?;
+  let modified = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+  fs::File::options().write(true).open(&path)?.set_modified(modified)?;
+
+  check_module(&path, "contract.ts", code, true);
+
+  assert_eq!(fs::metadata(&path)?.modified()?, modified);
+  Ok(())
 }
 
 #[test]

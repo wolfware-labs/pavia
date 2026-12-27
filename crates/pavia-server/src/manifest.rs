@@ -118,8 +118,9 @@ pub fn export(name: &str, services: &Services, path: impl AsRef<Path>) -> Result
 }
 
 /// Checks that `path` contains the exact bytes of [`render`] (§12.2). Set `PAVIA_UPDATE_MANIFEST=1` to
-/// write those bytes before checking. Any other value, including an empty or non-UTF-8 value,
-/// only checks the file. A failed render leaves the file untouched.
+/// write those bytes only if the file differs or cannot be read, then check the result. Any other
+/// value, including an empty or non-UTF-8 value, only checks the file. A failed render leaves the
+/// file untouched.
 ///
 /// For the same registry and name, the endpoint serves these bytes at
 /// `{path}/.well-known/pavia/contract` when publication is enabled (§12.6). Its ETag is the quoted
@@ -270,13 +271,19 @@ fn update_requested(value: Option<&OsStr>) -> bool {
 
 fn check_or_update(name: &str, services: &Services, path: &Path, update: bool) -> Result<(), CheckError> {
   let text = render(name, services)?;
-  if update {
+  let mut result = check_bytes(path, text.as_bytes());
+  if update && result.is_err() {
     fs::write(path, &text).map_err(ExportError::Io)?;
+    result = check_bytes(path, text.as_bytes());
   }
-  let limit = text.len() as u64 + 1;
-  let mut bytes = Vec::with_capacity(text.len() + 1);
+  result
+}
+
+fn check_bytes(path: &Path, expected: &[u8]) -> Result<(), CheckError> {
+  let limit = expected.len() as u64 + 1;
+  let mut bytes = Vec::with_capacity(expected.len() + 1);
   match fs::File::open(path).and_then(|file| file.take(limit).read_to_end(&mut bytes)) {
-    Ok(_) if bytes == text.as_bytes() => Ok(()),
+    Ok(_) if bytes == expected => Ok(()),
     Ok(_) => Err(CheckError::Stale { path: path.to_owned() }),
     Err(error) if error.kind() == io::ErrorKind::NotFound => Err(CheckError::Stale { path: path.to_owned() }),
     Err(source) => Err(CheckError::Read {
