@@ -1,0 +1,53 @@
+error[E0277]: `Missing` has no ContractValue mapping (spec 12.3)
+ --> tests/ui/reject_contracts.rs:8:20
+  |
+8 |     fn send(value: Missing);
+  |                    ^^^^^^^ no contract value conversion
+  |
+help: the trait `ContractValue` is not implemented for `Missing`
+ --> tests/ui/reject_contracts.rs:4:1
+  |
+4 | struct Missing;
+  | ^^^^^^^^^^^^^^
+  = note: derive `pavia_contract::Contract` or implement `ContractValue` for this type
+  = help: the following other types implement trait `ContractValue`:
+            ()
+            (A,)
+            (A, B)
+            (A, B, C)
+            (A, B, C, D)
+            (A, B, C, D, E)
+            (A, B, C, D, E, F)
+            (A, B, C, D, E, F, G)
+          and $N others
+note: required by a bound in `<BadTypesClient as pavia_server::service::Service>::into_batch::__pavia_value`
+ --> tests/ui/reject_contracts.rs:6:1
+  |
+6 | #[client]
+  | ^^^^^^^^^ required by this bound in `__pavia_value`
+  = note: this error originates in the attribute macro `client` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: `HandlerError` has no ContractValue mapping (spec 12.3)
+ --> tests/ui/reject_contracts.rs:9:29
+  |
+9 |     fn read() -> Result<(), HandlerError>;
+  |                             ^^^^^^^^^^^^ no contract value conversion
+  |
+  = help: the trait `ContractValue` is not implemented for `HandlerError`
+  = note: derive `pavia_contract::Contract` or implement `ContractValue` for this type
+  = help: the following other types implement trait `ContractValue`:
+            ()
+            (A,)
+            (A, B)
+            (A, B, C)
+            (A, B, C, D)
+            (A, B, C, D, E)
+            (A, B, C, D, E, F)
+            (A, B, C, D, E, F, G)
+          and $N others
+note: required by a bound in `<BadTypesClient as pavia_server::service::Service>::into_batch::__pavia_value`
+ --> tests/ui/reject_contracts.rs:6:1
+  |
+6 | #[client]
+  | ^^^^^^^^^ required by this bound in `__pavia_value`
+  = note: this error originates in the attribute macro `client` (in Nightly builds, run with -Z macro-backtrace for more info)

@@ -4,8 +4,9 @@ use std::sync::Arc;
 
 use pavia_proto::data::Value;
 use pavia_proto::session::Config as SessionConfig;
+use pavia_server::__private::Handler;
 use pavia_server::auth::{AllowAll, Authenticator, Authorizer, Permissive};
-use pavia_server::methods::{Handler, MethodRegistry};
+use pavia_server::service::Services;
 use pavia_server::session;
 use pavia_server::sessions::Registry;
 use pavia_server::websocket::{Config, Endpoint, Transport};
@@ -15,7 +16,7 @@ use super::{Failure, Script, Verdict, run_in_both_modes};
 
 /// Plays `script` in both runner modes against an endpoint whose sessions run with `config` and
 /// serve `methods`, each session with a registry of its own.
-pub fn play(script: &Script, config: SessionConfig, methods: Arc<MethodRegistry<Handler>>) -> Result<Verdict, Failure> {
+pub fn play(script: &Script, config: SessionConfig, methods: Arc<Services>) -> Result<Verdict, Failure> {
   play_with(script, config, methods, Permissive, Arc::new(AllowAll))
 }
 
@@ -23,7 +24,7 @@ pub fn play(script: &Script, config: SessionConfig, methods: Arc<MethodRegistry<
 pub fn play_with<A: Authenticator + 'static, Z: Authorizer + 'static>(
   script: &Script,
   config: SessionConfig,
-  methods: Arc<MethodRegistry<Handler>>,
+  methods: Arc<Services>,
   authenticator: A,
   authorizer: Arc<Z>,
 ) -> Result<Verdict, Failure> {

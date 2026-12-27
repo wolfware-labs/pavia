@@ -32,13 +32,60 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+mod attr;
 mod contract;
+mod krate;
 mod name;
+mod service;
 
 use proc_macro::TokenStream;
 use syn::{DeriveInput, parse_macro_input};
 
-/// Implements `pavia_contract::Contract` (and `pavia_contract::OptionValue`) for a struct or an enum.
+/// Declare a server trait and its registration companion.
+///
+/// An async method takes `&self` and owned contract values. The generated trait requires
+/// sendable futures. For `trait Greeting`, register `GreetingService::new(value)` or
+/// `GreetingService::from(shared)` for an existing `Arc`.
+///
+/// Mark an optional first `HandlerContext` with `#[pavia(context)]`. Before the wire
+/// parameters, mark an `Accepts<T>` with `#[pavia(accepts)]` or a `Yields<T>` with
+/// `#[pavia(yields)]`, or supply both in either order. A method that yields returns
+/// unit on success. Others return an owned value or unit. Use `Result<T, HandlerError>`
+/// for failures, or `Result<T, HandlerError<D>>` when `D` implements `ServiceError`.
+/// Keep application validation in the handler. A custom `ContractValue::read` failure
+/// other than a depth or allocation limit is a server fault and produces INTERNAL.
+///
+/// Use `#[pavia(rename = "name")]` to rename a method, `#[pavia(idempotent)]` for a
+/// retryable call or `#[pavia(notify)]` for a notification without a return type or streams.
+/// Use `rename = "wire_name"` or `crate = "facade"` on the attribute. Method documentation
+/// is private by default. `#[pavia(docs)]` on a method publishes its literal docs in the
+/// served manifest. On a trait it publishes all methods' docs, excluding the trait text.
+#[proc_macro_attribute]
+pub fn service(args: TokenStream, input: TokenStream) -> TokenStream {
+  service::expand_trait(args.into(), input.into(), service::Side::Server)
+    .unwrap_or_else(syn::Error::into_compile_error)
+    .into()
+}
+
+/// Declare client methods without an implementation.
+///
+/// For `trait Callback`, add `CallbackClient` to the endpoint's services. Methods are
+/// synchronous declarations with no receiver or context. A client consumes `Accepts<T>`
+/// and sends `Yields<T>`. Declare an error detail directly as `Result<T, D>`, where
+/// `D` implements `ContractValue`. Names, crate paths and public method documentation
+/// follow the same rules as [`macro@service`].
+#[proc_macro_attribute]
+pub fn client(args: TokenStream, input: TokenStream) -> TokenStream {
+  service::expand_trait(args.into(), input.into(), service::Side::Client)
+    .unwrap_or_else(syn::Error::into_compile_error)
+    .into()
+}
+
+/// Implements `Contract`, `OptionValue` and `ContractValue` for a struct or enum.
+///
+/// Every field needs a `ContractValue` conversion. A generic type keeps its schema even when
+/// a type argument has only a contract. Its value conversion requires the additional bound.
+/// A marked catch-all receives the unknown name on read and always fails on write.
 #[proc_macro_derive(Contract, attributes(pavia))]
 pub fn derive_contract(input: TokenStream) -> TokenStream {
   let input = parse_macro_input!(input as DeriveInput);

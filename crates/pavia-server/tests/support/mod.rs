@@ -15,7 +15,7 @@ use pavia_proto::data::Codec;
 use pavia_proto::session::Config as SessionConfig;
 use pavia_proto::session_id::SessionId;
 use pavia_server::auth::AllowAll;
-use pavia_server::methods::{Handler, MethodRegistry};
+use pavia_server::service::Services;
 use pavia_server::sessions::Registry;
 use pavia_server::websocket::{Config, Endpoint, SUBPROTOCOL, Transport};
 use tokio::io::DuplexStream;
@@ -33,7 +33,7 @@ pub type Socket = WebSocketStream<DuplexStream>;
 
 pub fn endpoint(
   registry: Registry,
-  methods: Arc<MethodRegistry<Handler>>,
+  methods: Arc<Services>,
   config: SessionConfig,
 ) -> Endpoint<impl Fn(Transport) -> BoxFuture<'static, ()> + Clone> {
   Endpoint::new(

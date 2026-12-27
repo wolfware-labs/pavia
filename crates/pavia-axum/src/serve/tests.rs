@@ -15,7 +15,7 @@ use futures_util::StreamExt;
 use pavia_contract::manifest::Manifest;
 use pavia_proto::registry::CloseCode;
 use pavia_server::auth::{AllowAll, Permissive};
-use pavia_server::methods::MethodRegistry;
+use pavia_server::service::Services;
 use pavia_server::sessions::Registry;
 use pavia_server::websocket::{Config, Endpoint, SUBPROTOCOL};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
@@ -119,7 +119,7 @@ fn endpoint(config: Config) -> Router {
     pavia_server::session::run(
       transport,
       &Registry::new(),
-      &MethodRegistry::new(),
+      &Services::new(),
       &Permissive,
       &Arc::new(AllowAll),
     )

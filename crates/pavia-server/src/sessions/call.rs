@@ -3,7 +3,6 @@
 use std::fmt;
 use std::time::Duration;
 
-use pavia_proto::data::Value;
 use pavia_proto::registry::StatusCode;
 use pavia_proto::session::CallRefused;
 
@@ -51,15 +50,15 @@ impl CallOptions {
 
 /// How a server call failed: the client's ERROR, or a local failure (§8.4).
 #[derive(Debug, Clone, PartialEq)]
-pub struct CallError {
+pub struct CallError<D = crate::service::NoDetail> {
   code: StatusCode,
   msg: String,
   nx: bool,
-  detail: Option<Value>,
+  detail: Option<D>,
 }
 
-impl CallError {
-  pub(crate) fn new(code: StatusCode, msg: impl Into<String>, nx: bool, detail: Option<Value>) -> Self {
+impl<D> CallError<D> {
+  pub(crate) fn new(code: StatusCode, msg: impl Into<String>, nx: bool, detail: Option<D>) -> Self {
     Self {
       code,
       msg: msg.into(),
@@ -119,15 +118,15 @@ impl CallError {
 
   /// The typed error detail of the client's ERROR, decoded, if it carried one.
   #[must_use]
-  pub const fn detail(&self) -> Option<&Value> {
+  pub const fn detail(&self) -> Option<&D> {
     self.detail.as_ref()
   }
 }
 
-impl fmt::Display for CallError {
+impl<D> fmt::Display for CallError<D> {
   fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
     write!(formatter, "{:?}: {}", self.code, self.msg)
   }
 }
 
-impl std::error::Error for CallError {}
+impl<D: fmt::Debug> std::error::Error for CallError<D> {}

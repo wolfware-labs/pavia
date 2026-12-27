@@ -7,9 +7,10 @@ use std::time::Duration;
 use anyhow::Context;
 use pavia_contract::Contract;
 use pavia_examples::{EndpointParts, Session};
-use pavia_proto::data::Value;
 use pavia_server::auth::Permissive;
-use pavia_server::methods::{EndpointContext, Handler, MethodEntry, MethodName, MethodRegistry};
+use pavia_server::codec::to_value;
+use pavia_server::methods::{EndpointContext, MethodName};
+use pavia_server::service::{Services, client};
 use pavia_server::sessions::{Registry, Target};
 use pavia_server::websocket::Transport;
 
@@ -34,20 +35,17 @@ fn reading(tick: u32) -> Reading {
   }
 }
 
-impl From<Reading> for Value {
-  fn from(reading: Reading) -> Self {
-    Self::Map(vec![
-      (Self::Text("tick".into()), Self::Unsigned(reading.tick.into())),
-      (Self::Text("value".into()), Self::Unsigned(reading.value.into())),
-    ])
-  }
+#[client(rename = "dashboard")]
+trait Dashboard {
+  #[pavia(notify)]
+  fn reading(reading: Reading);
 }
 
 async fn publish_readings(context: EndpointContext) -> anyhow::Result<()> {
   let method = MethodName::parse(METHOD)?;
   let all = Target::all();
   publish(async move |sample| {
-    context.notify(&all, &method, vec![sample.into()]).await?;
+    context.notify(&all, &method, vec![to_value(&sample)?]).await?;
     Ok(())
   })
   .await
@@ -66,15 +64,15 @@ async fn publish(mut send: impl AsyncFnMut(Reading) -> anyhow::Result<()>) -> an
   }
 }
 
-fn methods() -> anyhow::Result<MethodRegistry<Handler>> {
-  let mut methods = MethodRegistry::new();
-  methods.register_client_method(METHOD, MethodEntry::notify(()).param::<Reading>("reading"))?;
+fn methods() -> anyhow::Result<Services> {
+  let mut methods = Services::new();
+  methods.add(DashboardClient)?;
   Ok(methods)
 }
 
 fn endpoint(
   sessions: Registry,
-  methods: Arc<MethodRegistry<Handler>>,
+  methods: Arc<Services>,
 ) -> anyhow::Result<EndpointParts<impl Fn(Transport) -> Session + Clone>> {
   pavia_examples::endpoint("dashboard", sessions, methods, Permissive)
 }
@@ -156,7 +154,7 @@ mod tests {
   #[test]
   fn sends_the_tick_and_value_under_their_contract_names() {
     assert_eq!(
-      Value::from(reading(21)),
+      super::to_value(&reading(21)).unwrap(),
       Value::Map(vec![
         (Value::Text("tick".into()), Value::Unsigned(21)),
         (Value::Text("value".into()), Value::Unsigned(86)),
@@ -166,7 +164,9 @@ mod tests {
 
   #[test]
   fn keeps_the_committed_manifest_current() {
-    keep_current("dashboard", &methods().unwrap());
+    let mut declarations = super::Services::new();
+    declarations.add(super::DashboardClient).unwrap();
+    keep_current("dashboard", &declarations);
   }
 
   #[tokio::test]

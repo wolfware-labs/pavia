@@ -12,7 +12,7 @@ use std::{env, fs};
 use pavia_proto::session::ValidConfig;
 use pavia_server::auth::{AllowAll, Authenticator};
 use pavia_server::manifest;
-use pavia_server::methods::{Handler, MethodRegistry};
+use pavia_server::service::Services;
 use pavia_server::session;
 use pavia_server::sessions::Registry;
 use pavia_server::websocket::{Config, Endpoint, Transport};
@@ -28,7 +28,7 @@ pub type EndpointParts<H> = (Config, H);
 
 /// Builds the parts of an endpoint at `/rt` with the registered contract and an allow-all authorizer.
 /// `name` is the service name in the manifest written by [`keep_current`] and the page's generated client.
-/// Pass clones of `sessions` and `methods` to share them with an
+/// Pass clones of `sessions` and `services` to share them with an
 /// [`EndpointContext`](pavia_server::methods::EndpointContext).
 ///
 /// # Errors
@@ -37,19 +37,19 @@ pub type EndpointParts<H> = (Config, H);
 pub fn endpoint<A: Authenticator + 'static>(
   name: &str,
   sessions: Registry,
-  methods: Arc<MethodRegistry<Handler>>,
+  services: Arc<Services>,
   authenticator: A,
 ) -> anyhow::Result<EndpointParts<impl Fn(Transport) -> Session + Clone>> {
-  let config = Config::new("/rt", &ValidConfig::default()).with_manifest(&manifest::manifest(name, &methods)?)?;
+  let config = Config::new("/rt", &ValidConfig::default()).with_manifest(&manifest::manifest(name, &services)?)?;
   let authenticator = Arc::new(authenticator);
   let authorizer = Arc::new(AllowAll);
   Ok((config, move |transport| -> Session {
-    let methods = Arc::clone(&methods);
+    let services = Arc::clone(&services);
     let sessions = sessions.clone();
     let authenticator = Arc::clone(&authenticator);
     let authorizer = Arc::clone(&authorizer);
     Box::pin(async move {
-      session::run(transport, &sessions, &methods, authenticator.as_ref(), &authorizer).await;
+      session::run(transport, &sessions, &services, authenticator.as_ref(), &authorizer).await;
     })
   }))
 }
@@ -103,18 +103,18 @@ where
 /// # Panics
 ///
 /// Panics if exporting fails or the committed manifest differs from the registered methods.
-pub fn keep_current(name: &str, methods: &MethodRegistry<Handler>) {
+pub fn keep_current(name: &str, services: &Services) {
   let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(name).join("manifest.json");
-  check_manifest(name, methods, &path, env::var_os("PAVIA_UPDATE_MANIFEST").is_some());
+  check_manifest(name, services, &path, env::var_os("PAVIA_UPDATE_MANIFEST").is_some());
 }
 
-fn check_manifest(name: &str, methods: &MethodRegistry<Handler>, path: &Path, update: bool) {
+fn check_manifest(name: &str, services: &Services, path: &Path, update: bool) {
   if update {
-    manifest::export(name, methods, path).unwrap();
+    manifest::export(name, services, path).unwrap();
   }
   let committed = fs::read_to_string(path).unwrap_or_default();
   assert!(
-    manifest::render(name, methods).unwrap() == committed,
+    manifest::render(name, services).unwrap() == committed,
     "{} is out of date. Run PAVIA_UPDATE_MANIFEST=1 cargo test -p pavia-examples --example {name}",
     path.display()
   );

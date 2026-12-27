@@ -7,6 +7,8 @@ use proc_macro2::Span;
 use syn::Ident;
 use syn::ext::IdentExt;
 
+const MAX_NAME_BYTES: usize = 255;
+
 /// A `rename = "..."`: the name, and where it was written.
 pub struct Rename {
   pub value: String,
@@ -24,6 +26,12 @@ pub fn of(ident: &Ident, rename: Option<&Rename>) -> syn::Result<String> {
 }
 
 fn check(name: &str, span: Span) -> syn::Result<()> {
+  if name.len() > MAX_NAME_BYTES {
+    return Err(syn::Error::new(
+      span,
+      format!("a manifest name cannot exceed {MAX_NAME_BYTES} bytes"),
+    ));
+  }
   if is_valid(name) {
     Ok(())
   } else {

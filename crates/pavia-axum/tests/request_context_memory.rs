@@ -11,7 +11,7 @@ use pavia_axum::router;
 use pavia_proto::frame::Auth;
 use pavia_proto::session::ValidConfig;
 use pavia_server::auth::{AuthFailure, Authenticator, MAX_REQUEST_HEADER_BYTES, Principal, RequestContext};
-use pavia_server::methods::MethodRegistry;
+use pavia_server::service::Services;
 use pavia_server::sessions::Registry;
 use pavia_server::websocket::Config;
 use tokio::net::TcpStream;
@@ -56,7 +56,7 @@ async fn measure(value_len: usize, query_len: usize) -> Live {
   };
   let endpoint = serving_with_auth(
     Config::new("/rt", &ValidConfig::default()),
-    MethodRegistry::new(),
+    Services::new(),
     pause.clone(),
     Registry::new(),
   );

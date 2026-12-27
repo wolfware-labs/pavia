@@ -5,27 +5,12 @@
 //! manifest and compares it with the committed `manifest.json` keeps that file current; a build step or
 //! a command-line flag the application wires works the same way.
 //!
-//! ```text
-//!  MethodRegistry ─▶ signatures checked against shapes and handlers ─▶ types collected in a TypeTable
-//!                 ─▶ Manifest, grouped by service ─▶ validated and rendered ─▶ manifest.json
 //! ```
+//! use pavia_server::{manifest, service::Services};
 //!
-//! ```
-//! use pavia_proto::data::Value;
-//! use pavia_server::manifest;
-//! use pavia_server::methods::{Handler, MethodEntry, MethodRegistry};
-//!
-//! let mut methods = MethodRegistry::new();
-//! let echo = Handler::new(1, |mut arguments| async move { arguments.remove(0) });
-//! methods
-//!   .register_server_method("chat/echo", MethodEntry::call(echo).param::<String>("text").returns::<String>())
-//!   .unwrap();
-//! methods
-//!   .register_client_method("chat/notice", MethodEntry::notify(()).param::<String>("text"))
-//!   .unwrap();
-//! let text = manifest::render("example-app", &methods).unwrap();
-//! assert!(text.contains("\"returns\": \"string\""));
-//! assert!(text.contains("\"name\": \"notice\""));
+//! let services = Services::new();
+//! let contract = manifest::manifest("example-app", &services).unwrap();
+//! assert!(contract.services().is_empty());
 //! ```
 
 use std::collections::BTreeMap;
@@ -41,9 +26,10 @@ use pavia_proto::contract::Fingerprint;
 use pavia_proto::stream::{Shape, Side};
 use thiserror::Error;
 
-use crate::methods::{ContractType, Handler, Kind, MethodEntry, MethodName, MethodRegistry, Signature};
+use crate::methods::{ContractType, Handler, Kind, MethodEntry, MethodName, Signature};
+use crate::service::Services;
 
-/// The manifest of the endpoint named `name` whose methods are `methods`, with no channels or datagram
+/// The manifest of the endpoint named `name` and its registered `services`, without channels or datagram
 /// topics: declaring those from Rust arrives with #171 and #138.
 ///
 /// # Errors
@@ -51,19 +37,19 @@ use crate::methods::{ContractType, Handler, Kind, MethodEntry, MethodName, Metho
 /// [`ExportError::Signatures`] when a method's signature does not fit its kind, shape or handler, and
 /// [`ExportError::Types`] when the Rust types of the signatures do not make a valid `types` table. The
 /// manifest itself is checked when it is rendered.
-pub fn manifest(name: &str, methods: &MethodRegistry<Handler>) -> Result<Manifest, ExportError> {
+pub fn manifest(name: &str, services: &Services) -> Result<Manifest, ExportError> {
   let mut table = TypeTable::new();
   let mut problems = Vec::new();
-  let mut services: BTreeMap<&str, Service> = BTreeMap::new();
-  for (name, entry) in sorted(methods.server_methods()) {
+  let mut grouped: BTreeMap<&str, Service> = BTreeMap::new();
+  for (name, entry) in sorted(services.registry.server_methods()) {
     match resolve_server_method(name, entry, &mut table) {
-      Ok(method) => add(&mut services, name, |service| service.server_method(method)),
+      Ok(method) => add(&mut grouped, name, |service| service.server_method(method)),
       Err(errors) => problems.extend(errors),
     }
   }
-  for (name, entry) in sorted(methods.client_methods()) {
-    match method(Side::Client, name, entry, Vec::new(), &mut table) {
-      Ok(method) => add(&mut services, name, |service| service.client_method(method)),
+  for (name, entry) in sorted(services.registry.client_methods()) {
+    match resolve_client_method(name, entry, &mut table) {
+      Ok(method) => add(&mut grouped, name, |service| service.client_method(method)),
       Err(errors) => problems.extend(errors),
     }
   }
@@ -72,7 +58,7 @@ pub fn manifest(name: &str, methods: &MethodRegistry<Handler>) -> Result<Manifes
   }
   let types = table.finish().map_err(ExportError::Types)?;
   Ok(
-    services
+    grouped
       .into_values()
       .fold(Manifest::new(name), Manifest::service)
       .types(types),
@@ -84,8 +70,8 @@ pub fn manifest(name: &str, methods: &MethodRegistry<Handler>) -> Result<Manifes
 /// # Errors
 ///
 /// The errors of [`manifest`], and [`ExportError::Manifest`] for what the manifest's validation finds.
-pub fn render(name: &str, methods: &MethodRegistry<Handler>) -> Result<String, ExportError> {
-  manifest(name, methods)?.render().map_err(ExportError::Manifest)
+pub fn render(name: &str, services: &Services) -> Result<String, ExportError> {
+  manifest(name, services)?.render().map_err(ExportError::Manifest)
 }
 
 /// The contract fingerprint (§12.5) of the manifest of [`manifest`], for
@@ -97,8 +83,8 @@ pub fn render(name: &str, methods: &MethodRegistry<Handler>) -> Result<String, E
 /// # Errors
 ///
 /// The errors of [`render`].
-pub fn fingerprint(name: &str, methods: &MethodRegistry<Handler>) -> Result<Fingerprint, ExportError> {
-  let manifest = manifest(name, methods)?;
+pub fn fingerprint(name: &str, services: &Services) -> Result<Fingerprint, ExportError> {
+  let manifest = manifest(name, services)?;
   manifest.render().map_err(ExportError::Manifest)?;
   manifest.fingerprint().map(Fingerprint::new).map_err(ExportError::Manifest)
 }
@@ -109,8 +95,8 @@ pub fn fingerprint(name: &str, methods: &MethodRegistry<Handler>) -> Result<Fing
 ///
 /// The errors of [`render`], and [`ExportError::Io`] when writing fails. Nothing is written unless the
 /// manifest is valid.
-pub fn write(name: &str, methods: &MethodRegistry<Handler>, writer: &mut impl io::Write) -> Result<(), ExportError> {
-  let text = render(name, methods)?;
+pub fn write(name: &str, services: &Services, writer: &mut impl io::Write) -> Result<(), ExportError> {
+  let text = render(name, services)?;
   writer.write_all(text.as_bytes())?;
   Ok(())
 }
@@ -121,8 +107,8 @@ pub fn write(name: &str, methods: &MethodRegistry<Handler>, writer: &mut impl io
 ///
 /// The errors of [`render`], and [`ExportError::Io`] when the file cannot be written. The file is left as
 /// it was unless the manifest is valid.
-pub fn export(name: &str, methods: &MethodRegistry<Handler>, path: impl AsRef<Path>) -> Result<(), ExportError> {
-  let text = render(name, methods)?;
+pub fn export(name: &str, services: &Services, path: impl AsRef<Path>) -> Result<(), ExportError> {
+  let text = render(name, services)?;
   fs::write(path, text)?;
   Ok(())
 }
@@ -218,7 +204,7 @@ const fn side_name(side: Side) -> &'static str {
   }
 }
 
-fn sorted<'a, E>(methods: impl Iterator<Item = (&'a MethodName, &'a E)>) -> Vec<(&'a MethodName, &'a E)> {
+pub(crate) fn sorted<'a, E>(methods: impl Iterator<Item = (&'a MethodName, &'a E)>) -> Vec<(&'a MethodName, &'a E)> {
   let mut methods: Vec<_> = methods.collect();
   methods.sort_by_key(|(name, _)| *name);
   methods
@@ -234,7 +220,7 @@ fn add<'a>(services: &mut BTreeMap<&'a str, Service>, name: &'a MethodName, add:
 
 /// [`Problem::ParamCount`] when the signature of a server method and its handler disagree.
 fn param_count(entry: &MethodEntry<Handler>) -> Option<Problem> {
-  let (declared, handler) = (entry.signature().params.len(), entry.handler.params());
+  let (declared, handler) = (entry.signature().params.len(), entry.handler().params());
   (declared != handler).then_some(Problem::ParamCount { declared, handler })
 }
 
@@ -242,11 +228,11 @@ fn param_count(entry: &MethodEntry<Handler>) -> Option<Problem> {
 /// method whose handler has another body. [`Problem::NotifyBody`] when a notify method's handler
 /// is not unary.
 fn handler_shape(entry: &MethodEntry<Handler>) -> Option<Problem> {
-  match entry.kind {
-    Kind::Call { shape, .. } if !entry.handler.serves(shape) => Some(Problem::Shape {
+  match entry.kind() {
+    Kind::Call { shape, .. } if !entry.handler().serves(shape) => Some(Problem::Shape {
       shape: manifest_shape(shape).name(),
     }),
-    Kind::Notify if !entry.handler.serves(Shape::Unary) => Some(Problem::NotifyBody),
+    Kind::Notify if !entry.handler().serves(Shape::Unary) => Some(Problem::NotifyBody),
     Kind::Call { .. } | Kind::Notify => None,
   }
 }
@@ -261,6 +247,14 @@ pub(crate) fn resolve_server_method(
   method(Side::Server, name, entry, found, table)
 }
 
+pub(crate) fn resolve_client_method(
+  name: &MethodName,
+  entry: &MethodEntry<()>,
+  table: &mut TypeTable,
+) -> Result<Method, Vec<SignatureError>> {
+  method(Side::Client, name, entry, Vec::new(), table)
+}
+
 /// Builds the manifest entry for `name` or reports the problems already in `found` together with
 /// any signature problems the method's kind and shape reveal.
 fn method<H>(
@@ -271,7 +265,7 @@ fn method<H>(
   table: &mut TypeTable,
 ) -> Result<Method, Vec<SignatureError>> {
   let signature = entry.signature();
-  let call = match entry.kind {
+  let call = match entry.kind() {
     Kind::Call { shape, idempotent } => call(shape, idempotent, signature, table, &mut found),
     Kind::Notify => {
       unused("notification", signature, &[], &mut found);

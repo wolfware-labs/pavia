@@ -43,8 +43,21 @@ pub mod name;
 mod scalar;
 pub mod schema;
 mod table;
+mod value;
 
 pub use mapping::{Contract, MapKey, OptionField, OptionValue};
 pub use pavia_macros::Contract;
 pub use scalar::{Bytes, Timestamp, Uuid};
 pub use table::{TypeError, TypeTable};
+pub use value::{
+  Choice, ContractValue, Extras, FieldShape, FieldTable, FieldValue, Form, Keys, Node, OwnedForm, Reading, Record, Step,
+  ValueContext, ValueError, ValueModel, Variant, VariantShape, VariantTable,
+};
+
+#[doc(hidden)]
+pub mod __private {
+  pub use crate::value::{
+    Chosen, FieldReader, FieldWriter, ItemReader, ItemWriter, Payload, read_record, read_tuple, read_variant, write_catch_all,
+    write_payload, write_record, write_tuple, write_unit,
+  };
+}

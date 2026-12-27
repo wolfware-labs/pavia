@@ -21,45 +21,56 @@ cargo add tokio --features rt-multi-thread,macros,net
 
 ## Example
 
-A server with one call, `greeting/hello(name: string) -> string`, at `ws://127.0.0.1:8080/rt`:
+This example serves `greeting/hello` at `ws://127.0.0.1:8080/rt` and declares the client notification `greeting/notice`.
 
 ```rust
 use std::sync::Arc;
 
 use pavia_server::auth::{AllowAll, Permissive};
-use pavia_server::methods::{Handler, HandlerError, MethodEntry, MethodRegistry};
 use pavia_server::origin::AllowedOrigins;
-use pavia_server::proto::data::Value;
+use pavia_server::service::{Services, client, service};
 use pavia_server::proto::session::Config as SessionConfig;
 use pavia_server::session;
 use pavia_server::sessions::Registry;
 use pavia_server::websocket::{Config, Endpoint, Transport};
 use tokio::net::TcpListener;
 
-async fn hello(arguments: Vec<Value>) -> Result<Value, HandlerError> {
-  let [Value::Text(name)] = arguments.as_slice() else {
-    return Err(HandlerError::unexpected("greeting/hello takes one string"));
-  };
-  Ok(Value::Text(format!("Hello, {name}!")))
+#[service(rename = "greeting")]
+trait Greeting {
+  async fn hello(&self, name: String) -> String;
+}
+
+struct Greeter {
+  prefix: String,
+}
+
+impl Greeting for Greeter {
+  async fn hello(&self, name: String) -> String {
+    format!("{}, {name}!", self.prefix)
+  }
+}
+
+#[client(rename = "greeting")]
+trait Events {
+  #[pavia(notify)]
+  fn notice(text: String);
 }
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-  let mut methods = MethodRegistry::new();
-  methods.register_server_method(
-    "greeting/hello",
-    MethodEntry::call(Handler::fallible(1, hello)).param::<String>("name").returns::<String>(),
-  )?;
-  let methods = Arc::new(methods);
+  let mut services = Services::new();
+  let greeter = Greeter { prefix: "Hello".into() };
+  services.add(GreetingService::new(greeter))?.add(EventsClient)?;
+  let services = Arc::new(services);
   let sessions = Arc::new(Registry::new());
   let config = SessionConfig::default().validate()?;
   let origins = AllowedOrigins::new(["http://localhost:5173"])?;
   let config = Config::new("/rt", &config).with_origins(origins);
   let endpoint = Endpoint::new(config, move |transport: Transport| {
-    let methods = Arc::clone(&methods);
+    let services = Arc::clone(&services);
     let sessions = Arc::clone(&sessions);
     async move {
-      session::run(transport, &sessions, &methods, &Permissive, &Arc::new(AllowAll)).await;
+      session::run(transport, &sessions, &services, &Permissive, &Arc::new(AllowAll)).await;
     }
   });
   let listener = TcpListener::bind("127.0.0.1:8080").await?;
@@ -67,6 +78,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
   Ok(())
 }
 ```
+
+Each call borrows the same `Greeter` through `&self`. Use `GreetingService::from(shared)` if you already have an `Arc<Greeter>`. A client declaration describes a method the peer implements. It adds no server handler.
+
+Method documentation stays private unless you add `#[pavia(docs)]` to a method or its trait. The trait setting publishes every method's literal docs in the manifest. Anyone who can reach a published manifest can read them.
 
 `Permissive` and `AllowAll` accept every client in this example. Replace them with your own authentication and authorization hooks before you expose the endpoint. Disable TLS early data at the listener, or configure the terminating proxy to reject early requests or forward them with `Early-Data: 1` so the endpoint can refuse them with 425 Too Early. The `pavia_server::manifest` module exports the manifest of the registered methods, which [`pavia-cli`](https://crates.io/crates/pavia-cli) turns into a TypeScript client for [`@pavia/client`](https://www.npmjs.com/package/@pavia/client). A larger server with streams and server-initiated calls is the [`demo` example](https://github.com/wolfware-labs/pavia/blob/main/crates/pavia-server/examples/demo.rs).
 

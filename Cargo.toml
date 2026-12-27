@@ -7,6 +7,7 @@ members = [
   "crates/pavia-macros/tests/derive-only",
   "crates/pavia-macros/tests/dev-contract",
   "crates/pavia-macros/tests/renamed-contract",
+  "crates/pavia-macros/tests/renamed-server",
   "crates/pavia-macros/tests/server-only",
 ]
 

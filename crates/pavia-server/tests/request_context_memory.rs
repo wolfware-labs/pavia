@@ -8,7 +8,7 @@ use ciborium::Value as Cbor;
 use pavia_proto::frame::Auth;
 use pavia_proto::session::ValidConfig;
 use pavia_server::auth::{AllowAll, AuthFailure, Authenticator, Principal, RequestContext};
-use pavia_server::methods::MethodRegistry;
+use pavia_server::service::Services;
 use pavia_server::session::run;
 use pavia_server::sessions::Registry;
 use pavia_server::websocket::{Config, Endpoint, Transport};
@@ -80,14 +80,7 @@ async fn measure(value_len: usize) -> Live {
   let endpoint = Endpoint::new(Config::new("/rt", &ValidConfig::default()), move |transport: Transport| {
     let auth = Arc::clone(&auth);
     async move {
-      run(
-        transport,
-        &Registry::new(),
-        &MethodRegistry::new(),
-        &*auth,
-        &Arc::new(AllowAll),
-      )
-      .await;
+      run(transport, &Registry::new(), &Services::new(), &*auth, &Arc::new(AllowAll)).await;
     }
   });
   let (mut client, server) = tokio::io::duplex(128 << 10);

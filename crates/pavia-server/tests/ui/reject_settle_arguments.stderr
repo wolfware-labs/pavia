@@ -1,0 +1,25 @@
+error[E0277]: the trait bound `std::result::Result<(), ()>: service::adapter::sealed::Sealed<(Local, ())>` is not satisfied
+ --> tests/ui/reject_settle_arguments.rs:5:28
+  |
+5 | impl Settle<Local, ()> for Result<(), ()> {
+  |                            ^^^^^^^^^^^^^^ the trait `service::adapter::sealed::Sealed<(Local, ())>` is not implemented for `std::result::Result<(), ()>`
+  |
+help: the trait `Sealed<(Local, ())>` is not implemented for `std::result::Result<(), ()>`
+      but trait `Sealed<((), ())>` is implemented for it
+ --> src/service.rs
+  |
+  |     impl<S, E> Sealed<(S, E)> for Result<S, E> {}
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  = help: for that trait implementation, expected `()`, found `Local`
+note: required by a bound in `pavia_server::__private::Settle`
+ --> src/service.rs
+  |
+  |   pub trait Settle<S, E>: sealed::Sealed<(S, E)> {
+  |                           ^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `Settle`
+  = note: `Settle` is a "sealed trait", because to implement it you also need to implement `pavia_server::service::adapter::sealed::Sealed`, which is not accessible; this is usually done to force you to use one of the provided types that already implement it
+  = help: the following types implement the trait:
+            std::result::Result<S, E>
+            pavia_server::methods::HandlerContext
+            pavia_server::methods::HandlerError<D>
+            pavia_server::service::Accepts<T>
+            pavia_server::service::Yields<T>

@@ -19,6 +19,8 @@ mod inner {
 }
 pub use inner::Export as Visible;
 pub trait OptionField: sealed::Sealed {}
+pub trait FieldTable: sealed::Sealed {}
+pub trait VariantTable: sealed::Sealed {}
 pub trait MapKey: sealed::Sealed {
     #[doc(hidden)]
     fn bind(&self, token: inner::Token);
@@ -32,7 +34,8 @@ pub fn generic<T: Clone>(_: T) {}
 
 const fixture = "crates/pavia-macros/tests/fixture";
 
-function workspace(t, { peer = false, expansion = true } = {}) {
+function workspace(t, { peer = false, expansion = true, server = false } = {}) {
+  const pkg = server ? "pavia-server" : "pavia-contract";
   mkdirSync("target", { recursive: true });
   const cwd = mkdtempSync(resolve("target/public-api-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
@@ -53,13 +56,13 @@ function workspace(t, { peer = false, expansion = true } = {}) {
   const check = join(cwd, "scripts/check-public-api.sh");
   write(".gitignore", "target/\n");
   const members = [];
-  let page = index;
+  let page = index.replaceAll("pavia-contract", pkg);
   if (expansion) {
     members.push(fixture);
     mkdirSync(join(cwd, fixture + "/src"), { recursive: true });
     write(fixture + "/Cargo.toml", [
       '[package]', 'name = "fixture"', 'version = "0.0.0"', 'edition = "2024"', 'publish = false',
-      '[dependencies]', 'renamed = { package = "pavia-contract", path = "../../../.." }',
+      '[dependencies]', `renamed = { package = "${pkg}", path = "../../../.." }`,
       peer ? 'peer = { path = "../../../../peer" }' : "",
     ].join("\n"));
     write(fixture + "/src/lib.rs", 'include!("../expanded.in");');
@@ -76,11 +79,12 @@ function workspace(t, { peer = false, expansion = true } = {}) {
     write("peer/src/lib.rs", "pub struct Peer;");
     page += "| [peer](../public-api/peer.txt) | Peer |\n";
   }
-  const root = manifest.replace("[workspace]", "[workspace]\nmembers = " + JSON.stringify(members));
+  const root = manifest.replace("pavia-contract", pkg)
+    .replace("[workspace]", "[workspace]\nmembers = " + JSON.stringify(members));
   write("Cargo.toml", root);
   write("docs/design/public-api.md", page);
-  write("src/lib.rs", source);
-  write("tests/raw.rs", "use pavia_contract::__private::Token;");
+  write("src/lib.rs", server ? serverSource : source);
+  write("tests/raw.rs", server ? "" : "use pavia_contract::__private::Token;");
   execFileSync("cargo", ["generate-lockfile", "--offline"], { cwd, env });
   const run = (overrides = {}, dir = ".", args = []) => {
     const options = { cwd: join(cwd, dir), env: { ...env, ...overrides }, encoding: "utf8" };
@@ -97,7 +101,7 @@ function workspace(t, { peer = false, expansion = true } = {}) {
     const result = run(overrides);
     assert.equal(result.code, 0, result.output);
   };
-  return { cwd, write, run, refuse, pass, root, listing: join(cwd, "docs/public-api/pavia-contract.txt") };
+  return { cwd, write, run, refuse, pass, root, listing: join(cwd, "docs/public-api", pkg + ".txt") };
 }
 
 const update = { PAVIA_UPDATE_PUBLIC_API: "1" };
@@ -204,14 +208,17 @@ test("local updates refuse redirected listings", (t) => {
   refuse(/check-public-api: unexpected link to docs\/public-api/, update);
 });
 
+const bothExports = source.replace("pub use crate::inner::Token;", "pub use crate::inner::{Token, Internal};");
+const bothUses = "use pavia_contract::__private::{Token, Internal};";
+const pathSource = bothExports.replace("token: inner::Token", "token: inner::Internal");
+
 test("a hidden type with another public path can appear in a signature", (t) => {
   const { write, pass } = workspace(t);
-  write("src/lib.rs", source + "pub use inner::Token; pub fn take(_: inner::Token) {}");
+  write("tests/raw.rs", bothUses);
+  write("src/lib.rs", pathSource + "pub use inner::Token; pub fn take(_: inner::Token) {}");
   pass(update);
   pass();
 });
-
-const bothExports = source.replace("pub use crate::inner::Token;", "pub use crate::inner::{Token, Internal};");
 
 const hiddenTrait = source.replace("pub struct Token;", "pub struct Token; pub trait Hidden {}")
   .replace("pub use crate::inner::Token;", "pub use crate::inner::{Token, Hidden};");
@@ -240,7 +247,8 @@ test("the public path check reads the id beside each rustdoc path", async (t) =>
   ]) {
     await t.test(name, (t) => {
       const { cwd, write, refuse, pass } = workspace(t);
-      const code = source + `pub fn ${name}(_: ${type}) {}`;
+      write("tests/raw.rs", bothUses);
+      const code = pathSource + `pub fn ${name}(_: ${type}) {}`;
       write("src/lib.rs", code);
       refuse(new RegExp(`pavia-contract: public ${name} needs pavia_contract::inner::Token, which has no public path`), update);
       if (name === "take") {
@@ -270,6 +278,10 @@ for (const [problem, change, reason] of [
   ["a hidden primitive", source.replace("token: inner::Token", "token: u8"), /pavia-contract: forbidden hidden item bind/],
   ["missing seal", source.replace("trait MapKey: sealed::Sealed", "trait MapKey"),
     /pavia-contract: expected sealed trait MapKey/],
+  ["missing FieldTable seal", source.replace("trait FieldTable: sealed::Sealed", "trait FieldTable"),
+    /pavia-contract: expected sealed trait FieldTable/],
+  ["missing VariantTable seal", source.replace("trait VariantTable: sealed::Sealed", "trait VariantTable"),
+    /pavia-contract: expected sealed trait VariantTable/],
   ["public seal", source.replace("mod sealed", "pub mod sealed"), /pavia-contract: expected sealed trait MapKey/],
   ["aliased seal", source + "pub use sealed::Sealed as Marker;", /pavia-contract: expected sealed trait MapKey/],
   ["receiver alone", source.replace(", token: inner::Token", ""), /pavia-contract: forbidden hidden item bind/],
@@ -325,6 +337,54 @@ test("rejects an owner behind a nested path", (t) => {
   write("tests/raw.rs", "use nested::pavia_contract::__private::Token;");
   refuse(/tests\/raw.rs: qualify the __private module/, update);
 });
+
+function contractFacade(t, dependency, pkg = "pavia-server") {
+  const result = workspace(t);
+  const { cwd, root, write } = result;
+  mkdirSync(join(cwd, "facade/src"), { recursive: true });
+  write("Cargo.toml", root.replace(JSON.stringify([fixture]), JSON.stringify([fixture, "facade"])));
+  write("facade/Cargo.toml", [
+    '[package]', `name = "${pkg}"`, 'version = "0.0.0"', 'edition = "2024"', 'publish = false',
+    '[dependencies]', 'pavia-contract = { path = ".." }',
+  ].join("\n"));
+  write("facade/src/lib.rs", "pub use pavia_contract as contract;");
+  write("src/lib.rs", source.replaceAll("Token", "Record"));
+  write("tests/raw.rs", "");
+  const manifest = fixture + "/Cargo.toml";
+  write(manifest, readFileSync(join(cwd, manifest), "utf8") + "\n" + dependency + "\n");
+  execFileSync("cargo", ["generate-lockfile", "--offline"], { cwd });
+  return result;
+}
+
+for (const [name, dependency] of [
+  ["pavia_server", 'pavia-server = { path = "../../../../facade" }'],
+  ["endpoint", 'endpoint = { package = "pavia-server", path = "../../../../facade" }'],
+]) {
+  test("charges an expansion through " + name + "::contract to pavia-contract", (t) => {
+    const { write, pass } = contractFacade(t, dependency);
+    write(fixture + "/expanded.in", `pub use ::${name}::contract::__private::Record;`);
+    pass(update);
+  });
+}
+
+test("rejects a different package renamed to pavia_server", (t) => {
+  const { write, refuse } = contractFacade(t,
+    'pavia_server = { package = "different", path = "../../../../facade" }', "different");
+  write(fixture + "/expanded.in", "pub use ::pavia_server::contract::__private::Record;");
+  refuse(/fixture expansion: qualify the __private module/, update);
+});
+
+for (const [path, reason] of [
+  ["pavia_server::other", /qualify the __private module/],
+  ["contract", /unknown or ambiguous __private owner contract/],
+  ["nested::pavia_server::contract", /qualify the __private module/],
+]) {
+  test("rejects a hidden import through " + path, (t) => {
+    const { write, refuse } = workspace(t);
+    write("tests/raw.rs", `use ${path}::__private::X;`);
+    refuse(reason, update);
+  });
+}
 
 test("charges an expansion to its renamed dependency", (t) => {
   const { write, pass, refuse } = workspace(t);
@@ -407,7 +467,6 @@ for (const [problem, path, text, reason] of [
 }
 
 const tokenUse = "use pavia_contract::__private::Token;\n";
-const bothUses = "use pavia_contract::__private::{Token, Internal};";
 const unusedInternal = /pavia-contract: unused __private export Internal/;
 const unterminated = /tests\/raw\.rs: unterminated Rust comment or literal/;
 const rustDocs = /src\/lib\.rs: forbidden __private in Rust docs/;
@@ -467,17 +526,164 @@ test("rejects missing expansions for a hub", (t) => {
   refuse(/pavia-contract: missing macro expansions/, update);
 });
 
-test("rejects a missing server re-export", (t) => {
-  const { cwd, write, refuse, root } = workspace(t, { expansion: false });
-  write("Cargo.toml", root.replace("pavia-contract", "pavia-server"));
-  write("docs/design/public-api.md", "| [pavia-server](../public-api/pavia-server.txt) | Server |\n");
-  write("tests/raw.rs", "");
-  write("src/lib.rs", [
-    "pub mod pavia_proto {}",
-    "pub mod pavia_contract {}",
-    "pub use pavia_proto as proto;",
-    "pub use pavia_contract as contract;",
-  ].join("\n"));
-  execFileSync("cargo", ["generate-lockfile", "--offline"], { cwd });
-  refuse(/missing server re-export codec/, update);
+const adapters = ["Settle", "Context", "Failure", "Input", "Output"];
+const required = "#[doc(hidden)] fn into_batch(self) -> crate::adapter::Batch;";
+const serverSource = `
+pub mod pavia_proto {}
+pub mod pavia_contract {}
+pub mod pavia_codec {}
+pub use pavia_proto as proto;
+pub use pavia_contract as contract;
+pub use pavia_codec as codec;
+
+mod adapter {
+    mod sealed { pub trait Sealed<T = ()> {} }
+    pub struct Batch;
+    pub trait Settle<S, E>: sealed::Sealed<(S, E)> {}
+    pub trait Context: sealed::Sealed {}
+    pub trait Failure: sealed::Sealed {}
+    pub trait Input: sealed::Sealed {}
+    pub trait Output: sealed::Sealed {}
+}
+pub mod service {
+    pub trait Service { ${required} }
+}
+#[doc(hidden)]
+pub mod __private {
+    pub use crate::service::Service;
+    pub use crate::adapter::{Batch, Settle, Context, Failure, Input, Output};
+}
+`;
+
+function serverFixture(t) {
+  const result = workspace(t, { server: true });
+  result.write(fixture + "/expanded.in", "pub use ::renamed::__private::Batch;");
+  result.write("tests/raw.rs", `use pavia_server::__private::{Service, ${adapters.join(", ")}};`);
+  return result;
+}
+
+test("accepts a macro-implemented service and sealed hub adapters", (t) => {
+  const { write, pass, listing } = serverFixture(t);
+  write("src/lib.rs", serverSource.replace(required, required + " fn provided(&self) {}"));
+  pass(update);
+  pass();
+  const api = readFileSync(listing, "utf8");
+  assert.match(api, /pub trait pavia_server::service::Service/);
+  assert.doesNotMatch(api, /__private|into_batch|Batch|adapter::/);
+});
+
+const implemented = serverSource.replace("mod adapter {", `
+pub struct HandlerContext;
+pub struct Accepts<T>(pub T);
+
+mod adapter {
+    impl sealed::Sealed for crate::HandlerContext {}
+    impl Context for crate::HandlerContext {
+        fn from_context() -> Self { Self }
+    }
+    impl<T> sealed::Sealed for crate::Accepts<T> {}
+    impl<T> Input for crate::Accepts<T> {
+        type Item = T;
+    }`)
+  .replace("trait Context: sealed::Sealed {}", "trait Context: sealed::Sealed { fn from_context() -> Self; }")
+  .replace("trait Input: sealed::Sealed {}", "trait Input: sealed::Sealed { type Item; }");
+
+const hiddenAdapters = adapters.reduce((code, name) =>
+  code.replace("pub trait " + name, "#[doc(hidden)] pub trait " + name), implemented);
+
+test("requires hidden adapters when public types implement them", (t) => {
+  const { write, refuse } = serverFixture(t);
+  write("src/lib.rs", implemented);
+  refuse(/pavia-server: public \d+ needs pavia_server::adapter::(Context|Input), which has no public path/, update);
+});
+
+for (const [problem, change, reason] of [
+  ["hidden public impl", serverSource + `
+    pub struct Visible;
+    #[doc(hidden)] impl Default for Visible { fn default() -> Self { Self } }`,
+    /pavia-server: forbidden hidden item \d+/],
+  ["hidden hub impl", implemented.replace("impl Context for", "#[doc(hidden)] impl Context for"),
+    /pavia-server: forbidden hidden item \d+/],
+  ["hidden unregistered trait", serverSource + "pub mod other { #[doc(hidden)] pub trait Context {} }",
+    /pavia-server: forbidden hidden item Context/],
+  ["public path to a hidden adapter", hiddenAdapters + "pub use adapter::Context as PublicContext;",
+    /pavia-server: expected sealed trait Context/],
+]) {
+  test("rejects a " + problem, (t) => {
+    const { write, refuse } = serverFixture(t);
+    write("src/lib.rs", change);
+    refuse(reason, update);
+  });
+}
+
+test("keeps hub adapters on public types out of the listing", (t) => {
+  const { write, pass, listing } = serverFixture(t);
+  write("src/lib.rs", hiddenAdapters);
+  pass(update);
+  pass();
+  const api = readFileSync(listing, "utf8");
+  assert.match(api, /pub struct pavia_server::HandlerContext/);
+  assert.match(api, /pub struct pavia_server::Accepts<T>/);
+  assert.doesNotMatch(api, /adapter::|from_context|Accepts<T>::Item/);
+});
+
+const serviceRule = /pavia-server: expected macro-implemented trait service::Service/;
+const hiddenBatch = /pavia-server: forbidden hidden item into_batch/;
+const extra = (item) => serverSource.replace(required, required + " " + item);
+
+for (const [problem, change, reason] of [
+  ["visible required method", extra("fn visible(&self);"), serviceRule],
+  ["required type", extra("type Item;"), serviceRule],
+  ["required constant", extra("const VALUE: bool;"), serviceRule],
+  ["no required method", serverSource.replace(required, "fn provided(&self) {}"), serviceRule],
+  ["hidden default", serverSource.replace(required,
+    "#[doc(hidden)] fn into_batch(&self) -> crate::adapter::Batch { crate::adapter::Batch }"), hiddenBatch],
+  ["public return", extra("#[doc(hidden)] fn leak(self) -> crate::pavia_proto::Public;")
+    .replace("mod pavia_proto {}", "mod pavia_proto { pub struct Public; }"), /forbidden hidden item leak/],
+  ["public hub type", extra("#[doc(hidden)] fn leak(self) -> crate::HandlerError;")
+    .replace("mod adapter {", "pub struct HandlerError; mod adapter {")
+    .replace("pub mod __private {", "pub mod __private { pub use crate::HandlerError;"), /forbidden hidden item leak/],
+  ["lifetime argument", serverSource.replace("struct Batch;", "struct Batch<'a>(pub &'a str);")
+    .replace("-> crate::adapter::Batch;", "-> crate::adapter::Batch<'static>;"), hiddenBatch],
+  ["lifetime parameter", serverSource.replace("into_batch(", "into_batch<'a>("), hiddenBatch],
+  ["type parameter", serverSource.replace("into_batch(", "into_batch<T>("), hiddenBatch],
+  ["where clause", serverSource.replace(required, required.replace(";", " where Self: Sized;")), hiddenBatch],
+  ["explicit reference lifetime", serverSource.replace("into_batch(self)", "into_batch(&'static self)"), hiddenBatch],
+  ["missing export", serverSource.replace("pub use crate::service::Service;", ""), serviceRule],
+  ["renamed export", serverSource.replace("service::Service;", "service::Service as Other;"), serviceRule],
+  ["different trait", serverSource.replace("mod adapter {", "mod adapter { pub trait Service {}")
+    .replace("service::Service;", "adapter::Service;"), serviceRule],
+  ["hidden-only trait", serverSource.replace("pub mod service", "mod service"), serviceRule],
+  ["unrelated hidden item", serverSource + "#[doc(hidden)] pub fn other() {}", /forbidden hidden item other/],
+  ["exposed seal", serverSource.replace("mod sealed", "pub mod sealed")
+    .replace("mod adapter", "pub mod adapter"), /expected sealed trait Settle/],
+  ["aliased seal", serverSource.replace("mod sealed", "pub mod sealed") +
+    "pub use adapter::sealed::Sealed as Marker;", /expected sealed trait Settle/],
+  ["root namesake", serverSource.replace("pub trait Context: sealed::Sealed {}", "pub trait Context {}") +
+    "mod sealed { pub trait Sealed {} } pub trait Context: sealed::Sealed {}", /expected sealed trait Context/],
+  ["missing codec", serverSource.replace("pub use pavia_codec as codec;", ""), /missing server re-export codec/],
+]) {
+  test("rejects a service fixture with " + problem, (t) => {
+    const { write, refuse } = serverFixture(t);
+    write("src/lib.rs", change);
+    refuse(reason, update);
+  });
+}
+
+for (const name of adapters) {
+  test("requires the sealed hub adapter " + name, (t) => {
+    const { write, refuse } = serverFixture(t);
+    const reason = new RegExp("pavia-server: expected sealed trait " + name);
+    write("src/lib.rs", serverSource.replace(", " + name, "") + `pub use adapter::${name};`);
+    refuse(reason, update);
+    const bound = name === "Settle" ? "Settle<S, E>: sealed::Sealed<(S, E)>" : name + ": sealed::Sealed";
+    write("src/lib.rs", serverSource.replace(bound, bound.split(":")[0]));
+    refuse(reason, update);
+  });
+}
+
+test("rejects a sealed method using only a publicly aliased hub type", (t) => {
+  const { write, refuse } = workspace(t);
+  write("src/lib.rs", source + "pub use inner::Token as VisibleToken;");
+  refuse(/pavia-contract: forbidden hidden item bind/, update);
 });

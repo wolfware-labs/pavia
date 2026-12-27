@@ -9,8 +9,10 @@ use pavia_proto::data::{Codec, Value};
 use pavia_proto::error::ErrorStatus;
 use pavia_proto::registry::StatusCode;
 use pavia_proto::session::Config as SessionConfig;
+use pavia_server::__private::{Handler, MethodEntry, register_server_method};
 use pavia_server::auth::{AllowAll, Authenticator, Authorizer, Permissive, Principal};
-use pavia_server::methods::{Handler, MethodEntry, MethodName, MethodRegistry, StatusError};
+use pavia_server::methods::{MethodName, StatusError};
+use pavia_server::service::Services;
 use runner::steps::{MAX_CALLS_ONE, expect_error, script, send_call, send_call_within, send_cancel};
 use runner::{Script, Verdict, served};
 use serde_json::{Value as Json, json};
@@ -26,31 +28,36 @@ fn answers_a_handler_invalid_argument_without_nx() {
   check_call("test/invalid", 0, r#"{6: 3, 7: "bad input"}"#);
 }
 
-fn methods() -> Arc<MethodRegistry<Handler>> {
-  let mut methods = MethodRegistry::new();
+fn methods() -> Arc<Services> {
+  let mut methods = Services::new();
   for (name, code, msg) in [
     ("test/busy", StatusCode::ResourceExhausted, "busy"),
     ("test/invalid", StatusCode::InvalidArgument, "bad input"),
   ] {
     let status = ErrorStatus::try_from(code).unwrap();
-    let handler = Handler::fallible(0, move |_| async move { Err(StatusError::new(status, msg).into()) });
-    methods.register_server_method(name, MethodEntry::call(handler)).unwrap();
+    let handler = Handler::fallible(0, move |_| async move {
+      Err(StatusError::new(status, msg).without_detail().into())
+    });
+    register_server_method(&mut methods, name, MethodEntry::call(handler)).unwrap();
   }
-  methods
-    .register_server_method("test/one", MethodEntry::call(Handler::new(1, |_| async { Value::Null })))
-    .unwrap();
-  methods
-    .register_server_method(
-      "test/wait",
-      MethodEntry::call(Handler::new(0, |_| std::future::pending::<Value>())),
-    )
-    .unwrap();
-  methods
-    .register_server_method(
-      "test/crash",
-      MethodEntry::call(Handler::new(0, |_| async { panic!("handler failed") })),
-    )
-    .unwrap();
+  register_server_method(
+    &mut methods,
+    "test/one",
+    MethodEntry::call(Handler::new(1, |_| async { Value::Null })),
+  )
+  .unwrap();
+  register_server_method(
+    &mut methods,
+    "test/wait",
+    MethodEntry::call(Handler::new(0, |_| std::future::pending::<Value>())),
+  )
+  .unwrap();
+  register_server_method(
+    &mut methods,
+    "test/crash",
+    MethodEntry::call(Handler::new(0, |_| async { panic!("handler failed") })),
+  )
+  .unwrap();
   Arc::new(methods)
 }
 
