@@ -1,0 +1,13 @@
+[
+  {
+    "path": [
+      "types",
+      "T",
+      "struct",
+      "fields",
+      "o"
+    ],
+    "rule": "optional_field_added",
+    "verdict": "compatible"
+  }
+]

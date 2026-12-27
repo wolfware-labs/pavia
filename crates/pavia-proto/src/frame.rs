@@ -16,6 +16,7 @@ mod raw;
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::str::FromStr;
 
 use bytes::Bytes;
 use thiserror::Error;
@@ -281,11 +282,13 @@ pub type Meta = BTreeMap<MetaName, MetaValue>;
 /// (§5.4.1), so a [`Meta`] iterates in the order its header writes it.
 ///
 /// ```
-/// use pavia_proto::frame::MetaName;
+/// use pavia_proto::frame::{InvalidMetaName, MetaName};
 ///
-/// assert!(MetaName::try_from("traceparent").is_ok());
-/// assert!(MetaName::try_from("Trace").is_err());
-/// assert!(MetaName::try_from("b").unwrap() < MetaName::try_from("ab").unwrap());
+/// let name: MetaName = "traceparent".parse()?;
+/// assert_eq!(name.as_str(), "traceparent");
+/// assert_eq!("Trace".parse::<MetaName>(), Err(InvalidMetaName));
+/// assert!("b".parse::<MetaName>()? < "ab".parse::<MetaName>()?);
+/// # Ok::<(), InvalidMetaName>(())
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct MetaName(String);
@@ -304,10 +307,23 @@ impl MetaName {
   }
 }
 
-/// The error for [`MetaName::try_from`] given a name outside `[a-z0-9-]`.
+/// The error for parsing a [`MetaName`] (`str::parse` or `MetaName::try_from`) from an empty name or one outside
+/// `[a-z0-9-]`.
 #[derive(Debug, Error, Copy, Clone, Eq, PartialEq)]
 #[error("metadata name outside [a-z0-9-]")]
 pub struct InvalidMetaName;
+
+impl FromStr for MetaName {
+  type Err = InvalidMetaName;
+
+  fn from_str(name: &str) -> Result<Self, Self::Err> {
+    if Self::is_valid(name) {
+      Ok(Self(name.to_owned()))
+    } else {
+      Err(InvalidMetaName)
+    }
+  }
+}
 
 impl TryFrom<String> for MetaName {
   type Error = InvalidMetaName;
@@ -325,11 +341,7 @@ impl TryFrom<&str> for MetaName {
   type Error = InvalidMetaName;
 
   fn try_from(value: &str) -> Result<Self, Self::Error> {
-    if Self::is_valid(value) {
-      Ok(Self(value.to_owned()))
-    } else {
-      Err(InvalidMetaName)
-    }
+    value.parse()
   }
 }
 

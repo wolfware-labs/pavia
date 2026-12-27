@@ -1,0 +1,19 @@
+[
+  {
+    "path": [
+      "types",
+      "T",
+      "alias",
+      "list",
+      "option",
+      "map",
+      "tuple",
+      0,
+      "struct",
+      "fields",
+      "o"
+    ],
+    "rule": "optional_field_added",
+    "verdict": "compatible"
+  }
+]

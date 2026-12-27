@@ -1,0 +1,14 @@
+[
+  {
+    "path": [
+      "types",
+      "T",
+      "struct",
+      "fields",
+      "o",
+      "optional"
+    ],
+    "rule": "unlisted",
+    "verdict": "breaking"
+  }
+]

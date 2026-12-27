@@ -1,11 +1,12 @@
 //! What the decoders hold as a value is decoded, measured with a counting global allocator, so a
 //! test binary of its own: the peak and the bytes kept against what the decoded-size budget
-//! charges, for the `json` and the `cbor` codec.
+//! charges, for the `json` and the `cbor` codec, and that a refused metadata name allocates nothing.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
 use pavia_proto::data::{Codec, DataLimits, DecodeError, Value, decode};
+use pavia_proto::frame::{InvalidMetaName, MetaName};
 
 struct Counting;
 
@@ -24,6 +25,10 @@ fn restart_peak() {
 
 fn peak() -> usize {
   PEAK.get().max(0).unsigned_abs()
+}
+
+fn peak_growth_since(start: isize) -> isize {
+  PEAK.get() - start
 }
 
 fn grow(bytes: isize) {
@@ -54,6 +59,26 @@ unsafe impl GlobalAlloc for Counting {
 static ALLOC: Counting = Counting;
 
 const KEY_LEN: usize = 8;
+
+const REFUSED_META_NAMES: [&str; 6] = ["", "Trace", "a_b", "é", "Pavia-Idempotency-Key", "traceparent_"];
+
+#[test]
+fn refuses_a_metadata_name_without_allocating() {
+  for name in REFUSED_META_NAMES {
+    restart_peak();
+    let start = HELD.get();
+    let parsed = name.parse::<MetaName>();
+    let grown = peak_growth_since(start);
+    assert_eq!(parsed, Err(InvalidMetaName), "{name:?} through parse");
+    assert_eq!(grown, 0, "{name:?} through parse allocated");
+    restart_peak();
+    let start = HELD.get();
+    let converted = MetaName::try_from(name);
+    let grown = peak_growth_since(start);
+    assert_eq!(converted, Err(InvalidMetaName), "{name:?} through try_from");
+    assert_eq!(grown, 0, "{name:?} through try_from allocated");
+  }
+}
 
 #[test]
 fn holds_a_decoded_json_object_within_what_it_charges() {

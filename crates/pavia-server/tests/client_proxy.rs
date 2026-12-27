@@ -347,7 +347,7 @@ async fn proxy_honors_destination_budget_on_result_and_detail() {
     let failure = pavia_server::codec::from_value::<Rows>(value, limits).unwrap_err();
     assert_eq!(
       failure.problem(),
-      &pavia_server::codec::Problem::Conversion(pavia_server::contract::ValueError::OverBudget)
+      &pavia_server::codec::Problem::Value(pavia_server::contract::ValueError::OverBudget)
     );
     for (stream, kind) in [(1, 0x13), (3, 0x14)] {
       let (reply, ()) = tokio::join!(

@@ -1,7 +1,7 @@
-use pavia_contract::{Bytes, ContractValue, Node, Timestamp, Uuid, ValueContext, ValueError, ValueModel};
+use pavia_contract::{Bytes, ContractValue, Form, Node, Timestamp, Uuid, ValueContext, ValueError, ValueModel};
 use pavia_proto::data::{DEPTH_CEILING, DataLimits, Value};
 
-use crate::{Problem, TIMESTAMP_TAG, TypedError, UUID_TAG, scalar, uuid_bytes};
+use crate::{TIMESTAMP_TAG, TypedError, UUID_TAG, scalar, uuid_bytes};
 
 const MAX_VALUE_DEPTH: usize = 2 * DEPTH_CEILING;
 
@@ -9,7 +9,7 @@ const MAX_VALUE_DEPTH: usize = 2 * DEPTH_CEILING;
 ///
 /// # Errors
 ///
-/// The codec reports conversion failures through [`Problem::Conversion`].
+/// The codec reports conversion failures through [`crate::Problem::Value`].
 /// Writing a catch-all returns [`ValueError::CatchAllNotEncodable`]. A value the model cannot
 /// represent returns [`ValueError::Expected`] or [`ValueError::OutOfRange`]. Excessive nesting
 /// returns [`ValueError::TooDeep`].
@@ -26,9 +26,10 @@ pub fn to_value<T: ContractValue>(value: &T) -> Result<Value, TypedError> {
 ///
 /// # Errors
 ///
-/// The codec reports conversion failures through [`Problem::Conversion`].
+/// The codec reports conversion failures through [`crate::Problem::Value`].
 /// Invalid input can produce [`ValueError::Expected`], [`ValueError::OutOfRange`],
-/// [`ValueError::DuplicateKey`], [`ValueError::MissingField`] or [`ValueError::UnknownVariant`].
+/// [`ValueError::DuplicateKey`], [`ValueError::MissingField`], [`ValueError::TupleLength`]
+/// or [`ValueError::UnknownVariant`].
 /// Exceeding a limit produces [`ValueError::TooDeep`] or [`ValueError::OverBudget`].
 /// Custom [`ContractValue`] implementations can return other [`ValueError`] variants.
 pub fn from_value<T: ContractValue>(value: Value, limits: DataLimits) -> Result<T, TypedError> {
@@ -40,10 +41,19 @@ fn convert<T>(
   operation: impl FnOnce(&mut ValueContext<DataModel>) -> Result<T, ValueError>,
 ) -> Result<T, TypedError> {
   let mut context = ValueContext::new(MAX_VALUE_DEPTH, limits.max_depth.min(DEPTH_CEILING), limits.max_decoded);
-  operation(&mut context).map_err(|error| TypedError::new(Problem::Conversion(error)).under(context.path()))
+  operation(&mut context).map_err(|error| TypedError::value(error).at_path(context.path()))
 }
 
-struct DataModel;
+pub(super) struct DataModel;
+
+pub(super) fn form_of(value: &Value) -> Form<'_, DataModel> {
+  match value {
+    Value::Text(text) => Form::Text(text),
+    Value::Array(items) => Form::Array(items),
+    Value::Map(entries) => Form::Map(entries),
+    _ => Form::Other,
+  }
+}
 
 impl ValueModel for DataModel {
   type Value = Value;
@@ -98,7 +108,6 @@ impl ValueModel for DataModel {
       Node::Uuid(id) => Ok(Value::Tag(UUID_TAG, Box::new(Value::Bytes(id.bytes().to_vec())))),
       Node::Array(items) => Ok(Value::Array(items)),
       Node::Map(entries) => Ok(Value::Map(entries)),
-      _ => Err(ValueError::Expected("a contract value")),
     }
   }
 }

@@ -1,0 +1,18 @@
+{
+  "pavia": 1,
+  "name": "app",
+  "services": [],
+  "channels": [],
+  "datagrams": [],
+  "types": {
+    "T": {
+      "alias": {
+        "tuple": [
+          "u8",
+          "u16",
+          "u32"
+        ]
+      }
+    }
+  }
+}

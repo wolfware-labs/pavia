@@ -2,6 +2,11 @@ use proc_macro_crate::{Error, FoundCrate};
 use proc_macro2::Span;
 use syn::{Ident, Path, parse_quote};
 
+pub(super) struct ServerPaths {
+  pub(super) hub: Path,
+  pub(super) contract: Path,
+}
+
 pub(super) fn server_root(explicit: Option<&Path>, server: Result<FoundCrate, Error>) -> Path {
   explicit.cloned().unwrap_or_else(|| match server {
     Ok(FoundCrate::Name(name)) => root(&name),
@@ -9,8 +14,15 @@ pub(super) fn server_root(explicit: Option<&Path>, server: Result<FoundCrate, Er
   })
 }
 
-pub(super) fn server_path(explicit: Option<&Path>, server: Result<FoundCrate, Error>) -> Path {
-  let mut path = server_root(explicit, server);
+pub(super) fn server_paths(explicit: Option<&Path>, server: Result<FoundCrate, Error>) -> ServerPaths {
+  let path = server_root(explicit, server);
+  ServerPaths {
+    contract: parse_quote!(#path::contract),
+    hub: private_path(path),
+  }
+}
+
+pub(super) fn private_path(mut path: Path) -> Path {
   path.segments.push(Ident::new("__private", Span::call_site()).into());
   path
 }

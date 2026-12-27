@@ -2,14 +2,13 @@
 //! item the caller sent out of the session when the handler asks for it, and the handler decodes it
 //! on its own task.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use bytes::Bytes;
 use pavia_codec::TypedError;
 use pavia_proto::data::{self, Codec, DataLimits, DecodeError, Value};
 use thiserror::Error;
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 
 use super::{HandlerError, Typing};
 
@@ -39,33 +38,54 @@ pub struct Accepts {
   call: Option<Live>,
   asked: bool,
   ended: bool,
-  failed: bool,
 }
 
 #[derive(Debug)]
 struct Live {
   stream: u64,
-  pulls: mpsc::Sender<Pull>,
+  pulls: mpsc::Sender<u64>,
   delivery: mpsc::Receiver<Delivered>,
-  undecodable: Arc<AtomicBool>,
+  input: Arc<InputState>,
   typing: Option<Arc<Typing>>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ItemFailure {
+  Undecodable,
+  Conversion,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct InputState {
+  failure: OnceLock<ItemFailure>,
+  wake: Notify,
+}
+
+impl InputState {
+  pub(crate) fn failure(&self) -> Option<ItemFailure> {
+    self.failure.get().copied()
+  }
+
+  pub(crate) fn record(&self, failure: ItemFailure) {
+    self.failure.set(failure).expect("the first failure closes the source");
+    self.wake.notify_one();
+  }
+
+  pub(crate) async fn failed(&self) {
+    self.wake.notified().await;
+  }
+}
+
 impl Accepts {
-  /// The source of the call on `stream`, which asks the session's task for each item through
-  /// `pulls` and reads it from `delivery`. `undecodable` is the call's flag, which the
-  /// session reads when it answers the call, however the handler ended.
-  ///
-  /// It is `Release` on the write here and `Acquire` on the read there, since a handler may move
-  /// its `Accepts` to a task it spawned and the answer of the call reads the flag after joining
-  /// that task, never at the same instant as the write.
+  /// The source records the first failed read in `input` and wakes the call task.
+  /// The session reads the same record when it settles the call.
   pub(crate) const fn new(
     stream: u64,
     codec: Codec,
     limits: DataLimits,
-    pulls: mpsc::Sender<Pull>,
+    pulls: mpsc::Sender<u64>,
     delivery: mpsc::Receiver<Delivered>,
-    undecodable: Arc<AtomicBool>,
+    input: Arc<InputState>,
     typing: Option<Arc<Typing>>,
   ) -> Self {
     Self {
@@ -75,12 +95,11 @@ impl Accepts {
         stream,
         pulls,
         delivery,
-        undecodable,
+        input,
         typing,
       }),
       asked: false,
       ended: false,
-      failed: false,
     }
   }
 
@@ -93,7 +112,6 @@ impl Accepts {
       call: None,
       asked: false,
       ended: false,
-      failed: false,
     }
   }
 
@@ -104,17 +122,17 @@ impl Accepts {
   ///
   /// # Errors
   ///
-  /// - [`AcceptError::Typed`] only when a decoded item does not fit its declared type, or
-  ///   [`AcceptError::Undecodable`] when the codec cannot decode the item within the session
-  ///   limits (§12.3) on a typed or untyped method.
-  ///   In either case the call is answered ERROR INVALID_ARGUMENT without `nx`, whatever
-  ///   the handler does next or returns (§8.10), and the handler is stopped: every later call
-  ///   answers [`AcceptError::Closed`].
+  /// - [`AcceptError::Typed`] when an item does not fit its declared type or exceeds a conversion
+  ///   limit, or [`AcceptError::Undecodable`] when the codec cannot decode the item within the
+  ///   session limits (§12.3). Both fail the call with INVALID_ARGUMENT.
+  /// - [`AcceptError::Conversion`] when an item fits the declared type but cannot be converted
+  ///   to its Rust type. The call fails with INTERNAL.
   /// - [`AcceptError::Closed`] when the call takes no more items: it was cancelled or answered, or
   ///   its session has ended, or the source has no call.
   ///
-  /// `?` turns either decoding failure into an unexpected error, which never decides the answer,
-  /// and [`AcceptError::Closed`] into [`HandlerError::Closed`].
+  /// A failed item stops the handler and decides the answer without `nx` even if the handler
+  /// ignores the error (§8.10). Cancellation and deadline expiry take precedence. Later reads
+  /// return [`AcceptError::Closed`], which `?` turns into [`HandlerError::Closed`].
   ///
   /// # Cancel safety
   ///
@@ -129,20 +147,20 @@ impl Accepts {
     &mut self,
     convert: impl FnOnce(Value, DataLimits) -> Result<T, TypedError>,
   ) -> Result<Option<T>, AcceptError> {
-    if self.failed {
-      return Err(AcceptError::Closed);
-    }
     if self.ended {
       return Ok(None);
     }
     let Some(call) = &mut self.call else {
       return Err(AcceptError::Closed);
     };
+    if call.input.failure().is_some() {
+      return Err(AcceptError::Closed);
+    }
     if !self.asked {
       let Ok(slot) = call.pulls.reserve().await else {
         return Err(AcceptError::Closed);
       };
-      slot.send(Pull::Next(call.stream));
+      slot.send(call.stream);
       self.asked = true;
     }
     let Some(delivered) = call.delivery.recv().await else {
@@ -155,7 +173,7 @@ impl Accepts {
         Ok(None)
       }
       Delivered::Item(bytes) => {
-        let item = match &call.typing {
+        let decoded = match &call.typing {
           Some(typing) => {
             let ty = typing.accepts();
             pavia_codec::decode(ty, &typing.types, &bytes, self.codec, &self.limits).map_err(|error| {
@@ -166,34 +184,27 @@ impl Accepts {
             })
           }
           None => data::decode(&bytes, self.codec, &self.limits).map_err(AcceptError::Undecodable),
-        };
-        let item = item.and_then(|value| {
-          convert(value, self.limits).map_err(|error| {
-            if crate::service::exceeds_limit(&error) {
-              AcceptError::Typed(error)
-            } else {
-              AcceptError::Conversion(error)
-            }
-          })
-        });
-        if matches!(item, Err(AcceptError::Typed(_) | AcceptError::Undecodable(_))) {
-          call.undecodable.store(true, Ordering::Release);
-          self.failed = true;
-          let _ = call.pulls.send(Pull::Undecodable(call.stream)).await;
         }
-        item.map(Some)
+        .map_err(|error| (ItemFailure::Undecodable, error));
+        let item = decoded.and_then(|value| convert(value, self.limits).map_err(conversion_failure));
+        match item {
+          Ok(value) => Ok(Some(value)),
+          Err((failure, error)) => {
+            call.input.record(failure);
+            Err(error)
+          }
+        }
       }
     }
   }
 }
 
-/// A request from a handler's task to the session's task.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Pull {
-  /// The handler waits for the next item of the call on this stream.
-  Next(u64),
-  /// An item of the call on this stream did not decode: stop the handler.
-  Undecodable(u64),
+fn conversion_failure(error: TypedError) -> (ItemFailure, AcceptError) {
+  if crate::service::exceeds_limit(&error) {
+    (ItemFailure::Undecodable, AcceptError::Typed(error))
+  } else {
+    (ItemFailure::Conversion, AcceptError::Conversion(error))
+  }
 }
 
 /// What the session's task puts in a call's one-slot channel.
@@ -209,8 +220,8 @@ pub(crate) enum Delivered {
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum AcceptError {
-  /// The item fits the declared type, but the Rust conversion failed. Propagating this
-  /// error with `?` makes the call fail with INTERNAL.
+  /// The item fits the declared type, but the Rust conversion failed. The call fails
+  /// with INTERNAL even if the handler ignores the error.
   #[error("the item could not be converted to its Rust type")]
   Conversion(#[source] TypedError),
   /// The decoded item does not fit its declared type or exceeds a conversion limit.
@@ -231,5 +242,19 @@ impl<D> From<AcceptError> for HandlerError<D> {
       AcceptError::Closed => Self::Closed,
       error => Self::Unexpected(Box::new(error)),
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::{AcceptError, DataLimits, ItemFailure, Value};
+
+  #[test]
+  fn conversion_failure_preserves_the_error_and_records_a_fault() {
+    let error = pavia_codec::from_value::<u8>(Value::Null, DataLimits::default()).unwrap_err();
+    assert!(matches!(
+      super::conversion_failure(error),
+      (ItemFailure::Conversion, AcceptError::Conversion(_))
+    ));
   }
 }

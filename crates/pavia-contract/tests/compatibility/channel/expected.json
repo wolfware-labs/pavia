@@ -1,0 +1,10 @@
+[
+  {
+    "path": [
+      "channels",
+      "room"
+    ],
+    "rule": "entry_added",
+    "verdict": "compatible"
+  }
+]

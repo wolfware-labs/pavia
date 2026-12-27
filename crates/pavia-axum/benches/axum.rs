@@ -1,5 +1,6 @@
 //! Route construction, HTTP requests over persistent loopback connections,
 //! connecting through each accept loop and a unary call on a welcomed session.
+//! `axum/tcp/connect_extension` reads a tower extension during authentication.
 //! `axum/tcp/app` reads a 1 MiB application response through `pavia_axum::serve`.
 
 use std::hint::black_box;
@@ -17,7 +18,9 @@ use axum::body::Bytes;
 use axum::routing::get;
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use pavia_axum::router;
+use pavia_proto::frame::Auth;
 use pavia_proto::session::ValidConfig;
+use pavia_server::auth::{AuthFailure, Authenticator, Principal, RequestContext};
 use pavia_server::manifest::manifest;
 use pavia_server::service::{Services, service};
 use pavia_server::websocket::Config;
@@ -96,6 +99,23 @@ fn endpoint_construction(c: &mut Criterion) {
   });
 }
 
+#[derive(Clone)]
+struct RequestId(u64);
+
+#[derive(Clone)]
+struct ReadId;
+
+impl Authenticator for ReadId {
+  fn schemes(&self) -> &[String] {
+    &[]
+  }
+
+  async fn authenticate(&self, _: Option<&Auth>, context: &RequestContext) -> Result<Principal, AuthFailure> {
+    assert_eq!(context.extension::<RequestId>().unwrap().0, 42);
+    Ok(Principal::anonymous())
+  }
+}
+
 fn axum_benches(c: &mut Criterion) {
   let methods = ping_services();
   let contract = manifest("bench", &methods).unwrap();
@@ -148,6 +168,14 @@ fn axum_benches(c: &mut Criterion) {
   let bounded = runtime.block_on(timed_listener(router(endpoint), Duration::from_secs(10)));
   c.bench_function("axum/tcp/connect", |b| b.iter(|| runtime.block_on(connect(address))));
   c.bench_function("axum/tcp/serve", |b| b.iter(|| runtime.block_on(connect(bounded))));
+
+  let with_id = support::serving_with_auth(Config::new(PATH, &ValidConfig::default()), ping_services(), ReadId);
+  let app = router(with_id).layer(axum::Extension(RequestId(42)));
+  let with_extension = runtime.block_on(timed_listener(app, Duration::from_secs(10)));
+  runtime.block_on(connect(with_extension));
+  c.bench_function("axum/tcp/connect_extension", |b| {
+    b.iter(|| runtime.block_on(connect(with_extension)))
+  });
 
   let large = contract.docs("x".repeat(1 << 20));
   let body = large.render().unwrap();

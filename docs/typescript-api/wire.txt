@@ -1,0 +1,850 @@
+./wire
+runtime ByteWriter CLIENT_INFO ClientSession DEFAULT_DATA_LIMITS DEFAULT_HANDSHAKE_TIMEOUT DEFAULT_HEADER_LIMITS DEFAULT_MAX_CALLS DEFAULT_MAX_FRAME DEFAULT_MAX_PENDING_NOTIFICATIONS DEFAULT_MAX_PENDING_NOTIFY_BYTES DEFAULT_WINDOW FrameType Key LIMITS_FLOOR MAX_FRAME_CEILING MAX_FRAME_FLOOR MAX_HEARTBEAT MAX_VARINT MAX_WINDOW NOTIFY_ENTRY_BYTES NOTIFY_META_ENTRY_BYTES ProtocolError SUBPROTOCOL StreamFrameDecoder closeCodeFromWire closeReason decodeData decodeFrame decodeHeader decodeMessage decodeVarint encodeCborItem encodeData encodeFrame encodeHeader encodeMessages encodeRawFrame encodeVarint isMetaName messageLimit payloadLength statusCodeFromWire takeFrame toRawFrame varintLength writeRawFrame writeVarint
+type Ack
+type AuthExpiring
+type AuthRefresh
+type AuthResult
+type+value ByteWriter
+value CLIENT_INFO
+type Call
+type CallError
+type CallResult
+type Cancel
+type+value ClientSession
+type Close
+type Credit
+value DEFAULT_DATA_LIMITS
+value DEFAULT_HANDSHAKE_TIMEOUT
+value DEFAULT_HEADER_LIMITS
+value DEFAULT_MAX_CALLS
+value DEFAULT_MAX_FRAME
+value DEFAULT_MAX_PENDING_NOTIFICATIONS
+value DEFAULT_MAX_PENDING_NOTIFY_BYTES
+value DEFAULT_WINDOW
+type DataLimits
+type Datagram
+type DgramBind
+type End
+type Extension
+type FieldError
+type FieldProblem
+type Frame
+value FrameType
+type FrameTypeName
+type Goaway
+type HeaderErrorReason
+type HeaderLimits
+type Heartbeat
+type Hello
+type Item
+value Key
+value LIMITS_FLOOR
+type LaneOpen
+value MAX_FRAME_CEILING
+value MAX_FRAME_FLOOR
+value MAX_HEARTBEAT
+value MAX_VARINT
+value MAX_WINDOW
+value NOTIFY_ENTRY_BYTES
+value NOTIFY_META_ENTRY_BYTES
+type Notify
+type Outcome
+type PollOptions
+type Presence
+type+value ProtocolError
+type ProtocolErrorKind
+type Publication
+type RawFrame
+type Reject
+type RequestError
+type Resume
+value SUBPROTOCOL
+type Sequencing
+type SessionInput
+type SessionOutput
+type Since
+type+value StreamFrameDecoder
+type StreamHandle
+type StreamKind
+type Subscribe
+type Subscribed
+type Unsubscribe
+type Unsubscribed
+type VarintResult
+type WsFrame
+value closeCodeFromWire
+value closeReason
+value decodeData
+value decodeFrame
+value decodeHeader
+value decodeMessage
+value decodeVarint
+value encodeCborItem
+value encodeData
+value encodeFrame
+value encodeHeader
+value encodeMessages
+value encodeRawFrame
+value encodeVarint
+value isMetaName
+value messageLimit
+value payloadLength
+value statusCodeFromWire
+value takeFrame
+value toRawFrame
+value varintLength
+value writeRawFrame
+value writeVarint
+
+export interface Ack {
+    readonly type: "ACK";
+    readonly ack: index.AckMap;
+}
+
+export interface AuthExpiring extends Sequencing {
+    readonly type: "AUTH_EXPIRING";
+    readonly expires: bigint;
+}
+
+export interface AuthRefresh extends Sequencing {
+    readonly type: "AUTH_REFRESH";
+    readonly rid: bigint;
+    readonly auth: index.Auth;
+}
+
+export interface AuthResult extends Sequencing {
+    readonly type: "AUTH_RESULT";
+    readonly rid: bigint;
+    readonly code: bigint;
+    readonly expires?: bigint | undefined;
+}
+
+export declare class ByteWriter {
+    constructor(capacity?: number);
+    get length(): number;
+    byte(value: number): void;
+    bytes(bytes: Uint8Array): void;
+    finish(): Uint8Array;
+    private __brand;
+}
+
+export declare const CLIENT_INFO: index.ClientInfo;
+
+export interface Call {
+    readonly type: "CALL";
+    readonly method: string;
+    readonly shape: bigint;
+    readonly deadline?: bigint | undefined;
+    readonly meta?: index.Meta | undefined;
+    readonly data: Uint8Array;
+}
+
+export interface CallError {
+    readonly type: "ERROR";
+    readonly code: bigint;
+    readonly msg: string;
+    readonly nx?: boolean | undefined;
+    readonly meta?: index.Meta | undefined;
+    readonly data: Uint8Array;
+}
+
+export interface CallResult {
+    readonly type: "RESULT";
+    readonly meta?: index.Meta | undefined;
+    readonly data: Uint8Array;
+}
+
+export interface Cancel {
+    readonly type: "CANCEL";
+    readonly msg?: string | undefined;
+}
+
+export declare class ClientSession {
+    readonly startingCredit: number;
+    constructor(options: index.SessionOptions, now: number);
+    readonly maxDecoded: number;
+    get welcome(): index.Welcome | undefined;
+    get ended(): boolean;
+    pollTimeout(): number | undefined;
+    pollOutput(options?: PollOptions): SessionOutput | undefined;
+    get queuedBulk(): boolean;
+    handleInput(input: SessionInput, now: number): void;
+    get lastStream(): number;
+    get openCalls(): number;
+    open(frame: Frame, now: number): StreamHandle;
+    send(stream: number | StreamHandle, frame: Frame, now: number): void;
+    withdraw(stream: StreamHandle): boolean;
+    forget(stream: number): void;
+    discard(stream: number): void;
+    sendWindow(stream: number | StreamHandle): number | undefined;
+    close(code?: index.CloseCode, msg?: string, now?: number): void;
+    private __brand;
+}
+
+export interface Close {
+    readonly type: "CLOSE";
+    readonly code: bigint;
+    readonly msg?: string | undefined;
+}
+
+export interface Credit {
+    readonly type: "CREDIT";
+    readonly credit: bigint;
+}
+
+export declare const DEFAULT_DATA_LIMITS: DataLimits;
+
+export declare const DEFAULT_HANDSHAKE_TIMEOUT = 10000;
+
+export declare const DEFAULT_HEADER_LIMITS: HeaderLimits;
+
+export declare const DEFAULT_MAX_CALLS = 100n;
+
+export declare const DEFAULT_MAX_FRAME = 1048576;
+
+export declare const DEFAULT_MAX_PENDING_NOTIFICATIONS = 1000;
+
+export declare const DEFAULT_MAX_PENDING_NOTIFY_BYTES: number;
+
+export declare const DEFAULT_WINDOW = 262144;
+
+export interface DataLimits {
+    readonly maxDepth: number;
+    readonly maxDecoded: number;
+}
+
+export interface Datagram {
+    readonly type: "DATAGRAM";
+    readonly key: bigint;
+    readonly seq: bigint;
+    readonly data: Uint8Array;
+}
+
+export interface DgramBind extends Sequencing {
+    readonly type: "DGRAM_BIND";
+    readonly key: bigint;
+    readonly name: string;
+}
+
+export interface End {
+    readonly type: "END";
+    readonly meta?: index.Meta | undefined;
+}
+
+export interface Extension {
+    readonly type: "EXTENSION";
+    readonly frameType: number;
+    readonly header: Uint8Array;
+    readonly data: Uint8Array;
+}
+
+export interface FieldError {
+    readonly frameType: number;
+    readonly key: number;
+    readonly problem: FieldProblem;
+    readonly rid: bigint | undefined;
+}
+
+export type FieldProblem = "missing" | "wrong_type" | "unexpected" | "out_of_range";
+
+export type Frame = Hello | index.Welcome | Reject | Heartbeat | Goaway | Close | AuthRefresh | AuthResult | Ack | AuthExpiring | RequestError | Call | Item | End | CallResult | CallError | Cancel | Credit | Notify | LaneOpen | Subscribe | Subscribed | Unsubscribe | Unsubscribed | Publication | Presence | Datagram | DgramBind | Extension;
+
+export declare const FrameType: {
+    readonly HELLO: 1;
+    readonly WELCOME: 2;
+    readonly REJECT: 3;
+    readonly PING: 4;
+    readonly PONG: 5;
+    readonly GOAWAY: 6;
+    readonly CLOSE: 7;
+    readonly AUTH_REFRESH: 8;
+    readonly AUTH_RESULT: 9;
+    readonly ACK: 10;
+    readonly AUTH_EXPIRING: 11;
+    readonly REQUEST_ERROR: 12;
+    readonly CALL: 16;
+    readonly ITEM: 17;
+    readonly END: 18;
+    readonly RESULT: 19;
+    readonly ERROR: 20;
+    readonly CANCEL: 21;
+    readonly CREDIT: 22;
+    readonly NOTIFY: 32;
+    readonly LANE_OPEN: 33;
+    readonly SUBSCRIBE: 48;
+    readonly SUBSCRIBED: 49;
+    readonly UNSUBSCRIBE: 50;
+    readonly UNSUBSCRIBED: 51;
+    readonly PUBLICATION: 52;
+    readonly PRESENCE: 53;
+    readonly DATAGRAM: 64;
+    readonly DGRAM_BIND: 65;
+};
+
+export type FrameTypeName = keyof typeof FrameType;
+
+export interface Goaway {
+    readonly type: "GOAWAY";
+    readonly code: bigint;
+    readonly msg: string;
+    readonly url?: string | undefined;
+    readonly retry?: bigint | undefined;
+}
+
+export type HeaderErrorReason = "not_a_map" | "trailing_bytes" | "malformed" | "indefinite_length" | "tag" | "duplicate_key" | "too_deep" | "too_large" | "key_not_unsigned" | "over_budget";
+
+export interface HeaderLimits {
+    readonly maxSize: number;
+    readonly maxDepth: number;
+}
+
+export interface Heartbeat {
+    readonly type: "PING" | "PONG";
+    readonly data: Uint8Array;
+}
+
+export interface Hello {
+    readonly type: "HELLO";
+    readonly versions: readonly bigint[];
+    readonly codecs: readonly string[];
+    readonly caps?: readonly string[] | undefined;
+    readonly limits?: index.Limits | undefined;
+    readonly contract?: Uint8Array | undefined;
+    readonly auth?: index.Auth | undefined;
+    readonly resume?: Resume | undefined;
+    readonly client?: index.ClientInfo | undefined;
+}
+
+export interface Item {
+    readonly type: "ITEM";
+    readonly meta?: index.Meta | undefined;
+    readonly data: Uint8Array;
+}
+
+export declare const Key: {
+    readonly RID: 1;
+    readonly METHOD: 2;
+    readonly META: 3;
+    readonly DEADLINE: 4;
+    readonly SHAPE: 5;
+    readonly CODE: 6;
+    readonly MSG: 7;
+    readonly LANE: 8;
+    readonly CHANNEL: 9;
+    readonly EPOCH: 10;
+    readonly OFFSET: 11;
+    readonly SEQ: 12;
+    readonly TOKEN: 13;
+    readonly VERSIONS: 14;
+    readonly VERSION: 15;
+    readonly CODECS: 16;
+    readonly CODEC: 17;
+    readonly CAPS: 18;
+    readonly SESSION: 19;
+    readonly RESUME: 20;
+    readonly LIMITS: 21;
+    readonly HB: 22;
+    readonly IDLE: 23;
+    readonly CONTRACT: 24;
+    readonly CREDIT: 25;
+    readonly RECOVERED: 26;
+    readonly PRESENCE: 27;
+    readonly KIND: 28;
+    readonly KEY: 29;
+    readonly NAME: 30;
+    readonly RETRY: 31;
+    readonly URL: 32;
+    readonly AUTH: 33;
+    readonly CLIENT: 34;
+    readonly SCHEME: 35;
+    readonly USER: 36;
+    readonly RESUME_WINDOW: 37;
+    readonly EXPIRES: 38;
+    readonly WINDOW: 40;
+    readonly SINCE: 41;
+    readonly RESUMED: 43;
+    readonly ACK: 44;
+    readonly NX: 45;
+    readonly TRANSPORTS: 46;
+    readonly MAX_CALLS: 48;
+    readonly MAX_FRAME: 49;
+    readonly MAX_SUBS: 50;
+    readonly MAX_DGRAM: 51;
+    readonly CLIENT_VERSION: 52;
+    readonly LOST: 53;
+};
+
+export declare const LIMITS_FLOOR: bigint;
+
+export interface LaneOpen {
+    readonly type: "LANE_OPEN";
+    readonly lane: bigint;
+}
+
+export declare const MAX_FRAME_CEILING: bigint;
+
+export declare const MAX_FRAME_FLOOR = 65536;
+
+export declare const MAX_HEARTBEAT = 8;
+
+export declare const MAX_VARINT: bigint;
+
+export declare const MAX_WINDOW: bigint;
+
+export declare const NOTIFY_ENTRY_BYTES = 256;
+
+export declare const NOTIFY_META_ENTRY_BYTES = 64;
+
+export interface Notify extends Sequencing {
+    readonly type: "NOTIFY";
+    readonly method: string;
+    readonly meta?: index.Meta | undefined;
+    readonly data: Uint8Array;
+}
+
+export type Outcome = {
+    readonly action: "close";
+    readonly code: index.CloseCode;
+} | {
+    readonly action: "request_error";
+    readonly rid: bigint;
+    readonly status: typeof index.StatusCode.INVALID_ARGUMENT;
+};
+
+export interface PollOptions {
+    readonly backpressure?: boolean | undefined;
+}
+
+export interface Presence extends Sequencing {
+    readonly type: "PRESENCE";
+    readonly channel: string;
+    readonly kind: bigint;
+    readonly data: Uint8Array;
+}
+
+export declare class ProtocolError extends Error {
+    readonly kind: ProtocolErrorKind;
+    readonly name = "ProtocolError";
+    readonly reason: HeaderErrorReason | undefined;
+    readonly field: FieldError | undefined;
+    constructor(kind: ProtocolErrorKind, detail?: {
+        reason?: HeaderErrorReason;
+        field?: FieldError;
+    });
+    static field(field: FieldError, controlRequest: boolean): ProtocolError;
+    get outcome(): Outcome;
+}
+
+export type ProtocolErrorKind = "frame_too_large" | "malformed_message" | "text_message" | "message_too_large" | "leftover_bytes" | "stream_id_too_large" | "stream_ended_mid_frame" | "malformed_header" | "heartbeat_too_large" | "unexpected_data_section" | "frame_type_not_allowed" | "invalid_header_field" | "invalid_control_request_field";
+
+export interface Publication extends Sequencing {
+    readonly type: "PUBLICATION";
+    readonly channel: string;
+    readonly offset: bigint;
+    readonly data: Uint8Array;
+}
+
+export interface RawFrame {
+    readonly type: number;
+    readonly flags: number;
+    readonly header: Uint8Array;
+    readonly data: Uint8Array;
+}
+
+export interface Reject {
+    readonly type: "REJECT";
+    readonly code: bigint;
+    readonly msg: string;
+    readonly retry?: bigint | undefined;
+}
+
+export interface RequestError extends Sequencing {
+    readonly type: "REQUEST_ERROR";
+    readonly rid: bigint;
+    readonly code: bigint;
+    readonly msg: string;
+}
+
+export interface Resume {
+    readonly token: index.Token;
+    readonly session: string;
+    readonly ack: index.AckMap;
+    readonly lost?: readonly bigint[] | undefined;
+}
+
+export declare const SUBPROTOCOL = "pavia.1";
+
+export interface Sequencing {
+    readonly seq?: bigint | undefined;
+    readonly ack?: index.AckMap | undefined;
+}
+
+export type SessionInput = {
+    readonly kind: "open";
+} | {
+    readonly kind: "message";
+    readonly data: Uint8Array | ArrayBuffer | string;
+} | {
+    readonly kind: "transport_closed";
+    readonly code?: number | undefined;
+} | {
+    readonly kind: "timeout";
+};
+
+export type SessionOutput = {
+    readonly kind: "transmit";
+    readonly data: Uint8Array;
+    readonly opens?: StreamHandle | undefined;
+    readonly carries?: number | undefined;
+} | {
+    readonly kind: "close_transport";
+    readonly code: number;
+    readonly reason: string;
+} | {
+    readonly kind: "established";
+    readonly welcome: index.Welcome;
+} | {
+    readonly kind: "contract_mismatch";
+    readonly local: Uint8Array;
+    readonly remote: Uint8Array;
+} | {
+    readonly kind: "frame";
+    readonly stream: number;
+    readonly frame: Frame;
+    readonly on: StreamKind;
+} | {
+    readonly kind: "ended";
+    readonly ending: index.Ending;
+};
+
+export interface Since {
+    readonly epoch: string;
+    readonly offset: bigint;
+}
+
+export declare class StreamFrameDecoder {
+    constructor(maxFrame: number);
+    push(chunk: Uint8Array): void;
+    next(): RawFrame | undefined;
+    finish(): void;
+    private __brand;
+}
+
+export interface StreamHandle {
+    readonly id: number | undefined;
+}
+
+export type StreamKind = "control" | "client_call" | "client_lane" | "server_call" | "server_lane";
+
+export interface Subscribe extends Sequencing {
+    readonly type: "SUBSCRIBE";
+    readonly rid: bigint;
+    readonly channel: string;
+    readonly since?: Since | undefined;
+    readonly presence?: boolean | undefined;
+    readonly meta?: index.Meta | undefined;
+    readonly data: Uint8Array;
+}
+
+export interface Subscribed extends Sequencing {
+    readonly type: "SUBSCRIBED";
+    readonly rid: bigint;
+    readonly channel: string;
+    readonly epoch: string;
+    readonly offset: bigint;
+    readonly recovered?: boolean | undefined;
+    readonly data: Uint8Array;
+}
+
+export interface Unsubscribe extends Sequencing {
+    readonly type: "UNSUBSCRIBE";
+    readonly rid: bigint;
+    readonly channel: string;
+}
+
+export interface Unsubscribed extends Sequencing {
+    readonly type: "UNSUBSCRIBED";
+    readonly channel: string;
+    readonly form: {
+        readonly rid: bigint;
+    } | {
+        readonly code: bigint;
+        readonly msg: string;
+    };
+}
+
+export type VarintResult = {
+    readonly kind: "value";
+    readonly value: bigint;
+    readonly length: number;
+} | {
+    readonly kind: "need_more";
+} | {
+    readonly kind: "above_max";
+    readonly value: bigint;
+    readonly max: bigint;
+};
+
+export interface WsFrame {
+    readonly stream: number;
+    readonly frame: RawFrame;
+}
+
+export declare function closeCodeFromWire(value: bigint | number): index.CloseCode;
+
+export declare function closeReason(msg: string): string;
+
+export declare function decodeData(type: generated.ContractType, types: generated.Types, bytes: Uint8Array, codec: index.Codec, limits?: DataLimits): unknown;
+
+export declare function decodeFrame(raw: RawFrame, headerLimits?: HeaderLimits): Frame;
+
+export declare function decodeHeader(bytes: Uint8Array, limits?: HeaderLimits): index.CborMap | undefined;
+
+export declare function decodeMessage(message: Uint8Array | ArrayBuffer | string, maxFrame: number): WsFrame[];
+
+export declare function decodeVarint(bytes: Uint8Array, offset?: number, max?: bigint): VarintResult;
+
+export declare function encodeCborItem(value: index.CborItem): Uint8Array;
+
+export declare function encodeData(type: generated.ContractType, types: generated.Types, value: unknown, codec: index.Codec): Uint8Array;
+
+export declare function encodeFrame(frame: Frame): Uint8Array;
+
+export declare function encodeHeader(header: index.CborMap): Uint8Array;
+
+export declare function encodeMessages(frames: readonly WsFrame[], peerMaxFrame?: number): Uint8Array[];
+
+export declare function encodeRawFrame(frame: RawFrame): Uint8Array;
+
+export declare function encodeVarint(value: bigint | number): Uint8Array;
+
+export type generated.ContractType = generated.Primitive | {
+    readonly option: generated.ContractType;
+} | {
+    readonly list: generated.ContractType;
+} | {
+    readonly map: generated.ContractType;
+} | {
+    readonly tuple: readonly generated.ContractType[];
+} | {
+    readonly struct: {
+        readonly fields: readonly generated.Field[];
+    };
+} | {
+    readonly ref: string;
+};
+
+export interface generated.Field {
+    readonly name: string;
+    readonly local?: string | undefined;
+    readonly type: generated.ContractType;
+    readonly optional?: boolean | undefined;
+    readonly docs?: string | undefined;
+}
+
+export type generated.NamedType = {
+    readonly struct: {
+        readonly fields: readonly generated.Field[];
+    };
+    readonly docs?: string | undefined;
+} | {
+    readonly enum: {
+        readonly variants: readonly generated.Variant[];
+        readonly open?: boolean | undefined;
+    };
+    readonly docs?: string | undefined;
+} | {
+    readonly alias: generated.ContractType;
+    readonly docs?: string | undefined;
+};
+
+export type generated.Primitive = "unit" | "bool" | "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "f32" | "f64" | "string" | "bytes" | "timestamp" | "uuid" | "any";
+
+export type generated.Types = Readonly<Record<string, generated.NamedType>>;
+
+export interface generated.Variant {
+    readonly name: string;
+    readonly type?: generated.ContractType | undefined;
+    readonly docs?: string | undefined;
+}
+
+export type index.AckMap = ReadonlyMap<bigint, bigint>;
+
+export interface index.Auth {
+    readonly scheme: string;
+    readonly token: index.Token;
+}
+
+export type index.CborItem = {
+    readonly kind: "uint";
+    readonly value: bigint;
+} | {
+    readonly kind: "nint";
+    readonly value: bigint;
+} | {
+    readonly kind: "bytes";
+    readonly value: Uint8Array;
+} | {
+    readonly kind: "text";
+    readonly value: string;
+} | {
+    readonly kind: "array";
+    readonly items: readonly index.CborItem[];
+} | {
+    readonly kind: "map";
+    readonly entries: index.CborMap;
+} | {
+    readonly kind: "bool";
+    readonly value: boolean;
+} | {
+    readonly kind: "null";
+} | {
+    readonly kind: "undefined";
+} | {
+    readonly kind: "simple";
+    readonly value: number;
+} | {
+    readonly kind: "float";
+    readonly value: number;
+} | {
+    readonly kind: "tag";
+    readonly tag: bigint;
+    readonly item: index.CborItem;
+};
+
+export type index.CborMap = readonly (readonly [
+    index.CborItem,
+    index.CborItem
+])[];
+
+export interface index.ClientInfo {
+    readonly name?: string | undefined;
+    readonly version?: string | undefined;
+}
+
+export declare const index.CloseCode: {
+    readonly NORMAL: 0;
+    readonly PROTOCOL_ERROR: 1;
+    readonly UNSUPPORTED_VERSION: 2;
+    readonly UNAUTHENTICATED: 3;
+    readonly FORBIDDEN: 4;
+    readonly IDLE_TIMEOUT: 5;
+    readonly SLOW_CONSUMER: 6;
+    readonly GOING_AWAY: 7;
+    readonly INTERNAL: 8;
+    readonly FRAME_TOO_LARGE: 9;
+    readonly LIMIT_EXCEEDED: 10;
+    readonly RESUME_FAILED: 11;
+    readonly HANDSHAKE_TIMEOUT: 12;
+    readonly CONTRACT_MISMATCH: 13;
+};
+export type index.CloseCode = (typeof index.CloseCode)[keyof typeof index.CloseCode];
+
+export type index.Codec = "cbor" | "json";
+
+export type index.Ending = {
+    readonly kind: "closed";
+    readonly code: index.CloseCode;
+    readonly msg?: string | undefined;
+    readonly by: "local" | "peer";
+} | {
+    readonly kind: "rejected";
+    readonly code: index.CloseCode;
+    readonly msg: string;
+    readonly retry?: bigint | undefined;
+} | {
+    readonly kind: "transport_lost";
+    readonly code?: number | undefined;
+};
+
+export interface index.Limits {
+    readonly maxCalls?: bigint | undefined;
+    readonly maxFrame?: bigint | undefined;
+    readonly maxSubs?: bigint | undefined;
+    readonly maxDgram?: bigint | undefined;
+    readonly window?: bigint | undefined;
+}
+
+export type index.Meta = ReadonlyMap<string, string | Uint8Array>;
+
+export interface index.ServerLimits {
+    readonly maxCalls: bigint;
+    readonly maxFrame: bigint;
+    readonly maxSubs: bigint;
+    readonly maxDgram: bigint;
+    readonly window?: bigint | undefined;
+}
+
+export interface index.SessionOptions {
+    readonly codecs?: readonly index.Codec[] | undefined;
+    readonly caps?: readonly string[] | undefined;
+    readonly limits?: index.Limits | undefined;
+    readonly maxDecoded?: number | undefined;
+    readonly contract?: Uint8Array | undefined;
+    readonly auth?: index.Auth | undefined;
+    readonly client?: index.ClientInfo | undefined;
+    readonly handshakeTimeout?: number | undefined;
+}
+
+export declare const index.StatusCode: {
+    readonly OK: 0;
+    readonly CANCELLED: 1;
+    readonly UNKNOWN: 2;
+    readonly INVALID_ARGUMENT: 3;
+    readonly DEADLINE_EXCEEDED: 4;
+    readonly NOT_FOUND: 5;
+    readonly ALREADY_EXISTS: 6;
+    readonly PERMISSION_DENIED: 7;
+    readonly RESOURCE_EXHAUSTED: 8;
+    readonly FAILED_PRECONDITION: 9;
+    readonly ABORTED: 10;
+    readonly OUT_OF_RANGE: 11;
+    readonly UNIMPLEMENTED: 12;
+    readonly INTERNAL: 13;
+    readonly UNAVAILABLE: 14;
+    readonly DATA_LOSS: 15;
+    readonly UNAUTHENTICATED: 16;
+};
+export type index.StatusCode = (typeof index.StatusCode)[keyof typeof index.StatusCode];
+
+export type index.Token = Uint8Array | string;
+
+export interface index.Welcome {
+    readonly type: "WELCOME";
+    readonly version: bigint;
+    readonly codec: string;
+    readonly caps: readonly string[];
+    readonly session: string;
+    readonly token?: index.Token | undefined;
+    readonly limits: index.ServerLimits;
+    readonly hb: bigint;
+    readonly idle: bigint;
+    readonly resumeWindow?: bigint | undefined;
+    readonly contract?: Uint8Array | undefined;
+    readonly user?: string | undefined;
+    readonly resumed?: boolean | undefined;
+    readonly ack?: index.AckMap | undefined;
+    readonly lost?: readonly bigint[] | undefined;
+    readonly transports?: readonly string[] | undefined;
+}
+
+export declare function isMetaName(name: unknown): name is string;
+
+export declare function messageLimit(maxFrame: number): number;
+
+export declare function payloadLength(frame: RawFrame): number;
+
+export declare function statusCodeFromWire(value: bigint): index.StatusCode;
+
+export declare function takeFrame(bytes: Uint8Array, offset: number, maxFrame: number): {
+    readonly frame: RawFrame;
+    readonly end: number;
+} | undefined;
+
+export declare function toRawFrame(frame: Frame): RawFrame;
+
+export declare function varintLength(value: bigint | number): 1 | 2 | 4 | 8;
+
+export declare function writeRawFrame(out: ByteWriter, frame: RawFrame): void;
+
+export declare function writeVarint(out: ByteWriter, value: bigint | number): void;
