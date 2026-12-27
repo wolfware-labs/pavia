@@ -26,7 +26,8 @@
 //! The registry indexes group memberships under the same lock as registrations (§13.2).
 //! [`GroupName`] accepts 1 to 255 bytes from the channel name character set (§10.1).
 //! Names compare byte for byte. The default limit is 256 groups per session ([`DEFAULT_MAX_GROUPS`]).
-//! [`Config::max_groups`](crate::websocket::Config::max_groups) sets a different cap, and a repeated join succeeds even at the cap.
+//! [`Config::max_groups`](crate::websocket::Config::max_groups) sets a different cap.
+//! A repeated join succeeds even at the cap.
 //! A successful change is visible to the next [`Registry::group_members`] call.
 //!
 //! [`Registry::user_sessions`] returns the live sessions of an authenticated user (§13.3).
@@ -382,7 +383,7 @@ impl Drop for Pending<'_> {
 
 /// Every established session of one endpoint. Cloning it gives another view of the same sessions.
 ///
-/// Borrow it through [`EndpointContext::sessions`](crate::methods::EndpointContext::sessions).
+/// [`EndpointContext::sessions`](crate::methods::EndpointContext::sessions) borrows the registry.
 /// Only the endpoint can create a registry.
 ///
 /// ```compile_fail,E0624

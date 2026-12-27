@@ -80,17 +80,17 @@ impl Drop for PendingRequest {
 }
 
 /// Creates an isolated registry for a session test or benchmark.
-pub fn registry() -> Registry {
+pub fn session_registry() -> Registry {
   Registry::new()
 }
 
-/// Builds a handle for sessions driven directly by [`run`].
+/// Builds a handle for sessions driven directly by [`run_session`].
 pub fn endpoint_context(registry: Registry, services: &Services, config: &crate::websocket::Config) -> EndpointContext {
   EndpointContext::new(registry, services, config)
 }
 
 /// Runs one session as described by [`Endpoint::serving`](crate::websocket::Endpoint::serving).
-pub async fn run<A: Authenticator, Z: Authorizer + 'static>(
+pub async fn run_session<A: Authenticator, Z: Authorizer + 'static>(
   transport: Transport,
   registry: &Registry,
   services: &Services,

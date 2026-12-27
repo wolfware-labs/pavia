@@ -94,14 +94,14 @@ async fn connect(live: &Arc<AtomicUsize>) -> Peer {
   config.idle_timeout = Duration::from_millis(300);
   let config = config.validate().unwrap();
   let methods = Arc::new(methods(live));
-  let registry = pavia_server::__private::registry();
+  let registry = pavia_server::__private::session_registry();
   let sessions = registry.clone();
   let session_methods = Arc::clone(&methods);
   let (report, ended) = mpsc::unbounded_channel();
   let endpoint = Endpoint::new(Config::new("/rt", &config), move |transport: Transport| {
     let (sessions, methods, report) = (sessions.clone(), Arc::clone(&session_methods), report.clone());
     async move {
-      let ending = pavia_server::__private::run(
+      let ending = pavia_server::__private::run_session(
         transport,
         &sessions,
         &methods,

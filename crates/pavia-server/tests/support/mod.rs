@@ -42,7 +42,7 @@ pub fn endpoint(
       let sessions = registry.clone();
       let methods = Arc::clone(&methods);
       Box::pin(async move {
-        pavia_server::__private::run(transport, &sessions, &methods, &TestUser::Bearer, &Arc::new(AllowAll)).await;
+        pavia_server::__private::run_session(transport, &sessions, &methods, &TestUser::Bearer, &Arc::new(AllowAll)).await;
       })
     },
   )

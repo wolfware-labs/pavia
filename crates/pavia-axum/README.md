@@ -101,7 +101,7 @@ Build the service with its dependencies before calling `Services::add`. In the e
 
 Keep per-session data separate from the shared service ([#112](https://github.com/wolfware-labs/pavia/issues/112)). Authentication and authorization still apply to each client. For mutable state, release a `std::sync::Mutex` guard before any `.await`. Holding it across a suspension makes the future fail the handler's `Send` bound. A panic while holding the lock can poison it, so handle the error on the next lock attempt.
 
-The router now takes `H: pavia_server::websocket::Accept`. Existing transport closures passed to `Endpoint::new` implement it automatically. If you specify the generic arguments explicitly, use `router::<(), _>(endpoint)` for an app with no missing state.
+In 0.3.0 the router takes `H: pavia_server::websocket::Accept`. Existing transport closures passed to `Endpoint::new` implement it automatically. If you specify the generic arguments explicitly, use `router::<(), _>(endpoint)` for an app with no missing state.
 
 ## Paths
 

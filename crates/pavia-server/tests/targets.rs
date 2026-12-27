@@ -69,7 +69,7 @@ async fn check_target(
 
 /// Creates one endpoint and welcomes each of its clients with the chosen test identity.
 async fn target_peers(users: &[Option<&str>]) -> (EndpointContext, watch::Sender<Target>, Vec<(Socket, SessionId)>) {
-  let registry = pavia_server::__private::registry();
+  let registry = pavia_server::__private::session_registry();
   let (route, selected) = watch::channel(Target::all());
   let method = MethodName::parse("ui/value").unwrap();
   let handler = Handler::with_context(0, move |context: HandlerContext, _| {

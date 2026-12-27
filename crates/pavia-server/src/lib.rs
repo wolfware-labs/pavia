@@ -39,7 +39,7 @@ pub mod __private {
   pub use crate::methods::yields::Yields;
   pub use crate::service::Service;
   pub use crate::service::adapter::{Context, Failure, Input, Output, Settle, read_arguments};
-  pub use crate::session::{endpoint_context, registry, run};
+  pub use crate::session::{endpoint_context, run_session, session_registry};
   pub use pavia_codec::to_value;
   pub use pavia_proto::stream::Shape;
 }

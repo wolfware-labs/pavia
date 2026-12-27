@@ -233,7 +233,12 @@ function* sealedTraits(crate, top, index, paths, exports) {
     const trait = visible ? item.inner.trait : undefined;
     const seal = trait?.bounds.find((b) => b.trait_bound?.trait.path === bound)?.trait_bound.trait.id;
     const expected = [crate.replaceAll("-", "_"), module, bound].join("::");
-    yield { name: module + "::" + name, id: item?.id, trait, seal: paths[seal]?.path.join("::") === expected ? seal : undefined };
+    yield {
+      name: module + "::" + name,
+      id: item?.id,
+      trait,
+      seal: paths[seal]?.path.join("::") === expected ? seal : undefined,
+    };
   }
   if (exports) {
     for (const name of sealedHub.get(crate) ?? []) ids.set(name, exports.get(name));

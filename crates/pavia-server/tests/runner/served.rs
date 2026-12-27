@@ -1,11 +1,10 @@
-//! Plays scripts against `session::run` with the methods and access policies supplied by each test.
+//! Plays scripts against `session::run_session` with the methods and access policies supplied by each test.
 
 use std::sync::Arc;
 
 use pavia_proto::data::Value;
 use pavia_proto::session::Config as SessionConfig;
-use pavia_server::__private::Handler;
-use pavia_server::__private::run as run_session;
+use pavia_server::__private::{Handler, run_session};
 use pavia_server::auth::{AllowAll, Authenticator, Authorizer, Permissive};
 use pavia_server::service::Services;
 use pavia_server::websocket::{Config, Endpoint, Transport};
@@ -36,7 +35,7 @@ pub fn play_with<A: Authenticator + 'static, Z: Authorizer + 'static>(
     async move {
       run_session(
         transport,
-        &pavia_server::__private::registry(),
+        &pavia_server::__private::session_registry(),
         &methods,
         &*authenticator,
         &authorizer,

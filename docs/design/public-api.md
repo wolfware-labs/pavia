@@ -71,6 +71,7 @@ same access as handwritten code, so the check distinguishes two cases.
   `NotifyTarget` and `CallTarget` with their private notification and call bounds. The server
   implements both for the calling session.
 
+Amended 2026-12-27 (#111).
 The public `pavia_server::websocket::Accept` trait requires the private
 `websocket::sealed::Sealed` bound. Only `Serving` and compatible closures implement it.
 

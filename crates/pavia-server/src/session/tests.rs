@@ -35,7 +35,7 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::{Data, OpCode};
 use tokio_tungstenite::tungstenite::{Message, Utf8Bytes};
 use tokio_tungstenite::{WebSocketStream, client_async};
 
-use super::{Calls, Disclosure, Lane, Outgoing, Refusal, RunningCall, Slot, Stop, authenticated, run, validate_call};
+use super::{Calls, Disclosure, Lane, Outgoing, Refusal, RunningCall, Slot, Stop, authenticated, run_session, validate_call};
 use crate::__private::register_typed;
 use crate::auth::{AllowAll, AuthFailure, Authenticator, Authorizer, Permissive, Principal, RequestContext};
 use crate::methods::{
@@ -83,7 +83,7 @@ async fn listen_serving<A: Authenticator + 'static, Z: Authorizer + 'static>(
     let authenticator = Arc::clone(&authenticator);
     let authorizer = Arc::clone(&authorizer);
     async move {
-      let ending = run(transport, &registry, &methods, &*authenticator, &authorizer).await;
+      let ending = run_session(transport, &registry, &methods, &*authenticator, &authorizer).await;
       if let Some(ended) = ended {
         let _ = ended.send(ending);
       }
@@ -681,7 +681,7 @@ async fn probe(action: AuthAction, panic_on_drop: bool) -> Probe {
       let registry = Registry::new();
       let authorizer = Arc::new(AllowAll);
       tokio::select! {
-        _ = run(transport, &registry, &methods, &*auth, &authorizer) => {}
+        _ = run_session(transport, &registry, &methods, &*auth, &authorizer) => {}
         () = cancel.notified() => {}
       }
     }
@@ -1384,7 +1384,7 @@ fn recording_with<A: Authenticator + 'static, Z: Authorizer + 'static>(
     let auth = Arc::clone(&auth);
     let authorizer = Arc::clone(&authorizer);
     Box::pin(async move {
-      let _ = ended.send(run(transport, &registry, &methods, &*auth, &authorizer).await);
+      let _ = ended.send(run_session(transport, &registry, &methods, &*auth, &authorizer).await);
     })
   });
   (endpoint, endings)
@@ -1599,7 +1599,7 @@ async fn never_registers_a_session_whose_welcome_cannot_be_written() {
     let authenticator = Arc::clone(&authenticator);
     let ended = ended.lock().unwrap().take();
     Box::pin(async move {
-      let ending = run(transport, &registry, &Services::new(), &*authenticator, &Arc::new(AllowAll)).await;
+      let ending = run_session(transport, &registry, &Services::new(), &*authenticator, &Arc::new(AllowAll)).await;
       if let Some(ended) = ended {
         let _ = ended.send(ending);
       }
@@ -7862,7 +7862,7 @@ async fn bounds_the_items_a_handler_sends_to_a_client_that_stops_reading_whateve
   let endpoint = Endpoint::new(Config::new("/rt", &config), move |transport: Transport| {
     let methods = Arc::clone(&methods);
     async move {
-      run(transport, &Registry::new(), &methods, &Permissive, &Arc::new(AllowAll)).await;
+      run_session(transport, &Registry::new(), &methods, &Permissive, &Arc::new(AllowAll)).await;
     }
   });
   let (client, server) = tokio::io::duplex(4096);

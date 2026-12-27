@@ -17,7 +17,7 @@ pub mod client;
 pub mod pattern;
 #[allow(
   dead_code,
-  reason = "only the binaries that play scripts against session::run use it; this module is compiled into each one"
+  reason = "only the binaries that play scripts against session::run_session use it; this module is compiled into each one"
 )]
 pub mod served;
 #[allow(
