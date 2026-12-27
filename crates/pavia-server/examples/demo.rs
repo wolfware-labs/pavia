@@ -553,18 +553,13 @@ mod tests {
   #[test]
   fn keeps_the_committed_manifest_current() {
     let methods = methods(CONFIRM_DEADLINE).unwrap();
-    if env::var_os("PAVIA_UPDATE_MANIFEST").is_some() {
-      manifest::export("demo", &methods, committed()).unwrap();
-    }
-    let committed = fs::read_to_string(committed()).unwrap_or_default();
+    let path = committed();
+    manifest::check_committed("demo", &methods, &path).unwrap();
+    let committed = fs::read_to_string(path).unwrap();
     let expected = pavia_server::contract::manifest::Manifest::read(&committed).unwrap();
     assert_eq!(
       manifest::fingerprint("demo", &methods).unwrap().bytes(),
       expected.fingerprint().unwrap()
-    );
-    assert!(
-      manifest::render("demo", &methods).unwrap() == committed,
-      "tests/manifest/demo.json is out of date: run PAVIA_UPDATE_MANIFEST=1 cargo test -p pavia-server --example demo"
     );
   }
 }

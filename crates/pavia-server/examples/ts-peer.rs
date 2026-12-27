@@ -523,10 +523,9 @@ mod tests {
     let mut declarations = super::Services::new();
     declarations.add(super::PeerService::new(Floods::default())).unwrap();
     declarations.add(super::PeerClient).unwrap();
-    if env::var_os("PAVIA_UPDATE_MANIFEST").is_some() {
-      manifest::export("ts-peer", &methods, committed()).unwrap();
-    }
-    let committed = fs::read_to_string(committed()).unwrap_or_default();
+    let path = committed();
+    manifest::check_committed("ts-peer", &methods, &path).unwrap();
+    let committed = fs::read_to_string(path).unwrap();
     assert_eq!(manifest::render("ts-peer", &declarations).unwrap(), committed);
     assert_eq!(
       pavia_contract::manifest::Manifest::read(&committed)
@@ -534,10 +533,6 @@ mod tests {
         .fingerprint()
         .unwrap(),
       manifest::fingerprint("ts-peer", &methods).unwrap().bytes()
-    );
-    assert!(
-      manifest::render("ts-peer", &methods).unwrap() == committed,
-      "tests/manifest/ts-peer.json is out of date: run PAVIA_UPDATE_MANIFEST=1 cargo test -p pavia-server --example ts-peer"
     );
   }
 }
