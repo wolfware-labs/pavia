@@ -49,13 +49,15 @@ impl EndpointContext {
     &self.0
   }
 
-  /// Borrows this endpoint's session registry. Clones share the same registry.
+  /// Borrows the registry to read this endpoint's sessions. Clones share the same registry.
   /// There is no public constructor for an independent registry.
+  /// Use this handle's [`add_to_group`](Self::add_to_group), [`remove_from_group`](Self::remove_from_group)
+  /// and [`call`](Self::call) to change group membership or call a client.
   ///
   /// Session IDs and user IDs grant no authority. A user ID from a client argument
   /// only selects sessions. Authorize the caller before using it with
   /// [`Registry::user_sessions`] or passing a selected session ID to [`Registry::get`]
-  /// or [`Registry::call`].
+  /// or [`Self::call`].
   #[must_use]
   pub fn sessions(&self) -> &Registry {
     &self.0.registry
@@ -131,7 +133,7 @@ impl EndpointContext {
   /// # Errors
   ///
   /// Returns NOT_FOUND with [`nx`](CallError::nx) for an unknown or ended session,
-  /// or the other errors of [`Registry::call`] on [`EndpointContext::sessions`].
+  /// or the errors of [`Handle::call`](crate::sessions::Handle::call).
   pub async fn call(
     &self,
     id: &SessionId,

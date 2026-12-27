@@ -187,7 +187,7 @@ fn check_logs(codec: &str, steps: impl IntoIterator<Item = serde_json::Value>, i
     config.codecs = vec![Codec::Cbor, Codec::Json];
     let mut services = Services::new();
     services.add(ProbeService::new(Counter::default())).unwrap();
-    let endpoint = support::endpoint(pavia_server::__private::registry(), Arc::new(services), config);
+    let endpoint = support::endpoint(pavia_server::__private::session_registry(), Arc::new(services), config);
     let (log, _guard) = log::capture_log();
     assert_eq!(runner::run(&script, mode, endpoint, &[]), Ok(Verdict::Passed), "{codec}");
     inspect(&log.text());

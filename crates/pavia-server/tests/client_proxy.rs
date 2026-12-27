@@ -70,7 +70,7 @@ async fn connections<const N: usize>(
     async { Ok(Value::Null) }
   });
   register_server_method(&mut services, "test/capture", MethodEntry::call(capture)).unwrap();
-  let registry = pavia_server::__private::registry();
+  let registry = pavia_server::__private::session_registry();
   let mut config = SessionConfig::default();
   config.codecs = vec![codec];
   config.max_frame = pavia_proto::frame::Limits::FLOOR;

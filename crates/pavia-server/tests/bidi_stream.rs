@@ -1,4 +1,4 @@
-//! Bidirectional calls (§8.3) played as scripts against `session::run`, in the cbor and json codecs:
+//! Bidirectional calls (§8.3) played as scripts against `session::run_session`, in the cbor and json codecs:
 //! a handler takes the caller's items through its `Accepts` and sends its own through its `Yields`,
 //! in any interleaving, and the call completes only when both halves have closed, or at once with an
 //! ERROR.

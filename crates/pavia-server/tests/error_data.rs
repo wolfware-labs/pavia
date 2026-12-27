@@ -276,7 +276,7 @@ fn declared_error_discloses_only_unexpected_errors_in_development() {
 }
 
 async fn answer(codec: Codec, method: &str, args: Vec<u8>) -> bytes::Bytes {
-  let registry = pavia_server::__private::registry();
+  let registry = pavia_server::__private::session_registry();
   let mut config = SessionConfig::default();
   config.codecs = vec![codec];
   let endpoint = support::endpoint(registry.clone(), chat(), config);

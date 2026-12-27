@@ -166,7 +166,7 @@ struct Server {
 impl Server {
   async fn start() -> Self {
     let baseline_tasks = tokio::runtime::Handle::current().metrics().num_alive_tasks();
-    let registry = pavia_server::__private::registry();
+    let registry = pavia_server::__private::session_registry();
     let sessions = registry.clone();
     let handlers = Arc::new(Handlers::default());
     let counts = Arc::clone(&handlers);
@@ -195,7 +195,7 @@ impl Server {
     let endpoint = Endpoint::new(Config::new("/rt", &config), move |transport: Transport| {
       let (registry, methods) = (sessions.clone(), Arc::clone(&methods));
       async move {
-        pavia_server::__private::run(transport, &registry, &methods, &Permissive, &Arc::new(AllowAll)).await;
+        pavia_server::__private::run_session(transport, &registry, &methods, &Permissive, &Arc::new(AllowAll)).await;
       }
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

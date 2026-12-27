@@ -261,7 +261,7 @@ where
 /// }
 /// ```
 pub trait Accept: sealed::Sealed + Clone + Send + Sync + 'static {
-  /// Run one connection until it ends.
+  /// Runs one connection until it ends.
   fn accept(&self, transport: Transport) -> impl Future<Output = ()> + Send + 'static;
 }
 
@@ -305,7 +305,7 @@ impl Accept for Serving {
 /// The endpoint runs each session internally.
 ///
 /// ```compile_fail,E0603
-/// use pavia_server::session::run;
+/// use pavia_server::session::run_session;
 /// ```
 ///
 /// A closure can still handle a transport directly.
@@ -339,7 +339,7 @@ impl<H: Clone> Clone for Endpoint<H> {
 }
 
 impl Endpoint<Serving> {
-  /// Serve the complete set of methods with a fresh session registry.
+  /// Serves the complete set of methods with a fresh session registry.
   /// Each accepted connection uses the same services and authentication policies.
   ///
   /// The session driver feeds each message, transport event, command sent through the session's
@@ -510,7 +510,7 @@ impl Endpoint<Serving> {
     Self::with_handler(config, Serving { context, start })
   }
 
-  /// Borrow this endpoint's handle. Clone it for work outside a session.
+  /// Borrows this endpoint's handle. Clone it for work outside a session.
   #[must_use]
   pub fn context(&self) -> &EndpointContext {
     &self.handler.context

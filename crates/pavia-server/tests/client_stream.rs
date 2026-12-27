@@ -1,4 +1,4 @@
-//! Client-stream calls (§8.3) played as scripts against `session::run`, in the cbor and json codecs:
+//! Client-stream calls (§8.3) played as scripts against `session::run_session`, in the cbor and json codecs:
 //! a handler takes the caller's items through its `Accepts`, its return answers the call, and an item
 //! that does not decode answers ERROR INVALID_ARGUMENT whatever the handler does (§8.10).
 //!
