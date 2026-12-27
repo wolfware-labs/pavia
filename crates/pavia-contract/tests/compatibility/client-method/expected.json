@@ -1,0 +1,12 @@
+[
+  {
+    "path": [
+      "services",
+      "chat",
+      "client_methods",
+      "send"
+    ],
+    "rule": "entry_added",
+    "verdict": "compatible"
+  }
+]

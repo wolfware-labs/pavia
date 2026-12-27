@@ -1,0 +1,11 @@
+[
+  {
+    "path": [
+      "channels",
+      "room",
+      "presence_info"
+    ],
+    "rule": "removed",
+    "verdict": "breaking"
+  }
+]

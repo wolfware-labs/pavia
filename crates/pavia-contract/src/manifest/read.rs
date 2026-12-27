@@ -1,10 +1,10 @@
 //! Reading a manifest back from its JSON text (§12.2), for tools that take a manifest written elsewhere:
 //! a file exported by an application, or one a server published.
 //!
-//! The text may come from anyone, so [`Manifest::read`] bounds it before it trusts it: its size, the
-//! depth of every type ([`MAX_TYPE_DEPTH`], the bound [`Manifest::validate`] keeps too), and one value per
-//! object key. serde_json's own nesting limit bounds every other value; a manifest within those bounds
-//! nests far less. It checks the format version before anything else, since a newer format may add keys.
+//! [`Manifest::read`] bounds the text size and rejects duplicate object keys. The reader checks the
+//! format version first, since a newer format may add keys. It checks each key and the type depth
+//! ([`MAX_TYPE_DEPTH`]) before descending. It never renders a rejected array or object in an error,
+//! even when the caller supplies a JSON value directly.
 //! It then builds the model and runs [`Manifest::validate`] on it, so what it returns is a manifest
 //! [`Manifest::render`] accepts. It reads what the writer omits as its default, accepts a default written
 //! out, and takes named entries in any order; it refuses `null` for an optional field, a key §12.2 does not
@@ -13,7 +13,7 @@
 //! (§12.5).
 //!
 //! Where a problem is, [`ReadError`] says as a path from the root `$`, in the form of
-//! [`FingerprintError`](crate::fingerprint::FingerprintError): `$.services[0].server_methods[1].shape`.
+//! [`Deviation`]: `$.services[0].server_methods[1].shape`.
 //! Each level adds its step on the way back up, so a valid document never pays for a location.
 
 use std::fmt;
@@ -23,12 +23,13 @@ use serde_json::{Map, Number, Value};
 use thiserror::Error;
 
 use super::{
-  Call, Channel, Datagram, Direction, FIELD_STEP, FORMAT_VERSION, INNER_STEP, ITEM_STEP, MAX_MANIFEST_BYTES, MAX_TYPE_DEPTH,
-  Manifest, ManifestError, Method, Mode, Param, Service, Shape, shown,
+  Call, Channel, Datagram, Direction, Document, FIELD_STEP, FORMAT_VERSION, INNER_STEP, ITEM_STEP, MAX_MANIFEST_BYTES,
+  MAX_TYPE_DEPTH, Manifest, ManifestError, Method, Mode, Param, Service, Shape, shown,
 };
+use crate::fingerprint::{Deviation, canonical_tree, hash_normative};
 use crate::schema::{Definition, Enum, Field, Primitive, Struct, Type, Types, Variant};
 
-/// Why [`Manifest::read`] refused a text.
+/// Why [`Manifest::read`] or [`Document::read`] refused a text.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum ReadError {
@@ -62,13 +63,16 @@ pub enum ReadError {
   /// The top-level `pavia` is not [`FORMAT_VERSION`].
   #[error("the manifest is format version {found}, and this reader reads version {FORMAT_VERSION}")]
   Version {
-    /// The `pavia` value as serde_json writes it back (`1.5`, `"1"`), cut and escaped as
-    /// [`MAX_NAME_BYTES`](super::MAX_NAME_BYTES) says.
+    /// The kind (`array` or `object`) for a container. For a scalar, its JSON text (`1.5`, `"1"`),
+    /// cut and escaped as [`MAX_NAME_BYTES`](super::MAX_NAME_BYTES) says.
     found: String,
   },
   /// The document has the form §12.2 gives it, but [`Manifest::validate`] refuses what it says.
   #[error("the manifest is not valid: {}", joined(.0))]
   Invalid(Vec<ManifestError>),
+  /// The source is outside the canonical form required by [`Document::read`].
+  #[error(transparent)]
+  NotCanonical(Deviation),
 }
 
 impl ReadError {
@@ -126,19 +130,45 @@ impl Manifest {
   /// object, a part not in the form §12.2 gives it, a type nested deeper than [`MAX_TYPE_DEPTH`], another
   /// format version, or the errors of [`Manifest::validate`].
   pub fn read(text: &str) -> Result<Self, ReadError> {
-    if text.len() > MAX_MANIFEST_BYTES {
-      return Err(ReadError::TooLarge {
-        size: text.len(),
-        limit: MAX_MANIFEST_BYTES,
-      });
-    }
-    let mut deserializer = serde_json::Deserializer::from_str(text);
-    let Strict(document) = Strict::deserialize(&mut deserializer).map_err(|error| ReadError::Json(error.to_string()))?;
-    deserializer.end().map_err(|error| ReadError::Json(error.to_string()))?;
-    let manifest = manifest(&document)?;
-    manifest.validate().map_err(ReadError::Invalid)?;
-    Ok(manifest)
+    parse(text).map(|(manifest, _)| manifest)
   }
+}
+
+impl Document {
+  /// Reads a bounded manifest, keeping metadata even on objects where the model omits it.
+  ///
+  /// # Errors
+  ///
+  /// Returns the errors of [`Manifest::read`] or [`ReadError::NotCanonical`] for noncanonical input.
+  pub fn read(text: &str) -> Result<Self, ReadError> {
+    let (manifest, source) = parse(text)?;
+    let tree = canonical_tree(&source, &manifest).map_err(ReadError::NotCanonical)?;
+    let fingerprint = hash_normative(&tree);
+    Ok(Self {
+      manifest,
+      source,
+      fingerprint,
+    })
+  }
+}
+
+fn parse(text: &str) -> Result<(Manifest, Value), ReadError> {
+  if text.len() > MAX_MANIFEST_BYTES {
+    return Err(ReadError::TooLarge {
+      size: text.len(),
+      limit: MAX_MANIFEST_BYTES,
+    });
+  }
+  let mut deserializer = serde_json::Deserializer::from_str(text);
+  let Strict(document) = Strict::deserialize(&mut deserializer).map_err(|error| ReadError::Json(error.to_string()))?;
+  deserializer.end().map_err(|error| ReadError::Json(error.to_string()))?;
+  Ok((validated(&document)?, document))
+}
+
+pub(crate) fn validated(document: &Value) -> Result<Manifest, ReadError> {
+  let manifest = manifest(document)?;
+  manifest.validate().map_err(ReadError::Invalid)?;
+  Ok(manifest)
 }
 
 fn manifest(document: &Value) -> Result<Manifest, ReadError> {
@@ -146,7 +176,11 @@ fn manifest(document: &Value) -> Result<Manifest, ReadError> {
   let version = top.required("pavia")?;
   if version.as_u64() != Some(FORMAT_VERSION) {
     return Err(ReadError::Version {
-      found: shown(&version.to_string()).to_string(),
+      found: match version {
+        Value::Array(_) => "array".to_owned(),
+        Value::Object(_) => "object".to_owned(),
+        _ => shown(&version.to_string()).to_string(),
+      },
     });
   }
   top.keys(&["pavia", "name", "docs", "services", "channels", "datagrams", "types"])?;

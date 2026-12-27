@@ -1,0 +1,11 @@
+[
+  {
+    "path": [
+      "types",
+      "docs",
+      "alias"
+    ],
+    "rule": "type_shape_or_kind_changed",
+    "verdict": "breaking"
+  }
+]

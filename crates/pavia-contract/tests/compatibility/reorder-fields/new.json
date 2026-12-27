@@ -1,0 +1,23 @@
+{
+  "pavia": 1,
+  "name": "app",
+  "services": [],
+  "channels": [],
+  "datagrams": [],
+  "types": {
+    "T": {
+      "struct": {
+        "fields": [
+          {
+            "name": "b",
+            "type": "u8"
+          },
+          {
+            "name": "a",
+            "type": "u8"
+          }
+        ]
+      }
+    }
+  }
+}

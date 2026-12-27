@@ -1,0 +1,11 @@
+[
+  {
+    "path": [
+      "datagrams",
+      "cursor",
+      "payload"
+    ],
+    "rule": "type_shape_or_kind_changed",
+    "verdict": "breaking"
+  }
+]

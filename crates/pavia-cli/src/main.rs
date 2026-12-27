@@ -5,6 +5,10 @@
 //! is missing. `--names` picks the naming policy for fields, params and methods: the manifest's
 //! names as they are (`identity`, the default), or their camelCase form (`camel`), which the module
 //! maps back to the manifest's names on the wire (§12.3).
+//!
+//! `pavia contract diff OLD NEW [--json]` checks two files against §12.7.
+
+mod report;
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
@@ -13,23 +17,30 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use pavia_codegen::typescript::Naming;
-use pavia_contract::manifest::{MAX_MANIFEST_BYTES, Manifest, escaped};
+use pavia_contract::manifest::{Document, MAX_MANIFEST_BYTES, Manifest, escaped};
 
-const USAGE: &str = "usage: pavia codegen ts <manifest.json> --out <dir> [--names identity|camel]";
+use crate::report::Format;
+
+const USAGE: &str =
+  "usage: pavia codegen ts <manifest.json> --out <dir> [--names identity|camel]\n       pavia contract diff OLD NEW [--json]";
 
 /// Why a command did not run: the command line is wrong, or the work failed.
 enum Failure {
   Usage,
   Failed(String),
+  NotRun(String),
+}
+
+enum Outcome {
+  Success,
+  Breaking,
 }
 
 fn main() -> ExitCode {
   let args: Vec<OsString> = std::env::args_os().skip(1).collect();
   match run(&args) {
-    Ok(written) => {
-      println!("pavia: wrote {}", printable(&written.display().to_string()));
-      ExitCode::SUCCESS
-    }
+    Ok(Outcome::Success) => ExitCode::SUCCESS,
+    Ok(Outcome::Breaking) => ExitCode::FAILURE,
     Err(Failure::Usage) => {
       eprintln!("{USAGE}");
       ExitCode::from(2)
@@ -37,6 +48,10 @@ fn main() -> ExitCode {
     Err(Failure::Failed(message)) => {
       eprintln!("pavia: {}", printable(&message));
       ExitCode::FAILURE
+    }
+    Err(Failure::NotRun(message)) => {
+      eprintln!("pavia: {}", printable(&message));
+      ExitCode::from(3)
     }
   }
 }
@@ -57,48 +72,96 @@ fn printable(message: &str) -> String {
   }
 }
 
-fn run(args: &[OsString]) -> Result<PathBuf, Failure> {
-  match args {
-    [command, target, rest @ ..] if command == "codegen" && target == "ts" => {
-      let args = codegen_args(rest).ok_or(Failure::Usage)?;
-      codegen(&args).map_err(Failure::Failed)
+fn run(args: &[OsString]) -> Result<Outcome, Failure> {
+  match parse(args).ok_or(Failure::Usage)? {
+    Command::Codegen(args) => {
+      let written = codegen(&args).map_err(Failure::Failed)?;
+      println!("pavia: wrote {}", printable(&written.display().to_string()));
+      Ok(Outcome::Success)
     }
-    _ => Err(Failure::Usage),
+    Command::Diff { old, new, format } => diff(old, new, format).map_err(Failure::NotRun),
   }
 }
 
-/// What `pavia codegen ts` was asked to do.
-struct CodegenArgs {
-  manifest: PathBuf,
-  out: PathBuf,
+enum Command<'a> {
+  Codegen(CodegenArgs<'a>),
+  Diff { old: &'a Path, new: &'a Path, format: Format },
+}
+
+struct CodegenArgs<'a> {
+  manifest: &'a Path,
+  out: &'a Path,
   naming: Naming,
 }
 
-/// The manifest path, the `--out` folder and, at most once, `--names`; the first two exactly once,
-/// and nothing else.
-fn codegen_args(args: &[OsString]) -> Option<CodegenArgs> {
+fn parse(args: &[OsString]) -> Option<Command<'_>> {
+  let [command, target, rest @ ..] = args else { return None };
+  match (command.to_str()?, target.to_str()?) {
+    ("codegen", "ts") => codegen_args(rest),
+    ("contract", "diff") => diff_args(rest),
+    _ => None,
+  }
+}
+
+fn codegen_args(args: &[OsString]) -> Option<Command<'_>> {
   let mut manifest = None;
   let mut out = None;
   let mut naming = None;
   let mut args = args.iter();
   while let Some(arg) = args.next() {
-    if arg == "--out" {
-      if out.replace(PathBuf::from(args.next()?)).is_some() {
-        return None;
-      }
-    } else if arg == "--names" {
-      if naming.replace(naming_of(args.next()?)?).is_some() {
-        return None;
-      }
-    } else if arg.as_encoded_bytes().starts_with(b"--") || manifest.replace(PathBuf::from(arg)).is_some() {
-      return None;
+    match arg.to_str() {
+      Some("--out") if out.is_none() => out = Some(Path::new(args.next()?)),
+      Some("--names") if naming.is_none() => naming = Some(naming_of(args.next()?)?),
+      _ if manifest.is_none() => manifest = Some(positional_path(arg)?),
+      _ => return None,
     }
   }
-  Some(CodegenArgs {
+  Some(Command::Codegen(CodegenArgs {
     manifest: manifest?,
     out: out?,
     naming: naming.unwrap_or_default(),
+  }))
+}
+
+fn diff_args(args: &[OsString]) -> Option<Command<'_>> {
+  let mut old = None;
+  let mut new = None;
+  let mut format = Format::Text;
+  for arg in args {
+    match arg.to_str() {
+      Some("--json") if matches!(format, Format::Text) => format = Format::Json,
+      _ if old.is_none() => old = Some(positional_path(arg)?),
+      _ if new.is_none() => new = Some(positional_path(arg)?),
+      _ => return None,
+    }
+  }
+  Some(Command::Diff {
+    old: old?,
+    new: new?,
+    format,
   })
+}
+
+fn positional_path(arg: &OsStr) -> Option<&Path> {
+  (!arg.as_encoded_bytes().starts_with(b"--")).then(|| Path::new(arg))
+}
+
+fn diff(old: &Path, new: &Path, format: Format) -> Result<Outcome, String> {
+  let read = |path: &Path| Document::read(&read_file(path)?).map_err(|error| format!("{}: {error}", path.display()));
+  let old = read(old)?;
+  let new = read(new)?;
+  let changes = old.diff(&new).map_err(|error| error.to_string())?;
+  report::write(&changes, format, &mut io::BufWriter::new(io::stdout().lock()))
+    .map_err(|error| format!("cannot write report: {error}"))?;
+  Ok(if changes.is_breaking() {
+    Outcome::Breaking
+  } else {
+    Outcome::Success
+  })
+}
+
+fn read_file(path: &Path) -> Result<String, String> {
+  read_bounded(path).map_err(|error| format!("cannot read {}: {error}", path.display()))
 }
 
 /// The naming policy a `--names` value names.
@@ -110,9 +173,9 @@ fn naming_of(value: &OsStr) -> Option<Naming> {
   }
 }
 
-fn codegen(args: &CodegenArgs) -> Result<PathBuf, String> {
+fn codegen(args: &CodegenArgs<'_>) -> Result<PathBuf, String> {
   let CodegenArgs { manifest, out, naming } = args;
-  let text = read_bounded(manifest).map_err(|error| format!("cannot read {}: {error}", manifest.display()))?;
+  let text = read_file(manifest)?;
   let manifest = Manifest::read(&text).map_err(|error| format!("{}: {error}", manifest.display()))?;
   let code = pavia_codegen::typescript::generate_with(&manifest, *naming).map_err(|error| error.to_string())?;
   fs::create_dir_all(out).map_err(|error| format!("cannot create {}: {error}", out.display()))?;
