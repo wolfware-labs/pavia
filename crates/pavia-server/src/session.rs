@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::FutureExt;
+use pavia_codec::ErrorKind;
 use pavia_contract::schema::{Type, Types};
 use pavia_proto::caps::Capability;
 use pavia_proto::data::{self, Codec, DataLimits, Value};
@@ -647,7 +648,7 @@ fn arguments(data: &Bytes, codec: Codec, limits: &DataLimits, method: &MethodEnt
   if let Some(typing) = method.typing() {
     return match pavia_codec::decode(&typing.params, &typing.types, data, codec, limits) {
       Ok(Value::Array(arguments)) => Ok(arguments),
-      Err(error) if error.decode_failure().is_some() => {
+      Err(error) if matches!(error.kind(), ErrorKind::Undecodable(_)) => {
         Err(Refusal::new(StatusCode::InvalidArgument, "arguments do not decode"))
       }
       _ => Err(Refusal::new(

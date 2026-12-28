@@ -5,8 +5,8 @@
 
 use std::marker::PhantomData;
 
-use pavia_codec::{Problem, TypedError};
-use pavia_contract::{ContractValue, ValueError};
+use pavia_codec::{ErrorKind, TypedError};
+use pavia_contract::ContractValue;
 pub use pavia_macros::{client, service};
 
 use crate::methods::registration::{Batch, register_service};
@@ -113,14 +113,16 @@ impl<T: ContractValue> Yields<T> {
   ///
   /// # Errors
   ///
-  /// Returns [`ItemError`] if the value cannot be encoded or the session refuses it.
+  /// Returns [`ItemError::Encode`] when the session codec cannot represent the item or a
+  /// nesting limit stops conversion or encoding. Other conversion errors and type mismatches
+  /// return [`ItemError::Typed`]. A session refusal returns [`ItemError::Refused`].
   pub async fn send(&mut self, item: T) -> Result<(), ItemError> {
     self.inner.send_with(move || pavia_codec::to_value(&item)).await
   }
 }
 
 pub(crate) fn exceeds_limit(error: &TypedError) -> bool {
-  matches!(error.problem(), Problem::Value(ValueError::TooDeep | ValueError::OverBudget))
+  matches!(error.kind(), ErrorKind::TooDeep | ErrorKind::OverBudget)
 }
 
 pub(crate) mod adapter {

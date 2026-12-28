@@ -18,7 +18,7 @@ use tokio::sync::mpsc;
 
 use super::{
   BIDI_ITEMS, END, ERROR, ITEM, ITEMS, PanicOnDrop, RESULT, bidi_echo_round, call, client_notification, client_stream_round,
-  stream_client, with_silent_panics,
+  shaped_call, stream_client, with_silent_panics,
 };
 
 #[derive(Contract)]
@@ -49,6 +49,8 @@ trait Bench {
   #[pavia(notify)]
   async fn tick(&self, number: u64);
   async fn count(&self, #[pavia(yields)] items: Yields<u64>) -> Result<(), HandlerError>;
+  async fn refuse_item(&self, #[pavia(yields)] items: Yields<CheckedItem>, case: u32) -> Result<(), HandlerError>;
+  async fn not_json(&self, #[pavia(yields)] items: Yields<f64>) -> Result<(), HandlerError>;
   async fn convert(&self, #[pavia(accepts)] items: Accepts<CheckedItem>);
   async fn interrupted(&self, #[pavia(accepts)] items: Accepts<CheckedItem>, on_drop: bool);
   async fn upload(&self, #[pavia(accepts)] items: Accepts<u64>) -> Result<u64, HandlerError>;
@@ -97,6 +99,16 @@ impl Bench for Worker {
     for item in 0..ITEMS {
       items.send(item).await?;
     }
+    Ok(())
+  }
+
+  async fn refuse_item(&self, mut items: Yields<CheckedItem>, case: u32) -> Result<(), HandlerError> {
+    items.send(CheckedItem(case)).await?;
+    Ok(())
+  }
+
+  async fn not_json(&self, mut items: Yields<f64>) -> Result<(), HandlerError> {
+    items.send(f64::NAN).await?;
     Ok(())
   }
 
@@ -168,6 +180,7 @@ pub(super) fn macro_calls(c: &mut Criterion) {
   let (mut client, _) = stream_client(&runtime, Arc::clone(&services), Codec::Json);
   for (name, method, args, code, data) in [
     ("refused", "bench/number", "[true]", Some(3), ""),
+    ("undecodable", "bench/number", "[", Some(3), ""),
     ("detail", "bench/fail", "[0]", Some(5), r#""Missing""#),
     ("without_detail", "bench/fail", "[1]", Some(5), ""),
     ("unexpected", "bench/fail", "[2]", Some(13), ""),
@@ -185,6 +198,20 @@ pub(super) fn macro_calls(c: &mut Criterion) {
     assert_eq!(reply.data, data.as_bytes(), "{name}");
     c.bench_function(&format!("session/generated/{name}"), |b| {
       b.iter(|| runtime.block_on(client.call(method, black_box(args.as_bytes()), None)));
+    });
+  }
+  for (name, method, args) in [
+    ("item_too_deep", "bench/refuse_item", "[1]"),
+    ("item_mismatch_yield", "bench/refuse_item", "[0]"),
+    ("item_not_json", "bench/not_json", "[]"),
+  ] {
+    client.stream += 2;
+    let stream = client.stream;
+    runtime.block_on(client.send(shaped_call(stream, method, 0x01, args.as_bytes())));
+    let reply = runtime.block_on(client.reply(stream));
+    assert_eq!((reply.frame_type, reply.status()), (ERROR, Some(13)), "{name}");
+    c.bench_function(&format!("session/generated/{name}"), |b| {
+      b.iter(|| runtime.block_on(client.stream_with(method, black_box(args.as_bytes()))));
     });
   }
   let mut notify = || {
@@ -208,21 +235,24 @@ pub(super) fn macro_calls(c: &mut Criterion) {
   c.bench_function("session/generated/client_stream", |b| {
     b.iter(|| runtime.block_on(client_stream_round(&mut client)));
   });
-  let mut measure_input = |name: &str, method: &str, args: &[u8]| {
-    let mut conversion_fault = || {
+  let mut measure_input = |name: &str, method: &str, args: &[u8], item: &[u8], code| {
+    let mut send_item = || {
       runtime.block_on(async {
-        let stream = client.upload(method, args, &[&[0]], false).await;
+        let stream = client.upload(method, args, &[item], false).await;
         client.reply(stream).await
       })
     };
-    let reply = conversion_fault();
-    assert_eq!((reply.frame_type, reply.status()), (ERROR, Some(13)));
-    c.bench_function(&format!("session/generated/{name}"), |b| b.iter(&mut conversion_fault));
+    let reply = send_item();
+    assert_eq!((reply.frame_type, reply.status()), (ERROR, Some(code)), "{name}");
+    c.bench_function(&format!("session/generated/{name}"), |b| b.iter(&mut send_item));
   };
-  measure_input("conversion_fault", "bench/convert", &[0x80]);
+  measure_input("item_mismatch", "bench/upload", &[0x80], &[0xf5], 3);
+  measure_input("item_undecodable", "bench/upload", &[0x80], &[0x18], 3);
+  measure_input("conversion_limit", "bench/convert", &[0x80], &[1], 3);
+  measure_input("conversion_fault", "bench/convert", &[0x80], &[0], 13);
   with_silent_panics(|| {
-    measure_input("conversion_panic", "bench/interrupted", &[0x81, 0xf4]);
-    measure_input("conversion_drop_panic", "bench/interrupted", &[0x81, 0xf5]);
+    measure_input("conversion_panic", "bench/interrupted", &[0x81, 0xf4], &[0], 13);
+    measure_input("conversion_drop_panic", "bench/interrupted", &[0x81, 0xf5], &[0], 13);
   });
 
   assert_eq!(runtime.block_on(bidi_echo_round(&mut client)), BIDI_ITEMS);

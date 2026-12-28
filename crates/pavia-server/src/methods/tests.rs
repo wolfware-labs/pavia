@@ -1134,6 +1134,47 @@ async fn typed_yields_distinguish_codec_failures_from_type_mismatches() {
 }
 
 #[tokio::test]
+async fn typed_yields_refuse_a_too_deep_item_as_an_encode_failure() {
+  #[derive(Contract)]
+  struct Nest {
+    children: Vec<Nest>,
+  }
+
+  let mut methods = Services::new();
+  let entry = MethodEntry::call(streaming(0))
+    .with_shape(Shape::ServerStream)
+    .yields::<Nest>();
+  register_typed(&mut methods, "chat/feed", entry).unwrap();
+  let typing = methods.registry.server_method("chat/feed").unwrap().typing().cloned();
+  for codec in [Codec::Cbor, Codec::Json] {
+    let nest = |children| Value::Map(vec![(Value::Text("children".into()), Value::Array(children))]);
+    let (chain, value) = (0..8).fold((Nest { children: vec![] }, nest(vec![])), |(chain, value), _| {
+      (Nest { children: vec![chain] }, nest(vec![value]))
+    });
+    assert_eq!(
+      pavia_codec::to_value(&chain).unwrap_err().problem(),
+      &pavia_codec::Problem::Value(pavia_contract::ValueError::TooDeep)
+    );
+    let (sink, mut session) = yields_with_typing(codec, typing.clone());
+    let mut items = crate::service::Yields::<Nest>::new(sink);
+    let sent = tokio::time::timeout(EXPECT_WITHIN, items.send(chain))
+      .await
+      .expect("a depth error for the nested item");
+    assert!(
+      matches!(sent, Err(ItemError::Encode(EncodeError::TooDeep))),
+      "{codec:?} {sent:?}"
+    );
+    assert!(matches!(session.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
+
+    let error = typed_yield_error::<Nest>(codec, value).await;
+    assert!(
+      matches!(error, ItemError::Encode(EncodeError::TooDeep)),
+      "{codec:?} {error:?}"
+    );
+  }
+}
+
+#[tokio::test]
 async fn refuses_an_item_that_does_not_encode_and_hands_nothing_to_the_session() {
   let (mut yields, mut session) = yields(Codec::Cbor);
   let too_deep = nested(17);

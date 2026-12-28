@@ -10,9 +10,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use conversion::CheckedItem;
 use pavia_server::auth::{Authorizer, Principal};
+use pavia_server::codec::ErrorKind;
 use pavia_server::contract::Contract;
-use pavia_server::methods::{AcceptError, HandlerContext, HandlerError, MethodName, StatusError};
-use pavia_server::proto::data::Codec;
+use pavia_server::methods::{AcceptError, HandlerContext, HandlerError, ItemError, MethodName, StatusError};
+use pavia_server::proto::data::{Codec, EncodeError};
 use pavia_server::proto::error::ErrorStatus;
 use pavia_server::proto::registry::StatusCode;
 use pavia_server::proto::session::Config;
@@ -151,12 +152,14 @@ impl Probe for Counter {
   }
 
   async fn recover(&self, mut sink: Yields<CheckedItem>) -> Result<(), HandlerError> {
-    for value in [1, 2] {
-      assert!(matches!(
-        sink.send(CheckedItem(value)).await,
-        Err(pavia_server::methods::ItemError::Typed(_))
-      ));
-    }
+    assert!(matches!(
+      sink.send(CheckedItem(1)).await,
+      Err(ItemError::Encode(EncodeError::TooDeep))
+    ));
+    assert!(matches!(
+      sink.send(CheckedItem(2)).await,
+      Err(ItemError::Typed(error)) if error.kind() == ErrorKind::OverBudget
+    ));
     sink.send(CheckedItem(3)).await?;
     Ok(())
   }

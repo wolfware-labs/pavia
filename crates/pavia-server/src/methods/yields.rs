@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use bytes::Bytes;
-use pavia_codec::TypedError;
+use pavia_codec::{ErrorKind, TypedError};
 use pavia_proto::data::{Codec, EncodeError, Value};
 use pavia_proto::session::ItemRefused;
 use thiserror::Error;
@@ -57,10 +57,9 @@ impl Yields {
   ///
   /// # Errors
   ///
-  /// - [`ItemError::Typed`] only when the item does not fit the registered yield type.
+  /// - [`ItemError::Typed`] when the item does not fit the registered yield type.
   /// - [`ItemError::Encode`] on both typed and untyped methods when the session codec cannot
-  ///   encode `item` or it nests deeper than the client decodes (§12.3).
-  ///   Nothing leaves the handler's task.
+  ///   encode `item` or the item exceeds the nesting limit (§12.3).
   /// - [`ItemError::Refused`] with [`ItemRefused::TooLarge`] when its ITEM is above the client's
   ///   `max_frame` or the default header limit (§6.4); the call stays open.
   /// - [`ItemError::Refused`] with [`ItemRefused::Closed`] when the call takes no more items: it
@@ -89,15 +88,11 @@ impl Yields {
     let Ok(slot) = session.reserve().await else {
       return Err(ItemError::Refused(ItemRefused::Closed));
     };
-    let item = convert().map_err(ItemError::Typed)?;
+    let item = convert().map_err(item_error)?;
     let data = match &self.typing {
       Some(typing) => {
         let ty = typing.yields();
-        let encoded =
-          pavia_codec::encode(ty, &typing.types, &item, self.codec).map_err(|error| match error.encode_failure() {
-            Some(failure) => ItemError::Encode(failure),
-            None => ItemError::Typed(error),
-          })?;
+        let encoded = pavia_codec::encode(ty, &typing.types, &item, self.codec).map_err(item_error)?;
         Bytes::from(encoded)
       }
       None => encode(&item, self.codec, 0).map_err(ItemError::Encode)?,
@@ -117,6 +112,14 @@ impl Yields {
   }
 }
 
+fn item_error(error: TypedError) -> ItemError {
+  match error.kind() {
+    ErrorKind::Unencodable(failure) => ItemError::Encode(failure),
+    ErrorKind::TooDeep => ItemError::Encode(EncodeError::TooDeep),
+    _ => ItemError::Typed(error),
+  }
+}
+
 /// One encoded item on its way to the session's task, with the reply its sender waits on.
 #[derive(Debug)]
 pub(crate) struct Yielded {
@@ -130,11 +133,12 @@ pub(crate) struct Yielded {
 #[non_exhaustive]
 pub enum ItemError {
   /// The item does not fit the method's yield type. It has the wrong kind, falls outside the
-  /// allowed range, or has a missing or unknown field.
+  /// allowed range, or has a missing or unknown field. Depth limits produce [`Self::Encode`].
   #[error("the item does not match the declared yield type")]
   Typed(#[source] TypedError),
-  /// The session codec cannot encode the item, or it nests deeper than the client decodes
-  /// (§12.3). Typed methods also report codec failures here.
+  /// The session codec cannot encode the item, or the item exceeds the nesting limit (§12.3).
+  /// Typed and untyped methods both report [`EncodeError::TooDeep`] without a path, whether
+  /// the limit stopped conversion from Rust or encoding.
   #[error("the item does not encode")]
   Encode(#[source] EncodeError),
   /// The session did not send the item's ITEM.
