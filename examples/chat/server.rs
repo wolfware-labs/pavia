@@ -8,7 +8,6 @@ use pavia_contract::Contract;
 use pavia_examples::{EndpointParts, Session};
 use pavia_proto::error::ErrorStatus;
 use pavia_proto::frame::{Auth, Token};
-use pavia_proto::registry::StatusCode;
 use pavia_server::auth::{AuthFailure, Authenticator, Principal, RequestContext};
 use pavia_server::codec::to_value;
 use pavia_server::methods::{HandlerContext, HandlerError, MethodName, StatusError};
@@ -63,37 +62,33 @@ struct DirectMessage {
   text: String,
 }
 
-fn refusal(code: StatusCode, message: impl Into<String>) -> StatusError {
-  StatusError::new(ErrorStatus::try_from(code).expect("a chat refusal cannot be OK"), message)
-}
-
 fn sender(context: &HandlerContext) -> Result<String, StatusError> {
   context
     .principal()
     .user()
     .map(str::to_owned)
-    .ok_or_else(|| refusal(StatusCode::Unauthenticated, "sign in to send a message"))
+    .ok_or_else(|| StatusError::new(ErrorStatus::UNAUTHENTICATED, "sign in to send a message"))
 }
 
 fn room(name: &str) -> Result<GroupName, StatusError> {
   if !ROOMS.contains(&name) {
-    return Err(refusal(StatusCode::InvalidArgument, "unknown room"));
+    return Err(StatusError::new(ErrorStatus::INVALID_ARGUMENT, "unknown room"));
   }
   Ok(GroupName::parse(name).expect("each listed room is a valid group name"))
 }
 
 fn check_text(text: &str) -> Result<(), StatusError> {
   if text.chars().nth(MAX_TEXT_CHARS).is_some() {
-    return Err(refusal(
-      StatusCode::InvalidArgument,
+    return Err(StatusError::new(
+      ErrorStatus::INVALID_ARGUMENT,
       format!("message exceeds {MAX_TEXT_CHARS} characters"),
     ));
   }
   if text.chars().any(|ch| {
     ch.is_control() || matches!(ch, '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
   }) {
-    return Err(refusal(
-      StatusCode::InvalidArgument,
+    return Err(StatusError::new(
+      ErrorStatus::INVALID_ARGUMENT,
       "message contains a control or bidirectional formatting character",
     ));
   }
@@ -123,7 +118,7 @@ impl Chat for Rooms {
     let group = room(&name)?;
     let joined = context
       .join_group(&group)
-      .map_err(|_| refusal(StatusCode::ResourceExhausted, "too many rooms"))?;
+      .map_err(|_| StatusError::new(ErrorStatus::RESOURCE_EXHAUSTED, "too many rooms"))?;
     Ok(joined)
   }
 
@@ -134,7 +129,7 @@ impl Chat for Rooms {
   async fn say(&self, context: HandlerContext, name: String, text: String) -> Result<(), HandlerError> {
     let group = room(&name)?;
     if !context.is_in_group(&group) {
-      return Err(refusal(StatusCode::PermissionDenied, "join the room before sending").into());
+      return Err(StatusError::new(ErrorStatus::PERMISSION_DENIED, "join the room before sending").into());
     }
     check_text(&text)?;
     let message = ChatMessage {
@@ -155,7 +150,7 @@ impl Chat for Rooms {
   }
 
   async fn whisper(&self, context: HandlerContext, to: String, text: String) -> Result<(), HandlerError> {
-    let user = UserId::parse(&to).map_err(|_| refusal(StatusCode::InvalidArgument, "invalid user ID"))?;
+    let user = UserId::parse(&to).map_err(|_| StatusError::new(ErrorStatus::INVALID_ARGUMENT, "invalid user ID"))?;
     check_text(&text)?;
     let message = DirectMessage {
       from: sender(&context)?,
