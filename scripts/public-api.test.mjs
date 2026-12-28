@@ -368,7 +368,14 @@ test("rejects an owner behind a nested path", (t) => {
   refuse(/tests\/raw.rs: qualify the __private module/, update);
 });
 
-function codecFixture(t, { file = "src/lib.rs", version = "=0.0.0", peer = false } = {}) {
+function codecFixture(t, {
+  file = "src/lib.rs",
+  version = "=0.0.0",
+  peer = false,
+  dependency = 'pavia-contract = { path = "..", version = "' + version + '" }',
+  devDependency,
+  useLine = "use pavia_contract::__private::Token; const _: Token = Token;",
+} = {}) {
   const result = workspace(t, { peer });
   const { cwd, root, write } = result;
   const members = peer ? [fixture, "peer"] : [fixture];
@@ -378,8 +385,9 @@ function codecFixture(t, { file = "src/lib.rs", version = "=0.0.0", peer = false
   for (const dir of ["src", "tests", "benches", "fuzz"]) mkdirSync(join(cwd, "codec", dir), { recursive: true });
   write("codec/Cargo.toml", [
     '[package]', 'name = "pavia-codec"', 'version = "0.0.0"', 'edition = "2024"', '[dependencies]',
-    'pavia-contract = { path = "..", version = "' + version + '" }',
+    dependency,
     peer ? 'peer = { path = "../peer", version = "=0.0.0" }' : "",
+    ...(devDependency ? ["[dev-dependencies]", devDependency] : []),
   ].join("\n"));
   write("codec/src/lib.rs", "pub struct Codec;");
   if (peer) {
@@ -388,7 +396,7 @@ function codecFixture(t, { file = "src/lib.rs", version = "=0.0.0", peer = false
     write("codec/" + file, "use peer::__private::Other; const _: Other = Other;");
   } else {
     write("tests/raw.rs", "");
-    write("codec/" + file, "use pavia_contract::__private::Token; const _: Token = Token;");
+    write("codec/" + file, useLine);
   }
   execFileSync("cargo", ["generate-lockfile", "--offline"], { cwd });
   return result;
@@ -402,13 +410,40 @@ test("accepts a lockstep integration test", (t) => {
   codecFixture(t, { file: "tests/use.rs" }).pass(update);
 });
 
-for (const version of ["=0.0", ">=0.0.0"]) {
+test("accepts a lockstep sibling with a renamed exact dependency", (t) => {
+  codecFixture(t, {
+    dependency: 'contract = { package = "pavia-contract", path = "..", version = "=0.0.0" }',
+    useLine: "use contract::__private::Token; const _: Token = Token;",
+  }).pass(update);
+});
+
+for (const version of ["=0.0", ">=0.0.0", "^0.0.0", "0.0.0"]) {
   test("refuses a lockstep sibling without an exact pin " + version, (t) => {
     const { refuse } = codecFixture(t, { version });
     refuse(
       /codec\/src\/lib\.rs: pavia-codec needs an exact version requirement on pavia-contract to use its __private/,
       update,
     );
+  });
+}
+
+const libraryPinError =
+  /^codec\/src\/lib\.rs: pavia-codec needs an exact version requirement on pavia-contract to use its __private$/m;
+
+test("refuses a lockstep sibling with a path-only dependency", (t) => {
+  codecFixture(t, { dependency: 'pavia-contract = { path = ".." }' }).refuse(libraryPinError, update);
+});
+
+for (const [file, reason] of [
+  ["src/lib.rs", libraryPinError],
+  ["tests/use.rs",
+    /^codec\/tests\/use\.rs: pavia-codec needs an exact version requirement on pavia-contract to use its __private$/m],
+]) {
+  test("refuses a loose lockstep dev dependency beside an exact pin in " + file, (t) => {
+    codecFixture(t, {
+      file,
+      devDependency: 'pavia-contract = { path = "..", version = "=0.0" }',
+    }).refuse(reason, update);
   });
 }
 
