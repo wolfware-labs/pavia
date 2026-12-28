@@ -267,6 +267,24 @@ mod tests {
     assert_eq!(verdict, Ok(Verdict::Passed));
   }
 
+  #[tokio::test]
+  async fn refuses_say_before_join_and_whisper_to_an_invalid_user() {
+    let mut steps = handshake("cbor", &["calls"], r#", 33: {13: "demo-amber", 35: "bearer"}"#);
+    steps.push(send_call(2, "chat/say", r#"["general", "hi"]"#, 0, "cbor"));
+    steps.push(expect_error(2, r#"{6: 7, 7: "join the room before sending"}"#));
+    steps.push(send_call(4, "chat/whisper", r#"["", "hi"]"#, 0, "cbor"));
+    steps.push(expect_error(4, r#"{6: 3, 7: "invalid user ID"}"#));
+    let script = Script::parse(&json!({
+      "id": "chat-refusals", "spec": ["8.4"], "note": "", "binding": "ws", "codec": "cbor", "steps": steps,
+    }))
+    .unwrap();
+    let address = super::support::listen("chat", endpoint().unwrap()).await;
+    let verdict = tokio::task::spawn_blocking(move || runner::run_at(&script, address, "/rt", &["calls"]))
+      .await
+      .unwrap();
+    assert_eq!(verdict, Ok(Verdict::Passed));
+  }
+
   #[test]
   fn accepts_only_the_two_room_names() {
     for name in ["general", "random"] {
